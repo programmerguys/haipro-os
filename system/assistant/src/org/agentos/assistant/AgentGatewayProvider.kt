@@ -127,7 +127,7 @@ class AgentGatewayProvider : ContentProvider() {
         if (method.startsWith("composer/") || method.startsWith("workspaces/") || method.startsWith("capture/") ||
             method.startsWith("accounts/") || method.startsWith("requests/") || method.startsWith("live/") ||
             // Event bindings can start an agent turn and their log holds other apps' content: owner only, as on open access.
-            method in setOf("getWorkspaces", "openWorkspace", "assistCapture", "assistInvocation", "readTaskDetail", "manageSystemAi", "manageAssistant", "diningPoll", "events") ||
+            method in setOf("getWorkspaces", "openWorkspace", "assistCapture", "assistInvocation", "readTaskDetail", "manageSystemAi", "manageAssistant", "diningPoll", "events", "miniapps") ||
             method in TakuAccountUi.ACTIONS) {
             ComposerState.userError(context!!, callerUid)?.let { return error(Bundle(), it) }
         }
@@ -203,6 +203,9 @@ class AgentGatewayProvider : ContentProvider() {
             // one `proactiveEvents` control call, validated and answered by the task service.
             "events" -> return NativeClient.exchange(JSONObject(input.getJSONObject("args").toString())
                 .put("op", "proactiveEvents").put("action", input.getString("operation")))
+            // The HaiPro mini-app library, exactly as `miniapps/<operation>` reaches it from open access.
+            "miniapps" -> return NativeClient.exchange(JSONObject(input.getJSONObject("args").toString())
+                .put("op", "haipro").put("action", "miniapps/" + input.getString("operation")))
             "readMatter" -> return matters.read(input.getString("matterId"))
             "subscribeMatter" -> return matterStreams.subscribe(input.getJSONArray("matterIds"), callerUid)
             "unsubscribeMatter" -> return matterStreams.unsubscribe(input.getString("subscriptionId"), callerUid)

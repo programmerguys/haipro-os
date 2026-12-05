@@ -21,5 +21,8 @@
     <!-- Not exported: started only by the system Taku Assistant with the console URL. -->
     <activity android:name="org.agentos.agent.bridge.MagpieConsoleActivity" android:exported="false"
       android:excludeFromRecents="true" android:label="Magpie" />
+    <!-- HaiPro mini-app sandbox. Not exported: started only by the Mini Apps panel with an in-process session token. -->
+    <activity android:name="org.agentos.agent.bridge.MiniAppActivity" android:exported="false"
+      android:excludeFromRecents="true" android:label="Mini App" />
   </application>
 </manifest>

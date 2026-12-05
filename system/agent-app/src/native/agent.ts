@@ -28,6 +28,7 @@ type AgentNativeModule = {
   showKeyboard(): Promise<void>;
   readMenuApp(packageName: string): Promise<MenuAppInfo | null>;
   openMenuApp(packageName: string): Promise<boolean>;
+  openMiniApp(slug: string, title: string, html: string): Promise<void>;
   addListener(event: 'onSessionEventBatch', listener: (event: NativeSessionBatch) => void): {remove(): void};
   addListener(event: 'onMatterEventBatch', listener: (event: NativeMatterBatch) => void): {remove(): void};
   addListener(event: 'onOpenConversation', listener: () => void): {remove(): void};
@@ -72,7 +73,9 @@ export type AgentAction =
   | 'takuAccountRead' | 'takuAccountLogin' | 'takuAccountGoogle' | 'takuAccountCancel' | 'takuAccountRefresh' | 'takuAccountLogout' | 'takuAccountClearExpired'
   | 'readAppPermissions' | 'setAppPermissionMode' | 'setAppPermissionScope' | 'resetAppPermission'
   // The event bus's user surface: `{operation, args}`, see model/proactiveEvents.
-  | 'events';
+  | 'events'
+  // HaiPro mini-app library reads and per-app storage: `{operation, args}`, see panels/miniApps.
+  | 'miniapps';
 
 /** App Permission Center request/response contract; each of the four actions resolves with `AppPermissionsSnapshot`. */
 export type {
@@ -189,6 +192,14 @@ export async function readMenuApp(packageName: string): Promise<MenuAppInfo | nu
 
 export async function openMenuApp(packageName: string): Promise<boolean> {
   return requireAgentNative().openMenuApp(packageName);
+}
+
+/**
+ * Opens a HaiPro mini app in the native sandbox (`MiniAppActivity`). `html` is the page already wrapped
+ * with the storage shim (panels/miniApps `wrapMiniAppHtml`); the host binds every storage call to `slug`.
+ */
+export async function openMiniApp(slug: string, title: string, html: string): Promise<void> {
+  return requireAgentNative().openMiniApp(slug, title, html);
 }
 
 /**

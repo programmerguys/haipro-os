@@ -2,40 +2,69 @@ package org.agentos.lab;
 
 import java.io.File;
 import java.io.IOException;
+import java.time.Instant;
 import java.time.ZoneId;
+import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * Wires the HaiPro work-item board, heartbeat and remote-node bridge into the broker. One entry point,
+ * Wires the HaiPro work-item board, heartbeat, remote-node bridge, personal asset library, mini-app
+ * library and daily-brief context into the broker. One entry point,
  * the `haipro` native op, serves every caller; NativeBridge admits only root, system and shell (the Agent
- * and ADB), and the open-access provider maps `workitems/*`, `heartbeat/*` and `remote/*` to it behind the
+ * and ADB), and the open-access provider maps `workitems/*`, `heartbeat/*`, `remote/*`, `assets/*`,
+ * `miniapps/*` and `brief/*` to it behind the
  * `taku.root` scope, so an ordinary third-party app reaches none of it unless the user granted root access
  * in the App Permission Center.
  *
  * <p>State lives under {@code <runtime>/haipro/} as owner-only files: {@code workitems.json} (board and
  * heartbeat), {@code remote.json} (dispatches and replay guard) and the root-written node config
- * {@code remote-nodes.json}. A heartbeat timer checks the cron schedule every 15 seconds.
+ * {@code remote-nodes.json}, {@code assets.json} (facts, cards, places) and the {@code miniapps/} directory
+ * (one file per app plus one per app's storage). A heartbeat timer checks the cron schedule every 15 seconds.
+ *
+ * <p>The agent-app reaches only the mini-app reads and storage, through the signed Agent gateway
+ * ({@link #GUI_MINIAPP_OPERATIONS}); publishing, rollback and archive stay with the Agent.
  */
 final class HaiproControl {
     static final Set<String> ACTIONS = Set.of("workitems/list", "workitems/get", "workitems/add", "workitems/update", "workitems/done",
             "heartbeat/status", "heartbeat/evaluate", "heartbeat/configure",
-            "remote/nodes", "remote/tasks", "remote/dispatch", "remote/ingest");
+            "remote/nodes", "remote/tasks", "remote/dispatch", "remote/ingest",
+            "assets/facts/upsert", "assets/facts/list", "assets/facts/retire",
+            "assets/cards/upsert", "assets/cards/get", "assets/cards/list", "assets/cards/search", "assets/cards/delete",
+            "assets/places/upsert", "assets/places/list", "assets/places/delete",
+            "miniapps/upload", "miniapps/publish", "miniapps/list", "miniapps/read", "miniapps/rollback", "miniapps/archive",
+            "miniapps/storage/get", "miniapps/storage/set", "miniapps/storage/delete", "miniapps/storage/list",
+            "brief/context");
+    /** What the agent-app's Mini Apps panel may do (gateway action `miniapps`, operation = suffix). */
+    static final Set<String> GUI_MINIAPP_OPERATIONS = Set.of("list", "read", "storage/get", "storage/set", "storage/delete", "storage/list");
+    static final int BRIEF_ITEMS = 10, BRIEF_CONTACTS = 5, BRIEF_CONTACT_DAYS = 30;
 
     private static volatile HaiproControl shared;
     final WorkItemStore items;
     final HeartbeatEvaluator heartbeat;
     final RemoteNodeBridge remote;
+    final PersonalAssetStore assets;
+    final MiniAppStore miniapps;
     private final RemoteNodeBridge.Publisher publisher;
+    private final ZoneId zone;
 
     HaiproControl(WorkItemStore items, HeartbeatEvaluator heartbeat, RemoteNodeBridge remote, RemoteNodeBridge.Publisher publisher) {
+        this(items, heartbeat, remote, publisher, null, null, ZoneId.systemDefault());
+    }
+
+    HaiproControl(WorkItemStore items, HeartbeatEvaluator heartbeat, RemoteNodeBridge remote, RemoteNodeBridge.Publisher publisher,
+                  PersonalAssetStore assets, MiniAppStore miniapps, ZoneId zone) {
         this.items = items;
         this.heartbeat = heartbeat;
         this.remote = remote;
         this.publisher = publisher;
+        this.assets = assets;
+        this.miniapps = miniapps;
+        this.zone = zone;
     }
 
     /** Called once by TaskBroker after the event bus. A failure leaves these calls unavailable, not the broker. */
@@ -47,7 +76,9 @@ final class HaiproControl {
                     new HaiproStateFile(directory, "remote", RemoteNodeBridge.VERSION), RemoteNodeBridge.HTTP, System::currentTimeMillis, items);
             RemoteNodeBridge.Publisher bus = (source, fields) -> ProactiveEventSources.publish(ProactiveEvents.shared().bus,
                     ProactiveEventSources.BROKER, source, fields, System.currentTimeMillis());
-            shared = new HaiproControl(items, new HeartbeatEvaluator(items, ZoneId.systemDefault()), remote, bus);
+            PersonalAssetStore assets = new PersonalAssetStore(new HaiproStateFile(directory, "assets", PersonalAssetStore.VERSION), System::currentTimeMillis);
+            MiniAppStore miniapps = new MiniAppStore(MiniAppStore.directory(new File(directory, "miniapps")), System::currentTimeMillis);
+            shared = new HaiproControl(items, new HeartbeatEvaluator(items, ZoneId.systemDefault()), remote, bus, assets, miniapps, ZoneId.systemDefault());
         } catch (Exception unavailable) {
             System.err.println("HaiPro work items unavailable: " + unavailable.getMessage());
             return;
@@ -117,7 +148,84 @@ final class HaiproControl {
             case "remote/nodes": return remote.nodes(spec);
             case "remote/tasks": return remote.tasks(spec);
             case "remote/dispatch": return remote.dispatch(spec);
-            default: return remote.ingest(spec, publisher);
+            case "remote/ingest": return remote.ingest(spec, publisher);
+            case "brief/context": return brief(spec);
+            default: break;
         }
+        if (action.startsWith("assets/")) {
+            PersonalAssetStore store = assets;
+            if (store == null) throw new IllegalStateException("ASSETS_UNAVAILABLE");
+            switch (action) {
+                case "assets/facts/upsert": return new JSONObject().put("fact", store.upsertFact(spec));
+                case "assets/facts/list": return store.listFacts(spec);
+                case "assets/facts/retire": return new JSONObject().put("fact", store.retireFact(spec));
+                case "assets/cards/upsert": return new JSONObject().put("card", store.upsertCard(spec));
+                case "assets/cards/get": return store.getCard(spec);
+                case "assets/cards/list": return store.listCards(spec);
+                case "assets/cards/search": return store.searchCards(spec);
+                case "assets/cards/delete": return store.deleteCard(spec);
+                case "assets/places/upsert": return new JSONObject().put("place", store.upsertPlace(spec));
+                case "assets/places/list": return store.listPlaces(spec);
+                default: return store.deletePlace(spec);
+            }
+        }
+        MiniAppStore store = miniapps;
+        if (store == null) throw new IllegalStateException("MINIAPPS_UNAVAILABLE");
+        switch (action) {
+            case "miniapps/upload": return store.upload(spec);
+            case "miniapps/publish": return store.publish(spec);
+            case "miniapps/list": return store.list(spec);
+            case "miniapps/read": return store.read(spec);
+            case "miniapps/rollback": return store.rollback(spec);
+            case "miniapps/archive": return store.archive(spec);
+            case "miniapps/storage/get": return store.storageGet(spec);
+            case "miniapps/storage/set": return store.storageSet(spec);
+            case "miniapps/storage/delete": return store.storageDelete(spec);
+            default: return store.storageList(spec);
+        }
+    }
+
+    /**
+     * Everything the daily brief needs from the task service in one read: the open work items in board
+     * order (blocked and waiting ones flagged), the facts in force, cards due for a check-in and the asset
+     * counts. Memory, calendar and the delivery itself stay with the Agent turn the cron binding starts.
+     * Options: {@code domains} (fact domains to include, default all), {@code maxItems}, {@code contactDays}.
+     */
+    JSONObject brief(JSONObject spec) throws Exception {
+        WorkItemStore.only(spec, Set.of("domains", "maxItems", "contactDays"));
+        Set<String> domains = new HashSet<>();
+        if (spec.has("domains")) {
+            if (!(spec.opt("domains") instanceof JSONArray raw) || raw.length() > 20) throw new IllegalArgumentException("BRIEF_DOMAINS_INVALID");
+            for (int i = 0; i < raw.length(); i++) domains.add(PersonalAssetStore.pattern(raw.opt(i), PersonalAssetStore.DOMAIN, "BRIEF_DOMAINS_INVALID"));
+        }
+        int maxItems = bounded(spec, "maxItems", BRIEF_ITEMS, 1, 50);
+        int contactDays = bounded(spec, "contactDays", BRIEF_CONTACT_DAYS, 1, 365);
+        long now = items.now();
+        JSONArray open = new JSONArray(), all = items.list("");
+        for (int i = 0; i < all.length() && open.length() < maxItems; i++) {
+            JSONObject item = all.getJSONObject(i);
+            if (WorkItemStore.DONE.equals(item.getString("status"))) continue;
+            JSONObject row = new JSONObject().put("id", item.getString("id")).put("title", item.getString("title"))
+                    .put("status", item.getString("status")).put("nextStep", item.optString("nextStep"))
+                    .put("priority", item.optInt("priority")).put("stallCount", item.optInt("stallCount"))
+                    .put("delegateRef", item.optString("delegateRef")).put("lastProgressAt", item.optLong("lastProgressAt"));
+            open.put(row);
+        }
+        JSONObject out = new JSONObject().put("schema", "haipro.brief-context/1").put("generatedAt", now)
+                .put("date", Instant.ofEpochMilli(now).atZone(zone).toLocalDate().toString()).put("zone", zone.getId())
+                .put("workItems", open).put("workItemCounts", items.counts());
+        if (assets != null) {
+            out.put("facts", assets.activeFacts(domains)).put("dueContacts", assets.dueContacts(contactDays, BRIEF_CONTACTS))
+                    .put("assetCounts", assets.counts());
+        } else out.put("facts", new JSONArray()).put("dueContacts", new JSONArray());
+        return out;
+    }
+
+    private static int bounded(JSONObject spec, String name, int fallback, int min, int max) {
+        if (!spec.has(name)) return fallback;
+        Object raw = spec.opt(name);
+        if (!(raw instanceof Number n) || n.doubleValue() != n.intValue() || n.intValue() < min || n.intValue() > max)
+            throw new IllegalArgumentException("BRIEF_FIELD_INVALID");
+        return n.intValue();
     }
 }

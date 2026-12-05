@@ -56,7 +56,7 @@ internal class AgentGatewayProtocol private constructor() {
             "decide", "generateUi", "mainReply", "diningPoll", "panels", "cardView", "readMatter", "subscribeMatter", "unsubscribeMatter", "dispatchMatter", "analyzeCameraFrame", "audioCapabilities", "audioCommand",
             "readSystemAi", "setSystemAi", "bindSystemAi", "bindSystemAiModel", "reorderSystemAi", "restoreSystemAi", "deleteSystemAiGroup", "openMagpieManagement", "pluginManager", "readAccount", "openAssistantConnection",
             "takuAccountRead", "takuAccountLogin", "takuAccountGoogle", "takuAccountCancel", "takuAccountRefresh", "takuAccountLogout", "takuAccountClearExpired",
-            "readAppPermissions", "setAppPermissionMode", "setAppPermissionScope", "resetAppPermission", "events",
+            "readAppPermissions", "setAppPermissionMode", "setAppPermissionScope", "resetAppPermission", "events", "miniapps",
             COMPOSER_READ, COMPOSER_WRITE, COMPOSER_IMPORT, COMPOSER_MOVE, COMPOSER_RECEIPT, COMPOSER_ATTACH,
             COMPOSER_REMOVE, COMPOSER_PLUGIN_ADD, COMPOSER_PLUGIN_REMOVE, COMPOSER_QUOTE_SET, COMPOSER_QUOTE_CLEAR, COMPOSER_OPTIONS_READ, COMPOSER_OPTIONS_WRITE, COMPOSER_SUBMIT, COMPOSER_SETTLE, COMPOSER_RELEASE,
             COMPOSER_HANDOFF, COMPOSER_RESTORE, COMPOSER_RESTORE_TASK, COMPOSER_CREATE_THREAD, COMPOSER_PRESERVE_DRAFT,
@@ -69,6 +69,13 @@ internal class AgentGatewayProtocol private constructor() {
          */
         @JvmField val EVENT_OPERATIONS: Set<String> = java.util.Set.of("status", "list", "set", "delete",
             "authorize", "proposals", "confirm", "decline", "log")
+        /**
+         * What the Mini Apps panel does on the HaiPro mini-app library (`haipro` control, the open-access
+         * `miniapps/<operation>` calls): list and open apps and use each app's own storage. Publishing,
+         * rollback and archive stay with the Agent interface.
+         */
+        @JvmField val MINIAPP_OPERATIONS: Set<String> = java.util.Set.of("list", "read", "storage/get", "storage/set",
+            "storage/delete", "storage/list")
         @JvmField val QUESTIONS: Set<String> = java.util.Set.of("phone/askUser", "phone/confirmAction",
             "phone/action/requestApproval", "item/tool/requestUserInput")
         private val SECRET_KEYS: Set<String> = java.util.Set.of("accesstoken", "refreshtoken", "idtoken",
@@ -293,7 +300,7 @@ internal class AgentGatewayProtocol private constructor() {
                 "pluginManager" -> java.util.Set.of("operation", "argument", "name", "arguments")
                 "decide" -> java.util.Set.of("state", "questions")
                 "generateUi" -> java.util.Set.of("requestId", "instructions", "prompt", "catalogVersion")
-                "panels", "cardView", "events" -> java.util.Set.of("operation", "args")
+                "panels", "cardView", "events", "miniapps" -> java.util.Set.of("operation", "args")
                 "setSystemAi" -> java.util.Set.of("enabled")
                 "bindSystemAi" -> java.util.Set.of("scene", "group")
                 "bindSystemAiModel" -> java.util.Set.of("scene", "model")
@@ -353,6 +360,12 @@ internal class AgentGatewayProtocol private constructor() {
                 if (text(input, "operation", 16) !in EVENT_OPERATIONS) throw IOException("UNSUPPORTED_EVENT_OPERATION")
                 // The gateway names the native operation and its action; a request never does. The task
                 // service validates every other field of `args`, as it does for `events/<operation>`.
+                val args = input.getJSONObject("args")
+                if (args.has("op") || args.has("action")) throw IOException("UNSUPPORTED_PARAMETER")
+            }
+            if (action == "miniapps") {
+                if (text(input, "operation", 16) !in MINIAPP_OPERATIONS) throw IOException("UNSUPPORTED_MINIAPP_OPERATION")
+                // As for `events`: the gateway names the native operation; the task service validates `args`.
                 val args = input.getJSONObject("args")
                 if (args.has("op") || args.has("action")) throw IOException("UNSUPPORTED_PARAMETER")
             }
@@ -553,6 +566,8 @@ internal class AgentGatewayProtocol private constructor() {
         fun limit(action: String): Int = when (action) {
             "analyzeCameraFrame" -> 360_000
             "generateUi" -> 96_000
+            // A mini app's storage value may be 128 KiB; JSON escaping can roughly double it.
+            "miniapps" -> 300_000
             else -> MAX_REQUEST
         }
 
