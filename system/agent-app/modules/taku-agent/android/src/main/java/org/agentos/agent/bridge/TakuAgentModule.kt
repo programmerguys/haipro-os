@@ -581,6 +581,19 @@ class TakuAgentModule : Module() {
       callGateway(context.contentResolver, action, params, null)
     }.runOnQueue(appContext.backgroundCoroutineScope)
 
+    // HaiPro mini app: the panel already read and wrapped the page; the sandbox binds storage to `slug`.
+    AsyncFunction("openMiniApp") { slug: String, title: String, html: String ->
+      val context = appContext.reactContext ?: throw IOException("Agent UI is not ready")
+      if (!MiniAppBridge.isSlug(slug)) throw IOException("MINIAPP_SLUG_INVALID")
+      if (html.isEmpty() || html.length > MiniAppBridge.MAX_HTML_CHARS) throw IOException("MINIAPP_HTML_TOO_LARGE")
+      val token = MiniAppSessions.put(MiniAppSessions.Session(slug, title.take(80), html))
+      context.startActivity(
+        Intent().setClassName(context.packageName, MiniAppActivity::class.java.name)
+          .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+          .putExtra(MiniAppActivity.EXTRA_TOKEN, token),
+      )
+    }.runOnQueue(Queues.MAIN)
+
     AsyncFunction("readMenuApp") { packageName: String ->
       appContext.reactContext?.let { MenuAppLaunch.read(it.packageManager, packageName) }
     }.runOnQueue(appContext.backgroundCoroutineScope)

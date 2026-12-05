@@ -6,7 +6,7 @@ HaiPro OS 是基于开源 [Taku OS](https://github.com/Taku-OS/taku-os) 构建�
 
 设计原则：
 
-- **只增不改**：定制内容集中在 `flavors/haipro/`，Phase 1 对上游文件的唯一改动是在 [`AgentSkills.java`](../../system/assistant/broker/org/agentos/lab/AgentSkills.java) 的内置列表末尾追加一项（以及对应测试）；Phase 2 的接线点见文末「Phase 2」一节。上游以后再加内置技能时，这一行可能出现一次很小的合并冲突，保留双方条目即可。
+- **只增不改**：定制内容集中在 `flavors/haipro/`，Phase 1 对上游文件的唯一改动是在 [`AgentSkills.java`](../../system/assistant/broker/org/agentos/lab/AgentSkills.java) 的内置列表末尾追加一项（以及对应测试）；Phase 2、Phase 3 的接线点见文末对应小节。上游以后再加内置技能时，这一行可能出现一次很小的合并冲突，保留双方条目即可。
 - **核心身份不动**：Android 包名（如 `org.agentos.assistant`、`org.lineageos.updater`）、Provider authority（如 `org.agentos.assistant.permissions`）、上游产品名 `TakuOS` 及其 SHA-256 锁定的品牌/OTA 契约全部保持上游原样，`apply-flavor.py --check` 会主动校验。
 - **私钥与托管地址不入仓**：仓库里只有公开的模板和默认值。
 
@@ -21,6 +21,9 @@ HaiPro OS 是基于开源 [Taku OS](https://github.com/Taku-OS/taku-os) 构建�
 | [`tests/test_apply_flavor.py`](tests/test_apply_flavor.py) | 主机端单元测试（`--check`、幂等性、核心包名保护、OTA 模板渲染、敏感信息扫描） |
 | [`bridge/`](bridge/README.md) | Phase 2：Mac / Linux 远端节点参考桥接服务（纯标准库，HMAC 验签、任务白名单、异步回执） |
 | [`tests/test_node_bridge.py`](tests/test_node_bridge.py) | 桥接服务单元与 HTTP 端到端测试（含与手机端共享的 HMAC 向量） |
+| [`miniapps/focus-timer.html`](miniapps/focus-timer.html) | Phase 3：内置示例小工具（黑白极简专注计时器，用 `haipro.storage` 持久化记录） |
+| [`brief/`](brief/README.md) | Phase 3：晨间简报的可配置定义 `daily-brief.json` 与校验/渲染脚本 `brief.py` |
+| [`tests/test_daily_brief.py`](tests/test_daily_brief.py) | 晨间简报定义校验与绑定渲染测试 |
 | [`../../system/assistant/assets/skills/haipro-personal-workflow/SKILL.md`](../../system/assistant/assets/skills/haipro-personal-workflow/SKILL.md) | 预装的个人助理工作流技能 |
 
 ## 运行 `apply-flavor.py`
@@ -83,5 +86,31 @@ Phase 2 在 Broker 中新增 HaiPro 自有模块（全部为新文件，上游�
 
 ```bash
 bash system/assistant/test-haipro-host.sh
+python3 -m unittest discover -s flavors/haipro/tests -p 'test_*.py'
+```
+
+## Phase 3：个人资产库、隔离小工具与晨间简报
+
+Phase 3 继续只增不改，核心逻辑全部在新文件中：
+
+- **个人动态资产库** `PersonalAssetStore`（`<runtime>/haipro/assets.json`，原子落盘、`0600`、损坏留存备份、重启恢复）：
+  - 动态事实 `assets/facts/upsert|list|retire`：按 `(domain, key)` 覆盖写入，旧值自动归档到 `history`（最多 20 条），`retire` 软失效、`validUntil` 到期自动失效；
+  - 人脉名片 `assets/cards/upsert|get|list|search|delete`：`name`、`relation`、`tags`、`channels`、`notes`、`interactions`（追加式、最多 100 条），多关键词检索；
+  - 常用地点 `assets/places/upsert|list|delete`：圆形区域，`id` 与 `location_arrival` 事件的 `placeId` 对齐，可按坐标反查所在地点。
+- **隔离小工具库** `MiniAppStore`（`<runtime>/haipro/miniapps/`，每个工具一个代码文件 + 一个存储文件，无共享索引）：
+  - `miniapps/publish|list|read|rollback|archive`，每次发布版本号自增、保留最近 5 个版本，回滚=把旧版本重新发布为新版本；
+  - HTML ≤ 256 KiB，拒绝 `<iframe`/`<frame`/`<object`/`<embed`/`<base`/`http-equiv`/`http://` 与控制字符；open-access 单次请求上限 48,000 字符，更大的页面先用 `miniapps/upload` 分块；
+  - 每个工具独立 KV：`miniapps/storage/get|set|delete|list`（单值 ≤ 128 KiB、≤ 256 个 key、总量 ≤ 1 MiB）。
+- **Mini Apps Panel**（`system/agent-app`）：侧栏「小工具」/ `taku-agent://mini-apps` 列出已发布工具；打开时在原生 `MiniAppActivity` WebView 沙箱中渲染（断网、无 Cookie/DOM 存储/文件访问/权限授予/新窗口/跳转），只暴露绑定到该工具 slug 的 `window.haipro.storage`，不接触任何宿主登录态或凭据。界面经签名网关的 `miniapps` 动作只能读取与操作存储，发布/回滚/归档仍归 Agent。
+- **晨间简报**：`brief/context` 一次返回活跃任务板、有效事实与待联系名片；[`brief/`](brief/README.md) 定义时间表与分区并渲染唯一一条只读、默认需确认的 Cron 绑定。
+
+权限与 Phase 2 相同：root/system/shell 直接可用，第三方 App 需 `taku.root`。完整协议、字段与错误码见 [`docs/haipro-phase3.md`](../../docs/haipro-phase3.md)。
+
+上游文件的接线改动（同步上游时可能的小冲突点）：`AgentOpenAccessPolicy.java` / `AgentOpenAccessProvider.java`（三个前缀）、`AgentGatewayProtocol.kt` / `AgentGatewayProvider.kt` / `agent-gateway.md`（`miniapps` 动作）、`system/agent-app` 的 `native/agent.ts`、`native/assistantRoute.ts`、`chat/ChatSidebar.tsx`、`chat/chatText.ts`、`components/AgentChatScreen.tsx`、`TakuAgentModule.kt` 与模块 `AndroidManifest.xml`，以及编译 `HaiproControl.java` 的主机测试脚本清单。
+
+```bash
+bash system/assistant/test-haipro-host.sh
+(cd system/agent-app && node --test src/panels/miniApps.test.mjs)
+python3 flavors/haipro/brief/brief.py --check
 python3 -m unittest discover -s flavors/haipro/tests -p 'test_*.py'
 ```

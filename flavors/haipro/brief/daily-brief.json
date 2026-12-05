@@ -1,0 +1,30 @@
+{
+  "schema": "haipro.daily-brief/1",
+  "id": "morning",
+  "label": "Morning brief",
+  "schedule": {
+    "cron": "30 7 * * 1-5",
+    "timeZone": "Asia/Shanghai"
+  },
+  "delivery": {
+    "authorization": "proposal",
+    "permissionMode": "readOnly",
+    "maxItems": 7,
+    "language": "auto"
+  },
+  "sources": {
+    "workItems": {"enabled": true, "maxItems": 10},
+    "facts": {"enabled": true, "domains": []},
+    "dueContacts": {"enabled": true, "days": 30},
+    "memory": {"enabled": true, "agendaDays": 1, "nudgeDays": 7, "nudgeLimit": 10},
+    "calendar": {"enabled": true}
+  },
+  "sections": [
+    {"id": "today", "title": "Today", "from": ["calendar", "memory.agenda"], "limit": 3},
+    {"id": "decide", "title": "Waiting for you", "from": ["workItems.waiting_user", "workItems.blocked"], "limit": 3},
+    {"id": "next", "title": "Next steps", "from": ["workItems.active"], "limit": 3},
+    {"id": "follow-up", "title": "Follow-ups", "from": ["memory.nudges"], "limit": 3},
+    {"id": "reach-out", "title": "Reach out", "from": ["dueContacts"], "limit": 2},
+    {"id": "facts", "title": "Good to know", "from": ["facts"], "limit": 2}
+  ]
+}

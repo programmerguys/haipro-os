@@ -24,6 +24,8 @@ test('other assistant links keep their own destinations and validated parameters
   assert.equal(open('taku-agent:///system-ai?section=constructor'), '/system-ai');
   assert.equal(open(`taku-agent:///workspaces?${lease}`), `/workspaces?${lease}`);
   assert.equal(open('taku-agent://plugin-market'), '/plugin-market');
+  assert.equal(open('taku-agent://mini-apps'), '/mini-apps');
+  assert.equal(open('taku-agent://mini-apps?slug=x'), '/mini-apps');
   assert.equal(open('taku-agent://proactive-events'), '/proactive-events');
   assert.equal(open('taku-agent:///proactive-events?source=calendar'), '/proactive-events?source=calendar');
   assert.equal(open('taku-agent:///proactive-events?source=../etc&source=calendar'), '/proactive-events');

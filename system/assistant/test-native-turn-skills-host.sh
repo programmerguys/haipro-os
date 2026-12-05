@@ -23,6 +23,8 @@ mkdir -p "$task_out/classes"
  system/assistant/broker/org/agentos/lab/HeartbeatEvaluator.java \
  system/assistant/broker/org/agentos/lab/RemoteNodeBridge.java \
  system/assistant/broker/org/agentos/lab/HaiproControl.java \
+ system/assistant/broker/org/agentos/lab/PersonalAssetStore.java \
+ system/assistant/broker/org/agentos/lab/MiniAppStore.java \
  system/assistant/broker/org/agentos/lab/DeviceContextGate.java \
  system/assistant/broker/org/agentos/lab/OneTimeCodeFilter.java \
  system/assistant/broker/org/agentos/lab/SensitiveAppPolicy.java \
