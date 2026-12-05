@@ -46,7 +46,7 @@ public final class HaiproRemoteBridgeTest {
     /** Records each request and answers with a fixed status. */
     static final class FakeNode implements RemoteNodeBridge.Transport {
         URI url; Map<String, String> headers; byte[] body; int status = 202; boolean offline;
-        public RemoteNodeBridge.Response post(URI url, Map<String, String> headers, byte[] body) throws IOException {
+        public RemoteNodeBridge.Response send(String method, URI url, Map<String, String> headers, byte[] body) throws IOException {
             if (offline) throw new IOException("connection refused");
             this.url = url; this.headers = new HashMap<>(headers); this.body = body;
             return new RemoteNodeBridge.Response(status, "{\"accepted\":true}");

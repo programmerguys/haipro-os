@@ -6,7 +6,7 @@ HaiPro OS 是基于开源 [Taku OS](https://github.com/Taku-OS/taku-os) 构建�
 
 设计原则：
 
-- **只增不改**：定制内容集中在 `flavors/haipro/`，Phase 1 对上游文件的唯一改动是在 [`AgentSkills.java`](../../system/assistant/broker/org/agentos/lab/AgentSkills.java) 的内置列表末尾追加一项（以及对应测试）；Phase 2、Phase 3 的接线点见文末对应小节。上游以后再加内置技能时，这一行可能出现一次很小的合并冲突，保留双方条目即可。
+- **只增不改**：定制内容集中在 `flavors/haipro/`，Phase 1 对上游文件的唯一改动是在 [`AgentSkills.java`](../../system/assistant/broker/org/agentos/lab/AgentSkills.java) 的内置列表末尾追加一项（以及对应测试）；Phase 2–4 的接线点见文末对应小节。上游以后再加内置技能时，这一行可能出现一次很小的合并冲突，保留双方条目即可。
 - **核心身份不动**：Android 包名（如 `org.agentos.assistant`、`org.lineageos.updater`）、Provider authority（如 `org.agentos.assistant.permissions`）、上游产品名 `TakuOS` 及其 SHA-256 锁定的品牌/OTA 契约全部保持上游原样，`apply-flavor.py --check` 会主动校验。
 - **私钥与托管地址不入仓**：仓库里只有公开的模板和默认值。
 
@@ -21,6 +21,7 @@ HaiPro OS 是基于开源 [Taku OS](https://github.com/Taku-OS/taku-os) 构建�
 | [`tests/test_apply_flavor.py`](tests/test_apply_flavor.py) | 主机端单元测试（`--check`、幂等性、核心包名保护、OTA 模板渲染、敏感信息扫描） |
 | [`bridge/`](bridge/README.md) | Phase 2：Mac / Linux 远端节点参考桥接服务（纯标准库，HMAC 验签、任务白名单、异步回执） |
 | [`tests/test_node_bridge.py`](tests/test_node_bridge.py) | 桥接服务单元与 HTTP 端到端测试（含与手机端共享的 HMAC 向量） |
+| [`tests/test_node_bridge_events.py`](tests/test_node_bridge_events.py) | Phase 4：持久游标事件队列、签名拉取/写入、受控任务模板执行器测试 |
 | [`miniapps/focus-timer.html`](miniapps/focus-timer.html) | Phase 3：内置示例小工具（黑白极简专注计时器，用 `haipro.storage` 持久化记录） |
 | [`brief/`](brief/README.md) | Phase 3：晨间简报的可配置定义 `daily-brief.json` 与校验/渲染脚本 `brief.py` |
 | [`tests/test_daily_brief.py`](tests/test_daily_brief.py) | 晨间简报定义校验与绑定渲染测试 |
@@ -112,5 +113,18 @@ Phase 3 继续只增不改，核心逻辑全部在新文件中：
 bash system/assistant/test-haipro-host.sh
 (cd system/agent-app && node --test src/panels/miniApps.test.mjs)
 python3 flavors/haipro/brief/brief.py --check
+python3 -m unittest discover -s flavors/haipro/tests -p 'test_*.py'
+```
+
+## Phase 4：Taku Connect 跨网传输、持久事件拉取与受控异步派活
+
+- **Connect 传输层** `ConnectRelayTransport`（新文件）：手机 P-256 设备密钥（`<runtime>/haipro/connect/identity.json`，`0600`，私钥不经任何接口返回）、RFC 9449 ES256 DPoP proof、session-bootstrap → exchange、内存会话缓存与剩余 ≤120 秒自动续期、401 重新引导重试一次。
+- **远端节点桥扩展**：节点可配置 `"transport": "connect"`（`controlPlaneUrl` 仅 `https://`、`machineId`、`target`、`accountTokenFile`，禁止明文 token），`remote/dispatch` 与 `remote/events/poll` 透明经 Connect 转发，原有 HMAC 端到端签名不变；新增 `remote/connect/identity`（公钥 JWK / 配对状态 / 注册）与 `remote/events/poll`（持久游标拉取，逐条送入 `remote/ingest` 同一验签去重入总线流程，可配 `pollSeconds` 后台拉取）。
+- **Mac 桥接服务**：默认只监听 `127.0.0.1`；SQLite 持久游标事件队列（`GET /v1/events`、`POST /v1/events/emit`、`emit` 子命令）；默认回执入队；`template.run` 受控异步任务模板（本地配置、默认关闭、目录白名单、超时与输出截断、并发上限）。
+
+权限与之前相同（`remote/*` 已在 Phase 2 路由并由 `taku.root` 门控），本阶段没有新增上游接线点，只在编译 `RemoteNodeBridge.java` 的主机测试脚本清单中加入 `ConnectRelayTransport.java`；`apply-flavor.py` 的敏感信息扫描不再把回环地址本身当作内网地址。完整协议见 [`docs/haipro-phase4.md`](../../docs/haipro-phase4.md)，Mac 端挂接与配对流程见 [`bridge/README.md`](bridge/README.md)。
+
+```bash
+bash system/assistant/test-haipro-host.sh
 python3 -m unittest discover -s flavors/haipro/tests -p 'test_*.py'
 ```

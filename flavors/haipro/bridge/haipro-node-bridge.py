@@ -8,10 +8,20 @@ the phone's broker hand it small asynchronous tasks:
 * ``POST /v1/tasks/dispatch``    HMAC-verified task from the phone; answers 202
                                  at once and runs the task in the background.
 * ``GET  /v1/tasks/<taskId>``    signed status/result read for polling.
+* ``GET  /v1/events?after=<seq>&limit=<n>``
+                                 signed pull of the durable event queue; the
+                                 answer itself is signed (method ``RESPONSE``).
+* ``POST /v1/events/emit``       signed write of one connector event (GitHub,
+                                 mail, chat scripts on this machine) into the queue.
 
 Every finished task produces a signed receipt for the phone's ``remote/ingest``
-call. Receipts are delivered over ``adb`` (``--deliver adb``) or written to an
-owner-only outbox directory (``--deliver outbox``, the default) for later push.
+call. By default (``--deliver queue``) receipts go into the same durable queue
+(SQLite, owner-only, survives restarts) that the phone pulls with
+``remote/events/poll``, directly or through a Taku Connect relay. ``--deliver
+adb`` and ``--deliver outbox`` keep the Phase 2 push paths.
+
+The server listens on ``127.0.0.1`` only by default: it is meant to be the
+loopback target of a ``taku-connect`` daemon (or a TLS reverse proxy).
 
 Signature scheme, identical to ``RemoteNodeBridge.java`` on the phone::
 
@@ -21,10 +31,14 @@ Signature scheme, identical to ``RemoteNodeBridge.java`` on the phone::
 
 Each ``eventId`` is accepted once (replay guard kept past the time window).
 
-Safety boundary: only the tasks named with ``--tasks`` run, all of them read-only:
-``echo``, ``system.status``, ``notes.search`` (inside ``--notes-dir`` only) and
+Safety boundary: only the tasks named with ``--tasks`` run: ``echo``,
+``system.status``, ``notes.search`` (inside ``--notes-dir`` only),
 ``command.run`` (only operator-defined argv lists from ``--commands-file``; no
-shell, no caller-supplied arguments, bounded time and output).
+shell, no caller-supplied arguments, bounded time and output) and
+``template.run`` (only templates explicitly enabled in the owner's local
+``--templates-file``: fixed argv, working directory inside the template's
+allowlist, per-template timeout and output cap, at most ``--max-running`` at
+once). ``template.run`` is off unless both the task and a template are enabled.
 
 The shared secret is read from ``--secret-file`` (must be owner-only) or the
 ``HAIPRO_NODE_SECRET`` environment variable. It is never logged, never sent and
@@ -42,11 +56,16 @@ import re
 import secrets
 import shlex
 import shutil
+import signal
+import sqlite3
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+import urllib.error
+import urllib.request
 import uuid
 
 VERSION = 1
@@ -57,13 +76,24 @@ MAX_BODY_BYTES = 65536
 MAX_RESULT_CHARS = 4000
 DISPATCH_PATH = "/v1/tasks/dispatch"
 INGEST_PATH = "/v1/ingest"
+EVENTS_PATH = "/v1/events"
+EMIT_PATH = "/v1/events/emit"
+RESPONSE_METHOD = "RESPONSE"
+MAX_PAGE = 100
+MAX_PAGE_BYTES = 48_000          # The phone reads at most 64 KiB per answer.
+MAX_EVENT_BYTES = 12_000         # The phone accepts ingest bodies up to 16384 characters.
+EVENTS_QUERY = re.compile(r"after=([0-9]{1,15})(?:&limit=([0-9]{1,3}))?\Z")
+TEMPLATE_SCHEMA = "haipro.node-templates/1"
+MAX_TEMPLATE_TIMEOUT = 3600
+MAX_TEMPLATE_OUTPUT = 1_048_576
+RECEIPT_OUTPUT_CHARS = 2000
 OPEN_ACCESS_URI = "content://org.agentos.assistant.open-access"
 NODE_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}\Z")
 TASK_NAME = re.compile(r"[a-z][a-z0-9_.-]{0,63}\Z")
 TASK_ID = re.compile(r"rt_[0-9a-f]{24}\Z")
 EVENT_ID = re.compile(r"[A-Za-z0-9_.:-]{8,128}\Z")
 TOPIC = re.compile(r"[a-z][a-z0-9_.-]{0,63}\Z")
-BUILTIN_TASKS = ("echo", "system.status", "notes.search", "command.run")
+BUILTIN_TASKS = ("echo", "system.status", "notes.search", "command.run", "template.run")
 
 
 class BridgeError(Exception):
@@ -203,7 +233,122 @@ def task_command_run(config, task_input):
             "status": "completed" if completed.returncode == 0 else "failed"}
 
 
-TASKS = {"echo": task_echo, "system.status": task_system_status, "notes.search": task_notes_search, "command.run": task_command_run}
+def template_plan(config, task_input):
+    """Validate a template.run request against the owner's templates; returns (template, cwd)."""
+    if not isinstance(task_input, dict) or set(task_input) - {"template", "cwd"}:
+        raise BridgeError("INPUT_INVALID")
+    template = (config.get("templates") or {}).get(str(task_input.get("template", "")))
+    if template is None:
+        raise BridgeError("TEMPLATE_NOT_ALLOWED", 403)
+    requested = task_input.get("cwd", template["defaultCwd"])
+    if not isinstance(requested, str) or not os.path.isabs(requested) or len(requested) > 1024:
+        raise BridgeError("CWD_NOT_ALLOWED", 403)
+    cwd = os.path.realpath(requested)  # Symlinks cannot leave the allowlist.
+    if not any(cwd == root or cwd.startswith(root.rstrip(os.sep) + os.sep) for root in template["allowedCwds"]) or not os.path.isdir(cwd):
+        raise BridgeError("CWD_NOT_ALLOWED", 403)
+    return template, cwd
+
+
+def child_environment(environ=None):
+    """The executor's environment: the bridge's own, minus every HAIPRO_* variable (the shared secret)."""
+    environ = os.environ if environ is None else environ
+    return {key: value for key, value in environ.items() if not key.startswith("HAIPRO_")}
+
+
+def task_template_run(config, task_input):
+    template, cwd = template_plan(config, task_input)
+    limit = template["maxOutputBytes"]
+    started = time.time()
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        process = subprocess.Popen(template["argv"], cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                   shell=False, start_new_session=True, env=child_environment())
+        timed_out = False
+        try:
+            code = process.wait(timeout=template["timeoutSeconds"])
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            try:
+                os.killpg(process.pid, signal.SIGKILL)  # The whole process group, not only the leader.
+            except (ProcessLookupError, PermissionError):
+                pass
+            code = process.wait()
+
+        def tail(handle, cap):
+            size = handle.seek(0, os.SEEK_END)
+            handle.seek(max(0, size - cap))
+            return handle.read(cap).decode("utf-8", errors="replace"), size
+
+        stdout, stdout_bytes = tail(out, limit)
+        stderr, stderr_bytes = tail(err, min(limit, 16_384))
+    data = {"template": task_input.get("template"), "cwd": cwd, "exitCode": code, "timedOut": timed_out,
+            "durationMs": int((time.time() - started) * 1000), "stdoutBytes": stdout_bytes, "stderrBytes": stderr_bytes,
+            "truncated": stdout_bytes > limit, "stdoutTail": stdout[-RECEIPT_OUTPUT_CHARS:], "stderrTail": stderr[-500:]}
+    if timed_out:
+        summary = "{} timed out after {} s".format(data["template"], template["timeoutSeconds"])
+    else:
+        summary = "{} exited {}".format(data["template"], code)
+    return {"summary": summary, "data": data, "status": "completed" if code == 0 and not timed_out else "failed",
+            "output": stdout}
+
+
+TASKS = {"echo": task_echo, "system.status": task_system_status, "notes.search": task_notes_search, "command.run": task_command_run,
+         "template.run": task_template_run}
+
+
+def owner_only(path, code):
+    """Refuse a configuration file other users could change."""
+    mode = path.stat().st_mode
+    if mode & (stat.S_IWGRP | stat.S_IWOTH):
+        raise BridgeError(code)
+
+
+def load_templates(path):
+    """The owner's local task templates (never in the repository). Only "enabled": true entries are returned.
+
+    {"schema": "haipro.node-templates/1", "templates": {"repo-test": {"enabled": true,
+      "argv": ["/usr/bin/make", "test"], "allowedCwds": ["/srv/src/app"], "defaultCwd": "/srv/src/app",
+      "timeoutSeconds": 600, "maxOutputBytes": 65536, "description": "..."}}}
+    """
+    if not path:
+        return {}
+    path = pathlib.Path(path)
+    if not path.is_file():
+        raise BridgeError("TEMPLATES_MISSING")
+    owner_only(path, "TEMPLATES_PERMISSIONS")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError:
+        raise BridgeError("TEMPLATES_INVALID")
+    if not isinstance(data, dict) or data.get("schema") != TEMPLATE_SCHEMA or not isinstance(data.get("templates"), dict):
+        raise BridgeError("TEMPLATES_INVALID")
+    allowed_keys = {"enabled", "argv", "allowedCwds", "defaultCwd", "timeoutSeconds", "maxOutputBytes", "description"}
+    templates = {}
+    for name, raw in data["templates"].items():
+        if not TASK_NAME.match(name) or not isinstance(raw, dict) or set(raw) - allowed_keys:
+            raise BridgeError("TEMPLATES_INVALID:" + str(name)[:64])
+        if raw.get("enabled") is not True:
+            continue  # Off unless the owner says otherwise, entry by entry.
+        argv = raw.get("argv")
+        if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv) or not os.path.isabs(argv[0]):
+            raise BridgeError("TEMPLATES_INVALID:" + name)
+        roots = raw.get("allowedCwds")
+        if not isinstance(roots, list) or not roots or not all(isinstance(r, str) and os.path.isabs(r) and os.path.isdir(r) for r in roots):
+            raise BridgeError("TEMPLATES_INVALID:" + name)
+        roots = [os.path.realpath(r) for r in roots]
+        if any(r == os.sep for r in roots):
+            raise BridgeError("TEMPLATES_INVALID:" + name)  # The whole filesystem is not an allowlist.
+        timeout = raw.get("timeoutSeconds", 300)
+        output = raw.get("maxOutputBytes", 65_536)
+        if not isinstance(timeout, int) or isinstance(timeout, bool) or not 1 <= timeout <= MAX_TEMPLATE_TIMEOUT:
+            raise BridgeError("TEMPLATES_INVALID:" + name)
+        if not isinstance(output, int) or isinstance(output, bool) or not 1024 <= output <= MAX_TEMPLATE_OUTPUT:
+            raise BridgeError("TEMPLATES_INVALID:" + name)
+        default = os.path.realpath(raw.get("defaultCwd", roots[0])) if isinstance(raw.get("defaultCwd", roots[0]), str) else None
+        if default is None or not any(default == r or default.startswith(r + os.sep) for r in roots):
+            raise BridgeError("TEMPLATES_INVALID:" + name)
+        templates[name] = {"argv": list(argv), "allowedCwds": roots, "defaultCwd": default, "timeoutSeconds": timeout,
+                           "maxOutputBytes": output, "description": clip(str(raw.get("description", "")), 200)}
+    return templates
 
 
 def load_commands(path):
@@ -225,12 +370,87 @@ def load_commands(path):
 
 # ---------------------------------------------------------------- receipts and delivery
 
-def ingest_request(node_id, secret, event, now=None):
-    """The `remote/ingest` argument for one event: the exact signed body plus its headers."""
-    body = json.dumps(event, separators=(",", ":"), ensure_ascii=False)
+def event_body(event):
+    return json.dumps(event, separators=(",", ":"), ensure_ascii=False)
+
+
+def signed_body(node_id, secret, body, now=None):
+    """The `remote/ingest` argument for an already serialized event body."""
     timestamp = str(int(time.time() if now is None else now))
     return {"nodeId": node_id, "timestamp": timestamp, "body": body,
             "signature": signature(secret, timestamp, "POST", INGEST_PATH, body.encode("utf-8"))}
+
+
+def ingest_request(node_id, secret, event, now=None):
+    """The `remote/ingest` argument for one event: the exact signed body plus its headers."""
+    return signed_body(node_id, secret, event_body(event), now)
+
+
+class EventQueue:
+    """Durable, strictly increasing event log the phone pulls with a cursor (SQLite, owner-only).
+
+    ``seq`` comes from SQLite AUTOINCREMENT, so it never goes backwards or repeats, also after old rows
+    are pruned or the bridge restarts. ``eventId`` is unique: emitting the same ID again returns the
+    existing ``seq`` (idempotent retries). Each append is one transaction with ``synchronous=FULL``.
+    """
+
+    def __init__(self, path, retain=10_000, clock=time.time):
+        self.path = pathlib.Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        os.chmod(str(self.path.parent), 0o700)
+        if not self.path.exists():
+            os.close(os.open(str(self.path), os.O_WRONLY | os.O_CREAT, 0o600))
+        os.chmod(str(self.path), 0o600)
+        self.retain = max(100, int(retain))
+        self.clock = clock
+        self.lock = threading.Lock()
+        self.db = sqlite3.connect(str(self.path), check_same_thread=False, isolation_level=None)
+        self.db.execute("PRAGMA synchronous=FULL")
+        self.db.execute("CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL UNIQUE,"
+                        " body TEXT NOT NULL, created_at INTEGER NOT NULL)")
+
+    def append(self, event):
+        """Store one event; returns (seq, duplicate)."""
+        body = event_body(event)
+        if len(body.encode("utf-8")) > MAX_EVENT_BYTES:
+            raise BridgeError("EVENT_TOO_LARGE", 413)
+        with self.lock:
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                row = self.db.execute("SELECT seq FROM events WHERE event_id = ?", (event["eventId"],)).fetchone()
+                if row:
+                    self.db.execute("COMMIT")
+                    return row[0], True
+                seq = self.db.execute("INSERT INTO events (event_id, body, created_at) VALUES (?, ?, ?)",
+                                      (event["eventId"], body, int(self.clock()))).lastrowid
+                self.db.execute("DELETE FROM events WHERE seq <= ?", (seq - self.retain,))
+                self.db.execute("COMMIT")
+                return seq, False
+            except BaseException:
+                self.db.execute("ROLLBACK")
+                raise
+
+    def head(self):
+        with self.lock:
+            row = self.db.execute("SELECT seq FROM sqlite_sequence WHERE name = 'events'").fetchone()
+        return row[0] if row else 0
+
+    def page(self, after, limit):
+        """Events after ``after`` (at most ``limit`` and about MAX_PAGE_BYTES), plus the head sequence."""
+        with self.lock:
+            rows = self.db.execute("SELECT seq, body FROM events WHERE seq > ? ORDER BY seq LIMIT ?", (after, limit)).fetchall()
+            head = self.db.execute("SELECT seq FROM sqlite_sequence WHERE name = 'events'").fetchone()
+        out, size = [], 0
+        for seq, body in rows:
+            size += len(body.encode("utf-8")) + 200
+            if out and size > MAX_PAGE_BYTES:
+                break
+            out.append((seq, body))
+        return out, head[0] if head else 0
+
+    def close(self):
+        with self.lock:
+            self.db.close()
 
 
 def adb_command(request, serial=None, adb="adb"):
@@ -244,7 +464,7 @@ def adb_command(request, serial=None, adb="adb"):
 
 
 class Deliverer:
-    def __init__(self, mode="outbox", outbox=None, serial=None, runner=subprocess.run):
+    def __init__(self, mode="queue", outbox=None, serial=None, runner=subprocess.run):
         self.mode = mode
         self.outbox = pathlib.Path(outbox) if outbox else None
         self.serial = serial
@@ -273,7 +493,8 @@ class Deliverer:
 # ---------------------------------------------------------------- node
 
 class Node:
-    def __init__(self, node_id, secret, tasks, deliverer, notes_dir=None, commands=None, clock=time.time):
+    def __init__(self, node_id, secret, tasks, deliverer, notes_dir=None, commands=None, clock=time.time,
+                 queue=None, templates=None, max_running=2):
         if not NODE_ID.match(node_id or ""):
             raise BridgeError("NODE_ID_INVALID")
         unknown = [t for t in tasks if t not in TASKS]
@@ -281,18 +502,25 @@ class Node:
             raise BridgeError("TASK_UNKNOWN:" + ",".join(unknown))
         if "command.run" in tasks and not commands:
             raise BridgeError("COMMANDS_REQUIRED")
+        if "template.run" in tasks and not templates:
+            raise BridgeError("TEMPLATES_REQUIRED")
+        if getattr(deliverer, "mode", None) == "queue" and queue is None:
+            raise BridgeError("QUEUE_REQUIRED")
         self.node_id = node_id
         self.secret = secret
         self.tasks = tuple(tasks)
         self.deliverer = deliverer
-        self.config = {"notes_dir": notes_dir, "commands": commands or {}}
+        self.config = {"notes_dir": notes_dir, "commands": commands or {}, "templates": templates or {}}
+        self.queue = queue
+        self.running = threading.BoundedSemaphore(max(1, int(max_running)))
         self.clock = clock
         self.guard = ReplayGuard(clock)
         self.results = {}
         self.lock = threading.Lock()
 
     def health(self):
-        return {"ok": True, "node": self.node_id, "tasks": list(self.tasks), "version": VERSION}
+        return {"ok": True, "node": self.node_id, "tasks": list(self.tasks), "version": VERSION,
+                "eventQueue": self.queue is not None, "templates": len(self.config["templates"])}
 
     def check(self, headers, method, path, body):
         if headers.get("X-HaiPro-Node", self.node_id) != self.node_id:
@@ -318,14 +546,32 @@ class Node:
         task_input = request.get("input") or {}
         if not isinstance(task_input, dict):
             raise BridgeError("INPUT_INVALID")
+        limited = task == "template.run"
+        if limited:
+            template_plan(self.config, task_input)  # Refuse a bad template or directory now, not in a receipt.
         if not self.guard.accept(event_id):
             return 200, {"accepted": True, "duplicate": True, "taskId": task_id}
+        if limited and not self.running.acquire(blocking=False):
+            with self.guard.lock:
+                self.guard.seen.pop(event_id, None)  # Let the phone retry the same task later.
+            raise BridgeError("BUSY", 429)
         with self.lock:
             self.results[task_id] = {"taskId": task_id, "task": task, "status": "running", "acceptedAt": int(self.clock())}
-        if background:
-            threading.Thread(target=self.run, args=(task_id, task, task_input), daemon=True).start()
+        if limited:
+            run = self.run
+
+            def bounded(*args):
+                try:
+                    run(*args)
+                finally:
+                    self.running.release()
+            target = bounded
         else:
-            self.run(task_id, task, task_input)
+            target = self.run
+        if background:
+            threading.Thread(target=target, args=(task_id, task, task_input), daemon=True).start()
+        else:
+            target(task_id, task, task_input)
         return 202, {"accepted": True, "taskId": task_id}
 
     def run(self, task_id, task, task_input):
@@ -333,6 +579,9 @@ class Node:
             outcome = TASKS[task](self.config, task_input)
             status = outcome.get("status", "completed")
             summary, data = outcome.get("summary", ""), outcome.get("data", {})
+            if "output" in outcome:
+                with self.lock:  # The full captured output stays on this machine (GET /v1/tasks/<id>).
+                    self.results[task_id]["output"] = outcome["output"]
         except BridgeError as error:
             status, summary, data = "failed", error.code, {"error": error.code}
         except Exception as error:  # A task bug must still produce a receipt.
@@ -342,13 +591,62 @@ class Node:
         with self.lock:
             self.results[task_id].update({"status": status, "summary": receipt["summary"], "data": data, "finishedAt": int(self.clock())})
         try:
-            where = self.deliverer.deliver(ingest_request(self.node_id, self.secret, receipt, self.clock()))
+            if getattr(self.deliverer, "mode", None) == "queue":
+                if len(event_body(receipt).encode("utf-8")) > MAX_EVENT_BYTES:
+                    receipt["data"] = {"dataDropped": True}
+                where = "queue:{}".format(self.queue.append(receipt)[0])
+            else:
+                where = self.deliverer.deliver(ingest_request(self.node_id, self.secret, receipt, self.clock()))
             with self.lock:
                 self.results[task_id]["delivery"] = where if where != "none" else "none"
         except BridgeError as error:
             with self.lock:
                 self.results[task_id]["delivery"] = "failed:" + error.code
         return receipt
+
+    def events(self, headers, raw_path):
+        """Signed page of the queue after a cursor; the whole answer is signed for the phone."""
+        if self.queue is None:
+            raise BridgeError("QUEUE_DISABLED", 404)
+        self.check(headers, "GET", raw_path, b"")
+        match = EVENTS_QUERY.match(raw_path.partition("?")[2])
+        if not raw_path.startswith(EVENTS_PATH + "?") or not match:
+            raise BridgeError("QUERY_INVALID")
+        after, limit = int(match.group(1)), int(match.group(2) or 50)
+        if not 1 <= limit <= MAX_PAGE:
+            raise BridgeError("QUERY_INVALID")
+        rows, head = self.queue.page(after, limit)
+        now = self.clock()
+        events = []
+        for seq, body in rows:
+            item = signed_body(self.node_id, self.secret, body, now)  # Signed at serve time: fresh inside the window.
+            events.append({"seq": seq, "timestamp": item["timestamp"], "body": body, "signature": item["signature"]})
+        next_cursor = events[-1]["seq"] if events else after
+        payload = json.dumps({"node": self.node_id, "after": after, "events": events, "nextCursor": next_cursor, "head": head},
+                             separators=(",", ":"), ensure_ascii=False)
+        timestamp = str(int(now))
+        return {"payload": payload, "timestamp": timestamp,
+                "signature": signature(self.secret, timestamp, RESPONSE_METHOD, raw_path, payload.encode("utf-8"))}
+
+    def emit(self, headers, body):
+        """One connector event from a local adapter into the queue (signed like every other call)."""
+        if self.queue is None:
+            raise BridgeError("QUEUE_DISABLED", 404)
+        if len(body) > MAX_BODY_BYTES:
+            raise BridgeError("BODY_TOO_LARGE", 413)
+        self.check(headers, "POST", EMIT_PATH, body)
+        try:
+            request = json.loads(body.decode("utf-8"))
+        except ValueError:
+            raise BridgeError("BODY_INVALID")
+        if not isinstance(request, dict) or set(request) - {"topic", "summary", "data", "eventId"}:
+            raise BridgeError("BODY_INVALID")
+        # Without an explicit ID, the ID comes from the request signature: a replayed request stays one event.
+        event_id = request.get("eventId") or "evt-" + hashlib.sha256((headers.get("X-HaiPro-Signature") or "").encode("utf-8")).hexdigest()[:32]
+        event = connector_event(self.node_id, str(request.get("topic", "")), str(request.get("summary", "")),
+                                request.get("data", {}), event_id)
+        seq, duplicate = self.queue.append(event)
+        return {"queued": True, "seq": seq, "eventId": event["eventId"], "duplicate": duplicate}
 
     def status(self, headers, task_id):
         self.check(headers, "GET", "/v1/tasks/" + task_id, b"")
@@ -379,6 +677,8 @@ def make_handler(node):
             try:
                 if self.path == "/health":
                     return self.reply(200, node.health())
+                if self.path == EVENTS_PATH or self.path.startswith(EVENTS_PATH + "?"):
+                    return self.reply(200, node.events(self.headers, self.path))
                 if self.path.startswith("/v1/tasks/"):
                     task_id = self.path[len("/v1/tasks/"):]
                     if not TASK_ID.match(task_id):
@@ -390,12 +690,15 @@ def make_handler(node):
 
         def do_POST(self):
             try:
-                if self.path != DISPATCH_PATH:
+                if self.path not in (DISPATCH_PATH, EMIT_PATH):
                     return self.reply(404, {"error": "NOT_FOUND"})
                 length = int(self.headers.get("Content-Length") or 0)
                 if length <= 0 or length > MAX_BODY_BYTES:
                     raise BridgeError("BODY_TOO_LARGE", 413)
-                status, payload = node.dispatch(self.headers, self.rfile.read(length))
+                body = self.rfile.read(length)
+                if self.path == EMIT_PATH:
+                    return self.reply(200, node.emit(self.headers, body))
+                status, payload = node.dispatch(self.headers, body)
                 self.reply(status, payload)
             except BridgeError as error:
                 self.reply(error.status, {"error": error.code})
@@ -413,12 +716,18 @@ def build_parser():
     parser.add_argument("--secret-file", default=os.environ.get("HAIPRO_NODE_SECRET_FILE"), help="owner-only file with the shared secret")
     commands = parser.add_subparsers(dest="command", required=True)
     serve = commands.add_parser("serve", help="run the HTTP bridge")
-    serve.add_argument("--bind", default="localhost", help="listen address (default localhost; front it with TLS or a private overlay network)")
+    serve.add_argument("--bind", default="127.0.0.1", help="listen address (default 127.0.0.1: the loopback target of a taku-connect daemon or a TLS proxy)")
     serve.add_argument("--port", type=int, default=8787)
     serve.add_argument("--tasks", default="echo,system.status", help="comma-separated allowlist from: " + ", ".join(BUILTIN_TASKS))
     serve.add_argument("--notes-dir", help="root folder for notes.search (read-only)")
     serve.add_argument("--commands-file", help="JSON {name: [absolute argv]} for command.run")
-    serve.add_argument("--deliver", choices=("outbox", "adb", "none"), default="outbox")
+    serve.add_argument("--templates-file", help="owner's local JSON task templates for template.run (keep it out of any repository)")
+    serve.add_argument("--max-running", type=int, default=2, help="template.run tasks allowed at once (default 2)")
+    serve.add_argument("--deliver", choices=("queue", "outbox", "adb", "none"), default="queue",
+                       help="where receipts go (default queue: the phone pulls them with remote/events/poll)")
+    serve.add_argument("--state-dir", default=os.path.join(os.path.expanduser("~"), ".haipro-bridge"),
+                       help="owner-only directory for the durable event queue (events.sqlite3)")
+    serve.add_argument("--events-retain", type=int, default=10_000, help="events kept in the queue (oldest pruned)")
     serve.add_argument("--outbox-dir", default=os.path.join(os.path.expanduser("~"), ".haipro-bridge", "outbox"))
     serve.add_argument("--adb-serial", help="adb device serial for --deliver adb")
     push = commands.add_parser("push", help="send one signed connector event to the phone")
@@ -428,6 +737,12 @@ def build_parser():
     push.add_argument("--event-id", help="stable ID for idempotent retries (default: random)")
     push.add_argument("--adb-serial")
     push.add_argument("--print", action="store_true", help="print the adb command instead of running it")
+    emit = commands.add_parser("emit", help="queue one connector event on the running bridge (for local adapter scripts)")
+    emit.add_argument("--topic", required=True)
+    emit.add_argument("--summary", default="")
+    emit.add_argument("--data", default="{}", help="JSON object attached to the event")
+    emit.add_argument("--event-id", help="stable ID for idempotent retries (default: derived from the request)")
+    emit.add_argument("--bridge-url", default="http://127.0.0.1:8787", help="the local bridge (default http://127.0.0.1:8787)")
     flush = commands.add_parser("flush", help="push receipts waiting in the outbox over adb")
     flush.add_argument("--outbox-dir", default=os.path.join(os.path.expanduser("~"), ".haipro-bridge", "outbox"))
     flush.add_argument("--adb-serial")
@@ -444,6 +759,37 @@ def connector_event(node_id, topic, summary, data, event_id=None):
     if not EVENT_ID.match(event_id):
         raise BridgeError("EVENT_ID_INVALID")
     return {"eventId": event_id, "kind": "event", "node": node_id, "topic": topic, "summary": clip(summary, 1000), "data": data}
+
+
+def emit_request(node_id, secret, topic, summary, data, event_id=None, now=None):
+    """(body, headers) for POST /v1/events/emit; validated locally first."""
+    connector_event(node_id, topic, summary, data, event_id or "evt-placeholder")
+    request = {"topic": topic, "summary": summary, "data": data}
+    if event_id:
+        request["eventId"] = event_id
+    body = json.dumps(request, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    timestamp = str(int(time.time() if now is None else now))
+    return body, {"Content-Type": "application/json", "X-HaiPro-Node": node_id, "X-HaiPro-Timestamp": timestamp,
+                  "X-HaiPro-Signature": signature(secret, timestamp, "POST", EMIT_PATH, body)}
+
+
+def post_emit(url, body, headers, opener=urllib.request.urlopen):
+    if not re.fullmatch(r"https?://[A-Za-z0-9.\-\[\]:]+", url):
+        raise BridgeError("BRIDGE_URL_INVALID")
+    request = urllib.request.Request(url + EMIT_PATH, data=body, headers=headers, method="POST")
+    try:
+        with opener(request, timeout=10) as response:
+            return json.loads(response.read(65536).decode("utf-8"))
+    except urllib.error.HTTPError as error:
+        try:
+            code = json.loads(error.read(4096).decode("utf-8")).get("error", "HTTP_{}".format(error.code))
+        except ValueError:
+            code = "HTTP_{}".format(error.code)
+        finally:
+            error.close()
+        raise BridgeError(code, error.code)
+    except OSError:
+        raise BridgeError("BRIDGE_UNREACHABLE", 502)
 
 
 def main(argv=None):
@@ -464,6 +810,11 @@ def main(argv=None):
             Deliverer("adb", serial=args.adb_serial).deliver(request)
             print("delivered " + json.loads(request["body"])["eventId"])
             return 0
+        if args.command == "emit":
+            body, headers = emit_request(args.node_id, secret, args.topic, args.summary, json.loads(args.data), args.event_id)
+            result = post_emit(args.bridge_url.rstrip("/"), body, headers)
+            print("queued {} as seq {}{}".format(result.get("eventId"), result.get("seq"), " (duplicate)" if result.get("duplicate") else ""))
+            return 0
         if args.command == "flush":
             outbox = pathlib.Path(args.outbox_dir)
             deliverer = Deliverer("adb", serial=args.adb_serial)
@@ -473,10 +824,15 @@ def main(argv=None):
                 print("delivered " + path.stem)
             return 0
         tasks = [t.strip() for t in args.tasks.split(",") if t.strip()]
+        queue = EventQueue(os.path.join(args.state_dir, "events.sqlite3"), args.events_retain)
         node = Node(args.node_id, secret, tasks, Deliverer(args.deliver, args.outbox_dir, args.adb_serial),
-                    notes_dir=args.notes_dir, commands=load_commands(args.commands_file))
+                    notes_dir=args.notes_dir, commands=load_commands(args.commands_file), queue=queue,
+                    templates=load_templates(args.templates_file) if "template.run" in tasks else {}, max_running=args.max_running)
         server = http.server.ThreadingHTTPServer((args.bind, args.port), make_handler(node))
-        sys.stderr.write("HaiPro node bridge '{}' on {}:{} tasks={}\n".format(node.node_id, args.bind, args.port, ",".join(node.tasks)))
+        if args.bind not in ("127.0.0.1", "::1", "localhost"):
+            sys.stderr.write("warning: listening on {} (not loopback); put TLS in front of it\n".format(args.bind))
+        sys.stderr.write("HaiPro node bridge '{}' on {}:{} tasks={} templates={}\n".format(
+            node.node_id, args.bind, args.port, ",".join(node.tasks), ",".join(sorted(node.config["templates"])) or "-"))
         server.serve_forever()
         return 0
     except BridgeError as error:

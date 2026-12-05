@@ -23,8 +23,11 @@ import org.json.JSONObject;
  *
  * <p>State lives under {@code <runtime>/haipro/} as owner-only files: {@code workitems.json} (board and
  * heartbeat), {@code remote.json} (dispatches and replay guard) and the root-written node config
- * {@code remote-nodes.json}, {@code assets.json} (facts, cards, places) and the {@code miniapps/} directory
- * (one file per app plus one per app's storage). A heartbeat timer checks the cron schedule every 15 seconds.
+ * {@code remote-nodes.json}, {@code assets.json} (facts, cards, places), the {@code miniapps/} directory
+ * (one file per app plus one per app's storage) and {@code connect/identity.json} (the Taku Connect device
+ * key and its registrations). A heartbeat timer checks the cron schedule every 15 seconds; a separate poll
+ * timer pulls the event queues of nodes configured with {@code pollSeconds}, so network waits never delay
+ * the heartbeat.
  *
  * <p>The agent-app reaches only the mini-app reads and storage, through the signed Agent gateway
  * ({@link #GUI_MINIAPP_OPERATIONS}); publishing, rollback and archive stay with the Agent.
@@ -32,7 +35,7 @@ import org.json.JSONObject;
 final class HaiproControl {
     static final Set<String> ACTIONS = Set.of("workitems/list", "workitems/get", "workitems/add", "workitems/update", "workitems/done",
             "heartbeat/status", "heartbeat/evaluate", "heartbeat/configure",
-            "remote/nodes", "remote/tasks", "remote/dispatch", "remote/ingest",
+            "remote/nodes", "remote/tasks", "remote/dispatch", "remote/ingest", "remote/connect/identity", "remote/events/poll",
             "assets/facts/upsert", "assets/facts/list", "assets/facts/retire",
             "assets/cards/upsert", "assets/cards/get", "assets/cards/list", "assets/cards/search", "assets/cards/delete",
             "assets/places/upsert", "assets/places/list", "assets/places/delete",
@@ -72,8 +75,9 @@ final class HaiproControl {
         if (shared != null) return;
         try {
             WorkItemStore items = new WorkItemStore(new HaiproStateFile(directory, "workitems", WorkItemStore.VERSION), System::currentTimeMillis);
+            ConnectRelayTransport connect = new ConnectRelayTransport(new File(directory, "connect"), RemoteNodeBridge.HTTP, System::currentTimeMillis);
             RemoteNodeBridge remote = new RemoteNodeBridge(RemoteNodeBridge.file(new File(directory, "remote-nodes.json")), System::getenv,
-                    new HaiproStateFile(directory, "remote", RemoteNodeBridge.VERSION), RemoteNodeBridge.HTTP, System::currentTimeMillis, items);
+                    new HaiproStateFile(directory, "remote", RemoteNodeBridge.VERSION), RemoteNodeBridge.HTTP, System::currentTimeMillis, items, connect);
             RemoteNodeBridge.Publisher bus = (source, fields) -> ProactiveEventSources.publish(ProactiveEvents.shared().bus,
                     ProactiveEventSources.BROKER, source, fields, System.currentTimeMillis());
             PersonalAssetStore assets = new PersonalAssetStore(new HaiproStateFile(directory, "assets", PersonalAssetStore.VERSION), System::currentTimeMillis);
@@ -89,6 +93,19 @@ final class HaiproControl {
             return thread;
         });
         timer.scheduleWithFixedDelay(HaiproControl::tickShared, 15, 15, TimeUnit.SECONDS);
+        ScheduledExecutorService poller = Executors.newSingleThreadScheduledExecutor(task -> {
+            Thread thread = new Thread(task, "haipro-remote-poll");
+            thread.setDaemon(true);
+            return thread;
+        });
+        poller.scheduleWithFixedDelay(HaiproControl::pollShared, 20, 15, TimeUnit.SECONDS);
+    }
+
+    static void pollShared() {
+        HaiproControl value = shared;
+        if (value == null) return;
+        try { value.remote.pollDue(value.publisher); }
+        catch (Exception failure) { System.err.println("HaiPro remote poll: " + failure.getMessage()); }
     }
 
     static HaiproControl shared() throws IOException {
@@ -149,6 +166,8 @@ final class HaiproControl {
             case "remote/tasks": return remote.tasks(spec);
             case "remote/dispatch": return remote.dispatch(spec);
             case "remote/ingest": return remote.ingest(spec, publisher);
+            case "remote/connect/identity": return remote.connectIdentity(spec);
+            case "remote/events/poll": return remote.poll(spec, publisher);
             case "brief/context": return brief(spec);
             default: break;
         }

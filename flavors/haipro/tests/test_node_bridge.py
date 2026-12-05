@@ -232,7 +232,8 @@ class HttpTests(unittest.TestCase):
         base = "http://localhost:{}".format(server.server_address[1])
         try:
             with urllib.request.urlopen(base + "/health", timeout=5) as response:
-                self.assertEqual(json.loads(response.read()), {"ok": True, "node": "mac-mini", "tasks": ["echo"], "version": 1})
+                self.assertEqual(json.loads(response.read()), {"ok": True, "node": "mac-mini", "tasks": ["echo"], "version": 1,
+                                                               "eventQueue": False, "templates": 0})
             import time
             body = dispatch_body()
             request = urllib.request.Request(base + bridge.DISPATCH_PATH, data=body, method="POST",
