@@ -16,6 +16,11 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/ProactiveEventContext.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventJobs.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventSources.java \
+ system/assistant/broker/org/agentos/lab/HaiproStateFile.java \
+ system/assistant/broker/org/agentos/lab/WorkItemStore.java \
+ system/assistant/broker/org/agentos/lab/HeartbeatEvaluator.java \
+ system/assistant/broker/org/agentos/lab/RemoteNodeBridge.java \
+ system/assistant/broker/org/agentos/lab/HaiproControl.java \
  system/assistant/broker/org/agentos/lab/DeviceContextGate.java \
  system/assistant/broker/org/agentos/lab/OneTimeCodeFilter.java \
  system/assistant/broker/org/agentos/lab/SensitiveAppPolicy.java \
@@ -59,6 +64,11 @@ compile_jvm "$task_out/task-ownership" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/ProactiveEventContext.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventJobs.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventSources.java \
+ system/assistant/broker/org/agentos/lab/HaiproStateFile.java \
+ system/assistant/broker/org/agentos/lab/WorkItemStore.java \
+ system/assistant/broker/org/agentos/lab/HeartbeatEvaluator.java \
+ system/assistant/broker/org/agentos/lab/RemoteNodeBridge.java \
+ system/assistant/broker/org/agentos/lab/HaiproControl.java \
  system/assistant/broker/org/agentos/lab/DeviceContextGate.java \
  system/assistant/broker/org/agentos/lab/OneTimeCodeFilter.java \
  system/assistant/broker/org/agentos/lab/SensitiveAppPolicy.java \

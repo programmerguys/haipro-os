@@ -6,7 +6,7 @@ HaiPro OS 是基于开源 [Taku OS](https://github.com/Taku-OS/taku-os) 构建�
 
 设计原则：
 
-- **只增不改**：定制内容集中在 `flavors/haipro/`，上游文件的唯一改动是在 [`AgentSkills.java`](../../system/assistant/broker/org/agentos/lab/AgentSkills.java) 的内置列表末尾追加一项（以及对应测试）。上游以后再加内置技能时，这一行可能出现一次很小的合并冲突，保留双方条目即可。
+- **只增不改**：定制内容集中在 `flavors/haipro/`，Phase 1 对上游文件的唯一改动是在 [`AgentSkills.java`](../../system/assistant/broker/org/agentos/lab/AgentSkills.java) 的内置列表末尾追加一项（以及对应测试）；Phase 2 的接线点见文末「Phase 2」一节。上游以后再加内置技能时，这一行可能出现一次很小的合并冲突，保留双方条目即可。
 - **核心身份不动**：Android 包名（如 `org.agentos.assistant`、`org.lineageos.updater`）、Provider authority（如 `org.agentos.assistant.permissions`）、上游产品名 `TakuOS` 及其 SHA-256 锁定的品牌/OTA 契约全部保持上游原样，`apply-flavor.py --check` 会主动校验。
 - **私钥与托管地址不入仓**：仓库里只有公开的模板和默认值。
 
@@ -19,6 +19,8 @@ HaiPro OS 是基于开源 [Taku OS](https://github.com/Taku-OS/taku-os) 构建�
 | [`ota-manifest.template.json`](ota-manifest.template.json) | 由 `flavor.json` 生成并提交的 HaiPro OTA 频道模板，`--check` 校验其未漂移 |
 | [`sync-upstream.sh`](sync-upstream.sh) | 一键同步上游 `Taku-OS/taku-os` 并运行校验 |
 | [`tests/test_apply_flavor.py`](tests/test_apply_flavor.py) | 主机端单元测试（`--check`、幂等性、核心包名保护、OTA 模板渲染、敏感信息扫描） |
+| [`bridge/`](bridge/README.md) | Phase 2：Mac / Linux 远端节点参考桥接服务（纯标准库，HMAC 验签、任务白名单、异步回执） |
+| [`tests/test_node_bridge.py`](tests/test_node_bridge.py) | 桥接服务单元与 HTTP 端到端测试（含与手机端共享的 HMAC 向量） |
 | [`../../system/assistant/assets/skills/haipro-personal-workflow/SKILL.md`](../../system/assistant/assets/skills/haipro-personal-workflow/SKILL.md) | 预装的个人助理工作流技能 |
 
 ## 运行 `apply-flavor.py`
@@ -66,3 +68,20 @@ flavors/haipro/sync-upstream.sh --push     # 完成后推送 main 到 origin
    - 临时或私有部署：不改仓库，构建时使用 `--ota-url https://<你的域名>/<路径>` 渲染。地址必须是 `https`，不能带账号密码、查询参数，也不能是 localhost、`.internal`/`.local` 或内网 IP。
    - 频道名 `ota.channel` 必须与上游的 `canary` 频道不同，避免设备误拉上游更新。
 3. 托管端按 `{device}/{type}/{incr}` 路径提供与上游相同格式的 Updater 响应即可；OTA 包需用你自己的 release key 签名。
+
+## Phase 2：任务板、心跳自主推进与远端节点
+
+Phase 2 在 Broker 中新增 HaiPro 自有模块（全部为新文件，上游文件只做最小接线）：
+
+- **持久化任务板** `WorkItemStore`：`workitems/list|get|add|update|done`，原子落盘、重启恢复。
+- **心跳评估器** `HeartbeatEvaluator`：`heartbeat/status|evaluate|configure`，可绑定 Cron；有未结案委派或等待用户时静默，否则挑选优先级最高的事项推进，连续 3 轮（`stallLimit`）无进展自动转 `blocked` 并请求用户介入。
+- **远端节点桥** `RemoteNodeBridge`：`remote/nodes|tasks|dispatch|ingest`，`https` 或显式受信任主机、HMAC-SHA256 双向签名、±5 分钟时间窗与 `eventId` 去重；回执与外部事件经第一方事件源 `remote_bridge` 进入现有事件总线。
+
+权限：仅 root/system/shell（Agent 与 ADB）可直接调用；第三方 App 必须在权限中心获得 `taku.root` 范围。完整协议与命令见 [`docs/haipro-phase2.md`](../../docs/haipro-phase2.md)，节点部署见 [`bridge/README.md`](bridge/README.md)。
+
+上游文件的接线改动（同步上游时可能出现的小冲突点）：`NativeBridge.java`（`haipro` op）、`TaskBroker.java`（安装一行）、`ProactiveEventSources.java`（注册 `heartbeat`、`remote_bridge` 两个来源）、`AgentOpenAccessPolicy.java` / `AgentOpenAccessProvider.java`（路由与 `taku.root` 范围），以及相应主机测试脚本的编译清单。
+
+```bash
+bash system/assistant/test-haipro-host.sh
+python3 -m unittest discover -s flavors/haipro/tests -p 'test_*.py'
+```

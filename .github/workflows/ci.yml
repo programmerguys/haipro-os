@@ -125,6 +125,10 @@ jobs:
         run: python3 tests/download-retry.test.py
       - name: Proactive event bus and first-party sources (host)
         run: bash system/assistant/test-proactive-events-host.sh
+      - name: HaiPro work items, heartbeat and remote bridge (host)
+        run: bash system/assistant/test-haipro-host.sh
+      - name: HaiPro flavor and node bridge (host)
+        run: python3 flavors/haipro/apply-flavor.py --check && python3 -m unittest discover -s flavors/haipro/tests -p 'test_*.py'
   android-plugins:
     runs-on: ubuntu-24.04
     timeout-minutes: 15

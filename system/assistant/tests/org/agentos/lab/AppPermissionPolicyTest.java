@@ -29,7 +29,9 @@ public final class AppPermissionPolicyTest {
                 "capture/openConversation", "capture/futureOperation",
                 "panels/continue", "matter/dispatch", "sessions/removals",
                 "interrupt", "cancelQueued", "readTaskDetail",
-                "requests/futureMutation", "accounts/futureMutation", "composer/futureMutation"}) {
+                "requests/futureMutation", "accounts/futureMutation", "composer/futureMutation",
+                "workitems/list", "workitems/add", "workitems/update", "workitems/done", "heartbeat/status",
+                "heartbeat/evaluate", "remote/nodes", "remote/dispatch", "remote/ingest"}) {
             check("PERMISSION_DENIED".equals(AgentOpenAccessPolicy.denial(method, scope -> {
                 try { return store.check(app, scope).getBoolean("allowed"); }
                 catch (Exception failure) { throw new AssertionError(failure); }

@@ -29,7 +29,9 @@ public final class AgentOpenAccessPolicy {
                 || method.startsWith("account/login/") || method.startsWith("dining/poll/")
                 || method.startsWith("taku_account/") || method.startsWith("taku_account_")
                 // Event bindings can let an event start an agent turn, and buffers hold outside content.
-                || method.startsWith("events/");
+                || method.startsWith("events/")
+                // HaiPro: the work-item board, heartbeat autonomy and remote-node dispatch/ingest.
+                || method.startsWith("workitems/") || method.startsWith("heartbeat/") || method.startsWith("remote/");
         return ROOT_METHODS.contains(method) || sensitiveFamily && !CONTROL_READS.contains(method)
                 ? "taku.root" : "taku.control";
     }
