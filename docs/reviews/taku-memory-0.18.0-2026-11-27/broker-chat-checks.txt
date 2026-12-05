@@ -1,0 +1,17 @@
+ok  a chat task (a composer or Live Talk message) sends the user's message and Taku's reply
+ok  the user's message is the task's prompt, trimmed
+ok  the reply is the turn's last message, kept as written when plain
+ok  structured tasks, dining steps the app composes, organizer threads and native turn starts are not sent
+ok  a task on a thread started with its own instructions (a screen suggestion) is not sent
+ok  an interrupted turn keeps the user's message but not the partial reply
+ok  replies of turns whose message was not sent are not sent
+ok  a steered message waits until the runtime accepts it
+ok  a message the user sent while Taku was replying is kept in that turn, and so is the turn's reply
+ok  not the Broker's own steered notes, a refused steer, or a steer with no typed text (plugin, file or image first)
+ok  a message whose task never started a turn is not attached to a later turn
+ok  turns that never complete are forgotten after 64 open turns, newest kept
+ok  after memory answers off, neither that turn's reply nor the next minute's messages are sent
+ok  a minute later messages are sent again
+ok  a framed reply that does not parse is not kept as protocol text
+ok  text the protocol shows as plain is kept as written
+TakuChatMemoryCheck: 16 checks passed

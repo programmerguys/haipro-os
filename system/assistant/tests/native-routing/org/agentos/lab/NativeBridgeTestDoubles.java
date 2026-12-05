@@ -78,6 +78,7 @@ final class ModelConnection {
     static JSONObject read() {return new JSONObject();}
     static JSONObject control(JSONObject input) {return new JSONObject();}
 }
+final class TakuChatMemory { static void request(String method,JSONObject params,boolean fromClient,java.util.concurrent.CompletableFuture<JSONObject> result) {} static void taskTurn(JSONObject task,JSONObject params) {} static void event(JSONObject event) {} }
 final class MemoryBridge { static JSONObject control(JSONObject input) { return new JSONObject(); } }
 final class MemoryGen {
     static final java.util.List<JSONObject> events=new java.util.ArrayList<>();

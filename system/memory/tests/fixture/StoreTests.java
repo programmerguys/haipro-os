@@ -206,6 +206,83 @@ public final class StoreTests extends Instrumentation {
   check(!noon.optBoolean("conflict"),"a different time of the same day is not a clash");
   check(Proactive.slot("下午3点开会")[0]==15*60-90&&Proactive.slot("晚上7:30")[0]==19*60+30-90&&Proactive.slot("明天见")==null,"times of day are read from a message");
  }
+ /** 0.17: languages. Privacy decides which languages are supported; text in others fails closed; English gets the local rules Chinese has. */
+ void languages(MemoryStore s,String source)throws Exception{
+  check(Lang.SUPPORTED.equals(Set.of("zh","en"))&&s.config().getJSONArray("languages").toString().equals("[\"en\",\"zh\"]")&&s.config().getString("vectorModel").equals(Embedder.MODEL_ID),"supported languages are those with privacy rules, and status lists them");
+  check(Proactive.DAYWORDS.keySet().equals(Lang.SUPPORTED)&&Proactive.REQUESTS.keySet().equals(Lang.SUPPORTED)&&Proactive.CLOCKS.keySet().equals(Lang.SUPPORTED)&&Recall.PRIORITY.keySet().equals(Lang.SUPPORTED),"every local rule table covers exactly the supported languages");
+  check(Lang.of("明晚七点吃饭").equals(Set.of("zh"))&&Lang.of("Dinner at 7 tomorrow?").equals(Set.of("en"))&&Lang.of("婷婷 dinner 7pm").equals(Set.of("zh","en"))&&Lang.of("3305 6-1 ¥46.5").isEmpty(),"Chinese, English, mixed and letterless text are recognised");
+  check(Lang.of("明日の会議は10時からです").contains("ja")&&Lang.of("내일 회의 있어요").contains("ko")&&Lang.of("Завтра встреча").contains("cyrillic"),"other scripts are recognised as other languages");
+  check(Lang.of("¿Nos vemos mañana en la cena?").contains("es")&&Lang.of("Morgen ist der Termin beim Arzt und ich bin nicht da").contains("de")&&Lang.of("Hôm nay trời đẹp quá").contains("latin"),"Latin-script languages other than English are recognised");
+  check(Lang.of("Zoë booked Café Rouge for Friday, a naïve plan").equals(Set.of("en"))&&Lang.of("José said the piñata is at the party").equals(Set.of("en")),"English with borrowed accents stays English");
+  check(Privacy.thirdPartySensitive("Mi madre tiene cáncer y está en el hospital")&&Privacy.selfSensitive("Mein Gehalt kommt am 10.")&&Privacy.thirdPartySensitive("엄마가 병원에 입원했어요"),"text the privacy rules cannot read is treated as sensitive");
+  check(!Privacy.thirdPartySensitive("Jay wants the Aurora K75 keyboard for his birthday")&&!Privacy.thirdPartySensitive("阿杰想要极光K75键盘")&&!Privacy.selfSensitive("坐飞机一定订过道"),"supported-language text is judged by its rules as before");
+  JSONObject card=Privacy.cleanProfile(new JSONObject().put("me",new JSONArray().put(new JSONObject().put("item","Siempre pido asiento de pasillo").put("applies","vuelos")).put(new JSONObject().put("item","I always book an aisle seat").put("applies","flights")))
+   .put("people",new JSONArray().put(new JSONObject().put("name","Ana").put("relation","friend").put("notes",new JSONArray().put("Ana está embarazada").put("Ana's birthday is Dec 5")).put("dates",new JSONArray()))),java.time.LocalDate.now(),null);
+  check(card.getJSONArray("me").length()==1&&card.getJSONArray("people").getJSONObject(0).getJSONArray("notes").length()==1&&card.getJSONArray("people").getJSONObject(0).getJSONArray("notes").getString(0).startsWith("Ana's"),"user card keeps only entries its rules can check");
+  java.time.LocalDate d=java.time.LocalDate.of(2026,11,18);   // Wednesday
+  check(Proactive.mentionedDays("Dinner tomorrow?",d).contains(d.plusDays(1))&&Proactive.mentionedDays("see you Friday",d).contains(d.plusDays(2))&&Proactive.mentionedDays("next Monday works",d).contains(d.plusDays(5))&&Proactive.mentionedDays("tonight?",d).contains(d)&&Proactive.mentionedDays("the day after tomorrow",d).contains(d.plusDays(2)),"English day words are resolved");
+  check(Proactive.mentionedDays("party on the 22nd",d).contains(java.time.LocalDate.of(2026,11,22))&&Proactive.mentionedDays("Dec 5 at noon",d).equals(Set.of(java.time.LocalDate.of(2026,12,5)))&&Proactive.mentionedDays("March 3rd",d).equals(Set.of(java.time.LocalDate.of(2027,3,3))),"English dates are resolved without double counting");
+  check(Proactive.slot("dinner at 7:30pm")[0]==19*60+30-90&&Proactive.slot("call at 7am")[0]==7*60-90&&Proactive.slot("lunch at noon")[0]==12*60-90&&Proactive.slot("drinks at 7 tonight")[0]==19*60-90&&Proactive.slot("table for 4 at 8:15")[0]==8*60+15-90,"English times are read from a message");
+  check(Proactive.slot("dinner tomorrow?")[0]==17*60+30&&Proactive.slot("lunch?")[0]==11*60+30&&Proactive.slot("room for 3 people")==null&&Proactive.slot("下午3点开会")[0]==15*60-90,"English time words give a slot; Chinese is read as before");
+  check(Proactive.asks("Are you free tomorrow")&&Proactive.asks("let's grab lunch")&&Proactive.asks("明晚一起去看电影吗")&&!Proactive.asks("The package was delivered"),"requests are recognised in both languages");
+  Set<String> g=Proactive.grams("Can you review my PR for the payment retry fix","Alex");
+  check(g.contains("review")&&g.contains("payment")&&g.contains("retry")&&!g.contains("can")&&!g.contains("you")&&Proactive.overlap(g,"Review the Payment Retry PR by Thursday")==3,"English words count toward topic overlap, case-insensitively");
+  check(Recall.dayOffsets("Ana's birthday is Dec 5",d).contains(17L)&&Recall.dayOffsets("5 December dentist",d).contains(17L)&&Recall.soon("Report due Nov 20",d,3),"English dates in card notes are understood");
+  check(Recall.says(Recall.PENALTY_K,"Pay by Friday or a late fee applies")&&Recall.says(Recall.OCCASION_K,"Mom's birthday dinner")&&Recall.says(Recall.ROUTINE_K,"daily standup")&&Recall.says(Recall.PENALTY_K,"逾期作废"),"priority words are read in both languages");
+  check(Recall.sentenceWords("Hangzhou Four")==null&&Recall.sentenceWords("婷婷 日料")==null&&Recall.sentenceWords("%' OR 1=1 --")==null,"keyword queries stay keyword queries");
+  List<String> zw=Recall.sentenceWords("期中论文明天要带什么材料"),ew=Recall.sentenceWords("When is my dental cleaning");
+  check(zw!=null&&zw.contains("论文")&&zw.contains("材料")&&!zw.contains("什么")&&!zw.contains("明天")&&ew!=null&&ew.contains("dental")&&ew.contains("cleaning")&&!ew.contains("when"),"questions are reduced to their content words");
+  check(Recall.sentenceWords("明天要交什么材料")==null,"a question with one content word keeps the old behaviour: one word narrows nothing");
+  List<String> nw=Recall.sentenceWords("婷婷明晚在哪吃饭");check(nw!=null&&nw.contains("婷婷")&&nw.contains("吃饭"),"names the dictionary does not know survive segmentation");
+  long gen=s.config().getLong("generation");
+  JSONObject dentist=s.ingest(source,"cal","Calendar","Dental cleaning with Dr. Patel on Tuesday Dec 9 at 2:30 PM",gen),material=s.ingest(source,"chat","李老师","期中论文周五交，记得带打印好的材料",gen);
+  check(s.search("When is my dental cleaning",10).toString().contains("Dr. Patel"),"an English question finds the record holding its content words");
+  check(s.search("期中论文明天要带什么材料",10).toString().contains("期中论文"),"a Chinese question finds the record holding its content words");
+  check(s.search("When is my dental appointment",10).length()==0,"every content word must be present, as with keywords");
+  s.forget(dentist.getString("id"));s.forget(material.getString("id"));
+ }
+ /** 0.18: Taku conversations. What the user tells Taku is evidence; Taku's replies are kept for questions about them only. */
+ void chats(MemoryStore s)throws Exception{
+  check(Recall.ASKS_TAKU.keySet().equals(Lang.SUPPORTED),"the Taku-reply rule covers exactly the supported languages");
+  check(Recall.asksTaku("What was the name of the deli you recommended near the Vatican?")&&Recall.asksTaku("Can you remind me of our previous conversation about the chess opening?")&&Recall.asksTaku("你上次推荐的那家火锅店叫什么")&&Recall.asksTaku("我们之前聊过的那个方案是什么")
+   &&!Recall.asksTaku("When is my dental cleaning")&&!Recall.asksTaku("婷婷明晚在哪吃饭"),"questions about what Taku said are recognised in both languages");
+  java.util.function.Function<String[],JSONObject> turn=a->{try{return s.chat(new JSONObject().put("thread","5f0c2e7a-0000-4000-8000-000000000018").put("turn",a[0]).put("speaker",a[1]).put("text",a[2]));}catch(Exception e){throw new IllegalStateException(e);}};
+  s.configure(new JSONObject().put("enabled",true).put("takuChats",false));
+  check(!turn.apply(new String[]{"u0","user","My locker combination at the gym is 31-07-22"}).getBoolean("stored"),"nothing is kept while the switch is off");
+  check(s.config().has("takuChats")&&!s.config().getBoolean("takuChats"),"status reports the switch");
+  s.configure(new JSONObject().put("takuChats",true));
+  check(turn.apply(new String[]{"u0","assistant","Got it, locker combination 31-07-22 noted"}).getString("reason").equals("withMessage"),"a reply whose message came while the switch was off is not kept either");
+  JSONObject said=turn.apply(new String[]{"u1","user","My bike tune-up on April 20th cost $25 for the new chain"}),reply=turn.apply(new String[]{"u1","assistant","You could try the Sugar Factory at Icon Park; I recommended it for giant milkshakes"});
+  check(said.getBoolean("stored")&&reply.getBoolean("stored"),"both turns are kept");
+  check(!turn.apply(new String[]{"u1","user","My bike tune-up on April 20th cost $25 for the new chain"}).getBoolean("stored"),"a turn is kept once");
+  JSONObject steered=turn.apply(new String[]{"u1","user","Also the brake pads were $40 at the same shop"});
+  check(steered.getBoolean("stored")&&s.search("brake pads shop",10).toString().contains("$40"),"a message sent while Taku was still replying is kept in the same turn");
+  check(s.search("bike tune-up chain",10).toString().contains("$25"),"what the user said is found like other memories");
+  check(s.search("bike tune-up chain",10).getJSONObject(0).optString("speaker").equals("user"),"search says who said it");
+  JSONObject first=s.search("bike tune-up chain",10).getJSONObject(0);check(!first.has("cut")&&first.has("seenAt"),"a whole short message is not marked cut, and carries its local time");
+  StringBuilder longer=new StringBuilder("Planning notes for the Lisbon trip:");while(longer.length()<1000)longer.append(" tram 28 to Alfama, pastel de nata at Manteigaria, sunset at the miradouro;");
+  JSONObject plan=turn.apply(new String[]{"u4","user",longer.toString()});JSONObject planItem=s.search("Lisbon trip planning notes",10).getJSONObject(0);
+  check(plan.getBoolean("stored")&&planItem.getBoolean("cut")&&planItem.getString("body").length()==800-MemoryStore.CHAT_TITLE.length()-1,"a long message is cut at 800 characters and marked cut");
+  check(!s.search("Sugar Factory milkshakes",10).toString().contains("Icon Park"),"Taku's reply is left out of ordinary searches");
+  check(s.search("Sugar Factory milkshakes you recommended",10).toString().contains("Icon Park"),"a question about what Taku said reads its replies");
+  check(s.query("search",new JSONObject().put("query","Sugar Factory milkshakes").put("takuReplies",true),false,true).getJSONArray("items").toString().contains("Icon Park"),"callers can ask for Taku's replies");
+  check(!s.query("search",new JSONObject().put("query","Sugar Factory milkshakes you recommended").put("takuReplies",false),false,true).getJSONArray("items").toString().contains("Icon Park"),"or leave them out");
+  boolean organizedSaid=false,organizedReply=false;for(JSONObject e:Organizer.pending(s,"chatTestCursor",Long.MAX_VALUE)){organizedSaid|=e.getString("id").equals(said.getString("id"));organizedReply|=e.getString("id").equals(reply.getString("id"));}
+  check(organizedSaid&&!organizedReply,"the organizer reads what the user said, never Taku's replies");
+  String shown="";for(JSONObject e:Organizer.pending(s,"chatTestCursor",Long.MAX_VALUE))if(e.getString("id").equals(said.getString("id")))shown=e.getString("show");
+  check(shown.startsWith("Message the user sent to Taku\n")&&shown.contains("$25"),"the organizer is told the user wrote a Taku chat message, not Taku");
+  try(android.database.Cursor c=s.getReadableDatabase().rawQuery("SELECT COUNT(*) FROM analysis_queue WHERE id IN (?,?)",new String[]{said.getString("id"),reply.getString("id")})){c.moveToFirst();check(c.getInt(0)==0,"conversation turns skip the analysis queue");}
+  String handed=s.context.getString(R.string.feed_ask_prompt,"Mom","Dinner at 7?","You also have a dentist visit at 6");
+  check(!turn.apply(new String[]{"u2","user",handed}).getBoolean("stored")&&!turn.apply(new String[]{"u2","assistant","Dinner at 7 works if you leave the dentist by 6:40"}).getBoolean("stored"),"a reminder memory handed to Taku is not kept, nor its reply");
+  check(!turn.apply(new String[]{"u3","user","The wifi password is hunter2hunter2"}).getBoolean("stored"),"passwords are not kept");
+  check(turn.apply(new String[]{"u3","assistant","Saved: hunter2hunter2 for the home network"}).getString("reason").equals("withMessage"),"nor the reply to a message dropped for a secret, which may repeat it");
+  String today=java.time.LocalDate.now().toString();
+  check(s.query("search",new JSONObject().put("query","bike tune-up chain").put("from","2000-01-01").put("to","2000-01-02"),false,true).getJSONArray("items").length()==0
+   &&s.query("search",new JSONObject().put("query","bike tune-up chain").put("from",today).put("to",today),false,true).getJSONArray("items").toString().contains("$25"),"from and to bound when records were seen");
+  fails(()->s.query("search",new JSONObject().put("query","bike").put("from","2026/11/27"),false,true),"dates must be YYYY-MM-DD");
+  fails(()->s.query("search",new JSONObject().put("query","bike").put("from","2026-11-28").put("to","2026-11-27"),false,true),"from must not be after to");
+  s.forget(said.getString("id"));s.forget(reply.getString("id"));s.forget(plan.getString("id"));s.forget(steered.getString("id"));s.configure(new JSONObject().put("takuChats",false));
+ }
  /** Home feed cards: what the home module's FeedCard parser and the taku-feed-1 catalog require, checked without the home app. */
  void feedCards()throws Exception{
   android.content.Context c=getTargetContext();long now=System.currentTimeMillis();
@@ -414,7 +491,7 @@ public final class StoreTests extends Instrumentation {
   check(!ids.isEmpty()&&s.suggestionRecords().length()==1&&s.suggestionRecords().getJSONObject(0).getString("id").equals(olderId),"accepted suggestion remains reachable beyond latest twenty");
   derived(s,source);
   privacyEnglish(s);
-  agenda(s,source);proactive(s);changes(s);feedCards();feedDescribe();feedFeedback(s);
+  agenda(s,source);proactive(s);languages(s,source);chats(s);changes(s);feedCards();feedDescribe();feedFeedback(s);
   long queryGeneration=s.configure(new JSONObject().put("enabled",true).put("queryEnabled",false).put("sources",new JSONArray().put(source))).getLong("generation");
   JSONObject queryRecord=s.ingest(source,"query-policy","Original synthetic title","Old synthetic evidence must not leak from an edit receipt.",queryGeneration);
   String queryId=queryRecord.getString("id");

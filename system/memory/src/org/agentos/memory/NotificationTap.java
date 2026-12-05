@@ -22,7 +22,7 @@ public final class NotificationTap extends NotificationListenerService {
    CharSequence title=x.getCharSequence(Notification.EXTRA_TITLE),text=x.getCharSequence(Notification.EXTRA_BIG_TEXT);if(text==null)text=x.getCharSequence(Notification.EXTRA_TEXT);
    String t=title==null?"":title.toString().trim(),b=text==null?"":text.toString().trim();
    String body=(t.isEmpty()?"":t+"\n")+b;
-   if(body.matches("(?s).*(sk-[A-Za-z0-9_-]{20,}|Bearer [A-Za-z0-9._-]{20,}|\\bG-\\d{6}\\b|验证码|校验码|动态码|認証コード|確認コード|(?i:verification code|security code|authentication code|2-step verification|one-time)).*"))return;
+   if(Privacy.SECRET.matcher(body).find())return;
    publishEvent(sbn,n,x,pkg,t,b);
    MemoryStore store=MemoryStore.get(this);
    if(b.isEmpty()||!store.observing(pkg)||pkg.equals(getPackageName())||pkg.equals("org.agentos.assistant"))return;

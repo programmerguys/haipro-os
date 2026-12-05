@@ -1,0 +1,7 @@
+single-session-assistant   n  56  all evidence shown 0.911  correct when shown 0.980 (51)  when not 0.600 (5)
+all                        n 470  all evidence shown 0.960  correct when shown 0.949 (451)  when not 0.632 (19)
+multi-session              n 121  all evidence shown 0.967  correct when shown 0.897 (117)  when not 0.250 (4)
+single-session-preference  n  30  all evidence shown 0.933  correct when shown 0.929 (28)  when not 1.000 (2)
+knowledge-update           n  72  all evidence shown 0.986  correct when shown 0.986 (71)  when not 1.000 (1)
+temporal-reasoning         n 127  all evidence shown 0.969  correct when shown 0.951 (123)  when not 0.750 (4)
+single-session-user        n  64  all evidence shown 0.953  correct when shown 0.984 (61)  when not 0.667 (3)
