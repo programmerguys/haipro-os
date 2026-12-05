@@ -1,0 +1,20 @@
+{
+  "schema": "haipro.ota-channel-template/1",
+  "flavor": "haipro",
+  "channel": "haipro",
+  "defaultOtaBaseUrl": "https://ota.haipro.dev/taku-os",
+  "uriTemplate": "{otaBaseUrl}/os-update/v1/haipro/{device}/{type}/{incr}",
+  "updaterPlaceholders": [
+    "{device}",
+    "{type}",
+    "{incr}"
+  ],
+  "updaterPackage": "org.lineageos.updater",
+  "upstreamUpdaterManifest": "image/updater/manifest.json",
+  "signing": {
+    "releaseKeys": "external",
+    "keyMaterialInRepository": false,
+    "guide": "image/sign-release.py"
+  },
+  "generatedBy": "flavors/haipro/apply-flavor.py"
+}
