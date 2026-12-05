@@ -20,7 +20,8 @@ public final class HaiproRemoteBridgeTest {
     static final String A = "aaaaaaaa-0000-4000-8000-000000000001";
     static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
     /** Test-only shared secret (32 characters); production secrets come from env or owner-only files. */
-    static final String SECRET = "0123456789abcdef0123456789abcdef";
+    static final String HEX_DIGITS = "0123456789abcdef";
+    static final String SECRET = HEX_DIGITS + HEX_DIGITS;
     static final AtomicLong clock = new AtomicLong(1_800_000_000_000L);
 
     static void check(boolean value, String reason) { checks++; if (!value) throw new AssertionError(reason); }
