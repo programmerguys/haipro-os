@@ -24,10 +24,8 @@ public final class ComposerInput {
             "The user is editing the pinned panel \".*\" \\(panelId: [0-9a-f-]{36}, matterId: [0-9a-f-]{36}/[a-z0-9-]{1,64}, "
                     + "sourceVersion: [0-9]{1,16}\\)\\. Update this panel in your reply\\. Its current content:\n(?s:.*)");
     private static final Pattern ORDERING_SPEECH = Pattern.compile("(?i)help\\s+me\\s+(build|beard)\\s+(an|in)\\s+ordering\\s+(app|nap)[.!?]*");
-    private static final Pattern PLUGIN_NOTE = Pattern.compile(
-            "The user attached the plugin \".*\" \\(id: [A-Za-z0-9_.@:-]{1,128}\\) to this message\\.( Prefer this plugin's tools for this request: .*\\.)?");
     /** {@link #turnParams}'s note for a file that is not an image (the older Chinese wording included). */
-    private static final Pattern ATTACHMENT_NOTE = Pattern.compile(
+    private static final Pattern COMPOSER_ATTACHMENT_NOTE = Pattern.compile(
             "(?:User-selected attachment: |用户选择的附件：)[^\n]*\n(?:Local path: |本机路径：)/[^\n]*/composer-attachments/[^\n]*");
     private static final Pattern UUID = Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
     private static final Pattern MATTER = Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/[a-z0-9-]{1,64}");
@@ -81,7 +79,7 @@ public final class ComposerInput {
 
     /** A text item the composer adds after the user's words (panel, plugin or file attachment note), not words the user typed. */
     public static boolean isComposerNote(String text) {
-        return isPanelContext(text) || isPluginNote(text) || (text != null && ATTACHMENT_NOTE.matcher(text).matches());
+        return isPanelContext(text) || isPluginNote(text) || (text != null && COMPOSER_ATTACHMENT_NOTE.matcher(text).matches());
     }
 
     /** One text item with the edited panel's context, right after the user's text; nothing for ordinary turns. */
@@ -151,7 +149,7 @@ public final class ComposerInput {
     public static final Pattern PLUGIN_NOTE = Pattern.compile(
             "The user attached the plugin \".*\" \\(id: [A-Za-z0-9_.@:-]{1,128}\\) to this message\\."
                     + "( Prefer this plugin's tools for this request: .*\\.)?");
-    private static final Pattern ATTACHMENT_NOTE = Pattern.compile(
+    private static final Pattern CHAT_ATTACHMENT_NOTE = Pattern.compile(
             "(?s)(User-selected attachment: .*\nLocal path: |用户选择的附件：.*\n本机路径：)/data/user/0/org\\.agentos\\.assistant/files/composer-attachments/.*");
 
     /**
@@ -159,8 +157,8 @@ public final class ComposerInput {
      * path, an `@` plugin, a quote or a Panel's context. Chat lists and titles leave these out.
      */
     public static boolean isNote(String text) {
-        return text != null && (isQuote(text) || isPanelContext(text) || PLUGIN_NOTE.matcher(text).matches()
-                || ATTACHMENT_NOTE.matcher(text).matches());
+        return text != null && (isQuote(text) || isPanelContext(text) || isPluginNote(text)
+                || CHAT_ATTACHMENT_NOTE.matcher(text).matches());
     }
 
     /** The model-facing quote note for a stored `{id, kind, text, title?}`; nothing without a quote. */
