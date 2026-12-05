@@ -1,0 +1,19 @@
+{
+  "schema": "haipro.flavor/1",
+  "id": "haipro",
+  "name": "HaiPro OS",
+  "upstream": "https://github.com/Taku-OS/taku-os",
+  "branding": {
+    "displayName": "HaiPro OS",
+    "shortName": "HaiPro",
+    "versionPrefix": "HaiPro OS "
+  },
+  "ota": {
+    "channel": "haipro",
+    "otaBaseUrl": "https://ota.haipro.dev/taku-os",
+    "pathTemplate": "/os-update/v1/{channel}/{device}/{type}/{incr}"
+  },
+  "builtinSkills": [
+    "haipro-personal-workflow"
+  ]
+}
