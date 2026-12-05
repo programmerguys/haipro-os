@@ -34,6 +34,7 @@ These are the engineering docs for this repository. For user-facing installation
 - [Agent open access](agent-open-access.md): OS-wide agent access contract and interface parity
 - [Extensibility](extensibility.md): extension model and design boundaries
 - [Plugins](plugins/README.md): system / God Mode plugin host, manifests, and examples (see also [Skill/MCP tutorial](https://docs.taku.ai/os/extensions/first-plugin/))
+- [HaiPro OS Phase 2](haipro-phase2.md): HaiPro fork work-item board, heartbeat engine, and remote node bridge
 - [Proactive event bus](proactive-event-bus.md): conversation bindings, cadences, waits, cron, proposals, and first-party sources
 - [Proactivity trigger design](proactivity-trigger-design.md): screen hint triggers and observer model
 - [Notebook reference interface](notebook-reference.md): exact-source recall, image grants, video samples, and Figma motion skill

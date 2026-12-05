@@ -31,34 +31,40 @@ final class ProactiveEventSources {
     /** Android device sources, observed by the Assistant app (system UID) and published in process order. */
     static final String SCREENSHOT = "screenshot", FILE_DOWNLOAD = "file_download", SMS = "sms", DEVICE_CONTEXT = "device_context",
             MISSED_CALL = "missed_call";
+    /** HaiPro sources produced inside the broker: heartbeat rounds and signed remote-node receipts/events. */
+    static final String HEARTBEAT = "heartbeat", REMOTE_BRIDGE = "remote_bridge";
     /** Every first-party source, in the order `events/status` lists them. */
     static final String[] SOURCES = {NOTIFICATION, LOCATION_ARRIVAL, CALENDAR, SUBAGENT, MEMORY_NUDGE,
-            SCREENSHOT, FILE_DOWNLOAD, SMS, DEVICE_CONTEXT, MISSED_CALL};
+            SCREENSHOT, FILE_DOWNLOAD, SMS, DEVICE_CONTEXT, MISSED_CALL, HEARTBEAT, REMOTE_BRIDGE};
     /** The task service itself. Only in-process code may use it; the native socket refuses it. */
     static final String BROKER = "broker";
     static final String MEMORY_APP = "org.agentos.memory", ARRIVAL_APP = "org.agentos.environment.arrival",
             ASSISTANT_APP = "org.agentos.assistant", PROACTIVITY_APP = "org.agentos.proactivity";
 
     /** Source -> the only producer identities allowed to publish it. Identity comes from the integration layer. */
-    static final Map<String, Set<String>> PRODUCERS = Map.of(
-            NOTIFICATION, Set.of(MEMORY_APP),
-            LOCATION_ARRIVAL, Set.of(ARRIVAL_APP),
-            CALENDAR, Set.of(ASSISTANT_APP),
-            SUBAGENT, Set.of(BROKER),
-            MEMORY_NUDGE, Set.of(MEMORY_APP, PROACTIVITY_APP),
-            SCREENSHOT, Set.of(ASSISTANT_APP),
-            FILE_DOWNLOAD, Set.of(ASSISTANT_APP),
-            SMS, Set.of(ASSISTANT_APP),
-            DEVICE_CONTEXT, Set.of(ASSISTANT_APP),
-            MISSED_CALL, Set.of(ASSISTANT_APP));
+    static final Map<String, Set<String>> PRODUCERS = Map.ofEntries(
+            Map.entry(NOTIFICATION, Set.of(MEMORY_APP)),
+            Map.entry(LOCATION_ARRIVAL, Set.of(ARRIVAL_APP)),
+            Map.entry(CALENDAR, Set.of(ASSISTANT_APP)),
+            Map.entry(SUBAGENT, Set.of(BROKER)),
+            Map.entry(MEMORY_NUDGE, Set.of(MEMORY_APP, PROACTIVITY_APP)),
+            Map.entry(SCREENSHOT, Set.of(ASSISTANT_APP)),
+            Map.entry(FILE_DOWNLOAD, Set.of(ASSISTANT_APP)),
+            Map.entry(SMS, Set.of(ASSISTANT_APP)),
+            Map.entry(DEVICE_CONTEXT, Set.of(ASSISTANT_APP)),
+            Map.entry(MISSED_CALL, Set.of(ASSISTANT_APP)),
+            Map.entry(HEARTBEAT, Set.of(BROKER)),
+            Map.entry(REMOTE_BRIDGE, Set.of(BROKER)));
 
     /**
      * Sources that carry other apps' messages or the user's whereabouts, schedule and memory. Only the
      * user surface may bind them (silent buffers included): an agent cannot grant itself a feed of the
      * user's notifications. `subagent` reports the assistant's own tasks and stays open to agents.
+     * HaiPro `heartbeat` (rounds that start autonomous work) and `remote_bridge` (content from other
+     * machines) are user grants too: an agent cannot schedule its own autonomy or a feed from outside.
      */
     static final Set<String> USER_GRANT = Set.of(NOTIFICATION, LOCATION_ARRIVAL, CALENDAR, MEMORY_NUDGE,
-            SCREENSHOT, FILE_DOWNLOAD, SMS, DEVICE_CONTEXT, MISSED_CALL);
+            SCREENSHOT, FILE_DOWNLOAD, SMS, DEVICE_CONTEXT, MISSED_CALL, HEARTBEAT, REMOTE_BRIDGE);
 
     /**
      * Sources whose bindings may carry sender selectors ({@code allowSenders}, {@code allowPatterns},
@@ -154,6 +160,8 @@ final class ProactiveEventSources {
             case SMS: event = sms(in); break;
             case MISSED_CALL: event = missedCall(in); break;
             case DEVICE_CONTEXT: return deviceContext(gate, producer, in, now);
+            case HEARTBEAT: event = HeartbeatEvaluator.normalize(in); break;
+            case REMOTE_BRIDGE: event = RemoteNodeBridge.normalize(in); break;
             default: event = subagent(in); break;
         }
         if (event.skip != null) return skipped(event.skip);

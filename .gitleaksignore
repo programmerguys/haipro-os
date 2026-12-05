@@ -31,3 +31,6 @@ b515282f7f0b0b2a85fa6d3d46cb0ba0ce9f6ef4:image/runtime-assets.lock.json:generic-
 # PR #138 review-fix commit: FalKeyStore passed the matting preferences file name and Keystore alias
 # inline (names, not secrets). The next commit restores the named constants.
 1f368f6bbb098f7bca1bd62a0a051118f58b63f1:system/tryon/app/src/org/taku/tryon/data/FalKeyStore.java:generic-api-key:17
+# Public HMAC test vector (hex digits 0-f twice) in the HaiPro remote-bridge host test, not a credential.
+# The current file builds it from a constant; this pins only the original Phase 2 commit's line.
+41e334e5a6566af1181233d37b375a9b4fee6c3f:system/assistant/tests/org/agentos/lab/HaiproRemoteBridgeTest.java:generic-api-key:23
