@@ -243,7 +243,7 @@ public final class HaiproMiniAppsTest {
     static void controlSurface(File dir) throws Exception {
         HaiproAssetsTest.Memory memory = new HaiproAssetsTest.Memory();
         WorkItemStore items = new WorkItemStore(memory, clock::get);
-        RemoteNodeBridge remote = new RemoteNodeBridge(() -> null, name -> null, new HaiproAssetsTest.Memory(), (u, h, b) -> { throw new java.io.IOException("offline"); }, clock::get, items);
+        RemoteNodeBridge remote = new RemoteNodeBridge(() -> null, name -> null, new HaiproAssetsTest.Memory(), (m, u, h, b) -> { throw new java.io.IOException("offline"); }, clock::get, items);
         HaiproControl control = new HaiproControl(items, new HeartbeatEvaluator(items, ZoneId.of("UTC")), remote, (s, f) -> new JSONObject(),
                 null, store(dir), ZoneId.of("UTC"));
         JSONObject published = control.control(new JSONObject().put("op", "haipro").put("action", "miniapps/publish").put("slug", "notes").put("title", "Notes").put("html", HTML));

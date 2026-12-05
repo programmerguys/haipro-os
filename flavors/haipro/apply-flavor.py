@@ -61,7 +61,8 @@ SENSITIVE_PATTERNS = (
     (re.compile(r"\bsk-[A-Za-z0-9_-]{20,}"), "API secret key"),
     (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "AWS access key"),
     (re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}"), "Slack token"),
-    (re.compile(r"\b(?:10|127)\.\d{1,3}\.\d{1,3}\.\d{1,3}\b"), "private IPv4 address"),
+    # The loopback address itself (the bridge's default bind) identifies no host; the rest of 127/8 still counts.
+    (re.compile(r"\b(?:10\.\d{1,3}|127\.(?!0\.0\.1\b)\d{1,3})\.\d{1,3}\.\d{1,3}\b"), "private IPv4 address"),
     (re.compile(r"\b192\.168\.\d{1,3}\.\d{1,3}\b"), "private IPv4 address"),
     (re.compile(r"\b172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}\b"), "private IPv4 address"),
     (re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}"), "email address"),

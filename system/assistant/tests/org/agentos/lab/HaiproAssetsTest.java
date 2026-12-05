@@ -243,7 +243,7 @@ public final class HaiproAssetsTest {
 
     static void controlSurface() throws Exception {
         WorkItemStore items = new WorkItemStore(new Memory(), clock::get);
-        RemoteNodeBridge remote = new RemoteNodeBridge(() -> null, name -> null, new Memory(), (u, h, b) -> { throw new java.io.IOException("offline"); }, clock::get, items);
+        RemoteNodeBridge remote = new RemoteNodeBridge(() -> null, name -> null, new Memory(), (m, u, h, b) -> { throw new java.io.IOException("offline"); }, clock::get, items);
         PersonalAssetStore assets = store(new Memory());
         HaiproControl control = new HaiproControl(items, new HeartbeatEvaluator(items, ZONE), remote, (s, f) -> new JSONObject(), assets, null, ZONE);
         JSONObject fact = control.control(new JSONObject().put("op", "haipro").put("action", "assets/facts/upsert").put("domain", "work").put("key", "manager").put("value", "Chen"));

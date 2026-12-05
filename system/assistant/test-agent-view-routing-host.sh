@@ -30,6 +30,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/WorkItemStore.java \
  system/assistant/broker/org/agentos/lab/HeartbeatEvaluator.java \
  system/assistant/broker/org/agentos/lab/RemoteNodeBridge.java \
+ system/assistant/broker/org/agentos/lab/ConnectRelayTransport.java \
  system/assistant/broker/org/agentos/lab/HaiproControl.java \
  system/assistant/broker/org/agentos/lab/PersonalAssetStore.java \
  system/assistant/broker/org/agentos/lab/MiniAppStore.java \

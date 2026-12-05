@@ -236,7 +236,7 @@ public final class HaiproWorkItemsTest {
     static void controlSurface() throws Exception {
         ProactiveEventBus bus = bus();
         WorkItemStore store = store(new Memory());
-        RemoteNodeBridge remote = new RemoteNodeBridge(() -> null, name -> null, new Memory(), (u, h, b) -> { throw new java.io.IOException("offline"); }, clock::get, store);
+        RemoteNodeBridge remote = new RemoteNodeBridge(() -> null, name -> null, new Memory(), (m, u, h, b) -> { throw new java.io.IOException("offline"); }, clock::get, store);
         RemoteNodeBridge.Publisher publisher = (source, fields) -> ProactiveEventSources.publish(bus, ProactiveEventSources.BROKER, source, fields, clock.get());
         HaiproControl control = new HaiproControl(store, new HeartbeatEvaluator(store, ZONE), remote, publisher);
         // The heartbeat is a user grant: agents cannot bind it, and nobody but the broker can publish it.

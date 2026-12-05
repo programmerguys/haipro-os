@@ -14,6 +14,7 @@ import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -51,6 +52,12 @@ import org.json.JSONObject;
  * <p>Accepted receipts and events are published on the first-party {@code remote_bridge} source, so the
  * event bus's deduplication, cadences, do-not-disturb and proposal flow apply unchanged. A terminal
  * receipt also closes the {@code delegateRef} of the work item the dispatch was attached to.
+ *
+ * <p>Transports: a node is reached either directly ({@code url}) or, with {@code "transport": "connect"},
+ * through the owner's Taku Connect relay ({@link ConnectRelayTransport}); the HMAC signature is the same
+ * end-to-end check either way. Besides pushed receipts ({@code remote/ingest}), the phone can pull a node's
+ * durable event queue with {@code remote/events/poll}: a per-node cursor is persisted here and each pulled
+ * event goes through {@link #ingest} unchanged.
  */
 final class RemoteNodeBridge {
     static final int VERSION = 1;
@@ -63,12 +70,20 @@ final class RemoteNodeBridge {
     static final int MIN_SECRET_CHARS = 32, MAX_SECRET_CHARS = 4096, MAX_BODY_CHARS = 16_384, MAX_RESPONSE_BYTES = 65_536;
     static final int MAX_NODES = 16, MAX_TASKS = 32, MAX_SEEN = 4096, MAX_DISPATCHES = 500, MAX_DATA_BYTES = 4096;
     static final int TIMEOUT_MS = 10_000;
-    static final Set<String> NODE_FIELDS = Set.of("id", "label", "url", "tasks", "secretEnv", "secretFile");
+    static final Set<String> NODE_FIELDS = Set.of("id", "label", "url", "tasks", "secretEnv", "secretFile", "transport",
+            "controlPlaneUrl", "machineId", "target", "accountTokenFile", "clientKeyId", "pollSeconds");
+    static final Set<String> CONNECT_FIELDS = Set.of("controlPlaneUrl", "machineId", "target", "accountTokenFile", "clientKeyId");
+    static final Set<String> INLINE_SECRETS = Set.of("secret", "key", "token", "accountToken", "machineSessionToken", "bootstrapCode", "privateKey");
+    static final String EVENTS_PATH = "/v1/events", RESPONSE_METHOD = "RESPONSE";
+    static final int MAX_POLL = 100, MIN_POLL_SECONDS = 30, MAX_POLL_SECONDS = 3600;
     static final Set<String> RECEIPT_STATUSES = Set.of("accepted", "running", "completed", "failed", "rejected", "cancelled");
     static final Set<String> TERMINAL = Set.of("completed", "failed", "rejected", "cancelled");
 
-    /** A minimal HTTP client; tests replace it. */
-    interface Transport { Response post(URI url, Map<String, String> headers, byte[] body) throws IOException; }
+    /** A minimal HTTP client; tests replace it. {@code body} is empty for a GET. */
+    interface Transport {
+        Response send(String method, URI url, Map<String, String> headers, byte[] body) throws IOException;
+        default Response post(URI url, Map<String, String> headers, byte[] body) throws IOException { return send("POST", url, headers, body); }
+    }
     record Response(int status, String body) {}
 
     /** The current node configuration, or null when the owner has not configured any node. */
@@ -83,11 +98,19 @@ final class RemoteNodeBridge {
     private final Transport transport;
     private final LongSupplier clock;
     private final WorkItemStore items;
+    private final ConnectRelayTransport connect;
     private final SecureRandom random = new SecureRandom();
+    private final Map<String, JSONObject> pollStatus = new HashMap<>();
     private JSONObject state;
 
     RemoteNodeBridge(ConfigSource config, Function<String, String> env, ProactiveEventBus.Persistence persistence,
             Transport transport, LongSupplier clock, WorkItemStore items) throws Exception {
+        this(config, env, persistence, transport, clock, items, null);
+    }
+
+    RemoteNodeBridge(ConfigSource config, Function<String, String> env, ProactiveEventBus.Persistence persistence,
+            Transport transport, LongSupplier clock, WorkItemStore items, ConnectRelayTransport connect) throws Exception {
+        this.connect = connect;
         this.config = config;
         this.env = env;
         this.persistence = persistence;
@@ -148,7 +171,7 @@ final class RemoteNodeBridge {
     /** One node entry, validated and normalized (never containing a secret). */
     static JSONObject node(JSONObject raw, Set<String> trusted) throws Exception {
         if (raw == null) throw new IllegalArgumentException("REMOTE_NODE_INVALID");
-        if (raw.has("secret") || raw.has("key") || raw.has("token")) throw new SecurityException("REMOTE_SECRET_INLINE_FORBIDDEN");
+        for (String field : INLINE_SECRETS) if (raw.has(field)) throw new SecurityException("REMOTE_SECRET_INLINE_FORBIDDEN");
         for (Iterator<String> it = raw.keys(); it.hasNext(); ) if (!NODE_FIELDS.contains(it.next())) throw new IllegalArgumentException("REMOTE_NODE_FIELD_INVALID");
         String id = raw.optString("id");
         if (!id.matches("[a-z0-9][a-z0-9_-]{0,31}")) throw new IllegalArgumentException("REMOTE_NODE_ID_INVALID");
@@ -161,8 +184,35 @@ final class RemoteNodeBridge {
         }
         boolean envSecret = raw.has("secretEnv"), fileSecret = raw.has("secretFile");
         if (envSecret == fileSecret) throw new IllegalArgumentException("REMOTE_SECRET_SOURCE_REQUIRED");
-        JSONObject out = new JSONObject().put("id", id).put("label", ProactiveEventBus.line(raw.optString("label", id), 80))
-                .put("url", baseUrl(raw.optString("url"), trusted)).put("tasks", cleanTasks);
+        JSONObject out = new JSONObject().put("id", id).put("label", ProactiveEventBus.line(raw.optString("label", id), 80)).put("tasks", cleanTasks);
+        String transport = raw.optString("transport", "direct");
+        if (transport.equals("direct")) {
+            for (String field : CONNECT_FIELDS) if (raw.has(field)) throw new IllegalArgumentException("REMOTE_NODE_FIELD_INVALID");
+            out.put("url", baseUrl(raw.optString("url"), trusted));
+        } else if (transport.equals("connect")) {
+            if (raw.has("url")) throw new IllegalArgumentException("REMOTE_CONNECT_URL_FORBIDDEN");
+            // The control plane is always https, even for a host trustedHosts would allow over http.
+            out.put("transport", "connect").put("controlPlaneUrl", baseUrl(raw.optString("controlPlaneUrl"), Set.of()));
+            String machine = raw.optString("machineId");
+            if (!machine.matches("[A-Za-z0-9][A-Za-z0-9_-]{0,63}")) throw new IllegalArgumentException("REMOTE_CONNECT_MACHINE_INVALID");
+            String target = raw.optString("target", ConnectRelayTransport.DEFAULT_TARGET);
+            if (!target.matches("[a-z0-9]{1,16}")) throw new IllegalArgumentException("REMOTE_CONNECT_TARGET_INVALID");
+            String tokenFile = raw.optString("accountTokenFile");
+            if (!tokenFile.startsWith("/") || tokenFile.contains("/../") || tokenFile.length() > 256) throw new IllegalArgumentException("REMOTE_CONNECT_TOKEN_FILE_INVALID");
+            out.put("machineId", machine).put("target", target).put("accountTokenFile", tokenFile);
+            if (raw.has("clientKeyId")) {
+                String keyId = raw.optString("clientKeyId");
+                if (!keyId.matches("[A-Za-z0-9_.:-]{1,128}")) throw new IllegalArgumentException("REMOTE_CONNECT_CLIENT_KEY_INVALID");
+                out.put("clientKeyId", keyId);
+            }
+        } else throw new IllegalArgumentException("REMOTE_TRANSPORT_INVALID");
+        if (raw.has("pollSeconds")) {
+            Object value = raw.opt("pollSeconds");
+            if (!(value instanceof Number n) || n.doubleValue() != n.intValue()
+                    || (n.intValue() != 0 && (n.intValue() < MIN_POLL_SECONDS || n.intValue() > MAX_POLL_SECONDS)))
+                throw new IllegalArgumentException("REMOTE_POLL_SECONDS_INVALID");
+            out.put("pollSeconds", n.intValue());
+        }
         if (envSecret) {
             String name = raw.optString("secretEnv");
             if (!name.matches("[A-Z][A-Z0-9_]{2,63}")) throw new IllegalArgumentException("REMOTE_SECRET_ENV_INVALID");
@@ -305,6 +355,16 @@ final class RemoteNodeBridge {
             JSONObject row = new JSONObject(node.toString());
             try { secret(node); row.put("secretReady", true); }
             catch (IllegalStateException | SecurityException missing) { row.put("secretReady", false).put("secretError", missing.getMessage()); }
+            if (isConnect(node) && connect != null) {
+                JSONObject status = connect.status(node);
+                status.remove("id");
+                row.put("connect", status);
+            }
+            synchronized (this) {
+                row.put("cursor", cursor(state, node.getString("id")));
+                JSONObject poll = pollStatus.get(node.getString("id"));
+                if (poll != null) row.put("poll", new JSONObject(poll.toString()));
+            }
             rows.put(row);
         }
         return new JSONObject().put("configured", cfg != null).put("nodes", rows).put("errors", errors)
@@ -358,9 +418,7 @@ final class RemoteNodeBridge {
         headers.put(HEADER_TIMESTAMP, timestamp);
         headers.put(HEADER_EVENT, taskId);
         headers.put(HEADER_SIGNATURE, signature(secret, timestamp, "POST", DISPATCH_PATH, body));
-        Response response;
-        try { response = transport.post(URI.create(node.getString("url") + DISPATCH_PATH), headers, body); }
-        catch (IOException unreachable) { throw new IOException("REMOTE_NODE_UNREACHABLE"); }
+        Response response = send(node, "POST", DISPATCH_PATH, headers, body);
         if (response.status() < 200 || response.status() > 299) throw new IllegalStateException("REMOTE_DISPATCH_REJECTED:" + response.status());
         String delegate = workItem.isEmpty() ? "" : "remote:" + nodeId + "/" + taskId;
         JSONObject record = change(next -> {
@@ -465,20 +523,182 @@ final class RemoteNodeBridge {
         return new ProactiveEventSources.Normalized(nodeId, "rb:" + nodeId + ":" + eventId, payload, null, null);
     }
 
+    // ---------------------------------------------------------------- transports, Connect and event pull
+
+    static boolean isConnect(JSONObject node) { return "connect".equals(node.optString("transport")); }
+
+    /** One request to a node, direct or through the Connect relay; the caller has already signed it. */
+    private Response send(JSONObject node, String method, String pathAndQuery, Map<String, String> headers, byte[] body) throws Exception {
+        if (isConnect(node)) {
+            if (connect == null) throw new IllegalStateException("CONNECT_UNAVAILABLE");
+            return connect.send(node, method, pathAndQuery, headers, body);
+        }
+        try { return transport.send(method, URI.create(node.getString("url") + pathAndQuery), headers, body); }
+        catch (IOException unreachable) { throw new IOException("REMOTE_NODE_UNREACHABLE"); }
+    }
+
+    private static long cursor(JSONObject from, String nodeId) {
+        JSONObject cursors = from.optJSONObject("cursors");
+        return cursors == null ? 0 : cursors.optLong(nodeId, 0);
+    }
+
+    private void saveCursor(String nodeId, long value) throws Exception {
+        change(next -> {
+            if (next.optJSONObject("cursors") == null) next.put("cursors", new JSONObject());
+            next.getJSONObject("cursors").put(nodeId, value);
+            return null;
+        });
+    }
+
+    /**
+     * `remote/connect/identity`: the device's Connect public key (created on first call), its registrations
+     * and each Connect node's pairing state. With {@code register: <nodeId>} the key is registered with that
+     * node's control plane first. Never returns the private key, the account token or a session token.
+     */
+    JSONObject connectIdentity(JSONObject input) throws Exception {
+        WorkItemStore.only(input, Set.of("register", "deviceLabel"), "op", "action");
+        if (connect == null) throw new IllegalStateException("CONNECT_UNAVAILABLE");
+        JSONObject registered = null;
+        Map<String, JSONObject> all = nodes(config.load(), new JSONArray());
+        if (input.has("register")) {
+            JSONObject node = all.get(input.optString("register"));
+            if (node == null) throw new IllegalArgumentException("REMOTE_NODE_NOT_FOUND");
+            if (!isConnect(node)) throw new IllegalArgumentException("REMOTE_NODE_NOT_CONNECT");
+            registered = connect.register(node, input.optString("deviceLabel", "HaiPro OS phone"));
+        }
+        JSONObject out = connect.identity();
+        JSONArray rows = new JSONArray();
+        for (JSONObject node : all.values()) if (isConnect(node)) rows.put(connect.status(node));
+        out.put("nodes", rows);
+        if (registered != null) out.put("registered", registered);
+        return out;
+    }
+
+    /**
+     * `remote/events/poll`: pull the node's durable event queue after this phone's cursor. The request is
+     * signed ({@code GET /v1/events?after=&limit=}); the node signs the whole answer (method {@code RESPONSE},
+     * same path) so a relay cannot drop or reorder events or move the cursor, and signs each event as an
+     * ingest request at serve time. Every event then goes through {@link #ingest} unchanged (signature, replay
+     * guard, receipt -> delegate close, bus publish). A rejected event is reported and skipped so it cannot
+     * block the queue; an unavailable bus stops the pull with the cursor on the last handled event.
+     */
+    JSONObject poll(JSONObject input, Publisher publisher) throws Exception {
+        WorkItemStore.only(input, Set.of("nodeId", "limit", "reset"), "op", "action");
+        JSONObject node = requireNode(input.optString("nodeId"));
+        String nodeId = node.getString("id");
+        Object rawLimit = input.has("limit") ? input.opt("limit") : MAX_POLL / 2;
+        if (!(rawLimit instanceof Number n) || n.doubleValue() != n.intValue() || n.intValue() < 1 || n.intValue() > MAX_POLL)
+            throw new IllegalArgumentException("REMOTE_POLL_LIMIT_INVALID");
+        int limit = n.intValue();
+        long after;
+        synchronized (this) { after = input.optBoolean("reset") ? 0 : cursor(state, nodeId); }
+        String path = EVENTS_PATH + "?after=" + after + "&limit=" + limit;
+        byte[] secret = secret(node);
+        long now = clock.getAsLong();
+        String timestamp = Long.toString(now / 1000);
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put(HEADER_NODE, nodeId);
+        headers.put(HEADER_TIMESTAMP, timestamp);
+        headers.put(HEADER_SIGNATURE, signature(secret, timestamp, "GET", path, new byte[0]));
+        Response response = send(node, "GET", path, headers, new byte[0]);
+        if (response.status() != 200) throw new IllegalStateException("REMOTE_EVENTS_REJECTED:" + response.status());
+        JSONObject envelope, page;
+        try { envelope = new JSONObject(response.body()); }
+        catch (Exception invalid) { throw new IllegalStateException("REMOTE_EVENTS_RESPONSE_INVALID"); }
+        String payload = envelope.optString("payload");
+        verify(secret, envelope.optString("timestamp"), envelope.optString("signature"), RESPONSE_METHOD, path,
+                payload.getBytes(StandardCharsets.UTF_8), clock.getAsLong());
+        try { page = new JSONObject(payload); }
+        catch (Exception invalid) { throw new IllegalStateException("REMOTE_EVENTS_RESPONSE_INVALID"); }
+        if (!nodeId.equals(page.optString("node", nodeId)) || page.optLong("after", -1) != after) throw new SecurityException("REMOTE_EVENTS_MISMATCH");
+        JSONArray events = page.optJSONArray("events");
+        if (events == null || events.length() > limit) throw new IllegalStateException("REMOTE_EVENTS_RESPONSE_INVALID");
+        long head = page.optLong("head", -1), nextCursor = page.optLong("nextCursor", -1), last = after;
+        for (int i = 0; i < events.length(); i++) {
+            JSONObject event = events.optJSONObject(i);
+            long seq = event == null ? -1 : event.optLong("seq", -1);
+            if (seq <= last) throw new IllegalStateException("REMOTE_EVENTS_ORDER_INVALID");
+            last = seq;
+        }
+        if (head >= 0 && head < after) throw new IllegalStateException("REMOTE_EVENTS_CURSOR_AHEAD");
+        if (head < 0 || nextCursor < last || nextCursor > Math.max(head, after)) throw new IllegalStateException("REMOTE_EVENTS_RESPONSE_INVALID");
+        int accepted = 0, duplicates = 0;
+        JSONArray rejected = new JSONArray(), closed = new JSONArray();
+        JSONObject stopped = null;
+        long cursor = after;
+        for (int i = 0; i < events.length(); i++) {
+            JSONObject event = events.getJSONObject(i);
+            long seq = event.getLong("seq");
+            JSONObject request = new JSONObject().put("nodeId", nodeId).put("timestamp", event.optString("timestamp"))
+                    .put("signature", event.optString("signature")).put("body", event.optString("body"));
+            try {
+                JSONObject result = ingest(request, publisher);
+                if (result.optBoolean("duplicate")) duplicates++;
+                else accepted++;
+                JSONArray itemsClosed = result.optJSONArray("closedWorkItems");
+                if (itemsClosed != null) for (int j = 0; j < itemsClosed.length(); j++) closed.put(itemsClosed.get(j));
+            } catch (IllegalArgumentException | SecurityException invalid) {
+                rejected.put(new JSONObject().put("seq", seq).put("error", String.valueOf(invalid.getMessage())));
+            } catch (Exception unavailable) {
+                stopped = new JSONObject().put("seq", seq).put("error", String.valueOf(unavailable.getMessage()));
+                break;
+            }
+            cursor = seq;
+            saveCursor(nodeId, cursor);
+        }
+        if (stopped == null && nextCursor > cursor) {
+            cursor = nextCursor;
+            saveCursor(nodeId, cursor);
+        } else if (stopped == null && input.optBoolean("reset") && events.length() == 0) saveCursor(nodeId, cursor);
+        JSONObject out = new JSONObject().put("nodeId", nodeId).put("after", after).put("cursor", cursor).put("head", head)
+                .put("received", events.length()).put("accepted", accepted).put("duplicates", duplicates).put("rejected", rejected)
+                .put("closedWorkItems", closed).put("hasMore", stopped == null && cursor < head);
+        if (stopped != null) out.put("stopped", stopped);
+        return out;
+    }
+
+    /**
+     * Background pull for nodes with {@code pollSeconds}; called by the HaiPro poll timer. One failing node
+     * is recorded in its status ({@code remote/nodes}) and does not stop the others.
+     */
+    void pollDue(Publisher publisher) throws Exception {
+        long now = clock.getAsLong();
+        for (JSONObject node : nodes(config.load(), new JSONArray()).values()) {
+            int every = node.optInt("pollSeconds", 0);
+            if (every <= 0) continue;
+            String id = node.getString("id");
+            synchronized (this) {
+                JSONObject last = pollStatus.get(id);
+                if (last != null && now - last.optLong("at") < every * 1000L) continue;
+            }
+            JSONObject status = new JSONObject().put("at", now);
+            try {
+                JSONObject result = poll(new JSONObject().put("nodeId", id), publisher);
+                status.put("ok", true).put("accepted", result.getInt("accepted")).put("cursor", result.getLong("cursor"));
+                if (result.has("stopped")) status.put("ok", false).put("error", result.getJSONObject("stopped").getString("error"));
+            } catch (Exception failed) {
+                status.put("ok", false).put("error", String.valueOf(failed.getMessage()));
+            }
+            synchronized (this) { pollStatus.put(id, status); }
+        }
+    }
+
     // ---------------------------------------------------------------- production transport
 
     /** HttpURLConnection client: no redirects (a redirect could leave the trusted host), bounded response. */
-    static final Transport HTTP = (url, headers, body) -> {
+    static final Transport HTTP = (method, url, headers, body) -> {
         HttpURLConnection connection = (HttpURLConnection) url.toURL().openConnection();
         try {
             connection.setInstanceFollowRedirects(false);
             connection.setConnectTimeout(TIMEOUT_MS);
             connection.setReadTimeout(TIMEOUT_MS);
-            connection.setRequestMethod("POST");
-            connection.setDoOutput(true);
+            connection.setRequestMethod(method);
             for (Map.Entry<String, String> header : headers.entrySet()) connection.setRequestProperty(header.getKey(), header.getValue());
-            connection.setFixedLengthStreamingMode(body.length);
-            try (OutputStream out = connection.getOutputStream()) { out.write(body); }
+            if (!"GET".equals(method)) {
+                connection.setDoOutput(true);
+                connection.setFixedLengthStreamingMode(body.length);
+                try (OutputStream out = connection.getOutputStream()) { out.write(body); }
+            }
             int status = connection.getResponseCode();
             InputStream stream = status >= 400 ? connection.getErrorStream() : connection.getInputStream();
             ByteArrayOutputStream collected = new ByteArrayOutputStream();

@@ -104,6 +104,17 @@ class CheckMode(Fixture):
         for label in ("private key block", "GitHub token", "email address", "mobile phone number", "private IPv4"):
             self.assertIn(label, err)
 
+    def test_loopback_address_is_not_a_private_host(self):
+        # The bridge's loopback bind identifies no machine; other 127/8 and 10/8 addresses still count.
+        (self.root / "flavors/haipro" / "loopback.txt").write_text("bind " + "127.0" + ".0.1\n")
+        code, _, err = self.check()
+        self.assertEqual(code, 0, err)
+        for sample in ("127.0" + ".0.2", "10.1" + ".2.3"):
+            (self.root / "flavors/haipro" / "loopback.txt").write_text("bind " + sample + "\n")
+            code, _, err = self.check()
+            self.assertEqual(code, 1)
+            self.assertIn("private IPv4", err)
+
     def test_invalid_ota_override_fails_check(self):
         # Credential and private-IP samples are concatenated so the flavor scan does not flag this file.
         for url in ("http://ota.example.org", "https://user:pw" + "@ota.example.org", "https://localhost/x",
