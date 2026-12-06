@@ -7,6 +7,7 @@ import {AppPermissionsScreen} from '../components/AppPermissionsScreen';
 import {isPermissionMode} from '../model/appPermissions';
 import {createFixturePermissionsRepository, FIXTURE_NOW} from '../model/appPermissionsFixture';
 import {ProactiveChatShot, ProactivePanelShot} from '../gallery/ProactiveShots';
+import {ScreenWorkspaceShot} from '../gallery/ScreenShots';
 import {languageFor} from '../i18n';
 import {colors, typography} from '../theme';
 import {useTakuFonts} from '../theme/useTakuFonts';
@@ -32,6 +33,9 @@ export default function ComponentsPage() {
     return proactive === 'chat' ? <ProactiveChatShot language={sample} interface={languageFor(navigator.language)}/>
       : <ProactivePanelShot variant={/^[a-z][a-z0-9_.-]{1,63}$/.test(proactive) ? proactive : 'panel'} language={sample}/>;
   }
+  // `?screens=mac|offline|permission` (`&sample=zh`): the screen workspace (switcher and a Mac's live screen) on its fixture.
+  const screens = params.get('screens');
+  if (screens !== null) return <ScreenWorkspaceShot variant={screens} language={params.get('sample') === 'zh' ? 'zh' : 'en'}/>;
   return <ComponentGallery assetBase={assetBase}/>;
 }
 
