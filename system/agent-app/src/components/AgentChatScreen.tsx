@@ -51,6 +51,7 @@ import {TaskStrip} from '../chat/TaskStrip';
 import {SentImage} from '../chat/SentImage';
 import {ProposalCard} from '../chat/ProposalCard';
 import {EventWakeMarker} from '../chat/EventWakeMarker';
+import {DelegationCards} from '../chat/DelegationCard';
 import {isMainConversation, partitionThreads} from '../model/singleChat';
 import {DRAWER_TASKS, STRIP_TASKS, pinnedTaskEnters, pinnedTasks} from '../model/taskStatus';
 import {useTaskStatuses} from '../hooks/useTaskStatuses';
@@ -325,6 +326,8 @@ function Message({block, language, renderMarkdown, renderCard, demand, onLongPre
       {hasBody(block) && <MessageBody block={block} language={language} renderMarkdown={renderMarkdown} renderCard={renderCard} demand={demand}/>}
       {!!responseError && <Label accessibilityLiveRegion="polite" role="meta" style={{color: colors.error}}>{responseError}</Label>}
     </Pressable>}
+    {/* Work this reply handed to the owner's machines: inline under the reply, one compact card per run. */}
+    <DelegationCards activity={block.activity} language={language}/>
     {step && <WorkStatus text={workStatusText(step, key => t(key as TextKey))}/>}
     {showState && <View style={styles.stateRow}><Label role="meta" style={{color: block.status === 'failed' ? colors.error : colors.secondary}}>{t(block.status === 'stopped' ? (hasText || block.activity.length ? 'responseStopped' : 'requestStopped') : statusKey[block.status])}</Label></View>}
   </View>;

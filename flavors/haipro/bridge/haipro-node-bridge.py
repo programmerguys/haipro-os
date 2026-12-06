@@ -43,11 +43,15 @@ once). ``template.run`` is off unless both the task and a template are enabled.
 ``flavors/haipro/ota/``) as an owner-only file under ``--ota-reports-dir``.
 
 Delegated agent work (``delegate.start``, ``delegate.status``, ``delegate.list``,
-``delegate.cancel``; each one opt-in through ``--tasks``) starts one of the owner's
-local agent CLIs (runner command templates from the owner-only
+``delegate.cancel``; each one opt-in through ``--tasks``) runs on one of two
+engines. With an owner-only ``--delegate-t3-file`` it starts a thread on this
+Mac's T3 Server with the requested ``provider`` (claude, codex, gemini), ``model``
+and ``effort`` and follows it until it ends (``backend: "t3"``, or ``"auto"``);
+otherwise, or with ``backend: "cli"`` or an explicit ``runner``, it starts one of
+the owner's local agent CLIs (runner command templates from the owner-only
 ``--delegate-runners-file``, never a shell) inside a working directory under
-``--allowed-roots``, keeps every run in ``<state-dir>/delegate.sqlite3`` and,
-when a run ends, queues one ``delegate.result`` event for the phone. These four
+``--allowed-roots``. Every run is kept in ``<state-dir>/delegate.sqlite3`` and,
+when it ends, one ``delegate.result`` event is queued for the phone. These four
 answer synchronously inside the dispatch call with a signed result (method
 ``RESPONSE`` over ``/v1/tasks/dispatch``) instead of a receipt.
 
@@ -135,7 +139,17 @@ DELEGATE_TASKS = ("delegate.start", "delegate.status", "delegate.list", "delegat
 DELEGATE_RUNNERS_SCHEMA = "haipro.delegate-runners/1"
 DELEGATE_ID = re.compile(r"dg_[0-9a-f]{8,32}\Z")
 DELEGATE_STATES = ("running", "completed", "failed", "cancelled")
-DELEGATE_PLACEHOLDERS = ("{prompt}", "{model}", "{cwd}", "{title}", "{taskId}")
+DELEGATE_PLACEHOLDERS = ("{prompt}", "{model}", "{cwd}", "{title}", "{taskId}", "{effort}")
+DELEGATE_PROVIDERS = ("claude", "codex", "gemini")
+DELEGATE_EFFORTS = ("low", "medium", "high", "max")
+DELEGATE_BACKENDS = ("t3", "cli", "auto")
+DELEGATE_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/@-]{0,79}\Z")
+T3_SCHEMA = "haipro.delegate-t3/1"
+T3_THREAD_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
+T3_PROJECT = re.compile(r"[A-Za-z0-9/][A-Za-z0-9_.:/@ -]{0,1023}\Z")
+T3_INSTANCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}\Z")
+T3_START_TIMEOUT = 30            # The start runs in the background; the phone's answer never waits for it.
+T3_SUMMARY_CHARS = 1000
 DELEGATE_RESULT_TOPIC = "delegate.result"
 MAX_DELEGATE_PROMPT = 16_000
 MIN_DELEGATE_TIMEOUT = 30
@@ -391,6 +405,16 @@ def owner_only(path, code):
         raise BridgeError(code)
 
 
+def owner_private(path, code):
+    """Refuse a secret-bearing file (a token, or settings that point at one) any other user can read or change: 0600 / 0400."""
+    try:
+        mode = path.stat().st_mode
+    except OSError:
+        raise BridgeError(code)
+    if mode & (stat.S_IRWXG | stat.S_IRWXO):
+        raise BridgeError(code)
+
+
 def load_templates(path):
     """The owner's local task templates (never in the repository). Only "enabled": true entries are returned.
 
@@ -495,10 +519,11 @@ def load_runners(path):
       "argv": ["/usr/local/bin/claude", "-p", "{prompt}"], "modelArgv": ["--model", "{model}"],
       "promptVia": "argv", "defaultTimeoutSec": 1800, "maxTimeoutSec": 7200, "description": "..."}}}
 
-    ``argv[0]`` is absolute; the only placeholders are {prompt} {model} {cwd} {title} {taskId}, each
+    ``argv[0]`` is absolute; the only placeholders are {prompt} {model} {cwd} {title} {taskId} {effort}, each
     substituted into one argv element (no shell). ``promptVia: "stdin"`` writes the prompt to the
-    runner's standard input instead. ``modelArgv`` is appended only when the phone names a model.
-    Entries with ``"enabled": false`` are skipped.
+    runner's standard input instead. ``modelArgv`` is appended only when the phone names a model, ``effortArgv``
+    only when it names an effort. ``provider`` (claude | codex | gemini; inferred from the name when absent)
+    lets the phone pick a runner by provider instead of by name. Entries with ``"enabled": false`` are skipped.
     """
     if not path:
         return {}
@@ -512,7 +537,7 @@ def load_runners(path):
         raise BridgeError("RUNNERS_INVALID")
     if not isinstance(data, dict) or data.get("schema") != DELEGATE_RUNNERS_SCHEMA or not isinstance(data.get("runners"), dict):
         raise BridgeError("RUNNERS_INVALID")
-    allowed_keys = {"enabled", "argv", "modelArgv", "promptVia", "defaultTimeoutSec", "maxTimeoutSec", "description"}
+    allowed_keys = {"enabled", "argv", "modelArgv", "effortArgv", "provider", "promptVia", "defaultTimeoutSec", "maxTimeoutSec", "description"}
     runners = {}
     for name, raw in data["runners"].items():
         bad = BridgeError("RUNNERS_INVALID:" + str(name)[:64])
@@ -520,16 +545,21 @@ def load_runners(path):
             raise bad
         if raw.get("enabled", True) is not True:
             continue
-        argv, model_argv = raw.get("argv"), raw.get("modelArgv", [])
+        argv, model_argv, effort_argv = raw.get("argv"), raw.get("modelArgv", []), raw.get("effortArgv", [])
         if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv) or not os.path.isabs(argv[0]):
             raise bad
-        if not isinstance(model_argv, list) or not all(isinstance(a, str) for a in model_argv):
-            raise bad
-        if "{" in argv[0] or not _placeholders_ok(argv + model_argv):
+        for extra in (model_argv, effort_argv):
+            if not isinstance(extra, list) or not all(isinstance(a, str) for a in extra):
+                raise bad
+        if "{" in argv[0] or not _placeholders_ok(argv + model_argv + effort_argv):
             raise bad
         via = raw.get("promptVia", "argv")
         has_prompt = any("{prompt}" in a for a in argv)
-        if via not in ("argv", "stdin") or (via == "argv") != has_prompt or any("{prompt}" in a for a in model_argv):
+        if via not in ("argv", "stdin") or (via == "argv") != has_prompt or any("{prompt}" in a for a in model_argv + effort_argv):
+            raise bad
+        named = normalize_provider(name)
+        provider = raw.get("provider", named if named in DELEGATE_PROVIDERS else "")
+        if provider and normalize_provider(provider) not in DELEGATE_PROVIDERS:
             raise bad
         maximum = raw.get("maxTimeoutSec", 7200)
         default = raw.get("defaultTimeoutSec", min(1800, maximum) if isinstance(maximum, int) else 1800)
@@ -538,7 +568,8 @@ def load_runners(path):
                 raise bad
         if default > maximum:
             raise bad
-        runners[name] = {"argv": list(argv), "modelArgv": list(model_argv), "promptVia": via, "defaultTimeoutSec": default,
+        runners[name] = {"argv": list(argv), "modelArgv": list(model_argv), "effortArgv": list(effort_argv), "promptVia": via,
+                         "provider": normalize_provider(provider) if provider else "", "defaultTimeoutSec": default,
                          "maxTimeoutSec": maximum, "description": clip(str(raw.get("description", "")), 200)}
     return runners
 
@@ -546,11 +577,326 @@ def load_runners(path):
 def runner_argv(runner, values):
     """The runner's argv for one run: one substitution pass per element, so a value never expands again."""
     def expand(part):
-        return re.sub(r"\{(prompt|model|cwd|title|taskId)\}", lambda m: values.get(m.group(1), ""), part)
+        return re.sub(r"\{(prompt|model|cwd|title|taskId|effort)\}", lambda m: values.get(m.group(1), ""), part)
     argv = [expand(part) for part in runner["argv"]]
     if values.get("model"):
         argv += [expand(part) for part in runner["modelArgv"]]
+    if values.get("effort"):
+        argv += [expand(part) for part in runner.get("effortArgv", [])]
     return argv
+
+
+def normalize_provider(value):
+    """The provider family a caller or a T3 Server names: claude | codex | gemini | auto, else None.
+
+    T3 Server instance names and runner names fold in: ``claudeAgent`` -> claude, ``antigravity`` / ``agy`` -> gemini.
+    """
+    if not isinstance(value, str):
+        return None
+    key = value.strip().lower().replace("_", "").replace("-", "")
+    if key in ("claude", "claudeagent", "claudecode", "anthropic"):
+        return "claude"
+    if key in ("codex", "openai", "gpt"):
+        return "codex"
+    if key in ("gemini", "antigravity", "agy", "google"):
+        return "gemini"
+    if key == "auto":
+        return "auto"
+    return None
+
+
+# ---------------------------------------------------------------- T3 Server engine (delegate.* with backend t3)
+
+def _absolute_argv(value, bad):
+    if not isinstance(value, list) or not value or not all(isinstance(a, str) and a for a in value) or not os.path.isabs(value[0]) \
+            or any(a.startswith("{") for a in value[:1]):
+        raise bad
+    return list(value)
+
+
+def load_t3_config(path):
+    """The owner's T3 Server settings for delegated work (owner-only file, keep it out of any repository).
+
+    {"schema": "haipro.delegate-t3/1", "transport": "cli", "t3Argv": ["/usr/local/bin/t3"],
+     "defaultProjectId": "<project id or a folder inside the project>",
+     "providerMap": {"claude": "claudeAgent", "codex": "codex", "gemini": "antigravity"},
+     "defaultModels": {"claude": "<model>"}, "defaultProvider": "claude", "pollSeconds": 5}
+
+    ``transport: "cli"`` drives the stock ``t3 thread start|show --json`` commands (argv only, the prompt on stdin);
+    ``interruptArgv`` (placeholder ``{threadId}``) is how cancel stops a thread. ``transport: "jsonrpc"`` posts
+    JSON-RPC 2.0 (``thread.start``, ``thread.show``, ``thread.interrupt``) to ``t3Endpoint`` (loopback http or https),
+    with the bearer token read from the owner-only ``t3TokenFile`` on every call and never logged.
+    """
+    if not path:
+        return None
+    path = pathlib.Path(path)
+    if not path.is_file():
+        raise BridgeError("T3_CONFIG_MISSING")
+    owner_private(path, "T3_CONFIG_PERMISSIONS")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError:
+        raise BridgeError("T3_CONFIG_INVALID")
+    return parse_t3_config(data)
+
+
+def parse_t3_config(data):
+    bad = BridgeError("T3_CONFIG_INVALID")
+    allowed = {"schema", "transport", "t3Argv", "baseDir", "t3Endpoint", "t3TokenFile", "defaultProjectId", "providerMap",
+               "defaultModels", "defaultProvider", "interruptArgv", "effortArgv", "pollSeconds", "defaultTimeoutSec",
+               "maxTimeoutSec", "commandTimeoutSec"}
+    if not isinstance(data, dict) or data.get("schema") != T3_SCHEMA or set(data) - allowed:
+        raise bad
+    transport = data.get("transport", "cli")
+    config = {"transport": transport}
+    if transport == "cli":
+        config["t3Argv"] = _absolute_argv(data.get("t3Argv"), bad)
+        base_dir = data.get("baseDir")
+        if base_dir is not None and (not isinstance(base_dir, str) or not os.path.isabs(base_dir)):
+            raise bad
+        config["baseDir"] = base_dir or ""
+        interrupt = data.get("interruptArgv")
+        if interrupt is not None:
+            interrupt = _absolute_argv(interrupt, bad)
+            if not all(token == "{threadId}" for part in interrupt for token in re.findall(r"\{[^{}]*\}", part)):
+                raise bad
+        config["interruptArgv"] = interrupt or []
+    elif transport == "jsonrpc":
+        endpoint = data.get("t3Endpoint")
+        match = re.match(r"(https?)://(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]+)(?::[0-9]{1,5})?(/[^\s]*)?\Z", endpoint or "") \
+            if isinstance(endpoint, str) else None
+        if not match:
+            raise bad
+        host = match.group(2).strip("[]").lower()
+        if match.group(1) == "http" and host not in ("127.0.0.1", "localhost", "::1"):
+            raise BridgeError("T3_ENDPOINT_NOT_LOOPBACK")  # A token never crosses the network in clear text.
+        config["t3Endpoint"] = endpoint
+        token_file = data.get("t3TokenFile")
+        if token_file is not None:
+            if not isinstance(token_file, str) or not os.path.isabs(token_file):
+                raise bad
+            owner_private(pathlib.Path(token_file), "T3_TOKEN_PERMISSIONS")
+        config["t3TokenFile"] = token_file or ""
+    else:
+        raise bad
+    effort_argv = data.get("effortArgv", [])
+    if not isinstance(effort_argv, list) or not all(isinstance(a, str) for a in effort_argv) \
+            or not all(token == "{effort}" for part in effort_argv for token in re.findall(r"\{[^{}]*\}", part)):
+        raise bad
+    config["effortArgv"] = list(effort_argv)
+    project = data.get("defaultProjectId", "")
+    if not isinstance(project, str) or (project and (not T3_PROJECT.match(project) or project.startswith("-"))):
+        raise bad
+    config["defaultProjectId"] = project
+    mapping = data.get("providerMap", {"claude": "claudeAgent", "codex": "codex", "gemini": "antigravity"})
+    if not isinstance(mapping, dict) or not mapping:
+        raise bad
+    config["providerMap"] = {}
+    for provider, instance in mapping.items():
+        family = normalize_provider(provider)
+        if family not in DELEGATE_PROVIDERS or not isinstance(instance, str) or not T3_INSTANCE.match(instance):
+            raise bad
+        config["providerMap"][family] = instance
+    models = data.get("defaultModels", {})
+    if not isinstance(models, dict):
+        raise bad
+    config["defaultModels"] = {}
+    for provider, model in models.items():
+        family = normalize_provider(provider)
+        if family not in DELEGATE_PROVIDERS or not isinstance(model, str) or not DELEGATE_MODEL.match(model):
+            raise bad
+        config["defaultModels"][family] = model
+    default_provider = data.get("defaultProvider", "")
+    if default_provider and normalize_provider(default_provider) not in config["providerMap"]:
+        raise bad
+    config["defaultProvider"] = normalize_provider(default_provider) if default_provider else ""
+    poll = data.get("pollSeconds", 5)
+    if isinstance(poll, bool) or not isinstance(poll, (int, float)) or not 1 <= poll <= 60:
+        raise bad
+    config["pollSeconds"] = float(poll)
+    maximum = data.get("maxTimeoutSec", MAX_DELEGATE_TIMEOUT)
+    default = data.get("defaultTimeoutSec", min(3600, maximum) if isinstance(maximum, int) else 3600)
+    for value in (default, maximum):
+        if not isinstance(value, int) or isinstance(value, bool) or not MIN_DELEGATE_TIMEOUT <= value <= MAX_DELEGATE_TIMEOUT:
+            raise bad
+    if default > maximum:
+        raise bad
+    config["defaultTimeoutSec"], config["maxTimeoutSec"] = default, maximum
+    command = data.get("commandTimeoutSec", 20)
+    if not isinstance(command, int) or isinstance(command, bool) or not 2 <= command <= 120:
+        raise bad
+    config["commandTimeoutSec"] = command
+    return config
+
+
+def _thread_id_of(value):
+    """A T3 thread id out of a start answer: {"threadId"}, {"thread": {"threadId"}}, {"id"} or a bare id line."""
+    if isinstance(value, dict):
+        for candidate in (value.get("threadId"), (value.get("thread") or {}).get("threadId") if isinstance(value.get("thread"), dict) else None,
+                          value.get("id")):
+            if isinstance(candidate, str) and T3_THREAD_ID.match(candidate):
+                return candidate
+        return None
+    if isinstance(value, str):
+        for line in value.strip().splitlines():
+            line = line.strip()
+            if T3_THREAD_ID.match(line):
+                return line
+    return None
+
+
+def t3_progress(answer, seen_running=False):
+    """One T3 thread read as (state, summary): state is queued | running | completed | failed | cancelled.
+
+    ``answer`` is a ``thread show`` result: {"thread": {"status", "pendingRequestCount", ...}, "messages": [...]}
+    (or the thread itself). The summary is the newest assistant message (untrusted, clipped).
+    """
+    if not isinstance(answer, dict):
+        return "running", ""
+    thread = answer.get("thread") if isinstance(answer.get("thread"), dict) else answer
+    status = str(thread.get("status") or "").strip().lower().replace("-", "_")
+    summary = ""
+    messages = answer.get("messages") if isinstance(answer.get("messages"), list) else []
+    for message in reversed(messages):
+        if isinstance(message, dict) and message.get("role") == "assistant" and isinstance(message.get("text"), str) and message["text"].strip():
+            summary = clip(message["text"].strip(), T3_SUMMARY_CHARS)
+            break
+    if status in ("completed", "done", "succeeded", "success", "finished"):
+        return "completed", summary
+    if status in ("failed", "error", "errored"):
+        return "failed", summary or "T3 thread failed"
+    if status in ("interrupted", "stopped", "cancelled", "canceled", "aborted"):
+        return "cancelled", summary
+    if status in ("queued", "pending", "starting", "created", "new"):
+        return "queued", summary
+    if status == "idle":
+        return ("completed" if seen_running or summary else "queued"), summary
+    if isinstance(thread.get("pendingRequestCount"), int) and thread["pendingRequestCount"] > 0 or status in ("waiting", "needs_input", "blocked"):
+        return "running", summary or "waiting for an answer in T3"
+    return "running", summary
+
+
+class T3CliClient:
+    """The stock ``t3`` command: ``thread start`` (prompt on stdin), ``thread show --json``; no shell, fixed argv."""
+
+    def __init__(self, config, runner=subprocess.run):
+        self.config = config
+        self.runner = runner
+
+    def _base(self):
+        return ["--base-dir", self.config["baseDir"]] if self.config.get("baseDir") else []
+
+    def _run(self, argv, stdin_text=None, timeout=None):
+        try:
+            completed = self.runner(argv, input=(stdin_text or "").encode("utf-8"), capture_output=True, shell=False, check=False,
+                                    timeout=timeout or self.config["commandTimeoutSec"], env=child_environment())
+        except subprocess.TimeoutExpired:
+            raise BridgeError("T3_TIMEOUT", 504)
+        except OSError:
+            raise BridgeError("T3_UNAVAILABLE", 503)
+        out = completed.stdout.decode("utf-8", errors="replace") if isinstance(completed.stdout, bytes) else str(completed.stdout or "")
+        if completed.returncode != 0:
+            err = completed.stderr.decode("utf-8", errors="replace") if isinstance(completed.stderr, bytes) else str(completed.stderr or "")
+            raise BridgeError("T3_COMMAND_FAILED:" + clip(" ".join((err or out).split()), 160), 502)
+        return out
+
+    def start(self, project, prompt, title, instance, model, effort):
+        argv = list(self.config["t3Argv"]) + ["thread", "start"] + self._base() + ["--json", "--title", title]
+        if instance:
+            argv += ["--provider", instance, "--model", model]
+        if effort:
+            argv += [part.replace("{effort}", effort) for part in self.config.get("effortArgv", [])]
+        argv += [project, "-"]
+        out = self._run(argv, prompt, timeout=max(self.config["commandTimeoutSec"], T3_START_TIMEOUT))
+        try:
+            parsed = json.loads(out)
+        except ValueError:
+            parsed = out
+        thread_id = _thread_id_of(parsed)
+        if not thread_id:
+            raise BridgeError("T3_START_ANSWER_INVALID", 502)
+        return {"threadId": thread_id, "answer": parsed if isinstance(parsed, dict) else {}}
+
+    def show(self, thread_id):
+        out = self._run(list(self.config["t3Argv"]) + ["thread", "show"] + self._base() + ["--json", "--messages", "3", thread_id])
+        try:
+            return json.loads(out)
+        except ValueError:
+            raise BridgeError("T3_SHOW_ANSWER_INVALID", 502)
+
+    def interrupt(self, thread_id):
+        if not self.config.get("interruptArgv"):
+            return False
+        self._run([part.replace("{threadId}", thread_id) for part in self.config["interruptArgv"]])
+        return True
+
+
+class T3JsonRpcClient:
+    """JSON-RPC 2.0 over HTTP(S): ``thread.start``, ``thread.show``, ``thread.interrupt``; bearer token from an owner-only file."""
+
+    def __init__(self, config, opener=urllib.request.urlopen):
+        self.config = config
+        self.opener = opener
+        self.ids = 0
+        self.lock = threading.Lock()
+
+    def call(self, method, params, timeout=None):
+        with self.lock:
+            self.ids += 1
+            request_id = self.ids
+        headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        if self.config.get("t3TokenFile"):
+            token_path = pathlib.Path(self.config["t3TokenFile"])
+            owner_private(token_path, "T3_TOKEN_PERMISSIONS")
+            token = token_path.read_text(encoding="utf-8").strip()
+            if not token or any(c.isspace() for c in token):
+                raise BridgeError("T3_TOKEN_INVALID", 500)
+            headers["Authorization"] = "Bearer " + token
+        body = json.dumps({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}).encode("utf-8")
+        request = urllib.request.Request(self.config["t3Endpoint"], data=body, headers=headers, method="POST")
+        try:
+            with self.opener(request, timeout=timeout or self.config["commandTimeoutSec"]) as response:
+                raw = response.read(1_048_576)
+        except urllib.error.HTTPError as error:
+            raise BridgeError("T3_HTTP_{}".format(error.code), 502)
+        except (urllib.error.URLError, OSError):
+            raise BridgeError("T3_UNAVAILABLE", 503)
+        try:
+            answer = json.loads(raw.decode("utf-8"))
+        except ValueError:
+            raise BridgeError("T3_ANSWER_INVALID", 502)
+        if not isinstance(answer, dict) or answer.get("id") != request_id:
+            raise BridgeError("T3_ANSWER_INVALID", 502)
+        if answer.get("error") is not None:
+            error = answer["error"] if isinstance(answer["error"], dict) else {}
+            code = str(error.get("code", "ERROR"))
+            raise BridgeError("T3_ERROR:" + clip(re.sub(r"[^A-Za-z0-9_.:-]", "_", code), 40), 502)
+        return answer.get("result")
+
+    def start(self, project, prompt, title, instance, model, effort):
+        params = {"project": project, "message": prompt, "title": title}
+        if instance:
+            params.update(provider=instance, model=model)
+        if effort:
+            params["effort"] = effort
+        result = self.call("thread.start", params, timeout=max(self.config["commandTimeoutSec"], T3_START_TIMEOUT))
+        thread_id = _thread_id_of(result)
+        if not thread_id:
+            raise BridgeError("T3_START_ANSWER_INVALID", 502)
+        return {"threadId": thread_id, "answer": result if isinstance(result, dict) else {}}
+
+    def show(self, thread_id):
+        return self.call("thread.show", {"threadId": thread_id, "messages": 3})
+
+    def interrupt(self, thread_id):
+        self.call("thread.interrupt", {"threadId": thread_id})
+        return True
+
+
+def t3_client(config):
+    if config is None:
+        return None
+    return T3CliClient(config) if config["transport"] == "cli" else T3JsonRpcClient(config)
 
 
 # ---------------------------------------------------------------- sessions (sessions.list / read / send / stop)
@@ -895,7 +1241,11 @@ class DelegateStore:
 
     FIELDS = ("task_id", "title", "runner", "model", "cwd", "status", "summary", "output_tail", "exit_code", "timed_out",
               "pid", "timeout_sec", "cancel_requested", "prompt_chars", "log_path", "result_seq", "created_at", "started_at",
-              "finished_at", "elapsed_ms")
+              "finished_at", "elapsed_ms", "provider", "effort", "backend", "remote_thread_id", "remote_status", "project")
+    # Columns added after the first release, created on an older database at open.
+    ADDED = (("provider", "TEXT NOT NULL DEFAULT ''"), ("effort", "TEXT NOT NULL DEFAULT ''"), ("backend", "TEXT NOT NULL DEFAULT 'cli'"),
+             ("remote_thread_id", "TEXT NOT NULL DEFAULT ''"), ("remote_status", "TEXT NOT NULL DEFAULT ''"),
+             ("project", "TEXT NOT NULL DEFAULT ''"))
     RETAIN = 500
 
     def __init__(self, path, clock=time.time):
@@ -915,6 +1265,10 @@ class DelegateStore:
                         " timeout_sec INTEGER NOT NULL, cancel_requested INTEGER NOT NULL DEFAULT 0, prompt_chars INTEGER NOT NULL,"
                         " log_path TEXT NOT NULL, result_seq INTEGER, created_at INTEGER NOT NULL, started_at INTEGER, finished_at INTEGER,"
                         " elapsed_ms INTEGER)")
+        present = {row[1] for row in self.db.execute("PRAGMA table_info(delegated_tasks)").fetchall()}
+        for column, declaration in self.ADDED:
+            if column not in present:
+                self.db.execute("ALTER TABLE delegated_tasks ADD COLUMN {} {}".format(column, declaration))
 
     def _row(self, values):
         return dict(zip(self.FIELDS, values)) if values else None
@@ -985,28 +1339,39 @@ def _summary_of(output, limit=500):
 
 
 class DelegateExecutor:
-    """Runs the owner's agent CLIs for the phone: validated start, live status, cancel, result event on exit."""
+    """Runs delegated agent work for the phone on one of two engines, with one task record and one result event.
+
+    * T3 Server (``backend: "t3"``, or ``"auto"`` when a T3 config is present and maps the provider): a thread is
+      started on this Mac's T3 Server with the requested provider, model and effort, then followed until it ends;
+      ``delegate.cancel`` interrupts it.
+    * Local CLI (``backend: "cli"``, an explicit ``runner``, or ``"auto"`` without T3): one of the owner's runner
+      templates, argv only (the prompt on stdin or as one argv element), in its own process group.
+    """
 
     def __init__(self, node_id, store, queue, runners, roots, log_dir, max_running=2, clock=time.time,
-                 kill_grace=DELEGATE_KILL_GRACE, labels=()):
-        if not runners:
+                 kill_grace=DELEGATE_KILL_GRACE, labels=(), t3=None, t3_client_impl=None, t3_poll=None):
+        if not runners and t3 is None:
             raise BridgeError("RUNNERS_REQUIRED")
-        if not roots:
+        if runners and not roots:
             raise BridgeError("ALLOWED_ROOTS_REQUIRED")
         if queue is None:
             raise BridgeError("QUEUE_REQUIRED")
         self.node_id = node_id
         self.store = store
         self.queue = queue
-        self.runners = runners
-        self.roots = list(roots)
+        self.runners = runners or {}
+        self.roots = list(roots or [])
         self.log_dir = pathlib.Path(log_dir)
         self.max_running = max(1, int(max_running))
         self.clock = clock
         self.kill_grace = kill_grace
         self.labels = list(labels)
+        self.t3 = t3
+        self.t3_client = t3_client_impl if t3_client_impl is not None else t3_client(t3)
+        self.t3_poll = t3_poll if t3_poll is not None else (t3["pollSeconds"] if t3 else 5.0)
         self.processes = {}
         self.watchers = {}
+        self.wakeups = {}
         self.lock = threading.Lock()
         self.recover()
 
@@ -1014,8 +1379,11 @@ class DelegateExecutor:
         return int(self.clock() * 1000)
 
     def recover(self):
-        """A run the previous bridge process was watching can no longer be followed: close it as failed, once."""
+        """Runs the previous bridge process was following: a T3 thread is followed again; a CLI process is closed as failed."""
         for row in self.store.list("running", limit=10_000):
+            if row["backend"] == "t3" and row["remote_thread_id"] and self.t3_client is not None and not row["cancel_requested"]:
+                self._follow_t3(row["task_id"], resumed=True)
+                continue
             now = self.now_ms()
             if self.store.finish(row["task_id"], status="failed", summary="BRIDGE_RESTARTED: the bridge stopped while this run was active",
                                  finished_at=now, elapsed_ms=max(0, now - (row["started_at"] or now)),
@@ -1024,8 +1392,30 @@ class DelegateExecutor:
 
     # -- validation
 
+    def _cwd(self, requested):
+        if not isinstance(requested, str) or not os.path.isabs(requested) or len(requested) > 1024 or "\x00" in requested:
+            raise BridgeError("CWD_NOT_ALLOWED", 403)
+        cwd = os.path.realpath(requested)  # Symlinks cannot leave the allowlist.
+        if not any(cwd == root or cwd.startswith(root.rstrip(os.sep) + os.sep) for root in self.roots) or not os.path.isdir(cwd):
+            raise BridgeError("CWD_NOT_ALLOWED", 403)
+        return cwd
+
+    def _runner_for(self, name, provider):
+        """The CLI runner for a run: the named one, else the first enabled runner of the provider, else (auto) the first one."""
+        if name is not None:
+            runner = self.runners.get(name) if isinstance(name, str) else None
+            if runner is None:
+                raise BridgeError("RUNNER_NOT_ALLOWED", 403)
+            if provider not in (None, "auto") and runner["provider"] and runner["provider"] != provider:
+                raise BridgeError("RUNNER_PROVIDER_MISMATCH")
+            return name, runner
+        for runner_name, runner in self.runners.items():
+            if provider in (None, "auto") or runner["provider"] == provider:
+                return runner_name, runner
+        raise BridgeError("RUNNER_NOT_ALLOWED", 403)
+
     def plan(self, task_input):
-        allowed = {"taskId", "title", "prompt", "runner", "model", "cwd", "timeoutSec"}
+        allowed = {"taskId", "title", "prompt", "runner", "provider", "model", "effort", "backend", "cwd", "timeoutSec"}
         if not isinstance(task_input, dict) or set(task_input) - allowed:
             raise BridgeError("INPUT_INVALID")
         task_id = task_input.get("taskId") or "dg_" + secrets.token_hex(12)
@@ -1038,28 +1428,67 @@ class DelegateExecutor:
             raise BridgeError("DELEGATE_TITLE_INVALID")
         if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > MAX_DELEGATE_PROMPT or "\x00" in prompt:
             raise BridgeError("DELEGATE_PROMPT_INVALID")
-        name = task_input.get("runner")
-        runner = self.runners.get(name) if isinstance(name, str) else None
-        if runner is None:
+        provider = None
+        if task_input.get("provider") is not None:
+            provider = normalize_provider(task_input["provider"])
+            if provider is None:
+                raise BridgeError("DELEGATE_PROVIDER_INVALID")
+        model = task_input.get("model") or ""
+        if not isinstance(model, str) or (model and not DELEGATE_MODEL.match(model)):
+            raise BridgeError("DELEGATE_MODEL_INVALID")
+        effort = task_input.get("effort") or ""
+        if effort not in ("",) + DELEGATE_EFFORTS:
+            raise BridgeError("DELEGATE_EFFORT_INVALID")
+        backend = task_input.get("backend") or "auto"
+        if backend not in DELEGATE_BACKENDS:
+            raise BridgeError("DELEGATE_BACKEND_INVALID")
+        runner_name = task_input.get("runner")
+        if backend == "t3" and self.t3_client is None:
+            raise BridgeError("T3_NOT_CONFIGURED", 409)
+        if backend == "auto":
+            # An explicit runner keeps the older meaning (that CLI); otherwise T3 when it can run this provider.
+            t3_fits = self.t3_client is not None and (provider in (None, "auto") or provider in self.t3["providerMap"])
+            backend = "t3" if runner_name is None and t3_fits else "cli"
+        if backend == "cli" and not self.runners:
             raise BridgeError("RUNNER_NOT_ALLOWED", 403)
+        plan = {"taskId": task_id, "title": title.strip(), "prompt": prompt, "model": model, "effort": effort, "backend": backend}
+        if backend == "t3":
+            if runner_name is not None:
+                raise BridgeError("INPUT_INVALID")  # A runner is a CLI template; T3 picks by provider and model.
+            family = provider if provider not in (None, "auto") else self.t3["defaultProvider"]
+            instance = self.t3["providerMap"].get(family, "") if family else ""
+            if family and not instance:
+                raise BridgeError("T3_PROVIDER_NOT_MAPPED", 403)
+            if not model and family:
+                model = self.t3["defaultModels"].get(family, "")
+            if instance and not model:
+                raise BridgeError("T3_MODEL_REQUIRED")  # The T3 Server takes a provider only together with a model.
+            if model and not instance:
+                raise BridgeError("T3_PROVIDER_REQUIRED")
+            requested = task_input.get("cwd")
+            project = self._cwd(requested) if requested else self.t3["defaultProjectId"]
+            if not project:
+                raise BridgeError("T3_PROJECT_REQUIRED")
+            timeout = task_input.get("timeoutSec", self.t3["defaultTimeoutSec"])
+            if not isinstance(timeout, int) or isinstance(timeout, bool) or not MIN_DELEGATE_TIMEOUT <= timeout <= self.t3["maxTimeoutSec"]:
+                raise BridgeError("DELEGATE_TIMEOUT_INVALID")
+            plan.update(provider=family or "auto", instance=instance, model=model, project=project, cwd=project if requested else "",
+                        runner="t3", timeoutSec=timeout,
+                        effort=effort if (effort and self.t3.get("effortArgv")) or self.t3["transport"] == "jsonrpc" else "")
+            return plan
+        name, runner = self._runner_for(runner_name, provider)
         if runner["promptVia"] == "argv" and prompt.startswith("-"):
             raise BridgeError("DELEGATE_PROMPT_INVALID")
-        model = task_input.get("model") or ""
-        if not isinstance(model, str) or (model and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:/@-]{0,79}", model)):
-            raise BridgeError("DELEGATE_MODEL_INVALID")
         if model and not runner["modelArgv"]:
             raise BridgeError("DELEGATE_MODEL_UNSUPPORTED")
-        requested = task_input.get("cwd") or self.roots[0]
-        if not isinstance(requested, str) or not os.path.isabs(requested) or len(requested) > 1024 or "\x00" in requested:
-            raise BridgeError("CWD_NOT_ALLOWED", 403)
-        cwd = os.path.realpath(requested)  # Symlinks cannot leave the allowlist.
-        if not any(cwd == root or cwd.startswith(root.rstrip(os.sep) + os.sep) for root in self.roots) or not os.path.isdir(cwd):
-            raise BridgeError("CWD_NOT_ALLOWED", 403)
+        cwd = self._cwd(task_input.get("cwd") or self.roots[0])
         timeout = task_input.get("timeoutSec", runner["defaultTimeoutSec"])
         if not isinstance(timeout, int) or isinstance(timeout, bool) or not MIN_DELEGATE_TIMEOUT <= timeout <= runner["maxTimeoutSec"]:
             raise BridgeError("DELEGATE_TIMEOUT_INVALID")
-        return {"taskId": task_id, "title": title.strip(), "prompt": prompt, "runner": name, "model": model, "cwd": cwd,
-                "timeoutSec": timeout, "runnerSpec": runner}
+        # Effort reaches the CLI only through the runner's own effortArgv; without one it is not claimed.
+        plan.update(provider=runner["provider"] or (provider if provider not in (None, "auto") else ""), runner=name, cwd=cwd,
+                    timeoutSec=timeout, runnerSpec=runner, effort=effort if runner.get("effortArgv") else "")
+        return plan
 
     # -- operations
 
@@ -1072,19 +1501,26 @@ class DelegateExecutor:
             return self.list(task_input)
         return self.cancel(task_input)
 
+    def _open_runs(self):
+        cli = sum(1 for p in self.processes.values() if p.poll() is None)
+        return cli + sum(1 for task_id in self.wakeups if task_id not in self.processes)
+
     def start(self, task_input):
         plan = self.plan(task_input)
         task_id = plan["taskId"]
         existing = self.store.get(task_id)
         if existing is not None:  # The phone retried the same start: same answer, no second run.
             return dict(self.view(existing), duplicate=True)
+        if plan["backend"] == "t3":
+            return self.start_t3(plan)
         with self.lock:
-            if sum(1 for p in self.processes.values() if p.poll() is None) >= self.max_running:
+            if self._open_runs() >= self.max_running:
                 raise BridgeError("BUSY", 429)
             self.log_dir.mkdir(parents=True, exist_ok=True)
             os.chmod(str(self.log_dir), 0o700)
             log_path = self.log_dir / (task_id + ".log")
-            values = {"prompt": plan["prompt"], "model": plan["model"], "cwd": plan["cwd"], "title": plan["title"], "taskId": task_id}
+            values = {"prompt": plan["prompt"], "model": plan["model"], "cwd": plan["cwd"], "title": plan["title"], "taskId": task_id,
+                      "effort": plan["effort"]}
             argv = runner_argv(plan["runnerSpec"], values)
             stdin = subprocess.PIPE if plan["runnerSpec"]["promptVia"] == "stdin" else subprocess.DEVNULL
             fd = os.open(str(log_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -1097,13 +1533,118 @@ class DelegateExecutor:
                 raise BridgeError("RUNNER_START_FAILED", 500)
             self.store.insert({"task_id": task_id, "title": plan["title"], "runner": plan["runner"], "model": plan["model"],
                                "cwd": plan["cwd"], "status": "running", "pid": process.pid, "timeout_sec": plan["timeoutSec"],
-                               "prompt_chars": len(plan["prompt"]), "log_path": str(log_path), "created_at": now, "started_at": now})
+                               "prompt_chars": len(plan["prompt"]), "log_path": str(log_path), "created_at": now, "started_at": now,
+                               "provider": plan["provider"], "effort": plan["effort"], "backend": "cli"})
             self.processes[task_id] = process
             watcher = threading.Thread(target=self.watch, args=(task_id, process, plan["timeoutSec"],
                                        plan["prompt"] if stdin is subprocess.PIPE else None), daemon=True)
             self.watchers[task_id] = watcher
             watcher.start()
         return self.view(self.store.get(task_id))
+
+    def start_t3(self, plan):
+        """Record the run as queued and answer at once; the thread is created and followed in the background."""
+        task_id = plan["taskId"]
+        with self.lock:
+            if self._open_runs() >= self.max_running:
+                raise BridgeError("BUSY", 429)
+            now = self.now_ms()
+            self.store.insert({"task_id": task_id, "title": plan["title"], "runner": "t3", "model": plan["model"], "cwd": plan["cwd"],
+                               "status": "running", "timeout_sec": plan["timeoutSec"], "prompt_chars": len(plan["prompt"]), "log_path": "",
+                               "created_at": now, "started_at": now, "provider": plan["provider"], "effort": plan["effort"],
+                               "backend": "t3", "remote_status": "queued", "project": plan["project"]})
+            self._follow_t3(task_id, plan=plan)
+        return self.view(self.store.get(task_id))
+
+    def _follow_t3(self, task_id, plan=None, resumed=False):
+        wake = threading.Event()
+        self.wakeups[task_id] = wake
+        watcher = threading.Thread(target=self.watch_t3, args=(task_id, plan, wake, resumed), daemon=True)
+        self.watchers[task_id] = watcher
+        watcher.start()
+
+    def _finish_t3(self, task_id, status, summary):
+        row = self.store.get(task_id)
+        now = self.now_ms()
+        if self.store.finish(task_id, status=status, summary=clip(summary, T3_SUMMARY_CHARS), output_tail=clip(summary, DELEGATE_TAIL_CHARS),
+                             finished_at=now, elapsed_ms=max(0, now - (row["started_at"] or now)), remote_status=status):
+            self.emit(task_id)
+
+    def watch_t3(self, task_id, plan, wake, resumed):
+        try:
+            self.follow_t3(task_id, plan, wake, resumed)
+        except Exception as error:  # A watcher bug must not leave the run open forever.
+            sys.stderr.write("delegate t3 watcher {}: {}\n".format(task_id, type(error).__name__))
+            try:
+                self._finish_t3(task_id, "failed", "WATCHER_ERROR")
+            except Exception:
+                pass
+        finally:
+            with self.lock:
+                self.wakeups.pop(task_id, None)
+
+    def follow_t3(self, task_id, plan, wake, resumed):
+        row = self.store.get(task_id)
+        if not resumed:
+            if row["cancel_requested"]:
+                self._finish_t3(task_id, "cancelled", "cancelled on request before the T3 thread started")
+                return
+            try:
+                started = self.t3_client.start(plan["project"], plan["prompt"], plan["title"], plan["instance"], plan["model"], plan["effort"])
+            except BridgeError as error:
+                self._finish_t3(task_id, "failed", "T3_START_FAILED: " + error.code)
+                return
+            thread_id = started["threadId"]
+            state, _ = t3_progress(started["answer"]) if started["answer"] else ("queued", "")
+            self.store.update(task_id, remote_thread_id=thread_id, remote_status="running" if state == "running" else "queued")
+            if self.store.get(task_id)["cancel_requested"]:  # Cancelled while the thread was being created.
+                self._interrupt_and_close(task_id, thread_id, "cancelled", "cancelled on request")
+                return
+        thread_id = self.store.get(task_id)["remote_thread_id"]
+        seen_running = resumed
+        failures = 0
+        while True:
+            row = self.store.get(task_id)
+            if row["status"] != "running":
+                return
+            if row["cancel_requested"]:
+                self._interrupt_and_close(task_id, thread_id, "cancelled", "cancelled on request")
+                return
+            elapsed = self.now_ms() - (row["started_at"] or self.now_ms())
+            if elapsed >= row["timeout_sec"] * 1000:
+                self._interrupt_and_close(task_id, thread_id, "failed", "timed out after {} s".format(row["timeout_sec"]),
+                                          timed_out=True)
+                return
+            try:
+                answer = self.t3_client.show(thread_id)
+                failures = 0
+            except BridgeError as error:
+                failures += 1
+                if failures >= 5:
+                    self._finish_t3(task_id, "failed", "T3_UNREACHABLE: " + error.code)
+                    return
+                answer = None
+            if answer is not None:
+                state, summary = t3_progress(answer, seen_running)
+                if state in ("completed", "failed", "cancelled"):
+                    if self.store.get(task_id)["cancel_requested"]:
+                        state = "cancelled"
+                    self._finish_t3(task_id, state, summary or "T3 thread {}".format(state))
+                    return
+                seen_running = seen_running or state == "running"
+                self.store.update(task_id, remote_status=state, summary=summary)
+            wake.wait(self.t3_poll)
+            wake.clear()
+
+    def _interrupt_and_close(self, task_id, thread_id, status, summary, timed_out=False):
+        note = ""
+        try:
+            note = "; T3 thread interrupted" if self.t3_client.interrupt(thread_id) else "; the T3 thread was left to finish (no interrupt configured)"
+        except BridgeError as error:
+            note = "; interrupt failed: " + error.code
+        if timed_out:
+            self.store.update(task_id, timed_out=1)
+        self._finish_t3(task_id, status, summary + note)
 
     def terminate(self, process):
         """SIGTERM to the whole process group, SIGKILL after the grace period."""
@@ -1170,7 +1711,10 @@ class DelegateExecutor:
         """Queue the signed `delegate.result` event for the phone (one per run and final state)."""
         row = self.store.get(task_id)
         data = {"taskId": task_id, "nodeId": self.node_id, "title": row["title"], "status": row["status"], "summary": row["summary"],
-                "elapsedMs": row["elapsed_ms"] or 0, "runner": row["runner"], "exitCode": row["exit_code"], "timedOut": bool(row["timed_out"])}
+                "elapsedMs": row["elapsed_ms"] or 0, "runner": row["runner"], "exitCode": row["exit_code"], "timedOut": bool(row["timed_out"]),
+                "provider": row["provider"] or "", "model": row["model"] or "", "effort": row["effort"] or "",
+                "backend": row["backend"] or "cli", "remoteThreadId": row["remote_thread_id"] or "",
+                "startedAt": row["started_at"], "finishedAt": row["finished_at"]}
         if self.labels:
             data["labels"] = self.labels
         event = connector_event(self.node_id, DELEGATE_RESULT_TOPIC, "{}: {}".format(row["title"], row["status"]), data,
@@ -1181,17 +1725,25 @@ class DelegateExecutor:
 
     def view(self, row, tail=True):
         running = row["status"] == "running"
+        t3 = row["backend"] == "t3"
         elapsed = self.now_ms() - (row["started_at"] or 0) if running else (row["elapsed_ms"] or 0)
+        # An open T3 run waits for its thread (queued) until the T3 Server reports it working.
+        status = "queued" if running and t3 and row["remote_status"] in ("", "queued") else row["status"]
         out = {"taskId": row["task_id"], "nodeId": self.node_id, "title": row["title"], "runner": row["runner"], "model": row["model"],
-               "cwd": row["cwd"], "status": row["status"], "summary": row["summary"], "exitCode": row["exit_code"],
+               "provider": row["provider"] or "", "effort": row["effort"] or "", "backend": row["backend"] or "cli",
+               "remoteThreadId": row["remote_thread_id"] or "",
+               "cwd": row["cwd"], "status": status, "summary": row["summary"], "exitCode": row["exit_code"],
                "timedOut": bool(row["timed_out"]), "cancelRequested": bool(row["cancel_requested"]), "createdAt": row["created_at"],
                "startedAt": row["started_at"], "finishedAt": row["finished_at"], "elapsedMs": max(0, elapsed),
                "promptChars": row["prompt_chars"], "resultSeq": row["result_seq"]}
         if tail:
-            text = _tail_file(row["log_path"], 1000) if running else (row["output_tail"] or "")[-1000:]
-            out["outputTail"] = text
-            if running:
-                out["summary"] = _summary_of(text, 300)
+            if t3:
+                out["outputTail"] = (row["summary"] if running else (row["output_tail"] or ""))[-1000:]
+            else:
+                text = _tail_file(row["log_path"], 1000) if running else (row["output_tail"] or "")[-1000:]
+                out["outputTail"] = text
+                if running:
+                    out["summary"] = _summary_of(text, 300)
         return out
 
     def status(self, task_input):
@@ -1207,12 +1759,14 @@ class DelegateExecutor:
             raise BridgeError("INPUT_INVALID")
         status = task_input.get("status") or None
         limit = task_input.get("limit", 20)
-        if status is not None and status not in DELEGATE_STATES:
+        if status is not None and status not in DELEGATE_STATES + ("queued",):
             raise BridgeError("INPUT_INVALID")
         if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 50:
             raise BridgeError("INPUT_INVALID")
-        rows = [self.view(row, tail=False) for row in self.store.list(status, limit)]
-        return {"nodeId": self.node_id, "tasks": rows, "running": sum(1 for r in rows if r["status"] == "running")}
+        rows = [self.view(row, tail=False) for row in self.store.list("running" if status == "queued" else status, limit)]
+        if status is not None:
+            rows = [r for r in rows if r["status"] == status]
+        return {"nodeId": self.node_id, "tasks": rows, "running": sum(1 for r in rows if r["status"] in ("queued", "running"))}
 
     def cancel(self, task_input):
         if not isinstance(task_input, dict) or set(task_input) != {"taskId"} or not DELEGATE_ID.match(str(task_input["taskId"])):
@@ -1225,15 +1779,24 @@ class DelegateExecutor:
             return dict(self.view(row), alreadyFinished=True)
         self.store.update(task_id, cancel_requested=1)
         with self.lock:
-            process, watcher = self.processes.get(task_id), self.watchers.get(task_id)
+            process, watcher, wake = self.processes.get(task_id), self.watchers.get(task_id), self.wakeups.get(task_id)
         if process is not None:
             self.terminate(process)
+        if wake is not None:
+            wake.set()  # The T3 follower interrupts the thread and closes the run now, not at its next poll.
         if watcher is not None:
-            watcher.join(timeout=self.kill_grace + 2)
+            # The phone waits about 10 s for this answer: a T3 interrupt that takes longer still closes the run,
+            # and its delegate.result event reaches the phone then.
+            watcher.join(timeout=self.kill_grace + 2 if process is not None else 6)
         return self.view(self.store.get(task_id))
 
     def describe(self):
-        return {"runners": sorted(self.runners), "allowedRoots": len(self.roots), "maxRunning": self.max_running}
+        out = {"runners": sorted(self.runners), "allowedRoots": len(self.roots), "maxRunning": self.max_running,
+               "providers": sorted({r["provider"] for r in self.runners.values() if r["provider"]})}
+        if self.t3 is not None:
+            out["t3"] = {"transport": self.t3["transport"], "providers": sorted(self.t3["providerMap"]),
+                         "cancel": bool(self.t3.get("interruptArgv")) or self.t3["transport"] == "jsonrpc"}
+        return out
 
 
 # ---------------------------------------------------------------- screens (screen.*)
@@ -2095,6 +2658,8 @@ def build_parser():
     serve.add_argument("--allowed-roots", action="append", default=[],
                        help="working-directory allowlist for delegate.start (repeat the flag or separate with '{}')".format(os.pathsep))
     serve.add_argument("--delegate-runners-file", help="owner's local JSON agent runner templates for delegate.start (keep it out of any repository)")
+    serve.add_argument("--delegate-t3-file",
+                       help="owner-only (0600) JSON of this Mac's T3 Server for delegate.start backend t3/auto (keep it out of any repository)")
     serve.add_argument("--session-providers-file",
                        help="owner-only (0600) JSON of session sources for sessions.list / read / send / stop (keep it out of any repository)")
     serve.add_argument("--delegate-max-running", type=int, default=2, help="delegated agent runs allowed at once (default 2)")
@@ -2258,7 +2823,8 @@ def main(argv=None):
         if any(t in DELEGATE_TASKS for t in tasks):
             delegate = DelegateExecutor(args.node_id, DelegateStore(os.path.join(args.state_dir, "delegate.sqlite3")), queue,
                                         load_runners(args.delegate_runners_file), parse_roots(args.allowed_roots),
-                                        os.path.join(args.state_dir, "delegate-logs"), args.delegate_max_running, labels=labels)
+                                        os.path.join(args.state_dir, "delegate-logs"), args.delegate_max_running, labels=labels,
+                                        t3=load_t3_config(args.delegate_t3_file))
         sessions = SessionReader(load_session_providers(args.session_providers_file)) if any(t in SESSION_TASKS for t in tasks) else None
         screen = ScreenDriver(MacScreenBackend()) if any(t in SCREEN_TASKS for t in tasks) else None
         node = Node(args.node_id, secret, tasks, Deliverer(args.deliver, args.outbox_dir, args.adb_serial),
@@ -2268,9 +2834,10 @@ def main(argv=None):
         server = http.server.ThreadingHTTPServer((args.bind, args.port), make_handler(node))
         if args.bind not in ("127.0.0.1", "::1", "localhost"):
             sys.stderr.write("warning: listening on {} (not loopback); put TLS in front of it\n".format(args.bind))
-        sys.stderr.write("HaiPro node bridge '{}' on {}:{} tasks={} templates={} runners={} session-providers={}\n".format(
+        sys.stderr.write("HaiPro node bridge '{}' on {}:{} tasks={} templates={} runners={} t3={} session-providers={}\n".format(
             node.node_id, args.bind, args.port, ",".join(node.tasks), ",".join(sorted(node.config["templates"])) or "-",
-            ",".join(sorted(delegate.runners)) if delegate else "-", ",".join(sessions.describe()) if sessions else "-"))
+            ",".join(sorted(delegate.runners)) if delegate and delegate.runners else "-",
+            delegate.t3["transport"] if delegate and delegate.t3 else "-", ",".join(sessions.describe()) if sessions else "-"))
         server.serve_forever()
         return 0
     except BridgeError as error:

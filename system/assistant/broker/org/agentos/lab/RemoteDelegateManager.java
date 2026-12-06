@@ -13,8 +13,12 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * HaiPro delegated agent work on the owner's machines (a Mac mini, a MacBook Air): the phone hands a prompt to a
- * local agent CLI on one machine ({@code delegate/start}), lets go, and hears back when it ends.
+ * HaiPro delegated agent work on the owner's machines (a Mac mini, a MacBook Air): the phone hands a prompt to one
+ * machine ({@code delegate/start}), lets go, and hears back when it ends. The caller may name who does it
+ * ({@code provider}: claude, codex, gemini or auto; {@code model}; {@code effort}) and how the machine runs it
+ * ({@code backend}: its T3 Server, a local agent CLI, or auto); the older form with only {@code runner} reaches an
+ * older bridge unchanged. Every answer and the {@code remote_delegate} event carry the same card fields
+ * ({@link #card}) the chat's delegation cards show.
  *
  * <p>Every call to a machine is a synchronous signed {@code delegate.*} task over {@link RemoteNodeBridge#call}
  * (direct or through the Connect relay), so each answer is signed by that machine. This class keeps the phone's
@@ -35,8 +39,16 @@ final class RemoteDelegateManager {
     static final String START = "delegate.start", STATUS = "delegate.status", LIST = "delegate.list", CANCEL = "delegate.cancel",
             RESULT_TOPIC = "delegate.result";
     static final Set<String> ACTIONS = Set.of("delegate/nodes", "delegate/start", "delegate/status", "delegate/list", "delegate/cancel");
-    static final Set<String> STATES = Set.of("running", "completed", "failed", "cancelled");
+    static final Set<String> STATES = Set.of("queued", "running", "completed", "failed", "cancelled");
+    /** A run still at work: waiting for a slot or a model on its machine ({@code queued}), or working ({@code running}). */
+    static final Set<String> OPEN = Set.of("queued", "running");
     static final Set<String> TERMINAL = Set.of("completed", "failed", "cancelled");
+    /** Who does the work: the agent family, independent of the machine's runtime (T3 Server or a local CLI). */
+    static final Set<String> PROVIDERS = Set.of("claude", "codex", "gemini", "auto");
+    static final Set<String> EFFORTS = Set.of("low", "medium", "high", "max");
+    /** How the machine runs it: its T3 Server, a local agent CLI, or {@code auto} (T3 when configured, else the CLI). */
+    static final Set<String> BACKENDS = Set.of("t3", "cli", "auto");
+    static final String MODEL_PATTERN = "[A-Za-z0-9][A-Za-z0-9_.:/@-]{0,79}", REMOTE_THREAD_PATTERN = "[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}";
     static final int MAX_TASKS = 300, MAX_PROMPT = 16_000, MAX_TITLE = 120, MAX_SUMMARY = 1000;
     static final long DEFAULT_TIMEOUT_SEC = 1800, WAIT_MARGIN_MS = 10 * 60_000L;
     static final int MAX_DELIVERY_ATTEMPTS = 10;
@@ -110,6 +122,73 @@ final class RemoteDelegateManager {
         return row;
     }
 
+    // ---------------------------------------------------------------- providers and models
+
+    /**
+     * The provider family a caller (or a machine) named, normalized: T3 Server instance names ({@code claudeAgent},
+     * {@code antigravity}) and runner names ({@code agy}) fold into {@code claude | codex | gemini | auto}; anything
+     * else is null.
+     */
+    static String provider(String raw) {
+        String value = raw == null ? "" : raw.trim().toLowerCase(Locale.ROOT).replace("_", "").replace("-", "");
+        return switch (value) {
+            case "claude", "claudeagent", "claudecode", "anthropic" -> "claude";
+            case "codex", "openai", "gpt" -> "codex";
+            case "gemini", "antigravity", "agy", "google" -> "gemini";
+            case "auto", "" -> value.isEmpty() ? null : "auto";
+            default -> null;
+        };
+    }
+
+    /** The provider of an older record that only named a runner or a model ({@code claude}, {@code gpt-6.2-sol}…); "" when unknown. */
+    static String inferProvider(String runner, String model) {
+        String named = provider(runner);
+        if (named != null && !"auto".equals(named)) return named;
+        String m = model == null ? "" : model.toLowerCase(Locale.ROOT);
+        if (m.startsWith("claude") || m.contains("opus") || m.contains("sonnet") || m.contains("fable") || m.contains("haiku")) return "claude";
+        if (m.startsWith("gpt") || m.startsWith("codex") || m.matches("o[0-9].*")) return "codex";
+        if (m.startsWith("gemini")) return "gemini";
+        String r = runner == null ? "" : runner.toLowerCase(Locale.ROOT);
+        if (r.contains("claude")) return "claude";
+        if (r.contains("codex")) return "codex";
+        if (r.contains("gemini") || r.contains("agy")) return "gemini";
+        return "";
+    }
+
+    /**
+     * One task as the chat's delegation card and the agent read it: the same fields in every answer
+     * ({@code start}, {@code status}, {@code list}, {@code cancel}) and on the {@code remote_delegate} event. Older
+     * records (before provider and backend existed) get their provider from the runner or model and {@code cli}.
+     */
+    static JSONObject card(JSONObject row) throws Exception {
+        String status = row.optString("status");
+        if ("start_failed".equals(status)) status = "failed";
+        String provider = row.optString("provider");
+        if (provider.isEmpty() || "auto".equals(provider)) {
+            String inferred = inferProvider(row.optString("runner"), row.optString("model"));
+            if (!inferred.isEmpty()) provider = inferred;
+        }
+        long started = row.optLong("startedAtMs", row.optLong("createdAt"));
+        long finished = row.optLong("finishedAtMs", row.optLong("finishedAt"));
+        JSONObject out = new JSONObject().put("taskId", row.optString("taskId")).put("title", row.optString("title"))
+                .put("nodeId", row.optString("nodeId")).put("nodeLabel", row.optString("nodeLabel", row.optString("nodeId")))
+                .put("provider", provider.isEmpty() ? "auto" : provider).put("model", row.optString("model"))
+                .put("effort", row.optString("effort")).put("backend", row.optString("backend", "cli"))
+                .put("remoteThreadId", row.optString("remoteThreadId")).put("status", status)
+                .put("startedAtMs", started).put("finishedAtMs", TERMINAL.contains(status) ? finished : 0)
+                .put("summary", row.optString("summary"));
+        if (TERMINAL.contains(status) && row.has("elapsedMs")) out.put("elapsedMs", Math.max(0, row.optLong("elapsedMs")));
+        return out;
+    }
+
+    /** A stored row with its card fields filled in (older rows carry none of them). */
+    private static JSONObject withCard(JSONObject row) throws Exception {
+        if (row == null) return null;
+        JSONObject card = card(row), out = new JSONObject(row.toString());
+        for (String key : List.of("provider", "backend", "startedAtMs", "finishedAtMs", "effort", "remoteThreadId")) out.put(key, card.get(key));
+        return out;
+    }
+
     // ---------------------------------------------------------------- dispatch
 
     JSONObject control(String action, JSONObject spec) throws Exception {
@@ -175,7 +254,7 @@ final class RemoteDelegateManager {
                 for (Iterator<String> it = tasks.keys(); it.hasNext(); ) {
                     JSONObject t = tasks.getJSONObject(it.next());
                     if (!id.equals(t.optString("nodeId"))) continue;
-                    if ("running".equals(t.optString("status"))) running++;
+                    if (OPEN.contains(t.optString("status"))) running++;
                     lastSeen = Math.max(lastSeen, t.optLong("lastHeardAt"));
                 }
             }
@@ -193,16 +272,28 @@ final class RemoteDelegateManager {
      * arrives later as a `remote_delegate` event (and wakes {@code notifyThreadId} when given).
      */
     JSONObject start(JSONObject spec) throws Exception {
-        WorkItemStore.only(spec, Set.of("nodeId", "title", "prompt", "runner", "model", "cwd", "timeoutSec", "notifyThreadId"));
+        WorkItemStore.only(spec, Set.of("nodeId", "title", "prompt", "runner", "provider", "model", "effort", "backend", "cwd", "workspace",
+                "timeoutSec", "notifyThreadId"));
         String title = ProactiveEventSources.clip(spec.optString("title"), MAX_TITLE + 1, false);
         if (title.isEmpty() || title.length() > MAX_TITLE) throw new IllegalArgumentException("DELEGATE_TITLE_INVALID");
         String prompt = spec.optString("prompt");
         if (prompt.trim().isEmpty() || prompt.length() > MAX_PROMPT) throw new IllegalArgumentException("DELEGATE_PROMPT_INVALID");
         String runner = spec.optString("runner");
-        if (!runner.matches("[a-z][a-z0-9_.-]{0,63}")) throw new IllegalArgumentException("DELEGATE_RUNNER_INVALID");
-        String model = spec.optString("model");
-        if (!model.isEmpty() && !model.matches("[A-Za-z0-9][A-Za-z0-9_.:/@-]{0,79}")) throw new IllegalArgumentException("DELEGATE_MODEL_INVALID");
-        String cwd = spec.optString("cwd");
+        if (!runner.isEmpty() && !runner.matches("[a-z][a-z0-9_.-]{0,63}")) throw new IllegalArgumentException("DELEGATE_RUNNER_INVALID");
+        String requestedProvider = spec.optString("provider").trim();
+        String provider = requestedProvider.isEmpty() ? null : provider(requestedProvider);
+        if (!requestedProvider.isEmpty() && provider == null) throw new IllegalArgumentException("DELEGATE_PROVIDER_INVALID");
+        // A call with neither runner nor provider lets the machine choose (provider "auto").
+        if (provider == null && runner.isEmpty()) provider = "auto";
+        String model = spec.optString("model").trim();
+        if (!model.isEmpty() && !model.matches(MODEL_PATTERN)) throw new IllegalArgumentException("DELEGATE_MODEL_INVALID");
+        String effort = spec.optString("effort").trim().toLowerCase(Locale.ROOT);
+        if (!effort.isEmpty() && !EFFORTS.contains(effort)) throw new IllegalArgumentException("DELEGATE_EFFORT_INVALID");
+        String backend = spec.optString("backend").trim().toLowerCase(Locale.ROOT);
+        if (!backend.isEmpty() && !BACKENDS.contains(backend)) throw new IllegalArgumentException("DELEGATE_BACKEND_INVALID");
+        String cwd = spec.optString("cwd"), workspace = spec.optString("workspace");
+        if (!cwd.isEmpty() && !workspace.isEmpty() && !cwd.equals(workspace)) throw new IllegalArgumentException("DELEGATE_CWD_INVALID");
+        if (cwd.isEmpty()) cwd = workspace;
         if (!cwd.isEmpty() && (!cwd.startsWith("/") || cwd.length() > 1024)) throw new IllegalArgumentException("DELEGATE_CWD_INVALID");
         long timeoutSec = 0;
         if (spec.has("timeoutSec")) {
@@ -218,10 +309,17 @@ final class RemoteDelegateManager {
         byte[] nonce = new byte[12];
         random.nextBytes(nonce);
         String taskId = "dg_" + RemoteNodeBridge.hex(nonce);
-        JSONObject input = new JSONObject().put("taskId", taskId).put("title", title).put("prompt", prompt).put("runner", runner);
+        // Only fields the caller used go to the machine, so a call in the older shape (runner, model) reaches an older bridge unchanged.
+        JSONObject input = new JSONObject().put("taskId", taskId).put("title", title).put("prompt", prompt);
+        if (!runner.isEmpty()) input.put("runner", runner);
+        if (provider != null) input.put("provider", provider);
         if (!model.isEmpty()) input.put("model", model);
+        if (!effort.isEmpty()) input.put("effort", effort);
+        if (!backend.isEmpty()) input.put("backend", backend);
         if (!cwd.isEmpty()) input.put("cwd", cwd);
         if (timeoutSec > 0) input.put("timeoutSec", timeoutSec);
+        String chosenProvider = provider != null ? provider : inferProvider(runner, model);
+        String requestedBackend = backend.isEmpty() ? (runner.isEmpty() ? "auto" : "cli") : backend;
         long now = clock.getAsLong();
         JSONObject answer;
         try {
@@ -229,24 +327,36 @@ final class RemoteDelegateManager {
         } catch (Exception refused) {
             String error = String.valueOf(refused.getMessage());
             change(next -> next.getJSONObject("tasks").put(taskId, new JSONObject().put("taskId", taskId).put("seq", seq(next)).put("nodeId", nodeId)
-                    .put("nodeLabel", label).put("title", title).put("runner", runner).put("status", "start_failed").put("error", error)
-                    .put("threadId", thread).put("createdAt", now).put("updatedAt", now)));
+                    .put("nodeLabel", label).put("title", title).put("runner", runner).put("provider", chosenProvider).put("model", model)
+                    .put("effort", effort).put("backend", requestedBackend).put("status", "start_failed").put("error", error)
+                    .put("threadId", thread).put("createdAt", now).put("updatedAt", now).put("startedAtMs", now).put("finishedAtMs", now)));
             throw refused;
         }
         if (!taskId.equals(answer.optString("taskId"))) throw new SecurityException("DELEGATE_ANSWER_MISMATCH");
         String status = STATES.contains(answer.optString("status")) ? answer.getString("status") : "running";
+        // The machine's answer says what it actually chose (the T3 Server or a CLI, the provider and model behind "auto").
+        String ranBackend = Set.of("t3", "cli").contains(answer.optString("backend")) ? answer.getString("backend") : requestedBackend;
+        String answeredProvider = provider(answer.optString("provider"));
+        String ranProvider = answeredProvider != null && !"auto".equals(answeredProvider) ? answeredProvider : chosenProvider;
+        String ranModel = answer.optString("model").matches(MODEL_PATTERN) ? answer.getString("model") : model;
+        String ranEffort = EFFORTS.contains(answer.optString("effort")) ? answer.getString("effort") : effort;
+        String remoteThread = answer.optString("remoteThreadId").matches(REMOTE_THREAD_PATTERN) ? answer.getString("remoteThreadId") : "";
+        String ranRunner = answer.optString("runner").matches("[a-z][a-z0-9_.-]{0,63}") ? answer.getString("runner") : runner;
         long timeout = timeoutSec > 0 ? timeoutSec : DEFAULT_TIMEOUT_SEC;
-        JSONObject record = change(next -> {
+        String finalCwd = answer.optString("cwd", cwd);
+        change(next -> {
             JSONObject row = new JSONObject().put("taskId", taskId).put("seq", seq(next)).put("nodeId", nodeId).put("nodeLabel", label)
-                    .put("title", title).put("runner", runner).put("model", model).put("cwd", answer.optString("cwd", cwd)).put("status", "running")
+                    .put("title", title).put("runner", ranRunner).put("provider", ranProvider).put("model", ranModel).put("effort", ranEffort)
+                    .put("backend", ranBackend).put("remoteThreadId", remoteThread).put("cwd", finalCwd)
+                    .put("status", "queued".equals(status) ? "queued" : "running")
                     .put("timeoutSec", timeout).put("threadId", thread).put("promptChars", prompt.length())
-                    .put("createdAt", now).put("updatedAt", now).put("lastHeardAt", now);
+                    .put("createdAt", now).put("updatedAt", now).put("lastHeardAt", now).put("startedAtMs", now);
             next.getJSONObject("tasks").put(taskId, row);
-            return new JSONObject(row.toString());
+            return null;
         });
         if (TERMINAL.contains(status)) apply(nodeId, answer, "start");  // A run that ended before the answer left the machine.
-        JSONObject out = new JSONObject().put("taskId", taskId).put("status", "running").put("nodeId", nodeId).put("nodeLabel", label)
-                .put("title", title).put("runner", runner).put("cwd", record.optString("cwd"));
+        JSONObject record = row(taskId);
+        JSONObject out = card(record).put("runner", record.optString("runner")).put("cwd", record.optString("cwd"));
         if (!thread.isEmpty()) out.put("notify", TERMINAL.contains(status)
                 ? new JSONObject().put("threadId", thread).put("armed", false).put("reason", "already_finished") : arm(thread, waitTimeout(thread)));
         return out;
@@ -258,14 +368,15 @@ final class RemoteDelegateManager {
         JSONObject row = requireRow(spec.optString("taskId"));
         JSONObject live = null;
         String refreshError = null;
-        if (spec.optBoolean("refresh", true) && "running".equals(row.optString("status"))) {
+        if (spec.optBoolean("refresh", true) && OPEN.contains(row.optString("status"))) {
             try {
                 live = remote.call(row.getString("nodeId"), STATUS, new JSONObject().put("taskId", row.getString("taskId")));
                 heard(row.getString("taskId"), live);
                 if (TERMINAL.contains(live.optString("status"))) apply(row.getString("nodeId"), live, "status");
             } catch (Exception unreachable) { refreshError = String.valueOf(unreachable.getMessage()); }
         }
-        JSONObject out = new JSONObject().put("task", row(row.getString("taskId")));
+        JSONObject task = withCard(row(row.getString("taskId")));
+        JSONObject out = new JSONObject().put("task", task).put("card", card(task));
         if (live != null) out.put("live", new JSONObject().put("status", live.optString("status")).put("elapsedMs", live.optLong("elapsedMs"))
                 .put("summary", ProactiveEventSources.clip(live.optString("summary"), MAX_SUMMARY, true))
                 .put("outputTail", ProactiveEventSources.clip(live.optString("outputTail"), 1000, true)));
@@ -287,7 +398,7 @@ final class RemoteDelegateManager {
                 JSONObject tasks = state.getJSONObject("tasks");
                 for (Iterator<String> it = tasks.keys(); it.hasNext(); ) {
                     JSONObject t = tasks.getJSONObject(it.next());
-                    if ("running".equals(t.optString("status")) && (nodeFilter.isEmpty() || nodeFilter.equals(t.optString("nodeId")))) open.add(t.getString("nodeId"));
+                    if (OPEN.contains(t.optString("status")) && (nodeFilter.isEmpty() || nodeFilter.equals(t.optString("nodeId")))) open.add(t.getString("nodeId"));
                 }
             }
             for (String nodeId : open) {
@@ -312,9 +423,9 @@ final class RemoteDelegateManager {
             for (Iterator<String> it = tasks.keys(); it.hasNext(); ) {
                 JSONObject t = tasks.getJSONObject(it.next());
                 if (!nodeFilter.isEmpty() && !nodeFilter.equals(t.optString("nodeId"))) continue;
-                if ("running".equals(t.optString("status"))) running++;
+                if (OPEN.contains(t.optString("status"))) running++;
                 if (!statusFilter.isEmpty() && !statusFilter.equals(t.optString("status"))) continue;
-                rows.add(new JSONObject(t.toString()));
+                rows.add(withCard(t));
             }
         }
         rows.sort(Comparator.<JSONObject>comparingLong(t -> t.optLong("createdAt")).thenComparingLong(t -> t.optLong("seq")).reversed());
@@ -328,11 +439,12 @@ final class RemoteDelegateManager {
     JSONObject cancel(JSONObject spec) throws Exception {
         WorkItemStore.only(spec, Set.of("taskId"));
         JSONObject row = requireRow(spec.optString("taskId"));
-        if (!"running".equals(row.optString("status"))) return new JSONObject().put("task", row).put("alreadyFinished", true);
+        if (!OPEN.contains(row.optString("status"))) return new JSONObject().put("task", withCard(row)).put("card", card(row)).put("alreadyFinished", true);
         JSONObject answer = remote.call(row.getString("nodeId"), CANCEL, new JSONObject().put("taskId", row.getString("taskId")));
         heard(row.getString("taskId"), answer);
         if (TERMINAL.contains(answer.optString("status"))) apply(row.getString("nodeId"), answer, "cancel");
-        return new JSONObject().put("task", row(row.getString("taskId"))).put("alreadyFinished", answer.optBoolean("alreadyFinished"));
+        JSONObject task = withCard(row(row.getString("taskId")));
+        return new JSONObject().put("task", task).put("card", card(task)).put("alreadyFinished", answer.optBoolean("alreadyFinished"));
     }
 
     // ---------------------------------------------------------------- results
@@ -359,8 +471,11 @@ final class RemoteDelegateManager {
             JSONObject row = next.getJSONObject("tasks").optJSONObject(taskId);
             if (row == null) return null;
             row.put("lastHeardAt", now);
-            if ("running".equals(row.optString("status")) && live.has("summary"))
-                row.put("summary", ProactiveEventSources.clip(live.optString("summary"), MAX_SUMMARY, true));
+            if (!OPEN.contains(row.optString("status"))) return null;
+            if (live.has("summary")) row.put("summary", ProactiveEventSources.clip(live.optString("summary"), MAX_SUMMARY, true));
+            // Waiting for a slot and working are both open; the machine says which one it is now.
+            if (OPEN.contains(live.optString("status"))) row.put("status", live.getString("status"));
+            if (live.optString("remoteThreadId").matches(REMOTE_THREAD_PATTERN)) row.put("remoteThreadId", live.getString("remoteThreadId"));
             return null;
         });
     }
@@ -376,7 +491,9 @@ final class RemoteDelegateManager {
         JSONObject closed = change(next -> {
             JSONObject row = next.getJSONObject("tasks").optJSONObject(taskId);
             // Only the machine that runs the task may close it, and only once.
-            if (row == null || !nodeId.equals(row.optString("nodeId")) || TERMINAL.contains(row.optString("status"))) return null;
+            if (row == null || !nodeId.equals(row.optString("nodeId")) || !OPEN.contains(row.optString("status"))) return null;
+            if (data.optString("remoteThreadId").matches(REMOTE_THREAD_PATTERN)) row.put("remoteThreadId", data.getString("remoteThreadId"));
+            row.put("finishedAtMs", now);
             row.put("status", status).put("summary", ProactiveEventSources.clip(data.optString("summary"), MAX_SUMMARY, true))
                     .put("elapsedMs", Math.max(0, data.optLong("elapsedMs"))).put("finishedAt", now).put("updatedAt", now)
                     .put("lastHeardAt", now).put("resultVia", via);
@@ -401,9 +518,7 @@ final class RemoteDelegateManager {
         JSONObject published;
         try {
             published = publisher == null ? new JSONObject().put("skipped", true).put("reason", "no_publisher")
-                    : publisher.publish(ProactiveEventSources.REMOTE_DELEGATE, new JSONObject().put("taskId", taskId)
-                    .put("nodeId", closed.optString("nodeId")).put("nodeLabel", closed.optString("nodeLabel")).put("title", closed.optString("title"))
-                    .put("status", status).put("summary", closed.optString("summary")).put("notice", notice)
+                    : publisher.publish(ProactiveEventSources.REMOTE_DELEGATE, card(closed).put("notice", notice)
                     .put("elapsedMs", closed.optLong("elapsedMs")).put("runner", closed.optString("runner")).put("threadId", thread)
                     .put("finishedAt", closed.optLong("finishedAt")));
         } catch (Exception unavailable) {
@@ -438,7 +553,7 @@ final class RemoteDelegateManager {
                     JSONObject t = tasks.getJSONObject(it.next());
                     String thread = t.optString("threadId");
                     if (thread.isEmpty()) continue;
-                    if ("running".equals(t.optString("status"))) waiting.add(thread);
+                    if (OPEN.contains(t.optString("status"))) waiting.add(thread);
                     JSONObject notified = t.optJSONObject("notified");
                     if (TERMINAL.contains(t.optString("status")) && notified != null && !notified.optBoolean("reached")
                             && notified.optInt("attempts") < MAX_DELIVERY_ATTEMPTS && now - t.optLong("finishedAt") < 86_400_000L)
@@ -458,7 +573,7 @@ final class RemoteDelegateManager {
         JSONObject tasks = state.getJSONObject("tasks");
         for (Iterator<String> it = tasks.keys(); it.hasNext(); ) {
             JSONObject t = tasks.getJSONObject(it.next());
-            if (!thread.equals(t.optString("threadId")) || !"running".equals(t.optString("status"))) continue;
+            if (!thread.equals(t.optString("threadId")) || !OPEN.contains(t.optString("status"))) continue;
             longest = Math.max(longest, t.optLong("createdAt") + t.optLong("timeoutSec", DEFAULT_TIMEOUT_SEC) * 1000L - now);
         }
         return longest + WAIT_MARGIN_MS;

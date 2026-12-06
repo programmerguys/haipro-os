@@ -222,7 +222,7 @@ adb shell content call --uri $URI --method events/set \
 
 ## 多台 Mac 异步委派（`delegate.*`）
 
-手机可以像派活给同事一样，把较长的编码或电脑工作交给你自己某台 Mac 上的 Agent CLI（如 `claude`、`codex`、`agy`）：`delegate/start` 立即返回 `taskId`，手机不用等；Mac 干完后自动往事件队列写一条签名的 `delegate.result`，手机拉取后更新任务状态，并唤醒手机上的主单聊（Single Chat）汇报结果。
+手机可以像派活给同事一样，把较长的编码或电脑工作交给你自己某台 Mac，并点名由谁来做：`provider`（`claude` / `codex` / `gemini` / `auto`）、具体 `model`、推理强度 `effort`（`low` / `medium` / `high` / `max`），以及在 Mac 上怎么跑 `backend`（`t3` = 该 Mac 的 T3 Server，`cli` = 本机 Agent CLI 如 `claude`、`codex`、`agy`，默认 `auto` = 配了 T3 Server 就用它，否则降级到 CLI）。`delegate/start` 立即返回 `taskId`，手机不用等；Mac 干完后自动往事件队列写一条签名的 `delegate.result`，手机拉取后更新任务状态，并唤醒手机上的主单聊（Single Chat）汇报结果。
 
 每台 Mac 各跑一个独立的桥接服务、用各自的 `--node-id` 和密钥，例如常开的 `mac-mini` 和随身的 `macbook-air`。
 
@@ -236,18 +236,52 @@ adb shell content call --uri $URI --method events/set \
   "runners": {
     "claude": {"argv": ["/usr/local/bin/claude", "-p", "{prompt}"], "modelArgv": ["--model", "{model}"],
                "defaultTimeoutSec": 1800, "maxTimeoutSec": 7200, "description": "Claude Code, non-interactive"},
-    "codex":  {"argv": ["/usr/local/bin/codex", "exec", "-"], "promptVia": "stdin", "maxTimeoutSec": 7200},
-    "agy":    {"enabled": false, "argv": ["/usr/local/bin/agy", "run", "{prompt}"]}
+    "codex":  {"argv": ["/usr/local/bin/codex", "exec", "-"], "promptVia": "stdin", "modelArgv": ["-m", "{model}"],
+               "effortArgv": ["-c", "model_reasoning_effort={effort}"], "maxTimeoutSec": 7200},
+    "agy":    {"provider": "gemini", "argv": ["/usr/local/bin/agy", "run", "-"], "promptVia": "stdin", "modelArgv": ["--model", "{model}"]}
   }
 }
 ```
 
+- `provider`（`claude` / `codex` / `gemini`）说明这个运行器属于哪一家；不写时按运行器名推断（`claude`、`codex`，`agy` / `antigravity` 归 `gemini`）。手机只传 `provider` 不传 `runner` 时，选该厂商第一个启用的运行器；`provider: "auto"` 选文件里第一个。同时传了 `runner` 和不一致的 `provider` 会被拒绝（`RUNNER_PROVIDER_MISMATCH`）。
+- `effortArgv`（占位符 `{effort}`）只在手机传了 `effort` 时追加；运行器没配它时 `effort` 不会生效，回执里的 `effort` 也是空串（不假装生效）。
+
 - `argv[0]` 必须是绝对路径（换成你本机 `which claude` 的结果）；不经过 shell。
 - 防参数注入：经 argv 传入的提示词不能以 `-` 开头，标题也不能（否则被拒，`DELEGATE_PROMPT_INVALID` / `DELEGATE_TITLE_INVALID`）。最好把 `{prompt}` 放在一个取值选项后面（如 `-p {prompt}`），或用 `"promptVia": "stdin"`，这样提示词也不会出现在本机 `ps` 输出里。
-- 占位符只有 `{prompt}`、`{model}`、`{cwd}`、`{title}`、`{taskId}`，每个只替换一次，提示词里出现的花括号不会被再次展开。`"promptVia": "stdin"` 时提示词写入标准输入，`argv` 里不能再有 `{prompt}`。
+- 占位符只有 `{prompt}`、`{model}`、`{cwd}`、`{title}`、`{taskId}`、`{effort}`，每个只替换一次，提示词里出现的花括号不会被再次展开。`"promptVia": "stdin"` 时提示词写入标准输入，`argv` 里不能再有 `{prompt}`。
 - `modelArgv` 只在手机传了 `model` 时追加；运行器没配 `modelArgv` 时传 `model` 会被拒绝（`DELEGATE_MODEL_UNSUPPORTED`）。
 - 超时 30 秒到 4 小时；手机请求的 `timeoutSec` 不能超过该运行器的 `maxTimeoutSec`。
 - 子进程继承桥接服务的环境，但去掉所有 `HAIPRO_*` 变量（共享密钥不会传给 Agent）。Agent CLI 自己的登录状态（如 `~/.claude`）照常使用。
+
+### 1b. 每台 Mac（可选）：T3 Server 引擎配置（只放在本机，权限必须 `0600`）
+
+Mac 上跑着 T3 Code 的 T3 Server 时，委派任务可以直接在它上面开线程：手机端同一个任务卡能看到 T3 线程 ID，T3 自己的界面里也能接着看、接着聊。`~/.haipro-bridge/t3.json`（`chmod 600`；组或其他用户可读写都会被拒绝，`T3_CONFIG_PERMISSIONS`）：
+
+```json
+{
+  "schema": "haipro.delegate-t3/1",
+  "transport": "cli",
+  "t3Argv": ["/usr/local/bin/t3"],
+  "defaultProjectId": "<T3 项目 ID，或项目内的一个绝对路径>",
+  "providerMap": {"claude": "claudeAgent", "codex": "codex", "gemini": "antigravity"},
+  "defaultModels": {"claude": "<默认 Claude 模型 ID>", "gemini": "<默认 Gemini 模型 ID>"},
+  "defaultProvider": "claude",
+  "interruptArgv": ["/usr/local/bin/<你的中断脚本>", "{threadId}"],
+  "pollSeconds": 5,
+  "defaultTimeoutSec": 3600,
+  "maxTimeoutSec": 14400
+}
+```
+
+- `transport: "cli"`：用 T3 Code 自带的公开命令行，`t3 thread start --json --title <标题> [--provider <实例> --model <模型>] <项目> -`（提示词走标准输入，绝不进 argv）启动，之后每 `pollSeconds` 秒 `t3 thread show --json --messages 3 <threadId>` 跟踪，直到线程 `completed` / `failed` / `interrupted`，最新一条助手消息作为 `summary`。`t3Argv[0]` 必须是绝对路径（`which t3`）；可选 `baseDir` 对应 `--base-dir`。
+- `transport: "jsonrpc"`：改为向 `t3Endpoint` POST JSON-RPC 2.0，方法 `thread.start`（`{project, message, title, provider?, model?, effort?}` → `{threadId, status?}`）、`thread.show`（`{threadId, messages}` → 与 `t3 thread show --json` 同形的 `{thread:{status,...}, messages:[...]}`）、`thread.interrupt`（`{threadId}`）。适合在 T3 Server 前放一个只开放这三个方法的小适配器。`t3Endpoint` 只接受本机回环 `http://127.0.0.1|localhost|[::1]` 或 `https://`（否则 `T3_ENDPOINT_NOT_LOOPBACK`）；`t3TokenFile` 指向 `0600` 的令牌文件，每次调用时读取，以 `Authorization: Bearer` 发送，从不写日志、数据库或回执。
+- `providerMap`：手机侧厂商名到 T3 provider 实例 ID 的映射（键也接受 `claudeAgent`、`antigravity` 这类别名）。没映射的厂商在 `backend:"auto"` 时自动降级到 CLI 运行器，显式 `backend:"t3"` 则返回 `T3_PROVIDER_NOT_MAPPED`。
+- `defaultModels`：手机没给 `model` 时的默认模型（T3 要求 `--provider` 与 `--model` 成对出现，两者都缺时 `T3_MODEL_REQUIRED`）。`provider:"auto"` 且没有 `defaultProvider` 时不传 provider/model，由 T3 项目的默认模型决定。
+- 工作目录：手机传了 `cwd`（或 `workspace`）时必须落在 `--allowed-roots` 内，并作为 T3 的项目参数（T3 接受项目内的路径）；否则用 `defaultProjectId`。
+- `effort`：`jsonrpc` 原样传给 `thread.start`；`cli` 只有配置了 `effortArgv`（占位符 `{effort}`）时才追加，否则不生效且回执为空串。
+- 取消：`jsonrpc` 调 `thread.interrupt`；`cli` 用 `interruptArgv`（占位符只有 `{threadId}`）。没配 `interruptArgv` 时手机端照样记为 `cancelled`，但摘要会如实写明「the T3 thread was left to finish」，T3 线程本身不会被停掉（`/health` 的 `delegate.t3.cancel` 为 `false`）。
+- 启动在后台进行：`delegate.start` 立刻返回 `status:"queued"`，T3 线程建好且开始工作后变为 `running`，`remoteThreadId` 随状态查询和最终事件回传。T3 Server 不可达时连续 5 次失败才判失败（`T3_UNREACHABLE`），启动失败记为 `T3_START_FAILED: <错误码>`。
+- 桥接服务重启后，仍在进行中的 T3 委派会按记录里的 `remoteThreadId` 继续跟踪（CLI 子进程则如前关闭为 `BRIDGE_RESTARTED`）。
 
 ### 2. 每台 Mac：启动桥接服务
 
@@ -258,15 +292,16 @@ python3 flavors/haipro/bridge/haipro-node-bridge.py --node-id mac-mini \
   --labels always-on \
   --allowed-roots ~/src --allowed-roots ~/Documents/agent-work \
   --delegate-runners-file ~/.haipro-bridge/runners.json \
+  --delegate-t3-file ~/.haipro-bridge/t3.json \
   --delegate-max-running 2
 ```
 
 MacBook Air 上同样启动，换成 `--node-id macbook-air --secret-file ~/.haipro-bridge/macbook-air.key --labels portable`。
 
-- 四个 `delegate.*` 任务都要在 `--tasks` 里显式列出才开启；只开 `delegate.status` 不能启动任务。开启任何一个都必须同时给 `--allowed-roots` 和 `--delegate-runners-file`，否则拒绝启动。
+- 四个 `delegate.*` 任务都要在 `--tasks` 里显式列出才开启；只开 `delegate.status` 不能启动任务。开启任何一个都必须至少给 `--delegate-runners-file` 或 `--delegate-t3-file` 之一；给了运行器文件就必须同时给 `--allowed-roots`，否则拒绝启动。只配 T3 时可以不给白名单，但此时手机不能指定 `cwd`，一律用 `defaultProjectId`。
 - `--allowed-roots`：工作目录白名单（可重复，或用 `:` 分隔）。`cwd` 解析符号链接后必须落在其中某个目录内，否则返回 `403 CWD_NOT_ALLOWED`；不传 `cwd` 时用第一个根目录。不允许把 `/` 当白名单。
-- 同时运行的委派任务最多 `--delegate-max-running` 个（默认 2），超出返回 `429 BUSY`。
-- 所有运行记录持久化在 `<--state-dir>/delegate.sqlite3`（表 `delegated_tasks`：状态 `running`/`completed`/`failed`/`cancelled`、摘要、输出尾段、退出码、耗时，文件 `0600`），完整输出在 `<--state-dir>/delegate-logs/<taskId>.log`（`0600`，只留在本机）。保留最近 500 条已结束的记录。
+- 同时运行的委派任务（CLI 子进程与 T3 线程合计）最多 `--delegate-max-running` 个（默认 2），超出返回 `429 BUSY`。
+- 所有运行记录持久化在 `<--state-dir>/delegate.sqlite3`（表 `delegated_tasks`：状态 `running`/`completed`/`failed`/`cancelled`、厂商、模型、强度、引擎、T3 线程 ID、摘要、输出尾段、退出码、耗时，文件 `0600`；旧版数据库启动时自动补列），完整输出在 `<--state-dir>/delegate-logs/<taskId>.log`（`0600`，只留在本机）。保留最近 500 条已结束的记录。
 - 桥接服务重启时，仍标为 `running` 的旧记录无法再跟踪，会被关闭为 `failed`（摘要以 `BRIDGE_RESTARTED` 开头）并照常回报手机。
 
 ### 3. 协议
@@ -275,12 +310,12 @@ MacBook Air 上同样启动，换成 `--node-id macbook-air --secret-file ~/.hai
 
 | 任务 | 输入 | 结果 |
 | --- | --- | --- |
-| `delegate.start` | `{taskId?, title, prompt, runner, model?, cwd?, timeoutSec?}`（`taskId` 形如 `dg_<hex>`，同一 ID 重发返回原记录 + `duplicate`） | `{taskId, status:"running", nodeId, cwd, ...}`，立即返回，子进程在后台运行 |
-| `delegate.status` | `{taskId}` | 状态、耗时、摘要、`outputTail`（运行中实时读取最近 1000 字符） |
-| `delegate.list` | `{status?, limit?≤50}` | `{nodeId, tasks, running}`（不含输出） |
-| `delegate.cancel` | `{taskId}` | 对整个进程组先 `SIGTERM`、3 秒后 `SIGKILL`，状态记为 `cancelled`；已结束的返回 `alreadyFinished` |
+| `delegate.start` | `{taskId?, title, prompt, runner?, provider?, model?, effort?, backend?, cwd?, timeoutSec?}`（`taskId` 形如 `dg_<hex>`，同一 ID 重发返回原记录 + `duplicate`；只传 `runner` 的旧调用行为不变） | `{taskId, status:"running"|"queued", nodeId, provider, model, effort, backend, remoteThreadId, runner, cwd, startedAt, ...}`，立即返回，子进程或 T3 线程在后台运行 |
+| `delegate.status` | `{taskId}` | 状态（`queued`/`running`/终态）、厂商/模型/引擎/`remoteThreadId`、耗时、摘要、`outputTail`（CLI 运行中实时读取最近 1000 字符；T3 为最新助手消息） |
+| `delegate.list` | `{status?, limit?≤50}` | `{nodeId, tasks, running}`（不含输出；`running` 含排队中） |
+| `delegate.cancel` | `{taskId}` | CLI：对整个进程组先 `SIGTERM`、3 秒后 `SIGKILL`；T3：中断该线程（见 1b）。状态记为 `cancelled`；已结束的返回 `alreadyFinished` |
 
-任务结束（`completed` / `failed` / `cancelled`，含超时）时写入一条事件：`topic: "delegate.result"`、`eventId: "dlg-<taskId>-<status>"`，`data` 含 `taskId`、`nodeId`、`title`、`status`、`summary`（输出最后几行）、`elapsedMs`、`runner`、`exitCode`、`timedOut`、`labels`。手机用已有的 `remote/events/poll` 拉取（建议节点配 `pollSeconds`），事件同样逐条签名。
+任务结束（`completed` / `failed` / `cancelled`，含超时）时写入一条事件：`topic: "delegate.result"`、`eventId: "dlg-<taskId>-<status>"`，`data` 含 `taskId`、`nodeId`、`title`、`status`、`summary`（输出最后几行或 T3 最新助手消息）、`elapsedMs`、`runner`、`provider`、`model`、`effort`、`backend`、`remoteThreadId`、`startedAt`、`finishedAt`、`exitCode`、`timedOut`、`labels`。手机用已有的 `remote/events/poll` 拉取（建议节点配 `pollSeconds`），事件同样逐条签名。
 
 ### 4. 手机端配置
 
@@ -310,10 +345,14 @@ URI=content://org.agentos.assistant.open-access
 adb shell content call --uri $URI --method delegate/nodes
 adb shell content call --uri $URI --method delegate/start \
   --arg '{"title":"修复不稳定的测试","prompt":"在 app 仓库里找出并修复 flaky 测试，跑全量测试","runner":"claude","cwd":"/Users/<你>/src/app","notifyThreadId":"<单聊会话ID>"}'
+adb shell content call --uri $URI --method delegate/start \
+  --arg '{"title":"重做设置页视觉","prompt":"……自包含的需求……","provider":"claude","model":"<Claude 模型 ID>","effort":"max","backend":"auto","nodeId":"mac-mini","workspace":"/Users/<你>/src/app","notifyThreadId":"<单聊会话ID>"}'
 adb shell content call --uri $URI --method delegate/status --arg '{"taskId":"dg_..."}'
 adb shell content call --uri $URI --method delegate/list --arg '{"status":"running"}'
 adb shell content call --uri $URI --method delegate/cancel --arg '{"taskId":"dg_..."}'
 ```
+
+手机端每条记录、`delegate/status` 的 `card`、`delegate/cancel` 的 `card` 和 `remote_delegate` 事件都带同一组任务卡字段：`taskId`、`title`、`nodeId`、`nodeLabel`、`provider`、`model`、`effort`、`backend`、`remoteThreadId`、`status`（`queued` | `running` | `completed` | `failed` | `cancelled`）、`startedAtMs`、`finishedAtMs`、`summary`。手机端在 `provider`、`model`、`effort`、`backend` 只发调用方真正给出的字段，所以只传 `runner` 的旧调用能原样发给旧版桥接服务；旧记录读出时按 `runner` / `model` 推断厂商、`backend` 记为 `cli`。聊天里的派活回复下方会据此渲染一张紧凑的委派任务卡（厂商徽标、模型名、目标机器、`T3` 标记、实时计时与停止），卡片通过 Agent 网关的 `delegates` 操作（`list` / `status` / `cancel`，不能 `start`）读取与停止。
 
 结果如何回到单聊：任务结束的 `delegate.result` 被验签后，手机只关闭一次本地记录（重复事件、状态刷新看到的同一结局、重放都不会再通知），并在一方事件来源 `remote_delegate`（匹配键 = 节点 ID）上发布一条精炼通知（如 `Mac mini finished “修复不稳定的测试” after 3m 5s`）。`delegate/start` 带了 `notifyThreadId` 时，手机替该会话挂一个一次性的 `remote_delegate` 等待（与 Agent 自己的 `events/wait` 相同的机制和每日唤醒额度），结果到达即自动唤醒单聊；还有其他任务在跑时会重新挂上。两个结果在同一次拉取中先后到达时，第二个会在下一次后台拉取周期补投，每个结果只送达一次。想让所有 Mac 结果都进入某个会话，也可以在用户界面为它绑定 `remote_delegate`（`matchKey` 用 `*`）。
 
@@ -413,6 +452,6 @@ adb shell content call --uri $URI --method screen/press --arg '{"target":"remote
 ## 测试
 
 ```bash
-python3 -m unittest discover -s flavors/haipro/tests -p 'test_*.py'   # 含本桥接服务的单元、事件队列、模板执行器、多 Mac 委派、会话查阅/调度（真子进程）、屏幕驱动（模拟后端）与 HTTP 端到端测试
+python3 -m unittest discover -s flavors/haipro/tests -p 'test_*.py'   # 含本桥接服务的单元、事件队列、模板执行器、多 Mac 委派（含 T3 Server JSON-RPC 模拟服务与模拟 t3 命令、CLI 兜底、无 shell 注入）、会话查阅/调度（真子进程）、屏幕驱动（模拟后端）与 HTTP 端到端测试
 bash system/assistant/test-haipro-host.sh                             # 手机端 Broker 主机测试（含 Connect/DPoP、共享 HMAC 向量、sessions/* 与 screen/*）
 ```

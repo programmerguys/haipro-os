@@ -78,6 +78,12 @@ const dark = {
    * reads through it; the raised surface of the title row's own theme with a hairline edge.
    */
   avatarBubble: '#262626', avatarBubbleEdge: surface(0.16),
+  /**
+   * Delegation cards: one restrained mark colour per agent family (warm terracotta for Claude, cool
+   * teal for Codex, indigo for Gemini), used only for the small mark and never for text, plus the
+   * two finished states. A cancelled run is plain tertiary.
+   */
+  markClaude: '#E08A68', markCodex: '#4CC3B0', markGemini: '#8E9BFF', statusDone: '#8FD19E', statusFailed: '#FFB4AB',
 };
 
 export type ChatColors = typeof dark;
@@ -100,6 +106,8 @@ const light: ChatColors = {
   cardOutline: content(0.08), scrim: content(0.32),
   chosen: '#1B1B1B', onChosen: '#FFFFFF',
   avatarBubble: '#FFFFFF', avatarBubbleEdge: content(0.12),
+  /** The same marks and states, deepened to read on the light canvas. */
+  markClaude: '#B4532F', markCodex: '#0E7A6A', markGemini: '#4452C9', statusDone: '#2E7D46', statusFailed: '#B3261E',
 };
 
 export type ChatAppearance = 'dark' | 'light';

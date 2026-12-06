@@ -69,7 +69,15 @@ into TAKU from the long-press Quote menu). With no Task at work there is no row.
 the user keeps its capsule, whose second line reads "Needs you" in the attention colour; it is
 answered on the Task's own page. Tasks have no cards in TAKU's conversation: a finished Task leaves
 the row and lives in the sidebar's Task list (its unread dot included), so the space above the
-composer stays the conversation's. On a Task's page the title row's left
+composer stays the conversation's. Work TAKU hands to one of the owner's machines (`delegate/start`, HaiPro)
+is the one exception, and it is not a pile at the foot of the conversation: right under the reply that
+started it, a compact delegation card per run shows the agent family's mark and model ("Claude · Opus 5.5",
+a small `max` for max effort; Codex teal, Gemini indigo), the machine ("Mac mini", `T3` when it runs on that
+Mac's T3 Server), a breathing dot and a stopwatch that ticks each second while it is queued or running, then
+the frozen time and an outcome glyph. Tapping it shows the report, the T3 thread and the machine; Stop is two
+taps. The card starts from that reply's own tool call and follows the task service's records through the
+gateway action `delegates` (`list` / `status` / `cancel`, never `start`) only while an open run's card is on
+screen (see `src/chat/DelegationCard.tsx`, `src/model/delegation.ts`, `src/hooks/delegationBoard.ts`). On a Task's page the title row's left
 button depends on how it was opened (BUG-0062): from TAKU's own page (a pinned Task's capsule) it is a chevron back to TAKU; from the Task list or from
 outside the chat it stays the menu, which opens the sidebar and that list in one tap (Taku Bot is
 its first entry). Back still leaves the chat as before. The title is the Task's ("New task" until the runtime names
