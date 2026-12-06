@@ -234,7 +234,11 @@ public final class HaiproAutoTitleTest {
             String d = rig.thread(4, "。。。", null);
             rig.titles.firstRound(d);
             rig.settle(d);
-            check(!rig.records.get(d).has("title") && !rig.records.get(d).optBoolean("titleRequested"), "nothing usable leaves it open for a later round");
+            check(!rig.records.get(d).has("title") && rig.names.applied.stream().noneMatch(x -> x.startsWith(d)), "nothing usable leaves it open for a later round");
+            rig.model = (instructions, input) -> "Recovered title";
+            check("started".equals(rig.titles.firstRound(d)), "so the next round tries again (as after a broker restart)");
+            rig.settle(d);
+            check("Recovered title".equals(rig.records.get(d).optString("title")), "and names it");
         } finally { rig.close(); }
     }
 

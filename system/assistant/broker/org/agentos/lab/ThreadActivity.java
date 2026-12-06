@@ -23,7 +23,7 @@ import java.util.concurrent.TimeUnit;
  *   <li>{@code lastReplyText}: the opening of its latest final answer, one line, for a finished Task's card;</li>
  *   <li>{@code readAt}: when a reader last marked the thread read ({@link #markRead});</li>
  *   <li>{@code title}: a short title System AI wrote after the first round ({@link SessionAutoTitle}),
- *       with {@code firstUserText}, {@code titleSource}, {@code titleRequested} and {@code titleLocked}.</li>
+ *       with {@code firstUserText}, {@code titleSource}, {@code titledAt} and {@code titleLocked}.</li>
  * </ul>
  *
  * A thread is unread when its last finished turn is newer than its read mark. Threads seen before this
@@ -340,7 +340,7 @@ final class ThreadActivity {
                     String answer = readable(reply);
                     if (!answer.isEmpty()) { one.put("lastReplyText", TurnStep.clip(answer, MAX_TEXT)); one.remove("replyPending"); }
                     // The first completed round of an unnamed conversation is named (SessionAutoTitle re-checks every guard).
-                    firstRound = "completed".equals(status) && !named && !one.optBoolean("titleRequested") && !one.has("title") && !one.optBoolean("titleLocked");
+                    firstRound = "completed".equals(status) && !named && !one.has("title") && !one.optBoolean("titleLocked");
                     save();
                 } else return;
             } catch (Exception ignored) {

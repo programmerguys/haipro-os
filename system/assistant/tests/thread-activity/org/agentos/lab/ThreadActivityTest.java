@@ -162,7 +162,7 @@ public final class ThreadActivityTest {
         check("Plan a Kyoto trip".equals(ThreadActivity.STORE.read(A).optString("firstUserText")), "the first request is kept for the title");
         ThreadActivity.event("turn/completed", turn(A, "failed"), false, 3);
         ThreadActivity.event("turn/completed", turn(A, "completed"), true, 4, "Here is a plan");
-        check(!ThreadActivity.STORE.read(A).optBoolean("titleRequested"), "a failed turn or a named conversation starts nothing");
+        check(inputs.isEmpty() && !ThreadActivity.STORE.read(A).has("title"), "a failed turn or a named conversation starts nothing");
         ThreadActivity.event("turn/completed", turn(A, "completed"), false, 5, "Here is a four-day plan");
         for (int i = 0; i < 200 && titles.inFlight(A); i++) Thread.sleep(10);
         jobs.submit(() -> { }).get();

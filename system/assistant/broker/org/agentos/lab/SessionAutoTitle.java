@@ -22,13 +22,14 @@ import org.json.JSONObject;
  *   <li>a title someone set by hand ({@code thread/name/set} from the chat, an agent or ADB) locks the
  *       conversation ({@code titleLocked}); so does any name that is not the one this class wrote;</li>
  *   <li>TAKU's main conversation (Single Chat, reported to the ambient hub) is never renamed;</li>
- *   <li>one request per conversation: {@code titleRequested} is recorded, and a second completion or a
- *       concurrent call while one is in flight starts nothing.</li>
+ *   <li>one title per conversation: once {@code title} is recorded later rounds start nothing, and a
+ *       concurrent completion while one run is in flight starts nothing either. A run lost to a broker
+ *       restart leaves no title, so the next completed round simply tries again.</li>
  * </ul>
  *
  * <p>The per-conversation fields live in the conversation list's own record ({@link ThreadActivity}):
  * {@code firstUserText}, {@code lastReplyText}, {@code title}, {@code titleSource} ({@code model} or
- * {@code fallback}), {@code titleRequested} and {@code titleLocked}. Everything outside is a seam, so the
+ * {@code fallback}), {@code titledAt} and {@code titleLocked}. Everything outside is a seam, so the
  * policy runs on a plain JVM.
  */
 final class SessionAutoTitle {
@@ -113,17 +114,16 @@ final class SessionAutoTitle {
                 manual(thread);
                 return "manual_title";
             }
-            if (!regenerate && (record.optBoolean("titleRequested") || record.has("title"))) return "already_titled";
+            if (!regenerate && record.has("title")) return "already_titled";
             String request = record.optString("firstUserText", record.optString("lastUserText", "")).trim();
             if (request.isEmpty()) return "no_request";
             if (!inFlight.add(thread)) return "in_flight";
             String reply = record.optString("lastReplyText", "");
-            store.write(thread, r -> { put(r, "titleRequested", true); if (force) r.remove("titleLocked"); });
+            if (force) store.write(thread, r -> r.remove("titleLocked"));
             try {
                 executor.execute(() -> run(thread, request, reply, current));
             } catch (RuntimeException rejected) {
                 inFlight.remove(thread);
-                store.write(thread, r -> r.remove("titleRequested"));
                 return "unavailable";
             }
             return "started";
@@ -136,11 +136,8 @@ final class SessionAutoTitle {
             String title, source = "model";
             try { title = clean(ask(request, reply)); } catch (Throwable unavailable) { title = ""; }
             if (title.isEmpty()) { title = fallback(request); source = "fallback"; }
-            if (title.isEmpty()) {
-                // Nothing usable (an attachment-only message): a later round may try again.
-                store.write(thread, r -> r.remove("titleRequested"));
-                return;
-            }
+            // Nothing usable (an attachment-only message): no title, so a later round tries again.
+            if (title.isEmpty()) return;
             // While the model ran, the owner may have renamed it or made it TAKU's conversation.
             if (store.read(thread).optBoolean("titleLocked") || thread.equals(main())) return;
             String now = currentName(thread);
