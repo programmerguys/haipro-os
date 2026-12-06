@@ -44,7 +44,9 @@ final class HarnessCatalog {
         if(alternatives!=null)for(int i=0;i<alternatives.length();i++)schema(alternatives.getJSONObject(i),false);
         if(rule.has("items"))schema(rule.getJSONObject("items"),false);
     }
-    static String apk() throws Exception {
+    private static final ApkPath APK=new ApkPath(HarnessCatalog::installedApk,path->new File(path).isFile());
+    static String apk() throws Exception { return APK.get(); }
+    private static String installedApk() throws Exception {
         String result=TaskBroker.command("/system/bin/pm","path","org.agentos.assistant").trim();
         for(String line:result.split("\n"))if(line.startsWith("package:")&&line.endsWith(".apk"))return line.substring(8);
         throw new IOException("Assistant package unavailable");
