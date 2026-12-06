@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   AVATAR_EXPRESSIONS, CONFUSED, CONFUSED_MS, HAPPY, HAPPY_MS, IDLE, MIN_DWELL_MS, SUBJECT_MAX,
-  avatarLineText, createMoodDriver, commandLine, commandMood, dwellDelay, expressionForBotState, liveMood, namedToolMood,
+  avatarLanguage, avatarLineText, createMoodDriver, commandLine, commandMood, dwellDelay, expressionForBotState, liveMood, namedToolMood,
   sameMood, settleMood, shortFileName, toolMood,
 } from './avatarExpression.ts';
 import {BLINK, FACE_POSES, MOTION, blinkGap} from './avatarFace.ts';
@@ -297,4 +297,46 @@ test('dwell: only working faces replacing each other wait', () => {
   assert.equal(dwellDelay(reading, IDLE, 1000, 1001), 0, 'the turn ending (stopped) shows at once');
   assert.equal(dwellDelay(HAPPY, reading, 1000, 1001), 0, 'a new turn takes over the smile');
   assert.equal(dwellDelay(CONFUSED, reading, 1000, 1001), 0);
+});
+
+test('language: the bubble speaks the conversation’s language before the phone’s', () => {
+  const msg = (role, text, parts = []) => ({role, text, parts});
+  const zhChat = [msg('user', '帮我看看 app.ts 有什么问题'), msg('assistant', '')];
+  // An English phone chatting in Chinese hears Chinese: 「我想一下…」, not "Let me think…".
+  assert.equal(avatarLanguage(zhChat, 'en'), 'zh');
+  assert.equal(avatarLineText({expression: 'thinking', line: 'think'}, avatarLanguage(zhChat, 'en')), '我想一下…');
+  assert.equal(avatarLineText({expression: 'reading', line: 'read'}, avatarLanguage(zhChat, 'en')), '我在看这个文件');
+  // Chinese in the newest reply alone (or only in its parts) is enough.
+  assert.equal(avatarLanguage([msg('user', 'ok'), msg('assistant', '', [{text: '好的，我来处理'}])], 'en'), 'zh');
+  // Only the newest message and the newest reply count: older Chinese does not hold an English chat.
+  assert.equal(avatarLanguage([msg('user', '你好'), msg('assistant', '你好！'), msg('user', 'Check the build'), msg('assistant', 'Sure')], 'en'), 'en');
+  // An empty running reply or an event wake (no text) is skipped to the latest one with words.
+  assert.equal(avatarLanguage([msg('assistant', '已经改好了'), msg('user', ''), msg('assistant', '')], 'en'), 'zh');
+  // No Chinese anywhere, or no messages: the phone's language.
+  assert.equal(avatarLanguage([msg('user', 'Check the build'), msg('assistant', 'On it')], 'en'), 'en');
+  assert.equal(avatarLanguage([msg('user', 'Check the build')], 'zh'), 'zh');
+  assert.equal(avatarLanguage([], 'en'), 'en');
+});
+
+test('bubble: a solid themed capsule above the conversation, which starts below it', async () => {
+  const {readFile} = await import('node:fs/promises');
+  const bubble = await readFile(new URL('./AvatarBubble.tsx', import.meta.url), 'utf8');
+  const theme = await readFile(new URL('./chatTheme.ts', import.meta.url), 'utf8');
+  const screen = await readFile(new URL('../components/AgentChatScreen.tsx', import.meta.url), 'utf8');
+  // Its fill is the dedicated solid token, never the translucent glass, with a hairline edge and a layer above the list.
+  assert.match(bubble, /backgroundColor: chatColors\.avatarBubble\b/);
+  assert.match(bubble, /borderColor: chatColors\.avatarBubbleEdge/);
+  assert.doesNotMatch(bubble, /backgroundColor: chatColors\.glass/);
+  assert.match(bubble, /zIndex: 2/);
+  const fills = [...theme.matchAll(/avatarBubble: '([^']+)'/g)].map(match => match[1]);
+  assert.deepEqual(fills, ['#262626', '#FFFFFF'], 'dark and light each have an opaque fill');
+  for (const fill of fills) assert.match(fill, /^#[0-9A-F]{6}$/i, `${fill} is opaque`);
+  // The conversation reserves the bubble's room while it shows, and the bubble speaks the chat's language.
+  assert.match(screen, /listTopPadding = contentTop \+ \(banner \? Math\.max\(errorHeight, 56\) : bubbleRoom\)/);
+  assert.match(screen, /bubbleRoom = bubbleShown \? AVATAR_BUBBLE_ROOM : 0/);
+  assert.match(screen, /avatarLanguage\(blocks, language\)/);
+  assert.match(screen, /<AvatarBubble mood=\{avatarMood\} language=\{bubbleLanguage\}/);
+  const room = Number(/AVATAR_BUBBLE_GAP = (\d+)/.exec(bubble)[1]) + Number(/AVATAR_BUBBLE_HEIGHT = (\d+)/.exec(bubble)[1]);
+  assert.match(bubble, /AVATAR_BUBBLE_ROOM = AVATAR_BUBBLE_GAP \+ AVATAR_BUBBLE_HEIGHT \+ \d+/);
+  assert.ok(room >= 30, 'the room covers the gap and the capsule');
 });

@@ -7,13 +7,14 @@ import {useAgentController} from '../hooks/useAgentController';
 import {useTakuFonts} from '../theme/useTakuFonts';
 import {chatColors, themedStyles, useChatAppearance} from '../chat/chatTheme';
 import {AgentMarkdown} from '../native/Markdown';
+import {InlinePromptContext} from '../chat/InlineButtonRow';
 import {collapseToIsland, launchDraft, onDraft} from '../native/agent';
 import type {Language} from '../i18n';
 import {appendHomeDrafts} from '../chat/homeDraft';
 import type {CardDemand} from '../chat/cardDemand';
 import type {MessagePart} from '../model/session';
 
-const renderMarkdown = (text: string, active: boolean, itemId: string) => <AgentMarkdown key={itemId} text={text} active={active}/>;
+const renderMarkdown = (text: string, active: boolean, itemId: string) => <AgentMarkdown key={itemId} text={text} active={active} scope={itemId}/>;
 
 export default function AgentScreen() {
   const appearance = useChatAppearance();
@@ -71,8 +72,11 @@ export default function AgentScreen() {
   if (!fonts && !fontError) return <View style={styles.loading}><ActivityIndicator color={chatColors.textPrimary}/></View>;
   // A background switch remounts the chat's views (not the controller, so the draft and thread stay),
   // so every surface, the native window tint included, takes the new palette at once.
-  return <AgentChatScreen key={appearance} {...controller} renderMarkdown={renderMarkdown} renderCard={renderCard} onCollapse={collapse}
-    initialSidebar={sidebar === '1'}/>;
+  // Inline `prompt:` micro-buttons in replies send through the controller, like a typed message.
+  return <InlinePromptContext.Provider value={controller.onSendPrompt}>
+    <AgentChatScreen key={appearance} {...controller} renderMarkdown={renderMarkdown} renderCard={renderCard} onCollapse={collapse}
+      initialSidebar={sidebar === '1'}/>
+  </InlinePromptContext.Provider>;
 }
 
 const styles = themedStyles(() => StyleSheet.create({loading: {flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: chatColors.backdropFallback}}));

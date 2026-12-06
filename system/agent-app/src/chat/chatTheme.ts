@@ -73,6 +73,11 @@ const dark = {
   cardOutline: surface(0.1),
   /** The choice being sent from a Task card: the user bubble's own pair. */
   chosen: surface(0.8), onChosen: content(0.8),
+  /**
+   * Taku Bot's first-person bubble under the title: solid, never glass, so the conversation never
+   * reads through it; the raised surface of the title row's own theme with a hairline edge.
+   */
+  avatarBubble: '#262626', avatarBubbleEdge: surface(0.16),
 };
 
 export type ChatColors = typeof dark;
@@ -94,6 +99,7 @@ const light: ChatColors = {
   statusAttention: '#8A5008', statusProgress: '#3F6189',
   cardOutline: content(0.08), scrim: content(0.32),
   chosen: '#1B1B1B', onChosen: '#FFFFFF',
+  avatarBubble: '#FFFFFF', avatarBubbleEdge: content(0.12),
 };
 
 export type ChatAppearance = 'dark' | 'light';

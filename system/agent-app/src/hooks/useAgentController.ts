@@ -935,6 +935,31 @@ export function useAgentController() {
   const send = useCallback(() => draftBlocked() ? Promise.resolve() : run(() => submit(draftRef.current.trim())), [draftBlocked, run, submit]);
 
   /**
+   * An inline `prompt:` micro-button in a reply: sends its instruction to this conversation through
+   * the same composer submission as a typed message (same idempotent request ID, steer while a turn
+   * runs). It never overwrites what the user is typing: with other text or attachments in the
+   * composer it refuses and says why. Resolves true only when the gateway accepted the message.
+   */
+  const sendPrompt = useCallback(async (prompt: string): Promise<boolean> => {
+    const text = prompt.trim();
+    if (!text || text.length > 16000 || draftBlocked() || actionRunning.current) return false;
+    const typed = draftRef.current.trim();
+    if ((typed && typed !== text) || composer(selectedRef.current).snapshot?.attachments.length) {
+      setError(zh ? '输入框里还有未发送的内容，请先发送或清空后再点按钮。' : 'The composer has unsent content. Send or clear it, then tap the button again.');
+      return false;
+    }
+    let accepted = false;
+    await run(async () => {
+      const slot = composer(selectedRef.current);
+      slot.setText(text);
+      showDraft(text);
+      await submit(text);
+      accepted = true;
+    });
+    return accepted;
+  }, [composer, draftBlocked, run, showDraft, submit, zh]);
+
+  /**
    * Asks the gateway, by the original request ID, what became of the pending send: delivered (the
    * chat syncs and the card goes), not sent (the draft comes back for a resend), or still unknown (the
    * card stays). Check delivery runs it; so does the gateway coming back after an Assistant or broker
@@ -1143,6 +1168,7 @@ export function useAgentController() {
     onClearQuote: () => { void clearQuote(); },
     onDictationDraftChange: applyDictation,
     onSend: () => { void send(); }, onStop: () => { void stop(); },
+    onSendPrompt: sendPrompt,
     onSelectThread: (id: string) => {
       if (actionRunning.current) return;
       selectConversation(id);

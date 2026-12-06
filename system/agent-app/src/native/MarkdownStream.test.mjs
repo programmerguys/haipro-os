@@ -150,3 +150,8 @@ test('short replies render whole: one word, one line, and a lone list item', () 
     assert.equal(live.frozen.map(chunk => chunk.text).join('') + live.tail.text, text);
   }
 });
+
+test('reply playback skips inline micro-buttons but keeps the sentence they end', () => {
+  assert.equal(markdownSpeechText('要不要顺手整理周报？ [btn!:要](prompt:整理周报) [btn:不要](prompt:先不)\n\n下一段。'), '要不要顺手整理周报？\n下一段。');
+  assert.equal(markdownSpeechText('示例 `[btn:A](prompt:a)`'), '示例 [btn:A](prompt:a)');
+});
