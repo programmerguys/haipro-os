@@ -20,14 +20,6 @@ function gateway(threads) {
       if (thread instanceof Error) throw thread;
       return typeof thread === 'function' ? thread() : thread;
     },
-    answer: async (threadId, key, response) => {
-      calls.push(['answer', threadId, key, response]);
-      const pending = threads[threadId]?.native?.requests ?? [];
-      if (!pending.some(question => question.key === key)) throw Object.assign(new Error('REQUEST_EXPIRED'), {code: 'REQUEST_EXPIRED'});
-      // The broker consumes the answer and its request together; the turn goes on.
-      threads[threadId] = snapshot(threadId, {activeTurnId: 'turn-1', requests: pending.filter(question => question.key !== key)});
-      return {};
-    },
     publish: board => boards.push(board),
     schedule: (run, ms) => {
       const timer = {ms, cancelled: false, fired: false, run() { timer.fired = true; run(); }};
@@ -152,74 +144,6 @@ test('one missed read keeps what was known; a second forgets it', async () => {
   assert.deepEqual(world.board().states, {});
 });
 
-test('a choice made in the main stream reaches that Task and turns it to In progress', async () => {
-  const world = gateway({build: snapshot('build', {activeTurnId: 'turn-1', requests: [ask('build')]})});
-  const follower = createTaskFollower(world.host);
-  follower.follow(['build']);
-  await settle();
-  assert.equal(world.board().states.build.status, 'needsYou');
-  const accepted = await follower.answer('build', 'q-1', 'Card', {optionIndex: 0});
-  assert.equal(accepted, true);
-  assert.deepEqual(world.calls.filter(call => call[0] === 'answer'), [['answer', 'build', 'q-1', {optionIndex: 0}]]);
-  assert.equal(world.board().states.build.status, 'inProgress');
-  assert.deepEqual(world.board().answered, {build: 'Card'});
-  assert.deepEqual(world.calls.at(-1), ['read', 'build'], 'the Task is read again after the answer');
-});
-
-test('the capsule turns before the confirming read returns', async () => {
-  const confirm = deferred();
-  const world = gateway({build: snapshot('build', {activeTurnId: 'turn-1', requests: [ask('build')]})});
-  const follower = createTaskFollower(world.host);
-  follower.follow(['build']);
-  await settle();
-  world.host.read = () => confirm.promise;
-  const answering = follower.answer('build', 'q-1', 'Card', {optionIndex: 0});
-  await settle();
-  assert.equal(world.board().states.build.status, 'inProgress');
-  confirm.resolve(snapshot('build', {activeTurnId: 'turn-1'}));
-  assert.equal(await answering, true);
-});
-
-test('a second question of the same Task keeps it waiting for the user', async () => {
-  const world = gateway({build: snapshot('build', {activeTurnId: 'turn-1', requests: [ask('build', 'q-1'), ask('build', 'q-2')]})});
-  const follower = createTaskFollower(world.host);
-  follower.follow(['build']);
-  await settle();
-  await follower.answer('build', 'q-1', 'Card', {optionIndex: 0});
-  assert.equal(world.board().states.build.status, 'needsYou');
-  assert.deepEqual(world.board().states.build.questions.map(question => question.key), ['q-2']);
-  assert.deepEqual(world.board().answered, {});
-});
-
-test('a refused answer changes nothing but the truth it reads back', async () => {
-  const world = gateway({build: snapshot('build', {activeTurnId: 'turn-1', requests: [ask('build')]})});
-  const follower = createTaskFollower(world.host);
-  follower.follow(['build']);
-  await settle();
-  // The request was answered elsewhere in the meantime and the Task has finished.
-  world.threads.build = snapshot('build');
-  assert.equal(await follower.answer('build', 'q-1', 'Card', {optionIndex: 0}), false);
-  assert.equal(world.board().states.build.status, 'done');
-  assert.deepEqual(world.board().answered, {});
-});
-
-test('a read that began before the answer cannot bring the question back', async () => {
-  const stale = deferred();
-  const world = gateway({build: snapshot('build', {activeTurnId: 'turn-1', requests: [ask('build')]})});
-  const follower = createTaskFollower(world.host);
-  follower.follow(['build']);
-  await settle();
-  const read = world.host.read;
-  world.host.read = () => stale.promise;
-  world.pending()[0].run();
-  await settle();
-  world.host.read = read;
-  await follower.answer('build', 'q-1', 'Card', {optionIndex: 0});
-  stale.resolve(snapshot('build', {activeTurnId: 'turn-1', requests: [ask('build')]}));
-  await settle();
-  assert.equal(world.board().states.build.status, 'inProgress');
-});
-
 test('the open conversation reports its own state without a read', async () => {
   const world = gateway({build: snapshot('build', {activeTurnId: 'turn-1', requests: [ask('build')]})});
   const follower = createTaskFollower(world.host);
@@ -232,4 +156,11 @@ test('the open conversation reports its own state without a read', async () => {
   follower.observe('elsewhere', {status: 'needsYou', questions: []});
   assert.equal(world.board().states.elsewhere, undefined);
   assert.equal(world.calls.length, reads);
+});
+
+test('the follower only reads: it has no way to answer a Task', () => {
+  const world = gateway({build: snapshot('build', {activeTurnId: 'turn-1', requests: [ask('build')]})});
+  const follower = createTaskFollower(world.host);
+  assert.equal(follower.answer, undefined);
+  assert.deepEqual(Object.keys(follower).sort(), ['follow', 'observe', 'stop']);
 });

@@ -65,16 +65,12 @@ runs through the Home feed's edge lens at both sides (the same AGSL `EDGE_REFRAC
 identical by a test): slightly magnified, colours split, softened. Tapping a capsule enters that Task's conversation
 at once, the same as opening it from the Task list but with the chevron back to TAKU; there is no
 card with Stop, Enter task or Ask Taku in between (a Task is stopped from its own page, and quoted
-into TAKU from the long-press Quote menu). With no Task at work there is no row. A Task that needs the user, or that finished with a reply the user
-has not read (`unread`), leaves the row for a card in TAKU's stream. The decision card shows what it
-asked; a plain choice (`ask_user`, a single-choice runtime question) or a one-tap approval is
-answered there with the gateway's `answer` for that Task's own request, after which the card reads
-"In progress" and only "View task" remains. A confirmation with details to review, free text or
-secrets are answered on the Task's page. A finished Task's card (2-1 1725:2396) shows its name and
-the opening of its reply (`lastReplyText`); tapping it opens the Task, which marks it read and
-removes the card. The 2-1 preview image and follow-up suggestions are not drawn yet. On a Task's page the title row's left
-button depends on how it was opened (BUG-0062): from TAKU's own page (a Task card, a finished
-Task's card, a pinned Task's capsule) it is a chevron back to TAKU; from the Task list or from
+into TAKU from the long-press Quote menu). With no Task at work there is no row. A Task waiting on
+the user keeps its capsule, whose second line reads "Needs you" in the attention colour; it is
+answered on the Task's own page. Tasks have no cards in TAKU's conversation: a finished Task leaves
+the row and lives in the sidebar's Task list (its unread dot included), so the space above the
+composer stays the conversation's. On a Task's page the title row's left
+button depends on how it was opened (BUG-0062): from TAKU's own page (a pinned Task's capsule) it is a chevron back to TAKU; from the Task list or from
 outside the chat it stays the menu, which opens the sidebar and that list in one tap (Taku Bot is
 its first entry). Back still leaves the chat as before. The title is the Task's ("New task" until the runtime names
 it), the capsule row is hidden and the composer reads "Reply in this task...". The statuses come from `readSession {statusOnly:true}` of each followed thread,
