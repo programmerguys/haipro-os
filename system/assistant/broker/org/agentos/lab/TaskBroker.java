@@ -264,6 +264,8 @@ public final class TaskBroker {
         // recoverInterrupted, so a turn the restart ends as failed still reaches `subagent` bindings.
         ProactiveEvents.install(new File(ROOT, "events"), TASKS, TaskBroker::notifyUser);
         HaiproControl.install(new File(ROOT, "haipro"));
+        // Read-only `sessions/*` never shows a conversation being removed or the broker's own internal threads.
+        HaiproControl.hideSessions(id -> SessionRemovalRuntime.pending(id) || MemoryGen.owns(id));
         recoverInterrupted();
         // Direct agy turns the previous broker left in progress end as interrupted (no dangling inProgress).
         AgyAcpChat.restoreViews();
