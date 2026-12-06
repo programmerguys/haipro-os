@@ -1,4 +1,4 @@
-# Pixel 9 T3 Engine Phase 1
+# Pixel 9 T3 Engine
 
 This optional installer runs the upstream T3 server on a rooted ARM64 Android
 device. It uses the Android network stack and listens on `127.0.0.1:13774`.
@@ -34,11 +34,32 @@ before stopping the old server and switching versions. It preserves the
 home directory. Keep a backup of home before a version change if you need
 to roll back T3 database migrations.
 
-Provider processes are launched from the isolated T3 home and its Linux
-PATH. For Claude or Codex, install the corresponding Linux ARM64 CLI and
-authorize it within this home. For Gemini, select a supported adapter or
-a Linux ARM64 ACP agent that supports Gemini and authorize that agent.
-Provider availability depends on the installed CLI and authentication.
+## Optional proxy
+
+Set `T3_HTTP_PROXY`, `T3_HTTPS_PROXY` and `T3_NO_PROXY` in the environment
+of the Android root shell that invokes `start` or `restart`, or set them in
+`/data/local/agentos/t3-engine/env.conf`. Create the file with `umask 077`.
+It must be owned by root with mode `0600`. Use one literal `KEY=value` per
+line, with no shell quoting or `export` statements. Blank lines and lines
+starting with `#` are allowed. Keep the file local to the device.
+
+Environment variables override the corresponding file values, including
+explicit empty values. The controller passes both uppercase and lowercase
+proxy variables into the server and its provider processes. It always adds
+`127.0.0.1,localhost,::1` to the bypass list. Restart the server after changing
+the proxy. Each provider must support proxy environment variables for its
+own requests. The installer and the local health check use their own network
+configuration.
+
+## Providers
+
+Provider processes run with the isolated T3 home and Linux PATH. In T3
+v0.1.14, enable Antigravity in Settings → Providers, install the managed
+Linux ARM64 runtime and complete the independent sign-in. The Android
+`agy` build requires `/system/bin/linker64`, which is outside the Ubuntu
+root. Keep the existing Android provider profile in its original runtime.
+T3 also supports a Linux ARM64 Codex or Claude CLI with its own sign-in,
+and custom ACP commands that can execute inside the chroot.
 
 Upstream sources and licensing:
 

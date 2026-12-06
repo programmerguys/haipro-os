@@ -46,6 +46,29 @@ sandbox() {
     run_linux mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs "$root/tmp"
 }
 
+load_proxy() {
+    config=$base/env.conf
+    if [ -e "$config" ] || [ -L "$config" ]; then
+        [ -f "$config" ] && [ ! -L "$config" ] &&
+            [ "$(stat -c '%u:%a' "$config")" = 0:600 ] ||
+            die "env.conf must be a root-owned regular file with mode 0600"
+        # Parse literal KEY=value lines. Never execute file contents.
+        while IFS= read -r line || [ -n "$line" ]; do
+            case "$line" in
+                ''|'#'*) ;;
+                T3_HTTP_PROXY=*) proxy_http=${line#*=} ;;
+                T3_HTTPS_PROXY=*) proxy_https=${line#*=} ;;
+                T3_NO_PROXY=*) proxy_bypass=${line#*=} ;;
+                *) die "Invalid entry in env.conf" ;;
+            esac
+        done < "$config"
+    fi
+    proxy_http=${T3_HTTP_PROXY-${proxy_http:-}}
+    proxy_https=${T3_HTTPS_PROXY-${proxy_https:-}}
+    proxy_bypass=${T3_NO_PROXY-${proxy_bypass:-}}
+    proxy_bypass="127.0.0.1,localhost,::1${proxy_bypass:+,$proxy_bypass}"
+}
+
 inside() {
     chroot "$root" /usr/bin/env -i HOME=/t3-home PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 "$@"
 }
@@ -64,11 +87,15 @@ fi
 
 if [ "${1:-}" = __serve ]; then
     root=$2
+    load_proxy
     sandbox
     run_linux mount -o bind "$base/home" "$root/t3-home"
     printf '%s %s %s\n' "$$" "$(readlink /proc/$$/ns/mnt)" "$(cat /proc/sys/kernel/random/boot_id)" > "$base/instance.new"
     mv "$base/instance.new" "$base/instance"
     exec chroot "$root" /usr/bin/env -i HOME=/t3-home PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 \
+        HTTP_PROXY="$proxy_http" http_proxy="$proxy_http" \
+        HTTPS_PROXY="$proxy_https" https_proxy="$proxy_https" \
+        NO_PROXY="$proxy_bypass" no_proxy="$proxy_bypass" \
         /opt/t3/t3 serve --host 127.0.0.1 --port 13774 --no-lan
 fi
 
