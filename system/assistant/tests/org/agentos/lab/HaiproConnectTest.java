@@ -496,6 +496,7 @@ public final class HaiproConnectTest {
         bridge.pollDue(publisher);
         JSONObject row = control.control(new JSONObject().put("action", "remote/nodes")).getJSONArray("nodes").getJSONObject(0);
         check(row.getLong("cursor") == 7 && row.getJSONObject("poll").getBoolean("ok"), "Background poll drains the queue");
+        check(row.getJSONObject("poll").has("latencyMs") && row.getJSONObject("poll").getLong("latencyMs") >= 0, "Background poll records its round trip");
         relay.enqueue(new JSONObject().put("eventId", "evt-mail-00004").put("kind", "event").put("topic", "mail.vip"));
         bridge.pollDue(publisher);
         check(remoteState.saved.getJSONObject("cursors").getLong("mac") == 7, "Not due again before pollSeconds");

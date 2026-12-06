@@ -761,6 +761,7 @@ final class RemoteNodeBridge {
                 if (last != null && now - last.optLong("at") < every * 1000L) continue;
             }
             JSONObject status = new JSONObject().put("at", now);
+            long started = clock.getAsLong();
             try {
                 JSONObject result = poll(new JSONObject().put("nodeId", id), publisher);
                 status.put("ok", true).put("accepted", result.getInt("accepted")).put("cursor", result.getLong("cursor"));
@@ -768,6 +769,8 @@ final class RemoteNodeBridge {
             } catch (Exception failed) {
                 status.put("ok", false).put("error", String.valueOf(failed.getMessage()));
             }
+            // Round trip of this poll on the bridge's clock (what the Nodes screen shows as latency).
+            status.put("latencyMs", Math.max(0, clock.getAsLong() - started));
             synchronized (this) { pollStatus.put(id, status); }
         }
     }

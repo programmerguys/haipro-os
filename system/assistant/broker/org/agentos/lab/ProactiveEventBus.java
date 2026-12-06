@@ -317,14 +317,19 @@ final class ProactiveEventBus {
             if (threadFilter != null && !threadFilter.isEmpty() && !thread.equals(threadFilter)) continue;
             JSONObject row = new JSONObject(binding.toString());
             int pending = 0, buffered = 0;
+            long lastDelivered = 0;
             JSONArray deliveries = state.getJSONArray("deliveries");
             for (int i = 0; i < deliveries.length(); i++) {
                 JSONObject d = deliveries.getJSONObject(i);
                 if (!d.getString("bindingId").equals(binding.getString("id"))) continue;
                 if (d.getString("state").equals("pending")) pending++;
                 if (d.getString("state").equals("buffered")) buffered++;
+                lastDelivered = Math.max(lastDelivered, d.optLong("createdAt"));
             }
-            rows.add(row.put("pending", pending).put("buffered", buffered));
+            // When an event last reached this binding (deliveries are kept RETAIN_MS); cron bindings also carry cron.lastFiredAt.
+            JSONObject cron = binding.optJSONObject("cron");
+            long lastFired = Math.max(lastDelivered, cron == null ? 0 : cron.optLong("lastFiredAt"));
+            rows.add(row.put("pending", pending).put("buffered", buffered).put("lastDeliveredAt", lastDelivered).put("lastTriggeredAt", lastFired));
         }
         rows.sort(Comparator.comparingLong(r -> r.optLong("createdAt")));
         return new JSONArray(rows);

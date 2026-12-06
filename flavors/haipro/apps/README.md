@@ -7,7 +7,7 @@ HaiPro OS 的四款原生桌面应用。各自有独立图标、可单独安装�
 | HaiPro 日报 | `org.haipro.daily` | 你自己的私人报纸（对照人马日报 1:1 复刻）。三个标签：**报刊**（报头、期号与日期、晨刊/夜刊切换胶囊、方框社评、带首字下沉和 Taku 锐评的头条、要闻、双栏简讯、落章「今日已阅毕」；点开一条是剪报：全文、来源与「阅读原文」，「喜欢」「少看这类」直接写回）、**往期**（报架按期号倒序，点一下就换到那一期，读过的期留在内存里秒切）、**信源**（按栏目列出，开关启用、新增、编辑、删除，显示上次抓取结果）。手机上没有印刷机：「现印」把取稿、排版、发布的草稿交给 Taku Agent，由它用 `daily/editions/publish` 出刊。上一次的报纸缓存在本地，打开就有内容 | `daily/front`、`daily/editions/get\|list\|seal`、`daily/feedback/set`、`daily/sources/list\|add\|update\|remove` |
 | HaiPro 记忆与名片 | `org.haipro.memory` | 照人马名片夹的结构，底部三个标签：**名片夹**（姓名、公司、职位、标签、备注即时搜索，关系与标签筛选胶囊，按关系分架；名片页有联系方式一键复制、背景与画像、往来时间线；新建、编辑、删除、记一笔联系）、**动态事实**（当前有效 / 历史归档，按领域折叠与筛选，每条事实有历史版本；新增、改值、归档失效、恢复）、**自我镜像**（档案头与红线、全部支柱与节点，节点全文阅读与单独编辑，`soul.md` 阅读与编辑） | `assets/cards/list\|search\|get\|upsert\|delete`、`assets/facts/list\|upsert\|retire`、`assets/profile/get\|set\|node`、`assets/soul/get\|set` |
 | HaiPro 白板 | `org.haipro.inkboard` | 全屏墨水画板：单指书写，双指缩放和平移，可以撤销（清空也能撤销）、适配视图、切换粗细笔。白板自动存在应用私有目录；「保存」导出裁好边的 PNG 到 `Pictures/HaiPro/InkBoard/`，之后可以分享，或者带上文件路径交给 Taku 在对话里引用 | 不调用 |
-| HaiPro 指挥台 | `org.haipro.pulse` | 一屏看全：Mac 节点是否在线、委派任务的进度、任务板、感知事件流和系统版本，每 30 秒刷新一次。一键「检查更新」 | `delegate/nodes`、`delegate/list`、`workitems/list`、`ambient/recent`、`ota/status`、`ota/check` |
+| HaiPro 指挥台 | `org.haipro.pulse` | 黑白墨水屏指挥台，底部四个标签：**脉搏**（此刻的情绪 / 精力 / 场景 / 焦点 / 备注，一键更新；今日日程（本机日历，点了才申请）与 24 小时环境感知摘要；心跳状态与最近的脉搏记录）、**目标**（长期目标的进度与里程碑，新建 / 编辑 / 暂停 / 恢复 / 标记完成 / 删除）、**钩子**（事件总线上的定时与事件钩子：触发条件、开关、最近与下次触发，新建的钩子唤醒 TAKU 主对话）、**节点**（已链接的 Mac：在线状态、轮询延迟、能力胶囊 `T3` / `screen` / `sessions`，以及本机 Broker 与 OTA 版本，一键「检查更新」）。只读取当前标签的数据，每 30 秒刷新；每一处失败都显示自己的错误码 | `pulse/get\|set`、`goals/list\|add\|update\|pause\|resume\|complete\|delete`、`events/list\|set\|delete`、`ambient/config`、`ambient/recent`、`heartbeat/status`、`remote/nodes`、`delegate/nodes`、`ota/status`、`ota/check` |
 
 方法名与 Broker 保持一致：任务板读的是 `workitems/list`（`WorkItemStore`），Broker 里并没有 `work/list`。
 
@@ -21,7 +21,7 @@ HaiPro OS 的应用只有一种形态：原生 Android APK。除了这四款内�
 content://org.agentos.assistant.open-access   method = "brief/context" 等   arg = 平铺 JSON（不要包 params）
 ```
 
-provider 会把 `brief/*`、`daily/*`、`assets/*`、`workitems/*`、`delegate/*`、`ambient/*`、`ota/*` 映射成 Broker 的 `{"op":"haipro","action":…}`，这些方法都要求 `taku.root` 范围（见 `AgentOpenAccessPolicy`）。`taku.root` 只能由你在界面上逐个应用授予，命令行的 `setScope` 不能授予它，自动模式也不会。所以：
+provider 会把 `brief/*`、`daily/*`、`assets/*`、`workitems/*`、`heartbeat/*`、`remote/*`、`delegate/*`、`ambient/*`、`ota/*`、`pulse/*`、`goals/*` 映射成 Broker 的 `{"op":"haipro","action":…}`，把 `events/*` 映射成事件总线的用户面 `{"op":"proactiveEvents","action":…}`，这些方法都要求 `taku.root` 范围（见 `AgentOpenAccessPolicy`）。`taku.root` 只能由你在界面上逐个应用授予，命令行的 `setScope` 不能授予它，自动模式也不会。所以：
 
 1. 第一次打开时，应用会显示「需要授权」页，点「打开应用权限」会进入 Taku Agent 的应用权限页（`taku-agent:///app-permissions`）；
 2. **如果页面顶部写着「第三方应用当前全部被禁止」，先点「切换到手动授权」。** 禁止模式（默认）下，单个应用的 `taku.root` 授权会被忽略，打开开关也不生效；
@@ -55,6 +55,8 @@ provider 拒绝时会带上 `scope` 和 `reason`（`BLOCKED` 禁止模式、`NOT
 | 白板 | 空画框，一笔墨迹 | 笔尖未干的墨点 |
 | 指挥台 | 穿过任务节点的脉冲线 | 流程末端的活节点 |
 
+指挥台自己的界面是墨水屏语言（取自人马的 e-ink 外壳）：鼠尾草纸色 `#C7CEC0` 与墨色 `#161B16` 两色（夜间反相），全部直角，1.5 dp 实线墨框，等宽标签，状态和计数用反白墨块（`进行中`、`!3`），不用强调色。它只换表面，排版和授权页仍用共享的 `Ui` / `SuiteActivity`。
+
 ## 构建
 
 ```bash
@@ -85,8 +87,8 @@ HAIPRO_SUITE_BUILD=1 python3 -m unittest flavors/haipro/tests/test_suite_apps.py
 
 - `PaperTest`（`daily/tests`）：日报的版面拆分（头条 / 要闻 / 简讯）、报头文字、同日另一刊的查找、反馈切换、发给 Broker 的参数（反馈字段叫 `verdict`，因为 `action` 是 haipro 路由键）和每个 `DAILY_*` 错误码的说明。
 - `SuiteCoreTest`：开放访问的 envelope（内联结果、错误码、拒绝原因、`resultUri` 只接受本 authority）、文本格式化，节点、头条、事实的读取规则，以及记忆与名片的搜索过滤、关系分架、首字徽标、名片 / 联系记录 / 节点的请求体（`People`）。
-- `HaiproSuiteContractTest`：把应用自己构造的请求，经过与 provider 相同的映射，送进真实的 `HaiproControl` 和真实的存储，覆盖事实（含归档视图）、名片（公司、职位、联系方式、记一笔联系、乐观并发、删除）、自我镜像节点的单独编辑与过期拒绝、`brief/context`、日报（没有日报存储时的 `DAILY_UNAVAILABLE`，Agent 发布的晨刊夜刊、版面、晨/夜刊切换、落章、喜欢与少看这类、往期翻页、信源增改删）、任务板、各分区的错误码，以及已移除的 `miniapps/*` 返回 `HAIPRO_ACTION_INVALID`。Broker 里的字段或方法名一旦改动，会先在这里失败，而不是到手机上才发现。
-- `test_suite_apps.py`：校验四份 Manifest（包名、SDK 36、只导出启动 Activity、没有 `INTERNET`、日报不申请任何运行时权限、package visibility）、家族图标（共享背景，每款都是白色线条且恰好一颗亮点、图形互不相同）、中英文名称、所有被调用的方法都存在于 `HaiproControl.ACTIONS` 并且由 provider 路由、没有任何应用内嵌 WebView 小工具宿主，以及构建脚本本身。
+- `HaiproSuiteContractTest`：把应用自己构造的请求，经过与 provider 相同的映射，送进真实的 `HaiproControl`、真实的存储和事件总线的用户面（`ProactiveEvents`），覆盖事实（含归档视图）、名片（公司、职位、联系方式、记一笔联系、乐观并发、删除）、自我镜像节点的单独编辑与过期拒绝、`brief/context`、日报（没有日报存储时的 `DAILY_UNAVAILABLE`，Agent 发布的晨刊夜刊、版面、晨/夜刊切换、落章、喜欢与少看这类、往期翻页、信源增改删）、指挥台四个标签（脉搏的部分更新与过期拒绝、目标的生命周期、钩子的新建 / 开关 / 删除与最近触发、节点合并与能力胶囊，读取逻辑用的是应用自己的 `pulse/.../Deck`）、各分区的错误码，以及已移除的 `miniapps/*` 返回 `HAIPRO_ACTION_INVALID`。Broker 里的字段或方法名一旦改动，会先在这里失败，而不是到手机上才发现。
+- `test_suite_apps.py`：校验四份 Manifest（包名、SDK 36、只导出启动 Activity、没有 `INTERNET`、只有指挥台申请 `READ_CALENDAR`、package visibility）、家族图标（共享背景，每款都是白色线条且恰好一颗亮点、图形互不相同）、中英文名称、所有被调用的方法都存在于 `HaiproControl.ACTIONS`（`events/*` 则在事件总线的用户面）并且由 provider 路由、没有任何应用内嵌 WebView 小工具宿主，以及构建脚本本身。
 
 ## 目录
 

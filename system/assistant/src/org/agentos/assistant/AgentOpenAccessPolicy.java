@@ -45,7 +45,9 @@ public final class AgentOpenAccessPolicy {
                 // HaiPro: signed hot update (check, apply, status and its trust settings).
                 || method.startsWith("ota/")
                 // HaiPro: ambient perception rules, injected events and the recent-event buffer (other apps' messages).
-                || method.startsWith("ambient/");
+                || method.startsWith("ambient/")
+                // HaiPro: the owner's life pulse (mood, energy, scene, focus) and long-term goals.
+                || method.startsWith("pulse/") || method.startsWith("goals/");
         return ROOT_METHODS.contains(method) || sensitiveFamily && !CONTROL_READS.contains(method)
                 ? "taku.root" : "taku.control";
     }
