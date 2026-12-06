@@ -149,34 +149,44 @@ public final class ThreadActivityTest {
         // conversation's turn completed, through the record ThreadActivity owns (SessionAutoTitle has the policy).
         java.util.List<String> applied = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
         java.util.List<String> inputs = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
-        java.util.concurrent.ExecutorService jobs = java.util.concurrent.Executors.newSingleThreadExecutor();
+        // Daemon threads, and the model on its own runner like production: a title job waits for the model's
+        // answer, so one shared single thread would only ever see the timeout (and a failed check must not
+        // leave a non-daemon worker keeping the JVM alive).
+        java.util.concurrent.ThreadFactory daemon = r -> { Thread t = new Thread(r, "test-title"); t.setDaemon(true); return t; };
+        java.util.concurrent.ExecutorService jobs = java.util.concurrent.Executors.newSingleThreadExecutor(daemon);
+        java.util.concurrent.ExecutorService answers = java.util.concurrent.Executors.newCachedThreadPool(daemon);
         SessionAutoTitle titles = new SessionAutoTitle((instructions, input, timeout) -> { inputs.add(input); return "“Kyoto travel plan.”"; },
                 new SessionAutoTitle.Names() {
                     public String current(String thread) { return ""; }
                     public void apply(String thread, String title) { applied.add(thread + "=" + title); }
-                }, ThreadActivity.STORE, () -> null, jobs, jobs, () -> 42L);
+                }, ThreadActivity.STORE, () -> null, jobs, answers, () -> 42L);
+        titles.modelTimeoutMillis = 5_000;
         ThreadActivity.useAutoTitle(titles);
-        ThreadActivity.reset(new JSONObject());
-        ThreadActivity.event("item/completed", user(A, "Plan a Kyoto trip"), false, 1);
-        ThreadActivity.event("item/completed", user(A, "Make it four days"), false, 2);
-        check("Plan a Kyoto trip".equals(ThreadActivity.STORE.read(A).optString("firstUserText")), "the first request is kept for the title");
-        ThreadActivity.event("turn/completed", turn(A, "failed"), false, 3);
-        ThreadActivity.event("turn/completed", turn(A, "completed"), true, 4, "Here is a plan");
-        check(inputs.isEmpty() && !ThreadActivity.STORE.read(A).has("title"), "a failed turn or a named conversation starts nothing");
-        ThreadActivity.event("turn/completed", turn(A, "completed"), false, 5, "Here is a four-day plan");
-        for (int i = 0; i < 200 && titles.inFlight(A); i++) Thread.sleep(10);
-        jobs.submit(() -> { }).get();
-        check("Kyoto travel plan".equals(ThreadActivity.STORE.read(A).optString("title")) && applied.equals(java.util.List.of(A + "=Kyoto travel plan")),
-                "the first completed round is named once: " + applied);
-        check(inputs.size() == 1 && inputs.get(0).contains("Plan a Kyoto trip") && inputs.get(0).contains("four-day plan"), "from the first request and the reply");
-        check("Kyoto travel plan".equals(row(A).getString("name")), "the unnamed row shows it");
-        ThreadActivity.event("turn/completed", turn(A, "completed"), false, 6, "More");
-        jobs.submit(() -> { }).get();
-        check(inputs.size() == 1, "later rounds never ask again");
-        ThreadActivity.titleSetByUser(B);
-        check(ThreadActivity.STORE.read(B).optBoolean("titleLocked"), "a rename by hand locks the title");
-        jobs.shutdownNow();
-        ThreadActivity.useAutoTitle(null);
+        try {
+            ThreadActivity.reset(new JSONObject());
+            ThreadActivity.event("item/completed", user(A, "Plan a Kyoto trip"), false, 1);
+            ThreadActivity.event("item/completed", user(A, "Make it four days"), false, 2);
+            check("Plan a Kyoto trip".equals(ThreadActivity.STORE.read(A).optString("firstUserText")), "the first request is kept for the title");
+            ThreadActivity.event("turn/completed", turn(A, "failed"), false, 3);
+            ThreadActivity.event("turn/completed", turn(A, "completed"), true, 4, "Here is a plan");
+            check(inputs.isEmpty() && !ThreadActivity.STORE.read(A).has("title"), "a failed turn or a named conversation starts nothing");
+            ThreadActivity.event("turn/completed", turn(A, "completed"), false, 5, "Here is a four-day plan");
+            for (int i = 0; i < 200 && titles.inFlight(A); i++) Thread.sleep(10);
+            jobs.submit(() -> { }).get();
+            check("Kyoto travel plan".equals(ThreadActivity.STORE.read(A).optString("title")) && applied.equals(java.util.List.of(A + "=Kyoto travel plan")),
+                    "the first completed round is named once: " + applied);
+            check(inputs.size() == 1 && inputs.get(0).contains("Plan a Kyoto trip") && inputs.get(0).contains("four-day plan"), "from the first request and the reply");
+            check("Kyoto travel plan".equals(row(A).getString("name")), "the unnamed row shows it");
+            ThreadActivity.event("turn/completed", turn(A, "completed"), false, 6, "More");
+            jobs.submit(() -> { }).get();
+            check(inputs.size() == 1, "later rounds never ask again");
+            ThreadActivity.titleSetByUser(B);
+            check(ThreadActivity.STORE.read(B).optBoolean("titleLocked"), "a rename by hand locks the title");
+        } finally {
+            jobs.shutdownNow();
+            answers.shutdownNow();
+            ThreadActivity.useAutoTitle(null);
+        }
 
         try { ThreadActivity.markRead("../x", 1); check(false, "markRead checks the identifier"); }
         catch (IllegalArgumentException expected) { }

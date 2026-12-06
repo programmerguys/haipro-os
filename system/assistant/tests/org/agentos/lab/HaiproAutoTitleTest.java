@@ -52,7 +52,9 @@ public final class HaiproAutoTitleTest {
         final Names names = new Names();
         final AtomicInteger calls = new AtomicInteger();
         final List<String> inputs = Collections.synchronizedList(new ArrayList<>());
-        final ExecutorService jobs = Executors.newSingleThreadExecutor(), answers = Executors.newCachedThreadPool();
+        // Daemon threads: a failed check must not leave a worker that keeps the JVM (and the gate) running.
+        final ExecutorService jobs = Executors.newSingleThreadExecutor(Rig::daemon), answers = Executors.newCachedThreadPool(Rig::daemon);
+        static Thread daemon(Runnable r) { Thread t = new Thread(r, "test-title"); t.setDaemon(true); return t; }
         volatile Answer model = (instructions, input) -> "Kyoto travel plan";
         volatile String main = MAIN;
         final SessionAutoTitle titles = new SessionAutoTitle((instructions, input, timeout) -> {
@@ -99,7 +101,13 @@ public final class HaiproAutoTitleTest {
         String longCjk = SessionAutoTitle.clean("一二三四五六七八九十一二三四五六七八九十");
         check(longCjk.codePointCount(0, longCjk.length()) == SessionAutoTitle.MAX_CJK_CHARS, "Chinese titles are bounded");
         check("one two three four five six seven eight".equals(SessionAutoTitle.clean("one two three four five six seven eight nine ten")), "English titles keep 8 words");
-        check("帮我订明天下午三点去上海的高铁，二等".equals(SessionAutoTitle.fallback("“帮我订明天下午三点去上海的高铁”，二等座就行")), "fallback: quotes go, the first 18 characters: " + SessionAutoTitle.fallback("“帮我订明天下午三点去上海的高铁”，二等座就行"));
+        check("帮我订明天下午三点去上海的高铁 二等".equals(SessionAutoTitle.fallback("“帮我订明天下午三点去上海的高铁”，二等座就行")), "fallback: quotes and punctuation go, the first 18 characters: " + SessionAutoTitle.fallback("“帮我订明天下午三点去上海的高铁”，二等座就行"));
+        check("Pixel 9 无线 adb 调试".equals(SessionAutoTitle.clean("Pixel 9，无线 adb 调试！")), "sentence punctuation inside goes: " + SessionAutoTitle.clean("Pixel 9，无线 adb 调试！"));
+        check("Node.js v1.2 升级".equals(SessionAutoTitle.clean("Node.js v1.2 升级。")), "technical terms keep their own dots");
+        String rules = SessionAutoTitle.INSTRUCTIONS;
+        check(rules.contains("single line") && rules.contains("same language") && rules.contains("Never answer the user's question")
+                && rules.contains("technical terms") && rules.contains("no quotation marks") && rules.contains("punctuation"),
+                "the prompt asks for one line, the user's language, no answer, kept technical terms, no quotes or punctuation");
         check("Plan a Kyoto trip".equals(SessionAutoTitle.fallback("  Plan a\n Kyoto trip?  ")), "fallback: one line, no end punctuation");
         check("Please summarize t".equals(SessionAutoTitle.fallback("Please summarize this long report for me")), "fallback keeps 18 characters");
         check("去上海".equals(SessionAutoTitle.fallback("去上海。")), "fallback trims a cut edge too");
@@ -211,7 +219,7 @@ public final class HaiproAutoTitleTest {
             check("started".equals(rig.titles.firstRound(a)), "naming starts");
             rig.settle(a);
             JSONObject record = rig.records.get(a);
-            check("帮我订明天下午三点去上海的高铁，二等".equals(record.optString("title")) && "fallback".equals(record.optString("titleSource")), "a failed model falls back to the first request: " + record);
+            check("帮我订明天下午三点去上海的高铁 二等".equals(record.optString("title")) && "fallback".equals(record.optString("titleSource")), "a failed model falls back to the first request: " + record);
 
             rig.model = (instructions, input) -> "  ";
             String b = rig.thread(2, "Plan a Kyoto trip", null);
