@@ -136,7 +136,7 @@ public final class MainActivity extends SuiteActivity {
             p.leftMargin = ui.dp(6);
             meta.addView(ui.status(Ui.t("已归档", "Archived"), ui.text3), p);
         }
-        meta.addView(new View(this), Ui.weight(1));
+        meta.addView(new View(this), new LinearLayout.LayoutParams(0, 0, 1f));
         meta.addView(ui.text(Ui.t("更新于 ", "Updated ") + Fmt.ago(row.updatedAt, System.currentTimeMillis(), Ui.zh()), 12, ui.text3));
         card.addView(meta, ui.gap(Ui.fill(), 12));
         if (!row.outline.isEmpty()) {
@@ -211,7 +211,7 @@ public final class MainActivity extends SuiteActivity {
     private void mutate(String method, Board.Summary row, String done) {
         Broker.call(this, method, Broker.args("id", row.id), reply -> {
             if (!reply.ok) {
-                if (reply.needsGrant()) { show(gate()); return; }
+                if (reply.needsGrant()) { show(gate(reply)); return; }
                 ui.toast(PlayerActivity.explain(reply) + " · " + reply.code);
                 return;
             }
@@ -229,7 +229,7 @@ public final class MainActivity extends SuiteActivity {
 
     /** Failures name the board-specific cause (old task service, storage off) instead of a generic "request failed". */
     @Override protected void fail(Envelope reply) {
-        if (reply.needsGrant()) { show(gate()); return; }
+        if (reply.needsGrant()) { show(gate(reply)); return; }
         LinearLayout page = ui.column();
         page.addView(ui.message(PlayerActivity.explain(reply), reply.code, Ui.t("重试", "Retry"), v -> { showLoading(); load(); }), Ui.fill());
         show(ui.scroll(page));

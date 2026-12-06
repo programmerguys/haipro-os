@@ -174,7 +174,7 @@ public final class PlayerActivity extends Activity implements InkCanvasView.List
         controls.setGravity(Gravity.CENTER_VERTICAL);
         prevButton = chip(Ui.t("‹ 上一节", "‹ Back"), false, v -> step(-1));
         controls.addView(prevButton);
-        controls.addView(new View(this), Ui.weight(1));
+        controls.addView(new View(this), new LinearLayout.LayoutParams(0, 0, 1f));
         nextButton = chip(Ui.t("下一节 ›", "Next ›"), true, v -> next());
         controls.addView(nextButton);
         d.addView(controls, ui.gap(Ui.fill(), 12));
