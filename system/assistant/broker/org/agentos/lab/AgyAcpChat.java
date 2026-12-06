@@ -165,6 +165,8 @@ final class AgyAcpChat {
         String model = pick(agy.catalog().optJSONArray("models"), wantedModel);
         String text = input.length() > 0 ? input.getJSONObject(0).optString("text") : "";
         JSONObject request = new JSONObject().put("conversationId", thread).put("prompt", text).put("replyMode", "primary");
+        // No input() here, so the file-built skill catalog is refreshed directly (see input()).
+        try { AgentSkills.refreshFromFiles(); } catch (Exception catalogUnavailable) { /* The context's catalog keeps its last rows. */ }
         AgyAcpRuntime.TurnRequest turn = new AgyAcpRuntime.TurnRequest(thread, turnId, AgyAcpPrompt.blocks(input, false, AgyAcpPrompt.DISK), input,
                 model, "", permission, composer(thread, request, input));
         // The answer follows the turn's own entry receipt: in progress only once it was admitted at
@@ -499,6 +501,14 @@ final class AgyAcpChat {
             JSONObject skill = selected.getJSONObject(i);
             content.put(new JSONObject().put("type", "skill").put("name", skill.getString("name")).put("path", skill.getString("path")));
         }
+        // Codex's skills/list never runs for agy, so the skill catalog its context carries is refreshed from
+        // the skill files here, once per turn, before the composer builds that context. agy has no native
+        // skill matching either: an unmistakable app-building request is pointed at its skill. Advisory only,
+        // so an unreadable catalog never stops the turn (HarnessContext reports a real failure itself).
+        try {
+            JSONObject hint = AgentSkills.suggested(thread, request.optString("prompt"));
+            if (hint != null) content.put(new JSONObject().put("type", "skillHint").put("name", hint.getString("name")).put("path", hint.getString("path")));
+        } catch (Exception catalogUnavailable) { /* The context's catalog keeps its last rows. */ }
         ComposerInput.appendAttachments(content, request.optJSONArray("attachments"));
         return content;
     }

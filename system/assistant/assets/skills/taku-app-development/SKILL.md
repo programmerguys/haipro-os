@@ -1,6 +1,6 @@
 ---
 name: taku-app-development
-description: Develop or modify applications on Taku Android, including an ordering app from a scanned or attached menu photo. Choose a route from the actual device tools and the requested app experience.
+description: Build, install or modify apps on Taku Android. Use when the user wants an app made, e.g. 帮我做一个记分 App、轻量原生 App、装到桌面的小 App、做个计时器 APK、开发安卓应用, or "build me a tally app" - a native lightweight APK compiled, signed and installed on the phone in seconds by /system_ext/etc/taku/app-kit/build-native.sh, a React light app, or an ordering app from a scanned or attached menu photo. Choose the route from the actual device tools and the requested experience. A single-file HTML tool for the Taku Agent sidebar is a mini app (miniapps/* in haipro-personal-workflow) instead.
 ---
 
 Use the current Taku conversation and existing execution tools. Inspect the Harness environment and actual paths before choosing a route. Do not start another model process.
@@ -26,8 +26,9 @@ After the toolchain preflight, start the source lookup as soon as the branch and
 are confirmed. Prepare the dish details while the lookup is running if the tool returns a session.
 
 For requests outside the Menu Scan workflow, choose based on the task:
-- Lightweight utility or interactive page: when the React app-kit host, esbuild and API service are actually installed, write real JSX and business code. Read the kit's generation-contract.txt and relevant seed interfaces before using them. UI and Agent calls share the business API.
-- Native Android components or standalone native APK: use the prepared on-device Java toolchain. Read [native.md](references/native.md) for its invocation and acceptance boundary.
+- An app the user installs and opens from the home screen (a score keeper, counter, timer, habit log, a "light native app"), native Android components or a standalone APK: use the on-device Java toolchain. This is the default for "做一个 … App" when the toolchain preflight in [native.md](references/native.md) passes; follow that file for the project layout, the one build command and the acceptance checks.
+- Lightweight utility or interactive page: when the React app-kit host, esbuild and API service are actually installed under `/data/local/agentos/light-app-lab/free-app-kit`, write real JSX and business code. Read the kit's `api/generation-contract.txt` and relevant seed interfaces before using them. UI and Agent calls share the business API.
+- A single self-contained HTML page shown in **Taku Agent → sidebar → Mini Apps**, with no install: when the `haipro-personal-workflow` skill is present, publish it with its `miniapps/*` calls (`miniapps/upload` for large pages) instead of building an APK. Ask only when the user's words fit both routes.
 - Doric and HapJS are historical alternatives. Use them only when the required host/toolchain is present and they suit the user request; do not imply that they ship with every Taku image.
 
 Keep source, app data and build artifacts in the selected application's directory. Generate
