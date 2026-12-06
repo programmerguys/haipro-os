@@ -43,18 +43,9 @@ internal object ComposerOptions {
         fun resolve(id: String?): Model? = if (id == null) default else byId[id]
         fun has(id: String): Boolean = id in byId
 
-        /** The runtime can keep deleted groups in model/list until it restarts. */
-        fun withCurrentGroups(groups: JSONArray): Catalog {
-            val ids = (0 until groups.length()).map { "group/" + groups.getJSONObject(it).getString("id") }.toSet()
-            val current = JSONArray()
-            for (model in byId.values) if (!model.id.startsWith("group/") || model.id in ids) current.put(model.json)
-            return Catalog(current)
-        }
-
         /**
-         * The model a send uses for [id]. An id the catalog no longer lists (a routing group that
-         * was renamed or deleted, a removed model) is never sent: it falls back to the assistant's
-         * current Magpie binding ([route]), else to the catalog default (BUG-0053).
+         * The model a send uses for [id]. An id the catalog no longer lists (a removed model) is
+         * never sent: it falls back to [route] when one is given, else to the catalog default (BUG-0053).
          */
         fun sendable(id: String?, route: String?): String? =
             if (id == null || has(id)) id else route ?: default?.id
@@ -117,23 +108,14 @@ internal object ComposerOptions {
 
     private val MODEL_FIELDS = listOf(Field.MODEL, Field.EFFORT, Field.SERVICE_TIER)
 
-    /**
-     * Options for a send. In Magpie mode the assistant's model is the `scenes.assistant` routing
-     * group, which Taku AI settings and the Magpie console change without going through this
-     * class, so every send first follows the current binding (BUG-0053).
-     */
+    /** Options for a send: the catalog and the connection generation they were read in. */
     @JvmStatic
     @Throws(Exception::class)
     fun prepareSubmission(context: Context): SubmissionOptions = synchronized(connectionLock) {
         // Route, catalog and generation are one snapshot: a switch waits for it, and a send
         // prepared before a switch is refused by [SubmissionOptions.apply].
         if (connectionUncertain) readConnection(context)
-        val prefs = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE)
-        val route = assistantRoute(context, prefs)?.also { followRoute(prefs, it) }
-        var catalog = currentCatalog(context, prefs)
-        if (route != null && !catalog.has(route)) catalog = currentCatalog(context, prefs, refreshedFor(catalog))
-        val magpie = prefs.getString("modelConnectionMode", "openai") == "magpie"
-        SubmissionOptions(catalog, route, { id -> magpie && groupDeleted(context, id) }, connectionGeneration)
+        SubmissionOptions(loadCatalog(), null, { false }, connectionGeneration)
     }
 
     /**
@@ -148,46 +130,6 @@ internal object ComposerOptions {
             try { return block(prepareSubmission(context)) }
             catch (changed: ConnectionChanged) { if (++attempts >= 3) throw changed }
         }
-    }
-
-    /**
-     * Whether Magpie routing group [id] is gone from the shared Settings configuration, read now:
-     * the same authority as the routing GUI. Direct models have no such authority here (the
-     * runtime catalog can lag), so they are never reported deleted.
-     */
-    private fun groupDeleted(context: Context, id: String): Boolean {
-        if (!id.startsWith("group/")) return false
-        return try {
-            val groups = SceneRoutes.groups(context)
-            (0 until groups.length()).none { "group/" + groups.getJSONObject(it).getString("id") == id }
-        } catch (_: Exception) { false }
-    }
-
-    /**
-     * The catalog read again for a bound group the cached copy lacks (created moments ago). At most
-     * once every few seconds, so a binding that stays missing does not page `model/list` on every
-     * send; a failed read keeps the cached copy for the next one.
-     */
-    private fun refreshedFor(current: Catalog): Catalog {
-        val now = android.os.SystemClock.elapsedRealtime()
-        val cached = cachedCatalog
-        val generation = connectionGeneration
-        if (cached != null && cached.generation == generation && now - cached.readAt < ROUTE_REFRESH_MS) return current
-        return try { fetchCatalog().also { remember(it, now, generation) } } catch (_: Exception) { current }
-    }
-
-    /** The assistant's Magpie routing group, or null outside Magpie mode or when none is bound. */
-    private fun assistantRoute(context: Context, prefs: SharedPreferences): String? {
-        if (prefs.getString("modelConnectionMode", "openai") != "magpie") return null
-        return try { SceneRoutes.get(context, "assistant").takeUnless(String::isEmpty) } catch (_: Exception) { null }
-    }
-
-    /** Points the global model at [route]; effort and tier belonged to the previous group. */
-    private fun followRoute(prefs: SharedPreferences, route: String) = synchronized(monitor) {
-        if (prefs.getString(Field.MODEL.key, null) == route) return@synchronized
-        connectionGeneration++
-        if (!prefs.edit().putString(Field.MODEL.key, route).remove(Field.EFFORT.key).remove(Field.SERVICE_TIER.key).commit())
-            throw IOException("COMPOSER_OPTIONS_WRITE_FAILED")
     }
 
     /** The response style a send in [thread] uses: its own override, else the global setting. */
@@ -244,8 +186,7 @@ internal object ComposerOptions {
     @JvmStatic
     @Throws(Exception::class)
     fun switchConnection(context: Context, mode: String, model: String): JSONObject = synchronized(connectionLock) {
-        if (mode !in setOf("openai", "magpie", "agy_acp") || (mode != "openai") != model.isNotBlank() || model.length > 256)
-            invalid()
+        if (mode != "agy_acp" || model.isBlank() || model.length > 256) invalid()
         synchronized(monitor) {
             // Broker changes mode before select returns. Exclude send reservation throughout
             // that RPC and preference commit, not just while changing the local generation.
@@ -272,7 +213,7 @@ internal object ComposerOptions {
         }
     }
 
-    /** The connection's mode and model without the Magpie catalog: one cheap snapshot for overview screens. */
+    /** The connection's mode and model without an agy status: one cheap snapshot for overview screens. */
     @JvmStatic
     @Throws(Exception::class)
     fun readConnectionSettings(context: Context): JSONObject = synchronized(connectionLock) {
@@ -284,13 +225,13 @@ internal object ComposerOptions {
     private fun syncConnection(context: Context, state: JSONObject, resetModel: Boolean) = synchronized(monitor) {
         val mode = state.getString("mode")
         val prefs = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE)
-        val previous = prefs.getString("modelConnectionMode", "openai") ?: "openai"
+        val previous = prefs.getString("modelConnectionMode", "") ?: ""
         val changed = mode != previous
-        // The assistant binding can change without a mode switch (a routing group renamed,
-        // deleted or rebound); the global model follows it.
-        val follow = mode == "magpie" && prefs.getString(Field.MODEL.key, null) != state.getString("model").takeUnless(String::isEmpty)
+        // The assistant's model can change without this class (another settings entry, or a select
+        // whose reply was lost); the global model follows the Broker's.
+        val follow = mode == "agy_acp" && prefs.getString(Field.MODEL.key, null) != state.optString("model").takeUnless(String::isEmpty)
         if (!changed && !resetModel && !follow) return@synchronized
-        // Sends prepared before this point were built for the previous mode or binding.
+        // Sends prepared before this point were built for the previous mode or model.
         connectionGeneration++
         if (changed) cachedCatalog = null
         val editor = prefs.edit()
@@ -308,7 +249,7 @@ internal object ComposerOptions {
             }
             editor.putString("modelSettings.$previous", saved.toString())
         }
-        if (mode == "magpie" || mode == "agy_acp") {
+        if (mode == "agy_acp") {
             editor.putString("model", state.getString("model").takeUnless(String::isEmpty))
                 .remove("effort").remove("serviceTier")
         }
@@ -319,12 +260,10 @@ internal object ComposerOptions {
         val patch = options?.let(::parsePatch)
         if (connectionUncertain) readConnection(context)
         val prefs = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE)
-        val route = assistantRoute(context, prefs)
-        if (route != null) followRoute(prefs, route)
-        val catalog = currentCatalog(context, prefs)
+        val catalog = loadCatalog()
         synchronized(monitor) {
             if (patch != null) write(prefs, thread, patch, catalog)
-            snapshot(prefs, thread, catalog, route)
+            snapshot(prefs, thread, catalog, null)
         }
     }
 
@@ -334,7 +273,7 @@ internal object ComposerOptions {
     @Volatile private var connectionUncertain = false
 
     /**
-     * Advances, under [monitor], whenever the connection mode or the assistant's route changes.
+     * Advances, under [monitor], whenever the connection mode or the assistant's model changes.
      * A catalog read and a prepared send belong to the generation they started in.
      */
     @Volatile var connectionGeneration = 0L
@@ -346,14 +285,6 @@ internal object ComposerOptions {
     }
     private const val CATALOG_FRESH_MS = 30_000L
     private const val CATALOG_USABLE_MS = 10 * 60_000L
-    private const val ROUTE_REFRESH_MS = 5_000L
-
-    private fun currentCatalog(context: Context, prefs: SharedPreferences, catalog: Catalog = loadCatalog()): Catalog {
-        if (prefs.getString("modelConnectionMode", "openai") != "magpie") return catalog
-        // Settings is the same authority used by the routing GUI. Filtering also applies to
-        // cached/fallback catalogs, so a stale runtime listing cannot resurrect a deleted group.
-        return catalog.withCurrentGroups(SceneRoutes.groups(context))
-    }
 
     /**
      * The runtime's model catalog. Options are read, written and resolved on every send, so the

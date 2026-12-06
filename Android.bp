@@ -37,13 +37,6 @@ android_app_import {
 }
 
 prebuilt_etc {
-    name: "taku-magpie-license",
-    src: "adapters/magpie-runtime/LICENSE",
-    filename: "magpie-LICENSE",
-    system_ext_specific: true,
-}
-
-prebuilt_etc {
     name: "taku-codex-license",
     src: "adapters/codex-runtime/licenses/OpenAI-LICENSE.txt",
     filename: "OpenAI-LICENSE.txt",
@@ -262,36 +255,6 @@ sh_binary {
     name: "taku-codex-launcher",
     filename: "codex",
     src: "adapters/codex-runtime/codex",
-    system_ext_specific: true,
-}
-
-sh_binary {
-    name: "taku-magpie-launcher",
-    filename: "magpie",
-    src: "adapters/magpie-runtime/magpie",
-    init_rc: ["adapters/magpie-runtime/taku-magpie.rc"],
-    system_ext_specific: true,
-}
-
-cc_binary {
-    name: "taku-magpie-gate",
-    srcs: ["adapters/magpie-runtime/magpie-gate.c"],
-    cflags: [
-        "-Wall",
-        "-Wextra",
-        "-Werror",
-        "-std=c11",
-    ],
-    system_ext_specific: true,
-}
-
-cc_prebuilt_binary {
-    name: "taku-magpie-runtime",
-    stem: "magpie-runtime",
-    srcs: ["adapters/magpie-runtime/downloads/magpie-arm64"],
-    compile_multilib: "64",
-    check_elf_files: false,
-    strip: { none: true },
     system_ext_specific: true,
 }
 

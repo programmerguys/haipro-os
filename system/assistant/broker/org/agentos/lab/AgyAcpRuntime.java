@@ -35,7 +35,7 @@ import org.json.JSONObject;
  * {@code [<trusted agy>, "acp", "--login"]} for sign-in and {@code [<trusted agy>, "--version"]} for
  * the version line, and {@link #launch} refuses anything else (notably {@code --agent}, which bills
  * at a multiple of the default ACP rate). The environment is rebuilt from a fixed list
- * ({@link #environment}); nothing is passed through from callers, and no Magpie or
+ * ({@link #environment}); nothing is passed through from callers, and no gateway or
  * {@code codeassist} endpoint is ever named.
  *
  * <p>The runtime translates ACP into the native thread/turn/item notifications the existing

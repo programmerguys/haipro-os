@@ -80,10 +80,10 @@
  <string name="agent_wait">The Agent is still working. Check back shortly.</string>
  <string name="agent_result">Agent result</string>
  <string name="enable_analysis">Enable model analysis?</string>
- <string name="analysis_consent">Saved and newly queued text from your selected apps will be batched and sent to the chosen model through on-device Magpie. Turning analysis off keeps the local records and queue; turning it back on resumes analysis. Requests already sent may not be cancellable, but late results will be ignored.</string>
+ <string name="analysis_consent">Saved and newly queued text from your selected apps will be batched and sent to the chosen Gemini model through Taku AI. Turning analysis off keeps the local records and queue; turning it back on resumes analysis. Requests already sent may not be cancellable, but late results will be ignored.</string>
  <string name="enable">Enable</string>
  <string name="enable_capture">Enable auto capture?</string>
- <string name="capture_consent">Readable text from selected apps will be saved on this device automatically. Text is sent through Magpie only if you separately enable model analysis. You can pause capture, exclude apps, or delete memories at any time. Passwords, editable input, and protected windows are excluded.</string>
+ <string name="capture_consent">Readable text from selected apps will be saved on this device automatically. Text is sent to Gemini through Taku AI only if you separately enable model analysis. You can pause capture, exclude apps, or delete memories at any time. Passwords, editable input, and protected windows are excluded.</string>
  <string name="capture_section">Capture</string>
  <string name="auto_capture">Auto capture</string>
  <string name="capture_summary">Save readable text after a page settles. Screenshots and videos are not stored.</string>
@@ -95,7 +95,7 @@
  <string name="a11y_enable">Disconnected · Enable in Android settings</string>
  <string name="analysis_section">Analysis &amp; assistance</string>
  <string name="model_analysis">Model analysis</string>
- <string name="analysis_summary">Uses the system text model through Taku AI, or a selected Jev model. Pause independently of capture; resume to analyze queued memories in batches.</string>
+ <string name="analysis_summary">Uses the Taku AI memory model (Gemini), or a Gemini model you pick. Pause independently of capture; resume to analyze queued memories in batches.</string>
  <string name="analysis_model">Analysis model</string>
  <string name="model_not_selected">Not selected · Analysis must be enabled separately</string>
  <string name="agent_access">Agent memory access</string>
@@ -105,7 +105,7 @@
  <string name="data_section">Data &amp; preferences</string>
  <string name="retention">Retention</string>
  <string name="runtime_summary">Queue, batch timing, and service status</string>
- <string name="privacy_footer">Text stored locally · Credentials managed by Magpie</string>
+ <string name="privacy_footer">Text stored locally · Gemini sign-in managed by Taku AI</string>
  <string name="not_selected">Not selected</string>
  <string name="local_retention">Keep memories for</string>
  <string name="one_day">1 day</string>
@@ -120,7 +120,7 @@
  <string name="connections">Connections</string>
  <string name="disconnected">Disconnected</string>
  <string name="capture_apps_title">Choose apps to remember</string>
- <string name="catalog_empty">No models found. Configure Magpie in the Assistant first.</string>
+ <string name="catalog_empty">No models found. Sign in to Gemini in Taku AI first.</string>
  <string name="choose_model">Choose an analysis model</string>
  <string name="model_confirm">Use this model for memories?</string>
  <string name="model_consent">Choosing a model does not send requests. Queued text is sent only after you separately enable model analysis. Unsent drafts and account credentials are excluded.</string>
@@ -156,7 +156,7 @@
  <string name="analysis_batch_done">Last batch completed (%1$d records)</string>
  <string name="analysis_stale">Result expired; queued records retained</string>
  <string name="analysis_backoff">Service unavailable; queue retained for retry</string>
- <string name="observation_description">After you enable capture and choose apps, readable page text is saved automatically when the page settles. Locked screens, protected windows, passwords, and editable input are excluded. Model analysis uses on-device Magpie. You can pause capture or delete memories at any time.</string>
+ <string name="observation_description">After you enable capture and choose apps, readable page text is saved automatically when the page settles. Locked screens, protected windows, passwords, and editable input are excluded. Model analysis uses Gemini through Taku AI. You can pause capture or delete memories at any time.</string>
  <string name="error_model_id_too_long">Model identifier is too long</string>
  <string name="error_too_many_sources">Too many source apps</string>
  <string name="error_invalid_source">Invalid app package name</string>
@@ -218,7 +218,7 @@
  <string name="notification_off">Not allowed · Turn on in Android settings</string>
  <string name="organize_section">Organizing and assistant</string>
  <string name="nightly_organize">Organize nightly</string>
- <string name="nightly_organize_summary">At 11 PM, new content is organized into the board and user card. If the phone is off or offline then, it catches up later. Runs through the assistant with your model account.</string>
+ <string name="nightly_organize_summary">At 11 PM, new content is organized into the board and user card. If the phone is off or offline then, it catches up later. Runs on your Gemini account through Taku AI.</string>
  <string name="board">Board</string>
  <string name="user_card">User card</string>
  <string name="board_summary">%1$d in progress · %2$s</string>
@@ -292,11 +292,11 @@
  <string name="error_vector_model_copy">Could not set up the vector model file</string>
  <string name="organize_model">Organizing model</string>
  <string name="organize_model_recommended">Recommended: a stronger model for the graph and card, a faster one for the board</string>
- <string name="organize_model_system">Follow the Taku AI memory scene route</string>
+ <string name="organize_model_system">Follow the Taku AI memory model</string>
  <string name="organize_model_recommended_detail">Recommended (%1$s / %2$s)</string>
  <string name="organize_model_system_detail">Follow Taku AI (%1$s)</string>
- <string name="organize_model_system_unavailable">Follow Taku AI (%1$s · needs a Magpie connection)</string>
- <string name="organize_model_system_needs_magpie">Needs a Magpie connection and a memory route group in Taku AI</string>
+ <string name="organize_model_system_unavailable">Follow Taku AI (%1$s · needs Gemini sign-in)</string>
+ <string name="organize_model_system_needs_gemini">Sign in to Gemini in Taku AI first</string>
  <string name="last_organize">Last run: %1$s · %2$s · %3$s</string>
  <string name="token_count">about %1$sk tokens</string>
  <integer name="token_unit">1000</integer>

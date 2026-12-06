@@ -37,7 +37,7 @@ final class ImeReplies {
  static void prune(){long time=now();reuse.prune(time);jobs.values().removeIf(j->{if(time-j.started>60000){j.cancel();return true;}return false;});canceled.values().removeIf(v->time-v[1]>60000);}
  static JSONObject control(JSONObject p,int peer)throws Exception{
   String action=p.getString("action");if(action.equals("models"))return new JSONObject().put("models",models());
-  if(action.equals("settings"))return SystemAi.config().put("sceneGroup",MagpieSettings.binding("ime","image"));
+  if(action.equals("settings"))return SystemAi.config().put("sceneModel",SystemAiSettings.binding(SystemAi.SETTINGS,"ime","image",ModelConnection.model()));
   synchronized(jobs){
    prune();long time=now();
    if(action.equals("diagnostics")){
@@ -64,7 +64,7 @@ final class ImeReplies {
   JSONObject r=new JSONObject().put("id",j.id).put("state",j.canceled?"canceled":j.result!=null?"completed":!j.error.isEmpty()?"failed":"pending");
   if(j.result!=null&&!j.canceled)r.put("result",j.result);if(!j.error.isEmpty())r.put("message",j.error).put("code",j.errorCode);return r;
  }
- static JSONArray models()throws Exception{JSONArray all=SystemAi.models(),out=new JSONArray();for(int i=0;i<all.length();i++){JSONObject m=all.getJSONObject(i);if(!m.optString("kind").equals("decision"))out.put(m);}return out;}
+ static JSONArray models()throws Exception{return SystemAi.models();}
  static void generate(Job j){Bitmap full=null,crop=null,scaled=null;byte[] bytes=null;ImeReplyReuse.Flight flight=null;boolean leader=false,generated=false;long modelStarted=0;try{
   JSONObject model=SystemAi.resolve("ime","image",j.model);j.policyRevision=model.getLong("revision");j.resolvedModel=model.getString("id");check(j);String window=foreground(j.source);
   byte[] png=command(16000000,"/system/bin/screencap","-p");captures.incrementAndGet();check(j);if(!window.equals(foreground(j.source)))throw new IOException("The page changed. Open the keyboard again to continue");
@@ -83,10 +83,7 @@ final class ImeReplies {
   if(j.fresh&&j.previous.length()>0)prompt+="The user wants another set. Use a different natural expression and perspective; do not repeat these previous candidates: "+j.previous;
   JSONArray content=new JSONArray().put(new JSONObject().put("type","text").put("text","Suggest replies based on the current chat screenshot."))
    .put(new JSONObject().put("type","image_url").put("image_url",new JSONObject().put("url","data:image/jpeg;base64,"+Base64.encodeToString(bytes,Base64.NO_WRAP))));
-  JSONObject request=new JSONObject().put("model",j.resolvedModel).put("stream",false).put("max_tokens",450)
-   .put("messages",new JSONArray().put(new JSONObject().put("role","system").put("content",prompt)).put(new JSONObject().put("role","user").put("content",content)));
-  if(j.resolvedModel.equals("codex/gpt-6-luna"))request.put("reasoning_effort","low");
-  checkFlight(flight,j.policyRevision);modelStarted=now();modelRequests.incrementAndGet();JSONObject response=http(flight,j.policyRevision,request);checkFlight(flight,j.policyRevision);
+  checkFlight(flight,j.policyRevision);modelStarted=now();modelRequests.incrementAndGet();JSONObject response=http(flight,j.policyRevision,j.resolvedModel,prompt,content);checkFlight(flight,j.policyRevision);
   JSONObject choice=response.getJSONArray("choices").getJSONObject(0),message=choice.getJSONObject("message");Object tools=message.opt("tool_calls");
   if((tools!=null&&tools!=JSONObject.NULL&&(!(tools instanceof JSONArray)||((JSONArray)tools).length()>0))||!"stop".equals(choice.optString("finish_reason")))throw new IOException("The reply was incomplete. Tap on the right to retry");
   JSONObject parsed=ImeReplyJson.parse(message.getString("content"));if(j.fresh)parsed=ImeReplyJson.withoutPrevious(parsed,j.previous);
@@ -121,12 +118,12 @@ final class ImeReplies {
  }
  static void check(Job j)throws Exception{if(j.canceled||Thread.currentThread().isInterrupted()||now()-j.started>30000)throw new IOException("This is taking too long. Tap on the right to retry");if(j.policyRevision>=0)SystemAi.current("ime",j.policyRevision);}
  static void checkFlight(ImeReplyReuse.Flight f,long revision)throws Exception{if(f.canceled||Thread.currentThread().isInterrupted())throw new IOException("Suggestions dismissed");SystemAi.current("ime",revision);}
- static JSONObject http(ImeReplyReuse.Flight flight,long revision,JSONObject body)throws Exception{
-  HttpURLConnection c=(HttpURLConnection)new URL("http://127.0.0.1:3425/v1/chat/completions").openConnection(Proxy.NO_PROXY);flight.hook(c::disconnect);checkFlight(flight,revision);
-  c.setConnectTimeout(1800);c.setReadTimeout(25000);c.setInstanceFollowRedirects(false);c.setRequestProperty("Authorization",MagpieGatewayAuth.bearerHeader());c.setRequestProperty("Content-Type","application/json; charset=utf-8");
-  try{byte[] b=body.toString().getBytes(StandardCharsets.UTF_8);c.setRequestMethod("POST");c.setDoOutput(true);c.setFixedLengthStreamingMode(b.length);try(OutputStream o=c.getOutputStream()){o.write(b);}
-   int status=c.getResponseCode();if(status!=200){String error="";try(InputStream in=c.getErrorStream()){if(in!=null)error=NativeBridge.read(in,16384);}catch(Exception ignored){}throw ImeReplyError.http(status,error);}try(InputStream in=c.getInputStream()){return new JSONObject(NativeBridge.read(in,2000000));}
-  }finally{c.disconnect();}
+ /** One Gemini answer (agy one-shot) in the chat-completions shape; a dismissed flight stops waiting for it. */
+ static JSONObject http(ImeReplyReuse.Flight flight,long revision,String model,String instructions,JSONArray content)throws Exception{
+  checkFlight(flight,revision);
+  JSONObject response=SystemAi.chat(model,instructions,content,450);
+  checkFlight(flight,revision);
+  return response;
  }
  static byte[] command(int max,String...args)throws Exception{
   Process p=new ProcessBuilder(args).redirectErrorStream(false).start();FutureTask<byte[]> read=new FutureTask<>(()->{try(InputStream in=p.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){byte[] b=new byte[8192];int n;while((n=in.read(b))!=-1){if(out.size()+n>max)throw new IOException("Page content is too large");out.write(b,0,n);}return out.toByteArray();}});

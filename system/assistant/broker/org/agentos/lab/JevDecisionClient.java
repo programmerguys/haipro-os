@@ -8,13 +8,13 @@ import java.util.Iterator;
 /**
  * Small adapter for TypeSafe Jev's typed Decisions API.
  *
- * <p>This class contains no provider transport or credential source. The caller uses
- * the phone's Magpie gateway, which owns provider credentials. Calls also
- * require an explicit per-request user authorization flag.
+ * <p>This class contains no provider transport or credential source: the caller's transport asks
+ * Gemini through the Broker's own agy runtime ({@link GeminiDecisions}). Calls also require an
+ * explicit per-request user authorization flag.
  */
 final class JevDecisionClient {
     interface Transport {
-        /** Posts to phone-local Magpie; provider keys never enter a decision request. */
+        /** Answers a decision request; provider credentials never enter it. */
         JSONObject post(JSONObject request) throws Exception;
     }
 

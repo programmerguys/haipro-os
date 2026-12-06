@@ -161,9 +161,9 @@ class EmulatorAbi(unittest.TestCase):
             self.ABI['verify'](root, 'x86_64', [])
 
     def test_installed_arm64_module_rejected(self):
-        root = self.product({'lib/x86_64/libhermes.so': 0x3E}, installed=('taku-magpie-runtime',))
-        with self.assertRaisesRegex(ValueError, 'taku-magpie-runtime'):
-            self.ABI['verify'](root, 'x86_64', ['taku-magpie-runtime'])
+        root = self.product({'lib/x86_64/libhermes.so': 0x3E}, installed=('taku-codex-runtime',))
+        with self.assertRaisesRegex(ValueError, 'taku-codex-runtime'):
+            self.ABI['verify'](root, 'x86_64', ['taku-codex-runtime'])
 
 
 class WindowsExport(unittest.TestCase):

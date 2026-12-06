@@ -113,13 +113,13 @@ public final class AgyAcpRuntimeTest {
         refused(io(() -> AgyAcpRuntime.requireAllowed(AgyAcpRuntime.Purpose.INFERENCE, List.of("agy", "acp"))), "AGY_BINARY_UNTRUSTED", "PATH lookup");
         refused(io(() -> AgyAcpRuntime.requireAllowed(AgyAcpRuntime.Purpose.INFERENCE, List.of("/data/local/tmp/agy", "acp"))), "AGY_BINARY_UNTRUSTED", "shell-writable binary");
         refused(io(() -> AgyAcpRuntime.requireAllowed(AgyAcpRuntime.Purpose.INFERENCE, List.of("/system_ext/bin/../bin/agy", "acp"))), "AGY_BINARY_UNTRUSTED", "dot-dot path");
-        refused(io(() -> AgyAcpRuntime.argv(AgyAcpRuntime.Purpose.INFERENCE, "/system_ext/bin/magpie")), "AGY_BINARY_UNTRUSTED", "magpie is not agy");
+        refused(io(() -> AgyAcpRuntime.argv(AgyAcpRuntime.Purpose.INFERENCE, "/system_ext/bin/codex")), "AGY_BINARY_UNTRUSTED", "another system binary is not agy");
 
         Map<String, String> broker = new java.util.HashMap<>();
         broker.put("ANDROID_ROOT", "/system");
         broker.put("ANDROID_DATA", "/data");
         broker.put("HTTPS_PROXY", "http://127.0.0.1:7890");
-        broker.put("TAKU_MAGPIE_KEY", "secret");
+        broker.put("TAKU_GATEWAY_KEY", "secret");
         broker.put("GOOGLE_CLOUD_PROJECT", "codeassist-project");
         broker.put("CODE_ASSIST_ENDPOINT", "https://example.invalid");
         broker.put("LD_PRELOAD", "/data/local/tmp/x.so");
@@ -128,16 +128,16 @@ public final class AgyAcpRuntimeTest {
         Map<String, String> env = AgyAcpRuntime.environment(AgyAcpRuntime.Purpose.INFERENCE, broker);
         check(env.keySet().equals(new java.util.LinkedHashSet<>(List.of("ANDROID_ROOT", "ANDROID_DATA", "HOME", "TMPDIR", "PATH", "AGY_CLI_DISABLE_AUTO_UPDATE"))), "inference env is the fixed list: " + env.keySet());
         check(env.get("HOME").equals(AgyAcpPolicy.DIRECT_HOME) && env.get("PATH").equals("/system/bin:/system_ext/bin"), "private HOME and system PATH, not the caller's");
-        for (String value : env.values()) check(!value.toLowerCase().contains("magpie") && !value.toLowerCase().contains("codeassist") && !value.contains("127.0.0.1"), "no Magpie/codeassist/proxy value: " + value);
+        for (String value : env.values()) check(!value.toLowerCase().contains("codeassist") && !value.contains("127.0.0.1") && !value.equals("secret"), "no codeassist, proxy or caller secret value: " + value);
         Map<String, String> login = AgyAcpRuntime.environment(AgyAcpRuntime.Purpose.LOGIN, broker);
         check(login.get("HOME").equals(AgyAcpPolicy.DIRECT_HOME) && login.get("BROWSER").equals("/system/bin/echo"), "login uses the same private profile");
-        check(!AgyAcpPolicy.DIRECT_HOME.equals(AgyAcpPolicy.HOME) && !AgyAcpPolicy.DIRECT_HOME.contains("magpie"), "direct profile is separate from Magpie's");
+        check(AgyAcpPolicy.DIRECT_HOME.startsWith("/data/local/agentos/acp/"), "the profile lives in the root-only agy directory");
 
         Recorder recorder = new Recorder();
         AgyAcpRuntime.Agent started = AgyAcpRuntime.launch(recorder, AgyAcpRuntime.Purpose.INFERENCE, AGY, broker);
         started.destroy();
         check(recorder.commands.get(0).equals(List.of(AGY, "acp")), "launch passes exactly [agy, acp] to the launcher");
-        check(!recorder.envs.get(0).containsKey("HTTPS_PROXY") && !recorder.envs.get(0).containsKey("TAKU_MAGPIE_KEY"), "launch passes no caller variable");
+        check(!recorder.envs.get(0).containsKey("HTTPS_PROXY") && !recorder.envs.get(0).containsKey("TAKU_GATEWAY_KEY"), "launch passes no caller variable");
         refused(io(() -> AgyAcpRuntime.launch(recorder, AgyAcpRuntime.Purpose.INFERENCE, "/data/local/tmp/agy", broker)), "AGY_BINARY_UNTRUSTED", "launch from untrusted path");
         check(recorder.commands.size() == 1, "a refused launch never reaches the launcher");
 
@@ -387,12 +387,11 @@ public final class AgyAcpRuntimeTest {
         check(legacy.getJSONArray("models").length() == 1 && legacy.getString("currentModel").equals("m1"), "legacy models field parsed, invalid ids dropped");
     }
 
-    /** The runtime's code (comments aside) names no Magpie, codeassist, proxy endpoint or --agent flag value. */
+    /** The runtime's code (comments aside) names no codeassist, proxy endpoint or --agent flag value. */
     static void sourceNamesNoProxy() throws Exception {
         String source = new String(Files.readAllBytes(Paths.get("system/assistant/broker/org/agentos/lab/AgyAcpRuntime.java")), "UTF-8");
         String code = source.replaceAll("(?s)/\\*.*?\\*/", "").replaceAll("//[^\n]*", "");
         String lower = code.toLowerCase();
-        check(!lower.contains("magpie"), "runtime code never names Magpie");
         check(!lower.contains("codeassist") && !lower.contains("code_assist") && !lower.contains("cloudcode"), "runtime code never names codeassist");
         check(!code.contains("127.0.0.1") && !code.contains("3425") && !lower.contains("http://") && !lower.contains("https://"), "runtime code names no endpoint");
         check(code.split("\"--agent", -1).length == 3, "--agent appears only in the refusal check");

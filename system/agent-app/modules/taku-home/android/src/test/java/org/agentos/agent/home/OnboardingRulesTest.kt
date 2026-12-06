@@ -1,13 +1,12 @@
 package org.agentos.agent.home
 
 import org.agentos.agent.home.onboarding.AiAccess
-import org.agentos.agent.home.onboarding.DeviceCodeSignIn
+import org.agentos.agent.home.onboarding.Connection
 import org.agentos.agent.home.onboarding.OnboardingAction
 import org.agentos.agent.home.onboarding.OnboardingDecision
 import org.agentos.agent.home.onboarding.OnboardingException
 import org.agentos.agent.home.onboarding.OnboardingFacts
 import org.agentos.agent.home.onboarding.OnboardingRules
-import org.agentos.agent.home.onboarding.OnboardingService
 import org.agentos.agent.home.onboarding.OnboardingStep
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -64,7 +63,7 @@ class OnboardingRulesTest {
   }
 
   @Test fun availableAiHidesAndCompletesBeforeTheAiStep() {
-    // ChatGPT signed in, or Magpie running with a model: both arrive as AVAILABLE.
+    // Gemini signed in through agy arrives as AVAILABLE.
     for (stored in listOf(null, OnboardingStep.INTRO, OnboardingStep.NAME)) {
       val f = facts(stored = stored, ai = AiAccess.AVAILABLE)
       assertEquals(OnboardingDecision.Hidden(OnboardingRules.HIDDEN_AI), OnboardingRules.decide(f))
@@ -73,8 +72,8 @@ class OnboardingRulesTest {
   }
 
   @Test fun theAiStepStaysUntilContinue() {
-    // Mid sign-in (unknown while verifying), unavailable, or connected: the card stays so Jev
-    // and Fal can still be added, and only Continue completes it.
+    // Mid sign-in (unknown while checking), unavailable, or connected: the card stays so Fal can
+    // still be added, and only Continue completes it.
     for (ai in AiAccess.entries) {
       val f = facts(stored = OnboardingStep.CONNECT_AI, ai = ai)
       assertEquals(OnboardingDecision.Show(OnboardingStep.CONNECT_AI), OnboardingRules.decide(f))
@@ -106,7 +105,7 @@ class OnboardingRulesTest {
   }
 
   @Test fun keysFollowTheKeyStoreRules() {
-    assertEquals("sk-or-v1-abc", OnboardingRules.key("  sk-or-v1-abc "))
+    assertEquals("fal-key-abc", OnboardingRules.key("  fal-key-abc "))
     for (bad in listOf(null, "", "  ", "two words", "a,b", "x".repeat(4097))) {
       try {
         OnboardingRules.key(bad)
@@ -115,24 +114,36 @@ class OnboardingRulesTest {
         assertEquals("INVALID_KEY", e.code)
       }
     }
-    assertFalse(OnboardingRules.canSaveKey(OnboardingService.FAL, ""))
-    assertTrue(OnboardingRules.canSaveKey(OnboardingService.FAL, "fal-key-123"))
+    assertFalse(OnboardingRules.canSaveKey(""))
+    assertTrue(OnboardingRules.canSaveKey("fal-key-123"))
   }
 
-  @Test fun jevTakesTypeSafeOrOpenRouterKeys() {
-    assertEquals("apikey_21abcdefGH", OnboardingRules.jevKey(" apikey_21abcdefGH "))
-    val openRouter = "sk-or-v1-" + "a".repeat(24)
-    assertEquals(openRouter, OnboardingRules.jevKey(openRouter))
-    for (bad in listOf("apikey_", "apikey_short", "sk-or-v1-short", "sk-proj-abcdefghijklmnopqrstuvwx", "fal-key-123")) {
+  @Test fun theGoogleCodeIsOneTrimmedTokenWithoutSpaces() {
+    assertEquals("4/0AbC-dEf_123", OnboardingRules.code("  4/0AbC-dEf_123 \n"))
+    for (bad in listOf(null, "", "   ", "two words", "a\tb", "x".repeat(4097))) {
       try {
-        OnboardingRules.jevKey(bad)
-        fail("accepted Jev key $bad")
+        OnboardingRules.code(bad)
+        fail("accepted code $bad")
       } catch (e: OnboardingException) {
-        assertEquals("INVALID_KEY", e.code)
+        assertEquals("INVALID_CODE", e.code)
       }
     }
-    assertTrue(OnboardingRules.canSaveKey(OnboardingService.JEV, "apikey_21abcdefGH"))
-    assertFalse(OnboardingRules.canSaveKey(OnboardingService.JEV, "fal-key-123"))
+    assertTrue(OnboardingRules.canSubmitCode("4/0AbC"))
+    assertFalse(OnboardingRules.canSubmitCode(" "))
+  }
+
+  @Test fun agyStateDecidesAiAndTheGeminiChip() {
+    assertEquals(AiAccess.AVAILABLE, OnboardingRules.aiAccess("ready"))
+    assertEquals(AiAccess.UNAVAILABLE, OnboardingRules.aiAccess("needs_login"))
+    assertEquals(AiAccess.UNAVAILABLE, OnboardingRules.aiAccess("agy_missing"))
+    for (unsettled in listOf("checking", "unavailable", "", null, "something-new"))
+      assertEquals(AiAccess.UNKNOWN, OnboardingRules.aiAccess(unsettled))
+    assertEquals(Connection.CONNECTED, OnboardingRules.geminiConnection("ready", "done"))
+    for (phase in listOf("starting", "pending", "verifying"))
+      assertEquals(Connection.CONNECTING, OnboardingRules.geminiConnection("needs_login", phase))
+    assertEquals(Connection.NOT_CONNECTED, OnboardingRules.geminiConnection("needs_login", "failed"))
+    assertEquals(Connection.NOT_CONNECTED, OnboardingRules.geminiConnection("agy_missing", "idle"))
+    assertEquals(Connection.UNKNOWN, OnboardingRules.geminiConnection("checking", "idle"))
   }
 
   @Test fun anUnknownAccountKeepsItHiddenAndNeverCompletes() {
@@ -215,25 +226,21 @@ class OnboardingRulesTest {
     assertTrue(OnboardingRules.isNameSet("Dekidiscool"))
   }
 
-  @Test fun theCardShowsTheBrokersDeviceCodeOnTheOfficialPage() {
-    val shown = OnboardingRules.deviceCode("https://auth.openai.com/codex/device", "ABCD-EFGH")
-    assertEquals(DeviceCodeSignIn("https://auth.openai.com/codex/device", "ABCD-EFGH"), shown)
-    assertEquals("auth.openai.com/codex/device", shown!!.displayUrl)
-    assertEquals("chatgpt.com", OnboardingRules.deviceCode(" https://chatgpt.com ", "1234")!!.displayUrl)
+  @Test fun onlyGooglesOwnSignInPageIsOffered() {
+    val page = "https://accounts.google.com/o/oauth2/auth?client_id=x&redirect_uri=y"
+    assertEquals(page, OnboardingRules.googleSignInPage(page))
+    assertEquals("https://accounts.google.com", OnboardingRules.googleSignInPage(" https://accounts.google.com "))
+    assertEquals("https://ACCOUNTS.google.com/x", OnboardingRules.googleSignInPage("https://ACCOUNTS.google.com/x"))
   }
 
-  @Test fun aChallengeOffTheOfficialHostsOrWithoutACodeIsNotShown() {
-    val code = "ABCD-EFGH"
-    // A browser sign-in has no code: its URL only works on this phone.
-    assertNull(OnboardingRules.deviceCode("https://auth.openai.com/codex/device", ""))
-    assertNull(OnboardingRules.deviceCode("https://auth.openai.com/codex/device", null))
-    assertNull(OnboardingRules.deviceCode("https://auth.openai.com/codex/device", "AB CD"))
-    assertNull(OnboardingRules.deviceCode("https://auth.openai.com/codex/device", "A".repeat(33)))
-    assertNull(OnboardingRules.deviceCode("", code))
-    assertNull(OnboardingRules.deviceCode("http://auth.openai.com/codex/device", code))
-    assertNull(OnboardingRules.deviceCode("https://auth.openai.com.example.com/codex/device", code))
-    assertNull(OnboardingRules.deviceCode("https://auth.openai.com@example.com/", code))
-    assertNull(OnboardingRules.deviceCode("https://auth.openai.com:8443/codex/device", code))
-    assertNull(OnboardingRules.deviceCode("https://example.com/?next=https://auth.openai.com", code))
+  @Test fun aSignInPageOffGooglesHostIsNotOffered() {
+    assertNull(OnboardingRules.googleSignInPage(null))
+    assertNull(OnboardingRules.googleSignInPage(""))
+    assertNull(OnboardingRules.googleSignInPage("http://accounts.google.com/o/oauth2/auth"))
+    assertNull(OnboardingRules.googleSignInPage("https://accounts.google.com.example.com/"))
+    assertNull(OnboardingRules.googleSignInPage("https://accounts.google.com@example.com/"))
+    assertNull(OnboardingRules.googleSignInPage("https://accounts.google.com:8443/"))
+    assertNull(OnboardingRules.googleSignInPage("https://example.com/?next=https://accounts.google.com"))
+    assertNull(OnboardingRules.googleSignInPage("intent://accounts.google.com/"))
   }
 }

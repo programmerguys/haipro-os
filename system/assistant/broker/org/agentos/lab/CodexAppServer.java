@@ -36,8 +36,6 @@ public final class CodexAppServer implements AutoCloseable, NativeBridge.Replies
     private final Map<String, JSONObject> freshThreads = new HashMap<>();
     private static final class MissingThread extends IOException {}
     private volatile boolean closed;
-    private final boolean magpie;
-    private final String workerRelayId;
     private String defaultModel;
     private final Map<String, String> threadModels = new HashMap<>();
     private static final String EOF = "\u0000";
@@ -211,27 +209,12 @@ public final class CodexAppServer implements AutoCloseable, NativeBridge.Replies
     CodexAppServer(File diagnostics, Events events) throws Exception {
         this.events = events;
         String instance = UUID.randomUUID().toString();
-        magpie = ModelConnection.local();
         ProcessBuilder builder = new ProcessBuilder(ModelConnection.command())
                 .redirectError(new File("/dev/null"));
-        builder.environment().remove("TAKU_MAGPIE_KEY");
-        String relayId = null;
-        if (magpie) {
-            MagpieWorkerRelay relay = MagpieWorkerRelay.shared();
-            relayId = instance;
-            builder.environment().put("TAKU_MAGPIE_WORKER_TOKEN", relay.issueWorkerToken(relayId));
-        }
-        workerRelayId = relayId;
         builder.environment().put(TurnProcesses.OWNER_ENV, instance);
-        try {
-            process = builder.start();
-        } catch (Exception unavailable) {
-            if (relayId != null) MagpieWorkerRelay.revokeShared(relayId);
-            throw unavailable;
-        }
+        process = builder.start();
         try { processes = new TurnProcesses(instance); }
         catch (Exception unavailable) {
-            if (relayId != null) MagpieWorkerRelay.revokeShared(relayId);
             process.destroyForcibly();
             throw unavailable;
         }
@@ -400,8 +383,7 @@ public final class CodexAppServer implements AutoCloseable, NativeBridge.Replies
         SystemAi.requireEnabled();
         if (!signedIn()) throw new IOException("WORKSPACE_MODEL_DISCONNECTED");
         String thread = params.getString("threadId");
-        String selected = threadModels.getOrDefault(thread,
-                magpie ? ModelConnection.codexModel() : defaultModel);
+        String selected = threadModels.getOrDefault(thread, defaultModel);
         JSONArray models = call("model/list", new JSONObject().put("limit", 100)).getJSONArray("data");
         JSONObject chosen = null;
         for (int i = 0; i < models.length(); i++) {
@@ -417,7 +399,7 @@ public final class CodexAppServer implements AutoCloseable, NativeBridge.Replies
             if (!image) throw new IOException("WORKSPACE_IMAGE_MODEL_REQUIRED");
         }
         return new JSONObject().put("model", chosen.getString("model"))
-                .put("provider", magpie ? "magpie" : "openai")
+                .put("provider", "openai")
                 .put("systemRevision", SystemAi.config().getLong("revision"));
     }
 
@@ -430,12 +412,10 @@ public final class CodexAppServer implements AutoCloseable, NativeBridge.Replies
                 throw new IOException("SCREEN_AGENT_PAUSED");
         }
         if (params == null) return;
-        if (method.equals("turn/steer")) validateImages(params);
         if (method.equals("thread/start") || method.equals("thread/resume") || method.equals("thread/fork")) {
-            params.put("modelProvider", magpie ? "magpie" : "openai");
+            params.put("modelProvider", "openai");
             if (!params.has("model")) {
-                if (magpie) defaultModel = ModelConnection.codexModel();
-                else if (defaultModel == null) {
+                if (defaultModel == null) {
                         JSONArray models = call("model/list", new JSONObject().put("limit", 100)).getJSONArray("data");
                         for (int i = 0; i < models.length(); i++)
                             if (models.getJSONObject(i).optBoolean("isDefault"))
@@ -445,7 +425,6 @@ public final class CodexAppServer implements AutoCloseable, NativeBridge.Replies
             }
         }
         if (method.equals("turn/start")) {
-            validateImages(params);
             processes.starting(params.getString("threadId"));
             JSONObject sandbox=params.optJSONObject("sandboxPolicy");
             if(sandbox!=null)NativeBridge.setPhonePermission(params.getString("threadId"),sandbox.optString("type").equals("readOnly")?"readOnly":sandbox.optString("type").equals("workspaceWrite")?"ask":"full");
@@ -455,28 +434,6 @@ public final class CodexAppServer implements AutoCloseable, NativeBridge.Replies
             PhoneGestures.endTurn(params.getString("threadId"),params.getString("turnId"));
             processes.interrupting(params.getString("threadId"), params.getString("turnId"));
         }
-    }
-
-    private void validateImages(JSONObject params) throws Exception {
-        if (!magpie) return;
-        JSONArray input = params.optJSONArray("input");
-        boolean image = false;
-        if (input != null) for (int i = 0; i < input.length(); i++) {
-            JSONObject part = input.optJSONObject(i);
-            if (part != null) image |= part.optString("type").equals("image") || part.optString("type").equals("localImage");
-        }
-        if (!image) return;
-        String selected = params.optString("model", threadModels.getOrDefault(params.optString("threadId"), defaultModel));
-        JSONArray models = call("model/list", new JSONObject().put("limit", 100)).getJSONArray("data");
-        for (int i = 0; i < models.length(); i++) {
-            JSONObject model = models.getJSONObject(i);
-            if (!model.optString("model").equals(selected)) continue;
-            JSONArray modalities = model.optJSONArray("inputModalities");
-            if (modalities != null) for (int j = 0; j < modalities.length(); j++)
-                if (modalities.optString(j).equals("image")) return;
-            throw new IOException("The current model does not support images. Select a model that supports images, or remove images and screenshots before sending.");
-        }
-        throw new IOException("Cannot confirm the current model's image capability. Refresh the model catalog and retry.");
     }
 
     void nativeTurnStarted(String thread) { freshThreads.remove(thread); }
@@ -580,12 +537,6 @@ public final class CodexAppServer implements AutoCloseable, NativeBridge.Replies
     boolean signedIn() throws Exception {
         boolean agy = ModelConnection.agyDefault();
         if (agy) AgyAcpChat.publishAccount();
-        if (magpie) {
-            JSONObject state = ModelConnection.read();
-            boolean ready = state.optBoolean("running") && state.getJSONArray("models").length() > 0;
-            if (!agy) AgentAccount.gateway(ready, state.optString("message"));
-            return ready;
-        }
         JSONObject account = call("account/read", new JSONObject().put("refreshToken", false));
         if (!agy) AgentAccount.read(account);
         return !account.isNull("account");
@@ -645,7 +596,6 @@ public final class CodexAppServer implements AutoCloseable, NativeBridge.Replies
         processes.close();
         NativeBridge.closed();
         closed = true;
-        if (workerRelayId != null) MagpieWorkerRelay.revokeShared(workerRelayId);
         reader.interrupt();
         try {
             input.close();
@@ -894,7 +844,6 @@ public final class CodexAppServer implements AutoCloseable, NativeBridge.Replies
             if ("account/read".equals(method)) {
                 server.signedIn();
             } else if ("account/login/start".equals(method)) {
-                if (server.magpie) throw new IOException("Manage Magpie services in Model connection.");
                 if (currentRequest != null) throw new IOException("execution active");
                 if (server.signedIn()) return new JSONObject();
                 if (!AgentAccount.loginId().isEmpty()) return new JSONObject();

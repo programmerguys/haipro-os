@@ -4,59 +4,39 @@ import android.content.Context;
 import android.provider.Settings;
 import org.json.*;
 
-/** Scene bindings are the shared routing selection; group membership stays in Magpie settings. */
+/**
+ * Scene → Gemini model bindings, the shared selection the Broker reads (Settings.Global
+ * {@code taku_system_ai_config}, {@code scenes}). An empty value follows the assistant's model; a
+ * value from an older build that is not a model id reads as empty.
+ */
 final class SceneRoutes {
- static JSONArray groups(Context context)throws Exception{
-  String config=Settings.Global.getString(context.getContentResolver(),"taku_system_ai_config");
-  if(config!=null)return new JSONObject(config).getJSONArray("groups");
-  String raw=Settings.Global.getString(context.getContentResolver(),"taku_magpie_groups");
-  return new JSONArray(raw==null?"[]":raw);
- }
+ static final String CONFIG="taku_system_ai_config";
+ private static final String MODEL="[A-Za-z0-9][A-Za-z0-9._-]{0,127}";
  static String get(Context context,String scene)throws Exception{
-  String config=Settings.Global.getString(context.getContentResolver(),"taku_system_ai_config");
-  if(config!=null)return new JSONObject(config).getJSONObject("scenes").optString(scene,"");
-  String raw=Settings.Global.getString(context.getContentResolver(),"taku_magpie_scene_bindings");
-  return new JSONObject(raw==null?"{}":raw).optString(scene,"");
+  return scene(Settings.Global.getString(context.getContentResolver(),CONFIG),scene);
+ }
+ static String scene(String rawConfig,String scene)throws Exception{
+  if(rawConfig==null)return "";
+  JSONObject scenes=new JSONObject(rawConfig).optJSONObject("scenes");
+  String model=scenes==null?"":scenes.optString(scene,"");
+  return model.matches(MODEL)?model:"";
  }
  static String bind(Context context,String scene,String model,boolean overwrite)throws Exception{
-  String rawConfig=Settings.Global.getString(context.getContentResolver(),"taku_system_ai_config");
-  if(rawConfig!=null){
-   JSONObject config=new JSONObject(rawConfig);String result=bindUnified(config,scene,model,overwrite);
-   if(!rawConfig.equals(Settings.Global.getString(context.getContentResolver(),"taku_system_ai_config")))throw new IllegalStateException("Configuration changed. Retry");
-   config.put("updated_at",System.currentTimeMillis()).put("updated_by","taku");
-   if(!Settings.Global.putString(context.getContentResolver(),"taku_system_ai_config",config.toString()))throw new IllegalStateException("Could not save scene binding");
-   return result;
-  }
-  String raw=Settings.Global.getString(context.getContentResolver(),"taku_magpie_scene_bindings");
-  JSONObject bindings=new JSONObject(raw==null?"{}":raw);
-  if(!overwrite&&bindings.has(scene))return bindings.getString(scene);
-  String target=model;
-  if(!model.startsWith("group/")){
-   raw=Settings.Global.getString(context.getContentResolver(),"taku_magpie_groups");JSONArray groups=new JSONArray(raw==null?"[]":raw);
-   String base="route-"+scene.replaceAll("[^a-zA-Z0-9_-]","-"),id=base;int suffix=2;
-   for(;;){JSONObject found=null;for(int i=0;i<groups.length();i++){JSONObject g=groups.getJSONObject(i);if(id.equals(g.optString("id"))){found=g;break;}}
-    if(found==null){groups.put(new JSONObject().put("id",id).put("name",scene.equals("jev")?"Jev route":id).put("members",new JSONArray().put(model)).put("routing","order"));break;}
-    JSONArray members=found.optJSONArray("members");if(members!=null&&members.length()==1&&model.equals(members.optString(0)))break;id=base+"-"+suffix++;
-   }
-   if(!Settings.Global.putString(context.getContentResolver(),"taku_magpie_groups",groups.toString()))throw new IllegalStateException("Could not save routing group");
-   target="group/"+id;
-  }
-  raw=Settings.Global.getString(context.getContentResolver(),"taku_magpie_scene_bindings");bindings=new JSONObject(raw==null?"{}":raw);
-  if(overwrite||!bindings.has(scene)){bindings.put(scene,target);if(!Settings.Global.putString(context.getContentResolver(),"taku_magpie_scene_bindings",bindings.toString()))throw new IllegalStateException("Could not save scene binding");}
-  return bindings.getString(scene);
+  String raw=Settings.Global.getString(context.getContentResolver(),CONFIG);
+  JSONObject config=raw==null?new JSONObject():new JSONObject(raw);
+  String result=bind(config,scene,model,overwrite);
+  if(raw!=null&&!raw.equals(Settings.Global.getString(context.getContentResolver(),CONFIG)))throw new IllegalStateException("Configuration changed. Retry");
+  if(!Settings.Global.putString(context.getContentResolver(),CONFIG,config.toString()))throw new IllegalStateException("Could not save scene binding");
+  return result;
  }
- static String bindUnified(JSONObject config,String scene,String model,boolean overwrite)throws Exception{
-  JSONObject bindings=config.getJSONObject("scenes");JSONArray groups=config.getJSONArray("groups");
-  if(!overwrite&&bindings.has(scene))return bindings.getString(scene);
-  String target=model;
-  if(!model.startsWith("group/")){
-   String base="route-"+scene.replaceAll("[^a-zA-Z0-9_-]","-"),id=base;int suffix=2;
-   for(;;){JSONObject found=null;for(int i=0;i<groups.length();i++){JSONObject g=groups.getJSONObject(i);if(id.equals(g.optString("id"))){found=g;break;}}
-    if(found==null){groups.put(new JSONObject().put("id",id).put("name",scene.equals("jev")?"Jev route":id).put("members",new JSONArray().put(model)).put("routing","order"));break;}
-    JSONArray members=found.optJSONArray("members");if(members!=null&&members.length()==1&&model.equals(members.optString(0)))break;id=base+"-"+suffix++;
-   }
-   target="group/"+id;
-  }
-  bindings.put(scene,target);return target;
+ /** Binds [scene] to the Gemini [model] in [config] (kept: other scenes); returns the scene's model afterwards. */
+ static String bind(JSONObject config,String scene,String model,boolean overwrite)throws Exception{
+  if(!model.matches(MODEL))throw new IllegalArgumentException("INVALID_MODEL");
+  JSONObject stored=config.optJSONObject("scenes"),scenes=new JSONObject();
+  if(stored!=null)for(java.util.Iterator<String> it=stored.keys();it.hasNext();){String key=it.next();String value=stored.optString(key);if(value.matches(MODEL))scenes.put(key,value);}
+  if(overwrite||!scenes.has(scene))scenes.put(scene,model);
+  config.remove("groups");config.remove("providers");config.remove("models");
+  config.put("version",2).put("scenes",scenes).put("updated_at",System.currentTimeMillis()).put("updated_by","taku");
+  return scenes.getString(scene);
  }
 }

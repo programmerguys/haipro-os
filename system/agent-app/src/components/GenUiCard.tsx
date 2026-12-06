@@ -103,7 +103,7 @@ function LiveCard({threadId, presentation, language, active = true, preload = fa
       {card.layoutError && <FeedStatus state="error" text={t('cardLayoutFailed')}/>}
       {jevSetupNeeded && <View style={styles.setup}>
         <FeedStatus state="info" text={t('cardJevSetupNeeded')}/>
-        <FeedButton label={t('cardSetUpJev')} size="md" onPress={() => { if (openAiSetup('jev')) noteJevSetupOpened(); }}/>
+        <FeedButton label={t('cardSetUpJev')} size="md" onPress={() => { if (openAiSetup('gemini')) noteJevSetupOpened(); }}/>
       </View>}
       {!!card.review.length && <View style={styles.review}>
         <FeedPressable label={`${reviewOpen ? t('hideDetails') : t('showDetails')} · ${t('cardReviewSavedInputs')} (${card.review.length})`}

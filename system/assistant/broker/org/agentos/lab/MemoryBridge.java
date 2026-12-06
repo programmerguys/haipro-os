@@ -32,7 +32,7 @@ final class MemoryBridge {
  static JSONObject control(JSONObject p)throws Exception{
   switch(p.optString("action")){
    case "systemModel":return SystemAi.resolve("memory","text",p.optString("model"));
-   case "models":{JSONArray all=SystemAi.models(),models=new JSONArray();for(int i=0;i<all.length();i++)if(all.getJSONObject(i).optBoolean("textInput"))models.put(all.getJSONObject(i));return new JSONObject().put("models",models).put("systemModel",MagpieSettings.binding("memory","text"));}
+   case "models":{JSONArray all=SystemAi.models(),models=new JSONArray();for(int i=0;i<all.length();i++)if(all.getJSONObject(i).optBoolean("textInput"))models.put(all.getJSONObject(i));return new JSONObject().put("models",models).put("systemModel",SystemAiSettings.binding(SystemAi.SETTINGS,"memory","text",ModelConnection.model()));}
    case "decideBatch":{
     JSONObject data=provider("batch",new JSONObject().put("token",p.getString("token")).put("generation",p.getLong("generation")).put("model",p.getString("model")));JSONArray items=data.getJSONArray("items");
     if(items.length()<1||items.length()>5||items.length()!=p.getInt("count"))throw new IOException("The analysis batch changed. Queue it again");

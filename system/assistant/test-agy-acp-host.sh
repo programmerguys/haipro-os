@@ -1,7 +1,8 @@
 #!/bin/bash
 # Direct agy (`agy acp`) lane: the ACP runtime against an in-process fake agent (argv/env compliance
 # lock, streaming, cancel, permissions, session resume), the conversation binding store, and
-# connection.json (agy_acp saved atomically; the Magpie assistant scene kept for fallback).
+# connection.json (the one agy_acp record, saved atomically).
+# System AI's one-shot answers (AgyOneShot) run on the same runtime class against the fake agent.
 # Phase 2: per-session phone-tool MCP grants, the prompt composer, live-turn gating, idle retirement,
 # the loopback MCP server with its stdio relay process, and the ACP prompt built from the Codex input.
 # Production sources compile first against android.jar ALONE (Android's org.json), then on the host.
@@ -39,7 +40,7 @@ task_sources=(
  system/assistant/broker/org/agentos/lab/CleanupWork.java \
  system/assistant/tests/agy-acp-connection/org/agentos/lab/ModelConnectionDoubles.java \
  system/assistant/tests/agy-acp-connection/org/agentos/lab/ModelConnectionTest.java \
- system/assistant/tests/magpie-host/android/system/Os.java
+ system/assistant/tests/host-stubs/android/system/Os.java
 {
  "$JDK/bin/java" -cp "$task_out/runtime:$task_json" org.agentos.lab.AgyAcpRuntimeTest
  "$JDK/bin/java" -cp "$task_out/runtime:$task_json" org.agentos.lab.AgyAcpSessionsTest
@@ -55,5 +56,10 @@ compile_jvm "$task_out/broker" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/*.java system/assistant/broker/org/agentos/lab/*.kt \
  system/ai/client/org/agentos/ai/NotebookSocialSource.java \
  tooling/app-kit/apk-shell/src/org/agentos/runtime/AppApiClient.java \
- system/assistant/tests/agy-acp/org/agentos/lab/AgyAcpChatCatalogTest.java
+ system/assistant/tests/agy-acp/org/agentos/lab/AgyAcpChatCatalogTest.java \
+ system/assistant/tests/agy-acp/org/agentos/lab/FakeAcpAgent.java \
+ system/assistant/tests/agy-acp/org/agentos/lab/Pipe.java \
+ system/assistant/tests/agy-acp/org/agentos/lab/AgyOneShotTest.java
 "$JDK/bin/java" -cp "$task_out/broker:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.AgyAcpChatCatalogTest | tee -a "$task_out/result.txt"
+# System AI's one-shot Gemini lane (memory, input method, decisions) on the same runtime class.
+"$JDK/bin/java" -cp "$task_out/broker:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.AgyOneShotTest | tee -a "$task_out/result.txt"

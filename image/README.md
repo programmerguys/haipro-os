@@ -83,7 +83,7 @@ The following describes image integration in current source. Added or updated co
 
 - Compile and platform-sign Taku Home / VoiceInteractionService in the ROM.
 - Reuse TaskBroker and VirtualDisplayHost, installed in system_ext/framework.
-- Package the official Magpie Android ARM64 executable in system_ext at a pinned SHA. Independent init service `taku_magpie` provides only a local model gateway. Configuration, provider keys, and usage stay in the device data directory and are excluded from source snapshots.
+- The model runtime is Google's Antigravity CLI (`agy acp`) on the user's Gemini subscription. The Broker starts it as its own child (`/system_ext/bin/agy`, or the root-only development copy `/data/local/agentos/acp/bin/agy`), so it runs in the `taku_broker` domain; its sign-in stays in the broker-only `/data/local/agentos/acp` tree (`taku_secret_file`) and is excluded from source snapshots. There is no separate model gateway service.
 - Integrate `phone-display`, Codex 0.161.0 ARM64 program archives, result schema, and public CA bundle. Include programs only, without login state, accounts, or task data.
 - init starts services after boot completed; services wait for user 0 unlock before accessing CE task directories. First boot selects Taku HOME/ASSISTANT; later boots retain user role choices.
 - Android init manages services; the background-display wrapper invokes the same init service inside the image. A fresh emulator validated reboot autostart, remaining stopped after a stop, and restarting.

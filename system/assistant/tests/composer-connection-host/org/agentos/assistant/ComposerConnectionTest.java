@@ -17,10 +17,10 @@ public final class ComposerConnectionTest {
     }
     private static ComposerOptions.Catalog catalog() throws Exception {
         return new ComposerOptions.Catalog(new JSONArray().put(new JSONObject().put("model", "old-model"))
-                .put(new JSONObject().put("model", "group/current")));
+                .put(new JSONObject().put("model", "gemini-current")));
     }
     private static JSONObject selected(String mode) throws Exception {
-        return new JSONObject().put("mode", mode).put("model", "magpie".equals(mode) ? "group/current" : "");
+        return new JSONObject().put("mode", mode).put("model", "agy_acp".equals(mode) ? "gemini-current" : "");
     }
     private static void await(CountDownLatch latch) throws Exception {
         if (!latch.await(5, TimeUnit.SECONDS)) throw new AssertionError("test barrier timed out");
@@ -34,7 +34,7 @@ public final class ComposerConnectionTest {
     }
     private static void switchWindow(boolean loseReply) throws Exception {
         TestContext context = new TestContext();
-        context.prefs.edit().putString("modelConnectionMode", "openai").putString("model", "old-model").commit();
+        context.prefs.edit().putString("modelConnectionMode", "agy_acp").putString("model", "old-model").commit();
         ComposerOptions.SubmissionOptions old = new ComposerOptions.SubmissionOptions(catalog(), null);
         CountDownLatch remoteChanged = new CountDownLatch(1), releaseReply = new CountDownLatch(1), applying = new CountDownLatch(1);
         AtomicReference<Throwable> switchResult = new AtomicReference<>(), applyResult = new AtomicReference<>();
@@ -42,11 +42,11 @@ public final class ComposerConnectionTest {
             remoteChanged.countDown(); // Broker has changed mode; its response is still in flight.
             await(releaseReply);
             if (loseReply) throw new IOException("lost select reply");
-            return selected("magpie");
+            return selected("agy_acp");
         };
         JSONObject untouched = new JSONObject().put("marker", true);
         Thread switching = new Thread(() -> {
-            try { ComposerOptions.switchConnection(context, "magpie", "group/current"); }
+            try { ComposerOptions.switchConnection(context, "agy_acp", "gemini-current"); }
             catch (Throwable error) { switchResult.set(error); }
         });
         Thread sending = new Thread(() -> {
@@ -87,21 +87,21 @@ public final class ComposerConnectionTest {
             } catch (IOException expected) { }
         }
         NativeClient.transport = request -> "rpc".equals(request.optString("op"))
-                ? new JSONObject().put("data", catalog().getModels()) : selected("magpie");
+                ? new JSONObject().put("data", catalog().getModels()) : selected("agy_acp");
         JSONObject fresh = new JSONObject();
         ComposerOptions.prepareSubmission(context).apply(context.prefs, THREAD, fresh);
-        check("group/current".equals(fresh.getString("model")), "fresh send did not use new connection");
-        check("magpie".equals(context.prefs.getString("modelConnectionMode", "")), "preferences not reconciled");
+        check("gemini-current".equals(fresh.optString("model")), "fresh send did not use new connection: " + fresh + " prefs=" + context.prefs.getString("model", "?"));
+        check("agy_acp".equals(context.prefs.getString("modelConnectionMode", "")), "preferences not reconciled");
     }
     private static void sendBeforeSwitch() throws Exception {
         TestContext context = new TestContext();
-        context.prefs.edit().putString("modelConnectionMode", "openai").putString("model", "old-model").commit();
+        context.prefs.edit().putString("modelConnectionMode", "agy_acp").putString("model", "old-model").commit();
         ComposerOptions.SubmissionOptions options = new ComposerOptions.SubmissionOptions(catalog(), null);
         CountDownLatch reserved = new CountDownLatch(1), finishReservation = new CountDownLatch(1);
         CountDownLatch switchingStarted = new CountDownLatch(1), remoteCalled = new CountDownLatch(1);
         AtomicReference<Throwable> failure = new AtomicReference<>();
         JSONObject request = new JSONObject();
-        NativeClient.transport = input -> { remoteCalled.countDown(); return selected("magpie"); };
+        NativeClient.transport = input -> { remoteCalled.countDown(); return selected("agy_acp"); };
         Thread sending = new Thread(() -> {
             try {
                 synchronized (ComposerPreferences.class) {
@@ -114,7 +114,7 @@ public final class ComposerConnectionTest {
         Thread switching = new Thread(() -> {
             try {
                 switchingStarted.countDown();
-                ComposerOptions.switchConnection(context, "magpie", "group/current");
+                ComposerOptions.switchConnection(context, "agy_acp", "gemini-current");
             } catch (Throwable error) { failure.set(error); }
         });
         sending.start();

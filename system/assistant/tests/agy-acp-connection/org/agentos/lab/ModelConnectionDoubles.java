@@ -5,7 +5,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -18,13 +17,6 @@ final class TaskBroker {
     static File TASKS = new File(System.getProperty("java.io.tmpdir"), "agy-connection-tasks-unused");
     static String read(File f) throws Exception { return new String(Files.readAllBytes(f.toPath()), "UTF-8"); }
     static String command(String... a) throws Exception { throw new IOException("no device"); }
-}
-final class MagpieSettings {
-    /** Settings.Global stand-in for the Magpie scene bindings. */
-    static final Map<String, String> scenes = new HashMap<>();
-    static final List<String> binds = new ArrayList<>();
-    static String bindModel(String scene, String model, boolean replace) { binds.add(scene + "=" + model); scenes.put(scene, "group/route-" + scene); return scenes.get(scene); }
-    static String scene(String scene) { return scenes.getOrDefault(scene, ""); }
 }
 final class NativeBridge {
     static final Map<Integer, Object> calls = new ConcurrentHashMap<>();

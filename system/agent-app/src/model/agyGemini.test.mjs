@@ -103,7 +103,7 @@ test('the switch picks the model in use, else agy default when offered, else the
   assert.equal(agyModel(status(), 'not-offered'), 'gemini-3.8-flash', 'a pick outside the catalog is ignored');
 });
 
-test('every summary and card label has English and Chinese text, and none mentions Magpie', () => {
+test('every summary and card label has English and Chinese text, and none names another provider', () => {
   const keys = ['agyMissing', 'agyChecking', 'agyNeedsLogin', 'agyReady', 'agyReadyPlan',
     'agyActive', 'agyUnavailable', 'agyStarting', 'agyPending', 'agyVerifying', 'agyFailed',
     'agyIntro', 'agyPath', 'agyVersion', 'agyAcp', 'agyModels', 'agyEfforts', 'agyNoModels', 'agyUse', 'errorAgyModel', 'errorAgyUntrusted'];
@@ -112,8 +112,8 @@ test('every summary and card label has English and Chinese text, and none mentio
     for (const key of keys) {
       const text = t(key, {plan: 'P', value: 'V', model: 'M'});
       assert.ok(text.length > 0 && text !== key, `${language} ${key}`);
-      if (key !== 'agyIntro') assert.ok(!/magpie/i.test(text), `${language} ${key} does not mention Magpie`);
+      assert.ok(!/chatgpt|openai|openrouter|gateway/i.test(text), `${language} ${key} names only Gemini`);
     }
-    assert.ok(/agy acp/.test(t('agyIntro')) && /Magpie/.test(t('agyIntro')), `${language} intro says it bypasses Magpie`);
+    assert.ok(/agy acp/.test(t('agyIntro')), `${language} intro names agy acp`);
   }
 });

@@ -55,7 +55,7 @@ def main():
     assert boot != before['bootId'], 'A real device reboot is required'
     assert sh('getenforce') == 'Enforcing'
     assert sh('settings', 'get', 'secure', 'default_input_method') == before['defaultIme']
-    services = {n: sh('getprop', 'init.svc.' + n) for n in ['taku_broker', 'taku_magpie', 'taku_display', 'taku_resolver']}
+    services = {n: sh('getprop', 'init.svc.' + n) for n in ['taku_broker', 'taku_display', 'taku_resolver']}
     assert all(v == 'running' for v in services.values()), services
     mounts = sh('cat', '/proc/self/mountinfo')
     verified = {}
@@ -72,8 +72,7 @@ def main():
         expected = image['components'][target]
         assert sh('sha256sum', actual).split()[0] == expected['sha256']
         verified[package] = dict(expected, activePath=actual, mount=backing(sh('readlink', '-f', actual), mounts))
-    runtime_targets = ['framework/agentos-task-broker.jar', 'bin/magpie', 'bin/magpie-runtime', 'bin/taku-runtime-start',
-                       'etc/init/taku-runtime.rc', 'etc/init/taku-magpie.rc']
+    runtime_targets = ['framework/agentos-task-broker.jar', 'bin/taku-runtime-start', 'etc/init/taku-runtime.rc']
     runtime_targets += [name for name in ['framework/agentos-virtual-display.jar', 'bin/phone-display'] if name in image['components']]
     for target in runtime_targets:
         actual = '/system_ext/' + target

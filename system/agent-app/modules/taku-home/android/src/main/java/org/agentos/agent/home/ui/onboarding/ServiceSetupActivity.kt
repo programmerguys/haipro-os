@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -51,17 +52,17 @@ import org.agentos.agent.home.onboarding.OnboardingService
 import org.agentos.agent.home.onboarding.ServiceSetup
 
 /**
- * The Jev (Figma 1379:2556 "2-3") or Fal (1379:2782 "2-5") setup page on its own, for a user who
- * skipped it during onboarding: the same island card and key page over whatever was on screen.
- * Back, the chevron, "Skip for now" or a tap outside the card closes it; once connected the card
- * shows the connected state (1379:2680 / 1379:2907) with Done. Opened by [ServiceSetup].
+ * The Gemini sign-in page or the Fal (Figma 1379:2782 "2-5") key page on its own, for a user who
+ * skipped it during onboarding: the same island card and page over whatever was on screen. Back,
+ * the chevron, "Skip for now" or a tap outside the card closes it (leaving a Gemini sign-in
+ * running cancels it); once connected the card shows the connected state with Done. Opened by
+ * [ServiceSetup].
  */
 class ServiceSetupActivity : AppCompatActivity() {
   override fun onCreate(state: Bundle?) {
     enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
     super.onCreate(state)
     val service = OnboardingService.parse(intent.getStringExtra(ServiceSetup.EXTRA_SERVICE))
-      ?.takeIf { it != OnboardingService.CHATGPT }
     if (service == null) { finish(); return }
     window.isNavigationBarContrastEnforced = false
     window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
@@ -87,7 +88,7 @@ private class ServiceSetupModel(
   val repository: OnboardingRepository,
   val service: OnboardingService,
   val scope: CoroutineScope,
-) : ServiceKeyActions {
+) : ServiceActions {
   var connection by mutableStateOf(Connection.UNKNOWN)
     private set
   override var busy by mutableStateOf(false)
@@ -99,48 +100,47 @@ private class ServiceSetupModel(
     }
   }
 
-  /**
-   * Jev never set up: first switch on a Jev model Magpie already serves, as the onboarding Jev page
-   * does. A Jev the user turned off (a model still bound) is left off: only Connect with a key, an
-   * explicit choice, turns it back on. When nothing is served the key steps stay; that is the
-   * normal path, so it is not reported.
-   */
-  suspend fun tryServedJev() {
-    if (service != OnboardingService.JEV || connection != Connection.NOT_CONNECTED || busy) return
-    busy = true
-    try {
-      connection = withContext(Dispatchers.IO) {
-        if (repository.jevBound()) connection else repository.setUp(OnboardingService.JEV, null)
-      }
-    } catch (e: OnboardingException) {
-      Log.i(TAG, "no served Jev model: ${e.code}")
-    } catch (e: CancellationException) {
-      throw e
-    } catch (e: Exception) {
-      Log.w(TAG, "served Jev check failed", e)
-    } finally {
-      busy = false
-    }
+  override fun startSignIn() = launch { repository.setUp(OnboardingService.GEMINI, null) }
+
+  override fun submitCode(code: String, onError: (String) -> Unit) =
+    launch(onError) { repository.submitCode(code); repository.serviceStatus(service) }
+
+  override fun cancelSignIn() = launch { repository.cancelSignIn(); repository.serviceStatus(service) }
+
+  /** The page is closing with a sign-in still running: cancel it on its own thread, past this page's scope. */
+  fun cancelOnClose() {
+    if (service != OnboardingService.GEMINI || connection != Connection.CONNECTING) return
+    Thread {
+      try { repository.cancelSignIn() } catch (e: Exception) { Log.w(TAG, "sign-in cancel on close failed", e) }
+    }.start()
   }
 
   override fun copy(label: String, text: String): Boolean = copyText(context, label, text)
 
-  override fun saveKey(service: OnboardingService, key: String, onSaved: () -> Unit, onError: (String) -> Unit) {
+  override fun saveKey(service: OnboardingService, key: String, onSaved: () -> Unit, onError: (String) -> Unit) =
+    launch(onError, onSaved) { repository.setUp(service, key) }
+
+  /**
+   * Runs [block] off the main thread as the page's one action and shows the connection it returns,
+   * then [onDone]; a failure goes to [onError], else a toast.
+   */
+  private fun launch(onError: ((String) -> Unit)? = null, onDone: () -> Unit = {}, block: () -> Connection) {
     if (busy) return
     busy = true
+    val report: (String) -> Unit = onError ?: { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
     scope.launch {
       try {
-        connection = withContext(Dispatchers.IO) { repository.setUp(service, key) }
-        onSaved()
+        connection = withContext(Dispatchers.IO) { block() }
+        onDone()
       } catch (e: OnboardingException) {
         Log.w(TAG, "${e.code}: ${e.message}")
-        onError(onboardingMessage(e.code))
+        report(onboardingMessage(e.code))
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
         // Anything unexpected is a failed save, never a crashed page.
         Log.w(TAG, "service setup failed", e)
-        onError(onboardingMessage(""))
+        report(onboardingMessage(""))
       } finally {
         busy = false
       }
@@ -157,10 +157,16 @@ private fun ServiceSetupScreen(service: OnboardingService, onClose: () -> Unit) 
   val repository = remember { OnboardingRepository.get(context.applicationContext) }
   val model = remember(service) { ServiceSetupModel(context.applicationContext, repository, service, scope) }
   val c = TakuTheme.colors
-  LaunchedEffect(model) { model.read(); model.tryServedJev() }
-  // A Jev key saved before Magpie listed its model keeps connecting in the background; follow it.
+  val state by repository.state.collectAsState()
+  LaunchedEffect(model) { model.read() }
+  // A Gemini sign-in runs in agy while the user is on Google's page; follow it.
   LaunchedEffect(model.connection) {
     while (model.connection == Connection.CONNECTING) { delay(POLL_MS); model.read() }
+  }
+  // Closing the page while a sign-in still runs cancels it, as the onboarding chevron does.
+  val close = {
+    model.cancelOnClose()
+    onClose()
   }
   // Why this service did not connect after all, in the repository's words, once; never another service's.
   LaunchedEffect(repository, service) {
@@ -169,7 +175,7 @@ private fun ServiceSetupScreen(service: OnboardingService, onClose: () -> Unit) 
 
   HiddenStatusBar()
   Box(Modifier.fillMaxSize()) {
-    Box(Modifier.fillMaxSize().clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClose))
+    Box(Modifier.fillMaxSize().clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = close))
     Box(
       Modifier
         .align(Alignment.TopCenter)
@@ -183,17 +189,18 @@ private fun ServiceSetupScreen(service: OnboardingService, onClose: () -> Unit) 
         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
     ) {
       Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        BackChevron(onClose)
+        BackChevron(close)
         if (model.connection == Connection.CONNECTED) {
           ServiceTitle(service, connected = true)
           Row(Modifier.fillMaxWidth()) { IslandButton("Done", IslandButtonStyle.Primary, enabled = true, onClick = onClose) }
-        } else {
-          KeyPage(service, model.connection, model, onSkip = onClose)
+        } else when (service) {
+          OnboardingService.GEMINI -> GeminiPage(state.signIn.takeIf { model.connection == Connection.CONNECTING }, model.connection, model, onSkip = close)
+          OnboardingService.FAL -> KeyPage(service, model.connection, model, onSkip = close)
         }
       }
     }
   }
 }
 
-/** How often a background Jev connection is re-read while the page waits for it. */
+/** How often a running Gemini sign-in is re-read while the page waits for it. */
 private const val POLL_MS = 3_000L

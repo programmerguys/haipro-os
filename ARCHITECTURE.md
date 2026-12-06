@@ -9,8 +9,8 @@ flowchart TD
     subgraph DeviceRuntime["On-Device Agent Runtime"]
         UI["Surfaces<br/>Home / React Native Agent UI / Widgets / Notifications / Mirror UI"]
         Task["Task Service<br/>(Single Queue &amp; Task Lifecycle)"]
-        Codex["Codex App Server<br/>(Thread / Turn / Item)"]
-        Model["Model Connection<br/>ChatGPT / Local Magpie Gateway → Online Model API"]
+        Codex["agy acp<br/>(Antigravity CLI, ACP over stdio)"]
+        Model["Model Connection<br/>Gemini subscription → Google Gemini API"]
         Tools["Phone Tools &amp; Android Shell"]
         System["Android System Tools / Binder / Framework / VirtualDisplayHost"]
         Hardware["Android App Runtime + Installed Apps + Device Hardware"]
@@ -43,12 +43,12 @@ The system comes first, and Android app compatibility is its foundation. The roo
 | Memory & Notebook | [`system/memory/`](system/memory/README.en.md), [`system/notebook/`](system/notebook/README.en.md) | Local memory store, screenshot capture, source recall, and arrival reminders |
 | Audio & Input | [`system/audio-engine/`](system/audio-engine/README.md), [`system/inputmethod/`](system/inputmethod/README.md) | On-device speech/TTS sessions and Taku IME |
 | Plugin Host | [`system/plugins/`](system/plugins/README.md) | God Mode host runtime, registry, rollback, and `taku.root` permission gating |
-| Adapters | [`adapters/`](adapters/runtime-contract.md) | Codex runtime contract, Magpie model gateway, and network client |
+| Adapters | [`adapters/`](adapters/runtime-contract.md) | Agent runtime contract, Codex legacy runtime, and network client |
 | Image & Emulator | [`image/`](image/README.md) | ROM overlays, Pixel 9 (`tokay`) build/OTA scripts, and ARM64/x86_64 emulator tooling |
 
 The capability facade runs in the process that calls the SDK. ADB is the host development transport and the device shell CLI is the on-device entry point; both invoke the same probe and audio bridges. The SDK currently exposes **12 methods** (`core/methods.json`): 3 metadata methods, 3 read-only device probes, and 6 `audio.*` session methods (documented in [docs/protocol.md](docs/protocol.md)). The root agent can access broader capabilities directly through standard Android shell and `content` / `cmd` / `settings` interfaces.
 
-The agent executor is Codex. Magpie is a model gateway and adds no sessions, task queue, or tool executor of its own. The [React Native Agent UI](system/agent-app/README.md) projects the same conversation through a native gateway. [Memory](system/memory/README.en.md) keeps its own store and supplies material and suggestions through the task service and the existing model path. Verify a model provider swap and an agent runtime swap separately; see [adapters/magpie-runtime/README.md](adapters/magpie-runtime/README.md).
+The agent executor is Google's Antigravity CLI in ACP mode (`agy acp`) on the user's own Gemini subscription. The Task Broker starts it as its own child process from a trusted path (`/system_ext/bin/agy`, or the root-only development copy `/data/local/agentos/acp/bin/agy`) and speaks ACP over stdio; agy keeps its Google sign-in in the private profile `/data/local/agentos/acp/home`. There is no separate model gateway. Codex App Server stays in the tree only to read conversations it already owns. System AI scenes (input method, Memory, screen understanding) run on the same Gemini connection through the Broker. The [React Native Agent UI](system/agent-app/README.md) projects the same conversation through a native gateway. [Memory](system/memory/README.en.md) keeps its own store and supplies material and suggestions through the task service and the existing model path. Verify a model change and an agent runtime swap separately; see [adapters/runtime-contract.md](adapters/runtime-contract.md).
 
 Independent screens are held by `VirtualDisplayHost` and `ImageReader`, which keep a `Surface` alive as separate logical displays in one Android system. Input selects a dynamic display ID explicitly, and the main-screen viewer uses the UID-restricted `taku-mirror` abstract Unix socket. Shared app data, single-instance tasks, media rendering, and conflicts between user and agent input still need case-by-case testing; an independent screen is not a separate Android VM, and not every app works on one.
 

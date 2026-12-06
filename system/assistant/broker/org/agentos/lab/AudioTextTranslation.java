@@ -14,8 +14,8 @@ final class AudioTextTranslation {
     }
     static JSONObject prepare() throws Exception {
         JSONObject c=enabled();
-        JSONObject model=AiPolicy.find(SystemAi.models(),MagpieSettings.binding("org.agentos.audio","text"),false,false);
-        return new JSONObject().put("model",model.getString("id")).put("systemRevision",c.getLong("revision"));
+        String model=SystemAiSettings.binding(SystemAi.SETTINGS,"org.agentos.audio","text",ModelConnection.model());
+        return new JSONObject().put("model",model).put("systemRevision",c.getLong("revision"));
     }
     private static String languageName(String language){return switch(language){case "zh-CN"->"Mandarin Chinese";case "ja-JP"->"Japanese";case "ko-KR"->"Korean";default->"English";};}
     static JSONObject translate(JSONObject request) throws Exception {

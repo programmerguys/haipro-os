@@ -7,15 +7,14 @@ import java.util.concurrent.*;
 /**
  * Background memory organization for the independent memory APK: graph extraction, the "current work" board and the user card.
  * Instructions and output schemas are owned here; the APK only passes a reserved token and the model choice, and the broker reads
- * that batch back from the root-only memory provider. Each run is an ephemeral, read-only turn on the existing native runtime with
- * the organizer instructions in place of the coding-agent ones and unneeded tools turned off: nothing is written to the user's
- * conversation history, and the fixed part of each request is about a third of a normal turn. Evidence is untrusted data.
+ * that batch back from the root-only memory provider. Each run is one tool-free Gemini answer through the Broker's own agy runtime
+ * ({@link AgyOneShot}): nothing is written to the user's conversation history, and the answer must be JSON matching the kind's
+ * schema. Evidence is untrusted data.
  */
 final class MemoryGen {
  static final class Gen { volatile String text=""; volatile JSONObject usage; final CompletableFuture<String> done=new CompletableFuture<>(); }
  static final Map<String,Gen> threads=new ConcurrentHashMap<>();
  static final ExecutorService worker=Executors.newSingleThreadExecutor(r->{Thread t=new Thread(r,"memory-gen");t.setDaemon(true);return t;});
- private static Set<String> models;
 
  /** Organizer threads in flight; the agent harness must not add its context to them. */
  static boolean owns(String thread){return thread!=null&&threads.containsKey(thread);}
@@ -38,87 +37,51 @@ final class MemoryGen {
   NativeBridge.Call c=new NativeBridge.Call(method,params);if(!NativeBridge.inbox.offer(c))throw new IOException("Runtime is busy. Please retry later");
   return c.result.get(seconds,TimeUnit.SECONDS);
  }
- static synchronized boolean available(String model){
-  try{if(models==null){models=new HashSet<>();JSONArray d=call("model/list",new JSONObject().put("limit",100),40).getJSONArray("data");for(int i=0;i<d.length();i++)models.add(d.getJSONObject(i).optString("model"));}return models.contains(model);}
-  catch(Exception e){return false;}
- }
 
- /** Codex features the organizer never needs: dropping them cuts the fixed part of every request by about two thirds. */
- static JSONObject lean()throws Exception{
-  JSONObject f=new JSONObject();
-  for(String k:new String[]{"shell_tool","unified_exec","multi_agent","sleep_tool","plugins","apps","skill_search","tool_suggest","view_image","image_generation","goals","code_mode_host","browser_use","computer_use","hooks","shell_snapshot","in_app_browser","remote_plugin","plugin_sharing","realtime_conversation"})f.put(k,false);
-  return new JSONObject().put("features",f).put("web_search","disabled").put("skills",new JSONObject().put("include_instructions",false));
- }
- /** The model for one organizer run. choice: "" recommended per kind, "system" the memory scene group on a Magpie connection, or a Codex model id. An unavailable chosen model falls back to the recommended one; "system" never falls back (the user asked for their own route), it fails with a reason the Memory settings show. */
+ /**
+  * The Gemini model for one organizer run. choice: "" the memory scene's model (the assistant's model unless the user chose
+  * another), "system" the same, or a Gemini model id.
+  */
  static JSONObject pick(String kind,String choice)throws Exception{
-  String rec=spec(kind).getString("model"),want=rec,source="recommended";
-  if("system".equals(choice)){String m=MagpieSettings.binding("memory","text");if(!m.isEmpty()&&ModelConnection.local()){want=m;source="system";}else throw new IOException("Configure a Magpie connection and routing group for the memory scene");}
-  else if(!choice.isEmpty()){want=choice;source="chosen";}
-  if(!want.equals(rec)&&!available(want)){if("system".equals(choice))throw new IOException("The memory scene's routing group is unavailable");want=rec;source="fallback";}
-  return new JSONObject().put("model",want).put("source",source);
+  String scene=SystemAiSettings.binding(SystemAi.SETTINGS,kind.equals("title")?"agent-ui":"memory","text",ModelConnection.model());
+  if(choice.isEmpty()||"system".equals(choice))return new JSONObject().put("model",scene).put("source",choice.isEmpty()?"recommended":"system");
+  if(!AgyAcpPolicy.validModel(choice))throw new IOException("Select an available Gemini model");
+  return new JSONObject().put("model",choice).put("source","chosen");
  }
  static JSONObject run(String kind,String input)throws Exception{return run(kind,input,"");}
- static volatile boolean swept;
- /**
-  * Organizer runs before memory 0.8 were archived rather than ephemeral, so their inputs (memory evidence, including records the
-  * user later deleted) stayed in the runtime's thread store (archived, or unarchived when archiving failed). Delete those once per broker start. They are recognized by the
-  * organizer's own first line; user conversations never start with it.
-  */
- static void sweepArchived(){
-  if(swept)return;swept=true;int deleted=0;
-  try{for(boolean archived:new boolean[]{true,false}){String cursor=null;
-   for(int page=0;page<50;page++){
-    JSONObject q=new JSONObject().put("archived",archived).put("limit",100).put("cwd","/data/local/agentos/work").put("sourceKinds",new JSONArray().put("appServer").put("cli").put("vscode").put("exec").put("unknown"));
-    if(cursor!=null)q.put("cursor",cursor);
-    JSONObject r=call("thread/list",q,40);JSONArray d=r.optJSONArray("data");
-    for(int i=0;d!=null&&i<d.length();i++){JSONObject t=d.getJSONObject(i);
-     if(t.optString("preview").startsWith("User's name: ")&&!t.optBoolean("ephemeral"))try{call("thread/delete",new JSONObject().put("threadId",t.getString("id")),30);deleted++;}catch(Exception ignored){}}
-    Object next=r.opt("nextCursor");if(!(next instanceof String)||((String)next).isEmpty())break;cursor=(String)next;
-   }}
-  }catch(Exception e){swept=false;}   // Runtime not ready; retry on the next organization pass.
-  if(deleted>0)System.err.println("memory organizer: removed "+deleted+" archived organizer threads");
- }
  static JSONObject run(String kind,String input,String choice)throws Exception{
   // Like per-record analysis, obey system AI switches. Pause/disable prevents organization; mid-run configuration changes invalidate results.
   // Conversation titles are the chat's own feature: they follow its system AI switch, not Memory's.
   String app=kind.equals("title")?"agent-ui":"memory";
   JSONObject sys=SystemAi.config();AiPolicy.allowed(sys,app);long revision=sys.getLong("revision");
-  sweepArchived();long began=android.os.SystemClock.elapsedRealtime();
+  long began=android.os.SystemClock.elapsedRealtime();
   JSONObject s=spec(kind),chosen=pick(kind,choice);String model=chosen.getString("model");
-  // Replace runtime coding instructions with organization instructions, disable unused tools, and keep evidence-bearing threads off disk.
-  JSONObject start=new JSONObject().put("cwd","/data/local/agentos/work").put("baseInstructions",s.getString("instructions")).put("ephemeral",true).put("config",lean())
-   .put("dynamicTools",new JSONArray()).put("approvalPolicy","never").put("sandbox","read-only");
-  if(available(model))start.put("model",model);
-  JSONObject started=call("thread/start",start,60);
-  String thread=started.getJSONObject("thread").getString("id"),used=started.optString("model",model);
-  Gen g=new Gen();threads.put(thread,g);long t0=System.currentTimeMillis();
+  String instructions=s.getString("instructions")+"\n\nAnswer ONLY one JSON object that validates against this JSON Schema, with no Markdown: "+s.getJSONObject("schema");
+  long t0=System.currentTimeMillis();
   try{
-   call("turn/start",new JSONObject().put("threadId",thread).put("input",new JSONArray().put(new JSONObject().put("type","text").put("text",input)))
-    .put("outputSchema",s.getJSONObject("schema")).put("effort","low").put("approvalPolicy","never").put("sandboxPolicy",new JSONObject().put("type","readOnly")),60);
-   String text=g.done.get(6,TimeUnit.MINUTES);
+   String text=GeminiDecisions.strip(AgyOneShot.complete(model,instructions,new JSONArray().put(new JSONObject().put("type","text").put("text",input)),TimeUnit.MINUTES.toMillis(6)));
    new JSONObject(text);
    SystemAi.current(app,revision);
-   SystemAi.record(app,"codex/"+used,began,"completed");
-   return new JSONObject().put("final",text).put("model",used).put("modelSource",chosen.getString("source")).put("usage",g.usage==null?JSONObject.NULL:g.usage).put("ms",System.currentTimeMillis()-t0);
-  }catch(Exception e){SystemAi.record(app,"codex/"+used,began,"failed",SystemAi.errorCode(e));throw e;}
-  finally{threads.remove(thread);try{call("thread/unsubscribe",new JSONObject().put("threadId",thread),30);}catch(Exception ignored){}}
+   SystemAi.record(app,model,began,"completed");
+   return new JSONObject().put("final",text).put("model",model).put("modelSource",chosen.getString("source")).put("usage",JSONObject.NULL).put("ms",System.currentTimeMillis()-t0);
+  }catch(Exception e){SystemAi.record(app,model,began,"failed",SystemAi.errorCode(e));throw e;}
  }
- /** For the Memory settings: Codex models the organizer can use, the recommended ones, the memory scene route, and whether that route can be used now (it needs a Magpie connection). */
+ /** For the Memory settings: the Gemini models the organizer can use and the memory scene's model. */
  static JSONObject models()throws Exception{
-  String sys=MagpieSettings.binding("memory","text");boolean ready=false;try{ready=!sys.isEmpty()&&ModelConnection.local();}catch(Exception unavailable){}
-  JSONArray out=new JSONArray();try{JSONArray d=call("model/list",new JSONObject().put("limit",100),40).getJSONArray("data");for(int i=0;i<d.length();i++){String m=d.getJSONObject(i).optString("model");if(!m.isEmpty())out.put(m);}}catch(Exception unavailable){}
-  return new JSONObject().put("models",out).put("recommended",new JSONObject().put("graph",spec("graph").getString("model")).put("board",spec("board").getString("model")).put("profile2",spec("profile2").getString("model"))).put("system",sys).put("systemReady",ready);
+  String sys=SystemAiSettings.binding(SystemAi.SETTINGS,"memory","text",ModelConnection.model());
+  JSONArray out=new JSONArray(),all=SystemAi.models();for(int i=0;i<all.length();i++)out.put(all.getJSONObject(i).getString("id"));
+  return new JSONObject().put("models",out).put("recommended",new JSONObject().put("graph",sys).put("board",sys).put("profile2",sys)).put("system",sys).put("systemReady",AgyOneShot.ready());
  }
 
  static JSONObject spec(String kind)throws Exception{
   switch(kind){
-   case "graph":return new JSONObject().put("model","gpt-6.1-sol").put("instructions",GRAPH).put("schema",graphSchema());
-   case "board":return new JSONObject().put("model","gpt-6-luna").put("instructions",BOARD).put("schema",boardSchema());
-   case "profile2":return new JSONObject().put("model","gpt-6.1-sol").put("instructions",PROFILE2).put("schema",profile2Schema());
-   case "brief":return new JSONObject().put("model","gpt-6-luna").put("instructions",BRIEF).put("schema",obj(new JSONObject().put("say",new JSONObject().put("type","boolean")).put("title",str()).put("items",strs())));
-   case "nudge":return new JSONObject().put("model","gpt-6-luna").put("instructions",NUDGE).put("schema",obj(new JSONObject().put("speak",new JSONObject().put("type","boolean")).put("text",str()).put("why",str())));
-   case "title":return new JSONObject().put("model","gpt-6-luna").put("instructions",TITLE).put("schema",obj(new JSONObject().put("title",str())));
-   case "check":return new JSONObject().put("model","gpt-6-luna").put("instructions",CHECK).put("schema",obj(new JSONObject().put("reason",str()).put("mistake",new JSONObject().put("type","boolean"))));
+   case "graph":return new JSONObject().put("instructions",GRAPH).put("schema",graphSchema());
+   case "board":return new JSONObject().put("instructions",BOARD).put("schema",boardSchema());
+   case "profile2":return new JSONObject().put("instructions",PROFILE2).put("schema",profile2Schema());
+   case "brief":return new JSONObject().put("instructions",BRIEF).put("schema",obj(new JSONObject().put("say",new JSONObject().put("type","boolean")).put("title",str()).put("items",strs())));
+   case "nudge":return new JSONObject().put("instructions",NUDGE).put("schema",obj(new JSONObject().put("speak",new JSONObject().put("type","boolean")).put("text",str()).put("why",str())));
+   case "title":return new JSONObject().put("instructions",TITLE).put("schema",obj(new JSONObject().put("title",str())));
+   case "check":return new JSONObject().put("instructions",CHECK).put("schema",obj(new JSONObject().put("reason",str()).put("mistake",new JSONObject().put("type","boolean"))));
    default:throw new IOException("Unknown memory organization type");
   }
  }

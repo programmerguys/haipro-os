@@ -28,7 +28,7 @@ final class ImageScreenSuggestion {
         ScreenSuggestionJson parsed=ScreenSuggestionJson.parse(result.getString("text"));
         JSONObject receipt=new JSONObject().put("generated",true).put("userTriggered",gate==null)
             .put("gate",gate==null?"skipped-user-request":"jev").put("model",result.getString("model"))
-            .put("systemRevision",result.getLong("revision")).put("inputMode","image").put("gateway","magpie")
+            .put("systemRevision",result.getLong("revision")).put("inputMode","image").put("gateway","agy")
             .put("elapsedMs",android.os.SystemClock.elapsedRealtime()-started).put("capturedAt",capturedAt)
             .put("imageWidth",image.getWidth()).put("imageHeight",image.getHeight());
         if(gate!=null)receipt.put("gateModel",gate.getString("model")).put("gateReceipt",gate);

@@ -16,7 +16,7 @@ final class NativeBridge {
     static boolean lockHeld() { return stateLock.isHeldByCurrentThread(); }
 
  static final class SteerNotSubmitted extends IOException { SteerNotSubmitted(){super("TURN_CHANGED");} }
- static final MagpieDecisions decisions=new MagpieDecisions();
+ static final GeminiDecisions decisions=new GeminiDecisions();
  static final class Call {
   interface Guard { void check()throws Exception; }
   final String method; JSONObject params; final CompletableFuture<JSONObject> result=new CompletableFuture<>();
@@ -337,14 +337,12 @@ final class NativeBridge {
    case "imeReplies":answer=ImeReplies.control(input,uid);break;
    case "systemAi":answer=SystemAi.control(input);break;
    case "byok":answer=byok.control(input);break;
-   case "takuAccount":answer=TakuProxyRelay.control(input);break;
    case "ui":answer=SystemAi.ui(input);break;
    case "matter":answer=MatterBridge.control(input);break;
    case "matterAudio":answer=AudioBridge.control(input);break;
    case "mainReply":answer=AgentViews.mainReplyRead(input);break;
    case "diningPollInput":answer=DiningPollInput.control(input);break;
    case "liveTask":Call live=new Call("taku/liveTask",input);if(!enqueue(live))throw new IOException("BUSY");answer=live.result.get(40,TimeUnit.SECONDS);break;
-   case "magpieSettingsChanged":MagpieSettings.schedule();answer=new JSONObject();break;
    case "agyGemini":
     if("use".equals(input.optString("action"))){
      // The switch itself is the existing connection select: refused while tasks run.

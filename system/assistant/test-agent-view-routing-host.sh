@@ -14,7 +14,6 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/NativeBridge.java \
  system/assistant/broker/org/agentos/lab/TurnStep.java \
  system/assistant/broker/org/agentos/lab/ImeReplyError.java \
- system/assistant/broker/org/agentos/lab/MagpieGatewayAuth.java \
  system/assistant/broker/org/agentos/lab/AgyGemini.java \
  system/assistant/broker/org/agentos/lab/AgyAcpRuntime.java \
  system/assistant/broker/org/agentos/lab/AgyAcpSessions.java \
@@ -47,7 +46,6 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/WorkspaceAdmissions.java \
  system/assistant/broker/org/agentos/lab/PhoneConfirmation.java \
  system/assistant/broker/org/agentos/lab/PhoneAskUser.java \
- system/assistant/broker/org/agentos/lab/TakuProxyRelay.java \
  system/assistant/broker/org/agentos/lab/PhoneSubAgents.java \
  system/assistant/broker/org/agentos/lab/AgentViewProjection.java \
  system/assistant/broker/org/agentos/lab/AgentSessionReducer.java \

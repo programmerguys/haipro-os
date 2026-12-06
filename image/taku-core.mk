@@ -43,12 +43,8 @@ _taku_core_packages := \
     taku-codex-runtime \
     taku-code-mode-host \
     taku-plugin \
-    taku-magpie-launcher \
-    taku-magpie-gate \
-    taku-magpie-runtime \
     taku-codex-license \
     taku-codex-notice \
-    taku-magpie-license \
     taku-task-result-schema \
     taku-runtime-ca-bundle
 
@@ -77,7 +73,6 @@ TAKU_NATIVE_ABI ?= arm64
 TAKU_ARM64_ONLY_PACKAGES := \
     TakuInputMethod \
     TakuAudioEngine \
-    taku-magpie-runtime \
     taku-codex-runtime \
     taku-code-mode-host \
     taku-codex-runtime-archive \

@@ -127,8 +127,7 @@ class AgentGatewayProvider : ContentProvider() {
         if (method.startsWith("composer/") || method.startsWith("workspaces/") || method.startsWith("capture/") ||
             method.startsWith("accounts/") || method.startsWith("requests/") || method.startsWith("live/") ||
             // Event bindings can start an agent turn and their log holds other apps' content: owner only, as on open access.
-            method in setOf("getWorkspaces", "openWorkspace", "assistCapture", "assistInvocation", "readTaskDetail", "manageSystemAi", "manageAssistant", "diningPoll", "events", "miniapps") ||
-            method in TakuAccountUi.ACTIONS) {
+            method in setOf("getWorkspaces", "openWorkspace", "assistCapture", "assistInvocation", "readTaskDetail", "manageSystemAi", "manageAssistant", "diningPoll", "events", "miniapps")) {
             ComposerState.userError(context!!, callerUid)?.let { return error(Bundle(), it) }
         }
         if ("nativeMatter" == method || "nativeAudio" == method) {
@@ -157,7 +156,6 @@ class AgentGatewayProvider : ContentProvider() {
                 method == AgentGatewayProtocol.COMPOSER_ATTACH -> ComposerAttachments.attach(context!!, request, extras, callerUid, callerPid)
                 method.startsWith("accounts/") -> AssistantAccounts.command(context!!, method, request, extras, challenge = true)
                 method == "manageAssistant" -> AssistantManagement.execute(context!!, request, extras)
-                method in TakuAccountUi.ACTIONS -> TakuAccountUi.execute(context!!, method, request, extras)
                 method.startsWith("requests/") -> AssistantRequests.execute(method, request, extras, trusted = true)
                 else -> execute(method, request, callerUid)
             }
@@ -234,13 +232,8 @@ class AgentGatewayProvider : ContentProvider() {
                 if (identity[0] != nativeThread) throw IOException("AUDIO_MATTER_MISMATCH")
                 return audioCommand(AgentGatewayProtocol.request("audioCommand", params.toString()))
             }
-            "readSystemAi", "setSystemAi", "bindSystemAi", "bindSystemAiModel", "reorderSystemAi", "restoreSystemAi",
-            "deleteSystemAiGroup", "manageSystemAi" ->
+            "readSystemAi", "setSystemAi", "bindSystemAiModel", "restoreSystemAi", "manageSystemAi" ->
                 return SystemAiUiBridge.execute(context!!, action, input)
-            "openMagpieManagement" -> {
-                AssistantAccounts.openMagpie(context!!)
-                return JSONObject().put("opened", true)
-            }
             "readAppPermissions", "setAppPermissionMode", "setAppPermissionScope", "resetAppPermission" ->
                 return AppPermissionUiBridge.execute(context!!, action, input)
             "readAccount" -> return AccountStatus.readWithDeviceCode()
@@ -248,11 +241,7 @@ class AgentGatewayProvider : ContentProvider() {
                 if (!AgentFrontendLauncher.openRoute(context!!, "/system-ai?section=connection")) throw IOException("AGENT_UI_UNAVAILABLE")
                 return JSONObject().put("opened", true)
             }
-            "connectChatGpt" -> return AiConnections.startChatGpt(context!!, "chatgptDeviceCode", false, true, true)
-            "cancelChatGpt" -> return AiConnections.cancelChatGpt()
             "readJev" -> return AiConnections.jevStatus(context!!)
-            "connectJev" -> return AiConnections.connectJev(context!!, input.getString("key"))
-            "enableJev" -> return AiConnections.enableJev(context!!)
             "listThreads" -> return AgentGatewayProtocol.clean(TaskRequests.control("thread/list", JSONObject()), 0) as JSONObject
             "markThreadRead" -> return TaskRequests.control("thread/activity/markRead", JSONObject().put("threadId", thread))
             "readMainThread" -> return MainThread.read(preferences())
@@ -362,11 +351,10 @@ class AgentGatewayProvider : ContentProvider() {
             }
             "pluginManager" -> return PluginManagerBridge.execute(input)
             "decide" -> {
-                // The same `jev` scene binding the Jev settings page writes (the old `jevModel` pref is migrated away).
-                // No binding: Jev was never set up (e.g. skipped in onboarding), so the card offers its setup page.
-                // A binding with the switch off: the user turned Jev off, which the card respects without asking.
+                // Never switched: Jev was not set up, so the card offers its setup. Switched off: the user
+                // turned Jev off, which the card respects without asking. Gemini answers through agy.
                 val status = AiConnections.jevStatus(context!!)
-                if (status.optString("model").isEmpty()) throw IOException("JEV_NOT_CONFIGURED")
+                if (!status.optBoolean("configured")) throw IOException("JEV_NOT_CONFIGURED")
                 if (!status.optBoolean("enabled")) throw IOException("JEV_DISABLED")
                 val model = AiConnections.jevModel(context!!)
                 if (model.isEmpty()) throw IOException("JEV_NOT_CONFIGURED")

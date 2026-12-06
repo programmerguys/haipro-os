@@ -20,7 +20,7 @@ done
 
 case "${1:-}" in
     broker-setup)
-        # Root runtimes (broker, Codex, Magpie) use /data/local/agentos/network-proxy when it
+        # Root runtimes (broker, Codex, agy) use /data/local/agentos/network-proxy when it
         # exists. Set explicitly, it survives component and image updates. It is configured
         # automatically only for the ROM's preinstalled FlClash: a system package can't be
         # replaced by an app with another signer, while a package name alone can be claimed by
@@ -44,6 +44,10 @@ case "${1:-}" in
             rm -f "$proxy" "$auto"
             log -t TakuNetwork 'Removed the automatic FlClash proxy: no preinstalled FlClash'
         fi
+        # Images before the agy-only runtime kept a local model gateway's provider keys and an
+        # older agy profile here. Nothing reads it anymore; file_contexts keeps it labeled as
+        # secret until this purge has run once after the update.
+        rm -rf /data/local/agentos/magpie
         # Retry the same product bindings at every start/OTA. No old-home fallback or
         # one-time marker: RoleController/VIMS enforce these even before this worker starts.
         home=org.agentos.agent/org.agentos.agent.home.HomeActivity

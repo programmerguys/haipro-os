@@ -38,7 +38,7 @@ Fixtures and acceptance requirements should match real use, with complexity prop
 | main assistant | Microphone button, drafts, original Agent send flow; 24kHz PCM recording, AudioTrack, native realtime protocol | Composer relies on an existing system recognizer; bundled RecognitionService only returns unavailable; existing WebSocket probe failed before reaching upstream because no local API key was available; subscription WebRTC path untested |
 | audio-translation audio layer | Media capture by selected app UID, original-audio retention/replacement, bidirectional call routing, PCM resampling, stop/recovery, isolation tests | Based on Android 16 development environment; Android 17, real WeChat/LINE, and Bluetooth need renewed acceptance |
 | audio-translation model layer | Zipformer streaming recognition, Kokoro synthesis, fal captions/live translated audio, text translation, voice catalog, switchable pipelines | Current “local voice” path still translates text online; public videos had recognition errors; candidate models cannot immediately become defaults |
-| main system AI | Taku AI settings, existing account/Magpie/model management, app authorization, call status | Public generation interface currently centers on text/images, not an audio-stream interface |
+| main system AI | Taku AI settings, Gemini (agy) account/model management, app authorization, call status | Public generation interface currently centers on text/images, not an audio-stream interface |
 | main JS SDK / CLI | `TakuClient.call`, `taku/0.1` JSON requests/responses, method registry, ADB/device transport | Currently only three read-only device methods; parameter validation rejects nonempty params; events have only a schema, no subscription transport; no audio methods |
 
 The latest experiment used the same 12-second public-video audio, three rounds per pipeline:
@@ -386,7 +386,7 @@ Old fal development host `.env.local` / `FAL_KEY` and relays remain only for old
 
 #### Early BYOK settings implementation (2026-10-27)
 
-Taku AI adds native “BYOK · Bring your own API key,” supporting add/replace/remove for fal and OpenRouter. OpenRouter reuses pinned Magpie provider/keys APIs to read existing services and update the selected key without overwriting models/routes. Adding a service does not switch the assistant connection automatically.
+Taku AI adds native “BYOK · Bring your own API key,” supporting add/replace/remove for fal (speech) and Gemini Live audio keys. Text and image models run on the user's Gemini subscription through agy; adding a key does not switch the assistant connection.
 
 The Taku AI top-level page adds “fal voice model” beside text/image models, defaulting to Kotoba STS with Grok Voice optional. Without a fal key it is disabled and rejects changes; returning from BYOK refreshes automatically. Model preference is saved independently and survives key replacement/deletion.
 
@@ -524,7 +524,7 @@ fal uses manually configured keys in Taku AI and direct device Kotlin adapters. 
 
 - Main assistant voice paths: [dictation](../system/agent-app/src/chat/useDictation.ts), [continuous conversation](../system/agent-app/src/chat/useLiveTalk.ts), and [historical voice acceptance](archive/native-codex-implementation-2026-10-15.md).
 - main: [Taku AI](../system/ai/README.md), [system surfaces](../system/surfaces/README.md), [engineering standards](standards.md), [Android 17 / 1.0.1 device-version acceptance](reviews/versioning-2026-10-26/README.md).
-- Magpie used by existing system AI/OpenRouter: [device gateway/credentials](../adapters/magpie-runtime/README.md), [device startup configuration](../adapters/magpie-runtime/magpie), [existing model connections](../system/assistant/broker/org/agentos/lab/ModelConnection.java).
+- System AI model runtime (Gemini through agy): [runtime contract](../adapters/runtime-contract.md), [existing model connections](../system/assistant/broker/org/agentos/lab/ModelConnection.java).
 - Developer entries: [protocol/event status](protocol.md), [JS SDK](../sdk/client.mjs), [current method registry](../core/methods.json), [extensible system](extensibility.md), [React/WebView scope](../tooling/app-kit/README.md).
 - Reference branch: `system/call-translation/README.md`, `src/org/taku/calltranslation/`, and `tests/native-speed/README.md` in `audio-translation@d95c8f9`; not migrated into this branch yet, so avoid same-path links mistakenly pointing to local caches.
 - Android materials checked: 2026-10-26. Official documentation describes platform constraints; actual support still needs matching TakuOS builds/device acceptance.

@@ -64,7 +64,7 @@ final class PhoneGestures {
     static void cancelAll() {}
 }
 final class WorkspaceExecutionRuntime {static void initialize() {}}
-final class MagpieDecisions { JSONObject control(JSONObject input) { return new JSONObject(); } }
+final class GeminiDecisions { JSONObject control(JSONObject input) { return new JSONObject(); } }
 final class HarnessCatalog {
     static File apk() { return new File("unused-host-test.apk"); }
     static JSONObject replyContract() { return new JSONObject(); }
@@ -210,11 +210,6 @@ final class WorkspaceJevClose {
 final class PhoneAppCatalog {static JSONObject requireLaunchable(String pkg){return new JSONObject();}}
 final class PluginCreator {static JSONObject catalogAdd(java.nio.file.Path path){return new JSONObject();}}
 final class SkillCredentials {static JSONObject control(JSONObject input){return new JSONObject();}}
-final class MagpieSettings {
-    static void schedule() {}
-    static void migrate() { throw new AssertionError("Magpie migration is outside this routing test"); }
-    static void sync() { throw new AssertionError("Magpie sync is outside this routing test"); }
-}
 
 /** These tests route phone tools; unrelated credential endpoints must not execute. */
 final class ByokProviders {

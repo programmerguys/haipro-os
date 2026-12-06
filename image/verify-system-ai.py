@@ -80,8 +80,8 @@ def validate_saved(archive, report, handoff, lock, descriptor, run_sha, entries,
     components = report.get('components', {})
     component_versions = descriptor.get('sourceRepair', {}).get('versions', handoff['versions'])
     required = {'app/TakuInputMethod/TakuInputMethod.apk', 'priv-app/TakuAssistant/TakuAssistant.apk',
-                'priv-app/TakuMemory/TakuMemory.apk', 'framework/agentos-task-broker.jar', 'bin/magpie',
-                'bin/taku-runtime-start', 'etc/init/taku-magpie.rc', 'etc/init/taku-runtime.rc', 'bin/magpie-runtime'}
+                'priv-app/TakuMemory/TakuMemory.apk', 'framework/agentos-task-broker.jar',
+                'bin/taku-runtime-start', 'etc/init/taku-runtime.rc'}
     if component_versions['assistant'] >= 73:
         required |= {'framework/agentos-virtual-display.jar', 'bin/phone-display', 'priv-app/TakuSurfaces/TakuSurfaces.apk'}
     if component_versions['assistant'] >= 79:

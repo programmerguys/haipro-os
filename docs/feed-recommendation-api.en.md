@@ -21,7 +21,7 @@ The Provider's export declaration and runtime authorization both apply. See the 
 | --- | --- | --- |
 | `feed/publish` | `{"card":{…}}` | Recommendations that need updates. The same ID replaces the whole card; returns `id` and `replaced` |
 | `feed/generate` | `{"card":{…}}` | Import a complete card, validate its body, and create a new ID without a model call |
-| `feed/generate` | `{"prompt":"…"}` | Generate a layout from verified facts using the device's configured Magpie `generateUi` route |
+| `feed/generate` | `{"prompt":"…"}` | Generate a layout from verified facts through the Broker's `generateUi`, which runs on Gemini (agy) |
 
 Each `generate` creates `agent-generated:<uuid>`, assigns `createdAt`, `rank`, and `pinned:false`, and returns the new ID. Prompt generation also returns the actual `model`. Use `publish` for recurring updates. All publication paths set `source.id` to `agent`, the current source classification; the calling UID determines access.
 

@@ -26,7 +26,7 @@ public final class ComposerDeliveryTest {
     private static void testSteer(Path files, boolean active) throws Exception {
         Context context = new Context(files.toFile());
         SharedPreferences prefs = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE);
-        check(prefs.edit().putString("modelConnectionMode", "magpie").commit(), "select the Magpie connection");
+        check(prefs.edit().putString("modelConnectionMode", "agy_acp").commit(), "select the Gemini connection");
         String thread = UUID.randomUUID().toString();
         String text = "What is on the menu?";
         Path image = Files.createDirectories(files.resolve("composer-attachments")).resolve("menu.jpg");

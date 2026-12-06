@@ -54,7 +54,7 @@ final class NotebookXSourceLookup {
             return thread;
         });
         try {
-            JSONObject response = executor.submit(() -> SystemAi.http("/v1/responses", request))
+            JSONObject response = executor.submit(() -> SystemAi.responses(request))
                     .get(SEARCH_SECONDS, TimeUnit.SECONDS);
             Set<String> urls = searchCandidates(response, evidence, zone, capturedAt);
             // An unchecked candidate at the same author and minute could be a second match.

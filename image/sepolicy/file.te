@@ -2,5 +2,4 @@ type taku_data_file, file_type, data_file_type, core_data_file_type, mlstrustedo
 type taku_secret_file, file_type, data_file_type, core_data_file_type;
 type taku_netguard_exec, system_file_type, exec_type, file_type;
 type taku_runtime_exec, system_file_type, exec_type, file_type;
-type taku_magpie_exec, system_file_type, exec_type, file_type;
 type taku_codex_exec, system_file_type, exec_type, file_type;

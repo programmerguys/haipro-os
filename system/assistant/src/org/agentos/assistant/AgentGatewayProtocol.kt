@@ -50,18 +50,17 @@ internal class AgentGatewayProtocol private constructor() {
             "readTaskDetail", "workspaces/list", "workspaces/apps", "workspaces/launch", "workspaces/configure", "workspaces/release", "workspaces/preview", "workspaces/open", "manageSystemAi",
             "workspaces/pause", "workspaces/takeControl", "workspaces/input", "workspaces/returnAndResume", "workspaces/addRequirement", "workspaces/executionStatus",
             "capture/read", "capture/accept", "capture/dismiss", "capture/request", "capture/openConversation", "manageAssistant",
-            "accounts/read", "accounts/refresh", "accounts/login", "accounts/cancel", "accounts/openMagpie", "accounts/keys", "accounts/removeKey", "accounts/saveKey",
+            "accounts/read", "accounts/refresh",
             "accounts/agyRead", "accounts/agyRefresh", "accounts/agySignIn", "accounts/agyCancel", "accounts/agyCode", "accounts/agyUse",
             "requests/list", "requests/read", "requests/respond", "requests/submit", "requests/cancel",
             "decide", "generateUi", "mainReply", "diningPoll", "panels", "cardView", "readMatter", "subscribeMatter", "unsubscribeMatter", "dispatchMatter", "analyzeCameraFrame", "audioCapabilities", "audioCommand",
-            "readSystemAi", "setSystemAi", "bindSystemAi", "bindSystemAiModel", "reorderSystemAi", "restoreSystemAi", "deleteSystemAiGroup", "openMagpieManagement", "pluginManager", "readAccount", "openAssistantConnection",
-            "takuAccountRead", "takuAccountLogin", "takuAccountGoogle", "takuAccountCancel", "takuAccountRefresh", "takuAccountLogout", "takuAccountClearExpired",
+            "readSystemAi", "setSystemAi", "bindSystemAiModel", "restoreSystemAi", "pluginManager", "readAccount", "openAssistantConnection",
             "readAppPermissions", "setAppPermissionMode", "setAppPermissionScope", "resetAppPermission", "events", "miniapps",
             COMPOSER_READ, COMPOSER_WRITE, COMPOSER_IMPORT, COMPOSER_MOVE, COMPOSER_RECEIPT, COMPOSER_ATTACH,
             COMPOSER_REMOVE, COMPOSER_PLUGIN_ADD, COMPOSER_PLUGIN_REMOVE, COMPOSER_QUOTE_SET, COMPOSER_QUOTE_CLEAR, COMPOSER_OPTIONS_READ, COMPOSER_OPTIONS_WRITE, COMPOSER_SUBMIT, COMPOSER_SETTLE, COMPOSER_RELEASE,
             COMPOSER_HANDOFF, COMPOSER_RESTORE, COMPOSER_RESTORE_TASK, COMPOSER_CREATE_THREAD, COMPOSER_PRESERVE_DRAFT,
             LIVE_TASK_READ, LIVE_TASK_REPLACE, LIVE_TASK_CANCEL,
-            "connectChatGpt", "cancelChatGpt", "readJev", "connectJev", "enableJev")
+            "readJev")
         /**
          * What the Proactivity page and the chat's proposal cards do on the event bus's user surface
          * (`proactiveEvents`, the open-access `events/<operation>` calls). Producing events and purging
@@ -294,7 +293,7 @@ internal class AgentGatewayProtocol private constructor() {
                 "workspaces/list", "workspaces/apps", "workspaces/launch", "workspaces/configure", "workspaces/release", "workspaces/preview", "workspaces/open", "manageSystemAi" -> return input
                 "workspaces/pause", "workspaces/takeControl", "workspaces/input", "workspaces/returnAndResume", "workspaces/addRequirement", "workspaces/executionStatus" -> return input
                 "capture/read", "capture/accept", "capture/dismiss", "capture/request", "capture/openConversation",
-                "accounts/read", "accounts/refresh", "accounts/login", "accounts/cancel", "accounts/openMagpie", "accounts/keys", "accounts/removeKey", "accounts/saveKey",
+                "accounts/read", "accounts/refresh",
                 "accounts/agyRead", "accounts/agyRefresh", "accounts/agySignIn", "accounts/agyCancel", "accounts/agyCode", "accounts/agyUse" -> return input
                 "manageAssistant", "requests/list", "requests/read", "requests/respond", "requests/submit", "requests/cancel" -> return input
                 "pluginManager" -> java.util.Set.of("operation", "argument", "name", "arguments")
@@ -302,18 +301,12 @@ internal class AgentGatewayProtocol private constructor() {
                 "generateUi" -> java.util.Set.of("requestId", "instructions", "prompt", "catalogVersion")
                 "panels", "cardView", "events", "miniapps" -> java.util.Set.of("operation", "args")
                 "setSystemAi" -> java.util.Set.of("enabled")
-                "bindSystemAi" -> java.util.Set.of("scene", "group")
                 "bindSystemAiModel" -> java.util.Set.of("scene", "model")
-                "reorderSystemAi" -> java.util.Set.of("group", "members")
                 "restoreSystemAi" -> java.util.Set.of("undo")
-                "deleteSystemAiGroup" -> java.util.Set.of("group")
                 "readAppPermissions" -> java.util.Set.of("query")
                 "setAppPermissionMode" -> java.util.Set.of("mode", "allowRootInYolo")
                 "setAppPermissionScope" -> java.util.Set.of("packageName", "scope", "allowed")
                 "resetAppPermission" -> java.util.Set.of("packageName")
-                "connectJev" -> java.util.Set.of("key")
-                // The password is the secret field's descriptor, never a JSON field.
-                "takuAccountLogin" -> java.util.Set.of("email")
                 else -> java.util.Set.of()
             }
             val keys = input.keys()
@@ -339,7 +332,6 @@ internal class AgentGatewayProtocol private constructor() {
                             input.optString("source") != "home" || !input.has("allocationId")))
                     throw IOException("INVALID_WORKSPACE_ACTION")
             }
-            if (action == "takuAccountLogin") text(input, "email", 320)
             if (action == "decide") decision(input)
             if (action == "generateUi") {
                 text(input, "instructions", 60_000)
@@ -410,7 +402,6 @@ internal class AgentGatewayProtocol private constructor() {
                     nonnegativeInteger(cursor, "afterSeq")
                 }
             }
-            if (action == "connectJev") text(input, "key", 4096)
             if (action == "openSettings" && !java.util.Set.of("models", "system", "workspaces", "account").contains(input.optString("page", "models")))
                 throw IOException("INVALID_SETTINGS_PAGE")
             if (action == "pluginManager") {

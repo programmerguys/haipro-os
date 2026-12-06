@@ -1,8 +1,8 @@
 /**
  * Gemini for the main assistant, direct: Taku runs Google's Antigravity CLI from a trusted system
- * path in its default ACP mode (`agy acp`), with its own Google sign-in in a private profile. No
- * Magpie or Codex is involved in this lane. This is the view of `accounts/agyRead` the Accounts page
- * shows; the broker owns the state.
+ * path in its default ACP mode (`agy acp`), with its own Google sign-in in a private profile. This
+ * is the only model runtime. This is the view of `accounts/agyRead` the Accounts page shows; the
+ * broker owns the state.
  */
 
 /** A model or thought level the ACP session offered. */

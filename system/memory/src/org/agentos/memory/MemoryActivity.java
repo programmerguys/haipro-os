@@ -250,11 +250,11 @@ public final class MemoryActivity extends Activity {
   JSONArray a=r.getJSONArray("models");JSONObject rec=r.getJSONObject("recommended");String sys=r.optString("system");
   String[] labels=new String[a.length()+2];String[] values=new String[a.length()+2];
   labels[0]=s(R.string.organize_model_recommended_detail,rec.optString("graph"),rec.optString("board"));values[0]="";
-  // Following Taku AI requires the memory route group on Magpie, without fallback. Mark unavailability before selection to avoid repeated interrupted organization.
+  // Following Taku AI needs Gemini (agy) signed in. Mark unavailability before selection to avoid repeated interrupted organization.
   boolean sysReady=r.optBoolean("systemReady",true);
   labels[1]=sysReady?s(R.string.organize_model_system_detail,modelName(sys)):s(R.string.organize_model_system_unavailable,modelName(sys));values[1]="system";
   for(int i=0;i<a.length();i++){labels[i+2]=a.getString(i);values[i+2]=a.getString(i);}
-  new AlertDialog.Builder(this).setTitle(s(R.string.organize_model)).setItems(labels,(d,n)->{if(n==1&&!sysReady){message(s(R.string.organize_model_system_needs_magpie));return;}try{store.configure(new JSONObject().put("organizeModel",values[n]));render();}catch(Exception e){message(e.getMessage());}}).setNegativeButton(s(R.string.cancel),null).show();
+  new AlertDialog.Builder(this).setTitle(s(R.string.organize_model)).setItems(labels,(d,n)->{if(n==1&&!sysReady){message(s(R.string.organize_model_system_needs_gemini));return;}try{store.configure(new JSONObject().put("organizeModel",values[n]));render();}catch(Exception e){message(e.getMessage());}}).setNegativeButton(s(R.string.cancel),null).show();
  }catch(Exception e){message(s(R.string.catalog_invalid));}});}
  void rename(){EditText name=new EditText(this);name.setText(store.userName().equals("我")?"":store.userName());name.setHint(s(R.string.your_name_hint));name.setSingleLine(true);name.setFilters(new InputFilter[]{new InputFilter.LengthFilter(20)});LinearLayout box=ui.col();box.setPadding(dp(22),dp(8),dp(22),0);box.addView(name);
   new AlertDialog.Builder(this).setTitle(s(R.string.your_name)).setMessage(s(R.string.your_name_help)).setView(box).setPositiveButton(s(R.string.save),(d,w)->{try{store.configure(new JSONObject().put("userName",name.getText().toString()));render();}catch(Exception e){message(e.getMessage());}}).setNegativeButton(s(R.string.cancel),null).show();}

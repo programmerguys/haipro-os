@@ -176,7 +176,7 @@ final class AgyAcpChat {
     /** Restarts the agent when no turn uses it, so it re-reads its profile (after a sign-in). */
     static void restartIdle() { AgyAcpRuntime r = runtime(); if (!r.anyRunning()) r.close(); }
 
-    /** The connection page's view of the direct lane (no Magpie or Codex state). */
+    /** The connection page's view of the agy lane (no Codex state). */
     static JSONObject connectionView() {
         try {
             JSONObject known = AgyGemini.cached();

@@ -4,7 +4,7 @@ The input method remains at feature version 0.4.0. The assistant migration incre
 
 ## Build inputs
 
-`TakuInputMethod` uses `android_app_import` to preinstall into `system_ext/app`. It retains its independent signature and UID, without platform signing, shared system UID, or network permission. Assistant, Broker, Memory, and the Magpie startup wrapper still build from existing Soong product modules. IA_SETTINGS metadata supplies the system-settings home entry without a separate Android Settings modification.
+`TakuInputMethod` uses `android_app_import` to preinstall into `system_ext/app`. It retains its independent signature and UID, without platform signing, shared system UID, or network permission. Assistant, Broker, and Memory still build from existing Soong product modules. IA_SETTINGS metadata supplies the system-settings home entry without a separate Android Settings modification.
 
 ```sh
 TAKU_IME_ROM_PREINSTALL=1 bash system/inputmethod/build.sh
@@ -36,14 +36,14 @@ python3 system/ai/verify-rom.py path/to/target-files.zip \
 
 Checks cover the pinned IME bytes, the Assistant and Agent pair's package names, version codes, signing compatibility, Manifest entries and DEX definitions, and the Memory version. They also cover Broker shared-AI classes, native files and symlinks, startup files, and exclusion of private runtime state. Verify cold startup and real suggestions on the booted device.
 
-Existing `taku_broker` and `taku_magpie` init services start at `sys.boot_completed=1`, retaining userdebug's su domain. This change only creates the root-owned 0700 AI configuration directory; it adds no production SELinux domain or elevated IME permissions. Startup wrappers restore loopback-gateway UID rules and use existing phone sign-in from the original `CODEX_HOME`. ROM contains no account tokens, provider keys, management keys, or preset personal model configuration.
+The existing `taku_broker` init service starts at `sys.boot_completed=1` in its enforcing `taku_broker` domain and launches agy (Gemini) as its own child. This change only creates the root-owned 0700 AI configuration directory; it adds no SELinux domain or elevated IME permissions. ROM contains no account tokens, provider keys, management keys, or preset personal model configuration.
 
 ## Reboot acceptance
 
 After reboot, do not run development `deploy-ai.py` or repair mounts to supply missing services. Verify these facts before real-model and keyboard regressions:
 
 - Active IME, Assistant, and Memory APKs come from read-only `system_ext`, with versions matching image artifacts; IME remains default.
-- Broker/Magpie wrappers have no shadowing file bind mounts or overlays, match new-image receipts, and start through init independently.
+- Broker startup files have no shadowing file bind mounts or overlays, match new-image receipts, and start through init independently.
 - Global SELinux remains Enforcing. Configuration directories/files retain root 0700/0600, and prior system models/app switches persist.
 - IME and Memory follow system image/text models. Real image requests return strict JSON in the original candidate bar; ordinary tap fills directly, and typing cancels.
 - Boot gateway permission rules work. Temporary test sources, rotation, theme, and test APKs are restored/cleaned afterward.

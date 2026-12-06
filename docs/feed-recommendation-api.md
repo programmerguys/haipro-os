@@ -21,7 +21,7 @@ Provider 的公开声明与调用时授权共同生效。完整策略见[权限�
 | --- | --- | --- |
 | `feed/publish` | `{"card":{…}}` | 推荐持续更新。同 ID 替换整张卡片，返回 `id`、`replaced` |
 | `feed/generate` | `{"card":{…}}` | 导入完整卡片，校验主体后创建新 ID，无模型调用 |
-| `feed/generate` | `{"prompt":"…"}` | 用已核实的事实生成布局，调用设备配置的 Magpie `generateUi` 路由 |
+| `feed/generate` | `{"prompt":"…"}` | 用已核实的事实生成布局，经 Broker 的 `generateUi` 用 Gemini（agy）生成 |
 
 `generate` 每次创建 `agent-generated:<uuid>`，重设 `createdAt`、`rank`、`pinned:false`，并返回新 ID，描述生成还返回实际 `model`。更新推荐通常选 `publish`。所有发布入口将 `source.id` 写为 `agent`，这个字段表示当前来源分类；真实访问权限由调用 UID 决定。
 

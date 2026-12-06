@@ -1,82 +1,56 @@
 # System AI settings: current data contract and integration status
 
-This describes the current, interim data layer for system AI settings.
+System AI (input method, Memory, screen understanding, Jev decisions, Notebook filing and
+other app scenes) runs on the user's Gemini subscription through Google's Antigravity CLI
+(`agy acp`). The task service (Broker) starts agy itself from a trusted path and opens a
+one-shot ACP session per request; there is no separate model gateway, provider list,
+routing group or API key for text and image models.
 
 ## Current values
 
-All four values are JSON strings in `Settings.Global`; a `settings put` replaces
-the **entire value**, not an individual entry. Read the latest value before an
-edit and preserve unrelated entries. The task service projects them to the private
-Magpie `providers.json` and retries a projection if the values change during
-its snapshot checks.
+All values live in `Settings.Global`; a `settings put` replaces the **entire value**,
+not an individual entry. Read the latest value before an edit and preserve unrelated
+entries.
 
 | Key | Shape | Meaning |
 | --- | --- | --- |
-| `taku_magpie_providers` | array of provider objects | Public provider configuration. `id` identifies the provider; optional `credentialRef` references the private credential store. |
-| `taku_magpie_models` | object keyed by provider ID | Selected model arrays, projected into the corresponding provider's `models`. |
-| `taku_magpie_groups` | array of group objects | Magpie routing groups, with `id`, `name`, `members` and `routing`. |
-| `taku_magpie_scene_bindings` | object keyed by scene ID | Values are `group/<id>`. Built-in scenes include `assistant`, `jev`, `memory.text`, `ime.vision` and `screen`; preserve other app-specific keys. |
+| `taku_ai_enabled` | `1` / `0` | Master switch for system AI. |
+| `taku_ai_audio_enabled` | `1` / `0` | Audio features switch. |
+| `taku_ai_app_<app>` | `1` / `0` | Per-app switch. |
+| `taku_system_ai_config` | JSON object | `{"version":2,"scenes":{"<scene>":"<Gemini model id>"},"updated_at":…,"updated_by":…}`. A scene that is absent (or holds a value that is not a Gemini model id, such as one written by an older build) follows the assistant's default Gemini model. |
 
-Credentials, headers, tokens, URL userinfo and URL query parameters must never
-be put in Settings. The current `credentialRef` names a store private to the task service;
-there is **no supported general UI API yet** to create or update credentials.
-The UI must not invent one or expose values from `providers.json`. The existing
-legacy credential import is a narrowly scoped task service operation, not a
-general editor.
+Scene ids are stable: `assistant`, `memory.text`, `ime.text`, `ime.vision`, `screen`,
+`agent-ui.text`, `org.agentos.audio.text`, `org.agentos.notebook.filing`, and other
+app-specific `<app>.<role>` keys; preserve keys you do not own.
 
-Scene bindings reference group IDs, and model group members use the model IDs
-returned by the actual Magpie catalog. A group can be absent or its models can
-be unavailable; show that state instead of silently selecting a replacement.
-The task service retains the existing Memory binding when migration encounters a
-conflicting `taku-memory-jev` group.
+Credentials, headers and tokens must never be put in Settings. agy keeps its own Google
+sign-in in its private profile `/data/local/agentos/acp/home` (SELinux `taku_secret_file`,
+readable only by the task service); Taku never reads or copies it.
 
-## Agent (acp) providers
+## Task service operations
 
-A provider with an `acp` object is answered by Magpie running an Agent Client
-Protocol agent, today Google's Antigravity CLI (`agy acp`) for Gemini. Magpie
-runs as root and Settings is shell-writable, so the projection to
-`providers.json` includes such a provider only when `acp` has no keys beyond
-`binary`, `home`, `appDataDir`, `cwd` and `search`, its `binary` is empty or
-inside a system `bin` directory or `/data/local/agentos/acp/bin/`, its
-`home`/`cwd` stay under `/data/local/agentos/magpie/` or `/data/local/agentos/acp/`,
-and it carries no `env`. Taku manages one such provider, `taku-agy`
-(`AgyGemini`, `AgyAcpPolicy`); agy keeps its own Google sign-in in its profile
-and no credential is stored in Settings or `taku-credentials.json`.
+Apps call the Broker's `systemAi` op rather than writing Settings directly:
+
+* `read` returns the switches and per-app settings plus `models` (the Gemini models agy
+  reports, each `{id,name,kind:"generation",imageInput:true,textInput:true}`),
+  `connected` (agy installed and signed in), `scenes` (scene → model id, or empty to follow
+  the default) and `defaultModel` (the assistant's Gemini model).
+* `bindScene` `{scene, model}` binds a scene to a model; `model: ""` makes it follow the
+  default again. Invalid scene ids and model ids are rejected (`INVALID_SCENE`,
+  `INVALID_MODEL`).
+* `generate`, `agentAction`, `resolve`, `notebookFile`, `resolveSocialSource` and
+  `configure` keep their request shapes and run on Gemini through agy.
+
+Errors surfaced to apps: `AGY_NOT_INSTALLED`, `AGY_SIGN_IN_REQUIRED`, other `AGY_*` codes
+from the ACP runtime, and `MODEL_UNAVAILABLE`.
 
 ## Known gaps
 
-* The pinned upstream Magpie runtime still writes its private file directly.
-  Its management UI/CLI edits can be overwritten by the Settings projection.
-  Provider, model and group changes made there are therefore not a working
-  Settings-backed write API. No updated runtime asset is published yet.
 * Settings provides atomic replacement of one key, not an atomic transaction or
-  compare-and-swap across these keys. The task service reads twice and checks again
-  before projecting, but cannot detect a change after the final check, an ABA
-  change, or a writer paused between multiple key updates. Concurrent read/modify/
-  write on one key can also lose updates. There is no concurrency safety, so avoid
-  concurrent editing until a shared writer protocol is implemented.
-* No stable cross-process revision or credential mutation interface is defined
-  yet. Treat this document as the current read contract, and coordinate before
-  implementing writes that require multi-key atomicity.
+  compare-and-swap across keys. Concurrent read/modify/write on
+  `taku_system_ai_config` can lose updates; prefer `systemAi/bindScene`, which the task
+  service serializes.
+* Model availability comes from agy at request time. A scene bound to a model the
+  account no longer offers fails with `MODEL_UNAVAILABLE` instead of silently switching.
 
-## Concurrency constraints on the proposed single-key protocol
-
-Moving the four values into one JSON value makes each replacement atomic, but
-`settings get` followed by `settings put` is not compare-and-swap.
-Android's `settings` command
-offers no expected-version argument, so a retry loop around these calls cannot
-detect every conflict. A real CAS needs a shared serialization authority used
-by every writer, or an atomic conditional-write operation in the provider.
-
-The unmodified Magpie process also writes `providers.json` independently. A
-file observer reports writes after they occur; checking a hash and then renaming
-a projection cannot prevent a Magpie write between the check and rename from
-being overwritten. Hash, projected version and current Settings version alone
-also do not establish the order of two independently completed writes during a
-task service outage. A concurrency and recovery contract therefore needs both a
-defined ordering/conflict policy and coordination at the file-write boundary,
-or must explicitly preserve and surface ambiguous conflicts instead of claiming
-lossless last-writer-wins behavior.
-
-GUI and CLI checks must be repeated against the modified runtime and final
-interface.
+GUI and CLI checks must be repeated against the final runtime and interface.

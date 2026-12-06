@@ -17,9 +17,8 @@ class SepolicyContractTests(unittest.TestCase):
             text = path.read_text(encoding='utf-8')
             self.assertNotRegex(text, r'(?m)^\s*permissive\b', path.name)
             self.assertNotIn('u:r:su:s0', text, path.name)
-        for rc in (ROOT / 'image/runtime/taku-runtime.rc', ROOT / 'adapters/magpie-runtime/taku-magpie.rc'):
-            text = rc.read_text(encoding='utf-8')
-            self.assertNotIn('u:r:su:s0', text, rc.name)
+        text = (ROOT / 'image/runtime/taku-runtime.rc').read_text(encoding='utf-8')
+        self.assertNotIn('u:r:su:s0', text)
 
     def test_android17_platform_apps_use_platform_app_all(self):
         """Android 17 splits targetSdk<=36 platform-signed apps into platform_app_36."""
@@ -88,6 +87,7 @@ class SepolicyContractTests(unittest.TestCase):
 
         fc = (SEPOLICY_DIR / 'file_contexts').read_text(encoding='utf-8')
         for secret_dir in (
+            r'/data/local/agentos/acp(/.*)?',
             r'/data/local/agentos/magpie(/.*)?',
             r'/data/local/agentos/ai/credentials(/.*)?',
             r'/data/local/agentos/private(/.*)?',
@@ -103,9 +103,9 @@ class SepolicyContractTests(unittest.TestCase):
         self.assertIn('domain_auto_trans(taku_broker, taku_codex_exec, taku_agent_worker)', worker)
         self.assertIn('neverallow { taku_agent_worker taku_system_app } taku_secret_file:', worker)
         self.assertIn('neverallow taku_agent_worker taku_system_app:unix_stream_socket connectto;', worker)
-        # No allow rule in any non-broker/magpie policy may reference taku_secret_file.
+        # No allow rule outside the broker policy may reference taku_secret_file.
         for path in sorted(SEPOLICY_DIR.glob('*.te')):
-            if path.name in ('file.te', 'taku_broker.te', 'taku_magpie.te'):
+            if path.name in ('file.te', 'taku_broker.te'):
                 continue
             for index, raw in enumerate(path.read_text(encoding='utf-8').splitlines(), 1):
                 line = raw.split('#', 1)[0].strip()
@@ -114,7 +114,7 @@ class SepolicyContractTests(unittest.TestCase):
                 self.assertNotIn(
                     'taku_secret_file',
                     line,
-                    f'{path.name}:{index} must not allow taku_secret_file outside taku_broker/taku_magpie',
+                    f'{path.name}:{index} must not allow taku_secret_file outside taku_broker',
                 )
         # Broker must transition (not execute_no_trans) Codex binaries.
         broker = self.read_te('taku_broker.te')
@@ -122,21 +122,11 @@ class SepolicyContractTests(unittest.TestCase):
         self.assertIn('r_dir_file(taku_broker, taku_agent_worker)', broker)
         self.assertIn('allow taku_broker taku_agent_worker:process', broker)
         self.assertIn('allow taku_broker taku_secret_file:dir create_dir_perms;', broker)
-        self.assertIn('allow taku_magpie taku_secret_file:dir create_dir_perms;', self.read_te('taku_magpie.te'))
 
         runtime_rc = (ROOT / 'image/runtime/taku-runtime.rc').read_text(encoding='utf-8')
         restore_idx = runtime_rc.index('restorecon_recursive /data/local/agentos')
-        for d in ('/data/local/agentos/magpie', '/data/local/agentos/ai/credentials', '/data/local/agentos/private'):
+        for d in ('/data/local/agentos/acp', '/data/local/agentos/ai/credentials', '/data/local/agentos/private'):
             self.assertIn(f'mkdir {d} 0700 system system', runtime_rc[:restore_idx])
-
-        self.assertRegex(
-            fc,
-            r'/\(system_ext\|system/system_ext\)/bin/taku-magpie-gate\s+u:object_r:taku_magpie_exec:s0',
-        )
-        magpie_rc = (ROOT / 'adapters/magpie-runtime/taku-magpie.rc').read_text(encoding='utf-8')
-        self.assertRegex(magpie_rc, r'service taku_magpie\b[\s\S]*?\bgroup 2950 system inet\b')
-        self.assertIn('rm /data/local/agentos/magpie/gateway.key', magpie_rc)
-        self.assertIn('allow taku_magpie proc_net_tcp_udp:file r_file_perms;', self.read_te('taku_magpie.te'))
 
         # P1-4: ADB shell direct display access while locked out of secrets and token socket.
         display = self.read_te('taku_display.te')
@@ -165,16 +155,38 @@ class SepolicyContractTests(unittest.TestCase):
         self.assertNotIn('OsConstants.O_TRUNC', display_host)
         self.assertNotIn('shareWithShell(DIR, 0770,', display_host)
 
-        # P1-6: Broker strips TAKU_MAGPIE_KEY from Codex worker and routes via MagpieWorkerRelay.
-        codex_server = (ROOT / 'system/assistant/broker/org/agentos/lab/CodexAppServer.java').read_text(encoding='utf-8')
-        model_conn = (ROOT / 'system/assistant/broker/org/agentos/lab/ModelConnection.java').read_text(encoding='utf-8')
-        self.assertIn('builder.environment().remove("TAKU_MAGPIE_KEY")', codex_server)
-        self.assertIn('TAKU_MAGPIE_WORKER_TOKEN', codex_server)
-        self.assertIn('MagpieWorkerRelay.shared()', codex_server)
-        self.assertNotIn('MagpieGatewayAuth.waitForToken', codex_server)
-        self.assertIn('MagpieWorkerRelay.BASE_URL', model_conn)
-        self.assertIn('"TAKU_MAGPIE_WORKER_TOKEN"', model_conn)
+        # agy (Antigravity CLI ACP) is the only model runtime. The Broker starts it as its own child,
+        # so it runs in taku_broker (net_domain, system UID) and keeps its Google sign-in in the
+        # broker-only /data/local/agentos/acp tree, never in worker/app-readable taku_data_file.
+        self.assertIn('net_domain(taku_broker)', broker)
+        self.assertIn('allow taku_broker { zygote_exec shell_exec toolbox_exec system_file taku_runtime_exec }:file', broker)
+        policy = (ROOT / 'system/assistant/broker/org/agentos/lab/AgyAcpPolicy.java').read_text(encoding='utf-8')
+        self.assertIn('"/system_ext/bin/agy"', policy)
+        self.assertIn('"/data/local/agentos/acp/home"', policy)
+        self.assertNotRegex(fc, r'(?m)^/\(system_ext\|system/system_ext\)/bin/agy\s')
 
+    def test_retired_local_model_gateway_is_absent(self):
+        """The local model gateway (and its taku_magpie domain) is gone; only agy remains."""
+        retired = 'magpie'
+        self.assertFalse((SEPOLICY_DIR / 'taku_magpie.te').exists())
+        self.assertFalse((ROOT / 'adapters/magpie-runtime').exists())
+        for path in sorted(SEPOLICY_DIR.glob('*.te')):
+            self.assertNotIn(retired, path.read_text(encoding='utf-8').lower(), path.name)
+        for rel in ('Android.bp', 'image/taku-core.mk', 'image/runtime/taku-runtime.rc',
+                    'image/runtime/taku-netguard', 'image/runtime-assets.lock.json'):
+            text = (ROOT / rel).read_text(encoding='utf-8').lower()
+            if rel == 'image/runtime-assets.lock.json':
+                # The released TakuAgent APK records its own source inputs; only the asset list matters.
+                import json
+                text = json.dumps([a['path'] for a in json.loads(text)['assets']])
+            self.assertNotIn(retired, text, rel)
+        # Upgraded phones may still hold the gateway's provider keys and an old agy profile:
+        # file_contexts keeps that tree secret and broker-setup purges it once.
+        fc_lines = [l for l in (SEPOLICY_DIR / 'file_contexts').read_text(encoding='utf-8').splitlines() if retired in l]
+        self.assertEqual(fc_lines, ['/data/local/agentos/magpie(/.*)?                                     u:object_r:taku_secret_file:s0'])
+        start = (ROOT / 'image/runtime/start').read_text(encoding='utf-8')
+        setup = start[start.index('    broker-setup)'):start.index('    display)')]
+        self.assertIn('rm -rf /data/local/agentos/magpie\n', setup)
 
 if __name__ == '__main__':
     unittest.main()

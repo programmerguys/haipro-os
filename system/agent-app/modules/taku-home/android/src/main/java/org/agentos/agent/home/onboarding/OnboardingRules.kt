@@ -21,8 +21,8 @@ enum class OnboardingStep(val id: String) {
 }
 
 /**
- * Whether the assistant's AI is usable, from the broker's account view (gateway `readAccount`
- * `aiAvailable`): a ChatGPT sign-in, or Magpie mode running with at least one model.
+ * Whether the assistant's AI is usable, from the broker's Gemini view (gateway `accounts/agyRead`):
+ * the Antigravity CLI (`agy acp`) is installed and signed in to the user's Google account.
  */
 enum class AiAccess(val id: String) {
   /** The broker is still reading or verifying the account, or it cannot be reached. */
@@ -39,23 +39,15 @@ enum class Connection(val id: String) {
   CONNECTED("connected"),
 }
 
-/** The three services on the AI step. [fal] is null when Taku Audio is not installed. */
-data class Services(val chatgpt: Connection, val jev: Connection, val fal: Connection?) {
-  companion object { val UNKNOWN = Services(Connection.UNKNOWN, Connection.UNKNOWN, Connection.UNKNOWN) }
-}
-
-/**
- * A pending ChatGPT device-code sign-in as the card shows it: the official page to open on
- * another device where the user is signed in, and the one-time code to enter there.
- */
-data class DeviceCodeSignIn(val url: String, val code: String) {
-  /** The URL without its scheme, as the card prints it ("auth.openai.com/codex/device"). */
-  val displayUrl: String get() = url.removePrefix("https://")
+/** The services on the AI step. [fal] is null when Taku Audio is not installed. */
+data class Services(val gemini: Connection, val fal: Connection?) {
+  companion object { val UNKNOWN = Services(Connection.UNKNOWN, Connection.UNKNOWN) }
 }
 
 enum class OnboardingService(val id: String) {
-  CHATGPT("chatgpt"),
-  JEV("jev"),
+  /** Gemini through the Antigravity CLI and the user's Google subscription: the assistant's AI. */
+  GEMINI("gemini"),
+  /** fal speech and media, a Taku Audio key. */
   FAL("fal");
 
   companion object { fun parse(raw: String?) = entries.firstOrNull { it.id == raw } }
@@ -112,8 +104,8 @@ object OnboardingRules {
    * never sees it while the broker is still starting.
    *
    * A user who has reached the AI step is mid-setup: the card stays there, through sign-in and
-   * verification, until they tap Continue (which needs available AI), so Jev and Fal can still be
-   * added after ChatGPT.
+   * verification, until they tap Continue (which needs available AI), so Fal can still be added
+   * after Gemini.
    */
   fun decide(facts: OnboardingFacts): OnboardingDecision = when {
     facts.stored == OnboardingStep.COMPLETED -> OnboardingDecision.Hidden(HIDDEN_COMPLETED)
@@ -150,7 +142,7 @@ object OnboardingRules {
     else -> throw OnboardingException("WRONG_STEP", "dismiss applies to step connect_ai")
   }
 
-  /** Continue needs a working AI: a ChatGPT sign-in or Magpie with a model. */
+  /** Continue needs a working AI: Gemini signed in. */
   fun canFinish(facts: OnboardingFacts): Boolean = facts.ai == AiAccess.AVAILABLE
 
   /** Skips steps that are already done: the name step when Memory already has a name. */
@@ -175,7 +167,28 @@ object OnboardingRules {
     }
   }
 
-  /** An API key as the key stores accept it (Taku Audio and the OpenRouter BYOK path). */
+  /**
+   * AI availability from agy's `state` (gateway `accounts/agyRead`): signed in is available; a
+   * missing sign-in or a missing CLI is unavailable; checking, a transient failure or anything
+   * unknown is not settled either way.
+   */
+  fun aiAccess(agyState: String?): AiAccess = when (agyState) {
+    "ready" -> AiAccess.AVAILABLE
+    "needs_login", "agy_missing" -> AiAccess.UNAVAILABLE
+    else -> AiAccess.UNKNOWN
+  }
+
+  /** The Gemini chip from agy's `state` and its sign-in `phase`. */
+  fun geminiConnection(agyState: String?, signInPhase: String?): Connection = when {
+    agyState == "ready" -> Connection.CONNECTED
+    signInPhase in SIGNING_IN_PHASES -> Connection.CONNECTING
+    aiAccess(agyState) == AiAccess.UNAVAILABLE -> Connection.NOT_CONNECTED
+    else -> Connection.UNKNOWN
+  }
+
+  private val SIGNING_IN_PHASES = setOf("starting", "pending", "verifying")
+
+  /** An API key as the key stores accept it (Taku Audio's fal key). */
   fun key(raw: String?): String {
     val key = raw?.trim().orEmpty()
     if (key.isEmpty() || key.length > 4096 || key.any { it.isWhitespace() || it == ',' })
@@ -183,42 +196,31 @@ object OnboardingRules {
     return key
   }
 
-  /**
-   * A Jev key: an OpenRouter key (`sk-or-v1-…`) or a TypeSafe Jev API key (`apikey_…`), the two
-   * Magpie providers that serve Jev (the broker's `MagpieDecisions.jevPreset`).
-   */
-  fun jevKey(raw: String?): String {
-    val key = key(raw)
-    if (!key.matches(OPENROUTER_KEY) && !key.matches(TYPESAFE_KEY))
-      throw OnboardingException("INVALID_KEY", "use a TypeSafe (apikey_…) or OpenRouter (sk-or-v1-…) key")
-    return key
+  fun canSaveKey(draft: String): Boolean = runCatching { key(draft) }.isSuccess
+
+  /** The authorization code Google shows after sign-in, as agy accepts it (`accounts/agyCode`). */
+  fun code(raw: String?): String {
+    val code = raw?.trim().orEmpty()
+    if (code.isEmpty() || code.length > 4096 || code.any { it.isWhitespace() })
+      throw OnboardingException("INVALID_CODE", "paste the one code Google shows")
+    return code
   }
 
-  fun keyFor(service: OnboardingService, raw: String?): String = if (service == OnboardingService.JEV) jevKey(raw) else key(raw)
-
-  fun canSaveKey(service: OnboardingService, draft: String): Boolean = runCatching { keyFor(service, draft) }.isSuccess
-
-  private val OPENROUTER_KEY = Regex("sk-or-v1-[A-Za-z0-9_-]{20,}")
-  private val TYPESAFE_KEY = Regex("apikey_[A-Za-z0-9_-]{8,}")
+  fun canSubmitCode(draft: String): Boolean = runCatching { code(draft) }.isSuccess
 
   /**
-   * The broker's pending device-code challenge, or null when there is none or it is not safe to
-   * hand to the user: the URL must be an https page on OpenAI's own sign-in hosts (the hosts the
-   * assistant opens for browser sign-in), and the code a short run of letters, digits and dashes.
+   * The broker's pending Google sign-in page, or null when there is none or it is not safe to
+   * send the user to: an https page on `accounts.google.com` itself, with no port or user info.
    */
-  fun deviceCode(url: String?, code: String?): DeviceCodeSignIn? {
+  fun googleSignInPage(url: String?): String? {
     val u = url?.trim().orEmpty()
-    val c = code?.trim().orEmpty()
-    if (!c.matches(DEVICE_CODE)) return null
     val host = HTTPS_URL.matchEntire(u)?.groupValues?.get(1)?.lowercase() ?: return null
-    if (host !in SIGN_IN_HOSTS) return null
-    return DeviceCodeSignIn(u, c)
+    return u.takeIf { host == GOOGLE_SIGN_IN_HOST }
   }
 
-  private val DEVICE_CODE = Regex("[A-Za-z0-9-]{4,32}")
   /** An https URL with a bare host (no port or user info); group 1 is the host. */
   private val HTTPS_URL = Regex("https://([^/?#:@]+)(?:[/?#].*)?")
-  private val SIGN_IN_HOSTS = setOf("auth.openai.com", "chatgpt.com")
+  private const val GOOGLE_SIGN_IN_HOST = "accounts.google.com"
 
   /** Trimmed name, or `INVALID_NAME` (the same rule Memory enforces). */
   fun name(raw: String?): String {

@@ -20,14 +20,6 @@ final class AgentAccount {
         return loginId;
     }
 
-    static void gateway(boolean ready, String detail) throws Exception {
-        clearChallenge();
-        connected = ready; kind = "magpie"; plan = "";
-        phase = ready ? "connected" : "disconnected";
-        message = ready ? "Local Magpie is connected. The model service will be verified when requested." : detail;
-        publish();
-    }
-
     /** The default connection is Gemini through {@code agy acp} directly: its sign-in is the account shown. */
     static void agyDirect(boolean ready, String detail) throws Exception {
         clearChallenge();

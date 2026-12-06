@@ -12,16 +12,6 @@ class MatterReceiver : BroadcastReceiver() {
         val pending = goAsync()
         Thread({
             try {
-                // Taku Credits is optional: its failure never skips the Matter recovery below.
-                try {
-                    val unlockManager = context.getSystemService(android.os.UserManager::class.java)
-                    if (unlockManager == null || unlockManager.isUserUnlocked) {
-                        TakuAccountTokenServer.ensureStarted(context)
-                        TakuAuthManager.get(context).onUserUnlocked()
-                    }
-                } catch (_: Exception) {
-                    // The account stays locked_boot and is loaded again on its next request.
-                }
                 val runtime = MatterRuntime.get(context)
                 runtime.migrateCards()
                 runtime.recoverPanelUpdates()

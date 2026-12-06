@@ -60,7 +60,7 @@ final class NotebookSocialSourceLookup {
             return thread;
         });
         try {
-            JSONObject response = executor.submit(() -> SystemAi.http("/v1/responses", request))
+            JSONObject response = executor.submit(() -> SystemAi.responses(request))
                     .get(SEARCH_SECONDS, TimeUnit.SECONDS);
             Map<String, String> urls = searchCandidates(response, platform);
             if (urls.isEmpty() || urls.size() > MAX_CANDIDATES) return Search.empty();

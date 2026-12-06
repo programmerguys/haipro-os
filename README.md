@@ -53,7 +53,7 @@ You need a computer, a Pixel 9 (`tokay`) with an unlocked bootloader, and a data
 **In an emulator**
 
 - **Apple Silicon Mac (M1+) or ARM64 Linux with KVM:** [Download the ARM64 emulator image](https://github.com/Taku-OS/taku-os/releases/latest/download/TakuOS-emulator-arm64-images.tar.gz) ([SHA-256](https://github.com/Taku-OS/taku-os/releases/latest/download/TakuOS-emulator-arm64-images.tar.gz.sha256)) and follow the [Emulator guide](https://docs.taku.ai/os/install/emulator/).
-- **Windows x86_64 (Preview):** [Download the Windows x86_64 emulator preview](https://github.com/Taku-OS/taku-os/releases/tag/emulator-x86_64-202612030738) (note: ARM64-only modules such as GMS, IME, Audio Engine, and on-device Codex/Magpie are omitted on x86_64; see [image/emulator/README.md](image/emulator/README.md)).
+- **Windows x86_64 (Preview):** [Download the Windows x86_64 emulator preview](https://github.com/Taku-OS/taku-os/releases/tag/emulator-x86_64-202612030738) (note: ARM64-only modules such as GMS, IME, Audio Engine, and the on-device Codex runtime are omitted on x86_64; see [image/emulator/README.md](image/emulator/README.md)).
 
 **Try the SDK locally in 30 seconds (no phone required)**
 
@@ -166,8 +166,8 @@ These clips were recorded from the interactive web playground using sample data 
 flowchart TD
     Surfaces["Interaction Surfaces<br/>(Home / Feed, Agent UI, Widgets, Voice, Mirror UI)"]
     TaskService["Task Service<br/>(Single Queue &amp; Task Lifecycle)"]
-    Runtime["On-Device Agent Runtime<br/>(Codex App Server)"]
-    Gateway["Model Gateway<br/>(ChatGPT / Local Magpie)"]
+    Runtime["On-Device Agent Runtime<br/>(agy acp, started by the Task Broker)"]
+    Gateway["Gemini Subscription<br/>(Antigravity CLI sign-in)"]
     CloudAPI["Online Model APIs"]
     Android["Android System Layer<br/>(Shell, Binder, Framework, VirtualDisplayHost, Hardware)"]
     SDK["CLI / SDK / Local Extensions<br/>(12-Method Capability Facade)"]
@@ -179,7 +179,7 @@ flowchart TD
     SDK --> Android
 ```
 
-All interaction surfaces share one task service and task lifecycle. The on-device runtime routes model requests through the model gateway to online APIs (requiring network connectivity), while calling Android system tools, virtual displays, and hardware directly. See [ARCHITECTURE.md](ARCHITECTURE.md) for component boundaries and extension contracts.
+All interaction surfaces share one task service and task lifecycle. The on-device runtime is Google's Antigravity CLI (`agy acp`), started by the task service; it sends model requests to Gemini on the user's own subscription (requiring network connectivity), while calling Android system tools, virtual displays, and hardware directly. See [ARCHITECTURE.md](ARCHITECTURE.md) for component boundaries and extension contracts.
 
 ---
 

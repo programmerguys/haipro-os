@@ -53,7 +53,7 @@ Taku OS は Android 17 をベースにしており、一般的な Android アプ
 **エミュレーターで試す**
 
 - **Apple Silicon Mac（M1+）または KVM 対応 ARM64 Linux：** [ARM64 エミュレーターイメージをダウンロード](https://github.com/Taku-OS/taku-os/releases/latest/download/TakuOS-emulator-arm64-images.tar.gz)（[SHA-256](https://github.com/Taku-OS/taku-os/releases/latest/download/TakuOS-emulator-arm64-images.tar.gz.sha256)）し、[エミュレーターガイド](https://docs.taku.ai/os/install/emulator/)（英語）を参照してください。
-- **Windows x86_64（プレビュー）：** [Windows x86_64 エミュレータープレビュー](https://github.com/Taku-OS/taku-os/releases/tag/emulator-x86_64-202612030738)（注：GMS、IME、Audio Engine、端末上 Codex/Magpie など ARM64 専用モジュールは省略されます。詳細は [image/emulator/README.md](image/emulator/README.md)、英語）。
+- **Windows x86_64（プレビュー）：** [Windows x86_64 エミュレータープレビュー](https://github.com/Taku-OS/taku-os/releases/tag/emulator-x86_64-202612030738)（注：GMS、IME、Audio Engine、端末上 Codex など ARM64 専用モジュールは省略されます。詳細は [image/emulator/README.md](image/emulator/README.md)、英語）。
 
 **端末なしで 30 秒 SDK を試す**
 
@@ -166,8 +166,8 @@ https://github.com/user-attachments/assets/405f5043-d434-43f2-9cd4-7b5eeee0f415
 flowchart TD
     Surfaces["操作インターフェース<br/>(Home / Feed、Agent UI、ウィジェット、音声、ミラー UI)"]
     TaskService["タスクサービス<br/>(単一キュー・統一ライフサイクル)"]
-    Runtime["端末上エージェントランタイム<br/>(Codex App Server)"]
-    Gateway["モデルゲートウェイ<br/>(ChatGPT / ローカル Magpie)"]
+    Runtime["端末上エージェントランタイム<br/>(agy acp、タスクサービスが起動)"]
+    Gateway["Gemini サブスクリプション<br/>(Antigravity CLI サインイン)"]
     CloudAPI["オンラインモデル API"]
     Android["Android システム層<br/>(Shell、Binder、Framework、VirtualDisplayHost、ハードウェア)"]
     SDK["CLI / SDK / ローカル拡張<br/>(12 メソッドのケイパビリティファサード)"]
@@ -179,7 +179,7 @@ flowchart TD
     SDK --> Android
 ```
 
-すべての操作入口は単一のタスクサービスとライフサイクルを共有します。端末上のランタイムはモデルゲートウェイ経由でオンラインモデル API に接続（要ネットワーク）し、Android システムツール・仮想ディスプレイ・ハードウェアを直接呼び出します。詳細は [ARCHITECTURE.md](ARCHITECTURE.md)（英語）を参照してください。
+すべての操作入口は単一のタスクサービスとライフサイクルを共有します。端末上のランタイムは Google Antigravity CLI（`agy acp`）で、タスクサービスが起動し、ユーザー自身の Gemini サブスクリプションでオンラインモデルに接続（要ネットワーク）し、Android システムツール・仮想ディスプレイ・ハードウェアを直接呼び出します。詳細は [ARCHITECTURE.md](ARCHITECTURE.md)（英語）を参照してください。
 
 ---
 

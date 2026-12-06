@@ -8,62 +8,34 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
-import java.util.Arrays;
-import java.util.List;
 import org.json.JSONObject;
 
 /**
- * {@code connection.json}: which connection the main assistant uses. Pure file rules, shared by
- * {@link ModelConnection} and its tests.
+ * {@code connection.json}: the Gemini model the main assistant uses through {@code agy acp}. Pure file
+ * rules, shared by {@link ModelConnection} and its tests.
  *
- * <ul>
- * <li>{@code {"mode":"openai"}}: Codex with the signed-in ChatGPT account.</li>
- * <li>{@code {"mode":"magpie"}}: Codex through local Magpie; the model is the Magpie
- *     {@code assistant} scene binding, kept in Settings, not here.</li>
- * <li>{@code {"mode":"agy_acp","model":"<agy model id>","codex":"openai|magpie"}}: new conversations
- *     go to {@code agy acp} directly. {@code codex} is the route Codex keeps for the conversations it
- *     already owns (the connection in use before the switch), so a Magpie conversation stays on Magpie
- *     and is never moved to the ChatGPT account. The Magpie {@code assistant} scene binding is left
- *     exactly as it was, so switching back to Magpie restores the previous route.</li>
- * </ul>
- * Writes are temp + fsync + atomic rename, owner-only.
+ * <p>The only record is {@code {"mode":"agy_acp","model":"<agy model id>"}}. A missing file, or a record
+ * from an older build with another mode, reads as the default Gemini model, so every device lands on the
+ * one runtime without a manual step. Writes are temp + fsync + atomic rename, owner-only.
  */
 final class ModelConnectionFile {
-    static final String OPENAI = "openai", MAGPIE = "magpie", AGY = AgyAcpPolicy.DIRECT_MODE;
-    static final List<String> MODES = Arrays.asList(OPENAI, MAGPIE, AGY);
+    static final String AGY = AgyAcpPolicy.DIRECT_MODE;
 
     private ModelConnectionFile() {}
 
-    /** The stored settings ({@code openai} when absent). Throws for an unknown mode. */
+    /** The stored settings (the default Gemini model when absent or from an older mode). Throws for a bad model id. */
     static JSONObject read(File file) throws Exception {
-        JSONObject value = file.isFile() ? new JSONObject(text(file)) : new JSONObject().put("mode", OPENAI);
-        if (!MODES.contains(value.optString("mode")))
-            throw new IOException("Invalid model connection configuration. Select the connection again.");
-        if (AGY.equals(value.optString("mode"))) {
-            if (!AgyAcpPolicy.validModel(value.optString("model")))
-                throw new IOException("Invalid model connection configuration. Select the connection again.");
-            // Absent only in records written before the Codex route was kept; ModelConnection resolves it.
-            if (value.has("codex") && !CODEX_ROUTES.contains(value.optString("codex")))
-                throw new IOException("Invalid model connection configuration. Select the connection again.");
-        }
-        return value;
+        JSONObject value = file.isFile() ? new JSONObject(text(file)) : new JSONObject();
+        if (!AGY.equals(value.optString("mode"))) return next(AgyAcpPolicy.DEFAULT_MODEL);
+        if (!AgyAcpPolicy.validModel(value.optString("model")))
+            throw new IOException("Invalid model connection configuration. Select the model again.");
+        return new JSONObject().put("mode", AGY).put("model", value.getString("model"));
     }
 
-    /** The routes Codex itself can run on. */
-    static final List<String> CODEX_ROUTES = Arrays.asList(OPENAI, MAGPIE);
-
-    /** The record to store for [mode]; [model] is the agy model id for {@code agy_acp}, ignored otherwise. */
-    static JSONObject next(String mode, String model) throws Exception { return next(mode, model, OPENAI); }
-
-    /** As {@link #next(String, String)}; [codex] is the route Codex keeps for its own conversations in {@code agy_acp}. */
-    static JSONObject next(String mode, String model, String codex) throws Exception {
-        if (!MODES.contains(mode)) throw new IOException("Unknown model connection");
-        if (AGY.equals(mode)) {
-            if (model == null || !AgyAcpPolicy.validModel(model)) throw new IOException("INVALID_ARGUMENT");
-            if (!CODEX_ROUTES.contains(codex)) throw new IOException("INVALID_ARGUMENT");
-            return new JSONObject().put("mode", AGY).put("model", model).put("codex", codex);
-        }
-        return new JSONObject().put("mode", mode);
+    /** The record to store for the agy model [model]. */
+    static JSONObject next(String model) throws Exception {
+        if (model == null || !AgyAcpPolicy.validModel(model)) throw new IOException("INVALID_ARGUMENT");
+        return new JSONObject().put("mode", AGY).put("model", model);
     }
 
     static void write(File file, JSONObject next) throws Exception {

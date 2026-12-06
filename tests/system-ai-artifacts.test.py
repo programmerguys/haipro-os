@@ -32,9 +32,8 @@ class RuntimeReceipt(unittest.TestCase):
                           'priv-app/TakuAssistant/TakuAssistant.apk':b'fixture assistant',
                           'priv-app/TakuMemory/TakuMemory.apk':b'fixture memory',
                           'framework/agentos-task-broker.jar':b'fixture broker',
-                          'bin/magpie':b'fixture magpie wrapper','bin/taku-runtime-start':b'fixture init wrapper',
-                          'etc/init/taku-magpie.rc':b'fixture magpie init','etc/init/taku-runtime.rc':b'fixture runtime init',
-                          'bin/magpie-runtime':b'fixture runtime'}.items():
+                          'bin/taku-runtime-start':b'fixture init wrapper',
+                          'etc/init/taku-runtime.rc':b'fixture runtime init'}.items():
             self.contents['SYSTEM_EXT/'+name]=raw;components[name]={'sha256':sha(raw),'bytes':len(raw)}
         for name, package, code in [('app/TakuInputMethod/TakuInputMethod.apk','org.agentos.inputmethod',10062),
                                    ('priv-app/TakuAssistant/TakuAssistant.apk','org.agentos.assistant',64),

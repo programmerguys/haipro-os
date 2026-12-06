@@ -28,31 +28,29 @@ public final class AgyAcpChatCatalogTest {
         NativeBridge.agySessions = before;
     }
 
-    /** P1: in agy_acp the account view is published from the agy lane, without starting Codex. */
+    /** P1: the account view is published from the agy lane, without starting Codex (also for older records). */
     static void accountWithoutCodex() throws Exception {
         java.io.File root = java.nio.file.Files.createTempDirectory("agy-account").toFile();
         java.io.File previous = ModelConnection.SETTINGS;
         ModelConnection.SETTINGS = new java.io.File(root, "connection.json");
-        ModelConnectionFile.write(ModelConnection.SETTINGS, new JSONObject().put("mode", "agy_acp").put("model", "gemini-4-pro").put("codex", "openai"));
+        ModelConnectionFile.write(ModelConnection.SETTINGS, new JSONObject().put("mode", "agy_acp").put("model", "gemini-4-pro"));
         JSONObject answer = AgyAcpChat.control("account/read", new JSONObject());
         JSONObject view = new JSONObject(AgentAccount.snapshot());
         check(answer != null && answer.length() == 0, "account/read answered by the agy lane");
         check(view.getString("kind").equals("agy_acp") && !view.getBoolean("connected"), "agy account view published (checking until the handshake): " + view);
         check(CodexAppServer.shared == null, "no Codex was started to read the agy account");
         ModelConnectionFile.write(ModelConnection.SETTINGS, new JSONObject().put("mode", "openai"));
-        check(AgyAcpChat.control("account/read", new JSONObject()) == null, "in openai mode account/read stays with Codex");
+        check(AgyAcpChat.control("account/read", new JSONObject()) != null, "an older openai record still answers account/read from the agy lane");
         ModelConnection.SETTINGS = previous;
     }
 
-    /** P2: the Taku AI overview reads the connection once, as mode + model only (no Magpie catalog). */
+    /** The Taku AI overview reads the broker's System AI state once and never a connection catalog. */
     static void overviewReadsOneSnapshot() throws Exception {
         String bridge = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get("system/assistant/src/org/agentos/assistant/SystemAiUiBridge.java")), "UTF-8");
         int start = bridge.indexOf("case \"readSystemAi\""), end = bridge.indexOf("case ", start + 10);
         String overview = bridge.substring(start, end);
-        check(overview.split("readConnectionSettings\\(", -1).length == 2, "exactly one connection snapshot in readSystemAi");
-        check(!overview.contains("readConnection(") && !bridge.contains("agyModel("), "no second connection read and no full (Magpie catalog) read");
-        String guard = bridge.substring(bridge.indexOf("private static void ensureAssistantMode"));
-        check(guard.contains("\"settings\"") && !guard.contains("\"read\""), "the assistant-mode guard reads settings only");
+        check(overview.split("systemAi\\(\"read\"\\)", -1).length == 2, "exactly one System AI read in readSystemAi");
+        check(!overview.contains("readConnection") && !bridge.contains("agyModel("), "no connection read in the overview");
         String composer = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get("system/assistant/src/org/agentos/assistant/ComposerOptions.kt")), "UTF-8");
         check(composer.contains("put(\"action\", \"settings\")"), "the snapshot uses the broker's settings action");
     }
@@ -215,7 +213,7 @@ public final class AgyAcpChatCatalogTest {
         check(AgyAcpChat.pick(null, "gemini-4-pro").isEmpty() && AgyAcpChat.pick(models, "").isEmpty(), "no catalog or no pick: the session's own model");
         for (String code : new String[]{"AGY_SIGN_IN_REQUIRED", "AGY_TURN_TIMEOUT", "AGY_STOP_UNCONFIRMED", "AGY_MODEL_UNAVAILABLE", "AGY_BINARY_UNTRUSTED", "", null}) {
             String message = AgyAcpChat.failureMessage(code);
-            check(!message.isEmpty() && !message.toLowerCase().contains("magpie") && !message.toLowerCase().contains("codex"), "failure message for " + code + " names neither Magpie nor Codex");
+            check(!message.isEmpty() && !message.toLowerCase().contains("codex"), "failure message for " + code + " does not name Codex");
         }
         check(AgyAcpChat.failureMessage("AGY_SIGN_IN_REQUIRED").contains("Sign in"), "sign-in guidance");
         ownershipFailsClosed();

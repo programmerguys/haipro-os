@@ -274,16 +274,13 @@ def verify(archive, root, badging, manifest=None, signature=None):
         if not re.search(r"^package: name='org.agentos.surfaces' versionCode='" + str(surface_code) + "'", badging(surface), re.M):
             raise ValueError('ROM Surfaces package/version differs')
         report['components']['priv-app/TakuSurfaces/TakuSurfaces.apk'].update(package='org.agentos.surfaces', versionCode=surface_code)
-    startup = [('bin/magpie', 'adapters/magpie-runtime/magpie'),
-                           ('bin/taku-runtime-start', 'image/runtime/start'),
-                           ('etc/init/taku-magpie.rc', 'adapters/magpie-runtime/taku-magpie.rc'),
-                           ('etc/init/taku-runtime.rc', 'image/runtime/taku-runtime.rc')]
+    startup = [('bin/taku-runtime-start', 'image/runtime/start'),
+               ('etc/init/taku-runtime.rc', 'image/runtime/taku-runtime.rc')]
     if workspace_runtime:
         startup.append(('bin/phone-display', 'system/display/phone-display'))
     for target, source in startup:
         if member(target) != (root / source).read_bytes():
             raise ValueError('ROM startup file differs from immutable source: ' + target)
-    member('bin/magpie-runtime')
     report['imeSignerSha256'] = lock['signerSha256']
     report['credentialFilesIncluded'] = False
     report['security'] = 'Existing userdebug su runtime domain; global Enforcing still needs physical verification'

@@ -15,19 +15,19 @@ device={'incremental':sh('getprop','ro.build.version.incremental'),'androidSdk':
 focus=[line for line in sh('dumpsys','window','displays').splitlines() if 'mCurrentFocus=' in line]
 assert not any('org.lineageos.updater/' in line for line in focus),'Do not take over an active OTA UI'
 stage='/data/local/agentos/components/inputmethod/'+datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ');sh('mkdir','-p',stage);sh('chmod','700',stage)
-runtime=[(root/'system/assistant/out/task-broker.jar','task-broker.jar','/system_ext/framework/agentos-task-broker.jar'),(root/'adapters/magpie-runtime/magpie','magpie','/system_ext/bin/magpie')]
+runtime=[(root/'system/assistant/out/task-broker.jar','task-broker.jar','/system_ext/framework/agentos-task-broker.jar')]
 mounts=sh('cat','/proc/self/mountinfo').splitlines()
 for _,_,target in runtime:
  for line in mounts:
   f=line.split()
   if len(f)>4 and f[4]==target:assert 'agentos/components/' in f[3],'Another runtime owns this mount'
 for local,name,_ in runtime:
- cmd('push',str(local),stage+'/'+name);sh('chmod','755' if name=='magpie' else '444',stage+'/'+name);sh('chcon','u:object_r:system_file:s0',stage+'/'+name)
-sh('stop','taku_broker');sh('stop','taku_magpie')
+ cmd('push',str(local),stage+'/'+name);sh('chmod','444',stage+'/'+name);sh('chcon','u:object_r:system_file:s0',stage+'/'+name)
+sh('stop','taku_broker')
 for _,name,target in runtime:
  if any(len(l.split())>4 and l.split()[4]==target for l in mounts):sh('umount',target)
  sh('mount','--bind',stage+'/'+name,target)
-sh('mount','-o','remount,bind,suid','/system_ext/bin/magpie');sh('start','taku_magpie');sh('start','taku_broker')
+sh('start','taku_broker')
 apps={'org.agentos.assistant':root/'system/assistant/out/AgentOSAssistant.apk','org.agentos.inputmethod':root/'out/inputmethod/TakuInputMethod-arm64-v8a.apk','org.agentos.inputmethod.probe':root/'out/inputmethod/probe/probe.apk','org.agentos.inputmethod.fixture':root/'out/inputmethod/fixture/fixture.apk','org.agentos.inputmethod.chatcase':root/'out/inputmethod/chatcase/chatcase.apk'}
 report={'deployedAt':datetime.datetime.now(datetime.timezone.utc).isoformat(),'device':device,'runtimeRebootPersistent':False,'selinux':sh('getenforce'),'serial':a.serial,'apps':{},'runtime':{}}
 for pkg,path in apps.items():

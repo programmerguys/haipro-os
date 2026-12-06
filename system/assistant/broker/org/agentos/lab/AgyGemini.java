@@ -6,9 +6,9 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * Taku AI → Accounts and model services → Gemini (Antigravity): the direct lane. Taku itself runs
- * Google's Antigravity CLI from a trusted system path in its default ACP mode ({@code agy acp}); no
- * Magpie process or endpoint is involved. Taku never reads agy's sign-in: {@code agy acp --login}
+ * Taku AI → Accounts and model services → Gemini (Antigravity): the one model runtime. Taku itself
+ * runs Google's Antigravity CLI from a trusted system path in its default ACP mode ({@code agy acp}),
+ * with no gateway process in between. Taku never reads agy's sign-in: {@code agy acp --login}
  * runs agy's own Google sign-in in the private profile {@link AgyAcpPolicy#DIRECT_HOME}, and the ACP
  * handshake (initialize + a scratch session) says whether that profile is signed in and which models
  * and thought levels it offers. The command lines are fixed by {@link AgyAcpRuntime#argv}.

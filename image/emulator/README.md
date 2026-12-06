@@ -74,7 +74,6 @@ that ships locked ARM64-only native code is left out by `TAKU_NATIVE_ABI := x86_
 | `TakuInputMethod` (+ Fcitx JNI) | Lineage's LatinIME is the keyboard | `system/inputmethod/build.sh x86_64` + x86_64 JNI prebuilts |
 | `TakuAudioEngine` + ASR/TTS models | No Live Talk/voice/translation | x86_64 sherpa-onnx JNI build |
 | `taku-codex-runtime-archive`, `taku-code-mode-runtime-archive` | On-device Codex runtime cannot start | x86_64 musl builds of the patched Codex panel runtime |
-| `taku-magpie-runtime` | Magpie CLI cannot start | Android x86_64 Magpie release |
 
 The Agent APK must contain x86_64 native code. Build it with both ABIs so one APK serves
 both images (`apk_identity` still sees the ARM64 build):

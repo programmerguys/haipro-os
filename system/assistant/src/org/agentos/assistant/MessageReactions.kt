@@ -144,7 +144,7 @@ internal object MessageReactions {
         store(context, thread, turn, item, if (react > 0.5 && chosen != null) chosen.emoji else "", "jev", model)
     }
 
-    /** Asks Jev one choice question; Magpie runs one decision at a time, so a busy moment is retried. */
+    /** Asks Jev one choice question; the Broker runs one decision at a time, so a busy moment is retried. */
     private fun ask(model: String, state: JSONArray, instructions: String, criteria: JSONObject): JSONObject {
         val questions = JSONObject().put("reaction", JSONObject().put("type", "choice").put("instructions", instructions).put("criteria", criteria))
         var attempt = 0

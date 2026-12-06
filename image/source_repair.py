@@ -11,8 +11,7 @@ HELPER = 'image/source_repair.py'
 CONTROLS = {CAPSULE, HELPER, 'image/verify-system-ai.py'}
 PREFIXES = ('system/assistant/', 'system/memory/', 'system/ai/', 'system/display/',
             'system/inputmethod/', 'system/surfaces/')
-FILES = {'Android.bp', 'adapters/magpie-runtime/magpie', 'adapters/magpie-runtime/taku-magpie.rc',
-         'image/runtime/taku-runtime.rc', 'image/runtime/start', 'image/taku.mk'}
+FILES = {'Android.bp', 'image/runtime/taku-runtime.rc', 'image/runtime/start', 'image/taku.mk'}
 PUBLIC_RESOURCES = {
     **{'system/assistant/res/font/' + name + '.ttf': 'font/ttf' for name in (
         'doto_black_rounded', 'hanken_grotesk_medium', 'hanken_grotesk_regular',

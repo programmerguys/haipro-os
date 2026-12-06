@@ -8,13 +8,12 @@ public final class AgentOpenAccessPolicy {
     private static final Set<String> ROOT_METHODS = Set.of(
             "plugin/install", "plugin/uninstall", "config/value/write", "config/mcpServer/reload",
             // Gate the entire multiplexed endpoint, including future inner operations.
-            "manageAssistant", "manageSystemAi", "setSystemAi", "bindSystemAi",
-            "bindSystemAiModel", "reorderSystemAi", "restoreSystemAi", "deleteSystemAiGroup",
+            "manageAssistant", "manageSystemAi", "setSystemAi",
+            "bindSystemAiModel", "restoreSystemAi",
             "panels/continue", "matter/dispatch", "sessions/removals",
             "interrupt", "cancelQueued", "readTaskDetail");
     private static final Set<String> CONTROL_READS = Set.of(
-            "requests/list", "requests/read", "accounts/read", "accounts/keys", "accounts/agyRead",
-            "taku_account/status", "taku_account_status",
+            "requests/list", "requests/read", "accounts/read", "accounts/agyRead",
             "composer/read", "composer/receipt", "composer/options/read",
             "skills/read", "skills/community/catalog", "skills/community/detail",
             "skills/community/check-update", "skills/credentials/status");
@@ -26,8 +25,7 @@ public final class AgentOpenAccessPolicy {
         boolean sensitiveFamily = method.startsWith("requests/") || method.startsWith("accounts/")
                 || method.startsWith("composer/") || method.startsWith("skills/")
                 || method.startsWith("capture/") || method.startsWith("jev/")
-                || method.startsWith("account/login/") || method.startsWith("dining/poll/")
-                || method.startsWith("taku_account/") || method.startsWith("taku_account_")
+                || method.startsWith("dining/poll/")
                 // Event bindings can let an event start an agent turn, and buffers hold outside content.
                 || method.startsWith("events/")
                 // HaiPro: the work-item board, heartbeat autonomy and remote-node dispatch/ingest.

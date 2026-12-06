@@ -8,19 +8,29 @@ public final class SystemAiTest {
  static void rejects(Run run)throws Exception{boolean rejected=false;try{run.run();}catch(Exception expected){rejected=true;}check(rejected);}
  static JSONObject m(String id,boolean text,boolean image,String kind)throws Exception{return new JSONObject().put("id",id).put("name",id).put("textInput",text).put("imageInput",image).put("kind",kind);}
  public static void main(String[] args)throws Exception{
-  JSONArray models=new JSONArray().put(m("codex/gpt-6-luna",true,true,"generation")).put(m("text-only",true,false,"generation")).put(m("jev",true,false,"decision"));
-  JSONArray merged=AiPolicy.mergeDecisionModels(new JSONArray().put(m("same",true,true,"generation")).put(m("chat",true,true,"generation")),new JSONArray().put(m("same",true,false,"decision")).put(m("group/taku-memory-jev",true,false,"decision")));
-  check(merged.length()==3);check(AiPolicy.find(merged,"same",false,true).getString("kind").equals("decision"));
-  check(AiPolicy.resolve(AiPolicy.defaults(),"memory","text","group/taku-memory-jev",merged).getString("kind").equals("decision"));
-  rejects(()->AiPolicy.resolve(AiPolicy.defaults(),"ime","image","group/taku-memory-jev",merged));
+  JSONArray models=new JSONArray().put(m("gemini-4-neon",true,true,"generation")).put(m("text-only",true,false,"generation"));
   JSONObject c=AiPolicy.defaults();
   rejects(()->AiPolicy.resolve(c,"ime","image","",models));
+  check(AiPolicy.resolve(c,"ime","image","gemini-4-neon",models).getString("id").equals("gemini-4-neon"));
   JSONObject next=AiPolicy.update(c,new JSONObject().put("enabled",true),models);check(next.getLong("revision")==1);
-  check(AiPolicy.resolve(next,"memory","text","jev",models).getString("kind").equals("decision"));
-  rejects(()->AiPolicy.update(c,new JSONObject().put("imageModel","text-only"),models));rejects(()->AiPolicy.update(c,new JSONObject().put("textModel","jev"),models));rejects(()->AiPolicy.resolve(c,"ime","image","jev",models));rejects(()->AiPolicy.resolve(c,"ime","image","missing",models));rejects(()->AiPolicy.update(c,new JSONObject().put("authToken","never"),models));
-  JSONObject disabled=AiPolicy.update(c,new JSONObject().put("enabled",false),models);rejects(()->AiPolicy.resolve(disabled,"ime","image","codex/gpt-6-luna",models));
-  JSONObject appOff=AiPolicy.update(c,new JSONObject().put("apps",new JSONObject().put("memory",false)),models);rejects(()->AiPolicy.resolve(appOff,"memory","text","text-only",models));check(AiPolicy.resolve(appOff,"ime","image","codex/gpt-6-luna",models)!=null);rejects(()->AiPolicy.resolve(c,"org.example.app","text","text-only",models));rejects(()->AiPolicy.requireApp("../../escape"));
+  check(AiPolicy.resolve(next,"memory","text","text-only",models).getString("id").equals("text-only"));
+  rejects(()->AiPolicy.update(c,new JSONObject().put("imageModel","text-only"),models));rejects(()->AiPolicy.update(c,new JSONObject().put("textModel","x"),models));rejects(()->AiPolicy.resolve(c,"ime","image","text-only",models));rejects(()->AiPolicy.resolve(c,"ime","image","missing",models));rejects(()->AiPolicy.update(c,new JSONObject().put("authToken","never"),models));
+  JSONObject disabled=AiPolicy.update(c,new JSONObject().put("enabled",false),models);rejects(()->AiPolicy.resolve(disabled,"ime","image","gemini-4-neon",models));
+  JSONObject appOff=AiPolicy.update(c,new JSONObject().put("apps",new JSONObject().put("memory",false)),models);rejects(()->AiPolicy.resolve(appOff,"memory","text","text-only",models));check(AiPolicy.resolve(appOff,"ime","image","gemini-4-neon",models)!=null);rejects(()->AiPolicy.resolve(c,"org.example.app","text","text-only",models));rejects(()->AiPolicy.requireApp("../../escape"));
   JSONObject registered=AiPolicy.update(c,new JSONObject().put("apps",new JSONObject().put("org.example.app",true)),models);check(AiPolicy.resolve(registered,"org.example.app","text","text-only",models)!=null);
+  // One-shot prompt: framing first, then text and image parts (data URLs become ACP image blocks).
+  JSONArray prompt=AgyOneShot.prompt("Be brief.",new JSONArray().put(new JSONObject().put("type","text").put("text","hello"))
+   .put(new JSONObject().put("type","image_url").put("image_url",new JSONObject().put("url","data:image/png;base64,AAAA\nBBBB"))));
+  check(prompt.length()==3&&prompt.getJSONObject(0).getString("text").contains("Be brief."));
+  check(prompt.getJSONObject(1).getString("text").equals("hello"));
+  check(prompt.getJSONObject(2).getString("type").equals("image")&&prompt.getJSONObject(2).getString("mimeType").equals("image/png")&&prompt.getJSONObject(2).getString("data").equals("AAAABBBB"));
+  rejects(()->AgyOneShot.prompt("",new JSONArray().put(new JSONObject().put("type","image_url").put("image_url",new JSONObject().put("url","https://example.test/x.png")))));
+  rejects(()->AgyOneShot.prompt("",new JSONArray().put(new JSONObject().put("type","tool_call"))));
+  // Typed decisions: the answer skeleton names every question in the validated shape.
+  JSONObject typed=new JSONObject().put("act",new JSONObject().put("type","choice").put("criteria",new JSONObject().put("yes","Act").put("no","Wait"))).put("risk",new JSONObject().put("type","noul"));
+  JSONObject shape=GeminiDecisions.shape(typed).getJSONObject("answers");
+  check(shape.getJSONObject("act").getJSONObject("probabilities").length()==2&&shape.getJSONObject("risk").has("noul"));
+  check(GeminiDecisions.strip("```json\n{\"a\":1}\n```").equals("{\"a\":1}"));
   JSONObject questions=new JSONObject().put("r0_category",new JSONObject().put("type","choice").put("criteria",new JSONObject().put("life","Daily life").put("other","Other"))).put("r0_importance",new JSONObject().put("type","noul"));
   JSONObject good=new JSONObject().put("answers",new JSONObject().put("r0_category",new JSONObject().put("type","choice").put("choice","life").put("confidence",.8)).put("r0_importance",new JSONObject().put("type","noul").put("noul",.7)));
   check(MemoryDecisionJson.parse(good.toString(),questions).getJSONObject("answers").length()==2);

@@ -17,7 +17,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * The compact island while a ChatGPT sign-in has taken the user to the browser (Figma
+ * The compact island while a Gemini sign-in has taken the user to Google's page in the browser (Figma
  * 1155:1323 "4-connecting" / 1155:1453 "5-connected"): working dots and "Signing...", then a
  * brief check and "Connected". Published as an ordinary island notification (Taku Agent is
  * platform-signed, so SystemUI accepts it without registration); it never expands over the browser
@@ -28,10 +28,10 @@ internal class OnboardingIsland(private val context: Context) {
   private var shown: String? = null
 
   fun signingIn() = post("signing", JSONObject().put("type", "animation").put("name", "ai-working"), "Signing...",
-    "Signing in to ChatGPT", "Finish signing in on the ChatGPT page, then Taku continues setup.", timeoutS = 900)
+    "Signing in to Gemini", "Finish signing in on Google’s page, then paste the code in Taku.", timeoutS = 900)
 
   fun connected() = post("connected", JSONObject().put("type", "icon").put("pic", "check"), "Connected",
-    "ChatGPT connected", "Taku is ready. Continue setup on the home screen.", timeoutS = 5)
+    "Gemini connected", "Taku is ready. Continue setup on the home screen.", timeoutS = 5)
 
   @Synchronized
   fun clear() {

@@ -1,5 +1,7 @@
 # Taku OS × Taku Account 集成设计规范（v2 精简版）
 
+> **Archived (2026-12-06):** the Taku credits fallback provider and `TakuProxyRelay` were removed together with the local model gateway. The only model runtime is now agy (Antigravity CLI ACP) on the user's Gemini subscription; see [runtime contract](../../adapters/runtime-contract.md).
+
 > **English summary:** Specification for integrating Taku Account (`taku-credits`) as a secondary fallback provider behind BYOK and personal subscriptions, using `TakuProxyRelay` (`127.0.0.1:3426`, UID-gated to `0/1000`) and `TakuAuthManager` (AndroidKeyStore AES-256-GCM session storage, PKCE OAuth, single-flight token refresh). Implemented in TakuOS 1.4.4.
 >
 > **状态**：已合入 TakuOS 1.4.4（v2 方案，作为次级回退通道）
@@ -28,7 +30,7 @@
 
 ### 2.1 为什么不把 JWT 直接写入 Magpie 配置文件
 
-根据 [system-ai-data-contract.md](./system-ai-data-contract.md) 与 [MagpieSettings.java](../system/assistant/broker/org/agentos/lab/MagpieSettings.java)、[MagpieProviderSecrets.java](../system/assistant/broker/org/agentos/lab/MagpieProviderSecrets.java)：
+根据 [system-ai-data-contract.md](../system-ai-data-contract.md) 与 `MagpieSettings.java`、`MagpieProviderSecrets.java`：
 1. `Settings.Global` 中的 `taku_system_ai_config`、`taku_magpie_providers`、`taku_magpie_models`、`taku_magpie_groups`、`taku_magpie_scene_bindings` **严禁保存任何密钥、Token、Header 或 URL Query 凭据**；密钥必须剥离并通过 `credentialRef` 写入 `/data/local/agentos/magpie/config/magpie/taku-credentials.json`（`0600`）。
 2. Supabase `access_token` 是短时效 JWT，依赖单飞 `refresh_token` 轮转刷新；若把动态 JWT 直接静态落盘到 `taku-credentials.json`，每次刷新都要触发 Magpie Provider 重载且存在竞态过期风险。
 
@@ -55,7 +57,7 @@ flowchart TD
 ```
 
 #### 上游环境常量与路由映射（已核实）
-源自公开默认运行时配置与 [TakuProxyRelay.java](../system/assistant/broker/org/agentos/lab/TakuProxyRelay.java)（统一公共 AI Gateway，经鉴权与计费后转发至上游模型服务）：
+源自公开默认运行时配置与 `TakuProxyRelay.java`（统一公共 AI Gateway，经鉴权与计费后转发至上游模型服务）：
 - **Supabase Auth URL**：`https://auth.taku.ai`
 - **Publishable Key**：见 `TakuAccountClient.DEFAULT_PUBLISHABLE_KEY`（`sb_publishable_*` 公开 Key）
 - **AI Gateway Base URL**：`https://worker.taku.ai/`
@@ -65,9 +67,9 @@ flowchart TD
 - **Worker Origin（Jev Decision）**：`http://127.0.0.1:3426/decide/*` → `https://worker.taku.ai/typesafe/v1/models`、`https://worker.taku.ai/typesafe/v1/systemone`（注入 `Authorization: Bearer <taku_access_token>` 并透传 `Idempotency-Key` / `X-Request-Id`）
 
 #### 环回安全隔离与凭据投影
-1. **UID 级访问控制**：参照 [adapters/magpie-runtime/magpie](../adapters/magpie-runtime/magpie#L20-L28) 对 `:3425` 的保护方式，在 `iptables` 的 `taku_ai` 链补充 `--dport 3426` 规则，仅放行 `--uid-owner 0`（root，`taku_broker`）与 `--uid-owner 1000`（system），对其余应用 UID `REJECT --reject-with tcp-reset`。
+1. **UID 级访问控制**：参照 `adapters/magpie-runtime/magpie` 对 `:3425` 的保护方式，在 `iptables` 的 `taku_ai` 链补充 `--dport 3426` 规则，仅放行 `--uid-owner 0`（root，`taku_broker`）与 `--uid-owner 1000`（system），对其余应用 UID `REJECT --reject-with tcp-reset`。
 2. **本地共享密钥校验**：`TakuProxyRelay` 校验请求携带的 `TAKU_PROXY_RELAY_TOKEN`，通过后剥离本地认证头并替换为真实 `Authorization: Bearer <taku_access_token>`（详见 **2.3 令牌体系与全链路验证规范**）。
-3. **Magpie Provider 幂等注册**：在生产设备上，`taku-credits` Provider 注册必须写入权威配置源 `Settings.Global`（[MagpieSettings.java](../system/assistant/broker/org/agentos/lab/MagpieSettings.java#L71-L84) 中的 `taku_system_ai_config` 仅保留 `"credentialRef": "taku-credits"`）与 `/data/local/agentos/magpie/config/magpie/taku-credentials.json`（`0600`），通过 `MagpieSettings.sync()` 增量投影至 `providers.json`（与 [MagpieDecisions.java](../system/assistant/broker/org/agentos/lab/MagpieDecisions.java#L145-L148) 的生产路径一致），**绝不重置或删除用户已有 BYOK Provider 与 `connection.json` 配置**；`http://127.0.0.1:3430/api/provider/save` 与 `/api/provider/delete`（需 `web.key` 鉴权，见 [ByokProviders.java](../system/assistant/broker/org/agentos/lab/ByokProviders.java#L245-L266)）仅用于隔离 host fixture 测试路径。
+3. **Magpie Provider 幂等注册**：在生产设备上，`taku-credits` Provider 注册必须写入权威配置源 `Settings.Global`（`MagpieSettings.java` 中的 `taku_system_ai_config` 仅保留 `"credentialRef": "taku-credits"`）与 `/data/local/agentos/magpie/config/magpie/taku-credentials.json`（`0600`），通过 `MagpieSettings.sync()` 增量投影至 `providers.json`（与 `MagpieDecisions.java` 的生产路径一致），**绝不重置或删除用户已有 BYOK Provider 与 `connection.json` 配置**；`http://127.0.0.1:3430/api/provider/save` 与 `/api/provider/delete`（需 `web.key` 鉴权，见 [ByokProviders.java](../../system/assistant/broker/org/agentos/lab/ByokProviders.java#L245-L266)）仅用于隔离 host fixture 测试路径。
 
 ### 2.3 令牌体系与全链路验证规范
 
@@ -81,7 +83,7 @@ v2 集成链路横跨“本机环回 → 跨进程 IPC → 登录签发 → 上�
 | **云端会话令牌** `access_token` / `refresh_token` | `auth.taku.ai`（Supabase GoTrue） | `session.enc`（`AndroidKeyStore` AES-256-GCM 密文）；出站仅走 `Authorization: Bearer <access_token>` | `worker.taku.ai` 公共 AI Gateway | 以 GoTrue `GET /auth/v1/user` 为最终权威验证源（网关辅以 15s 缓存） | 单飞提前 5min 刷新 + `401` 强制重刷；仅 `400 invalid_grant` 吊销会话 |
 
 #### 2.3.1 本机环回令牌 `TAKU_PROXY_RELAY_TOKEN`（Magpie `:3425` → `TakuProxyRelay :3426`）
-1. **生成与格式**：每次登录成功注册 `taku-credits`（或 `taku_broker` 重启解锁激活本地会话）时，由 `SecureRandom` 生成 32 字节（256-bit）密码学随机数，编码为 `taku-relay-<64位小写hex>`（对齐 [magpie](../adapters/magpie-runtime/magpie#L41-L45) 中 `web.key` 32 字节随机密钥强度），**严禁使用类似 `"taku-android"` / `"taku-system-ai"` 的静态固定字符串**。
+1. **生成与格式**：每次登录成功注册 `taku-credits`（或 `taku_broker` 重启解锁激活本地会话）时，由 `SecureRandom` 生成 32 字节（256-bit）密码学随机数，编码为 `taku-relay-<64位小写hex>`（对齐 `magpie` 中 `web.key` 32 字节随机密钥强度），**严禁使用类似 `"taku-android"` / `"taku-system-ai"` 的静态固定字符串**。
 2. **投影与内存边界**：仅通过 `credentialRef: "taku-credits"` 写入 `taku-credentials.json`（`0600`）并投影至 Magpie 私有 `providers.json`（`0600`），`Settings.Global` 严禁包含密钥明文；`TakuProxyRelay` 仅在进程内存中持有当前活跃令牌的 `byte[]` 副本。
 3. **三道入站验证（Fail-Closed）**：
    - **第一道（内核网络层）**：`iptables` `taku_ai` 链限制 `-o lo -p tcp --dport 3426` 仅 `--uid-owner 0` / `--uid-owner 1000` 可达，其余应用 UID 直接 `TCP RST`。
@@ -94,7 +96,7 @@ v2 集成链路横跨“本机环回 → 跨进程 IPC → 登录签发 → 上�
 5. **即时吊销与擦除**：触发 `Logout` 或 `400 invalid_grant` 迁入 `expired` 时，先在内存中 `Arrays.fill(activeBytes, (byte) 0)` 立即令旧令牌失效，随后移除 `taku_system_ai_config` 与 `taku-credentials.json` 中的 `taku-credits` 条目并调用 `MagpieSettings.sync()` 同步擦除投影。
 
 #### 2.3.2 跨进程本机令牌通道（`taku_broker` ↔ `org.agentos.assistant`）
-- 沿用 [AccountBridge.java](../system/assistant/broker/org/agentos/lab/AccountBridge.java#L10-L33) 模式建立受控抽象域 `LocalServerSocket`，每次 `accept()` 第一时间读取内核 `client.getPeerCredentials().getUid()`（`SO_PEERCRED`），非 `uid == 0 || uid == 1000` 直接断开，且严禁在异常或调试日志打印任何 payload。
+- 沿用 [AccountBridge.java](../../system/assistant/broker/org/agentos/lab/AccountBridge.java#L10-L33) 模式建立受控抽象域 `LocalServerSocket`，每次 `accept()` 第一时间读取内核 `client.getPeerCredentials().getUid()`（`SO_PEERCRED`），非 `uid == 0 || uid == 1000` 直接断开，且严禁在异常或调试日志打印任何 payload。
 - 请求协议支持只读拉取 `getAccessToken(forceRefresh: boolean)`：正常请求按 `forceRefresh=false` 获取（内部自动判断 5 分钟 TTL 缓冲），上游返回 `401` 时携带 `forceRefresh=true` 请求 `TakuAuthManager` 触发单飞刷新。
 - **最小暴露面**：跨进程响应体**只允许返回短期 `access_token`、`expiresAtMs` 与 `email`**，`refresh_token` 与 `AndroidKeyStore` 加密密钥材料永远不离开 `org.agentos.assistant` 进程边界。
 
@@ -128,7 +130,7 @@ v2 集成链路横跨“本机环回 → 跨进程 IPC → 登录签发 → 上�
    - 当用户已配置 BYOK 或开启个人订阅（如 `ModelConnection.java` 切换至 `openai` 模式）时，现有场景绑定与默认组优先级保持第一，界面明确提示 `Taku Credits` 仅作回退渠道。
    - 仅当某个场景未绑定更高优先级模型、或用户主动在模型组中选择 `taku-credits/*` 时，流量才经过 `:3426` 消耗 Taku Credits。
 2. **存量默认模型清理**：
-   - [SystemAi.kt](../system/assistant/broker/org/agentos/lab/SystemAi.kt)、`SystemAiSettings.java` 与 `MemoryGen.java` 中的历史固定模型名需逐步统一迁移至 Magpie scene binding 或下方已验证的 legacy 兼容目录 ID。
+   - [SystemAi.kt](../../system/assistant/broker/org/agentos/lab/SystemAi.kt)、`SystemAiSettings.java` 与 `MemoryGen.java` 中的历史固定模型名需逐步统一迁移至 Magpie scene binding 或下方已验证的 legacy 兼容目录 ID。
 
 ---
 
@@ -151,7 +153,7 @@ v2 集成链路横跨“本机环回 → 跨进程 IPC → 登录签发 → 上�
 | **`moonshotai/kimi-k2.7-code`** | **仅 `OpenAIChat`** | `AgentPlan` 队列调度（`WaitForCapacity: true`） | **否** |
 | **Gemini Legacy**：`MainGeminiG31ProID`（Gemini 3.1 Pro）、**`gemini-3.5-flash`** | **仅 `Gemini`** | 仅 Gemini 原生协议；若 Magpie 仅接 OpenAI/Claude 协议则不注册 | **否** |
 
-> **关键约束**：不得将 `glm-5.3`、`deepseek/*`、`kimi-k2.7-code` 或 Claude 系列误配置给要求 `wire_api=responses` 的 Codex app-server（见 [ModelConnection.java](../system/assistant/broker/org/agentos/lab/ModelConnection.java)）；若 `taku-credits` 为 Codex 提供回退，只能选择 `gpt-5.5`、`gpt-5.6-*` 或 `glm-5.2`。
+> **关键约束**：不得将 `glm-5.3`、`deepseek/*`、`kimi-k2.7-code` 或 Claude 系列误配置给要求 `wire_api=responses` 的 Codex app-server（见 [ModelConnection.java](../../system/assistant/broker/org/agentos/lab/ModelConnection.java)）；若 `taku-credits` 为 Codex 提供回退，只能选择 `gpt-5.5`、`gpt-5.6-*` 或 `glm-5.2`。
 
 ### 3.2 明确禁止注册的模型（需 Execution Policy v3，无策略头必被拒）
 - `glm-latest`（`Status: "active"`，但 `LegacyRequestIDs` 为空）
@@ -164,7 +166,7 @@ v2 集成链路横跨“本机环回 → 跨进程 IPC → 登录签发 → 上�
 
 ### 4.1 硬件级密钥封装与 CE 存储边界（对标 `JevCredentialStore.java`）
 
-放弃 [SkillCredentials.java](../system/assistant/broker/org/agentos/lab/SkillCredentials.java) 的 `/data/local/agentos/private/` 明文文件做法，复用 [org.agentos.assistant](../system/assistant/AndroidManifest.xml)（`sharedUserId="android.uid.system"`、`allowBackup="false"`）内 [JevCredentialStore.java](../system/assistant/src/org/agentos/assistant/JevCredentialStore.java) 已验证的持久化规范：
+放弃 [SkillCredentials.java](../../system/assistant/broker/org/agentos/lab/SkillCredentials.java) 的 `/data/local/agentos/private/` 明文文件做法，复用 [org.agentos.assistant](../../system/assistant/AndroidManifest.xml)（`sharedUserId="android.uid.system"`、`allowBackup="false"`）内 `JevCredentialStore.java` 已验证的持久化规范：
 
 1. **AndroidKeyStore AES-256-GCM**：
    - Master Key 存放在硬件 Keystore（不可导出），每次写入生成 12-byte 随机 IV 并拼接 128-bit GCM Tag。
@@ -175,7 +177,7 @@ v2 集成链路横跨“本机环回 → 跨进程 IPC → 登录签发 → 上�
 3. **原子落盘与内存清理**：
    - 先写 `.tmp`（模式 `0600`）-> `FileDescriptor.sync()`（`fsync`）-> 原子重命名替换 `session.enc`；解密明文 `byte[]` 与临时 `refresh_token` 缓冲在使用完毕后立刻 `Arrays.fill(..., (byte) 0)` 清零。
 4. **跨进程访问限制**：
-   - `taku_broker` 不直接持久化 Taku 令牌；仅通过受 UID 限制（`uid 0 | 1000`）的本地 socket（复用 [AgentAccount.java](../system/assistant/broker/org/agentos/lab/AgentAccount.java) / `AccountBridge.java` 同款通道）按需向 `TakuAuthManager` 拉取当前短期 `access_token`。
+   - `taku_broker` 不直接持久化 Taku 令牌；仅通过受 UID 限制（`uid 0 | 1000`）的本地 socket（复用 [AgentAccount.java](../../system/assistant/broker/org/agentos/lab/AgentAccount.java) / `AccountBridge.java` 同款通道）按需向 `TakuAuthManager` 拉取当前短期 `access_token`。
 
 ### 4.2 严禁在瞬态故障下丢登录（解决 `taku-auth` 原型缺陷）
 
@@ -249,7 +251,7 @@ stateDiagram-v2
 
 ## 6. 极简 UI 交互设计（`3. A+`）
 
-入口位于 [system-ai.tsx](../system/agent-app/src/app/system-ai.tsx) 的「**Taku Credits**」（及原生兜底 [SystemAiActivity.kt](../system/assistant/src/org/agentos/assistant/SystemAiActivity.kt)），遵循 Taku Mobile Design System v0.8（无阴影 6dp 圆角 `Ink / Neutral` 按钮、无冗余说明文字）：
+入口位于 [system-ai.tsx](../../system/agent-app/src/app/system-ai.tsx) 的「**Taku Credits**」（及原生兜底 [SystemAiActivity.kt](../../system/assistant/src/org/agentos/assistant/SystemAiActivity.kt)），遵循 Taku Mobile Design System v0.8（无阴影 6dp 圆角 `Ink / Neutral` 按钮、无冗余说明文字）：
 
 - **未登录态（Login-Only）**：
   - 主按钮（Ink `#1B1B1B`）：**使用 Google 登录**（拉起系统浏览器 Custom Tabs + PKCE，回调至本地应用深链完成交换）。
@@ -265,14 +267,14 @@ stateDiagram-v2
 
 ## 7. On-Device Agent 对等契约（遵循 `taku-os/AGENTS.md`）
 
-依据仓库根目录 [AGENTS.md](../AGENTS.md)，系统级设定的全部状态发现与操作必须向机上 Agent 开放，与 GUI 共享同一份权威校验逻辑与数据源，**禁止以“防普通应用”为由阻断 Agent**。
+依据仓库根目录 [AGENTS.md](../../AGENTS.md)，系统级设定的全部状态发现与操作必须向机上 Agent 开放，与 GUI 共享同一份权威校验逻辑与数据源，**禁止以“防普通应用”为由阻断 Agent**。
 
 ### 7.1 非敏感状态可发现性（`Settings.Global`）
 - Taku 账号仅将**非敏感状态摘要**投影至 `Settings.Global`（例如 `taku_account_state` JSON：`{"authState":"signed_in","email":"...","providerRegistered":true,"transientOffline":false,"creditsUpdatedAt":...}`）与 `taku_magpie_providers`（仅含 `taku-credits` 元数据及 `credentialRef`，无任何 JWT/密码）。
 - Keystore 中的 `session.enc`、`access_token`、`refresh_token` 密码文本**永远不写入** Settings、属性或 `logcat`。
 
 ### 7.2 机上 Agent 接口（`AgentOpenAccessProvider` + CLI / `cmd` 封装）
-通过 [AgentOpenAccessProvider.java](../system/assistant/src/org/agentos/assistant/AgentOpenAccessProvider.java)（`content://org.agentos.assistant.open-access`）暴露 7 个权威操作（与 UI 共用 `TakuAuthManager` 同一套校验与状态机）。GUI 只有一个入口：React Native `Taku AI` 页的「账号与模型服务」子页（`/system-ai?section=account`）中的 Taku Credits 卡片，经 `AgentGatewayProvider` 的 `takuAccount*` 动作调用同一个 `TakuAuthManager`；密码经原生 `SecretField` 以文件描述符送达，不经过 JavaScript。
+通过 [AgentOpenAccessProvider.java](../../system/assistant/src/org/agentos/assistant/AgentOpenAccessProvider.java)（`content://org.agentos.assistant.open-access`）暴露 7 个权威操作（与 UI 共用 `TakuAuthManager` 同一套校验与状态机）。GUI 只有一个入口：React Native `Taku AI` 页的「账号与模型服务」子页（`/system-ai?section=account`）中的 Taku Credits 卡片，经 `AgentGatewayProvider` 的 `takuAccount*` 动作调用同一个 `TakuAuthManager`；密码经原生 `SecretField` 以文件描述符送达，不经过 JavaScript。
 
 登录（`login_password`、`login_oauth_start`）与登出会改变本机消耗哪个账号的 Credits，因此与 `jev/connect` 一样只对可信调用方（root / system / shell / 平台签名）开放，与应用权限中心的授权无关。
 
@@ -308,5 +310,5 @@ stateDiagram-v2
 5. **Agent 契约落地与文档更新**：接入 `AgentOpenAccessProvider` 7 个操作，更新预置 Agent 文档，完成隔离模拟器双路径一致性验证。
 
 ### Phase 2：健壮性增强与存量债务清理
-1. **存量硬编码清理**：替换 [SystemAi.kt](../system/assistant/broker/org/agentos/lab/SystemAi.kt) 第 424 行、`SystemAiSettings.java` 与 `MemoryGen.java` 中的旧硬编码模型字串，统一收敛到 Magpie scene bindings 与 3.1 合法目录 ID。
+1. **存量硬编码清理**：替换 [SystemAi.kt](../../system/assistant/broker/org/agentos/lab/SystemAi.kt) 第 424 行、`SystemAiSettings.java` 与 `MemoryGen.java` 中的旧硬编码模型字串，统一收敛到 Magpie scene bindings 与 3.1 合法目录 ID。
 2. **网络恢复自动重刷与优先级回归测试**：监听 `CONNECTIVITY_CHANGE` 自动重放 `transientOffline` 挂起刷新，并补齐「BYOK / ChatGPT 订阅优先于 `taku-credits`」及「断网不掉登 vs `invalid_grant` 退场」集成测试。

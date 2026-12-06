@@ -2,49 +2,20 @@ package org.agentos.lab;
 
 import org.json.*;
 import java.io.*;
-import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
-import java.security.MessageDigest;
 import java.util.*;
 
-/** On-device checks against the pinned Magpie. Synthetic keys; no generation requests. */
+/** On-device checks of the audio BYOK keys (fal). Synthetic keys; no generation requests. */
 public final class ByokProvidersTest {
-    static final File MAGPIE = new File("/data/local/agentos/magpie");
     static void check(boolean condition, String label) { if (!condition) throw new AssertionError(label); }
     static JSONObject call(String action, String provider) throws Exception {
         return new JSONObject().put("action", action).put("provider", provider);
     }
-    static JSONObject find(JSONObject state, String provider, String key) throws Exception {
-        String ref;
-        if (provider.equals("fal")) ref = "fal";
-        else {
-            byte[] digest = MessageDigest.getInstance("SHA-256").digest(key.getBytes(StandardCharsets.UTF_8));
-            StringBuilder b = new StringBuilder(); for (int i = 0; i < 5; i++) b.append(String.format(Locale.ROOT, "%02x", digest[i]));
-            ref = b.toString();
-        }
+    static JSONObject find(JSONObject state, String provider) throws Exception {
         JSONArray keys = state.getJSONArray("keys");
-        for (int i = 0; i < keys.length(); i++) if (keys.getJSONObject(i).getString("provider").equals(provider)
-                && keys.getJSONObject(i).getString("ref").equals(ref)) return keys.getJSONObject(i);
+        for (int i = 0; i < keys.length(); i++) if (keys.getJSONObject(i).getString("provider").equals(provider)) return keys.getJSONObject(i);
         throw new AssertionError("Expected saved key summary");
-    }
-    static Map<String, String> storedProviders() throws Exception {
-        File f = new File(MAGPIE, "config/magpie/providers.json"); Map<String, String> values = new HashMap<>();
-        if (f.isFile()) {
-            JSONArray a = new JSONObject(new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8)).getJSONArray("providers");
-            for (int i = 0; i < a.length(); i++) values.put(a.getJSONObject(i).getString("id"), a.getJSONObject(i).toString());
-        }
-        return values;
-    }
-    static void deleteTestProvider(String id) throws Exception {
-        HttpURLConnection c = (HttpURLConnection) new URL("http://127.0.0.1:3430/api/provider/delete").openConnection(Proxy.NO_PROXY);
-        c.setConnectTimeout(2000); c.setReadTimeout(20000);
-        c.setRequestProperty("Cookie", "magpie_web_3430=" + new String(Files.readAllBytes(new File(MAGPIE, "web.key").toPath()), StandardCharsets.UTF_8).trim());
-        c.setRequestProperty("Origin", "http://127.0.0.1:3430"); c.setRequestProperty("Content-Type", "application/json");
-        c.setRequestMethod("POST"); c.setDoOutput(true);
-        try (OutputStream out = c.getOutputStream()) { out.write(new JSONObject().put("id", id).toString().getBytes(StandardCharsets.UTF_8)); }
-        try { check(c.getResponseCode() == 200, "temporary provider cleanup"); c.getInputStream().close(); }
-        finally { c.disconnect(); }
     }
     static JSONObject audioSettings(String action) throws Exception {
         return new JSONObject().put("op", "settings").put("action", action);
@@ -89,11 +60,8 @@ public final class ByokProvidersTest {
     }
     static void localFalSettings() throws Exception {
         File folder = new File("/data/local/tmp/taku-fal-local-test-" + UUID.randomUUID());
-        File credentials = new File(folder, "credentials"), magpie = new File(folder, "magpie");
-        File projected = new File(magpie, "config/magpie/providers.json");
-        Files.createDirectories(projected.getParentFile().toPath());
-        Files.write(projected.toPath(), "unreadable-provider-config".getBytes(StandardCharsets.UTF_8));
-        ByokProviders service = new ByokProviders(credentials, magpie, "http://127.0.0.1:1");
+        File credentials = new File(folder, "credentials");
+        ByokProviders service = new ByokProviders(credentials);
         String first = "fixture-fal-" + UUID.randomUUID(), replacement = "fixture-fal-" + UUID.randomUUID();
         try {
             JSONObject state = service.falControl(new JSONObject().put("action", "read"));
@@ -113,7 +81,7 @@ public final class ByokProvidersTest {
             catch (AudioConfigFailure expected) { check(expected.code.equals("INVALID_ARGUMENT"), "invalid fal model code"); }
             check(Arrays.equals(modelBefore, bytes(new File(credentials, "fal-model.json"))), "invalid model preserves preference");
             service.falControl(new JSONObject().put("action", "saveFalKey").put("key", replacement));
-            state = new ByokProviders(credentials, magpie, "http://127.0.0.1:1").falControl(new JSONObject().put("action", "read"));
+            state = new ByokProviders(credentials).falControl(new JSONObject().put("action", "read"));
             check(state.getString("model").equals("grok") && !state.toString().contains(replacement), "replacement retains model across reopening");
             state = service.falControl(new JSONObject().put("action", "removeFalKey"));
             check(!state.getBoolean("configured") && state.isNull("masked") && state.getString("model").equals("grok"), "removal retains model and clears mask");
@@ -232,10 +200,8 @@ public final class ByokProvidersTest {
         localFalSettings();
         dictationSettings();
         File folder = new File("/data/local/tmp/taku-byok-test-" + UUID.randomUUID());
-        ByokProviders service = new ByokProviders(folder, MAGPIE, "http://127.0.0.1:3430");
-        Map<String, String> before = storedProviders(); String created = null;
+        ByokProviders service = new ByokProviders(folder);
         String fal1 = "fixture-fal-" + UUID.randomUUID(), fal2 = "fixture-fal-" + UUID.randomUUID();
-        String or1 = "sk-or-v1-fixture-" + UUID.randomUUID(), or2 = "sk-or-v1-fixture-" + UUID.randomUUID();
         try {
             JSONObject initial = service.control(call("falSettings", ""));
             check(!initial.getBoolean("configured") && initial.getString("model").equals("kotoba"), "default disabled Kotoba selection");
@@ -254,8 +220,8 @@ public final class ByokProvidersTest {
             check(!value.getBoolean("falRealtimeAvailable"), "fal capability stays honest");
             check((android.system.Os.stat(folder.getPath()).st_mode & 0777) == 0700, "private directory");
             check((android.system.Os.stat(new File(folder, "fal.json").getPath()).st_mode & 0777) == 0600, "private file");
-            ByokProviders reopened = new ByokProviders(folder, MAGPIE, "http://127.0.0.1:3430");
-            find(reopened.control(call("read", "")), "fal", fal1);
+            ByokProviders reopened = new ByokProviders(folder);
+            find(reopened.control(call("read", "")), "fal");
             check(reopened.falSettings().getString("model").equals("grok"), "model survives reopening");
             service.control(call("save", "fal").put("key", fal2));
             check(new JSONObject(new String(Files.readAllBytes(new File(folder, "fal.json").toPath()), StandardCharsets.UTF_8)).getString("key").equals(fal2), "replacement persisted");
@@ -267,6 +233,9 @@ public final class ByokProvidersTest {
             boolean rejected = false;
             try { service.control(call("save", "unknown").put("key", "test")); } catch (IOException e) { rejected = true; }
             check(rejected, "unknown provider rejected");
+            rejected = false;
+            try { service.control(call("save", "openrouter").put("key", "test")); } catch (IOException e) { rejected = true; }
+            check(rejected, "OpenRouter keys are no longer accepted");
             service.control(call("remove", "fal")); check(!new File(folder, "fal.json").exists(), "fal removed");
             check(!service.falSettings().getBoolean("configured") && service.falSettings().getString("model").equals("grok"), "key removal disables selection but preserves preference");
             service.control(call("save", "fal").put("key", fal2));
@@ -276,31 +245,9 @@ public final class ByokProvidersTest {
             System.out.println("PASS fal model gating, validation, persistence and key replacement/removal");
             System.out.println("PASS fal persistence, replacement, removal, permissions, masking and validation");
 
-            value = service.control(call("save", "openrouter").put("key", or1));
-            JSONObject first = find(value, "openrouter", or1); created = first.getString("id");
-            check(!before.containsKey(created), "new provider does not replace existing provider");
-            check(!value.toString().contains(or1), "OpenRouter response masked");
-            int count = storedProviders().size(); service.control(call("save", "openrouter").put("key", or1));
-            check(storedProviders().size() == count, "same key does not create duplicate");
-            JSONObject replacement = call("save", "openrouter").put("id", created).put("ref", first.getString("ref")).put("key", or2);
-            value = service.control(replacement); JSONObject second = find(value, "openrouter", or2);
-            check(!value.toString().contains(or2), "replacement response masked");
-            rejected = false;
-            try { service.control(call("remove", "openrouter").put("id", created).put("ref", first.getString("ref"))); }
-            catch (IOException e) { rejected = true; }
-            check(rejected, "stale reference cannot remove replacement");
-            service.control(call("remove", "openrouter").put("id", created).put("ref", second.getString("ref")));
-            boolean removed = false; try { find(service.control(call("read", "")), "openrouter", or2); } catch (AssertionError e) { removed = true; }
-            check(removed, "OpenRouter removed from Magpie");
-            System.out.println("PASS actual Magpie create, deduplicate, replace and remove");
         } finally {
-            // Also recover a provider created before a failed response/readback.
-            for (String id : storedProviders().keySet()) if (!before.containsKey(id) && id.startsWith("taku-byok-openrouter")) {
-                if (id.equals(created) || storedProviders().get(id).contains(or1) || storedProviders().get(id).contains(or2)) deleteTestProvider(id);
-            }
             Files.deleteIfExists(new File(folder, "fal.json").toPath()); Files.deleteIfExists(new File(folder, "fal.json.tmp").toPath()); Files.deleteIfExists(new File(folder, "fal-model.json").toPath()); Files.deleteIfExists(folder.toPath());
         }
-        check(before.equals(storedProviders()), "existing provider settings preserved");
-        System.out.println("PASS existing providers preserved; test keys cleaned up; no model generation");
+        System.out.println("PASS test keys cleaned up; no model generation");
     }
 }

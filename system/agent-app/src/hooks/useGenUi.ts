@@ -25,8 +25,9 @@ async function pruneObsoleteLayouts(): Promise<void> {
   } catch {}
 }
 /**
- * A layout that fell back because Jev was never set up (gateway `decide` JEV_NOT_CONFIGURED, e.g.
- * skipped in onboarding). A Jev the user switched off (JEV_DISABLED) is respected without asking.
+ * A layout that fell back because Jev could not run (gateway `decide` JEV_NOT_CONFIGURED: Gemini is
+ * not signed in, e.g. skipped in onboarding). A Jev the user switched off (JEV_DISABLED) is respected
+ * without asking.
  */
 export const needsJevSetup = (fallback: string): boolean => fallback === 'jev-jev_not_configured';
 
@@ -34,8 +35,8 @@ let jevSetupOpened = false;
 let jevSetupWatch: NativeEventSubscription | null = null;
 
 /**
- * The user opened the Jev setup page from a card. On the next return to the app, once, every card
- * that fell back for Jev composes again, so a now-configured Jev designs them; a plain app switch
+ * The user opened the Gemini sign-in page from a card. On the next return to the app, once, every
+ * card that fell back for Jev composes again, so a now-working Jev designs them; a plain app switch
  * without opening the page never recomposes anything.
  */
 export function noteJevSetupOpened(): void {

@@ -256,7 +256,7 @@ public final class AgyAcpPhase2Test {
         for (FakeAcpAgent agent : recorder.agents)
             for (JSONObject m : agent.received) {
                 String text = m.toString();
-                check(!text.contains("--agent") && !text.contains("codeassist") && !text.toLowerCase().contains("magpie"), "no --agent, codeassist or Magpie in any request: " + m.optString("method"));
+                check(!text.contains("--agent") && !text.contains("codeassist"), "no --agent or codeassist in any request: " + m.optString("method"));
             }
         runtime.close();
     }

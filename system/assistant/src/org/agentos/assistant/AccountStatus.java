@@ -101,9 +101,8 @@ final class AccountStatus {
     }
 
     /**
-     * Drops sign-in artifacts (`url`, `code`) and adds `chatgptConnected` (the broker's own
-     * `account/read` returned a ChatGPT account) and `aiAvailable` (that, or Magpie mode running
-     * with at least one model, the broker's own readiness check). `phase:"loading"` or
+     * Drops sign-in artifacts (`url`, `code`) and adds `chatgptConnected` (a legacy Codex ChatGPT
+     * account) and `aiAvailable` (Gemini through agy is signed in, the broker's own readiness check). `phase:"loading"` or
      * `"verifying"` means not yet settled.
      */
     static JSONObject status(JSONObject view) {
@@ -117,7 +116,7 @@ final class AccountStatus {
                     .put("plan", view.optString("plan"))
                     .put("message", view.optString("message"))
                     .put("chatgptConnected", connected && "chatgpt".equals(kind))
-                    .put("aiAvailable", connected && ("chatgpt".equals(kind) || "magpie".equals(kind) || "agy_acp".equals(kind)));
+                    .put("aiAvailable", connected && "agy_acp".equals(kind));
         } catch (org.json.JSONException impossible) {
             throw new IllegalStateException(impossible);
         }

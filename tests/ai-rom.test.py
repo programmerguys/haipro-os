@@ -142,10 +142,8 @@ class RomContract(unittest.TestCase):
             'app/TakuInputMethod/TakuInputMethod.apk': ime,
             'priv-app/TakuAssistant/TakuAssistant.apk': apk('org.agentos.assistant', 73 if workspace else 64, ['SystemAiActivity', 'SystemAiProvider', 'ImeReplyProvider']),
             'priv-app/TakuMemory/TakuMemory.apk': apk('org.agentos.memory', 8),
-            'bin/magpie-runtime': b'public runtime fixture',
         }
-        for target, source in [('bin/magpie', 'adapters/magpie-runtime/magpie'), ('bin/taku-runtime-start', 'image/runtime/start'),
-                               ('etc/init/taku-magpie.rc', 'adapters/magpie-runtime/taku-magpie.rc'),
+        for target, source in [('bin/taku-runtime-start', 'image/runtime/start'),
                                ('etc/init/taku-runtime.rc', 'image/runtime/taku-runtime.rc')]:
             path = root / source
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -200,7 +198,7 @@ class RomContract(unittest.TestCase):
                 else:
                     archive.writestr(path, content)
             if change and getattr(change, 'duplicate', False):
-                archive.writestr('SYSTEM_EXT/bin/magpie', files['bin/magpie'])
+                archive.writestr('SYSTEM_EXT/bin/taku-runtime-start', files['bin/taku-runtime-start'])
         return root, data
 
     def check(self, change=None, workspace=False):
@@ -238,7 +236,7 @@ class RomContract(unittest.TestCase):
 
     def test_old_startup_wrapper_rejected(self):
         with self.assertRaisesRegex(ValueError, 'startup'):
-            self.check(lambda f: f.update({'bin/magpie': b'stale wrapper'}))
+            self.check(lambda f: f.update({'bin/taku-runtime-start': b'stale wrapper'}))
 
     def test_duplicate_startup_rejected(self):
         def duplicate(files):
@@ -355,14 +353,14 @@ class StagedInputContract(unittest.TestCase):
 class ColdMountContract(unittest.TestCase):
     def check(self, kind='erofs', options='ro,relatime', extra=''):
         text = f'1 0 0:1 / /system_ext {options} - {kind} /dev/block/dm-1 ro\n' + extra
-        return cold.backing('/system_ext/bin/magpie', text)
+        return cold.backing('/system_ext/bin/taku-runtime-start', text)
 
     def test_readonly_system_mount_passes(self):
         self.assertEqual(self.check()['fs'], 'erofs')
 
     def test_file_bind_rejected(self):
         with self.assertRaisesRegex(AssertionError, 'bind/overlay'):
-            self.check(extra='2 1 0:2 /private/magpie /system_ext/bin/magpie ro - ext4 /dev/block/data ro\n')
+            self.check(extra='2 1 0:2 /private/taku-runtime-start /system_ext/bin/taku-runtime-start ro - ext4 /dev/block/data ro\n')
 
     def test_overlay_rejected(self):
         with self.assertRaisesRegex(AssertionError, 'bind/overlay'):

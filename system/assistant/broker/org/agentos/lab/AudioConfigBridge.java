@@ -136,7 +136,7 @@ final class AudioConfigBridge {
   JSONObject c=SystemAi.config(),reading=audioSettings();
   JSONObject fal=NativeBridge.byok.falSettings();
   return new JSONObject().put("enabled",c.optBoolean("enabled")).put("audioEnabled",c.optBoolean("audioEnabled",true))
-   .put("textTranslationConfigured",!MagpieSettings.binding("org.agentos.audio","text").isBlank()).put("systemRevision",c.optLong("revision")).put("audioRevision",reading.getLong("revision")).put("reading",reading.getJSONObject("profiles")).put("dictation",dictation(reading)).put("apps",consumers(c.getJSONObject("apps")))
+   .put("textTranslationConfigured",true).put("systemRevision",c.optLong("revision")).put("audioRevision",reading.getLong("revision")).put("reading",reading.getJSONObject("profiles")).put("dictation",dictation(reading)).put("apps",consumers(c.getJSONObject("apps")))
    .put("fal",fal).put("live",liveSettings(reading,fal));
  }
  private static JSONObject settingsSnapshot(JSONObject fal)throws Exception {

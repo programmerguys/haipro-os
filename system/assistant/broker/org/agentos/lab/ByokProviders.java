@@ -5,20 +5,15 @@ import java.io.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
-import java.security.MessageDigest;
 
 final class ByokProviders {
     private static final String GEMINI_FILE = "gemini-live.json";
-    private final File directory, magpie;
-    private final String management;
+    private final File directory;
     private final boolean notifyAudio;
-    ByokProviders() { this(new File("/data/local/agentos/ai/credentials"),
-            new File("/data/local/agentos/magpie"), "http://127.0.0.1:3430", true); }
-    ByokProviders(File directory, File magpie, String management) {
-        this(directory,magpie,management,false);
-    }
-    private ByokProviders(File directory, File magpie, String management, boolean notifyAudio) {
-        this.directory = directory; this.magpie = magpie; this.management = management;this.notifyAudio=notifyAudio;
+    ByokProviders() { this(new File("/data/local/agentos/ai/credentials"), true); }
+    ByokProviders(File directory) { this(directory, false); }
+    private ByokProviders(File directory, boolean notifyAudio) {
+        this.directory = directory; this.notifyAudio = notifyAudio;
     }
 
     synchronized JSONObject control(JSONObject request) throws Exception {
@@ -27,47 +22,12 @@ final class ByokProviders {
         if (action.equals("falSettings")) return falControl(new JSONObject().put("action", "read"));
         if (action.equals("selectFalModel")) return falControl(new JSONObject().put("action", action).put("model", request.opt("model")));
         String provider = request.optString("provider");
-        if (!provider.equals("fal") && !provider.equals("openrouter"))
-            throw new IOException("Select fal or OpenRouter");
+        if (!provider.equals("fal")) throw new IOException("Select fal");
         if (!action.equals("save") && !action.equals("remove"))
             throw new IOException("Unknown BYOK operation");
-        if (provider.equals("fal")) {
-            JSONObject command = new JSONObject().put("action", action.equals("remove") ? "removeFalKey" : "saveFalKey");
-            if (action.equals("save")) command.put("key", request.opt("key"));
-            falControl(command);
-        } else {
-            String id = request.optString("id"), ref = request.optString("ref");
-            if (action.equals("remove")) {
-                findKey(id, ref);
-                JSONArray keys = status().getJSONArray("keys"); int count = 0;
-                for (int i = 0; i < keys.length(); i++) if ("openrouter".equals(keys.getJSONObject(i).optString("provider")) && id.equals(keys.getJSONObject(i).optString("id"))) count++;
-                if (count == 1) admin("/api/provider/delete", new JSONObject().put("id", id));
-                else {
-                    JSONArray all = providers();
-                    for (int i = 0; i < all.length(); i++) {
-                        JSONObject p = all.getJSONObject(i);
-                        if (!id.equals(p.optString("id")) || !ref.equals(fingerprint(p.optString("key")))) continue;
-                        JSONArray others = p.optJSONArray("keys"); boolean active = false;
-                        if (others != null) for (int n = 0; n < others.length(); n++) active |= !others.getJSONObject(n).optBoolean("off") && !others.getJSONObject(n).optString("key").isEmpty();
-                        if (!active) throw new IOException("Enable another key in model management before removing the current key");
-                    }
-                    admin("/api/keys/remove", new JSONObject().put("id", id).put("ref", ref));
-                }
-                if (containsRef(id, ref)) throw new IOException("Key removal has not been confirmed. Refresh and retry");
-            } else {
-                String key = validate(request.optString("key"));
-                if (id.isEmpty()) {
-                    if (!containsKey(key)) admin("/api/provider/save", new JSONObject()
-                            .put("new", true).put("id", "taku-byok-openrouter")
-                            .put("name", "Taku OpenRouter").put("preset", "openrouter").put("key", key));
-                } else {
-                    findKey(id, ref);
-                    admin("/api/keys/replace", new JSONObject().put("id", id).put("ref", ref).put("key", key));
-                }
-                if (!containsKey(key)) throw new IOException("Key storage has not been confirmed. Refresh and retry");
-            }
-        }
-        SystemAi.catalogUntil = 0;
+        JSONObject command = new JSONObject().put("action", action.equals("remove") ? "removeFalKey" : "saveFalKey");
+        if (action.equals("save")) command.put("key", request.opt("key"));
+        falControl(command);
         return status();
     }
 
@@ -154,20 +114,6 @@ final class ByokProviders {
             catch (Exception e) { throw new IOException("The fal key cannot be read. Save it again in Taku Audio"); }
             items.put(summary("fal", "fal", "fal", "fal", key));
         }
-        JSONArray providers = providers();
-        for (int i = 0; i < providers.length(); i++) {
-            JSONObject p = providers.getJSONObject(i);
-            if (!"openrouter".equals(p.optString("preset"))) continue;
-            String key = p.optString("key");
-            if (!key.isEmpty()) items.put(summary("openrouter", p.getString("id"), fingerprint(key),
-                    p.optString("name", "OpenRouter"), key));
-            JSONArray keys = p.optJSONArray("keys");
-            if (keys != null) for (int n = 0; n < keys.length(); n++) {
-                JSONObject k = keys.getJSONObject(n); key = k.optString("key");
-                if (!key.isEmpty()) items.put(summary("openrouter", p.getString("id"), fingerprint(key),
-                        p.optString("name", "OpenRouter") + " · " + k.optString("name", "API Key"), key));
-            }
-        }
         return new JSONObject().put("keys", items).put("falRealtimeAvailable", false);
     }
     JSONObject falSettings() throws Exception {
@@ -250,68 +196,5 @@ final class ByokProviders {
                     StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } finally { Files.deleteIfExists(temp.toPath()); }
     }
-    private JSONArray providers() throws Exception {
-        File file = new File(magpie, "config/magpie/providers.json");
-        if (!file.isFile()) return new JSONArray();
-        try { return new JSONObject(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8)).getJSONArray("providers"); }
-        catch (Exception e) { throw new IOException("Magpie service configuration cannot be read. Check the model service first"); }
-    }
-    private String findKey(String id, String ref) throws Exception {
-        JSONArray all = providers();
-        for (int i = 0; i < all.length(); i++) {
-            JSONObject p = all.getJSONObject(i);
-            if (!id.equals(p.optString("id")) || !"openrouter".equals(p.optString("preset"))) continue;
-            String key = p.optString("key");
-            if (!key.isEmpty() && ref.equals(fingerprint(key))) return key;
-            JSONArray keys = p.optJSONArray("keys");
-            if (keys != null) for (int n = 0; n < keys.length(); n++) {
-                key = keys.getJSONObject(n).optString("key");
-                if (!key.isEmpty() && ref.equals(fingerprint(key))) return key;
-            }
-        }
-        throw new IOException("This key has changed. Refresh and retry");
-    }
-    private boolean containsRef(String id, String ref) throws Exception {
-        JSONArray items = status().getJSONArray("keys");
-        for (int i = 0; i < items.length(); i++) {
-            JSONObject k = items.getJSONObject(i);
-            if (id.equals(k.getString("id")) && ref.equals(k.getString("ref"))) return true;
-        }
-        return false;
-    }
-    private boolean containsKey(String key) throws Exception {
-        JSONArray items = status().getJSONArray("keys"); String ref = fingerprint(key);
-        for (int i = 0; i < items.length(); i++) {
-            JSONObject item = items.getJSONObject(i);
-            if (item.getString("provider").equals("openrouter") && ref.equals(item.getString("ref"))) return true;
-        }
-        return false;
-    }
-    private static String fingerprint(String key) throws Exception {
-        byte[] digest = MessageDigest.getInstance("SHA-256").digest(key.getBytes(StandardCharsets.UTF_8));
-        StringBuilder ref = new StringBuilder(); for (int i = 0; i < 5; i++) ref.append(String.format(java.util.Locale.ROOT, "%02x", digest[i]));
-        return ref.toString();
-    }
-    private void admin(String path, JSONObject body) throws Exception {
-        HttpURLConnection c = null; int status = 0;
-        try {
-            String token = new String(Files.readAllBytes(new File(magpie, "web.key").toPath()), StandardCharsets.UTF_8).trim();
-            c = (HttpURLConnection) new URL(management + path).openConnection(Proxy.NO_PROXY);
-            c.setConnectTimeout(1800); c.setReadTimeout(20000); c.setInstanceFollowRedirects(false);
-            c.setRequestProperty("Cookie", "magpie_web_" + new URL(management).getPort() + "=" + token);
-            c.setRequestProperty("Origin", management); c.setRequestProperty("Content-Type", "application/json");
-            c.setRequestProperty("User-Agent", "taku-android-byok/1");
-            c.setRequestMethod("POST"); c.setDoOutput(true);
-            byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8); c.setFixedLengthStreamingMode(bytes.length);
-            try (OutputStream out = c.getOutputStream()) { out.write(bytes); }
-            status = c.getResponseCode();
-            if (status < 200 || status >= 300) throw new IOException("Magpie did not save the changes");
-            // The management response can contain account details; never forward or log it.
-            c.getInputStream().close();
-        } catch (SocketTimeoutException e) {
-            throw new IOException("Magpie response timed out. Refresh to confirm whether changes were saved");
-        } catch (IOException e) {
-            throw new IOException("Could not update the Magpie key (" + (status == 0 ? e.getClass().getSimpleName() : "HTTP " + status) + "). Check the model service, refresh, and retry");
-        } finally { if (c != null) c.disconnect(); }
-    }
+
 }

@@ -121,8 +121,6 @@ class TakuNetguardTests(unittest.TestCase):
             ),
             auto_proxy=True,
         )
-        self.assertIn('/system/bin/iptables -w 2 -A oem_taku_ai_web -m owner --uid-owner 10120 -j RETURN', lines)
-        self.assertNotIn('/system/bin/iptables -w 2 -A oem_taku_ai_web -m owner --uid-owner 10999 -j RETURN', lines)
         self.assertIn('/system/bin/iptables -w 2 -A oem_taku_proxy -m owner --uid-owner 0 -j RETURN', lines)
         self.assertIn('/system/bin/iptables -w 2 -A oem_taku_proxy -m owner --uid-owner 1000 -j RETURN', lines)
         self.assertIn('/system/bin/iptables -w 2 -A oem_taku_proxy -m owner --uid-owner 10145 -j RETURN', lines)
@@ -156,16 +154,16 @@ class TakuNetguardTests(unittest.TestCase):
         self.assertIn('/system/bin/iptables -w 2 -D OUTPUT -o lo -p tcp --sport 7890 -j oem_taku_proxy', lines)
         self.assertIn('/system/bin/iptables -w 2 -X oem_taku_proxy', lines)
 
-    def test_magpie_internal_port_3427_locked_to_magpie_primary_gid(self):
+    def test_only_broker_loopback_ports_are_guarded(self):
         lines = self.run_netguard(packages_stdout='package:org.agentos.agent uid:10120\n', auto_proxy=False)
         for tool in ('/system/bin/iptables', '/system/bin/ip6tables'):
-            self.assertIn(f'{tool} -w 2 -A oem_taku_ai_internal -m owner --uid-owner 0 -j RETURN', lines)
-            self.assertIn(
-                f'{tool} -w 2 -A oem_taku_ai_internal -m owner --uid-owner 1000 --gid-owner 2950 -j RETURN',
-                lines,
-            )
-            self.assertIn(f'{tool} -w 2 -A oem_taku_ai_internal -p tcp -j REJECT --reject-with tcp-reset', lines)
-            self.assertIn(f'{tool} -w 2 -I OUTPUT -o lo -p tcp --dport 3427 -j oem_taku_ai_internal', lines)
+            for port in (3426, 3428):
+                self.assertIn(f'{tool} -w 2 -I OUTPUT -o lo -p tcp --dport {port} -j oem_taku_ai', lines)
+                self.assertIn(f'{tool} -w 2 -I OUTPUT -o lo -p tcp --sport {port} -j oem_taku_broker_srv', lines)
+        # The removed local model gateway's ports, chains and GID exception must not come back.
+        for retired in ('3425', '3427', '3430', 'oem_taku_ai_internal', 'oem_taku_ai_web', '--gid-owner 2950'):
+            self.assertFalse(any(retired in line for line in lines), retired)
+        self.assertNotIn('org.agentos.agent', SOURCE)
 
     def test_ipv6_guard_failure_or_absence_fails_closed(self):
         lines_missing = self.run_netguard(ip6_missing=True, expect_rc=1)
@@ -207,20 +205,14 @@ class TakuNetguardTests(unittest.TestCase):
                 self.assertFalse(any('-I OUTPUT -o lo -p tcp --sport 8080' in l for l in lines))
                 self.assertFalse(any('-I OUTPUT -o lo -p tcp --sport 7890' in l for l in lines))
 
-    def test_loopback_service_listener_identity_and_worker_relay_ports(self):
+    def test_loopback_service_listener_identity_for_broker_ports(self):
         lines = self.run_netguard(packages_stdout='package:org.agentos.agent uid:10120\n')
         for tool in ('/system/bin/iptables', '/system/bin/ip6tables'):
             self.assertIn(f'{tool} -w 2 -I OUTPUT -o lo -p tcp --dport 3428 -j oem_taku_ai', lines)
             self.assertIn(
-                f'{tool} -w 2 -A oem_taku_magpie_srv -m owner --uid-owner 1000 --gid-owner 2950 -j RETURN',
+                f'{tool} -w 2 -A oem_taku_broker_srv -p tcp -m owner --uid-owner 1-4294967294 -j REJECT --reject-with tcp-reset',
                 lines,
             )
-            self.assertIn(
-                f'{tool} -w 2 -A oem_taku_magpie_srv -p tcp -m owner --uid-owner 1-4294967294 -j REJECT --reject-with tcp-reset',
-                lines,
-            )
-            for port in (3425, 3427, 3430):
-                self.assertIn(f'{tool} -w 2 -I OUTPUT -o lo -p tcp --sport {port} -j oem_taku_magpie_srv', lines)
             self.assertIn(f'{tool} -w 2 -A oem_taku_broker_srv -m owner --uid-owner 1000 -j RETURN', lines)
             for port in (3426, 3428):
                 self.assertIn(f'{tool} -w 2 -I OUTPUT -o lo -p tcp --sport {port} -j oem_taku_broker_srv', lines)

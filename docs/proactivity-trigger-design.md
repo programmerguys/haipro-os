@@ -244,7 +244,7 @@ Host adds global AI budgets, unlock/protected-window gates; omitted fields canno
 | Recent-record query | [MemoryProvider][code-memory-provider] public signature-protected `search/get`; [MemoryStore][code-memory-store] internal browse sorted by `last_seen` | Bounded EventJournal/anchor selectors; Agent search cap 20 is not “this policy's latest N,” internal browse is not public API |
 | Original capture | Memory screenshot is protection-check-only then released; [AssistantSession][code-session] uses system invocation capture | Validate lawful automatic image source, bind capture/context; no background self-invocation to obtain screenshots |
 | Jev/image suggestions | [AgentRepository][code-repository] `analyzeJev/analyzeScreen`; [JevScreenDecision][code-jev]/[ImageScreenSuggestion][code-image] original images, capture times, receipts | Existing inputs lack ContextBundle; `pageText` is not image-flow body input. Add typed context/policy versions and identical evidence across Jev/image stages |
-| Authorization/models | [SystemAi][code-ai]/[MagpieDecisions][code-magpie] model catalogs, image capabilities, current-config rechecks | Add policy rights/revisions over existing AI authorization; no duplicated credentials; adapters expose actual input capabilities |
+| Authorization/models | [SystemAi][code-ai] Gemini (agy) model catalog, image capabilities, current-config rechecks | Add policy rights/revisions over existing AI authorization; no duplicated credentials; adapters expose actual input capabilities |
 | Automatic hints | Existing JevHintView acceptance in [AssistantSession][code-session]; publication/user actions in [Surfaces API][surface-api] | Automatic-candidate owner, preacceptance presentation, revoke/dedup, candidate/revision checks at acceptance |
 | Background execution | dev68 [BackgroundScreenTasks][code-background]/[TaskBroker][code-broker] background tasks and partial bottom-sheet questions | Reuse sole queue; free text, generic approvals, idempotent acceptance, real terminal state per task |
 | Policy maintenance | Settings scattered across Memory/Jev/system AI; [NativeBridge][code-native] lacks proposed policy contracts | Shared inspectable UI/AI tools, edit receipts, pause/undo; settings are not chat memory |
@@ -296,7 +296,6 @@ Continue comparing fixed-interval, event-stability, and event-plus-policy schedu
 [code-memory-provider]: ../system/memory/src/org/agentos/memory/MemoryProvider.java
 [code-ai]: ../system/assistant/broker/org/agentos/lab/SystemAi.kt
 [code-ai-provider]: ../system/assistant/src/org/agentos/assistant/SystemAiProvider.java
-[code-magpie]: ../system/assistant/broker/org/agentos/lab/MagpieDecisions.java
 [code-session]: ../system/assistant/src/org/agentos/assistant/AssistantSession.java
 [code-repository]: ../system/assistant/src/org/agentos/assistant/AgentRepository.java
 [code-jev]: ../system/assistant/src/org/agentos/assistant/JevScreenDecision.java
