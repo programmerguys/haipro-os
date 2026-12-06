@@ -95,7 +95,7 @@ final class ThreadActivity {
 
     /** A conversation's name as the projection holds it, and the write that reaches its own runtime. */
     static final SessionAutoTitle.Names TITLE_NAMES = new SessionAutoTitle.Names() {
-        public String current(String thread) {
+        public String current(String thread) throws Exception {
             JSONObject view = AgentViews.snapshot(thread);
             return hasName(view) ? view.optString("name").trim() : "";
         }

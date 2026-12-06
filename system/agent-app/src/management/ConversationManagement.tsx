@@ -3,18 +3,35 @@ import {newRequestId} from '../native/agent';
 import {Button, Card, confirm, Copy, Details, Field, manage, Status, useManagementData} from './controls';
 
 type ConversationTitle = {threadId: string; name: string | null; title: string};
+type TitleGeneration = {started: boolean; reason: string};
+
+const generationNotes: Record<string, string> = {
+  started: 'Generating a title. It appears in chat and history in a few seconds.',
+  main_thread: 'Taku Bot’s conversation keeps its name.',
+  in_flight: 'A title is already being generated.',
+  no_request: 'Send a message first; the title is written from it.',
+};
 
 export function ConversationTitlePanel({threadId}: {threadId: string}) {
   const load = useCallback(() => manage<ConversationTitle>('thread/name/get', {threadId}), [threadId]);
   const {data, refresh, run, busy, error} = useManagementData(load);
   const [draft, setDraft] = useState<string>();
   const [saved, setSaved] = useState(false);
+  const [generation, setGeneration] = useState('');
   const name = draft ?? data?.name ?? '';
+  // The broker writes the title in the background (thread/name/auto); `force` replaces a title set by hand.
+  const generate = () => void run(async () => {
+    setSaved(false);
+    const result = await manage<TitleGeneration>('thread/name/auto', {threadId, force: true});
+    setGeneration(generationNotes[result.reason] ?? 'A title could not be generated now.');
+    setDraft(undefined);
+  });
   const save = () => void run(async () => {
     setSaved(false);
     await manage('thread/name/set', {threadId, name});
     await refresh();
     setDraft(undefined);
+    setGeneration('');
     setSaved(true);
   });
   return <>
@@ -24,8 +41,10 @@ export function ConversationTitlePanel({threadId}: {threadId: string}) {
         onChangeText={value => { setDraft(value); setSaved(false); }}/>
       <Copy muted>Enter a title of up to 120 characters.</Copy>
       <Button label="Save title" disabled={!data || busy || !name.trim() || name === data.name} onPress={save}/>
+      <Button label="Generate title" disabled={!data || busy} onPress={generate}/>
       {!data && error && <Button label="Read current title" disabled={busy} onPress={() => void run(refresh)}/>}
       {saved && <Copy>Title saved.</Copy>}
+      {generation && <Copy muted>{generation}</Copy>}
     </Card>
   </>;
 }
