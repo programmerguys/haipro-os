@@ -772,6 +772,18 @@ def build_parser():
     emit.add_argument("--data", default="{}", help="JSON object attached to the event")
     emit.add_argument("--event-id", help="stable ID for idempotent retries (default: derived from the request)")
     emit.add_argument("--bridge-url", default="http://127.0.0.1:8787", help="the local bridge (default http://127.0.0.1:8787)")
+    ambient = commands.add_parser("ambient", help="queue one ambient perception event (topic ambient.event) for the phone's single chat")
+    ambient.add_argument("--source", default="mac_bridge", help="wechat, lark, quota, compute, task, mac_bridge, ... (default mac_bridge)")
+    ambient.add_argument("--category", default="")
+    ambient.add_argument("--sender", default="")
+    ambient.add_argument("--channel", default="")
+    ambient.add_argument("--title", default="")
+    ambient.add_argument("--summary", default="")
+    ambient.add_argument("--priority", choices=AMBIENT_PRIORITIES, default="normal")
+    ambient.add_argument("--dedupe-key", help="stable key: repeats inside the phone's dedupe window merge into one event")
+    ambient.add_argument("--metadata", default="{}", help="JSON object of up to 16 scalar values")
+    ambient.add_argument("--event-id", help="stable ID for idempotent retries (default: derived from the request)")
+    ambient.add_argument("--bridge-url", default="http://127.0.0.1:8787", help="the local bridge (default http://127.0.0.1:8787)")
     flush = commands.add_parser("flush", help="push receipts waiting in the outbox over adb")
     flush.add_argument("--outbox-dir", default=os.path.join(os.path.expanduser("~"), ".haipro-bridge", "outbox"))
     flush.add_argument("--adb-serial")
@@ -788,6 +800,39 @@ def connector_event(node_id, topic, summary, data, event_id=None):
     if not EVENT_ID.match(event_id):
         raise BridgeError("EVENT_ID_INVALID")
     return {"eventId": event_id, "kind": "event", "node": node_id, "topic": topic, "summary": clip(summary, 1000), "data": data}
+
+
+AMBIENT_TOPIC = "ambient.event"
+AMBIENT_PRIORITIES = ("low", "normal", "high", "urgent")
+AMBIENT_SOURCE = re.compile(r"[a-z][a-z0-9_]{1,31}\Z")
+AMBIENT_METADATA_KEY = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,31}\Z")
+
+
+def ambient_data(source="mac_bridge", category="", sender="", channel="", title="", summary="", priority="normal",
+                 dedupe_key=None, metadata=None):
+    """The `data` of an ``ambient.event``: the phone's standard perception fields, checked the way the phone checks them."""
+    if not AMBIENT_SOURCE.match(source or "") or source == "ambient":
+        raise BridgeError("AMBIENT_SOURCE_INVALID")
+    if priority not in AMBIENT_PRIORITIES:
+        raise BridgeError("AMBIENT_PRIORITY_INVALID")
+    if not (title or "").strip() and not (summary or "").strip():
+        raise BridgeError("AMBIENT_EVENT_EMPTY")
+    data = {"source": source, "priority": priority}
+    for key, value, limit in (("category", category, 64), ("sender", sender, 120), ("channel", channel, 120),
+                              ("title", title, 200), ("summary", summary, 1000)):
+        if value:
+            data[key] = clip(value, limit)
+    if dedupe_key:
+        if len(dedupe_key) > 200 or not re.fullmatch(r"[\x21-\x7e]+", dedupe_key):
+            raise BridgeError("AMBIENT_DEDUPE_KEY_INVALID")
+        data["dedupeKey"] = dedupe_key
+    metadata = metadata or {}
+    if not isinstance(metadata, dict) or len(metadata) > 16 or any(
+            not AMBIENT_METADATA_KEY.match(str(k)) or isinstance(v, (dict, list)) or v is None for k, v in metadata.items()):
+        raise BridgeError("AMBIENT_METADATA_INVALID")
+    if metadata:
+        data["metadata"] = metadata
+    return data
 
 
 def emit_request(node_id, secret, topic, summary, data, event_id=None, now=None):
@@ -841,6 +886,13 @@ def main(argv=None):
             return 0
         if args.command == "emit":
             body, headers = emit_request(args.node_id, secret, args.topic, args.summary, json.loads(args.data), args.event_id)
+            result = post_emit(args.bridge_url.rstrip("/"), body, headers)
+            print("queued {} as seq {}{}".format(result.get("eventId"), result.get("seq"), " (duplicate)" if result.get("duplicate") else ""))
+            return 0
+        if args.command == "ambient":
+            data = ambient_data(args.source, args.category, args.sender, args.channel, args.title, args.summary, args.priority,
+                                args.dedupe_key, json.loads(args.metadata))
+            body, headers = emit_request(args.node_id, secret, AMBIENT_TOPIC, data.get("summary", data.get("title", "")), data, args.event_id)
             result = post_emit(args.bridge_url.rstrip("/"), body, headers)
             print("queued {} as seq {}{}".format(result.get("eventId"), result.get("seq"), " (duplicate)" if result.get("duplicate") else ""))
             return 0
