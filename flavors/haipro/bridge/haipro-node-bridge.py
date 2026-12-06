@@ -59,11 +59,22 @@ fixed placeholders whose values are validated and never start with "-"), with
 a short timeout, and answers synchronously with a signed result like
 ``delegate.*``. Nothing here can write to a session.
 
+Screens (``screen.info``, ``screen.snapshot``, ``screen.screenshot``,
+``screen.click``, ``screen.type``, ``screen.press``, ``screen.scroll``,
+``screen.launch``; each one opt-in through ``--tasks``, macOS only) let the
+phone's Unified Screen Hub look at and operate this Mac's main display:
+``screencapture`` + ``sips`` for a downscaled JPEG that fits one signed answer,
+System Events for the accessibility tree, CoreGraphics events for input and
+``open`` for apps, all fixed absolute argv without a shell. They need the
+Screen Recording and Accessibility permissions for the process running this
+bridge and answer synchronously with a signed result like ``sessions.*``.
+
 The shared secret is read from ``--secret-file`` (must be owner-only) or the
 ``HAIPRO_NODE_SECRET`` environment variable. It is never logged, never sent and
 never written by this program.
 """
 import argparse
+import base64
 import hashlib
 import hmac
 import http.server
@@ -113,7 +124,9 @@ TASK_ID = re.compile(r"rt_[0-9a-f]{24}\Z")
 EVENT_ID = re.compile(r"[A-Za-z0-9_.:-]{8,128}\Z")
 TOPIC = re.compile(r"[a-z][a-z0-9_.-]{0,63}\Z")
 BUILTIN_TASKS = ("echo", "system.status", "notes.search", "command.run", "template.run", "ota.report",
-                 "delegate.start", "delegate.status", "delegate.list", "delegate.cancel", "sessions.list", "sessions.read")
+                 "delegate.start", "delegate.status", "delegate.list", "delegate.cancel", "sessions.list", "sessions.read",
+                 "screen.info", "screen.snapshot", "screen.screenshot", "screen.click", "screen.type", "screen.press", "screen.scroll",
+                 "screen.launch")
 DELEGATE_TASKS = ("delegate.start", "delegate.status", "delegate.list", "delegate.cancel")
 DELEGATE_RUNNERS_SCHEMA = "haipro.delegate-runners/1"
 DELEGATE_ID = re.compile(r"dg_[0-9a-f]{8,32}\Z")
@@ -1153,6 +1166,447 @@ class DelegateExecutor:
         return {"runners": sorted(self.runners), "allowedRoots": len(self.roots), "maxRunning": self.max_running}
 
 
+# ---------------------------------------------------------------- screens (screen.*)
+
+SCREEN_TASKS = ("screen.info", "screen.snapshot", "screen.screenshot", "screen.click", "screen.type", "screen.press",
+                "screen.scroll", "screen.launch")
+SCREEN_OPERATIONS = ("snapshot", "screenshot", "click", "type", "press", "scroll", "launch")
+SCREEN_WIRE_BYTES = 56_000       # One signed answer as sent: the phone reads at most 64 KiB.
+SCREEN_DEFAULT_WIDTH = 1024
+SCREEN_MIN_WIDTH = 320
+SCREEN_MAX_WIDTH = 1600
+SCREEN_QUALITIES = (62, 48, 36, 26)
+SCREEN_COMMAND_TIMEOUT = 8       # The phone waits 10 s for a synchronous answer.
+SCREEN_MAX_TEXT = 2000
+SCREEN_MAX_SCROLL = 50
+SCREEN_MAX_ELEMENTS = 400
+SCREEN_MAX_COORDINATE = 100_000
+SCREEN_APP = re.compile(r"[^\W_][\w ._()&'+-]{0,99}\Z")
+SCREEN_BUNDLE_ID = re.compile(r"[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+\Z")
+# macOS virtual key codes (Carbon kVK_*, US layout for letters and digits).
+SCREEN_KEYCODES = {"enter": 36, "escape": 53, "backspace": 51, "tab": 48, "space": 49, "delete": 117, "up": 126, "down": 125,
+                   "left": 123, "right": 124, "home": 115, "end": 119, "pageup": 116, "pagedown": 121, "back": 53}
+SCREEN_KEYCODES.update(dict(zip("asdfhgzxcv", (0, 1, 2, 3, 4, 5, 6, 7, 8, 9))))
+SCREEN_KEYCODES.update({"b": 11, "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "o": 31, "u": 32, "i": 34, "p": 35, "l": 37,
+                        "j": 38, "k": 40, "n": 45, "m": 46, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "9": 25, "7": 26,
+                        "8": 28, "0": 29})
+SCREEN_MODIFIER_FLAGS = {"shift": 0x20000, "ctrl": 0x40000, "alt": 0x80000, "cmd": 0x100000}
+# Walks the frontmost app's accessibility tree breadth-first; argv[0] is the element budget. Points, not pixels.
+SCREEN_SNAPSHOT_JXA = r'''
+function run(argv) {
+  var limit = parseInt(argv[0], 10) || 200;
+  var se = Application("System Events");
+  var proc = se.applicationProcesses.whose({frontmost: true})[0];
+  var out = {app: proc.name(), window: "", elements: [], truncated: false};
+  var wins = proc.windows();
+  if (wins.length) { try { out.window = wins[0].name() || ""; } catch (e) {} }
+  var queue = wins.length ? [[wins[0], 0]] : [];
+  while (queue.length) {
+    var item = queue.shift(), el = item[0], depth = item[1];
+    if (out.elements.length >= limit) { out.truncated = true; break; }
+    var row = {depth: depth};
+    try { row.role = el.role(); } catch (e) { row.role = ""; }
+    try { row.title = String(el.title() || el.name() || ""); } catch (e) {}
+    try { var v = el.value(); if (v !== null && typeof v !== "object") row.value = String(v); } catch (e) {}
+    try { row.description = String(el.description() || ""); } catch (e) {}
+    try { var p = el.position(), s = el.size(); row.x = p[0]; row.y = p[1]; row.w = s[0]; row.h = s[1]; } catch (e) {}
+    out.elements.push(row);
+    if (depth < 8) { try { el.uiElements().forEach(function (c) { queue.push([c, depth + 1]); }); } catch (e) {} }
+  }
+  return JSON.stringify(out);
+}
+'''
+
+
+def _screen_text(value, limit):
+    """Outside UI text as one clean line: control characters become spaces, at most ``limit`` characters."""
+    return _clip_chars(re.sub(r"[\x00-\x1f\x7f]+", " ", str(value or "")).strip(), limit)[0]
+
+
+def jpeg_size(data):
+    """(width, height) from a JPEG's first SOF marker, or None."""
+    if len(data) < 4 or data[:2] != b"\xff\xd8":
+        return None
+    index = 2
+    while index + 9 < len(data):
+        if data[index] != 0xFF:
+            return None
+        marker = data[index + 1]
+        if marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7:
+            index += 2
+            continue
+        length = int.from_bytes(data[index + 2:index + 4], "big")
+        if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+            return int.from_bytes(data[index + 7:index + 9], "big"), int.from_bytes(data[index + 5:index + 7], "big")
+        index += 2 + length
+    return None
+
+
+class _CoreGraphics:
+    """The few CoreGraphics / ApplicationServices calls the screen driver needs, through ctypes (no third-party code)."""
+
+    def __init__(self):
+        import ctypes
+        import ctypes.util
+        self.ctypes = ctypes
+
+        class Point(ctypes.Structure):
+            _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
+
+        class Size(ctypes.Structure):
+            _fields_ = [("width", ctypes.c_double), ("height", ctypes.c_double)]
+
+        class Rect(ctypes.Structure):
+            _fields_ = [("origin", Point), ("size", Size)]
+
+        self.Point = Point
+        cg = ctypes.cdll.LoadLibrary(ctypes.util.find_library("ApplicationServices"))
+        cf = ctypes.cdll.LoadLibrary(ctypes.util.find_library("CoreFoundation"))
+        void = ctypes.c_void_p
+        cg.CGMainDisplayID.restype = ctypes.c_uint32
+        cg.CGDisplayBounds.argtypes = [ctypes.c_uint32]
+        cg.CGDisplayBounds.restype = Rect
+        cg.CGDisplayPixelsWide.argtypes = [ctypes.c_uint32]
+        cg.CGDisplayPixelsWide.restype = ctypes.c_size_t
+        cg.CGEventCreateMouseEvent.argtypes = [void, ctypes.c_uint32, Point, ctypes.c_uint32]
+        cg.CGEventCreateMouseEvent.restype = void
+        cg.CGEventCreateKeyboardEvent.argtypes = [void, ctypes.c_uint16, ctypes.c_bool]
+        cg.CGEventCreateKeyboardEvent.restype = void
+        cg.CGEventKeyboardSetUnicodeString.argtypes = [void, ctypes.c_ulong, ctypes.POINTER(ctypes.c_uint16)]
+        cg.CGEventSetFlags.argtypes = [void, ctypes.c_uint64]
+        cg.CGEventSetIntegerValueField.argtypes = [void, ctypes.c_uint32, ctypes.c_int64]
+        cg.CGEventCreateScrollWheelEvent2.argtypes = [void, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32]
+        cg.CGEventCreateScrollWheelEvent2.restype = void
+        cg.CGEventPost.argtypes = [ctypes.c_uint32, void]
+        cg.AXIsProcessTrusted.restype = ctypes.c_bool
+        cf.CFRelease.argtypes = [void]
+        self.cg, self.cf = cg, cf
+
+    def display(self):
+        """(point width, point height, scale) of the main display."""
+        display = self.cg.CGMainDisplayID()
+        bounds = self.cg.CGDisplayBounds(display)
+        width, height = int(round(bounds.size.width)), int(round(bounds.size.height))
+        pixels = int(self.cg.CGDisplayPixelsWide(display)) or width
+        return width, height, round(pixels / float(width or 1), 3)
+
+    def capture_allowed(self):
+        try:
+            self.cg.CGPreflightScreenCaptureAccess.restype = self.ctypes.c_bool
+            return bool(self.cg.CGPreflightScreenCaptureAccess())
+        except AttributeError:  # Before macOS 10.15 there is no Screen Recording permission.
+            return True
+
+    def input_allowed(self):
+        return bool(self.cg.AXIsProcessTrusted())
+
+    def _post(self, event):
+        if not event:
+            raise BridgeError("SCREEN_INPUT_FAILED", 500)
+        try:
+            self.cg.CGEventPost(0, event)  # kCGHIDEventTap
+        finally:
+            self.cf.CFRelease(event)
+
+    def mouse(self, kind, x, y, button=0, clicks=1):
+        event = self.cg.CGEventCreateMouseEvent(None, kind, self.Point(x, y), button)
+        if event and clicks > 1:
+            self.cg.CGEventSetIntegerValueField(event, 1, clicks)  # kCGMouseEventClickState
+        self._post(event)
+
+    def key(self, code, down, flags=0):
+        event = self.cg.CGEventCreateKeyboardEvent(None, code, down)
+        if event and flags:
+            self.cg.CGEventSetFlags(event, flags)
+        self._post(event)
+
+    def unicode(self, text):
+        units = text.encode("utf-16-le")
+        values = (self.ctypes.c_uint16 * (len(units) // 2)).from_buffer_copy(units)
+        for down in (True, False):
+            event = self.cg.CGEventCreateKeyboardEvent(None, 0, down)
+            if event:
+                self.cg.CGEventKeyboardSetUnicodeString(event, len(values), values)
+            self._post(event)
+
+    def wheel(self, vertical, horizontal):
+        self._post(self.cg.CGEventCreateScrollWheelEvent2(None, 1, 2, vertical, horizontal, 0))  # kCGScrollEventUnitLine
+
+
+class MacScreenBackend:
+    """This Mac's main display: screencapture + sips for pictures, System Events (osascript) for the UI tree,
+    CoreGraphics events for input, ``open`` for apps. Every command is a fixed absolute argv without a shell.
+
+    Needs the macOS Screen Recording permission (screenshots) and Accessibility (UI tree and input) for the
+    process that runs this bridge; without them the call is refused with ``SCREEN_PERMISSION_REQUIRED``.
+    ``runner`` and ``graphics`` are injectable so the logic runs in tests on any machine.
+    """
+
+    SCREENCAPTURE = "/usr/sbin/screencapture"
+    SIPS = "/usr/bin/sips"
+    OSASCRIPT = "/usr/bin/osascript"
+    OPEN = "/usr/bin/open"
+
+    def __init__(self, runner=subprocess.run, graphics=None, system=platform.system):
+        if graphics is None:
+            if system() != "Darwin":
+                raise BridgeError("SCREEN_REQUIRES_MACOS")
+            graphics = _CoreGraphics()
+        self.runner = runner
+        self.graphics = graphics
+
+    def _run(self, argv, timeout=SCREEN_COMMAND_TIMEOUT):
+        try:
+            return self.runner(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout, shell=False, check=False)
+        except subprocess.TimeoutExpired:
+            raise BridgeError("SCREEN_TIMEOUT", 504)
+        except OSError:
+            raise BridgeError("SCREEN_COMMAND_FAILED", 502)
+
+    def info(self):
+        width, height, scale = self.graphics.display()
+        return {"platform": "macOS", "width": width, "height": height, "scale": scale}
+
+    def capture(self, path):
+        if not self.graphics.capture_allowed():
+            raise BridgeError("SCREEN_PERMISSION_REQUIRED", 403)
+        completed = self._run([self.SCREENCAPTURE, "-x", "-m", "-t", "png", str(path)])
+        if completed.returncode != 0 or not os.path.isfile(str(path)) or os.path.getsize(str(path)) == 0:
+            raise BridgeError("SCREEN_CAPTURE_FAILED", 502)
+
+    def encode(self, source, target, width, quality):
+        completed = self._run([self.SIPS, "-s", "format", "jpeg", "-s", "formatOptions", str(int(quality)),
+                               "--resampleWidth", str(int(width)), str(source), "--out", str(target)])
+        if completed.returncode != 0 or not os.path.isfile(str(target)):
+            raise BridgeError("SCREEN_ENCODE_FAILED", 502)
+        return pathlib.Path(target).read_bytes()
+
+    def _require_input(self):
+        if not self.graphics.input_allowed():
+            raise BridgeError("SCREEN_PERMISSION_REQUIRED", 403)
+
+    def snapshot(self, max_elements):
+        self._require_input()
+        completed = self._run([self.OSASCRIPT, "-l", "JavaScript", "-e", SCREEN_SNAPSHOT_JXA, str(int(max_elements))])
+        if completed.returncode != 0:
+            raise BridgeError("SCREEN_PERMISSION_REQUIRED" if b"-1719" in (completed.stderr or b"") or b"-25211" in (completed.stderr or b"")
+                              else "SCREEN_SNAPSHOT_FAILED", 502)
+        try:
+            data = json.loads((completed.stdout or b"").decode("utf-8", errors="replace"))
+        except ValueError:
+            raise BridgeError("SCREEN_SNAPSHOT_FAILED", 502)
+        if not isinstance(data, dict):
+            raise BridgeError("SCREEN_SNAPSHOT_FAILED", 502)
+        return data
+
+    def click(self, x, y, button, count):
+        self._require_input()
+        down, up, code = (3, 4, 1) if button == "right" else (1, 2, 0)
+        self.graphics.mouse(5, x, y)  # Move first, so hover-dependent controls see the pointer.
+        for click in range(1, count + 1):
+            self.graphics.mouse(down, x, y, code, click)
+            self.graphics.mouse(up, x, y, code, click)
+
+    def type_text(self, text):
+        self._require_input()
+        for part in re.split(r"([\n\t])", text):
+            if part in ("\n", "\t"):
+                code = SCREEN_KEYCODES["enter" if part == "\n" else "tab"]
+                self.graphics.key(code, True)
+                self.graphics.key(code, False)
+            else:
+                for start in range(0, len(part), 16):  # The event takes at most 20 UTF-16 units at once.
+                    self.graphics.unicode(part[start:start + 16])
+
+    def press(self, key, modifiers):
+        self._require_input()
+        flags = 0
+        for name in modifiers:
+            flags |= SCREEN_MODIFIER_FLAGS[name]
+        code = SCREEN_KEYCODES[key]
+        self.graphics.key(code, True, flags)
+        self.graphics.key(code, False, flags)
+
+    def scroll(self, dx, dy, x=None, y=None):
+        self._require_input()
+        if x is not None:
+            self.graphics.mouse(5, x, y)
+        # A positive wheel value scrolls toward the top; the phone's dy > 0 means further down the page.
+        self.graphics.wheel(-dy, -dx)
+
+    def launch(self, app):
+        argv = [self.OPEN, "-b", app] if SCREEN_BUNDLE_ID.match(app) and " " not in app else [self.OPEN, "-a", app]
+        completed = self._run(argv)
+        if completed.returncode != 0:
+            raise BridgeError("APP_NOT_FOUND", 404)
+
+
+class ScreenDriver:
+    """screen.* over one backend: validates every input again (the phone already did), maps normalized
+    coordinates to the display's points, fits screenshots into the signed answer and runs one operation at a time."""
+
+    def __init__(self, backend, clock=time.time):
+        self.backend = backend
+        self.clock = clock
+        self.lock = threading.Lock()
+
+    def describe(self):
+        return list(SCREEN_OPERATIONS)
+
+    def handle(self, task, task_input):
+        if task not in SCREEN_TASKS:
+            raise BridgeError("TASK_NOT_ALLOWED", 403)
+        if not isinstance(task_input, dict):
+            raise BridgeError("INPUT_INVALID")
+        operation = task[len("screen."):]
+        with self.lock:
+            return getattr(self, "op_" + operation)(task_input)
+
+    @staticmethod
+    def _only(task_input, allowed):
+        if set(task_input) - set(allowed):
+            raise BridgeError("INPUT_INVALID")
+
+    def _display(self):
+        info = self.backend.info()
+        width, height = info.get("width"), info.get("height")
+        if not all(isinstance(v, int) and 1 <= v <= 16384 for v in (width, height)):
+            raise BridgeError("SCREEN_UNAVAILABLE", 503)
+        return info
+
+    def _point(self, task_input, display, required=True):
+        if "x" not in task_input or "y" not in task_input:
+            if required or "space" in task_input:
+                raise BridgeError("INPUT_INVALID")
+            return None, None
+        space = task_input.get("space", "normalized")
+        x, y = task_input["x"], task_input["y"]
+        if space == "normalized":
+            if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= 1 for v in (x, y)):
+                raise BridgeError("INPUT_INVALID")
+            return min(display["width"] - 1, x * display["width"]), min(display["height"] - 1, y * display["height"])
+        if space == "screen":
+            if not all(isinstance(v, int) and not isinstance(v, bool) and 0 <= v < limit
+                       for v, limit in ((x, display["width"]), (y, display["height"]))):
+                raise BridgeError("INPUT_INVALID")
+            return float(x), float(y)
+        raise BridgeError("INPUT_INVALID")
+
+    def op_info(self, task_input):
+        self._only(task_input, ())
+        info = self._display()
+        return {"platform": str(info.get("platform", platform.system()))[:32], "width": info["width"], "height": info["height"],
+                "scale": info.get("scale", 1), "capabilities": self.describe()}
+
+    def op_screenshot(self, task_input):
+        self._only(task_input, ("maxWidth",))
+        display = self._display()
+        requested = _int_field(task_input, "maxWidth", SCREEN_DEFAULT_WIDTH, SCREEN_MIN_WIDTH, SCREEN_MAX_WIDTH)
+        with tempfile.TemporaryDirectory(prefix="haipro-screen-") as folder:
+            raw = pathlib.Path(folder) / "screen.png"
+            self.backend.capture(raw)
+            width = min(requested, display["width"] * max(1, int(display.get("scale", 1) or 1)))
+            widths = []
+            while width >= SCREEN_MIN_WIDTH:
+                widths.append(int(width))
+                width = int(width * 0.8)
+            for attempt, target_width in enumerate(widths or [SCREEN_MIN_WIDTH]):
+                for quality in SCREEN_QUALITIES:
+                    data = self.backend.encode(raw, pathlib.Path(folder) / "screen-{}-{}.jpg".format(attempt, quality), target_width, quality)
+                    size = jpeg_size(data)
+                    if size is None:
+                        raise BridgeError("SCREEN_ENCODE_FAILED", 502)
+                    result = {"mime": "image/jpeg", "width": size[0], "height": size[1],
+                              "data": base64.b64encode(data).decode("ascii"),
+                              "coordinateSpace": {"width": display["width"], "height": display["height"]},
+                              "capturedAt": int(self.clock() * 1000), "quality": quality}
+                    if _wire_size(result) + 300 <= SCREEN_WIRE_BYTES:
+                        return result
+        raise BridgeError("SCREEN_IMAGE_TOO_LARGE", 502)
+
+    def op_snapshot(self, task_input):
+        self._only(task_input, ("maxElements",))
+        display = self._display()
+        limit = _int_field(task_input, "maxElements", 200, 1, SCREEN_MAX_ELEMENTS)
+        raw = self.backend.snapshot(limit)
+        elements = []
+        for item in (raw.get("elements") if isinstance(raw.get("elements"), list) else [])[:limit]:
+            if not isinstance(item, dict):
+                continue
+            row = {"role": _screen_text(item.get("role"), 64)}
+            for field in ("title", "value", "description"):
+                text = _screen_text(item.get(field), 200)
+                if text:
+                    row[field] = text
+            box = [item.get(k) for k in ("x", "y", "w", "h")]
+            if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in box):
+                for key, value, scale in zip(("x", "y", "w", "h"), box, (display["width"], display["height"], display["width"], display["height"])):
+                    row[key] = round(value / float(scale), 4)
+            if isinstance(item.get("depth"), int):
+                row["depth"] = max(0, min(32, item["depth"]))
+            elements.append(row)
+        result = {"app": _screen_text(raw.get("app"), 120), "window": _screen_text(raw.get("window"), 200),
+                  "width": display["width"], "height": display["height"], "elements": elements}
+        if raw.get("truncated") is True or len(raw.get("elements") or []) > len(elements):
+            result["truncated"] = True
+        while result["elements"] and _wire_size(result) > SCREEN_WIRE_BYTES:
+            result["elements"].pop()
+            result["truncated"] = True
+        return result
+
+    def op_click(self, task_input):
+        self._only(task_input, ("x", "y", "space", "button", "count"))
+        display = self._display()
+        x, y = self._point(task_input, display)
+        button = task_input.get("button", "left")
+        count = _int_field(task_input, "count", 1, 1, 2)
+        if button not in ("left", "right"):
+            raise BridgeError("INPUT_INVALID")
+        self.backend.click(x, y, button, count)
+        return {"ok": True, "screenX": int(round(x)), "screenY": int(round(y))}
+
+    def op_type(self, task_input):
+        self._only(task_input, ("text",))
+        text = task_input.get("text")
+        if not isinstance(text, str) or not text or len(text) > SCREEN_MAX_TEXT or any(
+                (ord(c) < 32 and c not in "\n\t") or ord(c) == 127 for c in text):
+            raise BridgeError("INPUT_INVALID")
+        self.backend.type_text(text)
+        return {"ok": True, "typed": len(text)}
+
+    def op_press(self, task_input):
+        self._only(task_input, ("key", "modifiers"))
+        key = task_input.get("key")
+        modifiers = task_input.get("modifiers", [])
+        if not isinstance(key, str) or key not in SCREEN_KEYCODES:
+            raise BridgeError("INPUT_INVALID")
+        if not isinstance(modifiers, list) or len(set(modifiers)) != len(modifiers) or any(m not in SCREEN_MODIFIER_FLAGS for m in modifiers):
+            raise BridgeError("INPUT_INVALID")
+        if len(key) == 1 and not modifiers:
+            raise BridgeError("INPUT_INVALID")  # Plain characters go through screen.type.
+        self.backend.press(key, list(modifiers))
+        return {"ok": True}
+
+    def op_scroll(self, task_input):
+        self._only(task_input, ("dx", "dy", "x", "y", "space"))
+        display = self._display()
+        dx = _int_field(task_input, "dx", 0, -SCREEN_MAX_SCROLL, SCREEN_MAX_SCROLL)
+        dy = _int_field(task_input, "dy", 0, -SCREEN_MAX_SCROLL, SCREEN_MAX_SCROLL)
+        if dx == 0 and dy == 0:
+            raise BridgeError("INPUT_INVALID")
+        x, y = self._point(task_input, display, required=False)
+        self.backend.scroll(dx, dy, x, y)
+        return {"ok": True}
+
+    def op_launch(self, task_input):
+        self._only(task_input, ("app",))
+        app = task_input.get("app")
+        if not isinstance(app, str) or not SCREEN_APP.match(app.strip()) or app.strip().startswith("-") or ".." in app or "/" in app:
+            raise BridgeError("INPUT_INVALID")
+        self.backend.launch(app.strip())
+        return {"ok": True, "app": app.strip()}
+
+
 # ---------------------------------------------------------------- receipts and delivery
 
 def event_body(event):
@@ -1279,10 +1733,10 @@ class Deliverer:
 
 class Node:
     def __init__(self, node_id, secret, tasks, deliverer, notes_dir=None, commands=None, clock=time.time,
-                 queue=None, templates=None, max_running=2, ota_reports_dir=None, delegate=None, labels=(), sessions=None):
+                 queue=None, templates=None, max_running=2, ota_reports_dir=None, delegate=None, labels=(), sessions=None, screen=None):
         if not NODE_ID.match(node_id or ""):
             raise BridgeError("NODE_ID_INVALID")
-        unknown = [t for t in tasks if t not in TASKS and t not in DELEGATE_TASKS and t not in SESSION_TASKS]
+        unknown = [t for t in tasks if t not in TASKS and t not in DELEGATE_TASKS and t not in SESSION_TASKS and t not in SCREEN_TASKS]
         if unknown:
             raise BridgeError("TASK_UNKNOWN:" + ",".join(unknown))
         if "command.run" in tasks and not commands:
@@ -1295,7 +1749,10 @@ class Node:
             raise BridgeError("DELEGATE_REQUIRED")
         if any(t in SESSION_TASKS for t in tasks) and (sessions is None or not sessions.providers):
             raise BridgeError("SESSION_PROVIDERS_REQUIRED")
+        if any(t in SCREEN_TASKS for t in tasks) and screen is None:
+            raise BridgeError("SCREEN_DRIVER_REQUIRED")
         self.node_id = node_id
+        self.screen = screen
         self.sessions = sessions
         self.delegate = delegate
         self.labels = list(labels)
@@ -1319,6 +1776,8 @@ class Node:
             health["delegate"] = self.delegate.describe()
         if self.sessions is not None and any(t in SESSION_TASKS for t in self.tasks):
             health["sessionProviders"] = self.sessions.describe()
+        if self.screen is not None and any(t in SCREEN_TASKS for t in self.tasks):
+            health["screen"] = [t[len("screen."):] for t in self.tasks if t in SCREEN_TASKS]
         return health
 
     def check(self, headers, method, path, body):
@@ -1354,6 +1813,8 @@ class Node:
             return 200, self.delegate_call(task_id, task, task_input)
         if task in SESSION_TASKS:
             return 200, self.sync_call(task_id, task, task_input, self.sessions.handle, "SESSIONS_ERROR")
+        if task in SCREEN_TASKS:
+            return 200, self.sync_call(task_id, task, task_input, self.screen_call, "SCREEN_ERROR")
         if limited and not self.running.acquire(blocking=False):
             with self.guard.lock:
                 self.guard.seen.pop(event_id, None)  # Let the phone retry the same task later.
@@ -1382,7 +1843,7 @@ class Node:
         return self.sync_call(task_id, task, task_input, self.delegate.handle, "DELEGATE_ERROR")
 
     def sync_call(self, task_id, task, task_input, handler, failure_code):
-        """A delegate.* or sessions.* request answered at once, signed (method RESPONSE over the dispatch path) and bound to the request."""
+        """A delegate.*, sessions.* or screen.* request answered at once, signed (method RESPONSE over the dispatch path) and bound to the request."""
         try:
             result = handler(task, task_input)
         except Exception as error:
@@ -1397,6 +1858,13 @@ class Node:
         timestamp = str(int(self.clock()))
         return {"accepted": True, "taskId": task_id, "result": {"payload": payload, "timestamp": timestamp,
                 "signature": signature(self.secret, timestamp, RESPONSE_METHOD, DISPATCH_PATH, payload.encode("utf-8"))}}
+
+    def screen_call(self, task, task_input):
+        """screen.* through the driver; screen.info reports only the operations enabled with --tasks."""
+        result = self.screen.handle(task, task_input)
+        if task == "screen.info":
+            result["capabilities"] = [op for op in result.get("capabilities", []) if "screen." + op in self.tasks]
+        return result
 
     def run(self, task_id, task, task_input):
         try:
@@ -1716,10 +2184,11 @@ def main(argv=None):
                                         load_runners(args.delegate_runners_file), parse_roots(args.allowed_roots),
                                         os.path.join(args.state_dir, "delegate-logs"), args.delegate_max_running, labels=labels)
         sessions = SessionReader(load_session_providers(args.session_providers_file)) if any(t in SESSION_TASKS for t in tasks) else None
+        screen = ScreenDriver(MacScreenBackend()) if any(t in SCREEN_TASKS for t in tasks) else None
         node = Node(args.node_id, secret, tasks, Deliverer(args.deliver, args.outbox_dir, args.adb_serial),
                     notes_dir=args.notes_dir, commands=load_commands(args.commands_file), queue=queue,
                     templates=load_templates(args.templates_file) if "template.run" in tasks else {}, max_running=args.max_running,
-                    ota_reports_dir=args.ota_reports_dir or os.path.join(args.state_dir, "ota-reports"), delegate=delegate, labels=labels, sessions=sessions)
+                    ota_reports_dir=args.ota_reports_dir or os.path.join(args.state_dir, "ota-reports"), delegate=delegate, labels=labels, sessions=sessions, screen=screen)
         server = http.server.ThreadingHTTPServer((args.bind, args.port), make_handler(node))
         if args.bind not in ("127.0.0.1", "::1", "localhost"):
             sys.stderr.write("warning: listening on {} (not loopback); put TLS in front of it\n".format(args.bind))

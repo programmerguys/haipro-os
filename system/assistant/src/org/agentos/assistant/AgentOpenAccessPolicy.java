@@ -33,6 +33,8 @@ public final class AgentOpenAccessPolicy {
                 || method.startsWith("delegate/")
                 // HaiPro: read-only lookup of the owner's other conversations (their words, on this phone and their Macs).
                 || method.equals("sessions/list") || method.equals("sessions/read")
+                // HaiPro: the Unified Screen Hub (look at and operate the phone's background screen and opted-in Macs).
+                || method.startsWith("screen/")
                 // HaiPro: the owner's personal facts, contacts and places, mini apps and the daily-brief context.
                 || method.startsWith("assets/") || method.startsWith("miniapps/") || method.startsWith("brief/")
                 // HaiPro: signed hot update (check, apply, status and its trust settings).

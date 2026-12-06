@@ -370,9 +370,39 @@ adb shell content call --uri $URI --method sessions/read --arg '{"scope":"remote
 
 `scope:"remote"` 不带 `nodeId` 时，列表会询问所有开启了 `sessions.list` 的 Mac（某台连不上只记在 `errors`，不影响其他结果），读取则用 `delegateDefaultNode`（若它开启了 `sessions.read`），否则用第一台开启的 Mac。
 
+## 统一屏幕工作台：Mac 屏幕（`screen.*`）
+
+手机的 Unified Screen Hub 用同一套 `screen/*` 协议操作「手机后台屏」（`local:bg`）和开启了 `screen.*` 的 Mac（`remote:<节点ID>`）。Mac 端只在 macOS 上可用，全部是固定绝对路径的无 shell 调用：`screencapture` + `sips` 截主屏并缩放压缩成 JPEG（自动降宽/降质直到一份签名应答 ≤ 64 KiB），System Events（`osascript -l JavaScript`）读前台应用的辅助功能 UI 树，CoreGraphics 事件做点击/输入/按键/滚轮，`open -a`/`open -b` 启动应用。
+
+### 1. 启用
+
+```bash
+python3 flavors/haipro/bridge/haipro-node-bridge.py --node-id mac-mini \
+  --secret-file ~/.haipro-bridge/mac-mini.key serve \
+  --tasks echo,system.status,screen.info,screen.screenshot,screen.snapshot,screen.click,screen.type,screen.press,screen.scroll,screen.launch
+```
+
+- 每个任务都要在 `--tasks` 里显式开启；只想「看」就只开 `screen.info,screen.screenshot`。`screen.info` 只报告已开启的操作。
+- 在「系统设置 → 隐私与安全性」给运行桥接服务的程序（终端或 LaunchAgent 用的 Python）授予**屏幕录制**（截图）和**辅助功能**（UI 树与输入）。缺权限时调用返回 `403 SCREEN_PERMISSION_REQUIRED`，不会静默失败。非 macOS 启用会拒绝启动（`SCREEN_REQUIRES_MACOS`）。
+- 坐标：归一化 `x`,`y`（0..1，默认），或 `space:"screen"` 的整数点坐标（`screen.info` 的 `width`/`height`，单位为点，不是像素）。输入校验与手机端相同：`text` ≤ 2000 且不含控制字符，`key` 取白名单（字母/数字必须带 `modifiers`），`app` 不能以 `-` 开头、不能含 `/` 或 `..`。同一时间只执行一个屏幕操作。
+
+### 2. 手机端配置与调用
+
+在 `remote-nodes.json` 该节点的 `tasks` 里列出要允许的同名任务（手机端白名单与 Mac 端 `--tasks` 取交集）。手机调用（`taku.root` 范围）：
+
+```bash
+adb shell content call --uri $URI --method screen/list --arg '{}'
+adb shell content call --uri $URI --method screen/screenshot --arg '{"target":"remote:mac-mini","maxWidth":1024}'
+adb shell content call --uri $URI --method screen/click --arg '{"target":"remote:mac-mini","x":0.42,"y":0.18}'
+adb shell content call --uri $URI --method screen/type --arg '{"target":"remote:mac-mini","text":"hello"}'
+adb shell content call --uri $URI --method screen/press --arg '{"target":"remote:mac-mini","key":"enter"}'
+```
+
+`screen/list` 并行询问所有开启了 `screen.info` 的 Mac（6 秒总时限），连不上或超时的 Mac 标为 `online:false` 并保留上次的分辨率，不影响手机后台屏条目。Agent 应用的「后台工作区」页顶部会出现屏幕切换胶囊，可直接查看与操作 Mac 画面。
+
 ## 测试
 
 ```bash
-python3 -m unittest discover -s flavors/haipro/tests -p 'test_*.py'   # 含本桥接服务的单元、事件队列、模板执行器、多 Mac 委派与只读会话查阅（真子进程）与 HTTP 端到端测试
-bash system/assistant/test-haipro-host.sh                             # 手机端 Broker 主机测试（含 Connect/DPoP、共享 HMAC 向量与 sessions/*）
+python3 -m unittest discover -s flavors/haipro/tests -p 'test_*.py'   # 含本桥接服务的单元、事件队列、模板执行器、多 Mac 委派、只读会话查阅（真子进程）、屏幕驱动（模拟后端）与 HTTP 端到端测试
+bash system/assistant/test-haipro-host.sh                             # 手机端 Broker 主机测试（含 Connect/DPoP、共享 HMAC 向量、sessions/* 与 screen/*）
 ```

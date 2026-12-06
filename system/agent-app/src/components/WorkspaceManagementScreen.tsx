@@ -7,7 +7,9 @@ import {SafeAreaView} from 'react-native-safe-area-context';
 import {languageFor} from '../i18n';
 import {workspaceText, type WorkspaceText} from '../i18n/workspaces';
 import {sameWorkspace, workspaceCanPreview, workspaceLease, type ManagedWorkspace, type WorkspaceApps, type WorkspaceCatalog, type WorkspaceLease} from '../model/workspaces';
+import {LIST_REFRESH_MS, LOCAL_TARGET, keepSelection, parseScreenList, showsSwitcher, type ScreenEntry} from '../model/screens';
 import {AgentGatewayError, callAgent, closeAgent, type AgentAction} from '../native/agent';
+import {RemoteScreenView, ScreenSwitcher, workspacePalette} from './RemoteScreenView';
 import {colors, layout, typography} from '../theme';
 import {useTakuFonts} from '../theme/useTakuFonts';
 
@@ -58,9 +60,7 @@ function WorkspaceManagementScreen({initialLease, invalidLease}: {initialLease: 
   const language = languageFor(useLocales()[0]?.languageTag), t = workspaceText(language);
   const [fonts, fontError] = useTakuFonts();
   const dark = useColorScheme() === 'dark';
-  const palette = dark
-    ? {page: '#141416', surface: '#242427', ink: '#F5F5F5', secondary: '#A8A8AE', border: '#38383D', control: '#343438'}
-    : colors;
+  const palette = workspacePalette(dark);
   const [data, setData] = useState<WorkspaceCatalog | null>(null);
   const [selected, setSelected] = useState(initialLease);
   const [error, setError] = useState(invalidLease ? 'INVALID_SCREEN_LEASE' : '');
@@ -70,6 +70,10 @@ function WorkspaceManagementScreen({initialLease, invalidLease}: {initialLease: 
   const [picker, setPicker] = useState<WorkspaceApps | null>(null);
   const [blocked, setBlocked] = useState<string[]>([]);
   const [limitOpen, setLimitOpen] = useState(false);
+  const [screenList, setScreenList] = useState<ScreenEntry[]>([]);
+  const [target, setTarget] = useState(LOCAL_TARGET);
+  const [screenRefresh, setScreenRefresh] = useState(0);
+  const [canvasTouched, setCanvasTouched] = useState(false);
   const mounted = useRef(false), foreground = useRef(AppState.currentState === 'active');
   const changing = useRef(false), reading = useRef(false), revision = useRef(0);
 
@@ -92,6 +96,25 @@ function WorkspaceManagementScreen({initialLease, invalidLease}: {initialLease: 
       if (mounted.current && version === revision.current) setLoading(false);
     }
   }, [setData, setError, setLoading]);
+
+  // The Unified Screen Hub's screens. A failed read keeps the last list (or none): the phone's own page never depends on it.
+  const loadScreens = useCallback(async () => {
+    if (!mounted.current || !foreground.current) return;
+    try {
+      const next = parseScreenList(await callAgent<unknown>('screens', {operation: 'list', args: {}}));
+      if (!mounted.current) return;
+      setScreenList(next);
+      setTarget(previous => keepSelection(previous, next));
+    } catch {
+      // Older task services have no screen hub; the page stays single-screen.
+    }
+  }, [setScreenList, setTarget]);
+
+  useEffect(() => {
+    const first = setTimeout(() => { void loadScreens(); }, 0);
+    const timer = setInterval(() => { void loadScreens(); }, LIST_REFRESH_MS);
+    return () => { clearTimeout(first); clearInterval(timer); };
+  }, [loadScreens]);
 
   useEffect(() => {
     mounted.current = true;
@@ -135,16 +158,18 @@ function WorkspaceManagementScreen({initialLease, invalidLease}: {initialLease: 
   };
 
   const back = useCallback(() => {
+    if (target !== LOCAL_TARGET) { setTarget(LOCAL_TARGET); return; }
     if (selected) { setSelected(null); return; }
     if (router.canGoBack()) router.back();
     else void closeAgent().catch(() => router.replace('/'));
-  }, [router, selected, setSelected]);
+  }, [router, selected, setSelected, target, setTarget]);
   useEffect(() => {
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => { back(); return true; });
     return () => subscription.remove();
   }, [back]);
 
   const screen = selected ? data?.screens.find(value => sameWorkspace(value, selected)) : undefined;
+  const remote = target !== LOCAL_TARGET ? screenList.find(value => value.target === target) : undefined;
   const range = data?.limits?.maxActiveScreens;
   const count = data ? new Set(data.screens.map(value => value.threadId)).size : 0;
   const copy = (value: string, secondary = false) => <Text style={[typography(secondary ? 'meta' : 'body', language === 'zh'), {color: secondary ? palette.secondary : palette.ink}]}>{value}</Text>;
@@ -193,11 +218,21 @@ function WorkspaceManagementScreen({initialLease, invalidLease}: {initialLease: 
   if (!fonts && !fontError) return <SafeAreaView style={[styles.root, {backgroundColor: palette.page}]}><ActivityIndicator accessibilityLabel={t('loading')}/></SafeAreaView>;
   return <SafeAreaView style={[styles.root, {backgroundColor: palette.page}]}>
     <StatusBar style={dark ? 'light' : 'dark'}/>
-    <ScrollView contentContainerStyle={styles.content}>
+    <ScrollView contentContainerStyle={styles.content} scrollEnabled={!canvasTouched} keyboardShouldPersistTaps="handled">
       <View style={styles.header}>
         <WorkspaceButton {...buttonStyle} title={t('back')} onPress={back}/>
-        <WorkspaceButton {...buttonStyle} title={t('refresh')} onPress={() => { setError(''); void refresh(); }} disabled={busy || loading}/>
+        <WorkspaceButton {...buttonStyle} title={remote ? t('refreshScreen') : t('refresh')} onPress={() => {
+          if (remote) { setScreenRefresh(value => value + 1); void loadScreens(); return; }
+          setError(''); void refresh(); void loadScreens();
+        }} disabled={!remote && (busy || loading)}/>
       </View>
+      {showsSwitcher(screenList) && <ScreenSwitcher screens={screenList} selected={remote ? target : LOCAL_TARGET} palette={palette} dark={dark} chinese={language === 'zh'} t={t}
+        onSelect={value => { setTarget(value); if (value !== LOCAL_TARGET) setScreenRefresh(0); }}/>}
+      {remote && <>
+        <Text accessibilityRole="header" style={[typography('heading', language === 'zh'), {color: palette.ink}]}>{remote.label}</Text>
+        <RemoteScreenView key={remote.target} screen={remote} language={language} palette={palette} dark={dark} refreshToken={screenRefresh} t={t} onGesture={setCanvasTouched}/>
+      </>}
+      {!remote && <>
       <Text accessibilityRole="header" style={[typography('heading', language === 'zh'), {color: palette.ink}]}>{selected ? t('details') : t('title')}</Text>
       {copy(t('summary'), true)}
       {loading && <ActivityIndicator accessibilityLabel={t('loading')} color={colors.brand}/>}
@@ -252,6 +287,7 @@ function WorkspaceManagementScreen({initialLease, invalidLease}: {initialLease: 
           <View style={styles.section}><WorkspaceButton {...buttonStyle} title={t('apps')} onPress={() => { void chooseApps(); }} disabled={busy}/>{copy(t('appsCopy'), true)}</View>
         </View>
         {copy(t(data.policy.allowBackground ? 'shared' : 'disabled'), true)}
+      </>}
       </>}
     </ScrollView>
     <Modal visible={limitOpen} transparent animationType="fade" onRequestClose={() => setLimitOpen(false)}>

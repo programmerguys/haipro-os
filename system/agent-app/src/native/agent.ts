@@ -73,7 +73,9 @@ export type AgentAction =
   // The event bus's user surface: `{operation, args}`, see model/proactiveEvents.
   | 'events'
   // HaiPro mini-app library reads and per-app storage: `{operation, args}`, see panels/miniApps.
-  | 'miniapps';
+  | 'miniapps'
+  // HaiPro Unified Screen Hub (list, look at and operate screens): `{operation, args}`, see model/screens.
+  | 'screens';
 
 /** App Permission Center request/response contract; each of the four actions resolves with `AppPermissionsSnapshot`. */
 export type {
