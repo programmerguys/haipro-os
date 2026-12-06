@@ -233,7 +233,7 @@ internal class AgentGatewaySubmissions @JvmOverloads constructor(
             return true
         } catch (denied: Exception) {
             val code = denied.message
-            state.put("state", "notSent").put("code", if (code != null && Pattern.matches("[A-Z][A-Z_]{2,80}", code)) code else "RUNTIME_UNAVAILABLE")
+            state.put("state", "notSent").put("code", org.agentos.lab.ErrorCodes.publicCode(code, "RUNTIME_UNAVAILABLE"))
             // If this write fails, the older durable publishing fence remains conservative.
             // The current response is still definitive because no mutation callback has run.
             try { if (steering) saveSteer(receipt, state) else finish(receipt, state) } catch (ignored: Exception) { }

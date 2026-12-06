@@ -40,7 +40,7 @@ mkdir -p "$task_out/classes"
  system/assistant/broker/org/agentos/lab/HaiproStateFile.java \
  system/assistant/broker/org/agentos/lab/WorkItemStore.java \
  system/assistant/broker/org/agentos/lab/HeartbeatEvaluator.java \
- system/assistant/broker/org/agentos/lab/RemoteNodeBridge.java system/assistant/broker/org/agentos/lab/RemoteDelegateManager.java system/assistant/broker/org/agentos/lab/SessionDirectory.java system/assistant/broker/org/agentos/lab/ScreenHubManager.java \
+ system/assistant/broker/org/agentos/lab/RemoteNodeBridge.java system/assistant/broker/org/agentos/lab/RemoteDelegateManager.java system/assistant/broker/org/agentos/lab/SessionDirectory.java system/assistant/broker/org/agentos/lab/ScreenHubManager.java system/assistant/broker/org/agentos/lab/ErrorCodes.java \
  system/assistant/broker/org/agentos/lab/ConnectRelayTransport.java \
  system/assistant/broker/org/agentos/lab/HaiproControl.java system/assistant/broker/org/agentos/lab/DailyStore.java \
  system/assistant/broker/org/agentos/lab/PulseStore.java system/assistant/broker/org/agentos/lab/GoalStore.java system/assistant/broker/org/agentos/lab/InkboardStore.java \

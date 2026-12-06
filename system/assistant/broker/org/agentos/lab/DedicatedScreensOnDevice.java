@@ -9,7 +9,8 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * The broker's dedicated screens, built from the device's parts: phone-display, am, a monotonic
- * clock, Codex through NativeBridge, and the system language from getprop. Only the broker uses
+ * clock, session ownership and Codex through NativeBridge (asked only about Codex sessions), and
+ * the system language from getprop. Only the broker uses
  * this; host tests build DedicatedScreens from fakes, so it never names NativeBridge.
  */
 final class DedicatedScreensOnDevice {
@@ -24,6 +25,8 @@ final class DedicatedScreensOnDevice {
                             PhoneExecutionScreens.DEVICE_HOST,
                             PhoneTasks.DEVICE,
                             new DeviceClock(),
+                            // the same ownership SessionRemovalRuntime uses; strict, unlike agyOrUnknown
+                            session -> !NativeBridge.agySessions.agy(session),
                             NativeBridge::askCodex,
                             DedicatedScreensOnDevice::systemLanguage,
                             message -> Log.w(LOG_TAG, message));
