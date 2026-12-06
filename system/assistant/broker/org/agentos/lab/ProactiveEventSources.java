@@ -328,6 +328,15 @@ final class ProactiveEventSources {
                 .put("notice", clip(in.optString("notice"), 300, false)).put("elapsedMs", Math.max(0, in.optLong("elapsedMs")))
                 .put("runner", clip(in.optString("runner"), 64, false)).put("threadId", thread.matches("[a-f0-9-]{36}") ? thread : "")
                 .put("finishedAt", in.optLong("finishedAt"));
+        // Who did the work and where (the chat's delegation card): provider family, model, effort, runtime and its thread.
+        String provider = in.optString("provider"), effort = in.optString("effort"), backend = in.optString("backend");
+        String model = in.optString("model"), remoteThread = in.optString("remoteThreadId");
+        payload.put("provider", Set.of("claude", "codex", "gemini", "auto").contains(provider) ? provider : "")
+                .put("model", model.matches("[A-Za-z0-9][A-Za-z0-9_.:/@-]{0,79}") ? model : "")
+                .put("effort", Set.of("low", "medium", "high", "max").contains(effort) ? effort : "")
+                .put("backend", Set.of("t3", "cli").contains(backend) ? backend : "")
+                .put("remoteThreadId", remoteThread.matches("[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}") ? remoteThread : "")
+                .put("startedAtMs", Math.max(0, in.optLong("startedAtMs"))).put("finishedAtMs", Math.max(0, in.optLong("finishedAtMs")));
         if (in.optString("summary").length() > MAX_SUMMARY) payload.put("summaryTruncated", true);
         return new Normalized(nodeId, "delegate:" + taskId + ":" + status, payload, null, null);
     }

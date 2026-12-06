@@ -59,6 +59,8 @@ public final class HaiproDelegateTest {
         final Map<String, JSONObject> tasks = new LinkedHashMap<>();
         final List<String> queue = new ArrayList<>();
         boolean tamper, mismatch, offline;
+        /** The input of the latest delegate.start, as the machine received it. */
+        JSONObject lastStart;
         int calls;
 
         FakeMac(String id, String secret) { this.id = id; this.secret = secret.getBytes(StandardCharsets.UTF_8); }
@@ -74,19 +76,29 @@ public final class HaiproDelegateTest {
             JSONObject result;
             switch (request.getString("task")) {
                 case "delegate.start" -> {
+                    lastStart = new JSONObject(input.toString());
                     String cwd = input.optString("cwd", WORK);
                     if (!cwd.equals(WORK) && !cwd.startsWith(WORK + "/")) return new RemoteNodeBridge.Response(403, "{\"error\":\"CWD_NOT_ALLOWED\"}");
-                    if (!input.getString("runner").equals("claude") && !input.getString("runner").equals("codex"))
+                    String runner = input.optString("runner");
+                    if (!runner.isEmpty() && !runner.equals("claude") && !runner.equals("codex"))
                         return new RemoteNodeBridge.Response(403, "{\"error\":\"RUNNER_NOT_ALLOWED\"}");
+                    // The reference bridge: with no runner and no "cli" backend the run goes to the Mac's T3 Server (queued first).
+                    boolean t3 = runner.isEmpty() && !"cli".equals(input.optString("backend"));
+                    String provider = input.optString("provider", runner);
+                    if ("auto".equals(provider)) provider = "claude";
                     JSONObject row = new JSONObject().put("taskId", input.getString("taskId")).put("nodeId", id).put("title", input.getString("title"))
-                            .put("runner", input.getString("runner")).put("cwd", cwd).put("status", "running").put("summary", "").put("elapsedMs", 0)
-                            .put("startedAt", clock.get());
+                            .put("runner", runner.isEmpty() ? provider : runner).put("cwd", cwd).put("status", t3 ? "queued" : "running").put("summary", "")
+                            .put("elapsedMs", 0).put("startedAt", clock.get()).put("backend", t3 ? "t3" : "cli").put("provider", provider)
+                            .put("model", input.optString("model", "auto".equals(input.optString("provider")) ? "claude-opus-5-5" : ""))
+                            .put("effort", input.optString("effort"));
+                    if (t3) row.put("remoteThreadId", "thread-" + input.getString("taskId").substring(3, 11));
                     tasks.put(row.getString("taskId"), row);
                     result = new JSONObject(row.toString());
                 }
                 case "delegate.status" -> {
                     JSONObject row = tasks.get(input.getString("taskId"));
                     if (row == null) return new RemoteNodeBridge.Response(404, "{\"error\":\"DELEGATE_UNKNOWN\"}");
+                    if (row.getString("status").equals("queued")) row.put("status", "running");
                     result = new JSONObject(row.toString()).put("outputTail", "step 3 of 5").put("summary", "step 3 of 5")
                             .put("elapsedMs", clock.get() - row.getLong("startedAt"));
                 }
@@ -118,7 +130,8 @@ public final class HaiproDelegateTest {
             queue.add(new JSONObject().put("eventId", "dlg-" + taskId + "-" + status).put("kind", "event").put("node", id).put("topic", "delegate.result")
                     .put("summary", row.getString("title") + ": " + status).put("data", new JSONObject().put("taskId", taskId).put("nodeId", id)
                             .put("title", row.getString("title")).put("status", status).put("summary", summary).put("elapsedMs", row.getLong("elapsedMs"))
-                            .put("runner", row.getString("runner")).put("exitCode", status.equals("completed") ? 0 : 1)).toString());
+                            .put("runner", row.getString("runner")).put("remoteThreadId", row.optString("remoteThreadId"))
+                            .put("exitCode", status.equals("completed") ? 0 : 1)).toString());
         }
 
         /** A foreign event body signed with this Mac's key (used to test that only the owning node may close a task). */
@@ -338,7 +351,93 @@ public final class HaiproDelegateTest {
         check(restarted.list(new JSONObject()).getInt("total") == 8 && restarted.list(new JSONObject()).getInt("running") == 0, "Tasks persist across restarts");
         check(RemoteDelegateManager.duration(59_000).equals("59s") && RemoteDelegateManager.duration(3_725_000).equals("1h 2m"), "Durations read naturally");
         check(!store.saved.toString().contains("Make CI green"), "The prompt itself is not stored on the phone (only its length)");
+        modelsAndBackends(control, manager, mini, air, bus, store);
         System.out.println("HaiproDelegateTest passed (" + checks + " checks)");
+    }
+
+    /**
+     * Named models and runtimes: provider, model, effort and backend reach the Mac, every answer and the event carry the
+     * card fields, T3 Server runs go queued → running → completed with their remote thread, and older callers and
+     * records keep working.
+     */
+    static void modelsAndBackends(HaiproControl control, RemoteDelegateManager manager, FakeMac mini, FakeMac air, ProactiveEventBus bus,
+                                  Memory store) throws Exception {
+        JSONObject base = new JSONObject().put("action", "delegate/start").put("title", "Redesign the settings page").put("prompt", "Make it calm");
+        rejects("DELEGATE_PROVIDER_INVALID", () -> control.control(new JSONObject(base.toString()).put("provider", "mistral")));
+        rejects("DELEGATE_EFFORT_INVALID", () -> control.control(new JSONObject(base.toString()).put("effort", "ultra")));
+        rejects("DELEGATE_BACKEND_INVALID", () -> control.control(new JSONObject(base.toString()).put("backend", "ssh")));
+        rejects("DELEGATE_MODEL_INVALID", () -> control.control(new JSONObject(base.toString()).put("model", "--dangerously-skip")));
+        rejects("DELEGATE_CWD_INVALID", () -> control.control(new JSONObject(base.toString()).put("cwd", WORK).put("workspace", "/elsewhere")));
+        check(RemoteDelegateManager.provider("claudeAgent").equals("claude") && RemoteDelegateManager.provider("antigravity").equals("gemini")
+                && RemoteDelegateManager.provider("agy").equals("gemini") && RemoteDelegateManager.provider("Codex").equals("codex")
+                && RemoteDelegateManager.provider("auto").equals("auto") && RemoteDelegateManager.provider("bash") == null,
+                "T3 instance and runner names fold into claude, codex and gemini");
+
+        // A T3 Server run with a named model and effort on the Mac mini, the workspace as its folder.
+        JSONObject t3 = control.control(new JSONObject(base.toString()).put("provider", "claudeAgent").put("model", "claude-fable-5-2")
+                .put("effort", "max").put("workspace", WORK + "/web").put("notifyThreadId", A));
+        String t3Id = t3.getString("taskId");
+        JSONObject sent = mini.lastStart;
+        check(sent.getString("provider").equals("claude") && sent.getString("model").equals("claude-fable-5-2") && sent.getString("effort").equals("max")
+                && sent.getString("cwd").equals(WORK + "/web") && !sent.has("runner") && !sent.has("backend") && !sent.has("workspace"),
+                "The Mac receives the normalized provider, model, effort and folder: " + sent);
+        check(t3.getString("status").equals("queued") && t3.getString("backend").equals("t3") && t3.getString("provider").equals("claude")
+                && t3.getString("model").equals("claude-fable-5-2") && t3.getString("effort").equals("max")
+                && t3.getString("remoteThreadId").equals("thread-" + t3Id.substring(3, 11)) && t3.getString("nodeLabel").equals("Mac mini")
+                && t3.getLong("startedAtMs") == clock.get() && t3.getLong("finishedAtMs") == 0 && t3.getString("title").equals("Redesign the settings page"),
+                "The start answer is the whole card: " + t3);
+        check(control.control(new JSONObject().put("action", "delegate/list").put("status", "queued")).getInt("total") == 1, "Queued is a listable state");
+        check(control.control(new JSONObject().put("action", "delegate/list")).getInt("running") >= 1, "A queued run counts as open");
+        clock.addAndGet(12_000);
+        JSONObject live = control.control(new JSONObject().put("action", "delegate/status").put("taskId", t3Id));
+        check(live.getJSONObject("task").getString("status").equals("running") && live.getJSONObject("card").getString("status").equals("running")
+                && live.getJSONObject("card").getString("backend").equals("t3"), "The machine's refresh moves queued to running");
+        clock.addAndGet(150_000);
+        mini.finish(t3Id, "completed", "Settings page redesigned; screenshots attached");
+        control.control(new JSONObject().put("action", "remote/events/poll").put("nodeId", "mac-mini"));
+        JSONObject closed = control.control(new JSONObject().put("action", "delegate/status").put("taskId", t3Id)).getJSONObject("card");
+        check(closed.getString("status").equals("completed") && closed.getLong("finishedAtMs") == clock.get()
+                && closed.getLong("startedAtMs") == clock.get() - 162_000 && closed.getString("summary").startsWith("Settings page redesigned")
+                && closed.getString("remoteThreadId").startsWith("thread-") && closed.getLong("elapsedMs") == 162_000, "The closed card: " + closed);
+        // What deliver() publishes on remote_delegate, through the source's own normalizer.
+        JSONObject row = manager.snapshot().getJSONObject("tasks").getJSONObject(t3Id);
+        JSONObject event = ProactiveEventSources.remoteDelegate(RemoteDelegateManager.card(row).put("notice", row.getString("notice"))
+                .put("elapsedMs", row.getLong("elapsedMs")).put("runner", row.getString("runner")).put("threadId", A)).payload();
+        check(event.getString("provider").equals("claude") && event.getString("model").equals("claude-fable-5-2")
+                && event.getString("effort").equals("max") && event.getString("backend").equals("t3") && event.getString("remoteThreadId").startsWith("thread-")
+                && event.getLong("startedAtMs") > 0 && event.getLong("finishedAtMs") > 0 && event.getString("nodeLabel").equals("Mac mini")
+                && event.getString("notice").startsWith("Mac mini finished"), "The remote_delegate event carries the card fields: " + event);
+        JSONObject forged = ProactiveEventSources.remoteDelegate(new JSONObject(event.toString()).put("provider", "evil").put("backend", "ssh")
+                .put("model", "-rf").put("remoteThreadId", "../x")).payload();
+        check(forged.getString("provider").isEmpty() && forged.getString("backend").isEmpty() && forged.getString("model").isEmpty()
+                && forged.getString("remoteThreadId").isEmpty(), "Unknown card values are dropped from the event");
+        finish(bus, bus.flushDue(at -> "task-m-" + at));
+
+        // Explicit CLI with Codex on the Air; auto with neither runner nor provider lets the machine choose.
+        JSONObject cli = control.control(new JSONObject(base.toString()).put("nodeId", "macbook-air").put("provider", "codex").put("model", "gpt-6.2-sol")
+                .put("backend", "cli"));
+        check(air.lastStart.getString("backend").equals("cli") && cli.getString("backend").equals("cli") && cli.getString("status").equals("running")
+                && cli.getString("provider").equals("codex") && cli.getString("remoteThreadId").isEmpty(), "backend:cli runs the local CLI: " + cli);
+        JSONObject auto = control.control(new JSONObject(base.toString()).put("title", "Survey options"));
+        check(mini.lastStart.getString("provider").equals("auto") && auto.getString("provider").equals("claude")
+                && auto.getString("model").equals("claude-opus-5-5"), "auto: the machine's choice of provider and model is recorded: " + auto);
+        JSONObject stopped = control.control(new JSONObject().put("action", "delegate/cancel").put("taskId", auto.getString("taskId")));
+        check(stopped.getJSONObject("card").getString("status").equals("cancelled") && stopped.getJSONObject("card").getLong("finishedAtMs") > 0,
+                "Cancel answers with the closed card");
+
+        // Older callers (runner only) send exactly the older shape; older records read as cards.
+        control.control(new JSONObject(base.toString()).put("runner", "codex").put("model", "gpt-x").put("title", "Legacy call"));
+        check(!mini.lastStart.has("provider") && !mini.lastStart.has("backend") && !mini.lastStart.has("effort")
+                && mini.lastStart.getString("runner").equals("codex"), "A runner-only call reaches an older bridge unchanged: " + mini.lastStart);
+        JSONObject legacy = RemoteDelegateManager.card(new JSONObject().put("taskId", "dg_00000000000000000000aaaa").put("title", "Old")
+                .put("nodeId", "mac-mini").put("runner", "claude").put("status", "completed").put("createdAt", 5L).put("finishedAt", 9L).put("elapsedMs", 4L));
+        check(legacy.getString("provider").equals("claude") && legacy.getString("backend").equals("cli") && legacy.getLong("startedAtMs") == 5
+                && legacy.getLong("finishedAtMs") == 9 && legacy.getString("nodeLabel").equals("mac-mini"), "An older record becomes a card: " + legacy);
+        check(RemoteDelegateManager.card(new JSONObject().put("runner", "agy").put("status", "start_failed")).getString("status").equals("failed")
+                && RemoteDelegateManager.card(new JSONObject().put("runner", "x").put("model", "gemini-4-neon").put("status", "running")).getString("provider").equals("gemini"),
+                "start_failed reads as failed; the model names the provider when the runner does not");
+        JSONObject listedCard = control.control(new JSONObject().put("action", "delegate/list").put("limit", 100)).getJSONArray("tasks").getJSONObject(0);
+        check(listedCard.has("provider") && listedCard.has("backend") && listedCard.has("startedAtMs"), "Listed rows carry the card fields");
     }
 
     /** What TaskBroker does with a wake: create its job, run it, mark it finished (the conversation is free again). */

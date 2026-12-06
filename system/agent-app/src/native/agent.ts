@@ -72,7 +72,9 @@ export type AgentAction =
   // The event bus's user surface: `{operation, args}`, see model/proactiveEvents.
   | 'events'
   // HaiPro Unified Screen Hub (list, look at and operate screens): `{operation, args}`, see model/screens.
-  | 'screens';
+  | 'screens'
+  // HaiPro delegated work for the chat's delegation cards (list, status, cancel): `{operation, args}`, see model/delegation.
+  | 'delegates';
 
 /** App Permission Center request/response contract; each of the four actions resolves with `AppPermissionsSnapshot`. */
 export type {
