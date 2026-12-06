@@ -3,6 +3,10 @@ package org.agentos.assistant
 import android.content.SharedPreferences
 import org.json.JSONObject
 import java.io.IOException
+import java.util.function.Consumer
+import java.util.function.LongSupplier
+import java.util.function.Predicate
+import java.util.function.Supplier
 
 /**
  * Which conversation is TAKU, the one persistent main conversation (Single Chat), kept here so every
@@ -16,39 +20,79 @@ import java.io.IOException
  */
 internal object MainThread {
     const val KEY = "main-thread"
+    /** A chat load re-reports an unchanged main conversation at most this often (heals a hub that lost it). */
+    const val REPORT_REFRESH_MS = 10 * 60_000L
 
-    /** `{threadId: String | null}`: null when nothing usable is recorded, "" when TAKU has no thread yet. */
+    // Seams for host tests; production reads the task service's thread list and tells the broker's hub.
+    @JvmField @Volatile var listThreadIds: Supplier<Set<String>> = Supplier {
+        val rows = TaskRequests.control("thread/list", JSONObject()).optJSONArray("data")
+        if (rows == null) emptySet() else (0 until rows.length()).mapNotNull { rows.optJSONObject(it)?.optString("id") }.toSet()
+    }
+    @JvmField @Volatile var sendToAmbient: Predicate<String> = Predicate { threadId ->
+        NativeClient.exchange(JSONObject().put("op", "haipro").put("action", "ambient/main-thread").put("threadId", threadId), 5_000)
+        true
+    }
+    @JvmField @Volatile var runAsync: Consumer<Runnable> = Consumer { Thread(it, "haipro-ambient-main-thread").apply { isDaemon = true }.start() }
+    @JvmField @Volatile var clock: LongSupplier = LongSupplier { System.currentTimeMillis() }
+    private var reported: String? = null
+    private var reportedAt = 0L
+
+    /**
+     * `{threadId: String | null}`: null when nothing usable is recorded, "" when TAKU has no thread yet.
+     * Every entry that shows TAKU reads this (the chat on load, Home's bottom entry, the side key), so a
+     * listed conversation found here is also reported to the ambient hub (deduplicated), and perception
+     * follows TAKU without the owner switching chats first.
+     */
     @JvmStatic
     fun read(prefs: SharedPreferences): JSONObject {
         if (!prefs.contains(KEY)) return JSONObject().put("threadId", JSONObject.NULL)
         val id = prefs.getString(KEY, "").orEmpty()
         if (id.isEmpty()) return JSONObject().put("threadId", "")
-        val rows = TaskRequests.control("thread/list", JSONObject()).optJSONArray("data")
-        val listed = rows != null && (0 until rows.length()).any { rows.optJSONObject(it)?.optString("id") == id }
+        val listed = id in listThreadIds.get()
+        if (listed) report(id, force = false)
         return JSONObject().put("threadId", if (listed) id else JSONObject.NULL)
     }
 
-    /** Records [threadId] ("" for none yet) as TAKU's conversation. */
+    /** Records [threadId] ("" for none yet) as TAKU's conversation, and tells the ambient hub at once. */
     @JvmStatic
     fun write(prefs: SharedPreferences, threadId: String): JSONObject {
         if (threadId.isNotEmpty() && !AgentGatewayProtocol.isUuid(threadId)) throw IOException("INVALID_threadId")
         if (!prefs.edit().putString(KEY, threadId).commit()) throw IOException("SELECTION_SAVE_FAILED")
-        tellAmbient(threadId)
+        report(threadId, force = true)
         return JSONObject().put("threadId", threadId)
     }
 
     /**
-     * HaiPro: the task service's ambient hub delivers perception events to TAKU's conversation, so it
-     * hears every change (`haipro` `ambient/main-thread`, applied while the hub follows the main thread).
-     * Off the caller's thread and best effort: a broker that is down or has no hub changes nothing here,
-     * and the owner can still set the target with `ambient/config`.
+     * At Assistant start: report the recorded main conversation, off the caller's thread. Best effort; a
+     * broker that is not up yet is covered by the next chat load and by the hub's own start-up adoption.
      */
-    private fun tellAmbient(threadId: String) {
-        Thread({
-            try {
-                NativeClient.exchange(JSONObject().put("op", "haipro").put("action", "ambient/main-thread").put("threadId", threadId), 5_000)
-            } catch (_: Exception) {
-            }
-        }, "haipro-ambient-main-thread").apply { isDaemon = true }.start()
+    @JvmStatic
+    fun announce(prefs: SharedPreferences) {
+        runAsync.accept(Runnable {
+            try { read(prefs) } catch (_: Exception) { }
+        })
     }
+
+    /**
+     * HaiPro: the task service's ambient hub delivers perception events to TAKU's conversation, so it
+     * hears every change and every start (`haipro` `ambient/main-thread`, applied while the hub follows
+     * the main thread). Off the caller's thread and best effort: a broker that is down or has no hub
+     * changes nothing here (the next read retries), and the owner can still set the target with `ambient/config`.
+     */
+    private fun report(threadId: String, force: Boolean) {
+        synchronized(this) {
+            val now = clock.asLong
+            if (!force && threadId == reported && now - reportedAt < REPORT_REFRESH_MS) return
+            reported = threadId
+            reportedAt = now
+        }
+        runAsync.accept(Runnable {
+            val sent = try { sendToAmbient.test(threadId) } catch (_: Exception) { false }
+            if (!sent) synchronized(this) { if (reported == threadId) reported = null }
+        })
+    }
+
+    /** Host tests: forget what was reported. */
+    @JvmStatic
+    fun resetReports() = synchronized(this) { reported = null; reportedAt = 0L }
 }

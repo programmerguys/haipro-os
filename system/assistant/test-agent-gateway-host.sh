@@ -24,6 +24,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/src/org/agentos/assistant/TaskDetails.kt \
  system/assistant/src/org/agentos/assistant/ComposerOptions.kt \
  system/assistant/src/org/agentos/assistant/NativeClient.kt \
+ system/assistant/src/org/agentos/assistant/MainThread.kt \
  system/assistant/src/org/agentos/assistant/SceneRoutes.java \
  system/assistant/src/org/agentos/assistant/DiningPollGroupSearch.java \
  system/assistant/src/org/agentos/assistant/DiningPollOperationLock.java \
@@ -44,6 +45,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.ComposerOptionsTest
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.SceneRoutesTest
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.DiningPollSendHostTest
+"$JDK/bin/java" -cp "$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.MainThreadReportTest
 
 # Run the actual ComposerOptions coordinator with a controllable broker transport.
 # Keep these stubs separate so the other gateway tests still compile NativeClient.

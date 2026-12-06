@@ -137,8 +137,22 @@ def main(argv=None):
                 config["hmacSecretFile"] = "/data/local/agentos/runtime/haipro/secrets/ota.key"
             print(json.dumps({"keyId": otalib.key_id(alg, args.signing_key), "otaConfig": config}, indent=2))
             return 0
-        envelope = json.loads(pathlib.Path(args.manifest).read_text(encoding="utf-8"))
-        alg = (envelope.get("signature") or {}).get("alg", "")
+        if not args.signing_key and not args.public_key:
+            sys.stderr.write("error: verify needs the key the manifest was signed with: --signing-key KEY (HMAC secret or Ed25519 PEM) "
+                             "or --public-key B64 (Ed25519 only)\n")
+            return 2
+        try:
+            envelope = json.loads(pathlib.Path(args.manifest).read_text(encoding="utf-8"))
+        except OSError as error:
+            sys.stderr.write("error: cannot read manifest {}: {}\n".format(args.manifest, error.strerror or error))
+            return 2
+        except ValueError:
+            sys.stderr.write("error: manifest {} is not JSON\n".format(args.manifest))
+            return 2
+        alg = (envelope.get("signature") or {}).get("alg", "") if isinstance(envelope, dict) else ""
+        if alg == otalib.ALG_HMAC and not args.signing_key:
+            sys.stderr.write("error: this manifest is HMAC-signed; verify it with --signing-key KEY (a public key cannot check HMAC)\n")
+            return 2
         payload = otalib.verify(envelope, alg, args.signing_key, args.public_key)
         if args.dir:
             otalib.check_artifacts(payload, args.dir)

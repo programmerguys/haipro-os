@@ -163,6 +163,8 @@ final class HaiproControl {
         ambient = hub;
         remote.addEventHook(hub::observeRemote);
         ProactiveEventSources.ambientSink = hub::observeBus;
+        try { if (hub.adoptMainThread()) System.err.println("HaiPro ambient: bound the recorded main conversation at start"); }
+        catch (Exception unavailable) { System.err.println("HaiPro ambient main thread: " + unavailable.getMessage()); }
         try { hub.syncBindings(); }
         catch (Exception unavailable) { System.err.println("HaiPro ambient bindings: " + unavailable.getMessage()); }
     }
