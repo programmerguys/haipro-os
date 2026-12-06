@@ -30,7 +30,7 @@ const MAX_PROMPT = 4000;
 /** One reply never turns into a control panel; extra buttons keep only their words. */
 export const MAX_INLINE_BUTTONS = 9;
 
- 
+
 const CONTROL = /[\u0000-\u001f\u007f]/;
 const HOST = /^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?$/;
 

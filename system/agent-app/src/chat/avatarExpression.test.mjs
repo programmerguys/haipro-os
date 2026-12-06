@@ -340,4 +340,3 @@ test('bubble: a solid themed capsule above the conversation, which starts below 
   assert.match(bubble, /AVATAR_BUBBLE_ROOM = AVATAR_BUBBLE_GAP \+ AVATAR_BUBBLE_HEIGHT \+ \d+/);
   assert.ok(room >= 30, 'the room covers the gap and the capsule');
 });
-

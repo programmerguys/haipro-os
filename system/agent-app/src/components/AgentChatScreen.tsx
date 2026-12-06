@@ -1,6 +1,6 @@
-import React, {useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode} from 'react';
+import React, {createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode} from 'react';
 import {ActivityIndicator, Alert, Animated, AppState, BackHandler, Easing, FlatList, Image, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, ToastAndroid, useWindowDimensions, View} from 'react-native';
-import type {NativeScrollEvent, NativeSyntheticEvent, StyleProp, TextProps, ViewStyle} from 'react-native';
+import type {NativeScrollEvent, NativeSyntheticEvent, StyleProp, TextProps, ViewProps, ViewStyle} from 'react-native';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import {useLocales} from 'expo-localization';
 import {useRouter} from 'expo-router';
@@ -14,7 +14,7 @@ import {liveLightStyle, shouldShowLiveLight} from '../chat/liveGlow';
 import * as Haptics from 'expo-haptics';
 import {colors as baseColors, containsChinese, layout, typography, type TypeRole} from '../theme';
 import {languageFor, textFor, type Language, type TextKey} from '../i18n';
-import {list, record, sentImageId, string, type Json, type MessagePart, type PendingQuestion, type SessionView, type ThreadSummary, type WorkspaceView} from '../model/session';
+import {list, record, sentImageId, string, type Json, type MessageBlock, type MessagePart, type PendingQuestion, type SessionView, type ThreadSummary, type WorkspaceView} from '../model/session';
 import {Icon, IconButton} from './Icon';
 import {chatPresentation, type ChatMessageBlock} from '../model/chatPresentation';
 import {turnError, turnErrorKey} from '../model/turnError';
@@ -60,6 +60,7 @@ import {sheetSpace, type ImeGeometry} from '../model/sheetGeometry';
 import {emptyPreview, PREVIEW_FRESH_MS, PREVIEW_LOAD_TIMEOUT_MS, PREVIEW_REFRESH_MS, previewReducer} from '../model/preview';
 import {rowDemand, sameBand, visibleBand, type CardDemand, type RowBand} from '../chat/cardDemand';
 import {createChatScrollState, createScrollIntent, nextScrollIntent, distanceFromBottom, findPinnedTurn, findSentUser, knownUsers, type KnownUsers, PIN_SETTLE_MS, pinnedSpacerHeight, reduceChatScroll, sameChatScrollState, type ChatScrollEffect, type ChatScrollEvent, type ChatScrollState, type ScrollIntentEvent} from '../chat/chatScroll';
+import {capturePosition, extendWindow, hasOlder, INITIAL_WINDOW_SIZE, initialWindow, restoreOffset, ScrollPositionCache, SETTLE_TIMEOUT_MS, shouldLoadOlder, windowForPosition, windowedBlocks, type ChatWindow, type RowFrame, type ScrollPosition} from '../chat/chatWindow';
 import {ATTACH_MENU_RADIUS, AttachMenu, PluginChip, PluginSuggestions, type AttachChoice} from '../chat/ComposerMenus';
 import {ChromeIcon} from '../chat/ChromeIcon';
 import {insertMentionTrigger, mentionAt, removeMention} from '../chat/pluginMention';
@@ -108,6 +109,8 @@ export interface AgentChatScreenProps {
   /** Where `@` suggestions come from; the native plugin manager (as Plugin Market) by default. */
   pluginRepository?: PluginRepository;
   conversationKey?: string;
+  /** The rows last seen in this conversation, shown while its first read is pending (display only). */
+  cachedBlocks?: readonly MessageBlock[] | null;
   /** Increments whenever a conversation is opened from outside the chat (e.g. the island card). */
   externalOpens?: number;
   optimisticSubmissions?: readonly OptimisticSubmission[];
@@ -416,6 +419,41 @@ function PendingCard({question, language, busy, onAnswer, onOpenRequest}: {quest
 /** [opens] is the outside-open count when the layer was shown; a later outside open hides it. */
 type Layer = {kind: 'sidebar'; opens: number};
 
+/** Where the reader left each conversation, for as long as the app runs (LRU of SCROLL_CACHE_LIMIT). */
+const chatPositions = new ScrollPositionCache();
+
+/** Each mounted row's frame in the list's content, by block id, as the list lays the rows out. */
+interface RowFrames {
+  frames: Map<string, RowFrame>;
+  onLaid: () => void;
+}
+const RowFramesContext = createContext<RowFrames | null>(null);
+
+/** The list's own cell, which also records where its row sits (`layout.y` is in content coordinates). */
+function ChatRowCell({item, style, onLayout, onFocusCapture, children}: Pick<ViewProps, 'style' | 'onLayout' | 'onFocusCapture' | 'children'> & {item: ChatMessageBlock}) {
+  const rows = useContext(RowFramesContext);
+  const id = item.id;
+  useEffect(() => () => { rows?.frames.delete(id); }, [rows, id]);
+  return <View style={style} onFocusCapture={onFocusCapture} onLayout={event => {
+    const {y, height} = event.nativeEvent.layout;
+    rows?.frames.set(id, {y, height});
+    onLayout?.(event);
+    rows?.onLaid();
+  }}>{children}</View>;
+}
+
+interface WindowState {
+  viewKey: string;
+  /** null until the conversation has rows (it is still loading, or new). */
+  window: ChatWindow | null;
+  /** The remembered position it reopened with (undefined: never left, so it opens at the end). */
+  position: ScrollPosition | undefined;
+  /** Rows mounted at once when it opened: the whole opening window, so its anchor row is laid out. */
+  mountedAtOpen: number;
+  /** Whether the list hides until it sits on its opening position. */
+  settle: boolean;
+}
+
 export function AgentChatScreen(props: AgentChatScreenProps) {
   const router = useRouter();
   const locales = useLocales(), language = languageFor(locales[0]?.languageTag), t = textFor(language), ct = chatText(language), insets = useSafeAreaInsets();
@@ -489,8 +527,12 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   // Only a finger (a drag, or the fling right after it) moves the list as the user; see nextScrollIntent.
   const scrollIntent = useRef(createScrollIntent());
   const markScroll = (event: ScrollIntentEvent) => { scrollIntent.current = nextScrollIntent(scrollIntent.current, event); };
-  const positions = useRef<Record<string, {y: number; follow: boolean}>>({});
-  const restoreY = useRef<number | null>(null);
+  // The opening position being applied while the list is hidden; null once it shows.
+  const settling = useRef<{viewKey: string; position: ScrollPosition | undefined; revealing: boolean} | null>(null);
+  const loadingOlder = useRef(false);
+  const trySettleRef = useRef<() => void>(() => {});
+  // A row laying out while the list is hidden may be the anchor it waits for.
+  const [rowFrames] = useState<RowFrames>(() => ({frames: new Map(), onLaid: () => { if (settling.current) trySettleRef.current(); }}));
   // Read at effect time (a re-pin can run before the render that binds the anchor commits).
   const pinGeometry = useRef<{blocks: readonly ChatMessageBlock[]; topPadding: number}>({blocks: [], topPadding: 0});
   // The native ScrollView's own end, not VirtualizedList.scrollToEnd: that one computes the offset from
@@ -571,31 +613,90 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   // Entering Panel editing follows the latest turn, so Taku's question and its suggestions show above
   // the composer even in a conversation whose reading position was restored (issue #52 item 5).
   const panelLaunch = props.panelTarget?.launchId ?? '';
-  useEffect(() => {
-    if (panelLaunch) positions.current[viewKey] = {y: 0, follow: true};
-    const position = positions.current[viewKey];
-    const browsing = !!(position && !position.follow);
-    pinSettleUntil.current = 0;
-    scrollIntent.current = createScrollIntent();
-    dispatchScroll({type: 'reset', browsing});
-    restoreY.current = browsing && position ? position.y : null;
-    if (browsing && position) requestAnimationFrame(() => {
-      if (restoreY.current === position.y && scrollStateRef.current.mode === 'browsing') {
-        scrollIntent.current = createScrollIntent();
-        scroll.current?.scrollToOffset({offset: position.y, animated: false});
-      }
-    });
-    if (panelLaunch) requestAnimationFrame(() => { if (scrollStateRef.current.mode === 'following') scrollToEnd(false); });
-  }, [viewKey, panelLaunch, dispatchScroll, scrollToEnd]);
   const activeTurnHeights = turnHeights.key === viewKey ? turnHeights : {key: viewKey, user: 0, assistant: 0, footer: 0};
   const workspaces = useMemo(() => props.workspaces.filter(w => w.threadId === sessionId), [props.workspaces, sessionId]);
   const blocks = props.session?.blocks || [];
   // TAKU's face in the title row: what the open turn is doing, as one of Taku Bot's expressions and a first-person line.
   const avatarMood = useAvatarMood({running: isMainChat && !!props.session?.running, blocks});
   const visibleBlocks = useMemo(() => {
-    const nativeBlocks = props.session?.blocks || [];
+    const nativeBlocks = props.session?.blocks ?? props.cachedBlocks ?? [];
     return chatPresentation(nativeBlocks, props.optimisticSubmissions);
-  }, [props.session?.blocks, props.optimisticSubmissions]);
+  }, [props.session?.blocks, props.cachedBlocks, props.optimisticSubmissions]);
+  // Only a window of the newest rows is mounted (see chatWindow.ts): INITIAL_WINDOW_SIZE when the
+  // conversation opens at its end, or the window it had, back to its anchor row, when it reopens
+  // mid-history. Older pages join as the reader nears the top. Resolved during render, so the first
+  // frame of a conversation already holds only its window.
+  const [windowState, setWindowState] = useState<WindowState>({viewKey: '', window: null, position: undefined, mountedAtOpen: INITIAL_WINDOW_SIZE, settle: false});
+  let chatWindow = windowState;
+  if (chatWindow.viewKey !== viewKey || (!chatWindow.window && visibleBlocks.length > 0)) {
+    const position: ScrollPosition | undefined = chatWindow.viewKey === viewKey ? chatWindow.position
+      : panelLaunch ? {mode: 'bottom'} : chatPositions.get(viewKey);
+    // Rows that first arrive with a message just sent (a new conversation) follow the pinned turn instead.
+    const sending = chatWindow.viewKey === viewKey && scrollState.mode === 'pinned';
+    const window = visibleBlocks.length === 0 ? null : sending ? initialWindow(visibleBlocks, visibleBlocks.length)
+      : windowForPosition(visibleBlocks, position);
+    chatWindow = {viewKey, window, position, mountedAtOpen: Math.max(INITIAL_WINDOW_SIZE, window?.size ?? 0), settle: !!window && !sending};
+    setWindowState(chatWindow);
+  }
+  const rows = useMemo(() => chatWindow.window ? windowedBlocks(visibleBlocks, chatWindow.window) : visibleBlocks, [visibleBlocks, chatWindow.window]);
+  const olderRows = !!chatWindow.window && hasOlder(visibleBlocks, chatWindow.window);
+  const reopenBrowsing = !panelLaunch && chatWindow.position?.mode === 'anchor';
+  const hidden = chatWindow.settle;
+  const loadOlder = () => {
+    if (loadingOlder.current) return;
+    loadingOlder.current = true;
+    setWindowState(previous => previous.viewKey === viewKey && previous.window
+      ? {...previous, window: extendWindow(visibleBlocks, previous.window)} : previous);
+  };
+  const reveal = useCallback((key: string) => {
+    settling.current = null;
+    setWindowState(previous => previous.viewKey === key && previous.settle ? {...previous, settle: false} : previous);
+  }, []);
+  /**
+   * Puts the hidden list on its opening position in one step, then shows it: the newest message for
+   * a conversation never left (or left at its end), else the anchor row back at its pixel offset from
+   * the viewport top. Runs again on every layout until then, since rows above may still be measuring.
+   */
+  const trySettle = () => {
+    const pending = settling.current;
+    if (!pending || pending.viewKey !== viewKey) return;
+    const {contentHeight, viewportHeight} = scrollMetrics.current;
+    if (viewportHeight <= 0 || contentHeight <= 0) return;
+    const position = pending.position;
+    scrollIntent.current = createScrollIntent();
+    if (position?.mode === 'anchor') {
+      const anchor = rowFrames.frames.get(position.anchorId);
+      if (!anchor) return;
+      scroll.current?.scrollToOffset({offset: restoreOffset({anchor, anchorOffsetPx: position.anchorOffsetPx, contentHeight, viewportHeight}), animated: false});
+    } else {
+      // A window of short rows that does not fill the screen takes older rows first: it could not scroll to them.
+      if (olderRows && contentHeight < viewportHeight) { loadOlder(); return; }
+      scrollToEnd(false);
+    }
+    if (pending.revealing) return;
+    // Shown once the native scroll has been applied: the next frames, never the one that moved.
+    pending.revealing = true;
+    requestAnimationFrame(() => requestAnimationFrame(() => { if (settling.current === pending) reveal(viewKey); }));
+  };
+  useLayoutEffect(() => { trySettleRef.current = trySettle; });
+  useLayoutEffect(() => {
+    if (!hidden) return;
+    const pending = {viewKey, position: chatWindow.position, revealing: false};
+    settling.current = pending;
+    trySettleRef.current();
+    // Never left hidden: an anchor row that does not lay out (or a list that never measures) shows as is.
+    const timer = setTimeout(() => { if (settling.current === pending) reveal(viewKey); }, SETTLE_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [hidden, viewKey, chatWindow.position, reveal]);
+  useEffect(() => {
+    if (panelLaunch) chatPositions.set(viewKey, {mode: 'bottom'});
+    pinSettleUntil.current = 0;
+    loadingOlder.current = false;
+    scrollIntent.current = createScrollIntent();
+    dispatchScroll({type: 'reset', browsing: reopenBrowsing});
+    if (panelLaunch) requestAnimationFrame(() => { if (scrollStateRef.current.mode === 'following') scrollToEnd(false); });
+    // reopenBrowsing is fixed once per conversation opening.
+  }, [viewKey, panelLaunch, reopenBrowsing, dispatchScroll, scrollToEnd]);
   // A runtime turn error stays in the conversation's state until the next turn starts, so a
   // refresh reads it again; dismissing hides that error for that turn only. A later failure,
   // even with the same text, is a new turn and shows again (BUG-0056).
@@ -655,8 +756,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   // The conversation starts under the banner at whatever height it has, never beneath it.
   const listTopPadding = contentTop + (banner ? Math.max(errorHeight, 56) : bubbleRoom);
   // Layout effects run before the passive effect that binds a sent message and before its rAF re-pin.
-  useLayoutEffect(() => { pinGeometry.current = {blocks: visibleBlocks, topPadding: listTopPadding}; }, [visibleBlocks, listTopPadding]);
-  const pinnedTurn = useMemo(() => findPinnedTurn(visibleBlocks, scrollState.anchor), [visibleBlocks, scrollState.anchor]);
+  useLayoutEffect(() => { pinGeometry.current = {blocks: rows, topPadding: listTopPadding}; }, [rows, listTopPadding]);
+  const pinnedTurn = useMemo(() => findPinnedTurn(rows, scrollState.anchor), [rows, scrollState.anchor]);
   const pinnedSpacer = pinnedTurn
     ? pinnedSpacerHeight({
         viewportHeight: Math.max(0, composerTop - listTopPadding),
@@ -676,21 +777,9 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       if (scrollStateRef.current.mode === 'pinned' && !scrollIntent.current.byUser) applyScrollEffect('toPinAnimated');
     });
   }, [scrollState.pendingSend, visibleBlocks, dispatchScroll, applyScrollEffect]);
-  // The Task row or the bubble appearing or leaving moves the conversation by its height. While the
-  // user reads history on the same page, the list moves with it so the line under their eyes stays put.
-  // (Following re-applies the content end and a pinned turn re-aligns to the new top by themselves.)
-  const topRoom = (stripShown ? chatMetrics.strip : 0) + bubbleRoom;
-  const topLayout = useRef({viewKey, room: topRoom});
-  useEffect(() => {
-    const previous = topLayout.current;
-    topLayout.current = {viewKey, room: topRoom};
-    const position = positions.current[viewKey];
-    if (previous.viewKey !== viewKey || previous.room === topRoom || scrollStateRef.current.mode !== 'browsing' || !position || position.follow) return;
-    const y = Math.max(0, position.y + topRoom - previous.room);
-    positions.current[viewKey] = {y, follow: false};
-    scrollIntent.current = createScrollIntent();
-    scroll.current?.scrollToOffset({offset: y, animated: false});
-  }, [topRoom, viewKey]);
+  // The Task row, avatar bubble, or error banner appearing moves the conversation by its height, as older rows
+  // joining the window do: the list's maintainVisibleContentPosition moves with it, so the line under
+  // the reader's eyes stays put. (Following re-applies the end; a pinned turn re-aligns by itself.)
   // The title row names where the user is: TAKU, or the open Task ("New task" until the runtime names it, side task 1725:5703).
   const pageTitle = live.active ? ct('liveTalk') : isMainChat ? chatTitle
     : props.session?.title || props.threads.find(thread => thread.id === props.draftSessionId)?.title || ct('newTask');
@@ -698,19 +787,19 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const onScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
     const {contentOffset, contentSize, layoutMeasurement} = event.nativeEvent;
     scrollMetrics.current = {contentHeight: contentSize.height, viewportHeight: layoutMeasurement.height, offsetY: contentOffset.y};
-    if (restoreY.current !== null) return;
     const dist = distanceFromBottom(contentSize.height, layoutMeasurement.height, contentOffset.y);
     dispatchScroll({type: 'scrolled', distance: dist, byUser: scrollIntent.current.byUser, spacerActive: pinnedSpacer > 0});
-    if (scrollIntent.current.byUser) {
-      positions.current[viewKey] = {y: contentOffset.y, follow: scrollStateRef.current.mode === 'following'};
-    }
+    // While hidden the list moves to where it was left; that is not a new place to remember.
+    if (settling.current) return;
+    const position = capturePosition({rows, frames: rowFrames.frames, offsetY: contentOffset.y, distanceFromBottom: dist, windowStartId: rows[0]?.id ?? ''});
+    if (position) chatPositions.set(viewKey, position);
+    if (shouldLoadOlder({offsetY: contentOffset.y, viewportHeight: layoutMeasurement.height, hasOlder: olderRows, loading: loadingOlder.current})) loadOlder();
   };
   const sendAndFollow = () => {
     // Dismiss the keyboard and pin the newly sent user message to the top of the viewport.
     preSendRef.current = knownUsers(visibleBlocks);
     scrollIntent.current = createScrollIntent();
-    restoreY.current = null;
-    positions.current[viewKey] = {y: 0, follow: true};
+    chatPositions.set(viewKey, {mode: 'bottom'});
     pinSettleUntil.current = Date.now() + PIN_SETTLE_MS;
     setTurnHeights(previous => {
       const base = previous.key === viewKey ? previous : {key: viewKey, user: 0, assistant: 0, footer: 0};
@@ -723,8 +812,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const scrollToLatest = () => {
     pinSettleUntil.current = 0;
     scrollIntent.current = createScrollIntent();
-    restoreY.current = null;
-    positions.current[viewKey] = {y: 0, follow: true};
+    chatPositions.set(viewKey, {mode: 'bottom'});
     dispatchScroll({type: 'tappedToBottom'});
   };
   const collapseChat = () => { cancelDictation(); stopReading(); live.stop(); (props.onCollapse ?? props.onClose)(); };
@@ -1008,17 +1096,22 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       sigma={chatBlur.chromeSigma} fade uniformSigma={replyMenu ? chatBlur.menuSigma : 0}
       glass={voice ? null : attachOpen && attachFrame ? {...attachFrame, radius: ATTACH_MENU_RADIUS, sigma: chatBlur.glassSigma}
         : composerGlass}>
-    <FlatList key={viewKey} ref={scroll} data={visibleBlocks} keyExtractor={block => block.id} style={styles.flex}
+    <RowFramesContext.Provider value={rowFrames}>
+    <FlatList key={viewKey} ref={scroll} data={rows} keyExtractor={block => block.id} style={[styles.flex, hidden && styles.settling]}
       contentContainerStyle={[styles.messages,
         {paddingTop: listTopPadding, paddingBottom: hostHeight - composerTop + chatMetrics.itemGap}]}
-      initialNumToRender={12} maxToRenderPerBatch={8} windowSize={7} removeClippedSubviews={false}
+      // The whole opening window is laid out at once (it is small), so a remembered anchor row has its frame.
+      initialNumToRender={chatWindow.mountedAtOpen} maxToRenderPerBatch={8} windowSize={7} removeClippedSubviews={false}
+      CellRendererComponent={ChatRowCell}
+      // Older rows joining at the top, and rows above re-measuring, keep the first visible row in place.
+      maintainVisibleContentPosition={{minIndexForVisible: 0}}
       onScroll={onScroll} scrollEventThrottle={32}
       // The list's own height (first layout, host or IME resize) re-applies the current mode, as content changes do.
       onLayout={event => {
         const height = event.nativeEvent.layout.height;
         if (Math.abs(height - scrollMetrics.current.viewportHeight) < 1) return;
         scrollMetrics.current.viewportHeight = height;
-        if (restoreY.current !== null) return;
+        if (settling.current) { trySettle(); return; }
         const {contentHeight, offsetY} = scrollMetrics.current;
         dispatchScroll({type: 'contentResized', withinPinSettle: Date.now() <= pinSettleUntil.current,
           distance: contentHeight > 0 ? distanceFromBottom(contentHeight, height, offsetY) : undefined, spacerActive: pinnedSpacer > 0});
@@ -1033,8 +1126,11 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       viewabilityConfig={viewability.viewabilityConfig}
       keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" onContentSizeChange={(_w, height) => {
         scrollMetrics.current.contentHeight = height;
-        if (restoreY.current !== null && blocks.length) { scrollIntent.current = createScrollIntent(); scroll.current?.scrollToOffset({offset: restoreY.current, animated: false}); restoreY.current = null; return; }
+        loadingOlder.current = false;
+        if (settling.current) { trySettle(); return; }
         const {viewportHeight, offsetY} = scrollMetrics.current;
+        // Rows too short to scroll would never reach the top that loads more: fill the screen first.
+        if (olderRows && viewportHeight > 0 && height < viewportHeight) loadOlder();
         const dist = viewportHeight > 0 ? distanceFromBottom(height, viewportHeight, offsetY) : undefined;
         dispatchScroll({type: 'contentResized', withinPinSettle: Date.now() <= pinSettleUntil.current, distance: dist, spacerActive: pinnedSpacer > 0});
       }}
@@ -1049,7 +1145,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       ListHeaderComponent={<View style={styles.stack}>
       {greeting && <AssistantBubble><Text style={[chatType.bodyLg(language === 'zh'), styles.replyText]}>{ct(isMainChat ? 'greeting' : 'taskGreeting')}</Text></AssistantBubble>}
       {greeting && onMainPage && !props.draft && !props.loading && <QuickStarts language={language} onStart={startWith}/>}
-      {!props.session?.historyComplete && blocks.length > 0 && <Label role="caption" style={[styles.secondary, styles.historyHint]}>{t('historyIncomplete')}</Label>}
+      {!props.session?.historyComplete && blocks.length > 0 && !olderRows && <Label role="caption" style={[styles.secondary, styles.historyHint]}>{t('historyIncomplete')}</Label>}
       </View>}
       renderItem={({item: block, index}) => {
         // Reasoning is not shown (BUG-0061); while it runs, the work status says Taku is thinking.
@@ -1105,6 +1201,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       </View>
       {pinnedSpacer > 0 && <View testID="pinned-turn-spacer" style={{height: pinnedSpacer}}/>}
       </View>}/>
+    </RowFramesContext.Provider>
     </EdgeBlur>
     {/* Glass title row ("Single Chat Flow" 1-0 / side task 1725:5516): the sidebar menu on TAKU and on a Task alike (TAKU is the sidebar's first row), centred title, collapse to the island. */}
     <View style={[styles.header, {top: insets.top}]} pointerEvents="box-none">
@@ -1174,7 +1271,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
         </View>
       </View>
     </View> : <>
-    {scrollState.showToBottom && visibleBlocks.length > 0 && (
+    {scrollState.showToBottom && rows.length > 0 && (
       <Pressable testID="scroll-to-bottom" accessibilityRole="button"
         accessibilityLabel={language === 'zh' ? '回到底部' : 'Scroll to bottom'}
         onPress={scrollToLatest}
@@ -1306,6 +1403,8 @@ const styles = themedStyles(() => StyleSheet.create({
   errorDetail: {maxHeight: 160}, errorDetailContent: {paddingHorizontal: 16, paddingBottom: 12},
   // Figma 2-1 field: Surface/900 pill, 12 dp padding, 48 dp ambient shadow, 16 dp from the sides.
   composerStack: {position: 'absolute', left: chatMetrics.side, right: chatMetrics.side, gap: 8},
+  // Hidden for the frame or two in which a conversation moves to its opening position.
+  settling: {opacity: 0},
   scrollToBottom: {position: 'absolute', alignSelf: 'center', width: 36, height: 36, borderRadius: 18,
     alignItems: 'center', justifyContent: 'center', backgroundColor: chatColors.composer,
     borderWidth: 1, borderColor: chatColors.hairline, boxShadow: `0px 3px 12px 0px ${chatColors.shadow}`},
