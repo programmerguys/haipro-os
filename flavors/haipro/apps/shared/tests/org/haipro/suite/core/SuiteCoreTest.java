@@ -13,6 +13,7 @@ public final class SuiteCoreTest {
         envelope();
         text();
         signals();
+        people();
         System.out.println("SuiteCoreTest: " + checks + " checks passed");
     }
 
@@ -23,6 +24,12 @@ public final class SuiteCoreTest {
         Envelope denied = Envelope.parse("{\"ok\":false,\"code\":\"PERMISSION_DENIED\",\"message\":\"PERMISSION_DENIED\"}");
         check(!denied.ok && denied.needsGrant(), "PERMISSION_DENIED asks for the grant");
         check(!Envelope.parse("{\"ok\":false,\"code\":\"ASSET_CARD_STALE\"}").needsGrant(), "other codes do not");
+        check(denied.reason.isEmpty() && !denied.blocked(), "an older Assistant sends no reason");
+        Envelope blocked = Envelope.parse("{\"ok\":false,\"code\":\"PERMISSION_DENIED\",\"scope\":\"taku.root\",\"reason\":\"BLOCKED\"}");
+        check(blocked.needsGrant() && blocked.blocked() && blocked.reason.equals("BLOCKED"), "Block mode is told apart");
+        Envelope unset = Envelope.parse("{\"ok\":false,\"code\":\"PERMISSION_DENIED\",\"reason\":\"NOT_GRANTED\"}");
+        check(unset.needsGrant() && !unset.blocked() && unset.reason.equals("NOT_GRANTED"), "not granted yet");
+        check(Envelope.parse("{\"ok\":false,\"code\":\"PERMISSION_DENIED\",\"reason\":\"<script>\"}").reason.isEmpty(), "a malformed reason is dropped");
         check(Envelope.parse("{\"ok\":false,\"code\":\"java.lang.NullPointerException: x\"}").code.equals("SOURCE_UNAVAILABLE"), "free text is masked");
         check(Envelope.parse("{\"ok\":false,\"error\":\"UNKNOWN_METHOD\"}").code.equals("UNKNOWN_METHOD"), "error field shape");
         check(Envelope.parse("not json").code.equals("SOURCE_UNAVAILABLE"), "malformed");
@@ -81,18 +88,52 @@ public final class SuiteCoreTest {
         factRefused("car", "Plate", "x", "ASSET_FACT_KEY_INVALID");
         factRefused("car", "plate", "  ", "ASSET_FACT_VALUE_INVALID");
 
-        JSONObject create = Signals.cardUpsert(null, 0, " Lin ", "mentor", "Keep-in-touch, ai", "notes", "");
-        check(create.getString("name").equals("Lin") && !create.has("id") && !create.has("expectedUpdatedAt") && !create.has("interaction"), "new card");
-        check(create.getJSONArray("tags").length() == 2 && create.getJSONArray("tags").getString(0).equals("keep-in-touch"), "card tags");
-        JSONObject edit = Signals.cardUpsert("card_3", 42, "Lin", "", "", "", "Coffee chat");
-        check(edit.getString("id").equals("card_3") && edit.getLong("expectedUpdatedAt") == 42, "edit carries expectedUpdatedAt");
-        check(edit.getJSONObject("interaction").getString("summary").equals("Coffee chat"), "interaction appended");
-        try { Signals.cardUpsert(null, 0, " ", "", "", "", ""); throw new AssertionError("name required"); }
-        catch (IllegalArgumentException expected) { check(expected.getMessage().equals("ASSET_CARD_NAME_REQUIRED"), "name required"); }
     }
 
     static void factRefused(String d, String k, String v, String code) {
         try { Signals.factUpsert(d, k, v, null); throw new AssertionError("expected " + code); }
         catch (IllegalArgumentException refused) { check(refused.getMessage().equals(code), "expected " + code + " got " + refused.getMessage()); }
+    }
+
+    static void people() throws Exception {
+        JSONObject zhang = new JSONObject().put("id", "card_1").put("name", "张敏").put("organization", "Robotics Lab").put("role", "Research lead")
+                .put("relation", "导师").put("tags", new JSONArray().put("keep-in-touch").put("ai"))
+                .put("notes", "\n  Met at the robotics meetup.\nLikes green tea.").put("channels", new JSONArray().put(new JSONObject().put("type", "wechat").put("value", "zm_ai")))
+                .put("lastInteraction", new JSONObject().put("summary", "Sent the paper"));
+        JSONObject li = new JSONObject().put("id", "li").put("name", "lina").put("relation", "朋友").put("tags", new JSONArray().put("ai"));
+        JSONObject wu = new JSONObject().put("id", "wu").put("name", "Wu").put("relation", "导师");
+        JSONObject loose = new JSONObject().put("id", "x").put("name", "Loose");
+        JSONArray cards = new JSONArray().put(zhang).put(li).put(wu).put(loose);
+        check(People.matches(zhang, "robotics") && People.matches(zhang, "RESEARCH lead") && People.matches(zhang, "zm_ai") && People.matches(zhang, "paper"), "search covers firm, role, channels, last contact");
+        check(People.matches(zhang, "导师 tea") && !People.matches(zhang, "导师 coffee") && People.matches(zhang, "  "), "every term must match; blank matches");
+        check(People.filter(cards, "", "导师", "").size() == 2 && People.filter(cards, "", "", "ai").size() == 2 && People.filter(cards, "lab", "导师", "ai").size() == 1, "relation, tag and query combine");
+        java.util.List<java.util.Map.Entry<String, Integer>> relations = People.relations(cards);
+        check(relations.size() == 2 && relations.get(0).getKey().equals("导师") && relations.get(0).getValue() == 2, "relations by count, blanks skipped");
+        check(People.topTags(cards, 1).size() == 1 && People.topTags(cards, 1).get(0).getKey().equals("ai"), "top tags");
+        java.util.LinkedHashMap<String, java.util.List<JSONObject>> shelves = People.shelves(People.filter(cards, "", "", ""), "未分类");
+        check(new java.util.ArrayList<>(shelves.keySet()).equals(java.util.List.of("导师", "朋友", "未分类")) && shelves.get("导师").get(0) == zhang, "shelves: fullest first, unfiled last, order kept");
+        check(People.initial("张敏").equals("张") && People.initial(" lina").equals("L") && People.initial("").equals("·") && People.initial("😀x").equals("😀"), "badge initial");
+        check(People.printedLine(zhang).equals("Research lead · Robotics Lab") && People.printedLine(li).isEmpty()
+                && People.printedLine(new JSONObject().put("organization", "Acme")).equals("Acme"), "printed line");
+        check(People.background(zhang, 12).equals("Met at the …") && People.background(li, 10).isEmpty(), "first non-blank line of notes");
+        check(People.channelName("wechat", true).equals("微信") && People.channelName("fax", false).equals("fax"), "channel names");
+        check(People.domainName("living", true).equals("居住") && People.domainName("finance", false).equals("Finance") && People.domainName("garden", true).equals("garden"), "domain names");
+        JSONArray channels = People.channels(java.util.List.of(new People.Channel("wechat", " zm ", ""), new People.Channel("phone", "  ", ""), new People.Channel("email", "a", "work")));
+        check(channels.length() == 2 && channels.getJSONObject(0).getString("value").equals("zm") && !channels.getJSONObject(0).has("label")
+                && channels.getJSONObject(1).getString("label").equals("work"), "blank channels dropped, labels optional");
+        try { People.channels(java.util.List.of(new People.Channel("Bad Type", "x", ""))); check(false, "bad type"); }
+        catch (IllegalArgumentException expected) { check(expected.getMessage().equals("ASSET_CARD_CHANNELS_INVALID"), "bad channel type code"); }
+        JSONObject create = People.cardArgs(null, 0, " New ", "Acme", "CTO", "朋友", "a, B", "note", null);
+        check(!create.has("id") && !create.has("channels") && create.getString("name").equals("New") && create.getJSONArray("tags").getString(1).equals("b"), "create body");
+        JSONObject edit = People.cardArgs("card_1", 42, "Z", "", "", "", "", "", channels);
+        check(edit.getLong("expectedUpdatedAt") == 42 && edit.getJSONArray("channels").length() == 2 && edit.getString("organization").isEmpty(), "edit body carries the version and channels");
+        try { People.cardArgs(null, 0, " ", "", "", "", "", "", null); check(false, "blank name"); }
+        catch (IllegalArgumentException expected) { check(expected.getMessage().equals("ASSET_CARD_NAME_REQUIRED"), "name required"); }
+        JSONObject log = People.logArgs("card_1", " Coffee ", "meet", 0);
+        check(log.length() == 2 && log.getJSONObject("interaction").getString("summary").equals("Coffee") && !log.getJSONObject("interaction").has("at") && !log.has("expectedUpdatedAt"), "log body appends only");
+        try { People.logArgs("card_1", "", "", 0); check(false, "blank log"); }
+        catch (IllegalArgumentException expected) { check(expected.getMessage().equals("ASSET_CARD_INTERACTION_INVALID"), "log needs a summary"); }
+        JSONObject node = People.nodeArgs("n1", 7, " T ", "s", "b", "x", "current");
+        check(node.getString("title").equals("T") && node.getLong("expectedUpdatedAt") == 7 && node.getString("temporalState").equals("current"), "node body");
     }
 }

@@ -24,8 +24,9 @@ import org.json.JSONObject;
  *       into {@code history} (newest last, bounded), so the board always shows what is true now and when it
  *       changed. {@code retire} soft-expires a fact; it stays readable with {@code includeRetired}. A fact
  *       whose {@code validUntil} passed is treated like a retired one.</li>
- *   <li><b>cards</b> describe people: name, relation, tags, contact channels, notes and an append-only,
- *       bounded interaction log. Keyword search covers every text field.</li>
+ *   <li><b>cards</b> describe people: name, organization and role (as on a printed card), relation, tags,
+ *       contact channels, notes and an append-only, bounded interaction log. Keyword search covers every text
+ *       field.</li>
  *   <li><b>places</b> are circles ({@code lat}, {@code lng}, {@code radiusMeters}). Their {@code id} is the
  *       same identifier a {@code location_arrival} event carries as {@code placeId}, and {@code list} can
  *       resolve either that id or a coordinate to the places that contain it.</li>
@@ -46,7 +47,7 @@ final class PersonalAssetStore {
     static final int VERSION = 1;
     static final int MAX_FACTS = 2000, MAX_FACT_HISTORY = 20, MAX_FACT_VALUE = 2000;
     static final int MAX_CARDS = 2000, MAX_TAGS = 20, MAX_TAG = 32, MAX_CHANNELS = 10, MAX_CHANNEL_VALUE = 200;
-    static final int MAX_NAME = 120, MAX_RELATION = 80, MAX_NOTES = 4000, MAX_INTERACTIONS = 100, MAX_INTERACTION = 500;
+    static final int MAX_NAME = 120, MAX_ORGANIZATION = 200, MAX_ROLE = 120, MAX_RELATION = 80, MAX_NOTES = 4000, MAX_INTERACTIONS = 100, MAX_INTERACTION = 500;
     static final int MAX_PLACES = 200, MIN_RADIUS = 10, MAX_RADIUS = 50_000, DEFAULT_RADIUS = 150;
     static final int MAX_SOURCE = 160, MAX_REASON = 300, DEFAULT_LIMIT = 50, MAX_LIMIT = 500;
     static final int MAX_SOUL = 8000, MAX_HEADLINE = 300, MAX_SUMMARY = 2000, MAX_REDLINES = 20, MAX_REDLINE = 300;
@@ -332,7 +333,7 @@ final class PersonalAssetStore {
 
     // ---------------------------------------------------------------- cards
 
-    static final Set<String> CARD_FIELDS = Set.of("id", "name", "relation", "tags", "channels", "notes", "interactions", "interaction", "expectedUpdatedAt");
+    static final Set<String> CARD_FIELDS = Set.of("id", "name", "organization", "role", "relation", "tags", "channels", "notes", "interactions", "interaction", "expectedUpdatedAt");
 
     static JSONArray channels(Object raw) throws Exception {
         JSONArray out = new JSONArray();
@@ -391,7 +392,7 @@ final class PersonalAssetStore {
                 }
                 card = new JSONObject().put("id", id)
                         .put("name", text(spec.opt("name"), MAX_NAME, true, "ASSET_CARD_NAME_REQUIRED"))
-                        .put("relation", "").put("tags", new JSONArray()).put("channels", new JSONArray()).put("notes", "")
+                        .put("organization", "").put("role", "").put("relation", "").put("tags", new JSONArray()).put("channels", new JSONArray()).put("notes", "")
                         .put("interactions", new JSONArray()).put("lastInteractionAt", 0).put("createdAt", now);
                 if (spec.has("interactions")) {
                     if (!(spec.opt("interactions") instanceof JSONArray initial) || initial.length() > MAX_INTERACTIONS)
@@ -404,6 +405,8 @@ final class PersonalAssetStore {
                     throw new IllegalStateException("ASSET_CARD_STALE");
                 if (spec.has("name")) card.put("name", text(spec.opt("name"), MAX_NAME, true, "ASSET_CARD_NAME_REQUIRED"));
             }
+            if (spec.has("organization")) card.put("organization", text(spec.opt("organization"), MAX_ORGANIZATION, false, "ASSET_FIELD_INVALID"));
+            if (spec.has("role")) card.put("role", text(spec.opt("role"), MAX_ROLE, false, "ASSET_FIELD_INVALID"));
             if (spec.has("relation")) card.put("relation", text(spec.opt("relation"), MAX_RELATION, false, "ASSET_FIELD_INVALID"));
             if (spec.has("tags")) card.put("tags", tags(spec.opt("tags")));
             if (spec.has("channels")) card.put("channels", channels(spec.opt("channels")));
@@ -411,15 +414,22 @@ final class PersonalAssetStore {
             if (spec.has("interaction")) appendInteraction(card, interaction(spec.opt("interaction"), now));
             card.put("updatedAt", now);
             cards.put(card.getString("id"), card);
-            return new JSONObject(card.toString()).put("created", created);
+            return complete(new JSONObject(card.toString())).put("created", created);
         });
+    }
+
+    /** Cards written before organization and role existed read as if those were empty. */
+    private static JSONObject complete(JSONObject card) throws Exception {
+        if (!card.has("organization")) card.put("organization", "");
+        if (!card.has("role")) card.put("role", "");
+        return card;
     }
 
     synchronized JSONObject getCard(JSONObject spec) throws Exception {
         WorkItemStore.only(spec, Set.of("id"));
         JSONObject card = state.getJSONObject("cards").optJSONObject(pattern(spec.opt("id"), ID, "ASSET_CARD_ID_INVALID"));
         if (card == null) throw new IllegalArgumentException("ASSET_CARD_NOT_FOUND");
-        return new JSONObject().put("card", new JSONObject(card.toString()));
+        return new JSONObject().put("card", complete(new JSONObject(card.toString())));
     }
 
     synchronized JSONObject listCards(JSONObject spec) throws Exception {
@@ -441,7 +451,7 @@ final class PersonalAssetStore {
 
     /** A card without its interaction log (the last entry is kept as {@code lastInteraction}). */
     private static JSONObject summary(JSONObject card) throws Exception {
-        JSONObject row = new JSONObject(card.toString());
+        JSONObject row = complete(new JSONObject(card.toString()));
         JSONArray log = row.optJSONArray("interactions");
         row.remove("interactions");
         if (log != null && log.length() > 0) row.put("lastInteraction", log.getJSONObject(log.length() - 1));
@@ -468,7 +478,8 @@ final class PersonalAssetStore {
         for (Iterator<String> it = cards.keys(); it.hasNext(); ) {
             JSONObject card = cards.getJSONObject(it.next());
             String name = card.optString("name").toLowerCase(Locale.ROOT);
-            StringBuilder labels = new StringBuilder(card.optString("relation"));
+            StringBuilder labels = new StringBuilder(card.optString("relation"))
+                    .append('\n').append(card.optString("organization")).append('\n').append(card.optString("role"));
             JSONArray tags = card.optJSONArray("tags");
             for (int i = 0; tags != null && i < tags.length(); i++) labels.append('\n').append(tags.optString(i));
             StringBuilder body = new StringBuilder(card.optString("notes"));
@@ -722,6 +733,53 @@ final class PersonalAssetStore {
             for (int i = 0; i < nodes.length(); i++) nodes.getJSONObject(i).remove("body");
         }
         return self;
+    }
+
+    /**
+     * Create or edit one node of the owner's profile by {@code id}, merging only the fields given, so an app
+     * can edit a single node without resending the others. A new node needs {@code title}; its {@code pillar}
+     * must name a known pillar. {@code expectedUpdatedAt} (the profile's {@code updatedAt} as read) refuses the
+     * write with {@code ASSET_PROFILE_STALE} when the profile changed in the meantime.
+     */
+    JSONObject upsertNode(JSONObject spec) throws Exception {
+        WorkItemStore.only(spec, Set.of("id", "pillar", "title", "summary", "body", "tags", "temporalState", "validFrom", "validUntil", "expectedUpdatedAt"));
+        String id = text(spec.opt("id"), MAX_NODE_ID, true, "ASSET_NODES_INVALID");
+        JSONObject given = new JSONObject();
+        if (spec.has("pillar")) given.put("pillar", text(spec.opt("pillar"), MAX_NODE_ID, false, "ASSET_NODES_INVALID"));
+        if (spec.has("title")) given.put("title", text(spec.opt("title"), MAX_NAME, true, "ASSET_NODES_INVALID"));
+        if (spec.has("summary")) given.put("summary", block(spec.opt("summary"), MAX_NODE_SUMMARY, "ASSET_NODES_INVALID"));
+        if (spec.has("body")) given.put("body", block(spec.opt("body"), MAX_NODE_BODY, "ASSET_NODES_INVALID"));
+        if (spec.has("tags")) given.put("tags", tags(spec.opt("tags")));
+        for (String field : new String[]{"temporalState", "validFrom", "validUntil"})
+            if (spec.has(field)) given.put(field, text(spec.opt(field), MAX_TAG, false, "ASSET_NODES_INVALID"));
+        long expected = spec.has("expectedUpdatedAt") ? time(spec.opt("expectedUpdatedAt"), "ASSET_FIELD_INVALID") : -1;
+        return change(next -> {
+            JSONObject self = next.optJSONObject("self");
+            if (self == null) self = new JSONObject().put("profile", JSONObject.NULL).put("pillars", new JSONArray()).put("nodes", new JSONArray()).put("updatedAt", 0);
+            if (expected >= 0 && expected != self.optLong("updatedAt")) throw new IllegalStateException("ASSET_PROFILE_STALE");
+            JSONArray nodes = self.getJSONArray("nodes");
+            JSONObject node = null;
+            for (int i = 0; i < nodes.length(); i++) if (id.equals(nodes.getJSONObject(i).getString("id"))) node = nodes.getJSONObject(i);
+            boolean created = node == null;
+            if (created) {
+                if (!given.has("title")) throw new IllegalArgumentException("ASSET_NODES_INVALID");
+                if (nodes.length() >= MAX_NODES) throw new IllegalArgumentException("ASSET_NODES_INVALID");
+                node = new JSONObject().put("id", id).put("pillar", "").put("summary", "").put("body", "").put("tags", new JSONArray())
+                        .put("temporalState", "").put("validFrom", "").put("validUntil", "");
+                nodes.put(node);
+            }
+            for (java.util.Iterator<String> it = given.keys(); it.hasNext(); ) { String field = it.next(); node.put(field, given.get(field)); }
+            String pillar = node.optString("pillar");
+            if (!pillar.isEmpty()) {
+                boolean known = false;
+                JSONArray pillars = self.getJSONArray("pillars");
+                for (int i = 0; i < pillars.length(); i++) known |= pillar.equals(pillars.getJSONObject(i).getString("id"));
+                if (!known) throw new IllegalArgumentException("ASSET_NODE_PILLAR_UNKNOWN");
+            }
+            self.put("updatedAt", clock.getAsLong());
+            next.put("self", self);
+            return new JSONObject().put("node", new JSONObject(node.toString())).put("created", created).put("updatedAt", self.getLong("updatedAt"));
+        });
     }
 
     /** A copy of the owner's profile section; empty sections when none was set. */

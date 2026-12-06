@@ -26,6 +26,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.util.Locale;
+import java.util.function.IntConsumer;
 
 /**
  * The HaiPro Suite design system, built in code so each APK stays a few dozen kilobytes and opens without
@@ -194,9 +195,17 @@ public final class Ui {
         return v;
     }
 
-    /** A 1 dp hairline in the stroke color. */
+    /**
+     * A 1 dp hairline in the stroke color. It always measures 1 dp tall, even when added with other layout
+     * params (a bare View asked to wrap would otherwise take all the height it is offered).
+     */
     public View rule() {
-        View v = new View(activity);
+        int hair = Math.max(1, dp(1));
+        View v = new View(activity) {
+            @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                setMeasuredDimension(getDefaultSize(getSuggestedMinimumWidth(), widthSpec), hair);
+            }
+        };
         v.setBackgroundColor(stroke);
         v.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))));
         return v;
@@ -315,6 +324,107 @@ public final class Ui {
         return e;
     }
 
+    // ------------------------------------------------------------------ ink pieces
+
+    /** A round badge with a person's initial: hairline ring, serif letter, no color (the ink look). */
+    public TextView avatar(String initial, float sizeDp) {
+        TextView a = serif(initial, sizeDp * 0.42f, text, true);
+        a.setGravity(Gravity.CENTER);
+        a.setIncludeFontPadding(false);
+        GradientDrawable ring = new GradientDrawable();
+        ring.setShape(GradientDrawable.OVAL);
+        ring.setColor(dark ? 0xFF1D1D21 : 0xFFF1F1EC);
+        ring.setStroke(Math.max(1, dp(1)), stroke);
+        a.setBackground(ring);
+        a.setLayoutParams(new LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp)));
+        return a;
+    }
+
+    /** A segmented control: options side by side in one hairline capsule, the chosen one solid. */
+    public LinearLayout segmented(String[] options, int selected, IntConsumer onSelect) {
+        LinearLayout bar = row();
+        bar.setPadding(dp(3), dp(3), dp(3), dp(3));
+        bar.setBackground(shape(card, stroke, 999));
+        for (int i = 0; i < options.length; i++) {
+            int index = i;
+            TextView o = text(options[i], 13, i == selected ? bg : text2);
+            o.setGravity(Gravity.CENTER);
+            o.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            o.setPadding(dp(14), dp(7), dp(14), dp(7));
+            o.setBackground(i == selected ? shape(text, 0, 999) : touchable(shape(Color.TRANSPARENT, 0, 999), 999));
+            o.setOnClickListener(v -> onSelect.accept(index));
+            bar.addView(o, weight(1));
+        }
+        return bar;
+    }
+
+    /** The bottom tab bar: a hairline on top, each tab a word with a short ink bar over the selected one. */
+    public LinearLayout tabBar(String[] labels, int selected, IntConsumer onSelect) {
+        LinearLayout bar = column();
+        bar.addView(rule());
+        LinearLayout tabs = row();
+        tabs.setPadding(dp(8), 0, dp(8), dp(4));
+        for (int i = 0; i < labels.length; i++) {
+            int index = i;
+            LinearLayout tab = column();
+            tab.setGravity(Gravity.CENTER_HORIZONTAL);
+            tab.setPadding(0, 0, 0, dp(10));
+            View mark = new View(activity);
+            mark.setBackgroundColor(i == selected ? text : Color.TRANSPARENT);
+            tab.addView(mark, new LinearLayout.LayoutParams(dp(22), dp(2)));
+            TextView word = text(labels[i], 14, i == selected ? text : text3);
+            word.setTypeface(Typeface.create(i == selected ? "sans-serif-medium" : "sans-serif", Typeface.NORMAL));
+            tab.addView(word, gap(wrap(), 10));
+            tab.setBackground(touchable(shape(Color.TRANSPARENT, 0, 12), 12));
+            tab.setOnClickListener(v -> onSelect.accept(index));
+            tab.setMinimumHeight(dp(52));
+            tab.setContentDescription(labels[i]);
+            tabs.addView(tab, weight(1));
+        }
+        bar.addView(tabs, fill());
+        bar.setBackgroundColor(bg);
+        return bar;
+    }
+
+    /** The bar of a pushed page: a back capsule, a title, and optional capsule actions on the right. */
+    public LinearLayout topBar(String titleText, View.OnClickListener onBack) {
+        LinearLayout bar = row();
+        bar.setPadding(dp(16), dp(10), dp(16), dp(10));
+        TextView backButton = button("‹ " + t("返回", "Back"), false, onBack);
+        backButton.setPadding(dp(12), dp(6), dp(14), dp(6));
+        backButton.setMinHeight(dp(34));
+        backButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        bar.addView(backButton);
+        TextView title = oneLine(heading(titleText));
+        title.setGravity(Gravity.CENTER);
+        bar.addView(title, weight(1));
+        return bar;
+    }
+
+    /** Adds a capsule action to the right end of a {@link #topBar}. */
+    public TextView topAction(LinearLayout bar, String label, boolean primary, View.OnClickListener onClick) {
+        TextView b = button(label, primary, onClick);
+        b.setPadding(dp(14), dp(6), dp(14), dp(6));
+        b.setMinHeight(dp(34));
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        LinearLayout.LayoutParams p = wrap();
+        p.leftMargin = dp(8);
+        bar.addView(b, p);
+        return b;
+    }
+
+    /** A section title over content that sits on the canvas: small label, then a hairline. */
+    public LinearLayout section(String title, String trailing) {
+        LinearLayout s = column();
+        LinearLayout top = row();
+        top.addView(label(title), weight(1));
+        if (trailing != null && !trailing.isEmpty()) top.addView(text(trailing, 12, text3));
+        s.addView(top, fill());
+        View line = rule();
+        s.addView(line, gap(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))), 8));
+        return s;
+    }
+
     // ------------------------------------------------------------------ page chrome
 
     /** The page header: the app's own family icon, the title and subtitle, and capsule actions on the right. */
@@ -330,7 +440,8 @@ public final class Ui {
             icon.setImageDrawable(activity.getApplicationInfo().loadIcon(activity.getPackageManager()));
             top.addView(icon, new LinearLayout.LayoutParams(dp(30), dp(30)));
             View flex = new View(activity);
-            top.addView(flex, weight(1));
+            // Height 0: a bare View asked to wrap takes all the height it is offered, which pushed everything below off screen.
+            top.addView(flex, new LinearLayout.LayoutParams(0, 0, 1f));
             actions = row();
             top.addView(actions, wrap());
             view.addView(top, fill());
@@ -387,6 +498,35 @@ public final class Ui {
 
     public void toast(String message) { Toast.makeText(activity, message, Toast.LENGTH_SHORT).show(); }
 
+    /** What to check for a failure code, so a failed screen is a diagnosis rather than a blank page. */
+    public static String hint(String code) {
+        switch (code) {
+            case "ASSISTANT_UNAVAILABLE": return t("确认系统里装着 Taku 助理（org.agentos.assistant）并且没有被停用；本应用通过它的开放访问接口读取数据。",
+                    "Check that the Taku Assistant (org.agentos.assistant) is installed and enabled; this app reads through its open-access provider.");
+            case "SOURCE_UNAVAILABLE": return t("任务服务（taku_broker）可能正在重启或忙，稍等几秒重试。持续出现时，重启手机或在电脑上检查 broker 日志。",
+                    "The task service (taku_broker) may be restarting or busy; retry in a few seconds. If it persists, restart the phone or check the broker.");
+            case "HAIPRO_UNAVAILABLE": case "ASSETS_UNAVAILABLE": return t("任务服务启动时没能加载 HaiPro 数据目录（runtime/haipro）。检查目录权限，或重新推送 broker。",
+                    "The task service could not load the HaiPro state directory (runtime/haipro) at start. Check its permissions or re-push the broker.");
+            case "UNKNOWN_METHOD": case "HAIPRO_ACTION_INVALID": return t("手机上的助理或任务服务版本比本应用旧，请先检查系统更新。",
+                    "The Assistant or task service on this phone is older than this app; check for a system update first.");
+            default: return t("可以重试；若仍失败，把下面的代码发给 Taku 排查。", "Retry; if it keeps failing, send the code below to Taku.");
+        }
+    }
+
+    /** A sentence for the provider's denial reason ({@code BLOCKED}, {@code NOT_GRANTED}, {@code DENIED_BY_OWNER}, {@code UNVERIFIED}). */
+    public static String denial(String reason) {
+        switch (reason == null ? "" : reason) {
+            case "BLOCKED": return t("应用权限当前是「禁止第三方应用」模式：这种模式下即使给单个应用打开授权也不会生效，需要先切换到手动授权。",
+                    "App permissions are in Block mode: a per-app grant does not count there, so switch to manual approval first.");
+            case "NOT_GRANTED": return t("还没有给这款应用打开「Root 与底层插件执行」。", "Root & native plugin execution is not switched on for this app yet.");
+            case "DENIED_BY_OWNER": return t("这款应用的「Root 与底层插件执行」被关掉了。", "Root & native plugin execution was switched off for this app.");
+            case "UNVERIFIED": return t("助理没能核对这款应用的身份或权限记录（会按拒绝处理），稍后重试。",
+                    "The Assistant could not verify this app or its permission record (treated as a refusal); retry shortly.");
+            default: return t("任务服务拒绝了这次读取（PERMISSION_DENIED）。常见原因：应用权限处于禁止模式，或还没有给这款应用授权。",
+                    "The task service refused the read (PERMISSION_DENIED): usually Block mode, or this app has no grant yet.");
+        }
+    }
+
     /** A human sentence for a broker error code (the code itself stays visible for support). */
     public static String explain(String code) {
         switch (code) {
@@ -394,6 +534,12 @@ public final class Ui {
             case "SOURCE_UNAVAILABLE": return t("任务服务暂时没有回应", "The task service did not answer");
             case "HAIPRO_UNAVAILABLE": return t("HaiPro 组件未在任务服务中启用", "HaiPro is not enabled in the task service");
             case "RESULT_BUFFER_FULL": return t("结果太多，请稍后重试", "Too many large results in flight, try again");
+            case "ASSETS_UNAVAILABLE": return t("任务服务里的个人资料库没有加载", "The personal library is not loaded in the task service");
+            case "UNKNOWN_METHOD": case "HAIPRO_ACTION_INVALID": return t("系统版本不支持这个操作", "This system version does not support that");
+            case "ASSET_CARD_STALE": case "ASSET_PROFILE_STALE": return t("刚被别处修改过，已刷新，请再改一次", "Changed elsewhere meanwhile; refreshed, try again");
+            case "ASSET_TEXT_TOO_LONG": return t("内容太长了", "Too long");
+            case "ASSET_CARD_CHANNELS_INVALID": return t("联系方式格式不对", "A contact channel is not valid");
+            case "ASSET_NODE_PILLAR_UNKNOWN": return t("所属支柱不存在", "That pillar does not exist");
             default: return t("请求失败", "Request failed");
         }
     }

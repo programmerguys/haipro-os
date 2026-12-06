@@ -90,8 +90,15 @@ public final class AppPermissionPolicyTest {
         check(!store.check(catalog.getJSONObject(0), "memory.read").getBoolean("allowed"),
                 "deny mode blocks third-party memory.read");
 
+        JSONObject blocked = store.check(catalog.getJSONObject(0), "taku.root");
+        check("BLOCKED".equals(AgentOpenAccessPolicy.denialReason(blocked.optString("by"), blocked.optString("mode"))),
+                "Block mode refusals tell the app the owner must leave Block mode first");
+
         // 2. Manual mode blocks CLI escalation & per-app CLI mutation, allows UI mutation.
         store.setMode("manual", null, "ui", catalog);
+        JSONObject unset = store.check(catalog.getJSONObject(0), "taku.root");
+        check("NOT_GRANTED".equals(AgentOpenAccessPolicy.denialReason(unset.optString("by"), unset.optString("mode"))),
+                "manual mode without a grant reads as not granted yet");
         try {
             store.setScope("com.user.habit", "memory.read", true, "cli", catalog);
             throw new AssertionError("CLI must not grant scopes in manual mode");
@@ -118,6 +125,11 @@ public final class AppPermissionPolicyTest {
             catch (Exception failure) { throw new AssertionError(failure); }
         }) == null, "explicit manual root grant permits sensitive operations");
         store.setScope("com.user.habit", "taku.root", false, "ui", catalog);
+        JSONObject off = store.check(catalog.getJSONObject(0), "taku.root");
+        check("DENIED_BY_OWNER".equals(AgentOpenAccessPolicy.denialReason(off.optString("by"), off.optString("mode"))),
+                "a scope the owner switched off reads as denied by the owner");
+        check("UNVERIFIED".equals(AgentOpenAccessPolicy.denialReason("error:fail_closed", "")) && "UNVERIFIED".equals(AgentOpenAccessPolicy.denialReason("ambiguous_or_missing_uid", null)),
+                "an unverifiable caller is reported as such");
 
         // 3. Certificate rotation invalidates manual grant (anti-package-hijack).
         JSONObject hijacked = app("com.user.habit", "Habit", "evil99", "evil99:11:2", true);

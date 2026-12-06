@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="org.haipro.memory" android:versionCode="1" android:versionName="0.1.0">
+    package="org.haipro.memory" android:versionCode="2" android:versionName="0.2.0">
     <uses-sdk android:minSdkVersion="36" android:targetSdkVersion="36"/>
     <queries>
         <!-- The Assistant's open-access provider (HaiPro broker RPC) and the Taku Agent (permissions page, drafts). -->

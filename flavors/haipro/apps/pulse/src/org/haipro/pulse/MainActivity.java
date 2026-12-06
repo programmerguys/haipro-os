@@ -71,7 +71,7 @@ public final class MainActivity extends SuiteActivity {
         if (replies.isEmpty()) return;
         boolean denied = true;
         for (Envelope e : replies.values()) denied &= e.needsGrant();
-        if (denied) { show(gate()); return; }
+        if (denied) { show(gate(replies.values().iterator().next())); return; }
         long now = System.currentTimeMillis();
         LinearLayout page = ui.column();
         page.addView(ui.text(Ui.t("每 30 秒自动刷新 · ", "Auto-refresh every 30 s · ") + Fmt.ago(refreshedAt, now, Ui.zh()), 12, ui.text3));
