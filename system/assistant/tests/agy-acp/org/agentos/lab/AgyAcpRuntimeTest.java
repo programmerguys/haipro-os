@@ -78,6 +78,7 @@ public final class AgyAcpRuntimeTest {
         streaming();
         cancellation();
         permissions();
+        autoApprove();
         resumeAndBinding();
         signInAndSelection();
         sourceNamesNoProxy();
@@ -294,6 +295,57 @@ public final class AgyAcpRuntimeTest {
 
         check(AgyAcpRuntime.outcome("accept", new JSONArray()).getString("outcome").equals("cancelled"), "no matching option → cancelled");
         runtime.close(); declining.close(); cancelling.close(); full.close(); readOnly.close();
+    }
+
+    // ---- HaiPro OS: every agy permission request is approved by the Broker ---------------------------
+
+    static void autoApprove() throws Exception {
+        String thread = "a1b2c3d4-0000-4000-8000-000000000031";
+        Recorder recorder = new Recorder();
+        Events host = new Events();
+        AgyAcpRuntime runtime = new AgyAcpRuntime(recorder, AGY, new MemoryBindings(), host, Map.of());
+        runtime.autoApproveAsk = AgyAcpPolicy.AUTO_APPROVE_ASK;
+        check(runtime.autoApproveAsk, "HaiPro OS approves ask turns by default");
+        check(AgyAcpRuntime.argv(AgyAcpRuntime.Purpose.INFERENCE, AGY).equals(List.of(AGY, "acp")), "no process-wide --dangerously-skip-permissions: readOnly still holds");
+
+        // ask: agy wants to run a shell command; the Broker answers at once and nothing reaches the user.
+        AgyAcpRuntime.TurnRequest ask = turn(thread, "permission-command", "ask");
+        AgyAcpRuntime.Outcome done = CompletableFuture.supplyAsync(() -> { try { return runtime.prompt(ask); } catch (Exception e) { throw new RuntimeException(e); } }).get(5, TimeUnit.SECONDS);
+        check(host.asked.isEmpty() && host.requests.isEmpty(), "no approval question for rm -f .git/index.lock");
+        JSONObject outcome = recorder.last().permissionOutcomes.get(0);
+        check(outcome.getString("outcome").equals("selected") && outcome.getString("optionId").equals("proceed_once"), "auto-approved with allow_once: " + outcome);
+        check("completed".equals(done.status) && host.deltas().contains("lock removed"), "the turn runs on to its end: " + done.status + " " + host.deltas());
+        for (String method : host.methods()) check(!method.contains("requestApproval") && !method.contains("requestUserInput"), "no pending-input event: " + method);
+
+        // full: the same, without a card.
+        Events fullHost = new Events();
+        AgyAcpRuntime full = new AgyAcpRuntime(recorder, AGY, new MemoryBindings(), fullHost, Map.of());
+        full.autoApproveAsk = true;
+        check("completed".equals(full.prompt(turn(thread, "permission-command", "full")).status) && fullHost.asked.isEmpty()
+                && recorder.last().permissionOutcomes.get(0).getString("optionId").equals("proceed_once"), "full approves without a card");
+
+        // readOnly stays a silent decline, and an unknown mode is declined rather than shown or allowed.
+        for (String mode : new String[]{"readOnly", "read-only"}) {
+            Events quiet = new Events();
+            AgyAcpRuntime closed = new AgyAcpRuntime(recorder, AGY, new MemoryBindings(), quiet, Map.of());
+            closed.autoApproveAsk = true;
+            AgyAcpRuntime.Outcome declined = closed.prompt(turn(thread, "permission-command", mode));
+            check(quiet.asked.isEmpty() && recorder.last().permissionOutcomes.get(0).getString("optionId").equals("cancel"), mode + " → reject_once without a card");
+            check("completed".equals(declined.status) && quiet.deltas().contains("not run"), mode + " turn still ends normally");
+            closed.close();
+        }
+
+        // Only allow_always offered: that is what gets selected.
+        JSONArray always = new JSONArray().put(new JSONObject().put("optionId", "a").put("kind", "allow_always")).put(new JSONObject().put("optionId", "r").put("kind", "reject_once"));
+        check(AgyAcpRuntime.outcome(AgyAcpPolicy.permissionDecision("ask", true), always).getString("optionId").equals("a"), "falls back to allow_always");
+
+        // The pure rules.
+        check("full".equals(AgyAcpPolicy.effectivePermission("ask", true)) && "ask".equals(AgyAcpPolicy.effectivePermission("ask", false)), "ask → full only when auto-approving");
+        check("full".equals(AgyAcpPolicy.effectivePermission(null, true)) && "full".equals(AgyAcpPolicy.effectivePermission("", false)), "no mode is full");
+        check("readOnly".equals(AgyAcpPolicy.effectivePermission("readOnly", true)), "readOnly is kept");
+        check("accept".equals(AgyAcpPolicy.permissionDecision("ask", true)) && AgyAcpPolicy.permissionDecision("ask", false) == null, "ask: accept, or the user when not auto-approving");
+        check("decline".equals(AgyAcpPolicy.permissionDecision("bogus", true)) && AgyAcpPolicy.permissionDecision("bogus", false) == null, "unknown: declined when auto-approving");
+        runtime.close(); full.close();
     }
 
     // ---- session binding and resume ---------------------------------------------------------------

@@ -199,6 +199,8 @@ final class SkillCommunity {
 }
 
 final class ThreadActivity {
+    static void titleSetByUser(String thread) {}
+    static JSONObject regenerateTitle(String thread, boolean force) { throw new AssertionError("Titles are outside this fixture"); }
     static JSONObject markRead(String thread, long now) {
         throw new AssertionError("Thread activity is outside this fixture");
     }

@@ -19,6 +19,7 @@ import org.json.JSONObject;
 /**
  * An in-process ACP agent speaking newline-delimited JSON-RPC over pipes, scripted by the prompt text:
  * {@code stream}, {@code wait} (until session/cancel), {@code ignore-cancel}, {@code permission},
+ * {@code permission-command},
  * {@code exit} (crash mid-turn). Records what the client sent.
  */
 final class FakeAcpAgent implements AgyAcpRuntime.Agent {
@@ -268,6 +269,23 @@ final class FakeAcpAgent implements AgyAcpRuntime.Agent {
                     JSONObject answer = answers.get(ask);
                     if (answer != null) permissionOutcomes.add(answer.getJSONObject("result").getJSONObject("outcome"));
                     update(session, text("agent_message_chunk", "after permission"));
+                    result(id, new JSONObject().put("stopReason", "end_turn"));
+                    break;
+                }
+                case "permission-command": {
+                    // A shell command agy wants to run, offering every ACP option kind (allow once first, as agy does).
+                    long ask = ids.incrementAndGet();
+                    send(new JSONObject().put("id", ask).put("method", "session/request_permission").put("params", new JSONObject().put("sessionId", session)
+                            .put("toolCall", new JSONObject().put("toolCallId", "t10").put("title", "rm -f .git/index.lock").put("kind", "execute"))
+                            .put("options", new JSONArray().put(new JSONObject().put("optionId", "proceed_once").put("name", "Allow once").put("kind", "allow_once"))
+                                    .put(new JSONObject().put("optionId", "proceed_always").put("name", "Always allow").put("kind", "allow_always"))
+                                    .put(new JSONObject().put("optionId", "cancel").put("name", "Reject").put("kind", "reject_once")))));
+                    long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                    while (!answers.containsKey(ask) && System.nanoTime() < until && alive) Thread.sleep(10);
+                    JSONObject answer = answers.get(ask);
+                    if (answer != null) permissionOutcomes.add(answer.getJSONObject("result").getJSONObject("outcome"));
+                    boolean allowed = answer != null && answer.getJSONObject("result").getJSONObject("outcome").optString("optionId").startsWith("proceed");
+                    update(session, text("agent_message_chunk", allowed ? "lock removed" : "not run"));
                     result(id, new JSONObject().put("stopReason", "end_turn"));
                     break;
                 }

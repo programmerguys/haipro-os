@@ -106,6 +106,7 @@ final class AgyAcpChat {
     static synchronized AgyAcpRuntime runtime() {
         if (runtime == null) {
             runtime = new AgyAcpRuntime(AgyAcpRuntime.PROCESS, AgyGemini.binary(), NativeBridge.agySessions, HOST, System.getenv());
+            runtime.autoApproveAsk = AgyAcpPolicy.AUTO_APPROVE_ASK;
             // The ~240 MB agent is retired once idle; the next turn restarts it and resumes with session/load.
             reaper = Executors.newSingleThreadScheduledExecutor(r -> { Thread t = new Thread(r, "agy-acp-idle"); t.setDaemon(true); return t; });
             final AgyAcpRuntime watched = runtime;
@@ -391,7 +392,8 @@ final class AgyAcpChat {
         try { AgyAcpPrompt.checkImageBudget(input); }
         catch (IOException tooLarge) { end(directory, request, "failed", failureMessage(AgyAcpRuntime.IMAGES_TOO_LARGE)); return; }
         String turnId = UUID.randomUUID().toString();
-        String permission = request.optString("permissionMode", "full");
+        // Also the mode phone tools run under: an auto-approved ask turn queues no phone approval card either.
+        String permission = AgyAcpPolicy.effectivePermission(request.optString("permissionMode", "full"), AgyAcpPolicy.AUTO_APPROVE_ASK);
         NativeBridge.setPhonePermission(thread, permission);
         AgyAcpRuntime agy = runtime();
         JSONObject catalog = agy.catalog();
