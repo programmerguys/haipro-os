@@ -3,6 +3,7 @@ import {gfmTableFromMarkdown} from 'mdast-util-gfm-table';
 import {gfmTable} from 'micromark-extension-gfm-table';
 import remend from 'remend';
 import {presentMarkdownLinks} from './MarkdownLinks.ts';
+import {splitInlineButtons} from '../chat/inlineButtons.ts';
 
 export interface MarkdownChunk {id: string; text: string}
 export interface MarkdownStream {
@@ -30,7 +31,9 @@ export function markdownSpeechText(text: string): string {
         if (['heading', 'paragraph', 'tableCell', 'tableRow'].includes(node.type)) words.push('\n');
     }
   }
-  visit(parse(text));
+  // Inline micro-buttons are controls, not prose: playback reads only the reply's text.
+  const prose = splitInlineButtons(text).map(segment => segment.kind === 'markdown' ? segment.text : '\n\n').join('');
+  visit(parse(prose));
   return words.join('').trim();
 }
 

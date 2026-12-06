@@ -5,7 +5,7 @@ import {colors as baseColors, containsChinese} from '../theme';
 import {chatColors, chatMetrics, getChatAppearance, themed, themedStyles} from '../chat/chatTheme';
 import {advanceMarkdown} from './MarkdownStream';
 import {isWebUrl} from './MarkdownLinks';
-import {hasInlineButtonSyntax, splitInlineButtons} from '../chat/inlineButtons';
+import {splitInlineButtons} from '../chat/inlineButtons';
 import {InlineButtonRow} from '../chat/InlineButtonRow';
 
 /** Code, table and quote surfaces for the active chat background (Dark keeps its earlier values). */
@@ -86,15 +86,24 @@ const StreamedMarkdown = memo(function StreamedMarkdown({text, active, chinese}:
  * reply into Markdown runs and button rows; only the last run streams. [scope] (the item ID) keeps
  * a sent prompt button marked sent across remounts.
  */
-export const AgentMarkdown = memo(function AgentMarkdown({text, active, scope = ''}: {text: string; active: boolean; scope?: string}) {
+export const AgentMarkdown = memo(function AgentMarkdown({text, active, scope}: {text: string; active: boolean; scope?: string}) {
   // One font for the whole reply, so its chunks never switch faces mid-answer.
   const chinese = containsChinese(text);
-  const segments = useMemo(() => hasInlineButtonSyntax(text) ? splitInlineButtons(text, active) : null, [text, active]);
-  if (!segments) return <StreamedMarkdown text={text} active={active} chinese={chinese}/>;
+  // Always the same tree shape: a tail that briefly looks like a button never remounts the stream.
+  const segments = useMemo(() => splitInlineButtons(text, active), [text, active]);
+  // Without an item ID (a reply card's prose), the reply's own text keeps its buttons apart from others'.
+  const rowScope = scope || `text:${textKey(text)}`;
   return <View style={styles.width}>{segments.map((segment, index) => segment.kind === 'markdown'
     ? <StreamedMarkdown key={index} text={segment.text} active={active && index === segments.length - 1} chinese={chinese}/>
-    : <InlineButtonRow key={index} buttons={segment.buttons} scope={scope}/>)}</View>;
+    : <InlineButtonRow key={index} buttons={segment.buttons} scope={rowScope}/>)}</View>;
 });
+
+/** A short, stable key for a text (FNV-1a). */
+function textKey(text: string): string {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < text.length; index++) hash = Math.imul(hash ^ text.charCodeAt(index), 0x01000193);
+  return (hash >>> 0).toString(36);
+}
 
 /**
  * Fill the parent's width by stretching, never `width: '100%'`: the reply bubble hugs its content
