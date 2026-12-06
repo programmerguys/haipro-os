@@ -28,8 +28,9 @@ public final class AgentOpenAccessPolicy {
                 || method.startsWith("dining/poll/")
                 // Event bindings can let an event start an agent turn, and buffers hold outside content.
                 || method.startsWith("events/")
-                // HaiPro: the work-item board, heartbeat autonomy and remote-node dispatch/ingest.
+                // HaiPro: the work-item board, heartbeat autonomy, remote-node dispatch/ingest and delegated Mac work.
                 || method.startsWith("workitems/") || method.startsWith("heartbeat/") || method.startsWith("remote/")
+                || method.startsWith("delegate/")
                 // HaiPro: the owner's personal facts, contacts and places, mini apps and the daily-brief context.
                 || method.startsWith("assets/") || method.startsWith("miniapps/") || method.startsWith("brief/")
                 // HaiPro: signed hot update (check, apply, status and its trust settings).

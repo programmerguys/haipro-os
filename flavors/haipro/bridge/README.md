@@ -9,7 +9,7 @@ Phase 4 起，桥接服务默认只监听 `127.0.0.1`，作为 Taku Connect 桌�
 | 端点 | 说明 |
 | --- | --- |
 | `GET /health` | 存活检查，返回节点 ID 与已启用任务名，不含任何密钥 |
-| `POST /v1/tasks/dispatch` | 手机签名派发的任务。验签、防重放、任务白名单校验后立即返回 `202`，任务在后台执行 |
+| `POST /v1/tasks/dispatch` | 手机签名派发的任务。验签、防重放、任务白名单校验后立即返回 `202`，任务在后台执行；`delegate.*` 委派任务则同步返回签名结果（见「多台 Mac 异步委派」） |
 | `GET /v1/tasks/<taskId>` | 签名查询任务状态和结果（轮询用；`template.run` 的完整输出只保存在本机这里） |
 | `GET /v1/events?after=<seq>&limit=<n>` | 签名拉取持久事件队列：按递增整数游标返回事件与 `nextCursor`，整个应答再用 `RESPONSE` 方法签名，中继无法篡改、丢弃或移动游标 |
 | `POST /v1/events/emit` | 签名写入一条外部连接器事件（本机 GitHub / 飞书 / 微信等适配脚本使用），自动封装为标准事件入队 |
@@ -208,9 +208,106 @@ adb shell content call --uri $URI --method events/set \
   --arg '{"threadId":"<会话ID>","source":"remote_bridge","matchKey":"mac-mini","cadence":"immediate"}'
 ```
 
+## 多台 Mac 异步委派（`delegate.*`）
+
+手机可以像派活给同事一样，把较长的编码或电脑工作交给你自己某台 Mac 上的 Agent CLI（如 `claude`、`codex`、`agy`）：`delegate/start` 立即返回 `taskId`，手机不用等；Mac 干完后自动往事件队列写一条签名的 `delegate.result`，手机拉取后更新任务状态，并唤醒手机上的主单聊（Single Chat）汇报结果。
+
+每台 Mac 各跑一个独立的桥接服务、用各自的 `--node-id` 和密钥，例如常开的 `mac-mini` 和随身的 `macbook-air`。
+
+### 1. 每台 Mac：Agent 运行器文件（只放在本机，不要提交到仓库）
+
+`~/.haipro-bridge/runners.json`（`chmod 600`，组或其他用户可写会被拒绝）：
+
+```json
+{
+  "schema": "haipro.delegate-runners/1",
+  "runners": {
+    "claude": {"argv": ["/usr/local/bin/claude", "-p", "{prompt}"], "modelArgv": ["--model", "{model}"],
+               "defaultTimeoutSec": 1800, "maxTimeoutSec": 7200, "description": "Claude Code, non-interactive"},
+    "codex":  {"argv": ["/usr/local/bin/codex", "exec", "-"], "promptVia": "stdin", "maxTimeoutSec": 7200},
+    "agy":    {"enabled": false, "argv": ["/usr/local/bin/agy", "run", "{prompt}"]}
+  }
+}
+```
+
+- `argv[0]` 必须是绝对路径（换成你本机 `which claude` 的结果）；不经过 shell。
+- 防参数注入：经 argv 传入的提示词不能以 `-` 开头，标题也不能（否则被拒，`DELEGATE_PROMPT_INVALID` / `DELEGATE_TITLE_INVALID`）。最好把 `{prompt}` 放在一个取值选项后面（如 `-p {prompt}`），或用 `"promptVia": "stdin"`，这样提示词也不会出现在本机 `ps` 输出里。
+- 占位符只有 `{prompt}`、`{model}`、`{cwd}`、`{title}`、`{taskId}`，每个只替换一次，提示词里出现的花括号不会被再次展开。`"promptVia": "stdin"` 时提示词写入标准输入，`argv` 里不能再有 `{prompt}`。
+- `modelArgv` 只在手机传了 `model` 时追加；运行器没配 `modelArgv` 时传 `model` 会被拒绝（`DELEGATE_MODEL_UNSUPPORTED`）。
+- 超时 30 秒到 4 小时；手机请求的 `timeoutSec` 不能超过该运行器的 `maxTimeoutSec`。
+- 子进程继承桥接服务的环境，但去掉所有 `HAIPRO_*` 变量（共享密钥不会传给 Agent）。Agent CLI 自己的登录状态（如 `~/.claude`）照常使用。
+
+### 2. 每台 Mac：启动桥接服务
+
+```bash
+python3 flavors/haipro/bridge/haipro-node-bridge.py --node-id mac-mini \
+  --secret-file ~/.haipro-bridge/mac-mini.key serve \
+  --tasks echo,system.status,delegate.start,delegate.status,delegate.list,delegate.cancel \
+  --labels always-on \
+  --allowed-roots ~/src --allowed-roots ~/Documents/agent-work \
+  --delegate-runners-file ~/.haipro-bridge/runners.json \
+  --delegate-max-running 2
+```
+
+MacBook Air 上同样启动，换成 `--node-id macbook-air --secret-file ~/.haipro-bridge/macbook-air.key --labels portable`。
+
+- 四个 `delegate.*` 任务都要在 `--tasks` 里显式列出才开启；只开 `delegate.status` 不能启动任务。开启任何一个都必须同时给 `--allowed-roots` 和 `--delegate-runners-file`，否则拒绝启动。
+- `--allowed-roots`：工作目录白名单（可重复，或用 `:` 分隔）。`cwd` 解析符号链接后必须落在其中某个目录内，否则返回 `403 CWD_NOT_ALLOWED`；不传 `cwd` 时用第一个根目录。不允许把 `/` 当白名单。
+- 同时运行的委派任务最多 `--delegate-max-running` 个（默认 2），超出返回 `429 BUSY`。
+- 所有运行记录持久化在 `<--state-dir>/delegate.sqlite3`（表 `delegated_tasks`：状态 `running`/`completed`/`failed`/`cancelled`、摘要、输出尾段、退出码、耗时，文件 `0600`），完整输出在 `<--state-dir>/delegate-logs/<taskId>.log`（`0600`，只留在本机）。保留最近 500 条已结束的记录。
+- 桥接服务重启时，仍标为 `running` 的旧记录无法再跟踪，会被关闭为 `failed`（摘要以 `BRIDGE_RESTARTED` 开头）并照常回报手机。
+
+### 3. 协议
+
+`delegate.*` 走同一个签名派发入口 `POST /v1/tasks/dispatch`，但**同步应答**：返回 `200` 和 `result`（`{payload, timestamp, signature}`），签名方法为 `RESPONSE`、路径为 `/v1/tasks/dispatch`，`payload` 内含 `requestId`（本次派发的 `rt_…`）、`node`、`task` 和 `result`，手机逐项校验，中继无法伪造或重放。这四个任务不产生回执。
+
+| 任务 | 输入 | 结果 |
+| --- | --- | --- |
+| `delegate.start` | `{taskId?, title, prompt, runner, model?, cwd?, timeoutSec?}`（`taskId` 形如 `dg_<hex>`，同一 ID 重发返回原记录 + `duplicate`） | `{taskId, status:"running", nodeId, cwd, ...}`，立即返回，子进程在后台运行 |
+| `delegate.status` | `{taskId}` | 状态、耗时、摘要、`outputTail`（运行中实时读取最近 1000 字符） |
+| `delegate.list` | `{status?, limit?≤50}` | `{nodeId, tasks, running}`（不含输出） |
+| `delegate.cancel` | `{taskId}` | 对整个进程组先 `SIGTERM`、3 秒后 `SIGKILL`，状态记为 `cancelled`；已结束的返回 `alreadyFinished` |
+
+任务结束（`completed` / `failed` / `cancelled`，含超时）时写入一条事件：`topic: "delegate.result"`、`eventId: "dlg-<taskId>-<status>"`，`data` 含 `taskId`、`nodeId`、`title`、`status`、`summary`（输出最后几行）、`elapsedMs`、`runner`、`exitCode`、`timedOut`、`labels`。手机用已有的 `remote/events/poll` 拉取（建议节点配 `pollSeconds`），事件同样逐条签名。
+
+### 4. 手机端配置
+
+两台 Mac 各自一条节点（各自的密钥），`labels` 用于挑选机器，`delegateDefaultNode` 指定默认派给谁：
+
+```json
+{
+  "schema": "haipro.remote-nodes/1",
+  "delegateDefaultNode": "mac-mini",
+  "nodes": [
+    {"id": "mac-mini", "label": "Mac mini", "labels": ["always-on"], "transport": "connect", "controlPlaneUrl": "https://connect.example.org",
+     "machineId": "mac-mini", "accountTokenFile": "/data/local/agentos/runtime/haipro/secrets/connect-account.token", "pollSeconds": 60,
+     "tasks": ["echo", "system.status", "delegate.start", "delegate.status", "delegate.list", "delegate.cancel"],
+     "secretFile": "/data/local/agentos/runtime/haipro/secrets/mac-mini.key"},
+    {"id": "macbook-air", "label": "MacBook Air", "labels": ["portable"], "transport": "connect", "controlPlaneUrl": "https://connect.example.org",
+     "machineId": "macbook-air", "accountTokenFile": "/data/local/agentos/runtime/haipro/secrets/connect-account.token", "pollSeconds": 60,
+     "tasks": ["delegate.start", "delegate.status", "delegate.list", "delegate.cancel"],
+     "secretFile": "/data/local/agentos/runtime/haipro/secrets/macbook-air.key"}
+  ]
+}
+```
+
+手机端调用（`taku.root` 范围，与 `remote/*` 相同）：
+
+```bash
+URI=content://org.agentos.assistant.open-access
+adb shell content call --uri $URI --method delegate/nodes
+adb shell content call --uri $URI --method delegate/start \
+  --arg '{"title":"修复不稳定的测试","prompt":"在 app 仓库里找出并修复 flaky 测试，跑全量测试","runner":"claude","cwd":"/Users/<你>/src/app","notifyThreadId":"<单聊会话ID>"}'
+adb shell content call --uri $URI --method delegate/status --arg '{"taskId":"dg_..."}'
+adb shell content call --uri $URI --method delegate/list --arg '{"status":"running"}'
+adb shell content call --uri $URI --method delegate/cancel --arg '{"taskId":"dg_..."}'
+```
+
+结果如何回到单聊：任务结束的 `delegate.result` 被验签后，手机只关闭一次本地记录（重复事件、状态刷新看到的同一结局、重放都不会再通知），并在一方事件来源 `remote_delegate`（匹配键 = 节点 ID）上发布一条精炼通知（如 `Mac mini finished “修复不稳定的测试” after 3m 5s`）。`delegate/start` 带了 `notifyThreadId` 时，手机替该会话挂一个一次性的 `remote_delegate` 等待（与 Agent 自己的 `events/wait` 相同的机制和每日唤醒额度），结果到达即自动唤醒单聊；还有其他任务在跑时会重新挂上。两个结果在同一次拉取中先后到达时，第二个会在下一次后台拉取周期补投，每个结果只送达一次。想让所有 Mac 结果都进入某个会话，也可以在用户界面为它绑定 `remote_delegate`（`matchKey` 用 `*`）。
+
 ## 测试
 
 ```bash
-python3 -m unittest discover -s flavors/haipro/tests -p 'test_*.py'   # 含本桥接服务的单元、事件队列、模板执行器与 HTTP 端到端测试
+python3 -m unittest discover -s flavors/haipro/tests -p 'test_*.py'   # 含本桥接服务的单元、事件队列、模板执行器、多 Mac 委派（真子进程）与 HTTP 端到端测试
 bash system/assistant/test-haipro-host.sh                             # 手机端 Broker 主机测试（含 Connect/DPoP 与共享 HMAC 向量）
 ```

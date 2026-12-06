@@ -328,7 +328,7 @@ taku_call "$D" events/purge '{"threadId":"THREAD_UUID"}'
 | `log` | Recent events, newest first; payloads only with `payloads:true`. |
 | `purge` | Removes a conversation's bindings, buffer and open proposals (also done automatically when a conversation is deleted or archived). |
 
-**First-party sources.** Twelve sources are published only by their real Taku producer and are rejected from `events/publish` with `EVENT_SOURCE_RESERVED`. Bind them with `events/set`:
+**First-party sources.** Thirteen sources are published only by their real Taku producer and are rejected from `events/publish` with `EVENT_SOURCE_RESERVED`. Bind them with `events/set`:
 
 | `source` | Producer | `matchKey` | Payload (strings clipped; `*` matches any key) |
 |---|---|---|---|
@@ -344,8 +344,9 @@ taku_call "$D" events/purge '{"threadId":"THREAD_UUID"}'
 | `missed_call` | Assistant, from missed `CallLog.Calls` rows | `contact` or `unknown` | `callId`, `number`, `contactKnown`, `contactName`, `at`. Withheld numbers are dropped; `unknown` reaches only bindings whose allow list names the number. |
 | `heartbeat` | HaiPro heartbeat (task service), one event per `advance` or `blocked` round | `advance` or `blocked` | `kind`, `round`, `itemId`, `title`, `nextStep`, `priority`, `stallCount`, `stallLimit`, `needsUser`. See the `haipro-personal-workflow` skill for `workitems/*` and `heartbeat/*`. |
 | `remote_bridge` | HaiPro remote-node bridge (task service), after `remote/ingest` verified the node's HMAC signature | node ID | `origin` (`remote`), `nodeId`, `eventId`, `kind` (`receipt` or `event`), `taskId`, `status`, `task`, `topic`, `summary` (≤1000), `data` (≤4 KiB, else `dataDropped`), `receivedAt`. Untrusted outside content. |
+| `remote_delegate` | HaiPro delegated work (task service), once per run when a `delegate/start` run ends on the owner's machine | node ID | `origin` (`remote_delegate`), `taskId`, `nodeId`, `nodeLabel`, `title`, `status` (`completed`, `failed`, `cancelled`), `summary` (≤1000, untrusted output of the remote agent), `notice`, `elapsedMs`, `runner`, `threadId`, `finishedAt`. |
 
-`notification`, `location_arrival`, `calendar`, `memory_nudge`, `screenshot`, `file_download`, `sms`, `device_context`, `missed_call`, `heartbeat` and `remote_bridge` can be bound only through `events/set` (the user surface); the Agent's `subscribe` and `wait` return `EVENT_SOURCE_USER_GRANT_REQUIRED`. The Agent may subscribe to `subagent`.
+`notification`, `location_arrival`, `calendar`, `memory_nudge`, `screenshot`, `file_download`, `sms`, `device_context`, `missed_call`, `heartbeat` and `remote_bridge` can be bound only through `events/set` (the user surface); the Agent's `subscribe` and `wait` return `EVENT_SOURCE_USER_GRANT_REQUIRED`. The Agent may subscribe to `subagent` and `remote_delegate`.
 
 Errors are stable codes in `message`: `EVENT_SOURCE_USER_GRANT_REQUIRED`, `EVENT_PRODUCER_NOT_AUTHORIZED`, `EVENT_BINDING_NOT_FOUND`, `EVENT_BINDING_CAPACITY`, `EVENT_SOURCE_INVALID`, `EVENT_SOURCE_RESERVED`, `EVENT_MATCH_KEY_INVALID`, `EVENT_PAYLOAD_TOO_LARGE`, `EVENT_PAYLOAD_TOO_DEEP`, `EVENT_RATE_LIMITED`, `EVENT_CRON_INVALID`, `EVENT_CRON_NEVER_FIRES`, `EVENT_TIMEZONE_INVALID`, `EVENT_DND_INVALID`, `EVENT_FIELD_OUT_OF_RANGE`, `EVENT_PERMISSION_MODE_INVALID`, `EVENT_STORE_FULL`, `EVENT_BUS_UNAVAILABLE`.
 

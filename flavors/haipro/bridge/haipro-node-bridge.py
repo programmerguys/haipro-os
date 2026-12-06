@@ -42,6 +42,15 @@ once). ``template.run`` is off unless both the task and a template are enabled.
 ``ota.report`` only records the phone's answer to an ``ota.apply`` push (see
 ``flavors/haipro/ota/``) as an owner-only file under ``--ota-reports-dir``.
 
+Delegated agent work (``delegate.start``, ``delegate.status``, ``delegate.list``,
+``delegate.cancel``; each one opt-in through ``--tasks``) starts one of the owner's
+local agent CLIs (runner command templates from the owner-only
+``--delegate-runners-file``, never a shell) inside a working directory under
+``--allowed-roots``, keeps every run in ``<state-dir>/delegate.sqlite3`` and,
+when a run ends, queues one ``delegate.result`` event for the phone. These four
+answer synchronously inside the dispatch call with a signed result (method
+``RESPONSE`` over ``/v1/tasks/dispatch``) instead of a receipt.
+
 The shared secret is read from ``--secret-file`` (must be owner-only) or the
 ``HAIPRO_NODE_SECRET`` environment variable. It is never logged, never sent and
 never written by this program.
@@ -95,7 +104,20 @@ TASK_NAME = re.compile(r"[a-z][a-z0-9_.-]{0,63}\Z")
 TASK_ID = re.compile(r"rt_[0-9a-f]{24}\Z")
 EVENT_ID = re.compile(r"[A-Za-z0-9_.:-]{8,128}\Z")
 TOPIC = re.compile(r"[a-z][a-z0-9_.-]{0,63}\Z")
-BUILTIN_TASKS = ("echo", "system.status", "notes.search", "command.run", "template.run", "ota.report")
+BUILTIN_TASKS = ("echo", "system.status", "notes.search", "command.run", "template.run", "ota.report",
+                 "delegate.start", "delegate.status", "delegate.list", "delegate.cancel")
+DELEGATE_TASKS = ("delegate.start", "delegate.status", "delegate.list", "delegate.cancel")
+DELEGATE_RUNNERS_SCHEMA = "haipro.delegate-runners/1"
+DELEGATE_ID = re.compile(r"dg_[0-9a-f]{8,32}\Z")
+DELEGATE_STATES = ("running", "completed", "failed", "cancelled")
+DELEGATE_PLACEHOLDERS = ("{prompt}", "{model}", "{cwd}", "{title}", "{taskId}")
+DELEGATE_RESULT_TOPIC = "delegate.result"
+MAX_DELEGATE_PROMPT = 16_000
+MIN_DELEGATE_TIMEOUT = 30
+MAX_DELEGATE_TIMEOUT = 4 * 3600
+DELEGATE_TAIL_CHARS = 2000
+DELEGATE_KILL_GRACE = 3.0
+LABEL = re.compile(r"[a-z0-9][a-z0-9_.-]{0,31}\Z")
 REQUEST_ID = re.compile(r"[A-Za-z0-9_.:-]{8,128}\Z")
 OTA_REPORT_STATES = ("succeeded", "failed", "rolled_back", "rollback_failed", "rejected", "up_to_date", "verified")
 
@@ -396,6 +418,448 @@ def load_commands(path):
     return commands
 
 
+# ---------------------------------------------------------------- delegated agent work
+
+def parse_roots(values):
+    """--allowed-roots: absolute existing directories (symlinks resolved); never the filesystem root."""
+    roots = []
+    for value in values or []:
+        for raw in str(value).split(os.pathsep):
+            raw = raw.strip()
+            if not raw:
+                continue
+            if not os.path.isabs(raw) or not os.path.isdir(raw):
+                raise BridgeError("ALLOWED_ROOT_INVALID")
+            root = os.path.realpath(raw)
+            if root == os.sep:
+                raise BridgeError("ALLOWED_ROOT_INVALID")  # The whole filesystem is not an allowlist.
+            if root not in roots:
+                roots.append(root)
+    return roots
+
+
+def parse_labels(value):
+    labels = [label.strip().lower() for label in (value or "").split(",") if label.strip()]
+    if len(labels) > 16 or not all(LABEL.match(label) for label in labels):
+        raise BridgeError("LABELS_INVALID")
+    return labels
+
+
+def _placeholders_ok(parts):
+    return all(token in DELEGATE_PLACEHOLDERS for part in parts for token in re.findall(r"\{[^{}]*\}", part))
+
+
+def load_runners(path):
+    """The owner's local agent runners (keep the file out of any repository, owner-writable only).
+
+    {"schema": "haipro.delegate-runners/1", "runners": {"claude": {
+      "argv": ["/usr/local/bin/claude", "-p", "{prompt}"], "modelArgv": ["--model", "{model}"],
+      "promptVia": "argv", "defaultTimeoutSec": 1800, "maxTimeoutSec": 7200, "description": "..."}}}
+
+    ``argv[0]`` is absolute; the only placeholders are {prompt} {model} {cwd} {title} {taskId}, each
+    substituted into one argv element (no shell). ``promptVia: "stdin"`` writes the prompt to the
+    runner's standard input instead. ``modelArgv`` is appended only when the phone names a model.
+    Entries with ``"enabled": false`` are skipped.
+    """
+    if not path:
+        return {}
+    path = pathlib.Path(path)
+    if not path.is_file():
+        raise BridgeError("RUNNERS_MISSING")
+    owner_only(path, "RUNNERS_PERMISSIONS")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError:
+        raise BridgeError("RUNNERS_INVALID")
+    if not isinstance(data, dict) or data.get("schema") != DELEGATE_RUNNERS_SCHEMA or not isinstance(data.get("runners"), dict):
+        raise BridgeError("RUNNERS_INVALID")
+    allowed_keys = {"enabled", "argv", "modelArgv", "promptVia", "defaultTimeoutSec", "maxTimeoutSec", "description"}
+    runners = {}
+    for name, raw in data["runners"].items():
+        bad = BridgeError("RUNNERS_INVALID:" + str(name)[:64])
+        if not TASK_NAME.match(name) or not isinstance(raw, dict) or set(raw) - allowed_keys:
+            raise bad
+        if raw.get("enabled", True) is not True:
+            continue
+        argv, model_argv = raw.get("argv"), raw.get("modelArgv", [])
+        if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv) or not os.path.isabs(argv[0]):
+            raise bad
+        if not isinstance(model_argv, list) or not all(isinstance(a, str) for a in model_argv):
+            raise bad
+        if "{" in argv[0] or not _placeholders_ok(argv + model_argv):
+            raise bad
+        via = raw.get("promptVia", "argv")
+        has_prompt = any("{prompt}" in a for a in argv)
+        if via not in ("argv", "stdin") or (via == "argv") != has_prompt or any("{prompt}" in a for a in model_argv):
+            raise bad
+        maximum = raw.get("maxTimeoutSec", 7200)
+        default = raw.get("defaultTimeoutSec", min(1800, maximum) if isinstance(maximum, int) else 1800)
+        for value in (default, maximum):
+            if not isinstance(value, int) or isinstance(value, bool) or not MIN_DELEGATE_TIMEOUT <= value <= MAX_DELEGATE_TIMEOUT:
+                raise bad
+        if default > maximum:
+            raise bad
+        runners[name] = {"argv": list(argv), "modelArgv": list(model_argv), "promptVia": via, "defaultTimeoutSec": default,
+                         "maxTimeoutSec": maximum, "description": clip(str(raw.get("description", "")), 200)}
+    return runners
+
+
+def runner_argv(runner, values):
+    """The runner's argv for one run: one substitution pass per element, so a value never expands again."""
+    def expand(part):
+        return re.sub(r"\{(prompt|model|cwd|title|taskId)\}", lambda m: values.get(m.group(1), ""), part)
+    argv = [expand(part) for part in runner["argv"]]
+    if values.get("model"):
+        argv += [expand(part) for part in runner["modelArgv"]]
+    return argv
+
+
+class DelegateStore:
+    """Every delegated run, durable across bridge restarts (SQLite, owner-only)."""
+
+    FIELDS = ("task_id", "title", "runner", "model", "cwd", "status", "summary", "output_tail", "exit_code", "timed_out",
+              "pid", "timeout_sec", "cancel_requested", "prompt_chars", "log_path", "result_seq", "created_at", "started_at",
+              "finished_at", "elapsed_ms")
+    RETAIN = 500
+
+    def __init__(self, path, clock=time.time):
+        self.path = pathlib.Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        os.chmod(str(self.path.parent), 0o700)
+        if not self.path.exists():
+            os.close(os.open(str(self.path), os.O_WRONLY | os.O_CREAT, 0o600))
+        os.chmod(str(self.path), 0o600)
+        self.clock = clock
+        self.lock = threading.Lock()
+        self.db = sqlite3.connect(str(self.path), check_same_thread=False, isolation_level=None)
+        self.db.execute("PRAGMA synchronous=FULL")
+        self.db.execute("CREATE TABLE IF NOT EXISTS delegated_tasks (task_id TEXT PRIMARY KEY, title TEXT NOT NULL, runner TEXT NOT NULL,"
+                        " model TEXT NOT NULL DEFAULT '', cwd TEXT NOT NULL, status TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '',"
+                        " output_tail TEXT NOT NULL DEFAULT '', exit_code INTEGER, timed_out INTEGER NOT NULL DEFAULT 0, pid INTEGER,"
+                        " timeout_sec INTEGER NOT NULL, cancel_requested INTEGER NOT NULL DEFAULT 0, prompt_chars INTEGER NOT NULL,"
+                        " log_path TEXT NOT NULL, result_seq INTEGER, created_at INTEGER NOT NULL, started_at INTEGER, finished_at INTEGER,"
+                        " elapsed_ms INTEGER)")
+
+    def _row(self, values):
+        return dict(zip(self.FIELDS, values)) if values else None
+
+    def insert(self, row):
+        columns = [field for field in self.FIELDS if field in row]
+        with self.lock:
+            self.db.execute("INSERT INTO delegated_tasks ({}) VALUES ({})".format(",".join(columns), ",".join("?" * len(columns))),
+                            [row[c] for c in columns])
+            old = self.db.execute("SELECT task_id, log_path FROM delegated_tasks WHERE status != 'running' ORDER BY created_at DESC"
+                                  " LIMIT -1 OFFSET ?", (self.RETAIN,)).fetchall()
+            for task_id, log_path in old:
+                self.db.execute("DELETE FROM delegated_tasks WHERE task_id = ?", (task_id,))
+                try:
+                    os.unlink(log_path)
+                except OSError:
+                    pass
+
+    def update(self, task_id, **fields):
+        unknown = set(fields) - set(self.FIELDS)
+        if unknown:
+            raise ValueError(unknown)
+        with self.lock:
+            self.db.execute("UPDATE delegated_tasks SET {} WHERE task_id = ?".format(",".join(k + " = ?" for k in fields)),
+                            list(fields.values()) + [task_id])
+
+    def finish(self, task_id, **fields):
+        """Move a running row to a terminal state once; returns False when it already was terminal."""
+        with self.lock:
+            cursor = self.db.execute("UPDATE delegated_tasks SET {} WHERE task_id = ? AND status = 'running'".format(
+                ",".join(k + " = ?" for k in fields)), list(fields.values()) + [task_id])
+            return cursor.rowcount == 1
+
+    def get(self, task_id):
+        with self.lock:
+            return self._row(self.db.execute("SELECT {} FROM delegated_tasks WHERE task_id = ?".format(",".join(self.FIELDS)),
+                                             (task_id,)).fetchone())
+
+    def list(self, status=None, limit=20):
+        query = "SELECT {} FROM delegated_tasks".format(",".join(self.FIELDS))
+        args = []
+        if status:
+            query += " WHERE status = ?"
+            args.append(status)
+        query += " ORDER BY created_at DESC, rowid DESC LIMIT ?"
+        args.append(limit)
+        with self.lock:
+            return [self._row(r) for r in self.db.execute(query, args).fetchall()]
+
+    def close(self):
+        with self.lock:
+            self.db.close()
+
+
+def _tail_file(path, chars):
+    try:
+        with open(path, "rb") as handle:
+            size = handle.seek(0, os.SEEK_END)
+            handle.seek(max(0, size - chars * 4))
+            return handle.read().decode("utf-8", errors="replace")[-chars:]
+    except OSError:
+        return ""
+
+
+def _summary_of(output, limit=500):
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    return clip(" / ".join(lines[-3:]), limit)
+
+
+class DelegateExecutor:
+    """Runs the owner's agent CLIs for the phone: validated start, live status, cancel, result event on exit."""
+
+    def __init__(self, node_id, store, queue, runners, roots, log_dir, max_running=2, clock=time.time,
+                 kill_grace=DELEGATE_KILL_GRACE, labels=()):
+        if not runners:
+            raise BridgeError("RUNNERS_REQUIRED")
+        if not roots:
+            raise BridgeError("ALLOWED_ROOTS_REQUIRED")
+        if queue is None:
+            raise BridgeError("QUEUE_REQUIRED")
+        self.node_id = node_id
+        self.store = store
+        self.queue = queue
+        self.runners = runners
+        self.roots = list(roots)
+        self.log_dir = pathlib.Path(log_dir)
+        self.max_running = max(1, int(max_running))
+        self.clock = clock
+        self.kill_grace = kill_grace
+        self.labels = list(labels)
+        self.processes = {}
+        self.watchers = {}
+        self.lock = threading.Lock()
+        self.recover()
+
+    def now_ms(self):
+        return int(self.clock() * 1000)
+
+    def recover(self):
+        """A run the previous bridge process was watching can no longer be followed: close it as failed, once."""
+        for row in self.store.list("running", limit=10_000):
+            now = self.now_ms()
+            if self.store.finish(row["task_id"], status="failed", summary="BRIDGE_RESTARTED: the bridge stopped while this run was active",
+                                 finished_at=now, elapsed_ms=max(0, now - (row["started_at"] or now)),
+                                 output_tail=_tail_file(row["log_path"], DELEGATE_TAIL_CHARS)):
+                self.emit(row["task_id"])
+
+    # -- validation
+
+    def plan(self, task_input):
+        allowed = {"taskId", "title", "prompt", "runner", "model", "cwd", "timeoutSec"}
+        if not isinstance(task_input, dict) or set(task_input) - allowed:
+            raise BridgeError("INPUT_INVALID")
+        task_id = task_input.get("taskId") or "dg_" + secrets.token_hex(12)
+        if not isinstance(task_id, str) or not DELEGATE_ID.match(task_id):
+            raise BridgeError("DELEGATE_ID_INVALID")
+        title, prompt = task_input.get("title"), task_input.get("prompt")
+        # A value that lands in argv must not read as an option of the runner (argument injection).
+        if not isinstance(title, str) or not title.strip() or len(title) > 120 or any(ord(c) < 32 for c in title) \
+                or title.strip().startswith("-"):
+            raise BridgeError("DELEGATE_TITLE_INVALID")
+        if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > MAX_DELEGATE_PROMPT or "\x00" in prompt:
+            raise BridgeError("DELEGATE_PROMPT_INVALID")
+        name = task_input.get("runner")
+        runner = self.runners.get(name) if isinstance(name, str) else None
+        if runner is None:
+            raise BridgeError("RUNNER_NOT_ALLOWED", 403)
+        if runner["promptVia"] == "argv" and prompt.startswith("-"):
+            raise BridgeError("DELEGATE_PROMPT_INVALID")
+        model = task_input.get("model") or ""
+        if not isinstance(model, str) or (model and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:/@-]{0,79}", model)):
+            raise BridgeError("DELEGATE_MODEL_INVALID")
+        if model and not runner["modelArgv"]:
+            raise BridgeError("DELEGATE_MODEL_UNSUPPORTED")
+        requested = task_input.get("cwd") or self.roots[0]
+        if not isinstance(requested, str) or not os.path.isabs(requested) or len(requested) > 1024 or "\x00" in requested:
+            raise BridgeError("CWD_NOT_ALLOWED", 403)
+        cwd = os.path.realpath(requested)  # Symlinks cannot leave the allowlist.
+        if not any(cwd == root or cwd.startswith(root.rstrip(os.sep) + os.sep) for root in self.roots) or not os.path.isdir(cwd):
+            raise BridgeError("CWD_NOT_ALLOWED", 403)
+        timeout = task_input.get("timeoutSec", runner["defaultTimeoutSec"])
+        if not isinstance(timeout, int) or isinstance(timeout, bool) or not MIN_DELEGATE_TIMEOUT <= timeout <= runner["maxTimeoutSec"]:
+            raise BridgeError("DELEGATE_TIMEOUT_INVALID")
+        return {"taskId": task_id, "title": title.strip(), "prompt": prompt, "runner": name, "model": model, "cwd": cwd,
+                "timeoutSec": timeout, "runnerSpec": runner}
+
+    # -- operations
+
+    def handle(self, task, task_input):
+        if task == "delegate.start":
+            return self.start(task_input)
+        if task == "delegate.status":
+            return self.status(task_input)
+        if task == "delegate.list":
+            return self.list(task_input)
+        return self.cancel(task_input)
+
+    def start(self, task_input):
+        plan = self.plan(task_input)
+        task_id = plan["taskId"]
+        existing = self.store.get(task_id)
+        if existing is not None:  # The phone retried the same start: same answer, no second run.
+            return dict(self.view(existing), duplicate=True)
+        with self.lock:
+            if sum(1 for p in self.processes.values() if p.poll() is None) >= self.max_running:
+                raise BridgeError("BUSY", 429)
+            self.log_dir.mkdir(parents=True, exist_ok=True)
+            os.chmod(str(self.log_dir), 0o700)
+            log_path = self.log_dir / (task_id + ".log")
+            values = {"prompt": plan["prompt"], "model": plan["model"], "cwd": plan["cwd"], "title": plan["title"], "taskId": task_id}
+            argv = runner_argv(plan["runnerSpec"], values)
+            stdin = subprocess.PIPE if plan["runnerSpec"]["promptVia"] == "stdin" else subprocess.DEVNULL
+            fd = os.open(str(log_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            now = self.now_ms()
+            try:
+                with os.fdopen(fd, "wb") as log:
+                    process = subprocess.Popen(argv, cwd=plan["cwd"], stdin=stdin, stdout=log, stderr=subprocess.STDOUT, shell=False,
+                                               start_new_session=True, env=child_environment())
+            except OSError:
+                raise BridgeError("RUNNER_START_FAILED", 500)
+            self.store.insert({"task_id": task_id, "title": plan["title"], "runner": plan["runner"], "model": plan["model"],
+                               "cwd": plan["cwd"], "status": "running", "pid": process.pid, "timeout_sec": plan["timeoutSec"],
+                               "prompt_chars": len(plan["prompt"]), "log_path": str(log_path), "created_at": now, "started_at": now})
+            self.processes[task_id] = process
+            watcher = threading.Thread(target=self.watch, args=(task_id, process, plan["timeoutSec"],
+                                       plan["prompt"] if stdin is subprocess.PIPE else None), daemon=True)
+            self.watchers[task_id] = watcher
+            watcher.start()
+        return self.view(self.store.get(task_id))
+
+    def terminate(self, process):
+        """SIGTERM to the whole process group, SIGKILL after the grace period."""
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.killpg(process.pid, sig)
+            except (ProcessLookupError, PermissionError):
+                return
+            try:
+                process.wait(timeout=self.kill_grace)
+                # The leader is gone; anything else left in its group gets the final signal too.
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+                return
+            except subprocess.TimeoutExpired:
+                continue
+
+    def watch(self, task_id, process, timeout, stdin_text):
+        try:
+            self.follow(task_id, process, timeout, stdin_text)
+        except Exception as error:  # A watcher bug must not leave the run "running" forever.
+            sys.stderr.write("delegate watcher {}: {}\n".format(task_id, type(error).__name__))
+            try:
+                if self.store.finish(task_id, status="failed", summary="WATCHER_ERROR", finished_at=self.now_ms()):
+                    self.emit(task_id)
+            except Exception:
+                pass
+            with self.lock:
+                self.processes.pop(task_id, None)
+
+    def follow(self, task_id, process, timeout, stdin_text):
+        if stdin_text is not None:
+            try:
+                process.stdin.write(stdin_text.encode("utf-8"))
+                process.stdin.close()
+            except OSError:
+                pass
+        timed_out = False
+        try:
+            code = process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            self.terminate(process)
+            code = process.wait()
+        row = self.store.get(task_id)
+        output = _tail_file(row["log_path"], DELEGATE_TAIL_CHARS)
+        if row["cancel_requested"]:
+            status, summary = "cancelled", "cancelled on request" + ((": " + _summary_of(output, 300)) if output.strip() else "")
+        elif timed_out:
+            status, summary = "failed", "timed out after {} s".format(timeout) + ((": " + _summary_of(output, 300)) if output.strip() else "")
+        else:
+            status = "completed" if code == 0 else "failed"
+            summary = _summary_of(output) or "{} exited {}".format(row["runner"], code)
+        now = self.now_ms()
+        if self.store.finish(task_id, status=status, summary=summary, output_tail=output, exit_code=code, timed_out=1 if timed_out else 0,
+                             finished_at=now, elapsed_ms=max(0, now - (row["started_at"] or now))):
+            self.emit(task_id)
+        with self.lock:
+            self.processes.pop(task_id, None)
+
+    def emit(self, task_id):
+        """Queue the signed `delegate.result` event for the phone (one per run and final state)."""
+        row = self.store.get(task_id)
+        data = {"taskId": task_id, "nodeId": self.node_id, "title": row["title"], "status": row["status"], "summary": row["summary"],
+                "elapsedMs": row["elapsed_ms"] or 0, "runner": row["runner"], "exitCode": row["exit_code"], "timedOut": bool(row["timed_out"])}
+        if self.labels:
+            data["labels"] = self.labels
+        event = connector_event(self.node_id, DELEGATE_RESULT_TOPIC, "{}: {}".format(row["title"], row["status"]), data,
+                                "dlg-{}-{}".format(task_id, row["status"]))
+        seq = self.queue.append(event)[0]
+        self.store.update(task_id, result_seq=seq)
+        return seq
+
+    def view(self, row, tail=True):
+        running = row["status"] == "running"
+        elapsed = self.now_ms() - (row["started_at"] or 0) if running else (row["elapsed_ms"] or 0)
+        out = {"taskId": row["task_id"], "nodeId": self.node_id, "title": row["title"], "runner": row["runner"], "model": row["model"],
+               "cwd": row["cwd"], "status": row["status"], "summary": row["summary"], "exitCode": row["exit_code"],
+               "timedOut": bool(row["timed_out"]), "cancelRequested": bool(row["cancel_requested"]), "createdAt": row["created_at"],
+               "startedAt": row["started_at"], "finishedAt": row["finished_at"], "elapsedMs": max(0, elapsed),
+               "promptChars": row["prompt_chars"], "resultSeq": row["result_seq"]}
+        if tail:
+            text = _tail_file(row["log_path"], 1000) if running else (row["output_tail"] or "")[-1000:]
+            out["outputTail"] = text
+            if running:
+                out["summary"] = _summary_of(text, 300)
+        return out
+
+    def status(self, task_input):
+        if not isinstance(task_input, dict) or set(task_input) != {"taskId"} or not DELEGATE_ID.match(str(task_input["taskId"])):
+            raise BridgeError("INPUT_INVALID")
+        row = self.store.get(task_input["taskId"])
+        if row is None:
+            raise BridgeError("DELEGATE_UNKNOWN", 404)
+        return self.view(row)
+
+    def list(self, task_input):
+        if not isinstance(task_input, dict) or set(task_input) - {"status", "limit"}:
+            raise BridgeError("INPUT_INVALID")
+        status = task_input.get("status") or None
+        limit = task_input.get("limit", 20)
+        if status is not None and status not in DELEGATE_STATES:
+            raise BridgeError("INPUT_INVALID")
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 50:
+            raise BridgeError("INPUT_INVALID")
+        rows = [self.view(row, tail=False) for row in self.store.list(status, limit)]
+        return {"nodeId": self.node_id, "tasks": rows, "running": sum(1 for r in rows if r["status"] == "running")}
+
+    def cancel(self, task_input):
+        if not isinstance(task_input, dict) or set(task_input) != {"taskId"} or not DELEGATE_ID.match(str(task_input["taskId"])):
+            raise BridgeError("INPUT_INVALID")
+        task_id = task_input["taskId"]
+        row = self.store.get(task_id)
+        if row is None:
+            raise BridgeError("DELEGATE_UNKNOWN", 404)
+        if row["status"] != "running":
+            return dict(self.view(row), alreadyFinished=True)
+        self.store.update(task_id, cancel_requested=1)
+        with self.lock:
+            process, watcher = self.processes.get(task_id), self.watchers.get(task_id)
+        if process is not None:
+            self.terminate(process)
+        if watcher is not None:
+            watcher.join(timeout=self.kill_grace + 2)
+        return self.view(self.store.get(task_id))
+
+    def describe(self):
+        return {"runners": sorted(self.runners), "allowedRoots": len(self.roots), "maxRunning": self.max_running}
+
+
 # ---------------------------------------------------------------- receipts and delivery
 
 def event_body(event):
@@ -522,10 +986,10 @@ class Deliverer:
 
 class Node:
     def __init__(self, node_id, secret, tasks, deliverer, notes_dir=None, commands=None, clock=time.time,
-                 queue=None, templates=None, max_running=2, ota_reports_dir=None):
+                 queue=None, templates=None, max_running=2, ota_reports_dir=None, delegate=None, labels=()):
         if not NODE_ID.match(node_id or ""):
             raise BridgeError("NODE_ID_INVALID")
-        unknown = [t for t in tasks if t not in TASKS]
+        unknown = [t for t in tasks if t not in TASKS and t not in DELEGATE_TASKS]
         if unknown:
             raise BridgeError("TASK_UNKNOWN:" + ",".join(unknown))
         if "command.run" in tasks and not commands:
@@ -534,7 +998,11 @@ class Node:
             raise BridgeError("TEMPLATES_REQUIRED")
         if getattr(deliverer, "mode", None) == "queue" and queue is None:
             raise BridgeError("QUEUE_REQUIRED")
+        if any(t in DELEGATE_TASKS for t in tasks) and delegate is None:
+            raise BridgeError("DELEGATE_REQUIRED")
         self.node_id = node_id
+        self.delegate = delegate
+        self.labels = list(labels)
         self.secret = secret
         self.tasks = tuple(tasks)
         self.deliverer = deliverer
@@ -547,8 +1015,13 @@ class Node:
         self.lock = threading.Lock()
 
     def health(self):
-        return {"ok": True, "node": self.node_id, "tasks": list(self.tasks), "version": VERSION,
-                "eventQueue": self.queue is not None, "templates": len(self.config["templates"])}
+        health = {"ok": True, "node": self.node_id, "tasks": list(self.tasks), "version": VERSION,
+                  "eventQueue": self.queue is not None, "templates": len(self.config["templates"])}
+        if self.labels:
+            health["labels"] = self.labels
+        if self.delegate is not None:
+            health["delegate"] = self.delegate.describe()
+        return health
 
     def check(self, headers, method, path, body):
         if headers.get("X-HaiPro-Node", self.node_id) != self.node_id:
@@ -579,6 +1052,8 @@ class Node:
             template_plan(self.config, task_input)  # Refuse a bad template or directory now, not in a receipt.
         if not self.guard.accept(event_id):
             return 200, {"accepted": True, "duplicate": True, "taskId": task_id}
+        if task in DELEGATE_TASKS:
+            return 200, self.delegate_call(task_id, task, task_input)
         if limited and not self.running.acquire(blocking=False):
             with self.guard.lock:
                 self.guard.seen.pop(event_id, None)  # Let the phone retry the same task later.
@@ -601,6 +1076,23 @@ class Node:
         else:
             target(task_id, task, task_input)
         return 202, {"accepted": True, "taskId": task_id}
+
+    def delegate_call(self, task_id, task, task_input):
+        """A delegate.* request answered at once: the result is signed (method RESPONSE over the dispatch path)."""
+        try:
+            result = self.delegate.handle(task, task_input)
+        except Exception as error:
+            with self.guard.lock:
+                self.guard.seen.pop(task_id, None)  # A refused call may be sent again.
+            if isinstance(error, BridgeError):
+                raise
+            sys.stderr.write("delegate {}: {}\n".format(task, type(error).__name__))
+            raise BridgeError("DELEGATE_ERROR", 500)
+        payload = json.dumps({"node": self.node_id, "requestId": task_id, "task": task, "result": result},
+                             separators=(",", ":"), ensure_ascii=False)
+        timestamp = str(int(self.clock()))
+        return {"accepted": True, "taskId": task_id, "result": {"payload": payload, "timestamp": timestamp,
+                "signature": signature(self.secret, timestamp, RESPONSE_METHOD, DISPATCH_PATH, payload.encode("utf-8"))}}
 
     def run(self, task_id, task, task_input):
         try:
@@ -751,6 +1243,11 @@ def build_parser():
     serve.add_argument("--commands-file", help="JSON {name: [absolute argv]} for command.run")
     serve.add_argument("--templates-file", help="owner's local JSON task templates for template.run (keep it out of any repository)")
     serve.add_argument("--max-running", type=int, default=2, help="template.run tasks allowed at once (default 2)")
+    serve.add_argument("--labels", default="", help="comma-separated labels the phone shows for this node (for example always-on,gpu)")
+    serve.add_argument("--allowed-roots", action="append", default=[],
+                       help="working-directory allowlist for delegate.start (repeat the flag or separate with '{}')".format(os.pathsep))
+    serve.add_argument("--delegate-runners-file", help="owner's local JSON agent runner templates for delegate.start (keep it out of any repository)")
+    serve.add_argument("--delegate-max-running", type=int, default=2, help="delegated agent runs allowed at once (default 2)")
     serve.add_argument("--deliver", choices=("queue", "outbox", "adb", "none"), default="queue",
                        help="where receipts go (default queue: the phone pulls them with remote/events/poll)")
     serve.add_argument("--state-dir", default=os.path.join(os.path.expanduser("~"), ".haipro-bridge"),
@@ -854,15 +1351,22 @@ def main(argv=None):
             return 0
         tasks = [t.strip() for t in args.tasks.split(",") if t.strip()]
         queue = EventQueue(os.path.join(args.state_dir, "events.sqlite3"), args.events_retain)
+        labels = parse_labels(args.labels)
+        delegate = None
+        if any(t in DELEGATE_TASKS for t in tasks):
+            delegate = DelegateExecutor(args.node_id, DelegateStore(os.path.join(args.state_dir, "delegate.sqlite3")), queue,
+                                        load_runners(args.delegate_runners_file), parse_roots(args.allowed_roots),
+                                        os.path.join(args.state_dir, "delegate-logs"), args.delegate_max_running, labels=labels)
         node = Node(args.node_id, secret, tasks, Deliverer(args.deliver, args.outbox_dir, args.adb_serial),
                     notes_dir=args.notes_dir, commands=load_commands(args.commands_file), queue=queue,
                     templates=load_templates(args.templates_file) if "template.run" in tasks else {}, max_running=args.max_running,
-                    ota_reports_dir=args.ota_reports_dir or os.path.join(args.state_dir, "ota-reports"))
+                    ota_reports_dir=args.ota_reports_dir or os.path.join(args.state_dir, "ota-reports"), delegate=delegate, labels=labels)
         server = http.server.ThreadingHTTPServer((args.bind, args.port), make_handler(node))
         if args.bind not in ("127.0.0.1", "::1", "localhost"):
             sys.stderr.write("warning: listening on {} (not loopback); put TLS in front of it\n".format(args.bind))
-        sys.stderr.write("HaiPro node bridge '{}' on {}:{} tasks={} templates={}\n".format(
-            node.node_id, args.bind, args.port, ",".join(node.tasks), ",".join(sorted(node.config["templates"])) or "-"))
+        sys.stderr.write("HaiPro node bridge '{}' on {}:{} tasks={} templates={} runners={}\n".format(
+            node.node_id, args.bind, args.port, ",".join(node.tasks), ",".join(sorted(node.config["templates"])) or "-",
+            ",".join(sorted(delegate.runners)) if delegate else "-"))
         server.serve_forever()
         return 0
     except BridgeError as error:
