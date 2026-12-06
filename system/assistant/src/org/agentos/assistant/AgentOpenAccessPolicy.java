@@ -31,7 +31,9 @@ public final class AgentOpenAccessPolicy {
                 // HaiPro: the work-item board, heartbeat autonomy and remote-node dispatch/ingest.
                 || method.startsWith("workitems/") || method.startsWith("heartbeat/") || method.startsWith("remote/")
                 // HaiPro: the owner's personal facts, contacts and places, mini apps and the daily-brief context.
-                || method.startsWith("assets/") || method.startsWith("miniapps/") || method.startsWith("brief/");
+                || method.startsWith("assets/") || method.startsWith("miniapps/") || method.startsWith("brief/")
+                // HaiPro: signed hot update (check, apply, status and its trust settings).
+                || method.startsWith("ota/");
         return ROOT_METHODS.contains(method) || sensitiveFamily && !CONTROL_READS.contains(method)
                 ? "taku.root" : "taku.control";
     }

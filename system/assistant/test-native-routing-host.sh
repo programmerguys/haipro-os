@@ -24,6 +24,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/HaiproControl.java \
  system/assistant/broker/org/agentos/lab/PersonalAssetStore.java \
  system/assistant/broker/org/agentos/lab/MiniAppStore.java \
+ system/assistant/broker/org/agentos/lab/OtaUpdateManager.java \
  system/assistant/broker/org/agentos/lab/DeviceContextGate.java \
  system/assistant/broker/org/agentos/lab/OneTimeCodeFilter.java \
  system/assistant/broker/org/agentos/lab/SensitiveAppPolicy.java \
@@ -79,6 +80,7 @@ compile_jvm "$task_out/task-ownership" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/HaiproControl.java \
  system/assistant/broker/org/agentos/lab/PersonalAssetStore.java \
  system/assistant/broker/org/agentos/lab/MiniAppStore.java \
+ system/assistant/broker/org/agentos/lab/OtaUpdateManager.java \
  system/assistant/broker/org/agentos/lab/DeviceContextGate.java \
  system/assistant/broker/org/agentos/lab/OneTimeCodeFilter.java \
  system/assistant/broker/org/agentos/lab/SensitiveAppPolicy.java \

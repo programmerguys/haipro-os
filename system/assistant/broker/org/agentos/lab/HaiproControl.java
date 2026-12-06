@@ -14,7 +14,7 @@ import org.json.JSONObject;
 
 /**
  * Wires the HaiPro work-item board, heartbeat, remote-node bridge, personal asset library, mini-app
- * library and daily-brief context into the broker. One entry point,
+ * library, daily-brief context and hot update ({@code ota/*}, see {@link OtaUpdateManager}) into the broker. One entry point,
  * the `haipro` native op, serves every caller; NativeBridge admits only root, system and shell (the Agent
  * and ADB), and the open-access provider maps `workitems/*`, `heartbeat/*`, `remote/*`, `assets/*`,
  * `miniapps/*` and `brief/*` to it behind the
@@ -41,7 +41,7 @@ final class HaiproControl {
             "assets/places/upsert", "assets/places/list", "assets/places/delete",
             "miniapps/upload", "miniapps/publish", "miniapps/list", "miniapps/read", "miniapps/rollback", "miniapps/archive",
             "miniapps/storage/get", "miniapps/storage/set", "miniapps/storage/delete", "miniapps/storage/list",
-            "brief/context");
+            "brief/context", "ota/config", "ota/check", "ota/apply", "ota/status");
     /** What the agent-app's Mini Apps panel may do (gateway action `miniapps`, operation = suffix). */
     static final Set<String> GUI_MINIAPP_OPERATIONS = Set.of("list", "read", "storage/get", "storage/set", "storage/delete", "storage/list");
     static final int BRIEF_ITEMS = 10, BRIEF_CONTACTS = 5, BRIEF_CONTACT_DAYS = 30;
@@ -52,6 +52,8 @@ final class HaiproControl {
     final RemoteNodeBridge remote;
     final PersonalAssetStore assets;
     final MiniAppStore miniapps;
+    /** HaiPro hot update (`ota/*`, and `ota.apply` events from push-enabled nodes); null when unavailable. */
+    volatile OtaUpdateManager ota;
     private final RemoteNodeBridge.Publisher publisher;
     private final ZoneId zone;
 
@@ -83,6 +85,8 @@ final class HaiproControl {
             PersonalAssetStore assets = new PersonalAssetStore(new HaiproStateFile(directory, "assets", PersonalAssetStore.VERSION), System::currentTimeMillis);
             MiniAppStore miniapps = new MiniAppStore(MiniAppStore.directory(new File(directory, "miniapps")), System::currentTimeMillis);
             shared = new HaiproControl(items, new HeartbeatEvaluator(items, ZoneId.systemDefault()), remote, bus, assets, miniapps, ZoneId.systemDefault());
+            try { shared.attachOta(OtaUpdateManager.obtain(directory)); }
+            catch (Exception unavailable) { System.err.println("HaiPro OTA unavailable: " + unavailable.getMessage()); }
         } catch (Exception unavailable) {
             System.err.println("HaiPro work items unavailable: " + unavailable.getMessage());
             return;
@@ -106,6 +110,21 @@ final class HaiproControl {
         if (value == null) return;
         try { value.remote.pollDue(value.publisher); }
         catch (Exception failure) { System.err.println("HaiPro remote poll: " + failure.getMessage()); }
+        OtaUpdateManager ota = value.ota;
+        try { if (ota != null) ota.retryReport(); }
+        catch (Exception failure) { System.err.println("HaiPro OTA report: " + failure.getMessage()); }
+    }
+
+    /**
+     * Connects the hot-update engine to the remote bridge both ways: an `ota.apply` event a configured node
+     * sent (verified, first seen) reaches {@link OtaUpdateManager#onRemoteEvent}, and the push result goes
+     * back to that node as an {@link OtaUpdateManager#REPORT_TASK} dispatch.
+     */
+    void attachOta(OtaUpdateManager manager) {
+        ota = manager;
+        remote.setEventHook(manager::onRemoteEvent);
+        manager.setReporter((nodeId, result) -> remote.dispatch(new JSONObject().put("nodeId", nodeId)
+                .put("task", OtaUpdateManager.REPORT_TASK).put("input", result)));
     }
 
     static HaiproControl shared() throws IOException {
@@ -170,6 +189,11 @@ final class HaiproControl {
             case "remote/events/poll": return remote.poll(spec, publisher);
             case "brief/context": return brief(spec);
             default: break;
+        }
+        if (action.startsWith("ota/")) {
+            OtaUpdateManager manager = ota;
+            if (manager == null) throw new IllegalStateException("OTA_UNAVAILABLE");
+            return manager.control(action, spec);
         }
         if (action.startsWith("assets/")) {
             PersonalAssetStore store = assets;

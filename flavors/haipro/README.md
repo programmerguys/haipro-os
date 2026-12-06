@@ -25,6 +25,8 @@ HaiPro OS 是基于开源 [Taku OS](https://github.com/Taku-OS/taku-os) 构建�
 | [`miniapps/focus-timer.html`](miniapps/focus-timer.html) | Phase 3：内置示例小工具（黑白极简专注计时器，用 `haipro.storage` 持久化记录） |
 | [`brief/`](brief/README.md) | Phase 3：晨间简报的可配置定义 `daily-brief.json` 与校验/渲染脚本 `brief.py` |
 | [`tests/test_daily_brief.py`](tests/test_daily_brief.py) | 晨间简报定义校验与绑定渲染测试 |
+| [`ota/`](ota/README.md) | 双向无感热更：`ota-publish.py`（签名清单）、`ota-serve.py`（只读分发）、`ota-push.py`（远程推送 `ota.apply` 并等回报）；手机端 `OtaUpdateManager`（`ota/config|check|apply|status`，15 秒看门狗自动回滚） |
+| [`tests/test_ota.py`](tests/test_ota.py) | 热更发布/签名/验签、篡改与 SHA-256 拒绝、只读分发、推送与回报测试（与 `HaiproOtaTest.java` 共享 HMAC 向量） |
 | [`../../system/assistant/assets/skills/haipro-personal-workflow/SKILL.md`](../../system/assistant/assets/skills/haipro-personal-workflow/SKILL.md) | 预装的个人助理工作流技能 |
 
 ## 运行 `apply-flavor.py`
