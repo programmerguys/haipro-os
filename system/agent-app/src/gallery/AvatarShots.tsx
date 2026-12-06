@@ -30,7 +30,7 @@ export function AvatarShot({expression, language}: {expression: string; language
   const one = (AVATAR_EXPRESSIONS as readonly string[]).includes(expression) ? expression as AvatarExpression : null;
   if (one) return <View style={styles.titleRow}>
     <TakuBotAvatar state="working" expression={one} size={40} badge={false}/>
-    <AvatarBubble mood={SAMPLE[one]} language={language} top={56}/>
+    <AvatarBubble mood={SAMPLE[one]} language={language} top={50}/>
   </View>;
   return <ScrollView style={styles.page} contentContainerStyle={styles.grid}>
     {AVATAR_EXPRESSIONS.map(name => <View key={name} testID={`avatar-shot-${name}`} style={styles.cell}>
@@ -50,6 +50,6 @@ const styles = themedStyles(() => StyleSheet.create({
   cell: {width: 200, alignItems: 'center', gap: 8, paddingVertical: 12},
   faces: {flexDirection: 'row', alignItems: 'flex-end', gap: 12},
   name: {color: chatColors.textTertiary},
-  bubbleSlot: {height: 30, alignSelf: 'stretch'},
+  bubbleSlot: {height: 36, alignSelf: 'stretch'},
   titleRow: {flex: 1, alignItems: 'center', paddingTop: 8, backgroundColor: chatColors.backdropFallback},
 }));

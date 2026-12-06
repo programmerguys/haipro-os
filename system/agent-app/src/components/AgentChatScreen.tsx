@@ -43,16 +43,16 @@ import {DictationBar} from './DictationBar';
 import {ChatSidebar} from '../chat/ChatSidebar';
 import {addChatBack, type ChatBackControls} from '../chat/chatBack';
 import {TakuBotAvatar, type TakuBotState} from '../chat/TakuBotAvatar';
-import {AvatarBubble, useAvatarMood} from '../chat/AvatarBubble';
+import {AVATAR_BUBBLE_ROOM, AvatarBubble, useAvatarMood} from '../chat/AvatarBubble';
+import {avatarLanguage, avatarLineText} from '../chat/avatarExpression';
 import {takuBotState} from '../chat/takuBotState';
 import {PanelContextChip, PanelEditPrompt, usePanelTitle} from '../chat/PanelEditing';
-import {TaskStrip, taskStatusLabel} from '../chat/TaskStrip';
+import {TaskStrip} from '../chat/TaskStrip';
 import {SentImage} from '../chat/SentImage';
-import {TaskCard, TaskDoneCard} from '../chat/TaskCard';
 import {ProposalCard} from '../chat/ProposalCard';
 import {EventWakeMarker} from '../chat/EventWakeMarker';
 import {isMainConversation, partitionThreads} from '../model/singleChat';
-import {DRAWER_TASKS, STRIP_TASKS, pinnedTaskEnters, pinnedTasks, taskCards} from '../model/taskStatus';
+import {DRAWER_TASKS, STRIP_TASKS, pinnedTaskEnters, pinnedTasks} from '../model/taskStatus';
 import {useTaskStatuses} from '../hooks/useTaskStatuses';
 import {useProactiveProposals} from '../hooks/useProactiveProposals';
 import {proposalsFor} from '../model/proactiveEvents';
@@ -540,7 +540,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const mainBotState: TakuBotState = takuBotState({isMainChat, running: !!props.session?.running, listed: mainThread,
     live: followMain ? tasks.board.states[mainId]?.status : undefined});
   const pinned = useMemo(() => pinnedTasks(taskThreads, tasks.board), [taskThreads, tasks.board]);
-  // A followed Task that stops working may have left an unread reply: its card needs the list's word.
+  // A followed Task that stops working may have left an unread reply: the drawer needs the list's word.
   // So does TAKU followed from a Task's page, once the turn the list saw working has ended.
   const finishedTasks = followedTasks.filter(id => ['done', 'failed'].includes(tasks.board.states[id]?.status ?? '')
     && (id !== mainThread?.id || !!mainThread.working)).join(',');
@@ -624,10 +624,10 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   // The 2-1 greeting opens the conversation, unless it is still loading or its history is unknown.
   // Issue #32 C2: the greeting is the empty state of a new conversation, not a line above messages.
   const greeting = visibleBlocks.length === 0 && !!newConversation && !props.panelTarget;
-  // The Task row and the Task cards belong to TAKU's own page only.
+  // The Task row belongs to TAKU's own page only. Tasks have no cards in the conversation: one at work
+  // (or waiting on the user) is a capsule in the row, a finished one is in the drawer's list.
   const onMainPage = isMainChat && !live.active;
   const stripShown = onMainPage && pinned.length > 0;
-  const cards = onMainPage ? taskCards(taskThreads, tasks.board, {allowOnce: t('allowOnce'), decline: t('decline')}) : [];
   // Proposals show on the page of the conversation they would wake; TAKU's own page gathers them all.
   const proposals = useMemo(() => live.active ? [] : proposalsFor(proactive.board.views, {threadId: sessionId, main: isMainChat}),
     [live.active, proactive.board.views, sessionId, isMainChat]);
@@ -647,8 +647,13 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   };
   // Where the conversation starts: under the title row, and under the Task row when it shows.
   const contentTop = headerBottom + (stripShown ? chatMetrics.strip : 0);
+  // TAKU's first-person line under its face speaks the conversation's language, before the phone's.
+  // While it shows, the conversation starts below it, so its words never sit on a message.
+  const bubbleLanguage = avatarLanguage(blocks, language);
+  const bubbleShown = onMainPage && !banner && !!avatarLineText(avatarMood, bubbleLanguage);
+  const bubbleRoom = bubbleShown ? AVATAR_BUBBLE_ROOM : 0;
   // The conversation starts under the banner at whatever height it has, never beneath it.
-  const listTopPadding = contentTop + (banner ? Math.max(errorHeight, 56) : 0);
+  const listTopPadding = contentTop + (banner ? Math.max(errorHeight, 56) : bubbleRoom);
   // Layout effects run before the passive effect that binds a sent message and before its rAF re-pin.
   useLayoutEffect(() => { pinGeometry.current = {blocks: visibleBlocks, topPadding: listTopPadding}; }, [visibleBlocks, listTopPadding]);
   const pinnedTurn = useMemo(() => findPinnedTurn(visibleBlocks, scrollState.anchor), [visibleBlocks, scrollState.anchor]);
@@ -671,20 +676,21 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       if (scrollStateRef.current.mode === 'pinned' && !scrollIntent.current.byUser) applyScrollEffect('toPinAnimated');
     });
   }, [scrollState.pendingSend, visibleBlocks, dispatchScroll, applyScrollEffect]);
-  // The Task row appearing or leaving moves the conversation by its height. While the user reads
-  // history on the same page, the list moves with it so the line under their eyes stays put.
+  // The Task row or the bubble appearing or leaving moves the conversation by its height. While the
+  // user reads history on the same page, the list moves with it so the line under their eyes stays put.
   // (Following re-applies the content end and a pinned turn re-aligns to the new top by themselves.)
-  const stripLayout = useRef({viewKey, shown: stripShown});
+  const topRoom = (stripShown ? chatMetrics.strip : 0) + bubbleRoom;
+  const topLayout = useRef({viewKey, room: topRoom});
   useEffect(() => {
-    const previous = stripLayout.current;
-    stripLayout.current = {viewKey, shown: stripShown};
+    const previous = topLayout.current;
+    topLayout.current = {viewKey, room: topRoom};
     const position = positions.current[viewKey];
-    if (previous.viewKey !== viewKey || previous.shown === stripShown || scrollStateRef.current.mode !== 'browsing' || !position || position.follow) return;
-    const y = Math.max(0, position.y + (stripShown ? chatMetrics.strip : -chatMetrics.strip));
+    if (previous.viewKey !== viewKey || previous.room === topRoom || scrollStateRef.current.mode !== 'browsing' || !position || position.follow) return;
+    const y = Math.max(0, position.y + topRoom - previous.room);
     positions.current[viewKey] = {y, follow: false};
     scrollIntent.current = createScrollIntent();
     scroll.current?.scrollToOffset({offset: y, animated: false});
-  }, [stripShown, viewKey]);
+  }, [topRoom, viewKey]);
   // The title row names where the user is: TAKU, or the open Task ("New task" until the runtime names it, side task 1725:5703).
   const pageTitle = live.active ? ct('liveTalk') : isMainChat ? chatTitle
     : props.session?.title || props.threads.find(thread => thread.id === props.draftSessionId)?.title || ct('newTask');
@@ -738,7 +744,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     if (props.onSelectMainChat) props.onSelectMainChat();
     else if (mainThread) props.onSelectThread(mainThread.id);
   };
-  // BUG-0062: a Task opened from TAKU's own page (its card, the pinned row) leads back to TAKU from
+  // BUG-0062: a Task opened from TAKU's own page (its pinned capsule) leads back to TAKU from
   // its title row; one opened from the Task list, or from outside the chat (island, Feed, a Panel),
   // keeps the menu, one tap back to that list. The mark names the Task and the outside open it
   // came after, so any other way in clears it.
@@ -878,7 +884,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     return () => back.remove();
   }, [attachMenu, mentionKey, dismissedMention]);
   const [replyMenu, setReplyMenu] = useState<ReplyMenuTarget | null>(null);
-  // Long press on a message, a reply (a generated card among them) or a task card: Quote / Copy / Select.
+  // Long press on a message or a reply (a generated card among them): Quote / Copy / Select.
   const openItemMenu = (item: Omit<ReplyMenuTarget, 'x' | 'y' | 'width' | 'height' | 'threadId'>, view: ViewHandle) => {
     void Haptics.performAndroidHapticsAsync(Haptics.AndroidHaptics.Long_Press).catch(() => {});
     view.measureInWindow((x, y, width, height) => setReplyMenu({...item, threadId: props.draftSessionId, x, y, width, height}));
@@ -895,8 +901,6 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     void pinCardToPanels(id).then(() => { if (Platform.OS === 'android') ToastAndroid.show(ct('pinned'), ToastAndroid.SHORT); },
       () => { if (Platform.OS === 'android') ToastAndroid.show(ct('panelActionFailed'), ToastAndroid.SHORT); });
   };
-  const openTaskMenu = (thread: {id: string; title: string}, text: string, view: ViewHandle) =>
-    openItemMenu({id: thread.id, text: text || thread.title, kind: 'task', title: thread.title || ct('task')}, view);
   const quoteItem = (target: ReplyMenuTarget) => {
     // Quote ids are the item's own id in the runtime's id alphabet.
     const id = target.id.replace(/[^A-Za-z0-9_.:/@-]/g, '_').slice(0, 200) || 'item';
@@ -995,10 +999,11 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     {shouldShowLiveLight(live.active) && <VoiceEffect kind="light" target="live" level={liveLevel}
       style={liveLightStyle(dimensions.width)}/>}
     {/* The conversation runs under the title row and the composer; both edges blur and fade. Under
-        the Task row it is gone by the capsules' lower edge, so a message never shows through them.
+        the Task row and TAKU's bubble it is gone by their lower edge, so a message never shows through them.
         Both backgrounds use the same bands: the light one's (full only at the screen's very top,
         σ 12) left text legible under the title (it read as no blur at all). */}
-    <EdgeBlur style={StyleSheet.absoluteFill} topSharp={contentTop + (stripShown ? 12 : 0)} topFull={stripShown ? contentTop - 8 : insets.top}
+    <EdgeBlur style={StyleSheet.absoluteFill} topSharp={contentTop + bubbleRoom + (stripShown || bubbleShown ? 12 : 0)}
+      topFull={stripShown || bubbleShown ? contentTop + bubbleRoom - 8 : insets.top}
       bottomSharp={composerTop} bottomFull={hostHeight - space.bottom}
       sigma={chatBlur.chromeSigma} fade uniformSigma={replyMenu ? chatBlur.menuSigma : 0}
       glass={voice ? null : attachOpen && attachFrame ? {...attachFrame, radius: ATTACH_MENU_RADIUS, sigma: chatBlur.glassSigma}
@@ -1072,16 +1077,6 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       }}>
       {!!props.workspaceError && <Label role="meta" style={styles.secondary}>{props.workspaceError}</Label>}
       {workspaces.map(workspace => <WorkspaceCard key={`${workspace.screenKey}/${workspace.generation}`} workspace={workspace} language={language} onPress={() => props.onOpenWorkspace(workspace)}/>)}
-      {cards.map(card => card.status === 'done'
-        ? <TaskDoneCard key={card.thread.id} language={language} threadId={card.thread.id} title={card.thread.title || ct('task')}
-          summary={card.thread.lastReplyText} onView={() => selectTaskThread(card.thread.id, true)}
-          onLongPress={view => openTaskMenu({id: card.thread.id, title: card.thread.title || ct('task')}, card.thread.lastReplyText, view)}/>
-        : <TaskCard key={card.thread.id} language={language} threadId={card.thread.id} title={card.thread.title || ct('task')}
-        status={card.status} askedKey={card.decision?.key ?? ''} prompt={card.decision?.prompt ?? ''} options={card.decision?.options ?? []} answer={card.answer}
-        onChoose={option => tasks.answer(card.thread.id, card.decision?.key ?? '', option.label, option.response)}
-        onView={() => selectTaskThread(card.thread.id, true)}
-        onLongPress={view => openTaskMenu({id: card.thread.id, title: card.thread.title || ct('task')},
-          [card.status === 'done' ? '' : taskStatusLabel(card.status, language).text, card.decision?.prompt ?? ''].filter(Boolean).join('\n'), view)}/>)}
       {proposals.map(view => {
         const own = view.threadId === sessionId;
         const thread = own ? undefined : props.threads.find(item => item.id === view.threadId);
@@ -1129,12 +1124,13 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       <Pressable testID="collapse-chat" accessibilityRole="button" accessibilityLabel={ct('collapseToIsland')} onPress={collapseChat} hitSlop={4}
         style={({pressed}) => [styles.headerButton, pressed && styles.headerButtonPressed]}><GlassRim radius={20}/><ChromeIcon name="collapse" size={18}/></Pressable>
     </View>
-    {/* TAKU says what it is doing just under its face, clear of the title-row buttons, the Task strip and the error bar; it takes no touches. */}
-    {isMainChat && !live.active && !banner && <AvatarBubble mood={avatarMood} language={language} top={contentTop + 6}/>}
+    {/* TAKU says what it is doing just under its face, on a solid capsule clear of the title-row buttons, the Task strip,
+        the error bar and the conversation (which starts below it); it takes no touches. */}
+    {onMainPage && !banner && <AvatarBubble mood={avatarMood} language={bubbleLanguage} top={contentTop}/>}
     {/* A capsule enters its Task's conversation in one tap; the chevron leads back to TAKU. */}
     {stripShown && <TaskStrip language={language} top={headerBottom}
       onOpen={id => { if (pinnedTaskEnters(id, sessionId)) selectTaskThread(id, true); }}
-      tasks={pinned.map(item => ({id: item.thread.id, title: item.thread.title || ct('newTask'), ...(item.step ? {step: item.step} : {})}))}/>}
+      tasks={pinned.map(item => ({id: item.thread.id, title: item.thread.title || ct('newTask'), status: item.status, ...(item.step ? {step: item.step} : {})}))}/>}
     {!!banner && <View style={[styles.errorBar, {top: contentTop}]} onLayout={event => setErrorHeight(event.nativeEvent.layout.height)}>
       <View style={styles.error}>
         <Label role="meta" accessibilityLiveRegion="polite" numberOfLines={banner.detail && !errorExpanded ? 2 : undefined} style={styles.errorText}>{banner.summary}</Label>

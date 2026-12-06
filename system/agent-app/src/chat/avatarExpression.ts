@@ -53,6 +53,27 @@ const SUBJECT_LINES: Record<Language, Partial<Record<AvatarLine, string>>> = {
 /** File names longer than this keep their start and extension around an ellipsis. */
 export const SUBJECT_MAX = 18;
 
+const CHINESE = /[\u3400-\u9fff]/;
+const blockText = (block: MessageBlock) => block.text || block.parts.map(part => part.text).join('');
+
+/**
+ * The language the bubble speaks: the conversation's, before the phone's. People often keep the phone
+ * in English and chat in Chinese, so Chinese in the newest message or the newest reply (each the latest
+ * one with any text) makes the bubble Chinese; with none, it follows [fallback], the app's language.
+ */
+export function avatarLanguage(blocks: readonly Pick<MessageBlock, 'role' | 'text' | 'parts'>[], fallback: Language): Language {
+  let user = false, assistant = false;
+  for (let i = blocks.length - 1; i >= 0 && !(user && assistant); i--) {
+    const block = blocks[i];
+    if (block.role === 'user' ? user : assistant) continue;
+    const text = blockText(block as MessageBlock);
+    if (!text.trim()) continue;
+    if (CHINESE.test(text)) return 'zh';
+    if (block.role === 'user') user = true; else assistant = true;
+  }
+  return fallback;
+}
+
 /** The bubble's text, or '' when the bubble should fold away. */
 export function avatarLineText(mood: AvatarMood, language: Language): string {
   if (!mood.line) return '';

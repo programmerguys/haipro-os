@@ -3,9 +3,10 @@
  * capsule for each Task at work, newest first, with its name and what it is doing now ("Searching a
  * hotel"), scrolling sideways. As the row runs off either side of the screen it passes through the
  * Home feed's edge lens (EdgeBlur `refraction`): magnified slightly, its colours split, softened.
- * A capsule opens its Task. A Task that needs a decision or has finished leaves the row for a card
- * in the stream. It shows only what the status board read from the native threads; with no Task at
- * work there is no row.
+ * A capsule opens its Task. A Task waiting on the user keeps its capsule, its second line saying so
+ * in the attention colour; a finished Task leaves the row (the drawer lists it), and nothing about it
+ * is drawn in the conversation. It shows only what the status board read from the native threads;
+ * with no Task at work there is no row.
  */
 import React, {useEffect, useState} from 'react';
 import {Animated, Pressable, ScrollView, StyleSheet, Text, View} from 'react-native';
@@ -22,10 +23,12 @@ import type {LiveTaskStatus, TaskStep} from '../model/taskStatus';
 export interface TaskCapsule {
   id: string;
   title: string;
+  /** Absent: working. */
+  status?: LiveTaskStatus;
   step?: TaskStep;
 }
 
-/** The status word and its colour, shared by the sidebar and the cards. */
+/** The status word and its colour, shared by the sidebar and the capsules. */
 export function taskStatusLabel(status: LiveTaskStatus, language: 'en' | 'zh'): {text: string; color: string} {
   const t = chatText(language);
   return status === 'needsYou' ? {text: t('needsYou'), color: chatColors.statusAttention}
@@ -54,15 +57,17 @@ export function TaskStrip({tasks, language, top, onOpen}: {
       <ScrollView testID="task-strip" horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled"
         accessibilityLabel={t('activeTasks')} contentContainerStyle={styles.content}>
         {tasks.map(task => {
-          const step = stepText(task.step, key => app(key as TextKey));
+          const waiting = task.status === 'needsYou';
+          const step = waiting ? taskStatusLabel('needsYou', language).text : stepText(task.step, key => app(key as TextKey));
+          const stepColor = waiting ? chatColors.statusAttention : chatColors.placeholder;
           return <Pressable key={task.id} testID={`task-capsule-${task.id}`} accessibilityRole="button"
             accessibilityLabel={`${task.title}, ${step}`} onPress={() => onOpen(task.id)}
             style={({pressed}) => [styles.capsule, pressed && styles.pressed]}>
             <GlassRim radius={16}/>
             <Text numberOfLines={1} style={[chatType.bodyLgMedium(containsChinese(task.title)), styles.title]}>{task.title}</Text>
             <View style={styles.stepRow}>
-              <ChromeIcon name={stepIcon(task.step)} size={14} color={chatColors.placeholder}/>
-              <Text numberOfLines={1} style={[chatType.bodySm(containsChinese(step)), styles.step]}>{step}</Text>
+              <ChromeIcon name={stepIcon(task.step)} size={14} color={stepColor}/>
+              <Text numberOfLines={1} style={[chatType.bodySm(containsChinese(step)), styles.step, {color: stepColor}]}>{step}</Text>
             </View>
           </Pressable>;
         })}

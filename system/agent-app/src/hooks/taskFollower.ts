@@ -1,17 +1,14 @@
 /**
- * Follows the Tasks TAKU's main page shows: reads each one's status in turn through the gateway,
- * keeps the board the capsules, the drawer and the cards are drawn from, and carries a choice
- * made in the main stream to that Task. It reads and answers; it never starts, stops or resends
- * anything, and it holds no state the native thread does not already have. Free of React.
+ * Follows the Tasks TAKU's main page shows: reads each one's status in turn through the gateway and
+ * keeps the board the capsules and the drawer are drawn from. It only reads; it never starts, stops,
+ * answers or resends anything, and it holds no state the native thread does not already have.
+ * Free of React.
  */
-import type {Json} from '../model/session.ts';
-import {applyTaskState, emptyTaskBoard, markAnswered, pollDelay, retainTasks, roundTasks, taskState, type TaskBoard, type TaskState} from '../model/taskStatus.ts';
+import {applyTaskState, emptyTaskBoard, pollDelay, retainTasks, roundTasks, taskState, type TaskBoard, type TaskState} from '../model/taskStatus.ts';
 
 export interface TaskFollowerHost {
   /** The gateway's status-only read of one thread (`readSession {threadId, statusOnly:true}`). */
   read: (threadId: string) => Promise<unknown>;
-  /** The gateway's `answer` for one pending request of that thread. */
-  answer: (threadId: string, key: string, response: Json) => Promise<unknown>;
   /** Called with every board that differs from the last one. */
   publish: (board: TaskBoard) => void;
   /** Timers, replaceable in tests. */
@@ -26,11 +23,6 @@ export interface TaskFollower {
   stop(): void;
   /** The open conversation's own state, which the chat already follows live. */
   observe(id: string, state: TaskState | null): void;
-  /**
-   * Sends the user's choice to the Task's pending request. Resolves true once the gateway
-   * accepted it; the Task is read again either way, so the board shows what is actually true.
-   */
-  answer(id: string, key: string, label: string, response: Json): Promise<boolean>;
 }
 
 export function createTaskFollower(host: TaskFollowerHost): TaskFollower {
@@ -100,20 +92,6 @@ export function createTaskFollower(host: TaskFollowerHost): TaskFollower {
       if (!ids.includes(id)) return;
       ticketFor(id);
       publish(applyTaskState(board, id, state));
-    },
-    async answer(id, key, label, response) {
-      let accepted = true;
-      try { await host.answer(id, key, response); } catch { accepted = false; }
-      if (accepted && ids.includes(id)) {
-        // The broker consumed the answer with its request, so that request is gone and the turn
-        // that asked goes on. The read below confirms it.
-        const remaining = (board.states[id]?.questions ?? []).filter(question => question.key !== key);
-        ticketFor(id);
-        publish(applyTaskState(markAnswered(board, id, label), id,
-          {status: remaining.length ? 'needsYou' : 'inProgress', questions: remaining}));
-      }
-      await read(id);
-      return accepted;
     },
   };
 }
