@@ -7,6 +7,7 @@ import org.json.JSONObject;
 public final class ThreadActivityTest {
     private static final String A = "0f0e0d0c-0b0a-4908-8706-050403020100";
     private static final String B = "1f0e0d0c-0b0a-4908-8706-050403020100";
+    private static final String C = "2f0e0d0c-0b0a-4908-8706-050403020100";
 
     private static void check(boolean ok, String what) {
         if (!ok) throw new AssertionError(what);
@@ -15,6 +16,14 @@ public final class ThreadActivityTest {
     private static JSONObject user(String thread, String text) throws Exception {
         return new JSONObject().put("threadId", thread).put("item", new JSONObject().put("type", "userMessage")
                 .put("content", new JSONArray().put(new JSONObject().put("type", "text").put("text", text))));
+    }
+
+    /** agy's turn/started (AgyAcpRuntime.Turn#started): the user's message rides only in the turn's items. */
+    private static JSONObject agyStarted(String thread, String text) throws Exception {
+        JSONObject user = new JSONObject().put("id", "t-user").put("type", "userMessage")
+                .put("content", new JSONArray().put(new JSONObject().put("type", "text").put("text", text)));
+        return new JSONObject().put("threadId", thread)
+                .put("turn", new JSONObject().put("id", "t").put("status", "inProgress").put("items", new JSONArray().put(user)));
     }
 
     private static JSONObject turn(String thread, String status) throws Exception {
@@ -180,6 +189,19 @@ public final class ThreadActivityTest {
             ThreadActivity.event("turn/completed", turn(A, "completed"), false, 6, "More");
             jobs.submit(() -> { }).get();
             check(inputs.size() == 1, "later rounds never ask again");
+            // agy (the default runtime) never sends item/completed for the user's message.
+            ThreadActivity.event("turn/started", agyStarted(C, "下周去杭州玩两天，推荐三个景点"), false, 7);
+            ThreadActivity.event("turn/started", agyStarted(C, "再加一个夜景"), false, 8);
+            ThreadActivity.event("item/completed", user(C, "再加一个夜景"), false, 9);
+            JSONObject agy = ThreadActivity.STORE.read(C);
+            check("下周去杭州玩两天，推荐三个景点".equals(agy.optString("firstUserText")) && "再加一个夜景".equals(agy.optString("lastUserText")),
+                    "agy's turn/started records the first and latest request: " + agy);
+            check("再加一个夜景".equals(row(C).optString("lastUserText")), "and the list shows agy's latest request");
+            ThreadActivity.event("turn/completed", turn(C, "completed"), false, 10, "九溪烟树、浴鹄湾、北山街");
+            for (int i = 0; i < 200 && titles.inFlight(C); i++) Thread.sleep(10);
+            jobs.submit(() -> { }).get();
+            check(applied.contains(C + "=Kyoto travel plan") && inputs.size() == 2 && inputs.get(1).contains("下周去杭州"),
+                    "an agy conversation is named after its first round: " + applied);
             ThreadActivity.titleSetByUser(B);
             check(ThreadActivity.STORE.read(B).optBoolean("titleLocked"), "a rename by hand locks the title");
         } finally {
