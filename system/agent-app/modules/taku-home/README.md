@@ -615,14 +615,6 @@ content call --uri $A --method assistant/voice-cancel
   identity through cancellation, so old cleanup cannot stop or deliver into a newer recording.
   Starting one recorder cancels the other because the Engine owns one microphone lease.
 
-* **Keyboard**: the frames show a neutral keyboard (Main/Canvas #E3E3E3, white keys r6,
-  Surface/Secondary #F1F1F3 function keys, #1B1B1B accent keys). The preinstalled Taku IME's
-  `TakuLight` theme is warm (#F4F1EB / #FFFDFA keys, brand-orange accent, radius 10), so it
-  clashes next to the cool frost and field. Recommended: retune `TakuLight` in
-  `system/inputmethod/patches/0001-taku-inputmethod.patch` to those values (radius 6, accent
-  #1B1B1B) in its own IME release; it is a signed, hash-locked artifact (`rom-input-lock.json`),
-  so it is not changed here.
-
 ## Design notes
 
 * All desktop pages share the existing wallpaper drawn once behind the pager. The wallpaper

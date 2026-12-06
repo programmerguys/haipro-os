@@ -15,4 +15,5 @@
  <instrumentation android:name="org.agentos.memory.GatewayBoundaryTests" android:targetPackage="org.agentos.memorytests"/>
  <instrumentation android:name="org.agentos.memory.SharedAiClientTests" android:targetPackage="org.agentos.memorytests"/>
  <instrumentation android:name="org.agentos.memory.OpenAccessQueryTests" android:targetPackage="org.agentos.memorytests"/>
+ <instrumentation android:name="org.agentos.memorytests.UiProbe" android:targetPackage="org.agentos.memorytests"/>
 </manifest>

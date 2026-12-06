@@ -46,14 +46,13 @@ public final class SystemAiProvider extends ContentProvider {
     String[] packages=getContext().getPackageManager().getPackagesForUid(uid);if(packages==null||packages.length!=1)throw new SecurityException("AI caller identity is ambiguous");
     String pkg=packages[0];consumer=pkg;
     if(pkg.equals("org.agentos.memory")&&getContext().getPackageManager().checkSignatures(pkg,getContext().getPackageName())==android.content.pm.PackageManager.SIGNATURE_MATCH)consumer="memory";
-    if(pkg.equals("org.agentos.inputmethod"))for(String digest:getContext().getResources().getStringArray(R.array.ime_reply_signers)){byte[] cert=new byte[digest.length()/2];for(int i=0;i<cert.length;i++)cert[i]=(byte)Integer.parseInt(digest.substring(i*2,i*2+2),16);if(getContext().getPackageManager().hasSigningCertificate(pkg,cert,android.content.pm.PackageManager.CERT_INPUT_SHA256))consumer="ime";}
-    if(!consumer.equals("memory")&&!consumer.equals("ime")&&!AppPermissionProvider.isAllowedLocal(getContext(),uid,AppPermissionCatalog.SCOPE_TAKU_CONTROL))
+    if(!consumer.equals("memory")&&!AppPermissionProvider.isAllowedLocal(getContext(),uid,AppPermissionCatalog.SCOPE_TAKU_CONTROL))
      throw new SecurityException("PERMISSION_DENIED");
    }
    JSONObject request=new JSONObject().put("op","systemAi").put("action",action).put("consumer",consumer);
    for(String key:new String[]{"role","model","prompt","image"})if(source.has(key))request.put(key,source.get(key));
    if(action.equals("configure"))request.put("patch",source.getJSONObject("patch"));
-   if(!consumer.equals("ime")&&!consumer.equals("memory"))request.remove("model");
+   if(!consumer.equals("memory"))request.remove("model");
    long token=Binder.clearCallingIdentity();try{
     if(!action.equals("configure"))NativeClient.exchange(new JSONObject().put("op","systemAi").put("action","register").put("consumer",consumer));
     JSONObject result=NativeClient.exchange(request);

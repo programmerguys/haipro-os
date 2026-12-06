@@ -158,8 +158,6 @@ class BuilderIsolation(unittest.TestCase):
             'image/apply-build-workarounds.py': (ROOT / 'image/apply-build-workarounds.py').read_text(),
             'image/runtime-assets.lock.json': '{"assets": []}',
             'system/assistant/markdown-dependencies.json': '{"assets": []}',
-            'system/inputmethod/rom-input-lock.json': json.dumps({'sourceInputs': {}, 'path': 'out/fixture-ime.apk', 'sha256': hashlib.sha256(b'fixture IME').hexdigest(), 'jni': []}),
-            'out/fixture-ime.apk': 'fixture IME',
             'system/audio-engine/rom-input-lock.json': json.dumps({'sourceInputs': {'scripts/audio-build-fixture.sh': hashlib.sha256(b'audio compiler input').hexdigest()}, 'assets': [{'path': 'system/audio-engine/prebuilt/models/fixture.onnx', 'sha256': hashlib.sha256(b'audio model').hexdigest()}]}),
             'system/audio-engine/prebuilt/models/fixture.onnx': 'audio model',
             'tooling/app-kit/apk-shell/src/org/agentos/runtime/AppApiClient.java': 'package org.agentos.runtime;',

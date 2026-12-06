@@ -8,21 +8,16 @@ from pathlib import Path
 import re
 import shlex
 import subprocess
-import xml.etree.ElementTree as ET
 
 AI_FILE = '/data/local/agentos/ai/settings.json'
-IME_FILE = '/data/user/0/org.agentos.inputmethod/shared_prefs/taku-ai-replies.xml'
 ACCOUNT_FILE = '/data/local/agentos/home/.codex/auth.json'
-PACKAGES = ['org.agentos.inputmethod', 'org.agentos.assistant', 'org.agentos.memory']
+PACKAGES = ['org.agentos.assistant', 'org.agentos.memory']
 MEMORY_KEYS = ['followsSystem', 'modelOverride', 'model', 'enabled', 'analysisEnabled',
                'queryEnabled', 'proactive', 'sources', 'retentionDays']
 
 
 def settings(sh):
     config = json.loads(sh('cat', AI_FILE))
-    ime = {n.get('name'): (sorted(c.text for c in n) if n.tag == 'set' else
-           n.get('value') if n.tag == 'boolean' else n.text or '')
-           for n in ET.fromstring(sh('cat', IME_FILE))}
     reply = sh('content', 'call', '--user', '0', '--uri', 'content://org.agentos.memory',
                '--method', 'status', '--arg', '{}')
     data, _ = json.JSONDecoder().raw_decode(reply[reply.index('result=') + 7:])
@@ -34,7 +29,6 @@ def settings(sh):
         'selinux': sh('getenforce'),
         'defaultIme': sh('settings', 'get', 'secure', 'default_input_method'),
         'systemAi': {k: config[k] for k in ['enabled', 'textModel', 'imageModel', 'apps']},
-        'imeAi': {k: ime.get(k) for k in ['enabled', 'model', 'apps']},
         'memory': {k: data['result'][k] for k in MEMORY_KEYS},
         'systemAiFilePermissions': sh('stat', '-c', '%u:%g:%a', AI_FILE),
         'systemAiDirectoryPermissions': sh('stat', '-c', '%u:%g:%a', '/data/local/agentos/ai'),

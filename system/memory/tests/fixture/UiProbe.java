@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
-package org.agentos.inputmethod.probe;
+package org.agentos.memorytests;
 
 import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.Activity;
@@ -12,7 +12,7 @@ import android.view.accessibility.AccessibilityWindowInfo;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** Read-only synthetic-emulator probe. Include the IME window, not just the active app. */
+/** Read-only accessibility probe for shared settings and Memory device tests. */
 public final class UiProbe extends Instrumentation {
     @Override public void onCreate(Bundle arguments) { super.onCreate(arguments); start(); }
     @Override public void onStart() {

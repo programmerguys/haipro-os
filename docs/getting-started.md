@@ -66,7 +66,7 @@ npm run build:android -- --with-diagnostics
 | App-kit shell | `tooling/app-kit/apk-shell/out/dex/classes.dex` |
 | Optional diagnostics | `tooling/diagnostics/out/diagnostics.jar` |
 
-This entry point does not build the React Native UI, plugins or the input method. Build the input method with `npm run build:inputmethod`; it additionally requires JDK 21, Build Tools `36.1.0`, Android NDK (`28.0.13004108`), CMake (`3.31.6`), host gettext (`msgfmt`) and `extra-cmake-modules` (see [system/inputmethod/README.md](../system/inputmethod/README.md)). To rebuild one native component, call its own `build.sh`.
+This entry point does not build the React Native UI or plugins. To rebuild one native component, call its own `build.sh`.
 
 The first build downloads Markdown dependencies, the Memory vector model and ONNX dependencies, and the public AOSP test signing keys, so it needs network access. The test keys are cached in `out/development-signing/` and are not a production identity.
 

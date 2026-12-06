@@ -26,14 +26,15 @@ for name,target in targets.items():
  if any(len(l.split())>4 and l.split()[4]==target for l in mounts):sh('umount',target)
  sh('mount','--bind',stage+'/'+name,target)
 sh('mount','-o','remount,bind,suid','/system_ext/bin/magpie');sh('start','taku_magpie');sh('start','taku_broker')
-apps={'org.agentos.assistant':root/'system/assistant/out/AgentOSAssistant.apk','org.agentos.inputmethod':root/'out/inputmethod/TakuInputMethod-arm64-v8a.apk','org.agentos.memory':root/'system/memory/out/TakuMemory.apk','org.agentos.memorytests':root/'system/memory/out/tests/TakuMemoryTests.apk','org.agentos.inputmethod.probe':root/'out/inputmethod/probe/probe.apk'}
+apps={'org.agentos.assistant':root/'system/assistant/out/AgentOSAssistant.apk','org.agentos.memory':root/'system/memory/out/TakuMemory.apk','org.agentos.memorytests':root/'system/memory/out/tests/TakuMemoryTests.apk'}
 report={'serial':a.serial,'deployment':'temporary development bind mounts plus APK updates','rebootPersistentRuntime':False,'selinux':sh('getenforce'),'apps':{}}
 for pkg,path in apps.items():
  assert 'Success' in command('install','-r',str(path));installed=sh('pm','path',pkg).splitlines()[0].removeprefix('package:');digest=sh('sha256sum',installed).split()[0];assert digest==hashlib.sha256(path.read_bytes()).hexdigest();report['apps'][pkg]={'sha256':digest};print(pkg+': installed and hash verified',flush=True)
+command('push', str(root/'out/workspaces-device-tests/tests.jar'), '/data/local/tmp/taku-system-ai-probe.jar')
 deadline=time.monotonic()+25;state={}
 while time.monotonic()<deadline:
  try:
-  raw=sh('env','CLASSPATH=/data/local/tmp/taku-ime-native-probe.jar','app_process','/system/bin','org.agentos.tests.NativeSocketProbe','exchange','{"op":"systemAi","action":"read"}');state=json.loads(raw)
+  raw=sh('env','CLASSPATH=/data/local/tmp/taku-system-ai-probe.jar','app_process','/system/bin','org.agentos.tests.NativeSocketProbe','exchange','{"op":"systemAi","action":"read"}');state=json.loads(raw)
   if state.get('connected') and state.get('models'):break
  except Exception:pass
  time.sleep(.4)

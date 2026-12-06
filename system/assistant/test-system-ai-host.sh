@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 source scripts/android-env.sh
 source scripts/compile-jvm.sh
-bash system/assistant/test-ime-replies-host.sh
+bash system/assistant/test-ai-error-host.sh
 out="$PWD/out/system-ai-host"
 rm -rf "$out/classes"
 mkdir -p "$out/classes"
