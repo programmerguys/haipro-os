@@ -48,6 +48,19 @@ is_endpoint() {
         ((10#${BASH_REMATCH[2]} >= 1 && 10#${BASH_REMATCH[2]} <= 65535))
 }
 
+follow_endpoint() {
+    local host=${endpoint%:*} found
+    found=$("$adb_bin" mdns services 2>/dev/null | awk -v host="$host" '
+        $2 == "_adb-tls-connect._tcp" { e = $3; sub(/:[0-9]+$/, "", e); if (e == host) { print $3; exit } }')
+    if [[ -n $found && $found != "$endpoint" ]] && is_endpoint "$found"; then
+        printf 'TLS debugging port moved: %s -> %s\n' "$endpoint" "$found"
+        "$adb_bin" disconnect "$endpoint" >/dev/null 2>&1 || true
+        endpoint=$found
+        target=$found
+        device=("$adb_bin" -s "$target")
+    fi
+}
+
 command -v "$adb_bin" >/dev/null || die 'adb is required.'
 if [[ -n $pair ]]; then
     is_endpoint "$pair" || die 'Expected --pair HOST:PORT.'
@@ -129,14 +142,21 @@ fi
 
 if [[ -n $broker ]]; then
     sha=$(git -C "$root" rev-parse --short HEAD)
-    "${device[@]}" root
+    # Over Wi-Fi adb root times out waiting for the restarted adbd (new
+    # port) and exits 1; the loop below is the real check.
+    "${device[@]}" root || true
     rooted=0
-    for ((attempt=0; attempt<20; attempt++)); do
+    for ((attempt=0; attempt<30; attempt++)); do
         if [[ $("${device[@]}" shell id -u 2>/dev/null) == 0 ]]; then
             rooted=1
             break
         fi
-        if [[ -n $endpoint ]]; then "$adb_bin" connect "$endpoint" >/dev/null 2>&1 || true; fi
+        if [[ -n $endpoint ]]; then
+            # adbd restarts on root and Android gives the TLS service a new
+            # random port, so follow this host's advertised port via mDNS.
+            follow_endpoint
+            "$adb_bin" connect "$endpoint" >/dev/null 2>&1 || true
+        fi
         sleep 1
     done
     ((rooted)) || die 'Root ADB did not return after restart. Check the selected transport.'
