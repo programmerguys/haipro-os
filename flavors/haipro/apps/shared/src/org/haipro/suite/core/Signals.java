@@ -101,28 +101,4 @@ public final class Signals {
             return out;
         } catch (Exception impossible) { throw new IllegalStateException(impossible); }
     }
-
-    /**
-     * The {@code assets/cards/upsert} arguments. A new card sends {@code name} (+ fields); an edit sends its
-     * {@code id} and {@code expectedUpdatedAt}, so a concurrent change is refused ({@code ASSET_CARD_STALE})
-     * rather than overwritten. A non-empty {@code interaction} appends one log entry.
-     */
-    public static JSONObject cardUpsert(String id, long expectedUpdatedAt, String name, String relation, String tags,
-                                        String notes, String interaction) throws IllegalArgumentException {
-        String n = name == null ? "" : name.strip();
-        if (n.isEmpty()) throw new IllegalArgumentException("ASSET_CARD_NAME_REQUIRED");
-        try {
-            JSONObject out = new JSONObject().put("name", n)
-                    .put("relation", relation == null ? "" : relation.strip())
-                    .put("tags", new JSONArray(Fmt.tags(tags)))
-                    .put("notes", notes == null ? "" : notes.strip());
-            if (id != null && !id.isEmpty()) {
-                out.put("id", id);
-                if (expectedUpdatedAt > 0) out.put("expectedUpdatedAt", expectedUpdatedAt);
-            }
-            String said = interaction == null ? "" : interaction.strip();
-            if (!said.isEmpty()) out.put("interaction", new JSONObject().put("summary", said));
-            return out;
-        } catch (Exception impossible) { throw new IllegalStateException(impossible); }
-    }
 }

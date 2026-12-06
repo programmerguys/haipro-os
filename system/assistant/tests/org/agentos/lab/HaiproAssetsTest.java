@@ -168,6 +168,24 @@ public final class HaiproAssetsTest {
         for (int i = 0; i < 21; i++) many.put("t" + i);
         rejects("ASSET_TAGS_INVALID", () -> store.upsertCard(new JSONObject().put("name", "x").put("tags", many)));
         rejects("ASSET_CARD_INTERACTION_INVALID", () -> store.upsertCard(new JSONObject().put("id", "card_1").put("interaction", new JSONObject().put("summary", ""))));
+        // Organization and role, as printed on the card: merged like any field, searchable, empty for old cards.
+        JSONObject printed = store.upsertCard(new JSONObject().put("id", "card_1").put("organization", "Robotics Lab").put("role", "Research lead"));
+        check(printed.getString("organization").equals("Robotics Lab") && printed.getString("role").equals("Research lead")
+                && printed.getString("name").equals("Zhang Min") && printed.getJSONArray("interactions").length() == 2, "Organization and role merge into the card");
+        check(chosen.getString("organization").isEmpty() && chosen.getString("role").isEmpty(), "A new card starts with empty organization and role");
+        JSONArray byFirm = store.searchCards(new JSONObject().put("query", "robotics lab")).getJSONArray("cards");
+        check(byFirm.length() == 1 && byFirm.getJSONObject(0).getString("id").equals("card_1") && byFirm.getJSONObject(0).getInt("score") == 20, "Organization is searched like relation and tags");
+        check(store.searchCards(new JSONObject().put("query", "research")).getJSONArray("cards").length() == 1, "Role is searchable");
+        rejects("ASSET_TEXT_TOO_LONG", () -> store.upsertCard(new JSONObject().put("id", "card_1").put("organization", "o".repeat(PersonalAssetStore.MAX_ORGANIZATION + 1))));
+        rejects("ASSET_FIELD_INVALID", () -> store.upsertCard(new JSONObject().put("id", "card_1").put("role", 7)));
+        Memory legacy = new Memory();
+        legacy.saved = new JSONObject().put("version", 1).put("nextSeq", 2).put("facts", new JSONObject()).put("places", new JSONObject())
+                .put("cards", new JSONObject().put("old", new JSONObject().put("id", "old").put("name", "Old Card").put("relation", "").put("tags", new JSONArray())
+                        .put("channels", new JSONArray()).put("notes", "").put("interactions", new JSONArray()).put("lastInteractionAt", 0).put("createdAt", 1).put("updatedAt", 1)));
+        PersonalAssetStore old = store(legacy);
+        JSONObject oldCard = old.getCard(new JSONObject().put("id", "old")).getJSONObject("card");
+        JSONObject oldRow = old.listCards(new JSONObject()).getJSONArray("cards").getJSONObject(0);
+        check(oldCard.getString("organization").isEmpty() && oldRow.has("role"), "A card stored before organization/role reads them as empty");
         // Interactions are bounded and kept in time order even when entered out of order.
         for (int i = 0; i < 105; i++) store.upsertCard(new JSONObject().put("id", "li-na").put("interaction", new JSONObject().put("at", clock.get() - DAY + i).put("summary", "ping " + i)));
         JSONObject full = store.getCard(new JSONObject().put("id", "li-na")).getJSONObject("card");
@@ -359,6 +377,31 @@ public final class HaiproAssetsTest {
         rejects("UNSUPPORTED_PARAMETER", () -> store.setProfile(new JSONObject().put("profile", new JSONObject().put("displayName", "A").put("email", "a@example.invalid"))));
         rejects("ASSET_TEXT_TOO_LONG", () -> store.setProfile(new JSONObject().put("profile", new JSONObject().put("displayName", "A").put("headline", "h".repeat(PersonalAssetStore.MAX_HEADLINE + 1)))));
         check(store.getProfile(new JSONObject()).getJSONArray("pillars").length() == 2, "A rejected set changes nothing");
+        profileNode();
+    }
+
+    /** assets/profile/node: create or merge one node without resending the others, guarded by the profile's updatedAt. */
+    static void profileNode() throws Exception {
+        Memory memory = new Memory();
+        PersonalAssetStore store = store(memory);
+        store.setProfile(sampleProfile());
+        long version = store.getProfile(new JSONObject()).getLong("updatedAt");
+        tick(1000);
+        JSONObject edited = store.upsertNode(new JSONObject().put("id", "n1").put("summary", "Phone OS, shipped").put("expectedUpdatedAt", version));
+        check(!edited.getBoolean("created") && edited.getJSONObject("node").getString("summary").equals("Phone OS, shipped")
+                && edited.getJSONObject("node").getString("body").equals("Long details") && edited.getJSONObject("node").getString("pillar").equals("craft"), "Node edit merges only the given fields");
+        check(edited.getLong("updatedAt") == clock.get(), "Node edit bumps the profile's updatedAt");
+        rejects("ASSET_PROFILE_STALE", () -> store.upsertNode(new JSONObject().put("id", "n1").put("summary", "x").put("expectedUpdatedAt", version)));
+        JSONObject added = store.upsertNode(new JSONObject().put("id", "n2").put("pillar", "health").put("title", "Sleep").put("body", "Lights out at 23:30").put("tags", new JSONArray().put("Habit")));
+        check(added.getBoolean("created") && added.getJSONObject("node").getJSONArray("tags").getString(0).equals("habit"), "A new node is appended");
+        JSONObject read = store(memory).getProfile(new JSONObject());
+        check(read.getJSONArray("nodes").length() == 2 && read.getJSONArray("pillars").length() == 2 && read.getJSONObject("profile").getString("displayName").equals("Alex Example"), "Other sections and nodes are untouched and persisted");
+        rejects("ASSET_NODES_INVALID", () -> store.upsertNode(new JSONObject().put("id", "n3").put("pillar", "health")));
+        rejects("ASSET_NODE_PILLAR_UNKNOWN", () -> store.upsertNode(new JSONObject().put("id", "n1").put("pillar", "ghost")));
+        rejects("ASSET_NODES_INVALID", () -> store.upsertNode(new JSONObject().put("id", "n1").put("title", "")));
+        rejects("ASSET_TEXT_TOO_LONG", () -> store.upsertNode(new JSONObject().put("id", "n1").put("body", "b".repeat(PersonalAssetStore.MAX_NODE_BODY + 1))));
+        rejects("UNSUPPORTED_PARAMETER", () -> store.upsertNode(new JSONObject().put("id", "n1").put("owner", "x")));
+        check(store.getProfile(new JSONObject()).getJSONArray("nodes").getJSONObject(0).getString("pillar").equals("craft"), "A rejected node edit changes nothing");
     }
 
     /** Versioned facts as the context block sees them: one current value per key, retired ones gone. */
@@ -426,6 +469,9 @@ public final class HaiproAssetsTest {
         check(control.control(new JSONObject().put("action", "assets/profile/set").put("profile", sampleProfile().getJSONObject("profile"))).getBoolean("hasProfile"), "assets/profile/set");
         check(control.control(new JSONObject().put("action", "assets/profile/get")).getJSONObject("profile").getString("displayName").equals("Alex Example"), "assets/profile/get");
         check(control.control(new JSONObject().put("action", "brief/context")).getJSONObject("assetCounts").getInt("nodes") == 0, "Counts include profile nodes");
+        JSONObject node = control.control(new JSONObject().put("action", "assets/profile/node").put("id", "solo").put("title", "Loose thought"));
+        check(node.getBoolean("created") && node.getJSONObject("node").getString("pillar").isEmpty(), "assets/profile/node creates a node");
+        check(control.control(new JSONObject().put("action", "brief/context")).getJSONObject("assetCounts").getInt("nodes") == 1, "Node counted");
         rejects("UNSUPPORTED_PARAMETER", () -> control.control(new JSONObject().put("action", "assets/soul/get").put("x", 1)));
         // HarnessContext reads the shared instance; without one installed there is no block and no failure.
         check(HaiproControl.personalContextShared() == null, "No installed HaiPro: no personal context");
