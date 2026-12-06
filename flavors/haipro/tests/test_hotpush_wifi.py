@@ -35,6 +35,8 @@ if args[0] == "-s" and args[1] == os.environ.get("MOCK_STALE_SERIAL") and comman
 if len(command) == 2 and command[0] == "shell":
     if command[1].startswith("date "):
         print("01-01 00:00:00.000")
+    if command[1].startswith("p=$(getprop init.svc_debug_pid.taku_broker)"):
+        print(os.environ.get("MOCK_BROKER_CMDLINE", "/system/bin/app_process /system/bin org.agentos.lab.TaskBroker "))
     if command[1].startswith("logcat "):
         print(os.environ["MOCK_LOGCAT"])
 print(outputs.get(command, ""))
@@ -182,6 +184,23 @@ class HotpushWifiTest(unittest.TestCase):
         self.env["MOCK_LOGCAT"] = "java.lang.NoClassDefFoundError"
         result, _ = self.invoke("--assistant-apk", self.assistant, success=False)
         self.assertIn("Smoke check failed", result.stderr)
+
+    def test_smoke_detects_haipro_fatal(self):
+        self.env["MOCK_LOGCAT"] = ("E AndroidRuntime: FATAL EXCEPTION: main\n"
+                                   "E AndroidRuntime: Process: org.agentos.agent, PID: 42")
+        result, _ = self.invoke("--agent-apk", self.agent, success=False)
+        self.assertIn("org.agentos.agent", result.stderr)
+
+    def test_smoke_ignores_unrelated_app_crash(self):
+        self.env["MOCK_LOGCAT"] = ("E AndroidRuntime: FATAL EXCEPTION: GoogleApiHandler\n"
+                                   "E AndroidRuntime: Process: com.google.android.mosey, PID: 7")
+        result, _ = self.invoke("--agent-apk", self.agent)
+        self.assertIn("Smoke checks passed.", result.stdout)
+
+    def test_smoke_requires_broker_process(self):
+        self.env["MOCK_BROKER_CMDLINE"] = "/system/bin/app_process /system/bin org.agentos.lab.ResolverBridge "
+        result, _ = self.invoke("--agent-apk", self.agent, success=False)
+        self.assertIn("Broker is not running", result.stderr)
 
     def test_pair_passes_only_endpoint(self):
         _, calls = self.invoke("--pair", "192.0.2.10:1234")

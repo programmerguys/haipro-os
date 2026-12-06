@@ -219,8 +219,11 @@ fi
 if (( ! skip_smoke )); then
     running=0
     for ((attempt=0; attempt<10; attempt++)); do
-        if [[ $("${device[@]}" shell getprop init.svc.taku_broker) == running ]] &&
-            "${device[@]}" shell pidof org.agentos.lab.TaskBroker >/dev/null; then
+        # The Broker shows up as app_process, so pidof cannot find it by class
+        # name; read the init service PID's command line instead.
+        broker_cmdline=$("${device[@]}" shell 'p=$(getprop init.svc_debug_pid.taku_broker); [ -n "$p" ] && tr "\0" " " < "/proc/$p/cmdline"' 2>/dev/null || true)
+        if [[ $("${device[@]}" shell getprop init.svc.taku_broker) == running &&
+            $broker_cmdline == *org.agentos.lab.TaskBroker* ]]; then
             running=1
             break
         fi
@@ -228,8 +231,18 @@ if (( ! skip_smoke )); then
     done
     ((running)) || die 'Smoke check failed: Broker is not running.'
     logs=$("${device[@]}" shell "logcat -b main -b system -b crash -d -T '$log_start'")
-    if [[ $logs =~ FATAL|NoClassDefFoundError ]]; then
-        die 'Smoke check failed: FATAL or NoClassDefFoundError in device logs since hot push started.'
+    # Only crashes of HaiPro processes count: unrelated system apps may be
+    # crash-looping on this ROM already.
+    crashed=$(awk '
+        /NoClassDefFoundError|FATAL EXCEPTION IN SYSTEM PROCESS/ { print; exit }
+        /Fatal signal/ && /org\.agentos|org\.taku|app_process|TaskBroker/ { print; exit }
+        /FATAL EXCEPTION/ { fatal = 1; next }
+        fatal && /Process: / {
+            if ($0 ~ /Process: (org\.agentos|org\.taku|app_process|com\.tencent\.wetype)/) { print; exit }
+            fatal = 0
+        }' <<< "$logs")
+    if [[ -n $crashed ]]; then
+        die "Smoke check failed: HaiPro crash in device logs since hot push started: $crashed"
     fi
     ime=$("${device[@]}" shell settings --user current get secure default_input_method)
     enabled=$("${device[@]}" shell ime list --user current -s)
