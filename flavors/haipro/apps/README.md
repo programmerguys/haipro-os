@@ -4,7 +4,7 @@ HaiPro OS 的四款原生桌面应用。各自有独立图标、可单独安装�
 
 | 应用 | 包名 | 做什么 | 调用的 Broker 方法 |
 | --- | --- | --- | --- |
-| HaiPro 日报 | `org.haipro.daily` | 按报纸版式排出今日简报：头条、今日日程（本机日历）、在途、需要你、任务板、待联系、事实速览。上一次的结果缓存在本地，打开就有内容；「生成」把写简报的草稿交给 Taku Agent，由你按发送 | `brief/context`、`delegate/list` |
+| HaiPro 日报 | `org.haipro.daily` | 你自己的私人报纸（对照人马日报 1:1 复刻）。三个标签：**报刊**（报头、期号与日期、晨刊/夜刊切换胶囊、方框社评、带首字下沉和 Taku 锐评的头条、要闻、双栏简讯、落章「今日已阅毕」；点开一条是剪报：全文、来源与「阅读原文」，「喜欢」「少看这类」直接写回）、**往期**（报架按期号倒序，点一下就换到那一期，读过的期留在内存里秒切）、**信源**（按栏目列出，开关启用、新增、编辑、删除，显示上次抓取结果）。手机上没有印刷机：「现印」把取稿、排版、发布的草稿交给 Taku Agent，由它用 `daily/editions/publish` 出刊。上一次的报纸缓存在本地，打开就有内容 | `daily/front`、`daily/editions/get\|list\|seal`、`daily/feedback/set`、`daily/sources/list\|add\|update\|remove` |
 | HaiPro 记忆 | `org.haipro.memory` | 分四个标签：人脉（浏览、搜索、查看、新增和编辑名片，可以记一笔互动）、事实（按领域筛选，新增、修改、停用）、人生支柱（个人档案、红线、支柱与节点）、灵魂设定（`soul.md`） | `assets/cards/list\|search\|get\|upsert`、`assets/facts/list\|upsert\|retire`、`assets/profile/get`、`assets/soul/get` |
 | HaiPro 白板 | `org.haipro.inkboard` | 全屏墨水画板：单指书写，双指缩放和平移，可以撤销（清空也能撤销）、适配视图、切换粗细笔。白板自动存在应用私有目录；「保存」导出裁好边的 PNG 到 `Pictures/HaiPro/InkBoard/`，之后可以分享，或者带上文件路径交给 Taku 在对话里引用 | 不调用 |
 | HaiPro 指挥台 | `org.haipro.pulse` | 一屏看全：Mac 节点是否在线、委派任务的进度、任务板、感知事件流和系统版本，每 30 秒刷新一次。一键「检查更新」 | `delegate/nodes`、`delegate/list`、`workitems/list`、`ambient/recent`、`ota/status`、`ota/check` |
@@ -21,7 +21,7 @@ HaiPro OS 的应用只有一种形态：原生 Android APK。除了这四款内�
 content://org.agentos.assistant.open-access   method = "brief/context" 等   arg = 平铺 JSON（不要包 params）
 ```
 
-provider 会把 `brief/*`、`assets/*`、`workitems/*`、`delegate/*`、`ambient/*`、`ota/*` 映射成 Broker 的 `{"op":"haipro","action":…}`，这些方法都要求 `taku.root` 范围（见 `AgentOpenAccessPolicy`）。`taku.root` 只能由你在界面上逐个应用授予，命令行的 `setScope` 不能授予它，自动模式也不会。所以：
+provider 会把 `brief/*`、`daily/*`、`assets/*`、`workitems/*`、`delegate/*`、`ambient/*`、`ota/*` 映射成 Broker 的 `{"op":"haipro","action":…}`，这些方法都要求 `taku.root` 范围（见 `AgentOpenAccessPolicy`）。`taku.root` 只能由你在界面上逐个应用授予，命令行的 `setScope` 不能授予它，自动模式也不会。所以：
 
 1. 第一次打开时，应用会显示「需要授权」页，点「打开应用权限」会进入 Taku Agent 的应用权限页（`taku-agent:///app-permissions`）；
 2. 找到这款应用，打开「Root 与底层插件执行」；
@@ -79,9 +79,10 @@ python3 -m unittest flavors/haipro/tests/test_suite_apps.py      # Manifest、�
 HAIPRO_SUITE_BUILD=1 python3 -m unittest flavors/haipro/tests/test_suite_apps.py   # 另外用本机 SDK 编出并校验四款 APK
 ```
 
+- `PaperTest`（`daily/tests`）：日报的版面拆分（头条 / 要闻 / 简讯）、报头文字、同日另一刊的查找、反馈切换、发给 Broker 的参数（反馈字段叫 `verdict`，因为 `action` 是 haipro 路由键）和每个 `DAILY_*` 错误码的说明。
 - `SuiteCoreTest`：开放访问的 envelope（内联结果、错误码、`resultUri` 只接受本 authority）、文本格式化，以及节点、头条、事实和名片参数的读取规则。
-- `HaiproSuiteContractTest`：把应用自己构造的请求，经过与 provider 相同的映射，送进真实的 `HaiproControl` 和真实的存储，覆盖事实、名片的乐观并发、`brief/context`、任务板、各分区的错误码，以及已移除的 `miniapps/*` 返回 `HAIPRO_ACTION_INVALID`。Broker 里的字段或方法名一旦改动，会先在这里失败，而不是到手机上才发现。
-- `test_suite_apps.py`：校验四份 Manifest（包名、SDK 36、只导出启动 Activity、没有 `INTERNET`、日报只申请 `READ_CALENDAR`、package visibility）、家族图标（共享背景，每款都是白色线条且恰好一颗亮点、图形互不相同）、中英文名称、所有被调用的方法都存在于 `HaiproControl.ACTIONS` 并且由 provider 路由、没有任何应用内嵌 WebView 小工具宿主，以及构建脚本本身。
+- `HaiproSuiteContractTest`：把应用自己构造的请求，经过与 provider 相同的映射，送进真实的 `HaiproControl` 和真实的存储，覆盖事实、名片的乐观并发、`brief/context`、日报（没有日报存储时的 `DAILY_UNAVAILABLE`，Agent 发布的晨刊夜刊、版面、晨/夜刊切换、落章、喜欢与少看这类、往期翻页、信源增改删）、任务板、各分区的错误码，以及已移除的 `miniapps/*` 返回 `HAIPRO_ACTION_INVALID`。Broker 里的字段或方法名一旦改动，会先在这里失败，而不是到手机上才发现。
+- `test_suite_apps.py`：校验四份 Manifest（包名、SDK 36、只导出启动 Activity、没有 `INTERNET`、不申请任何运行时权限、package visibility）、家族图标（共享背景，每款都是白色线条且恰好一颗亮点、图形互不相同）、中英文名称、所有被调用的方法都存在于 `HaiproControl.ACTIONS` 并且由 provider 路由、没有任何应用内嵌 WebView 小工具宿主，以及构建脚本本身。
 
 ## 目录
 
@@ -94,7 +95,7 @@ flavors/haipro/apps/
 │   │   └── core/             纯 Java：Envelope、Fmt、Signals（可在 JVM 上测试）
 │   ├── res/                  Theme.HaiPro（亮/暗）、家族图标背景
 │   └── tests/                SuiteCoreTest、HaiproSuiteContractTest
-└── daily/ memory/ inkboard/ pulse/
+└── daily/ memory/ inkboard/ pulse/      （daily 另有 src/org/haipro/daily/core/Paper.java 与 tests/：纯 Java 的版面与参数逻辑）
     ├── AndroidManifest.xml
     ├── res/                  名称（en / zh）、图形、自适应图标
     └── src/org/haipro/<app>/

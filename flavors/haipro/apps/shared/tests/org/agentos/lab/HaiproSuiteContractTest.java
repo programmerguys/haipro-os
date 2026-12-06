@@ -2,6 +2,7 @@ package org.agentos.lab;
 
 import java.time.ZoneId;
 import java.util.concurrent.atomic.AtomicLong;
+import org.haipro.daily.core.Paper;
 import org.haipro.suite.core.Envelope;
 import org.haipro.suite.core.Signals;
 import org.json.JSONArray;
@@ -58,8 +59,9 @@ public final class HaiproSuiteContractTest {
         control = new HaiproControl(items, new HeartbeatEvaluator(items, ZoneId.of("UTC")), remote, (s, f) -> new JSONObject(),
                 assets, ZoneId.of("UTC"));
         memory();
-        daily();
+        brief();
         pulse();
+        daily();
         System.out.println("HaiproSuiteContractTest: " + checks + " checks passed");
     }
 
@@ -97,8 +99,8 @@ public final class HaiproSuiteContractTest {
         check(!soul.getBoolean("present") && soul.getString("soul").isEmpty(), "soul/get empty");
     }
 
-    /** HaiPro Daily: brief/context with the fields the broadsheet prints. */
-    static void daily() throws Exception {
+    /** brief/context: the Agent's morning brief reads it (the Daily app now prints the paper from daily/*). */
+    static void brief() throws Exception {
         ok("workitems/add", new JSONObject().put("title", "Write report").put("nextStep", "Outline").put("priority", 5));
         ok("workitems/add", new JSONObject().put("title", "Renew document").put("status", "waiting_user"));
         clock.addAndGet(31L * 86_400_000L); // past the default 30-day keep-in-touch window
@@ -123,5 +125,77 @@ public final class HaiproSuiteContractTest {
         check(call("ota/status", new JSONObject()).code.equals("OTA_UNAVAILABLE"), "ota section code");
         check(call("work/list", new JSONObject()).code.equals("HAIPRO_ACTION_INVALID"), "there is no work/list action");
         check(call("miniapps/list", new JSONObject()).code.equals("HAIPRO_ACTION_INVALID"), "the HTML mini-app library is gone; apps are native APKs");
+    }
+
+    /**
+     * HaiPro Daily against the real {@link DailyStore}: a phone without it answers DAILY_UNAVAILABLE (which the app
+     * explains); then the app's own builders and readers on an issue the Agent published: front, sheet layout, the
+     * slot capsule's sibling, seal, verdicts both ways, the shelf, and sources added, toggled, edited and removed.
+     */
+    static void daily() throws Exception {
+        Envelope off = call("daily/front", Paper.frontArgs());
+        check(!off.ok && off.code.equals("DAILY_UNAVAILABLE") && Paper.explain(off.code, true) != null, "no daily store: explained code");
+        control.attachDaily(new DailyStore(new Memory(), clock::get, ZoneId.of("UTC")));
+        JSONObject empty = ok("daily/front", Paper.frontArgs());
+        check(empty.getBoolean("available") && empty.isNull("latest") && empty.getJSONArray("editions").length() == 0, "empty paper");
+
+        JSONObject source = ok("daily/sources/add", Paper.sourceAdd("Example Feed", "https://example.org/feed.xml", "AI", "")).getJSONObject("source");
+        String sourceId = source.getString("id");
+        Envelope dup = call("daily/sources/add", Paper.sourceAdd("Again", "https://example.org/feed.xml", "AI", ""));
+        check(!dup.ok && dup.code.equals("DAILY_SOURCE_DUPLICATE") && Paper.explain(dup.code, true) != null, "duplicate source code the form explains");
+        Envelope badWeight = call("daily/sources/add", Paper.sourceAdd("W", "https://example.org/w", "AI", "lots"));
+        check(!badWeight.ok && badWeight.code.equals("DAILY_WEIGHT_INVALID"), "a weight that is not a number is named by the broker");
+
+        // The Agent prints a morning and an evening issue (what the press draft asks for).
+        JSONArray morning = new JSONArray()
+                .put(new JSONObject().put("position", "lead").put("sourceId", sourceId).put("title", "Morning lead").put("body", "P1.\n\nP2.")
+                        .put("take", "Read this.").put("sourceURL", "https://example.org/a"))
+                .put(new JSONObject().put("position", "side").put("category", "Dev").put("title", "Side story").put("body", "S."))
+                .put(new JSONObject().put("position", "brief").put("category", "Life").put("title", "A brief").put("body", "B."));
+        ok("daily/editions/publish", new JSONObject().put("slot", "morning").put("editorial", "Leader text.").put("editorialTitle", "Leader")
+                .put("items", morning));
+        ok("daily/editions/publish", new JSONObject().put("slot", "evening").put("items", new JSONArray()
+                .put(new JSONObject().put("position", "lead").put("category", "AI").put("title", "Evening lead").put("body", "E."))
+                .put(new JSONObject().put("position", "side").put("category", "AI").put("title", "Evening side").put("body", "E2."))));
+
+        JSONObject front = ok("daily/front", Paper.frontArgs());
+        JSONObject latest = front.getJSONObject("latest");
+        check(latest.getString("slot").equals("evening") && front.getInt("editionCount") == 2 && front.getInt("enabledSourceCount") == 1, "front");
+        JSONObject sibling = Paper.slotSibling(front.getJSONArray("editions"), latest, Paper.MORNING);
+        check(sibling != null && sibling.getString("headline").equals("Morning lead"), "the slot capsule finds the morning issue");
+        JSONObject edition = ok("daily/editions/get", Paper.editionArgs(sibling.getString("id"))).getJSONObject("edition");
+        Paper.Sheet sheet = Paper.sheet(edition);
+        check(sheet.lead.getString("title").equals("Morning lead") && sheet.sides.size() == 1 && sheet.briefs.size() == 1, "sheet layout");
+        check(sheet.lead.getString("category").equals("AI") && sheet.lead.getString("sourceName").equals("Example Feed"), "story from its source");
+        check(Paper.paragraphs(sheet.lead.getString("body")).size() == 2 && Paper.safeLink(sheet.lead.getString("sourceURL")) != null, "body and link");
+        check(edition.getJSONObject("editorial").getString("title").equals("Leader"), "leader");
+
+        String lead = sheet.lead.getString("id");
+        JSONObject liked = ok("daily/feedback/set", Paper.feedbackArgs(lead, Paper.nextVerdict(Paper.verdict(sheet.lead), Paper.LIKE)));
+        check(liked.getString("feedback").equals("like") && Paper.verdictNote(liked, true).contains("×1.25"), "喜欢 written back");
+        JSONObject again = ok("daily/editions/get", Paper.editionArgs(edition.getString("id"))).getJSONObject("edition");
+        JSONObject relead = Paper.item(again, lead);
+        check(Paper.LIKE.equals(Paper.verdict(relead)), "verdict on the story");
+        JSONObject cleared = ok("daily/feedback/set", Paper.feedbackArgs(lead, Paper.nextVerdict(Paper.verdict(relead), Paper.LIKE)));
+        check(cleared.isNull("feedback"), "pressing it again takes it back");
+        ok("daily/feedback/set", Paper.feedbackArgs(sheet.sides.get(0).getString("id"), Paper.MUTE));
+        check(ok("daily/feedback/list", new JSONObject()).getJSONObject("profile").getJSONObject("categories").getDouble("Dev") < 1, "少看这类 lowers the column");
+
+        JSONObject sealed = ok("daily/editions/seal", Paper.sealArgs(edition.getString("id")));
+        check(sealed.getLong("sealedAt") > 0 && ok("daily/front", Paper.frontArgs()).getInt("unsealedCount") == 1, "sealed");
+        JSONObject older = ok("daily/editions/list", Paper.olderArgs(latest.getInt("vol")));
+        check(older.getJSONArray("editions").length() == 1 && Paper.sealed(older.getJSONArray("editions").getJSONObject(0)), "shelf paging");
+
+        ok("daily/sources/update", Paper.sourceToggle(sourceId, false));
+        check(ok("daily/front", Paper.frontArgs()).getInt("enabledSourceCount") == 0, "source switched off");
+        JSONObject edited = ok("daily/sources/update", Paper.sourceEdit(sourceId, "Renamed", "https://example.org/feed2.xml", "AI", "2")).getJSONObject("source");
+        check(edited.getString("name").equals("Renamed") && edited.getDouble("weight") == 2.0, "source edited");
+        check(Paper.fetchLine(edited, clock.get(), true).equals("尚未抓取"), "a moved feed starts over");
+        check(Paper.byColumn(ok("daily/sources/list", new JSONObject()).getJSONArray("sources")).size() == 1, "sources by column");
+        ok("daily/sources/remove", Paper.sourceRemove(sourceId));
+        Envelope gone = call("daily/sources/remove", Paper.sourceRemove(sourceId));
+        check(!gone.ok && gone.code.equals("DAILY_SOURCE_NOT_FOUND"), "removed");
+        Envelope wrapped = call("daily/front", new JSONObject().put("params", new JSONObject()));
+        check(!wrapped.ok && wrapped.code.equals("UNSUPPORTED_PARAMETER"), "daily arguments are flat too");
     }
 }
