@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify baked IME/shared-AI components in target-files; never claim physical acceptance."""
+"""Verify baked shared-AI components in target-files; never claim physical acceptance."""
 import argparse
 import hashlib
 import importlib.util
@@ -9,7 +9,6 @@ import os
 from pathlib import Path
 import re
 import shutil
-import stat
 import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
@@ -130,16 +129,11 @@ def verify_assistant_pair(backend, frontend, manifest, signature, root):
     intent_filter(forwarder, settings_action, (default,), priority='-1')
     if sum(node.get('name') == settings_action for node in app.iter('action')) != 1:
         raise ValueError('Multiple backend handlers for ' + settings_action)
-    ime_permission = 'org.agentos.assistant.permission.IME_REPLIES'
     agent_permission = 'org.agentos.permission.AGENT_CLIENT'
     declared(backend_manifest, 'permission', agent_permission, protectionLevel='0x00000002')
-    ime_declaration = declared(backend_manifest, 'permission', ime_permission, protectionLevel='0x08000002')
-    if not re.fullmatch(r'@0x[\da-f]+', ime_declaration.get('knownCerts', '')):
-        raise ValueError('Backend IME permission has no known-signer certificate resource')
     for provider, authority, permission in (
             ('AgentGatewayProvider', 'org.agentos.assistant.agent-gateway', agent_permission),
             ('AgentOpenAccessProvider', 'org.agentos.assistant.open-access', None),
-            ('ImeReplyProvider', 'org.agentos.assistant.ime-replies', ime_permission),
             ('MemoryGatewayProvider', 'org.agentos.assistant.memory-gateway', 'org.agentos.memory.ACCESS_MEMORY'),
             ('SystemAiProvider', 'org.agentos.ai', None)):
         declared(app, 'provider', '.' + provider, authorities=authority, exported='true', permission=permission)
@@ -176,49 +170,9 @@ def verify_assistant_pair(backend, frontend, manifest, signature, root):
             'backendIdentity': backend_identity, 'frontendIdentity': frontend_identity}
 
 
-def native_sidecars(archive, lock):
-    expected = {item['installPath'] for item in lock['jni']} | {item['path'] for item in lock['jniSymlinks']}
-    actual = {n for n in archive.namelist() if not n.endswith('/') and
-              (n.startswith('SYSTEM_EXT/lib64/taku-inputmethod/') or n.startswith('SYSTEM_EXT/bin/taku-inputmethod/') or
-               n == 'SYSTEM_EXT/app/TakuInputMethod/lib/arm64')}
-    if expected != actual:
-        raise ValueError('ROM native sidecar set differs: ' + str(sorted(expected ^ actual)))
-    config = {}
-    for line in archive.read('META/system_ext_filesystem_config.txt').decode().splitlines():
-        fields = line.split()
-        if len(fields) >= 4:
-            config[fields[0]] = fields[1:4]
-    report = {}
-    for item in lock['jni']:
-        path = item['installPath']
-        if archive.namelist().count(path) != 1 or stat.S_ISLNK(archive.getinfo(path).external_attr >> 16):
-            raise ValueError('Missing, duplicate or linked native sidecar: ' + path)
-        raw = archive.read(path)
-        if sha(raw) != item['sha256'] or len(raw) != item['bytes']:
-            raise ValueError('ROM native sidecar bytes differ: ' + path)
-        metadata = formats.elf_info(raw)
-        if any(metadata[k] != item[k] for k in metadata):
-            raise ValueError('ROM native ELF differs: ' + path)
-        mode = '0755' if item['executable'] else '0644'
-        fs = config.get('system_ext/' + path.removeprefix('SYSTEM_EXT/'))
-        # AOSP's system_ext/bin/* default group is shell; shared objects use root.
-        allowed_groups = ['0', '2000'] if item['executable'] else ['0']
-        if fs is None or fs[0] != '0' or fs[1] not in allowed_groups or int(fs[2], 8) & 0o7777 != int(mode, 8):
-            raise ValueError('ROM native fs_config ownership/mode differs: ' + path)
-        report[path.removeprefix('SYSTEM_EXT/')] = {'sha256': sha(raw), 'bytes': len(raw), 'mode': mode, 'uid': int(fs[0]), 'gid': int(fs[1]), **metadata}
-    links = {}
-    for item in lock['jniSymlinks']:
-        path = item['path']
-        if archive.namelist().count(path) != 1 or not stat.S_ISLNK(archive.getinfo(path).external_attr >> 16) or archive.read(path).decode() != item['target']:
-            raise ValueError('ROM native symlink differs: ' + path)
-        links[path.removeprefix('SYSTEM_EXT/')] = item['target']
-    return report, links
-
-
 def verify(archive, root, badging, manifest=None, signature=None):
     backend_code = int(ET.parse(root / 'system/assistant/AndroidManifest.xml').getroot().get(ANDROID + 'versionCode'))
     workspace_runtime = backend_code >= 73
-    lock = json.loads((root / 'system/inputmethod/rom-input-lock.json').read_text())
     report = {'status': 'artifact_verified', 'physicalVerified': False, 'runtimeBindRequired': False, 'components': {}}
     names = set(archive.namelist())
     if any(n.endswith(('/auth.json', '/web.key')) or '/data/local/agentos/' in n for n in names):
@@ -230,14 +184,9 @@ def verify(archive, root, badging, manifest=None, signature=None):
         raw = archive.read(path)
         report['components'][name] = {'sha256': sha(raw), 'bytes': len(raw)}
         return raw
-    ime = member('app/TakuInputMethod/TakuInputMethod.apk')
-    if sha(ime) != lock['sha256']:
-        raise ValueError('ROM IME is not the pinned independently signed release')
-    report['nativeComponents'], report['nativeSymlinks'] = native_sidecars(archive, lock)
-    for path, package, code in [('app/TakuInputMethod/TakuInputMethod.apk', lock['package'], lock['versionCode']),
-                                ('priv-app/TakuAssistant/TakuAssistant.apk', 'org.agentos.assistant', None),
+    for path, package, code in [('priv-app/TakuAssistant/TakuAssistant.apk', 'org.agentos.assistant', None),
                                 ('priv-app/TakuMemory/TakuMemory.apk', 'org.agentos.memory', None)]:
-        raw = ime if path.startswith('app/') else member(path)
+        raw = member(path)
         if code is None:
             code = backend_code if package.endswith('.assistant') else int(ET.parse(
                 root / 'system/memory/AndroidManifest.xml').getroot().get(ANDROID + 'versionCode'))
@@ -248,7 +197,7 @@ def verify(archive, root, badging, manifest=None, signature=None):
         report['components'][path].update(package=package, versionCode=code)
         if package.endswith('.assistant'):
             dex = definitions(raw)
-            for cls in ['SystemAiProvider', 'ImeReplyProvider']:
+            for cls in ['SystemAiProvider']:
                 if 'Lorg/agentos/assistant/' + cls + ';' not in dex:
                     raise ValueError('Missing shared AI class definition: ' + cls)
             if backend_code >= 79:
@@ -258,7 +207,7 @@ def verify(archive, root, badging, manifest=None, signature=None):
                 report['assistantPair'] = verify_assistant_pair(raw, frontend, manifest, signature, root)
     broker = member('framework/agentos-task-broker.jar')
     dex = definitions(broker)
-    broker_classes = ['TaskBroker', 'NativeBridge', 'SystemAi', 'AiPolicy', 'ImeReplies', 'ImeReplyReuse', 'MemoryDecisionJson']
+    broker_classes = ['TaskBroker', 'NativeBridge', 'SystemAi', 'AiPolicy', 'MemoryDecisionJson']
     if workspace_runtime:
         broker_classes += ['PhoneExecutionScreens', 'WorkspaceControl', 'WorkspaceAdmissions']
     for cls in broker_classes:
@@ -284,7 +233,6 @@ def verify(archive, root, badging, manifest=None, signature=None):
         if member(target) != (root / source).read_bytes():
             raise ValueError('ROM startup file differs from immutable source: ' + target)
     member('bin/magpie-runtime')
-    report['imeSignerSha256'] = lock['signerSha256']
     report['credentialFilesIncluded'] = False
     report['security'] = 'Existing userdebug su runtime domain; global Enforcing still needs physical verification'
     return report

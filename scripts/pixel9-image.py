@@ -97,12 +97,6 @@ def snapshot():
     asset_lock['assets']+=json.loads((ROOT/'system/assistant/markdown-dependencies.json').read_text())['assets']
     reply_contract='system/assistant/out/reply-assets/native/reply-contract.json'
     asset_lock['assets'].append({'path':reply_contract,'sha256':digest(ROOT/reply_contract)})
-    ime=json.loads((ROOT/'system/inputmethod/rom-input-lock.json').read_text())
-    for name,expected in ime['sourceInputs'].items():
-        if digest(ROOT/name)!=expected:raise SystemExit('ROM IME release source differs: '+name)
-    # Generated APKs are ignored by Git, so explicitly seal this pinned release.
-    asset_lock['assets'].append({'path':ime['path'],'sha256':ime['sha256']})
-    asset_lock['assets'] += [{'path':i['path'],'sha256':i['sha256']} for i in ime.get('jni',[])]
     # Soong needs these sources for TakuPersonalProxy; prepare-image-assets.py stages them.
     flclash_lock=ROOT/'adapters/network-client/rom-jni-lock.json'
     if flclash_lock.is_file():

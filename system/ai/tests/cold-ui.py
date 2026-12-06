@@ -27,7 +27,7 @@ def sh(*parts):
     return subprocess.check_output(adb + ['shell', shlex.join(parts)], text=True, timeout=60).strip()
 
 def exchange(**request):
-    return json.loads(sh('env', 'CLASSPATH=/data/local/tmp/taku-ime-native-probe.jar', 'app_process', '/system/bin',
+    return json.loads(sh('env', 'CLASSPATH=/data/local/tmp/taku-system-ai-probe.jar', 'app_process', '/system/bin',
                          'org.agentos.tests.NativeSocketProbe', 'exchange', json.dumps(request, separators=(',', ':'))))
 
 def policy():
@@ -40,10 +40,10 @@ def memory():
     return result['result']
 
 def nodes():
-    raw = sh('am', 'instrument', '-w', 'org.agentos.inputmethod.probe/.UiProbe')
+    raw = sh('am', 'instrument', '-w', 'org.agentos.memorytests/.UiProbe')
     prefix = 'INSTRUMENTATION_RESULT: nodes='
     line = next((s[len(prefix):] for s in raw.splitlines() if s.startswith(prefix)), '[]')
-    return [n for n in json.loads(line) if n.get('package') in ['com.android.settings', 'org.agentos.assistant', 'org.agentos.inputmethod', 'org.agentos.memory']]
+    return [n for n in json.loads(line) if n.get('package') in ['com.android.settings', 'org.agentos.assistant', 'org.agentos.memory']]
 
 def match(text, data=None):
     return next((n for n in (nodes() if data is None else data) if text in [n.get('text'), n.get('content-desc')]), None)
@@ -62,16 +62,6 @@ def wait(test, seconds=12):
         time.sleep(.25)
     raise AssertionError('Expected shared settings state missing')
 
-def reveal(text):
-    # Only visible accessibility nodes are returned. Account and app rows can
-    # push feature links below the fold on the physical device.
-    for _ in range(6):
-        if node := match(text):
-            return node
-        sh('input', 'swipe', '540', '1900', '540', '900', '300')
-        time.sleep(.25)
-    raise AssertionError('Shared settings link missing after scrolling: ' + text)
-
 def shot(name):
     (a.output / (name + '.png')).write_bytes(subprocess.check_output(adb + ['exec-out', 'screencap', '-p']))
 
@@ -84,10 +74,10 @@ try:
     state = policy()
     assert {k: state[k] for k in ['enabled', 'textModel', 'imageModel', 'apps']} == before['systemAi']
     assert state['connected']
-    for consumer, role, key in [('ime', 'image', 'imageModel'), ('memory', 'text', 'textModel')]:
+    for consumer, role, key in [('memory', 'text', 'textModel')]:
         resolved = exchange(op='systemAi', action='resolve', consumer=consumer, role=role, model='')
         assert resolved['id'] == before['systemAi'][key]
-    passed('Cold-boot IME image and Memory text routes resolve the preserved system defaults')
+    passed('Cold-boot Memory text route resolves the preserved system defaults')
     subprocess.run(adb + ['shell', 'cmd', 'voiceinteraction', 'hide'], capture_output=True, timeout=15)
     sh('input', 'keyevent', 'BACK')
     sh('am', 'force-stop', 'com.android.settings')
@@ -105,12 +95,6 @@ try:
     wait(lambda: match('文字模型'))
     shot('02-system-ai-preserved')
     passed('Baked Android Settings tile opens the shared AI page')
-    tap(reveal('Input method feature settings'))
-    wait(lambda: any('跟随系统' in n.get('text', '') and 'gpt-6-luna' in n.get('text', '').lower() for n in nodes()))
-    shot('03-ime-follows-system')
-    passed('Baked IME settings display the inherited image model')
-    tap(wait(lambda: match('Taku AI system settings')))
-    wait(lambda: match('文字模型'))
     # Force-stop unregisters the package's enabled accessibility service.
     # Recreate only its activity task so observation keeps the owner's state.
     sh('am', 'start', '-W', '-f', '0x10008000', '-n', 'org.agentos.memory/.MemoryActivity', '--es', 'page', 'settings')

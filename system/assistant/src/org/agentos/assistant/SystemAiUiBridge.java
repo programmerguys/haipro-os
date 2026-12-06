@@ -261,9 +261,9 @@ final class SystemAiUiBridge {
     java.util.Collections.sort(ids);
     JSONArray result = new JSONArray();
     for (String id : ids) {
+      if ("ime".equals(id)) continue;
       String name;
       switch (id) {
-        case "ime": name = "Input method"; break;
         case "memory": name = "Memory"; break;
         case "agent-ui": name = "Agent UI cards"; break;
         default:
@@ -456,8 +456,7 @@ final class SystemAiUiBridge {
         Intent intent;
         switch (string(input, "feature")) {
           case "audio": intent = AudioEngine.homeIntent(); break;
-          case "ime": intent = new Intent().setClassName("org.agentos.inputmethod",
-              "org.fcitx.fcitx5.android.input.ai.AiRepliesSettingsActivity"); break;
+          case "ime": intent = new Intent(android.provider.Settings.ACTION_INPUT_METHOD_SETTINGS); break;
           case "memory": intent = new Intent().setClassName("org.agentos.memory",
               "org.agentos.memory.MemoryActivity").putExtra("page", "settings"); break;
           default: throw new IOException("INVALID_FEATURE");

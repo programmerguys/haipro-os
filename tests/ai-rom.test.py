@@ -27,7 +27,6 @@ def module(name, path):
 
 
 rom = module('ai_rom', 'system/ai/verify-rom.py')
-stage = module('ime_stage', 'system/inputmethod/prepare-rom.py')
 snapshot = module('pixel9_image', 'scripts/pixel9-image.py')
 cold = module('ai_cold', 'system/ai/cold-check.py')
 baseline = module('ai_baseline', 'system/ai/capture-baseline.py')
@@ -137,10 +136,8 @@ class RomContract(unittest.TestCase):
                 z.writestr('test-metadata', f"package: name='{package}' versionCode='{code}'")
                 z.writestr('classes.dex', dex_fixture(['Lorg/agentos/assistant/' + c + ';' for c in classes]))
             return raw.getvalue()
-        ime = apk('org.agentos.inputmethod', 10062)
         files = {
-            'app/TakuInputMethod/TakuInputMethod.apk': ime,
-            'priv-app/TakuAssistant/TakuAssistant.apk': apk('org.agentos.assistant', 73 if workspace else 64, ['SystemAiActivity', 'SystemAiProvider', 'ImeReplyProvider']),
+            'priv-app/TakuAssistant/TakuAssistant.apk': apk('org.agentos.assistant', 73 if workspace else 64, ['SystemAiActivity', 'SystemAiProvider']),
             'priv-app/TakuMemory/TakuMemory.apk': apk('org.agentos.memory', 8),
             'bin/magpie-runtime': b'public runtime fixture',
         }
@@ -154,11 +151,11 @@ class RomContract(unittest.TestCase):
         raw = io.BytesIO()
         with zipfile.ZipFile(raw, 'w') as z:
             z.writestr('classes.dex', dex_fixture(['Lorg/agentos/lab/' + c + ';' for c in
-                ['TaskBroker', 'NativeBridge', 'SystemAi', 'AiPolicy', 'ImeReplies', 'ImeReplyReuse', 'MemoryDecisionJson']]))
+                ['TaskBroker', 'NativeBridge', 'SystemAi', 'AiPolicy', 'MemoryDecisionJson']]))
         files['framework/agentos-task-broker.jar'] = raw.getvalue()
         if workspace:
             for path, classes in [('framework/agentos-task-broker.jar', ['TaskBroker', 'NativeBridge', 'SystemAi', 'AiPolicy',
-                    'ImeReplies', 'ImeReplyReuse', 'MemoryDecisionJson', 'PhoneExecutionScreens', 'WorkspaceControl', 'WorkspaceAdmissions']),
+                    'MemoryDecisionJson', 'PhoneExecutionScreens', 'WorkspaceControl', 'WorkspaceAdmissions']),
                     ('framework/agentos-virtual-display.jar', ['VirtualDisplayHost', 'DisplaySlot', 'DisplayControl', 'FrameCoalescer'])]:
                 raw = io.BytesIO()
                 with zipfile.ZipFile(raw, 'w') as z:
@@ -172,19 +169,6 @@ class RomContract(unittest.TestCase):
             p = root / 'system' / name / 'AndroidManifest.xml'
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(f'<manifest xmlns:android="http://schemas.android.com/apk/res/android" android:versionCode="{code}"/>')
-        p = root / 'system/inputmethod/rom-input-lock.json'
-        p.parent.mkdir(parents=True)
-        natives = []
-        for name, executable in [('lib64/taku-inputmethod/libtest.so', False), ('bin/taku-inputmethod/libscel2org5.so', True)]:
-            native = elf_fixture(executable)
-            files[name] = native
-            natives.append({'installPath': 'SYSTEM_EXT/' + name, 'sha256': hashlib.sha256(native).hexdigest(), 'bytes': len(native), **formats.elf_info(native)})
-        links = [{'path': 'SYSTEM_EXT/app/TakuInputMethod/lib/arm64', 'target': '/system_ext/lib64/taku-inputmethod'},
-                 {'path': 'SYSTEM_EXT/lib64/taku-inputmethod/libscel2org5.so', 'target': '/system_ext/bin/taku-inputmethod/libscel2org5.so'}]
-        for link in links:
-            files[link['path'].removeprefix('SYSTEM_EXT/')] = (link['target'],)
-        files['META/system_ext_filesystem_config.txt'] = b'system_ext/lib64/taku-inputmethod/libtest.so 0 0 644 capabilities=0x0\nsystem_ext/bin/taku-inputmethod/libscel2org5.so 0 2000 755 capabilities=0x0\n'
-        p.write_text(json.dumps({'jni': natives, 'jniSymlinks': links, 'sha256': hashlib.sha256(ime).hexdigest(), 'package': 'org.agentos.inputmethod', 'versionCode': 10062, 'signerSha256': 'fixture only'}))
         if change:
             change(files)
         data = io.BytesIO()
@@ -216,10 +200,6 @@ class RomContract(unittest.TestCase):
         self.assertFalse(value['physicalVerified'])
         self.assertFalse(value['runtimeBindRequired'])
 
-    def test_unpinned_ime_rejected(self):
-        with self.assertRaisesRegex(ValueError, 'pinned'):
-            self.check(lambda f: f.update({'app/TakuInputMethod/TakuInputMethod.apk': b'old IME'}))
-
     def test_workspace_runtime_requires_matching_display_and_script(self):
         value = self.check(workspace=True)
         self.assertEqual(value['components']['priv-app/TakuSurfaces/TakuSurfaces.apk']['versionCode'], 4)
@@ -247,32 +227,6 @@ class RomContract(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'duplicate'):
             self.check(duplicate)
 
-    def test_native_sidecar_drift_rejected(self):
-        with self.assertRaisesRegex(ValueError, 'native sidecar bytes'):
-            self.check(lambda f: f.update({'lib64/taku-inputmethod/libtest.so': b'changed'}))
-
-    def test_missing_native_link_rejected(self):
-        with self.assertRaisesRegex(ValueError, 'native sidecar set'):
-            self.check(lambda f: f.pop('app/TakuInputMethod/lib/arm64'))
-
-    def test_wrong_native_link_rejected(self):
-        with self.assertRaisesRegex(ValueError, 'native symlink'):
-            self.check(lambda f: f.update({'app/TakuInputMethod/lib/arm64': ('/data/local/tmp/override',)}))
-
-    def test_nonexecutable_helper_rejected(self):
-        def change(files):
-            key = 'META/system_ext_filesystem_config.txt'
-            files[key] = files[key].replace(b'0 2000 755', b'0 2000 644')
-        with self.assertRaisesRegex(ValueError, 'fs_config'):
-            self.check(change)
-
-    def test_unexpected_native_group_rejected(self):
-        def change(files):
-            key = 'META/system_ext_filesystem_config.txt'
-            files[key] = files[key].replace(b'0 2000 755', b'0 10000 755')
-        with self.assertRaisesRegex(ValueError, 'fs_config'):
-            self.check(change)
-
     def test_reference_only_dex_rejected(self):
         def change(files):
             key = 'priv-app/TakuAssistant/TakuAssistant.apk'
@@ -280,7 +234,7 @@ class RomContract(unittest.TestCase):
             dest = io.BytesIO()
             with zipfile.ZipFile(source) as before, zipfile.ZipFile(dest, 'w') as after:
                 after.writestr('test-metadata', before.read('test-metadata'))
-                after.writestr('classes.dex', dex_fixture(['Lorg/agentos/assistant/' + c + ';' for c in ['SystemAiActivity', 'SystemAiProvider', 'ImeReplyProvider']], defined=False))
+                after.writestr('classes.dex', dex_fixture(['Lorg/agentos/assistant/' + c + ';' for c in ['SystemAiActivity', 'SystemAiProvider']], defined=False))
             files[key] = dest.getvalue()
         with self.assertRaisesRegex(ValueError, 'class definition'):
             self.check(change)
@@ -306,50 +260,6 @@ class BinaryFormats(unittest.TestCase):
         struct.pack_into('<Q', raw, 112, 4096)
         with self.assertRaisesRegex(ValueError, '16KB'):
             formats.elf_info(raw)
-
-
-class StagedInputContract(unittest.TestCase):
-    def setUp(self):
-        self.folder = tempfile.TemporaryDirectory()
-        self.addCleanup(self.folder.cleanup)
-        self.root = Path(self.folder.name)
-        (self.root / 'source').write_bytes(b'fixture source')
-        (self.root / 'ime.apk').write_bytes(b'fixture APK')
-        self.lock = {'path': 'ime.apk', 'bytes': 11, 'sha256': stage.sha(self.root / 'ime.apk'),
-                     'sourceInputs': {'source': stage.sha(self.root / 'source')}}
-        native = self.root / 'jni/libtest.so'
-        native.parent.mkdir()
-        native.write_bytes(elf_fixture())
-        self.lock['jni'] = [{'path': 'jni/libtest.so', 'apkEntry': 'lib/arm64-v8a/libtest.so', 'sha256': stage.sha(native), 'bytes': native.stat().st_size, **formats.elf_info(native.read_bytes())}]
-
-    def test_exact_inputs_pass(self):
-        self.assertEqual(stage.validate_inputs(self.root, self.lock), self.root / 'ime.apk')
-
-    def test_source_drift_rejected(self):
-        (self.root / 'source').write_bytes(b'new source')
-        with self.assertRaisesRegex(ValueError, 'source input'):
-            stage.validate_inputs(self.root, self.lock)
-
-    def test_apk_drift_rejected(self):
-        (self.root / 'ime.apk').write_bytes(b'other APK')
-        with self.assertRaisesRegex(ValueError, 'APK missing or changed'):
-            stage.validate_inputs(self.root, self.lock)
-
-    def test_symlink_rejected(self):
-        (self.root / 'ime.apk').rename(self.root / 'real.apk')
-        (self.root / 'ime.apk').symlink_to(self.root / 'real.apk')
-        with self.assertRaisesRegex(ValueError, 'APK missing or changed'):
-            stage.validate_inputs(self.root, self.lock)
-
-    def test_staged_native_drift_rejected(self):
-        (self.root / 'jni/libtest.so').write_bytes(b'changed')
-        with self.assertRaisesRegex(ValueError, 'native sidecar'):
-            stage.validate_inputs(self.root, self.lock)
-
-    def test_staged_native_metadata_rejected(self):
-        self.lock['jni'][0]['needed'] = ['libunexpected.so']
-        with self.assertRaisesRegex(ValueError, 'ELF metadata'):
-            stage.validate_inputs(self.root, self.lock)
 
 
 class ColdMountContract(unittest.TestCase):
@@ -393,8 +303,6 @@ class BaselineContract(unittest.TestCase):
                           'apps': {'ime': True, 'memory': True}, 'credential': 'do not export'}
                 if change == 'model' and calls.count(parts) > 1: config['imageModel'] = 'other/model'
                 return json.dumps(config)
-            if parts == ('cat', baseline.IME_FILE):
-                return '<map><boolean name="enabled" value="true"/><string name="model"></string><set name="apps"><string>fixture.chat</string></set><string name="privateInput">do not export</string></map>'
             if parts == ('cat', '/proc/sys/kernel/random/boot_id'):
                 return 'different-boot' if change == 'boot' and calls.count(parts) > 1 else 'fixture-boot'
             if parts == ('cat', '/proc/self/mountinfo'):
@@ -414,8 +322,7 @@ class BaselineContract(unittest.TestCase):
         self.assertNotIn('do not export', json.dumps(value))
         self.assertFalse(value['accountCacheContentsRead'])
         self.assertFalse(value['deviceModified'])
-        self.assertEqual(value['imeAi'], cold.ime_settings(sh('cat', baseline.IME_FILE)))
-        self.assertEqual(len(value['activePackages']), 3)
+        self.assertEqual(len(value['activePackages']), 2)
         self.assertEqual(value['memory']['enabled'], False)
         self.assertNotIn(('cat', baseline.ACCOUNT_FILE), calls)
 
@@ -460,11 +367,6 @@ class SnapshotContract(unittest.TestCase):
               'const target=p.resolve(__dirname,"../../assistant/out/reply-assets/native/reply-contract.json");'
               'fs.mkdirSync(p.dirname(target),{recursive:true});'
               'fs.writeFileSync(target,JSON.stringify({schema:"taku.reply-contract/1",fixture:true}));')
-        source = write('system/inputmethod/source', 'fixture source')
-        apk = write('system/inputmethod/prebuilt/TakuInputMethod.apk', 'fixture APK')
-        native = write('system/inputmethod/jni/prebuilt/libtest.so', 'fixture native')
-        write('system/inputmethod/rom-input-lock.json', json.dumps({'path': str(apk.relative_to(self.root)),
-            'sha256': stage.sha(apk), 'jni': [{'path': str(native.relative_to(self.root)), 'sha256': stage.sha(native)}], 'sourceInputs': {str(source.relative_to(self.root)): stage.sha(source)}}))
         subprocess.run(['git', 'init', '-q', str(self.root)], check=True)
         self.old_root, self.old_out = snapshot.ROOT, snapshot.OUT
         self.addCleanup(self.restore)
@@ -473,23 +375,11 @@ class SnapshotContract(unittest.TestCase):
     def restore(self):
         snapshot.ROOT, snapshot.OUT = self.old_root, self.old_out
 
-    def test_ignored_ime_is_explicitly_sealed(self):
+    def test_snapshot_without_third_party_keyboard(self):
         folder, digest = snapshot.snapshot()
         manifest = json.loads((folder / 'input-manifest.json').read_text())
         self.assertEqual(manifest['digest'], digest)
-        self.assertIn('system/inputmethod/prebuilt/TakuInputMethod.apk', [r['path'] for r in manifest['files']])
-        self.assertEqual((folder / 'system/inputmethod/prebuilt/TakuInputMethod.apk').read_bytes(), b'fixture APK')
-        self.assertEqual((folder / 'system/inputmethod/jni/prebuilt/libtest.so').read_bytes(), b'fixture native')
-
-    def test_snapshot_rejects_native_drift(self):
-        (self.root / 'system/inputmethod/jni/prebuilt/libtest.so').write_bytes(b'changed native')
-        with self.assertRaisesRegex(SystemExit, 'asset missing/hash mismatch'):
-            snapshot.snapshot()
-
-    def test_snapshot_rejects_source_drift_even_with_same_apk(self):
-        (self.root / 'system/inputmethod/source').write_text('changed source')
-        with self.assertRaisesRegex(SystemExit, 'source differs'):
-            snapshot.snapshot()
+        self.assertTrue(all(not entry['path'].endswith('.apk') for entry in manifest['files']))
 
 
 if __name__ == '__main__':

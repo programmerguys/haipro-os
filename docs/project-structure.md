@@ -19,7 +19,6 @@
 | `system/desktop-widgets/` | Independent `TakuClock` (`org.taku.widgets`) and `TakuWeather` (`org.taku.weather`) Android AppWidget provider apps |
 | `system/display/` | VirtualDisplayHost and the phone-display runtime |
 | `system/environment-signals/` | Android Java SDK for cellular network country observation and GPS location-arrival signals |
-| `system/inputmethod/` | Taku input method source locks, product patches, build and keyboard tests |
 | `system/island/` | Native SystemUI Dynamic Island source, patch tooling, and host/device tests |
 | `system/lockscreen/` | Native SystemUI Taku lock screen (keyguard) source, patch tooling, and host/device tests |
 | `system/memory/` | Standalone Memory APK with authoritative storage, capture, organizing and retrieval, an open provider and experimental reminders |

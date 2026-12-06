@@ -128,3 +128,20 @@ python3 -m unittest discover -s flavors/haipro/tests -p 'test_*.py'
 bash system/assistant/test-haipro-host.sh
 python3 -m unittest discover -s flavors/haipro/tests -p 'test_*.py'
 ```
+
+## WeType keyboard
+
+After first boot, unlock the device and install WeType from its official
+distribution channel. Select it as the current Android user's default keyboard
+with the setup script. Pass a locally obtained APK as the optional second
+argument to install it in the same step.
+
+```sh
+bash flavors/haipro/setup-wetype.sh DEVICE_SERIAL
+bash flavors/haipro/setup-wetype.sh DEVICE_SERIAL /path/to/local-wetype.apk
+```
+
+The script enables and selects `com.tencent.wetype/.plugin.hld.WxHldService`
+through Android's input method service. It verifies both secure settings and
+preserves other enabled keyboards. The public image uses the platform keyboard
+until WeType is installed and selected. Keep the APK outside the repository.

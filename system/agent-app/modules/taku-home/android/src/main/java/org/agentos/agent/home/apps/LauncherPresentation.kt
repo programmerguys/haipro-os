@@ -7,7 +7,7 @@ object LauncherPresentation {
     "org.agentos.agent" to "agent", "org.agentos.assistant" to "assistant",
     "org.agentos.surfacedemo" to "preview", "org.agentos.surfaces" to "preview",
     "org.agentos.memory" to "memory", "org.agentos.proactivity" to "proactivity",
-    "org.agentos.inputmethod" to "keyboard",
+    "com.tencent.wetype" to "keyboard",
   )
   private val packageIcons = mapOf(
     "com.android.dialer" to "phone", "com.google.android.dialer" to "phone",

@@ -4,10 +4,8 @@ import argparse
 import datetime
 import json
 from pathlib import Path
-import re
 import shlex
 import subprocess
-import xml.etree.ElementTree as ET
 
 
 def backing(path, mountinfo):
@@ -24,11 +22,6 @@ def backing(path, mountinfo):
     if mount['mountPoint'] == path or mount['fs'] not in ['ext4', 'erofs'] or 'ro' not in mount['options']:
         raise AssertionError('Expected baked, read-only system file without bind/overlay: ' + path)
     return mount
-
-
-def ime_settings(raw):
-    values = {n.get('name'): (sorted(c.text for c in n) if n.tag == 'set' else n.get('value') if n.tag == 'boolean' else n.text or '') for n in ET.fromstring(raw)}
-    return {k: values.get(k) for k in ['enabled', 'model', 'apps']}
 
 
 def main():
@@ -59,8 +52,7 @@ def main():
     assert all(v == 'running' for v in services.values()), services
     mounts = sh('cat', '/proc/self/mountinfo')
     verified = {}
-    targets = {'org.agentos.inputmethod': 'app/TakuInputMethod/TakuInputMethod.apk',
-               'org.agentos.assistant': 'priv-app/TakuAssistant/TakuAssistant.apk',
+    targets = {'org.agentos.assistant': 'priv-app/TakuAssistant/TakuAssistant.apk',
                'org.agentos.memory': 'priv-app/TakuMemory/TakuMemory.apk'}
     if 'priv-app/TakuSurfaces/TakuSurfaces.apk' in image['components']:
         targets['org.agentos.surfaces'] = 'priv-app/TakuSurfaces/TakuSurfaces.apk'
@@ -80,21 +72,17 @@ def main():
         assert sh('sha256sum', actual).split()[0] == image['components'][target]['sha256'], target
         verified[target] = {'sha256': image['components'][target]['sha256'], 'mount': backing(sh('readlink', '-f', actual), mounts)}
     native = {}
-    for target, expected in image['nativeComponents'].items():
+    for target, expected in image.get('nativeComponents', {}).items():
         actual = '/system_ext/' + target
         assert sh('sha256sum', actual).split()[0] == expected['sha256'], target
         assert sh('stat', '-c', '%u:%g:%a', actual) == str(expected['uid']) + ':' + str(expected['gid']) + ':' + expected['mode'].lstrip('0'), target
         native[target] = {'sha256': expected['sha256'], 'mount': backing(sh('readlink', '-f', actual), mounts)}
-    for target, expected in image['nativeSymlinks'].items():
+    for target, expected in image.get('nativeSymlinks', {}).items():
         assert sh('readlink', '/system_ext/' + target) == expected, target
         backing(sh('readlink', '-f', '/system_ext/' + target), mounts)
-    uid = re.search(r'^package:org\.agentos\.inputmethod uid:(\d+)$', sh('pm', 'list', 'packages', '-U', 'org.agentos.inputmethod'), re.M)
-    assert uid and int(uid.group(1)) >= 10000, 'IME must keep its ordinary application UID'
-    assert 'org.agentos.assistant.permission.IME_REPLIES: granted=true' in sh('dumpsys', 'package', 'org.agentos.inputmethod')
     config = json.loads(sh('cat', '/data/local/agentos/ai/settings.json'))
     actual_config = {k: config[k] for k in ['enabled', 'textModel', 'imageModel', 'apps']}
     assert actual_config == before['systemAi'], 'Existing system AI defaults or permissions changed'
-    assert ime_settings(sh('cat', '/data/user/0/org.agentos.inputmethod/shared_prefs/taku-ai-replies.xml')) == before['imeAi']
     raw = sh('content', 'call', '--user', '0', '--uri', 'content://org.agentos.memory', '--method', 'status', '--arg', '{}')
     memory = json.loads(raw[raw.index('result=') + 7:raw.rindex('}]')])
     assert memory['ok']
@@ -110,8 +98,8 @@ def main():
     assert any('-o lo' in l and '--dport 3425' in l and '-j taku_ai' in l for l in sh('iptables', '-S', 'OUTPUT').splitlines())
     report = {'status': 'cold_runtime_verified_model_test_pending', 'capturedAt': datetime.datetime.now(datetime.timezone.utc).isoformat(),
               'build': args.expected_build, 'bootId': boot, 'selinux': 'Enforcing', 'services': services, 'components': verified,
-              'nativeComponents': native, 'nativeSymlinks': image['nativeSymlinks'],
-              'systemAi': actual_config, 'configurationPreserved': True, 'imeUid': int(uid.group(1)), 'gatewayRules': chain,
+              'nativeComponents': native, 'nativeSymlinks': image.get('nativeSymlinks', {}),
+              'systemAi': actual_config, 'configurationPreserved': True, 'gatewayRules': chain,
               'permissions': permissions, 'accountContentsRead': False, 'runtimeDeploymentPerformed': False, 'realGenerationVerified': False}
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n')

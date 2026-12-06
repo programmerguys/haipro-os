@@ -14,14 +14,8 @@ if not p.exists() or hashlib.sha256(p.read_bytes()).hexdigest()!=digest:
  p.write_bytes(b)
 PY
 "$JDK/bin/javac" --release 17 -cp "$out/json-20240303.jar" -d "$out/classes" \
- system/assistant/broker/org/agentos/lab/ImeReplyJson.java \
  system/assistant/broker/org/agentos/lab/ImeReplyError.java \
- system/assistant/broker/org/agentos/lab/ImeReplyReuse.java \
- system/assistant/tests/org/agentos/lab/ImeReplyJsonTest.java \
- system/assistant/tests/org/agentos/lab/ImeReplyErrorTest.java \
- system/assistant/tests/org/agentos/lab/ImeReplyReuseTest.java
+ system/assistant/tests/org/agentos/lab/ImeReplyErrorTest.java
 {
- "$JDK/bin/java" -cp "$out/classes:$out/json-20240303.jar" org.agentos.lab.ImeReplyJsonTest
  "$JDK/bin/java" -cp "$out/classes:$out/json-20240303.jar" org.agentos.lab.ImeReplyErrorTest
- "$JDK/bin/java" -cp "$out/classes:$out/json-20240303.jar" org.agentos.lab.ImeReplyReuseTest
 } | tee "$out/result.txt"
