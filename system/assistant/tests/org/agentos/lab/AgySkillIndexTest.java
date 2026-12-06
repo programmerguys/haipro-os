@@ -113,11 +113,13 @@ public final class AgySkillIndexTest {
         String[] hits = {
             "帮我做一个记分 App", "做个轻量原生App", "给我写个装到桌面的小App", "帮我开发记账应用", "做一个计时器APK",
             "能不能把这个做成桌面上的小应用", "我想要一个轻量 App 记录喝水", "build me a tally app", "Make me a scoring app",
-            "make a native android app for counting", "use taku-app-development", "搭一款打卡应用"};
+            "make a native android app for counting", "use taku-app-development", "搭一款打卡应用",
+            // HaiPro hosts no HTML mini apps: a sidebar or HTML tool the owner keeps is a native APK too.
+            "帮我做一个侧栏 HTML 小工具", "做个番茄钟小工具", "用 miniapps/publish 做个计时器应用"};
         for (String prompt : hits) check(SkillIndex.APP_DEVELOPMENT.equals(SkillIndex.suggest(prompt)), "routes to taku-app-development: " + prompt);
         String[] misses = {
             "打开微信 App", "这个App怎么卸载", "App Store 上有什么好玩的", "帮我做个PPT", "做完App的设置之后提醒我",
-            "开发者模式下App闪退了", "帮我做一个侧栏 HTML 小工具", "用 miniapps/publish 做个计时器应用", "今天天气怎么样", "", null};
+            "开发者模式下App闪退了", "这个小工具怎么用", "今天天气怎么样", "", null};
         for (String prompt : misses) check(SkillIndex.suggest(prompt) == null, "no app-development route: " + prompt);
     }
 
@@ -137,7 +139,7 @@ public final class AgySkillIndexTest {
     static void assets() throws Exception {
         String skill = Files.readString(ASSETS.resolve("taku-app-development/SKILL.md"));
         String description = AgentSkills.metadata(skill).getString("description");
-        for (String phrase : new String[]{"记分", "轻量原生", "装到桌面", "APK", "build-native.sh", "miniapps"})
+        for (String phrase : new String[]{"记分", "轻量原生", "装到桌面", "APK", "build-native.sh", "小工具"})
             check(description.contains(phrase), "the skill index (description) carries the trigger phrase: " + phrase);
         Matcher links = Pattern.compile("\\]\\((references/[^)]+)\\)").matcher(skill);
         int linked = 0;
@@ -169,6 +171,7 @@ public final class AgySkillIndexTest {
         String workflow = Files.readString(ASSETS.resolve("haipro-personal-workflow/SKILL.md"));
         String workflowDescription = AgentSkills.metadata(workflow).getString("description");
         check(workflowDescription.contains("taku-app-development"), "the HaiPro workflow index hands installable apps to taku-app-development");
-        check(workflow.contains("taku-app-development") && workflow.contains("miniapps/upload"), "the HaiPro workflow body splits native APKs from sidebar mini apps");
+        check(workflow.contains("taku-app-development") && !Pattern.compile("miniapps/[a-z]").matcher(workflow).find(), "the HaiPro workflow body sends every kept tool to native APKs and documents no miniapps/* call");
+        check(!description.contains("miniapps") && !workflowDescription.contains("miniapps"), "no skill index points at the removed mini-app library");
     }
 }

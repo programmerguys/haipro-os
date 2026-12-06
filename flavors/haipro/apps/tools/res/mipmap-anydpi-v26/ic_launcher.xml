@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- HaiPro Suite family icon: the shared charcoal base + hairline frame, this app's white glyph and its one ember spark. -->
-<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <background android:drawable="@drawable/hp_icon_background"/>
-    <foreground android:drawable="@drawable/hp_icon_glyph"/>
-    <monochrome android:drawable="@drawable/hp_icon_glyph"/>
-</adaptive-icon>

@@ -13,28 +13,26 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * Wires the HaiPro work-item board, heartbeat, remote-node bridge, personal asset library, mini-app
- * library, daily-brief context and hot update ({@code ota/*}, see {@link OtaUpdateManager}) into the broker. One entry point,
+ * Wires the HaiPro work-item board, heartbeat, remote-node bridge, personal asset library,
+ * daily-brief context and hot update ({@code ota/*}, see {@link OtaUpdateManager}) into the broker. One entry point,
  * the `haipro` native op, serves every caller (ambient perception routing, {@code ambient/*}, see {@link AmbientEventHub}, too); NativeBridge admits only root, system and shell (the Agent
  * and ADB), and the open-access provider maps `workitems/*`, `heartbeat/*`, `remote/*`, `delegate/*`, `assets/*`,
  * `sessions/list`, `sessions/read` (read-only conversation lookup, see {@link SessionDirectory}),
  * `screen/*` (the Unified Screen Hub over this phone's background screen and opted-in Macs, see {@link ScreenHubManager}),
- * `miniapps/*` and `brief/*` to it behind the
+ * and `brief/*` to it behind the
  * `taku.root` scope, so an ordinary third-party app reaches none of it unless the user granted root access
  * in the App Permission Center.
  *
  * <p>State lives under {@code <runtime>/haipro/} as owner-only files: {@code workitems.json} (board and
  * heartbeat), {@code remote.json} (dispatches and replay guard) and the root-written node config
  * {@code remote-nodes.json}, {@code assets.json} (facts, cards, places, the owner's profile) with {@code soul.md}
- * (the owner's persona for the assistant), the {@code miniapps/} directory
- * (one file per app plus one per app's storage) and {@code connect/identity.json} (the Taku Connect device
+ * (the owner's persona for the assistant) and {@code connect/identity.json} (the Taku Connect device
  * key and its registrations). A heartbeat timer checks the cron schedule every 15 seconds; a separate poll
  * timer pulls the event queues of nodes configured with {@code pollSeconds}, so network waits never delay
  * the heartbeat.
  *
- * <p>The agent-app reaches only the mini-app reads and storage, through the signed Agent gateway
- * ({@link #GUI_MINIAPP_OPERATIONS}); publishing, rollback and archive stay with the Agent. Its screen workspace reaches
- * {@link ScreenHubManager#GUI_OPERATIONS} the same way (gateway action `screens`).
+ * <p>The agent-app's screen workspace reaches {@link ScreenHubManager#GUI_OPERATIONS} through the signed Agent gateway
+ * (gateway action `screens`). Apps the owner keeps are native Android APKs (taku-app-development), not hosted pages.
  */
 final class HaiproControl {
     static final Set<String> ACTIONS = Set.of("workitems/list", "workitems/get", "workitems/add", "workitems/update", "workitems/done",
@@ -44,15 +42,11 @@ final class HaiproControl {
             "assets/cards/upsert", "assets/cards/get", "assets/cards/list", "assets/cards/search", "assets/cards/delete",
             "assets/places/upsert", "assets/places/list", "assets/places/delete",
             "assets/soul/get", "assets/soul/set", "assets/profile/get", "assets/profile/set",
-            "miniapps/upload", "miniapps/publish", "miniapps/list", "miniapps/read", "miniapps/rollback", "miniapps/archive",
-            "miniapps/storage/get", "miniapps/storage/set", "miniapps/storage/delete", "miniapps/storage/list",
             "brief/context", "ota/config", "ota/check", "ota/apply", "ota/status",
             "ambient/config", "ambient/ingest", "ambient/recent", "ambient/main-thread",
             "delegate/nodes", "delegate/start", "delegate/status", "delegate/list", "delegate/cancel",
             "sessions/list", "sessions/read",
             "screen/list", "screen/snapshot", "screen/screenshot", "screen/click", "screen/type", "screen/press", "screen/scroll", "screen/launch");
-    /** What the agent-app's Mini Apps panel may do (gateway action `miniapps`, operation = suffix). */
-    static final Set<String> GUI_MINIAPP_OPERATIONS = Set.of("list", "read", "storage/get", "storage/set", "storage/delete", "storage/list");
     static final int BRIEF_ITEMS = 10, BRIEF_CONTACTS = 5, BRIEF_CONTACT_DAYS = 30;
 
     private static volatile HaiproControl shared;
@@ -60,7 +54,6 @@ final class HaiproControl {
     final HeartbeatEvaluator heartbeat;
     final RemoteNodeBridge remote;
     final PersonalAssetStore assets;
-    final MiniAppStore miniapps;
     /** HaiPro hot update (`ota/*`, and `ota.apply` events from push-enabled nodes); null when unavailable. */
     volatile OtaUpdateManager ota;
     /** Delegated agent work on the owner's machines (`delegate/*`, and `delegate.result` events); null when unavailable. */
@@ -75,17 +68,16 @@ final class HaiproControl {
     private final ZoneId zone;
 
     HaiproControl(WorkItemStore items, HeartbeatEvaluator heartbeat, RemoteNodeBridge remote, RemoteNodeBridge.Publisher publisher) {
-        this(items, heartbeat, remote, publisher, null, null, ZoneId.systemDefault());
+        this(items, heartbeat, remote, publisher, null, ZoneId.systemDefault());
     }
 
     HaiproControl(WorkItemStore items, HeartbeatEvaluator heartbeat, RemoteNodeBridge remote, RemoteNodeBridge.Publisher publisher,
-                  PersonalAssetStore assets, MiniAppStore miniapps, ZoneId zone) {
+                  PersonalAssetStore assets, ZoneId zone) {
         this.items = items;
         this.heartbeat = heartbeat;
         this.remote = remote;
         this.publisher = publisher;
         this.assets = assets;
-        this.miniapps = miniapps;
         this.zone = zone;
     }
 
@@ -101,8 +93,7 @@ final class HaiproControl {
                     ProactiveEventSources.BROKER, source, fields, System.currentTimeMillis());
             PersonalAssetStore assets = new PersonalAssetStore(new HaiproStateFile(directory, "assets", PersonalAssetStore.VERSION), System::currentTimeMillis,
                     new PersonalAssetStore.SoulFile(new File(directory, "soul.md")));
-            MiniAppStore miniapps = new MiniAppStore(MiniAppStore.directory(new File(directory, "miniapps")), System::currentTimeMillis);
-            shared = new HaiproControl(items, new HeartbeatEvaluator(items, ZoneId.systemDefault()), remote, bus, assets, miniapps, ZoneId.systemDefault());
+            shared = new HaiproControl(items, new HeartbeatEvaluator(items, ZoneId.systemDefault()), remote, bus, assets, ZoneId.systemDefault());
             try { shared.attachOta(OtaUpdateManager.obtain(directory)); }
             catch (Exception unavailable) { System.err.println("HaiPro OTA unavailable: " + unavailable.getMessage()); }
             try {
@@ -328,20 +319,7 @@ final class HaiproControl {
                 default: return store.deletePlace(spec);
             }
         }
-        MiniAppStore store = miniapps;
-        if (store == null) throw new IllegalStateException("MINIAPPS_UNAVAILABLE");
-        switch (action) {
-            case "miniapps/upload": return store.upload(spec);
-            case "miniapps/publish": return store.publish(spec);
-            case "miniapps/list": return store.list(spec);
-            case "miniapps/read": return store.read(spec);
-            case "miniapps/rollback": return store.rollback(spec);
-            case "miniapps/archive": return store.archive(spec);
-            case "miniapps/storage/get": return store.storageGet(spec);
-            case "miniapps/storage/set": return store.storageSet(spec);
-            case "miniapps/storage/delete": return store.storageDelete(spec);
-            default: return store.storageList(spec);
-        }
+        throw new IllegalArgumentException("HAIPRO_ACTION_INVALID");
     }
 
     /**

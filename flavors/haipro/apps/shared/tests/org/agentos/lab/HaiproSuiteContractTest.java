@@ -1,11 +1,8 @@
 package org.agentos.lab;
 
-import java.io.File;
-import java.nio.file.Files;
 import java.time.ZoneId;
 import java.util.concurrent.atomic.AtomicLong;
 import org.haipro.suite.core.Envelope;
-import org.haipro.suite.core.MiniAppGuard;
 import org.haipro.suite.core.Signals;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -54,23 +51,16 @@ public final class HaiproSuiteContractTest {
     }
 
     public static void main(String[] args) throws Exception {
-        File dir = Files.createTempDirectory("haipro-suite-contract").toFile();
-        try {
-            WorkItemStore items = new WorkItemStore(new Memory(), clock::get);
-            RemoteNodeBridge remote = new RemoteNodeBridge(() -> null, name -> null, new Memory(),
-                    (m, u, h, b) -> { throw new java.io.IOException("offline"); }, clock::get, items);
-            PersonalAssetStore assets = new PersonalAssetStore(new Memory(), clock::get);
-            MiniAppStore miniapps = new MiniAppStore(MiniAppStore.directory(dir), clock::get);
-            control = new HaiproControl(items, new HeartbeatEvaluator(items, ZoneId.of("UTC")), remote, (s, f) -> new JSONObject(),
-                    assets, miniapps, ZoneId.of("UTC"));
-            memory();
-            daily();
-            pulse();
-            tools();
-            System.out.println("HaiproSuiteContractTest: " + checks + " checks passed");
-        } finally {
-            deleteTree(dir);
-        }
+        WorkItemStore items = new WorkItemStore(new Memory(), clock::get);
+        RemoteNodeBridge remote = new RemoteNodeBridge(() -> null, name -> null, new Memory(),
+                (m, u, h, b) -> { throw new java.io.IOException("offline"); }, clock::get, items);
+        PersonalAssetStore assets = new PersonalAssetStore(new Memory(), clock::get);
+        control = new HaiproControl(items, new HeartbeatEvaluator(items, ZoneId.of("UTC")), remote, (s, f) -> new JSONObject(),
+                assets, ZoneId.of("UTC"));
+        memory();
+        daily();
+        pulse();
+        System.out.println("HaiproSuiteContractTest: " + checks + " checks passed");
     }
 
     /** HaiPro Memory: facts by domain, cards with optimistic edits, profile and soul reads. */
@@ -132,38 +122,6 @@ public final class HaiproSuiteContractTest {
         check(call("ambient/recent", new JSONObject().put("limit", 40)).code.equals("AMBIENT_UNAVAILABLE"), "ambient section code");
         check(call("ota/status", new JSONObject()).code.equals("OTA_UNAVAILABLE"), "ota section code");
         check(call("work/list", new JSONObject()).code.equals("HAIPRO_ACTION_INVALID"), "there is no work/list action");
-    }
-
-    /** HaiPro Tools: list, read, and the sandbox's storage bridge bound to one slug. */
-    static void tools() throws Exception {
-        String html = "<!doctype html><html><head><title>t</title></head><body><script>haipro.storage.get('k')</script></body></html>";
-        control.control(new JSONObject().put("action", "miniapps/publish").put("slug", "focus-timer").put("title", "Focus").put("html", html));
-        control.control(new JSONObject().put("action", "miniapps/publish").put("slug", "other-app").put("title", "Other").put("html", html));
-        JSONArray apps = ok("miniapps/list", new JSONObject()).getJSONArray("apps");
-        JSONObject app = apps.getJSONObject(0);
-        check(apps.length() == 2 && MiniAppGuard.isSlug(app.getString("slug")) && app.has("title") && app.has("version") && app.has("bytes") && app.has("updatedAt"), "miniapps/list fields");
-        JSONObject read = ok("miniapps/read", new JSONObject().put("slug", "focus-timer"));
-        check(read.getString("html").equals(html) && MiniAppGuard.wrap(read.getString("html")).contains("window.__haiproNative"), "miniapps/read + shim");
-        check(call("miniapps/get", new JSONObject().put("slug", "focus-timer")).code.equals("HAIPRO_ACTION_INVALID"), "there is no miniapps/get action");
-
-        MiniAppGuard.Call set = MiniAppGuard.request("focus-timer", "{\"id\":1,\"method\":\"set\",\"key\":\"minutes\",\"value\":\"25\"}");
-        JSONObject setReply = new JSONObject(MiniAppGuard.reply(1, call(set.method, set.args)));
-        check(setReply.getBoolean("ok"), "storage set through the guard");
-        MiniAppGuard.Call get = MiniAppGuard.request("focus-timer", "{\"id\":2,\"method\":\"get\",\"key\":\"minutes\"}");
-        JSONObject got = new JSONObject(MiniAppGuard.reply(2, call(get.method, get.args)));
-        check(got.getJSONObject("result").getBoolean("found") && got.getJSONObject("result").getString("value").equals("25"), "storage get: {found, value} as the shim reads it");
-        MiniAppGuard.Call list = MiniAppGuard.request("focus-timer", "{\"id\":3,\"method\":\"list\"}");
-        JSONObject keys = new JSONObject(MiniAppGuard.reply(3, call(list.method, list.args)));
-        check(keys.getJSONObject("result").getJSONArray("keys").getJSONObject(0).getString("key").equals("minutes"), "storage list: keys[].key");
-        MiniAppGuard.Call other = MiniAppGuard.request("other-app", "{\"id\":4,\"method\":\"get\",\"key\":\"minutes\"}");
-        check(!new JSONObject(MiniAppGuard.reply(4, call(other.method, other.args))).getJSONObject("result").getBoolean("found"), "apps never share storage");
-        MiniAppGuard.Call delete = MiniAppGuard.request("focus-timer", "{\"id\":5,\"method\":\"delete\",\"key\":\"minutes\"}");
-        check(new JSONObject(MiniAppGuard.reply(5, call(delete.method, delete.args))).getJSONObject("result").getBoolean("deleted"), "storage delete: {deleted}");
-    }
-
-    static void deleteTree(File file) {
-        File[] children = file.listFiles();
-        if (children != null) for (File child : children) deleteTree(child);
-        file.delete();
+        check(call("miniapps/list", new JSONObject()).code.equals("HAIPRO_ACTION_INVALID"), "the HTML mini-app library is gone; apps are native APKs");
     }
 }

@@ -2,7 +2,7 @@
 > **HaiPro OS — 基于开源 [Taku OS](https://github.com/Taku-OS/taku-os) 的个人定制款镜像 / Personal Custom Fork of [Taku OS](https://github.com/Taku-OS/taku-os)**
 >
 > **强烈推荐优先访问和使用官方 [Taku OS (`Taku-OS/taku-os`)](https://github.com/Taku-OS/taku-os)！**
-> 本仓库是 [@programmerguys](https://github.com/programmerguys) 基于 Taku OS 打造的**个人日常工作流定制版镜像**，完整保留 Taku OS 的核心系统架构、包名与安全隔离，仅在独立定制层叠加了个人助理工作流实验特性（持久化任务板与心跳、个人动态资产库、隔离沙箱 Mini Apps、晨间简报、以及自托管 Connect 跨机通道；详见 [`flavors/haipro/`](flavors/haipro/README.md)）。如果你希望获得官方稳定发布、完整社区支持与最新通用能力，请直接前往 **[👉 Taku OS 官方仓库](https://github.com/Taku-OS/taku-os)**。
+> 本仓库是 [@programmerguys](https://github.com/programmerguys) 基于 Taku OS 打造的**个人日常工作流定制版镜像**，完整保留 Taku OS 的核心系统架构、包名与安全隔离，仅在独立定制层叠加了个人助理工作流实验特性（持久化任务板与心跳、个人动态资产库、端侧编译的原生 APK 应用、晨间简报、以及自托管 Connect 跨机通道；详见 [`flavors/haipro/`](flavors/haipro/README.md)）。如果你希望获得官方稳定发布、完整社区支持与最新通用能力，请直接前往 **[👉 Taku OS 官方仓库](https://github.com/Taku-OS/taku-os)**。
 >
 > *Looking for the official release? **We strongly recommend starting with [Taku OS (`Taku-OS/taku-os`)](https://github.com/Taku-OS/taku-os)**. This repository is a personal custom fork layering an opinionated personal-agent workflow (`flavors/haipro/`) on top of upstream Taku OS. All original Taku OS documentation is preserved in full below.*
 

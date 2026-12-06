@@ -35,7 +35,7 @@ These are the engineering docs for this repository. For user-facing installation
 - [Extensibility](extensibility.md): extension model and design boundaries
 - [Plugins](plugins/README.md): system / God Mode plugin host, manifests, and examples (see also [Skill/MCP tutorial](https://docs.taku.ai/os/extensions/first-plugin/))
 - [HaiPro OS Phase 2](haipro-phase2.md): HaiPro fork work-item board, heartbeat engine, and remote node bridge
-- [HaiPro OS Phase 3](haipro-phase3.md): HaiPro personal facts, cards and places, sandboxed mini apps, and the morning brief
+- [HaiPro OS Phase 3](haipro-phase3.md): HaiPro personal facts, cards and places, and the morning brief
 - [HaiPro OS Phase 4](haipro-phase4.md): HaiPro Taku Connect transport for remote nodes, durable event pull, and controlled async task templates
 - [HaiPro Connect](haipro-connect.md): self-hosted HaiPro Connect control plane, relay, desktop daemon and loopback gate (Go), protocol-compatible with the Phase 4 phone client
 - [HaiPro ambient perception](haipro-ambient.md): standard perception events from the phone and Mac nodes, owner rules and noise control, and delivery into the single chat

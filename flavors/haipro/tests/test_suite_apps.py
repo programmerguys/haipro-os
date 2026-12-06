@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Host tests for the HaiPro Suite APK sources (flavors/haipro/apps): manifests, packages, the family icon,
-labels, the broker methods the apps call, the mini-app shim parity with the Taku Agent and the build script.
-No device, SDK or network needed; set HAIPRO_SUITE_BUILD=1 to also build and verify the five APKs."""
+labels, the broker methods the apps call and the build script.
+No device, SDK or network needed; set HAIPRO_SUITE_BUILD=1 to also build and verify the four APKs."""
 import os
 import pathlib
 import re
@@ -19,7 +19,6 @@ APPS = {
     "memory": ("org.haipro.memory", "HaiPro Memory", "HaiPro 记忆"),
     "inkboard": ("org.haipro.inkboard", "HaiPro InkBoard", "HaiPro 白板"),
     "pulse": ("org.haipro.pulse", "HaiPro Pulse", "HaiPro 指挥台"),
-    "tools": ("org.haipro.tools", "HaiPro Tools", "HaiPro 工具库"),
 }
 EMBER = "#FFFF6A3D"
 OPEN_ACCESS = "org.agentos.assistant.open-access"
@@ -40,15 +39,8 @@ def broker_actions():
     return set(re.findall(r'"([^"]+)"', block))
 
 
-def java_string_concat(text, name):
-    """The value of a Java `static final String NAME = "..." + "...";` constant."""
-    body = re.search(r"String " + name + r" = (.*?);\n", text, re.S).group(1)
-    parts = re.findall(r'"((?:[^"\\]|\\.)*)"', body)
-    return "".join(bytes(p, "utf-8").decode("unicode_escape").encode("latin-1").decode("utf-8") for p in parts)
-
-
 class SuiteLayout(unittest.TestCase):
-    def test_five_apps_and_shared(self):
+    def test_four_apps_and_shared(self):
         self.assertEqual(sorted(p.name for p in APPS_DIR.iterdir() if (p / "AndroidManifest.xml").is_file()), sorted(APPS))
         for path in ("shared/src/org/haipro/suite/Broker.java", "shared/src/org/haipro/suite/Ui.java",
                      "shared/res/drawable/hp_icon_background.xml", "build-suite.sh", "test-host.sh", "README.md"):
@@ -148,14 +140,9 @@ class BrokerContract(unittest.TestCase):
         for path in java_sources():
             for literal in re.findall(r'"[^"\n]*"', path.read_text(encoding="utf-8")):
                 called |= set(re.findall(r"\b(?:brief|assets|workitems|delegate|ambient|ota|miniapps|work)/[a-z][a-z/-]*[a-z]", literal))
-        guard = (SHARED / "src/org/haipro/suite/core/MiniAppGuard.java").read_text(encoding="utf-8")
-        self.assertIn('"miniapps/storage/" + method', guard)
-        called.discard("miniapps/storage")
-        called |= {"miniapps/storage/" + m for m in ("get", "set", "delete", "list")}
         expected = {"brief/context", "delegate/list", "delegate/nodes", "workitems/list", "ambient/recent", "ota/status", "ota/check",
                     "assets/profile/get", "assets/facts/list", "assets/facts/upsert", "assets/facts/retire",
-                    "assets/cards/list", "assets/cards/search", "assets/cards/get", "assets/cards/upsert", "assets/soul/get",
-                    "miniapps/list", "miniapps/read"}
+                    "assets/cards/list", "assets/cards/search", "assets/cards/get", "assets/cards/upsert", "assets/soul/get"}
         self.assertTrue(expected <= called, sorted(expected - called))
         for method in sorted(called):
             with self.subTest(method=method):
@@ -165,7 +152,7 @@ class BrokerContract(unittest.TestCase):
 
     def test_no_invented_names(self):
         text = "\n".join(p.read_text(encoding="utf-8") for p in java_sources())
-        for wrong in ('"work/list"', '"miniapps/get"'):
+        for wrong in ('"work/list"', '"miniapps/'):
             self.assertNotIn(wrong, text)
 
     def test_no_bundled_data_or_network(self):
@@ -180,18 +167,15 @@ class BrokerContract(unittest.TestCase):
                                             .replace("@android:", "").replace("@Override", "").replace("@SuppressLint", "")
                                             .replace("@SuppressWarnings", "").replace("@JavascriptInterface", "")), "no e-mail addresses")
 
-    def test_shim_matches_the_taku_agent(self):
-        guard = (SHARED / "src/org/haipro/suite/core/MiniAppGuard.java").read_text(encoding="utf-8")
-        ts = (REPO / "system/agent-app/src/panels/miniApps.ts").read_text(encoding="utf-8")
-        agent_shim = re.search(r"export const BRIDGE_SHIM = `(.*?)`;", ts, re.S).group(1)
-        self.assertEqual(java_string_concat(guard, "SHIM"), agent_shim, "a mini app must run the same in both hosts")
-
-    def test_sandbox_matches_the_agent_contract(self):
-        sandbox = (APPS_DIR / "tools/src/org/haipro/tools/SandboxActivity.java").read_text(encoding="utf-8")
-        for setting in ("setBlockNetworkLoads(true)", "setDomStorageEnabled(false)", "setAllowFileAccess(false)",
-                        "setAllowContentAccess(false)", "setGeolocationEnabled(false)", "setSupportMultipleWindows(false)",
-                        "request.deny()", "loadDataWithBaseURL(null", '"__haiproNative"', "MiniAppGuard.request(bound"):
-            self.assertIn(setting, sandbox)
+    def test_no_html_mini_app_host(self):
+        """HaiPro apps are native APKs only: no suite app embeds a WebView sandbox or talks to a mini-app library."""
+        self.assertFalse((APPS_DIR / "tools").exists())
+        self.assertFalse((SHARED / "src/org/haipro/suite/core/MiniAppGuard.java").exists())
+        for path in java_sources() + list(APPS_DIR.rglob("*.xml")):
+            with self.subTest(path=str(path.relative_to(APPS_DIR))):
+                text = path.read_text(encoding="utf-8")
+                self.assertNotIn("WebView", text)
+                self.assertNotIn("miniapps", text)
 
 
 class BuildScript(unittest.TestCase):
@@ -202,7 +186,7 @@ class BuildScript(unittest.TestCase):
         text = self.SCRIPT.read_text(encoding="utf-8")
         for step in ("aapt2\" compile", "aapt2\" link", "javac --release 17", "d8\" --release", "zipalign\"", "apksigner\" sign", "apksigner\" verify"):
             self.assertIn(step, text)
-        self.assertIn("APPS=(daily memory inkboard pulse tools)", text)
+        self.assertIn("APPS=(daily memory inkboard pulse)", text)
         self.assertNotRegex(text, r"rm -rf")
 
     def test_list(self):

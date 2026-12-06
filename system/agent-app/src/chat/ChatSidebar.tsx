@@ -29,8 +29,6 @@ export type ChatSidebarActions = {
   openSettings: () => void;
   openPanels: () => void;
   openPlugins: () => void;
-  /** HaiPro: the mini-app library (optional so other hosts of the sidebar need no change). */
-  openMiniApps?: () => void;
   close: () => void;
 };
 
@@ -78,7 +76,6 @@ export function ChatSidebar({language, threads, threadId, primaryThreadId = '', 
       <View>
         <NavRow icon="panels" label={t('panels')} testID="sidebar-panels" onPress={actions.openPanels}/>
         <NavRow icon="plugins" label={t('attachPlugins')} testID="sidebar-plugins" onPress={actions.openPlugins}/>
-        {actions.openMiniApps && <NavRow icon="panels" label={t('miniApps')} testID="sidebar-mini-apps" onPress={actions.openMiniApps}/>}
       </View>
     </>}
     <View style={styles.sectionHead}>

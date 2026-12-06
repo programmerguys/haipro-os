@@ -57,11 +57,4 @@ public final class Fmt {
         }
         return new ArrayList<>(out);
     }
-
-    /** The first visible character of a title, upper-cased, for a monogram tile. */
-    public static String monogram(String title) {
-        String t = title == null ? "" : title.strip();
-        if (t.isEmpty()) return "·";
-        return new String(Character.toChars(t.codePointAt(0))).toUpperCase(Locale.ROOT);
-    }
 }

@@ -85,26 +85,23 @@ final class SkillIndex {
 
     /** A strong verb is enough on its own: 开发记分 App, 创建应用, build an app. */
     private static final Pattern STRONG = Pattern.compile(
-            "(开发(?!者)|创建|生成|做成|做出|build|develop|create)[^，。,.!?！？;；\\n]{0,12}?(app|apk|应用)(?![a-z])");
+            "(开发(?!者)|创建|生成|做成|做出|build|develop|create)[^，。,.!?！？;；\\n]{0,12}?(app|apk|应用|小工具)(?![a-z])");
     /** A common verb needs a measure word, so 做完 App 的设置 is not a build request: 做一个/写个/搭一款 … App. */
     private static final Pattern MEASURED = Pattern.compile(
-            "(做|写|搭|造|整|编|弄|make|write)\\s*(一个|一款|个|款|me an?|me|an?)\\s*[^，。,.!?！？;；\\n]{0,12}?(app|apk|应用)(?![a-z])");
+            "(做|写|搭|造|整|编|弄|make|write)\\s*(一个|一款|个|款|me an?|me|an?)\\s*[^，。,.!?！？;；\\n]{0,12}?(app|apk|应用|小工具)(?![a-z])");
     /** Phrases that only mean an installable native app. */
     private static final Pattern NATIVE = Pattern.compile(
             "装到桌面|放到桌面|桌面上的?小?(app|应用)|原生(轻量)?\\s*(app|应用|apk)|轻量(原生)?\\s*(app|应用)|native\\s+(android\\s+)?app|android\\s+app|(?<![a-z])apk(?![a-z])");
-    /** The sidebar HTML mini app is a different route (haipro-personal-workflow, miniapps/*). */
-    private static final Pattern SIDEBAR = Pattern.compile("侧栏|侧边栏|sidebar|html|mini\\s*apps?|miniapps?/");
 
     /**
      * The skill [prompt] plainly asks for, or null: an installable app ("帮我做一个记分 App",
-     * "轻量原生 App", "装到桌面的小 App") names {@link #APP_DEVELOPMENT}. A request for a sidebar
-     * HTML tool does not, and neither does merely mentioning an app ("打开微信 App").
+     * "轻量原生 App", "装到桌面的小 App", "做个番茄钟小工具") names {@link #APP_DEVELOPMENT}: HaiPro has no
+     * HTML mini apps, so a kept tool is always a native APK. Merely mentioning an app ("打开微信 App") does not.
      */
     static String suggest(String prompt) {
         if (prompt == null) return null;
         String text = prompt.toLowerCase(Locale.ROOT);
         if (text.contains(APP_DEVELOPMENT)) return APP_DEVELOPMENT;
-        if (SIDEBAR.matcher(text).find()) return null;
         if (NATIVE.matcher(text).find() || STRONG.matcher(text).find() || MEASURED.matcher(text).find()) return APP_DEVELOPMENT;
         return null;
     }

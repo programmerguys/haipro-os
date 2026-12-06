@@ -16,7 +16,7 @@ import org.json.JSONObject;
 /**
  * The suite's only path to the task service: the Assistant's open-access provider
  * ({@code content://org.agentos.assistant.open-access}), which maps {@code brief/*}, {@code assets/*},
- * {@code workitems/*}, {@code delegate/*}, {@code ambient/*}, {@code ota/*} and {@code miniapps/*} onto the
+ * {@code workitems/*}, {@code delegate/*}, {@code ambient/*} and {@code ota/*} onto the
  * broker's {@code haipro} op. Those methods need the {@code taku.root} scope, which only the owner can grant
  * one app at a time in the App Permission Center; until then every call answers {@code PERMISSION_DENIED}
  * and the screen shows {@link AccessGate}. Arguments are flat, never wrapped in {@code params}.

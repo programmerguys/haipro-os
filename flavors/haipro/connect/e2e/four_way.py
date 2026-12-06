@@ -44,7 +44,7 @@ BROKER_SOURCES = [
     "ProactiveCron", "ProactiveEventBus", "ProactiveEventContext", "ProactiveEventJobs", "ProactiveEventSources",
     "DeviceContextGate", "OneTimeCodeFilter", "SensitiveAppPolicy", "ProactiveEventStore", "ProactiveEvents",
     "HaiproStateFile", "WorkItemStore", "HeartbeatEvaluator", "RemoteNodeBridge", "ConnectRelayTransport",
-    "HaiproControl", "PersonalAssetStore", "MiniAppStore",
+    "HaiproControl", "PersonalAssetStore",
 ]
 
 

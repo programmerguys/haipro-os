@@ -28,7 +28,6 @@ type AgentNativeModule = {
   showKeyboard(): Promise<void>;
   readMenuApp(packageName: string): Promise<MenuAppInfo | null>;
   openMenuApp(packageName: string): Promise<boolean>;
-  openMiniApp(slug: string, title: string, html: string): Promise<void>;
   addListener(event: 'onSessionEventBatch', listener: (event: NativeSessionBatch) => void): {remove(): void};
   addListener(event: 'onMatterEventBatch', listener: (event: NativeMatterBatch) => void): {remove(): void};
   addListener(event: 'onOpenConversation', listener: () => void): {remove(): void};
@@ -72,8 +71,6 @@ export type AgentAction =
   | 'readAppPermissions' | 'setAppPermissionMode' | 'setAppPermissionScope' | 'resetAppPermission'
   // The event bus's user surface: `{operation, args}`, see model/proactiveEvents.
   | 'events'
-  // HaiPro mini-app library reads and per-app storage: `{operation, args}`, see panels/miniApps.
-  | 'miniapps'
   // HaiPro Unified Screen Hub (list, look at and operate screens): `{operation, args}`, see model/screens.
   | 'screens';
 
@@ -192,14 +189,6 @@ export async function readMenuApp(packageName: string): Promise<MenuAppInfo | nu
 
 export async function openMenuApp(packageName: string): Promise<boolean> {
   return requireAgentNative().openMenuApp(packageName);
-}
-
-/**
- * Opens a HaiPro mini app in the native sandbox (`MiniAppActivity`). `html` is the page already wrapped
- * with the storage shim (panels/miniApps `wrapMiniAppHtml`); the host binds every storage call to `slug`.
- */
-export async function openMiniApp(slug: string, title: string, html: string): Promise<void> {
-  return requireAgentNative().openMiniApp(slug, title, html);
 }
 
 /**

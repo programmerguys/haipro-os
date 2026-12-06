@@ -1,6 +1,6 @@
 #!/bin/bash
 # Host tests for the HaiPro Suite's shared core (flavors/haipro/apps/shared/src/org/haipro/suite/core): the
-# open-access envelope, the mini-app sandbox guard, text and signal readers (SuiteCoreTest), and a contract
+# open-access envelope, text and signal readers (SuiteCoreTest), and a contract
 # test that sends the apps' own requests through the real broker HaiproControl (HaiproSuiteContractTest).
 # Needs a JDK 17+ and the pinned org.json jar (the same one system/assistant/test-haipro-host.sh uses).
 set -euo pipefail
@@ -41,7 +41,7 @@ tests=flavors/haipro/apps/shared/tests
  $lab/ProactiveEventSources.java $lab/DeviceContextGate.java $lab/OneTimeCodeFilter.java $lab/SensitiveAppPolicy.java \
  $lab/ProactiveEventStore.java $lab/ProactiveEvents.java \
  $lab/HaiproStateFile.java $lab/WorkItemStore.java $lab/HeartbeatEvaluator.java $lab/RemoteNodeBridge.java $lab/RemoteDelegateManager.java $lab/SessionDirectory.java $lab/ScreenHubManager.java $lab/ConnectRelayTransport.java $lab/HaiproControl.java \
- $lab/PersonalAssetStore.java $lab/PersonalContextInjector.java $lab/MiniAppStore.java $lab/OtaUpdateManager.java $lab/OtaSelfTest.java \
+ $lab/PersonalAssetStore.java $lab/PersonalContextInjector.java $lab/OtaUpdateManager.java $lab/OtaSelfTest.java \
  $lab/AmbientEventStore.java $lab/AmbientEventHub.java \
  system/assistant/src/org/agentos/assistant/CalendarEventWindow.java \
  $tests/org/haipro/suite/core/SuiteCoreTest.java $tests/org/agentos/lab/HaiproSuiteContractTest.java

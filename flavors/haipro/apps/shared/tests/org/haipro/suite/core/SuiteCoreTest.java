@@ -3,7 +3,7 @@ package org.haipro.suite.core;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** Host tests for the HaiPro Suite's pure core: the open-access envelope, the mini-app guard, text and signals. */
+/** Host tests for the HaiPro Suite's pure core: the open-access envelope, text and signals. */
 public final class SuiteCoreTest {
     static int checks;
 
@@ -11,8 +11,6 @@ public final class SuiteCoreTest {
 
     public static void main(String[] args) throws Exception {
         envelope();
-        guard();
-        wrap();
         text();
         signals();
         System.out.println("SuiteCoreTest: " + checks + " checks passed");
@@ -37,50 +35,6 @@ public final class SuiteCoreTest {
         check(!Envelope.isResultUri("content://org.agentos.assistant.open-access/other/0b0f6a6e"), "only /result/");
     }
 
-    static void guard() throws Exception {
-        MiniAppGuard.Call get = MiniAppGuard.request("focus-timer", "{\"id\":1,\"method\":\"get\",\"key\":\"settings\"}");
-        check(get.method.equals("miniapps/storage/get"), "get method");
-        check(get.args.getString("slug").equals("focus-timer") && get.args.getString("key").equals("settings") && get.args.length() == 2, "get args bound to slug");
-        MiniAppGuard.Call set = MiniAppGuard.request("focus-timer", "{\"id\":2,\"method\":\"set\",\"key\":\"a.b:c-d_e\",\"value\":\"{\\\"n\\\":1}\"}");
-        check(set.method.equals("miniapps/storage/set") && set.args.getString("value").equals("{\"n\":1}"), "set");
-        check(MiniAppGuard.request("focus-timer", "{\"id\":3,\"method\":\"list\"}").args.length() == 1, "list without prefix");
-        check(MiniAppGuard.request("focus-timer", "{\"id\":3,\"method\":\"list\",\"prefix\":\"\"}").args.getString("prefix").isEmpty(), "empty prefix");
-        refused("focus-timer", "{\"id\":4,\"method\":\"get\",\"key\":\"k\",\"slug\":\"other-app\"}", "UNSUPPORTED_PARAMETER");
-        refused("focus-timer", "{\"id\":4,\"method\":\"get\",\"key\":\"k\",\"action\":\"assets/soul/get\"}", "UNSUPPORTED_PARAMETER");
-        refused("focus-timer", "{\"id\":4,\"method\":\"publish\"}", "BRIDGE_METHOD_UNSUPPORTED");
-        refused("focus-timer", "{\"id\":4,\"method\":7}", "BRIDGE_METHOD_UNSUPPORTED");
-        refused("focus-timer", "{\"method\":\"get\",\"key\":\"k\"}", "BRIDGE_REQUEST_INVALID");
-        refused("focus-timer", "{\"id\":1.5,\"method\":\"get\",\"key\":\"k\"}", "BRIDGE_REQUEST_INVALID");
-        refused("focus-timer", "{\"id\":4,\"method\":\"get\",\"key\":\"has space\"}", "MINIAPP_STORAGE_KEY_INVALID");
-        refused("focus-timer", "{\"id\":4,\"method\":\"set\",\"key\":\"k\",\"value\":5}", "MINIAPP_STORAGE_VALUE_INVALID");
-        refused("focus-timer", "{\"id\":4,\"method\":\"list\",\"prefix\":\"a/b\"}", "MINIAPP_STORAGE_KEY_INVALID");
-        refused("Bad--slug", "{\"id\":4,\"method\":\"list\"}", "MINIAPP_SLUG_INVALID");
-        refused("focus-timer", "{\"id\":4,\"method\":\"set\",\"key\":\"k\",\"value\":\"" + "x".repeat(MiniAppGuard.MAX_REQUEST) + "\"}", "MINIAPP_STORAGE_VALUE_TOO_LARGE");
-        refused("focus-timer", "nope", "BRIDGE_REQUEST_INVALID");
-        check(MiniAppGuard.isSlug("ab") && !MiniAppGuard.isSlug("a") && !MiniAppGuard.isSlug("ab-") && !MiniAppGuard.isSlug("a--b") && !MiniAppGuard.isSlug("1ab"), "slug rule");
-        check(MiniAppGuard.id("{\"id\":9}") == 9 && MiniAppGuard.id("{\"id\":0}") == 0 && MiniAppGuard.id("x") == 0, "id");
-        JSONObject reply = new JSONObject(MiniAppGuard.reply(5, Envelope.parse("{\"ok\":true,\"result\":{\"found\":true,\"value\":\"1\"}}")));
-        check(reply.getLong("id") == 5 && reply.getBoolean("ok") && reply.getJSONObject("result").getBoolean("found"), "reply ok");
-        JSONObject bad = new JSONObject(MiniAppGuard.reply(6, Envelope.parse("{\"ok\":false,\"code\":\"MINIAPP_STORAGE_FULL\"}")));
-        check(!bad.getBoolean("ok") && bad.getString("code").equals("MINIAPP_STORAGE_FULL"), "reply failure keeps code");
-        check(new JSONObject(MiniAppGuard.failure(7, "lower case")).getString("code").equals("SOURCE_UNAVAILABLE"), "failure masks free text");
-    }
-
-    static void refused(String slug, String message, String code) {
-        try { MiniAppGuard.request(slug, message); throw new AssertionError("expected " + code + " for " + message); }
-        catch (MiniAppGuard.Refused refused) { check(refused.code.equals(code), "expected " + code + " got " + refused.code); }
-    }
-
-    static void wrap() {
-        String tag = "<script>" + MiniAppGuard.SHIM + "</script>";
-        check(MiniAppGuard.wrap("<!doctype html><html><head><title>x</title></head></html>").startsWith("<!doctype html><html><head>" + tag + "<title>"), "after <head>, doctype kept");
-        check(MiniAppGuard.wrap("<HTML lang=\"en\"><body>x</body></HTML>").startsWith("<HTML lang=\"en\"><head>" + tag + "</head><body>"), "after <html>");
-        check(MiniAppGuard.wrap("<p>x</p>").equals(tag + "<p>x</p>"), "fragment");
-        check(MiniAppGuard.wrap("<head data-x=\"1\">").contains("<head data-x=\"1\">" + tag), "head with attributes");
-        check(!MiniAppGuard.wrap("<header>").startsWith("<header>" + tag), "<header> is not <head>");
-        check(MiniAppGuard.SHIM.contains("delete window.__haiproNative") && MiniAppGuard.SHIM.contains("'BRIDGE_TIMEOUT'"), "shim removes the handle and times out");
-    }
-
     static void text() {
         long now = 1_800_000_000_000L;
         check(Fmt.ago(0, now, true).equals("—"), "never");
@@ -95,7 +49,6 @@ public final class SuiteCoreTest {
         check(Fmt.tags("Mentor, keep-in-touch ,,KEEP-IN-TOUCH、家人").equals(java.util.List.of("mentor", "keep-in-touch", "家人")), "tags");
         check(Fmt.shortSha("e628a9ee0123").equals("e628a9ee") && Fmt.shortSha("").equals("—"), "sha");
         check(Fmt.bytes(512).equals("512 B") && Fmt.bytes(7 * 1024).equals("7.0 KB"), "bytes");
-        check(Fmt.monogram(" focus").equals("F") && Fmt.monogram("番茄钟").equals("番") && Fmt.monogram("").equals("·"), "monogram");
     }
 
     static void signals() throws Exception {
