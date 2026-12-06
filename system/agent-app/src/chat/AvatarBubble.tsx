@@ -1,5 +1,5 @@
 import React, {useEffect, useState} from 'react';
-import {Animated, Easing, StyleSheet, Text} from 'react-native';
+import {Animated, Easing, StyleSheet, Text, View} from 'react-native';
 import type {Language} from '../i18n';
 import type {MessageBlock} from '../model/session';
 import {avatarLineText, createMoodDriver, IDLE, liveMood, type AvatarMood} from './avatarExpression';
@@ -64,10 +64,19 @@ export function AvatarBubble({mood, language, top, side = 72}: {mood: AvatarMood
   return <Animated.View testID="avatar-bubble" pointerEvents="none" importantForAccessibility={text ? 'auto' : 'no-hide-descendants'}
     accessibilityElementsHidden={!text} style={[styles.wrap, {top: top + AVATAR_BUBBLE_GAP, paddingHorizontal: side, opacity: fade,
     transform: [{translateY: fade.interpolate({inputRange: [0, 1], outputRange: [-4, 0]})}, {scale: fade.interpolate({inputRange: [0, 1], outputRange: [0.96, 1]})}]}]}>
-    <Animated.View style={styles.bubble}>
-      <Text testID="avatar-bubble-text" numberOfLines={1} style={[chatType.bodySm(containsChinese(shown)), styles.text]}>{shown}</Text>
-    </Animated.View>
+    <AvatarLineCapsule text={shown} testID="avatar-bubble-text"/>
   </Animated.View>;
+}
+
+/**
+ * The capsule that carries Taku's first-person line: one compact line on the chat's raised surface
+ * with a hairline edge. The title row's AvatarBubble animates it in and out; the sidebar's Taku Bot
+ * row shows it in place under the face, so the line looks the same wherever Taku says it.
+ */
+export function AvatarLineCapsule({text, testID}: {text: string; testID?: string}) {
+  return <View style={styles.bubble}>
+    <Text testID={testID} numberOfLines={1} style={[chatType.bodySm(containsChinese(text)), styles.text]}>{text}</Text>
+  </View>;
 }
 
 const styles = themedStyles(() => StyleSheet.create({
