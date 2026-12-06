@@ -13,6 +13,25 @@ final class PhoneAppCatalog {
     interface Source { JSONObject read(String exactPackage)throws Exception; }
     interface Policy { JSONObject snapshot()throws Exception; boolean allowed(String pkg)throws Exception; }
     static final Source DEVICE=PhoneAppCatalog::probe;
+    /**
+     * The whole-catalog snapshot a turn's preparation reads ({@link #summary}): probing it spawns
+     * {@code am} twice and an {@code app_process} (up to 9 s), so a turn reuses the last one for
+     * {@link #SNAPSHOT_TTL_MS}, serves an older one at once while a refresh runs in the background,
+     * and waits at most {@link #COLD_BUDGET_MS} when there is none yet (then the catalog is reported
+     * unavailable and the agent queries {@code taku_phone.apps}). Explicit queries and launches stay live.
+     */
+    static final long SNAPSHOT_TTL_MS=5*60_000L, COLD_BUDGET_MS=1_500L;
+    static final PrepareCache<JSONObject> SNAPSHOT=new PrepareCache<>("APP_CATALOG",SNAPSHOT_TTL_MS);
+    /** Reads the device live; a whole-catalog read also refreshes {@link #SNAPSHOT}. */
+    static Source seeding(Source live,PrepareCache<JSONObject> cache){
+        return exactPackage->{JSONObject read=live.read(exactPackage);if(exactPackage.isEmpty())cache.put("",read);return read;};
+    }
+    /** Starts a background refresh of {@link #SNAPSHOT} unless it is fresh. */
+    static void warm(){SNAPSHOT.refresh("",()->DEVICE.read(""));}
+    /** The whole catalog from [cache] within the preparation budget; exact-package reads stay live. */
+    static Source cached(Source live,PrepareCache<JSONObject> cache,long coldBudgetMillis){
+        return exactPackage->exactPackage.isEmpty()?cache.get("",()->live.read(""),coldBudgetMillis,false).value:live.read(exactPackage);
+    }
     static final Policy POLICY=new Policy(){
         public JSONObject snapshot()throws Exception{return WorkspacePolicy.snapshot();}
         public boolean allowed(String pkg)throws Exception{return WorkspacePolicy.isAppAllowed(pkg);}
@@ -25,7 +44,7 @@ final class PhoneAppCatalog {
         if(!value.matches("[0-9]{1,6}"))throw new IOException("CURRENT_ANDROID_USER_UNAVAILABLE");
         return Integer.parseInt(value);
     }
-    static JSONObject query(JSONObject args)throws Exception{return query(DEVICE,POLICY,args);}
+    static JSONObject query(JSONObject args)throws Exception{return query(seeding(DEVICE,SNAPSHOT),POLICY,args);}
     static int integer(JSONObject args,String key,int fallback)throws IOException {
         if(!args.has(key))return fallback;Object value=args.opt(key);
         if(!(value instanceof Number)||!Double.isFinite(((Number)value).doubleValue())||((Number)value).doubleValue()!=((Number)value).intValue())throw new IOException("INVALID_APP_QUERY");
@@ -67,9 +86,10 @@ final class PhoneAppCatalog {
         byte[] digest=MessageDigest.getInstance("SHA-256").digest((snapshot.getInt("userId")+"\n"+snapshot.getJSONArray("apps")).getBytes(StandardCharsets.UTF_8));
         StringBuilder out=new StringBuilder();for(byte b:digest)out.append(String.format(Locale.ROOT,"%02x",b&255));return out.toString();
     }
-    static JSONObject summary()throws Exception {
-        JSONObject result=query(new JSONObject().put("limit",SUMMARY_SIZE));
-        result.put("discoveryTool","taku_phone.apps").put("refreshPolicy","Refreshed at task preparation and every catalog query; app launch rechecks the selected package and current user.")
+    static JSONObject summary()throws Exception{return summary(cached(DEVICE,SNAPSHOT,COLD_BUDGET_MS),POLICY);}
+    static JSONObject summary(Source source,Policy policy)throws Exception {
+        JSONObject result=query(source,policy,new JSONObject().put("limit",SUMMARY_SIZE));
+        result.put("discoveryTool","taku_phone.apps").put("refreshPolicy","This summary may be up to a few minutes old (see observedAt); every taku_phone.apps query reads the device live, and app launch rechecks the selected package and current user.")
                 .put("planningInstruction","Before selecting apps for device actions, use this device/user catalog and query the relevant names or packages. This is a partial catalog, not an exhaustive list. Installed does not prove login, background compatibility or a business capability. Do not infer them.");
         return result;
     }

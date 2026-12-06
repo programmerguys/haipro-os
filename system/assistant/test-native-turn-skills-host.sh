@@ -11,6 +11,8 @@ mkdir -p "$task_out/classes"
  system/assistant/broker/org/agentos/lab/CodexAppServer.java \
  system/assistant/broker/org/agentos/lab/ComposerInput.java \
  system/assistant/broker/org/agentos/lab/HarnessContext.java \
+ system/assistant/broker/org/agentos/lab/PrepareCache.java \
+ system/assistant/broker/org/agentos/lab/MemoryContext.java \
  system/assistant/broker/org/agentos/lab/ProactiveCron.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventBus.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventContext.java \

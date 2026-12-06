@@ -18,6 +18,17 @@ public final class TaskBroker {
     static java.nio.channels.FileLock guardLock;
     static final File ROOT = new File("/data/local/agentos/runtime"),
             TASKS = new File(ROOT, "tasks");
+    /** Posted when a task is queued or cancelled in this process, or a lane frees up: the scan runs at once. */
+    static final ConversationLanes.Signal WAKE = new ConversationLanes.Signal();
+    /**
+     * Direct agy conversations run their turns here, off the scan loop: one conversation strictly in
+     * order, up to three conversations at once, proactive wakes on at most two of those workers so a
+     * conversation the user is typing in is never queued behind another conversation's turn.
+     */
+    static final int AGY_LANE_WORKERS = 3, AGY_LANE_BACKGROUND = 2;
+    static final ConversationLanes AGY_LANES = new ConversationLanes("agy-conversation-turn", AGY_LANE_WORKERS, AGY_LANE_BACKGROUND, WAKE::post);
+    /** The scan loop's longest idle wait; task files other processes write are found within it. */
+    static final long IDLE_SCAN_MS = 150;
 
     static void retirePanelCapabilities() {
         File markers = new File(ROOT, "panel-tools");
@@ -55,6 +66,7 @@ public final class TaskBroker {
             tmp.delete();
             throw e;
         }
+        if ("ready".equals(f.getName()) || "cancel".equals(f.getName())) WAKE.post();
     }
 
     private static void restrictPrivateFile(File file) throws IOException {
@@ -274,41 +286,88 @@ public final class TaskBroker {
         retirePanelCapabilities();
         AccountBridge.start();
         NativeBridge.start();
+        // Build properties and the app catalog load in the background, not in the first turn.
+        TurnPrefetch.device();
         // Serving: a swapped jar now proves itself over the native socket, then commits (or restores the old jar).
         OtaUpdateManager.brokerServing();
         for (; ; ) {
             File[] dirs = TASKS.listFiles();
             if (dirs != null) {
                 Arrays.sort(dirs, Comparator.comparing(File::getName));
+                ConversationLanes.Scan scan = AGY_LANES.scan();
                 for (File dir : dirs) {
                     if (!dir.isDirectory()
                             || !new File(dir, "ready").exists()
                             || new File(dir, "done").exists()) continue;
-                    try {
-                        run(dir);
-                    } catch (Exception e) {
-                        try {
-                            JSONObject r = new JSONObject(read(new File(dir, "request.json")));
-                            JSONObject diagnostic = new JSONObject().put("type", e.getClass().getName());
-                            if (e.getStackTrace().length > 0)
-                                diagnostic.put("site", e.getStackTrace()[0].toString());
-                            String detail = e.getMessage() == null ? "" : e.getMessage();
-                            if (detail.startsWith("Assistant connection") || detail.startsWith("command exit="))
-                                diagnostic.put("operationError", detail.substring(0, Math.min(detail.length(), 400)));
-                            write(new File(dir, "diagnostic.json"), diagnostic.toString());
-                            state(dir, r, "failed", detail.startsWith("Assistant network connection failed")
-                                    ? detail : "Background execution failed. Check the results before retrying.");
-                            CodexAppServer.writePanelCompletion(dir, r, "failed");
-                            notifyUser(r.getString("id"));
-                            finish(dir, "failed");
-                        } catch (Exception invalidRecord) {
-                            quarantine(dir);
-                        }
+                    // Already on its lane: that lane stays busy, so its later turns wait without a re-read.
+                    if (AGY_LANES.running(dir.getName())) continue;
+                    JSONObject agy = agyTurn(dir);
+                    if (agy != null) {
+                        String thread = agy.getString("conversationId");
+                        // Started early: the memory and device reads overlap the agent's session setup.
+                        if (scan.offer(thread, dir.getName(), agy.has("eventWake"), () -> runAgy(dir, agy)))
+                            TurnPrefetch.turn(agy.optString("prompt"));
+                        continue;
                     }
+                    runOrFail(dir, () -> run(dir));
                 }
             }
             CodexAppServer.tick();
-            Thread.sleep(150);
+            WAKE.await(IDLE_SCAN_MS);
+        }
+    }
+
+    private interface Work { void run() throws Exception; }
+
+    /** Runs one task; a failure ends it as failed (or quarantines a record that cannot be read). */
+    private static void runOrFail(File dir, Work work) throws Exception {
+        try {
+            work.run();
+        } catch (Exception e) {
+            try {
+                JSONObject r = new JSONObject(read(new File(dir, "request.json")));
+                JSONObject diagnostic = new JSONObject().put("type", e.getClass().getName());
+                if (e.getStackTrace().length > 0)
+                    diagnostic.put("site", e.getStackTrace()[0].toString());
+                String detail = e.getMessage() == null ? "" : e.getMessage();
+                if (detail.startsWith("Assistant connection") || detail.startsWith("command exit="))
+                    diagnostic.put("operationError", detail.substring(0, Math.min(detail.length(), 400)));
+                write(new File(dir, "diagnostic.json"), diagnostic.toString());
+                state(dir, r, "failed", detail.startsWith("Assistant network connection failed")
+                        ? detail : "Background execution failed. Check the results before retrying.");
+                CodexAppServer.writePanelCompletion(dir, r, "failed");
+                notifyUser(r.getString("id"));
+                finish(dir, "failed");
+            } catch (Exception invalidRecord) {
+                quarantine(dir);
+            }
+        }
+    }
+
+    /**
+     * The request of [dir] when it is a chat turn of a conversation agy owns (it then runs on that
+     * conversation's lane); null for everything else, which runs on the scan loop as before, including
+     * records or ownership that cannot be read ({@link #run} reports those).
+     */
+    static JSONObject agyTurn(File dir) {
+        try {
+            JSONObject r = new JSONObject(read(new File(dir, "request.json")));
+            if ("agent_control".equals(r.optString("kind")) || !r.has("conversationId")) return null;
+            return AgyAcpSessions.AGY.equals(NativeBridge.agySessions.runtime(r.optString("conversationId"))) ? r : null;
+        } catch (Exception unreadable) {
+            return null;
+        }
+    }
+
+    /** One agy turn on its conversation's lane: the scan loop keeps serving controls and Codex meanwhile. */
+    private static void runAgy(File dir, JSONObject r) {
+        try {
+            runOrFail(dir, () -> {
+                AgyAcpChat.run(dir, r, false);
+                notifyUser(r.getString("id"));
+            });
+        } catch (Exception lost) {
+            System.err.println("agy lane task not recorded: " + lost.getClass().getSimpleName());
         }
     }
 
