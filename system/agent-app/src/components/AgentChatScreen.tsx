@@ -172,17 +172,25 @@ function OriginalRequestPreview({text, language}: {text: string; language: Langu
   </>;
 }
 
-function PendingSubmissionCard({text, language, onRetry, onContinue}: {text: string; language: Language; onRetry: () => void; onContinue: () => void}) {
+/**
+ * The one place an unconfirmed send is reported (no banner, no error under the message). It stays up
+ * while a check runs, so the screen does not jump; Check delivery shows that it is working instead
+ * of disappearing, and is tappable again as soon as the check ends.
+ */
+function PendingSubmissionCard({text, language, checking, onRetry, onContinue}: {text: string; language: Language; checking: boolean; onRetry: () => void; onContinue: () => void}) {
   const t = textFor(language);
-  return <View style={styles.pendingSubmission}>
+  return <View testID="pending-submission" style={styles.pendingSubmission}>
     <Label role="meta">{t('deliveryUnconfirmed')}</Label>
     <Label role="caption" style={styles.secondary}>{t('retryOriginalExplanation')}</Label>
     <OriginalRequestPreview text={text} language={language}/>
-    <Pressable testID="retry-original-submission" accessibilityRole="button" accessibilityLabel={t('retryOriginalRequest')} onPress={onRetry} style={styles.pendingRetry}>
-      <Icon name="refresh" size={16} color={chatColors.icon}/><Label role="meta">{t('retryOriginalRequest')}</Label>
+    <Pressable testID="retry-original-submission" accessibilityRole="button" accessibilityLabel={t(checking ? 'checkingDelivery' : 'retryOriginalRequest')}
+      accessibilityState={{disabled: checking, busy: checking}} disabled={checking} onPress={onRetry} style={styles.pendingRetry}>
+      {checking ? <ActivityIndicator size="small" color={chatColors.icon}/> : <Icon name="refresh" size={16} color={chatColors.icon}/>}
+      <Label role="meta">{t(checking ? 'checkingDelivery' : 'retryOriginalRequest')}</Label>
     </Pressable>
     <Label role="caption" style={styles.secondary}>{t('continueUnconfirmedExplanation')}</Label>
-    <Pressable testID="continue-unconfirmed" accessibilityRole="button" accessibilityLabel={t('continueWithoutResending')} onPress={onContinue} style={styles.pendingRetry}>
+    <Pressable testID="continue-unconfirmed" accessibilityRole="button" accessibilityLabel={t('continueWithoutResending')}
+      accessibilityState={{disabled: checking}} disabled={checking} onPress={onContinue} style={[styles.pendingRetry, checking && styles.sendDisabled]}>
       <Label role="meta">{t('continueWithoutResending')}</Label>
     </Pressable>
   </View>;
@@ -1141,7 +1149,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
           onPress={() => props.onRestoreSavedDraft(entry.id)}><Label role="meta">{language === 'zh' ? '恢复已保存草稿' : 'Restore saved draft'}</Label></Pressable>
       </View>)}
       {panelTarget && !running && !props.session?.queued && !pendingSubmission && <PanelEditPrompt language={language} onSuggest={suggestEdit}/>}
-      {pendingSubmission && !props.busy && <PendingSubmissionCard key={`${pendingSubmission.threadId}/${pendingSubmission.requestId}`} text={pendingSubmission.text} language={language} onRetry={props.onRetrySubmission} onContinue={props.onContinueWithoutResending}/>}
+      {pendingSubmission && <PendingSubmissionCard key={`${pendingSubmission.threadId}/${pendingSubmission.requestId}`} text={pendingSubmission.text} language={language}
+        checking={props.busy} onRetry={props.onRetrySubmission} onContinue={props.onContinueWithoutResending}/>}
       </View>
       {pinnedSpacer > 0 && <View testID="pinned-turn-spacer" style={{height: pinnedSpacer}}/>}
       </View>}/>

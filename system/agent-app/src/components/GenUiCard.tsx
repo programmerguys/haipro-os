@@ -15,6 +15,7 @@ import {FeedButton, FeedPressable, FeedStatus, FeedText} from '../feed/feedVisua
 import {list, record, type Json} from '../model/session';
 import {formatUiValue} from './genuiFormat';
 import {openAiSetup} from '../native/aiSetup';
+import {useChatAppearance} from '../chat/chatTheme';
 
 interface CardProps {threadId: string; presentation: CardPresentation; language: Language; active?: boolean; preload?: boolean; surface?: 'chat' | 'panel'}
 
@@ -54,6 +55,9 @@ function LiveCard({threadId, presentation, language, active = true, preload = fa
   const [pinBusy, setPinBusy] = useState(false), [pinError, setPinError] = useState('');
   const [reviewOpen, setReviewOpen] = useState(false);
   const {jevSetupNeeded} = card;
+  // The card's own status lines sit on the surface behind the card: the chat (dark by default) or a panel.
+  const chatAppearance = useChatAppearance();
+  const statusAppearance = surface === 'panel' ? 'light' : chatAppearance;
   const renderSpec = useMemo(() => assemblySpec(spec), [spec]);
   const handlers = useMemo(() => ({
     setState: createStandardActionHandlers().setState,
@@ -92,17 +96,17 @@ function LiveCard({threadId, presentation, language, active = true, preload = fa
   };
   const content = <View style={styles.container} testID={`genui-${request.key}`}>
       <CardBoundary resetKey={primary ? `${primary.id}/${primary.revision}` : card.spec.root} fallback={() => primary
-        ? <View><FeedText text={primary.readableText} variant="body-md"/><FeedStatus state="error" text={t('cardUnavailable')}/></View>
+        ? <View><FeedText text={primary.readableText} variant="body-md"/><FeedStatus appearance={statusAppearance} state="error" text={t('cardUnavailable')}/></View>
         : render(assemblySpec(templateSpec(card.request)))}>{render(renderSpec)}</CardBoundary>
-      {(busy || presentationFailed) && <FeedStatus state={presentationFailed ? 'error' : 'pending'} text={t(primary?.lifecycle.phase === 'interrupted' ? 'cardReplyInterrupted' : presentationFailed ? 'cardPresentationFailed' : 'cardUpdating')}/>}
+      {(busy || presentationFailed) && <FeedStatus appearance={statusAppearance} state={presentationFailed ? 'error' : 'pending'} text={t(primary?.lifecycle.phase === 'interrupted' ? 'cardReplyInterrupted' : presentationFailed ? 'cardPresentationFailed' : 'cardUpdating')}/>}
       <MatterSourceStatus meta={card.meta} language={language}/>
-      {card.syncError && <FeedStatus state="error" text={t(card.syncError === 'DRAFT_VALUE_REQUIRED' ? 'cardValueRequired'
+      {card.syncError && <FeedStatus appearance={statusAppearance} state="error" text={t(card.syncError === 'DRAFT_VALUE_REQUIRED' ? 'cardValueRequired'
         : card.syncError === 'DRAFT_REVIEW_REQUIRED' ? 'cardDraftReviewRequired'
         : card.syncError === 'VERSION_CONFLICT' ? 'panelStaleState' : 'cardSyncUnavailable')}/>}
-      {card.hydrationError && <FeedStatus state="error" text={t('cardLoadingFailed')}/>}
-      {card.layoutError && <FeedStatus state="error" text={t('cardLayoutFailed')}/>}
+      {card.hydrationError && <FeedStatus appearance={statusAppearance} state="error" text={t('cardLoadingFailed')}/>}
+      {card.layoutError && <FeedStatus appearance={statusAppearance} state="error" text={t('cardLayoutFailed')}/>}
       {jevSetupNeeded && <View style={styles.setup}>
-        <FeedStatus state="info" text={t('cardJevSetupNeeded')}/>
+        <FeedStatus appearance={statusAppearance} state="info" text={t('cardJevSetupNeeded')}/>
         <FeedButton label={t('cardSetUpJev')} size="md" onPress={() => { if (openAiSetup('gemini')) noteJevSetupOpened(); }}/>
       </View>}
       {!!card.review.length && <View style={styles.review}>
@@ -125,12 +129,12 @@ function LiveCard({threadId, presentation, language, active = true, preload = fa
         </View>}
       </View>}
       {(card.hydrationError || card.layoutError || card.syncError && !['DRAFT_REVIEW_REQUIRED', 'DRAFT_VALUE_REQUIRED'].includes(card.syncError)) && <FeedButton label={t('retry')} variant="primary" size="md" onPress={() => {void card.retry();}}/>}
-      {card.submission && <FeedStatus state={failed ? 'error' : sending ? 'pending' : 'info'} text={t(phase === 'notSent' ? 'cardRequestNotSent' : failed ? 'cardRequestFailed' : sending ? 'cardSubmitting'
+      {card.submission && <FeedStatus appearance={statusAppearance} state={failed ? 'error' : sending ? 'pending' : 'info'} text={t(phase === 'notSent' ? 'cardRequestNotSent' : failed ? 'cardRequestFailed' : sending ? 'cardSubmitting'
         : phase === 'deferred' ? 'cardRequestDeferred' : result.effect === 'source-refresh-requested' ? 'cardRefreshRequested'
         : result.effect === 'local-rule-change' ? 'cardRuleUpdated' : phase === 'taskCompleted' ? 'cardRequestHandled' : 'cardRequestAccepted')}/>}
       {/* Pin to Panels, Open panel and Unpin live in the reply's long-press menu (ReplyMenu), and
           only for panel replies; no pin control sits under a message (Figma 2-4, 300:1001). */}
-      {!!pinMessage && <FeedStatus state="error" text={pinMessage}/>}
+      {!!pinMessage && <FeedStatus appearance={statusAppearance} state="error" text={pinMessage}/>}
     </View>;
   return <CardLanguage.Provider value={language}><CardMatter.Provider value={`${threadId}/${request.key}`}>
     {surface === 'panel' ? <Pressable accessible={false} onLongPress={openPanelMenu}>{content}</Pressable> : content}

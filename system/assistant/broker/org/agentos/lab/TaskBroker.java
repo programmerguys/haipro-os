@@ -267,6 +267,8 @@ public final class TaskBroker {
         // Read-only `sessions/*` never shows a conversation being removed or the broker's own internal threads.
         HaiproControl.hideSessions(id -> SessionRemovalRuntime.pending(id) || MemoryGen.owns(id));
         recoverInterrupted();
+        // agy processes the previous broker left behind hold its dead MCP grants: end them first.
+        AgyAcpChat.reapPreviousBroker();
         // Direct agy turns the previous broker left in progress end as interrupted (no dangling inProgress).
         AgyAcpChat.restoreViews();
         retirePanelCapabilities();

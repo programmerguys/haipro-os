@@ -4,6 +4,7 @@ import {ActivityIndicator, Image, Linking, Platform, Pressable, StyleSheet, Swit
 import Slider from '@react-native-community/slider';
 import Svg, {Path, SvgAst} from 'react-native-svg';
 import {ICONS, type IconName} from './feedCatalog';
+import {statusPalette, type StatusAppearance, type StatusState} from './statusPalette';
 import {accent, containsCjk, content, fills, frosted, main, radii, shell, surface, textStyle, tones, type Fill, type TextVariant, type Tone} from './feedTokens';
 import {imageUri, isSvg, useSvgAsset} from './assets';
 import {splitValue} from './value';
@@ -162,10 +163,17 @@ export function FeedProgress({value, tone = 'green', label, valueText}: {value: 
     {value !== null && <View style={[styles.trackFill, {width: `${Math.max(0, Math.min(1, value)) * 100}%`, backgroundColor: progressTones[tone]}]}/>}</View>;
   return label || valueText ? <View style={styles.stack}>{label && <FeedText text={label} tone="secondary"/>}{track}{valueText && <FeedText text={valueText} variant="body-sm" tone="secondary"/>}</View> : track;
 }
-export function FeedStatus({text, state, children, selectable}: {text: string; state: 'info' | 'pending' | 'error' | 'review'; children?: ReactNode; selectable?: boolean}) {
-  return <View accessibilityRole={state === 'error' || state === 'review' ? 'alert' : undefined} accessibilityLiveRegion="polite" accessibilityState={{busy: state === 'pending'}} style={styles.status}>
-    <View style={styles.statusRow}>{state === 'pending' ? <FeedSpinner/> : state === 'error' || state === 'review' ? <FeedIcon name="info" tone="secondary"/> : null}
-      <FeedText text={text} variant="body-sm" tone="secondary" selectable={selectable} flex={1}/></View>{children}
+/**
+ * A status line. [appearance] is the surface it sits on: feed cards are light (the default); a chat
+ * reply's own status lines sit on the chat background and pass the chat's appearance, so they stay
+ * readable in the dark chat (see statusPalette).
+ */
+export function FeedStatus({text, state, children, selectable, appearance = 'light'}: {text: string; state: StatusState; children?: ReactNode; selectable?: boolean; appearance?: StatusAppearance}) {
+  const palette = statusPalette(state, appearance);
+  return <View accessibilityRole={state === 'error' || state === 'review' ? 'alert' : undefined} accessibilityLiveRegion="polite" accessibilityState={{busy: state === 'pending'}}
+    style={[styles.status, {backgroundColor: palette.background}]}>
+    <View style={styles.statusRow}>{state === 'pending' ? <ActivityIndicator size="small" color={palette.icon}/> : null}
+      <Text selectable={selectable} style={[textStyle('body-sm', containsCjk(text)), {color: palette.text, flex: 1, minWidth: 0}]}>{text}</Text></View>{children}
   </View>;
 }
 export function FeedPlaceholder({kind}: {kind: 'text' | 'value' | 'item' | 'media' | 'action'}) {

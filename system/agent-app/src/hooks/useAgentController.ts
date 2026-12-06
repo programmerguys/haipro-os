@@ -10,6 +10,7 @@ import {continuedSessionRoot, projectSession, projectThreads, projectWorkspaces,
 import {isAcceptedReceipt, isNotSentReceipt, pendingKey, preserveAndReleaseUnconfirmed, unconfirmedArchivePrefix, type PendingSubmission} from './submission';
 import {ComposerDraft, isDraftRevisionConflict, parseComposerSnapshot, type ComposerQuote, type ComposerSnapshot, type ComposerSubmission} from './composerDraft';
 import {readCurrent, restoreConversation} from './readLifecycle';
+import {createRecoveryTracker, failurePlacement, recoveryPlan, RECOVERY_ATTEMPTS, RECOVERY_RETRY_MS, UNCONFIRMED_DELIVERY} from './gatewayRecovery';
 import {sessionReadOptions} from './sessionRead';
 import {emptySessionStream, reduceSessionBatch, retainSessionBlocks, streamCursor, streamSessionRoot, sessionRootForDisplay, reconcileStreamHistory} from '../model/sessionStream';
 import {acceptOptimisticReceipt, beginOptimisticSubmission, reconcileOptimisticSubmission, recoverQueuedSubmission, FIRST_RESPONSE_TIMEOUT_MS, type OptimisticSubmission} from '../model/optimisticChat';
@@ -38,6 +39,14 @@ const submissionTarget = (pending: ComposerSubmission) => ({
   ...(pending.action === 'continue' ? {panelId: pending.panel?.panelId, expectedSourceVersion: pending.panel?.expectedSourceVersion} : {}),
 });
 const unconfirmedArchiveKey = (threadId: string, requestId: string) => `${unconfirmedArchivePrefix(threadId)}${requestId}`;
+
+/** The gateway's durable answer for this send was "not sent": its pending request is gone, its draft back. */
+class RequestNotSubmitted extends AgentGatewayError {}
+/** A send whose fate is unknown. Its request stays pending, and the pending-send card alone reports it. */
+class DeliveryUnconfirmed extends AgentGatewayError {
+  readonly reason: unknown;
+  constructor(reason: unknown) { super('Unconfirmed delivery', UNCONFIRMED_DELIVERY); this.reason = reason; }
+}
 
 /** Gateway failures after which a submission may still be in flight (as HomeComposer.deliveryCouldBeUnknown). */
 const deliveryMayBeUnknown = ['GATEWAY_UNAVAILABLE', 'NATIVE_UNAVAILABLE', 'INVALID_RESPONSE', 'RUNTIME_UNAVAILABLE',
@@ -113,6 +122,14 @@ export function useAgentController() {
   // The screen's copy of draftReady, and whether the last restore failed rather than still running.
   const [draftAvailable, setDraftAvailable] = useState(false);
   const draftFailed = useRef(false);
+  /**
+   * Notices the gateway coming back (see gatewayRecovery): conversation reads succeeding again, the
+   * session stream back after closing, a new broker epoch. Reads and the stream are tracked apart, so
+   * one failing while the other works never looks like an outage ending over and over.
+   */
+  const recovery = useRef({reads: createRecoveryTracker(), stream: createRecoveryTracker()});
+  const recoverRef = useRef<() => void>(() => {});
+  const lastRecovery = useRef(0);
   const optimisticRef = useRef<OptimisticSubmission[]>([]);
   sessionRef.current = session;
 
@@ -156,6 +173,7 @@ export function useAgentController() {
       DRAFT_SAVE_UNAVAILABLE: ['Your draft could not be saved. Please try again.', '草稿暂时无法保存，请重试。'],
       DRAFT_REVISION_CONFLICT: ['The saved draft changed elsewhere. Your edits are still here. Review the other draft before sending.', '已保存的草稿在其他界面发生变化。此处的编辑仍保留，请核对另一份草稿后再发送。'],
       SCREENSHOT_UNAVAILABLE: ['The system did not supply a screen from before invocation. Reopen the assistant or disable screenshots in Composer tools. Your draft is preserved.', '系统未提供唤起前的屏幕。请重新唤起助手，或在输入工具中关闭截图。草稿已保留。'],
+      DELIVERY_INTERRUPTED: ['The Agent restarted before this message was sent. Your draft is back; send it again.', 'Agent 在发送前重启，这条消息未送达。草稿已恢复，请重新发送。'],
       UNKNOWN_DELIVERY: ['Delivery is not confirmed. Your draft is saved; do not submit it as a new request.', '发送状态尚未确认。草稿已保存，请勿作为新请求重复提交。'],
       PENDING_DIFFERENT: ['A previous message still needs confirmation. Use “Retry original request”; your new draft will be retained.', '上一条消息尚未确认，请使用“重试原请求”。新的草稿会保留。'],
       QUEUED: ['Your message is queued. You can add a requirement once execution starts.', '消息正在排队，开始执行后可补充要求。'],
@@ -312,9 +330,9 @@ export function useAgentController() {
               updateOptimistic(requests => requests.some(request => request.requestId === pending.requestId) ? requests
                 : [...requests, {...beginOptimisticSubmission(asChatSubmission(pending), null), startedAt: pending.startedAt || Date.now(),
                   baselineBlockIds: pending.baselineBlockIds || [], baselineTurnIds: pending.baselineTurnIds || [],
-                  correlationPending: !pending.baselineBlockIds, state: 'failed', errorKey: 'replyFailed',
+                  correlationPending: !pending.baselineBlockIds, state: 'failed', errorKey: 'replyFailed', deliveryUnconfirmed: true,
                   error: messageRef.current(new AgentGatewayError('Unconfirmed delivery', 'UNKNOWN_DELIVERY'))}]);
-              setError(messageRef.current(new AgentGatewayError('Unconfirmed delivery', 'UNKNOWN_DELIVERY')));
+              // The pending-send card is where this is said (once), with Check delivery beside it.
             }
           } catch { setError(messageRef.current(new AgentGatewayError('Unconfirmed delivery', 'UNKNOWN_DELIVERY'))); }
         }
@@ -512,9 +530,11 @@ export function useAgentController() {
     let subscription: {remove(): void} | undefined, failures = 0;
     const ticket = generation.current;
     const isCurrent = () => !cancelled && mounted.current && generation.current === ticket;
-    const reconnect = () => {
+    const reconnect = (lost = true) => {
       subscription?.remove(); subscription = undefined;
       streamRef.current.healthy = false;
+      // A closed or failed stream counts as an outage; a resync the broker asked for does not.
+      if (lost) recovery.current.stream.read(false);
       streamRef.current.failed = failures >= 3 && Boolean(streamRef.current.state.brokerEpoch);
       if (streamRef.current.failed) setReadError(messageRef.current(new AgentGatewayError('Session stream unavailable', 'RUNTIME_UNAVAILABLE')));
       if (isCurrent()) retry = setTimeout(connect, Math.min(5000, 250 * 2 ** Math.min(failures++, 4)));
@@ -529,7 +549,9 @@ export function useAgentController() {
             : reduceSessionBatch(before, batch.events);
           sidebandRef.current = reconcileStreamHistory(before, next, sidebandRef.current);
           streamRef.current = {state: next, healthy: next.ready && !next.needsResync && !batch.closed, failed: false};
-          if (next.needsResync) { reconnect(); return; }
+          if (next.needsResync) { reconnect(false); return; }
+          // A new broker epoch (the broker restarted) or a stream back after failing: recover.
+          if (next.ready && (recovery.current.stream.epoch(next.brokerEpoch) || streamRef.current.healthy && recovery.current.stream.read(true))) recoverRef.current();
           if (next.ready && next.revision !== before.revision) {
             const view = retainSessionBlocks(projectSession(streamSessionRoot(next, sidebandRef.current)), sessionRef.current);
             reconcileOptimistic(view);
@@ -575,6 +597,7 @@ export function useAgentController() {
         accept: ({result, streamBeforeRead}) => {
           cacheFirst = false;
           failures = 0;
+          if (recovery.current.reads.read(true)) recoverRef.current();
           // A status-only response never replaces history, even if the pipe closed in flight.
           const previous = sidebandRef.current;
           sidebandRef.current = result.statusOnly === true ? {...previous, task: result.task, request: result.request, runtime: result.runtime, ...result, thread: previous.thread} : result;
@@ -592,7 +615,12 @@ export function useAgentController() {
           if (next.ready) setSelectionError('');
           setReadError(next.ready && !stream.failed ? '' : messageRef.current(new AgentGatewayError('Runtime unavailable', 'RUNTIME_UNAVAILABLE')));
         },
-        reject: problem => { ++failures; setReadError(messageRef.current(problem)); },
+        reject: problem => {
+          ++failures;
+          // A full gateway (BUSY) is not an outage; anything else (provider gone, runtime down) is.
+          if (!(problem instanceof AgentGatewayError && problem.code === 'BUSY')) recovery.current.reads.read(false);
+          setReadError(messageRef.current(problem));
+        },
         settled: () => setLoading(false),
       });
       if (isCurrent()) timer = setTimeout(poll, failures ? Math.min(15000, 2500 * failures)
@@ -629,11 +657,20 @@ export function useAgentController() {
     return () => { cancelled = true; if (timer) clearTimeout(timer); };
   }, [selected, visible, refreshRevision]);
 
-  const run = useCallback(async (operation: () => Promise<void>) => {
+  /**
+   * One user action at a time. [quiet] runs (recovery checks nobody tapped) leave the error banner
+   * alone. An unconfirmed send is reported by its pending-send card, never also by the banner.
+   */
+  const run = useCallback(async (operation: () => Promise<void>, quiet = false) => {
     if (actionRunning.current) return;
-    actionRunning.current = true; setBusy(true); setError('');
+    actionRunning.current = true; setBusy(true); if (!quiet) setError('');
     try { await operation(); }
-    catch (e) { if (mounted.current) { setError(message(e)); if (e instanceof AgentGatewayError && ['TURN_STARTED', 'THREAD_BUSY', 'THREAD_QUEUED'].includes(e.code)) setRefreshRevision(v => v + 1); } }
+    catch (e) {
+      if (mounted.current) {
+        if (!quiet && !(e instanceof DeliveryUnconfirmed)) setError(message(e));
+        if (e instanceof AgentGatewayError && ['TURN_STARTED', 'THREAD_BUSY', 'THREAD_QUEUED'].includes(e.code)) setRefreshRevision(v => v + 1);
+      }
+    }
     finally {
       actionRunning.current = false;
       if (mounted.current) {
@@ -777,7 +814,7 @@ export function useAgentController() {
         if (isCurrent()) { showDraft(slot.text); setDraftSnapshot(slot.snapshot); }
       }
       if (isCurrent()) setPendingSubmission(null);
-      throw new AgentGatewayError('Request was not submitted', string(receipt.code));
+      throw new RequestNotSubmitted('Request was not submitted', string(receipt.code));
     }
     if (!isAcceptedReceipt(pending, receipt)) throw new AgentGatewayError('Unknown delivery', 'UNKNOWN_DELIVERY');
     if (pending.action === 'continue') {
@@ -880,16 +917,23 @@ export function useAgentController() {
       deliveryAttempted = true;
       await deliver(pending, Boolean(existingPending || existing));
     } catch (problem) {
+      const placement = failurePlacement({deliveryAttempted, notSubmitted: problem instanceof RequestNotSubmitted});
       updateOptimistic(requests => requests.map(request => request.requestId === requestId
         ? reconcileOptimisticSubmission({...request, state: 'failed', nonDeliverable: request.nonDeliverable || !deliveryAttempted,
-          error: message(problem), errorCode: undefined, errorKey: 'replyFailed'}, sessionRef.current) : request));
-      throw problem;
+          error: message(problem), errorCode: undefined, errorKey: 'replyFailed', ...(placement === 'pendingCard' ? {deliveryUnconfirmed: true} : {})}, sessionRef.current) : request));
+      throw placement === 'pendingCard' ? new DeliveryUnconfirmed(problem) : problem;
     }
   }, [assignPanelTarget, composer, create, deliver, message, pendingSubmission, updateOptimistic]);
 
   const send = useCallback(() => draftBlocked() ? Promise.resolve() : run(() => submit(draftRef.current.trim())), [draftBlocked, run, submit]);
 
-  const retrySubmission = useCallback(() => draftBlocked() ? Promise.resolve() : run(async () => {
+  /**
+   * Asks the gateway, by the original request ID, what became of the pending send: delivered (the
+   * chat syncs and the card goes), not sent (the draft comes back for a resend), or still unknown (the
+   * card stays). Check delivery runs it; so does the gateway coming back after an Assistant or broker
+   * restart, quietly.
+   */
+  const recheckPending = useCallback(async () => {
     if (!draftReady.current) return;
     const id = selectedRef.current;
     const stored = await AsyncStorage.getItem(pendingKey(id));
@@ -897,14 +941,40 @@ export function useAgentController() {
     if (!pending) { setPendingSubmission(null); return; }
     if (pending.threadId !== id) throw new AgentGatewayError('Pending message differs', 'PENDING_DIFFERENT');
     updateOptimistic(requests => requests.map(request => request.requestId === pending.requestId
-      ? {...request, state: 'sending', startedAt: Date.now(), error: undefined, errorCode: undefined, errorKey: undefined} : request));
+      ? {...request, state: 'sending', startedAt: Date.now(), error: undefined, errorCode: undefined, errorKey: undefined, deliveryUnconfirmed: undefined} : request));
     try { await deliver(pending, true); }
     catch (problem) {
+      const unconfirmed = failurePlacement({deliveryAttempted: true, notSubmitted: problem instanceof RequestNotSubmitted}) === 'pendingCard';
       updateOptimistic(requests => requests.map(request => request.requestId === pending.requestId
-        ? reconcileOptimisticSubmission({...request, state: 'failed', error: message(problem), errorCode: undefined, errorKey: 'replyFailed'}, sessionRef.current) : request));
-      throw problem;
+        ? reconcileOptimisticSubmission({...request, state: 'failed', error: message(problem), errorCode: undefined, errorKey: 'replyFailed',
+          ...(unconfirmed ? {deliveryUnconfirmed: true} : {})}, sessionRef.current) : request));
+      throw unconfirmed ? new DeliveryUnconfirmed(problem) : problem;
     }
-  }), [deliver, draftBlocked, message, pendingSubmission, run, updateOptimistic]);
+  }, [deliver, message, pendingSubmission, updateOptimistic]);
+
+  const retrySubmission = useCallback(() => draftBlocked() ? Promise.resolve() : run(recheckPending), [draftBlocked, recheckPending, run]);
+
+  // The gateway came back (Assistant updated or restarted, broker restarted): read the conversation
+  // again and settle what the outage left open, without waiting for the user to find a control.
+  useEffect(() => {
+    recoverRef.current = () => {
+      const now = Date.now();
+      if (!mounted.current || now - lastRecovery.current < 2000) return;
+      lastRecovery.current = now;
+      const id = selectedRef.current;
+      const plan = recoveryPlan({pendingRequestId: pendingSubmission?.threadId === id ? pendingSubmission.requestId : null, draftFailed: draftFailed.current});
+      setRefreshRevision(v => v + 1);
+      if (!plan.reopen && !plan.recheckDelivery) return;
+      let attempts = 0;
+      const attempt = () => {
+        if (!mounted.current || selectedRef.current !== id) return;
+        // Another action (the user's own) goes first; this check waits for it.
+        if (actionRunning.current) { if (++attempts < RECOVERY_ATTEMPTS) setTimeout(attempt, RECOVERY_RETRY_MS); return; }
+        void run(plan.reopen ? () => select(id) : recheckPending, true);
+      };
+      attempt();
+    };
+  }, [pendingSubmission, recheckPending, run, select]);
 
   const continueWithoutResending = useCallback(() => draftBlocked() ? Promise.resolve() : run(async () => {
     if (!draftReady.current) return;
