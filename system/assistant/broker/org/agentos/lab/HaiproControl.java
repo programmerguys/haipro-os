@@ -18,6 +18,7 @@ import org.json.JSONObject;
  * the `haipro` native op, serves every caller (ambient perception routing, {@code ambient/*}, see {@link AmbientEventHub}, too); NativeBridge admits only root, system and shell (the Agent
  * and ADB), and the open-access provider maps `workitems/*`, `heartbeat/*`, `remote/*`, `delegate/*`, `assets/*`,
  * `sessions/list`, `sessions/read` (read-only conversation lookup, see {@link SessionDirectory}),
+ * `screen/*` (the Unified Screen Hub over this phone's background screen and opted-in Macs, see {@link ScreenHubManager}),
  * `miniapps/*` and `brief/*` to it behind the
  * `taku.root` scope, so an ordinary third-party app reaches none of it unless the user granted root access
  * in the App Permission Center.
@@ -32,7 +33,8 @@ import org.json.JSONObject;
  * the heartbeat.
  *
  * <p>The agent-app reaches only the mini-app reads and storage, through the signed Agent gateway
- * ({@link #GUI_MINIAPP_OPERATIONS}); publishing, rollback and archive stay with the Agent.
+ * ({@link #GUI_MINIAPP_OPERATIONS}); publishing, rollback and archive stay with the Agent. Its screen workspace reaches
+ * {@link ScreenHubManager#GUI_OPERATIONS} the same way (gateway action `screens`).
  */
 final class HaiproControl {
     static final Set<String> ACTIONS = Set.of("workitems/list", "workitems/get", "workitems/add", "workitems/update", "workitems/done",
@@ -47,7 +49,8 @@ final class HaiproControl {
             "brief/context", "ota/config", "ota/check", "ota/apply", "ota/status",
             "ambient/config", "ambient/ingest", "ambient/recent", "ambient/main-thread",
             "delegate/nodes", "delegate/start", "delegate/status", "delegate/list", "delegate/cancel",
-            "sessions/list", "sessions/read");
+            "sessions/list", "sessions/read",
+            "screen/list", "screen/snapshot", "screen/screenshot", "screen/click", "screen/type", "screen/press", "screen/scroll", "screen/launch");
     /** What the agent-app's Mini Apps panel may do (gateway action `miniapps`, operation = suffix). */
     static final Set<String> GUI_MINIAPP_OPERATIONS = Set.of("list", "read", "storage/get", "storage/set", "storage/delete", "storage/list");
     static final int BRIEF_ITEMS = 10, BRIEF_CONTACTS = 5, BRIEF_CONTACT_DAYS = 30;
@@ -64,6 +67,8 @@ final class HaiproControl {
     volatile RemoteDelegateManager delegates;
     /** Read-only lookup of this phone's and the owner's machines' conversations (`sessions/*`); null when unavailable. */
     volatile SessionDirectory sessions;
+    /** The Unified Screen Hub (`screen/*`); its `local:bg` driver is attached by TaskBroker on the device. */
+    volatile ScreenHubManager screens;
     /** HaiPro ambient perception hub (`ambient/*`, see {@link AmbientEventHub}); null when unavailable. */
     volatile AmbientEventHub ambient;
     private final RemoteNodeBridge.Publisher publisher;
@@ -107,6 +112,7 @@ final class HaiproControl {
             } catch (Exception unavailable) { System.err.println("HaiPro delegate unavailable: " + unavailable.getMessage()); }
             // <runtime>/haipro -> <runtime>/agent-view: the chat projection the conversation list reads.
             shared.attachSessions(new SessionDirectory(new File(directory.getAbsoluteFile().getParentFile(), "agent-view"), remote));
+            shared.attachScreens(new ScreenHubManager(remote, System::currentTimeMillis));
             try {
                 ProactiveEventBus events = null;
                 try { events = ProactiveEvents.shared().bus; }
@@ -163,6 +169,15 @@ final class HaiproControl {
     }
 
     void attachSessions(SessionDirectory directory) { sessions = directory; }
+
+    void attachScreens(ScreenHubManager hub) { screens = hub; }
+
+    /** The device's background-screen driver for `screen/*` target `local:bg`; called by TaskBroker. */
+    static void attachLocalScreen(ScreenHubManager.LocalDriver driver) {
+        HaiproControl value = shared;
+        ScreenHubManager hub = value == null ? null : value.screens;
+        if (hub != null && driver != null) hub.local = driver;
+    }
 
     /**
      * Conversations `sessions/*` must not show (pending removal, the broker's internal threads). Called by TaskBroker,
@@ -266,6 +281,11 @@ final class HaiproControl {
             case "remote/events/poll": return remote.poll(spec, publisher);
             case "brief/context": return brief(spec);
             default: break;
+        }
+        if (action.startsWith("screen/")) {
+            ScreenHubManager hub = screens;
+            if (hub == null) throw new IllegalStateException("SCREEN_UNAVAILABLE");
+            return hub.control(action, spec);
         }
         if (action.startsWith("sessions/")) {
             SessionDirectory directory = sessions;

@@ -278,6 +278,8 @@ public final class TaskBroker {
         HaiproControl.install(new File(ROOT, "haipro"));
         // Read-only `sessions/*` never shows a conversation being removed or the broker's own internal threads.
         HaiproControl.hideSessions(id -> SessionRemovalRuntime.pending(id) || MemoryGen.owns(id));
+        // `screen/*` target local:bg: the existing background screen, behind its own user-takeover gate.
+        HaiproControl.attachLocalScreen(new ScreenHubLocalDriver());
         recoverInterrupted();
         // agy processes the previous broker left behind hold its dead MCP grants: end them first.
         AgyAcpChat.reapPreviousBroker();

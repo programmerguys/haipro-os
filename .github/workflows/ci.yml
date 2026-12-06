@@ -127,6 +127,8 @@ jobs:
         run: bash system/assistant/test-proactive-events-host.sh
       - name: HaiPro work items, heartbeat and remote bridge (host)
         run: bash system/assistant/test-haipro-host.sh
+      - name: HaiPro Suite apps shared core and broker contract (host)
+        run: bash flavors/haipro/apps/test-host.sh
       - name: HaiPro flavor and node bridge (host)
         run: python3 flavors/haipro/apply-flavor.py --check && python3 -m unittest discover -s flavors/haipro/tests -p 'test_*.py'
   android-plugins:

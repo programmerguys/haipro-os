@@ -28,6 +28,14 @@ const english = {
   threadUnavailable: 'The original conversation is no longer available.',
   frontendUnavailable: 'The Assistant app could not be opened.',
   revocations: 'App access changes', pending: 'Cleanup in progress', released: 'App access released', retained: 'You still control this screen', superseded: 'Workspace changed',
+  screens: 'Screens', phoneScreen: 'Phone background', refreshScreen: 'Refresh screen', liveUpdating: 'Live · updates while open',
+  remoteHint: 'Tap to click · drag to scroll', remoteConnecting: 'Connecting to the screen…',
+  remoteOffline: 'This computer is offline or asleep. The phone screen still works.',
+  remotePermission: 'The computer needs Screen Recording and Accessibility permission for its bridge.',
+  remoteNotEnabled: 'This operation is not enabled for this computer.',
+  remoteBusy: 'The computer is busy. Try again in a moment.',
+  remoteFailed: 'The screen did not answer. Refresh to try again.',
+  typePlaceholder: 'Type on this computer', send: 'Send', keyEnter: 'Enter', keyEscape: 'Esc', keyBackspace: 'Delete',
 } as const;
 
 type Key = keyof typeof english;
@@ -58,6 +66,14 @@ const chinese: Record<Key, string> = {
   userUnavailable: '工作区仅供已解锁的 Android 主用户使用。',
   threadUnavailable: '原会话已不可用。', frontendUnavailable: '无法打开助手应用。',
   revocations: '应用访问变更', pending: '正在清理', released: '已释放应用访问', retained: '你仍在接管此画面', superseded: '工作区已更改',
+  screens: '屏幕', phoneScreen: '手机后台屏', refreshScreen: '刷新画面', liveUpdating: '实时 · 打开期间自动刷新',
+  remoteHint: '轻点即点击 · 拖动即滚动', remoteConnecting: '正在连接画面…',
+  remoteOffline: '这台电脑离线或已休眠。手机后台屏不受影响。',
+  remotePermission: '这台电脑的桥接服务需要「屏幕录制」和「辅助功能」权限。',
+  remoteNotEnabled: '这台电脑未开启此操作。',
+  remoteBusy: '这台电脑正忙，请稍后再试。',
+  remoteFailed: '画面没有响应。请刷新后重试。',
+  typePlaceholder: '在这台电脑上输入', send: '发送', keyEnter: '回车', keyEscape: 'Esc', keyBackspace: '删除',
 };
 
 export type WorkspaceText = (key: Key) => string;
