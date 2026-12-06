@@ -13,13 +13,14 @@ import org.json.JSONObject
  * Device-local Agent access to first-run onboarding:
  * `content call --uri content://org.agentos.agent.home-onboarding --method onboarding/get`.
  * Every method runs the same [OnboardingRepository] operation as the Home card, with the same
- * validation. `ai-setup/…` read, connect and open the Jev or Fal setup page after onboarding
- * ([ServiceSetup]).
+ * validation. `ai-setup/…` read, connect and open the Gemini sign-in or Fal key page after
+ * onboarding ([ServiceSetup]). Connecting Gemini starts its Google sign-in (it takes no key); the
+ * user finishes it on Google's page and pastes the code on the card or setup page.
  *
  * Callers: Agents and ADB (root, system, shell) and platform-signed components have full access.
  * A third-party app needs App Permission Center `taku.control` (default deny), and even then it
- * never handles credentials: the pending ChatGPT device code and URL are left out of its answers,
- * and starting a sign-in or saving a Jev or Fal key is refused (`PERMISSION_DENIED`), as Taku
+ * never handles credentials: the pending Google sign-in page is left out of its answers, and
+ * starting a sign-in or saving a Fal key is refused (`PERMISSION_DENIED`), as Taku
  * Audio refuses Fal key changes.
  */
 class OnboardingProvider : ContentProvider() {
@@ -49,10 +50,9 @@ class OnboardingProvider : ContentProvider() {
         val names = p.keys()
         while (names.hasNext()) names.next().let { if (it !in keys) throw OnboardingException("UNSUPPORTED_PARAMETER", "unexpected parameter $it") }
       }
-      // The Jev or Fal setup page after onboarding; these answer with that service, not the card.
+      // The Gemini or Fal setup page after onboarding; these answer with that service, not the card.
       fun setupService(): OnboardingService = OnboardingService.parse(p.optString("service"))
-        ?.takeIf { it != OnboardingService.CHATGPT }
-        ?: throw OnboardingException("INVALID_SERVICE", "service must be jev or fal")
+        ?: throw OnboardingException("INVALID_SERVICE", "service must be gemini or fal")
       val setup: JSONObject? = when (method) {
         "ai-setup/get" -> { only("service"); val s = setupService(); JSONObject().put("service", s.id).put("connection", repo.serviceStatus(s).id) }
         "ai-setup/connect" -> {
@@ -60,6 +60,7 @@ class OnboardingProvider : ContentProvider() {
           credentials()
           val s = setupService()
           if (s == OnboardingService.FAL && (!p.has("key") || p.isNull("key"))) throw OnboardingException("INVALID_KEY", "fal needs a key")
+          if (s == OnboardingService.GEMINI && p.has("key")) throw OnboardingException("UNSUPPORTED_PARAMETER", "gemini signs in through Google's page; no key")
           JSONObject().put("service", s.id).put("connection", repo.setUp(s, if (!p.has("key") || p.isNull("key")) null else p.getString("key")).id)
         }
         "ai-setup/open" -> {
@@ -87,12 +88,18 @@ class OnboardingProvider : ContentProvider() {
           only("service", "key")
           credentials()
           val service = OnboardingService.parse(p.optString("service"))
-            ?: throw OnboardingException("INVALID_SERVICE", "service must be chatgpt, jev or fal")
-          if (service == OnboardingService.CHATGPT && p.has("key")) throw OnboardingException("UNSUPPORTED_PARAMETER", "chatgpt signs in through the official page; no key")
+            ?: throw OnboardingException("INVALID_SERVICE", "service must be gemini or fal")
+          if (service == OnboardingService.GEMINI && p.has("key")) throw OnboardingException("UNSUPPORTED_PARAMETER", "gemini signs in through Google's page; no key")
           repo.connect(service, if (p.isNull("key")) null else p.optString("key"))
         }
-        // Cancelling a sign-in is an account change; the Agent gateway keeps account/login/* to
-        // root as well.
+        // The code Google shows after sign-in, for agy (the same call as the card's code field).
+        "onboarding/submit-code" -> {
+          only("code")
+          credentials()
+          if (!p.has("code") || p.isNull("code")) throw OnboardingException("INVALID_CODE", "code is required")
+          repo.submitCode(p.getString("code"))
+        }
+        // Cancelling a sign-in is an account change, kept to trusted callers.
         "onboarding/cancel-sign-in" -> { only(); credentials(); repo.cancelSignIn() }
         "onboarding/finish" -> { only(); repo.perform(OnboardingAction.FINISH) }
         "onboarding/dismiss" -> { only(); repo.dismiss() }
@@ -102,7 +109,7 @@ class OnboardingProvider : ContentProvider() {
       }
       // The offline escape must not wait for a broker/account refresh before replying.
       val described = repo.describe(refreshSources = method != "onboarding/dismiss")
-      if (!trusted) described.put("chatgptSignIn", JSONObject.NULL)
+      if (!trusted) described.put("geminiSignIn", JSONObject.NULL)
       out.putString("result", JSONObject().put("ok", true).put("result", described).toString())
     } catch (e: OnboardingException) {
       out.putString("result", JSONObject().put("ok", false).put("code", e.code).put("message", e.message).toString())

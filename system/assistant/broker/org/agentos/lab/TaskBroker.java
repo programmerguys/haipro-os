@@ -131,8 +131,6 @@ public final class TaskBroker {
             Map.entry("The background service restarted without confirming this turn completed. Check any actions already taken before resubmitting.", "BROKER_RESTARTED"),
             Map.entry("Background execution failed. Check the results before retrying.", "BACKGROUND_FAILED"),
             Map.entry("Assistant network connection failed. Check the phone network and local proxy.", "NETWORK_FAILED"),
-            Map.entry("The current model does not support images. Select a model that supports images, or remove images and screenshots before sending.", "IMAGE_MODEL_REQUIRED"),
-            Map.entry("Cannot confirm the current model's image capability. Refresh the model catalog and retry.", "IMAGE_CAPABILITY_UNKNOWN"),
             Map.entry("Cancelled before execution.", "CANCELLED_BEFORE_START"),
             Map.entry("Taku is working. You can continue using your phone.", "WORKING"),
             Map.entry("Stopping. Completed actions will not be automatically undone.", "STOPPING"),
@@ -265,34 +263,11 @@ public final class TaskBroker {
         ProactiveEvents.install(new File(ROOT, "events"), TASKS, TaskBroker::notifyUser);
         HaiproControl.install(new File(ROOT, "haipro"));
         recoverInterrupted();
+        // Direct agy turns the previous broker left in progress end as interrupted (no dangling inProgress).
+        AgyAcpChat.restoreViews();
         retirePanelCapabilities();
         AccountBridge.start();
         NativeBridge.start();
-        // Taku Credits is optional: its relay must never keep the native socket, Magpie sync or the
-        // task loop from starting, and it re-registers only after Magpie's startup reconcile.
-        TakuProxyRelay.configureRuntime(
-                new TakuProxyRelay.ProviderStoreBridge() {
-                    @Override
-                    public void register(String relayToken) throws Exception {
-                        if (!MagpieSettings.startupReady) throw new IOException("MAGPIE_NOT_READY");
-                        TakuCreditsCatalog.registerProvider(
-                                SystemAi.SETTINGS, MagpieSettings.FILE, MagpieSettings.SECRETS, relayToken);
-                    }
-
-                    @Override
-                    public void unregister() throws Exception {
-                        TakuCreditsCatalog.unregisterProvider(
-                                SystemAi.SETTINGS, MagpieSettings.FILE, MagpieSettings.SECRETS);
-                    }
-                },
-                () -> TakuCreditsCatalog.isPersisted(MagpieSettings.SECRETS));
-        try {
-            TakuProxyRelay.start();
-        } catch (Exception e) {
-            System.err.println("Taku Credits relay: " + e);
-        }
-        MagpieSettings.afterStartup = TakuProxyRelay::restorePersisted;
-        MagpieSettings.start();
         for (; ; ) {
             File[] dirs = TASKS.listFiles();
             if (dirs != null) {
@@ -313,7 +288,7 @@ public final class TaskBroker {
                             if (detail.startsWith("Assistant connection") || detail.startsWith("command exit="))
                                 diagnostic.put("operationError", detail.substring(0, Math.min(detail.length(), 400)));
                             write(new File(dir, "diagnostic.json"), diagnostic.toString());
-                            state(dir, r, "failed", detail.startsWith("Assistant network connection failed") || detail.startsWith("The current model does not support images") || detail.startsWith("Cannot confirm the current model's image capability")
+                            state(dir, r, "failed", detail.startsWith("Assistant network connection failed")
                                     ? detail : "Background execution failed. Check the results before retrying.");
                             CodexAppServer.writePanelCompletion(dir, r, "failed");
                             notifyUser(r.getString("id"));
@@ -356,12 +331,37 @@ public final class TaskBroker {
         }
     }
 
+    /** The task message when conversation ownership (agy-acp/sessions.json) cannot be read. */
+    static String ownershipUnreadable() {
+        return "This conversation's runtime record could not be read, so it was not sent to any model. Nothing was changed; the record is kept for recovery.";
+    }
+
     static void run(File dir) throws Exception {
         JSONObject r = new JSONObject(read(new File(dir, "request.json")));
         if ("agent_control".equals(r.optString("kind"))) {
             CodexAppServer.control(dir, r);
             return;
         }
+        // A conversation keeps the runtime it was created with: agy-owned chats never reach Codex.
+        if (r.has("conversationId")) {
+            String owner;
+            try { owner = NativeBridge.agySessions.runtime(r.optString("conversationId")); }
+            catch (IOException unreadable) {
+                // Ownership unknown: never guess Codex for what may be an agy conversation.
+                state(dir, r, "failed", ownershipUnreadable());
+                CodexAppServer.writePanelCompletion(dir, r, "failed");
+                write(new File(dir, "done"), "failed");
+                notifyUser(r.getString("id"));
+                return;
+            }
+            if (AgyAcpSessions.AGY.equals(owner)) {
+                AgyAcpChat.run(dir, r);
+                notifyUser(r.getString("id"));
+                return;
+            }
+        }
+        // The composer's catalog follows the default connection; a Codex chat never receives an agy model.
+        if (r.has("conversationId") && ModelConnection.agyDefault()) { r.remove("model"); r.remove("effort"); }
         if (new File(dir, "cancel").exists()) {
             state(dir, r, "cancelled", "Cancelled before execution.");
             CodexAppServer.writePanelCompletion(dir, r, "cancelled");

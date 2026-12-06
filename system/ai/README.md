@@ -1,25 +1,25 @@
 # Taku system AI
 
-The shared entry point is **Taku AI** in Android system settings. Assistant settings and Memory open the same native page and reuse existing Magpie, phone Codex sign-in, and Broker without maintaining separate accounts or model keys.
+The shared entry point is **Taku AI** in Android system settings. Assistant settings and Memory open the same native page and reuse the same model runtime: Google's Antigravity CLI (`agy acp`) on the user's own Gemini subscription, started by the Broker. There are no separate accounts, providers or model keys for text and image models.
 
 ## Configuration and models
 
-Android `Settings.Global` is authoritative for system AI toggles, app permissions, Magpie model groups, and scene bindings. The Taku AI page and on-device `settings` CLI read and write the same settings; the system generates private Magpie file projections. Scene bindings reference `group/<id>`, with Memory defaulting to the separate `group/taku-memory-jev`. Upgrades copy the original Memory route. If an existing group with that name differs from the old binding, preserve the old binding until the user chooses in settings. Magpie manages models and credentials; credentials are never written to Global Settings.
+Android `Settings.Global` is authoritative for system AI toggles, app permissions, and scene bindings (`taku_system_ai_config`: scene → Gemini model id; an unbound scene follows the assistant's default Gemini model). The Taku AI page, the Broker's `systemAi` op (`read`, `bindScene`) and the on-device `settings` CLI read and write the same values. Credentials are never written to Global Settings: agy keeps its Google sign-in in its private profile.
 
-See the [System AI data contract](../../docs/system-ai-data-contract.md) for the current interface and unfinished boundaries: the existing Magpie management page can still bypass Settings, and writes across keys are not transactional. Bidirectional provider, model, and group synchronization is incomplete until the runtime and concurrency protocols are finished.
+See the [System AI data contract](../../docs/system-ai-data-contract.md) for the current interface and unfinished boundaries (writes across keys are not transactional).
 
 - An empty input-method model selection means “follow the input-method scene binding”; explicit model selections remain overrides. The input method still manages screenshot-source allowlists, password/protected-page exclusions, and revocation on typing.
 - New Memory installations default to “follow the memory scene binding.” Existing explicit selections remain overrides and can be switched back. Collection, model analysis, Agent queries, and proactive suggestions retain independent toggles; shared model configuration does not enable them automatically.
-- Memory keeps its SQLite database, durable queue, and bounded batches. Ordinary text models return strictly validated classification JSON; explicitly selected Jev models retain the original Decisions protocol. Ordinary models are not presented as Jev.
+- Memory keeps its SQLite database, durable queue, and bounded batches. Gemini returns strictly validated classification JSON. Jev decisions (`decision` `{action:"decide"}`) also run on Gemini.
 - System-setting changes invalidate old requests. Memory retains pending records, refreshes its model, and retries; old-model results cannot overwrite new state.
 
-At most 32 recent call records retain only source, model, time, duration, status, and fixed error types, without request text, images, or replies. Tap a record for its failure category. Subscription limits reuse the native account usage page. Credentials stay in existing private Magpie / Codex storage.
+At most 32 recent call records retain only source, model, time, duration, status, and fixed error types, without request text, images, or replies. Tap a record for its failure category. Errors surfaced to apps are `AGY_NOT_INSTALLED`, `AGY_SIGN_IN_REQUIRED`, other `AGY_*` runtime codes, and `MODEL_UNAVAILABLE`.
 
-## Gemini through Magpie (agy)
+## Gemini (Antigravity)
 
-The main assistant can use Gemini while Codex keeps running every turn: Codex → local Magpie → `agy acp` (Google Antigravity CLI) → Gemini. Taku AI → Accounts and model services → **Gemini (Antigravity)** signs agy in with Google (agy prints Google's page; the code Google shows is entered in a native secure field and written to agy's stdin) and switches the assistant to `taku-agy/<model>`. The broker op is `agyGemini` (`AgyGemini.java`); the projection safety rules for any `acp` provider are in `AgyAcpPolicy.java` and the [data contract](../../docs/system-ai-data-contract.md#agent-acp-providers). Commands are in the `taku-open-access` skill (*Gemini through Magpie (agy)*).
+The assistant and every system AI scene use connection mode `agy_acp`: the broker runs Google's Antigravity CLI itself in its default ACP mode (`agy acp`) from a trusted path and speaks ACP over stdio (`AgyAcpRuntime.java`, `AgyAcpChat.java`); system AI requests open a one-shot ACP session. Command lines are fixed (`[agy, "acp"]`, `[agy, "acp", "--login"]`, `[agy, "--version"]`) and `--agent` is refused, so conversations stay on the default ACP rate. Taku AI → Accounts and model services → **Gemini (Antigravity)** shows the trusted path, `agy --version`, the ACP handshake and the session's models and thinking levels, and signs agy in (`agy acp --login`, private profile `/data/local/agentos/acp/home`). The broker op is `agyGemini` (`AgyGemini.java`); conversation ownership is per thread (`AgyAcpSessions.java`). Commands are in the `taku-open-access` skill (*Gemini (Antigravity), direct `agy acp`*).
 
-Requirements outside this repository: a Magpie runtime with the agy-acp bridge (the pinned 0.1.2204 answers `unsupported`) and an agy executable at `/system_ext/bin/agy` or `/data/local/agentos/acp/bin/agy`.
+Requirements outside this repository: an agy executable at `/system_ext/bin/agy` or `/data/local/agentos/acp/bin/agy`.
 
 ## Reuse from other apps
 
@@ -46,11 +46,11 @@ if (state.getBoolean("enabled")) {
 
 Public generation supports at most two concurrent requests and 12 requests per app per minute. Text is limited to 8000 characters, image data URLs to 300000 characters (leaving Binder transaction headroom), and output to 1000 tokens. It grants no tools or system-operation permissions. Memory records retain their existing signature permission.
 
-## Gateway isolation
+## Runtime isolation
 
-Upstream desktop Magpie trusts loopback by default. Android apps share that address, so the launcher creates a separate `taku_ai` OUTPUT chain allowing only UIDs 0 / 1000 to connect to loopback TCP 3425 and rejecting other UIDs. Other ports are outside this chain; management on 3430 retains its existing credentials.
+agy is a child process of the Broker, so it runs as the system UID in the `taku_broker` SELinux domain with the Broker's network access; it opens no loopback listener of its own. Its profile under `/data/local/agentos/acp` is labeled `taku_secret_file`, which the Codex worker, apps and the ADB shell cannot read.
 
-Ordinary apps request models through ContentProvider → system Broker → Magpie. The gateway's compatibility Bearer placeholder is not a security credential. Actual caller identity, system policy, and UID isolation jointly enforce app authorization.
+Ordinary apps request models through ContentProvider → system Broker → agy. Actual caller identity and system policy jointly enforce app authorization.
 
 ## Validation and development installation
 
@@ -66,9 +66,9 @@ python3 system/assistant/tests/system-ai/deploy.py DEVICE_SERIAL \
   --allow-physical --output out/system-ai-device/deployment
 ```
 
-Physical UI checks use `device.py`; real observation and model organization use `memory-live.py --allow-live-model-calls`. Record isolated SQLite tests, ordinary-app public-client tests, root gateway success, and ordinary-app direct-access rejection separately so a model-service outage is not mistaken for successful permission enforcement.
+Physical UI checks use `device.py`; real observation and model organization use `memory-live.py --allow-live-model-calls`. Record isolated SQLite tests, ordinary-app public-client tests, and Broker model success separately so a model-service outage is not mistaken for successful permission enforcement.
 
-Development installation uses APK updates and temporary system-file bind mounts while keeping SELinux enforcing. Shared configuration stays on the data partition. **Development runtime mounts disappear after a full device reboot** and must be restored or delivered in a formal ROM update. Existing assistant and Magpie product modules still compile and package the source; no new framework service or duplicate account system is needed.
+Development installation uses APK updates and temporary system-file bind mounts while keeping SELinux enforcing. Shared configuration stays on the data partition. **Development runtime mounts disappear after a full device reboot** and must be restored or delivered in a formal ROM update. Existing assistant product modules still compile and package the source; no new framework service or duplicate account system is needed.
 
 The shared system AI flow passed actual-model acceptance on Pixel 9 / Android 17. See the [2026-10-23 acceptance record](../../docs/reviews/system-ai-2026-10-23/README.md) for versions, installed hashes, screenshots, and reboot boundaries.
 

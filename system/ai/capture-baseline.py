@@ -58,8 +58,7 @@ def capture(serial, sh):
     active = packages(sh)
     overrides = [line for line in sh('cat', '/proc/self/mountinfo').splitlines()
                  if len(line.split()) > 4 and line.split()[4] in [
-                     '/system_ext/framework/agentos-task-broker.jar', '/system_ext/bin/magpie',
-                     '/system_ext/bin/magpie-runtime', '/system_ext/bin/taku-runtime-start']]
+                     '/system_ext/framework/agentos-task-broker.jar', '/system_ext/bin/taku-runtime-start']]
     if settings(sh) != before or packages(sh) != active:
         raise ValueError('Device or settings changed during capture; wait for handoff and capture again')
     if (before['selinux'] != 'Enforcing' or before['systemAiFilePermissions'] != '0:0:600'

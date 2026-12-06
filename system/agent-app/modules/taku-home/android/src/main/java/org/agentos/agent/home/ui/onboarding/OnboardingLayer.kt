@@ -3,6 +3,9 @@ package org.agentos.agent.home.ui.onboarding
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.util.Log
@@ -93,13 +96,11 @@ import org.agentos.agent.home.onboarding.OnboardingRules
 import org.agentos.agent.home.onboarding.OnboardingStep
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.graphics.BitmapFactory
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import android.os.Build
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -124,8 +125,8 @@ fun BoxScope.OnboardingLayer(state: OnboardingRepository.State, repository: Onbo
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
   val actions = remember(repository) { OnboardingActions(context.applicationContext, repository, scope) }
-  // Why a ChatGPT sign-in or a saved Jev key did not connect, once per failure. Only while the AI
-  // step shows them: a reopened setup page (ServiceSetupActivity) speaks for itself.
+  // Why a Gemini sign-in did not connect, once per failure. Only while the AI step shows it: a
+  // reopened setup page (ServiceSetupActivity) speaks for itself.
   LaunchedEffect(repository, step) { if (step == OnboardingStep.CONNECT_AI) repository.notices.collect { actions.toast(it.text) } }
 
   HiddenStatusBar()
@@ -139,18 +140,33 @@ fun BoxScope.OnboardingLayer(state: OnboardingRepository.State, repository: Onbo
 }
 
 /**
- * What a Jev or Fal key page needs from its host: the onboarding card ([OnboardingActions]) or the
- * same page reopened later ([ServiceSetupActivity]).
+ * What the Gemini sign-in page and the Fal key page need from their host: the onboarding card
+ * ([OnboardingActions]) or the same page reopened later ([ServiceSetupActivity]).
  */
-internal interface ServiceKeyActions {
+internal interface ServiceActions {
   val busy: Boolean
   fun copy(label: String, text: String): Boolean
   fun saveKey(service: OnboardingService, key: String, onSaved: () -> Unit, onError: (String) -> Unit)
+  /** Starts agy's Google sign-in; Google's page then arrives in the repository state. */
+  fun startSignIn()
+  /** Sends the code Google showed; a failure goes to [onError] so the field can say why in place. */
+  fun submitCode(code: String, onError: (String) -> Unit)
+  fun cancelSignIn()
+}
+
+/** Opens Google's sign-in page in the browser on this phone. */
+internal fun openSignInPage(context: Context, url: String) {
+  try {
+    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+  } catch (e: ActivityNotFoundException) {
+    Log.w("TakuOnboarding", "no browser for the sign-in page", e)
+    Toast.makeText(context, "A browser is required to open this page.", Toast.LENGTH_SHORT).show()
+  }
 }
 
 /** Runs card actions off the main thread, one at a time, through the shared repository. */
 @Stable
-private class OnboardingActions(val context: Context, val repository: OnboardingRepository, val scope: CoroutineScope) : ServiceKeyActions {
+private class OnboardingActions(val context: Context, val repository: OnboardingRepository, val scope: CoroutineScope) : ServiceActions {
   override var busy by mutableStateOf(false)
     private set
 
@@ -171,49 +187,25 @@ private class OnboardingActions(val context: Context, val repository: Onboarding
   }
 
   /**
-   * Starts device-code sign-in; Home stays in front and the ChatGPT page shows the official link
-   * and the code ([ChatGptPage]) until the account lands on the user's other device.
+   * Starts agy's Google sign-in; Home stays in front and the Gemini page ([GeminiPage]) offers
+   * Google's page and takes the code it shows.
    */
-  fun connectChatGpt() = launchAction { withContext(Dispatchers.IO) { repository.connect(OnboardingService.CHATGPT) } }
+  override fun startSignIn() = launchAction { withContext(Dispatchers.IO) { repository.connect(OnboardingService.GEMINI) } }
 
-  fun cancelSignIn() = launchAction { withContext(Dispatchers.IO) { repository.cancelSignIn() } }
+  override fun submitCode(code: String, onError: (String) -> Unit) =
+    launchAction(onError) { withContext(Dispatchers.IO) { repository.submitCode(code) } }
+
+  override fun cancelSignIn() = launchAction { withContext(Dispatchers.IO) { repository.cancelSignIn() } }
 
   /**
-   * Saves a pasted Jev (TypeSafe or OpenRouter) or Fal key through the same store as its settings
-   * page. Failures go to [onError] so the key field can say why in place, not in a toast the
-   * keyboard covers.
+   * Saves a pasted Fal key through the same store as its settings page. Failures go to [onError]
+   * so the key field can say why in place, not in a toast the keyboard covers.
    */
   override fun saveKey(service: OnboardingService, key: String, onSaved: () -> Unit, onError: (String) -> Unit) =
     launchAction(onError) {
       withContext(Dispatchers.IO) { repository.connect(service, key) }
       onSaved()
     }
-
-  /**
-   * Jev without a key, on arriving at the Jev page: switches on a Jev model Magpie already serves,
-   * and the page then shows Jev connected. When there is none the page keeps its key steps; that
-   * is the normal first-time path, so it is not reported as an error.
-   */
-  fun enableJev() {
-    if (busy) return
-    busy = true
-    scope.launch {
-      try {
-        withContext(Dispatchers.IO) { repository.connect(OnboardingService.JEV) }
-      } catch (e: OnboardingException) {
-        Log.w(TAG, "${e.code}: ${e.message}")
-        if (e.code != "NO_DECISION_MODEL" && e.code != "MAGPIE_UNAVAILABLE") toast(message(e.code))
-      } catch (e: CancellationException) {
-        throw e
-      } catch (e: Exception) {
-        // Anything unexpected is a failed action, never a crashed Home.
-        Log.w(TAG, "Jev enable failed", e)
-        toast(message(""))
-      } finally {
-        busy = false
-      }
-    }
-  }
 
   override fun copy(label: String, text: String): Boolean = copyText(context, label, text)
 
@@ -252,15 +244,18 @@ private class OnboardingActions(val context: Context, val repository: Onboarding
 /** The card's words for a repository failure code. */
 internal fun onboardingMessage(code: String) = when (code) {
   "NAME_NOT_SAVED" -> "Couldn’t save your name. Try again, or tap Skip for now."
-  "INVALID_KEY" -> "That key doesn’t look right. Jev takes a TypeSafe (apikey_…) or OpenRouter (sk-or-…) key."
+  "INVALID_KEY" -> "That key doesn’t look right. Paste one complete fal API key."
+  "INVALID_CODE" -> "That code doesn’t look right. Paste the code Google shows."
   "KEY_NOT_SAVED", "SETTINGS_WRITE_FAILED" -> "Couldn’t save the key. Try again."
-  "NO_DECISION_MODEL" -> "No Jev model is available for this key yet. Try again in a moment."
-  "MAGPIE_UNAVAILABLE" -> "The model service isn’t ready yet. Try again in a moment."
   "AUDIO_UNAVAILABLE" -> "Taku Audio isn’t available right now."
-  "TASK_RUNNING" -> "Taku is still finishing a task. Try again in a moment."
-  "AI_NOT_CONNECTED" -> "Connect ChatGPT first."
-  "LOGIN_UNAVAILABLE", "ACCOUNT_UNAVAILABLE", "GATEWAY_UNAVAILABLE" -> "ChatGPT sign-in isn’t available right now. Try again."
-  else -> "Something went wrong. Try again."
+  "TASK_RUNNING", "TASKS_RUNNING" -> "Taku is still finishing a task. Try again in a moment."
+  "AI_NOT_CONNECTED", "AGY_SIGN_IN_REQUIRED" -> "Sign in to Gemini first."
+  "AGY_NOT_INSTALLED" -> "The Antigravity CLI isn’t installed on this phone."
+  "SIGN_IN_NOT_PENDING" -> "This sign-in has ended. Start it again."
+  "AGY_STATUS_CHECKING" -> "Still checking your Gemini sign-in. Try again in a moment."
+  "GATEWAY_UNAVAILABLE", "AGY_UNAVAILABLE", "AGY_OPERATION_FAILED", "AGY_BINARY_UNTRUSTED" ->
+    "Gemini sign-in isn’t available right now. Try again."
+  else -> if (code.startsWith("AGY_")) "Gemini sign-in isn’t available right now. Try again." else "Something went wrong. Try again."
 }
 
 /**
@@ -389,34 +384,29 @@ private fun NameStep(actions: OnboardingActions) {
 }
 
 /**
- * The AI step's pages (Figma 1379:2239 "2-0 connect AI", then one page per service: ChatGPT
- * 1379:2331/2454, Jev 1379:2556/2680, fal 1379:2782/2907). They are the card's own navigation:
+ * The AI step's pages (Figma 1379:2239 "2-0 connect AI", then one page per service: Gemini, then
+ * fal 1379:2782/2907). They are the card's own navigation:
  * the stored step stays `connect_ai` throughout, every connection goes through the same
  * [OnboardingRepository] calls as before, and only Continue on the last page moves on
  * (FINISH, "You’re all set"). A service that is already connected shows its connected state
  * with the way forward; it is not managed here.
  */
-private enum class AiPage { INTRO, CHATGPT, JEV, FAL }
+private enum class AiPage { INTRO, GEMINI, FAL }
 
 @Composable
 private fun ConnectAiStep(state: OnboardingRepository.State, actions: OnboardingActions) {
   val services = state.services
   var pageId by rememberSaveable { mutableStateOf(AiPage.INTRO.name) }
-  // Fal is null when Taku Audio is not installed: the flow then ends at Jev.
-  val pages = listOfNotNull(AiPage.CHATGPT, AiPage.JEV, AiPage.FAL.takeIf { services.fal != null })
-  val page = AiPage.valueOf(pageId).let { if (it == AiPage.FAL && services.fal == null) AiPage.JEV else it }
+  // Fal is null when Taku Audio is not installed: the flow then ends at Gemini.
+  val pages = listOfNotNull(AiPage.GEMINI, AiPage.FAL.takeIf { services.fal != null })
+  val page = (AiPage.entries.firstOrNull { it.name == pageId } ?: AiPage.INTRO)
+    .let { if (it == AiPage.FAL && services.fal == null) AiPage.GEMINI else it }
 
   fun open(next: AiPage) {
-    when (next) {
-      // Arriving at ChatGPT asks for a device code right away, as the frame shows it, but only when
-      // there is no AI yet: starting a sign-in switches a working Magpie away (and is refused while
-      // a task runs), so with Magpie serving, Connect waits to be tapped.
-      AiPage.CHATGPT -> if (services.chatgpt == Connection.NOT_CONNECTED && state.signIn == null &&
-        state.facts.ai == AiAccess.UNAVAILABLE) actions.connectChatGpt()
-      // Arriving at Jev first tries a Jev model Magpie already serves (no key needed).
-      AiPage.JEV -> if (services.jev == Connection.NOT_CONNECTED) actions.enableJev()
-      else -> Unit
-    }
+    // Arriving at Gemini starts the Google sign-in right away, but only when there is no AI yet
+    // and none is running; otherwise "Sign in with Google" waits to be tapped.
+    if (next == AiPage.GEMINI && services.gemini == Connection.NOT_CONNECTED && state.signIn == null &&
+      state.facts.ai == AiAccess.UNAVAILABLE) actions.startSignIn()
     pageId = next.name
   }
   fun forward(from: AiPage) {
@@ -425,13 +415,12 @@ private fun ConnectAiStep(state: OnboardingRepository.State, actions: Onboarding
   }
   fun back() {
     when (page) {
-      AiPage.CHATGPT -> {
-        // Leaving a sign-in in progress cancels it, as Cancel did; coming back starts a new one.
-        if (services.chatgpt == Connection.CONNECTING) actions.cancelSignIn()
+      AiPage.GEMINI -> {
+        // Leaving a sign-in in progress cancels it; coming back starts a new one.
+        if (services.gemini == Connection.CONNECTING) actions.cancelSignIn()
         pageId = AiPage.INTRO.name
       }
-      AiPage.JEV -> pageId = AiPage.CHATGPT.name
-      AiPage.FAL -> pageId = AiPage.JEV.name
+      AiPage.FAL -> pageId = AiPage.GEMINI.name
       AiPage.INTRO -> Unit
     }
   }
@@ -448,7 +437,7 @@ private fun ConnectAiStep(state: OnboardingRepository.State, actions: Onboarding
     ) { shown ->
       Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         if (shown == AiPage.INTRO) {
-          AiIntro(state.userName) { open(AiPage.CHATGPT) }
+          AiIntro(state.userName) { open(AiPage.GEMINI) }
           return@Column
         }
         BackChevron { back() }
@@ -463,8 +452,8 @@ private fun ConnectAiStep(state: OnboardingRepository.State, actions: Onboarding
             IslandButton(nextLabel, IslandButtonStyle.Primary, enabled = forwardEnabled) { forward(shown) }
           }
         } else when (service) {
-          OnboardingService.CHATGPT -> ChatGptPage(state, actions)
-          else -> KeyPage(service, connectionOf(services, service), actions) { forward(shown) }
+          OnboardingService.GEMINI -> GeminiPage(state.signIn, services.gemini, actions, onSkip = null)
+          OnboardingService.FAL -> KeyPage(service, connectionOf(services, service), actions) { forward(shown) }
         }
       }
     }
@@ -475,24 +464,21 @@ private fun ConnectAiStep(state: OnboardingRepository.State, actions: Onboarding
 }
 
 private val AiPage.service: OnboardingService get() = when (this) {
-  AiPage.JEV -> OnboardingService.JEV
   AiPage.FAL -> OnboardingService.FAL
-  else -> OnboardingService.CHATGPT
+  else -> OnboardingService.GEMINI
 }
 
 private val OnboardingService.label: String get() = when (this) {
-  OnboardingService.CHATGPT -> "ChatGPT"
-  OnboardingService.JEV -> "Jev"
+  OnboardingService.GEMINI -> "Gemini"
   OnboardingService.FAL -> "Fal"
 }
 
 private fun connectionOf(services: Services, service: OnboardingService): Connection = when (service) {
-  OnboardingService.CHATGPT -> services.chatgpt
-  OnboardingService.JEV -> services.jev
+  OnboardingService.GEMINI -> services.gemini
   OnboardingService.FAL -> services.fal ?: Connection.NOT_CONNECTED
 }
 
-/** 1379:2239: the greeting and "Connect AI Agent", which opens the ChatGPT page. */
+/** 1379:2239: the greeting and "Connect AI Agent", which opens the Gemini page. */
 @Composable
 private fun AiIntro(userName: String?, onStart: () -> Unit) {
   val c = TakuTheme.colors
@@ -557,8 +543,7 @@ internal fun ServiceTitle(service: OnboardingService, connected: Boolean) {
   val c = TakuTheme.colors
   val type = TakuTheme.type
   val subtitle = when (service) {
-    OnboardingService.CHATGPT -> "Answer questions, write and plan"
-    OnboardingService.JEV -> "Help you make decisions"
+    OnboardingService.GEMINI -> "Answer questions, plan and get things done with your Google subscription"
     OnboardingService.FAL -> "Create images, video and audio"
   }
   Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -583,67 +568,138 @@ private fun ConnectedDisc() {
   }
 }
 
-/** The Figma title marks, 20 dp: OpenAI in white, Jev centre-cropped into a circle, fal. */
+/** The title marks, 20 dp: Taku's AI sparkle for Gemini (no bundled Gemini mark), fal's mark. */
 @Composable
 private fun ServiceMark(service: OnboardingService) {
   when (service) {
-    OnboardingService.CHATGPT -> SvgAsset("onboarding/chatgpt-openai.svg", 20.dp, 20.dp, tint = TakuTheme.colors.islandInk)
-    OnboardingService.JEV -> AssetBitmap("onboarding/jev-mark.png", 20.dp, Modifier.size(20.dp).clip(CircleShape), ContentScale.Crop)
+    OnboardingService.GEMINI -> Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
+      TakuIcon(TakuIcons.Sparkle, 16.dp, tint = TakuTheme.colors.islandInk)
+    }
     OnboardingService.FAL -> SvgAsset("onboarding/fal-mark.svg", 20.dp, 20.dp)
   }
 }
 
 /**
- * 1379:2331: ChatGPT device-code sign-in, with the broker's real link and one-time code. Arriving
- * here starts the sign-in; Connect stays disabled while it waits for approval on the user's other
- * device, and asks again if a sign-in failed or was never started. The page turns into the
- * connected state (1379:2454) when the account lands.
+ * Gemini sign-in through agy: open Google's page in the browser on this phone, sign in, then paste
+ * the code Google shows. Before a sign-in runs the button starts one; while Google's page is
+ * pending it takes the code; while agy starts or verifies it waits. The page turns into the
+ * connected state when agy reports it is signed in. [onSkip] is the reopened setup page's
+ * "Skip for now"; on the onboarding card, "Set up later" and the chevron serve instead.
  */
 @Composable
-private fun ChatGptPage(state: OnboardingRepository.State, actions: OnboardingActions) {
-  val chatgpt = state.services.chatgpt
-  val waiting = chatgpt == Connection.CONNECTING || actions.busy
-  // After approval the broker verifies for a moment and no longer reports the code; keep the last
-  // one on screen until the account lands instead of flashing back to empty wells.
-  var lastSignIn by remember { mutableStateOf(state.signIn) }
-  LaunchedEffect(state.signIn) { state.signIn?.let { lastSignIn = it } }
-  val signIn = state.signIn ?: lastSignIn.takeIf { chatgpt == Connection.CONNECTING }
-  var copied by remember(signIn) { mutableStateOf<String?>(null) }
-  LaunchedEffect(copied) { if (copied != null) { delay(COPIED_MS); copied = null } }
+internal fun GeminiPage(signIn: String?, connection: Connection, actions: ServiceActions, onSkip: (() -> Unit)?) {
+  val context = LocalContext.current
+  val c = TakuTheme.colors
   val type = TakuTheme.type
-  val strong = TakuTheme.colors.islandTextStrong
+  val connecting = connection == Connection.CONNECTING
+  // The code itself is never put in saved instance state.
+  var draft by remember { mutableStateOf("") }
+  var shown by rememberSaveable { mutableStateOf(true) }
+  var error by remember { mutableStateOf<String?>(null) }
+  var copied by remember(signIn) { mutableStateOf(false) }
+  LaunchedEffect(copied) { if (copied) { delay(COPIED_MS); copied = false } }
+  LaunchedEffect(signIn) { if (signIn == null) draft = "" }
+  val keyboard = LocalSoftwareKeyboardController.current
+  val awaitingCode = signIn != null
+  val ready = awaitingCode && OnboardingRules.canSubmitCode(draft) && !actions.busy
+  fun submit() {
+    if (!ready) return
+    error = null
+    keyboard?.hide()
+    actions.submitCode(draft, onError = { error = it })
+  }
 
-  ServiceTitle(OnboardingService.CHATGPT, connected = false)
-  Step(1, "Open this link below") {
-    CopyWell("link", signIn?.displayUrl, type.bodyLg.copy(color = strong), copied == "link", waiting) {
-      if (signIn != null && actions.copy("Link", signIn.url)) copied = "link"
+  ServiceTitle(OnboardingService.GEMINI, connected = false)
+  Step(1, "Open Google’s sign-in page") {
+    CopyWell("link", signIn?.removePrefix("https://"), type.bodyLg.copy(color = c.islandTextStrong), copied, waiting = connecting && !awaitingCode) {
+      if (signIn != null && actions.copy("Link", signIn)) copied = true
+    }
+    if (signIn != null) Row(Modifier.fillMaxWidth()) {
+      IslandButton("Open sign-in page", IslandButtonStyle.Secondary, enabled = true) { openSignInPage(context, signIn) }
     }
   }
-  Step(2, "Sign in to ChatGPT")
-  Step(3, "Enter the code and approve") {
-    CopyWell("code", signIn?.code, type.subHeadingLg.copy(color = strong), copied == "code", waiting) {
-      if (signIn != null && actions.copy("Code", signIn.code)) copied = "code"
+  Step(2, "Sign in with your Google account")
+  Step(3, "Paste the code Google shows") {
+    BasicTextField(
+      value = draft,
+      onValueChange = { if (it.length <= 4096) { draft = it; error = null } },
+      enabled = awaitingCode && !actions.busy,
+      singleLine = true,
+      textStyle = type.bodyLg.copy(color = c.islandText),
+      cursorBrush = SolidColor(c.islandInk),
+      visualTransformation = if (shown) VisualTransformation.None else PasswordVisualTransformation(),
+      keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Done),
+      keyboardActions = KeyboardActions(onDone = { submit() }),
+      modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Google authorization code" },
+      decorationBox = { field ->
+        Well(Modifier.height(48.dp)) {
+          Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+            if (draft.isEmpty()) BasicText("Authorization code", style = type.bodyLg.copy(color = c.islandPlaceholder), maxLines = 1)
+            field()
+          }
+          EyeToggle(shown, what = "code") { shown = !shown }
+        }
+      },
+    )
+    error?.let {
+      BasicText(it, style = type.bodyMd.copy(color = c.islandTextStrong), modifier = Modifier.padding(horizontal = 12.dp))
     }
   }
-  Row(Modifier.fillMaxWidth()) {
-    IslandButton("Connect", IslandButtonStyle.Primary, enabled = !waiting) { actions.connectChatGpt() }
+  Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(Modifier.fillMaxWidth()) {
+      when {
+        awaitingCode -> IslandButton("Submit code", IslandButtonStyle.Primary, enabled = ready) { submit() }
+        connecting -> IslandButton("Connecting…", IslandButtonStyle.Primary, enabled = false) {}
+        else -> IslandButton("Sign in with Google", IslandButtonStyle.Primary, enabled = !actions.busy) { actions.startSignIn() }
+      }
+    }
+    if (connecting) TextAction("Cancel sign-in", enabled = !actions.busy) { actions.cancelSignIn() }
+    else if (onSkip != null) TextAction("Skip for now", enabled = !actions.busy, onClick = onSkip)
+  }
+}
+
+/** The eye in a secret field: open while the value is shown (the default), slashed while masked. */
+@Composable
+private fun EyeToggle(shown: Boolean, what: String, onToggle: () -> Unit) {
+  Box(
+    Modifier
+      .size(32.dp)
+      .clip(CircleShape)
+      .clickable(onClick = onToggle)
+      .semantics { role = Role.Button; contentDescription = if (shown) "Hide $what" else "Show $what" },
+    contentAlignment = Alignment.Center,
+  ) {
+    if (shown) SvgAsset("onboarding/eye.svg", 18.1495.dp, 18.dp) else SvgAsset("onboarding/eye-off.svg", 18.dp, 18.dp)
+  }
+}
+
+/** A text action, 40 dp tall: Body/Medium/lg in Surface/800, no fill. */
+@Composable
+private fun TextAction(label: String, enabled: Boolean, onClick: () -> Unit) {
+  Box(
+    Modifier
+      .fillMaxWidth()
+      .height(40.dp)
+      .clip(CircleShape)
+      .clickable(enabled = enabled, onClick = onClick)
+      .semantics { role = Role.Button; if (!enabled) disabled() },
+    contentAlignment = Alignment.Center,
+  ) {
+    BasicText(label, style = TakuTheme.type.bodyLgMedium.copy(color = TakuTheme.colors.islandText), maxLines = 1)
   }
 }
 
 /**
- * 1379:2556 (Jev) and 1379:2782 (fal): where to get a key, then the key itself. The key is shown
- * by default and the eye masks it. While it saves (Jev can take up to ~30 s while Magpie lists the
- * model, and may keep connecting in the background after that) the field locks and Connect reads
- * "Connecting…"; a failure is said right under the field. "Skip for now" moves on unconnected.
+ * 1379:2782 (fal): where to get a key, then the key itself. The key is shown by default and the
+ * eye masks it. While it saves the field locks and Connect reads "Connecting…"; a failure is said
+ * right under the field. "Skip for now" moves on unconnected.
  */
 @Composable
-internal fun KeyPage(service: OnboardingService, connection: Connection, actions: ServiceKeyActions, onSkip: () -> Unit) {
+internal fun KeyPage(service: OnboardingService, connection: Connection, actions: ServiceActions, onSkip: () -> Unit) {
   val c = TakuTheme.colors
   val type = TakuTheme.type
-  val (who, keysUrl) = when (service) {
-    OnboardingService.JEV -> "Jev" to JEV_KEYS_URL
-    else -> "fal" to FAL_KEYS_URL
-  }
+  val who = "fal"
+  val keysUrl = FAL_KEYS_URL
   // The key itself is never put in saved instance state.
   var draft by remember(service) { mutableStateOf("") }
   var shown by rememberSaveable(service) { mutableStateOf(true) }
@@ -652,7 +708,7 @@ internal fun KeyPage(service: OnboardingService, connection: Connection, actions
   LaunchedEffect(copied) { if (copied) { delay(COPIED_MS); copied = false } }
   val keyboard = LocalSoftwareKeyboardController.current
   val connecting = actions.busy || connection == Connection.CONNECTING
-  val ready = OnboardingRules.canSaveKey(service, draft) && !connecting
+  val ready = OnboardingRules.canSaveKey(draft) && !connecting
   fun save() {
     if (!ready) return
     error = null
@@ -685,17 +741,7 @@ internal fun KeyPage(service: OnboardingService, connection: Connection, actions
             if (draft.isEmpty()) BasicText("API key", style = type.bodyLg.copy(color = c.islandPlaceholder), maxLines = 1)
             field()
           }
-          // The eye shows the key's state: open while shown (the default), slashed while masked.
-          Box(
-            Modifier
-              .size(32.dp)
-              .clip(CircleShape)
-              .clickable { shown = !shown }
-              .semantics { role = Role.Button; contentDescription = if (shown) "Hide key" else "Show key" },
-            contentAlignment = Alignment.Center,
-          ) {
-            if (shown) SvgAsset("onboarding/eye.svg", 18.1495.dp, 18.dp) else SvgAsset("onboarding/eye-off.svg", 18.dp, 18.dp)
-          }
+          EyeToggle(shown, what = "key") { shown = !shown }
         }
       },
     )
@@ -707,18 +753,7 @@ internal fun KeyPage(service: OnboardingService, connection: Connection, actions
     Row(Modifier.fillMaxWidth()) {
       IslandButton(if (connecting) "Connecting…" else "Connect", IslandButtonStyle.Primary, enabled = ready) { save() }
     }
-    // A text action, 40 dp tall: Body/Medium/lg in Surface/800, no fill.
-    Box(
-      Modifier
-        .fillMaxWidth()
-        .height(40.dp)
-        .clip(CircleShape)
-        .clickable(enabled = !actions.busy, onClick = onSkip)
-        .semantics { role = Role.Button; if (actions.busy) disabled() },
-      contentAlignment = Alignment.Center,
-    ) {
-      BasicText("Skip for now", style = type.bodyLgMedium.copy(color = c.islandText), maxLines = 1)
-    }
+    TextAction("Skip for now", enabled = !actions.busy, onClick = onSkip)
   }
 }
 
@@ -889,28 +924,6 @@ private fun DotStar() {
   }
 }
 
-/**
- * A bundled raster asset, decoded once and downsampled (by powers of two) to no less than [drawn]
- * on its short side, so a large source costs only what it shows. The file itself is unchanged.
- */
-@Composable
-private fun AssetBitmap(path: String, drawn: Dp, modifier: Modifier, contentScale: ContentScale = ContentScale.FillBounds) {
-  val context = LocalContext.current
-  val target = with(LocalDensity.current) { drawn.roundToPx() }.coerceAtLeast(1)
-  val bitmap = remember(path, target) {
-    runCatching {
-      val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-      context.assets.open(path).use { BitmapFactory.decodeStream(it, null, bounds) }
-      var sample = 1
-      while (minOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= target) sample *= 2
-      val options = BitmapFactory.Options().apply { inSampleSize = sample }
-      context.assets.open(path).use { BitmapFactory.decodeStream(it, null, options) }?.asImageBitmap()
-    }.onFailure { Log.w("TakuOnboarding", "could not draw $path", it) }.getOrNull()
-  }
-  if (bitmap != null) Image(bitmap, contentDescription = null, contentScale = contentScale, modifier = modifier)
-  else Spacer(modifier)
-}
-
 /** Rasterizes a bundled SVG at display density without changing its geometry; [tint] recolours it. */
 @Composable
 private fun SvgAsset(path: String, width: Dp, height: Dp, tint: Color? = null) {
@@ -935,8 +948,7 @@ private fun SvgAsset(path: String, width: Dp, height: Dp, tint: Color? = null) {
 internal val CARD_RADIUS = 40.dp
 /** How long a copied link or code keeps its check mark. */
 private const val COPIED_MS = 2_000L
-/** Where each service's API keys are made (Figma 1379:2659, 1382:3245). */
-private const val JEV_KEYS_URL = "https://console.typesafe.ai/keys"
+/** Where fal API keys are made (Figma 1382:3245). */
 private const val FAL_KEYS_URL = "https://fal.ai/dashboard/keys"
 /** Collapsed island pill the card grows from (Figma 4-connecting compact pill height). */
 private val PILL_WIDTH = 128.dp

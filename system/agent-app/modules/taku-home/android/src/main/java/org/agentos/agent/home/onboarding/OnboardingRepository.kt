@@ -29,9 +29,8 @@ import org.json.JSONObject
  * The one onboarding state for this Android user, shared by the Home card and Agents
  * (`content://org.agentos.agent.home-onboarding`). Sources of truth:
  * - progress: `Settings.Secure` [OnboardingRules.SETTING] (per user; cleared by factory reset);
- * - AI and ChatGPT, including a pending device code: the broker account view through the
- *   assistant gateway (`readAccount`);
- * - Jev: the assistant's Jev switch and decision-model binding (gateway `readJev`);
+ * - AI and Gemini, including a pending Google sign-in page: the broker's Gemini (agy) view
+ *   through the assistant gateway (`accounts/agyRead`);
  * - Fal: Taku Audio's key status (`content://org.agentos.audio.open-access` `settings`);
  * - name: Memory `userName` (`content://org.agentos.memory.open-access`).
  * Blocking methods run on the caller's thread: an IO dispatcher or a provider binder thread.
@@ -45,8 +44,8 @@ class OnboardingRepository private constructor(context: Context) {
     val decision: OnboardingDecision,
     val userName: String?,
     val services: Services,
-    /** The device code and official URL while a ChatGPT sign-in waits for them; else null. */
-    val signIn: DeviceCodeSignIn?,
+    /** Google's sign-in page while a Gemini sign-in waits for its code; else null. */
+    val signIn: String?,
   ) {
     val step: OnboardingStep? get() = (decision as? OnboardingDecision.Show)?.step
     val canFinish: Boolean get() = step == OnboardingStep.CONNECT_AI && OnboardingRules.canFinish(facts)
@@ -62,7 +61,7 @@ class OnboardingRepository private constructor(context: Context) {
 
   @Volatile private var ai = AiAccess.UNKNOWN
   @Volatile private var services = Services.UNKNOWN
-  @Volatile private var signIn: DeviceCodeSignIn? = null
+  @Volatile private var signIn: String? = null
   /** Guards read-modify-write of [ai], [services] and [settledAt] from concurrent readers. */
   private val factsLock = Any()
   /** When the account last gave a settled answer ([SystemClock.elapsedRealtime]). */
@@ -76,13 +75,11 @@ class OnboardingRepository private constructor(context: Context) {
   private val mutable = MutableStateFlow(snapshotOf(facts()))
   val state: StateFlow<State> = mutable
   private val noticeFlow = MutableSharedFlow<Notice>(extraBufferCapacity = 4)
-  /** One-off messages, each for the screen setting up its service (why a sign-in or a Jev key did not connect). */
+  /** One-off messages, each for the screen setting up its service (why a sign-in did not connect). */
   val notices: SharedFlow<Notice> = noticeFlow
 
   private var poll: Job? = null
   private var signInWatch: Job? = null
-  /** Finishes a saved Jev key whose model Magpie had not listed yet ([finishJev]). */
-  @Volatile private var jevWatch: Job? = null
 
   init {
     val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
@@ -128,12 +125,10 @@ class OnboardingRepository private constructor(context: Context) {
   fun refresh(full: Boolean = false): State {
     val stored = stored()
     val pending = !OnboardingRules.isTerminal(stored) && stored != OnboardingStep.ALL_SET
-    if (full || pending) readAccount()
+    if (full || pending) readGemini()
     if (full || stored == OnboardingStep.CONNECT_AI) {
-      // A saved key still waiting for its model stays "connecting", not "not connected".
-      val jev = readJev().let { if (it != Connection.CONNECTED && jevWatch?.isActive == true) Connection.CONNECTING else it }
       val fal = readFal()
-      updateServices { it.copy(jev = jev, fal = fal) }
+      updateServices { it.copy(fal = fal) }
     }
     // Read the name once; re-read it only while the card shows the intro or name step (an Agent
     // may set it there). A hidden card does not call Memory on every poll.
@@ -152,7 +147,7 @@ class OnboardingRepository private constructor(context: Context) {
       OnboardingAction.SET_UP -> readName()
       OnboardingAction.SKIP_NAME, OnboardingAction.EXPLORE -> Unit
       OnboardingAction.FINISH -> if (!OnboardingRules.canFinish(facts))
-        throw OnboardingException("AI_NOT_CONNECTED", "connect ChatGPT (or Magpie) before finishing")
+        throw OnboardingException("AI_NOT_CONNECTED", "sign in to Gemini before finishing")
     }
     next = OnboardingRules.resolve(next, nameSet(), facts.testMode)
     write(next)
@@ -161,135 +156,71 @@ class OnboardingRepository private constructor(context: Context) {
 
   /**
    * Connects one service from the AI step, through the same operation as its settings page:
-   * ChatGPT starts device-code sign-in and returns at once with the official URL and one-time
-   * code in [State.signIn] (nothing opens: the card shows them, to use on another device); Jev
-   * and Fal save the pasted key. Jev with no key switches on a Jev model Magpie already serves
-   * (`NO_DECISION_MODEL` when there is none). A Jev key is saved even when Magpie has not listed
-   * its model yet (the broker waits about 30 s): the chip then stays "connecting" while
-   * [finishJev] keeps trying, rather than failing a key that will work in a moment.
+   * Gemini starts agy's Google sign-in and returns at once with Google's page in [State.signIn]
+   * (the card opens it in the browser and takes the code Google shows, [submitCode]); Fal saves
+   * the pasted key.
    */
   fun connect(service: OnboardingService, rawKey: String? = null): State {
     if (shownStep(facts()) != OnboardingStep.CONNECT_AI)
       throw OnboardingException("WRONG_STEP", "services are connected on the connect_ai step")
-    when (service) {
-      OnboardingService.CHATGPT -> {
-        val result = call("connectChatGpt")
-        if (result.optString("phase") == "pending") {
-          val challenge = OnboardingRules.deviceCode(result.optString("url"), result.optString("code"))
-          // The card then shows only Cancel; the broker's URL is not one the user should be sent to.
-          if (challenge == null) Log.w(TAG, "device-code challenge missing or not on an OpenAI sign-in host")
-          synchronized(factsLock) {
-            signIn = challenge
-            services = services.copy(chatgpt = Connection.CONNECTING)
-          }
-          publish()
-          watchSignIn()
-        }
-      }
-      OnboardingService.JEV, OnboardingService.FAL -> connectKeyed(service, rawKey)
-    }
+    connectService(service, rawKey)
     return refresh()
   }
 
   /**
-   * The Jev or Fal setup page reopened after onboarding (a GUI card that Jev could not compose, or
-   * voice input that needs a Fal key): the same operations as [connect], with the same validation,
-   * at any step. ChatGPT is not offered here; it has its own account page.
+   * The Gemini or Fal setup page reopened after onboarding (a card that needs Gemini, or voice
+   * input that needs a Fal key): the same operations as [connect], with the same validation, at
+   * any step. Gemini takes no key here either: this starts its sign-in.
    */
   fun setUp(service: OnboardingService, rawKey: String?): Connection {
-    if (service == OnboardingService.CHATGPT) throw OnboardingException("INVALID_SERVICE", "set up jev or fal here; chatgpt has its own account page")
-    connectKeyed(service, rawKey)
+    connectService(service, rawKey)
     return serviceStatus(service)
   }
 
-  /**
-   * The current Jev or Fal connection, read from its authority. A saved Jev key whose model is
-   * still being listed is `connecting`; Fal is `unknown` when Taku Audio is not installed.
-   */
-  fun serviceStatus(service: OnboardingService): Connection {
-    val status = when (service) {
-      OnboardingService.JEV -> readJev().let { if (it != Connection.CONNECTED && jevWatch?.isActive == true) Connection.CONNECTING else it }
-      OnboardingService.FAL -> readFal() ?: Connection.UNKNOWN
-      OnboardingService.CHATGPT -> throw OnboardingException("INVALID_SERVICE", "set up jev or fal here; chatgpt has its own account page")
-    }
-    updateServices { if (service == OnboardingService.JEV) it.copy(jev = status) else if (it.fal != null) it.copy(fal = status) else it }
-    return status
+  /** The current Gemini or Fal connection, read from its authority. Fal is `unknown` without Taku Audio. */
+  fun serviceStatus(service: OnboardingService): Connection = when (service) {
+    OnboardingService.GEMINI -> { readGemini(); publish(); services.gemini }
+    OnboardingService.FAL -> (readFal() ?: Connection.UNKNOWN).also { status -> updateServices { if (it.fal != null) it.copy(fal = status) else it } }
   }
 
-  /**
-   * Whether Jev has a decision model bound (gateway `readJev` `model`), switched on or not. A bound
-   * Jev that is off was turned off by the user; only an unbound one is "not set up".
-   */
-  fun jevBound(): Boolean = try {
-    gateway.call("readJev").optString("model").isNotEmpty()
-  } catch (e: GatewayException) {
-    Log.w(TAG, "jev status unavailable: ${e.code}")
-    // Unknown: treat as bound, so nothing is switched on without the user asking.
-    true
-  }
-
-  /** Jev: the pasted key, or with none a Jev model Magpie already serves. Fal: the pasted key. */
-  private fun connectKeyed(service: OnboardingService, rawKey: String?) {
+  /** Gemini: starts its sign-in (no key). Fal: saves the pasted key. */
+  private fun connectService(service: OnboardingService, rawKey: String?) {
     when (service) {
-      OnboardingService.JEV -> if (rawKey == null) call("enableJev") else connectJev(OnboardingRules.jevKey(rawKey))
+      OnboardingService.GEMINI -> {
+        if (rawKey != null) throw OnboardingException("UNSUPPORTED_PARAMETER", "gemini signs in through Google's page; no key")
+        startSignIn()
+      }
       OnboardingService.FAL -> saveFal(OnboardingRules.key(rawKey))
-      OnboardingService.CHATGPT -> Unit
     }
   }
 
   /**
-   * Saves a Jev key and switches Jev on. The chip shows working dots for the whole wait. When the
-   * key is saved but its model is not listed yet (`NO_DECISION_MODEL`, or `MAGPIE_UNAVAILABLE`
-   * when Magpie's catalog did not answer), this returns normally and [finishJev] takes over.
+   * Starts agy's Google sign-in (gateway `accounts/agySignIn`, as the Accounts page does). Nothing
+   * starts while Gemini is already signed in.
    */
-  private fun connectJev(key: String) {
-    jevWatch?.cancel()
-    updateServices { it.copy(jev = Connection.CONNECTING) }
+  private fun startSignIn() {
+    readGemini()
+    if (services.gemini == Connection.CONNECTED) return
+    applyGemini(call("accounts/agySignIn"))
     publish()
-    try {
-      call("connectJev", JSONObject().put("key", key))
-    } catch (e: OnboardingException) {
-      if (e.code != "NO_DECISION_MODEL" && e.code != "MAGPIE_UNAVAILABLE") {
-        // Not connecting after all: say so at once (the gateway read stays outside factsLock).
-        val jev = readJev()
-        updateServices { it.copy(jev = jev) }
-        publish()
-        throw e
-      }
-      Log.i(TAG, "jev key saved; waiting for its model (${e.code})")
-      finishJev()
-    }
+    watchSignIn()
   }
 
   /**
-   * Keeps switching Jev on with the model Magpie serves (gateway `enableJev`) until one is listed,
-   * for up to [JEV_WAIT_MS]; then says why it did not connect, once.
+   * Sends the code Google showed to agy (gateway `accounts/agyCode`). The code is validated here
+   * and goes only to the gateway; it is never kept or logged.
    */
-  private fun finishJev() {
-    jevWatch = scope.launch {
-      val deadline = SystemClock.elapsedRealtime() + JEV_WAIT_MS
-      var last = "NO_DECISION_MODEL"
-      while (isActive && SystemClock.elapsedRealtime() < deadline) {
-        delay(JEV_POLL_MS)
-        try {
-          call("enableJev")
-          updateServices { it.copy(jev = Connection.CONNECTED) }
-          publish()
-          return@launch
-        } catch (e: OnboardingException) {
-          last = e.code
-        }
-      }
-      if (!isActive) return@launch
-      updateServices { it.copy(jev = Connection.NOT_CONNECTED) }
-      publish()
-      noticeFlow.tryEmit(Notice(OnboardingService.JEV, if (last == "MAGPIE_UNAVAILABLE") JEV_NO_MAGPIE else JEV_NO_MODEL))
-    }
+  fun submitCode(rawCode: String?): State {
+    val code = OnboardingRules.code(rawCode)
+    applyGemini(call("accounts/agyCode", JSONObject().put("code", code)))
+    publish()
+    watchSignIn()
+    return refresh()
   }
 
-  /** Cancels a pending ChatGPT sign-in, as the account page's "Cancel this sign-in". */
+  /** Cancels a pending Gemini sign-in, as the Accounts page's "Cancel this sign-in". */
   fun cancelSignIn(): State {
-    call("cancelChatGpt")
+    call("accounts/agyCancel")
     signInWatch?.cancel()
     synchronized(factsLock) { signIn = null }
     island.clear()
@@ -329,10 +260,9 @@ class OnboardingRepository private constructor(context: Context) {
       .put("canFinish", s.canFinish)
       .put("canDismiss", s.step == OnboardingStep.CONNECT_AI)
       .put("services", JSONObject()
-        .put("chatgpt", s.services.chatgpt.id)
-        .put("jev", s.services.jev.id)
+        .put("gemini", s.services.gemini.id)
         .put("fal", s.services.fal?.id ?: JSONObject.NULL))
-      .put("chatgptSignIn", s.signIn?.let { JSONObject().put("url", it.url).put("code", it.code) } ?: JSONObject.NULL)
+      .put("geminiSignIn", s.signIn?.let { JSONObject().put("url", it) } ?: JSONObject.NULL)
   }
 
   private fun shownStep(facts: OnboardingFacts): OnboardingStep = when (val decision = OnboardingRules.decide(facts)) {
@@ -348,9 +278,8 @@ class OnboardingRepository private constructor(context: Context) {
   }
 
   /**
-   * Follows a device-code sign-in the user completes on another device: the card shows the code
-   * while Home is in front; if they leave Home meanwhile, the island shows "Signing in…" and a
-   * brief "Connected" when it lands, and the assistant brings Home back on success.
+   * Follows a Gemini sign-in: while the user is on Google's page in the browser the island shows
+   * "Signing in…", and a brief "Connected" when it lands; in front, the card itself shows progress.
    */
   private fun watchSignIn() {
     signInWatch?.cancel()
@@ -359,9 +288,9 @@ class OnboardingRepository private constructor(context: Context) {
       try {
         while (isActive && !OnboardingRules.isTerminal(stored()) && SystemClock.elapsedRealtime() < deadline) {
           delay(SIGN_IN_POLL_MS)
-          runCatching { readAccount(); publish() }
+          runCatching { readGemini(); publish() }
           if (!isActive || OnboardingRules.isTerminal(stored())) return@launch
-          when (services.chatgpt) {
+          when (services.gemini) {
             Connection.CONNECTING, Connection.UNKNOWN -> if (foreground) island.clear() else island.signingIn()
             Connection.CONNECTED -> {
               // The pill is for while Home is away; in front, the card itself turns connected.
@@ -395,7 +324,7 @@ class OnboardingRepository private constructor(context: Context) {
 
   private fun snapshotOf(facts: OnboardingFacts) =
     State(facts, OnboardingRules.decide(facts), userName.takeIf { OnboardingRules.isNameSet(it) }, services,
-      signIn.takeIf { services.chatgpt == Connection.CONNECTING })
+      signIn.takeIf { services.gemini == Connection.CONNECTING })
 
   private fun facts() = OnboardingFacts(stored(), phoneReady(), ai, nameSet(),
     Settings.Secure.getString(resolver, OnboardingRules.TEST_SETTING) == "1")
@@ -428,60 +357,50 @@ class OnboardingRepository private constructor(context: Context) {
   }
 
   /**
-   * AI availability and the ChatGPT chip from one account read; reports a failed sign-in once.
+   * AI availability and the Gemini chip from one `accounts/agyRead`; reports a failed sign-in once.
    * An unsettled or failed read keeps the last settled answer for [UNSETTLED_GRACE_MS], so one
    * busy gateway call or a broker restart does not hide a card the user is working in. Longer
    * than that, it is unknown again (and an unknown status never shows the card).
    */
-  private fun readAccount() {
-    val account = try {
-      gateway.call("readAccount").also { accountFailures = 0 }
+  private fun readGemini() {
+    val view = try {
+      gateway.call("accounts/agyRead").also { accountFailures = 0 }
     } catch (e: GatewayException) {
-      Log.w(TAG, "account status unavailable: ${e.code}")
+      Log.w(TAG, "gemini status unavailable: ${e.code}")
       accountFailures = (accountFailures + 1).coerceAtMost(8)
-      synchronized(factsLock) { if (!withinGrace()) { ai = AiAccess.UNKNOWN; services = services.copy(chatgpt = Connection.UNKNOWN); signIn = null } }
+      synchronized(factsLock) { if (!withinGrace()) { ai = AiAccess.UNKNOWN; services = services.copy(gemini = Connection.UNKNOWN); signIn = null } }
       return
     }
-    val phase = account.optString("phase", "loading")
-    val read = when {
-      account.optBoolean("aiAvailable") -> AiAccess.AVAILABLE
-      // Still reading, or a finished sign-in being confirmed: not settled either way.
-      phase in UNSETTLED_PHASES -> AiAccess.UNKNOWN
-      else -> AiAccess.UNAVAILABLE
-    }
-    val chatgpt = when {
-      account.optBoolean("chatgptConnected") -> Connection.CONNECTED
-      phase in SIGNING_IN_PHASES -> Connection.CONNECTING
-      phase == "loading" -> Connection.UNKNOWN
-      else -> Connection.NOT_CONNECTED
-    }
+    applyGemini(view)
+  }
+
+  /** Applies one agy view (an `accounts/agy*` reply) to [ai], the Gemini chip and [signIn]. */
+  private fun applyGemini(view: JSONObject) {
+    val state = view.optString("state")
+    val signInView = view.optJSONObject("signIn") ?: JSONObject()
+    val phase = signInView.optString("phase", "idle")
+    val read = OnboardingRules.aiAccess(state)
+    val gemini = OnboardingRules.geminiConnection(state, phase)
     // Read the previous chip and write the new one atomically, so two concurrent reads of the
-    // same failure report it once and neither overwrites the other's Jev or Fal update.
+    // same failure report it once and neither overwrites the other's Fal update.
     val failed = synchronized(factsLock) {
-      val previous = services.chatgpt
+      val previous = services.gemini
       if (read != AiAccess.UNKNOWN) { ai = read; settledAt = SystemClock.elapsedRealtime() }
       else if (!withinGrace()) ai = AiAccess.UNKNOWN
-      if (chatgpt != Connection.UNKNOWN || !withinGrace()) {
-        services = services.copy(chatgpt = chatgpt)
-        // Only "pending" carries a code; starting, verifying and every settled phase clear it.
-        signIn = if (phase == "pending") OnboardingRules.deviceCode(account.optString("url"), account.optString("code")) else null
+      if (gemini != Connection.UNKNOWN || !withinGrace()) {
+        services = services.copy(gemini = gemini)
+        // Only "pending" carries Google's page; every other phase clears it.
+        signIn = if (phase == "pending") OnboardingRules.googleSignInPage(signInView.optString("url")) else null
       }
       previous == Connection.CONNECTING && phase == "failed"
     }
-    if (failed) noticeFlow.tryEmit(Notice(OnboardingService.CHATGPT, account.optString("message").ifBlank { FAILED }))
+    if (failed) noticeFlow.tryEmit(Notice(OnboardingService.GEMINI, FAILED))
   }
 
   /** A settled account answer is recent enough to stand in for an unsettled or failed read. Under [factsLock]. */
   private fun withinGrace(): Boolean = ai != AiAccess.UNKNOWN && SystemClock.elapsedRealtime() - settledAt < UNSETTLED_GRACE_MS
 
   private fun updateServices(change: (Services) -> Services) = synchronized(factsLock) { services = change(services) }
-
-  private fun readJev(): Connection = try {
-    if (gateway.call("readJev").optBoolean("ready")) Connection.CONNECTED else Connection.NOT_CONNECTED
-  } catch (e: GatewayException) {
-    Log.w(TAG, "jev status unavailable: ${e.code}")
-    Connection.UNKNOWN
-  }
 
   /** Null when Taku Audio is not installed (component builds): the Fal chip is hidden. */
   private fun readFal(): Connection? {
@@ -568,13 +487,7 @@ class OnboardingRepository private constructor(context: Context) {
     private const val SIGN_IN_POLL_MS = 1_500L
     private const val SIGN_IN_MS = 15 * 60_000L
     private const val CONNECTED_PILL_MS = 3_000L
-    private const val FAILED = "ChatGPT sign-in didn’t finish. Try again."
-    private const val JEV_POLL_MS = 5_000L
-    private const val JEV_WAIT_MS = 3 * 60_000L
-    private const val JEV_NO_MAGPIE = "Jev key saved, but the model service isn’t running. Try connecting Jev again."
-    private const val JEV_NO_MODEL = "Jev key saved, but no Jev model is available for it yet. Try connecting Jev again."
-    private val UNSETTLED_PHASES = setOf("loading", "verifying")
-    private val SIGNING_IN_PHASES = setOf("starting", "pending", "verifying")
+    private const val FAILED = "Gemini sign-in didn’t finish. Try again."
     private val MEMORY: Uri = Uri.parse("content://org.agentos.memory.open-access")
     private val AUDIO: Uri = Uri.parse("content://org.agentos.audio.open-access")
 

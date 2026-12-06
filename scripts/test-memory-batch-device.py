@@ -74,9 +74,9 @@ elif args.phase=='live':
  assert tasks()==set(load('original-tasks.json')),'Classification must not create Agent tasks or notifications when proactive is off'
  save('live.json',{'passed':True,'realJev':True,'mockedModelResponse':False,'model':data['model'],'localRecords':6,'batchRequests':2,'batchSizes':[5,1],'remainderObservedAfterFirstBatch':True,'allRecordsAnalyzed':True,'proactiveOffDidNotDisableAnalysis':True,'noAgentTasks':True,'elapsedSeconds':time.monotonic()-start,'schedulerWakeRounds':wakes,'productionRateGateBypassed':False,'records':[{k:r[k] for k in ['id','revision','source','analysis','category','model','decision','confidence']} for r in records]});print('Real Jev processed six records in two batches (5 + 1); backfill completed',flush=True)
 elif args.phase=='ui':
- sh('am','start','-n','org.agentos.memory/.MemoryActivity');tap('设置');tree=ui();text='\n'.join(n.get('text','') for n in tree.iter('node'));assert '模型分析（Jev / Magpie）' in text and '待分析 0 条' in text;shot('analysis-enabled')
- before=status()['analysisBatchAttempts'];tap('模型分析（Jev / Magpie）');s=status();assert not s['analysisEnabled'] and s['enabled'] and not s['proactive'];shot('analysis-disabled-recording-enabled')
- tap('模型分析（Jev / Magpie）');tap('开启');assert status()['analysisEnabled'];assert status()['analysisBatchAttempts']==before
+ sh('am','start','-n','org.agentos.memory/.MemoryActivity');tap('设置');tree=ui();text='\n'.join(n.get('text','') for n in tree.iter('node'));assert '模型分析' in text and '待分析 0 条' in text;shot('analysis-enabled')
+ before=status()['analysisBatchAttempts'];tap('模型分析');s=status();assert not s['analysisEnabled'] and s['enabled'] and not s['proactive'];shot('analysis-disabled-recording-enabled')
+ tap('模型分析');tap('开启');assert status()['analysisEnabled'];assert status()['analysisBatchAttempts']==before
  sh('input','swipe','800','2000','800','700','500');shot('batch-status')
  save('ui.json',{'passed':True,'separateAnalysisSwitchVisible':True,'analysisOffLeavesRecordingOn':True,'independentConsentDialog':True,'emptyQueueNoNewRequests':True,'pendingCountVisible':True});print('Actual independent switches, consent and queue status UI passed',flush=True)
 elif args.phase=='restore':

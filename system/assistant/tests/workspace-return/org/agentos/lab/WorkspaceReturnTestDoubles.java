@@ -134,3 +134,11 @@ final class WorkspaceControl {
         public void close() {}
     }
 }
+/** Workspace-return tests cover Codex conversations; the direct agy lane is tested in the agy suites. */
+final class AgyWorkspace {
+    static boolean owns(String thread) { return false; }
+    static JSONObject preflight(String thread) { throw new AssertionError("agy preflight outside this test"); }
+    static WorkspaceExecution.Dispatch dispatch(String requestId, JSONObject params, boolean handback, NativeBridge.Call.Guard guard) {
+        throw new AssertionError("agy dispatch outside this test");
+    }
+}

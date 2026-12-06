@@ -135,39 +135,20 @@ public final class AgentGatewayProtocolTest {
         rejects(() -> AgentGatewayProtocol.request("sendMessage", new JSONObject(send.toString()).put("threadId", "../../secret").toString()));
         rejects(() -> AgentGatewayProtocol.request("readSession", new JSONObject().put("threadId", THREAD).put("refresh", "true").toString()));
         rejects(() -> AgentGatewayProtocol.request("openSettings", "{\"page\":\"file:///data\"}"));
-        check(AgentGatewayProtocol.request("bindSystemAi", "{\"scene\":\"memory.text\",\"group\":\"memory\"}").getString("group").equals("memory"));
-        rejects(() -> AgentGatewayProtocol.request("bindSystemAi", "{\"scene\":\"memory.text\",\"group\":\"memory\",\"credentials\":\"secret\"}"));
+        check(AgentGatewayProtocol.request("bindSystemAiModel", "{\"scene\":\"memory.text\",\"model\":\"gemini-4-neon\"}").getString("model").equals("gemini-4-neon"));
+        rejects(() -> AgentGatewayProtocol.request("bindSystemAiModel", "{\"scene\":\"memory.text\",\"model\":\"gemini-4-neon\",\"credentials\":\"secret\"}"));
         rejects(() -> AgentGatewayProtocol.request("readSystemAi", "{\"command\":\"settings\"}"));
-        check(AgentGatewayProtocol.request("openMagpieManagement", "{}").length() == 0);
         check(AgentGatewayProtocol.request("readAccount", "{}").length() == 0);
         rejects(() -> AgentGatewayProtocol.request("readAccount", "{\"refreshToken\":true}"));
-        check(AgentGatewayProtocol.request("connectChatGpt", "{}").length() == 0);
-        rejects(() -> AgentGatewayProtocol.request("connectChatGpt", "{\"url\":\"https://example.com\"}"));
-        check(AgentGatewayProtocol.request("cancelChatGpt", "{}").length() == 0);
         check(AgentGatewayProtocol.request("readJev", "{}").length() == 0);
-        check(AgentGatewayProtocol.request("enableJev", "{}").length() == 0);
-        rejects(() -> AgentGatewayProtocol.request("enableJev", "{\"model\":\"x\"}"));
-        check(AgentGatewayProtocol.request("connectJev", "{\"key\":\"sk-or-v1-abc\"}").getString("key").equals("sk-or-v1-abc"));
-        rejects(() -> AgentGatewayProtocol.request("connectJev", "{}"));
-        rejects(() -> AgentGatewayProtocol.request("connectJev", "{\"key\":\"\"}"));
-        rejects(() -> AgentGatewayProtocol.request("connectJev", "{\"key\":\"k\",\"model\":\"x\"}"));
+        // Removed with the retired gateway and its extra providers: refused as unknown actions.
+        for (String retired : new String[]{"bindSystemAi", "reorderSystemAi", "deleteSystemAiGroup",
+                "connectChatGpt", "cancelChatGpt", "connectJev", "enableJev", "takuAccountRead", "takuAccountLogin",
+                "takuAccountGoogle", "takuAccountCancel", "takuAccountRefresh", "takuAccountLogout", "takuAccountClearExpired",
+                "accounts/login", "accounts/cancel", "accounts/keys", "accounts/saveKey", "accounts/removeKey"})
+            rejectsWithCode("UNSUPPORTED_ACTION", () -> AgentGatewayProtocol.request(retired, "{}"));
         check(AgentGatewayProtocol.request("openSettings", "{\"page\":\"account\"}").getString("page").equals("account"));
         rejectsWithCode("INVALID_SETTINGS_PAGE", () -> AgentGatewayProtocol.request("openSettings", "{\"page\":\"login\"}"));
-        rejects(() -> AgentGatewayProtocol.request("openMagpieManagement", "{\"url\":\"https://example.com\"}"));
-        check(AgentGatewayProtocol.request("takuAccountRead", "{}").length() == 0);
-        rejects(() -> AgentGatewayProtocol.request("takuAccountRead", "{\"url\":\"https://example.com\"}"));
-        check(AgentGatewayProtocol.request("takuAccountLogin", "{\"email\":\"a@taku.ai\"}").length() == 1);
-        // The password only ever arrives as the secret field's descriptor.
-        rejects(() -> AgentGatewayProtocol.request("takuAccountLogin", "{\"email\":\"a@taku.ai\",\"password\":\"secret\"}"));
-        rejects(() -> AgentGatewayProtocol.request("takuAccountLogin", "{}"));
-        check(AgentGatewayProtocol.request("takuAccountGoogle", "{}").length() == 0);
-        rejects(() -> AgentGatewayProtocol.request("takuAccountGoogle", "{\"redirectUri\":\"https://example.com\"}"));
-        check(AgentGatewayProtocol.request("takuAccountCancel", "{}").length() == 0);
-        check(AgentGatewayProtocol.request("takuAccountClearExpired", "{}").length() == 0);
-        check(AgentGatewayProtocol.request("takuAccountRefresh", "{}").length() == 0);
-        rejects(() -> AgentGatewayProtocol.request("takuAccountRefresh", "{\"password\":\"secret\"}"));
-        check(AgentGatewayProtocol.request("takuAccountLogout", "{}").length() == 0);
-        rejects(() -> AgentGatewayProtocol.request("takuAccountLogout", "{\"command\":\"sh\"}"));
         rejectsWithCode("UNSUPPORTED_PLUGIN_OPERATION", () -> AgentGatewayProtocol.request("pluginManager", "{\"operation\":\"rpc\"}"));
         rejectsWithCode("INVALID_argument", () -> AgentGatewayProtocol.request("pluginManager", "{\"operation\":\"show\",\"argument\":\"\"}"));
         rejectsWithCode("INVALID_name", () -> AgentGatewayProtocol.request("pluginManager", "{\"operation\":\"call-tool\",\"name\":false}"));
@@ -200,7 +181,6 @@ public final class AgentGatewayProtocolTest {
         rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request("miniapps", "{\"operation\":\"list\",\"args\":{},\"slug\":\"x\"}"));
         rejects(() -> AgentGatewayProtocol.request("miniapps", "{\"operation\":\"list\"}"));
         rejectsWithCode("UNSUPPORTED_ACTION", () -> AgentGatewayProtocol.request("miniapps/list", "{}"));
-        check(AgentGatewayProtocol.request("reorderSystemAi", "{\"group\":\"memory\",\"members\":[\"a\",\"b\"]}").getJSONArray("members").length()==2);
         rejects(() -> AgentGatewayProtocol.request("steer", new JSONObject().put("threadId", THREAD)
                 .put("expectedTurnId", "turn-1").put("text", "extra").toString()));
         rejects(() -> AgentGatewayProtocol.request("cancelQueued", new JSONObject().put("threadId", THREAD)

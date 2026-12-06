@@ -28,7 +28,6 @@ import { languageFor } from "../i18n";
 import { accountTextFor, type AccountText } from "../i18n/accounts";
 import { permissionTextFor } from "../i18n/permissions";
 import { proactiveTextFor } from "../i18n/proactive";
-import { routingTextFor } from "../i18n/routing";
 import {
   systemAiTextFor,
   type SystemAiScene,
@@ -42,37 +41,28 @@ import {
 import { createNativeAppPermissionsRepository } from "../model/appPermissionsRepository";
 import { activeSources } from "../model/proactiveEvents";
 import { createEventsRepository } from "../native/proactive";
-import { AgyGeminiAccount, ChatGptAccount, OpenRouterKeys } from "../settings/AccountSettings";
-import { TakuCreditsAccount, type TakuAccountState } from "../settings/TakuCreditsAccount";
-import { ModelRouting } from "../settings/ModelRouting";
+import { AgyGeminiAccount } from "../settings/AccountSettings";
 import { useChatAppearance } from "../chat/chatTheme";
 import { saveChatAppearance } from "../native/chatAppearance";
 import { useTakuFonts } from "../theme/useTakuFonts";
+import { AGY_MODE, accountsSummary, connectionChoices, connectionSummary, connectionWarnings, type AssistantConnection } from "../model/assistantConnection";
+import { modelLabel, sceneModels, sceneView, type SceneModel } from "../model/systemAiScenes";
 import { colors } from "../theme";
 
-type Model = {
-  id: string;
-  name: string;
-  kind?: string;
-  textInput?: boolean;
-  imageInput?: boolean;
-};
-type Group = { id: string; name?: string; members: string[] };
 type State = {
   enabled: boolean;
   assistScreenshotsEnabled: boolean;
-  assistantMode: string;
-  jevEnabled: boolean;
-  models: Model[];
-  groups: Group[];
-  bindings: Record<string, string>;
-  assistantModel: string;
+  /** The Gemini catalog from agy. */
+  models: SceneModel[];
+  /** Scene id to its Gemini model; "" or absent follows [defaultModel]. */
+  scenes: Record<string, string>;
+  /** The main assistant's Gemini model. */
+  defaultModel: string;
+  /** agy is signed in and ready. */
   connected: boolean;
   apps: { id: string; name: string; enabled: boolean }[];
   usage: UsageRecord[];
   audioAvailable: boolean;
-  providers: { name: string; configured: boolean }[];
-  takuAccount?: TakuAccountState;
 };
 type UsageRecord = {
   consumer: string;
@@ -82,35 +72,37 @@ type UsageRecord = {
   status: string;
   code?: string;
 };
-type Section = "connection" | "account" | "usage" | "jev";
-type Connection = { mode: string; model: string; models: Model[]; running: boolean; message: string; version: string };
-type Account = { connected: boolean; type: string; planType: string; requiresOpenaiAuth: boolean };
-type Metric = { key: string; label: string; value: string | number | boolean };
-type Limits = { limits?: Metric[]; usage?: Metric[]; limitsError?: string; usageError?: string };
-type Jev = { enabled: boolean; selected: string; models: Model[] };
-type Details =
-  | { section: "connection"; value: Connection }
-  | { section: "account"; value: Account }
-  | { section: "usage"; value: Limits }
-  | { section: "jev"; value: Jev };
+type Section = "connection" | "account";
 const sectionTitles: Record<Section, string> = {
   connection: "Main assistant connection",
-  account: "Accounts and model services",
-  usage: "Limits and token usage",
-  jev: "Jev decision model",
+  account: "Accounts",
 };
-const detailOperations: Record<Section, string> = {
-  connection: "readConnection", account: "readAccount", usage: "readLimits", jev: "readJev",
-};
+/** Tolerates fields an older or partial read leaves out. */
+function normalize(raw: Partial<State>): State {
+  return {
+    enabled: !!raw.enabled,
+    assistScreenshotsEnabled: raw.assistScreenshotsEnabled !== false,
+    models: Array.isArray(raw.models) ? raw.models : [],
+    scenes: raw.scenes && typeof raw.scenes === "object" ? raw.scenes : {},
+    defaultModel: typeof raw.defaultModel === "string" ? raw.defaultModel : "",
+    connected: !!raw.connected,
+    apps: Array.isArray(raw.apps) ? raw.apps : [],
+    usage: Array.isArray(raw.usage) ? raw.usage : [],
+    audioAvailable: !!raw.audioAvailable,
+  };
+}
 function failure(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   const known: Record<string, string> = {
     INVALID_ARGUMENT: "Check the settings and try again.",
-    INVALID_CONNECTION: "Choose an available connection and model.",
+    INVALID_CONNECTION: "Choose an available Gemini model.",
     APP_NOT_FOUND: "This app is no longer registered for system AI.",
     FEATURE_UNAVAILABLE: "Install or enable the corresponding Taku app first.",
-    ASSISTANT_MODE_NOT_MAGPIE: "Switch the main assistant to a model service first.",
     SETTINGS_CHANGED: "These settings changed. Refresh before trying again.",
+    AGY_NOT_INSTALLED: "The Antigravity CLI (agy) is not installed on this phone.",
+    AGY_SIGN_IN_REQUIRED: "Sign in to Gemini under Accounts first.",
+    MODEL_UNAVAILABLE: "This Gemini model is not offered right now.",
+    TASKS_RUNNING: "Tasks are still running or queued. Switch after they finish.",
   };
   return known[message] ?? message;
 }
@@ -119,8 +111,8 @@ function consumerName(consumer: string): string {
 }
 function usageReason(record: UsageRecord): string {
   const reasons: Record<string, string> = {
-    auth_required: "Account sign-in expired. Reconnect the account.",
-    quota: "The model quota or rate limit was reached.",
+    auth_required: "Gemini sign-in expired. Sign in again under Accounts.",
+    quota: "The Gemini quota or rate limit was reached.",
     timeout: "The model response timed out.",
     rate_limited: "Too many calls. Retry later.",
     disabled: "System AI permission for this feature is paused.",
@@ -128,67 +120,14 @@ function usageReason(record: UsageRecord): string {
   };
   return reasons[record.code ?? ""] ?? (record.status === "completed" ? "Completed" : record.status === "canceled" ? "Canceled" : "Connection temporarily unavailable");
 }
-function metricLabel(value: string): string {
-  return value.replace(/rateLimitsByLimitId/g, "Limit groups").replace(/rateLimits/g, "Account limits")
-    .replace(/primary/g, "Short window").replace(/secondary/g, "Long window")
-    .replace(/([a-z])([A-Z])/g, "$1 $2").replace(/\./g, " · ");
-}
-function metricValue(metric: Metric): string {
-  if (metric.key === "resetsAt" && typeof metric.value === "number") return new Date(metric.value * 1000).toLocaleString();
-  if (metric.key === "usedPercent") return `${metric.value}% used`;
-  if (metric.key === "windowDurationMins") return `${metric.value} minutes`;
-  if (typeof metric.value === "boolean") return metric.value ? "Yes" : "No";
-  return String(metric.value);
-}
 const featureScenes: { scene: SystemAiScene; icon: string }[] = [
   { scene: "assistant", icon: "assistant" },
   { scene: "screen", icon: "screen" },
   { scene: "memory.text", icon: "memory" },
-  { scene: "jev", icon: "jev" },
   { scene: "org.agentos.assistant.text", icon: "text" },
 ];
-function groupName(group: Group, t: SystemAiText): string {
-  const builtIn = t.builtInGroup(group.id);
-  if (builtIn) return builtIn;
-  const name = group.name?.trim();
-  if (
-    !name ||
-    name === group.id ||
-    name.includes("/") ||
-    name.startsWith("原有路由") ||
-    name.startsWith("Legacy route") ||
-    /^route[-/]/.test(name)
-  )
-    return t("customModelGroup");
-  return name;
-}
-function modelName(id: string, models: Model[], t: SystemAiText): string {
-  const name = models.find((m) => m.id === id)?.name;
-  if (name && name !== id && !name.includes("/")) return name;
-  const last = id.split("/").pop() || "";
-  if (!last || /^(local|model)$/i.test(last)) return t("unnamedModel");
-  return last
-    .replace(/[-_]+/g, " ")
-    .replace(/\b\w/g, (c) => c.toUpperCase())
-    .replace(/\bGpt\b/g, "GPT");
-}
-function findGroup(state: State, scene: string) {
-  const id = state.bindings[scene]?.replace(/^group\//, "");
-  return state.groups.find((g) => g.id === id);
-}
-function featureGroup(state: State, scene: string, t: SystemAiText) {
-  if (!state.bindings[scene]) return t("noModelGroupSelected");
-  const group = findGroup(state, scene);
-  return group ? groupName(group, t) : t("modelGroupUnavailable");
-}
-function compatible(scene: string | null, group: Group, models: Model[]) {
-  const model = models?.find((item) => item.id === `group/${group.id}`);
-  if (!scene || !model) return false;
-  const decision = model.kind === "decision";
-  if (scene === "jev") return decision && !!model.textInput;
-  if (scene === "memory.text") return !!model.textInput;
-  if (decision) return false;
-  return !!(scene === "ime.vision" || scene === "screen" ? model.imageInput : model.textInput);
+function modelName(id: string, models: SceneModel[], t: SystemAiText): string {
+  return id ? modelLabel(id, models) : t("unnamedModel");
 }
 const light = {
   bg: "#F1F1F3",
@@ -238,25 +177,6 @@ function Label({
     </Text>
   );
 }
-/** One line for the Taku Credits row: who is signed in, the balance, and whether it can be used. */
-function takuCreditsSummary(account: TakuAccountState | undefined, t: SystemAiText): string {
-  switch (account?.authState) {
-    case "signed_in":
-    case "refreshing": {
-      const parts = [account.email || t("takuCreditsSignedIn")];
-      if (typeof account.creditsBalance === "number")
-        parts.push(t("takuCreditsBalance").replace("{balance}", account.creditsBalance.toFixed(2)));
-      parts.push(account.transientOffline ? t("takuCreditsOffline")
-        : account.providerRegistered ? t("takuCreditsAvailable") : t("takuCreditsConnecting"));
-      return parts.join(" · ");
-    }
-    case "oauth_pending": return t("takuCreditsSigningIn");
-    case "expired": return t("takuCreditsExpired");
-    case "locked_boot": return t("takuCreditsLocked");
-    default: return t("takuCreditsSignedOut");
-  }
-}
-
 function Row({
   title,
   sub,
@@ -313,24 +233,21 @@ function FeatureIcon({ name, color }: { name: string; color: string }) {
     vision: <><Rect x="3" y="4" width="18" height="16" rx="2" /><Circle cx="9" cy="9" r="1.5" /><Path d="m4 18 5-5 3 3 3-4 5 6" /></>,
     screen: <><Rect x="3" y="4" width="18" height="14" rx="2" /><Path d="M8 21h8M12 18v3M7 9h10M7 13h7" /></>,
     memory: <><Path d="M7 4h10a2 2 0 0 1 2 2v14l-7-3-7 3V6a2 2 0 0 1 2-2Z" /><Path d="M8 9h8M8 12h6" /></>,
-    jev: <><Circle cx="12" cy="12" r="8" /><Path d="m9 12 2 2 4-5" /></>,
     text: <Path d="M4 5h16M12 5v14M8 19h8M5 9v-4M19 9v-4" />,
-    manage: <><Rect x="4" y="4" width="16" height="16" rx="3" /><Path d="M8 9h8M8 13h8M8 17h5" /></>,
     shield: <><Path d="M12 3 5 6v5c0 4.5 3 8.3 7 10 4-1.7 7-5.5 7-10V6l-7-3Z" /><Path d="m9 12 2 2 4-4" /></>,
     proactive: <Path d="M13 3 5 13.5h6L10 21l8-10.5h-6L13 3Z" />,
     account: <><Circle cx="12" cy="8.5" r="3.5" /><Path d="M5 20a7 7 0 0 1 14 0" /></>,
   };
   return <Svg width={24} height={24} viewBox="0 0 24 24" {...common}>{paths[name]}</Svg>;
 }
-function ManagementDetails({ section, palette, accountText, onUpdated, onManagement, onSelectJev }: {
+function ManagementDetails({ section, palette, accountText, onUpdated, onOpenAccounts }: {
   section: Section;
+  onOpenAccounts?: () => void;
   palette: Palette;
   accountText: AccountText;
   onUpdated: () => void;
-  onManagement: () => void;
-  onSelectJev: () => void;
 }) {
-  const [details, setDetails] = useState<Details | null>(null);
+  const [connection, setConnection] = useState<AssistantConnection | null>(null);
   const [error, setError] = useState("");
   const [operationError, setOperationError] = useState("");
   const [notice, setNotice] = useState("");
@@ -339,33 +256,13 @@ function ManagementDetails({ section, palette, accountText, onUpdated, onManagem
   const loading = useRef(false);
   const changing = useRef(false);
   const refresh = useCallback(async () => {
-    if (loading.current || changing.current) return;
+    // The account page reads its own state (AgyGeminiAccount).
+    if (section !== "connection" || loading.current || changing.current) return;
     loading.current = true;
     setBusy(true);
     try {
-      switch (section) {
-        case "connection": {
-          const value = await callAgent<Connection>("manageSystemAi", { operation: detailOperations[section] });
-          if (active.current) setDetails({ section, value });
-          break;
-        }
-        case "account": {
-          const value = await callAgent<Account>("manageSystemAi", { operation: detailOperations[section] });
-          if (active.current) setDetails({ section, value });
-          break;
-        }
-        case "usage": {
-          const value = await callAgent<Limits>("manageSystemAi", { operation: detailOperations[section] });
-          if (active.current) setDetails({ section, value });
-          break;
-        }
-        case "jev": {
-          const value = await callAgent<Jev>("manageSystemAi", { operation: detailOperations[section] });
-          if (active.current) setDetails({ section, value });
-          break;
-        }
-      }
-      if (active.current) setError("");
+      const value = await callAgent<AssistantConnection>("manageSystemAi", { operation: "readConnection" });
+      if (active.current) { setConnection(value); setError(""); }
     } catch (problem) {
       if (active.current) setError(failure(problem));
     } finally {
@@ -381,15 +278,15 @@ function ManagementDetails({ section, palette, accountText, onUpdated, onManagem
     const subscription = AppState.addEventListener("change", (state) => { if (state === "active") void refresh(); });
     return () => { active.current = false; subscription.remove(); };
   }, [refresh]);
-  const change = async (params: Record<string, unknown>) => {
+  const select = async (model: string) => {
     if (changing.current || loading.current) return;
     changing.current = true;
     setBusy(true);
     setNotice("");
     setOperationError("");
     try {
-      await callAgent("manageSystemAi", params);
-      if (active.current) setNotice(params.operation === "testJev" ? "Connected. The synthetic text test completed." : "Updated");
+      await callAgent("manageSystemAi", { operation: "selectConnection", mode: AGY_MODE, model });
+      if (active.current) setNotice("Updated");
       onUpdated();
     } catch (problem) {
       if (active.current) setOperationError(failure(problem));
@@ -398,61 +295,25 @@ function ManagementDetails({ section, palette, accountText, onUpdated, onManagem
       if (active.current) { setBusy(false); void refresh(); }
     }
   };
+  if (section === "account") return <View style={{ gap: 12 }}>
+    <AgyGeminiAccount palette={palette} t={accountText} onChanged={onUpdated} />
+  </View>;
   return <View style={{ gap: 12 }}>
     {error ? <Label color="#CC2A4A" size={14}>{error}</Label> : null}
     {operationError ? <Label color="#CC2A4A" size={14}>{operationError}</Label> : null}
     {notice ? <Label color={palette.ink} size={14}>{notice}</Label> : null}
-    {!details && !error ? <ActivityIndicator color={colors.brand} /> : null}
-    {details?.section === "connection" ? <>
-      <Label color={palette.sub} size={14}>{details.value.message}</Label>
-      <Label color={palette.sub} size={13}>Magpie {details.value.version} · {details.value.running ? "Available" : "Unavailable"}</Label>
-      <Row palette={palette} title="ChatGPT subscription" sub="Use the connected ChatGPT account" trailing={details.value.mode === "openai" ? "✓" : ""}
-        onPress={() => { if (!busy) void change({ operation: "selectConnection", mode: "openai", model: "" }); }} />
-      {details.value.models.map((model) => <Row key={model.id} palette={palette} title={model.name || model.id} sub="Magpie model service"
-        trailing={details.value.mode === "magpie" && details.value.model === model.id ? "✓" : ""}
-        onPress={() => { if (!busy) void change({ operation: "selectConnection", mode: "magpie", model: model.id }); }} />)}
-      {!details.value.models.length ? <Label color={palette.sub} size={14}>No models are available. Add a service in Magpie, then refresh.</Label> : null}
-      {details.value.mode === "magpie" && !details.value.models.some((model) => model.id === details.value.model)
-        ? <Label color="#CC2A4A" size={14}>The selected model is unavailable. Your selection is preserved.</Label> : null}
-      <Label color={palette.sub} size={13}>The new connection applies to the next turn. Finish running and queued tasks before switching.</Label>
-      <Row palette={palette} title="Manage models and providers" onPress={onManagement} />
-    </> : null}
-    {section === "account" ? <>
-      <ChatGptAccount palette={palette} t={accountText} onChanged={onUpdated} />
-      {details?.section === "account" && details.value.type ? <Label color={palette.sub} size={14}>Account type · {details.value.type}</Label> : null}
-      <View style={[styles.divider, { backgroundColor: palette.line }]} />
-      <AgyGeminiAccount palette={palette} t={accountText} onChanged={onUpdated} />
-      <View style={[styles.divider, { backgroundColor: palette.line }]} />
-      <OpenRouterKeys palette={palette} t={accountText} onChanged={onUpdated} />
-      <View style={[styles.divider, { backgroundColor: palette.line }]} />
-      <TakuCreditsAccount palette={palette} t={accountText} onChanged={onUpdated} />
-      <View style={[styles.divider, { backgroundColor: palette.line }]} />
-      <Row palette={palette} title="Manage Magpie services" sub="Manage provider credentials and model routing in the Magpie console" onPress={onManagement} />
-    </> : null}
-    {details?.section === "usage" ? (["limits", "usage"] as const).map((kind) => <View key={kind} style={{ gap: 8 }}>
-      <Label color={palette.ink} medium>{kind === "limits" ? "Account limits" : "Token usage"}</Label>
-      {details.value[`${kind}Error`] ? <Label color="#CC2A4A" size={14}>{details.value[`${kind}Error`]}</Label>
-        : details.value[kind]?.length ? details.value[kind]?.map((metric, index) => <View key={`${metric.label}-${index}`} style={{ paddingVertical: 8 }}>
-          <Label color={palette.sub} size={13}>{metricLabel(metric.label)}</Label>
-          <Label color={palette.ink} size={16} style={{ marginTop: 4 }}>{metricValue(metric)}</Label>
-        </View>) : <Label color={palette.sub} size={14}>The account service has not provided {kind === "limits" ? "limit values" : "token usage"}.</Label>}
-    </View>) : null}
-    {details?.section === "jev" ? <>
-      <View style={styles.switchRow}>
-        <Label color={palette.ink} medium style={{ flex: 1 }}>Enable Jev</Label>
-        <Switch accessibilityLabel="Enable Jev decision model" disabled={busy} value={details.value.enabled}
-          onValueChange={(enabled) => void change({ operation: "setJev", enabled })}
-          trackColor={{ true: colors.brand, false: palette.line }} thumbColor="#fff" />
-      </View>
-      <Label color={palette.sub} size={14}>{details.value.models.some((model) => model.id === details.value.selected)
-        ? `Selected · ${details.value.models.find((model) => model.id === details.value.selected)?.name || details.value.selected}`
-        : "Select an available decision model. The previous selection is preserved."}</Label>
-      <Row palette={palette} title="Decision model group" sub="Select the Jev scene routing group" onPress={onSelectJev} />
-      <Row palette={palette} title="Test connection" sub="Send synthetic text. This uses a small amount of model quota."
-        onPress={() => { if (!busy) Alert.alert("Test Jev connection", "Send synthetic text through the selected decision model? This uses model quota.", [
-          { text: "Cancel", style: "cancel" }, { text: "Test", onPress: () => void change({ operation: "testJev" }) },
-        ]); }} />
-      <Label color={palette.sub} size={13}>Jev runs on explicit screen requests. Enabling it does not continuously observe your screen.</Label>
+    {!connection && !error ? <ActivityIndicator color={colors.brand} /> : null}
+    {connection ? <>
+      <Label color={palette.sub} size={14}>{connectionSummary(connection.model)} · runs agy acp on this phone</Label>
+      {connectionChoices(connection).map((choice) => <Row key={choice.key} palette={palette} title={choice.title} sub={choice.sub}
+        trailing={choice.selected ? "✓" : choice.model ? "" : "›"}
+        onPress={() => {
+          if (busy) return;
+          if (choice.model) { if (!choice.selected) void select(choice.model); }
+          else onOpenAccounts?.();
+        }} />)}
+      {connectionWarnings(connection).map((warning) => <Label key={warning} color="#CC2A4A" size={14}>{warning}</Label>)}
+      <Label color={palette.sub} size={13}>The new model applies to the next turn. Finish running and queued tasks before switching.</Label>
     </> : null}
     {busy ? <ActivityIndicator color={colors.brand} /> : null}
     <Pressable accessibilityRole="button" disabled={busy} style={styles.managementLink} onPress={() => void refresh()}>
@@ -464,7 +325,7 @@ export default function SystemAiScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ section?: string }>();
   const section = typeof params.section === "string" && Object.hasOwn(sectionTitles, params.section) ? params.section as Section : null;
-  const setSection = useCallback((next: Section | "routing" | null) => router.setParams({ section: next ?? "" }), [router]);
+  const setSection = useCallback((next: Section | null) => router.setParams({ section: next ?? "" }), [router]);
   const [fonts, fontError] = useTakuFonts();
   const insets = useSafeAreaInsets();
   const palette = useColorScheme() === "dark" ? dark : light;
@@ -479,10 +340,7 @@ export default function SystemAiScreen() {
   // which the screenshot protection for one-time codes and key fields would not cover.
   const accountPage = section === "account";
   const sheetSection = accountPage ? null : section;
-  // Hand-edited model groups and scene bindings are a page of this screen too.
-  const routingPage = params.section === "routing";
-  const routingText = routingTextFor(language);
-  const subPage = accountPage || routingPage;
+  const subPage = accountPage;
   const [permissions, setPermissions] = useState<AppPermissionsSnapshot | null>(null);
   const [permissionRepository] = useState(() =>
     createNativeAppPermissionsRepository((action, params) => callAgent(action, params)),
@@ -505,7 +363,7 @@ export default function SystemAiScreen() {
     if (!foreground.current || inFlight.current || updating.current) return;
     inFlight.current = true;
     try {
-      const next = await callAgent<State>("readSystemAi");
+      const next = normalize(await callAgent<Partial<State>>("readSystemAi"));
       if (mounted.current) {
         setData(next);
         setError(false);
@@ -624,11 +482,8 @@ export default function SystemAiScreen() {
           ToastAndroid.SHORT,
         );
       return true;
-    } catch (e) {
-      const msg = String(e).includes("ASSISTANT_MODE_NOT_MAGPIE")
-        ? t("switchAssistantFirst")
-        : t("updateFailed");
-      ToastAndroid.show(msg, ToastAndroid.LONG);
+    } catch {
+      ToastAndroid.show(t("updateFailed"), ToastAndroid.LONG);
       return false;
     } finally {
       updating.current = false;
@@ -644,10 +499,6 @@ export default function SystemAiScreen() {
     router.replace("/");
     void closeAgent();
   }, [router]);
-  const openManagement = async () => {
-    try { await callAgent("openMagpieManagement"); }
-    catch { ToastAndroid.show(t("openMagpieFailed"), ToastAndroid.LONG); }
-  };
   const openFeature = async (feature: "audio" | "ime" | "memory") => {
     try { await callAgent("manageSystemAi", { operation: "openFeature", feature }); }
     catch (problem) { ToastAndroid.show(failure(problem), ToastAndroid.LONG); }
@@ -658,7 +509,7 @@ export default function SystemAiScreen() {
         setScene(null);
         return true;
       }
-      if (section || routingPage) {
+      if (section) {
         setSection(null);
         return true;
       }
@@ -666,7 +517,7 @@ export default function SystemAiScreen() {
       return true;
     });
     return () => sub.remove();
-  }, [back, routingPage, scene, section, setSection]);
+  }, [back, scene, section, setSection]);
   if ((!fonts && !fontError) || (!data && !error))
     return (
       <SafeAreaView style={[styles.center, { backgroundColor: palette.bg }]}>
@@ -690,6 +541,25 @@ export default function SystemAiScreen() {
         </Pressable>
       </SafeAreaView>
     );
+  const featureSub = (scene: SystemAiScene): string => {
+    if (scene === "assistant") return connectionSummary(data.defaultModel);
+    const view = sceneView(scene, data.scenes, data.defaultModel, data.models);
+    if (view.kind === "chosen") return modelName(view.model, data.models, t);
+    return view.model ? t("followsDefault", { model: modelName(view.model, data.models, t) }) : t("followsDefaultPlain");
+  };
+  const featureIssue = (scene: SystemAiScene): string | undefined => {
+    if (!data.connected) return t("notSignedIn");
+    if (scene === "assistant") return undefined;
+    const view = sceneView(scene, data.scenes, data.defaultModel, data.models);
+    return view.kind === "chosen" && !view.available ? t("modelUnavailable") : undefined;
+  };
+  const sceneChoices = scene ? sceneModels(scene, data.models) : [];
+  const sceneChosen = scene ? data.scenes[scene] ?? "" : "";
+  const bindScene = (model: string) => {
+    const target = scene;
+    setScene(null);
+    if (target && model !== (data.scenes[target] ?? "")) void mutate("bindSystemAiModel", { scene: target, model });
+  };
   return (
     <SafeAreaView
       style={{ flex: 1, backgroundColor: palette.bg }}
@@ -708,7 +578,7 @@ export default function SystemAiScreen() {
           <Text style={{ fontSize: 28, color: palette.ink }}>‹</Text>
         </Pressable>
         <Label color={palette.ink} size={22} medium style={{ flex: 1 }}>
-          {accountPage ? sectionTitles.account : routingPage ? routingText("title") : t("title")}
+          {accountPage ? sectionTitles.account : t("title")}
         </Label>
       </View>
       {accountPage ? (
@@ -716,17 +586,7 @@ export default function SystemAiScreen() {
           <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
             <View style={[styles.card, styles.page, { backgroundColor: palette.card }]}>
               <ManagementDetails key="account" section="account" palette={palette} accountText={accountText}
-                onUpdated={() => void refresh()} onManagement={() => void openManagement()} onSelectJev={() => undefined} />
-            </View>
-          </ScrollView>
-        </KeyboardAvoidingView>
-      ) : routingPage ? (
-        <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
-          <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-            <View style={[styles.card, styles.page, { backgroundColor: palette.card }]}>
-              <ModelRouting palette={palette} t={routingText} groups={data.groups} bindings={data.bindings}
-                sceneName={(id) => featureScenes.some((f) => f.scene === id) ? t.scene(id as SystemAiScene) : undefined}
-                onChanged={() => void refresh()} />
+                onUpdated={() => void refresh()} />
             </View>
           </ScrollView>
         </KeyboardAvoidingView>
@@ -794,39 +654,15 @@ export default function SystemAiScreen() {
                   key={f.scene}
                   palette={palette}
                   title={t.scene(f.scene)}
-                  sub={
-                    f.scene === "assistant" && data.assistantMode !== "magpie"
-                      ? data.assistantMode === "openai"
-                        ? data.assistantModel ? `ChatGPT · ${data.assistantModel}` : t("chatGptSubscription")
-                        : featureGroup(data, f.scene, t)
-                      : featureGroup(data, f.scene, t)
-                  }
+                  sub={featureSub(f.scene)}
                   icon={f.icon}
-                  pausedLabel={f.scene === "jev" && !data.jevEnabled ? t("paused") : undefined}
-                  issue={data.bindings[f.scene] && !findGroup(data, f.scene) && !(f.scene === "assistant" && data.assistantMode !== "magpie") ? t("modelGroupUnavailable") : undefined}
+                  issue={featureIssue(f.scene)}
                   onPress={() => {
-                    if (f.scene === "jev") setSection("jev");
-                    else if (f.scene === "assistant" && data.assistantMode !== "magpie") setSection("connection");
+                    if (f.scene === "assistant") setSection("connection");
                     else setScene(f.scene);
                   }}
                 />
               ))}
-            </View>
-            <View style={[styles.card, styles.manage, { backgroundColor: palette.card }]}>
-              <Row
-                palette={palette}
-                title={t("manageTitle")}
-                sub={t("manageSubtitle")}
-                icon="manage"
-                onPress={() => void openManagement()}
-              />
-              <Row
-                palette={palette}
-                title={routingText("title")}
-                sub={routingText("entrySubtitle")}
-                icon="manage"
-                onPress={() => setSection("routing")}
-              />
             </View>
             <View style={styles.section}>
               <Label color={palette.ink} size={18} medium>{t("appearanceTitle")}</Label>
@@ -845,26 +681,12 @@ export default function SystemAiScreen() {
             </View>
             <View style={[styles.card, { backgroundColor: palette.card }]}>
               <Row palette={palette} title="Main assistant connection"
-                sub={data.assistantMode === "magpie" ? "Magpie model service" : data.assistantMode === "openai" ? "ChatGPT subscription" : "Connection status unavailable"}
+                sub={connectionSummary(data.defaultModel)}
                 onPress={() => setSection("connection")} />
-              <Row palette={palette} title="Accounts and model services"
-                sub={data.connected ? "Magpie connected · ChatGPT sign-in and API keys" : "Magpie unavailable · ChatGPT sign-in and API keys"}
+              <Row palette={palette} title="Accounts"
+                sub={accountsSummary(data.connected)}
+                issue={data.connected ? undefined : t("notSignedIn")}
                 onPress={() => setSection("account")} />
-              <Row palette={palette} title="Subscription limits and usage" sub="Read account limits and native token activity" onPress={() => setSection("usage")} />
-              {data.providers.map((provider, index) => <View key={`${provider.name}-${index}`} style={styles.switchRow}>
-                <Label color={palette.ink} size={14} style={{ flex: 1 }}>{provider.name}</Label>
-                <Label color={palette.sub} size={13}>{provider.configured ? "Credential configured" : "No credential"}</Label>
-              </View>)}
-            </View>
-            <View style={[styles.card, { backgroundColor: palette.card, marginTop: 12 }]}>
-              <Row
-                palette={palette}
-                title={t("takuCreditsTitle")}
-                sub={takuCreditsSummary(data.takuAccount, t)}
-                issue={data.takuAccount?.authState === "expired" ? t("takuCreditsExpired") : undefined}
-                icon="account"
-                onPress={() => setSection("account")}
-              />
             </View>
             <View style={styles.section}>
               <Label color={palette.ink} size={18} medium>Apps and features</Label>
@@ -954,7 +776,7 @@ export default function SystemAiScreen() {
           >
             <View style={[styles.grabber, { backgroundColor: palette.line }]} />
             <Label color={palette.ink} size={20} medium>
-              {t("selectModelGroup")}
+              {t("selectModel")}
             </Label>
             <Label
               color={palette.sub}
@@ -964,42 +786,22 @@ export default function SystemAiScreen() {
               {scene ? t.scene(scene) : ""} · {t("appliesImmediately")}
             </Label>
             <ScrollView style={{ maxHeight: 420 }}>
-              {data.groups.some((g) => compatible(scene, g, data.models)) ? (
-                data.groups.filter((g) => compatible(scene, g, data.models)).map((g) => (
-                  <Pressable key={g.id} accessibilityRole="button" onPress={() => {
-                    const target = scene; setScene(null);
-                    if (target) void mutate("bindSystemAi", { scene: target, group: g.id });
-                  }} style={[styles.sheetGroup, { borderBottomColor: palette.line }]}>
-                    <View style={{ flexDirection: "row", alignItems: "center" }}>
-                      <Label color={palette.ink} medium style={{ flex: 1 }}>{groupName(g, t)}</Label>
-                      {findGroup(data, scene || "")?.id === g.id ? <Label color={colors.brand} size={22}>✓</Label> : null}
-                    </View>
-                    <View style={styles.sheetChips}>
-                      {g.members?.length ? g.members.map((m, i) => (
-                        <React.Fragment key={`${m}-${i}`}>
-                          {i > 0 ? <Label color={palette.sub} size={14}>→</Label> : null}
-                          <View style={[styles.sheetChip, { backgroundColor: palette.soft }]}>
-                            <Label color={palette.sub} size={12}>{modelName(m, data.models, t)}</Label>
-                          </View>
-                        </React.Fragment>
-                      )) : <Label color={palette.sub} size={13}>{t("noModels")}</Label>}
-                    </View>
-                  </Pressable>
-                ))
-              ) : (
+              {sceneChoices.length ? <>
+                <Row palette={palette} title={t("useDefault")}
+                  sub={data.defaultModel ? modelName(data.defaultModel, data.models, t) : t("followsDefaultPlain")}
+                  trailing={sceneChosen === "" ? "✓" : ""} onPress={() => bindScene("")} />
+                {sceneChoices.map((model) => <Row key={model.id} palette={palette} title={modelName(model.id, data.models, t)}
+                  sub={model.id} trailing={sceneChosen === model.id ? "✓" : ""} onPress={() => bindScene(model.id)} />)}
+              </> : (
                 <View style={styles.empty}>
-                  <Label color={palette.ink} medium>
-                    {t("noAvailableGroupsTitle")}
-                  </Label>
-                  <Label color={palette.sub} size={13}>
-                    {t("noAvailableGroupsBody")}
-                  </Label>
+                  <Label color={palette.ink} medium>{t("noModelsTitle")}</Label>
+                  <Label color={palette.sub} size={13}>{t("noModelsBody")}</Label>
                 </View>
               )}
             </ScrollView>
-            <Pressable accessibilityRole="button" style={styles.managementLink} onPress={() => { setScene(null); void openManagement(); }}>
-              <Label color={palette.ink} medium>{t("manageLink")}</Label>
-            </Pressable>
+            {!data.connected ? <Pressable accessibilityRole="button" style={styles.managementLink} onPress={() => { setScene(null); setSection("account"); }}>
+              <Label color={palette.ink} medium>{sectionTitles.account}  ›</Label>
+            </Pressable> : null}
           </View>
         </View>
       </Modal>
@@ -1014,7 +816,7 @@ export default function SystemAiScreen() {
             </View>
             <ScrollView>
               {sheetSection ? <ManagementDetails key={sheetSection} section={sheetSection} palette={palette} accountText={accountText} onUpdated={() => void refresh()}
-                onManagement={() => void openManagement()} onSelectJev={() => { setSection(null); setScene("jev"); }} /> : null}
+                onOpenAccounts={() => setSection("account")} /> : null}
             </ScrollView>
           </View>
         </View>
@@ -1066,13 +868,9 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   badge: { borderRadius: 12, paddingHorizontal: 8, paddingVertical: 4 },
-  sheetGroup: { paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth },
-  sheetChips: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, marginTop: 8 },
-  sheetChip: { borderRadius: 8, paddingHorizontal: 8, paddingVertical: 4 },
   managementLink: { paddingVertical: 16, alignItems: "center" },
   manage: { marginTop: 24 },
   dot: { width: 8, height: 8, borderRadius: 4 },
-  divider: { height: StyleSheet.hairlineWidth, marginVertical: 8 },
   page: { padding: 16 },
   empty: { padding: 24, gap: 8 },
   modal: { flex: 1, justifyContent: "flex-end" },

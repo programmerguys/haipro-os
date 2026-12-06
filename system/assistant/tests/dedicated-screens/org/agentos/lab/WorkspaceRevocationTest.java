@@ -225,3 +225,9 @@ final class PhoneGestures {
         if (!idleFailure.isEmpty()) throw new IOException(idleFailure);
     }
 }
+/** These screens belong to Codex conversations; the direct agy lane is tested in the agy suites. */
+final class AgyWorkspace {
+    static boolean owns(String thread) { return false; }
+    static void interrupt(String thread, String turn) { throw new AssertionError("agy interrupt outside this test"); }
+    static JSONObject proof(String thread) { throw new AssertionError("agy proof outside this test"); }
+}

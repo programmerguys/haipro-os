@@ -120,7 +120,7 @@ with zipfile.ZipFile(packages[0]) as archive:
     if vbmeta_flags & ~1:
         raise SystemExit('Root vbmeta disables boot verification or has unsupported flags; cannot measure OTA baseline')
     signing_evidence['vbmetaFlags']=vbmeta_flags
-    for suffix in ['/TakuAssistant.apk','/agentos-task-broker.jar','/agentos-virtual-display.jar','/agentos-resolver-bridge.jar','/phone-display','/bin/taku-display-lock','/bin/taku-display-migrate','/taku-device','/device-probe.sh','/taku-runtime-start','/bin/taku-netguard','/bin/codex-aarch64-unknown-linux-musl','/bin/codex-code-mode-host','/bin/magpie','/bin/taku-magpie-gate','/bin/magpie-runtime','/etc/init/taku-magpie.rc','/etc/magpie-LICENSE']:
+    for suffix in ['/TakuAssistant.apk','/agentos-task-broker.jar','/agentos-virtual-display.jar','/agentos-resolver-bridge.jar','/phone-display','/bin/taku-display-lock','/bin/taku-display-migrate','/taku-device','/device-probe.sh','/taku-runtime-start','/bin/taku-netguard','/bin/codex-aarch64-unknown-linux-musl','/bin/codex-code-mode-host']:
         if not any(n.endswith(suffix) for n in names):raise SystemExit('Missing Taku integration: '+suffix)
     forbidden_dev_tokens=('TakuGodMode','taku-godmode','taku-adb','taku-rea','rea-provider','rea-pack.conf','codex.tar.gz','code-mode-host.tar.gz')
     dev_leaks=[n for n in names if any(tok in n for tok in forbidden_dev_tokens)]

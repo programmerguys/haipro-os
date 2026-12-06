@@ -108,26 +108,10 @@ final class NotebookSocialSourceRequest {
                 : new JSONObject().put("url", verified).put("via", "verified_web");
     }
 
+    /** The lookup searches the web with the Gemini model of the Notebook scene. */
     private static String subscriptionRoute(String id) throws Exception {
-        if (id.startsWith("codex/")) return id;
-        if (id.startsWith("group/")) {
-            String raw = SystemAi.SETTINGS.get(MagpieSettings.GROUPS);
-            JSONArray groups = new JSONArray(raw == null ? "[]" : raw);
-            for (int i = 0; i < groups.length(); i++) {
-                JSONObject group = groups.getJSONObject(i);
-                if (!id.equals("group/" + group.optString("id"))) continue;
-                JSONArray members = group.optJSONArray("members");
-                if (members != null && members.length() > 0) {
-                    for (int j = 0; j < members.length(); j++) {
-                        if (!members.optString(j).startsWith("codex/")) {
-                            throw new IOException("Notebook source lookup requires a Codex subscription route");
-                        }
-                    }
-                    return id;
-                }
-            }
-        }
-        throw new IOException("Notebook source lookup requires a Codex subscription route");
+        if (!AgyAcpPolicy.validModel(id)) throw new IOException("Notebook source lookup requires a Gemini model");
+        return id;
     }
 
     private static List<String> strings(JSONObject input, String key) throws Exception {

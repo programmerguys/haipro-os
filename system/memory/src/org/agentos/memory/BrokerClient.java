@@ -4,7 +4,7 @@ import org.json.*;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 
-/** Signature-gated Android provider bridge; Magpie credentials never leave the broker. */
+/** Signature-gated Android provider bridge; model sign-ins (agy) never leave the broker. */
 final class BrokerClient {
  static JSONObject call(String action,JSONObject values)throws Exception{
   JSONObject p=values==null?new JSONObject():new JSONObject(values.toString());p.put("op","memory").put("action",action);if(action.equals("nudgeTask"))p.put("locale",MemoryStore.instance.context.getResources().getConfiguration().getLocales().get(0).toLanguageTag());if(action.equals("accept")){p.put("locale",MemoryStore.instance.context.getResources().getConfiguration().getLocales().get(0).toLanguageTag());p.put("focus",new MemoryCopy(MemoryStore.instance.context).focus(MemoryStore.instance.read(p.getString("id"),false)));}

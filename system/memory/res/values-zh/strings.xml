@@ -80,10 +80,10 @@
  <string name="agent_wait">任务仍在处理，稍后查看。</string>
  <string name="agent_result">Agent 整理结果</string>
  <string name="enable_analysis">开启模型分析</string>
- <string name="analysis_consent">所选来源已保存及后续排队的文字会合并成批，经手机内 Magpie 发送给所选模型。关闭后只保存本地记录，队列保留；重新开启后自动补分析。已经发出的请求可能无法撤回，但迟到结果不会生效。</string>
+ <string name="analysis_consent">所选来源已保存及后续排队的文字会合并成批，经 Taku AI 发送给所选 Gemini 模型。关闭后只保存本地记录，队列保留；重新开启后自动补分析。已经发出的请求可能无法撤回，但迟到结果不会生效。</string>
  <string name="enable">开启</string>
  <string name="enable_capture">开启后台自动记忆</string>
- <string name="capture_consent">所选应用的可读页面文字会自动保存到本机，无需逐条确认。只有另外开启模型分析，才会将排队文字经 Magpie 发送给所选模型。可随时暂停、排除应用或删除记忆。密码、编辑输入和受保护窗口不采集。</string>
+ <string name="capture_consent">所选应用的可读页面文字会自动保存到本机，无需逐条确认。只有另外开启模型分析，才会将排队文字经 Taku AI 发送给 Gemini。可随时暂停、排除应用或删除记忆。密码、编辑输入和受保护窗口不采集。</string>
  <string name="capture_section">自动记录</string>
  <string name="auto_capture">后台自动记忆</string>
  <string name="capture_summary">页面稳定后自动保存可读文字，不保存截图或录像。</string>
@@ -95,7 +95,7 @@
  <string name="a11y_enable">尚未连接 · 前往 Android 设置启用</string>
  <string name="analysis_section">分析与使用</string>
  <string name="model_analysis">模型分析</string>
- <string name="analysis_summary">默认使用 Taku AI 系统文字模型；关闭不影响本地记录，开启后批量补分析。</string>
+ <string name="analysis_summary">默认使用 Taku AI 的记忆模型（Gemini）；关闭不影响本地记录，开启后批量补分析。</string>
  <string name="analysis_model">分析模型</string>
  <string name="model_not_selected">未选择 · 选择后仍需开启模型分析</string>
  <string name="agent_access">允许 Agent 查询记忆</string>
@@ -105,7 +105,7 @@
  <string name="data_section">数据与运行</string>
  <string name="retention">保留期限</string>
  <string name="runtime_summary">分析队列、合并频率与服务状态</string>
- <string name="privacy_footer">本地文字记录 · 模型凭据由 Magpie 统一管理</string>
+ <string name="privacy_footer">本地文字记录 · Gemini 登录由 Taku AI 统一管理</string>
  <string name="not_selected">未选择</string>
  <string name="local_retention">本地保留期限</string>
  <string name="one_day">1 天</string>
@@ -120,7 +120,7 @@
  <string name="connections">连接信息</string>
  <string name="disconnected">尚未连接</string>
  <string name="capture_apps_title">自动记忆这些应用</string>
- <string name="catalog_empty">目录为空，请先在原助手中配置 Magpie 服务。</string>
+ <string name="catalog_empty">目录为空，请先在 Taku AI 中登录 Gemini。</string>
  <string name="choose_model">选择决策模型</string>
  <string name="model_confirm">使用此模型整理记忆？</string>
  <string name="model_consent">仅选择模型不会发请求。另行开启模型分析后，排队的页面文字才会发送给该服务；不发送未保存的草稿或账户凭据。</string>
@@ -156,7 +156,7 @@
  <string name="analysis_batch_done">最近一批已完成（%1$d 条）</string>
  <string name="analysis_stale">结果已过期，排队记录保留</string>
  <string name="analysis_backoff">服务暂时不可用，队列保留并退避重试</string>
- <string name="observation_description">统一开启并选择应用后，页面稳定时自动保存可读文字。跳过锁屏、受保护窗口、密码和正在编辑的内容。模型整理使用手机内 Magpie；无需逐条点击记住。可随时暂停或删除。</string>
+ <string name="observation_description">统一开启并选择应用后，页面稳定时自动保存可读文字。跳过锁屏、受保护窗口、密码和正在编辑的内容。模型整理经 Taku AI 使用 Gemini；无需逐条点击记住。可随时暂停或删除。</string>
  <string name="error_model_id_too_long">模型标识过长</string>
  <string name="error_too_many_sources">观察应用过多</string>
  <string name="error_invalid_source">应用包名无效</string>
@@ -218,7 +218,7 @@
  <string name="notification_off">尚未允许 · 前往 Android 设置开启</string>
  <string name="organize_section">整理与助手</string>
  <string name="nightly_organize">每晚整理</string>
- <string name="nightly_organize_summary">每晚 23 点把新内容整理成看板和用户卡；那时没开机或没网，之后有机会再补。经原助手使用你的模型账号。</string>
+ <string name="nightly_organize_summary">每晚 23 点把新内容整理成看板和用户卡；那时没开机或没网，之后有机会再补。经 Taku AI 使用你的 Gemini 账号。</string>
  <string name="board">看板</string>
  <string name="user_card">用户卡</string>
  <string name="board_summary">%1$d 件进行中 · %2$s</string>
@@ -292,11 +292,11 @@
  <string name="error_vector_model_copy">模型文件无法就位</string>
  <string name="organize_model">整理模型</string>
  <string name="organize_model_recommended">推荐：图谱和用户卡用较强的模型，看板用较快的模型</string>
- <string name="organize_model_system">跟随 Taku AI 的记忆场景路由</string>
+ <string name="organize_model_system">跟随 Taku AI 的记忆模型</string>
  <string name="organize_model_recommended_detail">推荐（%1$s / %2$s）</string>
  <string name="organize_model_system_detail">跟随 Taku AI（%1$s）</string>
- <string name="organize_model_system_unavailable">跟随 Taku AI（%1$s · 需要 Magpie 连接）</string>
- <string name="organize_model_system_needs_magpie">需要先在 Taku AI 中配置 Magpie 连接和记忆路由组</string>
+ <string name="organize_model_system_unavailable">跟随 Taku AI（%1$s · 需要登录 Gemini）</string>
+ <string name="organize_model_system_needs_gemini">请先在 Taku AI 中登录 Gemini</string>
  <string name="last_organize">最近一次：%1$s · %2$s · %3$s</string>
  <string name="token_count">约 %1$s 万 token</string>
  <integer name="token_unit">10000</integer>

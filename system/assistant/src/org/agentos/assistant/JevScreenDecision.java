@@ -75,7 +75,7 @@ final class JevScreenDecision {
         double confidence = next.getDouble("confidence");
         String suggestion = suggestion(kind, request);
         boolean actionable = confidence >= .65 && !suggestion.isEmpty();
-        JSONObject receipt = new JSONObject().put("model", model.getString("id")).put("gateway", "magpie")
+        JSONObject receipt = new JSONObject().put("model", model.getString("id")).put("gateway", "agy")
                 .put("inputMode", images ? "image" : "assist-text")
                 .put("screen", screen.getString("choice")).put("screenConfidence", screen.getDouble("confidence"))
                 .put("decision", kind).put("confidence", confidence)

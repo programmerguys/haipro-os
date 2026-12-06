@@ -73,7 +73,6 @@ that ships locked ARM64-only native code is left out by `TAKU_NATIVE_ABI := x86_
 | Google services/apps (MindTheGapps/NikGapps ARM64 locks) | No GMS, Play, Pixel Weather; `distribution` is `open-source` | Pin x86_64 locks |
 | `TakuAudioEngine` + ASR/TTS models | No Live Talk/voice/translation | x86_64 sherpa-onnx JNI build |
 | `taku-codex-runtime-archive`, `taku-code-mode-runtime-archive` | On-device Codex runtime cannot start | x86_64 musl builds of the patched Codex panel runtime |
-| `taku-magpie-runtime` | Magpie CLI cannot start | Android x86_64 Magpie release |
 
 The Agent APK must contain x86_64 native code. Build it with both ABIs so one APK serves
 both images (`apk_identity` still sees the ARM64 build):

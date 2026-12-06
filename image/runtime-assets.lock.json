@@ -45,12 +45,6 @@
       "bytes": 188900
     },
     {
-      "path": "adapters/magpie-runtime/downloads/magpie-arm64",
-      "url": "https://github.com/yetone/magpie-releases/releases/download/v0.1.2204/magpie-cli-android-arm64",
-      "sha256": "784eeac4560062f38a74a9e0d644a0aecfee6103fd453f3576914fb87ff60074",
-      "bytes": 62259496
-    },
-    {
       "path": "system/taku-surf/downloads/webkit-1.16.0.aar",
       "url": "https://dl.google.com/dl/android/maven2/androidx/webkit/webkit/1.16.0/webkit-1.16.0.aar",
       "sha256": "031706e8350a0b238aac2ed705189ec01267cdce02a3d51d8b6a13f41bab1201",

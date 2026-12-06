@@ -1,96 +1,93 @@
 ---
 name: taku-system-ai-settings
-description: Inspect and update Taku AI model routing and Taku Audio voice settings through their shared Android owners.
+description: Inspect and update Taku AI scene models (Gemini through agy) and Taku Audio voice settings through their shared Android owners.
 ---
 
 # Taku AI model settings
 
+Every Taku AI feature runs on Gemini: the Broker runs the Antigravity CLI (`agy acp`) itself with
+the user's Gemini subscription. The default model is `gemini-4-neon`. There is no other model
+service, API key or routing layer to configure.
+
 The Expo `/system-ai` page and Android content calls use the same backend settings owners.
-Direct sections are `/system-ai?section=connection`, `account`, `usage`, `jev`, and `routing` (hand-edited model groups and scene bindings).
-The background workspace entry opens `/workspaces`.
+Direct sections are `/system-ai?section=connection` (the main assistant's Gemini model) and
+`/system-ai?section=account` (the Gemini sign-in). The background workspace entry opens `/workspaces`.
 
 ```sh
 content call --uri content://org.agentos.assistant.open-access --method readSystemAi --arg '{}'
+content call --uri content://org.agentos.assistant.open-access --method bindSystemAiModel --arg '{"scene":"memory.text","model":"gemini-4-neon"}'
+content call --uri content://org.agentos.assistant.open-access --method bindSystemAiModel --arg '{"scene":"memory.text","model":""}'
 content call --uri content://org.agentos.assistant.open-access --method manageSystemAi --arg '{"operation":"setApp","app":"ime","enabled":false}'
 content call --uri content://org.agentos.assistant.open-access --method manageSystemAi --arg '{"operation":"readConnection"}'
-content call --uri content://org.agentos.assistant.open-access --method manageSystemAi --arg '{"operation":"selectConnection","mode":"openai","model":""}'
-content call --uri content://org.agentos.assistant.open-access --method manageSystemAi --arg '{"operation":"readAccount"}'
-content call --uri content://org.agentos.assistant.open-access --method manageSystemAi --arg '{"operation":"readLimits"}'
+content call --uri content://org.agentos.assistant.open-access --method manageSystemAi --arg '{"operation":"selectConnection","mode":"agy_acp","model":"gemini-4-neon"}'
 content call --uri content://org.agentos.assistant.open-access --method manageSystemAi --arg '{"operation":"readJev"}'
 content call --uri content://org.agentos.assistant.open-access --method manageSystemAi --arg '{"operation":"setJev","enabled":false}'
 content call --uri content://org.agentos.assistant.open-access --method manageSystemAi --arg '{"operation":"openFeature","feature":"audio"}'
 ```
 
-`readSystemAi` returns `enabled`, `connected`, `assistantMode`, `assistantModel`,
-`jevEnabled`, `models`, `groups`, `bindings`, `providers`, `apps`, `usage`,
-`audioAvailable`, and `takuAccount`. `apps` contains `{id,name,enabled}` for each registered consumer.
-`providers` contains `{name,configured}` without credentials. `usage` contains
-`{consumer,model,at,elapsedMs,status,code}` for retained system AI calls.
+`readSystemAi` returns `enabled`, `assistScreenshotsEnabled`, `apps`, `usage`,
+`audioAvailable`, `connected`, `jevEnabled`, `models`, `scenes`, and `defaultModel`.
+`apps` contains `{id,name,enabled}` for each registered consumer. `connected` reports whether
+agy is signed in and ready. `models` is the Gemini catalog as
+`{id,name,kind:"generation",imageInput,textInput}`. `scenes` maps a scene id to its own Gemini
+model id; a scene that is absent (or `""`) follows `defaultModel`, the main assistant's model.
+`usage` contains `{consumer,model,at,elapsedMs,status,code}` for retained system AI calls.
 `at` is epoch milliseconds. Requests, responses, images, and credentials are absent.
 `audioAvailable` reports whether the Audio Engine service resolves, not whether
 every voice model is ready.
+
+`bindSystemAiModel` takes exactly `{scene, model}`. `scene` matches `[A-Za-z0-9_.-]{1,128}`;
+`model` is a Gemini model id from `readSystemAi.models` (at most 128 characters), or `""` to make
+the scene follow the assistant's model again. A model missing from a non-empty catalog fails with
+`MODEL_UNAVAILABLE`; a malformed scene or model fails with `INVALID_SELECTION`. The result is
+`{undo:{kind:"binding",scene,before,after}}`. `setSystemAi {enabled}` switches the master switch
+and returns `{undo:{kind:"enabled",before,after}}`. `restoreSystemAi {undo}` applies such a
+receipt back and fails with `SETTINGS_CHANGED` if the value moved since, or `INVALID_UNDO`.
 
 `manageSystemAi` accepts exactly the fields for one operation.
 
 | Operation | Required fields besides `operation` | Result |
 | --- | --- | --- |
-| `saveGroup` | `id` (`[A-Za-z0-9_-]{1,64}`), `name`, `members` (1–32 model ids in routing order), boolean `create` | `{group}`. `create:true` adds a group with `routing:"order"` and fails with `GROUP_EXISTS` if the id is taken; `create:false` replaces the name and members of an existing group or fails with `GROUP_NOT_FOUND`. Member ids are stored as typed, without a catalog check. Bad input returns `INVALID_GROUP` or `INVALID_MEMBERS`. |
-| `bindScene` | `scene` (`[A-Za-z0-9_.-]{1,128}`), `group` id | Binds any scene id to an existing group. A built-in scene behaves exactly like `bindSystemAi` and returns its undo receipt; any other scene returns `{scene,binding}` without a compatibility check. |
-| `unbindScene` | `scene` | `{scene}`. Removes an added scene's binding. A built-in scene returns `INVALID_SCENE` and an unbound one `SCENE_NOT_FOUND`. |
-| `setApp` | `app` from `readSystemAi.apps[].id`, boolean `enabled` | `{app,enabled}`. Uses the system AI broker's existing app policy. |
-| `readConnection` | None. | `{mode,model,models,running,message,version}` from the current broker. Reconciles composer options with the selected connection. |
-| `selectConnection` | `mode`, `model` | The selected connection. `openai` requires an empty model. `magpie` requires an ID from `readConnection.models`. The broker rejects switching while tasks run or remain queued. |
-| `readAccount` | None. | `{connected,type,planType,requiresOpenaiAuth}`. A service failure returns an error, not a disconnected account. |
-| `readLimits` | None. | `limits` and `usage` arrays of `{key,label,value}`. Each array projects supported limit or usage fields. An unavailable request has `limitsError` or `usageError` instead. |
-| `readJev` | None. | The existing Jev catalog with `models`, `selected`, and `enabled`. Runs the existing legacy credential and model migration before reading. |
-| `setJev` | Boolean `enabled` | `{enabled}`. Enabling requires the selected scene model to remain in the decision catalog. |
-| `testJev` | None. | `{connected:true}` after the existing synthetic text test completes. This consumes model quota and is not idempotent. It captures no screen. |
-| `openFeature` | `feature` equal to `audio`, `ime`, or `memory` | Opens the owning app's existing settings entry. Returns an empty object after Android accepts the launch. |
-| `setAssistScreenshots` | Boolean `enabled` | Updates Android `Settings.Secure` key `assist_screenshot_enabled` for the current user. `readSystemAi` returns `assistScreenshotsEnabled`. |
+| `setApp` | `app` from `readSystemAi.apps[].id`, boolean `enabled` | `{app,enabled}`. Uses the system AI broker's existing app policy; an unknown app returns `APP_NOT_FOUND`. |
+| `readConnection` | None. | The Broker's model connection: `{mode:"agy_acp",model,agy}`. `agy` reports `installed`, `state`, `signIn`, the Gemini model options and the `defaultModel`. Reconciles composer options with the selected model. |
+| `selectConnection` | `mode` (must be `agy_acp`), `model` (non-empty Gemini id) | The selected connection `{mode:"agy_acp",model}`. Any other mode or an empty model returns `INVALID_CONNECTION`. The Broker rejects switching while tasks run or remain queued. |
+| `readComposerScreenshots` | None. | `{enabled,invocationScreenshotPending}` for the chat composer's "include screenshot" switch. |
+| `setComposerScreenshots` | Boolean `enabled` | Same shape as `readComposerScreenshots`. A failed save returns `SETTINGS_WRITE_FAILED`. |
+| `setAssistScreenshots` | Boolean `enabled` | `{enabled}`. Updates Android `Settings.Secure` key `assist_screenshot_enabled` for the current user. `readSystemAi` returns `assistScreenshotsEnabled`. |
+| `readJev` | None. | The Gemini decision catalog with `models`, `selected` (the `jev` scene's model), and `enabled`. Moves a legacy saved decision model into the `jev` scene first. |
+| `setJev` | Boolean `enabled` | `{enabled}`. Enabling requires the `jev` scene's model to remain in the Gemini catalog (`JEV_MODEL_UNAVAILABLE`). |
+| `testJev` | None. | `{connected:true}` after a synthetic Gemini text test completes. This consumes model quota and is not idempotent. It captures no screen. |
+| `openFeature` | `feature` equal to `audio`, `ime`, or `memory` | Opens the owning app's existing settings entry. Returns an empty object after Android accepts the launch; a missing app returns `FEATURE_UNAVAILABLE`. |
 
-The `readAccount` projection excludes email addresses, tokens, authorization URLs, and
-device codes. A pending sign-in's device code and official authorization page are
-read through `accounts/read` in the installed open-access guide. Limits include returned percentage use, window duration, reset time,
-credit state, token counts, and supported cost fields. `resetsAt` uses epoch seconds.
-Absent upstream fields stay absent. An empty array means that upstream returned no
-supported metrics. It does not mean zero usage or unlimited quota. The installed
-open-access guide also documents the existing `account/usage/read` and
-`account/rateLimits/read` methods for their full runtime responses.
+The Gemini sign-in itself (status, Google sign-in page, one-time code, model choice) is read and
+driven through the `accounts/agy*` methods in the installed open-access guide. `manageSystemAi`
+does not accept secrets.
 
 Unknown fields, wrong JSON types, missing values, and control characters fail
 before a mutation. Strings are at most 512 characters. Errors include
 `INVALID_ARGUMENT`, `INVALID_CONNECTION`, `APP_NOT_FOUND`, `INVALID_FEATURE`,
 `FEATURE_UNAVAILABLE`, and `UNSUPPORTED_OPERATION`, plus the owning service's
-validation errors. Public calls also retain the runtime's user and unlock checks.
+validation errors (`AGY_NOT_INSTALLED`, `AGY_SIGN_IN_REQUIRED` and other `AGY_*` codes when
+Gemini is unavailable). Public calls also retain the runtime's user and unlock checks.
 After a failed or interrupted write, read the current state before retrying.
-Setting the same app or Jev value converges to the same preference. Opening a
+Setting the same app, scene or Jev value converges to the same preference. Opening a
 feature or testing a connection performs the action on each call.
 
-Model routing resides in the single `Settings.Global` value
-`taku_system_ai_config`. The legacy `taku_magpie_groups`,
-`taku_magpie_scene_bindings`, `taku_magpie_providers`, and `taku_magpie_models`
-keys are migration sources and are removed after the unified value is published.
+Scene models reside in the single `Settings.Global` value `taku_system_ai_config`:
 
 ```sh
 settings get global taku_system_ai_config
 ```
 
-`groups` is an array of `{id,name,members,routing}`. `scenes` maps scene IDs to
-`group/<id>`. Other fields include `providers`, `models`, `version`, `updated_at`,
-and `updated_by`. Common scenes are `assistant`, `jev`, `memory.text`, `ime.vision`,
-`screen`, and app-specific scenes. `group/taku-memory-jev` is the independent
-Memory group. Select IDs from the actual catalog. Missing models remain visible
-as unavailable and are not silently replaced.
-
-Magpie management owns provider credentials and routing configuration. The Expo
-page opens it in TakuAgent's console screen, never in a browser. ChatGPT sign-in and OpenRouter keys are
-handled on the same Expo page, under `/system-ai?section=account`, through the
-`accounts/*` methods in the installed open-access guide. `manageSystemAi` does not
-accept secrets.
-Do not place credentials in Global Settings. A direct `settings put global
-taku_system_ai_config 'JSON'` replaces the entire object and requires Android
-Settings permission. Preserve unrelated fields and avoid concurrent writes.
-The Settings provider does not offer compare-and-swap.
+Its shape is `{"version":2,"scenes":{"<scene>":"<gemini model id>"},"updated_at":…,"updated_by":…}`.
+Common scenes are `assistant`, `jev`, `memory.text`, `ime.text`, `ime.vision`, `screen`,
+`agent-ui.text`, `org.agentos.audio.text`, `org.agentos.notebook.filing`, and other app-specific
+scenes. An image role without its own scene uses `screen`'s model. Values written by older builds
+that are not Gemini model ids are ignored, so that scene follows the assistant's model.
+Prefer `bindSystemAiModel`: a direct `settings put global taku_system_ai_config 'JSON'` replaces
+the entire object and requires Android Settings permission. Preserve unrelated scenes and avoid
+concurrent writes; the Settings provider does not offer compare-and-swap. Never place credentials
+in Global Settings.
 
 ## Chat appearance
 
@@ -112,60 +109,13 @@ write it says so and keeps the previous appearance. Where the device cannot blur
 GPU blur) the window shows an opaque fallback instead: `#121212` for Dark, `#E3E3E3` for Light.
 
 
-## Taku Account (Taku Credits fallback)
-
-The built-in `taku-credits` provider is a secondary fallback channel for already-registered `taku.ai` users to spend Taku Credits. Configured BYOK providers and personal subscriptions (such as ChatGPT subscription) retain strictly higher priority. Signing in or out of Taku Credits never overwrites existing BYOK keys, ChatGPT connection mode, or Taku Audio voice settings.
-
-Non-secret account status is mirrored in `Settings.Global` (updated by the same `TakuAuthManager` owner as the Taku Credits UI):
-
-```sh
-settings get global taku_account_state
-```
-
-`taku_account_state` contains sanitized JSON only (`authState`, `userUnlocked`, `providerId`, `providerRegistered`, `transientOffline`, `priorityHint`, `email`, `creditsBalance`, `creditsUpdatedAt`). Access tokens, refresh tokens, passwords, Keystore keys, and local relay tokens never enter Settings, command logs, or responses.
-
-The Taku AI page is the only GUI for this account: open **Taku AI → Accounts and model services**
-(`/system-ai?section=account`, or the **Taku Credits** row under **Account and connection**). Its Taku
-Credits card signs in with Google or email, shows the balance, refreshes and signs out through the same
-native `TakuAuthManager` authority as the methods below.
-
-All account actions are available via `content://org.agentos.assistant.open-access` (with `taku.control` required for `taku_account/status`, `taku.root` required for mutating methods, and the primary Android user guard). Signing in (`login_password`, `login_oauth_start`) and signing out change whose Taku Credits the device spends, so, like `jev/connect`, they accept only trusted callers (root, system, shell, platform-signed) whatever the Permission Center grants; other apps get `PERMISSION_DENIED`.
-
-```sh
-content call --uri content://org.agentos.assistant.open-access --method taku_account/status
-content call --uri content://org.agentos.assistant.open-access --method taku_account/login_password --arg '{"email":"user@example.com","password":"..."}'
-content call --uri content://org.agentos.assistant.open-access --method taku_account/login_oauth_start --arg '{"launchBrowser":true}'
-content call --uri content://org.agentos.assistant.open-access --method taku_account/cancel_oauth
-content call --uri content://org.agentos.assistant.open-access --method taku_account/refresh
-content call --uri content://org.agentos.assistant.open-access --method taku_account/logout
-content call --uri content://org.agentos.assistant.open-access --method taku_account/clear_expired
-```
-
-Underscore aliases (`taku_account_status`, `taku_account_login_password`, `taku_account_login_oauth_start`, `taku_account_cancel_oauth`, `taku_account_refresh`, `taku_account_logout`, `taku_account_clear_expired`) are also accepted. Shell/root callers may alternatively supply `"passwordFile"` instead of `"password"` on `taku_account/login_password` to avoid exposing credentials in command arguments. Only a regular file of at most 4096 bytes is read (trailing newlines are dropped); a missing, unreadable, special (for example `/dev/zero`) or larger file returns `ERR_INVALID_ARGUMENT`. Because `org.agentos.assistant` runs as `system_app` (UID 1000), `/data/local/tmp` (`shell_data_file`) is denied by SELinux, so place `passwordFile` in an app-readable location (for example `/data/user/0/org.agentos.assistant/cache/` with matching label) or pass `"password"` directly. Unknown keys return `UNSUPPORTED_PARAMETER`.
-
-| Method | Parameters | Response (`Bundle.result` `ok:true`) | Error codes |
-| --- | --- | --- | --- |
-| `taku_account/status` | None | Sanitized `TakuAccountState` JSON | `PERMISSION_DENIED`, `ERR_USER_LOCKED` |
-| `taku_account/login_password` | `email`, `password` (or `passwordFile` for root/shell) | Verified `TakuAccountState` JSON (`signed_in`) | `PERMISSION_DENIED`, `ERR_USER_LOCKED`, `ERR_INVALID_ARGUMENT`, `ERR_INVALID_CREDENTIALS`, `ERR_TRANSIENT_OFFLINE` |
-| `taku_account/login_oauth_start` | Optional `redirectUri` (`redirect_uri`), optional boolean `launchBrowser` | `{authState:"oauth_pending", authorizeUrl, redirectUri, browserLaunched?}` | `PERMISSION_DENIED`, `ERR_USER_LOCKED`, `ERR_ALREADY_SIGNED_IN`, `ERR_INVALID_REDIRECT_URI`, `ERR_INVALID_ARGUMENT` |
-| `taku_account/cancel_oauth` | None | `TakuAccountState`; a pending Google sign-in returns to `signed_out`, any other state is unchanged | `PERMISSION_DENIED`, `ERR_USER_LOCKED` |
-| `taku_account/refresh` | None | Refreshed `TakuAccountState` with `creditsBalance` | `PERMISSION_DENIED`, `ERR_USER_LOCKED`, `ERR_NOT_SIGNED_IN`, `ERR_TRANSIENT_OFFLINE`, `ERR_TOKEN_EXPIRED` |
-| `taku_account/logout` | None | Cleared `TakuAccountState` (`signed_out`, `providerRegistered:false`) | `PERMISSION_DENIED`, `ERR_USER_LOCKED` |
-| `taku_account/clear_expired` | None | `TakuAccountState`; `expired` returns to `signed_out` so a new sign-in can start, any other state is unchanged | `PERMISSION_DENIED`, `ERR_USER_LOCKED` |
-
-`providerRegistered` reports whether the broker has confirmed the `taku-credits` provider for the current session. Right after a sign-in it can briefly be `false` while the broker or Magpie is starting; the assistant retries the registration on the next unlock and each time the broker starts its observer service (about once a minute). A sign-out takes effect immediately even if the broker is down, and the provider is removed on the same retry. A stored session that can no longer be decrypted (for example after a Keystore reset) is deleted and reported as `expired`.
-
-Limitations and upstream boundary:
-- Google OAuth (`taku_account/login_oauth_start`) generates the PKCE authorization URL and optionally opens the system browser; completing third-party Google sign-in and consent remains interactive in the browser and redirects back to `taku-account://auth/callback`, which opens the Taku AI account page. All other operations (`status`, `login_password`, `cancel_oauth`, `refresh`, `logout`, `clear_expired`) execute end-to-end without GUI interaction.
-- On-device UI and Agent APIs are login-only (no signup or password reset flows); use an existing `taku.ai` account.
-
 ## Taku Audio settings
 
 Open `org.agentos.audio/.AudioHomeActivity` for the Taku Audio app. It owns the
 voice switch, Live Talk provider and keys, default fal translation model,
 local reading preferences, and links to video translation, call translation,
-and audio status. Opening it starts no recording or inference. OpenRouter
-keys and global AI remain in Taku AI.
+and audio status. Opening it starts no recording or inference. Gemini models
+and global AI remain in Taku AI.
 
 Use the same root settings owner as the Audio GUI through standard device-local
 content calls. No assistant permission or private socket access is needed.
@@ -222,7 +172,7 @@ and `dictation`.
 when no readable key exists. Both key setters trim whitespace at the ends,
 require 1 through 4096 characters, and reject internal whitespace, control
 characters, and commas. Reading or saving settings makes no provider validation
-call and does not require OpenRouter or a model catalog refresh. Key replacement
+call and does not require a model catalog refresh. Key replacement
 and removal retain the selected model. Model selection requires a readable fal key.
 
 `live.profileId` is the selected Live Talk provider. The default is `fal-grok`
@@ -305,8 +255,8 @@ private engine credential getter, runtime read and subscription, translation
 operations, and inference are not public settings actions.
 
 The text translation scene remains `org.agentos.audio.text` in the `scenes`
-object of `taku_system_ai_config`. An unbound scene reports that text translation
-is not configured. A binding change during a session requires restarting that
+object of `taku_system_ai_config`. An unbound scene follows the assistant's Gemini
+model. A binding change during a session requires restarting that
 session. This route is separate from the fal default model.
 
 Check installation with `pm list packages org.agentos.audio`. The desktop

@@ -10,7 +10,6 @@ const SCENES = [
   'ime.vision',
   'screen',
   'memory.text',
-  'jev',
   'org.agentos.assistant.text',
 ];
 
@@ -22,19 +21,17 @@ test('system AI settings copy covers both English and Chinese without empty stri
   assert.equal(zh('enableTitle'), '启用 Taku AI');
   assert.equal(en('featuresTitle'), 'Features');
   assert.equal(zh('featuresTitle'), '功能路由');
-  assert.equal(en('manageTitle'), 'Manage models and providers');
-  assert.equal(zh('manageTitle'), '管理模型与服务商');
-  assert.equal(en('paused'), 'Paused');
-  assert.equal(zh('paused'), '已暂停');
+  assert.equal(en('followsDefault', {model: 'gemini-4-neon'}), 'Default · gemini-4-neon');
+  assert.equal(zh('followsDefault', {model: 'gemini-4-neon'}), '默认 · gemini-4-neon');
 
   for (const scene of SCENES) {
     assert.ok(en.scene(scene).length > 0);
     assert.ok(zh.scene(scene).length > 0);
   }
-  assert.equal(en.builtInGroup('route-vision'), 'Vision model');
-  assert.equal(zh.builtInGroup('route-vision'), '视觉模型');
-  assert.equal(zh.builtInGroup('taku-memory-jev'), 'Taku 记忆');
-  assert.equal(zh.builtInGroup('unknown-group'), undefined);
+  for (const t of [en, zh]) {
+    for (const key of ['featuresSubtitle', 'noModelsBody', 'selectModel', 'useDefault'])
+      assert.ok(!/chatgpt|openai|openrouter|provider|服务商|模型组/i.test(t(key)), key);
+  }
 });
 
 test('permission copy localizes deterministic Agent auto-review reasons', () => {

@@ -26,6 +26,12 @@ final class SessionRemovals implements AutoCloseable {
         void cancel(String session) throws Exception;
         void cleanup(JSONObject resource) throws Exception;
         void forget(Set<String> sessions) throws Exception;
+        /**
+         * The removal's completion is durably recorded. Last steps that must not run before it (dropping
+         * the record a retry would need to tell which runtime owns a session) go here; a failure is
+         * only logged, since the job is already complete.
+         */
+        default void finished(Set<String> sessions) throws Exception {}
     }
     private interface Change { void apply(JSONObject job) throws Exception; }
     private final File directory;
@@ -317,7 +323,10 @@ final class SessionRemovals implements AutoCloseable {
                 value.remove("step"); value.remove("cancelCursor"); value.remove("cleanupCursor");
             });
             release = true;
-            if (finished) deferred.remove(root);
+            if (finished) {
+                deferred.remove(root);
+                try { backend.finished(sessions); } catch (Exception error) { Thread.interrupted(); warn.accept("session removal final step deferred: " + root + " " + error); }
+            }
             try { prune(); } catch (Exception pruneFailed) { warn.accept("completed removal receipt pruning deferred: " + pruneFailed); }
         } catch (Exception error) {
             release = true;

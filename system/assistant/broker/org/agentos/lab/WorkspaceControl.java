@@ -83,7 +83,7 @@ final class WorkspaceControl {
     }
     static void requireQuiescent(String thread)throws Exception {
         if(!isQuiescent(runtime(thread)))throw new IOException("WORKSPACE_EXECUTION_STOP_UNCONFIRMED");
-        JSONObject proof=CodexAppServer.workspaceProcessProof(thread);
+        JSONObject proof=AgyWorkspace.owns(thread)?AgyWorkspace.proof(thread):CodexAppServer.workspaceProcessProof(thread);
         if(!proof.optBoolean("verified")||!proof.optBoolean("complete"))throw new IOException("WORKSPACE_PROCESS_STOP_UNCONFIRMED");
     }
     private static void finishPause(DedicatedScreens registry, String thread, String key,
@@ -136,7 +136,11 @@ final class WorkspaceControl {
             JSONObject observed=runtime(thread);String turn=observed.optString("activeTurnId");
             String method="";JSONObject params=new JSONObject().put("threadId",thread);
             if(observed.optBoolean("realtimeActive")&&!realtimeStopSent){method="thread/realtime/stop";realtimeStopSent=true;}
-            else if(!turn.isEmpty()&&interrupted.add(turn)){method="turn/interrupt";params.put("turnId",turn);}
+            else if(!turn.isEmpty()&&interrupted.add(turn)){
+                // A direct agy turn is stopped by the agy lane; Codex never hears of it.
+                if(AgyWorkspace.owns(thread)){AgyWorkspace.interrupt(thread,turn);continue;}
+                method="turn/interrupt";params.put("turnId",turn);
+            }
             if(!method.isEmpty()){
                 // No registry/NativeBridge monitor is held while the runtime drains.
                 NativeBridge.Call call=new NativeBridge.Call(method,params);

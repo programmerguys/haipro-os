@@ -5,7 +5,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import org.json.JSONObject;
 
-final class CodexAppServer {
+final class CodexAppServer implements NativeBridge.Replies {
     interface ReplyHook { void beforeReply(Object id,JSONObject reply) throws Exception; }
     static boolean booting;
     static CodexAppServer shared;
@@ -16,13 +16,13 @@ final class CodexAppServer {
     volatile Object failBeforeReply,failAfterReply;
     static CodexAppServer shared() { return shared; }
     static JSONObject liveTask(JSONObject input) { throw new AssertionError("Live task control requires the production runtime"); }
-    void nativeReply(Object id,JSONObject reply) throws Exception {
+    public void nativeReply(Object id,JSONObject reply) throws Exception {
         ReplyHook hook=replyHook;if(hook!=null)hook.beforeReply(id,reply);
         if(id.equals(failBeforeReply))throw new IOException("Synthetic transport failure before delivery");
         replies.put(id,new JSONObject(reply.toString()));
         if(id.equals(failAfterReply))throw new IOException("Synthetic transport failure after delivery");
     }
-    void nativeReject(Object id) throws Exception { replies.put(id,new JSONObject().put("rejected",true)); }
+    public void nativeReject(Object id) throws Exception { replies.put(id,new JSONObject().put("rejected",true)); }
     interface RequestHook { void request(int id, NativeBridge.Call call) throws Exception; }
     volatile RequestHook requestHook;
     int nextRequest;

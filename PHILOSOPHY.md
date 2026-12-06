@@ -74,7 +74,7 @@ Input, execution, progress and results belong to one task lifecycle. Results mus
 
 ## Runtimes and models can be replaced
 
-The current phone Agent runtime is Codex App Server. The on-phone Magpie model gateway is integrated, and online DeepSeek conversations and phone tools have been verified on an emulator. Codex still manages execution and events. Extensions depend on Taku capability contracts, without tying application logic to a particular model's internal prompts or account. Changing a model provider and replacing an Agent runtime require separate acceptance. Other runtimes still need actual adaptation and regression testing; see the [Magpie record](docs/reviews/magpie-runtime-2026-10-19/README.md).
+The current phone Agent runtime is Google's Antigravity CLI in ACP mode (`agy acp`), running on the user's own Gemini subscription. The Task Broker starts it directly and owns the task lifecycle and events; Codex App Server remains only as the reader for conversations it already owns. Extensions depend on Taku capability contracts, without tying application logic to a particular model's internal prompts or account. Changing a model provider and replacing an Agent runtime require separate acceptance. Other runtimes still need actual adaptation and regression testing; see the [runtime contract](adapters/runtime-contract.md).
 
 ## Contributions should be small and reproducible
 

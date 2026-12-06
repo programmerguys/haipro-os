@@ -2,14 +2,10 @@ package org.agentos.assistant;
 
 import org.json.JSONObject;
 
-/** UID-scoped in-memory bridge to phone-local Magpie. No provider HTTP or credentials. */
+/** UID-scoped bridge to the Broker's screen decisions (answered by Gemini through agy). No provider HTTP or credentials. */
 final class JevApiClient {
     JSONObject models() throws Exception {
         return NativeClient.exchange(new JSONObject().put("op", "decision").put("action", "models"));
-    }
-    JSONObject importLegacy(String key) throws Exception {
-        return NativeClient.exchange(new JSONObject().put("op", "decision")
-                .put("action", "importLegacy").put("key", key));
     }
     JSONObject decide(String model, Object state, JSONObject questions, boolean authorized) throws Exception {
         if (!authorized) throw new SecurityException("Confirm this page analysis first.");

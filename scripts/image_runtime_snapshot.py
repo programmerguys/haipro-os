@@ -13,8 +13,7 @@ PARENT = '553af3d23f1db36326ab3617e2aa024f58edd7f3fecf0799e51da91a1bc91afe'
 PARENT_MANIFEST = 'e60d047be90821b01a438a97315102d20759c6212a10669d4229e8a330668261'
 PAYLOAD_PREFIXES = ('system/assistant/', 'system/inputmethod/', 'system/memory/',
                     'system/ai/', 'system/surfaces/')
-PAYLOAD_FILES = {'adapters/magpie-runtime/magpie', 'adapters/magpie-runtime/taku-magpie.rc',
-                 'image/runtime/taku-runtime.rc'}
+PAYLOAD_FILES = {'image/runtime/taku-runtime.rc'}
 CONTROLLER_PATHS = {'image/build.sh', 'image/taku.mk', 'scripts/pixel9-image.py'}
 FINAL_MANIFEST = '53502abe387930ae0541c0faddea301835798d25fc418f4961420e13d7dcd4dc'
 FINAL_PACKET = 'ed8549050bcdbe58aadee249c22fffa23dd4b88df538fdcada56fd785d25e658'

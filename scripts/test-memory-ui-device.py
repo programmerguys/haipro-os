@@ -92,7 +92,7 @@ elif args.phase=='ui':
  tap('设置');assert '后台自动记忆' in texts() and '记录哪些应用' in texts();shot('memory-settings')
  # Open and cancel each independent consent dialog; do not enable analysis or capture.
  tap('后台自动记忆');assert '开启后台自动记忆' in texts();tap('Cancel');assert not call('status')['enabled']
- sh('input','swipe','650','2000','650','900','400');tap('模型分析（Jev / Magpie）');assert '开启模型分析' in texts();tap('Cancel');assert not call('status')['analysisEnabled']
+ sh('input','swipe','650','2000','650','900','400');tap('模型分析');assert '开启模型分析' in texts();tap('Cancel');assert not call('status')['analysisEnabled']
  # Query and suggestions can change independently while capture and analysis stay off.
  reveal('允许 Agent 查询记忆');before_y=next(n.get('bounds') for n in ui().iter('node') if n.get('text')=='允许 Agent 查询记忆')
  tap('允许 Agent 查询记忆');assert next(n.get('bounds') for n in ui().iter('node') if n.get('text')=='允许 Agent 查询记忆')==before_y

@@ -63,7 +63,7 @@
       android:exported="true" android:launchMode="singleTop" android:excludeFromRecents="true"
       android:taskAffinity="org.agentos.agent.assistant" android:screenOrientation="portrait"
       android:windowSoftInputMode="adjustNothing" android:theme="@style/Theme.TakuAssistantOverlay" />
-    <!-- The Jev or Fal setup page reopened after onboarding (GUI card, voice input, Agents). -->
+    <!-- The Gemini sign-in or Fal key page reopened after onboarding (chat, voice input, Agents). -->
     <activity android:name="org.agentos.agent.home.ui.onboarding.ServiceSetupActivity"
       android:exported="false" android:launchMode="singleTop" android:excludeFromRecents="true"
       android:taskAffinity="org.agentos.agent.setup" android:screenOrientation="portrait"

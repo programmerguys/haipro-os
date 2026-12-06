@@ -29,9 +29,52 @@ final class HarnessContext {
             """;
     private static HarnessStore store;
     static boolean auditIncomplete;
+    /**
+     * {@link #STORE} guards only the lazy store; {@link #DELIVERY} serializes context delivery (the
+     * broker loop for Codex and an agy turn worker). Receipts written from events take neither, so an
+     * agy event is never held behind a Codex {@code thread/inject_items} round trip.
+     */
+    private static final Object STORE = new Object(), DELIVERY = new Object();
+    /**
+     * Delivers one {@code <taku_context_update>} message to the runtime that runs [thread]. Codex
+     * injects it into its thread as a developer item; the direct agy lane carries it at the head of
+     * the next {@code session/prompt}. Both share the receipts, revisions and deltas below.
+     */
+    interface Injector {
+        /** Recorded in the receipt: {@code thread/inject_items} or {@code session/prompt}. */
+        String transport();
+        void inject(String thread, String message) throws Exception;
+        /**
+         * True when [inject] only collects the message for a later send (the agy lane's
+         * {@code session/prompt}): nothing is recorded until {@link #confirmDeferred} reports the prompt
+         * was written, so a crash before that leaves the conversation's state as it was and the next
+         * turn sends the same context again instead of skipping it.
+         */
+        default boolean deferred() { return false; }
+    }
+    /**
+     * A deferred delivery, prepared but not yet written: the receipts to record and the delivery state
+     * ({@code base}, {@code prefixHash}, {@code current}, {@code revision}) to publish once it was.
+     */
+    private static final class Deferred { final java.util.List<JSONObject> receipts=new java.util.ArrayList<>(); JSONObject state; }
+    /** Per thread, guarded by {@link #DELIVERY}. */
+    private static final java.util.Map<String,Deferred> DEFERRED=new java.util.HashMap<>();
+    private static final String[] DELIVERY_KEYS={"base","prefixHash","current","revision"};
+    static Injector codex(CodexAppServer server) {
+        return new Injector() {
+            public String transport() { return "thread/inject_items"; }
+            public void inject(String thread, String message) throws Exception {
+                JSONObject item=new JSONObject().put("type","message").put("role","developer")
+                        .put("content",new JSONArray().put(new JSONObject().put("type","input_text").put("text",message)));
+                server.call("thread/inject_items",new JSONObject().put("threadId",thread).put("items",new JSONArray().put(item)));
+            }
+        };
+    }
     static HarnessStore store() throws Exception {
-        if(store==null)store=new HarnessStore(new File(TaskBroker.ROOT,"harness"));
-        return store;
+        synchronized(STORE) {
+            if(store==null)store=new HarnessStore(new File(TaskBroker.ROOT,"harness"));
+            return store;
+        }
     }
     private static JSONObject session(String thread) throws Exception {
         JSONObject state=store().state(thread);String original=HarnessStore.canonical(state);
@@ -148,14 +191,34 @@ final class HarnessContext {
                     .put("updated",java.time.Instant.ofEpochMilli(b.getLong("updated")).toString()).put("text",b.getString("text"));
         } catch(Exception unavailable) { return null; }
     }
-    static void prepare(CodexAppServer server,String thread,JSONObject request) throws Exception {
-        if(!session(thread).has("base")) {
+    static void prepare(CodexAppServer server,String thread,JSONObject request) throws Exception { prepare(codex(server),thread,request); }
+    /** The agy turn worker and the broker loop may both prepare (different conversations): one at a time. */
+    static void prepare(Injector server,String thread,JSONObject request) throws Exception { synchronized(DELIVERY) {
+        Deferred deferred=null;
+        if(server.deferred()) {
+            // Works on a copy of the state; nothing is written until confirmDeferred.
+            deferred=new Deferred();deferred.state=new JSONObject(session(thread).toString());
+            DEFERRED.put(thread,deferred);
+        }
+        try { prepare(server,thread,request,deferred); }
+        catch(Exception failed) { if(deferred!=null)DEFERRED.remove(thread); throw failed; }
+    } }
+    private static JSONObject view(String thread,Deferred deferred) throws Exception { return deferred!=null?new JSONObject(deferred.state.toString()):session(thread); }
+    private static void keep(String thread,Deferred deferred,JSONObject state) throws Exception { if(deferred!=null)deferred.state=new JSONObject(state.toString());else store().state(thread,state); }
+    private static JSONObject record(String thread,Deferred deferred,JSONObject receipt) throws Exception {
+        if(deferred==null)return store().append(thread,receipt);
+        deferred.receipts.add(receipt);
+        // The planned receipt's hash is known only once recorded; confirmDeferred links the pair.
+        return new JSONObject().put("receiptHash","");
+    }
+    private static void prepare(Injector server,String thread,JSONObject request,Deferred deferred) throws Exception {
+        if(!view(thread,deferred).has("base")) {
             JSONObject seed=seed();String text=seed.getString("text");
-            append(server,thread,"existing-thread-background",seed);
-            JSONObject state=store().state(thread);
+            append(server,thread,"existing-thread-background",seed,deferred);
+            JSONObject state=deferred!=null?view(thread,deferred):store().state(thread);
             state.put("base",store().object(new JSONObject(seed.toString())
                     .put("placement","append-to-existing-thread"))).put("prefixHash",HarnessStore.hash(text));
-            store().state(thread,state);
+            keep(thread,deferred,state);
         }
         JSONObject value=preview(request);
         boolean primary=request.optString("replyMode",request.has("conversationId")&&!request.has("outputSchema")?"primary":"disabled").equals("primary");
@@ -166,14 +229,14 @@ final class HarnessContext {
         else replyMode.put("instructions","Primary reply framing is disabled for this turn. Follow the caller's outputSchema or realtime protocol; do not emit @taku.reply framing.");
         value.put("replyContract",replyMode);
         String digest=store().object(value);
-        JSONObject state=session(thread);
-        if(!digest.equals(state.optString("current")))append(server,thread,"context-update",value);
+        JSONObject state=view(thread,deferred);
+        if(!digest.equals(state.optString("current")))append(server,thread,"context-update",value,deferred);
         // Only once the update is confirmed in the thread are its buffered events counted as delivered.
         ProactiveEvents.surfacedShared(thread,value.optJSONObject("proactiveEvents"),request.optString("id"));
         AgentViews.prepareReply(thread,contract,primary);
     }
-    private static void append(CodexAppServer server,String thread,String kind,JSONObject value) throws Exception {
-        JSONObject state=session(thread);
+    private static void append(Injector server,String thread,String kind,JSONObject value,Deferred deferred) throws Exception {
+        JSONObject state=view(thread,deferred);
         if(state.has("pending"))throw new java.io.IOException("Context delivery uncertain; inspect pending receipt before retry");
         String digest=store().object(value);
         int revision=state.optInt("revision")+1;
@@ -193,17 +256,58 @@ final class HarnessContext {
         } else changed.put("initial-background");
         String message="<taku_context_update revision=\""+revision+"\" kind=\""+kind+"\" snapshot=\""+digest+"\">\n"
                 +"Update only the modules/fields below; retain earlier versions of content not included here.\n"+HarnessStore.canonical(payload)+"\n</taku_context_update>";
-        JSONObject planned=store().append(thread,new JSONObject().put("kind",kind).put("phase","planned")
-                .put("revision",revision).put("snapshot",digest).put("changedModules",changed).put("message",message).put("transport","thread/inject_items"));
-        state=store().state(thread);state.put("pending",planned.getString("receiptHash"));store().state(thread,state);
-        JSONObject item=new JSONObject().put("type","message").put("role","developer")
-                .put("content",new JSONArray().put(new JSONObject().put("type","input_text").put("text",message)));
-        server.call("thread/inject_items",new JSONObject().put("threadId",thread).put("items",new JSONArray().put(item)));
-        store().append(thread,new JSONObject().put("kind",kind).put("phase","confirmed").put("revision",revision)
+        JSONObject planned=record(thread,deferred,new JSONObject().put("kind",kind).put("phase","planned")
+                .put("revision",revision).put("snapshot",digest).put("changedModules",changed).put("message",message).put("transport",server.transport()));
+        if(deferred==null){state=store().state(thread);state.put("pending",planned.getString("receiptHash"));store().state(thread,state);}
+        server.inject(thread,message);
+        record(thread,deferred,new JSONObject().put("kind",kind).put("phase","confirmed").put("revision",revision)
                 .put("snapshot",digest).put("changedModules",changed).put("plannedReceipt",planned.getString("receiptHash")));
-        state=store().state(thread);state.remove("pending");state.put("revision",revision).put("current",digest);
-        store().state(thread,state);
+        state=deferred!=null?view(thread,deferred):store().state(thread);state.remove("pending");state.put("revision",revision).put("current",digest);
+        keep(thread,deferred,state);
     }
+    /**
+     * The deferred delivery of [thread] was written to the agent: its receipts are recorded (each
+     * confirmation after its plan) and its delivery state published. Nothing to do when none is pending.
+     */
+    static void confirmDeferred(String thread) throws Exception { synchronized(DELIVERY) {
+        Deferred deferred=DEFERRED.remove(thread);
+        if(deferred==null)return;
+        String planned="";
+        for(JSONObject receipt:deferred.receipts) {
+            if(receipt.optString("phase").equals("confirmed"))receipt.put("plannedReceipt",planned);
+            JSONObject written=store().append(thread,receipt);
+            if(receipt.optString("phase").equals("planned"))planned=written.getString("receiptHash");
+        }
+        JSONObject state=store().state(thread);
+        for(String key:DELIVERY_KEYS){if(deferred.state.has(key))state.put(key,deferred.state.get(key));else state.remove(key);}
+        state.remove("pending");
+        store().state(thread,state);
+    } }
+    /** The deferred delivery of [thread] was never written: it is dropped, nothing of it recorded. */
+    static void discardDeferred(String thread) { synchronized(DELIVERY) { DEFERRED.remove(thread); } }
+    /** Test view: whether [thread] has a deferred delivery waiting for its write. */
+    static boolean deferredPending(String thread) { synchronized(DELIVERY) { return DEFERRED.containsKey(thread); } }
+    /** What the runtime was last told for [thread] (base and current snapshots); see {@link #restoreDelivered}. */
+    static JSONObject delivered(String thread) throws Exception { synchronized(DELIVERY) {
+        JSONObject state=session(thread),saved=new JSONObject();
+        for(String key:new String[]{"base","prefixHash","current"})if(state.has(key))saved.put(key,state.get(key));
+        return saved;
+    } }
+    /**
+     * The messages prepared for an agy prompt never reached the agent (its prompt was not delivered):
+     * the next prepare diffs against [before] again, under a new revision. Receipts stay as written.
+     */
+    static void restoreDelivered(String thread,JSONObject before) throws Exception { synchronized(DELIVERY) {
+        JSONObject state=session(thread);
+        for(String key:new String[]{"base","prefixHash","current"}){if(before.has(key))state.put(key,before.get(key));else state.remove(key);}
+        state.remove("pending");
+        store().state(thread,state);
+    } }
+    /**
+     * The runtime holds none of what it was told (a new agy ACP session replaced a lost one): the next
+     * prepare sends the background and the whole context again. Revisions keep counting up.
+     */
+    static void forgetDelivered(String thread) throws Exception { restoreDelivered(thread,new JSONObject()); }
     static void turnStarted(String thread,String turn,String task) throws Exception {
         JSONObject state=store().state(thread);
         store().append(thread,new JSONObject().put("kind","turn").put("phase","started")
@@ -237,9 +341,10 @@ final class HarnessContext {
         }
         if(record!=null)store().append(thread,record);
     }
-    static JSONObject read(String thread) throws Exception {
+    static JSONObject read(String thread) throws Exception { return read(thread,"Codex App Server 0.161.0"); }
+    static JSONObject read(String thread,String runtime) throws Exception {
         JSONObject result=new JSONObject().put("schema","taku.harness.inspect/1")
-                .put("runtimeSystemPromptVisible",false).put("runtime","Codex App Server 0.161.0")
+                .put("runtimeSystemPromptVisible",false).put("runtime",runtime)
                 .put("cachePolicy","Stable context is fixed; dynamic context is appended. Upstream caching can only be confirmed by actual usage.")
                 .put("causalityBoundary","Associations between context and tools are not proof of causality inside the model.");
         if(!thread.matches("[a-f0-9-]{36}"))return result.put("modules",HarnessCatalog.modules()).put("events",new JSONArray());

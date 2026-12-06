@@ -27,7 +27,6 @@
  <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
  <queries><package android:name="org.agentos.agent"/><package android:name="org.agentos.surfaces"/><package android:name="org.agentos.memory"/><package android:name="org.agentos.audio"/><intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent><intent><action android:name="android.speech.RecognitionService"/></intent></queries>
  <application android:label="Taku System Assistant" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:usesCleartextTraffic="false" android:networkSecurityConfig="@xml/panel_network_security">
-  <service android:name=".MagpieSettingsObserverService" android:exported="true" android:permission="android.permission.DUMP"/>
   <service android:name=".ConversationQuestionCardsService" android:exported="true" android:permission="org.agentos.permission.AGENT_CLIENT"/>
   <service android:name=".WorkspaceFloatService" android:exported="false"/>
   <receiver android:name=".TaskNotificationReceiver" android:exported="true" android:permission="android.permission.DUMP"/>
@@ -61,14 +60,6 @@
   <provider android:name=".SystemAiProvider" android:authorities="org.agentos.ai" android:exported="true"/>
   <!-- Notification AI actions: SystemUI and UID 0/1000/2000 only (checked in call); posting apps need taku.agent.invoke. -->
   <provider android:name=".AgentActionProvider" android:authorities="org.agentos.assistant.agent-actions" android:exported="true"/>
-  <activity android:name=".TakuAccountCallbackActivity" android:exported="true" android:launchMode="singleTask" android:noHistory="true" android:excludeFromRecents="true" android:theme="@android:style/Theme.NoDisplay">
-   <intent-filter>
-    <action android:name="android.intent.action.VIEW"/>
-    <category android:name="android.intent.category.DEFAULT"/>
-    <category android:name="android.intent.category.BROWSABLE"/>
-    <data android:scheme="taku-account" android:host="auth" android:path="/callback"/>
-   </intent-filter>
-  </activity>
   <activity android:name=".SystemAiActivity" android:exported="true" android:theme="@android:style/Theme.NoDisplay">
    <intent-filter android:priority="-1">
     <action android:name="org.agentos.action.AI_SETTINGS"/>

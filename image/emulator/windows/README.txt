@@ -37,6 +37,6 @@ images.json lists "omittedArm64OnlyModules". Those components ship ARM64-only na
 are not in the x86_64 image yet:
   - Google services/apps (no Play Store, GMS or Pixel Weather)
   - Taku audio engine and speech models (no Live Talk, voice input or translation)
-  - On-device Codex and Magpie runtimes (agent tasks that need them cannot run on-device)
+  - On-device Codex runtime (agent tasks that need it cannot run on-device)
 The Taku framework, SystemUI island, home/assistant, lock screen, Taku Surf and the Agent app
 are included. SHA256SUMS lists the hash of every file in this folder.

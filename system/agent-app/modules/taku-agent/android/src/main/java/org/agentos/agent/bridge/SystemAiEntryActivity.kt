@@ -8,7 +8,7 @@ import android.widget.Toast
 
 /**
  * The Settings tile and `org.agentos.action.AI_SETTINGS`. A caller may name one page of the
- * settings in the `section` extra: `connection`, `account`, `usage`, `jev` or `routing`.
+ * settings in the `section` extra: `connection` or `account`.
  */
 class SystemAiEntryActivity : Activity() {
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -25,6 +25,6 @@ class SystemAiEntryActivity : Activity() {
   }
 
   private companion object {
-    val SECTIONS = setOf("connection", "account", "usage", "jev", "routing")
+    val SECTIONS = setOf("connection", "account")
   }
 }

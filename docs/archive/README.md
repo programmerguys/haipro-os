@@ -34,3 +34,6 @@ This directory preserves dated point-in-time acceptance reports, engineering inv
 - [rn-markdown-streaming-mini-2026-10-29.md](rn-markdown-streaming-mini-2026-10-29.md)
 - [rn-ui-polish-2026-10-29.md](rn-ui-polish-2026-10-29.md)
 - [security-review-2026-11-30.md](security-review-2026-11-30.md)
+- [security-hardening-audit-2026-12-03.md](security-hardening-audit-2026-12-03.md)
+- [security-hardening-todo-2026-12-03.md](security-hardening-todo-2026-12-03.md)
+- [taku-account-integration-spec.md](taku-account-integration-spec.md) (Taku credits fallback; removed with the local model gateway)

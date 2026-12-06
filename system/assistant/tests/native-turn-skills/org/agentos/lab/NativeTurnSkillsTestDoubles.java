@@ -33,6 +33,8 @@ final class ModelConnection {
                 "--runtime", TaskBroker.ROOT.getPath());
     }
     static boolean local() { return false; }
+    static boolean agyDefault() { return false; }
+    static String codexModel() { return "fixture"; }
     static JSONObject settings() { return new JSONObject().put("model", "fixture"); }
     static JSONObject read() { throw new AssertionError("Model settings are outside this test"); }
 }
@@ -96,6 +98,12 @@ final class NativeBridge {
     static JSONArray toolDefinitions() { return new JSONArray(); }
     static String publicError(Exception error) { return error.getMessage(); }
     static void closed() { calls.clear(); inbox.clear(); }
+    interface Replies {
+        void nativeReply(Object id, JSONObject result) throws Exception;
+        void nativeReject(Object id) throws Exception;
+        default void abandoned(Object id) {}
+    }
+    static boolean agyOrUnknown(String thread) { return false; }
 }
 final class CleanupWork {
     static final class Held implements AutoCloseable {
@@ -148,6 +156,7 @@ final class AgentViews {
     static void interruptReply(String thread, String turn) {}
     static void event(JSONObject event) {}
     static void runtimeClosed() {}
+    static void runtimeClosed(java.util.function.Predicate<String> keep) {}
     static void save(JSONObject thread) { threads.put(thread.getString("id"), thread); }
     static void saveMetadata(JSONObject thread) { save(thread); }
     static void index() {}
@@ -156,6 +165,7 @@ final class AgentViews {
     static JSONObject panelCompletion(String thread, String turn) { return new JSONObject().put("replies", new JSONArray()); }
 }
 final class AgentAccount {
+    static void agyDirect(boolean ready, String message) {}
     static boolean refreshRequested;
     static void gateway(boolean ready, String message) {}
     static void read(JSONObject response) {}
@@ -193,3 +203,9 @@ final class ThreadActivity {
         throw new AssertionError("Thread activity is outside this fixture");
     }
 }
+final class AgyAcpChat {
+    static JSONObject control(String method, JSONObject params) { return null; }
+    static void restoreViews() {}
+    static void publishAccount() {}
+}
+final class AgyGemini { static JSONObject cached() { return null; } }

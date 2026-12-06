@@ -10,7 +10,6 @@
 | `sdk/` | General SDK and CLI. This layer has no third-party npm runtime dependencies |
 | `adapters/` | Android transport and Agent runtime adapters |
 | `adapters/codex-runtime/` | Codex Android launcher, runtime packaging and Taku transaction patch notes. See [runtime dependency](../adapters/codex-runtime/README.md) |
-| `adapters/magpie-runtime/` | On-phone model gateway, version pinning and background service. Connects to external model services |
 | `adapters/network-client/` | Optional FlClash proxy client packaging and checksum lock for personal builds (`TAKU_PREINSTALL_PERSONAL_PROXY`) |
 | `system/assistant/` | Native Home and Assistant backend, task service, gateway, settings, background display entry, Skills and Codex plugin management, preinstalled agent documentation |
 | `system/agent-app/` | React Native and Expo session UI, Taku Home, component gallery and plugin marketplace pages. Sessions come from the native runtime |

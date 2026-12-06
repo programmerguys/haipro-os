@@ -1,12 +1,11 @@
 /(system_ext|system/system_ext)/bin/taku-netguard                    u:object_r:taku_netguard_exec:s0
 /(system_ext|system/system_ext)/bin/taku-runtime-start               u:object_r:taku_runtime_exec:s0
-/(system_ext|system/system_ext)/bin/magpie                           u:object_r:taku_magpie_exec:s0
-/(system_ext|system/system_ext)/bin/taku-magpie-gate                 u:object_r:taku_magpie_exec:s0
 /(system_ext|system/system_ext)/bin/codex                            u:object_r:taku_codex_exec:s0
 /(system_ext|system/system_ext)/bin/codex-aarch64-unknown-linux-musl u:object_r:taku_codex_exec:s0
 /(system_ext|system/system_ext)/bin/codex-code-mode-host             u:object_r:taku_codex_exec:s0
 /data/local/agentos(/.*)?                                            u:object_r:taku_data_file:s0
-/data/local/agentos/magpie(/.*)?                                     u:object_r:taku_secret_file:s0
 /data/local/agentos/ai/credentials(/.*)?                             u:object_r:taku_secret_file:s0
 /data/local/agentos/private(/.*)?                                    u:object_r:taku_secret_file:s0
+/data/local/agentos/acp(/.*)?                                        u:object_r:taku_secret_file:s0
+/data/local/agentos/magpie(/.*)?                                     u:object_r:taku_secret_file:s0
 /(system_ext|system/system_ext)/bin/taku-display-migrate              u:object_r:taku_display_migrate_exec:s0

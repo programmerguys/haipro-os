@@ -61,7 +61,19 @@ public final class SessionRemovalsTest {
             String resourceId = resource.getString("resourceId"); cleaned.add(resourceId);
             if (resourceId.equals(badResource)) throw new IOException("resource cleanup failed");
         }
-        public void forget(Set<String> sessions) {}
+        final List<String> steps = new CopyOnWriteArrayList<>();
+        volatile int forgetFailures;
+        volatile SessionRemovals storeView;
+        public void forget(Set<String> sessions) throws Exception {
+            steps.add("forget");
+            if (forgetFailures > 0) { forgetFailures--; throw new IOException("projection not deleted"); }
+        }
+        @Override public void finished(Set<String> sessions) {
+            // The completion is already durable when the final step runs.
+            SessionRemovals view = storeView;
+            try { steps.add("finished:" + (view != null && view.query(id(1), "").getBoolean("completed"))); }
+            catch (Exception e) { steps.add("finished:error"); }
+        }
     }
     static SessionRemovals store(Path path, Fake fake, AtomicLong clock) throws Exception {
         return new SessionRemovals(path.toFile(), fake, message -> {}, clock::get, 70, 30_000, false);
@@ -389,6 +401,25 @@ public final class SessionRemovalsTest {
         commandTimeoutInsideWorker(); overlappingFamilies(); corruptAndFailedPersistence();
         archivedGoalRevalidation();
         emptySessions();
+        finalStepAfterCompletion();
         System.out.println("SessionRemovalsTest: " + checks + " checks passed (real durable coordinator, locks and child processes)");
+    }
+
+    /**
+     * The binding a retry needs (which runtime owns the session) is dropped only after completion is
+     * durable: a failed cleanup step retries with it intact, and finished() runs once, after completion.
+     */
+    static void finalStepAfterCompletion() throws Exception {
+        Path path = Files.createTempDirectory("removal-final-step"); Fake fake = new Fake(); AtomicLong clock = new AtomicLong(1_000);
+        fake.forgetFailures = 1;
+        try (SessionRemovals store = store(path, fake, clock)) {
+            fake.storeView = store;
+            store.submit(id(1), "delete"); cycle(store);
+            check(!store.query(id(1), "").getBoolean("completed") && !fake.steps.contains("finished:true") && !fake.steps.contains("finished:false"),
+                    "a failed cleanup step leaves the removal incomplete and the final step not run: " + fake.steps);
+            clock.addAndGet(30_000); cycle(store);
+            check(store.query(id(1), "").getBoolean("completed"), "the retry completes the removal");
+            check(fake.steps.equals(List.of("forget", "forget", "finished:true")), "finished runs once, after completion is recorded: " + fake.steps);
+        }
     }
 }

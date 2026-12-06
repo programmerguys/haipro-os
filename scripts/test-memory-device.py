@@ -108,7 +108,7 @@ elif args.phase=='finish':
  assert any(word in evidence['body'] for word in stage['expected'])
  tool_calls=[{key:item.get(key) for key in ['namespace','tool','arguments','status','success']} for item in calls]
  save('live-acceptance.json',dict(stage,passed=True,taskId=r['task_id'],threadId=info['threadId'],agentModel=info['model'],agentReply=reply,realMemoryToolCall=True,toolCalls=tool_calls,unsentInputExcludedFromAgent=True,exactlyOneTask=True,duplicateConsentSuppressed=True,readOnly=True,screenshotAttached=False,physicalDevice=False,fullRom=False,coldBoot=False))
- print('Real Magpie, automatic memory, UI consent and native Agent tool loop passed',flush=True)
+ print('Real Gemini (agy), automatic memory, UI consent and native Agent tool loop passed',flush=True)
 elif args.phase=='ui':
  stage=json.loads((OUT/'live-stage.json').read_text())
  def ui():

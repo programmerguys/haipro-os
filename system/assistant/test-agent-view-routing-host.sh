@@ -14,8 +14,10 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/NativeBridge.java \
  system/assistant/broker/org/agentos/lab/TurnStep.java \
  system/assistant/broker/org/agentos/lab/ImeReplyError.java \
- system/assistant/broker/org/agentos/lab/MagpieGatewayAuth.java \
  system/assistant/broker/org/agentos/lab/AgyGemini.java \
+ system/assistant/broker/org/agentos/lab/AgyAcpRuntime.java \
+ system/assistant/broker/org/agentos/lab/AgyAcpSessions.java \
+ system/assistant/tests/native-routing/org/agentos/lab/AgyAcpChatTestDouble.java \
  system/assistant/broker/org/agentos/lab/AgyAcpPolicy.java \
  system/assistant/broker/org/agentos/lab/SystemAiSettings.java \
  system/assistant/broker/org/agentos/lab/AiPolicy.java \
@@ -44,7 +46,6 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/WorkspaceAdmissions.java \
  system/assistant/broker/org/agentos/lab/PhoneConfirmation.java \
  system/assistant/broker/org/agentos/lab/PhoneAskUser.java \
- system/assistant/broker/org/agentos/lab/TakuProxyRelay.java \
  system/assistant/broker/org/agentos/lab/PhoneSubAgents.java \
  system/assistant/broker/org/agentos/lab/AgentViewProjection.java \
  system/assistant/broker/org/agentos/lab/AgentSessionReducer.java \
@@ -60,10 +61,15 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/tests/main-reply/android/system/Os.java \
  system/assistant/tests/org/agentos/lab/ThreadListOrderTest.java \
  system/assistant/tests/org/agentos/lab/AgentViewProjectionTest.java \
- system/assistant/tests/agent-view-routing/org/agentos/lab/AgentViewRoutingHostTest.java
+ system/assistant/tests/agent-view-routing/org/agentos/lab/AgentViewRoutingHostTest.java \
+ system/assistant/broker/org/agentos/lab/ComposerInput.java \
+ system/assistant/tests/agy-acp/org/agentos/lab/FakeAcpAgent.java \
+ system/assistant/tests/agy-acp/org/agentos/lab/Pipe.java \
+ system/assistant/tests/agent-view-routing/org/agentos/lab/AgyAcpProjectionTest.java
 task_classpath="$task_out/classes:$task_json:$KOTLIN_LIB/kotlin-stdlib.jar:$ANDROID_JAR"
 "$JDK/bin/java" -Dmain.reply.test.root="$task_out/state" -cp "$task_classpath" \
  org.agentos.lab.AgentViewRoutingHostTest "$@"
 "$JDK/bin/java" -cp "$task_classpath" org.agentos.lab.AgentViewProjectionTest
+"$JDK/bin/java" -Dmain.reply.test.root="$task_out/agy-state" -cp "$task_classpath" org.agentos.lab.AgyAcpProjectionTest
 
 "$JDK/bin/java" -cp "$task_classpath" org.agentos.lab.ThreadListOrderTest

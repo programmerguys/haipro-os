@@ -13,19 +13,19 @@ assert sh('id','-u')=='0' and sh('getprop','sys.boot_completed')=='1'
 assert sh('getenforce')=='Enforcing','This acceptance keeps SELinux enforcing'
 stage='/data/local/agentos/components/system-ai/'+datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
 sh('mkdir','-p',stage);sh('chmod','700',stage)
-for local,name in [(root/'system/assistant/out/task-broker.jar','task-broker.jar'),(root/'adapters/magpie-runtime/magpie','magpie')]:
- command('push',str(local),stage+'/'+name);sh('chmod','755' if name=='magpie' else '444',stage+'/'+name);sh('chcon','u:object_r:system_file:s0',stage+'/'+name)
+for local,name in [(root/'system/assistant/out/task-broker.jar','task-broker.jar')]:
+ command('push',str(local),stage+'/'+name);sh('chmod','444',stage+'/'+name);sh('chcon','u:object_r:system_file:s0',stage+'/'+name)
 mounts=sh('cat','/proc/self/mountinfo').splitlines()
-targets={'task-broker.jar':'/system_ext/framework/agentos-task-broker.jar','magpie':'/system_ext/bin/magpie'}
+targets={'task-broker.jar':'/system_ext/framework/agentos-task-broker.jar'}
 for target in targets.values():
  for line in mounts:
   fields=line.split()
   if len(fields)>4 and fields[4]==target:assert 'agentos/components/' in fields[3],'Refusing to replace another worktree runtime mount'
-sh('stop','taku_broker');sh('stop','taku_magpie')
+sh('stop','taku_broker')
 for name,target in targets.items():
  if any(len(l.split())>4 and l.split()[4]==target for l in mounts):sh('umount',target)
  sh('mount','--bind',stage+'/'+name,target)
-sh('mount','-o','remount,bind,suid','/system_ext/bin/magpie');sh('start','taku_magpie');sh('start','taku_broker')
+sh('start','taku_broker')
 apps={'org.agentos.assistant':root/'system/assistant/out/AgentOSAssistant.apk','org.agentos.memory':root/'system/memory/out/TakuMemory.apk','org.agentos.memorytests':root/'system/memory/out/tests/TakuMemoryTests.apk'}
 report={'serial':a.serial,'deployment':'temporary development bind mounts plus APK updates','rebootPersistentRuntime':False,'selinux':sh('getenforce'),'apps':{}}
 for pkg,path in apps.items():
@@ -38,6 +38,6 @@ while time.monotonic()<deadline:
   if state.get('connected') and state.get('models'):break
  except Exception:pass
  time.sleep(.4)
-assert state.get('connected') and state.get('models'),'Root positive-control model directory must work before any denial tests'
-report.update(rootGatewayPositiveControl=True,modelCount=len(state['models']),brokerSha256=sh('sha256sum',targets['task-broker.jar']).split()[0],wrapperSha256=sh('sha256sum',targets['magpie']).split()[0],gatewayRules=sh('iptables','-S','taku_ai').splitlines())
-(out/'deployment.json').write_text(json.dumps(report,ensure_ascii=False,indent=2)+'\n');print('PASS root gateway positive control; system AI runtime ready',flush=True)
+assert state.get('connected') and state.get('models'),'Root positive control: Gemini (agy) must be signed in with a model catalog before any denial tests'
+report.update(rootPositiveControl=True,modelCount=len(state['models']),brokerSha256=sh('sha256sum',targets['task-broker.jar']).split()[0])
+(out/'deployment.json').write_text(json.dumps(report,ensure_ascii=False,indent=2)+'\n');print('PASS root positive control; system AI runtime (agy) ready',flush=True)

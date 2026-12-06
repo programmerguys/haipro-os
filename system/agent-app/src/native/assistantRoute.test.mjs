@@ -20,7 +20,8 @@ test('other assistant links keep their own destinations and validated parameters
   const threadId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
   const lease = `threadId=${threadId}&screenKey=task-1234567890abcdef1234&generation=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb`;
   assert.equal(open('taku-agent:///'), '/');
-  assert.equal(open('taku-agent:///system-ai?section=usage'), '/system-ai?section=usage');
+  assert.equal(open('taku-agent:///system-ai?section=account'), '/system-ai?section=account');
+  assert.equal(open('taku-agent:///system-ai?section=routing'), '/system-ai', 'model groups are gone');
   assert.equal(open('taku-agent:///system-ai?section=constructor'), '/system-ai');
   assert.equal(open(`taku-agent:///workspaces?${lease}`), `/workspaces?${lease}`);
   assert.equal(open('taku-agent://plugin-market'), '/plugin-market');

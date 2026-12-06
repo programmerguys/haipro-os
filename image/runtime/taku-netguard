@@ -72,7 +72,6 @@ parse_proxy_port() {
     esac
 }
 
-agent_uid=$(resolve_system_uid org.agentos.agent)
 clash_uid=$(resolve_system_uid com.follow.clash)
 proxy_ports=""
 case "$clash_uid" in
@@ -111,34 +110,10 @@ install_loopback_guards() {
     "$ipt" -w 2 -A oem_taku_ai -m owner --uid-owner 0 -j RETURN
     "$ipt" -w 2 -A oem_taku_ai -m owner --uid-owner 1000 -j RETURN
     "$ipt" -w 2 -A oem_taku_ai -p tcp -j REJECT --reject-with tcp-reset
-    "$ipt" -w 2 -C OUTPUT -o lo -p tcp --dport 3425 -j oem_taku_ai 2>/dev/null || \
-        "$ipt" -w 2 -I OUTPUT -o lo -p tcp --dport 3425 -j oem_taku_ai
-    "$ipt" -w 2 -C OUTPUT -o lo -p tcp --dport 3426 -j oem_taku_ai 2>/dev/null || \
-        "$ipt" -w 2 -I OUTPUT -o lo -p tcp --dport 3426 -j oem_taku_ai
-    "$ipt" -w 2 -C OUTPUT -o lo -p tcp --dport 3428 -j oem_taku_ai 2>/dev/null || \
-        "$ipt" -w 2 -I OUTPUT -o lo -p tcp --dport 3428 -j oem_taku_ai
-
-    # Magpie's unauthenticated internal loopback listener (127.0.0.1:3427) is reachable ONLY
-    # by taku-magpie-gate inside taku_magpie (UID 1000, primary GID 2950) and root.
-    "$ipt" -w 2 -N oem_taku_ai_internal 2>/dev/null || true
-    "$ipt" -w 2 -F oem_taku_ai_internal
-    "$ipt" -w 2 -A oem_taku_ai_internal -m owner --uid-owner 0 -j RETURN
-    "$ipt" -w 2 -A oem_taku_ai_internal -m owner --uid-owner 1000 --gid-owner 2950 -j RETURN
-    "$ipt" -w 2 -A oem_taku_ai_internal -p tcp -j REJECT --reject-with tcp-reset
-    "$ipt" -w 2 -C OUTPUT -o lo -p tcp --dport 3427 -j oem_taku_ai_internal 2>/dev/null || \
-        "$ipt" -w 2 -I OUTPUT -o lo -p tcp --dport 3427 -j oem_taku_ai_internal
-
-    "$ipt" -w 2 -N oem_taku_ai_web 2>/dev/null || true
-    "$ipt" -w 2 -F oem_taku_ai_web
-    "$ipt" -w 2 -A oem_taku_ai_web -m owner --uid-owner 0 -j RETURN
-    "$ipt" -w 2 -A oem_taku_ai_web -m owner --uid-owner 1000 -j RETURN
-    case "$agent_uid" in
-        1[0-9][0-9][0-9][0-9]|[2-9][0-9][0-9][0-9][0-9]|[1-9][0-9][0-9][0-9][0-9][0-9]*)
-            "$ipt" -w 2 -A oem_taku_ai_web -m owner --uid-owner "$agent_uid" -j RETURN ;;
-    esac
-    "$ipt" -w 2 -A oem_taku_ai_web -p tcp -j REJECT --reject-with tcp-reset
-    "$ipt" -w 2 -C OUTPUT -o lo -p tcp --dport 3430 -j oem_taku_ai_web 2>/dev/null || \
-        "$ipt" -w 2 -I OUTPUT -o lo -p tcp --dport 3430 -j oem_taku_ai_web
+    for port in 3426 3428; do
+        "$ipt" -w 2 -C OUTPUT -o lo -p tcp --dport "$port" -j oem_taku_ai 2>/dev/null || \
+            "$ipt" -w 2 -I OUTPUT -o lo -p tcp --dport "$port" -j oem_taku_ai
+    done
 
     "$ipt" -w 2 -N oem_taku_dns 2>/dev/null || true
     "$ipt" -w 2 -F oem_taku_dns
@@ -151,17 +126,7 @@ install_loopback_guards() {
     done
 
     # Listener identity guards on loopback service ports prevent unauthorized UIDs from
-    # squatting or hijacking SYN-ACK source sockets on Magpie and Broker ports.
-    "$ipt" -w 2 -N oem_taku_magpie_srv 2>/dev/null || true
-    "$ipt" -w 2 -F oem_taku_magpie_srv
-    "$ipt" -w 2 -A oem_taku_magpie_srv -m owner --uid-owner 0 -j RETURN
-    "$ipt" -w 2 -A oem_taku_magpie_srv -m owner --uid-owner 1000 --gid-owner 2950 -j RETURN
-    "$ipt" -w 2 -A oem_taku_magpie_srv -p tcp -m owner --uid-owner 1-4294967294 -j REJECT --reject-with tcp-reset
-    for port in 3425 3427 3430; do
-        "$ipt" -w 2 -C OUTPUT -o lo -p tcp --sport "$port" -j oem_taku_magpie_srv 2>/dev/null || \
-            "$ipt" -w 2 -I OUTPUT -o lo -p tcp --sport "$port" -j oem_taku_magpie_srv
-    done
-
+    # squatting or hijacking SYN-ACK source sockets on Broker ports.
     "$ipt" -w 2 -N oem_taku_broker_srv 2>/dev/null || true
     "$ipt" -w 2 -F oem_taku_broker_srv
     "$ipt" -w 2 -A oem_taku_broker_srv -m owner --uid-owner 0 -j RETURN

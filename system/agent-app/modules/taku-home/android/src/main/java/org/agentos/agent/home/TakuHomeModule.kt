@@ -73,13 +73,13 @@ class TakuHomeModule : Module() {
     }
 
     /**
-     * Reopens the Jev or Fal setup page (Figma 2-3 / 2-5) from the chat: a GUI card Jev could not
-     * compose, or dictation that needs a fal key. Answers `{ok}` or `{ok:false, code}`.
+     * Reopens the Gemini sign-in page or the Fal key page (Figma 2-5) from the chat: something that
+     * needs Gemini signed in, or dictation that needs a fal key. Answers `{ok}` or `{ok:false, code}`.
      */
     Function("openAiSetup") { service: String ->
       try {
         val target = org.agentos.agent.home.onboarding.OnboardingService.parse(service)
-          ?: throw org.agentos.agent.home.onboarding.OnboardingException("INVALID_SERVICE", "service must be jev or fal")
+          ?: throw org.agentos.agent.home.onboarding.OnboardingException("INVALID_SERVICE", "service must be gemini or fal")
         org.agentos.agent.home.onboarding.ServiceSetup.open(context, target)
         JSONObject().put("ok", true).toString()
       } catch (e: org.agentos.agent.home.onboarding.OnboardingException) {

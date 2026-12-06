@@ -386,11 +386,11 @@ open Feed page and publish only after validation and successful storage. Generat
 does not execute declared actions. The caller does not prepare providers or retry;
 model unavailability returns an error and creates no placeholder card.
 
-The description route requires Magpie running on Android and a usable authenticated
-model in its catalog. It does not depend on the computer's Magpie. A connected service
-with an empty catalog cannot generate a card. Connect a provider or subscription in
-Taku AI's model-service management page, then bind a text-capable routing group to
-`agent-ui.text`. See the [Android Magpie guide](../../../../adapters/magpie-runtime/README.md).
+The description route runs on Gemini through the Antigravity CLI (`agy acp`) that the
+broker runs on the phone with the user's Google subscription. It does not depend on the
+computer. Sign in to Gemini under Taku AI's Accounts page (or the Home onboarding card)
+first; the `agent-ui.text` scene follows the default Gemini model unless Taku AI binds
+it to another Gemini model.
 
 The compact request must fit 96,000 UTF-8 bytes. Descriptions allow at most 16,000
 UTF-16 units; bodies allow at most 96 elements. Invalid bodies return `INVALID_SPEC`,

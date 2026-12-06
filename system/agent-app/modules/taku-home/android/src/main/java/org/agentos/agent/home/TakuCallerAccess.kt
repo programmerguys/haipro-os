@@ -19,7 +19,7 @@ internal object TakuCallerAccess {
 
   /**
    * Root, system, ADB shell, this app, and platform-signed components: the callers that may
-   * handle credentials (a ChatGPT device code, an API key). A third-party app is never trusted,
+   * handle credentials (a Google sign-in page or code, an API key). A third-party app is never trusted,
    * whatever the Permission Center grants it.
    */
   fun isTrusted(context: Context, callerUid: Int): Boolean {

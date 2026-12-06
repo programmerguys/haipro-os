@@ -71,11 +71,11 @@ public final class OpenAccessProbe extends Instrumentation {
                 }
                 for (String method : new String[]{"composer/submit", "composer/write", "composer/options/write",
                         "composer/plugin/add", "composer/plugin/remove",
-                        "requests/respond", "requests/submit", "requests/cancel", "accounts/saveKey",
-                        "accounts/removeKey", "accounts/login", "accounts/openMagpie", "accounts/cancel",
-                        "accounts/refresh", "manageSystemAi", "setSystemAi", "bindSystemAi", "bindSystemAiModel",
-                        "reorderSystemAi", "restoreSystemAi", "deleteSystemAiGroup", "skills/community/install",
-                        "jev/status", "jev/connect", "jev/enable", "account/login/start", "account/login/cancel",
+                        "requests/respond", "requests/submit", "requests/cancel",
+                        "accounts/refresh", "accounts/agySignIn", "accounts/agyCode", "accounts/agyUse",
+                        "manageSystemAi", "setSystemAi", "bindSystemAiModel",
+                        "restoreSystemAi", "skills/community/install",
+                        "jev/status", "jev/enable",
                         "capture/read", "capture/request", "capture/accept", "capture/dismiss",
                         "capture/openConversation", "interrupt", "cancelQueued", "readTaskDetail"}) {
                     // Permission must be checked before parsing even malformed inputs.

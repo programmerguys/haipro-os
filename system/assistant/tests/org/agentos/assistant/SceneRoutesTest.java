@@ -3,17 +3,19 @@ package org.agentos.assistant;
 import org.json.*;
 
 public final class SceneRoutesTest {
-    private static void check(boolean condition) { if (!condition) throw new AssertionError(); }
+    private static void check(boolean condition, String label) { if (!condition) throw new AssertionError(label); }
     public static void main(String[] args) throws Exception {
-        JSONObject c = new JSONObject().put("scenes", new JSONObject().put("jev", "group/old").put("memory.text", "group/text"))
-                .put("groups", new JSONArray().put(new JSONObject().put("id", "text").put("members", new JSONArray().put("chat/model"))));
-        check(SceneRoutes.bindUnified(c, "jev", "group/new", false).equals("group/old"));
-        check(SceneRoutes.bindUnified(c, "jev", "group/new", true).equals("group/new"));
-        check(c.getJSONObject("scenes").getString("memory.text").equals("group/text"));
-        check(SceneRoutes.bindUnified(c, "jev", "provider/decision", true).equals("group/route-jev"));
-        check(c.getJSONArray("groups").getJSONObject(1).getJSONArray("members").getString(0).equals("provider/decision"));
-        check(SceneRoutes.bindUnified(c, "jev", "provider/decision", true).equals("group/route-jev"));
-        check(SceneRoutes.bindUnified(c, "jev", "provider/other", true).equals("group/route-jev-2"));
-        System.out.println("PASS SceneRoutesTest: unified bindings preserve other scenes and reuse groups");
+        JSONObject c = new JSONObject().put("scenes", new JSONObject().put("jev", "gemini-4-neon").put("memory.text", "group/text"))
+                .put("groups", new JSONArray().put(new JSONObject().put("id", "text")));
+        check(SceneRoutes.bind(c, "jev", "gemini-3.8-flash", false).equals("gemini-4-neon"), "an existing binding is kept without overwrite");
+        check(SceneRoutes.bind(c, "jev", "gemini-3.8-flash", true).equals("gemini-3.8-flash"), "overwrite rebinds");
+        check(!c.getJSONObject("scenes").has("memory.text"), "older routing values are dropped");
+        check(!c.has("groups") && c.getInt("version") == 2, "the shared value keeps only scenes");
+        check(SceneRoutes.scene(c.toString(), "jev").equals("gemini-3.8-flash"), "reads the bound model");
+        check(SceneRoutes.scene("{\"scenes\":{\"screen\":\"group/vision\"}}", "screen").isEmpty(), "a routing group reads as unbound");
+        check(SceneRoutes.scene(null, "screen").isEmpty(), "no configuration reads as unbound");
+        try { SceneRoutes.bind(c, "jev", "group/x", true); throw new AssertionError("group accepted"); }
+        catch (IllegalArgumentException expected) { }
+        System.out.println("PASS SceneRoutesTest: scenes bind Gemini models and keep other scenes");
     }
 }

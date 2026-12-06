@@ -411,19 +411,28 @@ internal class AgentViews {
         }
 
         @JvmStatic
-        fun runtimeClosed() {
+        fun runtimeClosed() = runtimeClosed { false }
+
+        /**
+         * Codex went away: its conversations' projections are dropped and their open replies end as
+         * RUNTIME_LOST. Conversations [keep] names (direct agy ones) do not run on Codex: their
+         * projection, live turn and reply state stay exactly as they are.
+         */
+        @JvmStatic
+        fun runtimeClosed(keep: java.util.function.Predicate<String>) {
             synchronized(AgentViews::class.java) {
                 for ((id, session) in replies) {
+                    if (keep.test(id)) continue
                     val turns = rawThreads[id]?.optJSONArray("turns") ?: continue
                     for (i in 0 until turns.length()) session.interrupt(turns.getJSONObject(i).getString("id"), "RUNTIME_LOST")
                     refreshReplies(id, session)
                 }
                 try { events.reset() } catch (ignored: Exception) { }
-                replies.clear()
-                rawThreads.clear()
-                liveThreads.clear()
-                threads.clear()
-                checkpoints.clear()
+                replies.keys.removeIf { !keep.test(it) }
+                rawThreads.keys.removeIf { !keep.test(it) }
+                liveThreads.removeIf { !keep.test(it) }
+                synchronized(threads) { threads.keys.removeIf { !keep.test(it) } }
+                checkpoints.keys.removeIf { !keep.test(it) }
             }
         }
 

@@ -53,7 +53,7 @@ Taku OS 基于 Android 17 构建，兼容常见 Android 应用。你可以接入
 **在模拟器中体验**
 
 - **Apple Silicon Mac（M1+）或 ARM64 Linux（KVM）：** [下载 ARM64 模拟器镜像](https://github.com/Taku-OS/taku-os/releases/latest/download/TakuOS-emulator-arm64-images.tar.gz)（[SHA-256](https://github.com/Taku-OS/taku-os/releases/latest/download/TakuOS-emulator-arm64-images.tar.gz.sha256)），参考[模拟器指南](https://docs.taku.ai/zh/os/install/emulator/)。
-- **Windows x86_64（预览版）：** [下载 Windows x86_64 模拟器预览版](https://github.com/Taku-OS/taku-os/releases/tag/emulator-x86_64-202612030738)（注：x86_64 预览版不包含 GMS、输入法、音频引擎和设备端 Codex/Magpie 等仅 ARM64 模块，详见 [image/emulator/README.md](image/emulator/README.md)，英文）。
+- **Windows x86_64（预览版）：** [下载 Windows x86_64 模拟器预览版](https://github.com/Taku-OS/taku-os/releases/tag/emulator-x86_64-202612030738)（注：x86_64 预览版不包含 GMS、输入法、音频引擎和设备端 Codex 等仅 ARM64 模块，详见 [image/emulator/README.md](image/emulator/README.md)，英文）。
 
 **30 秒本地体验 SDK（无需手机或模拟器）**
 
@@ -166,8 +166,8 @@ https://github.com/user-attachments/assets/405f5043-d434-43f2-9cd4-7b5eeee0f415
 flowchart TD
     Surfaces["交互入口层<br/>(Home / Feed、Agent UI、小组件、语音、镜像视图)"]
     TaskService["任务服务<br/>(统一队列与任务生命周期)"]
-    Runtime["设备端 Agent 运行时<br/>(Codex App Server)"]
-    Gateway["模型网关<br/>(ChatGPT / 本地 Magpie)"]
+    Runtime["设备端 Agent 运行时<br/>(agy acp，由任务服务启动)"]
+    Gateway["Gemini 订阅<br/>(Antigravity CLI 登录)"]
     CloudAPI["在线模型 API"]
     Android["Android 系统层<br/>(Shell、Binder、Framework、VirtualDisplayHost、硬件)"]
     SDK["CLI / SDK / 本地扩展<br/>(12 方法能力门面)"]
@@ -179,7 +179,7 @@ flowchart TD
     SDK --> Android
 ```
 
-所有交互入口共用同一套任务服务与生命周期。设备端运行时通过模型网关调用在线模型 API（需联网），同时直接调用 Android 系统工具、虚拟显示和硬件能力。完整组件边界与扩展契约见 [ARCHITECTURE.md](ARCHITECTURE.md)（英文）。
+所有交互入口共用同一套任务服务与生命周期。设备端运行时是 Google Antigravity CLI（`agy acp`），由任务服务启动，用用户自己的 Gemini 订阅调用在线模型（需联网），同时直接调用 Android 系统工具、虚拟显示和硬件能力。完整组件边界与扩展契约见 [ARCHITECTURE.md](ARCHITECTURE.md)（英文）。
 
 ---
 

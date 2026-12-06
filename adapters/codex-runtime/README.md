@@ -1,8 +1,8 @@
 # Codex device runtime adapter
 
-For current ROM release and device status, see [current status](../../docs/current-status.md). Historical 2026-10-19 baseline: Codex 0.161.0 passed scoped acceptance on the Android 16 ARM64 development emulator and physical Pixel 9 v44; see [native Pixel 9 client](../../docs/archive/native-codex-implementation-2026-10-15.md) and [Magpie acceptance](../../docs/reviews/magpie-runtime-2026-10-19/README.md).
+For current ROM release and device status, see [current status](../../docs/current-status.md). Historical 2026-10-19 baseline: Codex 0.161.0 passed scoped acceptance on the Android 16 ARM64 development emulator and physical Pixel 9 v44; see [native Pixel 9 client](../../docs/archive/native-codex-implementation-2026-10-15.md).
 
-This directory contains bootstrap and installation scripts and the Android launcher, with no embedded accounts, authentication caches, or program binaries. Codex is the current Agent runtime, managing native conversations, tools, approvals, and stopping. Integrated [Magpie](../magpie-runtime/README.md) is its model gateway, not another Agent runtime. Future runtime replacements must follow the [runtime contract](../runtime-contract.md) without creating another TaskBroker queue.
+This directory contains bootstrap and installation scripts and the Android launcher, with no embedded accounts, authentication caches, or program binaries. The current Agent runtime is agy (`agy acp`) on the user's Gemini subscription; Codex App Server stays only as the reader for conversations it already owns (native conversations, tools, approvals, and stopping for those threads). Future runtime replacements must follow the [runtime contract](../runtime-contract.md) without creating another TaskBroker queue.
 
 ```sh
 # Download and verify the pinned ARM64 runtime defined in image/runtime-assets.lock.json

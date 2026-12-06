@@ -59,13 +59,6 @@ Kotlin Team at JetBrains. Its upstream license and notice are packaged in the
 assistant APK and task-broker JAR from system/assistant/assets/licenses/Kotlin-*.
 https://github.com/JetBrains/kotlin
 
-Magpie 0.1.2204 is MIT licensed by Yetone. Its official Android ARM64 program
-is fetched by checksum into an ignored download cache and installed by the
-development image. See adapters/magpie-runtime/LICENSE and
-https://github.com/yetone/magpie/tree/v0.1.2204 . The MIT notice is installed
-at /system_ext/etc/magpie-LICENSE. Provider credentials are device data,
-never source files or image assets.
-
 The test-only Memory accessibility probe is licensed under LGPL-2.1-or-later.
 See LICENSES/LGPL-2.1-or-later.txt.
 

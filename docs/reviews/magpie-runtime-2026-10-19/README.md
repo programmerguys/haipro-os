@@ -8,7 +8,7 @@ Assistant settings add “Model connection” (translated), switching between ex
 
 Default selection is `deepseek/deepseek-flash`, reusing the user-authorized existing official DeepSeek configuration, without new accounts or desktop proxy. Current catalog display name: `DeepSeek-V4.1-Flash · DeepSeek`.
 
-Source responsibilities and pinned-version upgrades: [maintenance guide](../../../adapters/magpie-runtime/README.md). Device credentials are excluded; [acceptance.json](acceptance.json) records only versions, checksums, results, and model replies.
+Source responsibilities and pinned-version upgrades: maintenance guide (`adapters/magpie-runtime/README.md`, removed). Device credentials are excluded; [acceptance.json](acceptance.json) records only versions, checksums, results, and model replies.
 
 ## Actual verification
 

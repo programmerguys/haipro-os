@@ -40,7 +40,7 @@ Physical speaker output, representative language/number/pronunciation review, An
 
 ## S3: direct fal and media translation — in progress
 
-- Added Kotlin Kotoba WebSocket adapter using pinned OkHttp 4.12.0 / Okio 3.6.0. It reads the existing device BYOK through the UID/signature-verified root configuration socket. Credentials are absent from public snapshots/events; no host `.env.local`, relay, Magpie audio route or adb reverse is used.
+- Added Kotlin Kotoba WebSocket adapter using pinned OkHttp 4.12.0 / Okio 3.6.0. It reads the existing device BYOK through the UID/signature-verified root configuration socket. Credentials are absent from public snapshots/events; no host `.env.local`, relay, model-gateway audio route or adb reverse is used.
 - BYOK fal key/model changes advance audioRevision and notify the engine. Removing the provider revokes fal profiles only; changing a key preserves an established connection. Provider-removal isolation is covered by the small shared-runtime fixture; live deletion/replacement acceptance remains pending.
 - Added MEDIA_TRANSLATE to the native and JS request contract, with an explicit target package, language pair, caption/speech output and keep/replace mode. Implemented profiles are `fal-kotoba`, `fal-grok`, and `local-hybrid`; all three have passed a synthetic single-utterance device check. Kotoba voice/speed customization is explicitly rejected.
 - Media capture and model transport are separate Kotlin components. Capture selects target UID + MEDIA, without an opt-out override or microphone. Speech playback has an aggregate capacity including AudioTrack, bounded cloud bursts and sustained-backlog failure. Route restoration failure is represented as `restored=false`.

@@ -29,48 +29,36 @@ Home one-shot tasks retain structured-result schemas. Ordinary chat has the main
 
 Background restart does not automatically replay running tasks. Corrupt records stay in their original directory, isolated through `state.invalid.json` and `done=invalid-record`, without clearing task directories. Writes use temporary files, fsync, and atomic rename. Long history currently has a 2 MiB display/read limit and conversation-list requests cap at 100; pagination is absent, so unlimited history is not claimed.
 
-## Jev decision models and on-phone Magpie (v57, 2026-10-21)
+## Model runtime: agy and Gemini
 
-Jev and the main chat model share on-phone Magpie services, credentials, and routing management. Jev makes a lightweight judgment about the current page; only after the user taps a suggestion does the existing Codex Agent create a task, receive the original screenshot, and continue. Decision-model selection is separate and does not alter the main model or ChatGPT login.
+The assistant runs on Google's Antigravity CLI in its default ACP mode (`agy acp`) with the user's own Gemini subscription (connection mode `agy_acp`, default model `gemini-4-neon`). The Broker starts agy itself from a trusted path (`/system_ext/bin/agy`, else the root-only development copy `/data/local/agentos/acp/bin/agy`) with fixed command lines and speaks ACP over stdio; agy keeps its Google sign-in in the private profile `/data/local/agentos/acp/home`. There is no on-phone model gateway, provider list, routing group or API key for text and image models. Taku AI → Accounts and model services → **Gemini (Antigravity)** shows the agy version and models and signs agy in. The Broker's `modelConnection` op reads (`read`, `settings`) and selects (`select {model}`) the Gemini model.
+
+The Codex App Server code stays only as the reader for conversations it already owns; there is no user-facing ChatGPT/OpenAI selection.
+
+## Jev decisions
+
+Jev makes a lightweight judgment about the current page; only after the user taps a suggestion does the Agent create a task, receive the original screenshot, and continue. The Broker answers `decision` `{action:"decide", state, questions}` with Gemini through agy (JSON classification); there are no separate decision providers, models or keys.
 
 ```mermaid
 flowchart LR
     Invoke["Assistant invocation"] --> Input["Current page text / screenshot"]
-    Input --> Magpie["On-phone Magpie"]
-    Magpie --> Jev["Structured Jev decision"]
+    Input --> Gemini["Gemini via agy (Broker)"]
+    Gemini --> Jev["Structured Jev decision"]
     Jev --> Suggest["Suggestion card"]
-    Suggest -->|"User taps suggestion"| Agent["Original Codex Agent"]
+    Suggest -->|"User taps suggestion"| Agent["Agent task"]
 ```
 
-### Configuration and use
+The explicit development entry `org.agentos.assistant.TEST_JEV_SIMULATED_POWER` verifies one-shot invocation. The receiver requires `android.permission.DUMP`; tokens expire after 10 seconds. It neither intercepts the physical power key nor continuously watches the screen. After a suggestion appears, tap “See the plan” to submit it; no task exists before tapping, and one suggestion cannot submit twice.
 
-1. Open Assistant settings → **Jev decision model** → **Manage models and routes**, then add a service supporting Decisions, such as OpenRouter, in local Magpie. Reuse existing services/credentials; the Jev Router chat model in the main catalog is not a decision model.
-2. Return to Jev settings, select **Refresh decision models**, choose an actually listed decision model, then enable it. With no model, check service/catalog first; if a selected model disappears, report an error without silently switching.
-3. Optionally select **Test decision connection**. It sends only fixed synthetic text and incurs a small model usage amount, without current-page content or unsent drafts.
-4. The explicit development entry `org.agentos.assistant.TEST_JEV_SIMULATED_POWER` currently verifies one-shot invocation. The receiver requires `android.permission.DUMP`; tokens expire after 10 seconds. It neither intercepts the physical power key nor continuously watches the screen.
-5. After a suggestion appears, tap “See the plan” to submit to the original Agent. No task exists before tapping. At acceptance, recheck enablement, model selection, suggestion expiry, and conversation busy state; one suggestion cannot submit twice.
+Text models read Android AssistStructure text for **this invocation**, skipping passwords/disallowed Assist nodes and bounding traversal; absence of readable text fails explicitly. Screenshots/Assist data belong only to this invocation, not background historical collection. Original-conversation unsent text/attachments are neither attached to suggestion tasks nor cleared. Structured receipts contain model, input mode, and decision result, excluding credentials/original page text.
 
-Read the catalog through local `GET /v1/models` with `X-Magpie-Deciders: 1`, accepting only `kind: decision`; decisions use local `POST /v1/systemone`. UI neither directly requests OpenRouter nor saves another credential set. Decision requests have a separate IPC branch without occupying the main Codex RPC queue.
-
-### Page input and credential migration
-
-Send screenshots only when models declare image support. Text models read Android AssistStructure text for **this invocation**, skipping passwords/disallowed Assist nodes and bounding traversal; absence of readable text fails explicitly. HTTP success does not mean image understanding. Historical v57 testing used Magpie 0.1.1290 (current lock in `image/runtime-assets.lock.json` is `v0.1.2204`), which omitted input capabilities for some ordinary providers' decision catalogs; when capability metadata is absent, UI shows “Image capability unknown” and uses page text only, without guessing from model names. Acceptance still passes the original screenshot to the main Agent, whose model must support images too. Screenshots/Assist data belong only to this invocation, not background historical collection.
-
-During upgrade, the Android Keystore-encrypted old Jev key imports to Magpie through restricted in-memory IPC: reuse an existing service with the same OpenRouter key, otherwise add a new one without overwriting services. Broker rereads Magpie private storage to confirm persistence, then the app persists a migration marker and deletes the old copy. Failure keeps the encrypted original for retry. Multiple-model catalogs require explicit selection, without guessing upstream Jev IDs. Keys never enter task files, receipts, logs, source, APKs, or ROMs.
-
-Original-conversation unsent text/attachments are neither attached to suggestion tasks nor cleared. Structured receipts contain model, input mode, and decision result, excluding credentials/original page text.
-
-### Validation scope
-
-- See [Jev / Magpie acceptance](reviews/jev-magpie-2026-10-21/README.md) for v57 builds, protocol regression, and Android-emulator acceptance. Android tests use synthetic chats/explicitly labeled synthetic model responses while running real on-phone Magpie, Codex, Broker, and native UI; they do not establish real Jev quality. The subsequent [real flow](reviews/jev-magpie-live-2026-10-21/README.md) used existing credentials on the same-version emulator for Jev → Magpie → suggestion → original Agent; main model `gpt-6.1-sol` read dinner facts from the screenshot while drafts/attachments survived.
-- The old direct-connection version previously verified a real Jev suggestion-to-Agent flow on an emulator; that does not substitute for real-model acceptance of this gateway path.
-- v57 lacks same-version physical-device/full-ROM acceptance. Continuous listening, physical power key, automatic real-chat triggers, Memory, map launch, and restaurant booking are outside this delivery.
+Errors surfaced to apps: `AGY_NOT_INSTALLED`, `AGY_SIGN_IN_REQUIRED`, other `AGY_*` runtime codes, and `MODEL_UNAVAILABLE`. Historical Jev acceptance records under `docs/reviews/` describe an earlier gateway path and do not establish this runtime's quality.
 
 ## Context and extensions
 
 Screenshots are off by default. When enabled, Android supplies the original app view at assistant invocation and sending reuses it; it is neither a send-time live capture nor a background-screen view. Missing system screenshots fail explicitly and retain drafts instead of capturing the assistant itself. Screenshots are used only in local task context/authorized model requests, never source/ROM. Main-display foreground app and independent display ID are different context fields. Prefer stable system commands; GUI operations target independent displays only.
 
-Model/reasoning options come from the native Codex catalog. v55 adds “Model connection,” switching ChatGPT/on-phone Magpie and selecting Magpie models/routing groups. Codex still owns conversations, tools, approvals, and stopping; DeepSeek inference calls an online API. v56 adds management-page return navigation to the current conversation. Both were committed as `a547672` by 2026-10-19 and accepted on the emulator; see [device adapter](../adapters/magpie-runtime/README.md) and [acceptance](reviews/magpie-runtime-2026-10-19/README.md).
+Model options come from agy (the Gemini models the signed-in account offers). Gemini inference calls Google's online API; it is not offline inference on the phone. See the [runtime contract](../adapters/runtime-contract.md).
 
 On-phone account connection and native Harness/Skills panels provide context provenance, public-community skill installation, enable/disable, and conversation loading; see [Harness and Skills](agent-harness.md). Native questions, approvals, and MCP information requests are connected; v44 physical-device testing verified same-turn steering, question cards, goals, queues, and selected flows. The 168 methods cover protocol registration/UI routing, not execution acceptance of every service. Plugin-service installation, remote pairing, vendor attestation, and other services need separate validation; see [native-client boundaries](archive/native-codex-implementation-2026-10-15.md). Extensions continue using `spec/extensions.json` and versioned contracts, without copying registries or adding schedulers. Trusted local extensions are not a third-party sandbox.
 
