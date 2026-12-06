@@ -22,6 +22,7 @@ HaiPro OS 是基于开源 [Taku OS](https://github.com/Taku-OS/taku-os) 构建�
 | [`bridge/`](bridge/README.md) | Phase 2：Mac / Linux 远端节点参考桥接服务（纯标准库，HMAC 验签、任务白名单、异步回执） |
 | [`tests/test_node_bridge.py`](tests/test_node_bridge.py) | 桥接服务单元与 HTTP 端到端测试（含与手机端共享的 HMAC 向量） |
 | [`tests/test_node_bridge_events.py`](tests/test_node_bridge_events.py) | Phase 4：持久游标事件队列、签名拉取/写入、受控任务模板执行器测试 |
+| [`tests/test_node_bridge_sessions.py`](tests/test_node_bridge_sessions.py) | 跨端只读会话查阅：`sessions.list` / `sessions.read`（真子进程 mock 会话 CLI、来源文件规则、参数防注入、超时与退出码、64 KiB 应答上限、签名绑定请求） |
 | [`miniapps/focus-timer.html`](miniapps/focus-timer.html) | Phase 3：内置示例小工具（黑白极简专注计时器，用 `haipro.storage` 持久化记录） |
 | [`brief/`](brief/README.md) | Phase 3：晨间简报的可配置定义 `daily-brief.json` 与校验/渲染脚本 `brief.py` |
 | [`tests/test_daily_brief.py`](tests/test_daily_brief.py) | 晨间简报定义校验与绑定渲染测试 |

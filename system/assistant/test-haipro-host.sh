@@ -41,7 +41,7 @@ lab=system/assistant/broker/org/agentos/lab
  $lab/ProactiveCron.java $lab/ProactiveEventBus.java $lab/ProactiveEventContext.java $lab/ProactiveEventJobs.java \
  $lab/ProactiveEventSources.java $lab/DeviceContextGate.java $lab/OneTimeCodeFilter.java $lab/SensitiveAppPolicy.java \
  $lab/ProactiveEventStore.java $lab/ProactiveEvents.java \
- $lab/HaiproStateFile.java $lab/WorkItemStore.java $lab/HeartbeatEvaluator.java $lab/RemoteNodeBridge.java $lab/RemoteDelegateManager.java $lab/ConnectRelayTransport.java $lab/HaiproControl.java \
+ $lab/HaiproStateFile.java $lab/WorkItemStore.java $lab/HeartbeatEvaluator.java $lab/RemoteNodeBridge.java $lab/RemoteDelegateManager.java $lab/SessionDirectory.java $lab/ConnectRelayTransport.java $lab/HaiproControl.java \
  $lab/PersonalAssetStore.java $lab/PersonalContextInjector.java $lab/MiniAppStore.java $lab/OtaUpdateManager.java $lab/OtaSelfTest.java \
  $lab/AmbientEventStore.java $lab/AmbientEventHub.java $lab/SessionAutoTitle.java \
  system/assistant/src/org/agentos/assistant/CalendarEventWindow.java \
@@ -52,8 +52,9 @@ lab=system/assistant/broker/org/agentos/lab
  system/assistant/tests/org/agentos/lab/HaiproMiniAppsTest.java \
  system/assistant/tests/org/agentos/lab/HaiproOtaTest.java \
  system/assistant/tests/org/agentos/lab/HaiproDelegateTest.java \
+ system/assistant/tests/org/agentos/lab/HaiproSessionsTest.java \
  system/assistant/tests/org/agentos/lab/HaiproAmbientTest.java \
  system/assistant/tests/org/agentos/lab/HaiproAutoTitleTest.java
-for test in org.agentos.lab.HaiproWorkItemsTest org.agentos.lab.HaiproRemoteBridgeTest org.agentos.lab.HaiproConnectTest org.agentos.lab.HaiproAssetsTest org.agentos.lab.HaiproMiniAppsTest org.agentos.lab.HaiproOtaTest org.agentos.lab.HaiproDelegateTest org.agentos.lab.HaiproAmbientTest org.agentos.lab.HaiproAutoTitleTest; do
+for test in org.agentos.lab.HaiproWorkItemsTest org.agentos.lab.HaiproRemoteBridgeTest org.agentos.lab.HaiproConnectTest org.agentos.lab.HaiproAssetsTest org.agentos.lab.HaiproMiniAppsTest org.agentos.lab.HaiproOtaTest org.agentos.lab.HaiproDelegateTest org.agentos.lab.HaiproSessionsTest org.agentos.lab.HaiproAmbientTest org.agentos.lab.HaiproAutoTitleTest; do
   "$JDK/bin/java" -cp "$task_out/classes:$task_json" "$test"
 done

@@ -1,0 +1,417 @@
+package org.agentos.lab;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/**
+ * HaiPro read-only conversation lookup: `sessions/list` and `sessions/read` over this phone's chat projection
+ * (listing, keyword and content search, archived and deleted conversations, noise filtering, paging, truncation)
+ * and over two machines through signed synchronous calls (routing, default node, `scope:"all"` merging, an
+ * unreachable machine, forged or tampered answers, untrusted rows).
+ */
+public final class HaiproSessionsTest {
+    private static int checks;
+    static final String A = "aaaaaaaa-0000-4000-8000-0000000000a1", B = "bbbbbbbb-0000-4000-8000-0000000000b2",
+            C = "cccccccc-0000-4000-8000-0000000000c3", D = "dddddddd-0000-4000-8000-0000000000d4",
+            E = "eeeeeeee-0000-4000-8000-0000000000e5", H = "ffffffff-0000-4000-8000-0000000000f6";
+    static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
+    /** Test-only shared secrets (32+ characters); production secrets come from env or owner-only files. */
+    static final String HEX_DIGITS = "0123456789abcdef";
+    static final String MINI_SECRET = HEX_DIGITS + HEX_DIGITS, AIR_SECRET = new StringBuilder(MINI_SECRET).reverse().toString();
+    static final Map<String, String> ENV = Map.of("HAIPRO_NODE_MAC_MINI_SECRET", MINI_SECRET, "HAIPRO_NODE_MACBOOK_AIR_SECRET", AIR_SECRET,
+            "HAIPRO_NODE_LINUX_SECRET", MINI_SECRET);
+    static final AtomicLong clock = new AtomicLong(1_800_000_000_000L);
+    /** 2027-01-15 in seconds: the native runtime writes conversation times in seconds. */
+    static final long T = 1_800_000_000L;
+
+    static void check(boolean value, String reason) { checks++; if (!value) throw new AssertionError(reason); }
+
+    interface Action { void run() throws Exception; }
+
+    static void rejects(String code, Action action) throws Exception {
+        try { action.run(); }
+        catch (IllegalArgumentException | IllegalStateException | SecurityException | IOException expected) {
+            check(expected.getMessage() != null && expected.getMessage().startsWith(code), "Expected " + code + " but got " + expected.getMessage());
+            return;
+        }
+        throw new AssertionError("Expected rejection " + code);
+    }
+
+    static final class Memory implements ProactiveEventBus.Persistence {
+        JSONObject saved;
+        public JSONObject load() { return saved == null ? null : new JSONObject(saved.toString()); }
+        public void save(JSONObject state) { saved = new JSONObject(state.toString()); }
+    }
+
+    /** One Mac answering sessions.list / sessions.read the way haipro-node-bridge.py does: a signed RESPONSE bound to the request. */
+    static final class FakeMac {
+        final String id;
+        final byte[] secret;
+        final List<JSONObject> sessions = new ArrayList<>();
+        final Map<String, JSONArray> messages = new HashMap<>();
+        final List<JSONObject> requests = new ArrayList<>();
+        boolean tamper, mismatch, offline;
+
+        FakeMac(String id, String secret) { this.id = id; this.secret = secret.getBytes(StandardCharsets.UTF_8); }
+
+        RemoteNodeBridge.Response handle(String method, String path, Map<String, String> headers, byte[] body) throws Exception {
+            if (offline) throw new IOException("REMOTE_NODE_UNREACHABLE");
+            RemoteNodeBridge.verify(secret, headers.get("X-HaiPro-Timestamp"), headers.get("X-HaiPro-Signature"), method, path, body, clock.get());
+            JSONObject request = new JSONObject(new String(body, StandardCharsets.UTF_8));
+            JSONObject input = request.getJSONObject("input");
+            requests.add(new JSONObject().put("task", request.getString("task")).put("input", input));
+            JSONObject result;
+            switch (request.getString("task")) {
+                case "sessions.list" -> {
+                    JSONArray rows = new JSONArray();
+                    String query = input.optString("query").toLowerCase(java.util.Locale.ROOT);
+                    for (JSONObject row : sessions) {
+                        if (!input.optString("provider").isEmpty() && !input.getString("provider").equals(row.optString("provider"))) continue;
+                        if (!query.isEmpty() && !row.optString("title").toLowerCase(java.util.Locale.ROOT).contains(query)) continue;
+                        rows.put(new JSONObject(row.toString()));
+                    }
+                    result = new JSONObject().put("sessions", rows);
+                }
+                case "sessions.read" -> {
+                    JSONArray all = messages.get(input.getString("provider") + "/" + input.getString("sessionId"));
+                    if (all == null) return new RemoteNodeBridge.Response(404, "{\"error\":\"SESSION_NOT_FOUND\"}");
+                    int before = input.optInt("beforeSeq", Integer.MAX_VALUE), limit = input.getInt("limit");
+                    JSONArray page = new JSONArray();
+                    int end = 0;
+                    for (int i = 0; i < all.length(); i++) if (all.getJSONObject(i).optInt("seq", 0) < before) end = i + 1;
+                    int start = Math.max(0, end - limit);
+                    for (int i = start; i < end; i++) page.put(all.getJSONObject(i));
+                    result = new JSONObject().put("title", "Remote " + input.getString("sessionId")).put("messages", page).put("hasMore", start > 0);
+                }
+                default -> { return new RemoteNodeBridge.Response(403, "{\"error\":\"TASK_NOT_ALLOWED\"}"); }
+            }
+            String requestId = mismatch ? "rt_000000000000000000000000" : request.getString("taskId");
+            String payload = new JSONObject().put("node", id).put("requestId", requestId).put("task", request.getString("task")).put("result", result).toString();
+            String timestamp = Long.toString(clock.get() / 1000);
+            String signature = RemoteNodeBridge.signature(secret, timestamp, "RESPONSE", "/v1/tasks/dispatch", payload.getBytes(StandardCharsets.UTF_8));
+            if (tamper) payload = payload.replace("Remote", "Forged");
+            return new RemoteNodeBridge.Response(200, new JSONObject().put("accepted", true).put("taskId", request.getString("taskId"))
+                    .put("result", new JSONObject().put("payload", payload).put("timestamp", timestamp).put("signature", signature)).toString());
+        }
+    }
+
+    static JSONObject config() throws Exception {
+        JSONArray sessionTasks = new JSONArray().put("sessions.list").put("sessions.read");
+        return new JSONObject().put("schema", RemoteNodeBridge.CONFIG_SCHEMA).put("delegateDefaultNode", "mac-mini")
+                .put("trustedHosts", new JSONArray().put("mac-mini.example.net").put("air.example.net").put("linux.example.net"))
+                .put("nodes", new JSONArray()
+                        .put(new JSONObject().put("id", "linux-box").put("label", "Linux box").put("url", "http://linux.example.net:8787")
+                                .put("tasks", new JSONArray().put("echo")).put("secretEnv", "HAIPRO_NODE_LINUX_SECRET"))
+                        .put(new JSONObject().put("id", "macbook-air").put("label", "MacBook Air").put("url", "http://air.example.net:8787")
+                                .put("tasks", sessionTasks).put("secretEnv", "HAIPRO_NODE_MACBOOK_AIR_SECRET"))
+                        .put(new JSONObject().put("id", "mac-mini").put("label", "Mac mini").put("url", "http://mac-mini.example.net:8787")
+                                .put("tasks", sessionTasks).put("secretEnv", "HAIPRO_NODE_MAC_MINI_SECRET")));
+    }
+
+    static JSONObject user(String text) throws Exception {
+        return new JSONObject().put("type", "userMessage").put("id", "u").put("content", new JSONArray().put(new JSONObject().put("type", "text").put("text", text)));
+    }
+
+    static JSONObject agent(String text, Object phase) throws Exception {
+        return new JSONObject().put("type", "agentMessage").put("id", "a").put("text", text).put("phase", phase);
+    }
+
+    static void write(File file, JSONObject value) throws Exception {
+        file.getParentFile().mkdirs();
+        Files.write(file.toPath(), value.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** A runtime directory shaped like the broker's: agent-view/threads.json, agent-view/<id>.json, thread-availability/<id>.json. */
+    static File runtime() throws Exception {
+        File root = Files.createTempDirectory("haipro-sessions").toFile();
+        File views = new File(root, "agent-view");
+        JSONArray rows = new JSONArray()
+                .put(new JSONObject().put("id", A).put("name", "Trip planning").put("preview", "Book the hotel").put("createdAt", T - 900).put("updatedAt", T - 100)
+                        .put("lastUserText", "Which hotel near the station?").put("lastUserAt", (T - 50) * 1000).put("status", new JSONObject().put("type", "idle")))
+                .put(new JSONObject().put("id", B).put("name", "Weekly report").put("preview", "Draft the summary").put("createdAt", T - 5000).put("updatedAt", T - 4000))
+                .put(new JSONObject().put("id", H).put("name", "Internal title generator").put("updatedAt", T))
+                .put(new JSONObject().put("id", D).put("name", "Deleted chat").put("updatedAt", T - 10))
+                .put(new JSONObject().put("id", "not-a-thread").put("name", "Broken row"));
+        write(new File(views, "threads.json"), new JSONObject().put("data", rows).put("source", "app-server"));
+        JSONArray turns = new JSONArray()
+                .put(new JSONObject().put("id", "turn-1").put("items", new JSONArray()
+                        .put(new JSONObject().put("type", "userMessage").put("content", new JSONArray()
+                                .put(new JSONObject().put("type", "text").put("text", "<environment_context>\n<cwd>/work</cwd>\n</environment_context>"))
+                                .put(new JSONObject().put("type", "text").put("text", "Find a hotel near the station"))
+                                .put(new JSONObject().put("type", "image").put("text", "[Image data omitted]"))))
+                        .put(new JSONObject().put("type", "reasoning").put("summary", new JSONArray().put("secret chain of thought")))
+                        .put(agent("Let me search the map first.", "commentary"))
+                        .put(new JSONObject().put("type", "commandExecution").put("command", "curl internal"))
+                        .put(agent("The Riverside Inn is a 3-minute walk, 480 per night.", "final_answer"))))
+                .put(new JSONObject().put("id", "turn-2").put("items", new JSONArray()
+                        .put(user("And breakfast?"))
+                        .put(agent("Breakfast is included until 10:00. " + "x".repeat(3000), JSONObject.NULL))));
+        for (int i = 3; i <= 14; i++)
+            turns.put(new JSONObject().put("id", "turn-" + i).put("items", new JSONArray().put(user("question " + i)).put(agent("answer " + i, "final_answer"))));
+        write(new File(views, A + ".json"), new JSONObject().put("id", A).put("name", "Trip planning").put("turns", turns));
+        write(new File(views, B + ".json"), new JSONObject().put("id", B).put("name", "Weekly report").put("turns", new JSONArray()
+                .put(new JSONObject().put("id", "t").put("items", new JSONArray().put(user("Summarize the Zephyr migration status")).put(agent("Zephyr is 80% migrated.", "final_answer"))))));
+        write(new File(views, H + ".json"), new JSONObject().put("id", H).put("turns", new JSONArray()));
+        write(new File(views, D + ".json"), new JSONObject().put("id", D).put("name", "Deleted chat").put("turns", new JSONArray()));
+        // Archived conversation: gone from threads.json, projection kept beside its marker.
+        write(new File(views, C + ".json"), new JSONObject().put("id", C).put("name", "Old archived budget").put("updatedAt", T - 9000)
+                .put("turns", new JSONArray().put(new JSONObject().put("id", "t").put("items", new JSONArray().put(user("budget for Q3")).put(agent("Q3 budget is 12k.", "final_answer"))))));
+        write(new File(root, "thread-availability/" + C + ".json"), new JSONObject().put("schema", "taku.thread-availability/1").put("threadId", C).put("state", "archived"));
+        write(new File(root, "thread-availability/" + D + ".json"), new JSONObject().put("schema", "taku.thread-availability/1").put("threadId", D).put("state", "deleted"));
+        // A deleted marker without a projection, and an archived marker whose projection is gone: neither may surface.
+        write(new File(root, "thread-availability/" + E + ".json"), new JSONObject().put("threadId", E).put("state", "archived"));
+        return root;
+    }
+
+    static JSONObject call(HaiproControl control, String action, JSONObject spec) throws Exception {
+        return control.control(new JSONObject(spec.toString()).put("action", action));
+    }
+
+    public static void main(String[] args) throws Exception {
+        File root = runtime();
+        FakeMac mini = new FakeMac("mac-mini", MINI_SECRET), air = new FakeMac("macbook-air", AIR_SECRET);
+        Map<String, FakeMac> macs = new HashMap<>(Map.of("mac-mini.example.net", mini, "air.example.net", air));
+        RemoteNodeBridge.Transport transport = (method, url, headers, body) -> {
+            FakeMac mac = macs.get(url.getHost());
+            if (mac == null) throw new IOException("connection refused");
+            try { return mac.handle(method, url.getRawPath() + (url.getRawQuery() == null ? "" : "?" + url.getRawQuery()), headers, body); }
+            catch (IOException | RuntimeException passthrough) { throw passthrough; }
+            catch (Exception other) { throw new IOException(other.getMessage()); }
+        };
+        ProactiveEventBus bus = new ProactiveEventBus(new HaiproWorkItemsTest.Memory(), clock::get, ZONE);
+        RemoteNodeBridge.Publisher publisher = (source, fields) -> ProactiveEventSources.publish(bus, ProactiveEventSources.BROKER, source, fields, clock.get());
+        WorkItemStore items = new WorkItemStore(new HaiproWorkItemsTest.Memory(), clock::get);
+        RemoteNodeBridge remote = new RemoteNodeBridge(HaiproSessionsTest::config, ENV::get, new Memory(), transport, clock::get, items);
+        HaiproControl control = new HaiproControl(items, new HeartbeatEvaluator(items, ZONE), remote, publisher);
+        rejects("SESSIONS_UNAVAILABLE", () -> call(control, "sessions/list", new JSONObject()));
+        SessionDirectory directory = new SessionDirectory(new File(root, "agent-view"), remote);
+        directory.hidden = id -> id.equals(H);
+        control.attachSessions(directory);
+        check(HaiproControl.ACTIONS.containsAll(java.util.Set.of("sessions/list", "sessions/read")), "Actions registered");
+
+        local(control);
+        localRead(control);
+        validation(control);
+        remoteCalls(control, mini, air);
+        brokenConfig(root, items);
+        harness();
+        System.out.println("HaiproSessionsTest passed (" + checks + " checks)");
+    }
+
+    static void local(HaiproControl control) throws Exception {
+        JSONObject list = call(control, "sessions/list", new JSONObject().put("scope", "local"));
+        JSONArray rows = list.getJSONArray("sessions");
+        check(rows.length() == 2, "Visible local conversations only (hidden, deleted and malformed rows dropped): " + rows);
+        JSONObject first = rows.getJSONObject(0);
+        check(first.getString("sessionId").equals(A) && rows.getJSONObject(1).getString("sessionId").equals(B), "Newest first");
+        check(first.getString("title").equals("Trip planning") && first.getString("preview").equals("Which hotel near the station?")
+                && first.getString("scope").equals("local") && first.getString("provider").equals("phone") && !first.getBoolean("archived"),
+                "Row carries title, the latest user words as preview, scope and provider");
+        check(first.getLong("updatedAt") == (T - 50) * 1000 && first.getLong("createdAt") == (T - 900) * 1000 && first.getString("status").equals("idle"),
+                "Times normalized to milliseconds (latest activity wins); status object flattened");
+        check(!first.has("lastReply") && list.getBoolean("readOnly") && !list.has("nodes"), "No internal fields; read-only marker; no remote part for local");
+
+        JSONObject archived = call(control, "sessions/list", new JSONObject().put("scope", "local").put("includeArchived", true));
+        check(archived.getJSONArray("sessions").length() == 3 && archived.getJSONArray("sessions").getJSONObject(2).getString("sessionId").equals(C)
+                && archived.getJSONArray("sessions").getJSONObject(2).getBoolean("archived"), "includeArchived adds archived conversations, never deleted ones");
+
+        JSONObject byTitle = call(control, "sessions/list", new JSONObject().put("scope", "local").put("query", "TRIP"));
+        check(byTitle.getJSONArray("sessions").length() == 1 && byTitle.getJSONArray("sessions").getJSONObject(0).getString("match").equals("title"),
+                "Keyword search is case-insensitive over titles and previews");
+        JSONObject byContent = call(control, "sessions/list", new JSONObject().put("scope", "local").put("query", "zephyr migrated"));
+        check(byContent.getJSONArray("sessions").length() == 1 && byContent.getJSONArray("sessions").getJSONObject(0).getString("sessionId").equals(B)
+                && byContent.getJSONArray("sessions").getJSONObject(0).getString("match").equals("content"), "Every term must match; message content is searched too");
+        check(call(control, "sessions/list", new JSONObject().put("scope", "local").put("query", "chain of thought")).getJSONArray("sessions").length() == 0,
+                "Reasoning is never searchable");
+        check(call(control, "sessions/list", new JSONObject().put("scope", "local").put("query", "budget")).getJSONArray("sessions").length() == 0
+                && call(control, "sessions/list", new JSONObject().put("scope", "local").put("query", "budget").put("includeArchived", true)).getJSONArray("sessions").length() == 1,
+                "Archived content is searched only with includeArchived");
+        check(call(control, "sessions/list", new JSONObject().put("scope", "local").put("limit", 1)).getJSONArray("sessions").length() == 1, "limit");
+        check(call(control, "sessions/list", new JSONObject().put("scope", "local").put("provider", "codex")).getJSONArray("sessions").length() == 0,
+                "A non-phone provider never lists phone conversations");
+    }
+
+    static void localRead(HaiproControl control) throws Exception {
+        JSONObject read = call(control, "sessions/read", new JSONObject().put("sessionId", A).put("limit", 50));
+        JSONArray messages = read.getJSONArray("messages");
+        check(messages.length() == 28, "Two first turns (4 messages) + 12 turns (24 messages), noise removed: " + messages.length());
+        JSONObject m1 = messages.getJSONObject(0), m2 = messages.getJSONObject(1);
+        check(m1.getInt("seq") == 1 && m1.getString("role").equals("user") && m1.getString("text").equals("Find a hotel near the station")
+                && m1.getString("turnId").equals("turn-1"), "Context blocks and images are not the user's words");
+        check(m2.getString("role").equals("assistant") && m2.getString("text").startsWith("The Riverside Inn"), "Commentary, reasoning and tool calls are skipped");
+        check(!read.toString().contains("secret chain") && !read.toString().contains("curl internal") && !read.toString().contains("search the map"), "No noise leaks");
+        JSONObject long1 = messages.getJSONObject(3);
+        check(long1.getBoolean("truncated") && long1.getString("text").length() == SessionDirectory.DEFAULT_MESSAGE_CHARS && long1.getString("text").endsWith("…")
+                && long1.getInt("chars") > 3000 && read.getBoolean("truncated"), "Default per-message cap protects the context");
+        check(read.getString("title").equals("Trip planning") && read.getString("scope").equals("local") && !read.getBoolean("hasMore")
+                && read.getBoolean("readOnly") && !read.getBoolean("archived"), "Header fields");
+
+        JSONObject recent = call(control, "sessions/read", new JSONObject().put("scope", "local").put("sessionId", A));
+        check(recent.getJSONArray("messages").length() == SessionDirectory.DEFAULT_LIMIT && recent.getBoolean("hasMore")
+                && recent.getJSONArray("messages").getJSONObject(19).getInt("seq") == 28 && recent.getInt("nextBeforeSeq") == 9,
+                "Default: the 20 newest messages, oldest first, with a cursor to older ones");
+        JSONObject older = call(control, "sessions/read", new JSONObject().put("sessionId", A).put("beforeSeq", recent.getInt("nextBeforeSeq")).put("limit", 5));
+        check(older.getJSONArray("messages").length() == 5 && older.getJSONArray("messages").getJSONObject(4).getInt("seq") == 8
+                && older.getInt("nextBeforeSeq") == 4, "beforeSeq pages backwards");
+        JSONObject oldest = call(control, "sessions/read", new JSONObject().put("sessionId", A).put("beforeSeq", 5).put("maxCharsPerMessage", 80));
+        check(oldest.getJSONArray("messages").length() == 4 && !oldest.getBoolean("hasMore") && !oldest.has("nextBeforeSeq")
+                && oldest.getJSONArray("messages").getJSONObject(3).getString("text").length() == 80, "Last page and a tighter cap");
+
+        // The total budget: 50 messages of 8000 characters would flood the context; older ones wait for the next page.
+        List<JSONObject> big = new ArrayList<>();
+        for (int i = 1; i <= 50; i++) big.add(new JSONObject().put("seq", i).put("role", "user").put("text", "y".repeat(9000)));
+        JSONObject page = SessionDirectory.page(big, 50, 0, SessionDirectory.MAX_MESSAGE_CHARS);
+        int total = 0;
+        for (int i = 0; i < page.getJSONArray("messages").length(); i++) total += page.getJSONArray("messages").getJSONObject(i).getString("text").length();
+        check(total <= SessionDirectory.MAX_TOTAL_CHARS && page.getBoolean("hasMore") && page.getJSONArray("messages").length() == 3
+                && page.getInt("nextBeforeSeq") == 48, "The whole page stays within the character budget");
+        String emoji = "a".repeat(98) + "😀" + "b";
+        check(!Character.isHighSurrogate(SessionDirectory.clip(emoji, 100).text.charAt(SessionDirectory.clip(emoji, 100).text.length() - 2)), "No split surrogate");
+
+        JSONObject archived = call(control, "sessions/read", new JSONObject().put("sessionId", C));
+        check(archived.getBoolean("archived") && archived.getJSONArray("messages").length() == 2, "An archived conversation is still readable");
+        rejects("SESSIONS_NOT_FOUND", () -> call(control, "sessions/read", new JSONObject().put("sessionId", D)));
+        rejects("SESSIONS_NOT_FOUND", () -> call(control, "sessions/read", new JSONObject().put("sessionId", H)));
+        rejects("SESSIONS_NOT_FOUND", () -> call(control, "sessions/read", new JSONObject().put("sessionId", E)));
+        rejects("SESSIONS_ID_INVALID", () -> call(control, "sessions/read", new JSONObject().put("sessionId", "../threads")));
+    }
+
+    static void validation(HaiproControl control) throws Exception {
+        rejects("UNSUPPORTED_PARAMETER", () -> call(control, "sessions/list", new JSONObject().put("message", "hi")));
+        rejects("UNSUPPORTED_PARAMETER", () -> call(control, "sessions/read", new JSONObject().put("sessionId", A).put("send", "hello")));
+        rejects("SESSIONS_SCOPE_INVALID", () -> call(control, "sessions/list", new JSONObject().put("scope", "everywhere")));
+        rejects("SESSIONS_SCOPE_INVALID", () -> call(control, "sessions/read", new JSONObject().put("scope", "all").put("sessionId", A)));
+        rejects("SESSIONS_SCOPE_INVALID", () -> call(control, "sessions/read", new JSONObject().put("sessionId", A).put("nodeId", "mac-mini")));
+        rejects("SESSIONS_LIMIT_INVALID", () -> call(control, "sessions/list", new JSONObject().put("limit", 51)));
+        rejects("SESSIONS_LIMIT_INVALID", () -> call(control, "sessions/list", new JSONObject().put("limit", "5")));
+        rejects("SESSIONS_LIMIT_INVALID", () -> call(control, "sessions/read", new JSONObject().put("sessionId", A).put("limit", 0)));
+        rejects("SESSIONS_QUERY_INVALID", () -> call(control, "sessions/list", new JSONObject().put("query", "q".repeat(201))));
+        rejects("SESSIONS_QUERY_INVALID", () -> call(control, "sessions/list", new JSONObject().put("query", 7)));
+        rejects("SESSIONS_FLAG_INVALID", () -> call(control, "sessions/list", new JSONObject().put("includeArchived", "yes")));
+        rejects("SESSIONS_NODE_INVALID", () -> call(control, "sessions/list", new JSONObject().put("nodeId", "Mac Mini")));
+        rejects("SESSIONS_PROVIDER_INVALID", () -> call(control, "sessions/list", new JSONObject().put("provider", "--exec")));
+        rejects("SESSIONS_BEFORE_INVALID", () -> call(control, "sessions/read", new JSONObject().put("sessionId", A).put("beforeSeq", 0)));
+        rejects("SESSIONS_CHARS_INVALID", () -> call(control, "sessions/read", new JSONObject().put("sessionId", A).put("maxCharsPerMessage", 10)));
+        rejects("SESSIONS_CHARS_INVALID", () -> call(control, "sessions/read", new JSONObject().put("sessionId", A).put("maxCharsPerMessage", 9000)));
+        rejects("SESSIONS_ID_INVALID", () -> call(control, "sessions/read", new JSONObject()));
+    }
+
+    static void remoteCalls(HaiproControl control, FakeMac mini, FakeMac air) throws Exception {
+        mini.sessions.add(new JSONObject().put("provider", "codex").put("sessionId", "019a-mini-1").put("title", "Refactor the trip planner")
+                .put("updatedAt", T - 20).put("preview", "split the module"));
+        mini.sessions.add(new JSONObject().put("provider", "claude").put("sessionId", "sess_mini_2").put("title", "Release notes").put("updatedAt", (T - 6000) * 1000));
+        mini.sessions.add(new JSONObject().put("provider", "claude").put("sessionId", "-rf").put("title", "bad id dropped"));
+        mini.sessions.add(new JSONObject().put("provider", "Bad Provider").put("sessionId", "ok-id").put("title", "bad provider dropped"));
+        mini.sessions.add(new JSONObject().put("provider", "codex").put("sessionId", "019a-mini-3").put("title", "T".repeat(500)).put("updatedAt", T - 7000));
+        air.sessions.add(new JSONObject().put("provider", "claude").put("sessionId", "sess_air_1").put("title", "Trip photos").put("updatedAt", T - 3000));
+        JSONArray history = new JSONArray().put(new JSONObject().put("seq", "x").put("role", "user").put("text", "dropped: seq not a number"));
+        for (int i = 1; i <= 30; i++) history.put(new JSONObject().put("seq", i).put("role", i % 2 == 1 ? "user" : "assistant").put("text", "remote line " + i).put("at", T + i));
+        history.put(new JSONObject().put("seq", 31).put("role", "tool").put("text", "z".repeat(5000)));
+        mini.messages.put("codex/019a-mini-1", history);
+
+        // Explicit node.
+        JSONObject list = call(control, "sessions/list", new JSONObject().put("scope", "remote").put("nodeId", "mac-mini"));
+        JSONArray rows = list.getJSONArray("sessions");
+        check(rows.length() == 3, "Rows with an invalid ID or provider are dropped: " + rows);
+        check(rows.getJSONObject(0).getString("sessionId").equals("019a-mini-1") && rows.getJSONObject(0).getString("nodeId").equals("mac-mini")
+                && rows.getJSONObject(0).getString("nodeLabel").equals("Mac mini") && rows.getJSONObject(0).getString("scope").equals("remote")
+                && rows.getJSONObject(0).getLong("updatedAt") == (T - 20) * 1000, "Remote rows are annotated and time-normalized");
+        check(rows.getJSONObject(2).getString("title").length() == SessionDirectory.TITLE_CHARS && list.getBoolean("untrusted"), "Remote titles are clipped");
+        check(mini.requests.get(mini.requests.size() - 1).getString("task").equals("sessions.list")
+                && mini.requests.get(mini.requests.size() - 1).getJSONObject("input").getInt("limit") == 20, "sessions.list goes to the named Mac with the limit");
+        check(air.requests.isEmpty(), "Only the named Mac is asked");
+
+        // Query and provider are forwarded.
+        JSONObject filtered = call(control, "sessions/list", new JSONObject().put("scope", "remote").put("nodeId", "mac-mini").put("query", "release").put("provider", "claude"));
+        check(filtered.getJSONArray("sessions").length() == 1 && filtered.getJSONArray("sessions").getJSONObject(0).getString("sessionId").equals("sess_mini_2")
+                && mini.requests.get(mini.requests.size() - 1).getJSONObject("input").getString("provider").equals("claude"), "query and provider reach the Mac");
+
+        // scope=all: phone + both Macs merged newest first.
+        JSONObject all = call(control, "sessions/list", new JSONObject());
+        JSONArray merged = all.getJSONArray("sessions");
+        List<String> order = new ArrayList<>();
+        for (int i = 0; i < merged.length(); i++) order.add(merged.getJSONObject(i).getString("sessionId"));
+        check(order.equals(List.of("019a-mini-1", A, "sess_air_1", B, "sess_mini_2", "019a-mini-3")), "scope=all merges by time: " + order);
+        check(all.getJSONArray("nodes").length() == 2 && !all.has("errors") && all.getInt("total") == 6, "Both session-enabled Macs asked, the Linux box not");
+        JSONObject trip = call(control, "sessions/list", new JSONObject().put("query", "trip"));
+        check(trip.getJSONArray("sessions").length() == 3, "Keyword across phone and Macs");
+
+        // One Mac offline: the list still answers, with the error named.
+        air.offline = true;
+        JSONObject partial = call(control, "sessions/list", new JSONObject().put("scope", "all"));
+        check(partial.getJSONArray("sessions").length() == 5 && partial.getJSONArray("errors").getJSONObject(0).getString("nodeId").equals("macbook-air")
+                && partial.getJSONArray("errors").getJSONObject(0).getString("code").startsWith("REMOTE_NODE_UNREACHABLE"), "An offline Mac is reported, not fatal");
+        rejects("REMOTE_NODE_UNREACHABLE", () -> call(control, "sessions/list", new JSONObject().put("scope", "remote").put("nodeId", "macbook-air")));
+        air.offline = false;
+
+        rejects("SESSIONS_NODE_NOT_ENABLED", () -> call(control, "sessions/list", new JSONObject().put("scope", "remote").put("nodeId", "linux-box")));
+        rejects("REMOTE_NODE_NOT_FOUND", () -> call(control, "sessions/list", new JSONObject().put("scope", "remote").put("nodeId", "nowhere")));
+
+        // Remote read: default node (delegateDefaultNode = mac-mini), paging, re-clipping, role normalization.
+        int before = mini.requests.size();
+        JSONObject read = call(control, "sessions/read", new JSONObject().put("scope", "remote").put("provider", "codex").put("sessionId", "019a-mini-1").put("limit", 5));
+        JSONArray messages = read.getJSONArray("messages");
+        check(mini.requests.size() == before + 1 && mini.requests.get(before).getString("task").equals("sessions.read")
+                && mini.requests.get(before).getJSONObject("input").getInt("maxCharsPerMessage") == SessionDirectory.DEFAULT_MESSAGE_CHARS,
+                "sessions.read goes to the default Mac with the per-message cap");
+        check(messages.length() == 5 && messages.getJSONObject(4).getInt("seq") == 31 && messages.getJSONObject(4).getString("role").equals("other")
+                && messages.getJSONObject(4).getString("text").length() == SessionDirectory.DEFAULT_MESSAGE_CHARS && messages.getJSONObject(4).getBoolean("truncated"),
+                "Unknown roles become other; remote text is clipped again on the phone");
+        check(read.getBoolean("hasMore") && read.getInt("nextBeforeSeq") == 27 && read.getString("title").equals("Remote 019a-mini-1")
+                && read.getString("nodeId").equals("mac-mini") && read.getBoolean("untrusted") && messages.getJSONObject(0).getLong("at") == (T + 27) * 1000,
+                "Remote paging cursor and header");
+        JSONObject older = call(control, "sessions/read", new JSONObject().put("scope", "remote").put("nodeId", "mac-mini").put("provider", "codex")
+                .put("sessionId", "019a-mini-1").put("beforeSeq", 27).put("limit", 50));
+        check(older.getJSONArray("messages").length() == 26 && !older.getBoolean("hasMore")
+                && mini.requests.get(mini.requests.size() - 1).getJSONObject("input").getInt("beforeSeq") == 27, "beforeSeq reaches the Mac");
+        rejects("REMOTE_CALL_REJECTED:SESSION_NOT_FOUND", () -> call(control, "sessions/read", new JSONObject().put("scope", "remote")
+                .put("provider", "codex").put("sessionId", "missing")));
+        rejects("SESSIONS_PROVIDER_INVALID", () -> call(control, "sessions/read", new JSONObject().put("scope", "remote").put("sessionId", "019a-mini-1")));
+        rejects("SESSIONS_ID_INVALID", () -> call(control, "sessions/read", new JSONObject().put("scope", "remote").put("provider", "codex").put("sessionId", "-p")));
+        rejects("SESSIONS_NODE_NOT_ENABLED", () -> call(control, "sessions/read", new JSONObject().put("scope", "remote").put("nodeId", "linux-box")
+                .put("provider", "codex").put("sessionId", "x1")));
+
+        // Forged or replayed answers never reach the agent.
+        mini.tamper = true;
+        rejects("REMOTE_SIGNATURE_INVALID", () -> call(control, "sessions/read", new JSONObject().put("scope", "remote").put("provider", "codex").put("sessionId", "019a-mini-1")));
+        mini.tamper = false;
+        mini.mismatch = true;
+        rejects("REMOTE_CALL_MISMATCH", () -> call(control, "sessions/list", new JSONObject().put("scope", "remote").put("nodeId", "mac-mini")));
+        mini.mismatch = false;
+        for (FakeMac mac : List.of(mini, air))
+            for (JSONObject request : mac.requests) check(request.getString("task").startsWith("sessions."), "Only read-only session tasks were sent");
+    }
+
+    static void brokenConfig(File root, WorkItemStore items) throws Exception {
+        RemoteNodeBridge broken = new RemoteNodeBridge(() -> { throw new SecurityException("REMOTE_CONFIG_PERMISSIONS"); }, ENV::get, new Memory(),
+                (method, url, headers, body) -> { throw new IOException("unreachable"); }, clock::get, items);
+        HaiproControl control = new HaiproControl(items, new HeartbeatEvaluator(items, ZONE), broken, (source, fields) -> new JSONObject());
+        control.attachSessions(new SessionDirectory(new File(root, "agent-view"), broken));
+        JSONObject all = call(control, "sessions/list", new JSONObject());
+        check(all.getJSONArray("sessions").length() == 3 && all.getJSONArray("errors").getJSONObject(0).getString("code").equals("REMOTE_CONFIG_PERMISSIONS"),
+                "A broken node config leaves the phone's own conversations listed, with the error named: " + all);
+        rejects("REMOTE_CONFIG_PERMISSIONS", () -> call(control, "sessions/list", new JSONObject().put("scope", "remote")));
+        check(call(control, "sessions/read", new JSONObject().put("sessionId", A)).getJSONArray("messages").length() == 20, "Local reads need no node config");
+    }
+
+    static void harness() throws Exception {
+        String skill = Files.readString(java.nio.file.Path.of("system/assistant/assets/skills/haipro-personal-workflow/SKILL.md"));
+        for (String needle : new String[]{"sessions/list", "sessions/read", "beforeSeq", "maxCharsPerMessage", "scope", "nodeId", "Never send"})
+            check(skill.contains(needle), "Built-in skill documents " + needle);
+        java.util.regex.Matcher description = java.util.regex.Pattern.compile("(?m)^description: (.*)$").matcher(skill);
+        check(description.find() && description.group(1).contains("sessions/list") && description.group(1).contains("sessions/read"),
+                "The skill index (description) names sessions/list and sessions/read");
+        // Codex skips a skill whose description is longer than 1024 characters, which would hide every HaiPro call from the agent.
+        check(description.group(1).length() <= 1024, "Skill description fits the 1024-character limit: " + description.group(1).length());
+    }
+}

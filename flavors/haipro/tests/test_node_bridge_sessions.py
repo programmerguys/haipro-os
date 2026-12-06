@@ -1,0 +1,309 @@
+"""Host tests for read-only conversation lookup on the Mac: sessions.list and sessions.read.
+
+Every call runs a real child process (a small mock session CLI written to a temporary directory), so the
+provider file rules, argv substitution without a shell, refusal of option-like values, timeouts, exit codes,
+normalization, the byte budget and the signed answer bound to the request are exercised end to end.
+"""
+import http.server
+import importlib.util
+import json
+import os
+import pathlib
+import sys
+import tempfile
+import textwrap
+import threading
+import time
+import unittest
+import urllib.request
+
+BRIDGE = pathlib.Path(__file__).resolve().parents[1] / "bridge" / "haipro-node-bridge.py"
+spec = importlib.util.spec_from_file_location("haipro_node_bridge_sessions", BRIDGE)
+bridge = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bridge)
+
+# Test-only shared secret (32 characters). Real secrets live in owner-only files.
+SECRET = b"0123456789abcdef0123456789abcdef"
+
+# A read-only session CLI: `list --limit N [--search Q]` and `show ID --limit N [--before B]`.
+MOCK_CLI = textwrap.dedent('''\
+    import json, os, sys, time
+    with open(os.environ["MOCK_ARGV_LOG"], "a") as log:
+        log.write(json.dumps({"argv": sys.argv[1:], "env": sorted(k for k in os.environ if k.startswith("HAIPRO_"))}) + "\\n")
+    data = json.load(open(os.environ["MOCK_SESSIONS"]))[os.path.basename(sys.argv[0])]
+    args = sys.argv[1:]
+    if args[0] == "list":
+        print(json.dumps({"sessions": data["sessions"]}))
+        sys.exit(0)
+    session = args[1]
+    if session == "missing":
+        sys.exit(4)
+    if session == "slow":
+        time.sleep(30)
+    if session == "crash":
+        sys.exit(1)
+    if session == "garbage":
+        print("not json")
+        sys.exit(0)
+    messages = data["messages"].get(session, [])
+    if "--before" in args:
+        before = int(args[args.index("--before") + 1])
+        messages = [m for m in messages if (m["seq"] if isinstance(m.get("seq"), int) else 0) < before]
+    limit = int(args[args.index("--limit") + 1])
+    print(json.dumps({"title": "Session " + session, "messages": messages[-limit:], "hasMore": len(messages) > limit}))
+''')
+
+
+class SessionsBase(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = pathlib.Path(self.temp.name).resolve()
+        # Two providers are the same script under two names (basename selects its data).
+        for name in ("codex_cli.py", "claude_cli.py"):
+            (self.root / name).write_text(MOCK_CLI, encoding="utf-8")
+        self.log = self.root / "argv.log"
+        self.data = self.root / "sessions.json"
+        now = int(time.time())
+        codex_messages = [{"seq": "bad", "role": "user", "text": "dropped"}] + [{"seq": i, "role": "user" if i % 2 else "assistant", "text": "codex line {}".format(i), "at": now - 100 + i}
+                          for i in range(1, 31)]
+        codex_messages.append({"seq": 31, "role": "tool", "text": "x" * 3000})
+        self.data.write_text(json.dumps({
+            "codex_cli.py": {
+                "sessions": [
+                    {"sessionId": "019a-one", "title": "Refactor the trip planner", "updatedAt": now - 20, "preview": "split the module"},
+                    {"sessionId": "019a-two", "title": "Release notes", "updatedAt": (now - 5000) * 1000},
+                    {"sessionId": "-rf", "title": "option-like id dropped"},
+                    {"sessionId": "019a-old", "title": "Archived trip", "updatedAt": now - 9000, "archived": True},
+                    "not an object",
+                ],
+                "messages": {"019a-one": codex_messages, "cjk": [{"seq": i, "role": "assistant", "text": "会话内容" * 1500} for i in range(1, 51)]},
+            },
+            "claude_cli.py": {
+                "sessions": [{"id": "sess_a", "title": "Trip photos", "updatedAt": now - 3000, "preview": "album"},
+                             {"id": "sess_b", "title": "Budget", "updatedAt": now - 4000, "preview": "about money"}],
+                "messages": {},
+            },
+        }), encoding="utf-8")
+        os.environ["MOCK_ARGV_LOG"] = str(self.log)
+        os.environ["MOCK_SESSIONS"] = str(self.data)
+        os.environ["HAIPRO_NODE_SECRET"] = SECRET.decode()
+        for key in ("MOCK_ARGV_LOG", "MOCK_SESSIONS", "HAIPRO_NODE_SECRET"):
+            self.addCleanup(os.environ.pop, key, None)
+        self.providers_file = self.root / "session-providers.json"
+        self.write_providers(self.providers())
+
+    def providers(self):
+        def entry(script, **extra):
+            value = {"listArgv": [sys.executable, str(self.root / script), "list", "--limit", "{limit}"],
+                     "listQueryArgv": ["--search", "{query}"],
+                     "readArgv": [sys.executable, str(self.root / script), "show", "{sessionId}", "--limit", "{limit}"],
+                     "readBeforeArgv": ["--before", "{beforeSeq}"], "timeoutSec": 2}
+            value.update(extra)
+            return value
+        return {"codex": entry("codex_cli.py"), "claude": entry("claude_cli.py", searchesContent=True),
+                "off": {"enabled": False, "listArgv": ["relative"], "readArgv": []}}
+
+    def write_providers(self, providers, mode=0o600, schema=None):
+        self.providers_file.write_text(json.dumps({"schema": schema or bridge.SESSION_PROVIDERS_SCHEMA, "providers": providers}), encoding="utf-8")
+        os.chmod(str(self.providers_file), mode)
+
+    def reader(self):
+        return bridge.SessionReader(bridge.load_session_providers(str(self.providers_file)))
+
+    def calls(self):
+        return [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()] if self.log.exists() else []
+
+    def node(self, tasks=("sessions.list", "sessions.read")):
+        return bridge.Node("mac-mini", SECRET, list(tasks), bridge.Deliverer("none"), sessions=self.reader())
+
+    @staticmethod
+    def dispatch(node, task, task_input, task_id):
+        body = json.dumps({"eventId": task_id, "taskId": task_id, "node": "mac-mini", "task": task, "input": task_input}).encode("utf-8")
+        timestamp = str(int(time.time()))
+        headers = {"X-HaiPro-Node": "mac-mini", "X-HaiPro-Timestamp": timestamp,
+                   "X-HaiPro-Signature": bridge.signature(SECRET, timestamp, "POST", bridge.DISPATCH_PATH, body)}
+        status, answer = node.dispatch(headers, body)
+        envelope = answer["result"]
+        bridge.verify(SECRET, envelope["timestamp"], envelope["signature"], bridge.RESPONSE_METHOD, bridge.DISPATCH_PATH,
+                      envelope["payload"].encode("utf-8"))
+        payload = json.loads(envelope["payload"])
+        assert payload["requestId"] == task_id and payload["node"] == "mac-mini" and payload["task"] == task
+        return status, payload["result"], answer
+
+    def refuses(self, code, function, *args):
+        with self.assertRaises(bridge.BridgeError) as caught:
+            function(*args)
+        self.assertEqual(caught.exception.code, code)
+        return caught.exception
+
+
+class ProviderFileTests(SessionsBase):
+    def test_valid_file_skips_disabled_entries(self):
+        providers = bridge.load_session_providers(str(self.providers_file))
+        self.assertEqual(sorted(providers), ["claude", "codex"])
+        self.assertTrue(providers["claude"]["searchesContent"])
+
+    def test_file_rules(self):
+        self.refuses("SESSION_PROVIDERS_REQUIRED", bridge.load_session_providers, None)
+        self.refuses("SESSION_PROVIDERS_MISSING", bridge.load_session_providers, str(self.root / "nope.json"))
+        self.write_providers(self.providers(), mode=0o644)
+        self.refuses("SESSION_PROVIDERS_PERMISSIONS", bridge.load_session_providers, str(self.providers_file))
+        self.write_providers(self.providers(), schema="haipro.session-providers/0")
+        self.refuses("SESSION_PROVIDERS_INVALID", bridge.load_session_providers, str(self.providers_file))
+        base = self.providers()["codex"]
+        bad_entries = {
+            "relative argv[0]": dict(base, listArgv=["python3", "list"]),
+            "placeholder in argv[0]": dict(base, readArgv=["/{sessionId}", "x"]),
+            "unknown placeholder": dict(base, listArgv=base["listArgv"] + ["{prompt}"]),
+            "query outside listQueryArgv": dict(base, listArgv=base["listArgv"] + ["{query}"]),
+            "before outside readBeforeArgv": dict(base, readArgv=base["readArgv"] + ["{beforeSeq}"]),
+            "read without sessionId": dict(base, readArgv=[sys.executable, "show"]),
+            "query argv without query": dict(base, listQueryArgv=["--search"]),
+            "timeout too long": dict(base, timeoutSec=30),
+            "unknown key": dict(base, shell=True),
+        }
+        for label, entry in bad_entries.items():
+            self.write_providers({"codex": entry})
+            with self.assertRaises(bridge.BridgeError, msg=label) as caught:
+                bridge.load_session_providers(str(self.providers_file))
+            self.assertTrue(caught.exception.code.startswith("SESSION_PROVIDERS_INVALID"), label)
+        for name in ("phone", "Bad Name", "-x"):
+            self.write_providers({name: base})
+            with self.assertRaises(bridge.BridgeError):
+                bridge.load_session_providers(str(self.providers_file))
+
+    def test_tasks_are_opt_in_and_need_providers(self):
+        self.refuses("SESSION_PROVIDERS_REQUIRED", bridge.Node, "mac-mini", SECRET, ["sessions.list"], bridge.Deliverer("none"))
+        plain = bridge.Node("mac-mini", SECRET, ["echo"], bridge.Deliverer("none"), sessions=self.reader())
+        error = self.refuses("TASK_NOT_ALLOWED", self.dispatch, plain, "sessions.list", {}, "rt_000000000000000000000001")
+        self.assertEqual(error.status, 403)
+        self.assertNotIn("sessionProviders", plain.health())
+        only_list = self.node(tasks=("sessions.list",))
+        self.refuses("TASK_NOT_ALLOWED", self.dispatch, only_list, "sessions.read", {"provider": "codex", "sessionId": "019a-one"},
+                     "rt_000000000000000000000002")
+        self.assertEqual(self.node().health()["sessionProviders"], ["claude", "codex"])
+        self.assertEqual(self.calls(), [], "Nothing ran for refused calls")
+
+
+class ListTests(SessionsBase):
+    def test_list_merges_providers_newest_first(self):
+        status, result, _ = self.dispatch(self.node(), "sessions.list", {"limit": 10}, "rt_000000000000000000000010")
+        self.assertEqual(status, 200)
+        self.assertEqual([r["sessionId"] for r in result["sessions"]], ["019a-one", "sess_a", "sess_b", "019a-two"])
+        first = result["sessions"][0]
+        self.assertEqual((first["provider"], first["title"], first["preview"]), ("codex", "Refactor the trip planner", "split the module"))
+        self.assertGreater(first["updatedAt"], 10 ** 12, "seconds become milliseconds")
+        self.assertTrue(result["readOnly"])
+        self.assertEqual(len(self.calls()), 2)
+        for call in self.calls():
+            self.assertEqual(call["argv"][:3], ["list", "--limit", "10"])
+            self.assertEqual(call["env"], [], "The shared secret never reaches a provider")
+
+    def test_query_provider_archived_and_limit(self):
+        reader = self.reader()
+        trip = reader.list({"query": "TRIP"})
+        self.assertEqual([(r["sessionId"], r["match"]) for r in trip["sessions"]],
+                         [("019a-one", "title"), ("sess_a", "title"), ("sess_b", "content")],
+                         "Title matches everywhere; content matches only from a provider that searches content")
+        self.assertEqual(self.calls()[-1]["argv"][-2:], ["--search", "TRIP"])
+        archived = reader.list({"query": "trip", "includeArchived": True, "provider": "codex"})
+        self.assertEqual([r["sessionId"] for r in archived["sessions"]], ["019a-one", "019a-old"])
+        self.assertTrue(archived["sessions"][1]["archived"])
+        self.assertEqual(len(reader.list({"limit": 1})["sessions"]), 1)
+        self.refuses("PROVIDER_NOT_ALLOWED", reader.list, {"provider": "off"})
+        self.refuses("PROVIDER_NOT_ALLOWED", reader.list, {"provider": "zsh"})
+
+    def test_option_like_values_and_shell_text_are_refused_or_inert(self):
+        reader = self.reader()
+        for query in ("-rf", "  --exec=/bin/sh", "--help"):
+            self.refuses("INPUT_INVALID", reader.list, {"query": query})
+        for bad in ({"limit": 0}, {"limit": 51}, {"limit": "5"}, {"limit": True}, {"query": "a\nb"}, {"query": "q" * 201},
+                    {"includeArchived": "yes"}, {"provider": "codex", "extra": 1}):
+            self.refuses("INPUT_INVALID", reader.list, bad)
+        before = len(self.calls())
+        reader.list({"query": "notes; rm -rf ~ $(whoami) `id`", "provider": "codex"})
+        call = self.calls()[before]
+        self.assertEqual(call["argv"][-1], "notes; rm -rf ~ $(whoami) `id`", "One argv element, never a shell")
+        self.assertEqual(len(self.calls()), before + 1)
+
+    def test_one_failing_provider_does_not_hide_the_other(self):
+        providers = self.providers()
+        providers["claude"]["listArgv"] = [sys.executable, "-c", "import sys; sys.exit(2)"]
+        self.write_providers(providers)
+        result = self.reader().list({})
+        self.assertEqual({r["provider"] for r in result["sessions"]}, {"codex"})
+        self.assertEqual(result["errors"], [{"provider": "claude", "code": "PROVIDER_FAILED"}])
+        self.refuses("PROVIDER_FAILED", self.reader().list, {"provider": "claude"})
+
+
+class ReadTests(SessionsBase):
+    def test_read_pages_clips_and_normalizes(self):
+        status, result, _ = self.dispatch(self.node(), "sessions.read", {"provider": "codex", "sessionId": "019a-one", "limit": 5},
+                                          "rt_000000000000000000000020")
+        self.assertEqual(status, 200)
+        messages = result["messages"]
+        self.assertEqual([m["seq"] for m in messages], [27, 28, 29, 30, 31])
+        self.assertEqual(messages[-1]["role"], "other")
+        self.assertEqual(len(messages[-1]["text"]), 1200)
+        self.assertTrue(messages[-1]["truncated"])
+        self.assertEqual(messages[-1]["chars"], 3000)
+        self.assertGreater(messages[0]["at"], 10 ** 12)
+        self.assertTrue(result["hasMore"])
+        self.assertEqual(result["title"], "Session 019a-one")
+        self.assertEqual(self.calls()[-1]["argv"], ["show", "019a-one", "--limit", "5"])
+        older = self.reader().read({"provider": "codex", "sessionId": "019a-one", "beforeSeq": 27, "limit": 50, "maxCharsPerMessage": 80})
+        self.assertEqual([m["seq"] for m in older["messages"]], list(range(1, 27)), "beforeSeq pages back; a bad seq is dropped")
+        self.assertFalse(older["hasMore"])
+        self.assertEqual(self.calls()[-1]["argv"], ["show", "019a-one", "--limit", "50", "--before", "27"])
+
+    def test_read_refusals_and_provider_failures(self):
+        reader = self.reader()
+        for bad in ({"provider": "codex", "sessionId": "-p"}, {"provider": "codex", "sessionId": "../etc"}, {"provider": "codex"},
+                    {"sessionId": "019a-one"}, {"provider": "codex", "sessionId": "x", "beforeSeq": 0},
+                    {"provider": "codex", "sessionId": "x", "maxCharsPerMessage": 10}, {"provider": "codex", "sessionId": "x", "write": "hi"}):
+            self.refuses("INPUT_INVALID", reader.read, bad)
+        self.assertEqual(self.refuses("SESSION_NOT_FOUND", reader.read, {"provider": "codex", "sessionId": "missing"}).status, 404)
+        self.assertEqual(self.refuses("PROVIDER_FAILED", reader.read, {"provider": "codex", "sessionId": "crash"}).status, 502)
+        self.refuses("PROVIDER_OUTPUT_INVALID", reader.read, {"provider": "codex", "sessionId": "garbage"})
+        started = time.time()
+        self.assertEqual(self.refuses("PROVIDER_TIMEOUT", reader.read, {"provider": "codex", "sessionId": "slow"}).status, 504)
+        self.assertLess(time.time() - started, 10, "The provider is killed at its timeout")
+        self.refuses("PROVIDER_NOT_ALLOWED", reader.read, {"provider": "off", "sessionId": "x"})
+
+    def test_refused_call_is_not_burned_in_the_replay_guard(self):
+        node = self.node()
+        self.refuses("SESSION_NOT_FOUND", self.dispatch, node, "sessions.read", {"provider": "codex", "sessionId": "missing"},
+                     "rt_000000000000000000000021")
+        self.assertNotIn("rt_000000000000000000000021", node.guard.seen)
+
+    def test_cjk_page_fits_what_the_phone_reads(self):
+        node = self.node()
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), bridge.make_handler(node))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        for task, task_input in (("sessions.read", {"provider": "codex", "sessionId": "cjk", "limit": 50, "maxCharsPerMessage": 8000}),
+                                 ("sessions.list", {"limit": 50})):
+            task_id = "rt_0000000000000000000000{}".format("30" if task == "sessions.read" else "31")
+            body = json.dumps({"eventId": task_id, "taskId": task_id, "node": "mac-mini", "task": task, "input": task_input}).encode("utf-8")
+            timestamp = str(int(time.time()))
+            request = urllib.request.Request("http://127.0.0.1:{}{}".format(server.server_address[1], bridge.DISPATCH_PATH), data=body,
+                                             method="POST", headers={"Content-Type": "application/json", "X-HaiPro-Node": "mac-mini",
+                                                                     "X-HaiPro-Timestamp": timestamp,
+                                                                     "X-HaiPro-Signature": bridge.signature(SECRET, timestamp, "POST", bridge.DISPATCH_PATH, body)})
+            with urllib.request.urlopen(request, timeout=10) as response:
+                raw = response.read()
+            self.assertLessEqual(len(raw), 65536, "The phone reads at most 64 KiB")
+            envelope = json.loads(raw.decode("utf-8"))["result"]
+            bridge.verify(SECRET, envelope["timestamp"], envelope["signature"], bridge.RESPONSE_METHOD, bridge.DISPATCH_PATH,
+                          envelope["payload"].encode("utf-8"))
+            result = json.loads(envelope["payload"])["result"]
+            if task == "sessions.read":
+                self.assertTrue(result["hasMore"])
+                self.assertGreaterEqual(len(result["messages"]), 1)
+                self.assertEqual(result["messages"][-1]["seq"], 50, "The newest messages are kept")
+
+
+if __name__ == "__main__":
+    unittest.main()
