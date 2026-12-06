@@ -7,6 +7,7 @@ import {callAgent, closeAgent, consumePanelLaunch, isPanelLaunchConsumed, launch
 import {handoffCandidate, sendInFlight} from '../model/islandHandoff';
 import {onComposerAttachment, pickComposerAttachment, type ComposerPickerKind} from '../native/composerPicker';
 import {continuedSessionRoot, projectSession, projectThreads, projectWorkspaces, record, string, type Json, type SessionView, type ThreadSummary, type WorkspaceView} from '../model/session';
+import {cachedConversationRows, createRecentConversations, rememberConversation} from './recentConversations';
 import {isAcceptedReceipt, isNotSentReceipt, pendingKey, preserveAndReleaseUnconfirmed, unconfirmedArchivePrefix, type PendingSubmission} from './submission';
 import {ComposerDraft, isDraftRevisionConflict, parseComposerSnapshot, type ComposerQuote, type ComposerSnapshot, type ComposerSubmission} from './composerDraft';
 import {readCurrent, restoreConversation} from './readLifecycle';
@@ -68,6 +69,9 @@ async function settledSourceVersion(panelId: string): Promise<number> {
   }
   throw new AgentGatewayError('The last Panel change is still being applied', 'PANEL_UPDATE_PENDING');
 }
+
+/** Shared across the controller's lifetimes, so a remount still opens recent conversations at once. */
+const recentConversations = createRecentConversations();
 
 export function useAgentController() {
   const [session, setSession] = useState<SessionView | null>(null);
@@ -422,6 +426,9 @@ export function useAgentController() {
 
   // Native reads this when the chat stops: a running turn goes to the island (BUG-0027).
   // The chat's own message row exists from the tap, so leaving right after Send still hands off.
+  // Remember each conversation's latest rows (the read and the stream refresh them in the background).
+  useEffect(() => { rememberConversation(recentConversations, selected, session); }, [session, selected]);
+
   const candidate = handoffCandidate(selected, session, pendingSubmission?.threadId ?? null, optimisticSubmissions);
   const handoffThread = candidate?.threadId ?? '', handoffTurn = candidate?.turnId ?? '', handoffTask = candidate?.taskId ?? '';
   const handoffKnown = candidate?.knownTurnIds ? JSON.stringify(candidate.knownTurnIds) : '';
@@ -1102,7 +1109,8 @@ export function useAgentController() {
   }, [assignPanelTarget, composer, persistPrimaryThread, run, saveDraft, select]);
 
   return {
-    session, threads, workspaces, loading: loading || restoring, busy, draftReady: draftAvailable, error: draftError || error || selectionError || readError, draft,
+    session, cachedBlocks: cachedConversationRows(recentConversations, {selected, session, loading: loading || restoring, failed: Boolean(readError || selectionError || error)}),
+    threads, workspaces, loading: loading || restoring, busy, draftReady: draftAvailable, error: draftError || error || selectionError || readError, draft,
     historyError, workspaceError, visible,
     primaryThreadId, isMainChat: isMainConversation(selected, primaryThreadId),
     draftSessionId: selected, pendingSubmission, conversationKey, externalOpens,
