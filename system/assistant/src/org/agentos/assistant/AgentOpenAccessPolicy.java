@@ -5,6 +5,9 @@ import java.util.function.Predicate;
 
 /** Scope selection happens before parsing or dispatch and before clearing Binder identity. */
 public final class AgentOpenAccessPolicy {
+    /** HaiPro conversation desk (looking up and managing the owner's conversations); Surf's own `sessions/*` live on Surf's provider. */
+    public static final Set<String> HAIPRO_SESSION_METHODS = Set.of("sessions/list", "sessions/read", "sessions/create",
+            "sessions/send", "sessions/stop", "sessions/rename", "sessions/archive", "sessions/unarchive", "sessions/delete");
     private static final Set<String> ROOT_METHODS = Set.of(
             "plugin/install", "plugin/uninstall", "config/value/write", "config/mcpServer/reload",
             // Gate the entire multiplexed endpoint, including future inner operations.
@@ -31,8 +34,8 @@ public final class AgentOpenAccessPolicy {
                 // HaiPro: the work-item board, heartbeat autonomy, remote-node dispatch/ingest and delegated Mac work.
                 || method.startsWith("workitems/") || method.startsWith("heartbeat/") || method.startsWith("remote/")
                 || method.startsWith("delegate/")
-                // HaiPro: read-only lookup of the owner's other conversations (their words, on this phone and their Macs).
-                || method.equals("sessions/list") || method.equals("sessions/read")
+                // HaiPro: looking up and managing the owner's conversations (their words, on this phone and their Macs).
+                || HAIPRO_SESSION_METHODS.contains(method)
                 // HaiPro: the Unified Screen Hub (look at and operate the phone's background screen and opted-in Macs).
                 || method.startsWith("screen/")
                 // HaiPro: the owner's personal facts, contacts and places and the daily-brief context.

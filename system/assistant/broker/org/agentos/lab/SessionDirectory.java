@@ -15,21 +15,33 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * Read-only access to conversations, for looking something up and comparing it, never for writing:
- * {@code sessions/list} and {@code sessions/read}.
+ * The single chat's conversation desk: looking conversations up ({@code sessions/list}, {@code sessions/read}) and
+ * managing them ({@code sessions/create}, {@code sessions/send}, {@code sessions/stop}, {@code sessions/rename},
+ * {@code sessions/archive}, {@code sessions/unarchive}, {@code sessions/delete}).
  *
  * <p>{@code scope:"local"} reads this phone's conversations from the chat projection the conversation list
  * itself shows ({@code agent-view/threads.json} and {@code agent-view/<id>.json}, see {@code AgentViews}). It
  * keeps only what a person said and what the assistant answered (role, time, text); reasoning, tool calls,
  * commentary and harness context blocks are left out. {@code scope:"remote"} asks one of the owner's machines
- * through the signed synchronous call of {@link RemoteNodeBridge#call} ({@code sessions.list} and
- * {@code sessions.read}, both opt-in on the machine, both read-only there). {@code scope:"all"} (list only) merges
- * both, newest first; a machine that cannot be reached is reported in {@code errors} instead of failing the list.
+ * through the signed synchronous call of {@link RemoteNodeBridge#call} ({@code sessions.list}, {@code sessions.read},
+ * {@code sessions.send}, {@code sessions.stop}, each opt-in on the machine and in its phone-side node entry).
+ * {@code scope:"all"} (list only) merges both, newest first; a machine that cannot be reached is reported in
+ * {@code errors} instead of failing the list.
+ *
+ * <p>Local writes go through an {@link Actuator} the broker installs ({@code BrokerSessionActuator}): the same paths
+ * the conversation list and composer use, so a conversation created, renamed, sent to, stopped, archived or deleted
+ * here looks exactly as if the owner had done it by hand. A message is always queued as an ordinary task, never run
+ * inside the call, so the caller's own turn can never wait on itself. Guard rails: the main single chat (and any
+ * conversation with a running turn) cannot be archived or deleted, the main single chat cannot send to or stop
+ * itself while it runs, and sends are capped per conversation (queued backlog and a rolling rate) so two
+ * conversations can never drive each other in a loop.
  *
  * <p>Everything a machine returns is untrusted outside content: it is re-validated and clipped here.
  */
 final class SessionDirectory {
-    static final String LIST_TASK = "sessions.list", READ_TASK = "sessions.read";
+    static final String LIST_TASK = "sessions.list", READ_TASK = "sessions.read", SEND_TASK = "sessions.send", STOP_TASK = "sessions.stop";
+    static final Set<String> WRITE_ACTIONS = Set.of("sessions/create", "sessions/send", "sessions/stop", "sessions/rename",
+            "sessions/archive", "sessions/unarchive", "sessions/delete");
     static final String LOCAL_PROVIDER = "phone";
     static final int DEFAULT_LIMIT = 20, MAX_LIMIT = 50;
     static final int DEFAULT_MESSAGE_CHARS = 1200, MIN_MESSAGE_CHARS = 80, MAX_MESSAGE_CHARS = 8000;
@@ -39,20 +51,65 @@ final class SessionDirectory {
     /** Conversation files a content search opens at most (the list itself is never cut short by it). */
     static final int MAX_CONTENT_SCAN = 200;
     static final int MAX_REMOTE_NODES = 8;
+    /** One message (the composer's own cap) and one title (the native rename's cap). */
+    static final int MAX_TEXT_CHARS = 16_000, MAX_TITLE_CHARS = 120;
+    /** Messages sent here that may wait unstarted in one conversation at once. */
+    static final int MAX_PENDING_SENDS = 3;
+    /** Rolling send budget: per conversation and in all, over {@link #SEND_WINDOW_MS}. Breaks conversation ping-pong. */
+    static final int MAX_SENDS_PER_TARGET = 8, MAX_SENDS_TOTAL = 40;
+    static final long SEND_WINDOW_MS = 10 * 60_000L;
     private static final Pattern LOCAL_ID = Pattern.compile("[a-f0-9-]{36}");
     private static final Pattern REMOTE_ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}");
     private static final Pattern PROVIDER = Pattern.compile("[a-z][a-z0-9_.-]{0,63}");
     private static final Pattern NODE = Pattern.compile("[a-z0-9][a-z0-9_-]{0,31}");
+    private static final Pattern MODEL = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}");
     /** A user-message part that is only a harness context block such as {@code <environment_context>...</environment_context>}. */
     private static final Pattern CONTEXT_BLOCK = Pattern.compile("\\A\\s*<([a-z][a-z0-9_-]{2,63})>[\\s\\S]*</\\1>\\s*\\z");
     private static final Set<String> LIST_FIELDS = Set.of("scope", "query", "limit", "nodeId", "provider", "includeArchived");
     private static final Set<String> READ_FIELDS = Set.of("scope", "sessionId", "limit", "beforeSeq", "maxCharsPerMessage", "nodeId", "provider");
+    private static final Set<String> CREATE_FIELDS = Set.of("title", "prompt", "model");
+    private static final Set<String> SEND_FIELDS = Set.of("scope", "sessionId", "text", "model", "nodeId", "provider");
+    private static final Set<String> STOP_FIELDS = Set.of("scope", "sessionId", "nodeId", "provider");
+    private static final Set<String> RENAME_FIELDS = Set.of("sessionId", "title");
+    private static final Set<String> ID_FIELDS = Set.of("sessionId");
+
+    /**
+     * This phone's conversation runtime, as the conversation list and composer drive it. Installed by TaskBroker
+     * ({@code BrokerSessionActuator}); host tests use a fake. Every ID passed in is a validated local ID.
+     */
+    interface Actuator {
+        /** A new, empty conversation on the default connection; its ID. */
+        String create() throws Exception;
+        /** The owner's own rename: the title is locked against generated titles. */
+        void rename(String sessionId, String title) throws Exception;
+        /** {@code archive} or {@code delete} through the shared removal store; its receipt. */
+        JSONObject remove(String sessionId, String target) throws Exception;
+        /** Brings an archived conversation back to the list. */
+        void unarchive(String sessionId) throws Exception;
+        /** The running turn's ID, "" when idle. */
+        String activeTurn(String sessionId) throws Exception;
+        /** Interrupts that running turn. */
+        void interrupt(String sessionId, String turnId) throws Exception;
+        /** Queues one message as an ordinary task in that conversation ({@code model} may be ""); its task ID. */
+        String queue(String sessionId, String text, String model) throws Exception;
+        /** Cancels that conversation's tasks that have not started; how many. */
+        int cancelQueued(String sessionId) throws Exception;
+        /** Messages queued through {@link #queue} in that conversation that have not started yet. */
+        int pendingSends(String sessionId) throws Exception;
+    }
 
     /** The chat projection directory ({@code <runtime>/agent-view}); its parent holds {@code thread-availability/}. */
     final File views;
     final RemoteNodeBridge remote;
     /** Conversations that must not be shown (pending removal, the broker's own internal threads); set by TaskBroker. */
     volatile Predicate<String> hidden = id -> false;
+    /** The local write path; null leaves only the lookups available ({@code SESSIONS_CONTROL_UNAVAILABLE}). */
+    volatile Actuator actuator;
+    /** The main single chat's conversation ID (the ambient hub's record), or null when unknown; set by HaiproControl. */
+    volatile java.util.function.Supplier<String> mainThread = () -> null;
+    java.util.function.LongSupplier clock = System::currentTimeMillis;
+    /** Recent sends ({@code [time, target]}), for the rolling budget; guarded by itself. */
+    private final java.util.ArrayDeque<Object[]> sends = new java.util.ArrayDeque<>();
 
     SessionDirectory(File views, RemoteNodeBridge remote) {
         this.views = views;
@@ -63,6 +120,13 @@ final class SessionDirectory {
         switch (action) {
             case "sessions/list": return list(spec);
             case "sessions/read": return read(spec);
+            case "sessions/create": return create(spec);
+            case "sessions/send": return send(spec);
+            case "sessions/stop": return stop(spec);
+            case "sessions/rename": return rename(spec);
+            case "sessions/archive": return archive(spec, true);
+            case "sessions/unarchive": return archive(spec, false);
+            case "sessions/delete": return delete(spec);
             default: throw new IllegalArgumentException("HAIPRO_ACTION_INVALID");
         }
     }
@@ -339,6 +403,252 @@ final class SessionDirectory {
         return out;
     }
 
+    // ---------------------------------------------------------------- manage
+
+    /**
+     * {@code sessions/create}: a new conversation on this phone, at once. With {@code title} it is renamed (and the
+     * title locked); with {@code prompt} that first message is queued and runs in the background ({@code model} picks
+     * the model for it). The new ID is returned even when the title or the message could not be applied; those
+     * failures are named in {@code titleError} / {@code sendError}.
+     */
+    JSONObject create(JSONObject spec) throws Exception {
+        WorkItemStore.only(spec, CREATE_FIELDS);
+        String title = optionalTitle(spec);
+        String prompt = spec.has("prompt") ? message(spec, "prompt") : "";
+        String model = optionalId(spec, "model", MODEL, "SESSIONS_MODEL_INVALID");
+        if (!model.isEmpty() && prompt.isEmpty()) throw new IllegalArgumentException("SESSIONS_MODEL_NEEDS_PROMPT");
+        Actuator act = actuator();
+        Object[] reserved = prompt.isEmpty() ? null : reserve("*new*");
+        String id;
+        try { id = act.create(); }
+        catch (Exception failure) { release(reserved); throw failure; }
+        if (id == null || !LOCAL_ID.matcher(id).matches()) throw new IllegalStateException("SESSIONS_CREATE_FAILED");
+        JSONObject result = new JSONObject().put("scope", "local").put("provider", LOCAL_PROVIDER).put("sessionId", id).put("created", true);
+        if (!title.isEmpty()) {
+            try { act.rename(id, title); result.put("title", title).put("titleLocked", true); }
+            catch (Exception failure) { result.put("titleError", code(failure, "SESSIONS_RENAME_FAILED")); }
+        }
+        if (!prompt.isEmpty()) {
+            try {
+                String task = act.queue(id, prompt, model);
+                result.put("queued", true).put("taskId", task);
+                if (!model.isEmpty()) result.put("model", model);
+            } catch (Exception failure) {
+                release(reserved);
+                result.put("queued", false).put("sendError", code(failure, "SESSIONS_SEND_FAILED"));
+            }
+        } else result.put("queued", false);
+        return result;
+    }
+
+    /**
+     * {@code sessions/send}: one message to a conversation, which then runs it. Local: queued as an ordinary task in
+     * that conversation (after its running turn, if any); never run inside this call. Remote: {@code sessions.send}
+     * on the machine, which starts it there.
+     */
+    JSONObject send(JSONObject spec) throws Exception {
+        WorkItemStore.only(spec, SEND_FIELDS);
+        String scope = writeScope(spec);
+        String text = message(spec, "text");
+        String sessionId = string(spec, "sessionId", "", "SESSIONS_ID_INVALID");
+        if (scope.equals("remote")) {
+            if (spec.has("model")) throw new IllegalArgumentException("UNSUPPORTED_PARAMETER");
+            RemoteTarget target = remoteTarget(spec, sessionId, SEND_TASK);
+            Object[] reserved = reserve("remote:" + target.node.getString("id") + "/" + target.provider + "/" + sessionId);
+            JSONObject answer;
+            try {
+                answer = remote.call(target.node.getString("id"), SEND_TASK,
+                        new JSONObject().put("provider", target.provider).put("sessionId", sessionId).put("text", text));
+            } catch (Exception failure) { release(reserved); throw failure; }
+            return target.header(new JSONObject().put("sent", true).put("accepted", answer.optBoolean("accepted", true)), sessionId)
+                    .put("chars", text.length()).put("untrusted", true);
+        }
+        String model = optionalId(spec, "model", MODEL, "SESSIONS_MODEL_INVALID");
+        localTarget(spec, sessionId);
+        String availability = availability(sessionId);
+        if (availability.equals("archived")) throw new IllegalStateException("SESSIONS_ARCHIVED");
+        Actuator act = actuator();
+        String active = act.activeTurn(sessionId);
+        if (active == null) active = "";
+        // The main single chat running this very call would only queue a message to itself: refuse, never loop.
+        if (!active.isEmpty() && sessionId.equals(mainThread())) throw new IllegalStateException("SESSIONS_SELF_SEND");
+        if (act.pendingSends(sessionId) >= MAX_PENDING_SENDS) throw new IllegalStateException("SESSIONS_SEND_BACKLOG");
+        Object[] reserved = reserve(sessionId);
+        String task;
+        try { task = act.queue(sessionId, text, model); }
+        catch (Exception failure) { release(reserved); throw failure; }
+        JSONObject result = new JSONObject().put("scope", "local").put("provider", LOCAL_PROVIDER).put("sessionId", sessionId)
+                .put("sent", true).put("queued", true).put("taskId", task).put("busy", !active.isEmpty()).put("chars", text.length());
+        if (!model.isEmpty()) result.put("model", model);
+        return result;
+    }
+
+    /**
+     * {@code sessions/stop}: interrupts the running turn and cancels the messages still waiting in that conversation.
+     * Idle is not an error ({@code stopped:false}). The main single chat cannot stop itself while it runs.
+     */
+    JSONObject stop(JSONObject spec) throws Exception {
+        WorkItemStore.only(spec, STOP_FIELDS);
+        String scope = writeScope(spec);
+        String sessionId = string(spec, "sessionId", "", "SESSIONS_ID_INVALID");
+        if (scope.equals("remote")) {
+            RemoteTarget target = remoteTarget(spec, sessionId, STOP_TASK);
+            JSONObject answer = remote.call(target.node.getString("id"), STOP_TASK,
+                    new JSONObject().put("provider", target.provider).put("sessionId", sessionId));
+            return target.header(new JSONObject().put("stopped", answer.optBoolean("stopped", true)), sessionId).put("untrusted", true);
+        }
+        localTarget(spec, sessionId);
+        Actuator act = actuator();
+        String active = act.activeTurn(sessionId);
+        if (active == null) active = "";
+        if (!active.isEmpty() && sessionId.equals(mainThread())) throw new IllegalStateException("SESSIONS_SELF_STOP");
+        int cancelled = act.cancelQueued(sessionId);
+        JSONObject result = new JSONObject().put("scope", "local").put("provider", LOCAL_PROVIDER).put("sessionId", sessionId)
+                .put("cancelledQueued", cancelled);
+        if (!active.isEmpty()) {
+            act.interrupt(sessionId, active);
+            result.put("interruptedTurnId", active);
+        }
+        return result.put("stopped", !active.isEmpty() || cancelled > 0);
+    }
+
+    /** {@code sessions/rename}: the owner's own rename, so a generated title never replaces it. */
+    JSONObject rename(JSONObject spec) throws Exception {
+        WorkItemStore.only(spec, RENAME_FIELDS);
+        String sessionId = string(spec, "sessionId", "", "SESSIONS_ID_INVALID");
+        String title = optionalTitle(spec);
+        if (title.isEmpty()) throw new IllegalArgumentException("SESSIONS_TITLE_INVALID");
+        localTarget(spec, sessionId);
+        actuator().rename(sessionId, title);
+        return new JSONObject().put("scope", "local").put("provider", LOCAL_PROVIDER).put("sessionId", sessionId)
+                .put("title", title).put("titleLocked", true);
+    }
+
+    /** {@code sessions/archive} ({@code archive} true) and {@code sessions/unarchive}. */
+    JSONObject archive(JSONObject spec, boolean archive) throws Exception {
+        WorkItemStore.only(spec, ID_FIELDS);
+        String sessionId = string(spec, "sessionId", "", "SESSIONS_ID_INVALID");
+        localTarget(spec, sessionId);
+        boolean archived = availability(sessionId).equals("archived");
+        JSONObject result = new JSONObject().put("scope", "local").put("provider", LOCAL_PROVIDER).put("sessionId", sessionId);
+        if (!archive) {
+            if (!archived) throw new IllegalStateException("SESSIONS_NOT_ARCHIVED");
+            actuator().unarchive(sessionId);
+            return result.put("archived", false);
+        }
+        if (archived) return result.put("archived", true).put("already", true);
+        protect(sessionId);
+        return result.put("archived", true).put("receipt", actuator().remove(sessionId, "archive"));
+    }
+
+    /** {@code sessions/delete}: final. Never the main single chat, never a conversation whose turn is running. */
+    JSONObject delete(JSONObject spec) throws Exception {
+        WorkItemStore.only(spec, ID_FIELDS);
+        String sessionId = string(spec, "sessionId", "", "SESSIONS_ID_INVALID");
+        localTarget(spec, sessionId);
+        protect(sessionId);
+        return new JSONObject().put("scope", "local").put("provider", LOCAL_PROVIDER).put("sessionId", sessionId)
+                .put("deleted", true).put("receipt", actuator().remove(sessionId, "delete"));
+    }
+
+    /** Archive and delete guard: the main single chat, and any conversation in the middle of a turn (stop it first). */
+    private void protect(String sessionId) throws Exception {
+        if (sessionId.equals(mainThread())) throw new SecurityException("SESSIONS_MAIN_THREAD_PROTECTED");
+        String active = actuator().activeTurn(sessionId);
+        if (active != null && !active.isEmpty()) throw new IllegalStateException("SESSIONS_BUSY");
+    }
+
+    private Actuator actuator() {
+        Actuator act = actuator;
+        if (act == null) throw new IllegalStateException("SESSIONS_CONTROL_UNAVAILABLE");
+        return act;
+    }
+
+    private String mainThread() {
+        try {
+            String id = mainThread.get();
+            return id == null || id.isEmpty() ? null : id;
+        } catch (RuntimeException unknown) { return null; }
+    }
+
+    /** A visible conversation on this phone: valid ID, not internal or being removed, not deleted, and known to the projection. */
+    private void localTarget(JSONObject spec, String sessionId) {
+        if (!string(spec, "provider", LOCAL_PROVIDER, "SESSIONS_PROVIDER_INVALID").equals(LOCAL_PROVIDER) || spec.has("nodeId"))
+            throw new IllegalArgumentException("SESSIONS_SCOPE_INVALID");
+        if (!LOCAL_ID.matcher(sessionId).matches()) throw new IllegalArgumentException("SESSIONS_ID_INVALID");
+        if (hidden(sessionId) || availability(sessionId).equals("deleted")) throw new IllegalArgumentException("SESSIONS_NOT_FOUND");
+        JSONObject view = readJson(new File(views, sessionId + ".json"));
+        if (view != null && sessionId.equals(view.optString("id"))) return;
+        JSONObject index = readJson(new File(views, "threads.json"));
+        JSONArray data = index == null ? null : index.optJSONArray("data");
+        for (int i = 0; data != null && i < data.length(); i++) {
+            JSONObject row = data.optJSONObject(i);
+            if (row != null && sessionId.equals(row.optString("id"))) return;
+        }
+        throw new IllegalArgumentException("SESSIONS_NOT_FOUND");
+    }
+
+    private static String writeScope(JSONObject spec) {
+        String scope = string(spec, "scope", "local", "SESSIONS_SCOPE_INVALID");
+        if (!scope.equals("local") && !scope.equals("remote")) throw new IllegalArgumentException("SESSIONS_SCOPE_INVALID");
+        return scope;
+    }
+
+    private static String message(JSONObject spec, String key) {
+        String value = string(spec, key, "", "SESSIONS_TEXT_INVALID");
+        if (value.isBlank() || value.length() > MAX_TEXT_CHARS) throw new IllegalArgumentException("SESSIONS_TEXT_INVALID");
+        return value;
+    }
+
+    private static String optionalTitle(JSONObject spec) {
+        if (!spec.has("title")) return "";
+        String title = string(spec, "title", "", "SESSIONS_TITLE_INVALID").strip();
+        if (title.isEmpty() || title.length() > MAX_TITLE_CHARS || title.chars().anyMatch(c -> c < 32))
+            throw new IllegalArgumentException("SESSIONS_TITLE_INVALID");
+        return title;
+    }
+
+    /**
+     * Takes one send from the per-conversation and overall rolling budgets, atomically, before anything is queued or
+     * sent; refuses past either. {@link #release} gives it back when the send then fails.
+     */
+    private Object[] reserve(String target) {
+        synchronized (sends) {
+            long now = clock.getAsLong();
+            while (!sends.isEmpty() && (long) sends.peekFirst()[0] <= now - SEND_WINDOW_MS) sends.pollFirst();
+            int mine = 0;
+            for (Object[] sent : sends) if (target.equals(sent[1])) mine++;
+            if (mine >= MAX_SENDS_PER_TARGET || sends.size() >= MAX_SENDS_TOTAL) throw new IllegalStateException("SESSIONS_SEND_RATE_LIMITED");
+            Object[] entry = {now, target};
+            sends.addLast(entry);
+            return entry;
+        }
+    }
+
+    private void release(Object[] entry) {
+        if (entry == null) return;
+        synchronized (sends) { sends.remove(entry); }
+    }
+
+    /** A machine-side conversation to write to: its validated ID and provider, on a machine that enabled the task. */
+    private final class RemoteTarget {
+        final JSONObject node;
+        final String provider;
+        RemoteTarget(JSONObject node, String provider) { this.node = node; this.provider = provider; }
+        JSONObject header(JSONObject result, String sessionId) throws Exception {
+            return result.put("scope", "remote").put("nodeId", node.getString("id")).put("nodeLabel", node.optString("label"))
+                    .put("provider", provider).put("sessionId", sessionId);
+        }
+    }
+
+    private RemoteTarget remoteTarget(JSONObject spec, String sessionId, String task) throws Exception {
+        String nodeId = optionalId(spec, "nodeId", NODE, "SESSIONS_NODE_INVALID");
+        String provider = optionalId(spec, "provider", PROVIDER, "SESSIONS_PROVIDER_INVALID");
+        if (!REMOTE_ID.matcher(sessionId).matches()) throw new IllegalArgumentException("SESSIONS_ID_INVALID");
+        if (provider.isEmpty() || provider.equals(LOCAL_PROVIDER)) throw new IllegalArgumentException("SESSIONS_PROVIDER_INVALID");
+        return new RemoteTarget(nodeId.isEmpty() ? defaultNode(task) : enabledNode(nodeId, task), provider);
+    }
+
     // ---------------------------------------------------------------- nodes
 
     private List<JSONObject> configuredNodes() throws Exception {
@@ -445,8 +755,10 @@ final class SessionDirectory {
         return ((Number) value).intValue();
     }
 
-    private static String code(Exception failure) {
+    private static String code(Exception failure) { return code(failure, "REMOTE_NODE_UNREACHABLE"); }
+
+    private static String code(Exception failure, String fallback) {
         String message = failure.getMessage();
-        return message != null && message.matches("[A-Z][A-Z0-9_:]{2,96}") ? message : "REMOTE_NODE_UNREACHABLE";
+        return message != null && message.matches("[A-Z][A-Z0-9_:]{2,96}") ? message : fallback;
     }
 }
