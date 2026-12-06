@@ -273,6 +273,7 @@ final class AgyAcpChat {
                 String name = params.getString("name").trim();
                 if (name.isEmpty() || name.length() > 120) throw new IOException("Invalid conversation title");
                 rename(thread, name);
+                ThreadActivity.titleSetByUser(thread);
                 return new JSONObject().put("threadId", thread).put("loaded", true).put("thread", AgentViews.snapshot(thread));
             }
             case "harness/read": case "harness/refresh":
@@ -282,6 +283,9 @@ final class AgyAcpChat {
                 throw new IOException("AGY_ACP_UNSUPPORTED");
         }
     }
+
+    /** A generated title ({@link SessionAutoTitle}): the same projection write as a rename, without locking the title. */
+    static void applyTitle(String thread, String title) throws Exception { rename(thread, title); }
 
     private static void rename(String thread, String name) throws Exception {
         ensureView(thread);
@@ -317,6 +321,7 @@ final class AgyAcpChat {
                 String name = params.optString("name").trim();
                 if (name.isEmpty() || name.length() > 120) throw new IOException("Invalid conversation title");
                 rename(thread, name);
+                ThreadActivity.titleSetByUser(thread);
                 return new JSONObject();
             }
             case "thread/goal/get": return new JSONObject().put("goal", JSONObject.NULL);

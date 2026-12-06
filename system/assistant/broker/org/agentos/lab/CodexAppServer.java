@@ -685,6 +685,15 @@ public final class CodexAppServer implements AutoCloseable, NativeBridge.Replies
     static void control(File directory, JSONObject request) throws Exception {
         JSONObject answer = new JSONObject();
         try {
+            // A generated title is the broker's own (both lanes); it never starts or waits for a runtime.
+            if ("thread/name/auto".equals(request.getString("method"))) {
+                JSONObject params = request.optJSONObject("params");
+                if (params == null) params = new JSONObject();
+                answer.put("ok", true).put("result", ThreadActivity.regenerateTitle(params.optString("threadId"), params.optBoolean("force")));
+                TaskBroker.write(new File(directory, "response.json"), answer.toString());
+                TaskBroker.write(new File(directory, "done"), "control");
+                return;
+            }
             // New conversations follow the default connection; agy-owned ones never ask Codex.
             JSONObject agy = AgyAcpChat.control(request.getString("method"), request.optJSONObject("params"));
             if (agy != null) {
@@ -759,6 +768,8 @@ public final class CodexAppServer implements AutoCloseable, NativeBridge.Replies
                                 new JSONObject().put("threadId", id).put("includeTurns", false));
                 JSONObject updated = result.getJSONObject("thread");
                 AgentViews.saveMetadata(updated);
+                // A title set by hand is never replaced by a generated one.
+                ThreadActivity.titleSetByUser(id);
                 result = new JSONObject().put("threadId", id).put("loaded", true);
             } else if ("thread/read".equals(method)) {
                 String id = params.getString("threadId");

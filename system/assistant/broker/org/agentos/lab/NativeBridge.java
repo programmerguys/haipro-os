@@ -362,6 +362,8 @@ final class NativeBridge {
     Call call=new Call(method,params);call.fromClient=true;
     if(!enqueue(call))throw new IOException("Runtime is busy. Please retry later");
     answer=call.result.get(40,TimeUnit.SECONDS);
+    // A client's rename is a title set by hand: a generated title never replaces it.
+    if(method.equals("thread/name/set")&&params!=null)ThreadActivity.titleSetByUser(params.optString("threadId"));
     break;
    }
    default:throw new IOException("Unsupported native operation");
