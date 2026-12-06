@@ -214,10 +214,10 @@ test('quick tools are held a moment; the end of a turn is shown at once', () => 
   assert.ok(!sameMood({expression: 'reading', line: 'read'}, {expression: 'reading', line: 'read', subject: 'a.ts'}));
 });
 
-test('the sidebar’s coarse state keeps its two looks', () => {
+test('the coarse state alone: working looks down at the work, an unread reply is noticed', () => {
   assert.equal(expressionForBotState('working'), 'writing');
   assert.equal(expressionForBotState('idle'), 'idle');
-  assert.equal(expressionForBotState('message'), 'idle');
+  assert.equal(expressionForBotState('message'), 'noticing');
 });
 
 /** A fake clock: timers run when time is advanced past them. */
@@ -335,7 +335,7 @@ test('bubble: a solid themed capsule above the conversation, which starts below 
   assert.match(screen, /listTopPadding = contentTop \+ \(banner \? Math\.max\(errorHeight, 56\) : bubbleRoom\)/);
   assert.match(screen, /bubbleRoom = bubbleShown \? AVATAR_BUBBLE_ROOM : 0/);
   assert.match(screen, /avatarLanguage\(blocks, language\)/);
-  assert.match(screen, /<AvatarBubble mood=\{avatarMood\} language=\{bubbleLanguage\}/);
+  assert.match(screen, /<AvatarBubble mood=\{takuMood\} language=\{bubbleLanguage\}/);
   const room = Number(/AVATAR_BUBBLE_GAP = (\d+)/.exec(bubble)[1]) + Number(/AVATAR_BUBBLE_HEIGHT = (\d+)/.exec(bubble)[1]);
   assert.match(bubble, /AVATAR_BUBBLE_ROOM = AVATAR_BUBBLE_GAP \+ AVATAR_BUBBLE_HEIGHT \+ \d+/);
   assert.ok(room >= 30, 'the room covers the gap and the capsule');

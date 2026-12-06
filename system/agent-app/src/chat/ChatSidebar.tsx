@@ -15,6 +15,8 @@ import {chatBlur, chatColors, chatMetrics, chatType, themedStyles} from './chatT
 import {chatText} from './chatText';
 import {latestRequest, listTime, matchingChats, type TakuHomeThread} from './homeModel';
 import {TakuBotAvatar, type TakuBotState} from './TakuBotAvatar';
+import {AVATAR_BUBBLE_HEIGHT, AvatarLineCapsule} from './AvatarBubble';
+import {takuFace, type AvatarMood} from './avatarExpression';
 import {taskStatusLabel} from './TaskStrip';
 import {partitionThreads} from '../model/singleChat';
 import type {TaskBoard, TaskStatus} from '../model/taskStatus';
@@ -35,10 +37,14 @@ export type ChatSidebarActions = {
 /** The search field: 48 dp, 16 dp above the gesture bar (or the keyboard). */
 const SEARCH_HEIGHT = 48;
 
-export function ChatSidebar({language, threads, threadId, primaryThreadId = '', isMainChat = false, mainState = 'idle', taskStates, historyError = '', insets, imeBottom, actions}: {
+export function ChatSidebar({language, threads, threadId, primaryThreadId = '', isMainChat = false, mainState = 'idle', mainMood, mainLine = '', taskStates, historyError = '', insets, imeBottom, actions}: {
   language: Language; threads: readonly TakuHomeThread[]; threadId: string; primaryThreadId?: string; isMainChat?: boolean;
-  /** What the main conversation is doing, shown by Taku Bot. */
+  /** What the main conversation is doing, shown by Taku Bot's badge. */
   mainState?: TakuBotState;
+  /** TAKU's face as the title row shows it (takuFace), so both show the same one of the twelve. */
+  mainMood?: AvatarMood | null;
+  /** TAKU's first-person line as the title row's bubble says it, '' when it has none. */
+  mainLine?: string;
   taskStates?: TaskBoard['states']; historyError?: string;
   insets: {top: number; bottom: number}; imeBottom: number; actions: ChatSidebarActions;
 }) {
@@ -65,13 +71,20 @@ export function ChatSidebar({language, threads, threadId, primaryThreadId = '', 
   const empty = <Text style={[chatType.bodyMd(language === 'zh'), styles.tertiary, styles.empty]}>
     {historyError || (query.trim() ? t(singleChat ? 'noMatchingTasks' : 'noResults') : t(singleChat ? 'noTasks' : 'noChats'))}
   </Text>;
-  const botLabel = mainState === 'idle' ? t('openMainChat') : `${t('openMainChat')}, ${t(mainState === 'working' ? 'botWorking' : 'botMessage')}`;
+  const face = takuFace(mainState, mainMood);
+  const botLabel = [t('openMainChat'), mainState === 'idle' ? '' : t(mainState === 'working' ? 'botWorking' : 'botMessage'), mainLine]
+    .filter(Boolean).join(', ');
   const header = <View style={styles.listHeader}>
     {!searching && <>
       {actions.openMainChat && <Pressable testID="sidebar-main" accessibilityRole="button" accessibilityLabel={botLabel}
         accessibilityState={{selected: isMainChat}} onPress={actions.openMainChat} style={({pressed}) => [styles.bot, pressed && styles.pressedOpacity]}>
-        <TakuBotAvatar state={mainState}/>
-        <Text style={[chatType.bodyLg(language === 'zh'), styles.primary]}>{t('takuBot')}</Text>
+        <TakuBotAvatar state={mainState} expression={face.expression}/>
+        {/* Taku's line takes the name's place while it speaks, in a slot of the capsule's height, so the
+            list below never jumps as the line comes and goes. */}
+        <View style={styles.botCaption}>
+          {mainLine ? <AvatarLineCapsule text={mainLine} testID="sidebar-main-line"/>
+            : <Text numberOfLines={1} style={[chatType.bodyLg(language === 'zh'), styles.primary]}>{t('takuBot')}</Text>}
+        </View>
       </Pressable>}
       <View>
         <NavRow icon="panels" label={t('panels')} testID="sidebar-panels" onPress={actions.openPanels}/>
@@ -160,7 +173,8 @@ const styles = themedStyles(() => StyleSheet.create({
   // 16 dp sides; rows keep their own 8 dp inset (0-0 col 1725:3063).
   list: {paddingHorizontal: chatMetrics.side, gap: 8},
   listHeader: {gap: 24, paddingBottom: 0},
-  bot: {alignSelf: 'center', alignItems: 'center', gap: 8},
+  bot: {alignSelf: 'center', alignItems: 'center', gap: 8, maxWidth: '100%'},
+  botCaption: {height: AVATAR_BUBBLE_HEIGHT, maxWidth: '100%', alignItems: 'center', justifyContent: 'center'},
   navRow: {flexDirection: 'row', alignItems: 'center', gap: 8, height: 48, paddingHorizontal: 8, borderRadius: 8},
   sectionHead: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 8, minHeight: 20},
   task: {paddingHorizontal: 8, paddingVertical: 12, borderRadius: 8, gap: 4},

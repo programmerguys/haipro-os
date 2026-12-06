@@ -263,9 +263,30 @@ export function sameMood(a: AvatarMood, b: AvatarMood): boolean {
   return a.expression === b.expression && a.line === b.line && a.subject === b.subject;
 }
 
-/** The face for the sidebar's coarse state (TakuBotState): working looks down at the work. */
+/**
+ * The face for Taku Bot's coarse state (TakuBotState) when TAKU's own conversation is not open, so
+ * its live mood is unknown: a turn seen working looks down at the work, an unread reply is noticed
+ * (wide eyes up toward the orange chat badge, one quick glance), nothing else waits.
+ */
 export function expressionForBotState(state: 'idle' | 'working' | 'message'): AvatarExpression {
-  return state === 'working' ? 'writing' : 'idle';
+  return state === 'working' ? 'writing' : state === 'message' ? 'noticing' : 'idle';
+}
+
+/**
+ * The one face and line Taku Bot shows wherever it appears: the chat's title row on TAKU and the
+ * Taku Bot row at the top of the sidebar's Task list. Both read this, so the two can never show
+ * different faces at the same moment (before, the sidebar knew only its coarse state and looked
+ * down at "writing" while the title row read, searched or smiled).
+ *
+ * [mood] is TAKU's live mood (useAvatarMood) while its own conversation is open, null elsewhere.
+ * It wins whenever it says more than idle (any of the twelve, the end-of-turn smile or stumble), or
+ * when the coarse [state] has nothing to add. Otherwise the coarse state chooses
+ * (expressionForBotState): a turn the list sees working that this screen's session doesn't run, or a
+ * reply waiting on a Task's page. Applying it twice changes nothing.
+ */
+export function takuFace(state: 'idle' | 'working' | 'message', mood?: AvatarMood | null): AvatarMood {
+  if (mood && (mood.expression !== 'idle' || state === 'idle')) return mood;
+  return {expression: expressionForBotState(state)};
 }
 
 // ---- Over time ------------------------------------------------------------------------------------
