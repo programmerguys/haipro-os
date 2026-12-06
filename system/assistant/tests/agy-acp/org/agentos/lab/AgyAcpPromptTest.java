@@ -44,6 +44,11 @@ public final class AgyAcpPromptTest {
                 && AgyAcpPrompt.mime(new byte[]{1, 2}) == null && AgyAcpPrompt.mime(null) == null, "image types by signature only");
         AgyAcpPrompt.Files huge = (path, max) -> { throw new IOException("too large"); };
         check(AgyAcpPrompt.image("/shot.png", huge) == null, "an image over the limit is not embedded");
+        JSONArray hinted = AgyAcpPrompt.blocks(new JSONArray().put(new JSONObject().put("type", "skillHint")
+                .put("name", "taku-app-development").put("path", "/skills/taku-app-development/SKILL.md")), false, files);
+        check(hinted.length() == 1 && hinted.getJSONObject(0).getString("text").contains("taku-app-development")
+                && hinted.getJSONObject(0).getString("text").contains("/skills/taku-app-development/SKILL.md")
+                && hinted.getJSONObject(0).getString("text").contains("ignore this note"), "a skill hint names the skill and its file, and stays advisory");
         imageBudget();
         trustedPaths();
         System.out.println("AgyAcpPromptTest: " + checks + " checks passed");

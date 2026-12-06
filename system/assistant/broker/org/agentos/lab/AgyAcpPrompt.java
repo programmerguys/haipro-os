@@ -66,7 +66,7 @@ final class AgyAcpPrompt {
     /**
      * Native input items as ACP content blocks: {@code text} as is; {@code localImage} embedded as an
      * {@code image} block when the agent takes images (else, or when unreadable, described by path);
-     * {@code skill} as an instruction naming its file. Anything else is dropped.
+     * {@code skill} as an instruction naming its file, {@code skillHint} as a softer pointer to one. Anything else is dropped.
      */
     static JSONArray blocks(JSONArray input, boolean images, Files files) throws Exception {
         JSONArray blocks = new JSONArray();
@@ -86,6 +86,11 @@ final class AgyAcpPrompt {
                 case "skill":
                     blocks.put(text("Use the Taku skill \"" + item.optString("name") + "\" for this request. Its instructions are at "
                             + item.optString("path") + "; read them before acting."));
+                    break;
+                case "skillHint":
+                    blocks.put(text("This request looks like it asks for an app to build and install. Before choosing how, read the Taku skill \""
+                            + item.optString("name") + "\" at " + item.optString("path")
+                            + " and follow its route guidance. If the user wants something else, ignore this note."));
                     break;
                 default:
             }
