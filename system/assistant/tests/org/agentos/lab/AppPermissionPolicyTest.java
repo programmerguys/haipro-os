@@ -30,6 +30,7 @@ public final class AppPermissionPolicyTest {
                 "heartbeat/evaluate", "remote/nodes", "remote/dispatch", "remote/ingest",
                 "assets/facts/list", "assets/facts/upsert", "assets/cards/search", "assets/cards/delete", "assets/places/list",
                 "brief/context",
+                "inkboard/list", "inkboard/get", "inkboard/check", "inkboard/save", "inkboard/archive", "inkboard/unarchive", "inkboard/delete",
                 "ota/config", "ota/check", "ota/apply", "ota/status",
                 "delegate/nodes", "delegate/start", "delegate/status", "delegate/list", "delegate/cancel",
                 "sessions/list", "sessions/read", "sessions/create", "sessions/send", "sessions/stop", "sessions/rename",

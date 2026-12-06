@@ -139,10 +139,11 @@ class BrokerContract(unittest.TestCase):
         called = set()
         for path in java_sources():
             for literal in re.findall(r'"[^"\n]*"', path.read_text(encoding="utf-8")):
-                called |= set(re.findall(r"\b(?:brief|assets|workitems|delegate|ambient|ota|miniapps|work)/[a-z][a-z/-]*[a-z]", literal))
+                called |= set(re.findall(r"\b(?:brief|assets|workitems|delegate|ambient|ota|inkboard|miniapps|work)/[a-z][a-z/-]*[a-z]", literal))
         expected = {"brief/context", "delegate/list", "delegate/nodes", "workitems/list", "ambient/recent", "ota/status", "ota/check",
                     "assets/profile/get", "assets/facts/list", "assets/facts/upsert", "assets/facts/retire",
-                    "assets/cards/list", "assets/cards/search", "assets/cards/get", "assets/cards/upsert", "assets/soul/get"}
+                    "assets/cards/list", "assets/cards/search", "assets/cards/get", "assets/cards/upsert", "assets/soul/get",
+                    "inkboard/list", "inkboard/get", "inkboard/archive", "inkboard/unarchive", "inkboard/delete"}
         self.assertTrue(expected <= called, sorted(expected - called))
         for method in sorted(called):
             with self.subTest(method=method):
@@ -176,6 +177,33 @@ class BrokerContract(unittest.TestCase):
                 text = path.read_text(encoding="utf-8")
                 self.assertNotIn("WebView", text)
                 self.assertNotIn("miniapps", text)
+
+
+class InkBoardApp(unittest.TestCase):
+    """HaiPro InkBoard plays the Agent's boards (inkboard/*) instead of being a free drawing pad."""
+    SRC = APPS_DIR / "inkboard/src/org/haipro/inkboard"
+
+    def test_player_and_catalog(self):
+        for name in ("MainActivity.java", "PlayerActivity.java", "InkCanvasView.java", "Ink.java", "Rough.java",
+                     "core/Board.java", "core/Layout.java", "core/Timeline.java", "core/Ease.java"):
+            self.assertTrue((self.SRC / name).is_file(), name)
+        self.assertFalse((self.SRC / "InkView.java").exists(), "the old free-drawing pad is gone")
+        canvas = (self.SRC / "InkCanvasView.java").read_text(encoding="utf-8")
+        for gesture in ("ScaleGestureDetector", "onScroll", "onDoubleTap"):
+            self.assertIn(gesture, canvas)
+        player = manifest("inkboard").find("application").findall("activity")
+        self.assertEqual([a.get(ANDROID + "name") for a in player], [".MainActivity", ".PlayerActivity"])
+
+    def test_every_broker_prop_type_is_drawn(self):
+        store = (REPO / "system/assistant/broker/org/agentos/lab/InkboardStore.java").read_text(encoding="utf-8")
+        types = set(re.findall(r'"([a-z_]+)"', re.search(r"static final Set<String> TYPES = Set\.of\((.*?)\);", store, re.S).group(1)))
+        ink = (self.SRC / "Ink.java").read_text(encoding="utf-8")
+        drawn = set(re.findall(r'case "([a-z_]+)":', re.search(r"static Prop build\((.*?)\n    }\n", ink, re.S).group(1)))
+        self.assertEqual(types, drawn)
+
+    def test_core_is_pure_java(self):
+        for path in (self.SRC / "core").glob("*.java"):
+            self.assertNotIn("import android.", path.read_text(encoding="utf-8"), path.name)
 
 
 class BuildScript(unittest.TestCase):

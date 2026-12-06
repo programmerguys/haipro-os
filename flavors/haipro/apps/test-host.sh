@@ -1,7 +1,8 @@
 #!/bin/bash
 # Host tests for the HaiPro Suite's shared core (flavors/haipro/apps/shared/src/org/haipro/suite/core): the
-# open-access envelope, text and signal readers (SuiteCoreTest), and a contract
-# test that sends the apps' own requests through the real broker HaiproControl (HaiproSuiteContractTest).
+# open-access envelope, text and signal readers (SuiteCoreTest), a contract
+# test that sends the apps' own requests through the real broker HaiproControl (HaiproSuiteContractTest), and
+# HaiPro InkBoard's pure core (InkboardCoreTest) with its broker contract (HaiproInkboardContractTest).
 # Needs a JDK 17+ and the pinned org.json jar (the same one system/assistant/test-haipro-host.sh uses).
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
@@ -35,16 +36,19 @@ mkdir -p "$out/classes"
 lab=system/assistant/broker/org/agentos/lab
 core=flavors/haipro/apps/shared/src/org/haipro/suite/core
 tests=flavors/haipro/apps/shared/tests
+inkcore=flavors/haipro/apps/inkboard/src/org/haipro/inkboard/core
+inktests=flavors/haipro/apps/inkboard/tests
 "$JDK/bin/javac" --release 17 -nowarn -cp "$json" -d "$out/classes" \
- $core/*.java \
+ $core/*.java $inkcore/*.java \
  $lab/ProactiveCron.java $lab/ProactiveEventBus.java $lab/ProactiveEventContext.java $lab/ProactiveEventJobs.java \
  $lab/ProactiveEventSources.java $lab/DeviceContextGate.java $lab/OneTimeCodeFilter.java $lab/SensitiveAppPolicy.java \
  $lab/ProactiveEventStore.java $lab/ProactiveEvents.java \
  $lab/HaiproStateFile.java $lab/WorkItemStore.java $lab/HeartbeatEvaluator.java $lab/RemoteNodeBridge.java $lab/RemoteDelegateManager.java $lab/SessionDirectory.java $lab/ScreenHubManager.java $lab/ConnectRelayTransport.java $lab/HaiproControl.java \
  $lab/PersonalAssetStore.java $lab/PersonalContextInjector.java $lab/OtaUpdateManager.java $lab/OtaSelfTest.java \
- $lab/AmbientEventStore.java $lab/AmbientEventHub.java \
+ $lab/AmbientEventStore.java $lab/AmbientEventHub.java $lab/InkboardStore.java \
  system/assistant/src/org/agentos/assistant/CalendarEventWindow.java \
- $tests/org/haipro/suite/core/SuiteCoreTest.java $tests/org/agentos/lab/HaiproSuiteContractTest.java
-for test in org.haipro.suite.core.SuiteCoreTest org.agentos.lab.HaiproSuiteContractTest; do
+ $tests/org/haipro/suite/core/SuiteCoreTest.java $tests/org/agentos/lab/HaiproSuiteContractTest.java \
+ $inktests/org/haipro/inkboard/core/InkboardCoreTest.java $tests/org/agentos/lab/HaiproInkboardContractTest.java
+for test in org.haipro.suite.core.SuiteCoreTest org.agentos.lab.HaiproSuiteContractTest org.haipro.inkboard.core.InkboardCoreTest org.agentos.lab.HaiproInkboardContractTest; do
   "$JDK/bin/java" -cp "$out/classes:$json" "$test"
 done

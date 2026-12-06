@@ -151,7 +151,7 @@ python3 -m unittest discover -s flavors/haipro/tests -p 'test_*.py'
 
 ## HaiPro Suite 桌面应用（`apps/`）
 
-[`apps/`](apps/README.md) 里是四款独立的原生 APK：HaiPro 日报（`brief/context`）、记忆（`assets/*`，可直接新增和修改事实与名片）、白板（全屏墨水画板，快照导出为 PNG）和指挥台（`delegate/*`、`workitems/list`、`ambient/recent`、`ota/status|check`）。每款应用第一次打开时，需要你在应用权限页为它打开 `taku.root`，在此之前不显示任何数据。`bash flavors/haipro/apps/build-suite.sh` 在 Mac 上用 SDK 命令行工具编出四个已签名的 APK，每个约 40 KB；`bash flavors/haipro/apps/test-host.sh` 运行共享核心测试，以及对真实 `HaiproControl` 的契约测试。
+[`apps/`](apps/README.md) 里是四款独立的原生 APK：HaiPro 日报（`brief/context`）、记忆（`assets/*`，可直接新增和修改事实与名片）、白板（`inkboard/*`：Taku 画的分节墨水白板目录与全屏逐步讲解播放器）和指挥台（`delegate/*`、`workitems/list`、`ambient/recent`、`ota/status|check`）。每款应用第一次打开时，需要你在应用权限页为它打开 `taku.root`，在此之前不显示任何数据。`bash flavors/haipro/apps/build-suite.sh` 在 Mac 上用 SDK 命令行工具编出四个已签名的 APK，每个约 40 KB；`bash flavors/haipro/apps/test-host.sh` 运行共享核心测试，以及对真实 `HaiproControl` 的契约测试。
 
 ## WeType keyboard
 

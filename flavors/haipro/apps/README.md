@@ -6,8 +6,10 @@ HaiPro OS 的四款原生桌面应用。各自有独立图标、可单独安装�
 | --- | --- | --- | --- |
 | HaiPro 日报 | `org.haipro.daily` | 按报纸版式排出今日简报：头条、今日日程（本机日历）、在途、需要你、任务板、待联系、事实速览。上一次的结果缓存在本地，打开就有内容；「生成」把写简报的草稿交给 Taku Agent，由你按发送 | `brief/context`、`delegate/list` |
 | HaiPro 记忆 | `org.haipro.memory` | 分四个标签：人脉（浏览、搜索、查看、新增和编辑名片，可以记一笔互动）、事实（按领域筛选，新增、修改、停用）、人生支柱（个人档案、红线、支柱与节点）、灵魂设定（`soul.md`） | `assets/cards/list\|search\|get\|upsert`、`assets/facts/list\|upsert\|retire`、`assets/profile/get`、`assets/soul/get` |
-| HaiPro 白板 | `org.haipro.inkboard` | 全屏墨水画板：单指书写，双指缩放和平移，可以撤销（清空也能撤销）、适配视图、切换粗细笔。白板自动存在应用私有目录；「保存」导出裁好边的 PNG 到 `Pictures/HaiPro/InkBoard/`，之后可以分享，或者带上文件路径交给 Taku 在对话里引用 | 不调用 |
+| HaiPro 白板 | `org.haipro.inkboard` | Taku 画给你的分节墨水白板。目录页按更新时间倒序列出每块白板（完成态缩略图、标题、摘要、节数、检查点、更新时间），可搜索标题、摘要与口播，长按归档、恢复或删除。点开进入全屏播放器：宣纸点阵画布上，道具（手机 / Mac / 手表 / 服务器、窗口、应用图标、钥匙、数据胶囊、点按涟漪、人物、桌子、方框、便签、注释框、箭头、红圈）按节逐笔画出并播放移动、翻面、淡出、缩放、旋转、脉冲动效；双指缩放、单指拖动、双击在全图与当前节之间切换，「回到画笔」恢复自动跟随。底部是第 N / M 节进度、口播字幕、上一节 / 下一节（逐步讲时画完停住，「继续下一步」才往下；「连续讲」按口播时长自动翻页），带检查点的节停在检查点卡片上：圈出相关道具、带着上下文问 Taku，或继续。「让 Taku 画」只把草稿放进 Agent 输入框 | `inkboard/list\|get\|archive\|unarchive\|delete` |
 | HaiPro 指挥台 | `org.haipro.pulse` | 一屏看全：Mac 节点是否在线、委派任务的进度、任务板、感知事件流和系统版本，每 30 秒刷新一次。一键「检查更新」 | `delegate/nodes`、`delegate/list`、`workitems/list`、`ambient/recent`、`ota/status`、`ota/check` |
+
+白板数据由 Broker 的 `InkboardStore`（`<runtime>/haipro/inkboards.json`）保存，格式 `haipro.inkboard/1` 是人马墨水白板 Source DSL 的手机端子集：道具自带坐标（`at`）或落在容器上（`on` + `area` + `pos`），没有服务端编译器，也不需要字形资产。Agent 先 `inkboard/check`（逐条返回带路径的错误，什么都不写），再 `inkboard/save`；未知类型、未知字段、重复 id、指向尚未画出的道具都会被拒绝并给出明确错误码，App 不会拿到「静默丢了一半」的白板。完整字段见 `haipro-personal-workflow` 技能第 15 节。
 
 方法名与 Broker 保持一致：任务板读的是 `workitems/list`（`WorkItemStore`），Broker 里并没有 `work/list`。
 
@@ -21,7 +23,7 @@ HaiPro OS 的应用只有一种形态：原生 Android APK。除了这四款内�
 content://org.agentos.assistant.open-access   method = "brief/context" 等   arg = 平铺 JSON（不要包 params）
 ```
 
-provider 会把 `brief/*`、`assets/*`、`workitems/*`、`delegate/*`、`ambient/*`、`ota/*` 映射成 Broker 的 `{"op":"haipro","action":…}`，这些方法都要求 `taku.root` 范围（见 `AgentOpenAccessPolicy`）。`taku.root` 只能由你在界面上逐个应用授予，命令行的 `setScope` 不能授予它，自动模式也不会。所以：
+provider 会把 `brief/*`、`assets/*`、`workitems/*`、`delegate/*`、`ambient/*`、`ota/*`、`inkboard/*` 映射成 Broker 的 `{"op":"haipro","action":…}`，这些方法都要求 `taku.root` 范围（见 `AgentOpenAccessPolicy`）。`taku.root` 只能由你在界面上逐个应用授予，命令行的 `setScope` 不能授予它，自动模式也不会。所以：
 
 1. 第一次打开时，应用会显示「需要授权」页，点「打开应用权限」会进入 Taku Agent 的应用权限页（`taku-agent:///app-permissions`）；
 2. 找到这款应用，打开「Root 与底层插件执行」；
@@ -74,7 +76,7 @@ bash flavors/haipro/apps/build-suite.sh --list       # 列出应用和包名
 ## 测试
 
 ```bash
-bash flavors/haipro/apps/test-host.sh                            # 共享核心 + 对真实 Broker 的契约测试（JDK 17+）
+bash flavors/haipro/apps/test-host.sh                            # 共享核心、白板核心 + 对真实 Broker 的契约测试（JDK 17+）
 python3 -m unittest flavors/haipro/tests/test_suite_apps.py      # Manifest、包名、图标、方法名、无 HTML 小工具宿主、构建脚本
 HAIPRO_SUITE_BUILD=1 python3 -m unittest flavors/haipro/tests/test_suite_apps.py   # 另外用本机 SDK 编出并校验四款 APK
 ```
@@ -93,9 +95,10 @@ flavors/haipro/apps/
 │   ├── src/org/haipro/suite/ Broker（开放访问客户端）、Ui（设计系统）、SuiteActivity（页框和授权页）、Sheet、Taku（交给 Agent）
 │   │   └── core/             纯 Java：Envelope、Fmt、Signals（可在 JVM 上测试）
 │   ├── res/                  Theme.HaiPro（亮/暗）、家族图标背景
-│   └── tests/                SuiteCoreTest、HaiproSuiteContractTest
+│   └── tests/                SuiteCoreTest、HaiproSuiteContractTest、HaiproInkboardContractTest
 └── daily/ memory/ inkboard/ pulse/
     ├── AndroidManifest.xml
     ├── res/                  名称（en / zh）、图形、自适应图标
-    └── src/org/haipro/<app>/
+    ├── src/org/haipro/<app>/
+    └── tests/                （白板）InkboardCoreTest：解析、字宽、换行、缓动
 ```

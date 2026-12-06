@@ -20,6 +20,7 @@ import org.json.JSONObject;
  * `sessions/*` (looking up and managing conversations: list, read, create, send, stop, rename, archive, unarchive,
  * delete; see {@link SessionDirectory}),
  * `screen/*` (the Unified Screen Hub over this phone's background screen and opted-in Macs, see {@link ScreenHubManager}),
+ * `inkboard/*` (the owner's step-by-step ink boards the HaiPro InkBoard app plays, see {@link InkboardStore}),
  * and `brief/*` to it behind the
  * `taku.root` scope, so an ordinary third-party app reaches none of it unless the user granted root access
  * in the App Permission Center.
@@ -27,7 +28,7 @@ import org.json.JSONObject;
  * <p>State lives under {@code <runtime>/haipro/} as owner-only files: {@code workitems.json} (board and
  * heartbeat), {@code remote.json} (dispatches and replay guard) and the root-written node config
  * {@code remote-nodes.json}, {@code assets.json} (facts, cards, places, the owner's profile) with {@code soul.md}
- * (the owner's persona for the assistant) and {@code connect/identity.json} (the Taku Connect device
+ * (the owner's persona for the assistant), {@code inkboards.json} (ink boards) and {@code connect/identity.json} (the Taku Connect device
  * key and its registrations). A heartbeat timer checks the cron schedule every 15 seconds; a separate poll
  * timer pulls the event queues of nodes configured with {@code pollSeconds}, so network waits never delay
  * the heartbeat.
@@ -48,7 +49,8 @@ final class HaiproControl {
             "delegate/nodes", "delegate/start", "delegate/status", "delegate/list", "delegate/cancel",
             "sessions/list", "sessions/read", "sessions/create", "sessions/send", "sessions/stop", "sessions/rename",
             "sessions/archive", "sessions/unarchive", "sessions/delete",
-            "screen/list", "screen/snapshot", "screen/screenshot", "screen/click", "screen/type", "screen/press", "screen/scroll", "screen/launch");
+            "screen/list", "screen/snapshot", "screen/screenshot", "screen/click", "screen/type", "screen/press", "screen/scroll", "screen/launch",
+            "inkboard/list", "inkboard/get", "inkboard/check", "inkboard/save", "inkboard/archive", "inkboard/unarchive", "inkboard/delete");
     static final int BRIEF_ITEMS = 10, BRIEF_CONTACTS = 5, BRIEF_CONTACT_DAYS = 30;
 
     private static volatile HaiproControl shared;
@@ -64,6 +66,8 @@ final class HaiproControl {
     volatile SessionDirectory sessions;
     /** The Unified Screen Hub (`screen/*`); its `local:bg` driver is attached by TaskBroker on the device. */
     volatile ScreenHubManager screens;
+    /** The owner's ink boards (`inkboard/*`, see {@link InkboardStore}); null when unavailable. */
+    volatile InkboardStore inkboards;
     /** HaiPro ambient perception hub (`ambient/*`, see {@link AmbientEventHub}); null when unavailable. */
     volatile AmbientEventHub ambient;
     private final RemoteNodeBridge.Publisher publisher;
@@ -106,6 +110,8 @@ final class HaiproControl {
             // <runtime>/haipro -> <runtime>/agent-view: the chat projection the conversation list reads.
             shared.attachSessions(new SessionDirectory(new File(directory.getAbsoluteFile().getParentFile(), "agent-view"), remote));
             shared.attachScreens(new ScreenHubManager(remote, System::currentTimeMillis));
+            try { shared.attachInkboards(new InkboardStore(new HaiproStateFile(directory, "inkboards", InkboardStore.VERSION), System::currentTimeMillis)); }
+            catch (Exception unavailable) { System.err.println("HaiPro ink boards unavailable: " + unavailable.getMessage()); }
             try {
                 ProactiveEventBus events = null;
                 try { events = ProactiveEvents.shared().bus; }
@@ -176,6 +182,8 @@ final class HaiproControl {
     }
 
     void attachScreens(ScreenHubManager hub) { screens = hub; }
+
+    void attachInkboards(InkboardStore store) { inkboards = store; }
 
     /** The device's background-screen driver for `screen/*` target `local:bg`; called by TaskBroker. */
     static void attachLocalScreen(ScreenHubManager.LocalDriver driver) {
@@ -296,6 +304,11 @@ final class HaiproControl {
             case "remote/events/poll": return remote.poll(spec, publisher);
             case "brief/context": return brief(spec);
             default: break;
+        }
+        if (action.startsWith("inkboard/")) {
+            InkboardStore store = inkboards;
+            if (store == null) throw new IllegalStateException("INKBOARD_UNAVAILABLE");
+            return store.control(action, spec);
         }
         if (action.startsWith("screen/")) {
             ScreenHubManager hub = screens;

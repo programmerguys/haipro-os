@@ -40,6 +40,8 @@ public final class AgentOpenAccessPolicy {
                 || method.startsWith("screen/")
                 // HaiPro: the owner's personal facts, contacts and places and the daily-brief context.
                 || method.startsWith("assets/") || method.startsWith("brief/")
+                // HaiPro: the owner's ink boards (explainer boards the Agent drew for them, and their edits).
+                || method.startsWith("inkboard/")
                 // HaiPro: signed hot update (check, apply, status and its trust settings).
                 || method.startsWith("ota/")
                 // HaiPro: ambient perception rules, injected events and the recent-event buffer (other apps' messages).
