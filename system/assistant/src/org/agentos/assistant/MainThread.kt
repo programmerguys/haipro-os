@@ -4,6 +4,7 @@ import android.content.SharedPreferences
 import org.json.JSONObject
 import java.io.IOException
 import java.util.function.Consumer
+import java.util.function.LongConsumer
 import java.util.function.LongSupplier
 import java.util.function.Predicate
 import java.util.function.Supplier
@@ -22,6 +23,9 @@ internal object MainThread {
     const val KEY = "main-thread"
     /** A chat load re-reports an unchanged main conversation at most this often (heals a hub that lost it). */
     const val REPORT_REFRESH_MS = 10 * 60_000L
+    /** At start the broker may still be coming up (boot, a hot update): retry the report this often. */
+    const val ANNOUNCE_ATTEMPTS = 6
+    const val ANNOUNCE_RETRY_MS = 10_000L
 
     // Seams for host tests; production reads the task service's thread list and tells the broker's hub.
     @JvmField @Volatile var listThreadIds: Supplier<Set<String>> = Supplier {
@@ -34,6 +38,7 @@ internal object MainThread {
     }
     @JvmField @Volatile var runAsync: Consumer<Runnable> = Consumer { Thread(it, "haipro-ambient-main-thread").apply { isDaemon = true }.start() }
     @JvmField @Volatile var clock: LongSupplier = LongSupplier { System.currentTimeMillis() }
+    @JvmField @Volatile var pause: LongConsumer = LongConsumer { Thread.sleep(it) }
     private var reported: String? = null
     private var reportedAt = 0L
 
@@ -63,14 +68,28 @@ internal object MainThread {
     }
 
     /**
-     * At Assistant start: report the recorded main conversation, off the caller's thread. Best effort; a
-     * broker that is not up yet is covered by the next chat load and by the hub's own start-up adoption.
+     * At Assistant start: report the recorded main conversation, off the caller's thread, retrying while
+     * the broker comes up. It reports the record itself, as [write] does, without checking the thread
+     * list: that check needs the task service's request directory, which an image whose
+     * `/data/local/agentos` is not labeled `taku_data_file` does not let the Assistant write, and it would
+     * only tell a gone conversation apart from a live one (the chat replaces a gone one and writes again).
      */
     @JvmStatic
     fun announce(prefs: SharedPreferences) {
         runAsync.accept(Runnable {
-            try { read(prefs) } catch (_: Exception) { }
+            val id = try { prefs.getString(KEY, "").orEmpty() } catch (_: Exception) { "" }
+            if (id.isEmpty()) return@Runnable
+            for (attempt in 1..ANNOUNCE_ATTEMPTS) {
+                if (sendNow(id)) return@Runnable
+                if (attempt < ANNOUNCE_ATTEMPTS) try { pause.accept(ANNOUNCE_RETRY_MS) } catch (_: InterruptedException) { return@Runnable }
+            }
         })
+    }
+
+    private fun sendNow(threadId: String): Boolean {
+        val sent = try { sendToAmbient.test(threadId) } catch (_: Exception) { false }
+        if (sent) synchronized(this) { reported = threadId; reportedAt = clock.asLong }
+        return sent
     }
 
     /**
@@ -87,8 +106,7 @@ internal object MainThread {
             reportedAt = now
         }
         runAsync.accept(Runnable {
-            val sent = try { sendToAmbient.test(threadId) } catch (_: Exception) { false }
-            if (!sent) synchronized(this) { if (reported == threadId) reported = null }
+            if (!sendNow(threadId)) synchronized(this) { if (reported == threadId) reported = null }
         })
     }
 

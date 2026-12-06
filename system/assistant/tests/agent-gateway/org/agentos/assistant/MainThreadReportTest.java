@@ -25,6 +25,8 @@ public final class MainThreadReportTest {
             sent.add(thread);
             return true;
         };
+        List<Long> pauses = new ArrayList<>();
+        MainThread.pause = pauses::add;
         MainThread.resetReports();
         MemoryPreferences prefs = new MemoryPreferences();
 
@@ -34,10 +36,30 @@ public final class MainThreadReportTest {
         MainThread.announce(prefs);
         check(sent.isEmpty(), "TAKU without a thread yet: start reports nothing (writes do)");
 
-        // A device that already has TAKU's conversation: the Assistant's start tells the hub.
+        // Start reports the record even when the thread list is unreadable (an image whose runtime
+        // directory the Assistant cannot write), and retries while the broker is still coming up.
         prefs.edit().putString(MainThread.KEY, MAIN).commit();
+        MainThread.listThreadIds = () -> { throw new IllegalStateException("task service unavailable"); };
+        java.util.concurrent.atomic.AtomicInteger refusals = new java.util.concurrent.atomic.AtomicInteger(2);
+        java.util.function.Predicate<String> deliver = MainThread.sendToAmbient;
+        MainThread.sendToAmbient = thread -> {
+            if (refusals.getAndDecrement() > 0) throw new java.io.UncheckedIOException(new java.io.IOException("broker starting"));
+            return deliver.test(thread);
+        };
         MainThread.announce(prefs);
-        check(sent.equals(List.of(MAIN)), "Start reports the recorded main conversation");
+        check(sent.equals(List.of(MAIN)) && pauses.equals(List.of(MainThread.ANNOUNCE_RETRY_MS, MainThread.ANNOUNCE_RETRY_MS)),
+                "Start reports the recorded main conversation after the broker comes up, without the thread list");
+        MainThread.sendToAmbient = deliver;
+        brokerUp.set(false);
+        pauses.clear();
+        MainThread.announce(prefs);
+        check(sent.size() == 1 && pauses.size() == MainThread.ANNOUNCE_ATTEMPTS - 1, "A broker that never comes up: bounded retries");
+        brokerUp.set(true);
+        MainThread.listThreadIds = () -> Set.of(MAIN, OTHER);
+        MainThread.resetReports();
+        MainThread.announce(prefs);
+        check(sent.size() == 2, "Start report");
+        sent.remove(1);
         // Loads repeat quietly, then refresh after a while.
         MainThread.read(prefs);
         MainThread.read(prefs);
@@ -63,10 +85,10 @@ public final class MainThreadReportTest {
         int before = sent.size();
         check(MainThread.read(prefs).isNull("threadId") && sent.size() == before, "Gone conversation is not reported");
 
-        // The thread list failing (broker not up at boot) never escapes announce.
+        // A read whose thread list fails throws (the chat treats it as unreadable) and reports nothing.
         MainThread.listThreadIds = () -> { throw new IllegalStateException("task service down"); };
-        MainThread.announce(prefs);
-        check(sent.size() == before, "Announce swallows an unavailable task service");
+        try { MainThread.read(prefs); check(false, "read must fail without a thread list"); } catch (IllegalStateException expected) { }
+        check(sent.size() == before, "Unreadable list: no report from a read");
         System.out.println("MainThreadReportTest passed (" + assertions + " assertions)");
     }
 }
