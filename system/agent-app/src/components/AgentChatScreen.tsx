@@ -44,7 +44,7 @@ import {ChatSidebar} from '../chat/ChatSidebar';
 import {addChatBack, type ChatBackControls} from '../chat/chatBack';
 import {TakuBotAvatar, type TakuBotState} from '../chat/TakuBotAvatar';
 import {AVATAR_BUBBLE_ROOM, AvatarBubble, useAvatarMood} from '../chat/AvatarBubble';
-import {avatarLanguage, avatarLineText, takuFace} from '../chat/avatarExpression';
+import {avatarLanguage, avatarLineText} from '../chat/avatarExpression';
 import {takuBotState} from '../chat/takuBotState';
 import {PanelContextChip, PanelEditPrompt, usePanelTitle} from '../chat/PanelEditing';
 import {TaskStrip} from '../chat/TaskStrip';
@@ -621,9 +621,6 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const blocks = props.session?.blocks || [];
   // TAKU's face in the title row: what the open turn is doing, as one of Taku Bot's expressions and a first-person line.
   const avatarMood = useAvatarMood({running: isMainChat && !!props.session?.running, blocks});
-  // The one face Taku Bot shows in the title row and in the sidebar alike: the live mood on TAKU, the
-  // coarse state (working, an unread reply) where TAKU's turn is only known from the list.
-  const takuMood = takuFace(mainBotState, isMainChat ? avatarMood : null);
   const visibleBlocks = useMemo(() => {
     const nativeBlocks = props.session?.blocks ?? props.cachedBlocks ?? [];
     return chatPresentation(nativeBlocks, props.optimisticSubmissions);
@@ -757,8 +754,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   // TAKU's first-person line under its face speaks the conversation's language, before the phone's.
   // While it shows, the conversation starts below it, so its words never sit on a message.
   const bubbleLanguage = avatarLanguage(blocks, language);
-  const takuLine = avatarLineText(takuMood, bubbleLanguage);
-  const bubbleShown = onMainPage && !banner && !!takuLine;
+  const bubbleShown = onMainPage && !banner && !!avatarLineText(avatarMood, bubbleLanguage);
   const bubbleRoom = bubbleShown ? AVATAR_BUBBLE_ROOM : 0;
   // The conversation starts under the banner at whatever height it has, never beneath it.
   const listTopPadding = contentTop + (banner ? Math.max(errorHeight, 56) : bubbleRoom);
@@ -1216,7 +1212,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
           a status disc; its eyes look down at the work while TAKU runs. A Task and Live Talk keep their words. */}
       {isMainChat && !live.active
         ? <View testID="chat-title" accessible accessibilityRole="header" accessibilityLabel={pageTitle} style={styles.titleAvatar} pointerEvents="none">
-          <TakuBotAvatar state={mainBotState} expression={takuMood.expression} size={40} badge={false}/>
+          <TakuBotAvatar state={mainBotState === 'working' ? 'working' : 'idle'} expression={avatarMood.expression} size={40} badge={false}/>
         </View>
         : <Text testID="chat-title" accessibilityRole="header" numberOfLines={1} style={[chatType.bodyXlMedium(containsChinese(pageTitle)), styles.title]}>{pageTitle}</Text>}
       <Pressable testID={backToTaku ? 'return-main-chat' : 'open-history'} accessibilityRole="button"
@@ -1230,7 +1226,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     </View>
     {/* TAKU says what it is doing just under its face, on a solid capsule clear of the title-row buttons, the Task strip,
         the error bar and the conversation (which starts below it); it takes no touches. */}
-    {onMainPage && !banner && <AvatarBubble mood={takuMood} language={bubbleLanguage} top={contentTop}/>}
+    {onMainPage && !banner && <AvatarBubble mood={avatarMood} language={bubbleLanguage} top={contentTop}/>}
     {/* A capsule enters its Task's conversation in one tap; the chevron leads back to TAKU. */}
     {stripShown && <TaskStrip language={language} top={headerBottom}
       onOpen={id => { if (pinnedTaskEnters(id, sessionId)) selectTaskThread(id, true); }}
@@ -1329,7 +1325,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     </View>
     {layer?.kind === 'sidebar' && <Animated.View style={[StyleSheet.absoluteFill, {transform: [{translateX: drawer.interpolate({inputRange: [0, 1], outputRange: [-dimensions.width, 0]})}]}]}>
       <ChatSidebar language={language} threads={props.threads} threadId={sessionId} primaryThreadId={resolvedPrimaryId} isMainChat={isMainChat}
-        mainState={mainBotState} mainMood={takuMood} mainLine={takuLine} taskStates={tasks.board.states} historyError={props.historyError} insets={insets}
+        mainState={mainBotState} taskStates={tasks.board.states} historyError={props.historyError} insets={insets}
         imeBottom={keyboardVisible ? space.bottom : insets.bottom}
         actions={{
           // The chosen conversation starts loading at once and slides in with the sidebar's exit.

@@ -144,6 +144,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             else if (method.startsWith("workitems/") || method.startsWith("heartbeat/") || method.startsWith("remote/")
                     || method.startsWith("delegate/") || method.startsWith("assets/") || method.startsWith("brief/")
                     || method.startsWith("ota/") || method.startsWith("ambient/")
+                    || method.startsWith("pulse/") || method.startsWith("goals/")
                     || AgentOpenAccessPolicy.HAIPRO_SESSION_METHODS.contains(method) || method.startsWith("screen/")) {
                 if (input.has("op") || input.has("action")) throw new IOException("UNSUPPORTED_PARAMETER");
                 result = NativeClient.exchange(new JSONObject(input.toString()).put("op", "haipro").put("action", method));

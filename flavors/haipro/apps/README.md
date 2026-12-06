@@ -7,7 +7,7 @@ HaiPro OS 的四款原生桌面应用。各自有独立图标、可单独安装�
 | HaiPro 日报 | `org.haipro.daily` | 按报纸版式排出今日简报：头条、今日日程（本机日历）、在途、需要你、任务板、待联系、事实速览。上一次的结果缓存在本地，打开就有内容；「生成」把写简报的草稿交给 Taku Agent，由你按发送 | `brief/context`、`delegate/list` |
 | HaiPro 记忆 | `org.haipro.memory` | 分四个标签：人脉（浏览、搜索、查看、新增和编辑名片，可以记一笔互动）、事实（按领域筛选，新增、修改、停用）、人生支柱（个人档案、红线、支柱与节点）、灵魂设定（`soul.md`） | `assets/cards/list\|search\|get\|upsert`、`assets/facts/list\|upsert\|retire`、`assets/profile/get`、`assets/soul/get` |
 | HaiPro 白板 | `org.haipro.inkboard` | 全屏墨水画板：单指书写，双指缩放和平移，可以撤销（清空也能撤销）、适配视图、切换粗细笔。白板自动存在应用私有目录；「保存」导出裁好边的 PNG 到 `Pictures/HaiPro/InkBoard/`，之后可以分享，或者带上文件路径交给 Taku 在对话里引用 | 不调用 |
-| HaiPro 指挥台 | `org.haipro.pulse` | 一屏看全：Mac 节点是否在线、委派任务的进度、任务板、感知事件流和系统版本，每 30 秒刷新一次。一键「检查更新」 | `delegate/nodes`、`delegate/list`、`workitems/list`、`ambient/recent`、`ota/status`、`ota/check` |
+| HaiPro 指挥台 | `org.haipro.pulse` | 黑白墨水屏指挥台，底部四个标签：**脉搏**（此刻的情绪 / 精力 / 场景 / 焦点 / 备注，一键更新；今日日程（本机日历，点了才申请）与 24 小时环境感知摘要；心跳状态与最近的脉搏记录）、**目标**（长期目标的进度与里程碑，新建 / 编辑 / 暂停 / 恢复 / 标记完成 / 删除）、**钩子**（事件总线上的定时与事件钩子：触发条件、开关、最近与下次触发，新建的钩子唤醒 TAKU 主对话）、**节点**（已链接的 Mac：在线状态、轮询延迟、能力胶囊 `T3` / `screen` / `sessions`，以及本机 Broker 与 OTA 版本，一键「检查更新」）。只读取当前标签的数据，每 30 秒刷新；每一处失败都显示自己的错误码 | `pulse/get\|set`、`goals/list\|add\|update\|pause\|resume\|complete\|delete`、`events/list\|set\|delete`、`ambient/config`、`ambient/recent`、`heartbeat/status`、`remote/nodes`、`delegate/nodes`、`ota/status`、`ota/check` |
 
 方法名与 Broker 保持一致：任务板读的是 `workitems/list`（`WorkItemStore`），Broker 里并没有 `work/list`。
 
@@ -21,7 +21,7 @@ HaiPro OS 的应用只有一种形态：原生 Android APK。除了这四款内�
 content://org.agentos.assistant.open-access   method = "brief/context" 等   arg = 平铺 JSON（不要包 params）
 ```
 
-provider 会把 `brief/*`、`assets/*`、`workitems/*`、`delegate/*`、`ambient/*`、`ota/*` 映射成 Broker 的 `{"op":"haipro","action":…}`，这些方法都要求 `taku.root` 范围（见 `AgentOpenAccessPolicy`）。`taku.root` 只能由你在界面上逐个应用授予，命令行的 `setScope` 不能授予它，自动模式也不会。所以：
+provider 会把 `brief/*`、`assets/*`、`workitems/*`、`heartbeat/*`、`remote/*`、`delegate/*`、`ambient/*`、`ota/*`、`pulse/*`、`goals/*` 映射成 Broker 的 `{"op":"haipro","action":…}`，把 `events/*` 映射成事件总线的用户面 `{"op":"proactiveEvents","action":…}`，这些方法都要求 `taku.root` 范围（见 `AgentOpenAccessPolicy`）。`taku.root` 只能由你在界面上逐个应用授予，命令行的 `setScope` 不能授予它，自动模式也不会。所以：
 
 1. 第一次打开时，应用会显示「需要授权」页，点「打开应用权限」会进入 Taku Agent 的应用权限页（`taku-agent:///app-permissions`）；
 2. 找到这款应用，打开「Root 与底层插件执行」；
@@ -50,6 +50,8 @@ provider 会把 `brief/*`、`assets/*`、`workitems/*`、`delegate/*`、`ambient
 | 记忆 | 两张叠放的卡片，上面一个小记忆图 | 活跃的那个节点 |
 | 白板 | 空画框，一笔墨迹 | 笔尖未干的墨点 |
 | 指挥台 | 穿过任务节点的脉冲线 | 流程末端的活节点 |
+
+指挥台自己的界面是墨水屏语言（取自人马的 e-ink 外壳）：鼠尾草纸色 `#C7CEC0` 与墨色 `#161B16` 两色（夜间反相），全部直角，1.5 dp 实线墨框，等宽标签，状态和计数用反白墨块（`进行中`、`!3`），不用强调色。它只换表面，排版和授权页仍用共享的 `Ui` / `SuiteActivity`。
 
 ## 构建
 
@@ -80,8 +82,8 @@ HAIPRO_SUITE_BUILD=1 python3 -m unittest flavors/haipro/tests/test_suite_apps.py
 ```
 
 - `SuiteCoreTest`：开放访问的 envelope（内联结果、错误码、`resultUri` 只接受本 authority）、文本格式化，以及节点、头条、事实和名片参数的读取规则。
-- `HaiproSuiteContractTest`：把应用自己构造的请求，经过与 provider 相同的映射，送进真实的 `HaiproControl` 和真实的存储，覆盖事实、名片的乐观并发、`brief/context`、任务板、各分区的错误码，以及已移除的 `miniapps/*` 返回 `HAIPRO_ACTION_INVALID`。Broker 里的字段或方法名一旦改动，会先在这里失败，而不是到手机上才发现。
-- `test_suite_apps.py`：校验四份 Manifest（包名、SDK 36、只导出启动 Activity、没有 `INTERNET`、日报只申请 `READ_CALENDAR`、package visibility）、家族图标（共享背景，每款都是白色线条且恰好一颗亮点、图形互不相同）、中英文名称、所有被调用的方法都存在于 `HaiproControl.ACTIONS` 并且由 provider 路由、没有任何应用内嵌 WebView 小工具宿主，以及构建脚本本身。
+- `HaiproSuiteContractTest`：把应用自己构造的请求，经过与 provider 相同的映射，送进真实的 `HaiproControl`、真实的存储和事件总线的用户面（`ProactiveEvents`），覆盖事实、名片的乐观并发、`brief/context`、指挥台四个标签（脉搏的部分更新与过期拒绝、目标的生命周期、钩子的新建 / 开关 / 删除与最近触发、节点合并与能力胶囊，读取逻辑用的是应用自己的 `pulse/.../Deck`）、各分区的错误码，以及已移除的 `miniapps/*` 返回 `HAIPRO_ACTION_INVALID`。Broker 里的字段或方法名一旦改动，会先在这里失败，而不是到手机上才发现。
+- `test_suite_apps.py`：校验四份 Manifest（包名、SDK 36、只导出启动 Activity、没有 `INTERNET`、只有日报和指挥台申请 `READ_CALENDAR`、package visibility）、家族图标（共享背景，每款都是白色线条且恰好一颗亮点、图形互不相同）、中英文名称、所有被调用的方法都存在于 `HaiproControl.ACTIONS`（`events/*` 则在事件总线的用户面）并且由 provider 路由、没有任何应用内嵌 WebView 小工具宿主，以及构建脚本本身。
 
 ## 目录
 

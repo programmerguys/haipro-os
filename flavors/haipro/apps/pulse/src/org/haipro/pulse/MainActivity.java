@@ -1,42 +1,101 @@
 package org.haipro.pulse;
 
+import android.Manifest;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.database.Cursor;
+import android.graphics.Typeface;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.CalendarContract;
+import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 import org.haipro.suite.Broker;
 import org.haipro.suite.SuiteActivity;
 import org.haipro.suite.Ui;
 import org.haipro.suite.core.Envelope;
 import org.haipro.suite.core.Fmt;
-import org.haipro.suite.core.Signals;
-import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * HaiPro Pulse: the owner's command deck. One glance over five live broker reads, refreshed every 30 s while
- * on screen: Mac nodes and whether they answer ({@code delegate/nodes}), delegated runs
- * ({@code delegate/list}), the work-item board ({@code workitems/list}, the {@code WorkItemStore}), the
- * perception stream ({@code ambient/recent}) and the signed hot-update state ({@code ota/status}), with a
- * one-tap {@code ota/check}. Each section stands alone: one failing source shows its own code.
+ * HaiPro 指挥台 (HaiPro Pulse): the owner's e-ink command deck, four tabs over the task service.
+ *
+ * <ul>
+ *   <li><b>脉搏</b> — the life pulse ({@code pulse/get}, set by hand with {@code pulse/set}), today's calendar
+ *       (this app's own {@code READ_CALENDAR}, asked only when the owner taps for it), an ambient summary
+ *       ({@code ambient/recent}), the heartbeat ({@code heartbeat/status}) and the pulse history.</li>
+ *   <li><b>目标</b> — long-term goals ({@code goals/list}; add, edit, pause, resume, complete, delete).</li>
+ *   <li><b>钩子</b> — timed and event hooks on the proactive event bus ({@code events/list}; new hooks wake TAKU's
+ *       main chat from {@code ambient/config}; on/off and delete with {@code events/set}, {@code events/delete}).</li>
+ *   <li><b>节点</b> — linked machines ({@code remote/nodes} joined with {@code delegate/nodes}: online state,
+ *       poll latency, capability capsules) and this phone ({@code ota/status}, one-tap {@code ota/check}).</li>
+ * </ul>
+ *
+ * Only the open tab's sources are read: on open, on refresh, after every write and every 30 s while on screen.
+ * All of it sits behind {@code taku.root}; until the owner grants it the access gate shows and nothing is faked.
  */
 public final class MainActivity extends SuiteActivity {
-    private static final String[] SOURCES = {"delegate/nodes", "delegate/list", "workitems/list", "ambient/recent", "ota/status"};
-    private static final long REFRESH_MS = 30_000;
+    static final long REFRESH_MS = 30_000;
+    private static final int CALENDAR_REQUEST = 7;
+    Ink ink;
+    private Tab[] tabs;
+    private int current;
     private final Map<String, Envelope> replies = new HashMap<>();
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable tick = this::load;
-    private Envelope check;
-    private boolean checking, resumed;
+    private SharedPreferences prefs;
+    private boolean resumed;
     private int round;
     private long refreshedAt;
+    /** The last refused write, shown above the tab until the next successful one. */
+    private String notice;
+    /** Today's calendar rows {time, title, place}; null while this app may not read the calendar. */
+    List<String[]> calendar;
+
+    Ui ui() { return ui; }
 
     @Override protected String pageTitle() { return Ui.t("指挥台", "Pulse"); }
-    @Override protected String pageSubtitle() { return Ui.t("节点 · 委派 · 任务板 · 感知 · 系统", "Nodes · delegated · board · ambient · system"); }
+    @Override protected String pageSubtitle() { return Ui.t("脉搏 · 目标 · 钩子 · 节点", "Pulse · goals · hooks · nodes"); }
 
-    @Override protected void onHeader(Ui.Header h) { h.action(Ui.t("刷新", "Refresh"), v -> load()); }
+    @Override protected void onHeader(Ui.Header h) {
+        ink = new Ink(ui);
+        TextView refresh = ink.key(Ui.t("刷新", "REFRESH"), false, v -> reload());
+        refresh.setMinHeight(ui.dp(32));
+        h.actions.addView(refresh, Ui.wrap());
+    }
+
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        prefs = getSharedPreferences("pulse", MODE_PRIVATE);
+        tabs = new Tab[]{new PulseTab(this), new GoalsTab(this), new HooksTab(this), new NodesTab(this)};
+        current = Math.max(0, Math.min(tabs.length - 1, state != null ? state.getInt("tab", 0) : prefs.getInt("tab", 0)));
+        // The e-ink shell: sage paper (night: ink black) under the shared header, square monospace title.
+        View root = (View) body.getParent();
+        root.setBackgroundColor(ink.paper);
+        getWindow().getDecorView().setBackgroundColor(ink.paper);
+        header.view.setBackgroundColor(ink.paper);
+        header.title.setTextColor(ink.ink);
+        header.title.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
+        header.subtitle.setTextColor(ink.ink2);
+        header.subtitle.setTypeface(Typeface.MONOSPACE);
+        readCalendar();
+    }
+
+    @Override protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putInt("tab", current);
+    }
 
     @Override protected void onResume() { resumed = true; super.onResume(); }
 
@@ -46,18 +105,29 @@ public final class MainActivity extends SuiteActivity {
         main.removeCallbacks(tick);
     }
 
+    void reload() { load(); }
+
+    void select(int index) {
+        if (index == current) { reload(); return; }
+        current = index;
+        prefs.edit().putInt("tab", index).apply();
+        replies.clear();
+        load();
+    }
+
     @Override protected void load() {
         main.removeCallbacks(tick);
-        if (replies.isEmpty()) showLoading();
+        Tab tab = tabs[current];
+        if (replies.isEmpty()) frame(ui.spinner());
         int asked = ++round;
+        long now = System.currentTimeMillis();
+        String[] methods = tab.methods();
         Map<String, Envelope> fresh = new HashMap<>();
-        JSONObject[] args = {new JSONObject(), Broker.args("limit", 20), new JSONObject(), Broker.args("limit", 40), new JSONObject()};
-        for (int i = 0; i < SOURCES.length; i++) {
-            String source = SOURCES[i];
-            Broker.call(this, source, args[i], reply -> {
+        for (String method : methods) {
+            Broker.call(this, method, tab.args(method, now), reply -> {
                 if (asked != round) return;
-                fresh.put(source, reply);
-                if (fresh.size() < SOURCES.length) return;
+                fresh.put(method, reply);
+                if (fresh.size() < methods.length) return;
                 replies.clear();
                 replies.putAll(fresh);
                 refreshedAt = System.currentTimeMillis();
@@ -67,274 +137,92 @@ public final class MainActivity extends SuiteActivity {
         }
     }
 
-    private void render() {
+    void render() {
         if (replies.isEmpty()) return;
         boolean denied = true;
         for (Envelope e : replies.values()) denied &= e.needsGrant();
         if (denied) { show(gate()); return; }
         long now = System.currentTimeMillis();
         LinearLayout page = ui.column();
-        page.addView(ui.text(Ui.t("每 30 秒自动刷新 · ", "Auto-refresh every 30 s · ") + Fmt.ago(refreshedAt, now, Ui.zh()), 12, ui.text3));
-        nodes(page, replies.get("delegate/nodes"), now);
-        delegated(page, replies.get("delegate/list"), now);
-        board(page, replies.get("workitems/list"), now);
-        ambient(page, replies.get("ambient/recent"), now);
-        system(page, replies.get("ota/status"), now);
-        show(ui.scroll(page));
+        LinearLayout meta = ui.row();
+        meta.addView(ink.small(Ui.t("每 30 秒刷新 · 上次 ", "Refreshes every 30 s · last ") + Fmt.ago(refreshedAt, now, Ui.zh())), Ui.weight(1));
+        page.addView(meta, Ui.fill());
+        if (notice != null) ui.add(page, ink.problem(notice, null), 10);
+        tabs[current].render(page, replies, now);
+        frame(ink.scroll(page));
     }
 
-    private void section(LinearLayout page, String name, String note) {
-        LinearLayout r = ui.row();
-        r.addView(ui.label(name), Ui.weight(1));
-        if (note != null) r.addView(ui.text(note, 12, ui.text3));
-        page.addView(r, ui.gap(Ui.fill(), 26));
+    /** The tab's content above the tab bar (the bar stays while a tab loads). */
+    private void frame(View content) {
+        LinearLayout column = ui.column();
+        column.addView(content, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        String[] names = new String[tabs.length];
+        for (int i = 0; i < tabs.length; i++) names[i] = tabs[i].name();
+        column.addView(ink.tabs(names, current, this::select), Ui.fill());
+        show(column);
     }
 
-    private boolean failed(LinearLayout page, Envelope reply) {
-        if (reply != null && reply.ok) return false;
-        String code = reply == null ? "SOURCE_UNAVAILABLE" : reply.code;
-        LinearLayout c = ui.card();
-        c.addView(ui.muted(reply != null && reply.needsGrant() ? Ui.t("未授权", "Not granted") : Ui.explain(code)));
-        c.addView(ui.mono(code, 11, ui.text3), ui.gap(Ui.fill(), 4));
-        ui.add(page, c, 10);
-        return true;
-    }
-
-    // ---------------------------------------------------------------- nodes
-
-    private void nodes(LinearLayout page, Envelope reply, long now) {
-        section(page, Ui.t("节点", "Nodes"), null);
-        if (failed(page, reply)) return;
-        JSONArray rows = reply.result.optJSONArray("nodes");
-        if (rows == null || rows.length() == 0) {
-            LinearLayout c = ui.card();
-            c.addView(ui.muted(Ui.t("还没有可委派的 Mac。在 remote-nodes.json 里登记节点并开启 delegate.start。",
-                    "No Mac is set up for delegation yet. Register a node in remote-nodes.json with delegate.start.")));
-            ui.add(page, c, 10);
-            return;
-        }
-        for (int i = 0; i < rows.length(); i++) {
-            JSONObject n = rows.optJSONObject(i);
-            if (n == null) continue;
-            Signals.NodeState state = Signals.node(n, now);
-            int color; String word;
-            switch (state) {
-                case ONLINE: color = ui.good; word = Ui.t("在线", "Online"); break;
-                case STALE: color = ui.warn; word = Ui.t("久未响应", "Quiet"); break;
-                case UNREACHABLE: color = ui.bad; word = Ui.t("不可达", "Unreachable"); break;
-                default: color = ui.text3; word = Ui.t("未知", "Unknown"); break;
-            }
-            LinearLayout c = ui.card();
-            LinearLayout top = ui.row();
-            top.addView(ui.heading(n.optString("label", n.optString("id"))), Ui.weight(1));
-            top.addView(ui.status(word, color));
-            c.addView(top);
-            long seen = Signals.lastSeen(n);
-            String meta = Ui.t("最近 ", "Seen ") + Fmt.ago(seen, now, Ui.zh()) + " · " + n.optString("transport")
-                    + " · " + Ui.t("运行中 ", "running ") + n.optInt("running") + (n.optBoolean("default") ? Ui.t(" · 默认", " · default") : "");
-            c.addView(ui.muted(meta), ui.gap(Ui.fill(), 6));
-            JSONObject poll = n.optJSONObject("lastPoll");
-            if (poll != null && !poll.optBoolean("ok") && !poll.optString("error").isEmpty())
-                c.addView(ui.mono(Fmt.clip(poll.optString("error"), 120), 11, ui.bad), ui.gap(Ui.fill(), 6));
-            if (!n.optBoolean("secretReady", true)) c.addView(ui.mono("secret missing", 11, ui.warn), ui.gap(Ui.fill(), 6));
-            ui.add(page, c, 10);
-        }
-    }
-
-    // ---------------------------------------------------------------- delegated runs
-
-    private void delegated(LinearLayout page, Envelope reply, long now) {
-        String note = reply != null && reply.ok ? Ui.t("运行中 ", "running ") + reply.result.optInt("running") + " / " + reply.result.optInt("total") : null;
-        section(page, Ui.t("委派任务", "Delegated"), note);
-        if (failed(page, reply)) return;
-        JSONArray tasks = reply.result.optJSONArray("tasks");
-        if (tasks == null || tasks.length() == 0) {
-            ui.add(page, ui.muted(Ui.t("还没有委派过任务。", "Nothing delegated yet.")), 8);
-            return;
-        }
-        LinearLayout c = ui.card();
-        for (int i = 0; i < tasks.length() && i < 12; i++) {
-            JSONObject t = tasks.optJSONObject(i);
-            if (t == null) continue;
-            if (c.getChildCount() > 0) { c.addView(ui.space(12)); c.addView(ui.rule()); c.addView(ui.space(12)); }
-            String status = t.optString("status");
-            LinearLayout top = ui.row();
-            top.addView(ui.oneLine(ui.body(t.optString("title"))), Ui.weight(1));
-            top.addView(ui.status(statusWord(status), statusColor(status)));
-            c.addView(top);
-            long elapsed = status.equals("running") ? now - t.optLong("createdAt") : t.optLong("elapsedMs");
-            c.addView(ui.muted(t.optString("nodeLabel", t.optString("nodeId")) + " · " + t.optString("runner") + " · " + Fmt.duration(elapsed)
-                    + " · " + Fmt.ago(t.optLong("createdAt"), now, Ui.zh())), ui.gap(Ui.fill(), 4));
-            String summary = t.optString("summary", t.optString("error"));
-            if (!summary.isEmpty()) c.addView(ui.text(Fmt.clip(summary, 180), 13, ui.text2), ui.gap(Ui.fill(), 6));
-        }
-        ui.add(page, c, 10);
-    }
-
-    private String statusWord(String s) {
-        switch (s) {
-            case "running": return Ui.t("运行中", "Running");
-            case "succeeded": case "completed": case "done": return Ui.t("完成", "Done");
-            case "failed": case "start_failed": return Ui.t("失败", "Failed");
-            case "cancelled": case "canceled": return Ui.t("已取消", "Cancelled");
-            case "timeout": case "timed_out": return Ui.t("超时", "Timed out");
-            default: return s;
-        }
-    }
-
-    private int statusColor(String s) {
-        if (s.equals("running")) return ui.accent;
-        if (s.equals("succeeded") || s.equals("completed") || s.equals("done")) return ui.good;
-        if (s.contains("fail") || s.contains("time")) return ui.bad;
-        return ui.text3;
-    }
-
-    // ---------------------------------------------------------------- work board
-
-    private void board(LinearLayout page, Envelope reply, long now) {
-        section(page, Ui.t("任务板", "Board"), null);
-        if (failed(page, reply)) return;
-        JSONObject counts = reply.result.optJSONObject("counts");
-        LinearLayout tiles = ui.row();
-        String[][] kinds = {{"active", Ui.t("进行中", "Active")}, {"waiting_user", Ui.t("等你", "Waiting")}, {"blocked", Ui.t("受阻", "Blocked")}, {"done", Ui.t("完成", "Done")}};
-        for (int i = 0; i < kinds.length; i++) {
-            LinearLayout tile = ui.card();
-            tile.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12));
-            int n = counts == null ? 0 : counts.optInt(kinds[i][0]);
-            TextView big = ui.text(String.valueOf(n), 24, kinds[i][0].equals("blocked") && n > 0 ? ui.bad : ui.text);
-            big.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL));
-            tile.addView(big);
-            tile.addView(ui.text(kinds[i][1], 12, ui.text3), ui.gap(Ui.fill(), 4));
-            LinearLayout.LayoutParams p = Ui.weight(1);
-            if (i > 0) p.leftMargin = ui.dp(8);
-            tiles.addView(tile, p);
-        }
-        ui.add(page, tiles, 10);
-        JSONArray items = reply.result.optJSONArray("items");
-        LinearLayout c = ui.card();
-        int shown = 0;
-        for (int i = 0; items != null && i < items.length() && shown < 6; i++) {
-            JSONObject item = items.optJSONObject(i);
-            if (item == null || "done".equals(item.optString("status"))) continue;
-            if (shown++ > 0) c.addView(ui.space(10));
-            LinearLayout r = ui.row();
-            String s = item.optString("status");
-            r.addView(ui.dot(s.equals("blocked") ? ui.bad : s.equals("waiting_user") ? ui.warn : ui.good, 6));
-            LinearLayout col = ui.column();
-            col.addView(ui.oneLine(ui.body(item.optString("title"))));
-            String sub = item.optString("nextStep");
-            if (!item.optString("delegateRef").isEmpty()) sub = "→ " + item.optString("delegateRef") + (sub.isEmpty() ? "" : " · " + sub);
-            if (!sub.isEmpty()) col.addView(ui.oneLine(ui.text(sub, 12, ui.text3)), ui.gap(Ui.fill(), 2));
-            LinearLayout.LayoutParams lp = Ui.weight(1);
-            lp.leftMargin = ui.dp(10);
-            r.addView(col, lp);
-            r.addView(ui.text(Fmt.ago(item.optLong("lastProgressAt", item.optLong("updatedAt")), now, Ui.zh()), 11, ui.text3));
-            c.addView(r);
-        }
-        if (shown > 0) ui.add(page, c, 8);
-    }
-
-    // ---------------------------------------------------------------- ambient stream
-
-    private void ambient(LinearLayout page, Envelope reply, long now) {
-        section(page, Ui.t("感知事件流", "Ambient"), null);
-        if (failed(page, reply)) return;
-        JSONArray events = reply.result.optJSONArray("events");
-        if (events == null || events.length() == 0) {
-            ui.add(page, ui.muted(Ui.t("最近没有感知事件（缓冲只在内存中，Broker 重启后清空）。", "No recent events (the buffer is memory-only and empties on a broker restart).")), 8);
-            return;
-        }
-        LinearLayout c = ui.card();
-        for (int i = 0; i < events.length() && i < 25; i++) {
-            JSONObject e = events.optJSONObject(i);
-            if (e == null) continue;
-            if (c.getChildCount() > 0) c.addView(ui.space(12));
-            String pr = e.optString("priority");
-            LinearLayout top = ui.row();
-            top.addView(ui.dot(pr.equals("urgent") ? ui.bad : pr.equals("high") ? ui.accent : ui.text3, 6));
-            LinearLayout.LayoutParams lp = Ui.weight(1);
-            lp.leftMargin = ui.dp(10);
-            String who = e.optString("sender");
-            if (!e.optString("channel").isEmpty()) who += (who.isEmpty() ? "" : " · ") + e.optString("channel");
-            top.addView(ui.oneLine(ui.text(e.optString("source") + (who.isEmpty() ? "" : " · " + who), 12, ui.text3)), lp);
-            int repeats = e.optInt("repeats");
-            top.addView(ui.text((repeats > 1 ? "×" + repeats + " · " : "") + Fmt.ago(e.optLong("receivedAt", e.optLong("timestamp")), now, Ui.zh()), 11, ui.text3));
-            c.addView(top);
-            String line = e.optString("title");
-            if (!e.optString("summary").isEmpty()) line += (line.isEmpty() ? "" : " — ") + e.optString("summary");
-            TextView body = ui.text(Fmt.clip(line, 200), 14, ui.text);
-            body.setMaxLines(3);
-            c.addView(body, ui.gap(Ui.fill(), 4));
-            JSONObject decision = e.optJSONObject("decision");
-            if (decision != null) c.addView(ui.mono(decision.optString("action") + (decision.optString("reason").isEmpty() ? "" : " · " + decision.optString("reason")), 10, ui.text3), ui.gap(Ui.fill(), 4));
-        }
-        ui.add(page, c, 10);
-    }
-
-    // ---------------------------------------------------------------- system version (OTA)
-
-    private void system(LinearLayout page, Envelope reply, long now) {
-        section(page, Ui.t("系统版本", "System"), null);
-        if (failed(page, reply)) return;
-        JSONObject s = reply.result;
-        LinearLayout c = ui.card();
-        JSONObject installed = s.optJSONObject("installed");
-        LinearLayout top = ui.row();
-        top.addView(ui.heading("HaiPro OS " + (installed == null ? "" : installed.optString("version"))), Ui.weight(1));
-        String phase = s.optString("state", "idle");
-        top.addView(ui.status(phase, phase.equals("idle") ? ui.good : ui.accent));
-        c.addView(top);
-        if (installed != null) {
-            c.addView(ui.mono("git " + Fmt.shortSha(installed.optString("gitSha")) + " · " + Ui.t("安装于 ", "applied ")
-                    + Fmt.ago(installed.optLong("appliedAt"), now, Ui.zh()), 12, ui.text2), ui.gap(Ui.fill(), 6));
-        } else {
-            c.addView(ui.muted(Ui.t("尚未通过 OTA 安装过版本。", "No version installed through OTA yet.")), ui.gap(Ui.fill(), 6));
-        }
-        JSONObject last = s.optJSONObject("last");
-        if (last != null) {
-            String result = last.optString("state", last.optString("status"));
-            c.addView(ui.text(Ui.t("上次更新：", "Last update: ") + result + (last.optBoolean("rolledBack") ? Ui.t(" · 已回滚", " · rolled back") : "")
-                    + (last.has("gitSha") ? " · " + Fmt.shortSha(last.optString("gitSha")) : ""), 12, ui.text3), ui.gap(Ui.fill(), 4));
-        }
-        if (!s.optBoolean("configured")) c.addView(ui.text(Ui.t("OTA 未配置信任密钥（ota/config）。", "OTA trust is not configured (ota/config)."), 12, ui.warn), ui.gap(Ui.fill(), 6));
-
-        if (check != null) {
-            c.addView(ui.space(12));
-            c.addView(ui.rule());
-            if (!check.ok) {
-                c.addView(ui.mono(check.code, 12, ui.bad), ui.gap(Ui.fill(), 12));
+    /**
+     * One write. A refusal keeps its code on screen (and in a toast) instead of failing silently; either way the
+     * tab reloads so it shows the broker's truth. {@code after} runs only on success.
+     */
+    void write(String method, JSONObject args, Consumer<Envelope> after) {
+        Broker.call(this, method, args, reply -> {
+            if (reply.ok) {
+                notice = null;
+                if (after != null) after.accept(reply);
             } else {
-                JSONObject r = check.result;
-                boolean update = r.optBoolean("hasUpdate");
-                c.addView(ui.body(update ? Ui.t("有可用更新 ", "Update available ") + r.optString("version") + " · " + Fmt.shortSha(r.optString("gitSha"))
-                        : r.optBoolean("stale") ? Ui.t("发布清单已过期，未提供更新", "The published manifest is stale; no update offered")
-                        : Ui.t("已是最新", "Up to date")), ui.gap(Ui.fill(), 12));
-                JSONArray comps = r.optJSONArray("components");
-                for (int i = 0; comps != null && i < comps.length(); i++) {
-                    JSONObject comp = comps.optJSONObject(i);
-                    if (comp == null) continue;
-                    c.addView(ui.mono((comp.optBoolean("upToDate") ? "✓ " : "↑ ") + comp.optString("component") + " · " + Fmt.bytes(comp.optLong("size")), 11, ui.text3), ui.gap(Ui.fill(), 4));
-                }
-                if (update) c.addView(ui.text(Ui.t("在 Taku 中说「检查并更新 HaiPro OS」以应用。", "Say \"check and update HaiPro OS\" in Taku to apply."), 12, ui.text3), ui.gap(Ui.fill(), 8));
+                notice = reply.code;
+                ui.toast(reply.code + " · " + Deck.explain(reply.code, Ui.zh()));
             }
-        }
-        LinearLayout actions = ui.row();
-        TextView button = ui.button(checking ? Ui.t("正在检查…", "Checking…") : Ui.t("检查更新", "Check for update"), true, v -> runCheck());
-        button.setEnabled(!checking);
-        actions.addView(button);
-        c.addView(actions, ui.gap(Ui.fill(), 14));
-        ui.add(page, c, 10);
-    }
-
-    private void runCheck() {
-        if (checking) return;
-        checking = true;
-        render();
-        Broker.call(this, "ota/check", new JSONObject(), reply -> {
-            checking = false;
-            check = reply;
-            render();
+            load();
         });
     }
 
+    /** A write from a sheet: success closes it and reloads; a refusal stays in the sheet with what was typed. */
+    void write(Ink.Sheet sheet, String method, JSONObject args) {
+        Broker.call(this, method, args, reply -> {
+            if (!reply.ok) { sheet.fail(reply.code); return; }
+            notice = null;
+            sheet.dialog.dismiss();
+            load();
+        });
+    }
+
+    // ---------------------------------------------------------------- today's calendar
+
+    void askCalendar() {
+        if (checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED) { readCalendar(); return; }
+        requestPermissions(new String[]{Manifest.permission.READ_CALENDAR}, CALENDAR_REQUEST);
+    }
+
+    @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(code, permissions, results);
+        if (code == CALENDAR_REQUEST) readCalendar();
+    }
+
+    private void readCalendar() {
+        if (checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) { calendar = null; return; }
+        Broker.background(() -> {
+            List<String[]> rows = new ArrayList<>();
+            ZoneId zone = ZoneId.systemDefault();
+            long start = LocalDate.now(zone).atStartOfDay(zone).toInstant().toEpochMilli(), end = start + 86_400_000L;
+            android.net.Uri.Builder uri = CalendarContract.Instances.CONTENT_URI.buildUpon();
+            android.content.ContentUris.appendId(uri, start);
+            android.content.ContentUris.appendId(uri, end);
+            String[] columns = {CalendarContract.Instances.BEGIN, CalendarContract.Instances.TITLE,
+                    CalendarContract.Instances.EVENT_LOCATION, CalendarContract.Instances.ALL_DAY};
+            try (Cursor c = getContentResolver().query(uri.build(), columns, null, null, CalendarContract.Instances.BEGIN + " ASC")) {
+                DateTimeFormatter hm = DateTimeFormatter.ofPattern("HH:mm");
+                while (c != null && c.moveToNext() && rows.size() < 10) {
+                    String when = c.getInt(3) == 1 ? Ui.t("全天", "All day") : hm.format(Instant.ofEpochMilli(c.getLong(0)).atZone(zone));
+                    rows.add(new String[]{when, c.getString(1) == null ? "" : c.getString(1), c.getString(2) == null ? "" : c.getString(2)});
+                }
+            } catch (Exception unavailable) { /* no calendar provider: the section says there is nothing today */ }
+            runOnUiThread(() -> {
+                calendar = rows;
+                if (!isDestroyed() && current == 0 && !replies.isEmpty()) render();
+            });
+        });
+    }
 }

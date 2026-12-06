@@ -39,6 +39,13 @@ def broker_actions():
     return set(re.findall(r'"([^"]+)"', block))
 
 
+def event_actions():
+    """The proactive event bus's user surface (`events/<action>` → ProactiveEvents.control), from CONTROL_FIELDS."""
+    text = (REPO / "system/assistant/broker/org/agentos/lab/ProactiveEvents.java").read_text(encoding="utf-8")
+    block = re.search(r"CONTROL_FIELDS = Map\.ofEntries\((.*?)\);\n", text, re.S).group(1)
+    return {"events/" + name for name in re.findall(r'Map\.entry\("([a-zA-Z]+)"', block)}
+
+
 class SuiteLayout(unittest.TestCase):
     def test_four_apps_and_shared(self):
         self.assertEqual(sorted(p.name for p in APPS_DIR.iterdir() if (p / "AndroidManifest.xml").is_file()), sorted(APPS))
@@ -77,7 +84,8 @@ class SuiteLayout(unittest.TestCase):
             with self.subTest(app=app):
                 permissions = {p.get(ANDROID + "name") for p in manifest(app).findall("uses-permission")}
                 self.assertNotIn("android.permission.INTERNET", permissions, "the suite never talks to a network")
-                self.assertEqual(permissions, {"android.permission.READ_CALENDAR"} if app == "daily" else set())
+                # Daily and Pulse read today's calendar on the phone; nothing else asks for anything.
+                self.assertEqual(permissions, {"android.permission.READ_CALENDAR"} if app in ("daily", "pulse") else set())
 
     def test_package_visibility(self):
         for app in APPS:
@@ -134,15 +142,20 @@ class FamilyIcon(unittest.TestCase):
 
 class BrokerContract(unittest.TestCase):
     def test_every_called_method_exists_and_is_routed(self):
-        actions = broker_actions()
+        actions = broker_actions() | event_actions()
         provider = (REPO / "system/assistant/src/org/agentos/assistant/AgentOpenAccessProvider.java").read_text(encoding="utf-8")
         called = set()
         for path in java_sources():
             for literal in re.findall(r'"[^"\n]*"', path.read_text(encoding="utf-8")):
-                called |= set(re.findall(r"\b(?:brief|assets|workitems|delegate|ambient|ota|miniapps|work)/[a-z][a-z/-]*[a-z]", literal))
-        expected = {"brief/context", "delegate/list", "delegate/nodes", "workitems/list", "ambient/recent", "ota/status", "ota/check",
+                called |= set(re.findall(r"\b(?:brief|assets|workitems|delegate|ambient|ota|miniapps|work|pulse|goals|events|remote|heartbeat)"
+                                         r"/[a-z][a-z/-]*[a-z]", literal))
+        expected = {"brief/context", "delegate/list", "delegate/nodes", "ambient/recent", "ota/status", "ota/check",
                     "assets/profile/get", "assets/facts/list", "assets/facts/upsert", "assets/facts/retire",
-                    "assets/cards/list", "assets/cards/search", "assets/cards/get", "assets/cards/upsert", "assets/soul/get"}
+                    "assets/cards/list", "assets/cards/search", "assets/cards/get", "assets/cards/upsert", "assets/soul/get",
+                    # HaiPro Pulse: 脉搏, 目标, 钩子, 节点.
+                    "pulse/get", "pulse/set", "heartbeat/status", "ambient/config",
+                    "goals/list", "goals/add", "goals/update", "goals/pause", "goals/resume", "goals/complete", "goals/delete",
+                    "events/list", "events/set", "events/delete", "remote/nodes"}
         self.assertTrue(expected <= called, sorted(expected - called))
         for method in sorted(called):
             with self.subTest(method=method):

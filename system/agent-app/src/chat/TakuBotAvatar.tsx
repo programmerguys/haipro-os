@@ -11,12 +11,9 @@ import {WorkingDots} from './WorkingDots';
  * What the main conversation is doing, as Taku Bot shows it at the top of the sidebar:
  * - `working`: a turn is running (0-0 1725:3040): the eyes look down at the work, a dark badge
  *   carries the nine-dot loader;
- * - `message`: a reply the user has not read yet (0-1 1725:2951): wide eyes look up toward the
- *   orange chat badge (`noticing`);
- * - `idle`: nothing to report: the familiar upward gaze, without a badge.
- *
- * The coarse state only picks the badge and a fallback face; hosts pass [expression] from
- * takuFace (avatarExpression), the one mapping the title row and the sidebar share.
+ * - `message`: a reply the user has not read yet (0-1 1725:2951): the eyes look up toward the
+ *   orange chat badge;
+ * - `idle`: nothing to report: the same upward gaze as 0-1, without a badge.
  */
 export type TakuBotState = 'idle' | 'working' | 'message';
 

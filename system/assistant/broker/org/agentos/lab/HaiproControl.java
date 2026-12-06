@@ -17,6 +17,7 @@ import org.json.JSONObject;
  * daily-brief context and hot update ({@code ota/*}, see {@link OtaUpdateManager}) into the broker. One entry point,
  * the `haipro` native op, serves every caller (ambient perception routing, {@code ambient/*}, see {@link AmbientEventHub}, too); NativeBridge admits only root, system and shell (the Agent
  * and ADB), and the open-access provider maps `workitems/*`, `heartbeat/*`, `remote/*`, `delegate/*`, `assets/*`,
+ * `pulse/*` and `goals/*` (the owner's life pulse and long-term goals, see {@link PulseStore} and {@link GoalStore}),
  * `sessions/*` (looking up and managing conversations: list, read, create, send, stop, rename, archive, unarchive,
  * delete; see {@link SessionDirectory}),
  * `screen/*` (the Unified Screen Hub over this phone's background screen and opted-in Macs, see {@link ScreenHubManager}),
@@ -26,7 +27,8 @@ import org.json.JSONObject;
  *
  * <p>State lives under {@code <runtime>/haipro/} as owner-only files: {@code workitems.json} (board and
  * heartbeat), {@code remote.json} (dispatches and replay guard) and the root-written node config
- * {@code remote-nodes.json}, {@code assets.json} (facts, cards, places, the owner's profile) with {@code soul.md}
+ * {@code remote-nodes.json}, {@code pulse.json} (the owner's life pulse, `pulse/*`), {@code goals.json} (long-term
+ * goals, `goals/*`), {@code assets.json} (facts, cards, places, the owner's profile) with {@code soul.md}
  * (the owner's persona for the assistant) and {@code connect/identity.json} (the Taku Connect device
  * key and its registrations). A heartbeat timer checks the cron schedule every 15 seconds; a separate poll
  * timer pulls the event queues of nodes configured with {@code pollSeconds}, so network waits never delay
@@ -48,7 +50,9 @@ final class HaiproControl {
             "delegate/nodes", "delegate/start", "delegate/status", "delegate/list", "delegate/cancel",
             "sessions/list", "sessions/read", "sessions/create", "sessions/send", "sessions/stop", "sessions/rename",
             "sessions/archive", "sessions/unarchive", "sessions/delete",
-            "screen/list", "screen/snapshot", "screen/screenshot", "screen/click", "screen/type", "screen/press", "screen/scroll", "screen/launch");
+            "screen/list", "screen/snapshot", "screen/screenshot", "screen/click", "screen/type", "screen/press", "screen/scroll", "screen/launch",
+            "pulse/get", "pulse/set",
+            "goals/list", "goals/get", "goals/add", "goals/update", "goals/pause", "goals/resume", "goals/complete", "goals/delete");
     static final int BRIEF_ITEMS = 10, BRIEF_CONTACTS = 5, BRIEF_CONTACT_DAYS = 30;
 
     private static volatile HaiproControl shared;
@@ -66,6 +70,10 @@ final class HaiproControl {
     volatile ScreenHubManager screens;
     /** HaiPro ambient perception hub (`ambient/*`, see {@link AmbientEventHub}); null when unavailable. */
     volatile AmbientEventHub ambient;
+    /** The owner's life pulse (`pulse/*`, see {@link PulseStore}); null when unavailable. */
+    volatile PulseStore pulse;
+    /** The owner's long-term goals (`goals/*`, see {@link GoalStore}); null when unavailable. */
+    volatile GoalStore goals;
     private final RemoteNodeBridge.Publisher publisher;
     private final ZoneId zone;
 
@@ -106,6 +114,10 @@ final class HaiproControl {
             // <runtime>/haipro -> <runtime>/agent-view: the chat projection the conversation list reads.
             shared.attachSessions(new SessionDirectory(new File(directory.getAbsoluteFile().getParentFile(), "agent-view"), remote));
             shared.attachScreens(new ScreenHubManager(remote, System::currentTimeMillis));
+            try { shared.pulse = new PulseStore(new HaiproStateFile(directory, "pulse", PulseStore.VERSION), System::currentTimeMillis); }
+            catch (Exception unavailable) { System.err.println("HaiPro pulse unavailable: " + unavailable.getMessage()); }
+            try { shared.goals = new GoalStore(new HaiproStateFile(directory, "goals", GoalStore.VERSION), System::currentTimeMillis); }
+            catch (Exception unavailable) { System.err.println("HaiPro goals unavailable: " + unavailable.getMessage()); }
             try {
                 ProactiveEventBus events = null;
                 try { events = ProactiveEvents.shared().bus; }
@@ -296,6 +308,16 @@ final class HaiproControl {
             case "remote/events/poll": return remote.poll(spec, publisher);
             case "brief/context": return brief(spec);
             default: break;
+        }
+        if (action.startsWith("pulse/")) {
+            PulseStore store = pulse;
+            if (store == null) throw new IllegalStateException("PULSE_UNAVAILABLE");
+            return store.control(action, spec);
+        }
+        if (action.startsWith("goals/")) {
+            GoalStore store = goals;
+            if (store == null) throw new IllegalStateException("GOALS_UNAVAILABLE");
+            return store.control(action, spec);
         }
         if (action.startsWith("screen/")) {
             ScreenHubManager hub = screens;

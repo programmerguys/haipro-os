@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="org.haipro.pulse" android:versionCode="1" android:versionName="0.1.0">
+    package="org.haipro.pulse" android:versionCode="2" android:versionName="0.2.0">
     <uses-sdk android:minSdkVersion="36" android:targetSdkVersion="36"/>
+    <!-- Today's calendar on the Pulse tab; asked only when the owner taps "read today's calendar". -->
+    <uses-permission android:name="android.permission.READ_CALENDAR"/>
     <queries>
         <!-- The Assistant's open-access provider (HaiPro broker RPC) and the Taku Agent (permissions page, drafts). -->
         <provider android:authorities="org.agentos.assistant.open-access"/>
