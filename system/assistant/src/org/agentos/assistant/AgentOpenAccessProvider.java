@@ -77,10 +77,19 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                 return out;
             }
         } else {
-            String denied = AgentOpenAccessPolicy.denial(method,
-                    scope -> AppPermissionProvider.isAllowedLocal(ctx, caller, scope));
+            JSONObject[] verdict = new JSONObject[1];
+            String denied = AgentOpenAccessPolicy.denial(method, scope -> {
+                verdict[0] = AppPermissionProvider.checkLocal(ctx, caller, scope);
+                return verdict[0].optBoolean("allowed", false);
+            });
             if (denied != null) {
-                out.putString("result", error(denied).toString());
+                // The refused app learns which scope it needs and why it lacks it, so it can guide the owner.
+                JSONObject refusal = error(denied);
+                try {
+                    refusal.put("scope", AgentOpenAccessPolicy.requiredScope(method)).put("reason", AgentOpenAccessPolicy.denialReason(
+                            verdict[0] == null ? "" : verdict[0].optString("by"), verdict[0] == null ? "" : verdict[0].optString("mode")));
+                } catch (Exception impossible) { throw new IllegalStateException(impossible); }
+                out.putString("result", refusal.toString());
                 return out;
             }
         }

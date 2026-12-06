@@ -49,7 +49,7 @@ final class Clipping {
             words.append(DateTimeFormatter.ofPattern("M/d HH:mm").format(Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault())));
         }
         if (words.length() > 0) source.addView(ui.oneLine(ui.text(words, 12, ui.text3)), Ui.weight(1));
-        else source.addView(new View(a), Ui.weight(1));
+        else source.addView(new View(a), new LinearLayout.LayoutParams(0, 0, 1f));
         String link = Paper.safeLink(item.optString("sourceURL"));
         if (link != null) {
             LinearLayout.LayoutParams lp = Ui.wrap();

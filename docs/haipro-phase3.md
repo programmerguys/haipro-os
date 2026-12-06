@@ -16,7 +16,7 @@ Apps and tools have one form on HaiPro OS: a native Android APK. The Agent build
 
 ## Access
 
-All calls use the Phase 2 native op `haipro` (UID 0, 1000 or 2000 only). The open-access provider maps `assets/*` and `brief/*` to it behind the `taku.root` scope, so an ordinary third-party app gets `PERMISSION_DENIED` unless the owner granted root scope in the App Permission Center.
+All calls use the Phase 2 native op `haipro` (UID 0, 1000 or 2000 only). The open-access provider maps `assets/*` and `brief/*` to it behind the `taku.root` scope, so an ordinary third-party app gets `PERMISSION_DENIED` unless the owner granted root scope in the App Permission Center. The refusal also carries `scope` (the scope the method needs) and `reason`: `BLOCKED` (the center is in Block mode, the default, where a per-app `taku.root` grant does not count until the owner switches to manual approval), `NOT_GRANTED`, `DENIED_BY_OWNER` or `UNVERIFIED` (the caller's identity or the permission store could not be checked). It describes only the caller's own standing.
 
 ```bash
 URI=content://org.agentos.assistant.open-access
@@ -41,10 +41,10 @@ A fact is a value that is true now and may change later, keyed by `domain` (`[a-
 
 | Call | Arguments | Result / errors |
 | --- | --- | --- |
-| `assets/cards/upsert` | create: `name`, optional `id` (else `card_<n>`), `relation`, `tags` (≤ 20, lower-cased, deduplicated), `channels` (≤ 10), `notes` (≤ 4000, multi-line), `interactions` (initial list). Update: `id` plus any of those fields, `interaction` (append one), `expectedUpdatedAt` | `card` with `created`. The log keeps the 100 most recent entries in time order. `ASSET_CARD_STALE`, `ASSET_CARD_USE_INTERACTION` (a list on update), `ASSET_CARD_NOT_FOUND` (`expectedUpdatedAt` on a new id), `ASSET_CARD_CAPACITY` (2000) |
-| `assets/cards/get` | `id` | `card` with the full log |
+| `assets/cards/upsert` | create: `name`, optional `id` (else `card_<n>`), `organization` (≤ 200), `role` (≤ 120), `relation`, `tags` (≤ 20, lower-cased, deduplicated), `channels` (≤ 10), `notes` (≤ 4000, multi-line), `interactions` (initial list). Update: `id` plus any of those fields, `interaction` (append one), `expectedUpdatedAt` | `card` with `created`. The log keeps the 100 most recent entries in time order. `ASSET_CARD_STALE`, `ASSET_CARD_USE_INTERACTION` (a list on update), `ASSET_CARD_NOT_FOUND` (`expectedUpdatedAt` on a new id), `ASSET_CARD_CAPACITY` (2000) |
+| `assets/cards/get` | `id` | `card` with the full log. Cards stored before `organization`/`role` existed read them as `""` (also in lists and search) |
 | `assets/cards/list` | `tag`?, `relation`? (case-insensitive), `limit`? (1–500, default 50) | `cards` sorted by name, `total`, `truncated`; each card without the log but with `lastInteraction` |
-| `assets/cards/search` | `query`, `limit`? | Every whitespace-separated term must occur somewhere. Score: 100 per term in the name, 10 in relation or tags, 1 in notes, channels or interactions; highest first |
+| `assets/cards/search` | `query`, `limit`? | Every whitespace-separated term must occur somewhere. Score: 100 per term in the name, 10 in relation, organization, role or tags, 1 in notes, channels or interactions; highest first |
 | `assets/cards/delete` | `id` | `deleted` |
 
 ### Places
@@ -65,6 +65,7 @@ The owner's own profile, imported for example from a Self-OS export: `profile` `
 | --- | --- | --- |
 | `assets/profile/set` | any of `profile` (`displayName` required, `headline` ≤ 300, `coreSummary` ≤ 2000, `redlines` ≤ 20 × 300), `pillars` (≤ 20, unique `id`), `nodes` (≤ 200, unique `id`, `summary` ≤ 1000, `body` ≤ 4000) | `pillars`, `nodes`, `hasProfile`, `updatedAt`. Replaces only the sections given. `ASSET_PROFILE_EMPTY`, `ASSET_PROFILE_NAME_REQUIRED`, `ASSET_PROFILE_INVALID`, `ASSET_PILLARS_INVALID`, `ASSET_NODES_INVALID`, `ASSET_NODE_PILLAR_UNKNOWN` |
 | `assets/profile/get` | `includeBodies`? (default true) | `profile` (or `null`), `pillars`, `nodes`, `updatedAt` |
+| `assets/profile/node` | `id`; any of `pillar`, `title` (required for a new node), `summary`, `body`, `tags`, `temporalState`, `validFrom`, `validUntil`; `expectedUpdatedAt`? (the profile's `updatedAt` as read) | `node`, `created`, `updatedAt`. Creates or merges one node without resending the others. `ASSET_PROFILE_STALE` (the profile changed since that read), `ASSET_NODES_INVALID`, `ASSET_NODE_PILLAR_UNKNOWN`, `ASSET_TEXT_TOO_LONG` |
 
 ### Soul
 

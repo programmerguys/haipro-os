@@ -42,7 +42,7 @@ final class HaiproControl {
             "assets/facts/upsert", "assets/facts/list", "assets/facts/retire",
             "assets/cards/upsert", "assets/cards/get", "assets/cards/list", "assets/cards/search", "assets/cards/delete",
             "assets/places/upsert", "assets/places/list", "assets/places/delete",
-            "assets/soul/get", "assets/soul/set", "assets/profile/get", "assets/profile/set",
+            "assets/soul/get", "assets/soul/set", "assets/profile/get", "assets/profile/set", "assets/profile/node",
             "brief/context",
             "daily/front", "daily/editions/list", "daily/editions/get", "daily/editions/publish", "daily/editions/seal", "daily/editions/delete",
             "daily/feedback/set", "daily/feedback/list", "daily/sources/list", "daily/sources/add", "daily/sources/update", "daily/sources/remove",
@@ -354,6 +354,7 @@ final class HaiproControl {
                 case "assets/soul/set": return store.setSoul(spec);
                 case "assets/profile/get": return store.getProfile(spec);
                 case "assets/profile/set": return store.setProfile(spec);
+                case "assets/profile/node": return store.upsertNode(spec);
                 default: return store.deletePlace(spec);
             }
         }

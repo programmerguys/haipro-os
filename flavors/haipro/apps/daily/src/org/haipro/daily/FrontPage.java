@@ -219,7 +219,7 @@ final class FrontPage {
             rule.rightMargin = ui.dp(12);
             row.addView(p.columnRule(), rule);
             if (i + 1 < briefs.size()) row.addView(brief(a, briefs.get(i + 1)), Ui.weight(1));
-            else row.addView(new View(a), Ui.weight(1));
+            else row.addView(new View(a), new LinearLayout.LayoutParams(0, 0, 1f));
             if (i > 0) page.addView(p.hairline(), ui.gap(Ui.fill(), 12));
             page.addView(row, ui.gap(Ui.fill(), 12));
         }

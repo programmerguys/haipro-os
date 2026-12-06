@@ -7,19 +7,24 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
-import android.view.WindowManager;
+import android.view.WindowInsets;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
-/** A suite-styled dialog: a card on a dimmed canvas with a title, free content and capsule actions. */
+/**
+ * A suite-styled dialog: a card on a dimmed canvas with a title, free content and capsule actions. The window
+ * fills the screen and keeps the card clear of the system bars and the keyboard itself: with edge-to-edge
+ * enforced at targetSdk 35+, {@code SOFT_INPUT_ADJUST_RESIZE} no longer shrinks a dialog, which left the
+ * actions under the keyboard. When space runs out the content scrolls and the actions stay visible.
+ */
 public final class Sheet {
     public final Dialog dialog;
     public final LinearLayout content;
     private final LinearLayout actions;
     private final Ui ui;
 
-    @SuppressWarnings("deprecation") // SOFT_INPUT_ADJUST_RESIZE still resizes a dialog window over the IME.
     public Sheet(Ui ui, String title) {
         this.ui = ui;
         dialog = new Dialog(ui.activity);
@@ -37,12 +42,22 @@ public final class Sheet {
         actions = ui.row();
         actions.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         card.addView(actions, ui.gap(Ui.fill(), 16));
-        dialog.setContentView(card);
+        card.setClickable(true); // a tap on the card never reaches the backdrop
+        FrameLayout backdrop = new FrameLayout(ui.activity);
+        int side = (int) (ui.activity.getResources().getDisplayMetrics().widthPixels * 0.04f);
+        backdrop.addView(card, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+        backdrop.setOnClickListener(v -> dialog.cancel());
+        backdrop.setOnApplyWindowInsetsListener((v, insets) -> {
+            android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime() | WindowInsets.Type.displayCutout());
+            v.setPadding(bars.left + side, bars.top + ui.dp(12), bars.right + side, bars.bottom + ui.dp(12));
+            return WindowInsets.CONSUMED;
+        });
+        dialog.setContentView(backdrop);
         Window w = dialog.getWindow();
         if (w != null) {
             w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            w.setLayout((int) (ui.activity.getResources().getDisplayMetrics().widthPixels * 0.92f), ViewGroup.LayoutParams.WRAP_CONTENT);
-            w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+            w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+            w.setDimAmount(0.55f);
         }
     }
 

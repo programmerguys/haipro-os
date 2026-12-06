@@ -1,0 +1,186 @@
+#!/system/bin/sh
+set -eu
+umask 077
+base=/data/local/agentos/t3-engine
+self=$base/t3-engine-ctl.sh
+url=http://127.0.0.1:13774/
+die() { echo "$*" >&2; exit 1; }
+
+sync_dns() {
+    dumpsys connectivity | awk '
+        /Active default network:/ { id = $NF }
+        id && index($0, "network{" id "}") && /DnsAddresses:/ {
+            sub(/^.*DnsAddresses: \[/, ""); sub(/\].*$/, "")
+            n = split($0, addresses, ",")
+            for (i = 1; i <= n; i++) {
+                gsub(/^[[:space:]\/]+|[[:space:]]+$/, "", addresses[i])
+                if (addresses[i] ~ /^[[:xdigit:].:]+$/) print "nameserver " addresses[i]
+            }
+            id = ""
+        }' > "$root/etc/resolv.conf.new"
+    [ -s "$root/etc/resolv.conf.new" ] || die "Android default network has no DNS servers"
+    mv "$root/etc/resolv.conf.new" "$root/etc/resolv.conf"
+}
+
+run_linux() {
+    program=$1
+    shift
+    "$root/lib/ld-linux-aarch64.so.1" --library-path "$root/lib/aarch64-linux-gnu" \
+        "$root/usr/bin/$program" "$@"
+}
+
+bind_ro() {
+    run_linux mount -o bind "$1" "$2"
+    run_linux mount -o remount,bind,ro "$1" "$2"
+}
+
+sandbox() {
+    run_linux mount --make-rprivate /
+    sync_dns
+    bind_ro /proc "$root/proc"
+    bind_ro /sys "$root/sys"
+    run_linux mount -o bind /dev "$root/dev"
+    run_linux mount -t devpts -o newinstance,ptmxmode=0666,mode=0620 devpts "$root/dev/pts"
+    run_linux mount -o bind "$root/dev/pts/ptmx" "$root/dev/ptmx"
+    run_linux mount -o remount,bind,ro /dev "$root/dev"
+    run_linux mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs "$root/tmp"
+}
+
+inside() {
+    chroot "$root" /usr/bin/env -i HOME=/t3-home PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 "$@"
+}
+
+if [ "${1:-}" = __bootstrap ]; then
+    root=$2
+    sandbox
+    cat /system/etc/security/cacerts/* > "$root/tmp/android-ca.pem"
+    chmod 644 "$root/tmp/android-ca.pem"
+    sed -i -e 's|http://ports.ubuntu.com|https://ports.ubuntu.com|g' -e 's/^Components:.*/Components: main/' "$root"/etc/apt/sources.list.d/ubuntu.sources
+    inside apt-get -o Acquire::Languages=none -o Acquire::https::CaInfo=/tmp/android-ca.pem update
+    inside apt-get -o Acquire::https::CaInfo=/tmp/android-ca.pem install -y --no-install-recommends ca-certificates curl sqlite3
+    inside apt-get clean
+    exit
+fi
+
+if [ "${1:-}" = __serve ]; then
+    root=$2
+    sandbox
+    run_linux mount -o bind "$base/home" "$root/t3-home"
+    printf '%s %s %s\n' "$$" "$(readlink /proc/$$/ns/mnt)" "$(cat /proc/sys/kernel/random/boot_id)" > "$base/instance.new"
+    mv "$base/instance.new" "$base/instance"
+    exec chroot "$root" /usr/bin/env -i HOME=/t3-home PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 \
+        /opt/t3/t3 serve --host 127.0.0.1 --port 13774 --no-lan
+fi
+
+exec 9>"$base/control.lock"
+flock -x 9 9>&9
+
+instance() {
+    [ -f "$base/instance" ] &&
+        read -r pid namespace boot < "$base/instance" &&
+        [ "$boot" = "$(cat /proc/sys/kernel/random/boot_id)" ] &&
+        [ "$namespace" != "$(readlink /proc/self/ns/mnt)" ]
+}
+
+members() {
+    # procfs PID paths contain no spaces or newlines. Batch symlink reads.
+    # shellcheck disable=SC2012
+    ls -l /proc/[0-9]*/ns/mnt 2>/dev/null | awk -v namespace="$namespace" '
+        $NF == namespace {
+            split($(NF-2), path, "/")
+            print path[3]
+        }'
+}
+
+stop() {
+    instance || return 0
+    if [ "$(readlink "/proc/$pid/ns/mnt" 2>/dev/null)" = "$namespace" ]; then
+        kill -TERM "$pid" 2>/dev/null || :
+    fi
+    for _ in $(seq 1 15); do
+        [ ! -e "/proc/$pid/ns/mnt" ] && break
+        sleep 1
+    done
+    for signal in TERM KILL; do
+        remaining=$(members)
+        if [ -z "$remaining" ]; then
+            unlink "$base/instance"
+            return
+        fi
+        for member in $remaining; do
+            if [ "$(readlink "/proc/$member/ns/mnt" 2>/dev/null)" = "$namespace" ]; then
+                kill "-$signal" "$member" 2>/dev/null || :
+            fi
+        done
+        sleep 1
+    done
+    [ -z "$(members)" ] || die "T3 mount namespace still has processes"
+    unlink "$base/instance"
+}
+
+http() {
+    inside curl --noproxy '*' --max-time 2 -s -o /dev/null -w '%{http_code}' "$url"
+}
+
+start() {
+    if instance && [ "$(readlink "/proc/$pid/ns/mnt" 2>/dev/null)" = "$namespace" ]; then
+        [ "$(http)" = 200 ] || die "T3 is running but HTTP is unavailable"
+        return
+    fi
+    stop
+    if nc -z -w 1 127.0.0.1 13774 >/dev/null 2>&1; then
+        die "Port 13774 is already in use"
+    fi
+    started=$(cut -d' ' -f1 /proc/uptime)
+    toybox nohup setsid unshare -m "$self" __serve "$root" 9>&- </dev/null >/dev/null 2>>"$base/server.log" &
+    launcher=$!
+    for _ in $(seq 1 120); do
+        if instance && [ "$(readlink "/proc/$pid/ns/mnt" 2>/dev/null)" = "$namespace" ] && [ "$(http)" = 200 ]; then
+            awk -v start="$started" '{printf "HTTP 200 in %.2f s\n", $1-start}' /proc/uptime
+            return
+        fi
+        kill -0 "$launcher" 2>/dev/null || break
+        sleep 0.25
+    done
+    kill -TERM "$launcher" 2>/dev/null || :
+    wait "$launcher" 2>/dev/null || :
+    stop
+    die "T3 startup failed. Inspect $base/server.log"
+}
+
+case "${1:-}" in
+    stop) stop; exit ;;
+    __activate)
+        stage=$2 release=$3
+        if [ -f "$base/current" ] && [ "$(cat "$base/current")" != "$release" ]; then
+            stop
+        fi
+        mv "$stage/t3-engine-ctl.sh" "$self"
+        printf '%s\n' "$release" > "$base/current.new"
+        mv "$base/current.new" "$base/current"
+        exit ;;
+    *) root=$base/$(cat "$base/current") ;;
+esac
+case "${1:-}" in
+    start) start ;;
+    restart) stop; start ;;
+    status|health)
+        if instance && [ "$(readlink "/proc/$pid/ns/mnt" 2>/dev/null)" = "$namespace" ]; then
+            code=$(http || :)
+            printf 'PID=%s HTTP=%s\n' "$pid" "$code"
+            awk '/^VmRSS:/ {print}' "/proc/$pid/status"
+        else
+            echo "stopped"
+            code=000
+        fi
+        awk '/^MemAvailable:/ {print}' /proc/meminfo
+        if [ "$1" = health ]; then
+            [ "$code" = 200 ] || die "T3 HTTP is unavailable"
+            result=$(run_linux nsenter -t "$pid" -m --root --wd="/proc/$pid/root" -- \
+                /usr/bin/sqlite3 -readonly -cmd '.timeout 3000' \
+                /t3-home/.t3/userdata/statev2.sqlite 'PRAGMA integrity_check;')
+            printf 'statev2.sqlite: %s\n' "$result"
+            [ "$result" = ok ]
+        fi ;;
+    *) die "Usage: $self {start|stop|restart|status|health}" ;;
+esac
