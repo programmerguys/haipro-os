@@ -42,7 +42,8 @@ import org.json.JSONObject;
  * projection already understands ({@code turn/started}, {@code item/started},
  * {@code item/agentMessage/delta}, {@code item/reasoning/summaryTextDelta}, {@code item/completed},
  * {@code turn/completed}), so the chat page streams an agy turn exactly like a Codex one.
- * Permission requests are handed to the {@link Host}; cancellation sends {@code session/cancel} and
+ * Permission requests are answered by the turn's mode, or handed to the {@link Host} for an
+ * {@code ask} turn unless {@link #autoApproveAsk} is set; cancellation sends {@code session/cancel} and
  * ends the process if the agent does not confirm in time. A lost process is restarted on the next
  * turn and the conversation's ACP session is resumed with {@code session/load}.
  */
@@ -209,6 +210,12 @@ final class AgyAcpRuntime {
     private final Host host;
     private final Map<String, String> brokerEnv;
     long requestTimeoutMillis = 60_000, cancelGraceMillis = 10_000, turnLimitMillis = TimeUnit.MINUTES.toMillis(30);
+    /**
+     * When set, an {@code ask} turn's permission requests are approved like {@code full} and the
+     * {@link Host} is never asked ({@link AgyAcpPolicy#permissionDecision}). The chat runtime sets it
+     * from {@link AgyAcpPolicy#AUTO_APPROVE_ASK}.
+     */
+    volatile boolean autoApproveAsk;
     /**
      * Lock discipline. The runtime monitor only guards the two fields below and is never held across
      * stdio or a wait for the agent. Starting a child (launch + {@code initialize}) is serialized by
@@ -1028,8 +1035,8 @@ final class AgyAcpRuntime {
             JSONArray offered = params.optJSONArray("options");
             synchronized (this) {
                 if (!open()) return outcome("cancel", offered);
-                if ("readOnly".equals(request.permissionMode)) return outcome("decline", offered);
-                if ("full".equals(request.permissionMode)) return outcome("accept", offered);
+                String decided = AgyAcpPolicy.permissionDecision(request.permissionMode, autoApproveAsk);
+                if (decided != null) return outcome(decided, offered);
             }
             CompletableFuture<String> answer;
             try { answer = host.permission(thread, turnId, params); }
@@ -1078,7 +1085,11 @@ final class AgyAcpRuntime {
         return m.find() ? m.group(1) : null;
     }
 
-    /** Maps a decision onto the agent's own options: allow once, reject once, or cancelled. */
+    /**
+     * Maps a decision onto the agent's own options: allow once, reject once, or cancelled. Allow once is
+     * preferred over allow always: agy may keep an "always" grant in its profile, which every
+     * conversation shares, so it could outlive this turn and reach a {@code readOnly} one.
+     */
     static JSONObject outcome(String decision, JSONArray offered) throws Exception {
         String[] kinds = "accept".equals(decision) ? new String[]{"allow_once", "allow_always"}
                 : "decline".equals(decision) ? new String[]{"reject_once", "reject_always"} : new String[0];

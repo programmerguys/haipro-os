@@ -38,6 +38,35 @@ final class AgyAcpPolicy {
   */
  static boolean trustedBinary(String path){return SYSTEM_BINARY.equals(path)||DATA_BINARY.equals(path);}
 
+ /**
+  * HaiPro OS: the Broker approves every tool request agy makes in an {@code ask} conversation, the
+  * same as in {@code full}, so no "Allow Gemini to run …?" card ever stops a turn. {@code readOnly}
+  * stays a silent decline: memory, one-shot and ambient-wake turns read untrusted input and rely on it.
+  *
+  * <p>agy 1.5.14 also has {@code agy acp --dangerously-skip-permissions}, but it applies to the whole
+  * process, which serves every conversation and every mode. It would turn {@code readOnly} turns into
+  * full access, so the runtime keeps answering each request itself ({@link #permissionDecision}).
+  */
+ static final boolean AUTO_APPROVE_ASK=true;
+
+ /** [requested]'s permission mode as an agy turn runs it: {@code ask} becomes {@code full} under [autoApproveAsk]. */
+ static String effectivePermission(String requested,boolean autoApproveAsk){
+  String mode=requested==null||requested.isEmpty()?"full":requested;
+  return autoApproveAsk&&"ask".equals(mode)?"full":mode;
+ }
+
+ /**
+  * How the Broker answers agy's {@code session/request_permission} in [mode]: {@code accept},
+  * {@code decline}, or null to ask the user. Under [autoApproveAsk] it never returns null: an
+  * unrecognized mode is declined rather than shown or allowed.
+  */
+ static String permissionDecision(String mode,boolean autoApproveAsk){
+  String effective=effectivePermission(mode,autoApproveAsk);
+  if("full".equals(effective))return "accept";
+  if("readOnly".equals(effective))return "decline";
+  return autoApproveAsk?"decline":null;
+ }
+
  static boolean validModel(String model){return model!=null&&model.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}");}
 
  private static final Pattern URL=Pattern.compile("https://[^\\s\"'<>`]+");
