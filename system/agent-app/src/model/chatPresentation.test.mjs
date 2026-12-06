@@ -64,3 +64,15 @@ test('a reply stopped while thinking keeps what it thought instead of folding in
   assert.equal(chat[1].status, 'stopped');
   assert.equal(chat[1].thinking.text, 'Looking for the Clock app');
 });
+
+test('an unconfirmed send shows its message without a failure row or a waiting reply; a refused one keeps its error', () => {
+  const base = {threadId: 'thread', text: 'Still there?', action: 'sendMessage', startedAt: 1, baselineBlockIds: [], baselineTurnIds: [], state: 'failed', errorKey: 'replyFailed', error: 'Binder died'};
+  const unconfirmed = chatPresentation([], [{...base, requestId: 'unconfirmed', deliveryUnconfirmed: true}]);
+  assert.deepEqual(unconfirmed.map(block => [block.role, block.text]), [['user', 'Still there?']]);
+  const refused = chatPresentation([], [{...base, requestId: 'refused'}]);
+  assert.deepEqual(refused.map(block => block.role), ['user', 'assistant']);
+  assert.equal(refused[1].responseError, 'Binder died');
+  // Checking again shows the reply as pending, as for any send in flight.
+  const checking = chatPresentation([], [{...base, requestId: 'checking', state: 'sending', deliveryUnconfirmed: undefined}]);
+  assert.equal(checking[1].responsePending, true);
+});

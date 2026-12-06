@@ -24,6 +24,11 @@ export interface OptimisticSubmission {
   errorKey?: ResponseErrorKey;
   /** The quote the message was sent with, shown under it until the native record carries it. */
   quote?: MessageQuote;
+  /**
+   * Its delivery could not be confirmed and the request stays pending: the pending-send card is the
+   * one place that says so (with Check delivery), so the message shows no error of its own.
+   */
+  deliveryUnconfirmed?: boolean;
 }
 
 export function beginOptimisticSubmission(
@@ -46,7 +51,7 @@ export function acceptOptimisticReceipt(request: OptimisticSubmission, receipt: 
     && typeof receipt.taskId === 'string' && /^[0-9]+$/.test(receipt.taskId);
   return {...request, state: ['settled', 'stopped'].includes(request.state) ? request.state : 'accepted',
     taskId: typeof receipt.taskId === 'string' && receipt.taskId ? receipt.taskId : request.taskId,
-    ...(fallback ? {action: 'sendMessage' as const, expectedTurnId: undefined} : {}), error: undefined, errorCode: undefined, errorKey: undefined};
+    ...(fallback ? {action: 'sendMessage' as const, expectedTurnId: undefined} : {}), error: undefined, errorCode: undefined, errorKey: undefined, deliveryUnconfirmed: undefined};
 }
 
 /** Correlate only this request's new native records; receipts remain the delivery authority. */
@@ -81,14 +86,14 @@ export function reconcileOptimisticSubmission(request: OptimisticSubmission, ses
   let next = {...request, ...(turnId ? {turnId} : {}), ...(user ? {userBlockId: user.id} : {}),
     ...(assistant ? {assistantBlockId: assistant.id} : {})};
   if (hasResponse(assistant)) {
-    next = {...next, state: 'settled', error: undefined, errorCode: undefined, errorKey: undefined};
+    next = {...next, state: 'settled', error: undefined, errorCode: undefined, errorKey: undefined, deliveryUnconfirmed: undefined};
   } else if (assistant?.status === 'stopped' || taskMatches && session?.taskState === 'cancelled') {
-    next = {...next, state: 'stopped', error: undefined, errorCode: undefined, errorKey: undefined};
+    next = {...next, state: 'stopped', error: undefined, errorCode: undefined, errorKey: undefined, deliveryUnconfirmed: undefined};
   } else if (taskMatches && (session?.taskFailure || session?.taskState === 'completed')
     || assistant && !assistant.active && ['failed', 'completed'].includes(assistant.status)
     || user && ['failed', 'completed'].includes(user.status) && !assistant) {
     next = {...next, state: 'failed', error: taskMatches ? session?.taskFailure?.message || undefined : undefined,
-      errorCode: taskMatches ? session?.taskFailure?.messageCode || undefined : undefined, errorKey: 'replyFailed'};
+      errorCode: taskMatches ? session?.taskFailure?.messageCode || undefined : undefined, errorKey: 'replyFailed', deliveryUnconfirmed: undefined};
   } else if ((request.state === 'sending' || request.state === 'accepted') && now - request.startedAt >= FIRST_RESPONSE_TIMEOUT_MS) {
     next = {...next, state: 'timedOut', errorKey: 'replyTimeout'};
   }

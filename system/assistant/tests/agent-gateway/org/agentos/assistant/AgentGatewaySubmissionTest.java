@@ -118,10 +118,65 @@ public final class AgentGatewaySubmissionTest {
         }, before -> { throw new AssertionError("Publication must not run"); });
         if (!privateFailure.getString("state").equals("notSent") || !privateFailure.getString("code").equals("RUNTIME_UNAVAILABLE"))
             throw new AssertionError("Preflight error leaked detail");
+        interruptedByProcessDeath();
         sameThreadSequencing();
         fallbackSequencing();
         liveTaskReceipts();
         System.out.println("AgentGatewaySubmissionTest: durable send/steer receipt/restart/reuse/failure checks passed");
+    }
+    /** A process killed mid-publication (adb install -r, crash) simulated by an Error escaping the callback. */
+    private interface Dying { void run() throws Exception; }
+    private static void dies(Dying operation) throws Exception {
+        try { operation.run(); throw new IllegalStateException("expected simulated process death"); }
+        catch (Error killed) { if (!"killed".equals(killed.getMessage())) throw killed; }
+    }
+    private static void expect(JSONObject receipt, String state, String code, String what) {
+        if (!receipt.getString("state").equals(state) || !receipt.optString("code").equals(code == null ? "" : code))
+            throw new AssertionError(what + ": " + receipt);
+    }
+    /**
+     * Field failure: the Assistant was updated while a send was being published; the reservation stayed
+     * `publishing` and every later "Check delivery" answered deliveryUnknown forever. A reservation a
+     * dead process left before its point of no return is now a definite notSent; one that may have
+     * taken effect, an older receipt without an owner, and this process's own stay unresolved.
+     */
+    private static void interruptedByProcessDeath() throws Exception {
+        File root = Files.createTempDirectory("gateway-interrupted-").toFile();
+        AgentGatewaySubmissions dead = new AgentGatewaySubmissions(root, "dead-process");
+        int[] published = {0};
+        // Killed before the task was committed (no taskId persisted).
+        dies(() -> dead.submit("early", "thread", "Hello", () -> {}, before -> { throw new Error("killed"); }));
+        expect(dead.lookup("early", "thread", "Hello", null, null, false), "deliveryUnknown", null, "the writer itself may still be publishing");
+        AgentGatewaySubmissions alive = new AgentGatewaySubmissions(root, "new-process");
+        expect(alive.lookup("early", "thread", "Hello", null, null, false), "notSent", AgentGatewaySubmissions.INTERRUPTED, "a dead writer's uncommitted send");
+        JSONObject replay = alive.submit("early", "thread", "Hello", () -> {}, before -> { published[0]++; return "1"; });
+        expect(replay, "notSent", AgentGatewaySubmissions.INTERRUPTED, "the replayed request stays not sent");
+        if (!replay.getBoolean("replayed") || published[0] != 0) throw new AssertionError("an interrupted send must not be republished under its old id");
+        if (Files.readString(new File(root, "early.json").toPath()).contains("publishing")) throw new AssertionError("the settlement is durable");
+        // Killed after persisting the task id but before `ready`: still never committed.
+        dies(() -> dead.submit("late", "thread", "Hello", () -> {}, before -> { before.persist("777001"); throw new Error("killed"); }));
+        expect(alive.lookup("late", "thread", "Hello", null, null, false), "notSent", AgentGatewaySubmissions.INTERRUPTED, "no ready task, dead writer");
+        // Committed (`ready` exists) before the process died: queued, never notSent.
+        File committed = new File(TaskRuntime.TASKS, "777002"); committed.mkdirs();
+        TaskRequests.write(new File(committed, "request.json"), new JSONObject().put("id", "777002").put("conversationId", "thread").put("prompt", "Hello").toString());
+        dies(() -> dead.submit("committed", "thread", "Hello", () -> {}, before -> {
+            before.persist("777002"); TaskRequests.write(new File(committed, "ready"), "1"); throw new Error("killed");
+        }));
+        expect(alive.lookup("committed", "thread", "Hello", null, null, false), "queued", null, "a committed task is delivered");
+        // Steer killed before its RPC: never sent. Killed inside the RPC: may have taken effect.
+        int[] steered = {0};
+        dies(() -> dead.steer("steer-early", "thread", "turn", "More", () -> { throw new Error("killed"); }, () -> { steered[0]++; return new JSONObject(); }));
+        expect(alive.steer("steer-early", "thread", "turn", "More", () -> {}, () -> { steered[0]++; return new JSONObject(); }),
+                "notSent", AgentGatewaySubmissions.INTERRUPTED, "a steer whose RPC never started");
+        dies(() -> dead.steer("steer-late", "thread", "turn", "More", () -> {}, () -> { throw new Error("killed"); }));
+        expect(alive.lookup("steer-late", "thread", "More", "turn", null, false), "deliveryUnknown", null, "a steer killed inside its RPC stays ambiguous");
+        if (steered[0] != 0) throw new AssertionError("no steer RPC was repeated");
+        // A receipt from an older build (no owner) keeps the conservative answer.
+        dies(() -> dead.submit("legacy", "thread", "Hello", () -> {}, before -> { throw new Error("killed"); }));
+        File legacy = new File(root, "legacy.json");
+        JSONObject old = new JSONObject(Files.readString(legacy.toPath())); old.remove("owner");
+        TaskRequests.write(legacy, old.toString());
+        expect(alive.lookup("legacy", "thread", "Hello", null, null, false), "deliveryUnknown", null, "ownerless receipts are not guessed");
     }
     private interface Checked { void run() throws Exception; }
     private static void rejects(String code, Checked operation) throws Exception {

@@ -161,6 +161,63 @@ final class AgyAcpRuntime {
         return launcher.start(command, environment(purpose, brokerEnv), cwd);
     }
 
+    // ---- orphans of a previous broker ------------------------------------------------------
+
+    /**
+     * Ends {@code agy acp} processes a previous broker left behind: exactly a trusted binary with the
+     * inference or sign-in argv ({@link #argv}), whose parent is gone (re-parented to init, pid 1).
+     * Such a process has lost its stdio peer and still holds MCP grants of the dead broker, whose
+     * relays would otherwise keep dialing a port nobody listens on. Called once at broker start,
+     * before this broker starts any agy. [proc] is {@code /proc} (tests pass a fake tree); [kill]
+     * sends SIGKILL. Returns the pids it ended. Anything unreadable is skipped, never guessed.
+     */
+    static List<Integer> reapOrphans(File proc, java.util.function.IntConsumer kill) {
+        List<Integer> ended = new ArrayList<>();
+        File[] entries = proc == null ? null : proc.listFiles();
+        if (entries == null) return ended;
+        for (File entry : entries) {
+            if (!entry.getName().matches("[0-9]{1,10}")) continue;
+            try {
+                int pid = Integer.parseInt(entry.getName());
+                if (pid <= 1) continue;
+                if (!orphanedAgent(readProc(new File(entry, "cmdline")), readProc(new File(entry, "stat")))) continue;
+                kill.accept(pid);
+                ended.add(pid);
+            } catch (Exception unreadable) {
+                // Exited meanwhile or not ours to read.
+            }
+        }
+        return ended;
+    }
+
+    /** [cmdline] (NUL-separated) is a whitelisted agy ACP command and [stat] names parent pid 1. */
+    static boolean orphanedAgent(byte[] cmdline, byte[] stat) {
+        if (cmdline == null || stat == null || cmdline.length == 0) return false;
+        String text = new String(cmdline, StandardCharsets.UTF_8);
+        if (text.endsWith("\0")) text = text.substring(0, text.length() - 1);
+        List<String> args = List.of(text.split("\0", -1));
+        // The agent itself, or an interpreter running it ("<interpreter> <agy> acp"): nothing else.
+        int at = !args.isEmpty() && AgyAcpPolicy.trustedBinary(args.get(0)) ? 0
+                : args.size() > 1 && args.get(0).startsWith("/") && AgyAcpPolicy.trustedBinary(args.get(1)) ? 1 : -1;
+        if (at < 0) return false;
+        List<String> command = args.subList(at, args.size());
+        try {
+            if (!command.equals(argv(Purpose.INFERENCE, command.get(0))) && !command.equals(argv(Purpose.LOGIN, command.get(0)))) return false;
+        } catch (IOException untrusted) {
+            return false;
+        }
+        // stat: "pid (comm) state ppid ..."; comm may hold spaces or parentheses, so read after the last ')'.
+        String fields = new String(stat, StandardCharsets.UTF_8);
+        int close = fields.lastIndexOf(')');
+        if (close < 0) return false;
+        String[] rest = fields.substring(close + 1).trim().split("\\s+");
+        return rest.length >= 2 && rest[1].equals("1");
+    }
+
+    private static byte[] readProc(File file) {
+        try { return java.nio.file.Files.readAllBytes(file.toPath()); } catch (Exception unreadable) { return null; }
+    }
+
     // ---- host -------------------------------------------------------------------------------
 
     /** Where the conversation binding (Taku thread ↔ ACP session) is kept. */

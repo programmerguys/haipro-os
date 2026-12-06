@@ -543,6 +543,75 @@ test('a transport failure before reservation stays unconfirmed and retry resubmi
   assert.equal(runtime.storage.has(pendingKey('thread-a')), false);
 });
 
+const {chatPresentation} = await import('../model/chatPresentation.ts');
+/** Message rows that say the reply failed (the error line under a message). */
+const errorRows = host => chatPresentation([], host.result.optimisticSubmissions).filter(block => block.responseError || block.responseErrorKey);
+
+test('an unconfirmed send is reported once, by its pending card: no banner and no error under the message', async t => {
+  reset(t); runtime.target = null;
+  const {AgentGatewayError} = await import('../native/agent');
+  runtime.receipt = async () => {throw new AgentGatewayError('Binder died', 'GATEWAY_UNAVAILABLE');};
+  const host = mount(); await flush(host);
+  await send(host, 'Are you still there?');
+  assert.equal(host.result.pendingSubmission?.text, 'Are you still there?', 'the pending card shows');
+  assert.equal(host.result.error, '', 'no banner repeats it');
+  assert.deepEqual(errorRows(host), [], 'no error row under the message repeats it');
+  const rows = chatPresentation([], host.result.optimisticSubmissions);
+  assert.deepEqual(rows.map(row => row.role), ['user'], 'the message itself stays, without a waiting reply');
+  assert.equal(host.result.busy, false, 'Check delivery is tappable again');
+});
+
+test('a pending send found at restart shows only its card, not also a banner', async t => {
+  reset(t); runtime.target = null;
+  const {AgentGatewayError} = await import('../native/agent');
+  runtime.storage.set(pendingKey('thread-a'), JSON.stringify({threadId: 'thread-a', requestId: 'request-old', text: 'Before the update', action: 'sendMessage', attachmentIds: []}));
+  const gateway = runtime.callAgent;
+  runtime.callAgent = async (action, params = {}) => {
+    if (action === 'composer/receipt') throw new AgentGatewayError('Assistant restarting', 'GATEWAY_UNAVAILABLE');
+    return gateway(action, params);
+  };
+  const host = mount(); await flush(host);
+  assert.equal(host.result.pendingSubmission?.requestId, 'request-old');
+  assert.equal(host.result.error, '');
+  assert.deepEqual(errorRows(host), []);
+});
+
+test('when the gateway comes back after an Assistant restart, the pending send is checked again by itself', async t => {
+  reset(t); runtime.target = null;
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const {AgentGatewayError} = await import('../native/agent');
+  let down = true;
+  const gateway = runtime.callAgent;
+  runtime.callAgent = async (action, params = {}) => {
+    if (down && ['readSession', 'composer/submit', 'composer/receipt'].includes(action)) throw new AgentGatewayError('Assistant restarting', 'GATEWAY_UNAVAILABLE');
+    return gateway(action, params);
+  };
+  const host = mount(); await flush(host);
+  await send(host, 'Follow-up during the update');
+  const stored = JSON.parse(runtime.storage.get(pendingKey('thread-a')));
+  assert.ok(host.result.pendingSubmission, 'unconfirmed while the Assistant is down');
+  down = false;
+  // The next conversation read (2.5 s after a failure) succeeds: the gateway is back.
+  t.mock.timers.tick(2500); await flush(host);
+  t.mock.timers.tick(10); await flush(host);
+  assert.equal(host.result.pendingSubmission, null, 'the card went without a tap');
+  assert.equal(runtime.storage.has(pendingKey('thread-a')), false, 'its pending record is settled');
+  assert.deepEqual(runtime.calls.map(call => call.requestId), [stored.requestId], 'sent once, under the original request ID');
+  assert.equal(host.result.busy, false);
+  assert.equal(host.result.error, '');
+});
+
+test('a send the Assistant never finished publishing before it restarted comes back as a draft, said once', async t => {
+  reset(t); runtime.target = null;
+  runtime.receipt = async args => ({threadId: 'thread-a', requestId: args.requestId, state: 'notSent', code: 'DELIVERY_INTERRUPTED'});
+  const host = mount(); await flush(host);
+  await send(host, 'Lost in the restart');
+  assert.equal(host.result.pendingSubmission, null, 'no pending card: it was definitely not sent');
+  assert.equal(runtime.storage.has(pendingKey('thread-a')), false);
+  assert.match(host.result.error, /restarted before this message was sent/);
+  assert.equal(host.result.draft, 'Lost in the restart', 'the draft is back for a resend');
+});
+
 const primaryKey = 'taku.agent.primaryThread.v1';
 /** The chat opened by itself (no Panel, no island route), with a gateway that can create a thread. */
 function plainChat(t) {

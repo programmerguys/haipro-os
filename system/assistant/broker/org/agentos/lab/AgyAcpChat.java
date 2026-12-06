@@ -92,9 +92,26 @@ final class AgyAcpChat {
         @Override public boolean live() { return ticket.live(); }
     }
 
+    /** The live MCP listener's port, for relays started with a stale one (see {@link AgyMcpRelay}). */
+    static final File MCP_ENDPOINT = new File(TaskBroker.ROOT, "agy-mcp/endpoint.json");
+
+    /**
+     * Broker start: ends {@code agy acp} processes the previous broker left behind (their MCP grants
+     * died with it) and drops its endpoint file, before this broker starts any agy.
+     */
+    static void reapPreviousBroker() {
+        AgyMcpServer.clearStaleEndpoint(MCP_ENDPOINT);
+        try {
+            List<Integer> ended = AgyAcpRuntime.reapOrphans(new File("/proc"), android.os.Process::killProcess);
+            if (!ended.isEmpty()) System.err.println("agy acp: ended " + ended.size() + " process(es) left by the previous broker");
+        } catch (Throwable unavailable) {
+            System.err.println("agy acp: orphan check skipped (" + unavailable.getClass().getSimpleName() + ")");
+        }
+    }
+
     static synchronized AgyMcpServer mcp() {
         if (mcp == null) {
-            mcp = new AgyMcpServer(PHONE_TOOLS, System.getenv());
+            mcp = new AgyMcpServer(PHONE_TOOLS, System.getenv(), MCP_ENDPOINT);
             // No grant for, and no call acting for, a conversation whose archive/delete has begun.
             mcp.removalFence(thread -> NativeBridge.agySessions.removed(thread));
         }
