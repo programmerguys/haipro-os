@@ -1,5 +1,5 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {AppState, BackHandler} from 'react-native';
+import {AppState} from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {useLocales} from 'expo-localization';
 import {getPanel} from '../panels/client';
@@ -394,6 +394,7 @@ export function useAgentController() {
     void callAgent('markThreadRead', {threadId: readThread}).catch(() => { if (readMark.current === key) readMark.current = ''; });
   }, [visible, readThread, readTurn]);
 
+  // Back is owned by the conversation screen (chat/chatBack.ts); this is its last step, from the list.
   const hide = useCallback(() => {
     const saved = draftReady.current ? composer(selectedRef.current).flush() : Promise.resolve();
     void saved.catch(() => {}).then(() => closeAgent()).catch(e => {
@@ -411,11 +412,6 @@ export function useAgentController() {
     setHandoffCandidate({threadId: handoffThread, turnId: handoffTurn, taskId: handoffTask, knownTurnIds: handoffKnown, sending: handoffSending});
   }, [handoffThread, handoffTurn, handoffTask, handoffKnown, handoffSending]);
   useEffect(() => () => setHandoffCandidate({threadId: '', turnId: '', taskId: '', knownTurnIds: '', sending: false}), []);
-
-  useEffect(() => {
-    const back = BackHandler.addEventListener('hardwareBackPress', () => { hide(); return true; });
-    return () => back.remove();
-  }, [hide]);
 
   useEffect(() => {
     mounted.current = true;

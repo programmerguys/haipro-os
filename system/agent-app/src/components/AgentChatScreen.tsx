@@ -41,6 +41,7 @@ import {openVoiceSettings, stopReplySpeech} from '../native/voice';
 import {openAiSetup} from '../native/aiSetup';
 import {DictationBar} from './DictationBar';
 import {ChatSidebar} from '../chat/ChatSidebar';
+import {addChatBack, type ChatBackControls} from '../chat/chatBack';
 import {TakuBotAvatar, type TakuBotState} from '../chat/TakuBotAvatar';
 import {takuBotState} from '../chat/takuBotState';
 import {PanelContextChip, PanelEditPrompt, usePanelTitle} from '../chat/PanelEditing';
@@ -902,13 +903,6 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     const back = BackHandler.addEventListener('hardwareBackPress', () => { live.stop(); return true; });
     return () => back.remove();
   }, [live]);
-  // Back: the drawer closes itself first (TaskDrawer), then Taku Home returns to the conversation.
-  useEffect(() => {
-    if (!layer) return;
-    // Registered once per layer, so the sidebar's own Back (leaving its search) stays on top of it.
-    const back = BackHandler.addEventListener('hardwareBackPress', () => { slideSidebarOut(drawer, () => setLayer(null)); return true; });
-    return () => back.remove();
-  }, [layer, drawer]);
   useEffect(() => {
     if (!attachMenu && !mentionKey) return;
     const back = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -946,6 +940,14 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     requestAnimationFrame(() => input.current?.focus());
   };
   const closeReplyMenu = useCallback(() => setReplyMenu(null), []);
+  // Back (edge swipe, Back key): open overlays close themselves first, the chat goes to the
+  // conversation list, and only the list leaves the app (chatBack.ts).
+  const chatBack = useRef<ChatBackControls>({listOpen: false, openList: () => {}, leave: () => {}});
+  useLayoutEffect(() => { chatBack.current = {listOpen: Boolean(layer), openList: openSidebar, leave: props.onClose}; });
+  useEffect(() => {
+    const back = addChatBack(BackHandler, () => chatBack.current);
+    return () => back.remove();
+  }, []);
   // Figma 1-2 / 1-3: with an `@` open or a plugin attached, the composer stacks its entry row over its actions.
   const panelTarget = props.panelTarget ?? null;
   const panelTitle = usePanelTitle(panelTarget?.panelId);
