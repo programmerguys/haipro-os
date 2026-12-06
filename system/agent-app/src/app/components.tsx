@@ -7,6 +7,7 @@ import {AppPermissionsScreen} from '../components/AppPermissionsScreen';
 import {isPermissionMode} from '../model/appPermissions';
 import {createFixturePermissionsRepository, FIXTURE_NOW} from '../model/appPermissionsFixture';
 import {ProactiveChatShot, ProactivePanelShot} from '../gallery/ProactiveShots';
+import {AvatarShot} from '../gallery/AvatarShots';
 import {languageFor} from '../i18n';
 import {colors, typography} from '../theme';
 import {useTakuFonts} from '../theme/useTakuFonts';
@@ -32,6 +33,9 @@ export default function ComponentsPage() {
     return proactive === 'chat' ? <ProactiveChatShot language={sample} interface={languageFor(navigator.language)}/>
       : <ProactivePanelShot variant={/^[a-z][a-z0-9_.-]{1,63}$/.test(proactive) ? proactive : 'panel'} language={sample}/>;
   }
+  // `?avatar=all|<expression>` (`&lang=zh`): Taku Bot's expressions with their first-person lines.
+  const avatar = params.get('avatar');
+  if (avatar !== null) return <AvatarShot expression={avatar} language={params.get('lang') === 'zh' ? 'zh' : 'en'}/>;
   return <ComponentGallery assetBase={assetBase}/>;
 }
 

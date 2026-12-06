@@ -43,6 +43,7 @@ import {DictationBar} from './DictationBar';
 import {ChatSidebar} from '../chat/ChatSidebar';
 import {addChatBack, type ChatBackControls} from '../chat/chatBack';
 import {TakuBotAvatar, type TakuBotState} from '../chat/TakuBotAvatar';
+import {AvatarBubble, useAvatarMood} from '../chat/AvatarBubble';
 import {takuBotState} from '../chat/takuBotState';
 import {PanelContextChip, PanelEditPrompt, usePanelTitle} from '../chat/PanelEditing';
 import {TaskStrip, taskStatusLabel} from '../chat/TaskStrip';
@@ -583,6 +584,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const activeTurnHeights = turnHeights.key === viewKey ? turnHeights : {key: viewKey, user: 0, assistant: 0, footer: 0};
   const workspaces = useMemo(() => props.workspaces.filter(w => w.threadId === sessionId), [props.workspaces, sessionId]);
   const blocks = props.session?.blocks || [];
+  // TAKU's face in the title row: what the open turn is doing, as one of Taku Bot's expressions and a first-person line.
+  const avatarMood = useAvatarMood({running: isMainChat && !!props.session?.running, blocks});
   const visibleBlocks = useMemo(() => {
     const nativeBlocks = props.session?.blocks || [];
     return chatPresentation(nativeBlocks, props.optimisticSubmissions);
@@ -1155,7 +1158,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
           a status disc; its eyes look down at the work while TAKU runs. A Task and Live Talk keep their words. */}
       {isMainChat && !live.active
         ? <View testID="chat-title" accessible accessibilityRole="header" accessibilityLabel={pageTitle} style={styles.titleAvatar} pointerEvents="none">
-          <TakuBotAvatar state={mainBotState === 'working' ? 'working' : 'idle'} size={40} badge={false}/>
+          <TakuBotAvatar state={mainBotState === 'working' ? 'working' : 'idle'} expression={avatarMood.expression} size={40} badge={false}/>
         </View>
         : <Text testID="chat-title" accessibilityRole="header" numberOfLines={1} style={[chatType.bodyXlMedium(containsChinese(pageTitle)), styles.title]}>{pageTitle}</Text>}
       <Pressable testID={backToTaku ? 'return-main-chat' : 'open-history'} accessibilityRole="button"
@@ -1167,6 +1170,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       <Pressable testID="collapse-chat" accessibilityRole="button" accessibilityLabel={ct('collapseToIsland')} onPress={collapseChat} hitSlop={4}
         style={({pressed}) => [styles.headerButton, pressed && styles.headerButtonPressed]}><GlassRim radius={20}/><ChromeIcon name="collapse" size={18}/></Pressable>
     </View>
+    {/* TAKU says what it is doing just under its face, clear of the title-row buttons, the Task strip and the error bar; it takes no touches. */}
+    {isMainChat && !live.active && !banner && !expanded && <AvatarBubble mood={avatarMood} language={language} top={contentTop + 6}/>}
     {stripShown && !expanded && <TaskStrip language={language} top={headerBottom}
       onOpen={id => setExpandedTask({id, run: pinned.find(item => item.thread.id === id)?.state.runId ?? ''})}
       tasks={pinned.map(item => ({id: item.thread.id, title: item.thread.title || ct('newTask'), ...(item.step ? {step: item.step} : {})}))}/>}
