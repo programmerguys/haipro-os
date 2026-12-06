@@ -257,6 +257,8 @@ public final class TaskBroker {
             command("/system/bin/restorecon", "-R", ROOT.getPath());
         }
         write(new File(ROOT, "broker.pid"), Integer.toString(Process.myPid()));
+        // HaiPro hot update: count this start if a freshly swapped jar is booting and arm its 15 s watchdog.
+        OtaUpdateManager.bootGuard(new File(ROOT, "haipro"), OtaNativeHealth::check);
         // Before the native socket: agent tools and the user surface may use the bus as soon as they are served.
         // The bus runs its own one-second timer, since this loop is blocked while a task runs. Before
         // recoverInterrupted, so a turn the restart ends as failed still reaches `subagent` bindings.
@@ -268,6 +270,8 @@ public final class TaskBroker {
         retirePanelCapabilities();
         AccountBridge.start();
         NativeBridge.start();
+        // Serving: a swapped jar now proves itself over the native socket, then commits (or restores the old jar).
+        OtaUpdateManager.brokerServing();
         for (; ; ) {
             File[] dirs = TASKS.listFiles();
             if (dirs != null) {

@@ -92,6 +92,12 @@ final class RemoteNodeBridge {
     /** Where accepted receipts and events go: the event bus in production. */
     interface Publisher { JSONObject publish(String source, JSONObject fields) throws Exception; }
 
+    /**
+     * Sees each connector event ({@code kind: "event"}) once, after its signature, replay guard and commit:
+     * HaiPro hot update listens for {@code ota.apply}. Runs on the ingesting thread; must not throw or block.
+     */
+    interface EventHook { void accepted(String nodeId, JSONObject event); }
+
     private final ConfigSource config;
     private final Function<String, String> env;
     private final ProactiveEventBus.Persistence persistence;
@@ -101,6 +107,7 @@ final class RemoteNodeBridge {
     private final ConnectRelayTransport connect;
     private final SecureRandom random = new SecureRandom();
     private final Map<String, JSONObject> pollStatus = new HashMap<>();
+    private volatile EventHook hook;
     private JSONObject state;
 
     RemoteNodeBridge(ConfigSource config, Function<String, String> env, ProactiveEventBus.Persistence persistence,
@@ -121,6 +128,8 @@ final class RemoteNodeBridge {
         if (loaded != null && loaded.optInt("version") != VERSION) throw new IllegalStateException("REMOTE_STORE_UNSUPPORTED_VERSION");
         state = loaded == null ? new JSONObject().put("version", VERSION).put("seen", new JSONObject()).put("dispatches", new JSONObject()) : loaded;
     }
+
+    void setEventHook(EventHook value) { hook = value; }
 
     // ---------------------------------------------------------------- configuration
 
@@ -495,6 +504,11 @@ final class RemoteNodeBridge {
             closed = items.closeDelegate(dispatchAfter.getString("delegateRef"), receiptStatus, dispatchAfter.optString("summary"));
         JSONObject out = new JSONObject().put("accepted", true).put("eventId", eventId).put("kind", kind).put("event", published);
         if (dispatchAfter != null) out.put("task", dispatchAfter).put("closedWorkItems", closed);
+        EventHook listener = hook;
+        if (listener != null && kind.equals("event")) {
+            try { listener.accepted(nodeId, new JSONObject(text)); }
+            catch (RuntimeException ignored) { System.err.println("HaiPro remote event hook: " + ignored.getMessage()); }
+        }
         return out;
     }
 

@@ -39,6 +39,8 @@ shell, no caller-supplied arguments, bounded time and output) and
 ``--templates-file``: fixed argv, working directory inside the template's
 allowlist, per-template timeout and output cap, at most ``--max-running`` at
 once). ``template.run`` is off unless both the task and a template are enabled.
+``ota.report`` only records the phone's answer to an ``ota.apply`` push (see
+``flavors/haipro/ota/``) as an owner-only file under ``--ota-reports-dir``.
 
 The shared secret is read from ``--secret-file`` (must be owner-only) or the
 ``HAIPRO_NODE_SECRET`` environment variable. It is never logged, never sent and
@@ -93,7 +95,9 @@ TASK_NAME = re.compile(r"[a-z][a-z0-9_.-]{0,63}\Z")
 TASK_ID = re.compile(r"rt_[0-9a-f]{24}\Z")
 EVENT_ID = re.compile(r"[A-Za-z0-9_.:-]{8,128}\Z")
 TOPIC = re.compile(r"[a-z][a-z0-9_.-]{0,63}\Z")
-BUILTIN_TASKS = ("echo", "system.status", "notes.search", "command.run", "template.run")
+BUILTIN_TASKS = ("echo", "system.status", "notes.search", "command.run", "template.run", "ota.report")
+REQUEST_ID = re.compile(r"[A-Za-z0-9_.:-]{8,128}\Z")
+OTA_REPORT_STATES = ("succeeded", "failed", "rolled_back", "rollback_failed", "rejected", "up_to_date", "verified")
 
 
 class BridgeError(Exception):
@@ -291,8 +295,32 @@ def task_template_run(config, task_input):
             "output": stdout}
 
 
+def task_ota_report(config, task_input):
+    """The phone's answer to an ota.apply push: one owner-only JSON file per request ID (read by ota-push.py --wait)."""
+    directory = config.get("ota_reports_dir")
+    if not directory:
+        raise BridgeError("OTA_REPORTS_DIR_NOT_CONFIGURED")
+    request_id, state = str(task_input.get("requestId", "")), str(task_input.get("state", ""))
+    if not REQUEST_ID.match(request_id) or state not in OTA_REPORT_STATES:
+        raise BridgeError("INPUT_INVALID")
+    keep = ("requestId", "state", "jobId", "gitSha", "rolledBack", "durationMs", "error", "oldBrokerSha", "newBrokerSha", "installed")
+    report = {key: task_input[key] for key in keep if key in task_input}
+    report["receivedAt"] = int(time.time())
+    directory = pathlib.Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    os.chmod(str(directory), 0o700)
+    target = directory / (request_id + ".json")
+    temp = directory / ("." + request_id + ".tmp")
+    fd = os.open(str(temp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump(report, handle, ensure_ascii=False)
+    os.replace(str(temp), str(target))
+    summary = "OTA {}: {}".format(request_id, state) + (" ({})".format(clip(str(report.get("error")), 120)) if report.get("error") else "")
+    return {"summary": summary, "data": {"requestId": request_id, "state": state}}
+
+
 TASKS = {"echo": task_echo, "system.status": task_system_status, "notes.search": task_notes_search, "command.run": task_command_run,
-         "template.run": task_template_run}
+         "template.run": task_template_run, "ota.report": task_ota_report}
 
 
 def owner_only(path, code):
@@ -494,7 +522,7 @@ class Deliverer:
 
 class Node:
     def __init__(self, node_id, secret, tasks, deliverer, notes_dir=None, commands=None, clock=time.time,
-                 queue=None, templates=None, max_running=2):
+                 queue=None, templates=None, max_running=2, ota_reports_dir=None):
         if not NODE_ID.match(node_id or ""):
             raise BridgeError("NODE_ID_INVALID")
         unknown = [t for t in tasks if t not in TASKS]
@@ -510,7 +538,7 @@ class Node:
         self.secret = secret
         self.tasks = tuple(tasks)
         self.deliverer = deliverer
-        self.config = {"notes_dir": notes_dir, "commands": commands or {}, "templates": templates or {}}
+        self.config = {"notes_dir": notes_dir, "commands": commands or {}, "templates": templates or {}, "ota_reports_dir": ota_reports_dir}
         self.queue = queue
         self.running = threading.BoundedSemaphore(max(1, int(max_running)))
         self.clock = clock
@@ -727,6 +755,7 @@ def build_parser():
                        help="where receipts go (default queue: the phone pulls them with remote/events/poll)")
     serve.add_argument("--state-dir", default=os.path.join(os.path.expanduser("~"), ".haipro-bridge"),
                        help="owner-only directory for the durable event queue (events.sqlite3)")
+    serve.add_argument("--ota-reports-dir", help="where ota.report writes the phone's hot-update results (default <state-dir>/ota-reports)")
     serve.add_argument("--events-retain", type=int, default=10_000, help="events kept in the queue (oldest pruned)")
     serve.add_argument("--outbox-dir", default=os.path.join(os.path.expanduser("~"), ".haipro-bridge", "outbox"))
     serve.add_argument("--adb-serial", help="adb device serial for --deliver adb")
@@ -827,7 +856,8 @@ def main(argv=None):
         queue = EventQueue(os.path.join(args.state_dir, "events.sqlite3"), args.events_retain)
         node = Node(args.node_id, secret, tasks, Deliverer(args.deliver, args.outbox_dir, args.adb_serial),
                     notes_dir=args.notes_dir, commands=load_commands(args.commands_file), queue=queue,
-                    templates=load_templates(args.templates_file) if "template.run" in tasks else {}, max_running=args.max_running)
+                    templates=load_templates(args.templates_file) if "template.run" in tasks else {}, max_running=args.max_running,
+                    ota_reports_dir=args.ota_reports_dir or os.path.join(args.state_dir, "ota-reports"))
         server = http.server.ThreadingHTTPServer((args.bind, args.port), make_handler(node))
         if args.bind not in ("127.0.0.1", "::1", "localhost"):
             sys.stderr.write("warning: listening on {} (not loopback); put TLS in front of it\n".format(args.bind))

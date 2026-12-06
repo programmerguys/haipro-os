@@ -3,7 +3,8 @@
 # the remote-node bridge (URL trust, secret sources, HMAC signatures, replay guard, dispatch, ingest) on top of
 # the real proactive event bus, the Taku Connect transport (P-256 device key, ES256 DPoP proofs, session
 # bootstrap/refresh) with relayed dispatch and cursor-based remote/events/poll, the personal asset library (facts, cards, places), the daily-brief context and
-# the mini-app library (versions, HTML checks, per-app storage limits and isolation). Needs only a JDK 17+ and the pinned org.json jar.
+# the mini-app library (versions, HTML checks, per-app storage limits and isolation) and the signed hot update
+# (manifest trust, staged downloads, APK/Broker install, watchdog rollback, remote push). Needs only a JDK 17+ and the pinned org.json jar.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 JDK="${JAVA_HOME:-}"
@@ -38,13 +39,14 @@ lab=system/assistant/broker/org/agentos/lab
  $lab/ProactiveEventSources.java $lab/DeviceContextGate.java $lab/OneTimeCodeFilter.java $lab/SensitiveAppPolicy.java \
  $lab/ProactiveEventStore.java $lab/ProactiveEvents.java \
  $lab/HaiproStateFile.java $lab/WorkItemStore.java $lab/HeartbeatEvaluator.java $lab/RemoteNodeBridge.java $lab/ConnectRelayTransport.java $lab/HaiproControl.java \
- $lab/PersonalAssetStore.java $lab/MiniAppStore.java \
+ $lab/PersonalAssetStore.java $lab/MiniAppStore.java $lab/OtaUpdateManager.java $lab/OtaSelfTest.java \
  system/assistant/src/org/agentos/assistant/CalendarEventWindow.java \
  system/assistant/tests/org/agentos/lab/HaiproWorkItemsTest.java \
  system/assistant/tests/org/agentos/lab/HaiproRemoteBridgeTest.java \
  system/assistant/tests/org/agentos/lab/HaiproConnectTest.java \
  system/assistant/tests/org/agentos/lab/HaiproAssetsTest.java \
- system/assistant/tests/org/agentos/lab/HaiproMiniAppsTest.java
-for test in org.agentos.lab.HaiproWorkItemsTest org.agentos.lab.HaiproRemoteBridgeTest org.agentos.lab.HaiproConnectTest org.agentos.lab.HaiproAssetsTest org.agentos.lab.HaiproMiniAppsTest; do
+ system/assistant/tests/org/agentos/lab/HaiproMiniAppsTest.java \
+ system/assistant/tests/org/agentos/lab/HaiproOtaTest.java
+for test in org.agentos.lab.HaiproWorkItemsTest org.agentos.lab.HaiproRemoteBridgeTest org.agentos.lab.HaiproConnectTest org.agentos.lab.HaiproAssetsTest org.agentos.lab.HaiproMiniAppsTest org.agentos.lab.HaiproOtaTest; do
   "$JDK/bin/java" -cp "$task_out/classes:$task_json" "$test"
 done
