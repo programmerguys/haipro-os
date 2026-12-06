@@ -30,6 +30,8 @@ outputs = {
     ("shell", "ime", "list", "--user", "current", "-s"): "org.test/.Ime",
 }
 command = tuple(args[2:] if args[0] == "-s" else args)
+if args[0] == "-s" and args[1] == os.environ.get("MOCK_STALE_SERIAL") and command in {("shell", "id", "-u"), ("root",)}:
+    sys.exit(1)
 if len(command) == 2 and command[0] == "shell":
     if command[1].startswith("date "):
         print("01-01 00:00:00.000")
@@ -103,6 +105,23 @@ class HotpushWifiTest(unittest.TestCase):
         )
         self.assertEqual(calls[1][0], ["connect", "192.0.2.10:5555"])
         self.assertEqual(calls[2][0], ["-s", "192.0.2.10:5555", "get-state"])
+
+    def test_root_follows_moved_tls_port(self):
+        self.env.update(
+            MOCK_DEVICES="List of devices attached\n192.0.2.10:4321\tdevice",
+            MOCK_MDNS="other\t_adb-tls-connect._tcp\t192.0.2.11:1111\n"
+                      "phone\t_adb-tls-connect._tcp\t192.0.2.10:5678",
+            MOCK_STALE_SERIAL="192.0.2.10:4321",
+        )
+        result, calls = self.invoke(
+            "--target", "192.0.2.10:4321", "--broker", self.broker, "--skip-smoke"
+        )
+        self.assertIn("192.0.2.10:4321 -> 192.0.2.10:5678", result.stdout)
+        commands = [args for args, _ in calls]
+        self.assertIn(["disconnect", "192.0.2.10:4321"], commands)
+        self.assertIn(["connect", "192.0.2.10:5678"], commands)
+        self.assertEqual(commands[-1][:2], ["-s", "192.0.2.10:5678"])
+        self.assertIn(["-s", "192.0.2.10:5678", "remount"], commands)
 
     def test_dry_run_only_discovers(self):
         self.env.update(
