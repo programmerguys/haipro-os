@@ -1,10 +1,12 @@
-import React, {memo, useState} from 'react';
+import React, {memo, useMemo, useState} from 'react';
 import {Linking, StyleSheet, View} from 'react-native';
 import {EnrichedMarkdownText, type MarkdownStyle} from 'react-native-enriched-markdown';
 import {colors as baseColors, containsChinese} from '../theme';
 import {chatColors, chatMetrics, getChatAppearance, themed, themedStyles} from '../chat/chatTheme';
 import {advanceMarkdown} from './MarkdownStream';
 import {isWebUrl} from './MarkdownLinks';
+import {hasInlineButtonSyntax, splitInlineButtons} from '../chat/inlineButtons';
+import {InlineButtonRow} from '../chat/InlineButtonRow';
 
 /** Code, table and quote surfaces for the active chat background (Dark keeps its earlier values). */
 const colors = themed(() => ({...baseColors, ink: chatColors.textSecondary, muted: chatColors.textTertiary,
@@ -68,17 +70,30 @@ const MarkdownChunk = memo(function MarkdownChunk({text, active, trailing, chine
     selectionMenuConfig={active ? selectionMenuConfig : undefined} onLinkPress={openLink} containerStyle={styles.width}/>;
 });
 
-/** One instance per app-server item. The upstream subscription coalesces deltas at 40ms. */
-export const AgentMarkdown = memo(function AgentMarkdown({text, active}: {text: string; active: boolean}) {
+/** One streamed Markdown run. The upstream subscription coalesces deltas at 40ms. */
+const StreamedMarkdown = memo(function StreamedMarkdown({text, active, chinese}: {text: string; active: boolean; chinese: boolean}) {
   const [stream, setStream] = useState(() => advanceMarkdown(undefined, text, active));
   // Reconcile before committing children, so completion flushes in the same frame.
   if (stream.raw !== text || stream.active !== active) setStream(advanceMarkdown(stream, text, active));
   const chunks = stream.tail.text ? [...stream.frozen, stream.tail] : stream.frozen;
-  // One font for the whole reply, so its chunks never switch faces mid-answer.
-  const chinese = containsChinese(text);
   return <View style={styles.width}>{chunks.map((chunk, index) =>
     <MarkdownChunk key={chunk.id} text={chunk.text} active={stream.active && chunk === stream.tail}
       trailing={index < chunks.length - 1} chinese={chinese}/>)}</View>;
+});
+
+/**
+ * One instance per app-server item. Inline micro-buttons (`[btn:…](…)`, inlineButtons.ts) split the
+ * reply into Markdown runs and button rows; only the last run streams. [scope] (the item ID) keeps
+ * a sent prompt button marked sent across remounts.
+ */
+export const AgentMarkdown = memo(function AgentMarkdown({text, active, scope = ''}: {text: string; active: boolean; scope?: string}) {
+  // One font for the whole reply, so its chunks never switch faces mid-answer.
+  const chinese = containsChinese(text);
+  const segments = useMemo(() => hasInlineButtonSyntax(text) ? splitInlineButtons(text, active) : null, [text, active]);
+  if (!segments) return <StreamedMarkdown text={text} active={active} chinese={chinese}/>;
+  return <View style={styles.width}>{segments.map((segment, index) => segment.kind === 'markdown'
+    ? <StreamedMarkdown key={index} text={segment.text} active={active && index === segments.length - 1} chinese={chinese}/>
+    : <InlineButtonRow key={index} buttons={segment.buttons} scope={scope}/>)}</View>;
 });
 
 /**
