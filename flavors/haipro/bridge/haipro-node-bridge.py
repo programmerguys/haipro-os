@@ -51,13 +51,16 @@ when a run ends, queues one ``delegate.result`` event for the phone. These four
 answer synchronously inside the dispatch call with a signed result (method
 ``RESPONSE`` over ``/v1/tasks/dispatch``) instead of a receipt.
 
-Read-only conversation lookup (``sessions.list``, ``sessions.read``; each one
-opt-in through ``--tasks``) lets the phone find and read the owner's sessions in
-other tools on this machine. It runs only the read commands the owner lists in
-the owner-only (0600) ``--session-providers-file`` (absolute argv, no shell,
-fixed placeholders whose values are validated and never start with "-"), with
-a short timeout, and answers synchronously with a signed result like
-``delegate.*``. Nothing here can write to a session.
+Conversation lookup and control (``sessions.list``, ``sessions.read``,
+``sessions.send``, ``sessions.stop``; each one opt-in through ``--tasks``) lets
+the phone find, read, message and stop the owner's sessions in other tools on
+this machine. It runs only the commands the owner lists in the owner-only (0600)
+``--session-providers-file`` (absolute argv, no shell, fixed placeholders whose
+values are validated and never start with "-"; a message goes to the send
+command on stdin, never into argv), with a short timeout, and answers
+synchronously with a signed result like ``delegate.*``. ``sessions.send`` and
+``sessions.stop`` additionally need a ``sendArgv`` / ``stopArgv`` for that
+provider: without one the provider stays read-only.
 
 Screens (``screen.info``, ``screen.snapshot``, ``screen.screenshot``,
 ``screen.click``, ``screen.type``, ``screen.press``, ``screen.scroll``,
@@ -125,6 +128,7 @@ EVENT_ID = re.compile(r"[A-Za-z0-9_.:-]{8,128}\Z")
 TOPIC = re.compile(r"[a-z][a-z0-9_.-]{0,63}\Z")
 BUILTIN_TASKS = ("echo", "system.status", "notes.search", "command.run", "template.run", "ota.report",
                  "delegate.start", "delegate.status", "delegate.list", "delegate.cancel", "sessions.list", "sessions.read",
+                 "sessions.send", "sessions.stop",
                  "screen.info", "screen.snapshot", "screen.screenshot", "screen.click", "screen.type", "screen.press", "screen.scroll",
                  "screen.launch")
 DELEGATE_TASKS = ("delegate.start", "delegate.status", "delegate.list", "delegate.cancel")
@@ -138,7 +142,9 @@ MIN_DELEGATE_TIMEOUT = 30
 MAX_DELEGATE_TIMEOUT = 4 * 3600
 DELEGATE_TAIL_CHARS = 2000
 DELEGATE_KILL_GRACE = 3.0
-SESSION_TASKS = ("sessions.list", "sessions.read")
+SESSION_TASKS = ("sessions.list", "sessions.read", "sessions.send", "sessions.stop")
+SESSION_WRITE_ARGV = {"sessions.send": "sendArgv", "sessions.stop": "stopArgv"}
+SESSION_MAX_TEXT = 16_000        # One message, the phone composer's own cap.
 SESSION_PROVIDERS_SCHEMA = "haipro.session-providers/1"
 SESSION_PROVIDER = re.compile(r"[a-z][a-z0-9_.-]{0,63}\Z")
 SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}\Z")  # Never starts with "-": no option injection.
@@ -547,7 +553,7 @@ def runner_argv(runner, values):
     return argv
 
 
-# ---------------------------------------------------------------- read-only sessions (sessions.list / sessions.read)
+# ---------------------------------------------------------------- sessions (sessions.list / read / send / stop)
 
 def _session_placeholders_ok(parts, allowed):
     return all(token in allowed for part in parts for token in re.findall(r"\{[^{}]*\}", part))
@@ -565,18 +571,22 @@ def _session_argv(raw, key, allowed, bad, required=None):
 
 
 def load_session_providers(path):
-    """The owner's read-only session sources (keep the file out of any repository; mode 0600).
+    """The owner's session sources (keep the file out of any repository; mode 0600).
 
     {"schema": "haipro.session-providers/1", "providers": {"codex": {
       "listArgv": ["/abs/path/tool", "sessions", "--json", "--limit", "{limit}"], "listQueryArgv": ["--search", "{query}"],
       "readArgv": ["/abs/path/tool", "show", "{sessionId}", "--json", "--limit", "{limit}"], "readBeforeArgv": ["--before", "{beforeSeq}"],
+      "sendArgv": ["/abs/path/tool", "send", "{sessionId}"], "stopArgv": ["/abs/path/tool", "stop", "{sessionId}"],
       "timeoutSec": 8, "searchesContent": false, "description": "..."}}}
 
     ``listArgv[0]`` and ``readArgv[0]`` are absolute and run without a shell. Placeholders: {limit} (both),
     {query} (only in ``listQueryArgv``, appended only when the phone sends a query), {sessionId} (``readArgv``,
     required), {beforeSeq} (only in ``readBeforeArgv``, appended only when the phone pages back). Each value fills
-    one argv element and is checked first: a query or ID that starts with "-" is refused. The commands must only
-    read; the bridge offers no way to write. Entries with ``"enabled": false`` are skipped.
+    one argv element and is checked first: a query or ID that starts with "-" is refused. The list and read commands
+    must only read. ``sendArgv`` (optional, ``{sessionId}`` required) sends one message to that session and starts it,
+    returning within the timeout; the message text is written to its stdin, never put in argv. ``stopArgv``
+    (optional, ``{sessionId}`` required) stops the session's running turn. A provider without them cannot be written
+    to, whatever ``--tasks`` says. Entries with ``"enabled": false`` are skipped.
     """
     if not path:
         raise BridgeError("SESSION_PROVIDERS_REQUIRED")
@@ -591,7 +601,8 @@ def load_session_providers(path):
         raise BridgeError("SESSION_PROVIDERS_INVALID")
     if not isinstance(data, dict) or data.get("schema") != SESSION_PROVIDERS_SCHEMA or not isinstance(data.get("providers"), dict):
         raise BridgeError("SESSION_PROVIDERS_INVALID")
-    allowed_keys = {"enabled", "listArgv", "listQueryArgv", "readArgv", "readBeforeArgv", "timeoutSec", "searchesContent", "description"}
+    allowed_keys = {"enabled", "listArgv", "listQueryArgv", "readArgv", "readBeforeArgv", "sendArgv", "stopArgv", "timeoutSec",
+                    "searchesContent", "description"}
     providers = {}
     for name, raw in data["providers"].items():
         bad = BridgeError("SESSION_PROVIDERS_INVALID:" + str(name)[:64])
@@ -603,8 +614,13 @@ def load_session_providers(path):
         query_argv = _session_argv(raw, "listQueryArgv", ("{query}", "{limit}"), bad, "{query}")
         read_argv = _session_argv(raw, "readArgv", ("{sessionId}", "{limit}"), bad, "{sessionId}")
         before_argv = _session_argv(raw, "readBeforeArgv", ("{beforeSeq}", "{limit}"), bad, "{beforeSeq}")
+        send_argv = _session_argv(raw, "sendArgv", ("{sessionId}",), bad, "{sessionId}")
+        stop_argv = _session_argv(raw, "stopArgv", ("{sessionId}",), bad, "{sessionId}")
         for argv in (list_argv, read_argv):
             if not argv or not os.path.isabs(argv[0]) or "{" in argv[0]:
+                raise bad
+        for argv in (send_argv, stop_argv):
+            if argv and (not os.path.isabs(argv[0]) or "{" in argv[0]):
                 raise bad
         timeout = raw.get("timeoutSec", SESSION_DEFAULT_TIMEOUT)
         if not isinstance(timeout, int) or isinstance(timeout, bool) or not 1 <= timeout <= SESSION_MAX_TIMEOUT:
@@ -612,7 +628,7 @@ def load_session_providers(path):
         if not isinstance(raw.get("searchesContent", False), bool):
             raise bad
         providers[name] = {"listArgv": list_argv, "listQueryArgv": query_argv, "readArgv": read_argv, "readBeforeArgv": before_argv,
-                           "timeoutSec": timeout, "searchesContent": raw.get("searchesContent", False),
+                           "sendArgv": send_argv, "stopArgv": stop_argv, "timeoutSec": timeout, "searchesContent": raw.get("searchesContent", False),
                            "description": clip(str(raw.get("description", "")), 200)}
     return providers
 
@@ -649,7 +665,7 @@ def _clip_chars(text, limit):
 
 
 class SessionReader:
-    """sessions.list / sessions.read over the owner's read-only session providers (absolute argv, no shell)."""
+    """sessions.list / read / send / stop over the owner's session providers (absolute argv, no shell)."""
 
     def __init__(self, providers, environ=None):
         self.providers = providers
@@ -658,11 +674,20 @@ class SessionReader:
     def describe(self):
         return sorted(self.providers)
 
+    def writable(self, task):
+        """Providers that can serve ``sessions.send`` / ``sessions.stop`` (their command is configured)."""
+        key = SESSION_WRITE_ARGV[task]
+        return sorted(name for name, provider in self.providers.items() if provider.get(key))
+
     def handle(self, task, task_input):
         if task == "sessions.list":
             return self.list(task_input)
         if task == "sessions.read":
             return self.read(task_input)
+        if task == "sessions.send":
+            return self.send(task_input)
+        if task == "sessions.stop":
+            return self.stop(task_input)
         raise BridgeError("TASK_NOT_ALLOWED", 403)
 
     def provider(self, name):
@@ -673,16 +698,24 @@ class SessionReader:
             raise BridgeError("PROVIDER_NOT_ALLOWED", 403)
         return provider
 
-    def run(self, provider, argv):
-        """Run one provider command; returns its parsed JSON stdout."""
+    def run(self, provider, argv, stdin_text=None, empty_ok=False):
+        """Run one provider command (``stdin_text`` on its stdin, else none); returns its parsed JSON stdout."""
         with tempfile.TemporaryFile() as out:
             try:
-                process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.DEVNULL, shell=False,
-                                           start_new_session=True, cwd=str(pathlib.Path.home()), env=child_environment(self.environ))
+                process = subprocess.Popen(argv, stdin=subprocess.DEVNULL if stdin_text is None else subprocess.PIPE, stdout=out,
+                                           stderr=subprocess.DEVNULL, shell=False, start_new_session=True,
+                                           cwd=str(pathlib.Path.home()), env=child_environment(self.environ))
             except OSError:
                 raise BridgeError("PROVIDER_FAILED", 502)
             try:
-                code = process.wait(timeout=provider["timeoutSec"])
+                if stdin_text is None:
+                    code = process.wait(timeout=provider["timeoutSec"])
+                else:
+                    try:
+                        process.communicate(stdin_text.encode("utf-8"), timeout=provider["timeoutSec"])
+                    except BrokenPipeError:  # The command did not read its stdin; its exit code still counts.
+                        process.wait(timeout=provider["timeoutSec"])
+                    code = process.returncode
             except subprocess.TimeoutExpired:
                 try:
                     os.killpg(process.pid, signal.SIGKILL)
@@ -698,10 +731,47 @@ class SessionReader:
             if size > SESSION_MAX_OUTPUT:
                 raise BridgeError("PROVIDER_OUTPUT_TOO_LARGE", 502)
             out.seek(0)
+            raw = out.read().decode("utf-8", errors="replace")
+            if empty_ok and not raw.strip():
+                return {}
             try:
-                return json.loads(out.read().decode("utf-8", errors="replace"))
+                return json.loads(raw)
             except ValueError:
                 raise BridgeError("PROVIDER_OUTPUT_INVALID", 502)
+
+    def write_target(self, task, task_input, fields):
+        """The provider and session a send/stop names, validated; refuses a provider without that command."""
+        if not isinstance(task_input, dict) or set(task_input) - fields:
+            raise BridgeError("INPUT_INVALID")
+        name = task_input.get("provider")
+        provider = self.provider(name)
+        session_id = task_input.get("sessionId")
+        if not isinstance(session_id, str) or not SESSION_ID.match(session_id):
+            raise BridgeError("INPUT_INVALID")
+        if not provider.get(SESSION_WRITE_ARGV[task]):
+            raise BridgeError("PROVIDER_READ_ONLY", 403)
+        return name, provider, session_id
+
+    def send(self, task_input):
+        """One message to a session, which then runs it: the text goes to ``sendArgv`` on stdin, never into argv."""
+        name, provider, session_id = self.write_target("sessions.send", task_input, {"provider", "sessionId", "text"})
+        text = task_input.get("text")
+        if not isinstance(text, str) or not text.strip() or len(text) > SESSION_MAX_TEXT or "\x00" in text:
+            raise BridgeError("INPUT_INVALID")
+        answer = self.run(provider, session_argv(provider["sendArgv"], {"sessionId": session_id}), stdin_text=text, empty_ok=True)
+        result = {"provider": name, "sessionId": session_id, "sent": True,
+                  "accepted": not (isinstance(answer, dict) and answer.get("accepted") is False)}
+        turn = answer.get("turnId") if isinstance(answer, dict) else None
+        if isinstance(turn, str) and SESSION_ID.match(turn):
+            result["turnId"] = turn
+        return result
+
+    def stop(self, task_input):
+        """Stops a session's running turn with ``stopArgv``."""
+        name, provider, session_id = self.write_target("sessions.stop", task_input, {"provider", "sessionId"})
+        answer = self.run(provider, session_argv(provider["stopArgv"], {"sessionId": session_id}), empty_ok=True)
+        return {"provider": name, "sessionId": session_id,
+                "stopped": not (isinstance(answer, dict) and answer.get("stopped") is False)}
 
     def list(self, task_input):
         if not isinstance(task_input, dict) or set(task_input) - {"query", "limit", "provider", "includeArchived"}:
@@ -1749,6 +1819,9 @@ class Node:
             raise BridgeError("DELEGATE_REQUIRED")
         if any(t in SESSION_TASKS for t in tasks) and (sessions is None or not sessions.providers):
             raise BridgeError("SESSION_PROVIDERS_REQUIRED")
+        for task, key in SESSION_WRITE_ARGV.items():
+            if task in tasks and not sessions.writable(task):
+                raise BridgeError("SESSION_WRITE_PROVIDERS_REQUIRED:" + key)
         if any(t in SCREEN_TASKS for t in tasks) and screen is None:
             raise BridgeError("SCREEN_DRIVER_REQUIRED")
         self.node_id = node_id
@@ -1776,6 +1849,9 @@ class Node:
             health["delegate"] = self.delegate.describe()
         if self.sessions is not None and any(t in SESSION_TASKS for t in self.tasks):
             health["sessionProviders"] = self.sessions.describe()
+            for task in SESSION_WRITE_ARGV:
+                if task in self.tasks:
+                    health.setdefault("sessionWriters", {})[task] = self.sessions.writable(task)
         if self.screen is not None and any(t in SCREEN_TASKS for t in self.tasks):
             health["screen"] = [t[len("screen."):] for t in self.tasks if t in SCREEN_TASKS]
         return health
@@ -2020,7 +2096,7 @@ def build_parser():
                        help="working-directory allowlist for delegate.start (repeat the flag or separate with '{}')".format(os.pathsep))
     serve.add_argument("--delegate-runners-file", help="owner's local JSON agent runner templates for delegate.start (keep it out of any repository)")
     serve.add_argument("--session-providers-file",
-                       help="owner-only (0600) JSON of read-only session sources for sessions.list / sessions.read (keep it out of any repository)")
+                       help="owner-only (0600) JSON of session sources for sessions.list / read / send / stop (keep it out of any repository)")
     serve.add_argument("--delegate-max-running", type=int, default=2, help="delegated agent runs allowed at once (default 2)")
     serve.add_argument("--deliver", choices=("queue", "outbox", "adb", "none"), default="queue",
                        help="where receipts go (default queue: the phone pulls them with remote/events/poll)")

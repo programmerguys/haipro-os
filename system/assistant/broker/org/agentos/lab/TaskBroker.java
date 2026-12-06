@@ -276,8 +276,10 @@ public final class TaskBroker {
         // recoverInterrupted, so a turn the restart ends as failed still reaches `subagent` bindings.
         ProactiveEvents.install(new File(ROOT, "events"), TASKS, TaskBroker::notifyUser);
         HaiproControl.install(new File(ROOT, "haipro"));
-        // Read-only `sessions/*` never shows a conversation being removed or the broker's own internal threads.
+        // `sessions/*` is the single chat's conversation desk: these conversations stay out of sight and out of reach.
         HaiproControl.hideSessions(id -> SessionRemovalRuntime.pending(id) || MemoryGen.owns(id));
+        // ...and its writes (create, send, stop, rename, archive, unarchive, delete) take the conversation list's own paths.
+        HaiproControl.controlSessions(new BrokerSessionActuator());
         // `screen/*` target local:bg: the existing background screen, behind its own user-takeover gate.
         HaiproControl.attachLocalScreen(new ScreenHubLocalDriver());
         recoverInterrupted();

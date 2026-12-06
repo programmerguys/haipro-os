@@ -147,6 +147,15 @@ public final class AgyAcpSessionsTest {
         try { sessions.markRemoved(kept, "purge"); throw new AssertionError("bad target"); } catch (IOException e) { check(e.getMessage().equals("INVALID_REMOVAL"), "only archive|delete"); }
         AgyAcpSessions reread = new AgyAcpSessions(file);
         check(reread.removal(archived).equals("archive") && reread.removal(deleted).equals("delete"), "marks survive a broker restart");
+        // Unarchive (sessions/unarchive): the archive mark is cleared and the conversation is listed again; a deletion stays final.
+        reread.restoreArchived(archived);
+        check(reread.removal(archived).isEmpty() && !reread.removed(archived) && reread.agyThreads().contains(archived)
+                && new AgyAcpSessions(file).removal(archived).isEmpty(), "an archived conversation comes back, durably");
+        reread.restoreArchived(kept);
+        check(reread.removal(kept).isEmpty(), "unarchiving a live conversation changes nothing");
+        try { reread.restoreArchived(deleted); throw new AssertionError("deleted restored"); } catch (IOException e) { check(e.getMessage().equals("THREAD_DELETED"), "a deleted conversation cannot be unarchived"); }
+        try { reread.restoreArchived(codex); throw new AssertionError("codex restored"); } catch (IOException e) { check(e.getMessage().equals("THREAD_NOT_AGY"), "only agy conversations are restored here"); }
+        reread.markRemoved(archived, "archive");
         reread.forget(deleted);
         check(!reread.agy(deleted) && reread.acpSession(deleted).isEmpty(), "a deleted conversation's record is gone");
         check(file.length() < sizeBefore + 40, "forgetting shrinks the file (it does not only grow): " + sizeBefore + " -> " + file.length());

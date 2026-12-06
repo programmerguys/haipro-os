@@ -14,10 +14,12 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * HaiPro read-only conversation lookup: `sessions/list` and `sessions/read` over this phone's chat projection
+ * HaiPro conversation desk. Lookup: `sessions/list` and `sessions/read` over this phone's chat projection
  * (listing, keyword and content search, archived and deleted conversations, noise filtering, paging, truncation)
  * and over two machines through signed synchronous calls (routing, default node, `scope:"all"` merging, an
- * unreachable machine, forged or tampered answers, untrusted rows).
+ * unreachable machine, forged or tampered answers, untrusted rows). Management: `sessions/create|send|stop|rename|
+ * archive|unarchive|delete` on this phone through a fake runtime (queued sends, the main chat's guard rails, send
+ * backlog and rate budget, validation) and `sessions.send` / `sessions.stop` routed to a Mac that enabled them.
  */
 public final class HaiproSessionsTest {
     private static int checks;
@@ -93,6 +95,13 @@ public final class HaiproSessionsTest {
                     for (int i = start; i < end; i++) page.put(all.getJSONObject(i));
                     result = new JSONObject().put("title", "Remote " + input.getString("sessionId")).put("messages", page).put("hasMore", start > 0);
                 }
+                case "sessions.send" -> {
+                    if (input.getString("sessionId").equals("missing")) return new RemoteNodeBridge.Response(404, "{\"error\":\"SESSION_NOT_FOUND\"}");
+                    result = new JSONObject().put("provider", input.getString("provider")).put("sessionId", input.getString("sessionId"))
+                            .put("sent", true).put("accepted", true);
+                }
+                case "sessions.stop" -> result = new JSONObject().put("provider", input.getString("provider")).put("sessionId", input.getString("sessionId"))
+                        .put("stopped", true);
                 default -> { return new RemoteNodeBridge.Response(403, "{\"error\":\"TASK_NOT_ALLOWED\"}"); }
             }
             String requestId = mismatch ? "rt_000000000000000000000000" : request.getString("taskId");
@@ -105,8 +114,70 @@ public final class HaiproSessionsTest {
         }
     }
 
+    /** This phone's conversation runtime as SessionDirectory drives it, recording every call. */
+    static final class FakeRuntime implements SessionDirectory.Actuator {
+        final File root;
+        final Map<String, String> active = new HashMap<>();
+        final Map<String, String> titles = new HashMap<>();
+        final List<JSONObject> queued = new ArrayList<>();
+        final List<String> calls = new ArrayList<>();
+        int created, cancelled;
+        boolean failRename;
+
+        FakeRuntime(File root) { this.root = root; }
+
+        public String create() throws Exception {
+            String id = String.format("12345678-0000-4000-8000-%012d", ++created);
+            calls.add("create");
+            write(new File(root, "agent-view/" + id + ".json"), new JSONObject().put("id", id).put("turns", new JSONArray()));
+            return id;
+        }
+        public void rename(String id, String title) throws Exception {
+            calls.add("rename " + id);
+            if (failRename) throw new IOException("SESSIONS_CONTROL_FAILED");
+            titles.put(id, title);
+        }
+        public JSONObject remove(String id, String target) throws Exception {
+            calls.add(target + " " + id);
+            write(new File(root, "thread-availability/" + id + ".json"), new JSONObject().put("threadId", id).put("state", target.equals("delete") ? "deleted" : "archived"));
+            return new JSONObject().put("threadId", id).put("target", target).put("status", "pending");
+        }
+        public void unarchive(String id) throws Exception {
+            calls.add("unarchive " + id);
+            write(new File(root, "thread-availability/" + id + ".json"), new JSONObject().put("threadId", id).put("state", "current"));
+        }
+        public String activeTurn(String id) { return active.getOrDefault(id, ""); }
+        public void interrupt(String id, String turn) {
+            calls.add("interrupt " + id + " " + turn);
+            active.remove(id);
+        }
+        public String queue(String id, String text, String model) throws Exception {
+            calls.add("queue " + id);
+            queued.add(new JSONObject().put("sessionId", id).put("text", text).put("model", model).put("started", false));
+            return Integer.toString(queued.size());
+        }
+        public int cancelQueued(String id) throws Exception {
+            calls.add("cancel " + id);
+            int n = 0;
+            for (java.util.Iterator<JSONObject> it = queued.iterator(); it.hasNext(); ) {
+                JSONObject task = it.next();
+                if (task.getString("sessionId").equals(id) && !task.getBoolean("started")) { it.remove(); n++; }
+            }
+            cancelled += n;
+            return n;
+        }
+        public int pendingSends(String id) throws Exception {
+            int n = 0;
+            for (JSONObject task : queued) if (task.getString("sessionId").equals(id) && !task.getBoolean("started")) n++;
+            return n;
+        }
+        /** The broker ran every queued task. */
+        void drain() throws Exception { for (JSONObject task : queued) task.put("started", true); }
+    }
+
     static JSONObject config() throws Exception {
         JSONArray sessionTasks = new JSONArray().put("sessions.list").put("sessions.read");
+        JSONArray writeTasks = new JSONArray().put("sessions.list").put("sessions.read").put("sessions.send").put("sessions.stop");
         return new JSONObject().put("schema", RemoteNodeBridge.CONFIG_SCHEMA).put("delegateDefaultNode", "mac-mini")
                 .put("trustedHosts", new JSONArray().put("mac-mini.example.net").put("air.example.net").put("linux.example.net"))
                 .put("nodes", new JSONArray()
@@ -115,7 +186,7 @@ public final class HaiproSessionsTest {
                         .put(new JSONObject().put("id", "macbook-air").put("label", "MacBook Air").put("url", "http://air.example.net:8787")
                                 .put("tasks", sessionTasks).put("secretEnv", "HAIPRO_NODE_MACBOOK_AIR_SECRET"))
                         .put(new JSONObject().put("id", "mac-mini").put("label", "Mac mini").put("url", "http://mac-mini.example.net:8787")
-                                .put("tasks", sessionTasks).put("secretEnv", "HAIPRO_NODE_MAC_MINI_SECRET")));
+                                .put("tasks", writeTasks).put("secretEnv", "HAIPRO_NODE_MAC_MINI_SECRET")));
     }
 
     static JSONObject user(String text) throws Exception {
@@ -198,12 +269,15 @@ public final class HaiproSessionsTest {
         directory.hidden = id -> id.equals(H);
         control.attachSessions(directory);
         check(HaiproControl.ACTIONS.containsAll(java.util.Set.of("sessions/list", "sessions/read")), "Actions registered");
+        check(HaiproControl.ACTIONS.containsAll(SessionDirectory.WRITE_ACTIONS) && SessionDirectory.WRITE_ACTIONS.size() == 7, "Write actions registered");
 
         local(control);
         localRead(control);
         validation(control);
         remoteCalls(control, mini, air);
         brokenConfig(root, items);
+        manage(control, directory, root);
+        remoteWrites(control, directory, mini, air);
         harness();
         System.out.println("HaiproSessionsTest passed (" + checks + " checks)");
     }
@@ -389,7 +463,8 @@ public final class HaiproSessionsTest {
         rejects("REMOTE_CALL_MISMATCH", () -> call(control, "sessions/list", new JSONObject().put("scope", "remote").put("nodeId", "mac-mini")));
         mini.mismatch = false;
         for (FakeMac mac : List.of(mini, air))
-            for (JSONObject request : mac.requests) check(request.getString("task").startsWith("sessions."), "Only read-only session tasks were sent");
+            for (JSONObject request : mac.requests)
+                check(request.getString("task").equals("sessions.list") || request.getString("task").equals("sessions.read"), "Lookups send only lookup tasks");
     }
 
     static void brokenConfig(File root, WorkItemStore items) throws Exception {
@@ -404,13 +479,169 @@ public final class HaiproSessionsTest {
         check(call(control, "sessions/read", new JSONObject().put("sessionId", A)).getJSONArray("messages").length() == 20, "Local reads need no node config");
     }
 
+    static void manage(HaiproControl control, SessionDirectory directory, File root) throws Exception {
+        rejects("SESSIONS_CONTROL_UNAVAILABLE", () -> call(control, "sessions/send", new JSONObject().put("sessionId", A).put("text", "hi")));
+        FakeRuntime runtime = new FakeRuntime(root);
+        directory.actuator = runtime;
+        AtomicLong now = new AtomicLong(1_000_000L);
+        directory.clock = now::get;
+        String main = B;
+        directory.mainThread = () -> main;
+
+        // create: at once, optionally titled (locked) and with a first message queued in the background.
+        JSONObject bare = call(control, "sessions/create", new JSONObject());
+        String first = bare.getString("sessionId");
+        check(bare.getBoolean("created") && !bare.getBoolean("queued") && first.matches("[a-f0-9-]{36}") && runtime.calls.equals(List.of("create")),
+                "sessions/create returns the new ID at once: " + bare);
+        JSONObject full = call(control, "sessions/create", new JSONObject().put("title", "  Trip budget  ").put("prompt", "Draft a budget for the trip").put("model", "gemini-3-pro"));
+        String second = full.getString("sessionId");
+        check(full.getString("title").equals("Trip budget") && full.getBoolean("titleLocked") && full.getBoolean("queued") && full.getString("taskId").equals("1")
+                && runtime.titles.get(second).equals("Trip budget"), "Title applied and locked; first message queued: " + full);
+        check(runtime.queued.get(0).getString("sessionId").equals(second) && runtime.queued.get(0).getString("text").equals("Draft a budget for the trip")
+                && runtime.queued.get(0).getString("model").equals("gemini-3-pro"), "The first message and its model reach the new conversation");
+        runtime.failRename = true;
+        JSONObject partial = call(control, "sessions/create", new JSONObject().put("title", "Will fail"));
+        check(partial.has("sessionId") && partial.getString("titleError").equals("SESSIONS_CONTROL_FAILED") && !partial.has("title"),
+                "A failed rename still returns the new conversation, with the error named");
+        runtime.failRename = false;
+        rejects("SESSIONS_MODEL_NEEDS_PROMPT", () -> call(control, "sessions/create", new JSONObject().put("model", "gemini-3-pro")));
+        rejects("SESSIONS_MODEL_INVALID", () -> call(control, "sessions/create", new JSONObject().put("prompt", "x").put("model", "--exec")));
+        rejects("SESSIONS_TITLE_INVALID", () -> call(control, "sessions/create", new JSONObject().put("title", "t".repeat(121))));
+        rejects("SESSIONS_TITLE_INVALID", () -> call(control, "sessions/create", new JSONObject().put("title", "   ")));
+        rejects("SESSIONS_TEXT_INVALID", () -> call(control, "sessions/create", new JSONObject().put("prompt", "  ")));
+        rejects("UNSUPPORTED_PARAMETER", () -> call(control, "sessions/create", new JSONObject().put("sessionId", A)));
+
+        // send: queued in the target conversation, never run inside the call; busy targets queue behind their turn.
+        runtime.active.put(A, "turn-a");
+        JSONObject sent = call(control, "sessions/send", new JSONObject().put("sessionId", A).put("text", "Also compare the cheaper hotel"));
+        check(sent.getBoolean("sent") && sent.getBoolean("queued") && sent.getBoolean("busy") && sent.getString("scope").equals("local")
+                && runtime.queued.get(runtime.queued.size() - 1).getString("sessionId").equals(A) && runtime.active.get(A).equals("turn-a"),
+                "A message to a busy conversation waits behind its turn: " + sent);
+        JSONObject toMainIdle = call(control, "sessions/send", new JSONObject().put("scope", "local").put("sessionId", main).put("text", "Report back here")
+                .put("model", "gpt-5.5"));
+        check(toMainIdle.getBoolean("queued") && !toMainIdle.getBoolean("busy") && toMainIdle.getString("model").equals("gpt-5.5"),
+                "Another conversation may message the main chat while it is idle");
+        runtime.active.put(main, "turn-main");
+        rejects("SESSIONS_SELF_SEND", () -> call(control, "sessions/send", new JSONObject().put("sessionId", main).put("text", "loop")));
+        rejects("SESSIONS_ARCHIVED", () -> call(control, "sessions/send", new JSONObject().put("sessionId", C).put("text", "hi")));
+        rejects("SESSIONS_NOT_FOUND", () -> call(control, "sessions/send", new JSONObject().put("sessionId", D).put("text", "hi")));
+        rejects("SESSIONS_NOT_FOUND", () -> call(control, "sessions/send", new JSONObject().put("sessionId", H).put("text", "hi")));
+        rejects("SESSIONS_NOT_FOUND", () -> call(control, "sessions/send", new JSONObject().put("sessionId", "99999999-0000-4000-8000-000000000099").put("text", "hi")));
+        rejects("SESSIONS_ID_INVALID", () -> call(control, "sessions/send", new JSONObject().put("sessionId", "../x").put("text", "hi")));
+        rejects("SESSIONS_TEXT_INVALID", () -> call(control, "sessions/send", new JSONObject().put("sessionId", A).put("text", "x".repeat(16_001))));
+        rejects("SESSIONS_TEXT_INVALID", () -> call(control, "sessions/send", new JSONObject().put("sessionId", A)));
+        rejects("SESSIONS_SCOPE_INVALID", () -> call(control, "sessions/send", new JSONObject().put("sessionId", A).put("text", "hi").put("nodeId", "mac-mini")));
+        rejects("SESSIONS_SCOPE_INVALID", () -> call(control, "sessions/send", new JSONObject().put("scope", "all").put("sessionId", A).put("text", "hi")));
+        rejects("UNSUPPORTED_PARAMETER", () -> call(control, "sessions/send", new JSONObject().put("sessionId", A).put("text", "hi").put("permissionMode", "full")));
+
+        // Backlog: at most MAX_PENDING_SENDS unstarted messages wait in one conversation.
+        call(control, "sessions/send", new JSONObject().put("sessionId", A).put("text", "two"));
+        call(control, "sessions/send", new JSONObject().put("sessionId", A).put("text", "three"));
+        rejects("SESSIONS_SEND_BACKLOG", () -> call(control, "sessions/send", new JSONObject().put("sessionId", A).put("text", "four")));
+        // Rolling budget per conversation: two conversations bouncing messages run out of budget.
+        runtime.drain();
+        for (int i = 0; i < SessionDirectory.MAX_SENDS_PER_TARGET - 3; i++) {
+            call(control, "sessions/send", new JSONObject().put("sessionId", A).put("text", "ping " + i));
+            runtime.drain();
+        }
+        rejects("SESSIONS_SEND_RATE_LIMITED", () -> call(control, "sessions/send", new JSONObject().put("sessionId", A).put("text", "one too many")));
+        now.addAndGet(SessionDirectory.SEND_WINDOW_MS + 1);
+        check(call(control, "sessions/send", new JSONObject().put("sessionId", A).put("text", "after the window")).getBoolean("queued"),
+                "The budget rolls over");
+
+        // stop: interrupts the running turn and cancels what still waits; idle is not an error; the main chat never stops itself.
+        runtime.active.put(A, "turn-a2");
+        JSONObject stopped = call(control, "sessions/stop", new JSONObject().put("sessionId", A));
+        check(stopped.getBoolean("stopped") && stopped.getString("interruptedTurnId").equals("turn-a2") && stopped.getInt("cancelledQueued") == 1
+                && runtime.calls.contains("interrupt " + A + " turn-a2") && !runtime.active.containsKey(A), "Stop interrupts and cancels the queue: " + stopped);
+        JSONObject idle = call(control, "sessions/stop", new JSONObject().put("scope", "local").put("sessionId", A));
+        check(!idle.getBoolean("stopped") && !idle.has("interruptedTurnId") && idle.getInt("cancelledQueued") == 0, "Stopping an idle conversation is a no-op");
+        rejects("SESSIONS_SELF_STOP", () -> call(control, "sessions/stop", new JSONObject().put("sessionId", main)));
+        rejects("UNSUPPORTED_PARAMETER", () -> call(control, "sessions/stop", new JSONObject().put("sessionId", A).put("text", "x")));
+
+        // rename: locked like the owner's own.
+        JSONObject renamed = call(control, "sessions/rename", new JSONObject().put("sessionId", A).put("title", "Trip planning (final)"));
+        check(renamed.getBoolean("titleLocked") && runtime.titles.get(A).equals("Trip planning (final)"), "Rename");
+        rejects("SESSIONS_TITLE_INVALID", () -> call(control, "sessions/rename", new JSONObject().put("sessionId", A)));
+        rejects("SESSIONS_TITLE_INVALID", () -> call(control, "sessions/rename", new JSONObject().put("sessionId", A).put("title", "a\nb")));
+        rejects("SESSIONS_NOT_FOUND", () -> call(control, "sessions/rename", new JSONObject().put("sessionId", D).put("title", "x")));
+
+        // archive / unarchive / delete, with the main chat and running conversations protected.
+        rejects("SESSIONS_MAIN_THREAD_PROTECTED", () -> call(control, "sessions/archive", new JSONObject().put("sessionId", main)));
+        runtime.active.remove(main);
+        rejects("SESSIONS_MAIN_THREAD_PROTECTED", () -> call(control, "sessions/delete", new JSONObject().put("sessionId", main)));
+        runtime.active.put(A, "turn-a3");
+        rejects("SESSIONS_BUSY", () -> call(control, "sessions/delete", new JSONObject().put("sessionId", A)));
+        rejects("SESSIONS_BUSY", () -> call(control, "sessions/archive", new JSONObject().put("sessionId", A)));
+        runtime.active.remove(A);
+        check(call(control, "sessions/archive", new JSONObject().put("sessionId", C)).getBoolean("already"), "Archiving an archived conversation is a no-op");
+        rejects("SESSIONS_NOT_ARCHIVED", () -> call(control, "sessions/unarchive", new JSONObject().put("sessionId", A)));
+        JSONObject archived = call(control, "sessions/archive", new JSONObject().put("sessionId", A));
+        check(archived.getBoolean("archived") && archived.getJSONObject("receipt").getString("target").equals("archive") && runtime.calls.contains("archive " + A),
+                "Archive goes through the removal store");
+        check(call(control, "sessions/read", new JSONObject().put("sessionId", A)).getBoolean("archived"), "An archived conversation reads as archived");
+        rejects("SESSIONS_ARCHIVED", () -> call(control, "sessions/send", new JSONObject().put("sessionId", A).put("text", "hi")));
+        JSONObject back = call(control, "sessions/unarchive", new JSONObject().put("sessionId", A));
+        check(!back.getBoolean("archived") && runtime.calls.contains("unarchive " + A), "Unarchive");
+        JSONObject deleted = call(control, "sessions/delete", new JSONObject().put("sessionId", second));
+        check(deleted.getBoolean("deleted") && runtime.calls.contains("delete " + second), "Delete");
+        rejects("SESSIONS_NOT_FOUND", () -> call(control, "sessions/delete", new JSONObject().put("sessionId", second)));
+        rejects("SESSIONS_NOT_FOUND", () -> call(control, "sessions/read", new JSONObject().put("sessionId", second)));
+        rejects("UNSUPPORTED_PARAMETER", () -> call(control, "sessions/delete", new JSONObject().put("sessionId", first).put("force", true)));
+
+        // An unknown main chat (never reported) still protects whatever is running, including the caller itself.
+        directory.mainThread = () -> null;
+        runtime.active.put(first, "turn-self");
+        rejects("SESSIONS_BUSY", () -> call(control, "sessions/delete", new JSONObject().put("sessionId", first)));
+        runtime.active.clear();
+        directory.mainThread = () -> { throw new IllegalStateException("broken"); };
+        check(call(control, "sessions/stop", new JSONObject().put("sessionId", first)).getInt("cancelledQueued") == 0, "A broken main-chat record is unknown, not fatal");
+    }
+
+    static void remoteWrites(HaiproControl control, SessionDirectory directory, FakeMac mini, FakeMac air) throws Exception {
+        directory.clock = clock::get;
+        int before = mini.requests.size();
+        JSONObject sent = call(control, "sessions/send", new JSONObject().put("scope", "remote").put("nodeId", "mac-mini").put("provider", "codex")
+                .put("sessionId", "019a-mini-1").put("text", "Run the tests again and report"));
+        JSONObject request = mini.requests.get(before);
+        check(request.getString("task").equals("sessions.send") && request.getJSONObject("input").getString("text").equals("Run the tests again and report")
+                && request.getJSONObject("input").getString("provider").equals("codex") && request.getJSONObject("input").length() == 3,
+                "sessions.send reaches the named Mac with provider, session and text only: " + request);
+        check(sent.getBoolean("sent") && sent.getBoolean("accepted") && sent.getString("scope").equals("remote") && sent.getString("nodeLabel").equals("Mac mini")
+                && sent.getBoolean("untrusted"), "Remote send header: " + sent);
+        JSONObject byDefault = call(control, "sessions/stop", new JSONObject().put("scope", "remote").put("provider", "codex").put("sessionId", "019a-mini-1"));
+        check(byDefault.getBoolean("stopped") && byDefault.getString("nodeId").equals("mac-mini")
+                && mini.requests.get(mini.requests.size() - 1).getString("task").equals("sessions.stop"), "sessions.stop goes to the default Mac");
+        rejects("SESSIONS_NODE_NOT_ENABLED", () -> call(control, "sessions/send", new JSONObject().put("scope", "remote").put("nodeId", "macbook-air")
+                .put("provider", "claude").put("sessionId", "sess_air_1").put("text", "hi")));
+        rejects("SESSIONS_NODE_NOT_ENABLED", () -> call(control, "sessions/stop", new JSONObject().put("scope", "remote").put("nodeId", "macbook-air")
+                .put("provider", "claude").put("sessionId", "sess_air_1")));
+        for (int i = 0; i <= SessionDirectory.MAX_SENDS_PER_TARGET; i++)
+            rejects("REMOTE_CALL_REJECTED:SESSION_NOT_FOUND", () -> call(control, "sessions/send", new JSONObject().put("scope", "remote")
+                    .put("provider", "codex").put("sessionId", "missing").put("text", "hi")));  // A failed send gives its budget back.
+        rejects("SESSIONS_PROVIDER_INVALID", () -> call(control, "sessions/send", new JSONObject().put("scope", "remote").put("sessionId", "019a-mini-1").put("text", "hi")));
+        rejects("SESSIONS_PROVIDER_INVALID", () -> call(control, "sessions/stop", new JSONObject().put("scope", "remote").put("provider", "phone").put("sessionId", "x1")));
+        rejects("SESSIONS_ID_INVALID", () -> call(control, "sessions/send", new JSONObject().put("scope", "remote").put("provider", "codex").put("sessionId", "-rf").put("text", "hi")));
+        rejects("UNSUPPORTED_PARAMETER", () -> call(control, "sessions/send", new JSONObject().put("scope", "remote").put("provider", "codex")
+                .put("sessionId", "019a-mini-1").put("text", "hi").put("model", "x")));
+        for (JSONObject sentRequest : air.requests) check(!sentRequest.getString("task").equals("sessions.send"), "Nothing was sent to a Mac that did not enable it");
+        for (int i = 0; i < SessionDirectory.MAX_SENDS_PER_TARGET - 1; i++)
+            call(control, "sessions/send", new JSONObject().put("scope", "remote").put("provider", "codex").put("sessionId", "019a-mini-1").put("text", "again " + i));
+        rejects("SESSIONS_SEND_RATE_LIMITED", () -> call(control, "sessions/send", new JSONObject().put("scope", "remote").put("provider", "codex")
+                .put("sessionId", "019a-mini-1").put("text", "loop")));
+    }
+
     static void harness() throws Exception {
         String skill = Files.readString(java.nio.file.Path.of("system/assistant/assets/skills/haipro-personal-workflow/SKILL.md"));
-        for (String needle : new String[]{"sessions/list", "sessions/read", "beforeSeq", "maxCharsPerMessage", "scope", "nodeId", "Never send"})
+        for (String needle : new String[]{"sessions/list", "sessions/read", "beforeSeq", "maxCharsPerMessage", "scope", "nodeId",
+                "sessions/create", "sessions/send", "sessions/stop", "sessions/rename", "sessions/archive", "sessions/unarchive", "sessions/delete",
+                "SESSIONS_MAIN_THREAD_PROTECTED", "SESSIONS_SELF_SEND", "SESSIONS_SEND_RATE_LIMITED", "sessions.send", "sessions.stop"})
             check(skill.contains(needle), "Built-in skill documents " + needle);
+        check(!skill.contains("Strictly read-only") && !skill.contains("Never send a message to"), "The old read-only restriction is gone");
         java.util.regex.Matcher description = java.util.regex.Pattern.compile("(?m)^description: (.*)$").matcher(skill);
-        check(description.find() && description.group(1).contains("sessions/list") && description.group(1).contains("sessions/read"),
-                "The skill index (description) names sessions/list and sessions/read");
+        check(description.find() && description.group(1).contains("sessions/list") && description.group(1).contains("sessions/read")
+                        && description.group(1).contains("sessions/send") && description.group(1).contains("sessions/create"),
+                "The skill index (description) names the conversation desk calls");
         // Codex skips a skill whose description is longer than 1024 characters, which would hide every HaiPro call from the agent.
         check(description.group(1).length() <= 1024, "Skill description fits the 1024-character limit: " + description.group(1).length());
     }

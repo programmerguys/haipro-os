@@ -1,8 +1,9 @@
-"""Host tests for read-only conversation lookup on the Mac: sessions.list and sessions.read.
+"""Host tests for conversation lookup and control on the Mac: sessions.list, sessions.read, sessions.send, sessions.stop.
 
 Every call runs a real child process (a small mock session CLI written to a temporary directory), so the
 provider file rules, argv substitution without a shell, refusal of option-like values, timeouts, exit codes,
-normalization, the byte budget and the signed answer bound to the request are exercised end to end.
+normalization, the byte budget and the signed answer bound to the request are exercised end to end. The write
+commands receive the message on stdin (never argv) and are refused for a provider without a send/stop command.
 """
 import http.server
 import importlib.util
@@ -32,6 +33,24 @@ MOCK_CLI = textwrap.dedent('''\
         log.write(json.dumps({"argv": sys.argv[1:], "env": sorted(k for k in os.environ if k.startswith("HAIPRO_"))}) + "\\n")
     data = json.load(open(os.environ["MOCK_SESSIONS"]))[os.path.basename(sys.argv[0])]
     args = sys.argv[1:]
+    if args[0] in ("send", "stop"):
+        session = args[1]
+        text = sys.stdin.read() if args[0] == "send" else None
+        with open(os.environ["MOCK_WRITE_LOG"], "a") as log:
+            log.write(json.dumps({"op": args[0], "argv": args[1:], "stdin": text}) + "\\n")
+        if session == "missing":
+            sys.exit(4)
+        if session == "slow":
+            time.sleep(30)
+        if session == "crash":
+            sys.exit(1)
+        if session == "quiet":
+            sys.exit(0)
+        if session == "refused":
+            print(json.dumps({"accepted": False, "stopped": False}))
+            sys.exit(0)
+        print(json.dumps({"accepted": True, "turnId": "turn-7", "stopped": True}))
+        sys.exit(0)
     if args[0] == "list":
         print(json.dumps({"sessions": data["sessions"]}))
         sys.exit(0)
@@ -85,6 +104,9 @@ class SessionsBase(unittest.TestCase):
                 "messages": {},
             },
         }), encoding="utf-8")
+        self.write_log = self.root / "write.log"
+        os.environ["MOCK_WRITE_LOG"] = str(self.write_log)
+        self.addCleanup(os.environ.pop, "MOCK_WRITE_LOG", None)
         os.environ["MOCK_ARGV_LOG"] = str(self.log)
         os.environ["MOCK_SESSIONS"] = str(self.data)
         os.environ["HAIPRO_NODE_SECRET"] = SECRET.decode()
@@ -101,7 +123,9 @@ class SessionsBase(unittest.TestCase):
                      "readBeforeArgv": ["--before", "{beforeSeq}"], "timeoutSec": 2}
             value.update(extra)
             return value
-        return {"codex": entry("codex_cli.py"), "claude": entry("claude_cli.py", searchesContent=True),
+        codex = entry("codex_cli.py", sendArgv=[sys.executable, str(self.root / "codex_cli.py"), "send", "{sessionId}"],
+                      stopArgv=[sys.executable, str(self.root / "codex_cli.py"), "stop", "{sessionId}"])
+        return {"codex": codex, "claude": entry("claude_cli.py", searchesContent=True),
                 "off": {"enabled": False, "listArgv": ["relative"], "readArgv": []}}
 
     def write_providers(self, providers, mode=0o600, schema=None):
@@ -110,6 +134,9 @@ class SessionsBase(unittest.TestCase):
 
     def reader(self):
         return bridge.SessionReader(bridge.load_session_providers(str(self.providers_file)))
+
+    def writes(self):
+        return [json.loads(line) for line in self.write_log.read_text(encoding="utf-8").splitlines()] if self.write_log.exists() else []
 
     def calls(self):
         return [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()] if self.log.exists() else []
@@ -303,6 +330,87 @@ class ReadTests(SessionsBase):
                 self.assertTrue(result["hasMore"])
                 self.assertGreaterEqual(len(result["messages"]), 1)
                 self.assertEqual(result["messages"][-1]["seq"], 50, "The newest messages are kept")
+
+
+class WriteTests(SessionsBase):
+    """sessions.send / sessions.stop: opt-in twice (--tasks and a per-provider command), message on stdin only."""
+
+    WRITE = ("sessions.list", "sessions.read", "sessions.send", "sessions.stop")
+
+    def test_write_tasks_need_a_provider_with_that_command(self):
+        providers = self.providers()
+        for key in ("sendArgv", "stopArgv"):
+            del providers["codex"][key]
+        self.write_providers(providers)
+        reader = self.reader()
+        self.refuses("SESSION_WRITE_PROVIDERS_REQUIRED:sendArgv",
+                     lambda: bridge.Node("mac-mini", SECRET, ["sessions.send"], bridge.Deliverer("none"), sessions=reader))
+        self.refuses("SESSION_WRITE_PROVIDERS_REQUIRED:stopArgv",
+                     lambda: bridge.Node("mac-mini", SECRET, ["sessions.stop"], bridge.Deliverer("none"), sessions=reader))
+        self.assertEqual(reader.writable("sessions.send"), [])
+
+    def test_write_command_rules_in_the_provider_file(self):
+        base = self.providers()["codex"]
+        for label, entry in {"relative send": dict(base, sendArgv=["python3", "send", "{sessionId}"]),
+                             "send without sessionId": dict(base, sendArgv=[sys.executable, "send"]),
+                             "text placeholder in argv": dict(base, sendArgv=[sys.executable, "send", "{sessionId}", "{text}"]),
+                             "query placeholder in stop": dict(base, stopArgv=[sys.executable, "stop", "{sessionId}", "{query}"]),
+                             "placeholder in stop argv[0]": dict(base, stopArgv=["/{sessionId}", "stop"])}.items():
+            self.write_providers({"codex": entry})
+            with self.assertRaises(bridge.BridgeError, msg=label) as caught:
+                bridge.load_session_providers(str(self.providers_file))
+            self.assertTrue(caught.exception.code.startswith("SESSION_PROVIDERS_INVALID"), label)
+
+    def test_send_is_opt_in_through_tasks(self):
+        node = self.node()  # list + read only
+        self.refuses("TASK_NOT_ALLOWED", self.dispatch, node, "sessions.send", {"provider": "codex", "sessionId": "019a-one", "text": "hi"},
+                     "rt_000000000000000000000040")
+        self.refuses("TASK_NOT_ALLOWED", self.dispatch, node, "sessions.stop", {"provider": "codex", "sessionId": "019a-one"},
+                     "rt_000000000000000000000041")
+        self.assertEqual(self.writes(), [], "Nothing ran for refused writes")
+        self.assertNotIn("sessionWriters", node.health())
+        self.assertEqual(self.node(tasks=self.WRITE).health()["sessionWriters"], {"sessions.send": ["codex"], "sessions.stop": ["codex"]})
+
+    def test_send_runs_the_command_with_the_text_on_stdin(self):
+        node = self.node(tasks=self.WRITE)
+        text = "-rf --help $(whoami) `id`; 继续把迁移做完\n第二行"
+        status, result, _ = self.dispatch(node, "sessions.send", {"provider": "codex", "sessionId": "019a-one", "text": text},
+                                          "rt_000000000000000000000042")
+        self.assertEqual(status, 200)
+        self.assertEqual(result, {"provider": "codex", "sessionId": "019a-one", "sent": True, "accepted": True, "turnId": "turn-7"})
+        call = self.writes()[-1]
+        self.assertEqual(call["op"], "send")
+        self.assertEqual(call["argv"], ["019a-one"], "Only the session ID reaches argv; an option-like message never does")
+        self.assertEqual(call["stdin"], text, "The message arrives verbatim on stdin")
+
+    def test_stop_runs_the_stop_command(self):
+        node = self.node(tasks=self.WRITE)
+        status, result, _ = self.dispatch(node, "sessions.stop", {"provider": "codex", "sessionId": "019a-one"}, "rt_000000000000000000000043")
+        self.assertEqual((status, result), (200, {"provider": "codex", "sessionId": "019a-one", "stopped": True}))
+        self.assertEqual(self.writes()[-1], {"op": "stop", "argv": ["019a-one"], "stdin": None})
+        reader = self.reader()
+        self.assertEqual(reader.stop({"provider": "codex", "sessionId": "quiet"})["stopped"], True, "Empty output means it stopped")
+        self.assertEqual(reader.stop({"provider": "codex", "sessionId": "refused"})["stopped"], False)
+        self.assertEqual(reader.send({"provider": "codex", "sessionId": "refused", "text": "x"})["accepted"], False)
+        self.assertNotIn("turnId", reader.send({"provider": "codex", "sessionId": "quiet", "text": "x"}))
+
+    def test_write_refusals_and_failures(self):
+        reader = self.reader()
+        for bad in ({"provider": "codex", "sessionId": "-p", "text": "hi"}, {"provider": "codex", "sessionId": "../x", "text": "hi"},
+                    {"provider": "codex", "sessionId": "019a-one", "text": "   "}, {"provider": "codex", "sessionId": "019a-one", "text": "x" * 16001},
+                    {"provider": "codex", "sessionId": "019a-one", "text": "a\x00b"}, {"provider": "codex", "sessionId": "019a-one", "text": 7},
+                    {"provider": "codex", "sessionId": "019a-one", "text": "hi", "argv": ["--x"]}, {"provider": "codex", "sessionId": "019a-one"}):
+            self.refuses("INPUT_INVALID", reader.send, bad)
+        self.refuses("INPUT_INVALID", reader.stop, {"provider": "codex", "sessionId": "019a-one", "text": "hi"})
+        self.assertEqual(self.refuses("PROVIDER_READ_ONLY", reader.send, {"provider": "claude", "sessionId": "sess_a", "text": "hi"}).status, 403)
+        self.assertEqual(self.refuses("PROVIDER_READ_ONLY", reader.stop, {"provider": "claude", "sessionId": "sess_a"}).status, 403)
+        self.refuses("PROVIDER_NOT_ALLOWED", reader.send, {"provider": "zsh", "sessionId": "x", "text": "hi"})
+        self.assertEqual(self.refuses("SESSION_NOT_FOUND", reader.send, {"provider": "codex", "sessionId": "missing", "text": "hi"}).status, 404)
+        self.assertEqual(self.refuses("PROVIDER_FAILED", reader.stop, {"provider": "codex", "sessionId": "crash"}).status, 502)
+        started = time.time()
+        self.assertEqual(self.refuses("PROVIDER_TIMEOUT", reader.send, {"provider": "codex", "sessionId": "slow", "text": "hi"}).status, 504)
+        self.assertLess(time.time() - started, 10, "A send command is killed at its timeout")
+        self.assertEqual([w["op"] for w in self.writes()], ["send", "stop", "send"], "Refused inputs never ran a command")
 
 
 if __name__ == "__main__":

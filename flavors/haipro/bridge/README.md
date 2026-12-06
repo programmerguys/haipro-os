@@ -23,7 +23,7 @@ Phase 4 起，桥接服务默认只监听 `127.0.0.1`，作为 Taku Connect 桌�
   - `notes.search`：只在 `--notes-dir` 内搜索 `.md/.txt/.org`，跳过指向目录外的符号链接；
   - `command.run`：只能运行 `--commands-file` 里由你预先定义的绝对路径 argv，不经过 shell，调用方不能传参数，20 秒超时，输出截断；
   - `template.run`（Phase 4，默认关闭）：只运行 `--templates-file` 中显式 `"enabled": true` 的模板，工作目录必须落在模板白名单内（解析符号链接后判断），每个模板独立的超时上限与输出字节截断，同时最多 `--max-running` 个；详见下文「受控异步任务模板」。
-  - `sessions.list` / `sessions.read`（默认关闭）：只运行 `--session-providers-file`（`0600`）里登记的只读会话命令，绝对路径 argv、不经过 shell，参数值逐项校验且不能以 `-` 开头，同步签名应答，无写入能力（见下文「跨端只读查阅会话」）；
+  - `sessions.list` / `sessions.read` / `sessions.send` / `sessions.stop`（默认关闭）：只运行 `--session-providers-file`（`0600`）里登记的会话命令，绝对路径 argv、不经过 shell，参数值逐项校验且不能以 `-` 开头，消息正文只走标准输入，同步签名应答；`send`/`stop` 还要求该来源配置了 `sendArgv`/`stopArgv`，否则该来源只读（见下文「跨端查阅与调度会话」）；
 - **密钥**：只从 `--secret-file`（必须是仅属主可读写，否则拒绝启动）或环境变量 `HAIPRO_NODE_SECRET` 读取，至少 32 个字符。程序不打印、不记录、不发送密钥；访问日志只记录方法和路径。
 - **监听地址**默认 `127.0.0.1`（只接受本机连接）。推荐用 Taku Connect 中继访问（见下文）；也可以放在 TLS 反向代理之后直连（手机端要求 `https://`），或使用你自己的私有组网并在手机配置里把该主机名显式加入 `trustedHosts` 才允许 `http://`。监听非回环地址时启动会打印警告。
 - **事件队列**：`<--state-dir>/events.sqlite3`（默认 `~/.haipro-bridge/`，目录 `0700`、文件 `0600`），`seq` 只增不复用，同一 `eventId` 只入队一次，默认保留最近 10,000 条（`--events-retain`）。
@@ -317,9 +317,9 @@ adb shell content call --uri $URI --method delegate/cancel --arg '{"taskId":"dg_
 
 结果如何回到单聊：任务结束的 `delegate.result` 被验签后，手机只关闭一次本地记录（重复事件、状态刷新看到的同一结局、重放都不会再通知），并在一方事件来源 `remote_delegate`（匹配键 = 节点 ID）上发布一条精炼通知（如 `Mac mini finished “修复不稳定的测试” after 3m 5s`）。`delegate/start` 带了 `notifyThreadId` 时，手机替该会话挂一个一次性的 `remote_delegate` 等待（与 Agent 自己的 `events/wait` 相同的机制和每日唤醒额度），结果到达即自动唤醒单聊；还有其他任务在跑时会重新挂上。两个结果在同一次拉取中先后到达时，第二个会在下一次后台拉取周期补投，每个结果只送达一次。想让所有 Mac 结果都进入某个会话，也可以在用户界面为它绑定 `remote_delegate`（`matchKey` 用 `*`）。
 
-## 跨端只读查阅会话（`sessions.list` / `sessions.read`）
+## 跨端查阅与调度会话（`sessions.list` / `sessions.read` / `sessions.send` / `sessions.stop`）
 
-手机上的 Agent 可以按关键词找到你在这台 Mac 上其他工具里的会话（例如本地协作会话 CLI、IDE/工作台线程 CLI），读最近几条消息拿来对照作答。桥接服务只运行你在本机配置文件里登记的**只读**命令，没有任何写入会话的能力。手机本机的多会话查阅不需要 Mac，直接用 `sessions/list`、`sessions/read` 的 `scope:"local"`。
+手机单聊里的 Agent 是所有会话的总控：可以按关键词找到你在这台 Mac 上其他工具里的会话（例如本地协作会话 CLI、IDE/工作台线程 CLI），读最近几条消息拿来对照作答；你另外开启写任务并登记对应命令后，还能给这些会话发一条消息让它继续干活（`sessions.send`）或叫停正在跑的一轮（`sessions.stop`）。桥接服务只运行你在本机配置文件里登记的命令。手机本机的会话不需要 Mac：`sessions/list`、`read`、`create`、`send`、`stop`、`rename`、`archive`、`unarchive`、`delete` 直接用 `scope:"local"`（护栏：不能归档/删除主单聊或正在运行的会话，主单聊运行中不能给自己发消息或叫停自己，每个会话最多 3 条未开始的消息，10 分钟滚动限额防止会话互相驱动）。
 
 ### 1. 会话来源文件（只放在本机，权限必须 `0600`，不要提交到仓库）
 
@@ -334,6 +334,8 @@ adb shell content call --uri $URI --method delegate/cancel --arg '{"taskId":"dg_
       "listQueryArgv": ["--search", "{query}"],
       "readArgv": ["/absolute/path/to/session-cli", "show", "{sessionId}", "--json", "--limit", "{limit}"],
       "readBeforeArgv": ["--before", "{beforeSeq}"],
+      "sendArgv": ["/absolute/path/to/session-cli", "send", "{sessionId}"],
+      "stopArgv": ["/absolute/path/to/session-cli", "stop", "{sessionId}"],
       "timeoutSec": 8, "searchesContent": false, "description": "local coding sessions"
     },
     "workbench": {"enabled": false, "listArgv": ["/absolute/path/to/other-cli", "threads"], "readArgv": ["/absolute/path/to/other-cli", "thread", "{sessionId}"]}
@@ -347,28 +349,36 @@ adb shell content call --uri $URI --method delegate/cancel --arg '{"taskId":"dg_
 - 命令约定：退出码 `0` 并在标准输出打印 JSON；退出码 `4` 表示会话不存在（`404 SESSION_NOT_FOUND`），其他非零为 `502 PROVIDER_FAILED`，超时（1–9 秒，默认 8；手机最多等 10 秒）整组杀掉并返回 `504 PROVIDER_TIMEOUT`，不是 JSON 返回 `502 PROVIDER_OUTPUT_INVALID`。
   - 列表：`{"sessions":[{"sessionId","title","updatedAt"(秒或毫秒),"preview"?,"archived"?}]}`（也接受顶层数组、`id` 代替 `sessionId`）。桥接服务按标题/预览做关键词过滤（全部词都要命中，不区分大小写）；`"searchesContent": true` 表示该命令自己会搜内容，它返回的行都保留（标 `match:"content"`）。`archived:true` 的行只有手机传 `includeArchived` 才返回。
   - 读取：`{"title"?, "messages":[{"seq","role","text","at"?}], "hasMore"?}`，`seq` 从 1 递增。桥接服务会丢掉 `seq` 无效的消息，把未知角色归为 `other`，按 `maxCharsPerMessage` 截断，并保证整份签名应答不超过手机 64 KiB 的读取上限（放不下的旧消息留到下一页）。
-- 子进程的环境去掉所有 `HAIPRO_*` 变量，工作目录是你的主目录，标准输入为空。请只登记只读子命令。
+- 写命令（可选，缺省即该来源只读）：`sendArgv`、`stopArgv` 的 `argv[0]` 必须是绝对路径，`{sessionId}` 必填且是唯一允许的占位符（消息正文没有占位符，不会进入 argv）。
+  - `sessions.send`：输入 `{"provider","sessionId","text"}`，`text` 非空、≤ 16,000 字符、不含 NUL，**原样写入命令的标准输入**；命令应把它作为一条新消息发给该会话并在超时内返回（让会话在后台跑，不要等它答完）。退出码 `0` 即成功，标准输出可为空，也可打印 `{"accepted":false}`（被拒）或 `{"turnId":"..."}`；退出码 `4` 为 `SESSION_NOT_FOUND`。
+  - `sessions.stop`：输入 `{"provider","sessionId"}`；命令中断该会话正在运行的一轮。标准输出可为空，`{"stopped":false}` 表示没有可停的。
+  - 给未配置写命令的来源发 `send`/`stop` 返回 `403 PROVIDER_READ_ONLY`，命令不会运行。
+- 子进程的环境去掉所有 `HAIPRO_*` 变量，工作目录是你的主目录；读命令的标准输入为空，只有 `sendArgv` 从标准输入收到消息正文。列表/读取请只登记只读子命令。
 
 ### 2. 启动与手机端配置
 
 ```bash
 python3 flavors/haipro/bridge/haipro-node-bridge.py --node-id mac-mini \
   --secret-file ~/.haipro-bridge/mac-mini.key serve \
-  --tasks echo,system.status,sessions.list,sessions.read \
+  --tasks echo,system.status,sessions.list,sessions.read,sessions.send,sessions.stop \
   --session-providers-file ~/.haipro-bridge/session-providers.json
 ```
 
-两个任务都要在 `--tasks` 里显式开启，开启任一个都必须给出有效的 `--session-providers-file`（否则 `SESSION_PROVIDERS_REQUIRED`，拒绝启动）。`/health` 只返回来源名（`sessionProviders`），不返回命令或路径。与 `delegate.*` 一样同步应答：签名方法 `RESPONSE`、路径 `/v1/tasks/dispatch`，`payload` 绑定本次请求的 `requestId`、`node`、`task`。
+每个任务都要在 `--tasks` 里显式开启，开启任一个都必须给出有效的 `--session-providers-file`（否则 `SESSION_PROVIDERS_REQUIRED`，拒绝启动）；开启 `sessions.send` / `sessions.stop` 时至少一个来源要配置 `sendArgv` / `stopArgv`（否则 `SESSION_WRITE_PROVIDERS_REQUIRED:sendArgv` / `:stopArgv`，拒绝启动）。`/health` 只返回来源名（`sessionProviders`，开启写任务时另有 `sessionWriters`），不返回命令或路径。与 `delegate.*` 一样同步应答：签名方法 `RESPONSE`、路径 `/v1/tasks/dispatch`，`payload` 绑定本次请求的 `requestId`、`node`、`task`。
 
-手机端在该节点的 `tasks` 里加上 `"sessions.list", "sessions.read"`。手机调用（`taku.root` 范围）：
+手机端在该节点的 `tasks` 里加上 `"sessions.list", "sessions.read"`（要调度再加 `"sessions.send", "sessions.stop"`）。手机调用（`taku.root` 范围）：
 
 ```bash
 adb shell content call --uri $URI --method sessions/list --arg '{"scope":"all","query":"trip"}'
 adb shell content call --uri $URI --method sessions/read --arg '{"scope":"local","sessionId":"<会话ID>","limit":20}'
 adb shell content call --uri $URI --method sessions/read --arg '{"scope":"remote","nodeId":"mac-mini","provider":"codex","sessionId":"<会话ID>"}'
+adb shell content call --uri $URI --method sessions/send --arg '{"scope":"remote","nodeId":"mac-mini","provider":"codex","sessionId":"<会话ID>","text":"把测试再跑一遍"}'
+adb shell content call --uri $URI --method sessions/stop --arg '{"scope":"remote","provider":"codex","sessionId":"<会话ID>"}'
+adb shell content call --uri $URI --method sessions/create --arg '{"title":"调研","prompt":"调研三家酒店的价格"}'
+adb shell content call --uri $URI --method sessions/send --arg '{"sessionId":"<本机会话ID>","text":"再对比一下火车"}'
 ```
 
-`scope:"remote"` 不带 `nodeId` 时，列表会询问所有开启了 `sessions.list` 的 Mac（某台连不上只记在 `errors`，不影响其他结果），读取则用 `delegateDefaultNode`（若它开启了 `sessions.read`），否则用第一台开启的 Mac。
+`scope:"remote"` 不带 `nodeId` 时，列表会询问所有开启了 `sessions.list` 的 Mac（某台连不上只记在 `errors`，不影响其他结果），读取、发送、叫停则用 `delegateDefaultNode`（若它开启了对应任务），否则用第一台开启的 Mac。
 
 ## 统一屏幕工作台：Mac 屏幕（`screen.*`）
 
@@ -403,6 +413,6 @@ adb shell content call --uri $URI --method screen/press --arg '{"target":"remote
 ## 测试
 
 ```bash
-python3 -m unittest discover -s flavors/haipro/tests -p 'test_*.py'   # 含本桥接服务的单元、事件队列、模板执行器、多 Mac 委派、只读会话查阅（真子进程）、屏幕驱动（模拟后端）与 HTTP 端到端测试
+python3 -m unittest discover -s flavors/haipro/tests -p 'test_*.py'   # 含本桥接服务的单元、事件队列、模板执行器、多 Mac 委派、会话查阅/调度（真子进程）、屏幕驱动（模拟后端）与 HTTP 端到端测试
 bash system/assistant/test-haipro-host.sh                             # 手机端 Broker 主机测试（含 Connect/DPoP、共享 HMAC 向量、sessions/* 与 screen/*）
 ```
