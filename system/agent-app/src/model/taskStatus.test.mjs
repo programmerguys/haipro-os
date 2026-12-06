@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  applyTaskState, emptyTaskBoard, liveTasks, markAnswered, pinnedTasks, pollDelay, retainTasks, roundTasks, sessionTaskState,
-  taskCards, taskDecision, taskQuote, taskState, IDLE_POLL_MS, LIVE_POLL_MS, SWEEP_EVERY,
+  applyTaskState, emptyTaskBoard, liveTasks, markAnswered, pinnedTaskEnters, pinnedTasks, pollDelay, retainTasks, roundTasks, sessionTaskState,
+  taskCards, taskDecision, taskState, IDLE_POLL_MS, LIVE_POLL_MS, SWEEP_EVERY,
 } from './taskStatus.ts';
 
 const labels = {allowOnce: 'Allow once', decline: 'Don’t allow'};
@@ -201,25 +201,21 @@ test('only working Tasks are pinned, each with its current step; a decision or a
   assert.equal(taskState(read('design', {step}), 'design').step, undefined);
 });
 
-test('an expanded Task knows its turn to stop, its plan, and what Ask Taku quotes', () => {
-  const plan = {turnId: 't', explanation: 'Fitting the stops into three days with a break for lunch.', plan: [
-    {step: 'Grouping stops', status: 'completed'}, {step: 'Planning each day', status: 'inProgress'}, {step: 'Booking', status: 'pending'}, {step: ' ', status: 'pending'}]};
-  const state = taskState(read('trip', {activeTurnId: 't', plan, step: {type: 'reasoning', title: 'Planning each day'}}), 'trip');
-  assert.equal(state.turnId, 't');
-  assert.deepEqual(state.plan, {explanation: 'Fitting the stops into three days with a break for lunch.', steps: [
-    {text: 'Grouping stops', status: 'completed'}, {text: 'Planning each day', status: 'inProgress'}, {text: 'Booking', status: 'pending'}]});
-  const queued = taskState(read('trip', {}, {id: '42', state: 'queued', published: true}), 'trip');
-  assert.deepEqual([queued.status, queued.turnId, queued.queuedTaskId, queued.runId], ['inProgress', undefined, '42', '42']);
-  // The run keeps its identity from queued to running, and a direct turn is its own run.
-  assert.equal(taskState(read('trip', {activeTurnId: 't2'}, {id: '42', state: 'running', published: true}), 'trip').runId, '42');
-  assert.equal(state.runId, 't');
-  // A plan update alone republishes the board.
+test('tapping a pinned Task enters its conversation at once, with no Stop / Enter task / Ask Taku card', async () => {
+  // From TAKU's page a capsule enters its Task; the conversation already open stays put.
+  assert.equal(pinnedTaskEnters('trip', 'taku'), true);
+  assert.equal(pinnedTaskEnters('trip', 'trip'), false);
+  assert.equal(pinnedTaskEnters('', 'taku'), false);
+  // The pinned state carries only what the capsule draws, so a plan update alone does not republish.
+  const step = {type: 'reasoning', title: 'Planning each day'};
+  const state = taskState(read('trip', {activeTurnId: 't', step, plan: {explanation: 'Why', plan: [{step: 'A', status: 'inProgress'}]}}), 'trip');
+  assert.deepEqual(Object.keys(state).sort(), ['questions', 'status', 'step']);
   const board = applyTaskState(emptyTaskBoard, 'trip', state);
-  const changed = applyTaskState(board, 'trip', taskState(read('trip', {activeTurnId: 't', plan: {...plan, plan: plan.plan.map(item => ({...item, status: 'completed'}))},
-    step: {type: 'reasoning', title: 'Planning each day'}}), 'trip'));
-  assert.notEqual(changed, board);
-  assert.deepEqual(pinnedTasks([{id: 'trip'}], board)[0].state.turnId, 't');
-  assert.deepEqual(taskQuote('trip', 'Kyoto travel plan', 'In progress · Planning each day', state.plan), {kind: 'task', id: 'trip', title: 'Kyoto travel plan',
-    text: 'In progress · Planning each day\nFitting the stops into three days with a break for lunch.\n✓ Grouping stops\n→ Planning each day\n· Booking'});
-  assert.equal(taskQuote('x', 'T', 'In progress', undefined).text, 'In progress');
+  assert.equal(applyTaskState(board, 'trip', taskState(read('trip', {activeTurnId: 't', step, plan: {explanation: 'Other', plan: []}}), 'trip')), board);
+  // The screen wires the capsule straight to the Task's page and draws no expanded card or its choices.
+  const {readFile} = await import('node:fs/promises');
+  const screen = await readFile(new URL('../components/AgentChatScreen.tsx', import.meta.url), 'utf8');
+  assert.match(screen, /onOpen=\{id => \{ if \(pinnedTaskEnters\(id, sessionId\)\) selectTaskThread\(id, true\); \}\}/);
+  assert.doesNotMatch(screen, /TaskExpandedCard|task-expanded|expandedTask|askAboutTask|stopTask/);
+  await assert.rejects(readFile(new URL('../chat/TaskExpandedCard.tsx', import.meta.url), 'utf8'), {code: 'ENOENT'});
 });

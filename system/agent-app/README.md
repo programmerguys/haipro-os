@@ -62,15 +62,10 @@ the Tasks at work are pinned (1725:1986): one glass capsule each, newest first, 
 name and what it is doing now, the turn's own reasoning heading ("Searching a hotel") or the tool
 at work, behind a 14 dp web, Panels or pencil glyph (`native.step`). The row scrolls sideways and
 runs through the Home feed's edge lens at both sides (the same AGSL `EDGE_REFRACTION`, kept
-identical by a test): slightly magnified, colours split, softened. Tapping a capsule opens it in
-place (1-1 1725:2761 / 1-2 1725:2880) over a Content/600 scrim and the list's light blur: a glass
-card with the Task's name, its live screen when it drives one (the same workspace preview as the
-chat's screen cards; none otherwise), and what it is doing. That is the turn's own plan when it
-keeps one (`native.plan`: the explanation, then each step ticked, spinning or still to do), else
-its current step. Under it: Stop (interrupts the running turn, or cancels a task still queued),
-Enter task (opens its conversation) and Ask Taku, which quotes the Task (its name, status and plan)
-into TAKU's composer as a `task` quote, the same quote the long-press Quote menu attaches. The
-scrim, Back or a choice closes it. With no Task at work there is no row. A Task that needs the user, or that finished with a reply the user
+identical by a test): slightly magnified, colours split, softened. Tapping a capsule enters that Task's conversation
+at once, the same as opening it from the Task list but with the chevron back to TAKU; there is no
+card with Stop, Enter task or Ask Taku in between (a Task is stopped from its own page, and quoted
+into TAKU from the long-press Quote menu). With no Task at work there is no row. A Task that needs the user, or that finished with a reply the user
 has not read (`unread`), leaves the row for a card in TAKU's stream. The decision card shows what it
 asked; a plain choice (`ask_user`, a single-choice runtime question) or a one-tap approval is
 answered there with the gateway's `answer` for that Task's own request, after which the card reads
@@ -79,7 +74,7 @@ secrets are answered on the Task's page. A finished Task's card (2-1 1725:2396) 
 the opening of its reply (`lastReplyText`); tapping it opens the Task, which marks it read and
 removes the card. The 2-1 preview image and follow-up suggestions are not drawn yet. On a Task's page the title row's left
 button depends on how it was opened (BUG-0062): from TAKU's own page (a Task card, a finished
-Task's card, Enter task on a pinned Task) it is a chevron back to TAKU; from the Task list or from
+Task's card, a pinned Task's capsule) it is a chevron back to TAKU; from the Task list or from
 outside the chat it stays the menu, which opens the sidebar and that list in one tap (Taku Bot is
 its first entry). Back still leaves the chat as before. The title is the Task's ("New task" until the runtime names
 it), the capsule row is hidden and the composer reads "Reply in this task...". The statuses come from `readSession {statusOnly:true}` of each followed thread,
