@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- HaiPro Suite canvas; the night variant is the Obsidian base. -->
+    <color name="hp_bg">#FFF6F6F3</color>
+    <color name="hp_icon_base">#FF0B0B0D</color>
+</resources>
