@@ -13,8 +13,8 @@ Original vectors exported from the Figma "Chat Polish" section
 | `botMessage.svg` | The 12 dp Chat glyph on Taku Bot's new-message badge (0-1 1725:2956) |
 | `unreadDot.svg` | The 8 dp Main/Brand unread dot of a Task row (0-1 1725:2976); keeps its own colour |
 | `stepEdit.svg` / `stepWeb.svg` / `stepPanel.svg` | The 14 dp step glyphs of a pinned Task capsule: Edit, Internet and Panels (1-0 1725:1991 / 1725:1997 / 1725:2003) |
-| `stepDone.svg` / `stepRunning.svg` | A Task plan's finished step (Check 1:3397 at 16 dp, its own 64 % stroke) and the running step's spinner ring (1-2 1725:2897) |
-| `reply.svg` | Reply at 16 dp on the expanded Task card's "Ask Taku" pill (1-1 1725:2782), Color=Dark |
+| `stepDone.svg` / `stepRunning.svg` | A Task plan's finished step (Check 1:3397 at 16 dp, its own 64 % stroke) and the running step's spinner ring (1-2 1725:2897); kept from the Figma set, not drawn since a capsule enters its Task directly |
+| `reply.svg` | Reply at 16 dp (1-1 1725:2782), Color=Dark; kept from the Figma set, not drawn since the expanded Task card's "Ask Taku" pill was removed |
 | `burgerTitle.svg` | The title row's 18 dp Burger ("Single Chat Flow" 1-0 1725:2042, side task 1725:5519): its 14 / 10 dp lines, 1.5 dp stroke |
 | `collapse.svg` | Expand and Collapse, Type=Collapse (1:3410) |
 | `camera.svg` | Camera (1482:2653) |
