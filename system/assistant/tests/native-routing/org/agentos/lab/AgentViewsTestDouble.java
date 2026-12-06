@@ -35,5 +35,6 @@ final class AgentViews {
     }
     static void replaceTurns(String id,JSONArray turns) {JSONObject thread=threads.get(id);if(thread!=null)thread.put("turns",turns);}
     static void remove(String id) {threads.remove(id);}
-    static void runtimeClosed() {threads.clear();try{events.reset();}catch(Exception failure){throw new AssertionError(failure);}}
+    static void runtimeClosed() {runtimeClosed(id->false);}
+    static void runtimeClosed(java.util.function.Predicate<String> keep) {threads.keySet().removeIf(id->!keep.test(id));try{events.reset();}catch(Exception failure){throw new AssertionError(failure);}}
 }

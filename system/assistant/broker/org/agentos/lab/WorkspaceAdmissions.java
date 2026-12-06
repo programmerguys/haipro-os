@@ -84,4 +84,13 @@ final class WorkspaceAdmissions {
     // Delivery uncertainty survives a native transport restart; only a reconciled
     // receipt may release its reservation.
     synchronized void clear(){pending.clear();sent.clear();realtime.clear();}
+    /**
+     * A native transport restart: clears the tickets of every conversation except those [keep] names
+     * (conversations of another runtime, which the restart did not touch).
+     */
+    synchronized void clear(java.util.function.Predicate<String> keep){
+        pending.removeIf(ticket->!keep.test(ticket.thread));
+        sent.values().removeIf(ticket->!keep.test(ticket.thread));
+        realtime.keySet().removeIf(thread->!keep.test(thread));
+    }
 }

@@ -39,6 +39,20 @@ final class AgyAcpPolicy {
  static final List<String> SIGN_IN_HOSTS=Arrays.asList("accounts.google.com");
  static final int MAX_CODE=4096;
 
+ // ---- Direct mode (Taku runs `agy acp` itself; no Magpie in the inference path) ----------------
+ /** The connection mode in which the main assistant talks to `agy acp` directly. */
+ static final String DIRECT_MODE="agy_acp";
+ /** agy's HOME in direct mode: a private profile, separate from Magpie's {@link #HOME}. */
+ static final String DIRECT_HOME="/data/local/agentos/acp/home";
+ /** The working directory every direct ACP session is opened in. */
+ static final String DIRECT_CWD="/data/local/agentos/work";
+
+ /**
+  * The only executables Taku starts as {@code agy}: the image's copy or the root-only development
+  * install. Anything else (PATH lookups, shell-writable locations, symlink tricks) is refused.
+  */
+ static boolean trustedBinary(String path){return SYSTEM_BINARY.equals(path)||DATA_BINARY.equals(path);}
+
  /** Throws when [provider]'s {@code acp} object must not reach the root-run Magpie. No acp: nothing to check. */
  static void requireSafe(JSONObject provider)throws IOException{
   if(!provider.has("acp"))return;

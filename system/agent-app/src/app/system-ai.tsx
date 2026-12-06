@@ -48,6 +48,7 @@ import { ModelRouting } from "../settings/ModelRouting";
 import { useChatAppearance } from "../chat/chatTheme";
 import { saveChatAppearance } from "../native/chatAppearance";
 import { useTakuFonts } from "../theme/useTakuFonts";
+import { accountsSummary, connectionChoices, connectionSummary, connectionWarnings, isAgy, showsMagpieStatus, type AssistantConnection } from "../model/assistantConnection";
 import { colors } from "../theme";
 
 type Model = {
@@ -83,7 +84,7 @@ type UsageRecord = {
   code?: string;
 };
 type Section = "connection" | "account" | "usage" | "jev";
-type Connection = { mode: string; model: string; models: Model[]; running: boolean; message: string; version: string };
+type Connection = AssistantConnection;
 type Account = { connected: boolean; type: string; planType: string; requiresOpenaiAuth: boolean };
 type Metric = { key: string; label: string; value: string | number | boolean };
 type Limits = { limits?: Metric[]; usage?: Metric[]; limitsError?: string; usageError?: string };
@@ -323,8 +324,11 @@ function FeatureIcon({ name, color }: { name: string; color: string }) {
   };
   return <Svg width={24} height={24} viewBox="0 0 24 24" {...common}>{paths[name]}</Svg>;
 }
-function ManagementDetails({ section, palette, accountText, onUpdated, onManagement, onSelectJev }: {
+function ManagementDetails({ section, palette, accountText, onUpdated, onManagement, onSelectJev, onOpenAccounts, assistantMode }: {
   section: Section;
+  /** The default connection; Gemini (direct) hides Codex and Magpie status. */
+  assistantMode?: string;
+  onOpenAccounts?: () => void;
   palette: Palette;
   accountText: AccountText;
   onUpdated: () => void;
@@ -356,7 +360,8 @@ function ManagementDetails({ section, palette, accountText, onUpdated, onManagem
           break;
         }
         case "usage": {
-          const value = await callAgent<Limits>("manageSystemAi", { operation: detailOperations[section] });
+          // Gemini (direct) has no Codex limits to read; its errors must not show here.
+          const value = isAgy(assistantMode) ? {} : await callAgent<Limits>("manageSystemAi", { operation: detailOperations[section] });
           if (active.current) setDetails({ section, value });
           break;
         }
@@ -373,7 +378,7 @@ function ManagementDetails({ section, palette, accountText, onUpdated, onManagem
       loading.current = false;
       if (active.current) setBusy(false);
     }
-  }, [section]);
+  }, [section, assistantMode]);
   useEffect(() => {
     active.current = true;
     // Read the owning service when this sheet opens or its native flow returns.
@@ -405,17 +410,19 @@ function ManagementDetails({ section, palette, accountText, onUpdated, onManagem
     {notice ? <Label color={palette.ink} size={14}>{notice}</Label> : null}
     {!details && !error ? <ActivityIndicator color={colors.brand} /> : null}
     {details?.section === "connection" ? <>
-      <Label color={palette.sub} size={14}>{details.value.message}</Label>
-      <Label color={palette.sub} size={13}>Magpie {details.value.version} · {details.value.running ? "Available" : "Unavailable"}</Label>
-      <Row palette={palette} title="ChatGPT subscription" sub="Use the connected ChatGPT account" trailing={details.value.mode === "openai" ? "✓" : ""}
-        onPress={() => { if (!busy) void change({ operation: "selectConnection", mode: "openai", model: "" }); }} />
-      {details.value.models.map((model) => <Row key={model.id} palette={palette} title={model.name || model.id} sub="Magpie model service"
-        trailing={details.value.mode === "magpie" && details.value.model === model.id ? "✓" : ""}
-        onPress={() => { if (!busy) void change({ operation: "selectConnection", mode: "magpie", model: model.id }); }} />)}
-      {!details.value.models.length ? <Label color={palette.sub} size={14}>No models are available. Add a service in Magpie, then refresh.</Label> : null}
-      {details.value.mode === "magpie" && !details.value.models.some((model) => model.id === details.value.model)
-        ? <Label color="#CC2A4A" size={14}>The selected model is unavailable. Your selection is preserved.</Label> : null}
-      <Label color={palette.sub} size={13}>The new connection applies to the next turn. Finish running and queued tasks before switching.</Label>
+      {showsMagpieStatus(details.value.mode) ? <>
+        <Label color={palette.sub} size={14}>{details.value.message}</Label>
+        <Label color={palette.sub} size={13}>Magpie {details.value.version} · {details.value.running ? "Available" : "Unavailable"}</Label>
+      </> : <Label color={palette.sub} size={14}>{connectionSummary(details.value.mode, details.value.model)} · runs agy acp on this phone</Label>}
+      {connectionChoices(details.value).map((choice) => <Row key={choice.key} palette={palette} title={choice.title} sub={choice.sub}
+        trailing={choice.selected ? "✓" : choice.select ? "" : "›"}
+        onPress={() => {
+          if (busy) return;
+          if (choice.select) void change({ operation: "selectConnection", mode: choice.select.mode, model: choice.select.model });
+          else onOpenAccounts?.();
+        }} />)}
+      {connectionWarnings(details.value).map((warning) => <Label key={warning} color={warning.startsWith("No models") ? palette.sub : "#CC2A4A"} size={14}>{warning}</Label>)}
+      <Label color={palette.sub} size={13}>The new connection applies to the next turn. Finish running and queued tasks before switching. Existing conversations keep the connection they started with.</Label>
       <Row palette={palette} title="Manage models and providers" onPress={onManagement} />
     </> : null}
     {section === "account" ? <>
@@ -430,7 +437,10 @@ function ManagementDetails({ section, palette, accountText, onUpdated, onManagem
       <View style={[styles.divider, { backgroundColor: palette.line }]} />
       <Row palette={palette} title="Manage Magpie services" sub="Manage provider credentials and model routing in the Magpie console" onPress={onManagement} />
     </> : null}
-    {details?.section === "usage" ? (["limits", "usage"] as const).map((kind) => <View key={kind} style={{ gap: 8 }}>
+    {details?.section === "usage" && isAgy(assistantMode) ? <Label color={palette.sub} size={14}>
+      The main assistant uses Gemini (Antigravity) directly. Its limits come from your Google subscription, so Codex account limits are not shown here.
+    </Label> : null}
+    {details?.section === "usage" && !isAgy(assistantMode) ? (["limits", "usage"] as const).map((kind) => <View key={kind} style={{ gap: 8 }}>
       <Label color={palette.ink} medium>{kind === "limits" ? "Account limits" : "Token usage"}</Label>
       {details.value[`${kind}Error`] ? <Label color="#CC2A4A" size={14}>{details.value[`${kind}Error`]}</Label>
         : details.value[kind]?.length ? details.value[kind]?.map((metric, index) => <View key={`${metric.label}-${index}`} style={{ paddingVertical: 8 }}>
@@ -716,7 +726,7 @@ export default function SystemAiScreen() {
         <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
           <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
             <View style={[styles.card, styles.page, { backgroundColor: palette.card }]}>
-              <ManagementDetails key="account" section="account" palette={palette} accountText={accountText}
+              <ManagementDetails key="account" section="account" palette={palette} accountText={accountText} assistantMode={data.assistantMode}
                 onUpdated={() => void refresh()} onManagement={() => void openManagement()} onSelectJev={() => undefined} />
             </View>
           </ScrollView>
@@ -799,6 +809,7 @@ export default function SystemAiScreen() {
                     f.scene === "assistant" && data.assistantMode !== "magpie"
                       ? data.assistantMode === "openai"
                         ? data.assistantModel ? `ChatGPT · ${data.assistantModel}` : t("chatGptSubscription")
+                        : isAgy(data.assistantMode) ? connectionSummary(data.assistantMode, data.assistantModel)
                         : featureGroup(data, f.scene, t)
                       : featureGroup(data, f.scene, t)
                   }
@@ -846,10 +857,10 @@ export default function SystemAiScreen() {
             </View>
             <View style={[styles.card, { backgroundColor: palette.card }]}>
               <Row palette={palette} title="Main assistant connection"
-                sub={data.assistantMode === "magpie" ? "Magpie model service" : data.assistantMode === "openai" ? "ChatGPT subscription" : "Connection status unavailable"}
+                sub={connectionSummary(data.assistantMode, isAgy(data.assistantMode) ? data.assistantModel : "")}
                 onPress={() => setSection("connection")} />
               <Row palette={palette} title="Accounts and model services"
-                sub={data.connected ? "Magpie connected · ChatGPT sign-in and API keys" : "Magpie unavailable · ChatGPT sign-in and API keys"}
+                sub={accountsSummary(data.assistantMode, data.connected)}
                 onPress={() => setSection("account")} />
               <Row palette={palette} title="Subscription limits and usage" sub="Read account limits and native token activity" onPress={() => setSection("usage")} />
               {data.providers.map((provider, index) => <View key={`${provider.name}-${index}`} style={styles.switchRow}>
@@ -1016,6 +1027,7 @@ export default function SystemAiScreen() {
             </View>
             <ScrollView>
               {sheetSection ? <ManagementDetails key={sheetSection} section={sheetSection} palette={palette} accountText={accountText} onUpdated={() => void refresh()}
+                assistantMode={data.assistantMode} onOpenAccounts={() => setSection("account")}
                 onManagement={() => void openManagement()} onSelectJev={() => { setSection(null); setScene("jev"); }} /> : null}
             </ScrollView>
           </View>

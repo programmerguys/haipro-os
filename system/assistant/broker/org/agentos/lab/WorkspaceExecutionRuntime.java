@@ -30,6 +30,7 @@ final class WorkspaceExecutionRuntime implements WorkspaceExecution.Backend {
     private JSONObject preflight(WorkspaceExecution.Request request,String target)throws Exception {
         SystemAi.requireEnabled();
         try (CleanupWork.Held bridgeHeld = NativeBridge.lock()){if(!AgentViews.threads.containsKey(target))throw new IOException("SCREEN_THREAD_NOT_LOADED");}
+        if(AgyWorkspace.owns(target))return AgyWorkspace.preflight(target);
         NativeBridge.Call call=new NativeBridge.Call("taku/workspacePreflight",new JSONObject()
                 .put("threadId",target).put("image",request.action.equals("returnAndResume")));
         if(!NativeBridge.enqueue(call))throw new IOException("WORKSPACE_RUNTIME_BUSY");
@@ -62,7 +63,9 @@ final class WorkspaceExecutionRuntime implements WorkspaceExecution.Backend {
         // Codex takes no app-server input for a sub-agent, so giving its screen back is relayed to
         // the session that spawned it (into its running turn, else a new one); that session wakes
         // the same sub-agent inside Codex.
-        JSONObject sub=request.action.equals("returnAndResume")?subAgent(request.thread):null;
+        // A direct agy conversation has no Codex sub-agents and is never looked up in Codex.
+        boolean agy=AgyWorkspace.owns(request.thread);
+        JSONObject sub=request.action.equals("returnAndResume")&&!agy?subAgent(request.thread):null;
         String target=sub==null?request.thread:sub.getString("parent");
         // Check the model before changing the human's control ownership.
         JSONObject model=preflight(request,target);
@@ -195,6 +198,7 @@ final class WorkspaceExecutionRuntime implements WorkspaceExecution.Backend {
         };
         // The native event-loop repeats this guard immediately before the write.
         requireRevision(request,prepared.controlRevision);
+        if(AgyWorkspace.owns(target))return AgyWorkspace.dispatch(call.workspaceRequestId,prepared.params,call.workspaceHandback,call.workspaceGuard);
         if(!NativeBridge.enqueue(call))throw new IOException("WORKSPACE_RUNTIME_BUSY");
         return new WorkspaceExecution.Dispatch(){
             public CompletableFuture<JSONObject> result(){return call.result;}

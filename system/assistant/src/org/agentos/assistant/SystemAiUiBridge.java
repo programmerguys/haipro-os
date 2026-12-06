@@ -52,9 +52,12 @@ final class SystemAiUiBridge {
                           .put("name", p.optString("name", p.optString("preset", "Model service")))
                           .put("configured", !p.optString("credentialRef").isEmpty()));
         }
-        String assistantMode = "unknown";
+        // One snapshot of the connection (mode + model, no Magpie catalog request) serves the whole overview.
+        String assistantMode = "unknown", connectionModel = "";
         try {
-          assistantMode = ComposerOptions.readConnection(c).optString("mode", "unknown");
+          JSONObject connection = ComposerOptions.readConnectionSettings(c);
+          assistantMode = connection.optString("mode", "unknown");
+          connectionModel = connection.optString("model");
         } catch (Exception ignored) {
         }
         if ("openai".equals(assistantMode)) refreshAssistantModel(c);
@@ -66,7 +69,7 @@ final class SystemAiUiBridge {
         } catch (Exception ignored) {
         }
         return new JSONObject()
-            .put("assistantModel", "openai".equals(assistantMode) ? assistantModel : "")
+            .put("assistantModel", "openai".equals(assistantMode) ? assistantModel : "agy_acp".equals(assistantMode) ? connectionModel : "")
             .put("enabled", state.optBoolean("enabled"))
             .put("assistScreenshotsEnabled", Settings.Secure.getInt(c.getContentResolver(), ASSIST_SCREENSHOTS, 1) != 0)
             .put("apps", apps(c, state.getJSONObject("apps")))
@@ -384,7 +387,7 @@ final class SystemAiUiBridge {
       case "selectConnection": {
         fields(input, "mode", "model");
         String mode = string(input, "mode"), model = string(input, "model");
-        if (!(mode.equals("openai") && model.isEmpty() || mode.equals("magpie") && !model.isEmpty()))
+        if (!(mode.equals("openai") && model.isEmpty() || (mode.equals("magpie") || mode.equals("agy_acp")) && !model.isEmpty()))
           throw new IOException("INVALID_CONNECTION");
         return ComposerOptions.switchConnection(c, mode, model);
       }
@@ -548,7 +551,7 @@ final class SystemAiUiBridge {
     if (!scene.equals("assistant"))
       return;
     JSONObject connection =
-        NativeClient.exchange(new JSONObject().put("op", "modelConnection").put("action", "read"));
+        NativeClient.exchange(new JSONObject().put("op", "modelConnection").put("action", "settings"));
     if (!"magpie".equals(connection.optString("mode")))
       throw new IOException("ASSISTANT_MODE_NOT_MAGPIE");
   }

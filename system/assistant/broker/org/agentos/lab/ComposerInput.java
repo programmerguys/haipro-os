@@ -199,22 +199,72 @@ public final class ComposerInput {
         }
     }
 
+    /** Where the composer stores the files the user attached. */
+    static final File ATTACHMENTS = new File("/data/user/0/org.agentos.assistant/files/composer-attachments");
+    static final long MAX_ATTACHMENT_BYTES = 20_000_000;
+
+    /**
+     * The one trusted-path check every composer file goes through (attachments and the opted-in
+     * screenshot): [path] resolved canonically (symlinks followed to their real target) must be a
+     * readable regular file of at most [max] bytes directly inside [directory], itself resolved
+     * canonically. A link pointing outside the trusted directory therefore never passes. Null otherwise.
+     */
+    static File trustedFile(File directory, String path, long max) {
+        if (directory == null || path == null || path.isEmpty()) return null;
+        try {
+            File root = directory.getCanonicalFile();
+            File file = new File(path).getCanonicalFile();
+            if (!root.equals(file.getParentFile()) || !file.isFile() || !file.canRead() || file.length() > max) return null;
+            return file;
+        } catch (IOException unresolvable) {
+            return null;
+        }
+    }
+
+    /**
+     * The opted-in screenshot's canonical path, or null: the {@code context.png} the assistant wrote in
+     * [taskDirectory], which must itself be a direct child of [tasksRoot] (both resolved canonically).
+     */
+    public static String trustedScreenshot(File tasksRoot, File taskDirectory, String path) {
+        if (tasksRoot == null || taskDirectory == null) return null;
+        try {
+            File task = taskDirectory.getCanonicalFile();
+            if (!tasksRoot.getCanonicalFile().equals(task.getParentFile())) return null;
+            File file = trustedFile(task, path, MAX_ATTACHMENT_BYTES);
+            return file != null && file.getName().equals("context.png") ? file.getPath() : null;
+        } catch (IOException unresolvable) {
+            return null;
+        }
+    }
+
+    /** Attachments for the direct agy lane (no menu-scan context): the same trusted-path check. */
+    public static void appendAttachments(JSONArray input, JSONArray attachments) throws Exception {
+        appendAttachments(input, attachments, ATTACHMENTS);
+    }
+
+    static void appendAttachments(JSONArray input, JSONArray attachments, File directory) throws Exception {
+        if (attachments == null) return;
+        turnParams(directory, "", "", input, attachments, false);
+    }
+
     /** Materialize the selected files and their model-only context from the same frozen attachment list. */
     public static JSONObject turnParams(File filesDir, String thread, String text, JSONArray input, JSONArray attachments) throws Exception {
+        return turnParams(new File(filesDir, "composer-attachments"), thread, text, input, attachments, true);
+    }
+
+    private static JSONObject turnParams(File directory, String thread, String text, JSONArray input, JSONArray attachments, boolean menuContext) throws Exception {
         JSONObject params = new JSONObject().put("threadId", thread).put("input", input);
         if (attachments == null || attachments.length() == 0) return params;
         if (attachments.length() > 8) throw new IOException("ATTACHMENT_LIMIT");
-        File root = new File(filesDir, "composer-attachments").getCanonicalFile();
         JSONObject context = new JSONObject();
         for (int index = 0; index < attachments.length(); index++) {
             JSONObject item = attachments.getJSONObject(index);
-            File file = new File(item.getString("path")).getCanonicalFile();
-            if (!root.equals(file.getParentFile()) || !file.isFile() || !file.canRead() || file.length() > 20_000_000)
-                throw new IOException("ATTACHMENT_UNAVAILABLE");
+            File file = trustedFile(directory, item.getString("path"), MAX_ATTACHMENT_BYTES);
+            if (file == null) throw new IOException("ATTACHMENT_UNAVAILABLE");
             boolean image = item.optString("mime").startsWith("image/");
             input.put(image ? new JSONObject().put("type", "localImage").put("path", file.getPath())
                     : new JSONObject().put("type", "text").put("text", "User-selected attachment: " + item.getString("name") + "\nLocal path: " + file.getPath()));
-            JSONObject scan = item.optJSONObject("menuContext");
+            JSONObject scan = menuContext ? item.optJSONObject("menuContext") : null;
             if (image && scan != null) context.put("taku-menu-photo-" + (index + 1),
                     new JSONObject().put("kind", "untrusted").put("value", scan.toString()));
         }

@@ -244,7 +244,7 @@ internal object ComposerOptions {
     @JvmStatic
     @Throws(Exception::class)
     fun switchConnection(context: Context, mode: String, model: String): JSONObject = synchronized(connectionLock) {
-        if (mode !in setOf("openai", "magpie") || (mode == "magpie") != model.isNotBlank() || model.length > 256)
+        if (mode !in setOf("openai", "magpie", "agy_acp") || (mode != "openai") != model.isNotBlank() || model.length > 256)
             invalid()
         synchronized(monitor) {
             // Broker changes mode before select returns. Exclude send reservation throughout
@@ -270,6 +270,15 @@ internal object ComposerOptions {
             connectionUncertain = false
             state
         }
+    }
+
+    /** The connection's mode and model without the Magpie catalog: one cheap snapshot for overview screens. */
+    @JvmStatic
+    @Throws(Exception::class)
+    fun readConnectionSettings(context: Context): JSONObject = synchronized(connectionLock) {
+        val state = NativeClient.exchange(JSONObject().put("op", "modelConnection").put("action", "settings"))
+        syncConnection(context, state, resetModel = false)
+        state
     }
 
     private fun syncConnection(context: Context, state: JSONObject, resetModel: Boolean) = synchronized(monitor) {
@@ -299,7 +308,7 @@ internal object ComposerOptions {
             }
             editor.putString("modelSettings.$previous", saved.toString())
         }
-        if (mode == "magpie") {
+        if (mode == "magpie" || mode == "agy_acp") {
             editor.putString("model", state.getString("model").takeUnless(String::isEmpty))
                 .remove("effort").remove("serviceTier")
         }

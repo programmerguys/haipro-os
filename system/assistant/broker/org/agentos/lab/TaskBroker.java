@@ -265,6 +265,8 @@ public final class TaskBroker {
         ProactiveEvents.install(new File(ROOT, "events"), TASKS, TaskBroker::notifyUser);
         HaiproControl.install(new File(ROOT, "haipro"));
         recoverInterrupted();
+        // Direct agy turns the previous broker left in progress end as interrupted (no dangling inProgress).
+        AgyAcpChat.restoreViews();
         retirePanelCapabilities();
         AccountBridge.start();
         NativeBridge.start();
@@ -356,12 +358,37 @@ public final class TaskBroker {
         }
     }
 
+    /** The task message when conversation ownership (agy-acp/sessions.json) cannot be read. */
+    static String ownershipUnreadable() {
+        return "This conversation's runtime record could not be read, so it was not sent to any model. Nothing was changed; the record is kept for recovery.";
+    }
+
     static void run(File dir) throws Exception {
         JSONObject r = new JSONObject(read(new File(dir, "request.json")));
         if ("agent_control".equals(r.optString("kind"))) {
             CodexAppServer.control(dir, r);
             return;
         }
+        // A conversation keeps the runtime it was created with: agy-owned chats never reach Codex.
+        if (r.has("conversationId")) {
+            String owner;
+            try { owner = NativeBridge.agySessions.runtime(r.optString("conversationId")); }
+            catch (IOException unreadable) {
+                // Ownership unknown: never guess Codex for what may be an agy conversation.
+                state(dir, r, "failed", ownershipUnreadable());
+                CodexAppServer.writePanelCompletion(dir, r, "failed");
+                write(new File(dir, "done"), "failed");
+                notifyUser(r.getString("id"));
+                return;
+            }
+            if (AgyAcpSessions.AGY.equals(owner)) {
+                AgyAcpChat.run(dir, r);
+                notifyUser(r.getString("id"));
+                return;
+            }
+        }
+        // The composer's catalog follows the default connection; a Codex chat never receives an agy model.
+        if (r.has("conversationId") && ModelConnection.agyDefault()) { r.remove("model"); r.remove("effort"); }
         if (new File(dir, "cancel").exists()) {
             state(dir, r, "cancelled", "Cancelled before execution.");
             CodexAppServer.writePanelCompletion(dir, r, "cancelled");

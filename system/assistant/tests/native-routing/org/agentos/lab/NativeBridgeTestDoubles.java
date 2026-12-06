@@ -73,7 +73,13 @@ final class ModelConnection {
     static JSONArray catalog() { throw new AssertionError("Model catalog is outside this routing test"); }
     static JSONArray publicModels(JSONArray catalog) { throw new AssertionError("Model catalog is outside this routing test"); }
     static boolean local() {return false;}
-    static java.util.List<String> command() {return java.util.List.of(System.getProperty("java.home")+"/bin/java","-cp",System.getProperty("java.class.path"),"org.agentos.lab.CodexTaskOwnershipTest","runtime");}
+    static volatile boolean agyDefault;
+    static boolean agyDefault() {return agyDefault;}
+    static String mode() {return agyDefault?"agy_acp":"openai";}
+    /** Set by tests that need Codex to fail to start. */
+    static volatile java.util.List<String> commandOverride;
+    static java.util.List<String> command() {if(commandOverride!=null)return commandOverride;return java.util.List.of(System.getProperty("java.home")+"/bin/java","-cp",System.getProperty("java.class.path"),"org.agentos.lab.CodexTaskOwnershipTest","runtime");}
+    static String codexModel() {return "host-model";}
     static JSONObject settings() {return new JSONObject().put("model","host-model");}
     static JSONObject read() {return new JSONObject();}
     static JSONObject control(JSONObject input) {return new JSONObject();}
@@ -164,6 +170,12 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         codexGone.incrementAndGet();
         return null;
     }
+    /** The sessions the last codexGone(keep) was told to leave alone. */
+    volatile java.util.function.Predicate<String> lastKeep;
+    Thread codexGone(java.util.function.Predicate<String> keep) {
+        lastKeep = keep;
+        return codexGone();
+    }
     record ParentNote(String parent, String text) {}
     /** What a refused turn of each closed sub-agent tells its parent. */
     final java.util.Map<String, ParentNote> closed = new java.util.concurrent.ConcurrentHashMap<>();
@@ -231,6 +243,7 @@ final class HarnessContext {
     static JSONObject read(String thread) {return new JSONObject();}
 }
 final class AgentAccount {
+    static void agyDirect(boolean ready, String message) {}
     static boolean refreshRequested;
     static void event(JSONObject event) {}
     static void gateway(boolean ready,String message) {}

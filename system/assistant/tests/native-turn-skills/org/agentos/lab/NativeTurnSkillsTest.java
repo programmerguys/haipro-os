@@ -312,6 +312,103 @@ public final class NativeTurnSkillsTest {
             }
         }
     }
+    /**
+     * The direct agy lane shares HarnessContext: the same background and context updates, delivered
+     * by an Injector that collects them for session/prompt. Receipts name that transport; a fresh ACP
+     * session gets everything again; an undelivered prompt is rolled back and resent.
+     */
+    private static void agyPromptInjection() throws Exception {
+        try (Rig rig = new Rig(false, "")) {
+            String thread = UUID.randomUUID().toString();
+            List<String> sent = new ArrayList<>();
+            HarnessContext.Injector prompt = new HarnessContext.Injector() {
+                public String transport() { return "session/prompt"; }
+                public void inject(String target, String message) { check(target.equals(thread), "injected into its own conversation"); sent.add(message); }
+            };
+            JSONObject request = new JSONObject().put("conversationId", thread).put("replyMode", "primary").put("prompt", "hello");
+            HarnessContext.prepare(prompt, thread, request);
+            check(sent.size() == 2 && sent.get(0).contains("kind=\"existing-thread-background\"") && sent.get(1).contains("kind=\"context-update\""),
+                    "a new agy conversation gets the shared background, then the full context: " + sent.size());
+            check(sent.get(0).contains(HarnessStore.hash(V2)) || sent.get(0).contains(NAME), "the background carries the same skill catalog Codex gets");
+            check(rig.requests("thread/inject_items").isEmpty(), "nothing went to Codex");
+            boolean transported = false;
+            JSONArray receipts = HarnessContext.store().events(thread);
+            for (int i = 0; i < receipts.length(); i++) transported |= "session/prompt".equals(receipts.getJSONObject(i).optString("transport"));
+            check(transported, "receipts record the session/prompt transport");
+
+            sent.clear();
+            HarnessContext.prepare(prompt, thread, request);
+            check(sent.isEmpty(), "unchanged context is not sent again");
+
+            JSONObject before = HarnessContext.delivered(thread);
+            check(before.has("base") && before.has("current"), "what the agent holds is known");
+            HarnessContext.forgetDelivered(thread);
+            HarnessContext.prepare(prompt, thread, request);
+            check(sent.size() == 2 && sent.get(0).contains("existing-thread-background"), "a fresh ACP session gets background and context again");
+
+            // A prompt that never reached the agent: rolled back, then resent with the next turn.
+            JSONObject delivered = HarnessContext.delivered(thread);
+            sent.clear();
+            HarnessContext.restoreDelivered(thread, new JSONObject().put("base", delivered.getString("base")).put("prefixHash", delivered.getString("prefixHash")));
+            HarnessContext.prepare(prompt, thread, request);
+            check(sent.size() == 1 && sent.get(0).contains("context-update"), "rolled-back context is sent again (background kept)");
+            int revision = HarnessContext.store().state(thread).getInt("revision");
+            check(revision >= 4, "revisions keep counting up: " + revision);
+            check(HarnessContext.read(thread, "Antigravity CLI (agy acp)").getString("runtime").startsWith("Antigravity"), "inspect names the agy runtime");
+        }
+    }
+    /**
+     * The agy lane's receipts are confirmed only after session/prompt was written: a broker that dies
+     * before that (the deferred delivery is lost with it) leaves the conversation's state unchanged, so
+     * the next turn sends the same context again instead of skipping it.
+     */
+    private static void agyDeferredReceipts() throws Exception {
+        try (Rig rig = new Rig(false, "")) {
+            String thread = UUID.randomUUID().toString();
+            List<String> sent = new ArrayList<>();
+            HarnessContext.Injector prompt = new HarnessContext.Injector() {
+                public String transport() { return "session/prompt"; }
+                public void inject(String target, String message) { sent.add(message); }
+                @Override public boolean deferred() { return true; }
+            };
+            JSONObject request = new JSONObject().put("conversationId", thread).put("replyMode", "primary").put("prompt", "hello");
+            JSONObject before = HarnessContext.store().state(thread);
+            int receiptsBefore = HarnessContext.store().events(thread).length();
+            HarnessContext.prepare(prompt, thread, request);
+            check(sent.size() == 2 && HarnessContext.deferredPending(thread), "background and context prepared, delivery pending");
+            check(HarnessContext.store().events(thread).length() == receiptsBefore, "nothing is recorded before the prompt is written");
+            check(HarnessStore.canonical(HarnessContext.store().state(thread)).equals(HarnessStore.canonical(before)), "the delivery state is unchanged before the write");
+
+            // The broker dies before session/prompt was written: the pending delivery is lost with it.
+            HarnessContext.discardDeferred(thread);
+            List<String> first = new ArrayList<>(sent);
+            sent.clear();
+            HarnessContext.prepare(prompt, thread, request);
+            check(sent.size() == 2 && sent.get(0).contains("existing-thread-background") && sent.get(1).contains("context-update"),
+                    "the next turn sends the whole context again (no skipped increment)");
+            check(first.get(1).contains("revision=\"2\"") && sent.get(1).contains("revision=\"2\""), "with the same revision as the lost attempt");
+
+            HarnessContext.confirmDeferred(thread);
+            check(!HarnessContext.deferredPending(thread), "confirmed once written");
+            JSONArray receipts = HarnessContext.store().events(thread);
+            int planned = 0, confirmed = 0;
+            String lastPlanned = "";
+            boolean linked = true;
+            for (int i = 0; i < receipts.length(); i++) {
+                JSONObject r = receipts.getJSONObject(i);
+                if ("planned".equals(r.optString("phase"))) { planned++; lastPlanned = r.getString("receiptHash"); }
+                if ("confirmed".equals(r.optString("phase"))) { confirmed++; linked &= lastPlanned.equals(r.optString("plannedReceipt")); }
+            }
+            check(planned == 2 && confirmed == 2 && linked, "each confirmation follows and names its plan: " + planned + "/" + confirmed);
+            JSONObject state = HarnessContext.store().state(thread);
+            check(state.has("base") && state.has("current") && state.getInt("revision") == 2 && !state.has("pending"), "delivery state published: " + state);
+
+            sent.clear();
+            HarnessContext.prepare(prompt, thread, request);
+            check(sent.isEmpty(), "unchanged context is not sent again after a confirmed delivery");
+            HarnessContext.discardDeferred(thread);
+        }
+    }
     public static void main(String[] args) throws Exception {
         if (args.length > 0 && args[0].equals("--runtime")) { runtime(new File(args[1])); return; }
         File original = AgentSkills.HOME;
@@ -327,6 +424,8 @@ public final class NativeTurnSkillsTest {
             }
             concurrentPreparation();
             legacyEntrypoints();
+            agyPromptInjection();
+            agyDeferredReceipts();
             System.out.println("NativeTurnSkillsTest: " + checks + " checks passed (real native/context/skill code; device and RPC fixtures)");
         } finally { skillsHome(original); }
     }

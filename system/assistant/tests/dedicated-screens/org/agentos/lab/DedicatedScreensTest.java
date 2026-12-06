@@ -2728,6 +2728,22 @@ public final class DedicatedScreensTest {
         rejects("WORKSPACE_EXECUTION_RESERVED",()->admissions.queue("turn/start",session(1),request));
     }
 
+    /** A Codex restart clears only Codex conversations' tickets: an agy hand-back ticket in flight survives. */
+    static void admissionsClearKeepsOtherRuntime()throws Exception {
+        Rig rig=new Rig();DedicatedScreens registry=rig.screens;
+        rig.request(1,"A","test.app1");
+        WorkspaceAdmissions admissions=new WorkspaceAdmissions(()->registry);
+        WorkspaceAdmissions.Ticket codex=admissions.queue("turn/start",session(1));admissions.beforeSend(21,codex);
+        WorkspaceAdmissions.Ticket agy=admissions.queue("turn/start",session(2));agy.handback=true;admissions.beforeSend(-1,agy);
+        check(admissions.pending(session(1))==1&&admissions.pending(session(2))==1,"both tickets in flight");
+        admissions.clear(thread->thread.equals(session(2)));
+        check(admissions.pending(session(1))==0,"the restarted runtime's ticket is cleared");
+        check(admissions.pending(session(2))==1,"the other runtime's hand-back ticket is kept");
+        admissions.response(-1,false);
+        check(admissions.pending(session(2))==0,"the kept ticket still resolves by its own receipt");
+        admissions.clear();
+    }
+
     /** A screen tool's step that fails without touching the screen. */
     static JSONObject failingStep(PhoneExecutionScreens.Screen screen) throws Exception {
         throw new IOException("NO_SUCH_BUTTON");
@@ -2998,6 +3014,7 @@ public final class DedicatedScreensTest {
         unconfirmedExplicitScreenStop();
         admissionFences();
         workspaceReservations();
+        admissionsClearKeepsOtherRuntime();
         screenLost();
         codexGone();
         subAgents();

@@ -66,7 +66,7 @@ internal object AssistantAccounts {
             val ref = if (input.has("ref")) input.getString("ref") else ""
             saveKey(secret(input, "key", extras), id, ref)
         }
-        // Gemini through Magpie's agy provider; see AgyGemini in the broker.
+        // Gemini through Taku's own `agy acp` (no Magpie); see AgyGemini in the broker.
         "accounts/agyRead" -> { PanelProtocol.exact(input, emptySet()); agy(JSONObject().put("action", "read"), challenge) }
         "accounts/agyRefresh" -> { PanelProtocol.exact(input, emptySet()); agy(JSONObject().put("action", "refresh"), challenge) }
         "accounts/agySignIn" -> { PanelProtocol.exact(input, emptySet()); agy(JSONObject().put("action", "signIn"), challenge) }
@@ -86,9 +86,8 @@ internal object AssistantAccounts {
     }
 
     /** Known failure codes of the broker's agyGemini op; anything else is reported generically. */
-    private val agyErrors = setOf("AGY_NOT_INSTALLED", "AGY_SIGN_IN_REQUIRED", "AGY_STATUS_CHECKING", "AGY_UNAVAILABLE",
-        "AGY_MODEL_UNAVAILABLE", "MAGPIE_AGY_UNSUPPORTED", "SIGN_IN_NOT_PENDING", "SECRET_EMPTY", "INVALID_CREDENTIAL",
-        "INVALID_ARGUMENT", "SETTINGS_CHANGED")
+    private val agyErrors = setOf("AGY_NOT_INSTALLED", "AGY_BINARY_UNTRUSTED", "AGY_SIGN_IN_REQUIRED", "AGY_STATUS_CHECKING", "AGY_UNAVAILABLE",
+        "AGY_MODEL_UNAVAILABLE", "SIGN_IN_NOT_PENDING", "SECRET_EMPTY", "INVALID_CREDENTIAL", "INVALID_ARGUMENT")
 
     /**
      * The Gemini (agy) view. While a sign-in waits for its code, a caller allowed the [challenge]

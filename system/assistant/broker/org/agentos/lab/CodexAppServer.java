@@ -9,7 +9,7 @@ import java.util.concurrent.*;
 import java.util.function.LongSupplier;
 
 /** Version-pinned stdio client; owned by TaskBroker, never a second scheduler. */
-public final class CodexAppServer implements AutoCloseable {
+public final class CodexAppServer implements AutoCloseable, NativeBridge.Replies {
     private static final int MAX_MESSAGE_CHARS = 8 * 1024 * 1024;
     private static final String MESSAGE_TOO_LARGE = "A single assistant message exceeds the safety limit of 8 Mi characters";
     private static final String INLINE_IMAGE_PREFIX = "data:image/";
@@ -401,7 +401,7 @@ public final class CodexAppServer implements AutoCloseable {
         if (!signedIn()) throw new IOException("WORKSPACE_MODEL_DISCONNECTED");
         String thread = params.getString("threadId");
         String selected = threadModels.getOrDefault(thread,
-                magpie ? ModelConnection.settings().optString("model") : defaultModel);
+                magpie ? ModelConnection.codexModel() : defaultModel);
         JSONArray models = call("model/list", new JSONObject().put("limit", 100)).getJSONArray("data");
         JSONObject chosen = null;
         for (int i = 0; i < models.length(); i++) {
@@ -434,7 +434,7 @@ public final class CodexAppServer implements AutoCloseable {
         if (method.equals("thread/start") || method.equals("thread/resume") || method.equals("thread/fork")) {
             params.put("modelProvider", magpie ? "magpie" : "openai");
             if (!params.has("model")) {
-                if (magpie) defaultModel = ModelConnection.settings().getString("model");
+                if (magpie) defaultModel = ModelConnection.codexModel();
                 else if (defaultModel == null) {
                         JSONArray models = call("model/list", new JSONObject().put("limit", 100)).getJSONArray("data");
                         for (int i = 0; i < models.length(); i++)
@@ -495,17 +495,25 @@ public final class CodexAppServer implements AutoCloseable {
             threadModels.put(params.getString("threadId"), params.getString("model"));
     }
 
-    void nativeReject(Object id) throws Exception {
+    public void nativeReject(Object id) throws Exception {
         send(new JSONObject().put("id",id).put("error",new JSONObject().put("code",-32800).put("message","User cancelled native request")));
     }
 
-    void nativeReply(Object id, JSONObject result) throws Exception {
+    public void nativeReply(Object id, JSONObject result) throws Exception {
         send(new JSONObject().put("id", id).put("result", result));
     }
 
     JSONObject call(String method, JSONObject params) throws Exception {
         return awaitResponse(method, params, request(method, params));
     }
+
+    /** [call] with its own answer budget (the default is 30 s). */
+    JSONObject call(String method, JSONObject params, long timeoutMillis) throws Exception {
+        return awaitResponse(method, params, request(method, params), timeoutMillis);
+    }
+
+    /** Whether this Codex process is up (started and not closed); says nothing about it answering. */
+    boolean running() { return !closed && process.isAlive(); }
 
     private JSONObject startTaskTurn(File directory, JSONObject task, JSONObject params) throws Exception {
         int id = request("turn/start", params);
@@ -519,9 +527,13 @@ public final class CodexAppServer implements AutoCloseable {
     }
 
     private JSONObject awaitResponse(String method, JSONObject params, int id) throws Exception {
+        return awaitResponse(method, params, id, TimeUnit.SECONDS.toMillis(30));
+    }
+
+    private JSONObject awaitResponse(String method, JSONObject params, int id, long timeoutMillis) throws Exception {
         legacyPending.add(id);
         try {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
         while (!responses.containsKey(id)) {
             pump(Math.max(1, TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())));
             if (System.nanoTime() > deadline) throw new IOException("Assistant connection timed out: " + method);
@@ -560,15 +572,22 @@ public final class CodexAppServer implements AutoCloseable {
         send(new JSONObject().put("method", "initialized"));
     }
 
+    /**
+     * Whether Codex itself can run (for its own conversations). In {@code agy_acp} the account shown is
+     * the agy profile's: it is published first, from the agy lane alone, and Codex's own answer never
+     * replaces it, so a slow or failing Codex cannot hold back or overwrite the Gemini status.
+     */
     boolean signedIn() throws Exception {
+        boolean agy = ModelConnection.agyDefault();
+        if (agy) AgyAcpChat.publishAccount();
         if (magpie) {
             JSONObject state = ModelConnection.read();
             boolean ready = state.optBoolean("running") && state.getJSONArray("models").length() > 0;
-            AgentAccount.gateway(ready, state.optString("message"));
+            if (!agy) AgentAccount.gateway(ready, state.optString("message"));
             return ready;
         }
         JSONObject account = call("account/read", new JSONObject().put("refreshToken", false));
-        AgentAccount.read(account);
+        if (!agy) AgentAccount.read(account);
         return !account.isNull("account");
     }
 
@@ -657,7 +676,8 @@ public final class CodexAppServer implements AutoCloseable {
 
     static CodexAppServer shared() throws Exception {
         if (shared == null) {
-            AgentViews.runtimeClosed();
+            // A Codex (re)start never touches direct agy conversations, which may be mid-turn.
+            AgentViews.runtimeClosed(NativeBridge::agyOrUnknown);
             File diagnostics = new File(TaskBroker.ROOT, "agent-view");
             diagnostics.mkdirs();
             shared =
@@ -715,10 +735,24 @@ public final class CodexAppServer implements AutoCloseable {
     static void control(File directory, JSONObject request) throws Exception {
         JSONObject answer = new JSONObject();
         try {
-            CodexAppServer server = shared();
+            // New conversations follow the default connection; agy-owned ones never ask Codex.
+            JSONObject agy = AgyAcpChat.control(request.getString("method"), request.optJSONObject("params"));
+            if (agy != null) {
+                answer.put("ok", true).put("result", agy);
+                TaskBroker.write(new File(directory, "response.json"), answer.toString());
+                TaskBroker.write(new File(directory, "done"), "control");
+                return;
+            }
             String method = request.getString("method");
             JSONObject params = request.optJSONObject("params");
             if (params == null) params = new JSONObject();
+            if ("thread/list".equals(method)) {
+                answer.put("ok", true).put("result", listThreads());
+                TaskBroker.write(new File(directory, "response.json"), answer.toString());
+                TaskBroker.write(new File(directory, "done"), "control");
+                return;
+            }
+            CodexAppServer server = shared();
             JSONObject result;
             if (method.startsWith("skills/")) {
                 boolean active = currentRequest != null;
@@ -756,22 +790,6 @@ public final class CodexAppServer implements AutoCloseable {
                 HarnessContext.started(result.getJSONObject("thread").getString("id"), seed);
                 AgentViews.save(result.getJSONObject("thread"));
                 server.freshThreads.put(result.getJSONObject("thread").getString("id"), result);
-            } else if ("thread/list".equals(method)) {
-                result =
-                        server.call(
-                                method,
-                                new JSONObject()
-                                        .put("cwd", "/data/local/agentos/work")
-                                        .put("limit", 100)
-                                        .put("sourceKinds", new JSONArray()));
-                JSONArray data = result.getJSONArray("data");
-                for (int i = 0; i < data.length(); i++) {
-                    JSONObject row = data.getJSONObject(i);
-                    if (!AgentViews.threads.containsKey(row.getString("id"))) AgentViews.saveMetadata(row);
-                }
-                AgentViews.index();
-                result = new JSONObject(TaskBroker.read(new File(AgentViews.ROOT, "threads.json")));
-                SessionRemovalRuntime.filter(result);
             } else if ("thread/activity/markRead".equals(method)) {
                 String id = params.getString("threadId");
                 if (!id.matches("[a-f0-9-]{36}")) throw new IOException("Invalid conversation identifier");
@@ -833,6 +851,43 @@ public final class CodexAppServer implements AutoCloseable {
         TaskBroker.write(new File(directory, "done"), "control");
     }
 
+    /** How long a running Codex may take to list its rows in {@code agy_acp} (tests shorten it). */
+    static long AGY_LIST_CODEX_MILLIS = 2_000;
+
+    /**
+     * The conversation list: Codex's rows merged into the saved projection, plus agy conversations.
+     *
+     * <p>In {@code agy_acp} listing never waits on Codex: a Codex that is not already running is not
+     * started for it (a cold start alone may take up to 30 s, past the app's 40 s budget), and a running
+     * one gets {@link #AGY_LIST_CODEX_MILLIS} to answer. Otherwise Codex's rows stay as last saved; the
+     * persisted agy conversations are still listed and no Codex error reaches the agy screen.
+     */
+    static JSONObject listThreads() throws Exception {
+        boolean agy = ModelConnection.agyDefault();
+        try {
+            CodexAppServer server = shared;
+            if (agy && (server == null || !server.running())) throw new IOException("codex not running");
+            JSONObject params = new JSONObject()
+                    .put("cwd", "/data/local/agentos/work")
+                    .put("limit", 100)
+                    .put("sourceKinds", new JSONArray());
+            JSONObject listed = agy ? server.call("thread/list", params, AGY_LIST_CODEX_MILLIS) : shared().call("thread/list", params);
+            JSONArray data = listed.getJSONArray("data");
+            for (int i = 0; i < data.length(); i++) {
+                JSONObject row = data.getJSONObject(i);
+                if (!AgentViews.threads.containsKey(row.getString("id"))) AgentViews.saveMetadata(row);
+            }
+        } catch (Exception codexUnavailable) {
+            if (!agy) throw codexUnavailable;
+            System.err.println("thread/list without Codex: " + codexUnavailable.getClass().getSimpleName());
+        }
+        AgyAcpChat.restoreViews();
+        AgentViews.index();
+        JSONObject result = new JSONObject(TaskBroker.read(new File(AgentViews.ROOT, "threads.json")));
+        SessionRemovalRuntime.filter(result);
+        return result;
+    }
+
     private static JSONObject accountControl(
             CodexAppServer server, String method, JSONObject params) throws Exception {
         try {
@@ -864,6 +919,11 @@ public final class CodexAppServer implements AutoCloseable {
 
     static void tick() throws Exception {
         NativeBridge.tick();
+        // The agy account view needs no Codex: refresh it even when Codex is not running.
+        if (AgentAccount.refreshRequested && ModelConnection.agyDefault()) {
+            AgentAccount.refreshRequested = false;
+            AgyAcpChat.publishAccount();
+        }
         if (shared != null) {
             shared.pump(1);
             // Drain already-arrived events even while idle, up to 2000 lines; processing one long-output event per 150ms would delay turn completion by minutes.

@@ -30,7 +30,7 @@ const errorKeys: Record<string, AccountTextKey> = {
   AGY_SIGN_IN_REQUIRED: 'errorAgySignIn',
   AGY_STATUS_CHECKING: 'errorAgyChecking',
   AGY_MODEL_UNAVAILABLE: 'errorAgyModel',
-  MAGPIE_AGY_UNSUPPORTED: 'errorAgyUnsupported',
+  AGY_BINARY_UNTRUSTED: 'errorAgyUntrusted',
   AGY_NOT_INSTALLED: 'agyMissing',
   AGY_UNAVAILABLE: 'errorAgy',
   AGY_OPERATION_FAILED: 'errorAgy',
@@ -311,14 +311,17 @@ export function OpenRouterKeys({palette, t, onChanged}: Shared) {
 }
 
 /**
- * Gemini through Magpie's agy provider: Google sign-in (agy prints the page; the code Google shows
- * goes back through a native field and never reaches JavaScript) and the switch of the main
- * assistant to Gemini. Codex keeps running the assistant; only its model service changes.
+ * Gemini (Antigravity), direct: Taku runs `agy acp` from a trusted system path with a private Google
+ * sign-in (`agy acp --login`; the page agy prints opens in the browser, and a code Google shows goes
+ * back through a native field and never reaches JavaScript). The card shows the trusted path,
+ * `agy --version`, the ACP negotiation and the models and thinking levels the session offers, and
+ * "Use" switches the main assistant's connection to `agy_acp`. Magpie is not involved.
  */
 export function AgyGeminiAccount({palette, t, onChanged}: Shared) {
   const [status, setStatus] = useState<AgyStatus | null>(null);
   const [unavailable, setUnavailable] = useState(false);
   const [notice, setNotice] = useState('');
+  const [picked, setPicked] = useState<string | undefined>(undefined);
   const field = useRef<SecretFieldHandle>(null);
   const {busy, error, setError, work, running, mounted, isMounted} = useWork(t);
   const reading = useRef(false);
@@ -354,7 +357,7 @@ export function AgyGeminiAccount({palette, t, onChanged}: Shared) {
     return () => { clearInterval(timer); subscription.remove(); };
   }, [mounted, running, show]);
 
-  const view = status ? agyView(status) : null;
+  const view = status ? agyView(status, picked) : null;
   // Google's page and the code it shows must not reach screenshots or the recents preview.
   useSecureScreen(!!view?.signingIn);
 
@@ -380,7 +383,7 @@ export function AgyGeminiAccount({palette, t, onChanged}: Shared) {
     void work(async () => {
       setNotice('');
       show(await callAgent<AgyStatus>('accounts/agyUse', {model: view.model}));
-      if (mounted.current) setNotice(t('agyUsed'));
+      if (mounted.current) { setNotice(t('agyUsed')); setPicked(undefined); }
       onChanged?.();
     });
   };
@@ -391,6 +394,9 @@ export function AgyGeminiAccount({palette, t, onChanged}: Shared) {
     {!status && !unavailable ? <ActivityIndicator color={colors.brand}/> : null}
     {unavailable ? <Copy color={danger}>{t('statusUnavailable')}</Copy> : null}
     {view ? <Copy color={palette.sub}>{t(view.summary, {plan: view.plan})}</Copy> : null}
+    {view?.binary ? <Copy color={palette.sub} size={13}>{t('agyPath', {value: view.binary})}</Copy> : null}
+    {view?.version ? <Copy color={palette.sub} size={13}>{t('agyVersion', {value: view.version})}</Copy> : null}
+    {view?.acp ? <Copy color={palette.sub} size={13}>{t('agyAcp', {value: view.acp})}</Copy> : null}
     {view?.restingUntil ? <Copy color={danger}>{t('agyResting', {until: new Date(view.restingUntil).toLocaleString()})}</Copy> : null}
     {view?.awaitingCode ? <>
       <Action palette={palette} primary label={t('agyOpenPage')} disabled={busy} onPress={open}/>
@@ -402,7 +408,18 @@ export function AgyGeminiAccount({palette, t, onChanged}: Shared) {
     </> : null}
     {view?.signingIn ? <Action palette={palette} destructive label={t('cancelSignIn')} disabled={busy} onPress={() => command('accounts/agyCancel')}/> : null}
     {view?.canSignIn ? <Action palette={palette} primary label={t('agySignIn')} disabled={busy} onPress={() => command('accounts/agySignIn')}/> : null}
-    {view?.canUse ? <Action palette={palette} primary label={t('agyUse')} disabled={busy} onPress={use}/> : null}
+    {view && status?.state === 'ready' ? <>
+      <Copy color={palette.ink} size={14} medium>{t('agyModels')}</Copy>
+      {view.models.length ? <View style={styles.choices}>
+        {view.models.map(model => <Pressable key={model.id} accessibilityRole="radio" accessibilityState={{selected: model.id === view.model, disabled: busy}}
+          disabled={busy} onPress={() => setPicked(model.id)}
+          style={[styles.choice, {borderColor: model.id === view.model ? colors.brand : palette.line}]}>
+          <Copy color={palette.ink} size={13}>{model.name || model.id}</Copy>
+        </Pressable>)}
+      </View> : <Copy color={palette.sub} size={13}>{t('agyNoModels')}</Copy>}
+      {view.efforts.length ? <Copy color={palette.sub} size={13}>{t('agyEfforts', {value: view.efforts.map(effort => effort.name || effort.id).join(' · ')})}</Copy> : null}
+    </> : null}
+    {view?.canUse ? <Action palette={palette} primary label={t('agyUse', {model: view.models.find(model => model.id === view.model)?.name || view.model})} disabled={busy} onPress={use}/> : null}
     {view?.active ? <Copy color={palette.sub} size={13}>{t('agySwitchBack')}</Copy> : null}
     <Status busy={busy} error={error} notice={notice} palette={palette} t={t}/>
     <Action palette={palette} label={t('refreshStatus')} disabled={busy} onPress={() => command('accounts/agyRefresh')}/>
@@ -420,4 +437,6 @@ export const styles = StyleSheet.create({
   field: {flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderRadius: 12, paddingLeft: 12},
   input: {flex: 1, height: 48},
   reveal: {paddingHorizontal: 12, paddingVertical: 12},
+  choices: {flexDirection: 'row', flexWrap: 'wrap', gap: 8},
+  choice: {borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 8},
 });

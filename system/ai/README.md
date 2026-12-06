@@ -15,11 +15,11 @@ See the [System AI data contract](../../docs/system-ai-data-contract.md) for the
 
 At most 32 recent call records retain only source, model, time, duration, status, and fixed error types, without request text, images, or replies. Tap a record for its failure category. Subscription limits reuse the native account usage page. Credentials stay in existing private Magpie / Codex storage.
 
-## Gemini through Magpie (agy)
+## Gemini (Antigravity), direct
 
-The main assistant can use Gemini while Codex keeps running every turn: Codex → local Magpie → `agy acp` (Google Antigravity CLI) → Gemini. Taku AI → Accounts and model services → **Gemini (Antigravity)** signs agy in with Google (agy prints Google's page; the code Google shows is entered in a native secure field and written to agy's stdin) and switches the assistant to `taku-agy/<model>`. The broker op is `agyGemini` (`AgyGemini.java`); the projection safety rules for any `acp` provider are in `AgyAcpPolicy.java` and the [data contract](../../docs/system-ai-data-contract.md#agent-acp-providers). Commands are in the `taku-open-access` skill (*Gemini through Magpie (agy)*).
+The main assistant can use Gemini with the user's own Google subscription through connection mode `agy_acp`: the broker runs Google's Antigravity CLI itself in its default ACP mode (`agy acp`) from a trusted path and speaks ACP over stdio (`AgyAcpRuntime.java`, `AgyAcpChat.java`); no Magpie process or endpoint is involved. Command lines are fixed (`[agy, "acp"]`, `[agy, "acp", "--login"]`, `[agy, "--version"]`) and `--agent` is refused, so conversations stay on the default ACP rate. Taku AI → Accounts and model services → **Gemini (Antigravity)** shows the trusted path, `agy --version`, the ACP handshake and the session's models and thinking levels, signs agy in (`agy acp --login`, private profile `/data/local/agentos/acp/home`) and switches the assistant to `agy_acp`. The broker op is `agyGemini` (`AgyGemini.java`); conversation ownership is per thread (`AgyAcpSessions.java`). Commands are in the `taku-open-access` skill (*Gemini (Antigravity), direct `agy acp`*).
 
-Requirements outside this repository: a Magpie runtime with the agy-acp bridge (the pinned 0.1.2204 answers `unsupported`) and an agy executable at `/system_ext/bin/agy` or `/data/local/agentos/acp/bin/agy`.
+Requirements outside this repository: an agy executable at `/system_ext/bin/agy` or `/data/local/agentos/acp/bin/agy`.
 
 ## Reuse from other apps
 

@@ -10,7 +10,7 @@ final class AgentAccount {
     private static String url = "", code = "", message = "Checking account connection…";
     private static String completedId = "";
     private static boolean completedSuccessfully;
-    static boolean refreshRequested;
+    static volatile boolean refreshRequested;
 
     static String snapshot() {
         return view;
@@ -25,6 +25,15 @@ final class AgentAccount {
         connected = ready; kind = "magpie"; plan = "";
         phase = ready ? "connected" : "disconnected";
         message = ready ? "Local Magpie is connected. The model service will be verified when requested." : detail;
+        publish();
+    }
+
+    /** The default connection is Gemini through {@code agy acp} directly: its sign-in is the account shown. */
+    static void agyDirect(boolean ready, String detail) throws Exception {
+        clearChallenge();
+        connected = ready; kind = AgyAcpPolicy.DIRECT_MODE; plan = "";
+        phase = ready ? "connected" : "disconnected";
+        message = ready ? "Gemini (Antigravity) is signed in on this phone." : detail;
         publish();
     }
 
