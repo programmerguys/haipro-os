@@ -118,6 +118,24 @@ class SigningTest(Fixture):
         self.assertEqual(code, 2)
         self.assertIn("SHA256_MISMATCH:assistant", err.getvalue())
 
+    def test_verify_without_key_explains(self):
+        self.publish()
+        manifest = str(self.out / "manifest.json")
+        for argv, needle in (
+                (["verify", "--manifest", manifest], "--signing-key KEY"),
+                (["verify", "--manifest", manifest, "--public-key", "AAAA"], "HMAC-signed"),
+                (["verify", "--manifest", str(self.out / "missing.json"), "--signing-key", str(self.key)], "cannot read manifest"),
+        ):
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                code = publisher.main(argv)
+            self.assertEqual(code, 2, argv)
+            self.assertIn(needle, err.getvalue())
+            self.assertNotIn("Traceback", err.getvalue())
+        (self.out / "broken.json").write_text("{broken", encoding="utf-8")
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(publisher.main(["verify", "--manifest", str(self.out / "broken.json"), "--signing-key", str(self.key)]), 2)
+        self.assertIn("not JSON", err.getvalue())
+
     def test_key_hygiene(self):
         weak = write_secret(self.dir / "weak.key", "short")
         loose = write_secret(self.dir / "loose.key", mode=0o640)

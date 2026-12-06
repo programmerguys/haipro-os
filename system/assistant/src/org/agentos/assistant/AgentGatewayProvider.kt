@@ -90,6 +90,8 @@ class AgentGatewayProvider : ContentProvider() {
         // A reaction decided after its message was shown reaches open chat streams at once. Pushes
         // run on their own thread: a stalled stream must not hold Jev or an Agent's reactions/set.
         MessageReactions.listener = { thread, turn, item, emoji -> reactionPushes.execute { pushReaction(thread, turn, item, emoji) } }
+        // HaiPro: the ambient hub learns TAKU's conversation when the Assistant starts, not only on a change.
+        MainThread.announce(preferences())
         return true
     }
 

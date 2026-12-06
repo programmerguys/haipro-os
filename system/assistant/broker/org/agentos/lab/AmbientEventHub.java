@@ -147,6 +147,10 @@ final class AmbientEventHub {
             rules = replaced;
         } else if (position != null) throw new IllegalArgumentException("UNSUPPORTED_PARAMETER");
         next.put("rules", rules);
+        // Following switched (back) on with no target named: bind TAKU's last reported conversation now.
+        String main = store.mainThread();
+        if (!patch.has("targetThreadId") && next.getBoolean("followMainThread") && next.getString("targetThreadId").isEmpty() && main != null)
+            next.put("targetThreadId", main);
         store.saveConfig(next, expected);
         JSONObject out = status();
         try { syncBindings(); }
@@ -158,7 +162,8 @@ final class AmbientEventHub {
         JSONObject config = store.config();
         long now = store.now();
         return new JSONObject().put("schema", SCHEMA).put("revision", store.revision()).put("config", config)
-                .put("bindings", store.bindings()).put("delivering", !config.getString("targetThreadId").isEmpty() && config.getBoolean("enabled"))
+                .put("bindings", store.bindings()).put("mainThread", store.mainThread() == null ? JSONObject.NULL : store.mainThread())
+                .put("delivering", !config.getString("targetThreadId").isEmpty() && config.getBoolean("enabled"))
                 .put("quietNow", quiet(config, now)).put("wakesLastHour", store.wakesInLastHour(now)).put("recentCounts", store.counts())
                 .put("packageSources", new JSONObject(PACKAGE_SOURCES));
     }
@@ -200,18 +205,33 @@ final class AmbientEventHub {
     }
 
     /**
-     * {@code ambient/main-thread}: the Assistant reports which conversation is TAKU whenever it changes
-     * ({@code ""} when TAKU starts afresh). Applied only while {@code followMainThread} is on.
+     * {@code ambient/main-thread}: the Assistant reports which conversation is TAKU when it changes, when
+     * the Assistant starts and when a chat loads it ({@code ""} when TAKU starts afresh). Always recorded;
+     * applied to the target only while {@code followMainThread} is on. Repeats are cheap no-ops.
      */
     synchronized JSONObject mainThread(JSONObject spec) throws Exception {
         for (Iterator<String> it = spec.keys(); it.hasNext(); )
             if (!"threadId".equals(it.next())) throw new IllegalArgumentException("UNSUPPORTED_PARAMETER");
         String thread = AmbientEventStore.thread(spec.opt("threadId"));
+        store.saveMainThread(thread);
         JSONObject config = store.config();
         if (!config.getBoolean("followMainThread")) return new JSONObject().put("applied", false).put("reason", "follow_disabled");
         if (!config.getString("targetThreadId").equals(thread)) store.saveConfig(config.put("targetThreadId", thread), 0);
         syncBindings();
         return new JSONObject().put("applied", true).put("targetThreadId", thread).put("bindings", store.bindings());
+    }
+
+    /**
+     * At broker start: a hub that follows the main thread but has no target (a restart after the target was
+     * never set, or set while the hub was not following) binds the last reported main conversation, so
+     * perception events have somewhere to go before the Assistant reports again. Returns whether it bound.
+     */
+    synchronized boolean adoptMainThread() throws Exception {
+        JSONObject config = store.config();
+        String main = store.mainThread();
+        if (main == null || main.isEmpty() || !config.getBoolean("followMainThread") || !config.getString("targetThreadId").isEmpty()) return false;
+        store.saveConfig(config.put("targetThreadId", main), 0);
+        return true;
     }
 
     // ---------------------------------------------------------------- inputs

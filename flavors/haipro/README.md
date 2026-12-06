@@ -138,7 +138,7 @@ Broker 新增 `AmbientEventHub` / `AmbientEventStore`（新文件），把手机
 
 - **输入**：手机端复用现有第一方事件源（通知监听：微信 / 企业微信 / 飞书等 IM 与其它 App 通知、短信、未接来电、到达地点、驾驶 / 充电 / 蓝牙等设备状态、日程、截图与下载），在各源自己的规范化与安全规则之后旁路进入 Hub；Mac mini 经 `haipro-connect` / `remote/events/poll` 推送 `topic: "ambient.event"` 的连接器事件，验签、时间窗与去重通过后汇入同一个 Hub；受信任调用方可用 `ambient/ingest` 直接注入。
 - **降噪**：总开关与按来源开关、规则（来源、包名、来源节点、发送者 / 会话 glob 白名单、关键词、最低优先级，首条命中生效，`drop` 可静音）、无规则时的优先级阈值（默认 `high`）、去重窗口（默认 2 分钟，重复合并计数）、静默时段（可跨午夜）、同一会话唤醒冷却（默认 5 分钟）与每小时唤醒上限（默认 6 次）。未投递的事件只进内存环形缓冲（200 条，`ambient/recent` 查阅，重启即清空，正文从不落盘）。
-- **投递**：复用事件总线，在目标会话上维护两个用户绑定：`ambient`/`wake`（`wake_agent`，立即唤醒、预授权、默认只读）与 `ambient`/`inject`（`inject_only`，静默进入下一轮上下文）。载荷带 `[感知·微信]` 这类来源标签，按不可信数据呈现。默认 `followMainThread`：Assistant 每次切换 TAKU 主会话都会通知 Hub，绑定随之迁移。
+- **投递**：复用事件总线，在目标会话上维护两个用户绑定：`ambient`/`wake`（`wake_agent`，立即唤醒、预授权、默认只读）与 `ambient`/`inject`（`inject_only`，静默进入下一轮上下文）。载荷带 `[感知·微信]` 这类来源标签，按不可信数据呈现。默认 `followMainThread`：Assistant 在切换 TAKU 主会话、Assistant 进程启动、以及聊天/Home/侧键加载主会话时都会通知 Hub（去重，最多 10 分钟重发一次），绑定随之迁移；Hub 持久记住最近一次上报的主会话，Broker 重启时若目标为空会自动绑定它。
 - **防循环**：Hub 不接收自己的 `ambient` 源与 `subagent` / `heartbeat` / `remote_bridge`；Taku 自身通知在进入 Hub 前即被丢弃；`ambient` 只能由 Broker 发布、只能由主人绑定；唤醒轮默认只读，总线对同一会话一次只跑一个事件任务，再加冷却与每小时上限。
 - **规则全部外置**：仓库里没有任何群名、联系人或私人地址，规则只来自主人的 `ambient/config` 调用，持久化在 `<runtime>/haipro/ambient.json`（`0600`）。
 

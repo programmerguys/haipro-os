@@ -24,8 +24,10 @@ import org.json.JSONObject;
  *
  * <p>Persisted ({@code <runtime>/haipro/ambient.json}, owner-only, atomically replaced, see
  * {@link HaiproStateFile}): {@code config} (switches, target conversation, quiet hours, wake limits,
- * rules) with a {@code revision} for lost-update checks, and the IDs of the two event-bus bindings the hub
- * keeps on the target conversation. Nothing in this file is private content: every name a rule matches
+ * rules) with a {@code revision} for lost-update checks, the IDs of the two event-bus bindings the hub
+ * keeps on the target conversation, and {@code mainThread}, the last conversation the Assistant reported as
+ * TAKU's (kept even while the hub does not follow it, so turning following back on or a broker restart with
+ * an empty target can bind it without waiting for the next report). Nothing in this file is private content: every name a rule matches
  * on comes from the owner's own {@code ambient/config} call, never from the repository.
  *
  * <p>Not persisted, by design: the ring buffer of recent events and routing decisions, the dedupe window
@@ -72,6 +74,10 @@ final class AmbientEventStore {
             JSONObject config = config(loaded.optJSONObject("config") == null ? new JSONObject() : loaded.getJSONObject("config"), defaults());
             state = new JSONObject().put("version", VERSION).put("revision", loaded.optLong("revision", 1)).put("config", config)
                     .put("bindings", loaded.optJSONObject("bindings") == null ? new JSONObject() : loaded.getJSONObject("bindings"));
+            if (loaded.has("mainThread")) {
+                try { state.put("mainThread", thread(loaded.opt("mainThread"))); }
+                catch (IllegalArgumentException corrupt) { /* Forgotten: the next report records it again. */ }
+            }
         }
     }
 
@@ -106,6 +112,17 @@ final class AmbientEventStore {
         persistence.save(next);
         state = next;
         return config();
+    }
+
+    /** The last conversation the Assistant reported as TAKU's: an ID, "" for none yet, or null when never reported. */
+    synchronized String mainThread() throws Exception { return state.has("mainThread") ? state.getString("mainThread") : null; }
+
+    /** Records the Assistant's report (already validated). Writes only on a change. */
+    synchronized void saveMainThread(String threadId) throws Exception {
+        if (threadId.equals(mainThread())) return;
+        JSONObject next = new JSONObject(state.toString()).put("mainThread", threadId);
+        persistence.save(next);
+        state = next;
     }
 
     synchronized void saveBindings(JSONObject bindings) throws Exception {

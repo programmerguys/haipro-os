@@ -80,6 +80,7 @@ public final class HaiproAmbientTest {
             remoteIntake();
             rpcSurface();
             persistence(root);
+            mainThreadAtStart(root);
         } finally {
             ProactiveEventSources.ambientSink = null;
             HaiproWorkItemsTest.deleteTree(root);
@@ -499,5 +500,50 @@ public final class HaiproAmbientTest {
         check(fresh.status().getJSONObject("config").getString("targetThreadId").isEmpty(), "Damaged file is preserved aside and the hub starts with defaults");
         File[] preserved = root.listFiles((dir, name) -> name.startsWith("ambient.invalid-"));
         check(preserved != null && preserved.length == 1, "Damaged file kept for inspection");
+    }
+
+    /** The broker binds TAKU's recorded conversation at start, instead of waiting for the owner to switch chats. */
+    static void mainThreadAtStart(File parent) throws Exception {
+        clock.set(T0);
+        File root = new File(parent, "start");
+        check(root.mkdirs(), "Scratch directory");
+        ProactiveEventBus bus = new ProactiveEventBus(new HaiproWorkItemsTest.Memory(), clock::get, ZONE);
+        AmbientEventHub hub = new AmbientEventHub(new AmbientEventStore(new HaiproStateFile(root, "ambient", AmbientEventStore.VERSION), clock::get), bus, ZONE);
+        check(!hub.adoptMainThread() && hub.status().isNull("mainThread"), "Nothing reported, nothing to bind");
+        // Reported while the hub was not following: recorded, not applied.
+        hub.configure(new JSONObject().put("followMainThread", false));
+        check(!hub.mainThread(new JSONObject().put("threadId", MAIN)).getBoolean("applied"), "Report ignored while not following");
+        check(hub.status().getString("mainThread").equals(MAIN) && hub.status().getJSONObject("config").getString("targetThreadId").isEmpty(),
+                "Report is still recorded");
+        // Turning following back on binds it at once.
+        JSONObject on = hub.configure(new JSONObject().put("followMainThread", true));
+        check(on.getJSONObject("config").getString("targetThreadId").equals(MAIN) && binding(new Rig(bus, hub, null), MAIN, "wake") != null,
+                "Following again binds the recorded main conversation");
+        // An explicit empty target is the owner's choice and stays empty.
+        hub.configure(new JSONObject().put("targetThreadId", ""));
+        check(hub.status().getJSONObject("config").getString("targetThreadId").isEmpty(), "Owner-cleared target is not refilled by the same call");
+        // Restart with an empty target: the recorded main conversation is bound before any new report.
+        AmbientEventHub restarted = new AmbientEventHub(new AmbientEventStore(new HaiproStateFile(root, "ambient", AmbientEventStore.VERSION), clock::get), bus, ZONE);
+        check(restarted.status().getString("mainThread").equals(MAIN), "Recorded main conversation survives a restart");
+        check(restarted.adoptMainThread(), "Empty target at start adopts it");
+        restarted.syncBindings();
+        Rig after = new Rig(bus, restarted, null);
+        check(restarted.status().getBoolean("delivering") && binding(after, MAIN, "wake") != null && binding(after, MAIN, "inject") != null,
+                "Bindings land on the main conversation at start");
+        check(!restarted.adoptMainThread(), "A set target is never replaced at start");
+        JSONObject delivered = restarted.ingest(new JSONObject().put("event", new JSONObject().put("source", "quota").put("title", "Quota 95%").put("priority", "urgent")))
+                .getJSONArray("results").getJSONObject(0);
+        check(delivered.getString("action").equals("inject"), "Perception reaches the main conversation after a restart");
+        // A recorded "" (TAKU started afresh) binds nothing; a non-follower is left alone.
+        restarted.mainThread(new JSONObject().put("threadId", ""));
+        check(!restarted.adoptMainThread() && restarted.status().getString("mainThread").isEmpty(), "Empty main conversation binds nothing");
+        restarted.configure(new JSONObject().put("followMainThread", false));
+        restarted.mainThread(new JSONObject().put("threadId", OTHER));
+        check(!restarted.adoptMainThread(), "Not following: start leaves the target alone");
+        String onDisk = Files.readString(new File(root, "ambient.json").toPath());
+        check(onDisk.contains(OTHER), "Report persisted");
+        java.nio.file.Files.writeString(new File(root, "ambient.json").toPath(), onDisk.replace("\"" + OTHER + "\"", "\"bogus\""));
+        AmbientEventHub corrupt = new AmbientEventHub(new AmbientEventStore(new HaiproStateFile(root, "ambient", AmbientEventStore.VERSION), clock::get), bus, ZONE);
+        check(corrupt.status().isNull("mainThread"), "A damaged report is forgotten, not fatal");
     }
 }
