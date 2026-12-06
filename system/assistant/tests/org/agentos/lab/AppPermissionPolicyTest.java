@@ -29,7 +29,7 @@ public final class AppPermissionPolicyTest {
                 "workitems/list", "workitems/add", "workitems/update", "workitems/done", "heartbeat/status",
                 "heartbeat/evaluate", "remote/nodes", "remote/dispatch", "remote/ingest",
                 "assets/facts/list", "assets/facts/upsert", "assets/cards/search", "assets/cards/delete", "assets/places/list",
-                "miniapps/list", "miniapps/publish", "miniapps/storage/get", "miniapps/storage/set", "brief/context",
+                "brief/context",
                 "ota/config", "ota/check", "ota/apply", "ota/status",
                 "delegate/nodes", "delegate/start", "delegate/status", "delegate/list", "delegate/cancel",
                 "sessions/list", "sessions/read", "sessions/create", "sessions/send", "sessions/stop", "sessions/rename",

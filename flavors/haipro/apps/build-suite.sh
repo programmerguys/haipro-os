@@ -1,9 +1,9 @@
 #!/bin/bash
-# Builds and signs the HaiPro Suite APKs (HaiPro Daily, Memory, InkBoard, Pulse, Tools) on a Mac or Linux host
+# Builds and signs the HaiPro Suite APKs (HaiPro Daily, Memory, InkBoard, Pulse) on a Mac or Linux host
 # with the Android SDK command-line tools only: aapt2 → javac → d8 → zipalign → apksigner. No Gradle, no
 # dependencies beyond android.jar, so each APK is a few dozen kilobytes.
 #
-#   bash flavors/haipro/apps/build-suite.sh              # all five
+#   bash flavors/haipro/apps/build-suite.sh              # all four
 #   bash flavors/haipro/apps/build-suite.sh daily pulse  # some
 #   bash flavors/haipro/apps/build-suite.sh --list       # app ids and packages
 #
@@ -21,7 +21,7 @@ set -euo pipefail
 
 APPS_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$APPS_DIR/../../.." && pwd)"
-APPS=(daily memory inkboard pulse tools)
+APPS=(daily memory inkboard pulse)
 
 if [ "${1:-}" = --list ]; then
   for app in "${APPS[@]}"; do

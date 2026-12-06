@@ -48,7 +48,7 @@ Lists and details prefer the package's own icon. Installed skills use native `in
 
 The built-in `taku-app-development` skill gives route guidance for light apps and native APKs, real toolchain checks, and layered checks for build, install, UI and API. Its resources ship in the assistant APK, and an existing directory with the same name is not overwritten.
 
-A direct agy (`agy acp`) conversation never calls Codex's `skills/list`, so its skills-catalog is built from the SKILL.md files under `.codex/skills` (`SkillIndex`), merged with Codex's last catalog when one exists (Codex keeps the last word on enablement). When the user selected no skill and the message plainly asks for an app to build and install (帮我做一个记分 App, 轻量原生 App, 装到桌面的小 App), the agy turn also carries an advisory pointer to `taku-app-development`'s SKILL.md; a sidebar HTML tool is left to the `miniapps/*` route.
+A direct agy (`agy acp`) conversation never calls Codex's `skills/list`, so its skills-catalog is built from the SKILL.md files under `.codex/skills` (`SkillIndex`), merged with Codex's last catalog when one exists (Codex keeps the last word on enablement). When the user selected no skill and the message plainly asks for an app to build and install (帮我做一个记分 App, 轻量原生 App, 装到桌面的小 App), or a small tool to keep (做个番茄钟小工具), the agy turn also carries an advisory pointer to `taku-app-development`'s SKILL.md. HaiPro has no HTML mini apps, so every tool the owner keeps is a native APK.
 
 A managed community skill's detail page can check its original GitHub source for a newer commit, install the checked revision, or switch back to the previously installed version. Private repository sources can be added with a repository-scoped token.
 

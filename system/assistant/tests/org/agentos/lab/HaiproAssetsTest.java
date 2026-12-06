@@ -253,7 +253,7 @@ public final class HaiproAssetsTest {
         WorkItemStore items = new WorkItemStore(new Memory(), clock::get);
         RemoteNodeBridge remote = new RemoteNodeBridge(() -> null, name -> null, new Memory(), (m, u, h, b) -> { throw new java.io.IOException("offline"); }, clock::get, items);
         PersonalAssetStore assets = store(new Memory());
-        HaiproControl control = new HaiproControl(items, new HeartbeatEvaluator(items, ZONE), remote, (s, f) -> new JSONObject(), assets, null, ZONE);
+        HaiproControl control = new HaiproControl(items, new HeartbeatEvaluator(items, ZONE), remote, (s, f) -> new JSONObject(), assets, ZONE);
         JSONObject fact = control.control(new JSONObject().put("op", "haipro").put("action", "assets/facts/upsert").put("domain", "work").put("key", "manager").put("value", "Chen"));
         check(fact.getJSONObject("fact").getString("id").equals("work/manager"), "assets/facts/upsert");
         check(control.control(new JSONObject().put("action", "assets/facts/list").put("domain", "work")).getInt("count") == 1, "assets/facts/list");
@@ -282,7 +282,7 @@ public final class HaiproAssetsTest {
         rejects("UNSUPPORTED_PARAMETER", () -> control.control(new JSONObject().put("action", "brief/context").put("threadId", "x")));
         check(control.control(new JSONObject().put("action", "assets/cards/delete").put("id", id)).getString("deleted").equals(id), "assets/cards/delete");
         check(control.control(new JSONObject().put("action", "assets/places/delete").put("id", "cafe")).getString("deleted").equals("cafe"), "assets/places/delete");
-        rejects("MINIAPPS_UNAVAILABLE", () -> control.control(new JSONObject().put("action", "miniapps/list")));
+        rejects("HAIPRO_ACTION_INVALID", () -> control.control(new JSONObject().put("action", "miniapps/list")));
         rejects("HAIPRO_ACTION_INVALID", () -> control.control(new JSONObject().put("action", "assets/facts/delete")));
         // The Phase 2 constructor still works and reports the library as unavailable.
         HaiproControl legacy = new HaiproControl(items, new HeartbeatEvaluator(items, ZONE), remote, (s, f) -> new JSONObject());
@@ -419,7 +419,7 @@ public final class HaiproAssetsTest {
         RemoteNodeBridge remote = new RemoteNodeBridge(() -> null, name -> null, new Memory(), (m, u, h, b) -> { throw new java.io.IOException("offline"); }, clock::get, items);
         File dir = new File(root, "control-soul");
         PersonalAssetStore assets = new PersonalAssetStore(new Memory(), clock::get, new PersonalAssetStore.SoulFile(new File(dir, "soul.md")));
-        HaiproControl control = new HaiproControl(items, new HeartbeatEvaluator(items, ZONE), remote, (s, f) -> new JSONObject(), assets, null, ZONE);
+        HaiproControl control = new HaiproControl(items, new HeartbeatEvaluator(items, ZONE), remote, (s, f) -> new JSONObject(), assets, ZONE);
         check(!control.control(new JSONObject().put("op", "haipro").put("action", "assets/soul/get")).getBoolean("present"), "assets/soul/get empty");
         check(control.control(new JSONObject().put("action", "assets/soul/set").put("text", SOUL)).getBoolean("present"), "assets/soul/set");
         check(control.control(new JSONObject().put("action", "assets/soul/get")).getString("soul").equals(SOUL), "assets/soul/get reads it back");

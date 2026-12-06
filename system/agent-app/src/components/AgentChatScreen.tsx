@@ -1332,7 +1332,6 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
           openSettings: () => { setLayer(null); router.push('/system-ai'); },
           openPanels: () => { setLayer(null); router.push('/panels'); },
           openPlugins: () => { setLayer(null); router.push('/plugin-market'); },
-          openMiniApps: () => { setLayer(null); router.push('/mini-apps'); },
           close: closeSidebar,
         }}/>
     </Animated.View>}

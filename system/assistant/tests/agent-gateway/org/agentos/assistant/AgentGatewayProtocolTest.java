@@ -171,15 +171,8 @@ public final class AgentGatewayProtocolTest {
         rejects(() -> AgentGatewayProtocol.request("events", "{\"operation\":\"list\"}"));
         rejects(() -> AgentGatewayProtocol.request("events", "{\"operation\":\"list\",\"args\":[]}"));
         rejectsWithCode("UNSUPPORTED_ACTION", () -> AgentGatewayProtocol.request("events/list", "{}"));
-        // HaiPro Mini Apps panel: reads and per-app storage only; publishing, rollback and archive stay with the Agent.
-        for (String operation : new String[]{"list", "read", "storage/get", "storage/set", "storage/delete", "storage/list"})
-            check(AgentGatewayProtocol.request("miniapps", new JSONObject().put("operation", operation).put("args", new JSONObject().put("slug", "focus-timer")).toString()).getString("operation").equals(operation));
-        for (String operation : new String[]{"publish", "rollback", "archive", "storage/clear", "delete"})
-            rejectsWithCode("UNSUPPORTED_MINIAPP_OPERATION", () -> AgentGatewayProtocol.request("miniapps", new JSONObject().put("operation", operation).put("args", new JSONObject()).toString()));
-        for (String key : new String[]{"op", "action"})
-            rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request("miniapps", new JSONObject().put("operation", "list").put("args", new JSONObject().put(key, "appPermissions")).toString()));
-        rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request("miniapps", "{\"operation\":\"list\",\"args\":{},\"slug\":\"x\"}"));
-        rejects(() -> AgentGatewayProtocol.request("miniapps", "{\"operation\":\"list\"}"));
+        // HaiPro hosts no HTML mini apps any more (apps are native APKs): the gateway has no `miniapps` action.
+        rejectsWithCode("UNSUPPORTED_ACTION", () -> AgentGatewayProtocol.request("miniapps", "{\"operation\":\"list\",\"args\":{}}"));
         rejectsWithCode("UNSUPPORTED_ACTION", () -> AgentGatewayProtocol.request("miniapps/list", "{}"));
         rejects(() -> AgentGatewayProtocol.request("steer", new JSONObject().put("threadId", THREAD)
                 .put("expectedTurnId", "turn-1").put("text", "extra").toString()));

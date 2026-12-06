@@ -24,14 +24,13 @@ HaiPro OS 是基于开源 [Taku OS](https://github.com/Taku-OS/taku-os) 构建�
 | [`tests/test_node_bridge_events.py`](tests/test_node_bridge_events.py) | Phase 4：持久游标事件队列、签名拉取/写入、受控任务模板执行器测试 |
 | [`tests/test_node_bridge_sessions.py`](tests/test_node_bridge_sessions.py) | 跨端会话查阅与调度：`sessions.list` / `sessions.read` / `sessions.send` / `sessions.stop`（真子进程 mock 会话 CLI、来源文件规则、写命令双重开启、消息只走标准输入、参数防注入、超时与退出码、64 KiB 应答上限、签名绑定请求） |
 | [`tests/test_node_bridge_screen.py`](tests/test_node_bridge_screen.py) | 统一屏幕工作台的 Mac 驱动：`screen.*`（模拟后端与 CoreGraphics 替身、无 shell 绝对 argv、权限拒绝、坐标换算、截图 64 KiB 预算、UI 树清洗、签名绑定请求） |
-| [`miniapps/focus-timer.html`](miniapps/focus-timer.html) | Phase 3：内置示例小工具（黑白极简专注计时器，用 `haipro.storage` 持久化记录） |
 | [`brief/`](brief/README.md) | Phase 3：晨间简报的可配置定义 `daily-brief.json` 与校验/渲染脚本 `brief.py` |
 | [`tests/test_daily_brief.py`](tests/test_daily_brief.py) | 晨间简报定义校验与绑定渲染测试 |
 | [`../../docs/haipro-ambient.md`](../../docs/haipro-ambient.md) | 感知层：标准事件、降噪规则、投递到 single chat、Mac `ambient.event` |
 | [`ota/`](ota/README.md) | 双向无感热更：`ota-publish.py`（签名清单）、`ota-serve.py`（只读分发）、`ota-push.py`（远程推送 `ota.apply` 并等回报）；手机端 `OtaUpdateManager`（`ota/config|check|apply|status`，15 秒看门狗自动回滚） |
 | [`tests/test_ota.py`](tests/test_ota.py) | 热更发布/签名/验签、篡改与 SHA-256 拒绝、只读分发、推送与回报测试（与 `HaiproOtaTest.java` 共享 HMAC 向量） |
-| [`apps/`](apps/README.md) | HaiPro Suite：日报、记忆、白板、指挥台、工具库五款独立桌面 APK（共享设计系统与家族图标，经开放访问 provider 直连 Broker），`build-suite.sh` 一键编译签名 |
-| [`tests/test_suite_apps.py`](tests/test_suite_apps.py) | HaiPro Suite 的 Manifest、包名、家族图标、Broker 方法名、小工具 shim 一致性与构建脚本测试 |
+| [`apps/`](apps/README.md) | HaiPro Suite：日报、记忆、白板、指挥台四款独立桌面 APK（共享设计系统与家族图标，经开放访问 provider 直连 Broker），`build-suite.sh` 一键编译签名 |
+| [`tests/test_suite_apps.py`](tests/test_suite_apps.py) | HaiPro Suite 的 Manifest、包名、家族图标、Broker 方法名、不含 HTML 小工具宿主与构建脚本测试 |
 | [`../../system/assistant/assets/skills/haipro-personal-workflow/SKILL.md`](../../system/assistant/assets/skills/haipro-personal-workflow/SKILL.md) | 预装的个人助理工作流技能 |
 
 ## 运行 `apply-flavor.py`
@@ -97,7 +96,7 @@ bash system/assistant/test-haipro-host.sh
 python3 -m unittest discover -s flavors/haipro/tests -p 'test_*.py'
 ```
 
-## Phase 3：个人资产库、隔离小工具与晨间简报
+## Phase 3：个人资产库与晨间简报
 
 Phase 3 继续只增不改，核心逻辑全部在新文件中：
 
@@ -105,20 +104,16 @@ Phase 3 继续只增不改，核心逻辑全部在新文件中：
   - 动态事实 `assets/facts/upsert|list|retire`：按 `(domain, key)` 覆盖写入，旧值自动归档到 `history`（最多 20 条），`retire` 软失效、`validUntil` 到期自动失效；
   - 人脉名片 `assets/cards/upsert|get|list|search|delete`：`name`、`relation`、`tags`、`channels`、`notes`、`interactions`（追加式、最多 100 条），多关键词检索；
   - 常用地点 `assets/places/upsert|list|delete`：圆形区域，`id` 与 `location_arrival` 事件的 `placeId` 对齐，可按坐标反查所在地点。
-- **隔离小工具库** `MiniAppStore`（`<runtime>/haipro/miniapps/`，每个工具一个代码文件 + 一个存储文件，无共享索引）：
-  - `miniapps/publish|list|read|rollback|archive`，每次发布版本号自增、保留最近 5 个版本，回滚=把旧版本重新发布为新版本；
-  - HTML ≤ 256 KiB，拒绝 `<iframe`/`<frame`/`<object`/`<embed`/`<base`/`http-equiv`/`http://` 与控制字符；open-access 单次请求上限 48,000 字符，更大的页面先用 `miniapps/upload` 分块；
-  - 每个工具独立 KV：`miniapps/storage/get|set|delete|list`（单值 ≤ 128 KiB、≤ 256 个 key、总量 ≤ 1 MiB）。
-- **Mini Apps Panel**（`system/agent-app`）：侧栏「小工具」/ `taku-agent://mini-apps` 列出已发布工具；打开时在原生 `MiniAppActivity` WebView 沙箱中渲染（断网、无 Cookie/DOM 存储/文件访问/权限授予/新窗口/跳转），只暴露绑定到该工具 slug 的 `window.haipro.storage`，不接触任何宿主登录态或凭据。界面经签名网关的 `miniapps` 动作只能读取与操作存储，发布/回滚/归档仍归 Agent。
 - **晨间简报**：`brief/context` 一次返回活跃任务板、有效事实与待联系名片；[`brief/`](brief/README.md) 定义时间表与分区并渲染唯一一条只读、默认需确认的 Cron 绑定。
+
+应用只有一种形态：原生 Android APK。需要留存使用的工具或应用一律由 Agent 用 `taku-app-development` 技能在手机上编译安装，内置的四款见下文 HaiPro Suite。Phase 3 早期的 HTML 小工具库（`miniapps/*`、侧栏「小工具」与 WebView 沙箱）与原生 APK 重叠，已整体移除；手机上残留的 `<runtime>/haipro/miniapps/` 不再被读取，可手动删除。
 
 权限与 Phase 2 相同：root/system/shell 直接可用，第三方 App 需 `taku.root`。完整协议、字段与错误码见 [`docs/haipro-phase3.md`](../../docs/haipro-phase3.md)。
 
-上游文件的接线改动（同步上游时可能的小冲突点）：`AgentOpenAccessPolicy.java` / `AgentOpenAccessProvider.java`（三个前缀）、`AgentGatewayProtocol.kt` / `AgentGatewayProvider.kt` / `agent-gateway.md`（`miniapps` 动作）、`system/agent-app` 的 `native/agent.ts`、`native/assistantRoute.ts`、`chat/ChatSidebar.tsx`、`chat/chatText.ts`、`components/AgentChatScreen.tsx`、`TakuAgentModule.kt` 与模块 `AndroidManifest.xml`，以及编译 `HaiproControl.java` 的主机测试脚本清单。
+上游文件的接线改动（同步上游时可能的小冲突点）：`AgentOpenAccessPolicy.java` / `AgentOpenAccessProvider.java`（`assets/`、`brief/` 两个前缀），以及编译 `HaiproControl.java` 的主机测试脚本清单。
 
 ```bash
 bash system/assistant/test-haipro-host.sh
-(cd system/agent-app && node --test src/panels/miniApps.test.mjs)
 python3 flavors/haipro/brief/brief.py --check
 python3 -m unittest discover -s flavors/haipro/tests -p 'test_*.py'
 ```
@@ -156,7 +151,7 @@ python3 -m unittest discover -s flavors/haipro/tests -p 'test_*.py'
 
 ## HaiPro Suite 桌面应用（`apps/`）
 
-[`apps/`](apps/README.md) 里是五款独立的原生 APK：HaiPro 日报（`brief/context`）、记忆（`assets/*`，可直接新增和修改事实与名片）、白板（全屏墨水画板，快照导出为 PNG）、指挥台（`delegate/*`、`workitems/list`、`ambient/recent`、`ota/status|check`）和工具库（`miniapps/*`，沙箱与 `MiniAppActivity` 一致）。每款应用第一次打开时，需要你在应用权限页为它打开 `taku.root`，在此之前不显示任何数据。`bash flavors/haipro/apps/build-suite.sh` 在 Mac 上用 SDK 命令行工具编出五个已签名的 APK，每个约 40 KB；`bash flavors/haipro/apps/test-host.sh` 运行共享核心测试，以及对真实 `HaiproControl` 的契约测试。
+[`apps/`](apps/README.md) 里是四款独立的原生 APK：HaiPro 日报（`brief/context`）、记忆（`assets/*`，可直接新增和修改事实与名片）、白板（全屏墨水画板，快照导出为 PNG）和指挥台（`delegate/*`、`workitems/list`、`ambient/recent`、`ota/status|check`）。每款应用第一次打开时，需要你在应用权限页为它打开 `taku.root`，在此之前不显示任何数据。`bash flavors/haipro/apps/build-suite.sh` 在 Mac 上用 SDK 命令行工具编出四个已签名的 APK，每个约 40 KB；`bash flavors/haipro/apps/test-host.sh` 运行共享核心测试，以及对真实 `HaiproControl` 的契约测试。
 
 ## WeType keyboard
 
