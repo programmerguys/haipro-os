@@ -267,6 +267,8 @@ final class NotebookBridge {
 // The routing fixtures keep conversation activity persistence outside their scope.
 final class ThreadActivity {
     static void forget(String thread) {}
+    static void titleSetByUser(String thread) {}
+    static JSONObject regenerateTitle(String thread, boolean force) { throw new AssertionError("Titles are outside this fixture"); }
     static boolean replyPending(String thread) {return false;}
     static void restoreReply(String thread, String reply) {}
     static JSONObject fields(String thread, JSONObject row) {return row;}
