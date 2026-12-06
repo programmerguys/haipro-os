@@ -309,6 +309,20 @@ final class ThreadActivity {
         event(method, params, named, now, null);
     }
 
+    /**
+     * Records a message the user sent; false when [text] is empty. The same message seen twice (a
+     * runtime that reports it at turn start and again as an item) only refreshes the latest fields.
+     */
+    private static boolean userSent(String thread, String text, long now) throws Exception {
+        if (text.isEmpty()) return false;
+        JSONObject one = record(thread);
+        // The first request is kept whole (bounded) for the first-round title.
+        if (!one.has("lastUserAt") && !one.has("firstUserText"))
+            one.put("firstUserText", text.length() > MAX_FIRST_REQUEST ? text.substring(0, MAX_FIRST_REQUEST) : text);
+        one.put("lastUserText", TurnStep.clip(text, MAX_TEXT)).put("lastUserAt", now);
+        return true;
+    }
+
     /** As above; for turn/completed, [reply] is that turn's readable reply text (AgentViews.readableTurn). */
     static void event(String method, JSONObject params, boolean named, long now, String reply) {
         String thread = params.optString("threadId");
@@ -324,14 +338,14 @@ final class ThreadActivity {
                         save();
                         return;
                     }
-                    String text = userText(item);
-                    if (text.isEmpty()) return;
-                    JSONObject one = record(thread);
-                    // The first request is kept whole (bounded) for the first-round title.
-                    if (!one.has("lastUserAt") && !one.has("firstUserText"))
-                        one.put("firstUserText", text.length() > MAX_FIRST_REQUEST ? text.substring(0, MAX_FIRST_REQUEST) : text);
-                    one.put("lastUserText", TurnStep.clip(text, MAX_TEXT)).put("lastUserAt", now);
-                    save();
+                    if (userSent(thread, userText(item), now)) save();
+                } else if ("turn/started".equals(method)) {
+                    // agy announces the user's message only inside turn/started (no item/completed for it).
+                    JSONObject turn = params.optJSONObject("turn");
+                    JSONArray items = turn == null ? null : turn.optJSONArray("items");
+                    boolean changed = false;
+                    for (int i = 0; items != null && i < items.length(); i++) changed |= userSent(thread, userText(items.optJSONObject(i)), now);
+                    if (changed) save();
                 } else if ("turn/completed".equals(method)) {
                     JSONObject turn = params.optJSONObject("turn");
                     String status = turn == null ? "" : turn.optString("status");
