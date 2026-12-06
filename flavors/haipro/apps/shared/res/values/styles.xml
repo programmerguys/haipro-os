@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The window paints the suite canvas before the first frame, so a cold start never flashes. -->
+    <style name="Theme.HaiPro" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/hp_bg</item>
+        <item name="android:colorBackground">@color/hp_bg</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:colorAccent">#FFFF6A3D</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+</resources>
