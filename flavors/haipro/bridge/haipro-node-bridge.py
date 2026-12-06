@@ -51,6 +51,14 @@ when a run ends, queues one ``delegate.result`` event for the phone. These four
 answer synchronously inside the dispatch call with a signed result (method
 ``RESPONSE`` over ``/v1/tasks/dispatch``) instead of a receipt.
 
+Read-only conversation lookup (``sessions.list``, ``sessions.read``; each one
+opt-in through ``--tasks``) lets the phone find and read the owner's sessions in
+other tools on this machine. It runs only the read commands the owner lists in
+the owner-only (0600) ``--session-providers-file`` (absolute argv, no shell,
+fixed placeholders whose values are validated and never start with "-"), with
+a short timeout, and answers synchronously with a signed result like
+``delegate.*``. Nothing here can write to a session.
+
 The shared secret is read from ``--secret-file`` (must be owner-only) or the
 ``HAIPRO_NODE_SECRET`` environment variable. It is never logged, never sent and
 never written by this program.
@@ -105,7 +113,7 @@ TASK_ID = re.compile(r"rt_[0-9a-f]{24}\Z")
 EVENT_ID = re.compile(r"[A-Za-z0-9_.:-]{8,128}\Z")
 TOPIC = re.compile(r"[a-z][a-z0-9_.-]{0,63}\Z")
 BUILTIN_TASKS = ("echo", "system.status", "notes.search", "command.run", "template.run", "ota.report",
-                 "delegate.start", "delegate.status", "delegate.list", "delegate.cancel")
+                 "delegate.start", "delegate.status", "delegate.list", "delegate.cancel", "sessions.list", "sessions.read")
 DELEGATE_TASKS = ("delegate.start", "delegate.status", "delegate.list", "delegate.cancel")
 DELEGATE_RUNNERS_SCHEMA = "haipro.delegate-runners/1"
 DELEGATE_ID = re.compile(r"dg_[0-9a-f]{8,32}\Z")
@@ -117,6 +125,18 @@ MIN_DELEGATE_TIMEOUT = 30
 MAX_DELEGATE_TIMEOUT = 4 * 3600
 DELEGATE_TAIL_CHARS = 2000
 DELEGATE_KILL_GRACE = 3.0
+SESSION_TASKS = ("sessions.list", "sessions.read")
+SESSION_PROVIDERS_SCHEMA = "haipro.session-providers/1"
+SESSION_PROVIDER = re.compile(r"[a-z][a-z0-9_.-]{0,63}\Z")
+SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}\Z")  # Never starts with "-": no option injection.
+SESSION_DEFAULT_TIMEOUT = 8
+SESSION_MAX_TIMEOUT = 9          # The phone waits 10 s for a synchronous answer.
+SESSION_MAX_LIMIT = 50
+SESSION_MAX_ROWS = 200
+SESSION_MAX_QUERY = 200
+SESSION_MAX_OUTPUT = 8 * 1024 * 1024
+SESSION_WIRE_BYTES = 56_000      # One signed answer as sent: the phone reads at most 64 KiB, escaping included.
+SESSION_NOT_FOUND_EXIT = 4       # A provider exits 4 when the session does not exist.
 LABEL = re.compile(r"[a-z0-9][a-z0-9_.-]{0,31}\Z")
 REQUEST_ID = re.compile(r"[A-Za-z0-9_.:-]{8,128}\Z")
 OTA_REPORT_STATES = ("succeeded", "failed", "rolled_back", "rollback_failed", "rejected", "up_to_date", "verified")
@@ -512,6 +532,279 @@ def runner_argv(runner, values):
     if values.get("model"):
         argv += [expand(part) for part in runner["modelArgv"]]
     return argv
+
+
+# ---------------------------------------------------------------- read-only sessions (sessions.list / sessions.read)
+
+def _session_placeholders_ok(parts, allowed):
+    return all(token in allowed for part in parts for token in re.findall(r"\{[^{}]*\}", part))
+
+
+def _session_argv(raw, key, allowed, bad, required=None):
+    parts = raw.get(key, [])
+    if not isinstance(parts, list) or not all(isinstance(a, str) and len(a) <= 4096 for a in parts) or len(parts) > 64:
+        raise bad
+    if not _session_placeholders_ok(parts, allowed):
+        raise bad
+    if required and parts and not any(required in a for a in parts):
+        raise bad
+    return list(parts)
+
+
+def load_session_providers(path):
+    """The owner's read-only session sources (keep the file out of any repository; mode 0600).
+
+    {"schema": "haipro.session-providers/1", "providers": {"codex": {
+      "listArgv": ["/abs/path/tool", "sessions", "--json", "--limit", "{limit}"], "listQueryArgv": ["--search", "{query}"],
+      "readArgv": ["/abs/path/tool", "show", "{sessionId}", "--json", "--limit", "{limit}"], "readBeforeArgv": ["--before", "{beforeSeq}"],
+      "timeoutSec": 8, "searchesContent": false, "description": "..."}}}
+
+    ``listArgv[0]`` and ``readArgv[0]`` are absolute and run without a shell. Placeholders: {limit} (both),
+    {query} (only in ``listQueryArgv``, appended only when the phone sends a query), {sessionId} (``readArgv``,
+    required), {beforeSeq} (only in ``readBeforeArgv``, appended only when the phone pages back). Each value fills
+    one argv element and is checked first: a query or ID that starts with "-" is refused. The commands must only
+    read; the bridge offers no way to write. Entries with ``"enabled": false`` are skipped.
+    """
+    if not path:
+        raise BridgeError("SESSION_PROVIDERS_REQUIRED")
+    path = pathlib.Path(path)
+    if not path.is_file():
+        raise BridgeError("SESSION_PROVIDERS_MISSING")
+    if path.stat().st_mode & 0o077:  # Owner-only: the file names the owner's tools and paths.
+        raise BridgeError("SESSION_PROVIDERS_PERMISSIONS")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError:
+        raise BridgeError("SESSION_PROVIDERS_INVALID")
+    if not isinstance(data, dict) or data.get("schema") != SESSION_PROVIDERS_SCHEMA or not isinstance(data.get("providers"), dict):
+        raise BridgeError("SESSION_PROVIDERS_INVALID")
+    allowed_keys = {"enabled", "listArgv", "listQueryArgv", "readArgv", "readBeforeArgv", "timeoutSec", "searchesContent", "description"}
+    providers = {}
+    for name, raw in data["providers"].items():
+        bad = BridgeError("SESSION_PROVIDERS_INVALID:" + str(name)[:64])
+        if not SESSION_PROVIDER.match(str(name)) or name == "phone" or not isinstance(raw, dict) or set(raw) - allowed_keys:
+            raise bad
+        if raw.get("enabled", True) is not True:
+            continue
+        list_argv = _session_argv(raw, "listArgv", ("{limit}",), bad)
+        query_argv = _session_argv(raw, "listQueryArgv", ("{query}", "{limit}"), bad, "{query}")
+        read_argv = _session_argv(raw, "readArgv", ("{sessionId}", "{limit}"), bad, "{sessionId}")
+        before_argv = _session_argv(raw, "readBeforeArgv", ("{beforeSeq}", "{limit}"), bad, "{beforeSeq}")
+        for argv in (list_argv, read_argv):
+            if not argv or not os.path.isabs(argv[0]) or "{" in argv[0]:
+                raise bad
+        timeout = raw.get("timeoutSec", SESSION_DEFAULT_TIMEOUT)
+        if not isinstance(timeout, int) or isinstance(timeout, bool) or not 1 <= timeout <= SESSION_MAX_TIMEOUT:
+            raise bad
+        if not isinstance(raw.get("searchesContent", False), bool):
+            raise bad
+        providers[name] = {"listArgv": list_argv, "listQueryArgv": query_argv, "readArgv": read_argv, "readBeforeArgv": before_argv,
+                           "timeoutSec": timeout, "searchesContent": raw.get("searchesContent", False),
+                           "description": clip(str(raw.get("description", "")), 200)}
+    return providers
+
+
+def session_argv(parts, values):
+    """One substitution pass per element (a value never expands again)."""
+    return [re.sub(r"\{(query|sessionId|limit|beforeSeq)\}", lambda m: values.get(m.group(1), ""), part) for part in parts]
+
+
+def _int_field(task_input, key, default, low, high):
+    value = task_input.get(key, default)
+    if value is None or isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        raise BridgeError("INPUT_INVALID")
+    return value
+
+
+def _session_millis(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        return 0
+    value = int(value)
+    return value * 1000 if value < 100_000_000_000 else value
+
+
+def _wire_size(value):
+    """Bytes ``value`` takes inside the signed answer: JSON text embedded as a string in an ASCII-escaped JSON reply."""
+    return len(json.dumps(json.dumps(value, separators=(",", ":"), ensure_ascii=False)))
+
+
+def _clip_chars(text, limit):
+    """At most ``limit`` characters (a cut ends with "…"); returns (text, truncated)."""
+    if len(text) <= limit:
+        return text, False
+    return text[:max(0, limit - 1)] + "…", True
+
+
+class SessionReader:
+    """sessions.list / sessions.read over the owner's read-only session providers (absolute argv, no shell)."""
+
+    def __init__(self, providers, environ=None):
+        self.providers = providers
+        self.environ = environ
+
+    def describe(self):
+        return sorted(self.providers)
+
+    def handle(self, task, task_input):
+        if task == "sessions.list":
+            return self.list(task_input)
+        if task == "sessions.read":
+            return self.read(task_input)
+        raise BridgeError("TASK_NOT_ALLOWED", 403)
+
+    def provider(self, name):
+        if not isinstance(name, str) or not SESSION_PROVIDER.match(name):
+            raise BridgeError("INPUT_INVALID")
+        provider = self.providers.get(name)
+        if provider is None:
+            raise BridgeError("PROVIDER_NOT_ALLOWED", 403)
+        return provider
+
+    def run(self, provider, argv):
+        """Run one provider command; returns its parsed JSON stdout."""
+        with tempfile.TemporaryFile() as out:
+            try:
+                process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.DEVNULL, shell=False,
+                                           start_new_session=True, cwd=str(pathlib.Path.home()), env=child_environment(self.environ))
+            except OSError:
+                raise BridgeError("PROVIDER_FAILED", 502)
+            try:
+                code = process.wait(timeout=provider["timeoutSec"])
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+                process.wait()
+                raise BridgeError("PROVIDER_TIMEOUT", 504)
+            if code == SESSION_NOT_FOUND_EXIT:
+                raise BridgeError("SESSION_NOT_FOUND", 404)
+            if code != 0:
+                raise BridgeError("PROVIDER_FAILED", 502)
+            size = out.seek(0, os.SEEK_END)
+            if size > SESSION_MAX_OUTPUT:
+                raise BridgeError("PROVIDER_OUTPUT_TOO_LARGE", 502)
+            out.seek(0)
+            try:
+                return json.loads(out.read().decode("utf-8", errors="replace"))
+            except ValueError:
+                raise BridgeError("PROVIDER_OUTPUT_INVALID", 502)
+
+    def list(self, task_input):
+        if not isinstance(task_input, dict) or set(task_input) - {"query", "limit", "provider", "includeArchived"}:
+            raise BridgeError("INPUT_INVALID")
+        query = task_input.get("query", "")
+        if not isinstance(query, str) or len(query) > SESSION_MAX_QUERY or query.strip().startswith("-") or any(ord(c) < 32 for c in query):
+            raise BridgeError("INPUT_INVALID")
+        query = query.strip()
+        limit = _int_field(task_input, "limit", 20, 1, SESSION_MAX_LIMIT)
+        include_archived = task_input.get("includeArchived", False)
+        if not isinstance(include_archived, bool):
+            raise BridgeError("INPUT_INVALID")
+        names = [task_input["provider"]] if "provider" in task_input else sorted(self.providers)
+        chosen = [(name, self.provider(name)) for name in names]
+        terms = [t for t in query.lower().split() if t]
+        rows, errors = [], []
+        for name, provider in chosen:
+            values = {"query": query, "limit": str(limit)}
+            argv = session_argv(provider["listArgv"], values) + (session_argv(provider["listQueryArgv"], values) if query else [])
+            try:
+                answer = self.run(provider, argv)
+            except BridgeError as error:
+                if len(chosen) == 1:
+                    raise
+                errors.append({"provider": name, "code": error.code})
+                continue
+            items = answer.get("sessions") if isinstance(answer, dict) else answer
+            for raw in (items if isinstance(items, list) else [])[:SESSION_MAX_ROWS]:
+                if not isinstance(raw, dict):
+                    continue
+                session_id = raw.get("sessionId", raw.get("id"))
+                if not isinstance(session_id, str) or not SESSION_ID.match(session_id):
+                    continue
+                archived = raw.get("archived") is True
+                if archived and not include_archived:
+                    continue
+                title = clip(str(raw.get("title") or ""), 200)
+                preview = clip(str(raw.get("preview") or ""), 300)
+                row = {"provider": name, "sessionId": session_id, "title": title, "preview": preview,
+                       "updatedAt": _session_millis(raw.get("updatedAt")), "archived": archived}
+                if terms:
+                    haystack = (title + "\n" + preview).lower()
+                    if all(t in haystack for t in terms):
+                        row["match"] = "title"
+                    elif provider["searchesContent"]:
+                        row["match"] = "content"
+                    else:
+                        continue
+                rows.append(row)
+        rows.sort(key=lambda r: r["updatedAt"], reverse=True)
+        result = {"sessions": rows[:limit], "total": len(rows), "readOnly": True}
+        if errors:
+            result["errors"] = errors
+        while result["sessions"] and _wire_size(result) > SESSION_WIRE_BYTES:
+            result["sessions"].pop()  # The oldest rows go first; the phone can narrow with a query.
+            result["truncated"] = True
+        return result
+
+    def read(self, task_input):
+        if not isinstance(task_input, dict) or set(task_input) - {"provider", "sessionId", "limit", "beforeSeq", "maxCharsPerMessage"}:
+            raise BridgeError("INPUT_INVALID")
+        provider_name = task_input.get("provider")
+        provider = self.provider(provider_name)
+        session_id = task_input.get("sessionId")
+        if not isinstance(session_id, str) or not SESSION_ID.match(session_id):
+            raise BridgeError("INPUT_INVALID")
+        limit = _int_field(task_input, "limit", 20, 1, SESSION_MAX_LIMIT)
+        before = _int_field(task_input, "beforeSeq", 0, 0, 2 ** 31) if "beforeSeq" in task_input else 0
+        if "beforeSeq" in task_input and before < 1:
+            raise BridgeError("INPUT_INVALID")
+        chars = _int_field(task_input, "maxCharsPerMessage", 1200, 80, 8000)
+        values = {"sessionId": session_id, "limit": str(limit), "beforeSeq": str(before)}
+        argv = session_argv(provider["readArgv"], values) + (session_argv(provider["readBeforeArgv"], values) if before else [])
+        answer = self.run(provider, argv)
+        if isinstance(answer, list):
+            answer = {"messages": answer}
+        if not isinstance(answer, dict):
+            raise BridgeError("PROVIDER_OUTPUT_INVALID", 502)
+        messages = []
+        raw_messages = answer.get("messages")
+        for index, raw in enumerate(raw_messages if isinstance(raw_messages, list) else []):
+            if not isinstance(raw, dict):
+                continue
+            seq = raw.get("seq", index + 1)
+            if isinstance(seq, bool) or not isinstance(seq, int) or seq < 1:
+                continue
+            if before and seq >= before:
+                continue
+            text = raw.get("text")
+            if not isinstance(text, str) or not text.strip():
+                continue
+            role = raw.get("role") if raw.get("role") in ("user", "assistant", "system") else "other"
+            messages.append({"seq": seq, "role": role, "text": text.strip(), "at": _session_millis(raw.get("at"))})
+        messages.sort(key=lambda m: m["seq"])
+        kept, budget = [], SESSION_WIRE_BYTES - 2000
+        start = len(messages)
+        while start > 0 and len(kept) < limit:
+            message = dict(messages[start - 1])
+            text, truncated = _clip_chars(message["text"], chars)
+            size = _wire_size(text) + 120
+            if size > budget and kept:
+                break
+            budget -= size
+            message.update({"text": text, "chars": len(messages[start - 1]["text"])})
+            if truncated:
+                message["truncated"] = True
+            if not message["at"]:
+                del message["at"]
+            kept.insert(0, message)
+            start -= 1
+        result = {"provider": provider_name, "sessionId": session_id, "title": clip(str(answer.get("title") or ""), 200),
+                  "messages": kept, "hasMore": start > 0 or answer.get("hasMore") is True, "readOnly": True}
+        while len(kept) > 1 and _wire_size(result) > SESSION_WIRE_BYTES:
+            kept.pop(0)  # Older messages wait for the next page.
+            result["hasMore"] = True
+        return result
 
 
 class DelegateStore:
@@ -986,10 +1279,10 @@ class Deliverer:
 
 class Node:
     def __init__(self, node_id, secret, tasks, deliverer, notes_dir=None, commands=None, clock=time.time,
-                 queue=None, templates=None, max_running=2, ota_reports_dir=None, delegate=None, labels=()):
+                 queue=None, templates=None, max_running=2, ota_reports_dir=None, delegate=None, labels=(), sessions=None):
         if not NODE_ID.match(node_id or ""):
             raise BridgeError("NODE_ID_INVALID")
-        unknown = [t for t in tasks if t not in TASKS and t not in DELEGATE_TASKS]
+        unknown = [t for t in tasks if t not in TASKS and t not in DELEGATE_TASKS and t not in SESSION_TASKS]
         if unknown:
             raise BridgeError("TASK_UNKNOWN:" + ",".join(unknown))
         if "command.run" in tasks and not commands:
@@ -1000,7 +1293,10 @@ class Node:
             raise BridgeError("QUEUE_REQUIRED")
         if any(t in DELEGATE_TASKS for t in tasks) and delegate is None:
             raise BridgeError("DELEGATE_REQUIRED")
+        if any(t in SESSION_TASKS for t in tasks) and (sessions is None or not sessions.providers):
+            raise BridgeError("SESSION_PROVIDERS_REQUIRED")
         self.node_id = node_id
+        self.sessions = sessions
         self.delegate = delegate
         self.labels = list(labels)
         self.secret = secret
@@ -1021,6 +1317,8 @@ class Node:
             health["labels"] = self.labels
         if self.delegate is not None:
             health["delegate"] = self.delegate.describe()
+        if self.sessions is not None and any(t in SESSION_TASKS for t in self.tasks):
+            health["sessionProviders"] = self.sessions.describe()
         return health
 
     def check(self, headers, method, path, body):
@@ -1054,6 +1352,8 @@ class Node:
             return 200, {"accepted": True, "duplicate": True, "taskId": task_id}
         if task in DELEGATE_TASKS:
             return 200, self.delegate_call(task_id, task, task_input)
+        if task in SESSION_TASKS:
+            return 200, self.sync_call(task_id, task, task_input, self.sessions.handle, "SESSIONS_ERROR")
         if limited and not self.running.acquire(blocking=False):
             with self.guard.lock:
                 self.guard.seen.pop(event_id, None)  # Let the phone retry the same task later.
@@ -1079,15 +1379,19 @@ class Node:
 
     def delegate_call(self, task_id, task, task_input):
         """A delegate.* request answered at once: the result is signed (method RESPONSE over the dispatch path)."""
+        return self.sync_call(task_id, task, task_input, self.delegate.handle, "DELEGATE_ERROR")
+
+    def sync_call(self, task_id, task, task_input, handler, failure_code):
+        """A delegate.* or sessions.* request answered at once, signed (method RESPONSE over the dispatch path) and bound to the request."""
         try:
-            result = self.delegate.handle(task, task_input)
+            result = handler(task, task_input)
         except Exception as error:
             with self.guard.lock:
                 self.guard.seen.pop(task_id, None)  # A refused call may be sent again.
             if isinstance(error, BridgeError):
                 raise
-            sys.stderr.write("delegate {}: {}\n".format(task, type(error).__name__))
-            raise BridgeError("DELEGATE_ERROR", 500)
+            sys.stderr.write("{}: {}\n".format(task, type(error).__name__))
+            raise BridgeError(failure_code, 500)
         payload = json.dumps({"node": self.node_id, "requestId": task_id, "task": task, "result": result},
                              separators=(",", ":"), ensure_ascii=False)
         timestamp = str(int(self.clock()))
@@ -1247,6 +1551,8 @@ def build_parser():
     serve.add_argument("--allowed-roots", action="append", default=[],
                        help="working-directory allowlist for delegate.start (repeat the flag or separate with '{}')".format(os.pathsep))
     serve.add_argument("--delegate-runners-file", help="owner's local JSON agent runner templates for delegate.start (keep it out of any repository)")
+    serve.add_argument("--session-providers-file",
+                       help="owner-only (0600) JSON of read-only session sources for sessions.list / sessions.read (keep it out of any repository)")
     serve.add_argument("--delegate-max-running", type=int, default=2, help="delegated agent runs allowed at once (default 2)")
     serve.add_argument("--deliver", choices=("queue", "outbox", "adb", "none"), default="queue",
                        help="where receipts go (default queue: the phone pulls them with remote/events/poll)")
@@ -1409,16 +1715,17 @@ def main(argv=None):
             delegate = DelegateExecutor(args.node_id, DelegateStore(os.path.join(args.state_dir, "delegate.sqlite3")), queue,
                                         load_runners(args.delegate_runners_file), parse_roots(args.allowed_roots),
                                         os.path.join(args.state_dir, "delegate-logs"), args.delegate_max_running, labels=labels)
+        sessions = SessionReader(load_session_providers(args.session_providers_file)) if any(t in SESSION_TASKS for t in tasks) else None
         node = Node(args.node_id, secret, tasks, Deliverer(args.deliver, args.outbox_dir, args.adb_serial),
                     notes_dir=args.notes_dir, commands=load_commands(args.commands_file), queue=queue,
                     templates=load_templates(args.templates_file) if "template.run" in tasks else {}, max_running=args.max_running,
-                    ota_reports_dir=args.ota_reports_dir or os.path.join(args.state_dir, "ota-reports"), delegate=delegate, labels=labels)
+                    ota_reports_dir=args.ota_reports_dir or os.path.join(args.state_dir, "ota-reports"), delegate=delegate, labels=labels, sessions=sessions)
         server = http.server.ThreadingHTTPServer((args.bind, args.port), make_handler(node))
         if args.bind not in ("127.0.0.1", "::1", "localhost"):
             sys.stderr.write("warning: listening on {} (not loopback); put TLS in front of it\n".format(args.bind))
-        sys.stderr.write("HaiPro node bridge '{}' on {}:{} tasks={} templates={} runners={}\n".format(
+        sys.stderr.write("HaiPro node bridge '{}' on {}:{} tasks={} templates={} runners={} session-providers={}\n".format(
             node.node_id, args.bind, args.port, ",".join(node.tasks), ",".join(sorted(node.config["templates"])) or "-",
-            ",".join(sorted(delegate.runners)) if delegate else "-"))
+            ",".join(sorted(delegate.runners)) if delegate else "-", ",".join(sessions.describe()) if sessions else "-"))
         server.serve_forever()
         return 0
     except BridgeError as error:

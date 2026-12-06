@@ -17,6 +17,7 @@ import org.json.JSONObject;
  * library, daily-brief context and hot update ({@code ota/*}, see {@link OtaUpdateManager}) into the broker. One entry point,
  * the `haipro` native op, serves every caller (ambient perception routing, {@code ambient/*}, see {@link AmbientEventHub}, too); NativeBridge admits only root, system and shell (the Agent
  * and ADB), and the open-access provider maps `workitems/*`, `heartbeat/*`, `remote/*`, `delegate/*`, `assets/*`,
+ * `sessions/list`, `sessions/read` (read-only conversation lookup, see {@link SessionDirectory}),
  * `miniapps/*` and `brief/*` to it behind the
  * `taku.root` scope, so an ordinary third-party app reaches none of it unless the user granted root access
  * in the App Permission Center.
@@ -45,7 +46,8 @@ final class HaiproControl {
             "miniapps/storage/get", "miniapps/storage/set", "miniapps/storage/delete", "miniapps/storage/list",
             "brief/context", "ota/config", "ota/check", "ota/apply", "ota/status",
             "ambient/config", "ambient/ingest", "ambient/recent", "ambient/main-thread",
-            "delegate/nodes", "delegate/start", "delegate/status", "delegate/list", "delegate/cancel");
+            "delegate/nodes", "delegate/start", "delegate/status", "delegate/list", "delegate/cancel",
+            "sessions/list", "sessions/read");
     /** What the agent-app's Mini Apps panel may do (gateway action `miniapps`, operation = suffix). */
     static final Set<String> GUI_MINIAPP_OPERATIONS = Set.of("list", "read", "storage/get", "storage/set", "storage/delete", "storage/list");
     static final int BRIEF_ITEMS = 10, BRIEF_CONTACTS = 5, BRIEF_CONTACT_DAYS = 30;
@@ -60,6 +62,8 @@ final class HaiproControl {
     volatile OtaUpdateManager ota;
     /** Delegated agent work on the owner's machines (`delegate/*`, and `delegate.result` events); null when unavailable. */
     volatile RemoteDelegateManager delegates;
+    /** Read-only lookup of this phone's and the owner's machines' conversations (`sessions/*`); null when unavailable. */
+    volatile SessionDirectory sessions;
     /** HaiPro ambient perception hub (`ambient/*`, see {@link AmbientEventHub}); null when unavailable. */
     volatile AmbientEventHub ambient;
     private final RemoteNodeBridge.Publisher publisher;
@@ -101,6 +105,8 @@ final class HaiproControl {
                         bus, (thread, timeoutMs, note) -> RemoteDelegateManager.busWaker(ProactiveEvents.shared().bus).arm(thread, timeoutMs, note),
                         System::currentTimeMillis));
             } catch (Exception unavailable) { System.err.println("HaiPro delegate unavailable: " + unavailable.getMessage()); }
+            // <runtime>/haipro -> <runtime>/agent-view: the chat projection the conversation list reads.
+            shared.attachSessions(new SessionDirectory(new File(directory.getAbsoluteFile().getParentFile(), "agent-view"), remote));
             try {
                 ProactiveEventBus events = null;
                 try { events = ProactiveEvents.shared().bus; }
@@ -154,6 +160,18 @@ final class HaiproControl {
     void attachDelegates(RemoteDelegateManager manager) {
         delegates = manager;
         remote.addEventHook(manager::onRemoteEvent);
+    }
+
+    void attachSessions(SessionDirectory directory) { sessions = directory; }
+
+    /**
+     * Conversations `sessions/*` must not show (pending removal, the broker's internal threads). Called by TaskBroker,
+     * which owns those records; until then nothing is hidden beyond deleted conversations.
+     */
+    static void hideSessions(java.util.function.Predicate<String> hidden) {
+        HaiproControl value = shared;
+        SessionDirectory directory = value == null ? null : value.sessions;
+        if (directory != null && hidden != null) directory.hidden = hidden;
     }
 
     /**
@@ -248,6 +266,11 @@ final class HaiproControl {
             case "remote/events/poll": return remote.poll(spec, publisher);
             case "brief/context": return brief(spec);
             default: break;
+        }
+        if (action.startsWith("sessions/")) {
+            SessionDirectory directory = sessions;
+            if (directory == null) throw new IllegalStateException("SESSIONS_UNAVAILABLE");
+            return directory.control(action, spec);
         }
         if (action.startsWith("delegate/")) {
             RemoteDelegateManager manager = delegates;
