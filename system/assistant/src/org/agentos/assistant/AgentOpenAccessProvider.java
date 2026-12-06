@@ -143,7 +143,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             }
             else if (method.startsWith("workitems/") || method.startsWith("heartbeat/") || method.startsWith("remote/")
                     || method.startsWith("assets/") || method.startsWith("miniapps/") || method.startsWith("brief/")
-                    || method.startsWith("ota/")) {
+                    || method.startsWith("ota/") || method.startsWith("ambient/")) {
                 if (input.has("op") || input.has("action")) throw new IOException("UNSUPPORTED_PARAMETER");
                 result = NativeClient.exchange(new JSONObject(input.toString()).put("op", "haipro").put("action", method));
             }
