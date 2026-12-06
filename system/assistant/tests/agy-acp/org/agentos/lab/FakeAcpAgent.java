@@ -37,6 +37,8 @@ final class FakeAcpAgent implements AgyAcpRuntime.Agent {
     final Map<String, String> sessionModels = new ConcurrentHashMap<>(), sessionEfforts = new ConcurrentHashMap<>();
     /** The model each prompt ran with, in order: "session=model". */
     final List<String> promptModels = new CopyOnWriteArrayList<>();
+    /** Every session/prompt's whole content block list, in order. */
+    final List<JSONArray> prompts = new CopyOnWriteArrayList<>();
     /** When true, every write to stdin blocks until the process is killed (a full pipe). */
     volatile boolean stallStdin;
     final CountDownLatch killed = new CountDownLatch(1);
@@ -204,7 +206,15 @@ final class FakeAcpAgent implements AgyAcpRuntime.Agent {
                         break;
                     case "session/prompt":
                         promptSession = params.getString("sessionId");
-                        String prompt = params.getJSONArray("prompt").getJSONObject(0).getString("text");
+                        prompts.add(params.getJSONArray("prompt"));
+                        JSONArray blocks = params.getJSONArray("prompt");
+                        // Scripted by the user's text: the first block that is not a composed context update.
+                        String scripted = blocks.getJSONObject(0).optString("text");
+                        for (int b = 0; b < blocks.length(); b++) {
+                            String candidate = blocks.getJSONObject(b).optString("text");
+                            if (!candidate.startsWith("<taku_context_update")) { scripted = candidate; break; }
+                        }
+                        String prompt = scripted;
                         long promptId = message.getLong("id");
                         promptModels.add(promptSession + "=" + sessionModels.getOrDefault(promptSession, "gemini-3.8-flash"));
                         if (prompt.equals("wait") || prompt.equals("ignore-cancel") || prompt.equals("chatty")) {

@@ -1,5 +1,10 @@
 package org.agentos.lab;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Iterator;
@@ -24,7 +29,15 @@ import org.json.JSONObject;
  *   <li><b>places</b> are circles ({@code lat}, {@code lng}, {@code radiusMeters}). Their {@code id} is the
  *       same identifier a {@code location_arrival} event carries as {@code placeId}, and {@code list} can
  *       resolve either that id or a coordinate to the places that contain it.</li>
+ *   <li><b>self</b> is the owner's own profile ({@code profile}: display name, headline, core summary,
+ *       red lines), the {@code pillars} of their life and the {@code nodes} that fill them in. Each
+ *       {@code assets/profile/set} replaces the sections it carries.</li>
+ *   <li><b>soul</b> is a Markdown persona for the assistant ({@code soul.md} beside the store file, owner-only).
+ *       It is a separate file so the owner can read and edit it by hand; a missing file is an empty soul.</li>
  * </ul>
+ *
+ * <p>{@link PersonalContextInjector} condenses soul, profile, facts and the people index into the block every
+ * Agent turn receives, so nothing personal is ever compiled into the image.
  *
  * <p>Same commit discipline as {@link WorkItemStore}: mutate a copy, persist it, then publish it. Every
  * input field is validated; unknown parameters are rejected with {@code UNSUPPORTED_PARAMETER}.
@@ -36,15 +49,63 @@ final class PersonalAssetStore {
     static final int MAX_NAME = 120, MAX_RELATION = 80, MAX_NOTES = 4000, MAX_INTERACTIONS = 100, MAX_INTERACTION = 500;
     static final int MAX_PLACES = 200, MIN_RADIUS = 10, MAX_RADIUS = 50_000, DEFAULT_RADIUS = 150;
     static final int MAX_SOURCE = 160, MAX_REASON = 300, DEFAULT_LIMIT = 50, MAX_LIMIT = 500;
+    static final int MAX_SOUL = 8000, MAX_HEADLINE = 300, MAX_SUMMARY = 2000, MAX_REDLINES = 20, MAX_REDLINE = 300;
+    static final int MAX_PILLARS = 20, MAX_NODES = 200, MAX_NODE_ID = 64, MAX_SUBTITLE = 300, MAX_NODE_SUMMARY = 1000, MAX_NODE_BODY = 4000;
     static final String DOMAIN = "[a-z][a-z0-9_-]{0,31}", KEY = "[a-z0-9][a-z0-9_.-]{0,63}", ID = "[a-z0-9][a-z0-9_.-]{0,63}";
 
     private final ProactiveEventBus.Persistence persistence;
     private final LongSupplier clock;
+    private final Soul soul;
     private JSONObject state;
 
+    /** Where the soul lives: {@link SoulFile} on the device, a field in tests, {@link #NO_SOUL} when there is none. */
+    interface Soul {
+        /** The soul text, or "" when there is none. */
+        String read() throws IOException;
+        /** Replace the soul; "" removes it. */
+        void write(String text) throws IOException;
+    }
+
+    static final Soul NO_SOUL = new Soul() {
+        public String read() { return ""; }
+        public void write(String text) { throw new IllegalStateException("ASSET_SOUL_UNAVAILABLE"); }
+    };
+
+    /** {@code soul.md}: owner-only (0600), atomically replaced, at most {@link #MAX_SOUL} characters. */
+    static final class SoulFile implements Soul {
+        final File file;
+        SoulFile(File file) { this.file = file; }
+        @Override public String read() throws IOException {
+            if (!file.isFile()) return "";
+            if (file.length() > MAX_SOUL * 4L) throw new IOException("ASSET_SOUL_TOO_LARGE");
+            return new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+        }
+        @Override public void write(String text) throws IOException {
+            if (text.isEmpty()) {
+                if (file.exists() && !file.delete()) throw new IOException("ASSET_SOUL_WRITE_FAILED");
+                return;
+            }
+            File directory = file.getAbsoluteFile().getParentFile();
+            if (!directory.isDirectory() && !directory.mkdirs()) throw new IOException("ASSET_SOUL_WRITE_FAILED");
+            File tmp = new File(directory, file.getName() + ".tmp");
+            try (FileOutputStream out = new FileOutputStream(tmp)) {
+                HaiproStateFile.owner(tmp, "rw-------");
+                out.write(text.getBytes(StandardCharsets.UTF_8));
+                out.getFD().sync();
+            }
+            if (!tmp.renameTo(file)) throw new IOException("ASSET_SOUL_WRITE_FAILED");
+            HaiproStateFile.owner(file, "rw-------");
+        }
+    }
+
     PersonalAssetStore(ProactiveEventBus.Persistence persistence, LongSupplier clock) throws Exception {
+        this(persistence, clock, NO_SOUL);
+    }
+
+    PersonalAssetStore(ProactiveEventBus.Persistence persistence, LongSupplier clock, Soul soul) throws Exception {
         this.persistence = persistence;
         this.clock = clock;
+        this.soul = soul;
         JSONObject loaded = persistence.load();
         state = loaded == null ? empty() : validate(loaded);
     }
@@ -61,6 +122,7 @@ final class PersonalAssetStore {
         loaded.getJSONObject("facts");
         loaded.getJSONObject("cards");
         loaded.getJSONObject("places");
+        if (loaded.has("self")) loaded.getJSONObject("self");
         return loaded;
     }
 
@@ -532,12 +594,167 @@ final class PersonalAssetStore {
         });
     }
 
+    // ---------------------------------------------------------------- soul
+
+    synchronized JSONObject getSoul(JSONObject spec) throws Exception {
+        WorkItemStore.only(spec, Set.of());
+        String text = soul.read();
+        return new JSONObject().put("soul", text).put("present", !text.isEmpty()).put("length", text.length());
+    }
+
+    /** {@code text} replaces the soul; an empty text removes it. Control characters other than newline and tab are dropped. */
+    synchronized JSONObject setSoul(JSONObject spec) throws Exception {
+        WorkItemStore.only(spec, Set.of("text"));
+        if (!spec.has("text")) throw new IllegalArgumentException("ASSET_SOUL_TEXT_REQUIRED");
+        String text = block(spec.opt("text"), MAX_SOUL, "ASSET_SOUL_TEXT_REQUIRED");
+        soul.write(text);
+        return new JSONObject().put("present", !text.isEmpty()).put("length", text.length());
+    }
+
+    /** The soul for the context block; an unreadable soul file counts as none (the turn still runs). */
+    synchronized String soulText() {
+        try { return soul.read().trim(); }
+        catch (Exception unreadable) { return ""; }
+    }
+
+    // ---------------------------------------------------------------- self (the owner's profile)
+
+    static JSONArray lines(Object raw, int maxItems, int maxLength, String code) throws Exception {
+        JSONArray out = new JSONArray();
+        if (raw == null || raw == JSONObject.NULL) return out;
+        if (!(raw instanceof JSONArray array) || array.length() > maxItems) throw new IllegalArgumentException(code);
+        for (int i = 0; i < array.length(); i++) {
+            String line = text(array.opt(i), maxLength, false, code);
+            if (!line.isEmpty()) out.put(line);
+        }
+        return out;
+    }
+
+    static JSONObject profile(Object raw) throws Exception {
+        if (!(raw instanceof JSONObject in)) throw new IllegalArgumentException("ASSET_PROFILE_INVALID");
+        WorkItemStore.only(in, Set.of("displayName", "handle", "headline", "coreSummary", "redlines"));
+        return new JSONObject()
+                .put("displayName", text(in.opt("displayName"), MAX_NAME, true, "ASSET_PROFILE_NAME_REQUIRED"))
+                .put("handle", text(in.opt("handle"), MAX_NODE_ID, false, "ASSET_PROFILE_INVALID"))
+                .put("headline", text(in.opt("headline"), MAX_HEADLINE, false, "ASSET_PROFILE_INVALID"))
+                .put("coreSummary", block(in.opt("coreSummary"), MAX_SUMMARY, "ASSET_PROFILE_INVALID"))
+                .put("redlines", lines(in.opt("redlines"), MAX_REDLINES, MAX_REDLINE, "ASSET_PROFILE_INVALID"));
+    }
+
+    static JSONArray pillars(Object raw) throws Exception {
+        if (!(raw instanceof JSONArray array) || array.length() > MAX_PILLARS) throw new IllegalArgumentException("ASSET_PILLARS_INVALID");
+        JSONArray out = new JSONArray();
+        List<String> seen = new ArrayList<>();
+        for (int i = 0; i < array.length(); i++) {
+            if (!(array.opt(i) instanceof JSONObject in)) throw new IllegalArgumentException("ASSET_PILLARS_INVALID");
+            WorkItemStore.only(in, Set.of("id", "title", "subtitle"));
+            String id = text(in.opt("id"), MAX_NODE_ID, true, "ASSET_PILLARS_INVALID");
+            if (seen.contains(id)) throw new IllegalArgumentException("ASSET_PILLARS_INVALID");
+            seen.add(id);
+            out.put(new JSONObject().put("id", id)
+                    .put("title", text(in.opt("title"), MAX_NAME, true, "ASSET_PILLARS_INVALID"))
+                    .put("subtitle", text(in.opt("subtitle"), MAX_SUBTITLE, false, "ASSET_PILLARS_INVALID")));
+        }
+        return out;
+    }
+
+    static JSONArray nodes(Object raw) throws Exception {
+        if (!(raw instanceof JSONArray array) || array.length() > MAX_NODES) throw new IllegalArgumentException("ASSET_NODES_INVALID");
+        JSONArray out = new JSONArray();
+        List<String> seen = new ArrayList<>();
+        for (int i = 0; i < array.length(); i++) {
+            if (!(array.opt(i) instanceof JSONObject in)) throw new IllegalArgumentException("ASSET_NODES_INVALID");
+            WorkItemStore.only(in, Set.of("id", "pillar", "title", "summary", "body", "tags", "temporalState", "validFrom", "validUntil"));
+            String id = text(in.opt("id"), MAX_NODE_ID, true, "ASSET_NODES_INVALID");
+            if (seen.contains(id)) throw new IllegalArgumentException("ASSET_NODES_INVALID");
+            seen.add(id);
+            out.put(new JSONObject().put("id", id)
+                    .put("pillar", text(in.opt("pillar"), MAX_NODE_ID, false, "ASSET_NODES_INVALID"))
+                    .put("title", text(in.opt("title"), MAX_NAME, true, "ASSET_NODES_INVALID"))
+                    .put("summary", block(in.opt("summary"), MAX_NODE_SUMMARY, "ASSET_NODES_INVALID"))
+                    .put("body", block(in.opt("body"), MAX_NODE_BODY, "ASSET_NODES_INVALID"))
+                    .put("tags", tags(in.opt("tags")))
+                    .put("temporalState", text(in.opt("temporalState"), MAX_TAG, false, "ASSET_NODES_INVALID"))
+                    .put("validFrom", text(in.opt("validFrom"), MAX_TAG, false, "ASSET_NODES_INVALID"))
+                    .put("validUntil", text(in.opt("validUntil"), MAX_TAG, false, "ASSET_NODES_INVALID")));
+        }
+        return out;
+    }
+
+    /**
+     * Replace the sections given ({@code profile}, {@code pillars}, {@code nodes}); the others stay. A node
+     * whose {@code pillar} names no known pillar is rejected, so the board never shows orphans.
+     */
+    JSONObject setProfile(JSONObject spec) throws Exception {
+        WorkItemStore.only(spec, Set.of("profile", "pillars", "nodes"));
+        if (!spec.has("profile") && !spec.has("pillars") && !spec.has("nodes")) throw new IllegalArgumentException("ASSET_PROFILE_EMPTY");
+        JSONObject profile = spec.has("profile") ? profile(spec.opt("profile")) : null;
+        JSONArray pillars = spec.has("pillars") ? pillars(spec.opt("pillars")) : null;
+        JSONArray nodes = spec.has("nodes") ? nodes(spec.opt("nodes")) : null;
+        return change(next -> {
+            JSONObject self = next.optJSONObject("self");
+            if (self == null) self = new JSONObject().put("profile", JSONObject.NULL).put("pillars", new JSONArray()).put("nodes", new JSONArray());
+            if (profile != null) self.put("profile", profile);
+            if (pillars != null) self.put("pillars", pillars);
+            if (nodes != null) self.put("nodes", nodes);
+            List<String> known = new ArrayList<>();
+            JSONArray currentPillars = self.getJSONArray("pillars");
+            for (int i = 0; i < currentPillars.length(); i++) known.add(currentPillars.getJSONObject(i).getString("id"));
+            JSONArray currentNodes = self.getJSONArray("nodes");
+            for (int i = 0; i < currentNodes.length(); i++) {
+                String pillar = currentNodes.getJSONObject(i).optString("pillar");
+                if (!pillar.isEmpty() && !known.contains(pillar)) throw new IllegalArgumentException("ASSET_NODE_PILLAR_UNKNOWN");
+            }
+            self.put("updatedAt", clock.getAsLong());
+            next.put("self", self);
+            return new JSONObject().put("pillars", currentPillars.length()).put("nodes", currentNodes.length())
+                    .put("hasProfile", self.opt("profile") instanceof JSONObject).put("updatedAt", self.getLong("updatedAt"));
+        });
+    }
+
+    /** {@code includeBodies} (default true) keeps each node's long {@code body}. */
+    synchronized JSONObject getProfile(JSONObject spec) throws Exception {
+        WorkItemStore.only(spec, Set.of("includeBodies"));
+        boolean bodies = !spec.has("includeBodies") || flag(spec, "includeBodies");
+        JSONObject self = self();
+        if (!bodies) {
+            JSONArray nodes = self.getJSONArray("nodes");
+            for (int i = 0; i < nodes.length(); i++) nodes.getJSONObject(i).remove("body");
+        }
+        return self;
+    }
+
+    /** A copy of the owner's profile section; empty sections when none was set. */
+    synchronized JSONObject self() throws Exception {
+        JSONObject self = state.optJSONObject("self");
+        if (self == null) return new JSONObject().put("profile", JSONObject.NULL).put("pillars", new JSONArray()).put("nodes", new JSONArray()).put("updatedAt", 0);
+        return new JSONObject(self.toString());
+    }
+
+    /** Name and relation of every card, by name: the people index of the context block. */
+    synchronized JSONArray peopleIndex() throws Exception {
+        List<JSONObject> rows = new ArrayList<>();
+        JSONObject cards = state.getJSONObject("cards");
+        for (Iterator<String> it = cards.keys(); it.hasNext(); ) {
+            JSONObject card = cards.getJSONObject(it.next());
+            rows.add(new JSONObject().put("id", card.getString("id")).put("name", card.optString("name")).put("relation", card.optString("relation")));
+        }
+        rows.sort(Comparator.<JSONObject, String>comparing(c -> c.optString("name").toLowerCase(Locale.ROOT)).thenComparing(c -> c.optString("id")));
+        return new JSONArray(rows);
+    }
+
+    /** The condensed personal block for Agent turns, or null when there is no soul and no personal data. */
+    JSONObject personalContext() throws Exception {
+        return PersonalContextInjector.context(soulText(), self(), activeFacts(Set.of()), peopleIndex());
+    }
+
     synchronized JSONObject counts() throws Exception {
         long now = clock.getAsLong();
         int active = 0;
         JSONObject facts = state.getJSONObject("facts");
         for (Iterator<String> it = facts.keys(); it.hasNext(); ) if (active(facts.getJSONObject(it.next()), now)) active++;
         return new JSONObject().put("facts", active).put("cards", state.getJSONObject("cards").length())
-                .put("places", state.getJSONObject("places").length());
+                .put("places", state.getJSONObject("places").length())
+                .put("nodes", self().getJSONArray("nodes").length());
     }
 }

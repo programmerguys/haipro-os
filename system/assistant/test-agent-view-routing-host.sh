@@ -36,6 +36,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/HaiproControl.java \
  system/assistant/broker/org/agentos/lab/AmbientEventStore.java system/assistant/broker/org/agentos/lab/AmbientEventHub.java \
  system/assistant/broker/org/agentos/lab/PersonalAssetStore.java \
+ system/assistant/broker/org/agentos/lab/PersonalContextInjector.java \
  system/assistant/broker/org/agentos/lab/MiniAppStore.java \
  system/assistant/broker/org/agentos/lab/OtaUpdateManager.java \
  system/assistant/broker/org/agentos/lab/DeviceContextGate.java \

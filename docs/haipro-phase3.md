@@ -4,7 +4,9 @@ HaiPro OS is a fork of Taku OS. Phase 3 adds the owner's long-lived personal dat
 
 | Piece | Source | State |
 | --- | --- | --- |
-| Personal asset library (facts, cards, places) | [`PersonalAssetStore`](../system/assistant/broker/org/agentos/lab/PersonalAssetStore.java) | `<runtime>/haipro/assets.json` |
+| Personal asset library (facts, cards, places, owner profile) | [`PersonalAssetStore`](../system/assistant/broker/org/agentos/lab/PersonalAssetStore.java) | `<runtime>/haipro/assets.json` |
+| Soul (the owner's persona for the assistant) | [`PersonalAssetStore.SoulFile`](../system/assistant/broker/org/agentos/lab/PersonalAssetStore.java) | `<runtime>/haipro/soul.md` |
+| Layered personal context for every turn | [`PersonalContextInjector`](../system/assistant/broker/org/agentos/lab/PersonalContextInjector.java), wired in [`HarnessContext`](../system/assistant/broker/org/agentos/lab/HarnessContext.java) | — |
 | Mini-app library and per-app storage | [`MiniAppStore`](../system/assistant/broker/org/agentos/lab/MiniAppStore.java) | `<runtime>/haipro/miniapps/ma-<slug>.json`, `ms-<slug>.json` |
 | RPC router and `brief/context` | [`HaiproControl`](../system/assistant/broker/org/agentos/lab/HaiproControl.java) | — |
 | Mini Apps panel | [`MiniAppsScreen`](../system/agent-app/src/panels/MiniAppsScreen.tsx), [`miniApps.ts`](../system/agent-app/src/panels/miniApps.ts) | — |
@@ -56,6 +58,28 @@ A fact is a value that is true now and may change later, keyed by `domain` (`[a-
 | `assets/places/upsert` | `id`, `name` and `lat`/`lng` on create; `radiusMeters`? (10–50000, default 150), `tags`? | `place` with `created`; `ASSET_PLACE_COORDINATES_REQUIRED`, `ASSET_PLACE_LAT_INVALID`, `ASSET_PLACE_LNG_INVALID`, `ASSET_PLACE_RADIUS_INVALID`, `ASSET_PLACE_CAPACITY` (200) |
 | `assets/places/list` | `tag`?, `placeId`?, or `lat`+`lng` | `places`, `count`. With a coordinate: only the places whose circle contains it, nearest first, each with `distanceMeters` (haversine) |
 | `assets/places/delete` | `id` | `deleted` |
+
+### Owner profile (self)
+
+The owner's own profile, imported for example from a Self-OS export: `profile` `{displayName, handle, headline, coreSummary, redlines}`, `pillars` `[{id, title, subtitle}]` and `nodes` `[{id, pillar, title, summary, body, tags, temporalState, validFrom, validUntil}]`.
+
+| Call | Arguments | Result / errors |
+| --- | --- | --- |
+| `assets/profile/set` | any of `profile` (`displayName` required, `headline` ≤ 300, `coreSummary` ≤ 2000, `redlines` ≤ 20 × 300), `pillars` (≤ 20, unique `id`), `nodes` (≤ 200, unique `id`, `summary` ≤ 1000, `body` ≤ 4000) | `pillars`, `nodes`, `hasProfile`, `updatedAt`. Replaces only the sections given. `ASSET_PROFILE_EMPTY`, `ASSET_PROFILE_NAME_REQUIRED`, `ASSET_PROFILE_INVALID`, `ASSET_PILLARS_INVALID`, `ASSET_NODES_INVALID`, `ASSET_NODE_PILLAR_UNKNOWN` |
+| `assets/profile/get` | `includeBodies`? (default true) | `profile` (or `null`), `pillars`, `nodes`, `updatedAt` |
+
+### Soul
+
+`soul.md` is a Markdown persona the owner writes for the assistant: its name, voice, default language and red lines. It lives beside `assets.json`, owner-only (`0600`), and can also be edited by hand; a missing file is an empty soul.
+
+| Call | Arguments | Result / errors |
+| --- | --- | --- |
+| `assets/soul/get` | — | `soul` (text, `""` when none), `present`, `length` |
+| `assets/soul/set` | `text` (≤ 8000; `""` removes the file) | `present`, `length`; `ASSET_SOUL_TEXT_REQUIRED`, `ASSET_TEXT_TOO_LONG` |
+
+### Personal context in every turn
+
+When there is a soul or any personal data, every Agent turn (Gemini through agy and Codex alike, new and existing conversations) receives a `personalContext` field in its context update: `{note, text}`. `text` is at most 3600 characters in four layers, each with its own share and a marked cut: **Soul** (the persona; it replaces the default assistant name, voice and reply language, while safety, confirmation and tool rules stay), **Owner** (name, headline, summary, red lines, one line per pillar), **Facts** (the facts in force as `domain/key: value`, current values only) and **People** (name and relation of each card; details through `assets/cards/search`). The block is a pure function of the stored data, so it is sent again only when something changed, and in full whenever a new agent session starts. With no soul and no data there is no field, and turns are exactly as without HaiPro.
 
 Shared errors: `ASSET_TAGS_INVALID`, `ASSET_TEXT_TOO_LONG`, `ASSET_LIMIT_INVALID`, `ASSET_QUERY_REQUIRED`, `ASSET_FIELD_INVALID`, `UNSUPPORTED_PARAMETER`, `STATE_STORE_FULL` (the document's 4 MiB cap), `HAIPRO_UNAVAILABLE`.
 
