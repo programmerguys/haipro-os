@@ -77,7 +77,7 @@ class SuiteLayout(unittest.TestCase):
             with self.subTest(app=app):
                 permissions = {p.get(ANDROID + "name") for p in manifest(app).findall("uses-permission")}
                 self.assertNotIn("android.permission.INTERNET", permissions, "the suite never talks to a network")
-                self.assertEqual(permissions, {"android.permission.READ_CALENDAR"} if app == "daily" else set())
+                self.assertEqual(permissions, set(), "no app asks for a runtime permission")
 
     def test_package_visibility(self):
         for app in APPS:
@@ -139,8 +139,10 @@ class BrokerContract(unittest.TestCase):
         called = set()
         for path in java_sources():
             for literal in re.findall(r'"[^"\n]*"', path.read_text(encoding="utf-8")):
-                called |= set(re.findall(r"\b(?:brief|assets|workitems|delegate|ambient|ota|miniapps|work)/[a-z][a-z/-]*[a-z]", literal))
-        expected = {"brief/context", "delegate/list", "delegate/nodes", "workitems/list", "ambient/recent", "ota/status", "ota/check",
+                called |= set(re.findall(r"\b(?:brief|daily|assets|workitems|delegate|ambient|ota|miniapps|work)/[a-z][a-z/-]*[a-z]", literal))
+        expected = {"daily/front", "daily/editions/get", "daily/editions/list", "daily/editions/seal", "daily/feedback/set",
+                    "daily/sources/list", "daily/sources/add", "daily/sources/update", "daily/sources/remove",
+                    "delegate/list", "delegate/nodes", "workitems/list", "ambient/recent", "ota/status", "ota/check",
                     "assets/profile/get", "assets/facts/list", "assets/facts/upsert", "assets/facts/retire",
                     "assets/cards/list", "assets/cards/search", "assets/cards/get", "assets/cards/upsert", "assets/cards/delete",
                     "assets/profile/set", "assets/profile/node", "assets/soul/get", "assets/soul/set"}

@@ -1,292 +1,280 @@
 package org.haipro.daily;
 
-import android.Manifest;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
 import android.content.SharedPreferences;
-import android.content.pm.PackageManager;
-import android.database.Cursor;
-import android.provider.CalendarContract;
-import android.view.Gravity;
+import android.net.Uri;
 import android.view.View;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
-import android.widget.TextView;
-import java.time.Instant;
-import java.time.LocalDate;
-import java.time.ZoneId;
-import java.time.ZonedDateTime;
-import java.time.format.DateTimeFormatter;
-import java.time.format.FormatStyle;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Locale;
+import java.util.HashMap;
+import java.util.Map;
+import org.haipro.daily.core.Paper;
 import org.haipro.suite.Broker;
 import org.haipro.suite.SuiteActivity;
 import org.haipro.suite.Taku;
 import org.haipro.suite.Ui;
 import org.haipro.suite.core.Envelope;
-import org.haipro.suite.core.Fmt;
-import org.haipro.suite.core.Signals;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * HaiPro Daily: today's brief set like a printed broadsheet. Everything on the page comes from the broker's
- * {@code brief/context} (open work items, facts in force, contacts due, asset counts) plus
- * {@code delegate/list} for work running on the owner's Macs, and today's events from the phone's own
- * calendar. The last good reply is kept locally so the page opens instantly, marked as cached until the
- * fresh one arrives. "Write today's brief" hands the Agent a draft; the owner sends it.
+ * HaiPro Daily (HaiPro 日报): the owner's private newspaper, after the Renma Times. Three tabs over the broker's
+ * {@code daily/*}: the paper (masthead with the 晨刊/夜刊 capsule, the leader, the lead, side stories and briefs, a
+ * story opening as a clipping with its whole text, the original's link and 喜欢 / 少看这类 written straight back),
+ * the shelf of past issues (one tap switches the paper; issues already read are kept, so switching back is instant)
+ * and the sources (switch on and off, add, edit, remove). The phone has no press: 现印 hands the Agent a draft that
+ * reads the sources and publishes the issue with {@code daily/editions/publish}; the owner sends it.
+ *
+ * <p>The last front page is kept on the phone, so the paper opens with something to read while the fresh one is
+ * fetched. Every failure says what went wrong with its code; nothing on the page is ever made up.
  */
 public final class MainActivity extends SuiteActivity {
-    private static final int CALENDAR_REQUEST = 7;
-    private SharedPreferences cache;
-    private JSONObject brief, running;
-    private List<String[]> events;
-    private boolean fetching, calendarAsked;
+    static final int PAPER = 0, SHELF = 1, SOURCES = 2;
 
-    @Override protected String pageTitle() { return Ui.t("今日简报", "Today's brief"); }
-    @Override protected String pageSubtitle() { return Ui.t("任务板 · 日程 · 在途 · 待联系", "Board · agenda · in flight · reach out"); }
+    Press press;
+    private SharedPreferences cache;
+    private LinearLayout frame, tabs;
+    private FrameLayout content;
+    int tab = PAPER;
+
+    /** {@code daily/front}: the newest issue whole, the shelf, counts. Null until the first answer (or the cached one). */
+    JSONObject front;
+    /** The shelf as far as it has been read: the front's list, then older pages. */
+    JSONArray shelf = new JSONArray();
+    boolean shelfComplete;
+    /** The issue being read; null follows the newest. */
+    JSONObject reading;
+    /** Issues already fetched, by id: switching between them needs no round trip. */
+    final Map<String, JSONObject> editions = new HashMap<>();
+    /** {@code daily/sources/list}, and why it failed when it did. */
+    JSONObject sources;
+    String sourcesError;
+    /** A failure to show on the paper above the cached page (the code stays visible). */
+    String paperError;
+    boolean cached, fetching;
+
+    /** The suite's design system for this activity's pages (the field itself is protected in SuiteActivity). */
+    Ui ui() { return ui; }
+
+    @Override protected String pageTitle() { return Ui.t("HaiPro 日报", "HaiPro Daily"); }
+    @Override protected String pageSubtitle() { return "THE HAIPRO TIMES"; }
 
     @Override protected void onHeader(Ui.Header h) {
-        h.action(Ui.t("刷新", "Refresh"), v -> load());
-        h.action(Ui.t("生成", "Write"), v -> {
-            if (!Taku.draft(this, Ui.t(
-                    "请按 HaiPro 日报的分区，为我写今天的晨间简报：先读 brief/context，再看今天的日历、Memory agenda 与 nudges，每条注明来源。",
-                    "Write today's morning brief in the HaiPro Daily sections: read brief/context first, then today's calendar and "
-                            + "Memory agenda and nudges, and cite the source of each item.")))
-                ui.toast(Ui.t("未找到 Taku Agent", "Taku Agent is not installed"));
-        });
+        h.action(Ui.t("刷新", "Refresh"), v -> { paperError = null; load(); });
+        h.action(Ui.t("现印", "Print"), v -> print());
     }
 
     @Override protected void load() {
+        if (press == null) press = new Press(ui);
         if (cache == null) {
-            cache = getSharedPreferences("brief", MODE_PRIVATE);
-            calendarAsked = cache.getBoolean("calendarAsked", false);
-            try {
-                String raw = cache.getString("context", null);
-                if (raw != null) brief = new JSONObject(raw);
-                String flight = cache.getString("running", null);
-                if (flight != null) running = new JSONObject(flight);
-            } catch (Exception corrupt) { brief = null; running = null; }
+            cache = getSharedPreferences("daily", MODE_PRIVATE);
+            String raw = cache.getString("front", null);
+            if (raw != null) {
+                try { adopt(new JSONObject(raw)); cached = true; }
+                catch (Exception corrupt) { front = null; }
+            }
         }
-        if (brief != null) render(true); else showLoading();
-        askCalendarOnce();
-        readCalendar();
+        if (front != null) render(); else showLoading();
         if (fetching) return;
         fetching = true;
-        Broker.call(this, "brief/context", Broker.args("maxItems", 20), reply -> {
-            if (!reply.ok) { fetching = false; if (brief == null || reply.needsGrant()) fail(reply); else ui.toast(Ui.explain(reply.code) + " · " + reply.code); return; }
-            brief = reply.result;
-            Broker.call(this, "delegate/list", Broker.args("status", "running", "limit", 10), flight -> {
-                fetching = false;
-                // A phone without configured Macs answers with an error here; the brief still stands.
-                running = flight.ok ? flight.result : null;
-                cache.edit().putString("context", brief.toString())
-                        .putString("running", running == null ? null : running.toString())
-                        .putLong("fetchedAt", System.currentTimeMillis()).apply();
-                render(false);
-            });
+        Broker.call(this, "daily/front", Paper.frontArgs(), reply -> {
+            fetching = false;
+            if (!reply.ok) {
+                if (front == null || reply.needsGrant()) failWithReason(reply);
+                else { paperError = why(reply); render(); }
+                return;
+            }
+            cached = false;
+            paperError = null;
+            adopt(reply.result);
+            cache.edit().putString("front", reply.result.toString()).apply();
+            render();
+            if (tab == SOURCES) loadSources();
         });
     }
 
-    // ---------------------------------------------------------------- calendar (on-device, read only)
-
-    private void askCalendarOnce() {
-        if (calendarAsked || checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED) return;
-        calendarAsked = true;
-        cache.edit().putBoolean("calendarAsked", true).apply();
-        requestPermissions(new String[]{Manifest.permission.READ_CALENDAR}, CALENDAR_REQUEST);
+    private void adopt(JSONObject value) {
+        front = value;
+        JSONArray list = value.optJSONArray("editions");
+        shelf = list == null ? new JSONArray() : list;
+        shelfComplete = shelf.length() >= value.optInt("editionCount");
+        JSONObject latest = value.optJSONObject("latest");
+        if (latest != null) editions.put(latest.optString("id"), latest);
+        // A past issue being read stays on the page; a refreshed copy of it replaces the old one.
+        if (reading != null) {
+            JSONObject fresh = editions.get(reading.optString("id"));
+            reading = fresh != null && latest != null && !fresh.optString("id").equals(latest.optString("id")) ? fresh : null;
+        }
+        updateSubtitle();
     }
 
-    @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
-        super.onRequestPermissionsResult(code, permissions, results);
-        if (code == CALENDAR_REQUEST) readCalendar();
+    /** The issue on the page: the one being read, else the newest. */
+    JSONObject current() { return reading != null ? reading : front == null ? null : front.optJSONObject("latest"); }
+
+    boolean readingPast() {
+        JSONObject latest = front == null ? null : front.optJSONObject("latest");
+        return reading != null && latest != null && !reading.optString("id").equals(latest.optString("id"));
     }
 
-    private void readCalendar() {
-        if (checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) { events = null; return; }
-        Broker.background(() -> {
-            List<String[]> rows = new ArrayList<>();
-            ZoneId zone = ZoneId.systemDefault();
-            long start = LocalDate.now(zone).atStartOfDay(zone).toInstant().toEpochMilli(), end = start + 86_400_000L;
-            android.net.Uri.Builder uri = CalendarContract.Instances.CONTENT_URI.buildUpon();
-            android.content.ContentUris.appendId(uri, start);
-            android.content.ContentUris.appendId(uri, end);
-            String[] columns = {CalendarContract.Instances.BEGIN, CalendarContract.Instances.TITLE,
-                    CalendarContract.Instances.EVENT_LOCATION, CalendarContract.Instances.ALL_DAY};
-            try (Cursor c = getContentResolver().query(uri.build(), columns, null, null, CalendarContract.Instances.BEGIN + " ASC")) {
-                DateTimeFormatter hm = DateTimeFormatter.ofPattern("HH:mm");
-                while (c != null && c.moveToNext() && rows.size() < 12) {
-                    String when = c.getInt(3) == 1 ? Ui.t("全天", "All day") : hm.format(Instant.ofEpochMilli(c.getLong(0)).atZone(zone));
-                    rows.add(new String[]{when, c.getString(1) == null ? "" : c.getString(1), c.getString(2) == null ? "" : c.getString(2)});
-                }
-            } catch (Exception unavailable) { /* calendar provider missing: the section says so */ }
-            runOnUiThread(() -> { events = rows; if (brief != null && !isDestroyed()) render(fetching); });
-        });
-    }
-
-    // ---------------------------------------------------------------- the broadsheet
-
-    private void render(boolean cached) {
+    private void updateSubtitle() {
+        JSONObject e = current();
         boolean zh = Ui.zh();
-        long now = System.currentTimeMillis();
-        LinearLayout page = ui.column();
-        ZoneId zone;
-        try { zone = ZoneId.of(brief.optString("zone", ZoneId.systemDefault().getId())); } catch (Exception bad) { zone = ZoneId.systemDefault(); }
-        ZonedDateTime made = Instant.ofEpochMilli(brief.optLong("generatedAt", now)).atZone(zone);
+        header.subtitle.setText(e == null ? "THE HAIPRO TIMES"
+                : "THE HAIPRO TIMES · " + Paper.volLabel(e.optInt("vol"), zh) + " · " + Paper.slotLabel(e.optString("slot"), zh));
+    }
 
-        // Masthead.
-        page.addView(ui.label("HaiPro Daily · " + (zh ? "第 " + made.getDayOfYear() + " 期" : "No. " + made.getDayOfYear())));
-        String date = zh ? DateTimeFormatter.ofPattern("M月d日 EEEE", Locale.CHINA).format(made)
-                : DateTimeFormatter.ofLocalizedDate(FormatStyle.FULL).withLocale(Locale.getDefault()).format(made);
-        page.addView(ui.serif(date, 30, ui.text, true), ui.gap(Ui.fill(), 10));
-        String stamp = Ui.t("更新于 ", "Updated ") + DateTimeFormatter.ofPattern("HH:mm").format(made) + " · " + zone.getId()
-                + (cached ? Ui.t(" · 本地缓存", " · cached") : "");
-        page.addView(ui.muted(stamp), ui.gap(Ui.fill(), 6));
-        page.addView(doubleRule(), ui.gap(Ui.fill(), 16));
+    // ---------------------------------------------------------------- frame and tabs
 
-        JSONArray items = brief.optJSONArray("workItems");
-        JSONObject lead = Signals.lead(items);
-        if (lead != null) {
-            page.addView(ui.label(Ui.t("头条", "Lead")), ui.gap(Ui.fill(), 18));
-            page.addView(ui.serif(lead.optString("title"), 23, ui.text, true), ui.gap(Ui.fill(), 8));
-            if (!lead.optString("nextStep").isEmpty())
-                page.addView(ui.serif(Ui.t("下一步：", "Next: ") + lead.optString("nextStep"), 16, ui.text2, false), ui.gap(Ui.fill(), 8));
-            page.addView(meta(lead, now), ui.gap(Ui.fill(), 10));
-        } else {
-            page.addView(ui.serif(Ui.t("任务板是空的。今天由你来定头条。", "The board is empty. Today's lead is yours to set."), 20, ui.text2, false), ui.gap(Ui.fill(), 18));
+    void render() {
+        if (frame == null || frame.getParent() == null) {
+            frame = ui.column();
+            tabs = ui.row();
+            tabs.setPadding(ui.dp(20), 0, ui.dp(20), ui.dp(10));
+            frame.addView(ui.chips(tabs), Ui.fill());
+            frame.addView(press.hairline());
+            content = new FrameLayout(this);
+            frame.addView(content, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+            show(frame);
         }
-
-        // Agenda (this phone's calendar).
-        section(page, Ui.t("今日日程", "Agenda"));
-        if (events == null) {
-            LinearLayout r = ui.row();
-            r.addView(ui.muted(Ui.t("授权读取日历后，这里显示今天的日程。", "Allow calendar access to see today's events here.")), Ui.weight(1));
-            r.addView(ui.button(Ui.t("授权", "Allow"), false, v -> requestPermissions(new String[]{Manifest.permission.READ_CALENDAR}, CALENDAR_REQUEST)));
-            page.addView(r, ui.gap(Ui.fill(), 8));
-        } else if (events.isEmpty()) {
-            page.addView(ui.muted(Ui.t("今天没有日程。", "Nothing on the calendar today.")), ui.gap(Ui.fill(), 8));
-        } else for (String[] e : events) page.addView(line(e[0], e[1], e[2]), ui.gap(Ui.fill(), 10));
-
-        // In flight: Mac runs plus work items handed to someone.
-        section(page, Ui.t("在途", "In flight"));
-        int flying = 0;
-        JSONArray tasks = running == null ? null : running.optJSONArray("tasks");
-        for (int i = 0; tasks != null && i < tasks.length(); i++) {
-            JSONObject t = tasks.optJSONObject(i);
-            if (t == null) continue;
-            flying++;
-            String who = t.optString("nodeLabel", t.optString("nodeId")) + " · " + t.optString("runner");
-            page.addView(line(Fmt.ago(t.optLong("createdAt"), now, zh), t.optString("title"), who), ui.gap(Ui.fill(), 10));
+        tabs.removeAllViews();
+        int unsealed = front == null ? 0 : front.optInt("unsealedCount");
+        String[] names = {Ui.t("报刊", "Paper"), Ui.t("往期", "Archive") + (unsealed > 1 ? " · " + unsealed : ""),
+                Ui.t("信源", "Sources") + (front != null ? " · " + front.optInt("sourceCount") : "")};
+        for (int i = 0; i < names.length; i++) {
+            int which = i;
+            ui.addChip(tabs, ui.chip(names[i], tab == i, v -> select(which)));
         }
-        for (JSONObject item : Signals.delegated(items)) {
-            flying++;
-            page.addView(line(Ui.t("委派", "Handed"), item.optString("title"), item.optString("delegateRef")), ui.gap(Ui.fill(), 10));
+        updateSubtitle();
+        content.removeAllViews();
+        View page;
+        switch (tab) {
+            case SHELF: page = ShelfPage.build(this); break;
+            case SOURCES: page = SourcesPage.build(this); break;
+            default: page = FrontPage.build(this); break;
         }
-        if (flying == 0) page.addView(ui.muted(Ui.t("没有在途的委派。", "Nothing handed off right now.")), ui.gap(Ui.fill(), 8));
+        content.addView(page, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+    }
 
-        List<JSONObject> owner = Signals.needsOwner(items);
-        if (!owner.isEmpty()) {
-            section(page, Ui.t("需要你", "Needs you"));
-            for (JSONObject item : owner) page.addView(item(item, now), ui.gap(Ui.fill(), 10));
-        }
+    void select(int which) {
+        tab = which;
+        render();
+        if (which == SOURCES && sources == null) loadSources();
+        if (which == SHELF) ShelfPage.prefetch(this);
+    }
 
-        // The rest of the board.
-        section(page, Ui.t("任务板", "Board"));
-        JSONObject counts = brief.optJSONObject("workItemCounts");
-        if (counts != null) page.addView(ui.muted(Ui.t("进行中 ", "Active ") + counts.optInt("active") + Ui.t(" · 等你 ", " · waiting ")
-                + counts.optInt("waiting_user") + Ui.t(" · 受阻 ", " · blocked ") + counts.optInt("blocked")
-                + Ui.t(" · 已完成 ", " · done ") + counts.optInt("done")), ui.gap(Ui.fill(), 8));
-        int shown = 0;
-        for (int i = 0; items != null && i < items.length(); i++) {
-            JSONObject item = items.optJSONObject(i);
-            if (item == null || item == lead || owner.contains(item)) continue;
-            page.addView(item(item, now), ui.gap(Ui.fill(), 10));
-            shown++;
-        }
-        if (shown == 0) page.addView(ui.muted(Ui.t("其余无事。", "Nothing else open.")), ui.gap(Ui.fill(), 8));
+    // ---------------------------------------------------------------- actions
 
-        JSONArray due = brief.optJSONArray("dueContacts");
-        if (due != null && due.length() > 0) {
-            section(page, Ui.t("待联系", "Reach out"));
-            for (int i = 0; i < due.length(); i++) {
-                JSONObject c = due.optJSONObject(i);
-                if (c == null) continue;
-                long last = c.optLong("lastInteractionAt");
-                page.addView(line(last > 0 ? Fmt.ago(last, now, zh) : Ui.t("从未", "never"), c.optString("name"), c.optString("relation")), ui.gap(Ui.fill(), 10));
+    /** Switches the paper to an issue: at once when it was read before, else after one {@code daily/editions/get}. */
+    void openEdition(String id) {
+        JSONObject latest = front == null ? null : front.optJSONObject("latest");
+        tab = PAPER;
+        paperError = null;
+        if (latest != null && latest.optString("id").equals(id)) { reading = null; render(); return; }
+        JSONObject known = editions.get(id);
+        if (known != null) { reading = known; render(); return; }
+        showLoading();
+        Broker.call(this, "daily/editions/get", Paper.editionArgs(id), reply -> {
+            if (!reply.ok) {
+                if (reply.needsGrant()) { failWithReason(reply); return; }
+                paperError = why(reply);
+                frame = null;
+                render();
+                return;
             }
-        }
+            JSONObject edition = reply.result.optJSONObject("edition");
+            if (edition == null) { paperError = why(Envelope.failure("SOURCE_UNAVAILABLE")); frame = null; render(); return; }
+            editions.put(edition.optString("id"), edition);
+            reading = edition;
+            frame = null;
+            render();
+        });
+    }
 
-        JSONArray facts = brief.optJSONArray("facts");
-        if (facts != null && facts.length() > 0) {
-            section(page, Ui.t("事实速览", "Facts in force"));
-            for (int i = 0; i < facts.length() && i < 12; i++) {
-                JSONObject f = facts.optJSONObject(i);
-                if (f == null) continue;
-                page.addView(line(f.optString("domain"), String.valueOf(f.opt("value")), f.optString("key")), ui.gap(Ui.fill(), 10));
+    /** Re-reads the issue on the page after something about it changed (a verdict, the seal). */
+    void reread() {
+        JSONObject e = current();
+        if (e == null) return;
+        String id = e.optString("id");
+        Broker.call(this, "daily/editions/get", Paper.editionArgs(id), reply -> {
+            if (!reply.ok) { ui.toast(why(reply)); return; }
+            JSONObject edition = reply.result.optJSONObject("edition");
+            if (edition == null) return;
+            editions.put(id, edition);
+            if (reading != null && reading.optString("id").equals(id)) reading = edition;
+            else if (front != null) {
+                try { front.put("latest", edition); cache.edit().putString("front", front.toString()).apply(); } catch (Exception ignored) { /* kept as it was */ }
             }
-            if (facts.length() > 12) page.addView(ui.muted(Ui.t("另有 " + (facts.length() - 12) + " 条，见 HaiPro 记忆。", (facts.length() - 12) + " more in HaiPro Memory.")), ui.gap(Ui.fill(), 8));
-        }
-
-        page.addView(doubleRule(), ui.gap(Ui.fill(), 28));
-        JSONObject assets = brief.optJSONObject("assetCounts");
-        String foot = Ui.t("来源：本机任务服务 brief/context", "Source: brief/context on this phone");
-        if (assets != null) foot = Ui.t("名片 ", "Cards ") + assets.optInt("cards") + Ui.t(" · 事实 ", " · facts ") + assets.optInt("facts")
-                + Ui.t(" · 地点 ", " · places ") + assets.optInt("places") + "\n" + foot;
-        TextView footer = ui.text(foot, 12, ui.text3);
-        footer.setGravity(Gravity.CENTER);
-        page.addView(footer, ui.gap(Ui.fill(), 12));
-        show(ui.scroll(page));
+            if (tab == PAPER) render();
+        });
     }
 
-    private View doubleRule() {
-        LinearLayout r = ui.column();
-        r.addView(ui.rule());
-        r.addView(ui.space(2));
-        r.addView(ui.rule());
-        return r;
+    void seal() {
+        JSONObject e = current();
+        if (e == null || Paper.sealed(e)) return;
+        Broker.call(this, "daily/editions/seal", Paper.sealArgs(e.optString("id")), reply -> {
+            if (!reply.ok) { ui.toast(why(reply)); return; }
+            ui.toast(Ui.t("已落章：今日已阅毕", "Sealed: read today"));
+            load();
+            reread();
+        });
     }
 
-    private void section(LinearLayout page, String name) {
-        page.addView(ui.rule(), ui.gap(Ui.fill(), 22));
-        page.addView(ui.label(name), ui.gap(Ui.fill(), 12));
+    void openStory(JSONObject item) { Clipping.show(this, current(), item); }
+
+    /** 现印: the Agent is the press. It gets a draft; nothing is sent until the owner sends it. */
+    void print() {
+        String slot = front == null ? Paper.MORNING : front.optString("slotNow", Paper.MORNING);
+        if (front != null && front.optInt("enabledSourceCount") == 0)
+            ui.toast(Ui.t("还没有启用的信源：先在「信源」里添加", "No enabled sources yet: add one under Sources"));
+        if (!Taku.draft(this, Paper.pressDraft(slot, Ui.zh()))) ui.toast(Ui.t("未找到 Taku Agent", "Taku Agent is not installed"));
     }
 
-    /** One print line: a narrow left column (time, status, domain), the text, and a muted note under it. */
-    private View line(String left, String main, String note) {
-        LinearLayout r = ui.row();
-        r.setGravity(Gravity.TOP);
-        TextView l = ui.mono(left, 12, ui.text3);
-        r.addView(l, new LinearLayout.LayoutParams(ui.dp(66), LinearLayout.LayoutParams.WRAP_CONTENT));
-        LinearLayout col = ui.column();
-        col.addView(ui.serif(main, 16, ui.text, false));
-        if (note != null && !note.isEmpty()) col.addView(ui.muted(note), ui.gap(Ui.fill(), 3));
-        r.addView(col, Ui.weight(1));
-        return r;
+    void openLink(String url) {
+        String safe = Paper.safeLink(url);
+        if (safe == null) return;
+        try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(safe)).addCategory(Intent.CATEGORY_BROWSABLE)); }
+        catch (ActivityNotFoundException | SecurityException none) { ui.toast(Ui.t("没有可以打开网页的应用", "No app can open web pages")); }
     }
 
-    private View item(JSONObject item, long now) {
-        LinearLayout col = ui.column();
-        col.addView(ui.serif(item.optString("title"), 16, ui.text, false));
-        if (!item.optString("nextStep").isEmpty()) col.addView(ui.muted(item.optString("nextStep")), ui.gap(Ui.fill(), 3));
-        col.addView(meta(item, now), ui.gap(Ui.fill(), 6));
-        return col;
+    void loadSources() {
+        Broker.call(this, "daily/sources/list", new JSONObject(), reply -> {
+            if (!reply.ok) {
+                if (reply.needsGrant()) { failWithReason(reply); return; }
+                sourcesError = why(reply);
+            } else { sources = reply.result; sourcesError = null; }
+            if (tab == SOURCES) render();
+        });
     }
 
-    private View meta(JSONObject item, long now) {
-        LinearLayout r = ui.row();
-        String status = item.optString("status");
-        int color = status.equals("blocked") ? ui.bad : status.equals("waiting_user") ? ui.warn : ui.good;
-        String word = status.equals("blocked") ? Ui.t("受阻", "Blocked") : status.equals("waiting_user") ? Ui.t("等你", "Waiting on you") : Ui.t("进行中", "Active");
-        r.addView(ui.status(word, color));
-        String extra = "";
-        if (item.optInt("priority") != 0) extra += "P" + item.optInt("priority");
-        if (item.optInt("stallCount") > 0) extra += (extra.isEmpty() ? "" : " · ") + Ui.t("停滞 ", "stalled ") + item.optInt("stallCount");
-        long progress = item.optLong("lastProgressAt");
-        if (progress > 0) extra += (extra.isEmpty() ? "" : " · ") + Ui.t("推进于 ", "moved ") + Fmt.ago(progress, now, Ui.zh());
-        if (!extra.isEmpty()) {
-            LinearLayout.LayoutParams p = Ui.wrap();
-            p.leftMargin = ui.dp(10);
-            r.addView(ui.text(extra, 12, ui.text3), p);
-        }
-        return r;
+    /** After a source changed: the list and the front's counts. */
+    void sourcesChanged() {
+        loadSources();
+        load();
     }
+
+    // ---------------------------------------------------------------- errors
+
+    /** The human sentence and the code, so the owner (and support) always see what failed. */
+    static String why(Envelope reply) {
+        String sentence = Paper.explain(reply.code, Ui.zh());
+        return (sentence != null ? sentence : Ui.explain(reply.code)) + " · " + reply.code;
+    }
+
+    /** A full-page failure: the grant gate, or the reason with its code and a retry. */
+    private void failWithReason(Envelope reply) {
+        frame = null;
+        if (reply.needsGrant()) { fail(reply); return; }
+        String sentence = Paper.explain(reply.code, Ui.zh());
+        show(ui.scroll(wrap(ui.message(sentence != null ? sentence : Ui.explain(reply.code), reply.code, Ui.t("重试", "Retry"),
+                v -> { showLoading(); load(); }))));
+    }
+
+    private LinearLayout wrap(View child) {
+        LinearLayout l = ui.column();
+        l.addView(child, Ui.fill());
+        return l;
+    }
+
+    @Override protected void showLoading() { frame = null; super.showLoading(); }
 }
