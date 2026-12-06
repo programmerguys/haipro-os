@@ -27,6 +27,11 @@ import java.util.function.LongSupplier;
  *
  * A stale value can also be served without waiting at all ({@code waitWhenStale=false}): for sources
  * that change rarely (installed apps, build properties) the refresh then only benefits the next turn.
+ *
+ * <p>Waiting is also skipped when it cannot pay off: if the running load, judged by how long the last
+ * loads took, will not land within the budget, the last value is returned at once instead of after the
+ * whole budget. On the phone a {@code content call} takes ~1.2 s, so a warm turn waited its entire
+ * 800 ms memory budget on every message only to fall back anyway. An invalidated value still waits.
  */
 final class PrepareCache<T> {
     interface Loader<T> { T load() throws Exception; }
@@ -60,7 +65,9 @@ final class PrepareCache<T> {
     private long loadedAt, valueGeneration, generation;
     private CompletableFuture<T> inflight;
     private String inflightKey;
-    private long inflightGeneration;
+    private long inflightGeneration, inflightStartedAt;
+    /** Durations of the two most recent finished loads; -1 until known. */
+    private long lastLoadNanos = -1, priorLoadNanos = -1;
 
     PrepareCache(String name, long ttlMillis, Executor executor, LongSupplier nanos) {
         this.name = name;
@@ -109,15 +116,18 @@ final class PrepareCache<T> {
             inflight = started;
             inflightKey = key;
             inflightGeneration = loadGeneration;
+            inflightStartedAt = nanos.getAsLong();
         }
         loads.incrementAndGet();
         try {
             executor.execute(() -> {
+                long began = nanos.getAsLong();
                 try {
                     T loaded = loader.load();
-                    synchronized (PrepareCache.this) { store(key, loadGeneration, loaded); }
+                    synchronized (PrepareCache.this) { timed(began); store(key, loadGeneration, loaded); }
                     started.complete(loaded);
                 } catch (Throwable failure) {
+                    synchronized (PrepareCache.this) { timed(began); }
                     started.completeExceptionally(failure);
                 }
             });
@@ -125,6 +135,23 @@ final class PrepareCache<T> {
             started.completeExceptionally(rejected);
         }
         return started;
+    }
+
+    private void timed(long began) {
+        priorLoadNanos = lastLoadNanos;
+        lastLoadNanos = Math.max(0, nanos.getAsLong() - began);
+    }
+
+    /**
+     * Whether [load], if it is the running load, is expected to land later than [budgetMillis] from
+     * now. The estimate is the shorter of the last two load times, so one slow outlier does not make
+     * a turn give up on a load that usually arrives in time.
+     */
+    private synchronized boolean hopeless(CompletableFuture<T> load, long budgetMillis) {
+        if (load != inflight || load.isDone() || lastLoadNanos < 0) return false;
+        long estimate = priorLoadNanos < 0 ? lastLoadNanos : Math.min(lastLoadNanos, priorLoadNanos);
+        long remaining = inflightStartedAt + estimate - nanos.getAsLong();
+        return remaining > TimeUnit.MILLISECONDS.toNanos(Math.max(0, budgetMillis));
     }
 
     /**
@@ -141,7 +168,7 @@ final class PrepareCache<T> {
             invalidated = hasValue && valueGeneration != generation;
         }
         CompletableFuture<T> load = refresh(key, loader);
-        if (hadValue && !waitWhenStale && !invalidated) return new Result<>(fallback, Source.STALE);
+        if (hadValue && !invalidated && (!waitWhenStale || hopeless(load, budgetMillis))) return new Result<>(fallback, Source.STALE);
         try {
             return new Result<>(load.get(Math.max(0, budgetMillis), TimeUnit.MILLISECONDS), Source.LOADED);
         } catch (TimeoutException late) {

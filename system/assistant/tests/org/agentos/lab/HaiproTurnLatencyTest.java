@@ -37,6 +37,7 @@ public final class HaiproTurnLatencyTest {
 
     public static void main(String[] args) throws Exception {
         cache();
+        hopelessWait();
         memory();
         lanes();
         timings();
@@ -44,6 +45,40 @@ public final class HaiproTurnLatencyTest {
     }
 
     // ---- PrepareCache -------------------------------------------------------------------------
+
+    /** A load that, by the last load times, cannot land within the budget is not waited for. */
+    static void hopelessWait() throws Exception {
+        long[] loadMillis = {600};
+        PrepareCache.Loader<String> slow = () -> { Thread.sleep(loadMillis[0]); return "v" + loadMillis[0]; };
+        PrepareCache<String> cache = new PrepareCache<>("H", 60_000, LOADERS, System::nanoTime);
+        check(cache.get("a", slow, 5_000, true).source == PrepareCache.Source.LOADED, "cold load is waited for");
+        check(cache.get("b", slow, 5_000, true).source == PrepareCache.Source.LOADED, "a load within budget is waited for");
+
+        // Both known loads took ~600 ms; a 300 ms budget cannot be met, so the last value comes at once.
+        long start = System.nanoTime();
+        PrepareCache.Result<String> quick = cache.get("c", slow, 300, true);
+        long waited = millisSince(start);
+        check(quick.source == PrepareCache.Source.STALE && "v600".equals(quick.value), "hopeless wait falls back to the last value");
+        check(waited < 150, "and does not sit out the budget: " + waited + " ms");
+        waitFor(() -> { try { return cache.get("c", slow, 0, false).source == PrepareCache.Source.FRESH; } catch (Exception e) { return false; } }, "the load still lands for the next turn");
+
+        // One fast load among slow ones: the shorter estimate keeps waiting worthwhile.
+        loadMillis[0] = 20;
+        check(cache.get("d", slow, 300, true).source == PrepareCache.Source.STALE, "the first fast load is not expected yet");
+        waitFor(() -> { try { return cache.get("d", slow, 0, false).source == PrepareCache.Source.FRESH; } catch (Exception e) { return false; } }, "fast load landed");
+        loadMillis[0] = 200;
+        check(cache.get("e", slow, 300, true).source == PrepareCache.Source.LOADED, "a 20 ms load among 600 ms ones: still waited for");
+
+        // An invalidated value is never served without waiting for the reload.
+        loadMillis[0] = 600;
+        cache.get("f", slow, 5_000, true);
+        cache.get("g", slow, 5_000, true);
+        cache.invalidate();
+        start = System.nanoTime();
+        PrepareCache.Result<String> after = cache.get("g", slow, 300, true);
+        check(after.source == PrepareCache.Source.STALE && millisSince(start) >= 250, "after a write the turn waits its budget: " + millisSince(start) + " ms");
+    }
+
 
     static void cache() throws Exception {
         long[] now = {0};

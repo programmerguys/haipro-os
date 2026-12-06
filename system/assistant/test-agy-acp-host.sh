@@ -25,6 +25,7 @@ task_sources=(
  system/assistant/broker/org/agentos/lab/AgyAcpPrompt.java
  system/assistant/broker/org/agentos/lab/ComposerInput.java
  system/assistant/broker/org/agentos/lab/PersonalContextInjector.java
+ system/assistant/broker/org/agentos/lab/ApkPath.java
 )
 "$JDK/bin/javac" --release 17 -cp "$ANDROID_JAR" -d "$task_out/android-check" "${task_sources[@]}"
 "$JDK/bin/javac" --release 17 -Xlint:all -Werror -Xlint:-serial -cp "$task_json" -d "$task_out/runtime" \
@@ -36,7 +37,8 @@ task_sources=(
  system/assistant/tests/agy-acp/org/agentos/lab/AgyAcpPhase2Test.java \
  system/assistant/tests/agy-acp/org/agentos/lab/AgyMcpServerTest.java \
  system/assistant/tests/agy-acp/org/agentos/lab/AgyMcpRelayTest.java \
- system/assistant/tests/agy-acp/org/agentos/lab/AgyAcpPromptTest.java
+ system/assistant/tests/agy-acp/org/agentos/lab/AgyAcpPromptTest.java \
+ system/assistant/tests/agy-acp/org/agentos/lab/ApkPathTest.java
 "$JDK/bin/javac" --release 17 -cp "$task_json" -d "$task_out/connection" \
  system/assistant/broker/org/agentos/lab/AgyAcpPolicy.java \
  system/assistant/broker/org/agentos/lab/ModelConnectionFile.java \
@@ -52,6 +54,7 @@ task_sources=(
  "$JDK/bin/java" -cp "$task_out/runtime:$task_json" org.agentos.lab.AgyMcpServerTest
  "$JDK/bin/java" -cp "$task_out/runtime:$task_json" org.agentos.lab.AgyMcpRelayTest
  "$JDK/bin/java" -cp "$task_out/runtime:$task_json" org.agentos.lab.AgyAcpPromptTest
+ "$JDK/bin/java" -cp "$task_out/runtime:$task_json" org.agentos.lab.ApkPathTest
  "$JDK/bin/java" -cp "$task_out/connection:$task_json" org.agentos.lab.ModelConnectionTest
 } | tee "$task_out/result.txt"
 # The broker glue's pure rules, compiled with every production broker source (android.jar linked only).

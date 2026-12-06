@@ -30,6 +30,8 @@ HaiPro OS 是基于开源 [Taku OS](https://github.com/Taku-OS/taku-os) 构建�
 | [`../../docs/haipro-ambient.md`](../../docs/haipro-ambient.md) | 感知层：标准事件、降噪规则、投递到 single chat、Mac `ambient.event` |
 | [`ota/`](ota/README.md) | 双向无感热更：`ota-publish.py`（签名清单）、`ota-serve.py`（只读分发）、`ota-push.py`（远程推送 `ota.apply` 并等回报）；手机端 `OtaUpdateManager`（`ota/config|check|apply|status`，15 秒看门狗自动回滚） |
 | [`tests/test_ota.py`](tests/test_ota.py) | 热更发布/签名/验签、篡改与 SHA-256 拒绝、只读分发、推送与回报测试（与 `HaiproOtaTest.java` 共享 HMAC 向量） |
+| [`apps/`](apps/README.md) | HaiPro Suite：日报、记忆、白板、指挥台、工具库五款独立桌面 APK（共享设计系统与家族图标，经开放访问 provider 直连 Broker），`build-suite.sh` 一键编译签名 |
+| [`tests/test_suite_apps.py`](tests/test_suite_apps.py) | HaiPro Suite 的 Manifest、包名、家族图标、Broker 方法名、小工具 shim 一致性与构建脚本测试 |
 | [`../../system/assistant/assets/skills/haipro-personal-workflow/SKILL.md`](../../system/assistant/assets/skills/haipro-personal-workflow/SKILL.md) | 预装的个人助理工作流技能 |
 
 ## 运行 `apply-flavor.py`
@@ -151,6 +153,10 @@ bash system/assistant/test-haipro-host.sh
 bash system/assistant/test-proactive-events-host.sh
 python3 -m unittest discover -s flavors/haipro/tests -p 'test_*.py'
 ```
+
+## HaiPro Suite 桌面应用（`apps/`）
+
+[`apps/`](apps/README.md) 里是五款独立的原生 APK：HaiPro 日报（`brief/context`）、记忆（`assets/*`，可直接新增和修改事实与名片）、白板（全屏墨水画板，快照导出为 PNG）、指挥台（`delegate/*`、`workitems/list`、`ambient/recent`、`ota/status|check`）和工具库（`miniapps/*`，沙箱与 `MiniAppActivity` 一致）。每款应用第一次打开时，需要你在应用权限页为它打开 `taku.root`，在此之前不显示任何数据。`bash flavors/haipro/apps/build-suite.sh` 在 Mac 上用 SDK 命令行工具编出五个已签名的 APK，每个约 40 KB；`bash flavors/haipro/apps/test-host.sh` 运行共享核心测试，以及对真实 `HaiproControl` 的契约测试。
 
 ## WeType keyboard
 
