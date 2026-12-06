@@ -109,7 +109,7 @@ public final class PhoneDraftTargetTest {
 
         // Overlay window obscuring editor or header must reject draft writes; IME & non-overlapping system bars allowed.
         requireNotObscured(List.of(main), main, HEADER, EDITOR); checks++;
-        Window imeOverEditor = new Window(12, 0, 10, false, true, false, false, "org.agentos.inputmethod", EDITOR);
+        Window imeOverEditor = new Window(12, 0, 10, false, true, false, false, "com.tencent.wetype", EDITOR);
         requireNotObscured(List.of(main, imeOverEditor), main, HEADER, EDITOR); checks++;
         Window statusBarTop = new Window(13, 0, 10, false, false, false, false, "com.android.systemui", new Box(0, 0, 1080, 80));
         requireNotObscured(List.of(main, statusBarTop), main, HEADER, EDITOR); checks++;

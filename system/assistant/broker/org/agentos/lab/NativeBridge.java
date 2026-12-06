@@ -334,7 +334,6 @@ final class NativeBridge {
    case "proactiveEventSource":if(uid!=0&&uid!=1000)throw new SecurityException("PERMISSION_DENIED");answer=ProactiveEvents.shared().produce(input);break;
    // HaiPro work items, heartbeat and remote nodes: the Agent and ADB (root/system/shell) only.
    case "haipro":if(uid!=0&&uid!=1000&&uid!=2000)throw new SecurityException("PERMISSION_DENIED");answer=HaiproControl.shared().control(input);break;
-   case "imeReplies":answer=ImeReplies.control(input,uid);break;
    case "systemAi":answer=SystemAi.control(input);break;
    case "byok":answer=byok.control(input);break;
    case "ui":answer=SystemAi.ui(input);break;

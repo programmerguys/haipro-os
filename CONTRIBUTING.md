@@ -159,7 +159,7 @@ Runtime behavior has to be checked on an isolated emulator or a named physical d
 | `system/audio-engine/` | Kotlin Audio Engine (local dictation/reading and experimental media/call translation) |
 | `system/memory/` | Standalone Memory app |
 | `system/plugins/` | Plugin manager, hosts and management page |
-| `system/inputmethod/`, `system/proactivity/`, `system/surfaces/`, `system/display/`, `system/overlay/` | Input method, proactive suggestions, system surfaces, virtual displays and resource overlay |
+| `system/proactivity/`, `system/surfaces/`, `system/display/`, `system/overlay/` | Proactive suggestions, system surfaces, virtual displays and resource overlay |
 | `system/island/`, `system/lockscreen/`, `system/desktop-widgets/` | SystemUI island, SystemUI lock screen and standalone Clock/Weather desktop widgets |
 | `system/environment-signals/`, `system/notebook/`, `system/taku-surf/` | Cellular/location environment signals, Taku Notebook collections and Taku Surf web-app browser |
 | `tooling/` | App kit and development diagnostics |

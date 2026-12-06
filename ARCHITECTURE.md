@@ -41,7 +41,7 @@ The system comes first, and Android app compatibility is its foundation. The roo
 | React Native Agent UI | [`system/agent-app/`](system/agent-app/README.md) | Conversation UI, Feed, Home panels, and plugin marketplace client |
 | Virtual Displays | [`system/display/`](system/display/README.md) | `VirtualDisplayHost`, background workspaces, and UID-restricted `taku-mirror` socket |
 | Memory & Notebook | [`system/memory/`](system/memory/README.en.md), [`system/notebook/`](system/notebook/README.en.md) | Local memory store, screenshot capture, source recall, and arrival reminders |
-| Audio & Input | [`system/audio-engine/`](system/audio-engine/README.md), [`system/inputmethod/`](system/inputmethod/README.md) | On-device speech/TTS sessions and Taku IME |
+| Audio & Input | [`system/audio-engine/`](system/audio-engine/README.md) | On-device speech/TTS sessions |
 | Plugin Host | [`system/plugins/`](system/plugins/README.md) | God Mode host runtime, registry, rollback, and `taku.root` permission gating |
 | Adapters | [`adapters/`](adapters/runtime-contract.md) | Agent runtime contract, Codex legacy runtime, and network client |
 | Image & Emulator | [`image/`](image/README.md) | ROM overlays, Pixel 9 (`tokay`) build/OTA scripts, and ARM64/x86_64 emulator tooling |

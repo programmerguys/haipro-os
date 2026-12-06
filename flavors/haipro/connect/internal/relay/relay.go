@@ -1,0 +1,299 @@
+// Package relay keeps one outbound tunnel per desktop machine and forwards
+// already-authenticated phone requests through it.
+//
+// A tunnel is a WebSocket the daemon dials to the control plane. After an
+// Ed25519 challenge/response handshake the WebSocket carries a yamux session;
+// the relay opens one yamux stream per request, writes a StreamRequest frame
+// and the body, and streams back the StreamResponse frame and body (SSE
+// included) until the daemon closes the stream.
+package relay
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"io"
+	"log"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/hashicorp/yamux"
+
+	"github.com/programmerguys/haipro-os/flavors/haipro/connect/internal/crypto"
+	"github.com/programmerguys/haipro-os/flavors/haipro/connect/internal/protocol"
+)
+
+// MachineAuth is what the relay needs from the registry.
+type MachineAuth interface {
+	// MachineKey returns an active machine's Ed25519 public key, or a protocol error.
+	MachineKey(machineID string) (ed25519.PublicKey, error)
+	// Connected records a successful handshake and the advertised targets.
+	Connected(machineID string, targets []string)
+}
+
+// Hub tracks live tunnels.
+type Hub struct {
+	Auth MachineAuth
+	// ServerOrigin is the control-plane origin daemons sign into their hello.
+	ServerOrigin string
+	// TunnelOrigin is announced to daemons in the welcome message.
+	TunnelOrigin string
+	// HandshakeTimeout bounds the challenge/response exchange.
+	HandshakeTimeout time.Duration
+	// ResponseTimeout bounds the wait for a StreamResponse header.
+	ResponseTimeout time.Duration
+	Logf            func(format string, args ...any)
+
+	mu      sync.Mutex
+	tunnels map[string]*tunnel
+}
+
+type tunnel struct {
+	machineID string
+	targets   map[string]bool
+	session   *yamux.Session
+	since     time.Time
+}
+
+// NewHub returns a hub with default timeouts.
+func NewHub(auth MachineAuth, serverOrigin, tunnelOrigin string) *Hub {
+	return &Hub{Auth: auth, ServerOrigin: serverOrigin, TunnelOrigin: tunnelOrigin,
+		HandshakeTimeout: 15 * time.Second, ResponseTimeout: 60 * time.Second, Logf: log.Printf, tunnels: map[string]*tunnel{}}
+}
+
+func (h *Hub) logf(format string, args ...any) {
+	if h.Logf != nil {
+		h.Logf(format, args...)
+	}
+}
+
+// Status describes a live tunnel.
+type Status struct {
+	Online  bool
+	Targets []string
+	Since   time.Time
+}
+
+// Status reports whether a machine has a live tunnel.
+func (h *Hub) Status(machineID string) Status {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	t, ok := h.tunnels[machineID]
+	if !ok || t.session.IsClosed() {
+		return Status{}
+	}
+	s := Status{Online: true, Since: t.since}
+	for name := range t.targets {
+		s.Targets = append(s.Targets, name)
+	}
+	return s
+}
+
+// Disconnect closes a machine's tunnel (on revocation).
+func (h *Hub) Disconnect(machineID string) {
+	h.mu.Lock()
+	t := h.tunnels[machineID]
+	delete(h.tunnels, machineID)
+	h.mu.Unlock()
+	if t != nil {
+		_ = t.session.Close()
+	}
+}
+
+// Close closes every tunnel.
+func (h *Hub) Close() {
+	h.mu.Lock()
+	all := h.tunnels
+	h.tunnels = map[string]*tunnel{}
+	h.mu.Unlock()
+	for _, t := range all {
+		_ = t.session.Close()
+	}
+}
+
+// ServeTunnel upgrades a daemon's request, authenticates it and keeps the
+// tunnel until it drops. It returns when the tunnel is gone.
+func (h *Hub) ServeTunnel(w http.ResponseWriter, r *http.Request) {
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{CompressionMode: websocket.CompressionDisabled})
+	if err != nil {
+		return
+	}
+	conn.SetReadLimit(8 << 20)
+	ctx, cancel := context.WithTimeout(r.Context(), h.HandshakeTimeout)
+	machineID, targets, err := h.handshake(ctx, conn)
+	cancel()
+	if err != nil {
+		code := protocol.CodeOf(err)
+		if code == "" {
+			code = protocol.CodeUnauthorized
+		}
+		reject, _ := json.Marshal(protocol.Welcome{Type: "reject", Code: code})
+		wctx, wcancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = conn.Write(wctx, websocket.MessageText, reject)
+		wcancel()
+		_ = conn.Close(websocket.StatusPolicyViolation, code)
+		h.logf("relay: tunnel refused (%s) from %s", code, r.RemoteAddr)
+		return
+	}
+	welcome, _ := json.Marshal(protocol.Welcome{Type: "welcome", MachineID: machineID, TunnelOrigin: h.TunnelOrigin})
+	wctx, wcancel := context.WithTimeout(r.Context(), h.HandshakeTimeout)
+	err = conn.Write(wctx, websocket.MessageText, welcome)
+	wcancel()
+	if err != nil {
+		_ = conn.CloseNow()
+		return
+	}
+	// From here the WebSocket is a byte stream for yamux. The relay opens streams (yamux client).
+	netConn := websocket.NetConn(context.Background(), conn, websocket.MessageBinary)
+	cfg := yamux.DefaultConfig()
+	cfg.LogOutput = io.Discard
+	cfg.EnableKeepAlive = true
+	cfg.KeepAliveInterval = 20 * time.Second
+	cfg.ConnectionWriteTimeout = 15 * time.Second
+	session, err := yamux.Client(netConn, cfg)
+	if err != nil {
+		_ = conn.CloseNow()
+		return
+	}
+	t := &tunnel{machineID: machineID, targets: map[string]bool{}, session: session, since: time.Now()}
+	for _, name := range targets {
+		t.targets[name] = true
+	}
+	h.mu.Lock()
+	old := h.tunnels[machineID]
+	h.tunnels[machineID] = t
+	h.mu.Unlock()
+	if old != nil {
+		_ = old.session.Close() // The newest connection of a machine wins.
+	}
+	h.Auth.Connected(machineID, targets)
+	h.logf("relay: machine %s online with targets %v", machineID, targets)
+	select {
+	case <-session.CloseChan():
+	case <-r.Context().Done():
+		_ = session.Close()
+	}
+	h.mu.Lock()
+	if h.tunnels[machineID] == t {
+		delete(h.tunnels, machineID)
+	}
+	h.mu.Unlock()
+	h.logf("relay: machine %s offline", machineID)
+}
+
+func (h *Hub) handshake(ctx context.Context, conn *websocket.Conn) (string, []string, error) {
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return "", nil, err
+	}
+	nonce := crypto.B64.EncodeToString(raw)
+	challenge, _ := json.Marshal(protocol.Challenge{Type: "challenge", Version: protocol.TunnelVersion, Nonce: nonce})
+	if err := conn.Write(ctx, websocket.MessageText, challenge); err != nil {
+		return "", nil, err
+	}
+	kind, data, err := conn.Read(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	var hello protocol.Hello
+	if kind != websocket.MessageText || len(data) > 64<<10 || json.Unmarshal(data, &hello) != nil || hello.Type != "hello" {
+		return "", nil, protocol.Errorf(http.StatusBadRequest, protocol.CodeBadRequest, "hello expected")
+	}
+	if hello.Version != protocol.TunnelVersion || hello.Nonce != nonce || !protocol.ValidMachineID(hello.MachineID) || len(hello.Targets) > 64 {
+		return "", nil, protocol.Errorf(http.StatusUnauthorized, protocol.CodeUnauthorized, "hello invalid")
+	}
+	seen := map[string]bool{}
+	for _, name := range hello.Targets {
+		if !protocol.ValidTarget(name) || seen[name] {
+			return "", nil, protocol.Errorf(http.StatusBadRequest, protocol.CodeBadRequest, "target name invalid")
+		}
+		seen[name] = true
+	}
+	key, err := h.Auth.MachineKey(hello.MachineID)
+	if err != nil {
+		return "", nil, err
+	}
+	sig, err := crypto.B64.DecodeString(hello.Signature)
+	if err != nil || !ed25519.Verify(key, protocol.HelloSigningInput(hello.MachineID, nonce, h.ServerOrigin, hello.Targets), sig) {
+		return "", nil, protocol.Errorf(http.StatusUnauthorized, protocol.CodeUnauthorized, "hello signature")
+	}
+	return hello.MachineID, hello.Targets, nil
+}
+
+// ErrOffline reports a machine without a live tunnel.
+var ErrOffline = protocol.Errorf(http.StatusServiceUnavailable, protocol.CodeMachineOffline, "machine has no live tunnel")
+
+// Forward relays one request to a machine's target. The caller must close
+// the returned body. Body bytes must already be bounded by the caller.
+func (h *Hub) Forward(ctx context.Context, machineID string, req protocol.StreamRequest, body []byte) (*protocol.StreamResponse, io.ReadCloser, error) {
+	h.mu.Lock()
+	t := h.tunnels[machineID]
+	h.mu.Unlock()
+	if t == nil || t.session.IsClosed() {
+		return nil, nil, ErrOffline
+	}
+	if !t.targets[req.Target] {
+		return nil, nil, protocol.Errorf(http.StatusNotFound, protocol.CodeTargetNotFound, "machine does not serve target %q", req.Target)
+	}
+	stream, err := t.session.OpenStream()
+	if err != nil {
+		return nil, nil, ErrOffline
+	}
+	req.BodyLength = int64(len(body))
+	// Abort the stream as soon as the phone goes away.
+	stop := context.AfterFunc(ctx, func() { _ = stream.Close() })
+	fail := func(err error) (*protocol.StreamResponse, io.ReadCloser, error) {
+		stop()
+		_ = stream.Close()
+		return nil, nil, err
+	}
+	_ = stream.SetWriteDeadline(time.Now().Add(h.ResponseTimeout))
+	if err := protocol.WriteFrame(stream, req); err != nil {
+		return fail(ErrOffline)
+	}
+	if len(body) > 0 {
+		if _, err := stream.Write(body); err != nil {
+			return fail(ErrOffline)
+		}
+	}
+	_ = stream.SetWriteDeadline(time.Time{})
+	_ = stream.SetReadDeadline(time.Now().Add(h.ResponseTimeout))
+	var resp protocol.StreamResponse
+	if err := protocol.ReadFrame(stream, &resp); err != nil {
+		if ctx.Err() != nil {
+			return fail(ctx.Err())
+		}
+		return fail(protocol.Errorf(http.StatusGatewayTimeout, protocol.CodeMachineOffline, "no answer from the machine"))
+	}
+	_ = stream.SetReadDeadline(time.Time{})
+	if resp.Status < 100 || resp.Status > 999 {
+		return fail(protocol.Errorf(http.StatusBadGateway, protocol.CodeInternal, "invalid answer from the machine"))
+	}
+	return &resp, &streamBody{stream: stream, stop: stop}, nil
+}
+
+type streamBody struct {
+	stream *yamux.Stream
+	stop   func() bool
+	once   sync.Once
+}
+
+func (b *streamBody) Read(p []byte) (int, error) {
+	n, err := b.stream.Read(p)
+	if errors.Is(err, yamux.ErrStreamClosed) {
+		err = io.EOF
+	}
+	return n, err
+}
+
+func (b *streamBody) Close() error {
+	b.once.Do(func() {
+		b.stop()
+		_ = b.stream.Close()
+	})
+	return nil
+}

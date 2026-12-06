@@ -23,7 +23,6 @@ _taku_core_packages := \
     TakuSurf \
     TakuSurfBrowserOverlay \
     TakuMemory \
-    TakuInputMethod \
     TakuAssistant \
     TakuAgent \
     TakuClock \
@@ -71,7 +70,6 @@ endif
 # image/emulator/build.sh records the omitted modules in images.json.
 TAKU_NATIVE_ABI ?= arm64
 TAKU_ARM64_ONLY_PACKAGES := \
-    TakuInputMethod \
     TakuAudioEngine \
     taku-codex-runtime \
     taku-code-mode-host \

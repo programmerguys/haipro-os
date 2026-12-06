@@ -128,3 +128,24 @@ python3 -m unittest discover -s flavors/haipro/tests -p 'test_*.py'
 bash system/assistant/test-haipro-host.sh
 python3 -m unittest discover -s flavors/haipro/tests -p 'test_*.py'
 ```
+
+## WeType keyboard
+
+After first boot, unlock the device and install WeType from its official
+distribution channel. Select it as the current Android user's default keyboard
+with the setup script. Pass a locally obtained APK as the optional second
+argument to install it in the same step.
+
+```sh
+bash flavors/haipro/setup-wetype.sh DEVICE_SERIAL
+bash flavors/haipro/setup-wetype.sh DEVICE_SERIAL /path/to/local-wetype.apk
+```
+
+The script enables and selects `com.tencent.wetype/.plugin.hld.WxHldService`
+through Android's input method service. It verifies both secure settings and
+preserves other enabled keyboards. The public image uses the platform keyboard
+until WeType is installed and selected. Keep the APK outside the repository.
+
+## 自托管 HaiPro Connect（`connect/`）
+
+[`connect/`](connect/README.md) 是一个独立的 Go module，提供 `haipro-connect-server`（控制面 + 中继，单二进制，状态存于 `0600` 文件）和 `haipro-connect`（桌面守护进程 + Loopback Gate + CLI）。它与 Phase 4 的 `ConnectRelayTransport` 协议完全兼容，手机端零改动，把节点的 `controlPlaneUrl` 指向自己的服务器即可。Gate 只转发到 `127.0.0.1` / `::1` 白名单 target，并在本机再次校验会话 token 和 DPoP proof。`python3 flavors/haipro/connect/e2e/four_way.py` 会跑一次 Java → Go server → Go daemon → Python bridge 的四端真进程联调。协议与安全边界见 [`docs/haipro-connect.md`](../../docs/haipro-connect.md)。

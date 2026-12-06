@@ -71,7 +71,6 @@ that ships locked ARM64-only native code is left out by `TAKU_NATIVE_ABI := x86_
 | Omitted on x86_64 | Effect | Path to restore |
 | --- | --- | --- |
 | Google services/apps (MindTheGapps/NikGapps ARM64 locks) | No GMS, Play, Pixel Weather; `distribution` is `open-source` | Pin x86_64 locks |
-| `TakuInputMethod` (+ Fcitx JNI) | Lineage's LatinIME is the keyboard | `system/inputmethod/build.sh x86_64` + x86_64 JNI prebuilts |
 | `TakuAudioEngine` + ASR/TTS models | No Live Talk/voice/translation | x86_64 sherpa-onnx JNI build |
 | `taku-codex-runtime-archive`, `taku-code-mode-runtime-archive` | On-device Codex runtime cannot start | x86_64 musl builds of the patched Codex panel runtime |
 

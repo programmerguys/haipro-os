@@ -91,7 +91,6 @@ final class MemoryGen {
     static void event(JSONObject event) { events.add(new JSONObject(event.toString())); }
     static boolean owns(String thread) {return false;}
 }
-final class ImeReplies { static JSONObject control(JSONObject input,int uid) { return new JSONObject(); } }
 final class AudioConfigBridge { static void start() { throw new AssertionError("Audio service is outside this routing test"); } }
 final class AppPermissionPolicy {
     static boolean isRootSocketAllowed(int uid) { throw new AssertionError("App permissions are outside this routing test"); }

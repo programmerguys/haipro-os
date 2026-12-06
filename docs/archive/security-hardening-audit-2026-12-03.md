@@ -131,7 +131,7 @@ The following 9 issues were verified against the hardened source tree and runtim
 - **Where:**
   - [image/taku-core.mk](../../image/taku-core.mk#L62) (`ro.taku.image.channel=development`)
   - [image/taku.mk](../../image/taku.mk#L12) (`lineage.updater.uri=https://worker.taku.ai/os-update/v1/canary/{device}/{type}/{incr}`)
-  - [system/assistant/AndroidManifest.xml](../../system/assistant/AndroidManifest.xml#L3), [system/assistant/res/values/ime_replies.xml](../../system/assistant/res/values/ime_replies.xml#L3), [system/inputmethod/rom-input-lock.json](../../system/inputmethod/rom-input-lock.json#L10)
+  - [system/assistant/AndroidManifest.xml](../../system/assistant/AndroidManifest.xml#L3), `system/assistant/res/values/ime_replies.xml`, `system/inputmethod/rom-input-lock.json` (both removed in HaiPro OS along with the bundled keyboard)
 - **Findings & Actions:**
   1. Replace `ro.taku.image.channel=development` and the `canary` OTA URL with release-channel settings when cutting production builds.
   2. Audit `ro.lineage.*` / `UNOFFICIAL` build properties if reducing custom-ROM fingerprint signals in strict environment detectors is desired.

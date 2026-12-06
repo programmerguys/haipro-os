@@ -25,7 +25,7 @@ def review_reasons(name, data):
         reasons.append('archive-or-runtime-provenance')
     if re.search(rb'https?://[^\s/<>"\x27]*(?:larksuite\.com|feishu\.cn)(?:/|\b)', data):
         reasons.append('internal-link-review')
-    if name.startswith(('system/inputmethod/', 'system/audio-engine/models/')) or path.name.lower().startswith(('license', 'notice', 'copying')):
+    if name.startswith('system/audio-engine/models/') or path.name.lower().startswith(('license', 'notice', 'copying')):
         reasons.append('license-and-provenance')
     return reasons
 

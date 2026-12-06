@@ -47,8 +47,6 @@ def main():
     for name in ('image/runtime-assets.lock.json', 'system/assistant/markdown-dependencies.json',
                  'system/audio-engine/rom-input-lock.json', 'system/memory/vector-dependencies.json'):
         assets += json.loads((source / name).read_text())['assets']
-    ime = json.loads((source / 'system/inputmethod/rom-input-lock.json').read_text())
-    assets += [{'path': ime['path'], 'sha256': ime['sha256']}, *ime['jni']]
     # Android.bp references the staged FlClash JNI, so Soong needs it in every snapshot.
     flclash = source / 'adapters/network-client/rom-jni-lock.json'
     if flclash.is_file():
@@ -89,7 +87,6 @@ def main():
         subprocess.run(['node', str(agent / 'system/agent-app/scripts/export-reply-contract.ts'),
                         str(root / 'system/assistant/out/reply-assets/native/reply-contract.json')], check=True)
         subprocess.run(['python3', str(root / 'scripts/prepare-memory-vectors.py')], check=True)
-        subprocess.run(['python3', str(root / 'system/inputmethod/prepare-rom.py'), '--verify-only'], check=True)
         audio = runpy.run_path(str(root / 'system/audio-engine/prepare-rom.py'))
         model_manifest = json.loads((root / 'system/audio-engine/prebuilt/models/manifest.json').read_text())
         names = sorted([a['path'] for a in model_manifest['files']] + ['manifest.json'])

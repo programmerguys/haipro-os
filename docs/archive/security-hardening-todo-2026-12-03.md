@@ -87,7 +87,7 @@
 - [ ] **D3（P2-9）. 正式发版卫生与密钥托管治理**
   - **发版渠道与属性**：将 [image/taku-core.mk](../../image/taku-core.mk#L62) 的 `ro.taku.image.channel=development` 与 [image/taku.mk](../../image/taku.mk#L12) 的 `canary` OTA 地址切为正式发版配置；评估是否清理 `ro.lineage.*` / `UNOFFICIAL` 属性以降低严格检测器的自定义 ROM 指纹信号。
   - **发版签名私钥托管**：将 `releasekey` / `platform` / `apex/*` / `avb.pem` 从构建机本地磁盘迁移至离线签名机或 KMS/HSM，建立冷备与权限审批流程（绝不与测试密钥混用）。
-  - **`knownSigner` 证书审计**：核查 [system/assistant/res/values/ime_replies.xml](../../system/assistant/res/values/ime_replies.xml#L3) 与 [system/inputmethod/rom-input-lock.json](../../system/inputmethod/rom-input-lock.json#L10) 中固定的 `TakuInputMethod.apk` 签名证书（`2052b7ae...`）是否归属于受控正式 release keystore。
+  - **`knownSigner` 证书审计**：核查 `system/assistant/res/values/ime_replies.xml` 与 `system/inputmethod/rom-input-lock.json`（HaiPro OS 已随内置键盘一并移除，此项仅对上游适用） 中固定的 `TakuInputMethod.apk` 签名证书（`2052b7ae...`）是否归属于受控正式 release keystore。
 
 - [ ] **D4. 机型分支独立推进与本机空间清理（可选）**
   - 如需将 Pixel 10a (`stallion`) 正式并入主线，从 `feat/stallion-pixel10a-build` 单独整理并提机型 PR（保持与安全加固 PR 解耦）。

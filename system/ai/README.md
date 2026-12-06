@@ -1,6 +1,6 @@
 # Taku system AI
 
-The shared entry point is **Taku AI** in Android system settings. Assistant settings, the input method, and Memory open the same native page and reuse the same model runtime: Google's Antigravity CLI (`agy acp`) on the user's own Gemini subscription, started by the Broker. There are no separate accounts, providers or model keys for text and image models.
+The shared entry point is **Taku AI** in Android system settings. Assistant settings and Memory open the same native page and reuse the same model runtime: Google's Antigravity CLI (`agy acp`) on the user's own Gemini subscription, started by the Broker. There are no separate accounts, providers or model keys for text and image models.
 
 ## Configuration and models
 
@@ -44,7 +44,7 @@ if (state.getBoolean("enabled")) {
 
 `image(prompt, dataUrl)` accepts explicitly supplied JPEG / PNG base64 images, not remote image URLs, and grants no system screenshot access. Ordinary apps always use the system default model and cannot forge a source or submit arbitrary model overrides. The interface exposes no account credentials, other apps' settings/usage, or memory reads.
 
-Public generation supports at most two concurrent requests and 12 requests per app per minute. Text is limited to 8000 characters, image data URLs to 300000 characters (leaving Binder transaction headroom), and output to 1000 tokens. It grants no tools or system-operation permissions. Input-method screenshot entry retains separate signature, package, and default-IME checks; Memory records retain their existing signature permission.
+Public generation supports at most two concurrent requests and 12 requests per app per minute. Text is limited to 8000 characters, image data URLs to 300000 characters (leaving Binder transaction headroom), and output to 1000 tokens. It grants no tools or system-operation permissions. Memory records retain their existing signature permission.
 
 ## Runtime isolation
 
@@ -59,7 +59,7 @@ bash system/assistant/test-system-ai-host.sh
 bash system/assistant/build.sh
 bash system/memory/build.sh
 bash system/memory/build-tests.sh
-bash system/inputmethod/build.sh
+bash system/assistant/build-workspace-tests.sh
 
 # Owner-authorized development device; installs artifacts without flashing or rebooting.
 python3 system/assistant/tests/system-ai/deploy.py DEVICE_SERIAL \
@@ -83,4 +83,4 @@ python3 system/ai/capture-baseline.py DEVICE_SERIAL --allow-physical \
 
 The script reads current models, app permissions, input-method settings, Memory toggles, and active APK metadata. It checks only account-file permissions, not contents, and makes no model calls, installations, or settings changes. It refuses to save if configuration, boot ID, or active APKs change during capture, and never overwrites a baseline. Historical acceptance baselines cannot substitute for this upgrade's state.
 
-After formal ROM installation and a full reboot, run `cold-check.py` with this `before.json`, the actual new build number, and the image's `system-ai-rom.json`. Only after that passes, run `tests/cold-ui.py` and the input method's real-model UI regression. Supplementary APK installs, temporary runtime mounts, or manually started services cannot establish successful cold-start acceptance.
+After formal ROM installation and a full reboot, run `cold-check.py` with this `before.json`, the actual new build number, and the image's `system-ai-rom.json`. Supplementary APK installs, temporary runtime mounts, or manually started services cannot establish successful cold-start acceptance.

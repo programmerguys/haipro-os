@@ -1,6 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.agentos.assistant" android:versionCode="81" android:versionName="20261204-assistant" android:sharedUserId="android.uid.system">
  <uses-sdk android:minSdkVersion="36" android:targetSdkVersion="36"/>
- <permission android:name="org.agentos.assistant.permission.IME_REPLIES" android:protectionLevel="signature|knownSigner" android:knownCerts="@array/ime_reply_signers"/>
  <permission android:name="org.agentos.assistant.permission.USE_AI" android:protectionLevel="normal"/>
  <permission android:name="org.agentos.permission.AGENT_CLIENT" android:protectionLevel="signature"/>
  <uses-permission android:name="android.permission.INTERNET"/>
@@ -58,7 +57,6 @@
   </receiver>
   <provider android:name=".MemoryGatewayProvider" android:authorities="org.agentos.assistant.memory-gateway" android:permission="org.agentos.memory.ACCESS_MEMORY" android:exported="true"/>
   <provider android:name=".AgentGatewayProvider" android:authorities="org.agentos.assistant.agent-gateway" android:permission="org.agentos.permission.AGENT_CLIENT" android:exported="true" android:grantUriPermissions="false"/>
-  <provider android:name=".ImeReplyProvider" android:authorities="org.agentos.assistant.ime-replies" android:permission="org.agentos.assistant.permission.IME_REPLIES" android:exported="true"/>
   <provider android:name=".SystemAiProvider" android:authorities="org.agentos.ai" android:exported="true"/>
   <!-- Notification AI actions: SystemUI and UID 0/1000/2000 only (checked in call); posting apps need taku.agent.invoke. -->
   <provider android:name=".AgentActionProvider" android:authorities="org.agentos.assistant.agent-actions" android:exported="true"/>

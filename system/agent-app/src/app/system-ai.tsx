@@ -107,7 +107,7 @@ function failure(error: unknown): string {
   return known[message] ?? message;
 }
 function consumerName(consumer: string): string {
-  return ({ ime: "Input method", memory: "Memory", "agent-ui": "Agent UI cards", "org.agentos.audio": "Voice translation" } as Record<string, string>)[consumer] ?? consumer;
+  return ({ memory: "Memory", "agent-ui": "Agent UI cards", "org.agentos.audio": "Voice translation" } as Record<string, string>)[consumer] ?? consumer;
 }
 function usageReason(record: UsageRecord): string {
   const reasons: Record<string, string> = {
@@ -122,7 +122,6 @@ function usageReason(record: UsageRecord): string {
 }
 const featureScenes: { scene: SystemAiScene; icon: string }[] = [
   { scene: "assistant", icon: "assistant" },
-  { scene: "ime.vision", icon: "vision" },
   { scene: "screen", icon: "screen" },
   { scene: "memory.text", icon: "memory" },
   { scene: "org.agentos.assistant.text", icon: "text" },
@@ -696,8 +695,7 @@ export default function SystemAiScreen() {
               {data.apps.map((app) => <View key={app.id} style={styles.switchRow}>
                 <View style={{ flex: 1, gap: 4 }}>
                   <Label color={palette.ink} medium>Allow {app.name} to use AI</Label>
-                  <Label color={palette.sub} size={13}>{app.id === "ime" ? "Screenshot app permissions remain in input method settings"
-                    : app.id === "memory" ? "Recording and analysis settings remain independent"
+                  <Label color={palette.sub} size={13}>{app.id === "memory" ? "Recording and analysis settings remain independent"
                     : app.id === "agent-ui" ? "Lay out the supplied card data"
                     : "Process content explicitly submitted by this app"}</Label>
                 </View>
@@ -705,7 +703,7 @@ export default function SystemAiScreen() {
                   onValueChange={(enabled) => void mutate("manageSystemAi", { operation: "setApp", app: app.id, enabled })}
                   trackColor={{ true: colors.brand, false: palette.line }} thumbColor="#fff" />
               </View>)}
-              <Row palette={palette} title="Input method settings" sub="Reply suggestions and apps allowed for screenshots" onPress={() => void openFeature("ime")} />
+              <Row palette={palette} title="Input method settings" sub="Enabled keyboards and the default input method" onPress={() => void openFeature("ime")} />
               <Row palette={palette} title="Memory settings" sub="Recording sources, analysis, and retention" onPress={() => void openFeature("memory")} />
               <Row palette={palette} title="Taku Audio" sub={data.audioAvailable ? "Voice, models, translation, and local reading" : "Install or enable Taku Audio first"} onPress={() => void openFeature("audio")} />
               <Row palette={palette} title="Background workspaces" sub="Preview, take over, pause, and release task screens" onPress={() => router.push("/workspaces")} />

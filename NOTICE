@@ -59,12 +59,8 @@ Kotlin Team at JetBrains. Its upstream license and notice are packaged in the
 assistant APK and task-broker JAR from system/assistant/assets/licenses/Kotlin-*.
 https://github.com/JetBrains/kotlin
 
-Taku Input Method derives from Fcitx5 for Android 0.1.3, commit
-048f581c652367567b8ee5c28c5163b805288895 (LGPL-2.1-or-later).
-Its product patches and build integration retain LGPL-2.1-or-later;
-Fcitx5, libime, Chinese addons and bundled data retain their own licenses,
-including GPL components. See system/inputmethod/NOTICE, LICENSE and
-source-lock.json. The root Apache-2.0 license does not replace those component licenses.
+The test-only Memory accessibility probe is licensed under LGPL-2.1-or-later.
+See LICENSES/LGPL-2.1-or-later.txt.
 
 Taku Audio Engine (system/audio-engine) uses Apache-2.0 for original Taku code.
 When built or distributed with local TTS/ASR resources (sherpa-onnx, Zipformer,

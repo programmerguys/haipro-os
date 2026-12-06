@@ -70,7 +70,7 @@ Connect 让手机通过标准 443 HTTPS 访问 Mac 上 `127.0.0.1` 的服务，�
      --templates-file ~/.haipro-bridge/templates.json
    ```
 
-2. **Mac：把桥接服务挂为 Connect target**。按 taku-connect 守护进程的文档完成本机配对（在已登录的手机或网页上确认配对码），并新增一个 target（名称满足 `[a-z0-9]{1,16}`，例如 `haipro`）指向 `127.0.0.1:8787`。在 Connect 机器列表里记下这台机器的 `machineId`。
+2. **Mac：把桥接服务挂为 Connect target**（自托管时使用本仓库的 [`haipro-connect`](../connect/README.md)：`haipro-connect targets add haipro http://127.0.0.1:8787`）。按 taku-connect 守护进程的文档完成本机配对（在已登录的手机或网页上确认配对码），并新增一个 target（名称满足 `[a-z0-9]{1,16}`，例如 `haipro`）指向 `127.0.0.1:8787`。在 Connect 机器列表里记下这台机器的 `machineId`。
 3. **手机：放置凭据**（ADB root，全部 `0600`，不经剪贴板）：
    - HaiPro 节点共享密钥：同下文「手机端配对」；
    - Connect 账号 token：写入 `/data/local/agentos/runtime/haipro/secrets/connect-account.token`。它只用于向控制面注册设备公钥和申请会话引导码，过期后替换文件即可。
