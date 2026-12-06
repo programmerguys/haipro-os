@@ -21,6 +21,7 @@ import org.json.JSONObject;
  * `sessions/*` (looking up and managing conversations: list, read, create, send, stop, rename, archive, unarchive,
  * delete; see {@link SessionDirectory}),
  * `screen/*` (the Unified Screen Hub over this phone's background screen and opted-in Macs, see {@link ScreenHubManager}),
+ * `inkboard/*` (the owner's step-by-step ink boards the HaiPro InkBoard app plays, see {@link InkboardStore}),
  * `daily/*` (HaiPro Daily: issues, feedback and sources, see {@link DailyStore}) and `brief/*` to it behind the
  * `taku.root` scope, so an ordinary third-party app reaches none of it unless the user granted root access
  * in the App Permission Center.
@@ -29,7 +30,7 @@ import org.json.JSONObject;
  * heartbeat), {@code remote.json} (dispatches and replay guard) and the root-written node config
  * {@code remote-nodes.json}, {@code pulse.json} (the owner's life pulse, `pulse/*`), {@code goals.json} (long-term
  * goals, `goals/*`), {@code assets.json} (facts, cards, places, the owner's profile) with {@code soul.md}
- * (the owner's persona for the assistant), {@code daily.json} (HaiPro Daily) and {@code connect/identity.json} (the Taku Connect device
+ * (the owner's persona for the assistant), {@code daily.json} (HaiPro Daily), {@code inkboards.json} (ink boards) and {@code connect/identity.json} (the Taku Connect device
  * key and its registrations). A heartbeat timer checks the cron schedule every 15 seconds; a separate poll
  * timer pulls the event queues of nodes configured with {@code pollSeconds}, so network waits never delay
  * the heartbeat.
@@ -55,7 +56,8 @@ final class HaiproControl {
             "sessions/archive", "sessions/unarchive", "sessions/delete",
             "screen/list", "screen/snapshot", "screen/screenshot", "screen/click", "screen/type", "screen/press", "screen/scroll", "screen/launch",
             "pulse/get", "pulse/set",
-            "goals/list", "goals/get", "goals/add", "goals/update", "goals/pause", "goals/resume", "goals/complete", "goals/delete");
+            "goals/list", "goals/get", "goals/add", "goals/update", "goals/pause", "goals/resume", "goals/complete", "goals/delete",
+            "inkboard/list", "inkboard/get", "inkboard/check", "inkboard/save", "inkboard/archive", "inkboard/unarchive", "inkboard/delete");
     static final int BRIEF_ITEMS = 10, BRIEF_CONTACTS = 5, BRIEF_CONTACT_DAYS = 30;
 
     private static volatile HaiproControl shared;
@@ -73,6 +75,8 @@ final class HaiproControl {
     volatile ScreenHubManager screens;
     /** HaiPro Daily (`daily/*`, see {@link DailyStore}); null when unavailable. */
     volatile DailyStore daily;
+    /** The owner's ink boards (`inkboard/*`, see {@link InkboardStore}); null when unavailable. */
+    volatile InkboardStore inkboards;
     /** HaiPro ambient perception hub (`ambient/*`, see {@link AmbientEventHub}); null when unavailable. */
     volatile AmbientEventHub ambient;
     /** The owner's life pulse (`pulse/*`, see {@link PulseStore}); null when unavailable. */
@@ -125,6 +129,8 @@ final class HaiproControl {
             catch (Exception unavailable) { System.err.println("HaiPro pulse unavailable: " + unavailable.getMessage()); }
             try { shared.goals = new GoalStore(new HaiproStateFile(directory, "goals", GoalStore.VERSION), System::currentTimeMillis); }
             catch (Exception unavailable) { System.err.println("HaiPro goals unavailable: " + unavailable.getMessage()); }
+            try { shared.attachInkboards(new InkboardStore(new HaiproStateFile(directory, "inkboards", InkboardStore.VERSION), System::currentTimeMillis)); }
+            catch (Exception unavailable) { System.err.println("HaiPro ink boards unavailable: " + unavailable.getMessage()); }
             try {
                 ProactiveEventBus events = null;
                 try { events = ProactiveEvents.shared().bus; }
@@ -197,6 +203,7 @@ final class HaiproControl {
     void attachScreens(ScreenHubManager hub) { screens = hub; }
 
     void attachDaily(DailyStore store) { daily = store; }
+    void attachInkboards(InkboardStore store) { inkboards = store; }
 
     /** The device's background-screen driver for `screen/*` target `local:bg`; called by TaskBroker. */
     static void attachLocalScreen(ScreenHubManager.LocalDriver driver) {
@@ -331,6 +338,11 @@ final class HaiproControl {
         if (action.startsWith("goals/")) {
             GoalStore store = goals;
             if (store == null) throw new IllegalStateException("GOALS_UNAVAILABLE");
+            return store.control(action, spec);
+        }
+        if (action.startsWith("inkboard/")) {
+            InkboardStore store = inkboards;
+            if (store == null) throw new IllegalStateException("INKBOARD_UNAVAILABLE");
             return store.control(action, spec);
         }
         if (action.startsWith("screen/")) {

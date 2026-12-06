@@ -33,6 +33,7 @@ public final class AppPermissionPolicyTest {
                 "daily/front", "daily/editions/list", "daily/editions/get", "daily/editions/publish", "daily/editions/seal",
                 "daily/editions/delete", "daily/feedback/set", "daily/feedback/list", "daily/sources/list", "daily/sources/add",
                 "daily/sources/update", "daily/sources/remove",
+                "inkboard/list", "inkboard/get", "inkboard/check", "inkboard/save", "inkboard/archive", "inkboard/unarchive", "inkboard/delete",
                 "ota/config", "ota/check", "ota/apply", "ota/status",
                 "delegate/nodes", "delegate/start", "delegate/status", "delegate/list", "delegate/cancel",
                 "sessions/list", "sessions/read", "sessions/create", "sessions/send", "sessions/stop", "sessions/rename",
