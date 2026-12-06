@@ -65,6 +65,13 @@ feed, `feed/ask-taku` needs `taku.root`. On onboarding, `onboarding/cancel-sign-
 UID 0/1000/2000 retain direct access; the first-party GUI uses the signature-protected
 `AgentGatewayProvider` for these operations. Workspace calls remain local-agent-only.
 
+Open-access failures are `{ok:false,code,message}`. A structured code reaches the caller
+unchanged: an upper-case head that may contain digits, optionally followed by up to four
+`:detail` parts, at most 160 characters (`REMOTE_CALL_REJECTED:SCREEN_PERMISSION_REQUIRED`,
+`OTA_HTTP_502`, `OTA_SHA256_MISMATCH:broker`). Any other internal failure is reported as
+`SOURCE_UNAVAILABLE` (`STORAGE_ERROR` for storage, `INVALID_ARGUMENT` for malformed JSON),
+never as raw exception text. The Agent gateway applies the same rule with `RUNTIME_UNAVAILABLE`.
+
 ## Default desktop on Taku images
 
 ```sh

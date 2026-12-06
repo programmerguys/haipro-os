@@ -62,6 +62,19 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
     private final Clock clock;
     private final PhoneSubAgents.Rpc codex;
 
+    /**
+     * Which runtime owns a session. Only a Codex session has a Codex spawn tree to read; a direct
+     * agy conversation is its own whole family. Asking Codex about an agy session is not merely
+     * wasted: it starts the Codex app-server (NativeBridge.askCodex), which on an agy-only phone
+     * fails ("Cannot establish runtime process owner") and fails the agy session's request_apps.
+     * Unreadable ownership throws, failing the call rather than guessing a runtime.
+     */
+    interface Owners {
+        boolean codex(String session) throws IOException;
+    }
+
+    private final Owners owners;
+
     interface AppRelease {
         void release(String allocationId, int userId, long controlRevision, Collection<String> packages) throws Exception;
     }
@@ -425,6 +438,9 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         /** codexRestarts when its new screen started. */
         int codexRestarts;
 
+        /** The session runs on Codex: a Codex restart while its screen starts stops that screen. */
+        boolean onCodex = true;
+
         /** Set when the request is sent back: the held Apps a newcomer wants. */
         List<String> wanted;
 
@@ -459,7 +475,7 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         void after(long ms, Runnable run);
     }
 
-    /** The broker builds its one instance in DedicatedScreensOnDevice; host tests pass fakes. */
+    /** Host fixtures in which every session runs on Codex. */
     DedicatedScreens(
             PhoneExecutionScreens.Host host,
             PhoneTasks tasks,
@@ -467,9 +483,22 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
             PhoneSubAgents.Rpc codex,
             Supplier<String> systemLanguage,
             Consumer<String> warn) {
+        this(host, tasks, clock, session -> true, codex, systemLanguage, warn);
+    }
+
+    /** The broker builds its one instance in DedicatedScreensOnDevice; host tests pass fakes. */
+    DedicatedScreens(
+            PhoneExecutionScreens.Host host,
+            PhoneTasks tasks,
+            Clock clock,
+            Owners owners,
+            PhoneSubAgents.Rpc codex,
+            Supplier<String> systemLanguage,
+            Consumer<String> warn) {
         this.host = host;
         this.tasks = tasks;
         this.clock = clock;
+        this.owners = owners;
         this.codex = codex;
         this.systemLanguage = systemLanguage;
         this.warn = warn;
@@ -1189,8 +1218,10 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         for (String pkg : apps.keySet()) PhoneExecutionScreens.packageName(pkg);
         if (taskTitle == null || taskTitle.isBlank() || taskTitle.length() > 80)
             throw new IOException("INVALID_TASK_TITLE");
-        family(session);
+        boolean onCodex = owners.codex(session);
+        family(session, onCodex);
         Ticket ticket = new Ticket(session, new LinkedHashMap<>(apps), taskTitle);
+        ticket.onCodex = onCodex;
         List<DedicatedScreen> retired = new ArrayList<>();
         try {
             try (CleanupWork.Held held29 = lock()) {
@@ -1342,7 +1373,8 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         boolean codexWentAway;
         try (CleanupWork.Held held30 = lock()) {
             opening--;
-            codexWentAway = ticket.codexRestarts != codexRestarts;
+            // codexGone keeps an agy session's screens, the one it is starting too
+            codexWentAway = ticket.onCodex && ticket.codexRestarts != codexRestarts;
             if (screen != null && !codexWentAway) ledger.add(screen);
             if (screen != null && !codexWentAway && (immediate || !stopped && !ticket.withdrawn)) {
                 screen.session = ticket.session;
@@ -1497,13 +1529,20 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
                 .put("heldApps", new JSONArray(screen.apps));
     }
 
-    /** A first grant reads ancestry outside the ledger lock; subsequent calls reuse it. */
+    /**
+     * A first grant reads ancestry outside the ledger lock; subsequent calls reuse it. Only a Codex
+     * session has ancestors; an agy session is never asked of Codex.
+     */
     private List<String> family(String session) throws Exception {
+        return family(session, owners.codex(session));
+    }
+
+    private List<String> family(String session, boolean onCodex) throws Exception {
         try (CleanupWork.Held held31 = lock()) {
             List<String> known = sessionFamilies.get(session);
             if (known != null) return known;
         }
-        List<String> chain = PhoneSubAgents.ancestors(codex, session);
+        List<String> chain = onCodex ? PhoneSubAgents.ancestors(codex, session) : List.of(session);
         try (CleanupWork.Held held32 = lock()) {
             sessionFamilies.put(session, chain);
             cached(session);
@@ -2087,7 +2126,8 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
     /**
      * The session was archived or deleted. Neither it nor any session it spawned runs another turn,
      * so their screens and Apps are freed now, those the user has taken over too: there is nobody
-     * left to give them back to. Asks Codex for the spawned sessions, so it runs on a thread of its
+     * left to give them back to. Asks Codex for a Codex session's spawned sessions (an agy session
+     * spawns none), so it runs on a thread of its
      * own, never on the app-server pump; returns that thread.
      */
     Thread sessionGone(String session) {
@@ -2097,7 +2137,8 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
                             Set<String> sessions;
                             try (CleanupWork.Held held41 = lock()) { sessions = knownFamily(session); }
                             try {
-                                sessions.addAll(PhoneSubAgents.gone(codex, session));
+                                if (owners.codex(session))
+                                    sessions.addAll(PhoneSubAgents.gone(codex, session));
                             } catch (Exception unknown) {
                                 // Saved ancestry still identifies every session that acquired a screen.
                                 warn.accept(
@@ -2551,6 +2592,7 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
     /**
      * The session at the top of this one's spawn chain (itself unless it is a sub-agent), asked of
      * Codex once per session, outside the table lock: Codex answers through the app-server pump.
+     * An agy session is its own main session and is never asked of Codex.
      * When Codex cannot tell, the session itself, and it is asked again next time.
      */
     private String mainSession(String session) {
@@ -2560,7 +2602,7 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         }
         String main = session;
         try {
-            for (int depth = 0; depth < 8; depth++) {
+            for (int depth = 0; depth < 8 && owners.codex(main); depth++) {
                 String parent =
                         PhoneSubAgents.parent(
                                 codex.call("thread/read", new JSONObject().put("threadId", main)));

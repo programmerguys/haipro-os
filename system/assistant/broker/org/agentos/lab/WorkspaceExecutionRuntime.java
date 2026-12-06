@@ -42,7 +42,8 @@ final class WorkspaceExecutionRuntime implements WorkspaceExecution.Backend {
      * For a Codex sub-agent: the session that spawned it and the path it addresses the sub-agent by;
      * null for a session the broker can address, and when Codex cannot answer. Asks Codex
      * (thread/read) and waits for the app-server pump, so never call it holding a lock the pump
-     * takes (the table lock, NativeBridge's).
+     * takes (the table lock, NativeBridge's). A direct agy conversation is never a sub-agent and is
+     * never asked of Codex: asking would start the Codex app-server on its behalf.
      */
     static JSONObject subAgent(String thread)throws Exception {
         return subAgent(thread, false);
@@ -50,7 +51,7 @@ final class WorkspaceExecutionRuntime implements WorkspaceExecution.Backend {
 
     static JSONObject subAgent(String thread, boolean requireMetadata)throws Exception {
         JSONObject read;
-        try{read=NativeBridge.askCodex("thread/read",new JSONObject().put("threadId",thread));}
+        try{if(AgyWorkspace.owns(thread))return null;read=NativeBridge.askCodex("thread/read",new JSONObject().put("threadId",thread));}
         catch(Exception unreadable){if(requireMetadata)throw unreadable;return null;}
         String parent = PhoneSubAgents.parent(read);
         return parent.isEmpty() ? null : new JSONObject().put("parent", parent).put("path", PhoneSubAgents.path(read));

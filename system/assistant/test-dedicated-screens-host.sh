@@ -28,6 +28,7 @@ rm -rf "$task_out" && mkdir -p "$task_out/classes"
  system/assistant/tests/dedicated-screens/org/agentos/lab/DedicatedScreensCapacityTest.java \
  system/assistant/tests/dedicated-screens/org/agentos/lab/DedicatedScreensFamilyTest.java \
  system/assistant/tests/dedicated-screens/org/agentos/lab/DedicatedScreensRetentionTest.java \
+ system/assistant/tests/dedicated-screens/org/agentos/lab/DedicatedScreensRuntimeTest.java \
  system/assistant/tests/dedicated-screens/org/agentos/lab/WorkspaceRevocationTest.java \
  system/assistant/tests/dedicated-screens/org/agentos/lab/BackgroundPresentationTest.java \
  system/assistant/tests/dedicated-screens/org/agentos/lab/PresentationRetentionTest.java \
@@ -43,5 +44,6 @@ fi
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$ANDROID_JAR" org.agentos.lab.DedicatedScreensCapacityTest | tee -a "$task_out/result.txt"
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$ANDROID_JAR" org.agentos.lab.DedicatedScreensFamilyTest | tee -a "$task_out/result.txt"
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$ANDROID_JAR" org.agentos.lab.DedicatedScreensRetentionTest | tee -a "$task_out/result.txt"
+"$JDK/bin/java" -cp "$task_out/classes:$task_json:$ANDROID_JAR" org.agentos.lab.DedicatedScreensRuntimeTest | tee -a "$task_out/result.txt"
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$ANDROID_JAR" org.agentos.lab.BackgroundPresentationTest | tee -a "$task_out/result.txt"
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$ANDROID_JAR" org.agentos.lab.PresentationRetentionTest | tee -a "$task_out/result.txt"

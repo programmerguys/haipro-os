@@ -239,9 +239,11 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             out.putString("result", error("DRAFT_REVISION_CONFLICT", conflict.getRevision()).toString());
             return out;
         } catch (Exception failure) {
-            String code = failure instanceof SQLiteException ? "STORAGE_ERROR" : failure.getMessage();
-            if (failure instanceof org.json.JSONException) code = "INVALID_ARGUMENT";
-            if (code == null || !code.matches("[A-Z][A-Z_]{2,80}")) code = "SOURCE_UNAVAILABLE";
+            // Structured codes (REMOTE_CALL_REJECTED:SCREEN_PERMISSION_REQUIRED, OTA_HTTP_502) reach the
+            // caller as they are; any other message is masked so no internal detail leaks.
+            String code = failure instanceof SQLiteException ? "STORAGE_ERROR"
+                    : failure instanceof org.json.JSONException ? "INVALID_ARGUMENT"
+                    : org.agentos.lab.ErrorCodes.publicCode(failure.getMessage(), "SOURCE_UNAVAILABLE");
             out.putString("result", error(code).toString());
             return out;
         } finally { Binder.restoreCallingIdentity(identity); }

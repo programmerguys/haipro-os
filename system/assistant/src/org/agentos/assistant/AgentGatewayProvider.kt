@@ -172,8 +172,7 @@ class AgentGatewayProvider : ContentProvider() {
         } catch (conflict: ComposerState.RevisionConflict) {
             error(output, "DRAFT_REVISION_CONFLICT", conflict.revision)
         } catch (failure: Exception) {
-            val code = failure.message
-            error(output, if (code != null && java.util.regex.Pattern.matches("[A-Z][A-Z_]{2,80}", code)) code else "RUNTIME_UNAVAILABLE")
+            error(output, org.agentos.lab.ErrorCodes.publicCode(failure.message, "RUNTIME_UNAVAILABLE"))
         } finally {
             Binder.restoreCallingIdentity(identity)
             calls.release()

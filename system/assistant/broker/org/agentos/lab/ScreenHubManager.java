@@ -467,7 +467,6 @@ final class ScreenHubManager {
     }
 
     static String code(Exception failure) {
-        String message = failure.getMessage();
-        return message != null && message.matches("[A-Z][A-Z0-9_:]{2,96}") ? message : "REMOTE_NODE_UNREACHABLE";
+        return ErrorCodes.publicCode(failure.getMessage(), "REMOTE_NODE_UNREACHABLE");
     }
 }

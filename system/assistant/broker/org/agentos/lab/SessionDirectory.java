@@ -758,7 +758,6 @@ final class SessionDirectory {
     private static String code(Exception failure) { return code(failure, "REMOTE_NODE_UNREACHABLE"); }
 
     private static String code(Exception failure, String fallback) {
-        String message = failure.getMessage();
-        return message != null && message.matches("[A-Z][A-Z0-9_:]{2,96}") ? message : fallback;
+        return ErrorCodes.publicCode(failure.getMessage(), fallback);
     }
 }
