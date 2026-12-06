@@ -33,6 +33,22 @@ internal object MainThread {
     fun write(prefs: SharedPreferences, threadId: String): JSONObject {
         if (threadId.isNotEmpty() && !AgentGatewayProtocol.isUuid(threadId)) throw IOException("INVALID_threadId")
         if (!prefs.edit().putString(KEY, threadId).commit()) throw IOException("SELECTION_SAVE_FAILED")
+        tellAmbient(threadId)
         return JSONObject().put("threadId", threadId)
+    }
+
+    /**
+     * HaiPro: the task service's ambient hub delivers perception events to TAKU's conversation, so it
+     * hears every change (`haipro` `ambient/main-thread`, applied while the hub follows the main thread).
+     * Off the caller's thread and best effort: a broker that is down or has no hub changes nothing here,
+     * and the owner can still set the target with `ambient/config`.
+     */
+    private fun tellAmbient(threadId: String) {
+        Thread({
+            try {
+                NativeClient.exchange(JSONObject().put("op", "haipro").put("action", "ambient/main-thread").put("threadId", threadId), 5_000)
+            } catch (_: Exception) {
+            }
+        }, "haipro-ambient-main-thread").apply { isDaemon = true }.start()
     }
 }

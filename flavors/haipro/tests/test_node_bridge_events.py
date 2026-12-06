@@ -150,6 +150,27 @@ class PullTests(Temp):
         self.assertEqual(bridge.signature(SECRET, "1700000000", "RESPONSE", "/v1/events?after=0&limit=50", b'{"events":[]}'),
                          "v1=129a6e355350f4f319007688b91ed654e61ff6df6710e5ddee607c65b374925a")
 
+    def test_ambient_event(self):
+        node = self.node()
+        data = bridge.ambient_data("quota", category="subscription", title="Model quota at 90%", priority="high",
+                                   dedupe_key="wk90", metadata={"percent": 90})
+        self.assertEqual(data, {"source": "quota", "priority": "high", "category": "subscription", "title": "Model quota at 90%",
+                                "dedupeKey": "wk90", "metadata": {"percent": 90}})
+        body, headers = bridge.emit_request("mac-mini", SECRET, bridge.AMBIENT_TOPIC, data["title"], data, now=NOW)
+        self.assertTrue(node.emit(headers, body)["queued"])
+        stored = json.loads(node.queue.page(0, 5)[0][0][1])
+        self.assertEqual((stored["topic"], stored["data"]["source"], stored["data"]["priority"]), ("ambient.event", "quota", "high"))
+        self.assertEqual(bridge.ambient_data(summary="Render finished")["source"], "mac_bridge")
+        for kwargs, code in (({"source": "ambient", "title": "x"}, "AMBIENT_SOURCE_INVALID"),
+                             ({"source": "Bad", "title": "x"}, "AMBIENT_SOURCE_INVALID"),
+                             ({"title": "x", "priority": "critical"}, "AMBIENT_PRIORITY_INVALID"),
+                             ({}, "AMBIENT_EVENT_EMPTY"),
+                             ({"title": "x", "dedupe_key": "has space"}, "AMBIENT_DEDUPE_KEY_INVALID"),
+                             ({"title": "x", "metadata": {"nested": {}}}, "AMBIENT_METADATA_INVALID")):
+            with self.assertRaises(bridge.BridgeError) as raised:
+                bridge.ambient_data(**kwargs)
+            self.assertEqual(raised.exception.code, code)
+
     def test_emit(self):
         node = self.node()
         body, headers = bridge.emit_request("mac-mini", SECRET, "github.pr", "Review requested", {"number": 5}, now=NOW)

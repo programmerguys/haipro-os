@@ -144,6 +144,17 @@ python3 flavors/haipro/bridge/haipro-node-bridge.py --node-id mac-mini --secret-
 
 `--event-id` 用于幂等重试：同一个 ID 只入队一次。不传时由请求签名派生，重放的请求也只算一条。
 
+
+## 感知事件（`ambient`）
+
+Mac 端的微信 / 飞书感知、订阅或算力配额告警、后台任务完成等，用 `ambient` 子命令写成 `topic: "ambient.event"` 的事件，手机端 `AmbientEventHub` 验签去重后按主人的规则投递到 single chat（见 [`docs/haipro-ambient.md`](../../../docs/haipro-ambient.md)）：
+
+```bash
+python3 haipro-node-bridge.py --node-id mac-mini --secret-file ~/.haipro-bridge/secret \
+  ambient --source quota --category subscription --title "Model quota at 90%" --priority high --dedupe-key quota-weekly-90
+```
+
+字段与手机端一致：`--source`（默认 `mac_bridge`，不能是 `ambient`）、`--category`、`--sender`、`--channel`、`--title`、`--summary`（二者至少一个）、`--priority`（`low|normal|high|urgent`）、`--dedupe-key`、`--metadata`（≤16 个标量的 JSON 对象）、`--event-id`。本地校验失败返回 `AMBIENT_SOURCE_INVALID`、`AMBIENT_PRIORITY_INVALID`、`AMBIENT_EVENT_EMPTY`、`AMBIENT_DEDUPE_KEY_INVALID`、`AMBIENT_METADATA_INVALID`。
 ## 手机端配对
 
 手机端节点配置只存在于 Broker 的受保护目录 `/data/local/agentos/runtime/haipro/`（Broker 以 root 运行，文件必须 `0600`，组或其他用户可读的配置会被拒绝）。在 ADB root 下写入：

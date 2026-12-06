@@ -25,6 +25,7 @@ HaiPro OS 是基于开源 [Taku OS](https://github.com/Taku-OS/taku-os) 构建�
 | [`miniapps/focus-timer.html`](miniapps/focus-timer.html) | Phase 3：内置示例小工具（黑白极简专注计时器，用 `haipro.storage` 持久化记录） |
 | [`brief/`](brief/README.md) | Phase 3：晨间简报的可配置定义 `daily-brief.json` 与校验/渲染脚本 `brief.py` |
 | [`tests/test_daily_brief.py`](tests/test_daily_brief.py) | 晨间简报定义校验与绑定渲染测试 |
+| [`../../docs/haipro-ambient.md`](../../docs/haipro-ambient.md) | 感知层：标准事件、降噪规则、投递到 single chat、Mac `ambient.event` |
 | [`ota/`](ota/README.md) | 双向无感热更：`ota-publish.py`（签名清单）、`ota-serve.py`（只读分发）、`ota-push.py`（远程推送 `ota.apply` 并等回报）；手机端 `OtaUpdateManager`（`ota/config|check|apply|status`，15 秒看门狗自动回滚） |
 | [`tests/test_ota.py`](tests/test_ota.py) | 热更发布/签名/验签、篡改与 SHA-256 拒绝、只读分发、推送与回报测试（与 `HaiproOtaTest.java` 共享 HMAC 向量） |
 | [`../../system/assistant/assets/skills/haipro-personal-workflow/SKILL.md`](../../system/assistant/assets/skills/haipro-personal-workflow/SKILL.md) | 预装的个人助理工作流技能 |
@@ -128,6 +129,24 @@ python3 -m unittest discover -s flavors/haipro/tests -p 'test_*.py'
 
 ```bash
 bash system/assistant/test-haipro-host.sh
+python3 -m unittest discover -s flavors/haipro/tests -p 'test_*.py'
+```
+
+## 感知层（Ambient）接入 single chat
+
+Broker 新增 `AmbientEventHub` / `AmbientEventStore`（新文件），把手机本机与 Mac 节点的感知事件统一成一种标准事件（`id`、`source`、`category`、`sender`、`channel`、`title`、`summary`、`priority`、`timestamp`、`dedupeKey`、`origin`、`metadata`），按主人在 `ambient/config` 里写的规则决定去向，并统一投递到 TAKU 的 **single chat**（主单聊线程）：
+
+- **输入**：手机端复用现有第一方事件源（通知监听：微信 / 企业微信 / 飞书等 IM 与其它 App 通知、短信、未接来电、到达地点、驾驶 / 充电 / 蓝牙等设备状态、日程、截图与下载），在各源自己的规范化与安全规则之后旁路进入 Hub；Mac mini 经 `haipro-connect` / `remote/events/poll` 推送 `topic: "ambient.event"` 的连接器事件，验签、时间窗与去重通过后汇入同一个 Hub；受信任调用方可用 `ambient/ingest` 直接注入。
+- **降噪**：总开关与按来源开关、规则（来源、包名、来源节点、发送者 / 会话 glob 白名单、关键词、最低优先级，首条命中生效，`drop` 可静音）、无规则时的优先级阈值（默认 `high`）、去重窗口（默认 2 分钟，重复合并计数）、静默时段（可跨午夜）、同一会话唤醒冷却（默认 5 分钟）与每小时唤醒上限（默认 6 次）。未投递的事件只进内存环形缓冲（200 条，`ambient/recent` 查阅，重启即清空，正文从不落盘）。
+- **投递**：复用事件总线，在目标会话上维护两个用户绑定：`ambient`/`wake`（`wake_agent`，立即唤醒、预授权、默认只读）与 `ambient`/`inject`（`inject_only`，静默进入下一轮上下文）。载荷带 `[感知·微信]` 这类来源标签，按不可信数据呈现。默认 `followMainThread`：Assistant 每次切换 TAKU 主会话都会通知 Hub，绑定随之迁移。
+- **防循环**：Hub 不接收自己的 `ambient` 源与 `subagent` / `heartbeat` / `remote_bridge`；Taku 自身通知在进入 Hub 前即被丢弃；`ambient` 只能由 Broker 发布、只能由主人绑定；唤醒轮默认只读，总线对同一会话一次只跑一个事件任务，再加冷却与每小时上限。
+- **规则全部外置**：仓库里没有任何群名、联系人或私人地址，规则只来自主人的 `ambient/config` 调用，持久化在 `<runtime>/haipro/ambient.json`（`0600`）。
+
+上游文件接线点：`ProactiveEventSources.java`（`ambient` 源与旁路）、`HaiproControl.java`（路由、安装、共享远端事件钩子）、`AgentOpenAccessPolicy.java` / `AgentOpenAccessProvider.java`（`ambient/` 前缀）、`MainThread.kt`（主会话变更通知），以及主机测试脚本的编译清单。完整协议见 [`docs/haipro-ambient.md`](../../docs/haipro-ambient.md)，技能用法见 `haipro-personal-workflow` §10，Mac 端用 `haipro-node-bridge.py ambient` 发送。
+
+```bash
+bash system/assistant/test-haipro-host.sh
+bash system/assistant/test-proactive-events-host.sh
 python3 -m unittest discover -s flavors/haipro/tests -p 'test_*.py'
 ```
 

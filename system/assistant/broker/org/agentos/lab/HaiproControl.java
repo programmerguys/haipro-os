@@ -15,7 +15,7 @@ import org.json.JSONObject;
 /**
  * Wires the HaiPro work-item board, heartbeat, remote-node bridge, personal asset library, mini-app
  * library, daily-brief context and hot update ({@code ota/*}, see {@link OtaUpdateManager}) into the broker. One entry point,
- * the `haipro` native op, serves every caller; NativeBridge admits only root, system and shell (the Agent
+ * the `haipro` native op, serves every caller (ambient perception routing, {@code ambient/*}, see {@link AmbientEventHub}, too); NativeBridge admits only root, system and shell (the Agent
  * and ADB), and the open-access provider maps `workitems/*`, `heartbeat/*`, `remote/*`, `delegate/*`, `assets/*`,
  * `miniapps/*` and `brief/*` to it behind the
  * `taku.root` scope, so an ordinary third-party app reaches none of it unless the user granted root access
@@ -42,6 +42,7 @@ final class HaiproControl {
             "miniapps/upload", "miniapps/publish", "miniapps/list", "miniapps/read", "miniapps/rollback", "miniapps/archive",
             "miniapps/storage/get", "miniapps/storage/set", "miniapps/storage/delete", "miniapps/storage/list",
             "brief/context", "ota/config", "ota/check", "ota/apply", "ota/status",
+            "ambient/config", "ambient/ingest", "ambient/recent", "ambient/main-thread",
             "delegate/nodes", "delegate/start", "delegate/status", "delegate/list", "delegate/cancel");
     /** What the agent-app's Mini Apps panel may do (gateway action `miniapps`, operation = suffix). */
     static final Set<String> GUI_MINIAPP_OPERATIONS = Set.of("list", "read", "storage/get", "storage/set", "storage/delete", "storage/list");
@@ -57,6 +58,8 @@ final class HaiproControl {
     volatile OtaUpdateManager ota;
     /** Delegated agent work on the owner's machines (`delegate/*`, and `delegate.result` events); null when unavailable. */
     volatile RemoteDelegateManager delegates;
+    /** HaiPro ambient perception hub (`ambient/*`, see {@link AmbientEventHub}); null when unavailable. */
+    volatile AmbientEventHub ambient;
     private final RemoteNodeBridge.Publisher publisher;
     private final ZoneId zone;
 
@@ -95,6 +98,13 @@ final class HaiproControl {
                         bus, (thread, timeoutMs, note) -> RemoteDelegateManager.busWaker(ProactiveEvents.shared().bus).arm(thread, timeoutMs, note),
                         System::currentTimeMillis));
             } catch (Exception unavailable) { System.err.println("HaiPro delegate unavailable: " + unavailable.getMessage()); }
+            try {
+                ProactiveEventBus events = null;
+                try { events = ProactiveEvents.shared().bus; }
+                catch (IOException busUnavailable) { System.err.println("HaiPro ambient: event bus unavailable, recording only"); }
+                AmbientEventStore ambientState = new AmbientEventStore(new HaiproStateFile(directory, "ambient", AmbientEventStore.VERSION), System::currentTimeMillis);
+                shared.attachAmbient(new AmbientEventHub(ambientState, events, ZoneId.systemDefault()));
+            } catch (Exception unavailable) { System.err.println("HaiPro ambient unavailable: " + unavailable.getMessage()); }
         } catch (Exception unavailable) {
             System.err.println("HaiPro work items unavailable: " + unavailable.getMessage());
             return;
@@ -141,6 +151,20 @@ final class HaiproControl {
     void attachDelegates(RemoteDelegateManager manager) {
         delegates = manager;
         remote.addEventHook(manager::onRemoteEvent);
+    }
+
+    /**
+     * Connects the ambient hub to its two inputs: phone perception from the first-party bus sources
+     * ({@link ProactiveEventSources#ambientSink}) and `ambient.event` connector events from configured
+     * nodes (the remote bridge's event hook, shared with hot update). Bindings are brought in line with
+     * the stored target once, so a restarted broker delivers again without any call.
+     */
+    void attachAmbient(AmbientEventHub hub) {
+        ambient = hub;
+        remote.addEventHook(hub::observeRemote);
+        ProactiveEventSources.ambientSink = hub::observeBus;
+        try { hub.syncBindings(); }
+        catch (Exception unavailable) { System.err.println("HaiPro ambient bindings: " + unavailable.getMessage()); }
     }
 
     static HaiproControl shared() throws IOException {
@@ -210,6 +234,11 @@ final class HaiproControl {
             RemoteDelegateManager manager = delegates;
             if (manager == null) throw new IllegalStateException("DELEGATE_UNAVAILABLE");
             return manager.control(action, spec);
+        }
+        if (action.startsWith("ambient/")) {
+            AmbientEventHub hub = ambient;
+            if (hub == null) throw new IllegalStateException("AMBIENT_UNAVAILABLE");
+            return hub.control(action, spec);
         }
         if (action.startsWith("ota/")) {
             OtaUpdateManager manager = ota;

@@ -73,14 +73,16 @@ public final class ProactiveEventSourcesTest {
     static void registry(File root) throws Exception {
         ProactiveEvents events = open(root);
         JSONArray sources = events.control(new JSONObject().put("action", "status")).getJSONArray("firstPartySources");
-        check(sources.length() == 13, "Thirteen first-party sources (ten device/assistant, three HaiPro) are listed in events/status");
+        check(sources.length() == 14, "Fourteen first-party sources (ten device/assistant, four HaiPro) are listed in events/status");
         JSONObject byName = new JSONObject();
         for (int i = 0; i < sources.length(); i++) byName.put(sources.getJSONObject(i).getString("source"), sources.getJSONObject(i));
         check(byName.getJSONObject("notification").getJSONArray("producers").getString(0).equals(MEMORY), "Notifications come only from Memory's listener");
         check(byName.getJSONObject("subagent").getString("bindableBy").equals("user_or_agent")
                 && byName.getJSONObject("calendar").getString("bindableBy").equals("user"), "Private sources are user-bound only");
         check(byName.getJSONObject("heartbeat").getJSONArray("producers").getString(0).equals(ProactiveEventSources.BROKER)
-                && byName.getJSONObject("remote_bridge").getString("bindableBy").equals("user"), "HaiPro sources: broker-produced, user-bound");
+                && byName.getJSONObject("remote_bridge").getString("bindableBy").equals("user")
+                && byName.getJSONObject("ambient").getJSONArray("producers").getString(0).equals(ProactiveEventSources.BROKER)
+                && byName.getJSONObject("ambient").getString("bindableBy").equals("user"), "HaiPro sources: broker-produced, user-bound");
         check(byName.getJSONObject("remote_delegate").getJSONArray("producers").getString(0).equals(ProactiveEventSources.BROKER)
                 && byName.getJSONObject("remote_delegate").getString("bindableBy").equals("user_or_agent"),
                 "remote_delegate reports the assistant's own delegated work: broker-produced, agent may wait for it");

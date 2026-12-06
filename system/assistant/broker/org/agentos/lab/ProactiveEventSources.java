@@ -36,9 +36,11 @@ final class ProactiveEventSources {
      * outcome of agent work this phone delegated to one of the owner's machines (`delegate/start`).
      */
     static final String HEARTBEAT = "heartbeat", REMOTE_BRIDGE = "remote_bridge", REMOTE_DELEGATE = "remote_delegate";
+    /** HaiPro ambient perception routed to the single chat by {@link AmbientEventHub} (match key `wake` or `inject`). */
+    static final String AMBIENT = "ambient";
     /** Every first-party source, in the order `events/status` lists them. */
     static final String[] SOURCES = {NOTIFICATION, LOCATION_ARRIVAL, CALENDAR, SUBAGENT, MEMORY_NUDGE,
-            SCREENSHOT, FILE_DOWNLOAD, SMS, DEVICE_CONTEXT, MISSED_CALL, HEARTBEAT, REMOTE_BRIDGE, REMOTE_DELEGATE};
+            SCREENSHOT, FILE_DOWNLOAD, SMS, DEVICE_CONTEXT, MISSED_CALL, HEARTBEAT, REMOTE_BRIDGE, REMOTE_DELEGATE, AMBIENT};
     /** The task service itself. Only in-process code may use it; the native socket refuses it. */
     static final String BROKER = "broker";
     static final String MEMORY_APP = "org.agentos.memory", ARRIVAL_APP = "org.agentos.environment.arrival",
@@ -58,7 +60,8 @@ final class ProactiveEventSources {
             Map.entry(MISSED_CALL, Set.of(ASSISTANT_APP)),
             Map.entry(HEARTBEAT, Set.of(BROKER)),
             Map.entry(REMOTE_BRIDGE, Set.of(BROKER)),
-            Map.entry(REMOTE_DELEGATE, Set.of(BROKER)));
+            Map.entry(REMOTE_DELEGATE, Set.of(BROKER)),
+            Map.entry(AMBIENT, Set.of(BROKER)));
 
     /**
      * Sources that carry other apps' messages or the user's whereabouts, schedule and memory. Only the
@@ -68,9 +71,27 @@ final class ProactiveEventSources {
      * machines) are user grants too: an agent cannot schedule its own autonomy or a feed from outside.
      * `remote_delegate` is like `subagent`: it only reports the outcome of work the assistant itself
      * delegated with `delegate/start`, so an agent may wait for it.
+     * `ambient` carries the same private content after the owner's rules picked it.
      */
     static final Set<String> USER_GRANT = Set.of(NOTIFICATION, LOCATION_ARRIVAL, CALENDAR, MEMORY_NUDGE,
-            SCREENSHOT, FILE_DOWNLOAD, SMS, DEVICE_CONTEXT, MISSED_CALL, HEARTBEAT, REMOTE_BRIDGE);
+            SCREENSHOT, FILE_DOWNLOAD, SMS, DEVICE_CONTEXT, MISSED_CALL, HEARTBEAT, REMOTE_BRIDGE, AMBIENT);
+
+    /**
+     * Sees every perception event after its source's normalization and safety rules (HaiPro ambient hub).
+     * Runs on the producer's thread before the bus routes the event; must not throw. The hub's own
+     * `ambient` source and the broker's `subagent`, `heartbeat` and `remote_bridge` are never shown to it.
+     */
+    interface AmbientSink { void observed(String source, String matchKey, JSONObject payload, long now); }
+    static volatile AmbientSink ambientSink;
+    static final Set<String> AMBIENT_INPUTS = Set.of(NOTIFICATION, LOCATION_ARRIVAL, CALENDAR, SCREENSHOT, FILE_DOWNLOAD, SMS,
+            DEVICE_CONTEXT, MISSED_CALL);
+
+    static void toAmbient(String source, String matchKey, JSONObject payload, long now) {
+        AmbientSink sink = ambientSink;
+        if (sink == null || !AMBIENT_INPUTS.contains(source)) return;
+        try { sink.observed(source, matchKey, new JSONObject(payload.toString()), now); }
+        catch (Exception failure) { System.err.println("Ambient sink: " + failure.getMessage()); }
+    }
 
     /**
      * Sources whose bindings may carry sender selectors ({@code allowSenders}, {@code allowPatterns},
@@ -169,9 +190,11 @@ final class ProactiveEventSources {
             case HEARTBEAT: event = HeartbeatEvaluator.normalize(in); break;
             case REMOTE_BRIDGE: event = RemoteNodeBridge.normalize(in); break;
             case REMOTE_DELEGATE: event = remoteDelegate(in); break;
+            case AMBIENT: event = AmbientEventHub.normalizeDelivery(in); break;
             default: event = subagent(in); break;
         }
         if (event.skip != null) return skipped(event.skip);
+        toAmbient(source, event.matchKey, event.payload, now);
         return bus.publish(ProactiveEventBus.Producer.firstParty(producer, event.origin), source, event.matchKey, event.dedupeKey, event.payload);
     }
 
@@ -466,6 +489,7 @@ final class ProactiveEventSources {
             DeviceContextGate.Observation o = transition.observation();
             try {
                 JSONObject payload = new JSONObject(o.payload().toString()).put("previousState", transition.previous()).put("settledAt", transition.settledAt());
+                toAmbient(DEVICE_CONTEXT, o.matchKey(), payload, now);
                 bus.publish(ProactiveEventBus.Producer.firstParty(o.producer(), null), DEVICE_CONTEXT, o.matchKey(),
                         "ctx:" + digest(o.channel()).substring(0, 12) + ":" + o.state() + ":" + transition.settledAt(), payload);
                 published++;
