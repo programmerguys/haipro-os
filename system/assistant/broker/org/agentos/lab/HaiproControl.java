@@ -17,7 +17,8 @@ import org.json.JSONObject;
  * library, daily-brief context and hot update ({@code ota/*}, see {@link OtaUpdateManager}) into the broker. One entry point,
  * the `haipro` native op, serves every caller (ambient perception routing, {@code ambient/*}, see {@link AmbientEventHub}, too); NativeBridge admits only root, system and shell (the Agent
  * and ADB), and the open-access provider maps `workitems/*`, `heartbeat/*`, `remote/*`, `delegate/*`, `assets/*`,
- * `sessions/list`, `sessions/read` (read-only conversation lookup, see {@link SessionDirectory}),
+ * `sessions/*` (looking up and managing conversations: list, read, create, send, stop, rename, archive, unarchive,
+ * delete; see {@link SessionDirectory}),
  * `screen/*` (the Unified Screen Hub over this phone's background screen and opted-in Macs, see {@link ScreenHubManager}),
  * `miniapps/*` and `brief/*` to it behind the
  * `taku.root` scope, so an ordinary third-party app reaches none of it unless the user granted root access
@@ -49,7 +50,8 @@ final class HaiproControl {
             "brief/context", "ota/config", "ota/check", "ota/apply", "ota/status",
             "ambient/config", "ambient/ingest", "ambient/recent", "ambient/main-thread",
             "delegate/nodes", "delegate/start", "delegate/status", "delegate/list", "delegate/cancel",
-            "sessions/list", "sessions/read",
+            "sessions/list", "sessions/read", "sessions/create", "sessions/send", "sessions/stop", "sessions/rename",
+            "sessions/archive", "sessions/unarchive", "sessions/delete",
             "screen/list", "screen/snapshot", "screen/screenshot", "screen/click", "screen/type", "screen/press", "screen/scroll", "screen/launch");
     /** What the agent-app's Mini Apps panel may do (gateway action `miniapps`, operation = suffix). */
     static final Set<String> GUI_MINIAPP_OPERATIONS = Set.of("list", "read", "storage/get", "storage/set", "storage/delete", "storage/list");
@@ -65,7 +67,7 @@ final class HaiproControl {
     volatile OtaUpdateManager ota;
     /** Delegated agent work on the owner's machines (`delegate/*`, and `delegate.result` events); null when unavailable. */
     volatile RemoteDelegateManager delegates;
-    /** Read-only lookup of this phone's and the owner's machines' conversations (`sessions/*`); null when unavailable. */
+    /** Looking up and managing this phone's and the owner's machines' conversations (`sessions/*`); null when unavailable. */
     volatile SessionDirectory sessions;
     /** The Unified Screen Hub (`screen/*`); its `local:bg` driver is attached by TaskBroker on the device. */
     volatile ScreenHubManager screens;
@@ -168,7 +170,19 @@ final class HaiproControl {
         remote.addEventHook(manager::onRemoteEvent);
     }
 
-    void attachSessions(SessionDirectory directory) { sessions = directory; }
+    void attachSessions(SessionDirectory directory) {
+        // Archive/delete never touch the main single chat, and it never sends to or stops itself: the ambient hub's record.
+        directory.mainThread = this::mainThreadId;
+        sessions = directory;
+    }
+
+    /** The main single chat's conversation, as the Assistant last reported it (`ambient/main-thread`); null when unknown. */
+    String mainThreadId() {
+        AmbientEventHub hub = ambient;
+        if (hub == null) return null;
+        try { return hub.store.mainThread(); }
+        catch (Exception unreadable) { return null; }
+    }
 
     void attachScreens(ScreenHubManager hub) { screens = hub; }
 
@@ -180,7 +194,17 @@ final class HaiproControl {
     }
 
     /**
-     * Conversations `sessions/*` must not show (pending removal, the broker's internal threads). Called by TaskBroker,
+     * The local write path for `sessions/create|send|stop|rename|archive|unarchive|delete`. Called by TaskBroker, which
+     * owns the conversation runtime; until then those calls answer `SESSIONS_CONTROL_UNAVAILABLE`.
+     */
+    static void controlSessions(SessionDirectory.Actuator actuator) {
+        HaiproControl value = shared;
+        SessionDirectory directory = value == null ? null : value.sessions;
+        if (directory != null && actuator != null) directory.actuator = actuator;
+    }
+
+    /**
+     * Conversations `sessions/*` must not show or touch (pending removal, the broker's internal threads). Called by TaskBroker,
      * which owns those records; until then nothing is hidden beyond deleted conversations.
      */
     static void hideSessions(java.util.function.Predicate<String> hidden) {

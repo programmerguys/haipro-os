@@ -32,7 +32,8 @@ public final class AppPermissionPolicyTest {
                 "miniapps/list", "miniapps/publish", "miniapps/storage/get", "miniapps/storage/set", "brief/context",
                 "ota/config", "ota/check", "ota/apply", "ota/status",
                 "delegate/nodes", "delegate/start", "delegate/status", "delegate/list", "delegate/cancel",
-                "sessions/list", "sessions/read",
+                "sessions/list", "sessions/read", "sessions/create", "sessions/send", "sessions/stop", "sessions/rename",
+                "sessions/archive", "sessions/unarchive", "sessions/delete",
                 "screen/list", "screen/screenshot", "screen/click", "screen/type", "screen/launch",
                 "ambient/config", "ambient/ingest", "ambient/recent", "ambient/main-thread"}) {
             check("PERMISSION_DENIED".equals(AgentOpenAccessPolicy.denial(method, scope -> {

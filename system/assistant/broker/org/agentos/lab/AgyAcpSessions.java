@@ -143,6 +143,24 @@ final class AgyAcpSessions implements AgyAcpRuntime.Bindings {
         }
     }
 
+    /**
+     * Clears [thread]'s archive mark (unarchive), so the agy lane serves it and it is listed again. A deleted
+     * conversation stays deleted ({@code THREAD_DELETED}); one that is not archived is left as it is.
+     */
+    void restoreArchived(String thread) throws Exception {
+        synchronized (writing) {
+            JSONObject all = new JSONObject(load().toString());
+            JSONObject entry = all.getJSONObject("threads").optJSONObject(thread);
+            if (entry == null || !AGY.equals(entry.optString("runtime"))) throw new IOException("THREAD_NOT_AGY");
+            String removed = entry.optString("removed");
+            if ("delete".equals(removed)) throw new IOException("THREAD_DELETED");
+            if (!"archive".equals(removed)) return;
+            entry.remove("removed");
+            entry.put("updatedAt", System.currentTimeMillis());
+            save(all);
+        }
+    }
+
     /** Removes [thread]'s record (the conversation itself was deleted). */
     void forget(String thread) throws Exception {
         synchronized (writing) {
