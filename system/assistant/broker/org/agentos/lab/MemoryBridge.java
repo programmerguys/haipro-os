@@ -11,7 +11,10 @@ final class MemoryBridge {
   int start=output.indexOf("result="),end=output.lastIndexOf("}]");
   if(start<0||end<start)throw new IOException("Taku Memory service is unavailable");
   JSONObject answer=new JSONObject(output.substring(start+7,end).trim());
-  if(!answer.optBoolean("ok"))throw new IOException(answer.optString("message","Memory request failed"));return answer.getJSONObject("result");
+  if(!answer.optBoolean("ok"))throw new IOException(answer.optString("message","Memory request failed"));
+  // The next turn's board and card must not be served from before this write.
+  MemoryContext.written(method);
+  return answer.getJSONObject("result");
  }
  static String command(String... args)throws Exception{
   java.lang.Process p=new ProcessBuilder(args).redirectErrorStream(true).start();

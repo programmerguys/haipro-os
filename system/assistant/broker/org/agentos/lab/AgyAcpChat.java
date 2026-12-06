@@ -369,7 +369,15 @@ final class AgyAcpChat {
     // ---- chat turns ---------------------------------------------------------------------------
 
     /** A chat task ({@code request.conversationId} owned by agy), run to its terminal state. */
-    static void run(File directory, JSONObject request) throws Exception {
+    static void run(File directory, JSONObject request) throws Exception { run(directory, request, true); }
+
+    /**
+     * One chat turn, to its end. [pumpBroker]: the caller is the broker's scan loop itself, so while the
+     * turn runs this keeps serving control tasks and queued socket calls as the loop would. A turn on a
+     * conversation lane ({@link TaskBroker#AGY_LANES}) passes false: the scan loop keeps running then,
+     * and those pumps are not thread-safe to run from a second thread.
+     */
+    static void run(File directory, JSONObject request, boolean pumpBroker) throws Exception {
         String thread = request.getString("conversationId");
         if (new File(directory, "cancel").exists()) { end(directory, request, "cancelled", "Cancelled before execution."); return; }
         if (!AgyGemini.installed()) { end(directory, request, "failed", "The Antigravity CLI (agy) is not installed on this phone."); return; }
@@ -420,10 +428,12 @@ final class AgyAcpChat {
                 cancelSent = agy.cancel(thread, turnId);
                 TaskBroker.state(directory, request, "running", "Stopping. Completed actions will not be automatically undone.");
             }
-            TaskBroker.controls();
-            // Socket calls queued for the broker loop (connection reads, Codex conversations' calls)
-            // keep being served while an agy turn runs, as CodexAppServer.run's pump does.
-            try { CodexAppServer.tick(); } catch (Exception codexUnavailable) { System.err.println("codex pump during agy turn: " + codexUnavailable.getClass().getSimpleName()); }
+            if (pumpBroker) {
+                TaskBroker.controls();
+                // Socket calls queued for the broker loop (connection reads, Codex conversations' calls)
+                // keep being served while an agy turn runs, as CodexAppServer.run's pump does.
+                try { CodexAppServer.tick(); } catch (Exception codexUnavailable) { System.err.println("codex pump during agy turn: " + codexUnavailable.getClass().getSimpleName()); }
+            }
             worker.join(100);
         }
         Object result = ended.get();

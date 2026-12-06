@@ -523,15 +523,19 @@ final class AgyAcpRuntime {
             String session = open(c, request.thread, stop, fresh);
             turn.session = session;
             select(c, session, request.model, request.effort, stop);
+            turn.timings.sessionReady();
             if (turn.cancelRequested) { status = "interrupted"; stopReason = "cancelled"; return new Outcome(status, "", "", stopReason); }
             JSONArray prompt = request.prompt;
             if (request.composer != null) {
                 composed = true;
+                long composing = turn.timings.now();
                 try { prompt = request.composer.prompt(fresh[0], capabilities(c.init)); }
                 catch (Exception unavailable) {
+                    turn.timings.prepared((turn.timings.now() - composing) / 1_000_000L);
                     System.err.println("agy prompt context unavailable: " + unavailable.getClass().getSimpleName());
                     throw new IOException(IMAGES_TOO_LARGE.equals(unavailable.getMessage()) ? IMAGES_TOO_LARGE : "AGY_CONTEXT_UNAVAILABLE");
                 }
+                turn.timings.prepared((turn.timings.now() - composing) / 1_000_000L);
             }
             if (bindings.removed(request.thread)) throw new IOException("AGY_THREAD_REMOVED");
             c.listeners.put(session, turn);
@@ -541,7 +545,7 @@ final class AgyAcpRuntime {
             // From the moment the prompt is written, phone-tool calls of this process may bind to this
             // turn; a call arriving earlier is left over from a previous one.
             final Connection owner = c;
-            written.thenRun(() -> turn.promptOwner = owner);
+            written.thenRun(() -> { turn.promptOwner = owner; turn.timings.promptWritten(); });
             CompletableFuture<JSONObject> answer = sent.answer;
             long stopBy = 0;
             boolean cancelSent = false, timedOut = false;
@@ -605,6 +609,7 @@ final class AgyAcpRuntime {
             active.remove(request.thread, turn);
             used();
             turn.completed(new Outcome(status, error, "", stopReason));
+            TurnTimings.emit(turn.timings.line(request.thread, request.turnId, status, error));
         }
     }
 
@@ -880,6 +885,9 @@ final class AgyAcpRuntime {
         private final Map<String, JSONObject> tools = new LinkedHashMap<>();
         private final Set<CompletableFuture<String>> permissions = Collections.newSetFromMap(new ConcurrentHashMap<>());
 
+        /** Stage timings of this turn's first token, logged once it ends. */
+        final TurnTimings timings = new TurnTimings();
+
         Turn(TurnRequest request, long deadline) { this.request = request; this.thread = request.thread; this.turnId = request.turnId; this.deadline = deadline; }
 
         synchronized String reply() { return reply.toString(); }
@@ -964,6 +972,7 @@ final class AgyAcpRuntime {
                     if (content == null || !"text".equals(content.optString("type"))) return;
                     String text = content.optString("text");
                     if (text.isEmpty()) return;
+                    timings.firstChunk();
                     closeReasoning();
                     if (messageItem.isEmpty()) {
                         messageItem = nextId("message");
@@ -979,6 +988,7 @@ final class AgyAcpRuntime {
                     if (content == null || !"text".equals(content.optString("type"))) return;
                     String text = content.optString("text");
                     if (text.isEmpty()) return;
+                    timings.firstChunk();
                     closeMessage();
                     if (reasoningItem.isEmpty()) {
                         reasoningItem = nextId("reasoning");
