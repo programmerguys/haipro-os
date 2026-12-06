@@ -40,6 +40,8 @@ public final class AgentOpenAccessPolicy {
                 || method.startsWith("screen/")
                 // HaiPro: the owner's personal facts, contacts and places and the daily-brief context.
                 || method.startsWith("assets/") || method.startsWith("brief/")
+                // HaiPro Daily: the owner's private newspaper, what they liked or muted, and the feeds they read.
+                || method.startsWith("daily/")
                 // HaiPro: signed hot update (check, apply, status and its trust settings).
                 || method.startsWith("ota/")
                 // HaiPro: ambient perception rules, injected events and the recent-event buffer (other apps' messages).
@@ -52,5 +54,21 @@ public final class AgentOpenAccessPolicy {
 
     public static String denial(String method, Predicate<String> allowed) {
         return allowed.test(requiredScope(method)) ? null : "PERMISSION_DENIED";
+    }
+
+    /**
+     * Why a {@code PERMISSION_DENIED} happened, from the permission store's verdict ({@code by}, {@code mode}),
+     * as a code the refused app may see and act on. It only describes the caller's own standing; no other app's
+     * grant is revealed. {@code BLOCKED}: the App Permission Center is in Block mode, where a per-app grant of
+     * this scope does not count until the owner switches to manual approval. {@code DENIED_BY_OWNER}: the
+     * owner turned this scope off for the app. {@code NOT_GRANTED}: approval is possible but not given yet.
+     * {@code UNVERIFIED}: the caller's identity or the store could not be checked (fails closed).
+     */
+    public static String denialReason(String by, String mode) {
+        String verdict = by == null ? "" : by;
+        if (verdict.equals("ambiguous_or_missing_uid") || verdict.startsWith("error:") || verdict.isEmpty()) return "UNVERIFIED";
+        if ("deny".equals(mode) || verdict.equals("mode:deny")) return "BLOCKED";
+        if (verdict.equals("manual:deny")) return "DENIED_BY_OWNER";
+        return "NOT_GRANTED";
     }
 }

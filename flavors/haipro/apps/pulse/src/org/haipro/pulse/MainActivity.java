@@ -141,7 +141,7 @@ public final class MainActivity extends SuiteActivity {
         if (replies.isEmpty()) return;
         boolean denied = true;
         for (Envelope e : replies.values()) denied &= e.needsGrant();
-        if (denied) { show(gate()); return; }
+        if (denied) { show(gate(replies.values().iterator().next())); return; }
         long now = System.currentTimeMillis();
         LinearLayout page = ui.column();
         LinearLayout meta = ui.row();

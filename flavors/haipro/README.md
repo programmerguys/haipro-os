@@ -102,7 +102,7 @@ Phase 3 继续只增不改，核心逻辑全部在新文件中：
 
 - **个人动态资产库** `PersonalAssetStore`（`<runtime>/haipro/assets.json`，原子落盘、`0600`、损坏留存备份、重启恢复）：
   - 动态事实 `assets/facts/upsert|list|retire`：按 `(domain, key)` 覆盖写入，旧值自动归档到 `history`（最多 20 条），`retire` 软失效、`validUntil` 到期自动失效；
-  - 人脉名片 `assets/cards/upsert|get|list|search|delete`：`name`、`relation`、`tags`、`channels`、`notes`、`interactions`（追加式、最多 100 条），多关键词检索；
+  - 人脉名片 `assets/cards/upsert|get|list|search|delete`：`name`、`organization`、`role`、`relation`、`tags`、`channels`、`notes`、`interactions`（追加式、最多 100 条），多关键词检索；
   - 常用地点 `assets/places/upsert|list|delete`：圆形区域，`id` 与 `location_arrival` 事件的 `placeId` 对齐，可按坐标反查所在地点。
 - **晨间简报**：`brief/context` 一次返回活跃任务板、有效事实与待联系名片；[`brief/`](brief/README.md) 定义时间表与分区并渲染唯一一条只读、默认需确认的 Cron 绑定。
 
@@ -151,7 +151,7 @@ python3 -m unittest discover -s flavors/haipro/tests -p 'test_*.py'
 
 ## HaiPro Suite 桌面应用（`apps/`）
 
-[`apps/`](apps/README.md) 里是四款独立的原生 APK：HaiPro 日报（`brief/context`）、记忆（`assets/*`，可直接新增和修改事实与名片）、白板（全屏墨水画板，快照导出为 PNG）和指挥台（`delegate/*`、`workitems/list`、`ambient/recent`、`ota/status|check`）。每款应用第一次打开时，需要你在应用权限页为它打开 `taku.root`，在此之前不显示任何数据。`bash flavors/haipro/apps/build-suite.sh` 在 Mac 上用 SDK 命令行工具编出四个已签名的 APK，每个约 40 KB；`bash flavors/haipro/apps/test-host.sh` 运行共享核心测试，以及对真实 `HaiproControl` 的契约测试。
+[`apps/`](apps/README.md) 里是四款独立的原生 APK：HaiPro 日报（`daily/*`：私人报纸、往期、信源，由 Agent 取稿出刊）、记忆与名片（`assets/*`，照人马名片夹做成名片夹 · 动态事实 · 自我镜像三个标签，直接读写）、白板（全屏墨水画板，快照导出为 PNG）和指挥台（`delegate/*`、`workitems/list`、`ambient/recent`、`ota/status|check`）。每款应用第一次打开时，需要你在应用权限页为它打开 `taku.root`（应用权限处于默认的「禁止第三方应用」模式时，要先切换到手动授权，否则单个应用的授权不生效），在此之前不显示任何数据，授权页会按 provider 返回的原因说明怎么做。`bash flavors/haipro/apps/build-suite.sh` 在 Mac 上用 SDK 命令行工具编出四个已签名的 APK，每个约 40 KB；`bash flavors/haipro/apps/test-host.sh` 运行共享核心测试，以及对真实 `HaiproControl` 的契约测试。
 
 ## WeType keyboard
 

@@ -1,8 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="org.haipro.daily" android:versionCode="1" android:versionName="0.1.0">
+    package="org.haipro.daily" android:versionCode="2" android:versionName="0.2.0">
     <uses-sdk android:minSdkVersion="36" android:targetSdkVersion="36"/>
-    <uses-permission android:name="android.permission.READ_CALENDAR"/>
     <queries>
         <!-- The Assistant's open-access provider (HaiPro broker RPC) and the Taku Agent (permissions page, drafts). -->
         <provider android:authorities="org.agentos.assistant.open-access"/>

@@ -2,7 +2,7 @@
 # Host tests for HaiPro Phase 2, 3 and 4: the durable work-item board, the heartbeat evaluator and its RPC surface,
 # the remote-node bridge (URL trust, secret sources, HMAC signatures, replay guard, dispatch, ingest) on top of
 # the real proactive event bus, the Taku Connect transport (P-256 device key, ES256 DPoP proofs, session
-# bootstrap/refresh) with relayed dispatch and cursor-based remote/events/poll, the personal asset library (facts, cards, places, the owner profile and soul) with the layered personal context block, the daily-brief context and
+# bootstrap/refresh) with relayed dispatch and cursor-based remote/events/poll, the personal asset library (facts, cards, places, the owner profile and soul) with the layered personal context block, the daily-brief context, HaiPro Daily (daily/*: issues, feedback, sources) and
 # the signed hot update
 # (manifest trust, staged downloads, APK/Broker install, watchdog rollback, remote push), delegated Mac work
 # (delegate/* over signed synchronous calls, delegate.result events, idempotent closing and the Single Chat wake) and the ambient perception hub
@@ -44,7 +44,7 @@ lab=system/assistant/broker/org/agentos/lab
  $lab/ProactiveEventSources.java $lab/DeviceContextGate.java $lab/OneTimeCodeFilter.java $lab/SensitiveAppPolicy.java \
  $lab/ProactiveEventStore.java $lab/ProactiveEvents.java \
  $lab/HaiproStateFile.java $lab/WorkItemStore.java $lab/HeartbeatEvaluator.java $lab/RemoteNodeBridge.java $lab/RemoteDelegateManager.java $lab/SessionDirectory.java $lab/ScreenHubManager.java $lab/ConnectRelayTransport.java $lab/HaiproControl.java $lab/PulseStore.java $lab/GoalStore.java \
- $lab/PersonalAssetStore.java $lab/PersonalContextInjector.java $lab/OtaUpdateManager.java $lab/OtaSelfTest.java \
+ $lab/PersonalAssetStore.java $lab/DailyStore.java $lab/PersonalContextInjector.java $lab/OtaUpdateManager.java $lab/OtaSelfTest.java \
  $lab/AmbientEventStore.java $lab/AmbientEventHub.java $lab/SessionAutoTitle.java \
  $lab/PrepareCache.java $lab/MemoryContext.java $lab/ConversationLanes.java $lab/TurnTimings.java \
  system/assistant/src/org/agentos/assistant/CalendarEventWindow.java \
@@ -52,6 +52,7 @@ lab=system/assistant/broker/org/agentos/lab
  system/assistant/tests/org/agentos/lab/HaiproRemoteBridgeTest.java \
  system/assistant/tests/org/agentos/lab/HaiproConnectTest.java \
  system/assistant/tests/org/agentos/lab/HaiproAssetsTest.java \
+ system/assistant/tests/org/agentos/lab/HaiproDailyTest.java \
  system/assistant/tests/org/agentos/lab/HaiproOtaTest.java \
  system/assistant/tests/org/agentos/lab/HaiproDelegateTest.java \
  system/assistant/tests/org/agentos/lab/HaiproSessionsTest.java \
@@ -60,6 +61,6 @@ lab=system/assistant/broker/org/agentos/lab
  system/assistant/tests/org/agentos/lab/HaiproPulseGoalsTest.java \
  system/assistant/tests/org/agentos/lab/HaiproAutoTitleTest.java \
  system/assistant/tests/org/agentos/lab/HaiproTurnLatencyTest.java
-for test in org.agentos.lab.HaiproWorkItemsTest org.agentos.lab.HaiproRemoteBridgeTest org.agentos.lab.HaiproConnectTest org.agentos.lab.HaiproAssetsTest org.agentos.lab.HaiproOtaTest org.agentos.lab.HaiproDelegateTest org.agentos.lab.HaiproSessionsTest org.agentos.lab.HaiproScreenHubTest org.agentos.lab.HaiproAmbientTest org.agentos.lab.HaiproPulseGoalsTest org.agentos.lab.HaiproAutoTitleTest org.agentos.lab.HaiproTurnLatencyTest; do
+for test in org.agentos.lab.HaiproWorkItemsTest org.agentos.lab.HaiproRemoteBridgeTest org.agentos.lab.HaiproConnectTest org.agentos.lab.HaiproAssetsTest org.agentos.lab.HaiproDailyTest org.agentos.lab.HaiproOtaTest org.agentos.lab.HaiproDelegateTest org.agentos.lab.HaiproSessionsTest org.agentos.lab.HaiproScreenHubTest org.agentos.lab.HaiproAmbientTest org.agentos.lab.HaiproPulseGoalsTest org.agentos.lab.HaiproAutoTitleTest org.agentos.lab.HaiproTurnLatencyTest; do
   "$JDK/bin/java" -cp "$task_out/classes:$task_json" "$test"
 done

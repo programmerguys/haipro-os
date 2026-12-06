@@ -21,7 +21,7 @@ import org.json.JSONObject;
  * `sessions/*` (looking up and managing conversations: list, read, create, send, stop, rename, archive, unarchive,
  * delete; see {@link SessionDirectory}),
  * `screen/*` (the Unified Screen Hub over this phone's background screen and opted-in Macs, see {@link ScreenHubManager}),
- * and `brief/*` to it behind the
+ * `daily/*` (HaiPro Daily: issues, feedback and sources, see {@link DailyStore}) and `brief/*` to it behind the
  * `taku.root` scope, so an ordinary third-party app reaches none of it unless the user granted root access
  * in the App Permission Center.
  *
@@ -29,7 +29,7 @@ import org.json.JSONObject;
  * heartbeat), {@code remote.json} (dispatches and replay guard) and the root-written node config
  * {@code remote-nodes.json}, {@code pulse.json} (the owner's life pulse, `pulse/*`), {@code goals.json} (long-term
  * goals, `goals/*`), {@code assets.json} (facts, cards, places, the owner's profile) with {@code soul.md}
- * (the owner's persona for the assistant) and {@code connect/identity.json} (the Taku Connect device
+ * (the owner's persona for the assistant), {@code daily.json} (HaiPro Daily) and {@code connect/identity.json} (the Taku Connect device
  * key and its registrations). A heartbeat timer checks the cron schedule every 15 seconds; a separate poll
  * timer pulls the event queues of nodes configured with {@code pollSeconds}, so network waits never delay
  * the heartbeat.
@@ -44,8 +44,11 @@ final class HaiproControl {
             "assets/facts/upsert", "assets/facts/list", "assets/facts/retire",
             "assets/cards/upsert", "assets/cards/get", "assets/cards/list", "assets/cards/search", "assets/cards/delete",
             "assets/places/upsert", "assets/places/list", "assets/places/delete",
-            "assets/soul/get", "assets/soul/set", "assets/profile/get", "assets/profile/set",
-            "brief/context", "ota/config", "ota/check", "ota/apply", "ota/status",
+            "assets/soul/get", "assets/soul/set", "assets/profile/get", "assets/profile/set", "assets/profile/node",
+            "brief/context",
+            "daily/front", "daily/editions/list", "daily/editions/get", "daily/editions/publish", "daily/editions/seal", "daily/editions/delete",
+            "daily/feedback/set", "daily/feedback/list", "daily/sources/list", "daily/sources/add", "daily/sources/update", "daily/sources/remove",
+            "ota/config", "ota/check", "ota/apply", "ota/status",
             "ambient/config", "ambient/ingest", "ambient/recent", "ambient/main-thread",
             "delegate/nodes", "delegate/start", "delegate/status", "delegate/list", "delegate/cancel",
             "sessions/list", "sessions/read", "sessions/create", "sessions/send", "sessions/stop", "sessions/rename",
@@ -68,6 +71,8 @@ final class HaiproControl {
     volatile SessionDirectory sessions;
     /** The Unified Screen Hub (`screen/*`); its `local:bg` driver is attached by TaskBroker on the device. */
     volatile ScreenHubManager screens;
+    /** HaiPro Daily (`daily/*`, see {@link DailyStore}); null when unavailable. */
+    volatile DailyStore daily;
     /** HaiPro ambient perception hub (`ambient/*`, see {@link AmbientEventHub}); null when unavailable. */
     volatile AmbientEventHub ambient;
     /** The owner's life pulse (`pulse/*`, see {@link PulseStore}); null when unavailable. */
@@ -104,6 +109,8 @@ final class HaiproControl {
             PersonalAssetStore assets = new PersonalAssetStore(new HaiproStateFile(directory, "assets", PersonalAssetStore.VERSION), System::currentTimeMillis,
                     new PersonalAssetStore.SoulFile(new File(directory, "soul.md")));
             shared = new HaiproControl(items, new HeartbeatEvaluator(items, ZoneId.systemDefault()), remote, bus, assets, ZoneId.systemDefault());
+            try { shared.attachDaily(new DailyStore(new HaiproStateFile(directory, "daily", DailyStore.VERSION), System::currentTimeMillis, ZoneId.systemDefault())); }
+            catch (Exception unavailable) { System.err.println("HaiPro daily unavailable: " + unavailable.getMessage()); }
             try { shared.attachOta(OtaUpdateManager.obtain(directory)); }
             catch (Exception unavailable) { System.err.println("HaiPro OTA unavailable: " + unavailable.getMessage()); }
             try {
@@ -188,6 +195,8 @@ final class HaiproControl {
     }
 
     void attachScreens(ScreenHubManager hub) { screens = hub; }
+
+    void attachDaily(DailyStore store) { daily = store; }
 
     /** The device's background-screen driver for `screen/*` target `local:bg`; called by TaskBroker. */
     static void attachLocalScreen(ScreenHubManager.LocalDriver driver) {
@@ -309,6 +318,11 @@ final class HaiproControl {
             case "brief/context": return brief(spec);
             default: break;
         }
+        if (action.startsWith("daily/")) {
+            DailyStore store = daily;
+            if (store == null) throw new IllegalStateException("DAILY_UNAVAILABLE");
+            return store.control(action, spec);
+        }
         if (action.startsWith("pulse/")) {
             PulseStore store = pulse;
             if (store == null) throw new IllegalStateException("PULSE_UNAVAILABLE");
@@ -362,6 +376,7 @@ final class HaiproControl {
                 case "assets/soul/set": return store.setSoul(spec);
                 case "assets/profile/get": return store.getProfile(spec);
                 case "assets/profile/set": return store.setProfile(spec);
+                case "assets/profile/node": return store.upsertNode(spec);
                 default: return store.deletePlace(spec);
             }
         }

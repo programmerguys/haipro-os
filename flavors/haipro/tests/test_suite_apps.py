@@ -16,7 +16,7 @@ SHARED = APPS_DIR / "shared"
 ANDROID = "{http://schemas.android.com/apk/res/android}"
 APPS = {
     "daily": ("org.haipro.daily", "HaiPro Daily", "HaiPro 日报"),
-    "memory": ("org.haipro.memory", "HaiPro Memory", "HaiPro 记忆"),
+    "memory": ("org.haipro.memory", "HaiPro Memory & Cards", "HaiPro 记忆与名片"),
     "inkboard": ("org.haipro.inkboard", "HaiPro InkBoard", "HaiPro 白板"),
     "pulse": ("org.haipro.pulse", "HaiPro Pulse", "HaiPro 指挥台"),
 }
@@ -84,8 +84,8 @@ class SuiteLayout(unittest.TestCase):
             with self.subTest(app=app):
                 permissions = {p.get(ANDROID + "name") for p in manifest(app).findall("uses-permission")}
                 self.assertNotIn("android.permission.INTERNET", permissions, "the suite never talks to a network")
-                # Daily and Pulse read today's calendar on the phone; nothing else asks for anything.
-                self.assertEqual(permissions, {"android.permission.READ_CALENDAR"} if app in ("daily", "pulse") else set())
+                # Pulse reads today's calendar on the phone (asked only when tapped); nothing else asks for anything.
+                self.assertEqual(permissions, {"android.permission.READ_CALENDAR"} if app == "pulse" else set())
 
     def test_package_visibility(self):
         for app in APPS:
@@ -147,11 +147,14 @@ class BrokerContract(unittest.TestCase):
         called = set()
         for path in java_sources():
             for literal in re.findall(r'"[^"\n]*"', path.read_text(encoding="utf-8")):
-                called |= set(re.findall(r"\b(?:brief|assets|workitems|delegate|ambient|ota|miniapps|work|pulse|goals|events|remote|heartbeat)"
+                called |= set(re.findall(r"\b(?:brief|daily|assets|workitems|delegate|ambient|ota|miniapps|work|pulse|goals|events|remote|heartbeat)"
                                          r"/[a-z][a-z/-]*[a-z]", literal))
-        expected = {"brief/context", "delegate/list", "delegate/nodes", "ambient/recent", "ota/status", "ota/check",
+        expected = {"daily/front", "daily/editions/get", "daily/editions/list", "daily/editions/seal", "daily/feedback/set",
+                    "daily/sources/list", "daily/sources/add", "daily/sources/update", "daily/sources/remove",
+                    "delegate/nodes", "ambient/recent", "ota/status", "ota/check",
                     "assets/profile/get", "assets/facts/list", "assets/facts/upsert", "assets/facts/retire",
-                    "assets/cards/list", "assets/cards/search", "assets/cards/get", "assets/cards/upsert", "assets/soul/get",
+                    "assets/cards/list", "assets/cards/search", "assets/cards/get", "assets/cards/upsert", "assets/cards/delete",
+                    "assets/profile/set", "assets/profile/node", "assets/soul/get", "assets/soul/set",
                     # HaiPro Pulse: 脉搏, 目标, 钩子, 节点.
                     "pulse/get", "pulse/set", "heartbeat/status", "ambient/config",
                     "goals/list", "goals/add", "goals/update", "goals/pause", "goals/resume", "goals/complete", "goals/delete",
@@ -162,6 +165,23 @@ class BrokerContract(unittest.TestCase):
                 self.assertIn(method, actions, "HaiproControl has no such action")
                 family = method.split("/")[0] + "/"
                 self.assertIn('method.startsWith("' + family + '")', provider, "the open-access provider routes it to the broker")
+
+    def test_layout_never_lets_a_bare_view_fill_the_screen(self):
+        # A bare View asked to wrap takes all the height it is offered: on main this pushed every suite app's
+        # body off screen (only the header row showed) and turned hairlines into grey blocks.
+        ui = (SHARED / "src/org/haipro/suite/Ui.java").read_text(encoding="utf-8")
+        self.assertIn("top.addView(flex, new LinearLayout.LayoutParams(0, 0, 1f));", ui)
+        self.assertIn("setMeasuredDimension(getDefaultSize(getSuggestedMinimumWidth(), widthSpec), hair);", ui)
+        for path in java_sources():
+            text = path.read_text(encoding="utf-8")
+            with self.subTest(path=str(path.relative_to(APPS_DIR))):
+                self.assertNotRegex(text, r"addView\(new View\([a-z]+\), (Ui\.)?weight\(")
+
+    def test_sheet_handles_the_keyboard_itself(self):
+        # targetSdk 36 enforces edge-to-edge, so SOFT_INPUT_ADJUST_RESIZE no longer shrinks a dialog.
+        sheet = (SHARED / "src/org/haipro/suite/Sheet.java").read_text(encoding="utf-8")
+        self.assertIn("WindowInsets.Type.ime()", sheet)
+        self.assertNotIn("SOFT_INPUT_ADJUST_RESIZE);", sheet)
 
     def test_no_invented_names(self):
         text = "\n".join(p.read_text(encoding="utf-8") for p in java_sources())
