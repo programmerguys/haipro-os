@@ -40,6 +40,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/ImeReplyError.java \
  system/assistant/broker/org/agentos/lab/AgyGemini.java \
  system/assistant/broker/org/agentos/lab/AgyAcpRuntime.java \
+ system/assistant/broker/org/agentos/lab/TurnTimings.java \
  system/assistant/broker/org/agentos/lab/AgyAcpSessions.java \
  system/assistant/tests/native-routing/org/agentos/lab/AgyAcpChatTestDouble.java \
  system/assistant/broker/org/agentos/lab/AgyAcpPolicy.java \
@@ -98,6 +99,7 @@ compile_jvm "$task_out/task-ownership" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/ImeReplyError.java \
  system/assistant/broker/org/agentos/lab/AgyGemini.java \
  system/assistant/broker/org/agentos/lab/AgyAcpRuntime.java \
+ system/assistant/broker/org/agentos/lab/TurnTimings.java \
  system/assistant/broker/org/agentos/lab/AgyAcpSessions.java \
  system/assistant/tests/native-routing/org/agentos/lab/AgyAcpChatTestDouble.java \
  system/assistant/broker/org/agentos/lab/AgyAcpPolicy.java \

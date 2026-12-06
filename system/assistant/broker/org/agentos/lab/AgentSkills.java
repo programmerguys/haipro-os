@@ -11,7 +11,8 @@ final class AgentSkills {
     private static final List<String> BUILTINS=List.of("taku-app-development","taku-system-ai-settings",
             "taku-open-access","taku-plugin-creator","taku-figma-motion","taku-libtv","taku-capcut-editing","taku-higgsfield",
             "haipro-personal-workflow");
-    private static JSONArray discovered=new JSONArray();
+    /** Codex fills this from skills/list; the agy lane completes it from the skill files ({@link #refreshFromFiles}). */
+    private static volatile JSONArray discovered=new JSONArray();
     static File staging() throws Exception {
         File parent=new File(HOME.getParentFile(),"taku-skill-staging");parent.mkdirs();
         android.system.Os.chmod(parent.getPath(),0700);
@@ -178,6 +179,23 @@ final class AgentSkills {
         List<JSONObject> ordered=new ArrayList<>();for(int i=0;i<result.length();i++)ordered.add(result.getJSONObject(i));
         ordered.sort(Comparator.comparing(row->row.optString("path")));result=new JSONArray();for(JSONObject row:ordered)result.put(row);
         discovered=result;return result;
+    }
+    /**
+     * The catalog for a direct agy turn, which never reaches Codex's skills/list: the built-ins are
+     * ensured, then Codex's last catalog (empty on a phone that only runs agy) is completed from the
+     * SKILL.md files themselves, so {@code taku-app-development} and the rest are always listed.
+     */
+    static synchronized JSONArray refreshFromFiles() throws Exception {
+        ensureBuiltin();
+        discovered=SkillIndex.merge(discovered,SkillIndex.scan(HOME));
+        return discovered;
+    }
+    /**
+     * Refreshes the catalog from the skill files ({@link #refreshFromFiles}), then names the skill [prompt]
+     * plainly asks for (see {@link SkillIndex#suggest}) when nothing is selected for [thread]; null otherwise.
+     */
+    static JSONObject suggested(String thread,String prompt) throws Exception {
+        return SkillIndex.hint(prompt,refreshFromFiles(),selected(thread));
     }
     static JSONArray manifest() throws Exception {
         JSONArray output=new JSONArray();

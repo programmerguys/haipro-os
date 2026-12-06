@@ -22,6 +22,7 @@ PY
   system/notebook/src/org/agentos/notebook/NotebookRecall.java \
   system/assistant/broker/org/agentos/lab/NotebookBridge.java \
   system/assistant/broker/org/agentos/lab/PhoneAppCatalog.java \
+  system/assistant/broker/org/agentos/lab/PrepareCache.java \
   system/assistant/broker/org/agentos/lab/NotebookVideoSource.java \
   system/assistant/broker/org/agentos/lab/AgentViewProjection.java \
   system/notebook/tests/org/agentos/notebook/NotebookRecallTest.java \

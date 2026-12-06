@@ -298,3 +298,14 @@ test('a model that is thinking has answered: a long thought never reads as an un
   // A reply that already thinks is not a queued request waiting to be recovered.
   assert.equal(recoverQueuedSubmission(thinkingView, [], 300), null);
 });
+
+test('an unconfirmed send loses that mark once a receipt or the native record settles it', () => {
+  const pending = {threadId: 'thread', requestId: 'r', text: 'Hi', action: 'sendMessage', startedAt: 1, baselineBlockIds: [], baselineTurnIds: [], state: 'failed', deliveryUnconfirmed: true};
+  assert.equal(acceptOptimisticReceipt(pending, {threadId: 'thread', requestId: 'r', state: 'queued', taskId: '7'}).deliveryUnconfirmed, undefined);
+  const answered = reconcileOptimisticSubmission(pending, {id: 'thread', blocks: [
+    {id: 'u', turnId: 't', role: 'user', text: 'Hi', attachments: [], activity: [], status: 'completed', active: false},
+    {id: 'a', turnId: 't', role: 'assistant', text: 'Hello', attachments: [], activity: [], status: 'completed', active: false},
+  ], turnIds: ['t']});
+  assert.equal(answered.state, 'settled');
+  assert.equal(answered.deliveryUnconfirmed, undefined);
+});

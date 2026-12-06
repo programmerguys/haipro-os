@@ -14,7 +14,7 @@ import {liveLightStyle, shouldShowLiveLight} from '../chat/liveGlow';
 import * as Haptics from 'expo-haptics';
 import {colors as baseColors, containsChinese, layout, typography, type TypeRole} from '../theme';
 import {languageFor, textFor, type Language, type TextKey} from '../i18n';
-import {list, projectWorkspaces, record, sentImageId, string, type Json, type MessagePart, type PendingQuestion, type SessionView, type ThreadSummary, type WorkspaceView} from '../model/session';
+import {list, record, sentImageId, string, type Json, type MessagePart, type PendingQuestion, type SessionView, type ThreadSummary, type WorkspaceView} from '../model/session';
 import {Icon, IconButton} from './Icon';
 import {chatPresentation, type ChatMessageBlock} from '../model/chatPresentation';
 import {turnError, turnErrorKey} from '../model/turnError';
@@ -22,7 +22,7 @@ import {taskMessage} from '../model/taskMessage';
 import {FIRST_RESPONSE_TIMEOUT_MS, type OptimisticSubmission} from '../model/optimisticChat';
 import {WorkingDots} from '../chat/WorkingDots';
 import {workStatusText, workStep} from '../chat/workStatus';
-import {callAgent, gatewayLoad, onImeInsets, showKeyboard, type PanelTarget} from '../native/agent';
+import {gatewayLoad, onImeInsets, showKeyboard, type PanelTarget} from '../native/agent';
 import {useChatBackdrop} from '../chat/useChatBackdrop';
 import {ReplyMenu, type ReplyMenuTarget} from './ReplyMenu';
 import {cardPanelActions, pinCardToPanels} from '../hooks/useGenUi';
@@ -47,14 +47,12 @@ import {AvatarBubble, useAvatarMood} from '../chat/AvatarBubble';
 import {takuBotState} from '../chat/takuBotState';
 import {PanelContextChip, PanelEditPrompt, usePanelTitle} from '../chat/PanelEditing';
 import {TaskStrip, taskStatusLabel} from '../chat/TaskStrip';
-import {TaskExpandedCard} from '../chat/TaskExpandedCard';
 import {SentImage} from '../chat/SentImage';
-import {stepText} from '../chat/taskStep';
 import {TaskCard, TaskDoneCard} from '../chat/TaskCard';
 import {ProposalCard} from '../chat/ProposalCard';
 import {EventWakeMarker} from '../chat/EventWakeMarker';
 import {isMainConversation, partitionThreads} from '../model/singleChat';
-import {DRAWER_TASKS, STRIP_TASKS, pinnedTasks, taskCards, taskQuote, type TaskState} from '../model/taskStatus';
+import {DRAWER_TASKS, STRIP_TASKS, pinnedTaskEnters, pinnedTasks, taskCards} from '../model/taskStatus';
 import {useTaskStatuses} from '../hooks/useTaskStatuses';
 import {useProactiveProposals} from '../hooks/useProactiveProposals';
 import {proposalsFor} from '../model/proactiveEvents';
@@ -173,17 +171,25 @@ function OriginalRequestPreview({text, language}: {text: string; language: Langu
   </>;
 }
 
-function PendingSubmissionCard({text, language, onRetry, onContinue}: {text: string; language: Language; onRetry: () => void; onContinue: () => void}) {
+/**
+ * The one place an unconfirmed send is reported (no banner, no error under the message). It stays up
+ * while a check runs, so the screen does not jump; Check delivery shows that it is working instead
+ * of disappearing, and is tappable again as soon as the check ends.
+ */
+function PendingSubmissionCard({text, language, checking, onRetry, onContinue}: {text: string; language: Language; checking: boolean; onRetry: () => void; onContinue: () => void}) {
   const t = textFor(language);
-  return <View style={styles.pendingSubmission}>
+  return <View testID="pending-submission" style={styles.pendingSubmission}>
     <Label role="meta">{t('deliveryUnconfirmed')}</Label>
     <Label role="caption" style={styles.secondary}>{t('retryOriginalExplanation')}</Label>
     <OriginalRequestPreview text={text} language={language}/>
-    <Pressable testID="retry-original-submission" accessibilityRole="button" accessibilityLabel={t('retryOriginalRequest')} onPress={onRetry} style={styles.pendingRetry}>
-      <Icon name="refresh" size={16} color={chatColors.icon}/><Label role="meta">{t('retryOriginalRequest')}</Label>
+    <Pressable testID="retry-original-submission" accessibilityRole="button" accessibilityLabel={t(checking ? 'checkingDelivery' : 'retryOriginalRequest')}
+      accessibilityState={{disabled: checking, busy: checking}} disabled={checking} onPress={onRetry} style={styles.pendingRetry}>
+      {checking ? <ActivityIndicator size="small" color={chatColors.icon}/> : <Icon name="refresh" size={16} color={chatColors.icon}/>}
+      <Label role="meta">{t(checking ? 'checkingDelivery' : 'retryOriginalRequest')}</Label>
     </Pressable>
     <Label role="caption" style={styles.secondary}>{t('continueUnconfirmedExplanation')}</Label>
-    <Pressable testID="continue-unconfirmed" accessibilityRole="button" accessibilityLabel={t('continueWithoutResending')} onPress={onContinue} style={styles.pendingRetry}>
+    <Pressable testID="continue-unconfirmed" accessibilityRole="button" accessibilityLabel={t('continueWithoutResending')}
+      accessibilityState={{disabled: checking}} disabled={checking} onPress={onContinue} style={[styles.pendingRetry, checking && styles.sendDisabled]}>
       <Label role="meta">{t('continueWithoutResending')}</Label>
     </Pressable>
   </View>;
@@ -621,51 +627,6 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   // The Task row and the Task cards belong to TAKU's own page only.
   const onMainPage = isMainChat && !live.active;
   const stripShown = onMainPage && pinned.length > 0;
-  // A pinned Task opened in place (1-1 / 1-2): gone with the row, under the sidebar, or once it stops working.
-  // It belongs to the run it was opened on: once that run ends, the same Task working again later
-  // does not reopen it.
-  const [expandedTask, setExpandedTask] = useState<{id: string; run: string} | null>(null);
-  const [stoppingTask, setStoppingTask] = useState<string | null>(null);
-  const expanded = stripShown && !layer && expandedTask ? pinned.find(item => item.thread.id === expandedTask.id
-    && (item.state.runId ?? '') === expandedTask.run) ?? null : null;
-  const expandedId = expanded?.thread.id ?? null;
-  // Its live screen, when it drives one: the same workspace preview as the chat's screen cards.
-  const [taskScreens, setTaskScreens] = useState<{threadId: string; screen: WorkspaceView | null}>({threadId: '', screen: null});
-  useEffect(() => {
-    if (!expandedId) return;
-    let current = true;
-    const read = () => void callAgent('getWorkspaces', {threadId: expandedId}).then(result => {
-      if (!current) return;
-      const screen = projectWorkspaces(result).find(item => item.threadId === expandedId && !!item.previewUri) ?? null;
-      setTaskScreens(previous => previous.threadId === expandedId && previous.screen?.previewUri === screen?.previewUri
-        && previous.screen?.generation === screen?.generation ? previous : {threadId: expandedId, screen});
-    }, () => {});
-    read();
-    const timer = setInterval(read, 5000);
-    return () => { current = false; clearInterval(timer); };
-  }, [expandedId]);
-  const taskScreen = expandedId && taskScreens.threadId === expandedId ? taskScreens.screen : null;
-  useEffect(() => {
-    if (!expandedId) return;
-    const back = BackHandler.addEventListener('hardwareBackPress', () => { setExpandedTask(null); return true; });
-    return () => back.remove();
-  }, [expandedId]);
-  /** Stop: the running turn is interrupted, a task still queued is cancelled; the board follows. */
-  const stopTask = (threadId: string, state: TaskState) => {
-    setStoppingTask(threadId);
-    const stopped = state.turnId ? callAgent('interrupt', {threadId, turnId: state.turnId})
-      : state.queuedTaskId ? callAgent('cancelQueued', {threadId, taskId: state.queuedTaskId}) : Promise.resolve();
-    void stopped.then(() => setExpandedTask(null), () => {
-      if (Platform.OS === 'android') ToastAndroid.show(t('failed'), ToastAndroid.SHORT);
-    }).finally(() => setStoppingTask(null));
-  };
-  /** Ask Taku: the Task, as the composer's `task` quote, in TAKU's own draft (the strip shows only on TAKU). */
-  const askAboutTask = (threadId: string, title: string, state: TaskState) => {
-    const status = `${ct('inProgress')} · ${stepText(state.step, key => t(key as TextKey))}`;
-    props.onQuote?.(taskQuote(threadId, title, status, state.plan));
-    setExpandedTask(null);
-    requestAnimationFrame(() => input.current?.focus());
-  };
   const cards = onMainPage ? taskCards(taskThreads, tasks.board, {allowOnce: t('allowOnce'), decline: t('decline')}) : [];
   // Proposals show on the page of the conversation they would wake; TAKU's own page gathers them all.
   const proposals = useMemo(() => live.active ? [] : proposalsFor(proactive.board.views, {threadId: sessionId, main: isMainChat}),
@@ -1039,7 +1000,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
         σ 12) left text legible under the title (it read as no blur at all). */}
     <EdgeBlur style={StyleSheet.absoluteFill} topSharp={contentTop + (stripShown ? 12 : 0)} topFull={stripShown ? contentTop - 8 : insets.top}
       bottomSharp={composerTop} bottomFull={hostHeight - space.bottom}
-      sigma={chatBlur.chromeSigma} fade uniformSigma={replyMenu || expanded ? chatBlur.menuSigma : 0}
+      sigma={chatBlur.chromeSigma} fade uniformSigma={replyMenu ? chatBlur.menuSigma : 0}
       glass={voice ? null : attachOpen && attachFrame ? {...attachFrame, radius: ATTACH_MENU_RADIUS, sigma: chatBlur.glassSigma}
         : composerGlass}>
     <FlatList key={viewKey} ref={scroll} data={visibleBlocks} keyExtractor={block => block.id} style={styles.flex}
@@ -1144,14 +1105,12 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
           onPress={() => props.onRestoreSavedDraft(entry.id)}><Label role="meta">{language === 'zh' ? '恢复已保存草稿' : 'Restore saved draft'}</Label></Pressable>
       </View>)}
       {panelTarget && !running && !props.session?.queued && !pendingSubmission && <PanelEditPrompt language={language} onSuggest={suggestEdit}/>}
-      {pendingSubmission && !props.busy && <PendingSubmissionCard key={`${pendingSubmission.threadId}/${pendingSubmission.requestId}`} text={pendingSubmission.text} language={language} onRetry={props.onRetrySubmission} onContinue={props.onContinueWithoutResending}/>}
+      {pendingSubmission && <PendingSubmissionCard key={`${pendingSubmission.threadId}/${pendingSubmission.requestId}`} text={pendingSubmission.text} language={language}
+        checking={props.busy} onRetry={props.onRetrySubmission} onContinue={props.onContinueWithoutResending}/>}
       </View>
       {pinnedSpacer > 0 && <View testID="pinned-turn-spacer" style={{height: pinnedSpacer}}/>}
       </View>}/>
     </EdgeBlur>
-    {/* 1-1 Settings/Scrim (Content/600 over the list's light blur) behind an opened pinned Task; a tap closes it. */}
-    {expanded && <Pressable testID="task-expanded-scrim" accessibilityRole="button" accessibilityLabel={t('close')}
-      onPress={() => setExpandedTask(null)} style={[StyleSheet.absoluteFill, styles.taskScrim]}/>}
     {/* Glass title row ("Single Chat Flow" 1-0 / side task 1725:5516): the sidebar menu on TAKU and on a Task alike (TAKU is the sidebar's first row), centred title, collapse to the island. */}
     <View style={[styles.header, {top: insets.top}]} pointerEvents="box-none">
       {/* On TAKU the title is Taku Bot's face (1725:3040) at the 40 dp of the title row's buttons, without
@@ -1171,17 +1130,11 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
         style={({pressed}) => [styles.headerButton, pressed && styles.headerButtonPressed]}><GlassRim radius={20}/><ChromeIcon name="collapse" size={18}/></Pressable>
     </View>
     {/* TAKU says what it is doing just under its face, clear of the title-row buttons, the Task strip and the error bar; it takes no touches. */}
-    {isMainChat && !live.active && !banner && !expanded && <AvatarBubble mood={avatarMood} language={language} top={contentTop + 6}/>}
-    {stripShown && !expanded && <TaskStrip language={language} top={headerBottom}
-      onOpen={id => setExpandedTask({id, run: pinned.find(item => item.thread.id === id)?.state.runId ?? ''})}
+    {isMainChat && !live.active && !banner && <AvatarBubble mood={avatarMood} language={language} top={contentTop + 6}/>}
+    {/* A capsule enters its Task's conversation in one tap; the chevron leads back to TAKU. */}
+    {stripShown && <TaskStrip language={language} top={headerBottom}
+      onOpen={id => { if (pinnedTaskEnters(id, sessionId)) selectTaskThread(id, true); }}
       tasks={pinned.map(item => ({id: item.thread.id, title: item.thread.title || ct('newTask'), ...(item.step ? {step: item.step} : {})}))}/>}
-    {expanded && <TaskExpandedCard key={expanded.thread.id} language={language} top={headerBottom} title={expanded.thread.title || ct('newTask')}
-      step={expanded.state.step} plan={expanded.state.plan} stopping={stoppingTask === expanded.thread.id}
-      preview={taskScreen ? <WorkspacePreview key={`${taskScreen.screenKey}/${taskScreen.generation}/${taskScreen.previewUri}`} uri={taskScreen.previewUri}
-        language={language} style={styles.taskPreview}/> : null}
-      onStop={() => stopTask(expanded.thread.id, expanded.state)}
-      onEnter={() => { setExpandedTask(null); selectTaskThread(expanded.thread.id, true); }}
-      onAsk={() => askAboutTask(expanded.thread.id, expanded.thread.title || ct('newTask'), expanded.state)}/>}
     {!!banner && <View style={[styles.errorBar, {top: contentTop}]} onLayout={event => setErrorHeight(event.nativeEvent.layout.height)}>
       <View style={styles.error}>
         <Label role="meta" accessibilityLiveRegion="polite" numberOfLines={banner.detail && !errorExpanded ? 2 : undefined} style={styles.errorText}>{banner.summary}</Label>
@@ -1341,7 +1294,6 @@ const styles = themedStyles(() => StyleSheet.create({
   stateRow: {flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 28}, historyHint: {color: colors.muted},
   workspace: {backgroundColor: chatColors.surfaceRaised, borderRadius: 16, padding: 8, gap: 8}, workspaceHeading: {minHeight: 28, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 4},
   // 1-1 1725:2765: an opened Task's screen, 200 dp, Rounded/2xl; and the scrim behind the card.
-  taskPreview: {flex: 1, aspectRatio: undefined, maxHeight: undefined, borderRadius: 16}, taskScrim: {backgroundColor: 'rgba(0,0,0,0.48)'},
   workspaceTitle: {color: colors.white, flex: 1}, preview: {width: '100%', aspectRatio: 1.6, maxHeight: 244, backgroundColor: '#252525', overflow: 'hidden', borderRadius: 12},
   previewPlaceholder: {flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12}, previewPlaceholderText: {color: '#CCCCCC'},
   question: {padding: 16, backgroundColor: colors.surface, borderRadius: 16, borderWidth: 1, borderColor: colors.border, gap: 8},

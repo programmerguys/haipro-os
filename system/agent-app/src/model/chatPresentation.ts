@@ -20,6 +20,11 @@ function optimisticBlocks(blocks: readonly MessageBlock[], requests: readonly Op
       result.splice(userIndex, 0, {...base, id: `${prefix}/user`, role: 'user', text: request.text, ...(request.quote ? {quote: request.quote} : {})});
       if (assistantIndex >= 0) ++assistantIndex;
     } else result[userIndex] = {...result[userIndex], id: `${prefix}/user`};
+    // Unconfirmed delivery is told once, by the pending-send card: no error row or waiting reply here.
+    if (request.deliveryUnconfirmed && request.state === 'failed') {
+      if (assistantIndex >= 0) result[assistantIndex] = {...result[assistantIndex], id: `${prefix}/assistant`};
+      continue;
+    }
     if (assistantIndex < 0) {
       assistantIndex = userIndex + 1;
       result.splice(assistantIndex, 0, {...base, id: `${prefix}/assistant`, role: 'assistant', text: '', active: true});

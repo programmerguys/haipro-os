@@ -7,7 +7,8 @@
 # (manifest trust, staged downloads, APK/Broker install, watchdog rollback, remote push), delegated Mac work
 # (delegate/* over signed synchronous calls, delegate.result events, idempotent closing and the Single Chat wake) and the ambient perception hub
 # (standard events, owner rules, dedupe, quiet hours, wake limits, single-chat delivery, Mac `ambient.event` intake) and
-# first-round conversation titles (cleaning, manual lock, main chat skipped, dedupe, fallback). Needs only a JDK 17+ and the pinned org.json jar.
+# first-round conversation titles (cleaning, manual lock, main chat skipped, dedupe, fallback), and time to first token
+# (bounded cached context reads, parallel memory reads with write invalidation, per-conversation turn lanes, the timing line). Needs only a JDK 17+ and the pinned org.json jar.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 JDK="${JAVA_HOME:-}"
@@ -44,6 +45,7 @@ lab=system/assistant/broker/org/agentos/lab
  $lab/HaiproStateFile.java $lab/WorkItemStore.java $lab/HeartbeatEvaluator.java $lab/RemoteNodeBridge.java $lab/RemoteDelegateManager.java $lab/SessionDirectory.java $lab/ConnectRelayTransport.java $lab/HaiproControl.java \
  $lab/PersonalAssetStore.java $lab/PersonalContextInjector.java $lab/MiniAppStore.java $lab/OtaUpdateManager.java $lab/OtaSelfTest.java \
  $lab/AmbientEventStore.java $lab/AmbientEventHub.java $lab/SessionAutoTitle.java \
+ $lab/PrepareCache.java $lab/MemoryContext.java $lab/ConversationLanes.java $lab/TurnTimings.java \
  system/assistant/src/org/agentos/assistant/CalendarEventWindow.java \
  system/assistant/tests/org/agentos/lab/HaiproWorkItemsTest.java \
  system/assistant/tests/org/agentos/lab/HaiproRemoteBridgeTest.java \
@@ -54,7 +56,8 @@ lab=system/assistant/broker/org/agentos/lab
  system/assistant/tests/org/agentos/lab/HaiproDelegateTest.java \
  system/assistant/tests/org/agentos/lab/HaiproSessionsTest.java \
  system/assistant/tests/org/agentos/lab/HaiproAmbientTest.java \
- system/assistant/tests/org/agentos/lab/HaiproAutoTitleTest.java
-for test in org.agentos.lab.HaiproWorkItemsTest org.agentos.lab.HaiproRemoteBridgeTest org.agentos.lab.HaiproConnectTest org.agentos.lab.HaiproAssetsTest org.agentos.lab.HaiproMiniAppsTest org.agentos.lab.HaiproOtaTest org.agentos.lab.HaiproDelegateTest org.agentos.lab.HaiproSessionsTest org.agentos.lab.HaiproAmbientTest org.agentos.lab.HaiproAutoTitleTest; do
+ system/assistant/tests/org/agentos/lab/HaiproAutoTitleTest.java \
+ system/assistant/tests/org/agentos/lab/HaiproTurnLatencyTest.java
+for test in org.agentos.lab.HaiproWorkItemsTest org.agentos.lab.HaiproRemoteBridgeTest org.agentos.lab.HaiproConnectTest org.agentos.lab.HaiproAssetsTest org.agentos.lab.HaiproMiniAppsTest org.agentos.lab.HaiproOtaTest org.agentos.lab.HaiproDelegateTest org.agentos.lab.HaiproSessionsTest org.agentos.lab.HaiproAmbientTest org.agentos.lab.HaiproAutoTitleTest org.agentos.lab.HaiproTurnLatencyTest; do
   "$JDK/bin/java" -cp "$task_out/classes:$task_json" "$test"
 done

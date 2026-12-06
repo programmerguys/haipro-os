@@ -1,6 +1,7 @@
 package org.agentos.lab;
 
 import java.io.BufferedReader;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -11,6 +12,8 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.ArrayList;
@@ -34,7 +37,9 @@ import org.json.JSONObject;
  * <p>Transport. agy {@code 1.5.x} offers no MCP-over-HTTP capability, so each session gets ACP's
  * mandatory stdio form: agy starts {@link AgyMcpRelay} (the broker's own jar under
  * {@code /system/bin/app_process}), which connects to this listener on {@code 127.0.0.1} (random port)
- * and relays MCP's newline-delimited JSON-RPC both ways.
+ * and relays MCP's newline-delimited JSON-RPC both ways. The port changes with every broker start, so
+ * the relay reads the live one from {@link #endpointFile} first and treats the grant's port as a
+ * fallback; it retries a refused connection briefly and otherwise answers MCP errors, never crashing.
  *
  * <p>Binding. Every {@link #grant} is a fresh 256-bit token bound to one Taku conversation and to the
  * agent process it was issued for. The relay's first line must carry it (compared in constant time);
@@ -59,6 +64,8 @@ final class AgyMcpServer implements AutoCloseable {
     static final String APP_PROCESS = "/system/bin/app_process";
     static final String BROKER_JAR = "/system_ext/framework/agentos-task-broker.jar";
     static final String PORT_VARIABLE = "TAKU_MCP_PORT", TOKEN_VARIABLE = "TAKU_MCP_TOKEN";
+    /** Where the relay reads the running broker's port ({@link #endpointFile}); see {@link AgyMcpRelay}. */
+    static final String ENDPOINT_VARIABLE = "TAKU_MCP_ENDPOINT";
     /** Platform variables app_process needs to start the relay; values come from the broker's own environment. */
     static final List<String> RELAY_PLATFORM_VARIABLES = List.of("ANDROID_ROOT", "ANDROID_DATA", "ANDROID_ART_ROOT",
             "ANDROID_I18N_ROOT", "ANDROID_TZDATA_ROOT", "ANDROID_RUNTIME_ROOT", "BOOTCLASSPATH", "DEX2OATBOOTCLASSPATH");
@@ -98,6 +105,13 @@ final class AgyMcpServer implements AutoCloseable {
 
     private final Backend backend;
     private final Map<String, String> brokerEnv;
+    /**
+     * The file naming this broker's listener port ({@code {"port":N}}), rewritten whenever a listener
+     * starts. A relay reads it on every connection attempt, so one started with a previous broker's
+     * port (an agy process that outlived it, a replayed session entry) still finds the live listener
+     * instead of failing with ECONNREFUSED. Null: no file (the grant's port is the only source).
+     */
+    private final File endpointFile;
     private final SecureRandom random = new SecureRandom();
     private final Map<String, Grant> grants = new ConcurrentHashMap<>();
     private ServerSocket listener;
@@ -121,9 +135,46 @@ final class AgyMcpServer implements AutoCloseable {
         Grant(String token, String thread, Object owner) { this.token = token; this.thread = thread; this.owner = owner; }
     }
 
-    AgyMcpServer(Backend backend, Map<String, String> brokerEnv) {
+    AgyMcpServer(Backend backend, Map<String, String> brokerEnv) { this(backend, brokerEnv, null); }
+
+    AgyMcpServer(Backend backend, Map<String, String> brokerEnv, File endpointFile) {
         this.backend = backend;
         this.brokerEnv = brokerEnv == null ? Map.of() : brokerEnv;
+        this.endpointFile = endpointFile;
+    }
+
+    /** Publishes [port] atomically (write a sibling, then rename); a failure only loses the hint. */
+    private void publishEndpoint(int port) {
+        if (endpointFile == null) return;
+        try {
+            File dir = endpointFile.getAbsoluteFile().getParentFile();
+            if (dir != null && !dir.isDirectory() && !dir.mkdirs()) throw new IOException("no directory");
+            File next = new File(dir, endpointFile.getName() + ".next");
+            Files.write(next.toPath(), ("{\"port\":" + port + "}\n").getBytes(StandardCharsets.UTF_8));
+            Files.move(next.toPath(), endpointFile.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        } catch (Exception unavailable) {
+            System.err.println("agy mcp endpoint not published: " + unavailable.getClass().getSimpleName());
+        }
+    }
+
+    /** Removes the endpoint file if it still names [port] (a newer broker's file is left alone). */
+    private void withdrawEndpoint(int port) {
+        if (endpointFile == null) return;
+        try {
+            String text = new String(Files.readAllBytes(endpointFile.toPath()), StandardCharsets.UTF_8);
+            if (new JSONObject(text).optInt("port", -1) == port) Files.deleteIfExists(endpointFile.toPath());
+        } catch (Exception gone) {
+            // Already removed or replaced.
+        }
+    }
+
+    /**
+     * At broker start, before any listener exists: a previous broker's endpoint file names a dead port.
+     * Removing it makes stale relays fall back at once instead of trying it (they fail either way).
+     */
+    static void clearStaleEndpoint(File endpointFile) {
+        if (endpointFile == null) return;
+        try { Files.deleteIfExists(endpointFile.toPath()); } catch (Exception ignored) { }
     }
 
     /** The listening port (started on first use). */
@@ -135,6 +186,8 @@ final class AgyMcpServer implements AutoCloseable {
             Thread accept = new Thread(() -> accept(socket), "agy-mcp-accept");
             accept.setDaemon(true);
             accept.start();
+            // Published once accepting: a relay that reads it can connect at once.
+            publishEndpoint(socket.getLocalPort());
         }
         return listener.getLocalPort();
     }
@@ -163,6 +216,7 @@ final class AgyMcpServer implements AutoCloseable {
         }
         env.put(new JSONObject().put("name", "CLASSPATH").put("value", BROKER_JAR));
         env.put(new JSONObject().put("name", PORT_VARIABLE).put("value", Integer.toString(port)));
+        if (endpointFile != null) env.put(new JSONObject().put("name", ENDPOINT_VARIABLE).put("value", endpointFile.getAbsolutePath()));
         env.put(new JSONObject().put("name", TOKEN_VARIABLE).put("value", grant.token));
         return new JSONObject().put("name", NAME).put("command", APP_PROCESS)
                 .put("args", new JSONArray().put("/system/bin").put(RELAY_CLASS)).put("env", env);
@@ -206,7 +260,7 @@ final class AgyMcpServer implements AutoCloseable {
     public void close() {
         ServerSocket socket;
         synchronized (this) { closed = true; socket = listener; listener = null; }
-        if (socket != null) try { socket.close(); } catch (IOException ignored) { }
+        if (socket != null) { withdrawEndpoint(socket.getLocalPort()); try { socket.close(); } catch (IOException ignored) { } }
         revoke(g -> true);
         synchronized (accepted) { for (Socket open : accepted) try { open.close(); } catch (IOException ignored) { } }
     }

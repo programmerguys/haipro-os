@@ -92,9 +92,26 @@ final class AgyAcpChat {
         @Override public boolean live() { return ticket.live(); }
     }
 
+    /** The live MCP listener's port, for relays started with a stale one (see {@link AgyMcpRelay}). */
+    static final File MCP_ENDPOINT = new File(TaskBroker.ROOT, "agy-mcp/endpoint.json");
+
+    /**
+     * Broker start: ends {@code agy acp} processes the previous broker left behind (their MCP grants
+     * died with it) and drops its endpoint file, before this broker starts any agy.
+     */
+    static void reapPreviousBroker() {
+        AgyMcpServer.clearStaleEndpoint(MCP_ENDPOINT);
+        try {
+            List<Integer> ended = AgyAcpRuntime.reapOrphans(new File("/proc"), android.os.Process::killProcess);
+            if (!ended.isEmpty()) System.err.println("agy acp: ended " + ended.size() + " process(es) left by the previous broker");
+        } catch (Throwable unavailable) {
+            System.err.println("agy acp: orphan check skipped (" + unavailable.getClass().getSimpleName() + ")");
+        }
+    }
+
     static synchronized AgyMcpServer mcp() {
         if (mcp == null) {
-            mcp = new AgyMcpServer(PHONE_TOOLS, System.getenv());
+            mcp = new AgyMcpServer(PHONE_TOOLS, System.getenv(), MCP_ENDPOINT);
             // No grant for, and no call acting for, a conversation whose archive/delete has begun.
             mcp.removalFence(thread -> NativeBridge.agySessions.removed(thread));
         }
@@ -148,6 +165,8 @@ final class AgyAcpChat {
         String model = pick(agy.catalog().optJSONArray("models"), wantedModel);
         String text = input.length() > 0 ? input.getJSONObject(0).optString("text") : "";
         JSONObject request = new JSONObject().put("conversationId", thread).put("prompt", text).put("replyMode", "primary");
+        // No input() here, so the file-built skill catalog is refreshed directly (see input()).
+        try { AgentSkills.refreshFromFiles(); } catch (Exception catalogUnavailable) { /* The context's catalog keeps its last rows. */ }
         AgyAcpRuntime.TurnRequest turn = new AgyAcpRuntime.TurnRequest(thread, turnId, AgyAcpPrompt.blocks(input, false, AgyAcpPrompt.DISK), input,
                 model, "", permission, composer(thread, request, input));
         // The answer follows the turn's own entry receipt: in progress only once it was admitted at
@@ -370,7 +389,15 @@ final class AgyAcpChat {
     // ---- chat turns ---------------------------------------------------------------------------
 
     /** A chat task ({@code request.conversationId} owned by agy), run to its terminal state. */
-    static void run(File directory, JSONObject request) throws Exception {
+    static void run(File directory, JSONObject request) throws Exception { run(directory, request, true); }
+
+    /**
+     * One chat turn, to its end. [pumpBroker]: the caller is the broker's scan loop itself, so while the
+     * turn runs this keeps serving control tasks and queued socket calls as the loop would. A turn on a
+     * conversation lane ({@link TaskBroker#AGY_LANES}) passes false: the scan loop keeps running then,
+     * and those pumps are not thread-safe to run from a second thread.
+     */
+    static void run(File directory, JSONObject request, boolean pumpBroker) throws Exception {
         String thread = request.getString("conversationId");
         if (new File(directory, "cancel").exists()) { end(directory, request, "cancelled", "Cancelled before execution."); return; }
         if (!AgyGemini.installed()) { end(directory, request, "failed", "The Antigravity CLI (agy) is not installed on this phone."); return; }
@@ -422,10 +449,12 @@ final class AgyAcpChat {
                 cancelSent = agy.cancel(thread, turnId);
                 TaskBroker.state(directory, request, "running", "Stopping. Completed actions will not be automatically undone.");
             }
-            TaskBroker.controls();
-            // Socket calls queued for the broker loop (connection reads, Codex conversations' calls)
-            // keep being served while an agy turn runs, as CodexAppServer.run's pump does.
-            try { CodexAppServer.tick(); } catch (Exception codexUnavailable) { System.err.println("codex pump during agy turn: " + codexUnavailable.getClass().getSimpleName()); }
+            if (pumpBroker) {
+                TaskBroker.controls();
+                // Socket calls queued for the broker loop (connection reads, Codex conversations' calls)
+                // keep being served while an agy turn runs, as CodexAppServer.run's pump does.
+                try { CodexAppServer.tick(); } catch (Exception codexUnavailable) { System.err.println("codex pump during agy turn: " + codexUnavailable.getClass().getSimpleName()); }
+            }
             worker.join(100);
         }
         Object result = ended.get();
@@ -472,6 +501,14 @@ final class AgyAcpChat {
             JSONObject skill = selected.getJSONObject(i);
             content.put(new JSONObject().put("type", "skill").put("name", skill.getString("name")).put("path", skill.getString("path")));
         }
+        // Codex's skills/list never runs for agy, so the skill catalog its context carries is refreshed from
+        // the skill files here, once per turn, before the composer builds that context. agy has no native
+        // skill matching either: an unmistakable app-building request is pointed at its skill. Advisory only,
+        // so an unreadable catalog never stops the turn (HarnessContext reports a real failure itself).
+        try {
+            JSONObject hint = AgentSkills.suggested(thread, request.optString("prompt"));
+            if (hint != null) content.put(new JSONObject().put("type", "skillHint").put("name", hint.getString("name")).put("path", hint.getString("path")));
+        } catch (Exception catalogUnavailable) { /* The context's catalog keeps its last rows. */ }
         ComposerInput.appendAttachments(content, request.optJSONArray("attachments"));
         return content;
     }

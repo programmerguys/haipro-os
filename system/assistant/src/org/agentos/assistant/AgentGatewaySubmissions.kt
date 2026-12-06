@@ -11,8 +11,22 @@ import java.util.concurrent.locks.ReentrantLock
 import java.util.regex.Pattern
 import org.json.JSONObject
 
-/** Durable duplicate fence. An ambiguous publication is inspected, never automatically replayed. */
-internal class AgentGatewaySubmissions(private val root: File) {
+/**
+ * Durable duplicate fence. An ambiguous publication is inspected, never automatically replayed.
+ *
+ * One ambiguity is resolved: a reservation still `publishing` that a previous Assistant process wrote
+ * ([owner] differs) and that never reached its point of no return. An update (`adb install -r`) or a
+ * crash kills the process between reserving and publishing; nobody can finish that publication any
+ * more, and its effect provably never happened (no `ready` task was committed; a steer never entered
+ * its RPC). It becomes `notSent` / `DELIVERY_INTERRUPTED`, so the app restores the draft for a resend
+ * instead of showing "Delivery not confirmed" forever. A publication that may have taken effect stays
+ * `deliveryUnknown`.
+ */
+internal class AgentGatewaySubmissions @JvmOverloads constructor(
+    private val root: File,
+    /** This process's identity in the receipts it reserves (tests pass another to stand for a dead process). */
+    private val owner: String = PROCESS,
+) {
     /** Read-only checks only. A failure here proves the mutating callback was never invoked. */
     fun interface Preflight {
         @Throws(Exception::class)
@@ -71,7 +85,7 @@ internal class AgentGatewaySubmissions(private val root: File) {
         try {
             val receipt = File(root, "steer-$requestId.json")
             val hash = digest("steer\n$threadId\n$turnId\n$text")
-            val state = reserve(receipt, requestId, threadId, hash)
+            val state = reserve(receipt, requestId, threadId, hash, true)
             if (state.has("replayed")) {
                 val prior = read(receipt)
                 if (fallback != null && prior.optString("state") == "notSent" && prior.optString("code") == "TURN_CHANGED")
@@ -89,6 +103,9 @@ internal class AgentGatewaySubmissions(private val root: File) {
                 if (fallback != null && state.optString("code") == "TURN_CHANGED") return fallback(receipt, state, fallback, false)
                 return publicReceipt(state).put("replayed", false)
             }
+            // Recorded before the RPC: an interrupted process without this mark never sent it.
+            state.put("mutating", true)
+            saveSteer(receipt, state)
             try {
                 val result = operation.run()
                 state.put("state", "accepted").put("result", result)
@@ -126,7 +143,7 @@ internal class AgentGatewaySubmissions(private val root: File) {
     @Throws(Exception::class)
     fun submit(requestId: String, threadId: String, text: String, preflight: Preflight, publish: Publish): JSONObject {
         val receipt = File(root, "$requestId.json")
-        val reservation = reserve(receipt, requestId, threadId, digest("$threadId\n$text"))
+        val reservation = reserve(receipt, requestId, threadId, digest("$threadId\n$text"), false)
         if (reservation.has("replayed")) return reservation
         val gate = sequence(threadId)
         try {
@@ -150,16 +167,17 @@ internal class AgentGatewaySubmissions(private val root: File) {
 
     @Synchronized
     @Throws(Exception::class)
-    private fun reserve(receipt: File, requestId: String, threadId: String, hash: String): JSONObject {
+    private fun reserve(receipt: File, requestId: String, threadId: String, hash: String, steering: Boolean): JSONObject {
         root.mkdirs()
         if (receipt.isFile) {
             val prior = read(receipt)
             if (hash != prior.optString("hash")) throw IOException("REQUEST_ID_REUSED")
+            settleAbandoned(receipt, prior, steering)
             if ("publishing" == prior.optString("state")) prior.put("state", "deliveryUnknown")
             return publicReceipt(prior).put("replayed", true)
         }
         val state = JSONObject().put("requestId", requestId).put("threadId", threadId)
-            .put("hash", hash).put("state", "publishing").put("createdAt", System.currentTimeMillis())
+            .put("hash", hash).put("state", "publishing").put("createdAt", System.currentTimeMillis()).put("owner", owner)
         TaskRequests.write(receipt, state.toString())
         return state
     }
@@ -171,6 +189,30 @@ internal class AgentGatewaySubmissions(private val root: File) {
         if (state.getString("hash") != current.optString("hash")) throw IOException("REQUEST_ID_REUSED")
         if ("publishing" != current.optString("state")) throw IOException("DELIVERY_ALREADY_FINALIZED")
         TaskRequests.write(receipt, state.toString())
+    }
+
+    /**
+     * [prior] (just read from [receipt]) is a `publishing` reservation of a previous process that never
+     * reached its point of no return: it is rewritten as `notSent` / `DELIVERY_INTERRUPTED` (and
+     * [prior] updated). A send's point of no return is its committed `ready` task; a steer's is the
+     * `mutating` mark written right before its RPC. Receipts without an owner (older builds) and this
+     * process's own reservations (possibly still publishing) are left as they are.
+     */
+    @Synchronized
+    private fun settleAbandoned(receipt: File, prior: JSONObject, steering: Boolean) {
+        if (prior.optString("state") != "publishing") return
+        val writer = prior.optString("owner")
+        if (writer.isEmpty() || writer == owner) return
+        val committed = if (steering) prior.optBoolean("mutating") else {
+            val task = prior.optString("taskId")
+            Pattern.matches("[0-9]+", task) && File(File(TaskRuntime.TASKS, task), "ready").isFile
+        }
+        if (committed) return
+        val current = try { read(receipt) } catch (_: Exception) { return }
+        if (current.optString("state") != "publishing" || current.optString("hash") != prior.optString("hash")) return
+        current.put("state", "notSent").put("code", INTERRUPTED).remove("mutating")
+        try { TaskRequests.write(receipt, current.toString()) } catch (_: Exception) { return }
+        prior.put("state", "notSent").put("code", INTERRUPTED)
     }
 
     /** Steering transitions are serialized by the session gate; callbacks never hold this monitor. */
@@ -208,6 +250,7 @@ internal class AgentGatewaySubmissions(private val root: File) {
         val hash = digest(if (turnId == null) "$threadId\n$text" else "steer\n$threadId\n$turnId\n$text")
         if (requestId != saved.optString("requestId") || threadId != saved.optString("threadId") || hash != saved.optString("hash"))
             throw IOException("REQUEST_ID_REUSED")
+        settleAbandoned(file, saved, turnId != null)
         val receipt = publicReceipt(saved)
         val state = receipt.getString("state")
         val fallback = turnId != null && (state == "fallbackPublishing" || receipt.optJSONObject("result")?.optBoolean("queuedAfterTurn") == true || state == "deliveryUnknown" && receipt.has("taskId"))
@@ -248,6 +291,10 @@ internal class AgentGatewaySubmissions(private val root: File) {
     }
 
     companion object {
+        /** A reservation a previous process left before its point of no return (see [settleAbandoned]). */
+        const val INTERRUPTED = "DELIVERY_INTERRUPTED"
+        /** This Assistant process; a receipt written under another value was written by a process now gone. */
+        @JvmField val PROCESS: String = java.util.UUID.randomUUID().toString()
         private val instances = HashMap<String, AgentGatewaySubmissions>()
         @JvmStatic
         fun get(filesDir: File): AgentGatewaySubmissions = synchronized(instances) {

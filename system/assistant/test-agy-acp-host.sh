@@ -4,7 +4,8 @@
 # connection.json (the one agy_acp record, saved atomically).
 # System AI's one-shot answers (AgyOneShot) run on the same runtime class against the fake agent.
 # Phase 2: per-session phone-tool MCP grants, the prompt composer, live-turn gating, idle retirement,
-# the loopback MCP server with its stdio relay process, and the ACP prompt built from the Codex input.
+# the loopback MCP server with its stdio relay process (endpoint discovery, retry, graceful MCP errors,
+# the start-up orphan reaper), and the ACP prompt built from the Codex input.
 # Production sources compile first against android.jar ALONE (Android's org.json), then on the host.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -16,6 +17,7 @@ rm -rf "$task_out" && mkdir -p "$task_out/android-check" "$task_out/runtime" "$t
 task_sources=(
  system/assistant/broker/org/agentos/lab/AgyAcpPolicy.java
  system/assistant/broker/org/agentos/lab/AgyAcpRuntime.java
+ system/assistant/broker/org/agentos/lab/TurnTimings.java
  system/assistant/broker/org/agentos/lab/AgyAcpSessions.java
  system/assistant/broker/org/agentos/lab/ModelConnectionFile.java
  system/assistant/broker/org/agentos/lab/AgyMcpServer.java
@@ -33,6 +35,7 @@ task_sources=(
  system/assistant/tests/agy-acp/org/agentos/lab/AgyAcpSessionsTest.java \
  system/assistant/tests/agy-acp/org/agentos/lab/AgyAcpPhase2Test.java \
  system/assistant/tests/agy-acp/org/agentos/lab/AgyMcpServerTest.java \
+ system/assistant/tests/agy-acp/org/agentos/lab/AgyMcpRelayTest.java \
  system/assistant/tests/agy-acp/org/agentos/lab/AgyAcpPromptTest.java
 "$JDK/bin/javac" --release 17 -cp "$task_json" -d "$task_out/connection" \
  system/assistant/broker/org/agentos/lab/AgyAcpPolicy.java \
@@ -47,6 +50,7 @@ task_sources=(
  "$JDK/bin/java" -cp "$task_out/runtime:$task_json" org.agentos.lab.AgyAcpSessionsTest
  "$JDK/bin/java" -cp "$task_out/runtime:$task_json" org.agentos.lab.AgyAcpPhase2Test
  "$JDK/bin/java" -cp "$task_out/runtime:$task_json" org.agentos.lab.AgyMcpServerTest
+ "$JDK/bin/java" -cp "$task_out/runtime:$task_json" org.agentos.lab.AgyMcpRelayTest
  "$JDK/bin/java" -cp "$task_out/runtime:$task_json" org.agentos.lab.AgyAcpPromptTest
  "$JDK/bin/java" -cp "$task_out/connection:$task_json" org.agentos.lab.ModelConnectionTest
 } | tee "$task_out/result.txt"
