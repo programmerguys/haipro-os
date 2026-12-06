@@ -22,6 +22,7 @@ task_sources=(
  system/assistant/broker/org/agentos/lab/AgyMcpRelay.java
  system/assistant/broker/org/agentos/lab/AgyAcpPrompt.java
  system/assistant/broker/org/agentos/lab/ComposerInput.java
+ system/assistant/broker/org/agentos/lab/PersonalContextInjector.java
 )
 "$JDK/bin/javac" --release 17 -cp "$ANDROID_JAR" -d "$task_out/android-check" "${task_sources[@]}"
 "$JDK/bin/javac" --release 17 -Xlint:all -Werror -Xlint:-serial -cp "$task_json" -d "$task_out/runtime" \

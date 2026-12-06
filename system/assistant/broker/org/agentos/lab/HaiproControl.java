@@ -23,7 +23,8 @@ import org.json.JSONObject;
  *
  * <p>State lives under {@code <runtime>/haipro/} as owner-only files: {@code workitems.json} (board and
  * heartbeat), {@code remote.json} (dispatches and replay guard) and the root-written node config
- * {@code remote-nodes.json}, {@code assets.json} (facts, cards, places), the {@code miniapps/} directory
+ * {@code remote-nodes.json}, {@code assets.json} (facts, cards, places, the owner's profile) with {@code soul.md}
+ * (the owner's persona for the assistant), the {@code miniapps/} directory
  * (one file per app plus one per app's storage) and {@code connect/identity.json} (the Taku Connect device
  * key and its registrations). A heartbeat timer checks the cron schedule every 15 seconds; a separate poll
  * timer pulls the event queues of nodes configured with {@code pollSeconds}, so network waits never delay
@@ -39,6 +40,7 @@ final class HaiproControl {
             "assets/facts/upsert", "assets/facts/list", "assets/facts/retire",
             "assets/cards/upsert", "assets/cards/get", "assets/cards/list", "assets/cards/search", "assets/cards/delete",
             "assets/places/upsert", "assets/places/list", "assets/places/delete",
+            "assets/soul/get", "assets/soul/set", "assets/profile/get", "assets/profile/set",
             "miniapps/upload", "miniapps/publish", "miniapps/list", "miniapps/read", "miniapps/rollback", "miniapps/archive",
             "miniapps/storage/get", "miniapps/storage/set", "miniapps/storage/delete", "miniapps/storage/list",
             "brief/context", "ota/config", "ota/check", "ota/apply", "ota/status",
@@ -88,7 +90,8 @@ final class HaiproControl {
                     new HaiproStateFile(directory, "remote", RemoteNodeBridge.VERSION), RemoteNodeBridge.HTTP, System::currentTimeMillis, items, connect);
             RemoteNodeBridge.Publisher bus = (source, fields) -> ProactiveEventSources.publish(ProactiveEvents.shared().bus,
                     ProactiveEventSources.BROKER, source, fields, System.currentTimeMillis());
-            PersonalAssetStore assets = new PersonalAssetStore(new HaiproStateFile(directory, "assets", PersonalAssetStore.VERSION), System::currentTimeMillis);
+            PersonalAssetStore assets = new PersonalAssetStore(new HaiproStateFile(directory, "assets", PersonalAssetStore.VERSION), System::currentTimeMillis,
+                    new PersonalAssetStore.SoulFile(new File(directory, "soul.md")));
             MiniAppStore miniapps = new MiniAppStore(MiniAppStore.directory(new File(directory, "miniapps")), System::currentTimeMillis);
             shared = new HaiproControl(items, new HeartbeatEvaluator(items, ZoneId.systemDefault()), remote, bus, assets, miniapps, ZoneId.systemDefault());
             try { shared.attachOta(OtaUpdateManager.obtain(directory)); }
@@ -173,6 +176,20 @@ final class HaiproControl {
         HaiproControl value = shared;
         if (value == null) throw new IOException("HAIPRO_UNAVAILABLE");
         return value;
+    }
+
+    /**
+     * The owner's personal block for an Agent turn ({@link PersonalContextInjector}), or null when HaiPro is
+     * not installed, holds no soul or personal data, or cannot be read: a turn never fails because of it.
+     */
+    static JSONObject personalContextShared() {
+        HaiproControl value = shared;
+        if (value == null || value.assets == null) return null;
+        try { return value.assets.personalContext(); }
+        catch (Exception unavailable) {
+            System.err.println("HaiPro personal context unavailable: " + unavailable.getClass().getSimpleName());
+            return null;
+        }
     }
 
     static void tickShared() {
@@ -261,6 +278,10 @@ final class HaiproControl {
                 case "assets/cards/delete": return store.deleteCard(spec);
                 case "assets/places/upsert": return new JSONObject().put("place", store.upsertPlace(spec));
                 case "assets/places/list": return store.listPlaces(spec);
+                case "assets/soul/get": return store.getSoul(spec);
+                case "assets/soul/set": return store.setSoul(spec);
+                case "assets/profile/get": return store.getProfile(spec);
+                case "assets/profile/set": return store.setProfile(spec);
                 default: return store.deletePlace(spec);
             }
         }

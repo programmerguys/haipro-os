@@ -2,7 +2,7 @@
 # Host tests for HaiPro Phase 2, 3 and 4: the durable work-item board, the heartbeat evaluator and its RPC surface,
 # the remote-node bridge (URL trust, secret sources, HMAC signatures, replay guard, dispatch, ingest) on top of
 # the real proactive event bus, the Taku Connect transport (P-256 device key, ES256 DPoP proofs, session
-# bootstrap/refresh) with relayed dispatch and cursor-based remote/events/poll, the personal asset library (facts, cards, places), the daily-brief context and
+# bootstrap/refresh) with relayed dispatch and cursor-based remote/events/poll, the personal asset library (facts, cards, places, the owner profile and soul) with the layered personal context block, the daily-brief context and
 # the mini-app library (versions, HTML checks, per-app storage limits and isolation) and the signed hot update
 # (manifest trust, staged downloads, APK/Broker install, watchdog rollback, remote push), delegated Mac work
 # (delegate/* over signed synchronous calls, delegate.result events, idempotent closing and the Single Chat wake) and the ambient perception hub
@@ -41,7 +41,7 @@ lab=system/assistant/broker/org/agentos/lab
  $lab/ProactiveEventSources.java $lab/DeviceContextGate.java $lab/OneTimeCodeFilter.java $lab/SensitiveAppPolicy.java \
  $lab/ProactiveEventStore.java $lab/ProactiveEvents.java \
  $lab/HaiproStateFile.java $lab/WorkItemStore.java $lab/HeartbeatEvaluator.java $lab/RemoteNodeBridge.java $lab/RemoteDelegateManager.java $lab/ConnectRelayTransport.java $lab/HaiproControl.java \
- $lab/PersonalAssetStore.java $lab/MiniAppStore.java $lab/OtaUpdateManager.java $lab/OtaSelfTest.java \
+ $lab/PersonalAssetStore.java $lab/PersonalContextInjector.java $lab/MiniAppStore.java $lab/OtaUpdateManager.java $lab/OtaSelfTest.java \
  $lab/AmbientEventStore.java $lab/AmbientEventHub.java \
  system/assistant/src/org/agentos/assistant/CalendarEventWindow.java \
  system/assistant/tests/org/agentos/lab/HaiproWorkItemsTest.java \

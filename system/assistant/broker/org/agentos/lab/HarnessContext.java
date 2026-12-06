@@ -156,6 +156,7 @@ final class HarnessContext {
         JSONObject profile=memoryProfile(request.optString("prompt"),revoked);if(profile!=null)value.put("memoryProfile",profile);
         JSONObject gone=memoryRevoked(revoked[0],System.currentTimeMillis());if(gone!=null)value.put("memoryRevoked",gone);
         JSONObject events=ProactiveEvents.contextShared(request);if(events!=null)value.put("proactiveEvents",events);
+        JSONObject personal=HaiproControl.personalContextShared();if(personal!=null)value.put("personalContext",personal);
         return value;
     }
     /**
@@ -250,7 +251,7 @@ final class HarnessContext {
                     delta.put(key,after.opt(key));changed.put("environment."+key);
                 }
             if(delta.length()>0)payload.put("environment",delta);
-            for(String key:new String[]{"skills","selectedSkills","memoryBoard","memoryProfile","memoryRevoked","proactiveEvents","replyContract"})if(!HarnessStore.canonical(value.opt(key)).equals(HarnessStore.canonical(previous.opt(key)))) {
+            for(String key:new String[]{"skills","selectedSkills","memoryBoard","memoryProfile","memoryRevoked","proactiveEvents","personalContext","replyContract"})if(!HarnessStore.canonical(value.opt(key)).equals(HarnessStore.canonical(previous.opt(key)))) {
                 payload.put(key,value.opt(key));changed.put(key);
             }
         } else changed.put("initial-background");

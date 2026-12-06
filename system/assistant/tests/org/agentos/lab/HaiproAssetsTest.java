@@ -10,7 +10,10 @@ import java.util.concurrent.atomic.AtomicLong;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** HaiPro personal asset library (facts, cards, places), the daily-brief context and their RPC surface. */
+/**
+ * HaiPro personal asset library (facts, cards, places, the owner profile and soul), the layered personal
+ * context block, the daily-brief context and their RPC surface.
+ */
 public final class HaiproAssetsTest {
     private static int checks;
     static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
@@ -48,6 +51,11 @@ public final class HaiproAssetsTest {
             places();
             commitDiscipline();
             controlSurface();
+            soul(root);
+            profile();
+            factVersionsForContext();
+            personalContext();
+            personalControlSurface(root);
         } finally {
             HaiproWorkItemsTest.deleteTree(root);
         }
@@ -280,5 +288,146 @@ public final class HaiproAssetsTest {
         HaiproControl legacy = new HaiproControl(items, new HeartbeatEvaluator(items, ZONE), remote, (s, f) -> new JSONObject());
         rejects("ASSETS_UNAVAILABLE", () -> legacy.control(new JSONObject().put("action", "assets/facts/list")));
         check(legacy.control(new JSONObject().put("action", "brief/context")).getJSONArray("facts").length() == 0, "Brief without assets");
+    }
+
+    // ---------------------------------------------------------------- soul, profile and the context block
+
+    static final String SOUL = "# Persona\nYou are Nova. Reply in short lines.\nNever pay without asking.";
+
+    static JSONObject sampleProfile() throws Exception {
+        return new JSONObject()
+                .put("profile", new JSONObject().put("displayName", "Alex Example").put("handle", "alex").put("headline", "Builds small tools")
+                        .put("coreSummary", "Ships fast.\nKeeps promises.").put("redlines", new JSONArray().put("No surprise payments").put("")))
+                .put("pillars", new JSONArray().put(new JSONObject().put("id", "craft").put("title", "Craft").put("subtitle", "Tools that last"))
+                        .put(new JSONObject().put("id", "health").put("title", "Health")))
+                .put("nodes", new JSONArray().put(new JSONObject().put("id", "n1").put("pillar", "craft").put("title", "Current project")
+                        .put("summary", "Phone OS").put("body", "Long details").put("tags", new JSONArray().put("Work")).put("validFrom", "2026-01-01")));
+    }
+
+    static void soul(File root) throws Exception {
+        File dir = new File(root, "soul");
+        File file = new File(dir, "soul.md");
+        PersonalAssetStore store = new PersonalAssetStore(new HaiproStateFile(dir, "assets", PersonalAssetStore.VERSION), clock::get, new PersonalAssetStore.SoulFile(file));
+        JSONObject empty = store.getSoul(new JSONObject());
+        check(empty.getString("soul").isEmpty() && !empty.getBoolean("present") && store.soulText().isEmpty(), "A missing soul.md is an empty soul");
+        check(store.personalContext() == null, "No soul and no data: no context block");
+        JSONObject set = store.setSoul(new JSONObject().put("text", SOUL + "\u0007"));
+        check(set.getBoolean("present") && set.getInt("length") == SOUL.length(), "Soul saved without control characters");
+        check(PosixFilePermissions.toString(Files.getPosixFilePermissions(file.toPath())).equals("rw-------") && !new File(dir, "soul.md.tmp").exists(), "soul.md is owner-only and atomically replaced");
+        check(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8).equals(SOUL), "soul.md holds the text as Markdown");
+        PersonalAssetStore restarted = new PersonalAssetStore(new HaiproStateFile(dir, "assets", PersonalAssetStore.VERSION), clock::get, new PersonalAssetStore.SoulFile(file));
+        check(restarted.getSoul(new JSONObject()).getString("soul").equals(SOUL), "Soul survives a restart");
+        Files.write(file.toPath(), "  Edited by hand\n".getBytes(StandardCharsets.UTF_8));
+        check(restarted.soulText().equals("Edited by hand"), "A hand edit is read on the next turn");
+        rejects("ASSET_TEXT_TOO_LONG", () -> store.setSoul(new JSONObject().put("text", "x".repeat(PersonalAssetStore.MAX_SOUL + 1))));
+        rejects("ASSET_SOUL_TEXT_REQUIRED", () -> store.setSoul(new JSONObject()));
+        rejects("ASSET_SOUL_TEXT_REQUIRED", () -> store.setSoul(new JSONObject().put("text", 3)));
+        rejects("UNSUPPORTED_PARAMETER", () -> store.setSoul(new JSONObject().put("text", "a").put("path", "/etc/passwd")));
+        check(!store.setSoul(new JSONObject().put("text", "")).getBoolean("present") && !file.exists(), "An empty text removes soul.md");
+        rejects("ASSET_SOUL_UNAVAILABLE", () -> store(new Memory()).setSoul(new JSONObject().put("text", "x")));
+        check(store(new Memory()).getSoul(new JSONObject()).getString("soul").isEmpty(), "Without a soul file the soul reads empty");
+        // An unreadable soul never breaks a turn.
+        PersonalAssetStore broken = new PersonalAssetStore(new Memory(), clock::get, new PersonalAssetStore.Soul() {
+            public String read() throws java.io.IOException { throw new java.io.IOException("EIO"); }
+            public void write(String text) {}
+        });
+        check(broken.soulText().isEmpty() && broken.personalContext() == null, "Unreadable soul degrades to none");
+    }
+
+    static void profile() throws Exception {
+        Memory memory = new Memory();
+        PersonalAssetStore store = store(memory);
+        JSONObject none = store.getProfile(new JSONObject());
+        check(none.isNull("profile") && none.getJSONArray("pillars").length() == 0 && none.getJSONArray("nodes").length() == 0, "Empty profile by default");
+        JSONObject set = store.setProfile(sampleProfile());
+        check(set.getInt("pillars") == 2 && set.getInt("nodes") == 1 && set.getBoolean("hasProfile"), "Profile, pillars and nodes saved");
+        JSONObject read = store(memory).getProfile(new JSONObject());
+        JSONObject profile = read.getJSONObject("profile");
+        check(profile.getString("displayName").equals("Alex Example") && profile.getJSONArray("redlines").length() == 1
+                && profile.getString("coreSummary").equals("Ships fast.\nKeeps promises."), "Profile survives a restart; blank red lines dropped");
+        JSONObject node = read.getJSONArray("nodes").getJSONObject(0);
+        check(node.getString("body").equals("Long details") && node.getJSONArray("tags").getString(0).equals("work"), "Node fields kept, tags lower-cased");
+        check(!store.getProfile(new JSONObject().put("includeBodies", false)).getJSONArray("nodes").getJSONObject(0).has("body"), "includeBodies:false drops bodies");
+        // Each set replaces only the sections it carries.
+        store.setProfile(new JSONObject().put("nodes", new JSONArray()));
+        JSONObject partial = store.getProfile(new JSONObject());
+        check(partial.getJSONArray("nodes").length() == 0 && partial.getJSONArray("pillars").length() == 2 && partial.getJSONObject("profile").getString("handle").equals("alex"), "Partial set keeps the other sections");
+        rejects("ASSET_NODE_PILLAR_UNKNOWN", () -> store.setProfile(new JSONObject().put("nodes", new JSONArray().put(new JSONObject().put("id", "x").put("pillar", "ghost").put("title", "T")))));
+        rejects("ASSET_PROFILE_NAME_REQUIRED", () -> store.setProfile(new JSONObject().put("profile", new JSONObject().put("headline", "h"))));
+        rejects("ASSET_PROFILE_EMPTY", () -> store.setProfile(new JSONObject()));
+        rejects("ASSET_PILLARS_INVALID", () -> store.setProfile(new JSONObject().put("pillars", new JSONArray().put(new JSONObject().put("id", "a").put("title", "A")).put(new JSONObject().put("id", "a").put("title", "B")))));
+        rejects("UNSUPPORTED_PARAMETER", () -> store.setProfile(new JSONObject().put("profile", new JSONObject().put("displayName", "A").put("email", "a@example.invalid"))));
+        rejects("ASSET_TEXT_TOO_LONG", () -> store.setProfile(new JSONObject().put("profile", new JSONObject().put("displayName", "A").put("headline", "h".repeat(PersonalAssetStore.MAX_HEADLINE + 1)))));
+        check(store.getProfile(new JSONObject()).getJSONArray("pillars").length() == 2, "A rejected set changes nothing");
+    }
+
+    /** Versioned facts as the context block sees them: one current value per key, retired ones gone. */
+    static void factVersionsForContext() throws Exception {
+        PersonalAssetStore store = store(new Memory());
+        store.upsertFact(new JSONObject().put("domain", "work").put("key", "employer").put("value", "Old Co"));
+        tick(1000);
+        store.upsertFact(new JSONObject().put("domain", "work").put("key", "employer").put("value", "New Co"));
+        store.upsertFact(new JSONObject().put("domain", "home").put("key", "city").put("value", "Somewhere"));
+        store.retireFact(new JSONObject().put("domain", "home").put("key", "city"));
+        String text = store.personalContext().getString("text");
+        check(text.contains("work/employer: New Co") && !text.contains("Old Co"), "Only the current value is injected; the old one stays in history");
+        check(!text.contains("home/city"), "A retired fact is not injected");
+        check(store.listFacts(new JSONObject().put("domain", "work").put("includeHistory", true)).getJSONArray("facts").getJSONObject(0)
+                .getJSONArray("history").getJSONObject(0).getString("value").equals("Old Co"), "The overwritten value is archived");
+    }
+
+    static void personalContext() throws Exception {
+        check(PersonalContextInjector.context("", null, new JSONArray(), new JSONArray()) == null, "Nothing personal: no block");
+        check(PersonalContextInjector.context("  \n ", new JSONObject().put("profile", JSONObject.NULL).put("pillars", new JSONArray()).put("nodes", new JSONArray()), null, null) == null, "Blank soul and empty profile: no block");
+        PersonalAssetStore store = store(new Memory());
+        store.setProfile(sampleProfile());
+        store.upsertFact(new JSONObject().put("domain", "car").put("key", "plate").put("value", "A-1\nB"));
+        store.upsertCard(new JSONObject().put("id", "lin").put("name", "Lin Wei").put("relation", "colleague").put("notes", "Secret note").put("channels",
+                new JSONArray().put(new JSONObject().put("type", "phone").put("value", "+10000000000"))));
+        store.upsertCard(new JSONObject().put("name", "Bo"));
+        JSONObject block = PersonalContextInjector.context(SOUL, store.self(), store.activeFacts(Set.of()), store.peopleIndex());
+        String text = block.getString("text");
+        check(block.getString("note").contains("replaces the default assistant name") && block.getString("note").contains("assets/cards/search"), "The note sets precedence and the lookup path");
+        int soulAt = text.indexOf("## Soul"), ownerAt = text.indexOf("## Owner"), factsAt = text.indexOf("## Facts"), peopleAt = text.indexOf("## People");
+        check(soulAt == 0 && soulAt < ownerAt && ownerAt < factsAt && factsAt < peopleAt, "Layers in order: soul, owner, facts, people");
+        check(text.contains("You are Nova.") && text.contains("Name: Alex Example (alex)") && text.contains("Headline: Builds small tools")
+                && text.contains("Summary: Ships fast. Keeps promises.") && text.contains("Red line: No surprise payments"), "Soul and identity");
+        check(text.contains("- Craft: Tools that last") && text.contains("- Health") && text.contains("(1 profile nodes: assets/profile/get)") && !text.contains("Long details"), "Pillars condensed, node bodies left out");
+        check(text.contains("car/plate: A-1 B"), "Facts as one-line key-value pairs");
+        check(text.contains("Lin Wei（colleague）") && text.contains("Bo") && !text.contains("Secret note") && !text.contains("+10000000000"), "People index holds only name and relation");
+        check(text.equals(PersonalContextInjector.compose(SOUL, store.self(), store.activeFacts(Set.of()), store.peopleIndex())), "Equal data, equal block (no churn in context updates)");
+        // Budget: every layer at its maximum still fits, each cut says so, and the soul always leads.
+        PersonalAssetStore big = store(new Memory());
+        JSONArray pillars = new JSONArray();
+        for (int i = 0; i < PersonalAssetStore.MAX_PILLARS; i++) pillars.put(new JSONObject().put("id", "p" + i).put("title", "支柱" + i).put("subtitle", "说明".repeat(100)));
+        big.setProfile(new JSONObject().put("profile", new JSONObject().put("displayName", "名").put("headline", "标".repeat(300)).put("coreSummary", "概".repeat(2000))
+                .put("redlines", new JSONArray().put("红线".repeat(100)).put("红线二"))).put("pillars", pillars));
+        for (int i = 0; i < 300; i++) big.upsertFact(new JSONObject().put("domain", "d").put("key", "k" + i).put("value", "值".repeat(500)));
+        for (int i = 0; i < 400; i++) big.upsertCard(new JSONObject().put("name", "人" + i).put("relation", "关系" + i));
+        String full = PersonalContextInjector.compose("魂".repeat(PersonalAssetStore.MAX_SOUL), big.self(), big.activeFacts(Set.of()), big.peopleIndex());
+        check(full.length() <= PersonalContextInjector.BUDGET, "Block within budget: " + full.length());
+        check(full.getBytes(StandardCharsets.UTF_8).length <= 3 * PersonalContextInjector.BUDGET, "≈ 3–4 K characters, bounded in bytes too");
+        check(full.startsWith("## Soul\n魂") && full.contains("## Owner") && full.contains("## Facts") && full.contains("## People"), "Every layer keeps a share");
+        check(full.contains("…(truncated)") && full.contains("more: assets/cards/list)"), "Cuts are marked and point at the full lists");
+        check(!full.contains("值".repeat(FACT_LIMIT_PROBE)), "A long fact value is shortened");
+    }
+
+    static final int FACT_LIMIT_PROBE = PersonalContextInjector.FACT_VALUE + 1;
+
+    static void personalControlSurface(File root) throws Exception {
+        WorkItemStore items = new WorkItemStore(new Memory(), clock::get);
+        RemoteNodeBridge remote = new RemoteNodeBridge(() -> null, name -> null, new Memory(), (m, u, h, b) -> { throw new java.io.IOException("offline"); }, clock::get, items);
+        File dir = new File(root, "control-soul");
+        PersonalAssetStore assets = new PersonalAssetStore(new Memory(), clock::get, new PersonalAssetStore.SoulFile(new File(dir, "soul.md")));
+        HaiproControl control = new HaiproControl(items, new HeartbeatEvaluator(items, ZONE), remote, (s, f) -> new JSONObject(), assets, null, ZONE);
+        check(!control.control(new JSONObject().put("op", "haipro").put("action", "assets/soul/get")).getBoolean("present"), "assets/soul/get empty");
+        check(control.control(new JSONObject().put("action", "assets/soul/set").put("text", SOUL)).getBoolean("present"), "assets/soul/set");
+        check(control.control(new JSONObject().put("action", "assets/soul/get")).getString("soul").equals(SOUL), "assets/soul/get reads it back");
+        check(control.control(new JSONObject().put("action", "assets/profile/set").put("profile", sampleProfile().getJSONObject("profile"))).getBoolean("hasProfile"), "assets/profile/set");
+        check(control.control(new JSONObject().put("action", "assets/profile/get")).getJSONObject("profile").getString("displayName").equals("Alex Example"), "assets/profile/get");
+        check(control.control(new JSONObject().put("action", "brief/context")).getJSONObject("assetCounts").getInt("nodes") == 0, "Counts include profile nodes");
+        rejects("UNSUPPORTED_PARAMETER", () -> control.control(new JSONObject().put("action", "assets/soul/get").put("x", 1)));
+        // HarnessContext reads the shared instance; without one installed there is no block and no failure.
+        check(HaiproControl.personalContextShared() == null, "No installed HaiPro: no personal context");
     }
 }

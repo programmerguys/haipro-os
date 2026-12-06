@@ -88,6 +88,7 @@ public final class AgyAcpRuntimeTest {
         closeDuringLaunch();
         unknownConfigResent();
         timeoutGraceDropsLateEvents();
+        personalContextSpliced();
         System.out.println("AgyAcpRuntimeTest: " + checks + " checks passed (fake ACP agent; no device, no network)");
     }
 
@@ -687,5 +688,57 @@ public final class AgyAcpRuntimeTest {
     static void waitFor(Condition condition, String what) throws Exception {
         long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         while (!condition.ok()) { if (System.nanoTime() > until) throw new AssertionError("timed out: " + what); Thread.sleep(10); }
+    }
+
+    // ---- personal context (soul + memory) reaches the agent ---------------------------------------
+
+    /**
+     * The block {@link PersonalContextInjector} builds travels as a context message ahead of the user's
+     * text in the very {@code session/prompt} the agent receives; without soul or data the prompt is only
+     * the user's text, as before.
+     */
+    static void personalContextSpliced() throws Exception {
+        String soul = "# Persona\nYou are Nova. 默认中文，短句。";
+        JSONObject self = new JSONObject().put("profile", new JSONObject().put("displayName", "Alex Example").put("headline", "Builds tools")
+                .put("redlines", new JSONArray().put("Ask before paying"))).put("pillars", new JSONArray()).put("nodes", new JSONArray());
+        JSONArray facts = new JSONArray().put(new JSONObject().put("domain", "work").put("key", "role").put("value", "founder"));
+        JSONArray people = new JSONArray().put(new JSONObject().put("name", "Lin").put("relation", "colleague"));
+        java.util.concurrent.atomic.AtomicBoolean empty = new java.util.concurrent.atomic.AtomicBoolean(false);
+        List<Boolean> freshness = new CopyOnWriteArrayList<>();
+        Recorder recorder = new Recorder();
+        AgyAcpRuntime runtime = new AgyAcpRuntime(recorder, AGY, new MemoryBindings(), new Events(), Map.of());
+        String thread = "a1b2c3d4-0000-4000-8000-0000000000c1";
+        for (String text : new String[]{"who-am-i", "again"}) {
+            JSONArray input = new JSONArray().put(new JSONObject().put("type", "text").put("text", text));
+            AgyAcpRuntime.Composer composer = new AgyAcpRuntime.Composer() {
+                public JSONArray prompt(boolean fresh, JSONObject capabilities) throws Exception {
+                    freshness.add(fresh);
+                    List<String> messages = new ArrayList<>();
+                    JSONObject personal = empty.get() ? PersonalContextInjector.context("", null, null, null) : PersonalContextInjector.context(soul, self, facts, people);
+                    if (personal != null) messages.add("<taku_context_update kind=\"context-update\">\n" + new JSONObject().put("personalContext", personal) + "\n</taku_context_update>");
+                    return AgyAcpPrompt.prompt(messages, input, capabilities.optBoolean("image"), AgyAcpPrompt.DISK);
+                }
+                public void written() {}
+                public void undelivered() {}
+            };
+            AgyAcpRuntime.Outcome outcome = runtime.prompt(new AgyAcpRuntime.TurnRequest(thread, "turn-" + text, input, input, "", "", "full", composer));
+            check("completed".equals(outcome.status) && outcome.reply.equals("echo:" + text), "turn with personal context completes: " + outcome.reply);
+            empty.set(true);
+        }
+        FakeAcpAgent agent = recorder.last();
+        JSONArray first = agent.prompts.get(0);
+        check(first.length() == 2, "context block + user text: " + first.length());
+        String context = first.getJSONObject(0).getString("text");
+        JSONObject personal = new JSONObject(context.substring(context.indexOf('{'), context.lastIndexOf('}') + 1)).getJSONObject("personalContext");
+        String block = personal.getString("text");
+        check(block.startsWith("## Soul\n# Persona\nYou are Nova. 默认中文，短句。"), "the soul leads the block the agent receives");
+        check(block.contains("Name: Alex Example") && block.contains("Red line: Ask before paying") && block.contains("work/role: founder") && block.contains("Lin（colleague）"),
+                "identity, facts and the people index reach the agent");
+        check(personal.getString("note").contains("replaces the default assistant name"), "the agent is told the soul overrides the default persona");
+        check(first.getJSONObject(1).getString("text").equals("who-am-i"), "the user's text follows the context");
+        JSONArray second = agent.prompts.get(1);
+        check(second.length() == 1 && second.getJSONObject(0).getString("text").equals("again"), "no soul and no data: the prompt is exactly the user's text");
+        check(freshness.equals(List.of(true, false)), "a new session composes fresh (full context), the next turn incrementally: " + freshness);
+        runtime.close();
     }
 }
