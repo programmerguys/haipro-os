@@ -162,7 +162,7 @@ if [[ -n $broker ]]; then
     ((rooted)) || die 'Root ADB did not return after restart. Check the selected transport.'
     remount=$("${device[@]}" remount 2>&1) || die "$remount"
     printf '%s\n' "$remount"
-    [[ $remount != *[Rr]eboot* && $remount == *'remount succeeded'* ]] ||
+    [[ $remount != *[Rr]eboot* && $remount == *[Rr]'emount succeeded'* ]] ||
         die 'Remount did not report writable partitions ready. Resolve the device instructions before retrying.'
 
     live=/system_ext/framework/agentos-task-broker.jar

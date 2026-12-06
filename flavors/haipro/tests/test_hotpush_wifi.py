@@ -57,7 +57,7 @@ class HotpushWifiTest(unittest.TestCase):
             MOCK_DEVICES="List of devices attached\nusb-test\tdevice",
             MOCK_MDNS="",
             MOCK_BUILD="userdebug",
-            MOCK_REMOUNT="remount succeeded",
+            MOCK_REMOUNT="Remounted /system_ext as RW\nRemount succeeded",  # current platform-tools wording
             MOCK_LOGCAT="",
         )
         self.broker = self.artifact("Broker candidate.jar")
@@ -85,6 +85,11 @@ class HotpushWifiTest(unittest.TestCase):
             ["-s", "usb-test", "shell", "getprop", "ro.build.type"],
             ["-s", "usb-test", "install", "-r", self.assistant],
         ])
+
+    def test_broker_accepts_legacy_lowercase_remount(self):
+        self.env.update(MOCK_REMOUNT="remount succeeded")
+        result, _ = self.invoke("--broker", self.broker, "--skip-smoke")
+        self.assertIn("Hot push completed.", result.stdout)
 
     def test_mdns_connect_ignores_pairing_service(self):
         self.env.update(
