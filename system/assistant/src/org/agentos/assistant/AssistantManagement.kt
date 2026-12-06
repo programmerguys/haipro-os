@@ -19,6 +19,7 @@ internal object AssistantManagement {
         "thread/markRead" to setOf("threadId"),
         "thread/name/get" to setOf("threadId"),
         "thread/name/set" to setOf("threadId", "name"),
+        "thread/name/auto" to setOf("threadId", "force"),
         "thread/goal/get" to setOf("threadId"),
         "thread/goal/set" to setOf("threadId", "objective", "tokenBudget", "status"),
         "thread/goal/clear" to setOf("threadId"),
@@ -103,6 +104,11 @@ internal object AssistantManagement {
                 val name = text(params, "name", AgentGatewayProtocol.MAX_REQUEST).trim()
                 if (name.length > 120) throw IOException("INVALID_ARGUMENT")
                 TaskRequests.control(operation, params.put("name", name))
+            }
+            // A generated title, in the background (the broker's SessionAutoTitle); `force` also replaces a manual title.
+            "thread/name/auto" -> {
+                if (params.has("force") && params.get("force") !is Boolean) throw IOException("INVALID_ARGUMENT")
+                TaskRequests.control(operation, params)
             }
             "thread/goal/set" -> {
                 val status = text(params, "status", 16)
