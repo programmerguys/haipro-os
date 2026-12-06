@@ -31,13 +31,16 @@ final class ProactiveEventSources {
     /** Android device sources, observed by the Assistant app (system UID) and published in process order. */
     static final String SCREENSHOT = "screenshot", FILE_DOWNLOAD = "file_download", SMS = "sms", DEVICE_CONTEXT = "device_context",
             MISSED_CALL = "missed_call";
-    /** HaiPro sources produced inside the broker: heartbeat rounds and signed remote-node receipts/events. */
-    static final String HEARTBEAT = "heartbeat", REMOTE_BRIDGE = "remote_bridge";
+    /**
+     * HaiPro sources produced inside the broker: heartbeat rounds, signed remote-node receipts/events, and the
+     * outcome of agent work this phone delegated to one of the owner's machines (`delegate/start`).
+     */
+    static final String HEARTBEAT = "heartbeat", REMOTE_BRIDGE = "remote_bridge", REMOTE_DELEGATE = "remote_delegate";
     /** HaiPro ambient perception routed to the single chat by {@link AmbientEventHub} (match key `wake` or `inject`). */
     static final String AMBIENT = "ambient";
     /** Every first-party source, in the order `events/status` lists them. */
     static final String[] SOURCES = {NOTIFICATION, LOCATION_ARRIVAL, CALENDAR, SUBAGENT, MEMORY_NUDGE,
-            SCREENSHOT, FILE_DOWNLOAD, SMS, DEVICE_CONTEXT, MISSED_CALL, HEARTBEAT, REMOTE_BRIDGE, AMBIENT};
+            SCREENSHOT, FILE_DOWNLOAD, SMS, DEVICE_CONTEXT, MISSED_CALL, HEARTBEAT, REMOTE_BRIDGE, REMOTE_DELEGATE, AMBIENT};
     /** The task service itself. Only in-process code may use it; the native socket refuses it. */
     static final String BROKER = "broker";
     static final String MEMORY_APP = "org.agentos.memory", ARRIVAL_APP = "org.agentos.environment.arrival",
@@ -57,6 +60,7 @@ final class ProactiveEventSources {
             Map.entry(MISSED_CALL, Set.of(ASSISTANT_APP)),
             Map.entry(HEARTBEAT, Set.of(BROKER)),
             Map.entry(REMOTE_BRIDGE, Set.of(BROKER)),
+            Map.entry(REMOTE_DELEGATE, Set.of(BROKER)),
             Map.entry(AMBIENT, Set.of(BROKER)));
 
     /**
@@ -65,6 +69,8 @@ final class ProactiveEventSources {
      * user's notifications. `subagent` reports the assistant's own tasks and stays open to agents.
      * HaiPro `heartbeat` (rounds that start autonomous work) and `remote_bridge` (content from other
      * machines) are user grants too: an agent cannot schedule its own autonomy or a feed from outside.
+     * `remote_delegate` is like `subagent`: it only reports the outcome of work the assistant itself
+     * delegated with `delegate/start`, so an agent may wait for it.
      * `ambient` carries the same private content after the owner's rules picked it.
      */
     static final Set<String> USER_GRANT = Set.of(NOTIFICATION, LOCATION_ARRIVAL, CALENDAR, MEMORY_NUDGE,
@@ -183,6 +189,7 @@ final class ProactiveEventSources {
             case DEVICE_CONTEXT: return deviceContext(gate, producer, in, now);
             case HEARTBEAT: event = HeartbeatEvaluator.normalize(in); break;
             case REMOTE_BRIDGE: event = RemoteNodeBridge.normalize(in); break;
+            case REMOTE_DELEGATE: event = remoteDelegate(in); break;
             case AMBIENT: event = AmbientEventHub.normalizeDelivery(in); break;
             default: event = subagent(in); break;
         }
@@ -304,6 +311,25 @@ final class ProactiveEventSources {
         if (in.optString("summary").length() > MAX_SUMMARY) payload.put("summaryTruncated", true);
         // The finishing conversation never hears about itself.
         return new Normalized(normalized.replace('-', '_'), "task:" + taskId + ":" + normalized, payload, thread.matches("[a-f0-9-]{36}") ? thread : null, null);
+    }
+
+    /**
+     * The end of one delegated run on the owner's machine. Match key is the node ID (bind `*` for every
+     * machine); one event per task and final state. The summary comes from the other machine: untrusted data.
+     */
+    static Normalized remoteDelegate(JSONObject in) throws Exception {
+        String taskId = in.optString("taskId"), nodeId = in.optString("nodeId"), status = in.optString("status");
+        if (!taskId.matches("dg_[0-9a-f]{8,32}") || !nodeId.matches("[a-z0-9][a-z0-9_-]{0,31}")
+                || !Set.of("completed", "failed", "cancelled").contains(status)) throw new IllegalArgumentException("EVENT_FIELD_INVALID");
+        String thread = in.optString("threadId");
+        JSONObject payload = new JSONObject().put("origin", "remote_delegate").put("taskId", taskId).put("nodeId", nodeId)
+                .put("nodeLabel", clip(in.optString("nodeLabel"), 80, false)).put("title", clip(in.optString("title"), MAX_TITLE, false))
+                .put("status", status).put("summary", clip(in.optString("summary"), MAX_SUMMARY, true))
+                .put("notice", clip(in.optString("notice"), 300, false)).put("elapsedMs", Math.max(0, in.optLong("elapsedMs")))
+                .put("runner", clip(in.optString("runner"), 64, false)).put("threadId", thread.matches("[a-f0-9-]{36}") ? thread : "")
+                .put("finishedAt", in.optLong("finishedAt"));
+        if (in.optString("summary").length() > MAX_SUMMARY) payload.put("summaryTruncated", true);
+        return new Normalized(nodeId, "delegate:" + taskId + ":" + status, payload, null, null);
     }
 
     // ---------------------------------------------------------------- screenshot

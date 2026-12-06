@@ -31,6 +31,7 @@ public final class AppPermissionPolicyTest {
                 "assets/facts/list", "assets/facts/upsert", "assets/cards/search", "assets/cards/delete", "assets/places/list",
                 "miniapps/list", "miniapps/publish", "miniapps/storage/get", "miniapps/storage/set", "brief/context",
                 "ota/config", "ota/check", "ota/apply", "ota/status",
+                "delegate/nodes", "delegate/start", "delegate/status", "delegate/list", "delegate/cancel",
                 "ambient/config", "ambient/ingest", "ambient/recent", "ambient/main-thread"}) {
             check("PERMISSION_DENIED".equals(AgentOpenAccessPolicy.denial(method, scope -> {
                 try { return store.check(app, scope).getBoolean("allowed"); }

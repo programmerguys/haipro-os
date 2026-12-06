@@ -4,7 +4,8 @@
 # the real proactive event bus, the Taku Connect transport (P-256 device key, ES256 DPoP proofs, session
 # bootstrap/refresh) with relayed dispatch and cursor-based remote/events/poll, the personal asset library (facts, cards, places), the daily-brief context and
 # the mini-app library (versions, HTML checks, per-app storage limits and isolation) and the signed hot update
-# (manifest trust, staged downloads, APK/Broker install, watchdog rollback, remote push) and the ambient perception hub
+# (manifest trust, staged downloads, APK/Broker install, watchdog rollback, remote push), delegated Mac work
+# (delegate/* over signed synchronous calls, delegate.result events, idempotent closing and the Single Chat wake) and the ambient perception hub
 # (standard events, owner rules, dedupe, quiet hours, wake limits, single-chat delivery, Mac `ambient.event` intake). Needs only a JDK 17+ and the pinned org.json jar.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -39,7 +40,7 @@ lab=system/assistant/broker/org/agentos/lab
  $lab/ProactiveCron.java $lab/ProactiveEventBus.java $lab/ProactiveEventContext.java $lab/ProactiveEventJobs.java \
  $lab/ProactiveEventSources.java $lab/DeviceContextGate.java $lab/OneTimeCodeFilter.java $lab/SensitiveAppPolicy.java \
  $lab/ProactiveEventStore.java $lab/ProactiveEvents.java \
- $lab/HaiproStateFile.java $lab/WorkItemStore.java $lab/HeartbeatEvaluator.java $lab/RemoteNodeBridge.java $lab/ConnectRelayTransport.java $lab/HaiproControl.java \
+ $lab/HaiproStateFile.java $lab/WorkItemStore.java $lab/HeartbeatEvaluator.java $lab/RemoteNodeBridge.java $lab/RemoteDelegateManager.java $lab/ConnectRelayTransport.java $lab/HaiproControl.java \
  $lab/PersonalAssetStore.java $lab/MiniAppStore.java $lab/OtaUpdateManager.java $lab/OtaSelfTest.java \
  $lab/AmbientEventStore.java $lab/AmbientEventHub.java \
  system/assistant/src/org/agentos/assistant/CalendarEventWindow.java \
@@ -49,7 +50,8 @@ lab=system/assistant/broker/org/agentos/lab
  system/assistant/tests/org/agentos/lab/HaiproAssetsTest.java \
  system/assistant/tests/org/agentos/lab/HaiproMiniAppsTest.java \
  system/assistant/tests/org/agentos/lab/HaiproOtaTest.java \
+ system/assistant/tests/org/agentos/lab/HaiproDelegateTest.java \
  system/assistant/tests/org/agentos/lab/HaiproAmbientTest.java
-for test in org.agentos.lab.HaiproWorkItemsTest org.agentos.lab.HaiproRemoteBridgeTest org.agentos.lab.HaiproConnectTest org.agentos.lab.HaiproAssetsTest org.agentos.lab.HaiproMiniAppsTest org.agentos.lab.HaiproOtaTest org.agentos.lab.HaiproAmbientTest; do
+for test in org.agentos.lab.HaiproWorkItemsTest org.agentos.lab.HaiproRemoteBridgeTest org.agentos.lab.HaiproConnectTest org.agentos.lab.HaiproAssetsTest org.agentos.lab.HaiproMiniAppsTest org.agentos.lab.HaiproOtaTest org.agentos.lab.HaiproDelegateTest org.agentos.lab.HaiproAmbientTest; do
   "$JDK/bin/java" -cp "$task_out/classes:$task_json" "$test"
 done

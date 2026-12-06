@@ -16,7 +16,7 @@ import org.json.JSONObject;
  * Wires the HaiPro work-item board, heartbeat, remote-node bridge, personal asset library, mini-app
  * library, daily-brief context and hot update ({@code ota/*}, see {@link OtaUpdateManager}) into the broker. One entry point,
  * the `haipro` native op, serves every caller (ambient perception routing, {@code ambient/*}, see {@link AmbientEventHub}, too); NativeBridge admits only root, system and shell (the Agent
- * and ADB), and the open-access provider maps `workitems/*`, `heartbeat/*`, `remote/*`, `assets/*`,
+ * and ADB), and the open-access provider maps `workitems/*`, `heartbeat/*`, `remote/*`, `delegate/*`, `assets/*`,
  * `miniapps/*` and `brief/*` to it behind the
  * `taku.root` scope, so an ordinary third-party app reaches none of it unless the user granted root access
  * in the App Permission Center.
@@ -42,7 +42,8 @@ final class HaiproControl {
             "miniapps/upload", "miniapps/publish", "miniapps/list", "miniapps/read", "miniapps/rollback", "miniapps/archive",
             "miniapps/storage/get", "miniapps/storage/set", "miniapps/storage/delete", "miniapps/storage/list",
             "brief/context", "ota/config", "ota/check", "ota/apply", "ota/status",
-            "ambient/config", "ambient/ingest", "ambient/recent", "ambient/main-thread");
+            "ambient/config", "ambient/ingest", "ambient/recent", "ambient/main-thread",
+            "delegate/nodes", "delegate/start", "delegate/status", "delegate/list", "delegate/cancel");
     /** What the agent-app's Mini Apps panel may do (gateway action `miniapps`, operation = suffix). */
     static final Set<String> GUI_MINIAPP_OPERATIONS = Set.of("list", "read", "storage/get", "storage/set", "storage/delete", "storage/list");
     static final int BRIEF_ITEMS = 10, BRIEF_CONTACTS = 5, BRIEF_CONTACT_DAYS = 30;
@@ -55,6 +56,8 @@ final class HaiproControl {
     final MiniAppStore miniapps;
     /** HaiPro hot update (`ota/*`, and `ota.apply` events from push-enabled nodes); null when unavailable. */
     volatile OtaUpdateManager ota;
+    /** Delegated agent work on the owner's machines (`delegate/*`, and `delegate.result` events); null when unavailable. */
+    volatile RemoteDelegateManager delegates;
     /** HaiPro ambient perception hub (`ambient/*`, see {@link AmbientEventHub}); null when unavailable. */
     volatile AmbientEventHub ambient;
     private final RemoteNodeBridge.Publisher publisher;
@@ -91,6 +94,11 @@ final class HaiproControl {
             try { shared.attachOta(OtaUpdateManager.obtain(directory)); }
             catch (Exception unavailable) { System.err.println("HaiPro OTA unavailable: " + unavailable.getMessage()); }
             try {
+                shared.attachDelegates(new RemoteDelegateManager(new HaiproStateFile(directory, "delegates", RemoteDelegateManager.VERSION), remote,
+                        bus, (thread, timeoutMs, note) -> RemoteDelegateManager.busWaker(ProactiveEvents.shared().bus).arm(thread, timeoutMs, note),
+                        System::currentTimeMillis));
+            } catch (Exception unavailable) { System.err.println("HaiPro delegate unavailable: " + unavailable.getMessage()); }
+            try {
                 ProactiveEventBus events = null;
                 try { events = ProactiveEvents.shared().bus; }
                 catch (IOException busUnavailable) { System.err.println("HaiPro ambient: event bus unavailable, recording only"); }
@@ -120,6 +128,8 @@ final class HaiproControl {
         if (value == null) return;
         try { value.remote.pollDue(value.publisher); }
         catch (Exception failure) { System.err.println("HaiPro remote poll: " + failure.getMessage()); }
+        RemoteDelegateManager delegates = value.delegates;
+        if (delegates != null) delegates.tick();
         OtaUpdateManager ota = value.ota;
         try { if (ota != null) ota.retryReport(); }
         catch (Exception failure) { System.err.println("HaiPro OTA report: " + failure.getMessage()); }
@@ -132,9 +142,15 @@ final class HaiproControl {
      */
     void attachOta(OtaUpdateManager manager) {
         ota = manager;
-        remote.setEventHook(this::remoteEvent);
+        remote.addEventHook(manager::onRemoteEvent);
         manager.setReporter((nodeId, result) -> remote.dispatch(new JSONObject().put("nodeId", nodeId)
                 .put("task", OtaUpdateManager.REPORT_TASK).put("input", result)));
+    }
+
+    /** Connects delegated work to the remote bridge: a verified `delegate.result` event closes its task and wakes Single Chat. */
+    void attachDelegates(RemoteDelegateManager manager) {
+        delegates = manager;
+        remote.addEventHook(manager::onRemoteEvent);
     }
 
     /**
@@ -145,21 +161,10 @@ final class HaiproControl {
      */
     void attachAmbient(AmbientEventHub hub) {
         ambient = hub;
-        remote.setEventHook(this::remoteEvent);
+        remote.addEventHook(hub::observeRemote);
         ProactiveEventSources.ambientSink = hub::observeBus;
         try { hub.syncBindings(); }
         catch (Exception unavailable) { System.err.println("HaiPro ambient bindings: " + unavailable.getMessage()); }
-    }
-
-    /** Every verified, first-seen connector event: hot update and the ambient hub each take what is theirs. */
-    private void remoteEvent(String nodeId, JSONObject event) {
-        OtaUpdateManager manager = ota;
-        if (manager != null) {
-            try { manager.onRemoteEvent(nodeId, event); }
-            catch (RuntimeException failure) { System.err.println("HaiPro OTA remote event: " + failure.getMessage()); }
-        }
-        AmbientEventHub hub = ambient;
-        if (hub != null) hub.observeRemote(nodeId, event);
     }
 
     static HaiproControl shared() throws IOException {
@@ -224,6 +229,11 @@ final class HaiproControl {
             case "remote/events/poll": return remote.poll(spec, publisher);
             case "brief/context": return brief(spec);
             default: break;
+        }
+        if (action.startsWith("delegate/")) {
+            RemoteDelegateManager manager = delegates;
+            if (manager == null) throw new IllegalStateException("DELEGATE_UNAVAILABLE");
+            return manager.control(action, spec);
         }
         if (action.startsWith("ambient/")) {
             AmbientEventHub hub = ambient;

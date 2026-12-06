@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
 import javax.crypto.Mac;
@@ -69,9 +70,9 @@ final class RemoteNodeBridge {
     static final long SEEN_RETAIN_MS = (2 * SKEW_SECONDS + 60) * 1000L;
     static final int MIN_SECRET_CHARS = 32, MAX_SECRET_CHARS = 4096, MAX_BODY_CHARS = 16_384, MAX_RESPONSE_BYTES = 65_536;
     static final int MAX_NODES = 16, MAX_TASKS = 32, MAX_SEEN = 4096, MAX_DISPATCHES = 500, MAX_DATA_BYTES = 4096;
-    static final int TIMEOUT_MS = 10_000;
+    static final int TIMEOUT_MS = 10_000, MAX_CALL_BODY_BYTES = 60_000;
     static final Set<String> NODE_FIELDS = Set.of("id", "label", "url", "tasks", "secretEnv", "secretFile", "transport",
-            "controlPlaneUrl", "machineId", "target", "accountTokenFile", "clientKeyId", "pollSeconds");
+            "controlPlaneUrl", "machineId", "target", "accountTokenFile", "clientKeyId", "pollSeconds", "labels");
     static final Set<String> CONNECT_FIELDS = Set.of("controlPlaneUrl", "machineId", "target", "accountTokenFile", "clientKeyId");
     static final Set<String> INLINE_SECRETS = Set.of("secret", "key", "token", "accountToken", "machineSessionToken", "bootstrapCode", "privateKey");
     static final String EVENTS_PATH = "/v1/events", RESPONSE_METHOD = "RESPONSE";
@@ -107,7 +108,7 @@ final class RemoteNodeBridge {
     private final ConnectRelayTransport connect;
     private final SecureRandom random = new SecureRandom();
     private final Map<String, JSONObject> pollStatus = new HashMap<>();
-    private volatile EventHook hook;
+    private final List<EventHook> hooks = new CopyOnWriteArrayList<>();
     private JSONObject state;
 
     RemoteNodeBridge(ConfigSource config, Function<String, String> env, ProactiveEventBus.Persistence persistence,
@@ -129,7 +130,8 @@ final class RemoteNodeBridge {
         state = loaded == null ? new JSONObject().put("version", VERSION).put("seen", new JSONObject()).put("dispatches", new JSONObject()) : loaded;
     }
 
-    void setEventHook(EventHook value) { hook = value; }
+    /** Adds one listener for accepted connector events (hot update, delegated Mac work); each runs isolated. */
+    void addEventHook(EventHook value) { if (value != null) hooks.add(value); }
 
     // ---------------------------------------------------------------- configuration
 
@@ -215,6 +217,17 @@ final class RemoteNodeBridge {
                 out.put("clientKeyId", keyId);
             }
         } else throw new IllegalArgumentException("REMOTE_TRANSPORT_INVALID");
+        if (raw.has("labels")) {
+            // Owner-chosen tags shown when picking a machine (for example "always-on", "portable", "gpu").
+            JSONArray labels = raw.optJSONArray("labels"), clean = new JSONArray();
+            if (labels == null || labels.length() > 16) throw new IllegalArgumentException("REMOTE_NODE_LABELS_INVALID");
+            for (int i = 0; i < labels.length(); i++) {
+                String label = labels.optString(i);
+                if (!label.matches("[a-z0-9][a-z0-9_.-]{0,31}")) throw new IllegalArgumentException("REMOTE_NODE_LABELS_INVALID");
+                clean.put(label);
+            }
+            out.put("labels", clean);
+        }
         if (raw.has("pollSeconds")) {
             Object value = raw.opt("pollSeconds");
             if (!(value instanceof Number n) || n.doubleValue() != n.intValue()
@@ -441,6 +454,69 @@ final class RemoteNodeBridge {
         return record;
     }
 
+    /** The configured node with this ID (validated, never containing a secret); REMOTE_NODE_NOT_FOUND otherwise. */
+    JSONObject configuredNode(String id) throws Exception { return requireNode(id); }
+
+    /** Every valid configured node, in config order. */
+    List<JSONObject> configuredNodes() throws Exception { return new ArrayList<>(nodes(config.load(), new JSONArray()).values()); }
+
+    /** An optional top-level {@code delegateDefaultNode} in the node config: the machine delegated work goes to by default. */
+    String delegateDefaultNode() throws Exception {
+        JSONObject cfg = config.load();
+        return cfg == null ? "" : cfg.optString("delegateDefaultNode");
+    }
+
+    /**
+     * One synchronous task on a node: the same signed dispatch as {@link #dispatch}, but the node answers in
+     * the response itself ({@code delegate.*}). The answer is signed by the node (method {@code RESPONSE}
+     * over the dispatch path) and must name this request's ID and node, so a relay can neither forge nor
+     * replay it. Nothing is recorded in {@code dispatches}: there is no receipt to wait for.
+     */
+    JSONObject call(String nodeId, String task, JSONObject taskInput) throws Exception {
+        JSONObject node = requireNode(nodeId);
+        boolean allowed = false;
+        for (int i = 0; i < node.getJSONArray("tasks").length(); i++) allowed |= node.getJSONArray("tasks").getString(i).equals(task);
+        if (!allowed) throw new SecurityException("REMOTE_TASK_NOT_ALLOWED");
+        // Not the 8 KiB event-payload cap: a delegated prompt may be long. The node accepts 64 KiB bodies.
+        JSONObject input = new JSONObject(taskInput == null ? "{}" : taskInput.toString());
+        byte[] secret = secret(node);
+        byte[] nonce = new byte[12];
+        random.nextBytes(nonce);
+        long now = clock.getAsLong();
+        String requestId = "rt_" + hex(nonce), id = node.getString("id");
+        byte[] body = new JSONObject().put("eventId", requestId).put("taskId", requestId).put("node", id).put("task", task)
+                .put("input", input).put("issuedAt", now).toString().getBytes(StandardCharsets.UTF_8);
+        if (body.length > MAX_CALL_BODY_BYTES) throw new IllegalArgumentException("REMOTE_INPUT_TOO_LARGE");
+        String timestamp = Long.toString(now / 1000);
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put("Content-Type", "application/json");
+        headers.put(HEADER_NODE, id);
+        headers.put(HEADER_TIMESTAMP, timestamp);
+        headers.put(HEADER_EVENT, requestId);
+        headers.put(HEADER_SIGNATURE, signature(secret, timestamp, "POST", DISPATCH_PATH, body));
+        Response response = send(node, "POST", DISPATCH_PATH, headers, body);
+        JSONObject answer;
+        try { answer = new JSONObject(response.body()); }
+        catch (Exception invalid) { throw new IllegalStateException("REMOTE_CALL_RESPONSE_INVALID:" + response.status()); }
+        if (response.status() != 200) {
+            String code = answer.optString("error", "HTTP_" + response.status());
+            throw new IllegalStateException("REMOTE_CALL_REJECTED:" + (code.matches("[A-Z0-9_:]{1,64}") ? code : "HTTP_" + response.status()));
+        }
+        JSONObject envelope = answer.optJSONObject("result");
+        if (envelope == null) throw new IllegalStateException("REMOTE_CALL_RESPONSE_INVALID:unsigned");
+        String payload = envelope.optString("payload");
+        verify(secret, envelope.optString("timestamp"), envelope.optString("signature"), RESPONSE_METHOD, DISPATCH_PATH,
+                payload.getBytes(StandardCharsets.UTF_8), clock.getAsLong());
+        JSONObject page;
+        try { page = new JSONObject(payload); }
+        catch (Exception invalid) { throw new IllegalStateException("REMOTE_CALL_RESPONSE_INVALID"); }
+        if (!requestId.equals(page.optString("requestId")) || !id.equals(page.optString("node")) || !task.equals(page.optString("task")))
+            throw new SecurityException("REMOTE_CALL_MISMATCH");
+        JSONObject result = page.optJSONObject("result");
+        if (result == null) throw new IllegalStateException("REMOTE_CALL_RESPONSE_INVALID");
+        return result;
+    }
+
     /**
      * `remote/ingest`: one signed request from a node, relayed verbatim ({@code body} is the exact signed
      * text). Verifies the node's signature and time window, drops a replayed {@code eventId}, applies a
@@ -504,8 +580,7 @@ final class RemoteNodeBridge {
             closed = items.closeDelegate(dispatchAfter.getString("delegateRef"), receiptStatus, dispatchAfter.optString("summary"));
         JSONObject out = new JSONObject().put("accepted", true).put("eventId", eventId).put("kind", kind).put("event", published);
         if (dispatchAfter != null) out.put("task", dispatchAfter).put("closedWorkItems", closed);
-        EventHook listener = hook;
-        if (listener != null && kind.equals("event")) {
+        if (kind.equals("event")) for (EventHook listener : hooks) {
             try { listener.accepted(nodeId, new JSONObject(text)); }
             catch (RuntimeException ignored) { System.err.println("HaiPro remote event hook: " + ignored.getMessage()); }
         }
