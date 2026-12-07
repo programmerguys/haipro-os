@@ -469,6 +469,26 @@ class HomeController(val context: Context, val repo: FeedRepository, val pool: R
   /** Arc under a held finger (1-1 / 1-1-2). */
   val holdZone get() = assistant.state.value.holdZone
 
+  private var chatOpening: Job? = null
+
+  /**
+   * A tap on the entry or its Taku capsule: TAKU's own conversation (Single Chat) in the chat
+   * activity. The main thread comes from the same gateway record Home's composer adopts; without
+   * one the chat resolves its own startup, so this always lands on the conversation.
+   */
+  fun openMainChat() {
+    if (chatOpening?.isActive == true) return
+    assistantExpanded = false
+    chatOpening = scope.launch {
+      val main = try { withContext(Dispatchers.IO) { org.agentos.agent.home.assistant.HomeComposer.mainThread(workspaceGateway) } }
+        catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; Log.w(TAG, "main thread unreadable", e); null }
+      val intent = android.content.Intent().setClassName(context.packageName, CHAT_ACTIVITY)
+        .addFlags(android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP)
+      HomeChatEntry.threadExtra(main)?.let { intent.putExtra("threadId", it) }
+      startSafely(intent, "Taku could not be opened")
+    }
+  }
+
   /** Double tap on the entry: the text field (1-2 → 1-3). */
   fun openTextInput() {
     assistantExpanded = false
@@ -643,6 +663,7 @@ class HomeController(val context: Context, val repo: FeedRepository, val pool: R
     /** Main-thread wait for an Agent removal; on timeout the card is removed without dust. */
     const val ANIMATOR_TIMEOUT_MS = 500L
     const val TAG = "TakuHome"
+    const val CHAT_ACTIVITY = "org.agentos.agent.MainActivity"
     const val DUST_MS = 1100
   }
 }
