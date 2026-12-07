@@ -45,9 +45,14 @@ final class ProactiveEventJobs {
         throw new IOException("Could not create a task in the existing queue");
     }
 
+    /**
+     * The permission the job runs with: the confirmed or the binding's mode when that binding may use it
+     * ({@link ProactiveEventBus#permissionModes}: `full` only for a first-party delegate callback), else `readOnly`.
+     */
     static String permission(JSONObject wake) throws Exception {
-        String mode = wake.optString("permissionMode", wake.getJSONObject("binding").optString("permissionMode", "readOnly"));
-        return ProactiveEventBus.PERMISSION_MODES.contains(mode) ? mode : "readOnly";
+        JSONObject binding = wake.getJSONObject("binding");
+        String mode = wake.optString("permissionMode", binding.optString("permissionMode", "readOnly"));
+        return ProactiveEventBus.permissionModes(binding).contains(mode) ? mode : "readOnly";
     }
 
     static JSONObject request(JSONObject wake, long now) throws Exception {

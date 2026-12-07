@@ -46,7 +46,13 @@ final class ProactiveEventBus {
     static final String SOURCE_CRON = "cron", SOURCE_TIMER = "timer", SOURCE_THREAD = "thread";
     static final Set<String> RESERVED_SOURCES = Set.of(SOURCE_CRON, SOURCE_TIMER, SOURCE_THREAD);
     static final Set<String> CADENCES = Set.of("immediate", "batch", "silent_buffer");
+    /** Permission modes any binding, wait or confirmed proposal may run with. `full` is never one of them. */
     static final Set<String> PERMISSION_MODES = Set.of("readOnly", "ask");
+    /**
+     * The only wakes that may also run `full`: a first-party delegate callback ({@link #delegateWake}), the one-shot
+     * `remote_delegate` wait {@link RemoteDelegateManager} arms for a conversation that delegated work itself.
+     */
+    static final Set<String> DELEGATE_WAKE_PERMISSION_MODES = Set.of("readOnly", "ask", "full");
     static final long MAX_DEBOUNCE_MS = 10_000, IMMEDIATE_CEILING_MS = 30_000;
     static final long MIN_BATCH_MS = 10_000, MAX_BATCH_MS = 6 * 3_600_000L;
     static final long MIN_QUIET_MS = 5_000, MAX_QUIET_MS = 3_600_000L;
@@ -300,7 +306,7 @@ final class ProactiveEventBus {
             if (expectedRevision > 0 && binding.getLong("revision") != expectedRevision) throw new IllegalStateException("EVENT_BINDING_STALE_REVISION");
             if (!Set.of("preauthorized", "proposal").contains(authorization)) throw new IllegalArgumentException("EVENT_AUTHORIZATION_INVALID");
             String permission = permissionMode == null || permissionMode.isEmpty() ? binding.getString("permissionMode") : permissionMode;
-            if (!PERMISSION_MODES.contains(permission)) throw new IllegalArgumentException("EVENT_PERMISSION_MODE_INVALID");
+            if (!permissionModes(binding).contains(permission)) throw new IllegalArgumentException("EVENT_PERMISSION_MODE_INVALID");
             binding.put("authorization", authorization).put("permissionMode", permission).put("revision", binding.getLong("revision") + 1)
                     .put("updatedAt", clock.getAsLong());
             return new JSONObject(binding.toString());
@@ -499,6 +505,7 @@ final class ProactiveEventBus {
     /**
      * Wake this conversation once, on the next matching event or at the timeout (a synthetic `timer`
      * event). One wait per conversation; it may not shadow a standing binding on the same source and key.
+     * Such a wait always runs `readOnly`: whatever it waits for may carry outside content.
      */
     synchronized JSONObject waitFor(Caller caller, String rawSource, String rawKey, long timeoutMs, String note) throws Exception {
         String thread = caller.isUser() ? null : caller.threadId();
@@ -511,24 +518,82 @@ final class ProactiveEventBus {
         String text = line(note, 300);
         return change(next -> {
             long now = clock.getAsLong();
-            JSONObject bindings = next.getJSONObject("bindings");
-            for (Iterator<String> it = bindings.keys(); it.hasNext(); ) {
-                JSONObject b = bindings.getJSONObject(it.next());
-                if (!b.getString("threadId").equals(thread)) continue;
-                if (b.optBoolean("once")) throw new IllegalStateException("EVENT_WAIT_ALREADY_ACTIVE");
-                if (b.optBoolean("enabled") && b.getString("source").equals(source) && b.getString("matchKey").equals(key) && !"silent_buffer".equals(b.getString("cadence")))
-                    throw new IllegalStateException("EVENT_WAIT_SHADOWS_BINDING");
-            }
-            if (bindings.length() >= MAX_BINDINGS || bindingsOf(next, thread) >= MAX_BINDINGS_PER_THREAD) throw new IllegalStateException("EVENT_BINDING_CAPACITY");
-            String id = "wait_" + seq(next);
-            JSONObject binding = new JSONObject().put("id", id).put("threadId", thread).put("source", source).put("matchKey", key)
-                    .put("cadence", "immediate").put("debounceMs", 0).put("batchWindowMs", 0).put("quietWindowMs", 0)
-                    .put("authorization", "wait").put("permissionMode", "readOnly").put("label", text).put("instructions", "")
-                    .put("enabled", true).put("once", true).put("consumed", false).put("expiresAt", now + timeoutMs)
-                    .put("createdBy", caller.isUser() ? "user" : "agent").put("createdAt", now).put("updatedAt", now).put("revision", 1);
-            bindings.put(id, binding);
+            JSONObject binding = newWait(next, thread, source, key, now + timeoutMs, text, caller.isUser() ? "user" : "agent");
             return new JSONObject(binding.toString());
         });
+    }
+
+    /**
+     * In-process only (neither the `events` tool nor the native op reaches it): the first-party delegate callback.
+     * {@link RemoteDelegateManager} arms it for a conversation that started delegated work with `delegate/start`, so
+     * the result wakes that conversation able to continue the work: it runs with {@code permissionMode} (`full`
+     * by default) instead of `readOnly`. Only `remote_delegate` events reach it, and only the broker may publish
+     * those; its timeout is the bus's own `timer` event. An open wait of the conversation on `remote_delegate`
+     * (its own `events/wait`, or one armed before) becomes this callback: matchKey `*`, the later expiry. A wait
+     * on any other source keeps the slot ({@code EVENT_WAIT_ALREADY_ACTIVE}), a standing binding on
+     * `remote_delegate`/`*` keeps its own permission ({@code EVENT_WAIT_SHADOWS_BINDING}). The answer's
+     * {@code reused} (not stored) says whether an open wait was taken over.
+     */
+    synchronized JSONObject waitForDelegate(String thread, long timeoutMs, String note, String permissionMode) throws Exception {
+        requireThread(thread);
+        if (timeoutMs < MIN_WAIT_MS || timeoutMs > MAX_WAIT_MS) throw new IllegalArgumentException("EVENT_WAIT_TIMEOUT_OUT_OF_RANGE");
+        if (!DELEGATE_WAKE_PERMISSION_MODES.contains(permissionMode)) throw new IllegalArgumentException("EVENT_PERMISSION_MODE_INVALID");
+        String text = line(note, 300), source = ProactiveEventSources.REMOTE_DELEGATE;
+        return change(next -> {
+            long now = clock.getAsLong();
+            JSONObject bindings = next.getJSONObject("bindings");
+            JSONObject binding = null;
+            for (Iterator<String> it = bindings.keys(); it.hasNext() && binding == null; ) {
+                JSONObject b = bindings.getJSONObject(it.next());
+                if (b.getString("threadId").equals(thread) && b.optBoolean("once") && !b.optBoolean("consumed") && b.getString("source").equals(source)) binding = b;
+            }
+            if (binding != null) {
+                binding.put("matchKey", ANY_KEY).put("expiresAt", Math.max(binding.getLong("expiresAt"), now + timeoutMs))
+                        .put("updatedAt", now).put("revision", binding.getLong("revision") + 1);
+            } else {
+                binding = newWait(next, thread, source, ANY_KEY, now + timeoutMs, text, "agent");
+            }
+            boolean reused = binding.getLong("revision") > 1;
+            binding.put("permissionMode", permissionMode).put("delegateWake", true);
+            return new JSONObject(binding.toString()).put("reused", reused);
+        });
+    }
+
+    /** A new one-shot wait inside an open change: one per conversation, never shadowing a standing binding. Runs `readOnly`. */
+    private JSONObject newWait(JSONObject next, String thread, String source, String key, long expiresAt, String text, String createdBy) throws Exception {
+        long now = clock.getAsLong();
+        JSONObject bindings = next.getJSONObject("bindings");
+        for (Iterator<String> it = bindings.keys(); it.hasNext(); ) {
+            JSONObject b = bindings.getJSONObject(it.next());
+            if (!b.getString("threadId").equals(thread)) continue;
+            if (b.optBoolean("once")) throw new IllegalStateException("EVENT_WAIT_ALREADY_ACTIVE");
+            if (b.optBoolean("enabled") && b.getString("source").equals(source) && b.getString("matchKey").equals(key) && !"silent_buffer".equals(b.getString("cadence")))
+                throw new IllegalStateException("EVENT_WAIT_SHADOWS_BINDING");
+        }
+        if (bindings.length() >= MAX_BINDINGS || bindingsOf(next, thread) >= MAX_BINDINGS_PER_THREAD) throw new IllegalStateException("EVENT_BINDING_CAPACITY");
+        String id = "wait_" + seq(next);
+        JSONObject binding = new JSONObject().put("id", id).put("threadId", thread).put("source", source).put("matchKey", key)
+                .put("cadence", "immediate").put("debounceMs", 0).put("batchWindowMs", 0).put("quietWindowMs", 0)
+                .put("authorization", "wait").put("permissionMode", "readOnly").put("label", text).put("instructions", "")
+                .put("enabled", true).put("once", true).put("consumed", false).put("expiresAt", expiresAt)
+                .put("createdBy", createdBy).put("createdAt", now).put("updatedAt", now).put("revision", 1);
+        bindings.put(id, binding);
+        return binding;
+    }
+
+    /**
+     * Whether {@code binding} is a first-party delegate callback ({@link #waitForDelegate}). The marker alone is not
+     * enough: it must still be a one-shot wait on `remote_delegate`, whose events only the broker may publish.
+     * `setBinding` never copies the marker, so no user or agent binding can carry it.
+     */
+    static boolean delegateWake(JSONObject binding) {
+        return binding != null && binding.optBoolean("delegateWake") && binding.optBoolean("once")
+                && ProactiveEventSources.REMOTE_DELEGATE.equals(binding.optString("source"));
+    }
+
+    /** The permission modes a wake of {@code binding} may run with. */
+    static Set<String> permissionModes(JSONObject binding) {
+        return delegateWake(binding) ? DELEGATE_WAKE_PERMISSION_MODES : PERMISSION_MODES;
     }
 
     // ---------------------------------------------------------------- timers and wakes
@@ -765,7 +830,7 @@ final class ProactiveEventBus {
             if (!OPEN_PROPOSAL.contains(wake.getString("state"))) throw new IllegalStateException("EVENT_PROPOSAL_NOT_OPEN");
             wake.remove("snoozeUntil");
             String permission = permissionMode == null || permissionMode.isEmpty() ? wake.getJSONObject("binding").getString("permissionMode") : permissionMode;
-            if (!PERMISSION_MODES.contains(permission)) throw new IllegalArgumentException("EVENT_PERMISSION_MODE_INVALID");
+            if (!permissionModes(wake.getJSONObject("binding")).contains(permission)) throw new IllegalArgumentException("EVENT_PERMISSION_MODE_INVALID");
             wake.put("state", "confirmed").put("permissionMode", permission).put("settledAt", clock.getAsLong());
             settle(next, d -> d.getString("taskId").equals(taskId) && d.getString("state").equals("proposed"), "woken", null);
             return new JSONObject(wake.toString());

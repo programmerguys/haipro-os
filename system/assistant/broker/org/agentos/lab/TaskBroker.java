@@ -281,6 +281,8 @@ public final class TaskBroker {
         // recoverInterrupted, so a turn the restart ends as failed still reaches `subagent` bindings.
         ProactiveEvents.install(new File(ROOT, "events"), TASKS, TaskBroker::notifyUser);
         HaiproControl.install(new File(ROOT, "haipro"));
+        // Delegated work never wakes above the turn that started it (readOnly in, readOnly out).
+        RemoteDelegateManager.turnPermission = NativeBridge::phonePermission;
         // T3-owned conversations (engine switch `t3`): their chat side, asked first by the routing points.
         T3EngineManager.chat = T3EngineChat.HOOK;
         // Switch at t3: bring the local T3 server up in the background (never delays the broker or touches agy).

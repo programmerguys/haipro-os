@@ -262,6 +262,8 @@ final class NativeBridge {
   phonePolicyChanges.computeIfAbsent(thread+"\n"+turn,k->new ArrayList<>()).add(notice);
   return notice;
  } }
+ /** The permission mode of [thread]'s current (or last) turn, or null when none ran since the broker started. */
+ static String phonePermission(String thread){ try (CleanupWork.Held held = lock()) { return phonePermissions.get(thread); } }
  static void setPhonePermission(String thread,String mode){ try (CleanupWork.Held held3 = lock()) {
   String previous = phonePermissions.put(thread,mode);
   if (!mode.equals(previous) && (mode.equals("readOnly") || mode.equals("ask"))) swipeGrants.remove(thread);

@@ -131,7 +131,7 @@ final class HaiproControl {
             catch (Exception unavailable) { System.err.println("HaiPro OTA unavailable: " + unavailable.getMessage()); }
             try {
                 shared.attachDelegates(new RemoteDelegateManager(new HaiproStateFile(directory, "delegates", RemoteDelegateManager.VERSION), remote,
-                        bus, (thread, timeoutMs, note) -> RemoteDelegateManager.busWaker(ProactiveEvents.shared().bus).arm(thread, timeoutMs, note),
+                        bus, (thread, timeoutMs, note, mode) -> RemoteDelegateManager.busWaker(ProactiveEvents.shared().bus).arm(thread, timeoutMs, note, mode),
                         System::currentTimeMillis));
             } catch (Exception unavailable) { System.err.println("HaiPro delegate unavailable: " + unavailable.getMessage()); }
             // <runtime>/haipro -> <runtime>/agent-view: the chat projection the conversation list reads.

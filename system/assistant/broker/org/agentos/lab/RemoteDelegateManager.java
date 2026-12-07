@@ -17,6 +17,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.function.LongSupplier;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -41,7 +42,8 @@ import org.json.JSONObject;
  * first-party {@code remote_delegate} source. With {@code notifyThreadId} (the Single Chat thread), start also arms
  * a one-shot event wait for that conversation on {@code remote_delegate}, the same mechanism as the agent's own
  * {@code events/wait}, so the result wakes Single Chat by itself; the wait is re-armed while other runs for that
- * thread are still going.
+ * thread are still going. Unlike any other wait, that first-party callback wakes the conversation with its normal
+ * permission ({@link #WAKE_PERMISSION}) so it can carry the delegated work on.
  *
  * <p><b>Multi-turn native runs.</b> With {@code backend: "native"} a run keeps its provider session on the machine, so
  * {@code delegate/send} continues the same conversation as turn N+1 (idempotent by turn on the machine, and by the
@@ -99,9 +101,25 @@ final class RemoteDelegateManager {
      */
     static final int MAX_PROMPT_PREVIEW = 240;
     static final long DETAIL_BUDGET_BYTES = 2L * 1024 * 1024;
+    /**
+     * The permission mode of the turn a delegate result wakes: the conversation's normal mode, so it can carry the
+     * work on (read delegate/status, update work items, start the next step). Only this first-party callback runs
+     * above `readOnly`; ambient, notification and every other wake stay `readOnly` (see {@link ProactiveEventBus#waitForDelegate}).
+     * Consequential writes still need confirm_action. Deliberately not a runtime setting: every `delegate/*` caller,
+     * agents included, reaches this class, so a setting here could be raised by the agent it governs.
+     * A run never wakes above the turn that started it ({@link #startPermission}).
+     */
+    static final String WAKE_PERMISSION = "full";
+    /** Permission modes from least to most capable; a shared wait takes the least of its runs. */
+    static final List<String> PERMISSION_ORDER = List.of("readOnly", "ask", "full");
+    /**
+     * The permission mode of the turn now running in a conversation, or null when unknown. TaskBroker installs the
+     * phone's live value on the device ({@code NativeBridge.phonePermission}); hosts leave it unknown.
+     */
+    static volatile Function<String, String> turnPermission = thread -> null;
 
-    /** Arms the Single Chat wake for one conversation; production uses {@link #busWaker}. Returns {armed, via, reason?}. */
-    interface Waker { JSONObject arm(String threadId, long timeoutMs, String note) throws Exception; }
+    /** Arms the Single Chat wake for one conversation with a permission mode; production uses {@link #busWaker}. Returns {armed, via, reason?}. */
+    interface Waker { JSONObject arm(String threadId, long timeoutMs, String note, String permissionMode) throws Exception; }
 
     /**
      * Delivers one closed turn to the main single chat (production: {@link AmbientEventHub#deliverTaskResult}); the
@@ -624,12 +642,13 @@ final class RemoteDelegateManager {
         String ranRunner = answer.optString("runner").matches("[a-z][a-z0-9_.-]{0,63}") ? answer.getString("runner") : runner;
         long timeout = timeoutSec > 0 ? timeoutSec : DEFAULT_TIMEOUT_SEC;
         String finalCwd = answer.optString("cwd", cwd);
+        String wakePermission = callPermission(requestedThread, thread, project != null);
         change(next -> {
             JSONObject row = new JSONObject().put("taskId", taskId).put("seq", seq(next)).put("nodeId", nodeId).put("nodeLabel", label)
                     .put("title", title).put("runner", ranRunner).put("provider", ranProvider).put("model", ranModel).put("effort", ranEffort)
                     .put("backend", ranBackend).put("remoteThreadId", remoteThread).put("cwd", finalCwd)
                     .put("status", "queued".equals(status) ? "queued" : "running")
-                    .put("timeoutSec", timeout).put("threadId", thread).put("promptChars", prompt.length())
+                    .put("timeoutSec", timeout).put("threadId", thread).put("wakePermission", wakePermission).put("promptChars", prompt.length())
                     .put("createdAt", now).put("updatedAt", now).put("lastHeardAt", now).put("startedAtMs", now)
                     .put("turn", Math.max(1, Math.min(MAX_TURNS, answer.optInt("turn", 1))));
             if (!projectId.isEmpty()) row.put("projectId", projectId);
@@ -688,6 +707,7 @@ final class RemoteDelegateManager {
         JSONObject project = project(spec);
         String projectId = project == null ? "" : project.getString("id");
         String thread = project == null ? requestedThread : project.getString("conversationId");
+        String wakePermission = callPermission(requestedThread, thread, project != null);
         JSONObject node = adoptNode(spec.optString("nodeId"));
         String nodeId = node.getString("id"), label = node.optString("label", nodeId);
         byte[] nonce = new byte[12];
@@ -725,7 +745,7 @@ final class RemoteDelegateManager {
                         .put("title", ranTitle.isEmpty() ? "Adopted " + source + " session" : ranTitle).put("runner", ranRunner)
                         .put("provider", ranProvider).put("model", ranModel).put("effort", ranEffort).put("backend", "native").put("remoteThreadId", "")
                         .put("cwd", finalCwd).put("status", OPEN.contains(status) ? status : "running")
-                        .put("timeoutSec", timeoutSec > 0 ? timeoutSec : DEFAULT_TIMEOUT_SEC).put("threadId", thread)
+                        .put("timeoutSec", timeoutSec > 0 ? timeoutSec : DEFAULT_TIMEOUT_SEC).put("threadId", thread).put("wakePermission", wakePermission)
                         .put("promptChars", prompt.length()).put("createdAt", now).put("updatedAt", now).put("lastHeardAt", now).put("startedAtMs", now)
                         .put("turn", turn).put("adopted", true).put("originSource", source).put("sourceSessionId", sourceSession)
                         .put("isolation", ISOLATIONS.contains(answer.optString("isolation")) ? answer.getString("isolation") : isolation.isEmpty() ? "shared" : isolation)
@@ -742,7 +762,9 @@ final class RemoteDelegateManager {
             // Adopting again from a project files the existing run under it (and its next result wakes the project).
             change(next -> {
                 JSONObject mine = next.getJSONObject("tasks").optJSONObject(ranId);
-                if (mine != null) mine.put("projectId", projectId).put("threadId", thread);
+                // Never above what the run already had: adopting again from a fuller turn does not raise it.
+                if (mine != null) mine.put("projectId", projectId).put("threadId", thread)
+                        .put("wakePermission", least(storedPermission(mine), wakePermission));
                 return null;
             });
         }
@@ -920,7 +942,7 @@ final class RemoteDelegateManager {
         String requestId = spec.optString("requestId");
         if (!requestId.isEmpty() && !requestId.matches(REQUEST_PATTERN)) throw new IllegalArgumentException("DELEGATE_REQUEST_INVALID");
         int timeoutSec = bounded(spec, "timeoutSec", 0, 30, 4 * 3600, "DELEGATE_TIMEOUT_INVALID");
-        String thread = spec.optString("notifyThreadId");
+        String requestedThread = spec.optString("notifyThreadId"), thread = requestedThread;
         if (!thread.isEmpty() && !thread.matches("[a-f0-9-]{36}")) throw new IllegalArgumentException("DELEGATE_THREAD_INVALID");
         // projectId: a project files the run under it from this turn on (its conversation wakes); null or "" files it back
         // under Single Chat; absent keeps what the record says.
@@ -950,6 +972,8 @@ final class RemoteDelegateManager {
         long now = clock.getAsLong();
         String keptThread = moveProject && project == null && liveProject(row) != null ? "" : row.optString("threadId");
         String notify = thread.isEmpty() ? keptThread : thread;
+        // Turn N+1 is the sending turn's work: its callback takes that turn's mode (a readOnly turn's steer wakes readOnly).
+        String wakePermission = callPermission(requestedThread, notify, project != null);
         change(next -> {
             JSONObject mine = next.getJSONObject("tasks").getJSONObject(taskId);
             // The owner's steer, recorded once per opened turn for the work-order sheet (a retried requestId never got here).
@@ -966,6 +990,7 @@ final class RemoteDelegateManager {
                 if (projectId.isEmpty()) mine.remove("projectId"); else mine.put("projectId", projectId);
                 mine.put("threadId", notify);
             }
+            if (mine.optInt("turn", 1) < turn) mine.put("wakePermission", wakePermission);
             JSONObject sends = mine.optJSONObject("sends") == null ? new JSONObject() : mine.getJSONObject("sends");
             if (!requestId.isEmpty()) {
                 sends.put(requestId, new JSONObject().put("turn", turn).put("prompt", fingerprint).put("at", now));
@@ -1609,36 +1634,91 @@ final class RemoteDelegateManager {
 
     // ---------------------------------------------------------------- waking Single Chat
 
+    /**
+     * The callback permission a run started now from {@code thread} earns: never more than the turn that started it.
+     * A `readOnly` turn (an ambient or other event wake reading untrusted input) that reaches `delegate/start` gets a
+     * `readOnly` callback, so outside text can never launder itself into a `full` turn through the owner's Macs.
+     * An unknown mode (no live turn record) earns {@link #WAKE_PERMISSION}.
+     */
+    static String startPermission(String thread) {
+        String mode;
+        try { mode = turnPermission.apply(thread); } catch (RuntimeException unavailable) { mode = "readOnly"; }
+        return mode == null ? WAKE_PERMISSION : PERMISSION_ORDER.contains(mode) ? least(mode, WAKE_PERMISSION) : "readOnly";
+    }
+
+    /**
+     * The callback mode of a {@code start}/{@code adopt}/{@code send} that wakes {@code thread}: never above the calling
+     * turn nor the woken conversation's own. A project run wakes the project's conversation, not the caller's, so it takes
+     * the least of the caller ({@code notifyThreadId}, else the main single chat, where project work is driven from) and
+     * the project conversation: a `readOnly` Single Chat turn cannot launder itself into `full` through a project.
+     * "" when nothing wakes.
+     */
+    String callPermission(String requestedThread, String thread, boolean project) {
+        if (thread.isEmpty()) return "";
+        String mode = startPermission(thread);
+        String caller = requestedThread;
+        if (project && caller.isEmpty()) {
+            Supplier<String> main = mainThread;
+            try { caller = main == null ? null : main.get(); } catch (RuntimeException unknown) { caller = null; }
+            if (caller == null) caller = "";
+        }
+        if (project && !caller.isEmpty() && !caller.equals(thread)) mode = least(mode, startPermission(caller));
+        return mode;
+    }
+
+    /** A record's callback mode; one without (written before modes were kept) earns {@link #WAKE_PERMISSION}, an unknown value readOnly. */
+    static String storedPermission(JSONObject row) {
+        String own = row.optString("wakePermission", WAKE_PERMISSION);
+        return PERMISSION_ORDER.contains(own) ? own : "readOnly";
+    }
+
+    static String least(String a, String b) { return PERMISSION_ORDER.indexOf(a) <= PERMISSION_ORDER.indexOf(b) ? a : b; }
+
+    /** The least callback permission among the runs of {@code thread} whose result has not reached it yet. */
+    private synchronized String wakePermission(String thread) throws Exception {
+        String mode = WAKE_PERMISSION;
+        JSONObject tasks = state.getJSONObject("tasks");
+        for (Iterator<String> it = tasks.keys(); it.hasNext(); ) {
+            JSONObject t = tasks.getJSONObject(it.next());
+            if (!thread.equals(t.optString("threadId"))) continue;
+            JSONObject notified = t.optJSONObject("notified");
+            boolean pending = OPEN.contains(t.optString("status")) || TERMINAL.contains(t.optString("status")) && (notified == null || !notified.optBoolean("reached"));
+            if (!pending) continue;
+            mode = least(mode, storedPermission(t));
+        }
+        return mode;
+    }
+
     private JSONObject arm(String thread, long timeoutMs) throws Exception {
         if (waker == null) return new JSONObject().put("threadId", thread).put("armed", false).put("reason", "no_waker");
         long bounded = Math.max(ProactiveEventBus.MIN_WAIT_MS, Math.min(ProactiveEventBus.MAX_WAIT_MS, timeoutMs));
         try {
-            return waker.arm(thread, bounded, "Delegated work on your machines").put("threadId", thread);
+            return waker.arm(thread, bounded, "Delegated work on your machines", wakePermission(thread)).put("threadId", thread);
         } catch (Exception failed) {
             return new JSONObject().put("threadId", thread).put("armed", false).put("reason", String.valueOf(failed.getMessage()));
         }
     }
 
     /**
-     * The production waker: a one-shot `remote_delegate` wait for the conversation, made on its behalf exactly as
-     * its own `events/wait` would be (same limits, same daily wake budget). A conversation that already waits on
-     * this source, or holds a standing binding for it, is covered and left as it is.
+     * The production waker: the first-party delegate callback ({@link ProactiveEventBus#waitForDelegate}), a one-shot
+     * `remote_delegate` wait for the conversation with the same limits and daily wake budget as its own `events/wait`,
+     * but running with the given mode ({@link #WAKE_PERMISSION} unless a pending run was started from a lesser turn). The conversation's open wait on this source becomes that callback; a
+     * standing binding for this source covers it with the binding's own permission and is left as it is.
      */
     static Waker busWaker(ProactiveEventBus bus) {
-        return (thread, timeoutMs, note) -> {
-            ProactiveEventBus.Caller caller = ProactiveEventBus.Caller.agent(thread);
+        return (thread, timeoutMs, note, permissionMode) -> {
             try {
-                JSONObject wait = bus.waitFor(caller, ProactiveEventSources.REMOTE_DELEGATE, ProactiveEventBus.ANY_KEY, timeoutMs, note);
-                return new JSONObject().put("armed", true).put("via", "wait").put("waitId", wait.getString("id"));
+                JSONObject wait = bus.waitForDelegate(thread, timeoutMs, note, permissionMode);
+                return new JSONObject().put("armed", true).put("via", wait.getBoolean("reused") ? "existing_wait" : "wait").put("waitId", wait.getString("id"))
+                        .put("permissionMode", wait.getString("permissionMode"));
             } catch (IllegalStateException busy) {
                 String code = String.valueOf(busy.getMessage());
-                JSONArray bindings = bus.listBindings(caller, thread);
+                JSONArray bindings = bus.listBindings(ProactiveEventBus.Caller.agent(thread), thread);
                 for (int i = 0; i < bindings.length(); i++) {
                     JSONObject b = bindings.getJSONObject(i);
-                    if (!ProactiveEventSources.REMOTE_DELEGATE.equals(b.optString("source")) || !b.optBoolean("enabled", true)) continue;
-                    if (b.optBoolean("once") && !b.optBoolean("consumed")) return new JSONObject().put("armed", true).put("via", "existing_wait").put("waitId", b.getString("id"));
-                    if (!b.optBoolean("once")) return new JSONObject().put("armed", true).put("via", "binding").put("bindingId", b.getString("id"))
-                            .put("authorization", b.optString("authorization"));
+                    if (!ProactiveEventSources.REMOTE_DELEGATE.equals(b.optString("source")) || !b.optBoolean("enabled", true) || b.optBoolean("once")) continue;
+                    return new JSONObject().put("armed", true).put("via", "binding").put("bindingId", b.getString("id"))
+                            .put("authorization", b.optString("authorization")).put("permissionMode", b.optString("permissionMode"));
                 }
                 // Another wait (on a different source) holds the conversation's one wait slot.
                 return new JSONObject().put("armed", false).put("reason", code.toLowerCase(Locale.ROOT));
