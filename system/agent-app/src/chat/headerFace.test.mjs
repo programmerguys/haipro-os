@@ -81,10 +81,11 @@ const draw = (props, fresh = false) => {
   if (fresh) mount = [];
   runtime.slots = mount;
   runtime.index = 0;
-  return TakuHeaderFace({state: 'working', language: 'zh', screenWidth: 412, side: 16, rightButtons: 2, ...props});
+  return TakuHeaderFace({state: 'working', language: 'zh', screenWidth: 412, side: 16, rightButtons: 1, ...props});
 };
-/** A Pixel 9 (412 dp): the menu on the left, All Tasks and Collapse on the right. */
-const PIXEL = bubbleRoom(412, 16, 2);
+/** A Pixel 9 (412 dp): 1:1 symmetric header — menu on the left, All Tasks on the right (no Collapse). */
+const PIXEL = bubbleRoom(412, 16, 1);
+const PIXEL_TWO_RIGHT = bubbleRoom(412, 16, 2);
 
 test('short lines: every title-row line fits beside the face within two lines on a phone, in Chinese and English alike', () => {
   for (const language of ['zh', 'en']) {
@@ -108,32 +109,33 @@ test('short lines: every title-row line fits beside the face within two lines on
   assert.equal(headerLineText({expression: 'idle'}, 'zh'), '', 'idle: no line');
 });
 
-test('the room on each side keeps clear of the buttons; the right is narrower with All Tasks beside Collapse', () => {
-  // 412 / 2 − 20 (half face) − 5 (tail) − 3 (air) − 56 (gutter + menu) = 122; the right loses another 48 dp.
-  assert.deepEqual(PIXEL, {left: 122, right: 74});
-  assert.deepEqual(bubbleRoom(412, 16, 1), {left: 122, right: 122});
-  assert.deepEqual(bubbleRoom(100, 16, 2), {left: 0, right: 0}, 'never negative');
+test('the room on each side is symmetric with one button on each side (122 dp on Pixel 9) and stays clear of buttons', () => {
+  // 412 / 2 − 20 (half face) − 5 (tail) − 3 (air) − 56 (gutter + button) = 122 on both sides.
+  assert.deepEqual(PIXEL, {left: 122, right: 122});
+  assert.deepEqual(PIXEL_TWO_RIGHT, {left: 122, right: 74});
+  assert.deepEqual(bubbleRoom(100, 16, 1), {left: 0, right: 0}, 'never negative');
 });
 
-test('sides: new lines land left or right by two-line capacity, never clipping to a single character on the right', () => {
-  // On Pixel 9's right gap (74 dp), two-line capacity comfortably fits natural Chinese lines like 「我想一下…」 and 「正在翻文件看…」.
+test('sides: new lines land left or right by two-line capacity, never clipping to a single character', () => {
+  // On Pixel 9's symmetric 122 dp slots, every natural Chinese line fits comfortably on both sides.
   for (const sample of ['我想一下…', '正在翻文件看…', '查一下代码马上好', '跑个命令试试', '在帮你找资料…', '快搞定了！']) {
-    assert.ok(fitsInBubble(sample, PIXEL.right), `「${sample}」 fits on the right in two lines without truncation`);
+    assert.ok(fitsInBubble(sample, PIXEL.left), `「${sample}」 fits on the left without truncation`);
+    assert.ok(fitsInBubble(sample, PIXEL.right), `「${sample}」 fits on the right without truncation`);
   }
   const sides = Array.from({length: 24}, (_, seq) => bubbleSide(seq, '我想一下…', PIXEL));
   assert.ok(sides.includes('left') && sides.includes('right'), 'both sides are used');
   assert.equal(bubbleSide(3, '我想一下…', PIXEL), bubbleSide(3, '我想一下…', PIXEL), 'the same line in the same place');
-  // A long unbreakable English word or too-long two-line copy overflows the right gap: it always goes left.
-  assert.ok(!fitsInBubble('Troubleshooting…', PIXEL.right));
-  assert.ok(estimateBubbleWidth('Troubleshooting…') > PIXEL.right);
-  for (let seq = 0; seq < 24; seq++) assert.equal(bubbleSide(seq, 'Troubleshooting…', PIXEL), 'left');
+  // A long unbreakable English word overflowing a narrower right gap falls back to the wider left gap.
+  assert.ok(!fitsInBubble('Troubleshooting…', PIXEL_TWO_RIGHT.right));
+  assert.ok(estimateBubbleWidth('Troubleshooting…') > PIXEL_TWO_RIGHT.right);
+  for (let seq = 0; seq < 24; seq++) assert.equal(bubbleSide(seq, 'Troubleshooting…', PIXEL_TWO_RIGHT), 'left');
   // A narrow right gap (< 2 CJK chars per line) is rejected so text never stacks into 1-char columns.
   assert.equal(fitsInBubble('我想一下…', 34), false);
   // A big font: neither side fits, the roomier one is taken (the text then ellipsizes).
   assert.equal(bubbleSide(1, 'Mac’s on it', {left: 40, right: 30}, 2), 'left');
 });
 
-test('the line floats beside the face (left or right), up to two compact lines, inside the 64 dp row', () => {
+test('the line floats beside the face in an explicit-width slot (never squished to the 40 dp face box), up to two compact lines', () => {
   const tree = draw({mood: {expression: 'thinking', line: 'think'}}, true);
   assert.equal(tree.props.testID, 'taku-header-face');
   assert.deepEqual(tree.props.style, {width: 40, height: 40}, 'the face stays 40 dp: the title row does not grow');
@@ -143,23 +145,34 @@ test('the line floats beside the face (left or right), up to two compact lines, 
   const style = Object.assign({}, ...bubble.props.style.flat());
   assert.equal(style.position, 'absolute');
   assert.equal(style[side === 'left' ? 'right' : 'left'], 45, 'it starts 5 dp off the face, toward its side');
+  assert.equal(style.width, PIXEL[side], 'explicit slot width prevents Yoga from shrinking absolute child to the 40 dp parent');
   assert.equal(style.maxWidth, PIXEL[side]);
+  assert.equal(style.alignItems, side === 'left' ? 'flex-end' : 'flex-start', 'bubble hugs the face side of its wide slot');
   assert.equal(style.top, -12, 'vertically centred across the 64 dp title row');
   assert.equal(style.height, 64);
+  const bubblePill = bubble.props.children[1];
+  const pillStyle = Object.assign({}, ...bubblePill.props.style.flat());
+  assert.equal(pillStyle.minWidth, 0);
+  assert.equal(pillStyle.maxWidth, PIXEL[side]);
   const [text] = byId(tree, /^taku-header-bubble-text$/);
   assert.equal(text.props.numberOfLines, 2);
   const textStyle = Object.assign({}, ...text.props.style.flat());
   assert.equal(textStyle.fontSize, 11);
   assert.equal(textStyle.lineHeight, 14);
   assert.equal(textOf(text), '我想一下…');
-  // Fresh lines keep coming: across them the bubble visits both sides.
+  // Fresh lines keep coming: across them the bubble visits both sides, each with its full symmetric 122 dp slot.
   const seen = new Set([side]);
   const lines = [['searching', 'search'], ['running', 'run'], ['reading', 'read'], ['writing', 'write'], ['thinking', 'think'], ['running', 'tool'],
     ['searching', 'search'], ['reading', 'read'], ['running', 'run'], ['writing', 'write']];
   for (const [expression, line] of lines) {
     draw({mood: {expression, line}});
     const next = draw({mood: {expression, line}});
-    seen.add(byId(next, /^taku-header-bubble-(left|right)$/)[0].props.testID.replace('taku-header-bubble-', ''));
+    const nextBubble = byId(next, /^taku-header-bubble-(left|right)$/)[0];
+    const nextSide = nextBubble.props.testID.replace('taku-header-bubble-', '');
+    const nextStyle = Object.assign({}, ...nextBubble.props.style.flat());
+    assert.equal(nextStyle.width, 122, `${nextSide} slot keeps full 122 dp width`);
+    assert.equal(nextStyle.alignItems, nextSide === 'left' ? 'flex-end' : 'flex-start');
+    seen.add(nextSide);
   }
   assert.deepEqual([...seen].sort(), ['left', 'right']);
   // Idle: no line, and never drawn before there was one.

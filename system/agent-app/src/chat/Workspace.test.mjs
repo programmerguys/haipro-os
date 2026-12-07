@@ -314,13 +314,16 @@ test('the list glyph carries a breathing dot only while a Task runs', () => {
   assert.equal(byId(render(TaskListGlyph, {running: false}, true), 'all-tasks-running-dot'), undefined);
 });
 
-test('the title row\'s rightmost buttons: All Tasks beside Collapse, pulling up the sheet whose rows open the run sheet', () => {
+test('the title row\'s trailing area keeps only All Tasks (no Collapse button), 1:1 symmetric with the left menu', () => {
   const source = readFileSync(new URL('../components/AgentChatScreen.tsx', import.meta.url), 'utf8');
-  const trailing = source.slice(source.indexOf('<View style={styles.headerTrailing}'), source.indexOf('testID="collapse-chat"'));
+  assert.doesNotMatch(source, /testID="collapse-chat"/, 'redundant Collapse button is removed from the chat header');
+  const start = source.indexOf('<View style={styles.headerTrailing}');
+  const trailing = source.slice(start, source.indexOf('</View>', start));
   assert.match(trailing, /testID="open-all-tasks"/);
-  assert.match(trailing, /styles\.headerButton, pressed && styles\.headerButtonPressed/, 'the same glass circle as the other title-row buttons');
+  assert.match(trailing, /styles\.headerButton, pressed && styles\.headerButtonPressed/, 'the same glass circle as the left menu button');
   assert.match(trailing, /<GlassRim radius=\{20\}\/><TaskListGlyph running=\{stripShown\}\/>/);
   assert.match(trailing, /setAllTasksFor\(props\.draftSessionId\)/);
+  assert.match(source, /rightButtons=\{tasksButton \? 1 : 0\}/, 'header face accounts for the single trailing button');
   assert.match(source, /<AllTasksSheet tasks=\{allTaskList\}/);
   assert.match(source, /\{allTasksOpen && !sheetTask && <AllTasksSheet/, 'the run sheet takes the list\'s place');
   assert.match(source, /onOpen=\{task => \{ Keyboard\.dismiss\(\); setOpenRun\(\{task, threadId: props\.draftSessionId\}\); \}\}\/>/);

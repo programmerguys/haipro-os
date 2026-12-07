@@ -72,7 +72,7 @@ import {proposalsFor} from '../model/proactiveEvents';
 import {sheetSpace, type ImeGeometry} from '../model/sheetGeometry';
 import {emptyPreview, PREVIEW_FRESH_MS, PREVIEW_LOAD_TIMEOUT_MS, PREVIEW_REFRESH_MS, previewReducer} from '../model/preview';
 import {rowDemand, sameBand, visibleBand, type CardDemand, type RowBand} from '../chat/cardDemand';
-import {createChatScrollState, createScrollIntent, nextScrollIntent, distanceFromBottom, findPinnedTurn, findSentUser, knownUsers, type KnownUsers, PIN_SETTLE_MS, pinnedSpacerHeight, reduceChatScroll, sameChatScrollState, type ChatScrollEffect, type ChatScrollEvent, type ChatScrollState, type ScrollIntentEvent} from '../chat/chatScroll';
+import {createChatScrollState, createScrollIntent, nextScrollIntent, distanceFromBottom, reduceChatScroll, sameChatScrollState, type ChatScrollEffect, type ChatScrollEvent, type ChatScrollState, type ScrollIntentEvent} from '../chat/chatScroll';
 import {capturePosition, extendWindow, hasOlder, INITIAL_WINDOW_SIZE, initialWindow, restoreOffset, ScrollPositionCache, SETTLE_TIMEOUT_MS, shouldLoadOlder, windowForPosition, windowedBlocks, type ChatWindow, type RowFrame, type ScrollPosition} from '../chat/chatWindow';
 import {ATTACH_MENU_RADIUS, AttachMenu, PluginChip, PluginSuggestions, type AttachChoice} from '../chat/ComposerMenus';
 import {ChromeIcon} from '../chat/ChromeIcon';
@@ -584,10 +584,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const scroll = useRef<FlatList<ChatMessageBlock>>(null);
   const [scrollState, setScrollState] = useState<ChatScrollState>(() => createChatScrollState());
   const scrollStateRef = useRef<ChatScrollState>(scrollState);
-  const pinSettleUntil = useRef<number>(0);
-  const preSendRef = useRef<KnownUsers>(knownUsers([]));
   const scrollMetrics = useRef({contentHeight: 0, viewportHeight: 0, offsetY: 0});
-  const [turnHeights, setTurnHeights] = useState({key: '', user: 0, assistant: 0, footer: 0});
   const input = useRef<React.ComponentRef<typeof TextInput>>(null);
   const [demandBand, setDemandBand] = useState<RowBand | null>(null);
   // RN forbids replacing these handlers on the fly, so they live for the screen's lifetime.
@@ -607,8 +604,6 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const trySettleRef = useRef<() => void>(() => {});
   // A row laying out while the list is hidden may be the anchor it waits for.
   const [rowFrames] = useState<RowFrames>(() => ({frames: new Map(), onLaid: () => { if (settling.current) trySettleRef.current(); }}));
-  // Read at effect time (a re-pin can run before the render that binds the anchor commits).
-  const pinGeometry = useRef<{blocks: readonly ChatMessageBlock[]; topPadding: number}>({blocks: [], topPadding: 0});
   // The native ScrollView's own end, not VirtualizedList.scrollToEnd: that one computes the offset from
   // JS cell metrics and the list's visible length, which are still empty right after a conversation
   // opens, so "the end" lands near the top and nothing later corrects it.
@@ -620,13 +615,6 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const applyScrollEffect = useCallback((effect: ChatScrollEffect) => {
     if (effect === 'none') return;
     scrollIntent.current = createScrollIntent();
-    if (effect === 'toPinAnimated') {
-      const turn = findPinnedTurn(pinGeometry.current.blocks, scrollStateRef.current.anchor);
-      if (turn) {
-        scroll.current?.scrollToIndex({index: turn.userIndex, viewPosition: 0, viewOffset: pinGeometry.current.topPadding, animated: true});
-        return;
-      }
-    }
     scrollToEnd(effect !== 'toBottomInstant');
   }, [scrollToEnd]);
   const dispatchScroll = useCallback((event: ChatScrollEvent) => {
@@ -709,7 +697,6 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   // Entering Panel editing follows the latest turn, so Taku's question and its suggestions show above
   // the composer even in a conversation whose reading position was restored (issue #52 item 5).
   const panelLaunch = props.panelTarget?.launchId ?? '';
-  const activeTurnHeights = turnHeights.key === viewKey ? turnHeights : {key: viewKey, user: 0, assistant: 0, footer: 0};
   const workspaces = useMemo(() => props.workspaces.filter(w => w.threadId === sessionId), [props.workspaces, sessionId]);
   const blocks = props.session?.blocks || [];
   // TAKU's face in the title row: what the open turn is doing, as one of Taku Bot's expressions and a first-person line.
@@ -789,7 +776,6 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   }, [hidden, viewKey, chatWindow.position, reveal]);
   useEffect(() => {
     if (panelLaunch) chatPositions.set(viewKey, {mode: 'bottom'});
-    pinSettleUntil.current = 0;
     loadingOlder.current = false;
     scrollIntent.current = createScrollIntent();
     dispatchScroll({type: 'reset', browsing: reopenBrowsing});
@@ -896,31 +882,9 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const takuLine = avatarLineText(takuMood, bubbleLanguage);
   // The conversation starts under the banner at whatever height it has, never beneath it.
   const listTopPadding = contentTop + (banner ? Math.max(errorHeight, 56) : 0);
-  // Layout effects run before the passive effect that binds a sent message and before its rAF re-pin.
-  useLayoutEffect(() => { pinGeometry.current = {blocks: rows, topPadding: listTopPadding}; }, [rows, listTopPadding]);
-  const pinnedTurn = useMemo(() => findPinnedTurn(rows, scrollState.anchor), [rows, scrollState.anchor]);
-  const pinnedSpacer = pinnedTurn
-    ? pinnedSpacerHeight({
-        viewportHeight: Math.max(0, composerTop - listTopPadding),
-        userHeight: activeTurnHeights.user,
-        assistantHeight: activeTurnHeights.assistant,
-        footerHeight: activeTurnHeights.footer,
-        itemGap: chatMetrics.itemGap,
-      })
-    : 0;
-  useEffect(() => {
-    if (!scrollState.pendingSend) return;
-    const lastUser = findSentUser(visibleBlocks, preSendRef.current);
-    if (!lastUser) return;
-    pinSettleUntil.current = Date.now() + PIN_SETTLE_MS;
-    dispatchScroll({type: 'anchorBound', userId: lastUser.id, turnId: lastUser.turnId});
-    requestAnimationFrame(() => {
-      if (scrollStateRef.current.mode === 'pinned' && !scrollIntent.current.byUser) applyScrollEffect('toPinAnimated');
-    });
-  }, [scrollState.pendingSend, visibleBlocks, dispatchScroll, applyScrollEffect]);
   // The Task row or error banner appearing moves the conversation by its height, as older rows
   // joining the window do: the list's maintainVisibleContentPosition moves with it, so the line under
-  // the reader's eyes stays put. (Following re-applies the end; a pinned turn re-aligns by itself.)
+  // the reader's eyes stays put. (Following re-applies the end.)
   // The title row names where the user is: TAKU, or the open Task ("New task" until the runtime names it, side task 1725:5703).
   const pageTitle = live.active ? ct('liveTalk') : isMainChat ? chatTitle : activeProject ? activeProject.name
     : props.session?.title || props.threads.find(thread => thread.id === props.draftSessionId)?.title || ct('newTask');
@@ -929,7 +893,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     const {contentOffset, contentSize, layoutMeasurement} = event.nativeEvent;
     scrollMetrics.current = {contentHeight: contentSize.height, viewportHeight: layoutMeasurement.height, offsetY: contentOffset.y};
     const dist = distanceFromBottom(contentSize.height, layoutMeasurement.height, contentOffset.y);
-    dispatchScroll({type: 'scrolled', distance: dist, byUser: scrollIntent.current.byUser, spacerActive: pinnedSpacer > 0});
+    dispatchScroll({type: 'scrolled', distance: dist, byUser: scrollIntent.current.byUser, spacerActive: false});
     // While hidden the list moves to where it was left; that is not a new place to remember.
     if (settling.current) return;
     const position = capturePosition({rows, frames: rowFrames.frames, offsetY: contentOffset.y, distanceFromBottom: dist, windowStartId: rows[0]?.id ?? ''});
@@ -937,26 +901,18 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     if (shouldLoadOlder({offsetY: contentOffset.y, viewportHeight: layoutMeasurement.height, hasOlder: olderRows, loading: loadingOlder.current})) loadOlder();
   };
   const sendAndFollow = () => {
-    // Dismiss the keyboard and pin the newly sent user message to the top of the viewport.
-    preSendRef.current = knownUsers(visibleBlocks);
+    // Dismiss the keyboard and keep the newest turn comfortably above the composer with no giant bottom spacer.
     scrollIntent.current = createScrollIntent();
     chatPositions.set(viewKey, {mode: 'bottom'});
-    pinSettleUntil.current = Date.now() + PIN_SETTLE_MS;
-    setTurnHeights(previous => {
-      const base = previous.key === viewKey ? previous : {key: viewKey, user: 0, assistant: 0, footer: 0};
-      return base.user === 0 && base.assistant === 0 ? base : {...base, user: 0, assistant: 0};
-    });
     Keyboard.dismiss();
-    dispatchScroll({type: 'sent'});
+    dispatchScroll({type: 'tappedToBottom'});
     props.onSend();
   };
   const scrollToLatest = () => {
-    pinSettleUntil.current = 0;
     scrollIntent.current = createScrollIntent();
     chatPositions.set(viewKey, {mode: 'bottom'});
     dispatchScroll({type: 'tappedToBottom'});
   };
-  const collapseChat = () => { cancelDictation(); stopReading(); live.stop(); (props.onCollapse ?? props.onClose)(); };
   const openSidebar = () => {
     live.stop();
     cancelDictation();
@@ -1218,6 +1174,11 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
         beginLiveTalk();
       }} style={styles.composerAction}><ChromeIcon name="voice" size={18}/></Pressable>}
   </>;
+  const hasFooter = Boolean(
+    props.workspaceError || workspaces.length || proposals.length || props.session?.questions.length ||
+    props.session?.nativeOnlyRequests || taskFailure || props.recovery.length ||
+    (panelTarget && !running && !props.session?.queued && !pendingSubmission) || pendingSubmission,
+  );
   return <KeyboardAvoidingView style={styles.flex} behavior="padding" enabled={!nativeIme && keyboardVisible}
     onLayout={event => {if (nativeIme) setMeasuredHostHeight(event.nativeEvent.layout.height);}}>
     <StatusBar style={getChatAppearance() === 'dark' ? 'light' : 'dark'}/>
@@ -1240,7 +1201,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     <RowFramesContext.Provider value={rowFrames}>
     <FlatList key={viewKey} ref={scroll} data={rows} keyExtractor={block => block.id} style={[styles.flex, hidden && styles.settling]}
       contentContainerStyle={[styles.messages,
-        {paddingTop: listTopPadding, paddingBottom: hostHeight - composerTop + chatMetrics.itemGap}]}
+        {paddingTop: listTopPadding, paddingBottom: hostHeight - composerTop + 20}]}
       // The whole opening window is laid out at once (it is small), so a remembered anchor row has its frame.
       initialNumToRender={chatWindow.mountedAtOpen} maxToRenderPerBatch={8} windowSize={7} removeClippedSubviews={false}
       CellRendererComponent={ChatRowCell}
@@ -1254,12 +1215,12 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
         scrollMetrics.current.viewportHeight = height;
         if (settling.current) { trySettle(); return; }
         const {contentHeight, offsetY} = scrollMetrics.current;
-        dispatchScroll({type: 'contentResized', withinPinSettle: Date.now() <= pinSettleUntil.current,
-          distance: contentHeight > 0 ? distanceFromBottom(contentHeight, height, offsetY) : undefined, spacerActive: pinnedSpacer > 0});
+        dispatchScroll({type: 'contentResized', withinPinSettle: false,
+          distance: contentHeight > 0 ? distanceFromBottom(contentHeight, height, offsetY) : undefined, spacerActive: false});
       }}
       // An unmeasured pinned row (rare: it is the newest row) falls back to the content end.
       onScrollToIndexFailed={() => { scrollIntent.current = createScrollIntent(); scrollToEnd(true); }}
-      onScrollBeginDrag={() => {markScroll('dragBegin'); pinSettleUntil.current = 0;}}
+      onScrollBeginDrag={() => markScroll('dragBegin')}
       onScrollEndDrag={event => {onScroll(event); markScroll('dragEnd');}}
       onMomentumScrollBegin={() => markScroll('momentumBegin')}
       onMomentumScrollEnd={event => {onScroll(event); markScroll('momentumEnd');}}
@@ -1273,7 +1234,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
         // Rows too short to scroll would never reach the top that loads more: fill the screen first.
         if (olderRows && viewportHeight > 0 && height < viewportHeight) loadOlder();
         const dist = viewportHeight > 0 ? distanceFromBottom(height, viewportHeight, offsetY) : undefined;
-        dispatchScroll({type: 'contentResized', withinPinSettle: Date.now() <= pinSettleUntil.current, distance: dist, spacerActive: pinnedSpacer > 0});
+        dispatchScroll({type: 'contentResized', withinPinSettle: false, distance: dist, spacerActive: false});
       }}
       ListEmptyComponent={taskFailure || newConversation ? undefined : props.loading ? <View style={styles.empty}><ActivityIndicator color={colors.secondary}/><Label role="meta" style={styles.secondary}>{t('loading')}</Label></View> : <View style={styles.empty}>
         <Icon name="tako" size={40}/><Label role="context" style={styles.center}>{t('historyUnknown')}</Label>
@@ -1297,27 +1258,9 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
           : <Message block={block} language={language} renderMarkdown={props.renderMarkdown} renderCard={props.renderCard}
         demand={rowDemand(demandBand, index)} onLongPressReply={openReplyMenu}/>;
         // A follow-up sent while Taku works waits its turn: one quiet line under it, no card, no error.
-        const messageNode = block.queued ? <View>{rowNode}<QueuedNote id={block.id} language={language}/></View> : rowNode;
-        if (pinnedTurn && (block.id === pinnedTurn.userId || block.id === pinnedTurn.assistantId)) {
-          const roleKey = block.id === pinnedTurn.userId ? 'user' : 'assistant';
-          return <View onLayout={event => {
-            const h = Math.round(event.nativeEvent.layout.height);
-            setTurnHeights(previous => {
-              const base = previous.key === viewKey ? previous : {key: viewKey, user: 0, assistant: 0, footer: 0};
-              return base[roleKey] === h ? previous : {...base, [roleKey]: h};
-            });
-          }}>{messageNode}</View>;
-        }
-        return messageNode;
+        return block.queued ? <View>{rowNode}<QueuedNote id={block.id} language={language}/></View> : rowNode;
       }}
-      ListFooterComponent={<View>
-      <View style={styles.stack} onLayout={event => {
-        const h = Math.round(event.nativeEvent.layout.height);
-        setTurnHeights(previous => {
-          const base = previous.key === viewKey ? previous : {key: viewKey, user: 0, assistant: 0, footer: 0};
-          return base.footer === h ? previous : {...base, footer: h};
-        });
-      }}>
+      ListFooterComponent={hasFooter ? <View style={styles.stack}>
       {!!props.workspaceError && <Label role="meta" style={styles.secondary}>{props.workspaceError}</Label>}
       {workspaces.map(workspace => <WorkspaceCard key={`${workspace.screenKey}/${workspace.generation}`} workspace={workspace} language={language} onPress={() => props.onOpenWorkspace(workspace)}/>)}
       {proposals.map(view => {
@@ -1345,12 +1288,10 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       {panelTarget && !running && !props.session?.queued && !pendingSubmission && <PanelEditPrompt language={language} onSuggest={suggestEdit}/>}
       {pendingSubmission && <PendingSubmissionCard key={`${pendingSubmission.threadId}/${pendingSubmission.requestId}`} text={pendingSubmission.text} language={language}
         checking={props.busy} compact={visibleBlocks.some(block => block.id === `optimistic/${pendingSubmission.requestId}/user`)} onRetry={props.onRetrySubmission} onContinue={props.onContinueWithoutResending}/>}
-      </View>
-      {pinnedSpacer > 0 && <View testID="pinned-turn-spacer" style={{height: pinnedSpacer}}/>}
-      </View>}/>
+      </View> : undefined}/>
     </RowFramesContext.Provider>
     </EdgeBlur>
-    {/* Glass title row ("Single Chat Flow" 1-0 / side task 1725:5516): the sidebar menu on TAKU and on a Task alike (TAKU is the sidebar's first row), centred title, collapse to the island. */}
+    {/* Glass title row ("Single Chat Flow" 1-0 / side task 1725:5516): the sidebar menu on the left, centred title, and the All Tasks button on the right (1:1 symmetry). */}
     <View style={[styles.header, {top: insets.top}]} pointerEvents="box-none">
       {/* On TAKU the title is Taku Bot's face (1725:3040) at the 40 dp of the title row's buttons, without
           a status disc; its eyes look at the work while TAKU runs, a small prop (a book, a pen, a `>_`) shows what
@@ -1359,10 +1300,10 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       {isMainChat && !live.active
         ? <View testID="chat-title" accessible accessibilityRole="header" accessibilityLabel={pageTitle} style={styles.titleAvatar} pointerEvents="none">
           <TakuHeaderFace state={mainBotState} mood={banner ? {expression: takuMood.expression} : takuMood} language={bubbleLanguage}
-            screenWidth={dimensions.width} side={chatMetrics.side} rightButtons={tasksButton ? 2 : 1} fontScale={dimensions.fontScale}/>
+            screenWidth={dimensions.width} side={chatMetrics.side} rightButtons={tasksButton ? 1 : 0} fontScale={dimensions.fontScale}/>
         </View>
         : <Text testID="chat-title" accessibilityRole="header" numberOfLines={1}
-          style={[chatType.bodyXlMedium(containsChinese(pageTitle)), styles.title, tasksButton && styles.titleWide]}>{pageTitle}</Text>}
+          style={[chatType.bodyXlMedium(containsChinese(pageTitle)), styles.title]}>{pageTitle}</Text>}
       <Pressable testID={backToTaku ? 'return-main-chat' : 'open-history'} accessibilityRole="button"
         accessibilityLabel={ct(backToTaku ? 'backToTaku' : 'openMenu')} accessibilityState={backToTaku ? undefined : {expanded: sidebarOpen}}
         onPress={backToTaku ? () => { setOpenedFromTaku(null); selectMainChat(); } : openSidebar} hitSlop={4}
@@ -1377,8 +1318,6 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
           style={({pressed}) => [styles.headerButton, pressed && styles.headerButtonPressed]}>
           <GlassRim radius={20}/><TaskListGlyph running={stripShown}/>
         </Pressable>}
-        <Pressable testID="collapse-chat" accessibilityRole="button" accessibilityLabel={ct('collapseToIsland')} onPress={collapseChat} hitSlop={4}
-          style={({pressed}) => [styles.headerButton, pressed && styles.headerButtonPressed]}><GlassRim radius={20}/><ChromeIcon name="collapse" size={18}/></Pressable>
       </View>
     </View>
     {/* A capsule enters its Task's conversation in one tap; the chevron leads back to TAKU. */}
@@ -1531,8 +1470,6 @@ const styles = themedStyles(() => StyleSheet.create({
   headerButton: {width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', backgroundColor: chatColors.glass},
   headerButtonPressed: {opacity: 0.7}, pressed: {backgroundColor: chatColors.fillControl},
   title: {position: 'absolute', left: 64, right: 64, textAlign: 'center', color: chatColors.textPrimary},
-  // With the All Tasks button beside Collapse, the centred title keeps clear of both on each side.
-  titleWide: {left: 112, right: 112},
   headerTrailing: {flexDirection: 'row', alignItems: 'center', gap: 8},
   // Two 7.5 × 15 dp Main/Surface/Default pills, 5 dp apart, centred in the row.
   titleAvatar: {position: 'absolute', left: 0, right: 0, alignItems: 'center'},
