@@ -222,7 +222,7 @@ adb shell content call --uri $URI --method events/set \
 
 ## 多台 Mac 异步委派（`delegate.*`）
 
-手机可以像派活给同事一样，把较长的编码或电脑工作交给你自己某台 Mac，并点名由谁来做：`provider`（`claude` / `codex` / `gemini` / `auto`）、具体 `model`、推理强度 `effort`（`low` / `medium` / `high` / `max`），以及在 Mac 上怎么跑 `backend`（`t3` = 该 Mac 的 T3 Server，`cli` = 本机 Agent CLI 如 `claude`、`codex`、`agy`，默认 `auto` = 配了 T3 Server 就用它，否则降级到 CLI）。`delegate/start` 立即返回 `taskId`，手机不用等；Mac 干完后自动往事件队列写一条签名的 `delegate.result`，手机拉取后更新任务状态，并唤醒手机上的主单聊（Single Chat）汇报结果。
+手机可以像派活给同事一样，把较长的编码或电脑工作交给你自己某台 Mac，并点名由谁来做：`provider`（`claude` / `codex` / `gemini` / `auto`）、具体 `model`、推理强度 `effort`（`low` / `medium` / `high` / `max`），以及在 Mac 上怎么跑 `backend`（`t3` = 该 Mac 的 T3 Server，`cli` = 本机 Agent CLI 如 `claude`、`codex`、`agy`，默认 `auto` = 配了 T3 Server 就用它，否则降级到 CLI；另有显式的 `native` = 不依赖 T3 的原生流式多轮执行器，见 1c）。`delegate/start` 立即返回 `taskId`，手机不用等；Mac 干完后自动往事件队列写一条签名的 `delegate.result`，手机拉取后更新任务状态，并唤醒手机上的主单聊（Single Chat）汇报结果。
 
 每台 Mac 各跑一个独立的桥接服务、用各自的 `--node-id` 和密钥，例如常开的 `mac-mini` 和随身的 `macbook-air`。
 
@@ -283,6 +283,59 @@ Mac 上跑着 T3 Code 的 T3 Server 时，委派任务可以直接在它上面�
 - 启动在后台进行：`delegate.start` 立刻返回 `status:"queued"`，T3 线程建好且开始工作后变为 `running`，`remoteThreadId` 随状态查询和最终事件回传。T3 Server 不可达时连续 5 次失败才判失败（`T3_UNREACHABLE`），启动失败记为 `T3_START_FAILED: <错误码>`。
 - 桥接服务重启后，仍在进行中的 T3 委派会按记录里的 `remoteThreadId` 继续跟踪（CLI 子进程则如前关闭为 `BRIDGE_RESTARTED`）。
 
+### 1c. 原生流式多轮执行器（`backend: "native"`，零 T3 依赖）
+
+不装 T3 Server 也能得到「实时看进展、接着聊、每个任务一个隔离工作区」：桥接服务直接启动本机 Agent CLI，边跑边解析它的结构化输出。只有手机显式传 `backend: "native"` 才会走这条路；`auto` 与旧调用的行为完全不变。协议解析、错误分类、进程树回收与 worktree 生命周期参考了开源项目 [pingdotgg/t3code](https://github.com/pingdotgg/t3code)（MIT License）的设计，代码是独立的 Python 实现，见 `haipro_native_runner.py`（与本脚本放在同一目录；缺了它时 `native` 返回 `NATIVE_UNAVAILABLE`，其余引擎照常）。
+
+**运行器文件里加 `stream`**（同一个 `runners.json`，示例路径都换成你本机 `which` 的结果）：
+
+```json
+{
+  "schema": "haipro.delegate-runners/1",
+  "runners": {
+    "claude-live": {"provider": "claude", "stream": "claude", "promptVia": "stdin",
+      "argv": ["/usr/local/bin/claude", "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"],
+      "resumeArgv": ["/usr/local/bin/claude", "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+                     "--resume", "{sessionId}"],
+      "modelArgv": ["--model", "{model}"]},
+    "codex-live": {"provider": "codex", "stream": "codex", "promptVia": "stdin",
+      "argv": ["/usr/local/bin/codex", "exec", "--json", "-"],
+      "resumeArgv": ["/usr/local/bin/codex", "exec", "--json", "resume", "{sessionId}", "-"]},
+    "agy-live": {"provider": "gemini", "stream": "acp", "promptVia": "acp",
+      "argv": ["/usr/local/bin/<你的 ACP 模式 Agent>", "<它的 ACP 参数>"], "acpPermission": "reject"}
+  }
+}
+```
+
+- `stream`：`claude`（Claude Code `stream-json`：`system/init` 与 `result` 里的 `session_id`、`assistant` 的文本与 `tool_use`、`user` 的 `tool_result`、`stream_event` 的增量文本，增量与完整消息不会重复记录）、`codex`（`codex exec --json` 的 `thread.started` / `item.*` / `turn.*`，也认旧版 `{"msg": …}` 格式）、`acp`（Agent Client Protocol，例如 Antigravity 的 ACP 模式：桥接服务作为客户端发 `initialize` → `session/new` 或 `session/load` → `session/prompt`；不向 Agent 提供文件系统和终端，权限请求默认拒绝，`"acpPermission": "allow"` 才放行）或 `text`（任意 CLI，每行当作文本）。
+- `resumeArgv`：续聊时用的整条 argv，必须含 `{sessionId}`（不允许出现在 `argv` 里）；会话 ID 必须形如 `[A-Za-z0-9][A-Za-z0-9_.:@-]*`，不会被当成选项。ACP 不需要它（用 `session/load` 续聊，并丢弃 Agent 在加载时回放的旧消息）；`text` 不能续聊。
+- 提示词始终走标准输入（`promptVia: "stdin"`）或 ACP 协议（`promptVia: "acp"`），不进 argv，不经 shell。
+- 每个子进程用独立会话组启动（`start_new_session`）。取消、超时：先对整个进程组和已经 `setsid` 脱离进程组的子孙进程发 `SIGTERM`，宽限 3 秒后 `SIGKILL`；子孙进程按「pid + 启动时间」识别，pid 被系统复用时绝不误杀。Agent 已经给出最终结果却迟迟不退出时同样回收。桥接服务重启后，上次遗留的原生运行会先被关闭为 `BRIDGE_RESTARTED`，再按记录的 pid + 启动时间把仍在跑的进程树收掉。
+- 错误按固定类别归类（不回传原文里的路径或密钥）：`rate_limit`、`overloaded`、`auth`、`context_limit`、`max_turns`、`resume_not_found`、`network`、`execution_error`、`timeout`、`provider_error`，失败时 `summary` 以类别开头，`done` 事件带 `errorCode`。
+
+**多轮续聊**：每次运行记录 Agent 自己的会话 ID（`providerSessionId`）。上一轮结束后（`completed` / `failed` / `cancelled` 都可以），`delegate.send {taskId, prompt, turn?}` 在同一会话里接着聊：Claude 用 `--resume <id>`，Codex 用 `exec resume <id>`，ACP 用 `session/load`。`turn` 填期望的新轮次（第二轮填 `2`），手机重发同一条消息只会得到原记录 + `duplicate`，不会多跑一轮。每一轮结束各发一条 `delegate.result`（第一轮 `eventId` 不变，之后为 `dlg-<taskId>-t<轮次>-<status>`，`data` 多了 `turn`、`canContinue`、`lastEventSeq`）。
+
+**实时进展**：每一轮的输出都写进 `delegate.sqlite3` 的 `delegate_events` 表（同一任务内 `seq` 单调递增，跨轮次不重置）：`status`（`queued` / `worktree_ready` / `running` / `init` / `plan` / `permission` / `cleanup`）、`text_delta`（增量文本，约 0.3 秒或 800 字合并成一条，避免逐 token 写库）、`tool_call`（工具名与参数摘要）、`tool_result`（是否出错与输出摘要，各最多 600 字）、`error`（类别 + 摘要）、`done`（本轮状态、摘要、会话 ID、退出码、费用或 token 用量、worktree 状态）。每个任务最多保留 4000 条，超出后只保留 `status` / `error` / `done`。两种读法：
+
+- `delegate.events {taskId, afterSeq?, limit?≤200, waitMs?≤8000}`：增量拉取 `afterSeq` 之后的事件；`waitMs` 是长轮询，有新事件立即返回。结果 `{events:[{seq, turn, kind, data, at}], nextSeq, lastSeq, status, turn, done}`，下一次用 `nextSeq` 作 `afterSeq`；`done` 为 `true` 表示该轮已结束且事件已读完。
+- 服务器推送（SSE）：`GET /v1/delegate/events?taskId=<dg_…>&after=<seq>`，请求按普通 `GET` 签名（需在 `--tasks` 开启 `delegate.events`）。每帧 `event: delegate`、`id: <nextSeq>`，`data` 是一份签名应答 `{payload, timestamp, signature}`（方法 `RESPONSE`、路径为请求的完整路径，`payload.result` 与 `delegate.events` 同形），空闲时每 15 秒发一行 `: ping`；该轮结束并推完后发 `event: end`（`{"reason":"done"}`），单次订阅最长 10 分钟（`{"reason":"timeout"}`），手机带上最后的 `id` 重连即可。经过反向代理时关闭缓冲（已带 `X-Accel-Buffering: no`）。
+
+**Git Worktree 隔离**：`delegate.start` 带 `isolation: "worktree"` 与 `repoPath`（仓库根目录，必须在 `--allowed-roots` 内），可选 `baseRef`（默认 `HEAD`）、`branch`（默认 `haipro/<taskId>`）、`cleanupOnFinish`（默认 `true`）：
+
+```bash
+adb shell content call --uri $URI --method delegate/start \
+  --arg '{"title":"修复不稳定的测试","prompt":"<任务描述>","backend":"native","provider":"claude","isolation":"worktree","repoPath":"/Users/<你>/src/<仓库>","baseRef":"main"}'
+```
+
+- 桥接服务在 `--delegate-worktrees-root`（默认 `<--state-dir>/delegate-worktrees`，`0700`）下创建 `<仓库名>-<路径哈希>/<taskId>`，用 `git worktree add -b <branch> -- <路径> <baseRef 解析出的提交>` 切出新分支，Agent 只在这个目录里干活，主工作树和其他 worktree 不受影响。`git worktree add` 在后台进行，这段时间任务显示为 `queued`。
+- 启动前同步校验（失败立即返回错误码，什么都不会创建）：`repoPath` 必须是绝对路径、不含 `..`、解析符号链接后在白名单内（`REPO_PATH_INVALID` / `CWD_NOT_ALLOWED`），且就是 git 仓库的顶层目录（`REPO_INVALID` / `REPO_NOT_TOPLEVEL`）；`baseRef` 不能以 `-` 开头、不能是范围，必须解析为提交（`WORKTREE_BASE_INVALID`）；`branch` 要通过 `git check-ref-format --branch` 且不存在（`WORKTREE_BRANCH_INVALID` / `WORKTREE_BRANCH_EXISTS`，绝不接管已有分支）；`isolation: "worktree"` 只能配 `native`（`DELEGATE_ISOLATION_UNSUPPORTED`），不能同时传 `cwd`。git 的报错只以固定错误码回传。
+- 自动回收（`cleanupOnFinish: true`）：取消后，或结束（完成或失败）且没有任何未提交、未跟踪的改动时，执行 `git worktree remove --force` 删除目录；分支保留（里面的提交不会丢）。有未提交改动时保留（`worktree.state: "kept"`），桥接服务重启遗留的也保留。`cleanupOnFinish: false` 始终保留。
+- 下一轮 `delegate.send` 会在**同一路径**从该分支重新挂回 worktree（Claude 等按目录保存会话，路径不变才能续聊）。
+- `delegate.cleanup {taskId, deleteBranch?}`：立即删除该任务的 worktree（即使有未提交改动）；`deleteBranch: true` 只在分支仍指向创建时的基准提交（没有任何新提交）时删除分支，否则返回 `branchKept: "HAS_COMMITS"`。删除分支后不能再续聊（`DELEGATE_WORKTREE_DELETED`）。
+- 删除前逐项核对：路径必须正好是 `<worktrees-root>/<仓库目录>/<taskId>` 这一层级、不是符号链接、不是仓库自身的工作树、`.git` 是文件（linked worktree），并且出现在该仓库的 `git worktree list` 里，否则拒绝（`WORKTREE_PATH_INVALID` / `WORKTREE_NOT_LINKED` / `WORKTREE_NOT_REGISTERED`）。
+
+`delegate.status` / `delegate.list` 对原生任务多返回 `turn`、`stream`、`providerSessionId`、`lastEventSeq`、`isolation` 和 `worktree {path, branch, state}`；`/health` 的 `delegate.native` 列出可用的流式运行器、可续聊的运行器以及是否启用了 worktree。启动时在 `--tasks` 里加上需要的 `delegate.send,delegate.events,delegate.cleanup`。
+
 ### 2. 每台 Mac：启动桥接服务
 
 ```bash
@@ -298,7 +351,7 @@ python3 flavors/haipro/bridge/haipro-node-bridge.py --node-id mac-mini \
 
 MacBook Air 上同样启动，换成 `--node-id macbook-air --secret-file ~/.haipro-bridge/macbook-air.key --labels portable`。
 
-- 四个 `delegate.*` 任务都要在 `--tasks` 里显式列出才开启；只开 `delegate.status` 不能启动任务。开启任何一个都必须至少给 `--delegate-runners-file` 或 `--delegate-t3-file` 之一；给了运行器文件就必须同时给 `--allowed-roots`，否则拒绝启动。只配 T3 时可以不给白名单，但此时手机不能指定 `cwd`，一律用 `defaultProjectId`。
+- 每个 `delegate.*` 任务都要在 `--tasks` 里显式列出才开启；只开 `delegate.status` 不能启动任务。开启任何一个都必须至少给 `--delegate-runners-file` 或 `--delegate-t3-file` 之一；给了运行器文件就必须同时给 `--allowed-roots`，否则拒绝启动。只配 T3 时可以不给白名单，但此时手机不能指定 `cwd`，一律用 `defaultProjectId`。
 - `--allowed-roots`：工作目录白名单（可重复，或用 `:` 分隔）。`cwd` 解析符号链接后必须落在其中某个目录内，否则返回 `403 CWD_NOT_ALLOWED`；不传 `cwd` 时用第一个根目录。不允许把 `/` 当白名单。
 - 同时运行的委派任务（CLI 子进程与 T3 线程合计）最多 `--delegate-max-running` 个（默认 2），超出返回 `429 BUSY`。
 - 所有运行记录持久化在 `<--state-dir>/delegate.sqlite3`（表 `delegated_tasks`：状态 `running`/`completed`/`failed`/`cancelled`、厂商、模型、强度、引擎、T3 线程 ID、摘要、输出尾段、退出码、耗时，文件 `0600`；旧版数据库启动时自动补列），完整输出在 `<--state-dir>/delegate-logs/<taskId>.log`（`0600`，只留在本机）。保留最近 500 条已结束的记录。
@@ -306,14 +359,17 @@ MacBook Air 上同样启动，换成 `--node-id macbook-air --secret-file ~/.hai
 
 ### 3. 协议
 
-`delegate.*` 走同一个签名派发入口 `POST /v1/tasks/dispatch`，但**同步应答**：返回 `200` 和 `result`（`{payload, timestamp, signature}`），签名方法为 `RESPONSE`、路径为 `/v1/tasks/dispatch`，`payload` 内含 `requestId`（本次派发的 `rt_…`）、`node`、`task` 和 `result`，手机逐项校验，中继无法伪造或重放。这四个任务不产生回执。
+`delegate.*` 走同一个签名派发入口 `POST /v1/tasks/dispatch`（native 的事件另有 SSE 订阅），但**同步应答**：返回 `200` 和 `result`（`{payload, timestamp, signature}`），签名方法为 `RESPONSE`、路径为 `/v1/tasks/dispatch`，`payload` 内含 `requestId`（本次派发的 `rt_…`）、`node`、`task` 和 `result`，手机逐项校验，中继无法伪造或重放。这些任务不产生回执。
 
 | 任务 | 输入 | 结果 |
 | --- | --- | --- |
 | `delegate.start` | `{taskId?, title, prompt, runner?, provider?, model?, effort?, backend?, cwd?, timeoutSec?}`（`taskId` 形如 `dg_<hex>`，同一 ID 重发返回原记录 + `duplicate`；只传 `runner` 的旧调用行为不变） | `{taskId, status:"running"|"queued", nodeId, provider, model, effort, backend, remoteThreadId, runner, cwd, startedAt, ...}`，立即返回，子进程或 T3 线程在后台运行 |
 | `delegate.status` | `{taskId}` | 状态（`queued`/`running`/终态）、厂商/模型/引擎/`remoteThreadId`、耗时、摘要、`outputTail`（CLI 运行中实时读取最近 1000 字符；T3 为最新助手消息） |
 | `delegate.list` | `{status?, limit?≤50}` | `{nodeId, tasks, running}`（不含输出；`running` 含排队中） |
-| `delegate.cancel` | `{taskId}` | CLI：对整个进程组先 `SIGTERM`、3 秒后 `SIGKILL`；T3：中断该线程（见 1b）。状态记为 `cancelled`；已结束的返回 `alreadyFinished` |
+| `delegate.cancel` | `{taskId}` | CLI：对整个进程组先 `SIGTERM`、3 秒后 `SIGKILL`；T3：中断该线程（见 1b）；native：连同脱离进程组的子孙一起回收（见 1c）。状态记为 `cancelled`；已结束的返回 `alreadyFinished` |
+| `delegate.send` | `{taskId, prompt, turn?, timeoutSec?}`（仅 native） | 下一轮已开始：`{turn, status:"queued", providerSessionId, ...}`；上一轮未结束 `409 DELEGATE_BUSY`，没有会话 `409 DELEGATE_NO_SESSION` |
+| `delegate.events` | `{taskId, afterSeq?, limit?≤200, waitMs?≤8000}`（仅 native） | `{events, nextSeq, lastSeq, status, turn, done}`；也可用 SSE 订阅（见 1c） |
+| `delegate.cleanup` | `{taskId, deleteBranch?}`（仅 worktree 隔离的任务） | 回收结果 `cleanup: {worktree, branchDeleted, branchKept?}` 与最新任务状态 |
 
 任务结束（`completed` / `failed` / `cancelled`，含超时）时写入一条事件：`topic: "delegate.result"`、`eventId: "dlg-<taskId>-<status>"`，`data` 含 `taskId`、`nodeId`、`title`、`status`、`summary`（输出最后几行或 T3 最新助手消息）、`elapsedMs`、`runner`、`provider`、`model`、`effort`、`backend`、`remoteThreadId`、`startedAt`、`finishedAt`、`exitCode`、`timedOut`、`labels`。手机用已有的 `remote/events/poll` 拉取（建议节点配 `pollSeconds`），事件同样逐条签名。
 
