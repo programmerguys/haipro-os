@@ -44,9 +44,24 @@ final class SessionDirectory {
             "sessions/archive", "sessions/unarchive", "sessions/delete");
     static final String LOCAL_PROVIDER = "phone";
     static final int DEFAULT_LIMIT = 20, MAX_LIMIT = 50;
-    static final int DEFAULT_MESSAGE_CHARS = 1200, MIN_MESSAGE_CHARS = 80, MAX_MESSAGE_CHARS = 8000;
-    /** Every message text in one read together; older messages past it are left for the next page. */
-    static final int MAX_TOTAL_CHARS = 24_000;
+    /**
+     * {@code maxCharsPerMessage}: absent or 0 returns every message whole; a positive value clips each text to it
+     * (an opt-in skim, any size).
+     */
+    static final int FULL_MESSAGES = 0;
+    /**
+     * One read's messages as sent back (JSON, UTF-8 bytes). It keeps the whole answer under the 6,000,000-byte cap of
+     * the app's native socket ({@code NativeClient}) and the 8 MiB open-access / gateway result caps. Older messages
+     * past it wait for the next page; only a single message larger than it on its own is cut (a memory-bomb floor).
+     */
+    static final int MAX_PAGE_BYTES = 4_000_000;
+    /**
+     * The signed answer this phone accepts from a Mac's {@code sessions.read} ({@code maxResponseBytes}), below
+     * {@link RemoteNodeBridge#MAX_RESPONSE_BYTES}. A bridge that predates it answers {@code INPUT_INVALID}; the read is
+     * then asked again in the legacy form ({@link #LEGACY_MAX_MESSAGE_CHARS}, 64 KiB answers).
+     */
+    static final int REMOTE_READ_BYTES = 6 * 1024 * 1024;
+    static final int LEGACY_MIN_MESSAGE_CHARS = 80, LEGACY_MAX_MESSAGE_CHARS = 8000;
     static final int MAX_QUERY_CHARS = 200, TITLE_CHARS = 200, PREVIEW_CHARS = 300;
     /** Conversation files a content search opens at most (the list itself is never cut short by it). */
     static final int MAX_CONTENT_SCAN = 200;
@@ -291,7 +306,7 @@ final class SessionDirectory {
         if (!scope.equals("local") && !scope.equals("remote")) throw new IllegalArgumentException("SESSIONS_SCOPE_INVALID");
         int limit = integer(spec, "limit", DEFAULT_LIMIT, 1, MAX_LIMIT, "SESSIONS_LIMIT_INVALID");
         int before = integer(spec, "beforeSeq", 0, 1, Integer.MAX_VALUE, "SESSIONS_BEFORE_INVALID");
-        int chars = integer(spec, "maxCharsPerMessage", DEFAULT_MESSAGE_CHARS, MIN_MESSAGE_CHARS, MAX_MESSAGE_CHARS, "SESSIONS_CHARS_INVALID");
+        int chars = integer(spec, "maxCharsPerMessage", FULL_MESSAGES, 0, Integer.MAX_VALUE, "SESSIONS_CHARS_INVALID");
         String nodeId = optionalId(spec, "nodeId", NODE, "SESSIONS_NODE_INVALID");
         String provider = providerOrSource(spec);
         String sessionId = string(spec, "sessionId", "", "SESSIONS_ID_INVALID");
@@ -310,9 +325,21 @@ final class SessionDirectory {
         if (!REMOTE_ID.matcher(sessionId).matches()) throw new IllegalArgumentException("SESSIONS_ID_INVALID");
         if (provider.isEmpty() || provider.equals(LOCAL_PROVIDER)) throw new IllegalArgumentException("SESSIONS_PROVIDER_INVALID");
         JSONObject node = nodeId.isEmpty() ? defaultNode(READ_TASK) : enabledNode(nodeId, READ_TASK);
-        JSONObject input = new JSONObject().put("provider", provider).put("sessionId", sessionId).put("limit", limit).put("maxCharsPerMessage", chars);
+        JSONObject input = new JSONObject().put("provider", provider).put("sessionId", sessionId).put("limit", limit)
+                .put("maxResponseBytes", REMOTE_READ_BYTES);
+        if (chars > 0) input.put("maxCharsPerMessage", chars);
         if (before > 0) input.put("beforeSeq", before);
-        JSONObject answer = remote.call(node.getString("id"), READ_TASK, input);
+        JSONObject answer;
+        try {
+            answer = remote.call(node.getString("id"), READ_TASK, input);
+        } catch (IllegalStateException refused) {
+            // A bridge that predates maxResponseBytes refuses the unknown field: ask once more the way it understands
+            // (it clips at 8000 characters and fits a 64 KiB answer; its truncated/chars flags are passed on).
+            if (!"REMOTE_CALL_REJECTED:INPUT_INVALID".equals(refused.getMessage())) throw refused;
+            input.remove("maxResponseBytes");
+            input.put("maxCharsPerMessage", chars > 0 ? Math.max(LEGACY_MIN_MESSAGE_CHARS, Math.min(LEGACY_MAX_MESSAGE_CHARS, chars)) : LEGACY_MAX_MESSAGE_CHARS);
+            answer = remote.call(node.getString("id"), READ_TASK, input);
+        }
         List<JSONObject> messages = new ArrayList<>();
         JSONArray raw = answer.optJSONArray("messages");
         for (int i = 0; raw != null && i < raw.length() && messages.size() < MAX_LIMIT; i++) {
@@ -325,6 +352,11 @@ final class SessionDirectory {
             long at = millis(one.opt("at"));
             if (at <= 0) at = millis(one.opt("timestampMs"));
             if (at > 0) message.put("at", at).put("timestampMs", at);
+            // The Mac already cut it (an explicit maxCharsPerMessage, a legacy bridge or its own size floor): say so.
+            if (one.optBoolean("truncated")) {
+                message.put("truncated", true);
+                if (one.opt("chars") instanceof Number && one.optInt("chars") > 0) message.put("chars", one.optInt("chars"));
+            }
             messages.add(message);
         }
         messages.sort((a, b) -> Integer.compare(a.optInt("seq"), b.optInt("seq")));
@@ -341,21 +373,38 @@ final class SessionDirectory {
                 .put("readOnly", true).put("untrusted", true);
     }
 
-    /** The newest {@code limit} messages before {@code beforeSeq} (0: the end), oldest first, within the character budgets. */
+    /**
+     * The newest {@code limit} messages before {@code beforeSeq} (0: the end), oldest first. {@code maxChars} > 0 clips
+     * each text to it; 0 keeps texts whole. Older messages past {@link #MAX_PAGE_BYTES} wait for the next page.
+     * A source message may already carry {@code truncated} and its original {@code chars} (cut on a Mac).
+     */
     static JSONObject page(List<JSONObject> all, int limit, int beforeSeq, int maxChars) throws Exception {
+        return page(all, limit, beforeSeq, maxChars, MAX_PAGE_BYTES);
+    }
+
+    static JSONObject page(List<JSONObject> all, int limit, int beforeSeq, int maxChars, int maxBytes) throws Exception {
         List<JSONObject> picked = new ArrayList<>();
-        int budget = MAX_TOTAL_CHARS, end = all.size();
+        long budget = maxBytes;
+        int end = all.size();
         while (end > 0 && beforeSeq > 0 && all.get(end - 1).getInt("seq") >= beforeSeq) end--;
         int start = end;
         boolean truncatedAny = false;
         while (start > 0 && picked.size() < limit) {
             JSONObject source = all.get(start - 1);
-            Clip clipped = clip(source.getString("text"), maxChars);
-            if (clipped.text.length() > budget && !picked.isEmpty()) break;
-            if (clipped.text.length() > budget) clipped = clip(source.getString("text"), Math.max(MIN_MESSAGE_CHARS, budget));
-            budget -= clipped.text.length();
-            JSONObject message = new JSONObject(source.toString()).put("text", clipped.text).put("chars", source.getString("text").length());
-            if (clipped.truncated) { message.put("truncated", true); truncatedAny = true; }
+            String original = source.getString("text");
+            Clip clipped = maxChars > 0 ? clip(original, maxChars) : new Clip(original, false);
+            JSONObject message = new JSONObject(source.toString()).put("text", clipped.text)
+                    .put("chars", source.optBoolean("truncated") ? source.optInt("chars", original.length()) : original.length());
+            long size = bytes(message);
+            if (size > budget && !picked.isEmpty()) break;
+            if (size > budget) { // One message larger than a whole page on its own: the only cut made without being asked.
+                clipped = fitBytes(message, clipped.text, budget);
+                message.put("text", clipped.text);
+                size = bytes(message);
+            }
+            budget -= size;
+            if (clipped.truncated || source.optBoolean("truncated")) { message.put("truncated", true); truncatedAny = true; }
+            else message.remove("truncated");
             picked.add(0, message);
             start--;
         }
@@ -363,6 +412,25 @@ final class SessionDirectory {
         if (start > 0 && !picked.isEmpty()) result.put("nextBeforeSeq", picked.get(0).getInt("seq"));
         if (truncatedAny) result.put("truncated", true);
         return result;
+    }
+
+    /** UTF-8 bytes of {@code message} as JSON, with room for its {@code "truncated":true,} flag. */
+    private static long bytes(JSONObject message) {
+        return message.toString().getBytes(StandardCharsets.UTF_8).length + 20L;
+    }
+
+    /** The longest clip of {@code text} whose message fits {@code budget} bytes (binary search over the length). */
+    private static Clip fitBytes(JSONObject message, String text, long budget) throws Exception {
+        int low = 1, high = text.length();
+        Clip best = clip(text, 1);
+        JSONObject probe = new JSONObject(message.toString());
+        while (low <= high) {
+            int mid = (low + high) >>> 1;
+            Clip candidate = clip(text, mid);
+            if (bytes(probe.put("text", candidate.text)) <= budget) { best = candidate; low = mid + 1; }
+            else high = mid - 1;
+        }
+        return new Clip(best.text, true);
     }
 
     /**

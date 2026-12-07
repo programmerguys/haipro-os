@@ -68,7 +68,13 @@ final class RemoteNodeBridge {
     static final String DISPATCH_PATH = "/v1/tasks/dispatch", INGEST_PATH = "/v1/ingest";
     static final long SKEW_SECONDS = 300;
     static final long SEEN_RETAIN_MS = (2 * SKEW_SECONDS + 60) * 1000L;
-    static final int MIN_SECRET_CHARS = 32, MAX_SECRET_CHARS = 4096, MAX_BODY_CHARS = 16_384, MAX_RESPONSE_BYTES = 65_536;
+    static final int MIN_SECRET_CHARS = 32, MAX_SECRET_CHARS = 4096, MAX_BODY_CHARS = 16_384;
+    /**
+     * One HTTP answer from a node or the Connect relay, read whole. Sized for a full {@code sessions.read} page
+     * ({@link SessionDirectory#REMOTE_READ_BYTES}); a longer answer fails with {@code REMOTE_RESPONSE_TOO_LARGE},
+     * never a silently cut (and so unparsable or misleading) body.
+     */
+    static final int MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
     static final int MAX_NODES = 16, MAX_TASKS = 32, MAX_SEEN = 4096, MAX_DISPATCHES = 500, MAX_DATA_BYTES = 4096;
     static final int TIMEOUT_MS = 10_000, MAX_CALL_BODY_BYTES = 60_000;
     static final Set<String> NODE_FIELDS = Set.of("id", "label", "url", "tasks", "secretEnv", "secretFile", "transport",
@@ -797,7 +803,7 @@ final class RemoteNodeBridge {
             if (stream != null) try (InputStream in = stream) {
                 byte[] buffer = new byte[4096];
                 for (int n; (n = in.read(buffer)) > 0; ) {
-                    if (collected.size() + n > MAX_RESPONSE_BYTES) break;
+                    if (collected.size() + n > MAX_RESPONSE_BYTES) throw new IllegalStateException("REMOTE_RESPONSE_TOO_LARGE");
                     collected.write(buffer, 0, n);
                 }
             }

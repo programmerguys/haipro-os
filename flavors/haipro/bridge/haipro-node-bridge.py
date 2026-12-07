@@ -221,7 +221,10 @@ SESSION_MAX_LIMIT = 50
 SESSION_MAX_ROWS = 200
 SESSION_MAX_QUERY = 200
 SESSION_MAX_OUTPUT = 8 * 1024 * 1024
-SESSION_WIRE_BYTES = 56_000      # One signed answer as sent: the phone reads at most 64 KiB, escaping included.
+SESSION_WIRE_BYTES = 56_000      # One signed sessions.list answer as sent (and a read for a phone that names no budget).
+# sessions.read: the phone names the signed answer it accepts (``maxResponseBytes``); this bridge honors up to this much.
+# A phone that names none predates it and reads at most 64 KiB, so it gets SESSION_WIRE_BYTES.
+SESSION_READ_WIRE_BYTES = 6 * 1024 * 1024
 SESSION_NOT_FOUND_EXIT = 4       # A provider exits 4 when the session does not exist.
 SESSION_SOURCES = ("claude", "codex", "t3")   # Built-in read-only scanners (haipro_session_sources.py), --session-sources.
 NATIVE_ORIGIN = "haipro"         # originSource of a conversation that already is a HaiPro native run.
@@ -1102,6 +1105,19 @@ def _clip_chars(text, limit):
     return text[:max(0, limit - 1)] + "…", True
 
 
+def _fit_wire(text, budget):
+    """The longest ``_clip_chars`` cut of ``text`` whose ``_wire_size`` fits ``budget`` (binary search over the length)."""
+    low, high, best = 1, len(text), _clip_chars(text, 1)[0]
+    while low <= high:
+        middle = (low + high) // 2
+        candidate = _clip_chars(text, middle)[0]
+        if _wire_size(candidate) <= budget:
+            best, low = candidate, middle + 1
+        else:
+            high = middle - 1
+    return best
+
+
 class SessionReader:
     """sessions.list / read / send / stop over the owner's session providers (absolute argv, no shell) and the built-in
     read-only scanners (``--session-sources``: ``claude``, ``codex``, ``t3``; see ``haipro_session_sources.py``).
@@ -1380,7 +1396,8 @@ class SessionReader:
         return {"title": run["title"], "messages": messages, "cwd": run["cwd"], "adoption": adoption}
 
     def read(self, task_input):
-        if not isinstance(task_input, dict) or set(task_input) - {"provider", "source", "sessionId", "limit", "beforeSeq", "maxCharsPerMessage"}:
+        if not isinstance(task_input, dict) or set(task_input) - {"provider", "source", "sessionId", "limit", "beforeSeq", "maxCharsPerMessage",
+                                                                  "maxResponseBytes"}:
             raise BridgeError("INPUT_INVALID")
         provider_name = self._name(task_input)
         session_id = task_input.get("sessionId")
@@ -1390,7 +1407,10 @@ class SessionReader:
         before = _int_field(task_input, "beforeSeq", 0, 0, 2 ** 31) if "beforeSeq" in task_input else 0
         if "beforeSeq" in task_input and before < 1:
             raise BridgeError("INPUT_INVALID")
-        chars = _int_field(task_input, "maxCharsPerMessage", 1200, 80, 8000)
+        # Absent or 0: every message whole. A positive value clips each text to it (an opt-in skim, any size).
+        chars = _int_field(task_input, "maxCharsPerMessage", 0, 0, 2 ** 31)
+        wire = _int_field(task_input, "maxResponseBytes", SESSION_WIRE_BYTES, 1, 2 ** 31)
+        wire = max(SESSION_WIRE_BYTES, min(wire, SESSION_READ_WIRE_BYTES))
         cwd, extra = "", {}
         if provider_name == NATIVE_ORIGIN and self.adoptions is not None:
             answer = self._native_conversation(session_id)
@@ -1431,14 +1451,18 @@ class SessionReader:
             role = raw.get("role") if raw.get("role") in ("user", "assistant", "system") else "other"
             messages.append({"seq": seq, "role": role, "text": text.strip(), "at": _session_millis(raw.get("at"))})
         messages.sort(key=lambda m: m["seq"])
-        kept, budget = [], SESSION_WIRE_BYTES - 3000
+        kept, budget = [], wire - 3000
         start = len(messages)
         while start > 0 and len(kept) < limit:
             message = dict(messages[start - 1])
-            text, truncated = _clip_chars(message["text"], chars)
+            text, truncated = _clip_chars(message["text"], chars) if chars else (message["text"], False)
             size = _wire_size(text) + 140
             if size > budget and kept:
-                break
+                break  # Older messages wait for the next page.
+            if size > budget:
+                # One message larger than a whole answer on its own: the only cut made without being asked.
+                text, truncated = _fit_wire(text, budget - 140), True
+                size = _wire_size(text) + 140
             budget -= size
             message.update({"text": text, "chars": len(messages[start - 1]["text"])})
             if truncated:
@@ -1457,7 +1481,7 @@ class SessionReader:
             if adoption is not None:
                 extra.update(adopted=True, adoptedTaskId=adoption["taskId"])
         result.update(extra, cwd=clip(cwd, 1024), nodeId=self.node_id, nodeLabel=self.node_label)
-        while len(kept) > 1 and _wire_size(result) > SESSION_WIRE_BYTES:
+        while len(kept) > 1 and _wire_size(result) > wire:
             kept.pop(0)  # Older messages wait for the next page.
             result["hasMore"] = True
         return result

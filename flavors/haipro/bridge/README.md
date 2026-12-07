@@ -470,10 +470,13 @@ adb shell content call --uri $URI --method delegate/cleanup --arg '{"taskId":"dg
 
 - 来源名形如 `[a-z][a-z0-9_.-]*`（`phone` 保留给手机本机）。`listArgv[0]`、`readArgv[0]` 必须是绝对路径，不经过 shell；文件组或其他用户有任何权限都会拒绝启动（`SESSION_PROVIDERS_PERMISSIONS`）。
 - 占位符白名单：`{limit}`；`{query}` 只能出现在 `listQueryArgv`（手机带了关键词才追加）；`{sessionId}` 必须出现在 `readArgv`；`{beforeSeq}` 只能出现在 `readBeforeArgv`（向前翻页时才追加）。每个值只替换进一个 argv 元素、只替换一次。
-- 防参数注入：关键词不能以 `-` 开头、不能含控制字符（≤ 200 字符）；`sessionId` 必须匹配 `[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}`；`limit` 1–50，`beforeSeq` ≥ 1，`maxCharsPerMessage` 80–8000。不合规返回 `400 INPUT_INVALID`，命令不会运行。
+- 防参数注入：关键词不能以 `-` 开头、不能含控制字符（≤ 200 字符）；`sessionId` 必须匹配 `[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}`；`limit` 1–50，`beforeSeq` ≥ 1，`maxCharsPerMessage` ≥ 0（不传或 0 = 不截断），`maxResponseBytes` ≥ 1。不合规返回 `400 INPUT_INVALID`，命令不会运行。
 - 命令约定：退出码 `0` 并在标准输出打印 JSON；退出码 `4` 表示会话不存在（`404 SESSION_NOT_FOUND`），其他非零为 `502 PROVIDER_FAILED`，超时（1–9 秒，默认 8；手机最多等 10 秒）整组杀掉并返回 `504 PROVIDER_TIMEOUT`，不是 JSON 返回 `502 PROVIDER_OUTPUT_INVALID`。
   - 列表：`{"sessions":[{"sessionId","title","updatedAt"(秒或毫秒),"preview"?,"archived"?}]}`（也接受顶层数组、`id` 代替 `sessionId`）。桥接服务按标题/预览做关键词过滤（全部词都要命中，不区分大小写）；`"searchesContent": true` 表示该命令自己会搜内容，它返回的行都保留（标 `match:"content"`）。`archived:true` 的行只有手机传 `includeArchived` 才返回。
-  - 读取：`{"title"?, "messages":[{"seq","role","text","at"?}], "hasMore"?}`，`seq` 从 1 递增。桥接服务会丢掉 `seq` 无效的消息，把未知角色归为 `other`，按 `maxCharsPerMessage` 截断，并保证整份签名应答不超过手机 64 KiB 的读取上限（放不下的旧消息留到下一页）。
+  - 读取：`{"title"?, "messages":[{"seq","role","text","at"?}], "hasMore"?}`，`seq` 从 1 递增。桥接服务会丢掉 `seq` 无效的消息，把未知角色归为 `other`。**默认原样返回每条完整消息**，只有手机显式传正整数 `maxCharsPerMessage` 时才按它截断（任意大小，带 `truncated:true` 和原长 `chars`）。
+  - 应答大小：手机在请求里带 `maxResponseBytes` 声明它能读的签名应答大小（当前手机为 6 MiB），桥接服务最多按 6 MiB（`SESSION_READ_WIRE_BYTES`，按 JSON 转义后的字节计，中文约 6 字节/字）装页；放不下的旧消息留到下一页（`hasMore`），从不截断。只有**单条消息本身就超过整份应答**（数 MiB 级，防内存炸弹的底线）才会被截到放得下并标 `truncated:true`。
+  - 兼容：没带 `maxResponseBytes` 的旧手机只能读 64 KiB，桥接服务对它仍按 56,000 字节装页；新手机遇到不认识 `maxResponseBytes` 的旧桥接服务（`INPUT_INVALID`）会自动用旧格式（`maxCharsPerMessage` ≤ 8000）重问一次，并把旧桥接服务的 `truncated`/`chars` 如实透传。
+  - 端到端上限：Mac 应答 ≤ 6 MiB → Connect 中继按流转发、不设应答上限 → 手机 `RemoteNodeBridge` 最多读 8 MiB（超出报 `REMOTE_RESPONSE_TOO_LARGE`，不再静默截断）→ 手机 `sessions/read` 一页消息 ≤ 4,000,000 字节（UTF-8 JSON，余下留给下一页）→ App 本地 socket 6,000,000 字节 → open-access（> 256 KiB 走 `resultUri`，≤ 8 MiB）/ AgentGateway（≤ 8 MiB）。
 - 写命令（可选，缺省即该来源只读）：`sendArgv`、`stopArgv` 的 `argv[0]` 必须是绝对路径，`{sessionId}` 必填且是唯一允许的占位符（消息正文没有占位符，不会进入 argv）。
   - `sessions.send`：输入 `{"provider","sessionId","text"}`，`text` 非空、≤ 16,000 字符、不含 NUL，**原样写入命令的标准输入**；命令应把它作为一条新消息发给该会话并在超时内返回（让会话在后台跑，不要等它答完）。退出码 `0` 即成功，标准输出可为空，也可打印 `{"accepted":false}`（被拒）或 `{"turnId":"..."}`；退出码 `4` 为 `SESSION_NOT_FOUND`。
   - `sessions.stop`：输入 `{"provider","sessionId"}`；命令中断该会话正在运行的一轮。标准输出可为空，`{"stopped":false}` 表示没有可停的。

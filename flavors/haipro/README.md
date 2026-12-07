@@ -22,7 +22,7 @@ HaiPro OS 是基于开源 [Taku OS](https://github.com/Taku-OS/taku-os) 构建�
 | [`bridge/`](bridge/README.md) | Phase 2：Mac / Linux 远端节点参考桥接服务（纯标准库，HMAC 验签、任务白名单、异步回执） |
 | [`tests/test_node_bridge.py`](tests/test_node_bridge.py) | 桥接服务单元与 HTTP 端到端测试（含与手机端共享的 HMAC 向量） |
 | [`tests/test_node_bridge_events.py`](tests/test_node_bridge_events.py) | Phase 4：持久游标事件队列、签名拉取/写入、受控任务模板执行器测试 |
-| [`tests/test_node_bridge_sessions.py`](tests/test_node_bridge_sessions.py) | 跨端会话查阅与调度：`sessions.list` / `sessions.read` / `sessions.send` / `sessions.stop`（真子进程 mock 会话 CLI、来源文件规则、写命令双重开启、消息只走标准输入、参数防注入、超时与退出码、64 KiB 应答上限、签名绑定请求） |
+| [`tests/test_node_bridge_sessions.py`](tests/test_node_bridge_sessions.py) | 跨端会话查阅与调度：`sessions.list` / `sessions.read` / `sessions.send` / `sessions.stop`（真子进程 mock 会话 CLI、来源文件规则、写命令双重开启、消息只走标准输入、参数防注入、超时与退出码、长消息完整读回与按手机声明的应答大小装页（旧手机 64 KiB）、签名绑定请求） |
 | [`tests/test_node_bridge_screen.py`](tests/test_node_bridge_screen.py) | 统一屏幕工作台的 Mac 驱动：`screen.*`（模拟后端与 CoreGraphics 替身、无 shell 绝对 argv、权限拒绝、坐标换算、截图 64 KiB 预算、UI 树清洗、签名绑定请求） |
 | [`brief/`](brief/README.md) | Phase 3：晨间简报的可配置定义 `daily-brief.json` 与校验/渲染脚本 `brief.py` |
 | [`tests/test_daily_brief.py`](tests/test_daily_brief.py) | 晨间简报定义校验与绑定渲染测试 |

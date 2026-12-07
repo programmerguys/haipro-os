@@ -66,6 +66,43 @@ public final class HaiproRemoteBridgeTest {
 
     static final Map<String, String> ENV = Map.of("HAIPRO_NODE_MAC_MINI_SECRET", SECRET, "HAIPRO_NODE_LINUX_BOX_SECRET", "too-short");
 
+    /**
+     * The production HTTP client reads a whole long answer (a sessions.read page of several hundred KB, which used to be
+     * cut at 64 KiB into unparsable JSON) and refuses one past MAX_RESPONSE_BYTES by name instead of cutting it.
+     */
+    static void httpResponseSize() throws Exception {
+        com.sun.net.httpserver.HttpServer server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        byte[] report = new JSONObject().put("text", "调研结论".repeat(50_000)).toString().getBytes(StandardCharsets.UTF_8);
+        server.createContext("/long", exchange -> {
+            exchange.sendResponseHeaders(200, report.length);
+            try (var out = exchange.getResponseBody()) { out.write(report); }
+        });
+        server.createContext("/huge", exchange -> {
+            exchange.sendResponseHeaders(200, 0);
+            try (var out = exchange.getResponseBody()) {
+                byte[] chunk = new byte[64 * 1024];
+                java.util.Arrays.fill(chunk, (byte) 'x');
+                for (int sent = 0; sent <= RemoteNodeBridge.MAX_RESPONSE_BYTES; sent += chunk.length) out.write(chunk);
+            } catch (IOException closedByClient) { /* the client stops reading */ }
+        });
+        server.start();
+        try {
+            String base = "http://127.0.0.1:" + server.getAddress().getPort();
+            RemoteNodeBridge.Response whole = RemoteNodeBridge.HTTP.send("GET", URI.create(base + "/long"), Map.of(), new byte[0]);
+            check(report.length > 500_000 && whole.status() == 200 && whole.body().equals(new String(report, StandardCharsets.UTF_8)),
+                    "A 600 KB answer is read whole");
+            try {
+                RemoteNodeBridge.HTTP.send("GET", URI.create(base + "/huge"), Map.of(), new byte[0]);
+                check(false, "An answer past the cap must fail");
+            } catch (IllegalStateException expected) {
+                check("REMOTE_RESPONSE_TOO_LARGE".equals(expected.getMessage()), "Named failure, never a cut body: " + expected.getMessage());
+            }
+            check(RemoteNodeBridge.MAX_RESPONSE_BYTES > SessionDirectory.REMOTE_READ_BYTES + 64 * 1024, "The cap holds a full sessions.read answer");
+        } finally {
+            server.stop(0);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         File root = Files.createTempDirectory("haipro-remote").toFile();
         try {
@@ -73,6 +110,7 @@ public final class HaiproRemoteBridgeTest {
             nodeConfig(root);
             signatures();
             dispatchAndIngest();
+            httpResponseSize();
         } finally {
             HaiproWorkItemsTest.deleteTree(root);
         }
