@@ -51,7 +51,12 @@ otherwise, or with ``backend: "cli"`` or an explicit ``runner``, it starts one o
 the owner's local agent CLIs (runner command templates from the owner-only
 ``--delegate-runners-file``, never a shell) inside a working directory under
 ``--allowed-roots``. Every run is kept in ``<state-dir>/delegate.sqlite3`` and,
-when it ends, one ``delegate.result`` event is queued for the phone. These four
+when it ends, one ``delegate.result`` event is queued for the phone. A T3 run's
+thread activity (thinking, the agent's text, commands, file changes, tools,
+subagents, errors) is mirrored read-only from the T3 Server's own state database
+(``stateDb`` in the T3 file, or ``--t3-state-db``, default
+``~/.t3/userdata/statev2.sqlite``) into the same per-run events a native run
+records, so ``delegate.events`` streams both alike. These four
 answer synchronously inside the dispatch call with a signed result (method
 ``RESPONSE`` over ``/v1/tasks/dispatch``) instead of a receipt.
 
@@ -739,7 +744,7 @@ def parse_t3_config(data):
     bad = BridgeError("T3_CONFIG_INVALID")
     allowed = {"schema", "transport", "t3Argv", "baseDir", "t3Endpoint", "t3TokenFile", "defaultProjectId", "providerMap",
                "defaultModels", "defaultProvider", "interruptArgv", "effortArgv", "pollSeconds", "defaultTimeoutSec",
-               "maxTimeoutSec", "commandTimeoutSec"}
+               "maxTimeoutSec", "commandTimeoutSec", "stateDb"}
     if not isinstance(data, dict) or data.get("schema") != T3_SCHEMA or set(data) - allowed:
         raise bad
     transport = data.get("transport", "cli")
@@ -821,7 +826,158 @@ def parse_t3_config(data):
     if not isinstance(command, int) or isinstance(command, bool) or not 2 <= command <= 120:
         raise bad
     config["commandTimeoutSec"] = command
+    state_db = data.get("stateDb", "")
+    if not isinstance(state_db, str) or (state_db and not os.path.isabs(state_db)):
+        raise bad
+    config["stateDb"] = state_db
     return config
+
+
+def t3_state_db_path(config):
+    """Where this Mac's T3 Server keeps its thread activity: ``stateDb``, else ``<baseDir or ~/.t3>/userdata/statev2.sqlite``."""
+    if not config:
+        return ""
+    if config.get("stateDb"):
+        return config["stateDb"]
+    base = config.get("baseDir") or os.path.join(os.path.expanduser("~"), ".t3")
+    return os.path.join(base, "userdata", "statev2.sqlite")
+
+
+T3_ITEMS_SQL = ("SELECT turn_item_id, run_id, ordinal, type, status, updated_at, payload_json FROM orchestration_v2_projection_turn_items"
+                " WHERE thread_id = ? AND parent_item_id IS NULL AND (updated_at >= ? OR status IN ('pending', 'running', 'waiting'))"
+                " ORDER BY ordinal, turn_item_id LIMIT ?")
+T3_ITEMS_PAGE = 400
+T3_TEXT_CHUNK = 8000             # One mirrored text event; the phone clips each event's text at the same size.
+T3_OUTPUT_CHARS = 4000
+T3_CLOSED = ("completed", "failed", "cancelled", "canceled", "interrupted", "declined", "expired")
+T3_TOOL_TYPES = ("command_execution", "dynamic_tool", "file_change", "file_search", "web_search", "subagent")
+T3_DONE_ITEM = "__done__"
+
+
+def t3_turn_of(run_id):
+    """The turn a T3 run is: its ``:ordinal:<n>`` suffix (1 when absent)."""
+    match = re.search(r":ordinal:(\d+)\Z", run_id or "")
+    return max(1, int(match.group(1))) if match else 1
+
+
+def read_t3_items(path, thread_id, since, limit=T3_ITEMS_PAGE):
+    """A T3 thread's top-level activity items changed since ``since`` (or still open), oldest first; read-only.
+
+    Returns None when the state database is missing or cannot be read (another machine's T3 Server, a schema change):
+    the caller then falls back to the thread's messages. Nothing is ever written to T3's database.
+    """
+    if not path or not os.path.isfile(path):
+        return None
+    try:
+        db = sqlite3.connect(pathlib.Path(path).as_uri() + "?mode=ro", uri=True, timeout=2, check_same_thread=False)
+        try:
+            rows = db.execute(T3_ITEMS_SQL, (thread_id, since or "", limit)).fetchall()
+        finally:
+            db.close()
+    except sqlite3.Error as error:
+        sys.stderr.write("t3 activity unreadable: {}\n".format(type(error).__name__))
+        return None
+    items = []
+    for item_id, run_id, ordinal, kind, status, updated_at, payload in rows:
+        try:
+            body = json.loads(payload)
+        except ValueError:
+            body = {}
+        items.append({"id": item_id, "turn": t3_turn_of(run_id), "ordinal": ordinal, "type": kind, "status": str(status or ""),
+                      "updatedAt": str(updated_at or ""), "payload": body if isinstance(body, dict) else {}})
+    return items
+
+
+def _t3_text(value, limit):
+    return clip(value, limit) if isinstance(value, str) else ""
+
+
+def _t3_tool(kind, payload):
+    """(name, input, output) of one T3 tool-like item, in the shape the phone reads native ``tool_call`` events in."""
+    title = _t3_text(payload.get("title"), 200)
+    if kind == "command_execution":
+        return "Bash", {"command": _t3_text(payload.get("input"), 2000) or title}, _t3_text(payload.get("output"), T3_OUTPUT_CHARS)
+    if kind == "file_change":
+        return "Edit", {"file_path": _t3_text(payload.get("fileName"), 500) or title}, ""
+    if kind == "file_search":
+        results = payload.get("results") if isinstance(payload.get("results"), list) else []
+        names = [r.get("fileName") for r in results if isinstance(r, dict) and isinstance(r.get("fileName"), str)]
+        return "Grep", {"pattern": _t3_text(payload.get("pattern"), 500) or title}, clip("\n".join(names), T3_OUTPUT_CHARS)
+    if kind == "web_search":
+        patterns = payload.get("patterns") if isinstance(payload.get("patterns"), list) else []
+        query = " | ".join(p for p in patterns if isinstance(p, str)) or _t3_text(payload.get("query"), 500) or title
+        return "WebSearch", {"query": clip(query, 500)}, ""
+    if kind == "subagent":
+        return "Agent", {"description": title or "subagent", "prompt": _t3_text(payload.get("prompt"), 500)}, \
+            _t3_text(payload.get("result"), T3_OUTPUT_CHARS) or _t3_text(payload.get("progress"), 500)
+    # dynamic_tool: an MCP or provider tool, its input as given (clipped when large).
+    name = _t3_text(payload.get("toolName"), 80) or title or "tool"
+    raw = payload.get("input")
+    encoded = json.dumps(raw, ensure_ascii=False) if raw is not None else ""
+    tool_input = raw if isinstance(raw, dict) and len(encoded) <= 2000 else clip(encoded, 2000)
+    output = payload.get("output")
+    if isinstance(output, dict):
+        output = output.get("content") if isinstance(output.get("content"), str) else json.dumps(output, ensure_ascii=False)
+    return name, tool_input, _t3_text(output, T3_OUTPUT_CHARS)
+
+
+def t3_item_events(item, state):
+    """The ``delegate_events`` one T3 activity item adds since it was last mirrored, and its new mirror state.
+
+    ``state`` is ``{"phase": "" | "open" | "called" | "closed", "text": <chars already sent>}``. Text items (thinking,
+    the agent's message) send only the text added since; a tool sends ``tool_call`` when first seen and ``tool_result``
+    once it ends; the first user message is the prompt; an error item is sent once. Everything else is not mirrored.
+    """
+    kind, status, payload, item_id = item["type"], item["status"], item["payload"], clip(item["id"], 200)
+    phase, sent = state.get("phase", ""), int(state.get("text", 0) or 0)
+    closed = status in T3_CLOSED
+    out = []
+    if kind in ("reasoning", "assistant_message"):
+        text = payload.get("text") if isinstance(payload.get("text"), str) else ""
+        if len(text) > sent:
+            out.append(("reasoning" if kind == "reasoning" else "text_delta", {"text": text[sent:sent + T3_TEXT_CHUNK], "itemId": item_id}))
+            sent = len(text)
+        phase = "closed" if closed else "open"
+    elif kind == "user_message":
+        if not phase:
+            text = _t3_text(payload.get("text"), T3_TEXT_CHUNK).strip()
+            if text:
+                out.append(("user_message", {"text": text, "itemId": item_id}))
+            phase = "closed"
+    elif kind in T3_TOOL_TYPES:
+        name, tool_input, output = _t3_tool(kind, payload)
+        if not phase:
+            out.append(("tool_call", {"id": item_id, "name": name, "input": tool_input}))
+            phase = "called"
+        if closed and phase != "closed":
+            out.append(("tool_result", {"id": item_id, "output": output, "isError": status == "failed"}))
+            phase = "closed"
+    elif kind == "error":
+        if not phase:
+            failure = payload.get("failure") if isinstance(payload.get("failure"), dict) else {}
+            out.append(("error", {"code": _t3_text(failure.get("class"), 60) or "error",
+                                  "message": _t3_text(failure.get("message"), 1000) or _t3_text(payload.get("title"), 1000)}))
+            phase = "closed"
+    return out, {"phase": phase, "text": sent}
+
+
+def t3_message_events(answer, seen):
+    """Fallback without T3's state database: each new assistant message of a ``thread show`` answer as (key, turn, event)."""
+    messages = answer.get("messages") if isinstance(answer, dict) and isinstance(answer.get("messages"), list) else []
+    out = []
+    for message in messages:
+        if not isinstance(message, dict) or message.get("role") != "assistant" or not isinstance(message.get("text"), str):
+            continue
+        text = message["text"].strip()
+        run_id = message.get("runId") if isinstance(message.get("runId"), str) else ""
+        if not text:
+            continue
+        key = "msg:" + hashlib.sha256((run_id + "\n" + text).encode("utf-8")).hexdigest()[:24]
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append((key, t3_turn_of(run_id), ("text_delta", {"text": clip(text, T3_TEXT_CHUNK), "itemId": key})))
+    return out
 
 
 def _thread_id_of(value):
@@ -1540,6 +1696,11 @@ class DelegateStore:
         self.db.execute("CREATE TABLE IF NOT EXISTS adopted_sessions (source TEXT NOT NULL, source_session_id TEXT NOT NULL,"
                         " task_id TEXT NOT NULL UNIQUE, title TEXT NOT NULL DEFAULT '', cwd TEXT NOT NULL DEFAULT '',"
                         " imported_messages INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, PRIMARY KEY (source, source_session_id))")
+        # A T3-backed run's activity mirrored into delegate_events: what each T3 item has sent so far, and the newest
+        # item time read (the next read starts there).
+        self.db.execute("CREATE TABLE IF NOT EXISTS t3_mirror (task_id TEXT NOT NULL, item_id TEXT NOT NULL, phase TEXT NOT NULL,"
+                        " text_len INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (task_id, item_id))")
+        self.db.execute("CREATE TABLE IF NOT EXISTS t3_mirror_marks (task_id TEXT PRIMARY KEY, watermark TEXT NOT NULL DEFAULT '')")
         # An adopted run's conversation as the owner sees it: the imported messages (turn 0), then each turn's own message.
         self.db.execute("CREATE TABLE IF NOT EXISTS session_messages (task_id TEXT NOT NULL, seq INTEGER NOT NULL, turn INTEGER NOT NULL,"
                         " role TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL, origin TEXT NOT NULL, PRIMARY KEY (task_id, seq))")
@@ -1559,6 +1720,8 @@ class DelegateStore:
                 self.db.execute("DELETE FROM delegate_events WHERE task_id = ?", (task_id,))
                 self.db.execute("DELETE FROM adopted_sessions WHERE task_id = ?", (task_id,))
                 self.db.execute("DELETE FROM session_messages WHERE task_id = ?", (task_id,))
+                self.db.execute("DELETE FROM t3_mirror WHERE task_id = ?", (task_id,))
+                self.db.execute("DELETE FROM t3_mirror_marks WHERE task_id = ?", (task_id,))
                 try:
                     os.unlink(log_path)
                 except OSError:
@@ -1617,6 +1780,29 @@ class DelegateStore:
             rows = self.db.execute("SELECT seq, turn, kind, data, created_at FROM delegate_events WHERE task_id = ? AND seq > ?"
                                    " ORDER BY seq LIMIT ?", (task_id, after, limit)).fetchall()
         return [{"seq": seq, "turn": turn, "kind": kind, "data": json.loads(data), "at": at} for seq, turn, kind, data, at in rows]
+
+    def t3_mirror(self, task_id):
+        """{item_id: {"phase", "text"}} of one T3-backed run, and its watermark."""
+        with self.lock:
+            rows = self.db.execute("SELECT item_id, phase, text_len FROM t3_mirror WHERE task_id = ?", (task_id,)).fetchall()
+            mark = self.db.execute("SELECT watermark FROM t3_mirror_marks WHERE task_id = ?", (task_id,)).fetchone()
+        return {item: {"phase": phase, "text": text} for item, phase, text in rows}, (mark[0] if mark else "")
+
+    def set_t3_mirror(self, task_id, changes, watermark=None):
+        with self.lock:
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                for item_id, state in changes.items():
+                    self.db.execute("INSERT INTO t3_mirror (task_id, item_id, phase, text_len) VALUES (?, ?, ?, ?)"
+                                    " ON CONFLICT (task_id, item_id) DO UPDATE SET phase = excluded.phase, text_len = excluded.text_len",
+                                    (task_id, item_id, state["phase"], int(state["text"])))
+                if watermark is not None:
+                    self.db.execute("INSERT INTO t3_mirror_marks (task_id, watermark) VALUES (?, ?)"
+                                    " ON CONFLICT (task_id) DO UPDATE SET watermark = excluded.watermark", (task_id, watermark))
+                self.db.execute("COMMIT")
+            except BaseException:
+                self.db.execute("ROLLBACK")
+                raise
 
     def get(self, task_id):
         with self.lock:
@@ -1799,7 +1985,8 @@ class DelegateExecutor:
     """
 
     def __init__(self, node_id, store, queue, runners, roots, log_dir, max_running=2, clock=time.time,
-                 kill_grace=DELEGATE_KILL_GRACE, labels=(), t3=None, t3_client_impl=None, t3_poll=None, worktrees=None, health=None):
+                 kill_grace=DELEGATE_KILL_GRACE, labels=(), t3=None, t3_client_impl=None, t3_poll=None, worktrees=None, health=None,
+                 t3_state_db=None):
         if not runners and t3 is None:
             raise BridgeError("RUNNERS_REQUIRED")
         if runners and not roots:
@@ -1819,6 +2006,9 @@ class DelegateExecutor:
         self.t3 = t3
         self.t3_client = t3_client_impl if t3_client_impl is not None else t3_client(t3)
         self.t3_poll = t3_poll if t3_poll is not None else (t3["pollSeconds"] if t3 else 5.0)
+        # T3's own activity store (read-only), mirrored into delegate_events so a T3 run streams like a native one.
+        self.t3_state_db = t3_state_db if t3_state_db is not None else t3_state_db_path(t3)
+        self.t3_sync_lock = threading.Lock()
         self.worktrees = worktrees
         # Provider health fed by every finished run (auth / rate-limit marks with a TTL, cleared by the next clean run).
         self.health = health if health is not None else (native.ProviderHealth(clock=clock) if native is not None else None)
@@ -2062,7 +2252,51 @@ class DelegateExecutor:
                              finished_at=now, elapsed_ms=max(0, now - (row["started_at"] or now)), remote_status=status):
             if status in ("completed", "failed"):
                 self._record_health(row["provider"], status, native.classify_error(summary, "") if status == "failed" and native else "")
+            self._sync_t3_safely(task_id)  # The last activity, then the run's done, before the result event.
             self.emit(task_id)
+
+    def _sync_t3_safely(self, task_id, answer=None):
+        try:
+            self.sync_t3(task_id, answer)
+        except Exception as error:  # Mirroring is best effort: it never stops following or closing the run.
+            sys.stderr.write("delegate t3 mirror {}: {}\n".format(task_id, type(error).__name__))
+
+    def sync_t3(self, task_id, answer=None):
+        """Mirror a T3-backed run's thread activity into ``delegate_events`` (only what changed), so ``delegate.events``
+        streams it exactly like a native run's: thinking, the agent's text, commands, file changes, tools, subagents,
+        errors, and the run's ``done`` once it closed. Without T3's state database (another machine's T3 Server) the
+        thread's assistant messages from ``answer`` (a ``thread show``) are mirrored instead."""
+        row = self.store.get(task_id)
+        if row is None or row["backend"] != "t3":
+            return
+        with self.t3_sync_lock:
+            row = self.store.get(task_id)
+            states, watermark = self.store.t3_mirror(task_id)
+            changes = {}
+            items = read_t3_items(self.t3_state_db, row["remote_thread_id"], watermark) if row["remote_thread_id"] else None
+            if items is not None:
+                newest = watermark
+                for item in items:
+                    before = states.get(item["id"], {"phase": "", "text": 0})
+                    events, after = t3_item_events(item, before)
+                    for kind, data in events:
+                        self._event(task_id, item["turn"], kind, data)
+                    if after != before:
+                        changes[item["id"]] = states[item["id"]] = after
+                    newest = max(newest, item["updatedAt"])
+                if changes or newest != watermark:
+                    self.store.set_t3_mirror(task_id, changes, newest)
+                    changes = {}
+            elif answer is not None:
+                for key, turn, (kind, data) in t3_message_events(answer, set(states)):
+                    self._event(task_id, turn, kind, data)
+                    changes[key] = states[key] = {"phase": "closed", "text": len(data["text"])}
+            if row["status"] != "running" and T3_DONE_ITEM not in states:
+                self._event(task_id, max(1, row["turns"] or 1), "done", {"status": row["status"], "summary": clip(row["summary"], T3_SUMMARY_CHARS),
+                                                                       "turn": max(1, row["turns"] or 1)})
+                changes[T3_DONE_ITEM] = {"phase": "closed", "text": 0}
+            if changes:
+                self.store.set_t3_mirror(task_id, changes)
 
     def watch_t3(self, task_id, plan, wake, resumed):
         try:
@@ -2118,6 +2352,7 @@ class DelegateExecutor:
                     self._finish_t3(task_id, "failed", "T3_UNREACHABLE: " + error.code)
                     return
                 answer = None
+            self._sync_t3_safely(task_id, answer)
             if answer is not None:
                 state, summary = t3_progress(answer, seen_running)
                 if state in ("completed", "failed", "cancelled"):
@@ -2916,6 +3151,7 @@ class DelegateExecutor:
         """Events after ``after`` (waiting up to ``wait_ms`` for the first one while the run is open), within one answer's size."""
         deadline = time.monotonic() + wait_ms / 1000.0
         while True:
+            self._sync_t3_safely(task_id)  # A T3-backed run: its newest thread activity first (no-op otherwise).
             rows = self.store.events(task_id, after, limit)
             row = self.store.get(task_id)
             if rows or row is None or row["status"] != "running" or time.monotonic() >= deadline:
@@ -2941,8 +3177,8 @@ class DelegateExecutor:
         for value, low, high in ((after, 0, 10 ** 9), (limit, 1, DELEGATE_EVENTS_PAGE), (wait_ms, 0, DELEGATE_EVENTS_WAIT_MS)):
             if not isinstance(value, int) or isinstance(value, bool) or not low <= value <= high:
                 raise BridgeError("INPUT_INVALID")
-        if row["backend"] != "native":
-            raise BridgeError("DELEGATE_NOT_NATIVE", 409)
+        if row["backend"] not in ("native", "t3"):
+            raise BridgeError("DELEGATE_NOT_NATIVE", 409)  # A plain CLI run records no steps; its status carries the output tail.
         return self.read_events(row["task_id"], after, limit, wait_ms)
 
     def cleanup(self, task_input):
@@ -3746,7 +3982,7 @@ class Node:
                 "signature": signature(self.secret, timestamp, RESPONSE_METHOD, raw_path, payload.encode("utf-8"))}
 
     def delegate_stream_open(self, headers, raw_path):
-        """Check one server-sent-events subscription to a native run's events; returns (taskId, after)."""
+        """Check one server-sent-events subscription to a native or T3-backed run's events; returns (taskId, after)."""
         if self.delegate is None or "delegate.events" not in self.tasks:
             raise BridgeError("TASK_NOT_ALLOWED", 403)
         self.check(headers, "GET", raw_path, b"")
@@ -3756,7 +3992,7 @@ class Node:
         row = self.delegate.store.get(match.group(1))
         if row is None:
             raise BridgeError("DELEGATE_UNKNOWN", 404)
-        if row["backend"] != "native":
+        if row["backend"] not in ("native", "t3"):
             raise BridgeError("DELEGATE_NOT_NATIVE", 409)
         return match.group(1), int(match.group(2))
 
@@ -3910,7 +4146,7 @@ def build_parser():
                             "comma-separated from: " + ", ".join(SESSION_SOURCES) + " (default none)")
     serve.add_argument("--claude-projects-dir", help="Claude Code transcripts for --session-sources claude (default ~/.claude/projects)")
     serve.add_argument("--codex-sessions-dir", help="Codex rollouts for --session-sources codex (default ~/.codex/sessions)")
-    serve.add_argument("--t3-state-db", help="T3 Code state database for --session-sources t3, opened read-only (default ~/.t3/userdata/statev2.sqlite)")
+    serve.add_argument("--t3-state-db", help="T3 Code state database for --session-sources t3 and for mirroring T3-backed delegated runs' activity, opened read-only (default ~/.t3/userdata/statev2.sqlite)")
     serve.add_argument("--node-label", default="", help="this Mac's name in session rows (default the node ID)")
     serve.add_argument("--delegate-max-running", type=int, default=2, help="delegated agent runs allowed at once (default 2)")
     serve.add_argument("--delegate-worktrees-root",
@@ -4086,7 +4322,8 @@ def main(argv=None):
             delegate = DelegateExecutor(args.node_id, DelegateStore(os.path.join(args.state_dir, "delegate.sqlite3")), queue,
                                         runners, parse_roots(args.allowed_roots),
                                         os.path.join(args.state_dir, "delegate-logs"), args.delegate_max_running, labels=labels,
-                                        t3=load_t3_config(args.delegate_t3_file), worktrees=worktrees)
+                                        t3=load_t3_config(args.delegate_t3_file), worktrees=worktrees,
+                                        t3_state_db=args.t3_state_db)
         source_names = [n.strip() for n in args.session_sources.split(",") if n.strip()]
         if any(n not in SESSION_SOURCES for n in source_names) or len(set(source_names)) != len(source_names):
             raise BridgeError("SESSION_SOURCES_INVALID")

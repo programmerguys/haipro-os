@@ -31,7 +31,11 @@ const copy = {
     steer: 'Also add a dark-mode toggle to the header, defaulting to the system setting.',
     file: 'Edit src/settings/Header.tsx', fileDetail: 'src/settings/Header.tsx\nsrc/settings/theme.ts',
     live: 'Adding the dark-mode toggle', liveDetail: 'Adding the dark-mode toggle to the header. It reads the system setting first, then',
-    chat: 'Mac mini is reworking the settings page; I’ll tell you when the PR is up.'},
+    chat: 'Mac mini is reworking the settings page; I’ll tell you when the PR is up.',
+    longPrompt: 'Confirm CI is green and merge PR #63 (branch feat/sessions-read-no-truncation). Then update the Mac bridge from main: back up the installed '
+      + 'haipro-node-bridge.py, copy the new one in, restart the LaunchAgent and check the log for errors. After that, build the release APKs, sign them with '
+      + 'the OTA key, publish the manifest and push it to the Pixel 9; wait for its report, then verify on the phone that a long Task opens on its live steps '
+      + 'and that nothing in the header or the sidebar moved.'},
   zh: {projects: ['结账页改版', '文档站', '夜间数据任务'], summaries: ['Mac mini 上测试全绿，PR 待评审', '搜索索引已重建', ''],
     runs: ['重做设置页', '依赖审计', '修复不稳定测试'], local: '规划周末出行',
     prompt: '重做设置页：按主题给开关分组，保持现有配色，并确保页面仍能通过无障碍检查。',
@@ -41,7 +45,10 @@ const copy = {
     steer: '顺便在顶栏加一个深色模式开关，默认跟随系统。',
     file: 'Edit src/settings/Header.tsx', fileDetail: 'src/settings/Header.tsx\nsrc/settings/theme.ts',
     live: '正在添加深色模式开关', liveDetail: '正在把深色模式开关加到顶栏。先读取系统设置，然后',
-    chat: 'Mac mini 正在重做设置页，PR 提好后我告诉你。'},
+    chat: 'Mac mini 正在重做设置页，PR 提好后我告诉你。',
+    longPrompt: '确认 PR #63（分支 feat/sessions-read-no-truncation）CI 全绿后合入。然后从 main 更新 Mac 上的 bridge：先备份已安装的 haipro-node-bridge.py，'
+      + '拷入新版本，重启 LaunchAgent，并检查日志没有报错。接着构建 release APK，用 OTA 密钥签名，发布 manifest 并推送到 Pixel 9；等它回报后，在手机上确认'
+      + '打开一个长指令的任务时第一眼就能看到实时执行块，顶栏和侧边栏都没有变化。'},
 };
 
 const run = (n: number, fields: Record<string, unknown>): Delegation => parseDelegation({taskId: `dg_${String(n).padStart(8, '0')}c0ffee`,
@@ -84,13 +91,13 @@ export function ProjectShot({language, theme}: {language: SampleLanguage; theme:
       projects={{list: projects, computers: roster, initialCreate: create}}
       actions={{openMainChat: noop, openProject: noop, createProject: async () => projects[0], openSettings: noop, openPanels: noop, openPlugins: noop, close: noop}}/>
   </View>;
-  const conversation = (testID: string, sheet: boolean) => <View testID={testID} style={[styles.phone, {height: PHONE.height}]}>
+  const conversation = (testID: string, sheet: boolean, sheetView: TaskRunView = view) => <View testID={testID} style={[styles.phone, {height: PHONE.height}]}>
     <View style={styles.titleRow}><Text style={[chatType.bodyXlMedium(), styles.primary]}>TAKU</Text></View>
     <TopTaskStrip tasks={strip} language={language} now={NOW} top={chatMetrics.header} onOpen={noop}/>
     <View style={[styles.conversation, {paddingTop: chatMetrics.header + TOP_STRIP_HEIGHT + 12}]}>
       <AssistantBubble><Text style={[chatType.bodyLg(language === 'zh'), styles.primary]}>{text.chat}</Text></AssistantBubble>
     </View>
-    {sheet && <TaskRunSheet task={strip[1]} view={view} language={language} now={NOW} hostHeight={PHONE.height} bottomInset={16}
+    {sheet && <TaskRunSheet task={strip[1]} view={sheetView} language={language} now={NOW} hostHeight={PHONE.height} bottomInset={16}
       onSteer={async () => {}} onStop={async () => {}} onClose={noop} initialExpanded={['b3']}/>}
   </View>;
   return <ScrollView style={styles.page} contentContainerStyle={styles.stream}>
@@ -98,6 +105,10 @@ export function ProjectShot({language, theme}: {language: SampleLanguage; theme:
     <Section title="v2.0 · New project (+): name, glyph, default computer, working directory">{sidebar('shot-new-project', true)}</Section>
     <Section title="v2.0 · Task strip under the title">{conversation('shot-task-strip', false)}</Section>
     <Section title="v2.0 · Task run sheet: prompt block, run blocks, steer block, live block">{conversation('shot-task-sheet', true)}</Section>
+    <Section title="v2.0 · Task run sheet: a long prompt folds to four lines; nothing recorded yet, waiting for output">
+      {conversation('shot-task-sheet-long', true, {prompt: text.longPrompt, blocks: []})}</Section>
+    <Section title="v2.0 · Task run sheet: a long prompt folded above the live steps">
+      {conversation('shot-task-sheet-long-live', true, {...view, prompt: text.longPrompt})}</Section>
   </ScrollView>;
 }
 

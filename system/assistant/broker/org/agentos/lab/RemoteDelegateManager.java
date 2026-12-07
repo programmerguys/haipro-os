@@ -896,6 +896,17 @@ final class RemoteDelegateManager {
     }
 
     /**
+     * A run whose steps the machine records: a native run (its stream parsed live) or a T3-backed run (the machine
+     * mirrors the T3 thread's activity into the same events). A plain CLI run records none ({@code DELEGATE_NOT_NATIVE});
+     * any other record (an older one that kept {@code auto}) is asked for, and the machine, which knows, answers.
+     */
+    private JSONObject streamedRow(String taskId) throws Exception {
+        JSONObject row = requireRow(taskId);
+        if ("cli".equals(row.optString("backend", "cli"))) throw new IllegalStateException("DELEGATE_NOT_NATIVE");
+        return row;
+    }
+
+    /**
      * `delegate/send`: the next turn of a finished native run, in the same provider session on the same machine (and
      * worktree). The machine dedupes by turn number; {@code requestId} makes a retried call here return the first
      * answer without a second call (the same ID with a different prompt is refused). A run that is still open refuses
@@ -989,14 +1000,14 @@ final class RemoteDelegateManager {
     }
 
     /**
-     * `delegate/events`: a native run's structured progress after {@code afterSeq} (text, tool calls, status, errors, and
+     * `delegate/events`: a native or T3-backed run's structured progress after {@code afterSeq} (text, tool calls, status, errors, and
      * each turn's {@code done}), waiting up to {@code waitMs} for the first new one. A {@code done} of the current turn
      * closes the phone's record at once (same rules as the result event). {@code cursorReset} says the cursor was past
      * the machine's newest event (a restored phone, a reused ID): read again from 0.
      */
     JSONObject events(JSONObject spec) throws Exception {
         WorkItemStore.only(spec, Set.of("taskId", "afterSeq", "waitMs", "limit"));
-        JSONObject row = nativeRow(spec.optString("taskId"));
+        JSONObject row = streamedRow(spec.optString("taskId"));
         String taskId = row.getString("taskId"), nodeId = row.getString("nodeId");
         int after = bounded(spec, "afterSeq", 0, 0, 1_000_000_000, "DELEGATE_FIELD_INVALID");
         int waitMs = bounded(spec, "waitMs", 0, 0, MAX_EVENTS_WAIT_MS, "DELEGATE_FIELD_INVALID");

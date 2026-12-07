@@ -18,7 +18,7 @@ const calls: TaskRunCalls = {
   readTranscript: session => sessionClient().read(session),
 };
 
-const idle: TaskRunSnapshot = {view: {prompt: '', blocks: []}, status: 'done', loading: false, failed: false, canSteer: false};
+const idle: TaskRunSnapshot = {view: {prompt: '', blocks: []}, status: 'done', loading: false, failed: false, waiting: false, canSteer: false};
 const noFeed = {subscribe: () => () => {}, snapshot: () => idle};
 
 /** One feed per opened Task; null closes it. */
