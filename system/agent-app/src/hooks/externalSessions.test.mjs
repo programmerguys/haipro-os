@@ -31,15 +31,13 @@ test('the client speaks the delegates gateway: sessions_list, sessions_read, ado
   });
   assert.deepEqual((await client.list()).map(row => row.key), ['mac-mini/codex/cx-1']);
   assert.equal((await client.read(session)).messages.length, 2);
-  assert.deepEqual(await client.adopt(session, 'Turn it on'), {taskId: TASK, card: null});
+  assert.deepEqual(await client.adopt(session, 'Turn it on'), {taskId: TASK, card: null, alreadyAdopted: false});
   await client.send(TASK, 'And run it again');
-  await client.list(true);
   assert.deepEqual(calls, [
     ['sessions_list', {limit: 30}],
-    ['sessions_read', {nodeId: 'mac-mini', provider: 'codex', sessionId: 'cx-1', limit: 50}],
-    ['adopt', {nodeId: 'mac-mini', provider: 'codex', sessionId: 'cx-1', text: 'Turn it on'}],
-    ['send', {taskId: TASK, text: 'And run it again'}],
-    ['sessions_list', {limit: 30, refresh: true}],
+    ['sessions_read', {nodeId: 'mac-mini', source: 'codex', sessionId: 'cx-1', limit: 50}],
+    ['adopt', {nodeId: 'mac-mini', source: 'codex', sourceSessionId: 'cx-1', prompt: 'Turn it on'}],
+    ['send', {taskId: TASK, prompt: 'And run it again'}],
   ]);
 });
 
@@ -53,7 +51,7 @@ test('an older broker (no such operation) becomes SessionsUnsupported; an adopt 
   await assert.rejects(odd.client.read(session), error => error.code === 'GATEWAY_UNAVAILABLE', 'other errors pass through');
 });
 
-test('the feed reads the phone’s record, then asks the computers; an older broker leaves it empty for good', async () => {
+test('the feed reads remote sessions once on start; an older broker leaves it empty for good', async () => {
   const rows = {sessions: [{nodeId: 'mac-mini', source: 't3', sessionId: 's1'}]};
   const {calls, client} = gateway({sessions_list: rows});
   const feed = new ExternalSessionFeed(client);
@@ -61,11 +59,11 @@ test('the feed reads the phone’s record, then asks the computers; an older bro
   feed.subscribe(() => heard++);
   const stop = feed.start();
   await flush(); await flush();
-  assert.deepEqual(calls.map(([, args]) => args.refresh ?? false), [false, true]);
+  assert.deepEqual(calls, [['sessions_list', {limit: 30}]]);
   assert.equal(feed.snapshot().sessions.length, 1);
   feed.markAdopted('mac-mini/t3/s1', TASK);
   assert.equal(feed.snapshot().adoptedHere.get('mac-mini/t3/s1'), TASK);
-  assert.ok(heard >= 3);
+  assert.ok(heard >= 2);
   stop();
   const old = new ExternalSessionFeed(gateway({sessions_list: gatewayError('UNSUPPORTED_DELEGATE_OPERATION')}).client);
   old.start();
@@ -100,10 +98,24 @@ test('sending in an imported conversation adopts it: banner phase goes imported 
   // Later messages go to the HaiPro Task.
   assert.equal(await conversation.send('Run it again'), true);
   assert.deepEqual(calls.filter(([op]) => op === 'adopt' || op === 'send'), [
-    ['adopt', {nodeId: 'mac-mini', provider: 'codex', sessionId: 'cx-1', text: 'Turn it on'}],
-    ['send', {taskId: TASK, text: 'Run it again'}],
+    ['adopt', {nodeId: 'mac-mini', source: 'codex', sourceSessionId: 'cx-1', prompt: 'Turn it on'}],
+    ['send', {taskId: TASK, prompt: 'Run it again'}],
   ]);
   assert.deepEqual(phases.filter((phase, i) => phase !== phases[i - 1]), ['imported', 'adopting', 'native']);
+});
+
+test('when the bridge says alreadyAdopted, the conversation switches to native and forwards the message via send', async () => {
+  const {calls, client} = gateway({
+    adopt: {taskId: TASK, alreadyAdopted: true},
+    send: {taskId: TASK, status: 'running'},
+  });
+  const conversation = new ImportedConversation(session, client);
+  assert.equal(await conversation.send('Follow up'), true);
+  assert.deepEqual([conversation.snapshot().phase, conversation.snapshot().taskId, conversation.snapshot().outgoing[0].status], ['native', TASK, 'sent']);
+  assert.deepEqual(calls, [
+    ['adopt', {nodeId: 'mac-mini', source: 'codex', sourceSessionId: 'cx-1', prompt: 'Follow up'}],
+    ['send', {taskId: TASK, prompt: 'Follow up'}],
+  ]);
 });
 
 test('a failed takeover hands the message back; an older broker keeps the history readable and says so', async () => {

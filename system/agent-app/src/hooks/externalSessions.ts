@@ -31,10 +31,10 @@ export const SESSION_LIST_LIMIT = 30;
 export const SESSION_READ_LIMIT = 50;
 
 export interface ExternalSessionClient {
-  list(refresh?: boolean): Promise<ExternalSession[]>;
+  list(): Promise<ExternalSession[]>;
   read(session: Pick<ExternalSession, 'nodeId' | 'source' | 'sessionId'>): Promise<ImportedTranscript>;
   /** Takes the conversation over with its first new message; resolves to the HaiPro Task it became. */
-  adopt(session: Pick<ExternalSession, 'nodeId' | 'source' | 'sessionId'>, text: string): Promise<{taskId: string; card: Delegation | null}>;
+  adopt(session: Pick<ExternalSession, 'nodeId' | 'source' | 'sessionId'>, text: string): Promise<{taskId: string; card: Delegation | null; alreadyAdopted: boolean}>;
   /** A later message to an adopted conversation's Task. */
   send(taskId: string, text: string): Promise<void>;
 }
@@ -48,16 +48,16 @@ export function externalSessionClient(call: DelegateCall): ExternalSessionClient
     }
   };
   return {
-    list: async (refresh = false) => parseSessionList(await ask('sessions_list', {limit: SESSION_LIST_LIMIT, ...(refresh ? {refresh: true} : {})})),
-    read: async session => parseTranscript(await ask('sessions_read', {nodeId: session.nodeId, provider: session.source, sessionId: session.sessionId,
+    list: async () => parseSessionList(await ask('sessions_list', {limit: SESSION_LIST_LIMIT})),
+    read: async session => parseTranscript(await ask('sessions_read', {nodeId: session.nodeId, source: session.source, sessionId: session.sessionId,
       limit: SESSION_READ_LIMIT})),
     adopt: async (session, text) => {
-      const adoption = parseAdoption(await ask('adopt', {nodeId: session.nodeId, provider: session.source, sessionId: session.sessionId, text}));
+      const adoption = parseAdoption(await ask('adopt', {nodeId: session.nodeId, source: session.source, sourceSessionId: session.sessionId, prompt: text}));
       if (!adoption) throw new AdoptionRejected();
       return adoption;
     },
     send: async (taskId, text) => {
-      const answer = await ask('send', {taskId, text});
+      const answer = await ask('send', {taskId, prompt: text});
       if (answer !== null && typeof answer === 'object' && (answer as {accepted?: unknown}).accepted === false) throw new AdoptionRejected();
     },
   };
@@ -74,7 +74,7 @@ export interface ExternalSessionSnapshot {
 export const emptyExternalSessions: ExternalSessionSnapshot = {sessions: [], adoptedHere: new Map(), supported: true};
 
 /**
- * The imported rows for the sidebar: read when it opens (the phone's record), then once more asking the computers.
+ * The imported rows for the sidebar: read from the connected computers when the sidebar opens.
  * A failed read keeps the last good list; an unsupported broker empties it for good.
  */
 export class ExternalSessionFeed {
@@ -97,14 +97,14 @@ export class ExternalSessionFeed {
 
   start(): () => void {
     const generation = ++this.generation;
-    if (this.client && this.value.supported) void this.read(generation, false).then(() => this.read(generation, true));
+    if (this.client && this.value.supported) void this.read(generation);
     return () => { if (generation === this.generation) this.generation++; };
   }
 
-  private async read(generation: number, refresh: boolean): Promise<void> {
+  private async read(generation: number): Promise<void> {
     if (!this.client || !this.value.supported || generation !== this.generation) return;
     try {
-      const sessions = await this.client.list(refresh);
+      const sessions = await this.client.list();
       if (generation === this.generation) this.publish({...this.value, sessions});
     } catch (problem) {
       if (problem instanceof SessionsUnsupported) this.publish({...this.value, sessions: [], supported: false});

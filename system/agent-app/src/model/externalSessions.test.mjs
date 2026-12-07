@@ -17,6 +17,8 @@ test('a listed conversation: untrusted fields are cleaned; adopted when it says 
     adopted: false});
   assert.deepEqual(row, {key: 'mac-mini/codex/cx-1', nodeId: 'mac-mini', nodeLabel: 'Mac mini', source: 'codex', sessionId: 'cx-1', title: 'Docker  build',
     preview: '', updatedAtMs: 1_765_000_000_000, adopted: false, taskId: '', model: ''});
+  assert.equal(parseExternalSession({nodeId: 'n', provider: 'claude', id: 's', adoptedTaskId: 'dg_0123456789abcdef'}).adopted, true, 'adoptedTaskId means adopted');
+  assert.equal(parseExternalSession({nodeId: 'n', provider: 'claude', id: 's', adoptedTaskId: 'dg_0123456789abcdef'}).taskId, 'dg_0123456789abcdef');
   assert.equal(parseExternalSession({nodeId: 'n', provider: 'claude', id: 's', taskId: 'dg_0123456789abcdef'}).adopted, true, 'a Task id means adopted');
   assert.equal(parseExternalSession({nodeId: 'n', provider: 'claude', id: 's', taskId: 'nope', adopted: false}).taskId, '');
   for (const bad of [{nodeId: '../x', source: 't3', sessionId: 's'}, {nodeId: 'n', source: 'other', sessionId: 's'}, {nodeId: 'n', source: 't3', sessionId: '-rf'}, null, 'x']) {
@@ -36,19 +38,21 @@ test('the list keeps one row per conversation and leaves archived ones out', () 
 
 test('a transcript reads oldest first; unknown roles are notes; empty messages go', () => {
   const transcript = parseTranscript({title: 'T', hasMore: true, messages: [
-    {seq: 3, role: 'assistant', text: 'three'}, {seq: 1, role: 'user', text: 'one', at: 1_765_000_000}, {seq: 2, role: 'tool', text: 'two'}, {seq: 4, role: 'user', text: '   '},
+    {seq: 3, role: 'assistant', text: 'three', timestampMs: 1_765_000_005_000}, {seq: 1, role: 'user', text: 'one', at: 1_765_000_000}, {seq: 2, role: 'tool', text: 'two'}, {seq: 4, role: 'user', text: '   '},
   ]});
   assert.deepEqual(transcript.messages.map(m => [m.seq, m.role, m.text]), [[1, 'user', 'one'], [2, 'other', 'two'], [3, 'assistant', 'three']]);
   assert.equal(transcript.messages[0].atMs, 1_765_000_000_000);
+  assert.equal(transcript.messages[2].atMs, 1_765_000_005_000);
   assert.equal(transcript.hasMore, true);
   assert.deepEqual(parseTranscript('x'), {title: '', messages: [], hasMore: false});
 });
 
 test('the adopt answer names the new Task at the top or on its card; anything else is no adoption', () => {
-  assert.equal(parseAdoption({taskId: 'dg_0123456789abcdef'}).taskId, 'dg_0123456789abcdef');
+  assert.deepEqual(parseAdoption({taskId: 'dg_0123456789abcdef', alreadyAdopted: true}), {taskId: 'dg_0123456789abcdef', card: null, alreadyAdopted: true});
   const card = {taskId: 'dg_aaaabbbbccccdddd', title: 'x', nodeId: 'mac-mini', status: 'running'};
   assert.equal(parseAdoption({card}).taskId, 'dg_aaaabbbbccccdddd');
   assert.equal(parseAdoption({card}).card.status, 'running');
+  assert.equal(parseAdoption({card}).alreadyAdopted, false);
   assert.equal(parseAdoption({taskId: 'thread-1'}), null);
   assert.equal(parseAdoption(null), null);
 });

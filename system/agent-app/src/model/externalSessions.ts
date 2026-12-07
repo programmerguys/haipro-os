@@ -8,12 +8,12 @@
  * mark goes and the row is an ordinary Task.
  *
  * The gateway contract (action `delegates`, which forwards `operation` and `args` to the task service):
- *   - `sessions_list` `{limit, refresh?}` → `{sessions: [{nodeId, nodeLabel?, originSource|provider, sessionId, title,
- *     preview?, updatedAt, adopted?, taskId?, model?}], refreshErrors?}`
- *   - `sessions_read` `{nodeId, provider, sessionId, limit}` → `{title?, messages: [{seq, role, text, at?}], hasMore?}`
- *   - `adopt` `{nodeId, provider, sessionId, text}` → `{taskId, card?}`: the first message rides along and starts the
- *     HaiPro run, so a message is never sent twice or lost between the two calls.
- *   - `send` `{taskId, text}` → `{accepted?}`: every later message of an adopted conversation.
+ *   - `sessions_list` `{limit}` → `{sessions: [{nodeId, nodeLabel?, originSource|provider, sessionId, title,
+ *     preview?, updatedAtMs|updatedAt, adopted?, adoptedTaskId?, cwd?, model?}], errors?}`
+ *   - `sessions_read` `{nodeId, source, sessionId, limit}` → `{title?, messages: [{seq, role, text, timestampMs|at?}], hasMore?}`
+ *   - `adopt` `{nodeId, source, sourceSessionId, prompt}` → `{taskId, card?, alreadyAdopted?}`: the first message rides
+ *     along and starts the HaiPro run (unless `alreadyAdopted`, in which case the caller sends it with `send`).
+ *   - `send` `{taskId, prompt}` → `{taskId, status, ...}`: every later message of an adopted conversation.
  * A broker that predates these operations answers `UNSUPPORTED_DELEGATE_OPERATION`; the app then shows the imported
  * history as it is and says that taking it over needs a newer system. Every value is untrusted and parsed here, free
  * of React and native imports, so it runs in plain Node tests.
@@ -70,7 +70,7 @@ export function parseExternalSession(value: unknown): ExternalSession | null {
   const source = originSource(row.originSource ?? row.source ?? row.provider);
   const sessionId = clean(row.sessionId ?? row.id, 128);
   if (!NODE_ID.test(nodeId) || !source || !SESSION_ID.test(sessionId)) return null;
-  const taskId = clean(row.taskId, 40);
+  const taskId = clean(row.adoptedTaskId ?? row.taskId, 40);
   const adopted = row.adopted === true || TASK_ID.test(taskId);
   return {key: sessionKey(nodeId, source, sessionId), nodeId, nodeLabel: clean(row.nodeLabel, 80) || nodeId, source, sessionId,
     title: clean(row.title, 200), preview: clean(row.preview, 300), updatedAtMs: ms(row.updatedAtMs ?? row.updatedAt),
@@ -104,18 +104,18 @@ export function parseTranscript(value: unknown): ImportedTranscript {
     const seq = typeof row.seq === 'number' && Number.isInteger(row.seq) && row.seq >= 1 ? row.seq : messages.length + 1;
     if (!text) continue;
     const role: MessageRole = row.role === 'user' ? 'user' : row.role === 'assistant' || row.role === 'agent' ? 'assistant' : 'other';
-    messages.push({seq, role, text, atMs: ms(row.atMs ?? row.at)});
+    messages.push({seq, role, text, atMs: ms(row.timestampMs ?? row.atMs ?? row.at)});
   }
   messages.sort((a, b) => a.seq - b.seq);
   return {title: clean(root.title, 200), messages, hasMore: root.hasMore === true};
 }
 
-/** `adopt`'s answer: the new Task's id (top level or on its card) and the card when given; null when it names none. */
-export function parseAdoption(value: unknown): {taskId: string; card: Delegation | null} | null {
+/** `adopt`'s answer: the new Task's id (top level or on its card), the card when given, and whether it was already adopted. */
+export function parseAdoption(value: unknown): {taskId: string; card: Delegation | null; alreadyAdopted: boolean} | null {
   const root = record(value);
   const card = parseDelegation(root.card) ?? parseDelegation(root.task);
   const raw = clean(root.taskId, 40) || card?.taskId || '';
-  return TASK_ID.test(raw) ? {taskId: raw, card} : null;
+  return TASK_ID.test(raw) ? {taskId: raw, card, alreadyAdopted: root.alreadyAdopted === true} : null;
 }
 
 /**

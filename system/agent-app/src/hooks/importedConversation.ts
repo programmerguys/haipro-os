@@ -70,9 +70,15 @@ export class ImportedConversation {
     this.set({outgoing: [...this.value.outgoing, {id, text, status: 'sending'}], notice: '', returned: '', ...(adopting ? {phase: 'adopting' as const} : {})});
     try {
       if (adopting) {
-        const {taskId} = await this.client.adopt(this.session, text);
+        const {taskId, alreadyAdopted} = await this.client.adopt(this.session, text);
         this.onAdopted(this.session.key, taskId);
-        this.set({phase: 'native', taskId, outgoing: this.mark(id)});
+        if (alreadyAdopted) {
+          this.set({phase: 'native', taskId});
+          await this.client.send(taskId, text);
+          this.set({outgoing: this.mark(id)});
+        } else {
+          this.set({phase: 'native', taskId, outgoing: this.mark(id)});
+        }
       } else {
         await this.client.send(this.value.taskId, text);
         this.set({outgoing: this.mark(id)});
@@ -80,8 +86,9 @@ export class ImportedConversation {
       return true;
     } catch (problem) {
       const unsupported = problem instanceof SessionsUnsupported;
-      this.set({outgoing: this.value.outgoing.filter(item => item.id !== id), returned: text, notice: unsupported ? '' : adopting ? 'adoptFailed' : 'sendFailed',
-        ...(adopting ? {phase: unsupported ? 'unsupported' as const : 'imported' as const} : {})});
+      const stillAdopting = adopting && this.value.phase !== 'native';
+      this.set({outgoing: this.value.outgoing.filter(item => item.id !== id), returned: text, notice: unsupported ? '' : stillAdopting ? 'adoptFailed' : 'sendFailed',
+        ...(stillAdopting ? {phase: unsupported ? 'unsupported' as const : 'imported' as const} : {})});
       return false;
     }
   }
