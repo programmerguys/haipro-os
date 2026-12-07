@@ -29,6 +29,16 @@ internal object GeminiLiveProtocol {
     const val MAX_FRAME_BASE64 = (MAX_FRAME_BYTES + 2) / 3 * 4
     val FRAME_SOURCES = setOf("camera", "screen")
     const val FRAME_MIME = "image/jpeg"
+    /** Raw-params cap for every engine method but `audio.live.frame`. */
+    const val MAX_PARAMS = 32_000
+    /**
+     * Raw-params cap for `audio.live.frame`: a 256 KB JPEG in base64 ([MAX_FRAME_BASE64]) plus its other fields,
+     * still far below the 1 MB binder transaction limit. [validateFrame] keeps the 256 KB decoded cap exact.
+     */
+    const val MAX_FRAME_PARAMS = 400_000
+
+    /** The longest raw params string the engine accepts for [method]. */
+    fun maxParamsLength(method: String): Int = if (method == "audio.live.frame") MAX_FRAME_PARAMS else MAX_PARAMS
     const val MAX_INSTRUCTIONS = 8_000
     private const val MAX_TEXT = 12_000
 

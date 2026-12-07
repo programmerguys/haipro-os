@@ -1,6 +1,9 @@
 package org.agentos.agent.home
 
+import android.app.Activity
 import android.content.Intent
+import android.net.Uri
+import expo.modules.kotlin.Promise
 import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.exception.Exceptions
 import expo.modules.kotlin.functions.Queues
@@ -21,6 +24,10 @@ import org.agentos.agent.home.assistant.EngineVoiceInput
 import org.agentos.agent.home.assistant.VoiceInput
 import org.agentos.agent.home.assistant.VoiceOutcome
 import org.agentos.agent.home.assistant.VoiceState
+import org.agentos.agent.home.vision.LiveVision
+import org.agentos.agent.home.vision.LiveVisionPreviewView
+import org.agentos.agent.home.vision.ScreenVisionService
+import org.json.JSONObject
 
 class TakuVoiceModule : Module() {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -29,6 +36,10 @@ class TakuVoiceModule : Module() {
   private var chatOwner: String? = null
   private var ownedChat: ChatVoiceSession? = null
   private var liveWatcher: Job? = null
+  private var visionWatcher: Job? = null
+  private var visionCallWatcher: Job? = null
+  /** A screen share waiting on the system consent dialog: (Live Talk session, its promise). */
+  private var pendingScreen: Pair<String, Promise>? = null
 
   private val context
     get() = appContext.reactContext ?: throw Exceptions.ReactContextLost()
@@ -41,9 +52,22 @@ class TakuVoiceModule : Module() {
     throw CodedException(error.code, error.message, error)
   }
 
+  /** The camera and screen never outlive the call: any close, failure or new session ends them. */
+  private fun watchVisionCall() {
+    if (visionCallWatcher?.isActive == true) return
+    val session = AssistantSession.get(context)
+    visionCallWatcher = scope.launch {
+      session.liveState.collect { live ->
+        val vision = LiveVision.state.value
+        val owner = vision.sessionId ?: return@collect
+        if (live == null || !live.open || live.sessionId != owner || live.lifecycle == "failed") LiveVision.end(context)
+      }
+    }
+  }
+
   override fun definition() = ModuleDefinition {
     Name("TakuVoice")
-    Events("onVoice", "onLiveTalk", "onReplySpeech")
+    Events("onVoice", "onLiveTalk", "onReplySpeech", "onLiveVision")
 
     AsyncFunction("enterChat") { owner: String, threadId: String ->
       val session = chat
@@ -73,9 +97,78 @@ class TakuVoiceModule : Module() {
 
     AsyncFunction("liveState") { AssistantSession.get(context).liveSnapshotJson().toString() }.runOnQueue(Queues.MAIN)
     AsyncFunction("liveAction") { method: String, params: String ->
-      require(method in setOf("assistant/live-start", "assistant/live-stop", "assistant/live-toggle-mic", "assistant/live-set-mic"))
-      context.contentResolver.call(android.net.Uri.parse("content://org.agentos.agent.home-assistant"), method, params, null)?.getString("result")
+      require(method in LIVE_METHODS)
+      assistantCall(method, params)
     }.runOnQueue(Queues.MAIN)
+
+    // Live Talk's eyes. Frames go camera/screen → JPEG → the session's own Audio Engine call in
+    // this process (vision/LiveFrameChannel); JS only picks the mode and draws the native preview.
+    AsyncFunction("setVisionMode") { sessionId: String, mode: String, facing: String?, promise: Promise ->
+      val lens = facing ?: LiveVision.state.value.facing
+      if (mode !in VISION_MODES || lens !in VISION_FACINGS) {
+        promise.reject(CodedException("VISION_INVALID", "Unknown vision mode", null)); return@AsyncFunction
+      }
+      val live = AssistantSession.get(context).liveState.value
+      if (mode != "off" && (live == null || !live.open || live.sessionId != sessionId)) {
+        promise.reject(CodedException("LIVE_NOT_ACTIVE", "Start Live Talk first", null)); return@AsyncFunction
+      }
+      watchVisionCall()
+      when (mode) {
+        "off" -> { LiveVision.stop(context); promise.resolve(visionJson(backendVision(sessionId, mode, lens))) }
+        "camera" -> {
+          val backend = backendVision(sessionId, mode, lens)
+          LiveVision.startCamera(context, sessionId, lens)
+          promise.resolve(visionJson(backend))
+        }
+        else -> {
+          val activity = appContext.currentActivity
+          if (activity == null) { promise.reject(CodedException("VISION_UNAVAILABLE", "Open the conversation first", null)); return@AsyncFunction }
+          pendingScreen?.second?.reject(CodedException("VISION_REPLACED", "A newer screen request replaced this one", null))
+          pendingScreen = sessionId to promise
+          try {
+            activity.startActivityForResult(ScreenVisionService.consentIntent(context), SCREEN_CONSENT_REQUEST)
+          } catch (error: Exception) {
+            pendingScreen = null
+            promise.reject(CodedException("VISION_UNAVAILABLE", "Screen sharing is unavailable", error))
+          }
+        }
+      }
+    }.runOnQueue(Queues.MAIN)
+    OnActivityResult { _, payload ->
+      if (payload.requestCode != SCREEN_CONSENT_REQUEST) return@OnActivityResult
+      val (sessionId, promise) = pendingScreen ?: return@OnActivityResult
+      pendingScreen = null
+      val data = payload.data
+      val live = AssistantSession.get(context).liveState.value
+      when {
+        payload.resultCode != Activity.RESULT_OK || data == null ->
+          promise.reject(CodedException("SCREEN_DENIED", "Screen sharing was not allowed", null))
+        live == null || !live.open || live.sessionId != sessionId ->
+          promise.reject(CodedException("LIVE_NOT_ACTIVE", "Live Talk ended", null))
+        else -> {
+          val backend = backendVision(sessionId, "screen", LiveVision.state.value.facing)
+          LiveVision.startScreen(context, sessionId, payload.resultCode, data)
+          promise.resolve(visionJson(backend))
+        }
+      }
+    }
+    AsyncFunction("liveVisionState") { visionJson(null) }.runOnQueue(Queues.MAIN)
+    OnStartObserving("onLiveVision") {
+      visionWatcher?.cancel()
+      visionWatcher = scope.launch {
+        LiveVision.state.collect { sendEvent("onLiveVision", mapOf("json" to visionJson(null))) }
+      }
+    }
+    OnStopObserving("onLiveVision") { visionWatcher?.cancel(); visionWatcher = null }
+    View(LiveVisionPreviewView::class) {}
+
+    // Gemini Live 4 (default) or FAL (Grok Voice). Newer assistants own the choice
+    // (`assistant/live-provider`); older ones fall back to Taku Audio's own setting.
+    AsyncFunction("getLiveProvider") { liveProvider(null).toString() }
+    AsyncFunction("setLiveProvider") { provider: String ->
+      if (provider !in LIVE_PROVIDERS) throw CodedException("PROVIDER_INVALID", "Unknown Live Talk provider", null)
+      liveProvider(provider).toString()
+    }
     OnStartObserving("onLiveTalk") {
       liveWatcher?.cancel()
       liveWatcher = scope.launch {
@@ -102,14 +195,82 @@ class TakuVoiceModule : Module() {
     AsyncFunction("stopSpeech") { threadId: String, replyId: String -> chat.stopSpeech(threadId, replyId) }.runOnQueue(Queues.MAIN)
 
     OnDestroy {
+      pendingScreen?.second?.reject(CodedException("VISION_UNAVAILABLE", "The conversation closed", null))
+      pendingScreen = null
       val owner = chatOwner
       val session = ownedChat
       if (owner != null && session != null) android.os.Handler(android.os.Looper.getMainLooper()).post {
         session.leave(owner)
       }
+      LiveVision.end(appContext.reactContext)
       scope.cancel()
     }
   }
+}
+
+private const val ASSISTANT = "content://org.agentos.agent.home-assistant"
+private const val AUDIO_SETTINGS = "content://org.agentos.audio.open-access"
+private const val SCREEN_CONSENT_REQUEST = 0x7a1f
+private val LIVE_METHODS = setOf(
+  "assistant/live-start", "assistant/live-stop", "assistant/live-toggle-mic", "assistant/live-set-mic",
+  "assistant/live-set-vision", "assistant/live-provider",
+)
+private val VISION_MODES = setOf("off", "camera", "screen")
+private val VISION_FACINGS = setOf("front", "back")
+internal val LIVE_PROVIDERS = setOf("gemini-live", "fal-grok")
+internal const val DEFAULT_LIVE_PROVIDER = "gemini-live"
+
+private fun TakuVoiceModule.assistantCall(method: String, params: String): String? =
+  appContext.reactContext?.contentResolver?.call(Uri.parse(ASSISTANT), method, params, null)?.getString("result")
+
+/** The assistant's envelope for [method]: its result, or null when this assistant predates it. */
+private fun TakuVoiceModule.assistantResult(method: String, params: JSONObject): Result<JSONObject?> = runCatching {
+  val envelope = JSONObject(assistantCall(method, params.toString()) ?: "{}")
+  when {
+    envelope.optBoolean("ok") -> envelope.optJSONObject("result") ?: JSONObject()
+    envelope.optString("code") == "UNKNOWN_METHOD" -> null
+    else -> throw CodedException(envelope.optString("code", "LIVE_UNAVAILABLE"), envelope.optString("message", "Live Talk did not respond"), null)
+  }
+}
+
+/** "ok", "unsupported" (older assistant) or "failed": the assistant's view of the camera/screen. */
+private fun TakuVoiceModule.backendVision(sessionId: String, mode: String, facing: String): String =
+  assistantResult("assistant/live-set-vision", JSONObject().put("sessionId", sessionId).put("mode", mode).put("facing", facing))
+    .fold({ if (it == null) "unsupported" else "ok" }, { "failed" })
+
+private fun visionJson(backend: String?): String {
+  val json = JSONObject(LiveVision.state.value.json())
+  if (backend != null) json.put("backend", backend)
+  return json.toString()
+}
+
+/** `{provider, source}` after an optional switch to [select]; source says who answered. */
+private fun TakuVoiceModule.liveProvider(select: String?): JSONObject {
+  val params = if (select == null) JSONObject() else JSONObject().put("provider", select)
+  val assistant = assistantResult("assistant/live-provider", params).getOrNull()
+  providerOf(assistant)?.let { return JSONObject().put("provider", it).put("source", "assistant") }
+  val context = appContext.reactContext ?: throw Exceptions.ReactContextLost()
+  val request = if (select == null) JSONObject().put("action", "read")
+    else JSONObject().put("action", "selectLiveProvider").put("profileId", select)
+  val settings = runCatching {
+    val bundle = context.contentResolver.call(Uri.parse(AUDIO_SETTINGS), "settings", request.toString(), null)
+    JSONObject(bundle?.getString("result") ?: "{}")
+  }.getOrNull()
+  if (settings?.optBoolean("ok") == true) {
+    val provider = providerOf(settings.optJSONObject("result")) ?: select ?: DEFAULT_LIVE_PROVIDER
+    return JSONObject().put("provider", provider).put("source", "audio")
+  }
+  if (select != null) throw CodedException(settings?.optString("code")?.ifEmpty { null } ?: "PROVIDER_UNAVAILABLE",
+    settings?.optString("message")?.ifEmpty { null } ?: "Live Talk provider could not be changed", null)
+  return JSONObject().put("provider", DEFAULT_LIVE_PROVIDER).put("source", "default")
+}
+
+/** Accepts the assistant's `{provider}` and Taku Audio's `{live: {profileId}}` shapes. */
+internal fun providerOf(result: JSONObject?): String? {
+  if (result == null) return null
+  val candidates = listOf(result.optString("provider"), result.optString("liveProvider"), result.optString("profileId"),
+    result.optJSONObject("live")?.optString("profileId").orEmpty())
+  return candidates.firstOrNull { it in LIVE_PROVIDERS }
 }
 
 internal fun ReplySpeech.snapshot(): Map<String, Any?> = mapOf(

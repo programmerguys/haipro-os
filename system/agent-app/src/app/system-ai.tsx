@@ -43,6 +43,7 @@ import { activeSources } from "../model/proactiveEvents";
 import { createEventsRepository } from "../native/proactive";
 import { AgyGeminiAccount } from "../settings/AccountSettings";
 import { useChatAppearance } from "../chat/chatTheme";
+import { engineLabel, LIVE_PROVIDERS, useLiveProvider } from "../chat/useLiveTalk";
 import { saveChatAppearance } from "../native/chatAppearance";
 import { useTakuFonts } from "../theme/useTakuFonts";
 import { AGY_MODE, accountsSummary, connectionChoices, connectionSummary, connectionWarnings, type AssistantConnection } from "../model/assistantConnection";
@@ -333,6 +334,7 @@ export default function SystemAiScreen() {
   const t = systemAiTextFor(language);
   // The chat's background (Settings.Secure taku_chat_appearance); Dark is the default.
   const chatAppearance = useChatAppearance();
+  const liveEngine = useLiveProvider();
   const permissionText = permissionTextFor(language);
   const proactiveText = proactiveTextFor(language);
   const accountText = accountTextFor(language);
@@ -674,6 +676,24 @@ export default function SystemAiScreen() {
                 trailing={chatAppearance === option ? "✓" : ""}
                 onPress={() => {
                   if (option !== chatAppearance && !saveChatAppearance(option)) ToastAndroid.show(t("appearanceFailed"), ToastAndroid.SHORT);
+                }} />)}
+            </View>
+            <View style={styles.section}>
+              <Label color={palette.ink} size={18} medium>{language === "zh" ? "实时语音通话引擎" : "Live Talk engine"}</Label>
+              <Label color={palette.sub} size={13} style={{ marginTop: 4 }}>
+                {language === "zh" ? "视频与语音通话使用的模型，下次通话生效" : "The model behind voice and video calls; applies from the next call"}
+              </Label>
+            </View>
+            <View testID="live-provider-settings" style={[styles.card, { backgroundColor: palette.card }]}>
+              {LIVE_PROVIDERS.map((option) => <Row key={option} palette={palette}
+                title={`${engineLabel(option)}${option === "gemini-live" ? (language === "zh" ? "（默认）" : " (default)") : (language === "zh" ? "（备选）" : " (fallback)")}`}
+                sub={option === "gemini-live"
+                  ? (language === "zh" ? "Google Gemini Live，可看摄像头与屏幕" : "Google Gemini Live, sees the camera and screen")
+                  : (language === "zh" ? "经 FAL 的 Grok Voice，需要 FAL Key" : "Grok Voice via FAL, needs a FAL key")}
+                issue={liveEngine.error && liveEngine.provider === option ? (language === "zh" ? "切换失败，请稍后重试" : "Could not switch, try again") : undefined}
+                trailing={liveEngine.provider === option ? "✓" : ""}
+                onPress={() => {
+                  if (!liveEngine.busy && option !== liveEngine.provider) void liveEngine.choose(option);
                 }} />)}
             </View>
             <View style={styles.section}>

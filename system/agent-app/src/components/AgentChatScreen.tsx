@@ -7,9 +7,9 @@ import {useRouter} from 'expo-router';
 import {StatusBar} from 'expo-status-bar';
 import Svg, {Defs, LinearGradient, Rect, Stop} from 'react-native-svg';
 import {VoiceEffect} from '../native/VoiceEffect';
-import {VoiceIcon} from '../chat/VoiceIcon';
 import {AssistantBubble, ComposerGlassRim, GlassRim, QuickStarts} from '../chat/ChatSurfaces';
-import {useLiveTalk} from '../chat/useLiveTalk';
+import {DEFAULT_CALL_VISION, useLiveTalk} from '../chat/useLiveTalk';
+import {LiveVisionCallSheet, PhoneHandsetIcon, requestCameraPermission} from '../chat/LiveVisionCallSheet';
 import {liveLightStyle, shouldShowLiveLight} from '../chat/liveGlow';
 import * as Haptics from 'expo-haptics';
 import {colors as baseColors, containsChinese, layout, typography, type TypeRole} from '../theme';
@@ -697,7 +697,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   // Requests the cards cannot answer in place are handled on the pending-requests page.
   const openRequests = (requestKey?: string) => router.push({pathname: '/assistant-management',
     params: {section: 'requests', ...(sessionId ? {threadId: sessionId} : {}), ...(requestKey ? {requestKey} : {})}});
-  const live = useLiveTalk(props.draftSessionId, props.loading, props.onSelectThread);
+  const live = useLiveTalk(props.draftSessionId, props.loading, props.onSelectThread, {requestCamera: requestCameraPermission});
   const pendingSubmission = props.pendingSubmission?.threadId === props.draftSessionId ? props.pendingSubmission : null;
   const viewKey = `${props.conversationKey ?? sessionId}/chat`;
   // Entering Panel editing follows the latest turn, so Taku's question and its suggestions show above
@@ -1035,6 +1035,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     : voice?.capturing ? 'listening' : 'liveReady';
   const liveDisconnected = voice?.lifecycle === 'disconnected' || voice?.lifecycle === 'failed';
   const beginLiveTalk = () => { void live.start().catch(error => onVoiceFailure(failureOf(error?.code))); };
+  // The call button opens a video call: the back camera first, flip / screen / voice only in the sheet.
+  const beginLiveCall = () => { void live.start(DEFAULT_CALL_VISION).catch(error => onVoiceFailure(failureOf(error?.code))); };
   // Live Talk learns of a missing fal key only after it tried to connect: prompt once per failed attempt.
   const falPrompted = useRef<string | null>(null);
   const falAttempt = liveFalKeyMissing && voice ? `${voice.sessionId}:${voice.generation}` : null;
@@ -1197,8 +1199,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     {!hasDraft && <Pressable testID="live-talk-start" accessibilityRole="button" accessibilityLabel={ct('liveTalk')}
       disabled={!voiceEnabled} onPress={() => {
         Keyboard.dismiss();
-        beginLiveTalk();
-      }} style={styles.composerAction}><ChromeIcon name="voice" size={18}/></Pressable>}
+        beginLiveCall();
+      }} style={styles.composerAction}><PhoneHandsetIcon size={18}/></Pressable>}
   </>;
   const hasFooter = Boolean(
     props.workspaceError || workspaces.length || proposals.length || props.session?.questions.length ||
@@ -1382,33 +1384,19 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
         <Label selectable role="caption" style={styles.errorText}>{banner.detail}</Label>
       </ScrollView>}
     </View>}
-    {voice ? <View style={[styles.livePanel, {bottom: composerBottom}]} onLayout={event => setComposerBox(event.nativeEvent.layout.height)}>
-      <View style={styles.liveTranscript}>
-        {/* Figma 297:433: speech and waveform only; connection state remains accessible. */}
-        <View accessible accessibilityLabel={ct(liveStatus)} accessibilityLiveRegion="polite">
-          <VoiceEffect kind="wave" target="live" level={liveLevel} flat={!voice.capturing} style={{width: 66, height: 28, opacity: voice.capturing ? 1 : 0.45}}/>
-        </View>
-        {!!voice.input?.text && <Text numberOfLines={2} style={[chatType.bodyMd(language === 'zh'), styles.center]}>{voice.input.text}</Text>}
-        {!!voice.output?.text && <Text numberOfLines={3} style={[chatType.bodyMd(language === 'zh'), styles.center, styles.secondary]}>{voice.output.text}</Text>}
+    {voice ? <LiveVisionCallSheet voice={voice} vision={live.vision} language={language === 'zh' ? 'zh' : 'en'} level={liveLevel}
+      statusLabel={ct(liveStatus)} bottom={composerBottom} disconnected={liveDisconnected}
+      onLayout={event => setComposerBox(event.nativeEvent.layout.height)}
+      onToggleMic={() => { void live.toggleMic().catch(error => onVoiceFailure(failureOf(error?.code))); }}
+      onHangUp={live.stop}
+      onVisionMode={mode => { void live.setVisionMode(mode).catch(() => {}); }}
+      onFlip={() => { void live.flipCamera().catch(() => {}); }}>
         {liveFalKeyMissing && <Label role="meta" style={[styles.center, styles.secondary]}>{ct('liveFalKeyMissing')}</Label>}
         {liveFalKeyMissing &&
           <Pressable testID="live-talk-add-fal-key" accessibilityRole="button" onPress={() => { openAiSetup('fal'); }}><Label role="label">{ct('addFalKey')}</Label></Pressable>}
         {liveDisconnected &&
           <Pressable testID="live-talk-reconnect" accessibilityRole="button" onPress={beginLiveTalk}><Label role="label">{ct('liveReconnect')}</Label></Pressable>}
-      </View>
-      <View style={styles.liveControls}>
-        <View style={styles.liveControlGroup}>
-          <Pressable accessibilityRole="button" accessibilityLabel="More tools" onPress={openSidebar} style={styles.liveControl}><VoiceIcon name="plusLive"/></Pressable>
-          <View accessibilityRole="button" accessibilityLabel="Video input unavailable" accessibilityState={{disabled: true}} style={[styles.liveControl, {opacity: 0.45}]}><VoiceIcon name="video"/></View>
-        </View>
-        <View style={styles.liveControlGroup}>
-          <Pressable testID="live-talk-mic" accessibilityRole="button" accessibilityLabel={ct(voice.muted ? 'liveMicResume' : 'liveMicPause')}
-            accessibilityState={{disabled: liveDisconnected, selected: !voice.muted && !liveDisconnected}} disabled={liveDisconnected}
-            onPress={() => { void live.toggleMic().catch(error => onVoiceFailure(failureOf(error?.code))); }} style={[styles.liveControl, (voice.muted || liveDisconnected) && {opacity: 0.5}]}><VoiceIcon name="micLive"/></Pressable>
-          <Pressable testID="live-talk-close" accessibilityRole="button" accessibilityLabel={ct('liveStop')} onPress={live.stop} style={[styles.liveControl, {backgroundColor: 'rgba(255,255,255,0.92)'}]}><VoiceIcon name="close"/></Pressable>
-        </View>
-      </View>
-    </View> : <>
+    </LiveVisionCallSheet> : <>
     {scrollState.showToBottom && rows.length > 0 && (
       <Pressable testID="scroll-to-bottom" accessibilityRole="button"
         accessibilityLabel={language === 'zh' ? '回到底部' : 'Scroll to bottom'}
@@ -1501,11 +1489,6 @@ function slideSidebarOut(drawer: Animated.Value, done: () => void) {
 
 const styles = themedStyles(() => StyleSheet.create({
   host: {flex: 1},
-  livePanel: {position: 'absolute', left: 16, right: 16},
-  liveTranscript: {alignItems: 'center', gap: 24, marginBottom: 24},
-  liveControls: {flexDirection: 'row', justifyContent: 'space-between'},
-  liveControlGroup: {flexDirection: 'row', gap: 16},
-  liveControl: {width: 50, height: 50, borderRadius: 25, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.08)'},
   root: {flex: 1, backgroundColor: colors.page}, flex: {flex: 1}, center: {textAlign: 'center'}, secondary: {color: colors.secondary},
   // Figma 2-1: 64 dp title row (16 dp padding around 32 dp buttons), title centred.
   header: {position: 'absolute', left: 0, right: 0, height: chatMetrics.header, paddingHorizontal: chatMetrics.side, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'},
