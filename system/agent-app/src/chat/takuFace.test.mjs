@@ -148,13 +148,15 @@ test('the sidebar says TAKU’s line in the same capsule as the title row, in pl
 test('AgentChatScreen hands one takuFace result to the title row, its bubble and the sidebar', () => {
   const source = readFileSync(new URL('../components/AgentChatScreen.tsx', import.meta.url), 'utf8');
   assert.match(source, /const takuMood = takuFace\(mainBotState, isMainChat \? avatarMood : null\);/);
-  assert.match(source, /<TakuBotAvatar state=\{mainBotState\} expression=\{takuMood\.expression\} size=\{40\} badge=\{false\}\/>/);
-  assert.match(source, /<AvatarBubble mood=\{takuMood\} /);
+  // The title row's face, its prop and its short line beside it all come from that one mood (TakuHeaderFace).
+  assert.match(source, /<TakuHeaderFace state=\{mainBotState\} mood=\{banner \? \{expression: takuMood\.expression\} : takuMood\}/);
+  const header = readFileSync(new URL('./TakuHeaderFace.tsx', import.meta.url), 'utf8');
+  assert.match(header, /<TakuBotAvatar state=\{state\} expression=\{mood\.expression\} size=\{HEADER_FACE\} badge=\{false\}/);
   // v2.0: the workspace sidebar's Single Chat row wears the same face.
   assert.match(source, /mainState=\{mainBotState\} mainMood=\{takuMood\}/);
   assert.match(source, /const takuLine = avatarLineText\(takuMood, bubbleLanguage\);/);
   // Nothing reads the raw mood for a face any more, so the two places cannot drift apart again.
   assert.doesNotMatch(source, /avatarMood\.expression|mood=\{avatarMood\}/);
-  // PR #33: the conversation still starts below the bubble while it shows.
-  assert.match(source, /AVATAR_BUBBLE_ROOM/);
+  // The line sits beside the face now: the conversation reserves no row for it.
+  assert.doesNotMatch(source, /AVATAR_BUBBLE_ROOM/);
 });

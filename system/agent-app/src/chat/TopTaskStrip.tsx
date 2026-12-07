@@ -3,7 +3,9 @@
  * supervisor conversation alike): a capsule each, scrolling sideways, open work first. Each capsule: a breathing dot
  * while it runs (amber while it waits on the owner), a tick once done; a small device mark for a computer's run
  * (`🖥①`, this phone has none); a short title; how long it has run. A tap opens the run sheet over the conversation
- * (chat/TaskRunSheet); the conversation stays where it is. With no Task the row is not drawn and takes no height.
+ * (chat/TaskRunSheet); the conversation stays where it is. Only open work (running, queued, waiting on the owner) is
+ * drawn: finished, failed and stopped Tasks live in the All Tasks sheet (chat/AllTasksSheet) behind the title row's
+ * list button. With no open Task the row is not drawn and takes no height.
  */
 import React, {useEffect, useState} from 'react';
 import {Pressable, ScrollView, StyleSheet, Text, View} from 'react-native';
@@ -13,7 +15,7 @@ import {OutcomeGlyph, PulseDot} from './DelegationCard';
 import {DeviceBadge} from './TaskGlyphs';
 import {containsChinese} from '../theme';
 import {projectsTextFor} from '../i18n/projects';
-import {shortDuration, stripDuration, stripOpen, type StripStatus, type StripTask} from '../model/projects';
+import {activeStripTasks, shortDuration, stripDuration, type StripStatus, type StripTask} from '../model/projects';
 
 type Language = 'en' | 'zh';
 
@@ -53,13 +55,14 @@ export function TopTaskStrip({tasks, language, now: fixedNow, top, onOpen}: {
   top?: number;
   onOpen: (task: StripTask) => void;
 }) {
-  const now = useClock(tasks.some(stripOpen), fixedNow);
-  if (!tasks.length) return null;
+  const open = activeStripTasks(tasks);
+  const now = useClock(open.length > 0, fixedNow);
+  if (!open.length) return null;
   const t = projectsTextFor(language);
   return <View pointerEvents="box-none" style={[styles.strip, top === undefined ? styles.inFlow : {top}]}>
     <ScrollView testID="top-task-strip" horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled"
       accessibilityLabel={t.tasksHere} contentContainerStyle={styles.content}>
-      {tasks.map(task => <TaskCapsule key={task.id} task={task} language={language} now={now} onPress={() => onOpen(task)}/>)}
+      {open.map(task => <TaskCapsule key={task.id} task={task} language={language} now={now} onPress={() => onOpen(task)}/>)}
     </ScrollView>
   </View>;
 }

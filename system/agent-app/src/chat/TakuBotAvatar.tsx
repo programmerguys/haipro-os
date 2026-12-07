@@ -1,4 +1,4 @@
-import React, {useEffect, useRef, useState} from 'react';
+import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {Animated, Easing, StyleSheet, View} from 'react-native';
 import {expressionForBotState, type AvatarExpression} from './avatarExpression';
 import {BLINK, blinkGap, FACE_POSES, MOTION, POSE_SPRING, type FacePose} from './avatarFace';
@@ -78,12 +78,18 @@ function motionFor(rig: Rig, pose: FacePose): Animated.CompositeAnimation {
  * the twelve in avatarFace) sets how the two eyes look, open and move; without it the coarse
  * [state] chooses (working looks down at the work). Expressions spring into one another, blinks
  * and the small loops run on the native driver, and all of it stops when motion is reduced or the
- * app is in the background. [badge] off drops the working / message disc (the chat's title row).
+ * app is in the background. [badge] off drops the working / message disc (the chat's title row). [gazeBias]
+ * (dp on the 80 dp face) turns the eyes toward something beside the face: the title row's prop (a book, a pen).
  */
-export function TakuBotAvatar({state, expression, size = 80, badge = true}: {state: TakuBotState; expression?: AvatarExpression; size?: number; badge?: boolean}) {
+export function TakuBotAvatar({state, expression, size = 80, badge = true, gazeBias}: {state: TakuBotState; expression?: AvatarExpression; size?: number;
+  badge?: boolean; gazeBias?: {x: number; y: number}}) {
   const moving = useMotionAllowed();
   const face = expression ?? expressionForBotState(state);
-  const pose = FACE_POSES[face];
+  const bx = gazeBias?.x ?? 0, by = gazeBias?.y ?? 0;
+  const pose = useMemo(() => {
+    const base = FACE_POSES[face];
+    return bx || by ? {...base, gaze: {x: base.gaze.x + bx, y: base.gaze.y + by}} : base;
+  }, [face, bx, by]);
   const [rig] = useState(() => rigFor(pose));
   const blinkTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 

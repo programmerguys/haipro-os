@@ -72,7 +72,8 @@ const {ProjectRow, NewProjectForm} = await import('./ProjectRows.tsx');
 const {TaskRowFrame} = await import('./TaskDevices.tsx');
 const {TopTaskStrip, TaskCapsule} = await import('./TopTaskStrip.tsx');
 const {TaskRunSheet, WorkBlockView, SteerBlockView, PromptBlock} = await import('./TaskRunSheet.tsx');
-const {parseProjectList, stripTasks} = await import('../model/projects.ts');
+const {AllTasksSheet, AllTaskRow, TaskListGlyph} = await import('./AllTasksSheet.tsx');
+const {parseProjectList, stripTasks, activeStripTasks} = await import('../model/projects.ts');
 const {parseDelegation} = await import('../model/delegation.ts');
 const {computerRoster} = await import('../model/computers.ts');
 
@@ -246,12 +247,13 @@ const runs = [
 const strip = stripTasks({delegations: runs, phone: [{id: 'p1', title: 'Plan weekend', status: 'inProgress', startedAtMs: NOW - 42_000, updatedAtMs: NOW}],
   roster: computerRoster(runs)}, NOW);
 
-test('the Task strip: one compact capsule per Task (status mark, device mark for a computer only, short title, time); empty means no row', () => {
+test('the Task strip: one compact capsule per open Task (status mark, device mark for a computer only, short title, time); empty means no row', () => {
   assert.equal(render(TopTaskStrip, {tasks: [], language: 'en', now: NOW, onOpen: noop}, true), null, 'no Task: nothing drawn, no height');
   const opened = [];
   const tree = render(TopTaskStrip, {tasks: strip, language: 'en', now: NOW, top: 100, onOpen: task => opened.push(task.id)}, true);
   const capsules = [...walk(tree)].filter(n => n.type === TaskCapsule);
-  assert.deepEqual(capsules.map(n => n.props.task.id), ['p1', 'dg_00000001abcdef', 'dg_00000002abcdef']);
+  // The finished Audit deps run is not up there: it lives in the All Tasks sheet.
+  assert.deepEqual(capsules.map(n => n.props.task.id), ['p1', 'dg_00000001abcdef']);
   const phone = expand(render(TaskCapsule, capsules[0].props));
   const mac = expand(render(TaskCapsule, capsules[1].props));
   assert.equal(byId(phone, 'strip-device-p1'), undefined, 'this phone has no device mark');
@@ -259,6 +261,71 @@ test('the Task strip: one compact capsule per Task (status mark, device mark for
   assert.match(textOf(mac), /Redesign settings.*2m/);
   capsules[1].props.onPress();
   assert.deepEqual(opened, ['dg_00000001abcdef'], 'a tap hands the Task to the host, which pulls up the run sheet');
+});
+
+test('the strip shows running, queued and waiting Tasks only; done, failed and stopped ones never stay up there', () => {
+  const at = (id, status) => ({id, origin: 'phone', title: id, prompt: '', status, startedAtMs: NOW - 60_000, endedAtMs: status === 'running' || status === 'needsYou' ? 0 : NOW});
+  const mixed = [at('run', 'running'), at('wait', 'needsYou'), at('done', 'done'), at('fail', 'failed'), at('stop', 'stopped')];
+  assert.deepEqual(activeStripTasks(mixed).map(task => task.id), ['run', 'wait']);
+  const tree = render(TopTaskStrip, {tasks: mixed, language: 'zh', now: NOW, top: 100, onOpen: noop}, true);
+  assert.deepEqual([...walk(tree)].filter(n => n.type === TaskCapsule).map(n => n.props.task.id), ['run', 'wait']);
+  // A project's queued Task reads as running in the strip.
+  const queued = stripTasks({project: [{id: 'q1', kind: 'local', title: 'Queued', prompt: '', status: 'queued', startedAtMs: NOW - 1000, updatedAtMs: NOW - 1000}]}, NOW);
+  assert.deepEqual(activeStripTasks(queued).map(task => task.status), ['running']);
+  // Only history: nothing drawn, no height.
+  assert.equal(render(TopTaskStrip, {tasks: [at('done', 'done'), at('fail', 'failed'), at('stop', 'stopped')], language: 'en', now: NOW, onOpen: noop}, true), null);
+});
+
+test('the All Tasks sheet lists every Task newest first (open, done, failed, imported) and a tap opens that Task\'s run', () => {
+  const imported = {id: 'imported:mac-mini/abc', origin: 'imported', title: 'Old Claude session', prompt: '', status: 'done',
+    device: {kind: 'desktop', number: 1, label: 'Mac mini'}, startedAtMs: NOW - 50 * 3600_000, endedAtMs: NOW - 50 * 3600_000};
+  const failed = {id: 'f1', origin: 'phone', title: 'Book tickets', prompt: '', status: 'failed', startedAtMs: NOW - 20 * 3600_000, endedAtMs: NOW - 19 * 3600_000};
+  // 'all' keeps what the strip's six-hour window drops.
+  const all = stripTasks({delegations: runs, phone: [{id: 'p1', title: 'Plan weekend', status: 'inProgress', startedAtMs: NOW - 42_000, updatedAtMs: NOW},
+    {id: 'f1', title: 'Book tickets', status: 'failed', startedAtMs: NOW - 20 * 3600_000, updatedAtMs: NOW - 19 * 3600_000}], roster: computerRoster(runs)}, NOW, 'all');
+  assert.deepEqual(all.map(task => task.id), ['p1', 'dg_00000001abcdef', 'dg_00000002abcdef', 'f1']);
+  const opened = [];
+  let closed = 0;
+  const tasks = [...strip, failed, imported];
+  const tree = render(AllTasksSheet, {tasks, language: 'zh', now: NOW, hostHeight: 1000, bottomInset: 0, onOpen: task => opened.push(task.id),
+    onClose: () => { closed++; }}, true);
+  assert.equal(byId(tree, 'all-tasks-sheet').props.style[1].height, 720);
+  const rows = [...walk(tree)].filter(n => n.type === AllTaskRow);
+  assert.deepEqual(rows.map(n => n.props.task.id), ['p1', 'dg_00000001abcdef', 'dg_00000002abcdef', 'f1', 'imported:mac-mini/abc'], 'newest first, history included');
+  assert.match(textOf(byId(tree, 'all-tasks-count')), /2 个进行中 · 共 5 个/);
+  const done = expand(render(AllTaskRow, rows[2].props));
+  assert.match(done.props.accessibilityLabel, /Audit deps, 已完成/);
+  assert.ok(byId(done, 'all-task-device-dg_00000002abcdef'), 'a computer\'s run carries its device mark');
+  const old = expand(render(AllTaskRow, rows[4].props));
+  assert.match(old.props.accessibilityLabel, /外部导入 · Mac mini/);
+  const fail = expand(render(AllTaskRow, rows[3].props));
+  assert.match(fail.props.accessibilityLabel, /失败/);
+  rows[2].props.onPress();
+  assert.deepEqual(opened, ['dg_00000002abcdef'], 'a finished Task opens its run sheet too');
+  byId(tree, 'all-tasks-scrim').props.onPress();
+  byId(tree, 'all-tasks-close').props.onPress();
+  assert.equal(closed, 2);
+  const empty = render(AllTasksSheet, {tasks: [], language: 'en', now: NOW, hostHeight: 1000, bottomInset: 0, onOpen: noop, onClose: noop}, true);
+  assert.ok(byId(empty, 'all-tasks-empty'));
+});
+
+test('the list glyph carries a breathing dot only while a Task runs', () => {
+  assert.ok(byId(render(TaskListGlyph, {running: true}, true), 'all-tasks-running-dot'));
+  assert.equal(byId(render(TaskListGlyph, {running: false}, true), 'all-tasks-running-dot'), undefined);
+});
+
+test('the title row\'s rightmost buttons: All Tasks beside Collapse, pulling up the sheet whose rows open the run sheet', () => {
+  const source = readFileSync(new URL('../components/AgentChatScreen.tsx', import.meta.url), 'utf8');
+  const trailing = source.slice(source.indexOf('<View style={styles.headerTrailing}'), source.indexOf('testID="collapse-chat"'));
+  assert.match(trailing, /testID="open-all-tasks"/);
+  assert.match(trailing, /styles\.headerButton, pressed && styles\.headerButtonPressed/, 'the same glass circle as the other title-row buttons');
+  assert.match(trailing, /<GlassRim radius=\{20\}\/><TaskListGlyph running=\{stripShown\}\/>/);
+  assert.match(trailing, /setAllTasksFor\(props\.draftSessionId\)/);
+  assert.match(source, /<AllTasksSheet tasks=\{allTaskList\}/);
+  assert.match(source, /\{allTasksOpen && !sheetTask && <AllTasksSheet/, 'the run sheet takes the list\'s place');
+  assert.match(source, /onOpen=\{task => \{ Keyboard\.dismiss\(\); setOpenRun\(\{task, threadId: props\.draftSessionId\}\); \}\}\/>/);
+  assert.match(source, /const stripList: StripTask\[\] = activeStripTasks\(allTaskList\)/);
+  assert.match(source, /stripTasks\([\s\S]*?, now, 'all'\)/);
 });
 
 const view = {prompt: 'Redesign the settings page.\nKeep the current colours.', blocks: [

@@ -16,6 +16,8 @@ const en = {
   createFailed: 'Couldn’t create the project. Try again.',
   // Strip.
   tasksHere: 'Tasks in this conversation', thisPhone: 'This phone',
+  // All Tasks sheet.
+  allTasks: 'All Tasks', allTasksCount: '{open} running · {count} in all', noTasks: 'No Tasks in this conversation yet.', imported: 'Imported',
   // Sheet.
   close: 'Close', prompt: 'PROMPT', steerLabel: '↳ Steer · added mid-run', steerPending: 'sending', steerPlaceholder: 'Steer this Task…',
   send: 'Send', stop: 'Stop', stopping: 'Stopping…', showMore: 'Show full output', showLess: 'Collapse',
@@ -36,6 +38,7 @@ const zh: typeof en = {
   anyComputer: '不指定', workingDir: '工作目录（可选）', workingDirPlaceholder: '~/work/repo', create: '创建', cancel: '取消',
   createFailed: '项目没有创建成功，请重试。',
   tasksHere: '当前会话的任务', thisPhone: '本机',
+  allTasks: '全部任务', allTasksCount: '{open} 个进行中 · 共 {count} 个', noTasks: '这个会话还没有任务。', imported: '外部导入',
   close: '关闭', prompt: 'PROMPT', steerLabel: '↳ 中途补充指令 · Steer', steerPending: '发送中', steerPlaceholder: '中途补充指令（Steer）…',
   send: '发送', stop: '停止', stopping: '正在停止…', showMore: '展开完整输出', showLess: '收起',
   statusRunning: '运行中', statusNeedsYou: '等你处理', statusDone: '已完成', statusFailed: '失败', statusStopped: '已停止',
