@@ -108,7 +108,10 @@ class HomeAssistantProvider : ContentProvider() {
           "gesture/event" -> session.gestureEvent(p)
           "gesture/activate" -> session.activateHold(p.getString("id"))
           "assistant/voice-continue" -> session.keepTalking()
-          "assistant/live-start" -> session.startLiveTalk(p.optionalString("threadId").orEmpty())
+          "assistant/live-start" -> session.startLiveTalk(
+            p.optionalString("threadId").orEmpty(),
+            LiveTalkHost.parseHost(p.optionalString("host")),
+          )
           "assistant/live-stop" -> session.stopLiveTalk(p.optionalString("threadId"), p.optionalString("sessionId"))
           "assistant/live-toggle-mic" -> session.toggleLiveMic(p.optionalString("threadId"))
           "assistant/live-set-mic" -> session.setLiveMic(p.requiredString("sessionId"), p.opt("muted") as? Boolean

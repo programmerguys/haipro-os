@@ -77,3 +77,29 @@ internal object LiveTalkSetup {
       }))
   }
 }
+
+/**
+ * Host policy for `assistant/live-start`:
+ * - A normal chat call (`host = "chat"`, the default) requires the target chat activity to be visible,
+ *   unless the Quick Dispatch overlay (`AssistantOverlayActivity`) is currently showing.
+ * - An overlay/screen call (`host = "overlay"`, e.g. [org.agentos.agent.home.ui.assistant.ScreenLiveCall]
+ *   or an external floating overlay with `taku.root`) runs detached without a chat activity.
+ * - A background caller with no visible chat, no visible overlay, and `host = "chat"` is still refused
+ *   with `HOST_REQUIRED`.
+ */
+internal object LiveTalkHost {
+  const val CHAT = "chat"
+  const val OVERLAY = "overlay"
+  private val HOSTS = setOf(CHAT, OVERLAY)
+
+  fun parseHost(raw: String?): String = when {
+    raw == null -> CHAT
+    raw in HOSTS -> raw
+    else -> throw AssistantException("INVALID_ARGUMENT", "host must be chat or overlay")
+  }
+
+  fun isDetached(host: String, overlayVisible: Boolean, chatVisible: Boolean): Boolean =
+    host == OVERLAY || (overlayVisible && !chatVisible)
+
+  fun hasHost(chatVisible: Boolean, detached: Boolean): Boolean = chatVisible || detached
+}
