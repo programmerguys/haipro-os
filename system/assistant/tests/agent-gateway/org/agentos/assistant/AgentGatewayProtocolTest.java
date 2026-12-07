@@ -181,6 +181,10 @@ public final class AgentGatewayProtocolTest {
                 && adoptCall.getString("source").equals("codex") && adoptCall.getString("prompt").equals("continue"));
         check(AgentGatewayProtocol.delegateExchange("send", new JSONObject().put("taskId", "dg_0123456789abcdef01234567").put("prompt", "more"))
                 .getString("action").equals("delegate/send"));
+        // delegates list: the chat timeline cards' read, passed to delegate/list with its filters unchanged.
+        JSONObject delegateList = AgentGatewayProtocol.delegateExchange("list", new JSONObject().put("limit", 50).put("refresh", true).put("status", "running"));
+        check(delegateList.getString("op").equals("haipro") && delegateList.getString("action").equals("delegate/list") && delegateList.getInt("limit") == 50
+                && delegateList.getBoolean("refresh") && delegateList.getString("status").equals("running") && delegateList.length() == 5);
         JSONObject listCall = AgentGatewayProtocol.delegateExchange("sessions_list", new JSONObject().put("source", "claude").put("limit", 20));
         check(listCall.getString("action").equals("sessions/list") && listCall.getString("scope").equals("remote") && listCall.getString("source").equals("claude"));
         JSONObject readCall = AgentGatewayProtocol.delegateExchange("sessions_read", new JSONObject().put("scope", "remote").put("source", "t3")
