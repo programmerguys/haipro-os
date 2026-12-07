@@ -21,6 +21,8 @@ PYTHON
 CLASSES="$ROOT/out/home-gesture-policy-tests"
 compile_jvm "$CLASSES" "$CP" \
   "$MODULE/android/src/main/java/org/agentos/agent/home/ui/HomeGesturePolicy.kt" \
-  "$MODULE/android/src/test/java/org/agentos/agent/home/HomeGesturePolicyTest.kt"
+  "$MODULE/android/src/main/java/org/agentos/agent/home/ui/HomeChatEntry.kt" \
+  "$MODULE/android/src/test/java/org/agentos/agent/home/HomeGesturePolicyTest.kt" \
+  "$MODULE/android/src/test/java/org/agentos/agent/home/HomeChatEntryTest.kt"
 "$JDK/bin/java" -cp "$CLASSES:$CP:$KOTLIN_LIB/kotlin-stdlib.jar" \
-  org.junit.runner.JUnitCore org.agentos.agent.home.HomeGesturePolicyTest
+  org.junit.runner.JUnitCore org.agentos.agent.home.HomeGesturePolicyTest org.agentos.agent.home.HomeChatEntryTest
