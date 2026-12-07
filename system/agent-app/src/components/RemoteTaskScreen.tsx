@@ -22,6 +22,8 @@ import {DeviceBadge} from '../chat/TaskGlyphs';
 import {TraceView} from '../chat/TaskTrace';
 import {remoteStatus, remoteStatusWord} from '../chat/TaskDevices';
 import {useRemoteTasks} from '../hooks/useRemoteTasks';
+import {useExternalSessions} from '../hooks/useExternalSessions';
+import {extendRoster} from '../model/taskListView';
 import {languageFor, type Language} from '../i18n';
 import {fill, taskTraceTextFor} from '../i18n/taskTrace';
 import type {Computer} from '../model/computers';
@@ -86,6 +88,8 @@ export function RemoteTaskScreen() {
   const {taskId: raw} = useLocalSearchParams<{taskId?: string}>();
   const taskId = typeof raw === 'string' && TASK_ID.test(raw) ? raw : '';
   const remote = useRemoteTasks(true);
+  // Numbers match the sidebar's, which also counts computers known only by their imported conversations.
+  const {sessions} = useExternalSessions(false);
   const [load, setLoad] = useState<Load>(taskId ? {kind: 'loading'} : {kind: 'missing'});
   const [now, setNow] = useState(() => Date.now());
   const [stop, dispatchStop] = useReducer((phase: StopPhase, next: StopPhase) => next, 'idle');
@@ -131,7 +135,7 @@ export function RemoteTaskScreen() {
       .then(() => { dispatchStop('idle'); return read(); }, () => dispatchStop('failed'));
   };
   if (!fonts && !fontError) return <View style={styles.root}/>;
-  const computer = ready ? remote.roster.find(item => item.nodeId === ready.delegation.nodeId) ?? null : null;
+  const computer = ready ? extendRoster(remote.roster, sessions).find(item => item.nodeId === ready.delegation.nodeId) ?? null : null;
   const headerBottom = insets.top + 64;
   const message = load.kind === 'missing' ? t.notFound : load.kind === 'failed' ? t.loadFailed : '';
   return <View style={styles.root}>

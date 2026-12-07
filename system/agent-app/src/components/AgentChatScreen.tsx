@@ -43,6 +43,7 @@ import {DictationBar} from './DictationBar';
 import {ChatSidebar} from '../chat/ChatSidebar';
 import {TaskTrace} from '../chat/TaskTrace';
 import {useRemoteTasks} from '../hooks/useRemoteTasks';
+import {useExternalSessions} from '../hooks/useExternalSessions';
 import {hasTrace, turnPresentation} from '../model/taskTrace';
 import {addChatBack, type ChatBackControls} from '../chat/chatBack';
 import {TakuBotAvatar, type TakuBotState} from '../chat/TakuBotAvatar';
@@ -624,6 +625,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const tasks = useTaskStatuses(followedTasks, visible && (isMainChat || sidebarOpen) && !props.loading, props.session);
   // The connected computers' delegated runs join the sidebar's Tasks while it is open; a failed read leaves them out.
   const remoteTasks = useRemoteTasks(sidebarOpen && visible);
+  // Conversations imported from those computers (T3 Code, Codex, Claude Code); an older broker lists none.
+  const importedSessions = useExternalSessions(sidebarOpen && visible);
   // Taku Bot in the sidebar: the main conversation working, or holding a reply the user has not read.
   // Its live status, when followed, is newer than the list's: the badge leaves "working" as the turn
   // ends, and the list read that follows (below) brings its unread reply.
@@ -1378,7 +1381,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     </View>
     {layer?.kind === 'sidebar' && <Animated.View style={[StyleSheet.absoluteFill, {transform: [{translateX: drawer.interpolate({inputRange: [0, 1], outputRange: [-dimensions.width, 0]})}]}]}>
       <ChatSidebar language={language} threads={props.threads} threadId={sessionId} primaryThreadId={resolvedPrimaryId} isMainChat={isMainChat}
-        mainState={mainBotState} mainMood={takuMood} mainLine={takuLine} taskStates={tasks.board.states} historyError={props.historyError} remote={remoteTasks} insets={insets}
+        mainState={mainBotState} mainMood={takuMood} mainLine={takuLine} taskStates={tasks.board.states} historyError={props.historyError} remote={remoteTasks} imported={importedSessions} insets={insets}
         imeBottom={keyboardVisible ? space.bottom : insets.bottom}
         actions={{
           // The chosen conversation starts loading at once and slides in with the sidebar's exit.
@@ -1389,6 +1392,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
           openPanels: () => { setLayer(null); router.push('/panels'); },
           openPlugins: () => { setLayer(null); router.push('/plugin-market'); },
           openRemoteTask: taskId => { setLayer(null); router.push({pathname: '/remote-task', params: {taskId}}); },
+          openImported: session => { setLayer(null); router.push({pathname: '/imported-session', params: {nodeId: session.nodeId, source: session.source,
+            sessionId: session.sessionId, title: session.title, nodeLabel: session.nodeLabel}}); },
           close: closeSidebar,
         }}/>
     </Animated.View>}
