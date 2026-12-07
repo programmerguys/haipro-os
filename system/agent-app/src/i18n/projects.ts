@@ -8,6 +8,7 @@ const en = {
   // Sidebar.
   singleChat: 'Single Chat', personalAgent: 'Personal Agent', projects: 'Projects', newProject: 'New project',
   noProjects: 'No projects yet. A project keeps its own supervisor conversation and its Tasks.',
+  searchProjects: 'Search projects', noMatchingProjects: 'No matching projects',
   localOnly: 'On this phone', running: '{count} running', projectsOlder: 'This system keeps projects on this phone only until HaiPro is updated.',
   // New project.
   projectName: 'Project name', projectNamePlaceholder: 'e.g. Checkout redesign', icon: 'Icon', defaultMac: 'Default computer (optional)',
@@ -29,6 +30,7 @@ const en = {
 const zh: typeof en = {
   singleChat: 'Single Chat', personalAgent: '个人助理', projects: '项目', newProject: '新建项目',
   noProjects: '还没有项目。每个项目有自己的总控对话和任务。',
+  searchProjects: '搜索项目', noMatchingProjects: '没有匹配的项目',
   localOnly: '仅本机', running: '{count} 个运行中', projectsOlder: '当前系统版本暂不支持云端项目，项目先保存在本机，更新 HaiPro 后同步。',
   projectName: '项目名', projectNamePlaceholder: '例如：结账页改版', icon: '图标', defaultMac: '默认电脑（可选）',
   anyComputer: '不指定', workingDir: '工作目录（可选）', workingDirPlaceholder: '~/work/repo', create: '创建', cancel: '取消',

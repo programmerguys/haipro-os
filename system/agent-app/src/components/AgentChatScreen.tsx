@@ -40,7 +40,7 @@ import {useReplySpeechState, useVoiceChatFocus} from '../chat/useVoiceChatFocus'
 import {openVoiceSettings, stopReplySpeech} from '../native/voice';
 import {openAiSetup} from '../native/aiSetup';
 import {DictationBar} from './DictationBar';
-import {WorkspaceSidebar} from '../chat/WorkspaceSidebar';
+import {ChatSidebar} from '../chat/ChatSidebar';
 import {TaskTrace} from '../chat/TaskTrace';
 import {useRemoteTasks} from '../hooks/useRemoteTasks';
 import {useExternalSessions} from '../hooks/useExternalSessions';
@@ -1456,9 +1456,11 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       onSteer={text => run.feed ? run.feed.steer(text) : Promise.reject(Object.assign(new Error('STEER_UNSUPPORTED'), {code: 'STEER_UNSUPPORTED'}))}
       onStop={sheetTask.taskId || sheetTask.threadId ? () => run.feed?.stop() ?? Promise.resolve() : undefined} onClose={closeRun}/>}
     {layer?.kind === 'sidebar' && <Animated.View style={[StyleSheet.absoluteFill, {transform: [{translateX: drawer.interpolate({inputRange: [0, 1], outputRange: [-dimensions.width, 0]})}]}]}>
-      <WorkspaceSidebar language={language} isMainChat={isMainChat} currentProjectId={activeProject?.id ?? ''}
-        mainState={mainBotState} mainMood={takuMood} projects={projectsState.projects} supported={projectsState.supported}
-        computers={remoteTasks.roster} insets={insets}
+      {/* The original sidebar (title row, Taku Bot, Panels and Plugins, search) with the Projects in the Tasks' place. */}
+      <ChatSidebar language={language} threads={props.threads} threadId={sessionId} primaryThreadId={resolvedPrimaryId} isMainChat={isMainChat}
+        mainState={mainBotState} mainMood={takuMood} mainLine={takuLine} historyError={props.historyError} insets={insets}
+        imeBottom={keyboardVisible ? space.bottom : insets.bottom}
+        projects={{list: projectsState.projects, supported: projectsState.supported, computers: remoteTasks.roster, currentProjectId: activeProject?.id ?? ''}}
         actions={{
           // The chosen conversation starts loading at once and slides in with the sidebar's exit.
           openMainChat: () => { live.stop(); setPendingProject(''); setOpenedFromTaku(null); if (!isMainChat) selectMainChat(); closeSidebar(); },

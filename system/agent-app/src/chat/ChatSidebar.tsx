@@ -10,6 +10,11 @@
  * taken over a small mark of its tool (chat/TaskDevices). There is no legend row: the filter button left of New task
  * opens a light panel that names each device and filters by device and origin or changes the order
  * (chat/TaskFilterMenu). Without computers the list is exactly this phone's Tasks.
+ *
+ * With `projects` (the v2.0 workspace, the chat screen's sidebar) everything above stays where it is: the title row,
+ * Taku Bot, Panels and Plugins, and the search along the bottom. Only the list changes: the Tasks become the Projects
+ * (chat/ProjectRows, in the same row frame) with a `+` that opens the new-project form, and the search finds projects.
+ * A conversation's own Tasks then live in the strip under its title row (chat/TopTaskStrip).
  */
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {BackHandler, FlatList, Keyboard, Platform, Pressable, StyleSheet, Text, TextInput, View} from 'react-native';
@@ -37,13 +42,21 @@ import {taskListTextFor} from '../i18n/taskList';
 import {ExternalSessionRow, RemoteTaskRow, TaskRowFrame, type RowEnd} from './TaskDevices';
 import {FilterButton, TaskFilterPanel} from './TaskFilterMenu';
 import {DeviceBadge} from './TaskGlyphs';
+import {NewProjectForm, ProjectRow} from './ProjectRows';
+import {projectsTextFor} from '../i18n/projects';
+import type {ProjectDraft, ProjectSummary} from '../model/projects';
 
 type Language = 'en' | 'zh';
 
 export type ChatSidebarActions = {
-  openThread: (threadId: string) => void;
+  /** A Task row and New task (the Task list); a sidebar with projects lists none. */
+  openThread?: (threadId: string) => void;
   openMainChat?: () => void;
-  newChat: () => void;
+  newChat?: () => void;
+  /** A project row, and a project just made with `+` (the Projects list). */
+  openProject?: (project: ProjectSummary) => void;
+  /** Resolves once the project exists (on the system, or on this phone); rejects when it was refused. */
+  createProject?: (draft: ProjectDraft) => Promise<ProjectSummary>;
   openSettings: () => void;
   openPanels: () => void;
   openPlugins: () => void;
@@ -66,10 +79,30 @@ export interface SidebarImported {
   adoptedHere?: ReadonlyMap<string, string>;
 }
 
+/** The Projects that take the Tasks' place, as the host last read them. */
+export interface SidebarProjects {
+  list: readonly ProjectSummary[];
+  /** False on a system without projects: the list is this phone's own, said in one quiet line. */
+  supported?: boolean;
+  /** Connected computers, offered as a new project's default. */
+  computers?: readonly Computer[];
+  /** The project whose conversation is on screen, '' for none. */
+  currentProjectId?: string;
+  /** Opens with the new-project form showing (the gallery). */
+  initialCreate?: boolean;
+}
+
+type SidebarRow = TaskListRow<TakuHomeThread> | {kind: 'project'; id: string; project: ProjectSummary};
+
+const projectMatches = (project: ProjectSummary, query: string) => {
+  const needle = query.trim().toLowerCase();
+  return !needle || [project.name, project.latestSummary ?? '', project.defaultCwd ?? ''].some(text => text.toLowerCase().includes(needle));
+};
+
 /** The search field: 48 dp, 16 dp above the gesture bar (or the keyboard). */
 const SEARCH_HEIGHT = 48;
 
-export function ChatSidebar({language, threads, threadId, primaryThreadId = '', isMainChat = false, mainState = 'idle', mainMood, mainLine = '', taskStates, historyError = '', remote, imported, initialView = DEFAULT_VIEW, initialFilterOpen = false, insets, imeBottom, actions}: {
+export function ChatSidebar({language, threads, threadId, primaryThreadId = '', isMainChat = false, mainState = 'idle', mainMood, mainLine = '', taskStates, historyError = '', remote, imported, projects, initialView = DEFAULT_VIEW, initialFilterOpen = false, now: fixedNow, insets, imeBottom, actions}: {
   language: Language; threads: readonly TakuHomeThread[]; threadId: string; primaryThreadId?: string; isMainChat?: boolean;
   /** What the main conversation is doing, shown by Taku Bot's badge. */
   mainState?: TakuBotState;
@@ -82,6 +115,10 @@ export function ChatSidebar({language, threads, threadId, primaryThreadId = '', 
   remote?: SidebarRemote;
   /** Imported conversations; their absence (an older system) leaves the list as it was. */
   imported?: SidebarImported;
+  /** The Projects in the Tasks' place (with actions.openProject and createProject); absent, the list is the Tasks. */
+  projects?: SidebarProjects;
+  /** A fixed clock (the gallery); absent, read when the sidebar opens. */
+  now?: number;
   /** How the Task list first shows, and whether its filter panel starts open (the gallery's shots). */
   initialView?: TaskListView; initialFilterOpen?: boolean;
   insets: {top: number; bottom: number}; imeBottom: number; actions: ChatSidebarActions;
@@ -92,14 +129,23 @@ export function ChatSidebar({language, threads, threadId, primaryThreadId = '', 
   const [height, setHeight] = useState(0);
   const field = useRef<React.ComponentRef<typeof TextInput>>(null);
   // Times are read when the sidebar opens; it is short-lived.
-  const [now] = useState(() => Date.now());
+  const [now] = useState(() => fixedNow ?? Date.now());
+  const projectMode = Boolean(projects && actions.openProject && actions.createProject);
+  const pt = projectsTextFor(language);
+  const [creating, setCreating] = useState(projectMode && !!projects?.initialCreate);
   const leaveSearch = () => { setSearching(false); setQuery(''); field.current?.blur(); Keyboard.dismiss(); };
   useEffect(() => {
     if (!searching) return;
     const back = BackHandler.addEventListener('hardwareBackPress', () => { leaveSearch(); return true; });
     return () => back.remove();
   }, [searching]);
-  const singleChat = Boolean(actions.openMainChat);
+  useEffect(() => {
+    // Android's back puts the new-project form away before it closes the sidebar.
+    if (!creating) return;
+    const back = BackHandler.addEventListener('hardwareBackPress', () => { setCreating(false); return true; });
+    return () => back.remove();
+  }, [creating]);
+  const singleChat = Boolean(actions.openMainChat) && !projectMode;
   const listThreads = useMemo(() => singleChat ? partitionThreads(threads, primaryThreadId).taskThreads : threads, [singleChat, threads, primaryThreadId]);
   const chats = useMemo(() => matchingChats(listThreads, query), [listThreads, query]);
   const externals = useMemo(() => singleChat && imported ? pendingSessions(imported.sessions, remote?.delegations ?? [], imported.adoptedHere) : [],
@@ -115,12 +161,15 @@ export function ChatSidebar({language, threads, threadId, primaryThreadId = '', 
     const status = taskStates?.[id]?.status;
     return status === 'inProgress' || status === 'needsYou';
   }, [taskStates]);
-  const entries = useMemo<TaskListRow<TakuHomeThread>[]>(() => {
+  const entries = useMemo<SidebarRow[]>(() => {
+    if (projectMode) {
+      return (projects?.list ?? []).filter(project => !searching || projectMatches(project, query)).map(project => ({kind: 'project', id: project.id, project}));
+    }
     if (searching) {
       return mergeAllEntries(chats, runs.filter(run => remoteMatches(run, query)), externals.filter(session => sessionMatches(session, query)), roster, now);
     }
     return sortEntries(filterEntries(mergeAllEntries(listThreads, runs, externals, roster, now), view), view.sort, roster, localActive);
-  }, [searching, chats, runs, externals, query, roster, now, listThreads, view, localActive]);
+  }, [projectMode, projects, searching, chats, runs, externals, query, roster, now, listThreads, view, localActive]);
   const sectionHead = useRef<React.ComponentRef<typeof View>>(null);
   const rootView = useRef<React.ComponentRef<typeof View>>(null);
   const toggleFilter = () => setFilterOpen(open => !open);
@@ -141,9 +190,15 @@ export function ChatSidebar({language, threads, threadId, primaryThreadId = '', 
   const top = searching ? insets.top + 16 : headerBottom;
   const fieldBottom = searching ? imeBottom + 16 : insets.bottom + 16;
   const bottomSpace = fieldBottom + SEARCH_HEIGHT;
-  const empty = <Text style={[chatType.bodyMd(language === 'zh'), styles.tertiary, styles.empty]}>
-    {historyError || (query.trim() ? t(singleChat ? 'noMatchingTasks' : 'noResults') : t(singleChat ? 'noTasks' : 'noChats'))}
-  </Text>;
+  const empty = projectMode
+    ? <Text testID="projects-empty" style={[chatType.bodyMd(language === 'zh'), styles.tertiary, styles.empty]}>
+      {query.trim() ? pt.noMatchingProjects : pt.noProjects}
+    </Text>
+    : <Text style={[chatType.bodyMd(language === 'zh'), styles.tertiary, styles.empty]}>
+      {historyError || (query.trim() ? t(singleChat ? 'noMatchingTasks' : 'noResults') : t(singleChat ? 'noTasks' : 'noChats'))}
+    </Text>;
+  const footer = projectMode && projects?.supported === false && !searching
+    ? <Text testID="projects-local-note" style={[chatType.bodySm(language === 'zh'), styles.placeholder, styles.empty]}>{pt.projectsOlder}</Text> : undefined;
   const face = takuFace(mainState, mainMood);
   const botLabel = [t('openMainChat'), mainState === 'idle' ? '' : t(mainState === 'working' ? 'botWorking' : 'botMessage'), mainLine]
     .filter(Boolean).join(', ');
@@ -165,11 +220,19 @@ export function ChatSidebar({language, threads, threadId, primaryThreadId = '', 
       </View>
     </>}
     <View ref={sectionHead} collapsable={false} style={styles.sectionHead}>
-      <Text accessibilityRole="header" numberOfLines={1} style={[chatType.bodyMd(language === 'zh'), styles.tertiary]}>{t(singleChat ? 'tasks' : 'recents')}</Text>
-      {!searching && <View testID="sidebar-section-actions" style={styles.sectionActions}>
+      <Text accessibilityRole="header" numberOfLines={1} style={[chatType.bodyMd(language === 'zh'), styles.tertiary]}>
+        {projectMode ? pt.projects : t(singleChat ? 'tasks' : 'recents')}
+      </Text>
+      {!searching && projectMode && <View testID="sidebar-section-actions" style={styles.sectionActions}>
+        <Pressable testID="projects-new" accessibilityRole="button" accessibilityLabel={pt.newProject}
+          onPress={() => setCreating(true)} hitSlop={15} style={({pressed}) => pressed && styles.pressedOpacity}>
+          <ChromeIcon name="plus" size={18}/>
+        </Pressable>
+      </View>}
+      {!searching && !projectMode && <View testID="sidebar-section-actions" style={styles.sectionActions}>
         {singleChat && <FilterButton view={view} open={filterOpen} language={language} onPress={toggleFilter}/>}
         <Pressable testID="sidebar-new-chat" accessibilityRole="button" accessibilityLabel={t(singleChat ? 'newTask' : 'newChat')}
-          onPress={actions.newChat} hitSlop={15} style={({pressed}) => pressed && styles.pressedOpacity}>
+          onPress={() => actions.newChat?.()} hitSlop={15} style={({pressed}) => pressed && styles.pressedOpacity}>
           <ChromeIcon name="newTask" size={18}/>
         </Pressable>
       </View>}
@@ -179,7 +242,7 @@ export function ChatSidebar({language, threads, threadId, primaryThreadId = '', 
     {/* The list blurs and fades progressively under the title row and the search field. */}
     <EdgeBlur style={StyleSheet.absoluteFill} topSharp={top + 8} topFull={0}
       bottomSharp={height > 0 ? height - bottomSpace - 24 : -1} bottomFull={height} sigma={chatBlur.edgeSigma} fade>
-      <FlatList<TaskListRow<TakuHomeThread>> testID={searching ? 'sidebar-search-results' : 'chat-sidebar'} data={entries} keyExtractor={entry => entry.id}
+      <FlatList<SidebarRow> testID={searching ? 'sidebar-search-results' : 'chat-sidebar'} data={entries} keyExtractor={entry => entry.id}
         removeClippedSubviews={false} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" extraData={taskStates}
         // Android flashes a scrollbar when the list appears; at the sidebar's edge the top blur would
         // smear it across the chat as it slides in (a light band, then a fading line at the right edge).
@@ -187,7 +250,11 @@ export function ChatSidebar({language, threads, threadId, primaryThreadId = '', 
         contentContainerStyle={[styles.list, {paddingTop: top, paddingBottom: bottomSpace + 24}]}
         ListHeaderComponent={header}
         ListEmptyComponent={empty}
-        renderItem={({item}) => item.kind === 'group' ? <GroupLabel group={item} language={language}/>
+        ListFooterComponent={footer}
+        renderItem={({item}) => item.kind === 'project'
+          ? <ProjectRow project={item.project} language={language} now={now}
+            current={!isMainChat && item.id === (projects?.currentProjectId ?? '')} onPress={() => actions.openProject?.(item.project)}/>
+          : item.kind === 'group' ? <GroupLabel group={item} language={language}/>
           : item.kind === 'remote'
             ? <RemoteTaskRow delegation={item.delegation} computer={item.computer} language={language} now={now}
               onPress={() => actions.openRemoteTask?.(item.delegation.taskId)}/>
@@ -195,7 +262,7 @@ export function ChatSidebar({language, threads, threadId, primaryThreadId = '', 
               ? <ExternalSessionRow session={item.session} computer={item.computer} language={language} now={now}
                 onPress={() => actions.openImported?.(item.session)}/>
               : <TaskRow thread={item.thread} language={language} current={item.id === threadId} now={now}
-                status={taskStates?.[item.id]?.status} onPress={() => actions.openThread(item.id)}/>}/>
+                status={taskStates?.[item.id]?.status} onPress={() => actions.openThread?.(item.id)}/>}/>
     </EdgeBlur>
     {filterOpen && !searching && <>
       <Pressable testID="task-filter-scrim" accessibilityLabel={taskListTextFor(language).done} onPress={() => setFilterOpen(false)} style={StyleSheet.absoluteFill}/>
@@ -213,11 +280,19 @@ export function ChatSidebar({language, threads, threadId, primaryThreadId = '', 
         <View style={styles.searchGlyph}><ChromeIcon name="searchField" size={18}/></View>
         <TextInput ref={field} testID="sidebar-search-input" value={query} onChangeText={setQuery} onFocus={() => setSearching(true)}
           placeholder={t('searchPlaceholder')} placeholderTextColor={chatColors.placeholder}
-          accessibilityLabel={t(singleChat ? 'searchTasks' : 'searchChats')} returnKeyType="search"
+          accessibilityLabel={projectMode ? pt.searchProjects : t(singleChat ? 'searchTasks' : 'searchChats')} returnKeyType="search"
           style={[chatType.bodyLg(containsChinese(query)), styles.primary, styles.searchInput]}/>
       </View>
       {searching && <RoundButton icon="close" label={t('closeSearch')} size={SEARCH_HEIGHT} testID="sidebar-search-close" onPress={leaveSearch}/>}
     </View>
+    {creating && projectMode && <NewProjectForm language={language} computers={projects?.computers ?? []} top={headerBottom}
+      onCancel={() => setCreating(false)}
+      onCreate={async draft => {
+        if (!actions.createProject) return;
+        const project = await actions.createProject(draft);
+        setCreating(false);
+        actions.openProject?.(project);
+      }}/>}
   </View>;
 }
 
