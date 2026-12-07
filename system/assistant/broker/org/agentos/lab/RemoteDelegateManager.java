@@ -93,6 +93,11 @@ final class RemoteDelegateManager {
      * ({@code delegate/send}), newest {@link #MAX_STEERS}. Old closed records shed both first when the file nears its cap.
      */
     static final int MAX_STORED_PROMPT = 4000, MAX_STEER_TEXT = 2000, MAX_STEERS = 20;
+    /**
+     * The prompt's opening a chat timeline card shows in 2–3 lines ({@code promptPreview} on {@code delegate/list}). It is
+     * stored on the record when the run is created, so it outlives {@link #shed} dropping the full prompt.
+     */
+    static final int MAX_PROMPT_PREVIEW = 240;
     static final long DETAIL_BUDGET_BYTES = 2L * 1024 * 1024;
 
     /** Arms the Single Chat wake for one conversation; production uses {@link #busWaker}. Returns {armed, via, reason?}. */
@@ -305,10 +310,80 @@ final class RemoteDelegateManager {
         return id.isEmpty() || store == null ? null : store.get(id);
     }
 
-    /** The prompt a record keeps for the work-order sheet's top block. */
+    /** The prompt a record keeps for the work-order sheet's top block, and the timeline card's preview. */
     private static void keepPrompt(JSONObject row, String prompt) throws Exception {
         row.put("prompt", prompt.length() > MAX_STORED_PROMPT ? prompt.substring(0, MAX_STORED_PROMPT) : prompt);
         if (prompt.length() > MAX_STORED_PROMPT) row.put("promptTruncated", true);
+        row.put("promptPreview", promptPreview(prompt));
+    }
+
+    /**
+     * The first {@link #MAX_PROMPT_PREVIEW} UTF-16 characters of a prompt (trimmed), never cutting a surrogate pair in
+     * half; a cut preview ends with "…" inside the same budget.
+     */
+    static String promptPreview(String prompt) {
+        String text = prompt == null ? "" : prompt.strip();
+        if (text.length() <= MAX_PROMPT_PREVIEW) return text;
+        int end = MAX_PROMPT_PREVIEW - 1;
+        if (Character.isHighSurrogate(text.charAt(end - 1))) end--;
+        return text.substring(0, end).stripTrailing() + "\u2026";
+    }
+
+    /**
+     * Where a stored run sits in the chat: the conversation its results wake ({@code threadId}, a project's
+     * {@code conversationId} for older tagged records), or null for Single Chat.
+     */
+    private String conversationId(JSONObject row) throws Exception {
+        String thread = row.optString("threadId");
+        if (!thread.isEmpty()) return thread;
+        JSONObject project = liveProject(row);
+        String conversation = project == null ? "" : project.optString("conversationId");
+        return conversation.isEmpty() ? null : conversation;
+    }
+
+    /** How long a run took (closed) or has been going (open); null before it started. */
+    private Long durationMs(JSONObject row, JSONObject card) {
+        long started = card.optLong("startedAtMs");
+        if (TERMINAL.contains(card.optString("status"))) return row.has("elapsedMs") ? Math.max(0, row.optLong("elapsedMs"))
+                : Math.max(0, card.optLong("finishedAtMs") - started);
+        return started > 0 ? Math.max(0, clock.getAsLong() - started) : null;
+    }
+
+    /** 1-based positions of the machines that take delegated work, in config order (stable across restarts). */
+    private Map<String, Integer> nodeIndexes() {
+        Map<String, Integer> out = new HashMap<>();
+        try {
+            for (JSONObject node : remote.configuredNodes())
+                if (lists(node, START) || lists(node, ADOPT)) out.putIfAbsent(node.getString("id"), out.size() + 1);
+        } catch (Exception unreadable) { /* No config: cards go without an index. */ }
+        return out;
+    }
+
+    /**
+     * One {@code delegate/list} row: the stored record with its card fields, plus what a chat timeline card needs to
+     * place and draw itself without another call ({@code promptPreview}, {@code nodeIndex}, {@code projectId} and
+     * {@code conversationId} (null: Single Chat), {@code createdAtMs}, {@code updatedAtMs}, {@code durationMs},
+     * {@code turnCount}). The full prompt and the steers stay with {@code delegate/status} / {@code delegate/events}.
+     */
+    private JSONObject listed(JSONObject row, Map<String, Integer> indexes) throws Exception {
+        JSONObject out = withCard(row), card = card(row);
+        out.remove("prompt");
+        out.remove("steers");
+        String preview = row.has("promptPreview") ? row.optString("promptPreview") : promptPreview(row.optString("prompt"));
+        long created = row.optLong("createdAt"), started = card.optLong("startedAtMs");
+        long updated = Math.max(Math.max(row.optLong("updatedAt"), row.optLong("lastHeardAt")), Math.max(created, started));
+        String conversation = conversationId(row);
+        out.put("promptPreview", preview).put("status", card.getString("status")).put("summary", card.optString("summary"))
+                .put("provider", card.getString("provider")).put("nodeLabel", card.getString("nodeLabel"))
+                .put("projectId", row.optString("projectId").isEmpty() ? JSONObject.NULL : row.optString("projectId"))
+                .put("conversationId", conversation == null ? JSONObject.NULL : conversation)
+                .put("createdAtMs", created > 0 ? created : started).put("updatedAtMs", updated).put("turnCount", card.getInt("turn"));
+        if ("start_failed".equals(row.optString("status"))) out.put("startFailed", true);
+        Integer index = indexes.get(row.optString("nodeId"));
+        if (index != null) out.put("nodeIndex", index);
+        Long duration = durationMs(row, card);
+        if (duration != null) out.put("durationMs", duration);
+        return out;
     }
 
     /** One stored run as the Projects surface's {@code ProjectTaskSummary} input. */
@@ -321,9 +396,8 @@ final class RemoteDelegateManager {
                 .put("nodeId", row.optString("nodeId")).put("nodeLabel", card.optString("nodeLabel")).put("provider", card.optString("provider"))
                 .put("model", row.optString("model")).put("projectId", row.optString("projectId")).put("startedAtMs", started)
                 .put("updatedAtMs", Math.max(updated, started));
-        if (TERMINAL.contains(status)) out.put("durationMs", row.has("elapsedMs") ? Math.max(0, row.optLong("elapsedMs"))
-                : Math.max(0, card.optLong("finishedAtMs") - started));
-        else if (started > 0) out.put("durationMs", Math.max(0, clock.getAsLong() - started));
+        Long duration = durationMs(row, card);
+        if (duration != null) out.put("durationMs", duration);
         return out;
     }
 
@@ -534,7 +608,8 @@ final class RemoteDelegateManager {
                     .put("nodeLabel", label).put("title", title).put("runner", runner).put("provider", chosenProvider).put("model", model)
                     .put("effort", effort).put("backend", requestedBackend).put("status", "start_failed").put("error", error)
                     .put("threadId", thread).put("createdAt", now).put("updatedAt", now).put("startedAtMs", now).put("finishedAtMs", now)
-                    .put("projectId", projectId).put("prompt", prompt.length() > MAX_STORED_PROMPT ? prompt.substring(0, MAX_STORED_PROMPT) : prompt)));
+                    .put("projectId", projectId).put("prompt", prompt.length() > MAX_STORED_PROMPT ? prompt.substring(0, MAX_STORED_PROMPT) : prompt)
+                    .put("promptPreview", promptPreview(prompt))));
             throw refused;
         }
         if (!taskId.equals(answer.optString("taskId"))) throw new SecurityException("DELEGATE_ANSWER_MISMATCH");
@@ -724,7 +799,10 @@ final class RemoteDelegateManager {
         return out;
     }
 
-    /** `delegate/list`: the phone's records, newest first; {@code refresh:true} also asks each machine with open runs. */
+    /**
+     * `delegate/list`: the phone's records, newest first ({@link #listed} rows, the chat timeline cards' contract);
+     * {@code refresh:true} also asks each machine with open runs.
+     */
     JSONObject list(JSONObject spec) throws Exception {
         WorkItemStore.only(spec, Set.of("nodeId", "status", "limit", "refresh"));
         String nodeFilter = spec.optString("nodeId"), statusFilter = spec.optString("status");
@@ -758,6 +836,7 @@ final class RemoteDelegateManager {
         }
         List<JSONObject> rows = new ArrayList<>();
         int running = 0;
+        Map<String, Integer> indexes = nodeIndexes();
         synchronized (this) {
             JSONObject tasks = state.getJSONObject("tasks");
             for (Iterator<String> it = tasks.keys(); it.hasNext(); ) {
@@ -765,14 +844,14 @@ final class RemoteDelegateManager {
                 if (!nodeFilter.isEmpty() && !nodeFilter.equals(t.optString("nodeId"))) continue;
                 if (OPEN.contains(t.optString("status"))) running++;
                 if (!statusFilter.isEmpty() && !statusFilter.equals(t.optString("status"))) continue;
-                JSONObject listed = withCard(t);
-                listed.remove("prompt");  // The sheet reads them with delegate/status or delegate/events; lists stay small.
-                listed.remove("steers");
-                rows.add(listed);
+                rows.add(new JSONObject(t.toString()));
             }
         }
+        // Rows are built outside the lock: a tagged row reads the project store, which reads this manager's counts.
         rows.sort(Comparator.<JSONObject>comparingLong(t -> t.optLong("createdAt")).thenComparingLong(t -> t.optLong("seq")).reversed());
-        JSONObject out = new JSONObject().put("tasks", new JSONArray(rows.subList(0, Math.min(limit, rows.size())))).put("running", running)
+        JSONArray page = new JSONArray();
+        for (JSONObject row : rows.subList(0, Math.min(limit, rows.size()))) page.put(listed(row, indexes));
+        JSONObject out = new JSONObject().put("tasks", page).put("running", running)
                 .put("total", rows.size());
         if (refreshErrors.length() > 0) out.put("refreshErrors", refreshErrors);
         return out;

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {
   createChatScrollState,
   createScrollIntent,
@@ -169,4 +170,12 @@ test('sent message binds to the new row, not an earlier row that changed id or g
   // The new optimistic row appears (turn is its request prefix until the native turn arrives).
   const sent = {id: 'optimistic/r3/user', role: 'user', turnId: 'optimistic/r3'};
   assert.equal(findSentUser([...pruned, sent, {id: 'optimistic/r3/assistant', role: 'assistant', turnId: 'optimistic/r3'}], known), sent);
+});
+
+test('AgentChatScreen renders no giant bottom pinned spacer and keeps compact breathing room above the composer', () => {
+  const screen = readFileSync(new URL('../components/AgentChatScreen.tsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(screen, /pinned-turn-spacer/, 'no half-screen blank spacer below the last message');
+  assert.doesNotMatch(screen, /pinnedSpacerHeight/, 'bottom spacer calculation is not mounted in the chat list');
+  assert.match(screen, /paddingBottom:\s*hostHeight - composerTop \+ 20/, 'compact 20 dp breathing room above composer');
+  assert.match(screen, /ListFooterComponent=\{hasFooter \? <View style=\{styles\.stack\}>/, 'omits empty footer view so FlatList gap does not add extra bottom void');
 });

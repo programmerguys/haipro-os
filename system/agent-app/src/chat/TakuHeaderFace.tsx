@@ -1,9 +1,10 @@
 /**
  * Taku Bot in the chat's title row on TAKU: the 40 dp face, the prop it holds while it works (a book, a pen, a `>_`…,
- * chat/TakuProp) tucked into one lower corner, and its short line (「想一下…」) floating beside the face on the other
+ * chat/TakuProp) tucked into one lower corner, and its short line (「我想一下…」) floating beside the face on the other
  * side, with a small tail pointing at it. The line takes no row of its own: it lives in the gap between the face and
- * the title row's buttons, alternating sides as new lines come (headerFace `bubbleSide`), always on a side where it
- * fits, one line, shortened with an ellipsis rather than ever touching a button. Nothing here takes touches.
+ * the title row's buttons, alternating sides as new lines come (headerFace `bubbleSide`), wrapping across up to two
+ * compact lines (~36 dp tall inside the 64 dp row) rather than ever clipping to a single character or touching a button.
+ * Nothing here takes touches.
  */
 import React, {useEffect, useState} from 'react';
 import {Animated, Easing, StyleSheet, Text, View} from 'react-native';
@@ -11,15 +12,17 @@ import type {Language} from '../i18n';
 import type {AvatarMood} from './avatarExpression';
 import {chatColors, chatType, themedStyles} from './chatTheme';
 import {
-  BUBBLE_FACE_GAP, BUBBLE_PADDING, bubbleRoom, bubbleSide, HEADER_BUBBLE_HEIGHT, HEADER_FACE, headerLineText, PROP_OVERHANG,
-  propGaze, propLean, takuPropFor, type FaceSide,
+  BUBBLE_FACE_GAP, BUBBLE_PADDING, BUBBLE_PADDING_Y, bubbleRoom, bubbleSide, HEADER_BUBBLE_FONT_SIZE,
+  HEADER_BUBBLE_LINE_HEIGHT, HEADER_BUBBLE_MAX_LINES, HEADER_BUBBLE_MIN_HEIGHT, HEADER_BUBBLE_RADIUS,
+  HEADER_FACE, HEADER_ROW_HEIGHT, headerLineText, PROP_OVERHANG, propGaze, propLean, takuPropFor, type FaceSide,
 } from './headerFace';
 import {TakuBotAvatar, type TakuBotState} from './TakuBotAvatar';
 import {PROP_DISC, TakuPropView} from './TakuProp';
 import {containsChinese} from '../theme';
 import {useMotionAllowed} from './useMotionAllowed';
 
-const TAIL = 7;
+const TAIL = 6;
+const BUBBLE_OVERFLOW_Y = (HEADER_ROW_HEIGHT - HEADER_FACE) / 2;
 
 export function TakuHeaderFace({state, mood, language, screenWidth, side, rightButtons, fontScale = 1}: {
   state: TakuBotState;
@@ -28,7 +31,7 @@ export function TakuHeaderFace({state, mood, language, screenWidth, side, rightB
   /** The window's width and the title row's side padding (dp), for the room on each side of the face. */
   screenWidth: number;
   side: number;
-  /** How many 40 dp buttons the title row has on its right (the All Tasks button and Collapse: 2). */
+  /** How many 40 dp buttons the title row has on its right (the All Tasks button: 1, matching the left menu). */
   rightButtons: number;
   fontScale?: number;
 }) {
@@ -50,6 +53,7 @@ export function TakuHeaderFace({state, mood, language, screenWidth, side, rightB
     run.start();
     return () => run.stop();
   }, [fade, text, moving]);
+  const slotWidth = room[bubbleOn];
   const toward = bubbleOn === 'left' ? 1 : -1;
   const lean = propLean(prop, propOn);
   const sparkles = prop === 'sparkles';
@@ -60,13 +64,17 @@ export function TakuHeaderFace({state, mood, language, screenWidth, side, rightB
     </View>
     {prop && <TakuPropView key={`${prop}/${propOn}`} prop={prop}
       style={{top: sparkles ? 2 - PROP_OVERHANG : corner - 2, [propOn]: -PROP_OVERHANG}}/>}
-    {!!shown && <Animated.View testID={`taku-header-bubble-${bubbleOn}`} pointerEvents="none"
-      style={[styles.bubbleWrap, bubbleOn === 'left' ? {right: HEADER_FACE + BUBBLE_FACE_GAP} : {left: HEADER_FACE + BUBBLE_FACE_GAP},
-        {maxWidth: room[bubbleOn], opacity: fade, transform: [{translateX: fade.interpolate({inputRange: [0, 1], outputRange: [toward * 4, 0]})},
+    {!!shown && slotWidth > 0 && <Animated.View testID={`taku-header-bubble-${bubbleOn}`} pointerEvents="none"
+      style={[styles.bubbleWrap,
+        bubbleOn === 'left'
+          ? {right: HEADER_FACE + BUBBLE_FACE_GAP, alignItems: 'flex-end'}
+          : {left: HEADER_FACE + BUBBLE_FACE_GAP, alignItems: 'flex-start'},
+        {width: slotWidth, maxWidth: slotWidth, opacity: fade, transform: [{translateX: fade.interpolate({inputRange: [0, 1], outputRange: [toward * 4, 0]})},
           {scale: fade.interpolate({inputRange: [0, 1], outputRange: [0.94, 1]})}]}]}>
       <View style={[styles.tail, bubbleOn === 'left' ? {right: -TAIL / 2 + 1} : {left: -TAIL / 2 + 1}]}/>
-      <View style={styles.bubble}>
-        <Text testID="taku-header-bubble-text" numberOfLines={1} ellipsizeMode="tail" style={[chatType.bodySm(containsChinese(shown)), styles.text]}>{shown}</Text>
+      <View style={[styles.bubble, {maxWidth: slotWidth}]}>
+        <Text testID="taku-header-bubble-text" numberOfLines={HEADER_BUBBLE_MAX_LINES} ellipsizeMode="tail"
+          style={[chatType.bodySm(containsChinese(shown)), styles.text]}>{shown}</Text>
       </View>
     </Animated.View>}
   </View>;
@@ -74,11 +82,12 @@ export function TakuHeaderFace({state, mood, language, screenWidth, side, rightB
 
 const styles = themedStyles(() => StyleSheet.create({
   face: {width: HEADER_FACE, height: HEADER_FACE},
-  bubbleWrap: {position: 'absolute', top: (HEADER_FACE - HEADER_BUBBLE_HEIGHT) / 2, height: HEADER_BUBBLE_HEIGHT, justifyContent: 'center', zIndex: 2, elevation: 2},
-  bubble: {flexDirection: 'row', alignItems: 'center', height: HEADER_BUBBLE_HEIGHT, paddingHorizontal: BUBBLE_PADDING, borderRadius: HEADER_BUBBLE_HEIGHT / 2,
+  bubbleWrap: {position: 'absolute', top: -BUBBLE_OVERFLOW_Y, height: HEADER_ROW_HEIGHT, justifyContent: 'center', zIndex: 2, elevation: 2},
+  bubble: {flexDirection: 'row', alignItems: 'center', minWidth: 0, minHeight: HEADER_BUBBLE_MIN_HEIGHT, paddingVertical: BUBBLE_PADDING_Y,
+    paddingHorizontal: BUBBLE_PADDING, borderRadius: HEADER_BUBBLE_RADIUS,
     backgroundColor: chatColors.avatarBubble, borderWidth: StyleSheet.hairlineWidth, borderColor: chatColors.avatarBubbleEdge},
   // A small diamond of the same surface under the capsule's face-side end: the tail pointing at Taku.
-  tail: {position: 'absolute', top: (HEADER_BUBBLE_HEIGHT - TAIL) / 2, width: TAIL, height: TAIL, borderRadius: 1.5, transform: [{rotate: '45deg'}],
+  tail: {position: 'absolute', top: (HEADER_ROW_HEIGHT - TAIL) / 2, width: TAIL, height: TAIL, borderRadius: 1.5, transform: [{rotate: '45deg'}],
     backgroundColor: chatColors.avatarBubble, borderWidth: StyleSheet.hairlineWidth, borderColor: chatColors.avatarBubbleEdge},
-  text: {flexShrink: 1, color: chatColors.textSecondary},
+  text: {flexShrink: 1, fontSize: HEADER_BUBBLE_FONT_SIZE, lineHeight: HEADER_BUBBLE_LINE_HEIGHT, color: chatColors.textSecondary},
 }));
