@@ -61,7 +61,7 @@ registerHooks({
   },
 });
 const {
-  HEADER_LINES, headerLineText, bubbleRoom, bubbleSide, estimateBubbleWidth, takuPropFor, TAKU_PROPS, propGaze, PROP_OVERHANG,
+  HEADER_LINES, headerLineText, bubbleRoom, bubbleSide, estimateBubbleWidth, fitsInBubble, takuPropFor, TAKU_PROPS, propGaze, PROP_OVERHANG,
 } = await import('./headerFace.ts');
 const {TakuHeaderFace} = await import('./TakuHeaderFace.tsx');
 const {TakuPropView} = await import('./TakuProp.tsx');
@@ -86,43 +86,54 @@ const draw = (props, fresh = false) => {
 /** A Pixel 9 (412 dp): the menu on the left, All Tasks and Collapse on the right. */
 const PIXEL = bubbleRoom(412, 16, 2);
 
-test('short lines: every title-row line fits beside the face on a phone, in Chinese and English alike', () => {
+test('short lines: every title-row line fits beside the face within two lines on a phone, in Chinese and English alike', () => {
   for (const language of ['zh', 'en']) {
     for (const [key, text] of Object.entries(HEADER_LINES[language])) {
-      const max = language === 'zh' ? 5 : 10;
+      const max = language === 'zh' ? 10 : 20;
       assert.ok([...text].length <= max, `${language}.${key} 「${text}」 is at most ${max} characters`);
-      assert.ok(estimateBubbleWidth(text) <= PIXEL.left, `${language}.${key} fits the left gap`);
+      assert.ok(fitsInBubble(text, PIXEL.left), `${language}.${key} fits the left gap within two lines`);
     }
   }
-  assert.equal(headerLineText({expression: 'thinking', line: 'think'}, 'zh'), '想一下…');
-  assert.equal(headerLineText({expression: 'searching', line: 'search'}, 'zh'), '在查了');
-  assert.equal(headerLineText({expression: 'running', line: 'tool'}, 'en'), 'One sec…');
-  assert.equal(headerLineText({expression: 'thinking', line: 'think'}, 'en'), 'Thinking…');
+  assert.equal(headerLineText({expression: 'thinking', line: 'think'}, 'zh'), '我想一下…');
+  assert.equal(headerLineText({expression: 'reading', line: 'read'}, 'zh'), '正在翻文件看…');
+  assert.equal(headerLineText({expression: 'searching', line: 'search'}, 'zh'), '在帮你找资料…');
+  assert.equal(headerLineText({expression: 'running', line: 'run'}, 'zh'), '跑个命令试试');
+  assert.equal(headerLineText({expression: 'reading', line: 'check'}, 'zh'), '查一下代码马上好');
+  assert.equal(headerLineText({expression: 'happy', line: 'done'}, 'zh'), '快搞定了！');
+  assert.equal(headerLineText({expression: 'running', line: 'tool'}, 'en'), 'One moment…');
+  assert.equal(headerLineText({expression: 'thinking', line: 'think'}, 'en'), 'Let me think…');
   // Never a file name in the title row; the sidebar keeps the full sentence.
-  assert.equal(headerLineText({expression: 'reading', line: 'read', subject: 'AgentChatScreen.tsx'}, 'zh'), '翻翻看');
+  assert.equal(headerLineText({expression: 'reading', line: 'read', subject: 'AgentChatScreen.tsx'}, 'zh'), '正在翻文件看…');
   assert.equal(avatarLineText({expression: 'reading', line: 'read', subject: 'app.ts'}, 'zh'), '我在看 app.ts');
   assert.equal(headerLineText({expression: 'idle'}, 'zh'), '', 'idle: no line');
 });
 
 test('the room on each side keeps clear of the buttons; the right is narrower with All Tasks beside Collapse', () => {
-  // 412 / 2 − 20 (half face) − 8 (tail) − 6 (air) − 56 (gutter + menu) = 116; the right loses another 48 dp.
-  assert.deepEqual(PIXEL, {left: 116, right: 68});
-  assert.deepEqual(bubbleRoom(412, 16, 1), {left: 116, right: 116});
+  // 412 / 2 − 20 (half face) − 5 (tail) − 3 (air) − 56 (gutter + menu) = 122; the right loses another 48 dp.
+  assert.deepEqual(PIXEL, {left: 122, right: 74});
+  assert.deepEqual(bubbleRoom(412, 16, 1), {left: 122, right: 122});
   assert.deepEqual(bubbleRoom(100, 16, 2), {left: 0, right: 0}, 'never negative');
 });
 
-test('sides: new lines land left or right, mixed, and always where they fit', () => {
-  const sides = Array.from({length: 24}, (_, seq) => bubbleSide(seq, '想一下…', PIXEL));
+test('sides: new lines land left or right by two-line capacity, never clipping to a single character on the right', () => {
+  // On Pixel 9's right gap (74 dp), two-line capacity comfortably fits natural Chinese lines like 「我想一下…」 and 「正在翻文件看…」.
+  for (const sample of ['我想一下…', '正在翻文件看…', '查一下代码马上好', '跑个命令试试', '在帮你找资料…', '快搞定了！']) {
+    assert.ok(fitsInBubble(sample, PIXEL.right), `「${sample}」 fits on the right in two lines without truncation`);
+  }
+  const sides = Array.from({length: 24}, (_, seq) => bubbleSide(seq, '我想一下…', PIXEL));
   assert.ok(sides.includes('left') && sides.includes('right'), 'both sides are used');
-  assert.equal(bubbleSide(3, '想一下…', PIXEL), bubbleSide(3, '想一下…', PIXEL), 'the same line in the same place');
-  // "Checking…" is wider than the right gap on a Pixel 9: it always goes left.
-  assert.ok(estimateBubbleWidth('Checking…') > PIXEL.right);
-  for (let seq = 0; seq < 24; seq++) assert.equal(bubbleSide(seq, 'Checking…', PIXEL), 'left');
+  assert.equal(bubbleSide(3, '我想一下…', PIXEL), bubbleSide(3, '我想一下…', PIXEL), 'the same line in the same place');
+  // A long unbreakable English word or too-long two-line copy overflows the right gap: it always goes left.
+  assert.ok(!fitsInBubble('Troubleshooting…', PIXEL.right));
+  assert.ok(estimateBubbleWidth('Troubleshooting…') > PIXEL.right);
+  for (let seq = 0; seq < 24; seq++) assert.equal(bubbleSide(seq, 'Troubleshooting…', PIXEL), 'left');
+  // A narrow right gap (< 2 CJK chars per line) is rejected so text never stacks into 1-char columns.
+  assert.equal(fitsInBubble('我想一下…', 34), false);
   // A big font: neither side fits, the roomier one is taken (the text then ellipsizes).
   assert.equal(bubbleSide(1, 'Mac’s on it', {left: 40, right: 30}, 2), 'left');
 });
 
-test('the line floats beside the face (left or right), one line, capped to the gap, with no row of its own', () => {
+test('the line floats beside the face (left or right), up to two compact lines, inside the 64 dp row', () => {
   const tree = draw({mood: {expression: 'thinking', line: 'think'}}, true);
   assert.equal(tree.props.testID, 'taku-header-face');
   assert.deepEqual(tree.props.style, {width: 40, height: 40}, 'the face stays 40 dp: the title row does not grow');
@@ -131,12 +142,16 @@ test('the line floats beside the face (left or right), one line, capped to the g
   const side = bubble.props.testID.endsWith('left') ? 'left' : 'right';
   const style = Object.assign({}, ...bubble.props.style.flat());
   assert.equal(style.position, 'absolute');
-  assert.equal(style[side === 'left' ? 'right' : 'left'], 48, 'it starts 8 dp off the face, toward its side');
+  assert.equal(style[side === 'left' ? 'right' : 'left'], 45, 'it starts 5 dp off the face, toward its side');
   assert.equal(style.maxWidth, PIXEL[side]);
-  assert.equal(style.top, 8, 'centred on the face, inside the row');
+  assert.equal(style.top, -12, 'vertically centred across the 64 dp title row');
+  assert.equal(style.height, 64);
   const [text] = byId(tree, /^taku-header-bubble-text$/);
-  assert.equal(text.props.numberOfLines, 1);
-  assert.equal(textOf(text), '想一下…');
+  assert.equal(text.props.numberOfLines, 2);
+  const textStyle = Object.assign({}, ...text.props.style.flat());
+  assert.equal(textStyle.fontSize, 11);
+  assert.equal(textStyle.lineHeight, 14);
+  assert.equal(textOf(text), '我想一下…');
   // Fresh lines keep coming: across them the bubble visits both sides.
   const seen = new Set([side]);
   const lines = [['searching', 'search'], ['running', 'run'], ['reading', 'read'], ['writing', 'write'], ['thinking', 'think'], ['running', 'tool'],
