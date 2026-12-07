@@ -103,6 +103,9 @@ public final class HaiproEngineTest {
         lifecycle();
         streaming();
         realProcess();
+        modelDefaults();
+        mainChat();
+        selfHeal();
         System.out.println("HaiproEngineTest passed (" + checks + " checks)");
     }
 
@@ -271,13 +274,24 @@ public final class HaiproEngineTest {
         String id = b.createThread("Plan the week", "Plan my week\nplease");
         check("t3-new".equals(id), "create returns the T3 id");
         List<String> argv = fake.calls.get(fake.calls.size() - 1);
-        check(argv.equals(List.of(CTL, "cli", "thread", "start", "--json", "--title", "Plan the week", "/workspace", "-")), "create argv: title, project, stdin");
+        check(argv.equals(List.of(CTL, "cli", "thread", "start", "--json", "--title", "Plan the week", "--provider", "antigravity", "--model", "gemini-4-neon", "/workspace", "-")),
+                "create argv: title, default provider and model, project, stdin: " + argv);
         check("Plan my week\nplease".equals(fake.stdins.get(fake.stdins.size() - 1)), "message only on stdin");
         b.config.provider = "codex";
         b.config.model = "gpt-5.5";
         b.createThread("", "x");
         check(fake.calls.get(fake.calls.size() - 1).containsAll(List.of("--provider", "codex", "--model", "gpt-5.5")), "provider and model passed");
         b.config.provider = "";
+        b.config.model = "";
+        b.createThread("", "x");
+        check(!fake.calls.get(fake.calls.size() - 1).contains("--provider") && !fake.calls.get(fake.calls.size() - 1).contains("--model"), "cleared: the project's default");
+        b.config.provider = "codex";
+        b.createThread("", "x");
+        check(!fake.calls.get(fake.calls.size() - 1).contains("--provider"), "a provider is never passed without a model");
+        b.config.provider = "";
+        b.config.model = "gpt-5.5";
+        b.createThread("", "x");
+        check(!fake.calls.get(fake.calls.size() - 1).contains("--provider") && fake.calls.get(fake.calls.size() - 1).containsAll(List.of("--model", "gpt-5.5")), "a model alone uses the project's provider");
         b.config.model = "";
 
         JSONObject read = b.readThread("t3-a", 500);
@@ -446,5 +460,273 @@ public final class HaiproEngineTest {
         check((System.nanoTime() - started) / 1_000_000 < 4_000, "a hung child is killed at its deadline");
         config.ctl = new File(temp, "absent.sh").getPath();
         check(!new T3EngineBackend(config).health().getBoolean("installed"), "real runner: missing controller");
+    }
+
+    // ---- Phase 2C ---------------------------------------------------------------------------------
+
+    static String read(File file) throws IOException { return new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8); }
+
+    /** Default provider/model on every new thread; engine/set records, validates and applies them without calling T3. */
+    static void modelDefaults() throws Exception {
+        T3EngineBackend.Config fresh = T3EngineBackend.Config.from(null);
+        check("antigravity".equals(fresh.provider) && "gemini-4-neon".equals(fresh.model), "built-in default provider and model");
+        File dir = new File(temp, "models");
+        Fake gone = new Fake();
+        gone.missing = true;
+        T3EngineManager m = manager(dir, gone);
+        JSONObject status = m.status(false);
+        check("antigravity".equals(status.getJSONObject("t3").getString("provider")) && "gemini-4-neon".equals(status.getJSONObject("t3").getString("model")), "status shows the defaults");
+        check(status.getBoolean("includeMainThread"), "the main chat follows the switch by default");
+        JSONObject set = m.control("engine/set", new JSONObject().put("provider", "codex").put("model", "gpt-5.5"));
+        check(gone.calls.isEmpty() && "agy".equals(set.getString("engine")), "provider/model alone: no T3 call, engine unchanged");
+        check("codex".equals(set.getJSONObject("t3").getString("provider")) && "gpt-5.5".equals(m.backend.config.model), "applied at once");
+        JSONObject saved = new JSONObject(read(new File(dir, "engine.json")));
+        check("codex".equals(saved.getJSONObject("t3").getString("provider")) && "gpt-5.5".equals(saved.getJSONObject("t3").getString("model")), "persisted in engine.json");
+        T3EngineManager reloaded = manager(dir, new Fake());
+        check("codex".equals(reloaded.backend.config.provider) && "gpt-5.5".equals(reloaded.backend.config.model), "reloaded onto the backend");
+        T3EngineManager real = new T3EngineManager(new HaiproStateFile(dir, "engine", T3EngineManager.VERSION),
+                new HaiproStateFile(dir, "t3-threads", T3EngineManager.VERSION), null, clock::get);
+        check("gpt-5.5".equals(real.backend.config.model), "the device backend reads it from engine.json");
+        rejects("ENGINE_MODEL_REQUIRED", () -> m.control("engine/set", new JSONObject().put("model", "")));
+        rejects("ENGINE_PROVIDER_INVALID", () -> m.control("engine/set", new JSONObject().put("provider", "a b")));
+        rejects("ENGINE_MODEL_INVALID", () -> m.control("engine/set", new JSONObject().put("model", "--wizard")));
+        rejects("ENGINE_MODEL_INVALID", () -> m.control("engine/set", new JSONObject().put("model", 5)));
+        rejects("ENGINE_MAIN_THREAD_INVALID", () -> m.control("engine/set", new JSONObject().put("includeMainThread", "no")));
+        check("gpt-5.5".equals(m.backend.config.model), "refused: nothing changed");
+        m.control("engine/set", new JSONObject().put("provider", "").put("model", ""));
+        check(m.backend.config.provider.isEmpty() && m.backend.config.model.isEmpty(), "cleared to the project's default");
+        m.control("engine/set", new JSONObject().put("provider", "antigravity").put("model", "gemini-4-neon"));
+        check(gone.calls.isEmpty(), "never called T3");
+    }
+
+    static JSONObject turn(String id, String status, String user, String reply) throws Exception {
+        JSONArray items = new JSONArray().put(new JSONObject().put("id", id + "-u").put("type", "userMessage")
+                .put("content", new JSONArray().put(new JSONObject().put("type", "text").put("text", user))));
+        if (reply != null) items.put(new JSONObject().put("id", id + "-a").put("type", "agentMessage").put("text", reply));
+        return new JSONObject().put("id", id).put("status", status).put("items", items);
+    }
+
+    static final String MAIN = "bbbbbbbb-0000-4000-8000-00000000000a";
+
+    static T3EngineManager mainManager(File dir, Fake fake, JSONObject[] personal) throws Exception {
+        T3EngineManager m = manager(dir, fake);
+        m.mainThread = () -> MAIN;
+        m.personalContext = () -> personal[0];
+        return m;
+    }
+
+    /** The main single chat: routed to T3 only under t3 + includeMainThread, bound once, reused, context injected, rolled back. */
+    static void mainChat() throws Exception {
+        File dir = new File(temp, "main");
+        JSONObject[] personal = {new JSONObject().put("note", "Owner's persona.").put("text", "## Soul\nYou are Kairos.")};
+        Fake fake = new Fake().on("status", RUNNING);
+        T3EngineManager m = mainManager(dir, fake, personal);
+        T3EngineManager.install(m);
+        // agy (default): the main chat is agy's, nothing asks T3.
+        check(!m.mirrors(MAIN) && !T3EngineManager.routedToT3(MAIN), "agy: main chat not routed");
+        check(fake.calls.isEmpty(), "routing never calls T3");
+        m.set(new JSONObject().put("engine", "t3"));
+        check(m.mirrors(MAIN) && T3EngineManager.routedToT3(MAIN) && !T3EngineManager.ownedByT3(MAIN), "t3: the main chat is mirrored, not owned");
+        check(!m.mirrors(THREAD) && !T3EngineManager.routedToT3(THREAD), "other agy conversations stay on agy");
+        m.set(new JSONObject().put("includeMainThread", false));
+        check(!m.mirrors(MAIN) && "t3".equals(m.engine()), "includeMainThread off: main chat stays on agy while the switch is t3");
+        m.set(new JSONObject().put("includeMainThread", true));
+        JSONObject status = m.status(false);
+        check(status.getJSONObject("mainChat").getBoolean("routed") && MAIN.equals(status.getJSONObject("mainChat").getString("threadId")), "status reports the routed main chat");
+
+        // First turn: thread start with provider/model, personal block, recap of the agy history, owner's message last.
+        JSONArray history = new JSONArray().put(turn("agy-1", "completed", "My daughter is Mia.", "Noted: Mia."))
+                .put(turn("agy-2", "completed", "Book piano for Saturday.", "Booked 10:00."));
+        fake.on("thread start", "{\"threadId\":\"t3-main\"}")
+                .on("thread show", show("running", "r1", "r1", 1, "user", "r1", "x"),
+                        show("running", "r1", "r1", 2, "user", "r1", "x", "assistant", "r1", "Mia's piano"),
+                        show("completed", "r1", null, 2, "user", "r1", "x", "assistant", "r1", "Mia's piano is at 10:00."));
+        Recorder rec = new Recorder();
+        T3EngineBackend.Outcome first = m.runTurn(MAIN, "t3-turn-1", "When is piano?", history, rec, () -> false);
+        check("completed".equals(first.status) && "Mia's piano is at 10:00.".equals(first.reply), "first main-chat turn completes on T3");
+        check(rec.events.equals(List.of("bound:t3-main", "status:running", "delta:Mia's piano", "delta: is at 10:00.", "status:completed")), "streamed back in order: " + rec.events);
+        List<String> start = fake.calls.get(fake.calls.size() - 4);
+        check(start.subList(0, 4).equals(List.of(CTL, "cli", "thread", "start")) && start.containsAll(List.of("--title", "When is piano?", "--provider", "antigravity", "--model", "gemini-4-neon")), "start argv: " + start);
+        String sent = fake.stdins.get(fake.calls.size() - 4);
+        check(sent.contains("<haipro_personal_context>") && sent.contains("You are Kairos.") && sent.contains("haipro_*"), "soul, persona and the MCP tools note injected");
+        check(sent.contains("Owner: My daughter is Mia.") && sent.contains("Assistant: Booked 10:00.") && sent.indexOf("Mia") < sent.indexOf("Booked"), "agy history recapped in order");
+        check(sent.endsWith("<owner_message>\nWhen is piano?\n</owner_message>"), "the owner's message comes last");
+        check("t3-main".equals(m.t3Thread(MAIN)), "binding recorded");
+        JSONObject disk = new JSONObject(read(new File(dir, "t3-threads.json")));
+        check("t3-main".equals(disk.getJSONObject("mirrors").getJSONObject(MAIN).getString("t3ThreadId")) && !disk.getJSONObject("threads").has(MAIN), "binding persisted as a mirror, not ownership");
+        check(!read(new File(dir, "t3-threads.json")).contains("Kairos") && !read(new File(dir, "t3-threads.json")).contains("piano"), "no prompt, reply or soul text on disk");
+
+        // Second turn: same T3 thread (send), nothing re-injected, no recap: exactly the prompt.
+        history.put(turn("t3-turn-1", "completed", "When is piano?", "Mia's piano is at 10:00."));
+        fake.answers.remove("thread show");
+        fake.on("thread send", "{}").on("thread show",
+                show("completed", "r1", null, 2, "user", "r1", "x", "assistant", "r1", "Mia's piano is at 10:00."),
+                show("completed", "r2", null, 4, "user", "r1", "x", "assistant", "r1", "a", "user", "r2", "y", "assistant", "r2", "Yes."));
+        T3EngineManager reloaded = mainManager(dir, fake, personal);
+        reloaded.set(new JSONObject().put("engine", "t3"));
+        T3EngineManager.install(reloaded);
+        T3EngineBackend.Outcome second = reloaded.runTurn(MAIN, "t3-turn-2", "Remind me Friday", history, new Recorder(), () -> false);
+        check("Yes.".equals(second.reply) && fake.count("thread start") == 1 && fake.count("thread send") == 1, "binding survives a restart and is reused");
+        check(fake.calls.get(fake.calls.size() - 2).equals(List.of(CTL, "cli", "thread", "send", "--json", "t3-main", "-")), "sent on the bound thread");
+        check("Remind me Friday".equals(fake.stdins.get(fake.calls.size() - 2)), "unchanged context is not re-sent: the bare prompt");
+        history.put(turn("t3-turn-2", "completed", "Remind me Friday", "Yes."));
+
+        // The soul changes: the next turn carries the new block once.
+        personal[0] = new JSONObject().put("note", "Owner's persona.").put("text", "## Soul\nYou are Kairos, brief.");
+        fake.answers.remove("thread show");
+        fake.on("thread show", show("completed", "r2", null, 4), show("completed", "r3", null, 6, "assistant", "r3", "Ok."));
+        reloaded.runTurn(MAIN, "t3-turn-3", "Thanks", history, new Recorder(), () -> false);
+        String third = fake.stdins.get(fake.calls.size() - 2);
+        check(third.contains("You are Kairos, brief.") && !third.contains("haipro_recent_conversation"), "changed soul re-injected, no recap of T3's own turns");
+        history.put(turn("t3-turn-3", "completed", "Thanks", "Ok."));
+
+        // Rollback: one local write, the main chat is agy's again at once; agy is handed what T3 said.
+        int calls = fake.calls.size();
+        JSONObject rolled = reloaded.set(new JSONObject().put("engine", "agy"));
+        check("agy".equals(rolled.getString("engine")) && fake.calls.size() == calls, "rollback never calls T3");
+        check(!T3EngineManager.routedToT3(MAIN) && !rolled.getJSONObject("mainChat").getBoolean("routed"), "rolled back: main chat goes to agy");
+        check("t3-main".equals(reloaded.t3Thread(MAIN)), "the binding is kept for the next switch");
+        JSONObject handback = reloaded.handback(MAIN, history);
+        check(handback != null && handback.getString("text").contains("Owner: When is piano?") && handback.getString("text").contains("Assistant: Ok."), "agy is handed T3's turns");
+        check(!handback.getString("text").contains("Book piano"), "agy is not told its own turns");
+        T3EngineManager.chat = new T3EngineManager.Chat() {
+            public JSONObject control(String method, JSONObject params) { return null; }
+            public JSONObject rpc(String method, JSONObject params) { return null; }
+            public void restoreViews() {}
+            public String activeTurn(String thread) { return ""; }
+            @Override public JSONObject handback(String thread) {
+                try { return T3EngineManager.shared().handback(thread, history); } catch (Exception e) { throw new RuntimeException(e); }
+            }
+        };
+        check(T3EngineManager.chatHandback(MAIN) != null && T3EngineManager.chatHandback(THREAD) == null, "the harness hook reaches the handback");
+        history.put(turn("agy-3", "inProgress", "And swimming?", null));
+        check(reloaded.handback(MAIN, history) != null, "agy's running turn still gets the handback");
+        history.put(history.length() - 1, turn("agy-3", "completed", "And swimming?", "Swimming is Sunday."));
+        check(reloaded.handback(MAIN, history) == null, "once agy answered after them, nothing to hand back");
+        T3EngineManager.chat = null;
+
+        // Back to t3: same T3 thread, recap of exactly what agy said meanwhile.
+        reloaded.set(new JSONObject().put("engine", "t3"));
+        check(reloaded.handback(MAIN, history) == null, "no handback while T3 runs the main chat");
+        fake.answers.remove("thread show");
+        fake.on("thread show", show("completed", "r3", null, 6), show("completed", "r4", null, 8, "assistant", "r4", "Noted."));
+        reloaded.runTurn(MAIN, "t3-turn-4", "Summarize the week", history, new Recorder(), () -> false);
+        String fourth = fake.stdins.get(fake.calls.size() - 2);
+        check(fake.calls.get(fake.calls.size() - 2).contains("t3-main") && fake.count("thread start") == 1, "same T3 thread after the round trip");
+        check(fourth.contains("Owner: And swimming?") && fourth.contains("Assistant: Swimming is Sunday.") && !fourth.contains("When is piano?") && !fourth.contains("<haipro_personal_context>"),
+                "recap carries only agy's turns in between: " + fourth);
+
+        // The T3 thread was deleted in T3: a new one is started with the full recap.
+        history.put(turn("t3-turn-4", "completed", "Summarize the week", "Noted."));
+        fake.answers.remove("thread show");
+        fake.answers.remove("thread start");
+        fake.on("thread show", fail("Thread not found: t3-main"), show("completed", "r1", null, 2, "assistant", "r1", "Fresh."))
+                .on("thread start", "{\"threadId\":\"t3-main-2\"}");
+        T3EngineBackend.Outcome rebound = reloaded.runTurn(MAIN, "t3-turn-5", "Hello again", history, new Recorder(), () -> false);
+        check("Fresh.".equals(rebound.reply) && "t3-main-2".equals(reloaded.t3Thread(MAIN)), "deleted T3 thread replaced and rebound");
+        String fifth = fake.stdins.get(fake.calls.size() - 2);
+        check(fifth.contains("<haipro_personal_context>") && fifth.contains("Owner: My daughter is Mia.") && fifth.contains("Assistant: Noted."), "the new thread gets the persona and the whole recent history");
+
+        // A T3-owned conversation is not a mirror: no recap, its own binding.
+        reloaded.register(THREAD);
+        check(!reloaded.mirrors(THREAD) && T3EngineManager.routedToT3(THREAD), "owned conversations route as before");
+        fake.answers.remove("thread start");
+        fake.answers.remove("thread show");
+        fake.on("thread start", "{\"threadId\":\"t3-own\"}").on("thread show", show("completed", "r1", null, 2, "assistant", "r1", "Hi."));
+        reloaded.runTurn(THREAD, "own-1", "Hi", new JSONArray().put(turn("x", "completed", "secret old", "y")), new Recorder(), () -> false);
+        String owned = fake.stdins.get(fake.calls.size() - 2);
+        check("t3-own".equals(reloaded.t3Thread(THREAD)) && owned.contains("You are Kairos, brief.") && !owned.contains("secret old"), "owned: persona yes, recap no");
+        check(reloaded.mirrorTurns(THREAD).isEmpty(), "owned turns are not mirror turns");
+
+        // Main chat unknown (Assistant never reported it): nothing is mirrored.
+        reloaded.mainThread = () -> null;
+        check(!reloaded.mirrors(MAIN) && !reloaded.status(false).getJSONObject("mainChat").getBoolean("routed"), "unknown main chat: not mirrored");
+        reloaded.mainThread = () -> { throw new IllegalStateException("store"); };
+        check(!reloaded.mirrors(MAIN), "unreadable main chat record: not mirrored");
+        T3EngineManager.install(null);
+        check(!T3EngineManager.routedToT3(MAIN), "no manager: nothing routed");
+
+        // Recap bounds.
+        JSONArray many = new JSONArray();
+        for (int i = 0; i < 20; i++) many.put(turn("h" + i, "completed", "q" + i + " " + "x".repeat(2000), "a" + i));
+        String recap = T3EngineManager.recap(many, new java.util.HashSet<>(), "now", true);
+        check(recap.contains("q19 ") && !recap.contains("q11 ") && recap.length() <= T3EngineManager.RECAP_BUDGET + 200 && recap.contains(" …"), "recap keeps the newest turns, clipped and bounded");
+        check(T3EngineManager.compose(null, "", "plain").equals("plain"), "nothing to add: the prompt alone");
+    }
+
+    /** Broker start warm-up and the per-turn self-heal: one debounced start, then the same turn goes on. */
+    static void selfHeal() throws Exception {
+        File dir = new File(temp, "heal");
+        JSONObject[] none = {null};
+        // agy: never warms up, never heals.
+        Fake quiet = new Fake();
+        T3EngineManager agy = mainManager(dir, quiet, none);
+        T3EngineManager.install(agy);
+        check(!agy.warmUp() && !agy.heal() && quiet.calls.isEmpty() && T3EngineManager.warmUpInBackground() == null, "agy: no warm-up, no heal, no T3 call");
+
+        Fake fake = new Fake().on("status", RUNNING);
+        T3EngineManager m = mainManager(dir, fake, none);
+        m.set(new JSONObject().put("engine", "t3"));
+        T3EngineManager.install(m);
+        // Broker start: stopped -> started once.
+        fake.answers.remove("status");
+        fake.on("status", STOPPED, RUNNING).on("start", "HTTP 200 in 2.00 s");
+        check(m.warmUp() && fake.count("start") == 1, "warm-up starts a stopped server");
+        fake.answers.remove("status");
+        fake.on("status", RUNNING);
+        check(m.warmUp() && fake.count("start") == 1, "warm-up leaves a running server alone");
+        Fake missing = new Fake();
+        missing.missing = true;
+        T3EngineManager absent = mainManager(new File(temp, "heal-missing"), new Fake().on("status", RUNNING), none);
+        absent.set(new JSONObject().put("engine", "t3"));
+        T3EngineManager notInstalled = new T3EngineManager(new HaiproStateFile(new File(temp, "heal-missing"), "engine", T3EngineManager.VERSION),
+                new HaiproStateFile(new File(temp, "heal-missing"), "t3-threads", T3EngineManager.VERSION), backend(missing), clock::get);
+        check(!notInstalled.warmUp() && missing.count("start") == 0, "not installed: no start attempted");
+
+        // The server died: the turn's start finds it gone, the Broker starts it once and the same turn completes.
+        clock.addAndGet(T3EngineManager.HEAL_DEBOUNCE_MS + 1);
+        fake.on("thread start", fail("T3 is not running"), ok("{\"threadId\":\"t3-h\"}"))
+                .on("thread show", show("completed", "r1", null, 2, "assistant", "r1", "Back."));
+        int starts = fake.count("start");
+        T3EngineBackend.Outcome healed = m.runTurn(MAIN, "h-1", "Are you there?", new JSONArray(), new Recorder(), () -> false);
+        check("completed".equals(healed.status) && "Back.".equals(healed.reply), "turn completes after self-heal");
+        check(fake.count("start") == starts + 1 && fake.count("thread start") == 2, "exactly one start, then the turn retried once");
+        JSONObject heal = m.status(false).getJSONObject("t3").getJSONObject("selfHeal");
+        check(heal.getInt("attempts") >= 1 && heal.getBoolean("ok"), "self-heal reported in status");
+
+        // Still down right after: debounced, no start storm, the turn fails with the stable code.
+        fake.answers.remove("thread show");
+        fake.on("thread send", fail("T3 is not running"));
+        fake.on("thread show", fail("T3 is not running"));
+        int before = fake.count("start");
+        rejects("T3_ENGINE_UNAVAILABLE", () -> m.runTurn(MAIN, "h-2", "Again?", new JSONArray(), new Recorder(), () -> false));
+        rejects("T3_ENGINE_UNAVAILABLE", () -> m.runTurn(MAIN, "h-3", "Again?", new JSONArray(), new Recorder(), () -> false));
+        check(fake.count("start") == before, "within the debounce window nothing is started again");
+        check(fake.count("thread send") == 0, "nothing was delivered twice (never delivered)");
+
+        // Past the window: one more start.
+        clock.addAndGet(T3EngineManager.HEAL_DEBOUNCE_MS + 1);
+        fake.answers.remove("start");
+        fake.on("start", fail("T3 startup failed"));
+        fake.answers.remove("status");
+        fake.on("status", STOPPED);
+        rejects("T3_ENGINE_UNAVAILABLE", () -> m.runTurn(MAIN, "h-4", "Again?", new JSONArray(), new Recorder(), () -> false));
+        check(fake.count("start") == before + 1, "a later failure starts again, once");
+        JSONObject failedHeal = m.status(false).getJSONObject("t3").getJSONObject("selfHeal");
+        check(!failedHeal.getBoolean("ok") && "T3_ENGINE_FAILED".equals(failedHeal.getString("error")), "failed self-heal reported");
+
+        // Delivered, then the server died mid-run: no resend (no duplicate message), the server is restarted for next time.
+        clock.addAndGet(T3EngineManager.HEAL_DEBOUNCE_MS + 1);
+        fake.answers.remove("start");
+        fake.answers.remove("status");
+        fake.answers.remove("thread show");
+        fake.answers.remove("thread send");
+        fake.on("start", "ok").on("status", RUNNING)
+                .on("thread show", show("completed", "r1", null, 2), fail("T3 is not running"))
+                .on("thread send", "{}");
+        int sends = fake.count("thread send"), restarts = fake.count("start");
+        rejects("T3_ENGINE_UNAVAILABLE", () -> m.runTurn(MAIN, "h-5", "Long job", new JSONArray(), new Recorder(), () -> false));
+        check(fake.count("thread send") == sends + 1 && fake.count("start") == restarts + 1, "delivered once, never resent; restarted for the next turn");
+        T3EngineManager.install(null);
     }
 }

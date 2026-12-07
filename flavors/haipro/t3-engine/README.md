@@ -42,11 +42,36 @@ two `haipro` actions:
 
 - `engine/status` reports the active engine (`agy` by default), the local server's health (running, port,
   PID, HTTP status, check time) and the choices.
-- `engine/set {"engine": "agy" | "t3", "autoStart"?: true}` switches. Before switching to `t3` the Broker
-  runs `t3-engine-ctl.sh status`. With `autoStart` it runs `start` first if needed. If the server does not
-  answer, nothing is written. Switching back to `agy` is one local write that never calls T3.
+- `engine/set {"engine"?: "agy" | "t3", "autoStart"?: true, "includeMainThread"?: bool, "provider"?: "…",
+  "model"?: "…"}` switches. Before switching to `t3` the Broker runs `t3-engine-ctl.sh status`. With
+  `autoStart` it runs `start` first if needed. If the server does not answer, nothing is written. Switching
+  back to `agy` is one local write that never calls T3. Without `engine`, only the other fields change and
+  T3 is not called.
 
-Only new conversations follow the switch. A conversation keeps the engine it was created on. The Broker
+New threads start with an explicit provider instance and model, `--provider antigravity --model
+gemini-4-neon` by default. A fresh install has no project default model, so T3 refuses `thread start`
+without one. `engine/set {"provider", "model"}` changes both and stores them under `t3` in `engine.json`.
+`""` means the project's default. T3 accepts `--provider` only together with `--model`, so a provider
+without a model is refused (`ENGINE_MODEL_REQUIRED`). `thread send` has no model flags: a thread keeps
+the model it started with.
+
+Only new conversations follow the switch. A conversation keeps the engine it was created on, with one
+exception: the main single chat. While the switch is `t3` and `includeMainThread` is on (the default), new
+turns in TAKU's main conversation run on the T3 Engine. The Assistant reports which conversation that is
+(`ambient/main-thread`). Its Taku id, agy session and history stay as they are. The first T3 turn starts one
+T3 thread and saves the binding under `mirrors` in `t3-threads.json`. Later turns, including turns after a
+Broker restart, reuse it. A turn carries the owner's personal block (soul, profile, facts and people index)
+when T3 has not seen that version yet. It also carries the turns agy answered since T3 last saw the
+conversation, as a bounded recap. The recap is the recent history for a new T3 thread. If the T3 thread
+was deleted, the next turn starts a new one. After `engine/set {"engine": "agy"}` the next turn goes to agy
+again. Agy gets the turns T3 answered as an `engineHandback` context update. A turn that is still running
+on one engine finishes before the other engine takes the next turn of that conversation.
+
+While the switch is `t3` the Broker keeps the server up. At Broker start a background thread runs
+`status` and, if needed, `start`. If a turn finds the server gone (`T3 is not running`) before its message
+was delivered, the Broker runs `start` once and retries the same turn. Starts are debounced to one per
+30 s. If the server dies after delivery, the message is not resent. The turn fails, and the server is
+restarted for the next turn. `engine/status` reports attempts and the last result under `t3.selfHeal`. The Broker
 records T3 conversations in `runtime/haipro/t3-threads.json`. That file holds only Taku and T3 thread ids.
 T3 conversations use the normal chat task path on their own two-worker lane. Their replies stream into the
 same chat and Task views as agy replies. The controller registers `/workspace` when starting the server.
@@ -56,7 +81,7 @@ The Broker drives T3 through the controller only, using the `t3` CLI JSON interf
 
 ```sh
 t3-engine-ctl.sh cli thread list --json
-t3-engine-ctl.sh cli thread start --json --title TITLE /workspace -     # message on stdin
+t3-engine-ctl.sh cli thread start --json --title TITLE --provider P --model M /workspace -   # message on stdin
 t3-engine-ctl.sh cli thread send --json THREAD_ID -            # message on stdin
 t3-engine-ctl.sh cli thread show --json --messages 20 THREAD_ID
 t3-engine-ctl.sh cli thread stop|rename|archive THREAD_ID ...

@@ -177,6 +177,8 @@ final class HarnessContext {
         JSONObject gone=memoryRevoked(revoked[0],System.currentTimeMillis());if(gone!=null)value.put("memoryRevoked",gone);
         JSONObject events=ProactiveEvents.contextShared(request);if(events!=null)value.put("proactiveEvents",events);
         JSONObject personal=HaiproControl.personalContextShared();if(personal!=null)value.put("personalContext",personal);
+        // The main chat back on this engine after the T3 Engine answered some of its turns: what was said there.
+        JSONObject handback=request.has("conversationId")?T3EngineManager.chatHandback(request.optString("conversationId")):null;if(handback!=null)value.put("engineHandback",handback);
         return value;
     }
     /**
@@ -290,7 +292,7 @@ final class HarnessContext {
                     delta.put(key,after.opt(key));changed.put("environment."+key);
                 }
             if(delta.length()>0)payload.put("environment",delta);
-            for(String key:new String[]{"skills","selectedSkills","memoryBoard","memoryProfile","memoryRevoked","proactiveEvents","personalContext","replyContract"})if(!HarnessStore.canonical(value.opt(key)).equals(HarnessStore.canonical(previous.opt(key)))) {
+            for(String key:new String[]{"skills","selectedSkills","memoryBoard","memoryProfile","memoryRevoked","proactiveEvents","personalContext","engineHandback","replyContract"})if(!HarnessStore.canonical(value.opt(key)).equals(HarnessStore.canonical(previous.opt(key)))) {
                 payload.put(key,value.opt(key));changed.put(key);
             }
         } else changed.put("initial-background");
