@@ -221,3 +221,39 @@ func TestSessionTokens(t *testing.T) {
 		t.Fatal("forged claims accepted")
 	}
 }
+
+func TestClientKeyFiles(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "client-key.json")
+	key, created, err := LoadOrCreateClientKey(path)
+	if err != nil || !created {
+		t.Fatalf("create: %v %v", created, err)
+	}
+	if err := CheckPrivate(path); err != nil {
+		t.Fatal(err)
+	}
+	again, created, err := LoadOrCreateClientKey(path)
+	if err != nil || created || again.D.Cmp(key.D) != 0 || PublicJWK(&again.PublicKey) != PublicJWK(&key.PublicKey) {
+		t.Fatalf("reload: %v %v", created, err)
+	}
+	if err := SaveClientKey(path, key); err == nil {
+		t.Fatal("client key overwritten")
+	}
+	// A private scalar that does not match the stored public key is refused.
+	other, _ := GenerateClientKey()
+	var f map[string]any
+	data, _ := os.ReadFile(path)
+	_ = json.Unmarshal(data, &f)
+	d := make([]byte, 32)
+	other.D.FillBytes(d)
+	f["d"] = B64.EncodeToString(d)
+	data, _ = json.Marshal(f)
+	_ = WriteFileAtomic(path, data)
+	if _, err := LoadClientKey(path); err == nil {
+		t.Fatal("mismatched client key accepted")
+	}
+	_ = os.Chmod(path, 0o644)
+	if _, err := LoadClientKey(path); err == nil {
+		t.Fatal("loose client key file accepted")
+	}
+}

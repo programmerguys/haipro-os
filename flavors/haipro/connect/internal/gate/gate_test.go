@@ -60,11 +60,11 @@ func TestTargetURLAllowlist(t *testing.T) {
 
 func TestTargetsFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "targets.json")
-	if err := SaveTargets(path, map[string]string{"haipro": "http://127.0.0.1:8787"}); err != nil {
+	if err := SaveTargets(path, map[string]string{"haipro": "http://127.0.0.1:8787", "ssh": "tcp://[::1]:2222"}); err != nil {
 		t.Fatal(err)
 	}
 	got, err := LoadTargets(path)
-	if err != nil || got["haipro"] != "127.0.0.1:8787" {
+	if err != nil || got["haipro"] != (Route{KindHTTP, "127.0.0.1:8787"}) || got["ssh"] != (Route{KindTCP, "[::1]:2222"}) {
 		t.Fatalf("%v %v", got, err)
 	}
 	if err := SaveTargets(path, map[string]string{"evil": "http://192.0.2.1:80"}); err == nil {

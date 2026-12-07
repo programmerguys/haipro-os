@@ -11,9 +11,10 @@ Source: [`flavors/haipro/connect/`](../flavors/haipro/connect/) (its own Go modu
 | Piece | Binary / package | Role |
 | --- | --- | --- |
 | Control plane | `haipro-connect-server` · `internal/server` | Accounts (bearer tokens, stored hashed), phone client keys (P-256 JWK), desktop machines (Ed25519), one-time session bootstrap codes, revocation |
-| Relay | `haipro-connect-server` · `internal/server/session.go`, `internal/relay` | `/_taku/session/{exchange,refresh,revoke}`, DPoP-checked forwarding of every other path through the machine's tunnel |
+| Relay | `haipro-connect-server` · `internal/server/session.go`, `internal/server/tcp.go`, `internal/relay` | `/_taku/session/{exchange,refresh,revoke}`, DPoP-checked forwarding of every other path through the machine's tunnel, and the raw TCP endpoint `/_taku/tcp/{machineId}/{target}` |
 | Desktop daemon | `haipro-connect serve` · `internal/daemon` | Outbound WebSocket tunnel, Ed25519 handshake, yamux streams, exponential backoff with jitter, `status.json` |
-| Loopback gate | `internal/gate` | Target allowlist (`127.0.0.1` / `::1` literals only), second token + DPoP check, header hygiene |
+| Loopback gate | `internal/gate` | Target allowlist (`http://` or `tcp://` to `127.0.0.1` / `::1` literals only), second token + DPoP check, header hygiene, raw TCP streams with limits |
+| TCP client | `haipro-connect proxy` · `internal/client`, `internal/tcpbridge` | Go client of the phone contract (client key, bootstrap, exchange) that bridges stdin/stdout (`ssh -o ProxyCommand`) or a local loopback port to a machine's `tcp://` target |
 | Shared security | `internal/crypto`, `internal/protocol` | JWK + RFC 7638 thumbprints, RFC 9449 DPoP (ES256), Ed25519 identities, EdDSA session tokens, replay cache, wire types |
 | Persistence | `internal/store` | One `state.json` (0600, atomic write + fsync + rename, cross-process `flock`) |
 
@@ -24,6 +25,8 @@ flowchart LR
   P[Phone broker\nConnectRelayTransport] -- "HTTPS + DPoP" --> S[haipro-connect-server\ncontrol plane + relay]
   D[haipro-connect serve\ndaemon + gate] -- "outbound WSS tunnel\n(Ed25519 handshake, yamux)" --> S
   D -- "http://127.0.0.1:8787" --> B[haipro-node-bridge.py]
+  C[haipro-connect proxy\nssh ProxyCommand] -- "WSS + DPoP\n/_taku/tcp/…" --> S
+  D -- "tcp://127.0.0.1:2222" --> H[sshd / dropbear]
 ```
 
 ## Phone-facing contract (unchanged from Phase 4)
@@ -58,13 +61,75 @@ flowchart LR
 
 **Streams.** The WebSocket then carries a yamux session (keepalive every 20 s). The relay opens one stream per request and writes a length-prefixed JSON `StreamRequest {method, target, requestUri, header, bodyLength}` followed by exactly `bodyLength` bytes. The daemon answers with a `StreamResponse {status, header}` frame and streams the body until it closes the stream. The relay flushes every chunk, so server-sent events reach the phone as they are produced. If the phone disconnects, the relay closes the stream and the daemon cancels the local request.
 
+## Raw TCP forwarding (`tcp://` targets, `haipro-connect proxy`)
+
+A machine can also expose a loopback **TCP** port, for example an SSH server, to authorized clients. Nothing is open by default: the owner registers each port by name, and a name serves either HTTP or TCP, never both.
+
+```bash
+haipro-connect targets add ssh tcp://127.0.0.1:2222   # only tcp://127.0.0.1:PORT or tcp://[::1]:PORT
+```
+
+| Hop | Wire format |
+| --- | --- |
+| Client → relay | `GET {tunnelOrigin}/_taku/tcp/{machineId}/{target}` as a WebSocket upgrade, with `Authorization: DPoP <machine session token>` and a `DPoP` proof (with `ath`) for exactly that method and URL. The session comes from the usual client-key registration, bootstrap and exchange, and must be for this machine and this target. Every refusal happens **before** the upgrade, as a normal JSON error (`ERR_UNAUTHORIZED`, `ERR_REPLAY_DETECTED`, `ERR_FORBIDDEN_TARGET`, `TARGET_NOT_FOUND`, `MACHINE_OFFLINE`, `TARGET_UNREACHABLE`, `RATE_LIMITED`, …). After the upgrade, binary messages carry bytes and the text message `{"type":"eof"}` is a half-close |
+| Relay → daemon | A new yamux stream headed by the same `StreamRequest` frame plus `"kind":"tcp"`: `method: GET`, `requestUri` = the TCP path, `bodyLength: 0`, and only the client's `Authorization` and `DPoP` headers. The gate answers a `StreamResponse`: `200` means the loopback socket is open and the stream is raw bytes from then on (closing a yamux stream is a half-close); any other status is followed by the JSON error body |
+| Gate → service | A plain TCP connection to the registered loopback port. End of input in either direction is passed on as a half-close (`CloseWrite`), so protocols that shut one side first keep working |
+
+**Compatibility.** HTTP frames are unchanged (`kind` is omitted), so old phones, relays and daemons keep working. An old daemon never advertises a `tcp://` target (its target file loader refuses the scheme), so the relay answers `TARGET_NOT_FOUND`. If an old gate did receive a TCP frame, it would treat `/_taku/tcp/…` as a reserved HTTP path and answer `400`, never `200`.
+
+**Security.**
+
+- The gate verifies the session token and the client's DPoP proof itself, including the path. A compromised relay therefore cannot open a TCP stream on its own, or move a client's stream to another machine, target or port.
+- Session parties are re-checked while a connection is open: revoking the client key, the account or the machine cuts it immediately (or within the 30 s sweep when done from the admin CLI), and so does `/_taku/session/revoke` for its own session. Rotating a session with refresh does not cut connections that are already open.
+- Limits: 32 concurrent TCP connections per machine at the relay, 64 per gate, and an idle timeout (30 min by default; `-tcp-idle-timeout` on the server, `TCPIdleTimeout` on the gate). Gate dials time out after 5 s, and every hop releases both sockets when either side fails.
+- WebSocket upgrades that carry an `Origin` header for another host are refused, so a browser page cannot use the endpoint.
+
+### `haipro-connect proxy`
+
+```text
+haipro-connect proxy -machine <machine-id-or-name> [-target ssh] [-listen 127.0.0.1:<port>]
+                     [-server https://connect.example.com] [-account-token-file FILE]
+                     [-client-key-file FILE] [-ca-file FILE] [-idle-timeout D] [-v]
+```
+
+| Setting | Flag / environment variable | Default |
+| --- | --- | --- |
+| Control plane | `-server` / `HAIPRO_CONNECT_SERVER` | the `server` in `<dir>/config.json` if this machine runs a daemon |
+| Account token | `-account-token-file` / `HAIPRO_CONNECT_ACCOUNT_TOKEN_FILE` | `<dir>/account.token` (must be `0600`) |
+| Client key | `-client-key-file` / `HAIPRO_CONNECT_CLIENT_KEY_FILE` | `<dir>/client-key.json`, a P-256 key created `0600` on first use and registered like a phone key (it shows up in `GET /connect/v1/client-keys` and can be revoked there) |
+| CA bundle | `-ca-file` / `HAIPRO_CONNECT_CA_FILE` | system roots |
+| Machine, target | `-machine` / `HAIPRO_CONNECT_MACHINE`, `-target` / `HAIPRO_CONNECT_TARGET` | target `ssh`; the machine may be given by ID or by unique name |
+| DNS servers | `HAIPRO_CONNECT_DNS` (also used by `serve`) | system resolver |
+
+`<dir>` is `-dir`, `$HAIPRO_CONNECT_DIR` or `~/.haipro-connect`. Without `-listen`, the proxy joins stdin and stdout to the remote port and exits when the connection ends, which is the contract `ssh -o ProxyCommand` expects. With `-listen`, it serves a loopback port (non-loopback addresses are refused) and opens one tunnel per accepted connection, so ADB over TCP, `rsync`, `scp` or any other local tool can reuse the mapping. Neither the account token nor the private key is ever logged.
+
+```sshconfig
+# ~/.ssh/config on the Mac (placeholders)
+Host pixel9
+  User root
+  ProxyCommand haipro-connect proxy -server https://connect.example.com -account-token-file ~/.haipro-connect/owner.token -machine pixel9 -target ssh
+  ServerAliveInterval 30
+```
+
+`ssh pixel9` then reaches the phone wherever it is. `ServerAliveInterval` keeps idle sessions inside the idle timeout and through reverse proxies that close quiet WebSockets (nginx closes them after 60 s by default).
+
+### Pixel 9 (or any Linux/Android box) as a machine
+
+1. Build static binaries: `GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -o out/ ./cmd/haipro-connect` (or `GOOS=linux GOARCH=arm64`, a fully static ELF that also runs on Android). Both use only Go's standard library plus the two Go dependencies above.
+2. Copy `haipro-connect` to the device, for example `adb push haipro-connect /data/local/tmp/`, and pick an owner-only state directory, for example `HAIPRO_CONNECT_DIR=/data/local/tmp/haipro-connect`.
+3. Run an SSH server that listens on loopback only, for example dropbear (`dropbear -F -E -p 127.0.0.1:2222 -r <host key> -s`, keys only) or OpenSSH `sshd` with `ListenAddress 127.0.0.1` and `Port 2222`. Put the Mac's public key into its `authorized_keys`.
+4. `haipro-connect keygen`, `haipro-connect register -server https://connect.example.com -account-token-file <token file> -name pixel9`, `haipro-connect targets add ssh tcp://127.0.0.1:2222`, `haipro-connect targets check`, then `haipro-connect serve` under your init or service manager of choice.
+5. DNS: a static Go binary on Android reads `/etc/resolv.conf`. HaiPro OS images ship one that points at their local resolver bridge. On stock Android there is none, so set `HAIPRO_CONNECT_DNS=<resolver IP>[,<resolver IP>]` (the active network's servers are listed by `dumpsys connectivity`).
+6. On the Mac, run `ssh pixel9` with the configuration above. For ADB over TCP, register `haipro-connect targets add adb tcp://127.0.0.1:5555` on the phone, then run `haipro-connect proxy -machine pixel9 -target adb -listen 127.0.0.1:5555` and `adb connect 127.0.0.1:5555` on the Mac.
+
 ## Security boundaries
 
 - **Loopback only.** A target URL must be `http://127.0.0.1:<port>` or `http://[::1]:<port>`: no hostnames (DNS could point `localhost` elsewhere), no other `127/8` address, no path, query or credentials. The gate's dialer refuses any non-loopback address and checks the connected peer again. Environment proxies are ignored, and redirects are returned to the phone instead of being followed.
 - **End to end.** The gate verifies the session token against the server key pinned at registration and verifies the phone's DPoP proof itself, including `htu` built from the token's audience. A relay therefore cannot replay a request, move it to another path, method, machine or target, or inject requests without the phone's private key. The gate then removes `Authorization`, `DPoP`, `Cookie`, `Forwarded`/`X-Forwarded-*` and hop-by-hop headers. The HaiPro HMAC headers pass through untouched, so the bridge still authenticates the phone independently of Connect.
 - **Secrets at rest.** The server key, the state file and the daemon identity, config and targets are `0600` in `0700` directories, written atomically, and refused when group or other users can access them. Account tokens are stored only as SHA-256 hashes and shown once. No secret is logged (the four-way test checks the logs).
 - **Limits.** Relayed bodies are capped at 8 MiB (relay) and 16 MiB (daemon). Frame headers are capped at 256 KiB. There are per-client token buckets on the control plane (10 req/s) and the relay (50 req/s), a bootstrap limit per account, and a bounded pending-code table.
-- **Known limits.** The replay cache and bootstrap codes are in memory, so a server restart forgets them: codes become invalid, and a proof captured in the last 60 s before a restart could be replayed once (sessions survive restarts). Phones must bootstrap only after the daemon has connected at least once, because the server learns targets from the handshake. Running behind a reverse proxy requires WebSocket pass-through for `/connect/v1/tunnel`.
+- **Raw TCP.** `tcp://` targets follow the same loopback-literal rules (port 1–65535, no path), are opt-in per port, and are verified end to end like HTTP requests. See [Raw TCP forwarding](#raw-tcp-forwarding-tcp-targets-haipro-connect-proxy).
+- **Known limits.** The replay cache and bootstrap codes are in memory, so a server restart forgets them: codes become invalid, and a proof captured in the last 60 s before a restart could be replayed once (sessions survive restarts). Phones must bootstrap only after the daemon has connected at least once, because the server learns targets from the handshake. Running behind a reverse proxy requires WebSocket pass-through for `/connect/v1/tunnel` and, for raw TCP, `/_taku/tcp/`.
 
 ## Deploying
 
@@ -82,6 +147,7 @@ bin/haipro-connect-server serve -state-dir /var/lib/haipro-connect \
 bin/haipro-connect keygen
 bin/haipro-connect register -server https://connect.example.com -account-token-file ./owner.token -name mac-mini
 bin/haipro-connect targets add haipro http://127.0.0.1:8787
+bin/haipro-connect targets add ssh tcp://127.0.0.1:22   # optional: raw TCP, see below
 bin/haipro-connect targets check
 bin/haipro-connect serve            # run under launchd/systemd for persistence
 bin/haipro-connect status -account-token-file ./owner.token
@@ -102,5 +168,6 @@ python3 e2e/four_way.py                   # real processes: Java -> Go server ->
 ```
 
 - **Unit tests.** DPoP signing and verification (signature, `typ`/`alg`, `htm`, `htu`, `iat` both ways, `ath` present/absent/wrong, `jkt` pinning, replay, malformed and oversized proofs), JWK validation (off-curve points, private members, padding), RFC 7638 thumbprints, Ed25519 identity files and modes, session tokens (expiry, audience, wrong key, forged claims), the replay cache failing closed, the store (persistence, hashing, idempotency, cross-account isolation, revocations, cross-process reload without lost updates, refusal of loose or corrupt files), the gate (URL allowlist, dialer, redirects, header stripping, wrong machine/target, moved proofs, replays, rogue server keys), tunnel handshake refusals (wrong key, unknown/revoked machine, stale nonce, altered targets, other-server signature, version), request routing, error envelopes, rate limits and backoff.
-- **In-process integration** (`internal/e2e`, TLS). Relayed POST/GET with header and body checks, server-sent events streamed before completion, replay and binding failures, single-use key-bound bootstrap codes, refresh rotation and session revoke, client-key and machine revocation (the daemon stops), automatic reconnect after the server drops the tunnel, offline `503`, an unreachable target, 32 concurrent requests and cross-account isolation.
+- **Raw TCP.** Target URL allowlist for `tcp://` (loopback literals only, port 0 / out of range / non-canonical ports, paths, credentials, queries, v4-mapped and unspecified addresses refused), gate verification of TCP frames (machine, target, path, method, body, replay, expiry, cross-kind use in both directions), per-gate stream limit and idle timeout, half-close propagation and abort in `tcpbridge`, WebSocket framing, a relay talking to an older gate, client-key files, the `HAIPRO_CONNECT_DNS` override, and additive `kind` framing.
+- **In-process integration** (`internal/e2e`, TLS). Relayed POST/GET with header and body checks, server-sent events streamed before completion, replay and binding failures, single-use key-bound bootstrap codes, refresh rotation and session revoke, client-key and machine revocation (the daemon stops), automatic reconnect after the server drops the tunnel, offline `503`, an unreachable target, 32 concurrent requests and cross-account isolation. Raw TCP: a 16 MiB binary echo through a mock sshd that speaks first, ending only when the half-close has crossed every hop, 12 concurrent connections, relayed HTTP still working next to TCP, refusals (wrong account token, unregistered target, an `http://` target, missing credentials, a session moved to another target, machine or path, a replayed proof, a plain GET, an offline machine), a live connection cut by client-key revocation, a dropped tunnel reported as an error instead of a clean close, the per-machine limit, and the real `haipro-connect` binary in stdin/stdout and `-listen` modes.
 - **Four-way acceptance** (`e2e/four_way.py`). Builds both binaries, starts the server with a development certificate, the real bridge, and the daemon (`keygen`, `register`, `targets add`/`check`, `serve`), emits a connector event with the bridge CLI, then compiles the phone broker sources unchanged and runs [`ConnectFourWayE2E`](../flavors/haipro/connect/e2e/ConnectFourWayE2E.java). The driver uses `HaiproControl` with `RemoteNodeBridge.HTTP` to run `remote/connect/identity` registration, a relayed `/health`, `remote/dispatch` of `echo`, and `remote/events/poll` until the echo receipt closes its work item and the connector event arrives. It then checks that the cursor persisted and that no secret appeared in any log, and removes its temporary directory with `shutil.rmtree`.

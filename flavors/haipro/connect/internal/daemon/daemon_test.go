@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -66,5 +67,39 @@ func TestConfigFiles(t *testing.T) {
 	_ = os.Chmod(tok, 0o644)
 	if _, err := ReadTokenFile(tok); err == nil {
 		t.Fatal("loose token file accepted")
+	}
+}
+
+func TestDNSOverride(t *testing.T) {
+	got, err := ParseDNSServers(" 192.0.2.53, [2001:db8::53]:5353 ,198.51.100.53:53")
+	if err != nil || strings.Join(got, ",") != "192.0.2.53:53,[2001:db8::53]:5353,198.51.100.53:53" {
+		t.Fatalf("%v %v", got, err)
+	}
+	for _, bad := range []string{"", ",", "dns.example.com", "192.0.2.53:0", "192.0.2.53:x"} {
+		if _, err := ParseDNSServers(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	// With the override set, lookups go to the configured server, not the system one.
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pc.Close()
+	t.Setenv(DNSEnv, pc.LocalAddr().String())
+	res, err := resolver()
+	if err != nil || res == nil {
+		t.Fatalf("resolver: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	go func() { _, _ = res.LookupHost(ctx, "relay.invalid") }()
+	_ = pc.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, _, err := pc.ReadFrom(make([]byte, 512)); err != nil {
+		t.Fatalf("no query reached the configured DNS server: %v", err)
+	}
+	t.Setenv(DNSEnv, "not-an-ip")
+	if _, err := HTTPClient("", 0); err == nil {
+		t.Fatal("invalid override accepted")
 	}
 }

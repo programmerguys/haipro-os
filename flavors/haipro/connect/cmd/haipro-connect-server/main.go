@@ -95,6 +95,7 @@ func serve(args []string) error {
 	tlsHosts := fs.String("tls-host", "", "comma-separated extra hostnames/IPs for -tls-self-signed")
 	plain := fs.Bool("plain-http", false, "serve plain HTTP behind a TLS-terminating reverse proxy (public URLs stay https)")
 	sessionTTL := fs.Duration("session-ttl", 15*time.Minute, "machine session lifetime (30s..1h)")
+	tcpIdle := fs.Duration("tcp-idle-timeout", 30*time.Minute, "close a raw TCP connection (haipro-connect proxy) idle this long")
 	trustXFF := fs.Bool("trust-forwarded-for", false, "key rate limits by X-Forwarded-For (only behind a trusted proxy)")
 	_ = fs.Parse(args)
 	if *publicURL == "" {
@@ -106,7 +107,8 @@ func serve(args []string) error {
 	if err := crypto.CheckPrivate(*stateDir); err != nil {
 		return fmt.Errorf("state dir must be 0700: %w", err)
 	}
-	srv, err := server.New(server.Config{StateDir: *stateDir, PublicURL: *publicURL, TunnelOrigin: *tunnelOrigin, SessionTTL: *sessionTTL, TrustForwardedFor: *trustXFF})
+	srv, err := server.New(server.Config{StateDir: *stateDir, PublicURL: *publicURL, TunnelOrigin: *tunnelOrigin, SessionTTL: *sessionTTL, TrustForwardedFor: *trustXFF,
+		TCPIdleTimeout: *tcpIdle})
 	if err != nil {
 		return err
 	}

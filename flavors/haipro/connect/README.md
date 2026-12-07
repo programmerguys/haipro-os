@@ -7,7 +7,7 @@
 | 二进制 | 作用 |
 | --- | --- |
 | `haipro-connect-server` | 控制面（账号、手机设备公钥、桌面机器、会话引导码、吊销）+ 中继（DPoP 会话交换与请求转发），单二进制，状态是一个 `0600` JSON 文件 |
-| `haipro-connect` | 桌面守护进程（出站 WebSocket 隧道、断线指数退避重连）+ Loopback Gate（只转发到 `127.0.0.1` / `::1` 白名单 target）+ CLI：`keygen` `register` `targets` `serve` `status` |
+| `haipro-connect` | 桌面守护进程（出站 WebSocket 隧道、断线指数退避重连）+ Loopback Gate（只转发到 `127.0.0.1` / `::1` 白名单 target）+ CLI：`keygen` `register` `targets` `serve` `status` `proxy` |
 
 这是一个独立的 Go module（`go.mod` 在本目录，需要 Go 1.22+），不参与仓库根目录的构建。外部依赖只有两个：`github.com/coder/websocket` 和 `github.com/hashicorp/yamux`。
 
@@ -53,6 +53,25 @@ haipro-connect status -account-token-file ./owner.token # 本地状态 + 服务�
 ```
 
 `register` 会打印 `machineId`，同时把服务端的会话签名公钥固定保存到 `config.json`。Gate 用这把公钥在本机**再次**校验会话 token 和手机的 DPoP proof，所以即使中继被攻破，也无法重放请求、改写路径或方法，或者把请求转到别的 target。Gate 转发前会去掉 `Authorization`、`DPoP` 和 `Cookie` 等头部，HaiPro HMAC 头原样透传，节点桥自己的验签仍然端到端有效。
+
+### 2b. 原始 TCP（SSH 直连任意已注册机器）
+
+机器端显式注册一个 loopback TCP 端口（默认什么都不开放；只接受 `tcp://127.0.0.1:PORT` / `tcp://[::1]:PORT`）：
+
+```bash
+haipro-connect targets add ssh tcp://127.0.0.1:2222
+haipro-connect serve
+```
+
+客户端（Mac 等）用 `proxy` 子命令，直接当 `ssh` 的 ProxyCommand：
+
+```bash
+ssh -o ProxyCommand="haipro-connect proxy -server https://connect.example.com -account-token-file ./owner.token -machine pixel9 -target ssh" root@pixel9
+# 或者映射成本地端口，给 adb / rsync / 任意工具复用
+haipro-connect proxy -machine pixel9 -target adb -listen 127.0.0.1:5555
+```
+
+`proxy` 第一次运行时在 `~/.haipro-connect/client-key.json`（`0600`）生成 P-256 设备密钥，按手机同一套流程注册、bootstrap、DPoP 换会话；Gate 端再次校验 token 与 DPoP proof。协议细节、Pixel 9（dropbear / sshd）配置步骤和 Android DNS 说明见 [`docs/haipro-connect.md`](../../../docs/haipro-connect.md#raw-tcp-forwarding-tcp-targets-haipro-connect-proxy)。
 
 ### 3. 手机
 

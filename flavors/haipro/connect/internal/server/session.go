@@ -29,6 +29,8 @@ func (s *Server) RelayHandler() http.Handler {
 			err = s.onlyPost(r, s.refresh, w)
 		case r.URL.Path == protocol.PathSessionRevoke:
 			err = s.onlyPost(r, s.revokeSession, w)
+		case strings.HasPrefix(r.URL.Path, protocol.PathTCPPrefix):
+			err = s.tcpConnect(w, r)
 		case strings.HasPrefix(r.URL.Path, protocol.ReservedRelayPrefix):
 			err = protocol.Errorf(http.StatusNotFound, protocol.CodeNotFound, "reserved path")
 		default:
@@ -157,6 +159,7 @@ func (s *Server) revokeSession(w http.ResponseWriter, r *http.Request) error {
 	if err := s.store.RevokeSession(claims.ID, claims.ExpiresAt); err != nil {
 		return err
 	}
+	s.cutTCPSession(claims.ID)
 	protocol.WriteJSON(w, http.StatusOK, map[string]any{"revoked": true})
 	return nil
 }

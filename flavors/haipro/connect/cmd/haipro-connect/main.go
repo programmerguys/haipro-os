@@ -5,8 +5,10 @@
 //	haipro-connect keygen
 //	haipro-connect register --server https://connect.example.com --account-token-file FILE
 //	haipro-connect targets add haipro http://127.0.0.1:8787
+//	haipro-connect targets add ssh tcp://127.0.0.1:2222
 //	haipro-connect serve
 //	haipro-connect status
+//	haipro-connect proxy --machine pixel9 --target ssh   (ssh ProxyCommand)
 package main
 
 import (
@@ -40,6 +42,9 @@ Commands:
   targets list|add|remove|check  manage the loopback target allowlist
   serve                          run the daemon (outbound tunnel + gate)
   status                         show daemon state (and server view with --account-token-file)
+  proxy                          connect stdin/stdout (ssh ProxyCommand) or -listen 127.0.0.1:PORT
+                                 to a machine's tcp:// target, e.g.
+                                 ssh -o ProxyCommand="haipro-connect proxy -machine pixel9 -target ssh" root@pixel9
 
 Every command takes -dir (default ~/.haipro-connect or $HAIPRO_CONNECT_DIR).
 `
@@ -63,6 +68,8 @@ func main() {
 		err = serve(os.Args[2:])
 	case "status":
 		err = status(os.Args[2:])
+	case "proxy", "dial":
+		err = proxy(os.Args[2:])
 	case "-h", "--help", "help":
 		fmt.Print(usage)
 	default:
@@ -175,7 +182,7 @@ func loadTargetsOrEmpty(path string) (map[string]string, error) {
 
 func targets(args []string) error {
 	if len(args) < 1 {
-		return errors.New("targets list|add NAME URL|remove NAME|check")
+		return errors.New("targets list|add NAME URL|remove NAME|check (URL: http:// or tcp:// to 127.0.0.1 / [::1] with a port)")
 	}
 	fs := flag.NewFlagSet("targets "+args[0], flag.ExitOnError)
 	dir := dirFlag(fs)
@@ -194,7 +201,7 @@ func targets(args []string) error {
 		return printJSON(gate.TargetsFile{Targets: current})
 	case "add", "set":
 		if len(rest) != 2 {
-			return errors.New("targets add NAME http://127.0.0.1:PORT")
+			return errors.New("targets add NAME http://127.0.0.1:PORT | tcp://127.0.0.1:PORT")
 		}
 		if !protocol.ValidTarget(rest[0]) {
 			return fmt.Errorf("target name %q must match [a-z0-9]{1,16}", rest[0])
@@ -229,14 +236,14 @@ func targets(args []string) error {
 		sort.Strings(names)
 		failed := 0
 		for _, name := range names {
-			conn, err := net.DialTimeout("tcp", checked[name], 2*time.Second)
+			conn, err := net.DialTimeout("tcp", checked[name].Addr, 2*time.Second)
 			state := "listening"
 			if err != nil {
 				state, failed = "not listening", failed+1
 			} else {
 				conn.Close()
 			}
-			fmt.Printf("%-16s %-24s %s\n", name, checked[name], state)
+			fmt.Printf("%-16s %-4s %-24s %s\n", name, checked[name].Kind, checked[name].Addr, state)
 		}
 		if len(names) == 0 {
 			return errors.New("no targets; add one with `haipro-connect targets add haipro http://127.0.0.1:8787`")
@@ -276,7 +283,7 @@ func serve(args []string) error {
 	if err != nil {
 		return err
 	}
-	g, err := gate.New(cfg.MachineID, serverKey, routes)
+	g, err := gate.NewRoutes(cfg.MachineID, serverKey, routes)
 	if err != nil {
 		return err
 	}

@@ -28,46 +28,75 @@ import (
 	"net/url"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/programmerguys/haipro-os/flavors/haipro/connect/internal/crypto"
 	"github.com/programmerguys/haipro-os/flavors/haipro/connect/internal/protocol"
 )
 
-// TargetsFile is the owner's target map: {"targets": {"haipro": "http://127.0.0.1:8787"}}.
+// TargetsFile is the owner's target map: {"targets": {"haipro": "http://127.0.0.1:8787", "ssh": "tcp://127.0.0.1:2222"}}.
 type TargetsFile struct {
 	Targets map[string]string `json:"targets"`
 }
 
-// ValidateTargetURL accepts only http://127.0.0.1:port or http://[::1]:port
-// with no credentials, path, query or fragment, and returns its host:port.
-func ValidateTargetURL(raw string) (string, error) {
+// Route kinds: an http:// target takes relayed HTTP requests only, a tcp://
+// target takes raw TCP streams only. A target never serves both.
+const (
+	KindHTTP = "http"
+	KindTCP  = "tcp"
+)
+
+// Route is one validated target: its kind and loopback host:port.
+type Route struct {
+	Kind string
+	Addr string
+}
+
+// ParseTargetURL accepts only http:// or tcp:// to the literal 127.0.0.1 or
+// [::1] with an explicit port in 1..65535 and no credentials, path, query or
+// fragment.
+func ParseTargetURL(raw string) (Route, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
-		return "", fmt.Errorf("target URL invalid: %w", err)
+		return Route{}, fmt.Errorf("target URL invalid: %w", err)
 	}
-	if u.Scheme != "http" {
-		return "", errors.New("target URL must be http:// (the gate only talks to loopback)")
+	if u.Scheme != KindHTTP && u.Scheme != KindTCP {
+		return Route{}, errors.New("target URL must be http:// or tcp:// (the gate only talks to loopback)")
 	}
-	if u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") || u.Opaque != "" {
-		return "", errors.New("target URL must be scheme://host:port only")
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery || (u.Path != "" && u.Path != "/") || u.Opaque != "" {
+		return Route{}, errors.New("target URL must be scheme://host:port only")
+	}
+	if u.Scheme == KindTCP && u.Path != "" {
+		return Route{}, errors.New("tcp target URL must be tcp://host:port only")
 	}
 	host := u.Hostname()
 	ip := net.ParseIP(host)
-	if ip == nil || !(ip.Equal(net.IPv4(127, 0, 0, 1)) || ip.Equal(net.IPv6loopback)) {
-		return "", fmt.Errorf("target host must be the literal 127.0.0.1 or ::1, not %q", host)
+	if ip == nil || !(ip.Equal(net.IPv4(127, 0, 0, 1)) || ip.Equal(net.IPv6loopback)) || (ip.To4() != nil && strings.Contains(host, ":")) {
+		return Route{}, fmt.Errorf("target host must be the literal 127.0.0.1 or ::1, not %q", host)
 	}
 	port := u.Port()
 	if port == "" {
-		return "", errors.New("target URL needs an explicit port")
+		return Route{}, errors.New("target URL needs an explicit port")
 	}
-	return net.JoinHostPort(ip.String(), port), nil
+	n, err := strconv.Atoi(port)
+	if err != nil || n < 1 || n > 65535 || strconv.Itoa(n) != port {
+		return Route{}, fmt.Errorf("target port must be 1..65535, not %q", port)
+	}
+	return Route{Kind: u.Scheme, Addr: net.JoinHostPort(ip.String(), port)}, nil
+}
+
+// ValidateTargetURL checks a target URL (see ParseTargetURL) and returns its host:port.
+func ValidateTargetURL(raw string) (string, error) {
+	r, err := ParseTargetURL(raw)
+	return r.Addr, err
 }
 
 // LoadTargets reads and validates a targets file (must be owner-only).
-func LoadTargets(path string) (map[string]string, error) {
+func LoadTargets(path string) (map[string]Route, error) {
 	if err := crypto.CheckPrivate(path); err != nil {
 		return nil, err
 	}
@@ -82,18 +111,18 @@ func LoadTargets(path string) (map[string]string, error) {
 	return ValidateTargets(f.Targets)
 }
 
-// ValidateTargets checks every name and URL and returns name -> host:port.
-func ValidateTargets(in map[string]string) (map[string]string, error) {
-	out := map[string]string{}
+// ValidateTargets checks every name and URL and returns name -> route.
+func ValidateTargets(in map[string]string) (map[string]Route, error) {
+	out := map[string]Route{}
 	for name, raw := range in {
 		if !protocol.ValidTarget(name) {
 			return nil, fmt.Errorf("target name %q must match [a-z0-9]{1,16}", name)
 		}
-		addr, err := ValidateTargetURL(raw)
+		r, err := ParseTargetURL(raw)
 		if err != nil {
 			return nil, fmt.Errorf("target %q: %w", name, err)
 		}
-		out[name] = addr
+		out[name] = r
 	}
 	return out, nil
 }
@@ -118,45 +147,50 @@ type Gate struct {
 	Skew time.Duration
 	// ResponseHeaderTimeout bounds the wait for a local answer (default 60 s).
 	ResponseHeaderTimeout time.Duration
-	Now                   func() time.Time
+	// MaxTCPStreams bounds concurrent raw TCP streams (default 64).
+	MaxTCPStreams int
+	// TCPIdleTimeout closes a raw TCP stream with no traffic for this long (default 30 min).
+	TCPIdleTimeout time.Duration
+	Now            func() time.Time
 
 	mu       sync.RWMutex
-	targets  map[string]string
+	targets  map[string]Route
 	verifier *crypto.Verifier
 	client   *http.Client
+	dialer   *net.Dialer
+	tcpOpen  atomic.Int64
 }
 
-// New builds a gate for a validated target map.
+// New builds a gate whose targets (name -> loopback host:port) are all HTTP.
 func New(machineID string, serverKey ed25519.PublicKey, targets map[string]string) (*Gate, error) {
-	checked := map[string]string{}
+	routes := make(map[string]Route, len(targets))
 	for name, addr := range targets {
-		host, _, err := net.SplitHostPort(addr)
+		routes[name] = Route{Kind: KindHTTP, Addr: addr}
+	}
+	return NewRoutes(machineID, serverKey, routes)
+}
+
+// NewRoutes builds a gate for validated routes (see ValidateTargets).
+func NewRoutes(machineID string, serverKey ed25519.PublicKey, targets map[string]Route) (*Gate, error) {
+	checked := map[string]Route{}
+	for name, r := range targets {
+		host, _, err := net.SplitHostPort(r.Addr)
 		ip := net.ParseIP(host)
 		if err != nil || !protocol.ValidTarget(name) || ip == nil || !ip.IsLoopback() {
 			return nil, fmt.Errorf("target %q is not a loopback address", name)
 		}
-		checked[name] = addr
+		if r.Kind != KindHTTP && r.Kind != KindTCP {
+			return nil, fmt.Errorf("target %q has unknown kind %q", name, r.Kind)
+		}
+		checked[name] = r
 	}
-	g := &Gate{MachineID: machineID, ServerKey: serverKey, Skew: 2 * crypto.DefaultSkew, ResponseHeaderTimeout: 60 * time.Second, Now: time.Now, targets: checked}
+	g := &Gate{MachineID: machineID, ServerKey: serverKey, Skew: 2 * crypto.DefaultSkew, ResponseHeaderTimeout: 60 * time.Second,
+		MaxTCPStreams: 64, TCPIdleTimeout: 30 * time.Minute, Now: time.Now, targets: checked}
 	g.verifier = &crypto.Verifier{Skew: g.Skew, Replay: crypto.NewReplayCache(100_000), Now: g.now}
-	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	g.dialer = &net.Dialer{Timeout: 5 * time.Second}
 	transport := &http.Transport{
-		Proxy: nil, // Never route loopback traffic through an environment proxy.
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			host, _, err := net.SplitHostPort(addr)
-			if ip := net.ParseIP(host); err != nil || ip == nil || !ip.IsLoopback() {
-				return nil, fmt.Errorf("gate: refusing non-loopback address %q", addr)
-			}
-			conn, err := dialer.DialContext(ctx, network, addr)
-			if err != nil {
-				return nil, err
-			}
-			if remote, ok := conn.RemoteAddr().(*net.TCPAddr); !ok || !remote.IP.IsLoopback() {
-				conn.Close()
-				return nil, fmt.Errorf("gate: connection left loopback")
-			}
-			return conn, nil
-		},
+		Proxy:                 nil, // Never route loopback traffic through an environment proxy.
+		DialContext:           g.dialLoopback,
 		MaxIdleConnsPerHost:   8,
 		IdleConnTimeout:       30 * time.Second,
 		DisableCompression:    true,
@@ -164,6 +198,23 @@ func New(machineID string, serverKey ed25519.PublicKey, targets map[string]strin
 	}
 	g.client = &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	return g, nil
+}
+
+// dialLoopback refuses any non-loopback address and checks the connected peer again.
+func (g *Gate) dialLoopback(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, _, err := net.SplitHostPort(addr)
+	if ip := net.ParseIP(host); err != nil || ip == nil || !ip.IsLoopback() {
+		return nil, fmt.Errorf("gate: refusing non-loopback address %q", addr)
+	}
+	conn, err := g.dialer.DialContext(ctx, network, addr)
+	if err != nil {
+		return nil, err
+	}
+	if remote, ok := conn.RemoteAddr().(*net.TCPAddr); !ok || !remote.IP.IsLoopback() {
+		conn.Close()
+		return nil, fmt.Errorf("gate: connection left loopback")
+	}
+	return conn, nil
 }
 
 func (g *Gate) now() time.Time {
@@ -218,11 +269,12 @@ func (g *Gate) Serve(ctx context.Context, req *protocol.StreamRequest, body io.R
 		return writeError(respond, w, err)
 	}
 	g.mu.RLock()
-	addr, ok := g.targets[req.Target]
+	route, ok := g.targets[req.Target]
 	g.mu.RUnlock()
-	if !ok {
-		return writeError(respond, w, protocol.Errorf(http.StatusForbidden, protocol.CodeForbiddenTarget, "target %q is not in the gate allowlist", req.Target))
+	if !ok || route.Kind != KindHTTP {
+		return writeError(respond, w, protocol.Errorf(http.StatusForbidden, protocol.CodeForbiddenTarget, "target %q is not an HTTP target in the gate allowlist", req.Target))
 	}
+	addr := route.Addr
 	out, err := http.NewRequestWithContext(ctx, req.Method, "http://"+addr+req.RequestURI, body)
 	if err != nil {
 		return writeError(respond, w, protocol.Errorf(http.StatusBadRequest, protocol.CodeBadRequest, "request invalid"))

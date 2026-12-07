@@ -5,7 +5,8 @@
 // Ed25519 challenge/response handshake the WebSocket carries a yamux session;
 // the relay opens one yamux stream per request, writes a StreamRequest frame
 // and the body, and streams back the StreamResponse frame and body (SSE
-// included) until the daemon closes the stream.
+// included) until the daemon closes the stream. A raw TCP stream (DialTCP)
+// uses the same framing for its request and answer, then carries raw bytes.
 package relay
 
 import (
@@ -18,6 +19,7 @@ import (
 	"log"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -46,7 +48,9 @@ type Hub struct {
 	HandshakeTimeout time.Duration
 	// ResponseTimeout bounds the wait for a StreamResponse header.
 	ResponseTimeout time.Duration
-	Logf            func(format string, args ...any)
+	// MaxTCPPerMachine bounds concurrent raw TCP streams per machine (default 32).
+	MaxTCPPerMachine int
+	Logf             func(format string, args ...any)
 
 	mu      sync.Mutex
 	tunnels map[string]*tunnel
@@ -57,6 +61,7 @@ type tunnel struct {
 	targets   map[string]bool
 	session   *yamux.Session
 	since     time.Time
+	tcpOpen   atomic.Int64
 }
 
 // NewHub returns a hub with default timeouts.
