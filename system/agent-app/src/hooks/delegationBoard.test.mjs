@@ -129,3 +129,32 @@ test('failed reads back off, and a good read resets the pace', async () => {
   await timers.run();
   assert.equal(timers.queue[0].ms, 1000);
 });
+
+test('open native runs: their newest steps every other read, with a cursor; older services keep working', async () => {
+  const timers = clock();
+  const calls = [];
+  let events = {taskId: T1, nextSeq: 4, card: row(T1, 'running', {backend: 'native', turn: 2, lastProgress: 'Bash pytest -q'})};
+  const board = new DelegationBoard(async (operation, args) => {
+    calls.push([operation, args]);
+    if (operation === 'events') { if (events instanceof Error) throw events; return events; }
+    return {tasks: [row(T1, 'running', {backend: 'native', turn: 2}), row(T2, 'running')]};
+  }, {schedule: timers.schedule, cancel: timers.cancel});
+  board.watch(T1);
+  board.watch(T2);
+  await timers.run();
+  assert.deepEqual(calls.map(([op, args]) => [op, args.taskId, args.afterSeq]), [['list', undefined, undefined], ['events', T1, 0]],
+    'the list, then the steps of the native run alone, from the start');
+  assert.equal(board.snapshot(T1).progress, 'Bash pytest -q');
+  assert.equal(board.snapshot(T1).turn, 2);
+  await timers.run();
+  assert.deepEqual(calls.slice(2).map(([op]) => op), ['list'], 'the read in between is the list alone');
+  events = {taskId: T1, nextSeq: 4, cursorReset: true, card: row(T1, 'running', {backend: 'native', turn: 2})};
+  await timers.run();
+  assert.deepEqual(calls.at(-1), ['events', {taskId: T1, afterSeq: 4, limit: 50}], 'the cursor moves on');
+  assert.equal(board.snapshot(T1).progress, 'Bash pytest -q', 'no new step keeps the last one');
+  events = new Error('UNSUPPORTED_DELEGATE_OPERATION');
+  await timers.run();
+  await timers.run();
+  assert.deepEqual(calls.at(-1), ['events', {taskId: T1, afterSeq: 0, limit: 50}], 'a reset cursor reads from the start');
+  assert.equal(board.snapshot(T1).status, 'running', 'a failed events read changes nothing');
+});

@@ -242,3 +242,37 @@ test('a run whose state can no longer be known stops ticking and offers no Stop'
   assert.equal(DelegationCard({base: fresh, language: 'en', board: missingBoard}).props.lost, false, 'a fresh run is not lost before the service says so');
   assert.equal(DelegationCard({base: d, language: 'en', board: missingBoard}).props.lost, true, 'an unconfirmed run older than any run may last is');
 });
+
+test('multi-turn: a turn badge from turn 2, and the open turn’s latest step on the second line', () => {
+  const first = view(delegation({backend: 'native'}));
+  assert.equal(byId(first.tree, 'delegation-turn'), undefined, 'turn 1 carries no badge (single runs look as before)');
+  assert.equal(byId(first.tree, 'delegation-progress'), undefined, 'no step yet: the title stays');
+  const live = view(delegation({backend: 'native', turn: 2, startedAtMs: START, lastProgress: 'Bash pytest -q'}));
+  assert.equal(textOf(byId(live.tree, 'delegation-turn')), 'Turn 2');
+  assert.equal(textOf(byId(live.tree, 'delegation-progress')), 'Bash pytest -q');
+  assert.ok(!live.text.includes('Redesign the settings page'), 'the step takes the title’s place while it runs');
+  assert.equal(byId(live.tree, `delegation-card-${T1}`).props.accessibilityLabel,
+    'Claude Opus 5.5, on Mac mini, Turn 2, Running, 00:12, Latest: Bash pytest -q');
+  assert.equal(live.time, '00:12', 'the clock counts this turn');
+  const zh = view(delegation({backend: 'native', turn: 3, lastProgress: '正在运行测试'}), {language: 'zh'});
+  assert.equal(textOf(byId(zh.tree, 'delegation-turn')), '第 3 轮');
+  const expanded = view(delegation({backend: 'native', turn: 2, lastProgress: 'Edit parser.py'}), {expanded: true});
+  assert.ok(textOf(byId(expanded.tree, 'delegation-details')).includes('Task title · Redesign the settings page'), 'the title moves into the details');
+  const done = view(delegation({backend: 'native', turn: 2, status: 'completed', elapsedMs: 30_000, finishedAtMs: START + 30_000,
+    lastProgress: 'stale', summary: 'Tests added.'}));
+  assert.equal(textOf(byId(done.tree, 'delegation-turn')), 'Turn 2', 'a finished later turn keeps its badge');
+  assert.equal(byId(done.tree, 'delegation-progress'), undefined, 'a finished turn shows its title again');
+  assert.equal(done.time, '00:30');
+  const lost = DelegationCardView({delegation: delegation({backend: 'native', turn: 2, lastProgress: 'Bash ls'}), language: 'en', now: START,
+    expanded: false, stop: 'idle', lost: true, onToggle() {}, onStop() {}});
+  assert.equal(byId(lost, 'delegation-progress'), undefined, 'an unknown state shows no live step');
+});
+
+test('older card data without turn or progress renders exactly as before', () => {
+  const legacy = parseDelegation({taskId: T1, title: 'Old run', runner: 'claude', status: 'running', createdAt: START});
+  const {tree, text} = view(legacy);
+  assert.equal(legacy.turn, 1);
+  assert.equal(byId(tree, 'delegation-turn'), undefined);
+  assert.equal(byId(tree, 'delegation-progress'), undefined);
+  assert.ok(text.includes('Old run'));
+});

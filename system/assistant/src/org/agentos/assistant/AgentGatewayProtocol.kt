@@ -76,10 +76,11 @@ internal class AgentGatewayProtocol private constructor() {
         @JvmField val SCREEN_OPERATIONS: Set<String> = java.util.Set.of("list", "screenshot", "click", "type", "press", "scroll")
         /**
          * What the chat's delegation cards do with HaiPro delegated work (`haipro` control, the open-access
-         * `delegate/<operation>` calls): read the phone's records, refresh one, and stop a run the owner taps
-         * Stop on. Starting work stays with the Agent interface.
+         * `delegate/<operation>` calls): read the phone's records, refresh one, read a native run's latest steps
+         * (`events`, for the card's live line), and stop a run the owner taps Stop on. Starting, continuing
+         * (`send`), cleaning up and capability discovery stay with the Agent interface.
          */
-        @JvmField val DELEGATE_OPERATIONS: Set<String> = java.util.Set.of("list", "status", "cancel")
+        @JvmField val DELEGATE_OPERATIONS: Set<String> = java.util.Set.of("list", "status", "events", "cancel")
         @JvmField val QUESTIONS: Set<String> = java.util.Set.of("phone/askUser", "phone/confirmAction",
             "phone/action/requestApproval", "item/tool/requestUserInput")
         private val SECRET_KEYS: Set<String> = java.util.Set.of("accesstoken", "refreshtoken", "idtoken",

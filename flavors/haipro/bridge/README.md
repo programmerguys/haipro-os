@@ -336,6 +336,28 @@ adb shell content call --uri $URI --method delegate/start \
 
 `delegate.status` / `delegate.list` 对原生任务多返回 `turn`、`stream`、`providerSessionId`、`lastEventSeq`、`isolation` 和 `worktree {path, branch, state}`；`/health` 的 `delegate.native` 列出可用的流式运行器、可续聊的运行器以及是否启用了 worktree。启动时在 `--tasks` 里加上需要的 `delegate.send,delegate.events,delegate.cleanup`。
 
+### 1d. 能力目录与 provider 健康（`capabilities.list`）
+
+在 `--tasks` 里加上 `capabilities.list`，手机的 `delegate/capabilities` 就能零配置地选机器、选厂商和模型。它按厂商族（`claude` / `codex` / `gemini`，`agy` 归入 `gemini`）汇总：
+
+- 每个运行器：命令是否存在且可执行（`binary`，只报命令名 `command`，**从不返回所在目录**）、可用引擎（`native` / `cli`）、`stream`、能否续聊（`resume`）、`models` / `defaultModel`、是否接受模型参数、`efforts`（有 `effortArgv` 才列出）；T3 映射的厂商另带 `t3` 引擎和 T3 默认模型。
+- 每个厂商：`status` 为 `ready` / `auth_expired` / `rate_limited` / `unavailable`，降级时附固定措辞的 `reason`、`errorCode`、`since`、`until` 与连续次数 `failures`；以及 `available`、`backends`、`defaultModel`、`models`、`efforts`。
+- 节点：`isolation`（worktree 可用时含 `worktree`，需要配置了 worktree 根目录且找得到 git）、`multiTurn`、`events`、`maxRunning`、`running`、`healthTtlSec`。
+
+健康状态完全来自真实运行，只在内存里（重启后都回到 `ready`）：一次运行以 `auth`（未登录、登录过期、API key 无效、401/403）失败，该厂商标为 `auth_expired`；以 `rate_limit`（429、usage limit、quota）失败标为 `rate_limited`；标记 15 分钟后自动失效，同类失败会续期，**同一厂商下一次干净结束的运行立即恢复 `ready`**。网络抖动、超时、续聊会话丢失、上下文超限等只属于单次运行的错误，以及取消，都不改变健康状态。原因文本是固定的，从不转述 CLI 的原话（可能带出密钥、路径或提示词）。
+
+运行器文件为发现新增三个可选字段：
+
+```json
+{"claude": {"argv": ["/usr/local/bin/claude", "-p"], "promptVia": "stdin",
+  "defaultModel": "claude-opus-5-5", "models": ["claude-opus-5-5", "claude-fable-5-2"],
+  "healthArgv": ["/usr/local/bin/claude", "auth", "status"]}}
+```
+
+`healthArgv` 是可选的登录检查命令（绝对路径、不经 shell、不能含占位符）：`capabilities.list` 至多每 5 分钟运行一次（`{"probe": true}` 立即运行），8 秒超时；退出码 0 清除 `auth_expired`，非 0 且输出被归为 `auth` 时标记 `auth_expired`，其他失败（命令不存在、超时、无法识别）不改变状态；它看不到限流，所以从不清除 `rate_limited`。输出只用于分类，随即丢弃。`/health` 另附精简摘要 `capabilities: {providers: {claude: "ready", …}, worktrees}`（不运行检查命令）。
+
+原生任务运行中，`delegate.status` / `delegate.list` 多带 `lastProgress: {kind, text}`：当前这一轮最新一步的一行摘要（工具调用名加命令或文件、状态阶段、回复末尾 140 字），从不包含工具输出。
+
 ### 2. 每台 Mac：启动桥接服务
 
 ```bash
@@ -370,8 +392,9 @@ MacBook Air 上同样启动，换成 `--node-id macbook-air --secret-file ~/.hai
 | `delegate.send` | `{taskId, prompt, turn?, timeoutSec?}`（仅 native） | 下一轮已开始：`{turn, status:"queued", providerSessionId, ...}`；上一轮未结束 `409 DELEGATE_BUSY`，没有会话 `409 DELEGATE_NO_SESSION` |
 | `delegate.events` | `{taskId, afterSeq?, limit?≤200, waitMs?≤8000}`（仅 native） | `{events, nextSeq, lastSeq, status, turn, done}`；也可用 SSE 订阅（见 1c） |
 | `delegate.cleanup` | `{taskId, deleteBranch?}`（仅 worktree 隔离的任务） | 回收结果 `cleanup: {worktree, branchDeleted, branchKept?}` 与最新任务状态 |
+| `capabilities.list` | `{probe?}` | 能力目录（`schema: "haipro.capabilities/1"`），见 1d |
 
-任务结束（`completed` / `failed` / `cancelled`，含超时）时写入一条事件：`topic: "delegate.result"`、`eventId: "dlg-<taskId>-<status>"`，`data` 含 `taskId`、`nodeId`、`title`、`status`、`summary`（输出最后几行或 T3 最新助手消息）、`elapsedMs`、`runner`、`provider`、`model`、`effort`、`backend`、`remoteThreadId`、`startedAt`、`finishedAt`、`exitCode`、`timedOut`、`labels`。手机用已有的 `remote/events/poll` 拉取（建议节点配 `pollSeconds`），事件同样逐条签名。
+任务结束（`completed` / `failed` / `cancelled`，含超时）时写入一条事件：`topic: "delegate.result"`、`eventId: "dlg-<taskId>-<status>"`（原生任务第 N 轮（N > 1）为 `dlg-<taskId>-t<N>-<status>`，`data` 另含 `turn`、`canContinue`、`lastEventSeq` 等；手机按事件 ID 只唤醒主会话一次，旧轮次迟到的结果不会关闭新一轮），`data` 含 `taskId`、`nodeId`、`title`、`status`、`summary`（输出最后几行或 T3 最新助手消息）、`elapsedMs`、`runner`、`provider`、`model`、`effort`、`backend`、`remoteThreadId`、`startedAt`、`finishedAt`、`exitCode`、`timedOut`、`labels`。手机用已有的 `remote/events/poll` 拉取（建议节点配 `pollSeconds`），事件同样逐条签名。
 
 ### 4. 手机端配置
 
@@ -384,7 +407,8 @@ MacBook Air 上同样启动，换成 `--node-id macbook-air --secret-file ~/.hai
   "nodes": [
     {"id": "mac-mini", "label": "Mac mini", "labels": ["always-on"], "transport": "connect", "controlPlaneUrl": "https://connect.example.org",
      "machineId": "mac-mini", "accountTokenFile": "/data/local/agentos/runtime/haipro/secrets/connect-account.token", "pollSeconds": 60,
-     "tasks": ["echo", "system.status", "delegate.start", "delegate.status", "delegate.list", "delegate.cancel"],
+     "tasks": ["echo", "system.status", "delegate.start", "delegate.status", "delegate.list", "delegate.cancel",
+               "delegate.send", "delegate.events", "delegate.cleanup", "capabilities.list"],
      "secretFile": "/data/local/agentos/runtime/haipro/secrets/mac-mini.key"},
     {"id": "macbook-air", "label": "MacBook Air", "labels": ["portable"], "transport": "connect", "controlPlaneUrl": "https://connect.example.org",
      "machineId": "macbook-air", "accountTokenFile": "/data/local/agentos/runtime/haipro/secrets/connect-account.token", "pollSeconds": 60,
@@ -406,6 +430,11 @@ adb shell content call --uri $URI --method delegate/start \
 adb shell content call --uri $URI --method delegate/status --arg '{"taskId":"dg_..."}'
 adb shell content call --uri $URI --method delegate/list --arg '{"status":"running"}'
 adb shell content call --uri $URI --method delegate/cancel --arg '{"taskId":"dg_..."}'
+# 多轮原生任务与能力目录（节点的 tasks 里需列出 delegate.send / delegate.events / delegate.cleanup / capabilities.list）
+adb shell content call --uri $URI --method delegate/capabilities
+adb shell content call --uri $URI --method delegate/send --arg '{"taskId":"dg_...","prompt":"继续：补上边界用例的测试","requestId":"req-0001-turn2"}'
+adb shell content call --uri $URI --method delegate/events --arg '{"taskId":"dg_...","afterSeq":0,"waitMs":5000}'
+adb shell content call --uri $URI --method delegate/cleanup --arg '{"taskId":"dg_...","deleteBranch":true}'
 ```
 
 手机端每条记录、`delegate/status` 的 `card`、`delegate/cancel` 的 `card` 和 `remote_delegate` 事件都带同一组任务卡字段：`taskId`、`title`、`nodeId`、`nodeLabel`、`provider`、`model`、`effort`、`backend`、`remoteThreadId`、`status`（`queued` | `running` | `completed` | `failed` | `cancelled`）、`startedAtMs`、`finishedAtMs`、`summary`。手机端在 `provider`、`model`、`effort`、`backend` 只发调用方真正给出的字段，所以只传 `runner` 的旧调用能原样发给旧版桥接服务；旧记录读出时按 `runner` / `model` 推断厂商、`backend` 记为 `cli`。聊天里的派活回复下方会据此渲染一张紧凑的委派任务卡（厂商徽标、模型名、目标机器、`T3` 标记、实时计时与停止），卡片通过 Agent 网关的 `delegates` 操作（`list` / `status` / `cancel`，不能 `start`）读取与停止。

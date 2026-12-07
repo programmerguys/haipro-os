@@ -61,6 +61,10 @@ MOCK_CLAUDE = textwrap.dedent('''\
         out({"type": "result", "subtype": "success", "is_error": True, "session_id": sid,
              "result": "API Error: 429 {\\"type\\":\\"error\\",\\"error\\":{\\"type\\":\\"rate_limit_error\\"}}"})
         sys.exit(1)
+    if prompt.startswith("notloggedin"):
+        out({"type": "result", "subtype": "success", "is_error": True, "session_id": sid,
+             "result": "Invalid API key · Please run /login"})
+        sys.exit(1)
     if prompt.startswith("write"):
         open("agent-notes.txt", "w").write("uncommitted work\\n")
     out({"type": "stream_event", "session_id": sid, "event": {"type": "message_start", "message": {"id": "m1"}}})

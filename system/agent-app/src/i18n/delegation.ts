@@ -8,6 +8,7 @@ const en = {
   defaultModel: 'Default model', noSummary: 'No report yet.', thread: 'T3 thread', machine: 'Machine', task: 'Task', effort: 'Effort',
   expand: 'Show details', collapse: 'Hide details', stopHint: 'Stops this run on the machine',
   on: 'on', unknown: 'Status unknown', lost: 'The phone no longer has a record of this run.',
+  turn: (n: number) => `Turn ${n}`, latest: 'Latest', title: 'Task title',
 };
 
 const zh: typeof en = {
@@ -16,6 +17,7 @@ const zh: typeof en = {
   defaultModel: '默认模型', noSummary: '还没有回报。', thread: 'T3 线程', machine: '机器', task: '任务', effort: '强度',
   expand: '展开详情', collapse: '收起详情', stopHint: '在那台机器上停止这次运行',
   on: '在', unknown: '状态未知', lost: '手机上已没有这次运行的记录。',
+  turn: (n: number) => `第 ${n} 轮`, latest: '最新动态', title: '任务',
 };
 
 export const delegationTextFor = (language: Language): typeof en => language === 'zh' ? zh : en;

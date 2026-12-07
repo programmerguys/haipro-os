@@ -2,9 +2,9 @@
  * Delegated work on the owner's machines as the chat's delegation cards see it: who does it (provider family and
  * model), where (machine and runtime: the Mac's T3 Server or a local CLI), and how it stands now.
  *
- * A card starts from the reply's own `delegate/start` call (the tool activity: its arguments and the task service's
- * answer) and is kept current by the task service's records (gateway action `delegates`, operations list / status /
- * cancel). Every value from either source is untrusted text and is parsed defensively here, so this module runs in
+ * A card starts from the reply's own `delegate/start` (or `delegate/send`, the next turn of a native run) call (the
+ * tool activity: its arguments and the task service's answer) and is kept current by the task service's records
+ * (gateway action `delegates`, operations list / status / events / cancel). Every value from either source is untrusted text and is parsed defensively here, so this module runs in
  * plain Node tests. Older answers that carry only `runner` / `model` (before provider and backend existed) still
  * become cards.
  */
@@ -12,7 +12,7 @@ import type {Activity} from './session';
 
 export type DelegationProvider = 'claude' | 'codex' | 'gemini' | 'auto';
 export type DelegationStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
-export type DelegationBackend = 't3' | 'cli' | 'auto' | '';
+export type DelegationBackend = 't3' | 'cli' | 'native' | 'auto' | '';
 export type DelegationEffort = 'low' | 'medium' | 'high' | 'max' | '';
 
 export interface Delegation {
@@ -34,6 +34,10 @@ export interface Delegation {
   elapsedMs?: number;
   /** The end (or live tail) of the remote agent's output: untrusted, shown as plain text. */
   summary: string;
+  /** Which turn of a multi-turn native run this is (1 for every older or single-turn record). */
+  turn: number;
+  /** The open turn's latest step ("Bash pytest -q", the reply so far); "" when finished or unknown. Untrusted. */
+  progress: string;
 }
 
 const TASK_ID = /^dg_[0-9a-f]{8,32}$/;
@@ -42,6 +46,7 @@ const NODE_ID = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const REMOTE_THREAD = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 const STATUSES: readonly DelegationStatus[] = ['queued', 'running', 'completed', 'failed', 'cancelled'];
 const EFFORTS: readonly DelegationEffort[] = ['low', 'medium', 'high', 'max'];
+export const MAX_TURNS = 200;
 
 const record = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
   ? value as Record<string, unknown> : {};
@@ -99,7 +104,7 @@ export function parseDelegation(value: unknown): Delegation | null {
   const named = normalizeProvider(row.provider);
   const provider = named && named !== 'auto' ? named : inferProvider(row.runner, model);
   const backendText = text(row.backend, 8);
-  const backend: DelegationBackend = backendText === 't3' || backendText === 'cli' || backendText === 'auto' ? backendText : '';
+  const backend: DelegationBackend = backendText === 't3' || backendText === 'cli' || backendText === 'native' || backendText === 'auto' ? backendText : '';
   const effortText = text(row.effort, 8) as DelegationEffort;
   const nodeId = NODE_ID.test(text(row.nodeId, 32)) ? text(row.nodeId, 32) : '';
   const remote = text(row.remoteThreadId, 128);
@@ -113,6 +118,8 @@ export function parseDelegation(value: unknown): Delegation | null {
     finishedAtMs: isOpen(status) ? 0 : millis(row.finishedAtMs) || millis(row.finishedAt),
     ...(elapsed !== undefined ? {elapsedMs: elapsed} : {}),
     summary: text(row.summary, 1000),
+    turn: typeof row.turn === 'number' && Number.isInteger(row.turn) && row.turn >= 1 && row.turn <= MAX_TURNS ? row.turn : 1,
+    progress: isOpen(status) ? text(row.lastProgress ?? row.progress, 160) : '',
   };
 }
 
@@ -158,21 +165,29 @@ function withTaskId(value: unknown, depth = 0): Record<string, unknown> | null {
   return null;
 }
 
+/** The calls that put a run on a card: a new run, and the next turn of a native one. */
+const CARD_METHODS = ['delegate/start', 'delegate/send'] as const;
+
 /**
- * The delegations a reply started: each tool activity that called `delegate/start` and got a task ID back. The
- * call's own arguments fill what an older answer leaves out (provider, model, effort, backend, title).
+ * The delegations a reply started or continued: each tool activity that called `delegate/start` (or `delegate/send`)
+ * and got a task ID back. The call's own arguments fill what an older answer leaves out (provider, model, effort,
+ * backend, title).
  */
 export function delegationsFromActivity(activity: readonly Pick<Activity, 'id' | 'text' | 'status'>[]): Delegation[] {
   const out: Delegation[] = [];
   const seen = new Set<string>();
   for (const item of activity) {
-    const at = item.text.indexOf('delegate/start');
-    if (at < 0) continue;
+    const method = CARD_METHODS.find(name => item.text.includes(name));
+    if (!method) continue;
+    const at = item.text.indexOf(method);
     const firstLine = item.text.split('\n', 1)[0];
     // The arguments: the JSON after the method name on the command line, shell quoting undone where needed.
-    const command = firstLine.includes('delegate/start') ? firstLine.slice(firstLine.indexOf('delegate/start')) : '';
+    const command = firstLine.includes(method) ? firstLine.slice(firstLine.indexOf(method)) : '';
     const spec = jsonObjects(command, 2)[0] ?? jsonObjects(command.replace(/'\\''/g, "'").replace(/\\"/g, '"'), 2)[0] ?? {};
-    const answer = jsonObjects(item.text.slice(at)).map(object => withTaskId(object)).find(Boolean);
+    // The answer follows the command line; a send's own arguments name the task too, so they never count as its answer.
+    const afterCall = item.text.indexOf('\n', at);
+    const answer = (afterCall >= 0 ? jsonObjects(item.text.slice(afterCall)).map(object => withTaskId(object)).find(Boolean) : undefined)
+      ?? (method === 'delegate/start' ? jsonObjects(item.text.slice(at)).map(object => withTaskId(object)).find(Boolean) : undefined);
     if (!answer) continue;
     const merged: Record<string, unknown> = {...answer};
     for (const key of ['provider', 'model', 'effort', 'backend', 'title', 'nodeId'] as const) {
@@ -189,11 +204,27 @@ export function delegationsFromActivity(activity: readonly Pick<Activity, 'id' |
 }
 
 /**
- * The newer record over the older one. A finished run never reopens (a late "running" from a slow refresh
- * cannot undo "completed"), and fields the newer record leaves empty keep their earlier value.
+ * The newer record over the older one. Within one turn a finished run never reopens (a late "running" from a slow
+ * refresh cannot undo "completed"), and fields the newer record leaves empty keep their earlier value. A later turn
+ * (`delegate/send`) opens the card again with its own clock and report; a record of an earlier turn changes nothing.
  */
 export function mergeDelegation(base: Delegation, next: Delegation | null | undefined): Delegation {
   if (!next || next.taskId !== base.taskId) return base;
+  if (next.turn < base.turn) return base;
+  if (next.turn > base.turn) {
+    const {elapsedMs: _elapsed, ...rest} = base;
+    return {
+      ...rest,
+      title: next.title || base.title, nodeId: next.nodeId || base.nodeId, nodeLabel: next.nodeLabel || base.nodeLabel,
+      provider: next.provider !== 'auto' ? next.provider : base.provider, model: next.model || base.model,
+      effort: next.effort || base.effort, backend: next.backend && next.backend !== 'auto' ? next.backend : base.backend || next.backend,
+      remoteThreadId: next.remoteThreadId || base.remoteThreadId, status: next.status, turn: next.turn,
+      // The new turn's own clock: its start (or, unknown, the previous end), never the first turn's.
+      startedAtMs: next.startedAtMs > base.startedAtMs ? next.startedAtMs : base.finishedAtMs || next.startedAtMs || base.startedAtMs,
+      finishedAtMs: next.finishedAtMs, ...(next.elapsedMs !== undefined ? {elapsedMs: next.elapsedMs} : {}),
+      summary: next.summary, progress: next.progress,
+    };
+  }
   if (!isOpen(base.status) && isOpen(next.status)) return base;
   return {
     ...base,
@@ -203,7 +234,8 @@ export function mergeDelegation(base: Delegation, next: Delegation | null | unde
     remoteThreadId: next.remoteThreadId || base.remoteThreadId, status: next.status,
     startedAtMs: base.startedAtMs || next.startedAtMs, finishedAtMs: next.finishedAtMs || base.finishedAtMs,
     ...(next.elapsedMs !== undefined ? {elapsedMs: next.elapsedMs} : base.elapsedMs !== undefined ? {elapsedMs: base.elapsedMs} : {}),
-    summary: next.summary || base.summary,
+    summary: next.summary || base.summary, turn: base.turn,
+    progress: isOpen(next.status) ? next.progress || base.progress : '',
   };
 }
 

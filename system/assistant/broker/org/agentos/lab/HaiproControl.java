@@ -54,6 +54,7 @@ final class HaiproControl {
             "ota/config", "ota/check", "ota/apply", "ota/status",
             "ambient/config", "ambient/ingest", "ambient/recent", "ambient/main-thread",
             "delegate/nodes", "delegate/start", "delegate/status", "delegate/list", "delegate/cancel",
+            "delegate/send", "delegate/events", "delegate/cleanup", "delegate/capabilities",
             "sessions/list", "sessions/read", "sessions/create", "sessions/send", "sessions/stop", "sessions/rename",
             "sessions/archive", "sessions/unarchive", "sessions/delete",
             "screen/list", "screen/snapshot", "screen/screenshot", "screen/click", "screen/type", "screen/press", "screen/scroll", "screen/launch",
@@ -193,6 +194,14 @@ final class HaiproControl {
     void attachDelegates(RemoteDelegateManager manager) {
         delegates = manager;
         remote.addEventHook(manager::onRemoteEvent);
+        // Reactive wakeup: every closed turn also reaches the main single chat through the ambient hub (read live, so
+        // a hub attached later, or a new main conversation, applies at once).
+        manager.mainThread = this::mainThreadId;
+        manager.mainWaker = event -> {
+            AmbientEventHub hub = ambient;
+            if (hub == null) return new JSONObject().put("action", "recorded").put("undelivered", "ambient_unavailable");
+            return hub.deliverTaskResult(event);
+        };
     }
 
     void attachSessions(SessionDirectory directory) {

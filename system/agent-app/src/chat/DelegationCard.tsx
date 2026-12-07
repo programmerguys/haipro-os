@@ -3,7 +3,9 @@
  * (never as a pile at the foot of the conversation). One compact card per run: the agent family's mark and the
  * model ("Claude · Opus 5.5", a small `max` when the effort is max), the machine ("Mac mini", `T3` when it runs on
  * that Mac's T3 Server), a softly breathing dot and a stopwatch that ticks every second while the run is open,
- * then the frozen time and an outcome glyph. Tapping the card shows the report, the T3 thread and the machine;
+ * then the frozen time and an outcome glyph. A native run continued with `delegate/send` shows its turn ("Turn 2",
+ * "第 2 轮") and its clock restarts with each turn; while a turn runs, the second line shows its latest step (a tool
+ * call, the reply so far) in place of the title. Tapping the card shows the report, the T3 thread and the machine;
  * Stop is two taps.
  *
  * The card begins from the reply's own `delegate/start` call (see model/delegation) and follows the task
@@ -115,8 +117,11 @@ export function DelegationCardView({delegation, language, now, expanded, stop, l
   const machine = machineName(delegation);
   const time = lost ? '--:--' : formatElapsed(elapsedOf(delegation, now));
   const chinese = containsChinese(delegation.title) || language === 'zh';
-  const label = [`${family}${model ? ` ${model}` : ''}`, machine && `${t.on} ${machine}`, lost ? t.unknown : t.status[delegation.status],
-    lost ? '' : time].filter(Boolean).join(', ');
+  const turn = delegation.turn > 1 ? t.turn(delegation.turn) : '';
+  // The open turn's latest step takes the title's place on the second line (the title stays in the details).
+  const live = open && !!delegation.progress;
+  const label = [`${family}${model ? ` ${model}` : ''}`, machine && `${t.on} ${machine}`, turn, lost ? t.unknown : t.status[delegation.status],
+    lost ? '' : time, live ? `${t.latest}: ${delegation.progress}` : ''].filter(Boolean).join(', ');
   const stopLabel = stop === 'confirm' ? t.confirmStop : stop === 'stopping' ? t.stopping : stop === 'failed' ? t.stopFailed : t.stop;
   return <Pressable testID={`delegation-card-${delegation.taskId}`} onPress={onToggle} accessibilityRole="button" accessibilityLabel={label}
     accessibilityHint={expanded ? t.collapse : t.expand} accessibilityState={{expanded, busy: open}}
@@ -126,6 +131,7 @@ export function DelegationCardView({delegation, language, now, expanded, stop, l
       <Text numberOfLines={1} style={[chatType.bodyMdMedium(false), styles.family]}>{family}</Text>
       <Text testID="delegation-model" numberOfLines={1} style={[chatType.bodyMd(false), styles.model]}>{model || t.defaultModel}</Text>
       {delegation.effort === 'max' && <View testID="delegation-max" style={styles.maxBadge}><Text style={[chatType.bodySmMedium(false), styles.maxText]}>max</Text></View>}
+      {!!turn && <View testID="delegation-turn" style={styles.turnBadge}><Text numberOfLines={1} style={[chatType.bodySmMedium(language === 'zh'), styles.turnText]}>{turn}</Text></View>}
       <View style={styles.spacer}/>
       {open ? <PulseDot color={chatColors.statusProgress}/> : <OutcomeGlyph status={lost ? 'unknown' : delegation.status}/>}
       <Text testID="delegation-time" accessibilityLabel={time} style={[chatType.bodySmMedium(false), styles.time, !open && styles.timeFrozen]}>{time}</Text>
@@ -136,13 +142,15 @@ export function DelegationCardView({delegation, language, now, expanded, stop, l
       </Pressable>}
     </View>
     <View style={styles.sub}>
-      {!!delegation.title && <Text numberOfLines={expanded ? 2 : 1} style={[chatType.bodySm(chinese), styles.title]}>{delegation.title}</Text>}
+      {live ? <Text testID="delegation-progress" numberOfLines={1} style={[chatType.bodySm(containsChinese(delegation.progress)), styles.title]}>{delegation.progress}</Text>
+        : !!delegation.title && <Text numberOfLines={expanded ? 2 : 1} style={[chatType.bodySm(chinese), styles.title]}>{delegation.title}</Text>}
       {!!machine && <View testID="delegation-machine" style={styles.machine}>
         <Text numberOfLines={1} style={[chatType.bodySm(containsChinese(machine)), styles.machineText]}>{machine}</Text>
         {delegation.backend === 't3' && <View testID="delegation-t3" style={styles.t3}><Text style={[chatType.bodySmMedium(false), styles.t3Text]}>T3</Text></View>}
       </View>}
     </View>
     {expanded && <View testID="delegation-details" style={styles.details}>
+      {live && !!delegation.title && <Text numberOfLines={2} style={[chatType.bodySm(chinese), styles.meta]}>{`${t.title} · ${delegation.title}`}</Text>}
       <Text selectable numberOfLines={8} style={[chatType.bodySm(containsChinese(delegation.summary)), styles.summary]}>
         {lost ? t.lost : delegation.summary || t.noSummary}
       </Text>
@@ -225,6 +233,8 @@ const styles = themedStyles(() => StyleSheet.create({
   model: {color: chatColors.textSecondary, flexShrink: 1},
   maxBadge: {borderRadius: 4, borderWidth: StyleSheet.hairlineWidth * 2, borderColor: chatColors.textTertiary, paddingHorizontal: 4, height: 16, justifyContent: 'center'},
   maxText: {color: chatColors.textSecondary, fontSize: 10, lineHeight: 12},
+  turnBadge: {borderRadius: 4, paddingHorizontal: 4, height: 16, justifyContent: 'center', backgroundColor: chatColors.fillControl, flexShrink: 0},
+  turnText: {color: chatColors.textSecondary, fontSize: 10, lineHeight: 12},
   spacer: {flex: 1},
   dot: {width: 8, height: 8, borderRadius: 4},
   time: {color: chatColors.textSecondary, fontVariant: ['tabular-nums'], minWidth: 38, textAlign: 'right'},

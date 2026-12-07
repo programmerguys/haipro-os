@@ -172,9 +172,9 @@ public final class AgentGatewayProtocolTest {
         rejects(() -> AgentGatewayProtocol.request("events", "{\"operation\":\"list\",\"args\":[]}"));
         rejectsWithCode("UNSUPPORTED_ACTION", () -> AgentGatewayProtocol.request("events/list", "{}"));
         // The chat's delegation cards: read, refresh and stop delegated work; starting it stays with the Agent.
-        for (String operation : new String[]{"list", "status", "cancel"})
+        for (String operation : new String[]{"list", "status", "events", "cancel"})
             check(AgentGatewayProtocol.request("delegates", new JSONObject().put("operation", operation).put("args", new JSONObject()).toString()).getString("operation").equals(operation));
-        for (String operation : new String[]{"start", "nodes", "../start"})
+        for (String operation : new String[]{"start", "nodes", "../start", "send", "cleanup", "capabilities"})
             rejectsWithCode("UNSUPPORTED_DELEGATE_OPERATION", () -> AgentGatewayProtocol.request("delegates", new JSONObject().put("operation", operation).put("args", new JSONObject()).toString()));
         for (String key : new String[]{"op", "action"})
             rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request("delegates", new JSONObject().put("operation", "cancel").put("args", new JSONObject().put(key, "delegate/start")).toString()));
