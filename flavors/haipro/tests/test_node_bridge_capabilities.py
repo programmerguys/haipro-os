@@ -10,6 +10,7 @@ import os
 import pathlib
 import subprocess
 import sys
+import threading
 import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -189,6 +190,45 @@ class CapabilitiesTests(base.NativeBase):
         executor.cancel({"taskId": slow["taskId"]})
         row = self.finished(executor, slow["taskId"])
         self.assertNotIn("lastProgress", row)  # Only while a turn is open.
+
+    def test_status_last_progress_is_thread_safe_during_event_writes(self):
+        executor, store, _ = self.make()
+        slow = executor.start({"title": "Concurrent", "prompt": "sleep", "backend": "native", "runner": "claude"})
+        task_id = slow["taskId"]
+        errors = []
+        stop = threading.Event()
+
+        def writer():
+            try:
+                for idx in range(200):
+                    store.add_event(task_id, 1, "tool_call", {"name": "Bash", "input": json.dumps({"command": "echo %d" % idx})})
+            except BaseException as exc:
+                errors.append(exc)
+            finally:
+                stop.set()
+
+        def reader():
+            try:
+                while not stop.is_set():
+                    view = executor.status({"taskId": task_id})
+                    if view["status"] == "running" and "lastProgress" in view:
+                        self.assertIn("text", view["lastProgress"])
+            except BaseException as exc:
+                errors.append(exc)
+
+        w = threading.Thread(target=writer)
+        r = threading.Thread(target=reader)
+        w.start()
+        r.start()
+        w.join(timeout=20)
+        r.join(timeout=20)
+        self.assertFalse(w.is_alive())
+        self.assertFalse(r.is_alive())
+        self.assertEqual(errors, [])
+        executor.cancel({"taskId": task_id})
+        row = self.finished(executor, task_id)
+        self.assertEqual(row["status"], "cancelled")
+        self.assertNotIn("WATCHER_ERROR", row.get("summary", ""))
 
     def test_dispatch_and_health_summary(self):
         executor, _, queue = self.make()
