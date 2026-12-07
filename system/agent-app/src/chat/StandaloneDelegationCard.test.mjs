@@ -189,7 +189,7 @@ test('the conversation inserts the cards beside messages, never inside Message, 
   const source = readFileSync(new URL('../components/AgentChatScreen.tsx', import.meta.url), 'utf8');
   const render = source.slice(source.indexOf('renderItem={({item: block, index}) => {'), source.indexOf('ListFooterComponent='));
   assert.match(render, /placement\.after\.get\(block\.id\)/);
-  assert.match(render, /<View style=\{styles\.withCards\}>\{queuedNode\}\s*<StandaloneDelegationList/, 'a sibling after the message node');
+  assert.match(render, /<View style=\{styles\.withCards\}>\{timedRow\}\s*<StandaloneDelegationList/, 'a sibling after the message node');
   const message = source.slice(source.indexOf('function Message('), source.indexOf('function TaskMessage('));
   assert.doesNotMatch(message, /Standalone/, 'single chat Message is untouched');
   assert.match(source, /<StandaloneTaskIds\.Provider value=\{placement\.placed\}>/);
