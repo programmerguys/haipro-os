@@ -42,6 +42,7 @@ fun BoxScope.AssistantLayer(scene: GraphicsLayer, controller: HomeController) {
 fun BoxScope.AssistantLayer(
   scene: GraphicsLayer,
   session: org.agentos.agent.home.assistant.AssistantSession,
+  quickDispatch: Boolean = false,
 ) {
   val state by session.state.collectAsStateWithLifecycle()
   val voice by session.voice.state.collectAsStateWithLifecycle()
@@ -61,7 +62,7 @@ fun BoxScope.AssistantLayer(
     detectTapGestures { session.closeEntry() }
   })
 
-  TextComposer(scene, open = state.entry == EntryMode.Text, state = state, voice = voice, session = session, screenWidth = width, screenHeight = height)
+  TextComposer(scene, open = state.entry == EntryMode.Text, state = state, voice = voice, session = session, screenWidth = width, screenHeight = height, quickDispatch = quickDispatch)
 
   // The actual status bar and every island surface now belong to SystemUI.
   BackHandler(enabled = state.entry != EntryMode.None) {
