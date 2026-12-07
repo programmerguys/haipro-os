@@ -99,6 +99,9 @@ final class NativeBridge {
     String method=input.optString("method");JSONObject params=input.optJSONObject("params");
     String thread=params==null?"":params.optString("threadId");
     if(!thread.isEmpty()){
+     // T3-owned conversations (the phone's own T3 Engine) answer first; none exist unless the engine switch was set to t3.
+     JSONObject t3=T3EngineManager.chatRpc(method,params);
+     if(t3!=null)return t3;
      if(!agySessions.agy(thread))return null;
      // Archive/delete use the same durable removal store, screens and result semantics as Codex.
      if(method.equals("thread/archive")||method.equals("thread/delete"))return SessionRemovalRuntime.submit(thread,method.equals("thread/delete")?"delete":"archive");

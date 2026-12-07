@@ -22,7 +22,8 @@ a91d5a93010193712d346d761372b7c9db6dfcf093893161c64ca107f05914f2  ubuntu.tar.gz
 SUMS
 )
 stage=$("${adb[@]}" shell "umask 077; mkdir -p '$base'; mktemp -d '$base/stage.XXXXXXXX'")
-"${adb[@]}" push "$dir/t3-engine-ctl.sh" "$scratch/ubuntu.tar.gz" "$scratch/t3.tar.gz" "$stage/"
+"${adb[@]}" push "$dir/t3-engine-ctl.sh" "$dir/mcp/haipro_local_mcp.py" "$dir/mcp/register_mcp.py" \
+    "$scratch/ubuntu.tar.gz" "$scratch/t3.tar.gz" "$stage/"
 "${adb[@]}" shell "sh -s -- '$base' '$stage' '$release'" <<'PHONE'
 set -eu
 umask 077
@@ -40,7 +41,13 @@ if [ ! -d "$base/$release" ]; then
     tar -xzf "$stage/t3.tar.gz" --strip-components 1 -C "$root/opt/t3"
     unshare -m "$stage/t3-engine-ctl.sh" __bootstrap "$root"
     mv "$root" "$base/$release"
+elif [ ! -x "$base/$release/usr/bin/python3" ]; then
+    # Releases installed before the Local MCP server lack python3; the bootstrap is idempotent.
+    unshare -m "$stage/t3-engine-ctl.sh" __bootstrap "$base/$release"
 fi
+# The HaiPro Local MCP server lives in the T3 home, so it survives version changes (/t3-home/.haipro/mcp).
+mkdir -p "$base/home/.haipro/mcp"
+mv "$stage/haipro_local_mcp.py" "$stage/register_mcp.py" "$base/home/.haipro/mcp/"
 "$stage/t3-engine-ctl.sh" __activate "$stage" "$release"
 unlink "$stage/ubuntu.tar.gz"
 unlink "$stage/t3.tar.gz"
