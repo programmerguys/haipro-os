@@ -42,6 +42,13 @@ final class T3EngineBackend {
     static final String RUNTIME = "t3_engine";
     static final String DEFAULT_CTL = "/data/local/agentos/t3-engine/t3-engine-ctl.sh";
     static final int DEFAULT_PORT = 13774;
+    /**
+     * The provider instance and model new threads start with. T3 refuses {@code thread start} without a model
+     * when the project has no default ("该项目缺少默认模型"), and a fresh phone install has none, so the Broker
+     * always names one. {@code antigravity} is the provider instance id T3 gives Antigravity; both can be
+     * changed (or cleared to use the project's default) with {@code engine/set {provider, model}}.
+     */
+    static final String DEFAULT_PROVIDER = "antigravity", DEFAULT_MODEL = "gemini-4-neon";
     static final Pattern THREAD = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}");
     static final Pattern SLUG = Pattern.compile("[A-Za-z0-9/][A-Za-z0-9_.:/@+-]{0,255}");
     static final int MAX_TITLE = 120, MAX_TEXT = 200_000, MAX_OUTPUT = 4 * 1024 * 1024;
@@ -64,6 +71,11 @@ final class T3EngineBackend {
     interface Listener {
         /** The T3 thread this turn runs on (once known, before any other call). */
         default void bound(String t3Thread) throws Exception {}
+        /**
+         * T3 accepted the message ({@code thread start} or {@code thread send} returned). A failure before this
+         * point delivered nothing, so the turn may be retried without sending the message twice.
+         */
+        default void sent() throws Exception {}
         /** The run's status changed (T3's own words: running, waiting, completed, failed, …). */
         default void status(String status) throws Exception {}
         /** [delta] was appended to the reply; [replace] means the reply was rewritten and [full] replaces it. */
@@ -83,7 +95,8 @@ final class T3EngineBackend {
         String ctl = DEFAULT_CTL;
         /** The T3 project new threads start in (an id or a path inside the chroot); empty = the controller's /workspace project. */
         String project = "";
-        String provider = "", model = "";
+        /** Read by turn workers, changed by {@code engine/set}. Empty = the project's default. */
+        volatile String provider = DEFAULT_PROVIDER, model = DEFAULT_MODEL;
         int port = DEFAULT_PORT;
         long callTimeoutMs = 20_000, startTimeoutMs = 60_000, pollMs = 1_000, turnTimeoutMs = 30 * 60_000L;
         int messages = 20;
@@ -170,8 +183,13 @@ final class T3EngineBackend {
         List<String> argv = cli("thread", "start", "--json");
         String name = title == null ? "" : title.trim();
         if (!name.isEmpty()) { argv.add("--title"); argv.add(title(name)); }
-        if (!config.provider.isEmpty()) { argv.add("--provider"); argv.add(slug(config.provider)); }
-        if (!config.model.isEmpty()) { argv.add("--model"); argv.add(slug(config.model)); }
+        // One read of each: engine/set may change them while a turn starts.
+        String provider = config.provider, model = config.model;
+        // T3 takes --provider only together with --model; a model alone uses the project's provider.
+        if (!model.isEmpty()) {
+            if (!provider.isEmpty()) { argv.add("--provider"); argv.add(slug(provider)); }
+            argv.add("--model"); argv.add(slug(model));
+        }
         argv.add(config.project.isEmpty() ? "/workspace" : slug(config.project));
         argv.add("-");
         Object parsed = json(call(argv, text(text), config.callTimeoutMs));
@@ -218,12 +236,14 @@ final class T3EngineBackend {
         if (thread.isEmpty()) {
             thread = createThread(title, text);
             listener.bound(thread);
+            listener.sent();
         } else {
             JSONObject before = readThread(thread, config.messages);
             previousRun = before.getJSONObject("thread").optString("latestRunId");
             previousMessages = before.getJSONObject("thread").optInt("itemCount", -1);
             listener.bound(thread);
             send(thread, text);
+            listener.sent();
         }
         long deadline = clock.getAsLong() + config.turnTimeoutMs;
         String reply = "", status = "", runId = "";

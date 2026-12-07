@@ -214,6 +214,12 @@ final class HaiproControl {
     void attachDaily(DailyStore store) { daily = store; }
     /** Also makes [manager] the one the conversation routing points ask ({@link T3EngineManager#shared()}). */
     void attachEngine(T3EngineManager manager) {
+        // The main single chat follows the switch (Phase 2C): T3 needs to know which conversation it is and the
+        // owner's personal block its turns carry, both read live, so a later main chat or soul edit applies at once.
+        if (manager != null) {
+            manager.mainThread = this::mainThreadId;
+            manager.personalContext = this::personalContext;
+        }
         engine = manager;
         T3EngineManager.install(manager);
     }
@@ -274,8 +280,12 @@ final class HaiproControl {
      */
     static JSONObject personalContextShared() {
         HaiproControl value = shared;
-        if (value == null || value.assets == null) return null;
-        try { return value.assets.personalContext(); }
+        return value == null ? null : value.personalContext();
+    }
+
+    JSONObject personalContext() {
+        if (assets == null) return null;
+        try { return assets.personalContext(); }
         catch (Exception unavailable) {
             System.err.println("HaiPro personal context unavailable: " + unavailable.getClass().getSimpleName());
             return null;

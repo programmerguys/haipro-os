@@ -27,6 +27,11 @@ import org.json.JSONObject;
  * </ul>
  *
  * Anything else on a T3 conversation answers {@code T3_ENGINE_UNSUPPORTED}: it never falls through to Codex.
+ *
+ * <p>The main single chat ({@link T3EngineManager#mirrors}) is not a T3 conversation: it stays the agy (or
+ * Codex) conversation it was created as, and only its chat turns come here while the switch is {@code t3}.
+ * Its reads, renames and removal keep going to that runtime, which serves the same projection these turns
+ * stream into; only a running T3 turn's interrupt is answered here.
  */
 final class T3EngineChat {
     private T3EngineChat() {}
@@ -37,6 +42,7 @@ final class T3EngineChat {
         @Override public JSONObject rpc(String method, JSONObject params) throws Exception { return T3EngineChat.rpc(method, params); }
         @Override public void restoreViews() { T3EngineChat.restoreViews(); }
         @Override public String activeTurn(String thread) { return T3EngineChat.activeTurn(thread); }
+        @Override public JSONObject handback(String thread) { return T3EngineChat.handback(thread); }
     };
 
     static final String RUNTIME_LABEL = "Local T3 Engine";
@@ -56,13 +62,21 @@ final class T3EngineChat {
 
     // ---- routing points ---------------------------------------------------------------------------
 
-    /** The request of [dir] when it is a chat turn of a T3-owned conversation; null for everything else. */
+    /** True while a T3 turn of [thread] runs (the main chat may already be routed back to agy). */
+    static boolean busy(String thread) { return ACTIVE.containsKey(thread); }
+
+    static boolean anyBusy() { return !ACTIVE.isEmpty(); }
+
+    /**
+     * The request of [dir] when it is a chat turn that runs on T3: a T3-owned conversation, or the main single
+     * chat while it is mirrored to T3. Null for everything else.
+     */
     static JSONObject turn(File dir) {
         if (T3EngineManager.shared() == null) return null;
         try {
             JSONObject r = new JSONObject(TaskBroker.read(new File(dir, "request.json")));
             if ("agent_control".equals(r.optString("kind")) || !r.has("conversationId")) return null;
-            return T3EngineManager.ownedByT3(r.optString("conversationId")) ? r : null;
+            return T3EngineManager.routedToT3(r.optString("conversationId")) ? r : null;
         } catch (Exception unreadable) {
             return null;
         }
@@ -97,7 +111,14 @@ final class T3EngineChat {
     /** Native calls on a T3-owned conversation; null when [params] names none. */
     static JSONObject rpc(String method, JSONObject params) throws Exception {
         String thread = params == null ? "" : params.optString("threadId");
-        if (!T3EngineManager.ownedByT3(thread)) return null;
+        if (!T3EngineManager.ownedByT3(thread)) {
+            // The main chat's running T3 turn (even after a switch back to agy): only its stop is ours.
+            AtomicBoolean running = "turn/interrupt".equals(method) && !thread.isEmpty() ? ACTIVE.get(thread) : null;
+            if (running == null) return null;
+            running.set(true);
+            AgentViews.interruptReply(thread, params.optString("turnId"));
+            return new JSONObject();
+        }
         switch (method) {
             case "turn/interrupt": {
                 AtomicBoolean stop = ACTIVE.get(thread);
@@ -127,6 +148,19 @@ final class T3EngineChat {
             case "thread/goal/get": return new JSONObject().put("goal", JSONObject.NULL);
             case "thread/queue/list": return new JSONObject().put("data", new JSONArray());
             default: throw new IOException("T3_ENGINE_UNSUPPORTED");
+        }
+    }
+
+    /** What T3 said on the mirrored main chat that the engine running it now has not seen; null when nothing. */
+    static JSONObject handback(String thread) {
+        T3EngineManager value = T3EngineManager.shared();
+        if (value == null || value.mirrorTurns(thread).isEmpty()) return null;
+        try {
+            JSONObject view = AgentViews.snapshot(thread);
+            return view == null ? null : value.handback(thread, view.optJSONArray("turns"));
+        } catch (Exception unreadable) {
+            System.err.println("t3 handback unavailable: " + unreadable.getClass().getSimpleName());
+            return null;
         }
     }
 
@@ -201,14 +235,17 @@ final class T3EngineChat {
 
     // ---- one chat turn ------------------------------------------------------------------------------
 
-    /** A chat task of a T3-owned conversation, run to its terminal state (state.json, result.txt, done). */
+    /** A chat task of a T3-owned conversation or the mirrored main chat, run to its terminal state (state.json, result.txt, done). */
     static void run(File directory, JSONObject request) throws Exception {
         String thread = request.getString("conversationId");
         if (new File(directory, "cancel").exists()) { end(directory, request, "cancelled", "Cancelled before execution."); return; }
         T3EngineManager engine = manager();
         String turnId = UUID.randomUUID().toString();
         String prompt = request.optString("prompt");
-        view(thread);
+        JSONObject before = view(thread);
+        // The conversation as it stood before this turn: the main chat's recap of what agy said comes from it.
+        JSONArray turns = before == null ? null : before.optJSONArray("turns");
+        JSONArray history = turns == null ? new JSONArray() : new JSONArray(turns.toString());
         TaskBroker.write(new File(directory, "runtime-info.json"), new JSONObject().put("taskId", request.getString("id"))
                 .put("threadId", thread).put("conversationId", thread).put("turnId", turnId).put("runtime", T3EngineBackend.RUNTIME)
                 .put("turnStarted", true).toString());
@@ -222,8 +259,7 @@ final class T3EngineChat {
         boolean[] opened = {false};
         T3EngineBackend.Outcome outcome;
         try {
-            outcome = engine.backend.run(engine.t3Thread(thread), titleOf(prompt), prompt, new T3EngineBackend.Listener() {
-                @Override public void bound(String t3Thread) throws Exception { engine.bind(thread, t3Thread); }
+            outcome = engine.runTurn(thread, turnId, prompt, history, new T3EngineBackend.Listener() {
                 @Override public void reply(String delta, String full, boolean replace) throws Exception {
                     if (!opened[0]) {
                         opened[0] = true;
@@ -261,11 +297,7 @@ final class T3EngineChat {
     }
 
     /** The first line of [prompt], clipped, as the new T3 thread's title. */
-    static String titleOf(String prompt) {
-        String line = prompt == null ? "" : prompt.trim().split("\n", 2)[0].replaceAll("[\\p{Cntrl}]", " ").trim();
-        while (line.startsWith("-")) line = line.substring(1).trim();
-        return line.length() > 80 ? line.substring(0, 80).trim() : line;
-    }
+    static String titleOf(String prompt) { return T3EngineManager.titleOf(prompt); }
 
     static String failureMessage(String code) {
         switch (code == null ? "" : code) {

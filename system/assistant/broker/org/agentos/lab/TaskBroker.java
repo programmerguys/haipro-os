@@ -283,6 +283,8 @@ public final class TaskBroker {
         HaiproControl.install(new File(ROOT, "haipro"));
         // T3-owned conversations (engine switch `t3`): their chat side, asked first by the routing points.
         T3EngineManager.chat = T3EngineChat.HOOK;
+        // Switch at t3: bring the local T3 server up in the background (never delays the broker or touches agy).
+        T3EngineManager.warmUpInBackground();
         // `sessions/*` is the single chat's conversation desk: these conversations stay out of sight and out of reach.
         HaiproControl.hideSessions(id -> SessionRemovalRuntime.pending(id) || MemoryGen.owns(id));
         // ...and its writes (create, send, stop, rename, archive, unarchive, delete) take the conversation list's own paths.
@@ -314,17 +316,22 @@ public final class TaskBroker {
                     if (AGY_LANES.running(dir.getName()) || T3_LANES.running(dir.getName())) continue;
                     JSONObject t3 = T3EngineChat.turn(dir);
                     if (t3 != null) {
+                        // The main chat switched to T3 while its agy turn still runs: wait for that turn, never run both.
+                        if (AGY_LANES.busy(t3.getString("conversationId"))) continue;
                         t3Scan.offer(t3.getString("conversationId"), dir.getName(), t3.has("eventWake"), () -> runT3(dir, t3));
                         continue;
                     }
                     JSONObject agy = agyTurn(dir);
                     if (agy != null) {
                         String thread = agy.getString("conversationId");
+                        // ...and the other way round: switched back to agy while its T3 turn still runs.
+                        if (T3_LANES.busy(thread) || T3EngineChat.busy(thread)) continue;
                         // Started early: the memory and device reads overlap the agent's session setup.
                         if (scan.offer(thread, dir.getName(), agy.has("eventWake"), () -> runAgy(dir, agy)))
                             TurnPrefetch.turn(agy.optString("prompt"));
                         continue;
                     }
+                    if (waitsForT3(dir)) continue;
                     runOrFail(dir, () -> run(dir));
                 }
             }
@@ -372,6 +379,22 @@ public final class TaskBroker {
             return AgyAcpSessions.AGY.equals(NativeBridge.agySessions.runtime(r.optString("conversationId"))) ? r : null;
         } catch (Exception unreadable) {
             return null;
+        }
+    }
+
+    /**
+     * True for a chat turn of a conversation whose T3 turn still runs (the main chat switched back from T3):
+     * it waits on the queue instead of running beside it. Nothing T3 runs means false without a read.
+     */
+    static boolean waitsForT3(File dir) {
+        if (T3_LANES.active() == 0 && !T3EngineChat.anyBusy()) return false;
+        try {
+            JSONObject r = new JSONObject(read(new File(dir, "request.json")));
+            if ("agent_control".equals(r.optString("kind")) || !r.has("conversationId")) return false;
+            String thread = r.optString("conversationId");
+            return T3_LANES.busy(thread) || T3EngineChat.busy(thread);
+        } catch (Exception unreadable) {
+            return false;
         }
     }
 
@@ -438,7 +461,8 @@ public final class TaskBroker {
             return;
         }
         // A conversation keeps the runtime it was created with: T3- and agy-owned chats never reach Codex.
-        if (r.has("conversationId") && T3EngineManager.ownedByT3(r.optString("conversationId"))) {
+        // The main chat mirrored to T3 (engine switch t3) runs there too until the switch goes back to agy.
+        if (r.has("conversationId") && T3EngineManager.routedToT3(r.optString("conversationId"))) {
             T3EngineChat.run(dir, r);
             notifyUser(r.getString("id"));
             return;
