@@ -1519,7 +1519,9 @@ class DelegateStore:
         os.chmod(str(self.path), 0o600)
         self.clock = clock
         self.lock = threading.Lock()
-        self.db = sqlite3.connect(str(self.path), check_same_thread=False, isolation_level=None)
+        self.db = sqlite3.connect(str(self.path), timeout=30.0, check_same_thread=False, isolation_level=None)
+        self.db.execute("PRAGMA busy_timeout=30000")
+        self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=FULL")
         self.db.execute("CREATE TABLE IF NOT EXISTS delegated_tasks (task_id TEXT PRIMARY KEY, title TEXT NOT NULL, runner TEXT NOT NULL,"
                         " model TEXT NOT NULL DEFAULT '', cwd TEXT NOT NULL, status TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '',"
@@ -1601,8 +1603,14 @@ class DelegateStore:
                 self.db.execute("COMMIT")
                 return seq
             except BaseException:
-                self.db.execute("ROLLBACK")
+                if self.db.in_transaction:
+                    self.db.execute("ROLLBACK")
                 raise
+
+    def recent_turn_events(self, task_id, turn, limit=8):
+        with self.lock:
+            return self.db.execute("SELECT kind, data FROM delegate_events WHERE task_id = ? AND turn = ? AND kind != 'done'"
+                                   " ORDER BY seq DESC LIMIT ?", (task_id, turn, limit)).fetchall()
 
     def events(self, task_id, after, limit):
         with self.lock:
@@ -1650,7 +1658,8 @@ class DelegateStore:
                 self.db.execute("COMMIT")
                 return True
             except BaseException:
-                self.db.execute("ROLLBACK")
+                if self.db.in_transaction:
+                    self.db.execute("ROLLBACK")
                 raise
 
     def add_prompt(self, task_id, turn, prompt, at):
@@ -2416,8 +2425,7 @@ class DelegateExecutor:
     def _last_progress(self, row):
         """The open turn's latest step in one short line (a tool call, a status, the reply so far), or ""."""
         try:
-            rows = self.store.db.execute("SELECT kind, data FROM delegate_events WHERE task_id = ? AND turn = ? AND kind != 'done'"
-                                         " ORDER BY seq DESC LIMIT 8", (row["task_id"], row["turns"])).fetchall()
+            rows = self.store.recent_turn_events(row["task_id"], row["turns"], 8)
         except sqlite3.Error:
             return {}
         for kind, raw in rows:
@@ -3444,7 +3452,9 @@ class EventQueue:
         self.retain = max(100, int(retain))
         self.clock = clock
         self.lock = threading.Lock()
-        self.db = sqlite3.connect(str(self.path), check_same_thread=False, isolation_level=None)
+        self.db = sqlite3.connect(str(self.path), timeout=30.0, check_same_thread=False, isolation_level=None)
+        self.db.execute("PRAGMA busy_timeout=30000")
+        self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=FULL")
         self.db.execute("CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL UNIQUE,"
                         " body TEXT NOT NULL, created_at INTEGER NOT NULL)")
@@ -3467,7 +3477,8 @@ class EventQueue:
                 self.db.execute("COMMIT")
                 return seq, False
             except BaseException:
-                self.db.execute("ROLLBACK")
+                if self.db.in_transaction:
+                    self.db.execute("ROLLBACK")
                 raise
 
     def head(self):
