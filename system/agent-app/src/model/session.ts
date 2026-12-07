@@ -334,6 +334,9 @@ function presentationRequest(item: Json, threadId: string): UiRequest | null {
   return parseUiRequest(args.request);
 }
 
+/** The card opt-in header of the primary reply protocol (`@taku.reply/1`), after leading blank space. */
+export const isCardOptIn = (text: string): boolean => text.trimStart().startsWith('@taku.reply/');
+
 export function projectSession(value: unknown): SessionView {
   const root = record(value), thread = record(root.thread), native = record(root.native), outputs = record(native.outputs);
   const task = record(root.task);
@@ -376,14 +379,16 @@ export function projectSession(value: unknown): SessionView {
           else {
             const readableText = string(record(replies[replyId]).readableText);
             const carrier = segment.find(source => source.replyId === replyId && source.text === readableText);
-            const safeText = carrier && !readableText.startsWith('@taku.reply') ? readableText : '';
+            const safeText = carrier && !isCardOptIn(readableText) ? readableText : '';
             const menu = menuAppReply(safeText, active, status !== 'completed');
             parts.push({id: `${turnId}/reply/${replyId}`, ...menu, active: false,
               ...(!menu.menuAppPackage ? {replyState: {phase: 'failed' as const, code: 'INVALID_REPLY_VIEW'}} : {})});
           }
           return;
         }
-        if (type === 'agentMessage' && string(item.text).startsWith('@taku.reply')) {
+        // Markdown-first: only an answer that opens with the explicit `@taku.reply/<version>` opt-in is a
+        // card attempt; one the broker never bound is a damaged card, never Markdown. Anything else is prose.
+        if (type === 'agentMessage' && isCardOptIn(string(item.text))) {
           parts.push({id: `${turnId}/${label(item.id) || `part-${i}`}`, text: '', active: false, replyState: {phase: 'failed', code: 'INVALID_REPLY_FRAME'}});
           return;
         }
@@ -504,7 +509,7 @@ export function projectThreads(value: unknown): ThreadSummary[] {
       id: string(t.id), title: label(t.name) || label(t.preview), preview: label(t.preview), updatedAt,
       lastUserText: label(t.lastUserText),
       // The reply protocol's raw text (`@taku.reply/1` and its card JSON) is never a preview (#131 F01).
-      lastReplyText: /^(```\s*)?@taku\.reply|"catalogVersion"/.test(label(t.lastReplyText)) ? '' : label(t.lastReplyText),
+      lastReplyText: /^\s*(```\w*\s*)?(@taku\.reply\/|\{[^\n]*"catalogVersion")/.test(label(t.lastReplyText)) ? '' : label(t.lastReplyText),
       activityAt: Math.max(millis(t.lastUserAt), millis(t.lastReplyAt), millis(updatedAt)),
       unread: t.unread === true,
       working: status === 'active',

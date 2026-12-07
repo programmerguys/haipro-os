@@ -541,44 +541,29 @@ internal class MainReplyStream(
     }
 
     companion object {
-        private val RECORD_TYPES = setOf("begin", "card", "block", "item", "action", "element", "done")
-        private val RECORD_TYPE = Regex("\"type\"\\s*:\\s*\"(?:begin|card|block|item|action|element|done)\"")
-        private val RECORD_NUMBER = Regex("\"n\"\\s*:\\s*[1-9][0-9]*")
+        /**
+         * Markdown-first: a reply is ordinary streamed Markdown unless its first non-blank characters are the
+         * explicit `@taku.reply/<version>` opt-in. Only that header upgrades the reply to the card stream (and
+         * only there can it fail as a damaged card). Fences, JSON lines or prose that merely mention the
+         * protocol stay Markdown, so an ordinary answer is never quarantined as a broken card.
+         */
         internal fun prefix(text: String, ended: Boolean): Prefix {
             val probe = text.trimStart()
             if (probe.isEmpty()) return if (ended) Prefix.Plain else Prefix.Pending
-            if (probe.startsWith("@taku.reply")) {
+            if (probe.startsWith(OPT_IN)) {
                 if (!probe.contains('\n') && !ended) return Prefix.Pending
                 val header = probe.substringBefore('\n').trimEnd()
-                if (header != HEADER && header.startsWith("@taku.reply/")) return Prefix.Unsupported
+                if (header.substringBefore(' ').substringBefore('\t') != HEADER) return Prefix.Unsupported
                 return if (text.startsWith(HEADER + "\n")) Prefix.Header else Prefix.Invalid
             }
-            if (HEADER.startsWith(probe)) return if (ended) Prefix.Plain else Prefix.Pending
-            if (probe.startsWith("```") || "```".startsWith(probe)) {
-                if (probe.removePrefix("```").trimStart().startsWith("@taku.reply")) return Prefix.Invalid
-                if (!probe.contains('\n')) return if (ended) Prefix.Plain else Prefix.Pending
-                val body = probe.substringAfter('\n').trimStart()
-                if (body.startsWith("@taku.reply") || primaryRecord(body.substringBefore('\n'))) return Prefix.Invalid
-                if (body.isEmpty() || HEADER.startsWith(body) || body.startsWith("{") && !body.contains('\n')) return if (ended) Prefix.Plain else Prefix.Pending
-                return Prefix.Plain
-            }
-            if (probe.startsWith("{")) {
-                if (primaryRecord(probe.substringBefore('\n'))) return Prefix.Invalid
-                return if (ended || probe.contains('\n')) Prefix.Plain else Prefix.Pending
-            }
+            // Still possibly the opt-in header ("@", "@taku.re", "@taku.reply"): hold the few characters back.
+            if (OPT_IN.startsWith(probe)) return if (ended) Prefix.Plain else Prefix.Pending
             return Prefix.Plain
         }
 
-        private fun primaryRecord(text: String): Boolean {
-            if (!text.startsWith("{")) return false
-            try {
-                val record = JSONObject(text)
-                return record.optString("type") in RECORD_TYPES && (record.opt("n") is Number || record.optString("type") == "begin" && record.has("catalogVersion"))
-            } catch (_: Exception) {
-                return RECORD_TYPE.containsMatchIn(text) && (RECORD_NUMBER.containsMatchIn(text) || text.contains("\"catalogVersion\""))
-            }
-        }
         const val HEADER = "@taku.reply/1"
+        /** Any versioned header; an unknown version is an explicit card attempt this build cannot read. */
+        private const val OPT_IN = "@taku.reply/"
         const val MAX_SOURCE = 262144
         const val MAX_LINE = 16384
         const val MAX_RECORDS = 4096

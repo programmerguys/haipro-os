@@ -40,6 +40,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/AgentViewProjection.java \
  system/assistant/tests/main-reply/android/system/Os.java \
  system/assistant/tests/main-reply/org/agentos/lab/MainReplyHostAdapters.java \
+ system/assistant/tests/main-reply/org/agentos/lab/MainReplyThreadActivity.java \
  system/assistant/tests/main-reply/org/agentos/lab/MainReplyHostTest.java \
  system/assistant/tests/org/agentos/lab/UiCardRequestTest.java
 "$JDK/bin/java" -Dmain.reply.test.root="$task_out/state" \

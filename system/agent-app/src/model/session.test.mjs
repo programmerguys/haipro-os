@@ -544,4 +544,8 @@ test('a reply preview that is the reply protocol is dropped (#131 F01)', () => {
   const [row] = projectThreads({data: [{id: 'a', preview: 'x', lastReplyText: '@taku.reply/1 {"catalogVersion":"taku-chat-feed-1"}'}]});
   assert.equal(row.lastReplyText, '');
   assert.equal(projectThreads({data: [{id: 'b', preview: 'x', lastReplyText: 'The layout is ready'}]})[0].lastReplyText, 'The layout is ready');
+  assert.equal(projectThreads({data: [{id: 'c', preview: 'x', lastReplyText: '```json {"n":1,"type":"begin","catalogVersion":"taku-chat-feed-1"}'}]})[0].lastReplyText, '');
+  // Markdown-first: a Markdown answer that merely mentions the protocol keeps its preview.
+  const mention = 'Each panel stores its catalogVersion, e.g. "catalogVersion": "taku-chat-feed-1"';
+  assert.equal(projectThreads({data: [{id: 'd', preview: 'x', lastReplyText: mention}]})[0].lastReplyText, mention);
 });

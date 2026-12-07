@@ -14,7 +14,7 @@ final class HarnessContext {
             results for the requested query and city. An input or App Link receipt is evidence of
             dispatch only. If the results cannot be verified, report the failure.
 
-            For verified options provide one top-level collection of distinct candidate names with
+            For verified options reply with a card (the @taku.reply/1 opt-in) and provide one top-level collection of distinct candidate names with
             stable IDs. Attach each candidate's actually observed facts in a companion collection
             with config.layout "list" and config.group equal to that candidate's ID. Provide one
             row with id "address", label "Yelp" and a tagged text value containing the observed
@@ -265,10 +265,10 @@ final class HarnessContext {
         }
         boolean primary=request.optString("replyMode",request.has("conversationId")&&!request.has("outputSchema")?"primary":"disabled").equals("primary");
         JSONObject contract=primary?HarnessCatalog.replyContract():null;
-        JSONObject replyMode=new JSONObject().put("mode",primary?"primary-card":"upstream-schema");
+        JSONObject replyMode=new JSONObject().put("mode",primary?"primary-markdown":"upstream-schema");
         if(primary)replyMode.put("protocol",contract.getString("protocol")).put("catalogVersion",contract.getString("catalogVersion"))
                 .put("contractHash",contract.getString("contractHash")).put("instructions",contract.getString("prompt")+"\n"+UiCardRequest.ROLES+DINING_CANDIDATES);
-        else replyMode.put("instructions","Primary reply framing is disabled for this turn. Follow the caller's outputSchema or realtime protocol; do not emit @taku.reply framing.");
+        else replyMode.put("instructions","Primary reply framing is disabled for this turn. Follow the caller's outputSchema or realtime protocol; do not emit Markdown-first chat or @taku.reply framing.");
         value.put("replyContract",replyMode);
         String digest=store().object(value);
         JSONObject state=view(thread,deferred);

@@ -151,3 +151,26 @@ test('completed Menu App rich replies promote the proven readable receipt to one
   const ordinary = mainReply('thread', 'ordinary-stream', 1, 'streaming');
   assert.ok(project(ordinary, 'inProgress').parts[0].card);
 });
+
+test('Markdown-first: only the @taku.reply/ opt-in is a card attempt; other answers render as streamed Markdown', () => {
+  const answers = [
+    '## Plan\n\n- Pack\n- Leave at 9\n\n[btn:Remind me](prompt:remind me at 8) [btn!:Open map](https://example.com/map)',
+    '```json\n{"n":1,"type":"begin","catalogVersion":"taku-chat-feed-1"}\n```',
+    '@taku.reply is the card header the phone understands.',
+    'Here is the board:\n@taku.reply/1\n{"n":1}',
+  ];
+  for (const text of answers) {
+    const done = projectSession({thread: {id: 'thread', turns: [{id: 'turn', status: 'completed', items: [user('user'), {id: 'answer', type: 'agentMessage', text}]}]}});
+    const part = done.blocks.at(-1).parts[0];
+    assert.equal(part.text, text);
+    assert.equal(part.replyState, undefined);
+    assert.equal(part.card, undefined);
+    const live = projectSession({thread: {id: 'thread', turns: [{id: 'turn', status: 'inProgress', items: [user('user'), {id: 'answer', type: 'agentMessage', text: text.slice(0, 12)}]}]}, native: {activeTurnId: 'turn'}});
+    assert.equal(live.blocks.at(-1).parts[0].active, true, 'a streaming Markdown answer stays live');
+    assert.equal(live.blocks.at(-1).parts[0].replyState, undefined);
+  }
+  for (const text of ['@taku.reply/1\n{"n":1', '\n @taku.reply/2\n{}']) {
+    const raw = projectSession({thread: {id: 'thread', turns: [{id: 'turn', status: 'completed', items: [user('user'), {id: 'answer', type: 'agentMessage', text}]}]}});
+    assert.equal(raw.blocks.at(-1).parts[0].replyState.code, 'INVALID_REPLY_FRAME', 'an unbound opt-in never leaks as Markdown');
+  }
+});

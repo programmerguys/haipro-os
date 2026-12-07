@@ -110,10 +110,21 @@ public final class MainReplyHostTest {
         for(String header:new String[]{"@taku.reply/2\n"," @taku.reply/1\n","@taku.reply/1\r\n"}) {
             MainReplyStream stream=stream();stream.push(header);check(stream.isFramed()&&phase(stream).equals("failed"),"Recognizable invalid framing cannot become prose");
         }
-        for(String wire:new String[]{begin(),"```json\n@taku.reply/1\n"+begin(),"```json\n"+begin()+"```\n","{\"n\":1,\"type\":\"begin\",\"catalogVersion\":\"unfinished"}) {
-            MainReplyStream framed=stream();for(int i=0;i<wire.length();i++)framed.push(wire.substring(i,i+1));framed.finish("completed");
-            check(framed.isFramed()&&phase(framed).equals("failed")&&framed.snapshot().getString("readableText").isEmpty(),"Headerless or fenced primary records are quarantined without wire leakage");
+        for(String header:new String[]{"@taku.reply/1 trailing\n","@taku.reply/10\n"}) {
+            MainReplyStream stream=stream();for(int i=0;i<header.length();i++)stream.push(header.substring(i,i+1));stream.finish("completed");
+            check(stream.isFramed()&&phase(stream).equals("failed")&&stream.snapshot().getString("readableText").isEmpty(),"An explicit but damaged opt-in header fails as a card without wire leakage");
         }
+        // Markdown-first: only a reply that opens with the @taku.reply/ opt-in is a card. Fences, JSON lines and
+        // prose that mention the protocol are ordinary Markdown and are never quarantined as broken cards.
+        for(String wire:new String[]{begin(),"```json\n@taku.reply/1\n"+begin()+"```\n","```json\n"+begin()+"```\n","{\"n\":1,\"type\":\"begin\",\"catalogVersion\":\"unfinished",
+                "{\"n\":1,\"type\":\"invoice\",\"total\":12}","{\"request\":{\"n\":1,\"type\":\"block\"}}","```json\n{\"answer\":42}\n```","@taku.reply is the card header",
+                "Here is the board:\n@taku.reply/1\n"+begin(),"## Plan\n\n- one\n- two\n\n[btn:Next](prompt:next) [btn!:Go](https://example.com)\n","@Alice you asked earlier","@"}) {
+            MainReplyStream markdown=stream();for(int i=0;i<wire.length();i++)markdown.push(wire.substring(i,i+1));markdown.finish("completed");
+            check(markdown.isPlain()&&markdown.snapshot()==null,"Markdown that does not open with the opt-in header stays plain: "+wire.substring(0,Math.min(24,wire.length())));
+        }
+        MainReplyStream early=stream();early.push("Sure");check(early.isPlain(),"Ordinary prose leaves the probe on its first characters, so streaming starts at once");
+        MainReplyStream held=stream();held.push("@taku.re");check(!held.isPlain()&&!held.isFramed(),"A possible opt-in header is held back until it resolves");
+        held.push("ady");check(held.isPlain(),"A near miss of the opt-in header resolves to Markdown");
         for(String wire:new String[]{"{\"n\":1,\"type\":\"invoice\",\"total\":12}","{\"request\":{\"n\":1,\"type\":\"block\"}}","```json\n{\"answer\":42}\n```"}) {
             MainReplyStream ordinary=stream();ordinary.push(wire);ordinary.finish("completed");
             check(ordinary.isPlain()&&ordinary.snapshot()==null,"User-requested unrelated JSON remains ordinary content");
@@ -170,6 +181,43 @@ public final class MainReplyHostTest {
     private static JSONObject currentReply() throws Exception {JSONObject replies=AgentViews.snapshot(THREAD).getJSONArray("turns").getJSONObject(0).getJSONObject("mainReplies");return replies.getJSONObject(replies.keys().next());}
     private static List<JSONObject> drain(SessionEvents.Subscription events) throws Exception {List<JSONObject> result=new ArrayList<>();String line;while((line=events.next(1))!=null){check(!line.contains("@taku.reply"),"Public stream never leaks framed wire");result.add(json(line));}return result;}
     private static void reset() throws Exception {AgentViews.remove(THREAD);Files.deleteIfExists(new File(AgentViews.ROOT,THREAD+".json").toPath());}
+
+    private static String publicText(String itemId) throws Exception {
+        JSONArray items=AgentViews.snapshot(THREAD).getJSONArray("turns").getJSONObject(0).getJSONArray("items");
+        for(int i=0;i<items.length();i++)if(items.getJSONObject(i).getString("id").equals(itemId))return items.getJSONObject(i).optString("text");
+        return null;
+    }
+
+    /** Markdown-first: an ordinary answer streams as public text from its first characters and never becomes a card. */
+    private static void markdownFirst() throws Exception {
+        String[] answers={"```js\nconsole.log({\"n\":1,\"type\":\"begin\"})\n```\nDone.\n\n[btn:Again](prompt:run it again)",
+                "{\"n\":1,\"type\":\"done\"} is how a record looks.","## Weather\n\n- Monday: sun\n- Tuesday: rain\n\n[btn!:Open forecast](https://example.com/forecast)"};
+        for(String wire:answers) {
+            reset();
+            AgentViews.save(thread(turn("inProgress",user("user","Forecast"))));AgentViews.prepareReply(THREAD,contract,true);
+            try(SessionEvents.Subscription events=AgentViews.subscribe(new JSONObject().put("threadId",THREAD))) {
+                drain(events);
+                event("turn/started",new JSONObject().put("turn",turn("inProgress",user("user","Forecast"))));
+                event("item/started",new JSONObject().put("turnId",TURN).put("item",answer("answer","")));
+                drain(events);
+                for(int i=0;i<wire.length();i++) {
+                    delta(wire.substring(i,i+1));
+                    check(wire.substring(0,i+1).equals(publicText("answer")),"Markdown streams verbatim from the first character: "+i);
+                    check(!drain(events).isEmpty(),"Each Markdown fragment is published at once");
+                }
+                event("item/completed",new JSONObject().put("turnId",TURN).put("item",answer("answer",wire)));
+                event("turn/completed",new JSONObject().put("turn",turn("completed",user("user","Forecast"),answer("answer",wire))));
+                check(!AgentViews.snapshot(THREAD).getJSONArray("turns").getJSONObject(0).has("mainReplies"),"Markdown never creates a card or a failed card");
+                check(wire.equals(publicText("answer"))&&wire.equals(AgentViews.readableTurn(THREAD,TURN)),"Completed Markdown stays exactly as written");
+                drain(events);
+            }
+        }
+        reset();
+        // History compatibility: a saved card turn next to a Markdown turn keeps both presentations.
+        AgentViews.save(thread(turn("completed",user("user","Forecast"),answer("answer",prefix()+done(6)))));AgentViews.prepareReply(THREAD,contract,true);
+        check(currentReply().getJSONObject("lifecycle").getString("phase").equals("completed")&&currentReply().optJSONObject("card")!=null,"A saved @taku.reply/1 card still renders as a card");
+        reset();
+    }
 
     private static void lifecycle() throws Exception {
         AgentViews.save(thread(turn("inProgress",user("user","Forecast"))));
@@ -449,7 +497,7 @@ public final class MainReplyHostTest {
         contract=json(Files.readString(new File(args[0]).toPath()));
         JSONObject hashed=new JSONObject(contract.toString());hashed.remove("contractHash");hashed.remove("prompt");
         check(MainReplyStream.manifestHash(hashed).equals(contract.getString("contractHash")),"Native canonical encoding matches the real exporter manifest hash");
-        incremental();segmentation();rejectedRecords();typedAndSchema();actionsAndBounds();lifecycle();liveHistory();canonicalCatchup();metadataPreservesScreenshotReply();reviewedSources();reasoningRelay();groupMembership();
+        incremental();segmentation();rejectedRecords();typedAndSchema();actionsAndBounds();lifecycle();markdownFirst();liveHistory();canonicalCatchup();metadataPreservesScreenshotReply();reviewedSources();reasoningRelay();groupMembership();
         System.out.println("MainReplyHostTest: "+assertions+" assertions passed");
     }
 }
