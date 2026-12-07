@@ -315,7 +315,9 @@ final class ProactiveEventSources {
 
     /**
      * The end of one delegated run on the owner's machine. Match key is the node ID (bind `*` for every
-     * machine); one event per task and final state. The summary comes from the other machine: untrusted data.
+     * machine); one event per task, turn and final state (a multi-turn native run ends once per turn, so turn 2's
+     * "completed" is news even after turn 1's; the first turn keeps its original key). The summary comes from the other
+     * machine: untrusted data.
      */
     static Normalized remoteDelegate(JSONObject in) throws Exception {
         String taskId = in.optString("taskId"), nodeId = in.optString("nodeId"), status = in.optString("status");
@@ -338,7 +340,12 @@ final class ProactiveEventSources {
                 .put("remoteThreadId", remoteThread.matches("[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}") ? remoteThread : "")
                 .put("startedAtMs", Math.max(0, in.optLong("startedAtMs"))).put("finishedAtMs", Math.max(0, in.optLong("finishedAtMs")));
         if (in.optString("summary").length() > MAX_SUMMARY) payload.put("summaryTruncated", true);
-        return new Normalized(nodeId, "delegate:" + taskId + ":" + status, payload, null, null);
+        Object rawTurn = in.opt("turn");
+        int turn = rawTurn instanceof Number n && n.intValue() == n.doubleValue() && n.intValue() >= 1 && n.intValue() <= 200 ? n.intValue() : 1;
+        payload.put("turn", turn);
+        String project = in.optString("projectId");
+        if (project.matches("proj_[0-9a-f]{16}")) payload.put("projectId", project);
+        return new Normalized(nodeId, "delegate:" + taskId + (turn > 1 ? ":t" + turn : "") + ":" + status, payload, null, null);
     }
 
     // ---------------------------------------------------------------- screenshot

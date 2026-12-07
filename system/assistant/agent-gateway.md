@@ -156,6 +156,26 @@ Home and session `getWorkspaces` reads publish independent, immutable verified c
 
 Validation: `bash system/assistant/test-agent-gateway-host.sh` checks capability/parameter rejection, request/session scoping, secret-field omission, and duplicate publication across a store restart. Building or passing host checks does not establish installed IPC, emulator UI, Pixel, or ROM acceptance.
 
+## Projects (v2.0 Supervisors)
+
+`projects` is owner-only (the same `ComposerState.userError` gate as `delegates`) and maps one flat request `{op, ...fields}` onto the task service's `projects/<op>` (open access reaches the same calls as `projects/*` behind `taku.root`). State lives in `<runtime>/haipro/supervisors.json` (`schema: "haipro.supervisors/1"`, mode `0600`, atomically replaced). Every project owns a conversation of its own (`conversationId`, opened with `sessions/create` and titled with the project's name), so its agy/T3 context never mixes with Single Chat. The gateway envelope is `{ok:true,result:R}`; every `R` below also carries `ok:true`.
+
+| `op` | Request fields | Result `R` |
+| --- | --- | --- |
+| `list` | – | `{ok:true,projects:ProjectSummary[]}` (active first, then newest `updatedAtMs`) |
+| `create` | `{name,icon?,defaultNodeId?,defaultCwd?,defaultProvider?,defaultModel?,systemPrompt?}` | `{ok:true,project:ProjectSummary}` |
+| `update` | `{id,name?,icon?,defaultNodeId?,defaultCwd?,defaultProvider?,defaultModel?,systemPrompt?,archived?}` (`null` clears an optional default; `icon:null` resets to `folder`) | `{ok:true,project:ProjectSummary}` |
+| `delete` | `{id}` | `{ok:true,id}` (the conversation stays; the project's runs fall back to waking Single Chat) |
+| `tasks` | `{projectId?: string \| null,limit?}` (`limit` 1–100, default 30; `projectId` absent/null = Single Chat) | `{ok:true,tasks:ProjectTaskSummary[]}` (running/queued first, then newest `updatedAtMs`) |
+
+`ProjectSummary`: `id` (`proj_<16 hex>`), `name` (1–60), `icon` (default `folder`), `conversationId`, `defaultNodeId?`, `defaultCwd?`, `defaultProvider?` (`claude|codex|gemini|auto`), `defaultModel?`, `systemPrompt?` (≤4000), `archived`, `runningTaskCount`, `latestSummary?` (the outcome of the project's last closed delegated turn), `createdAtMs`, `updatedAtMs`. Optional fields are absent until set.
+
+`ProjectTaskSummary`: `id`, `kind` (`local_task` = a turn of the project's own conversation; `remote_delegate`; `imported` = an adopted outside conversation), `title`, `prompt`, `status` (`running|queued|completed|failed|cancelled`), `nodeId?`, `nodeLabel?`, `provider?`, `model?`, `projectId?`, `startedAtMs`, `updatedAtMs`, `durationMs?`.
+
+Gateway shape errors: `UNSUPPORTED_PROJECT_OPERATION`, `UNSUPPORTED_PARAMETER` (a field the operation does not take, or `action`), `INVALID_PROJECT_ID`, `INVALID_<field>` (non-string or blank text, `archived` not boolean, `limit` out of range). Task-service errors: `PROJECT_ID_INVALID`, `PROJECT_NOT_FOUND`, `PROJECT_NAME_INVALID`, `PROJECT_ICON_INVALID`, `PROJECT_NODE_INVALID`, `PROJECT_CWD_INVALID`, `PROJECT_PROVIDER_INVALID`, `PROJECT_MODEL_INVALID`, `PROJECT_PROMPT_INVALID`, `PROJECT_FIELD_INVALID`, `PROJECT_LIMIT_REACHED` (50 projects), `PROJECT_CONVERSATION_UNAVAILABLE`, `PROJECT_UNAVAILABLE`.
+
+Delegated runs take an optional `projectId` on `delegate/start`, `delegate/adopt` and `delegate/send` (`PROJECT_ARCHIVED` for an archived project). A tagged run's notify wait is the project's `conversationId` (it wins over `notifyThreadId`); when a turn closes, the project's conversation wakes instead of Single Chat (`mainWake.skipped: "project_conversation"`) and the project's `latestSummary`/`updatedAtMs` follow. `delegate/send` with `projectId:null` files the run back under Single Chat. Each `delegate/send` records a steer; `delegate/status` and `delegate/events` return the initial `prompt` (≤4000 characters, `promptTruncated` when cut) and `steers: [{kind:"steer",turn,text,timestampMs}]`, and `delegate/events` places each steer in `events` as `{seq,turn,kind:"steer",local:true,data:{text,timestampMs},at}` right before the first event of the turn it opened (same `seq`), or, on a read from `afterSeq:0` before that turn produced anything, last. `delegate/list` carries neither.
+
 ## Composer drafts
 
 On an image attachment, optional `menuContext` is an object containing a string `menuText` and an array `dishes`. Menu Scan supplies each dish's name, printed price and normalized photo bounds `[left,top,right,bottom]`. Invalid types, a non-image MIME type or a scan exceeding 16,000 serialized characters return `INVALID_ARGUMENT`.

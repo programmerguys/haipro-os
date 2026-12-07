@@ -22,6 +22,7 @@ import org.json.JSONObject;
  * delete; see {@link SessionDirectory}),
  * `screen/*` (the Unified Screen Hub over this phone's background screen and opted-in Macs, see {@link ScreenHubManager}),
  * `inkboard/*` (the owner's step-by-step ink boards the HaiPro InkBoard app plays, see {@link InkboardStore}),
+ * `projects/*` (v2.0 Projects / Supervisors: isolated project conversations and their work, see {@link ProjectSupervisorStore}),
  * `daily/*` (HaiPro Daily: issues, feedback and sources, see {@link DailyStore}), `engine/*` (which runtime new
  * conversations start on, agy or the phone's own T3 Engine, see {@link T3EngineManager}) and `brief/*` to it behind the
  * `taku.root` scope, so an ordinary third-party app reaches none of it unless the user granted root access
@@ -32,7 +33,7 @@ import org.json.JSONObject;
  * {@code remote-nodes.json}, {@code pulse.json} (the owner's life pulse, `pulse/*`), {@code goals.json} (long-term
  * goals, `goals/*`), {@code assets.json} (facts, cards, places, the owner's profile) with {@code soul.md}
  * (the owner's persona for the assistant), {@code daily.json} (HaiPro Daily), {@code engine.json} with
- * {@code t3-threads.json} (the engine switch and the T3-owned conversations), {@code inkboards.json} (ink boards) and {@code connect/identity.json} (the Taku Connect device
+ * {@code t3-threads.json} (the engine switch and the T3-owned conversations), {@code inkboards.json} (ink boards), {@code supervisors.json} (Projects) and {@code connect/identity.json} (the Taku Connect device
  * key and its registrations). A heartbeat timer checks the cron schedule every 15 seconds; a separate poll
  * timer pulls the event queues of nodes configured with {@code pollSeconds}, so network waits never delay
  * the heartbeat.
@@ -61,7 +62,8 @@ final class HaiproControl {
             "pulse/get", "pulse/set",
             "goals/list", "goals/get", "goals/add", "goals/update", "goals/pause", "goals/resume", "goals/complete", "goals/delete",
             "inkboard/list", "inkboard/get", "inkboard/check", "inkboard/save", "inkboard/archive", "inkboard/unarchive", "inkboard/delete",
-            "engine/status", "engine/set");
+            "engine/status", "engine/set",
+            "projects/list", "projects/create", "projects/update", "projects/delete", "projects/tasks");
     static final int BRIEF_ITEMS = 10, BRIEF_CONTACTS = 5, BRIEF_CONTACT_DAYS = 30;
 
     private static volatile HaiproControl shared;
@@ -89,6 +91,8 @@ final class HaiproControl {
     volatile GoalStore goals;
     /** The engine switch and T3-owned conversations (`engine/*`, see {@link T3EngineManager}); null when unavailable. */
     volatile T3EngineManager engine;
+    /** v2.0 Projects / Supervisors (`projects/*`, see {@link ProjectSupervisorStore}); null when unavailable. */
+    volatile ProjectSupervisorStore projects;
     private final RemoteNodeBridge.Publisher publisher;
     private final ZoneId zone;
 
@@ -139,6 +143,8 @@ final class HaiproControl {
                 shared.attachEngine(new T3EngineManager(new HaiproStateFile(directory, "engine", T3EngineManager.VERSION),
                         new HaiproStateFile(directory, "t3-threads", T3EngineManager.VERSION), null, System::currentTimeMillis));
             } catch (Exception unavailable) { System.err.println("HaiPro engine switch unavailable: " + unavailable.getMessage()); }
+            try { shared.attachProjects(new ProjectSupervisorStore(new HaiproStateFile(directory, "supervisors", ProjectSupervisorStore.VERSION), System::currentTimeMillis)); }
+            catch (Exception unavailable) { System.err.println("HaiPro projects unavailable: " + unavailable.getMessage()); }
             try { shared.attachInkboards(new InkboardStore(new HaiproStateFile(directory, "inkboards", InkboardStore.VERSION), System::currentTimeMillis)); }
             catch (Exception unavailable) { System.err.println("HaiPro ink boards unavailable: " + unavailable.getMessage()); }
             try {
@@ -193,6 +199,7 @@ final class HaiproControl {
     /** Connects delegated work to the remote bridge: a verified `delegate.result` event closes its task and wakes Single Chat. */
     void attachDelegates(RemoteDelegateManager manager) {
         delegates = manager;
+        manager.projects = projects;
         remote.addEventHook(manager::onRemoteEvent);
         // Reactive wakeup: every closed turn also reaches the main single chat through the ambient hub (read live, so
         // a hub attached later, or a new main conversation, applies at once).
@@ -233,6 +240,45 @@ final class HaiproControl {
         T3EngineManager.install(manager);
     }
     void attachInkboards(InkboardStore store) { inkboards = store; }
+
+    /**
+     * Connects Projects to what they aggregate and route: each project's own conversation is opened through
+     * {@code sessions/create} (titled with the project's name), its delegated runs come from {@link RemoteDelegateManager}
+     * (which wakes the project's conversation for them), and its local turns from the chat projection. Everything is read
+     * live, so a session runtime or delegate manager attached later applies at once.
+     */
+    void attachProjects(ProjectSupervisorStore store) {
+        projects = store;
+        if (store == null) return;
+        store.mainThread = this::mainThreadId;
+        store.conversations = new ProjectSupervisorStore.Conversations() {
+            @Override public String create(String title) throws Exception {
+                SessionDirectory directory = sessions;
+                if (directory == null) throw new IllegalStateException("SESSIONS_UNAVAILABLE");
+                return directory.create(new JSONObject().put("title", title)).getString("sessionId");
+            }
+            @Override public void rename(String conversationId, String title) throws Exception {
+                SessionDirectory directory = sessions;
+                if (directory != null) directory.control("sessions/rename", new JSONObject().put("sessionId", conversationId).put("title", title));
+            }
+        };
+        store.remoteTasks = new ProjectSupervisorStore.RemoteTasks() {
+            @Override public java.util.List<JSONObject> tasks(String projectId, Set<String> live, int limit) throws Exception {
+                RemoteDelegateManager manager = delegates;
+                return manager == null ? new java.util.ArrayList<>() : manager.projectTasks(projectId, live, limit);
+            }
+            @Override public java.util.Map<String, Integer> running() throws Exception {
+                RemoteDelegateManager manager = delegates;
+                return manager == null ? new java.util.HashMap<>() : manager.runningByProject();
+            }
+        };
+        store.localTasks = (conversationId, limit) -> {
+            SessionDirectory directory = sessions;
+            return directory == null ? new java.util.ArrayList<>() : directory.localTasks(conversationId, limit);
+        };
+        RemoteDelegateManager manager = delegates;
+        if (manager != null) manager.projects = store;
+    }
 
     /** The device's background-screen driver for `screen/*` target `local:bg`; called by TaskBroker. */
     static void attachLocalScreen(ScreenHubManager.LocalDriver driver) {
@@ -376,6 +422,11 @@ final class HaiproControl {
         if (action.startsWith("goals/")) {
             GoalStore store = goals;
             if (store == null) throw new IllegalStateException("GOALS_UNAVAILABLE");
+            return store.control(action, spec);
+        }
+        if (action.startsWith("projects/")) {
+            ProjectSupervisorStore store = projects;
+            if (store == null) throw new IllegalStateException("PROJECT_UNAVAILABLE");
             return store.control(action, spec);
         }
         if (action.startsWith("inkboard/")) {

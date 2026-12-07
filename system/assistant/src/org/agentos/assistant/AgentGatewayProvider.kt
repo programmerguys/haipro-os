@@ -129,7 +129,7 @@ class AgentGatewayProvider : ContentProvider() {
         if (method.startsWith("composer/") || method.startsWith("workspaces/") || method.startsWith("capture/") ||
             method.startsWith("accounts/") || method.startsWith("requests/") || method.startsWith("live/") ||
             // Event bindings can start an agent turn and their log holds other apps' content: owner only, as on open access.
-            method in setOf("getWorkspaces", "openWorkspace", "assistCapture", "assistInvocation", "readTaskDetail", "manageSystemAi", "manageAssistant", "diningPoll", "events", "screens", "delegates")) {
+            method in setOf("getWorkspaces", "openWorkspace", "assistCapture", "assistInvocation", "readTaskDetail", "manageSystemAi", "manageAssistant", "diningPoll", "events", "screens", "delegates", "projects")) {
             ComposerState.userError(context!!, callerUid)?.let { return error(Bundle(), it) }
         }
         if ("nativeMatter" == method || "nativeAudio" == method) {
@@ -208,6 +208,8 @@ class AgentGatewayProvider : ContentProvider() {
             // HaiPro delegated work for the chat's delegation cards and the Task surface, exactly as `delegate/<operation>`
             // (and, for remote conversations, `sessions/<list|read>` with scope "remote") reaches it from open access.
             "delegates" -> return NativeClient.exchange(AgentGatewayProtocol.delegateExchange(input.getString("operation"), input.getJSONObject("args")))
+            // v2.0 Projects / Supervisors, exactly as `projects/<op>` reaches the task service from open access.
+            "projects" -> return NativeClient.exchange(AgentGatewayProtocol.projectExchange(input))
             "readMatter" -> return matters.read(input.getString("matterId"))
             "subscribeMatter" -> return matterStreams.subscribe(input.getJSONArray("matterIds"), callerUid)
             "unsubscribeMatter" -> return matterStreams.unsubscribe(input.getString("subscriptionId"), callerUid)

@@ -441,7 +441,10 @@ public final class HaiproDelegateTest {
         RemoteDelegateManager restarted = new RemoteDelegateManager(store, remote, publisher, RemoteDelegateManager.busWaker(bus), clock::get);
         check(restarted.list(new JSONObject()).getInt("total") == 8 && restarted.list(new JSONObject()).getInt("running") == 0, "Tasks persist across restarts");
         check(RemoteDelegateManager.duration(59_000).equals("59s") && RemoteDelegateManager.duration(3_725_000).equals("1h 2m"), "Durations read naturally");
-        check(!store.saved.toString().contains("Make CI green"), "The prompt itself is not stored on the phone (only its length)");
+        // v2.0 (Projects): the work-order sheet renders the initial prompt, so the owner-only record keeps it, clipped to
+        // MAX_STORED_PROMPT and shed first from old closed records (RemoteDelegateManager.shed); lists never carry it.
+        check(store.saved.toString().contains("Make CI green") && !restarted.list(new JSONObject()).toString().contains("Make CI green"),
+                "The initial prompt is kept for the work-order sheet, never in lists");
         modelsAndBackends(control, manager, mini, air, bus, store);
         capabilities(control, mini, air);
         multiTurnAndWakeup(control, manager, mini, bus, store);

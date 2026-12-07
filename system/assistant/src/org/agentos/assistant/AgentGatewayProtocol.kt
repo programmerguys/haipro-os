@@ -55,7 +55,7 @@ internal class AgentGatewayProtocol private constructor() {
             "requests/list", "requests/read", "requests/respond", "requests/submit", "requests/cancel",
             "decide", "generateUi", "mainReply", "diningPoll", "panels", "cardView", "readMatter", "subscribeMatter", "unsubscribeMatter", "dispatchMatter", "analyzeCameraFrame", "audioCapabilities", "audioCommand",
             "readSystemAi", "setSystemAi", "bindSystemAiModel", "restoreSystemAi", "pluginManager", "readAccount", "openAssistantConnection",
-            "readAppPermissions", "setAppPermissionMode", "setAppPermissionScope", "resetAppPermission", "events", "screens", "delegates",
+            "readAppPermissions", "setAppPermissionMode", "setAppPermissionScope", "resetAppPermission", "events", "screens", "delegates", "projects",
             COMPOSER_READ, COMPOSER_WRITE, COMPOSER_IMPORT, COMPOSER_MOVE, COMPOSER_RECEIPT, COMPOSER_ATTACH,
             COMPOSER_REMOVE, COMPOSER_PLUGIN_ADD, COMPOSER_PLUGIN_REMOVE, COMPOSER_QUOTE_SET, COMPOSER_QUOTE_CLEAR, COMPOSER_OPTIONS_READ, COMPOSER_OPTIONS_WRITE, COMPOSER_SUBMIT, COMPOSER_SETTLE, COMPOSER_RELEASE,
             COMPOSER_HANDOFF, COMPOSER_RESTORE, COMPOSER_RESTORE_TASK, COMPOSER_CREATE_THREAD, COMPOSER_PRESERVE_DRAFT,
@@ -106,6 +106,73 @@ internal class AgentGatewayProtocol private constructor() {
                 return call.put("scope", "remote").put("action", "sessions/" + operation.removePrefix("sessions_"))
             }
             return call.put("action", "delegate/$operation")
+        }
+        /**
+         * v2.0 Projects / Supervisors (`haipro` control `projects/<op>`): the owner's project list with each project's
+         * isolated conversation and live running count (`list`), creating, editing (`null` clears an optional default)
+         * and removing one (`create`, `update`, `delete`), and one project's running and recent work (`tasks`;
+         * `projectId` absent or null reads Single Chat's). The request is flat: `{op, ...fields}`; every answer carries
+         * `ok: true` (failures are the envelope's `code`). The gateway action is owner-only (`AgentGatewayProvider`).
+         */
+        @JvmField val PROJECT_OPERATIONS: Set<String> = java.util.Set.of("list", "create", "update", "delete", "tasks")
+        private val PROJECT_FIELDS: Map<String, Set<String>> = mapOf(
+            "list" to setOf(),
+            "create" to setOf("name", "icon", "defaultNodeId", "defaultCwd", "defaultProvider", "defaultModel", "systemPrompt"),
+            "update" to setOf("id", "name", "icon", "defaultNodeId", "defaultCwd", "defaultProvider", "defaultModel", "systemPrompt", "archived"),
+            "delete" to setOf("id"),
+            "tasks" to setOf("projectId", "limit"))
+        /** Project fields `update` may clear with `null` (`tasks` takes `projectId: null` for Single Chat). */
+        private val PROJECT_NULLABLE: Set<String> = setOf("icon", "defaultNodeId", "defaultCwd", "defaultProvider", "defaultModel", "systemPrompt")
+        private val PROJECT_ID = Pattern.compile("proj_[0-9a-f]{16}")
+
+        /**
+         * Checks one `projects` request's shape (operation, field names, field types, the project ID); the task service
+         * validates the values themselves, exactly as for open access.
+         */
+        @JvmStatic
+        @Throws(Exception::class)
+        fun projectRequest(input: JSONObject): JSONObject {
+            if (input.has("action")) throw IOException("UNSUPPORTED_PARAMETER")
+            val operation = input.opt("op") as? String ?: throw IOException("UNSUPPORTED_PROJECT_OPERATION")
+            val fields = PROJECT_FIELDS[operation] ?: throw IOException("UNSUPPORTED_PROJECT_OPERATION")
+            val keys = input.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                if (key != "op" && key !in fields) throw IOException("UNSUPPORTED_PARAMETER")
+            }
+            for (key in fields) {
+                if (!input.has(key)) continue
+                val value = input.opt(key)
+                when (key) {
+                    "archived" -> if (value !is Boolean) throw IOException("INVALID_archived")
+                    "limit" -> {
+                        val number = value as? Number ?: throw IOException("INVALID_limit")
+                        if (number.toDouble() != number.toLong().toDouble() || number.toLong() < 1 || number.toLong() > 100) throw IOException("INVALID_limit")
+                    }
+                    "id", "projectId" -> {
+                        if (key == "projectId" && input.isNull(key)) continue
+                        val id = value as? String ?: throw IOException("INVALID_PROJECT_ID")
+                        if (!PROJECT_ID.matcher(id).matches()) throw IOException("INVALID_PROJECT_ID")
+                    }
+                    else -> {
+                        if (input.isNull(key) && operation == "update" && key in PROJECT_NULLABLE) continue
+                        text(input, key, if (key == "systemPrompt") 4000 else if (key == "defaultCwd") 1024 else 200)
+                    }
+                }
+            }
+            if (operation == "create" && !input.has("name")) throw IOException("INVALID_name")
+            if ((operation == "update" || operation == "delete") && !input.has("id")) throw IOException("INVALID_PROJECT_ID")
+            return input
+        }
+
+        /** The task-service control call one `projects` request becomes: `{op: "haipro", action: "projects/<op>", ...fields}`. */
+        @JvmStatic
+        @Throws(Exception::class)
+        fun projectExchange(input: JSONObject): JSONObject {
+            projectRequest(input)
+            val call = JSONObject(input.toString())
+            val operation = call.remove("op") as String
+            return call.put("op", "haipro").put("action", "projects/$operation")
         }
         @JvmField val QUESTIONS: Set<String> = java.util.Set.of("phone/askUser", "phone/confirmAction",
             "phone/action/requestApproval", "item/tool/requestUserInput")
@@ -300,6 +367,7 @@ internal class AgentGatewayProtocol private constructor() {
                 }
                 return input
             }
+            if (action == "projects") return projectRequest(input)
             val fields: Set<String> = when (action) {
                 "readSession" -> java.util.Set.of("threadId", "refresh", "statusOnly")
                 "mainReply" -> java.util.Set.of("action", "threadId", "turnId", "replyId")
