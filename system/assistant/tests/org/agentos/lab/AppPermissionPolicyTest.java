@@ -36,7 +36,7 @@ public final class AppPermissionPolicyTest {
                 "inkboard/list", "inkboard/get", "inkboard/check", "inkboard/save", "inkboard/archive", "inkboard/unarchive", "inkboard/delete",
                 "ota/config", "ota/check", "ota/apply", "ota/status",
                 "delegate/nodes", "delegate/start", "delegate/status", "delegate/list", "delegate/cancel",
-                "delegate/send", "delegate/events", "delegate/cleanup", "delegate/capabilities",
+                "delegate/send", "delegate/events", "delegate/cleanup", "delegate/capabilities", "delegate/adopt",
                 "sessions/list", "sessions/read", "sessions/create", "sessions/send", "sessions/stop", "sessions/rename",
                 "sessions/archive", "sessions/unarchive", "sessions/delete",
                 "screen/list", "screen/screenshot", "screen/click", "screen/type", "screen/launch",

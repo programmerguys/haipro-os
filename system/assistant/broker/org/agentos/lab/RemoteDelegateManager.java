@@ -61,9 +61,12 @@ final class RemoteDelegateManager {
     static final int VERSION = 1;
     static final String START = "delegate.start", STATUS = "delegate.status", LIST = "delegate.list", CANCEL = "delegate.cancel",
             SEND = "delegate.send", EVENTS = "delegate.events", CLEANUP = "delegate.cleanup", CAPABILITIES = "capabilities.list",
-            RESULT_TOPIC = "delegate.result";
+            ADOPT = "delegate.adopt", RESULT_TOPIC = "delegate.result";
     static final Set<String> ACTIONS = Set.of("delegate/nodes", "delegate/start", "delegate/status", "delegate/list", "delegate/cancel",
-            "delegate/send", "delegate/events", "delegate/cleanup", "delegate/capabilities");
+            "delegate/send", "delegate/events", "delegate/cleanup", "delegate/capabilities", "delegate/adopt");
+    /** Where an outside conversation that {@code delegate/adopt} continues was started (the machine's read-only scanners). */
+    static final Set<String> ADOPT_SOURCES = Set.of("t3", "codex", "claude");
+    static final String SESSION_ID_PATTERN = "[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}";
     static final Set<String> STATES = Set.of("queued", "running", "completed", "failed", "cancelled");
     /** A run still at work: waiting for a slot or a model on its machine ({@code queued}), or working ({@code running}). */
     static final Set<String> OPEN = Set.of("queued", "running");
@@ -236,6 +239,9 @@ final class RemoteDelegateManager {
             out.put("isolation", row.optString("isolation", "shared")).put("canContinue", TERMINAL.contains(status) && row.optBoolean("canContinue"));
             if (row.has("worktree")) out.put("worktree", row.getJSONObject("worktree"));
         }
+        // A run that continues an outside conversation (delegate/adopt): where it came from.
+        if (row.optBoolean("adopted")) out.put("adopted", true).put("originSource", row.optString("originSource"))
+                .put("sourceSessionId", row.optString("sourceSessionId"));
         return out;
     }
 
@@ -260,6 +266,7 @@ final class RemoteDelegateManager {
             case "delegate/events": return events(spec);
             case "delegate/cleanup": return cleanup(spec);
             case "delegate/capabilities": return capabilities(spec);
+            case "delegate/adopt": return adopt(spec);
             default: throw new IllegalArgumentException("HAIPRO_ACTION_INVALID");
         }
     }
@@ -302,7 +309,7 @@ final class RemoteDelegateManager {
             String id = node.getString("id");
             if (fallback.isEmpty()) fallback = id;
             JSONArray delegateTasks = new JSONArray();
-            for (String task : List.of(START, STATUS, LIST, CANCEL, SEND, EVENTS, CLEANUP, CAPABILITIES)) if (lists(node, task)) delegateTasks.put(task);
+            for (String task : List.of(START, STATUS, LIST, CANCEL, SEND, EVENTS, CLEANUP, CAPABILITIES, ADOPT)) if (lists(node, task)) delegateTasks.put(task);
             JSONObject row = new JSONObject().put("id", id).put("label", node.optString("label", id))
                     .put("labels", node.optJSONArray("labels") == null ? new JSONArray() : node.getJSONArray("labels"))
                     .put("transport", node.optString("transport", "direct")).put("tasks", delegateTasks)
@@ -448,6 +455,119 @@ final class RemoteDelegateManager {
         if (!thread.isEmpty()) out.put("notify", TERMINAL.contains(status)
                 ? new JSONObject().put("threadId", thread).put("armed", false).put("reason", "already_finished") : arm(thread, waitTimeout(thread)));
         return out;
+    }
+
+    /**
+     * `delegate/adopt`: continue one of the owner's conversations from another tool on a machine (Claude Code, Codex or
+     * T3, as {@code sessions/list} shows it there with {@code adopted:false}) as a new HaiPro native run on that machine.
+     * The machine only reads the original conversation, imports its history as context, starts the run in the
+     * conversation's own directory with the owner's new {@code prompt}, and remembers the mapping; nothing is ever sent
+     * to the original tool. A conversation is adopted once: asking again answers with the existing run
+     * ({@code alreadyAdopted:true}), which {@code delegate/send} continues. Returns the card (plus {@code adopted},
+     * {@code originSource}, {@code sourceSessionId}, {@code importedMessages}) at once; turns close like any native run.
+     */
+    JSONObject adopt(JSONObject spec) throws Exception {
+        WorkItemStore.only(spec, Set.of("nodeId", "source", "sourceSessionId", "prompt", "provider", "model", "effort", "title", "isolation", "cwd",
+                "timeoutSec", "notifyThreadId"));
+        String source = spec.optString("source");
+        if (!ADOPT_SOURCES.contains(source)) throw new IllegalArgumentException("DELEGATE_SOURCE_INVALID");
+        String sourceSession = spec.optString("sourceSessionId");
+        if (!sourceSession.matches(SESSION_ID_PATTERN)) throw new IllegalArgumentException("DELEGATE_SESSION_INVALID");
+        String prompt = spec.optString("prompt");
+        if (prompt.trim().isEmpty() || prompt.length() > MAX_PROMPT) throw new IllegalArgumentException("DELEGATE_PROMPT_INVALID");
+        String title = spec.has("title") ? ProactiveEventSources.clip(spec.optString("title"), MAX_TITLE + 1, false) : "";
+        if (spec.has("title") && (title.isEmpty() || title.length() > MAX_TITLE || title.startsWith("-")))
+            throw new IllegalArgumentException("DELEGATE_TITLE_INVALID");
+        String requestedProvider = spec.optString("provider").trim();
+        String provider = requestedProvider.isEmpty() ? null : provider(requestedProvider);
+        if (!requestedProvider.isEmpty() && (provider == null || "auto".equals(provider))) throw new IllegalArgumentException("DELEGATE_PROVIDER_INVALID");
+        String model = spec.optString("model").trim();
+        if (!model.isEmpty() && !model.matches(MODEL_PATTERN)) throw new IllegalArgumentException("DELEGATE_MODEL_INVALID");
+        String effort = spec.optString("effort").trim().toLowerCase(Locale.ROOT);
+        if (!effort.isEmpty() && !EFFORTS.contains(effort)) throw new IllegalArgumentException("DELEGATE_EFFORT_INVALID");
+        String isolation = spec.optString("isolation").trim().toLowerCase(Locale.ROOT);
+        if (!isolation.isEmpty() && !ISOLATIONS.contains(isolation)) throw new IllegalArgumentException("DELEGATE_ISOLATION_INVALID");
+        String cwd = spec.optString("cwd");
+        if (!cwd.isEmpty() && (!cwd.startsWith("/") || cwd.length() > 1024)) throw new IllegalArgumentException("DELEGATE_CWD_INVALID");
+        int timeoutSec = bounded(spec, "timeoutSec", 0, 30, 4 * 3600, "DELEGATE_TIMEOUT_INVALID");
+        String thread = spec.optString("notifyThreadId");
+        if (!thread.isEmpty() && !thread.matches("[a-f0-9-]{36}")) throw new IllegalArgumentException("DELEGATE_THREAD_INVALID");
+        JSONObject node = adoptNode(spec.optString("nodeId"));
+        String nodeId = node.getString("id"), label = node.optString("label", nodeId);
+        byte[] nonce = new byte[12];
+        random.nextBytes(nonce);
+        String taskId = "dg_" + RemoteNodeBridge.hex(nonce);
+        JSONObject input = new JSONObject().put("taskId", taskId).put("source", source).put("sourceSessionId", sourceSession).put("prompt", prompt);
+        if (!title.isEmpty()) input.put("title", title);
+        if (provider != null) input.put("provider", provider);
+        if (!model.isEmpty()) input.put("model", model);
+        if (!effort.isEmpty()) input.put("effort", effort);
+        if (!isolation.isEmpty()) input.put("isolation", isolation);
+        if (!cwd.isEmpty()) input.put("cwd", cwd);
+        if (timeoutSec > 0) input.put("timeoutSec", timeoutSec);
+        JSONObject answer = remote.call(nodeId, ADOPT, input);
+        // A conversation adopted before answers with its existing run (another ID); a fresh adoption with ours.
+        boolean already = answer.optBoolean("alreadyAdopted");
+        String ranId = answer.optString("taskId");
+        if (!ranId.matches("dg_[0-9a-f]{8,32}") || (!already && !taskId.equals(ranId))) throw new SecurityException("DELEGATE_ANSWER_MISMATCH");
+        if (!answer.optBoolean("adopted") || !source.equals(answer.optString("originSource")) || !sourceSession.equals(answer.optString("sourceSessionId")))
+            throw new SecurityException("DELEGATE_ANSWER_MISMATCH");
+        long now = clock.getAsLong();
+        String status = STATES.contains(answer.optString("status")) ? answer.getString("status") : "running";
+        JSONObject known = row(ranId);
+        if (known == null || !nodeId.equals(known.optString("nodeId"))) {
+            String ranProvider = provider(answer.optString("provider")) == null || "auto".equals(provider(answer.optString("provider")))
+                    ? (provider == null ? "auto" : provider) : provider(answer.optString("provider"));
+            String ranModel = answer.optString("model").matches(MODEL_PATTERN) ? answer.getString("model") : model;
+            String ranEffort = EFFORTS.contains(answer.optString("effort")) ? answer.getString("effort") : effort;
+            String ranRunner = answer.optString("runner").matches("[a-z][a-z0-9_.-]{0,63}") ? answer.getString("runner") : "";
+            String ranTitle = ProactiveEventSources.clip(answer.optString("title", title), MAX_TITLE, false);
+            int turn = Math.max(1, Math.min(MAX_TURNS, answer.optInt("turn", 1)));
+            String finalCwd = answer.optString("cwd", cwd);
+            change(next -> {
+                JSONObject row = new JSONObject().put("taskId", ranId).put("seq", seq(next)).put("nodeId", nodeId).put("nodeLabel", label)
+                        .put("title", ranTitle.isEmpty() ? "Adopted " + source + " session" : ranTitle).put("runner", ranRunner)
+                        .put("provider", ranProvider).put("model", ranModel).put("effort", ranEffort).put("backend", "native").put("remoteThreadId", "")
+                        .put("cwd", finalCwd).put("status", OPEN.contains(status) ? status : "running")
+                        .put("timeoutSec", timeoutSec > 0 ? timeoutSec : DEFAULT_TIMEOUT_SEC).put("threadId", thread)
+                        .put("promptChars", prompt.length()).put("createdAt", now).put("updatedAt", now).put("lastHeardAt", now).put("startedAtMs", now)
+                        .put("turn", turn).put("adopted", true).put("originSource", source).put("sourceSessionId", sourceSession)
+                        .put("isolation", ISOLATIONS.contains(answer.optString("isolation")) ? answer.getString("isolation") : isolation.isEmpty() ? "shared" : isolation)
+                        .put("canContinue", answer.optBoolean("canContinue"));
+                JSONObject worktree = worktree(answer);
+                if (worktree != null) row.put("worktree", worktree);
+                next.getJSONObject("tasks").put(ranId, row);
+                return null;
+            });
+            if (TERMINAL.contains(status)) apply(nodeId, answer, "adopt");  // An existing run that has ended (or a very fast first turn).
+        }
+        JSONObject record = row(ranId);
+        JSONObject out = card(record).put("runner", record.optString("runner")).put("cwd", record.optString("cwd"))
+                .put("importedMessages", Math.max(0, answer.optInt("importedMessages")));
+        if (already) out.put("alreadyAdopted", true);
+        for (String key : List.of("contextMessages", "digestedMessages")) if (answer.has(key)) out.put(key, Math.max(0, answer.optInt(key)));
+        if (answer.has("contextTruncated")) out.put("contextTruncated", answer.optBoolean("contextTruncated"));
+        if (!thread.isEmpty() && !already) out.put("notify", TERMINAL.contains(record.optString("status"))
+                ? new JSONObject().put("threadId", thread).put("armed", false).put("reason", "already_finished") : arm(thread, waitTimeout(thread)));
+        return out.put("card", card(record));
+    }
+
+    /** The machine an adoption goes to: the named one (it must offer {@code delegate.adopt}), else the default, else the first. */
+    private JSONObject adoptNode(String requested) throws Exception {
+        if (requested != null && !requested.isEmpty()) {
+            JSONObject node = remote.configuredNode(requested);
+            if (!lists(node, ADOPT)) throw new SecurityException("DELEGATE_NODE_NOT_ENABLED");
+            return node;
+        }
+        String preferred = remote.delegateDefaultNode();
+        JSONObject first = null;
+        for (JSONObject node : remote.configuredNodes()) {
+            if (!lists(node, ADOPT)) continue;
+            if (node.getString("id").equals(preferred)) return node;
+            if (first == null) first = node;
+        }
+        if (first == null) throw new IllegalStateException("DELEGATE_NO_NODE");
+        return first;
     }
 
     /** `delegate/status`: the phone's record, refreshed from the machine while the run is open (unless {@code refresh:false}). */

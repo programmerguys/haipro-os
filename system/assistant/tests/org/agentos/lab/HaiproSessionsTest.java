@@ -61,6 +61,8 @@ public final class HaiproSessionsTest {
         final byte[] secret;
         final List<JSONObject> sessions = new ArrayList<>();
         final Map<String, JSONArray> messages = new HashMap<>();
+        /** Extra header fields a read answers with (originSource, adopted, adoptedTaskId, cwd, importedFrom), per provider/sessionId. */
+        final Map<String, JSONObject> readExtra = new HashMap<>();
         final List<JSONObject> requests = new ArrayList<>();
         boolean tamper, mismatch, offline;
 
@@ -94,6 +96,8 @@ public final class HaiproSessionsTest {
                     int start = Math.max(0, end - limit);
                     for (int i = start; i < end; i++) page.put(all.getJSONObject(i));
                     result = new JSONObject().put("title", "Remote " + input.getString("sessionId")).put("messages", page).put("hasMore", start > 0);
+                    JSONObject extra = readExtra.get(input.getString("provider") + "/" + input.getString("sessionId"));
+                    for (String key : extra == null ? java.util.Set.<String>of() : extra.keySet()) result.put(key, extra.get(key));
                 }
                 case "sessions.send" -> {
                     if (input.getString("sessionId").equals("missing")) return new RemoteNodeBridge.Response(404, "{\"error\":\"SESSION_NOT_FOUND\"}");
@@ -454,6 +458,44 @@ public final class HaiproSessionsTest {
         rejects("SESSIONS_ID_INVALID", () -> call(control, "sessions/read", new JSONObject().put("scope", "remote").put("provider", "codex").put("sessionId", "-p")));
         rejects("SESSIONS_NODE_NOT_ENABLED", () -> call(control, "sessions/read", new JSONObject().put("scope", "remote").put("nodeId", "linux-box")
                 .put("provider", "codex").put("sessionId", "x1")));
+
+        // Built-in scanners on the Mac (Claude Code / Codex / T3): where a conversation lives and whether it became a HaiPro
+        // native run pass through, re-checked; `source` is the same as `provider`.
+        String adoptedRun = "dg_0123456789abcdef01234567";
+        mini.sessions.add(new JSONObject().put("provider", "t3").put("sessionId", "thread-alpha").put("title", "Refactor the sync engine")
+                .put("updatedAt", T - 10).put("originSource", "t3").put("adopted", true).put("adoptedTaskId", adoptedRun).put("cwd", "/srv/work/repo")
+                .put("updatedAtMs", (T - 10) * 1000));
+        mini.sessions.add(new JSONObject().put("provider", "claude").put("sessionId", "sess_mini_4").put("title", "Unadopted").put("updatedAt", T - 11)
+                .put("originSource", "claude").put("adopted", false).put("adoptedTaskId", JSONObject.NULL).put("cwd", "relative/not-kept"));
+        mini.sessions.add(new JSONObject().put("provider", "codex").put("sessionId", "sess_mini_5").put("title", "Forged adoption").put("updatedAt", T - 12)
+                .put("originSource", "phone").put("adopted", true).put("adoptedTaskId", "../../etc").put("mirrorOf", new JSONObject().put("source", "t3").put("sessionId", "thread-beta")));
+        JSONArray scanned = call(control, "sessions/list", new JSONObject().put("scope", "remote").put("nodeId", "mac-mini")).getJSONArray("sessions");
+        Map<String, JSONObject> byId = new HashMap<>();
+        for (int i = 0; i < scanned.length(); i++) byId.put(scanned.getJSONObject(i).getString("sessionId"), scanned.getJSONObject(i));
+        JSONObject alpha = byId.get("thread-alpha"), unadopted = byId.get("sess_mini_4"), forged = byId.get("sess_mini_5");
+        check(alpha.getString("originSource").equals("t3") && alpha.getBoolean("adopted") && alpha.getString("adoptedTaskId").equals(adoptedRun)
+                && alpha.getString("cwd").equals("/srv/work/repo") && alpha.getLong("updatedAtMs") == alpha.getLong("updatedAt"), "Adoption fields pass through");
+        check(unadopted.getString("originSource").equals("claude") && !unadopted.getBoolean("adopted") && unadopted.isNull("adoptedTaskId") && !unadopted.has("cwd"),
+                "Not adopted: adoptedTaskId is null; a relative cwd is dropped");
+        check(forged.getString("originSource").equals("codex") && !forged.getBoolean("adopted") && forged.isNull("adoptedTaskId")
+                && forged.getJSONObject("mirrorOf").getString("sessionId").equals("thread-beta"), "A forged origin or run ID is not believed");
+        check(byId.get("019a-mini-1").getString("originSource").equals("codex") && !byId.get("019a-mini-1").getBoolean("adopted"),
+                "Rows from an older bridge read as not adopted, from their provider");
+        call(control, "sessions/list", new JSONObject().put("scope", "remote").put("nodeId", "mac-mini").put("source", "t3"));
+        check(mini.requests.get(mini.requests.size() - 1).getJSONObject("input").getString("provider").equals("t3"), "source reaches the Mac as provider");
+        rejects("SESSIONS_PROVIDER_INVALID", () -> call(control, "sessions/list", new JSONObject().put("scope", "remote").put("provider", "codex").put("source", "t3")));
+        mini.messages.put("haipro/" + adoptedRun, new JSONArray().put(new JSONObject().put("seq", 1).put("role", "user").put("text", "Split the sync engine").put("at", T))
+                .put(new JSONObject().put("seq", 2).put("role", "assistant").put("text", "Done.").put("timestampMs", (T + 5) * 1000)));
+        mini.readExtra.put("haipro/" + adoptedRun, new JSONObject().put("originSource", "haipro").put("adopted", true).put("adoptedTaskId", adoptedRun)
+                .put("cwd", "/srv/work/repo").put("importedFrom", new JSONObject().put("source", "t3").put("sessionId", "thread-alpha")));
+        JSONObject nativeRead = call(control, "sessions/read", new JSONObject().put("scope", "remote").put("nodeId", "mac-mini").put("source", "haipro").put("sessionId", adoptedRun));
+        check(nativeRead.getString("provider").equals("haipro") && nativeRead.getString("originSource").equals("haipro") && nativeRead.getBoolean("adopted")
+                && nativeRead.getString("adoptedTaskId").equals(adoptedRun) && nativeRead.getJSONObject("importedFrom").getString("sessionId").equals("thread-alpha")
+                && nativeRead.getString("cwd").equals("/srv/work/repo"), "An adopted run reads with its origin");
+        JSONArray nativeMessages = nativeRead.getJSONArray("messages");
+        check(nativeMessages.getJSONObject(0).getLong("timestampMs") == T * 1000 && nativeMessages.getJSONObject(1).getLong("timestampMs") == (T + 5) * 1000
+                && nativeMessages.getJSONObject(1).getLong("at") == (T + 5) * 1000, "Messages carry timestampMs (from at or timestampMs)");
+        for (String id : List.of("thread-alpha", "sess_mini_4", "sess_mini_5")) mini.sessions.removeIf(row -> row.optString("sessionId").equals(id));
 
         // Forged or replayed answers never reach the agent.
         mini.tamper = true;

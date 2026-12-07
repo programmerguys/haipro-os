@@ -171,13 +171,31 @@ public final class AgentGatewayProtocolTest {
         rejects(() -> AgentGatewayProtocol.request("events", "{\"operation\":\"list\"}"));
         rejects(() -> AgentGatewayProtocol.request("events", "{\"operation\":\"list\",\"args\":[]}"));
         rejectsWithCode("UNSUPPORTED_ACTION", () -> AgentGatewayProtocol.request("events/list", "{}"));
-        // The chat's delegation cards: read, refresh and stop delegated work; starting it stays with the Agent.
-        for (String operation : new String[]{"list", "status", "events", "cancel"})
+        // The chat's delegation cards and the Task surface: read, refresh and stop delegated work, browse the computers'
+        // outside conversations, adopt one as a native run and keep talking to it; starting fresh work stays with the Agent.
+        for (String operation : new String[]{"list", "status", "events", "cancel", "adopt", "send", "sessions_list", "sessions_read"})
             check(AgentGatewayProtocol.request("delegates", new JSONObject().put("operation", operation).put("args", new JSONObject()).toString()).getString("operation").equals(operation));
-        for (String operation : new String[]{"start", "nodes", "../start", "send", "cleanup", "capabilities"})
+        JSONObject adoptCall = AgentGatewayProtocol.delegateExchange("adopt", new JSONObject().put("nodeId", "mac-mini").put("source", "codex")
+                .put("sourceSessionId", "019a0000-0000-7000-8000-00000000c0de").put("prompt", "continue"));
+        check(adoptCall.getString("op").equals("haipro") && adoptCall.getString("action").equals("delegate/adopt")
+                && adoptCall.getString("source").equals("codex") && adoptCall.getString("prompt").equals("continue"));
+        check(AgentGatewayProtocol.delegateExchange("send", new JSONObject().put("taskId", "dg_0123456789abcdef01234567").put("prompt", "more"))
+                .getString("action").equals("delegate/send"));
+        JSONObject listCall = AgentGatewayProtocol.delegateExchange("sessions_list", new JSONObject().put("source", "claude").put("limit", 20));
+        check(listCall.getString("action").equals("sessions/list") && listCall.getString("scope").equals("remote") && listCall.getString("source").equals("claude"));
+        JSONObject readCall = AgentGatewayProtocol.delegateExchange("sessions_read", new JSONObject().put("scope", "remote").put("source", "t3")
+                .put("sessionId", "thread-alpha").put("nodeId", "mac-mini"));
+        check(readCall.getString("action").equals("sessions/read") && readCall.getString("scope").equals("remote"));
+        // Only the computers' conversations: never this phone's own (scope local / all) through this surface.
+        for (String scope : new String[]{"local", "all"})
+            rejectsWithCode("UNSUPPORTED_SESSION_SCOPE", () -> AgentGatewayProtocol.request("delegates", new JSONObject().put("operation", "sessions_list")
+                    .put("args", new JSONObject().put("scope", scope)).toString()));
+        rejectsWithCode("UNSUPPORTED_SESSION_SCOPE", () -> AgentGatewayProtocol.delegateExchange("sessions_read", new JSONObject().put("scope", 1)));
+        for (String operation : new String[]{"start", "nodes", "../start", "cleanup", "capabilities", "sessions_send", "sessions_stop", "sessions/list"})
             rejectsWithCode("UNSUPPORTED_DELEGATE_OPERATION", () -> AgentGatewayProtocol.request("delegates", new JSONObject().put("operation", operation).put("args", new JSONObject()).toString()));
         for (String key : new String[]{"op", "action"})
-            rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request("delegates", new JSONObject().put("operation", "cancel").put("args", new JSONObject().put(key, "delegate/start")).toString()));
+            for (String operation : new String[]{"cancel", "adopt", "sessions_list"})
+                rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request("delegates", new JSONObject().put("operation", operation).put("args", new JSONObject().put(key, "delegate/start")).toString()));
         rejects(() -> AgentGatewayProtocol.request("delegates", "{\"operation\":\"list\"}"));
         // HaiPro hosts no HTML mini apps any more (apps are native APKs): the gateway has no `miniapps` action.
         rejectsWithCode("UNSUPPORTED_ACTION", () -> AgentGatewayProtocol.request("miniapps", "{\"operation\":\"list\",\"args\":{}}"));

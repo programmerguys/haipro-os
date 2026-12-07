@@ -65,8 +65,10 @@ final class SessionDirectory {
     private static final Pattern MODEL = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}");
     /** A user-message part that is only a harness context block such as {@code <environment_context>...</environment_context>}. */
     private static final Pattern CONTEXT_BLOCK = Pattern.compile("\\A\\s*<([a-z][a-z0-9_-]{2,63})>[\\s\\S]*</\\1>\\s*\\z");
-    private static final Set<String> LIST_FIELDS = Set.of("scope", "query", "limit", "nodeId", "provider", "includeArchived");
-    private static final Set<String> READ_FIELDS = Set.of("scope", "sessionId", "limit", "beforeSeq", "maxCharsPerMessage", "nodeId", "provider");
+    private static final Set<String> LIST_FIELDS = Set.of("scope", "query", "limit", "nodeId", "provider", "source", "includeArchived");
+    private static final Set<String> READ_FIELDS = Set.of("scope", "sessionId", "limit", "beforeSeq", "maxCharsPerMessage", "nodeId", "provider", "source");
+    /** A machine-side native run ID ({@code adoptedTaskId}). */
+    private static final Pattern TASK_ID = Pattern.compile("dg_[0-9a-f]{8,32}");
     private static final Set<String> CREATE_FIELDS = Set.of("title", "prompt", "model");
     private static final Set<String> SEND_FIELDS = Set.of("scope", "sessionId", "text", "model", "nodeId", "provider");
     private static final Set<String> STOP_FIELDS = Set.of("scope", "sessionId", "nodeId", "provider");
@@ -141,7 +143,7 @@ final class SessionDirectory {
         if (query.length() > MAX_QUERY_CHARS) throw new IllegalArgumentException("SESSIONS_QUERY_INVALID");
         int limit = integer(spec, "limit", DEFAULT_LIMIT, 1, MAX_LIMIT, "SESSIONS_LIMIT_INVALID");
         String nodeId = optionalId(spec, "nodeId", NODE, "SESSIONS_NODE_INVALID");
-        String provider = optionalId(spec, "provider", PROVIDER, "SESSIONS_PROVIDER_INVALID");
+        String provider = providerOrSource(spec);
         Object archivedFlag = spec.opt("includeArchived");
         if (archivedFlag != null && !(archivedFlag instanceof Boolean)) throw new IllegalArgumentException("SESSIONS_FLAG_INVALID");
         boolean includeArchived = Boolean.TRUE.equals(archivedFlag);
@@ -274,6 +276,8 @@ final class SessionDirectory {
                 .put("provider", provider).put("sessionId", id)
                 .put("title", clip(text(raw.opt("title")), TITLE_CHARS).text).put("preview", clip(text(raw.opt("preview")), PREVIEW_CHARS).text)
                 .put("updatedAt", millis(raw.opt("updatedAt"))).put("archived", raw.optBoolean("archived"));
+        row.put("updatedAtMs", row.getLong("updatedAt"));
+        origin(raw, row, provider);
         String match = raw.optString("match");
         if (match.equals("title") || match.equals("content")) row.put("match", match);
         return row;
@@ -289,7 +293,7 @@ final class SessionDirectory {
         int before = integer(spec, "beforeSeq", 0, 1, Integer.MAX_VALUE, "SESSIONS_BEFORE_INVALID");
         int chars = integer(spec, "maxCharsPerMessage", DEFAULT_MESSAGE_CHARS, MIN_MESSAGE_CHARS, MAX_MESSAGE_CHARS, "SESSIONS_CHARS_INVALID");
         String nodeId = optionalId(spec, "nodeId", NODE, "SESSIONS_NODE_INVALID");
-        String provider = optionalId(spec, "provider", PROVIDER, "SESSIONS_PROVIDER_INVALID");
+        String provider = providerOrSource(spec);
         String sessionId = string(spec, "sessionId", "", "SESSIONS_ID_INVALID");
         if (scope.equals("local")) {
             if (!nodeId.isEmpty() || !provider.isEmpty() && !provider.equals(LOCAL_PROVIDER)) throw new IllegalArgumentException("SESSIONS_SCOPE_INVALID");
@@ -319,7 +323,8 @@ final class SessionDirectory {
             if (!role.equals("user") && !role.equals("assistant") && !role.equals("system")) role = "other";
             JSONObject message = new JSONObject().put("seq", one.getInt("seq")).put("role", role).put("text", text(one.opt("text")));
             long at = millis(one.opt("at"));
-            if (at > 0) message.put("at", at);
+            if (at <= 0) at = millis(one.opt("timestampMs"));
+            if (at > 0) message.put("at", at).put("timestampMs", at);
             messages.add(message);
         }
         messages.sort((a, b) -> Integer.compare(a.optInt("seq"), b.optInt("seq")));
@@ -330,6 +335,7 @@ final class SessionDirectory {
             JSONArray kept = result.getJSONArray("messages");
             if (kept.length() > 0) result.put("nextBeforeSeq", kept.getJSONObject(0).getInt("seq"));
         }
+        origin(answer, result, provider);
         return result.put("scope", "remote").put("nodeId", node.getString("id")).put("nodeLabel", node.optString("label"))
                 .put("provider", provider).put("sessionId", sessionId).put("title", clip(text(answer.opt("title")), TITLE_CHARS).text)
                 .put("readOnly", true).put("untrusted", true);
@@ -739,6 +745,38 @@ final class SessionDirectory {
         Object value = spec.opt(key);
         if (!(value instanceof String)) throw new IllegalArgumentException(code);
         return (String) value;
+    }
+
+    /**
+     * The conversation's provider: {@code provider}, or {@code source} (the same thing, as a machine names its built-in
+     * scanners {@code claude}, {@code codex}, {@code t3} and adopted runs {@code haipro}); both at once must agree.
+     */
+    private static String providerOrSource(JSONObject spec) {
+        String provider = optionalId(spec, "provider", PROVIDER, "SESSIONS_PROVIDER_INVALID");
+        String source = optionalId(spec, "source", PROVIDER, "SESSIONS_PROVIDER_INVALID");
+        if (!provider.isEmpty() && !source.isEmpty() && !provider.equals(source)) throw new IllegalArgumentException("SESSIONS_PROVIDER_INVALID");
+        return provider.isEmpty() ? source : provider;
+    }
+
+    /**
+     * Where a machine-side conversation lives and whether it already became a HaiPro native run, as the machine says:
+     * {@code originSource}, {@code adopted}, {@code adoptedTaskId} (null unless adopted), {@code cwd} and, when the
+     * conversation only mirrors another one, {@code mirrorOf}. Untrusted: each value is re-checked here.
+     */
+    private static void origin(JSONObject raw, JSONObject row, String provider) throws Exception {
+        String origin = raw.optString("originSource");
+        row.put("originSource", PROVIDER.matcher(origin).matches() && !origin.equals(LOCAL_PROVIDER) ? origin : provider);
+        String task = raw.optString("adoptedTaskId");
+        boolean adopted = Boolean.TRUE.equals(raw.opt("adopted")) && TASK_ID.matcher(task).matches();
+        row.put("adopted", adopted).put("adoptedTaskId", adopted ? task : JSONObject.NULL);
+        String cwd = raw.optString("cwd");
+        if (cwd.startsWith("/") && cwd.length() <= 1024 && cwd.indexOf('\0') < 0) row.put("cwd", cwd);
+        JSONObject mirror = raw.optJSONObject("mirrorOf");
+        if (mirror != null && PROVIDER.matcher(mirror.optString("source")).matches() && REMOTE_ID.matcher(mirror.optString("sessionId")).matches())
+            row.put("mirrorOf", new JSONObject().put("source", mirror.getString("source")).put("sessionId", mirror.getString("sessionId")));
+        JSONObject from = raw.optJSONObject("importedFrom");
+        if (adopted && from != null && PROVIDER.matcher(from.optString("source")).matches() && REMOTE_ID.matcher(from.optString("sessionId")).matches())
+            row.put("importedFrom", new JSONObject().put("source", from.getString("source")).put("sessionId", from.getString("sessionId")));
     }
 
     private static String optionalId(JSONObject spec, String key, Pattern pattern, String code) {

@@ -54,7 +54,7 @@ final class HaiproControl {
             "ota/config", "ota/check", "ota/apply", "ota/status",
             "ambient/config", "ambient/ingest", "ambient/recent", "ambient/main-thread",
             "delegate/nodes", "delegate/start", "delegate/status", "delegate/list", "delegate/cancel",
-            "delegate/send", "delegate/events", "delegate/cleanup", "delegate/capabilities",
+            "delegate/send", "delegate/events", "delegate/cleanup", "delegate/capabilities", "delegate/adopt",
             "sessions/list", "sessions/read", "sessions/create", "sessions/send", "sessions/stop", "sessions/rename",
             "sessions/archive", "sessions/unarchive", "sessions/delete",
             "screen/list", "screen/snapshot", "screen/screenshot", "screen/click", "screen/type", "screen/press", "screen/scroll", "screen/launch",

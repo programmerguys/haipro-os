@@ -74,7 +74,15 @@ values are validated and never start with "-"; a message goes to the send
 command on stdin, never into argv), with a short timeout, and answers
 synchronously with a signed result like ``delegate.*``. ``sessions.send`` and
 ``sessions.stop`` additionally need a ``sendArgv`` / ``stopArgv`` for that
-provider: without one the provider stays read-only.
+provider: without one the provider stays read-only. ``--session-sources``
+(``claude``, ``codex``, ``t3``) adds built-in read-only scanners of Claude Code
+transcripts, Codex rollouts and T3 Code's state database (opened ``mode=ro``;
+see ``haipro_session_sources.py``); their rows say where each conversation
+lives (``originSource``) and whether it became a native run (``adopted``,
+``adoptedTaskId``). ``delegate.adopt`` (opt-in on its own) continues one of
+them as a new native run on this Mac: the history is imported as context of
+the first turn, the original tool is never written to, and the mapping is kept
+in ``delegate.sqlite3`` (``adopted_sessions``, ``session_messages``).
 
 Screens (``screen.info``, ``screen.snapshot``, ``screen.screenshot``,
 ``screen.click``, ``screen.type``, ``screen.press``, ``screen.scroll``,
@@ -117,18 +125,23 @@ import urllib.request
 import uuid
 
 
-def _load_native_runner():
-    """haipro_native_runner.py next to this file (loaded by path, never from the working directory); None without it."""
-    path = pathlib.Path(__file__).resolve().with_name("haipro_native_runner.py")
+def _load_sibling(name):
+    """``<name>.py`` next to this file (loaded by path, never from the working directory); None without it."""
+    path = pathlib.Path(__file__).resolve().with_name(name + ".py")
     if not path.is_file():
         return None
-    spec = importlib.util.spec_from_file_location("haipro_native_runner", str(path))
+    spec = importlib.util.spec_from_file_location(name, str(path))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
+def _load_native_runner():
+    return _load_sibling("haipro_native_runner")
+
+
 native = _load_native_runner()
+scanners = _load_sibling("haipro_session_sources")  # Read-only Claude Code / Codex / T3 conversation scanners.
 
 VERSION = 1
 SKEW_SECONDS = 300
@@ -157,12 +170,13 @@ EVENT_ID = re.compile(r"[A-Za-z0-9_.:-]{8,128}\Z")
 TOPIC = re.compile(r"[a-z][a-z0-9_.-]{0,63}\Z")
 BUILTIN_TASKS = ("echo", "system.status", "notes.search", "command.run", "template.run", "ota.report",
                  "delegate.start", "delegate.status", "delegate.list", "delegate.cancel", "delegate.send", "delegate.events",
-                 "delegate.cleanup", "capabilities.list", "sessions.list", "sessions.read",
+                 "delegate.cleanup", "delegate.adopt", "capabilities.list", "sessions.list", "sessions.read",
                  "sessions.send", "sessions.stop",
                  "screen.info", "screen.snapshot", "screen.screenshot", "screen.click", "screen.type", "screen.press", "screen.scroll",
                  "screen.launch")
 DELEGATE_TASKS = ("delegate.start", "delegate.status", "delegate.list", "delegate.cancel", "delegate.send", "delegate.events",
                   "delegate.cleanup", "capabilities.list")
+ADOPT_TASKS = ("delegate.adopt",)   # Needs --session-sources as well as the native engine; opt-in on its own.
 CAPABILITIES_SCHEMA = "haipro.capabilities/1"
 MAX_RUNNER_MODELS = 20
 DELEGATE_RUNNERS_SCHEMA = "haipro.delegate-runners/1"
@@ -209,6 +223,10 @@ SESSION_MAX_QUERY = 200
 SESSION_MAX_OUTPUT = 8 * 1024 * 1024
 SESSION_WIRE_BYTES = 56_000      # One signed answer as sent: the phone reads at most 64 KiB, escaping included.
 SESSION_NOT_FOUND_EXIT = 4       # A provider exits 4 when the session does not exist.
+SESSION_SOURCES = ("claude", "codex", "t3")   # Built-in read-only scanners (haipro_session_sources.py), --session-sources.
+NATIVE_ORIGIN = "haipro"         # originSource of a conversation that already is a HaiPro native run.
+ADOPT_MAX_STORED = 2000          # Imported messages kept with an adopted run (the newest ones).
+ADOPT_STORED_CHARS = 16_000      # One imported message as kept.
 LABEL = re.compile(r"[a-z0-9][a-z0-9_.-]{0,31}\Z")
 REQUEST_ID = re.compile(r"[A-Za-z0-9_.:-]{8,128}\Z")
 OTA_REPORT_STATES = ("succeeded", "failed", "rolled_back", "rollback_failed", "rejected", "up_to_date", "verified")
@@ -1085,14 +1103,32 @@ def _clip_chars(text, limit):
 
 
 class SessionReader:
-    """sessions.list / read / send / stop over the owner's session providers (absolute argv, no shell)."""
+    """sessions.list / read / send / stop over the owner's session providers (absolute argv, no shell) and the built-in
+    read-only scanners (``--session-sources``: ``claude``, ``codex``, ``t3``; see ``haipro_session_sources.py``).
 
-    def __init__(self, providers, environ=None):
+    Every row and every read carries where the conversation lives (``originSource``) and whether it already became a
+    HaiPro native run (``adopted``, ``adoptedTaskId``; ``delegate.adopt``). The list folds duplicates: a Codex / Claude
+    Code transcript that only mirrors a T3 thread is left out when T3 is listed too, and the transcript an agent CLI wrote
+    for one of this bridge's own native runs reads as that run (``originSource: "haipro"``), or is left out when that
+    run is an adopted conversation (its original row already stands for it).
+    """
+
+    def __init__(self, providers, environ=None, sources=None, adoptions=None, node_id="", node_label=""):
         self.providers = providers
         self.environ = environ
+        self.sources = dict(sources or {})
+        clash = sorted(set(self.sources) & set(self.providers) | ({NATIVE_ORIGIN} & set(self.providers) if adoptions is not None else set()))
+        if clash:
+            raise BridgeError("SESSION_SOURCE_CONFLICT:" + ",".join(clash))
+        self.adoptions = adoptions       # DelegateStore (adopted_sessions, session_messages), or None.
+        self.node_id = node_id
+        self.node_label = node_label or node_id
+
+    def available(self):
+        return bool(self.providers or self.sources)
 
     def describe(self):
-        return sorted(self.providers)
+        return sorted(set(self.providers) | set(self.sources))
 
     def writable(self, task):
         """Providers that can serve ``sessions.send`` / ``sessions.stop`` (their command is configured)."""
@@ -1115,7 +1151,7 @@ class SessionReader:
             raise BridgeError("INPUT_INVALID")
         provider = self.providers.get(name)
         if provider is None:
-            raise BridgeError("PROVIDER_NOT_ALLOWED", 403)
+            raise BridgeError("PROVIDER_READ_ONLY" if name in self.sources else "PROVIDER_NOT_ALLOWED", 403)
         return provider
 
     def run(self, provider, argv, stdin_text=None, empty_ok=False):
@@ -1193,8 +1229,59 @@ class SessionReader:
         return {"provider": name, "sessionId": session_id,
                 "stopped": not (isinstance(answer, dict) and answer.get("stopped") is False)}
 
+    @staticmethod
+    def _name(task_input):
+        """The provider a call names: ``provider``, or ``source`` (the same thing), never two different ones."""
+        names = {task_input[key] for key in ("provider", "source") if key in task_input}
+        if len(names) > 1:
+            raise BridgeError("INPUT_INVALID")
+        return names.pop() if names else None
+
+    def _origin(self, name):
+        return name
+
+    def _annotate(self, row, cwd=""):
+        row.setdefault("originSource", self._origin(row["provider"]))
+        row.setdefault("adopted", False)
+        row.setdefault("adoptedTaskId", None)
+        row["updatedAtMs"] = row.get("updatedAt", 0)
+        row.setdefault("cwd", cwd)
+        row["nodeId"], row["nodeLabel"] = self.node_id, self.node_label
+        return row
+
+    def _fold(self, rows, listed):
+        """Adoption marks and duplicate folding (see the class comment); returns the rows to show."""
+        mirrors = self.sources["t3"].mirrors() if "t3" in self.sources and any(r["provider"] in ("codex", "claude") for r in rows) else {}
+        adopted = self.adoptions.adoptions() if self.adoptions is not None else {}
+        natives = self.adoptions.native_sessions() if self.adoptions is not None else {}
+        runs = {}
+        out = []
+        for row in rows:
+            key = (row["provider"], row["sessionId"])
+            if row["provider"] in ("codex", "claude"):
+                native_run = natives.get(row["sessionId"])
+                if native_run is not None and native_run[1] == row["provider"]:
+                    if native_run[2]:
+                        continue  # An adopted run's own transcript: the adopted conversation's row stands for it.
+                    row.update(originSource=NATIVE_ORIGIN, adopted=True, adoptedTaskId=native_run[0])
+                elif key in mirrors:
+                    if "t3" in listed:
+                        continue  # The same conversation as a T3 thread, which is listed itself.
+                    row["mirrorOf"] = {"source": "t3", "sessionId": mirrors[key]}
+            task_id = adopted.get(key)
+            if task_id is not None:
+                row.update(adopted=True, adoptedTaskId=task_id)
+                if task_id not in runs:
+                    runs[task_id] = self.adoptions.get(task_id)
+                run = runs[task_id]
+                if run is not None:
+                    latest = max(run["finished_at"] or 0, run["started_at"] or 0)
+                    row["updatedAt"] = row["updatedAtMs"] = max(row["updatedAt"], latest)
+            out.append(row)
+        return out
+
     def list(self, task_input):
-        if not isinstance(task_input, dict) or set(task_input) - {"query", "limit", "provider", "includeArchived"}:
+        if not isinstance(task_input, dict) or set(task_input) - {"query", "limit", "provider", "source", "includeArchived"}:
             raise BridgeError("INPUT_INVALID")
         query = task_input.get("query", "")
         if not isinstance(query, str) or len(query) > SESSION_MAX_QUERY or query.strip().startswith("-") or any(ord(c) < 32 for c in query):
@@ -1204,11 +1291,33 @@ class SessionReader:
         include_archived = task_input.get("includeArchived", False)
         if not isinstance(include_archived, bool):
             raise BridgeError("INPUT_INVALID")
-        names = [task_input["provider"]] if "provider" in task_input else sorted(self.providers)
-        chosen = [(name, self.provider(name)) for name in names]
+        named = self._name(task_input)
+        if named is not None and named in self.sources:
+            names = [named]
+        else:
+            names = [named] if named is not None else self.describe()
+        chosen = [(name, self.sources.get(name) or self.provider(name)) for name in names]
         terms = [t for t in query.lower().split() if t]
         rows, errors = [], []
         for name, provider in chosen:
+            if name in self.sources:
+                try:
+                    found = provider.list(terms, min(SESSION_MAX_ROWS, limit * 2 + 10), include_archived)
+                except scanners.SourceError as error:
+                    if len(chosen) == 1:
+                        raise BridgeError(error.code, error.status)
+                    errors.append({"provider": name, "code": error.code})
+                    continue
+                for raw in found:
+                    if not SESSION_ID.match(str(raw.get("sessionId", ""))):
+                        continue
+                    row = {"provider": name, "sessionId": raw["sessionId"], "title": clip(raw.get("title") or "", 200),
+                           "preview": clip(raw.get("preview") or "", 300), "updatedAt": _session_millis(raw.get("updatedAtMs")),
+                           "archived": raw.get("archived") is True}
+                    if raw.get("match"):
+                        row["match"] = raw["match"]
+                    rows.append(self._annotate(row, clip(raw.get("cwd") or "", 1024)))
+                continue
             values = {"query": query, "limit": str(limit)}
             argv = session_argv(provider["listArgv"], values) + (session_argv(provider["listQueryArgv"], values) if query else [])
             try:
@@ -1240,7 +1349,9 @@ class SessionReader:
                         row["match"] = "content"
                     else:
                         continue
-                rows.append(row)
+                cwd = raw.get("cwd") if isinstance(raw.get("cwd"), str) and os.path.isabs(raw.get("cwd")) else ""
+                rows.append(self._annotate(row, clip(cwd, 1024)))
+        rows = self._fold(rows, {name for name, _ in chosen})
         rows.sort(key=lambda r: r["updatedAt"], reverse=True)
         result = {"sessions": rows[:limit], "total": len(rows), "readOnly": True}
         if errors:
@@ -1250,11 +1361,28 @@ class SessionReader:
             result["truncated"] = True
         return result
 
+    def _native_conversation(self, task_id):
+        """An adopted run as one conversation: the imported messages, then each turn's own message and the agent's answer."""
+        if self.adoptions is None or not isinstance(task_id, str) or not DELEGATE_ID.match(task_id):
+            raise BridgeError("SESSION_NOT_FOUND", 404)
+        adoption = self.adoptions.adoption(task_id=task_id)
+        run = self.adoptions.get(task_id)
+        if adoption is None or run is None:
+            raise BridgeError("SESSION_NOT_FOUND", 404)
+        answers = self.adoptions.turn_texts(task_id)
+        messages = []
+        for stored in self.adoptions.session_messages(task_id):
+            messages.append({"role": stored["role"], "text": stored["text"], "at": stored["at"]})
+            if stored["turn"] >= 1 and stored["origin"] == NATIVE_ORIGIN and answers.get(stored["turn"], "").strip():
+                messages.append({"role": "assistant", "text": answers[stored["turn"]].strip(), "at": 0})
+        for index, message in enumerate(messages):
+            message["seq"] = index + 1
+        return {"title": run["title"], "messages": messages, "cwd": run["cwd"], "adoption": adoption}
+
     def read(self, task_input):
-        if not isinstance(task_input, dict) or set(task_input) - {"provider", "sessionId", "limit", "beforeSeq", "maxCharsPerMessage"}:
+        if not isinstance(task_input, dict) or set(task_input) - {"provider", "source", "sessionId", "limit", "beforeSeq", "maxCharsPerMessage"}:
             raise BridgeError("INPUT_INVALID")
-        provider_name = task_input.get("provider")
-        provider = self.provider(provider_name)
+        provider_name = self._name(task_input)
         session_id = task_input.get("sessionId")
         if not isinstance(session_id, str) or not SESSION_ID.match(session_id):
             raise BridgeError("INPUT_INVALID")
@@ -1263,9 +1391,26 @@ class SessionReader:
         if "beforeSeq" in task_input and before < 1:
             raise BridgeError("INPUT_INVALID")
         chars = _int_field(task_input, "maxCharsPerMessage", 1200, 80, 8000)
-        values = {"sessionId": session_id, "limit": str(limit), "beforeSeq": str(before)}
-        argv = session_argv(provider["readArgv"], values) + (session_argv(provider["readBeforeArgv"], values) if before else [])
-        answer = self.run(provider, argv)
+        cwd, extra = "", {}
+        if provider_name == NATIVE_ORIGIN and self.adoptions is not None:
+            answer = self._native_conversation(session_id)
+            cwd = answer["cwd"]
+            extra = {"originSource": NATIVE_ORIGIN, "adopted": True, "adoptedTaskId": session_id,
+                     "importedFrom": {"source": answer["adoption"]["source"], "sessionId": answer["adoption"]["sessionId"]}}
+        elif provider_name in self.sources:
+            try:
+                history = self.sources[provider_name].read(session_id)
+            except scanners.SourceError as error:
+                raise BridgeError(error.code, error.status)
+            cwd = history.get("cwd") or ""
+            answer = {"title": history.get("title") or "", "hasMore": False,
+                      "messages": [{"seq": index + 1, "role": m["role"], "text": m["text"], "at": m.get("timestampMs") or 0}
+                                   for index, m in enumerate(history.get("messages") or [])]}
+        else:
+            provider = self.provider(provider_name)
+            values = {"sessionId": session_id, "limit": str(limit), "beforeSeq": str(before)}
+            argv = session_argv(provider["readArgv"], values) + (session_argv(provider["readBeforeArgv"], values) if before else [])
+            answer = self.run(provider, argv)
         if isinstance(answer, list):
             answer = {"messages": answer}
         if not isinstance(answer, dict):
@@ -1286,24 +1431,32 @@ class SessionReader:
             role = raw.get("role") if raw.get("role") in ("user", "assistant", "system") else "other"
             messages.append({"seq": seq, "role": role, "text": text.strip(), "at": _session_millis(raw.get("at"))})
         messages.sort(key=lambda m: m["seq"])
-        kept, budget = [], SESSION_WIRE_BYTES - 2000
+        kept, budget = [], SESSION_WIRE_BYTES - 3000
         start = len(messages)
         while start > 0 and len(kept) < limit:
             message = dict(messages[start - 1])
             text, truncated = _clip_chars(message["text"], chars)
-            size = _wire_size(text) + 120
+            size = _wire_size(text) + 140
             if size > budget and kept:
                 break
             budget -= size
             message.update({"text": text, "chars": len(messages[start - 1]["text"])})
             if truncated:
                 message["truncated"] = True
-            if not message["at"]:
+            if message["at"]:
+                message["timestampMs"] = message["at"]
+            else:
                 del message["at"]
             kept.insert(0, message)
             start -= 1
         result = {"provider": provider_name, "sessionId": session_id, "title": clip(str(answer.get("title") or ""), 200),
                   "messages": kept, "hasMore": start > 0 or answer.get("hasMore") is True, "readOnly": True}
+        if not extra:
+            extra = {"originSource": self._origin(provider_name), "adopted": False, "adoptedTaskId": None}
+            adoption = self.adoptions.adoption(provider_name, session_id) if self.adoptions is not None else None
+            if adoption is not None:
+                extra.update(adopted=True, adoptedTaskId=adoption["taskId"])
+        result.update(extra, cwd=clip(cwd, 1024), nodeId=self.node_id, nodeLabel=self.node_label)
         while len(kept) > 1 and _wire_size(result) > SESSION_WIRE_BYTES:
             kept.pop(0)  # Older messages wait for the next page.
             result["hasMore"] = True
@@ -1357,6 +1510,13 @@ class DelegateStore:
         # One row per streamed event of a native run; seq is per run, strictly increasing across its turns.
         self.db.execute("CREATE TABLE IF NOT EXISTS delegate_events (task_id TEXT NOT NULL, seq INTEGER NOT NULL, turn INTEGER NOT NULL,"
                         " kind TEXT NOT NULL, data TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (task_id, seq))")
+        # delegate.adopt: which outside conversation (Claude Code / Codex / T3) became which native run, once per conversation.
+        self.db.execute("CREATE TABLE IF NOT EXISTS adopted_sessions (source TEXT NOT NULL, source_session_id TEXT NOT NULL,"
+                        " task_id TEXT NOT NULL UNIQUE, title TEXT NOT NULL DEFAULT '', cwd TEXT NOT NULL DEFAULT '',"
+                        " imported_messages INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, PRIMARY KEY (source, source_session_id))")
+        # An adopted run's conversation as the owner sees it: the imported messages (turn 0), then each turn's own message.
+        self.db.execute("CREATE TABLE IF NOT EXISTS session_messages (task_id TEXT NOT NULL, seq INTEGER NOT NULL, turn INTEGER NOT NULL,"
+                        " role TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL, origin TEXT NOT NULL, PRIMARY KEY (task_id, seq))")
 
     def _row(self, values):
         return dict(zip(self.FIELDS, values)) if values else None
@@ -1371,6 +1531,8 @@ class DelegateStore:
             for task_id, log_path in old:
                 self.db.execute("DELETE FROM delegated_tasks WHERE task_id = ?", (task_id,))
                 self.db.execute("DELETE FROM delegate_events WHERE task_id = ?", (task_id,))
+                self.db.execute("DELETE FROM adopted_sessions WHERE task_id = ?", (task_id,))
+                self.db.execute("DELETE FROM session_messages WHERE task_id = ?", (task_id,))
                 try:
                     os.unlink(log_path)
                 except OSError:
@@ -1439,6 +1601,96 @@ class DelegateStore:
         args.append(limit)
         with self.lock:
             return [self._row(r) for r in self.db.execute(query, args).fetchall()]
+
+    # -- adopted conversations (delegate.adopt)
+
+    def record_adoption(self, source, session_id, task_id, title, cwd, messages, prompt, at):
+        """Map ``source/session_id`` to ``task_id`` and keep its imported messages plus turn 1's message; False when it was adopted already."""
+        rows = messages[-ADOPT_MAX_STORED:]
+        with self.lock:
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                if self.db.execute("SELECT 1 FROM adopted_sessions WHERE source = ? AND source_session_id = ?", (source, session_id)).fetchone():
+                    self.db.execute("ROLLBACK")
+                    return False
+                self.db.execute("INSERT INTO adopted_sessions (source, source_session_id, task_id, title, cwd, imported_messages, created_at)"
+                                " VALUES (?, ?, ?, ?, ?, ?, ?)", (source, session_id, task_id, title, cwd, len(messages), at))
+                seq = 0
+                for message in rows:
+                    seq += 1
+                    self.db.execute("INSERT INTO session_messages (task_id, seq, turn, role, text, at, origin) VALUES (?, ?, 0, ?, ?, ?, ?)",
+                                    (task_id, seq, message["role"], clip(message["text"], ADOPT_STORED_CHARS), int(message.get("timestampMs") or 0),
+                                     "imported:" + source))
+                self.db.execute("INSERT INTO session_messages (task_id, seq, turn, role, text, at, origin) VALUES (?, ?, 1, 'user', ?, ?, ?)",
+                                (task_id, seq + 1, prompt, at, NATIVE_ORIGIN))
+                self.db.execute("COMMIT")
+                return True
+            except BaseException:
+                self.db.execute("ROLLBACK")
+                raise
+
+    def add_prompt(self, task_id, turn, prompt, at):
+        """The owner's message of a later turn of an adopted run (other runs keep no message text)."""
+        with self.lock:
+            if not self.db.execute("SELECT 1 FROM adopted_sessions WHERE task_id = ?", (task_id,)).fetchone():
+                return False
+            if self.db.execute("SELECT 1 FROM session_messages WHERE task_id = ? AND turn = ? AND origin = ?", (task_id, turn, NATIVE_ORIGIN)).fetchone():
+                return False
+            seq = self.db.execute("SELECT COALESCE(MAX(seq), 0) FROM session_messages WHERE task_id = ?", (task_id,)).fetchone()[0] + 1
+            self.db.execute("INSERT INTO session_messages (task_id, seq, turn, role, text, at, origin) VALUES (?, ?, ?, 'user', ?, ?, ?)",
+                            (task_id, seq, turn, prompt, at, NATIVE_ORIGIN))
+            return True
+
+    def adoption(self, source=None, session_id=None, task_id=None):
+        """One adoption by its outside conversation or by its run, as {source, sessionId, taskId, title, cwd, importedMessages, createdAt}."""
+        query = "SELECT source, source_session_id, task_id, title, cwd, imported_messages, created_at FROM adopted_sessions WHERE "
+        args = (task_id,) if task_id is not None else (source, session_id)
+        query += "task_id = ?" if task_id is not None else "source = ? AND source_session_id = ?"
+        with self.lock:
+            row = self.db.execute(query, args).fetchone()
+        if row is None:
+            return None
+        return dict(zip(("source", "sessionId", "taskId", "title", "cwd", "importedMessages", "createdAt"), row))
+
+    def adoptions(self):
+        """{(source, sessionId): taskId} of every adopted conversation."""
+        with self.lock:
+            return {(source, sid): task for source, sid, task in self.db.execute(
+                "SELECT source, source_session_id, task_id FROM adopted_sessions").fetchall()}
+
+    def native_sessions(self):
+        """{providerSessionId: (taskId, stream, adopted)} of native runs: the agent CLI writes its own transcript under that ID."""
+        with self.lock:
+            rows = self.db.execute("SELECT t.task_id, t.provider_session_id, t.stream, a.task_id IS NOT NULL FROM delegated_tasks t"
+                                   " LEFT JOIN adopted_sessions a ON a.task_id = t.task_id"
+                                   " WHERE t.backend = 'native' AND t.provider_session_id != ''").fetchall()
+        return {sid: (task, stream, bool(adopted)) for task, sid, stream, adopted in rows}
+
+    def session_messages(self, task_id):
+        with self.lock:
+            rows = self.db.execute("SELECT seq, turn, role, text, at, origin FROM session_messages WHERE task_id = ? ORDER BY seq",
+                                   (task_id,)).fetchall()
+        return [dict(zip(("seq", "turn", "role", "text", "at", "origin"), row)) for row in rows]
+
+    def turn_texts(self, task_id):
+        """{turn: the agent's streamed answer text} of a native run, from its recorded events."""
+        with self.lock:
+            rows = self.db.execute("SELECT turn, kind, data FROM delegate_events WHERE task_id = ? AND kind IN ('text_delta', 'done') ORDER BY seq",
+                                   (task_id,)).fetchall()
+        texts, summaries = {}, {}
+        for turn, kind, raw in rows:
+            try:
+                data = json.loads(raw)
+            except ValueError:
+                continue
+            if kind == "text_delta" and isinstance(data.get("text"), str):
+                texts[turn] = texts.get(turn, "") + data["text"]
+            elif kind == "done" and isinstance(data.get("summary"), str):
+                summaries[turn] = data["summary"]
+        for turn, summary in summaries.items():
+            if not texts.get(turn, "").strip() and summary.strip():
+                texts[turn] = summary
+        return texts
 
     def close(self):
         with self.lock:
@@ -1542,6 +1794,8 @@ class DelegateExecutor:
         self.wakeups = {}
         self.native_runs = {}            # task_id -> {"thread", "process"} while a native turn (or its cleanup) is open.
         self.native_tails = {}           # task_id -> the open turn's latest assistant text.
+        self.sources = {}                # delegate.adopt: the read-only conversation scanners by name (set by main / tests).
+        self.adopt_lock = threading.Lock()
         self.events_changed = threading.Condition()
         self.lock = threading.Lock()
         self.recover()
@@ -1694,6 +1948,8 @@ class DelegateExecutor:
             return self.events(task_input)
         if task == "delegate.cleanup":
             return self.cleanup(task_input)
+        if task == "delegate.adopt":
+            return self.adopt(task_input)
         if task == "capabilities.list":
             return self.capabilities(task_input)
         return self.cancel(task_input)
@@ -2530,8 +2786,99 @@ class DelegateExecutor:
                                      pid_start="", timeout_sec=timeout, prompt_chars=len(prompt),
                                      remote_status="preparing" if worktree else "starting"):
                 raise BridgeError("DELEGATE_BUSY", 409)
+            self.store.add_prompt(task_id, row["turns"] + 1, prompt, now)  # Only an adopted run keeps its conversation's text.
             self._launch_native(task_id, prompt)
         return self.view(self.store.get(task_id))
+
+    # -- adopting an outside conversation (delegate.adopt)
+
+    ADOPT_FIELDS = {"taskId", "source", "sourceSessionId", "prompt", "provider", "model", "effort", "title", "isolation", "runner", "cwd",
+                    "timeoutSec", "baseRef", "branch", "cleanupOnFinish"}
+
+    def _adopt_result(self, row, adoption, **extra):
+        out = self.view(row)
+        out.update(adopted=True, originSource=adoption["source"], sourceSessionId=adoption["sessionId"],
+                   importedMessages=adoption["importedMessages"])
+        out.update(extra)
+        out["card"] = {key: out.get(key) for key in ("taskId", "nodeId", "title", "provider", "model", "effort", "backend", "status", "turn",
+                                                     "isolation", "cwd", "originSource", "sourceSessionId", "adopted")}
+        return out
+
+    def adopt(self, task_input):
+        """Continue a Claude Code / Codex / T3 conversation as a new native run of this bridge, never in the original tool.
+
+        The outside conversation is only read (its scanner opens files / the database read-only). A new run starts on the
+        native engine in the conversation's own working directory (inside ``--allowed-roots``; ``isolation: "worktree"``
+        makes a worktree of it) with the imported history as context and the owner's new message; the mapping and the
+        imported messages are kept in ``adopted_sessions`` / ``session_messages`` so ``sessions.read`` with ``source:
+        "haipro"`` reads the whole conversation and ``sessions.list`` shows the original as adopted. A conversation is
+        adopted once: asking again answers with the existing run (``alreadyAdopted``); continue it with ``delegate.send``.
+        """
+        if not isinstance(task_input, dict) or set(task_input) - self.ADOPT_FIELDS:
+            raise BridgeError("INPUT_INVALID")
+        source, session_id = task_input.get("source"), task_input.get("sourceSessionId")
+        if source not in SESSION_SOURCES or not isinstance(session_id, str) or not SESSION_ID.match(session_id):
+            raise BridgeError("INPUT_INVALID")
+        scanner = self.sources.get(source)
+        if scanner is None:
+            raise BridgeError("ADOPT_SOURCE_NOT_ENABLED", 403)
+        prompt = task_input.get("prompt")
+        if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > MAX_DELEGATE_PROMPT or "\x00" in prompt:
+            raise BridgeError("DELEGATE_PROMPT_INVALID")
+        task_id = task_input.get("taskId")
+        if task_id is not None and (not isinstance(task_id, str) or not DELEGATE_ID.match(task_id)):
+            raise BridgeError("DELEGATE_ID_INVALID")
+        with self.adopt_lock:
+            existing = self.store.adoption(source, session_id)
+            if existing is not None and self.store.get(existing["taskId"]) is not None:
+                return self._adopt_result(self.store.get(existing["taskId"]), existing, alreadyAdopted=True,
+                                          duplicate=task_id == existing["taskId"])
+            if task_id is not None and self.store.get(task_id) is not None:
+                raise BridgeError("DELEGATE_ID_IN_USE", 409)
+            try:
+                history = scanner.read(session_id)
+            except scanners.SourceError as error:
+                raise BridgeError(error.code, error.status)
+            cwd = task_input.get("cwd") or history.get("cwd") or ""
+            if not cwd:
+                raise BridgeError("ADOPT_CWD_UNKNOWN", 409)
+            title = task_input.get("title")
+            if title is None:
+                base = " ".join(str(history.get("title") or "").split()).lstrip("-").strip()
+                title = clip(base, 110) if base else "Continue {} session".format(scanners.SOURCE_LABELS.get(source, source))
+            isolation = task_input.get("isolation") or "shared"
+            plan_input = {"taskId": task_id or "dg_" + secrets.token_hex(12), "title": title, "prompt": prompt, "backend": "native",
+                          "isolation": isolation}
+            for key in ("model", "effort", "runner", "timeoutSec", "baseRef", "branch", "cleanupOnFinish"):
+                if key in task_input:
+                    plan_input[key] = task_input[key]
+            if isolation == "worktree":
+                plan_input["repoPath"] = cwd
+            else:
+                plan_input["cwd"] = cwd
+            inferred = None
+            if task_input.get("provider") is not None:
+                plan_input["provider"] = task_input["provider"]
+            elif "runner" not in task_input and history.get("providerHint"):
+                inferred = plan_input["provider"] = history["providerHint"]  # Who ran it before, when this Mac has that agent.
+            try:
+                plan = self.plan(plan_input)
+            except BridgeError as error:
+                if inferred is None or error.code not in ("RUNNER_NOT_ALLOWED", "DELEGATE_PROVIDER_INVALID"):
+                    raise
+                plan_input.pop("provider")
+                plan = self.plan(plan_input)
+            composed, stats = scanners.adoption_prompt(source, history, prompt)
+            plan["prompt"] = composed
+            started = self.start_native(plan)
+            now = self.now_ms()
+            messages = history.get("messages") or []
+            self.store.record_adoption(source, session_id, plan["taskId"], plan["title"], plan["cwd"], messages, prompt, now)
+            adoption = self.store.adoption(task_id=plan["taskId"])
+            result = self._adopt_result(self.store.get(plan["taskId"]), adoption, **stats)
+            result["status"] = "running" if started["status"] in ("queued", "running") else started["status"]
+            result["card"]["status"] = result["status"]
+            return result
 
     def read_events(self, task_id, after, limit, wait_ms):
         """Events after ``after`` (waiting up to ``wait_ms`` for the first one while the run is open), within one answer's size."""
@@ -3166,7 +3513,8 @@ class Node:
                  queue=None, templates=None, max_running=2, ota_reports_dir=None, delegate=None, labels=(), sessions=None, screen=None):
         if not NODE_ID.match(node_id or ""):
             raise BridgeError("NODE_ID_INVALID")
-        unknown = [t for t in tasks if t not in TASKS and t not in DELEGATE_TASKS and t not in SESSION_TASKS and t not in SCREEN_TASKS]
+        unknown = [t for t in tasks if t not in TASKS and t not in DELEGATE_TASKS and t not in ADOPT_TASKS and t not in SESSION_TASKS
+                   and t not in SCREEN_TASKS]
         if unknown:
             raise BridgeError("TASK_UNKNOWN:" + ",".join(unknown))
         if "command.run" in tasks and not commands:
@@ -3175,10 +3523,12 @@ class Node:
             raise BridgeError("TEMPLATES_REQUIRED")
         if getattr(deliverer, "mode", None) == "queue" and queue is None:
             raise BridgeError("QUEUE_REQUIRED")
-        if any(t in DELEGATE_TASKS for t in tasks) and delegate is None:
+        if any(t in DELEGATE_TASKS or t in ADOPT_TASKS for t in tasks) and delegate is None:
             raise BridgeError("DELEGATE_REQUIRED")
-        if any(t in SESSION_TASKS for t in tasks) and (sessions is None or not sessions.providers):
+        if any(t in SESSION_TASKS for t in tasks) and (sessions is None or not sessions.available()):
             raise BridgeError("SESSION_PROVIDERS_REQUIRED")
+        if "delegate.adopt" in tasks and (delegate is None or not delegate.sources):
+            raise BridgeError("ADOPT_SOURCES_REQUIRED")
         for task, key in SESSION_WRITE_ARGV.items():
             if task in tasks and not sessions.writable(task):
                 raise BridgeError("SESSION_WRITE_PROVIDERS_REQUIRED:" + key)
@@ -3209,6 +3559,8 @@ class Node:
             health["delegate"] = self.delegate.describe()
             if "capabilities.list" in self.tasks:
                 health["capabilities"] = self.delegate.capability_summary()
+            if "delegate.adopt" in self.tasks:
+                health["adoptSources"] = sorted(self.delegate.sources)
         if self.sessions is not None and any(t in SESSION_TASKS for t in self.tasks):
             health["sessionProviders"] = self.sessions.describe()
             for task in SESSION_WRITE_ARGV:
@@ -3247,7 +3599,7 @@ class Node:
             template_plan(self.config, task_input)  # Refuse a bad template or directory now, not in a receipt.
         if not self.guard.accept(event_id):
             return 200, {"accepted": True, "duplicate": True, "taskId": task_id}
-        if task in DELEGATE_TASKS:
+        if task in DELEGATE_TASKS or task in ADOPT_TASKS:
             return 200, self.delegate_call(task_id, task, task_input)
         if task in SESSION_TASKS:
             return 200, self.sync_call(task_id, task, task_input, self.sessions.handle, "SESSIONS_ERROR")
@@ -3518,6 +3870,13 @@ def build_parser():
                        help="owner-only (0600) JSON of this Mac's T3 Server for delegate.start backend t3/auto (keep it out of any repository)")
     serve.add_argument("--session-providers-file",
                        help="owner-only (0600) JSON of session sources for sessions.list / read / send / stop (keep it out of any repository)")
+    serve.add_argument("--session-sources", default="",
+                       help="built-in read-only conversation scanners for sessions.list / sessions.read and delegate.adopt, "
+                            "comma-separated from: " + ", ".join(SESSION_SOURCES) + " (default none)")
+    serve.add_argument("--claude-projects-dir", help="Claude Code transcripts for --session-sources claude (default ~/.claude/projects)")
+    serve.add_argument("--codex-sessions-dir", help="Codex rollouts for --session-sources codex (default ~/.codex/sessions)")
+    serve.add_argument("--t3-state-db", help="T3 Code state database for --session-sources t3, opened read-only (default ~/.t3/userdata/statev2.sqlite)")
+    serve.add_argument("--node-label", default="", help="this Mac's name in session rows (default the node ID)")
     serve.add_argument("--delegate-max-running", type=int, default=2, help="delegated agent runs allowed at once (default 2)")
     serve.add_argument("--delegate-worktrees-root",
                        help="owner-only folder for isolated git worktrees of native runs (default <state-dir>/delegate-worktrees)")
@@ -3678,7 +4037,7 @@ def main(argv=None):
         queue = EventQueue(os.path.join(args.state_dir, "events.sqlite3"), args.events_retain)
         labels = parse_labels(args.labels)
         delegate = None
-        if any(t in DELEGATE_TASKS for t in tasks):
+        if any(t in DELEGATE_TASKS or t in ADOPT_TASKS for t in tasks):
             runners = load_runners(args.delegate_runners_file)
             worktrees = None
             if native is not None and any(r.get("stream") for r in runners.values()):
@@ -3693,7 +4052,20 @@ def main(argv=None):
                                         runners, parse_roots(args.allowed_roots),
                                         os.path.join(args.state_dir, "delegate-logs"), args.delegate_max_running, labels=labels,
                                         t3=load_t3_config(args.delegate_t3_file), worktrees=worktrees)
-        sessions = SessionReader(load_session_providers(args.session_providers_file)) if any(t in SESSION_TASKS for t in tasks) else None
+        source_names = [n.strip() for n in args.session_sources.split(",") if n.strip()]
+        if any(n not in SESSION_SOURCES for n in source_names) or len(set(source_names)) != len(source_names):
+            raise BridgeError("SESSION_SOURCES_INVALID")
+        if source_names and scanners is None:
+            raise BridgeError("SESSION_SOURCES_UNAVAILABLE")
+        sources = scanners.make_sources(source_names, args.claude_projects_dir, args.codex_sessions_dir, args.t3_state_db) if source_names else {}
+        if delegate is not None:
+            delegate.sources = sources
+        sessions = None
+        if any(t in SESSION_TASKS for t in tasks):
+            # Built-in sources alone are enough to list and read; a providers file adds the owner's own commands.
+            providers = load_session_providers(args.session_providers_file) if args.session_providers_file or not sources else {}
+            sessions = SessionReader(providers, sources=sources, adoptions=delegate.store if delegate is not None else None,
+                                     node_id=args.node_id, node_label=args.node_label)
         screen = ScreenDriver(MacScreenBackend()) if any(t in SCREEN_TASKS for t in tasks) else None
         node = Node(args.node_id, secret, tasks, Deliverer(args.deliver, args.outbox_dir, args.adb_serial),
                     notes_dir=args.notes_dir, commands=load_commands(args.commands_file), queue=queue,

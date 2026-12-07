@@ -75,12 +75,38 @@ internal class AgentGatewayProtocol private constructor() {
          */
         @JvmField val SCREEN_OPERATIONS: Set<String> = java.util.Set.of("list", "screenshot", "click", "type", "press", "scroll")
         /**
-         * What the chat's delegation cards do with HaiPro delegated work (`haipro` control, the open-access
-         * `delegate/<operation>` calls): read the phone's records, refresh one, read a native run's latest steps
-         * (`events`, for the card's live line), and stop a run the owner taps Stop on. Starting, continuing
-         * (`send`), cleaning up and capability discovery stay with the Agent interface.
+         * What the chat's delegation cards and the owner's Task surface do with HaiPro delegated work (`haipro`
+         * control, the open-access `delegate/<operation>` and `sessions/<operation>` calls): read the phone's records,
+         * refresh one, read a native run's latest steps (`events`, for the card's live line), stop a run the owner
+         * taps Stop on, browse the conversations the owner's computers found in their other tools (`sessions_list`,
+         * `sessions_read`: `sessions/list|read` with `scope:"remote"` only, read-only), turn one of them into a HaiPro
+         * native run with the owner's new message (`adopt`: `delegate/adopt`) and keep talking to a native run
+         * (`send`: `delegate/send`). Starting fresh work, cleaning up and capability discovery stay with the Agent
+         * interface. The gateway action is owner-only (`AgentGatewayProvider`).
          */
-        @JvmField val DELEGATE_OPERATIONS: Set<String> = java.util.Set.of("list", "status", "events", "cancel")
+        @JvmField val DELEGATE_OPERATIONS: Set<String> = java.util.Set.of("list", "status", "events", "cancel", "adopt", "send",
+            "sessions_list", "sessions_read")
+        /** `delegates` operations that read machine-side conversations (`sessions/<list|read>`, always `scope:"remote"`). */
+        @JvmField val DELEGATE_SESSION_OPERATIONS: Set<String> = java.util.Set.of("sessions_list", "sessions_read")
+
+        /**
+         * The task-service control call one `delegates` operation becomes: `delegate/<operation>`, or for
+         * `sessions_list` / `sessions_read` the machine-side `sessions/list` / `sessions/read` (scope forced to
+         * `remote`: the phone's own conversations are not part of this surface). `args` is passed on otherwise
+         * unchanged; the task service validates it as it does for open access.
+         */
+        @JvmStatic
+        @Throws(Exception::class)
+        fun delegateExchange(operation: String, args: JSONObject): JSONObject {
+            if (operation !in DELEGATE_OPERATIONS) throw IOException("UNSUPPORTED_DELEGATE_OPERATION")
+            if (args.has("op") || args.has("action")) throw IOException("UNSUPPORTED_PARAMETER")
+            val call = JSONObject(args.toString()).put("op", "haipro")
+            if (operation in DELEGATE_SESSION_OPERATIONS) {
+                if (args.has("scope") && args.opt("scope") != "remote") throw IOException("UNSUPPORTED_SESSION_SCOPE")
+                return call.put("scope", "remote").put("action", "sessions/" + operation.removePrefix("sessions_"))
+            }
+            return call.put("action", "delegate/$operation")
+        }
         @JvmField val QUESTIONS: Set<String> = java.util.Set.of("phone/askUser", "phone/confirmAction",
             "phone/action/requestApproval", "item/tool/requestUserInput")
         private val SECRET_KEYS: Set<String> = java.util.Set.of("accesstoken", "refreshtoken", "idtoken",
@@ -368,10 +394,10 @@ internal class AgentGatewayProtocol private constructor() {
                 if (args.has("op") || args.has("action")) throw IOException("UNSUPPORTED_PARAMETER")
             }
             if (action == "delegates") {
-                if (text(input, "operation", 16) !in DELEGATE_OPERATIONS) throw IOException("UNSUPPORTED_DELEGATE_OPERATION")
                 // As for `screens`: the gateway names the native operation; the task service validates `args`.
-                val args = input.getJSONObject("args")
-                if (args.has("op") || args.has("action")) throw IOException("UNSUPPORTED_PARAMETER")
+                val operation = text(input, "operation", 16)
+                if (operation !in DELEGATE_OPERATIONS) throw IOException("UNSUPPORTED_DELEGATE_OPERATION")
+                delegateExchange(operation, input.getJSONObject("args"))
             }
             if (action == "mainReply") {
                 if (input.optString("action") != "read") throw IOException("INVALID_ARGUMENT")
