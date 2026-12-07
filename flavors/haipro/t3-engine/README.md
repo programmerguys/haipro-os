@@ -34,6 +34,76 @@ before stopping the old server and switching versions. It preserves the
 home directory. Keep a backup of home before a version change if you need
 to roll back T3 database migrations.
 
+## Broker engine switch
+
+The HaiPro Broker can start new phone conversations on this engine instead of agy. The switch lives in
+`/data/local/agentos/runtime/haipro/engine.json` (mode 0600) and is served under the `taku.root` scope as
+two `haipro` actions:
+
+- `engine/status` reports the active engine (`agy` by default), the local server's health (running, port,
+  PID, HTTP status, check time) and the choices.
+- `engine/set {"engine": "agy" | "t3", "autoStart"?: true}` switches. Before switching to `t3` the Broker
+  runs `t3-engine-ctl.sh status`. With `autoStart` it runs `start` first if needed. If the server does not
+  answer, nothing is written. Switching back to `agy` is one local write that never calls T3.
+
+Only new conversations follow the switch. A conversation keeps the engine it was created on. The Broker
+records T3 conversations in `runtime/haipro/t3-threads.json`. That file holds only Taku and T3 thread ids.
+T3 conversations use the normal chat task path on their own two-worker lane. Their replies stream into the
+same chat and Task views as agy replies.
+
+The Broker drives T3 through the controller only, using the `t3` CLI JSON interface:
+
+```sh
+t3-engine-ctl.sh cli thread list --json
+t3-engine-ctl.sh cli thread start --json --title TITLE . -     # message on stdin
+t3-engine-ctl.sh cli thread send --json THREAD_ID -            # message on stdin
+t3-engine-ctl.sh cli thread show --json --messages 20 THREAD_ID
+t3-engine-ctl.sh cli thread stop|rename|archive THREAD_ID ...
+```
+
+`cli` runs `/opt/t3/t3` inside the running server's mount namespace with the server's home. It reads only
+the instance record and does not take the control lock. Message text is passed only on stdin. To stream a
+reply, the Broker polls `thread show` and forwards each change of the new run's reply as a delta. If the
+installed CLI has no `stop`, `rename` or `archive` verb, the Broker reports `T3_ENGINE_UNSUPPORTED` and keeps
+its own copy of the title and archive state.
+
+## HaiPro Local MCP server
+
+`mcp/haipro_local_mcp.py` is a standard MCP server (JSON-RPC 2.0 over stdio, Python standard library only).
+It exposes the phone's own capabilities to the agents running inside T3. Each tool is one Broker `haipro`
+action. Arguments are checked against the tool's JSON Schema before anything is sent. Unknown fields, wrong
+types and out-of-range values are refused with JSON-RPC `-32602`. Broker refusals come back as tool results
+with `isError: true` and the Broker's stable code.
+
+| Group | Tools |
+| --- | --- |
+| Screens | `haipro_screen_list`, `haipro_screen_snapshot`, `haipro_screen_act` (click, type, press, scroll, launch, screenshot) |
+| Memory and cards | `haipro_cards_search`, `haipro_cards_get`, `haipro_cards_upsert`, `haipro_facts_list`, `haipro_facts_upsert`, `haipro_self_os_get` |
+| Daily, boards, deck | `haipro_daily_front`, `haipro_inkboard_list`, `haipro_pulse_get`, `haipro_pulse_set`, `haipro_goals_list` |
+| Sessions and delegation | `haipro_sessions_list`, `haipro_sessions_read`, `haipro_sessions_send`, `haipro_delegate_start`, `haipro_delegate_status` |
+| System | `haipro_engine_status`, `haipro_ota_status` |
+
+By default the server calls the Broker on its abstract Unix socket `taku-agent-native`. The chroot shares
+Android's network namespace, so that name is reachable, and the Broker admits root, system and shell
+callers only. Alternatives are `--socket NAME` and `--bridge-command '["/path/to/bridge"]'`. The bridge
+command is a JSON argv list run without a shell, which reads one request on stdin and prints the answer.
+
+The installer copies the server and its registrar to `/data/local/agentos/t3-engine/home/.haipro/mcp/`,
+which T3 sees as `/t3-home/.haipro/mcp/`. A version change keeps that copy. Releases installed before
+this change get `python3-minimal` the next time the installer runs. Register the server with T3's
+providers while T3 is running:
+
+```sh
+adb -s "$ADB_SERIAL" shell /data/local/agentos/t3-engine/t3-engine-ctl.sh mcp-register
+adb -s "$ADB_SERIAL" shell /data/local/agentos/t3-engine/t3-engine-ctl.sh mcp-register --remove
+```
+
+Registration is idempotent. It writes owner-only files: `/t3-home/.haipro/mcp.json` (a plain `mcpServers`
+document), a managed block in `/t3-home/.codex/config.toml`, and `mcpServers.haipro-local` in
+`/t3-home/.claude.json` and `/t3-home/.gemini/settings.json`. Other content in those files is left as it
+is. Pass `--targets codex,claude` to limit it. Providers pick up the server when they start their next
+session.
+
 ## Optional proxy
 
 Set `T3_HTTP_PROXY`, `T3_HTTPS_PROXY` and `T3_NO_PROXY` in the environment

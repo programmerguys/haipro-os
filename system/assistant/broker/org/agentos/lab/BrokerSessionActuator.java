@@ -45,6 +45,11 @@ final class BrokerSessionActuator implements SessionDirectory.Actuator {
     }
 
     @Override public JSONObject remove(String sessionId, String target) throws Exception {
+        // T3-owned conversations are removed on their own engine (archived there, unrouted here).
+        if (T3EngineManager.ownedByT3(sessionId)) {
+            T3EngineManager.chatRpc("delete".equals(target) ? "thread/delete" : "thread/archive", new JSONObject().put("threadId", sessionId));
+            return new JSONObject().put("threadId", sessionId).put("target", target).put("state", "completed").put("runtime", T3EngineBackend.RUNTIME);
+        }
         return SessionRemovalRuntime.submit(sessionId, target);
     }
 
@@ -61,10 +66,15 @@ final class BrokerSessionActuator implements SessionDirectory.Actuator {
     }
 
     @Override public String activeTurn(String sessionId) throws Exception {
+        if (T3EngineManager.ownedByT3(sessionId)) return T3EngineManager.chatActiveTurn(sessionId);
         return NativeBridge.state(sessionId).optString("activeTurnId");
     }
 
     @Override public void interrupt(String sessionId, String turnId) throws Exception {
+        if (T3EngineManager.ownedByT3(sessionId)) {
+            T3EngineManager.chatRpc("turn/interrupt", new JSONObject().put("threadId", sessionId).put("turnId", turnId));
+            return;
+        }
         if (NativeBridge.agySessions.agy(sessionId)) {
             AgyAcpChat.rpc("turn/interrupt", new JSONObject().put("threadId", sessionId).put("turnId", turnId));
             return;

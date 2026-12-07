@@ -694,7 +694,14 @@ public final class CodexAppServer implements AutoCloseable, NativeBridge.Replies
                 TaskBroker.write(new File(directory, "done"), "control");
                 return;
             }
-            // New conversations follow the default connection; agy-owned ones never ask Codex.
+            // New conversations follow the engine switch, then the default connection; T3- and agy-owned ones never ask Codex.
+            JSONObject t3 = T3EngineManager.chatControl(request.getString("method"), request.optJSONObject("params"));
+            if (t3 != null) {
+                answer.put("ok", true).put("result", t3);
+                TaskBroker.write(new File(directory, "response.json"), answer.toString());
+                TaskBroker.write(new File(directory, "done"), "control");
+                return;
+            }
             JSONObject agy = AgyAcpChat.control(request.getString("method"), request.optJSONObject("params"));
             if (agy != null) {
                 answer.put("ok", true).put("result", agy);
@@ -843,6 +850,7 @@ public final class CodexAppServer implements AutoCloseable, NativeBridge.Replies
             System.err.println("thread/list without Codex: " + codexUnavailable.getClass().getSimpleName());
         }
         AgyAcpChat.restoreViews();
+        T3EngineManager.chatRestoreViews();
         AgentViews.index();
         JSONObject result = new JSONObject(TaskBroker.read(new File(AgentViews.ROOT, "threads.json")));
         SessionRemovalRuntime.filter(result);

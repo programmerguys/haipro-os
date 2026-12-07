@@ -27,6 +27,11 @@ public final class TaskBroker {
      */
     static final int AGY_LANE_WORKERS = 3, AGY_LANE_BACKGROUND = 2;
     static final ConversationLanes AGY_LANES = new ConversationLanes("agy-conversation-turn", AGY_LANE_WORKERS, AGY_LANE_BACKGROUND, WAKE::post);
+    /**
+     * Turns of conversations the phone's own T3 Engine owns ({@link T3EngineChat}), on lanes of their own so a
+     * long T3 run never holds an agy worker. Empty unless the engine switch was set to t3.
+     */
+    static final ConversationLanes T3_LANES = new ConversationLanes("t3-conversation-turn", 2, 1, WAKE::post);
     /** The scan loop's longest idle wait; task files other processes write are found within it. */
     static final long IDLE_SCAN_MS = 150;
 
@@ -276,6 +281,8 @@ public final class TaskBroker {
         // recoverInterrupted, so a turn the restart ends as failed still reaches `subagent` bindings.
         ProactiveEvents.install(new File(ROOT, "events"), TASKS, TaskBroker::notifyUser);
         HaiproControl.install(new File(ROOT, "haipro"));
+        // T3-owned conversations (engine switch `t3`): their chat side, asked first by the routing points.
+        T3EngineManager.chat = T3EngineChat.HOOK;
         // `sessions/*` is the single chat's conversation desk: these conversations stay out of sight and out of reach.
         HaiproControl.hideSessions(id -> SessionRemovalRuntime.pending(id) || MemoryGen.owns(id));
         // ...and its writes (create, send, stop, rename, archive, unarchive, delete) take the conversation list's own paths.
@@ -298,13 +305,18 @@ public final class TaskBroker {
             File[] dirs = TASKS.listFiles();
             if (dirs != null) {
                 Arrays.sort(dirs, Comparator.comparing(File::getName));
-                ConversationLanes.Scan scan = AGY_LANES.scan();
+                ConversationLanes.Scan scan = AGY_LANES.scan(), t3Scan = T3_LANES.scan();
                 for (File dir : dirs) {
                     if (!dir.isDirectory()
                             || !new File(dir, "ready").exists()
                             || new File(dir, "done").exists()) continue;
                     // Already on its lane: that lane stays busy, so its later turns wait without a re-read.
-                    if (AGY_LANES.running(dir.getName())) continue;
+                    if (AGY_LANES.running(dir.getName()) || T3_LANES.running(dir.getName())) continue;
+                    JSONObject t3 = T3EngineChat.turn(dir);
+                    if (t3 != null) {
+                        t3Scan.offer(t3.getString("conversationId"), dir.getName(), t3.has("eventWake"), () -> runT3(dir, t3));
+                        continue;
+                    }
                     JSONObject agy = agyTurn(dir);
                     if (agy != null) {
                         String thread = agy.getString("conversationId");
@@ -375,6 +387,18 @@ public final class TaskBroker {
         }
     }
 
+    /** One T3 Engine turn on its conversation's lane. */
+    private static void runT3(File dir, JSONObject r) {
+        try {
+            runOrFail(dir, () -> {
+                T3EngineChat.run(dir, r);
+                notifyUser(r.getString("id"));
+            });
+        } catch (Exception lost) {
+            System.err.println("t3 lane task not recorded: " + lost.getClass().getSimpleName());
+        }
+    }
+
     static boolean handlingControls;
 
     static void controls() throws Exception {
@@ -413,7 +437,12 @@ public final class TaskBroker {
             CodexAppServer.control(dir, r);
             return;
         }
-        // A conversation keeps the runtime it was created with: agy-owned chats never reach Codex.
+        // A conversation keeps the runtime it was created with: T3- and agy-owned chats never reach Codex.
+        if (r.has("conversationId") && T3EngineManager.ownedByT3(r.optString("conversationId"))) {
+            T3EngineChat.run(dir, r);
+            notifyUser(r.getString("id"));
+            return;
+        }
         if (r.has("conversationId")) {
             String owner;
             try { owner = NativeBridge.agySessions.runtime(r.optString("conversationId")); }

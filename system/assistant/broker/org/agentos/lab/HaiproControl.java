@@ -22,7 +22,8 @@ import org.json.JSONObject;
  * delete; see {@link SessionDirectory}),
  * `screen/*` (the Unified Screen Hub over this phone's background screen and opted-in Macs, see {@link ScreenHubManager}),
  * `inkboard/*` (the owner's step-by-step ink boards the HaiPro InkBoard app plays, see {@link InkboardStore}),
- * `daily/*` (HaiPro Daily: issues, feedback and sources, see {@link DailyStore}) and `brief/*` to it behind the
+ * `daily/*` (HaiPro Daily: issues, feedback and sources, see {@link DailyStore}), `engine/*` (which runtime new
+ * conversations start on, agy or the phone's own T3 Engine, see {@link T3EngineManager}) and `brief/*` to it behind the
  * `taku.root` scope, so an ordinary third-party app reaches none of it unless the user granted root access
  * in the App Permission Center.
  *
@@ -30,7 +31,8 @@ import org.json.JSONObject;
  * heartbeat), {@code remote.json} (dispatches and replay guard) and the root-written node config
  * {@code remote-nodes.json}, {@code pulse.json} (the owner's life pulse, `pulse/*`), {@code goals.json} (long-term
  * goals, `goals/*`), {@code assets.json} (facts, cards, places, the owner's profile) with {@code soul.md}
- * (the owner's persona for the assistant), {@code daily.json} (HaiPro Daily), {@code inkboards.json} (ink boards) and {@code connect/identity.json} (the Taku Connect device
+ * (the owner's persona for the assistant), {@code daily.json} (HaiPro Daily), {@code engine.json} with
+ * {@code t3-threads.json} (the engine switch and the T3-owned conversations), {@code inkboards.json} (ink boards) and {@code connect/identity.json} (the Taku Connect device
  * key and its registrations). A heartbeat timer checks the cron schedule every 15 seconds; a separate poll
  * timer pulls the event queues of nodes configured with {@code pollSeconds}, so network waits never delay
  * the heartbeat.
@@ -57,7 +59,8 @@ final class HaiproControl {
             "screen/list", "screen/snapshot", "screen/screenshot", "screen/click", "screen/type", "screen/press", "screen/scroll", "screen/launch",
             "pulse/get", "pulse/set",
             "goals/list", "goals/get", "goals/add", "goals/update", "goals/pause", "goals/resume", "goals/complete", "goals/delete",
-            "inkboard/list", "inkboard/get", "inkboard/check", "inkboard/save", "inkboard/archive", "inkboard/unarchive", "inkboard/delete");
+            "inkboard/list", "inkboard/get", "inkboard/check", "inkboard/save", "inkboard/archive", "inkboard/unarchive", "inkboard/delete",
+            "engine/status", "engine/set");
     static final int BRIEF_ITEMS = 10, BRIEF_CONTACTS = 5, BRIEF_CONTACT_DAYS = 30;
 
     private static volatile HaiproControl shared;
@@ -83,6 +86,8 @@ final class HaiproControl {
     volatile PulseStore pulse;
     /** The owner's long-term goals (`goals/*`, see {@link GoalStore}); null when unavailable. */
     volatile GoalStore goals;
+    /** The engine switch and T3-owned conversations (`engine/*`, see {@link T3EngineManager}); null when unavailable. */
+    volatile T3EngineManager engine;
     private final RemoteNodeBridge.Publisher publisher;
     private final ZoneId zone;
 
@@ -129,6 +134,10 @@ final class HaiproControl {
             catch (Exception unavailable) { System.err.println("HaiPro pulse unavailable: " + unavailable.getMessage()); }
             try { shared.goals = new GoalStore(new HaiproStateFile(directory, "goals", GoalStore.VERSION), System::currentTimeMillis); }
             catch (Exception unavailable) { System.err.println("HaiPro goals unavailable: " + unavailable.getMessage()); }
+            try {
+                shared.attachEngine(new T3EngineManager(new HaiproStateFile(directory, "engine", T3EngineManager.VERSION),
+                        new HaiproStateFile(directory, "t3-threads", T3EngineManager.VERSION), null, System::currentTimeMillis));
+            } catch (Exception unavailable) { System.err.println("HaiPro engine switch unavailable: " + unavailable.getMessage()); }
             try { shared.attachInkboards(new InkboardStore(new HaiproStateFile(directory, "inkboards", InkboardStore.VERSION), System::currentTimeMillis)); }
             catch (Exception unavailable) { System.err.println("HaiPro ink boards unavailable: " + unavailable.getMessage()); }
             try {
@@ -203,6 +212,11 @@ final class HaiproControl {
     void attachScreens(ScreenHubManager hub) { screens = hub; }
 
     void attachDaily(DailyStore store) { daily = store; }
+    /** Also makes [manager] the one the conversation routing points ask ({@link T3EngineManager#shared()}). */
+    void attachEngine(T3EngineManager manager) {
+        engine = manager;
+        T3EngineManager.install(manager);
+    }
     void attachInkboards(InkboardStore store) { inkboards = store; }
 
     /** The device's background-screen driver for `screen/*` target `local:bg`; called by TaskBroker. */
@@ -329,6 +343,11 @@ final class HaiproControl {
             DailyStore store = daily;
             if (store == null) throw new IllegalStateException("DAILY_UNAVAILABLE");
             return store.control(action, spec);
+        }
+        if (action.startsWith("engine/")) {
+            T3EngineManager manager = engine;
+            if (manager == null) throw new IllegalStateException("ENGINE_UNAVAILABLE");
+            return manager.control(action, spec);
         }
         if (action.startsWith("pulse/")) {
             PulseStore store = pulse;

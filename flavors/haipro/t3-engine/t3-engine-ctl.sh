@@ -80,7 +80,8 @@ if [ "${1:-}" = __bootstrap ]; then
     chmod 644 "$root/tmp/android-ca.pem"
     sed -i -e 's|http://ports.ubuntu.com|https://ports.ubuntu.com|g' -e 's/^Components:.*/Components: main/' "$root"/etc/apt/sources.list.d/ubuntu.sources
     inside apt-get -o Acquire::Languages=none -o Acquire::https::CaInfo=/tmp/android-ca.pem update
-    inside apt-get -o Acquire::https::CaInfo=/tmp/android-ca.pem install -y --no-install-recommends ca-certificates curl sqlite3
+    # python3-minimal runs the HaiPro Local MCP server (mcp/haipro_local_mcp.py) inside the root.
+    inside apt-get -o Acquire::https::CaInfo=/tmp/android-ca.pem install -y --no-install-recommends ca-certificates curl sqlite3 python3-minimal
     inside apt-get clean
     exit
 fi
@@ -99,15 +100,38 @@ if [ "${1:-}" = __serve ]; then
         /opt/t3/t3 serve --host 127.0.0.1 --port 13774 --no-lan
 fi
 
-exec 9>"$base/control.lock"
-flock -x 9 9>&9
-
 instance() {
     [ -f "$base/instance" ] &&
         read -r pid namespace boot < "$base/instance" &&
         [ "$boot" = "$(cat /proc/sys/kernel/random/boot_id)" ] &&
         [ "$namespace" != "$(readlink /proc/self/ns/mnt)" ]
 }
+
+# Run one program inside the running server's mount namespace and root, with the server's home.
+# Arguments stay an argv list end to end; nothing here is evaluated by a shell.
+in_server() {
+    root=$base/$(cat "$base/current")
+    instance && [ "$(readlink "/proc/$pid/ns/mnt" 2>/dev/null)" = "$namespace" ] || die "T3 is not running"
+    exec "$root/lib/ld-linux-aarch64.so.1" --library-path "$root/lib/aarch64-linux-gnu" \
+        "$root/usr/bin/nsenter" -t "$pid" -m --root --wd="/proc/$pid/root" -- \
+        /usr/bin/env -i HOME=/t3-home PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 "$@"
+}
+
+# The Broker's T3 Engine adapter and the MCP registration run here, without the control lock: they
+# only read the instance record, so a long `thread show` poll never blocks start or stop.
+case "${1:-}" in
+    cli)
+        shift
+        case "${1:-}" in thread|project) ;; *) die "Usage: $self cli {thread|project} ..." ;; esac
+        in_server /opt/t3/t3 "$@" ;;
+    mcp-register)
+        shift
+        in_server /usr/bin/python3 /t3-home/.haipro/mcp/register_mcp.py --home /t3-home \
+            --server /t3-home/.haipro/mcp/haipro_local_mcp.py "$@" ;;
+esac
+
+exec 9>"$base/control.lock"
+flock -x 9 9>&9
 
 members() {
     # procfs PID paths contain no spaces or newlines. Batch symlink reads.
@@ -209,5 +233,5 @@ case "${1:-}" in
             printf 'statev2.sqlite: %s\n' "$result"
             [ "$result" = ok ]
         fi ;;
-    *) die "Usage: $self {start|stop|restart|status|health}" ;;
+    *) die "Usage: $self {start|stop|restart|status|health|cli|mcp-register}" ;;
 esac
