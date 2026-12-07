@@ -46,8 +46,11 @@ import {useRemoteTasks} from '../hooks/useRemoteTasks';
 import {useExternalSessions} from '../hooks/useExternalSessions';
 import {hasTrace, turnPresentation} from '../model/taskTrace';
 import {addChatBack, type ChatBackControls} from '../chat/chatBack';
-import {TakuBotAvatar, type TakuBotState} from '../chat/TakuBotAvatar';
-import {AVATAR_BUBBLE_ROOM, AvatarBubble, useAvatarMood} from '../chat/AvatarBubble';
+import {type TakuBotState} from '../chat/TakuBotAvatar';
+import {useAvatarMood} from '../chat/AvatarBubble';
+import {projectsTextFor} from '../i18n/projects';
+import {TakuHeaderFace} from '../chat/TakuHeaderFace';
+import {AllTasksSheet, TaskListGlyph} from '../chat/AllTasksSheet';
 import {avatarLanguage, avatarLineText, takuFace} from '../chat/avatarExpression';
 import {takuBotState} from '../chat/takuBotState';
 import {PanelContextChip, PanelEditPrompt, usePanelTitle} from '../chat/PanelEditing';
@@ -55,7 +58,7 @@ import {TOP_STRIP_HEIGHT, TopTaskStrip, useClock} from '../chat/TopTaskStrip';
 import {TaskRunSheet} from '../chat/TaskRunSheet';
 import {projectsStore, useProjects, useProjectTasks} from '../hooks/useProjects';
 import {useTaskRun} from '../hooks/useTaskRun';
-import {projectConversations, stripTasks, type PhoneTask, type ProjectSummary, type StripTask} from '../model/projects';
+import {activeStripTasks, projectConversations, STRIP_LIMIT, stripTasks, type PhoneTask, type ProjectSummary, type StripTask} from '../model/projects';
 import {pendingSessions} from '../model/externalSessions';
 import {SentImage} from '../chat/SentImage';
 import {ProposalCard} from '../chat/ProposalCard';
@@ -827,11 +830,12 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   // The Tasks of the conversation on screen, in the compact row under the title: TAKU's own (phone Tasks of no project,
   // the computers' runs, imported conversations, Tasks of no project) or the open project's. No Task, no row.
   const stripClock = useClock(visible, undefined, 60_000);
-  const stripList: StripTask[] = (() => {
+  // Every Task of the page (the All Tasks sheet, newest first) and the open ones among them (the strip).
+  const allTaskList: StripTask[] = (() => {
     if (live.active || !stripPage) return [];
     const now = stripClock;
     if (!isMainChat) return activeProject && !activeProject.local
-      ? stripTasks({project: projectTasks, delegations: remoteTasks.delegations, roster: remoteTasks.roster, restrict: true}, now) : [];
+      ? stripTasks({project: projectTasks, delegations: remoteTasks.delegations, roster: remoteTasks.roster, restrict: true}, now, 'all') : [];
     const phone: PhoneTask[] = stripThreads.slice(0, STRIP_TASKS * 3).map(thread => {
       const status = tasks.board.states[thread.id]?.status ?? (thread.working ? 'inProgress' : undefined);
       const at = thread.activityAt || (thread.updatedAt < 100_000_000_000 ? thread.updatedAt * 1000 : thread.updatedAt);
@@ -839,21 +843,34 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     });
     const imported = pendingSessions(importedSessions.sessions, remoteTasks.delegations, importedSessions.adoptedHere);
     return stripTasks({...(projectsState.supported ? {project: projectTasks} : {}), delegations: remoteTasks.delegations, phone, imported,
-      roster: remoteTasks.roster}, now);
+      roster: remoteTasks.roster}, now, 'all');
   })();
+  // The strip shows open work only (running, queued, waiting on the owner); finished Tasks are in the All Tasks sheet.
+  const stripList: StripTask[] = activeStripTasks(allTaskList).slice(0, STRIP_LIMIT);
   const stripShown = stripList.length > 0;
   // A capsule pulls the Task's run up from the bottom; the conversation stays. The sheet belongs to the conversation it
   // was opened in, and its live status replaces the capsule's once read.
   const [openRun, setOpenRun] = useState<{task: StripTask; threadId: string} | null>(null);
   const runTask = openRun?.threadId === props.draftSessionId ? openRun.task : null;
   const run = useTaskRun(runTask, language);
-  const sheetTask = runTask ? {...(stripList.find(task => task.id === runTask.id) ?? runTask), status: run.snapshot.status} : null;
-  const closeRun = useCallback(() => setOpenRun(null), []);
+  const sheetTask = runTask ? {...(allTaskList.find(task => task.id === runTask.id) ?? runTask), status: run.snapshot.status} : null;
+  const closeRun = useCallback(() => setOpenRun(null), [setOpenRun]);
   useEffect(() => {
     if (!runTask) return;
     const back = BackHandler.addEventListener('hardwareBackPress', () => { closeRun(); return true; });
     return () => back.remove();
   }, [runTask, closeRun]);
+  // The title row's list button pulls up every Task of the page; a row there opens its run sheet over it, and the list
+  // comes back when the run sheet is put away (Back: the run sheet's handler, registered later, answers first).
+  const tasksButton = stripPage && !live.active;
+  const [allTasksFor, setAllTasksFor] = useState<string | null>(null);
+  const allTasksOpen = tasksButton && allTasksFor === props.draftSessionId;
+  const closeAllTasks = useCallback(() => setAllTasksFor(null), []);
+  useEffect(() => {
+    if (!allTasksOpen) return;
+    const back = BackHandler.addEventListener('hardwareBackPress', () => { closeAllTasks(); return true; });
+    return () => back.remove();
+  }, [allTasksOpen, closeAllTasks]);
   // Proposals show on the page of the conversation they would wake; TAKU's own page gathers them all.
   const proposals = useMemo(() => live.active ? [] : proposalsFor(proactive.board.views, {threadId: sessionId, main: isMainChat}),
     [live.active, proactive.board.views, sessionId, isMainChat]);
@@ -873,14 +890,12 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   };
   // Where the conversation starts: under the title row, and under the Task row when it shows.
   const contentTop = headerBottom + (stripShown ? TOP_STRIP_HEIGHT : 0);
-  // TAKU's first-person line under its face speaks the conversation's language, before the phone's.
-  // While it shows, the conversation starts below it, so its words never sit on a message.
+  // TAKU's words speak the conversation's language, before the phone's: the full sentence in the sidebar, a word or
+  // two beside its face in the title row (TakuHeaderFace), which takes no row of its own.
   const bubbleLanguage = avatarLanguage(blocks, language);
   const takuLine = avatarLineText(takuMood, bubbleLanguage);
-  const bubbleShown = onMainPage && !banner && !!takuLine;
-  const bubbleRoom = bubbleShown ? AVATAR_BUBBLE_ROOM : 0;
   // The conversation starts under the banner at whatever height it has, never beneath it.
-  const listTopPadding = contentTop + (banner ? Math.max(errorHeight, 56) : bubbleRoom);
+  const listTopPadding = contentTop + (banner ? Math.max(errorHeight, 56) : 0);
   // Layout effects run before the passive effect that binds a sent message and before its rAF re-pin.
   useLayoutEffect(() => { pinGeometry.current = {blocks: rows, topPadding: listTopPadding}; }, [rows, listTopPadding]);
   const pinnedTurn = useMemo(() => findPinnedTurn(rows, scrollState.anchor), [rows, scrollState.anchor]);
@@ -903,7 +918,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       if (scrollStateRef.current.mode === 'pinned' && !scrollIntent.current.byUser) applyScrollEffect('toPinAnimated');
     });
   }, [scrollState.pendingSend, visibleBlocks, dispatchScroll, applyScrollEffect]);
-  // The Task row, avatar bubble, or error banner appearing moves the conversation by its height, as older rows
+  // The Task row or error banner appearing moves the conversation by its height, as older rows
   // joining the window do: the list's maintainVisibleContentPosition moves with it, so the line under
   // the reader's eyes stays put. (Following re-applies the end; a pinned turn re-aligns by itself.)
   // The title row names where the user is: TAKU, or the open Task ("New task" until the runtime names it, side task 1725:5703).
@@ -1213,11 +1228,11 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     {shouldShowLiveLight(live.active) && <VoiceEffect kind="light" target="live" level={liveLevel}
       style={liveLightStyle(dimensions.width)}/>}
     {/* The conversation runs under the title row and the composer; both edges blur and fade. Under
-        the Task row and TAKU's bubble it is gone by their lower edge, so a message never shows through them.
+        the Task row it is gone by its lower edge, so a message never shows through it.
         Both backgrounds use the same bands: the light one's (full only at the screen's very top,
         σ 12) left text legible under the title (it read as no blur at all). */}
-    <EdgeBlur style={StyleSheet.absoluteFill} topSharp={contentTop + bubbleRoom + (stripShown || bubbleShown ? 12 : 0)}
-      topFull={stripShown || bubbleShown ? contentTop + bubbleRoom - 8 : insets.top}
+    <EdgeBlur style={StyleSheet.absoluteFill} topSharp={contentTop + (stripShown ? 12 : 0)}
+      topFull={stripShown ? contentTop - 8 : insets.top}
       bottomSharp={composerTop} bottomFull={hostHeight - space.bottom}
       sigma={chatBlur.chromeSigma} fade uniformSigma={replyMenu ? chatBlur.menuSigma : 0}
       glass={voice ? null : attachOpen && attachFrame ? {...attachFrame, radius: ATTACH_MENU_RADIUS, sigma: chatBlur.glassSigma}
@@ -1338,24 +1353,34 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     {/* Glass title row ("Single Chat Flow" 1-0 / side task 1725:5516): the sidebar menu on TAKU and on a Task alike (TAKU is the sidebar's first row), centred title, collapse to the island. */}
     <View style={[styles.header, {top: insets.top}]} pointerEvents="box-none">
       {/* On TAKU the title is Taku Bot's face (1725:3040) at the 40 dp of the title row's buttons, without
-          a status disc; its eyes look down at the work while TAKU runs. A Task and Live Talk keep their words. */}
+          a status disc; its eyes look at the work while TAKU runs, a small prop (a book, a pen, a `>_`) shows what
+          the work is, and a word or two floats beside it, left or right, in the gap before the buttons (no row of
+          its own; hidden under an error banner). A Task and Live Talk keep their words. */}
       {isMainChat && !live.active
         ? <View testID="chat-title" accessible accessibilityRole="header" accessibilityLabel={pageTitle} style={styles.titleAvatar} pointerEvents="none">
-          <TakuBotAvatar state={mainBotState} expression={takuMood.expression} size={40} badge={false}/>
+          <TakuHeaderFace state={mainBotState} mood={banner ? {expression: takuMood.expression} : takuMood} language={bubbleLanguage}
+            screenWidth={dimensions.width} side={chatMetrics.side} rightButtons={tasksButton ? 2 : 1} fontScale={dimensions.fontScale}/>
         </View>
-        : <Text testID="chat-title" accessibilityRole="header" numberOfLines={1} style={[chatType.bodyXlMedium(containsChinese(pageTitle)), styles.title]}>{pageTitle}</Text>}
+        : <Text testID="chat-title" accessibilityRole="header" numberOfLines={1}
+          style={[chatType.bodyXlMedium(containsChinese(pageTitle)), styles.title, tasksButton && styles.titleWide]}>{pageTitle}</Text>}
       <Pressable testID={backToTaku ? 'return-main-chat' : 'open-history'} accessibilityRole="button"
         accessibilityLabel={ct(backToTaku ? 'backToTaku' : 'openMenu')} accessibilityState={backToTaku ? undefined : {expanded: sidebarOpen}}
         onPress={backToTaku ? () => { setOpenedFromTaku(null); selectMainChat(); } : openSidebar} hitSlop={4}
         style={({pressed}) => [styles.headerButton, pressed && styles.headerButtonPressed]}>
         <GlassRim radius={20}/><ChromeIcon name={backToTaku ? 'chevron' : 'burgerTitle'} size={18}/>
       </Pressable>
-      <Pressable testID="collapse-chat" accessibilityRole="button" accessibilityLabel={ct('collapseToIsland')} onPress={collapseChat} hitSlop={4}
-        style={({pressed}) => [styles.headerButton, pressed && styles.headerButtonPressed]}><GlassRim radius={20}/><ChromeIcon name="collapse" size={18}/></Pressable>
+      <View style={styles.headerTrailing} pointerEvents="box-none">
+        {/* Every Task of this page, open and finished, in a sheet from the bottom; a breathing dot while any runs. */}
+        {tasksButton && <Pressable testID="open-all-tasks" accessibilityRole="button" accessibilityLabel={projectsTextFor(language).allTasks}
+          accessibilityState={{expanded: allTasksOpen}} hitSlop={4}
+          onPress={() => { Keyboard.dismiss(); setAllTasksFor(props.draftSessionId); }}
+          style={({pressed}) => [styles.headerButton, pressed && styles.headerButtonPressed]}>
+          <GlassRim radius={20}/><TaskListGlyph running={stripShown}/>
+        </Pressable>}
+        <Pressable testID="collapse-chat" accessibilityRole="button" accessibilityLabel={ct('collapseToIsland')} onPress={collapseChat} hitSlop={4}
+          style={({pressed}) => [styles.headerButton, pressed && styles.headerButtonPressed]}><GlassRim radius={20}/><ChromeIcon name="collapse" size={18}/></Pressable>
+      </View>
     </View>
-    {/* TAKU says what it is doing just under its face, on a solid capsule clear of the title-row buttons, the Task strip,
-        the error bar and the conversation (which starts below it); it takes no touches. */}
-    {onMainPage && !banner && <AvatarBubble mood={takuMood} language={bubbleLanguage} top={contentTop}/>}
     {/* A capsule enters its Task's conversation in one tap; the chevron leads back to TAKU. */}
     {stripShown && <TopTaskStrip language={language} top={headerBottom} tasks={stripList}
       onOpen={task => { Keyboard.dismiss(); setOpenRun({task, threadId: props.draftSessionId}); }}/>}
@@ -1451,6 +1476,10 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       renderMarkdown={props.renderMarkdown} onClose={closeReplyMenu} onQuote={quoteItem} onPin={pinToPanels}/>}
     </Animated.View>
     </View>
+    {/* A row opens its run sheet in the list's place; closing the run (or Back) returns to the list. */}
+    {allTasksOpen && !sheetTask && <AllTasksSheet tasks={allTaskList} language={language} hostHeight={hostHeight}
+      bottomInset={keyboardVisible ? space.bottom : insets.bottom} onClose={closeAllTasks}
+      onOpen={task => { Keyboard.dismiss(); setOpenRun({task, threadId: props.draftSessionId}); }}/>}
     {sheetTask && <TaskRunSheet task={sheetTask} view={run.snapshot.view} language={language} hostHeight={hostHeight}
       bottomInset={keyboardVisible ? space.bottom : insets.bottom} loading={run.snapshot.loading} failed={run.snapshot.failed} canSteer={run.snapshot.canSteer}
       onSteer={text => run.feed ? run.feed.steer(text) : Promise.reject(Object.assign(new Error('STEER_UNSUPPORTED'), {code: 'STEER_UNSUPPORTED'}))}
@@ -1502,6 +1531,9 @@ const styles = themedStyles(() => StyleSheet.create({
   headerButton: {width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', backgroundColor: chatColors.glass},
   headerButtonPressed: {opacity: 0.7}, pressed: {backgroundColor: chatColors.fillControl},
   title: {position: 'absolute', left: 64, right: 64, textAlign: 'center', color: chatColors.textPrimary},
+  // With the All Tasks button beside Collapse, the centred title keeps clear of both on each side.
+  titleWide: {left: 112, right: 112},
+  headerTrailing: {flexDirection: 'row', alignItems: 'center', gap: 8},
   // Two 7.5 × 15 dp Main/Surface/Default pills, 5 dp apart, centred in the row.
   titleAvatar: {position: 'absolute', left: 0, right: 0, alignItems: 'center'},
   modalHeader: {minHeight: 56, paddingLeft: layout.gutter, paddingRight: 4, flexDirection: 'row', alignItems: 'center', borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border},

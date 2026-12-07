@@ -288,7 +288,7 @@ const activity = (task: StripTask): number => Math.max(task.startedAtMs, task.en
 export function stripTasks(sources: {project?: readonly ProjectTaskSummary[]; delegations?: readonly Delegation[]; phone?: readonly PhoneTask[];
   imported?: readonly ExternalSession[]; roster?: readonly Computer[];
   /** A project's page: of the delegated runs only those the project lists (their live status replaces the record's). */
-  restrict?: boolean}, now: number): StripTask[] {
+  restrict?: boolean}, now: number, scope: 'strip' | 'all' = 'strip'): StripTask[] {
   const roster = sources.roster ?? [];
   const byId = new Map<string, StripTask>();
   for (const task of sources.project ?? []) byId.set(task.id, stripFromProjectTask(task, roster));
@@ -305,11 +305,24 @@ export function stripTasks(sources: {project?: readonly ProjectTaskSummary[]; de
     const task = stripFromImported(session, roster);
     if (!byId.has(task.id)) byId.set(task.id, task);
   }
+  if (scope === 'all') return allTasksOrder([...byId.values()]).slice(0, ALL_TASKS_LIMIT);
   return [...byId.values()]
     .filter(task => stripOpen(task) || now - activity(task) <= RECENT_MS)
     .sort((a, b) => Number(stripOpen(b)) - Number(stripOpen(a)) || activity(b) - activity(a))
     .slice(0, STRIP_LIMIT);
 }
+
+/** The All Tasks sheet lists this many at most. */
+export const ALL_TASKS_LIMIT = 200;
+
+/** The All Tasks sheet's order: newest activity first, open or finished alike (the strip puts open work first). */
+export const allTasksOrder = (tasks: readonly StripTask[]): StripTask[] => [...tasks].sort((a, b) => activity(b) - activity(a));
+
+/**
+ * The capsules the top strip shows: open work only (running or queued, or waiting on the owner). A finished, failed or
+ * stopped Task never stays up there; it is in the All Tasks sheet behind the title row's list button.
+ */
+export const activeStripTasks = (tasks: readonly StripTask[]): StripTask[] => tasks.filter(stripOpen);
 
 /** How long a capsule's work has run: its own measure, or from its start to its end (or now). */
 export function stripDuration(task: StripTask, now: number): number {

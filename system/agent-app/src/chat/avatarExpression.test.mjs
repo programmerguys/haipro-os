@@ -318,9 +318,9 @@ test('language: the bubble speaks the conversation’s language before the phone
   assert.equal(avatarLanguage([], 'en'), 'en');
 });
 
-test('bubble: a solid themed capsule above the conversation, which starts below it', async () => {
+test('bubble: a solid themed capsule beside the face in the title row, taking no row of its own', async () => {
   const {readFile} = await import('node:fs/promises');
-  const bubble = await readFile(new URL('./AvatarBubble.tsx', import.meta.url), 'utf8');
+  const bubble = await readFile(new URL('./TakuHeaderFace.tsx', import.meta.url), 'utf8');
   const theme = await readFile(new URL('./chatTheme.ts', import.meta.url), 'utf8');
   const screen = await readFile(new URL('../components/AgentChatScreen.tsx', import.meta.url), 'utf8');
   // Its fill is the dedicated solid token, never the translucent glass, with a hairline edge and a layer above the list.
@@ -331,12 +331,9 @@ test('bubble: a solid themed capsule above the conversation, which starts below 
   const fills = [...theme.matchAll(/avatarBubble: '([^']+)'/g)].map(match => match[1]);
   assert.deepEqual(fills, ['#262626', '#FFFFFF'], 'dark and light each have an opaque fill');
   for (const fill of fills) assert.match(fill, /^#[0-9A-F]{6}$/i, `${fill} is opaque`);
-  // The conversation reserves the bubble's room while it shows, and the bubble speaks the chat's language.
-  assert.match(screen, /listTopPadding = contentTop \+ \(banner \? Math\.max\(errorHeight, 56\) : bubbleRoom\)/);
-  assert.match(screen, /bubbleRoom = bubbleShown \? AVATAR_BUBBLE_ROOM : 0/);
+  // The line lives beside the face, so the conversation no longer starts lower for it; it speaks the chat's language.
+  assert.match(screen, /listTopPadding = contentTop \+ \(banner \? Math\.max\(errorHeight, 56\) : 0\)/);
+  assert.doesNotMatch(screen, /AVATAR_BUBBLE_ROOM|bubbleRoom|<AvatarBubble\b/);
   assert.match(screen, /avatarLanguage\(blocks, language\)/);
-  assert.match(screen, /<AvatarBubble mood=\{takuMood\} language=\{bubbleLanguage\}/);
-  const room = Number(/AVATAR_BUBBLE_GAP = (\d+)/.exec(bubble)[1]) + Number(/AVATAR_BUBBLE_HEIGHT = (\d+)/.exec(bubble)[1]);
-  assert.match(bubble, /AVATAR_BUBBLE_ROOM = AVATAR_BUBBLE_GAP \+ AVATAR_BUBBLE_HEIGHT \+ \d+/);
-  assert.ok(room >= 30, 'the room covers the gap and the capsule');
+  assert.match(screen, /<TakuHeaderFace state=\{mainBotState\} mood=\{banner \? \{expression: takuMood\.expression\} : takuMood\} language=\{bubbleLanguage\}/);
 });
