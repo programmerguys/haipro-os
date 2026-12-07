@@ -314,6 +314,10 @@ public final class HaiproDelegateTest {
         JSONObject failed = control.control(new JSONObject().put("action", "delegate/list").put("status", "start_failed"));
         check(failed.getInt("total") == 4 && failed.getJSONArray("tasks").getJSONObject(0).optString("error").startsWith("REMOTE_CALL_MISMATCH"),
                 "Refused starts are kept as start_failed with the machine's error");
+        JSONObject failedRow = failed.getJSONArray("tasks").getJSONObject(0);
+        check(failedRow.getString("status").equals("failed") && failedRow.getBoolean("startFailed") && failedRow.getString("promptPreview").equals("Make CI green")
+                && failedRow.isNull("conversationId") && failedRow.isNull("projectId") && failedRow.getLong("createdAtMs") == clock.get(),
+                "A refused start lists as a failed timeline card (startFailed) with its prompt preview");
 
         // ---- A real start: default node, returns at once, arms the Single Chat wait.
         JSONObject started = control.control(new JSONObject(base.toString()).put("cwd", WORK + "/app").put("notifyThreadId", A).put("timeoutSec", 600));
@@ -347,6 +351,7 @@ public final class HaiproDelegateTest {
         JSONObject listed = control.control(new JSONObject().put("action", "delegate/list").put("status", "running"));
         check(listed.getInt("running") == 2 && listed.getJSONArray("tasks").getJSONObject(0).getString("taskId").equals(onAir), "delegate/list newest first");
         check(control.control(new JSONObject().put("action", "delegate/list").put("nodeId", "mac-mini").put("status", "running")).getInt("total") == 1, "List filters by node");
+        timelineCards(listed.getJSONArray("tasks"), first, onAir);
         rejects("DELEGATE_NOT_FOUND", () -> control.control(new JSONObject().put("action", "delegate/status").put("taskId", "dg_ffffffffffffffffffffffff")));
         rejects("DELEGATE_ID_INVALID", () -> control.control(new JSONObject().put("action", "delegate/status").put("taskId", "rt_1")));
         rejects("DELEGATE_STATUS_INVALID", () -> control.control(new JSONObject().put("action", "delegate/list").put("status", "weird")));
@@ -443,12 +448,19 @@ public final class HaiproDelegateTest {
         check(RemoteDelegateManager.duration(59_000).equals("59s") && RemoteDelegateManager.duration(3_725_000).equals("1h 2m"), "Durations read naturally");
         // v2.0 (Projects): the work-order sheet renders the initial prompt, so the owner-only record keeps it, clipped to
         // MAX_STORED_PROMPT and shed first from old closed records (RemoteDelegateManager.shed); lists never carry it.
-        check(store.saved.toString().contains("Make CI green") && !restarted.list(new JSONObject()).toString().contains("Make CI green"),
-                "The initial prompt is kept for the work-order sheet, never in lists");
+        JSONArray afterRestart = restarted.list(new JSONObject()).getJSONArray("tasks");
+        boolean small = true;
+        for (int i = 0; i < afterRestart.length(); i++) {
+            JSONObject row = afterRestart.getJSONObject(i);
+            small &= !row.has("prompt") && !row.has("steers") && row.getString("promptPreview").length() <= RemoteDelegateManager.MAX_PROMPT_PREVIEW;
+        }
+        check(store.saved.toString().contains("Make CI green") && small,
+                "The initial prompt is kept for the work-order sheet; lists carry only its ≤240-character preview");
         modelsAndBackends(control, manager, mini, air, bus, store);
         capabilities(control, mini, air);
         multiTurnAndWakeup(control, manager, mini, bus, store);
         adopt(control, manager, mini);
+        promptPreviews(control, manager, store);
         System.out.println("HaiproDelegateTest passed (" + checks + " checks)");
     }
 
@@ -875,6 +887,58 @@ public final class HaiproDelegateTest {
         check(sent.getInt("turn") == 2 && sent.getString("status").equals("running") && sent.getBoolean("adopted"), "delegate/send continues the adopted run");
         mini.finish(id, "completed", "shipped");
         poll(control);
+    }
+
+    /**
+     * The chat timeline card contract on {@code delegate/list} rows (the owner-only gateway's {@code delegates list}):
+     * enough to place each delegation in its conversation's timeline and draw it without another call.
+     */
+    static void timelineCards(JSONArray rows, String onMini, String onAir) throws Exception {
+        JSONObject mini = null, air = null;
+        for (int i = 0; i < rows.length(); i++) {
+            JSONObject row = rows.getJSONObject(i);
+            if (row.getString("taskId").equals(onMini)) mini = row;
+            if (row.getString("taskId").equals(onAir)) air = row;
+        }
+        check(mini != null && air != null, "Both running delegations are listed");
+        check(mini.getString("title").equals("Fix the flaky test") && mini.getString("promptPreview").equals("Make CI green") && !mini.has("prompt")
+                && mini.getString("nodeId").equals("mac-mini") && mini.getString("nodeLabel").equals("Mac mini") && mini.getInt("nodeIndex") == 2
+                && mini.getString("provider").equals("claude") && mini.getString("status").equals("running") && mini.getInt("turnCount") == 1,
+                "List row: title, prompt preview, node (label and stable 1-based index), provider, status, turns");
+        check(mini.isNull("projectId") && mini.getString("conversationId").equals(A), "List row: Single Chat run placed in the conversation it notifies");
+        check(mini.getLong("createdAtMs") > 0 && mini.getLong("createdAtMs") < air.getLong("createdAtMs") + 1
+                && mini.getLong("updatedAtMs") >= mini.getLong("createdAtMs") && mini.getLong("durationMs") == 65_000 && mini.has("summary"),
+                "List row: creation and update times for the timeline, live duration");
+        check(air.getString("nodeId").equals("macbook-air") && air.getString("nodeLabel").equals("MacBook Air") && air.getInt("nodeIndex") == 1
+                && air.getString("provider").equals("codex") && air.getString("model").equals("gpt-x") && air.getString("conversationId").equals(A),
+                "List row: the MacBook Air run with its provider and model");
+    }
+
+    /** promptPreview: stored at creation (survives shedding the prompt), ≤240 characters, never splits a surrogate pair. */
+    static void promptPreviews(HaiproControl control, RemoteDelegateManager manager, Memory store) throws Exception {
+        check(RemoteDelegateManager.promptPreview("  short  ").equals("short") && RemoteDelegateManager.promptPreview(null).isEmpty(), "Short previews are the trimmed prompt");
+        String exact = "x".repeat(240), cut = RemoteDelegateManager.promptPreview("y".repeat(500));
+        check(RemoteDelegateManager.promptPreview(exact).equals(exact) && cut.length() == 240 && cut.endsWith("\u2026"), "Long prompts are cut to 240 with an ellipsis");
+        String emoji = RemoteDelegateManager.promptPreview("a".repeat(238) + "\uD83D\uDE00" + "tail");
+        check(emoji.length() <= 240 && !Character.isHighSurrogate(emoji.charAt(emoji.length() - 2)), "A preview never splits an emoji");
+        String prompt = "Refactor the sync layer. ".repeat(40);
+        JSONObject started = control.control(new JSONObject().put("action", "delegate/start").put("title", "Long brief").put("prompt", prompt)
+                .put("provider", "claude").put("backend", "native").put("nodeId", "mac-mini"));
+        String id = started.getString("taskId");
+        JSONObject row = null;
+        JSONArray rows = control.control(new JSONObject().put("action", "delegate/list").put("limit", 100)).getJSONArray("tasks");
+        for (int i = 0; i < rows.length(); i++) if (rows.getJSONObject(i).getString("taskId").equals(id)) row = rows.getJSONObject(i);
+        check(row != null && row.getString("promptPreview").length() <= 240 && row.getString("promptPreview").startsWith("Refactor the sync layer.")
+                && row.getString("promptPreview").equals(task(manager, id).getString("promptPreview")) && row.isNull("conversationId")
+                && row.isNull("projectId") && !row.toString().contains(prompt.substring(0, 300)),
+                "A delegation without notifyThreadId or projectId lists for Single Chat with a stored ≤240 preview");
+        // Old closed records shed their full prompt; the preview stays.
+        JSONObject big = new JSONObject().put("tasks", new JSONObject().put("dg_00000000", new JSONObject().put("taskId", "dg_00000000")
+                .put("status", "completed").put("prompt", "z".repeat(3 * 1024 * 1024)).put("promptPreview", "z…")));
+        RemoteDelegateManager.shed(big);
+        JSONObject shedRow = big.getJSONObject("tasks").getJSONObject("dg_00000000");
+        check(!shedRow.has("prompt") && shedRow.getBoolean("detailShed") && shedRow.getString("promptPreview").equals("z…"),
+                "Shedding an old record's prompt keeps its preview");
     }
 
     /** What TaskBroker does with a wake: create its job, run it, mark it finished (the conversation is free again). */

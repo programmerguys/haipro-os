@@ -306,6 +306,12 @@ public final class HaiproProjectsTest {
         check(steerAt >= 0 && steerAt == firstTurnTwo - 1, "A full replay places the steer before turn 2 too");
         JSONObject listedRow = control.control(new JSONObject().put("action", "delegate/list")).getJSONArray("tasks").getJSONObject(0);
         check(!listedRow.has("prompt") && !listedRow.has("steers"), "delegate/list stays small (no prompt or steers)");
+        JSONObject projectRow = null;
+        JSONArray listedRows = control.control(new JSONObject().put("action", "delegate/list").put("limit", 100)).getJSONArray("tasks");
+        for (int i = 0; i < listedRows.length(); i++) if (listedRows.getJSONObject(i).getString("taskId").equals(id)) projectRow = listedRows.getJSONObject(i);
+        check(projectRow != null && projectRow.getString("projectId").equals(pid) && projectRow.getString("conversationId").equals(conv)
+                && projectRow.getString("promptPreview").equals("Make the login test pass") && projectRow.getInt("turnCount") == 2
+                && projectRow.getLong("createdAtMs") == startedAt, "delegate/list places a project's run in the project's conversation");
 
         // ---- send with projectId null files the run back under Single Chat; its next end wakes Single Chat.
         clock.addAndGet(10_000);

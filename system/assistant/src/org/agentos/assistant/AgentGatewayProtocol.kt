@@ -83,6 +83,13 @@ internal class AgentGatewayProtocol private constructor() {
          * native run with the owner's new message (`adopt`: `delegate/adopt`) and keep talking to a native run
          * (`send`: `delegate/send`). Starting fresh work, cleaning up and capability discovery stay with the Agent
          * interface. The gateway action is owner-only (`AgentGatewayProvider`).
+         *
+         * `list` rows are what the chat draws one timeline card per delegation from (`RemoteDelegateManager.listed`):
+         * `taskId`, `title`, `promptPreview` (the prompt's first ≤240 characters; the full prompt stays with `status`),
+         * `nodeId`, `nodeLabel`, `nodeIndex?` (1-based, config order), `provider`, `model`, `status`
+         * (`queued|running|completed|failed|cancelled`; a refused start is `failed` with `startFailed:true`),
+         * `projectId` (null: Single Chat), `conversationId` (the conversation the run wakes; null: Single Chat),
+         * `createdAtMs`, `updatedAtMs`, `durationMs?`, `turnCount`, `summary`.
          */
         @JvmField val DELEGATE_OPERATIONS: Set<String> = java.util.Set.of("list", "status", "events", "cancel", "adopt", "send",
             "sessions_list", "sessions_read")
