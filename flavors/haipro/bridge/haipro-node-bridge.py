@@ -55,6 +55,16 @@ when it ends, one ``delegate.result`` event is queued for the phone. These four
 answer synchronously inside the dispatch call with a signed result (method
 ``RESPONSE`` over ``/v1/tasks/dispatch``) instead of a receipt.
 
+A third engine, ``backend: "native"`` (only when asked for; ``auto`` never picks
+it), runs a runner that declares a ``stream`` format (Claude Code ``stream-json``,
+Codex ``exec --json``, an ACP agent such as Antigravity, or plain text) without any
+T3 Server: stdout is parsed live into per-run events (``delegate.events``, also as
+signed server-sent events on ``GET /v1/delegate/events``), the provider's session
+ID is kept so ``delegate.send`` continues the same conversation, and
+``isolation: "worktree"`` gives each run its own git worktree under
+``--delegate-worktrees-root`` that is removed again when that is safe
+(``delegate.cleanup`` removes it on request). See ``haipro_native_runner.py``.
+
 Conversation lookup and control (``sessions.list``, ``sessions.read``,
 ``sessions.send``, ``sessions.stop``; each one opt-in through ``--tasks``) lets
 the phone find, read, message and stop the owner's sessions in other tools on
@@ -85,6 +95,7 @@ import base64
 import hashlib
 import hmac
 import http.server
+import importlib.util
 import json
 import os
 import pathlib
@@ -104,6 +115,20 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+
+
+def _load_native_runner():
+    """haipro_native_runner.py next to this file (loaded by path, never from the working directory); None without it."""
+    path = pathlib.Path(__file__).resolve().with_name("haipro_native_runner.py")
+    if not path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("haipro_native_runner", str(path))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+native = _load_native_runner()
 
 VERSION = 1
 SKEW_SECONDS = 300
@@ -131,18 +156,30 @@ TASK_ID = re.compile(r"rt_[0-9a-f]{24}\Z")
 EVENT_ID = re.compile(r"[A-Za-z0-9_.:-]{8,128}\Z")
 TOPIC = re.compile(r"[a-z][a-z0-9_.-]{0,63}\Z")
 BUILTIN_TASKS = ("echo", "system.status", "notes.search", "command.run", "template.run", "ota.report",
-                 "delegate.start", "delegate.status", "delegate.list", "delegate.cancel", "sessions.list", "sessions.read",
+                 "delegate.start", "delegate.status", "delegate.list", "delegate.cancel", "delegate.send", "delegate.events",
+                 "delegate.cleanup", "sessions.list", "sessions.read",
                  "sessions.send", "sessions.stop",
                  "screen.info", "screen.snapshot", "screen.screenshot", "screen.click", "screen.type", "screen.press", "screen.scroll",
                  "screen.launch")
-DELEGATE_TASKS = ("delegate.start", "delegate.status", "delegate.list", "delegate.cancel")
+DELEGATE_TASKS = ("delegate.start", "delegate.status", "delegate.list", "delegate.cancel", "delegate.send", "delegate.events",
+                  "delegate.cleanup")
 DELEGATE_RUNNERS_SCHEMA = "haipro.delegate-runners/1"
 DELEGATE_ID = re.compile(r"dg_[0-9a-f]{8,32}\Z")
 DELEGATE_STATES = ("running", "completed", "failed", "cancelled")
 DELEGATE_PLACEHOLDERS = ("{prompt}", "{model}", "{cwd}", "{title}", "{taskId}", "{effort}")
 DELEGATE_PROVIDERS = ("claude", "codex", "gemini")
 DELEGATE_EFFORTS = ("low", "medium", "high", "max")
-DELEGATE_BACKENDS = ("t3", "cli", "auto")
+DELEGATE_BACKENDS = ("t3", "cli", "auto", "native")
+DELEGATE_STREAMS = ("claude", "codex", "acp", "text")   # How a native runner's stdout reads (haipro_native_runner.py).
+DELEGATE_ISOLATIONS = ("shared", "worktree")
+DELEGATE_EVENTS_MAX = 4000       # Recorded events per run; past it only status, error and done rows are kept.
+DELEGATE_EVENTS_PAGE = 200
+DELEGATE_EVENTS_WIRE = 40_000    # One delegate.events answer, before signing and escaping.
+DELEGATE_EVENTS_WAIT_MS = 8000   # Long poll inside one dispatch: the phone waits 10 s for a synchronous answer.
+DELEGATE_STREAM_PATH = "/v1/delegate/events"
+DELEGATE_STREAM_QUERY = re.compile(r"taskId=(dg_[0-9a-f]{8,32})&after=([0-9]{1,9})\Z")
+DELEGATE_STREAM_SECONDS = 600    # One server-sent-events subscription; the phone reconnects with its last seq.
+DELEGATE_STREAM_PING = 15
 DELEGATE_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/@-]{0,79}\Z")
 T3_SCHEMA = "haipro.delegate-t3/1"
 T3_THREAD_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
@@ -524,6 +561,12 @@ def load_runners(path):
     runner's standard input instead. ``modelArgv`` is appended only when the phone names a model, ``effortArgv``
     only when it names an effort. ``provider`` (claude | codex | gemini; inferred from the name when absent)
     lets the phone pick a runner by provider instead of by name. Entries with ``"enabled": false`` are skipped.
+
+    Native streaming runs (``backend: "native"``) need ``stream``: ``claude`` (``stream-json``), ``codex``
+    (``exec --json``), ``acp`` (an Agent Client Protocol agent such as Antigravity; ``promptVia: "acp"``, the
+    prompt goes over the protocol on stdin) or ``text``. ``resumeArgv`` is the argv of a follow-up turn
+    (``delegate.send``) and must contain ``{sessionId}``; ACP agents resume with ``session/load`` instead.
+    ``acpPermission`` (``reject`` by default, or ``allow``) answers an ACP agent's permission requests.
     """
     if not path:
         return {}
@@ -537,7 +580,8 @@ def load_runners(path):
         raise BridgeError("RUNNERS_INVALID")
     if not isinstance(data, dict) or data.get("schema") != DELEGATE_RUNNERS_SCHEMA or not isinstance(data.get("runners"), dict):
         raise BridgeError("RUNNERS_INVALID")
-    allowed_keys = {"enabled", "argv", "modelArgv", "effortArgv", "provider", "promptVia", "defaultTimeoutSec", "maxTimeoutSec", "description"}
+    allowed_keys = {"enabled", "argv", "modelArgv", "effortArgv", "provider", "promptVia", "defaultTimeoutSec", "maxTimeoutSec", "description",
+                    "stream", "resumeArgv", "acpPermission"}
     runners = {}
     for name, raw in data["runners"].items():
         bad = BridgeError("RUNNERS_INVALID:" + str(name)[:64])
@@ -555,8 +599,20 @@ def load_runners(path):
             raise bad
         via = raw.get("promptVia", "argv")
         has_prompt = any("{prompt}" in a for a in argv)
-        if via not in ("argv", "stdin") or (via == "argv") != has_prompt or any("{prompt}" in a for a in model_argv + effort_argv):
+        if via not in ("argv", "stdin", "acp") or (via == "argv") != has_prompt or any("{prompt}" in a for a in model_argv + effort_argv):
             raise bad
+        stream, resume, permission = raw.get("stream", ""), raw.get("resumeArgv", []), raw.get("acpPermission", "reject")
+        if stream not in ("",) + DELEGATE_STREAMS or (via == "acp") != (stream == "acp") or permission not in ("reject", "allow"):
+            raise bad
+        if not isinstance(resume, list) or not all(isinstance(a, str) for a in resume):
+            raise bad
+        if resume:
+            if stream in ("", "acp", "text") or not os.path.isabs(resume[0]) or "{" in resume[0]:
+                raise bad
+            if not all(token in DELEGATE_PLACEHOLDERS + ("{sessionId}",) for part in resume for token in re.findall(r"\{[^{}]*\}", part)):
+                raise bad
+            if not any("{sessionId}" in a for a in resume) or (via == "argv") != any("{prompt}" in a for a in resume):
+                raise bad
         named = normalize_provider(name)
         provider = raw.get("provider", named if named in DELEGATE_PROVIDERS else "")
         if provider and normalize_provider(provider) not in DELEGATE_PROVIDERS:
@@ -570,15 +626,19 @@ def load_runners(path):
             raise bad
         runners[name] = {"argv": list(argv), "modelArgv": list(model_argv), "effortArgv": list(effort_argv), "promptVia": via,
                          "provider": normalize_provider(provider) if provider else "", "defaultTimeoutSec": default,
-                         "maxTimeoutSec": maximum, "description": clip(str(raw.get("description", "")), 200)}
+                         "maxTimeoutSec": maximum, "description": clip(str(raw.get("description", "")), 200),
+                         "stream": stream, "resumeArgv": list(resume), "acpPermission": permission}
     return runners
 
 
-def runner_argv(runner, values):
-    """The runner's argv for one run: one substitution pass per element, so a value never expands again."""
+def runner_argv(runner, values, resume=False):
+    """The runner's argv for one run: one substitution pass per element, so a value never expands again.
+
+    ``resume`` builds a follow-up turn from ``resumeArgv`` (``{sessionId}`` = the provider's session ID).
+    """
     def expand(part):
-        return re.sub(r"\{(prompt|model|cwd|title|taskId|effort)\}", lambda m: values.get(m.group(1), ""), part)
-    argv = [expand(part) for part in runner["argv"]]
+        return re.sub(r"\{(prompt|model|cwd|title|taskId|effort|sessionId)\}", lambda m: values.get(m.group(1), ""), part)
+    argv = [expand(part) for part in (runner["resumeArgv"] if resume else runner["argv"])]
     if values.get("model"):
         argv += [expand(part) for part in runner["modelArgv"]]
     if values.get("effort"):
@@ -1241,11 +1301,22 @@ class DelegateStore:
 
     FIELDS = ("task_id", "title", "runner", "model", "cwd", "status", "summary", "output_tail", "exit_code", "timed_out",
               "pid", "timeout_sec", "cancel_requested", "prompt_chars", "log_path", "result_seq", "created_at", "started_at",
-              "finished_at", "elapsed_ms", "provider", "effort", "backend", "remote_thread_id", "remote_status", "project")
+              "finished_at", "elapsed_ms", "provider", "effort", "backend", "remote_thread_id", "remote_status", "project",
+              "provider_session_id", "turns", "stream", "isolation", "worktree_path", "worktree_repo", "worktree_branch",
+              "worktree_base", "worktree_state", "cleanup_on_finish", "pid_start", "last_seq")
     # Columns added after the first release, created on an older database at open.
     ADDED = (("provider", "TEXT NOT NULL DEFAULT ''"), ("effort", "TEXT NOT NULL DEFAULT ''"), ("backend", "TEXT NOT NULL DEFAULT 'cli'"),
              ("remote_thread_id", "TEXT NOT NULL DEFAULT ''"), ("remote_status", "TEXT NOT NULL DEFAULT ''"),
-             ("project", "TEXT NOT NULL DEFAULT ''"))
+             ("project", "TEXT NOT NULL DEFAULT ''"),
+             # Native streaming runs: the provider's own session (for --resume), the turn count, the stream format,
+             # the isolated worktree and its state (pending | active | kept | removed | gone | deleted | failed | remove_failed),
+             # the leader's start time (pid reuse guard) and the last event seq.
+             ("provider_session_id", "TEXT NOT NULL DEFAULT ''"), ("turns", "INTEGER NOT NULL DEFAULT 1"),
+             ("stream", "TEXT NOT NULL DEFAULT ''"), ("isolation", "TEXT NOT NULL DEFAULT 'shared'"),
+             ("worktree_path", "TEXT NOT NULL DEFAULT ''"), ("worktree_repo", "TEXT NOT NULL DEFAULT ''"),
+             ("worktree_branch", "TEXT NOT NULL DEFAULT ''"), ("worktree_base", "TEXT NOT NULL DEFAULT ''"),
+             ("worktree_state", "TEXT NOT NULL DEFAULT ''"), ("cleanup_on_finish", "INTEGER NOT NULL DEFAULT 1"),
+             ("pid_start", "TEXT NOT NULL DEFAULT ''"), ("last_seq", "INTEGER NOT NULL DEFAULT 0"))
     RETAIN = 500
 
     def __init__(self, path, clock=time.time):
@@ -1269,6 +1340,9 @@ class DelegateStore:
         for column, declaration in self.ADDED:
             if column not in present:
                 self.db.execute("ALTER TABLE delegated_tasks ADD COLUMN {} {}".format(column, declaration))
+        # One row per streamed event of a native run; seq is per run, strictly increasing across its turns.
+        self.db.execute("CREATE TABLE IF NOT EXISTS delegate_events (task_id TEXT NOT NULL, seq INTEGER NOT NULL, turn INTEGER NOT NULL,"
+                        " kind TEXT NOT NULL, data TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (task_id, seq))")
 
     def _row(self, values):
         return dict(zip(self.FIELDS, values)) if values else None
@@ -1282,6 +1356,7 @@ class DelegateStore:
                                   " LIMIT -1 OFFSET ?", (self.RETAIN,)).fetchall()
             for task_id, log_path in old:
                 self.db.execute("DELETE FROM delegated_tasks WHERE task_id = ?", (task_id,))
+                self.db.execute("DELETE FROM delegate_events WHERE task_id = ?", (task_id,))
                 try:
                     os.unlink(log_path)
                 except OSError:
@@ -1301,6 +1376,39 @@ class DelegateStore:
             cursor = self.db.execute("UPDATE delegated_tasks SET {} WHERE task_id = ? AND status = 'running'".format(
                 ",".join(k + " = ?" for k in fields)), list(fields.values()) + [task_id])
             return cursor.rowcount == 1
+
+    def reopen(self, task_id, **fields):
+        """Move a finished row back to running for its next turn; returns False when it is running already."""
+        with self.lock:
+            cursor = self.db.execute("UPDATE delegated_tasks SET {} WHERE task_id = ? AND status != 'running'".format(
+                ",".join(k + " = ?" for k in fields)), list(fields.values()) + [task_id])
+            return cursor.rowcount == 1
+
+    def add_event(self, task_id, turn, kind, data, cap=DELEGATE_EVENTS_MAX):
+        """Append one event; returns its seq, or None when the run is past ``cap`` and this kind is dropped."""
+        body = json.dumps(data, separators=(",", ":"), ensure_ascii=False)
+        with self.lock:
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                row = self.db.execute("SELECT last_seq FROM delegated_tasks WHERE task_id = ?", (task_id,)).fetchone()
+                if row is None or (row[0] >= cap and kind not in ("status", "error", "done")):
+                    self.db.execute("COMMIT")
+                    return None
+                seq = row[0] + 1
+                self.db.execute("INSERT INTO delegate_events (task_id, seq, turn, kind, data, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                                (task_id, seq, turn, kind, body, int(self.clock() * 1000)))
+                self.db.execute("UPDATE delegated_tasks SET last_seq = ? WHERE task_id = ?", (seq, task_id))
+                self.db.execute("COMMIT")
+                return seq
+            except BaseException:
+                self.db.execute("ROLLBACK")
+                raise
+
+    def events(self, task_id, after, limit):
+        with self.lock:
+            rows = self.db.execute("SELECT seq, turn, kind, data, created_at FROM delegate_events WHERE task_id = ? AND seq > ?"
+                                   " ORDER BY seq LIMIT ?", (task_id, after, limit)).fetchall()
+        return [{"seq": seq, "turn": turn, "kind": kind, "data": json.loads(data), "at": at} for seq, turn, kind, data, at in rows]
 
     def get(self, task_id):
         with self.lock:
@@ -1346,10 +1454,14 @@ class DelegateExecutor:
       ``delegate.cancel`` interrupts it.
     * Local CLI (``backend: "cli"``, an explicit ``runner``, or ``"auto"`` without T3): one of the owner's runner
       templates, argv only (the prompt on stdin or as one argv element), in its own process group.
+    * Native streaming (``backend: "native"``, only when asked for): a runner with a ``stream`` format; its stdout
+      is parsed live into ``delegate_events`` (``delegate.events``), the provider's session ID is kept so
+      ``delegate.send`` continues the same conversation with ``resumeArgv`` (or ACP ``session/load``), and with
+      ``isolation: "worktree"`` each run gets its own git worktree that is removed again when it is safe.
     """
 
     def __init__(self, node_id, store, queue, runners, roots, log_dir, max_running=2, clock=time.time,
-                 kill_grace=DELEGATE_KILL_GRACE, labels=(), t3=None, t3_client_impl=None, t3_poll=None):
+                 kill_grace=DELEGATE_KILL_GRACE, labels=(), t3=None, t3_client_impl=None, t3_poll=None, worktrees=None):
         if not runners and t3 is None:
             raise BridgeError("RUNNERS_REQUIRED")
         if runners and not roots:
@@ -1369,9 +1481,13 @@ class DelegateExecutor:
         self.t3 = t3
         self.t3_client = t3_client_impl if t3_client_impl is not None else t3_client(t3)
         self.t3_poll = t3_poll if t3_poll is not None else (t3["pollSeconds"] if t3 else 5.0)
+        self.worktrees = worktrees
         self.processes = {}
         self.watchers = {}
         self.wakeups = {}
+        self.native_runs = {}            # task_id -> {"thread", "process"} while a native turn (or its cleanup) is open.
+        self.native_tails = {}           # task_id -> the open turn's latest assistant text.
+        self.events_changed = threading.Condition()
         self.lock = threading.Lock()
         self.recover()
 
@@ -1383,6 +1499,9 @@ class DelegateExecutor:
         for row in self.store.list("running", limit=10_000):
             if row["backend"] == "t3" and row["remote_thread_id"] and self.t3_client is not None and not row["cancel_requested"]:
                 self._follow_t3(row["task_id"], resumed=True)
+                continue
+            if row["backend"] == "native":
+                self._recover_native(row)
                 continue
             now = self.now_ms()
             if self.store.finish(row["task_id"], status="failed", summary="BRIDGE_RESTARTED: the bridge stopped while this run was active",
@@ -1400,22 +1519,30 @@ class DelegateExecutor:
             raise BridgeError("CWD_NOT_ALLOWED", 403)
         return cwd
 
-    def _runner_for(self, name, provider):
-        """The CLI runner for a run: the named one, else the first enabled runner of the provider, else (auto) the first one."""
+    def _runner_for(self, name, provider, native_run=False):
+        """The runner for a run: the named one, else the first enabled runner of the provider, else (auto) the first one.
+
+        A native run needs a runner with a ``stream`` format; a CLI run cannot use an ACP runner (its prompt needs the protocol).
+        """
+        def fits(runner):
+            return bool(runner.get("stream")) if native_run else runner.get("promptVia") != "acp"
         if name is not None:
             runner = self.runners.get(name) if isinstance(name, str) else None
             if runner is None:
                 raise BridgeError("RUNNER_NOT_ALLOWED", 403)
             if provider not in (None, "auto") and runner["provider"] and runner["provider"] != provider:
                 raise BridgeError("RUNNER_PROVIDER_MISMATCH")
+            if not fits(runner):
+                raise BridgeError("RUNNER_NOT_NATIVE" if native_run else "RUNNER_NEEDS_NATIVE")
             return name, runner
         for runner_name, runner in self.runners.items():
-            if provider in (None, "auto") or runner["provider"] == provider:
+            if fits(runner) and (provider in (None, "auto") or runner["provider"] == provider):
                 return runner_name, runner
         raise BridgeError("RUNNER_NOT_ALLOWED", 403)
 
     def plan(self, task_input):
-        allowed = {"taskId", "title", "prompt", "runner", "provider", "model", "effort", "backend", "cwd", "timeoutSec"}
+        allowed = {"taskId", "title", "prompt", "runner", "provider", "model", "effort", "backend", "cwd", "timeoutSec",
+                   "isolation", "repoPath", "baseRef", "branch", "cleanupOnFinish"}
         if not isinstance(task_input, dict) or set(task_input) - allowed:
             raise BridgeError("INPUT_INVALID")
         task_id = task_input.get("taskId") or "dg_" + secrets.token_hex(12)
@@ -1451,7 +1578,14 @@ class DelegateExecutor:
             backend = "t3" if runner_name is None and t3_fits else "cli"
         if backend == "cli" and not self.runners:
             raise BridgeError("RUNNER_NOT_ALLOWED", 403)
+        isolation = task_input.get("isolation") or "shared"
+        if isolation not in DELEGATE_ISOLATIONS:
+            raise BridgeError("DELEGATE_ISOLATION_INVALID")
+        if backend != "native" and (isolation != "shared" or any(k in task_input for k in ("repoPath", "baseRef", "branch", "cleanupOnFinish"))):
+            raise BridgeError("DELEGATE_ISOLATION_UNSUPPORTED")  # Worktree isolation is a native-engine feature.
         plan = {"taskId": task_id, "title": title.strip(), "prompt": prompt, "model": model, "effort": effort, "backend": backend}
+        if backend == "native":
+            return self.plan_native(plan, task_input, runner_name, provider, isolation)
         if backend == "t3":
             if runner_name is not None:
                 raise BridgeError("INPUT_INVALID")  # A runner is a CLI template; T3 picks by provider and model.
@@ -1499,13 +1633,23 @@ class DelegateExecutor:
             return self.status(task_input)
         if task == "delegate.list":
             return self.list(task_input)
+        if task == "delegate.send":
+            return self.send(task_input)
+        if task == "delegate.events":
+            return self.events(task_input)
+        if task == "delegate.cleanup":
+            return self.cleanup(task_input)
         return self.cancel(task_input)
 
     def _open_runs(self):
         cli = sum(1 for p in self.processes.values() if p.poll() is None)
-        return cli + sum(1 for task_id in self.wakeups if task_id not in self.processes)
+        return cli + sum(1 for task_id in self.wakeups if task_id not in self.processes) + len(self.native_runs)
 
     def start(self, task_input):
+        if isinstance(task_input, dict) and task_input.get("backend") == "native" and isinstance(task_input.get("taskId"), str):
+            existing = self.store.get(task_input["taskId"])  # A retried native start: its worktree and branch exist by now.
+            if existing is not None:
+                return dict(self.view(existing), duplicate=True)
         plan = self.plan(task_input)
         task_id = plan["taskId"]
         existing = self.store.get(task_id)
@@ -1513,6 +1657,8 @@ class DelegateExecutor:
             return dict(self.view(existing), duplicate=True)
         if plan["backend"] == "t3":
             return self.start_t3(plan)
+        if plan["backend"] == "native":
+            return self.start_native(plan)
         with self.lock:
             if self._open_runs() >= self.max_running:
                 raise BridgeError("BUSY", 429)
@@ -1717,8 +1863,15 @@ class DelegateExecutor:
                 "startedAt": row["started_at"], "finishedAt": row["finished_at"]}
         if self.labels:
             data["labels"] = self.labels
-        event = connector_event(self.node_id, DELEGATE_RESULT_TOPIC, "{}: {}".format(row["title"], row["status"]), data,
-                                "dlg-{}-{}".format(task_id, row["status"]))
+        event_id = "dlg-{}-{}".format(task_id, row["status"])
+        if row["backend"] == "native":
+            data.update(turn=row["turns"], isolation=row["isolation"] or "shared", lastEventSeq=row["last_seq"],
+                        canContinue=self._can_continue(row))
+            if row["isolation"] == "worktree":
+                data.update(worktreeBranch=row["worktree_branch"], worktreeState=row["worktree_state"])
+            if row["turns"] > 1:
+                event_id = "dlg-{}-t{}-{}".format(task_id, row["turns"], row["status"])  # One result per turn.
+        event = connector_event(self.node_id, DELEGATE_RESULT_TOPIC, "{}: {}".format(row["title"], row["status"]), data, event_id)
         seq = self.queue.append(event)[0]
         self.store.update(task_id, result_seq=seq)
         return seq
@@ -1729,6 +1882,9 @@ class DelegateExecutor:
         elapsed = self.now_ms() - (row["started_at"] or 0) if running else (row["elapsed_ms"] or 0)
         # An open T3 run waits for its thread (queued) until the T3 Server reports it working.
         status = "queued" if running and t3 and row["remote_status"] in ("", "queued") else row["status"]
+        native_run = row["backend"] == "native"
+        if native_run and running and row["remote_status"] in ("preparing", "starting"):
+            status = "queued"  # The worktree is being created or the process is starting.
         out = {"taskId": row["task_id"], "nodeId": self.node_id, "title": row["title"], "runner": row["runner"], "model": row["model"],
                "provider": row["provider"] or "", "effort": row["effort"] or "", "backend": row["backend"] or "cli",
                "remoteThreadId": row["remote_thread_id"] or "",
@@ -1736,6 +1892,15 @@ class DelegateExecutor:
                "timedOut": bool(row["timed_out"]), "cancelRequested": bool(row["cancel_requested"]), "createdAt": row["created_at"],
                "startedAt": row["started_at"], "finishedAt": row["finished_at"], "elapsedMs": max(0, elapsed),
                "promptChars": row["prompt_chars"], "resultSeq": row["result_seq"]}
+        if native_run:
+            out.update(turn=row["turns"], stream=row["stream"], providerSessionId=row["provider_session_id"], lastEventSeq=row["last_seq"],
+                       isolation=row["isolation"] or "shared")
+            if row["isolation"] == "worktree":
+                out["worktree"] = {"path": row["worktree_path"], "branch": row["worktree_branch"], "state": row["worktree_state"]}
+            if tail:
+                text = self.native_tails.get(row["task_id"], "") if running else (row["output_tail"] or "")
+                out["outputTail"] = text[-1000:]
+            return out
         if tail:
             if t3:
                 out["outputTail"] = (row["summary"] if running else (row["output_tail"] or ""))[-1000:]
@@ -1778,6 +1943,8 @@ class DelegateExecutor:
         if row["status"] != "running":
             return dict(self.view(row), alreadyFinished=True)
         self.store.update(task_id, cancel_requested=1)
+        if row["backend"] == "native":
+            return self.cancel_native(task_id)
         with self.lock:
             process, watcher, wake = self.processes.get(task_id), self.watchers.get(task_id), self.wakeups.get(task_id)
         if process is not None:
@@ -1796,7 +1963,454 @@ class DelegateExecutor:
         if self.t3 is not None:
             out["t3"] = {"transport": self.t3["transport"], "providers": sorted(self.t3["providerMap"]),
                          "cancel": bool(self.t3.get("interruptArgv")) or self.t3["transport"] == "jsonrpc"}
+        streaming = sorted(name for name, r in self.runners.items() if r.get("stream"))
+        if streaming and native is not None:
+            out["native"] = {"runners": streaming, "resume": sorted(name for name in streaming if self._resumable(self.runners[name])),
+                             "worktrees": self.worktrees is not None}
         return out
+
+    # -- native streaming engine (backend "native")
+
+    def plan_native(self, plan, task_input, runner_name, provider, isolation):
+        if native is None:
+            raise BridgeError("NATIVE_UNAVAILABLE", 409)
+        name, runner = self._runner_for(runner_name, provider, native_run=True)
+        if runner["promptVia"] == "argv" and plan["prompt"].startswith("-"):
+            raise BridgeError("DELEGATE_PROMPT_INVALID")
+        if plan["model"] and not runner["modelArgv"]:
+            raise BridgeError("DELEGATE_MODEL_UNSUPPORTED")
+        cleanup = task_input.get("cleanupOnFinish", True)
+        if not isinstance(cleanup, bool):
+            raise BridgeError("INPUT_INVALID")
+        worktree = None
+        if isolation == "worktree":
+            if self.worktrees is None:
+                raise BridgeError("WORKTREES_NOT_CONFIGURED", 409)
+            if task_input.get("cwd") or not task_input.get("repoPath"):
+                raise BridgeError("INPUT_INVALID")  # The run's directory is the new worktree of repoPath.
+            for key in ("baseRef", "branch"):
+                if task_input.get(key) is not None and not isinstance(task_input[key], str):
+                    raise BridgeError("INPUT_INVALID")
+            try:
+                worktree = self.worktrees.plan(plan["taskId"], task_input["repoPath"], task_input.get("baseRef"), task_input.get("branch"),
+                                               check_allowed=self._cwd)
+            except native.NativeError as error:
+                raise BridgeError(error.code, error.status)
+            cwd = worktree["path"]
+        else:
+            if any(k in task_input for k in ("repoPath", "baseRef", "branch")):
+                raise BridgeError("INPUT_INVALID")
+            cwd = self._cwd(task_input.get("cwd") or self.roots[0])
+        timeout = task_input.get("timeoutSec", runner["defaultTimeoutSec"])
+        if not isinstance(timeout, int) or isinstance(timeout, bool) or not MIN_DELEGATE_TIMEOUT <= timeout <= runner["maxTimeoutSec"]:
+            raise BridgeError("DELEGATE_TIMEOUT_INVALID")
+        plan.update(provider=runner["provider"] or (provider if provider not in (None, "auto") else ""), runner=name, cwd=cwd,
+                    timeoutSec=timeout, runnerSpec=runner, effort=plan["effort"] if runner.get("effortArgv") else "",
+                    isolation=isolation, worktree=worktree, cleanupOnFinish=cleanup)
+        return plan
+
+    @staticmethod
+    def _resumable(runner):
+        return runner.get("stream") == "acp" or bool(runner.get("resumeArgv"))
+
+    def _can_continue(self, row):
+        runner = self.runners.get(row["runner"])
+        return (row["status"] != "running" and bool(row["provider_session_id"]) and runner is not None and self._resumable(runner)
+                and row["worktree_state"] not in ("deleted", "failed"))
+
+    def start_native(self, plan):
+        task_id = plan["taskId"]
+        worktree = plan["worktree"]
+        with self.lock:
+            if self._open_runs() >= self.max_running:
+                raise BridgeError("BUSY", 429)
+            self.log_dir.mkdir(parents=True, exist_ok=True)
+            os.chmod(str(self.log_dir), 0o700)
+            now = self.now_ms()
+            row = {"task_id": task_id, "title": plan["title"], "runner": plan["runner"], "model": plan["model"], "cwd": plan["cwd"],
+                   "status": "running", "timeout_sec": plan["timeoutSec"], "prompt_chars": len(plan["prompt"]),
+                   "log_path": str(self.log_dir / (task_id + ".log")), "created_at": now, "started_at": now, "provider": plan["provider"],
+                   "effort": plan["effort"], "backend": "native", "stream": plan["runnerSpec"]["stream"], "turns": 1,
+                   "isolation": plan["isolation"], "cleanup_on_finish": 1 if plan["cleanupOnFinish"] else 0,
+                   "remote_status": "preparing" if worktree else "starting"}
+            if worktree:
+                row.update(worktree_path=worktree["path"], worktree_repo=worktree["repo"], worktree_branch=worktree["branch"],
+                           worktree_base=worktree["baseSha"], worktree_state="pending")
+            self.store.insert(row)
+            self._launch_native(task_id, plan["prompt"])
+        return self.view(self.store.get(task_id))
+
+    def _launch_native(self, task_id, prompt):
+        """Start one turn's thread (caller holds self.lock)."""
+        run = {"process": None}
+        run["thread"] = threading.Thread(target=self._native_turn, args=(task_id, prompt, run), daemon=True)
+        self.native_runs[task_id] = run
+        self.native_tails[task_id] = ""
+        run["thread"].start()
+
+    def _event(self, task_id, turn, kind, data):
+        seq = self.store.add_event(task_id, turn, kind, data)
+        if seq is not None:
+            with self.events_changed:
+                self.events_changed.notify_all()
+        return seq
+
+    def _native_turn(self, task_id, prompt, run):
+        try:
+            self._run_native_turn(task_id, prompt, run)
+        except Exception as error:  # A watcher bug must not leave the run open forever.
+            sys.stderr.write("delegate native {}: {}\n".format(task_id, type(error).__name__))
+            try:
+                self._close_native(task_id, "failed", "WATCHER_ERROR", {})
+            except Exception:
+                pass
+        finally:
+            with self.lock:
+                self.native_runs.pop(task_id, None)
+                self.native_tails.pop(task_id, None)
+            with self.events_changed:
+                self.events_changed.notify_all()
+
+    def _prepare_worktree(self, task_id, row):
+        """The run's worktree, created (first turn) or brought back at the same path (a later turn after a cleanup)."""
+        turn = row["turns"]
+        try:
+            if row["worktree_state"] == "pending":
+                self.worktrees.create({"repo": row["worktree_repo"], "branch": row["worktree_branch"], "path": row["worktree_path"],
+                                       "baseSha": row["worktree_base"]})
+            elif row["worktree_state"] in ("removed", "gone"):
+                self.worktrees.reattach(row["worktree_repo"], row["worktree_path"], row["worktree_branch"])
+            elif not self.worktrees.is_linked(row["worktree_path"]):
+                raise native.NativeError("WORKTREE_MISSING", 409)
+        except native.NativeError as error:
+            self.store.update(task_id, worktree_state="failed" if row["worktree_state"] == "pending" else row["worktree_state"])
+            self._event(task_id, turn, "error", {"code": error.code, "message": "the isolated worktree could not be prepared"})
+            return error.code
+        self.store.update(task_id, worktree_state="active", remote_status="starting")
+        self._event(task_id, turn, "status", {"phase": "worktree_ready", "path": row["worktree_path"], "branch": row["worktree_branch"]})
+        return None
+
+    def _run_native_turn(self, task_id, prompt, run):
+        row = self.store.get(task_id)
+        turn = row["turns"]
+        runner = self.runners.get(row["runner"])
+        self._event(task_id, turn, "status", {"phase": "queued", "turn": turn})
+        if runner is None or not runner.get("stream"):
+            self._close_native(task_id, "failed", "RUNNER_REMOVED: the runner is no longer configured on this Mac", {})
+            return
+        if row["isolation"] == "worktree":
+            failure = self._prepare_worktree(task_id, row)
+            if failure:
+                self._close_native(task_id, "failed", "WORKTREE: " + failure, {})
+                return
+        if self.store.get(task_id)["cancel_requested"]:
+            self._close_native(task_id, "cancelled", "cancelled on request before the agent started", {})
+            return
+        resume = row["provider_session_id"] if turn > 1 else ""
+        values = {"prompt": prompt, "model": row["model"], "cwd": row["cwd"], "title": row["title"], "taskId": task_id,
+                  "effort": row["effort"], "sessionId": resume}
+        argv = runner_argv(runner, values, resume=bool(resume) and runner["stream"] != "acp")
+        parser = native.make_parser(runner["stream"], resume, runner["acpPermission"], row["cwd"])
+        initial = parser.initial_input(prompt)
+        coalescer = native.TextCoalescer(lambda kind, data: self._event(task_id, turn, kind, data))
+        log_fd = os.open(row["log_path"], os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        log = os.fdopen(log_fd, "ab")
+        log_lock = threading.Lock()
+        try:
+            try:
+                process = subprocess.Popen(argv, cwd=row["cwd"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                           shell=False, start_new_session=True, env=child_environment())
+            except OSError:
+                self._event(task_id, turn, "error", {"code": "start_failed", "message": "the runner could not be started"})
+                self._close_native(task_id, "failed", "RUNNER_START_FAILED", {})
+                return
+            run["process"] = process
+            self.store.update(task_id, pid=process.pid, pid_start=native.process_identity(process.pid), remote_status="running")
+            if self.store.get(task_id)["cancel_requested"]:  # Cancelled while the process was being started.
+                native.terminate_tree(process, self.kill_grace)
+            self._event(task_id, turn, "status", {"phase": "running", "turn": turn, "resumed": bool(resume)})
+            outcome = self._stream_native(task_id, turn, row, process, parser, initial, coalescer, log, log_lock)
+        finally:
+            with log_lock:
+                log.close()
+        self._close_native(task_id, outcome["status"], outcome["summary"], outcome)
+
+    def _stream_native(self, task_id, turn, row, process, parser, initial, coalescer, log, log_lock):
+        """Feed the process's stdout through its parser until it ends, the turn times out or it is cancelled."""
+        stderr_tail = []
+        state = {"timed_out": False, "parsed_at": None, "done": threading.Event()}
+        stdin_lock = threading.Lock()
+
+        def write_stdin(data, close=False):
+            with stdin_lock:
+                try:
+                    if data:
+                        process.stdin.write(data)
+                        process.stdin.flush()
+                    if close:
+                        process.stdin.close()
+                except (OSError, ValueError):
+                    pass
+
+        def read_stderr():
+            for raw in process.stderr:
+                with log_lock:
+                    log.write(b"[stderr] " + raw)
+                line = raw.decode("utf-8", errors="replace").strip()
+                if line:
+                    stderr_tail[:] = (stderr_tail + [line])[-20:]
+
+        def watchdog():
+            deadline = time.monotonic() + row["timeout_sec"]
+            while not state["done"].wait(0.25):
+                coalescer.tick()
+                now = time.monotonic()
+                ended = state["parsed_at"] is not None and now - state["parsed_at"] > self.kill_grace + 2
+                if (now >= deadline or ended) and process.poll() is None:
+                    # Past the deadline, or the turn's final message came and the process stayed: stop its whole tree.
+                    state["timed_out"] = now >= deadline and state["parsed_at"] is None
+                    native.terminate_tree(process, self.kill_grace)
+                    return
+
+        threads = [threading.Thread(target=read_stderr, daemon=True), threading.Thread(target=watchdog, daemon=True)]
+        if initial is not None:
+            threads.append(threading.Thread(target=write_stdin, args=(initial, True), daemon=True))  # A pipe never blocks the reader.
+        for thread in threads:
+            thread.start()
+        if parser.outbox:  # A protocol client (ACP) speaks first.
+            messages, parser.outbox = parser.outbox, []
+            write_stdin(b"".join(json.dumps(m, separators=(",", ":")).encode("utf-8") + b"\n" for m in messages))
+        tail = ""
+        for raw in process.stdout:
+            with log_lock:
+                log.write(raw)
+            for kind, data in parser.feed(raw.decode("utf-8", errors="replace")):
+                coalescer.add(kind, data)
+                if kind == "text_delta":
+                    tail = (tail + data.get("text", ""))[-DELEGATE_TAIL_CHARS:]
+                    self.native_tails[task_id] = tail
+            if parser.outbox:
+                messages, parser.outbox = parser.outbox, []
+                write_stdin(b"".join(json.dumps(m, separators=(",", ":")).encode("utf-8") + b"\n" for m in messages),
+                            close=parser.close_stdin)
+            elif parser.close_stdin:
+                write_stdin(b"", close=True)
+            if parser.finished and state["parsed_at"] is None:
+                state["parsed_at"] = time.monotonic()
+        try:
+            code = process.wait(timeout=self.kill_grace)
+        except subprocess.TimeoutExpired:
+            code = native.terminate_tree(process, self.kill_grace)  # stdout closed but the leader stays.
+        state["done"].set()
+        coalescer.flush()
+        for thread in threads:
+            thread.join(timeout=1)
+        for pipe in (process.stdout, process.stderr):
+            pipe.close()
+        write_stdin(b"", close=True)
+        cancelled = bool(self.store.get(task_id)["cancel_requested"])
+        outcome = {"exitCode": code, "timedOut": state["timed_out"], "outputTail": parser.final_text or tail}
+        outcome.update(parser.extra)
+        if parser.session_id:
+            outcome["sessionId"] = parser.session_id
+        if cancelled:
+            outcome.update(status="cancelled", summary="cancelled on request")
+        elif state["timed_out"]:
+            outcome.update(status="failed", summary="timed out after {} s".format(row["timeout_sec"]), errorCode="timeout")
+            self._event(task_id, turn, "error", {"code": "timeout", "message": outcome["summary"]})
+        elif parser.failed:
+            outcome.update(status="failed", summary=clip("{}: {}".format(parser.error_code, parser.error_message), T3_SUMMARY_CHARS),
+                           errorCode=parser.error_code)
+        elif code != 0 and not (parser.finished and code is not None and code < 0):
+            detail = stderr_tail[-1] if stderr_tail else "{} exited {}".format(row["runner"], code)
+            error_code = native.classify_error(" ".join(stderr_tail), "exit_" + str(code))
+            self._event(task_id, turn, "error", {"code": error_code, "message": clip(detail, 500)})
+            outcome.update(status="failed", summary=clip("{}: {}".format(error_code, detail), T3_SUMMARY_CHARS), errorCode=error_code)
+        else:
+            outcome.update(status="completed", summary=clip(parser.final_text.strip(), T3_SUMMARY_CHARS) or "{} finished".format(row["runner"]))
+        return outcome
+
+    def _close_native(self, task_id, status, summary, outcome):
+        """End one turn: clean up its worktree when that is safe, record ``done``, close the row and queue ``delegate.result``."""
+        row = self.store.get(task_id)
+        if row is None or row["status"] != "running":
+            return  # Already closed (a cancel that raced the turn's own end).
+        session = outcome.get("sessionId") or row["provider_session_id"]
+        state = self._auto_cleanup(row, status)
+        done = {"status": status, "summary": clip(summary, T3_SUMMARY_CHARS), "turn": row["turns"]}
+        for key in ("exitCode", "timedOut", "errorCode", "costUsd", "numTurns", "durationMs", "usage", "stopReason"):
+            if outcome.get(key) is not None:
+                done[key] = outcome[key]
+        if session:
+            done["sessionId"] = session
+        if row["isolation"] == "worktree":
+            done["worktreeState"] = state
+        self._event(task_id, row["turns"], "done", done)
+        now = self.now_ms()
+        if self.store.finish(task_id, status=status, summary=clip(summary, T3_SUMMARY_CHARS),
+                             output_tail=clip(outcome.get("outputTail", "") or summary, DELEGATE_TAIL_CHARS), exit_code=outcome.get("exitCode"),
+                             timed_out=1 if outcome.get("timedOut") else 0, finished_at=now, elapsed_ms=max(0, now - (row["started_at"] or now)),
+                             remote_status=status, provider_session_id=session, worktree_state=state):
+            self.emit(task_id)
+
+    def _auto_cleanup(self, row, status):
+        """Remove the run's worktree after a cancel, or when it ended with nothing uncommitted; otherwise keep it."""
+        state = row["worktree_state"]
+        if row["isolation"] != "worktree" or state != "active" or self.worktrees is None:
+            return state
+        if not row["cleanup_on_finish"]:
+            return "kept"
+        try:
+            if status == "cancelled" or not self.worktrees.is_dirty(row["worktree_path"]):
+                return self.worktrees.remove(row["worktree_repo"], row["worktree_path"])
+            return "kept"
+        except native.NativeError as error:
+            sys.stderr.write("delegate worktree cleanup {}: {}\n".format(row["task_id"], error.code))
+            return "remove_failed"
+
+    def _recover_native(self, row):
+        """A native turn the previous bridge process left open: close the turn, then stop its process tree if it still runs.
+
+        Its worktree is kept (it may hold work); ``delegate.cleanup`` removes it.
+        """
+        now = self.now_ms()
+        state = "kept" if row["worktree_state"] == "active" else row["worktree_state"]
+        closed = self.store.finish(row["task_id"], status="failed", summary="BRIDGE_RESTARTED: the bridge stopped while this run was active",
+                                   finished_at=now, elapsed_ms=max(0, now - (row["started_at"] or now)), worktree_state=state)
+        if row["pid"] and row["pid_start"] and native is not None:
+            native.terminate_pid(row["pid"], row["pid_start"], self.kill_grace)
+        if closed:
+            self.store.add_event(row["task_id"], row["turns"], "done", {"status": "failed", "summary": "BRIDGE_RESTARTED", "turn": row["turns"]})
+            self.emit(row["task_id"])
+
+    def cancel_native(self, task_id):
+        with self.lock:
+            run = self.native_runs.get(task_id)
+        if run is None:  # No turn thread holds it (it ended a moment ago): close it here.
+            self._close_native(task_id, "cancelled", "cancelled on request", {})
+            return self.view(self.store.get(task_id))
+        process = run.get("process")
+        if process is not None and process.poll() is None:
+            native.terminate_tree(process, self.kill_grace)
+        run["thread"].join(timeout=self.kill_grace + 4)
+        return self.view(self.store.get(task_id))
+
+    def _task_row(self, task_input, allowed, required=("taskId",)):
+        if not isinstance(task_input, dict) or set(task_input) - set(allowed) or any(k not in task_input for k in required):
+            raise BridgeError("INPUT_INVALID")
+        if not DELEGATE_ID.match(str(task_input["taskId"])):
+            raise BridgeError("INPUT_INVALID")
+        row = self.store.get(task_input["taskId"])
+        if row is None:
+            raise BridgeError("DELEGATE_UNKNOWN", 404)
+        return row
+
+    def send(self, task_input):
+        """The next turn of a native run's conversation: the provider resumes its own session (``--resume`` / ``session/load``)."""
+        row = self._task_row(task_input, ("taskId", "prompt", "timeoutSec", "turn"), ("taskId", "prompt"))
+        task_id, prompt = row["task_id"], task_input["prompt"]
+        if row["backend"] != "native":
+            raise BridgeError("DELEGATE_NOT_NATIVE", 409)
+        wanted = task_input.get("turn")
+        if wanted is not None:
+            if not isinstance(wanted, int) or isinstance(wanted, bool) or wanted < 2:
+                raise BridgeError("INPUT_INVALID")
+            if row["turns"] >= wanted:  # The phone retried the same message: same answer, no second turn.
+                return dict(self.view(row), duplicate=True)
+            if wanted != row["turns"] + 1:
+                raise BridgeError("DELEGATE_TURN_MISMATCH", 409)
+        if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > MAX_DELEGATE_PROMPT or "\x00" in prompt:
+            raise BridgeError("DELEGATE_PROMPT_INVALID")
+        runner = self.runners.get(row["runner"])
+        if runner is None or not runner.get("stream"):
+            raise BridgeError("RUNNER_NOT_ALLOWED", 403)
+        if runner["promptVia"] == "argv" and prompt.startswith("-"):
+            raise BridgeError("DELEGATE_PROMPT_INVALID")
+        if not self._resumable(runner):
+            raise BridgeError("DELEGATE_RESUME_UNSUPPORTED", 409)
+        if row["worktree_state"] in ("deleted", "failed"):
+            raise BridgeError("DELEGATE_WORKTREE_DELETED", 409)
+        timeout = task_input.get("timeoutSec", row["timeout_sec"])
+        if not isinstance(timeout, int) or isinstance(timeout, bool) or not MIN_DELEGATE_TIMEOUT <= timeout <= runner["maxTimeoutSec"]:
+            raise BridgeError("DELEGATE_TIMEOUT_INVALID")
+        with self.lock:
+            if row["status"] == "running" or task_id in self.native_runs:
+                raise BridgeError("DELEGATE_BUSY", 409)
+            if not row["provider_session_id"]:
+                raise BridgeError("DELEGATE_NO_SESSION", 409)
+            if self._open_runs() >= self.max_running:
+                raise BridgeError("BUSY", 429)
+            now = self.now_ms()
+            worktree = row["isolation"] == "worktree" and row["worktree_state"] != "active"
+            if not self.store.reopen(task_id, status="running", turns=row["turns"] + 1, summary="", exit_code=None, timed_out=0,
+                                     cancel_requested=0, started_at=now, finished_at=None, elapsed_ms=None, result_seq=None, pid=None,
+                                     pid_start="", timeout_sec=timeout, prompt_chars=len(prompt),
+                                     remote_status="preparing" if worktree else "starting"):
+                raise BridgeError("DELEGATE_BUSY", 409)
+            self._launch_native(task_id, prompt)
+        return self.view(self.store.get(task_id))
+
+    def read_events(self, task_id, after, limit, wait_ms):
+        """Events after ``after`` (waiting up to ``wait_ms`` for the first one while the run is open), within one answer's size."""
+        deadline = time.monotonic() + wait_ms / 1000.0
+        while True:
+            rows = self.store.events(task_id, after, limit)
+            row = self.store.get(task_id)
+            if rows or row is None or row["status"] != "running" or time.monotonic() >= deadline:
+                break
+            with self.events_changed:
+                self.events_changed.wait(min(0.5, max(0.0, deadline - time.monotonic())))
+        out, size = [], 0
+        for event in rows:
+            size += len(json.dumps(event, ensure_ascii=False)) + 16
+            if out and size > DELEGATE_EVENTS_WIRE:
+                break
+            out.append(event)
+        next_seq = out[-1]["seq"] if out else after
+        status = self.view(row, tail=False)["status"] if row else "unknown"
+        last = row["last_seq"] if row else next_seq
+        finished = row is not None and row["status"] != "running" and task_id not in self.native_runs
+        return {"taskId": task_id, "nodeId": self.node_id, "status": status, "turn": row["turns"] if row else 0, "events": out,
+                "nextSeq": next_seq, "lastSeq": last, "done": finished and next_seq >= last}
+
+    def events(self, task_input):
+        row = self._task_row(task_input, ("taskId", "afterSeq", "limit", "waitMs"))
+        after, limit, wait_ms = task_input.get("afterSeq", 0), task_input.get("limit", 100), task_input.get("waitMs", 0)
+        for value, low, high in ((after, 0, 10 ** 9), (limit, 1, DELEGATE_EVENTS_PAGE), (wait_ms, 0, DELEGATE_EVENTS_WAIT_MS)):
+            if not isinstance(value, int) or isinstance(value, bool) or not low <= value <= high:
+                raise BridgeError("INPUT_INVALID")
+        if row["backend"] != "native":
+            raise BridgeError("DELEGATE_NOT_NATIVE", 409)
+        return self.read_events(row["task_id"], after, limit, wait_ms)
+
+    def cleanup(self, task_input):
+        """Remove a finished run's worktree now (even with uncommitted changes); ``deleteBranch`` drops its branch only while unused."""
+        row = self._task_row(task_input, ("taskId", "deleteBranch"))
+        delete_branch = task_input.get("deleteBranch", False)
+        if not isinstance(delete_branch, bool):
+            raise BridgeError("INPUT_INVALID")
+        if row["isolation"] != "worktree" or self.worktrees is None:
+            raise BridgeError("DELEGATE_NO_WORKTREE", 409)
+        task_id = row["task_id"]
+        with self.lock:
+            if row["status"] == "running" or task_id in self.native_runs:
+                raise BridgeError("DELEGATE_BUSY", 409)
+            result = {"worktree": row["worktree_state"], "branchDeleted": False}
+            try:
+                if row["worktree_state"] in ("active", "kept", "remove_failed", "pending"):
+                    result["worktree"] = self.worktrees.remove(row["worktree_repo"], row["worktree_path"])
+                if delete_branch and row["worktree_state"] != "deleted":
+                    result["branchDeleted"] = self.worktrees.delete_branch(row["worktree_repo"], row["worktree_branch"], row["worktree_base"])
+                    if not result["branchDeleted"]:
+                        result["branchKept"] = "HAS_COMMITS"
+            except native.NativeError as error:
+                self.store.update(task_id, worktree_state="remove_failed")
+                raise BridgeError(error.code, error.status)
+            state = "deleted" if result["branchDeleted"] or row["worktree_state"] == "deleted" else result["worktree"]
+            self.store.update(task_id, worktree_state=state)
+            self.store.add_event(task_id, row["turns"], "status", {"phase": "cleanup", "worktreeState": state,
+                                                                    "branchDeleted": result["branchDeleted"]})
+        return dict(self.view(self.store.get(task_id)), cleanup=result)
 
 
 # ---------------------------------------------------------------- screens (screen.*)
@@ -2559,6 +3173,47 @@ class Node:
         return {"payload": payload, "timestamp": timestamp,
                 "signature": signature(self.secret, timestamp, RESPONSE_METHOD, raw_path, payload.encode("utf-8"))}
 
+    def delegate_stream_open(self, headers, raw_path):
+        """Check one server-sent-events subscription to a native run's events; returns (taskId, after)."""
+        if self.delegate is None or "delegate.events" not in self.tasks:
+            raise BridgeError("TASK_NOT_ALLOWED", 403)
+        self.check(headers, "GET", raw_path, b"")
+        match = DELEGATE_STREAM_QUERY.match(raw_path.partition("?")[2])
+        if not raw_path.startswith(DELEGATE_STREAM_PATH + "?") or not match:
+            raise BridgeError("QUERY_INVALID")
+        row = self.delegate.store.get(match.group(1))
+        if row is None:
+            raise BridgeError("DELEGATE_UNKNOWN", 404)
+        if row["backend"] != "native":
+            raise BridgeError("DELEGATE_NOT_NATIVE", 409)
+        return match.group(1), int(match.group(2))
+
+    def delegate_stream(self, task_id, after, raw_path, seconds=DELEGATE_STREAM_SECONDS, ping=DELEGATE_STREAM_PING):
+        """SSE frames for one subscription: each ``data`` is a signed answer (method RESPONSE over the request path).
+
+        A frame carries a page of events after the last one sent; the stream ends after the run's ``done`` was sent
+        (``event: end``) or after ``seconds`` (the phone reconnects with its last ``nextSeq``); comments keep it open.
+        """
+        deadline = time.monotonic() + seconds
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                yield b"event: end\ndata: {\"reason\":\"timeout\"}\n\n"
+                return
+            page = self.delegate.read_events(task_id, after, DELEGATE_EVENTS_PAGE, int(min(ping, left) * 1000))
+            if page["events"] or page["done"]:
+                payload = json.dumps({"node": self.node_id, "after": after, "result": page}, separators=(",", ":"), ensure_ascii=False)
+                timestamp = str(int(self.clock()))
+                frame = {"payload": payload, "timestamp": timestamp,
+                         "signature": signature(self.secret, timestamp, RESPONSE_METHOD, raw_path, payload.encode("utf-8"))}
+                yield "id: {}\nevent: delegate\ndata: {}\n\n".format(page["nextSeq"], json.dumps(frame, separators=(",", ":"))).encode("utf-8")
+                after = page["nextSeq"]
+                if page["done"]:
+                    yield b"event: end\ndata: {\"reason\":\"done\"}\n\n"
+                    return
+            else:
+                yield b": ping\n\n"
+
     def emit(self, headers, body):
         """One connector event from a local adapter into the queue (signed like every other call)."""
         if self.queue is None:
@@ -2604,12 +3259,28 @@ def make_handler(node):
             self.end_headers()
             self.wfile.write(data)
 
+        def stream(self, task_id, after):
+            self.close_connection = True
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("X-Accel-Buffering", "no")  # A reverse proxy must not hold frames back.
+            self.end_headers()
+            try:
+                for frame in node.delegate_stream(task_id, after, self.path):
+                    self.wfile.write(frame)
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
         def do_GET(self):
             try:
                 if self.path == "/health":
                     return self.reply(200, node.health())
                 if self.path == EVENTS_PATH or self.path.startswith(EVENTS_PATH + "?"):
                     return self.reply(200, node.events(self.headers, self.path))
+                if self.path.startswith(DELEGATE_STREAM_PATH + "?"):
+                    return self.stream(*node.delegate_stream_open(self.headers, self.path))
                 if self.path.startswith("/v1/tasks/"):
                     task_id = self.path[len("/v1/tasks/"):]
                     if not TASK_ID.match(task_id):
@@ -2663,6 +3334,8 @@ def build_parser():
     serve.add_argument("--session-providers-file",
                        help="owner-only (0600) JSON of session sources for sessions.list / read / send / stop (keep it out of any repository)")
     serve.add_argument("--delegate-max-running", type=int, default=2, help="delegated agent runs allowed at once (default 2)")
+    serve.add_argument("--delegate-worktrees-root",
+                       help="owner-only folder for isolated git worktrees of native runs (default <state-dir>/delegate-worktrees)")
     serve.add_argument("--deliver", choices=("queue", "outbox", "adb", "none"), default="queue",
                        help="where receipts go (default queue: the phone pulls them with remote/events/poll)")
     serve.add_argument("--state-dir", default=os.path.join(os.path.expanduser("~"), ".haipro-bridge"),
@@ -2821,10 +3494,20 @@ def main(argv=None):
         labels = parse_labels(args.labels)
         delegate = None
         if any(t in DELEGATE_TASKS for t in tasks):
+            runners = load_runners(args.delegate_runners_file)
+            worktrees = None
+            if native is not None and any(r.get("stream") for r in runners.values()):
+                try:
+                    worktrees = native.WorktreeManager(os.path.abspath(os.path.expanduser(
+                        args.delegate_worktrees_root or os.path.join(args.state_dir, "delegate-worktrees"))))
+                except native.NativeError as error:
+                    if args.delegate_worktrees_root:  # Asked for explicitly: a bad folder stops the start.
+                        raise BridgeError(error.code)
+                    sys.stderr.write("native worktrees off: {}\n".format(error.code))
             delegate = DelegateExecutor(args.node_id, DelegateStore(os.path.join(args.state_dir, "delegate.sqlite3")), queue,
-                                        load_runners(args.delegate_runners_file), parse_roots(args.allowed_roots),
+                                        runners, parse_roots(args.allowed_roots),
                                         os.path.join(args.state_dir, "delegate-logs"), args.delegate_max_running, labels=labels,
-                                        t3=load_t3_config(args.delegate_t3_file))
+                                        t3=load_t3_config(args.delegate_t3_file), worktrees=worktrees)
         sessions = SessionReader(load_session_providers(args.session_providers_file)) if any(t in SESSION_TASKS for t in tasks) else None
         screen = ScreenDriver(MacScreenBackend()) if any(t in SCREEN_TASKS for t in tasks) else None
         node = Node(args.node_id, secret, tasks, Deliverer(args.deliver, args.outbox_dir, args.adb_serial),
