@@ -1,19 +1,26 @@
 /**
- * The sidebar's device layer for Tasks: one narrow legend row naming each connected computer by glyph and number
- * (`📱 本机  🖥① Mac mini ·  💻② Air ·`), which filters the list on a tap, and the row a computer's delegated run
- * takes in the Task list, led by the same glyph and number so the two match at a glance. Quiet by design: no
- * surfaces of their own, the chat's tertiary ink, and colour only for the status dots.
+ * The sidebar's Task rows, drawn to one quiet frame: the title with only a time (or a small status dot) at the end,
+ * and under it one line of tertiary ink. A computer's run puts a small monochrome device glyph with its number
+ * (`🖥①`) at the start of that line, then the model; this phone's Tasks carry no glyph at all. A conversation imported
+ * from a computer and not yet taken over adds one small mark of the tool it came from (T3 Code, Codex, Claude Code)
+ * beside its title, and loses it once taken over. No borders, no fills, colour only for the dots.
+ *
+ * Which devices exist, their numbers and their presence are told by the filter panel (chat/TaskFilterMenu), not by
+ * the list.
  */
 import React, {memo} from 'react';
-import {Pressable, ScrollView, StyleSheet, Text, View} from 'react-native';
-import type {Computer, DeviceFilter} from '../model/computers';
-import {nodeFilter} from '../model/computers';
+import {Pressable, StyleSheet, Text, View} from 'react-native';
+import type {Computer} from '../model/computers';
 import {isOpen, modelLabel, type Delegation} from '../model/delegation';
+import type {ExternalSession} from '../model/externalSessions';
+import {sourceName} from '../model/externalSessions';
 import {fill, taskTraceTextFor} from '../i18n/taskTrace';
+import {taskListTextFor} from '../i18n/taskList';
 import {containsChinese} from '../theme';
+import {ChromeIcon} from './ChromeIcon';
 import {chatColors, chatType, themedStyles} from './chatTheme';
 import {listTime} from './homeModel';
-import {DeviceBadge} from './TaskGlyphs';
+import {DeviceBadge, OriginIcon} from './TaskGlyphs';
 
 type Language = 'en' | 'zh';
 
@@ -24,38 +31,13 @@ export function computerLabel(computer: Computer, language: Language): string {
   return `${fill(t.computer, {n: computer.number})}, ${computer.label}, ${presence}`;
 }
 
-/** The legend: this phone, then each computer in its numbered order; the chip that is on is the filter. */
-export const ComputerLegend = memo(function ComputerLegend({roster, filter, onFilter, language}: {
-  roster: readonly Computer[]; filter: DeviceFilter; onFilter: (filter: DeviceFilter) => void; language: Language;
-}) {
-  const t = taskTraceTextFor(language);
-  if (!roster.length) return null;
-  const chip = (key: DeviceFilter, label: string, spoken: string, glyph: React.ReactNode, dot?: Computer['presence']) => {
-    const on = filter === key;
-    return <Pressable key={key} testID={`device-chip-${key}`} accessibilityRole="button" accessibilityState={{selected: on}}
-      accessibilityLabel={on ? `${spoken}. ${t.clearFilter}` : fill(t.filterBy, {name: spoken})} onPress={() => onFilter(key)} hitSlop={4}
-      style={({pressed}) => [styles.chip, on && styles.chipOn, pressed && styles.pressed]}>
-      {glyph}
-      <Text numberOfLines={1} style={[chatType.bodySm(containsChinese(label)), on ? styles.chipTextOn : styles.chipText]}>{label}</Text>
-      {dot && dot !== 'unknown' && <View testID={`device-presence-${key}-${dot}`} style={[styles.dot, dot === 'online' ? styles.online : styles.offline]}/>}
-    </Pressable>;
-  };
-  return <ScrollView testID="computer-legend" horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled"
-    style={styles.legend} contentContainerStyle={styles.legendContent}>
-    {chip('local', t.thisPhone, t.thisPhone, <DeviceBadge kind="phone" size={13} color={filter === 'local' ? chatColors.textPrimary : undefined}/>)}
-    {roster.map(computer => chip(nodeFilter(computer.nodeId), computer.shortName, computerLabel(computer, language),
-      <DeviceBadge testID={`device-badge-${computer.nodeId}`} kind={computer.kind} number={computer.number} size={13}
-        color={filter === nodeFilter(computer.nodeId) ? chatColors.textPrimary : undefined}/>, computer.presence))}
-  </ScrollView>;
-});
-
 /** A run's state in a word: 运行中 · 排队中 · 已完成 · 失败 · 已停止. */
 export function remoteStatusWord(delegation: Delegation, language: Language): string {
   const t = taskTraceTextFor(language);
   return {running: t.remoteRunning, queued: t.remoteQueued, completed: t.remoteDone, failed: t.remoteFailed, cancelled: t.remoteStopped}[delegation.status];
 }
 
-/** What a run's status says in the list: blue while it runs, the time once it is done, a soft red when it failed. */
+/** What a run's status says: blue while it runs, the time once it is done, a soft red when it failed. */
 export function remoteStatus(delegation: Delegation, now: number, language: Language): {text: string; color: string} {
   const t = taskTraceTextFor(language);
   if (delegation.status === 'running') return {text: t.remoteRunning, color: chatColors.statusProgress};
@@ -65,10 +47,42 @@ export function remoteStatus(delegation: Delegation, now: number, language: Lang
   return {text: delegation.status === 'cancelled' ? t.remoteStopped : time || t.remoteDone, color: chatColors.placeholder};
 }
 
+/** The end of a row's first line: a time in placeholder ink, a short word, or a small status dot. */
+export type RowEnd = {kind: 'time'; text: string} | {kind: 'word'; text: string; color: string} | {kind: 'dot'; color: string; spoken: string};
+
 /**
- * A computer's run in the Task list (0-0 row geometry): its device glyph and number before the title, its status
- * or time at the end, then the model and the newest line of its report.
+ * One Task row (0-0 geometry: 8 dp inset, 12 dp vertical, 4 dp between lines). [accessory] sits right after the
+ * title (the imported mark); [device] leads the second line.
  */
+export function TaskRowFrame({title, end, accessory, device, meta, unread, current = false, label, testID, onPress}: {
+  title: string; end: RowEnd | null; accessory?: React.ReactNode; device?: React.ReactNode; meta: string; unread?: {testID: string} | null;
+  current?: boolean; label: string; testID?: string; onPress: () => void;
+}) {
+  return <Pressable testID={testID} accessibilityRole="button" accessibilityState={{selected: current}} accessibilityLabel={label} onPress={onPress}
+    style={({pressed}) => [styles.task, current && styles.current, pressed && styles.pressed]}>
+    <View style={styles.taskLine}>
+      <View style={styles.titleWrap}>
+        <Text numberOfLines={1} style={[chatType.bodyLg(containsChinese(title)), styles.primary, styles.title]}>{title}</Text>
+        {accessory}
+      </View>
+      {end?.kind === 'time' && !!end.text && <Text numberOfLines={1} style={[chatType.bodySm(containsChinese(end.text)), styles.time]}>{end.text}</Text>}
+      {end?.kind === 'word' && <Text numberOfLines={1} style={[chatType.bodySm(containsChinese(end.text)), {color: end.color}]}>{end.text}</Text>}
+      {end?.kind === 'dot' && <View testID={testID ? `${testID}-dot` : undefined} style={[styles.statusDot, {backgroundColor: end.color}]}/>}
+    </View>
+    {(!!meta || !!device || !!unread) && <View style={styles.metaLine}>
+      {device}
+      <Text numberOfLines={1} style={[chatType.bodyMd(containsChinese(meta)), styles.tertiary, styles.grow]}>{meta}</Text>
+      {unread && <View testID={unread.testID}><ChromeIcon name="unreadDot" size={8}/></View>}
+    </View>}
+  </Pressable>;
+}
+
+/** The small device glyph and number that leads a computer's row's second line. */
+function rowDevice(computer: Computer | null, testID: string) {
+  return <DeviceBadge testID={testID} kind={computer?.kind ?? 'desktop'} number={computer?.number} size={13} color={chatColors.textPlaceholder}/>;
+}
+
+/** A computer's run: title and time or dot; the device, the model and, once done, the newest line of its report. */
 export const RemoteTaskRow = memo(function RemoteTaskRow({delegation, computer, language, now, onPress}: {
   delegation: Delegation; computer: Computer | null; language: Language; now: number; onPress: () => void;
 }) {
@@ -77,37 +91,44 @@ export const RemoteTaskRow = memo(function RemoteTaskRow({delegation, computer, 
   const report = delegation.summary.split('\n').map(line => line.trim()).filter(Boolean).pop() ?? '';
   const title = delegation.title || model;
   const where = computer ? computerLabel(computer, language) : delegation.nodeLabel;
-  return <Pressable testID={`remote-task-${delegation.taskId}`} accessibilityRole="button"
-    accessibilityLabel={[title, where, status.text, model, report].filter(Boolean).join(', ')} onPress={onPress}
-    style={({pressed}) => [styles.task, pressed && styles.pressed]}>
-    <View style={styles.taskLine}>
-      <DeviceBadge testID={`remote-badge-${delegation.taskId}`} kind={computer?.kind ?? 'desktop'} number={computer?.number} size={15}/>
-      <Text numberOfLines={1} style={[chatType.bodyLg(containsChinese(title)), styles.primary, styles.grow]}>{title}</Text>
-      <Text numberOfLines={1} style={[chatType.bodySm(language === 'zh'), {color: status.color}]}>{status.text}</Text>
-    </View>
-    <View style={styles.requestLine}>
-      <Text numberOfLines={1} style={[chatType.bodyMd(containsChinese(report)), styles.tertiary, styles.grow]}>
-        {[model, isOpen(delegation.status) ? '' : report].filter(Boolean).join(' · ') || computer?.label || delegation.nodeLabel}
-      </Text>
-    </View>
-  </Pressable>;
+  const open = isOpen(delegation.status);
+  const end: RowEnd = open || delegation.status === 'failed' ? {kind: 'dot', color: status.color, spoken: status.text} : {kind: 'time', text: status.text};
+  const meta = [model, open ? '' : report].filter(Boolean).join(' · ') || computer?.label || delegation.nodeLabel;
+  return <TaskRowFrame testID={`remote-task-${delegation.taskId}`} title={title} end={end} meta={meta}
+    device={rowDevice(computer, `remote-badge-${delegation.taskId}`)}
+    label={[title, where, status.text, model, report].filter(Boolean).join(', ')} onPress={onPress}/>;
+});
+
+/**
+ * A conversation imported from a computer: its title with the tool's mark while it is not yet taken over, its time,
+ * then the device and its preview.
+ */
+export const ExternalSessionRow = memo(function ExternalSessionRow({session, computer, language, now, onPress}: {
+  session: ExternalSession; computer: Computer | null; language: Language; now: number; onPress: () => void;
+}) {
+  const t = taskListTextFor(language);
+  const title = session.title || session.preview || sourceName(session.source);
+  const time = listTime(session.updatedAtMs, now, language);
+  const device = computer?.label || session.nodeLabel;
+  const meta = session.preview && session.preview !== title ? session.preview : session.model;
+  return <TaskRowFrame testID={`external-${session.key}`} title={title} end={{kind: 'time', text: time}} meta={meta}
+    accessory={session.adopted ? null : <View style={styles.origin}><OriginIcon source={session.source} testID={`origin-icon-${session.source}`}/></View>}
+    device={rowDevice(computer, `external-badge-${session.key}`)}
+    label={[title, session.adopted ? device : fill(t.importedRow, {source: sourceName(session.source), device}), time, meta].filter(Boolean).join(', ')}
+    onPress={onPress}/>;
 });
 
 const styles = themedStyles(() => StyleSheet.create({
-  // One narrow line: 28 dp chips, no fill until one is chosen.
-  legend: {flexGrow: 0, marginHorizontal: -4},
-  legendContent: {gap: 4, paddingHorizontal: 4, alignItems: 'center'},
-  chip: {flexDirection: 'row', alignItems: 'center', gap: 5, height: 26, paddingHorizontal: 8, borderRadius: 13},
-  chipOn: {backgroundColor: chatColors.selection},
-  chipText: {color: chatColors.textTertiary, maxWidth: 96},
-  chipTextOn: {color: chatColors.textPrimary, maxWidth: 96},
-  dot: {width: 5, height: 5, borderRadius: 2.5},
-  online: {backgroundColor: chatColors.statusDone},
-  offline: {backgroundColor: chatColors.textPlaceholder},
-  pressed: {backgroundColor: chatColors.fillControl},
   task: {paddingHorizontal: 8, paddingVertical: 12, borderRadius: 8, gap: 4},
-  taskLine: {flexDirection: 'row', alignItems: 'center', gap: 8},
-  requestLine: {flexDirection: 'row', alignItems: 'center', gap: 16, paddingLeft: 0},
+  taskLine: {flexDirection: 'row', alignItems: 'center', gap: 12},
+  titleWrap: {flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0},
+  title: {flexShrink: 1},
+  origin: {opacity: 0.9},
+  metaLine: {flexDirection: 'row', alignItems: 'center', gap: 6},
+  statusDot: {width: 6, height: 6, borderRadius: 3, marginRight: 2},
+  time: {color: chatColors.placeholder},
+  current: {backgroundColor: chatColors.selection},
+  pressed: {backgroundColor: chatColors.fillControl},
   primary: {color: chatColors.textPrimary},
   tertiary: {color: chatColors.textTertiary},
   grow: {flex: 1},

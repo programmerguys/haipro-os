@@ -7,6 +7,7 @@ import React from 'react';
 import {StyleSheet, Text, View} from 'react-native';
 import Svg, {Circle, Path, Rect} from 'react-native-svg';
 import type {DeviceKind} from '../model/computers';
+import type {OriginSource} from '../model/externalSessions';
 import type {TraceKind} from '../model/taskTrace';
 import {chatColors, themedStyles} from './chatTheme';
 
@@ -58,6 +59,35 @@ export function TraceIcon({kind, size = 14, color}: {kind: TraceKind; size?: num
                 : kind === 'note' ? <Path d="M5 5.5h14v9.5H10l-5 4v-13.5Z" {...line}/>
                   : kind === 'compaction' ? <Path d="M12 4l8 4-8 4-8-4 8-4ZM4 12.5l8 4 8-4M4 16.5l8 4 8-4" {...line}/>
                     : <Path d="M14.5 4.5a4.5 4.5 0 0 0-4.9 6.1L4.5 15.7V19.5h3.8l5.1-5.1a4.5 4.5 0 0 0 6.1-4.9l-2.6 2.6-2.8-.4-.4-2.8 2.6-2.6c-.4-.1-.8-.1-1.2-.1Z" {...line}/>}
+  </Svg>;
+}
+
+/**
+ * The tool an imported conversation came from, as one small monochrome mark (our own drawing, not a vendor logo):
+ * T3 Code a "T3" monogram, Codex a prompt in a hexagon, Claude Code a six-ray spark.
+ */
+export function OriginIcon({source, size = 13, color, testID}: {source: OriginSource; size?: number; color?: string; testID?: string}) {
+  const ink = color ?? chatColors.textPlaceholder;
+  const line = {stroke: ink, strokeWidth: 2, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const, fill: 'none'};
+  return <Svg testID={testID ?? `origin-icon-${source}`} width={size} height={size} viewBox="0 0 24 24" {...hidden}>
+    {source === 't3' ? <Path d="M3 6.5h8M7 6.5V18M14 6.5h5.5l-3.2 4.3c2.4 0 3.7 1.5 3.7 3.4 0 2.2-1.7 3.8-4 3.8-1.3 0-2.4-.5-3-1.3" {...line}/>
+      : source === 'codex' ? <><Path d="M12 2.8l8 4.6v9.2l-8 4.6-8-4.6V7.4l8-4.6Z" {...line}/><Path d="M8.6 9.6l2.6 2.4-2.6 2.4M12.8 14.6h3" {...line}/></>
+        : <Path d="M12 3.5v17M4.6 7.75l14.8 8.5M4.6 16.25l14.8-8.5" {...line}/>}
+  </Svg>;
+}
+
+/** The Task list's filter and order: three lines, shorter and shorter. */
+export function FilterIcon({size = 18, color}: {size?: number; color?: string}) {
+  const line = {stroke: color ?? chatColors.icon, strokeWidth: 1.7, strokeLinecap: 'round' as const, fill: 'none'};
+  return <Svg testID="filter-icon" width={size} height={size} viewBox="0 0 18 18" {...hidden}>
+    <Path d="M2.5 4.5h13M5 9h8M7.5 13.5h3" {...line}/>
+  </Svg>;
+}
+
+/** A check for the chosen row of a menu. */
+export function CheckIcon({size = 16, color}: {size?: number; color?: string}) {
+  return <Svg width={size} height={size} viewBox="0 0 24 24" {...hidden}>
+    <Path d="M5 12.5l4.5 4.5L19 7.5" stroke={color ?? chatColors.textPrimary} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" fill="none"/>
   </Svg>;
 }
 

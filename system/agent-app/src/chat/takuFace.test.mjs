@@ -15,7 +15,7 @@ const mocks = new Map([
     export const Fragment = 'Fragment';
     export const createElement = (type, props, ...children) => ({type, props: {...props, ...(children.length ? {children: children.length === 1 ? children[0] : children} : {})}});
     export const memo = component => component;
-    export const useEffect = () => {}, useRef = value => ({current: value}), useMemo = build => build();
+    export const useEffect = () => {}, useRef = value => ({current: value}), useMemo = build => build(), useCallback = fn => fn;
     export const useState = initial => [typeof initial === 'function' ? initial() : initial, () => {}];
     export const useSyncExternalStore = (_subscribe, snapshot) => snapshot();
     export default {createElement, Fragment};
@@ -38,9 +38,10 @@ const mocks = new Map([
   ['./ChatOverlays', stub(['RoundButton'])],
   ['./TakuBotAvatar', stub(['TakuBotAvatar'])],
   ['./TaskStrip', moduleUrl(`export const taskStatusLabel = (status) => ({text: status, color: '#000'});`)],
-  // The computers' legend and rows (TaskSidebar.test.mjs covers them); this file reads the header.
-  ['./TaskDevices', stub(['ComputerLegend', 'RemoteTaskRow'])],
-  ['./TaskGlyphs', stub(['DeviceIcon'])],
+  // The Task rows and the filter (TaskSidebar.test.mjs covers them); this file reads the header.
+  ['./TaskDevices', stub(['ExternalSessionRow', 'RemoteTaskRow', 'TaskRowFrame'])],
+  ['./TaskFilterMenu', stub(['FilterButton', 'TaskFilterPanel'])],
+  ['./TaskGlyphs', stub(['DeviceBadge', 'DeviceIcon'])],
 ]);
 const root = new URL('../', import.meta.url).href;
 registerHooks({

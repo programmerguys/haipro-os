@@ -36,7 +36,7 @@ const mocks = new Map([
   `)],
   ['react-native-svg', moduleUrl(`export default 'Svg'; export const Path = 'Path', Circle = 'Circle', Rect = 'Rect';`)],
   ['../native/EdgeBlur', stub(['EdgeBlur'])],
-  ['./ChatSurfaces', stub(['GlassRim'])],
+  ['./ChatSurfaces', stub(['GlassRim', 'AssistantBubble'])],
   ['./ChromeIcon', stub(['ChromeIcon'])],
   ['./ChatOverlays', stub(['RoundButton'])],
   ['./TakuBotAvatar', stub(['TakuBotAvatar'])],
@@ -65,8 +65,12 @@ registerHooks({
   },
 });
 const {ChatSidebar} = await import('./ChatSidebar.tsx');
-const {ComputerLegend, RemoteTaskRow} = await import('./TaskDevices.tsx');
-const {DeviceBadge, DeviceIcon} = await import('./TaskGlyphs.tsx');
+const {ExternalSessionRow, RemoteTaskRow, TaskRowFrame} = await import('./TaskDevices.tsx');
+const {FilterButton, TaskFilterPanel} = await import('./TaskFilterMenu.tsx');
+const {ImportedBanner, ImportedComposer, ImportedHistory, bannerText} = await import('./ImportedSession.tsx');
+const {DeviceBadge, DeviceIcon, OriginIcon} = await import('./TaskGlyphs.tsx');
+const {DEFAULT_VIEW} = await import('../model/taskListView.ts');
+const {parseSessionList, parseTranscript} = await import('../model/externalSessions.ts');
 const {TaskTrace, TraceView, TraceRow} = await import('./TaskTrace.tsx');
 const {computerRoster, nodeFilter} = await import('../model/computers.ts');
 const {parseDelegation} = await import('../model/delegation.ts');
@@ -110,74 +114,214 @@ const sidebar = (props, fresh = true) => render(ChatSidebar, {language: 'zh', th
   insets: {top: 0, bottom: 0}, imeBottom: 0, actions: actions(), ...props}, fresh);
 const list = tree => byId(tree, 'chat-sidebar');
 
-test('without computers the sidebar lists only this phone’s Tasks, with no legend and no device glyphs', () => {
+/** A row as drawn: the host's row component, then the frame it hands its parts to. */
+const drawRow = (tree, item) => {
+  let row = list(tree).props.renderItem({item});
+  while (row && typeof row.type === 'function' && row.type !== TaskRowFrame) row = render(row.type, row.props);
+  return row?.type === TaskRowFrame ? render(TaskRowFrame, row.props) : row;
+};
+
+test('without computers the sidebar lists only this phone’s Tasks, with no device glyphs', () => {
   const tree = sidebar({});
   assert.deepEqual(list(tree).props.data.map(entry => entry.id), ['t1']);
-  assert.equal(ofType(tree, ComputerLegend).length, 0);
-  const row = list(tree).props.renderItem({item: list(tree).props.data[0]});
-  assert.equal(row.props.onThisPhone, false);
+  const row = drawRow(tree, list(tree).props.data[0]);
+  assert.equal(ofType(row, DeviceBadge).length + ofType(row, DeviceIcon).length, 0, 'this phone’s Task carries no glyph');
   assert.equal(byId(sidebar({remote: {delegations: [], roster: []}}), 'chat-sidebar').props.data.length, 1, 'an empty or failed read changes nothing');
 });
 
-test('with computers: one mixed list, newest first, under a numbered legend', () => {
+test('the legend row is gone: the Tasks heading holds only Filter, then New task, at its right', () => {
+  const tree = sidebar({remote: {delegations: runs, roster}});
+  assert.equal(byId(tree, 'computer-legend'), undefined, 'no standing legend row under the heading');
+  assert.equal(ofType(tree, 'ScrollView').length, 0);
+  const actions = byId(tree, 'sidebar-section-actions');
+  const [filter, newTask] = actions.props.children.filter(Boolean);
+  assert.equal(filter.type, FilterButton, 'the filter button comes first, left of New task');
+  assert.equal(newTask.props.testID, 'sidebar-new-chat');
+  assert.equal(byId(tree, 'task-filter-panel'), undefined, 'the panel is closed until asked for');
+  assert.equal(ofType(tree, TaskFilterPanel).length, 0);
+  // The button keeps New task's footprint and shows no dot while the list is as it opens.
+  const button = render(FilterButton, filter.props);
+  assert.equal(byId(button, 'sidebar-filter-dot'), undefined);
+  assert.equal(button.props.hitSlop, 15);
+  assert.equal(render(FilterButton, {...filter.props, view: {...DEFAULT_VIEW, sort: 'running'}}).props.accessibilityLabel, '筛选与排序任务，已启用筛选或排序');
+  assert.ok(byId(render(FilterButton, {...filter.props, view: {...DEFAULT_VIEW, device: 'local'}}), 'sidebar-filter-dot'), 'a filter on: the small dot');
+  // Not the single chat (an older host): no filter button.
+  const plain = sidebar({actions: {...actions, openMainChat: undefined}});
+  assert.equal(ofType(plain, FilterButton).length, 0);
+});
+
+test('with computers: one list, newest first by default; the panel filters by device and changes the order', () => {
   const log = [];
   const tree = sidebar({remote: {delegations: runs, roster}, actions: actions(log)});
   const data = list(tree).props.data;
   assert.deepEqual(data.map(entry => entry.id), [`remote:${runs[0].taskId}`, 't1', `remote:${runs[1].taskId}`]);
-  const legend = ofType(tree, ComputerLegend)[0];
-  assert.deepEqual(legend.props.roster.map(c => [c.number, c.shortName]), [[1, 'Mac mini'], [2, 'Air']]);
   const remoteRow = list(tree).props.renderItem({item: data[0]});
   assert.equal(remoteRow.type, RemoteTaskRow);
   assert.equal(remoteRow.props.computer.number, 1);
   remoteRow.props.onPress();
-  const localRow = list(tree).props.renderItem({item: data[1]});
-  assert.equal(localRow.props.onThisPhone, true, 'this phone’s Task carries the light phone glyph');
-  localRow.props.onPress();
+  list(tree).props.renderItem({item: data[1]}).props.onPress();
   assert.deepEqual(log, [['remote', runs[0].taskId], ['thread', 't1']]);
-  // Choosing a computer in the legend narrows the list to its runs; choosing it again shows everything.
-  legend.props.onFilter(nodeFilter('macbook-air'));
-  const air = sidebar({remote: {delegations: runs, roster}}, false);
-  assert.deepEqual(list(air).props.data.map(entry => entry.id), [`remote:${runs[1].taskId}`]);
-  ofType(air, ComputerLegend)[0].props.onFilter(nodeFilter('macbook-air'));
-  assert.equal(list(sidebar({remote: {delegations: runs, roster}}, false)).props.data.length, 3);
-  ofType(air, ComputerLegend)[0].props.onFilter('local');
-  assert.deepEqual(list(sidebar({remote: {delegations: runs, roster}}, false)).props.data.map(entry => entry.id), ['t1']);
+  // Open the panel: it is also the legend, each device with its glyph, number, name and presence.
+  ofType(tree, FilterButton)[0].props.onPress();
+  let open = sidebar({remote: {delegations: runs, roster}}, false);
+  const panel = ofType(open, TaskFilterPanel)[0];
+  assert.ok(panel, 'the panel opens under the heading');
+  assert.equal(panel.props.view.sort, 'recent', 'recent first is the default order');
+  assert.deepEqual(panel.props.roster.map(c => [c.number, c.label]), [[1, 'Mac mini'], [2, 'MacBook Air']]);
+  panel.props.onChange({...panel.props.view, device: nodeFilter('macbook-air')});
+  open = sidebar({remote: {delegations: runs, roster}}, false);
+  assert.deepEqual(list(open).props.data.map(entry => entry.id), [`remote:${runs[1].taskId}`]);
+  assert.equal(ofType(open, FilterButton)[0].props.view.device, 'node:macbook-air', 'a filter on: the button gets the view (and draws its dot)');
+  ofType(open, TaskFilterPanel)[0].props.onChange({...DEFAULT_VIEW, device: 'local'});
+  assert.deepEqual(list(sidebar({remote: {delegations: runs, roster}}, false)).props.data.map(entry => entry.id), ['t1'], 'This phone (Phone)');
+  // Running first: the open run, then the rest newest first.
+  ofType(open, TaskFilterPanel)[0].props.onChange({...DEFAULT_VIEW, sort: 'running'});
+  const older = run(9, {status: 'running', finishedAtMs: 0, startedAtMs: B - 50_000, nodeId: 'macbook-air', nodeLabel: 'MacBook Air'});
+  const running = sidebar({remote: {delegations: [...runs, older], roster}, taskStates: {t1: {status: 'inProgress'}}}, false);
+  const order = list(running).props.data.map(entry => entry.id);
+  assert.deepEqual(order.slice(0, 3).sort(), [`remote:${runs[0].taskId}`, `remote:${older.taskId}`, 't1'].sort(), 'running and in-progress first');
+  assert.equal(order[3], `remote:${runs[1].taskId}`);
+  // By device: this phone, then each computer in its numbered order, under quiet labels.
+  ofType(open, TaskFilterPanel)[0].props.onChange({...DEFAULT_VIEW, sort: 'device'});
+  const grouped = list(sidebar({remote: {delegations: runs, roster}}, false)).props.data;
+  assert.deepEqual(grouped.map(entry => entry.id), ['group:local', 't1', 'group:mac-mini', `remote:${runs[0].taskId}`, 'group:macbook-air', `remote:${runs[1].taskId}`]);
+  // Tapping outside closes the panel; Reset brings the default back.
+  byId(sidebar({remote: {delegations: runs, roster}}, false), 'task-filter-scrim').props.onPress();
+  assert.equal(ofType(sidebar({remote: {delegations: runs, roster}}, false), TaskFilterPanel).length, 0);
 });
 
-test('the legend: this phone, then each computer with its glyph, number and presence', () => {
+test('the panel: All, This phone, then each computer with its glyph, number and presence; origin and order as chips', () => {
   const picked = [];
-  const tree = render(ComputerLegend, {roster, filter: 'all', onFilter: f => picked.push(f), language: 'zh'}, true);
-  const local = byId(tree, 'device-chip-local');
+  const tree = render(TaskFilterPanel, {roster, view: DEFAULT_VIEW, showOrigin: true, language: 'zh', onChange: view => picked.push(view)}, true);
+  assert.equal(byId(tree, 'filter-device-all').props.accessibilityState.checked, true);
+  const local = byId(tree, 'filter-device-local');
   assert.equal(textOf(local), '本机');
   assert.equal(ofType(local, DeviceBadge)[0].props.kind, 'phone');
   assert.equal(ofType(local, DeviceBadge)[0].props.number, undefined, 'this phone has no number');
-  const mini = byId(tree, 'device-chip-node:mac-mini');
+  const mini = byId(tree, 'filter-device-node:mac-mini');
   assert.equal(textOf(mini), 'Mac mini');
   assert.deepEqual([ofType(mini, DeviceBadge)[0].props.kind, ofType(mini, DeviceBadge)[0].props.number], ['desktop', 1]);
-  assert.ok(byId(tree, 'device-presence-node:mac-mini-online'), 'an open run: online');
-  const air = byId(tree, 'device-chip-node:macbook-air');
-  assert.equal(textOf(air), 'Air');
+  assert.ok(byId(tree, 'filter-presence-node:mac-mini-online'), 'an open run: online');
+  const air = byId(tree, 'filter-device-node:macbook-air');
+  assert.equal(textOf(air), 'MacBook Air');
   assert.deepEqual([ofType(air, DeviceBadge)[0].props.kind, ofType(air, DeviceBadge)[0].props.number], ['laptop', 2]);
-  assert.match(air.props.accessibilityLabel, /2 号电脑, MacBook Air/);
   air.props.onPress();
-  assert.deepEqual(picked, ['node:macbook-air']);
-  const chosen = render(ComputerLegend, {roster, filter: 'node:macbook-air', onFilter() {}, language: 'en'}, true);
-  assert.equal(byId(chosen, 'device-chip-node:macbook-air').props.accessibilityState.selected, true);
-  assert.equal(render(ComputerLegend, {roster: [], filter: 'all', onFilter() {}, language: 'en'}, true), null, 'no computers: no legend');
+  assert.deepEqual(picked.at(-1), {...DEFAULT_VIEW, device: 'node:macbook-air'});
+  assert.deepEqual(['all', 'native', 'imported'].map(key => textOf(byId(tree, `filter-origin-${key}`))), ['全部', 'HaiPro 原生', '待转化导入']);
+  assert.deepEqual(['recent', 'running', 'device'].map(key => textOf(byId(tree, `filter-sort-${key}`))), ['按时间排序', '运行中优先', '按设备分组']);
+  assert.equal(byId(tree, 'filter-sort-recent').props.accessibilityState.checked, true, 'recent first is chosen by default');
+  byId(tree, 'filter-sort-device').props.onPress();
+  assert.deepEqual(picked.at(-1), {...DEFAULT_VIEW, sort: 'device'});
+  byId(tree, 'filter-origin-imported').props.onPress();
+  assert.deepEqual(picked.at(-1), {...DEFAULT_VIEW, origin: 'imported'});
+  assert.equal(byId(tree, 'filter-reset'), undefined, 'nothing to reset at the default');
+  const changed = render(TaskFilterPanel, {roster, view: {...DEFAULT_VIEW, sort: 'running'}, showOrigin: false, language: 'en', onChange: view => picked.push(view)}, true);
+  assert.equal(byId(changed, 'filter-origin-all'), undefined, 'no imported conversations: no origin chips');
+  byId(changed, 'filter-reset').props.onPress();
+  assert.deepEqual(picked.at(-1), DEFAULT_VIEW);
+  assert.equal(byId(render(TaskFilterPanel, {roster: [], view: DEFAULT_VIEW, showOrigin: false, language: 'en', onChange() {}}, true), 'filter-device-all'), undefined,
+    'no computers: no device section');
 });
 
-test('a computer’s row leads with the same glyph and number as the legend', () => {
-  const tree = render(RemoteTaskRow, {delegation: runs[1], computer: roster[1], language: 'en', now: B + 10_000, onPress() {}}, true);
+const frame = (component, props) => { const row = render(component, props, true); return render(TaskRowFrame, row.props); };
+
+test('a computer’s row: title and time, then a small monochrome glyph and number before the model', () => {
+  const tree = frame(RemoteTaskRow, {delegation: runs[1], computer: roster[1], language: 'en', now: B + 10_000, onPress() {}});
   const badge = ofType(tree, DeviceBadge)[0];
-  assert.deepEqual([badge.props.kind, badge.props.number], ['laptop', 2]);
+  assert.deepEqual([badge.props.kind, badge.props.number, badge.props.size], ['laptop', 2, 13]);
+  assert.ok(badge.props.color, 'drawn in one quiet ink, not the device’s own colour');
   assert.match(tree.props.accessibilityLabel, /^Run 2, Computer 2, MacBook Air/);
   assert.match(textOf(tree), /Claude Opus 5\.5 · All green\./);
-  const live = render(RemoteTaskRow, {delegation: runs[0], computer: roster[0], language: 'zh', now: B + 10_000, onPress() {}}, true);
-  assert.match(textOf(live), /运行中/);
+  // A running run swaps its time for a small status dot; the word stays in what a screen reader says.
+  const live = frame(RemoteTaskRow, {delegation: runs[0], computer: roster[0], language: 'zh', now: B + 10_000, onPress() {}});
+  assert.ok(byId(live, `remote-task-${runs[0].taskId}-dot`));
+  assert.doesNotMatch(textOf(live), /运行中/);
+  assert.match(live.props.accessibilityLabel, /运行中/);
   // The badge draws the number as a tiny inverted disc beside the device outline.
   const drawn = render(DeviceBadge, {kind: 'laptop', number: 2}, true);
   assert.equal(ofType(drawn, DeviceIcon)[0].props.kind, 'laptop');
   assert.equal(textOf(drawn), '2');
+});
+
+const sessions = parseSessionList({sessions: [
+  {nodeId: 'mac-mini', nodeLabel: 'Mac mini', originSource: 'codex', sessionId: 'cx-1', title: 'Docker build', preview: 'Layer cache is off', updatedAt: B + 4_000, adopted: false},
+  {nodeId: 'macbook-air', nodeLabel: 'MacBook Air', originSource: 't3', sessionId: 't3-1', title: 'Auth middleware', updatedAt: B + 1_000, adopted: false},
+  {nodeId: 'mac-mini', nodeLabel: 'Mac mini', originSource: 'claude-code', sessionId: 'cc-1', title: 'Webhooks', updatedAt: B + 500, adopted: false},
+  {nodeId: 'mac-mini', nodeLabel: 'Mac mini', originSource: 'claude', sessionId: 'cc-2', title: 'Adopted one', updatedAt: B + 200, adopted: true, taskId: 'dg_0000aaaa11112222'},
+]});
+
+test('imported conversations join the list newest first; not yet taken over, each carries its tool’s small mark, taken over none', () => {
+  const log = [];
+  const tree = sidebar({remote: {delegations: runs, roster}, imported: {sessions}, actions: {...actions(log), openImported: session => log.push(['imported', session.key])}});
+  const data = list(tree).props.data;
+  assert.deepEqual(data.map(entry => entry.id), [`remote:${runs[0].taskId}`, 'session:mac-mini/codex/cx-1', 't1', `remote:${runs[1].taskId}`,
+    'session:macbook-air/t3/t3-1', 'session:mac-mini/claude/cc-1', 'session:mac-mini/claude/cc-2']);
+  const importedRow = list(tree).props.renderItem({item: data[1]});
+  assert.equal(importedRow.type, ExternalSessionRow);
+  importedRow.props.onPress();
+  assert.deepEqual(log, [['imported', 'mac-mini/codex/cx-1']]);
+  // The origin filter: only those still to take over, or only HaiPro's own.
+  ofType(tree, FilterButton)[0].props.onPress();
+  const open = sidebar({remote: {delegations: runs, roster}, imported: {sessions}}, false);
+  const panel = ofType(open, TaskFilterPanel)[0];
+  assert.equal(panel.props.showOrigin, true);
+  panel.props.onChange({...DEFAULT_VIEW, origin: 'imported'});
+  assert.deepEqual(list(sidebar({remote: {delegations: runs, roster}, imported: {sessions}}, false)).props.data.map(entry => entry.id),
+    ['session:mac-mini/codex/cx-1', 'session:macbook-air/t3/t3-1', 'session:mac-mini/claude/cc-1']);
+  panel.props.onChange({...DEFAULT_VIEW, origin: 'native', device: nodeFilter('mac-mini')});
+  assert.deepEqual(list(sidebar({remote: {delegations: runs, roster}, imported: {sessions}}, false)).props.data.map(entry => entry.id),
+    [`remote:${runs[0].taskId}`, 'session:mac-mini/claude/cc-2']);
+  // Search finds them too.
+  panel.props.onChange(DEFAULT_VIEW);
+  const search = sidebar({remote: {delegations: runs, roster}, imported: {sessions}});
+  byId(search, 'sidebar-search-input').props.onFocus();
+  byId(sidebar({remote: {delegations: runs, roster}, imported: {sessions}}, false), 'sidebar-search-input').props.onChangeText('docker');
+  const found = byId(sidebar({remote: {delegations: runs, roster}, imported: {sessions}}, false), 'sidebar-search-results');
+  assert.deepEqual(found.props.data.map(entry => entry.id), ['session:mac-mini/codex/cx-1']);
+  // Drawn rows (each draw is its own mount, so after the state above).
+  const marks = data.filter(entry => entry.kind === 'external').map(entry => ofType(drawRow(tree, entry), OriginIcon).map(icon => icon.props.source).join('') || '-');
+  assert.deepEqual(marks, ['codex', 't3', 'claude', '-'], 'T3 / Codex / Claude Code marks; the adopted conversation has none');
+  // The mark is a glyph, never a text label.
+  const codex = drawRow(tree, data[1]);
+  assert.doesNotMatch(textOf(codex), /Codex/);
+  assert.match(codex.props.accessibilityLabel, /导入自 Mac mini 上的 Codex，尚未转为 HaiPro 会话/);
+  assert.equal(ofType(codex, DeviceBadge)[0].props.number, 1);
+  // Taken over from this phone: the mark goes at once, before the next read says so.
+  const after = sidebar({remote: {delegations: runs, roster}, imported: {sessions, adoptedHere: new Map([['mac-mini/codex/cx-1', 'dg_0000bbbb11112222']])}});
+  assert.equal(ofType(drawRow(after, list(after).props.data[1]), OriginIcon).length, 0);
+  // Once the computers' list carries its Task, the Task row stands for it alone.
+  const merged = sidebar({remote: {delegations: [...runs, run(1, {taskId: 'dg_0000aaaa11112222'})], roster}, imported: {sessions}});
+  assert.equal(list(merged).props.data.filter(entry => entry.id === 'session:mac-mini/claude/cc-2').length, 0);
+});
+
+test('an imported conversation’s page: its history, a banner naming the tool and computer, and a composer that is never locked', () => {
+  const [codex, t3, claude] = sessions;
+  const computer = roster[0];
+  assert.equal(bannerText('imported', codex, computer, 'zh'), '导入自 Codex（① Mac mini）· 尚未转为 HaiPro 会话，发送消息将自动导入记录并切换至 HaiPro 运行');
+  assert.match(bannerText('imported', t3, roster[1], 'zh'), /^导入自 T3 Code（② MacBook Air）/);
+  assert.match(bannerText('imported', claude, computer, 'en'), /^Imported from Claude Code \(① Mac mini\) · Not a HaiPro conversation yet/);
+  assert.match(bannerText('unsupported', claude, null, 'zh'), /^导入自 Claude Code（Mac mini）· 当前系统版本暂不支持/);
+  assert.equal(bannerText('native', codex, computer, 'zh'), '', 'a HaiPro conversation has no banner');
+  const banner = render(ImportedBanner, {session: codex, computer, phase: 'imported', language: 'zh'}, true);
+  assert.equal(banner.props.testID, 'imported-banner');
+  assert.equal(ofType(banner, OriginIcon)[0].props.source, 'codex');
+  assert.equal(render(ImportedBanner, {session: codex, computer, phase: 'native', language: 'zh'}, true), null);
+  const transcript = parseTranscript({messages: [{seq: 2, role: 'assistant', text: 'Layer caching is off.'}, {seq: 1, role: 'user', text: 'Why so slow?'}, {seq: 3, role: 'tool', text: 'ran docker'}]});
+  const history = render(ImportedHistory, {messages: transcript.messages, hasMore: true, outgoing: [{id: 'o1', text: 'Turn it on', status: 'sending'}], language: 'en'}, true);
+  assert.equal(byId(history, 'imported-user-1').props.text, 'Why so slow?');
+  assert.ok(byId(history, 'imported-assistant-2'));
+  assert.equal(textOf(byId(history, 'imported-other-3')), 'ran docker');
+  assert.deepEqual([byId(history, 'outgoing-o1').props.text, byId(history, 'outgoing-o1').props.pending], ['Turn it on', true]);
+  const sent = [];
+  const composer = render(ImportedComposer, {value: 'Turn it on', onChange() {}, onSend: () => sent.push(1), phase: 'imported', notice: '', language: 'zh'}, true);
+  assert.equal(byId(composer, 'imported-input').props.editable, true, 'not read-only');
+  assert.equal(byId(composer, 'imported-input').props.placeholder, '发消息，在 HaiPro 继续');
+  byId(composer, 'imported-send').props.onPress();
+  assert.deepEqual(sent, [1]);
+  const sending = render(ImportedComposer, {value: 'x', onChange() {}, onSend() {}, phase: 'adopting', notice: '', language: 'zh'}, true);
+  assert.equal(byId(sending, 'imported-send').props.disabled, true, 'one message at a time while it is taken over');
+  const failed = render(ImportedComposer, {value: 'x', onChange() {}, onSend() {}, phase: 'imported', notice: 'adoptFailed', language: 'en'}, true);
+  assert.match(textOf(byId(failed, 'imported-notice')), /Couldn’t take it over/);
 });
 
 /** A Task turn: reasoning, a progress message, a command, the answer when finished. */
