@@ -1,9 +1,14 @@
 /**
  * The record behind one open Task run sheet: read when the sheet opens and again every couple of seconds while the
  * run is open, and the two writes the sheet makes (a steer, Stop). A delegated run reads its events (`delegates`
- * `events`, from the last seen seq), a phone Task its conversation (`readSession`), an imported conversation its
- * transcript (`delegates` `sessions_read`). Steers sent from here show at once as pending blocks and stay until the
- * run's own record shows them. Free of React and React Native, so it runs in plain Node tests.
+ * `events`, from the last seen seq; native and T3-backed runs alike), a phone Task its conversation (`readSession`), an
+ * imported conversation its transcript (`delegates` `sessions_read`). Steers sent from here show at once as pending
+ * blocks and stay until the run's own record shows them.
+ *
+ * A read that fails keeps everything already read and tries again at the next tick without a word: one dropped call
+ * on a phone network must never wipe the record. Only when nothing at all could be read after a few tries does the
+ * sheet say so (`failed`); an open run with nothing recorded yet is `waiting`. Free of React and React Native, so it
+ * runs in plain Node tests.
  */
 import {isOpen, parseDelegation} from '../model/delegation.ts';
 import type {StripStatus, StripTask} from '../model/projects.ts';
@@ -27,12 +32,17 @@ export interface TaskRunSnapshot {
   view: TaskRunView;
   status: StripStatus;
   loading: boolean;
+  /** Nothing could be read after {@link FAIL_AFTER} tries (and nothing was read before). */
   failed: boolean;
+  /** The run is open and has recorded no step yet: the sheet shows a soft pulsing "waiting for output" block. */
+  waiting: boolean;
   /** Whether a steer can be sent from the sheet at all (an imported conversation not taken over cannot). */
   canSteer: boolean;
 }
 
 export const RUN_POLL_MS = 2000;
+/** Failed reads in a row, with nothing read yet, before the sheet says the record cannot be read. */
+export const FAIL_AFTER = 3;
 const EVENT_PAGE = 200;
 
 const record = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -69,6 +79,8 @@ export class TaskRunFeed {
   private timer: unknown = null;
   private running = false;
   private steerCount = 0;
+  private misses = 0;
+  private everRead = false;
 
   constructor(task: StripTask, calls: TaskRunCalls, trace: {t: TaskTraceText; translate: (key: string) => string}, options: {
     schedule?: (run: () => void, ms: number) => unknown; cancel?: (handle: unknown) => void; clock?: () => number;
@@ -79,7 +91,7 @@ export class TaskRunFeed {
     this.schedule = options.schedule ?? ((run, ms) => setTimeout(run, ms));
     this.unschedule = options.cancel ?? (handle => clearTimeout(handle as ReturnType<typeof setTimeout>));
     this.clock = options.clock ?? Date.now;
-    this.value = {view: {prompt: task.prompt, blocks: []}, status: task.status, loading: true, failed: false,
+    this.value = {view: {prompt: task.prompt, blocks: []}, status: task.status, loading: true, failed: false, waiting: false,
       canSteer: !!task.taskId || !!task.threadId};
   }
 
@@ -94,6 +106,7 @@ export class TaskRunFeed {
     const merged = {...this.value, ...next};
     const view = reconcileSteers(this.recorded, this.task.taskId ? [] : this.sent);
     merged.view = {prompt: view.prompt || this.recordedPrompt || this.task.prompt, blocks: view.blocks};
+    merged.waiting = !merged.loading && !merged.failed && this.open(merged.status) && !merged.view.blocks.length;
     this.value = merged;
     for (const listener of this.listeners) listener();
   }
@@ -121,12 +134,20 @@ export class TaskRunFeed {
         this.recorded = blocksFromTranscript((await this.calls.readTranscript(this.task.session)).messages);
       }
       if (!this.running) return;
+      this.misses = 0;
+      this.everRead = true;
       this.publish({status, loading: false, failed: false});
     } catch {
       if (!this.running) return;
-      this.publish({loading: false, failed: true});
+      // Keep what was read; say nothing until a few tries in a row found nothing at all.
+      this.misses += 1;
+      const gaveUp = !this.everRead && !this.recorded.blocks.length && this.misses >= FAIL_AFTER;
+      this.publish({loading: !this.everRead && !gaveUp, failed: gaveUp});
     }
-    if (this.running && this.open(status) && (this.task.taskId || this.task.threadId)) {
+    if (!this.running) return;
+    const live = this.open(status) && (this.task.taskId || this.task.threadId);
+    // An open run keeps reading; a finished one is read again only while its first read keeps failing.
+    if (live || (!this.everRead && this.misses > 0 && this.misses < FAIL_AFTER)) {
       this.timer = this.schedule(() => { void this.read(); }, RUN_POLL_MS);
     }
   }

@@ -5,12 +5,16 @@
  *
  *  1. The grabber and the meta row: the Task's title, who runs it (`🖥① Mac mini · Opus 5.5`), its status and time.
  *  2. The prompt block, pinned first: the instruction the Task was given, behind a thick left rule and a PROMPT label.
+ *     Past four lines it folds to four with `Show all ⌄` / `Show less ⌃`, so the live steps are in view at once.
  *  3. The run blocks in time order: thinking, a command, a file change, a search or other tool, the result. The block
  *     the run is writing now stays open with a pulsing cursor; every other block is one compact line that opens to
  *     its full output on a tap.
  *  4. A steer, an instruction added halfway, is a block across the record (dashed edge, thick left rule,
  *     `↳ Steer` label and time, its text), with the work it caused flowing on below it.
  *  5. One line at the bottom to steer the Task, Send, and Stop while it runs.
+ *
+ * While the run is open and has recorded nothing yet, a soft pulsing block says it is waiting for output; a read that
+ * failed once never replaces blocks already shown (hooks/taskRunFeed keeps them).
  *
  * It holds no run state: the host passes the record (hooks/taskRunFeed) and the two writes.
  */
@@ -25,7 +29,7 @@ import {containsChinese} from '../theme';
 import {projectsTextFor, type ProjectsText} from '../i18n/projects';
 import {friendlyModel} from '../model/delegation';
 import {shortDuration, stripDuration, stripOpen, type StripTask} from '../model/projects';
-import {liveBlockId, type SteerBlock, type TaskRunView, type WorkBlock} from '../model/taskRun';
+import {liveBlockId, PROMPT_LINES, promptLooksLong, type SteerBlock, type TaskRunView, type WorkBlock} from '../model/taskRun';
 import type {TraceKind} from '../model/taskTrace';
 
 type Language = 'en' | 'zh';
@@ -136,9 +140,10 @@ export function TaskRunSheet({task, view, language, now: fixedNow, hostHeight, b
           ? <SteerBlockView key={block.id} block={block} t={t}/>
           : <WorkBlockView key={block.id} block={block} t={t} live={block.id === live} expanded={block.id === live || expanded.has(block.id)}
             onToggle={() => toggle(block.id)}/>)}
-        {loading && !view.blocks.length && <Text style={[chatType.bodyMd(zh), styles.tertiary, styles.note]}>{t.loadingRun}</Text>}
-        {!loading && failed && !view.blocks.length && <Text style={[chatType.bodyMd(zh), styles.tertiary, styles.note]}>{t.runUnavailable}</Text>}
-        {!loading && !failed && !view.blocks.length && <Text style={[chatType.bodyMd(zh), styles.tertiary, styles.note]}>{t.noBlocks}</Text>}
+        {open && !failed && !view.blocks.length && <WaitingBlock text={loading ? t.loadingRun : t.waitingOutput} zh={zh}/>}
+        {!open && loading && !view.blocks.length && <Text style={[chatType.bodyMd(zh), styles.tertiary, styles.note]}>{t.loadingRun}</Text>}
+        {!loading && failed && !view.blocks.length && <Text testID="task-sheet-unavailable" style={[chatType.bodyMd(zh), styles.tertiary, styles.note]}>{t.runUnavailable}</Text>}
+        {!open && !loading && !failed && !view.blocks.length && <Text style={[chatType.bodyMd(zh), styles.tertiary, styles.note]}>{t.noBlocks}</Text>}
       </ScrollView>
       <View style={[styles.bar, {paddingBottom: Math.max(12, bottomInset + 12)}]}>
         {!!notice && <Text testID="task-sheet-notice" accessibilityLiveRegion="polite" style={[chatType.bodySm(zh), styles.notice]}>{notice}</Text>}
@@ -162,12 +167,46 @@ export function TaskRunSheet({task, view, language, now: fixedNow, hostHeight, b
   </View>;
 }
 
-/** The instruction the Task was given, pinned first. */
-export function PromptBlock({text, t, language}: {text: string; t: ProjectsText; language: Language}) {
+/** The instruction the Task was given, pinned first; past four lines folded, with a quiet toggle under it. */
+export function PromptBlock({text, t, language, initiallyExpanded = false}: {text: string; t: ProjectsText; language: Language; initiallyExpanded?: boolean}) {
+  const [expanded, setExpanded] = useState(initiallyExpanded);
+  // The real line count once the full text was laid out (native); until then (and on web) the estimate decides.
+  const [layout, setLayout] = useState<{text: string; lines: number} | null>(null);
+  const measured = layout?.text === text ? layout.lines : null;
+  const long = !!text && (measured !== null ? measured > PROMPT_LINES : promptLooksLong(text));
+  const style = [chatType.bodyMd(containsChinese(text) || language === 'zh'), text ? styles.primary : styles.placeholder];
   return <View testID="task-prompt-block" style={styles.prompt}>
     <Text style={[chatType.bodySmMedium(), styles.label]}>{t.prompt}</Text>
-    <Text selectable style={[chatType.bodyMd(containsChinese(text) || language === 'zh'), text ? styles.primary : styles.placeholder]}>{text || t.noPrompt}</Text>
+    <View>
+      <Text testID="task-prompt-text" selectable numberOfLines={long && !expanded ? PROMPT_LINES : undefined} style={style}>{text || t.noPrompt}</Text>
+      {/* Lays the full text out unseen once, to learn its real line count. */}
+      {!!text && measured === null && <Text accessible={false} importantForAccessibility="no-hide-descendants" style={[style, styles.measure]} pointerEvents="none"
+        onTextLayout={event => setLayout({text, lines: event.nativeEvent.lines.length})}>{text}</Text>}
+    </View>
+    {long && <Pressable testID="task-prompt-toggle" accessibilityRole="button" accessibilityState={{expanded}} hitSlop={8}
+      accessibilityLabel={expanded ? t.promptCollapse : t.promptExpand} onPress={() => setExpanded(value => !value)} style={styles.promptToggle}>
+      <Text style={[chatType.bodySm(language === 'zh'), styles.tertiary]}>{expanded ? `${t.promptCollapse} ⌃` : `${t.promptExpand} ⌄`}</Text>
+    </Pressable>}
   </View>;
+}
+
+/** An open run with nothing recorded yet: one soft pulsing line where the first step will appear. */
+export function WaitingBlock({text, zh}: {text: string; zh: boolean}) {
+  const motion = useMotionAllowed();
+  const [pulse] = useState(() => new Animated.Value(1));
+  useEffect(() => {
+    if (!motion) { pulse.setValue(1); return; }
+    const loop = Animated.loop(Animated.sequence([
+      Animated.timing(pulse, {toValue: 0.35, duration: 700, useNativeDriver: true}),
+      Animated.timing(pulse, {toValue: 1, duration: 700, useNativeDriver: true}),
+    ]));
+    loop.start();
+    return () => loop.stop();
+  }, [pulse, motion]);
+  return <Animated.View testID="task-sheet-waiting" accessibilityLiveRegion="polite" style={[styles.block, styles.waiting, {opacity: pulse}]}>
+    <View style={styles.waitingDot}/>
+    <Text style={[chatType.bodyMd(zh), styles.tertiary, styles.grow]}>{text}</Text>
+  </Animated.View>;
 }
 
 /** One step of the run: a compact line, open to its full output on a tap; the live one open with a pulsing cursor. */
@@ -234,6 +273,10 @@ const styles = themedStyles(() => StyleSheet.create({
   prompt: {gap: 6, paddingVertical: 12, paddingHorizontal: 14, borderLeftWidth: 4, borderLeftColor: chatColors.textSecondary, borderRadius: 6,
     backgroundColor: chatColors.fillControl, marginBottom: 8},
   label: {color: chatColors.textTertiary, letterSpacing: 1},
+  measure: {position: 'absolute', left: 0, right: 0, top: 0, opacity: 0},
+  promptToggle: {alignSelf: 'flex-start', paddingVertical: 2},
+  waiting: {flexDirection: 'row', alignItems: 'center', gap: 10, borderStyle: 'dashed'},
+  waitingDot: {width: 8, height: 8, borderRadius: 4, backgroundColor: chatColors.statusProgress},
   block: {gap: 8, paddingVertical: 10, paddingHorizontal: 12, borderRadius: 10, borderWidth: StyleSheet.hairlineWidth, borderColor: chatColors.hairline},
   resultBlock: {backgroundColor: chatColors.selection},
   liveBlock: {borderColor: chatColors.statusProgress},

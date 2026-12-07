@@ -77,7 +77,7 @@ internal class AgentGatewayProtocol private constructor() {
         /**
          * What the chat's delegation cards and the owner's Task surface do with HaiPro delegated work (`haipro`
          * control, the open-access `delegate/<operation>` and `sessions/<operation>` calls): read the phone's records,
-         * refresh one, read a native run's latest steps (`events`, for the card's live line), stop a run the owner
+         * refresh one, read a native or T3-backed run's latest steps (`events`, for the card's live line and the run sheet), stop a run the owner
          * taps Stop on, browse the conversations the owner's computers found in their other tools (`sessions_list`,
          * `sessions_read`: `sessions/list|read` with `scope:"remote"` only, read-only), turn one of them into a HaiPro
          * native run with the owner's new message (`adopt`: `delegate/adopt`) and keep talking to a native run

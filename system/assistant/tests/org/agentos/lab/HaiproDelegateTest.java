@@ -216,7 +216,7 @@ public final class HaiproDelegateTest {
 
         /** One structured event of a native run, as delegate.events serves it. */
         void event(String taskId, String kind, JSONObject data) throws Exception {
-            JSONArray all = nativeEvents.get(taskId);
+            JSONArray all = nativeEvents.computeIfAbsent(taskId, key -> new JSONArray());
             all.put(new JSONObject().put("seq", all.length() + 1).put("turn", tasks.get(taskId).optInt("turn", 1)).put("kind", kind).put("data", data)
                     .put("at", clock.get()));
         }
@@ -501,6 +501,13 @@ public final class HaiproDelegateTest {
         JSONObject live = control.control(new JSONObject().put("action", "delegate/status").put("taskId", t3Id));
         check(live.getJSONObject("task").getString("status").equals("running") && live.getJSONObject("card").getString("status").equals("running")
                 && live.getJSONObject("card").getString("backend").equals("t3"), "The machine's refresh moves queued to running");
+        // A T3-backed run streams its steps through delegate/events too (the machine mirrors the T3 thread's activity).
+        mini.event(t3Id, "reasoning", new JSONObject().put("text", "Reading the settings screen").put("itemId", "r1"));
+        mini.event(t3Id, "tool_call", new JSONObject().put("id", "c1").put("name", "Bash").put("input", new JSONObject().put("command", "npm test")));
+        JSONObject t3Events = control.control(new JSONObject().put("action", "delegate/events").put("taskId", t3Id).put("afterSeq", 0).put("limit", 200));
+        check(t3Events.getJSONArray("events").length() == 2 && t3Events.getLong("nextSeq") == 2 && t3Events.getString("status").equals("running")
+                && t3Events.getString("progress").equals("Bash npm test") && t3Events.getString("prompt").equals(task(manager, t3Id).optString("prompt")),
+                "A T3 run's events read like a native run's: " + t3Events);
         clock.addAndGet(150_000);
         mini.finish(t3Id, "completed", "Settings page redesigned; screenshots attached");
         control.control(new JSONObject().put("action", "remote/events/poll").put("nodeId", "mac-mini"));
@@ -527,6 +534,7 @@ public final class HaiproDelegateTest {
                 .put("backend", "cli"));
         check(air.lastStart.getString("backend").equals("cli") && cli.getString("backend").equals("cli") && cli.getString("status").equals("running")
                 && cli.getString("provider").equals("codex") && cli.getString("remoteThreadId").isEmpty(), "backend:cli runs the local CLI: " + cli);
+        rejects("DELEGATE_NOT_NATIVE", () -> control.control(new JSONObject().put("action", "delegate/events").put("taskId", cli.getString("taskId"))));
         JSONObject auto = control.control(new JSONObject(base.toString()).put("title", "Survey options"));
         check(mini.lastStart.getString("provider").equals("auto") && auto.getString("provider").equals("claude")
                 && auto.getString("model").equals("claude-opus-5-5"), "auto: the machine's choice of provider and model is recorded: " + auto);

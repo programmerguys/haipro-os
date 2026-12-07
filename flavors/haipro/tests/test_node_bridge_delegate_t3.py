@@ -151,7 +151,7 @@ class Base(unittest.TestCase):
         os.chmod(str(path), 0o600)
         return path
 
-    def make(self, t3=None, runners=None, roots=True, client=None, max_running=2):
+    def make(self, t3=None, runners=None, roots=True, client=None, max_running=2, t3_state_db=None):
         state = self.root / "state"
         queue = bridge.EventQueue(state / "events.sqlite3")
         store = bridge.DelegateStore(state / "delegate.sqlite3")
@@ -159,7 +159,8 @@ class Base(unittest.TestCase):
         self.addCleanup(store.close)
         executor = bridge.DelegateExecutor("mac-mini", store, queue, runners or {}, bridge.parse_roots([str(self.work)]) if roots else [],
                                            state / "delegate-logs", max_running=max_running, kill_grace=0.5, t3=t3,
-                                           t3_client_impl=client, t3_poll=0.05)
+                                           t3_client_impl=client, t3_poll=0.05,
+                                           t3_state_db=str(t3_state_db or self.root / "no-t3-state.sqlite"))
         self.addCleanup(self.join, executor)
         return executor, store, queue
 
@@ -274,7 +275,8 @@ class T3JsonRpcTests(Base):
         self.server.shows = [show("completed", "finished after restart")]
         queue2 = bridge.EventQueue(self.root / "state" / "events.sqlite3")
         self.addCleanup(queue2.close)
-        again = bridge.DelegateExecutor("mac-mini", store, queue2, {}, [], self.root / "logs", t3=config, t3_poll=0.05)
+        again = bridge.DelegateExecutor("mac-mini", store, queue2, {}, [], self.root / "logs", t3=config, t3_poll=0.05,
+                                        t3_state_db=str(self.root / "no-t3-state.sqlite"))
         self.addCleanup(self.join, again)
         row = self.closed(again, task_id)
         self.assertEqual((row["status"], row["summary"]), ("completed", "finished after restart"))
@@ -489,6 +491,178 @@ class ConfigTests(Base):
         with self.assertRaises(bridge.BridgeError) as no_cli:
             executor.start({"title": "x", "prompt": "go", "backend": "cli"})
         self.assertEqual(no_cli.exception.code, "RUNNER_NOT_ALLOWED")
+
+
+class FakeT3State:
+    """A T3 Server state database with the one projection table the bridge mirrors (only the columns it reads)."""
+
+    def __init__(self, path, thread_id):
+        self.path, self.thread_id, self.ordinal = str(path), thread_id, 1000000
+        with sqlite3.connect(self.path) as db:
+            db.execute("CREATE TABLE orchestration_v2_projection_turn_items (turn_item_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL,"
+                       " run_id TEXT, node_id TEXT, provider_thread_id TEXT, provider_turn_id TEXT, parent_item_id TEXT,"
+                       " ordinal INTEGER NOT NULL, type TEXT NOT NULL, status TEXT NOT NULL, updated_at TEXT NOT NULL, payload_json TEXT NOT NULL)")
+        self.tick = 0
+
+    def stamp(self):
+        self.tick += 1
+        return "2026-12-08T00:00:{:02d}.{:03d}Z".format(self.tick // 1000, self.tick % 1000)
+
+    def put(self, item_id, kind, status, run=1, parent=None, **payload):
+        with sqlite3.connect(self.path) as db:
+            row = db.execute("SELECT ordinal FROM orchestration_v2_projection_turn_items WHERE turn_item_id = ?", (item_id,)).fetchone()
+            if row is None:
+                self.ordinal += 1
+            ordinal = row[0] if row else self.ordinal
+            body = dict(payload, type=kind, status=status)
+            db.execute("INSERT OR REPLACE INTO orchestration_v2_projection_turn_items (turn_item_id, thread_id, run_id, parent_item_id,"
+                       " ordinal, type, status, updated_at, payload_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                       (item_id, self.thread_id, "run:thread:{}:ordinal:{}".format(self.thread_id, run), parent, ordinal, kind, status,
+                        self.stamp(), json.dumps(body)))
+
+
+class T3ActivityTests(Base):
+    """A T3-backed run streams its thread's activity through delegate.events like a native run (no more DELEGATE_NOT_NATIVE)."""
+
+    def setUp(self):
+        super().setUp()
+        self.server = FakeT3Server()
+        self.addCleanup(self.server.close)
+        self.t3_state = FakeT3State(self.root / "statev2.sqlite", "thr-1")
+
+    def read(self, executor, task_id, after=0, **extra):
+        return executor.handle("delegate.events", dict({"taskId": task_id, "afterSeq": after, "limit": 200}, **extra))
+
+    def test_activity_streams_incrementally_then_done(self):
+        self.server.shows = [show("running", "working")]
+        executor, store, _ = self.make(t3=self.jsonrpc_config(self.server), t3_state_db=self.t3_state.path)
+        task_id = executor.start({"title": "Stream me", "prompt": "Fix the build", "provider": "claude"})["taskId"]
+        wait_for(lambda: store.get(task_id)["remote_thread_id"] == "thr-1")
+        state = self.t3_state
+        state.put("u1", "user_message", "completed", text="Fix the build")
+        state.put("r1", "reasoning", "running", text="Looking at", streaming=True)
+        first = self.read(executor, task_id)
+        self.assertEqual(first["status"], "running")
+        self.assertFalse(first["done"])
+        self.assertEqual([(e["kind"], e["data"].get("text")) for e in first["events"]],
+                         [("user_message", "Fix the build"), ("reasoning", "Looking at")])
+        # The thinking grows, a command starts: only the new text and the call come next.
+        state.put("r1", "reasoning", "completed", text="Looking at the failing test.")
+        state.put("c1", "command_execution", "running", input="npm test")
+        second = self.read(executor, task_id, first["nextSeq"])
+        self.assertEqual([(e["kind"], e["data"].get("text") or e["data"].get("name")) for e in second["events"]],
+                         [("reasoning", " the failing test."), ("tool_call", "Bash")])
+        self.assertEqual(second["events"][1]["data"]["input"], {"command": "npm test"})
+        self.assertEqual(second["events"][0]["data"]["itemId"], first["events"][1]["data"]["itemId"])
+        # Nothing changed: nothing new (and the cursor holds).
+        idle = self.read(executor, task_id, second["nextSeq"])
+        self.assertEqual((idle["events"], idle["nextSeq"]), ([], second["nextSeq"]))
+        # The command ends with output; a file change, an MCP tool, a subagent, an error and the answer follow.
+        state.put("c1", "command_execution", "failed", input="npm test", output="1 failing")
+        state.put("f1", "file_change", "completed", title="Changed files", fileName="/w/src/a.ts")
+        state.put("d1", "dynamic_tool", "completed", toolName="mcp__t3__link", input={"url": "https://x"}, output={"content": "linked"})
+        state.put("s1", "subagent", "running", title="Study the logs", prompt="Read the logs", progress="Running grep")
+        state.put("e1", "error", "failed", title="Usage limit reached", failure={"class": "usage_limit", "message": "try later"})
+        state.put("a1", "assistant_message", "completed", text="Fixed the flaky test.")
+        state.put("x1", "checkpoint", "completed")
+        state.put("child", "command_execution", "running", parent="s1", input="ignored child")
+        third = self.read(executor, task_id, idle["nextSeq"])
+        kinds = [(e["kind"], e["data"].get("name") or e["data"].get("code") or e["data"].get("text")) for e in third["events"]]
+        self.assertEqual(kinds, [("tool_result", None), ("tool_call", "Edit"), ("tool_result", None), ("tool_call", "mcp__t3__link"),
+                                 ("tool_result", None), ("tool_call", "Agent"), ("error", "usage_limit"), ("text_delta", "Fixed the flaky test.")])
+        self.assertEqual((third["events"][0]["data"]["output"], third["events"][0]["data"]["isError"]), ("1 failing", True))
+        self.assertEqual(third["events"][0]["data"]["id"], second["events"][1]["data"]["id"], "a result names its call")
+        self.assertEqual(third["events"][4]["data"]["output"], "linked")
+        # The thread finishes: the subagent's result, then the run's done; the answer reports done.
+        state.put("s1", "subagent", "completed", title="Study the logs", prompt="Read the logs", result="Logs say: timeout")
+        self.server.shows = [show("completed", "Fixed the flaky test.")]
+        row = self.closed(executor, task_id)
+        self.assertEqual(row["status"], "completed")
+        last = self.read(executor, task_id, third["nextSeq"])
+        self.assertEqual([e["kind"] for e in last["events"]], ["tool_result", "done"])
+        self.assertEqual(last["events"][-1]["data"]["status"], "completed")
+        self.assertTrue(last["done"])
+        # A full reread from 0 is the same stream once (nothing mirrored twice).
+        full = self.read(executor, task_id)
+        self.assertEqual(len(full["events"]), len(first["events"]) + len(second["events"]) + len(third["events"]) + len(last["events"]))
+        self.assertEqual(sum(1 for e in full["events"] if e["kind"] == "done"), 1)
+        with sqlite3.connect(self.t3_state.path) as db:  # T3's own database is only ever read.
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM orchestration_v2_projection_turn_items").fetchone()[0], 10)
+
+    def test_long_poll_wakes_on_new_t3_activity(self):
+        self.server.shows = [show("running", "working")]
+        executor, store, _ = self.make(t3=self.jsonrpc_config(self.server), t3_state_db=self.t3_state.path)
+        task_id = executor.start({"title": "Wait", "prompt": "go", "provider": "claude"})["taskId"]
+        wait_for(lambda: store.get(task_id)["remote_thread_id"] == "thr-1")
+        timer = threading.Timer(0.3, lambda: self.t3_state.put("c1", "command_execution", "running", input="ls"))
+        timer.start()
+        self.addCleanup(timer.cancel)
+        started = time.monotonic()
+        answer = self.read(executor, task_id, waitMs=4000)
+        self.assertEqual([e["kind"] for e in answer["events"]], ["tool_call"])
+        self.assertLess(time.monotonic() - started, 3.5)
+
+    def test_without_the_state_database_the_messages_stream(self):
+        self.server.shows = [show("running", "First finding"), show("running", "First finding"), show("completed", "All done")]
+        executor, _, _ = self.make(t3=self.jsonrpc_config(self.server))
+        task_id = executor.start({"title": "No db", "prompt": "go", "provider": "claude"})["taskId"]
+        self.closed(executor, task_id)
+        answer = self.read(executor, task_id)
+        self.assertEqual([(e["kind"], e["data"].get("text") or e["data"].get("status")) for e in answer["events"]],
+                         [("text_delta", "First finding"), ("text_delta", "All done"), ("done", "completed")])
+        self.assertTrue(answer["done"])
+
+    def test_a_finished_run_from_before_the_mirror_reads_with_a_done(self):
+        executor, store, _ = self.make(t3=self.jsonrpc_config(self.server), t3_state_db=self.t3_state.path)
+        task_id = executor.start({"title": "Old", "prompt": "go", "provider": "claude"})["taskId"]
+        self.closed(executor, task_id)
+        with store.lock:  # As an older bridge left it: no mirrored rows at all.
+            store.db.execute("DELETE FROM delegate_events WHERE task_id = ?", (task_id,))
+            store.db.execute("DELETE FROM t3_mirror WHERE task_id = ?", (task_id,))
+            store.db.execute("UPDATE delegated_tasks SET last_seq = 0 WHERE task_id = ?", (task_id,))
+        self.t3_state.put("a1", "assistant_message", "completed", text="Earlier answer")
+        answer = self.read(executor, task_id)
+        self.assertEqual([e["kind"] for e in answer["events"]], ["text_delta", "done"])
+        self.assertTrue(answer["done"])
+
+    def test_cli_runs_still_have_no_events(self):
+        script = self.root / "agent.py"
+        script.write_text(MOCK_AGENT, encoding="utf-8")
+        runners = bridge.load_runners(self.owner_file("runners.json", {"schema": bridge.DELEGATE_RUNNERS_SCHEMA, "runners": {
+            "plain": {"argv": [sys.executable, str(script)], "promptVia": "stdin"}}}))
+        executor, _, _ = self.make(runners=runners)
+        task_id = executor.start({"title": "cli", "prompt": "go", "runner": "plain"})["taskId"]
+        self.closed(executor, task_id)
+        with self.assertRaises(bridge.BridgeError) as caught:
+            self.read(executor, task_id)
+        self.assertEqual(caught.exception.code, "DELEGATE_NOT_NATIVE")
+
+    def test_item_mapping_and_config(self):
+        events, after = bridge.t3_item_events({"id": "w", "type": "web_search", "status": "running", "payload": {"patterns": ["a", "b"]}},
+                                              {"phase": "", "text": 0})
+        self.assertEqual(events, [("tool_call", {"id": "w", "name": "WebSearch", "input": {"query": "a | b"}})])
+        self.assertEqual(after, {"phase": "called", "text": 0})
+        events, _ = bridge.t3_item_events({"id": "w", "type": "web_search", "status": "running", "payload": {}}, after)
+        self.assertEqual(events, [])
+        big = {"blob": "x" * 5000}
+        events, _ = bridge.t3_item_events({"id": "d", "type": "dynamic_tool", "status": "running", "payload": {"toolName": "t", "input": big}},
+                                          {"phase": "", "text": 0})
+        self.assertIsInstance(events[0][1]["input"], str)
+        self.assertLessEqual(len(events[0][1]["input"]), 2003)
+        self.assertEqual(bridge.t3_item_events({"id": "n", "type": "notification", "status": "completed", "payload": {}}, {"phase": "", "text": 0}),
+                         ([], {"phase": "", "text": 0}))
+        self.assertEqual(bridge.t3_turn_of("run:thread:mcp%3Aabc:ordinal:3"), 3)
+        self.assertEqual(bridge.t3_turn_of(""), 1)
+        self.assertEqual(bridge.t3_state_db_path({"baseDir": "/srv/t3"}), "/srv/t3/userdata/statev2.sqlite")
+        self.assertEqual(bridge.t3_state_db_path({"baseDir": "", "stateDb": "/x/s.sqlite"}), "/x/s.sqlite")
+        self.assertTrue(bridge.t3_state_db_path({"baseDir": ""}).endswith("/.t3/userdata/statev2.sqlite"))
+        self.assertIsNone(bridge.read_t3_items(str(self.root / "missing.sqlite"), "thr-1", ""))
+        broken = self.root / "broken.sqlite"
+        broken.write_text("not a database", encoding="utf-8")
+        self.assertIsNone(bridge.read_t3_items(str(broken), "thr-1", ""))
+        with self.assertRaises(bridge.BridgeError):
+            self.jsonrpc_config(self.server, stateDb="relative/path.sqlite")
+        self.assertEqual(self.jsonrpc_config(self.server, stateDb="/abs/s.sqlite")["stateDb"], "/abs/s.sqlite")
 
 
 if __name__ == "__main__":

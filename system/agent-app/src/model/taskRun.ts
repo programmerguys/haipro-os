@@ -106,6 +106,9 @@ export function blocksFromEvents(events: readonly unknown[], steers: readonly St
   const blocks: RunBlock[] = [];
   let prompt = '', turn = 1;
   const pendingSteers = [...steers];
+  // A T3-backed run's text arrives per activity item (`itemId`): each item is its own block, later text joins it. Tool
+  // results name their call (`id`), so a result that ends after other steps still lands on its own block.
+  const byItem = new Map<string, WorkBlock>(), itemBlocks = new Set<WorkBlock>(), byTool = new Map<string, WorkBlock>();
   const byTurn = new Map<number, RecordedSteer>();
   for (const item of recordedSteers) byTurn.set(item.turn, item);
   const close = () => {
@@ -149,22 +152,30 @@ export function blocksFromEvents(events: readonly unknown[], steers: readonly St
     if (kind === 'text_delta' || kind === 'reasoning' || kind === 'thinking') {
       const blockKind: RunBlockKind = kind === 'text_delta' ? 'result' : 'thinking';
       const text = str(data.text ?? data.delta, 8000);
-      if (isWork(last) && last.kind === blockKind && last.status === 'running') {
-        last.detail += text;
-        last.title = firstLine(last.detail) || last.title;
+      const itemId = str(data.itemId, 200);
+      const same = itemId ? byItem.get(itemId) : isWork(last) && last.kind === blockKind && last.status === 'running' && !itemBlocks.has(last) ? last : undefined;
+      if (same) {
+        same.detail += text;
+        same.title = firstLine(same.detail) || same.title;
       } else {
         close();
-        blocks.push({kind: blockKind, id: `ev-${seq}`, title: firstLine(text), detail: text, status: 'running', ...(at ? {atMs: at} : {})});
+        const block: WorkBlock = {kind: blockKind, id: `ev-${seq}`, title: firstLine(text), detail: text, status: 'running', ...(at ? {atMs: at} : {})};
+        blocks.push(block);
+        if (itemId) { byItem.set(itemId, block); itemBlocks.add(block); }
       }
     } else if (kind === 'tool_call') {
       close();
       const name = str(data.name, 60) || 'tool';
       const input = toolInput(data.input);
-      blocks.push({kind: toolKind(name), id: `ev-${seq}`, title: firstLine(`${name} ${input.summary}`.trim()), detail: input.summary === input.full ? input.full : `${input.summary}\n${input.full}`.trim(),
-        status: 'running', ...(at ? {atMs: at} : {})});
+      const block: WorkBlock = {kind: toolKind(name), id: `ev-${seq}`, title: firstLine(`${name} ${input.summary}`.trim()),
+        detail: input.summary === input.full ? input.full : `${input.summary}\n${input.full}`.trim(), status: 'running', ...(at ? {atMs: at} : {})};
+      blocks.push(block);
+      const callId = str(data.id, 200);
+      if (callId) byTool.set(callId, block);
     } else if (kind === 'tool_result') {
       const output = str(data.output ?? data.text ?? data.content, 8000).trim();
-      const target = [...blocks].reverse().find(isWork);
+      const callId = str(data.id, 200);
+      const target = (callId ? byTool.get(callId) : undefined) ?? [...blocks].reverse().find(isWork);
       if (target && target.kind !== 'result' && target.kind !== 'thinking') {
         if (output) target.detail = [target.detail, output].filter(Boolean).join('\n');
         target.status = data.isError === true || data.is_error === true ? 'failed' : 'done';
@@ -255,6 +266,24 @@ export function reconcileSteers(view: TaskRunView, sent: readonly SteerBlock[]):
 }
 
 /** The block a run is writing now (the one with the pulse cursor), if any. */
+/** Lines the run sheet's prompt block shows before it folds. */
+export const PROMPT_LINES = 4;
+/** Width units of one prompt line on a phone (a CJK character counts two), for the estimate before layout reports. */
+const PROMPT_LINE_UNITS = 44;
+const WIDE = /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6]/;
+
+/** Whether a prompt likely runs past {@link PROMPT_LINES} lines: its paragraphs' wrapped lines, wide characters counted twice. */
+export function promptLooksLong(text: string, lines = PROMPT_LINES, unitsPerLine = PROMPT_LINE_UNITS): boolean {
+  let total = 0;
+  for (const paragraph of text.trim().split('\n')) {
+    let units = 0;
+    for (const char of paragraph) units += WIDE.test(char) ? 2 : 1;
+    total += Math.max(1, Math.ceil(units / unitsPerLine));
+    if (total > lines) return true;
+  }
+  return false;
+}
+
 export function liveBlockId(view: TaskRunView, open: boolean): string | null {
   if (!open) return null;
   for (let index = view.blocks.length - 1; index >= 0; index--) {
