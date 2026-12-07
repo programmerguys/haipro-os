@@ -40,7 +40,7 @@ import {useReplySpeechState, useVoiceChatFocus} from '../chat/useVoiceChatFocus'
 import {openVoiceSettings, stopReplySpeech} from '../native/voice';
 import {openAiSetup} from '../native/aiSetup';
 import {DictationBar} from './DictationBar';
-import {ChatSidebar} from '../chat/ChatSidebar';
+import {WorkspaceSidebar} from '../chat/WorkspaceSidebar';
 import {TaskTrace} from '../chat/TaskTrace';
 import {useRemoteTasks} from '../hooks/useRemoteTasks';
 import {useExternalSessions} from '../hooks/useExternalSessions';
@@ -51,13 +51,18 @@ import {AVATAR_BUBBLE_ROOM, AvatarBubble, useAvatarMood} from '../chat/AvatarBub
 import {avatarLanguage, avatarLineText, takuFace} from '../chat/avatarExpression';
 import {takuBotState} from '../chat/takuBotState';
 import {PanelContextChip, PanelEditPrompt, usePanelTitle} from '../chat/PanelEditing';
-import {TaskStrip} from '../chat/TaskStrip';
+import {TOP_STRIP_HEIGHT, TopTaskStrip, useClock} from '../chat/TopTaskStrip';
+import {TaskRunSheet} from '../chat/TaskRunSheet';
+import {projectsStore, useProjects, useProjectTasks} from '../hooks/useProjects';
+import {useTaskRun} from '../hooks/useTaskRun';
+import {projectConversations, stripTasks, type PhoneTask, type ProjectSummary, type StripTask} from '../model/projects';
+import {pendingSessions} from '../model/externalSessions';
 import {SentImage} from '../chat/SentImage';
 import {ProposalCard} from '../chat/ProposalCard';
 import {EventWakeMarker} from '../chat/EventWakeMarker';
 import {DelegationCards} from '../chat/DelegationCard';
 import {isMainConversation, partitionThreads} from '../model/singleChat';
-import {DRAWER_TASKS, STRIP_TASKS, pinnedTaskEnters, pinnedTasks} from '../model/taskStatus';
+import {STRIP_TASKS} from '../model/taskStatus';
 import {useTaskStatuses} from '../hooks/useTaskStatuses';
 import {useProactiveProposals} from '../hooks/useProactiveProposals';
 import {proposalsFor} from '../model/proactiveEvents';
@@ -632,26 +637,44 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const isMainChat = props.isMainChat ?? isMainConversation(sessionId, resolvedPrimaryId);
   const {mainThread, taskThreads} = useMemo(() => partitionThreads(props.threads, resolvedPrimaryId), [props.threads, resolvedPrimaryId]);
   const sidebarOpen = layer?.kind === 'sidebar';
-  // TAKU follows the newest Tasks' status while it is on screen; the open sidebar follows its longer
-  // list, on a Task's page too, and there also TAKU itself, whose Taku Bot it shows (R02: a TAKU turn
-  // that ended under the open sidebar kept the working badge until the sidebar was opened again).
+  const visible = props.visible ?? true;
+  // v2.0 workspace: the projects (read when the chat shows and each time the sidebar opens; an older system keeps them
+  // on this phone) and the project whose supervisor conversation is on screen. A phone-only project has no conversation
+  // until its first message makes one: `pendingProject` names it until then, and any other way out clears it.
+  const projectsState = useProjects(visible, sidebarOpen);
+  const [pendingMark, setPendingMark] = useState<{id: string; opens: number} | null>(null);
+  const pendingProject = pendingMark?.opens === externalOpens ? pendingMark.id : '';
+  const setPendingProject = (id: string) => setPendingMark(id ? {id, opens: externalOpens} : null);
+  const activeProject: ProjectSummary | null = isMainChat ? null
+    : projectsState.projects.find(project => !!project.conversationId && project.conversationId === sessionId)
+      ?? (pendingProject ? projectsState.projects.find(project => project.id === pendingProject) ?? null : null);
+  useEffect(() => {
+    if (!pendingProject || !sessionId || isMainChat) return;
+    void projectsStore().bindConversation(pendingProject, sessionId);
+  }, [pendingProject, sessionId, isMainChat]);
+  const projectThreads = useMemo(() => projectConversations(projectsState.projects), [projectsState.projects]);
+  // TAKU's own Tasks are the phone conversations that belong to no project.
+  const stripThreads = useMemo(() => taskThreads.filter(thread => !projectThreads.has(thread.id)), [taskThreads, projectThreads]);
+  // TAKU follows the newest Tasks' status while it is on screen; the open sidebar follows TAKU itself, whose Taku Bot
+  // it shows (R02: a TAKU turn that ended under the open sidebar kept the working badge until the sidebar was opened again).
   const mainId = sidebarOpen && !isMainChat ? mainThread?.id ?? '' : '';
   const followMain = !!mainId;
   const followedTasks = useMemo(() => [...(mainId ? [mainId] : []),
-    ...taskThreads.slice(0, sidebarOpen ? DRAWER_TASKS : STRIP_TASKS).map(thread => thread.id)], [taskThreads, sidebarOpen, mainId]);
-  const visible = props.visible ?? true;
+    ...(isMainChat ? stripThreads.slice(0, STRIP_TASKS).map(thread => thread.id) : [])], [stripThreads, isMainChat, mainId]);
   // Following starts once the open conversation has loaded, never during its restore.
   const tasks = useTaskStatuses(followedTasks, visible && (isMainChat || sidebarOpen) && !props.loading, props.session);
-  // The connected computers' delegated runs join the sidebar's Tasks while it is open; a failed read leaves them out.
-  const remoteTasks = useRemoteTasks(sidebarOpen && visible);
-  // Conversations imported from those computers (T3 Code, Codex, Claude Code); an older broker lists none.
-  const importedSessions = useExternalSessions(sidebarOpen && visible);
+  // The Task strip shows on TAKU's page and on a project's: the computers' runs (a failed read leaves them out), the
+  // conversations imported from them (an older broker lists none) and, on a system with projects, the project's Tasks.
+  const stripPage = isMainChat || !!activeProject;
+  const remoteTasks = useRemoteTasks(stripPage && visible);
+  const importedSessions = useExternalSessions(isMainChat && visible);
+  const projectTasks = useProjectTasks(activeProject && !activeProject.local ? activeProject.id : null,
+    visible && projectsState.supported && (isMainChat || (!!activeProject && !activeProject.local)));
   // Taku Bot in the sidebar: the main conversation working, or holding a reply the user has not read.
   // Its live status, when followed, is newer than the list's: the badge leaves "working" as the turn
   // ends, and the list read that follows (below) brings its unread reply.
   const mainBotState: TakuBotState = takuBotState({isMainChat, running: !!props.session?.running, listed: mainThread,
     live: followMain ? tasks.board.states[mainId]?.status : undefined});
-  const pinned = useMemo(() => pinnedTasks(taskThreads, tasks.board), [taskThreads, tasks.board]);
   // A followed Task that stops working may have left an unread reply: the drawer needs the list's word.
   // So does TAKU followed from a Task's page, once the turn the list saw working has ended.
   const finishedTasks = followedTasks.filter(id => ['done', 'failed'].includes(tasks.board.states[id]?.status ?? '')
@@ -801,7 +824,36 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   // The Task row belongs to TAKU's own page only. Tasks have no cards in the conversation: one at work
   // (or waiting on the user) is a capsule in the row, a finished one is in the drawer's list.
   const onMainPage = isMainChat && !live.active;
-  const stripShown = onMainPage && pinned.length > 0;
+  // The Tasks of the conversation on screen, in the compact row under the title: TAKU's own (phone Tasks of no project,
+  // the computers' runs, imported conversations, Tasks of no project) or the open project's. No Task, no row.
+  const stripClock = useClock(visible, undefined, 60_000);
+  const stripList: StripTask[] = (() => {
+    if (live.active || !stripPage) return [];
+    const now = stripClock;
+    if (!isMainChat) return activeProject && !activeProject.local
+      ? stripTasks({project: projectTasks, delegations: remoteTasks.delegations, roster: remoteTasks.roster, restrict: true}, now) : [];
+    const phone: PhoneTask[] = stripThreads.slice(0, STRIP_TASKS * 3).map(thread => {
+      const status = tasks.board.states[thread.id]?.status ?? (thread.working ? 'inProgress' : undefined);
+      const at = thread.activityAt || (thread.updatedAt < 100_000_000_000 ? thread.updatedAt * 1000 : thread.updatedAt);
+      return {id: thread.id, title: thread.title || thread.preview || ct('newTask'), prompt: thread.preview, ...(status ? {status} : {}), startedAtMs: at, updatedAtMs: at};
+    });
+    const imported = pendingSessions(importedSessions.sessions, remoteTasks.delegations, importedSessions.adoptedHere);
+    return stripTasks({...(projectsState.supported ? {project: projectTasks} : {}), delegations: remoteTasks.delegations, phone, imported,
+      roster: remoteTasks.roster}, now);
+  })();
+  const stripShown = stripList.length > 0;
+  // A capsule pulls the Task's run up from the bottom; the conversation stays. The sheet belongs to the conversation it
+  // was opened in, and its live status replaces the capsule's once read.
+  const [openRun, setOpenRun] = useState<{task: StripTask; threadId: string} | null>(null);
+  const runTask = openRun?.threadId === props.draftSessionId ? openRun.task : null;
+  const run = useTaskRun(runTask, language);
+  const sheetTask = runTask ? {...(stripList.find(task => task.id === runTask.id) ?? runTask), status: run.snapshot.status} : null;
+  const closeRun = useCallback(() => setOpenRun(null), []);
+  useEffect(() => {
+    if (!runTask) return;
+    const back = BackHandler.addEventListener('hardwareBackPress', () => { closeRun(); return true; });
+    return () => back.remove();
+  }, [runTask, closeRun]);
   // Proposals show on the page of the conversation they would wake; TAKU's own page gathers them all.
   const proposals = useMemo(() => live.active ? [] : proposalsFor(proactive.board.views, {threadId: sessionId, main: isMainChat}),
     [live.active, proactive.board.views, sessionId, isMainChat]);
@@ -820,7 +872,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     input.current?.focus();
   };
   // Where the conversation starts: under the title row, and under the Task row when it shows.
-  const contentTop = headerBottom + (stripShown ? chatMetrics.strip : 0);
+  const contentTop = headerBottom + (stripShown ? TOP_STRIP_HEIGHT : 0);
   // TAKU's first-person line under its face speaks the conversation's language, before the phone's.
   // While it shows, the conversation starts below it, so its words never sit on a message.
   const bubbleLanguage = avatarLanguage(blocks, language);
@@ -855,7 +907,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   // joining the window do: the list's maintainVisibleContentPosition moves with it, so the line under
   // the reader's eyes stays put. (Following re-applies the end; a pinned turn re-aligns by itself.)
   // The title row names where the user is: TAKU, or the open Task ("New task" until the runtime names it, side task 1725:5703).
-  const pageTitle = live.active ? ct('liveTalk') : isMainChat ? chatTitle
+  const pageTitle = live.active ? ct('liveTalk') : isMainChat ? chatTitle : activeProject ? activeProject.name
     : props.session?.title || props.threads.find(thread => thread.id === props.draftSessionId)?.title || ct('newTask');
   const composerHint = ct(isMainChat ? 'messageTaku' : 'replyInTask');
   const onScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -1305,9 +1357,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
         the error bar and the conversation (which starts below it); it takes no touches. */}
     {onMainPage && !banner && <AvatarBubble mood={takuMood} language={bubbleLanguage} top={contentTop}/>}
     {/* A capsule enters its Task's conversation in one tap; the chevron leads back to TAKU. */}
-    {stripShown && <TaskStrip language={language} top={headerBottom}
-      onOpen={id => { if (pinnedTaskEnters(id, sessionId)) selectTaskThread(id, true); }}
-      tasks={pinned.map(item => ({id: item.thread.id, title: item.thread.title || ct('newTask'), status: item.status, ...(item.step ? {step: item.step} : {})}))}/>}
+    {stripShown && <TopTaskStrip language={language} top={headerBottom} tasks={stripList}
+      onOpen={task => { Keyboard.dismiss(); setOpenRun({task, threadId: props.draftSessionId}); }}/>}
     {!!banner && <View style={[styles.errorBar, {top: contentTop}]} onLayout={event => setErrorHeight(event.nativeEvent.layout.height)}>
       <View style={styles.error}>
         <Label role="meta" accessibilityLiveRegion="polite" numberOfLines={banner.detail && !errorExpanded ? 2 : undefined} style={styles.errorText}>{banner.summary}</Label>
@@ -1400,21 +1451,27 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       renderMarkdown={props.renderMarkdown} onClose={closeReplyMenu} onQuote={quoteItem} onPin={pinToPanels}/>}
     </Animated.View>
     </View>
+    {sheetTask && <TaskRunSheet task={sheetTask} view={run.snapshot.view} language={language} hostHeight={hostHeight}
+      bottomInset={keyboardVisible ? space.bottom : insets.bottom} loading={run.snapshot.loading} failed={run.snapshot.failed} canSteer={run.snapshot.canSteer}
+      onSteer={text => run.feed ? run.feed.steer(text) : Promise.reject(Object.assign(new Error('STEER_UNSUPPORTED'), {code: 'STEER_UNSUPPORTED'}))}
+      onStop={sheetTask.taskId || sheetTask.threadId ? () => run.feed?.stop() ?? Promise.resolve() : undefined} onClose={closeRun}/>}
     {layer?.kind === 'sidebar' && <Animated.View style={[StyleSheet.absoluteFill, {transform: [{translateX: drawer.interpolate({inputRange: [0, 1], outputRange: [-dimensions.width, 0]})}]}]}>
-      <ChatSidebar language={language} threads={props.threads} threadId={sessionId} primaryThreadId={resolvedPrimaryId} isMainChat={isMainChat}
-        mainState={mainBotState} mainMood={takuMood} mainLine={takuLine} taskStates={tasks.board.states} historyError={props.historyError} remote={remoteTasks} imported={importedSessions} insets={insets}
-        imeBottom={keyboardVisible ? space.bottom : insets.bottom}
+      <WorkspaceSidebar language={language} isMainChat={isMainChat} currentProjectId={activeProject?.id ?? ''}
+        mainState={mainBotState} mainMood={takuMood} projects={projectsState.projects} supported={projectsState.supported}
+        computers={remoteTasks.roster} insets={insets}
         actions={{
           // The chosen conversation starts loading at once and slides in with the sidebar's exit.
-          openThread: id => { live.stop(); selectTaskThread(id); closeSidebar(); },
-          openMainChat: () => { live.stop(); setOpenedFromTaku(null); if (!isMainChat) selectMainChat(); closeSidebar(); },
-          newChat: () => { live.stop(); createIndependentTask(); closeSidebar(); },
+          openMainChat: () => { live.stop(); setPendingProject(''); setOpenedFromTaku(null); if (!isMainChat) selectMainChat(); closeSidebar(); },
+          openProject: project => {
+            live.stop();
+            if (project.conversationId) { setPendingProject(''); selectTaskThread(project.conversationId); }
+            else { setPendingProject(project.id); createIndependentTask(); }
+            closeSidebar();
+          },
+          createProject: draft => projectsStore().create(draft),
           openSettings: () => { setLayer(null); router.push('/system-ai'); },
           openPanels: () => { setLayer(null); router.push('/panels'); },
           openPlugins: () => { setLayer(null); router.push('/plugin-market'); },
-          openRemoteTask: taskId => { setLayer(null); router.push({pathname: '/remote-task', params: {taskId}}); },
-          openImported: session => { setLayer(null); router.push({pathname: '/imported-session', params: {nodeId: session.nodeId, source: session.source,
-            sessionId: session.sessionId, title: session.title, nodeLabel: session.nodeLabel}}); },
           close: closeSidebar,
         }}/>
     </Animated.View>}

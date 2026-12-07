@@ -1,0 +1,235 @@
+/**
+ * One Task's run as the bottom sheet (chat/TaskRunSheet) shows it: never as chat bubbles, but as an execution record.
+ * The prompt that started it sits on top; under it the run's blocks follow in time order (thinking, a command, a file
+ * change, a search or other tool call, the final result), and an instruction the owner added halfway (a steer) is a
+ * block of its own between them, with the work it caused flowing on below it.
+ *
+ * Three sources become the same blocks: a delegated run's events (`delegates` `events`: tool_call, text_delta,
+ * reasoning, error, done, numbered by turn; every turn after the first was a steer), a phone Task's conversation
+ * (its turns: the first request is the prompt, every later user message a steer, the replies' steps the blocks), and
+ * an imported conversation's transcript. Everything is untrusted text. Free of React and React Native.
+ */
+import type {MessageBlock} from './session.ts';
+import {traceSteps, commandDisplayText, type TraceKind, type TraceStep} from './taskTrace.ts';
+import type {TaskTraceText} from '../i18n/taskTrace.ts';
+import type {ImportedMessage} from './externalSessions.ts';
+
+export type RunBlockKind = 'thinking' | 'command' | 'file' | 'search' | 'tool' | 'result';
+export type RunBlockStatus = 'running' | 'done' | 'failed';
+
+export interface WorkBlock {
+  kind: RunBlockKind;
+  id: string;
+  /** One line: what it is or did. */
+  title: string;
+  /** What the block opens to: the command and its output, the changed paths, the full reasoning or answer. */
+  detail: string;
+  status: RunBlockStatus;
+  atMs?: number;
+}
+
+export interface SteerBlock {
+  kind: 'steer';
+  id: string;
+  text: string;
+  atMs: number;
+  /** Sent from this sheet and not yet seen in the run's own record. */
+  pending?: boolean;
+}
+
+export type RunBlock = WorkBlock | SteerBlock;
+
+export interface TaskRunView {
+  prompt: string;
+  blocks: RunBlock[];
+}
+
+const record = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
+  ? value as Record<string, unknown> : {};
+const str = (value: unknown, max = 20_000): string => typeof value === 'string'
+  ? value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]+/g, '').slice(0, max) : '';
+const firstLine = (text: string, max = 120) => {
+  const line = (text.trim().split('\n', 1)[0] ?? '').trim();
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+};
+const millis = (value: unknown): number => typeof value === 'number' && Number.isFinite(value) && value > 0 && value < 1e14 ? Math.floor(value) : 0;
+
+/** The kind a tool's name (Claude Code, Codex, Gemini, T3) reads as. */
+export function toolKind(name: string): RunBlockKind {
+  const key = name.toLowerCase();
+  if (/^(bash|shell|exec|command|run_?command|terminal|local_shell)/.test(key)) return 'command';
+  if (/(edit|write|patch|multiedit|notebookedit|create_file|str_replace|apply)/.test(key)) return 'file';
+  if (/(grep|glob|search|find|read|ls|list|fetch|web)/.test(key)) return 'search';
+  return 'tool';
+}
+
+function toolInput(raw: unknown): {summary: string; full: string} {
+  const text = typeof raw === 'string' ? raw : raw == null ? '' : JSON.stringify(raw);
+  let parsed: Record<string, unknown> = {};
+  try { parsed = record(typeof raw === 'string' ? JSON.parse(raw) : raw); } catch { /* A command line, or a preview cut mid-JSON. */ }
+  for (const key of ['command', 'cmd', 'file_path', 'path', 'pattern', 'query', 'url', 'description', 'title']) {
+    const value = str(parsed[key], 400).trim();
+    if (value) return {summary: key === 'command' || key === 'cmd' ? commandDisplayText(value) : value, full: text};
+  }
+  return {summary: text.replace(/^"|"$/g, ''), full: text};
+}
+
+const isWork = (block: RunBlock | undefined): block is WorkBlock => !!block && block.kind !== 'steer';
+
+/**
+ * `delegates` `events` rows (in seq order) as blocks. Text deltas in a row join into one block (the reply so far, a
+ * result once its turn ends); a tool's result fills the block of its call; a new turn number starts with a steer
+ * block (its text from the turn's own prompt event when the run reports one, else from [steers] sent from here).
+ */
+export function blocksFromEvents(events: readonly unknown[], steers: readonly SteerBlock[] = [], open = false): TaskRunView {
+  const blocks: RunBlock[] = [];
+  let prompt = '', turn = 1;
+  const pendingSteers = [...steers];
+  const close = () => {
+    const last = blocks[blocks.length - 1];
+    if (isWork(last) && last.status === 'running') last.status = 'done';
+  };
+  for (const raw of events) {
+    const event = record(raw), data = record(event.data), kind = str(event.kind, 40);
+    const seq = typeof event.seq === 'number' ? event.seq : blocks.length;
+    const at = millis(event.at);
+    const eventTurn = typeof event.turn === 'number' && event.turn > 0 ? Math.floor(event.turn) : turn;
+    const said = str(data.prompt ?? data.text ?? data.message, 8000).trim();
+    if (kind === 'prompt' || kind === 'user_message' || kind === 'user') {
+      if (eventTurn <= 1 && !prompt) prompt = said;
+      else if (said) {
+        close();
+        const mine = pendingSteers.findIndex(steer => steer.text.trim() === said);
+        if (mine >= 0) pendingSteers.splice(mine, 1);
+        blocks.push({kind: 'steer', id: `turn-${eventTurn}`, text: said, atMs: at});
+      }
+      turn = Math.max(turn, eventTurn);
+      continue;
+    }
+    if (eventTurn > turn) {
+      close();
+      const already = blocks.some(block => block.kind === 'steer' && block.id === `turn-${eventTurn}`);
+      const sent = pendingSteers.shift();
+      if (!already) blocks.push({kind: 'steer', id: `turn-${eventTurn}`, text: sent?.text ?? '', atMs: sent?.atMs ?? at});
+      turn = eventTurn;
+    }
+    const last = blocks[blocks.length - 1];
+    if (kind === 'text_delta' || kind === 'reasoning' || kind === 'thinking') {
+      const blockKind: RunBlockKind = kind === 'text_delta' ? 'result' : 'thinking';
+      const text = str(data.text ?? data.delta, 8000);
+      if (isWork(last) && last.kind === blockKind && last.status === 'running') {
+        last.detail += text;
+        last.title = firstLine(last.detail) || last.title;
+      } else {
+        close();
+        blocks.push({kind: blockKind, id: `ev-${seq}`, title: firstLine(text), detail: text, status: 'running', ...(at ? {atMs: at} : {})});
+      }
+    } else if (kind === 'tool_call') {
+      close();
+      const name = str(data.name, 60) || 'tool';
+      const input = toolInput(data.input);
+      blocks.push({kind: toolKind(name), id: `ev-${seq}`, title: firstLine(`${name} ${input.summary}`.trim()), detail: input.summary === input.full ? input.full : `${input.summary}\n${input.full}`.trim(),
+        status: 'running', ...(at ? {atMs: at} : {})});
+    } else if (kind === 'tool_result') {
+      const output = str(data.output ?? data.text ?? data.content, 8000).trim();
+      const target = [...blocks].reverse().find(isWork);
+      if (target && target.kind !== 'result' && target.kind !== 'thinking') {
+        if (output) target.detail = [target.detail, output].filter(Boolean).join('\n');
+        target.status = data.isError === true || data.is_error === true ? 'failed' : 'done';
+      }
+    } else if (kind === 'error') {
+      close();
+      blocks.push({kind: 'result', id: `ev-${seq}`, title: firstLine(`${str(data.code, 60) || 'error'}: ${str(data.message, 400)}`), detail: str(data.message, 4000),
+        status: 'failed', ...(at ? {atMs: at} : {})});
+    } else if (kind === 'done') {
+      const summary = str(data.summary ?? data.result, 8000).trim();
+      const failed = data.status === 'failed' || data.status === 'cancelled';
+      if (isWork(last) && last.kind === 'result' && !summary) { last.status = failed ? 'failed' : 'done'; continue; }
+      close();
+      if (summary || failed) blocks.push({kind: 'result', id: `ev-${seq}`, title: firstLine(summary) || str(data.status, 40), detail: summary,
+        status: failed ? 'failed' : 'done', ...(at ? {atMs: at} : {})});
+    }
+  }
+  if (!open) close();
+  // Steers sent from here that the run has not reached yet stay at the end, where the owner put them.
+  for (const steer of pendingSteers) blocks.push(steer);
+  return {prompt, blocks};
+}
+
+const traceKind = (kind: TraceKind): RunBlockKind => kind === 'thinking' ? 'thinking' : kind === 'command' ? 'command' : kind === 'edit' ? 'file'
+  : kind === 'search' ? 'search' : 'tool';
+const traceStatus = (status: TraceStep['status']): RunBlockStatus => status === 'running' ? 'running' : status === 'failed' ? 'failed' : 'done';
+
+/**
+ * A phone Task's conversation as blocks: its first request is the prompt, every later message from the owner a steer,
+ * each reply's steps the work and its answer the result.
+ */
+export function blocksFromSession(messages: readonly MessageBlock[], t: TaskTraceText, translate: (key: string) => string): TaskRunView {
+  let prompt = '';
+  const blocks: RunBlock[] = [];
+  for (const message of messages) {
+    if (message.role === 'user') {
+      const said = message.text.trim();
+      if (!prompt && !blocks.length) prompt = said;
+      else if (said) blocks.push({kind: 'steer', id: `steer-${message.id}`, text: said, atMs: message.startedAtMs ?? 0});
+      continue;
+    }
+    for (const step of traceSteps(message, t, translate)) {
+      blocks.push({kind: step.kind === 'note' ? 'thinking' : traceKind(step.kind), id: step.id, title: step.label, detail: step.detail, status: traceStatus(step.status)});
+    }
+    const answer = message.text.trim();
+    if (answer) blocks.push({kind: 'result', id: `result-${message.id}`, title: firstLine(answer), detail: answer,
+      status: message.active ? 'running' : message.status === 'failed' ? 'failed' : 'done', ...(message.completedAtMs ? {atMs: message.completedAtMs} : {})});
+  }
+  return {prompt, blocks};
+}
+
+/** An imported conversation: the first message from the owner is the prompt, later ones steers, the agent's replies results. */
+export function blocksFromTranscript(messages: readonly ImportedMessage[]): TaskRunView {
+  let prompt = '';
+  const blocks: RunBlock[] = [];
+  for (const message of messages) {
+    if (message.role === 'user') {
+      if (!prompt && !blocks.length) prompt = message.text;
+      else blocks.push({kind: 'steer', id: `steer-${message.seq}`, text: message.text, atMs: message.atMs});
+    } else {
+      blocks.push({kind: message.role === 'assistant' ? 'result' : 'tool', id: `msg-${message.seq}`, title: firstLine(message.text), detail: message.text,
+        status: 'done', ...(message.atMs ? {atMs: message.atMs} : {})});
+    }
+  }
+  return {prompt, blocks};
+}
+
+/** A steer just sent from the sheet: shown at once at the end of the run, marked pending until the run records it. */
+export function withSteer(view: TaskRunView, text: string, atMs: number, id: string): TaskRunView {
+  const said = text.trim();
+  if (!said) return view;
+  return {...view, blocks: [...view.blocks, {kind: 'steer', id, text: said, atMs, pending: true}]};
+}
+
+/**
+ * Steers sent from the sheet that the run's record already shows (same text, at or after the send) are dropped; the
+ * rest stay pending after the recorded blocks.
+ */
+export function reconcileSteers(view: TaskRunView, sent: readonly SteerBlock[]): TaskRunView {
+  const recorded = view.blocks.filter((block): block is SteerBlock => block.kind === 'steer').map(block => block.text.trim());
+  const pending = sent.filter(steer => {
+    const index = recorded.indexOf(steer.text.trim());
+    if (index < 0) return true;
+    recorded.splice(index, 1);
+    return false;
+  });
+  return pending.length ? {...view, blocks: [...view.blocks, ...pending]} : view;
+}
+
+/** The block a run is writing now (the one with the pulse cursor), if any. */
+export function liveBlockId(view: TaskRunView, open: boolean): string | null {
+  if (!open) return null;
+  for (let index = view.blocks.length - 1; index >= 0; index--) {
+    const block = view.blocks[index];
+    if (block.kind === 'steer') return null;
+    if (block.status === 'running') return block.id;
+    return null;
+  }
+  return null;
+}

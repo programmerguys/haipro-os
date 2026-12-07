@@ -74,7 +74,9 @@ export type AgentAction =
   // HaiPro Unified Screen Hub (list, look at and operate screens): `{operation, args}`, see model/screens.
   | 'screens'
   // HaiPro delegated work for the chat's delegation cards (list, status, cancel): `{operation, args}`, see model/delegation.
-  | 'delegates';
+  | 'delegates'
+  // v2.0 workspace projects (list, create, update, delete, tasks): `{op, ...fields}`, see model/projects.
+  | 'projects';
 
 /** App Permission Center request/response contract; each of the four actions resolves with `AppPermissionsSnapshot`. */
 export type {

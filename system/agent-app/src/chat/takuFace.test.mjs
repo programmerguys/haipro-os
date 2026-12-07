@@ -148,7 +148,8 @@ test('AgentChatScreen hands one takuFace result to the title row, its bubble and
   assert.match(source, /const takuMood = takuFace\(mainBotState, isMainChat \? avatarMood : null\);/);
   assert.match(source, /<TakuBotAvatar state=\{mainBotState\} expression=\{takuMood\.expression\} size=\{40\} badge=\{false\}\/>/);
   assert.match(source, /<AvatarBubble mood=\{takuMood\} /);
-  assert.match(source, /mainState=\{mainBotState\} mainMood=\{takuMood\} mainLine=\{takuLine\}/);
+  // v2.0: the workspace sidebar's Single Chat row wears the same face.
+  assert.match(source, /mainState=\{mainBotState\} mainMood=\{takuMood\}/);
   assert.match(source, /const takuLine = avatarLineText\(takuMood, bubbleLanguage\);/);
   // Nothing reads the raw mood for a face any more, so the two places cannot drift apart again.
   assert.doesNotMatch(source, /avatarMood\.expression|mood=\{avatarMood\}/);

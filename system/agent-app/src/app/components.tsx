@@ -10,6 +10,7 @@ import {ProactiveChatShot, ProactivePanelShot} from '../gallery/ProactiveShots';
 import {ScreenWorkspaceShot} from '../gallery/ScreenShots';
 import {AvatarShot} from '../gallery/AvatarShots';
 import {TaskShot} from '../gallery/TaskShots';
+import {ProjectShot} from '../gallery/ProjectShots';
 import {languageFor} from '../i18n';
 import {colors, typography} from '../theme';
 import {useTakuFonts} from '../theme/useTakuFonts';
@@ -41,6 +42,9 @@ export default function ComponentsPage() {
   // `?tasks=all` (`&sample=zh`, `&theme=light`): the computer legend, a Task turn live and folded, a computer's Task page.
   const tasks = params.get('tasks');
   if (tasks !== null) return <TaskShot language={params.get('sample') === 'zh' ? 'zh' : 'en'} theme={params.get('theme') === 'light' ? 'light' : 'dark'}/>;
+  // `?projects=all` (`&sample=zh`, `&theme=light`): the v2.0 workspace sidebar, the Task strip and the Task run sheet.
+  const projects = params.get('projects');
+  if (projects !== null) return <ProjectShot language={params.get('sample') === 'zh' ? 'zh' : 'en'} theme={params.get('theme') === 'light' ? 'light' : 'dark'}/>;
   // `?avatar=all|<expression>` (`&lang=zh`): Taku Bot's expressions with their first-person lines.
   const avatar = params.get('avatar');
   if (avatar !== null) return <AvatarShot expression={avatar} language={params.get('lang') === 'zh' ? 'zh' : 'en'}/>;
