@@ -5,7 +5,7 @@
  *   first-person sentence (avatarLineText); the title row sits in the gap between its face and its buttons,
  *   wrapping across up to two compact lines so natural phrasing fits without clipping to a single character;
  * - which side of the face that line sits on: alternating, pseudo-randomly, each time a new line appears,
- *   but always the side where it fits within two lines (the right gap is narrower: the All Tasks button sits there);
+ *   always choosing a side where it fits within two lines (with one button on each side, both gaps are symmetric);
  * - the small prop beside the face that shows what it is doing (a book while it reads, a pen while it
  *   writes, a `>_` while it runs a command…), tucked into the face's lower corner on the side away from
  *   the line, so the two never meet.

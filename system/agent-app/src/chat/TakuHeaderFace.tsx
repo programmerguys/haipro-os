@@ -31,7 +31,7 @@ export function TakuHeaderFace({state, mood, language, screenWidth, side, rightB
   /** The window's width and the title row's side padding (dp), for the room on each side of the face. */
   screenWidth: number;
   side: number;
-  /** How many 40 dp buttons the title row has on its right (the All Tasks button and Collapse: 2). */
+  /** How many 40 dp buttons the title row has on its right (the All Tasks button: 1, matching the left menu). */
   rightButtons: number;
   fontScale?: number;
 }) {
@@ -53,6 +53,7 @@ export function TakuHeaderFace({state, mood, language, screenWidth, side, rightB
     run.start();
     return () => run.stop();
   }, [fade, text, moving]);
+  const slotWidth = room[bubbleOn];
   const toward = bubbleOn === 'left' ? 1 : -1;
   const lean = propLean(prop, propOn);
   const sparkles = prop === 'sparkles';
@@ -63,12 +64,15 @@ export function TakuHeaderFace({state, mood, language, screenWidth, side, rightB
     </View>
     {prop && <TakuPropView key={`${prop}/${propOn}`} prop={prop}
       style={{top: sparkles ? 2 - PROP_OVERHANG : corner - 2, [propOn]: -PROP_OVERHANG}}/>}
-    {!!shown && <Animated.View testID={`taku-header-bubble-${bubbleOn}`} pointerEvents="none"
-      style={[styles.bubbleWrap, bubbleOn === 'left' ? {right: HEADER_FACE + BUBBLE_FACE_GAP} : {left: HEADER_FACE + BUBBLE_FACE_GAP},
-        {maxWidth: room[bubbleOn], opacity: fade, transform: [{translateX: fade.interpolate({inputRange: [0, 1], outputRange: [toward * 4, 0]})},
+    {!!shown && slotWidth > 0 && <Animated.View testID={`taku-header-bubble-${bubbleOn}`} pointerEvents="none"
+      style={[styles.bubbleWrap,
+        bubbleOn === 'left'
+          ? {right: HEADER_FACE + BUBBLE_FACE_GAP, alignItems: 'flex-end'}
+          : {left: HEADER_FACE + BUBBLE_FACE_GAP, alignItems: 'flex-start'},
+        {width: slotWidth, maxWidth: slotWidth, opacity: fade, transform: [{translateX: fade.interpolate({inputRange: [0, 1], outputRange: [toward * 4, 0]})},
           {scale: fade.interpolate({inputRange: [0, 1], outputRange: [0.94, 1]})}]}]}>
       <View style={[styles.tail, bubbleOn === 'left' ? {right: -TAIL / 2 + 1} : {left: -TAIL / 2 + 1}]}/>
-      <View style={styles.bubble}>
+      <View style={[styles.bubble, {maxWidth: slotWidth}]}>
         <Text testID="taku-header-bubble-text" numberOfLines={HEADER_BUBBLE_MAX_LINES} ellipsizeMode="tail"
           style={[chatType.bodySm(containsChinese(shown)), styles.text]}>{shown}</Text>
       </View>
@@ -79,7 +83,7 @@ export function TakuHeaderFace({state, mood, language, screenWidth, side, rightB
 const styles = themedStyles(() => StyleSheet.create({
   face: {width: HEADER_FACE, height: HEADER_FACE},
   bubbleWrap: {position: 'absolute', top: -BUBBLE_OVERFLOW_Y, height: HEADER_ROW_HEIGHT, justifyContent: 'center', zIndex: 2, elevation: 2},
-  bubble: {flexDirection: 'row', alignItems: 'center', minHeight: HEADER_BUBBLE_MIN_HEIGHT, paddingVertical: BUBBLE_PADDING_Y,
+  bubble: {flexDirection: 'row', alignItems: 'center', minWidth: 0, minHeight: HEADER_BUBBLE_MIN_HEIGHT, paddingVertical: BUBBLE_PADDING_Y,
     paddingHorizontal: BUBBLE_PADDING, borderRadius: HEADER_BUBBLE_RADIUS,
     backgroundColor: chatColors.avatarBubble, borderWidth: StyleSheet.hairlineWidth, borderColor: chatColors.avatarBubbleEdge},
   // A small diamond of the same surface under the capsule's face-side end: the tail pointing at Taku.

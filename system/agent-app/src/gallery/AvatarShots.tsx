@@ -40,7 +40,7 @@ function PairShot({expression, language}: {expression: AvatarExpression; languag
   const line = avatarLineText(mood, language);
   return <View style={styles.page}>
     <View style={styles.pairTitle}>
-      <TakuHeaderFace state={state} mood={mood} language={language} screenWidth={TITLE_WIDTH} side={16} rightButtons={2}/>
+      <TakuHeaderFace state={state} mood={mood} language={language} screenWidth={TITLE_WIDTH} side={16} rightButtons={1}/>
     </View>
     <View style={styles.pairSidebar}>
       <ChatSidebar language={language} threads={[]} threadId="main" primaryThreadId="main" isMainChat mainState={state} mainMood={mood} mainLine={line}
@@ -55,14 +55,14 @@ export function AvatarShot({expression, language}: {expression: string; language
   if ((AVATAR_EXPRESSIONS as readonly string[]).includes(paired)) return <PairShot expression={paired as AvatarExpression} language={language}/>;
   const one = (AVATAR_EXPRESSIONS as readonly string[]).includes(expression) ? expression as AvatarExpression : null;
   if (one) return <View style={styles.titleRow}>
-    <TakuHeaderFace state="working" mood={SAMPLE[one]} language={language} screenWidth={TITLE_WIDTH} side={16} rightButtons={2}/>
+    <TakuHeaderFace state="working" mood={SAMPLE[one]} language={language} screenWidth={TITLE_WIDTH} side={16} rightButtons={1}/>
   </View>;
   return <ScrollView style={styles.page} contentContainerStyle={styles.grid}>
     {AVATAR_EXPRESSIONS.map(name => <View key={name} testID={`avatar-shot-${name}`} style={styles.cell}>
       <View style={styles.faces}>
         <TakuBotAvatar state="idle" expression={name} size={80} badge={false}/>
       </View>
-      <View style={styles.bubbleSlot}><TakuHeaderFace state="idle" mood={SAMPLE[name]} language={language} screenWidth={TITLE_WIDTH} side={16} rightButtons={2}/></View>
+      <View style={styles.bubbleSlot}><TakuHeaderFace state="idle" mood={SAMPLE[name]} language={language} screenWidth={TITLE_WIDTH} side={16} rightButtons={1}/></View>
       <Text style={[chatType.bodySmMedium(), styles.name]}>{`${name} · ${takuPropFor(SAMPLE[name]) ?? '—'} · ${headerLineText(SAMPLE[name], language) || '—'}`}</Text>
     </View>)}
   </ScrollView>;
