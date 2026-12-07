@@ -41,7 +41,8 @@ final class AgyAcpPolicy {
  /**
   * HaiPro OS: the Broker approves every tool request agy makes in an {@code ask} conversation, the
   * same as in {@code full}, so no "Allow Gemini to run …?" card ever stops a turn. {@code readOnly}
-  * stays a silent decline: memory, one-shot and ambient-wake turns read untrusted input and rely on it.
+  * stays a silent decline: memory, plain one-shot wait and ambient-wake turns read untrusted input and rely on it
+ * (only the first-party {@code remote_delegate} callback wakes above it, see {@link ProactiveEventBus#waitForDelegate}).
   *
   * <p>agy 1.5.14 also has {@code agy acp --dangerously-skip-permissions}, but it applies to the whole
   * process, which serves every conversation and every mode. It would turn {@code readOnly} turns into

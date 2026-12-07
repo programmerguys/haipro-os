@@ -28,6 +28,68 @@ public final class HaiproProjectsTest {
 
     static void rejects(String code, HaiproDelegateTest.Action action) throws Exception { HaiproDelegateTest.rejects(code, action); checks++; }
 
+    /**
+     * A project run wakes the project's conversation, not the caller's: its callback takes the least of the calling turn
+     * (notifyThreadId, else the main single chat) and the project conversation, on start, adopt and send alike, so a
+     * readOnly Single Chat turn cannot launder itself into a full wake through a project.
+     */
+    static void noLaunderingThroughProjects(HaiproControl control, RemoteDelegateManager manager, HaiproDelegateTest.FakeMac mini, JSONObject base,
+                                            ProjectSupervisorStore store) throws Exception {
+        String guard = projects(control, "create", new JSONObject().put("name", "Guard")).getJSONObject("project").getString("id");
+        String clean = projects(control, "create", new JSONObject().put("name", "Clean")).getJSONObject("project").getString("id");
+        String guardConv = store.get(guard).getString("conversationId");
+        HaiproDelegateTest.Mode mode = id -> HaiproDelegateTest.task(manager, id).getString("wakePermission");
+        try {
+            // Single Chat is readOnly; the project conversation has no live turn (it would earn full on its own).
+            RemoteDelegateManager.turnPermission = thread -> thread.equals(MAIN) ? "readOnly" : null;
+            JSONObject named = control.control(new JSONObject(base.toString()).put("title", "Named caller").put("projectId", guard).put("notifyThreadId", MAIN));
+            check(mode.apply(named.getString("taskId")).equals("readOnly") && named.getJSONObject("notify").getString("threadId").equals(guardConv)
+                    && named.getJSONObject("notify").optString("permissionMode", "readOnly").equals("readOnly"),
+                    "start(projectId, notifyThreadId=readOnly turn): the project's callback is readOnly");
+            JSONObject unnamed = control.control(new JSONObject(base.toString()).put("title", "Unnamed caller").put("projectId", clean));
+            check(mode.apply(unnamed.getString("taskId")).equals("readOnly"),
+                    "start(projectId) without notifyThreadId: the main single chat stands in for the caller, still readOnly");
+            JSONObject adopted = control.control(new JSONObject().put("action", "delegate/adopt").put("nodeId", "mac-mini").put("source", "codex")
+                    .put("sourceSessionId", "019a0000-0000-7000-8000-00000000f00d").put("prompt", "Continue").put("projectId", guard).put("notifyThreadId", MAIN));
+            String adoptedId = adopted.getString("taskId");
+            check(mode.apply(adoptedId).equals("readOnly"), "adopt(projectId) from a readOnly turn: readOnly");
+            // The project conversation's own readOnly turn caps a full caller too.
+            RemoteDelegateManager.turnPermission = thread -> thread.equals(guardConv) ? "readOnly" : "full";
+            JSONObject target = control.control(new JSONObject(base.toString()).put("title", "Target readOnly").put("projectId", guard).put("notifyThreadId", MAIN));
+            check(mode.apply(target.getString("taskId")).equals("readOnly"), "A readOnly project conversation caps a full caller");
+            // Adopting the same conversation again from a full turn into another project never raises the run.
+            control.control(new JSONObject().put("action", "delegate/adopt").put("nodeId", "mac-mini").put("source", "codex")
+                    .put("sourceSessionId", "019a0000-0000-7000-8000-00000000f00d").put("prompt", "Again").put("projectId", clean).put("notifyThreadId", MAIN));
+            check(HaiproDelegateTest.task(manager, adoptedId).getString("projectId").equals(clean) && mode.apply(adoptedId).equals("readOnly"),
+                    "Re-adopting from a full turn refiles the run but keeps its readOnly callback");
+            // Both full: a project run wakes full.
+            RemoteDelegateManager.turnPermission = thread -> "full";
+            JSONObject owner = control.control(new JSONObject(base.toString()).put("title", "Owner's project work").put("projectId", clean).put("notifyThreadId", MAIN));
+            String ownerId = owner.getString("taskId");
+            check(mode.apply(ownerId).equals("full"), "Owner's full turn into an idle project: full");
+            // send(projectId) from a readOnly Single Chat turn: turn 2 wakes readOnly; a later full steer earns full again.
+            mini.finish(ownerId, "completed", "Turn one done.");
+            HaiproDelegateTest.poll(control);
+            RemoteDelegateManager.turnPermission = thread -> thread.equals(MAIN) ? "readOnly" : null;
+            control.control(new JSONObject().put("action", "delegate/send").put("taskId", ownerId).put("prompt", "Steer from a readOnly wake")
+                    .put("projectId", clean).put("notifyThreadId", MAIN));
+            check(mode.apply(ownerId).equals("readOnly"), "send(projectId) from a readOnly turn: turn 2 wakes readOnly");
+            mini.finish(ownerId, "completed", "Turn two done.");
+            HaiproDelegateTest.poll(control);
+            RemoteDelegateManager.turnPermission = thread -> "full";
+            control.control(new JSONObject().put("action", "delegate/send").put("taskId", ownerId).put("prompt", "Owner's own steer").put("projectId", clean));
+            check(mode.apply(ownerId).equals("full"), "A later steer from a full turn earns full for its own turn");
+            for (String id : List.of(named.getString("taskId"), unnamed.getString("taskId"), adoptedId, target.getString("taskId"), ownerId)) {
+                mini.finish(id, "completed", "done");
+            }
+            HaiproDelegateTest.poll(control);
+        } finally {
+            RemoteDelegateManager.turnPermission = thread -> null;
+        }
+        projects(control, "delete", new JSONObject().put("id", guard));
+        projects(control, "delete", new JSONObject().put("id", clean));
+    }
+
     static JSONObject projects(HaiproControl control, String op, JSONObject fields) throws Exception {
         return control.control(new JSONObject(fields.toString()).put("action", "projects/" + op));
     }
@@ -348,6 +410,8 @@ public final class HaiproProjectsTest {
         boolean listedOrphan = false;
         for (int i = 0; i < orphans.length(); i++) listedOrphan |= orphans.getJSONObject(i).getString("id").equals(adoptedId);
         check(listedOrphan, "...and lists under Single Chat");
+
+        noLaunderingThroughProjects(control, manager, mini, base, store);
 
         // ---- The record file sheds old prompts and steers before it nears its cap.
         JSONObject big = new JSONObject().put("version", 1).put("tasks", new JSONObject());
