@@ -19,6 +19,8 @@ const mocks = new Map([
     export const useState = initial => [typeof initial === 'function' ? initial() : initial, () => {}];
     export const useReducer = (reducer, initial) => [initial, () => {}];
     export const useSyncExternalStore = (_subscribe, snapshot) => snapshot();
+    export const createContext = value => ({value});
+    export const useContext = context => runtime.context ?? context.value;
     export default {createElement, Fragment};
   `)],
   ['react-native', moduleUrl(`
