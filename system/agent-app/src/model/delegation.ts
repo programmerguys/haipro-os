@@ -267,6 +267,13 @@ export function friendlyModel(model: string): string {
 }
 
 /** The machine's short name: its label, else its ID. */
+/** "Claude Opus 5.5", "Gemini 4 Neon": the family, then the model, without saying the family twice. */
+export function modelLabel(delegation: Pick<Delegation, 'provider' | 'model'>): string {
+  const family = providerName[delegation.provider], model = friendlyModel(delegation.model);
+  if (!model) return family;
+  return model.toLowerCase().startsWith(family.toLowerCase()) ? model : `${family} ${model}`;
+}
+
 export const machineName = (delegation: Delegation): string => delegation.nodeLabel || delegation.nodeId;
 
 /**

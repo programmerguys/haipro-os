@@ -41,6 +41,9 @@ import {openVoiceSettings, stopReplySpeech} from '../native/voice';
 import {openAiSetup} from '../native/aiSetup';
 import {DictationBar} from './DictationBar';
 import {ChatSidebar} from '../chat/ChatSidebar';
+import {TaskTrace} from '../chat/TaskTrace';
+import {useRemoteTasks} from '../hooks/useRemoteTasks';
+import {hasTrace, turnPresentation} from '../model/taskTrace';
 import {addChatBack, type ChatBackControls} from '../chat/chatBack';
 import {TakuBotAvatar, type TakuBotState} from '../chat/TakuBotAvatar';
 import {AVATAR_BUBBLE_ROOM, AvatarBubble, useAvatarMood} from '../chat/AvatarBubble';
@@ -333,6 +336,46 @@ function Message({block, language, renderMarkdown, renderCard, demand, onLongPre
   </View>;
 }
 
+/**
+ * A Task's reply (never TAKU's single chat, which keeps Message above unchanged): the process trace in place of the
+ * one-line work status, live while the turn runs and folded into one line above the answer once it ends
+ * (chat/TaskTrace, after pingdotgg/t3code's work log), then the same answer, delegation cards and end state.
+ */
+function TaskMessage({block, language, renderMarkdown, renderCard, demand, onLongPressReply}: {block: ChatMessageBlock; language: Language; renderMarkdown?: AgentChatScreenProps['renderMarkdown']; renderCard?: AgentChatScreenProps['renderCard']; demand: CardDemand; onLongPressReply?: (block: ChatMessageBlock, body: ViewHandle) => void}) {
+  const t = textFor(language);
+  const body = useRef<ViewHandle>(null);
+  const {fontScale} = useWindowDimensions();
+  const hasText = Boolean(block.text.trim());
+  const traced = hasTrace(block);
+  const waiting = block.active && !['failed', 'stopped'].includes(block.status) && !hasBody(block) && !traced;
+  const untrackedPending = waiting && block.responsePending === undefined;
+  const [timedOutBlock, setTimedOutBlock] = useState<string | null>(null);
+  useEffect(() => {
+    if (!untrackedPending) return;
+    const id = block.id;
+    const timer = setTimeout(() => setTimedOutBlock(id), FIRST_RESPONSE_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [block.id, untrackedPending]);
+  const canCopy = !!block.text && (!block.active || block.parts.some(part => part.card?.kind === 'primary'));
+  const responseError = (block.responseError && taskMessage(language, block.responseErrorCode, block.responseError)) || (block.responseErrorKey ? t(block.responseErrorKey) : untrackedPending && timedOutBlock === block.id ? t('replyTimeout') : '');
+  const showState = !responseError && (block.status === 'failed' || block.status === 'stopped');
+  // Before the first step arrives the dots say the Task has started; after that the trace says what it does.
+  const starting = !responseError && waiting && (block.responsePending ?? true);
+  return <View testID={`task-turn-${block.id}`} style={styles.assistant}>
+    {traced && <TaskTrace block={block} language={language}/>}
+    {starting && <WorkStatus text={t('working')}/>}
+    {(hasBody(block) || !!responseError) && <Pressable ref={body} testID={`reply-body-${block.id}`} style={{minHeight: 26 * fontScale}}
+      disabled={!canCopy || !onLongPressReply} onLongPress={() => { if (body.current) onLongPressReply?.(block, body.current); }}
+      accessibilityActions={canCopy ? [{name: 'longpress', label: t('copy')}] : undefined}
+      onAccessibilityAction={() => { if (body.current) onLongPressReply?.(block, body.current); }}>
+      {hasBody(block) && <MessageBody block={block} language={language} renderMarkdown={renderMarkdown} renderCard={renderCard} demand={demand}/>}
+      {!!responseError && <Label accessibilityLiveRegion="polite" role="meta" style={{color: colors.error}}>{responseError}</Label>}
+    </Pressable>}
+    <DelegationCards activity={block.activity} language={language}/>
+    {showState && <View style={styles.stateRow}><Label role="meta" style={{color: block.status === 'failed' ? colors.error : colors.secondary}}>{t(block.status === 'stopped' ? (hasText || block.activity.length ? 'responseStopped' : 'requestStopped') : statusKey[block.status])}</Label></View>}
+  </View>;
+}
+
 function WorkspacePreview({uri, language, style}: {uri: string; language: Language; style?: StyleProp<ViewStyle>}) {
   const [state, dispatch] = useReducer(previewReducer, undefined, emptyPreview);
   const [viewport, setViewport] = useState({width: 0, height: 0});
@@ -579,6 +622,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const visible = props.visible ?? true;
   // Following starts once the open conversation has loaded, never during its restore.
   const tasks = useTaskStatuses(followedTasks, visible && (isMainChat || sidebarOpen) && !props.loading, props.session);
+  // The connected computers' delegated runs join the sidebar's Tasks while it is open; a failed read leaves them out.
+  const remoteTasks = useRemoteTasks(sidebarOpen && visible);
   // Taku Bot in the sidebar: the main conversation working, or holding a reply the user has not read.
   // Its live status, when followed, is newer than the list's: the badge leaves "working" as the turn
   // ends, and the list read that follows (below) brings its unread reply.
@@ -1156,7 +1201,11 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       </View>}
       renderItem={({item: block, index}) => {
         // Reasoning is not shown (BUG-0061); while it runs, the work status says Taku is thinking.
-        const messageNode = <Message block={block} language={language} renderMarkdown={props.renderMarkdown} renderCard={props.renderCard}
+        // TAKU's single chat draws every row as Message, exactly as before; a Task's replies carry the process trace.
+        const messageNode = turnPresentation(isMainChat, block) === 'taskTurn'
+          ? <TaskMessage block={block} language={language} renderMarkdown={props.renderMarkdown} renderCard={props.renderCard}
+            demand={rowDemand(demandBand, index)} onLongPressReply={openReplyMenu}/>
+          : <Message block={block} language={language} renderMarkdown={props.renderMarkdown} renderCard={props.renderCard}
         demand={rowDemand(demandBand, index)} onLongPressReply={openReplyMenu}/>;
         if (pinnedTurn && (block.id === pinnedTurn.userId || block.id === pinnedTurn.assistantId)) {
           const roleKey = block.id === pinnedTurn.userId ? 'user' : 'assistant';
@@ -1329,7 +1378,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     </View>
     {layer?.kind === 'sidebar' && <Animated.View style={[StyleSheet.absoluteFill, {transform: [{translateX: drawer.interpolate({inputRange: [0, 1], outputRange: [-dimensions.width, 0]})}]}]}>
       <ChatSidebar language={language} threads={props.threads} threadId={sessionId} primaryThreadId={resolvedPrimaryId} isMainChat={isMainChat}
-        mainState={mainBotState} mainMood={takuMood} mainLine={takuLine} taskStates={tasks.board.states} historyError={props.historyError} insets={insets}
+        mainState={mainBotState} mainMood={takuMood} mainLine={takuLine} taskStates={tasks.board.states} historyError={props.historyError} remote={remoteTasks} insets={insets}
         imeBottom={keyboardVisible ? space.bottom : insets.bottom}
         actions={{
           // The chosen conversation starts loading at once and slides in with the sidebar's exit.
@@ -1339,6 +1388,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
           openSettings: () => { setLayer(null); router.push('/system-ai'); },
           openPanels: () => { setLayer(null); router.push('/panels'); },
           openPlugins: () => { setLayer(null); router.push('/plugin-market'); },
+          openRemoteTask: taskId => { setLayer(null); router.push({pathname: '/remote-task', params: {taskId}}); },
           close: closeSidebar,
         }}/>
     </Animated.View>}
