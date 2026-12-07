@@ -4,6 +4,7 @@ umask 077
 base=/data/local/agentos/t3-engine
 self=$base/t3-engine-ctl.sh
 url=http://127.0.0.1:13774/
+workspace=/workspace
 die() { echo "$*" >&2; exit 1; }
 
 sync_dns() {
@@ -80,8 +81,8 @@ if [ "${1:-}" = __bootstrap ]; then
     chmod 644 "$root/tmp/android-ca.pem"
     sed -i -e 's|http://ports.ubuntu.com|https://ports.ubuntu.com|g' -e 's/^Components:.*/Components: main/' "$root"/etc/apt/sources.list.d/ubuntu.sources
     inside apt-get -o Acquire::Languages=none -o Acquire::https::CaInfo=/tmp/android-ca.pem update
-    # python3-minimal runs the HaiPro Local MCP server (mcp/haipro_local_mcp.py) inside the root.
-    inside apt-get -o Acquire::https::CaInfo=/tmp/android-ca.pem install -y --no-install-recommends ca-certificates curl sqlite3 python3-minimal
+    # The HaiPro Local MCP server needs the full Python standard library.
+    inside apt-get -o Acquire::https::CaInfo=/tmp/android-ca.pem install -y --no-install-recommends ca-certificates curl sqlite3 python3
     inside apt-get clean
     exit
 fi
@@ -173,9 +174,20 @@ http() {
     inside curl --noproxy '*' --max-time 2 -s -o /dev/null -w '%{http_code}' "$url"
 }
 
+ensure_workspace() {
+    # T3 resolves a thread's project by ID or by an absolute path registered with the server.
+    output=$(in_server /opt/t3/t3 project add "$workspace" 2>&1) && return
+    case "$output" in
+        *"ProjectAlreadyExistsError: An active project already exists for '$workspace'."*) return 0 ;;
+        *) die "Could not register the default T3 project at $workspace" ;;
+    esac
+}
+
 start() {
+    mkdir -p "$root$workspace"
     if instance && [ "$(readlink "/proc/$pid/ns/mnt" 2>/dev/null)" = "$namespace" ]; then
         [ "$(http)" = 200 ] || die "T3 is running but HTTP is unavailable"
+        ensure_workspace
         return
     fi
     stop
@@ -187,6 +199,10 @@ start() {
     launcher=$!
     for _ in $(seq 1 120); do
         if instance && [ "$(readlink "/proc/$pid/ns/mnt" 2>/dev/null)" = "$namespace" ] && [ "$(http)" = 200 ]; then
+            if ! (ensure_workspace); then
+                stop
+                die "T3 startup could not register the default project"
+            fi
             awk -v start="$started" '{printf "HTTP 200 in %.2f s\n", $1-start}' /proc/uptime
             return
         fi

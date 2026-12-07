@@ -49,13 +49,14 @@ two `haipro` actions:
 Only new conversations follow the switch. A conversation keeps the engine it was created on. The Broker
 records T3 conversations in `runtime/haipro/t3-threads.json`. That file holds only Taku and T3 thread ids.
 T3 conversations use the normal chat task path on their own two-worker lane. Their replies stream into the
-same chat and Task views as agy replies.
+same chat and Task views as agy replies. The controller registers `/workspace` when starting the server.
+New threads use that project by default and can use an explicitly configured project ID or path.
 
 The Broker drives T3 through the controller only, using the `t3` CLI JSON interface:
 
 ```sh
 t3-engine-ctl.sh cli thread list --json
-t3-engine-ctl.sh cli thread start --json --title TITLE . -     # message on stdin
+t3-engine-ctl.sh cli thread start --json --title TITLE /workspace -     # message on stdin
 t3-engine-ctl.sh cli thread send --json THREAD_ID -            # message on stdin
 t3-engine-ctl.sh cli thread show --json --messages 20 THREAD_ID
 t3-engine-ctl.sh cli thread stop|rename|archive THREAD_ID ...
@@ -90,7 +91,7 @@ command is a JSON argv list run without a shell, which reads one request on stdi
 
 The installer copies the server and its registrar to `/data/local/agentos/t3-engine/home/.haipro/mcp/`,
 which T3 sees as `/t3-home/.haipro/mcp/`. A version change keeps that copy. Releases installed before
-this change get `python3-minimal` the next time the installer runs. Register the server with T3's
+the full `python3` package get it the next time the installer runs. Register the server with T3's
 providers while T3 is running:
 
 ```sh

@@ -41,8 +41,8 @@ if [ ! -d "$base/$release" ]; then
     tar -xzf "$stage/t3.tar.gz" --strip-components 1 -C "$root/opt/t3"
     unshare -m "$stage/t3-engine-ctl.sh" __bootstrap "$root"
     mv "$root" "$base/$release"
-elif [ ! -x "$base/$release/usr/bin/python3" ]; then
-    # Releases installed before the Local MCP server lack python3; the bootstrap is idempotent.
+elif [ "$(chroot "$base/$release" /usr/bin/dpkg-query -W -f='${Status}' python3 2>/dev/null)" != 'install ok installed' ]; then
+    # Upgrade existing roots that have no interpreter or only python3-minimal.
     unshare -m "$stage/t3-engine-ctl.sh" __bootstrap "$base/$release"
 fi
 # The HaiPro Local MCP server lives in the T3 home, so it survives version changes (/t3-home/.haipro/mcp).

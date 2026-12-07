@@ -81,7 +81,7 @@ final class T3EngineBackend {
     /** Where the controller lives and how long things may take. All defaults suit the Pixel install. */
     static final class Config {
         String ctl = DEFAULT_CTL;
-        /** The T3 project new threads start in (an id or a path inside the chroot); empty = the CLI's default. */
+        /** The T3 project new threads start in (an id or a path inside the chroot); empty = the controller's /workspace project. */
         String project = "";
         String provider = "", model = "";
         int port = DEFAULT_PORT;
@@ -172,7 +172,7 @@ final class T3EngineBackend {
         if (!name.isEmpty()) { argv.add("--title"); argv.add(title(name)); }
         if (!config.provider.isEmpty()) { argv.add("--provider"); argv.add(slug(config.provider)); }
         if (!config.model.isEmpty()) { argv.add("--model"); argv.add(slug(config.model)); }
-        argv.add(config.project.isEmpty() ? "." : slug(config.project));
+        argv.add(config.project.isEmpty() ? "/workspace" : slug(config.project));
         argv.add("-");
         Object parsed = json(call(argv, text(text), config.callTimeoutMs));
         String id = parsed instanceof JSONObject ? threadId((JSONObject) parsed) : "";
