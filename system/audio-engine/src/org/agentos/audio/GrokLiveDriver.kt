@@ -98,6 +98,7 @@ internal class GrokLiveDriver(context: Context, request: AudioRequest) : AudioDr
 
     override fun live(command: LiveAudioCommand) {
         if(stopped.get()) throw AudioFailure("INPUT_CLOSED", "The live session has closed")
+        if(command is LiveAudioCommand.VideoFrame) throw AudioFailure("UNSUPPORTED_INPUT", "Grok Voice does not accept camera or screen frames")
         if(command is LiveAudioCommand.Mute) {
             if(muted.getAndSet(command.muted) == command.muted) return
             generation.incrementAndGet()
@@ -474,7 +475,7 @@ internal class GrokLiveDriver(context: Context, request: AudioRequest) : AudioDr
                 if(sendToolResult(call.id, command.result) && call.itemId == lastConfirmedInput && !speaking)
                     receiptToSpeak = call.itemId
             }
-            is LiveAudioCommand.Mute -> Unit
+            is LiveAudioCommand.Mute, is LiveAudioCommand.VideoFrame -> Unit
         }
     }
 

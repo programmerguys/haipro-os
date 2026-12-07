@@ -349,7 +349,7 @@ try:
     adb('shell', 'settings put global taku_ai_audio_enabled 1')
     reports.append(probe('missing-key', configured=False, credentialError='PROVIDER_NOT_CONFIGURED'))
     if adb('shell', f'test -f {SETTINGS_PATH} && echo yes || echo no') == 'no' or 'liveProfileId' not in json.loads(settings_bytes()):
-        assert original['live']['profileId'] == 'fal-grok', 'Unconfigured Live Talk defaults to Grok Voice'
+        assert original['live']['profileId'] == 'gemini-live', 'Unconfigured Live Talk defaults to Gemini Live'
     reports.append(public_roundtrip())
     reports.append(live_roundtrip())
     raw_settings = settings_bytes()

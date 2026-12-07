@@ -186,6 +186,8 @@ class AssistantSession private constructor(private val context: Context, private
   private var handoffActivityLaunched = false
   private var handoffEditor: Editor? = null
   private val startedChats = mutableSetOf<android.app.Activity>()
+  /** True when Live Talk was started from an overlay/screen call without a visible chat host. */
+  private var liveDetached = false
   private val liveFlow = MutableStateFlow<LiveTalkSnapshot?>(null)
   internal val liveState = liveFlow.asStateFlow()
   private val liveDelivery = LiveTalkDelivery(context, gateway, worker)
@@ -251,7 +253,7 @@ class AssistantSession private constructor(private val context: Context, private
       override fun onActivityStopped(activity: android.app.Activity) {
         if (activity.javaClass.name != CHAT_ACTIVITY) return
         startedChats.remove(activity)
-        if (!activity.isChangingConfigurations && startedChats.isEmpty()) endLiveTalk()
+        if (!activity.isChangingConfigurations && startedChats.isEmpty() && !liveDetached) endLiveTalk()
       }
       override fun onActivityCreated(activity: android.app.Activity, savedInstanceState: android.os.Bundle?) = Unit
       override fun onActivityResumed(activity: android.app.Activity) {
@@ -472,6 +474,7 @@ class AssistantSession private constructor(private val context: Context, private
     val currentEditor = editor
     handoffEditor = currentEditor
     handoffActivityLaunched = false
+    liveDetached = false
     live.begin(flow.value.threadId, handoff = true)
     publishGesture()
     handoffOperation = delivery.handoff()
@@ -506,16 +509,19 @@ class AssistantSession private constructor(private val context: Context, private
     }
   }
 
-  fun startLiveTalk(threadId: String) {
+  fun startLiveTalk(threadId: String, host: String = LiveTalkHost.CHAT) {
     val id = threadId.trim().ifEmpty { null }
-    requireLiveHost(id)
     val snapshot = live.snapshot
+    val detached = LiveTalkHost.isDetached(host, overlayHostCount.value > 0, chatVisible(id)) ||
+      (snapshot?.open == true && snapshot.threadId == id && liveDetached)
+    requireLiveHost(id, detached)
     if (snapshot?.open == true && snapshot.threadId == id && snapshot.lifecycle in setOf("connecting", "active")) return
     if (snapshot?.open == true && snapshot.threadId != id)
       throw AssistantException("SESSION_CHANGED", "Live Talk belongs to another conversation")
     revokeVoice(cancelCapture = false)
     if (voice !is EngineVoiceInput) voice.cancel()
     flow.update { it.copy(entry = EntryMode.None, island = IslandMode.Hidden) }
+    liveDetached = detached
     live.begin(id)
     connectLiveTalk()
   }
@@ -533,7 +539,7 @@ class AssistantSession private constructor(private val context: Context, private
   fun setLiveMic(sessionId: String, muted: Boolean) {
     val current = requireLiveSession(null, sessionId) ?: return
     if (!current.open || current.muted == muted) return
-    if (!muted) requireLiveHost(current.threadId)
+    if (!muted) requireLiveHost(current.threadId, liveDetached)
     live.setMuted(muted)
     if (muted && live.handingOff) {
       cancelPendingVoiceStart()
@@ -557,14 +563,17 @@ class AssistantSession private constructor(private val context: Context, private
   private fun chatVisible(threadId: String?) = startedChats.isNotEmpty() &&
     ChatVoiceSession.get(context).visibleThread == threadId.orEmpty()
 
-  private fun requireLiveHost(threadId: String?) {
+  private fun liveHostPresent(threadId: String?) = LiveTalkHost.hasHost(chatVisible(threadId), liveDetached)
+
+  private fun requireLiveHost(threadId: String?, detached: Boolean = false) {
     if (voiceDeviceUnavailable()) throw AssistantException("DEVICE_LOCKED", "Wake and unlock the device before opening Live Talk")
-    if (!chatVisible(threadId)) throw AssistantException("HOST_REQUIRED", "Open the target chat first")
+    if (!LiveTalkHost.hasHost(chatVisible(threadId), detached)) throw AssistantException("HOST_REQUIRED", "Open the target chat first")
     if (!EngineVoiceInput.available(context)) throw AssistantException("VOICE_UNAVAILABLE", "The Taku Audio Engine is not installed")
   }
 
   internal fun onChatVoiceFocus(threadId: String?, previousThreadId: String? = null) {
     val current = live.snapshot?.takeIf { it.open } ?: return
+    if (liveDetached) return
     if (handoffEditor != null && current.generation == 0L && current.threadId.orEmpty() != threadId) return
     if (threadId == null) {
       if (previousThreadId == null) return
@@ -585,11 +594,11 @@ class AssistantSession private constructor(private val context: Context, private
   private fun connectLiveTalk() {
     val current = live.snapshot ?: return
     if (handoffEditor != null && !handoffActivityLaunched) return
-    if (live.handingOff || current.lifecycle != "connecting" || !chatVisible(current.threadId)) return
+    if (live.handingOff || current.lifecycle != "connecting" || !liveHostPresent(current.threadId)) return
     val chat = ChatVoiceSession.get(context)
     chat.releaseForLive { released ->
       if (live.snapshot?.sessionId != current.sessionId || live.snapshot?.lifecycle != "connecting" ||
-          voiceDeviceUnavailable() || !chatVisible(current.threadId)) return@releaseForLive
+          voiceDeviceUnavailable() || !liveHostPresent(current.threadId)) return@releaseForLive
       if (released) live.connect(current.sessionId) else live.failHandoff("RESOURCE_BUSY")
     }
   }
@@ -597,6 +606,7 @@ class AssistantSession private constructor(private val context: Context, private
   private fun endLiveTalk() {
     if (live.snapshot?.open != true) return
     liveLaunchJob?.cancel(); liveLaunchJob = null
+    liveDetached = false
     live.close()
     handoffOperation = null
     handoffActivityLaunched = false

@@ -10,13 +10,14 @@ object AudioParameters {
         val keys=when(method) {
             "audio.capabilities" -> setOf("purpose","language","settingsScope")
             "audio.legacy.acquire" -> emptySet()
-            "audio.session.open" -> setOf("purpose","language","profileId","voiceId","speed","requestKey","targetLanguage","targetPackage","output","originalAudio","outgoingProfileId","outgoingVoiceId","outgoingSpeed","interruptible","settingsScope","muted","history")
+            "audio.session.open" -> setOf("purpose","language","profileId","voiceId","speed","requestKey","targetLanguage","targetPackage","output","originalAudio","outgoingProfileId","outgoingVoiceId","outgoingSpeed","interruptible","settingsScope","muted","history","instructions")
             "audio.session.append" -> setOf("sessionId","index","text")
             "audio.session.finish","audio.session.close","audio.session.status" -> setOf("sessionId")
             "audio.live.mute" -> setOf("sessionId","muted")
             "audio.live.text" -> setOf("sessionId","text")
             "audio.live.result" -> setOf("sessionId","offerId","afterInput","text")
             "audio.live.tool" -> setOf("sessionId","callId","result")
+            "audio.live.frame" -> setOf("sessionId","source","mimeType","data")
             else -> throw AudioFailure("METHOD_NOT_FOUND","Audio method is not implemented")
         }
         if(params.keys().asSequence().any{it !in keys})invalid("Audio parameters contain an unknown field")
@@ -45,13 +46,17 @@ object AudioParameters {
                 }
                 if(length>12000)invalid("History may contain at most 12000 characters")
             }
+            if(params.has("instructions")) {
+                if(purpose!="LIVE_TALK")invalid("Personal context applies only to Live Talk")
+                if(string(params,"instructions","").length>GeminiLiveProtocol.MAX_INSTRUCTIONS)invalid("Personal context may contain at most ${GeminiLiveProtocol.MAX_INSTRUCTIONS} characters")
+            }
             if(params.has("interruptible") && (params.opt("interruptible") !is Boolean || purpose!="SPEAK"))invalid("Voice interruption accepts a boolean only for the reading purpose")
             val language=string(params,"language","zh-CN")
             val call=purpose=="CALL_TRANSLATE"
             val media=purpose in listOf("MEDIA_TRANSLATE","CALL_TRANSLATE")
             val languages=if(media)listOf("zh-CN","en-US","ja-JP","ko-KR")else listOf("zh-CN","en-US")
             if(language !in languages)invalid("Select an available language")
-            val profile=if(purpose=="LIVE_TALK")AudioProfiles.LIVE_GROK else if(media)AudioProfiles.defaultMedia(falModel,call) else if(purpose=="SPEAK")"kokoro" else "zipformer"
+            val profile=if(purpose=="LIVE_TALK")AudioProfiles.LIVE_DEFAULT else if(media)AudioProfiles.defaultMedia(falModel,call) else if(purpose=="SPEAK")"kokoro" else "zipformer"
             val selected=string(params,"profileId",profile)
             val supportedProfiles = when {
                 media -> AudioProfiles.media
@@ -105,6 +110,7 @@ object AudioParameters {
                     if(result.length>12000)invalid("Tool result is too long")
                     try{JSONObject(result)}catch(_: Exception){invalid("Tool result must be a JSON object encoded as a string")}
                 }
+                "audio.live.frame" -> GeminiLiveProtocol.validateFrame(string(params,"source",""),string(params,"mimeType",""),string(params,"data",""))
                 "audio.live.result" -> {
                     val offerId=string(params,"offerId", "")
                     val afterInput=string(params,"afterInput", "")

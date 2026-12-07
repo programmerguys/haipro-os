@@ -12,9 +12,11 @@ import org.json.*;
 /** Root-owned settings subscription for the separately signed audio host. No credentials in snapshots. */
 final class AudioConfigBridge {
  private static final Map<LocalSocket,BlockingQueue<String>> subscribers=new ConcurrentHashMap<>();
- private static final String DEFAULT_LIVE_PROFILE="fal-grok";
+ private static final String GROK_LIVE_PROFILE="fal-grok";
  private static final String GEMINI_LIVE_PROFILE="gemini-live";
- private static final Set<String> LIVE_PROFILES=Set.of(DEFAULT_LIVE_PROFILE,GEMINI_LIVE_PROFILE);
+ /** Live Talk's provider until the user picks one in Taku Audio; Grok Voice via fal stays selectable. */
+ static final String DEFAULT_LIVE_PROFILE=GEMINI_LIVE_PROFILE;
+ static final Set<String> LIVE_PROFILES=Set.of(GROK_LIVE_PROFILE,GEMINI_LIVE_PROFILE);
  private static boolean started;
  private static LocalServerSocket early;
  /** Takes the socket name before the user unlocks, so an app can't hold it first (see TaskBroker). */

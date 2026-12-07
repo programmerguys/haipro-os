@@ -47,6 +47,12 @@ class HomeAssistantProvider : ContentProvider() {
       val p = parsed ?: JSONObject(arg)
       val onUiThread = Looper.myLooper() == Looper.getMainLooper()
       val writesDraft = method == "assistant/draft" || method == "assistant/release"
+      // Taku Audio settings IPC blocks, so it runs here on the binder thread, never on the UI thread.
+      if (method == "assistant/live-provider") {
+        val result = LiveTalkSetup.provider(ctx, p.optionalString("profileId"))
+        out.putString("result", JSONObject().put("ok", true).put("result", result).toString())
+        return out
+      }
       val result = if (writesDraft || (method == "assistant/get" && !onUiThread)) {
         if (onUiThread) throw AssistantException("BUSY", "Draft commands must be called off the UI thread")
         runBlocking {
@@ -102,11 +108,19 @@ class HomeAssistantProvider : ContentProvider() {
           "gesture/event" -> session.gestureEvent(p)
           "gesture/activate" -> session.activateHold(p.getString("id"))
           "assistant/voice-continue" -> session.keepTalking()
-          "assistant/live-start" -> session.startLiveTalk(p.optionalString("threadId").orEmpty())
+          "assistant/live-start" -> session.startLiveTalk(
+            p.optionalString("threadId").orEmpty(),
+            LiveTalkHost.parseHost(p.optionalString("host")),
+          )
           "assistant/live-stop" -> session.stopLiveTalk(p.optionalString("threadId"), p.optionalString("sessionId"))
           "assistant/live-toggle-mic" -> session.toggleLiveMic(p.optionalString("threadId"))
           "assistant/live-set-mic" -> session.setLiveMic(p.requiredString("sessionId"), p.opt("muted") as? Boolean
             ?: throw AssistantException("INVALID_ARGUMENT", "muted must be a boolean"))
+          // What the owner shares with Gemini Live (`off`, `camera` + `facing`, `screen`); the snapshot's `vision`.
+          "assistant/live-set-vision" -> liveTalk().setVision(p.requiredString("sessionId"), p.requiredString("mode"), p.optionalString("facing"))
+          // One base64 JPEG for the shared source; `accepted:false` when it was dropped (rate, state). Small answer.
+          "assistant/live-frame" -> return@onMain JSONObject().put("accepted",
+            liveTalk().sendFrame(p.requiredString("sessionId"), p.requiredString("source"), p.requiredString("data")))
           "assistant/open" -> {
             val mode = when (p.optString("mode", "text")) {
               "text" -> EntryMode.Text
@@ -171,6 +185,8 @@ class HomeAssistantProvider : ContentProvider() {
   private fun JSONObject.optionalString(key: String): String? = if (has(key)) requiredString(key) else null
 
   private fun JSONObject.threadId(): String = requiredString("threadId")
+
+  private fun liveTalk(): LiveTalk = LiveTalk.current ?: throw AssistantException("SESSION_CHANGED", "Live Talk has not started")
 
   private fun JSONObject.operationId(): Long = when (val value = opt("operationId")) {
     is Long -> value

@@ -38,4 +38,68 @@ internal object LiveTalkSetup {
     val envelope = JSONObject(bundle?.getString("result") ?: "{}")
     if (envelope.optBoolean("ok")) envelope.optJSONObject("result") else null
   } catch (_: Exception) { null }
+
+  const val GEMINI_LIVE = "gemini-live"
+  /** Live Talk providers in preference order: Gemini Live is the default, Grok Voice via fal the alternative. */
+  val PROVIDERS = listOf(GEMINI_LIVE, FAL_GROK)
+
+  /**
+   * `assistant/live-provider`: reads Taku Audio's Live Talk provider, and with [profileId] selects it first
+   * (`selectLiveProvider`, the same write as Taku Audio's own picker). A change applies to the next call; a call
+   * in progress keeps the provider it opened with. Blocking.
+   */
+  fun provider(context: Context, profileId: String?): JSONObject {
+    if (profileId != null) {
+      if (profileId !in PROVIDERS) throw AssistantException("INVALID_ARGUMENT", "profileId must be gemini-live or fal-grok")
+      val bundle = try {
+        context.contentResolver.call(Uri.parse(AUDIO), "settings",
+          JSONObject().put("action", "selectLiveProvider").put("profileId", profileId).toString(), null)
+      } catch (_: Exception) { null } ?: throw AssistantException("AUDIO_UNAVAILABLE", "Taku Audio is unavailable")
+      val envelope = JSONObject(bundle.getString("result") ?: "{}")
+      if (!envelope.optBoolean("ok")) throw AssistantException(envelope.optString("code", "SETTINGS_NOT_SAVED"),
+        envelope.optString("message", "The Live Talk provider was not changed"))
+    }
+    val settings = readAudioSettings(context) ?: throw AssistantException("AUDIO_UNAVAILABLE", "Taku Audio is unavailable")
+    return providerView(settings)
+  }
+
+  /** The provider state a caller needs: the selection, whether it can connect, and each provider's key. */
+  fun providerView(settings: JSONObject): JSONObject {
+    val live = settings.optJSONObject("live")
+    val selected = live?.optString("profileId")?.takeIf { it in PROVIDERS } ?: GEMINI_LIVE
+    val gemini = live?.optJSONObject("gemini")?.optBoolean("configured") == true
+    val fal = settings.optJSONObject("fal")?.optBoolean("configured") == true
+    return JSONObject().put("profileId", selected).put("default", GEMINI_LIVE)
+      .put("configured", if (selected == GEMINI_LIVE) gemini else fal)
+      .put("providers", org.json.JSONArray(PROVIDERS.map { id ->
+        JSONObject().put("profileId", id).put("configured", if (id == GEMINI_LIVE) gemini else fal)
+          .put("vision", id == GEMINI_LIVE).put("selected", id == selected)
+      }))
+  }
+}
+
+/**
+ * Host policy for `assistant/live-start`:
+ * - A normal chat call (`host = "chat"`, the default) requires the target chat activity to be visible,
+ *   unless the Quick Dispatch overlay (`AssistantOverlayActivity`) is currently showing.
+ * - An overlay/screen call (`host = "overlay"`, e.g. [org.agentos.agent.home.ui.assistant.ScreenLiveCall]
+ *   or an external floating overlay with `taku.root`) runs detached without a chat activity.
+ * - A background caller with no visible chat, no visible overlay, and `host = "chat"` is still refused
+ *   with `HOST_REQUIRED`.
+ */
+internal object LiveTalkHost {
+  const val CHAT = "chat"
+  const val OVERLAY = "overlay"
+  private val HOSTS = setOf(CHAT, OVERLAY)
+
+  fun parseHost(raw: String?): String = when {
+    raw == null -> CHAT
+    raw in HOSTS -> raw
+    else -> throw AssistantException("INVALID_ARGUMENT", "host must be chat or overlay")
+  }
+
+  fun isDetached(host: String, overlayVisible: Boolean, chatVisible: Boolean): Boolean =
+    host == OVERLAY || (overlayVisible && !chatVisible)
+
+  fun hasHost(chatVisible: Boolean, detached: Boolean): Boolean = chatVisible || detached
 }

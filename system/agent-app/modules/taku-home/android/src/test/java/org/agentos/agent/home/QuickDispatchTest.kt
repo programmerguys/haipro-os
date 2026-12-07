@@ -1,6 +1,8 @@
 package org.agentos.agent.home
 
+import org.agentos.agent.home.assistant.AssistantException
 import org.agentos.agent.home.assistant.InvocationScreenshot
+import org.agentos.agent.home.assistant.LiveTalkHost
 import org.agentos.agent.home.assistant.SystemAssistantEntry
 import org.agentos.agent.home.assistant.SystemAssistantEntry.Route
 import org.agentos.agent.home.ui.assistant.QuickDispatch
@@ -83,6 +85,7 @@ class QuickDispatchTest {
     val recorder = Recorder()
     assertEquals(ScreenLiveCall.Outcome.Started("live-1"), recorder.live.start("thread-9"))
     assertEquals(listOf("assistant/live-start", "assistant/live-set-vision"), recorder.calls.map { it.first })
+    assertEquals("overlay", recorder.calls[0].second.getString("host"))
     assertEquals("thread-9", recorder.calls[0].second.getString("threadId"))
     val vision = recorder.calls[1].second
     assertEquals("screen", vision.getString("mode"))
@@ -101,5 +104,27 @@ class QuickDispatchTest {
     val recorder = Recorder(refuse = mapOf("assistant/live-start" to "HOST_REQUIRED"))
     assertEquals(ScreenLiveCall.Outcome.Failed("HOST_REQUIRED"), recorder.live.start(""))
     assertEquals(listOf("assistant/live-start"), recorder.calls.map { it.first })
+  }
+
+  @Test fun overlayScreenCallStartsWithoutChatHostWhileBackgroundCallerRequiresHost() {
+    assertEquals(LiveTalkHost.CHAT, LiveTalkHost.parseHost(null))
+    assertEquals(LiveTalkHost.OVERLAY, LiveTalkHost.parseHost("overlay"))
+    val invalid = runCatching { LiveTalkHost.parseHost("background") }.exceptionOrNull() as? AssistantException
+    assertEquals("INVALID_ARGUMENT", invalid?.code)
+
+    // External overlay or ScreenLiveCall (`host = "overlay"`) is allowed with no visible chat.
+    val externalOverlay = LiveTalkHost.isDetached(LiveTalkHost.OVERLAY, overlayVisible = false, chatVisible = false)
+    assertTrue(externalOverlay)
+    assertTrue(LiveTalkHost.hasHost(chatVisible = false, detached = externalOverlay))
+
+    // Quick Dispatch overlay (`AssistantOverlayActivity`) is allowed even when `host` is omitted.
+    val quickDispatchOverlay = LiveTalkHost.isDetached(LiveTalkHost.CHAT, overlayVisible = true, chatVisible = false)
+    assertTrue(quickDispatchOverlay)
+    assertTrue(LiveTalkHost.hasHost(chatVisible = false, detached = quickDispatchOverlay))
+
+    // A background caller with neither chat nor overlay and no overlay host is still refused (`HOST_REQUIRED`).
+    val background = LiveTalkHost.isDetached(LiveTalkHost.CHAT, overlayVisible = false, chatVisible = false)
+    assertFalse(background)
+    assertFalse(LiveTalkHost.hasHost(chatVisible = false, detached = background))
   }
 }

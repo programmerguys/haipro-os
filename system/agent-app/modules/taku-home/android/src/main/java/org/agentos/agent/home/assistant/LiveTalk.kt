@@ -1,14 +1,18 @@
 package org.agentos.agent.home.assistant
 
 import android.content.Context
+import android.os.SystemClock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.agentos.audio.AudioClient
 import org.json.JSONArray
 import org.json.JSONObject
@@ -42,11 +46,17 @@ internal data class LiveTalkSnapshot(
   val error: String? = null,
   /** The `ai-setup` service whose setup page fixes [error] (`fal` for a missing fal key), else null. */
   val setup: String? = null,
+  /** What the owner shares with the provider: `off`, `camera` or `screen` (Gemini Live only). */
+  val vision: String = "off",
+  /** Camera side while [vision] is `camera`: `front` or `back`. */
+  val facing: String? = null,
+  /** Background tasks handed off during this call (dispatch tools), newest last. */
+  val dispatched: List<LiveDispatchView> = emptyList(),
 ) {
   val open get() = lifecycle != "closed"
   val disclosure get() = when (provider.takeIf { lifecycle == "connecting" || lifecycle == "active" }) {
     "fal-grok" -> "Live Talk sends microphone audio, conversation context, and task details for spoken replies to Grok Voice via fal."
-    "gemini-live" -> "Live Talk sends microphone audio, conversation context, and task details for spoken replies to Google Gemini Live."
+    "gemini-live" -> "Live Talk sends microphone audio, camera or screen frames you share, conversation context, your Taku memory and projects, and task details for spoken replies to Google Gemini Live."
     else -> LiveTalk.DISCLOSURE
   }
 
@@ -58,6 +68,13 @@ internal data class LiveTalkSnapshot(
     .put("output", output?.json("responseId")?.put("source", "generated") ?: JSONObject.NULL)
     .put("levels", JSONArray(levels)).put("task", task?.json() ?: JSONObject.NULL).put("error", error ?: JSONObject.NULL)
     .put("setup", setup ?: JSONObject.NULL)
+    .put("vision", JSONObject().put("mode", vision).put("facing", facing ?: JSONObject.NULL))
+    .put("dispatched", JSONArray(dispatched.map(LiveDispatchView::json)))
+}
+
+internal data class LiveDispatchView(val callId: String, val tool: String, val label: String, val state: String, val taskId: String?, val code: String?) {
+  fun json() = JSONObject().put("callId", callId).put("tool", tool).put("label", label).put("state", state)
+    .put("taskId", taskId ?: JSONObject.NULL).put("code", code ?: JSONObject.NULL)
 }
 
 internal class LiveTalk(
@@ -86,6 +103,15 @@ internal class LiveTalk(
 
   private class Session(threadId: String?, var handoff: Boolean) {
     var view = LiveTalkSnapshot(UUID.randomUUID().toString(), threadId)
+    val startedAt = System.currentTimeMillis()
+    /** Personal context from [LiveMemoryBridge.prepare], read once per session and reused on reconnects. */
+    var preparing: Deferred<LiveMemoryBridge.Prepared?>? = null
+    var prepared: LiveMemoryBridge.Prepared? = null
+    /** The call's own words for the write-back (bounded), separate from the provider history. */
+    val transcript = ArrayList<Pair<String, String>>()
+    val dispatched = ArrayList<LiveMemoryBridge.Dispatch>()
+    val dispatching = ArrayList<Job>()
+    var lastFrameAt = 0L
     var client: AudioClient? = null
     var engineId: String? = null
     var openId: String? = null
@@ -115,6 +141,9 @@ internal class LiveTalk(
 
   private var session: Session? = null
   private var sequence = 0L
+  private val bridge = LiveMemoryBridge(context, delivery.gateway)
+
+  init { current = this }
   val snapshot get() = session?.view
   val handingOff get() = session?.handoff == true
 
@@ -129,7 +158,15 @@ internal class LiveTalk(
     close()
     val next = Session(threadId, handoff)
     session = next
+    next.preparing = scope.async(Dispatchers.IO) { cachedContext() }
     update(next) { it }
+  }
+
+  /** The personal context, shared across calls for a minute so a quick redial does not reread it. */
+  private fun cachedContext(): LiveMemoryBridge.Prepared? {
+    val now = System.currentTimeMillis()
+    cache?.takeIf { now - it.at in 0..CONTEXT_TTL_MS }?.let { return it }
+    return runCatching { bridge.prepare() }.getOrNull()?.also { cache = it }
   }
 
   fun bindHandoff(threadId: String) {
@@ -153,10 +190,17 @@ internal class LiveTalk(
     client = AudioClient(context, object : AudioClient.Listener {
       override fun connected() {
         if (s.client !== client) return
-        val history = JSONArray(s.history.map { (role, text) -> JSONObject().put("role", role).put("text", text) })
-        s.openMuted = s.view.muted
-        s.openId = send(s, "audio.session.open", JSONObject().put("purpose", "LIVE_TALK")
-          .put("requestKey", UUID.randomUUID().toString()).put("muted", s.view.muted).put("history", history))
+        scope.launch {
+          // The personal context is worth a short wait, never a stuck call: open without it after the budget.
+          if (s.prepared == null) s.prepared = withTimeoutOrNull(PREPARE_WAIT_MS) { s.preparing?.await() }
+          if (s.client !== client) return@launch
+          val history = JSONArray(s.history.map { (role, text) -> JSONObject().put("role", role).put("text", text) })
+          s.openMuted = s.view.muted
+          val open = JSONObject().put("purpose", "LIVE_TALK")
+            .put("requestKey", UUID.randomUUID().toString()).put("muted", s.view.muted).put("history", history)
+          s.prepared?.instructions?.takeIf(String::isNotBlank)?.let { open.put("instructions", it.take(LiveMemoryBridge.MAX_INSTRUCTIONS)) }
+          s.openId = send(s, "audio.session.open", open)
+        }
       }
 
       override fun event(event: String) {
@@ -200,7 +244,60 @@ internal class LiveTalk(
     s.handoff = false
     s.handoffText = null
     update(s) { it.copy(lifecycle = "closed", capturing = false, speech = false, playback = "stopped", input = null,
-      output = null, responseId = null, levels = emptyList(), error = null, setup = null) }
+      output = null, responseId = null, levels = emptyList(), error = null, setup = null, vision = "off", facing = null) }
+    writeBack(s)
+  }
+
+  /**
+   * After the call, Single Chat (the Personal Agent) receives the transcript and every dispatched task ID, once
+   * the in-flight hand-offs have their receipts. A call in which the owner said nothing leaves no message.
+   */
+  private fun writeBack(s: Session) {
+    if (s.transcript.none { it.first == "user" }) return
+    val endedAt = System.currentTimeMillis()
+    val provider = s.view.provider
+    val jobs = s.dispatching.toList()
+    scope.launch {
+      jobs.forEach { job -> withTimeoutOrNull(DISPATCH_WAIT_MS) { job.join() } }
+      val notes = LiveMemoryBridge.callNotes(provider, s.startedAt, endedAt, s.transcript.toList(), s.dispatched.toList())
+      withContext(Dispatchers.IO) { runCatching { bridge.writeBack(notes, s.prepared?.mainThreadId) } }
+    }
+  }
+
+  /**
+   * What the owner shares with the provider. The UI that owns the camera or the screen capture reads this from the
+   * snapshot and sends frames through [sendFrame]; switching it off stops accepting frames at once.
+   */
+  fun setVision(sessionId: String, mode: String, facing: String?) {
+    val s = session?.takeIf { it.view.sessionId == sessionId && it.view.open }
+      ?: throw AssistantException("SESSION_CHANGED", "Live Talk has changed")
+    if (mode !in VISION_MODES) throw AssistantException("INVALID_ARGUMENT", "mode must be off, camera or screen")
+    if (facing != null && (mode != "camera" || facing !in FACINGS)) throw AssistantException("INVALID_ARGUMENT", "facing must be front or back, for the camera only")
+    if (mode != "off" && s.view.provider != null && s.view.provider != GEMINI_LIVE)
+      throw AssistantException("VISION_UNSUPPORTED", "Camera and screen sharing need Gemini Live")
+    s.lastFrameAt = 0L
+    update(s) { it.copy(vision = mode, facing = if (mode == "camera") facing ?: it.facing ?: "back" else null) }
+  }
+
+  /**
+   * Forwards one base64 JPEG to the engine (`audio.live.frame`). Frames are dropped, not queued, while vision is off,
+   * for another source, before the provider is connected, while muted, or faster than about one per second.
+   */
+  fun sendFrame(sessionId: String, source: String, data: String): Boolean {
+    val s = session?.takeIf { it.view.sessionId == sessionId && it.view.open }
+      ?: throw AssistantException("SESSION_CHANGED", "Live Talk has changed")
+    if (source !in FRAME_SOURCES) throw AssistantException("INVALID_ARGUMENT", "source must be camera or screen")
+    if (data.isEmpty() || data.length > MAX_FRAME_BASE64) throw AssistantException("INVALID_ARGUMENT", "data must be a base64 JPEG of at most 256 KB")
+    val engine = s.engineId ?: return false
+    if (s.view.vision != source || !s.connected || s.view.muted || s.view.provider != GEMINI_LIVE) return false
+    val now = SystemClock.elapsedRealtime()
+    if (s.lastFrameAt != 0L && now - s.lastFrameAt < FRAME_INTERVAL_MS) return false
+    s.lastFrameAt = now
+    // A refused frame (size, rate) never ends the call: no response handler, no disconnect on failure.
+    return try {
+      s.client?.call("audio.live.frame", JSONObject().put("sessionId", engine).put("source", source)
+        .put("mimeType", "image/jpeg").put("data", data)) != null
+    } catch (_: Exception) { false }
   }
 
   fun failHandoff(code: String) {
@@ -266,7 +363,7 @@ internal class LiveTalk(
     if (text != null) recoverHandoff(text)
     val provider = s.view.provider
     update(s) { it.copy(lifecycle = if (code in CONNECTION_ERRORS) "disconnected" else "failed", error = code,
-      setup = provider?.let { accepted -> LiveTalkSetup.service(code, accepted, null) },
+      setup = provider?.let { accepted -> LiveTalkSetup.service(code, accepted, null) }, vision = "off", facing = null,
       capturing = false, speech = false, playback = if (it.playback == "speaking") "interrupted" else it.playback,
       input = it.input?.takeIf(LiveCaption::final), levels = emptyList()) }
     if (provider == null && LiveTalkSetup.missingKey(code)) resolveSetup(s, code)
@@ -397,6 +494,7 @@ internal class LiveTalk(
           s.seenInputs.add(key)
           s.input = LiveInput(key, caption.text)
           remember(s, "user", caption.text)
+          note(s, "user", caption.text)
         }
       }
       "Output" -> {
@@ -408,7 +506,7 @@ internal class LiveTalk(
         val state = value.getString("state")
         update(s) { it.copy(responseId = id, playback = state) }
         if (state == "stopped") {
-          s.view.output?.takeIf { it.id == id && it.final }?.let { remember(s, "model", it.text) }
+          s.view.output?.takeIf { it.id == id && it.final }?.let { remember(s, "model", it.text); note(s, "model", it.text) }
           if (!s.view.speech && s.view.output?.id == id) {
             s.input = null
             s.awaitingResponse = false
@@ -455,9 +553,48 @@ internal class LiveTalk(
     while (s.history.size > 24 || s.history.sumOf { it.second.length } > 12_000) s.history.removeFirst()
   }
 
+  private fun note(s: Session, role: String, text: String) {
+    if (text.isBlank()) return
+    s.transcript += role to text.take(2_000)
+    while (s.transcript.size > MAX_TRANSCRIPT) s.transcript.removeAt(0)
+  }
+
+  /**
+   * A NON_BLOCKING hand-off (`dispatch_task`, `dispatch_project`, `delegate_to_mac`): published to Single Chat or the
+   * project's conversation off the main thread, answered with the real receipt. Only after the owner actually spoke
+   * in this call, and a few per call, so a provider loop or restored history cannot flood the Personal Agent.
+   */
+  private fun dispatch(s: Session, call: String, tool: String, value: JSONObject) {
+    val arguments = runCatching { JSONObject(value.optString("arguments", "{}")) }.getOrNull()
+      ?: return toolReply(s, call, "notSent", "Invalid task arguments.")
+    when {
+      s.afterInput.isBlank() -> return toolReply(s, call, "notSent", "No confirmed user request in this call.")
+      s.dispatched.size + s.dispatching.count { it.isActive } >= MAX_DISPATCHES ->
+        return toolReply(s, call, "notSent", "Too many tasks in one call. Ask the user to continue in Single Chat.")
+    }
+    val generation = s.view.generation
+    val job = scope.launch {
+      val result = withContext(Dispatchers.IO) {
+        runCatching { bridge.dispatch(call, tool, arguments, s.prepared) }.getOrElse {
+          LiveMemoryBridge.Dispatch(call, tool, "the Personal Agent", null, "", "notSent", code = "GATEWAY_UNAVAILABLE")
+        }
+      }
+      s.dispatched += result
+      if (session === s && s.view.open) {
+        update(s) { it.copy(dispatched = s.dispatched.map { d -> LiveDispatchView(d.callId, d.tool, d.label, d.state, d.taskId, d.code) }) }
+        if (s.view.generation == generation) toolReply(s, call, result.toolResult())
+      }
+    }
+    s.dispatching += job
+    job.invokeOnCompletion { scope.launch { s.dispatching.remove(job) } }
+  }
+
   private fun tool(s: Session, value: JSONObject) {
     val call = value.getString("callId")
     if (call.isBlank() || !s.calls.add("${s.view.generation}:$call")) return
+    val name = value.optString("name", "taku_agent")
+    if (name in LiveMemoryBridge.DISPATCH_TOOLS) return dispatch(s, call, name, value)
+    if (name != "taku_agent") return toolReply(s, call, "notSent", "Unsupported tool.")
     val item = value.getString("itemId")
     val input = s.input?.takeIf { it.itemId == "${s.view.generation}:$item" }
     if (input != null) s.input = null
@@ -646,17 +783,35 @@ internal class LiveTalk(
     s.announcement = Announcement(offerId, ipcId, task, task.state)
   }
 
-  private fun toolReply(s: Session, callId: String, state: String, message: String) {
+  private fun toolReply(s: Session, callId: String, state: String, message: String) =
+    toolReply(s, callId, JSONObject().put("state", state).put("message", message))
+
+  private fun toolReply(s: Session, callId: String, result: JSONObject) {
     val engine = s.engineId ?: return
     if (!s.connected || s.view.muted) return
-    val result = JSONObject().put("state", state).put("message", message)
     send(s, "audio.live.tool", JSONObject().put("sessionId", engine).put("callId", callId).put("result", result.toString()))
   }
 
   private fun explicitCancel(text: String): Boolean = text.trim().lowercase().trimEnd('.', '!', '。', '！') in EXPLICIT_CANCEL
 
   companion object {
-    const val DISCLOSURE = "Live Talk sends microphone audio, conversation context, and task details for spoken replies to the provider selected in Taku Audio (Grok Voice via fal or Google Gemini Live)."
+    /** The app's one Live Talk (owned by the [AssistantSession] singleton), for the provider's vision calls. */
+    @Volatile internal var current: LiveTalk? = null
+      private set
+    @Volatile private var cache: LiveMemoryBridge.Prepared? = null
+    const val GEMINI_LIVE = "gemini-live"
+    const val DISCLOSURE = "Live Talk sends microphone audio, conversation context, your Taku memory, and task details for spoken replies to the provider selected in Taku Audio (Google Gemini Live by default, or Grok Voice via fal)."
+    private const val PREPARE_WAIT_MS = 1_500L
+    private const val CONTEXT_TTL_MS = 60_000L
+    private const val DISPATCH_WAIT_MS = 8_000L
+    private const val MAX_DISPATCHES = 8
+    private const val MAX_TRANSCRIPT = 80
+    private const val FRAME_INTERVAL_MS = 900L
+    /** Base64 of a 256 KB JPEG (the engine's per-frame cap). */
+    private const val MAX_FRAME_BASE64 = 349_528
+    val VISION_MODES = setOf("off", "camera", "screen")
+    private val FRAME_SOURCES = setOf("camera", "screen")
+    private val FACINGS = setOf("front", "back")
     private const val RESPONSE_GRACE_MS = 8_000L
     private val COMMANDS = setOf("submit", "correct", "cancel")
     private val CONNECTION_ERRORS = setOf("NETWORK_FAILED", "ENGINE_UNAVAILABLE", "QUEUE_BACKLOG", "CONNECT_TIMEOUT", "PROVIDER_DISCONNECTED", "SESSION_EXPIRED")

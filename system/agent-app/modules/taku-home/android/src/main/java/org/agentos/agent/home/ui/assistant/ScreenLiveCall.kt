@@ -22,7 +22,7 @@ internal class ScreenLiveCall(private val call: (method: String, params: JSONObj
 
   fun start(threadId: String?): Outcome {
     val started = try {
-      call("assistant/live-start", JSONObject().apply { threadId?.takeIf(String::isNotBlank)?.let { put("threadId", it) } })
+      call("assistant/live-start", JSONObject().put("host", HOST_OVERLAY).apply { threadId?.takeIf(String::isNotBlank)?.let { put("threadId", it) } })
     } catch (refused: Refused) { return Outcome.Failed(refused.code) }
     val sessionId = started.optJSONObject("liveTalk")?.optString("sessionId")?.takeIf(String::isNotEmpty)
     return try {
@@ -35,6 +35,7 @@ internal class ScreenLiveCall(private val call: (method: String, params: JSONObj
   }
 
   companion object {
+    const val HOST_OVERLAY = "overlay"
     const val VISION_SCREEN = "screen"
     private const val AUTHORITY = "content://org.agentos.agent.home-assistant"
 

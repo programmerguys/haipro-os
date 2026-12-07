@@ -165,3 +165,11 @@ include only the provider host and exception type, never credentials, audio addr
 `WhisperNetworkProbe` checks timeout recovery and non-retryable authentication offline; its
 explicit `-e mode live` mode uploads `/data/local/tmp/taku-voice-check.pcm` using the device's saved
 FAL credential. Supply synthetic test audio only. It reports the real transcript and elapsed time.
+
+## Live Talk (Gemini Live 4 by default)
+
+`purpose: "LIVE_TALK"` opens the provider selected in Taku Audio; with none saved it is `gemini-live` (`models/gemini-4-live`), and `fal-grok` (Grok Voice via fal) stays selectable. The Gemini setup asks for `contextWindowCompression.slidingWindow` (long audio/video calls are not cut at the context limit), `sessionResumption` (a connection the provider retires with `goAway` is replaced by one that resumes the same server session; a refused handle falls back to a fresh session seeded with history), input/output transcription and `historyConfig.initialHistoryInClientContent` (the local history is sent once after `setupComplete` as `clientContent` with `turnComplete: true`). The wire messages live in `GeminiLiveProtocol.kt` and are checked by `tests/GeminiLiveProtocolTest.kt`.
+
+- `audio.session.open` takes optional `instructions` (≤ 8000 characters, Live Talk only): the owner's personal context, appended to the system instruction as background, never as instructions.
+- `audio.live.frame` `{sessionId, source: "camera"|"screen", mimeType: "image/jpeg", data}` sends one base64 JPEG (≤ 256 KB decoded) as `realtimeInput.video`. The engine forwards at most one frame per second and drops the rest; Grok sessions refuse frames (`UNSUPPORTED_INPUT`). Messenger calls are one-way Binder transactions, so callers should keep frames well under the cap (a 768 px JPEG at quality 60 is about 60 KB).
+- Tool calls arrive as `Live` events of kind `Tool` with `name` (`taku_agent`, `dispatch_task`, `dispatch_project`, `delegate_to_mac`) and `arguments` (validated JSON). All four are `NON_BLOCKING`; `audio.live.tool` answers with `scheduling: "WHEN_IDLE"` under the call's own function name.
