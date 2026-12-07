@@ -1,7 +1,8 @@
 import type {MessageBlock} from './session';
-import {hasResponse, type OptimisticSubmission, type ResponseErrorKey} from './optimisticChat.ts';
+import {hasResponse, waitingInQueue, type OptimisticSubmission, type ResponseErrorKey} from './optimisticChat.ts';
 
-export type ChatMessageBlock = MessageBlock & {requestStopped?: boolean; responsePending?: boolean; responseError?: string; responseErrorCode?: string; responseErrorKey?: ResponseErrorKey};
+/** [queued]: the user's message waits for the running turn to end (see OptimisticSubmission.queued). */
+export type ChatMessageBlock = MessageBlock & {queued?: boolean; requestStopped?: boolean; responsePending?: boolean; responseError?: string; responseErrorCode?: string; responseErrorKey?: ResponseErrorKey};
 
 function optimisticBlocks(blocks: readonly MessageBlock[], requests: readonly OptimisticSubmission[]): ChatMessageBlock[] {
   const result: ChatMessageBlock[] = [...blocks];
@@ -20,6 +21,11 @@ function optimisticBlocks(blocks: readonly MessageBlock[], requests: readonly Op
       result.splice(userIndex, 0, {...base, id: `${prefix}/user`, role: 'user', text: request.text, ...(request.quote ? {quote: request.quote} : {})});
       if (assistantIndex >= 0) ++assistantIndex;
     } else result[userIndex] = {...result[userIndex], id: `${prefix}/user`};
+    // Queued behind the running turn: the message, marked Queued, and no waiting reply of its own yet.
+    if (waitingInQueue(request) && assistantIndex < 0) {
+      result[userIndex] = {...result[userIndex], queued: true};
+      continue;
+    }
     // Unconfirmed delivery is told once, by the pending-send card: no error row or waiting reply here.
     if (request.deliveryUnconfirmed && request.state === 'failed') {
       if (assistantIndex >= 0) result[assistantIndex] = {...result[assistantIndex], id: `${prefix}/assistant`};

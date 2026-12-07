@@ -288,13 +288,15 @@ class AgentGatewayProvider : ContentProvider() {
             "sendMessage" -> return submit(input)
             "steer" -> return submissions.steer(input.getString("requestId"), thread, input.getString("expectedTurnId"), input.getString("text"), {
                 val state = NativeClient.state(thread)
-                if (input.getString("expectedTurnId") != state.optString("activeTurnId")) throw IOException("TURN_CHANGED")
+                // As ComposerDelivery: a runtime that queues follow-ups gets the message as its next turn.
+                if (input.getString("expectedTurnId") != state.optString("activeTurnId") || PanelNativeServices.queuesFollowUps(state))
+                    throw IOException("TURN_CHANGED")
             }, {
                 NativeClient.rpcSync("turn/steer", JSONObject().put("threadId", thread)
                     .put("expectedTurnId", input.getString("expectedTurnId")).put("input", textInput(input.getString("text"))))
             }, object : AgentGatewaySubmissions.Fallback {
                 @Throws(Exception::class)
-                override fun check() { checkSubmitAfterTurn(thread) }
+                override fun check() { matters.services.checkFollowUp(thread) }
                 @Throws(Exception::class)
                 override fun publish(before: TaskRequests.BeforePublish): String = publishSubmit(thread, input.getString("text"), false, before)
                 override fun published(taskId: String): Boolean = java.util.regex.Pattern.matches("[0-9]+", taskId) && File(File(TaskRuntime.TASKS, taskId), "ready").isFile
@@ -476,21 +478,8 @@ class AgentGatewayProvider : ContentProvider() {
     @Throws(Exception::class)
     private fun submit(input: JSONObject): JSONObject = matters.services.submit(input)
 
-    private fun checkSubmit(thread: String) { matters.services.checkSubmit(thread) }
-
     private fun publishSubmit(thread: String, text: String, requireConfirmation: Boolean, before: TaskRequests.BeforePublish): String =
         matters.services.publish(JSONObject().put("threadId", thread).put("text", text).put("requireConfirmation", requireConfirmation), before)
-
-    private fun checkSubmitAfterTurn(thread: String) {
-        var attempt = 0
-        while (true) {
-            try { checkSubmit(thread); return } catch (busy: IOException) {
-                if (attempt >= 19 || ("THREAD_BUSY" != busy.message && "THREAD_QUEUED" != busy.message)) throw busy
-                Thread.sleep(250)
-            }
-            attempt++
-        }
-    }
 
     private fun workspaceResult(screens: JSONArray, vararg previewPath: String): JSONObject {
         for (i in 0 until screens.length()) {

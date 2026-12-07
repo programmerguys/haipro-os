@@ -29,7 +29,16 @@ export interface OptimisticSubmission {
    * one place that says so (with Check delivery), so the message shows no error of its own.
    */
   deliveryUnconfirmed?: boolean;
+  /**
+   * Sent while a turn ran on a runtime that takes no input mid-turn (agy, the T3 Engine): accepted as the
+   * conversation's next turn. It shows as the user's message with a quiet "Queued" until that turn starts,
+   * and is not timed out as unanswered while it waits.
+   */
+  queued?: boolean;
 }
+
+/** Accepted and still waiting for the turn it was queued behind; its own turn has not started yet. */
+export const waitingInQueue = (request: OptimisticSubmission) => Boolean(request.queued && request.state === 'accepted' && !request.userBlockId);
 
 export function beginOptimisticSubmission(
   request: Pick<OptimisticSubmission, 'threadId' | 'requestId' | 'text' | 'action' | 'expectedTurnId'>,
@@ -51,7 +60,7 @@ export function acceptOptimisticReceipt(request: OptimisticSubmission, receipt: 
     && typeof receipt.taskId === 'string' && /^[0-9]+$/.test(receipt.taskId);
   return {...request, state: ['settled', 'stopped'].includes(request.state) ? request.state : 'accepted',
     taskId: typeof receipt.taskId === 'string' && receipt.taskId ? receipt.taskId : request.taskId,
-    ...(fallback ? {action: 'sendMessage' as const, expectedTurnId: undefined} : {}), error: undefined, errorCode: undefined, errorKey: undefined, deliveryUnconfirmed: undefined};
+    ...(fallback ? {action: 'sendMessage' as const, expectedTurnId: undefined, queued: true} : {}), error: undefined, errorCode: undefined, errorKey: undefined, deliveryUnconfirmed: undefined};
 }
 
 /** Correlate only this request's new native records; receipts remain the delivery authority. */
@@ -68,7 +77,7 @@ export function reconcileOptimisticSubmission(request: OptimisticSubmission, ses
     && (!request.correlationPending || Boolean(runtimeTurn))
     && (request.action !== 'steer' || block.turnId === request.expectedTurnId)
     && (!runtimeTurn || block.turnId === runtimeTurn));
-  const turnId = user?.turnId || runtimeTurn || request.turnId || (request.action === 'sendMessage' && !request.correlationPending
+  const turnId = user?.turnId || runtimeTurn || request.turnId || (request.action === 'sendMessage' && !request.correlationPending && !request.queued
     ? blocks.find(block => block.role === 'assistant' && !request.baselineTurnIds.includes(block.turnId))?.turnId : '');
   const userIndex = user ? blocks.indexOf(user) : -1;
   const nextUserIndex = userIndex >= 0
@@ -84,7 +93,9 @@ export function reconcileOptimisticSubmission(request: OptimisticSubmission, ses
       && (request.action === 'steer' ? userIndex >= 0 && index > userIndex : (userIndex < 0 || index > userIndex))
       && (nextUserIndex < 0 || index < nextUserIndex));
   let next = {...request, ...(turnId ? {turnId} : {}), ...(user ? {userBlockId: user.id} : {}),
-    ...(assistant ? {assistantBlockId: assistant.id} : {})};
+    ...(assistant ? {assistantBlockId: assistant.id} : {}),
+    // A queued message's wait for an answer starts with its own turn, not when it was queued.
+    ...(user && waitingInQueue(request) ? {startedAt: now} : {})};
   if (hasResponse(assistant)) {
     next = {...next, state: 'settled', error: undefined, errorCode: undefined, errorKey: undefined, deliveryUnconfirmed: undefined};
   } else if (assistant?.status === 'stopped' || taskMatches && session?.taskState === 'cancelled') {
@@ -94,7 +105,8 @@ export function reconcileOptimisticSubmission(request: OptimisticSubmission, ses
     || user && ['failed', 'completed'].includes(user.status) && !assistant) {
     next = {...next, state: 'failed', error: taskMatches ? session?.taskFailure?.message || undefined : undefined,
       errorCode: taskMatches ? session?.taskFailure?.messageCode || undefined : undefined, errorKey: 'replyFailed', deliveryUnconfirmed: undefined};
-  } else if ((request.state === 'sending' || request.state === 'accepted') && now - request.startedAt >= FIRST_RESPONSE_TIMEOUT_MS) {
+  } else if ((request.state === 'sending' || request.state === 'accepted') && !waitingInQueue(next)
+    && now - next.startedAt >= FIRST_RESPONSE_TIMEOUT_MS) {
     next = {...next, state: 'timedOut', errorKey: 'replyTimeout'};
   }
   return Object.keys(next).every(key => next[key as keyof OptimisticSubmission] === request[key as keyof OptimisticSubmission]) ? request : next;

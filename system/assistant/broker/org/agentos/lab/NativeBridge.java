@@ -93,12 +93,24 @@ final class NativeBridge {
   * Socket operations for agy-owned conversations, answered without Codex; null means "not agy,
   * continue on the Codex path". Codex conversations never reach the agy runtime and vice versa.
   */
+ /**
+  * True for a conversation whose chat turns run on a broker lane, one after another: agy-owned ones, and
+  * those T3 owns, mirrors (the main chat) or still runs a turn of. Codex conversations steer natively.
+  */
+ static boolean queuesFollowUps(String thread)throws IOException{
+  if(thread==null||thread.isEmpty())return false;
+  return agySessions.agy(thread)||T3EngineManager.routedToT3(thread)||!T3EngineManager.chatActiveTurn(thread).isEmpty();
+ }
  static JSONObject routeAgy(String op,JSONObject input)throws Exception{
   switch(op){
    case "rpc":{
     String method=input.optString("method");JSONObject params=input.optJSONObject("params");
     String thread=params==null?"":params.optString("threadId");
     if(!thread.isEmpty()){
+     // Neither agy nor the T3 Engine takes input into a running turn. Refusing a steer here proves nothing
+     // was sent, so the Assistant queues the message as the conversation's next turn (its lane runs it right
+     // after this one) instead of reporting an unknown delivery.
+     if(method.equals("turn/steer")&&queuesFollowUps(thread))throw new SteerNotSubmitted();
      // T3-owned conversations (the phone's own T3 Engine) answer first; none exist unless the engine switch was set to t3.
      JSONObject t3=T3EngineManager.chatRpc(method,params);
      if(t3!=null)return t3;
@@ -112,7 +124,15 @@ final class NativeBridge {
    }
    case "state":{
     String thread=input.optString("threadId");
-    return agySessions.agy(thread)?state(thread).put("ready",true).put("runtime",AgyAcpSessions.AGY):null;
+    if(!queuesFollowUps(thread))return null;
+    JSONObject r=state(thread).put("ready",true).put("followUps","queue");
+    if(agySessions.agy(thread))r.put("runtime",AgyAcpSessions.AGY);
+    else r.put("runtime",T3EngineBackend.RUNTIME);
+    // A T3 turn streams into the projection, not through this bridge's turn bookkeeping: report it here,
+    // so a steer (queued, above) and a stop (TaskRequests.interrupt) name the turn that really runs.
+    String t3Turn=T3EngineManager.chatActiveTurn(thread);
+    if(!t3Turn.isEmpty())r.put("activeTurnId",t3Turn);
+    return r;
    }
    case "respond":case "reject":{
     String key=input.optString("key");
