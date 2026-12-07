@@ -12,6 +12,9 @@
   <uses-permission android:name="android.permission.INTERNAL_SYSTEM_WINDOW" />
   <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+  <!-- Live Talk "look at my screen": MediaProjection, user consent per share, ongoing notification. -->
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
   <permission android:name="org.agentos.permission.BIND_ISLAND_CONTENT" android:protectionLevel="signature" />
   <queries>
     <package android:name="com.whatsapp" />
@@ -45,6 +48,8 @@
       android:excludeFromRecents="true"
       android:taskAffinity="org.agentos.agent.menu.review"
       android:theme="@android:style/Theme.Material.NoActionBar" />
+    <service android:name="org.agentos.agent.home.vision.ScreenVisionService"
+      android:exported="false" android:foregroundServiceType="mediaProjection" />
     <service android:name="org.agentos.agent.home.island.IslandPublisherService"
       android:exported="true" android:permission="org.agentos.permission.BIND_ISLAND_CONTENT" />
     <receiver android:name="org.agentos.agent.home.island.IslandActionReceiver" android:exported="false" />
