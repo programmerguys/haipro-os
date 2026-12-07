@@ -34,13 +34,22 @@ import org.json.JSONObject;
  *       outside conversations) and the turns of its own conversation ({@code local_task}). With {@code projectId}
  *       absent or null, the same for Single Chat: untagged runs (and runs whose project is gone) and the main
  *       conversation's turns.
+ *   <li>{@code overview} → {@code {ok, generatedAtMs, totals, projects: ProjectOverview[], digest}}: a read-only roll-up of
+ *       every active (unarchived) project for Single Chat ("how is everything going?"): its name, open work, latest
+ *       summary and heartbeat, plus a plain-text digest, one line per project.
  * </ul>
+ *
+ * <p><b>Heartbeat ({@code pulse})</b>: every project carries {@code pulse: {enabled (false), intervalMinutes (60, 15–1440),
+ * quietHours ("01:30-08:30"; "" for none), lastPulseAtMs?}}; {@code update} takes a partial {@code pulse} object
+ * ({@code pulse: null} resets it to the defaults). {@link SupervisorPulseScheduler} reads it and keeps its own bookkeeping
+ * under the record's internal {@code pulseState} (never part of a summary, never bumping {@code updatedAtMs}).
  */
 final class ProjectSupervisorStore {
     static final int VERSION = 1;
     static final String SCHEMA = "haipro.supervisors/1";
-    static final Set<String> ACTIONS = Set.of("projects/list", "projects/create", "projects/update", "projects/delete", "projects/tasks");
-    static final Set<String> OPERATIONS = Set.of("list", "create", "update", "delete", "tasks");
+    static final Set<String> ACTIONS = Set.of("projects/list", "projects/create", "projects/update", "projects/delete", "projects/tasks",
+            "projects/overview");
+    static final Set<String> OPERATIONS = Set.of("list", "create", "update", "delete", "tasks", "overview");
     static final String ID_PATTERN = "proj_[0-9a-f]{16}", ICON_PATTERN = "[a-z0-9][a-z0-9_.-]{0,39}",
             NODE_PATTERN = "[a-z0-9][a-z0-9_-]{0,31}", CONVERSATION_PATTERN = "[a-f0-9-]{36}";
     static final String DEFAULT_ICON = "folder";
@@ -48,14 +57,20 @@ final class ProjectSupervisorStore {
     static final int DEFAULT_TASKS = 30, MAX_TASKS = 100;
     static final Set<String> TASK_KINDS = Set.of("local_task", "remote_delegate", "imported");
     static final Set<String> TASK_STATES = Set.of("running", "queued", "completed", "failed", "cancelled");
+    static final int DEFAULT_PULSE_MINUTES = 60, MIN_PULSE_MINUTES = 15, MAX_PULSE_MINUTES = 1440;
+    static final String DEFAULT_QUIET_HOURS = "01:30-08:30";
+    static final String QUIET_PATTERN = "([01][0-9]|2[0-3]):[0-5][0-9]-([01][0-9]|2[0-3]):[0-5][0-9]";
+    static final Set<String> PULSE_FIELDS = Set.of("enabled", "intervalMinutes", "quietHours");
     /** Optional project fields: absent in a summary until set; {@code null} in an update clears one. */
     static final List<String> OPTIONAL = List.of("defaultNodeId", "defaultCwd", "defaultProvider", "defaultModel", "systemPrompt");
     private static final Map<String, Set<String>> FIELDS = Map.of(
             "projects/list", Set.of(),
             "projects/create", Set.of("name", "icon", "defaultNodeId", "defaultCwd", "defaultProvider", "defaultModel", "systemPrompt"),
-            "projects/update", Set.of("id", "name", "icon", "defaultNodeId", "defaultCwd", "defaultProvider", "defaultModel", "systemPrompt", "archived"),
+            "projects/update", Set.of("id", "name", "icon", "defaultNodeId", "defaultCwd", "defaultProvider", "defaultModel", "systemPrompt", "archived",
+                    "pulse"),
             "projects/delete", Set.of("id"),
-            "projects/tasks", Set.of("projectId", "limit"));
+            "projects/tasks", Set.of("projectId", "limit"),
+            "projects/overview", Set.of());
 
     /** Opens the project's own conversation (production: {@link SessionDirectory#create}); its local ID. */
     interface Conversations {
@@ -76,6 +91,9 @@ final class ProjectSupervisorStore {
     interface LocalTasks { List<JSONObject> tasks(String conversationId, int limit) throws Exception; }
 
     interface Change<T> { T apply(JSONObject next) throws Exception; }
+
+    /** One edit of a project's heartbeat bookkeeping ({@link #editPulseState}). */
+    interface StateEdit { void apply(JSONObject state) throws Exception; }
 
     private final ProactiveEventBus.Persistence persistence;
     private final LongSupplier clock;
@@ -120,11 +138,14 @@ final class ProjectSupervisorStore {
             case "projects/create": return new JSONObject().put("ok", true).put("project", create(spec));
             case "projects/update": return new JSONObject().put("ok", true).put("project", update(spec));
             case "projects/delete": return new JSONObject().put("ok", true).put("id", delete(spec));
+            case "projects/overview": return overview();
             default: return new JSONObject().put("ok", true).put("tasks", tasks(spec));
         }
     }
 
     // ---------------------------------------------------------------- reads
+
+    long now() { return clock.getAsLong(); }
 
     /** A stored project by ID (a copy), or null. */
     synchronized JSONObject get(String id) throws Exception {
@@ -191,7 +212,20 @@ final class ProjectSupervisorStore {
         for (String key : OPTIONAL) if (!row.optString(key).isEmpty()) out.put(key, row.getString(key));
         out.put("archived", row.optBoolean("archived")).put("runningTaskCount", Math.max(0, runningTaskCount));
         if (!row.optString("latestSummary").isEmpty()) out.put("latestSummary", row.getString("latestSummary"));
+        out.put("pulse", pulse(row));
         return out.put("createdAtMs", row.optLong("createdAtMs")).put("updatedAtMs", row.optLong("updatedAtMs"));
+    }
+
+    /** A project's heartbeat settings with the defaults filled in, and when it last pulsed (only once it has). */
+    static JSONObject pulse(JSONObject row) throws Exception {
+        JSONObject stored = row.optJSONObject("pulse");
+        if (stored == null) stored = new JSONObject();
+        JSONObject out = new JSONObject().put("enabled", stored.optBoolean("enabled", false))
+                .put("intervalMinutes", stored.optInt("intervalMinutes", DEFAULT_PULSE_MINUTES))
+                .put("quietHours", stored.optString("quietHours", DEFAULT_QUIET_HOURS));
+        JSONObject state = row.optJSONObject("pulseState");
+        if (state != null && state.optLong("lastPulseAtMs") > 0) out.put("lastPulseAtMs", state.getLong("lastPulseAtMs"));
+        return out;
     }
 
     private JSONObject summaryOf(JSONObject row) throws Exception {
@@ -267,6 +301,8 @@ final class ProjectSupervisorStore {
             archived = flag;
         }
         Boolean archive = archived;
+        boolean pulseReset = spec.has("pulse") && spec.isNull("pulse");
+        JSONObject pulsePatch = spec.has("pulse") && !pulseReset ? pulsePatch(spec.opt("pulse")) : null;
         long now = clock.getAsLong();
         JSONObject updated = change(next -> {
             JSONObject row = next.getJSONObject("projects").optJSONObject(id);
@@ -276,6 +312,23 @@ final class ProjectSupervisorStore {
             for (Map.Entry<String, String> entry : set.entrySet()) row.put(entry.getKey(), entry.getValue());
             for (String key : clear) row.remove(key);
             if (archive != null) row.put("archived", archive.booleanValue());
+            if (pulseReset || pulsePatch != null) {
+                boolean wasOn = pulse(row).getBoolean("enabled");
+                JSONObject config = pulseReset ? new JSONObject() : row.optJSONObject("pulse");
+                if (config == null) config = new JSONObject();
+                if (pulsePatch != null) for (Iterator<String> it = pulsePatch.keys(); it.hasNext(); ) {
+                    String key = it.next();
+                    config.put(key, pulsePatch.get(key));
+                }
+                if (config.length() == 0) row.remove("pulse"); else row.put("pulse", config);
+                boolean on = pulse(row).getBoolean("enabled");
+                JSONObject state = row.optJSONObject("pulseState");
+                if (state == null) state = new JSONObject();
+                // Switched on: changes are counted from now, never from long before. Switched off: no reply is awaited.
+                if (on && !wasOn) state.put("enabledAtMs", now).remove("lastCheckAtMs");
+                if (!on) state.remove("pending");
+                if (state.length() == 0) row.remove("pulseState"); else row.put("pulseState", state);
+            }
             row.put("updatedAtMs", Math.max(now, row.optLong("updatedAtMs")));
             return new JSONObject(row.toString());
         });
@@ -312,6 +365,80 @@ final class ProjectSupervisorStore {
         } catch (Exception failed) {
             System.err.println("HaiPro projects: result not recorded: " + failed.getMessage());
         }
+    }
+
+    // ---------------------------------------------------------------- heartbeat bookkeeping
+
+    /** Copies of the active projects whose heartbeat is on, for {@link SupervisorPulseScheduler}. */
+    List<JSONObject> pulsing() throws Exception {
+        List<JSONObject> out = new ArrayList<>();
+        for (JSONObject row : rows()) if (!row.optBoolean("archived") && pulse(row).getBoolean("enabled")) out.add(row);
+        out.sort(Comparator.comparing(r -> r.optString("id")));
+        return out;
+    }
+
+    /**
+     * Edits one project's internal {@code pulseState} (created when missing) without touching {@code updatedAtMs}: the
+     * heartbeat's own bookkeeping never reorders the list. A project deleted meanwhile is ignored.
+     */
+    void editPulseState(String projectId, StateEdit edit) throws Exception {
+        change(next -> {
+            JSONObject row = next.getJSONObject("projects").optJSONObject(projectId);
+            if (row == null) return null;
+            JSONObject state = row.optJSONObject("pulseState");
+            if (state == null) state = new JSONObject();
+            edit.apply(state);
+            if (state.length() == 0) row.remove("pulseState"); else row.put("pulseState", state);
+            return null;
+        });
+    }
+
+    // ---------------------------------------------------------------- overview
+
+    /**
+     * {@code projects/overview}: every active project in list order with its open work, latest summary and heartbeat
+     * (settings, the last check's outcome and when the next check is due), totals, and a plain-text digest Single Chat
+     * can answer from in one read. Reads only: nothing is created, sent or reordered.
+     */
+    JSONObject overview() throws Exception {
+        JSONArray listed = list();
+        long now = clock.getAsLong();
+        JSONArray rows = new JSONArray();
+        StringBuilder digest = new StringBuilder();
+        int running = 0, pulsing = 0;
+        for (int i = 0; i < listed.length(); i++) {
+            JSONObject summary = listed.getJSONObject(i);
+            if (summary.optBoolean("archived")) continue;
+            JSONObject stored = get(summary.getString("id"));
+            JSONObject pulse = summary.getJSONObject("pulse");
+            JSONObject state = stored == null ? null : stored.optJSONObject("pulseState");
+            if (pulse.getBoolean("enabled")) {
+                pulsing++;
+                long checked = state == null ? 0 : Math.max(state.optLong("lastCheckAtMs"), 0);
+                pulse.put("nextCheckAtMs", checked == 0 ? now : checked + pulse.getInt("intervalMinutes") * 60_000L);
+                pulse.put("awaitingReply", state != null && state.has("pending"));
+            }
+            if (state != null && !state.optString("lastOutcome").isEmpty()) {
+                pulse.put("lastOutcome", state.getString("lastOutcome"));
+                if (state.optLong("lastOutcomeAtMs") > 0) pulse.put("lastOutcomeAtMs", state.getLong("lastOutcomeAtMs"));
+            }
+            int count = summary.getInt("runningTaskCount");
+            running += count;
+            JSONObject row = new JSONObject().put("id", summary.getString("id")).put("name", summary.getString("name"))
+                    .put("icon", summary.getString("icon")).put("conversationId", summary.getString("conversationId"))
+                    .put("runningTaskCount", count).put("pulse", pulse).put("updatedAtMs", summary.optLong("updatedAtMs"));
+            String latest = summary.optString("latestSummary");
+            if (!latest.isEmpty()) row.put("latestSummary", latest);
+            rows.put(row);
+            String line = latest.replaceAll("\\s+", " ").trim();
+            digest.append("- ").append(summary.getString("name")).append(": ")
+                    .append(count == 0 ? "nothing running" : count + " running")
+                    .append(pulse.getBoolean("enabled") ? "; heartbeat every " + pulse.getInt("intervalMinutes") + " min" : "; heartbeat off")
+                    .append(line.isEmpty() ? "" : "; latest: " + ProactiveEventSources.clip(line, 160, true)).append('\n');
+        }
+        JSONObject totals = new JSONObject().put("projects", rows.length()).put("runningTaskCount", running).put("pulsing", pulsing);
+        return new JSONObject().put("ok", true).put("generatedAtMs", now).put("totals", totals).put("projects", rows)
+                .put("digest", rows.length() == 0 ? "No active projects." : digest.toString().stripTrailing());
     }
 
     // ---------------------------------------------------------------- tasks
@@ -376,6 +503,36 @@ final class ProjectSupervisorStore {
         if (value.isEmpty() || value.length() > MAX_NAME || value.matches("(?s).*[\\u0000-\\u001f\\u007f].*"))
             throw new IllegalArgumentException("PROJECT_NAME_INVALID");
         return value;
+    }
+
+    /** A partial {@code pulse} update: only {@code enabled}, {@code intervalMinutes} and {@code quietHours} ("" or null: none). */
+    static JSONObject pulsePatch(Object raw) throws Exception {
+        if (!(raw instanceof JSONObject patch)) throw new IllegalArgumentException("PROJECT_PULSE_INVALID");
+        JSONObject out = new JSONObject();
+        for (Iterator<String> it = patch.keys(); it.hasNext(); ) {
+            String key = it.next();
+            if (!PULSE_FIELDS.contains(key)) throw new IllegalArgumentException("PROJECT_PULSE_INVALID");
+            Object value = patch.opt(key);
+            switch (key) {
+                case "enabled" -> {
+                    if (!(value instanceof Boolean flag)) throw new IllegalArgumentException("PROJECT_PULSE_INVALID");
+                    out.put(key, flag.booleanValue());
+                }
+                case "intervalMinutes" -> {
+                    if (!(value instanceof Number n) || n.doubleValue() != n.intValue()
+                            || n.intValue() < MIN_PULSE_MINUTES || n.intValue() > MAX_PULSE_MINUTES)
+                        throw new IllegalArgumentException("PROJECT_PULSE_INVALID");
+                    out.put(key, n.intValue());
+                }
+                default -> {
+                    String window = JSONObject.NULL.equals(value) ? "" : value instanceof String text ? text.trim() : null;
+                    if (window == null || (!window.isEmpty() && !window.matches(QUIET_PATTERN)))
+                        throw new IllegalArgumentException("PROJECT_PULSE_INVALID");
+                    out.put(key, window);
+                }
+            }
+        }
+        return out;
     }
 
     static String icon(Object raw) {

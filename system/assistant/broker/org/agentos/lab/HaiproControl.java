@@ -63,7 +63,7 @@ final class HaiproControl {
             "goals/list", "goals/get", "goals/add", "goals/update", "goals/pause", "goals/resume", "goals/complete", "goals/delete",
             "inkboard/list", "inkboard/get", "inkboard/check", "inkboard/save", "inkboard/archive", "inkboard/unarchive", "inkboard/delete",
             "engine/status", "engine/set",
-            "projects/list", "projects/create", "projects/update", "projects/delete", "projects/tasks");
+            "projects/list", "projects/create", "projects/update", "projects/delete", "projects/tasks", "projects/overview");
     static final int BRIEF_ITEMS = 10, BRIEF_CONTACTS = 5, BRIEF_CONTACT_DAYS = 30;
 
     private static volatile HaiproControl shared;
@@ -93,6 +93,8 @@ final class HaiproControl {
     volatile T3EngineManager engine;
     /** v2.0 Projects / Supervisors (`projects/*`, see {@link ProjectSupervisorStore}); null when unavailable. */
     volatile ProjectSupervisorStore projects;
+    /** Each project's own heartbeat ({@link SupervisorPulseScheduler}), run from the heartbeat timer; null without projects. */
+    volatile SupervisorPulseScheduler projectPulses;
     private final RemoteNodeBridge.Publisher publisher;
     private final ZoneId zone;
 
@@ -278,6 +280,20 @@ final class HaiproControl {
         };
         RemoteDelegateManager manager = delegates;
         if (manager != null) manager.projects = store;
+        // The heartbeat sends through sessions/send (backlog and rate caps, never Single Chat) and reads the reply back
+        // from the chat projection; both are read live like everything above.
+        SupervisorPulseScheduler pulses = new SupervisorPulseScheduler(store, zone == null ? ZoneId.systemDefault() : zone);
+        pulses.delivery = (conversationId, text) -> {
+            if (conversationId.equals(mainThreadId())) throw new IllegalStateException("PROJECT_CONVERSATION_UNAVAILABLE");
+            SessionDirectory directory = sessions;
+            if (directory == null) throw new IllegalStateException("SESSIONS_UNAVAILABLE");
+            return directory.control("sessions/send", new JSONObject().put("sessionId", conversationId).put("text", text)).optString("taskId");
+        };
+        pulses.replies = (conversationId, marker) -> {
+            SessionDirectory directory = sessions;
+            return directory == null ? null : directory.markedTurn(conversationId, marker);
+        };
+        projectPulses = pulses;
     }
 
     /** The device's background-screen driver for `screen/*` target `local:bg`; called by TaskBroker. */
@@ -352,6 +368,8 @@ final class HaiproControl {
         if (value == null) return;
         try { value.tick(); }
         catch (Exception failure) { System.err.println("HaiPro heartbeat tick: " + failure.getMessage()); }
+        SupervisorPulseScheduler pulses = value.projectPulses;
+        if (pulses != null) pulses.tickIfDue();
     }
 
     /** A due cron round: evaluate, then publish its trigger. Returns the round, or null when none was due. */

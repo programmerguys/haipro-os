@@ -523,6 +523,46 @@ final class SessionDirectory {
         return out;
     }
 
+    /**
+     * Project heartbeat ({@link SupervisorPulseScheduler}): the newest turn of a local conversation whose owner-side message
+     * carries {@code marker}, as {@code {turnId, status, text}} (status as in {@link #localTasks}; {@code text} the turn's
+     * last final answer, "" until there is one), or null while no such turn is in the conversation yet.
+     */
+    JSONObject markedTurn(String sessionId, String marker) throws Exception {
+        if (sessionId == null || !LOCAL_ID.matcher(sessionId).matches() || marker == null || marker.isEmpty()) return null;
+        JSONObject view = readJson(new File(views, sessionId + ".json"));
+        JSONArray turns = view == null ? null : view.optJSONArray("turns");
+        for (int t = turns == null ? -1 : turns.length() - 1; t >= 0; t--) {
+            JSONObject turn = turns.optJSONObject(t);
+            JSONArray items = turn == null ? null : turn.optJSONArray("items");
+            boolean marked = false;
+            String reply = "";
+            for (int i = 0; items != null && i < items.length(); i++) {
+                JSONObject item = items.optJSONObject(i);
+                if (item == null) continue;
+                if ("userMessage".equals(item.optString("type"))) {
+                    JSONArray parts = item.optJSONArray("content");
+                    for (int p = 0; parts != null && p < parts.length(); p++) {
+                        JSONObject part = parts.optJSONObject(p);
+                        if (part != null && text(part.opt("text")).contains(marker)) marked = true;
+                    }
+                } else if ("agentMessage".equals(item.optString("type"))
+                        && !"commentary".equals(item.isNull("phase") ? "" : item.optString("phase"))
+                        && !text(item.opt("text")).isBlank()) reply = text(item.opt("text")).strip();
+            }
+            if (!marked) continue;
+            String status = switch (turn.optString("status")) {
+                case "inProgress", "" -> "running";
+                case "completed" -> "completed";
+                case "interrupted", "cancelled" -> "cancelled";
+                case "queued" -> "queued";
+                default -> "failed";
+            };
+            return new JSONObject().put("turnId", turn.optString("id")).put("status", status).put("text", clip(reply, MAX_TEXT_CHARS).text);
+        }
+        return null;
+    }
+
     // ---------------------------------------------------------------- manage
 
     /**

@@ -92,7 +92,7 @@ public final class HaiproProjectsTest {
                 && full.getString("systemPrompt").equals("Work on the iOS app only.") && !full.getString("conversationId").equals(minimal.getString("conversationId")),
                 "create: every default kept (provider normalized), and a second, separate conversation");
         Set<String> summaryKeys = Set.of("id", "name", "icon", "conversationId", "defaultNodeId", "defaultCwd", "defaultProvider", "defaultModel",
-                "systemPrompt", "archived", "runningTaskCount", "latestSummary", "createdAtMs", "updatedAtMs");
+                "systemPrompt", "archived", "runningTaskCount", "latestSummary", "pulse", "createdAtMs", "updatedAtMs");
         check(summaryKeys.containsAll(full.keySet()), "ProjectSummary carries only the contract's fields: " + full.keySet());
 
         // ---- The file: schema, version, owner-only, atomic (no leftover temp file).
