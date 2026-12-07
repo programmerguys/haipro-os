@@ -14,7 +14,7 @@ import {readCurrent, restoreConversation} from './readLifecycle';
 import {createRecoveryTracker, failurePlacement, recoveryPlan, RECOVERY_ATTEMPTS, RECOVERY_RETRY_MS, UNCONFIRMED_DELIVERY} from './gatewayRecovery';
 import {sessionReadOptions} from './sessionRead';
 import {emptySessionStream, reduceSessionBatch, retainSessionBlocks, streamCursor, streamSessionRoot, sessionRootForDisplay, reconcileStreamHistory} from '../model/sessionStream';
-import {acceptOptimisticReceipt, beginOptimisticSubmission, reconcileOptimisticSubmission, recoverQueuedSubmission, FIRST_RESPONSE_TIMEOUT_MS, type OptimisticSubmission} from '../model/optimisticChat';
+import {acceptOptimisticReceipt, beginOptimisticSubmission, reconcileOptimisticSubmission, recoverQueuedSubmission, waitingInQueue, FIRST_RESPONSE_TIMEOUT_MS, type OptimisticSubmission} from '../model/optimisticChat';
 import {isMainConversation, resolveSingleChatStartup, shouldClaimPrimaryThread} from '../model/singleChat';
 import {NO_PRIMARY_THREAD, PRIMARY_THREAD} from './primaryThread';
 
@@ -340,7 +340,9 @@ export function useAgentController() {
             }
           } catch { setError(messageRef.current(new AgentGatewayError('Unconfirmed delivery', 'UNKNOWN_DELIVERY'))); }
         }
-        showDraft(slot.text);
+        // A pending send already shows as its message: the composer does not hold a second copy of it.
+        const pendingText = (() => { try { return pendingValue ? string(JSON.parse(pendingValue).text).trim() : ''; } catch { return ''; } })();
+        showDraft(pendingText && slot.text.trim() === pendingText ? '' : slot.text);
         setDraftSnapshot(slot.snapshot);
         if (restoredDraft.saveError) setDraftError(messageRef.current(restoredDraft.saveError));
         draftReady.current = true;
@@ -868,8 +870,9 @@ export function useAgentController() {
     if (!existingPending && !current?.activeTurnId && optimisticRef.current.some(request => request.threadId === id
       && (request.state === 'sending' || request.state === 'accepted' || request.state === 'timedOut')))
       throw new AgentGatewayError('Task is queued', 'QUEUED');
+    // A message accepted into the conversation's queue (waiting for the running turn) does not hold the next one back.
     if (!existingPending && optimisticRef.current.some(request => request.threadId === id && !request.userBlockId
-      && !request.nonDeliverable && !['failed', 'stopped'].includes(request.state)))
+      && !request.nonDeliverable && !['failed', 'stopped'].includes(request.state) && !(waitingInQueue(request) && request.taskId)))
       throw new AgentGatewayError('Previous message is awaiting its native record', 'QUEUED');
     if (panelTarget.current && isPanelLaunchConsumed(panelTarget.current.launchId) && !continuedLaunches.current.has(panelTarget.current.launchId))
       assignPanelTarget(null);
@@ -894,7 +897,7 @@ export function useAgentController() {
         ? {...request, state: 'sending', startedAt: Date.now(), error: undefined, errorCode: undefined, errorKey: undefined} : request)
         : [...requests, {...beginOptimisticSubmission(asChatSubmission(pending), current), ...(sendingQuote ? {quote: sendingQuote} : {})}];
     });
-    let deliveryAttempted = false;
+    let deliveryAttempted = false, cleared = false;
     try {
       let sentDraft: ComposerSnapshot | null = await composer(id).flush();
       setDraftError('');
@@ -922,15 +925,25 @@ export function useAgentController() {
       }
       setPendingSubmission(pending);
       deliveryAttempted = true;
+      // The message is in the conversation now (its bubble): the composer empties at once instead of
+      // holding a second copy until the receipt. A refusal brings the text back; the native draft and the
+      // stored pending request keep it meanwhile.
+      if (selectedRef.current === id && draftRef.current.trim() === text) { showDraft(''); cleared = true; }
       await deliver(pending, Boolean(existingPending || existing));
     } catch (problem) {
       const placement = failurePlacement({deliveryAttempted, notSubmitted: problem instanceof RequestNotSubmitted});
+      // Not sent: the text goes back where the user typed it. An unconfirmed send keeps it in its bubble.
+      if (cleared && placement === 'banner' && mounted.current && selectedRef.current === id && !draftRef.current) {
+        const slot = composer(id);
+        showDraft(slot.text || text);
+        setDraftSnapshot(slot.snapshot);
+      }
       updateOptimistic(requests => requests.map(request => request.requestId === requestId
         ? reconcileOptimisticSubmission({...request, state: 'failed', nonDeliverable: request.nonDeliverable || !deliveryAttempted,
           error: message(problem), errorCode: undefined, errorKey: 'replyFailed', ...(placement === 'pendingCard' ? {deliveryUnconfirmed: true} : {})}, sessionRef.current) : request));
       throw placement === 'pendingCard' ? new DeliveryUnconfirmed(problem) : problem;
     }
-  }, [assignPanelTarget, composer, create, deliver, message, pendingSubmission, updateOptimistic]);
+  }, [assignPanelTarget, composer, create, deliver, message, pendingSubmission, showDraft, updateOptimistic]);
 
   const send = useCallback(() => draftBlocked() ? Promise.resolve() : run(() => submit(draftRef.current.trim())), [draftBlocked, run, submit]);
 

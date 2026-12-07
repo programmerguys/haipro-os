@@ -319,7 +319,9 @@ for (const state of ['notSent', 'deliveryUnknown']) {
     const first = mount(); await flush(first);
     await send(first, 'Keep this panel edit');
     assert.equal(runtime.consumed.size, 0);
-    assert.equal(first.result.draft, 'Keep this panel edit');
+    // Not sent: the text is back in the composer. Unknown: it stays in its message and pending card, not also in the composer.
+    assert.equal(first.result.draft, state === 'notSent' ? 'Keep this panel edit' : '');
+    if (state !== 'notSent') assert.equal(first.result.pendingSubmission?.text, 'Keep this panel edit');
     assert.equal(runtime.storage.has(pendingKey('thread-a')), state !== 'notSent');
     first.unmount();
     if (state === 'deliveryUnknown') {
@@ -340,7 +342,8 @@ test('a thrown continuation request preserves the target and original pending id
   const host = mount(); await flush(host);
   await send(host, 'Keep after failure');
   assert.equal(runtime.consumed.size, 0);
-  assert.equal(host.result.draft, 'Keep after failure');
+  assert.equal(host.result.draft, '', 'the unconfirmed message is not also left in the composer');
+  assert.equal(host.result.pendingSubmission?.text, 'Keep after failure');
   const stored = JSON.parse(runtime.storage.get(pendingKey('thread-a')));
   assert.equal(stored.panel.launchId, 'launch-a');
   assert.equal(runtime.calls.every(call => call.requestId === stored.requestId), true);
@@ -803,4 +806,76 @@ test('a further Panel edit waits for the previous update and refuses while it is
   await send(host, 'Now set Count to 3');
   assert.equal(runtime.calls.length, 1);
   assert.equal(host.result.draft, 'Now set Count to 3');
+});
+
+/** The conversation is mid-turn (agy or T3 is running tools): readSession reports its active turn. */
+function midTurn(t) {
+  reset(t); runtime.target = null;
+  const gateway = runtime.callAgent;
+  runtime.callAgent = async (action, params = {}) => {
+    if (action === 'readSession') return {native: {ready: true, activeTurnId: 'turn-running'}, historyComplete: true,
+      thread: {id: params.threadId, turns: [{id: 'turn-running', status: 'inProgress', items: [
+        {id: 'u-1', type: 'userMessage', content: [{type: 'text', text: 'Install the dev tools'}]},
+        {id: 'a-1', type: 'agentMessage', text: 'Working'},
+      ]}]}};
+    return gateway(action, params);
+  };
+  // The Assistant queues a steer the runtime cannot take as the conversation's next task (accepted at once).
+  let task = 200;
+  runtime.receipt = async args => {
+    runtime.drafts.set(args.threadId, {...runtime.drafts.get(args.threadId), text: '', revision: `draft-${++runtime.sequence}`});
+    return {threadId: args.threadId, requestId: args.requestId, state: 'accepted', taskId: String(++task), result: {queuedAfterTurn: true}};
+  };
+}
+
+test('a message sent while Taku works empties the composer at once and joins the conversation as Queued: no card, no banner', async t => {
+  midTurn(t);
+  const gate = deferred(), queue = runtime.receipt;
+  runtime.receipt = async args => { await gate.promise; return queue(args); };
+  const host = mount(); await flush(host);
+  await send(host, 'Also set it to start at boot');
+  assert.equal(runtime.calls[0].action, 'steer');
+  assert.equal(runtime.calls[0].expectedTurnId, 'turn-running');
+  assert.equal(host.result.draft, '', 'the composer is empty while the receipt is on its way');
+  gate.resolve(); await flush(host);
+  assert.equal(host.result.draft, '');
+  assert.equal(host.result.error, '', 'no banner');
+  assert.equal(host.result.pendingSubmission, null, 'no Delivery not confirmed card');
+  const rows = chatPresentation(host.result.session.blocks, host.result.optimisticSubmissions);
+  const mine = rows.filter(row => row.role === 'user' && row.text === 'Also set it to start at boot');
+  assert.equal(mine.length, 1, 'one bubble');
+  assert.equal(mine[0].queued, true, 'marked Queued');
+  assert.equal(rows.at(-1).text, 'Also set it to start at boot', 'no waiting reply drawn under a queued message');
+
+  // A second follow-up queues behind the first instead of being refused as "awaiting its native record".
+  await send(host, 'And log the output');
+  assert.equal(runtime.calls.length, 2);
+  assert.equal(host.result.error, '');
+  assert.equal(host.result.draft, '');
+  assert.deepEqual(chatPresentation(host.result.session.blocks, host.result.optimisticSubmissions).filter(row => row.queued).map(row => row.text),
+    ['Also set it to start at boot', 'And log the output']);
+});
+
+test('a follow-up the gateway could not confirm stays in its bubble, not also in the composer', async t => {
+  midTurn(t);
+  const {AgentGatewayError} = await import('../native/agent');
+  runtime.receipt = async () => {throw new AgentGatewayError('Binder died', 'GATEWAY_UNAVAILABLE');};
+  const host = mount(); await flush(host);
+  await send(host, 'Also set it to start at boot');
+  assert.equal(host.result.draft, '');
+  assert.equal(host.result.error, '');
+  assert.equal(host.result.pendingSubmission?.text, 'Also set it to start at boot');
+  const rows = chatPresentation(host.result.session.blocks, host.result.optimisticSubmissions);
+  assert.equal(rows.filter(row => row.role === 'user' && row.text === 'Also set it to start at boot').length, 1);
+  assert.ok(rows.some(row => row.id === `optimistic/${host.result.pendingSubmission.requestId}/user`), 'its bubble is shown, so the screen uses the one-line status');
+});
+
+test('a follow-up the runtime refused comes back to the composer, said once', async t => {
+  midTurn(t);
+  runtime.receipt = async args => ({threadId: args.threadId, requestId: args.requestId, state: 'notSent', code: 'SOURCE_THREAD_NOT_FOUND'});
+  const host = mount(); await flush(host);
+  await send(host, 'Also set it to start at boot');
+  assert.equal(host.result.draft, 'Also set it to start at boot');
+  assert.equal(host.result.pendingSubmission, null);
+  assert.notEqual(host.result.error, '');
 });

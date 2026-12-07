@@ -136,7 +136,10 @@ internal object ComposerDelivery {
         }
         lateinit var params: JSONObject
         return services.submissions.steer(request.getString("requestId"), thread, turn, text, {
-            if (turn != NativeClient.state(thread).optString("activeTurnId")) throw IOException("TURN_CHANGED")
+            val state = NativeClient.state(thread)
+            // agy and the T3 Engine take no input into a running turn: nothing is sent, the message is
+            // queued as the conversation's next turn by the fallback below (quick, never "busy").
+            if (turn != state.optString("activeTurnId") || PanelNativeServices.queuesFollowUps(state)) throw IOException("TURN_CHANGED")
             params = turnParams()
             services.appendScreenshot(request, params.getJSONArray("input"))
         }, {
@@ -145,13 +148,7 @@ internal object ComposerDelivery {
             override fun check() {
                 turnParams()
                 services.checkScreenshot(request)
-                repeat(20) { attempt ->
-                    try { services.checkSubmit(thread); return }
-                    catch (busy: IOException) {
-                        if (attempt == 19 || busy.message !in setOf("THREAD_BUSY", "THREAD_QUEUED")) throw busy
-                        Thread.sleep(250)
-                    }
-                }
+                services.checkFollowUp(thread)
             }
             override fun publish(before: TaskRequests.BeforePublish): String = services.publish(request, before)
             override fun published(taskId: String): Boolean = taskId.matches(Regex("[0-9]{1,20}")) && File(File(TaskRuntime.TASKS, taskId), "ready").isFile

@@ -179,13 +179,32 @@ function OriginalRequestPreview({text, language}: {text: string; language: Langu
   </>;
 }
 
+/** Under a user message accepted as the conversation's next turn while the current one runs. */
+function QueuedNote({id, language}: {id: string; language: Language}) {
+  return <Label testID={`queued-${id}`} role="caption" style={[styles.secondary, styles.userNote]}>{textFor(language)('messageQueued')}</Label>;
+}
+
 /**
  * The one place an unconfirmed send is reported (no banner, no error under the message). It stays up
  * while a check runs, so the screen does not jump; Check delivery shows that it is working instead
  * of disappearing, and is tappable again as soon as the check ends.
  */
-function PendingSubmissionCard({text, language, checking, onRetry, onContinue}: {text: string; language: Language; checking: boolean; onRetry: () => void; onContinue: () => void}) {
+function PendingSubmissionCard({text, language, checking, compact, onRetry, onContinue}: {text: string; language: Language; checking: boolean; compact: boolean; onRetry: () => void; onContinue: () => void}) {
   const t = textFor(language);
+  // The message is already in the conversation as its own bubble: one quiet line under it, not a card
+  // that repeats it. Check asks by the original request ID; Edit takes it back into the composer.
+  if (compact) return <View testID="pending-submission" style={styles.pendingInline}>
+    {checking ? <ActivityIndicator size="small" color={chatColors.icon}/> : null}
+    <Label role="caption" style={styles.secondary}>{t(checking ? 'checkingDelivery' : 'deliveryPendingShort')}</Label>
+    <Pressable testID="retry-original-submission" accessibilityRole="button" accessibilityLabel={t('retryOriginalRequest')}
+      accessibilityState={{disabled: checking, busy: checking}} disabled={checking} onPress={onRetry} hitSlop={8} style={checking && styles.sendDisabled}>
+      <Label role="caption">{t('checkShort')}</Label>
+    </Pressable>
+    <Pressable testID="continue-unconfirmed" accessibilityRole="button" accessibilityLabel={t('continueWithoutResending')}
+      accessibilityHint={t('continueUnconfirmedExplanation')} accessibilityState={{disabled: checking}} disabled={checking} onPress={onContinue} hitSlop={8} style={checking && styles.sendDisabled}>
+      <Label role="caption">{t('editShort')}</Label>
+    </Pressable>
+  </View>;
   return <View testID="pending-submission" style={styles.pendingSubmission}>
     <Label role="meta">{t('deliveryUnconfirmed')}</Label>
     <Label role="caption" style={styles.secondary}>{t('retryOriginalExplanation')}</Label>
@@ -1205,11 +1224,13 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       renderItem={({item: block, index}) => {
         // Reasoning is not shown (BUG-0061); while it runs, the work status says Taku is thinking.
         // TAKU's single chat draws every row as Message, exactly as before; a Task's replies carry the process trace.
-        const messageNode = turnPresentation(isMainChat, block) === 'taskTurn'
+        const rowNode = turnPresentation(isMainChat, block) === 'taskTurn'
           ? <TaskMessage block={block} language={language} renderMarkdown={props.renderMarkdown} renderCard={props.renderCard}
             demand={rowDemand(demandBand, index)} onLongPressReply={openReplyMenu}/>
           : <Message block={block} language={language} renderMarkdown={props.renderMarkdown} renderCard={props.renderCard}
         demand={rowDemand(demandBand, index)} onLongPressReply={openReplyMenu}/>;
+        // A follow-up sent while Taku works waits its turn: one quiet line under it, no card, no error.
+        const messageNode = block.queued ? <View>{rowNode}<QueuedNote id={block.id} language={language}/></View> : rowNode;
         if (pinnedTurn && (block.id === pinnedTurn.userId || block.id === pinnedTurn.assistantId)) {
           const roleKey = block.id === pinnedTurn.userId ? 'user' : 'assistant';
           return <View onLayout={event => {
@@ -1256,7 +1277,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       </View>)}
       {panelTarget && !running && !props.session?.queued && !pendingSubmission && <PanelEditPrompt language={language} onSuggest={suggestEdit}/>}
       {pendingSubmission && <PendingSubmissionCard key={`${pendingSubmission.threadId}/${pendingSubmission.requestId}`} text={pendingSubmission.text} language={language}
-        checking={props.busy} onRetry={props.onRetrySubmission} onContinue={props.onContinueWithoutResending}/>}
+        checking={props.busy} compact={visibleBlocks.some(block => block.id === `optimistic/${pendingSubmission.requestId}/user`)} onRetry={props.onRetrySubmission} onContinue={props.onContinueWithoutResending}/>}
       </View>
       {pinnedSpacer > 0 && <View testID="pinned-turn-spacer" style={{height: pinnedSpacer}}/>}
       </View>}/>
@@ -1432,7 +1453,7 @@ const styles = themedStyles(() => StyleSheet.create({
   // Figma 2-1 bubble: 8 dp padding, 16 dp corners but the bottom-right, Content/100. A short message
   // shrinks to its text as in the frame; a long one uses the width up to a 48 dp left margin
   // instead of the frame's 129 dp column (issue #32 C4).
-  userWrap: {alignItems: 'flex-end', paddingLeft: chatMetrics.bubbleMinInset}, userBubble: {backgroundColor: chatColors.bubble, padding: 8, borderRadius: 16, borderBottomRightRadius: 4, gap: 8},
+  userWrap: {alignItems: 'flex-end', paddingLeft: chatMetrics.bubbleMinInset}, userNote: {marginTop: 4, paddingRight: 4, textAlign: 'right'}, userBubble: {backgroundColor: chatColors.bubble, padding: 8, borderRadius: 16, borderBottomRightRadius: 4, gap: 8},
   attachment: {color: chatColors.userText},
   // Figma 297:462: the 32 × 24 badge starts 8 dp above the bubble's bottom edge.
   userWrapReacted: {paddingBottom: 16},
@@ -1497,6 +1518,7 @@ const styles = themedStyles(() => StyleSheet.create({
   historyList: {padding: 16, gap: 8}, historyItem: {padding: 16, borderRadius: 12, gap: 4, minHeight: 64}, historySelected: {backgroundColor: colors.surface},
   advancedControls: {minHeight: 48, marginHorizontal: 16, marginTop: 8, paddingHorizontal: 12, paddingVertical: 8, flexDirection: 'row', alignItems: 'center', gap: 12, borderRadius: 8, backgroundColor: colors.surface},
   pendingSubmission: {padding: 16, gap: 8, borderRadius: 16, borderColor: colors.border, borderWidth: 1, backgroundColor: colors.surface},
+  pendingInline: {flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 12, paddingRight: 4},
   pendingPreviewToggle: {minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 8}, pendingPreviewExpanded: {maxHeight: 96},
   pendingRetry: {minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-start', gap: 8, paddingHorizontal: 8, borderRadius: 6, backgroundColor: colors.control},
 }));

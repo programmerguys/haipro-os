@@ -309,3 +309,41 @@ test('an unconfirmed send loses that mark once a receipt or the native record se
   assert.equal(answered.state, 'settled');
   assert.equal(answered.deliveryUnconfirmed, undefined);
 });
+
+test('a follow-up queued behind a running agy/T3 turn shows as Queued, never times out while waiting, then binds its own turn', () => {
+  const running = turn([user('first-user', 'First request'), reply('Working on it')], 'inProgress', 'first-turn');
+  const during = session([running], {native: {activeTurnId: 'first-turn'}});
+  const followUp = 'Also set it to start at boot';
+  const steer = beginOptimisticSubmission({threadId: 't', requestId: 'r2', text: followUp, action: 'steer', expectedTurnId: 'first-turn'}, during, 100);
+  const queued = acceptOptimisticReceipt(steer, {state: 'accepted', taskId: '124', result: {queuedAfterTurn: true}});
+  assert.equal(queued.queued, true);
+  assert.equal(queued.action, 'sendMessage');
+
+  // Shown at once: the user's message marked Queued, no second "thinking" reply under it.
+  const rows = chatPresentation(during.blocks, [queued]);
+  assert.deepEqual(rows.slice(-2).map(row => [row.role, row.text, row.queued]), [['assistant', 'Working on it', undefined], ['user', followUp, true]]);
+
+  // The first turn keeps running for minutes: still Queued, not "no reply".
+  const later = reconcileOptimisticSubmission(queued, during, 100 + FIRST_RESPONSE_TIMEOUT_MS * 5);
+  assert.equal(later.state, 'accepted');
+  assert.equal(later.errorKey, undefined);
+
+  // A new turn of something else (here the first turn's continuation under a new id) is not claimed.
+  const other = session([running, turn([reply('Another reply')], 'inProgress', 'other-turn')], {native: {activeTurnId: 'other-turn'}});
+  const unclaimed = reconcileOptimisticSubmission(queued, other, 200);
+  assert.equal(unclaimed.turnId, undefined);
+  assert.equal(unclaimed.state, 'accepted');
+
+  // Its own turn starts: bound to its native message, and the wait for an answer starts now.
+  const started = session([turn([user('first-user', 'First request'), reply('Done')], 'completed', 'first-turn'),
+    turn([user('follow-user', followUp)], 'inProgress', 'follow-turn')], {native: {activeTurnId: 'follow-turn'}});
+  const startAt = 100 + FIRST_RESPONSE_TIMEOUT_MS * 6;
+  const bound = reconcileOptimisticSubmission(queued, started, startAt);
+  assert.equal(bound.userBlockId, 'follow-turn/follow-user');
+  assert.equal(bound.startedAt, startAt);
+  const boundRows = chatPresentation(started.blocks, [bound]);
+  assert.equal(boundRows.filter(row => row.role === 'user' && row.text === followUp).length, 1, 'one bubble, never a duplicate');
+  assert.equal(boundRows.some(row => row.queued), false, 'no longer Queued once it runs');
+  assert.equal(boundRows.at(-1).responsePending, true, 'now its reply is awaited');
+  assert.equal(reconcileOptimisticSubmission(bound, started, startAt + FIRST_RESPONSE_TIMEOUT_MS - 1).state, 'accepted');
+});

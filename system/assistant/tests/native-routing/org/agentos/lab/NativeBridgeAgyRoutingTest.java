@@ -62,6 +62,32 @@ public final class NativeBridgeAgyRoutingTest {
         JSONObject state = NativeBridge.routeAgy("state", new JSONObject().put("op", "state").put("threadId", agy));
         check(state.getBoolean("ready") && state.getString("activeTurnId").equals("turn-1") && state.getString("runtime").equals("agy_acp"), "agy state is ready without Codex");
         check(!NativeBridge.state(codex).has("activeTurnId"), "agy turn does not mark the Codex conversation active");
+        check("queue".equals(state.optString("followUps")), "agy state says a follow-up is queued as the next turn");
+
+        // Steer while agy runs a turn: refused at once as provably not sent (never an unknown delivery), so
+        // the Assistant queues the message as the conversation's next turn. agy itself is never asked.
+        AgyAcpChat.calls.clear();
+        try { NativeBridge.routeAgy("rpc", rpc("turn/steer", agy)); throw new AssertionError("agy steer reached a runtime"); }
+        catch (NativeBridge.SteerNotSubmitted expected) { check(AgyAcpChat.calls.isEmpty(), "agy steer is refused before the agy lane"); }
+        check(NativeBridge.routeAgy("rpc", rpc("turn/steer", codex)) == null, "Codex steers natively");
+
+        // A T3 turn (it streams into the projection, not through this bridge): state names it and steer queues.
+        String t3 = "4b8e6f9a-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
+        T3EngineManager.Chat previousChat = T3EngineManager.chat;
+        T3EngineManager.chat = new T3EngineManager.Chat() {
+            @Override public JSONObject control(String method, JSONObject params) { return null; }
+            @Override public JSONObject rpc(String method, JSONObject params) { throw new AssertionError("steer reached T3: " + method); }
+            @Override public void restoreViews() {}
+            @Override public String activeTurn(String thread) { return t3.equals(thread) ? "t3-turn-1" : ""; }
+        };
+        try {
+            JSONObject t3State = NativeBridge.routeAgy("state", new JSONObject().put("op", "state").put("threadId", t3));
+            check(t3State != null && t3State.getString("activeTurnId").equals("t3-turn-1") && t3State.getBoolean("ready")
+                    && "queue".equals(t3State.optString("followUps")) && t3State.getString("runtime").equals(T3EngineBackend.RUNTIME), "T3 turn reported as the active turn: " + t3State);
+            try { NativeBridge.routeAgy("rpc", rpc("turn/steer", t3)); throw new AssertionError("T3 steer not refused"); }
+            catch (NativeBridge.SteerNotSubmitted expected) { check(true, "T3 steer queues"); }
+            check(NativeBridge.routeAgy("state", new JSONObject().put("op", "state").put("threadId", codex)) == null, "an idle Codex conversation is not T3's");
+        } finally { T3EngineManager.chat = previousChat; }
 
         // Permission requests use the existing approval card and are answered through respond.
         CompletableFuture<String> answer = NativeBridge.agyPermission(agy, "turn-1", new JSONObject().put("toolCall", new JSONObject().put("title", "Edit notes.md")));
