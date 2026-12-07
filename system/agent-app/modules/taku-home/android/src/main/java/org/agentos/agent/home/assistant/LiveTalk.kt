@@ -14,6 +14,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.agentos.audio.AudioClient
+import org.agentos.agent.home.vision.LiveFrameChannel
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -289,14 +290,33 @@ internal class LiveTalk(
     if (source !in FRAME_SOURCES) throw AssistantException("INVALID_ARGUMENT", "source must be camera or screen")
     if (data.isEmpty() || data.length > MAX_FRAME_BASE64) throw AssistantException("INVALID_ARGUMENT", "data must be a base64 JPEG of at most 256 KB")
     val engine = s.engineId ?: return false
+    return forwardFrame(s, engine, JSONObject().put("sessionId", engine).put("source", source)
+      .put("mimeType", "image/jpeg").put("data", data))
+  }
+
+  /**
+   * Native camera/screen capture (vision/LiveVision) publishes frames on [LiveFrameChannel]; they ride this
+   * session's own engine connection, because engine sessions belong to the binder that opened them.
+   */
+  private fun attachFrames(s: Session, engine: String) {
+    LiveFrameChannel.attach(engine) { method, params ->
+      if (method != LiveFrameChannel.METHOD || session !== s || s.engineId != engine || !s.view.open) return@attach null
+      val data = params.optString("data")
+      if (params.optString("source") !in FRAME_SOURCES || data.isEmpty() || data.length > MAX_FRAME_BASE64) return@attach null
+      if (forwardFrame(s, engine, params)) "sent" else null
+    }
+  }
+
+  /** The one gate both frame paths pass: vision on for this source, connected, unmuted, Gemini Live, ~1 fps. */
+  private fun forwardFrame(s: Session, engine: String, params: JSONObject): Boolean {
+    val source = params.optString("source")
     if (s.view.vision != source || !s.connected || s.view.muted || s.view.provider != GEMINI_LIVE) return false
     val now = SystemClock.elapsedRealtime()
     if (s.lastFrameAt != 0L && now - s.lastFrameAt < FRAME_INTERVAL_MS) return false
     s.lastFrameAt = now
     // A refused frame (size, rate) never ends the call: no response handler, no disconnect on failure.
     return try {
-      s.client?.call("audio.live.frame", JSONObject().put("sessionId", engine).put("source", source)
-        .put("mimeType", "image/jpeg").put("data", data)) != null
+      s.client?.call(LiveFrameChannel.METHOD, params.put("sessionId", engine)) != null
     } catch (_: Exception) { false }
   }
 
@@ -333,7 +353,10 @@ internal class LiveTalk(
     s.connecting?.cancel()
     val client = s.client
     s.client = null
-    s.engineId?.let { id -> runCatching { client?.cancel(id) } }
+    s.engineId?.let { id ->
+      LiveFrameChannel.detach(id)
+      runCatching { client?.cancel(id) }
+    }
     runCatching { client?.close() }
     s.engineId = null
     s.openId = null
@@ -403,6 +426,7 @@ internal class LiveTalk(
           val engine = result.getString("sessionId")
           if (s.engineId != null && s.engineId != engine) return disconnect(s, "PROVIDER_PROTOCOL_ERROR")
           s.engineId = engine
+          attachFrames(s, engine)
           val provider = (result.opt("profileId") as? String)?.takeIf(String::isNotBlank)
             ?: return disconnect(s, "PROVIDER_PROTOCOL_ERROR")
           update(s) { it.copy(provider = provider) }
@@ -421,6 +445,7 @@ internal class LiveTalk(
     val data = message.optJSONObject("data") ?: return
     val engine = data.optString("sessionId")
     if (engine.isBlank() || s.engineId != null && s.engineId != engine) return
+    if (s.engineId == null) attachFrames(s, engine)
     s.engineId = engine
     syncInitialMute(s, engine)
     val seq = data.optLong("sequence")

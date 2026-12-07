@@ -85,6 +85,15 @@ fun main() {
     check(GeminiLiveProtocol.decodedSize(max) <= GeminiLiveProtocol.MAX_FRAME_BYTES)
     GeminiLiveProtocol.validateFrame("camera", "image/jpeg", max)
     fails("INVALID_PARAMS") { GeminiLiveProtocol.validateFrame("camera", "image/jpeg", "A".repeat(GeminiLiveProtocol.MAX_FRAME_BASE64 + 4)) }
+    // Params cap: frames get 400 000 chars (a 256 KB JPEG in base64 fits), every other method keeps 32 000.
+    check(GeminiLiveProtocol.maxParamsLength("audio.live.frame") == 400_000)
+    check(GeminiLiveProtocol.MAX_FRAME_BASE64 + 512 < GeminiLiveProtocol.MAX_FRAME_PARAMS)
+    listOf("audio.live.text", "audio.session.open", "audio.live.tool").forEach { check(GeminiLiveProtocol.maxParamsLength(it) == 32_000) }
+    val frame60k = "/9j/" + "A".repeat(60 * 1024 - 4)
+    val frameParams = JSONObject().put("sessionId", "s1").put("source", "camera").put("mimeType", "image/jpeg").put("data", frame60k).toString()
+    check(frameParams.length > GeminiLiveProtocol.MAX_PARAMS && frameParams.length <= GeminiLiveProtocol.maxParamsLength("audio.live.frame"))
+    GeminiLiveProtocol.validateFrame("camera", "image/jpeg", JSONObject(frameParams).getString("data"))
+    check(frameParams.length > GeminiLiveProtocol.maxParamsLength("audio.live.text"))
     check(GeminiLiveProtocol.decodedSize("QUJD") == 3 && GeminiLiveProtocol.decodedSize("QUI=") == 2 && GeminiLiveProtocol.decodedSize("QQ==") == 1)
 
     // Rate gate: ≤1 frame per second; extra frames are dropped, a new connection starts fresh.

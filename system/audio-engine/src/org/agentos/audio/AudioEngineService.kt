@@ -112,7 +112,7 @@ class AudioEngineService : Service() {
             val raw = message.data.getString("params","{}")
             val method = message.data.getString("method","")
             // A still frame is the one large request; everything else stays under the original cap.
-            if (raw.length > if (method == "audio.live.frame") MAX_FRAME_PARAMS else 32000) throw AudioFailure("INVALID_PARAMS","Audio parameters are too long")
+            if (raw.length > GeminiLiveProtocol.maxParamsLength(method)) throw AudioFailure("INVALID_PARAMS","Audio parameters are too long")
             val params = JSONObject(raw)
             val snapshot=refreshed ?: config
             AudioParameters.validate(method,params,snapshot?.optJSONObject("fal")?.optString("model"))
@@ -374,10 +374,6 @@ class AudioEngineService : Service() {
     private fun disconnect(binder: IBinder) {
         pendingReads.remove(binder)?.forEach{it.operation.close()}
         clients.remove(binder)?.let { (owner,death) -> runtime.disconnect(owner); binder.unlinkToDeath(death,0) }
-    }
-    private companion object {
-        /** Base64 of a 256 KB JPEG plus the other frame fields. */
-        const val MAX_FRAME_PARAMS = GeminiLiveProtocol.MAX_FRAME_BASE64 + 512
     }
     override fun onDestroy() { unregisterReceiver(hostClosed);AudioCliHost.unregister(cli);cli.close();configuration.close(); runtime.revoke("SERVICE_STOPPED"); clients.keys.toList().forEach(::disconnect); super.onDestroy() }
 }
