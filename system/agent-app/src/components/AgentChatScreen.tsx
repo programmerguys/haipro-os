@@ -56,6 +56,8 @@ import {takuBotState} from '../chat/takuBotState';
 import {PanelContextChip, PanelEditPrompt, usePanelTitle} from '../chat/PanelEditing';
 import {TOP_STRIP_HEIGHT, TopTaskStrip, useClock} from '../chat/TopTaskStrip';
 import {TaskRunSheet} from '../chat/TaskRunSheet';
+import {MessageTimeSeparator, TimeRevealProvider, TimeRevealRow, useTimeReveal} from '../chat/MessageTimeSeparator';
+import {rowTimes, timeSeparators} from '../chat/chatTimestamp';
 import {projectsStore, useProjects, useProjectTasks} from '../hooks/useProjects';
 import {useTaskRun} from '../hooks/useTaskRun';
 import {activeStripTasks, projectConversations, STRIP_LIMIT, stripFromDelegation, stripTasks, type PhoneTask, type ProjectSummary, type StripTask} from '../model/projects';
@@ -828,6 +830,14 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   // The Tasks of the conversation on screen, in the compact row under the title: TAKU's own (phone Tasks of no project,
   // the computers' runs, imported conversations, Tasks of no project) or the open project's. No Task, no row.
   const stripClock = useClock(visible, undefined, 60_000);
+  // iMessage-style time: a quiet line above the first message, a new day, or a 5-minute gap; each message's own minute
+  // shows only while the list is slid left. Both wrap rows from outside, so Message and its parts stay as they are.
+  // "Today" and "Yesterday" follow the screen's minute clock, so they turn over at midnight.
+  const rowTiming = useMemo(() => {
+    const times = rowTimes(rows, stripClock);
+    return {now: stripClock, separators: timeSeparators(rows, stripClock), times: new Map(rows.map((row, index) => [row.id, times[index]]))};
+  }, [rows, stripClock]);
+  const timeReveal = useTimeReveal();
   // Every Task of the page (the All Tasks sheet, newest first) and the open ones among them (the strip).
   const allTaskList: StripTask[] = (() => {
     if (live.active || !stripPage) return [];
@@ -1216,6 +1226,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
         : composerGlass}>
     <RowFramesContext.Provider value={rowFrames}>
     <StandaloneTaskIds.Provider value={placement.placed}>
+    <TimeRevealProvider offset={timeReveal.offset}>
+    <View style={styles.flex} {...timeReveal.panHandlers}>
     <FlatList key={viewKey} ref={scroll} data={rows} keyExtractor={block => block.id} style={[styles.flex, hidden && styles.settling]}
       contentContainerStyle={[styles.messages,
         {paddingTop: listTopPadding, paddingBottom: hostHeight - composerTop + 20}]}
@@ -1241,7 +1253,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       onScrollEndDrag={event => {onScroll(event); markScroll('dragEnd');}}
       onMomentumScrollBegin={() => markScroll('momentumBegin')}
       onMomentumScrollEnd={event => {onScroll(event); markScroll('momentumEnd');}}
-      extraData={[demandBand, placement]} onViewableItemsChanged={viewability.onViewableItemsChanged}
+      extraData={[demandBand, placement, rowTiming]} onViewableItemsChanged={viewability.onViewableItemsChanged}
       viewabilityConfig={viewability.viewabilityConfig}
       keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" onContentSizeChange={(_w, height) => {
         scrollMetrics.current.contentHeight = height;
@@ -1277,10 +1289,16 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
         demand={rowDemand(demandBand, index)} onLongPressReply={openReplyMenu}/>;
         // A follow-up sent while Taku works waits its turn: one quiet line under it, no card, no error.
         const queuedNode = block.queued ? <View>{rowNode}<QueuedNote id={block.id} language={language}/></View> : rowNode;
+        const row = <TimeRevealRow atMs={rowTiming.times.get(block.id)} testID={`message-time-${block.id}`}>
+          {queuedNode}
+        </TimeRevealRow>;
+        const separator = rowTiming.separators.get(block.id);
+        const timedRow = separator ? <View><MessageTimeSeparator atMs={separator.atMs} nowMs={rowTiming.now} withDay={separator.withDay}
+          language={language} testID={`time-separator-${block.id}`}/>{row}</View> : row;
         // The dispatches that follow this message in time: their own cards, beside the message, not inside it.
         const cards = placement.after.get(block.id);
-        return cards ? <View style={styles.withCards}>{queuedNode}
-          <StandaloneDelegationList delegations={cards} computerOf={computerOf} language={language} onOpen={openDelegation}/></View> : queuedNode;
+        return cards ? <View style={styles.withCards}>{timedRow}
+          <StandaloneDelegationList delegations={cards} computerOf={computerOf} language={language} onOpen={openDelegation}/></View> : timedRow;
       }}
       ListFooterComponent={hasFooter ? <View style={styles.stack}>
       {!!props.workspaceError && <Label role="meta" style={styles.secondary}>{props.workspaceError}</Label>}
@@ -1311,6 +1329,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       {pendingSubmission && <PendingSubmissionCard key={`${pendingSubmission.threadId}/${pendingSubmission.requestId}`} text={pendingSubmission.text} language={language}
         checking={props.busy} compact={visibleBlocks.some(block => block.id === `optimistic/${pendingSubmission.requestId}/user`)} onRetry={props.onRetrySubmission} onContinue={props.onContinueWithoutResending}/>}
       </View> : undefined}/>
+    </View>
+    </TimeRevealProvider>
     </StandaloneTaskIds.Provider>
     </RowFramesContext.Provider>
     </EdgeBlur>
