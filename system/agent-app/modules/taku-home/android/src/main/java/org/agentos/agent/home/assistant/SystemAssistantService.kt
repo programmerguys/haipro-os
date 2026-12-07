@@ -102,10 +102,18 @@ object SystemAssistantEntry {
    * (long-press power, `invocation_type` 6, `cmd voiceinteraction show`) is a hardware entry that
    * opens the text overlay over the current app instead of sending the user to Home. Push-to-talk
    * flags are deliberately not mapped to a hold: nothing would ever release that hold.
+   *
+   * A hardware entry is a quick dispatch ([quickDispatch]): the text overlay opens with the
+   * invocation screenshot attached, a message collapses it right away, and Live Talk never starts
+   * on its own (it costs Live API quota); only the overlay's call button starts it, looking at
+   * the screen ([org.agentos.agent.home.ui.assistant.ScreenLiveCall]).
    */
-  enum class Route(val mode: String, val navGesture: Boolean) {
-    NavHold("voice", true), NavDoubleTap("text", true), Hardware("text", false)
+  enum class Route(val mode: String, val navGesture: Boolean, val quickDispatch: Boolean = false) {
+    NavHold("voice", true), NavDoubleTap("text", true), Hardware("text", false, quickDispatch = true)
   }
+
+  /** Intent extra: the overlay is a [Route.quickDispatch] entry. */
+  const val EXTRA_QUICK_DISPATCH = "org.agentos.agent.extra.QUICK_DISPATCH"
 
   /** `AssistUtils.INVOCATION_TYPE_KEY`: the system's own record of what invoked the assistant. */
   const val INVOCATION_TYPE = "invocation_type"
@@ -134,6 +142,7 @@ object SystemAssistantEntry {
     return Intent(context, AssistantOverlayActivity::class.java)
       .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
       .putExtra("mode", route.mode)
+      .putExtra(EXTRA_QUICK_DISPATCH, route.quickDispatch)
       .apply { if (route.navGesture) putExtra("gestureId", args?.getString(GESTURE_ID).orEmpty()) }
   }
 }

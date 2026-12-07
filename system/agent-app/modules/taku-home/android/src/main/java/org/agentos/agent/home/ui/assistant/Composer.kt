@@ -35,6 +35,9 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -108,7 +111,10 @@ import androidx.compose.ui.graphics.BlendMode
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun BoxScope.TextComposer(scene: GraphicsLayer, open: Boolean, state: AssistantState, voice: VoiceState, session: AssistantSession, screenWidth: Float, screenHeight: Float) {
+fun BoxScope.TextComposer(
+  scene: GraphicsLayer, open: Boolean, state: AssistantState, voice: VoiceState, session: AssistantSession,
+  screenWidth: Float, screenHeight: Float, quickDispatch: Boolean = false,
+) {
   val density = LocalDensity.current
   val colors = TakuTheme.colors
   val morph = remember { Animatable(0f) }
@@ -176,7 +182,38 @@ fun BoxScope.TextComposer(scene: GraphicsLayer, open: Boolean, state: AssistantS
   // Keep (or bring back) the keyboard across dictation start/stop, e.g. after the stop button.
   LaunchedEffect(dictating) { if (open) { runCatching { focus.requestFocus() }; keyboard?.show() } }
   val canSend = value.text.isNotBlank() || state.draftAttachmentNames.isNotEmpty()
-  val send: () -> Unit = { if (canSend) { runCatching { session.send(value.text) } } }
+  // Quick dispatch (long-press power): the message goes to the agent and the overlay gets out of
+  // the way as soon as it is handed over, leaving the user in their app.
+  var dispatched by remember { mutableStateOf(false) }
+  LaunchedEffect(open) { if (open) dispatched = false }
+  LaunchedEffect(dispatched, state.sending) {
+    if (QuickDispatch.closesAfterDispatch(dispatched, state.sending)) { dispatched = false; session.closeEntry() }
+  }
+  val send: () -> Unit = {
+    if (canSend) runCatching { session.send(value.text) }.onSuccess { if (quickDispatch) dispatched = true }
+  }
+  val attached by org.agentos.agent.home.assistant.SystemInvocation.attached.collectAsState()
+  val context = androidx.compose.ui.platform.LocalContext.current
+  val callScope = rememberCoroutineScope()
+  var calling by remember { mutableStateOf(false) }
+  var callFailure by remember { mutableStateOf<String?>(null) }
+  LaunchedEffect(open) { if (open) { calling = false; callFailure = null } }
+  // Only this button opens a call: it starts Live Talk looking at the screen. Once the call owns
+  // the session it closes the text entry itself, which finishes the overlay.
+  val startCall: () -> Unit = {
+    if (!calling) {
+      calling = true; callFailure = null
+      val threadId = state.threadId
+      callScope.launch {
+        val outcome = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+          try { ScreenLiveCall.forContext(context).start(threadId) }
+          catch (failure: Exception) { ScreenLiveCall.Outcome.Failed("UNAVAILABLE") }
+        }
+        calling = false
+        if (outcome is ScreenLiveCall.Outcome.Failed) callFailure = ScreenLiveCall.failureText(outcome.code)
+      }
+    }
+  }
   val textScroll = rememberScrollState()
   LaunchedEffect(capturing, voice.preview, textScroll.maxValue) {
     if (capturing) textScroll.animateScrollTo(textScroll.maxValue) else textScroll.scrollTo(0)
@@ -195,6 +232,9 @@ fun BoxScope.TextComposer(scene: GraphicsLayer, open: Boolean, state: AssistantS
       .padding(TakuSpacing.md),
   ) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(TakuSpacing.sm)) {
+      val shot = attached
+      if (shot != null && QuickDispatch.showsScreenshot(quickDispatch, attached = true, capturing = capturing))
+        ScreenshotChip(shot.image, onRemove = { org.agentos.agent.home.assistant.SystemInvocation.detach() })
       Row(Modifier.fillMaxWidth().weight(1f, fill = false), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(TakuSpacing.sm)) {
         // 1-5 (node 1:4164) while capturing: one 40 dp line beside the meter and the stop button.
         Column(Modifier.weight(1f).padding(start = 4.dp).then(if (capturing) Modifier.height(TakuSize.control) else Modifier.verticalScroll(textScroll))) {
@@ -236,7 +276,9 @@ fun BoxScope.TextComposer(scene: GraphicsLayer, open: Boolean, state: AssistantS
           canSend -> RoundButton(colors.accentSend, "Send", onClick = { send() }) { TakuIcon(TakuIcons.ArrowUp, 18.dp, tint = colors.icon) }
           else -> RoundButton(null, "Dictate", onClick = { session.startDictation() }) { TakuIcon(TakuIcons.Mic, 18.dp, tint = colors.icon) }
         }
+        if (QuickDispatch.offersCall(quickDispatch, dictating)) CallButton(enabled = !calling, onClick = startCall)
       }
+      callFailure?.let { BasicText(it, style = TakuTheme.type.bodySm.copy(color = colors.textPlaceholder), maxLines = 2, modifier = Modifier.padding(start = 4.dp)) }
       state.retainedVoice?.let { RetainedVoice(it, Modifier.weight(1f, fill = false)) }
     }
   }

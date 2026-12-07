@@ -39,6 +39,8 @@ class AssistantOverlayActivity : AppCompatActivity() {
    * composer back the moment it is visible again.
    */
   private var hosting = false
+  /** Opened by long-press power (or another hardware entry): screenshot chip and call button. */
+  private val quickDispatch = androidx.compose.runtime.mutableStateOf(false)
 
   override fun onCreate(state: Bundle?) {
     enableEdgeToEdge(SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT), SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT))
@@ -82,7 +84,7 @@ class AssistantOverlayActivity : AppCompatActivity() {
           Box(Modifier.fillMaxSize().drawWithContent {
             scene.record { this@drawWithContent.drawContent() }; drawLayer(scene)
           })
-          AssistantLayer(scene, session)
+          AssistantLayer(scene, session, quickDispatch = quickDispatch.value)
         }
       }
     }
@@ -106,12 +108,14 @@ class AssistantOverlayActivity : AppCompatActivity() {
       "text" -> {
         if (!session.canOpenText) return false
         session.open(EntryMode.Text)
+        quickDispatch.value = intent.getBooleanExtra(SystemAssistantEntry.EXTRA_QUICK_DISPATCH, false)
       }
       "voice" -> {
         val id = intent.getStringExtra("gestureId").orEmpty()
         if (session.gesture.id == id && session.gesture.phase in setOf(VoiceGesture.Phase.Continuous, VoiceGesture.Phase.Listening)) return true
         if (session.gesture.id != id || !session.gesture.held) return false
         session.activateHold(id)
+        quickDispatch.value = false
       }
       else -> return false
     }

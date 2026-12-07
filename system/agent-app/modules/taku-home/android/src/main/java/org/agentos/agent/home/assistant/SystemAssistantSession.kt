@@ -21,21 +21,66 @@ import org.json.JSONObject
 /**
  * The latest system invocation in this process. Home's composer names it on every submit, and the
  * gateway attaches an invocation screenshot only when its capture belongs to that invocation.
+ *
+ * The quick-dispatch overlay (long-press power) shows that screenshot as a thumbnail ([attached])
+ * once the gateway has accepted it. Removing the thumbnail forgets the invocation ID, so the next
+ * submit names no invocation and goes out as plain text.
  */
 internal object SystemInvocation {
-  @Volatile var latest: String? = null
+  private val screenshot = InvocationScreenshot<Bitmap>()
   @Volatile private var supported = true
+
+  var latest: String?
+    get() = screenshot.latest
+    set(value) { screenshot.begin(value) }
+
+  /** The screenshot the next overlay submit will carry, for its thumbnail. */
+  val attached: kotlinx.coroutines.flow.StateFlow<InvocationScreenshot.Attached<Bitmap>?> get() = screenshot.attached
 
   /** What a submit names: nothing for a gateway that does not know invocation IDs. */
   fun forSubmit(id: String?): String? = id?.takeIf { supported }
 
-  fun unsupported(id: String) { supported = false; if (latest == id) latest = null }
+  fun unsupported(id: String) { supported = false; screenshot.forget(id) }
+
+  /** The gateway holds [id]'s screenshot: show it, unless the overlay already moved on. */
+  fun offer(id: String, thumbnail: Bitmap) = screenshot.offer(id, thumbnail)
+
+  /** The user removed the thumbnail: the next message goes without the screenshot. */
+  fun detach() = screenshot.detach()
 
   /**
    * The overlay this invocation opened was closed or dismissed: later messages, from Home or
    * another conversation, no longer name it and so never claim its one-shot screenshot.
    */
-  fun end() { latest = null }
+  fun end() = screenshot.detach()
+}
+
+/**
+ * Which invocation the next overlay submit names, and the screenshot it would carry. Generic so
+ * the attach/remove rules are testable on the JVM without Android bitmaps.
+ */
+internal class InvocationScreenshot<T : Any> {
+  data class Attached<T>(val invocationId: String, val image: T)
+
+  @Volatile var latest: String? = null
+    private set
+  private val state = kotlinx.coroutines.flow.MutableStateFlow<Attached<T>?>(null)
+  val attached: kotlinx.coroutines.flow.StateFlow<Attached<T>?> = state
+
+  /** A new invocation (or none): the previous thumbnail never shows over it. */
+  @Synchronized fun begin(id: String?) { latest = id; state.value = null }
+
+  /** Only the current invocation's screenshot attaches; a late capture of an older one is dropped. */
+  @Synchronized fun offer(id: String, image: T): Boolean {
+    if (latest != id) return false
+    state.value = Attached(id, image)
+    return true
+  }
+
+  @Synchronized fun forget(id: String) { if (latest == id) begin(null) }
+
+  /** The `×` (or the overlay closing): no thumbnail, and no invocation for the next submit to name. */
+  @Synchronized fun detach() = begin(null)
 }
 
 /** System invocation has no legacy drawer: hardware entries always present the new UI. */
@@ -56,6 +101,8 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
   private var handoffInFlight = false
   @Volatile private var generation = 0
   @Volatile private var invocationToken: String? = null
+  /** This invocation's ID, when its screenshot may attach to the first message (long-press power). */
+  @Volatile private var thumbnailFor: String? = null
 
   override fun onPrepareShow(args: Bundle?, flags: Int) {
     super.onPrepareShow(args, flags)
@@ -72,6 +119,7 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
     uiStarted = false
     handoffInFlight = false
     invocationToken = null
+    thumbnailFor = null
     setUiEnabled(false)
     val route = SystemAssistantEntry.routeFor(args?.getString(SystemAssistantEntry.TRIGGER))
     menuVoiceHold = route == SystemAssistantEntry.Route.NavHold &&
@@ -84,6 +132,7 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
       // previous invocation's screenshot.
       val invocationId = UUID.randomUUID().toString()
       SystemInvocation.latest = invocationId
+      thumbnailFor = invocationId.takeIf { autoScreenshot }
       IO.execute {
         if (version != generation) return@execute
         try {
@@ -94,6 +143,7 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
             if (rejected.message != "INVALID_ARGUMENT") throw rejected
             Log.w("TakuSystemAssistant", "Gateway refused the invocation fields; requesting a plain capture")
             SystemInvocation.unsupported(invocationId)
+            thumbnailFor = null
             gateway("assistInvocation", begin(capturedAt, false, null))
           }
           if (version == generation) invocationToken = result.getString("token")
@@ -196,6 +246,8 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
     val suggestion = isSuggestion(args)
     val menuHold = menuVoiceHold
     val opened = uiStarted
+    val thumbnailId = thumbnailFor
+    thumbnailFor = null
     request = null
     shown = false
     handoffInFlight = opened
@@ -219,6 +271,10 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
           if (version != generation) return@use
           if (it != null) extras.putParcelable("capture", it)
           val result = gateway(if (suggestion) "assistCapture" else "assistInvocation", payload, extras)
+          // Shown only once the gateway kept it (not a sensitive app, screenshots allowed), so the
+          // thumbnail never promises a screenshot the message will not carry.
+          if (!suggestion && image != null && thumbnailId != null && result.optBoolean("available"))
+            thumbnail(image)?.let { SystemInvocation.offer(thumbnailId, it) }
           if (suggestion) {
             val captureId = result.getString("captureId")
             target = Intent(Intent.ACTION_VIEW,
@@ -254,6 +310,17 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
     }
   }
 
+  /** A small software copy for the overlay's chip; the full image stays with the gateway. */
+  private fun thumbnail(image: Bitmap): Bitmap? = try {
+    val source = if (image.config == Bitmap.Config.HARDWARE) image.copy(Bitmap.Config.ARGB_8888, false) else image
+    val scale = THUMBNAIL_PX.toFloat() / maxOf(source.width, source.height)
+    if (scale >= 1f) source
+    else Bitmap.createScaledBitmap(source, (source.width * scale).toInt().coerceAtLeast(1), (source.height * scale).toInt().coerceAtLeast(1), true)
+  } catch (failure: RuntimeException) {
+    Log.w("TakuSystemAssistant", "Screenshot thumbnail unavailable", failure)
+    null
+  }
+
   private fun begin(capturedAt: Long, autoScreenshot: Boolean, invocationId: String?): JSONObject =
     JSONObject().put("operation", "begin").put("capturedAt", capturedAt)
       .apply { if (autoScreenshot) put("autoScreenshot", true) }
@@ -287,6 +354,8 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
     private const val CAPTURE_GRACE_MS = 300L
     /** Longest the capture handoff waits for the screenshot and page context. */
     private const val CAPTURE_TIMEOUT_MS = 5_000L
+    /** Longest side of the overlay's screenshot chip, in pixels. */
+    private const val THUMBNAIL_PX = 256
   }
 }
 
