@@ -120,14 +120,15 @@ export function parseProjectList(value: unknown): ProjectSummary[] {
 /** `op:"create"` / `op:"update"`: the project the system now holds. */
 export const parseProjectAnswer = (value: unknown): ProjectSummary | null => parseProject(record(value).project);
 
-const TASK_KINDS: readonly ProjectTaskKind[] = ['local', 'delegate', 'imported'];
+const parseTaskKind = (raw: unknown): ProjectTaskKind => raw === 'remote_delegate' || raw === 'delegate' ? 'delegate'
+  : raw === 'imported' ? 'imported' : 'local';
 const TASK_STATUSES: readonly ProjectTaskStatus[] = ['queued', 'running', 'needsYou', 'completed', 'failed', 'cancelled'];
 
 export function parseProjectTask(value: unknown): ProjectTaskSummary | null {
   const raw = record(value);
   const id = text(raw.id, 128);
   if (!id) return null;
-  const kind = TASK_KINDS.includes(raw.kind as ProjectTaskKind) ? raw.kind as ProjectTaskKind : 'local';
+  const kind = parseTaskKind(raw.kind);
   const status = TASK_STATUSES.includes(raw.status as ProjectTaskStatus) ? raw.status as ProjectTaskStatus
     : raw.status === 'inProgress' ? 'running' : raw.status === 'done' ? 'completed' : 'completed';
   const started = millis(raw.startedAtMs);
@@ -169,7 +170,7 @@ export function projectFields(draft: ProjectDraft): Record<string, string> {
 
 /** Whether a gateway failure means this system has no `projects` action yet (or this is not the device app). */
 export const projectsUnsupported = (code: unknown): boolean => code === 'UNSUPPORTED_ACTION' || code === 'UNSUPPORTED_OPERATION'
-  || code === 'UNSUPPORTED_PROJECTS_OPERATION' || code === 'NATIVE_UNAVAILABLE';
+  || code === 'UNSUPPORTED_PROJECT_OPERATION' || code === 'UNSUPPORTED_PROJECTS_OPERATION' || code === 'NATIVE_UNAVAILABLE';
 
 /** A phone-only project for an older system: same shape, `local: true`, no conversation until its first message. */
 export function localProject(draft: ProjectDraft, now: number, id: string): ProjectSummary {
@@ -259,7 +260,7 @@ export function stripFromProjectTask(task: ProjectTaskSummary, roster: readonly 
     device: task.kind === 'local' ? undefined : deviceOf(task.nodeId, roster, task.nodeLabel),
     ...(task.model ? {model: task.model} : {}), startedAtMs: task.startedAtMs, endedAtMs: open ? 0 : task.updatedAtMs,
     ...(task.durationMs !== undefined ? {durationMs: task.durationMs} : {}),
-    ...(task.kind === 'delegate' && /^dg_/.test(task.id) ? {taskId: task.id} : {}),
+    ...((task.kind === 'delegate' || task.kind === 'imported') && /^dg_/.test(task.id) ? {taskId: task.id} : {}),
     ...(task.kind === 'local' ? {threadId: task.id} : {})};
 }
 

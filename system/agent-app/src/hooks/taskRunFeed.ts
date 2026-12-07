@@ -8,7 +8,10 @@
 import {isOpen, parseDelegation} from '../model/delegation.ts';
 import type {StripStatus, StripTask} from '../model/projects.ts';
 import {projectSession} from '../model/session.ts';
-import {blocksFromEvents, blocksFromSession, blocksFromTranscript, reconcileSteers, type SteerBlock, type TaskRunView} from '../model/taskRun.ts';
+import {
+  blocksFromEvents, blocksFromSession, blocksFromTranscript, parseRecordedSteers, reconcileSteers,
+  type RecordedSteer, type SteerBlock, type TaskRunView,
+} from '../model/taskRun.ts';
 import type {TaskTraceText} from '../i18n/taskTrace.ts';
 import type {ExternalSession, ImportedTranscript} from '../model/externalSessions.ts';
 
@@ -59,6 +62,8 @@ export class TaskRunFeed {
   private events: unknown[] = [];
   private afterSeq = 0;
   private activeTurnId = '';
+  private recordedPrompt = '';
+  private recordedSteers: RecordedSteer[] = [];
   private recorded: TaskRunView = {prompt: '', blocks: []};
   private sent: SteerBlock[] = [];
   private timer: unknown = null;
@@ -88,7 +93,7 @@ export class TaskRunFeed {
   private publish(next: Partial<TaskRunSnapshot>) {
     const merged = {...this.value, ...next};
     const view = reconcileSteers(this.recorded, this.task.taskId ? [] : this.sent);
-    merged.view = {prompt: view.prompt || this.task.prompt, blocks: view.blocks};
+    merged.view = {prompt: view.prompt || this.recordedPrompt || this.task.prompt, blocks: view.blocks};
     this.value = merged;
     for (const listener of this.listeners) listener();
   }
@@ -133,10 +138,12 @@ export class TaskRunFeed {
     this.events.push(...rows);
     const next = answer.nextSeq;
     if (typeof next === 'number' && Number.isInteger(next) && next >= this.afterSeq) this.afterSeq = next;
+    if (typeof answer.prompt === 'string' && answer.prompt.trim()) this.recordedPrompt = answer.prompt.trim();
+    if (Array.isArray(answer.steers)) this.recordedSteers = parseRecordedSteers(answer.steers);
     const card = parseDelegation(answer.card);
     const status: StripStatus = card ? (isOpen(card.status) ? 'running' : card.status === 'failed' ? 'failed' : card.status === 'cancelled' ? 'stopped' : 'done')
       : this.value.status;
-    this.recorded = blocksFromEvents(this.events, this.sent, this.open(status));
+    this.recorded = blocksFromEvents(this.events, this.sent, this.open(status), this.recordedSteers);
     // Steers the record now carries are no longer pending.
     const recordedSteers = new Set(this.recorded.blocks.filter(block => block.kind === 'steer' && !block.pending).map(block => (block as SteerBlock).text.trim()));
     this.sent = this.sent.filter(steer => !recordedSteers.has(steer.text.trim()));
@@ -157,7 +164,7 @@ export class TaskRunFeed {
     if (!said) return;
     const pending: SteerBlock = {kind: 'steer', id: `sent-${++this.steerCount}`, text: said, atMs: this.clock(), pending: true};
     this.sent = [...this.sent, pending];
-    if (this.task.taskId) this.recorded = blocksFromEvents(this.events, this.sent, this.open(this.value.status));
+    if (this.task.taskId) this.recorded = blocksFromEvents(this.events, this.sent, this.open(this.value.status), this.recordedSteers);
     this.publish({});
     try {
       if (this.task.taskId) await this.calls.delegates('send', {taskId: this.task.taskId, prompt: said});
@@ -165,7 +172,7 @@ export class TaskRunFeed {
       else throw new SteerRefused('STEER_UNSUPPORTED');
     } catch (problem) {
       this.sent = this.sent.filter(steer => steer !== pending);
-      if (this.task.taskId) this.recorded = blocksFromEvents(this.events, this.sent, this.open(this.value.status));
+      if (this.task.taskId) this.recorded = blocksFromEvents(this.events, this.sent, this.open(this.value.status), this.recordedSteers);
       this.publish({});
       throw problem instanceof SteerRefused ? problem : new SteerRefused(codeOf(problem) || 'STEER_FAILED');
     }

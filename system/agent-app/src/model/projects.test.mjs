@@ -32,21 +32,30 @@ test('projects list: the contract’s fields parse; archived, nameless and dupli
 
 test('project tasks: kinds and statuses parse defensively; the prompt is kept whole', () => {
   const tasks = parseProjectTasks({ok: true, tasks: [
-    {id: 'dg_0123456789abcdef', kind: 'delegate', title: 'Fix flaky test', prompt: 'Fix the flaky checkout test\nand open a PR', status: 'running',
-      nodeId: 'mac-mini', nodeLabel: 'Mac mini', provider: 'claude', model: 'claude-opus-5-5', projectId: 'a', startedAtMs: NOW - 60_000, updatedAtMs: NOW},
-    {id: 't-1', kind: 'weird', prompt: 'Plan the trip', status: 'inProgress', startedAtMs: NOW - 10_000},
+    {id: 'dg_0123456789abcdef', kind: 'remote_delegate', title: 'Fix flaky test', prompt: 'Fix the flaky checkout test\nand open a PR', status: 'running',
+      nodeId: 'mac-mini', nodeLabel: 'Mac mini', provider: 'claude', model: 'claude-opus-5-5', projectId: 'proj_0123456789abcdef', startedAtMs: NOW - 60_000, updatedAtMs: NOW},
+    {id: 'dg_fedcba9876543210', kind: 'imported', title: 'Adopted session', prompt: 'Continue PR', status: 'completed',
+      nodeId: 'mac-mini', nodeLabel: 'Mac mini', provider: 'codex', startedAtMs: NOW - 50_000, updatedAtMs: NOW - 5_000},
+    {id: 't-1', kind: 'local_task', prompt: 'Plan the trip', status: 'inProgress', startedAtMs: NOW - 10_000},
     {id: 't-1'}, {kind: 'local'},
   ]});
-  assert.equal(tasks.length, 2);
+  assert.equal(tasks.length, 3);
+  assert.equal(tasks[0].kind, 'delegate');
   assert.equal(tasks[0].prompt, 'Fix the flaky checkout test\nand open a PR');
-  assert.deepEqual([tasks[1].kind, tasks[1].status, tasks[1].title], ['local', 'running', 'Plan the trip']);
+  assert.deepEqual([tasks[1].kind, tasks[1].status], ['imported', 'completed']);
+  assert.deepEqual([tasks[2].kind, tasks[2].status, tasks[2].title], ['local', 'running', 'Plan the trip']);
+  const strip = stripTasks({project: tasks, restrict: true}, NOW);
+  assert.equal(strip.find(t => t.id === 'dg_0123456789abcdef')?.taskId, 'dg_0123456789abcdef');
+  assert.equal(strip.find(t => t.id === 'dg_fedcba9876543210')?.taskId, 'dg_fedcba9876543210');
 });
 
 test('create sends only the contract’s fields, trimmed; unsupported codes are recognised', () => {
   assert.deepEqual(projectFields({name: '  Shop  ', icon: 'rocket', defaultNodeId: 'mac-mini', defaultCwd: ' ~/work/shop ', systemPrompt: ''}),
     {name: 'Shop', icon: 'rocket', defaultNodeId: 'mac-mini', defaultCwd: '~/work/shop'});
-  for (const code of ['UNSUPPORTED_ACTION', 'NATIVE_UNAVAILABLE']) assert.equal(projectsUnsupported(code), true);
+  for (const code of ['UNSUPPORTED_ACTION', 'UNSUPPORTED_PROJECT_OPERATION', 'NATIVE_UNAVAILABLE']) assert.equal(projectsUnsupported(code), true);
   assert.equal(projectsUnsupported('BUSY'), false);
+  const del = parseDelegation({taskId: 'dg_00000001abcdef', status: 'running', projectId: 'proj_0123456789abcdef', startedAtMs: NOW});
+  assert.equal(del?.projectId, 'proj_0123456789abcdef');
 });
 
 test('the strip: open work first, then recent; nothing open or recent means no strip at all', () => {

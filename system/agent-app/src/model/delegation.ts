@@ -38,9 +38,12 @@ export interface Delegation {
   turn: number;
   /** The open turn's latest step ("Bash pytest -q", the reply so far); "" when finished or unknown. Untrusted. */
   progress: string;
+  /** The project this run belongs to (`proj_…`), when started or moved under one. */
+  projectId?: string;
 }
 
 const TASK_ID = /^dg_[0-9a-f]{8,32}$/;
+const PROJECT_ID = /^proj_[0-9a-f]{16}$/;
 const MODEL = /^[A-Za-z0-9][A-Za-z0-9_.:/@-]{0,79}$/;
 const NODE_ID = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const REMOTE_THREAD = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
@@ -110,6 +113,8 @@ export function parseDelegation(value: unknown): Delegation | null {
   const remote = text(row.remoteThreadId, 128);
   const elapsed = typeof row.elapsedMs === 'number' && Number.isFinite(row.elapsedMs) && row.elapsedMs >= 0 && !isOpen(status)
     ? Math.floor(row.elapsedMs) : undefined;
+  const projectIdText = text(row.projectId, 40);
+  const projectId = PROJECT_ID.test(projectIdText) ? projectIdText : undefined;
   return {
     taskId, title: text(row.title, 120), nodeId, nodeLabel: text(row.nodeLabel, 80) || nodeId,
     provider, model, effort: EFFORTS.includes(effortText) ? effortText : '', backend,
@@ -120,6 +125,7 @@ export function parseDelegation(value: unknown): Delegation | null {
     summary: text(row.summary, 1000),
     turn: typeof row.turn === 'number' && Number.isInteger(row.turn) && row.turn >= 1 && row.turn <= MAX_TURNS ? row.turn : 1,
     progress: isOpen(status) ? text(row.lastProgress ?? row.progress, 160) : '',
+    ...(projectId ? {projectId} : {}),
   };
 }
 
@@ -223,6 +229,7 @@ export function mergeDelegation(base: Delegation, next: Delegation | null | unde
       startedAtMs: next.startedAtMs > base.startedAtMs ? next.startedAtMs : base.finishedAtMs || next.startedAtMs || base.startedAtMs,
       finishedAtMs: next.finishedAtMs, ...(next.elapsedMs !== undefined ? {elapsedMs: next.elapsedMs} : {}),
       summary: next.summary, progress: next.progress,
+      ...(next.projectId ?? base.projectId ? {projectId: next.projectId ?? base.projectId} : {}),
     };
   }
   if (!isOpen(base.status) && isOpen(next.status)) return base;
@@ -236,6 +243,7 @@ export function mergeDelegation(base: Delegation, next: Delegation | null | unde
     ...(next.elapsedMs !== undefined ? {elapsedMs: next.elapsedMs} : base.elapsedMs !== undefined ? {elapsedMs: base.elapsedMs} : {}),
     summary: next.summary || base.summary, turn: base.turn,
     progress: isOpen(next.status) ? next.progress || base.progress : '',
+    ...(next.projectId ?? base.projectId ? {projectId: next.projectId ?? base.projectId} : {}),
   };
 }
 

@@ -76,15 +76,38 @@ function toolInput(raw: unknown): {summary: string; full: string} {
 
 const isWork = (block: RunBlock | undefined): block is WorkBlock => !!block && block.kind !== 'steer';
 
+export interface RecordedSteer {
+  turn: number;
+  text: string;
+  timestampMs: number;
+}
+
+export function parseRecordedSteers(raw: unknown): RecordedSteer[] {
+  if (!Array.isArray(raw)) return [];
+  const out: RecordedSteer[] = [];
+  for (const item of raw) {
+    const row = record(item);
+    const turn = typeof row.turn === 'number' && Number.isInteger(row.turn) && row.turn >= 2 ? row.turn : 0;
+    const text = str(row.text, 8000).trim();
+    if (!turn || !text) continue;
+    out.push({turn, text, timestampMs: millis(row.timestampMs ?? row.at)});
+  }
+  return out;
+}
+
 /**
  * `delegates` `events` rows (in seq order) as blocks. Text deltas in a row join into one block (the reply so far, a
  * result once its turn ends); a tool's result fills the block of its call; a new turn number starts with a steer
- * block (its text from the turn's own prompt event when the run reports one, else from [steers] sent from here).
+ * block (its text from the turn's own steer/prompt event or [recordedSteers] when the run reports them, else from
+ * [steers] sent from here).
  */
-export function blocksFromEvents(events: readonly unknown[], steers: readonly SteerBlock[] = [], open = false): TaskRunView {
+export function blocksFromEvents(events: readonly unknown[], steers: readonly SteerBlock[] = [], open = false,
+  recordedSteers: readonly RecordedSteer[] = []): TaskRunView {
   const blocks: RunBlock[] = [];
   let prompt = '', turn = 1;
   const pendingSteers = [...steers];
+  const byTurn = new Map<number, RecordedSteer>();
+  for (const item of recordedSteers) byTurn.set(item.turn, item);
   const close = () => {
     const last = blocks[blocks.length - 1];
     if (isWork(last) && last.status === 'running') last.status = 'done';
@@ -92,25 +115,34 @@ export function blocksFromEvents(events: readonly unknown[], steers: readonly St
   for (const raw of events) {
     const event = record(raw), data = record(event.data), kind = str(event.kind, 40);
     const seq = typeof event.seq === 'number' ? event.seq : blocks.length;
-    const at = millis(event.at);
+    const at = millis(event.at) || millis(data.timestampMs);
     const eventTurn = typeof event.turn === 'number' && event.turn > 0 ? Math.floor(event.turn) : turn;
     const said = str(data.prompt ?? data.text ?? data.message, 8000).trim();
-    if (kind === 'prompt' || kind === 'user_message' || kind === 'user') {
-      if (eventTurn <= 1 && !prompt) prompt = said;
+    if (kind === 'steer' || kind === 'prompt' || kind === 'user_message' || kind === 'user') {
+      if (kind !== 'steer' && eventTurn <= 1 && !prompt) prompt = said;
       else if (said) {
         close();
         const mine = pendingSteers.findIndex(steer => steer.text.trim() === said);
         if (mine >= 0) pendingSteers.splice(mine, 1);
-        blocks.push({kind: 'steer', id: `turn-${eventTurn}`, text: said, atMs: at});
+        const id = `turn-${eventTurn}`;
+        if (!blocks.some(block => block.kind === 'steer' && block.id === id)) {
+          blocks.push({kind: 'steer', id, text: said, atMs: at});
+        }
       }
       turn = Math.max(turn, eventTurn);
       continue;
     }
     if (eventTurn > turn) {
       close();
-      const already = blocks.some(block => block.kind === 'steer' && block.id === `turn-${eventTurn}`);
-      const sent = pendingSteers.shift();
-      if (!already) blocks.push({kind: 'steer', id: `turn-${eventTurn}`, text: sent?.text ?? '', atMs: sent?.atMs ?? at});
+      const id = `turn-${eventTurn}`;
+      const already = blocks.some(block => block.kind === 'steer' && block.id === id);
+      const recorded = byTurn.get(eventTurn);
+      if (recorded) {
+        const mine = pendingSteers.findIndex(steer => steer.text.trim() === recorded.text.trim());
+        if (mine >= 0) pendingSteers.splice(mine, 1);
+      }
+      const sent = recorded ? undefined : pendingSteers.shift();
+      if (!already) blocks.push({kind: 'steer', id, text: recorded?.text ?? sent?.text ?? '', atMs: recorded?.timestampMs || sent?.atMs || at});
       turn = eventTurn;
     }
     const last = blocks[blocks.length - 1];

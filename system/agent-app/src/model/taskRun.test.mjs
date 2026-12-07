@@ -112,6 +112,34 @@ test('the run feed: a delegated run reads its events, a steer shows at once and 
   stop();
 });
 
+test('the run feed: reads top-level prompt, steer events and recorded steers from RemoteDelegateManager events', async () => {
+  const fake = {
+    delegates: async operation => {
+      if (operation === 'events') return {
+        prompt: 'Audit the checkout service',
+        steers: [{kind: 'steer', turn: 2, text: 'Focus on retries only', timestampMs: 1_765_000_005_000}],
+        events: [
+          ev(1, 'tool_call', {name: 'Read', input: {file_path: 'checkout.ts'}}, 1),
+          ev(2, 'done', {status: 'completed', summary: 'Checked checkout.ts'}, 1),
+          {seq: 3, turn: 2, kind: 'steer', local: true, data: {text: 'Focus on retries only', timestampMs: 1_765_000_005_000}, at: 1_765_000_005_000},
+          ev(3, 'tool_call', {name: 'Grep', input: {pattern: 'retry'}}, 2),
+        ],
+        nextSeq: 3, card: {taskId: 'dg_00000002abcdef', status: 'running', startedAtMs: 1},
+      };
+      return {accepted: true};
+    },
+    readSession: async () => ({}), steerThread: async () => ({}), interruptThread: async () => ({}), readTranscript: async () => ({messages: []}),
+  };
+  const feed = new TaskRunFeed({id: 'dg_00000002abcdef', origin: 'remote', title: 'Audit', prompt: '', status: 'running', startedAtMs: 1, endedAtMs: 0,
+    taskId: 'dg_00000002abcdef'}, fake, {t: taskTraceTextFor('en'), translate: key => key}, {schedule: () => 1, cancel() {}});
+  const stop = feed.start();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(feed.snapshot().view.prompt, 'Audit the checkout service');
+  assert.deepEqual(feed.snapshot().view.blocks.map(b => b.kind), ['search', 'result', 'steer', 'search']);
+  assert.equal(feed.snapshot().view.blocks[2].text, 'Focus on retries only');
+  stop();
+});
+
 test('the run feed: a phone Task steers its own conversation (steer while it runs)', async () => {
   const steered = [];
   const feed = new TaskRunFeed({id: 't', origin: 'phone', title: 'Trip', prompt: '', status: 'running', startedAtMs: 1, endedAtMs: 0, threadId: 't'}, {
