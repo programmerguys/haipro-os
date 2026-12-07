@@ -9,7 +9,7 @@
  *
  * The gateway contract (action `delegates`, which forwards `operation` and `args` to the task service):
  *   - `sessions_list` `{limit}` → `{sessions: [{nodeId, nodeLabel?, originSource|provider, sessionId, title,
- *     preview?, updatedAtMs|updatedAt, adopted?, adoptedTaskId?, cwd?, model?}], errors?}`
+ *     preview?, updatedAtMs|updatedAt, adopted?, adoptedTaskId?, cwd?, projectId?, model?}], errors?}`
  *   - `sessions_read` `{nodeId, source, sessionId, limit}` → `{title?, messages: [{seq, role, text, timestampMs|at?}], hasMore?}`
  *   - `adopt` `{nodeId, source, sourceSessionId, prompt}` → `{taskId, card?, alreadyAdopted?}`: the first message rides
  *     along and starts the HaiPro run (unless `alreadyAdopted`, in which case the caller sends it with `send`).
@@ -38,6 +38,10 @@ export interface ExternalSession {
   /** The HaiPro Task it became, once adopted. */
   taskId: string;
   model: string;
+  /** The working directory the conversation ran in on that computer, when the scan knows it (raw, as listed). */
+  cwd?: string;
+  /** The HaiPro Project the computer already filed it under, when it says so. */
+  projectId?: string;
 }
 
 export type MessageRole = 'user' | 'assistant' | 'other';
@@ -72,9 +76,11 @@ export function parseExternalSession(value: unknown): ExternalSession | null {
   if (!NODE_ID.test(nodeId) || !source || !SESSION_ID.test(sessionId)) return null;
   const taskId = clean(row.adoptedTaskId ?? row.taskId, 40);
   const adopted = row.adopted === true || TASK_ID.test(taskId);
+  const cwd = clean(row.cwd, 1024), projectId = clean(row.projectId, 80);
   return {key: sessionKey(nodeId, source, sessionId), nodeId, nodeLabel: clean(row.nodeLabel, 80) || nodeId, source, sessionId,
     title: clean(row.title, 200), preview: clean(row.preview, 300), updatedAtMs: ms(row.updatedAtMs ?? row.updatedAt),
-    adopted, taskId: TASK_ID.test(taskId) ? taskId : '', model: clean(row.model, 80)};
+    adopted, taskId: TASK_ID.test(taskId) ? taskId : '', model: clean(row.model, 80),
+    ...(cwd ? {cwd} : {}), ...(projectId ? {projectId} : {})};
 }
 
 /** `sessions_list`'s answer: its rows (one per key, archived ones left out). */
