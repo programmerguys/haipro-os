@@ -236,7 +236,10 @@ export function retainSessionBlocks(next: SessionView, prior: SessionView | null
       && was.startedAtMs === now.startedAtMs && was.durationMs === now.durationMs;
     // The same thinking keeps its object, so a reply whose only change is its text never re-renders it.
     if (sameThinking && was) block.thinking = was;
-    return sameThinking && previous.text === block.text && previous.active === block.active && previous.status === block.status
+    const sameNotes = (previous.notes?.length ?? 0) === (block.notes?.length ?? 0)
+      && (block.notes ?? []).every((note, i) => previous.notes?.[i].id === note.id && previous.notes[i].text === note.text && previous.notes[i].after === note.after);
+    return sameThinking && sameNotes && previous.startedAtMs === block.startedAtMs && previous.completedAtMs === block.completedAtMs
+      && previous.text === block.text && previous.active === block.active && previous.status === block.status
       && previous.parts.length === block.parts.length && block.parts.every((part, i) => part === previous.parts[i])
       && sameActivity && previous.attachments.length === block.attachments.length
       && block.attachments.every((attachment, i) => attachment === previous.attachments[i]) ? previous : block;

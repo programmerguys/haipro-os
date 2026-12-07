@@ -4,6 +4,10 @@
  * Plugins, then the Tasks with their own New task button, and a search field along the bottom.
  * It holds no chat state; the host passes the threads, the main conversation's state and the
  * actions, and slides it in and out.
+ *
+ * With computers connected the Tasks also list their delegated runs, newest first among this phone's own, under a
+ * one-line legend that numbers each computer (`🖥① Mac mini`, `💻② Air`) and filters the list on a tap; each row
+ * carries the same glyph and number (chat/TaskDevices). Without computers the list is exactly this phone's Tasks.
  */
 import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {BackHandler, FlatList, Keyboard, Pressable, StyleSheet, Text, TextInput, View} from 'react-native';
@@ -21,6 +25,12 @@ import {taskStatusLabel} from './TaskStrip';
 import {partitionThreads} from '../model/singleChat';
 import type {TaskBoard, TaskStatus} from '../model/taskStatus';
 import {containsChinese} from '../theme';
+import {
+  effectiveFilter, filterTaskEntries, mergeTaskEntries, remoteMatches, toggleDeviceFilter, type Computer, type DeviceFilter, type TaskEntry,
+} from '../model/computers';
+import type {Delegation} from '../model/delegation';
+import {ComputerLegend, RemoteTaskRow} from './TaskDevices';
+import {DeviceIcon} from './TaskGlyphs';
 
 type Language = 'en' | 'zh';
 
@@ -32,12 +42,20 @@ export type ChatSidebarActions = {
   openPanels: () => void;
   openPlugins: () => void;
   close: () => void;
+  /** Opens a computer's delegated run (its taskId); absent where the host has no remote Task page. */
+  openRemoteTask?: (taskId: string) => void;
 };
+
+/** The computers' delegated runs and their numbered roster, as the host last read them. */
+export interface SidebarRemote {
+  delegations: readonly Delegation[];
+  roster: readonly Computer[];
+}
 
 /** The search field: 48 dp, 16 dp above the gesture bar (or the keyboard). */
 const SEARCH_HEIGHT = 48;
 
-export function ChatSidebar({language, threads, threadId, primaryThreadId = '', isMainChat = false, mainState = 'idle', mainMood, mainLine = '', taskStates, historyError = '', insets, imeBottom, actions}: {
+export function ChatSidebar({language, threads, threadId, primaryThreadId = '', isMainChat = false, mainState = 'idle', mainMood, mainLine = '', taskStates, historyError = '', remote, insets, imeBottom, actions}: {
   language: Language; threads: readonly TakuHomeThread[]; threadId: string; primaryThreadId?: string; isMainChat?: boolean;
   /** What the main conversation is doing, shown by Taku Bot's badge. */
   mainState?: TakuBotState;
@@ -46,6 +64,8 @@ export function ChatSidebar({language, threads, threadId, primaryThreadId = '', 
   /** TAKU's first-person line as the title row's bubble says it, '' when it has none. */
   mainLine?: string;
   taskStates?: TaskBoard['states']; historyError?: string;
+  /** Connected computers' runs; their absence (or a failed read) leaves the phone's own list as it was. */
+  remote?: SidebarRemote;
   insets: {top: number; bottom: number}; imeBottom: number; actions: ChatSidebarActions;
 }) {
   const t = chatText(language);
@@ -64,6 +84,17 @@ export function ChatSidebar({language, threads, threadId, primaryThreadId = '', 
   const singleChat = Boolean(actions.openMainChat);
   const listThreads = useMemo(() => singleChat ? partitionThreads(threads, primaryThreadId).taskThreads : threads, [singleChat, threads, primaryThreadId]);
   const chats = useMemo(() => matchingChats(listThreads, query), [listThreads, query]);
+  const roster = useMemo(() => singleChat ? remote?.roster ?? [] : [], [singleChat, remote]);
+  const runs = useMemo(() => singleChat && roster.length ? remote?.delegations ?? [] : [], [singleChat, roster, remote]);
+  const [chosenFilter, setFilter] = useState<DeviceFilter>('all');
+  const filter = effectiveFilter(chosenFilter, roster);
+  const entries = useMemo(() => {
+    if (searching) {
+      return mergeTaskEntries(chats, runs.filter(run => remoteMatches(run, query)), roster, now);
+    }
+    return filterTaskEntries(mergeTaskEntries(listThreads, runs, roster, now), filter);
+  }, [searching, chats, runs, query, roster, now, listThreads, filter]);
+  const devices = roster.length > 0;
   const headerBottom = insets.top + chatMetrics.header;
   const top = searching ? insets.top + 16 : headerBottom;
   const fieldBottom = searching ? imeBottom + 16 : insets.bottom + 16;
@@ -98,12 +129,15 @@ export function ChatSidebar({language, threads, threadId, primaryThreadId = '', 
         <ChromeIcon name="newTask" size={18}/>
       </Pressable>}
     </View>
+    {devices && !searching && <View style={styles.legendRow}>
+      <ComputerLegend roster={roster} filter={filter} onFilter={next => setFilter(toggleDeviceFilter(filter, next))} language={language}/>
+    </View>}
   </View>;
   return <View style={styles.root} onLayout={event => setHeight(event.nativeEvent.layout.height)}>
     {/* The list blurs and fades progressively under the title row and the search field. */}
     <EdgeBlur style={StyleSheet.absoluteFill} topSharp={top + 8} topFull={0}
       bottomSharp={height > 0 ? height - bottomSpace - 24 : -1} bottomFull={height} sigma={chatBlur.edgeSigma} fade>
-      <FlatList testID={searching ? 'sidebar-search-results' : 'chat-sidebar'} data={searching ? chats : listThreads} keyExtractor={thread => thread.id}
+      <FlatList<TaskEntry<TakuHomeThread>> testID={searching ? 'sidebar-search-results' : 'chat-sidebar'} data={entries} keyExtractor={entry => entry.id}
         removeClippedSubviews={false} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" extraData={taskStates}
         // Android flashes a scrollbar when the list appears; at the sidebar's edge the top blur would
         // smear it across the chat as it slides in (a light band, then a fading line at the right edge).
@@ -111,8 +145,11 @@ export function ChatSidebar({language, threads, threadId, primaryThreadId = '', 
         contentContainerStyle={[styles.list, {paddingTop: top, paddingBottom: bottomSpace + 24}]}
         ListHeaderComponent={header}
         ListEmptyComponent={empty}
-        renderItem={({item}) => <TaskRow thread={item} language={language} current={item.id === threadId} now={now}
-          status={taskStates?.[item.id]?.status} onPress={() => actions.openThread(item.id)}/>}/>
+        renderItem={({item}) => item.kind === 'remote'
+          ? <RemoteTaskRow delegation={item.delegation} computer={item.computer} language={language} now={now}
+            onPress={() => actions.openRemoteTask?.(item.delegation.taskId)}/>
+          : <TaskRow thread={item.thread} language={language} current={item.id === threadId} now={now} onThisPhone={devices}
+            status={taskStates?.[item.id]?.status} onPress={() => actions.openThread(item.id)}/>}/>
     </EdgeBlur>
     {!searching && <View style={[styles.header, {paddingTop: insets.top, height: headerBottom}]} pointerEvents="box-none">
       <RoundButton icon="sidebarSettings" iconSize={18} label={t('settings')} testID="sidebar-settings" onPress={actions.openSettings}/>
@@ -146,7 +183,9 @@ function NavRow({icon, label, onPress, testID}: {icon: ChromeIconName; label: st
  * user's latest message, with an orange dot while a reply is unread. A Task that needs the user
  * or is at work shows that status in place of the time.
  */
-function TaskRow({thread, language, current, now, status, onPress}: {thread: TakuHomeThread; language: Language; current: boolean; now: number; status?: TaskStatus; onPress: () => void}) {
+function TaskRow({thread, language, current, now, status, onThisPhone = false, onPress}: {thread: TakuHomeThread; language: Language; current: boolean; now: number; status?: TaskStatus;
+  /** Computers are listed too, so this phone's Task carries a light phone glyph to tell it apart. */
+  onThisPhone?: boolean; onPress: () => void}) {
   const t = chatText(language);
   const title = thread.title || thread.preview || t('newTask');
   const request = latestRequest(thread);
@@ -156,7 +195,8 @@ function TaskRow({thread, language, current, now, status, onPress}: {thread: Tak
   const label = [title, badge?.text ?? time, request !== title ? request : '', unread ? t('unread') : ''].filter(Boolean).join(', ');
   return <Pressable accessibilityRole="button" accessibilityState={{selected: current}} accessibilityLabel={label} onPress={onPress}
     style={({pressed}) => [styles.task, current && styles.current, pressed && styles.pressed]}>
-    <View style={styles.taskLine}>
+    <View style={[styles.taskLine, onThisPhone && styles.taskLineDevice]}>
+      {onThisPhone && <View testID={`local-badge-${thread.id}`}><DeviceIcon kind="phone" size={15} color={chatColors.textPlaceholder}/></View>}
       <Text numberOfLines={1} style={[chatType.bodyLg(containsChinese(title)), styles.primary, styles.grow]}>{title}</Text>
       {badge ? <Text numberOfLines={1} style={[chatType.bodySm(language === 'zh'), {color: badge.color}]}>{badge.text}</Text>
         : !!time && <Text numberOfLines={1} style={[chatType.bodySm(language === 'zh'), styles.time]}>{time}</Text>}
@@ -179,6 +219,8 @@ const styles = themedStyles(() => StyleSheet.create({
   sectionHead: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 8, minHeight: 20},
   task: {paddingHorizontal: 8, paddingVertical: 12, borderRadius: 8, gap: 4},
   taskLine: {flexDirection: 'row', alignItems: 'center', gap: 12},
+  taskLineDevice: {gap: 8},
+  legendRow: {marginTop: -12},
   requestLine: {flexDirection: 'row', alignItems: 'center', gap: 16},
   time: {color: chatColors.placeholder},
   current: {backgroundColor: chatColors.selection},

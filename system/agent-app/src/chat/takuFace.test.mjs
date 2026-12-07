@@ -38,6 +38,9 @@ const mocks = new Map([
   ['./ChatOverlays', stub(['RoundButton'])],
   ['./TakuBotAvatar', stub(['TakuBotAvatar'])],
   ['./TaskStrip', moduleUrl(`export const taskStatusLabel = (status) => ({text: status, color: '#000'});`)],
+  // The computers' legend and rows (TaskSidebar.test.mjs covers them); this file reads the header.
+  ['./TaskDevices', stub(['ComputerLegend', 'RemoteTaskRow'])],
+  ['./TaskGlyphs', stub(['DeviceIcon'])],
 ]);
 const root = new URL('../', import.meta.url).href;
 registerHooks({

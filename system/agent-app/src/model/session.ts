@@ -62,6 +62,21 @@ export interface MessageBlock {
    * The block then carries no text, because the task service's wake text is not something the user wrote.
    */
   eventWake?: WakeFrame;
+  /**
+   * A reply's progress messages ("Checking the logs now."), which the main conversation never shows
+   * (BUG-0061) but a Task's process trace does, each with the number of tool calls before it so the
+   * trace keeps their order. Absent when the reply wrote none.
+   */
+  notes?: ProgressNote[];
+  /** When the turn began and ended (device clock, ms), when the runtime reported it; absent otherwise. */
+  startedAtMs?: number;
+  completedAtMs?: number;
+}
+export interface ProgressNote {
+  id: string;
+  text: string;
+  /** How many of the reply's activities came before this message. */
+  after: number;
 }
 /** A quoted earlier item as a sent message carries it: what it was, its title and its text. */
 export interface MessageQuote {
@@ -209,6 +224,8 @@ function activity(item: Json, turnId: string, outputs: Json, index: number): Act
   const details: string[] = [];
   // A phone tool's JSON answer is for the agent; the activity list keeps only its human message (BUG-0033).
   const output = (text: string) => phone ? phoneToolResultText(text) : text;
+  // A web search names its query first, so a Task's trace can say what was searched.
+  if (type === 'webSearch' && typeof item.query === 'string' && item.query.trim()) details.push(item.query.trim());
   for (const value of [item.command, item.aggregatedOutput || outputs[string(item.id)]]) if (typeof value === 'string' && value) details.push(output(value));
   if (type === 'agentMessage') details.push(string(item.text));
   for (const block of list(item.contentItems)) { const b = record(block); if (b.type === 'inputText') details.push(output(string(b.text))); }
@@ -324,6 +341,7 @@ export function projectSession(value: unknown): SessionView {
   const activeTurnId = string(native.activeTurnId);
   for (const [turnIndex, raw] of turns.entries()) {
     const turn = record(raw), turnId = label(turn.id) || `turn-${turnIndex}`, status = itemStatus(turn);
+    const turnStarted = millis(turn.startedAtMs) || millis(turn.startedAt), turnCompleted = millis(turn.completedAtMs) || millis(turn.completedAt);
     const active = status === 'running' || turnId === activeTurnId;
     const replies = record(turn.mainReplies), shownReplies = new Set<string>();
     let segment: Json[] = [], thoughts: Json[] = [], thoughtLast = false, anchor = 'start';
@@ -337,7 +355,7 @@ export function projectSession(value: unknown): SessionView {
       // calls only feed the live work status while the turn runs.
       // A card is part of the answer, so text before it is not demoted to progress.
       const lastTool = segment.reduce((last, item, i) => toolTypes.has(string(item.type)) && !isStateCardItem(item) ? i : last, -1);
-      const parts: MessagePart[] = [], activities: Activity[] = [];
+      const parts: MessagePart[] = [], activities: Activity[] = [], notes: ProgressNote[] = [];
       let lastProgress: {item: Json; index: number} | null = null;
       segment.forEach((item, i) => {
         const type = string(item.type);
@@ -373,7 +391,11 @@ export function projectSession(value: unknown): SessionView {
         if (card) parts.push({id: `${turnId}/${label(item.id) || `part-${i}`}`, text: '', active: false,
           card: {kind: 'matter', request: card, sourceId: `${turnId}/${label(item.id) || `part-${i}`}`}});
         else if (toolTypes.has(type)) activities.push(activity(item, turnId, outputs, i));
-        else if (progress) lastProgress = {item, index: i};
+        else if (progress) {
+          lastProgress = {item, index: i};
+          const text = string(item.text).trim();
+          if (text) notes.push({id: `${turnId}/${label(item.id) || `part-${i}`}`, text, after: activities.length});
+        }
         else if (type === 'agentMessage' || type === 'plan') {
           const statusOfItem = itemStatus(item);
           // Only the newest item can still be streaming; a message followed by a tool is finished.
@@ -390,12 +412,20 @@ export function projectSession(value: unknown): SessionView {
       if (lastProgress && !(tail && active) && !parts.length) {
         const {item, index} = lastProgress as {item: Json; index: number};
         const text = string(item.text);
-        if (text) parts.push({id: `${turnId}/${label(item.id) || `part-${index}`}`, text, active: false});
+        if (text) {
+          const id = `${turnId}/${label(item.id) || `part-${index}`}`;
+          parts.push({id, text, active: false});
+          // The message became the reply, so the trace does not repeat it.
+          const shown = notes.findIndex(note => note.id === id);
+          if (shown >= 0) notes.splice(shown, 1);
+        }
       }
       const primary = parts.find(part => part.card?.kind === 'primary')?.card;
       if (parts.length || activities.length || thinking || finalState) blocks.push({id: primary?.kind === 'primary' ? `${turnId}/reply-anchor/${primary.reply.provenance.anchorOrdinal}` : `${turnId}/after/${anchor}`,
         turnId, role: 'assistant', text: parts.map(part => part.text).filter(Boolean).join('\n\n'), parts, attachments: [], activity: activities,
-        ...(thinking ? {thinking} : {}), status, active: tail && active});
+        ...(thinking ? {thinking} : {}), status, active: tail && active,
+        ...(notes.length ? {notes} : {}), ...(turnStarted ? {startedAtMs: turnStarted} : {}),
+        ...(turnCompleted && !(tail && active) ? {completedAtMs: turnCompleted} : {})});
       segment = []; thoughts = []; thoughtLast = false;
     };
     list(turn.items).forEach((rawItem, itemIndex) => {
