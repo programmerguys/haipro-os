@@ -65,6 +65,8 @@ public final class HaiproSessionsTest {
         final Map<String, JSONObject> readExtra = new HashMap<>();
         final List<JSONObject> requests = new ArrayList<>();
         boolean tamper, mismatch, offline;
+        /** A bridge from before maxResponseBytes: refuses unknown fields, clips at maxCharsPerMessage (80-8000, default 1200). */
+        boolean legacy;
 
         FakeMac(String id, String secret) { this.id = id; this.secret = secret.getBytes(StandardCharsets.UTF_8); }
 
@@ -87,6 +89,8 @@ public final class HaiproSessionsTest {
                     result = new JSONObject().put("sessions", rows);
                 }
                 case "sessions.read" -> {
+                    if (legacy && (input.has("maxResponseBytes") || input.optInt("maxCharsPerMessage", 1200) < 80 || input.optInt("maxCharsPerMessage", 1200) > 8000))
+                        return new RemoteNodeBridge.Response(400, "{\"error\":\"INPUT_INVALID\"}");
                     JSONArray all = messages.get(input.getString("provider") + "/" + input.getString("sessionId"));
                     if (all == null) return new RemoteNodeBridge.Response(404, "{\"error\":\"SESSION_NOT_FOUND\"}");
                     int before = input.optInt("beforeSeq", Integer.MAX_VALUE), limit = input.getInt("limit");
@@ -94,7 +98,13 @@ public final class HaiproSessionsTest {
                     int end = 0;
                     for (int i = 0; i < all.length(); i++) if (all.getJSONObject(i).optInt("seq", 0) < before) end = i + 1;
                     int start = Math.max(0, end - limit);
-                    for (int i = start; i < end; i++) page.put(all.getJSONObject(i));
+                    for (int i = start; i < end; i++) {
+                        JSONObject one = new JSONObject(all.getJSONObject(i).toString());
+                        int cap = input.optInt("maxCharsPerMessage", legacy ? 1200 : 0);
+                        String text = one.optString("text");
+                        if (cap > 0 && text.length() > cap) one.put("text", text.substring(0, cap - 1) + "…").put("truncated", true).put("chars", text.length());
+                        page.put(one);
+                    }
                     result = new JSONObject().put("title", "Remote " + input.getString("sessionId")).put("messages", page).put("hasMore", start > 0);
                     JSONObject extra = readExtra.get(input.getString("provider") + "/" + input.getString("sessionId"));
                     for (String key : extra == null ? java.util.Set.<String>of() : extra.keySet()) result.put(key, extra.get(key));
@@ -329,8 +339,8 @@ public final class HaiproSessionsTest {
         check(m2.getString("role").equals("assistant") && m2.getString("text").startsWith("The Riverside Inn"), "Commentary, reasoning and tool calls are skipped");
         check(!read.toString().contains("secret chain") && !read.toString().contains("curl internal") && !read.toString().contains("search the map"), "No noise leaks");
         JSONObject long1 = messages.getJSONObject(3);
-        check(long1.getBoolean("truncated") && long1.getString("text").length() == SessionDirectory.DEFAULT_MESSAGE_CHARS && long1.getString("text").endsWith("…")
-                && long1.getInt("chars") > 3000 && read.getBoolean("truncated"), "Default per-message cap protects the context");
+        check(!long1.has("truncated") && long1.getString("text").length() == long1.getInt("chars") && long1.getInt("chars") > 3000
+                && !read.has("truncated"), "By default a long message comes back whole");
         check(read.getString("title").equals("Trip planning") && read.getString("scope").equals("local") && !read.getBoolean("hasMore")
                 && read.getBoolean("readOnly") && !read.getBoolean("archived"), "Header fields");
 
@@ -345,14 +355,30 @@ public final class HaiproSessionsTest {
         check(oldest.getJSONArray("messages").length() == 4 && !oldest.getBoolean("hasMore") && !oldest.has("nextBeforeSeq")
                 && oldest.getJSONArray("messages").getJSONObject(3).getString("text").length() == 80, "Last page and a tighter cap");
 
-        // The total budget: 50 messages of 8000 characters would flood the context; older ones wait for the next page.
+        // No character caps any more: one 60,000-character report and 50 messages of 9000 (450,000 in all) come back whole.
         List<JSONObject> big = new ArrayList<>();
-        for (int i = 1; i <= 50; i++) big.add(new JSONObject().put("seq", i).put("role", "user").put("text", "y".repeat(9000)));
-        JSONObject page = SessionDirectory.page(big, 50, 0, SessionDirectory.MAX_MESSAGE_CHARS);
+        for (int i = 1; i <= 50; i++) big.add(new JSONObject().put("seq", i).put("role", "user").put("text", String.valueOf((char) ('a' + i % 26)).repeat(9000)));
+        JSONObject page = SessionDirectory.page(big, 50, 0, SessionDirectory.FULL_MESSAGES);
         int total = 0;
         for (int i = 0; i < page.getJSONArray("messages").length(); i++) total += page.getJSONArray("messages").getJSONObject(i).getString("text").length();
-        check(total <= SessionDirectory.MAX_TOTAL_CHARS && page.getBoolean("hasMore") && page.getJSONArray("messages").length() == 3
-                && page.getInt("nextBeforeSeq") == 48, "The whole page stays within the character budget");
+        check(total == 50 * 9000 && total > 24_000 && !page.getBoolean("hasMore") && !page.has("truncated")
+                && page.getJSONArray("messages").getJSONObject(49).getString("text").equals(big.get(49).getString("text")), "Many long messages, all whole: " + total);
+        JSONObject skim = SessionDirectory.page(big, 50, 0, 20_000);
+        check(!skim.has("truncated") && skim.getJSONArray("messages").length() == 50, "A cap above every message clips nothing");
+        JSONObject clipped = SessionDirectory.page(big, 50, 0, 9);
+        check(clipped.getBoolean("truncated") && clipped.getJSONArray("messages").getJSONObject(0).getString("text").length() == 9
+                && clipped.getJSONArray("messages").getJSONObject(0).getInt("chars") == 9000, "An explicit cap still clips");
+        // The byte budget only pages: older messages wait for the next page, whole.
+        JSONObject paged = SessionDirectory.page(big, 50, 0, 0, 30_000);
+        check(paged.getBoolean("hasMore") && paged.getJSONArray("messages").length() == 3 && paged.getInt("nextBeforeSeq") == 48 && !paged.has("truncated"),
+                "Past the page budget older messages wait, never cut: " + paged.getJSONArray("messages").length());
+        // A single message larger than a whole page is the one thing cut (the memory-bomb floor), and says so.
+        List<JSONObject> bomb = List.of(new JSONObject().put("seq", 1).put("role", "assistant").put("text", "报告".repeat(40_000)));
+        JSONObject floor = SessionDirectory.page(bomb, 50, 0, 0, 100_000);
+        JSONObject cut = floor.getJSONArray("messages").getJSONObject(0);
+        check(cut.getBoolean("truncated") && cut.getInt("chars") == 80_000 && cut.getString("text").endsWith("…")
+                && cut.toString().getBytes(StandardCharsets.UTF_8).length <= 100_000 && cut.getString("text").length() > 30_000, "Oversized single message floor: " + cut.getString("text").length());
+        check(SessionDirectory.MAX_PAGE_BYTES + 200_000 < 6_000_000, "A full page fits the app's native socket answer");
         String emoji = "a".repeat(98) + "😀" + "b";
         check(!Character.isHighSurrogate(SessionDirectory.clip(emoji, 100).text.charAt(SessionDirectory.clip(emoji, 100).text.length() - 2)), "No split surrogate");
 
@@ -379,8 +405,11 @@ public final class HaiproSessionsTest {
         rejects("SESSIONS_NODE_INVALID", () -> call(control, "sessions/list", new JSONObject().put("nodeId", "Mac Mini")));
         rejects("SESSIONS_PROVIDER_INVALID", () -> call(control, "sessions/list", new JSONObject().put("provider", "--exec")));
         rejects("SESSIONS_BEFORE_INVALID", () -> call(control, "sessions/read", new JSONObject().put("sessionId", A).put("beforeSeq", 0)));
-        rejects("SESSIONS_CHARS_INVALID", () -> call(control, "sessions/read", new JSONObject().put("sessionId", A).put("maxCharsPerMessage", 10)));
-        rejects("SESSIONS_CHARS_INVALID", () -> call(control, "sessions/read", new JSONObject().put("sessionId", A).put("maxCharsPerMessage", 9000)));
+        rejects("SESSIONS_CHARS_INVALID", () -> call(control, "sessions/read", new JSONObject().put("sessionId", A).put("maxCharsPerMessage", -1)));
+        rejects("SESSIONS_CHARS_INVALID", () -> call(control, "sessions/read", new JSONObject().put("sessionId", A).put("maxCharsPerMessage", "9000")));
+        check(call(control, "sessions/read", new JSONObject().put("sessionId", A).put("maxCharsPerMessage", 9000)).getJSONArray("messages").length() > 0
+                && call(control, "sessions/read", new JSONObject().put("sessionId", A).put("maxCharsPerMessage", 0)).getJSONArray("messages").length() > 0,
+                "maxCharsPerMessage above 8000 and 0 (whole) are accepted");
         rejects("SESSIONS_ID_INVALID", () -> call(control, "sessions/read", new JSONObject()));
     }
 
@@ -440,11 +469,40 @@ public final class HaiproSessionsTest {
         JSONObject read = call(control, "sessions/read", new JSONObject().put("scope", "remote").put("provider", "codex").put("sessionId", "019a-mini-1").put("limit", 5));
         JSONArray messages = read.getJSONArray("messages");
         check(mini.requests.size() == before + 1 && mini.requests.get(before).getString("task").equals("sessions.read")
-                && mini.requests.get(before).getJSONObject("input").getInt("maxCharsPerMessage") == SessionDirectory.DEFAULT_MESSAGE_CHARS,
-                "sessions.read goes to the default Mac with the per-message cap");
+                && !mini.requests.get(before).getJSONObject("input").has("maxCharsPerMessage")
+                && mini.requests.get(before).getJSONObject("input").getInt("maxResponseBytes") == SessionDirectory.REMOTE_READ_BYTES,
+                "sessions.read goes to the default Mac asking for whole messages and naming the answer size it accepts");
         check(messages.length() == 5 && messages.getJSONObject(4).getInt("seq") == 31 && messages.getJSONObject(4).getString("role").equals("other")
-                && messages.getJSONObject(4).getString("text").length() == SessionDirectory.DEFAULT_MESSAGE_CHARS && messages.getJSONObject(4).getBoolean("truncated"),
-                "Unknown roles become other; remote text is clipped again on the phone");
+                && messages.getJSONObject(4).getString("text").length() == 5000 && !messages.getJSONObject(4).has("truncated"),
+                "Unknown roles become other; remote text is not clipped");
+        JSONObject skimmed = call(control, "sessions/read", new JSONObject().put("scope", "remote").put("provider", "codex").put("sessionId", "019a-mini-1")
+                .put("limit", 1).put("maxCharsPerMessage", 120));
+        check(mini.requests.get(mini.requests.size() - 1).getJSONObject("input").getInt("maxCharsPerMessage") == 120
+                && skimmed.getJSONArray("messages").getJSONObject(0).getString("text").length() == 120 && skimmed.getJSONArray("messages").getJSONObject(0).getBoolean("truncated")
+                && skimmed.getJSONArray("messages").getJSONObject(0).getInt("chars") == 5000, "An explicit cap reaches the Mac and the phone");
+
+        // A long research report and a long code answer (50,000 and 120,000 characters, 300 KB+ of UTF-8) come back whole.
+        JSONArray reports = new JSONArray()
+                .put(new JSONObject().put("seq", 1).put("role", "user").put("text", "写一份完整的调研报告"))
+                .put(new JSONObject().put("seq", 2).put("role", "assistant").put("text", "调研结论：".repeat(10_000)))
+                .put(new JSONObject().put("seq", 3).put("role", "assistant").put("text", "fun main() { println(\"x\") }\n".repeat(4_000)));
+        mini.messages.put("claude/sess_long", reports);
+        JSONObject whole = call(control, "sessions/read", new JSONObject().put("scope", "remote").put("provider", "claude").put("sessionId", "sess_long"));
+        JSONArray wholeMessages = whole.getJSONArray("messages");
+        check(wholeMessages.length() == 3 && wholeMessages.getJSONObject(1).getString("text").equals(reports.getJSONObject(1).getString("text"))
+                && wholeMessages.getJSONObject(2).getString("text").equals(reports.getJSONObject(2).getString("text"))
+                && !whole.has("truncated") && whole.toString().getBytes(StandardCharsets.UTF_8).length > 250_000, "Long remote messages are not cut");
+
+        // A Mac bridge from before maxResponseBytes refuses the field: the phone asks again the old way, and says what was cut.
+        mini.legacy = true;
+        int legacyBefore = mini.requests.size();
+        JSONObject legacyRead = call(control, "sessions/read", new JSONObject().put("scope", "remote").put("provider", "claude").put("sessionId", "sess_long"));
+        JSONObject legacyReport = legacyRead.getJSONArray("messages").getJSONObject(1);
+        check(mini.requests.size() == legacyBefore + 2 && !mini.requests.get(legacyBefore + 1).getJSONObject("input").has("maxResponseBytes")
+                && mini.requests.get(legacyBefore + 1).getJSONObject("input").getInt("maxCharsPerMessage") == SessionDirectory.LEGACY_MAX_MESSAGE_CHARS
+                && legacyReport.getBoolean("truncated") && legacyReport.getInt("chars") == 50_000 && legacyReport.getString("text").length() == 8000
+                && legacyRead.getBoolean("truncated"), "Legacy bridge fallback: " + legacyReport.optInt("chars"));
+        mini.legacy = false;
         check(read.getBoolean("hasMore") && read.getInt("nextBeforeSeq") == 27 && read.getString("title").equals("Remote 019a-mini-1")
                 && read.getString("nodeId").equals("mac-mini") && read.getBoolean("untrusted") && messages.getJSONObject(0).getLong("at") == (T + 27) * 1000,
                 "Remote paging cursor and header");

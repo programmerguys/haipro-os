@@ -96,7 +96,11 @@ class SessionsBase(unittest.TestCase):
                     {"sessionId": "019a-old", "title": "Archived trip", "updatedAt": now - 9000, "archived": True},
                     "not an object",
                 ],
-                "messages": {"019a-one": codex_messages, "cjk": [{"seq": i, "role": "assistant", "text": "会话内容" * 1500} for i in range(1, 51)]},
+                "messages": {"019a-one": codex_messages, "cjk": [{"seq": i, "role": "assistant", "text": "会话内容" * 1500} for i in range(1, 51)],
+                             # A long research report (60,000 characters) and a long code answer (30,000), plus the ask.
+                             "long": [{"seq": 1, "role": "user", "text": "写一份完整的调研报告并附上代码"},
+                                      {"seq": 2, "role": "assistant", "text": "调研结论与证据。" * 7500},
+                                      {"seq": 3, "role": "assistant", "text": "def main():\n    print('x')\n" * 1000}]},
             },
             "claude_cli.py": {
                 "sessions": [{"id": "sess_a", "title": "Trip photos", "updatedAt": now - 3000, "preview": "album"},
@@ -265,15 +269,15 @@ class ListTests(SessionsBase):
 
 
 class ReadTests(SessionsBase):
-    def test_read_pages_clips_and_normalizes(self):
+    def test_read_pages_and_normalizes_whole_messages(self):
         status, result, _ = self.dispatch(self.node(), "sessions.read", {"provider": "codex", "sessionId": "019a-one", "limit": 5},
                                           "rt_000000000000000000000020")
         self.assertEqual(status, 200)
         messages = result["messages"]
         self.assertEqual([m["seq"] for m in messages], [27, 28, 29, 30, 31])
         self.assertEqual(messages[-1]["role"], "other")
-        self.assertEqual(len(messages[-1]["text"]), 1200)
-        self.assertTrue(messages[-1]["truncated"])
+        self.assertEqual(len(messages[-1]["text"]), 3000, "No maxCharsPerMessage: the message comes back whole")
+        self.assertNotIn("truncated", messages[-1])
         self.assertEqual(messages[-1]["chars"], 3000)
         self.assertGreater(messages[0]["at"], 10 ** 12)
         self.assertTrue(result["hasMore"])
@@ -288,7 +292,9 @@ class ReadTests(SessionsBase):
         reader = self.reader()
         for bad in ({"provider": "codex", "sessionId": "-p"}, {"provider": "codex", "sessionId": "../etc"}, {"provider": "codex"},
                     {"sessionId": "019a-one"}, {"provider": "codex", "sessionId": "x", "beforeSeq": 0},
-                    {"provider": "codex", "sessionId": "x", "maxCharsPerMessage": 10}, {"provider": "codex", "sessionId": "x", "write": "hi"}):
+                    {"provider": "codex", "sessionId": "x", "maxCharsPerMessage": -1}, {"provider": "codex", "sessionId": "x", "maxCharsPerMessage": "10"},
+                    {"provider": "codex", "sessionId": "x", "maxCharsPerMessage": True}, {"provider": "codex", "sessionId": "x", "maxResponseBytes": 0},
+                    {"provider": "codex", "sessionId": "x", "maxResponseBytes": "big"}, {"provider": "codex", "sessionId": "x", "write": "hi"}):
             self.refuses("INPUT_INVALID", reader.read, bad)
         self.assertEqual(self.refuses("SESSION_NOT_FOUND", reader.read, {"provider": "codex", "sessionId": "missing"}).status, 404)
         self.assertEqual(self.refuses("PROVIDER_FAILED", reader.read, {"provider": "codex", "sessionId": "crash"}).status, 502)
@@ -304,29 +310,82 @@ class ReadTests(SessionsBase):
                      "rt_000000000000000000000021")
         self.assertNotIn("rt_000000000000000000000021", node.guard.seen)
 
-    def test_cjk_page_fits_what_the_phone_reads(self):
-        node = self.node()
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), bridge.make_handler(node))
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
+    def http_call(self, task, task_input, task_id):
+        """One signed dispatch over real HTTP, as the phone sends it; returns (raw answer bytes, verified result)."""
+        if not hasattr(self, "server"):
+            self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), bridge.make_handler(self.node()))
+            threading.Thread(target=self.server.serve_forever, daemon=True).start()
+            self.addCleanup(self.server.server_close)
+            self.addCleanup(self.server.shutdown)
+        body = json.dumps({"eventId": task_id, "taskId": task_id, "node": "mac-mini", "task": task, "input": task_input}).encode("utf-8")
+        timestamp = str(int(time.time()))
+        request = urllib.request.Request("http://127.0.0.1:{}{}".format(self.server.server_address[1], bridge.DISPATCH_PATH), data=body,
+                                         method="POST", headers={"Content-Type": "application/json", "X-HaiPro-Node": "mac-mini",
+                                                                 "X-HaiPro-Timestamp": timestamp,
+                                                                 "X-HaiPro-Signature": bridge.signature(SECRET, timestamp, "POST", bridge.DISPATCH_PATH, body)})
+        with urllib.request.urlopen(request, timeout=10) as response:
+            raw = response.read()
+        envelope = json.loads(raw.decode("utf-8"))["result"]
+        bridge.verify(SECRET, envelope["timestamp"], envelope["signature"], bridge.RESPONSE_METHOD, bridge.DISPATCH_PATH,
+                      envelope["payload"].encode("utf-8"))
+        return raw, json.loads(envelope["payload"])["result"]
+
+    def test_long_messages_come_back_whole(self):
+        """A phone that names its answer size gets every long message whole: > 8000 characters each, > 24,000 in all."""
+        raw, result = self.http_call("sessions.read", {"provider": "codex", "sessionId": "long", "maxResponseBytes": 6 * 1024 * 1024},
+                                     "rt_000000000000000000000040")
+        messages = result["messages"]
+        self.assertEqual([m["seq"] for m in messages], [1, 2, 3])
+        self.assertEqual(messages[1]["text"], "调研结论与证据。" * 7500)
+        self.assertEqual(messages[2]["text"], ("def main():\n    print('x')\n" * 1000).strip())
+        self.assertEqual(messages[1]["chars"], 60_000)
+        self.assertGreater(sum(len(m["text"]) for m in messages), 24_000)
+        self.assertFalse(any(m.get("truncated") for m in messages))
+        self.assertFalse(result["hasMore"])
+        self.assertGreater(len(raw), 65536, "Larger than the old 64 KiB answer")
+        _, whole_cjk = self.http_call("sessions.read", {"provider": "codex", "sessionId": "cjk", "limit": 50, "maxResponseBytes": 6 * 1024 * 1024},
+                                      "rt_000000000000000000000041")
+        self.assertEqual(len(whole_cjk["messages"]), 50)
+        self.assertFalse(whole_cjk["hasMore"])
+        self.assertTrue(all(m["text"] == "会话内容" * 1500 for m in whole_cjk["messages"]))
+        # An explicit positive cap still clips, at any size (above the old 8000 too).
+        skim = self.reader().read({"provider": "codex", "sessionId": "long", "maxCharsPerMessage": 9000, "maxResponseBytes": 6 * 1024 * 1024})
+        self.assertEqual(len(skim["messages"][1]["text"]), 9000)
+        self.assertTrue(skim["messages"][1]["truncated"])
+        self.assertEqual(skim["messages"][1]["chars"], 60_000)
+        self.assertNotIn("truncated", skim["messages"][0])
+        self.assertEqual(self.reader().read({"provider": "codex", "sessionId": "long", "maxCharsPerMessage": 0,
+                                             "maxResponseBytes": 6 * 1024 * 1024})["messages"][1]["text"], "调研结论与证据。" * 7500)
+        # A bigger budget than this bridge honors is clamped, not refused.
+        self.assertEqual(len(self.reader().read({"provider": "codex", "sessionId": "long", "maxResponseBytes": 2 ** 31})["messages"]), 3)
+
+    def test_oversized_single_message_floor(self):
+        """Only one message larger than a whole answer on its own is cut (the memory-bomb floor), and it says so."""
+        original = bridge.SESSION_READ_WIRE_BYTES
+        bridge.SESSION_READ_WIRE_BYTES = 200_000
+        self.addCleanup(setattr, bridge, "SESSION_READ_WIRE_BYTES", original)
+        result = self.reader().read({"provider": "codex", "sessionId": "long", "maxResponseBytes": 10 ** 9, "limit": 1, "beforeSeq": 3})
+        report = result["messages"][-1]
+        self.assertEqual(report["seq"], 2)
+        self.assertTrue(report["truncated"])
+        self.assertTrue(report["text"].endswith("…"))
+        self.assertEqual(report["chars"], 60_000)
+        self.assertLessEqual(bridge._wire_size(result), 200_000)
+        self.assertGreater(bridge._wire_size(result), 150_000, "Cut to fit, not far below")
+        self.assertGreater(original, 5 * 1024 * 1024, "The real floor is several MiB")
+
+    def test_cjk_page_fits_what_a_legacy_phone_reads(self):
+        """A phone that names no answer size predates it: it reads at most 64 KiB, so it gets at most that."""
         for task, task_input in (("sessions.read", {"provider": "codex", "sessionId": "cjk", "limit": 50, "maxCharsPerMessage": 8000}),
+                                 ("sessions.read", {"provider": "codex", "sessionId": "long"}),
                                  ("sessions.list", {"limit": 50})):
-            task_id = "rt_0000000000000000000000{}".format("30" if task == "sessions.read" else "31")
-            body = json.dumps({"eventId": task_id, "taskId": task_id, "node": "mac-mini", "task": task, "input": task_input}).encode("utf-8")
-            timestamp = str(int(time.time()))
-            request = urllib.request.Request("http://127.0.0.1:{}{}".format(server.server_address[1], bridge.DISPATCH_PATH), data=body,
-                                             method="POST", headers={"Content-Type": "application/json", "X-HaiPro-Node": "mac-mini",
-                                                                     "X-HaiPro-Timestamp": timestamp,
-                                                                     "X-HaiPro-Signature": bridge.signature(SECRET, timestamp, "POST", bridge.DISPATCH_PATH, body)})
-            with urllib.request.urlopen(request, timeout=10) as response:
-                raw = response.read()
+            task_id = "rt_0000000000000000000000{}".format({"cjk": "30", "long": "32"}.get(task_input.get("sessionId"), "31"))
+            raw, result = self.http_call(task, task_input, task_id)
             self.assertLessEqual(len(raw), 65536, "The phone reads at most 64 KiB")
-            envelope = json.loads(raw.decode("utf-8"))["result"]
-            bridge.verify(SECRET, envelope["timestamp"], envelope["signature"], bridge.RESPONSE_METHOD, bridge.DISPATCH_PATH,
-                          envelope["payload"].encode("utf-8"))
-            result = json.loads(envelope["payload"])["result"]
-            if task == "sessions.read":
+            if task_input.get("sessionId") == "long":
+                self.assertEqual(result["messages"][-1]["seq"], 3)
+                self.assertTrue(result["hasMore"] or result["messages"][-1].get("truncated"), "Paged or flagged, never silently cut")
+            elif task == "sessions.read":
                 self.assertTrue(result["hasMore"])
                 self.assertGreaterEqual(len(result["messages"]), 1)
                 self.assertEqual(result["messages"][-1]["seq"], 50, "The newest messages are kept")
