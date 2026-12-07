@@ -271,7 +271,7 @@ public final class HaiproEngineTest {
         String id = b.createThread("Plan the week", "Plan my week\nplease");
         check("t3-new".equals(id), "create returns the T3 id");
         List<String> argv = fake.calls.get(fake.calls.size() - 1);
-        check(argv.equals(List.of(CTL, "cli", "thread", "start", "--json", "--title", "Plan the week", ".", "-")), "create argv: title, project, stdin");
+        check(argv.equals(List.of(CTL, "cli", "thread", "start", "--json", "--title", "Plan the week", "/workspace", "-")), "create argv: title, project, stdin");
         check("Plan my week\nplease".equals(fake.stdins.get(fake.stdins.size() - 1)), "message only on stdin");
         b.config.provider = "codex";
         b.config.model = "gpt-5.5";
