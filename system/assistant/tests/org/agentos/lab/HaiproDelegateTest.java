@@ -60,7 +60,10 @@ public final class HaiproDelegateTest {
         final List<String> queue = new ArrayList<>();
         boolean tamper, mismatch, offline;
         /** The input of the latest delegate.start, as the machine received it. */
-        JSONObject lastStart, lastSend, lastCleanup, capabilities;
+        JSONObject lastStart, lastSend, lastCleanup, capabilities, lastAdopt;
+        /** delegate.adopt: source/sessionId -> the run that continues it; adoptLie answers for another conversation. */
+        final Map<String, String> adopted = new LinkedHashMap<>();
+        boolean adoptLie;
         int calls, sends, capabilityCalls;
         /** Per native task: the structured events delegate.events serves. */
         final Map<String, JSONArray> nativeEvents = new LinkedHashMap<>();
@@ -152,6 +155,28 @@ public final class HaiproDelegateTest {
                     row.getJSONObject("worktree").put("state", dropBranch ? "deleted" : "removed");
                     result = new JSONObject(row.toString()).put("cleanup", new JSONObject().put("worktree", "removed").put("branchDeleted", dropBranch));
                 }
+                case "delegate.adopt" -> {
+                    lastAdopt = new JSONObject(input.toString());
+                    // The reference bridge: a conversation is adopted once; asking again answers with that run.
+                    String key = input.getString("source") + "/" + input.getString("sourceSessionId");
+                    String existing = adopted.get(key);
+                    if (existing != null) {
+                        result = new JSONObject(tasks.get(existing).toString()).put("alreadyAdopted", true).put("duplicate", false);
+                    } else {
+                        String taskId = input.getString("taskId");
+                        String provider = input.optString("provider", "claude");
+                        JSONObject row = new JSONObject().put("taskId", taskId).put("nodeId", id).put("title", input.optString("title", "Login test fix"))
+                                .put("runner", provider).put("cwd", WORK + "/repo").put("status", "running").put("summary", "").put("elapsedMs", 0)
+                                .put("startedAt", clock.get()).put("backend", "native").put("provider", provider).put("model", input.optString("model"))
+                                .put("effort", input.optString("effort")).put("turn", 1).put("isolation", input.optString("isolation", "shared"))
+                                .put("lastEventSeq", 0).put("adopted", true).put("originSource", adoptLie ? "t3" : input.getString("source"))
+                                .put("sourceSessionId", input.getString("sourceSessionId")).put("importedMessages", 4);
+                        tasks.put(taskId, row);
+                        nativeEvents.put(taskId, new JSONArray());
+                        adopted.put(key, taskId);
+                        result = new JSONObject(row.toString()).put("contextMessages", 4).put("digestedMessages", 0).put("contextTruncated", false);
+                    }
+                }
                 case "capabilities.list" -> {
                     capabilityCalls++;
                     result = new JSONObject(capabilities.toString()).put("generatedAt", clock.get()).put("probed", input.optBoolean("probe"));
@@ -220,7 +245,7 @@ public final class HaiproDelegateTest {
         JSONArray delegateTasks = new JSONArray().put("delegate.start").put("delegate.status").put("delegate.list").put("delegate.cancel");
         // The Mac mini runs the newer bridge: multi-turn native runs and capability discovery.
         JSONArray miniTasks = new JSONArray(delegateTasks.toString()).put("delegate.send").put("delegate.events").put("delegate.cleanup")
-                .put("capabilities.list");
+                .put("capabilities.list").put("delegate.adopt");
         return new JSONObject().put("schema", RemoteNodeBridge.CONFIG_SCHEMA).put("delegateDefaultNode", "mac-mini")
                 .put("trustedHosts", new JSONArray().put("mac-mini.example.net").put("air.example.net").put("linux.example.net"))
                 .put("nodes", new JSONArray()
@@ -261,7 +286,7 @@ public final class HaiproDelegateTest {
                 "delegateDefaultNode picks the Mac mini");
         check(rows.getJSONObject(1).getJSONArray("labels").getString(0).equals("always-on") && rows.getJSONObject(0).getJSONArray("labels").getString(0).equals("portable")
                 && rows.getJSONObject(1).getBoolean("secretReady") && rows.getJSONObject(1).getInt("pollSeconds") == 60
-                && rows.getJSONObject(1).getJSONArray("tasks").length() == 8 && rows.getJSONObject(0).getJSONArray("tasks").length() == 4,
+                && rows.getJSONObject(1).getJSONArray("tasks").length() == 9 && rows.getJSONObject(0).getJSONArray("tasks").length() == 4,
                 "Node rows carry labels, readiness, poll cadence and delegate tasks");
         check(!nodes.toString().contains(MINI_SECRET) && !nodes.toString().contains(AIR_SECRET), "No secret in delegate/nodes");
         rejects("REMOTE_NODE_LABELS_INVALID", () -> RemoteNodeBridge.node(new JSONObject().put("id", "x").put("url", "https://x.example.net")
@@ -420,6 +445,7 @@ public final class HaiproDelegateTest {
         modelsAndBackends(control, manager, mini, air, bus, store);
         capabilities(control, mini, air);
         multiTurnAndWakeup(control, manager, mini, bus, store);
+        adopt(control, manager, mini);
         System.out.println("HaiproDelegateTest passed (" + checks + " checks)");
     }
 
@@ -792,6 +818,60 @@ public final class HaiproDelegateTest {
                 "Wake records persist across a broker restart");
         check(RemoteDelegateManager.resultEventId(id, 1, "failed").equals("dlg-" + id + "-failed")
                 && RemoteDelegateManager.resultEventId(id, 3, "completed").equals("dlg-" + id + "-t3-completed"), "Event IDs match the bridge's");
+    }
+
+    /**
+     * delegate/adopt: an outside conversation (Claude Code / Codex / T3 on a Mac) continues as a new native run there;
+     * the card says where it came from, a second adoption answers with the same run, and it then works like any native
+     * run (result, send).
+     */
+    static void adopt(HaiproControl control, RemoteDelegateManager manager, FakeMac mini) throws Exception {
+        check(RemoteDelegateManager.ACTIONS.contains("delegate/adopt") && HaiproControl.ACTIONS.contains("delegate/adopt"), "delegate/adopt is a haipro action");
+        String session = "11111111-2222-4333-8444-555555555555";
+        JSONObject base = new JSONObject().put("action", "delegate/adopt").put("source", "claude").put("sourceSessionId", session)
+                .put("prompt", "Also add a regression test");
+        rejects("UNSUPPORTED_PARAMETER", () -> control.control(new JSONObject(base.toString()).put("runner", "sh")));
+        rejects("DELEGATE_SOURCE_INVALID", () -> control.control(new JSONObject(base.toString()).put("source", "haipro")));
+        rejects("DELEGATE_SESSION_INVALID", () -> control.control(new JSONObject(base.toString()).put("sourceSessionId", "-rf")));
+        rejects("DELEGATE_PROMPT_INVALID", () -> control.control(new JSONObject(base.toString()).put("prompt", " ")));
+        rejects("DELEGATE_PROVIDER_INVALID", () -> control.control(new JSONObject(base.toString()).put("provider", "auto")));
+        rejects("DELEGATE_TITLE_INVALID", () -> control.control(new JSONObject(base.toString()).put("title", "-x")));
+        rejects("DELEGATE_CWD_INVALID", () -> control.control(new JSONObject(base.toString()).put("cwd", "repo")));
+        rejects("DELEGATE_NODE_NOT_ENABLED", () -> control.control(new JSONObject(base.toString()).put("nodeId", "macbook-air")));
+        mini.adoptLie = true;
+        rejects("DELEGATE_ANSWER_MISMATCH", () -> control.control(new JSONObject(base.toString()).put("sourceSessionId", "lie-1")));
+        mini.adoptLie = false;
+        int before = manager.snapshot().getJSONObject("tasks").length();
+        JSONObject adopted = control.control(new JSONObject(base.toString()).put("model", "claude-opus-5-5").put("effort", "high"));
+        String id = adopted.getString("taskId");
+        check(id.matches("dg_[0-9a-f]{24}") && adopted.getString("nodeId").equals("mac-mini") && adopted.getString("status").equals("running")
+                && adopted.getString("backend").equals("native") && adopted.getInt("turn") == 1, "delegate/adopt starts a native run on the default Mac");
+        check(adopted.getBoolean("adopted") && adopted.getString("originSource").equals("claude") && adopted.getString("sourceSessionId").equals(session)
+                && adopted.getInt("importedMessages") == 4 && adopted.getInt("contextMessages") == 4 && !adopted.getBoolean("contextTruncated"),
+                "The answer says where the conversation came from and what was imported");
+        check(adopted.getJSONObject("card").getString("taskId").equals(id) && adopted.getJSONObject("card").getBoolean("adopted"), "The card rides along");
+        check(mini.lastAdopt.getString("source").equals("claude") && mini.lastAdopt.getString("sourceSessionId").equals(session)
+                && mini.lastAdopt.getString("prompt").equals("Also add a regression test") && mini.lastAdopt.getString("model").equals("claude-opus-5-5")
+                && mini.lastAdopt.getString("effort").equals("high") && mini.lastAdopt.getString("taskId").equals(id), "The Mac receives the adoption");
+        JSONObject record = task(manager, id);
+        check(record.getBoolean("adopted") && record.getString("originSource").equals("claude") && record.getString("backend").equals("native"),
+                "The phone keeps the adoption on its record");
+        JSONObject again = control.control(new JSONObject(base.toString()).put("prompt", "once more"));
+        check(again.getString("taskId").equals(id) && again.getBoolean("alreadyAdopted") && manager.snapshot().getJSONObject("tasks").length() == before + 1,
+                "Adopting again answers with the same run and keeps one record");
+        JSONArray listed = control.control(new JSONObject().put("action", "delegate/list").put("nodeId", "mac-mini")).getJSONArray("tasks");
+        boolean shown = false;
+        for (int i = 0; i < listed.length(); i++)
+            if (listed.getJSONObject(i).getString("taskId").equals(id)) shown = listed.getJSONObject(i).optBoolean("adopted");
+        check(shown, "delegate/list shows the run as adopted");
+        // It then behaves like any native run: its turn closes on the result, and delegate/send continues it.
+        mini.finish(id, "completed", "regression test added");
+        poll(control);
+        check(task(manager, id).getString("status").equals("completed"), "The adopted run's result closes it");
+        JSONObject sent = control.control(new JSONObject().put("action", "delegate/send").put("taskId", id).put("prompt", "Ship it"));
+        check(sent.getInt("turn") == 2 && sent.getString("status").equals("running") && sent.getBoolean("adopted"), "delegate/send continues the adopted run");
+        mini.finish(id, "completed", "shipped");
+        poll(control);
     }
 
     /** What TaskBroker does with a wake: create its job, run it, mark it finished (the conversation is free again). */

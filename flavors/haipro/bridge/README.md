@@ -23,7 +23,8 @@ Phase 4 起，桥接服务默认只监听 `127.0.0.1`，作为 Taku Connect 桌�
   - `notes.search`：只在 `--notes-dir` 内搜索 `.md/.txt/.org`，跳过指向目录外的符号链接；
   - `command.run`：只能运行 `--commands-file` 里由你预先定义的绝对路径 argv，不经过 shell，调用方不能传参数，20 秒超时，输出截断；
   - `template.run`（Phase 4，默认关闭）：只运行 `--templates-file` 中显式 `"enabled": true` 的模板，工作目录必须落在模板白名单内（解析符号链接后判断），每个模板独立的超时上限与输出字节截断，同时最多 `--max-running` 个；详见下文「受控异步任务模板」。
-  - `sessions.list` / `sessions.read` / `sessions.send` / `sessions.stop`（默认关闭）：只运行 `--session-providers-file`（`0600`）里登记的会话命令，绝对路径 argv、不经过 shell，参数值逐项校验且不能以 `-` 开头，消息正文只走标准输入，同步签名应答；`send`/`stop` 还要求该来源配置了 `sendArgv`/`stopArgv`，否则该来源只读（见下文「跨端查阅与调度会话」）；
+  - `sessions.list` / `sessions.read` / `sessions.send` / `sessions.stop`（默认关闭）：只运行 `--session-providers-file`（`0600`）里登记的会话命令，绝对路径 argv、不经过 shell，参数值逐项校验且不能以 `-` 开头，消息正文只走标准输入，同步签名应答；`send`/`stop` 还要求该来源配置了 `sendArgv`/`stopArgv`，否则该来源只读（见下文「跨端查阅与调度会话」）；也可以用 `--session-sources claude,codex,t3` 打开内置的只读扫描器（不需要来源文件）；
+  - `delegate.adopt`（默认关闭，需要 `--session-sources` 和 `native` 引擎）：把扫描到的外部会话转成本机 HaiPro 原生任务继续聊，原工具一字不写（见下文「全源会话扫描与续聊接管」）；
 - **密钥**：只从 `--secret-file`（必须是仅属主可读写，否则拒绝启动）或环境变量 `HAIPRO_NODE_SECRET` 读取，至少 32 个字符。程序不打印、不记录、不发送密钥；访问日志只记录方法和路径。
 - **监听地址**默认 `127.0.0.1`（只接受本机连接）。推荐用 Taku Connect 中继访问（见下文）；也可以放在 TLS 反向代理之后直连（手机端要求 `https://`），或使用你自己的私有组网并在手机配置里把该主机名显式加入 `trustedHosts` 才允许 `http://`。监听非回环地址时启动会打印警告。
 - **事件队列**：`<--state-dir>/events.sqlite3`（默认 `~/.haipro-bridge/`，目录 `0700`、文件 `0600`），`seq` 只增不复用，同一 `eventId` 只入队一次，默认保留最近 10,000 条（`--events-retain`）。
@@ -503,6 +504,63 @@ adb shell content call --uri $URI --method sessions/send --arg '{"sessionId":"<�
 ```
 
 `scope:"remote"` 不带 `nodeId` 时，列表会询问所有开启了 `sessions.list` 的 Mac（某台连不上只记在 `errors`，不影响其他结果），读取、发送、叫停则用 `delegateDefaultNode`（若它开启了对应任务），否则用第一台开启的 Mac。
+
+## 全源会话扫描与续聊接管（`--session-sources`、`delegate.adopt`）
+
+不想为每个工具写会话命令时，桥接服务自带三个**只读**扫描器（`haipro_session_sources.py`，与本脚本放在同一目录）：
+
+| 来源 | 读什么（默认路径，可用参数改） | 怎么读 |
+| --- | --- | --- |
+| `claude` | Claude Code 项目对话 `~/.claude/projects/<项目>/<sessionId>.jsonl`（`--claude-projects-dir`） | 只取 user / assistant 正文、工作目录和标题行；工具调用与输出、侧链、环境上下文块都不要；该目录下别的文件一概不打开，绝不碰凭据 |
+| `codex` | Codex 会话 `~/.codex/sessions/YYYY/MM/DD/rollout-*-<sessionId>.jsonl`（`--codex-sessions-dir`） | 只取 `session_meta`（ID、目录）与 user / assistant 消息；developer 指令、`AGENTS.md` 注入、工具调用都不要 |
+| `t3` | T3 Code 状态库 `~/.t3/userdata/statev2.sqlite`（`--t3-state-db`） | `file:…?mode=ro` + `PRAGMA query_only` 只读打开，查线程与消息投影表（v2 编排表或旧版 `projection_*` 表），不写任何东西 |
+
+列表只读每个文件开头与结尾各 256 KiB（按 mtime 最新优先，最多看 600 个文件，按 `(mtime, size)` 缓存）；读取整段对话时逐行解析，超长的行（巨型工具输出）直接跳过。
+
+```bash
+python3 flavors/haipro/bridge/haipro-node-bridge.py --node-id mac-mini \
+  --secret-file ~/.haipro-bridge/mac-mini.key serve \
+  --tasks echo,system.status,sessions.list,sessions.read,delegate.start,delegate.status,delegate.list,delegate.cancel,delegate.send,delegate.events,delegate.adopt \
+  --session-sources claude,codex,t3 --node-label "Mac mini" \
+  --delegate-runners-file ~/.haipro-bridge/delegate-runners.json --allowed-roots ~/work
+```
+
+- 只给 `--session-sources` 就能开 `sessions.list` / `sessions.read`；同时给 `--session-providers-file` 时两者合并，名字不能重复（`SESSION_SOURCE_CONFLICT:<名字>`，拒绝启动）。内置来源一律只读：对它们 `sessions.send` / `sessions.stop` 返回 `403 PROVIDER_READ_ONLY`。
+- `delegate.adopt` 要在 `--tasks` 里**单独**加上（`DELEGATE_TASKS` 不含它，开全部 `delegate.*` 的旧配置行为不变），并且必须同时给 `--session-sources`（否则 `ADOPT_SOURCES_REQUIRED`，拒绝启动）。`/health` 多一个 `adoptSources`（只有名字）。
+
+### 1. `sessions.list` / `sessions.read` 新字段（向下兼容：旧字段一个不少）
+
+每一行（以及 `sessions.read` 的应答头）多出：
+
+| 字段 | 含义 |
+| --- | --- |
+| `originSource` | `"t3"` / `"codex"` / `"claude"`；已经是本机 HaiPro 原生任务的为 `"haipro"`；登记命令的来源为其名字 |
+| `adopted` | 是否已转成 HaiPro 原生任务 |
+| `adoptedTaskId` | 转成的原生任务 `dg_…`，未转化为 `null` |
+| `updatedAtMs`、`cwd`、`nodeId`、`nodeLabel` | 毫秒更新时间（已接管的取原会话与原生任务较新者）、原工作目录、本机 ID 与名字（`--node-label`） |
+| `mirrorOf`（偶有） | 该 Codex / Claude 会话其实是某个 T3 线程的底层会话（`{"source":"t3","sessionId":…}`） |
+
+列表自动去重折叠：同时列 T3 时，作为 T3 线程底层的 Codex / Claude 会话不再单独出现；本机原生任务让 Claude Code / Codex 自己写下的会话记录显示为 `originSource:"haipro"`（指向那个任务），若该任务就是某个外部会话接管来的则直接隐藏，由原会话那一行（`adopted:true`）代表。
+
+`sessions.read` 接受 `source`（与 `provider` 同义，两者都给必须一致）+ `sessionId`，返回标准化消息 `{seq, role:"user"|"assistant", text, timestampMs, at, chars}`，翻页与字节上限同上。`source:"haipro"` + 原生任务 ID 读取**接管后的完整对话**：导入的历史，然后每一轮你发的消息和 Agent 的回答（另带 `importedFrom {source, sessionId}`）。
+
+### 2. `delegate.adopt`：续聊即收编
+
+输入：`{"source":"t3"|"codex"|"claude", "sourceSessionId", "prompt", "provider"?, "model"?, "effort"?, "title"?, "isolation"?:"shared"|"worktree", "cwd"?, "timeoutSec"?, "runner"?, "taskId"?, "baseRef"?, "branch"?, "cleanupOnFinish"?}`。
+
+1. 用只读扫描器取回该会话的完整历史和原工作目录（`cwd` 可覆盖；必须落在 `--allowed-roots` 内，否则 `403 CWD_NOT_ALLOWED`；`isolation:"worktree"` 时以它为仓库新建隔离 worktree）。
+2. 在 `native` 引擎里**新建**一条 HaiPro 原生任务：首轮输入是 `<imported_conversation …>` 上下文块（最近的消息原文，每条 ≤ 6,000 字、合计 ≤ 60,000 字；放不下的更早轮次折成「你之前的要求」摘要，第一条要求一定保留）+ `<new_message>` 里你的新消息。默认沿用原会话的厂商（`claude` / `codex`，T3 按线程的厂商），本机没有该厂商的流式运行器时退回第一个可用的；显式给的 `provider` 不会退回。**不调 T3，不 resume、也不写原 Codex / Claude 会话。**
+3. 在 `delegate.sqlite3` 里记下 `adopted_sessions`（`source + sourceSessionId → taskId`，一个会话只接管一次）和 `session_messages`（导入的历史 + 每轮你的消息）。之后用 `delegate.send` 继续聊（只发新消息，原生会话自己记得上下文），`delegate.events` / `delegate.result` 与普通原生任务完全一样。
+
+应答：原生任务视图（`taskId`、`backend:"native"`、`turn`、`cwd`…）加 `adopted:true`、`originSource`、`sourceSessionId`、`status:"running"`、`importedMessages`、`contextMessages`、`digestedMessages`、`contextTruncated` 和一张 `card`。同一会话再次 `adopt` 不会新开任务，返回已有任务并带 `alreadyAdopted:true`（同一 `taskId` 重试另带 `duplicate:true`）。错误码：`ADOPT_SOURCE_NOT_ENABLED`、`SESSION_NOT_FOUND`、`ADOPT_CWD_UNKNOWN`、`CWD_NOT_ALLOWED`、`DELEGATE_ID_IN_USE`、`RUNNER_NOT_ALLOWED`、`BUSY` 等。
+
+手机端在节点 `tasks` 里加上 `"delegate.adopt"`，调用 `delegate/adopt`（`taku.root`）：
+
+```bash
+adb shell content call --uri $URI --method sessions/list --arg '{"scope":"remote","nodeId":"mac-mini","source":"claude"}'
+adb shell content call --uri $URI --method delegate/adopt --arg '{"nodeId":"mac-mini","source":"claude","sourceSessionId":"<会话ID>","prompt":"顺便补一个回归测试"}'
+adb shell content call --uri $URI --method sessions/read --arg '{"scope":"remote","nodeId":"mac-mini","source":"haipro","sessionId":"dg_…"}'
+```
 
 ## 统一屏幕工作台：Mac 屏幕（`screen.*`）
 

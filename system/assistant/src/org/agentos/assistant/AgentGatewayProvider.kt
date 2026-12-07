@@ -205,9 +205,9 @@ class AgentGatewayProvider : ContentProvider() {
             // The HaiPro Unified Screen Hub, exactly as `screen/<operation>` reaches it from open access.
             "screens" -> return NativeClient.exchange(JSONObject(input.getJSONObject("args").toString())
                 .put("op", "haipro").put("action", "screen/" + input.getString("operation")))
-            // HaiPro delegated work for the chat's delegation cards, exactly as `delegate/<operation>` reaches it from open access.
-            "delegates" -> return NativeClient.exchange(JSONObject(input.getJSONObject("args").toString())
-                .put("op", "haipro").put("action", "delegate/" + input.getString("operation")))
+            // HaiPro delegated work for the chat's delegation cards and the Task surface, exactly as `delegate/<operation>`
+            // (and, for remote conversations, `sessions/<list|read>` with scope "remote") reaches it from open access.
+            "delegates" -> return NativeClient.exchange(AgentGatewayProtocol.delegateExchange(input.getString("operation"), input.getJSONObject("args")))
             "readMatter" -> return matters.read(input.getString("matterId"))
             "subscribeMatter" -> return matterStreams.subscribe(input.getJSONArray("matterIds"), callerUid)
             "unsubscribeMatter" -> return matterStreams.unsubscribe(input.getString("subscriptionId"), callerUid)
