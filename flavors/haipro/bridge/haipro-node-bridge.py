@@ -157,12 +157,14 @@ EVENT_ID = re.compile(r"[A-Za-z0-9_.:-]{8,128}\Z")
 TOPIC = re.compile(r"[a-z][a-z0-9_.-]{0,63}\Z")
 BUILTIN_TASKS = ("echo", "system.status", "notes.search", "command.run", "template.run", "ota.report",
                  "delegate.start", "delegate.status", "delegate.list", "delegate.cancel", "delegate.send", "delegate.events",
-                 "delegate.cleanup", "sessions.list", "sessions.read",
+                 "delegate.cleanup", "capabilities.list", "sessions.list", "sessions.read",
                  "sessions.send", "sessions.stop",
                  "screen.info", "screen.snapshot", "screen.screenshot", "screen.click", "screen.type", "screen.press", "screen.scroll",
                  "screen.launch")
 DELEGATE_TASKS = ("delegate.start", "delegate.status", "delegate.list", "delegate.cancel", "delegate.send", "delegate.events",
-                  "delegate.cleanup")
+                  "delegate.cleanup", "capabilities.list")
+CAPABILITIES_SCHEMA = "haipro.capabilities/1"
+MAX_RUNNER_MODELS = 20
 DELEGATE_RUNNERS_SCHEMA = "haipro.delegate-runners/1"
 DELEGATE_ID = re.compile(r"dg_[0-9a-f]{8,32}\Z")
 DELEGATE_STATES = ("running", "completed", "failed", "cancelled")
@@ -581,7 +583,7 @@ def load_runners(path):
     if not isinstance(data, dict) or data.get("schema") != DELEGATE_RUNNERS_SCHEMA or not isinstance(data.get("runners"), dict):
         raise BridgeError("RUNNERS_INVALID")
     allowed_keys = {"enabled", "argv", "modelArgv", "effortArgv", "provider", "promptVia", "defaultTimeoutSec", "maxTimeoutSec", "description",
-                    "stream", "resumeArgv", "acpPermission"}
+                    "stream", "resumeArgv", "acpPermission", "defaultModel", "models", "healthArgv"}
     runners = {}
     for name, raw in data["runners"].items():
         bad = BridgeError("RUNNERS_INVALID:" + str(name)[:64])
@@ -624,10 +626,22 @@ def load_runners(path):
                 raise bad
         if default > maximum:
             raise bad
+        # Discovery only (capabilities.list): the model a run gets without one, the models worth offering, and an
+        # optional status command (e.g. a CLI's "auth status") whose exit code says whether the account is signed in.
+        default_model, models, health = raw.get("defaultModel", ""), raw.get("models", []), raw.get("healthArgv", [])
+        if not isinstance(default_model, str) or (default_model and not DELEGATE_MODEL.match(default_model)):
+            raise bad
+        if not isinstance(models, list) or len(models) > MAX_RUNNER_MODELS \
+                or not all(isinstance(m, str) and DELEGATE_MODEL.match(m) for m in models):
+            raise bad
+        if not isinstance(health, list) or not all(isinstance(a, str) and a and "{" not in a for a in health) \
+                or (health and not os.path.isabs(health[0])):
+            raise bad
         runners[name] = {"argv": list(argv), "modelArgv": list(model_argv), "effortArgv": list(effort_argv), "promptVia": via,
                          "provider": normalize_provider(provider) if provider else "", "defaultTimeoutSec": default,
                          "maxTimeoutSec": maximum, "description": clip(str(raw.get("description", "")), 200),
-                         "stream": stream, "resumeArgv": list(resume), "acpPermission": permission}
+                         "stream": stream, "resumeArgv": list(resume), "acpPermission": permission,
+                         "defaultModel": default_model, "models": list(dict.fromkeys(models)), "healthArgv": list(health)}
     return runners
 
 
@@ -1446,6 +1460,45 @@ def _summary_of(output, limit=500):
     return clip(" / ".join(lines[-3:]), limit)
 
 
+PROGRESS_CHARS = 140
+PROGRESS_INPUT_KEYS = ("command", "cmd", "file_path", "path", "pattern", "query", "url", "description", "title")
+
+
+def _one_line(value, limit=PROGRESS_CHARS):
+    text = " ".join(str(value or "").split())
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def progress_text(kind, data):
+    """One event of a native run as a short line for the phone's card (untrusted provider text, one line, clipped)."""
+    if not isinstance(data, dict):
+        return ""
+    if kind == "tool_call":
+        name, detail, raw = str(data.get("name") or "tool"), "", data.get("input")
+        try:
+            parsed = json.loads(raw) if isinstance(raw, str) and raw[:1] in "{[\"" else raw
+        except ValueError:
+            parsed = raw  # A preview cut mid-JSON: show its start as it is.
+        if isinstance(parsed, dict):
+            detail = next((parsed[k] for k in PROGRESS_INPUT_KEYS if isinstance(parsed.get(k), (str, list)) and parsed.get(k)), "")
+            if isinstance(detail, list):
+                detail = " ".join(str(part) for part in detail)
+        elif isinstance(parsed, list):
+            detail = " ".join(str(part) for part in parsed if isinstance(part, (str, int)))
+        elif isinstance(parsed, str):
+            detail = parsed
+        return _one_line("{} {}".format(name, detail).strip())
+    if kind == "status":
+        phase = str(data.get("phase") or "")
+        return "" if phase in ("", "init", "running") else _one_line(phase)
+    if kind == "text_delta":
+        text = " ".join(str(data.get("text") or "").split())  # The reply so far: its newest words, cut at the front.
+        return text if len(text) <= PROGRESS_CHARS else "…" + text[-(PROGRESS_CHARS - 1):]
+    if kind == "error":
+        return _one_line("{}: {}".format(data.get("code") or "error", data.get("message") or ""))
+    return ""
+
+
 class DelegateExecutor:
     """Runs delegated agent work for the phone on one of two engines, with one task record and one result event.
 
@@ -1461,7 +1514,7 @@ class DelegateExecutor:
     """
 
     def __init__(self, node_id, store, queue, runners, roots, log_dir, max_running=2, clock=time.time,
-                 kill_grace=DELEGATE_KILL_GRACE, labels=(), t3=None, t3_client_impl=None, t3_poll=None, worktrees=None):
+                 kill_grace=DELEGATE_KILL_GRACE, labels=(), t3=None, t3_client_impl=None, t3_poll=None, worktrees=None, health=None):
         if not runners and t3 is None:
             raise BridgeError("RUNNERS_REQUIRED")
         if runners and not roots:
@@ -1482,6 +1535,8 @@ class DelegateExecutor:
         self.t3_client = t3_client_impl if t3_client_impl is not None else t3_client(t3)
         self.t3_poll = t3_poll if t3_poll is not None else (t3["pollSeconds"] if t3 else 5.0)
         self.worktrees = worktrees
+        # Provider health fed by every finished run (auth / rate-limit marks with a TTL, cleared by the next clean run).
+        self.health = health if health is not None else (native.ProviderHealth(clock=clock) if native is not None else None)
         self.processes = {}
         self.watchers = {}
         self.wakeups = {}
@@ -1639,6 +1694,8 @@ class DelegateExecutor:
             return self.events(task_input)
         if task == "delegate.cleanup":
             return self.cleanup(task_input)
+        if task == "capabilities.list":
+            return self.capabilities(task_input)
         return self.cancel(task_input)
 
     def _open_runs(self):
@@ -1714,6 +1771,8 @@ class DelegateExecutor:
         now = self.now_ms()
         if self.store.finish(task_id, status=status, summary=clip(summary, T3_SUMMARY_CHARS), output_tail=clip(summary, DELEGATE_TAIL_CHARS),
                              finished_at=now, elapsed_ms=max(0, now - (row["started_at"] or now)), remote_status=status):
+            if status in ("completed", "failed"):
+                self._record_health(row["provider"], status, native.classify_error(summary, "") if status == "failed" and native else "")
             self.emit(task_id)
 
     def watch_t3(self, task_id, plan, wake, resumed):
@@ -1849,6 +1908,8 @@ class DelegateExecutor:
         now = self.now_ms()
         if self.store.finish(task_id, status=status, summary=summary, output_tail=output, exit_code=code, timed_out=1 if timed_out else 0,
                              finished_at=now, elapsed_ms=max(0, now - (row["started_at"] or now))):
+            if not row["cancel_requested"] and not timed_out:
+                self._record_health(row["provider"], status, native.classify_error(output, "") if status == "failed" and native else "")
             self.emit(task_id)
         with self.lock:
             self.processes.pop(task_id, None)
@@ -1895,6 +1956,10 @@ class DelegateExecutor:
         if native_run:
             out.update(turn=row["turns"], stream=row["stream"], providerSessionId=row["provider_session_id"], lastEventSeq=row["last_seq"],
                        isolation=row["isolation"] or "shared")
+            if running:
+                progress = self._last_progress(row)
+                if progress:
+                    out["lastProgress"] = progress
             if row["isolation"] == "worktree":
                 out["worktree"] = {"path": row["worktree_path"], "branch": row["worktree_branch"], "state": row["worktree_state"]}
             if tail:
@@ -1968,6 +2033,122 @@ class DelegateExecutor:
             out["native"] = {"runners": streaming, "resume": sorted(name for name in streaming if self._resumable(self.runners[name])),
                              "worktrees": self.worktrees is not None}
         return out
+
+    # -- capability discovery (capabilities.list, and the summary on GET /health)
+
+    def _record_health(self, provider, status, error_code=""):
+        if self.health is not None and provider in DELEGATE_PROVIDERS:
+            self.health.record(provider, status, error_code or "")
+
+    def _runner_capability(self, name, runner):
+        backends = (["native"] if runner.get("stream") and native is not None else []) + (["cli"] if runner["promptVia"] != "acp" else [])
+        out = {"name": name, "backends": backends, "binary": native.binary_ready(runner["argv"][0]) if native is not None
+               else os.access(runner["argv"][0], os.X_OK),
+               "command": os.path.basename(runner["argv"][0]),  # The command's name only: never its folder (a home path).
+               "models": list(runner.get("models", [])), "defaultModel": runner.get("defaultModel", ""),
+               "modelSelectable": bool(runner["modelArgv"]), "efforts": list(DELEGATE_EFFORTS) if runner.get("effortArgv") else [],
+               "maxTimeoutSec": runner["maxTimeoutSec"]}
+        if runner.get("stream"):
+            out.update(stream=runner["stream"], resume=self._resumable(runner))
+        if runner.get("description"):
+            out["description"] = runner["description"]
+        return out
+
+    def capabilities(self, task_input):
+        """What this node can run now, per provider family: runners, models, efforts, backends and health.
+
+        ``status`` per provider: ``unavailable`` when none of its runners' commands is installed (and no T3 mapping
+        exists), else the health mark of its last runs (``auth_expired`` / ``rate_limited`` with a fixed reason and the
+        time it lapses), else ``ready``. ``probe: true`` runs owner-configured status commands now instead of at most
+        every few minutes. No path, key, account name or provider output is ever part of the answer.
+        """
+        if not isinstance(task_input, dict) or set(task_input) - {"probe"} or not isinstance(task_input.get("probe", False), bool):
+            raise BridgeError("INPUT_INVALID")
+        force = task_input.get("probe", False)
+        families = {}
+        for name, runner in sorted(self.runners.items()):
+            family = runner["provider"] or "auto"
+            families.setdefault(family, {"runners": [], "health": []})
+            families[family]["runners"].append(self._runner_capability(name, runner))
+            if runner.get("healthArgv"):
+                families[family]["health"].append(runner["healthArgv"])
+        t3_families = sorted(self.t3["providerMap"]) if self.t3 is not None else []
+        for family in t3_families:
+            families.setdefault(family, {"runners": [], "health": []})
+        providers = []
+        for family in sorted(families):
+            entry = families[family]
+            runners = entry["runners"]
+            installed = any(r["binary"] for r in runners)
+            backends = sorted({b for r in runners if r["binary"] for b in r["backends"]} | ({"t3"} if family in t3_families else set()))
+            models, default_model = [], ""
+            for r in runners:
+                for model in r["models"] + ([r["defaultModel"]] if r["defaultModel"] else []):
+                    if model not in models:
+                        models.append(model)
+                default_model = default_model or (r["defaultModel"] if r["binary"] else "")
+            if family in t3_families:
+                t3_model = self.t3["defaultModels"].get(family, "")
+                if t3_model and t3_model not in models:
+                    models.append(t3_model)
+                default_model = default_model or t3_model
+            efforts = sorted({e for r in runners if r["binary"] for e in r["efforts"]}, key=DELEGATE_EFFORTS.index)
+            if family in t3_families and (self.t3.get("effortArgv") or self.t3["transport"] == "jsonrpc"):
+                efforts = list(DELEGATE_EFFORTS)
+            if not backends:
+                health = {"status": "unavailable", "reason": native.HEALTH_REASONS["unavailable"] if native is not None else "not installed"}
+            else:
+                if self.health is not None and family in DELEGATE_PROVIDERS and installed:
+                    for argv in entry["health"]:
+                        if native.binary_ready(argv[0]):
+                            self.health.probe(family, argv, child_environment(), force=force)
+                            break
+                health = self.health.state(family) if self.health is not None and family in DELEGATE_PROVIDERS else {"status": "ready", "reason": ""}
+            providers.append(dict({"provider": family, "available": health["status"] == "ready", "backends": backends,
+                                   "defaultModel": default_model, "models": models[:MAX_RUNNER_MODELS], "efforts": efforts,
+                                   "runners": runners}, **health))
+        worktrees = self.worktrees is not None and native is not None and native.git_available()
+        with self.lock:
+            running = self._open_runs()
+        return {"schema": CAPABILITIES_SCHEMA, "nodeId": self.node_id, "generatedAt": self.now_ms(), "providers": providers,
+                "backends": sorted({b for p in providers if p["status"] != "unavailable" for b in p["backends"]}),
+                "isolation": ["shared", "worktree"] if worktrees else ["shared"], "worktrees": worktrees,
+                "multiTurn": any(r.get("resume") for p in providers for r in p["runners"] if r["binary"]),
+                "events": native is not None and any(r.get("stream") for r in self.runners.values()),
+                "maxRunning": self.max_running, "running": running, "healthTtlSec": native.HEALTH_TTL_SECONDS if native is not None else 0}
+
+    def capability_summary(self):
+        """The short form for GET /health: each provider's status, and whether worktrees work. Never runs a probe."""
+        families = sorted({r["provider"] or "auto" for r in self.runners.values()} | (set(self.t3["providerMap"]) if self.t3 else set()))
+        out = {}
+        for family in families:
+            runners = [r for r in self.runners.values() if (r["provider"] or "auto") == family]
+            installed = any(native.binary_ready(r["argv"][0]) if native is not None else True for r in runners) \
+                or (self.t3 is not None and family in self.t3["providerMap"])
+            if not installed:
+                out[family] = "unavailable"
+            elif self.health is not None and family in DELEGATE_PROVIDERS:
+                out[family] = self.health.state(family)["status"]
+            else:
+                out[family] = "ready"
+        return {"providers": out, "worktrees": self.worktrees is not None and native is not None and native.git_available()}
+
+    def _last_progress(self, row):
+        """The open turn's latest step in one short line (a tool call, a status, the reply so far), or ""."""
+        try:
+            rows = self.store.db.execute("SELECT kind, data FROM delegate_events WHERE task_id = ? AND turn = ? AND kind != 'done'"
+                                         " ORDER BY seq DESC LIMIT 8", (row["task_id"], row["turns"])).fetchall()
+        except sqlite3.Error:
+            return {}
+        for kind, raw in rows:
+            try:
+                data = json.loads(raw)
+            except ValueError:
+                continue
+            text = progress_text(kind, data)
+            if text:
+                return {"kind": kind, "text": text}
+        return {}
 
     # -- native streaming engine (backend "native")
 
@@ -2251,6 +2432,8 @@ class DelegateExecutor:
                              output_tail=clip(outcome.get("outputTail", "") or summary, DELEGATE_TAIL_CHARS), exit_code=outcome.get("exitCode"),
                              timed_out=1 if outcome.get("timedOut") else 0, finished_at=now, elapsed_ms=max(0, now - (row["started_at"] or now)),
                              remote_status=status, provider_session_id=session, worktree_state=state):
+            if status in ("completed", "failed") and not outcome.get("timedOut"):
+                self._record_health(row["provider"], status, outcome.get("errorCode", ""))
             self.emit(task_id)
 
     def _auto_cleanup(self, row, status):
@@ -3024,6 +3207,8 @@ class Node:
             health["labels"] = self.labels
         if self.delegate is not None:
             health["delegate"] = self.delegate.describe()
+            if "capabilities.list" in self.tasks:
+                health["capabilities"] = self.delegate.capability_summary()
         if self.sessions is not None and any(t in SESSION_TASKS for t in self.tasks):
             health["sessionProviders"] = self.sessions.describe()
             for task in SESSION_WRITE_ARGV:

@@ -102,3 +102,45 @@ test('Stop is two taps; a failed stop offers one more', () => {
   assert.deepEqual(pressStop('stopping'), {phase: 'stopping', cancel: false});
   assert.deepEqual(pressStop('failed'), {phase: 'stopping', cancel: true});
 });
+
+test('multi-turn native runs: turn and live progress, older records read as turn 1', () => {
+  const old = parseDelegation(card());
+  assert.equal(old.turn, 1, 'a record from before turns is turn 1');
+  assert.equal(old.progress, '');
+  const live = parseDelegation(card({backend: 'native', turn: 3, lastProgress: '  Bash pytest -q\u0007 ', status: 'running'}));
+  assert.deepEqual([live.backend, live.turn, live.progress], ['native', 3, 'Bash pytest -q']);
+  assert.equal(parseDelegation(card({status: 'completed', lastProgress: 'stale'})).progress, '', 'a finished turn shows no live step');
+  for (const turn of [0, -1, 1.5, '2', 201, null]) assert.equal(parseDelegation(card({turn})).turn, 1, String(turn));
+  assert.equal(parseDelegation(card({progress: 'x'.repeat(400)})).progress.length, 160);
+});
+
+test('a later turn reopens the card with its own clock; an earlier turn changes nothing', () => {
+  const done = parseDelegation(card({backend: 'native', status: 'completed', finishedAtMs: 1_090_000, elapsedMs: 90_000, summary: 'Split it.', turn: 1}));
+  const stale = mergeDelegation(done, parseDelegation(card({backend: 'native', status: 'running', turn: 1})));
+  assert.equal(stale.status, 'completed', 'the same turn never reopens');
+  const second = mergeDelegation(done, parseDelegation(card({backend: 'native', status: 'running', turn: 2, startedAtMs: 1_200_000,
+    lastProgress: 'Edit parser.py', summary: ''})));
+  assert.deepEqual([second.status, second.turn, second.startedAtMs, second.finishedAtMs, second.summary, second.progress],
+    ['running', 2, 1_200_000, 0, '', 'Edit parser.py']);
+  assert.equal(second.elapsedMs, undefined, 'the first turn\u2019s measure does not freeze the new clock');
+  assert.equal(elapsedOf(second, 1_212_000), 12_000, 'the stopwatch restarts with the turn');
+  const progressed = mergeDelegation(second, parseDelegation(card({backend: 'native', status: 'running', turn: 2, lastProgress: ''})));
+  assert.equal(progressed.progress, 'Edit parser.py', 'an empty step keeps the last one');
+  const back = mergeDelegation(second, done);
+  assert.equal(back, second, 'a late record of turn 1 changes nothing');
+  const finished = mergeDelegation(second, parseDelegation(card({backend: 'native', status: 'completed', turn: 2, elapsedMs: 30_000,
+    finishedAtMs: 1_230_000, summary: 'Tests added.'})));
+  assert.deepEqual([finished.status, finished.progress, finished.elapsedMs, finished.summary], ['completed', '', 30_000, 'Tests added.']);
+  const unknownStart = mergeDelegation(done, parseDelegation(card({backend: 'native', status: 'running', turn: 2, startedAtMs: 0})));
+  assert.equal(unknownStart.startedAtMs, 1_090_000, 'without its start, the new turn counts from the previous end');
+});
+
+test('a reply\u2019s delegate/send becomes a card for that turn', () => {
+  const arg = JSON.stringify({taskId: T1, prompt: 'Now add tests', requestId: 'req-turn-two'});
+  const answer = card({backend: 'native', status: 'running', turn: 2, startedAtMs: 1_200_000});
+  const activity = [{id: 'turn-2/item-1', status: 'completed',
+    text: `/system/bin/sh -c 'content call --uri ${URI} --method delegate/send --arg '\\''${arg}'\\'''\nResult: Bundle[{result=${JSON.stringify({ok: true, result: answer})}}]`}];
+  const [sent] = delegationsFromActivity(activity);
+  assert.deepEqual([sent.taskId, sent.turn, sent.backend, sent.status], [T1, 2, 'native', 'running']);
+  assert.deepEqual(delegationsFromActivity([{id: 'x', status: 'completed', text: 'delegate/send failed: DELEGATE_BUSY'}]), []);
+});

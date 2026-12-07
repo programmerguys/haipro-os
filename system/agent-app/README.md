@@ -74,10 +74,12 @@ is the one exception, and it is not a pile at the foot of the conversation: righ
 started it, a compact delegation card per run shows the agent family's mark and model ("Claude · Opus 5.5",
 a small `max` for max effort; Codex teal, Gemini indigo), the machine ("Mac mini", `T3` when it runs on that
 Mac's T3 Server), a breathing dot and a stopwatch that ticks each second while it is queued or running, then
-the frozen time and an outcome glyph. Tapping it shows the report, the T3 thread and the machine; Stop is two
-taps. The card starts from that reply's own tool call and follows the task service's records through the
-gateway action `delegates` (`list` / `status` / `cancel`, never `start`) only while an open run's card is on
-screen (see `src/chat/DelegationCard.tsx`, `src/model/delegation.ts`, `src/hooks/delegationBoard.ts`). On a Task's page the title row's left
+the frozen time and an outcome glyph. A native run continued with `delegate/send` gets a card under that reply
+too, with a small turn badge ("Turn 2", "第 2 轮") and a clock that restarts per turn; while a turn runs, the
+second line shows its latest step (a tool call, the reply so far) in place of the title. Tapping it shows the
+report, the T3 thread and the machine; Stop is two taps. The card starts from that reply's own tool call and
+follows the task service's records through the gateway action `delegates` (`list` / `status` / `events` /
+`cancel`, never `start` or `send`) only while an open run's card is on screen (see `src/chat/DelegationCard.tsx`, `src/model/delegation.ts`, `src/hooks/delegationBoard.ts`). On a Task's page the title row's left
 button depends on how it was opened (BUG-0062): from TAKU's own page (a pinned Task's capsule) it is a chevron back to TAKU; from the Task list or from
 outside the chat it stays the menu, which opens the sidebar and that list in one tap (Taku Bot is
 its first entry). Back still leaves the chat as before. The title is the Task's ("New task" until the runtime names

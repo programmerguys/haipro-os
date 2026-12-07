@@ -1,12 +1,12 @@
 /**
  * Keeps the chat's delegation cards current: the task service's records of delegated work (gateway action
- * `delegates`, operation `list`), read only while a card for an open run is on screen, and the one write a card
- * makes, Stop (`cancel`). It never starts work and holds nothing the task service does not already have.
+ * `delegates`, operation `list`), read only while a card for an open run is on screen, the latest steps of an open
+ * native run (`events`, every other read, for the card's live line), and the one write a card makes, Stop (`cancel`). It never starts work and holds nothing the task service does not already have.
  * Free of React and React Native, so it runs in plain Node tests.
  */
 import {isOpen, mergeDelegation, parseDelegation, type Delegation} from '../model/delegation.ts';
 
-export type DelegatesCall = (operation: 'list' | 'status' | 'cancel', args: Record<string, unknown>) => Promise<unknown>;
+export type DelegatesCall = (operation: 'list' | 'status' | 'events' | 'cancel', args: Record<string, unknown>) => Promise<unknown>;
 
 export interface DelegationBoardOptions {
   /** How often open runs are read while a card watches them (ms). */
@@ -41,6 +41,8 @@ export class DelegationBoard {
   private readonly watchers = new Map<string, number>();
   /** Runs the task service no longer knows (`DELEGATE_NOT_FOUND`): never read again, shown as unknown. */
   private readonly missing = new Set<string>();
+  /** Per open native run: the last event the card has seen, so each `events` read returns only what is new. */
+  private readonly cursors = new Map<string, number>();
   private failures = 0;
   private timer: unknown = null;
   private reads = 0;
@@ -132,6 +134,17 @@ export class DelegationBoard {
         if (typeof taskId === 'string') listed.add(taskId);
       }
       this.failures = 0;
+      // Open native runs: their newest steps (a tool call, the reply so far) for the card's second line.
+      if (this.reads % 2 === 1) {
+        for (const taskId of this.open().filter(id => this.rows.get(id)?.backend === 'native').slice(0, DELEGATION_STATUS_READS)) {
+          try {
+            const events = record(await this.call('events', {taskId, afterSeq: this.cursors.get(taskId) ?? 0, limit: 50}));
+            const next = events.nextSeq;
+            this.cursors.set(taskId, events.cursorReset === true ? 0 : typeof next === 'number' && Number.isInteger(next) && next >= 0 ? next : 0);
+            this.apply(events.card);
+          } catch { /* An older task service without events, or the machine is away: the list keeps the card current. */ }
+        }
+      }
       // A card from further back than the list's window: ask for that run alone.
       for (const taskId of this.open().filter(id => !listed.has(id)).slice(0, DELEGATION_STATUS_READS)) {
         try {

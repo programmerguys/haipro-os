@@ -60,8 +60,12 @@ public final class HaiproDelegateTest {
         final List<String> queue = new ArrayList<>();
         boolean tamper, mismatch, offline;
         /** The input of the latest delegate.start, as the machine received it. */
-        JSONObject lastStart;
-        int calls;
+        JSONObject lastStart, lastSend, lastCleanup, capabilities;
+        int calls, sends, capabilityCalls;
+        /** Per native task: the structured events delegate.events serves. */
+        final Map<String, JSONArray> nativeEvents = new LinkedHashMap<>();
+        /** Runs during a delegate.send, before its answer leaves (a result pulled by another thread meanwhile). */
+        Action onSend;
 
         FakeMac(String id, String secret) { this.id = id; this.secret = secret.getBytes(StandardCharsets.UTF_8); }
 
@@ -83,7 +87,8 @@ public final class HaiproDelegateTest {
                     if (!runner.isEmpty() && !runner.equals("claude") && !runner.equals("codex"))
                         return new RemoteNodeBridge.Response(403, "{\"error\":\"RUNNER_NOT_ALLOWED\"}");
                     // The reference bridge: with no runner and no "cli" backend the run goes to the Mac's T3 Server (queued first).
-                    boolean t3 = runner.isEmpty() && !"cli".equals(input.optString("backend"));
+                    boolean nativeRun = "native".equals(input.optString("backend"));
+                    boolean t3 = runner.isEmpty() && !"cli".equals(input.optString("backend")) && !nativeRun;
                     String provider = input.optString("provider", runner);
                     if ("auto".equals(provider)) provider = "claude";
                     JSONObject row = new JSONObject().put("taskId", input.getString("taskId")).put("nodeId", id).put("title", input.getString("title"))
@@ -92,6 +97,12 @@ public final class HaiproDelegateTest {
                             .put("model", input.optString("model", "auto".equals(input.optString("provider")) ? "claude-opus-5-5" : ""))
                             .put("effort", input.optString("effort"));
                     if (t3) row.put("remoteThreadId", "thread-" + input.getString("taskId").substring(3, 11));
+                    if (nativeRun) {
+                        row.put("backend", "native").put("turn", 1).put("isolation", input.optString("isolation", "shared")).put("lastEventSeq", 0);
+                        if (input.has("branch")) row.put("worktree", new JSONObject().put("path", "/srv/worktrees/repo/" + input.getString("taskId"))
+                                .put("branch", input.getString("branch")).put("state", "pending"));
+                        nativeEvents.put(input.getString("taskId"), new JSONArray());
+                    }
                     tasks.put(row.getString("taskId"), row);
                     result = new JSONObject(row.toString());
                 }
@@ -106,6 +117,44 @@ public final class HaiproDelegateTest {
                     JSONArray rows = new JSONArray();
                     for (JSONObject row : tasks.values()) rows.put(new JSONObject(row.toString()));
                     result = new JSONObject().put("nodeId", id).put("tasks", rows);
+                }
+                case "delegate.send" -> {
+                    lastSend = new JSONObject(input.toString());
+                    JSONObject row = tasks.get(input.getString("taskId"));
+                    if (row == null) return new RemoteNodeBridge.Response(404, "{\"error\":\"DELEGATE_UNKNOWN\"}");
+                    if (!"native".equals(row.optString("backend"))) return new RemoteNodeBridge.Response(409, "{\"error\":\"DELEGATE_NOT_NATIVE\"}");
+                    int wanted = input.getInt("turn"), turn = row.getInt("turn");
+                    if (turn >= wanted) result = new JSONObject(row.toString()).put("duplicate", true);
+                    else if (wanted != turn + 1) return new RemoteNodeBridge.Response(409, "{\"error\":\"DELEGATE_TURN_MISMATCH\"}");
+                    else if (row.getString("status").equals("running")) return new RemoteNodeBridge.Response(409, "{\"error\":\"DELEGATE_BUSY\"}");
+                    else {
+                        sends++;
+                        row.put("turn", wanted).put("status", "running").put("summary", "").put("startedAt", clock.get());
+                        result = new JSONObject(row.toString());
+                        if (onSend != null) onSend.run();
+                    }
+                }
+                case "delegate.events" -> {
+                    JSONObject row = tasks.get(input.getString("taskId"));
+                    JSONArray all = nativeEvents.getOrDefault(input.getString("taskId"), new JSONArray()), out = new JSONArray();
+                    long after = input.optLong("afterSeq");
+                    for (int i = 0; i < all.length(); i++) if (all.getJSONObject(i).getLong("seq") > after) out.put(all.getJSONObject(i));
+                    long last = all.length() == 0 ? 0 : all.getJSONObject(all.length() - 1).getLong("seq");
+                    result = new JSONObject().put("taskId", input.getString("taskId")).put("nodeId", id).put("status", row.getString("status"))
+                            .put("turn", row.optInt("turn", 1)).put("events", out).put("nextSeq", out.length() == 0 ? after : last).put("lastSeq", last)
+                            .put("done", !row.getString("status").equals("running"));
+                }
+                case "delegate.cleanup" -> {
+                    lastCleanup = new JSONObject(input.toString());
+                    // The reference bridge: the task's view, its worktree state final, plus the cleanup outcome.
+                    boolean dropBranch = input.optBoolean("deleteBranch");
+                    JSONObject row = tasks.get(input.getString("taskId"));
+                    row.getJSONObject("worktree").put("state", dropBranch ? "deleted" : "removed");
+                    result = new JSONObject(row.toString()).put("cleanup", new JSONObject().put("worktree", "removed").put("branchDeleted", dropBranch));
+                }
+                case "capabilities.list" -> {
+                    capabilityCalls++;
+                    result = new JSONObject(capabilities.toString()).put("generatedAt", clock.get()).put("probed", input.optBoolean("probe"));
                 }
                 case "delegate.cancel" -> {
                     JSONObject row = tasks.get(input.getString("taskId"));
@@ -127,11 +176,24 @@ public final class HaiproDelegateTest {
         void finish(String taskId, String status, String summary) throws Exception {
             JSONObject row = tasks.get(taskId);
             row.put("status", status).put("summary", summary).put("elapsedMs", clock.get() - row.getLong("startedAt"));
-            queue.add(new JSONObject().put("eventId", "dlg-" + taskId + "-" + status).put("kind", "event").put("node", id).put("topic", "delegate.result")
-                    .put("summary", row.getString("title") + ": " + status).put("data", new JSONObject().put("taskId", taskId).put("nodeId", id)
-                            .put("title", row.getString("title")).put("status", status).put("summary", summary).put("elapsedMs", row.getLong("elapsedMs"))
-                            .put("runner", row.getString("runner")).put("remoteThreadId", row.optString("remoteThreadId"))
-                            .put("exitCode", status.equals("completed") ? 0 : 1)).toString());
+            int turn = row.optInt("turn", 1);
+            JSONObject data = new JSONObject().put("taskId", taskId).put("nodeId", id)
+                    .put("title", row.getString("title")).put("status", status).put("summary", summary).put("elapsedMs", row.getLong("elapsedMs"))
+                    .put("runner", row.getString("runner")).put("remoteThreadId", row.optString("remoteThreadId"))
+                    .put("exitCode", status.equals("completed") ? 0 : 1);
+            if (row.has("turn")) data.put("turn", turn).put("canContinue", !status.equals("failed")).put("backend", "native")
+                    .put("lastEventSeq", nativeEvents.getOrDefault(taskId, new JSONArray()).length());
+            if (row.has("worktree")) data.put("worktreeBranch", row.getJSONObject("worktree").getString("branch")).put("worktreeState", "kept");
+            queue.add(new JSONObject().put("eventId", turn > 1 ? "dlg-" + taskId + "-t" + turn + "-" + status : "dlg-" + taskId + "-" + status)
+                    .put("kind", "event").put("node", id).put("topic", "delegate.result")
+                    .put("summary", row.getString("title") + ": " + status).put("data", data).toString());
+        }
+
+        /** One structured event of a native run, as delegate.events serves it. */
+        void event(String taskId, String kind, JSONObject data) throws Exception {
+            JSONArray all = nativeEvents.get(taskId);
+            all.put(new JSONObject().put("seq", all.length() + 1).put("turn", tasks.get(taskId).optInt("turn", 1)).put("kind", kind).put("data", data)
+                    .put("at", clock.get()));
         }
 
         /** A foreign event body signed with this Mac's key (used to test that only the owning node may close a task). */
@@ -156,6 +218,9 @@ public final class HaiproDelegateTest {
 
     static JSONObject config() throws Exception {
         JSONArray delegateTasks = new JSONArray().put("delegate.start").put("delegate.status").put("delegate.list").put("delegate.cancel");
+        // The Mac mini runs the newer bridge: multi-turn native runs and capability discovery.
+        JSONArray miniTasks = new JSONArray(delegateTasks.toString()).put("delegate.send").put("delegate.events").put("delegate.cleanup")
+                .put("capabilities.list");
         return new JSONObject().put("schema", RemoteNodeBridge.CONFIG_SCHEMA).put("delegateDefaultNode", "mac-mini")
                 .put("trustedHosts", new JSONArray().put("mac-mini.example.net").put("air.example.net").put("linux.example.net"))
                 .put("nodes", new JSONArray()
@@ -164,7 +229,7 @@ public final class HaiproDelegateTest {
                         .put(new JSONObject().put("id", "macbook-air").put("label", "MacBook Air").put("url", "http://air.example.net:8787")
                                 .put("labels", new JSONArray().put("portable")).put("tasks", delegateTasks).put("secretEnv", "HAIPRO_NODE_MACBOOK_AIR_SECRET"))
                         .put(new JSONObject().put("id", "mac-mini").put("label", "Mac mini").put("url", "http://mac-mini.example.net:8787")
-                                .put("labels", new JSONArray().put("always-on").put("gpu")).put("tasks", delegateTasks).put("pollSeconds", 60)
+                                .put("labels", new JSONArray().put("always-on").put("gpu")).put("tasks", miniTasks).put("pollSeconds", 60)
                                 .put("secretEnv", "HAIPRO_NODE_MAC_MINI_SECRET")));
     }
 
@@ -196,7 +261,8 @@ public final class HaiproDelegateTest {
                 "delegateDefaultNode picks the Mac mini");
         check(rows.getJSONObject(1).getJSONArray("labels").getString(0).equals("always-on") && rows.getJSONObject(0).getJSONArray("labels").getString(0).equals("portable")
                 && rows.getJSONObject(1).getBoolean("secretReady") && rows.getJSONObject(1).getInt("pollSeconds") == 60
-                && rows.getJSONObject(1).getJSONArray("tasks").length() == 4, "Node rows carry labels, readiness, poll cadence and delegate tasks");
+                && rows.getJSONObject(1).getJSONArray("tasks").length() == 8 && rows.getJSONObject(0).getJSONArray("tasks").length() == 4,
+                "Node rows carry labels, readiness, poll cadence and delegate tasks");
         check(!nodes.toString().contains(MINI_SECRET) && !nodes.toString().contains(AIR_SECRET), "No secret in delegate/nodes");
         rejects("REMOTE_NODE_LABELS_INVALID", () -> RemoteNodeBridge.node(new JSONObject().put("id", "x").put("url", "https://x.example.net")
                 .put("tasks", new JSONArray().put("echo")).put("secretEnv", "HAIPRO_X").put("labels", new JSONArray().put("Bad Label")), java.util.Set.of()));
@@ -352,6 +418,8 @@ public final class HaiproDelegateTest {
         check(RemoteDelegateManager.duration(59_000).equals("59s") && RemoteDelegateManager.duration(3_725_000).equals("1h 2m"), "Durations read naturally");
         check(!store.saved.toString().contains("Make CI green"), "The prompt itself is not stored on the phone (only its length)");
         modelsAndBackends(control, manager, mini, air, bus, store);
+        capabilities(control, mini, air);
+        multiTurnAndWakeup(control, manager, mini, bus, store);
         System.out.println("HaiproDelegateTest passed (" + checks + " checks)");
     }
 
@@ -438,6 +506,292 @@ public final class HaiproDelegateTest {
                 "start_failed reads as failed; the model names the provider when the runner does not");
         JSONObject listedCard = control.control(new JSONObject().put("action", "delegate/list").put("limit", 100)).getJSONArray("tasks").getJSONObject(0);
         check(listedCard.has("provider") && listedCard.has("backend") && listedCard.has("startedAtMs"), "Listed rows carry the card fields");
+    }
+
+    static final String MAIN = "bbbbbbbb-0000-4000-8000-0000000000b2";
+
+    static JSONObject capabilityAnswer() throws Exception {
+        return new JSONObject().put("schema", "haipro.capabilities/1").put("nodeId", "mac-mini")
+                .put("isolation", new JSONArray().put("shared").put("worktree")).put("backends", new JSONArray().put("cli").put("native"))
+                .put("worktrees", true).put("multiTurn", true).put("events", true).put("maxRunning", 2).put("running", 0)
+                .put("providers", new JSONArray()
+                        .put(new JSONObject().put("provider", "codex").put("status", "auth_expired").put("available", false)
+                                .put("reason", "the last run was refused as not signed in").put("until", clock.get() + 900_000).put("errorCode", "auth")
+                                .put("backends", new JSONArray().put("native")).put("defaultModel", "gpt-6.2-sol").put("models", new JSONArray().put("gpt-6.2-sol"))
+                                .put("efforts", new JSONArray().put("high")).put("runners", new JSONArray()))
+                        .put(new JSONObject().put("provider", "claude").put("status", "ready").put("available", true)
+                                .put("backends", new JSONArray().put("cli").put("native").put("bogus")).put("defaultModel", "claude-opus-5-5")
+                                .put("models", new JSONArray().put("claude-opus-5-5").put("claude-fable-5-2").put("--evil"))
+                                .put("efforts", new JSONArray().put("low").put("max").put("ultra")).put("secretPath", "/home/example/.agent/creds")
+                                .put("runners", new JSONArray().put(new JSONObject().put("name", "claude").put("binary", true).put("resume", true))))
+                        .put(new JSONObject().put("provider", "antigravity").put("status", "weird").put("backends", new JSONArray().put("native"))));
+    }
+
+    /** delegate/capabilities: concurrent discovery, sanitizing, degradation, recommendation, cache and stale answers. */
+    static void capabilities(HaiproControl control, FakeMac mini, FakeMac air) throws Exception {
+        mini.capabilities = capabilityAnswer();
+        JSONObject first = control.control(new JSONObject().put("action", "delegate/capabilities"));
+        JSONArray nodes = first.getJSONArray("nodes");
+        check(nodes.length() == 2 && nodes.getJSONObject(0).getString("nodeId").equals("mac-mini") && nodes.getJSONObject(0).getBoolean("default")
+                && nodes.getJSONObject(0).getBoolean("supported") && nodes.getJSONObject(0).getBoolean("reachable"), "The default machine is asked and listed first");
+        check(!nodes.getJSONObject(1).getBoolean("supported") && nodes.getJSONObject(1).getString("nodeId").equals("macbook-air"),
+                "An older bridge without capabilities.list is listed as unsupported, not as broken");
+        JSONObject recommended = first.getJSONObject("recommended");
+        check(recommended.getString("nodeId").equals("mac-mini") && recommended.getString("provider").equals("claude")
+                && recommended.getString("model").equals("claude-opus-5-5") && recommended.getString("backend").equals("native"),
+                "Recommended: the first ready provider on the default machine, its default model, natively");
+        JSONArray degraded = first.getJSONArray("degraded");
+        check(degraded.length() == 2 && degraded.getJSONObject(0).getString("provider").equals("codex")
+                && degraded.getJSONObject(0).getString("status").equals("auth_expired") && degraded.getJSONObject(1).getString("provider").equals("gemini")
+                && degraded.getJSONObject(1).getString("status").equals("unavailable"), "An expired login and an unknown state are both greyed out");
+        JSONObject claude = null;
+        for (int i = 0; i < first.getJSONArray("providers").length(); i++)
+            if (first.getJSONArray("providers").getJSONObject(i).getString("provider").equals("claude")) claude = first.getJSONArray("providers").getJSONObject(i);
+        check(claude != null && claude.getJSONArray("models").length() == 2 && claude.getJSONArray("efforts").length() == 2
+                && claude.getJSONArray("backends").length() == 2 && claude.getBoolean("multiTurn") && !claude.has("secretPath")
+                && !first.toString().contains("/home/example"), "Untrusted fields are kept to known shapes; nothing else (no path) passes");
+        int calls = mini.capabilityCalls;
+        JSONObject cached = control.control(new JSONObject().put("action", "delegate/capabilities"));
+        check(mini.capabilityCalls == calls && cached.getJSONArray("nodes").getJSONObject(0).getBoolean("cached"), "A second read within a minute is served from cache");
+        control.control(new JSONObject().put("action", "delegate/capabilities").put("probe", true));
+        check(mini.capabilityCalls == calls + 1, "probe:true asks the machine again (and runs its sign-in checks)");
+        clock.addAndGet(RemoteDelegateManager.CAPABILITIES_TTL_MS + 1);
+        mini.offline = true;
+        JSONObject away = control.control(new JSONObject().put("action", "delegate/capabilities").put("nodeId", "mac-mini"));
+        JSONObject row = away.getJSONArray("nodes").getJSONObject(0);
+        check(!row.getBoolean("reachable") && row.getBoolean("stale") && away.isNull("recommended") && away.getJSONArray("degraded").length() == 3
+                && away.getJSONArray("degraded").getJSONObject(1).getString("status").equals("unreachable"),
+                "A machine that is away keeps its last answer as stale, and nothing on it is recommended");
+        mini.offline = false;
+        rejects("DELEGATE_FIELD_INVALID", () -> control.control(new JSONObject().put("action", "delegate/capabilities").put("refresh", "yes")));
+        rejects("DELEGATE_NODE_NOT_ENABLED", () -> control.control(new JSONObject().put("action", "delegate/capabilities").put("nodeId", "linux-box")));
+        rejects("UNSUPPORTED_PARAMETER", () -> control.control(new JSONObject().put("action", "delegate/capabilities").put("provider", "claude")));
+    }
+
+    static JSONObject task(RemoteDelegateManager manager, String taskId) throws Exception {
+        return manager.snapshot().getJSONObject("tasks").getJSONObject(taskId);
+    }
+
+    static JSONObject poll(HaiproControl control) throws Exception {
+        return control.control(new JSONObject().put("action", "remote/events/poll").put("nodeId", "mac-mini"));
+    }
+
+    static List<JSONObject> wakesOn(ProactiveEventBus bus, String thread) throws Exception {
+        clock.addAndGet(5_000);
+        List<JSONObject> out = new ArrayList<>();
+        for (JSONObject wake : bus.flushDue(at -> "task-mt-" + at)) if (thread.equals(wake.getString("threadId"))) out.add(wake);
+        finish(bus, out);
+        return out;
+    }
+
+    /**
+     * Native multi-turn runs end to end: worktree start, send with turn and request dedupe, structured events, stale and
+     * early results, cleanup, and the Reactive Wakeup of the main single chat exactly once per closed turn.
+     */
+    static void multiTurnAndWakeup(HaiproControl control, RemoteDelegateManager manager, FakeMac mini, ProactiveEventBus bus, Memory store) throws Exception {
+        AmbientEventHub hub = new AmbientEventHub(new AmbientEventStore(new HaiproWorkItemsTest.Memory(), clock::get), bus, ZONE);
+        control.attachAmbient(hub);
+        control.control(new JSONObject().put("action", "ambient/main-thread").put("threadId", MAIN));
+        check(HaiproControl.ACTIONS.containsAll(RemoteDelegateManager.ACTIONS), "Every delegate action is a haipro action");
+
+        // ---- delegate/start with backend native and a worktree; refusals first.
+        JSONObject base = new JSONObject().put("action", "delegate/start").put("title", "Refactor the parser").put("prompt", "Split parse()")
+                .put("provider", "claude").put("backend", "native").put("nodeId", "mac-mini");
+        rejects("DELEGATE_ISOLATION_UNSUPPORTED", () -> control.control(new JSONObject(base.toString()).put("backend", "cli").put("isolation", "worktree")
+                .put("repoPath", WORK + "/repo")));
+        rejects("DELEGATE_ISOLATION_UNSUPPORTED", () -> control.control(new JSONObject(base.toString()).put("backend", "t3").put("branch", "x")));
+        rejects("DELEGATE_ISOLATION_INVALID", () -> control.control(new JSONObject(base.toString()).put("isolation", "container")));
+        rejects("DELEGATE_REPO_INVALID", () -> control.control(new JSONObject(base.toString()).put("isolation", "worktree")));
+        rejects("DELEGATE_REPO_INVALID", () -> control.control(new JSONObject(base.toString()).put("isolation", "worktree").put("repoPath", "repo")));
+        rejects("DELEGATE_REF_INVALID", () -> control.control(new JSONObject(base.toString()).put("isolation", "worktree").put("repoPath", WORK + "/repo")
+                .put("branch", "../../etc")));
+        rejects("DELEGATE_REF_INVALID", () -> control.control(new JSONObject(base.toString()).put("isolation", "worktree").put("repoPath", WORK + "/repo")
+                .put("baseRef", "-x")));
+        rejects("DELEGATE_ISOLATION_UNSUPPORTED", () -> control.control(new JSONObject(base.toString()).put("repoPath", WORK + "/repo")));
+        rejects("DELEGATE_FIELD_INVALID", () -> control.control(new JSONObject(base.toString()).put("isolation", "worktree").put("repoPath", WORK + "/repo")
+                .put("cleanupOnFinish", "no")));
+        JSONObject started = control.control(new JSONObject(base.toString()).put("isolation", "worktree").put("repoPath", WORK + "/repo")
+                .put("baseRef", "main").put("branch", "haipro/parser").put("cleanupOnFinish", false));
+        String id = started.getString("taskId");
+        check(mini.lastStart.getString("backend").equals("native") && mini.lastStart.getString("isolation").equals("worktree")
+                && mini.lastStart.getString("repoPath").equals(WORK + "/repo") && mini.lastStart.getString("baseRef").equals("main")
+                && mini.lastStart.getString("branch").equals("haipro/parser") && !mini.lastStart.getBoolean("cleanupOnFinish") && !mini.lastStart.has("cwd"),
+                "backend, isolation, repoPath, baseRef, branch and cleanupOnFinish reach the machine");
+        check(started.getString("backend").equals("native") && started.getInt("turn") == 1 && started.getString("isolation").equals("worktree")
+                && started.getJSONObject("worktree").getString("branch").equals("haipro/parser") && !started.getBoolean("canContinue"),
+                "The card says native, turn 1, the worktree branch, and cannot continue while open");
+        check(!started.has("notify") && task(manager, id).optString("threadId").isEmpty(), "Without notifyThreadId nothing is armed: the main chat wakes reactively");
+
+        // ---- Live progress through delegate/events.
+        mini.event(id, "status", new JSONObject().put("phase", "running").put("turn", 1));
+        mini.event(id, "tool_call", new JSONObject().put("id", "tu1").put("name", "Bash").put("input", "{\"command\":\"pytest -q\"}"));
+        mini.event(id, "text_delta", new JSONObject().put("text", "Running the tests now."));
+        JSONObject events = control.control(new JSONObject().put("action", "delegate/events").put("taskId", id).put("afterSeq", 1).put("waitMs", 2000));
+        check(events.getJSONArray("events").length() == 2 && events.getJSONArray("events").getJSONObject(0).getLong("seq") == 2
+                && events.getLong("nextSeq") == 3 && events.getString("progress").equals("Running the tests now."), "Events after the cursor, with the latest step");
+        check(events.getJSONObject("card").getString("lastProgress").equals("Running the tests now.") && events.getJSONObject("card").getString("status").equals("running"),
+                "The card's second line shows the latest step while the turn runs");
+        check(RemoteDelegateManager.eventLine("tool_call", new JSONObject().put("name", "Bash").put("input", "{\"command\":\"pytest -q\"}")).equals("Bash pytest -q")
+                && RemoteDelegateManager.eventLine("tool_result", new JSONObject().put("output", "secret")).isEmpty()
+                && RemoteDelegateManager.eventLine("status", new JSONObject().put("phase", "running")).isEmpty(), "Progress lines: tool calls yes, tool output never");
+        JSONObject ahead = control.control(new JSONObject().put("action", "delegate/events").put("taskId", id).put("afterSeq", 99));
+        check(ahead.getBoolean("cursorReset") && ahead.getJSONArray("events").length() == 0, "A cursor past the machine's newest event asks for a reset");
+        rejects("DELEGATE_FIELD_INVALID", () -> control.control(new JSONObject().put("action", "delegate/events").put("taskId", id).put("waitMs", 9000)));
+        rejects("DELEGATE_BUSY", () -> control.control(new JSONObject().put("action", "delegate/send").put("taskId", id).put("prompt", "more")));
+        rejects("DELEGATE_BUSY", () -> control.control(new JSONObject().put("action", "delegate/cleanup").put("taskId", id)));
+
+        // ---- Turn 1 ends: the main single chat wakes once, with a structured completion event.
+        clock.addAndGet(90_000);
+        mini.finish(id, "completed", "Parser split into three functions; tests pass.");
+        JSONObject turnOne = poll(control);
+        check(turnOne.getInt("accepted") >= 1, "The turn-1 result is accepted: " + turnOne);
+        JSONObject row = task(manager, id);
+        check(row.getString("status").equals("completed") && row.getString("resultEventId").equals("dlg-" + id + "-completed") && row.getBoolean("canContinue")
+                && row.getJSONObject("worktree").getString("state").equals("kept") && !row.has("lastProgress"), "Turn 1 closes with its event ID; it can continue");
+        JSONObject mainWake = row.getJSONObject("mainWake");
+        check(mainWake.getBoolean("reached") && mainWake.getString("action").equals("wake") && mainWake.getString("eventId").equals("dlg-" + id + "-completed"),
+                "Reactive Wakeup reached the main single chat");
+        JSONObject delivered = bus.log(1, true).getJSONObject(0);
+        JSONObject payload = delivered.getJSONObject("payload");
+        check(delivered.getString("source").equals("ambient") && delivered.getString("matchKey").equals("wake") && payload.getString("tag").equals("[任务·Mac mini]")
+                && payload.getString("kind").equals("delegate_result") && payload.getString("summary").startsWith("Parser split")
+                && payload.getString("title").startsWith("Mac mini finished “Refactor the parser”") && payload.getJSONObject("metadata").getInt("turn") == 1
+                && payload.getJSONObject("metadata").getString("taskId").equals(id) && payload.getJSONObject("metadata").getBoolean("canContinue")
+                && payload.getJSONObject("metadata").getString("worktreeBranch").equals("haipro/parser"), "The completion event: conclusion first, turn, task, branch");
+        List<JSONObject> wakes = wakesOn(bus, MAIN);
+        check(wakes.size() == 1 && wakes.get(0).getString("kind").equals("wake"), "One wake turn on the main single chat");
+        // Every way the same end can come back changes nothing and wakes nobody.
+        check(manager.apply("mac-mini", new JSONObject().put("taskId", id).put("status", "completed").put("turn", 1), "status") == null
+                && manager.wakeMain(id) == null, "The same turn's end again: no second close, no second wake");
+        mini.queue.add(mini.queue.get(mini.queue.size() - 1).replace("\"eventId\":\"dlg-", "\"eventId\":\"dlg-x"));
+        poll(control);
+        manager.tick();
+        check(wakesOn(bus, MAIN).isEmpty(), "A copy under another event ID, a refresh and a tick wake nobody");
+
+        // ---- Turn 2: delegate/send, deduped by turn on the machine and by requestId here.
+        rejects("DELEGATE_NOT_NATIVE", () -> control.control(new JSONObject().put("action", "delegate/send")
+                .put("taskId", manager.list(new JSONObject().put("status", "completed")).getJSONArray("tasks").getJSONObject(1).getString("taskId")).put("prompt", "x")));
+        rejects("DELEGATE_PROMPT_INVALID", () -> control.control(new JSONObject().put("action", "delegate/send").put("taskId", id).put("prompt", " ")));
+        rejects("DELEGATE_REQUEST_INVALID", () -> control.control(new JSONObject().put("action", "delegate/send").put("taskId", id).put("prompt", "x").put("requestId", "a b")));
+        JSONObject sent = control.control(new JSONObject().put("action", "delegate/send").put("taskId", id).put("prompt", "Now add tests for the edge cases")
+                .put("requestId", "req-turn-two"));
+        check(sent.getInt("turn") == 2 && sent.getString("status").equals("running") && mini.lastSend.getInt("turn") == 2 && mini.sends == 1
+                && !sent.getBoolean("duplicate") && sent.getLong("finishedAtMs") == 0, "delegate/send opens turn 2 on the machine and here");
+        check(task(manager, id).optString("resultEventId").isEmpty() && task(manager, id).optString("summary").isEmpty(), "Turn 2 starts without turn 1's result");
+        JSONObject again = control.control(new JSONObject().put("action", "delegate/send").put("taskId", id).put("prompt", "Now add tests for the edge cases")
+                .put("requestId", "req-turn-two"));
+        check(again.getBoolean("duplicate") && again.getInt("sentTurn") == 2 && mini.sends == 1, "A retried send with the same requestId: same answer, no second call");
+        rejects("DELEGATE_REQUEST_CONFLICT", () -> control.control(new JSONObject().put("action", "delegate/send").put("taskId", id)
+                .put("prompt", "Something else").put("requestId", "req-turn-two")));
+        rejects("DELEGATE_BUSY", () -> control.control(new JSONObject().put("action", "delegate/send").put("taskId", id).put("prompt", "Turn three")));
+        // A late result of turn 1 (another state) never closes turn 2.
+        mini.queue.add(new JSONObject().put("eventId", "dlg-" + id + "-failed").put("kind", "event").put("node", "mac-mini").put("topic", "delegate.result")
+                .put("summary", "late").put("data", new JSONObject().put("taskId", id).put("status", "failed").put("turn", 1).put("summary", "late")).toString());
+        check(poll(control).getInt("accepted") == 1 && task(manager, id).getString("status").equals("running") && task(manager, id).getInt("turn") == 2,
+                "A stale turn-1 result is accepted by the bridge but cannot close turn 2");
+        // The turn's done event read through delegate/events closes it at once; the queued result changes nothing later.
+        mini.event(id, "tool_call", new JSONObject().put("name", "Edit").put("input", "{\"file_path\":\"parser_test.py\"}"));
+        clock.addAndGet(30_000);
+        mini.tasks.get(id).put("status", "completed");
+        mini.event(id, "done", new JSONObject().put("status", "completed").put("summary", "Added 6 edge-case tests.").put("turn", 2));
+        JSONObject closing = control.control(new JSONObject().put("action", "delegate/events").put("taskId", id).put("afterSeq", 3));
+        check(closing.getJSONObject("card").getString("status").equals("completed") && closing.getJSONObject("card").getInt("turn") == 2
+                && task(manager, id).getString("resultVia").equals("events") && task(manager, id).getString("resultEventId").equals("dlg-" + id + "-t2-completed"),
+                "The done event of turn 2 closes it with the t2 event ID");
+        check(task(manager, id).getJSONObject("mainWake").getString("eventId").equals("dlg-" + id + "-t2-completed") && wakesOn(bus, MAIN).size() == 1,
+                "Turn 2 wakes the main single chat once");
+        mini.finish(id, "completed", "Added 6 edge-case tests.");
+        poll(control);
+        check(wakesOn(bus, MAIN).isEmpty(), "Its result event arriving afterwards wakes nobody");
+
+        // ---- A turn that ends before delegate/send's answer is back: never reopened.
+        mini.onSend = () -> {
+            mini.tasks.get(id).put("status", "completed");
+            mini.finish(id, "completed", "Turn three was quick.");
+            poll(control);
+        };
+        JSONObject quick = control.control(new JSONObject().put("action", "delegate/send").put("taskId", id).put("prompt", "Rename one function"));
+        mini.onSend = null;
+        check(quick.getString("status").equals("completed") && quick.getInt("turn") == 3 && task(manager, id).getString("summary").equals("Turn three was quick.")
+                && !quick.has("notify"), "A result that beat the send's answer keeps the turn closed");
+        check(wakesOn(bus, MAIN).size() == 1, "...and that turn woke the main single chat once");
+
+        // ---- The owner stops turn 4: no wake for news the owner made.
+        control.control(new JSONObject().put("action", "delegate/send").put("taskId", id).put("prompt", "Long refactor"));
+        JSONObject stopped = control.control(new JSONObject().put("action", "delegate/cancel").put("taskId", id));
+        check(stopped.getJSONObject("card").getString("status").equals("cancelled") && stopped.getJSONObject("card").getInt("turn") == 4, "Turn 4 cancelled");
+        poll(control);
+        check(task(manager, id).getJSONObject("mainWake").getString("skipped").equals("stopped_by_owner") && wakesOn(bus, MAIN).isEmpty(),
+                "A run the owner stopped from the phone does not wake the main chat");
+
+        // ---- delegate/cleanup removes the worktree (and the branch on request); the conversation then cannot go on there.
+        JSONObject cleaned = control.control(new JSONObject().put("action", "delegate/cleanup").put("taskId", id).put("deleteBranch", true));
+        check(cleaned.getString("worktree").equals("deleted") && cleaned.getBoolean("branchDeleted") && mini.lastCleanup.getBoolean("deleteBranch")
+                && !cleaned.getJSONObject("card").getBoolean("canContinue") && cleaned.getJSONObject("card").getJSONObject("worktree").getString("state").equals("deleted")
+                && !cleaned.toString().contains("/srv/worktrees"), "Cleanup reaches the machine and records the outcome (never the worktree's path)");
+        rejects("DELEGATE_FIELD_INVALID", () -> control.control(new JSONObject().put("action", "delegate/cleanup").put("taskId", id).put("deleteBranch", "y")));
+
+        // ---- A task that already wakes the main chat itself (notifyThreadId = main) is not woken twice.
+        JSONObject own = control.control(new JSONObject(base.toString()).put("notifyThreadId", MAIN).put("title", "Self notifying"));
+        String ownId = own.getString("taskId");
+        mini.finish(ownId, "completed", "done");
+        poll(control);
+        check(task(manager, ownId).getJSONObject("mainWake").getString("skipped").equals("thread_wakes_itself"), "notifyThreadId = main: its own wait wakes it");
+        List<JSONObject> ownWakes = wakesOn(bus, MAIN);
+        check(ownWakes.size() == 1, "Exactly one wake on the main chat for it (the remote_delegate wait), not two");
+
+        // ---- A wake that reached nobody is delivered again by tick(), once.
+        JSONObject retry = control.control(new JSONObject(base.toString()).put("title", "Retry wake"));
+        String retryId = retry.getString("taskId");
+        RemoteDelegateManager.MainWaker real = manager.mainWaker;
+        manager.mainWaker = event -> { throw new IllegalStateException("BUS_DOWN"); };
+        mini.finish(retryId, "failed", "auth: not signed in");
+        poll(control);
+        JSONObject missed = task(manager, retryId).getJSONObject("mainWake");
+        check(!missed.getBoolean("reached") && missed.getInt("attempts") == 1 && missed.getString("undelivered").startsWith("error:"), "A failed delivery is recorded");
+        manager.mainWaker = real;
+        manager.tick();
+        manager.tick();
+        JSONObject retried = task(manager, retryId).getJSONObject("mainWake");
+        check(retried.getBoolean("reached") && retried.getInt("attempts") == 2, "tick() delivers it again, and only once");
+        List<JSONObject> failedWake = wakesOn(bus, MAIN);
+        check(failedWake.size() == 1, "The failed run wakes the main chat once");
+        JSONObject failedPayload = bus.log(1, true).getJSONObject(0).getJSONObject("payload");
+        check(failedPayload.getString("priority").equals("high") && !failedPayload.getJSONObject("metadata").getBoolean("canContinue"), "A failure is high priority");
+
+        // ---- Quiet hours: the result rides along with the next turn instead of waking.
+        hub.configure(new JSONObject().put("quietHours", new JSONObject().put("start", "00:00").put("end", "23:59").put("mode", AmbientEventStore.MODE_INJECT)));
+        JSONObject night = control.control(new JSONObject(base.toString()).put("title", "Night run"));
+        mini.finish(night.getString("taskId"), "completed", "done at night");
+        poll(control);
+        JSONObject quiet = task(manager, night.getString("taskId")).getJSONObject("mainWake");
+        check(quiet.getBoolean("reached") && quiet.getString("action").equals("inject") && quiet.getString("downgraded").equals("quiet_hours"),
+                "Quiet hours turn the wake into silent context");
+        // Quiet hours that only record, or the task source switched off: final, never retried.
+        hub.configure(new JSONObject().put("quietHours", new JSONObject().put("start", "00:00").put("end", "23:59").put("mode", AmbientEventStore.MODE_RECORD)));
+        JSONObject recordOnly = control.control(new JSONObject(base.toString()).put("title", "Recorded run"));
+        mini.finish(recordOnly.getString("taskId"), "completed", "kept quiet");
+        poll(control);
+        JSONObject recorded = task(manager, recordOnly.getString("taskId")).getJSONObject("mainWake");
+        check(!recorded.getBoolean("reached") && recorded.getString("skipped").equals("quiet_hours"), "Record-only quiet hours: recorded, final");
+        hub.configure(new JSONObject().put("quietHours", JSONObject.NULL).put("sources", new JSONObject().put("task", false)));
+        JSONObject muted = control.control(new JSONObject(base.toString()).put("title", "Muted run"));
+        mini.finish(muted.getString("taskId"), "completed", "muted");
+        poll(control);
+        int before = task(manager, muted.getString("taskId")).getJSONObject("mainWake").getInt("attempts");
+        manager.tick();
+        JSONObject mutedWake = task(manager, muted.getString("taskId")).getJSONObject("mainWake");
+        check(mutedWake.getString("skipped").equals("source_disabled") && mutedWake.getInt("attempts") == before && wakesOn(bus, MAIN).isEmpty(),
+                "The task source switched off: no wake and no retries");
+        hub.configure(new JSONObject().put("sources", new JSONObject()));
+
+        // ---- Old records (before turns) read as turn 1; restarts keep every wake record.
+        check(RemoteDelegateManager.card(new JSONObject().put("taskId", "dg_00000000").put("status", "running")).getInt("turn") == 1, "Old rows are turn 1");
+        RemoteDelegateManager restarted = new RemoteDelegateManager(store, null, null, null, clock::get);
+        check(restarted.snapshot().getJSONObject("tasks").getJSONObject(id).getJSONObject("mainWake").getString("eventId").equals("dlg-" + id + "-t4-cancelled"),
+                "Wake records persist across a broker restart");
+        check(RemoteDelegateManager.resultEventId(id, 1, "failed").equals("dlg-" + id + "-failed")
+                && RemoteDelegateManager.resultEventId(id, 3, "completed").equals("dlg-" + id + "-t3-completed"), "Event IDs match the bridge's");
     }
 
     /** What TaskBroker does with a wake: create its job, run it, mark it finished (the conversation is free again). */

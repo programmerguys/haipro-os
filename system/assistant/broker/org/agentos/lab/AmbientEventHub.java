@@ -377,6 +377,51 @@ final class AmbientEventHub {
 
     // ---------------------------------------------------------------- decision and delivery
 
+    /**
+     * Reactive wakeup for delegated work ({@link RemoteDelegateManager#wakeMain}): one closed turn goes straight to the
+     * main single chat as a wake, without the perception rules, cooldown and hourly budget (the owner asked for this
+     * result, and the caller sends each result event once). The hub switch, the {@code task} source switch and quiet
+     * hours still apply (a quiet-hours result rides along with the next turn instead of waking, or is only recorded when
+     * quiet hours say record). Bursts coalesce through the wake binding's debounce. Returns the decision.
+     */
+    synchronized JSONObject deliverTaskResult(JSONObject raw) throws Exception {
+        JSONObject event = standard(raw, "delegate");
+        JSONObject config = store.config();
+        long now = store.now();
+        String source = event.getString("source");
+        JSONObject decision = new JSONObject().put("id", event.getString("id")).put("source", source).put("reason", "delegate_result");
+        if (!config.getBoolean("enabled")) return ignored(event, decision.put("action", "recorded").put("undelivered", "hub_disabled"));
+        if (!config.getJSONObject("sources").optBoolean(source, true)) return ignored(event, decision.put("action", "recorded").put("undelivered", "source_disabled"));
+        String mode = AmbientEventStore.MODE_WAKE;
+        if (quiet(config, now)) {
+            String quietMode = config.getJSONObject("quietHours").getString("mode");
+            mode = AmbientEventStore.MODE_RECORD.equals(quietMode) ? AmbientEventStore.MODE_RECORD : AmbientEventStore.MODE_INJECT;
+            decision.put("downgraded", "quiet_hours");
+        }
+        decision.put("mode", mode);
+        if (AmbientEventStore.MODE_RECORD.equals(mode)) decision.put("action", "recorded");
+        else if (config.getString("targetThreadId").isEmpty()) decision.put("action", "recorded").put("undelivered", "no_target");
+        else if (bus == null) decision.put("action", "recorded").put("undelivered", "bus_unavailable");
+        else {
+            boolean wake = AmbientEventStore.MODE_WAKE.equals(mode);
+            try {
+                syncBindingsIfNeeded(config);
+                // Tagged with the machine ("[任务·Mac mini]"); the payload stays data (the summary is the remote agent's output).
+                JSONObject payload = delivery(event, decision, mode).put("tag", "[任务·" + ProactiveEventSources.clip(event.getString("sender"), 40, false) + "]")
+                        .put("kind", "delegate_result");
+                JSONObject published = ProactiveEventSources.publish(bus, ProactiveEventSources.BROKER, ProactiveEventSources.AMBIENT, payload, now);
+                decision.put("action", wake ? "wake" : "inject").put("busEventId", published.opt("eventId")).put("deliveries", published.optInt("deliveries"))
+                        .put("targetThreadId", config.getString("targetThreadId"));
+                if (wake) store.woke(source + "\n" + event.optString("channel"), now);
+            } catch (Exception failure) {
+                decision.put("action", "recorded").put("undelivered", "delivery_failed:" + failure.getMessage());
+            }
+        }
+        JSONObject record = new JSONObject(event.toString()).put("repeats", 1).put("lastSeenAt", now).put("decision", decision);
+        store.remember(record, event.getString("dedupeKey"), true);
+        return new JSONObject(decision.toString());
+    }
+
     /** Decide, deliver and record one standard event. Returns the decision. */
     synchronized JSONObject route(JSONObject event) throws Exception {
         JSONObject config = store.config();

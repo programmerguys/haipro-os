@@ -1,7 +1,16 @@
 package org.agentos.lab;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 import java.util.Comparator;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
@@ -33,12 +42,28 @@ import org.json.JSONObject;
  * a one-shot event wait for that conversation on {@code remote_delegate}, the same mechanism as the agent's own
  * {@code events/wait}, so the result wakes Single Chat by itself; the wait is re-armed while other runs for that
  * thread are still going.
+ *
+ * <p><b>Multi-turn native runs.</b> With {@code backend: "native"} a run keeps its provider session on the machine, so
+ * {@code delegate/send} continues the same conversation as turn N+1 (idempotent by turn on the machine, and by the
+ * caller's {@code requestId} here), {@code delegate/events} reads its structured progress (tool calls, text, status)
+ * after a cursor, and {@code delegate/cleanup} removes an isolated worktree ({@code isolation: "worktree"}). A result
+ * carries its turn: a late result of an earlier turn never closes a newer one, and every turn closes at most once.
+ * {@code delegate/capabilities} asks the online machines what they can run now ({@code capabilities.list}: providers,
+ * models, efforts, backends, isolation, and each provider's health with auth / rate-limit degradation), cached briefly.
+ *
+ * <p><b>Reactive wakeup.</b> Every closed turn of a task that is not already waking its own conversation (no
+ * {@code notifyThreadId}, or one other than the main single chat) is also delivered once to the main single chat through
+ * the ambient hub's {@code ambient/main-thread} target ({@link MainWaker}), keyed by the result's event ID
+ * ({@code dlg-<id>-<status>} or {@code dlg-<id>-t<n>-<status>}): a replayed event, a status refresh that saw the same end
+ * or a broker restart never wakes it twice, and a run the owner stopped from the phone does not wake it at all.
  */
 final class RemoteDelegateManager {
     static final int VERSION = 1;
     static final String START = "delegate.start", STATUS = "delegate.status", LIST = "delegate.list", CANCEL = "delegate.cancel",
+            SEND = "delegate.send", EVENTS = "delegate.events", CLEANUP = "delegate.cleanup", CAPABILITIES = "capabilities.list",
             RESULT_TOPIC = "delegate.result";
-    static final Set<String> ACTIONS = Set.of("delegate/nodes", "delegate/start", "delegate/status", "delegate/list", "delegate/cancel");
+    static final Set<String> ACTIONS = Set.of("delegate/nodes", "delegate/start", "delegate/status", "delegate/list", "delegate/cancel",
+            "delegate/send", "delegate/events", "delegate/cleanup", "delegate/capabilities");
     static final Set<String> STATES = Set.of("queued", "running", "completed", "failed", "cancelled");
     /** A run still at work: waiting for a slot or a model on its machine ({@code queued}), or working ({@code running}). */
     static final Set<String> OPEN = Set.of("queued", "running");
@@ -47,7 +72,15 @@ final class RemoteDelegateManager {
     static final Set<String> PROVIDERS = Set.of("claude", "codex", "gemini", "auto");
     static final Set<String> EFFORTS = Set.of("low", "medium", "high", "max");
     /** How the machine runs it: its T3 Server, a local agent CLI, or {@code auto} (T3 when configured, else the CLI). */
-    static final Set<String> BACKENDS = Set.of("t3", "cli", "auto");
+    static final Set<String> BACKENDS = Set.of("t3", "cli", "auto", "native");
+    /** Where a native run works: the given directory ({@code shared}) or a new git worktree of {@code repoPath}. */
+    static final Set<String> ISOLATIONS = Set.of("shared", "worktree");
+    /** A provider's health as a machine reports it ({@code capabilities.list}). */
+    static final Set<String> HEALTH = Set.of("ready", "auth_expired", "rate_limited", "unavailable");
+    static final String REF_PATTERN = "[A-Za-z0-9][A-Za-z0-9._/-]{0,199}", REQUEST_PATTERN = "[A-Za-z0-9_.:-]{8,128}",
+            WORKTREE_STATE_PATTERN = "[a-z_]{1,20}";
+    static final int MAX_TURNS = 200, MAX_PROGRESS = 160, MAX_SEND_RECORDS = 20, MAX_EVENTS_WAIT_MS = 8000;
+    static final long CAPABILITIES_TTL_MS = 60_000L, CAPABILITIES_WAIT_MS = 12_000L;
     static final String MODEL_PATTERN = "[A-Za-z0-9][A-Za-z0-9_.:/@-]{0,79}", REMOTE_THREAD_PATTERN = "[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}";
     static final int MAX_TASKS = 300, MAX_PROMPT = 16_000, MAX_TITLE = 120, MAX_SUMMARY = 1000;
     static final long DEFAULT_TIMEOUT_SEC = 1800, WAIT_MARGIN_MS = 10 * 60_000L;
@@ -55,6 +88,23 @@ final class RemoteDelegateManager {
 
     /** Arms the Single Chat wake for one conversation; production uses {@link #busWaker}. Returns {armed, via, reason?}. */
     interface Waker { JSONObject arm(String threadId, long timeoutMs, String note) throws Exception; }
+
+    /**
+     * Delivers one closed turn to the main single chat (production: {@link AmbientEventHub#deliverTaskResult}); the
+     * answer says {@code action} (wake | inject | recorded) and, when it reached no conversation, {@code undelivered}.
+     */
+    interface MainWaker { JSONObject wake(JSONObject event) throws Exception; }
+
+    /** Main single chat delivery, wired by {@link HaiproControl}; null leaves results to {@code notifyThreadId} alone. */
+    volatile MainWaker mainWaker;
+    /** The main single chat's conversation ID as the Assistant last reported it; null when unknown. */
+    volatile Supplier<String> mainThread;
+    private final Map<String, JSONObject> capabilityCache = new HashMap<>();
+    private static final ExecutorService PROBES = Executors.newCachedThreadPool(task -> {
+        Thread thread = new Thread(task, "haipro-delegate-capabilities");
+        thread.setDaemon(true);
+        return thread;
+    });
 
     private final ProactiveEventBus.Persistence persistence;
     private final RemoteNodeBridge remote;
@@ -178,6 +228,14 @@ final class RemoteDelegateManager {
                 .put("startedAtMs", started).put("finishedAtMs", TERMINAL.contains(status) ? finished : 0)
                 .put("summary", row.optString("summary"));
         if (TERMINAL.contains(status) && row.has("elapsedMs")) out.put("elapsedMs", Math.max(0, row.optLong("elapsedMs")));
+        // Multi-turn native runs: which turn this is, its latest step while open, and whether it can be continued.
+        int turn = Math.max(1, row.optInt("turn", 1));
+        out.put("turn", turn);
+        if (OPEN.contains(status) && !row.optString("lastProgress").isEmpty()) out.put("lastProgress", row.optString("lastProgress"));
+        if ("native".equals(row.optString("backend"))) {
+            out.put("isolation", row.optString("isolation", "shared")).put("canContinue", TERMINAL.contains(status) && row.optBoolean("canContinue"));
+            if (row.has("worktree")) out.put("worktree", row.getJSONObject("worktree"));
+        }
         return out;
     }
 
@@ -185,7 +243,7 @@ final class RemoteDelegateManager {
     private static JSONObject withCard(JSONObject row) throws Exception {
         if (row == null) return null;
         JSONObject card = card(row), out = new JSONObject(row.toString());
-        for (String key : List.of("provider", "backend", "startedAtMs", "finishedAtMs", "effort", "remoteThreadId")) out.put(key, card.get(key));
+        for (String key : List.of("provider", "backend", "startedAtMs", "finishedAtMs", "effort", "remoteThreadId", "turn")) out.put(key, card.get(key));
         return out;
     }
 
@@ -198,6 +256,10 @@ final class RemoteDelegateManager {
             case "delegate/status": return status(spec);
             case "delegate/list": return list(spec);
             case "delegate/cancel": return cancel(spec);
+            case "delegate/send": return send(spec);
+            case "delegate/events": return events(spec);
+            case "delegate/cleanup": return cleanup(spec);
+            case "delegate/capabilities": return capabilities(spec);
             default: throw new IllegalArgumentException("HAIPRO_ACTION_INVALID");
         }
     }
@@ -240,7 +302,7 @@ final class RemoteDelegateManager {
             String id = node.getString("id");
             if (fallback.isEmpty()) fallback = id;
             JSONArray delegateTasks = new JSONArray();
-            for (String task : List.of(START, STATUS, LIST, CANCEL)) if (lists(node, task)) delegateTasks.put(task);
+            for (String task : List.of(START, STATUS, LIST, CANCEL, SEND, EVENTS, CLEANUP, CAPABILITIES)) if (lists(node, task)) delegateTasks.put(task);
             JSONObject row = new JSONObject().put("id", id).put("label", node.optString("label", id))
                     .put("labels", node.optJSONArray("labels") == null ? new JSONArray() : node.getJSONArray("labels"))
                     .put("transport", node.optString("transport", "direct")).put("tasks", delegateTasks)
@@ -273,7 +335,7 @@ final class RemoteDelegateManager {
      */
     JSONObject start(JSONObject spec) throws Exception {
         WorkItemStore.only(spec, Set.of("nodeId", "title", "prompt", "runner", "provider", "model", "effort", "backend", "cwd", "workspace",
-                "timeoutSec", "notifyThreadId"));
+                "timeoutSec", "notifyThreadId", "isolation", "repoPath", "baseRef", "branch", "cleanupOnFinish"));
         String title = ProactiveEventSources.clip(spec.optString("title"), MAX_TITLE + 1, false);
         if (title.isEmpty() || title.length() > MAX_TITLE) throw new IllegalArgumentException("DELEGATE_TITLE_INVALID");
         String prompt = spec.optString("prompt");
@@ -304,6 +366,21 @@ final class RemoteDelegateManager {
         }
         String thread = spec.optString("notifyThreadId");
         if (!thread.isEmpty() && !thread.matches("[a-f0-9-]{36}")) throw new IllegalArgumentException("DELEGATE_THREAD_INVALID");
+        // Isolation is a native-engine feature: a worktree of repoPath (optionally from baseRef, on a named branch).
+        String isolation = spec.optString("isolation").trim().toLowerCase(Locale.ROOT);
+        if (!isolation.isEmpty() && !ISOLATIONS.contains(isolation)) throw new IllegalArgumentException("DELEGATE_ISOLATION_INVALID");
+        boolean worktreeFields = spec.has("repoPath") || spec.has("baseRef") || spec.has("branch") || spec.has("cleanupOnFinish");
+        if (("worktree".equals(isolation) || worktreeFields) && !"native".equals(backend))
+            throw new IllegalArgumentException("DELEGATE_ISOLATION_UNSUPPORTED");
+        String repoPath = spec.optString("repoPath"), baseRef = spec.optString("baseRef"), branch = spec.optString("branch");
+        if ("worktree".equals(isolation)) {
+            if (repoPath.isEmpty() || !repoPath.startsWith("/") || repoPath.length() > 1024 || !cwd.isEmpty())
+                throw new IllegalArgumentException("DELEGATE_REPO_INVALID");
+        } else if (!repoPath.isEmpty() || !baseRef.isEmpty() || !branch.isEmpty()) throw new IllegalArgumentException("DELEGATE_ISOLATION_UNSUPPORTED");
+        for (String ref : List.of(baseRef, branch))
+            if (!ref.isEmpty() && (!ref.matches(REF_PATTERN) || ref.contains("..") || ref.endsWith("/") || ref.endsWith(".lock")))
+                throw new IllegalArgumentException("DELEGATE_REF_INVALID");
+        if (spec.has("cleanupOnFinish") && !(spec.opt("cleanupOnFinish") instanceof Boolean)) throw new IllegalArgumentException("DELEGATE_FIELD_INVALID");
         JSONObject node = pickNode(spec.optString("nodeId"));
         String nodeId = node.getString("id"), label = node.optString("label", nodeId);
         byte[] nonce = new byte[12];
@@ -318,6 +395,11 @@ final class RemoteDelegateManager {
         if (!backend.isEmpty()) input.put("backend", backend);
         if (!cwd.isEmpty()) input.put("cwd", cwd);
         if (timeoutSec > 0) input.put("timeoutSec", timeoutSec);
+        if (!isolation.isEmpty()) input.put("isolation", isolation);
+        if (!repoPath.isEmpty()) input.put("repoPath", repoPath);
+        if (!baseRef.isEmpty()) input.put("baseRef", baseRef);
+        if (!branch.isEmpty()) input.put("branch", branch);
+        if (spec.has("cleanupOnFinish")) input.put("cleanupOnFinish", spec.getBoolean("cleanupOnFinish"));
         String chosenProvider = provider != null ? provider : inferProvider(runner, model);
         String requestedBackend = backend.isEmpty() ? (runner.isEmpty() ? "auto" : "cli") : backend;
         long now = clock.getAsLong();
@@ -335,7 +417,7 @@ final class RemoteDelegateManager {
         if (!taskId.equals(answer.optString("taskId"))) throw new SecurityException("DELEGATE_ANSWER_MISMATCH");
         String status = STATES.contains(answer.optString("status")) ? answer.getString("status") : "running";
         // The machine's answer says what it actually chose (the T3 Server or a CLI, the provider and model behind "auto").
-        String ranBackend = Set.of("t3", "cli").contains(answer.optString("backend")) ? answer.getString("backend") : requestedBackend;
+        String ranBackend = Set.of("t3", "cli", "native").contains(answer.optString("backend")) ? answer.getString("backend") : requestedBackend;
         String answeredProvider = provider(answer.optString("provider"));
         String ranProvider = answeredProvider != null && !"auto".equals(answeredProvider) ? answeredProvider : chosenProvider;
         String ranModel = answer.optString("model").matches(MODEL_PATTERN) ? answer.getString("model") : model;
@@ -350,7 +432,13 @@ final class RemoteDelegateManager {
                     .put("backend", ranBackend).put("remoteThreadId", remoteThread).put("cwd", finalCwd)
                     .put("status", "queued".equals(status) ? "queued" : "running")
                     .put("timeoutSec", timeout).put("threadId", thread).put("promptChars", prompt.length())
-                    .put("createdAt", now).put("updatedAt", now).put("lastHeardAt", now).put("startedAtMs", now);
+                    .put("createdAt", now).put("updatedAt", now).put("lastHeardAt", now).put("startedAtMs", now)
+                    .put("turn", Math.max(1, Math.min(MAX_TURNS, answer.optInt("turn", 1))));
+            if ("native".equals(ranBackend)) {
+                row.put("isolation", ISOLATIONS.contains(answer.optString("isolation")) ? answer.getString("isolation") : isolation.isEmpty() ? "shared" : isolation);
+                JSONObject worktree = worktree(answer);
+                if (worktree != null) row.put("worktree", worktree);
+            }
             next.getJSONObject("tasks").put(taskId, row);
             return null;
         });
@@ -440,11 +528,360 @@ final class RemoteDelegateManager {
         WorkItemStore.only(spec, Set.of("taskId"));
         JSONObject row = requireRow(spec.optString("taskId"));
         if (!OPEN.contains(row.optString("status"))) return new JSONObject().put("task", withCard(row)).put("card", card(row)).put("alreadyFinished", true);
+        // The owner stopped it: its cancelled result is not news to wake the main single chat with.
+        int turn = Math.max(1, row.optInt("turn", 1));
+        change(next -> {
+            JSONObject mine = next.getJSONObject("tasks").optJSONObject(row.getString("taskId"));
+            if (mine != null) mine.put("cancelRequestedTurn", turn);
+            return null;
+        });
         JSONObject answer = remote.call(row.getString("nodeId"), CANCEL, new JSONObject().put("taskId", row.getString("taskId")));
         heard(row.getString("taskId"), answer);
         if (TERMINAL.contains(answer.optString("status"))) apply(row.getString("nodeId"), answer, "cancel");
         JSONObject task = withCard(row(row.getString("taskId")));
         return new JSONObject().put("task", task).put("card", card(task)).put("alreadyFinished", answer.optBoolean("alreadyFinished"));
+    }
+
+    /** A whole number field within bounds, or the fallback when absent. */
+    private static int bounded(JSONObject spec, String name, int fallback, int min, int max, String code) {
+        if (!spec.has(name)) return fallback;
+        Object raw = spec.opt(name);
+        if (!(raw instanceof Number n) || n.doubleValue() != n.longValue() || n.longValue() < min || n.longValue() > max)
+            throw new IllegalArgumentException(code);
+        return n.intValue();
+    }
+
+    private static String digest(String text) throws Exception {
+        return RemoteNodeBridge.hex(MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8))).substring(0, 32);
+    }
+
+    private JSONObject nativeRow(String taskId) throws Exception {
+        JSONObject row = requireRow(taskId);
+        if (!"native".equals(row.optString("backend"))) throw new IllegalStateException("DELEGATE_NOT_NATIVE");
+        return row;
+    }
+
+    /**
+     * `delegate/send`: the next turn of a finished native run, in the same provider session on the same machine (and
+     * worktree). The machine dedupes by turn number; {@code requestId} makes a retried call here return the first
+     * answer without a second call (the same ID with a different prompt is refused). A run that is still open refuses
+     * ({@code DELEGATE_BUSY}): turns never overlap. The task opens again at turn N+1 and its result wakes as any other.
+     */
+    JSONObject send(JSONObject spec) throws Exception {
+        WorkItemStore.only(spec, Set.of("taskId", "prompt", "timeoutSec", "requestId", "notifyThreadId"));
+        JSONObject row = nativeRow(spec.optString("taskId"));
+        String taskId = row.getString("taskId"), prompt = spec.optString("prompt");
+        if (prompt.trim().isEmpty() || prompt.length() > MAX_PROMPT) throw new IllegalArgumentException("DELEGATE_PROMPT_INVALID");
+        String requestId = spec.optString("requestId");
+        if (!requestId.isEmpty() && !requestId.matches(REQUEST_PATTERN)) throw new IllegalArgumentException("DELEGATE_REQUEST_INVALID");
+        int timeoutSec = bounded(spec, "timeoutSec", 0, 30, 4 * 3600, "DELEGATE_TIMEOUT_INVALID");
+        String thread = spec.optString("notifyThreadId");
+        if (!thread.isEmpty() && !thread.matches("[a-f0-9-]{36}")) throw new IllegalArgumentException("DELEGATE_THREAD_INVALID");
+        String fingerprint = digest(prompt);
+        JSONObject sent = row.optJSONObject("sends") == null ? null : row.getJSONObject("sends").optJSONObject(requestId);
+        if (!requestId.isEmpty() && sent != null) {
+            if (!fingerprint.equals(sent.optString("prompt"))) throw new IllegalStateException("DELEGATE_REQUEST_CONFLICT");
+            JSONObject task = withCard(row);
+            return card(task).put("duplicate", true).put("sentTurn", sent.optInt("turn"));
+        }
+        if (OPEN.contains(row.optString("status"))) throw new IllegalStateException("DELEGATE_BUSY");
+        if ("start_failed".equals(row.optString("status"))) throw new IllegalStateException("DELEGATE_NOT_STARTED");
+        int turn = Math.max(1, row.optInt("turn", 1)) + 1;
+        if (turn > MAX_TURNS) throw new IllegalStateException("DELEGATE_TURNS_EXHAUSTED");
+        JSONObject input = new JSONObject().put("taskId", taskId).put("prompt", prompt).put("turn", turn);
+        if (timeoutSec > 0) input.put("timeoutSec", timeoutSec);
+        JSONObject answer = remote.call(row.getString("nodeId"), SEND, input);
+        if (!taskId.equals(answer.optString("taskId"))) throw new SecurityException("DELEGATE_ANSWER_MISMATCH");
+        // The machine's answer for this turn (or for this turn retried: duplicate). Anything else did not open turn N+1.
+        int answered = answer.optInt("turn", 0);
+        if (answered != turn) throw new IllegalStateException("DELEGATE_TURN_MISMATCH");
+        String status = STATES.contains(answer.optString("status")) ? answer.getString("status") : "running";
+        long now = clock.getAsLong();
+        String notify = thread.isEmpty() ? row.optString("threadId") : thread;
+        change(next -> {
+            JSONObject mine = next.getJSONObject("tasks").getJSONObject(taskId);
+            JSONObject sends = mine.optJSONObject("sends") == null ? new JSONObject() : mine.getJSONObject("sends");
+            if (!requestId.isEmpty()) {
+                sends.put(requestId, new JSONObject().put("turn", turn).put("prompt", fingerprint).put("at", now));
+                while (sends.length() > MAX_SEND_RECORDS) {  // Oldest first out.
+                    String oldest = null;
+                    for (Iterator<String> it = sends.keys(); it.hasNext(); ) {
+                        String key = it.next();
+                        if (oldest == null || sends.getJSONObject(key).optLong("at") < sends.getJSONObject(oldest).optLong("at")) oldest = key;
+                    }
+                    sends.remove(oldest);
+                }
+                mine.put("sends", sends);
+            }
+            // A result of this turn may already have arrived (a fast turn): then the record is not reopened.
+            if (mine.optInt("turn", 1) >= turn) return null;
+            mine.put("turn", turn).put("status", "queued".equals(status) ? "queued" : "running").put("summary", "")
+                    .put("startedAtMs", now).put("updatedAt", now).put("lastHeardAt", now).put("threadId", notify)
+                    .put("promptChars", prompt.length()).put("canContinue", false);
+            if (timeoutSec > 0) mine.put("timeoutSec", timeoutSec);
+            for (String stale : List.of("finishedAt", "finishedAtMs", "elapsedMs", "exitCode", "timedOut", "resultVia", "notified", "notice",
+                    "lastProgress", "resultEventId", "cancelRequestedTurn"))
+                mine.remove(stale);
+            JSONObject worktree = worktree(answer);
+            if (worktree != null) mine.put("worktree", worktree);
+            return null;
+        });
+        JSONObject task = withCard(row(taskId));
+        JSONObject out = card(task).put("duplicate", answer.optBoolean("duplicate"));
+        if (!notify.isEmpty()) out.put("notify", TERMINAL.contains(task.optString("status"))
+                ? new JSONObject().put("threadId", notify).put("armed", false).put("reason", "already_finished") : arm(notify, waitTimeout(notify)));
+        return out;
+    }
+
+    /**
+     * `delegate/events`: a native run's structured progress after {@code afterSeq} (text, tool calls, status, errors, and
+     * each turn's {@code done}), waiting up to {@code waitMs} for the first new one. A {@code done} of the current turn
+     * closes the phone's record at once (same rules as the result event). {@code cursorReset} says the cursor was past
+     * the machine's newest event (a restored phone, a reused ID): read again from 0.
+     */
+    JSONObject events(JSONObject spec) throws Exception {
+        WorkItemStore.only(spec, Set.of("taskId", "afterSeq", "waitMs", "limit"));
+        JSONObject row = nativeRow(spec.optString("taskId"));
+        String taskId = row.getString("taskId"), nodeId = row.getString("nodeId");
+        int after = bounded(spec, "afterSeq", 0, 0, 1_000_000_000, "DELEGATE_FIELD_INVALID");
+        int waitMs = bounded(spec, "waitMs", 0, 0, MAX_EVENTS_WAIT_MS, "DELEGATE_FIELD_INVALID");
+        int limit = bounded(spec, "limit", 100, 1, 200, "DELEGATE_FIELD_INVALID");
+        JSONObject input = new JSONObject().put("taskId", taskId).put("afterSeq", after).put("limit", limit);
+        if (waitMs > 0 && OPEN.contains(row.optString("status"))) input.put("waitMs", waitMs);  // A finished run never waits.
+        JSONObject answer = remote.call(nodeId, EVENTS, input);
+        if (!taskId.equals(answer.optString("taskId"))) throw new SecurityException("DELEGATE_ANSWER_MISMATCH");
+        JSONArray source = answer.optJSONArray("events"), events = new JSONArray();
+        String progress = "";
+        long lastSeq = Math.max(0, answer.optLong("lastSeq")), nextSeq = Math.max(after, answer.optLong("nextSeq", after));
+        JSONObject done = null;
+        for (int i = 0; source != null && i < source.length(); i++) {
+            JSONObject event = source.optJSONObject(i);
+            if (event == null || event.optLong("seq") <= after) continue;  // Never hand back what the cursor already covers.
+            String kind = event.optString("kind");
+            JSONObject data = event.optJSONObject("data") == null ? new JSONObject() : event.getJSONObject("data");
+            events.put(new JSONObject().put("seq", event.optLong("seq")).put("turn", event.optInt("turn", 1)).put("kind", kind).put("data", data)
+                    .put("at", event.optLong("at", event.optLong("createdAt"))));
+            String line = eventLine(kind, data);
+            if (!line.isEmpty()) progress = line;
+            if ("done".equals(kind) && TERMINAL.contains(data.optString("status"))) done = new JSONObject(data.toString()).put("taskId", taskId)
+                    .put("turn", data.optInt("turn", event.optInt("turn", 1)));
+        }
+        String live = answer.optString("status");
+        JSONObject seen = new JSONObject().put("lastEventSeq", nextSeq).put("lastProgress", progress).put("turn", answer.optInt("turn", row.optInt("turn", 1)));
+        if (OPEN.contains(live)) seen.put("status", live);
+        heard(taskId, seen);
+        if (done != null) apply(nodeId, done.put("lastEventSeq", nextSeq), "events");
+        JSONObject task = withCard(row(taskId));
+        JSONObject out = new JSONObject().put("taskId", taskId).put("nodeId", nodeId).put("status", task.optString("status"))
+                .put("turn", answer.optInt("turn", task.optInt("turn", 1))).put("events", events).put("nextSeq", nextSeq).put("lastSeq", lastSeq)
+                .put("done", answer.optBoolean("done")).put("card", card(task));
+        if (!progress.isEmpty()) out.put("progress", progress);
+        if (after > lastSeq && events.length() == 0) out.put("cursorReset", true);
+        return out;
+    }
+
+    /** One event as a progress line for the card (the bridge's own wording, clipped): tool calls, statuses, errors. */
+    static String eventLine(String kind, JSONObject data) {
+        return switch (kind) {
+            case "tool_call" -> progressOf((data.optString("name", "tool") + " " + toolDetail(data.opt("input"))).trim());
+            case "status" -> Set.of("", "init", "running").contains(data.optString("phase")) ? "" : progressOf(data.optString("phase"));
+            case "error" -> progressOf(data.optString("code", "error") + ": " + data.optString("message"));
+            case "text_delta" -> {
+                String text = data.optString("text").replaceAll("\\s+", " ").trim();
+                yield progressOf(text.length() > MAX_PROGRESS ? "…" + text.substring(text.length() - MAX_PROGRESS + 1) : text);
+            }
+            default -> "";
+        };
+    }
+
+    private static String toolDetail(Object input) {
+        String text = input instanceof String plain ? plain : input == null ? "" : input.toString();
+        try {
+            JSONObject parsed = new JSONObject(text);
+            for (String key : List.of("command", "cmd", "file_path", "path", "pattern", "query", "url", "description", "title"))
+                if (!parsed.optString(key).isEmpty()) return parsed.optString(key);
+        } catch (Exception notAnObject) { /* A command line or a preview cut mid-JSON: shown as it is. */ }
+        return text.startsWith("\"") && text.endsWith("\"") && text.length() > 1 ? text.substring(1, text.length() - 1) : text;
+    }
+
+    /** `delegate/cleanup`: remove a finished native run's worktree now (even with uncommitted work); {@code deleteBranch} too. */
+    JSONObject cleanup(JSONObject spec) throws Exception {
+        WorkItemStore.only(spec, Set.of("taskId", "deleteBranch"));
+        JSONObject row = nativeRow(spec.optString("taskId"));
+        if (spec.has("deleteBranch") && !(spec.opt("deleteBranch") instanceof Boolean)) throw new IllegalArgumentException("DELEGATE_FIELD_INVALID");
+        if (OPEN.contains(row.optString("status"))) throw new IllegalStateException("DELEGATE_BUSY");
+        if (row.has("isolation") && !"worktree".equals(row.optString("isolation"))) throw new IllegalStateException("DELEGATE_NO_WORKTREE");
+        String taskId = row.getString("taskId");
+        JSONObject input = new JSONObject().put("taskId", taskId);
+        if (spec.optBoolean("deleteBranch")) input.put("deleteBranch", true);
+        JSONObject answer = remote.call(row.getString("nodeId"), CLEANUP, input);
+        if (!taskId.equals(answer.optString("taskId"))) throw new SecurityException("DELEGATE_ANSWER_MISMATCH");
+        // The bridge answers the task's view with {cleanup: {worktree, branchDeleted, branchKept?}}; its worktree.state is final.
+        JSONObject outcome = answer.optJSONObject("cleanup") != null ? answer.getJSONObject("cleanup") : answer;
+        JSONObject viewed = worktree(answer);
+        String removed = outcome.opt("worktree") instanceof String text ? text : "";
+        String state = viewed != null && viewed.has("state") ? viewed.getString("state") : removed;
+        boolean branchDeleted = outcome.optBoolean("branchDeleted");
+        String branchKept = outcome.optString("branchKept").matches("[A-Z_]{1,32}") ? outcome.optString("branchKept") : "";
+        long now = clock.getAsLong();
+        change(next -> {
+            JSONObject mine = next.getJSONObject("tasks").getJSONObject(taskId);
+            JSONObject worktree = mine.optJSONObject("worktree") == null ? new JSONObject() : mine.getJSONObject("worktree");
+            if (state.matches(WORKTREE_STATE_PATTERN)) worktree.put("state", state);
+            if (branchDeleted) worktree.put("branchDeleted", true);
+            mine.put("worktree", worktree).put("updatedAt", now).put("lastHeardAt", now);
+            // Without its worktree (and branch) the conversation cannot go on where it was.
+            if ("deleted".equals(state) || branchDeleted) mine.put("canContinue", false);
+            return null;
+        });
+        JSONObject task = withCard(row(taskId));
+        JSONObject out = new JSONObject().put("taskId", taskId).put("worktree", state).put("branchDeleted", branchDeleted).put("card", card(task));
+        if (!branchKept.isEmpty()) out.put("branchKept", branchKept);
+        return out;
+    }
+
+    /**
+     * `delegate/capabilities`: what each machine can run now, asked of every machine that offers `capabilities.list`
+     * (or {@code nodeId} alone) at the same time, each answer kept {@link #CAPABILITIES_TTL_MS} ({@code refresh:true}
+     * asks again, {@code probe:true} also runs the machines' sign-in checks). The answer lists every provider of every
+     * machine with its health ({@code available}, and for a degraded one {@code status} auth_expired | rate_limited |
+     * unavailable with a short reason and when it lapses), and {@code recommended}: the first available provider on the
+     * default machine first, so Single Chat can pick a machine and model without configuration. A machine that is away
+     * keeps its last answer marked {@code stale}.
+     */
+    JSONObject capabilities(JSONObject spec) throws Exception {
+        WorkItemStore.only(spec, Set.of("nodeId", "refresh", "probe"));
+        for (String flag : List.of("refresh", "probe"))
+            if (spec.has(flag) && !(spec.opt(flag) instanceof Boolean)) throw new IllegalArgumentException("DELEGATE_FIELD_INVALID");
+        boolean refresh = spec.optBoolean("refresh") || spec.optBoolean("probe"), probe = spec.optBoolean("probe");
+        String requested = spec.optString("nodeId"), preferred = remote.delegateDefaultNode();
+        List<JSONObject> targets = new ArrayList<>();
+        if (!requested.isEmpty()) {
+            JSONObject node = remote.configuredNode(requested);
+            if (!lists(node, START) && !lists(node, CAPABILITIES)) throw new SecurityException("DELEGATE_NODE_NOT_ENABLED");
+            targets.add(node);
+        } else for (JSONObject node : remote.configuredNodes()) if (lists(node, START)) targets.add(node);
+        // The default machine first, so the recommendation prefers it.
+        targets.sort(Comparator.comparingInt(node -> node.optString("id").equals(preferred) ? 0 : 1));
+        long now = clock.getAsLong();
+        Map<String, CompletableFuture<JSONObject>> asked = new java.util.LinkedHashMap<>();
+        for (JSONObject node : targets) {
+            String id = node.getString("id");
+            JSONObject cached;
+            synchronized (capabilityCache) { cached = capabilityCache.get(id); }
+            if (!lists(node, CAPABILITIES)) asked.put(id, CompletableFuture.completedFuture(null));
+            else if (!refresh && cached != null && now - cached.optLong("fetchedAt") < CAPABILITIES_TTL_MS)
+                asked.put(id, CompletableFuture.completedFuture(new JSONObject(cached.toString()).put("cached", true)));
+            else {
+                JSONObject input = probe ? new JSONObject().put("probe", true) : new JSONObject();
+                asked.put(id, CompletableFuture.supplyAsync(() -> {
+                    try { return new JSONObject().put("answer", remote.call(id, CAPABILITIES, input)); }
+                    catch (Exception unreachable) {
+                        try { return new JSONObject().put("error", String.valueOf(unreachable.getMessage())); }
+                        catch (Exception impossible) { return null; }
+                    }
+                }, PROBES));
+            }
+        }
+        JSONArray nodes = new JSONArray(), providers = new JSONArray(), degraded = new JSONArray();
+        JSONObject recommended = null;
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(CAPABILITIES_WAIT_MS);
+        for (JSONObject node : targets) {
+            String id = node.getString("id"), label = node.optString("label", id);
+            JSONObject row = new JSONObject().put("nodeId", id).put("nodeLabel", label).put("default", id.equals(preferred));
+            JSONObject result;
+            try { result = asked.get(id).get(Math.max(1, deadline - System.nanoTime()), TimeUnit.NANOSECONDS); }
+            catch (java.util.concurrent.TimeoutException slow) { result = new JSONObject().put("error", "REMOTE_CALL_TIMEOUT"); }
+            JSONObject entry;
+            if (result == null) {
+                nodes.put(row.put("supported", false).put("reachable", true).put("reason", "capabilities.list not enabled on this machine"));
+                continue;
+            } else if (result.has("answer")) {
+                entry = nodeCapabilities(result.getJSONObject("answer"));
+                entry.put("fetchedAt", now);
+                synchronized (capabilityCache) { capabilityCache.put(id, new JSONObject(entry.toString())); }
+                row.put("reachable", true);
+            } else if (result.optBoolean("cached")) {
+                entry = result;
+                row.put("reachable", true).put("cached", true);
+            } else {
+                JSONObject stale;
+                synchronized (capabilityCache) { stale = capabilityCache.get(id); }
+                row.put("reachable", false).put("error", result.optString("error"));
+                if (stale == null) { nodes.put(row.put("supported", true)); continue; }
+                entry = new JSONObject(stale.toString());
+                row.put("stale", true);
+            }
+            row.put("supported", true).put("fetchedAt", entry.optLong("fetchedAt")).put("isolation", entry.getJSONArray("isolation"))
+                    .put("multiTurn", entry.optBoolean("multiTurn")).put("events", entry.optBoolean("events"))
+                    .put("backends", entry.getJSONArray("backends")).put("running", entry.optInt("running")).put("maxRunning", entry.optInt("maxRunning"));
+            JSONArray list = entry.getJSONArray("providers");
+            for (int i = 0; i < list.length(); i++) {
+                JSONObject provider = new JSONObject(list.getJSONObject(i).toString()).put("nodeId", id).put("nodeLabel", label);
+                // A machine that is away cannot run anything now, whatever it said last.
+                if (row.optBoolean("stale")) provider.put("available", false).put("stale", true);
+                providers.put(provider);
+                if (!provider.optBoolean("available")) degraded.put(new JSONObject().put("nodeId", id).put("provider", provider.getString("provider"))
+                        .put("status", row.optBoolean("stale") ? "unreachable" : provider.getString("status")).put("reason", row.optBoolean("stale")
+                                ? "the machine did not answer" : provider.optString("reason")));
+                else if (recommended == null && !"auto".equals(provider.getString("provider")))
+                    recommended = new JSONObject().put("nodeId", id).put("provider", provider.getString("provider"))
+                            .put("model", provider.optString("defaultModel")).put("backend", contains(provider.getJSONArray("backends"), "native")
+                                    ? "native" : provider.getJSONArray("backends").optString(0, "auto"));
+            }
+            nodes.put(row);
+        }
+        JSONObject out = new JSONObject().put("schema", "haipro.delegate-capabilities/1").put("nodes", nodes).put("providers", providers)
+                .put("degraded", degraded).put("defaultNode", preferred == null ? "" : preferred);
+        out.put("recommended", recommended == null ? JSONObject.NULL : recommended);
+        return out;
+    }
+
+    /** One machine's `capabilities.list`, kept to the fields and shapes the phone knows (untrusted input otherwise). */
+    static JSONObject nodeCapabilities(JSONObject answer) throws Exception {
+        JSONArray providers = new JSONArray(), source = answer.optJSONArray("providers");
+        for (int i = 0; source != null && i < source.length() && i < 16; i++) {
+            JSONObject p = source.optJSONObject(i);
+            if (p == null) continue;
+            String family = provider(p.optString("provider"));
+            if (family == null) continue;
+            String status = HEALTH.contains(p.optString("status")) ? p.getString("status") : "unavailable";
+            JSONObject row = new JSONObject().put("provider", family).put("status", status).put("available", "ready".equals(status))
+                    .put("defaultModel", p.optString("defaultModel").matches(MODEL_PATTERN) ? p.getString("defaultModel") : "")
+                    .put("models", strings(p.optJSONArray("models"), MODEL_PATTERN, 20))
+                    .put("efforts", strings(p.optJSONArray("efforts"), "low|medium|high|max", 4))
+                    .put("backends", strings(p.optJSONArray("backends"), "t3|cli|native", 3));
+            if (!"ready".equals(status)) {
+                row.put("reason", ProactiveEventSources.clip(p.optString("reason"), 200, false));
+                if (p.optLong("until") > 0) row.put("until", p.optLong("until"));
+            }
+            JSONArray runners = p.optJSONArray("runners");
+            boolean resumable = false;
+            for (int j = 0; runners != null && j < runners.length(); j++) {
+                JSONObject r = runners.optJSONObject(j);
+                resumable |= r != null && r.optBoolean("binary") && r.optBoolean("resume");
+            }
+            providers.put(row.put("multiTurn", resumable));
+        }
+        return new JSONObject().put("providers", providers).put("isolation", strings(answer.optJSONArray("isolation"), "shared|worktree", 2))
+                .put("backends", strings(answer.optJSONArray("backends"), "t3|cli|native", 3)).put("multiTurn", answer.optBoolean("multiTurn"))
+                .put("events", answer.optBoolean("events")).put("running", Math.max(0, answer.optInt("running")))
+                .put("maxRunning", Math.max(0, answer.optInt("maxRunning")));
+    }
+
+    private static boolean contains(JSONArray values, String wanted) {
+        for (int i = 0; values != null && i < values.length(); i++) if (wanted.equals(values.optString(i))) return true;
+        return false;
+    }
+
+    private static JSONArray strings(JSONArray source, String pattern, int max) {
+        JSONArray out = new JSONArray();
+        Set<String> seen = new LinkedHashSet<>();
+        for (int i = 0; source != null && i < source.length() && seen.size() < max; i++) {
+            String value = source.optString(i);
+            if (value.matches(pattern) && seen.add(value)) out.put(value);
+        }
+        return out;
     }
 
     // ---------------------------------------------------------------- results
@@ -458,7 +895,7 @@ final class RemoteDelegateManager {
         try {
             JSONObject data = event.optJSONObject("data");
             if (data == null) return;
-            apply(nodeId, data, "event");
+            apply(nodeId, data, "event", event.optString("eventId"));
         } catch (Exception failed) {
             System.err.println("HaiPro delegate result: " + failed.getMessage());
         }
@@ -476,22 +913,72 @@ final class RemoteDelegateManager {
             // Waiting for a slot and working are both open; the machine says which one it is now.
             if (OPEN.contains(live.optString("status"))) row.put("status", live.getString("status"));
             if (live.optString("remoteThreadId").matches(REMOTE_THREAD_PATTERN)) row.put("remoteThreadId", live.getString("remoteThreadId"));
+            // A native turn's latest step ("Bash pytest -q", the reply so far): shown on the card while it runs.
+            String progress = progressOf(live.opt("lastProgress"));
+            if (!progress.isEmpty() && live.optInt("turn", row.optInt("turn", 1)) >= row.optInt("turn", 1)) row.put("lastProgress", progress);
+            if (live.optLong("lastEventSeq") > row.optLong("lastEventSeq")) row.put("lastEventSeq", live.optLong("lastEventSeq"));
             return null;
         });
+    }
+
+    /** One line of progress out of a machine's {@code lastProgress} ({@code {kind, text}} or a plain string); "" otherwise. */
+    static String progressOf(Object raw) {
+        String text = raw instanceof JSONObject object ? object.optString("text") : raw instanceof String plain ? plain : "";
+        return ProactiveEventSources.clip(text.replaceAll("[\\u0000-\\u001f\\u007f]+", " ").trim(), MAX_PROGRESS, false);
+    }
+
+    /** The worktree a machine reports ({@code worktree: {branch, state}} or the result's flat fields); null without one. */
+    static JSONObject worktree(JSONObject data) throws Exception {
+        JSONObject nested = data.optJSONObject("worktree");
+        String branch = nested != null ? nested.optString("branch") : data.optString("worktreeBranch");
+        String state = nested != null ? nested.optString("state") : data.optString("worktreeState");
+        if (branch.isEmpty() && state.isEmpty()) return null;
+        JSONObject out = new JSONObject();
+        if (branch.matches(REF_PATTERN)) out.put("branch", branch);
+        if (state.matches(WORKTREE_STATE_PATTERN)) out.put("state", state);
+        return out.length() == 0 ? null : out;
     }
 
     /**
      * Apply a terminal state reported by the machine (event, status, list or cancel answer). Returns the
      * published notification, or null when the task is unknown, belongs to another machine, or already ended.
      */
-    JSONObject apply(String nodeId, JSONObject data, String via) throws Exception {
+    JSONObject apply(String nodeId, JSONObject data, String via) throws Exception { return apply(nodeId, data, via, ""); }
+
+    /**
+     * The result event ID of one closed turn, exactly as the bridge names it: {@code dlg-<id>-<status>} for the first
+     * turn, {@code dlg-<id>-t<n>-<status>} for later ones. The main single chat is woken at most once per ID.
+     */
+    static String resultEventId(String taskId, int turn, String status) {
+        return turn > 1 ? "dlg-" + taskId + "-t" + turn + "-" + status : "dlg-" + taskId + "-" + status;
+    }
+
+    JSONObject apply(String nodeId, JSONObject data, String via, String eventId) throws Exception {
         String taskId = data.optString("taskId"), status = data.optString("status");
         if (!TERMINAL.contains(status)) return null;
         long now = clock.getAsLong();
+        Object rawTurn = data.opt("turn");
+        int reported = rawTurn instanceof Number n && n.intValue() == n.doubleValue() ? n.intValue() : 1;
+        if (reported < 1 || reported > MAX_TURNS) return null;
         JSONObject closed = change(next -> {
             JSONObject row = next.getJSONObject("tasks").optJSONObject(taskId);
-            // Only the machine that runs the task may close it, and only once.
-            if (row == null || !nodeId.equals(row.optString("nodeId")) || !OPEN.contains(row.optString("status"))) return null;
+            // Only the machine that runs the task may close it, and only once per turn.
+            if (row == null || !nodeId.equals(row.optString("nodeId"))) return null;
+            int turn = Math.max(1, row.optInt("turn", 1));
+            // A late result of an earlier turn never closes a newer one (it is stale once delegate/send moved on).
+            if (reported < turn) return null;
+            if (reported == turn && !OPEN.contains(row.optString("status"))) return null;
+            // A result of a turn the phone has not recorded yet: delegate/send's answer is still on its way back, and the
+            // turn already ended; take the turn from the machine so that answer does not reopen it afterwards.
+            if (reported > turn) row.put("turn", reported);
+            String id = resultEventId(taskId, reported, status);
+            if (!eventId.isEmpty() && !eventId.equals(id)) return null;  // An event that names another turn or state than its data.
+            row.put("resultEventId", id);
+            if (data.has("canContinue")) row.put("canContinue", data.optBoolean("canContinue"));
+            if (data.optLong("lastEventSeq") > row.optLong("lastEventSeq")) row.put("lastEventSeq", data.optLong("lastEventSeq"));
+            JSONObject worktree = worktree(data);
+            if (worktree != null) row.put("worktree", worktree);
+            row.remove("lastProgress");
             if (data.optString("remoteThreadId").matches(REMOTE_THREAD_PATTERN)) row.put("remoteThreadId", data.getString("remoteThreadId"));
             row.put("finishedAtMs", now);
             row.put("status", status).put("summary", ProactiveEventSources.clip(data.optString("summary"), MAX_SUMMARY, true))
@@ -535,7 +1022,79 @@ final class RemoteDelegateManager {
                     .put("deliveries", delivered.optInt("deliveries")).put("reached", reached).put("error", delivered.optString("error")));
             return null;
         });
-        return new JSONObject().put("taskId", taskId).put("status", status).put("notice", notice).put("event", published);
+        JSONObject out = new JSONObject().put("taskId", taskId).put("status", status).put("notice", notice).put("event", published);
+        JSONObject main = wakeMain(taskId);
+        if (main != null) out.put("mainWake", main);
+        return out;
+    }
+
+    /**
+     * Reactive wakeup: deliver one closed turn to the main single chat, once per result event ID. Skipped when the task
+     * already wakes the main chat itself (its {@code notifyThreadId}), when the owner stopped it from the phone, and when
+     * no main chat or hub is known. A delivery that reached no conversation is tried again by {@link #tick}. Returns
+     * the attempt, or null when nothing was due.
+     */
+    JSONObject wakeMain(String taskId) throws Exception {
+        MainWaker waker = mainWaker;
+        JSONObject row = row(taskId);
+        if (waker == null || row == null || !TERMINAL.contains(row.optString("status"))) return null;
+        int turn = Math.max(1, row.optInt("turn", 1));
+        String status = row.optString("status"), eventId = row.optString("resultEventId", resultEventId(taskId, turn, status));
+        JSONObject before = row.optJSONObject("mainWake");
+        if (before != null && eventId.equals(before.optString("eventId")) && (before.optBoolean("reached") || before.has("skipped"))) return null;
+        String main = mainThread == null ? null : mainThread.get();
+        String skip = null;
+        if ("cancelled".equals(status) && row.optInt("cancelRequestedTurn") == turn) skip = "stopped_by_owner";
+        else if (main != null && !main.isEmpty() && main.equals(row.optString("threadId"))) skip = "thread_wakes_itself";
+        else if (main == null || main.isEmpty()) skip = "no_main_thread";
+        long now = clock.getAsLong();
+        JSONObject attempt;
+        if (skip != null) attempt = new JSONObject().put("eventId", eventId).put("skipped", skip).put("at", now);
+        else {
+            JSONObject answer;
+            try { answer = waker.wake(mainEvent(row, eventId)); }
+            catch (Exception unavailable) { answer = new JSONObject().put("action", "recorded").put("undelivered", "error:" + unavailable.getMessage()); }
+            String action = answer.optString("action"), undelivered = answer.optString("undelivered");
+            boolean reached = Set.of("wake", "inject").contains(action);
+            int attempts = (before != null && eventId.equals(before.optString("eventId")) ? before.optInt("attempts") : 0) + 1;
+            attempt = new JSONObject().put("eventId", eventId).put("at", now).put("attempts", attempts).put("reached", reached).put("action", action);
+            if (!undelivered.isEmpty()) attempt.put("undelivered", undelivered);
+            if (!answer.optString("downgraded").isEmpty()) attempt.put("downgraded", answer.optString("downgraded"));
+            // The owner's own choice (hub or task source switched off, quiet hours that only record) is final, never retried;
+            // only a delivery that could not happen (no target yet, bus or hub away, an error) is tried again by tick().
+            if (!reached && (undelivered.isEmpty() || Set.of("hub_disabled", "source_disabled").contains(undelivered)))
+                attempt.put("skipped", undelivered.isEmpty() ? answer.optString("downgraded", "recorded") : undelivered);
+        }
+        JSONObject recorded = attempt;
+        change(next -> {
+            JSONObject mine = next.getJSONObject("tasks").optJSONObject(taskId);
+            if (mine != null) mine.put("mainWake", recorded);
+            return null;
+        });
+        return attempt;
+    }
+
+    /** The structured completion event for the main single chat: conclusion first, then who, which turn, what next. */
+    static JSONObject mainEvent(JSONObject row, String eventId) throws Exception {
+        int turn = Math.max(1, row.optInt("turn", 1));
+        String status = row.optString("status"), title = row.optString("title");
+        String headline = notice(row) + (turn > 1 ? " (turn " + turn + ")" : "");
+        JSONObject metadata = new JSONObject().put("taskId", row.optString("taskId")).put("nodeId", row.optString("nodeId"))
+                .put("status", status).put("turn", turn).put("eventId", eventId).put("elapsedMs", Math.max(0, row.optLong("elapsedMs")))
+                .put("canContinue", "native".equals(row.optString("backend")) && row.optBoolean("canContinue"));
+        JSONObject card = card(row);
+        if (!card.optString("provider").isEmpty()) metadata.put("provider", card.optString("provider"));
+        if (!row.optString("model").isEmpty()) metadata.put("model", row.optString("model"));
+        if (!row.optString("backend").isEmpty()) metadata.put("backend", row.optString("backend"));
+        JSONObject worktree = row.optJSONObject("worktree");
+        if (worktree != null && !worktree.optString("branch").isEmpty()) metadata.put("worktreeBranch", worktree.optString("branch"));
+        if (worktree != null && !worktree.optString("state").isEmpty()) metadata.put("worktreeState", worktree.optString("state"));
+        String summary = row.optString("summary");
+        return new JSONObject().put("source", "task").put("category", "delegate_result").put("sender", row.optString("nodeLabel", row.optString("nodeId")))
+                .put("channel", row.optString("taskId")).put("title", ProactiveEventSources.clip(headline, AmbientEventHub.MAX_TITLE, false))
+                .put("summary", ProactiveEventSources.clip(summary.isEmpty() ? title + ": " + status : summary, AmbientEventHub.MAX_SUMMARY, true))
+                .put("priority", "failed".equals(status) ? "high" : "normal").put("dedupeKey", eventId)
+                .put("timestamp", row.optLong("finishedAt", row.optLong("finishedAtMs"))).put("metadata", metadata);
     }
 
     /**
@@ -546,7 +1105,7 @@ final class RemoteDelegateManager {
         try {
             long now = clock.getAsLong();
             Set<String> waiting = new LinkedHashSet<>();
-            List<String> undelivered = new ArrayList<>();
+            List<String> undelivered = new ArrayList<>(), mainRetry = new ArrayList<>();
             synchronized (this) {
                 JSONObject tasks = state.getJSONObject("tasks");
                 for (Iterator<String> it = tasks.keys(); it.hasNext(); ) {
@@ -559,8 +1118,17 @@ final class RemoteDelegateManager {
                             && notified.optInt("attempts") < MAX_DELIVERY_ATTEMPTS && now - t.optLong("finishedAt") < 86_400_000L)
                         undelivered.add(t.getString("taskId"));
                 }
+                for (Iterator<String> it = tasks.keys(); it.hasNext(); ) {
+                    JSONObject t = tasks.getJSONObject(it.next());
+                    JSONObject main = t.optJSONObject("mainWake");
+                    if (TERMINAL.contains(t.optString("status")) && main != null && !main.optBoolean("reached") && !main.has("skipped")
+                            && main.optInt("attempts") < MAX_DELIVERY_ATTEMPTS && now - t.optLong("finishedAt") < 86_400_000L
+                            && !undelivered.contains(t.getString("taskId")))
+                        mainRetry.add(t.getString("taskId"));
+                }
             }
             for (String taskId : undelivered) deliver(taskId);
+            for (String taskId : mainRetry) wakeMain(taskId);
             for (String thread : waiting) arm(thread, waitTimeout(thread));
         } catch (Exception failed) {
             System.err.println("HaiPro delegate tick: " + failed.getMessage());

@@ -867,3 +867,120 @@ def _which_git():
         if candidate and os.path.isabs(candidate) and os.access(candidate, os.X_OK):
             return candidate
     return ""
+
+
+# ---------------------------------------------------------------- provider health
+
+HEALTH_STATES = ("ready", "auth_expired", "rate_limited", "unavailable")
+HEALTH_TTL_SECONDS = 15 * 60
+PROBE_TTL_SECONDS = 5 * 60
+PROBE_TIMEOUT_SECONDS = 8
+# The error classes that say "this account cannot run anything right now", and the state each one marks. Every
+# other class (a bad prompt, a lost resume, a network blip, a timeout) is about one run and leaves the provider ready.
+DEGRADING_ERRORS = {"auth": "auth_expired", "rate_limit": "rate_limited"}
+# Fixed reasons only: the provider's own words can echo keys, paths or prompts, so none of them is ever repeated.
+HEALTH_REASONS = {
+    "auth_expired": "the last run was refused as not signed in or with an expired login; sign in again on this machine",
+    "rate_limited": "the last run hit a usage or rate limit",
+    "unavailable": "the provider's command is not installed on this machine",
+}
+
+
+class ProviderHealth:
+    """In-memory health of each provider family on this node (``claude``, ``codex``, ``gemini``), fed by real runs.
+
+    A run that fails with an ``auth`` or ``rate_limit`` class marks its provider ``auth_expired`` / ``rate_limited``
+    for ``ttl`` seconds (a later failure of the same kind extends the mark, a different degrading kind replaces it);
+    the next run of that provider that ends cleanly clears it at once. Failures of any other class, cancels and
+    timeouts change nothing. The mark expires on its own, so a provider whose login was fixed out of band is tried
+    again after the TTL even without a run in between. Nothing is persisted: a bridge restart starts every provider
+    ``ready``, and the first real failure marks it again.
+
+    An optional owner-configured probe (``healthArgv`` of a runner, e.g. a CLI's ``auth status``) is run at most once per
+    ``probe_ttl`` seconds, without a shell and with a short timeout; a non-zero exit classified as ``auth`` marks
+    ``auth_expired`` the same way, a clean exit clears an ``auth_expired`` mark (never a rate limit, which a status
+    command cannot see). Its output is classified and discarded, never stored or returned.
+    """
+
+    def __init__(self, ttl=HEALTH_TTL_SECONDS, probe_ttl=PROBE_TTL_SECONDS, clock=time.time, runner=subprocess.run):
+        self.ttl = ttl
+        self.probe_ttl = probe_ttl
+        self.clock = clock
+        self.runner = runner
+        self.lock = threading.Lock()
+        self.marks = {}       # provider -> {"status", "since", "until", "errorCode", "failures"}
+        self.probes = {}      # provider -> {"at", "status"}
+        self.successes = {}   # provider -> last clean finish (unix seconds)
+
+    def record(self, provider, status, error_code=""):
+        """One finished run: ``completed`` clears the provider's mark, a degrading error class sets it."""
+        if not provider:
+            return
+        now = self.clock()
+        with self.lock:
+            if status == "completed":
+                self.marks.pop(provider, None)
+                self.successes[provider] = now
+                return
+            state = DEGRADING_ERRORS.get(error_code or "")
+            if status != "failed" or state is None:
+                return
+            before = self.marks.get(provider)
+            failures = before["failures"] + 1 if before and before["status"] == state and before["until"] > now else 1
+            self.marks[provider] = {"status": state, "since": before["since"] if failures > 1 else now, "until": now + self.ttl,
+                                    "errorCode": error_code, "failures": failures}
+
+    def probe(self, provider, argv, environ=None, force=False):
+        """Run the provider's status command when it is due; returns the probed status or "" without a probe."""
+        if not provider or not argv:
+            return ""
+        now = self.clock()
+        with self.lock:
+            last = self.probes.get(provider)
+            if last and not force and now - last["at"] < self.probe_ttl:
+                return last["status"]
+        try:
+            done = self.runner(list(argv), stdin=subprocess.DEVNULL, capture_output=True, timeout=PROBE_TIMEOUT_SECONDS,
+                               env=environ, check=False)
+            code = done.returncode
+            text = (done.stdout or b"")[-4000:].decode("utf-8", "replace") + "\n" + (done.stderr or b"")[-4000:].decode("utf-8", "replace")
+        except (OSError, subprocess.SubprocessError):
+            code, text = None, ""
+        if code == 0:
+            probed = "ready"
+        elif code is None:
+            probed = "unknown"           # Could not run it (or it hung): says nothing about the account.
+        else:
+            probed = "auth_expired" if classify_error(text, "") == "auth" else "unknown"
+        with self.lock:
+            self.probes[provider] = {"at": now, "status": probed}
+            mark = self.marks.get(provider)
+            if probed == "auth_expired":
+                failures = mark["failures"] + 1 if mark and mark["status"] == "auth_expired" else 1
+                self.marks[provider] = {"status": "auth_expired", "since": mark["since"] if failures > 1 else now, "until": now + self.ttl,
+                                        "errorCode": "auth", "failures": failures}
+            elif probed == "ready" and mark and mark["status"] == "auth_expired":
+                self.marks.pop(provider, None)
+        return probed
+
+    def state(self, provider):
+        """{"status", "reason", "until"?, "since"?, "errorCode"?} for one provider; an expired mark reads ``ready``."""
+        now = self.clock()
+        with self.lock:
+            mark = self.marks.get(provider)
+            if mark and mark["until"] <= now:
+                self.marks.pop(provider, None)
+                mark = None
+            if not mark:
+                return {"status": "ready", "reason": ""}
+            return {"status": mark["status"], "reason": HEALTH_REASONS[mark["status"]], "errorCode": mark["errorCode"],
+                    "since": int(mark["since"] * 1000), "until": int(mark["until"] * 1000), "failures": mark["failures"]}
+
+
+def binary_ready(path):
+    """Whether an absolute command path is an executable file (no PATH search, nothing run)."""
+    return isinstance(path, str) and os.path.isabs(path) and os.path.isfile(path) and os.access(path, os.X_OK)
+
+
+def git_available():
+    return bool(_which_git())
