@@ -1,0 +1,408 @@
+package org.agentos.lab;
+
+import java.security.SecureRandom;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.LongSupplier;
+import java.util.function.Supplier;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/**
+ * HaiPro v2.0 Projects (Supervisors): long-lived workspaces the owner keeps beside Single Chat ("Renma app",
+ * "Tax 2026"), each with its <b>own conversation</b> ({@code conversationId}) so its agent context (agy or T3) never
+ * mixes with Single Chat, defaults for the work started from it (machine, directory, provider, model, a standing
+ * system prompt) and the latest outcome of its delegated work ({@code latestSummary}).
+ *
+ * <p>State: {@code <runtime>/haipro/supervisors.json} ({@code schema: "haipro.supervisors/1"}), owner-only and
+ * atomically replaced by {@link HaiproStateFile}. Operations ({@code projects/<op>}, the Agent gateway's owner-only
+ * {@code projects} action and the root-scoped open-access {@code projects/*} calls):
+ * <ul>
+ *   <li>{@code list} → {@code {ok, projects: ProjectSummary[]}}, each with its live {@code runningTaskCount};
+ *   <li>{@code create} → {@code {ok, project}}: a new conversation is opened for it first ({@link Conversations});
+ *   <li>{@code update} → {@code {ok, project}}: optional fields take {@code null} to clear them;
+ *   <li>{@code delete} → {@code {ok, id}}: the record goes; its conversation stays (the owner's words), and its
+ *       delegated runs fall back to waking Single Chat;
+ *   <li>{@code tasks} → {@code {ok, tasks: ProjectTaskSummary[]}}: the project's running and recent work, newest first:
+ *       delegated runs tagged with its {@code projectId} ({@code remote_delegate}, or {@code imported} for adopted
+ *       outside conversations) and the turns of its own conversation ({@code local_task}). With {@code projectId}
+ *       absent or null, the same for Single Chat: untagged runs (and runs whose project is gone) and the main
+ *       conversation's turns.
+ * </ul>
+ */
+final class ProjectSupervisorStore {
+    static final int VERSION = 1;
+    static final String SCHEMA = "haipro.supervisors/1";
+    static final Set<String> ACTIONS = Set.of("projects/list", "projects/create", "projects/update", "projects/delete", "projects/tasks");
+    static final Set<String> OPERATIONS = Set.of("list", "create", "update", "delete", "tasks");
+    static final String ID_PATTERN = "proj_[0-9a-f]{16}", ICON_PATTERN = "[a-z0-9][a-z0-9_.-]{0,39}",
+            NODE_PATTERN = "[a-z0-9][a-z0-9_-]{0,31}", CONVERSATION_PATTERN = "[a-f0-9-]{36}";
+    static final String DEFAULT_ICON = "folder";
+    static final int MAX_PROJECTS = 50, MAX_NAME = 60, MAX_CWD = 1024, MAX_SYSTEM_PROMPT = 4000, MAX_SUMMARY = 1000;
+    static final int DEFAULT_TASKS = 30, MAX_TASKS = 100;
+    static final Set<String> TASK_KINDS = Set.of("local_task", "remote_delegate", "imported");
+    static final Set<String> TASK_STATES = Set.of("running", "queued", "completed", "failed", "cancelled");
+    /** Optional project fields: absent in a summary until set; {@code null} in an update clears one. */
+    static final List<String> OPTIONAL = List.of("defaultNodeId", "defaultCwd", "defaultProvider", "defaultModel", "systemPrompt");
+    private static final Map<String, Set<String>> FIELDS = Map.of(
+            "projects/list", Set.of(),
+            "projects/create", Set.of("name", "icon", "defaultNodeId", "defaultCwd", "defaultProvider", "defaultModel", "systemPrompt"),
+            "projects/update", Set.of("id", "name", "icon", "defaultNodeId", "defaultCwd", "defaultProvider", "defaultModel", "systemPrompt", "archived"),
+            "projects/delete", Set.of("id"),
+            "projects/tasks", Set.of("projectId", "limit"));
+
+    /** Opens the project's own conversation (production: {@link SessionDirectory#create}); its local ID. */
+    interface Conversations {
+        String create(String title) throws Exception;
+        /** Best effort: the project's conversation follows a rename. */
+        default void rename(String conversationId, String title) throws Exception { }
+    }
+
+    /** Delegated runs as {@code ProjectTaskSummary} rows (production: {@link RemoteDelegateManager}). */
+    interface RemoteTasks {
+        /** Runs of {@code projectId}; for null, runs with no project or one not in {@code liveProjects}. Newest first. */
+        List<JSONObject> tasks(String projectId, Set<String> liveProjects, int limit) throws Exception;
+        /** Open runs per project ID ("" for untagged). */
+        Map<String, Integer> running() throws Exception;
+    }
+
+    /** One conversation's turns as {@code local_task} rows (production: {@link SessionDirectory#localTasks}). */
+    interface LocalTasks { List<JSONObject> tasks(String conversationId, int limit) throws Exception; }
+
+    interface Change<T> { T apply(JSONObject next) throws Exception; }
+
+    private final ProactiveEventBus.Persistence persistence;
+    private final LongSupplier clock;
+    private final SecureRandom random = new SecureRandom();
+    volatile Conversations conversations;
+    volatile RemoteTasks remoteTasks;
+    volatile LocalTasks localTasks;
+    /** The main single chat's conversation (Single Chat's own local turns); null when unknown. */
+    volatile Supplier<String> mainThread;
+    private JSONObject state;
+
+    ProjectSupervisorStore(ProactiveEventBus.Persistence persistence, LongSupplier clock) throws Exception {
+        this.persistence = persistence;
+        this.clock = clock;
+        JSONObject loaded = persistence.load();
+        if (loaded != null && (loaded.optInt("version") != VERSION || !SCHEMA.equals(loaded.optString("schema", SCHEMA))))
+            throw new IllegalStateException("PROJECT_STORE_UNSUPPORTED_VERSION");
+        state = loaded == null ? empty() : loaded.put("schema", SCHEMA);
+        state.getJSONObject("projects");
+    }
+
+    private static JSONObject empty() throws Exception {
+        return new JSONObject().put("version", VERSION).put("schema", SCHEMA).put("projects", new JSONObject());
+    }
+
+    private synchronized <T> T change(Change<T> operation) throws Exception {
+        JSONObject next = new JSONObject(state.toString());
+        T result = operation.apply(next);
+        persistence.save(next);
+        state = next;
+        return result;
+    }
+
+    // ---------------------------------------------------------------- dispatch
+
+    JSONObject control(String action, JSONObject spec) throws Exception {
+        Set<String> fields = FIELDS.get(action);
+        if (fields == null) throw new IllegalArgumentException("HAIPRO_ACTION_INVALID");
+        WorkItemStore.only(spec, fields);
+        switch (action) {
+            case "projects/list": return new JSONObject().put("ok", true).put("projects", list());
+            case "projects/create": return new JSONObject().put("ok", true).put("project", create(spec));
+            case "projects/update": return new JSONObject().put("ok", true).put("project", update(spec));
+            case "projects/delete": return new JSONObject().put("ok", true).put("id", delete(spec));
+            default: return new JSONObject().put("ok", true).put("tasks", tasks(spec));
+        }
+    }
+
+    // ---------------------------------------------------------------- reads
+
+    /** A stored project by ID (a copy), or null. */
+    synchronized JSONObject get(String id) throws Exception {
+        if (id == null || !id.matches(ID_PATTERN)) return null;
+        JSONObject row = state.getJSONObject("projects").optJSONObject(id);
+        return row == null ? null : new JSONObject(row.toString());
+    }
+
+    /** A stored project by ID, or {@code PROJECT_ID_INVALID} / {@code PROJECT_NOT_FOUND}. */
+    JSONObject require(Object raw) throws Exception {
+        if (!(raw instanceof String id) || !id.matches(ID_PATTERN)) throw new IllegalArgumentException("PROJECT_ID_INVALID");
+        JSONObject row = get(id);
+        if (row == null) throw new IllegalArgumentException("PROJECT_NOT_FOUND");
+        return row;
+    }
+
+    synchronized Set<String> ids() throws Exception {
+        Set<String> out = new LinkedHashSet<>();
+        for (Iterator<String> it = state.getJSONObject("projects").keys(); it.hasNext(); ) out.add(it.next());
+        return out;
+    }
+
+    private synchronized List<JSONObject> rows() throws Exception {
+        List<JSONObject> out = new ArrayList<>();
+        JSONObject projects = state.getJSONObject("projects");
+        for (Iterator<String> it = projects.keys(); it.hasNext(); ) out.add(new JSONObject(projects.getJSONObject(it.next()).toString()));
+        return out;
+    }
+
+    /** Active projects first, then most recently updated; each with its open work counted. */
+    JSONArray list() throws Exception {
+        List<JSONObject> rows = rows();  // Read without the lock held: the task sources take their own.
+        Map<String, Integer> remote = new HashMap<>();
+        RemoteTasks remoteSource = remoteTasks;
+        if (remoteSource != null) {
+            try { remote = remoteSource.running(); }
+            catch (Exception unavailable) { System.err.println("HaiPro projects: delegated runs unavailable: " + unavailable.getMessage()); }
+        }
+        rows.sort(Comparator.<JSONObject>comparingInt(r -> r.optBoolean("archived") ? 1 : 0)
+                .thenComparing(Comparator.<JSONObject>comparingLong(r -> r.optLong("updatedAtMs")).reversed())
+                .thenComparing(r -> r.optString("id")));
+        JSONArray out = new JSONArray();
+        for (JSONObject row : rows) {
+            int running = remote.getOrDefault(row.getString("id"), 0) + localRunning(row.optString("conversationId"));
+            out.put(summary(row, running));
+        }
+        return out;
+    }
+
+    private int localRunning(String conversationId) {
+        LocalTasks source = localTasks;
+        if (source == null || conversationId.isEmpty()) return 0;
+        try {
+            int running = 0;
+            for (JSONObject task : source.tasks(conversationId, 5)) if (Set.of("running", "queued").contains(task.optString("status"))) running++;
+            return running;
+        } catch (Exception unreadable) { return 0; }
+    }
+
+    /** The contract's {@code ProjectSummary}: exactly these fields, optional ones only when set. */
+    static JSONObject summary(JSONObject row, int runningTaskCount) throws Exception {
+        JSONObject out = new JSONObject().put("id", row.getString("id")).put("name", row.getString("name"))
+                .put("icon", row.optString("icon", DEFAULT_ICON)).put("conversationId", row.getString("conversationId"));
+        for (String key : OPTIONAL) if (!row.optString(key).isEmpty()) out.put(key, row.getString(key));
+        out.put("archived", row.optBoolean("archived")).put("runningTaskCount", Math.max(0, runningTaskCount));
+        if (!row.optString("latestSummary").isEmpty()) out.put("latestSummary", row.getString("latestSummary"));
+        return out.put("createdAtMs", row.optLong("createdAtMs")).put("updatedAtMs", row.optLong("updatedAtMs"));
+    }
+
+    private JSONObject summaryOf(JSONObject row) throws Exception {
+        int running = 0;
+        RemoteTasks source = remoteTasks;
+        if (source != null) {
+            try { running = source.running().getOrDefault(row.getString("id"), 0); }
+            catch (Exception unavailable) { /* Counted as none: the record itself is what was asked for. */ }
+        }
+        return summary(row, running + localRunning(row.optString("conversationId")));
+    }
+
+    // ---------------------------------------------------------------- writes
+
+    JSONObject create(JSONObject spec) throws Exception {
+        String name = name(spec.opt("name"));
+        String icon = spec.has("icon") && !spec.isNull("icon") ? icon(spec.opt("icon")) : DEFAULT_ICON;
+        JSONObject defaults = new JSONObject();
+        for (String key : OPTIONAL) if (spec.has(key) && !spec.isNull(key)) {
+            String value = optional(key, spec.opt(key));
+            if (!value.isEmpty()) defaults.put(key, value);
+        }
+        synchronized (this) { if (state.getJSONObject("projects").length() >= MAX_PROJECTS) throw new IllegalStateException("PROJECT_LIMIT_REACHED"); }
+        String conversationId = openConversation(name);
+        byte[] nonce = new byte[8];
+        random.nextBytes(nonce);
+        String id = "proj_" + RemoteNodeBridge.hex(nonce);
+        long now = clock.getAsLong();
+        JSONObject created = change(next -> {
+            JSONObject projects = next.getJSONObject("projects");
+            if (projects.length() >= MAX_PROJECTS) throw new IllegalStateException("PROJECT_LIMIT_REACHED");
+            JSONObject row = new JSONObject().put("id", id).put("name", name).put("icon", icon).put("conversationId", conversationId)
+                    .put("archived", false).put("createdAtMs", now).put("updatedAtMs", now);
+            for (String key : OPTIONAL) if (defaults.has(key)) row.put(key, defaults.getString(key));
+            projects.put(id, row);
+            return new JSONObject(row.toString());
+        });
+        return summary(created, 0);
+    }
+
+    /** A new conversation that belongs to this project alone; never the main single chat. */
+    private String openConversation(String name) throws Exception {
+        Conversations factory = conversations;
+        String id;
+        if (factory == null) id = java.util.UUID.randomUUID().toString();  // Host tests and a broker without a session runtime.
+        else {
+            try { id = factory.create(name); }
+            catch (Exception unavailable) {
+                System.err.println("HaiPro projects: conversation unavailable: " + unavailable.getMessage());
+                throw new IllegalStateException("PROJECT_CONVERSATION_UNAVAILABLE");
+            }
+        }
+        String main = mainThread == null ? null : mainThread.get();
+        if (id == null || !id.matches(CONVERSATION_PATTERN) || id.equals(main)) throw new IllegalStateException("PROJECT_CONVERSATION_UNAVAILABLE");
+        return id;
+    }
+
+    JSONObject update(JSONObject spec) throws Exception {
+        JSONObject before = require(spec.opt("id"));
+        String id = before.getString("id");
+        String name = spec.has("name") ? name(spec.opt("name")) : null;
+        String icon = spec.has("icon") ? (spec.isNull("icon") ? DEFAULT_ICON : icon(spec.opt("icon"))) : null;
+        Map<String, String> set = new HashMap<>();
+        Set<String> clear = new LinkedHashSet<>();
+        for (String key : OPTIONAL) {
+            if (!spec.has(key)) continue;
+            String value = spec.isNull(key) ? "" : optional(key, spec.opt(key));
+            if (value.isEmpty()) clear.add(key); else set.put(key, value);
+        }
+        Boolean archived = null;
+        if (spec.has("archived")) {
+            if (!(spec.opt("archived") instanceof Boolean flag)) throw new IllegalArgumentException("PROJECT_FIELD_INVALID");
+            archived = flag;
+        }
+        Boolean archive = archived;
+        long now = clock.getAsLong();
+        JSONObject updated = change(next -> {
+            JSONObject row = next.getJSONObject("projects").optJSONObject(id);
+            if (row == null) throw new IllegalArgumentException("PROJECT_NOT_FOUND");
+            if (name != null) row.put("name", name);
+            if (icon != null) row.put("icon", icon);
+            for (Map.Entry<String, String> entry : set.entrySet()) row.put(entry.getKey(), entry.getValue());
+            for (String key : clear) row.remove(key);
+            if (archive != null) row.put("archived", archive.booleanValue());
+            row.put("updatedAtMs", Math.max(now, row.optLong("updatedAtMs")));
+            return new JSONObject(row.toString());
+        });
+        Conversations factory = conversations;
+        if (name != null && !name.equals(before.getString("name")) && factory != null) {
+            try { factory.rename(updated.getString("conversationId"), name); }
+            catch (Exception ignored) { /* The project is renamed either way; the conversation keeps its old title. */ }
+        }
+        return summaryOf(updated);
+    }
+
+    String delete(JSONObject spec) throws Exception {
+        String id = require(spec.opt("id")).getString("id");
+        change(next -> next.getJSONObject("projects").remove(id));
+        return id;
+    }
+
+    /**
+     * A closed turn of one of the project's delegated runs: its outcome becomes the project's {@code latestSummary}
+     * and the project moves to the top. Unknown (deleted) projects are ignored. Never throws.
+     */
+    void recordResult(String projectId, String summary) {
+        try {
+            if (get(projectId) == null) return;
+            String clipped = ProactiveEventSources.clip(summary == null ? "" : summary, MAX_SUMMARY, true);
+            long now = clock.getAsLong();
+            change(next -> {
+                JSONObject row = next.getJSONObject("projects").optJSONObject(projectId);
+                if (row == null) return null;
+                if (!clipped.isEmpty()) row.put("latestSummary", clipped);
+                row.put("updatedAtMs", Math.max(now, row.optLong("updatedAtMs")));
+                return null;
+            });
+        } catch (Exception failed) {
+            System.err.println("HaiPro projects: result not recorded: " + failed.getMessage());
+        }
+    }
+
+    // ---------------------------------------------------------------- tasks
+
+    JSONArray tasks(JSONObject spec) throws Exception {
+        int limit = DEFAULT_TASKS;
+        if (spec.has("limit")) {
+            Object raw = spec.opt("limit");
+            if (!(raw instanceof Number n) || n.doubleValue() != n.intValue() || n.intValue() < 1 || n.intValue() > MAX_TASKS)
+                throw new IllegalArgumentException("PROJECT_FIELD_INVALID");
+            limit = n.intValue();
+        }
+        String projectId = null, conversationId;
+        if (spec.has("projectId") && !spec.isNull("projectId")) {
+            JSONObject project = require(spec.opt("projectId"));
+            projectId = project.getString("id");
+            conversationId = project.getString("conversationId");
+        } else {
+            String main = mainThread == null ? null : mainThread.get();
+            conversationId = main == null ? "" : main;
+        }
+        List<JSONObject> all = new ArrayList<>();
+        RemoteTasks remote = remoteTasks;
+        if (remote != null) all.addAll(remote.tasks(projectId, ids(), limit));
+        LocalTasks local = localTasks;
+        if (local != null && conversationId.matches(CONVERSATION_PATTERN)) {
+            try {
+                for (JSONObject task : local.tasks(conversationId, limit)) {
+                    if (projectId != null) task.put("projectId", projectId);
+                    all.add(task);
+                }
+            } catch (Exception unreadable) { System.err.println("HaiPro projects: local turns unavailable: " + unreadable.getMessage()); }
+        }
+        all.sort(Comparator.<JSONObject>comparingInt(t -> Set.of("running", "queued").contains(t.optString("status")) ? 0 : 1)
+                .thenComparing(Comparator.<JSONObject>comparingLong(t -> t.optLong("updatedAtMs")).reversed()));
+        JSONArray out = new JSONArray();
+        for (JSONObject task : all) {
+            if (out.length() >= limit) break;
+            out.put(taskSummary(task));
+        }
+        return out;
+    }
+
+    /** The contract's {@code ProjectTaskSummary}: exactly these fields, optional ones only when known. */
+    static JSONObject taskSummary(JSONObject task) throws Exception {
+        String kind = TASK_KINDS.contains(task.optString("kind")) ? task.getString("kind") : "remote_delegate";
+        String status = TASK_STATES.contains(task.optString("status")) ? task.getString("status") : "failed";
+        JSONObject out = new JSONObject().put("id", task.optString("id")).put("kind", kind).put("title", task.optString("title"))
+                .put("prompt", task.optString("prompt")).put("status", status);
+        for (String key : List.of("nodeId", "nodeLabel", "provider", "model", "projectId"))
+            if (!task.optString(key).isEmpty()) out.put(key, task.getString(key));
+        out.put("startedAtMs", Math.max(0, task.optLong("startedAtMs"))).put("updatedAtMs", Math.max(0, task.optLong("updatedAtMs")));
+        if (task.has("durationMs")) out.put("durationMs", Math.max(0, task.optLong("durationMs")));
+        return out;
+    }
+
+    // ---------------------------------------------------------------- validation
+
+    static String name(Object raw) {
+        if (!(raw instanceof String text)) throw new IllegalArgumentException("PROJECT_NAME_INVALID");
+        String value = text.strip();
+        if (value.isEmpty() || value.length() > MAX_NAME || value.matches("(?s).*[\\u0000-\\u001f\\u007f].*"))
+            throw new IllegalArgumentException("PROJECT_NAME_INVALID");
+        return value;
+    }
+
+    static String icon(Object raw) {
+        if (!(raw instanceof String text) || !text.matches(ICON_PATTERN)) throw new IllegalArgumentException("PROJECT_ICON_INVALID");
+        return text;
+    }
+
+    /** One optional default, normalized; "" clears it. */
+    static String optional(String key, Object raw) {
+        String code = switch (key) {
+            case "defaultNodeId" -> "PROJECT_NODE_INVALID";
+            case "defaultCwd" -> "PROJECT_CWD_INVALID";
+            case "defaultProvider" -> "PROJECT_PROVIDER_INVALID";
+            case "defaultModel" -> "PROJECT_MODEL_INVALID";
+            default -> "PROJECT_PROMPT_INVALID";
+        };
+        if (!(raw instanceof String text)) throw new IllegalArgumentException(code);
+        String value = "systemPrompt".equals(key) ? text.strip() : text.trim();
+        if (value.isEmpty()) return "";
+        boolean valid = switch (key) {
+            case "defaultNodeId" -> value.matches(NODE_PATTERN);
+            case "defaultCwd" -> value.startsWith("/") && value.length() <= MAX_CWD && !value.contains("\u0000") && !value.contains("\n");
+            case "defaultProvider" -> RemoteDelegateManager.provider(value) != null;
+            case "defaultModel" -> value.matches(RemoteDelegateManager.MODEL_PATTERN);
+            default -> value.length() <= MAX_SYSTEM_PROMPT && !value.contains("\u0000");
+        };
+        if (!valid) throw new IllegalArgumentException(code);
+        return "defaultProvider".equals(key) ? RemoteDelegateManager.provider(value) : value;
+    }
+}

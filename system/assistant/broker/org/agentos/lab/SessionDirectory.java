@@ -409,6 +409,52 @@ final class SessionDirectory {
         return out;
     }
 
+    /**
+     * v2.0 Projects: one local conversation's turns as {@code local_task} rows (newest first): the owner's words that
+     * opened each turn as its title and prompt, and the turn's state ({@code inProgress} → running, {@code interrupted}
+     * → cancelled). A missing or unreadable conversation has none.
+     */
+    List<JSONObject> localTasks(String sessionId, int limit) throws Exception {
+        List<JSONObject> out = new ArrayList<>();
+        if (sessionId == null || !LOCAL_ID.matcher(sessionId).matches() || hidden(sessionId)) return out;
+        JSONObject view = readJson(new File(views, sessionId + ".json"));
+        JSONArray turns = view == null ? null : view.optJSONArray("turns");
+        for (int t = turns == null ? -1 : turns.length() - 1; t >= 0 && out.size() < limit; t--) {
+            JSONObject turn = turns.optJSONObject(t);
+            if (turn == null || turn.optString("id").isEmpty()) continue;
+            String prompt = "";
+            JSONArray items = turn.optJSONArray("items");
+            for (int i = 0; items != null && i < items.length() && prompt.isEmpty(); i++) {
+                JSONObject item = items.optJSONObject(i);
+                if (item == null || !"userMessage".equals(item.optString("type"))) continue;
+                JSONArray parts = item.optJSONArray("content");
+                for (int p = 0; parts != null && p < parts.length(); p++) {
+                    JSONObject part = parts.optJSONObject(p);
+                    if (part == null || !(part.optString("type").equals("text") || part.optString("type").equals("inputText"))) continue;
+                    String value = text(part.opt("text"));
+                    if (value.isBlank() || CONTEXT_BLOCK.matcher(value).matches()) continue;
+                    prompt = prompt.isEmpty() ? value.strip() : prompt + "\n" + value.strip();
+                }
+            }
+            String status = switch (turn.optString("status")) {
+                case "inProgress" -> "running";
+                case "completed" -> "completed";
+                case "interrupted", "cancelled" -> "cancelled";
+                case "queued" -> "queued";
+                default -> "failed";
+            };
+            long started = Math.max(millis(turn.opt("startedAt")), millis(turn.opt("createdAt")));
+            long finished = Math.max(millis(turn.opt("completedAt")), millis(turn.opt("updatedAt")));
+            String title = prompt.replaceAll("\\s+", " ").trim();
+            JSONObject row = new JSONObject().put("id", turn.getString("id")).put("kind", "local_task")
+                    .put("title", clip(title.isEmpty() ? "Turn" : title, 120).text).put("prompt", clip(prompt, 4000).text).put("status", status)
+                    .put("nodeId", "phone").put("nodeLabel", "Phone").put("startedAtMs", started).put("updatedAtMs", Math.max(started, finished));
+            if (finished > started && !"running".equals(status) && started > 0) row.put("durationMs", finished - started);
+            out.add(row);
+        }
+        return out;
+    }
+
     // ---------------------------------------------------------------- manage
 
     /**

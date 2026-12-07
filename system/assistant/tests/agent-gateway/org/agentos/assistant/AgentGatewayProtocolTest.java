@@ -197,6 +197,54 @@ public final class AgentGatewayProtocolTest {
             for (String operation : new String[]{"cancel", "adopt", "sessions_list"})
                 rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request("delegates", new JSONObject().put("operation", operation).put("args", new JSONObject().put(key, "delegate/start")).toString()));
         rejects(() -> AgentGatewayProtocol.request("delegates", "{\"operation\":\"list\"}"));
+        // v2.0 Projects / Supervisors: a flat {op, ...fields} request per operation, owner-only, mapped onto projects/<op>.
+        String pid = "proj_0123456789abcdef";
+        check(AgentGatewayProtocol.ACTIONS.contains("projects") && AgentGatewayProtocol.PROJECT_OPERATIONS.equals(java.util.Set.of("list", "create", "update", "delete", "tasks")));
+        JSONObject projectList = AgentGatewayProtocol.projectExchange(new JSONObject().put("op", "list"));
+        check(projectList.getString("op").equals("haipro") && projectList.getString("action").equals("projects/list") && projectList.length() == 2);
+        JSONObject projectCreate = AgentGatewayProtocol.projectExchange(new JSONObject(AgentGatewayProtocol.request("projects", new JSONObject().put("op", "create")
+                .put("name", "Renma").put("icon", "hammer").put("defaultNodeId", "mac-mini").put("defaultCwd", "/srv/work").put("defaultProvider", "claude")
+                .put("defaultModel", "claude-opus-5-5").put("systemPrompt", "iOS only").toString()).toString()));
+        check(projectCreate.getString("action").equals("projects/create") && projectCreate.getString("name").equals("Renma")
+                && projectCreate.getString("systemPrompt").equals("iOS only") && projectCreate.getString("op").equals("haipro"));
+        JSONObject projectUpdate = AgentGatewayProtocol.request("projects", new JSONObject().put("op", "update").put("id", pid).put("archived", true)
+                .put("defaultCwd", JSONObject.NULL).put("name", "Renma iOS").toString());
+        check(projectUpdate.getBoolean("archived") && projectUpdate.isNull("defaultCwd"));
+        check(AgentGatewayProtocol.projectExchange(new JSONObject().put("op", "delete").put("id", pid)).getString("action").equals("projects/delete"));
+        JSONObject projectTasks = AgentGatewayProtocol.projectExchange(new JSONObject(AgentGatewayProtocol.request("projects",
+                new JSONObject().put("op", "tasks").put("projectId", JSONObject.NULL).put("limit", 50).toString()).toString()));
+        check(projectTasks.getString("action").equals("projects/tasks") && projectTasks.isNull("projectId") && projectTasks.getInt("limit") == 50);
+        check(AgentGatewayProtocol.request("projects", new JSONObject().put("op", "tasks").put("projectId", pid).toString()).getString("projectId").equals(pid));
+        check(AgentGatewayProtocol.request("projects", "{\"op\":\"tasks\"}").getString("op").equals("tasks"));
+        for (String operation : new String[]{"archive", "LIST", "../list", "get", ""})
+            rejectsWithCode("UNSUPPORTED_PROJECT_OPERATION", () -> AgentGatewayProtocol.request("projects", new JSONObject().put("op", operation).toString()));
+        rejectsWithCode("UNSUPPORTED_PROJECT_OPERATION", () -> AgentGatewayProtocol.request("projects", "{}"));
+        rejectsWithCode("UNSUPPORTED_PROJECT_OPERATION", () -> AgentGatewayProtocol.request("projects", "{\"op\":3}"));
+        // A request never names the native action, nor fields another operation (or the store) owns.
+        rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request("projects", new JSONObject().put("op", "list").put("action", "projects/delete").toString()));
+        rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request("projects", new JSONObject().put("op", "list").put("id", pid).toString()));
+        rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request("projects", new JSONObject().put("op", "create").put("name", "A").put("archived", true).toString()));
+        rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request("projects", new JSONObject().put("op", "create").put("name", "A").put("conversationId", THREAD).toString()));
+        rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request("projects", new JSONObject().put("op", "update").put("id", pid).put("latestSummary", "x").toString()));
+        rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request("projects", new JSONObject().put("op", "delete").put("id", pid).put("name", "x").toString()));
+        rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request("projects", new JSONObject().put("op", "tasks").put("status", "running").toString()));
+        // Field shapes; the task service validates the values themselves.
+        rejectsWithCode("INVALID_name", () -> AgentGatewayProtocol.request("projects", new JSONObject().put("op", "create").toString()));
+        rejectsWithCode("INVALID_name", () -> AgentGatewayProtocol.request("projects", new JSONObject().put("op", "create").put("name", " ").toString()));
+        rejectsWithCode("INVALID_name", () -> AgentGatewayProtocol.request("projects", new JSONObject().put("op", "update").put("id", pid).put("name", JSONObject.NULL).toString()));
+        rejectsWithCode("INVALID_icon", () -> AgentGatewayProtocol.request("projects", new JSONObject().put("op", "create").put("name", "A").put("icon", 7).toString()));
+        rejectsWithCode("INVALID_systemPrompt", () -> AgentGatewayProtocol.request("projects", new JSONObject().put("op", "create").put("name", "A")
+                .put("systemPrompt", "x".repeat(4001)).toString()));
+        rejectsWithCode("INVALID_defaultCwd", () -> AgentGatewayProtocol.request("projects", new JSONObject().put("op", "create").put("name", "A")
+                .put("defaultCwd", JSONObject.NULL).toString()));
+        rejectsWithCode("INVALID_archived", () -> AgentGatewayProtocol.request("projects", new JSONObject().put("op", "update").put("id", pid).put("archived", "true").toString()));
+        for (Object limit : new Object[]{0, 101, 1.5, "10"})
+            rejectsWithCode("INVALID_limit", () -> AgentGatewayProtocol.request("projects", new JSONObject().put("op", "tasks").put("limit", limit).toString()));
+        for (Object id : new Object[]{"proj_xyz", "dg_0123456789abcdef", 12, JSONObject.NULL})
+            rejectsWithCode("INVALID_PROJECT_ID", () -> AgentGatewayProtocol.request("projects", new JSONObject().put("op", "delete").put("id", id).toString()));
+        rejectsWithCode("INVALID_PROJECT_ID", () -> AgentGatewayProtocol.request("projects", new JSONObject().put("op", "update").put("name", "x").toString()));
+        rejectsWithCode("INVALID_PROJECT_ID", () -> AgentGatewayProtocol.request("projects", new JSONObject().put("op", "tasks").put("projectId", "nope").toString()));
+        rejectsWithCode("UNSUPPORTED_ACTION", () -> AgentGatewayProtocol.request("projects/list", "{}"));
         // HaiPro hosts no HTML mini apps any more (apps are native APKs): the gateway has no `miniapps` action.
         rejectsWithCode("UNSUPPORTED_ACTION", () -> AgentGatewayProtocol.request("miniapps", "{\"operation\":\"list\",\"args\":{}}"));
         rejectsWithCode("UNSUPPORTED_ACTION", () -> AgentGatewayProtocol.request("miniapps/list", "{}"));

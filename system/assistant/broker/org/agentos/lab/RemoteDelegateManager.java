@@ -88,6 +88,12 @@ final class RemoteDelegateManager {
     static final int MAX_TASKS = 300, MAX_PROMPT = 16_000, MAX_TITLE = 120, MAX_SUMMARY = 1000;
     static final long DEFAULT_TIMEOUT_SEC = 1800, WAIT_MARGIN_MS = 10 * 60_000L;
     static final int MAX_DELIVERY_ATTEMPTS = 10;
+    /**
+     * What a record keeps for the work-order sheet: the initial prompt (clipped) and the owner's mid-run steers
+     * ({@code delegate/send}), newest {@link #MAX_STEERS}. Old closed records shed both first when the file nears its cap.
+     */
+    static final int MAX_STORED_PROMPT = 4000, MAX_STEER_TEXT = 2000, MAX_STEERS = 20;
+    static final long DETAIL_BUDGET_BYTES = 2L * 1024 * 1024;
 
     /** Arms the Single Chat wake for one conversation; production uses {@link #busWaker}. Returns {armed, via, reason?}. */
     interface Waker { JSONObject arm(String threadId, long timeoutMs, String note) throws Exception; }
@@ -102,6 +108,11 @@ final class RemoteDelegateManager {
     volatile MainWaker mainWaker;
     /** The main single chat's conversation ID as the Assistant last reported it; null when unknown. */
     volatile Supplier<String> mainThread;
+    /**
+     * v2.0 Projects: a run tagged with {@code projectId} wakes that project's own conversation instead of Single Chat and
+     * leaves its outcome as the project's {@code latestSummary}. Wired by {@link HaiproControl}; null refuses {@code projectId}.
+     */
+    volatile ProjectSupervisorStore projects;
     private final Map<String, JSONObject> capabilityCache = new HashMap<>();
     private static final ExecutorService PROBES = Executors.newCachedThreadPool(task -> {
         Thread thread = new Thread(task, "haipro-delegate-capabilities");
@@ -143,6 +154,7 @@ final class RemoteDelegateManager {
     }
 
     private static void prune(JSONObject next) throws Exception {
+        shed(next);
         JSONObject tasks = next.getJSONObject("tasks");
         if (tasks.length() <= MAX_TASKS) return;
         List<JSONObject> closed = new ArrayList<>();
@@ -152,6 +164,30 @@ final class RemoteDelegateManager {
         }
         closed.sort(Comparator.comparingLong(r -> r.optLong("updatedAt")));
         for (int i = 0; i < closed.size() && tasks.length() > MAX_TASKS; i++) tasks.remove(closed.get(i).getString("taskId"));
+    }
+
+    /**
+     * Keeps the record file well under its cap: past {@link #DETAIL_BUDGET_BYTES}, the oldest closed records give up
+     * their stored prompt and steers (cards, statuses and wake bookkeeping stay).
+     */
+    static void shed(JSONObject next) throws Exception {
+        long size = next.toString().getBytes(StandardCharsets.UTF_8).length;
+        if (size <= DETAIL_BUDGET_BYTES) return;
+        JSONObject tasks = next.getJSONObject("tasks");
+        List<JSONObject> closed = new ArrayList<>();
+        for (Iterator<String> it = tasks.keys(); it.hasNext(); ) {
+            JSONObject row = tasks.getJSONObject(it.next());
+            if (!OPEN.contains(row.optString("status")) && (row.has("prompt") || row.has("steers"))) closed.add(row);
+        }
+        closed.sort(Comparator.comparingLong(r -> r.optLong("updatedAt")));
+        for (JSONObject row : closed) {
+            if (size <= DETAIL_BUDGET_BYTES) break;
+            for (String key : List.of("prompt", "steers")) {
+                Object removed = row.remove(key);
+                if (removed != null) size -= String.valueOf(removed).getBytes(StandardCharsets.UTF_8).length;
+            }
+            row.put("detailShed", true);
+        }
     }
 
     /** Creation order, so tasks started in the same millisecond still list newest first. */
@@ -242,6 +278,81 @@ final class RemoteDelegateManager {
         // A run that continues an outside conversation (delegate/adopt): where it came from.
         if (row.optBoolean("adopted")) out.put("adopted", true).put("originSource", row.optString("originSource"))
                 .put("sourceSessionId", row.optString("sourceSessionId"));
+        if (!row.optString("projectId").isEmpty()) out.put("projectId", row.optString("projectId"));
+        return out;
+    }
+
+    // ---------------------------------------------------------------- projects
+
+    /**
+     * The project a call names ({@code projectId}): absent or empty → null (Single Chat's work); otherwise an existing,
+     * active project, or {@code PROJECT_ID_INVALID} / {@code PROJECT_NOT_FOUND} / {@code PROJECT_ARCHIVED} /
+     * {@code PROJECT_UNAVAILABLE}.
+     */
+    private JSONObject project(JSONObject spec) throws Exception {
+        if (!spec.has("projectId") || spec.isNull("projectId") || "".equals(spec.opt("projectId"))) return null;
+        ProjectSupervisorStore store = projects;
+        if (store == null) throw new IllegalStateException("PROJECT_UNAVAILABLE");
+        JSONObject project = store.require(spec.opt("projectId"));
+        if (project.optBoolean("archived")) throw new IllegalStateException("PROJECT_ARCHIVED");
+        return project;
+    }
+
+    /** The project a stored run still belongs to (null when untagged, or its project was deleted). */
+    private JSONObject liveProject(JSONObject row) throws Exception {
+        String id = row.optString("projectId");
+        ProjectSupervisorStore store = projects;
+        return id.isEmpty() || store == null ? null : store.get(id);
+    }
+
+    /** The prompt a record keeps for the work-order sheet's top block. */
+    private static void keepPrompt(JSONObject row, String prompt) throws Exception {
+        row.put("prompt", prompt.length() > MAX_STORED_PROMPT ? prompt.substring(0, MAX_STORED_PROMPT) : prompt);
+        if (prompt.length() > MAX_STORED_PROMPT) row.put("promptTruncated", true);
+    }
+
+    /** One stored run as the Projects surface's {@code ProjectTaskSummary} input. */
+    JSONObject projectTask(JSONObject row) throws Exception {
+        JSONObject card = card(row);
+        String status = card.getString("status");
+        long started = card.optLong("startedAtMs"), updated = Math.max(row.optLong("updatedAt"), row.optLong("lastHeardAt"));
+        JSONObject out = new JSONObject().put("id", row.optString("taskId")).put("kind", row.optBoolean("adopted") ? "imported" : "remote_delegate")
+                .put("title", row.optString("title")).put("prompt", row.optString("prompt")).put("status", status)
+                .put("nodeId", row.optString("nodeId")).put("nodeLabel", card.optString("nodeLabel")).put("provider", card.optString("provider"))
+                .put("model", row.optString("model")).put("projectId", row.optString("projectId")).put("startedAtMs", started)
+                .put("updatedAtMs", Math.max(updated, started));
+        if (TERMINAL.contains(status)) out.put("durationMs", row.has("elapsedMs") ? Math.max(0, row.optLong("elapsedMs"))
+                : Math.max(0, card.optLong("finishedAtMs") - started));
+        else if (started > 0) out.put("durationMs", Math.max(0, clock.getAsLong() - started));
+        return out;
+    }
+
+    /** Runs of one project (null: untagged runs, and runs whose project is no longer in {@code liveProjects}), newest first. */
+    List<JSONObject> projectTasks(String projectId, Set<String> liveProjects, int limit) throws Exception {
+        List<JSONObject> picked = new ArrayList<>();
+        synchronized (this) {
+            JSONObject tasks = state.getJSONObject("tasks");
+            for (Iterator<String> it = tasks.keys(); it.hasNext(); ) {
+                JSONObject t = tasks.getJSONObject(it.next());
+                String tagged = t.optString("projectId");
+                boolean mine = projectId == null ? tagged.isEmpty() || !liveProjects.contains(tagged) : projectId.equals(tagged);
+                if (mine) picked.add(new JSONObject(t.toString()));
+            }
+        }
+        picked.sort(Comparator.<JSONObject>comparingLong(t -> t.optLong("createdAt")).thenComparingLong(t -> t.optLong("seq")).reversed());
+        List<JSONObject> out = new ArrayList<>();
+        for (JSONObject row : picked.subList(0, Math.min(limit, picked.size()))) out.add(projectTask(row));
+        return out;
+    }
+
+    /** Open runs per project ID ("" for untagged ones). */
+    synchronized Map<String, Integer> runningByProject() throws Exception {
+        Map<String, Integer> out = new HashMap<>();
+        JSONObject tasks = state.getJSONObject("tasks");
+        for (Iterator<String> it = tasks.keys(); it.hasNext(); ) {
+            JSONObject t = tasks.getJSONObject(it.next());
+            if (OPEN.contains(t.optString("status"))) out.merge(t.optString("projectId"), 1, Integer::sum);
+        }
         return out;
     }
 
@@ -342,7 +453,7 @@ final class RemoteDelegateManager {
      */
     JSONObject start(JSONObject spec) throws Exception {
         WorkItemStore.only(spec, Set.of("nodeId", "title", "prompt", "runner", "provider", "model", "effort", "backend", "cwd", "workspace",
-                "timeoutSec", "notifyThreadId", "isolation", "repoPath", "baseRef", "branch", "cleanupOnFinish"));
+                "timeoutSec", "notifyThreadId", "isolation", "repoPath", "baseRef", "branch", "cleanupOnFinish", "projectId"));
         String title = ProactiveEventSources.clip(spec.optString("title"), MAX_TITLE + 1, false);
         if (title.isEmpty() || title.length() > MAX_TITLE) throw new IllegalArgumentException("DELEGATE_TITLE_INVALID");
         String prompt = spec.optString("prompt");
@@ -371,8 +482,12 @@ final class RemoteDelegateManager {
                 throw new IllegalArgumentException("DELEGATE_TIMEOUT_INVALID");
             timeoutSec = n.longValue();
         }
-        String thread = spec.optString("notifyThreadId");
-        if (!thread.isEmpty() && !thread.matches("[a-f0-9-]{36}")) throw new IllegalArgumentException("DELEGATE_THREAD_INVALID");
+        String requestedThread = spec.optString("notifyThreadId");
+        if (!requestedThread.isEmpty() && !requestedThread.matches("[a-f0-9-]{36}")) throw new IllegalArgumentException("DELEGATE_THREAD_INVALID");
+        // A project's run wakes the project's own conversation, never Single Chat (projectId wins over notifyThreadId).
+        JSONObject project = project(spec);
+        String projectId = project == null ? "" : project.getString("id");
+        String thread = project == null ? requestedThread : project.getString("conversationId");
         // Isolation is a native-engine feature: a worktree of repoPath (optionally from baseRef, on a named branch).
         String isolation = spec.optString("isolation").trim().toLowerCase(Locale.ROOT);
         if (!isolation.isEmpty() && !ISOLATIONS.contains(isolation)) throw new IllegalArgumentException("DELEGATE_ISOLATION_INVALID");
@@ -418,7 +533,8 @@ final class RemoteDelegateManager {
             change(next -> next.getJSONObject("tasks").put(taskId, new JSONObject().put("taskId", taskId).put("seq", seq(next)).put("nodeId", nodeId)
                     .put("nodeLabel", label).put("title", title).put("runner", runner).put("provider", chosenProvider).put("model", model)
                     .put("effort", effort).put("backend", requestedBackend).put("status", "start_failed").put("error", error)
-                    .put("threadId", thread).put("createdAt", now).put("updatedAt", now).put("startedAtMs", now).put("finishedAtMs", now)));
+                    .put("threadId", thread).put("createdAt", now).put("updatedAt", now).put("startedAtMs", now).put("finishedAtMs", now)
+                    .put("projectId", projectId).put("prompt", prompt.length() > MAX_STORED_PROMPT ? prompt.substring(0, MAX_STORED_PROMPT) : prompt)));
             throw refused;
         }
         if (!taskId.equals(answer.optString("taskId"))) throw new SecurityException("DELEGATE_ANSWER_MISMATCH");
@@ -441,6 +557,8 @@ final class RemoteDelegateManager {
                     .put("timeoutSec", timeout).put("threadId", thread).put("promptChars", prompt.length())
                     .put("createdAt", now).put("updatedAt", now).put("lastHeardAt", now).put("startedAtMs", now)
                     .put("turn", Math.max(1, Math.min(MAX_TURNS, answer.optInt("turn", 1))));
+            if (!projectId.isEmpty()) row.put("projectId", projectId);
+            keepPrompt(row, prompt);
             if ("native".equals(ranBackend)) {
                 row.put("isolation", ISOLATIONS.contains(answer.optString("isolation")) ? answer.getString("isolation") : isolation.isEmpty() ? "shared" : isolation);
                 JSONObject worktree = worktree(answer);
@@ -468,7 +586,7 @@ final class RemoteDelegateManager {
      */
     JSONObject adopt(JSONObject spec) throws Exception {
         WorkItemStore.only(spec, Set.of("nodeId", "source", "sourceSessionId", "prompt", "provider", "model", "effort", "title", "isolation", "cwd",
-                "timeoutSec", "notifyThreadId"));
+                "timeoutSec", "notifyThreadId", "projectId"));
         String source = spec.optString("source");
         if (!ADOPT_SOURCES.contains(source)) throw new IllegalArgumentException("DELEGATE_SOURCE_INVALID");
         String sourceSession = spec.optString("sourceSessionId");
@@ -490,8 +608,11 @@ final class RemoteDelegateManager {
         String cwd = spec.optString("cwd");
         if (!cwd.isEmpty() && (!cwd.startsWith("/") || cwd.length() > 1024)) throw new IllegalArgumentException("DELEGATE_CWD_INVALID");
         int timeoutSec = bounded(spec, "timeoutSec", 0, 30, 4 * 3600, "DELEGATE_TIMEOUT_INVALID");
-        String thread = spec.optString("notifyThreadId");
-        if (!thread.isEmpty() && !thread.matches("[a-f0-9-]{36}")) throw new IllegalArgumentException("DELEGATE_THREAD_INVALID");
+        String requestedThread = spec.optString("notifyThreadId");
+        if (!requestedThread.isEmpty() && !requestedThread.matches("[a-f0-9-]{36}")) throw new IllegalArgumentException("DELEGATE_THREAD_INVALID");
+        JSONObject project = project(spec);
+        String projectId = project == null ? "" : project.getString("id");
+        String thread = project == null ? requestedThread : project.getString("conversationId");
         JSONObject node = adoptNode(spec.optString("nodeId"));
         String nodeId = node.getString("id"), label = node.optString("label", nodeId);
         byte[] nonce = new byte[12];
@@ -534,12 +655,21 @@ final class RemoteDelegateManager {
                         .put("turn", turn).put("adopted", true).put("originSource", source).put("sourceSessionId", sourceSession)
                         .put("isolation", ISOLATIONS.contains(answer.optString("isolation")) ? answer.getString("isolation") : isolation.isEmpty() ? "shared" : isolation)
                         .put("canContinue", answer.optBoolean("canContinue"));
+                if (!projectId.isEmpty()) row.put("projectId", projectId);
+                keepPrompt(row, prompt);
                 JSONObject worktree = worktree(answer);
                 if (worktree != null) row.put("worktree", worktree);
                 next.getJSONObject("tasks").put(ranId, row);
                 return null;
             });
             if (TERMINAL.contains(status)) apply(nodeId, answer, "adopt");  // An existing run that has ended (or a very fast first turn).
+        } else if (project != null && !projectId.equals(known.optString("projectId"))) {
+            // Adopting again from a project files the existing run under it (and its next result wakes the project).
+            change(next -> {
+                JSONObject mine = next.getJSONObject("tasks").optJSONObject(ranId);
+                if (mine != null) mine.put("projectId", projectId).put("threadId", thread);
+                return null;
+            });
         }
         JSONObject record = row(ranId);
         JSONObject out = card(record).put("runner", record.optString("runner")).put("cwd", record.optString("cwd"))
@@ -584,7 +714,9 @@ final class RemoteDelegateManager {
             } catch (Exception unreachable) { refreshError = String.valueOf(unreachable.getMessage()); }
         }
         JSONObject task = withCard(row(row.getString("taskId")));
-        JSONObject out = new JSONObject().put("task", task).put("card", card(task));
+        JSONObject out = new JSONObject().put("task", task).put("card", card(task)).put("prompt", task.optString("prompt"))
+                .put("steers", steers(task));
+        if (task.optBoolean("promptTruncated")) out.put("promptTruncated", true);
         if (live != null) out.put("live", new JSONObject().put("status", live.optString("status")).put("elapsedMs", live.optLong("elapsedMs"))
                 .put("summary", ProactiveEventSources.clip(live.optString("summary"), MAX_SUMMARY, true))
                 .put("outputTail", ProactiveEventSources.clip(live.optString("outputTail"), 1000, true)));
@@ -633,7 +765,10 @@ final class RemoteDelegateManager {
                 if (!nodeFilter.isEmpty() && !nodeFilter.equals(t.optString("nodeId"))) continue;
                 if (OPEN.contains(t.optString("status"))) running++;
                 if (!statusFilter.isEmpty() && !statusFilter.equals(t.optString("status"))) continue;
-                rows.add(withCard(t));
+                JSONObject listed = withCard(t);
+                listed.remove("prompt");  // The sheet reads them with delegate/status or delegate/events; lists stay small.
+                listed.remove("steers");
+                rows.add(listed);
             }
         }
         rows.sort(Comparator.<JSONObject>comparingLong(t -> t.optLong("createdAt")).thenComparingLong(t -> t.optLong("seq")).reversed());
@@ -688,7 +823,7 @@ final class RemoteDelegateManager {
      * ({@code DELEGATE_BUSY}): turns never overlap. The task opens again at turn N+1 and its result wakes as any other.
      */
     JSONObject send(JSONObject spec) throws Exception {
-        WorkItemStore.only(spec, Set.of("taskId", "prompt", "timeoutSec", "requestId", "notifyThreadId"));
+        WorkItemStore.only(spec, Set.of("taskId", "prompt", "timeoutSec", "requestId", "notifyThreadId", "projectId"));
         JSONObject row = nativeRow(spec.optString("taskId"));
         String taskId = row.getString("taskId"), prompt = spec.optString("prompt");
         if (prompt.trim().isEmpty() || prompt.length() > MAX_PROMPT) throw new IllegalArgumentException("DELEGATE_PROMPT_INVALID");
@@ -697,6 +832,12 @@ final class RemoteDelegateManager {
         int timeoutSec = bounded(spec, "timeoutSec", 0, 30, 4 * 3600, "DELEGATE_TIMEOUT_INVALID");
         String thread = spec.optString("notifyThreadId");
         if (!thread.isEmpty() && !thread.matches("[a-f0-9-]{36}")) throw new IllegalArgumentException("DELEGATE_THREAD_INVALID");
+        // projectId: a project files the run under it from this turn on (its conversation wakes); null or "" files it back
+        // under Single Chat; absent keeps what the record says.
+        boolean moveProject = spec.has("projectId");
+        JSONObject project = project(spec);
+        String projectId = project == null ? "" : project.getString("id");
+        if (project != null) thread = project.getString("conversationId");
         String fingerprint = digest(prompt);
         JSONObject sent = row.optJSONObject("sends") == null ? null : row.getJSONObject("sends").optJSONObject(requestId);
         if (!requestId.isEmpty() && sent != null) {
@@ -717,9 +858,24 @@ final class RemoteDelegateManager {
         if (answered != turn) throw new IllegalStateException("DELEGATE_TURN_MISMATCH");
         String status = STATES.contains(answer.optString("status")) ? answer.getString("status") : "running";
         long now = clock.getAsLong();
-        String notify = thread.isEmpty() ? row.optString("threadId") : thread;
+        String keptThread = moveProject && project == null && liveProject(row) != null ? "" : row.optString("threadId");
+        String notify = thread.isEmpty() ? keptThread : thread;
         change(next -> {
             JSONObject mine = next.getJSONObject("tasks").getJSONObject(taskId);
+            // The owner's steer, recorded once per opened turn for the work-order sheet (a retried requestId never got here).
+            JSONArray steers = mine.optJSONArray("steers") == null ? new JSONArray() : mine.getJSONArray("steers");
+            boolean seen = false;
+            for (int i = 0; i < steers.length(); i++) seen |= steers.getJSONObject(i).optInt("turn") == turn;
+            if (!seen) {
+                steers.put(new JSONObject().put("kind", "steer").put("turn", turn).put("timestampMs", now)
+                        .put("text", prompt.length() > MAX_STEER_TEXT ? prompt.substring(0, MAX_STEER_TEXT) : prompt));
+                while (steers.length() > MAX_STEERS) steers.remove(0);
+                mine.put("steers", steers);
+            }
+            if (moveProject) {
+                if (projectId.isEmpty()) mine.remove("projectId"); else mine.put("projectId", projectId);
+                mine.put("threadId", notify);
+            }
             JSONObject sends = mine.optJSONObject("sends") == null ? new JSONObject() : mine.getJSONObject("sends");
             if (!requestId.isEmpty()) {
                 sends.put(requestId, new JSONObject().put("turn", turn).put("prompt", fingerprint).put("at", now));
@@ -786,6 +942,7 @@ final class RemoteDelegateManager {
             if ("done".equals(kind) && TERMINAL.contains(data.optString("status"))) done = new JSONObject(data.toString()).put("taskId", taskId)
                     .put("turn", data.optInt("turn", event.optInt("turn", 1)));
         }
+        events = withSteers(taskId, row, events, after, nextSeq);
         String live = answer.optString("status");
         JSONObject seen = new JSONObject().put("lastEventSeq", nextSeq).put("lastProgress", progress).put("turn", answer.optInt("turn", row.optInt("turn", 1)));
         if (OPEN.contains(live)) seen.put("status", live);
@@ -794,10 +951,76 @@ final class RemoteDelegateManager {
         JSONObject task = withCard(row(taskId));
         JSONObject out = new JSONObject().put("taskId", taskId).put("nodeId", nodeId).put("status", task.optString("status"))
                 .put("turn", answer.optInt("turn", task.optInt("turn", 1))).put("events", events).put("nextSeq", nextSeq).put("lastSeq", lastSeq)
-                .put("done", answer.optBoolean("done")).put("card", card(task));
+                .put("done", answer.optBoolean("done")).put("card", card(task)).put("prompt", task.optString("prompt"))
+                .put("steers", steers(task));
+        if (task.optBoolean("promptTruncated")) out.put("promptTruncated", true);
         if (!progress.isEmpty()) out.put("progress", progress);
         if (after > lastSeq && events.length() == 0) out.put("cursorReset", true);
         return out;
+    }
+
+    /** A record's steers as the sheet reads them: {@code {kind: "steer", turn, text, timestampMs}}, oldest first. */
+    static JSONArray steers(JSONObject row) throws Exception {
+        JSONArray out = new JSONArray(), stored = row.optJSONArray("steers");
+        for (int i = 0; stored != null && i < stored.length(); i++) {
+            JSONObject steer = stored.optJSONObject(i);
+            if (steer == null) continue;
+            out.put(new JSONObject().put("kind", "steer").put("turn", steer.optInt("turn")).put("text", steer.optString("text"))
+                    .put("timestampMs", steer.optLong("timestampMs")));
+        }
+        return out;
+    }
+
+    /**
+     * The machine's events with the owner's steers placed in the stream: each steer sits right before the first event of
+     * the turn it opened ({@code kind: "steer"}, {@code data: {text, timestampMs}}, {@code local: true}, and that event's
+     * {@code seq}), so a cursor that passed it never sees it again. The first event of a steer's turn is remembered the
+     * first time a read returns one. A read from the start also lists steers whose turn has produced nothing yet, last.
+     */
+    private JSONArray withSteers(String taskId, JSONObject row, JSONArray events, long after, long nextSeq) throws Exception {
+        JSONArray stored = row.optJSONArray("steers");
+        if (stored == null || stored.length() == 0) return events;
+        Map<Integer, Long> learned = new HashMap<>();
+        for (int i = 0; i < stored.length(); i++) {
+            JSONObject steer = stored.getJSONObject(i);
+            if (steer.optLong("anchorSeq") > 0) continue;
+            for (int j = 0; j < events.length(); j++) {
+                JSONObject event = events.getJSONObject(j);
+                if (event.optInt("turn") == steer.optInt("turn")) { learned.put(steer.optInt("turn"), event.optLong("seq")); break; }
+            }
+        }
+        if (!learned.isEmpty()) change(next -> {
+            JSONObject mine = next.getJSONObject("tasks").optJSONObject(taskId);
+            JSONArray kept = mine == null ? null : mine.optJSONArray("steers");
+            for (int i = 0; kept != null && i < kept.length(); i++) {
+                JSONObject steer = kept.getJSONObject(i);
+                Long anchor = learned.get(steer.optInt("turn"));
+                if (anchor != null && steer.optLong("anchorSeq") <= 0) steer.put("anchorSeq", anchor);
+            }
+            return null;
+        });
+        JSONArray out = new JSONArray(), pending = new JSONArray();
+        for (int j = 0; j < events.length(); j++) {
+            JSONObject event = events.getJSONObject(j);
+            for (int i = 0; i < stored.length(); i++) {
+                JSONObject steer = stored.getJSONObject(i);
+                long anchor = steer.optLong("anchorSeq") > 0 ? steer.optLong("anchorSeq") : learned.getOrDefault(steer.optInt("turn"), 0L);
+                if (anchor == event.optLong("seq")) out.put(steerEvent(steer, anchor));
+            }
+            out.put(event);
+        }
+        if (after == 0) for (int i = 0; i < stored.length(); i++) {
+            JSONObject steer = stored.getJSONObject(i);
+            if (steer.optLong("anchorSeq") <= 0 && !learned.containsKey(steer.optInt("turn"))) pending.put(steerEvent(steer, nextSeq));
+        }
+        for (int i = 0; i < pending.length(); i++) out.put(pending.get(i));
+        return out;
+    }
+
+    private static JSONObject steerEvent(JSONObject steer, long seq) throws Exception {
+        return new JSONObject().put("seq", seq).put("turn", steer.optInt("turn")).put("kind", "steer").put("local", true)
+                .put("data", new JSONObject().put("text", steer.optString("text")).put("timestampMs", steer.optLong("timestampMs")))
+                .put("at", steer.optLong("timestampMs"));
     }
 
     /** One event as a progress line for the card (the bridge's own wording, clipped): tool calls, statuses, errors. */
@@ -1109,6 +1332,12 @@ final class RemoteDelegateManager {
             return new JSONObject(row.toString());
         });
         if (closed == null) return null;
+        // A project's run: its outcome becomes the project's latest summary (once per closed turn, like the wake).
+        ProjectSupervisorStore store = projects;
+        if (store != null && !closed.optString("projectId").isEmpty()) {
+            String summary = closed.optString("summary");
+            store.recordResult(closed.getString("projectId"), summary.isEmpty() ? notice(closed) : notice(closed) + "\n" + summary);
+        }
         return deliver(taskId);
     }
 
@@ -1166,6 +1395,8 @@ final class RemoteDelegateManager {
         String skip = null;
         if ("cancelled".equals(status) && row.optInt("cancelRequestedTurn") == turn) skip = "stopped_by_owner";
         else if (main != null && !main.isEmpty() && main.equals(row.optString("threadId"))) skip = "thread_wakes_itself";
+        // Reactive wakeup routing: a project's run wakes the project's conversation (its notify wait), not Single Chat.
+        else if (liveProject(row) != null) skip = "project_conversation";
         else if (main == null || main.isEmpty()) skip = "no_main_thread";
         long now = clock.getAsLong();
         JSONObject attempt;
