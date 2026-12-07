@@ -7,7 +7,7 @@
 import React, {useState} from 'react';
 import {ScrollView, StyleSheet, Text, View} from 'react-native';
 import {AssistantBubble} from '../chat/ChatSurfaces';
-import {WorkspaceSidebar} from '../chat/WorkspaceSidebar';
+import {ChatSidebar} from '../chat/ChatSidebar';
 import {TOP_STRIP_HEIGHT, TopTaskStrip} from '../chat/TopTaskStrip';
 import {TaskRunSheet} from '../chat/TaskRunSheet';
 import {applyChatAppearance, chatColors, chatMetrics, chatType, themedStyles} from '../chat/chatTheme';
@@ -80,7 +80,8 @@ export function ProjectShot({language, theme}: {language: SampleLanguage; theme:
     {kind: 'result', id: 'b5', title: text.live, detail: text.liveDetail, status: 'running'},
   ]};
   const sidebar = (testID: string, create = false) => <View testID={testID} style={[styles.phone, {height: 720}]}>
-    <WorkspaceSidebar language={language} isMainChat projects={projects} computers={roster} now={NOW} insets={{top: 0, bottom: 0}} initialCreate={create}
+    <ChatSidebar language={language} threads={[]} threadId="main" primaryThreadId="main" isMainChat now={NOW} insets={{top: 0, bottom: 0}} imeBottom={0}
+      projects={{list: projects, computers: roster, initialCreate: create}}
       actions={{openMainChat: noop, openProject: noop, createProject: async () => projects[0], openSettings: noop, openPanels: noop, openPlugins: noop, close: noop}}/>
   </View>;
   const conversation = (testID: string, sheet: boolean) => <View testID={testID} style={[styles.phone, {height: PHONE.height}]}>
@@ -93,7 +94,7 @@ export function ProjectShot({language, theme}: {language: SampleLanguage; theme:
       onSteer={async () => {}} onStop={async () => {}} onClose={noop} initialExpanded={['b3']}/>}
   </View>;
   return <ScrollView style={styles.page} contentContainerStyle={styles.stream}>
-    <Section title="v2.0 · Workspace sidebar: Single Chat pinned, then Projects">{sidebar('shot-workspace-sidebar')}</Section>
+    <Section title="v2.0 · Original sidebar: Taku Bot on top, Projects in the Tasks' place">{sidebar('shot-workspace-sidebar')}</Section>
     <Section title="v2.0 · New project (+): name, glyph, default computer, working directory">{sidebar('shot-new-project', true)}</Section>
     <Section title="v2.0 · Task strip under the title">{conversation('shot-task-strip', false)}</Section>
     <Section title="v2.0 · Task run sheet: prompt block, run blocks, steer block, live block">{conversation('shot-task-sheet', true)}</Section>

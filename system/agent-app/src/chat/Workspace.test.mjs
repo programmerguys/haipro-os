@@ -37,7 +37,10 @@ const mocks = new Map([
     export const Platform = {OS: 'android', select: v => v.android ?? v.default};
   `)],
   ['react-native-svg', moduleUrl(`export default 'Svg'; export const Path = 'Path', Circle = 'Circle', Rect = 'Rect';`)],
+  ['../native/EdgeBlur', stub(['EdgeBlur'])],
   ['./ChatSurfaces', stub(['GlassRim'])],
+  ['./AvatarBubble', moduleUrl(`export const AVATAR_BUBBLE_HEIGHT = 28; export const AvatarLineCapsule = 'AvatarLineCapsule';`)],
+  ['./TaskStrip', moduleUrl(`export const taskStatusLabel = (status) => ({text: status, color: '#000'});`)],
   ['./ChromeIcon', stub(['ChromeIcon'])],
   ['./ChatOverlays', stub(['RoundButton'])],
   ['./TakuBotAvatar', stub(['TakuBotAvatar'])],
@@ -64,7 +67,9 @@ registerHooks({
     return nextLoad(url, context);
   },
 });
-const {WorkspaceSidebar, ProjectRow, NewProjectForm} = await import('./WorkspaceSidebar.tsx');
+const {ChatSidebar} = await import('./ChatSidebar.tsx');
+const {ProjectRow, NewProjectForm} = await import('./ProjectRows.tsx');
+const {TaskRowFrame} = await import('./TaskDevices.tsx');
 const {TopTaskStrip, TaskCapsule} = await import('./TopTaskStrip.tsx');
 const {TaskRunSheet, WorkBlockView, SteerBlockView, PromptBlock} = await import('./TaskRunSheet.tsx');
 const {parseProjectList, stripTasks} = await import('../model/projects.ts');
@@ -107,31 +112,95 @@ const projects = parseProjectList({projects: [
 const noop = () => {};
 const sidebarActions = (log = []) => ({openMainChat: () => log.push(['main']), openProject: project => log.push(['project', project.id]),
   createProject: async draft => { log.push(['create', draft]); return {...projects[0], id: 'new', name: draft.name}; },
-  openSettings: noop, openPanels: noop, openPlugins: noop, close: noop});
+  openSettings: () => log.push(['settings']), openPanels: () => log.push(['panels']), openPlugins: () => log.push(['plugins']), close: noop});
+const threads = [{id: 'main', title: 'TAKU', preview: '', updatedAt: NOW}, {id: 't1', title: 'Phone task', preview: 'hi', updatedAt: NOW}];
+/** The chat screen's sidebar: the original ChatSidebar with the Projects in the Tasks' place. */
+const sidebar = (props = {}, fresh = true, log = []) => render(ChatSidebar, {language: 'zh', threads, threadId: 'main', primaryThreadId: 'main', isMainChat: true,
+  now: NOW, insets: {top: 0, bottom: 0}, imeBottom: 0, actions: sidebarActions(log), ...props, projects: {list: projects, ...props.projects}}, fresh);
+const list = tree => byId(tree, 'chat-sidebar') ?? byId(tree, 'sidebar-search-results');
+// Not expanded: expanding renders child components, whose hook slots would then take the sidebar's own state changes.
+const header = tree => list(tree).props.ListHeaderComponent;
+/** A row as drawn: ProjectRow, then the Task row frame it hands its parts to. */
+const drawRow = (tree, item) => {
+  let row = list(tree).props.renderItem({item});
+  while (row && typeof row.type === 'function' && row.type !== TaskRowFrame) row = render(row.type, row.props);
+  return row?.type === TaskRowFrame ? expand(render(TaskRowFrame, row.props)) : row;
+};
 
-test('the sidebar holds only Single Chat (pinned on top) and Projects; no scattered Task list, no search', () => {
+test('the sidebar keeps the original layout: Settings and Close on top, Taku Bot, Panels and Plugins, the search along the bottom', () => {
   const log = [];
-  const tree = expand(render(WorkspaceSidebar, {language: 'zh', isMainChat: true, projects, now: NOW, insets: {top: 0, bottom: 0}, actions: sidebarActions(log)}, true));
-  const order = ids(tree, /^(sidebar-main|projects-new|project-(shop|docs))$/);
-  assert.deepEqual(order, ['sidebar-main', 'projects-new', 'project-shop', 'project-docs'], 'Single Chat first, then the Projects heading and rows');
-  assert.match(textOf(byId(tree, 'sidebar-main')), /Single Chat/);
-  assert.deepEqual(ids(tree, /^(task-|chat-sidebar|sidebar-search|sidebar-new-chat|task-filter)/), [], 'no Task rows, list, search or New task');
-  assert.equal(byId(tree, 'project-running-shop') !== undefined, true, 'a project with Tasks at work says how many');
-  assert.match(textOf(byId(tree, 'project-shop')), /Checkout redesign.*2 个运行中.*Tests green on Mac mini/);
-  assert.equal(byId(tree, 'project-running-docs'), undefined);
-  byId(tree, 'project-shop').props.onPress();
-  byId(tree, 'sidebar-main').props.onPress();
-  assert.deepEqual(log, [['project', 'shop'], ['main']]);
-  assert.equal(byId(tree, 'projects-local-note'), undefined, 'a system with projects shows no local note');
+  const tree = sidebar({mainLine: ''}, true, log);
+  // The title row: Settings at the left, Close at the right, exactly as before.
+  assert.ok(byId(tree, 'sidebar-settings'), 'Settings stays in the title row');
+  assert.ok(byId(tree, 'sidebar-close'), 'Close stays in the title row');
+  assert.equal(byId(tree, 'sidebar-settings').props.icon, 'sidebarSettings');
+  // TAKU's big face (Taku Bot) is the Single Chat entry at the top of the list; Panels and Plugins under it.
+  const head = header(tree);
+  const order = ids(head, /^(sidebar-main|sidebar-panels|sidebar-plugins|projects-new)$/);
+  assert.deepEqual(order, ['sidebar-main', 'sidebar-panels', 'sidebar-plugins', 'projects-new'], 'Taku Bot, Panels, Plugins, then the Projects heading');
+  const bot = byId(head, 'sidebar-main');
+  assert.ok([...walk(bot)].some(n => n.type === 'TakuBotAvatar'), 'the entry is Taku Bot\'s face, not a small card');
+  assert.equal([...walk(bot)].find(n => n.type === 'TakuBotAvatar').props.size, undefined, 'at its original (large) size');
+  assert.equal(bot.props.accessibilityState.selected, true);
+  bot.props.onPress();
+  byId(head, 'sidebar-panels').props.onPress();
+  byId(head, 'sidebar-plugins').props.onPress();
+  byId(tree, 'sidebar-settings').props.onPress();
+  assert.deepEqual(log, [['main'], ['panels'], ['plugins'], ['settings']]);
+  // The search field stays along the bottom; it now finds projects.
+  const search = byId(tree, 'sidebar-search-input');
+  assert.ok(search, 'the search field stays');
+  assert.equal(search.props.accessibilityLabel, '搜索项目');
+});
+
+test('the Tasks become the Projects: heading, a + at its right, one row per project in the Tasks\' row frame; no Task rows or filter', () => {
+  const log = [];
+  const tree = sidebar({}, true, log);
+  const head = header(tree);
+  assert.match(textOf(head), /项目/);
+  assert.equal(byId(head, 'sidebar-new-chat'), undefined, 'no New task');
+  assert.equal(ids(head, /^task-filter/).length, 0, 'no Task filter');
+  const actions = byId(head, 'sidebar-section-actions').props.children;
+  const plus = (Array.isArray(actions) ? actions : [actions]).filter(Boolean)[0];
+  assert.equal(plus.props.testID, 'projects-new');
+  assert.equal(plus.props.children.props.name, 'plus', 'a quiet + in the New task slot');
+  assert.deepEqual(list(tree).props.data.map(entry => entry.id), ['shop', 'docs'], 'the projects, not the phone\'s Tasks');
+  const shop = drawRow(tree, list(tree).props.data[0]);
+  assert.equal(shop.props.testID, 'project-shop');
+  assert.match(textOf(shop), /Checkout redesign.*2 个运行中.*Tests green on Mac mini/);
+  assert.ok(byId(shop, 'project-glyph-code'), 'the glyph leads the summary line');
+  const docs = drawRow(tree, list(tree).props.data[1]);
+  assert.doesNotMatch(textOf(docs), /运行中/);
+  shop.props.onPress();
+  assert.deepEqual(log, [['project', 'shop']]);
+  assert.equal(list(tree).props.ListFooterComponent, undefined, 'a system with projects shows no local note');
+  // On a project's page its row shows selected and TAKU's does not.
+  const onProject = sidebar({isMainChat: false, threadId: 'conv-shop', projects: {currentProjectId: 'shop'}});
+  assert.equal(drawRow(onProject, list(onProject).props.data[0]).props.accessibilityState.selected, true);
+  assert.equal(byId(header(onProject), 'sidebar-main').props.accessibilityState.selected, false);
+});
+
+test('the search finds projects by name or summary', () => {
+  let tree = sidebar({});
+  byId(tree, 'sidebar-search-input').props.onFocus();
+  byId(tree, 'sidebar-search-input').props.onChangeText('docs');
+  tree = sidebar({}, false);
+  assert.deepEqual(list(tree).props.data.map(entry => entry.id), ['docs']);
+  byId(tree, 'sidebar-search-input').props.onChangeText('mac mini');
+  tree = sidebar({}, false);
+  assert.deepEqual(list(tree).props.data.map(entry => entry.id), ['shop']);
+  byId(tree, 'sidebar-search-input').props.onChangeText('zzz');
+  tree = sidebar({}, false);
+  assert.match(textOf(list(tree).props.ListEmptyComponent), /没有匹配的项目/);
 });
 
 test('the + opens the new-project form: name, glyph, default computer and directory; Create hands the draft over', async () => {
   const log = [];
-  let tree = render(WorkspaceSidebar, {language: 'en', isMainChat: true, projects: [], now: NOW, insets: {top: 0, bottom: 0}, actions: sidebarActions(log)}, true);
-  assert.ok(byId(tree, 'projects-empty'));
+  let tree = sidebar({language: 'en', projects: {list: []}}, true, log);
+  assert.ok(byId(expand(list(tree).props.ListEmptyComponent), 'projects-empty'));
   assert.equal([...walk(tree)].some(n => n.type === NewProjectForm), false);
-  byId(tree, 'projects-new').props.onPress();
-  tree = render(WorkspaceSidebar, {language: 'en', isMainChat: true, projects: [], now: NOW, insets: {top: 0, bottom: 0}, actions: sidebarActions(log)});
+  byId(header(tree), 'projects-new').props.onPress();
+  tree = sidebar({language: 'en', projects: {list: []}}, false, log);
   const formNode = [...walk(tree)].find(n => n.type === NewProjectForm);
   assert.ok(formNode, 'the form opens');
   const roster = computerRoster([parseDelegation({taskId: 'dg_00000001abcdef', nodeId: 'mac-mini', nodeLabel: 'Mac mini', status: 'running', startedAtMs: NOW})]);
@@ -155,10 +224,17 @@ test('the + opens the new-project form: name, glyph, default computer and direct
 
 test('older system: projects stay usable on this phone, with one quiet note and no error', () => {
   const local = [{...projects[1], id: 'local-1', local: true, conversationId: '', latestSummary: undefined}];
-  const tree = expand(render(WorkspaceSidebar, {language: 'en', isMainChat: true, projects: local, supported: false, now: NOW, insets: {top: 0, bottom: 0},
-    actions: sidebarActions()}, true));
-  assert.match(textOf(byId(tree, 'projects-local-note')), /on this phone only/);
-  assert.match(textOf(byId(tree, 'project-summary-local-1')), /On this phone/);
+  const tree = sidebar({language: 'en', projects: {list: local, supported: false}});
+  assert.match(textOf(list(tree).props.ListFooterComponent), /on this phone only/);
+  assert.match(textOf(drawRow(tree, list(tree).props.data[0])), /On this phone/);
+});
+
+test('without projects the original Task list is untouched (the gallery\'s Task shots)', () => {
+  const tree = render(ChatSidebar, {language: 'zh', threads, threadId: 'main', primaryThreadId: 'main', isMainChat: true, insets: {top: 0, bottom: 0}, imeBottom: 0,
+    actions: {openThread() {}, openMainChat() {}, newChat() {}, openSettings() {}, openPanels() {}, openPlugins() {}, close() {}}}, true);
+  assert.deepEqual(list(tree).props.data.map(entry => entry.id), ['t1']);
+  assert.ok(byId(header(tree), 'sidebar-new-chat'));
+  assert.equal(byId(header(tree), 'projects-new'), undefined);
 });
 
 const runs = [
@@ -276,10 +352,14 @@ test('the scrim and the Close button both put the sheet away', () => {
   assert.equal(closed.length, 2);
 });
 
-test('the chat screen mounts the strip above the hash-locked conversation and the workspace sidebar instead of the Task list', () => {
+test('the chat screen mounts the strip above the hash-locked conversation and the original sidebar with Projects in the Tasks\' place', () => {
   const source = readFileSync(new URL('../components/AgentChatScreen.tsx', import.meta.url), 'utf8');
-  assert.match(source, /<WorkspaceSidebar\b/);
-  assert.doesNotMatch(source, /<ChatSidebar\b/);
+  assert.match(source, /<ChatSidebar\b/);
+  assert.doesNotMatch(source, /WorkspaceSidebar/);
+  assert.match(source, /projects=\{\{list: projectsState\.projects, supported: projectsState\.supported/);
+  assert.match(source, /openProject: project =>/);
+  assert.match(source, /createProject: draft => projectsStore\(\)\.create\(draft\)/);
+  assert.equal(existsSync(new URL('./WorkspaceSidebar.tsx', import.meta.url)), false, 'the reworked sidebar is gone');
   assert.match(source, /<TopTaskStrip language=\{language\} top=\{headerBottom\} tasks=\{stripList\}/);
   assert.match(source, /const contentTop = headerBottom \+ \(stripShown \? TOP_STRIP_HEIGHT : 0\);/);
   assert.match(source, /<TaskRunSheet task=\{sheetTask\}/);
