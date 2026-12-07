@@ -28,7 +28,7 @@ internal data class LiveReceipt(val state: String, val taskId: String? = null, v
   val accepted get() = state == "queued" || state == "accepted"
 }
 
-internal class LiveTalkDelivery(context: Context, private val gateway: AgentGateway, private val worker: CoroutineDispatcher) {
+internal class LiveTalkDelivery(context: Context, internal val gateway: AgentGateway, private val worker: CoroutineDispatcher) {
   /**
    * Only requests whose delivery is still unknown are kept: they block a duplicate resend and are
    * reconciled when Live Talk reopens. Resolved requests are removed immediately.

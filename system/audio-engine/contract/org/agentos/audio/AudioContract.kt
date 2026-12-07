@@ -4,10 +4,12 @@ package org.agentos.audio
 /** Device-independent session semantics. PCM and credentials stay behind the driver. */
 enum class AudioPhase { Preparing, Ready, Running, Draining, Stopping, Closed }
 data class AudioRequest @JvmOverloads constructor(val purpose: String = "DICTATION", val language: String = "zh-CN",
-    val profileId: String = if(purpose=="LIVE_TALK") AudioProfiles.LIVE_GROK else if(purpose=="LEGACY_REALTIME") "native-realtime" else if(purpose=="SPEAK") "kokoro" else if(purpose in listOf("MEDIA_TRANSLATE","CALL_TRANSLATE")) "fal-kotoba" else "zipformer", val voiceId: String = "", val speed: Float = 1f,
+    val profileId: String = if(purpose=="LIVE_TALK") AudioProfiles.LIVE_DEFAULT else if(purpose=="LEGACY_REALTIME") "native-realtime" else if(purpose=="SPEAK") "kokoro" else if(purpose in listOf("MEDIA_TRANSLATE","CALL_TRANSLATE")) "fal-kotoba" else "zipformer", val voiceId: String = "", val speed: Float = 1f,
     val targetLanguage: String = "zh-CN", val targetPackage: String = "", val output: String = "CAPTIONS", val originalAudio: String = "KEEP",
     val outgoingProfileId: String = profileId, val outgoingVoiceId: String = "", val outgoingSpeed: Float = 1f,
-    val interruptible: Boolean = false, val muted: Boolean = false, val history: List<LiveHistoryTurn> = emptyList())
+    val interruptible: Boolean = false, val muted: Boolean = false, val history: List<LiveHistoryTurn> = emptyList(),
+    /** Live Talk only: the owner's personal context (memory, recent Single Chat, projects) for the system instruction. */
+    val instructions: String = "")
 data class AudioEvent(val sessionId: String, val sequence: Long, val phase: AudioPhase, val type: String,
     val text: String = "", val segment: Long = 0, val final: Boolean = false,
     val reason: String = "", val completion: String = "unknown", val restored: Boolean = false,
@@ -21,7 +23,13 @@ sealed interface LiveAudioEvent {
     data class Output(val responseId: String, val text: String, val final: Boolean) : LiveAudioEvent
     data class Playback(val responseId: String, val state: String) : LiveAudioEvent
     data class ResponseDone(val responseId: String, val itemId: String) : LiveAudioEvent
-    data class Tool(val callId: String, val itemId: String, val action: String, val text: String) : LiveAudioEvent
+    /**
+     * A provider tool call. [name] is the declared function (`taku_agent`, `dispatch_task`, `dispatch_project`,
+     * `delegate_to_mac`); [arguments] is its validated argument object as JSON. For `taku_agent`, [action] is
+     * submit/correct/cancel; for the dispatch tools it is `dispatch`.
+     */
+    data class Tool(val callId: String, val itemId: String, val action: String, val text: String,
+        val name: String = "taku_agent", val arguments: String = "{}") : LiveAudioEvent
     data class Mic(val muted: Boolean) : LiveAudioEvent
     data class Speech(val active: Boolean) : LiveAudioEvent
     data class TaskResult(val offerId: String, val sent: Boolean) : LiveAudioEvent
@@ -31,6 +39,8 @@ sealed interface LiveAudioCommand {
     data class Text(val text: String) : LiveAudioCommand
     data class ToolResult(val callId: String, val result: String) : LiveAudioCommand
     data class Result(val offerId: String, val afterInput: String, val text: String) : LiveAudioCommand
+    /** One still frame for a vision-capable provider: [source] is `camera` or `screen`, [data] base64 JPEG. */
+    data class VideoFrame(val source: String, val mimeType: String, val data: String) : LiveAudioCommand
 }
 data class LiveHistoryTurn(val role: String, val text: String)
 data class DictationBackend(
@@ -85,6 +95,8 @@ interface AudioDriver {
 object AudioProfiles {
     const val LIVE_GROK = "fal-grok"
     const val LIVE_GEMINI = "gemini-live"
+    /** Live Talk's provider when Taku Audio has none saved; Grok Voice via fal stays selectable. */
+    const val LIVE_DEFAULT = LIVE_GEMINI
     val live = setOf(LIVE_GROK, LIVE_GEMINI)
     val dictation: Map<String,DictationBackend> = linkedMapOf(
         "zipformer" to DictationBackend("zipformer",listOf("zh-CN","en-US"),"LOCAL",true,false,null,5000),

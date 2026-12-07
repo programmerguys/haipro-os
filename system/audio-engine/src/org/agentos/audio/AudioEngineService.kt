@@ -69,7 +69,7 @@ class AudioEngineService : Service() {
     }
 
     private fun liveProfile(snapshot: JSONObject?): String =
-        snapshot?.optJSONObject("live")?.optString("profileId")?.takeIf { it in AudioProfiles.live } ?: AudioProfiles.LIVE_GROK
+        snapshot?.optJSONObject("live")?.optString("profileId")?.takeIf { it in AudioProfiles.live } ?: AudioProfiles.LIVE_DEFAULT
 
     private fun geminiConfigured(snapshot: JSONObject?): Boolean =
         snapshot?.optJSONObject("live")?.optJSONObject("gemini")?.optBoolean("configured") == true
@@ -110,9 +110,10 @@ class AudioEngineService : Service() {
                 binder.linkToDeath(death,0); clients[binder] = name to death; name
             }
             val raw = message.data.getString("params","{}")
-            if (raw.length > 32000) throw AudioFailure("INVALID_PARAMS","Audio parameters are too long")
-            val params = JSONObject(raw)
             val method = message.data.getString("method","")
+            // A still frame is the one large request; everything else stays under the original cap.
+            if (raw.length > if (method == "audio.live.frame") MAX_FRAME_PARAMS else 32000) throw AudioFailure("INVALID_PARAMS","Audio parameters are too long")
+            val params = JSONObject(raw)
             val snapshot=refreshed ?: config
             AudioParameters.validate(method,params,snapshot?.optJSONObject("fal")?.optString("model"))
             if(method=="audio.session.open") {
@@ -170,7 +171,8 @@ class AudioEngineService : Service() {
                     val request=resolved?.request ?: AudioRequest(purpose,language,selectedProfile,voice,speed,targetLanguage,params.optString("targetPackage",""),params.optString("output","CAPTIONS"),params.optString("originalAudio","KEEP"),outgoingProfile,
                         params.optString("outgoingVoiceId",if(outgoingProfile=="local-hybrid")snapshot?.optJSONObject("reading")?.optJSONObject(language)?.optString("voiceId") ?: "" else ""),
                         params.optDouble("outgoingSpeed",if(outgoingProfile=="local-hybrid")snapshot?.optJSONObject("reading")?.optJSONObject(language)?.optDouble("speed",1.0) ?: 1.0 else 1.0).toFloat(),params.optBoolean("interruptible",false),params.optBoolean("muted",false),
-                        params.optJSONArray("history")?.let{turns->List(turns.length()){index->turns.getJSONObject(index).let{LiveHistoryTurn(it.getString("role"),it.getString("text"))}}} ?: emptyList())
+                        params.optJSONArray("history")?.let{turns->List(turns.length()){index->turns.getJSONObject(index).let{LiveHistoryTurn(it.getString("role"),it.getString("text"))}}} ?: emptyList(),
+                        params.optString("instructions",""))
                     if(purpose=="SPEAK")VoiceCatalog.select(request.language,request.voiceId)
                     if(request.interruptible || purpose=="LIVE_TALK") {
                         if(checkSelfPermission("android.permission.RECORD_AUDIO")!=PackageManager.PERMISSION_GRANTED)throw AudioFailure("PERMISSION_DENIED","Allow the audio engine to use the microphone")
@@ -196,6 +198,11 @@ class AudioEngineService : Service() {
                 "audio.live.text" -> {runtime.live(owner,params.getString("sessionId"),LiveAudioCommand.Text(params.getString("text")));JSONObject()}
                 "audio.live.result" -> {runtime.live(owner,params.getString("sessionId"),LiveAudioCommand.Result(params.getString("offerId"),params.getString("afterInput"),params.getString("text")));JSONObject()}
                 "audio.live.tool" -> {runtime.live(owner,params.getString("sessionId"),LiveAudioCommand.ToolResult(params.getString("callId"),params.getString("result")));JSONObject()}
+                "audio.live.frame" -> {
+                    val id=params.getString("sessionId")
+                    if(runtime.request(owner,id).profileId!=AudioProfiles.LIVE_GEMINI)throw AudioFailure("UNSUPPORTED_INPUT","Camera and screen sharing need Gemini Live")
+                    runtime.live(owner,id,LiveAudioCommand.VideoFrame(params.getString("source"),params.getString("mimeType"),params.getString("data")));JSONObject()
+                }
                 "audio.session.status" -> { val id=params.getString("sessionId");val data=runtime.status(owner,id).json().getJSONObject("data");val info=sessionInfo(owner,id);info.keys().forEach{key->data.put(key,info.get(key))};data }
                 else -> throw AudioFailure("METHOD_NOT_FOUND","Audio method is not implemented")
             }
@@ -367,6 +374,10 @@ class AudioEngineService : Service() {
     private fun disconnect(binder: IBinder) {
         pendingReads.remove(binder)?.forEach{it.operation.close()}
         clients.remove(binder)?.let { (owner,death) -> runtime.disconnect(owner); binder.unlinkToDeath(death,0) }
+    }
+    private companion object {
+        /** Base64 of a 256 KB JPEG plus the other frame fields. */
+        const val MAX_FRAME_PARAMS = GeminiLiveProtocol.MAX_FRAME_BASE64 + 512
     }
     override fun onDestroy() { unregisterReceiver(hostClosed);AudioCliHost.unregister(cli);cli.close();configuration.close(); runtime.revoke("SERVICE_STOPPED"); clients.keys.toList().forEach(::disconnect); super.onDestroy() }
 }
