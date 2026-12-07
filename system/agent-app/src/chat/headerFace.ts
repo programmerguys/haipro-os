@@ -1,11 +1,11 @@
 /**
  * Taku Bot's face in the chat's title row, as pure data for TakuHeaderFace (and its tests):
  *
- * - the short line it says beside its face (「想一下…」, "On it…"): the sidebar keeps the full first-person
- *   sentence (avatarLineText); the title row only has the gap between its face and its buttons, so it says
- *   a word or two, never a file name;
+ * - the short line it says beside its face (「我想一下…」, "Let me think…"): the sidebar keeps the full
+ *   first-person sentence (avatarLineText); the title row sits in the gap between its face and its buttons,
+ *   wrapping across up to two compact lines so natural phrasing fits without clipping to a single character;
  * - which side of the face that line sits on: alternating, pseudo-randomly, each time a new line appears,
- *   but always the side where it fits (the right gap is narrower: the All Tasks button sits there);
+ *   but always the side where it fits within two lines (the right gap is narrower: the All Tasks button sits there);
  * - the small prop beside the face that shows what it is doing (a book while it reads, a pen while it
  *   writes, a `>_` while it runs a command…), tucked into the face's lower corner on the side away from
  *   the line, so the two never meet.
@@ -13,17 +13,19 @@
 import type {Language} from '../i18n/index.ts';
 import type {AvatarLine, AvatarMood} from './avatarExpression.ts';
 
-/** The title row's short lines: at most 5 characters in Chinese, 10 in English, so they fit beside the face. */
+/** The title row's short lines: natural 4–8 Chinese chars (or compact English), fitting comfortably in 1–2 lines. */
 export const HEADER_LINES: Record<Language, Record<AvatarLine, string>> = {
   zh: {
-    read: '翻翻看', write: '改一改', note: '记一下', run: '在跑了', phone: '点点看', computer: '电脑上', delegate: '交给Mac',
-    delegateCheck: '问问Mac', search: '在查了', recall: '回想下', notice: '咦？', think: '想一下…', tidy: '理一理', check: '看一遍',
-    helper: '找帮手', tool: '稍等下', done: '搞定！', stuck: '嗯…',
+    read: '正在翻文件看…', write: '正在帮你改代码…', note: '帮你记一下…', run: '跑个命令试试', phone: '在手机上点点看',
+    computer: '在电脑上处理中', delegate: '交给 Mac 去跑了', delegateCheck: '问问 Mac 进度…', search: '在帮你找资料…',
+    recall: '让我想想之前…', notice: '咦，收到新消息', think: '我想一下…', tidy: '先帮你理一理…', check: '查一下代码马上好',
+    helper: '叫个帮手一起看', tool: '正在处理稍等下', done: '快搞定了！', stuck: '嗯…有点卡住了',
   },
   en: {
-    read: 'Reading…', write: 'Editing…', note: 'Noting…', run: 'On it…', phone: 'Tapping…', computer: 'On the Mac', delegate: 'To the Mac',
-    delegateCheck: 'Asking Mac', search: 'Checking…', recall: 'Hmm…', notice: 'Oh?', think: 'Thinking…', tidy: 'Tidying…', check: 'Checking…',
-    helper: 'Helper…', tool: 'One sec…', done: 'Done!', stuck: 'Hmm…',
+    read: 'Reading files…', write: 'Editing code…', note: 'Taking a note…', run: 'Running a check…', phone: 'Tapping on phone…',
+    computer: 'Working on Mac…', delegate: 'Sent to the Mac', delegateCheck: 'Checking Mac…', search: 'Looking it up…',
+    recall: 'Thinking back…', notice: 'Oh, new update', think: 'Let me think…', tidy: 'Tidying this up…', check: 'Checking code…',
+    helper: 'Calling a helper…', tool: 'One moment…', done: 'All done!', stuck: 'Hmm, stuck…',
   },
 };
 
@@ -34,16 +36,23 @@ export function headerLineText(mood: AvatarMood, language: Language): string {
 
 export type FaceSide = 'left' | 'right';
 
-/** The title row's geometry (dp): the face is centred, a 40 dp button on the left, [rightButtons] of them on the right. */
+/** The title row's geometry (dp): 64 dp tall, face centred, one 40 dp button on the left, [rightButtons] on the right. */
+export const HEADER_ROW_HEIGHT = 64;
 export const HEADER_FACE = 40;
 export const HEADER_BUTTON = 40;
 export const HEADER_BUTTON_GAP = 8;
-/** Between the face and its line (the line's little tail lives here), and between the line and a button. */
-export const BUBBLE_FACE_GAP = 8;
-export const BUBBLE_BUTTON_GAP = 6;
+/** Compact gaps between the face, its bubble and the buttons so both sides stay roomy without touching. */
+export const BUBBLE_FACE_GAP = 5;
+export const BUBBLE_BUTTON_GAP = 3;
 export const BUBBLE_PADDING = 8;
-/** The line's capsule height: well inside the 64 dp row, centred on the face. */
-export const HEADER_BUBBLE_HEIGHT = 24;
+export const BUBBLE_PADDING_Y = 4;
+/** Compact 2-line bubble typography & chrome: 1 line ~24 dp, 2 lines ~36 dp, always inside the 64 dp title row. */
+export const HEADER_BUBBLE_FONT_SIZE = 11;
+export const HEADER_BUBBLE_LINE_HEIGHT = 14;
+export const HEADER_BUBBLE_MAX_LINES = 2;
+export const HEADER_BUBBLE_MIN_HEIGHT = 24;
+export const HEADER_BUBBLE_RADIUS = 12;
+export const HEADER_BUBBLE_HEIGHT = HEADER_BUBBLE_MIN_HEIGHT;
 
 /** How wide the line may be on each side of the face, for a screen [width] with [rightButtons] on the right. */
 export function bubbleRoom(width: number, side: number, rightButtons: number): Record<FaceSide, number> {
@@ -52,11 +61,40 @@ export function bubbleRoom(width: number, side: number, rightButtons: number): R
   return {left: Math.max(0, Math.floor(half - buttons(1))), right: Math.max(0, Math.floor(half - buttons(rightButtons)))};
 }
 
-/** A cautious estimate of the capsule's width for [text] at 12 sp ([fontScale] for the phone's text size). */
-export function estimateBubbleWidth(text: string, fontScale = 1): number {
+/** A cautious estimate of [text]'s single-line advance width at 11 sp ([fontScale] for the phone's text size). */
+export function estimateTextWidth(text: string, fontScale = 1): number {
   let units = 0;
-  for (const char of text) units += /[　-鿿＀-￯]/.test(char) ? 12.5 : /[A-Z]/.test(char) ? 8 : 6.6;
-  return Math.ceil(units * fontScale + BUBBLE_PADDING * 2);
+  for (const char of text) {
+    units += /[\u3000-\u9FFF\uFF00-\uFFEF]/.test(char) ? 11.5
+      : char === '…' ? 11
+      : /[A-Z]/.test(char) ? 7.5
+      : 6.2;
+  }
+  return Math.ceil(units * fontScale);
+}
+
+/** A cautious estimate of the bubble's single-line width for [text] at 11 sp ([fontScale] for the phone's text size). */
+export function estimateBubbleWidth(text: string, fontScale = 1): number {
+  return estimateTextWidth(text, fontScale) + BUBBLE_PADDING * 2;
+}
+
+/**
+ * Whether [text] fits cleanly inside a bubble of [roomWidth] dp across up to [maxLines] lines without
+ * ellipsizing: accounts for horizontal padding, border, line-wrap slack and unbreakable Latin words.
+ */
+export function fitsInBubble(text: string, roomWidth: number, fontScale = 1, maxLines = HEADER_BUBBLE_MAX_LINES): boolean {
+  const inner = roomWidth - BUBBLE_PADDING * 2 - 2;
+  if (inner <= 0) return false;
+  const textWidth = estimateTextWidth(text, fontScale);
+  if (textWidth <= inner) return true;
+  if (maxLines <= 1) return false;
+  // Require room for at least ~2 CJK characters per line so wrapped text never stacks into single-char columns.
+  if (inner < Math.ceil(23 * fontScale)) return false;
+  // An unbreakable Latin/ASCII token wider than one line would still truncate even with two lines.
+  for (const word of text.match(/[A-Za-z0-9'’.-]+…?/g) ?? []) {
+    if (estimateTextWidth(word, fontScale) > inner) return false;
+  }
+  return textWidth <= inner * maxLines * 0.85;
 }
 
 /** A small integer hash, so the side looks random but the same line in the same turn always lands in the same place. */
@@ -68,13 +106,11 @@ function hash(value: string): number {
 
 /**
  * Which side of the face the [seq]th line ([text]) sits on: pseudo-random (alternating more often than not),
- * but the side it fits on when only one does, and the roomier one when neither does (it is then shortened
- * with an ellipsis).
+ * always choosing a side where [text] fits within two lines, and the roomier one when neither does.
  */
 export function bubbleSide(seq: number, text: string, room: Record<FaceSide, number>, fontScale = 1): FaceSide {
   const wanted: FaceSide = hash(`${seq}:${text}`) % 3 === 0 ? (seq % 2 ? 'left' : 'right') : (seq % 2 ? 'right' : 'left');
-  const width = estimateBubbleWidth(text, fontScale);
-  const fits = (side: FaceSide) => width <= room[side];
+  const fits = (side: FaceSide) => fitsInBubble(text, room[side], fontScale);
   if (fits(wanted)) return wanted;
   const other: FaceSide = wanted === 'left' ? 'right' : 'left';
   if (fits(other)) return other;
