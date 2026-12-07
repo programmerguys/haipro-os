@@ -1,0 +1,141 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  localProject, parseLocalProjects, parseProject, parseProjectAnswer, parseProjectList, parseProjectTasks, projectFields, projectsUnsupported,
+  RECENT_MS, shortDuration, stripDuration, stripTasks,
+} from './projects.ts';
+import {parseDelegation} from './delegation.ts';
+import {computerRoster} from './computers.ts';
+import {ProjectsStore} from '../hooks/projectsClient.ts';
+
+const NOW = 1_765_000_000_000;
+const row = (id, fields = {}) => ({id, name: `Project ${id}`, icon: 'code', conversationId: `conv-${id}`, archived: false, runningTaskCount: 0,
+  createdAtMs: NOW - 100_000, updatedAtMs: NOW - 50_000, ...fields});
+
+test('projects list: the contract’s fields parse; archived, nameless and duplicate rows are left out; newest first', () => {
+  const list = parseProjectList({ok: true, projects: [
+    row('a', {updatedAtMs: NOW - 9_000, defaultNodeId: 'mac-mini', defaultCwd: '~/work/shop', defaultProvider: 'claude', defaultModel: 'claude-opus-5-5',
+      systemPrompt: 'Ship small PRs.', runningTaskCount: 2, latestSummary: 'Checkout tests green'}),
+    row('b', {updatedAtMs: NOW - 1_000, icon: 'not-an-icon'}),
+    row('a'), row('c', {archived: true}), {id: 'd'}, null, 'junk',
+  ]});
+  assert.deepEqual(list.map(project => project.id), ['b', 'a']);
+  assert.equal(list[0].icon, 'folder', 'an unknown glyph falls back to the folder');
+  assert.deepEqual(list[1], {id: 'a', name: 'Project a', icon: 'code', conversationId: 'conv-a', defaultNodeId: 'mac-mini', defaultCwd: '~/work/shop',
+    defaultProvider: 'claude', defaultModel: 'claude-opus-5-5', systemPrompt: 'Ship small PRs.', archived: false, runningTaskCount: 2,
+    latestSummary: 'Checkout tests green', createdAtMs: NOW - 100_000, updatedAtMs: NOW - 9_000});
+  assert.deepEqual(parseProjectList({}), []);
+  assert.equal(parseProjectAnswer({ok: true, project: row('z')}).id, 'z');
+  assert.equal(parseProjectAnswer({ok: true}), null);
+  assert.equal(parseProject({...row('x'), local: true}).local, true);
+});
+
+test('project tasks: kinds and statuses parse defensively; the prompt is kept whole', () => {
+  const tasks = parseProjectTasks({ok: true, tasks: [
+    {id: 'dg_0123456789abcdef', kind: 'remote_delegate', title: 'Fix flaky test', prompt: 'Fix the flaky checkout test\nand open a PR', status: 'running',
+      nodeId: 'mac-mini', nodeLabel: 'Mac mini', provider: 'claude', model: 'claude-opus-5-5', projectId: 'proj_0123456789abcdef', startedAtMs: NOW - 60_000, updatedAtMs: NOW},
+    {id: 'dg_fedcba9876543210', kind: 'imported', title: 'Adopted session', prompt: 'Continue PR', status: 'completed',
+      nodeId: 'mac-mini', nodeLabel: 'Mac mini', provider: 'codex', startedAtMs: NOW - 50_000, updatedAtMs: NOW - 5_000},
+    {id: 't-1', kind: 'local_task', prompt: 'Plan the trip', status: 'inProgress', startedAtMs: NOW - 10_000},
+    {id: 't-1'}, {kind: 'local'},
+  ]});
+  assert.equal(tasks.length, 3);
+  assert.equal(tasks[0].kind, 'delegate');
+  assert.equal(tasks[0].prompt, 'Fix the flaky checkout test\nand open a PR');
+  assert.deepEqual([tasks[1].kind, tasks[1].status], ['imported', 'completed']);
+  assert.deepEqual([tasks[2].kind, tasks[2].status, tasks[2].title], ['local', 'running', 'Plan the trip']);
+  const strip = stripTasks({project: tasks, restrict: true}, NOW);
+  assert.equal(strip.find(t => t.id === 'dg_0123456789abcdef')?.taskId, 'dg_0123456789abcdef');
+  assert.equal(strip.find(t => t.id === 'dg_fedcba9876543210')?.taskId, 'dg_fedcba9876543210');
+});
+
+test('create sends only the contract’s fields, trimmed; unsupported codes are recognised', () => {
+  assert.deepEqual(projectFields({name: '  Shop  ', icon: 'rocket', defaultNodeId: 'mac-mini', defaultCwd: ' ~/work/shop ', systemPrompt: ''}),
+    {name: 'Shop', icon: 'rocket', defaultNodeId: 'mac-mini', defaultCwd: '~/work/shop'});
+  for (const code of ['UNSUPPORTED_ACTION', 'UNSUPPORTED_PROJECT_OPERATION', 'NATIVE_UNAVAILABLE']) assert.equal(projectsUnsupported(code), true);
+  assert.equal(projectsUnsupported('BUSY'), false);
+  const del = parseDelegation({taskId: 'dg_00000001abcdef', status: 'running', projectId: 'proj_0123456789abcdef', startedAtMs: NOW});
+  assert.equal(del?.projectId, 'proj_0123456789abcdef');
+});
+
+test('the strip: open work first, then recent; nothing open or recent means no strip at all', () => {
+  const runs = [
+    parseDelegation({taskId: 'dg_00000001abcdef', title: 'Redesign settings', nodeId: 'mac-mini', nodeLabel: 'Mac mini', provider: 'claude', model: 'claude-opus-5-5',
+      status: 'running', startedAtMs: NOW - 155_000}),
+    parseDelegation({taskId: 'dg_00000002abcdef', title: 'Audit deps', nodeId: 'macbook-air', nodeLabel: 'MacBook Air', provider: 'codex', model: 'gpt-6.2-sol',
+      status: 'completed', startedAtMs: NOW - 900_000, finishedAtMs: NOW - 600_000}),
+    parseDelegation({taskId: 'dg_00000003abcdef', title: 'Old run', nodeId: 'mac-mini', status: 'completed', startedAtMs: NOW - RECENT_MS - 900_000,
+      finishedAtMs: NOW - RECENT_MS - 60_000}),
+  ];
+  const roster = computerRoster(runs);
+  const phone = [{id: 'p1', title: 'Plan weekend', status: 'needsYou', startedAtMs: NOW - 30_000, updatedAtMs: NOW - 30_000}];
+  const strip = stripTasks({delegations: runs, phone, roster}, NOW);
+  assert.deepEqual(strip.map(task => [task.id, task.status]), [['p1', 'needsYou'], ['dg_00000001abcdef', 'running'], ['dg_00000002abcdef', 'done']]);
+  assert.equal(strip[0].device, undefined, 'this phone carries no device mark');
+  assert.deepEqual(strip[1].device, {kind: 'desktop', number: 1, label: 'Mac mini'});
+  assert.deepEqual(strip[2].device, {kind: 'laptop', number: 2, label: 'Air'});
+  assert.deepEqual(stripTasks({delegations: [runs[2]], phone: [], roster}, NOW), [], 'nothing open or recent: no strip');
+  assert.equal(shortDuration(stripDuration(strip[1], NOW)), '2m');
+  assert.equal(shortDuration(stripDuration(strip[2], NOW)), '5m');
+  assert.equal(shortDuration(3_900_000), '1h 05m');
+});
+
+test('a project’s page shows only its own Tasks; a listed run takes the delegated list’s live status', () => {
+  const live = parseDelegation({taskId: 'dg_00000001abcdef', title: 'Redesign settings', nodeId: 'mac-mini', status: 'completed', startedAtMs: NOW - 155_000,
+    finishedAtMs: NOW - 5_000});
+  const other = parseDelegation({taskId: 'dg_00000009abcdef', title: 'Not ours', nodeId: 'mac-mini', status: 'running', startedAtMs: NOW - 5_000});
+  const project = parseProjectTasks({tasks: [{id: 'dg_00000001abcdef', kind: 'delegate', title: 'Redesign settings', prompt: 'Redesign the settings page',
+    status: 'running', nodeId: 'mac-mini', startedAtMs: NOW - 155_000, updatedAtMs: NOW - 60_000}]});
+  const strip = stripTasks({project, delegations: [live, other], restrict: true}, NOW);
+  assert.deepEqual(strip.map(task => [task.id, task.status, task.prompt, task.taskId]),
+    [['dg_00000001abcdef', 'done', 'Redesign the settings page', 'dg_00000001abcdef']]);
+});
+
+test('old backend: list and create degrade silently to projects kept on this phone, bound to their first conversation', async () => {
+  let saved = null;
+  const calls = [];
+  const refuse = async (op, fields) => { calls.push([op, fields]); throw Object.assign(new Error('UNSUPPORTED_ACTION'), {code: 'UNSUPPORTED_ACTION'}); };
+  const store = new ProjectsStore(refuse, {read: async () => saved, write: async json => { saved = json; }}, () => NOW, () => 'local-1');
+  await store.refresh();
+  assert.deepEqual(store.snapshot(), {projects: [], supported: false, loaded: true, failed: false}, 'no error is reported');
+  const project = await store.create({name: 'Shop', icon: 'rocket'});
+  assert.deepEqual([project.id, project.local, project.conversationId], ['local-1', true, '']);
+  assert.equal(calls.length, 1, 'after the refusal the gateway is not asked again');
+  await store.bindConversation('local-1', 'thread-9');
+  assert.equal(store.snapshot().projects[0].conversationId, 'thread-9');
+  assert.equal(parseLocalProjects(saved)[0].conversationId, 'thread-9', 'kept across restarts');
+  assert.deepEqual(await store.tasks('local-1'), []);
+  // A fresh store (an app restart) reads the saved projects back.
+  const again = new ProjectsStore(refuse, {read: async () => saved, write: async () => {}}, () => NOW);
+  await again.refresh();
+  assert.deepEqual(again.snapshot().projects.map(item => item.name), ['Shop']);
+});
+
+test('new backend: list, create and tasks go through the projects action; a transient failure keeps the last list', async () => {
+  const calls = [];
+  let fail = false;
+  const call = async (op, fields) => {
+    calls.push([op, fields]);
+    if (fail) throw Object.assign(new Error('BUSY'), {code: 'BUSY'});
+    if (op === 'list') return {ok: true, projects: [row('a')]};
+    if (op === 'create') return {ok: true, project: row('n', {name: fields.name, updatedAtMs: NOW})};
+    if (op === 'tasks') return {ok: true, tasks: [{id: 't', kind: 'local', title: 'T', prompt: 'p', status: 'running', startedAtMs: NOW}]};
+    return {};
+  };
+  const store = new ProjectsStore(call, {read: async () => null, write: async () => {}});
+  await store.refresh();
+  assert.deepEqual(store.snapshot().projects.map(p => p.id), ['a']);
+  await store.create({name: 'New one', icon: 'book', defaultCwd: '~/x'});
+  assert.deepEqual(calls[1], ['create', {name: 'New one', icon: 'book', defaultCwd: '~/x'}]);
+  assert.deepEqual(store.snapshot().projects.map(p => p.id), ['n', 'a']);
+  assert.equal((await store.tasks('a'))[0].id, 't');
+  assert.deepEqual(calls[2], ['tasks', {projectId: 'a', limit: 30}]);
+  assert.deepEqual((await store.tasks(null)).length, 1);
+  assert.deepEqual(calls[3], ['tasks', {projectId: null, limit: 30}]);
+  fail = true;
+  await store.refresh();
+  assert.equal(store.snapshot().failed, true);
+  assert.equal(store.snapshot().supported, true);
+  assert.deepEqual(store.snapshot().projects.map(p => p.id), ['n', 'a']);
+  assert.equal(localProject({name: ''}, NOW, 'l').name, 'Project');
+});

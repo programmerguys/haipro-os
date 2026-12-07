@@ -1,0 +1,289 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {registerHooks} from 'node:module';
+import {existsSync, readFileSync} from 'node:fs';
+import ts from 'typescript';
+
+// v2.0 workspace on a host without a native renderer (the same stub harness as TaskSidebar.test.mjs): React, React
+// Native and SVG build a plain element tree; useState keeps its values in slots between renders of one component.
+const runtime = {slots: [], index: 0};
+globalThis[Symbol.for('taku.workspace-test')] = runtime;
+const access = "const runtime = globalThis[Symbol.for('taku.workspace-test')];";
+const moduleUrl = source => `data:text/javascript,${encodeURIComponent(`${access}\n${source}`)}`;
+const stub = names => moduleUrl(names.map(name => `export const ${name} = '${name}';`).join('\n'));
+const mocks = new Map([
+  ['react', moduleUrl(`
+    export const Fragment = 'Fragment';
+    export const createElement = (type, props, ...children) => ({type, props: {...props, ...(children.length ? {children: children.length === 1 ? children[0] : children} : {})}});
+    export const memo = component => component;
+    export const useEffect = () => {}, useRef = value => ({current: value}), useMemo = build => build(), useCallback = fn => fn;
+    export const useState = initial => {
+      const slot = runtime.index++;
+      if (!(slot in runtime.slots)) runtime.slots[slot] = typeof initial === 'function' ? initial() : initial;
+      return [runtime.slots[slot], next => { runtime.slots[slot] = typeof next === 'function' ? next(runtime.slots[slot]) : next; }];
+    };
+    export const useSyncExternalStore = (_subscribe, snapshot) => snapshot();
+    export default {createElement, Fragment};
+  `)],
+  ['react-native', moduleUrl(`
+    export const View = 'View', Text = 'Text', Pressable = 'Pressable', FlatList = 'FlatList', TextInput = 'TextInput', ScrollView = 'ScrollView';
+    export const StyleSheet = {create: value => value, hairlineWidth: 1, absoluteFill: {}};
+    class Value { constructor(v) { this.v = v; } setValue(v) { this.v = v; } interpolate() { return 0; } }
+    const run = {start() {}, stop() {}};
+    export const Animated = {Value, View: 'Animated.View', timing: () => run, loop: () => run, sequence: () => run};
+    export const Easing = {bezier: () => t => t, inOut: f => f, sin: t => t};
+    export const BackHandler = {addEventListener: () => ({remove() {}})};
+    export const Keyboard = {dismiss() {}};
+    export const Platform = {OS: 'android', select: v => v.android ?? v.default};
+  `)],
+  ['react-native-svg', moduleUrl(`export default 'Svg'; export const Path = 'Path', Circle = 'Circle', Rect = 'Rect';`)],
+  ['./ChatSurfaces', stub(['GlassRim'])],
+  ['./ChromeIcon', stub(['ChromeIcon'])],
+  ['./ChatOverlays', stub(['RoundButton'])],
+  ['./TakuBotAvatar', stub(['TakuBotAvatar'])],
+  ['./DelegationCard', stub(['PulseDot', 'OutcomeGlyph'])],
+  ['./useMotionAllowed', moduleUrl(`export const useMotionAllowed = () => false;`)],
+]);
+const root = new URL('../', import.meta.url).href;
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (mocks.has(specifier) && context.parentURL?.startsWith(root)) return {url: mocks.get(specifier), shortCircuit: true};
+    if (context.parentURL?.startsWith(root) && specifier.startsWith('.') && !/\.[a-z]+$/i.test(specifier)) {
+      for (const suffix of ['.tsx', '.ts', '/index.ts']) {
+        const url = new URL(`${specifier}${suffix}`, context.parentURL);
+        if (existsSync(url)) return {url: url.href, shortCircuit: true};
+      }
+    }
+    if (mocks.has(specifier)) return {url: mocks.get(specifier), shortCircuit: true};
+    return nextResolve(specifier, context);
+  },
+  load(url, context, nextLoad) {
+    if (url.startsWith('file:') && url.endsWith('.json')) return {format: 'module', shortCircuit: true, source: `export default ${readFileSync(new URL(url), 'utf8')};`};
+    if (url.startsWith(root) && /\.tsx?$/.test(url)) return {format: 'module', shortCircuit: true,
+      source: ts.transpileModule(readFileSync(new URL(url), 'utf8'), {compilerOptions: {jsx: ts.JsxEmit.React, module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022}}).outputText};
+    return nextLoad(url, context);
+  },
+});
+const {WorkspaceSidebar, ProjectRow, NewProjectForm} = await import('./WorkspaceSidebar.tsx');
+const {TopTaskStrip, TaskCapsule} = await import('./TopTaskStrip.tsx');
+const {TaskRunSheet, WorkBlockView, SteerBlockView, PromptBlock} = await import('./TaskRunSheet.tsx');
+const {parseProjectList, stripTasks} = await import('../model/projects.ts');
+const {parseDelegation} = await import('../model/delegation.ts');
+const {computerRoster} = await import('../model/computers.ts');
+
+function* walk(node) {
+  if (node == null || typeof node !== 'object') return;
+  if (Array.isArray(node)) { for (const child of node) yield* walk(child); return; }
+  yield node;
+  yield* walk(node.props?.children);
+}
+const textOf = node => node == null || typeof node === 'boolean' ? '' : typeof node !== 'object' ? String(node)
+  : Array.isArray(node) ? node.map(textOf).join('') : ['Text', 'Fragment', 'View', 'Pressable'].includes(node.type) ? textOf(node.props.children) : '';
+const byId = (tree, id) => [...walk(tree)].find(n => n.props?.testID === id);
+const ids = (tree, pattern) => [...walk(tree)].map(n => n.props?.testID).filter(id => typeof id === 'string' && pattern.test(id));
+const mounts = new Map();
+const render = (component, props, fresh = false) => {
+  if (fresh) mounts.clear();
+  if (!mounts.has(component)) mounts.set(component, []);
+  runtime.slots = mounts.get(component);
+  runtime.index = 0;
+  return component(props);
+};
+/** Expands child components (functions) into their output, as React would, for the parts under test. */
+const expand = (node, depth = 0) => {
+  if (node == null || typeof node !== 'object' || depth > 12) return node;
+  if (Array.isArray(node)) return node.map(child => expand(child, depth));
+  if (typeof node.type === 'function') return expand(render(node.type, node.props), depth + 1);
+  return {...node, props: {...node.props, children: expand(node.props?.children, depth)}};
+};
+const flush = () => new Promise(resolve => setImmediate(resolve));
+
+const NOW = 1_765_000_000_000;
+const projects = parseProjectList({projects: [
+  {id: 'shop', name: 'Checkout redesign', icon: 'code', conversationId: 'conv-shop', archived: false, runningTaskCount: 2, latestSummary: 'Tests green on Mac mini',
+    createdAtMs: NOW - 9e6, updatedAtMs: NOW - 60_000},
+  {id: 'docs', name: 'Docs site', icon: 'book', conversationId: 'conv-docs', archived: false, runningTaskCount: 0, createdAtMs: NOW - 9e6, updatedAtMs: NOW - 7e6},
+]});
+const noop = () => {};
+const sidebarActions = (log = []) => ({openMainChat: () => log.push(['main']), openProject: project => log.push(['project', project.id]),
+  createProject: async draft => { log.push(['create', draft]); return {...projects[0], id: 'new', name: draft.name}; },
+  openSettings: noop, openPanels: noop, openPlugins: noop, close: noop});
+
+test('the sidebar holds only Single Chat (pinned on top) and Projects; no scattered Task list, no search', () => {
+  const log = [];
+  const tree = expand(render(WorkspaceSidebar, {language: 'zh', isMainChat: true, projects, now: NOW, insets: {top: 0, bottom: 0}, actions: sidebarActions(log)}, true));
+  const order = ids(tree, /^(sidebar-main|projects-new|project-(shop|docs))$/);
+  assert.deepEqual(order, ['sidebar-main', 'projects-new', 'project-shop', 'project-docs'], 'Single Chat first, then the Projects heading and rows');
+  assert.match(textOf(byId(tree, 'sidebar-main')), /Single Chat/);
+  assert.deepEqual(ids(tree, /^(task-|chat-sidebar|sidebar-search|sidebar-new-chat|task-filter)/), [], 'no Task rows, list, search or New task');
+  assert.equal(byId(tree, 'project-running-shop') !== undefined, true, 'a project with Tasks at work says how many');
+  assert.match(textOf(byId(tree, 'project-shop')), /Checkout redesign.*2 个运行中.*Tests green on Mac mini/);
+  assert.equal(byId(tree, 'project-running-docs'), undefined);
+  byId(tree, 'project-shop').props.onPress();
+  byId(tree, 'sidebar-main').props.onPress();
+  assert.deepEqual(log, [['project', 'shop'], ['main']]);
+  assert.equal(byId(tree, 'projects-local-note'), undefined, 'a system with projects shows no local note');
+});
+
+test('the + opens the new-project form: name, glyph, default computer and directory; Create hands the draft over', async () => {
+  const log = [];
+  let tree = render(WorkspaceSidebar, {language: 'en', isMainChat: true, projects: [], now: NOW, insets: {top: 0, bottom: 0}, actions: sidebarActions(log)}, true);
+  assert.ok(byId(tree, 'projects-empty'));
+  assert.equal([...walk(tree)].some(n => n.type === NewProjectForm), false);
+  byId(tree, 'projects-new').props.onPress();
+  tree = render(WorkspaceSidebar, {language: 'en', isMainChat: true, projects: [], now: NOW, insets: {top: 0, bottom: 0}, actions: sidebarActions(log)});
+  const formNode = [...walk(tree)].find(n => n.type === NewProjectForm);
+  assert.ok(formNode, 'the form opens');
+  const roster = computerRoster([parseDelegation({taskId: 'dg_00000001abcdef', nodeId: 'mac-mini', nodeLabel: 'Mac mini', status: 'running', startedAtMs: NOW})]);
+  const props = {...formNode.props, computers: roster};
+  let form = render(NewProjectForm, props, true);
+  assert.equal(byId(form, 'project-create').props.disabled, true, 'no name, no Create');
+  byId(form, 'project-name-input').props.onChangeText('Shop');
+  form = render(NewProjectForm, props);
+  byId(form, 'project-icon-rocket').props.onPress();
+  form = render(NewProjectForm, props);
+  byId(form, 'project-node-mac-mini').props.onPress();
+  form = render(NewProjectForm, props);
+  byId(form, 'project-cwd-input').props.onChangeText('~/work/shop');
+  form = render(NewProjectForm, props);
+  assert.equal(byId(form, 'project-create').props.disabled, false);
+  byId(form, 'project-create').props.onPress();
+  await flush();
+  assert.deepEqual(log, [['create', {name: 'Shop', icon: 'rocket', defaultNodeId: 'mac-mini', defaultCwd: '~/work/shop'}], ['project', 'new']],
+    'created, then its conversation opens');
+});
+
+test('older system: projects stay usable on this phone, with one quiet note and no error', () => {
+  const local = [{...projects[1], id: 'local-1', local: true, conversationId: '', latestSummary: undefined}];
+  const tree = expand(render(WorkspaceSidebar, {language: 'en', isMainChat: true, projects: local, supported: false, now: NOW, insets: {top: 0, bottom: 0},
+    actions: sidebarActions()}, true));
+  assert.match(textOf(byId(tree, 'projects-local-note')), /on this phone only/);
+  assert.match(textOf(byId(tree, 'project-summary-local-1')), /On this phone/);
+});
+
+const runs = [
+  parseDelegation({taskId: 'dg_00000001abcdef', title: 'Redesign settings', nodeId: 'mac-mini', nodeLabel: 'Mac mini', provider: 'claude', model: 'claude-opus-5-5',
+    status: 'running', startedAtMs: NOW - 155_000}),
+  parseDelegation({taskId: 'dg_00000002abcdef', title: 'Audit deps', nodeId: 'macbook-air', nodeLabel: 'MacBook Air', provider: 'codex', model: 'gpt-6.2-sol',
+    status: 'completed', startedAtMs: NOW - 900_000, finishedAtMs: NOW - 600_000}),
+];
+const strip = stripTasks({delegations: runs, phone: [{id: 'p1', title: 'Plan weekend', status: 'inProgress', startedAtMs: NOW - 42_000, updatedAtMs: NOW}],
+  roster: computerRoster(runs)}, NOW);
+
+test('the Task strip: one compact capsule per Task (status mark, device mark for a computer only, short title, time); empty means no row', () => {
+  assert.equal(render(TopTaskStrip, {tasks: [], language: 'en', now: NOW, onOpen: noop}, true), null, 'no Task: nothing drawn, no height');
+  const opened = [];
+  const tree = render(TopTaskStrip, {tasks: strip, language: 'en', now: NOW, top: 100, onOpen: task => opened.push(task.id)}, true);
+  const capsules = [...walk(tree)].filter(n => n.type === TaskCapsule);
+  assert.deepEqual(capsules.map(n => n.props.task.id), ['p1', 'dg_00000001abcdef', 'dg_00000002abcdef']);
+  const phone = expand(render(TaskCapsule, capsules[0].props));
+  const mac = expand(render(TaskCapsule, capsules[1].props));
+  assert.equal(byId(phone, 'strip-device-p1'), undefined, 'this phone has no device mark');
+  assert.ok(byId(mac, 'strip-device-dg_00000001abcdef'));
+  assert.match(textOf(mac), /Redesign settings.*2m/);
+  capsules[1].props.onPress();
+  assert.deepEqual(opened, ['dg_00000001abcdef'], 'a tap hands the Task to the host, which pulls up the run sheet');
+});
+
+const view = {prompt: 'Redesign the settings page.\nKeep the current colours.', blocks: [
+  {kind: 'thinking', id: 'b1', title: 'Reading the settings components', detail: 'Reading the settings components\nThree files hold the layout.', status: 'done'},
+  {kind: 'command', id: 'b2', title: 'Bash npm test', detail: '$ npm test\nTests: 42 passed', status: 'done'},
+  {kind: 'steer', id: 's1', text: 'Also add a dark-mode toggle', atMs: NOW - 60_000},
+  {kind: 'file', id: 'b3', title: 'Edit src/settings/Theme.tsx', detail: 'src/settings/Theme.tsx', status: 'done'},
+  {kind: 'result', id: 'b4', title: 'Adding the toggle', detail: 'Adding the toggle to the header', status: 'running'},
+]};
+const sheetProps = (overrides = {}) => ({task: strip[1], view, language: 'zh', now: NOW, hostHeight: 800, bottomInset: 0, onSteer: async () => {}, onStop: async () => {},
+  onClose: noop, ...overrides});
+const sheetBlocks = tree => {
+  const list = byId(tree, 'task-sheet-blocks');
+  return [list.props.children].flat(3).filter(Boolean).filter(node => typeof node === 'object');
+};
+
+test('the run sheet is a block record, not a chat: the prompt on top, the blocks in order, the steer block across the middle', () => {
+  const tree = render(TaskRunSheet, sheetProps(), true);
+  assert.equal(byId(tree, 'task-sheet').props.style[1].height, 680, '85 % of the host');
+  assert.match(textOf(byId(tree, 'task-sheet-who')), /Mac mini · Opus 5\.5/);
+  assert.match(textOf(byId(tree, 'task-sheet-status')), /运行中 2m/);
+  const blocks = sheetBlocks(tree);
+  assert.equal(blocks[0].type, PromptBlock, 'the prompt block comes first');
+  assert.deepEqual(blocks.slice(1).map(node => node.type === SteerBlockView ? `steer:${node.props.block.id}` : node.props.block.id), ['b1', 'b2', 'steer:s1', 'b3', 'b4'],
+    'the steer sits between the work before and after it');
+  const prompt = expand(blocks[0]);
+  assert.match(textOf(prompt), /^PROMPTRedesign the settings page/);
+  const steer = expand(blocks[3]);
+  assert.match(textOf(steer), /↳ 中途补充指令 · Steer.*Also add a dark-mode toggle/);
+  assert.equal(steer.props.style.borderStyle, 'dashed');
+  assert.equal(steer.props.style.borderLeftWidth, 4);
+  // Nothing in the record is a chat bubble.
+  const everything = expand(tree);
+  assert.equal([...walk(everything)].some(n => /Bubble/.test(String(n.type))), false);
+});
+
+test('history blocks are one compact line that opens on a tap; the live block stays open with a pulsing cursor', () => {
+  let tree = render(TaskRunSheet, sheetProps(), true);
+  let blocks = sheetBlocks(tree);
+  const command = blocks.find(node => node.props.block?.id === 'b2');
+  const live = blocks.find(node => node.props.block?.id === 'b4');
+  assert.equal(command.props.expanded, false);
+  assert.deepEqual([live.props.live, live.props.expanded], [true, true]);
+  const liveTree = render(WorkBlockView, live.props);
+  assert.ok(byId(liveTree, 'run-block-detail-b4'));
+  assert.ok([...walk(liveTree)].some(n => typeof n.type === 'function' && n.type.name === 'PulseCursor'));
+  assert.equal(byId(render(WorkBlockView, command.props), 'run-block-detail-b2'), undefined);
+  // A state setter writes to the component rendered last (the harness's slots), so render the sheet again first.
+  sheetBlocks(render(TaskRunSheet, sheetProps())).find(node => node.props.block?.id === 'b2').props.onToggle();
+  tree = render(TaskRunSheet, sheetProps());
+  blocks = sheetBlocks(tree);
+  const opened = blocks.find(node => node.props.block?.id === 'b2');
+  assert.equal(opened.props.expanded, true);
+  assert.match(textOf(byId(render(WorkBlockView, opened.props), 'run-block-detail-b2')), /Tests: 42 passed/);
+  sheetBlocks(render(TaskRunSheet, sheetProps())).find(node => node.props.block?.id === 'b2').props.onToggle();
+  assert.equal(sheetBlocks(render(TaskRunSheet, sheetProps())).find(node => node.props.block?.id === 'b2').props.expanded, false);
+});
+
+test('the steer box sends the instruction, clears itself, and puts it back with a note when it is refused; Stop shows while running', async () => {
+  const sent = [];
+  let tree = render(TaskRunSheet, sheetProps({onSteer: async text => { sent.push(text); }}), true);
+  assert.ok(byId(tree, 'task-stop'));
+  assert.equal(byId(tree, 'task-steer-send').props.disabled, true);
+  byId(tree, 'task-steer-input').props.onChangeText('  Use the staging DB ');
+  tree = render(TaskRunSheet, sheetProps({onSteer: async text => { sent.push(text); }}));
+  byId(tree, 'task-steer-send').props.onPress();
+  await flush();
+  tree = render(TaskRunSheet, sheetProps({onSteer: async text => { sent.push(text); }}));
+  assert.deepEqual(sent, ['Use the staging DB']);
+  assert.equal(byId(tree, 'task-steer-input').props.value, '');
+  // Refused (the computer's run is mid-turn): the text comes back with a quiet note.
+  const refusing = sheetProps({onSteer: async () => { throw Object.assign(new Error('busy'), {code: 'DELEGATE_BUSY'}); }});
+  tree = render(TaskRunSheet, refusing, true);
+  byId(tree, 'task-steer-input').props.onChangeText('Another');
+  tree = render(TaskRunSheet, refusing);
+  byId(tree, 'task-steer-send').props.onPress();
+  await flush();
+  tree = render(TaskRunSheet, refusing);
+  assert.equal(byId(tree, 'task-steer-input').props.value, 'Another');
+  assert.match(textOf(byId(tree, 'task-sheet-notice')), /这一轮结束后/);
+  // A finished Task has no Stop.
+  assert.equal(byId(render(TaskRunSheet, sheetProps({task: strip[2]}), true), 'task-stop'), undefined);
+});
+
+test('the scrim and the Close button both put the sheet away', () => {
+  const closed = [];
+  const tree = render(TaskRunSheet, sheetProps({onClose: () => closed.push(1)}), true);
+  byId(tree, 'task-sheet-scrim').props.onPress();
+  assert.equal(byId(tree, 'task-sheet-close').type, 'RoundButton');
+  byId(tree, 'task-sheet-close').props.onPress();
+  assert.equal(closed.length, 2);
+});
+
+test('the chat screen mounts the strip above the hash-locked conversation and the workspace sidebar instead of the Task list', () => {
+  const source = readFileSync(new URL('../components/AgentChatScreen.tsx', import.meta.url), 'utf8');
+  assert.match(source, /<WorkspaceSidebar\b/);
+  assert.doesNotMatch(source, /<ChatSidebar\b/);
+  assert.match(source, /<TopTaskStrip language=\{language\} top=\{headerBottom\} tasks=\{stripList\}/);
+  assert.match(source, /const contentTop = headerBottom \+ \(stripShown \? TOP_STRIP_HEIGHT : 0\);/);
+  assert.match(source, /<TaskRunSheet task=\{sheetTask\}/);
+  // A project's page is named after the project; TAKU stays TAKU.
+  assert.match(source, /isMainChat \? chatTitle : activeProject \? activeProject\.name/);
+  void ProjectRow;
+});

@@ -128,9 +128,9 @@ test('the main stream carries no Task cards: no card list, no in-place answers, 
   const screen = await readFile(new URL('../components/AgentChatScreen.tsx', import.meta.url), 'utf8');
   assert.doesNotMatch(screen, /TaskDoneCard|<TaskCard\b|taskCards|tasks\.answer|openTaskMenu/);
   await assert.rejects(readFile(new URL('../chat/TaskCard.tsx', import.meta.url), 'utf8'), {code: 'ENOENT'});
-  // Tasks at work, waiting or not, still show as capsules under the title.
-  assert.match(screen, /<TaskStrip\b/);
-  assert.match(screen, /pinnedTasks\(taskThreads, tasks\.board\)/);
+  // v2.0: a conversation's Tasks (at work, waiting, or recently finished) show as compact capsules under the title.
+  assert.match(screen, /<TopTaskStrip\b/);
+  assert.match(screen, /stripTasks\(\{/);
 });
 
 test('tapping a pinned Task enters its conversation at once, with no Stop / Enter task / Ask Taku card', async () => {
@@ -144,10 +144,12 @@ test('tapping a pinned Task enters its conversation at once, with no Stop / Ente
   assert.deepEqual(Object.keys(state).sort(), ['questions', 'status', 'step']);
   const board = applyTaskState(emptyTaskBoard, 'trip', state);
   assert.equal(applyTaskState(board, 'trip', taskState(read('trip', {activeTurnId: 't', step, plan: {explanation: 'Other', plan: []}}), 'trip')), board);
-  // The screen wires the capsule straight to the Task's page and draws no expanded card or its choices.
+  // v2.0: the screen's capsule pulls the Task's run sheet up over the conversation instead of leaving it, and draws
+  // no expanded card or its choices.
   const {readFile} = await import('node:fs/promises');
   const screen = await readFile(new URL('../components/AgentChatScreen.tsx', import.meta.url), 'utf8');
-  assert.match(screen, /onOpen=\{id => \{ if \(pinnedTaskEnters\(id, sessionId\)\) selectTaskThread\(id, true\); \}\}/);
+  assert.match(screen, /onOpen=\{task => \{ Keyboard\.dismiss\(\); setOpenRun\(\{task, threadId: props\.draftSessionId\}\); \}\}/);
+  assert.match(screen, /<TaskRunSheet\b/);
   assert.doesNotMatch(screen, /TaskExpandedCard|task-expanded|expandedTask|askAboutTask|stopTask/);
   await assert.rejects(readFile(new URL('../chat/TaskExpandedCard.tsx', import.meta.url), 'utf8'), {code: 'ENOENT'});
 });
