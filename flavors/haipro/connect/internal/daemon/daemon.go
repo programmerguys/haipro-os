@@ -25,6 +25,7 @@ import (
 	"github.com/programmerguys/haipro-os/flavors/haipro/connect/internal/crypto"
 	"github.com/programmerguys/haipro-os/flavors/haipro/connect/internal/gate"
 	"github.com/programmerguys/haipro-os/flavors/haipro/connect/internal/protocol"
+	"github.com/programmerguys/haipro-os/flavors/haipro/connect/internal/tcpbridge"
 )
 
 // Agent is sent in the hello for diagnostics.
@@ -284,6 +285,20 @@ func (d *Daemon) handleStream(ctx context.Context, stream *yamux.Stream) {
 	_ = stream.SetReadDeadline(time.Now().Add(30 * time.Second))
 	var req protocol.StreamRequest
 	if err := protocol.ReadFrame(stream, &req); err != nil {
+		return
+	}
+	switch req.Kind {
+	case protocol.StreamKindHTTP:
+	case protocol.StreamKindTCP:
+		_ = stream.SetReadDeadline(time.Time{})
+		d.countRequest()
+		stats, err := d.Gate.ServeTCP(ctx, &req, tcpbridge.Stream{S: stream})
+		if err != nil && ctx.Err() == nil {
+			d.logf("daemon: tcp -> %s ended: %v (%d bytes out, %d in)", req.Target, err, stats.AToB, stats.BToA)
+		}
+		return
+	default:
+		_ = protocol.WriteFrame(stream, protocol.StreamResponse{Status: http.StatusBadRequest, Header: http.Header{}})
 		return
 	}
 	limit := d.MaxBodyBytes

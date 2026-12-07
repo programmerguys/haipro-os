@@ -54,6 +54,10 @@ type Config struct {
 	MaxBodyBytes int64
 	// ControlRate and RelayRate are per-client requests per second (bursts are 3x); <0 disables.
 	ControlRate, RelayRate float64
+	// TCPIdleTimeout closes a raw TCP connection with no traffic for this long (default 30 min).
+	TCPIdleTimeout time.Duration
+	// MaxTCPPerMachine bounds concurrent raw TCP connections per machine (default 32).
+	MaxTCPPerMachine int
 	// TrustForwardedFor keys rate limits by the first X-Forwarded-For address (behind a trusted proxy only).
 	TrustForwardedFor bool
 	Logf              func(format string, args ...any)
@@ -73,6 +77,8 @@ type Server struct {
 	controlLimit *limiter
 	relayLimit   *limiter
 	acctLimit    *limiter
+
+	tcp tcpRegistry
 
 	mu         sync.Mutex
 	bootstraps map[string]*pendingBootstrap
@@ -121,6 +127,9 @@ func New(cfg Config) (*Server, error) {
 	if cfg.RelayRate == 0 {
 		cfg.RelayRate = 50
 	}
+	if cfg.TCPIdleTimeout == 0 {
+		cfg.TCPIdleTimeout = 30 * time.Minute
+	}
 	if cfg.Logf == nil {
 		cfg.Logf = log.Printf
 	}
@@ -142,6 +151,7 @@ func New(cfg Config) (*Server, error) {
 	s.verifier = &crypto.Verifier{Skew: cfg.Skew, Replay: crypto.NewReplayCache(200_000), Now: cfg.Now}
 	s.hub = relay.NewHub(machineAuth{s}, cfg.PublicURL, cfg.TunnelOrigin)
 	s.hub.Logf = cfg.Logf
+	s.hub.MaxTCPPerMachine = cfg.MaxTCPPerMachine
 	s.controlLimit = newLimiter(cfg.ControlRate, 3*cfg.ControlRate)
 	s.relayLimit = newLimiter(cfg.RelayRate, 3*cfg.RelayRate)
 	s.acctLimit = newLimiter(2, 20)
@@ -150,7 +160,8 @@ func New(cfg Config) (*Server, error) {
 	return s, nil
 }
 
-// sweep drops tunnels of machines revoked out of band (admin CLI) and expired bootstrap codes.
+// sweep drops tunnels of machines revoked out of band (admin CLI), raw TCP
+// connections whose session parties were revoked, and expired bootstrap codes.
 func (s *Server) sweep(every time.Duration) {
 	t := time.NewTicker(every)
 	defer t.Stop()
@@ -167,6 +178,7 @@ func (s *Server) sweep(every time.Duration) {
 				}
 			}
 		}
+		s.recheckTCP()
 		now := s.cfg.Now()
 		s.mu.Lock()
 		for c, p := range s.bootstraps {
@@ -369,6 +381,7 @@ func (s *Server) revokeClientKey(w http.ResponseWriter, r *http.Request, acct *s
 	if err := s.store.RevokeClientKey(acct.ID, id); err != nil {
 		return protocol.Errorf(http.StatusNotFound, protocol.CodeNotFound, "no such client key")
 	}
+	s.recheckTCP()
 	s.cfg.Logf("control: client key %s revoked", id)
 	protocol.WriteJSON(w, http.StatusOK, map[string]any{"revoked": true, "id": id})
 	return nil

@@ -96,3 +96,26 @@ func TestErrorEnvelopeMatchesPhoneParser(t *testing.T) {
 		t.Fatalf("internal errors must not leak: %s", w.Body)
 	}
 }
+
+func TestStreamKindIsAdditive(t *testing.T) {
+	// An HTTP request frame is byte-for-byte what older daemons expect: no "kind".
+	data, _ := json.Marshal(StreamRequest{Method: "GET", Target: "haipro", RequestURI: "/x"})
+	if strings.Contains(string(data), "kind") {
+		t.Fatalf("http frame carries kind: %s", data)
+	}
+	data, _ = json.Marshal(StreamRequest{Kind: StreamKindTCP, Method: "GET", Target: "ssh", RequestURI: TCPPath("m_1", "ssh")})
+	if !strings.Contains(string(data), `"kind":"tcp"`) || !strings.HasPrefix(TCPPath("m_1", "ssh"), ReservedRelayPrefix) {
+		t.Fatalf("tcp frame: %s", data)
+	}
+}
+
+func TestParseTCPPath(t *testing.T) {
+	if m, tg, ok := ParseTCPPath("/_taku/tcp/m_1/ssh"); !ok || m != "m_1" || tg != "ssh" {
+		t.Fatalf("%q %q %v", m, tg, ok)
+	}
+	for _, bad := range []string{"/_taku/tcp/m_1", "/_taku/tcp/m_1/ssh/x", "/_taku/tcp//ssh", "/_taku/tcp/m_1/SSH", "/_taku/tcp/../ssh", "/tcp/m_1/ssh", "/_taku/tcp/m_1/"} {
+		if _, _, ok := ParseTCPPath(bad); ok {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}

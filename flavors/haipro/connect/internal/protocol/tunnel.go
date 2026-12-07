@@ -54,9 +54,57 @@ func HelloSigningInput(machineID, nonce, serverOrigin string, targets []string) 
 	return []byte("haipro-connect-tunnel-v1\n" + machineID + "\n" + nonce + "\n" + serverOrigin + "\n" + strings.Join(sorted, ","))
 }
 
+// Stream kinds. A StreamRequest without "kind" is an HTTP request, the only
+// kind older daemons and relays know, so the field is additive.
+const (
+	StreamKindHTTP = ""
+	StreamKindTCP  = "tcp"
+)
+
+// PathTCPPrefix heads the relay's raw TCP endpoint: a WebSocket upgrade of
+// GET {tunnelOrigin}/_taku/tcp/{machineId}/{target}. It sits under the
+// reserved relay prefix, so an older gate refuses it as an HTTP path.
+const PathTCPPrefix = ReservedRelayPrefix + "tcp/"
+
+// TCPPath is the relay path for a raw TCP connection to a machine's target.
+func TCPPath(machineID, target string) string { return PathTCPPrefix + machineID + "/" + target }
+
+// ParseTCPPath splits a TCPPath; ok is false for anything else.
+func ParseTCPPath(path string) (machineID, target string, ok bool) {
+	rest, found := strings.CutPrefix(path, PathTCPPrefix)
+	if !found {
+		return "", "", false
+	}
+	machineID, target, found = strings.Cut(rest, "/")
+	if !found || !ValidMachineID(machineID) || !ValidTarget(target) {
+		return "", "", false
+	}
+	return machineID, target, true
+}
+
+// TCP stream framing. For Kind "tcp" the relay writes a StreamRequest with
+// Method GET, RequestURI = TCPPath(machine, target), BodyLength 0 and only the
+// Authorization and DPoP headers of the client's upgrade request, so the gate
+// can verify the session end to end. The gate answers a StreamResponse: 200
+// means the loopback connection is open and the stream becomes raw bytes in
+// both directions (closing a yamux stream is a half-close: FIN, reads go on);
+// any other status is followed by a JSON error body and the stream ends. An
+// older gate answers a TCP request with 400 (reserved path), never with 200.
+//
+// On the client WebSocket, binary messages carry bytes and the text message
+// TCPControl{Type: "eof"} is a half-close (no more bytes in that direction).
+type TCPControl struct {
+	Type string `json:"type"` // "eof"
+}
+
+// TCPControlEOF is the half-close control message type.
+const TCPControlEOF = "eof"
+
 // StreamRequest heads one relayed request on a yamux stream; exactly
 // BodyLength body bytes follow it.
 type StreamRequest struct {
+	// Kind is StreamKindHTTP (omitted) or StreamKindTCP.
+	Kind       string      `json:"kind,omitempty"`
 	Method     string      `json:"method"`
 	Target     string      `json:"target"`
 	RequestURI string      `json:"requestUri"` // raw path and query as the phone sent it
