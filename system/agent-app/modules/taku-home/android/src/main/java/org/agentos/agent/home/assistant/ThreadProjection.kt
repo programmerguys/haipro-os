@@ -278,6 +278,10 @@ object ThreadProjection {
     }
   }
 
+  private val BUTTON = Regex("\\[btn!?:([^\\]\\n]{1,80})]\\([^)\\n]*\\)")
+  private val BUTTON_TAIL = Regex("[ \\t]*(?:\\[btn!?:[^\\]\\n]{1,80}]\\([^)\\n]*\\)[ \\t]*)+$")
+  private val BUTTON_LINE = Regex("[ \\t]*(?:\\[btn!?:[^\\]\\n]{1,80}]\\([^)\\n]*\\)[ \\t]*)+")
+
   /** Markdown reduced to readable plain text for the island (the full chat keeps formatting). */
   fun plainText(markdown: String): String {
     val out = StringBuilder()
@@ -292,6 +296,13 @@ object ThreadProjection {
           val cells = row.removePrefix("|").removeSuffix("|").split("|").map { it.trim() }
           if (cells.all { it.matches(Regex(":?-{2,}:?")) }) continue
           line = cells.filter { it.isNotEmpty() }.joinToString(" · ")
+        }
+        // Inline micro-buttons (`[btn:label](target)`, `[btn!:label](target)`): the island has no buttons, so a
+        // chain that ends its line leaves (with the line when nothing else is on it) and a mid-sentence one keeps
+        // its label as words, the same split the chat makes (src/chat/inlineButtons.ts).
+        if (line.contains("[btn")) {
+          if (BUTTON_LINE.matches(line)) continue
+          line = line.replace(BUTTON_TAIL, "").replace(BUTTON, "$1")
         }
         line = line.replace(Regex("^\\s{0,3}>\\s?"), "")
         line = line.replace(Regex("^\\s{0,3}#{1,6}\\s+"), "")

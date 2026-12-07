@@ -26,4 +26,14 @@ class IslandTextTest {
     assertEquals("| not a table", ThreadProjection.plainText("| not a table"))
   }
 
+  @Test fun inlineButtonsNeverShowTheirSyntax() {
+    val text = ThreadProjection.plainText("""
+      Rain is likely after 3 pm. Tap [btn:Hourly](prompt:show hourly) for detail.
+
+      [btn:Remind me](prompt:remind me at 2 pm) [btn!:Open forecast](https://example.com/forecast)
+      Take an umbrella. [btn:Thanks](prompt:thanks)
+    """.trimIndent())
+    assertEquals("Rain is likely after 3 pm. Tap Hourly for detail.\n\nTake an umbrella.", text)
+    assertFalse(text.contains("btn"))
+  }
 }
