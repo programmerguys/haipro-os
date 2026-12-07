@@ -11,7 +11,7 @@
  * The card begins from the reply's own `delegate/start` call (see model/delegation) and follows the task
  * service's records through the gateway action `delegates` while it is open and on screen.
  */
-import React, {memo, useEffect, useMemo, useReducer, useState, useSyncExternalStore} from 'react';
+import React, {memo, useContext, useEffect, useMemo, useReducer, useState, useSyncExternalStore} from 'react';
 import {Animated, AppState, Easing, Pressable, StyleSheet, Text, View} from 'react-native';
 import Svg, {Circle, Path} from 'react-native-svg';
 import {callAgent} from '../native/agent';
@@ -27,6 +27,7 @@ import type {Language} from '../i18n';
 import {containsChinese} from '../theme';
 import {chatColors, chatType, themedStyles} from './chatTheme';
 import {useMotionAllowed} from './useMotionAllowed';
+import {StandaloneTaskIds} from './standaloneDelegations';
 
 let shared: DelegationBoard | null = null;
 /** One board for every card in the app: one read covers all open runs. */
@@ -212,9 +213,14 @@ export const DelegationCard = memo(function DelegationCard({base, language, boar
   return <DelegationCardView delegation={delegation} language={language} now={now} expanded={expanded} stop={stop} lost={lost} onToggle={toggle} onStop={onStop}/>;
 });
 
-/** The cards for the runs one reply started, in the order it started them. */
+/**
+ * The cards for the runs one reply started, in the order it started them. A run the conversation already shows as a
+ * standalone timeline card (chat/standaloneDelegations) is left out here.
+ */
 export const DelegationCards = memo(function DelegationCards({activity, language}: {activity: readonly Activity[]; language: Language}) {
-  const delegations = useMemo(() => delegationsFromActivity(activity), [activity]);
+  const standalone = useContext(StandaloneTaskIds);
+  const all = useMemo(() => delegationsFromActivity(activity), [activity]);
+  const delegations = standalone.size ? all.filter(delegation => !standalone.has(delegation.taskId)) : all;
   if (!delegations.length) return null;
   return <View testID="delegation-cards" style={styles.list}>
     {delegations.map(delegation => <DelegationCard key={delegation.taskId} base={delegation} language={language}/>)}

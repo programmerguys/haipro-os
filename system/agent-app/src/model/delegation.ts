@@ -40,6 +40,15 @@ export interface Delegation {
   progress: string;
   /** The project this run belongs to (`proj_…`), when started or moved under one. */
   projectId?: string;
+  /** The phone conversation that dispatched it, when the task service recorded one. */
+  conversationId?: string;
+  /** The instruction the run was given (`promptPreview`, else `prompt`); untrusted, shown as plain text. */
+  prompt?: string;
+  /** The machine's number as the task service counts them (1, 2 …), when it says. */
+  nodeIndex?: number;
+  /** When the task service recorded the dispatch, and last touched the record (ms). */
+  createdAtMs?: number;
+  updatedAtMs?: number;
 }
 
 const TASK_ID = /^dg_[0-9a-f]{8,32}$/;
@@ -47,6 +56,9 @@ const PROJECT_ID = /^proj_[0-9a-f]{16}$/;
 const MODEL = /^[A-Za-z0-9][A-Za-z0-9_.:/@-]{0,79}$/;
 const NODE_ID = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const REMOTE_THREAD = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
+const CONVERSATION_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
+/** The longest prompt a card keeps (it shows three lines; the run sheet shows the whole of what it keeps). */
+export const PROMPT_MAX = 2000;
 const STATUSES: readonly DelegationStatus[] = ['queued', 'running', 'completed', 'failed', 'cancelled'];
 const EFFORTS: readonly DelegationEffort[] = ['low', 'medium', 'high', 'max'];
 export const MAX_TURNS = 200;
@@ -73,7 +85,7 @@ export function normalizeProvider(raw: unknown): DelegationProvider | null {
   if (['claude', 'claudeagent', 'claudecode', 'anthropic'].includes(key)) return 'claude';
   if (['codex', 'openai', 'gpt'].includes(key)) return 'codex';
   if (['gemini', 'antigravity', 'agy', 'google'].includes(key)) return 'gemini';
-  if (key === 'auto') return 'auto';
+  if (key === 'auto' || key === 't3' || key === 't3code') return 'auto';
   return null;
 }
 
@@ -107,7 +119,9 @@ export function parseDelegation(value: unknown): Delegation | null {
   const named = normalizeProvider(row.provider);
   const provider = named && named !== 'auto' ? named : inferProvider(row.runner, model);
   const backendText = text(row.backend, 8);
-  const backend: DelegationBackend = backendText === 't3' || backendText === 'cli' || backendText === 'native' || backendText === 'auto' ? backendText : '';
+  const namedT3 = /^t3(code)?$/i.test(text(row.provider, 16));
+  const backend: DelegationBackend = backendText === 't3' || backendText === 'cli' || backendText === 'native' || backendText === 'auto' ? backendText
+    : namedT3 ? 't3' : '';
   const effortText = text(row.effort, 8) as DelegationEffort;
   const nodeId = NODE_ID.test(text(row.nodeId, 32)) ? text(row.nodeId, 32) : '';
   const remote = text(row.remoteThreadId, 128);
@@ -115,17 +129,30 @@ export function parseDelegation(value: unknown): Delegation | null {
     ? Math.floor(row.elapsedMs) : undefined;
   const projectIdText = text(row.projectId, 40);
   const projectId = PROJECT_ID.test(projectIdText) ? projectIdText : undefined;
+  const conversationText = text(row.conversationId, 128);
+  const conversationId = CONVERSATION_ID.test(conversationText) ? conversationText : undefined;
+  const prompt = text(typeof row.promptPreview === 'string' && row.promptPreview.trim() ? row.promptPreview : row.prompt, PROMPT_MAX);
+  const nodeIndex = typeof row.nodeIndex === 'number' && Number.isInteger(row.nodeIndex) && row.nodeIndex >= 1 && row.nodeIndex <= 99 ? row.nodeIndex : undefined;
+  const createdAtMs = millis(row.createdAtMs), updatedAtMs = millis(row.updatedAtMs);
+  const duration = typeof row.durationMs === 'number' && Number.isFinite(row.durationMs) && row.durationMs >= 0 && !isOpen(status)
+    ? Math.floor(row.durationMs) : undefined;
+  const turnCount = typeof row.turnCount === 'number' && Number.isInteger(row.turnCount) && row.turnCount >= 1 && row.turnCount <= MAX_TURNS ? row.turnCount : 1;
   return {
     taskId, title: text(row.title, 120), nodeId, nodeLabel: text(row.nodeLabel, 80) || nodeId,
     provider, model, effort: EFFORTS.includes(effortText) ? effortText : '', backend,
     remoteThreadId: REMOTE_THREAD.test(remote) ? remote : '', status,
-    startedAtMs: millis(row.startedAtMs) || millis(row.createdAt),
+    startedAtMs: millis(row.startedAtMs) || millis(row.createdAt) || createdAtMs,
     finishedAtMs: isOpen(status) ? 0 : millis(row.finishedAtMs) || millis(row.finishedAt),
-    ...(elapsed !== undefined ? {elapsedMs: elapsed} : {}),
+    ...(elapsed !== undefined ? {elapsedMs: elapsed} : duration !== undefined ? {elapsedMs: duration} : {}),
     summary: text(row.summary, 1000),
-    turn: typeof row.turn === 'number' && Number.isInteger(row.turn) && row.turn >= 1 && row.turn <= MAX_TURNS ? row.turn : 1,
+    turn: typeof row.turn === 'number' && Number.isInteger(row.turn) && row.turn >= 1 && row.turn <= MAX_TURNS ? row.turn : turnCount,
     progress: isOpen(status) ? text(row.lastProgress ?? row.progress, 160) : '',
     ...(projectId ? {projectId} : {}),
+    ...(conversationId ? {conversationId} : {}),
+    ...(prompt ? {prompt} : {}),
+    ...(nodeIndex ? {nodeIndex} : {}),
+    ...(createdAtMs ? {createdAtMs} : {}),
+    ...(updatedAtMs ? {updatedAtMs} : {}),
   };
 }
 
@@ -214,6 +241,18 @@ export function delegationsFromActivity(activity: readonly Pick<Activity, 'id' |
  * refresh cannot undo "completed"), and fields the newer record leaves empty keep their earlier value. A later turn
  * (`delegate/send`) opens the card again with its own clock and report; a record of an earlier turn changes nothing.
  */
+/** The dispatch record's own fields (where it came from, what it was told): the newer record's, else the older's. */
+function dispatchFields(base: Delegation, next: Delegation): Partial<Delegation> {
+  const out: Partial<Delegation> = {};
+  for (const key of ['projectId', 'conversationId', 'prompt', 'nodeIndex', 'createdAtMs', 'updatedAtMs'] as const) {
+    const value = next[key] ?? base[key];
+    if (value !== undefined) (out as Record<string, unknown>)[key] = value;
+  }
+  // The dispatch happened once: its earliest known time stands.
+  if (base.createdAtMs && next.createdAtMs) out.createdAtMs = Math.min(base.createdAtMs, next.createdAtMs);
+  return out;
+}
+
 export function mergeDelegation(base: Delegation, next: Delegation | null | undefined): Delegation {
   if (!next || next.taskId !== base.taskId) return base;
   if (next.turn < base.turn) return base;
@@ -229,7 +268,7 @@ export function mergeDelegation(base: Delegation, next: Delegation | null | unde
       startedAtMs: next.startedAtMs > base.startedAtMs ? next.startedAtMs : base.finishedAtMs || next.startedAtMs || base.startedAtMs,
       finishedAtMs: next.finishedAtMs, ...(next.elapsedMs !== undefined ? {elapsedMs: next.elapsedMs} : {}),
       summary: next.summary, progress: next.progress,
-      ...(next.projectId ?? base.projectId ? {projectId: next.projectId ?? base.projectId} : {}),
+      ...dispatchFields(base, next),
     };
   }
   if (!isOpen(base.status) && isOpen(next.status)) return base;
@@ -243,7 +282,7 @@ export function mergeDelegation(base: Delegation, next: Delegation | null | unde
     ...(next.elapsedMs !== undefined ? {elapsedMs: next.elapsedMs} : base.elapsedMs !== undefined ? {elapsedMs: base.elapsedMs} : {}),
     summary: next.summary || base.summary, turn: base.turn,
     progress: isOpen(next.status) ? next.progress || base.progress : '',
-    ...(next.projectId ?? base.projectId ? {projectId: next.projectId ?? base.projectId} : {}),
+    ...dispatchFields(base, next),
   };
 }
 

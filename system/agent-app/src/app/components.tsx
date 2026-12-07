@@ -11,6 +11,7 @@ import {ScreenWorkspaceShot} from '../gallery/ScreenShots';
 import {AvatarShot} from '../gallery/AvatarShots';
 import {TaskShot} from '../gallery/TaskShots';
 import {ProjectShot} from '../gallery/ProjectShots';
+import {DelegationShot} from '../gallery/DelegationShots';
 import {languageFor} from '../i18n';
 import {colors, typography} from '../theme';
 import {useTakuFonts} from '../theme/useTakuFonts';
@@ -45,6 +46,9 @@ export default function ComponentsPage() {
   // `?projects=all` (`&sample=zh`, `&theme=light`): the v2.0 workspace sidebar, the Task strip and the Task run sheet.
   const projects = params.get('projects');
   if (projects !== null) return <ProjectShot language={params.get('sample') === 'zh' ? 'zh' : 'en'} theme={params.get('theme') === 'light' ? 'light' : 'dark'}/>;
+  // `?delegations=all` (`&sample=zh`, `&theme=light`): standalone delegation cards in the timeline and their catalogue.
+  const delegations = params.get('delegations');
+  if (delegations !== null) return <DelegationShot language={params.get('sample') === 'zh' ? 'zh' : 'en'} theme={params.get('theme') === 'light' ? 'light' : 'dark'}/>;
   // `?avatar=all|<expression>` (`&lang=zh`): Taku Bot's expressions with their first-person lines.
   const avatar = params.get('avatar');
   if (avatar !== null) return <AvatarShot expression={avatar} language={params.get('lang') === 'zh' ? 'zh' : 'en'}/>;

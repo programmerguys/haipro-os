@@ -58,12 +58,16 @@ import {TOP_STRIP_HEIGHT, TopTaskStrip, useClock} from '../chat/TopTaskStrip';
 import {TaskRunSheet} from '../chat/TaskRunSheet';
 import {projectsStore, useProjects, useProjectTasks} from '../hooks/useProjects';
 import {useTaskRun} from '../hooks/useTaskRun';
-import {activeStripTasks, projectConversations, STRIP_LIMIT, stripTasks, type PhoneTask, type ProjectSummary, type StripTask} from '../model/projects';
+import {activeStripTasks, projectConversations, STRIP_LIMIT, stripFromDelegation, stripTasks, type PhoneTask, type ProjectSummary, type StripTask} from '../model/projects';
 import {pendingSessions} from '../model/externalSessions';
 import {SentImage} from '../chat/SentImage';
 import {ProposalCard} from '../chat/ProposalCard';
 import {EventWakeMarker} from '../chat/EventWakeMarker';
 import {DelegationCards} from '../chat/DelegationCard';
+import {StandaloneDelegationList} from '../chat/StandaloneDelegationCard';
+import {StandaloneTaskIds} from '../chat/standaloneDelegations';
+import {cardComputer, conversationDelegations, placeDelegations} from '../model/delegationTimeline';
+import type {Delegation} from '../model/delegation';
 import {isMainConversation, partitionThreads} from '../model/singleChat';
 import {STRIP_TASKS} from '../model/taskStatus';
 import {useTaskStatuses} from '../hooks/useTaskStatuses';
@@ -726,6 +730,14 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   }
   const rows = useMemo(() => chatWindow.window ? windowedBlocks(visibleBlocks, chatWindow.window) : visibleBlocks, [visibleBlocks, chatWindow.window]);
   const olderRows = !!chatWindow.window && hasOlder(visibleBlocks, chatWindow.window);
+  // Work this conversation handed to the owner's computers: each dispatch is its own card in the timeline, between the
+  // messages (after the reply that dispatched it, else by time), never inside a reply, so a turn with no reply, one or
+  // two still shows it once. TAKU's single chat and a project's conversation, while the computers' runs are read.
+  const ownDelegations = useMemo(() => live.active || !stripPage ? []
+    : conversationDelegations(remoteTasks.delegations, {sessionId, isMainChat, ...(activeProject ? {projectId: activeProject.id} : {})}),
+  [live.active, stripPage, remoteTasks.delegations, sessionId, isMainChat, activeProject]);
+  const placement = useMemo(() => placeDelegations(rows, ownDelegations, olderRows), [rows, ownDelegations, olderRows]);
+  const computerOf = useCallback((delegation: Delegation) => cardComputer(delegation, remoteTasks.roster), [remoteTasks.roster]);
   const reopenBrowsing = !panelLaunch && chatWindow.position?.mode === 'anchor';
   const hidden = chatWindow.settle;
   const loadOlder = () => {
@@ -841,6 +853,10 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const run = useTaskRun(runTask, language);
   const sheetTask = runTask ? {...(allTaskList.find(task => task.id === runTask.id) ?? runTask), status: run.snapshot.status} : null;
   const closeRun = useCallback(() => setOpenRun(null), [setOpenRun]);
+  const openDelegation = (delegation: Delegation) => {
+    Keyboard.dismiss();
+    setOpenRun({task: {...stripFromDelegation(delegation, remoteTasks.roster), prompt: delegation.prompt ?? ''}, threadId: props.draftSessionId});
+  };
   useEffect(() => {
     if (!runTask) return;
     const back = BackHandler.addEventListener('hardwareBackPress', () => { closeRun(); return true; });
@@ -1199,6 +1215,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       glass={voice ? null : attachOpen && attachFrame ? {...attachFrame, radius: ATTACH_MENU_RADIUS, sigma: chatBlur.glassSigma}
         : composerGlass}>
     <RowFramesContext.Provider value={rowFrames}>
+    <StandaloneTaskIds.Provider value={placement.placed}>
     <FlatList key={viewKey} ref={scroll} data={rows} keyExtractor={block => block.id} style={[styles.flex, hidden && styles.settling]}
       contentContainerStyle={[styles.messages,
         {paddingTop: listTopPadding, paddingBottom: hostHeight - composerTop + 20}]}
@@ -1224,7 +1241,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       onScrollEndDrag={event => {onScroll(event); markScroll('dragEnd');}}
       onMomentumScrollBegin={() => markScroll('momentumBegin')}
       onMomentumScrollEnd={event => {onScroll(event); markScroll('momentumEnd');}}
-      extraData={demandBand} onViewableItemsChanged={viewability.onViewableItemsChanged}
+      extraData={[demandBand, placement]} onViewableItemsChanged={viewability.onViewableItemsChanged}
       viewabilityConfig={viewability.viewabilityConfig}
       keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" onContentSizeChange={(_w, height) => {
         scrollMetrics.current.contentHeight = height;
@@ -1248,6 +1265,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       {greeting && <AssistantBubble><Text style={[chatType.bodyLg(language === 'zh'), styles.replyText]}>{ct(isMainChat ? 'greeting' : 'taskGreeting')}</Text></AssistantBubble>}
       {greeting && onMainPage && !props.draft && !props.loading && <QuickStarts language={language} onStart={startWith}/>}
       {!props.session?.historyComplete && blocks.length > 0 && !olderRows && <Label role="caption" style={[styles.secondary, styles.historyHint]}>{t('historyIncomplete')}</Label>}
+      <StandaloneDelegationList delegations={placement.leading} computerOf={computerOf} language={language} onOpen={openDelegation}/>
       </View>}
       renderItem={({item: block, index}) => {
         // Reasoning is not shown (BUG-0061); while it runs, the work status says Taku is thinking.
@@ -1258,7 +1276,11 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
           : <Message block={block} language={language} renderMarkdown={props.renderMarkdown} renderCard={props.renderCard}
         demand={rowDemand(demandBand, index)} onLongPressReply={openReplyMenu}/>;
         // A follow-up sent while Taku works waits its turn: one quiet line under it, no card, no error.
-        return block.queued ? <View>{rowNode}<QueuedNote id={block.id} language={language}/></View> : rowNode;
+        const queuedNode = block.queued ? <View>{rowNode}<QueuedNote id={block.id} language={language}/></View> : rowNode;
+        // The dispatches that follow this message in time: their own cards, beside the message, not inside it.
+        const cards = placement.after.get(block.id);
+        return cards ? <View style={styles.withCards}>{queuedNode}
+          <StandaloneDelegationList delegations={cards} computerOf={computerOf} language={language} onOpen={openDelegation}/></View> : queuedNode;
       }}
       ListFooterComponent={hasFooter ? <View style={styles.stack}>
       {!!props.workspaceError && <Label role="meta" style={styles.secondary}>{props.workspaceError}</Label>}
@@ -1289,6 +1311,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       {pendingSubmission && <PendingSubmissionCard key={`${pendingSubmission.threadId}/${pendingSubmission.requestId}`} text={pendingSubmission.text} language={language}
         checking={props.busy} compact={visibleBlocks.some(block => block.id === `optimistic/${pendingSubmission.requestId}/user`)} onRetry={props.onRetrySubmission} onContinue={props.onContinueWithoutResending}/>}
       </View> : undefined}/>
+    </StandaloneTaskIds.Provider>
     </RowFramesContext.Provider>
     </EdgeBlur>
     {/* Glass title row ("Single Chat Flow" 1-0 / side task 1725:5516): the sidebar menu on the left, centred title, and the All Tasks button on the right (1:1 symmetry). */}
@@ -1474,6 +1497,7 @@ const styles = themedStyles(() => StyleSheet.create({
   // Two 7.5 × 15 dp Main/Surface/Default pills, 5 dp apart, centred in the row.
   titleAvatar: {position: 'absolute', left: 0, right: 0, alignItems: 'center'},
   modalHeader: {minHeight: 56, paddingLeft: layout.gutter, paddingRight: 4, flexDirection: 'row', alignItems: 'center', borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border},
+  withCards: {gap: chatMetrics.itemGap},
   headerTitle: {flex: 1, minWidth: 0, marginRight: 8}, messages: {paddingHorizontal: chatMetrics.side, gap: chatMetrics.itemGap}, stack: {gap: layout.gap},
   userText: {color: chatColors.userText},
   replyText: {color: chatColors.textSecondary}, errorBar: {position: 'absolute', left: 0, right: 0, backgroundColor: colors.errorSurface},
