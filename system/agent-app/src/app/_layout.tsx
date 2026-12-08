@@ -1,5 +1,5 @@
 import React, {useEffect} from 'react';
-import {Slot, usePathname, useRouter} from 'expo-router';
+import {Stack, usePathname, useRouter} from 'expo-router';
 import {SafeAreaProvider} from 'react-native-safe-area-context';
 import {StatusBar} from 'expo-status-bar';
 import {onOpenConversation} from '../native/agent';
@@ -13,9 +13,12 @@ export default function AgentLayout() {
   const router = useRouter();
   useEffect(() => {
     const subscription = onOpenConversation(() => {
-      if (pathname !== '/') router.replace('/');
+      if (pathname === '/') return;
+      if (router.canDismiss()) router.dismissAll();
+      else if (router.canGoBack()) router.back();
+      else router.replace('/');
     });
     return () => subscription.remove();
   }, [pathname, router]);
-  return <SafeAreaProvider><StatusBar style="dark"/><Slot/></SafeAreaProvider>;
+  return <SafeAreaProvider><StatusBar style="dark"/><Stack screenOptions={{headerShown: false}}/></SafeAreaProvider>;
 }

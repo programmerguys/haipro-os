@@ -61,7 +61,10 @@ export function PanelsScreen() {
     return () => back.remove();
   }, [searching]);
   // The menu button returns to the chat with its sidebar open, where Panels was chosen.
-  const openSidebar = () => router.replace({pathname: '/', params: {sidebar: '1'}});
+  const openSidebar = () => {
+    if (router.canGoBack()) router.back();
+    else router.replace({pathname: '/', params: {sidebar: '1'}});
+  };
   const lift = (panel: PanelRecord) => {
     const tile = tiles.current[panel.panelId];
     if (!tile) return;

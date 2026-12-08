@@ -3,7 +3,7 @@ import {ActivityIndicator, Alert, Animated, AppState, BackHandler, Easing, FlatL
 import type {NativeScrollEvent, NativeSyntheticEvent, StyleProp, TextProps, ViewProps, ViewStyle} from 'react-native';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import {useLocales} from 'expo-localization';
-import {useRouter} from 'expo-router';
+import {useIsFocused, useRouter} from 'expo-router';
 import {StatusBar} from 'expo-status-bar';
 import Svg, {Defs, LinearGradient, Rect, Stop} from 'react-native-svg';
 import {VoiceEffect} from '../native/VoiceEffect';
@@ -531,6 +531,7 @@ interface WindowState {
 
 export function AgentChatScreen(props: AgentChatScreenProps) {
   const router = useRouter();
+  const isFocused = useIsFocused();
   const locales = useLocales(), language = languageFromLocales(locales), t = textFor(language), ct = chatText(language), insets = useSafeAreaInsets();
   const dimensions = useWindowDimensions();
   const [measuredHostHeight, setMeasuredHostHeight] = useState<number | null>(null);
@@ -875,11 +876,19 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     Keyboard.dismiss();
     setOpenRun({task: {...stripFromDelegation(delegation, remoteTasks.roster), prompt: delegation.prompt ?? ''}, threadId: props.draftSessionId});
   };
+  // Back (edge swipe, Back key): registered before overlay listeners whenever the chat is focused,
+  // so overlays always close first while sub-pages pushed onto the Stack keep their own Back handling.
+  const chatBack = useRef<ChatBackControls>({listOpen: false, openList: () => {}, leave: () => {}});
   useEffect(() => {
-    if (!runTask) return;
+    if (!isFocused) return;
+    const back = addChatBack(BackHandler, () => chatBack.current);
+    return () => back.remove();
+  }, [isFocused]);
+  useEffect(() => {
+    if (!isFocused || !runTask) return;
     const back = BackHandler.addEventListener('hardwareBackPress', () => { closeRun(); return true; });
     return () => back.remove();
-  }, [runTask, closeRun]);
+  }, [isFocused, runTask, closeRun]);
   // The title row's trailing button: on Single Chat it pulls up every Task of the page; on a Bot's page it is an `ⓘ`
   // button that opens that Bot's settings sheet (which also embeds its All Tasks). A task row opens its run sheet over
   // either sheet, and Back closes the run sheet first before returning to the sheet underneath.
@@ -889,18 +898,18 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const allTasksOpen = tasksButton && !isBotPage && allTasksFor === props.draftSessionId;
   const closeAllTasks = useCallback(() => setAllTasksFor(null), []);
   useEffect(() => {
-    if (!allTasksOpen) return;
+    if (!isFocused || !allTasksOpen) return;
     const back = BackHandler.addEventListener('hardwareBackPress', () => { closeAllTasks(); return true; });
     return () => back.remove();
-  }, [allTasksOpen, closeAllTasks]);
+  }, [isFocused, allTasksOpen, closeAllTasks]);
   const [botSettingsFor, setBotSettingsFor] = useState<string | null>(null);
   const botSettingsOpen = tasksButton && isBotPage && botSettingsFor === props.draftSessionId;
   const closeBotSettings = useCallback(() => setBotSettingsFor(null), []);
   useEffect(() => {
-    if (!botSettingsOpen) return;
+    if (!isFocused || !botSettingsOpen) return;
     const back = BackHandler.addEventListener('hardwareBackPress', () => { closeBotSettings(); return true; });
     return () => back.remove();
-  }, [botSettingsOpen, closeBotSettings]);
+  }, [isFocused, botSettingsOpen, closeBotSettings]);
   // Proposals show on the page of the conversation they would wake; TAKU's own page gathers them all.
   const proposals = useMemo(() => live.active ? [] : proposalsFor(proactive.board.views, {threadId: sessionId, main: isMainChat}),
     [live.active, proactive.board.views, sessionId, isMainChat]);
@@ -988,10 +997,10 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const outboundSheetOpen = outboundSheet !== null && outboundSheet.threadId === props.draftSessionId;
   const closeOutboundSheet = useCallback(() => setOutboundSheet(null), []);
   useEffect(() => {
-    if (!outboundSheetOpen) return;
+    if (!isFocused || !outboundSheetOpen) return;
     const back = BackHandler.addEventListener('hardwareBackPress', () => { closeOutboundSheet(); return true; });
     return () => back.remove();
-  }, [outboundSheetOpen, closeOutboundSheet]);
+  }, [isFocused, outboundSheetOpen, closeOutboundSheet]);
   const [pendingJump, setPendingJump] = useState<{conversationId: string; dispatch: OutboundDispatch; requestedAt: number} | null>(null);
   const [highlightedBlockId, setHighlightedBlockId] = useState<string | null>(null);
   const jumpScrollTargetRef = useRef<number | null>(null);
@@ -1189,17 +1198,17 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     input.current?.focus();
   };
   useEffect(() => {
-    if (!dictating) return;
+    if (!isFocused || !dictating) return;
     const back = BackHandler.addEventListener('hardwareBackPress', () => { cancelDictation(); return true; });
     return () => back.remove();
-  }, [dictating, cancelDictation]);
+  }, [isFocused, dictating, cancelDictation]);
   useEffect(() => {
-    if (!live.active) return;
+    if (!isFocused || !live.active) return;
     const back = BackHandler.addEventListener('hardwareBackPress', () => { live.stop(); return true; });
     return () => back.remove();
-  }, [live]);
+  }, [isFocused, live]);
   useEffect(() => {
-    if (!attachMenu && !mentionKey) return;
+    if (!isFocused || (!attachMenu && !mentionKey)) return;
     const back = BackHandler.addEventListener('hardwareBackPress', () => {
       if (attachMenu) setAttachMenu(null);
       else if (mentionKey && mentionKey !== dismissedMention) setDismissedMention(mentionKey);
@@ -1207,7 +1216,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       return true;
     });
     return () => back.remove();
-  }, [attachMenu, mentionKey, dismissedMention]);
+  }, [isFocused, attachMenu, mentionKey, dismissedMention]);
   const [replyMenu, setReplyMenu] = useState<ReplyMenuTarget | null>(null);
   // Long press on a message or a reply (a generated card among them): Quote / Copy / Select.
   const openItemMenu = (item: Omit<ReplyMenuTarget, 'x' | 'y' | 'width' | 'height' | 'threadId'>, view: ViewHandle) => {
@@ -1233,14 +1242,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     requestAnimationFrame(() => input.current?.focus());
   };
   const closeReplyMenu = useCallback(() => setReplyMenu(null), []);
-  // Back (edge swipe, Back key): open overlays close themselves first, the chat goes to the
-  // conversation list, and only the list leaves the app (chatBack.ts).
-  const chatBack = useRef<ChatBackControls>({listOpen: false, openList: () => {}, leave: () => {}});
   useLayoutEffect(() => { chatBack.current = {listOpen: Boolean(layer), openList: openSidebar, leave: props.onClose}; });
-  useEffect(() => {
-    const back = addChatBack(BackHandler, () => chatBack.current);
-    return () => back.remove();
-  }, []);
   // Figma 1-2 / 1-3: with an `@` open or a plugin attached, the composer stacks its entry row over its actions.
   const panelTarget = props.panelTarget ?? null;
   const panelTitle = usePanelTitle(panelTarget?.panelId);

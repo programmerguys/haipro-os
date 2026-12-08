@@ -270,6 +270,11 @@ export function useAgentController() {
   const select = useCallback(async (id: string, preserveConversationKey = false) => {
     if (!mounted.current) return;
     if (panelTarget.current && panelTarget.current.originThreadId !== id) assignPanelTarget(null);
+    if (Boolean(id) && id === selectedRef.current && sessionRef.current?.id === id && draftReady.current && !draftFailed.current && !panelTarget.current) {
+      setError('');
+      setRefreshRevision(value => value + 1);
+      return;
+    }
     const ticket = ++generation.current;
     const slot = composer(id);
     draftReady.current = false; draftFailed.current = false; setDraftAvailable(false); setRestoring(true); setPendingSubmission(null);
@@ -454,7 +459,13 @@ export function useAgentController() {
         return;
       }
       launchFailure.current = null;
+      const sameLoadedThread = Boolean(id) && id === selectedRef.current && sessionRef.current?.id === id && draftReady.current && !draftFailed.current;
       assignPanelTarget(target);
+      if (sameLoadedThread && !target) {
+        setError('');
+        setRefreshRevision(value => value + 1);
+        return;
+      }
       if (actionRunning.current) pendingOpen.current = id;
       else void select(id).catch(e => { if (mounted.current && selectedRef.current === id) setError(messageRef.current(e)); });
     });

@@ -109,3 +109,30 @@ test('only the conversation screen handles its bottom Back step', async () => {
   const screen = await readFile(new URL('../components/AgentChatScreen.tsx', import.meta.url), 'utf8');
   assert.match(screen, /addChatBack\(BackHandler, \(\) => chatBack\.current\)/);
 });
+
+test('AgentLayout keeps the chat alive in a Stack and prefers dismissAll/back over replace', async () => {
+  const {readFile} = await import('node:fs/promises');
+  const layout = await readFile(new URL('../app/_layout.tsx', import.meta.url), 'utf8');
+  assert.match(layout, /<Stack\s+screenOptions=\{\{headerShown:\s*false\}\}\s*\/>/);
+  assert.doesNotMatch(layout, /<Slot\b/);
+  assert.match(layout, /router\.canDismiss\(\)/);
+  assert.match(layout, /router\.dismissAll\(\)/);
+  assert.match(layout, /router\.canGoBack\(\)/);
+  assert.match(layout, /router\.back\(\)/);
+});
+
+test('AgentChatScreen guards hardware Back listeners with useIsFocused and registers chatBack first', async () => {
+  const {readFile} = await import('node:fs/promises');
+  const screen = await readFile(new URL('../components/AgentChatScreen.tsx', import.meta.url), 'utf8');
+  assert.match(screen, /useIsFocused/);
+  assert.match(screen, /const isFocused = useIsFocused\(\)/);
+  // Every BackHandler effect in AgentChatScreen must be gated on isFocused so pushed sub-pages keep Back.
+  const backEffects = [...screen.matchAll(/useEffect\(\(\) => \{\s*([^\n]+)\n(?:(?!useEffect\()[\s\S])*?(?:addChatBack|BackHandler\.addEventListener)\(/g)];
+  assert.equal(backEffects.length, 8, `expected all 8 BackHandler effects, found ${backEffects.length}`);
+  for (const [, guard] of backEffects) {
+    assert.match(guard, /!isFocused/, `BackHandler effect missing isFocused guard: ${guard}`);
+  }
+  const chatBackAt = screen.indexOf('addChatBack(BackHandler, () => chatBack.current)');
+  const firstOverlayBackAt = screen.indexOf("BackHandler.addEventListener('hardwareBackPress'");
+  assert.ok(chatBackAt > 0 && firstOverlayBackAt > chatBackAt, 'addChatBack must register before overlay listeners');
+});
