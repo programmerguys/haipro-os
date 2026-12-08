@@ -79,7 +79,7 @@ function* walk(node) {
 }
 const sidebar = props => ChatSidebar({language: 'zh', threads: [], threadId: 'main', primaryThreadId: 'main', isMainChat: true,
   insets: {top: 0, bottom: 0}, imeBottom: 0,
-  actions: {openThread() {}, openMainChat() {}, newChat() {}, openSettings() {}, openPanels() {}, openPlugins() {}, close() {}}, ...props});
+  actions: {openThread() {}, openMainChat() {}, newChat() {}, openSettings() {}, openPanels() {}, openPlugins() {}, openScreens() {}, close() {}}, ...props});
 const botFace = tree => [...walk(tree)].find(n => n.type === 'TakuBotAvatar');
 const byType = (tree, type) => [...walk(tree)].filter(n => n.type === type);
 

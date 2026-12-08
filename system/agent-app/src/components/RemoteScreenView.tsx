@@ -4,7 +4,7 @@ import type {GestureResponderEvent, LayoutChangeEvent} from 'react-native';
 import type {Language} from '../i18n';
 import type {WorkspaceText} from '../i18n/workspaces';
 import {
-  AFTER_ACTION_MS, AUTO_REFRESH_MS, TAP_SLOP, dragToScroll, normalizedPoint, parseFrame, problemFor,
+  AFTER_ACTION_MS, AUTO_REFRESH_MS, TAP_SLOP, dragToScroll, hasRemoteScreens, normalizedPoint, parseFrame, problemFor, switcherScreens,
   type ScreenEntry, type ScreenFrame,
 } from '../model/screens';
 import {AgentGatewayError, callAgent} from '../native/agent';
@@ -198,36 +198,57 @@ export function RemoteScreenView({screen, language, palette, dark, refreshToken,
 }
 
 /**
- * The screen switcher: one quiet capsule per screen, the phone's background screen first. It appears only when a
- * Mac is configured, so a phone-only setup keeps the page exactly as it was.
+ * The screen switcher: one quiet capsule per screen, the phone's background screen first. When no remote computer
+ * has enabled its screen yet, keeps the phone capsule visible and shows a lightweight computer-screen status hint
+ * with a quick refresh action; once a remote node appears, one tap switches directly to it.
  */
-export function ScreenSwitcher({screens, selected, onSelect, palette, dark, chinese, t}: {
-  screens: ScreenEntry[]; selected: string; onSelect: (target: string) => void; palette: ScreenPalette; dark: boolean; chinese: boolean; t: WorkspaceText;
+export function ScreenSwitcher({screens, selected, onSelect, onRefresh, refreshing = false, palette, dark, chinese, t}: {
+  screens: ScreenEntry[]; selected: string; onSelect: (target: string) => void;
+  onRefresh?: () => void; refreshing?: boolean;
+  palette: ScreenPalette; dark: boolean; chinese: boolean; t: WorkspaceText;
 }) {
   // The selected capsule is always the lighter of the two page tones, its track the darker one, in both appearances.
   const track = dark ? palette.surface : palette.control, raised = dark ? palette.control : palette.surface;
-  return <ScrollView horizontal showsHorizontalScrollIndicator={false} accessibilityLabel={t('screens')}>
-    <View accessibilityRole="tablist" style={[styles.switcher, {backgroundColor: track}]}>
-      {screens.map(screen => {
-        const active = screen.target === selected;
-        const label = screen.kind === 'local' ? t('phoneScreen') : screen.label;
-        return <Pressable key={screen.target} accessibilityRole="tab" accessibilityState={{selected: active}}
-          accessibilityLabel={screen.kind === 'remote' && !screen.online ? `${label} · ${t('remoteOffline')}` : label}
-          onPress={() => onSelect(screen.target)}
-          style={({pressed}) => [styles.segment, active && {backgroundColor: raised}, pressed && !active && {opacity: 0.6}]}>
-          {screen.kind === 'remote' && <View style={[styles.segmentDot, {backgroundColor: screen.online ? colors.successDot : palette.secondary}]}/>}
-          <Text numberOfLines={1} style={[typography(active ? 'label' : 'body', chinese), styles.segmentText, {color: active ? palette.ink : palette.secondary}]}>{label}</Text>
-        </Pressable>;
-      })}
-    </View>
-  </ScrollView>;
+  const items = switcherScreens(screens);
+  const remotePresent = hasRemoteScreens(items);
+  return <View style={styles.switcherWrap}>
+    <ScrollView horizontal showsHorizontalScrollIndicator={false} accessibilityLabel={t('screens')}>
+      <View accessibilityRole="tablist" style={[styles.switcher, {backgroundColor: track}]}>
+        {items.map(screen => {
+          const active = screen.target === selected;
+          const label = screen.kind === 'local' ? t('phoneScreen') : screen.label;
+          return <Pressable key={screen.target} testID={`screen-tab-${screen.target}`} accessibilityRole="tab" accessibilityState={{selected: active}}
+            accessibilityLabel={screen.kind === 'remote' && !screen.online ? `${label} · ${t('remoteOffline')}` : label}
+            onPress={() => onSelect(screen.target)}
+            style={({pressed}) => [styles.segment, active && {backgroundColor: raised}, pressed && !active && {opacity: 0.6}]}>
+            {screen.kind === 'remote' && <View style={[styles.segmentDot, {backgroundColor: screen.online ? colors.successDot : palette.secondary}]}/>}
+            <Text numberOfLines={1} style={[typography(active ? 'label' : 'body', chinese), styles.segmentText, {color: active ? palette.ink : palette.secondary}]}>{label}</Text>
+          </Pressable>;
+        })}
+      </View>
+    </ScrollView>
+    {!remotePresent && <View testID="screens-remote-empty" style={[styles.remoteHintRow, {backgroundColor: palette.surface, borderColor: palette.border}]}>
+      <View style={[styles.dot, {backgroundColor: palette.secondary}]}/>
+      <Text style={[typography('caption', chinese), styles.flex, {color: palette.secondary}]}>
+        {`${t('computerScreen')} · ${refreshing ? t('checkingRemoteScreens') : t('noRemoteScreens')}`}
+      </Text>
+      {onRefresh && <Pressable testID="screens-remote-refresh" accessibilityRole="button" accessibilityLabel={t('refresh')}
+        accessibilityState={{disabled: refreshing}} disabled={refreshing} onPress={onRefresh}
+        style={({pressed}) => [styles.remoteRefresh, {backgroundColor: palette.control, opacity: refreshing ? 0.45 : pressed ? 0.65 : 1}]}>
+        <Text style={[typography('caption', chinese), {color: palette.ink}]}>{t('refresh')}</Text>
+      </Pressable>}
+    </View>}
+  </View>;
 }
 
 const styles = StyleSheet.create({
+  switcherWrap: {gap: 8},
   switcher: {flexDirection: 'row', alignSelf: 'flex-start', padding: 4, gap: 4, borderRadius: layout.touch / 2, minHeight: layout.touch},
   segment: {flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 40, paddingHorizontal: 16, borderRadius: 20, maxWidth: 200},
   segmentDot: {width: 6, height: 6, borderRadius: 3},
   segmentText: {flexShrink: 1},
+  remoteHintRow: {flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingVertical: 8, borderRadius: layout.buttonRadius, borderWidth: StyleSheet.hairlineWidth},
+  remoteRefresh: {minHeight: 30, paddingHorizontal: 12, borderRadius: 15, alignItems: 'center', justifyContent: 'center'},
   stack: {gap: layout.gap},
   canvas: {width: '100%', borderRadius: layout.radius, borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden', maxHeight: 560},
   placeholder: {position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, alignItems: 'center', justifyContent: 'center', gap: 10, padding: 20},

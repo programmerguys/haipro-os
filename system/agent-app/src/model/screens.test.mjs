@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  LOCAL_TARGET, containRect, dragToScroll, keepSelection, normalizedPoint, parseFrame, parseScreenList, problemFor, showsSwitcher,
+  LOCAL_TARGET, containRect, dragToScroll, hasRemoteScreens, keepSelection, normalizedPoint, parseFrame, parseScreenList, problemFor, showsSwitcher, switcherScreens,
 } from './screens.ts';
 import {workspaceText} from '../i18n/workspaces.ts';
 
@@ -28,10 +28,18 @@ test('screen list: phone first, malformed and duplicate rows dropped, unknown op
   assert.deepEqual(parseScreenList({screens: 'x'}), []);
 });
 
-test('the switcher appears only when a Mac is configured', () => {
-  assert.equal(showsSwitcher(parseScreenList(list)), true);
-  assert.equal(showsSwitcher(parseScreenList({screens: [list.screens[1]]})), false, 'Phone only: the page keeps its single-screen form');
-  assert.equal(showsSwitcher([]), false);
+test('the switcher stays visible even without remote computers, and puts the phone first', () => {
+  const all = parseScreenList(list);
+  const phoneOnly = parseScreenList({screens: [list.screens[1]]});
+  assert.equal(showsSwitcher(all), true);
+  assert.equal(showsSwitcher(phoneOnly), true, 'Phone only: switcher stays visible with empty remote guidance');
+  assert.equal(showsSwitcher([]), true);
+  assert.equal(hasRemoteScreens(all), true);
+  assert.equal(hasRemoteScreens(phoneOnly), false);
+  assert.equal(hasRemoteScreens([]), false);
+  assert.deepEqual(switcherScreens([]).map(s => s.target), [LOCAL_TARGET]);
+  assert.deepEqual(switcherScreens(all).map(s => s.target), [LOCAL_TARGET, 'remote:mac-mini', 'remote:macbook-air']);
+  assert.deepEqual(switcherScreens([all[1]]).map(s => s.target), [LOCAL_TARGET, 'remote:mac-mini']);
 });
 
 test('offline Mac degrades: listed with its error, selection survives, removal falls back to the phone', () => {
@@ -91,8 +99,11 @@ test('frames: only vouched JPEG/PNG base64 becomes an image', () => {
 test('workspace copy names the screens in both languages', () => {
   for (const language of ['zh', 'en']) {
     const t = workspaceText(language);
-    for (const key of ['phoneScreen', 'screens', 'remoteOffline', 'remotePermission', 'remoteNotEnabled', 'remoteFailed', 'typePlaceholder',
+    for (const key of ['phoneScreen', 'computerScreen', 'noRemoteScreens', 'checkingRemoteScreens', 'screens', 'remoteOffline', 'remotePermission', 'remoteNotEnabled', 'remoteFailed', 'typePlaceholder',
       'send', 'keyEnter', 'keyEscape', 'keyBackspace', 'refreshScreen', 'remoteHint', 'liveUpdating']) assert.ok(t(key).length > 0, `${language} ${key}`);
   }
   assert.equal(workspaceText('zh')('phoneScreen'), '手机后台屏');
+  assert.equal(workspaceText('zh')('computerScreen'), '电脑屏幕');
+  assert.equal(workspaceText('en')('computerScreen'), 'Computer screen');
+  assert.equal(workspaceText('zh')('noRemoteScreens'), '未发现已开启远程屏幕的电脑');
 });

@@ -30,6 +30,8 @@ test('chat, projects, trace and timestamp copy switch cleanly between en and zh 
   assert.equal(ctZh('liveReconnect'), '重新连接');
   assert.equal(ctZh('panels'), '面板');
   assert.equal(ctZh('plugins'), '插件');
+  assert.equal(ctEn('screens'), 'Screens');
+  assert.equal(ctZh('screens'), '屏幕');
   assert.equal(ctZh('searchPlaceholder'), '搜索…');
   assert.equal(ctZh('messageTaku'), '给 TAKU 发消息…');
   assert.equal(ctZh('replyInTask'), '在此任务中回复…');

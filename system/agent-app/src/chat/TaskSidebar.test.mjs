@@ -112,7 +112,7 @@ const run = (n, fields = {}) => parseDelegation({taskId: `dg_${String(n).padStar
 const runs = [run(5, {status: 'running', finishedAtMs: 0}), run(2, {nodeId: 'macbook-air', nodeLabel: 'MacBook Air'})];
 const roster = computerRoster(runs);
 const threads = [{id: 'main', title: 'TAKU', preview: '', updatedAt: B}, {id: 't1', title: 'Phone task', preview: 'hi', updatedAt: B + 3_000, activityAt: B + 3_000}];
-const actions = (log = []) => ({openThread: id => log.push(['thread', id]), openMainChat() {}, newChat() {}, openSettings() {}, openPanels() {}, openPlugins() {},
+const actions = (log = []) => ({openThread: id => log.push(['thread', id]), openMainChat() {}, newChat() {}, openSettings() {}, openPanels() {}, openPlugins() {}, openScreens() {},
   close() {}, openRemoteTask: id => log.push(['remote', id])});
 const sidebar = (props, fresh = true) => render(ChatSidebar, {language: 'zh', threads, threadId: 'main', primaryThreadId: 'main', isMainChat: true,
   insets: {top: 0, bottom: 0}, imeBottom: 0, actions: actions(), ...props}, fresh);
