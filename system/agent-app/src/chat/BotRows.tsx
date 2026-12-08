@@ -10,16 +10,18 @@
 import React, {useState} from 'react';
 import {Pressable, StyleSheet, Text, TextInput, View} from 'react-native';
 import {chatColors, chatMetrics, chatType, themedStyles} from './chatTheme';
-import {listTime} from './homeModel';
+import {listTime, type TakuHomeThread} from './homeModel';
 import {BOT_LOOKS, BotAvatar, type BotAccessory} from './BotAvatar';
+import {botRowPresentation} from './botRowState';
+import type {AvatarMood} from './avatarExpression';
 import {ChromeIcon} from './ChromeIcon';
 import {DeviceBadge} from './TaskGlyphs';
 import {TaskRowFrame, type RowEnd} from './TaskDevices';
 import {containsChinese} from '../theme';
-import {fill} from '../i18n/taskTrace';
 import {projectsTextFor, type ProjectsText} from '../i18n/projects';
 import {MAX_CWD, MAX_PROJECT_NAME, PROJECT_ICONS, type ProjectDraft, type ProjectIcon, type ProjectSummary} from '../model/projects';
 import type {Computer} from '../model/computers';
+import type {TaskState} from '../model/taskStatus';
 
 type Language = 'en' | 'zh';
 
@@ -33,20 +35,28 @@ const LOOK_NAMES: Record<BotAccessory, keyof ProjectsText> = {
 /** A look's spoken name: "Glasses". */
 export const lookName = (icon: ProjectIcon, t: ProjectsText): string => String(t[LOOK_NAMES[BOT_LOOKS[icon].accessory]]);
 
-/** The first line of who a Bot is, short enough for the row's second line. */
-const personaLine = (prompt?: string): string => (prompt ?? '').split('\n').map(line => line.trim()).find(Boolean) ?? '';
-
-/** One Bot: its face, its name, a dot while it works (or when it was last active), and its latest news or who it is. */
-export function BotRow({project, language, now, current, onPress}: {project: ProjectSummary; language: Language; now: number; current: boolean; onPress: () => void}) {
-  const t = projectsTextFor(language);
-  const running = project.runningTaskCount;
-  const end: RowEnd | null = running > 0 ? {kind: 'dot', color: chatColors.statusProgress, spoken: fill(t.running, {count: running})}
-    : project.updatedAtMs ? {kind: 'time', text: listTime(project.updatedAtMs, now, language)} : null;
-  const summary = project.latestSummary || personaLine(project.systemPrompt) || (project.local ? t.localOnly : project.defaultCwd ?? '');
-  const endText = end?.kind === 'dot' ? end.spoken : end?.kind === 'time' ? end.text : '';
-  return <TaskRowFrame testID={`bot-${project.id}`} title={project.name} end={end} meta={summary} current={current}
-    leading={<BotAvatar icon={project.icon} size={40}/>}
-    label={[project.name, endText, summary].filter(Boolean).join(', ')} onPress={onPress}/>;
+/**
+ * One Bot: its animated face (idle bean eyes at rest, unified live expression while working),
+ * its name, and a single-line subtitle that shows what it is doing right now while active or its
+ * latest message when idle (never a file path).
+ */
+export function BotRow({project, thread, taskState, liveMood, language, now, current, onPress}: {
+  project: ProjectSummary; thread?: TakuHomeThread; taskState?: TaskState; liveMood?: AvatarMood | null;
+  language: Language; now: number; current: boolean; onPress: () => void;
+}) {
+  const presentation = botRowPresentation({project, thread, taskState, liveMood, language});
+  const end: RowEnd | null = !presentation.working && presentation.timestampMs
+    ? {kind: 'time', text: listTime(presentation.timestampMs, now, language)}
+    : null;
+  const metaColor = presentation.subtitleTone === 'active'
+    ? chatColors.statusProgress
+    : presentation.subtitleTone === 'empty'
+      ? chatColors.textPlaceholder
+      : undefined;
+  const endText = end?.kind === 'time' ? end.text : '';
+  return <TaskRowFrame testID={`bot-${project.id}`} title={project.name} end={end} meta={presentation.subtitle} metaColor={metaColor}
+    current={current} leading={<BotAvatar icon={project.icon} size={40} mood={presentation.mood}/>}
+    label={[project.name, endText, presentation.subtitle].filter(Boolean).join(', ')} onPress={onPress}/>;
 }
 
 /** The `+` form: name, face and who it is; a computer and working folder folded away for the Bots that need them. */

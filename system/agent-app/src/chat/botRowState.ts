@@ -1,0 +1,160 @@
+/**
+ * Pure presentation logic for one Bot row in the sidebar (chat/BotRows + chat/BotAvatar).
+ *
+ * Rules:
+ * - Never render file paths (`defaultCwd`) in the Bot row subtitle.
+ * - While the Bot is actively working (thinking / streaming / running tools / delegated work),
+ *   the subtitle shows concise human-readable live status and the avatar takes the matching animated expression.
+ * - When the Bot is idle / done, the subtitle shows the latest message preview from its conversation
+ *   (or a quiet empty-state line when there are no messages yet), and the avatar stays quietly idle.
+ */
+import type {Language} from '../i18n/index.ts';
+import {projectsTextFor, type ProjectsText} from '../i18n/projects.ts';
+import type {ProjectSummary} from '../model/projects.ts';
+import type {TaskState, TaskStep} from '../model/taskStatus.ts';
+import {AVATAR_EXPRESSIONS, namedToolMood, type AvatarExpression, type AvatarMood} from './avatarExpression.ts';
+import type {TakuHomeThread} from './homeModel.ts';
+
+/** Unified Bot avatar moods: all 12 Taku expressions plus friendly activity aliases. */
+export type BotAvatarMood = AvatarExpression | 'working' | 'browsing' | 'error';
+
+export type BotSubtitleTone = 'active' | 'message' | 'empty';
+
+export interface BotRowPresentation {
+  working: boolean;
+  mood: AvatarExpression;
+  subtitle: string;
+  subtitleTone: BotSubtitleTone;
+  timestampMs: number;
+}
+
+const KNOWN_EXPRESSIONS: ReadonlySet<string> = new Set(AVATAR_EXPRESSIONS);
+const RESTING_EXPRESSIONS: ReadonlySet<AvatarExpression> = new Set(['idle', 'happy', 'confused']);
+const BROWSER_HINT = /browser|browse|surf|playwright|puppeteer|chrome|safari|webview/i;
+
+/** Maps any BotAvatarMood or broker `activeActivity` token into one of the 12 unified AvatarExpressions. */
+export function botAvatarExpression(mood?: BotAvatarMood | string | null): AvatarExpression {
+  if (!mood) return 'idle';
+  const normalized = mood.trim().toLowerCase();
+  if (normalized === 'working') return 'running';
+  if (normalized === 'browsing') return 'searching';
+  if (normalized === 'error' || normalized === 'failed') return 'confused';
+  if (KNOWN_EXPRESSIONS.has(normalized)) return normalized as AvatarExpression;
+  return 'idle';
+}
+
+function activityLabel(activity: string, t: ProjectsText): string {
+  switch (activity.trim().toLowerCase()) {
+    case 'thinking': return t.activityThinking;
+    case 'reading': return t.activityReading;
+    case 'writing': return t.activityWriting;
+    case 'browsing': return t.activityBrowsing;
+    case 'searching': return t.activitySearching;
+    case 'computer': return t.activityComputer;
+    case 'phone': return t.activityPhone;
+    case 'recalling': return t.activityRecalling;
+    case 'running': return t.activityRunning;
+    case 'noticing': return t.activityNoticing;
+    case 'needsyou': return t.activityNeedsYou;
+    case 'working': return t.activityWorking;
+    default: return t.activityThinking;
+  }
+}
+
+function stepMoodAndLabel(step: TaskStep, t: ProjectsText): {mood: AvatarExpression; subtitle: string} {
+  const joined = `${step.tool} ${step.server} ${step.namespace}`.trim();
+  const title = step.title.trim();
+  if (step.type === 'reasoning') return {mood: 'thinking', subtitle: title || t.activityThinking};
+  if (step.type === 'agentMessage') return {mood: 'thinking', subtitle: title || t.activityThinking};
+  if (step.type === 'webSearch') return {mood: 'searching', subtitle: title || t.activitySearching};
+  if (step.type === 'fileChange') return {mood: 'writing', subtitle: title || t.activityWriting};
+  if (step.type === 'collabAgentToolCall' || step.type === 'collabToolCall') return {mood: 'computer', subtitle: title || t.activityComputer};
+  if (step.type === 'commandExecution') return {mood: 'running', subtitle: title || t.activityRunning};
+  if (BROWSER_HINT.test(joined)) return {mood: 'searching', subtitle: title || t.activityBrowsing};
+  const inferred = namedToolMood(joined || step.type);
+  const key = inferred.expression === 'searching' && BROWSER_HINT.test(joined) ? 'browsing' : inferred.expression;
+  return {mood: inferred.expression, subtitle: title || activityLabel(key, t)};
+}
+
+function liveMoodLabel(mood: AvatarMood, language: Language, t: ProjectsText): string {
+  if (mood.subject) {
+    if (mood.line === 'read') return language === 'zh' ? `正在查看 ${mood.subject}…` : `Reading ${mood.subject}…`;
+    if (mood.line === 'write') return language === 'zh' ? `正在编辑 ${mood.subject}…` : `Editing ${mood.subject}…`;
+  }
+  return activityLabel(mood.expression, t);
+}
+
+function threadLatestMessage(thread?: TakuHomeThread): string {
+  if (!thread) return '';
+  const reply = (thread.lastReplyText ?? '').trim();
+  if (reply) return reply;
+  const user = (thread.lastUserText ?? '').trim();
+  if (user) return user;
+  return (thread.preview ?? '').trim();
+}
+
+/**
+ * Computes the Bot row's live vs. idle state, animated avatar expression, and subtitle text.
+ * Guarantees that `project.defaultCwd` is never used as the subtitle.
+ */
+export function botRowPresentation({project, thread, taskState, liveMood, language}: {
+  project: ProjectSummary;
+  thread?: TakuHomeThread;
+  taskState?: TaskState;
+  liveMood?: AvatarMood | null;
+  language: Language;
+}): BotRowPresentation {
+  const t = projectsTextFor(language);
+  const liveWorking = !!liveMood && !RESTING_EXPRESSIONS.has(liveMood.expression);
+  const stateWorking = taskState?.status === 'inProgress' || taskState?.status === 'needsYou';
+  const brokerActivity = (project.activeActivity ?? '').trim().toLowerCase();
+  const brokerWorking = project.runningTaskCount > 0 || (!!brokerActivity && brokerActivity !== 'idle' && brokerActivity !== 'error');
+  const working = liveWorking || stateWorking || brokerWorking || !!thread?.working;
+
+  if (working) {
+    if (taskState?.status === 'needsYou') {
+      return {working: true, mood: 'noticing', subtitle: t.activityNeedsYou, subtitleTone: 'active', timestampMs: 0};
+    }
+    if (liveWorking && liveMood) {
+      return {working: true, mood: liveMood.expression, subtitle: liveMoodLabel(liveMood, language, t), subtitleTone: 'active', timestampMs: 0};
+    }
+    if (taskState?.step) {
+      const resolved = stepMoodAndLabel(taskState.step, t);
+      return {working: true, mood: resolved.mood, subtitle: resolved.subtitle, subtitleTone: 'active', timestampMs: 0};
+    }
+    if (brokerActivity && brokerActivity !== 'idle' && brokerActivity !== 'error') {
+      return {
+        working: true,
+        mood: botAvatarExpression(brokerActivity),
+        subtitle: (project.activeStatusText ?? '').trim() || activityLabel(brokerActivity, t),
+        subtitleTone: 'active',
+        timestampMs: 0,
+      };
+    }
+    return {
+      working: true,
+      mood: 'thinking',
+      subtitle: (project.activeStatusText ?? '').trim() || t.activityThinking,
+      subtitleTone: 'active',
+      timestampMs: 0,
+    };
+  }
+
+  const mood: AvatarExpression = brokerActivity === 'error' || taskState?.status === 'failed'
+    ? 'confused'
+    : 'idle';
+
+  const brokerMsg = (project.lastMessagePreview ?? '').trim();
+  const threadMsg = threadLatestMessage(thread);
+  const brokerAt = project.lastMessageAt ?? 0;
+  const threadAt = thread?.activityAt ?? thread?.updatedAt ?? 0;
+  const latestMessage = (threadMsg && (!brokerMsg || (threadAt > brokerAt && brokerAt > 0)))
+    ? threadMsg
+    : (brokerMsg || threadMsg || (project.latestSummary ?? '').trim());
+
+  const timestampMs = Math.max(brokerAt, threadAt, project.updatedAtMs);
+  if (latestMessage) {
+    return {working: false, mood, subtitle: latestMessage, subtitleTone: 'message', timestampMs};
+  }
+  return {working: false, mood, subtitle: t.noMessages, subtitleTone: 'empty', timestampMs};
+}

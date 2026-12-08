@@ -29,6 +29,10 @@ const mocks = new Map([
   ['react-native', moduleUrl(`
     export const View = 'View', Text = 'Text', Pressable = 'Pressable', FlatList = 'FlatList', TextInput = 'TextInput', ScrollView = 'ScrollView';
     export const StyleSheet = {create: value => value, hairlineWidth: 1, absoluteFill: {}};
+    class Value { constructor(v) { this.v = v; } setValue(v) { this.v = v; } interpolate() { return 0; } }
+    const run = {start() {}, stop() {}};
+    export const Animated = {Value, View: 'Animated.View', timing: () => run, spring: () => run, parallel: () => run, delay: () => run, loop: () => run, sequence: () => run, add: () => new Value(0), multiply: () => new Value(0)};
+    export const Easing = {bezier: () => t => t, inOut: f => f, in: f => f, out: f => f, sin: t => t, quad: t => t, linear: t => t, bounce: t => t};
     export const BackHandler = {addEventListener: () => ({remove() {}})};
     export const Keyboard = {dismiss() {}};
     export const Platform = {OS: 'android', select: v => v.android ?? v.default};
@@ -42,6 +46,7 @@ const mocks = new Map([
   ['./AvatarBubble', moduleUrl(`export const AVATAR_BUBBLE_HEIGHT = 28; export const AvatarLineCapsule = 'AvatarLineCapsule';`)],
   ['./TaskStrip', moduleUrl(`export const taskStatusLabel = (status) => ({text: status, color: '#000'});`)],
   ['./DelegationCard', stub(['PulseDot', 'OutcomeGlyph'])],
+  ['./useMotionAllowed', moduleUrl(`export const useMotionAllowed = () => false;`)],
 ]);
 const root = new URL('../', import.meta.url).href;
 registerHooks({

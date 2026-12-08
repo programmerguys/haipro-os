@@ -36,6 +36,7 @@ public final class HaiproProjectsTest {
         storeOnDisk();
         routing();
         contextInjection();
+        conversationSummaryFields();
         System.out.println("HaiproProjectsTest: " + checks + " checks passed");
     }
 
@@ -441,5 +442,50 @@ public final class HaiproProjectsTest {
         check(!T3EngineManager.contextDigestOf(personal, block).equals(T3EngineManager.contextDigestOf(personal, null))
                 && !T3EngineManager.contextDigestOf(null, block).isEmpty() && T3EngineManager.contextDigestOf(null, null).isEmpty(),
                 "a project block changes the digest, so a filled-in binding is sent once");
+    }
+
+    /** projects/list includes lastMessagePreview, lastMessageAt, activeActivity and activeStatusText from the Bot's conversation. */
+    static void conversationSummaryFields() throws Exception {
+        File dir = Files.createTempDirectory("haipro-proj-summary").toFile();
+        File views = new File(dir, "views");
+        views.mkdirs();
+        long[] now = {1_800_000_000_000L};
+        SessionDirectory sessions = new SessionDirectory(views, null);
+        ProjectSupervisorStore store = new ProjectSupervisorStore(new HaiproStateFile(dir, "supervisors", ProjectSupervisorStore.VERSION), () -> now[0]);
+        List<String> ids = List.of("aaaaaaaa-0000-4000-8000-000000000001", "aaaaaaaa-0000-4000-8000-000000000002");
+        int[] idx = {0};
+        store.conversations = title -> ids.get(idx[0]++);
+        store.mainThread = () -> MAIN;
+        store.localTasks = sessions::localTasks;
+        store.conversationSummaries = sessions::conversationSummary;
+
+        // Idle bot with a completed conversation: lastMessagePreview + lastMessageAt, no activeActivity.
+        String idleConv = ids.get(0);
+        Files.writeString(new File(views, idleConv + ".json").toPath(), new JSONObject().put("turns", new JSONArray()
+                .put(new JSONObject().put("id", "t1").put("status", "completed").put("startedAt", now[0] - 5000).put("completedAt", now[0] - 2000)
+                        .put("items", new JSONArray()
+                                .put(new JSONObject().put("type", "userMessage").put("content", new JSONArray().put(new JSONObject().put("type", "text").put("text", "发版准备好了吗？"))))
+                                .put(new JSONObject().put("type", "agentMessage").put("text", "已经打包完成，等你确认发布。"))))).toString());
+        // Active bot currently browsing the web: activeActivity = browsing, runningTaskCount = 1.
+        String busyConv = ids.get(1);
+        Files.writeString(new File(views, busyConv + ".json").toPath(), new JSONObject().put("turns", new JSONArray()
+                .put(new JSONObject().put("id", "t2").put("status", "inProgress").put("startedAt", now[0] - 1000)
+                        .put("items", new JSONArray()
+                                .put(new JSONObject().put("type", "userMessage").put("content", new JSONArray().put(new JSONObject().put("type", "text").put("text", "查一下最新文档"))))
+                                .put(new JSONObject().put("type", "webSearch").put("query", "docs"))))).toString());
+
+        JSONObject idleProj = store.create(new JSONObject().put("name", "IdleBot").put("defaultCwd", "/Users/haipro/workspace/demo"));
+        now[0] += 1000;
+        JSONObject busyProj = store.create(new JSONObject().put("name", "BusyBot"));
+        JSONArray listed = store.list();
+        JSONObject listedBusy = listed.getJSONObject(0);
+        JSONObject listedIdle = listed.getJSONObject(1);
+        check(listedBusy.getString("id").equals(busyProj.getString("id")), "busy bot listed first");
+        check(listedBusy.getInt("runningTaskCount") == 1 && "browsing".equals(listedBusy.optString("activeActivity"))
+                && "查一下最新文档".equals(listedBusy.optString("lastMessagePreview")), "busy bot carries activeActivity=browsing: " + listedBusy);
+        check(listedIdle.getString("id").equals(idleProj.getString("id")), "idle bot listed second");
+        check(listedIdle.getInt("runningTaskCount") == 0 && !listedIdle.has("activeActivity")
+                && "已经打包完成，等你确认发布。".equals(listedIdle.optString("lastMessagePreview"))
+                && listedIdle.optLong("lastMessageAt") > 0, "idle bot carries lastMessagePreview and no activeActivity: " + listedIdle);
     }
 }

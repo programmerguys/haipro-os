@@ -615,8 +615,18 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   // it shows (R02: a TAKU turn that ended under the open sidebar kept the working badge until the sidebar was opened again).
   const mainId = sidebarOpen && !isMainChat ? mainThread?.id ?? '' : '';
   const followMain = !!mainId;
-  const followedTasks = useMemo(() => [...(mainId ? [mainId] : []),
-    ...(isMainChat ? stripThreads.slice(0, STRIP_TASKS).map(thread => thread.id) : [])], [stripThreads, isMainChat, mainId]);
+  const followedTasks = useMemo(() => {
+    const ids = new Set<string>();
+    if (mainId) ids.add(mainId);
+    if (isMainChat) for (const thread of stripThreads.slice(0, STRIP_TASKS)) ids.add(thread.id);
+    if (sidebarOpen) {
+      for (const project of projectsState.projects) {
+        if (project.conversationId) ids.add(project.conversationId);
+        if (ids.size >= STRIP_TASKS + 16) break;
+      }
+    }
+    return [...ids];
+  }, [stripThreads, isMainChat, mainId, sidebarOpen, projectsState.projects]);
   // Following starts once the open conversation has loaded, never during its restore.
   const tasks = useTaskStatuses(followedTasks, visible && (isMainChat || sidebarOpen) && !props.loading, props.session);
   // The Task strip shows on TAKU's page and on a project's: the computers' runs (a failed read leaves them out), the
@@ -666,6 +676,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const blocks = props.session?.blocks || [];
   // TAKU's face in the title row: what the open turn is doing, as one of Taku Bot's expressions and a first-person line.
   const avatarMood = useAvatarMood({running: isMainChat && !!props.session?.running, blocks});
+  // When viewing a Bot's conversation, track its live mood so its sidebar avatar + status line match right away.
+  const activeBotMood = useAvatarMood({running: !isMainChat && !!activeProject && !!props.session?.running, blocks});
   // The one face Taku Bot shows in the title row and in the sidebar alike: the live mood on TAKU, the
   // coarse state (working, an unread reply) where TAKU's turn is only known from the list.
   const takuMood = takuFace(mainBotState, isMainChat ? avatarMood : null);
@@ -1419,9 +1431,10 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     {layer?.kind === 'sidebar' && <Animated.View style={[StyleSheet.absoluteFill, {transform: [{translateX: drawer.interpolate({inputRange: [0, 1], outputRange: [-dimensions.width, 0]})}]}]}>
       {/* The original sidebar (title row, Taku Bot, Panels and Plugins, search) with the Projects in the Tasks' place. */}
       <ChatSidebar language={language} threads={props.threads} threadId={sessionId} primaryThreadId={resolvedPrimaryId} isMainChat={isMainChat}
-        mainState={mainBotState} mainMood={takuMood} mainLine={takuLine} historyError={props.historyError} insets={insets}
+        mainState={mainBotState} mainMood={takuMood} mainLine={takuLine} taskStates={tasks.board.states} historyError={props.historyError} insets={insets}
         imeBottom={keyboardVisible ? space.bottom : insets.bottom}
-        projects={{list: projectsState.projects, supported: projectsState.supported, computers: remoteTasks.roster, currentProjectId: activeProject?.id ?? ''}}
+        projects={{list: projectsState.projects, supported: projectsState.supported, computers: remoteTasks.roster, currentProjectId: activeProject?.id ?? '',
+          currentBotMood: activeProject ? activeBotMood : null}}
         actions={{
           // The chosen conversation starts loading at once and slides in with the sidebar's exit.
           openMainChat: () => { live.stop(); setPendingProject(''); setOpenedFromTaku(null); if (!isMainChat) selectMainChat(); closeSidebar(); },
