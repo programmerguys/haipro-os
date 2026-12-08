@@ -23,6 +23,7 @@ import {FIRST_RESPONSE_TIMEOUT_MS, type OptimisticSubmission} from '../model/opt
 import {WorkingDots} from '../chat/WorkingDots';
 import {gatewayLoad, onImeInsets, showKeyboard, type PanelTarget} from '../native/agent';
 import {useChatBackdrop} from '../chat/useChatBackdrop';
+import {BotBackdropTint} from '../chat/BotBackdropLayer';
 import {ReplyMenu, type ReplyMenuTarget} from './ReplyMenu';
 import {cardPanelActions, pinCardToPanels} from '../hooks/useGenUi';
 import {cardId} from '../model/genuiStore';
@@ -1174,6 +1175,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       onLayout={event => {if (!nativeIme) setMeasuredHostHeight(event.nativeEvent.layout.height);}}>
     <View style={StyleSheet.absoluteFill} pointerEvents={layer ? 'none' : 'box-none'} importantForAccessibility={layer ? 'no-hide-descendants' : 'auto'}>
     <Animated.View style={[StyleSheet.absoluteFill, {transform: [{translateX: drawer.interpolate({inputRange: [0, 1], outputRange: [0, dimensions.width]})}]}]} pointerEvents="box-none">
+    <BotBackdropTint bot={activeProject}/>
     {shouldShowLiveLight(live.active) && <VoiceEffect kind="light" target="live" level={liveLevel}
       style={liveLightStyle(dimensions.width)}/>}
     {/* The conversation runs under the title row and the composer; both edges blur and fade. Under
