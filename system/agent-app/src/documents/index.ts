@@ -1,5 +1,12 @@
-export {DocumentPreviewContext, DocumentPreviewProvider, useDocumentPreview} from './DocumentPreviewContext';
-export type {ArtifactOpenTarget, DocumentPreviewContextValue, DocumentPreviewProviderProps} from './DocumentPreviewContext';
+export {DocumentPreviewContext, DocumentPreviewProvider, DocumentTurnScope, useDocumentPreview} from './DocumentPreviewContext';
+export type {ArtifactOpenTarget, DocumentPreviewContextValue, DocumentPreviewProviderProps, DocumentTurnScopeProps} from './DocumentPreviewContext';
+export {
+  extractAbsolutePathsFromText,
+  inferActivityNodeId,
+  isLocalAndroidPath,
+  resolveBareFilenameFromActivity,
+} from './activityPathResolver';
+export type {ActivityStepLike, ResolvedActivityTarget} from './activityPathResolver';
 export {DocumentPreviewModal} from './DocumentPreviewModal';
 export type {DocumentPreviewModalProps} from './DocumentPreviewModal';
 export {ArtifactCard, ArtifactCardList} from './ArtifactCard';
@@ -46,6 +53,7 @@ export {
   fileNameOf,
   formatByteSize,
   formatLineRange,
+  isAbsoluteOrUriPath,
   isLineHighlighted,
   parseDocumentTarget,
   resolveDocumentPath,

@@ -90,7 +90,7 @@ import type {ComposerAttachment, ComposerPlugin, ComposerQuote, ComposerRecovery
 import type {PluginRepository} from '../plugins/contracts';
 import {attachmentPreviewUri} from '../native/composerPicker';
 import type {ComposerPickerKind} from '../native/composerPicker';
-import {DocumentPreviewProvider, type DocumentPreviewContextValue} from '../documents/DocumentPreviewContext';
+import {DocumentPreviewProvider, DocumentTurnScope, type DocumentPreviewContextValue} from '../documents/DocumentPreviewContext';
 import {ArtifactCardList} from '../documents/ArtifactCard';
 import {listArtifacts} from '../documents/documentClient';
 import {extractTurnArtifacts} from '../documents/turnArtifacts';
@@ -381,7 +381,7 @@ function ReplyMessage({block, language, renderMarkdown, renderCard, demand, onLo
         disabled={!canCopy || !onLongPressReply} onLongPress={() => { if (body.current) onLongPressReply?.(block, body.current); }}
         accessibilityActions={canCopy ? [{name: 'longpress', label: t('copy')}] : undefined}
         onAccessibilityAction={() => { if (body.current) onLongPressReply?.(block, body.current); }}>
-        {hasBody(block) && <MessageBody block={block} language={language} renderMarkdown={renderMarkdown} renderCard={renderCard} demand={demand}/>}
+        {hasBody(block) && <DocumentTurnScope activity={block.activity}><MessageBody block={block} language={language} renderMarkdown={renderMarkdown} renderCard={renderCard} demand={demand}/></DocumentTurnScope>}
         {!!responseError && <Label accessibilityLiveRegion="polite" role="meta" style={{color: colors.error}}>{responseError}</Label>}
       </Pressable>
       {hasOutbound && outboundDispatches && onOpenOutbound && <OutboundPaperplaneButton count={outboundDispatches.length}
@@ -1329,7 +1329,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     props.session?.nativeOnlyRequests || taskFailure || props.recovery.length ||
     (panelTarget && !running && !props.session?.queued && !pendingSubmission) || pendingSubmission,
   );
-  return <DocumentPreviewProvider language={language} defaultNodeId={activeProject?.defaultNodeId} defaultCwd={activeProject?.defaultCwd} controllerRef={documentPreviewRef}>
+  return <DocumentPreviewProvider language={language} defaultNodeId={activeProject?.defaultNodeId} defaultCwd={activeProject?.defaultCwd} defaultPaths={activeProject?.paths} controllerRef={documentPreviewRef}>
     <KeyboardAvoidingView style={styles.flex} behavior="padding" enabled={!nativeIme && keyboardVisible}
     onLayout={event => {if (nativeIme) setMeasuredHostHeight(event.nativeEvent.layout.height);}}>
     <StatusBar style={getChatAppearance() === 'dark' ? 'light' : 'dark'}/>

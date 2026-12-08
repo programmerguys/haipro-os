@@ -4,9 +4,10 @@
  * Free of React and React Native imports so it runs directly in Node tests.
  */
 import {classifyDocumentFormat, inferMimeType, type DocumentFormat} from './documentFormat.ts';
-import {fileNameOf, parseDocumentTarget, resolveDocumentPath} from './documentTarget.ts';
+import {fileNameOf, isAbsoluteOrUriPath, parseDocumentTarget, resolveDocumentPath} from './documentTarget.ts';
 
 export type DocumentErrorCode =
+  | 'INVALID_PATH'
   | 'NOT_FOUND'
   | 'TOO_LARGE'
   | 'SENSITIVE_BLOCKED'
@@ -48,6 +49,8 @@ export interface DocumentOpenRequest {
   base64?: string;
   /** Optional local URI (`file://` or `content://`) for direct preview / system handoff. */
   localUri?: string;
+  /** True when a bare filename could not be resolved to any absolute path; skips `files/read`. */
+  unresolved?: boolean;
 }
 
 export interface DocumentPayload {
@@ -130,6 +133,21 @@ export function classifyDocumentError(error: unknown): DocumentReadError {
   const message = error instanceof Error ? error.message : typeof obj.message === 'string' ? obj.message : String(error ?? '');
   const haystack = `${rawCode} ${message}`.toLowerCase();
 
+  if (
+    rawCode === 'INVALID_PATH' ||
+    rawCode === 'FILE_PATH_INVALID' ||
+    rawCode === 'PATH_REQUIRED' ||
+    rawCode === 'UNSUPPORTED_PARAMETER' ||
+    rawCode === 'FILE_NOT_REGULAR' ||
+    haystack.includes('invalid_path') ||
+    haystack.includes('file_path_invalid') ||
+    haystack.includes('path_required') ||
+    haystack.includes('invalid path') ||
+    haystack.includes('absolute') ||
+    haystack.includes('not a regular file')
+  ) {
+    return new DocumentReadError('INVALID_PATH', message || 'Invalid file path', rawCode || undefined);
+  }
   if (
     rawCode === 'NOT_FOUND' ||
     rawCode === 'ENOENT' ||
@@ -318,8 +336,16 @@ export async function readDocumentWithGateway(
     }
   }
 
+  if (request.unresolved) {
+    throw new DocumentReadError('INVALID_PATH', 'Filename only — no full path found to open.', 'INVALID_PATH');
+  }
+
   if (!resolvedPath) {
-    throw new DocumentReadError('NOT_FOUND', 'Missing file path');
+    throw new DocumentReadError('INVALID_PATH', 'Missing file path', 'PATH_REQUIRED');
+  }
+
+  if (!isAbsoluteOrUriPath(resolvedPath)) {
+    throw new DocumentReadError('INVALID_PATH', 'Filename only — no full path found to open.', 'INVALID_PATH');
   }
 
   try {

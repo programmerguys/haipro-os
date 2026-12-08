@@ -97,17 +97,25 @@ export function isLineHighlighted(lineNumber: number, start?: number, end?: numb
 }
 
 /**
+ * True when `path` is an absolute filesystem path (`/`), home-relative (`~/`), or URI (`scheme://`).
+ */
+export function isAbsoluteOrUriPath(path: string): boolean {
+  const trimmed = path.trim();
+  return (
+    trimmed.startsWith('/') ||
+    trimmed.startsWith('~/') ||
+    /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)
+  );
+}
+
+/**
  * Resolve a relative file path against an optional working directory (`defaultCwd`).
  * Leaves absolute paths (`/`), home-relative (`~/`), and URIs (`file://`, `content://`, `http://`) untouched.
  */
 export function resolveDocumentPath(path: string, defaultCwd?: string): string {
   const trimmed = path.trim();
   if (!trimmed) return '';
-  if (
-    trimmed.startsWith('/') ||
-    trimmed.startsWith('~/') ||
-    /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)
-  ) {
+  if (isAbsoluteOrUriPath(trimmed)) {
     return trimmed;
   }
   const cwd = defaultCwd?.trim().replace(/\/+$/, '');
