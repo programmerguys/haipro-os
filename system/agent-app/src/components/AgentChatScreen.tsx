@@ -50,6 +50,7 @@ import {useAvatarMood} from '../chat/AvatarBubble';
 import {projectsTextFor} from '../i18n/projects';
 import {TakuHeaderFace} from '../chat/TakuHeaderFace';
 import {AllTasksSheet, TaskListGlyph} from '../chat/AllTasksSheet';
+import {JumpHighlightRow, OutboundDispatchesSheet, OutboundPaperplaneButton} from '../chat/OutboundDispatchesSheet';
 import {avatarLanguage, avatarLineText, takuFace} from '../chat/avatarExpression';
 import {takuBotState} from '../chat/takuBotState';
 import {PanelContextChip, PanelEditPrompt, usePanelTitle} from '../chat/PanelEditing';
@@ -60,6 +61,7 @@ import {rowTimes, timeSeparators} from '../chat/chatTimestamp';
 import {projectsStore, useProjects, useProjectTasks} from '../hooks/useProjects';
 import {useTaskRun} from '../hooks/useTaskRun';
 import {activeStripTasks, projectConversations, STRIP_LIMIT, stripFromDelegation, stripTasks, type ProjectSummary, type StripTask} from '../model/projects';
+import {extractOutboundDispatches, findTargetMessage, type OutboundDispatch} from '../model/outboundDispatches';
 import {pendingSessions} from '../model/externalSessions';
 import {SentImage} from '../chat/SentImage';
 import {ProposalCard} from '../chat/ProposalCard';
@@ -334,7 +336,7 @@ function UserMessage({block, language, onLongPressReply}: {block: ChatMessageBlo
  * live while the turn runs and folded into one line above the answer once it ends ("Worked for 24s · 8 steps ▸",
  * chat/TaskTrace, after pingdotgg/t3code's work log), then the answer, delegation cards and end state.
  */
-function ReplyMessage({block, language, renderMarkdown, renderCard, demand, onLongPressReply}: {block: ChatMessageBlock; language: Language; renderMarkdown?: AgentChatScreenProps['renderMarkdown']; renderCard?: AgentChatScreenProps['renderCard']; demand: CardDemand; onLongPressReply?: (block: ChatMessageBlock, body: ViewHandle) => void}) {
+function ReplyMessage({block, language, renderMarkdown, renderCard, demand, onLongPressReply, outboundDispatches, onOpenOutbound}: {block: ChatMessageBlock; language: Language; renderMarkdown?: AgentChatScreenProps['renderMarkdown']; renderCard?: AgentChatScreenProps['renderCard']; demand: CardDemand; onLongPressReply?: (block: ChatMessageBlock, body: ViewHandle) => void; outboundDispatches?: readonly OutboundDispatch[]; onOpenOutbound?: (dispatches: readonly OutboundDispatch[]) => void}) {
   const t = textFor(language);
   const body = useRef<ViewHandle>(null);
   const {fontScale} = useWindowDimensions();
@@ -354,16 +356,26 @@ function ReplyMessage({block, language, renderMarkdown, renderCard, demand, onLo
   const showState = !responseError && (block.status === 'failed' || block.status === 'stopped');
   // Before the first step arrives the dots say the Task has started; after that the trace says what it does.
   const starting = !responseError && waiting && (block.responsePending ?? true);
+  const hasOutbound = Boolean(outboundDispatches && outboundDispatches.length > 0 && onOpenOutbound);
+  const hasReplyContent = hasBody(block) || !!responseError;
   return <View testID={`task-turn-${block.id}`} style={styles.assistant}>
     {traced && <TaskTrace block={block} language={language}/>}
     {starting && <WorkStatus text={t('working')}/>}
-    {(hasBody(block) || !!responseError) && <Pressable ref={body} testID={`reply-body-${block.id}`} style={{minHeight: 26 * fontScale}}
-      disabled={!canCopy || !onLongPressReply} onLongPress={() => { if (body.current) onLongPressReply?.(block, body.current); }}
-      accessibilityActions={canCopy ? [{name: 'longpress', label: t('copy')}] : undefined}
-      onAccessibilityAction={() => { if (body.current) onLongPressReply?.(block, body.current); }}>
-      {hasBody(block) && <MessageBody block={block} language={language} renderMarkdown={renderMarkdown} renderCard={renderCard} demand={demand}/>}
-      {!!responseError && <Label accessibilityLiveRegion="polite" role="meta" style={{color: colors.error}}>{responseError}</Label>}
-    </Pressable>}
+    {hasReplyContent && <View style={hasOutbound ? styles.replyBodyRow : undefined}>
+      <Pressable ref={body} testID={`reply-body-${block.id}`} style={[hasOutbound && styles.replyBodyShrink, {minHeight: 26 * fontScale}]}
+        disabled={!canCopy || !onLongPressReply} onLongPress={() => { if (body.current) onLongPressReply?.(block, body.current); }}
+        accessibilityActions={canCopy ? [{name: 'longpress', label: t('copy')}] : undefined}
+        onAccessibilityAction={() => { if (body.current) onLongPressReply?.(block, body.current); }}>
+        {hasBody(block) && <MessageBody block={block} language={language} renderMarkdown={renderMarkdown} renderCard={renderCard} demand={demand}/>}
+        {!!responseError && <Label accessibilityLiveRegion="polite" role="meta" style={{color: colors.error}}>{responseError}</Label>}
+      </Pressable>
+      {hasOutbound && outboundDispatches && onOpenOutbound && <OutboundPaperplaneButton count={outboundDispatches.length}
+        language={language} testID={`outbound-dispatches-btn-${block.id}`} onPress={() => onOpenOutbound(outboundDispatches)}/>}
+    </View>}
+    {!hasReplyContent && hasOutbound && outboundDispatches && onOpenOutbound && <View style={styles.replyBodyRow}>
+      <OutboundPaperplaneButton count={outboundDispatches.length} language={language}
+        testID={`outbound-dispatches-btn-${block.id}`} onPress={() => onOpenOutbound(outboundDispatches)}/>
+    </View>}
     <DelegationCards activity={block.activity} language={language}/>
     {showState && <View style={styles.stateRow}><Label role="meta" style={{color: block.status === 'failed' ? colors.error : colors.secondary}}>{t(block.status === 'stopped' ? (hasText || block.activity.length ? 'responseStopped' : 'requestStopped') : statusKey[block.status])}</Label></View>}
   </View>;
@@ -925,6 +937,86 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     setOpenedFromTaku(fromTaku ? {id, opens: externalOpens} : null);
     props.onSelectThread(id);
   };
+  // Outbound cross-session messages dispatched during an assistant turn: paperplane sheet + jump-and-highlight.
+  const [outboundSheet, setOutboundSheet] = useState<{threadId: string; dispatches: readonly OutboundDispatch[]} | null>(null);
+  const outboundSheetOpen = outboundSheet !== null && outboundSheet.threadId === props.draftSessionId;
+  const closeOutboundSheet = useCallback(() => setOutboundSheet(null), []);
+  useEffect(() => {
+    if (!outboundSheetOpen) return;
+    const back = BackHandler.addEventListener('hardwareBackPress', () => { closeOutboundSheet(); return true; });
+    return () => back.remove();
+  }, [outboundSheetOpen, closeOutboundSheet]);
+  const [pendingJump, setPendingJump] = useState<{conversationId: string; dispatch: OutboundDispatch; requestedAt: number} | null>(null);
+  const [highlightedBlockId, setHighlightedBlockId] = useState<string | null>(null);
+  const jumpScrollTargetRef = useRef<number | null>(null);
+  const outboundByBlock = useMemo(() => {
+    const map = new Map<string, readonly OutboundDispatch[]>();
+    for (const block of rows) {
+      if (block.role !== 'assistant' || !block.activity.length) continue;
+      const found = extractOutboundDispatches(block.activity, {
+        currentConversationId: sessionId || undefined,
+        currentProjectId: activeProject?.id || undefined,
+        projects: projectsState.projects,
+        threads: props.threads,
+        sentAtMs: block.completedAtMs || block.startedAtMs,
+      });
+      if (found.length > 0) map.set(block.id, found);
+    }
+    return map;
+  }, [rows, sessionId, activeProject?.id, projectsState.projects, props.threads]);
+  const openOutboundDispatches = useCallback((dispatches: readonly OutboundDispatch[]) => {
+    Keyboard.dismiss();
+    setOutboundSheet({threadId: props.draftSessionId, dispatches});
+  }, [props.draftSessionId]);
+  const handleSelectOutboundDispatch = (dispatch: OutboundDispatch) => {
+    setOutboundSheet(null);
+    setPendingJump({conversationId: dispatch.targetConversationId, dispatch, requestedAt: Date.now()});
+    if (dispatch.targetConversationId && dispatch.targetConversationId !== sessionId) {
+      setPendingProject('');
+      selectTaskThread(dispatch.targetConversationId, isMainChat);
+    }
+  };
+  useEffect(() => {
+    if (!pendingJump) return;
+    const expireTimer = setTimeout(() => {
+      setPendingJump(current => current === pendingJump ? null : current);
+    }, 5000);
+    return () => clearTimeout(expireTimer);
+  }, [pendingJump]);
+  const loadOlderRef = useRef(loadOlder);
+  useLayoutEffect(() => { loadOlderRef.current = loadOlder; });
+  useEffect(() => {
+    if (!pendingJump || hidden) return;
+    if (sessionId !== pendingJump.conversationId) return;
+    const match = findTargetMessage(visibleBlocks, pendingJump.dispatch);
+    if (!match) return;
+    const rowIndex = rows.findIndex(item => item.id === match.blockId);
+    if (rowIndex < 0) {
+      if (olderRows) {
+        const frame = requestAnimationFrame(() => loadOlderRef.current());
+        return () => cancelAnimationFrame(frame);
+      }
+      return;
+    }
+    jumpScrollTargetRef.current = rowIndex;
+    dispatchScroll({type: 'reset', browsing: true});
+    const frame = requestAnimationFrame(() => {
+      try {
+        scroll.current?.scrollToIndex({index: rowIndex, viewPosition: 0.35, animated: true});
+      } catch { /* Handled by onScrollToIndexFailed */ }
+      setHighlightedBlockId(match.blockId);
+      setPendingJump(null);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [pendingJump, hidden, sessionId, visibleBlocks, rows, olderRows, dispatchScroll]);
+  useEffect(() => {
+    if (!highlightedBlockId) return;
+    const timer = setTimeout(() => {
+      setHighlightedBlockId(current => current === highlightedBlockId ? null : current);
+      jumpScrollTargetRef.current = null;
+    }, 1850);
+    return () => clearTimeout(timer);
+  }, [highlightedBlockId]);
   const backToTaku = !isMainChat && !!props.draftSessionId && openedFromTaku?.id === props.draftSessionId
     && openedFromTaku.opens === externalOpens;
   const createIndependentTask = () => {
@@ -1209,13 +1301,24 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
         dispatchScroll({type: 'contentResized', withinPinSettle: false,
           distance: contentHeight > 0 ? distanceFromBottom(contentHeight, height, offsetY) : undefined, spacerActive: false});
       }}
-      // An unmeasured pinned row (rare: it is the newest row) falls back to the content end.
-      onScrollToIndexFailed={() => { scrollIntent.current = createScrollIntent(); scrollToEnd(true); }}
+      // An unmeasured row during an outbound jump scrolls to its estimated offset and retries once;
+      // otherwise an unmeasured pinned row falls back to the content end.
+      onScrollToIndexFailed={info => {
+        if (jumpScrollTargetRef.current === info.index) {
+          scroll.current?.scrollToOffset({offset: Math.max(0, info.averageItemLength * info.index), animated: false});
+          requestAnimationFrame(() => {
+            try { scroll.current?.scrollToIndex({index: info.index, viewPosition: 0.35, animated: true}); } catch { /* ignore */ }
+          });
+          return;
+        }
+        scrollIntent.current = createScrollIntent();
+        scrollToEnd(true);
+      }}
       onScrollBeginDrag={() => markScroll('dragBegin')}
       onScrollEndDrag={event => {onScroll(event); markScroll('dragEnd');}}
       onMomentumScrollBegin={() => markScroll('momentumBegin')}
       onMomentumScrollEnd={event => {onScroll(event); markScroll('momentumEnd');}}
-      extraData={[demandBand, placement, rowTiming]} onViewableItemsChanged={viewability.onViewableItemsChanged}
+      extraData={[demandBand, placement, rowTiming, outboundByBlock, highlightedBlockId]} onViewableItemsChanged={viewability.onViewableItemsChanged}
       viewabilityConfig={viewability.viewabilityConfig}
       keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" onContentSizeChange={(_w, height) => {
         scrollMetrics.current.contentHeight = height;
@@ -1246,12 +1349,13 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
         // (live steps while the turn runs, folded to one line once it ends); the owner's rows stay bubbles.
         const rowNode = turnPresentation(block) === 'reply'
           ? <ReplyMessage block={block} language={language} renderMarkdown={props.renderMarkdown} renderCard={props.renderCard}
-            demand={rowDemand(demandBand, index)} onLongPressReply={openReplyMenu}/>
+            demand={rowDemand(demandBand, index)} onLongPressReply={openReplyMenu}
+            outboundDispatches={outboundByBlock.get(block.id)} onOpenOutbound={openOutboundDispatches}/>
           : <UserMessage block={block} language={language} onLongPressReply={openReplyMenu}/>;
         // A follow-up sent while Taku works waits its turn: one quiet line under it, no card, no error.
         const queuedNode = block.queued ? <View>{rowNode}<QueuedNote id={block.id} language={language}/></View> : rowNode;
         const row = <TimeRevealRow atMs={rowTiming.times.get(block.id)} testID={`message-time-${block.id}`}>
-          {queuedNode}
+          <JumpHighlightRow highlighted={highlightedBlockId === block.id} testID={`jump-highlight-${block.id}`}>{queuedNode}</JumpHighlightRow>
         </TimeRevealRow>;
         const separator = rowTiming.separators.get(block.id);
         const timedRow = separator ? <View><MessageTimeSeparator atMs={separator.atMs} nowMs={rowTiming.now} withDay={separator.withDay}
@@ -1409,6 +1513,9 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     {allTasksOpen && !sheetTask && <AllTasksSheet tasks={allTaskList} language={language} hostHeight={hostHeight}
       bottomInset={keyboardVisible ? space.bottom : insets.bottom} onClose={closeAllTasks}
       onOpen={task => { Keyboard.dismiss(); setOpenRun({task, threadId: props.draftSessionId}); }}/>}
+    {outboundSheetOpen && outboundSheet && <OutboundDispatchesSheet dispatches={outboundSheet.dispatches} language={language}
+      hostHeight={hostHeight} bottomInset={keyboardVisible ? space.bottom : insets.bottom}
+      onSelect={handleSelectOutboundDispatch} onClose={closeOutboundSheet}/>}
     {sheetTask && <TaskRunSheet task={sheetTask} view={run.snapshot.view} language={language} hostHeight={hostHeight}
       bottomInset={keyboardVisible ? space.bottom : insets.bottom} loading={run.snapshot.loading} failed={run.snapshot.failed} canSteer={run.snapshot.canSteer}
       onSteer={text => run.feed ? run.feed.steer(text) : Promise.reject(Object.assign(new Error('STEER_UNSUPPORTED'), {code: 'STEER_UNSUPPORTED'}))}
@@ -1476,6 +1583,8 @@ const styles = themedStyles(() => StyleSheet.create({
   reactionTint: {...StyleSheet.absoluteFill, borderRadius: 12, borderWidth: 2,
     borderColor: chatColors.reactionRing, backgroundColor: chatColors.reactionFill},
   reactionText: {...chatType.bodyLg(), color: '#FFFFFF'}, assistant: {gap: chatMetrics.replyGap}, messageParts: {gap: chatMetrics.replyGap},
+  replyBodyRow: {flexDirection: 'row', alignItems: 'flex-end', gap: 6},
+  replyBodyShrink: {flexShrink: 1},
   // Live work status (BUG-0061): the 16dp nine-dot loader, then one line of what Taku is doing.
   workStatus: {flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 28, alignSelf: 'flex-start', maxWidth: '100%'},
   workStatusText: {flexShrink: 1, lineHeight: 20},
