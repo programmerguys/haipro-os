@@ -24,7 +24,10 @@ import org.json.JSONObject;
  *
  * <p><b>Routing.</b> For each event, every active Bot is checked on its own: its first enabled trigger whose {@code source}
  * family, {@code appPackage}, {@code keywords} (any, case-insensitive, over title, text, sender and channel) and
- * {@code senderFilter} (contained in sender, channel or repository) all match. A matched event is then:
+ * {@code senderFilter} (contained in sender, channel or repository) all match. A GitHub event of a repository the Bot lists in
+ * its {@code githubRepos} matches the implicit trigger {@link ProjectSupervisorStore#GITHUB_REPOS_TRIGGER} when no explicit
+ * trigger does (default cooldown, quiet hours respected), so watching a repository is enough to be told about it.
+ * A matched event is then:
  * <ul>
  *   <li>a duplicate (same dedupe key for this Bot within {@link #DEDUPE_MS}): dropped;
  *   <li>buffered in the Bot's {@code bufferedEvents} (no count cap: nothing is ever dropped to make room)
@@ -56,7 +59,9 @@ final class BotEventTriggerRouter {
     static final int MAX_SEEN = 200, MAX_TITLE = 160, MAX_TEXT = 500, MAX_NAME = 120;
     static final long DEDUPE_MS = 10 * 60_000L, PENDING_TIMEOUT_MS = SupervisorPulseScheduler.PENDING_TIMEOUT_MS;
     static final Set<String> EVENT_FIELDS = Set.of("source", "title", "text", "summary", "sender", "channel", "appPackage", "url", "dedupeKey",
-            "fromProjectId", "timestamp");
+            "fromProjectId", "timestamp", "repo", "priority");
+    /** The only non-default priority an event carries into a wake (CI failures, requested changes). */
+    static final String HIGH = "high";
     private static final Set<String> OPEN = Set.of("running", "queued");
 
     private final ProjectSupervisorStore store;
@@ -143,6 +148,7 @@ final class BotEventTriggerRouter {
         JSONObject event = new JSONObject().put("source", source).put("origin", "trigger-event")
                 .put("title", raw.optString("title")).put("text", text).put("sender", raw.optString("sender")).put("channel", raw.optString("channel"))
                 .put("appPackage", raw.optString("appPackage")).put("url", raw.optString("url")).put("fromProjectId", raw.optString("fromProjectId"))
+                .put("repo", raw.optString("repo")).put("priority", HIGH.equals(raw.optString("priority")) ? HIGH : "")
                 .put("timestamp", raw.optLong("timestamp", 0));
         if (raw.optString("title").isBlank() && text.isBlank()) throw new IllegalArgumentException("PROJECT_TRIGGER_EVENT_EMPTY");
         String dedupe = raw.optString("dedupeKey");
@@ -199,6 +205,7 @@ final class BotEventTriggerRouter {
             String id = row.getString("id");
             if (onlyProjectId != null && !onlyProjectId.equals(id)) continue;
             JSONObject trigger = match(ProjectSupervisorStore.triggersOf(row), event);
+            if (trigger == null) trigger = implicitGithub(row, event);
             if (trigger == null) continue;
             JSONObject decision;
             try { decision = handle(row, trigger, event, now); }
@@ -208,6 +215,22 @@ final class BotEventTriggerRouter {
             out.put(decision.put("projectId", id).put("triggerId", trigger.getString("id")));
         }
         return out;
+    }
+
+    /**
+     * The implicit trigger for a GitHub event of one of the Bot's own {@code githubRepos} (repository from {@code repo}, else
+     * {@code channel}), or null.
+     */
+    static JSONObject implicitGithub(JSONObject row, JSONObject event) throws Exception {
+        JSONArray families = event.optJSONArray("families");
+        boolean github = false;
+        for (int i = 0; families != null && i < families.length() && !github; i++) github = "github".equals(families.optString(i));
+        if (!github) return null;
+        String repo = event.optString("repo");
+        if (repo.isEmpty()) repo = event.optString("channel");
+        if (!ProjectSupervisorStore.watchesRepo(row, repo)) return null;
+        return new JSONObject().put("id", ProjectSupervisorStore.GITHUB_REPOS_TRIGGER).put("enabled", true).put("source", "github")
+                .put("cooldownSeconds", ProjectSupervisorStore.DEFAULT_COOLDOWN_SECONDS).put("respectQuietHours", true);
     }
 
     /** The first enabled trigger every criterion of which the event meets, or null. */
@@ -274,6 +297,7 @@ final class BotEventTriggerRouter {
             if (!value.isEmpty()) out.put(key, value);
         }
         if (!event.optString("source").equals(trigger.getString("source"))) out.put("eventSource", ProactiveEventSources.clip(event.optString("source"), 40, false));
+        if (HIGH.equals(event.optString("priority"))) out.put("priority", HIGH);
         out.put("title", ProactiveEventSources.clip(event.optString("title"), MAX_TITLE, false))
                 .put("text", ProactiveEventSources.clip(event.optString("text"), MAX_TEXT, true));
         return out;
@@ -534,6 +558,11 @@ final class BotEventTriggerRouter {
                         .append(ProactiveEventSources.clip(trigger.getString("instruction").replaceAll("\\s+", " "), MAX_PROMPT_INSTRUCTION, false)
                                 .replace("<<<", "‹‹‹")).append('\n');
         }
+        boolean explicitRepos = false;
+        for (int i = 0; i < triggers.length() && !explicitRepos; i++)
+            explicitRepos = ProjectSupervisorStore.GITHUB_REPOS_TRIGGER.equals(triggers.getJSONObject(i).optString("id"));
+        if (used.contains(ProjectSupervisorStore.GITHUB_REPOS_TRIGGER) && !explicitRepos)
+            out.append("Matched trigger ").append(ProjectSupervisorStore.GITHUB_REPOS_TRIGGER).append(" (github: a repository this Bot watches)\n");
         if (instructions.length() > 0) out.append("The owner's standing instructions for these triggers:\n").append(instructions);
         out.append("Events (").append(batch.size()).append(", oldest first");
         if (dropped > 0) out.append("; ").append(dropped).append(" earlier events were left out because the buffer was full");
@@ -551,6 +580,7 @@ final class BotEventTriggerRouter {
             if (!entry.optString("text").isEmpty()) line.put("text", sanitize(entry.getString("text"), textCap, true));
             line.put("at", Instant.ofEpochMilli(entry.optLong("at", entry.optLong("receivedAtMs"))).atZone(zone).toLocalDateTime().withNano(0).toString());
             if (entry.has("bufferedFor")) line.put("waited", entry.getString("bufferedFor"));
+            if (HIGH.equals(entry.optString("priority"))) line.put("priority", HIGH);
             out.append(line).append('\n');
         }
         out.append("<<<END_EVENT_DATA ").append(fence).append(">>>\n");

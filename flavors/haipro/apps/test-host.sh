@@ -45,7 +45,7 @@ inktests=flavors/haipro/apps/inkboard/tests
  $lab/ProactiveCron.java $lab/ProactiveEventBus.java $lab/ProactiveEventContext.java $lab/ProactiveEventJobs.java \
  $lab/ProactiveEventSources.java $lab/DeviceContextGate.java $lab/OneTimeCodeFilter.java $lab/SensitiveAppPolicy.java \
  $lab/ProactiveEventStore.java $lab/ProactiveEvents.java \
- $lab/HaiproStateFile.java $lab/WorkItemStore.java $lab/HeartbeatEvaluator.java $lab/RemoteNodeBridge.java $lab/RemoteDelegateManager.java $lab/SessionDirectory.java $lab/ScreenHubManager.java $lab/ErrorCodes.java $lab/ConnectRelayTransport.java $lab/HaiproControl.java $lab/T3EngineManager.java $lab/ProjectSupervisorStore.java $lab/SupervisorPulseScheduler.java $lab/BotEventTriggerRouter.java $lab/T3EngineBackend.java $lab/PulseStore.java $lab/GoalStore.java \
+ $lab/HaiproStateFile.java $lab/WorkItemStore.java $lab/HeartbeatEvaluator.java $lab/RemoteNodeBridge.java $lab/RemoteDelegateManager.java $lab/SessionDirectory.java $lab/ScreenHubManager.java $lab/ErrorCodes.java $lab/ConnectRelayTransport.java $lab/HaiproControl.java $lab/T3EngineManager.java $lab/ProjectSupervisorStore.java $lab/SupervisorPulseScheduler.java $lab/BotEventTriggerRouter.java $lab/GitHubPoller.java $lab/T3EngineBackend.java $lab/PulseStore.java $lab/GoalStore.java \
  $lab/PersonalAssetStore.java $lab/DailyStore.java $lab/PersonalContextInjector.java $lab/OtaUpdateManager.java $lab/OtaSelfTest.java \
  $lab/AmbientEventStore.java $lab/AmbientEventHub.java $lab/InkboardStore.java $lab/ArtifactStore.java \
  system/assistant/src/org/agentos/assistant/CalendarEventWindow.java \

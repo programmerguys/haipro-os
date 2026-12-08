@@ -24,6 +24,7 @@ import org.json.JSONObject;
  * `screen/*` (the Unified Screen Hub over this phone's background screen and opted-in Macs, see {@link ScreenHubManager}),
  * `inkboard/*` (the owner's step-by-step ink boards the HaiPro InkBoard app plays, see {@link InkboardStore}),
  * `projects/*` (v2.0 Projects / Supervisors: isolated project conversations and their work, see {@link ProjectSupervisorStore}),
+ * `github/*` (the phone's own GitHub PR / review / CI watcher for the Bots' repositories and its read-only token, see {@link GitHubPoller}),
  * `daily/*` (HaiPro Daily: issues, feedback and sources, see {@link DailyStore}), `engine/*` (which runtime new
  * conversations start on, agy or the phone's own T3 Engine, see {@link T3EngineManager}) and `brief/*` to it behind the
  * `taku.root` scope, so an ordinary third-party app reaches none of it unless the user granted root access
@@ -66,6 +67,7 @@ final class HaiproControl {
             "engine/status", "engine/set",
             "projects/list", "projects/create", "projects/update", "projects/delete", "projects/tasks", "projects/overview",
             "artifacts/publish", "artifacts/mark", "artifacts/list", "artifacts/read", "files/read",
+            "github/status", "github/config", "github/token/set", "github/token/clear",
             BotEventTriggerRouter.ACTION);
     static final int BRIEF_ITEMS = 10, BRIEF_CONTACTS = 5, BRIEF_CONTACT_DAYS = 30;
 
@@ -102,6 +104,8 @@ final class HaiproControl {
     volatile BotEventTriggerRouter botTriggers;
     /** Durable Artifact deliverables and controlled read-only file access (`artifacts/*`, `files/read`); null when unavailable. */
     volatile ArtifactStore artifacts;
+    /** The GitHub PR / review / CI watcher (`github/*`, see {@link GitHubPoller}); null when unavailable. */
+    volatile GitHubPoller github;
     private final RemoteNodeBridge.Publisher publisher;
     private final ZoneId zone;
 
@@ -154,6 +158,12 @@ final class HaiproControl {
             } catch (Exception unavailable) { System.err.println("HaiPro engine switch unavailable: " + unavailable.getMessage()); }
             try { shared.attachProjects(new ProjectSupervisorStore(new HaiproStateFile(directory, "supervisors", ProjectSupervisorStore.VERSION), System::currentTimeMillis)); }
             catch (Exception unavailable) { System.err.println("HaiPro projects unavailable: " + unavailable.getMessage()); }
+            try {
+                GitHubPoller poller = new GitHubPoller(new HaiproStateFile(directory, GitHubPoller.STATE_NAME, GitHubPoller.VERSION),
+                        new GitHubPoller.TokenStore(new File(directory, "secrets")), GitHubPoller.HTTP, System::currentTimeMillis, GitHubPoller.API);
+                shared.attachGithub(poller);
+                poller.start();
+            } catch (Exception unavailable) { System.err.println("HaiPro GitHub poller unavailable: " + unavailable.getClass().getSimpleName()); }
             try { shared.attachInkboards(new InkboardStore(new HaiproStateFile(directory, "inkboards", InkboardStore.VERSION), System::currentTimeMillis)); }
             catch (Exception unavailable) { System.err.println("HaiPro ink boards unavailable: " + unavailable.getMessage()); }
             try { shared.attachArtifacts(new ArtifactStore(new File("/data/local/agentos/artifacts"), remote, System::currentTimeMillis)); }
@@ -266,6 +276,24 @@ final class HaiproControl {
     void attachInkboards(InkboardStore store) { inkboards = store; }
 
     void attachArtifacts(ArtifactStore store) { artifacts = store; }
+
+    /**
+     * Connects the GitHub watcher to the Bots, both read live (projects attached later apply at once): it polls the
+     * repositories active Bots watch, and every change it finds goes to the Bots' event triggers, where each Bot that
+     * watches the repository (or has a matching `github` trigger) is woken in its own conversation.
+     */
+    void attachGithub(GitHubPoller poller) {
+        github = poller;
+        if (poller == null) return;
+        poller.repos = () -> {
+            ProjectSupervisorStore store = projects;
+            return store == null ? new java.util.TreeMap<>() : store.watchedGithubRepos();
+        };
+        poller.sink = event -> {
+            BotEventTriggerRouter router = botTriggers;
+            if (router != null) router.route(event, null);
+        };
+    }
 
     /**
      * Connects Projects to what they aggregate and route: each project's own conversation is opened through
@@ -556,6 +584,11 @@ final class HaiproControl {
             ProjectSupervisorStore store = projects;
             if (store == null) throw new IllegalStateException("PROJECT_UNAVAILABLE");
             return store.control(action, spec);
+        }
+        if (action.startsWith("github/")) {
+            GitHubPoller poller = github;
+            if (poller == null) throw new IllegalStateException("GITHUB_UNAVAILABLE");
+            return poller.control(action, spec);
         }
         if (action.startsWith("inkboard/")) {
             InkboardStore store = inkboards;

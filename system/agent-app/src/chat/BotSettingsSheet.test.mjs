@@ -259,6 +259,71 @@ test('BotSettingsSheet supports multi-path add, delete, primary promotion, and c
   assert.equal(saved[1].defaultCwd, '');
 });
 
+test('BotSettingsSheet edits watched GitHub repositories: owner/repo only, deduped, saved, a pending entry included', async () => {
+  const saved = [];
+  const project = parseProject({
+    id: 'proj_0123456789abcdef', name: 'HaiPro', icon: 'code', conversationId: '11111111-1111-1111-1111-111111111111',
+    githubRepos: ['programmerguys/haipro-os'], archived: false, runningTaskCount: 0, createdAtMs: NOW - 86_400_000, updatedAtMs: NOW - 60_000,
+  });
+  const props = {
+    project, computers: roster, tasks: [], language: 'zh', now: NOW, hostHeight: 900, bottomInset: 20,
+    onSave: async draft => { saved.push(draft); return {...project, githubRepos: [...draft.githubRepos]}; },
+    onOpenTask: () => {}, onClose: () => {},
+  };
+  let tree = expand(render(BotSettingsSheet, props, true));
+  assert.match(textOf(byId(tree, 'bot-settings-github')), /GitHub 监听仓库 · 1/);
+  assert.doesNotMatch(textOf(byId(tree, 'bot-settings-github')), /\/\d/, 'no cap shown: a plain count');
+  assert.match(textOf(byId(tree, 'bot-settings-github-hint')), /无需 Mac 开机/);
+  assert.equal(byId(tree, 'bot-settings-save').props.disabled, true);
+
+  // Malformed names are refused with a hint; a case-only duplicate is dropped quietly.
+  byId(tree, 'bot-settings-github-input').props.onChangeText('not a repo');
+  tree = expand(render(BotSettingsSheet, props));
+  byId(tree, 'bot-settings-github-add').props.onPress();
+  tree = expand(render(BotSettingsSheet, props));
+  assert.match(textOf(byId(tree, 'bot-settings-error')), /owner\/repo 格式/);
+  byId(tree, 'bot-settings-github-input').props.onChangeText('ProgrammerGuys/HaiPro-OS');
+  tree = expand(render(BotSettingsSheet, props));
+  byId(tree, 'bot-settings-github-add').props.onPress();
+  tree = expand(render(BotSettingsSheet, props));
+  assert.equal(byId(tree, 'bot-settings-github-row-1'), undefined);
+
+  byId(tree, 'bot-settings-github-input').props.onChangeText('Taku-OS/taku-os');
+  tree = expand(render(BotSettingsSheet, props));
+  byId(tree, 'bot-settings-github-add').props.onPress();
+  tree = expand(render(BotSettingsSheet, props));
+  assert.match(textOf(byId(tree, 'bot-settings-github-row-1')), /Taku-OS\/taku-os/);
+
+  // No cap on how many repositories: past twenty the add button stays enabled and every one is kept.
+  for (let i = 0; i < 22; i++) {
+    byId(tree, 'bot-settings-github-input').props.onChangeText(`owner/many-${i}`);
+    tree = expand(render(BotSettingsSheet, props));
+    assert.notEqual(byId(tree, 'bot-settings-github-add').props.disabled, true);
+    byId(tree, 'bot-settings-github-add').props.onPress();
+    tree = expand(render(BotSettingsSheet, props));
+  }
+  assert.match(textOf(byId(tree, 'bot-settings-github')), /GitHub 监听仓库 · 24/);
+  assert.match(textOf(byId(tree, 'bot-settings-github-row-23')), /owner\/many-21/);
+  for (let i = 23; i >= 2; i--) {
+    byId(tree, `bot-settings-github-delete-${i}`).props.onPress();
+    tree = expand(render(BotSettingsSheet, props));
+  }
+
+  // A name still in the input is saved with the rest.
+  byId(tree, 'bot-settings-github-input').props.onChangeText(' programmerguys/renma ');
+  tree = expand(render(BotSettingsSheet, props));
+  byId(tree, 'bot-settings-save').props.onPress();
+  await flush();
+  assert.deepEqual(saved[0].githubRepos, ['programmerguys/haipro-os', 'Taku-OS/taku-os', 'programmerguys/renma']);
+
+  tree = expand(render(BotSettingsSheet, props));
+  byId(tree, 'bot-settings-github-delete-0').props.onPress();
+  tree = expand(render(BotSettingsSheet, props));
+  byId(tree, 'bot-settings-save').props.onPress();
+  await flush();
+  assert.deepEqual(saved[1].githubRepos, ['Taku-OS/taku-os', 'programmerguys/renma']);
+});
+
 test('BotSettingsSheet supports adding, toggling, and deleting event trigger rules', () => {
   const project = sampleProject();
   const props = {

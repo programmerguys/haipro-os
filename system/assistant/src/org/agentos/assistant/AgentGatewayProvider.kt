@@ -129,7 +129,8 @@ class AgentGatewayProvider : ContentProvider() {
         if (method.startsWith("composer/") || method.startsWith("workspaces/") || method.startsWith("capture/") ||
             method.startsWith("accounts/") || method.startsWith("requests/") || method.startsWith("live/") ||
             // Event bindings can start an agent turn and their log holds other apps' content: owner only, as on open access.
-            method in setOf("getWorkspaces", "openWorkspace", "assistCapture", "assistInvocation", "readTaskDetail", "manageSystemAi", "manageAssistant", "diningPoll", "events", "screens", "delegates", "projects", "artifacts/publish", "artifacts/mark", "artifacts/list", "artifacts/read", "files/read")) {
+            method in setOf("getWorkspaces", "openWorkspace", "assistCapture", "assistInvocation", "readTaskDetail", "manageSystemAi", "manageAssistant", "diningPoll", "events", "screens", "delegates", "projects", "artifacts/publish", "artifacts/mark", "artifacts/list", "artifacts/read", "files/read",
+                "github/status", "github/config", "github/token/set", "github/token/clear")) {
             ComposerState.userError(context!!, callerUid)?.let { return error(Bundle(), it) }
         }
         if ("nativeMatter" == method || "nativeAudio" == method) {
@@ -159,6 +160,9 @@ class AgentGatewayProvider : ContentProvider() {
                 method.startsWith("accounts/") -> AssistantAccounts.command(context!!, method, request, extras, challenge = true)
                 method == "manageAssistant" -> AssistantManagement.execute(context!!, request, extras)
                 method.startsWith("requests/") -> AssistantRequests.execute(method, request, extras, trusted = true)
+                // The read-only GitHub token arrives only as the credential descriptor and goes straight to the task service.
+                method == "github/token/set" -> NativeClient.exchange(AgentGatewayProtocol.githubExchange(method, request,
+                    AssistantAccounts.credentialText(extras)))
                 else -> execute(method, request, callerUid)
             }
             val envelope = JSONObject().put("ok", true).put("result", result)
@@ -213,6 +217,8 @@ class AgentGatewayProvider : ContentProvider() {
             // Durable Artifact deliverables and controlled read-only file previews (`artifacts/*`, `files/read`).
             "artifacts/publish", "artifacts/mark", "artifacts/list", "artifacts/read", "files/read" ->
                 return NativeClient.exchange(AgentGatewayProtocol.artifactFileExchange(action, input))
+            // The phone's GitHub PR / review / CI watcher, exactly as `github/<op>` reaches the task service from open access.
+            "github/status", "github/config", "github/token/clear" -> return NativeClient.exchange(AgentGatewayProtocol.githubExchange(action, input))
             "readMatter" -> return matters.read(input.getString("matterId"))
             "subscribeMatter" -> return matterStreams.subscribe(input.getJSONArray("matterIds"), callerUid)
             "unsubscribeMatter" -> return matterStreams.unsubscribe(input.getString("subscriptionId"), callerUid)

@@ -35,6 +35,7 @@ public final class AppPermissionPolicyTest {
                 "daily/sources/update", "daily/sources/remove",
                 "inkboard/list", "inkboard/get", "inkboard/check", "inkboard/save", "inkboard/archive", "inkboard/unarchive", "inkboard/delete",
                 "projects/list", "projects/create", "projects/update", "projects/delete", "projects/tasks",
+                "github/status", "github/config", "github/token/set", "github/token/clear",
                 "ota/config", "ota/check", "ota/apply", "ota/status",
                 "delegate/nodes", "delegate/start", "delegate/status", "delegate/list", "delegate/cancel",
                 "delegate/send", "delegate/events", "delegate/cleanup", "delegate/capabilities", "delegate/adopt",

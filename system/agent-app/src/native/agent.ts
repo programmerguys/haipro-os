@@ -79,7 +79,9 @@ export type AgentAction =
   // v2.0 workspace projects (list, create, update, delete, tasks): `{op, ...fields}`, see model/projects.
   | 'projects'
   // Document & artifact reader: `{path, nodeId?, maxBytes?}` / `{artifactId, nodeId?, maxBytes?}` / `{conversationId?, projectId?, limit?}`, see documents/documentClient.
-  | 'files/read' | 'artifacts/read' | 'artifacts/list';
+  | 'files/read' | 'artifacts/read' | 'artifacts/list'
+  // The phone's GitHub PR / review / CI watcher (status, settings, read-only token), see model/githubPoller.
+  | 'github/status' | 'github/config' | 'github/token/set' | 'github/token/clear';
 
 /** App Permission Center request/response contract; each of the four actions resolves with `AppPermissionsSnapshot`. */
 export type {

@@ -53,6 +53,8 @@ export interface ProjectSummary {
   defaultCwd?: string;
   /** Default working directory guidance paths (any number, deduplicated); falls back to `[defaultCwd]`. */
   paths: string[];
+  /** GitHub repositories (`owner/repo`) the phone watches for this Bot; absent on systems without the poller. */
+  githubRepos?: string[];
   defaultProvider?: string;
   defaultModel?: string;
   systemPrompt?: string;
@@ -129,12 +131,17 @@ export interface ProjectUpdateDraft {
     quietHours: string;
   };
   triggers: readonly BotTrigger[];
+  /** Watched GitHub repositories (`owner/repo`). */
+  githubRepos: readonly string[];
+  /** Whether the system knows `githubRepos` (sent only then, or when the list is non-empty, so older systems keep saving). */
+  githubReposKnown?: boolean;
 }
 
 export type ProjectUpdateError =
   | 'name'
   | 'nodeId'
   | 'cwd'
+  | 'githubRepo'
   | 'pulseInterval'
   | 'quietHours'
   | 'triggerPackage'
@@ -148,6 +155,9 @@ export type ProjectIcon = typeof PROJECT_ICONS[number];
 
 export const MAX_PROJECT_NAME = 40;
 export const MAX_CWD = 1024;
+export const MAX_GITHUB_REPO = 140;
+/** `owner/repo`, as ProjectSupervisorStore.GITHUB_REPO_PATTERN (neither part `.` nor `..`). */
+export const GITHUB_REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 export const MAX_SYSTEM_PROMPT = 4000;
 export const DEFAULT_PULSE_MINUTES = 60;
 export const MIN_PULSE_MINUTES = 15;
@@ -268,6 +278,27 @@ export function isValidAbsolutePath(raw: string): boolean {
   return value.length > 0 && value.startsWith('/') && value.length <= MAX_CWD && !/[\u0000\n\r]/.test(value);
 }
 
+/** Whether [raw] (trimmed) is one `owner/repo` name the system accepts. */
+export function isValidGithubRepo(raw: string): boolean {
+  const value = raw.trim();
+  if (!value || value.length > MAX_GITHUB_REPO || !GITHUB_REPO_RE.test(value)) return false;
+  return value.split('/').every(part => part !== '.' && part !== '..');
+}
+
+/** Trimmed, valid, deduplicated case-insensitively (the first spelling wins), any number. */
+export function normalizeGithubRepos(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>(), out: string[] = [];
+  for (const item of value) {
+    if (typeof item !== 'string' || !isValidGithubRepo(item)) continue;
+    const repo = item.trim(), key = repo.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(repo);
+  }
+  return out;
+}
+
 /** Parses `paths` from server JSON (deduplicated, any number); falls back to `[defaultCwd]` if `paths` is absent/empty. */
 export function parseProjectPaths(value: unknown, fallbackDefaultCwd = ''): string[] {
   const seen = new Set<string>();
@@ -325,6 +356,7 @@ export function parseProject(value: unknown): ProjectSummary | null {
     ...optional('activeStatusText', text(raw.activeStatusText, 80)),
     ...(hasPulse ? {pulse: parseBotPulse(raw.pulse)} : {}),
     ...(hasTriggers ? {triggers: parseBotTriggers(raw.triggers)} : {}),
+    ...(Array.isArray(raw.githubRepos) ? {githubRepos: normalizeGithubRepos(raw.githubRepos)} : {}),
     ...(hasBuffered ? {bufferedEventCount: Math.min(raw.bufferedEventCount as number, 999)} : {}),
     pinned, pinnedAtMs: pinned ? millis(raw.pinnedAtMs) : 0, lastActivityAtMs,
     createdAtMs: created, updatedAtMs: updated,
@@ -429,6 +461,8 @@ export function validateProjectUpdate(draft: ProjectUpdateDraft): ProjectUpdateE
     const cwd = draft.defaultCwd.trim();
     if (cwd && !isValidAbsolutePath(cwd)) return 'cwd';
   }
+  const repos = draft.githubRepos ?? [];
+  for (const repo of repos) if (!isValidGithubRepo(repo)) return 'githubRepo';
   const interval = draft.pulse.intervalMinutes;
   if (!Number.isInteger(interval) || interval < MIN_PULSE_MINUTES || interval > MAX_PULSE_MINUTES) return 'pulseInterval';
   const quiet = draft.pulse.quietHours.trim();
@@ -489,6 +523,7 @@ export function projectUpdatePayload(id: string, draft: ProjectUpdateDraft): Rec
       quietHours: draft.pulse.quietHours.trim(),
     },
     triggers: draft.triggers.map(serializeTrigger),
+    ...(draft.githubReposKnown || (draft.githubRepos?.length ?? 0) > 0 ? {githubRepos: normalizeGithubRepos(draft.githubRepos)} : {}),
   };
 }
 
@@ -512,6 +547,8 @@ export function projectToUpdateDraft(project: ProjectSummary): ProjectUpdateDraf
       ...t,
       ...(t.keywords ? {keywords: [...t.keywords]} : {}),
     })),
+    githubRepos: [...(project.githubRepos ?? [])],
+    githubReposKnown: Array.isArray(project.githubRepos),
   };
 }
 

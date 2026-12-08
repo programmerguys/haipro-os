@@ -157,9 +157,11 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                     || method.startsWith("daily/")
                     || method.startsWith("ota/") || method.startsWith("ambient/") || method.startsWith("inkboard/")
                     || method.startsWith("pulse/") || method.startsWith("goals/") || method.startsWith("projects/")
-                    || method.startsWith("artifacts/") || method.equals("files/read")
+                    || method.startsWith("artifacts/") || method.equals("files/read") || method.startsWith("github/")
                     || AgentOpenAccessPolicy.HAIPRO_SESSION_METHODS.contains(method) || method.startsWith("screen/")) {
                 if (input.has("op") || input.has("action")) throw new IOException("UNSUPPORTED_PARAMETER");
+                // The GitHub token may come as the credential descriptor instead of the argument; either way it goes only to the broker.
+                if (method.equals("github/token/set")) input.put("token", AssistantAccounts.secret(input, "token", extras));
                 result = NativeClient.exchange(new JSONObject(input.toString()).put("op", "haipro").put("action", method));
             }
             else if (method.startsWith("card-view/")) result = PanelRegistry.get(getContext()).cardView(method.substring(10), input);

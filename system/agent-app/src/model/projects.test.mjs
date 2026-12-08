@@ -310,3 +310,28 @@ test('no count caps on triggers or keywords: parse, validate and serialize keep 
   // Single-field validity still holds.
   assert.equal(validateProjectUpdate({...base, triggers: [{...parsed[0], keywords: ['x'.repeat(61)]}]}), 'triggerKeywords');
 });
+
+test('githubRepos: parsed defensively, validated, and sent only to systems that know the field', async () => {
+  const {parseProject, projectToUpdateDraft, projectUpdatePayload, validateProjectUpdate, isValidGithubRepo, normalizeGithubRepos} =
+    await import('./projects.ts');
+  const base = {id: 'proj_0123456789abcdef', name: 'Bot', conversationId: 'c', createdAtMs: 1, updatedAtMs: 2};
+  const known = parseProject({...base, githubRepos: [' programmerguys/haipro-os ', 'PROGRAMMERGUYS/haipro-os', 'bad', '../x', 'Taku-OS/taku-os', 7]});
+  assert.deepEqual(known.githubRepos, ['programmerguys/haipro-os', 'Taku-OS/taku-os']);
+  assert.equal(parseProject(base).githubRepos, undefined, 'an older system has no field');
+  for (const good of ['programmerguys/gongbi-next', 'a/b', 'my.org/repo_name-2']) assert.ok(isValidGithubRepo(good), good);
+  for (const bad of ['', 'owner', 'a/b/c', './x', 'x/..', 'own er/x', `a/${'x'.repeat(140)}`]) assert.ok(!isValidGithubRepo(bad), bad);
+  // No cap on how many repositories a Bot watches; format checks and case-insensitive dedupe still hold.
+  assert.equal(normalizeGithubRepos(Array.from({length: 120}, (_, i) => `o/r${i}`)).length, 120);
+  assert.deepEqual(normalizeGithubRepos(['o/r', 'O/R', 'bad']), ['o/r']);
+
+  const draft = projectToUpdateDraft(known);
+  assert.deepEqual(projectUpdatePayload(base.id, draft).githubRepos, ['programmerguys/haipro-os', 'Taku-OS/taku-os']);
+  assert.deepEqual(projectUpdatePayload(base.id, {...draft, githubRepos: []}).githubRepos, [], 'clearing is sent to a system that knows it');
+  const legacy = projectToUpdateDraft(parseProject(base));
+  assert.equal('githubRepos' in projectUpdatePayload(base.id, legacy), false, 'an older system is never sent an unknown field');
+  assert.deepEqual(projectUpdatePayload(base.id, {...legacy, githubRepos: ['o/r']}).githubRepos, ['o/r']);
+  assert.equal(validateProjectUpdate({...draft, githubRepos: ['nope']}), 'githubRepo');
+  assert.equal(validateProjectUpdate({...draft, githubRepos: Array.from({length: 120}, (_, i) => `o/r${i}`)}), null);
+  assert.equal(projectUpdatePayload(base.id, {...draft, githubRepos: Array.from({length: 120}, (_, i) => `o/r${i}`)}).githubRepos.length, 120);
+  assert.equal(validateProjectUpdate(draft), null);
+});

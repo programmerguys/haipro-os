@@ -57,6 +57,7 @@ internal class AgentGatewayProtocol private constructor() {
             "readSystemAi", "setSystemAi", "bindSystemAiModel", "restoreSystemAi", "pluginManager", "readAccount", "openAssistantConnection",
             "readAppPermissions", "setAppPermissionMode", "setAppPermissionScope", "resetAppPermission", "events", "screens", "delegates", "projects",
             "artifacts/publish", "artifacts/mark", "artifacts/list", "artifacts/read", "files/read",
+            "github/status", "github/config", "github/token/set", "github/token/clear",
             COMPOSER_READ, COMPOSER_WRITE, COMPOSER_IMPORT, COMPOSER_MOVE, COMPOSER_RECEIPT, COMPOSER_ATTACH,
             COMPOSER_REMOVE, COMPOSER_PLUGIN_ADD, COMPOSER_PLUGIN_REMOVE, COMPOSER_QUOTE_SET, COMPOSER_QUOTE_CLEAR, COMPOSER_OPTIONS_READ, COMPOSER_OPTIONS_WRITE, COMPOSER_SUBMIT, COMPOSER_SETTLE, COMPOSER_RELEASE,
             COMPOSER_HANDOFF, COMPOSER_RESTORE, COMPOSER_RESTORE_TASK, COMPOSER_CREATE_THREAD, COMPOSER_PRESERVE_DRAFT,
@@ -126,14 +127,15 @@ internal class AgentGatewayProtocol private constructor() {
         @JvmField val PROJECT_OPERATIONS: Set<String> = java.util.Set.of("list", "create", "update", "delete", "tasks", "overview")
         private val PROJECT_FIELDS: Map<String, Set<String>> = mapOf(
             "list" to setOf(),
-            "create" to setOf("name", "icon", "defaultNodeId", "defaultCwd", "paths", "defaultProvider", "defaultModel", "systemPrompt", "triggers"),
+            "create" to setOf("name", "icon", "defaultNodeId", "defaultCwd", "paths", "defaultProvider", "defaultModel", "systemPrompt", "triggers", "githubRepos"),
             "update" to setOf("id", "name", "icon", "defaultNodeId", "defaultCwd", "paths", "defaultProvider", "defaultModel", "systemPrompt", "archived",
-                "pinned", "pulse", "triggers"),
+                "pinned", "pulse", "triggers", "githubRepos"),
             "delete" to setOf("id"),
             "tasks" to setOf("projectId", "limit"),
             "overview" to setOf())
         /** Project fields `update` may clear with `null` (`tasks` takes `projectId: null` for Single Chat). */
-        private val PROJECT_NULLABLE: Set<String> = setOf("icon", "defaultNodeId", "defaultCwd", "paths", "defaultProvider", "defaultModel", "systemPrompt")
+        private val PROJECT_NULLABLE: Set<String> = setOf("icon", "defaultNodeId", "defaultCwd", "paths", "defaultProvider", "defaultModel", "systemPrompt",
+            "githubRepos")
         private val PROJECT_PULSE_FIELDS: Set<String> = setOf("enabled", "intervalMinutes", "quietHours")
         private val PROJECT_TRIGGER_FIELDS: Set<String> = setOf("id", "enabled", "source", "appPackage", "keywords", "senderFilter",
             "cooldownSeconds", "respectQuietHours", "instruction")
@@ -177,6 +179,15 @@ internal class AgentGatewayProtocol private constructor() {
                         for (i in 0 until list.length()) {
                             val item = list.opt(i) as? String ?: throw IOException("INVALID_paths")
                             if (item.length > 1024) throw IOException("INVALID_paths")
+                        }
+                    }
+                    // A Bot's watched GitHub repositories: `owner/repo` names; the task service checks the pattern and duplicates.
+                    "githubRepos" -> {
+                        if (input.isNull(key)) continue
+                        val list = value as? JSONArray ?: throw IOException("INVALID_githubRepos")
+                        for (i in 0 until list.length()) {
+                            val item = list.opt(i) as? String ?: throw IOException("INVALID_githubRepos")
+                            if (item.length > 140) throw IOException("INVALID_githubRepos")
                         }
                     }
                     "pulse" -> {
@@ -267,6 +278,46 @@ internal class AgentGatewayProtocol private constructor() {
             val call = JSONObject(input.toString())
             val operation = call.remove("op") as String
             return call.put("op", "haipro").put("action", "projects/$operation")
+        }
+
+        /**
+         * The phone's GitHub PR / review / CI watcher (`haipro` control `github/<op>`): its status (never the token, nor any
+         * part of it), its settings, and the read-only token. `github/token/set` takes the token only as the credential
+         * descriptor (`extras["credential"]`, see [AssistantAccounts.credentialText]), never in the argument string.
+         */
+        @JvmField val GITHUB_ACTIONS: Set<String> = java.util.Set.of("github/status", "github/config", "github/token/set", "github/token/clear")
+        private val GITHUB_FIELDS: Map<String, Set<String>> = mapOf(
+            "github/status" to setOf(),
+            "github/config" to setOf("enabled", "intervalSeconds", "pollNow"),
+            "github/token/set" to setOf(),
+            "github/token/clear" to setOf())
+
+        /** Validates one `github/<op>` request's envelope; the task service validates the values themselves. */
+        @JvmStatic
+        @Throws(Exception::class)
+        fun githubRequest(action: String, input: JSONObject): JSONObject {
+            val fields = GITHUB_FIELDS[action] ?: throw IOException("UNSUPPORTED_ACTION")
+            val keys = input.keys()
+            while (keys.hasNext()) if (keys.next() !in fields) throw IOException("UNSUPPORTED_PARAMETER")
+            for (flag in listOf("enabled", "pollNow")) if (input.has(flag) && input.opt(flag) !is Boolean) throw IOException("INVALID_$flag")
+            if (input.has("intervalSeconds")) {
+                val number = input.opt("intervalSeconds") as? Number ?: throw IOException("INVALID_intervalSeconds")
+                if (number.toDouble() != number.toLong().toDouble() || number.toLong() < 120 || number.toLong() > 3600) throw IOException("INVALID_intervalSeconds")
+            }
+            return input
+        }
+
+        /** The task-service control call one `github/<op>` request becomes; `token` is added only for `github/token/set`. */
+        @JvmStatic
+        @Throws(Exception::class)
+        fun githubExchange(action: String, input: JSONObject, token: String? = null): JSONObject {
+            githubRequest(action, input)
+            val call = JSONObject(input.toString()).put("op", "haipro").put("action", action)
+            if (action == "github/token/set") {
+                if (token.isNullOrBlank()) throw IOException("KEY_SOURCE_REQUIRED")
+                call.put("token", token.trim())
+            }
+            return call
         }
 
         @JvmField val ARTIFACT_FILE_ACTIONS: Set<String> = java.util.Set.of(
@@ -495,6 +546,7 @@ internal class AgentGatewayProtocol private constructor() {
             }
             if (action == "projects") return projectRequest(input)
             if (action in ARTIFACT_FILE_ACTIONS) return artifactFileRequest(action, input)
+            if (action in GITHUB_ACTIONS) return githubRequest(action, input)
             val fields: Set<String> = when (action) {
                 "readSession" -> java.util.Set.of("threadId", "refresh", "statusOnly")
                 "mainReply" -> java.util.Set.of("action", "threadId", "turnId", "replyId")
