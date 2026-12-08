@@ -826,6 +826,57 @@ class SignedNativeTests(NativeBase):
             limited.delegate_stream_open({}, path)
         self.assertEqual(refused.exception.code, "TASK_NOT_ALLOWED")
 
+    def test_reopen_cas_and_concurrent_send_no_aba_duplicate(self):
+        """CE-07: DelegateStore.reopen enforces AND turns = ? CAS, and concurrent send() never ABA-executes twice."""
+        executor, store, _ = self.make(max_running=8)
+        started = executor.start({"title": "CAS", "prompt": "turn one", "backend": "native", "runner": "claude"})
+        task_id = started["taskId"]
+        first = self.finished(executor, task_id)
+        self.assertEqual(first["status"], "completed")
+        self.assertEqual(first["turn"], 1)
+
+        # Direct CAS check: reopen with stale expected_turns=0 must fail even when status != 'running'.
+        self.assertFalse(store.reopen(task_id, expected_turns=0, status="running", turns=2))
+        row = store.get(task_id)
+        self.assertEqual(row["status"], "completed")
+        self.assertEqual(row["turns"], 1)
+
+        # Concurrent send() for turn=2: exactly one executes turn 2, all others return duplicate=True,
+        # even if turn 2 finishes before sibling threads enter the lock (ABA window).
+        workers = 8
+        barrier = threading.Barrier(workers)
+        results = []
+        errors = []
+        lock = threading.Lock()
+
+        def call_send():
+            try:
+                barrier.wait(timeout=5)
+                res = executor.send({"taskId": task_id, "prompt": "turn two", "turn": 2})
+                with lock:
+                    results.append(res)
+            except Exception as err:
+                with lock:
+                    errors.append(err)
+
+        threads = [threading.Thread(target=call_send) for _ in range(workers)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=15)
+
+        self.assertEqual(errors, [], "concurrent turn=2 sends must not raise errors")
+        self.assertEqual(len(results), workers)
+        fresh = [r for r in results if not r.get("duplicate")]
+        dupes = [r for r in results if r.get("duplicate")]
+        self.assertEqual(len(fresh), 1)
+        self.assertEqual(len(dupes), workers - 1)
+        second = self.finished(executor, task_id)
+        self.assertEqual(second["status"], "completed")
+        self.assertEqual(second["turn"], 2)
+        invocations = [json.loads(line) for line in self.argv_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertEqual(len(invocations), 2, f"expected exactly 2 claude invocations (turn 1 + turn 2), got {len(invocations)}")
+
 
 if __name__ == "__main__":
     unittest.main()

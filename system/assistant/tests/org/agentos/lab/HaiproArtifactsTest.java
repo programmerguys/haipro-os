@@ -5,9 +5,11 @@ import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.time.ZoneId;
 import java.util.Base64;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -27,8 +29,16 @@ public final class HaiproArtifactsTest {
         System.out.println("HaiproArtifactsTest OK");
     }
 
+    private static File safeTempDir(String prefix) throws Exception {
+        String sysTmp = System.getProperty("java.io.tmpdir", "/tmp");
+        if (ArtifactStore.isSensitivePath(sysTmp)) {
+            return Files.createTempDirectory(Path.of("/tmp"), prefix).toFile();
+        }
+        return Files.createTempDirectory(prefix).toFile();
+    }
+
     private static void testPublishListReadAndPersistence() throws Exception {
-        File dir = Files.createTempDirectory("haipro-artifacts-test").toFile();
+        File dir = safeTempDir("haipro-artifacts-test");
         AtomicLong now = new AtomicLong(1_700_000_000_000L);
         ArtifactStore store = new ArtifactStore(dir, null, now::get);
 
@@ -98,8 +108,8 @@ public final class HaiproArtifactsTest {
     }
 
     private static void testLocalAndBinaryFileRead() throws Exception {
-        File dir = Files.createTempDirectory("haipro-artifacts-bin").toFile();
-        File workDir = Files.createTempDirectory("haipro-files-safe").toFile();
+        File dir = safeTempDir("haipro-artifacts-bin");
+        File workDir = safeTempDir("haipro-files-safe");
         ArtifactStore store = new ArtifactStore(dir, null, System::currentTimeMillis);
 
         // Local Markdown file referenced by path
@@ -129,8 +139,8 @@ public final class HaiproArtifactsTest {
     }
 
     private static void testSensitivePathBlocking() throws Exception {
-        File dir = Files.createTempDirectory("haipro-artifacts-sec").toFile();
-        File workDir = Files.createTempDirectory("haipro-files-sec").toFile();
+        File dir = safeTempDir("haipro-artifacts-sec");
+        File workDir = safeTempDir("haipro-files-sec");
         ArtifactStore store = new ArtifactStore(dir, null, System::currentTimeMillis);
 
         String[] forbidden = new String[]{
@@ -143,6 +153,19 @@ public final class HaiproArtifactsTest {
                 "/Users/haipro/.ssh/id_ed25519",
                 "/Users/haipro/.claude/settings.json",
                 "/Users/haipro/.claude.json",
+                "/Users/haipro/.t3/userdata/statev2.sqlite",
+                "/Users/haipro/.t3/config.json",
+                "/Users/haipro/.zshrc",
+                "/Users/haipro/.zprofile",
+                "/Users/haipro/.zshenv",
+                "/Users/haipro/.bashrc",
+                "/Users/haipro/.bash_profile",
+                "/Users/haipro/.bash_history",
+                "/Users/haipro/.profile",
+                "/Users/haipro/.haipro-bridge/secret",
+                "/Users/haipro/.haipro-bridge/mac-mini.key",
+                "/tmp/bridge.secret",
+                "/tmp/custom.secret",
                 "/Users/haipro/Library/Keychains/login.keychain-db",
                 "/Users/haipro/.config/haipro-connect/node.key",
                 "/Users/haipro/.config/haipro-connect/owner.token",
@@ -157,17 +180,71 @@ public final class HaiproArtifactsTest {
                     new JSONObject().put("conversationId", "conv-1").put("title", "bad").put("path", path)));
         }
 
-        // Symlink pointing to a .env file must also be blocked after canonicalization
+        // Symlink pointing to a .env / .zshrc / .t3 file must also be blocked after canonicalization
         File secretEnv = new File(workDir, ".env");
         Files.writeString(secretEnv.toPath(), "API_KEY=secret\n", StandardCharsets.UTF_8);
         Path symlink = workDir.toPath().resolve("innocent.md");
         Files.createSymbolicLink(symlink, secretEnv.toPath());
         rejects("FILE_PATH_FORBIDDEN", () -> store.control("files/read", new JSONObject().put("path", symlink.toString())));
+
+        File zshrc = new File(workDir, ".zshrc");
+        Files.writeString(zshrc.toPath(), "export SECRET=1\n", StandardCharsets.UTF_8);
+        Path rcLink = workDir.toPath().resolve("notes.txt");
+        Files.createSymbolicLink(rcLink, zshrc.toPath());
+        rejects("FILE_PATH_FORBIDDEN", () -> store.control("files/read", new JSONObject().put("path", rcLink.toString())));
+
+        File t3Dir = new File(workDir, ".t3");
+        check(t3Dir.mkdirs(), "create .t3 dir");
+        File t3State = new File(t3Dir, "state.txt");
+        Files.writeString(t3State.toPath(), "token=xyz\n", StandardCharsets.UTF_8);
+        Path dirLink = workDir.toPath().resolve("proj-link");
+        Files.createSymbolicLink(dirLink, t3Dir.toPath());
+        rejects("FILE_PATH_FORBIDDEN", () -> store.control("files/read",
+                new JSONObject().put("path", dirLink.resolve("state.txt").toString())));
+
+        // Concurrent TOCTOU symlink race must never leak .env content
+        Path raced = workDir.toPath().resolve("raced.txt");
+        Files.writeString(raced, "PUBLIC_OK\n", StandardCharsets.UTF_8);
+        AtomicBoolean stop = new AtomicBoolean(false);
+        Thread flipper = new Thread(() -> {
+            Path tmp = workDir.toPath().resolve(".flip.tmp");
+            int i = 0;
+            while (!stop.get()) {
+                try {
+                    Files.deleteIfExists(tmp);
+                    if ((i++ & 1) == 0) {
+                        Files.createSymbolicLink(tmp, secretEnv.toPath());
+                    } else {
+                        Files.writeString(tmp, "PUBLIC_OK\n", StandardCharsets.UTF_8);
+                    }
+                    Files.move(tmp, raced, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                } catch (Exception ignored) { }
+            }
+        });
+        flipper.setDaemon(true);
+        flipper.start();
+        try {
+            for (int i = 0; i < 100; i++) {
+                try {
+                    JSONObject res = store.control("files/read", new JSONObject().put("path", raced.toString()));
+                    String content = res.getString("content");
+                    check(!content.contains("API_KEY=secret"), "TOCTOU leaked secret content");
+                    check("PUBLIC_OK\n".equals(content), "unexpected raced content: " + content);
+                } catch (Exception expected) {
+                    String msg = expected.getMessage();
+                    check("FILE_PATH_FORBIDDEN".equals(msg) || "FILE_NOT_FOUND".equals(msg),
+                            "unexpected error during TOCTOU race: " + msg);
+                }
+            }
+        } finally {
+            stop.set(true);
+            flipper.join(5000);
+        }
     }
 
     private static void testSizeLimitsAndTruncation() throws Exception {
-        File dir = Files.createTempDirectory("haipro-artifacts-size").toFile();
-        File workDir = Files.createTempDirectory("haipro-files-size").toFile();
+        File dir = safeTempDir("haipro-artifacts-size");
+        File workDir = safeTempDir("haipro-files-size");
         ArtifactStore store = new ArtifactStore(dir, null, System::currentTimeMillis);
 
         // Text > 2 MiB rejected on publish
@@ -206,7 +283,7 @@ public final class HaiproArtifactsTest {
     }
 
     private static void testRemoteFilesReadAndHaiproControlWiring() throws Exception {
-        File dir = Files.createTempDirectory("haipro-artifacts-remote").toFile();
+        File dir = safeTempDir("haipro-artifacts-remote");
         AtomicLong now = new AtomicLong(1_700_000_000_000L);
         JSONObject nodeCfg = new JSONObject()
                 .put("schema", RemoteNodeBridge.CONFIG_SCHEMA)
