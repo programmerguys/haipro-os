@@ -10,7 +10,6 @@ import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AccessDeniedException;
-import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
@@ -533,7 +532,7 @@ final class ArtifactStore {
             throw new IllegalArgumentException("FILE_NOT_FOUND");
         } catch (AccessDeniedException e) {
             throw new SecurityException("FILE_NOT_READABLE");
-        } catch (FileSystemException e) {
+        } catch (IOException e) {
             throw new SecurityException("FILE_PATH_FORBIDDEN");
         }
         try {
@@ -553,6 +552,15 @@ final class ArtifactStore {
             try {
                 channel.close();
             } catch (IOException ignored) { }
+            if (e instanceof NoSuchFileException) {
+                throw new IllegalArgumentException("FILE_NOT_FOUND");
+            }
+            if (e instanceof AccessDeniedException) {
+                throw new SecurityException("FILE_NOT_READABLE");
+            }
+            if (e instanceof IOException) {
+                throw new SecurityException("FILE_PATH_FORBIDDEN");
+            }
             throw e;
         }
     }
