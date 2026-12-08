@@ -73,6 +73,8 @@ final class T3EngineManager {
     volatile Supplier<String> mainThread = () -> null;
     /** The owner's personal block ({@link HaiproControl#personalContextShared}); null when there is none. */
     volatile Supplier<JSONObject> personalContext = () -> null;
+    /** The identity block of the project whose own conversation a thread is ({@link HaiproControl#projectContextShared}); null for any other. */
+    volatile java.util.function.Function<String, JSONObject> projectContext = thread -> null;
     private final Object healLock = new Object();
     /** Guarded by healLock. */
     private long lastHealAt = Long.MIN_VALUE / 2;
@@ -470,10 +472,12 @@ final class T3EngineManager {
         boolean healed = false, rebound = false;
         while (true) {
             JSONObject personal = personalBlock();
-            String digest = personal == null ? "" : digest(personal.toString());
-            boolean withContext = personal != null && !digest.equals(contextDigest(thread));
+            // The main chat is mirrored, never a project's conversation: it carries no project identity.
+            JSONObject project = mirror ? null : projectBlock(thread);
+            String digest = contextDigestOf(personal, project);
+            boolean withContext = !digest.isEmpty() && !digest.equals(contextDigest(thread));
             String recap = mirror ? recap(viewTurns, mirrorTurns(thread), turnId, t3Thread(thread).isEmpty()) : "";
-            String message = compose(withContext ? personal : null, recap, prompt);
+            String message = compose(withContext ? personal : null, withContext ? project : null, recap, prompt);
             boolean[] sent = {false};
             T3EngineBackend.Listener wrapped = new T3EngineBackend.Listener() {
                 @Override public void bound(String t3Thread) throws Exception {
@@ -521,6 +525,20 @@ final class T3EngineManager {
         catch (RuntimeException unavailable) { return null; }
     }
 
+    private JSONObject projectBlock(String thread) {
+        try { return projectContext.apply(thread); }
+        catch (RuntimeException unavailable) { return null; }
+    }
+
+    /**
+     * What a T3 thread has seen: the personal block's digest as before when there is no project (so existing threads
+     * are not sent it again), else one over both, so a change to either (a filled-in directory) is sent once.
+     */
+    static String contextDigestOf(JSONObject personal, JSONObject project) {
+        if (project == null) return personal == null ? "" : digest(personal.toString());
+        return digest((personal == null ? "" : personal.toString()) + "\u0000project\u0000" + project);
+    }
+
     static String digest(String text) {
         try {
             byte[] hash = MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8));
@@ -536,12 +554,18 @@ final class T3EngineManager {
      * The message T3 receives: the prompt alone when there is nothing to add, else the personal block and the
      * recap as tagged reference sections ahead of the owner's message.
      */
-    static String compose(JSONObject personal, String recap, String prompt) {
-        if (personal == null && (recap == null || recap.isEmpty())) return prompt;
+    static String compose(JSONObject personal, String recap, String prompt) { return compose(personal, null, recap, prompt); }
+
+    /** As {@link #compose(JSONObject, String, String)}, with the project identity block ([project]) after the personal one. */
+    static String compose(JSONObject personal, JSONObject project, String recap, String prompt) {
+        if (personal == null && project == null && (recap == null || recap.isEmpty())) return prompt;
         StringBuilder out = new StringBuilder();
         if (personal != null) {
             out.append("<haipro_personal_context>\n").append(personal.optString("note")).append("\n\n")
                     .append(personal.optString("text")).append("\n\n").append(TOOLS_NOTE).append("\n</haipro_personal_context>\n\n");
+        }
+        if (project != null) {
+            out.append("<haipro_project_context>\n").append(ProjectSupervisorStore.contextText(project)).append("\n</haipro_project_context>\n\n");
         }
         if (recap != null && !recap.isEmpty()) {
             out.append("<haipro_recent_conversation note=\"Earlier turns of this same conversation that you did not answer "

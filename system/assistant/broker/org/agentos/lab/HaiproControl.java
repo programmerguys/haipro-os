@@ -237,6 +237,7 @@ final class HaiproControl {
         if (manager != null) {
             manager.mainThread = this::mainThreadId;
             manager.personalContext = this::personalContext;
+            manager.projectContext = this::projectContext;
         }
         engine = manager;
         T3EngineManager.install(manager);
@@ -352,6 +353,28 @@ final class HaiproControl {
     static JSONObject personalContextShared() {
         HaiproControl value = shared;
         return value == null ? null : value.personalContext();
+    }
+
+    /**
+     * The identity block of the active project whose own conversation is [conversationId]
+     * ({@link ProjectSupervisorStore#contextBlock}), or null: Single Chat, any other conversation, no Projects, or an
+     * unreadable store. A turn never fails because of it.
+     */
+    static JSONObject projectContextShared(String conversationId) {
+        HaiproControl value = shared;
+        return value == null ? null : value.projectContext(conversationId);
+    }
+
+    JSONObject projectContext(String conversationId) {
+        ProjectSupervisorStore store = projects;
+        if (store == null || conversationId == null || conversationId.isEmpty()) return null;
+        try {
+            if (conversationId.equals(mainThreadId())) return null;
+            return ProjectSupervisorStore.contextBlock(store.byConversation(conversationId));
+        } catch (Exception unavailable) {
+            System.err.println("HaiPro project context unavailable: " + unavailable.getClass().getSimpleName());
+            return null;
+        }
     }
 
     JSONObject personalContext() {
