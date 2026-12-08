@@ -124,6 +124,7 @@ export function classifyDocumentError(error: unknown): DocumentReadError {
   if (
     rawCode === 'SENSITIVE_BLOCKED' ||
     rawCode === 'SENSITIVE_FILE' ||
+    rawCode === 'FILE_PATH_FORBIDDEN' ||
     rawCode === 'FORBIDDEN' ||
     rawCode === 'PERMISSION_DENIED' ||
     rawCode === 'ACCESS_DENIED' ||
@@ -295,7 +296,6 @@ export async function readDocumentWithGateway(
     const response = await callGateway('files/read', {
       path: resolvedPath,
       ...(request.nodeId ? {nodeId: request.nodeId} : {}),
-      ...(request.cwd ? {cwd: request.cwd} : {}),
     });
     return normalizeDocumentResponse(response, fallback);
   } catch (error) {

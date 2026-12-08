@@ -78,7 +78,7 @@ export type AgentAction =
   | 'delegates'
   // v2.0 workspace projects (list, create, update, delete, tasks): `{op, ...fields}`, see model/projects.
   | 'projects'
-  // Document & artifact reader: `{path, nodeId?, cwd?}` / `{artifactId, nodeId?}`, see documents/documentClient.
+  // Document & artifact reader: `{path, nodeId?, maxBytes?}` / `{artifactId, nodeId?, maxBytes?}`, see documents/documentClient.
   | 'files/read' | 'artifacts/read';
 
 /** App Permission Center request/response contract; each of the four actions resolves with `AppPermissionsSnapshot`. */

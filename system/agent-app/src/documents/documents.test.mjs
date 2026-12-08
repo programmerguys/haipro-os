@@ -183,10 +183,10 @@ test('reads files and artifacts via gateway, handles fallback and structured err
   );
   assert.equal(calls.length, 1);
   assert.equal(calls[0].action, 'files/read');
+  // Relative paths are resolved against `cwd` client-side; `files/read` only accepts {path, nodeId?, maxBytes?}.
   assert.deepEqual(calls[0].params, {
     path: '/Users/haipro/haipro-os/src/App.tsx',
     nodeId: 'mac-mini',
-    cwd: '/Users/haipro/haipro-os',
   });
   assert.equal(doc.format, 'code');
   assert.equal(doc.line, 10);
@@ -227,6 +227,7 @@ test('reads files and artifacts via gateway, handles fallback and structured err
   // Error classification
   assert.equal(classifyDocumentError({code: 'ENOENT', message: 'no such file'}).code, 'NOT_FOUND');
   assert.equal(classifyDocumentError({code: 'FILE_TOO_LARGE', message: 'limit'}).code, 'TOO_LARGE');
+  assert.equal(classifyDocumentError({code: 'FILE_PATH_FORBIDDEN', message: 'blocked'}).code, 'SENSITIVE_BLOCKED');
   assert.equal(classifyDocumentError({code: 'SENSITIVE_FILE', message: 'blocked'}).code, 'SENSITIVE_BLOCKED');
   assert.equal(classifyDocumentError({code: 'UNSUPPORTED_ACTION', message: 'nope'}).code, 'UNSUPPORTED_ACTION');
   assert.equal(classifyDocumentError(new Error('timeout')).code, 'UNAVAILABLE');
