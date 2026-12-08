@@ -504,7 +504,7 @@ final class OtaUpdateManager {
         }
     }
 
-    private File createBackupDir(JSONObject cfg, JSONObject payload) throws IOException {
+    private File createBackupDir(JSONObject cfg, JSONObject payload) throws Exception {
         File backupDir = new File(new File(cfg.optString("backupRoot", DEFAULT_BACKUP), payload.getString("gitSha")), "ota-" + clock.getAsLong());
         File shaDir = backupDir.getParentFile();
         boolean created = !shaDir.exists();

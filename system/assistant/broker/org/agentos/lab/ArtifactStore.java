@@ -684,8 +684,8 @@ final class ArtifactStore {
         ByteBuffer buf = ByteBuffer.allocate(Math.min(limit, 8192));
         int remaining = limit;
         while (remaining > 0) {
-            buf.clear();
-            if (remaining < buf.capacity()) buf.limit(remaining);
+            ((java.nio.Buffer) buf).clear();
+            if (remaining < buf.capacity()) ((java.nio.Buffer) buf).limit(remaining);
             int n = channel.read(buf);
             if (n < 0) break;
             out.write(buf.array(), 0, n);
