@@ -19,7 +19,7 @@ import {DeviceBadge} from './TaskGlyphs';
 import {TaskRowFrame, type RowEnd} from './TaskDevices';
 import {containsChinese} from '../theme';
 import {projectsTextFor, type ProjectsText} from '../i18n/projects';
-import {MAX_CWD, MAX_PROJECT_NAME, PROJECT_ICONS, type ProjectDraft, type ProjectIcon, type ProjectSummary} from '../model/projects';
+import {MAX_CWD, MAX_PATHS, MAX_PROJECT_NAME, PROJECT_ICONS, type ProjectDraft, type ProjectIcon, type ProjectSummary} from '../model/projects';
 import type {Computer} from '../model/computers';
 import type {TaskState} from '../model/taskStatus';
 
@@ -70,17 +70,32 @@ export function NewBotForm({language, computers, top, onCancel, onCreate, initia
   const [persona, setPersona] = useState('');
   const [linkOpen, setLinkOpen] = useState(initialLinkOpen);
   const [node, setNode] = useState('');
+  const [paths, setPaths] = useState<string[]>([]);
   const [cwd, setCwd] = useState('');
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState('');
   const ready = name.trim().length > 0 && !busy;
+  const addPath = () => {
+    const trimmed = cwd.trim();
+    if (!trimmed) return;
+    if (paths.includes(trimmed)) { setCwd(''); return; }
+    if (paths.length >= MAX_PATHS) return;
+    setPaths(prev => [...prev, trimmed]);
+    setCwd('');
+  };
+  const removePath = (index: number) => {
+    setPaths(prev => prev.filter((_, i) => i !== index));
+  };
   const submit = async () => {
     if (!ready) return;
     setBusy(true);
     setProblem('');
+    const pending = cwd.trim();
+    const finalPaths = pending && !paths.includes(pending) && paths.length < MAX_PATHS ? [...paths, pending] : paths;
     try {
       await onCreate({name: name.trim(), icon, ...(persona.trim() ? {systemPrompt: persona.trim()} : {}),
-        ...(node ? {defaultNodeId: node} : {}), ...(cwd.trim() ? {defaultCwd: cwd.trim()} : {})});
+        ...(node ? {defaultNodeId: node} : {}),
+        ...(finalPaths.length > 0 ? {defaultCwd: finalPaths[0], paths: finalPaths} : {})});
     } catch {
       setProblem(t.createFailed);
       setBusy(false);
@@ -132,9 +147,40 @@ export function NewBotForm({language, computers, top, onCancel, onCreate, initia
           </View>}
           <View style={styles.field}>
             <Text style={[chatType.bodySm(zh), styles.placeholder]}>{t.workingDir}</Text>
-            <TextInput testID="bot-cwd-input" value={cwd} onChangeText={setCwd} maxLength={MAX_CWD} autoCapitalize="none" autoCorrect={false}
-              placeholder={t.workingDirPlaceholder} placeholderTextColor={chatColors.placeholder} accessibilityLabel={t.workingDir}
-              style={[chatType.bodyMd(), styles.primary, styles.input, styles.mono]}/>
+            {paths.length > 0 && <View testID="bot-paths-list" style={styles.pathsList}>
+              {paths.map((item, index) => <View key={item} testID={`bot-path-row-${index}`}
+                style={[styles.pathRow, index > 0 && styles.pathRowBorder]}>
+                <View style={styles.pathMain}>
+                  <Text numberOfLines={1} ellipsizeMode="middle" style={[chatType.bodySm(), styles.primary, styles.mono, styles.grow]}>
+                    {item}
+                  </Text>
+                  {index === 0 && <View testID="bot-path-primary" style={styles.primaryBadge}>
+                    <Text style={[chatType.bodySm(zh), styles.tertiary]}>{t.pathPrimary}</Text>
+                  </View>}
+                </View>
+                <Pressable testID={`bot-path-delete-${index}`} accessibilityRole="button"
+                  accessibilityLabel={`${t.pathRemove} ${item}`} onPress={() => removePath(index)}
+                  style={({pressed}) => [styles.pathDelete, pressed && styles.pressedOpacity]}>
+                  <Text style={[chatType.bodyMd(), styles.tertiary]}>×</Text>
+                </Pressable>
+              </View>)}
+            </View>}
+            <View style={styles.pathAddRow}>
+              <TextInput testID="bot-cwd-input" value={cwd} onChangeText={setCwd} maxLength={MAX_CWD} autoCapitalize="none" autoCorrect={false}
+                placeholder={t.pathInputPlaceholder} placeholderTextColor={chatColors.placeholder} accessibilityLabel={t.workingDir}
+                returnKeyType="done" onSubmitEditing={addPath}
+                style={[chatType.bodyMd(), styles.primary, styles.input, styles.mono, styles.grow]}/>
+              <Pressable testID="bot-path-add" accessibilityRole="button"
+                disabled={!cwd.trim() || paths.length >= MAX_PATHS} onPress={addPath}
+                style={({pressed}) => [
+                  styles.pathAddButton,
+                  (!cwd.trim() || paths.length >= MAX_PATHS) && styles.disabled,
+                  pressed && styles.pressedOpacity,
+                ]}>
+                <Text style={[chatType.bodySmMedium(zh), styles.primary]}>{`+ ${t.pathAdd}`}</Text>
+              </Pressable>
+            </View>
+            <Text testID="bot-paths-hint" style={[chatType.bodySm(zh), styles.placeholder]}>{t.pathsGuidanceHint}</Text>
           </View>
         </View>}
       </View>
@@ -168,6 +214,17 @@ const styles = themedStyles(() => StyleSheet.create({
   titleRow: {flexDirection: 'row', alignItems: 'center', gap: 12},
   field: {gap: 8},
   input: {minHeight: 44, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 12, backgroundColor: chatColors.fillControl},
+  pathsList: {borderRadius: 12, backgroundColor: chatColors.fillControl, overflow: 'hidden',
+    borderWidth: StyleSheet.hairlineWidth, borderColor: chatColors.hairline},
+  pathRow: {flexDirection: 'row', alignItems: 'center', gap: 8, paddingLeft: 12, paddingRight: 6, minHeight: 38},
+  pathRowBorder: {borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: chatColors.hairline},
+  pathMain: {flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 8},
+  primaryBadge: {paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6, backgroundColor: chatColors.surfaceRaised,
+    borderWidth: StyleSheet.hairlineWidth, borderColor: chatColors.hairline},
+  pathDelete: {width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center'},
+  pathAddRow: {flexDirection: 'row', alignItems: 'center', gap: 8},
+  pathAddButton: {height: 44, paddingHorizontal: 12, borderRadius: 12, alignItems: 'center', justifyContent: 'center',
+    backgroundColor: chatColors.fillControl, borderWidth: StyleSheet.hairlineWidth, borderColor: chatColors.hairline},
   persona: {minHeight: 64, maxHeight: 120, textAlignVertical: 'top'},
   mono: {fontFamily: 'TakuCode'},
   // Four faces a row, two rows: each a 48 dp target with a quiet ring around the chosen one.

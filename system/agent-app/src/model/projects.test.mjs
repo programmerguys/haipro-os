@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  localProject, parseBotPulse, parseBotTriggers, parseKeywordsInput, parseLocalProjects, parseProject, parseProjectAnswer,
-  parseProjectList, parseProjectTasks, projectFields, projectsUnsupported, projectToUpdateDraft, projectUpdateDirty,
-  projectUpdatePayload, RECENT_MS, shortDuration, stripDuration, stripTasks, validateProjectUpdate,
+  isValidAbsolutePath, localProject, MAX_PATHS, parseBotPulse, parseBotTriggers, parseKeywordsInput, parseLocalProjects,
+  parseProject, parseProjectAnswer, parseProjectList, parseProjectPaths, parseProjectTasks, projectFields,
+  projectsUnsupported, projectToUpdateDraft, projectUpdateDirty, projectUpdatePayload, RECENT_MS, shortDuration,
+  stripDuration, stripTasks, validateProjectUpdate,
 } from './projects.ts';
 import {parseDelegation} from './delegation.ts';
 import {computerRoster} from './computers.ts';
@@ -23,6 +24,7 @@ test('projects list: the contract’s fields parse; archived, nameless and dupli
   assert.deepEqual(list.map(project => project.id), ['b', 'a']);
   assert.equal(list[0].icon, 'folder', 'an unknown glyph falls back to the folder');
   assert.deepEqual(list[1], {id: 'a', name: 'Project a', icon: 'code', conversationId: 'conv-a', defaultNodeId: 'mac-mini', defaultCwd: '~/work/shop',
+    paths: ['~/work/shop'],
     defaultProvider: 'claude', defaultModel: 'claude-opus-5-5', systemPrompt: 'Ship small PRs.', archived: false, runningTaskCount: 2,
     latestSummary: 'Checkout tests green', createdAtMs: NOW - 100_000, updatedAtMs: NOW - 9_000});
   assert.deepEqual(parseProjectList({}), []);
@@ -52,7 +54,9 @@ test('project tasks: kinds and statuses parse defensively; the prompt is kept wh
 
 test('create sends only the contract’s fields, trimmed; unsupported codes are recognised', () => {
   assert.deepEqual(projectFields({name: '  Shop  ', icon: 'rocket', defaultNodeId: 'mac-mini', defaultCwd: ' ~/work/shop ', systemPrompt: ''}),
-    {name: 'Shop', icon: 'rocket', defaultNodeId: 'mac-mini', defaultCwd: '~/work/shop'});
+    {name: 'Shop', icon: 'rocket', defaultNodeId: 'mac-mini', defaultCwd: '~/work/shop', paths: ['~/work/shop']});
+  assert.deepEqual(projectFields({name: 'Fullstack', paths: [' /Users/haipro/web ', '/Users/haipro/api', '/Users/haipro/web']}),
+    {name: 'Fullstack', defaultCwd: '/Users/haipro/web', paths: ['/Users/haipro/web', '/Users/haipro/api']});
   for (const code of ['UNSUPPORTED_ACTION', 'UNSUPPORTED_PROJECT_OPERATION', 'NATIVE_UNAVAILABLE']) assert.equal(projectsUnsupported(code), true);
   assert.equal(projectsUnsupported('BUSY'), false);
   const del = parseDelegation({taskId: 'dg_00000001abcdef', status: 'running', projectId: 'proj_0123456789abcdef', startedAtMs: NOW});
@@ -129,7 +133,7 @@ test('new backend: list, create and tasks go through the projects action; a tran
   await store.refresh();
   assert.deepEqual(store.snapshot().projects.map(p => p.id), ['a']);
   await store.create({name: 'New one', icon: 'book', defaultCwd: '~/x'});
-  assert.deepEqual(calls[1], ['create', {name: 'New one', icon: 'book', defaultCwd: '~/x'}]);
+  assert.deepEqual(calls[1], ['create', {name: 'New one', icon: 'book', defaultCwd: '~/x', paths: ['~/x']}]);
   assert.deepEqual(store.snapshot().projects.map(p => p.id), ['n', 'a']);
   assert.equal((await store.tasks('a'))[0].id, 't');
   assert.deepEqual(calls[2], ['tasks', {projectId: 'a', limit: 30}]);
@@ -230,4 +234,63 @@ test('ProjectsStore.update sends projects/update and refreshes local list', asyn
   assert.equal(store.snapshot().projects[0].icon, 'bolt');
   assert.equal(store.snapshot().projects[0].pulse?.enabled, true);
   assert.equal(store.snapshot().projects[0].triggers?.length, 1);
+});
+
+test('multi-path paths: parses server paths, falls back to [defaultCwd] on old servers, saves and clears cleanly', async () => {
+  // Server returns explicit paths array (deduped, capped at MAX_PATHS) and derives defaultCwd from paths[0].
+  const withPaths = parseProject(row('mp1', {
+    paths: [' /Users/haipro/web ', '/Users/haipro/api', '/Users/haipro/web', '', 42],
+  }));
+  assert.deepEqual(withPaths?.paths, ['/Users/haipro/web', '/Users/haipro/api']);
+  assert.equal(withPaths?.defaultCwd, '/Users/haipro/web');
+
+  // Old server without `paths` falls back to `[defaultCwd]`.
+  const legacy = parseProject(row('mp2', {defaultCwd: '/Users/haipro/legacy'}));
+  assert.deepEqual(legacy?.paths, ['/Users/haipro/legacy']);
+  assert.equal(legacy?.defaultCwd, '/Users/haipro/legacy');
+
+  // Empty paths and no defaultCwd yields `paths: []` and no `defaultCwd`.
+  const empty = parseProject(row('mp3', {paths: []}));
+  assert.deepEqual(empty?.paths, []);
+  assert.equal(empty?.defaultCwd, undefined);
+
+  // Cap at MAX_PATHS (20).
+  const many = Array.from({length: MAX_PATHS + 5}, (_, i) => `/Users/haipro/repo-${i}`);
+  assert.equal(parseProjectPaths(many).length, MAX_PATHS);
+  assert.equal(isValidAbsolutePath('/Users/haipro/app'), true);
+  assert.equal(isValidAbsolutePath('relative/app'), false);
+
+  // Validation enforces absolute path on every entry and MAX_PATHS limit.
+  const base = projectToUpdateDraft(withPaths);
+  assert.deepEqual(base.paths, ['/Users/haipro/web', '/Users/haipro/api']);
+  assert.equal(base.defaultCwd, '/Users/haipro/web');
+  assert.equal(validateProjectUpdate({...base, paths: ['/Users/haipro/web', 'bad/path']}), 'cwd');
+  assert.equal(validateProjectUpdate({...base, paths: many}), 'pathsLimit');
+
+  // Saving multiple paths sends both `paths` and `defaultCwd: paths[0]`.
+  const multiPayload = projectUpdatePayload('mp1', {
+    ...base,
+    paths: ['/Users/haipro/api', '/Users/haipro/web', '/Users/haipro/ios'],
+    defaultCwd: '/Users/haipro/api',
+  });
+  assert.deepEqual(multiPayload.paths, ['/Users/haipro/api', '/Users/haipro/web', '/Users/haipro/ios']);
+  assert.equal(multiPayload.defaultCwd, '/Users/haipro/api');
+
+  // Clearing all paths sends `paths: []` and `defaultCwd: null`.
+  const clearedDraft = {...base, paths: [], defaultCwd: ''};
+  assert.equal(projectUpdateDirty(withPaths, clearedDraft), true);
+  assert.equal(validateProjectUpdate(clearedDraft), null);
+  const clearedPayload = projectUpdatePayload('mp1', clearedDraft);
+  assert.deepEqual(clearedPayload.paths, []);
+  assert.equal(clearedPayload.defaultCwd, null);
+
+  // Local store update also persists multi-path and empty clearing.
+  let savedJson = null;
+  const localStore = new ProjectsStore(null, {read: async () => savedJson, write: async json => { savedJson = json; }}, () => NOW, () => 'local-mp');
+  const created = await localStore.create({name: 'Dual', paths: ['/Users/haipro/web', '/Users/haipro/api']});
+  assert.deepEqual(created.paths, ['/Users/haipro/web', '/Users/haipro/api']);
+  assert.equal(created.defaultCwd, '/Users/haipro/web');
+  const clearedLocal = await localStore.update('local-mp', {...projectToUpdateDraft(created), paths: [], defaultCwd: ''});
+  assert.deepEqual(clearedLocal.paths, []);
+  assert.equal(clearedLocal.defaultCwd, undefined);
 });

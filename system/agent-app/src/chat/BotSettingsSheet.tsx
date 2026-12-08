@@ -21,8 +21,8 @@ import {containsChinese} from '../theme';
 import {projectsTextFor, type ProjectsText} from '../i18n/projects';
 import type {Computer} from '../model/computers';
 import {
-  allTasksOrder, DEFAULT_COOLDOWN_SECONDS, MAX_CWD, MAX_PROJECT_NAME, MAX_SENDER_FILTER, MAX_SYSTEM_PROMPT,
-  MAX_TRIGGER_INSTRUCTION, MAX_TRIGGERS, PACKAGE_TRIGGER_SOURCES, parseKeywordsInput, PROJECT_ICONS,
+  allTasksOrder, DEFAULT_COOLDOWN_SECONDS, isValidAbsolutePath, MAX_CWD, MAX_PATHS, MAX_PROJECT_NAME, MAX_SENDER_FILTER,
+  MAX_SYSTEM_PROMPT, MAX_TRIGGER_INSTRUCTION, MAX_TRIGGERS, PACKAGE_TRIGGER_SOURCES, parseKeywordsInput, PROJECT_ICONS,
   projectToUpdateDraft, projectUpdateDirty, PULSE_INTERVAL_PRESETS, stripOpen, TRIGGER_SOURCES,
   validateProjectUpdate,
   type BotTrigger, type BotTriggerSource, type ProjectSummary, type ProjectUpdateDraft, type ProjectUpdateError,
@@ -43,7 +43,7 @@ const SOURCE_KEYS: Record<BotTriggerSource, keyof ProjectsText> = {
 };
 
 const ERROR_KEYS: Record<ProjectUpdateError, keyof ProjectsText> = {
-  name: 'errName', nodeId: 'errNodeId', cwd: 'errCwd', pulseInterval: 'errPulseInterval', quietHours: 'errQuietHours',
+  name: 'errName', nodeId: 'errNodeId', cwd: 'errCwd', pathsLimit: 'errPathsLimit', pulseInterval: 'errPulseInterval', quietHours: 'errQuietHours',
   triggersLimit: 'errTriggersLimit', triggerPackage: 'errTriggerPackage', triggerKeywords: 'errTriggerKeywords',
   triggerCooldown: 'errTriggerCooldown', triggerInstruction: 'errTriggerInstruction',
 };
@@ -132,13 +132,14 @@ export function BotSettingsSheet({project, computers, tasks, language, now: fixe
   }, [rise, motion]);
 
   const [draft, setDraft] = useState<ProjectUpdateDraft>(() => projectToUpdateDraft(project));
+  const [newPath, setNewPath] = useState('');
   const [quietStart, setQuietStart] = useState(() => splitQuietHours(project.pulse?.quietHours ?? projectToUpdateDraft(project).pulse.quietHours)[0]);
   const [quietEnd, setQuietEnd] = useState(() => splitQuietHours(project.pulse?.quietHours ?? projectToUpdateDraft(project).pulse.quietHours)[1]);
   const [editor, setEditor] = useState<TriggerEditorState | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState('');
 
-  const dirty = useMemo(() => projectUpdateDirty(project, draft), [project, draft]);
+  const dirty = useMemo(() => projectUpdateDirty(project, draft) || newPath.trim().length > 0, [project, draft, newPath]);
   const canSave = dirty && !busy;
 
   const taskList = allTasksOrder(tasks);
@@ -148,6 +149,34 @@ export function BotSettingsSheet({project, computers, tasks, language, now: fixe
   const patchDraft = (patch: Partial<ProjectUpdateDraft>) => {
     setProblem('');
     setDraft(prev => ({...prev, ...patch}));
+  };
+
+  const patchPaths = (nextPaths: readonly string[]) => {
+    patchDraft({paths: [...nextPaths], defaultCwd: nextPaths[0] ?? ''});
+  };
+
+  const addPath = () => {
+    const trimmed = newPath.trim();
+    if (!trimmed) return;
+    if (!isValidAbsolutePath(trimmed)) {
+      setProblem(t.errCwd);
+      return;
+    }
+    if (draft.paths.includes(trimmed)) {
+      setNewPath('');
+      setProblem('');
+      return;
+    }
+    if (draft.paths.length >= MAX_PATHS) {
+      setProblem(t.errPathsLimit);
+      return;
+    }
+    patchPaths([...draft.paths, trimmed]);
+    setNewPath('');
+  };
+
+  const removePath = (index: number) => {
+    patchPaths(draft.paths.filter((_, i) => i !== index));
   };
 
   const patchPulse = (patch: Partial<ProjectUpdateDraft['pulse']>) => {
@@ -217,7 +246,21 @@ export function BotSettingsSheet({project, computers, tasks, language, now: fixe
 
   const handleSave = async () => {
     if (!canSave) return;
-    const err = validateProjectUpdate(draft);
+    let draftToSave = draft;
+    const pendingPath = newPath.trim();
+    if (pendingPath) {
+      if (!isValidAbsolutePath(pendingPath)) {
+        setProblem(t.errCwd);
+        return;
+      }
+      const mergedPaths = draft.paths.includes(pendingPath) ? [...draft.paths] : [...draft.paths, pendingPath];
+      if (mergedPaths.length > MAX_PATHS) {
+        setProblem(t.errPathsLimit);
+        return;
+      }
+      draftToSave = {...draft, paths: mergedPaths, defaultCwd: mergedPaths[0] ?? ''};
+    }
+    const err = validateProjectUpdate(draftToSave);
     if (err) {
       setProblem(String(t[ERROR_KEYS[err]]));
       return;
@@ -225,14 +268,17 @@ export function BotSettingsSheet({project, computers, tasks, language, now: fixe
     setBusy(true);
     setProblem('');
     try {
-      const saved = await onSave(draft);
+      const saved = await onSave(draftToSave);
       if (saved) {
         const next = projectToUpdateDraft(saved);
         setDraft(next);
         const [a, b] = splitQuietHours(next.pulse.quietHours);
         setQuietStart(a);
         setQuietEnd(b);
+      } else if (pendingPath) {
+        setDraft(draftToSave);
       }
+      setNewPath('');
       setBusy(false);
     } catch {
       setProblem(t.saveFailed);
@@ -328,17 +374,51 @@ export function BotSettingsSheet({project, computers, tasks, language, now: fixe
             </View>
             <View style={styles.field}>
               <View style={styles.fieldHead}>
-                <Text style={[chatType.bodySm(zh), styles.tertiary, styles.grow]}>{t.workingDir}</Text>
-                {!!draft.defaultCwd && <Pressable testID="bot-settings-cwd-clear" accessibilityRole="button"
-                  onPress={() => patchDraft({defaultCwd: ''})} style={({pressed}) => [pressed && styles.pressed]}>
+                <Text style={[chatType.bodySm(zh), styles.tertiary, styles.grow]}>
+                  {draft.paths.length > 0 ? `${t.workingDir} · ${draft.paths.length}/${MAX_PATHS}` : t.workingDir}
+                </Text>
+                {draft.paths.length > 0 && <Pressable testID="bot-settings-paths-clear" accessibilityRole="button"
+                  onPress={() => { setNewPath(''); patchPaths([]); }} style={({pressed}) => [pressed && styles.pressed]}>
                   <Text style={[chatType.bodySm(zh), styles.tertiary]}>{t.clear}</Text>
                 </Pressable>}
               </View>
-              <TextInput testID="bot-settings-cwd" value={draft.defaultCwd} onChangeText={value => patchDraft({defaultCwd: value})}
-                maxLength={MAX_CWD} autoCapitalize="none" autoCorrect={false}
-                placeholder="/Users/haipro/workspace/project" placeholderTextColor={chatColors.placeholder}
-                accessibilityLabel={t.workingDir} style={[chatType.bodySm(), styles.primary, styles.input, styles.mono]}/>
-              <Text style={[chatType.bodySm(zh), styles.placeholder]}>{t.cwdHint}</Text>
+              {draft.paths.length > 0 && <View testID="bot-settings-paths-list" style={styles.pathsList}>
+                {draft.paths.map((item, index) => <View key={item} testID={`bot-settings-path-row-${index}`}
+                  style={[styles.pathRow, index > 0 && styles.pathRowBorder]}>
+                  <View style={styles.pathMain}>
+                    <Text numberOfLines={1} ellipsizeMode="middle" style={[chatType.bodySm(), styles.primary, styles.mono, styles.grow]}>
+                      {item}
+                    </Text>
+                    {index === 0 && <View testID="bot-settings-path-primary" style={styles.primaryBadge}>
+                      <Text style={[chatType.bodySm(zh), styles.tertiary]}>{t.pathPrimary}</Text>
+                    </View>}
+                  </View>
+                  <Pressable testID={`bot-settings-path-delete-${index}`} accessibilityRole="button"
+                    accessibilityLabel={`${t.pathRemove} ${item}`} onPress={() => removePath(index)}
+                    style={({pressed}) => [styles.pathDelete, pressed && styles.pressed]}>
+                    <Text style={[chatType.bodyMd(), styles.tertiary]}>×</Text>
+                  </Pressable>
+                </View>)}
+              </View>}
+              <View style={styles.pathAddRow}>
+                <TextInput testID="bot-settings-path-input" value={newPath}
+                  onChangeText={value => { setProblem(''); setNewPath(value); }}
+                  maxLength={MAX_CWD} autoCapitalize="none" autoCorrect={false}
+                  placeholder={t.pathInputPlaceholder} placeholderTextColor={chatColors.placeholder}
+                  accessibilityLabel={t.pathInputLabel} returnKeyType="done" onSubmitEditing={addPath}
+                  style={[chatType.bodySm(), styles.primary, styles.input, styles.mono, styles.grow]}/>
+                <Pressable testID="bot-settings-path-add" accessibilityRole="button"
+                  disabled={!newPath.trim() || draft.paths.length >= MAX_PATHS}
+                  onPress={addPath}
+                  style={({pressed}) => [
+                    styles.pathAddButton,
+                    (!newPath.trim() || draft.paths.length >= MAX_PATHS) && styles.disabled,
+                    pressed && styles.pressed,
+                  ]}>
+                  <Text style={[chatType.bodySmMedium(zh), styles.primary]}>{`+ ${t.pathAdd}`}</Text>
+                </Pressable>
+              </View>
+              <Text testID="bot-settings-paths-hint" style={[chatType.bodySm(zh), styles.placeholder]}>{t.pathsGuidanceHint}</Text>
             </View>
           </View>
         </View>
@@ -596,6 +676,17 @@ const styles = themedStyles(() => StyleSheet.create({
   field: {gap: 6},
   fieldHead: {flexDirection: 'row', alignItems: 'center', gap: 8},
   input: {minHeight: 40, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 12, backgroundColor: chatColors.fillControl},
+  pathsList: {borderRadius: 12, backgroundColor: chatColors.fillControl, overflow: 'hidden',
+    borderWidth: StyleSheet.hairlineWidth, borderColor: chatColors.hairline},
+  pathRow: {flexDirection: 'row', alignItems: 'center', gap: 8, paddingLeft: 12, paddingRight: 6, minHeight: 40},
+  pathRowBorder: {borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: chatColors.hairline},
+  pathMain: {flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 8},
+  primaryBadge: {paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6, backgroundColor: chatColors.surfaceRaised,
+    borderWidth: StyleSheet.hairlineWidth, borderColor: chatColors.hairline},
+  pathDelete: {width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center'},
+  pathAddRow: {flexDirection: 'row', alignItems: 'center', gap: 8},
+  pathAddButton: {height: 40, paddingHorizontal: 12, borderRadius: 12, alignItems: 'center', justifyContent: 'center',
+    backgroundColor: chatColors.fillControl, borderWidth: StyleSheet.hairlineWidth, borderColor: chatColors.hairline},
   multiline: {minHeight: 68, maxHeight: 140, textAlignVertical: 'top'},
   mono: {fontFamily: 'TakuCode'},
   looks: {flexDirection: 'row', flexWrap: 'wrap', rowGap: 8},

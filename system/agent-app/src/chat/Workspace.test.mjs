@@ -270,8 +270,35 @@ test('the + opens the new-Bot form: name, face and who it is up front, computer 
   assert.equal(byId(form, 'bot-create').props.disabled, false);
   byId(form, 'bot-create').props.onPress();
   await flush();
-  assert.deepEqual(log, [['create', {name: 'TomorrowSee', icon: 'rocket', systemPrompt: 'Watches the releases.', defaultNodeId: 'mac-mini', defaultCwd: '~/work/tomorrowsee'}],
+  assert.deepEqual(log, [['create', {name: 'TomorrowSee', icon: 'rocket', systemPrompt: 'Watches the releases.', defaultNodeId: 'mac-mini', defaultCwd: '~/work/tomorrowsee', paths: ['~/work/tomorrowsee']}],
     ['project', 'new']], 'created, then its one-on-one conversation opens');
+});
+
+test('NewBotForm supports configuring multiple working folders with primary badge and removal', async () => {
+  const log = [];
+  const props = {language: 'zh', computers: [], top: 0, onCancel: noop, onCreate: async draft => { log.push(draft); }};
+  let form = render(NewBotForm, props, true);
+  byId(form, 'bot-name-input').props.onChangeText('全栈助手');
+  form = render(NewBotForm, props);
+  byId(form, 'bot-link-toggle').props.onPress();
+  form = render(NewBotForm, props);
+  byId(form, 'bot-cwd-input').props.onChangeText('/Users/haipro/web');
+  form = render(NewBotForm, props);
+  byId(form, 'bot-path-add').props.onPress();
+  form = render(NewBotForm, props);
+  byId(form, 'bot-cwd-input').props.onChangeText('/Users/haipro/api');
+  form = render(NewBotForm, props);
+  byId(form, 'bot-path-add').props.onPress();
+  form = render(NewBotForm, props);
+  assert.match(textOf(byId(form, 'bot-path-primary')), /主目录/);
+  assert.match(textOf(byId(form, 'bot-paths-hint')), /仅作为默认工作目录指引，不限制 Bot 访问其他目录/);
+  byId(form, 'bot-cwd-input').props.onChangeText('/Users/haipro/ios');
+  form = render(NewBotForm, props);
+  byId(form, 'bot-path-delete-0').props.onPress();
+  form = render(NewBotForm, props);
+  byId(form, 'bot-create').props.onPress();
+  await flush();
+  assert.deepEqual(log, [{name: '全栈助手', icon: 'folder', defaultCwd: '/Users/haipro/api', paths: ['/Users/haipro/api', '/Users/haipro/ios']}]);
 });
 
 test('a life Bot needs nothing but a name: no computer, no folder, no persona', async () => {
