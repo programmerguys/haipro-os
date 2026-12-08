@@ -63,3 +63,14 @@ test('cleanup: a row that leaves the list (archived, filtered out) is forgotten;
   const open = {openId: 'a', draggingId: null};
   assert.equal(swipeReducer(open, {type: 'settle', id: 'z', open: false}), open, 'another row settling shut leaves the open one alone');
 });
+
+test('row settle runs on the JS driver and lands exactly, with animated nodes built once (no stale native offset)', async () => {
+  const {readFileSync} = await import('node:fs');
+  const source = readFileSync(new URL('./BotRows.tsx', import.meta.url), 'utf8');
+  const row = source.slice(source.indexOf('export function SwipeableBotRow'), source.indexOf('function SwipeAction('));
+  assert.match(row, /useNativeDriver: false/);
+  assert.doesNotMatch(row, /useNativeDriver: true/);
+  assert.match(row, /if \(finished\) offset\.setValue\(toValue\)/);
+  assert.match(row, /useMemo\(\(\) => Animated\.add\(offset, SWIPE_OPEN_WIDTH\), \[offset\]\)/);
+  assert.match(row, /useMemo\(\(\) => offset\.interpolate\(/);
+});

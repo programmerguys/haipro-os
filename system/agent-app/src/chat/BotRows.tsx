@@ -115,8 +115,15 @@ export function SwipeableBotRow({open, onSwipeBegin, onSwipeSettle, onTogglePin,
     const id = offset.addListener(({value}) => { position.current = value; });
     return () => offset.removeListener(id);
   }, [offset]);
+  // The finger drives the offset with setValue on the JS thread, so the settle runs on the JS driver too: one driver,
+  // one truth. A native-driven spring leaves the JS value at the last finger position until its end event arrives, and
+  // the sidebar re-renders constantly (the clock, Task states), so a row could commit that stale offset and stay half
+  // open (the same stranding chat/MessageTimeSeparator's time reveal had). It ends at its target exactly.
   const settleTo = useCallback((toOpen: boolean) => {
-    Animated.spring(offset, {toValue: toOpen ? -SWIPE_OPEN_WIDTH : 0, useNativeDriver: true, speed: 22, bounciness: 0}).start();
+    const toValue = toOpen ? -SWIPE_OPEN_WIDTH : 0;
+    Animated.spring(offset, {toValue, useNativeDriver: false, speed: 22, bounciness: 0}).start(({finished}) => {
+      if (finished) offset.setValue(toValue);
+    });
   }, [offset]);
   // Closed or opened from outside: follow, unless a finger is moving it right now.
   useEffect(() => { if (!dragging.current) settleTo(open); }, [open, settleTo]);
@@ -148,7 +155,9 @@ export function SwipeableBotRow({open, onSwipeBegin, onSwipeSettle, onTogglePin,
     {name: 'archive', label: t.archive},
   ], [pinned, t]);
   const act = (name: string) => { if (name === 'togglePin') onTogglePin(); else if (name === 'archive') onArchive(); };
-  const reveal = offset.interpolate({inputRange: [-SWIPE_OPEN_WIDTH, -12, 0], outputRange: [1, 0.35, 0], extrapolate: 'clamp'});
+  // Built once per row: new animated nodes on every render would re-attach to the value mid-slide.
+  const reveal = useMemo(() => offset.interpolate({inputRange: [-SWIPE_OPEN_WIDTH, -12, 0], outputRange: [1, 0.35, 0], extrapolate: 'clamp'}), [offset]);
+  const trail = useMemo(() => Animated.add(offset, SWIPE_OPEN_WIDTH), [offset]);
   return <View testID={`bot-swipe-${row.project.id}`} style={styles.swipeClip} {...responder.panHandlers}>
     <Animated.View style={{transform: [{translateX: offset}]}}>
       <BotRow {...row} accessibilityActions={actions} onAccessibilityAction={act}/>
@@ -156,7 +165,7 @@ export function SwipeableBotRow({open, onSwipeBegin, onSwipeSettle, onTogglePin,
     {/* The buttons trail the row in from its right edge, so nothing ever sits under the row's text. */}
     <Animated.View testID={`bot-actions-${row.project.id}`} pointerEvents={open ? 'box-none' : 'none'}
       accessibilityElementsHidden={!open} importantForAccessibility={open ? 'auto' : 'no-hide-descendants'}
-      style={[styles.swipeActions, {opacity: reveal, transform: [{translateX: Animated.add(offset, SWIPE_OPEN_WIDTH)}]}]}>
+      style={[styles.swipeActions, {opacity: reveal, transform: [{translateX: trail}]}]}>
       <SwipeAction testID={`bot-action-pin-${row.project.id}`} label={pinned ? t.unpin : t.pin} zh={zh} onPress={onTogglePin}
         icon={<PinGlyph size={18} color={chatColors.textPrimary} struck={pinned}/>} color={chatColors.textPrimary}/>
       <SwipeAction testID={`bot-action-archive-${row.project.id}`} label={t.archive} zh={zh} onPress={onArchive}
