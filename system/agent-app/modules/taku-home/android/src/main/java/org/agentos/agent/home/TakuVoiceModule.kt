@@ -169,6 +169,9 @@ class TakuVoiceModule : Module() {
       if (provider !in LIVE_PROVIDERS) throw CodedException("PROVIDER_INVALID", "Unknown Live Talk provider", null)
       liveProvider(provider).toString()
     }
+    AsyncFunction("callAudioSettings") { commandJson: String ->
+      audioSettingsCall(commandJson)
+    }
     OnStartObserving("onLiveTalk") {
       liveWatcher?.cancel()
       liveWatcher = scope.launch {
@@ -219,9 +222,51 @@ private val VISION_MODES = setOf("off", "camera", "screen")
 private val VISION_FACINGS = setOf("front", "back")
 internal val LIVE_PROVIDERS = setOf("gemini-live", "fal-grok")
 internal const val DEFAULT_LIVE_PROVIDER = "gemini-live"
+private val AUDIO_SETTINGS_ACTIONS = setOf(
+  "read",
+  "saveLiveKey",
+  "removeLiveKey",
+  "saveFalKey",
+  "removeFalKey",
+  "selectFalModel",
+  "selectLiveProvider",
+  "setAudioEnabled",
+  "configureReading",
+  "resetReading",
+  "configureDictation",
+  "resetDictation",
+)
 
 private fun TakuVoiceModule.assistantCall(method: String, params: String): String? =
   appContext.reactContext?.contentResolver?.call(Uri.parse(ASSISTANT), method, params, null)?.getString("result")
+
+/**
+ * Calls `content://org.agentos.audio.open-access` with method `settings` and [commandJson].
+ * Never logs [commandJson] because it may carry Gemini Live or FAL API keys.
+ */
+private fun TakuVoiceModule.audioSettingsCall(commandJson: String): String {
+  val parsed = try {
+    JSONObject(commandJson)
+  } catch (_: Exception) {
+    throw CodedException("INVALID_ARGUMENT", "Invalid audio settings command", null)
+  }
+  val action = parsed.optString("action", "")
+  if (action !in AUDIO_SETTINGS_ACTIONS) {
+    throw CodedException("UNSUPPORTED_OPERATION", "Unsupported audio settings action", null)
+  }
+  val ctx = appContext.reactContext ?: throw Exceptions.ReactContextLost()
+  val result = try {
+    ctx.contentResolver.call(Uri.parse(AUDIO_SETTINGS), "settings", commandJson, null)?.getString("result")
+  } catch (_: SecurityException) {
+    throw CodedException("PERMISSION_DENIED", "Audio settings access denied", null)
+  } catch (_: Exception) {
+    throw CodedException("CONFIG_UNAVAILABLE", "Audio configuration service temporarily unavailable", null)
+  }
+  if (result.isNullOrBlank()) {
+    throw CodedException("CONFIG_UNAVAILABLE", "Audio configuration service temporarily unavailable", null)
+  }
+  return result
+}
 
 /** The assistant's envelope for [method]: its result, or null when this assistant predates it. */
 private fun TakuVoiceModule.assistantResult(method: String, params: JSONObject): Result<JSONObject?> = runCatching {
