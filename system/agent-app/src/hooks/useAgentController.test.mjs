@@ -879,3 +879,74 @@ test('a follow-up the runtime refused comes back to the composer, said once', as
   assert.equal(host.result.pendingSubmission, null);
   assert.notEqual(host.result.error, '');
 });
+
+test('reopening the already-loaded thread without a panel target refreshes silently without clearing session or draft', async t => {
+  reset(t); runtime.target = null;
+  const host = mount(); await flush(host);
+  assert.equal(host.result.onDraftChange('Unfinished reply'), true);
+  await flush(host);
+  assert.equal(host.result.session?.id, 'thread-a');
+  const revisionBefore = host.result.draftRevision;
+  const keyBefore = host.result.conversationKey;
+
+  const readGate = deferred();
+  let readCalls = 0;
+  let draftReads = 0;
+  const gateway = runtime.callAgent;
+  runtime.callAgent = async (action, params = {}) => {
+    if (action === 'composer/read') draftReads++;
+    if (action === 'readSession') {
+      readCalls++;
+      await readGate.promise;
+    }
+    return gateway(action, params);
+  };
+
+  // Native onOpenThread fires again for the same thread (e.g. returning from a sub-page or island tap).
+  for (const listener of runtime.openListeners) listener('thread-a', null);
+  host.Render();
+  assert.equal(host.result.externalOpens, 1, 'outside open is still counted');
+  assert.equal(host.result.session?.id, 'thread-a', 'session stays mounted during silent refresh');
+  assert.equal(host.result.loading, false, 'no loading flash');
+  assert.equal(host.result.draft, 'Unfinished reply', 'draft stays untouched');
+  assert.equal(host.result.draftRevision, revisionBefore, 'draft revision is not cleared');
+  assert.equal(host.result.conversationKey, keyBefore, 'conversationKey stays stable so scroll position is preserved');
+  assert.equal(draftReads, 0, 'composer/read is not needlessly re-invoked');
+
+  runtime.completed.push({threadId: 'thread-a', requestId: 'bg-turn', text: 'Arrived while away'});
+  readGate.resolve();
+  await flush(host);
+  assert.ok(readCalls >= 1, 'silent refresh triggers readSession');
+  assert.equal(host.result.session?.blocks.some(b => b.text === 'Arrived while away'), true, 'fresh turns merge in');
+  assert.equal(host.result.draft, 'Unfinished reply', 'draft survives the silent refresh');
+});
+
+test('re-selecting the already-loaded thread via onSelectThread also refreshes silently without clearing session or draft', async t => {
+  reset(t); runtime.target = null;
+  const host = mount(); await flush(host);
+  assert.equal(host.result.onDraftChange('Keep my draft'), true);
+  await flush(host);
+  const keyBefore = host.result.conversationKey;
+
+  const readGate = deferred();
+  let readCalls = 0;
+  const gateway = runtime.callAgent;
+  runtime.callAgent = async (action, params = {}) => {
+    if (action === 'readSession') {
+      readCalls++;
+      await readGate.promise;
+    }
+    return gateway(action, params);
+  };
+
+  host.result.onSelectThread('thread-a');
+  host.Render();
+  assert.equal(host.result.session?.id, 'thread-a', 'session is not cleared');
+  assert.equal(host.result.loading, false, 'no loading flash');
+  assert.equal(host.result.draft, 'Keep my draft', 'draft is not cleared');
+  assert.equal(host.result.conversationKey, keyBefore, 'conversationKey stays stable');
+
+  readGate.resolve();
+  await flush(host);
+  assert.ok(readCalls >= 1, 'silent refresh still reads the latest session');
+});

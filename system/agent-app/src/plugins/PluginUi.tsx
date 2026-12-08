@@ -81,7 +81,10 @@ export function usePluginActions({language, onChanged, onUninstalled}: {language
   return {
     busy, notice, clearNotice: () => setNotice(''),
     /** The chat opens with this plugin attached to the next message (the `@` chip, Figma 1-3). */
-    chat: (plugin: PluginSummary) => router.replace({pathname: '/', params: {plugin: plugin.id}}),
+    chat: (plugin: PluginSummary) => {
+      if (router.canDismiss()) router.dismissTo({pathname: '/', params: {plugin: plugin.id}});
+      else router.replace({pathname: '/', params: {plugin: plugin.id}});
+    },
     setEnabled: (plugin: PluginSummary, enabled: boolean) => run(() => enabled ? repository.enable(plugin.id) : repository.disable(plugin.id)),
     reload: (plugin: PluginSummary) => run(() => repository.reload(plugin.id)),
     uninstall: (plugin: PluginSummary) => { setError(''); setUninstalling(plugin); },
