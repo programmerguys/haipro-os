@@ -1562,22 +1562,6 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
         <Label selectable role="caption" style={styles.errorText}>{banner.detail}</Label>
       </ScrollView>}
     </View>}
-    {voice ? <LiveVisionCallSheet voice={voice} vision={live.vision} language={language === 'zh' ? 'zh' : 'en'} level={liveLevel}
-      statusLabel={ct(liveStatus)} bottom={composerBottom} disconnected={liveDisconnected}
-      onLayout={event => setComposerBox(event.nativeEvent.layout.height)}
-      onToggleMic={() => { void live.toggleMic().catch(error => onVoiceFailure(failureOf(error?.code))); }}
-      onHangUp={live.stop}
-      onVisionMode={mode => { void live.setVisionMode(mode).catch(() => {}); }}
-      onFlip={() => { void live.flipCamera().catch(() => {}); }}>
-        {liveFalKeyMissing && <Label role="meta" style={[styles.center, styles.secondary]}>{ct('liveFalKeyMissing')}</Label>}
-        {liveFalKeyMissing &&
-          <Pressable testID="live-talk-add-fal-key" accessibilityRole="button" onPress={() => { openAiSetup('fal'); }}><Label role="label">{ct('addFalKey')}</Label></Pressable>}
-        {liveGeminiKeyMissing && <Label role="meta" style={[styles.center, styles.secondary]}>{ct('liveGeminiKeyMissing')}</Label>}
-        {liveGeminiKeyMissing &&
-          <Pressable testID="live-talk-open-audio-settings" accessibilityRole="button" onPress={openAudioSettings}><Label role="label">{ct('openTakuAudioSettings')}</Label></Pressable>}
-        {liveDisconnected &&
-          <Pressable testID="live-talk-reconnect" accessibilityRole="button" onPress={beginLiveTalk}><Label role="label">{ct('liveReconnect')}</Label></Pressable>}
-    </LiveVisionCallSheet> : <>
     {scrollState.showToBottom && rows.length > 0 && (
       <Pressable testID="scroll-to-bottom" accessibilityRole="button"
         accessibilityLabel={language === 'zh' ? '回到底部' : 'Scroll to bottom'}
@@ -1622,7 +1606,28 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       onPick={plugin => pickPlugin(plugin.id)}/>}
     {attachMenu === props.draftSessionId && <AttachMenu language={language} bottom={composerBottom + composerBox + 8}
       attachmentLimit={props.attachments.length >= 8} onChoose={chooseAttachment} onClose={() => setAttachMenu(null)} onFrame={setAttachFrame}/>}
-    </>}
+    <LiveVisionCallSheet open={Boolean(voice)} voice={voice} vision={live.vision} language={language === 'zh' ? 'zh' : 'en'} level={liveLevel}
+      statusLabel={ct(liveStatus)} disconnected={liveDisconnected}
+      onToggleMic={() => { void live.toggleMic().catch(error => onVoiceFailure(failureOf(error?.code))); }}
+      onHangUp={live.stop}
+      onVisionMode={mode => { void live.setVisionMode(mode).catch(() => {}); }}
+      onFlip={() => { void live.flipCamera().catch(() => {}); }}
+      onOpenAudioSettings={openAudioSettings}>
+        {liveFalKeyMissing && <Label role="meta" style={[styles.center, styles.liveModalHint]}>{ct('liveFalKeyMissing')}</Label>}
+        {liveFalKeyMissing &&
+          <Pressable testID="live-talk-add-fal-key" accessibilityRole="button" onPress={() => { openAiSetup('fal'); }} style={styles.liveModalAction}>
+            <Label role="label" style={styles.liveModalActionText}>{ct('addFalKey')}</Label>
+          </Pressable>}
+        {liveGeminiKeyMissing && <Label role="meta" style={[styles.center, styles.liveModalHint]}>{ct('liveGeminiKeyMissing')}</Label>}
+        {liveGeminiKeyMissing &&
+          <Pressable testID="live-talk-open-audio-settings" accessibilityRole="button" onPress={openAudioSettings} style={styles.liveModalAction}>
+            <Label role="label" style={styles.liveModalActionText}>{ct('openTakuAudioSettings')}</Label>
+          </Pressable>}
+        {liveDisconnected &&
+          <Pressable testID="live-talk-reconnect" accessibilityRole="button" onPress={beginLiveTalk} style={styles.liveModalAction}>
+            <Label role="label" style={styles.liveModalActionText}>{ct('liveReconnect')}</Label>
+          </Pressable>}
+    </LiveVisionCallSheet>
     {replyMenu?.threadId === props.draftSessionId && <ReplyMenu target={replyMenu} language={language} top={contentTop} bottom={composerTop} screenWidth={dimensions.width}
       renderMarkdown={props.renderMarkdown} onClose={closeReplyMenu} onQuote={quoteItem} onPin={pinToPanels}/>}
     </Animated.View>
@@ -1788,4 +1793,7 @@ const styles = themedStyles(() => StyleSheet.create({
   pendingInline: {flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 12, paddingRight: 4},
   pendingPreviewToggle: {minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 8}, pendingPreviewExpanded: {maxHeight: 96},
   pendingRetry: {minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-start', gap: 8, paddingHorizontal: 8, borderRadius: 6, backgroundColor: colors.control},
+  liveModalHint: {color: 'rgba(255,255,255,0.72)'},
+  liveModalAction: {paddingHorizontal: 18, paddingVertical: 10, borderRadius: 20, backgroundColor: 'rgba(255,255,255,0.14)', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.22)'},
+  liveModalActionText: {color: '#FFFFFF'},
 }));

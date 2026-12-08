@@ -19,11 +19,11 @@ registerHooks({resolve(specifier, context, nextResolve) {
   if (context.parentURL === hookUrl && specifier === 'expo') return {url: expo, shortCircuit: true};
   return nextResolve(specifier, context);
 }});
-const {useLiveTalk, getLiveProvider, setLiveProvider, engineLabel, nextVisionMode, otherFacing, taskHint, DEFAULT_CALL_VISION, DEFAULT_LIVE_PROVIDER} = await import('./useLiveTalk.ts');
+const {useLiveTalk, shouldAcceptLiveSnapshot, getLiveProvider, setLiveProvider, engineLabel, nextVisionMode, otherFacing, taskHint, DEFAULT_CALL_VISION, DEFAULT_LIVE_PROVIDER} = await import('./useLiveTalk.ts');
 const same = (a, b) => a.length === b.length && a.every((value, index) => Object.is(value, b[index]));
 let sequence = 0;
-const snapshot = (threadId, active = true, revision = ++sequence, sessionId = 'live-1') => ({liveTalk: {
-  sessionId, sequence: revision, threadId, lifecycle: active ? 'active' : 'closed', provider: 'fal-grok', muted: false,
+const snapshot = (threadId, active = true, revision = ++sequence, sessionId = 'live-1', generation = 1) => ({liveTalk: {
+  sessionId, sequence: revision, generation, threadId, lifecycle: active ? 'active' : 'closed', provider: 'fal-grok', muted: false,
   capturing: true, levels: [], playback: {state: 'stopped'}, input: null, output: null, task: null, error: null,
 }});
 
@@ -307,4 +307,100 @@ test('a refused screen share keeps the current mode and reports the refusal', as
   await env.host.result.setVisionMode('screen'); await env.settle();
   assert.equal(env.host.result.vision.mode, 'camera');
   assert.equal(env.host.result.vision.error, 'SCREEN_DENIED');
+});
+
+// ---- CE-09: generation/sessionId sequence reset and in-flight live-start ghost mic prevention ----
+
+test('CE-09: reconnect generation bump resets sequence so post-reconnect events are not dropped', async t => {
+  const env = environment(t, 'current');
+  env.emit(snapshot('current', true, 50, 'live-1', 1)); await env.settle();
+  assert.equal(env.host.result.state.sequence, 50);
+  assert.equal(env.host.result.state.generation, 1);
+
+  // Reconnect increments generation to 2 and resets sequence back to 1.
+  const reconnected = snapshot('current', true, 1, 'live-1', 2);
+  reconnected.liveTalk.output = {text: 'Back online', final: true, responseId: 'r-2', source: 'generated'};
+  env.emit(reconnected); await env.settle();
+  assert.equal(env.host.result.state.generation, 2);
+  assert.equal(env.host.result.state.sequence, 1);
+  assert.equal(env.host.result.state.output.text, 'Back online');
+
+  // Stale event from generation 1 with higher sequence (51) must be ignored.
+  const stale = snapshot('current', true, 51, 'live-1', 1);
+  stale.liveTalk.output = {text: 'Stale gen 1', final: true, responseId: 'r-1', source: 'generated'};
+  env.emit(stale); await env.settle();
+  assert.equal(env.host.result.state.generation, 2);
+  assert.equal(env.host.result.state.output.text, 'Back online');
+
+  // Subsequent event in generation 2 (sequence 2) continues advancing normally.
+  const next = snapshot('current', true, 2, 'live-1', 2);
+  next.liveTalk.output = {text: 'Still flowing', final: true, responseId: 'r-3', source: 'generated'};
+  env.emit(next); await env.settle();
+  assert.equal(env.host.result.state.sequence, 2);
+  assert.equal(env.host.result.state.output.text, 'Still flowing');
+});
+
+test('CE-09: a new sessionId with reset sequence is accepted while late events from the old session are ignored', async t => {
+  const env = environment(t, 'current');
+  env.emit(snapshot('current', true, 80, 'live-old', 1)); await env.settle();
+  assert.equal(env.host.result.state.sessionId, 'live-old');
+
+  // New session starts with sequence reset to 1.
+  env.emit(snapshot('current', true, 1, 'live-new', 1)); await env.settle();
+  assert.equal(env.host.result.state.sessionId, 'live-new');
+  assert.equal(env.host.result.state.sequence, 1);
+
+  // Late event from the already-superseded session must be rejected even with a higher sequence.
+  env.emit(snapshot('current', true, 81, 'live-old', 1)); await env.settle();
+  assert.equal(env.host.result.state.sessionId, 'live-new');
+  assert.equal(env.host.result.state.sequence, 1);
+});
+
+test('CE-09: switching threads while live-start is in flight stops the started session and skips camera', async t => {
+  const visionCalls = [];
+  let resolveStart;
+  const startPromise = new Promise(resolve => { resolveStart = resolve; });
+  const env = environment(t, 'thread-a', {
+    ...visionNative(visionCalls),
+    liveAction: async (method, params) => {
+      env.actions.push([method, JSON.parse(params)]);
+      if (method === 'assistant/live-start') return startPromise;
+      return '{"ok":true}';
+    },
+  });
+
+  const pendingStart = env.host.result.start(DEFAULT_CALL_VISION);
+  // User switches to another thread before live-start resolves.
+  env.host.threadId = 'thread-b';
+  env.host.render();
+  await env.settle();
+
+  // Now the in-flight live-start response arrives with an active session for thread-a.
+  resolveStart(JSON.stringify({ok: true, result: snapshot('thread-a', true, 1, 'live-ghost', 1)}));
+  await pendingStart;
+  await env.settle();
+
+  assert.deepEqual(env.actions, [
+    ['assistant/live-start', {threadId: 'thread-a'}],
+    ['assistant/live-stop', {sessionId: 'live-ghost'}],
+  ]);
+  assert.deepEqual(visionCalls, []);
+  assert.equal(env.host.result.active, false);
+});
+
+test('CE-09: shouldAcceptLiveSnapshot pure rules handle generation, sessionId, and closed late snapshots', () => {
+  const s1 = snapshot('t', true, 10, 's1', 1).liveTalk;
+  assert.equal(shouldAcceptLiveSnapshot(null, s1), true);
+  assert.equal(shouldAcceptLiveSnapshot(s1, null), false);
+  // Same session, same generation: strictly monotonic sequence.
+  assert.equal(shouldAcceptLiveSnapshot(s1, {...s1, sequence: 10}), false);
+  assert.equal(shouldAcceptLiveSnapshot(s1, {...s1, sequence: 11}), true);
+  // Same session, newer generation: resets sequence.
+  assert.equal(shouldAcceptLiveSnapshot(s1, {...s1, generation: 2, sequence: 1}), true);
+  // Same session, older generation: rejected.
+  assert.equal(shouldAcceptLiveSnapshot({...s1, generation: 2, sequence: 1}, {...s1, generation: 1, sequence: 99}), false);
+  // Different session: late closed snapshot rejected; new unseen active session accepted; previously seen session rejected.
+  assert.equal(shouldAcceptLiveSnapshot(s1, {...s1, sessionId: 'old', lifecycle: 'closed', sequence: 5}), false);
+  assert.equal(shouldAcceptLiveSnapshot(s1, {...s1, sessionId: 's2', sequence: 1}), true);
+  assert.equal(shouldAcceptLiveSnapshot({...s1, sessionId: 's2', sequence: 1}, {...s1, sessionId: 's1', sequence: 99}, new Set(['s1'])), false);
 });
