@@ -4,14 +4,15 @@
  */
 import React, {createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode, type RefObject} from 'react';
 import type {Language} from '../i18n';
+import type {Activity} from '../model/session';
+import {isLocalAndroidPath, resolveBareFilenameFromActivity, type ActivityStepLike} from './activityPathResolver';
 import type {ArtifactSummary, DocumentOpenRequest} from './documentClient';
 import {DocumentPreviewModal} from './DocumentPreviewModal';
-import {parseDocumentTarget} from './documentTarget';
 
 export type ArtifactOpenTarget = Pick<ArtifactSummary, 'artifactId'> & Partial<Pick<ArtifactSummary, 'title' | 'path' | 'mimeType' | 'nodeId'>>;
 
 export interface DocumentPreviewContextValue {
-  openFile: (path: string, line?: number, endLine?: number) => void;
+  openFile: (path: string, line?: number, endLine?: number, activity?: readonly Partial<ActivityStepLike>[]) => void;
   openArtifact: (artifact: ArtifactOpenTarget | string) => void;
   openDocument: (request: DocumentOpenRequest) => void;
   closeDocument: () => void;
@@ -26,6 +27,7 @@ export interface DocumentPreviewProviderProps {
   language: Language;
   defaultNodeId?: string;
   defaultCwd?: string;
+  defaultPaths?: readonly string[];
   controllerRef?: RefObject<DocumentPreviewContextValue | null>;
   children: ReactNode;
 }
@@ -34,10 +36,24 @@ export function DocumentPreviewProvider({
   language,
   defaultNodeId,
   defaultCwd,
+  defaultPaths,
   controllerRef,
   children,
 }: DocumentPreviewProviderProps) {
   const [activeRequest, setActiveRequest] = useState<DocumentOpenRequest | null>(null);
+
+  const fallbackPaths = useMemo(() => {
+    const out: string[] = [];
+    if (defaultPaths?.length) {
+      for (const p of defaultPaths) {
+        if (p && !out.includes(p)) out.push(p);
+      }
+    }
+    if (defaultCwd && !out.includes(defaultCwd)) {
+      out.push(defaultCwd);
+    }
+    return out;
+  }, [defaultPaths, defaultCwd]);
 
   const openDocument = useCallback((request: DocumentOpenRequest) => {
     setActiveRequest({
@@ -47,15 +63,40 @@ export function DocumentPreviewProvider({
     });
   }, [defaultNodeId, defaultCwd]);
 
-  const openFile = useCallback((rawPath: string, line?: number, endLine?: number) => {
-    const parsed = parseDocumentTarget(rawPath);
-    if (!parsed.path) return;
+  const openFile = useCallback((
+    rawPath: string,
+    line?: number,
+    endLine?: number,
+    activity?: readonly Partial<ActivityStepLike>[],
+  ) => {
+    const resolved = resolveBareFilenameFromActivity(rawPath, activity, fallbackPaths);
+    const resolvedLine = line ?? resolved.line;
+    const resolvedEndLine = endLine ?? resolved.endLine;
+    if (resolved.source === 'unresolved') {
+      if (!resolved.query) return;
+      openDocument({
+        path: resolved.query,
+        title: resolved.query,
+        unresolved: true,
+        ...(resolvedLine ? {line: resolvedLine} : {}),
+        ...(resolvedEndLine ? {endLine: resolvedEndLine} : {}),
+      });
+      return;
+    }
+    if (!resolved.path) return;
+    const nodeOverride =
+      resolved.nodeId !== undefined
+        ? {nodeId: resolved.nodeId}
+        : resolved.source === 'activity' && isLocalAndroidPath(resolved.path)
+          ? {nodeId: undefined}
+          : {};
     openDocument({
-      path: parsed.path,
-      ...(line ?? parsed.line ? {line: line ?? parsed.line} : {}),
-      ...(endLine ?? parsed.endLine ? {endLine: endLine ?? parsed.endLine} : {}),
+      path: resolved.path,
+      ...nodeOverride,
+      ...(resolvedLine ? {line: resolvedLine} : {}),
+      ...(resolvedEndLine ? {endLine: resolvedEndLine} : {}),
     });
-  }, [openDocument]);
+  }, [fallbackPaths, openDocument]);
 
   const openArtifact = useCallback((artifact: ArtifactOpenTarget | string) => {
     const target = typeof artifact === 'string' ? {artifactId: artifact} : artifact;
@@ -99,4 +140,29 @@ export function DocumentPreviewProvider({
       />
     </DocumentPreviewContext.Provider>
   );
+}
+
+export interface DocumentTurnScopeProps {
+  activity?: readonly Activity[];
+  children: ReactNode;
+}
+
+/**
+ * Scopes `DocumentPreviewContext.openFile` to a single assistant turn's `activity`
+ * so bare filenames clicked inside that reply resolve against tool paths from the same turn.
+ */
+export function DocumentTurnScope({activity, children}: DocumentTurnScopeProps) {
+  const parent = useContext(DocumentPreviewContext);
+  const value = useMemo<DocumentPreviewContextValue | null>(() => {
+    if (!parent) return null;
+    if (!activity?.length) return parent;
+    return {
+      ...parent,
+      openFile: (path: string, line?: number, endLine?: number, explicitActivity?: readonly Partial<ActivityStepLike>[]) =>
+        parent.openFile(path, line, endLine, explicitActivity ?? activity),
+    };
+  }, [parent, activity]);
+
+  if (!value || value === parent) return <>{children}</>;
+  return <DocumentPreviewContext.Provider value={value}>{children}</DocumentPreviewContext.Provider>;
 }

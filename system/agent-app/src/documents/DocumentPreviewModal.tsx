@@ -99,6 +99,8 @@ const modalPalette = themed<ModalPalette>(() =>
 
 function errorCopyKeys(code: DocumentErrorCode): {title: DocumentTextKey; detail: DocumentTextKey} {
   switch (code) {
+    case 'INVALID_PATH':
+      return {title: 'errorInvalidPathTitle', detail: 'errorInvalidPathDetail'};
     case 'NOT_FOUND':
       return {title: 'errorNotFoundTitle', detail: 'errorNotFoundDetail'};
     case 'TOO_LARGE':
@@ -246,14 +248,24 @@ export const DocumentPreviewModal = memo(function DocumentPreviewModal({
               </Text>
             )}
             <View style={styles.cardActions}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={t('retry')}
-                onPress={handleRetry}
-                style={({pressed}) => [styles.primaryPill, pressed && styles.pressed]}>
-                <Icon name="refresh" size={16} color={modalPalette.pillText} />
-                <Text style={styles.primaryPillText}>{t('retry')}</Text>
-              </Pressable>
+              {state.error.code === 'INVALID_PATH' ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t('close')}
+                  onPress={onClose}
+                  style={({pressed}) => [styles.primaryPill, pressed && styles.pressed]}>
+                  <Text style={styles.primaryPillText}>{t('close')}</Text>
+                </Pressable>
+              ) : (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t('retry')}
+                  onPress={handleRetry}
+                  style={({pressed}) => [styles.primaryPill, pressed && styles.pressed]}>
+                  <Icon name="refresh" size={16} color={modalPalette.pillText} />
+                  <Text style={styles.primaryPillText}>{t('retry')}</Text>
+                </Pressable>
+              )}
               {state.error.code === 'TOO_LARGE' && (
                 <Pressable
                   accessibilityRole="button"
@@ -436,15 +448,17 @@ export const DocumentPreviewModal = memo(function DocumentPreviewModal({
                 <Text style={styles.actionChipText}>{copied ? t('copied') : t('copy')}</Text>
               </Pressable>
             )}
-            <Pressable
-              testID="document-preview-open-system"
-              accessibilityRole="button"
-              accessibilityLabel={t('openWithSystem')}
-              onPress={() => void handleOpenSystem()}
-              style={({pressed}) => [styles.actionChip, pressed && styles.pressed]}>
-              <Icon name="arrow_up_right" size={15} color={chatColors.icon} />
-              <Text style={styles.actionChipText}>{t('openWithSystem')}</Text>
-            </Pressable>
+            {!(state.status === 'error' && state.error.code === 'INVALID_PATH') && (
+              <Pressable
+                testID="document-preview-open-system"
+                accessibilityRole="button"
+                accessibilityLabel={t('openWithSystem')}
+                onPress={() => void handleOpenSystem()}
+                style={({pressed}) => [styles.actionChip, pressed && styles.pressed]}>
+                <Icon name="arrow_up_right" size={15} color={chatColors.icon} />
+                <Text style={styles.actionChipText}>{t('openWithSystem')}</Text>
+              </Pressable>
+            )}
           </View>
         </View>
 

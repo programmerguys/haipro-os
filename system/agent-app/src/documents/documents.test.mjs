@@ -1,15 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {
   dispatchFileEntityOpen,
   fileExtensionOf,
   fileNameOf,
   formatByteSize,
   formatLineRange,
+  isAbsoluteOrUriPath,
   isLineHighlighted,
   parseDocumentTarget,
   resolveDocumentPath,
 } from './documentTarget.ts';
+import {
+  extractAbsolutePathsFromText,
+  inferActivityNodeId,
+  resolveBareFilenameFromActivity,
+} from './activityPathResolver.ts';
 import {
   binaryCategoryOf,
   classifyDocumentFormat,
@@ -465,4 +472,165 @@ test('lists artifacts via gateway with strict filter params, normalization, dedu
     }),
     err => err instanceof DocumentReadError && err.code === 'UNSUPPORTED_ACTION',
   );
+});
+
+test('resolves bare filenames and relative paths from turn activity, remote nodeId, and fallback paths', () => {
+  const activity = [
+    {
+      id: 't1/1',
+      type: 'commandExecution',
+      titleKey: 'command',
+      name: '',
+      text: 'cat /tmp/old/bus.json\n{"old": true}',
+      status: 'completed',
+    },
+    {
+      id: 't1/2',
+      type: 'commandExecution',
+      titleKey: 'command',
+      name: '',
+      text: 'jq . /data/local/agentos/events/bus.json\n{"events": []}',
+      status: 'completed',
+    },
+    {
+      id: 't1/3',
+      type: 'mcpToolCall',
+      titleKey: 'remote_delegate',
+      name: 'remote_delegate',
+      text: '{"nodeId":"mac-mini","path":"/Users/haipro/haipro-os/system/agent-app/src/App.tsx","status":"completed"}',
+      status: 'completed',
+    },
+    {
+      id: 't1/4',
+      type: 'mcpToolCall',
+      titleKey: 'tool',
+      name: 'read_file',
+      node: 'mac-mini',
+      text: 'Reading /Users/haipro/docs/report.md:18: heading',
+      status: 'completed',
+    },
+  ];
+
+  // Picks the latest matching absolute path from turn activity
+  assert.deepEqual(resolveBareFilenameFromActivity('bus.json', activity), {
+    path: '/data/local/agentos/events/bus.json',
+    source: 'activity',
+    query: 'bus.json',
+  });
+
+  // Preserves :line and #L... suffixes when resolving bare filenames
+  assert.deepEqual(resolveBareFilenameFromActivity('bus.json:12', activity), {
+    path: '/data/local/agentos/events/bus.json',
+    line: 12,
+    source: 'activity',
+    query: 'bus.json',
+  });
+  assert.deepEqual(resolveBareFilenameFromActivity('bus.json#L10-L20', activity), {
+    path: '/data/local/agentos/events/bus.json',
+    line: 10,
+    endLine: 20,
+    source: 'activity',
+    query: 'bus.json',
+  });
+
+  // Matches relative path suffix and infers remote nodeId from remote_delegate JSON payload
+  assert.deepEqual(resolveBareFilenameFromActivity('src/App.tsx:42', activity), {
+    path: '/Users/haipro/haipro-os/system/agent-app/src/App.tsx',
+    line: 42,
+    nodeId: 'mac-mini',
+    source: 'activity',
+    query: 'src/App.tsx',
+  });
+
+  // Infers remote nodeId from Activity.node field and strips trailing :line in tool output
+  assert.deepEqual(resolveBareFilenameFromActivity('report.md', activity), {
+    path: '/Users/haipro/docs/report.md',
+    nodeId: 'mac-mini',
+    source: 'activity',
+    query: 'report.md',
+  });
+
+  // Falls back to Bot paths / defaultCwd when not found in activity
+  assert.deepEqual(
+    resolveBareFilenameFromActivity('README.md', activity, ['/Users/haipro/haipro-os']),
+    {
+      path: '/Users/haipro/haipro-os/README.md',
+      source: 'fallback',
+      query: 'README.md',
+    },
+  );
+
+  // Explicit absolute path stays explicit
+  assert.deepEqual(
+    resolveBareFilenameFromActivity('/etc/hosts:3', activity),
+    {
+      path: '/etc/hosts',
+      line: 3,
+      source: 'explicit',
+      query: '/etc/hosts',
+    },
+  );
+
+  // Unresolvable bare filename returns source: 'unresolved' (no guessed path)
+  assert.deepEqual(
+    resolveBareFilenameFromActivity('unknown-notes.txt', activity),
+    {
+      path: '',
+      source: 'unresolved',
+      query: 'unknown-notes.txt',
+    },
+  );
+
+  // Helper sanity checks
+  assert.equal(isAbsoluteOrUriPath('/data/local/bus.json'), true);
+  assert.equal(isAbsoluteOrUriPath('bus.json'), false);
+  assert.equal(inferActivityNodeId({text: 'haipro --node mac-mini files read /Users/haipro/a.md'}), 'mac-mini');
+  assert.equal(inferActivityNodeId({node: 'local', text: 'cat /data/local/a.json'}), undefined);
+  assert.deepEqual(
+    extractAbsolutePathsFromText('see https://example.com/a/bus.json and "/Users/haipro/My Docs/bus.json"'),
+    ['/Users/haipro/My Docs/bus.json'],
+  );
+});
+
+test('blocks unresolved bare filenames before files/read and classifies INVALID_PATH instead of UNAVAILABLE', async () => {
+  let gatewayCalled = false;
+  await assert.rejects(
+    () => readDocumentWithGateway(
+      {path: 'bus.json'},
+      async () => {
+        gatewayCalled = true;
+        return {};
+      },
+    ),
+    err => err instanceof DocumentReadError && err.code === 'INVALID_PATH',
+  );
+  assert.equal(gatewayCalled, false, 'bare filename must never trigger files/read');
+
+  await assert.rejects(
+    () => readDocumentWithGateway(
+      {path: 'bus.json', unresolved: true},
+      async () => {
+        gatewayCalled = true;
+        return {};
+      },
+    ),
+    err => err instanceof DocumentReadError && err.code === 'INVALID_PATH',
+  );
+  assert.equal(gatewayCalled, false);
+
+  // Backend path/parameter errors classify as INVALID_PATH, never UNAVAILABLE
+  assert.equal(classifyDocumentError({code: 'INVALID_PATH', message: 'path must be absolute'}).code, 'INVALID_PATH');
+  assert.equal(classifyDocumentError({code: 'FILE_PATH_INVALID', message: 'FILE_PATH_INVALID'}).code, 'INVALID_PATH');
+  assert.equal(classifyDocumentError({code: 'PATH_REQUIRED', message: 'missing path'}).code, 'INVALID_PATH');
+  assert.equal(classifyDocumentError({code: 'UNSUPPORTED_PARAMETER', message: 'bad param'}).code, 'INVALID_PATH');
+  assert.equal(classifyDocumentError(new Error('Path must be an absolute filesystem path')).code, 'INVALID_PATH');
+
+  // Clear bilingual copy for INVALID_PATH (never misreports connection issue)
+  assert.equal(documentTranslate('en', 'errorInvalidPathDetail'), 'Filename only — no full path found to open.');
+  assert.equal(documentTranslate('zh', 'errorInvalidPathDetail'), '仅提到文件名，缺少完整路径，无法定位文件。');
+
+  // AgentChatScreen wires DocumentTurnScope around MessageBody in ReplyMessage and passes defaultPaths
+  const source = readFileSync(new URL('../components/AgentChatScreen.tsx', import.meta.url), 'utf8');
+  assert.match(source, /<DocumentTurnScope activity=\{block\.activity\}><MessageBody\b/);
+  assert.match(source, /<DocumentPreviewProvider\b[^>]*defaultPaths=\{activeProject\?\.paths\}/);
 });
