@@ -7,6 +7,8 @@ import {advanceMarkdown} from './MarkdownStream';
 import {isWebUrl} from './MarkdownLinks';
 import {splitInlineButtons} from '../chat/inlineButtons';
 import {InlineButtonRow} from '../chat/InlineButtonRow';
+import {splitMarkdownRenderBlocks} from '../markdown/markdownBlocks';
+import {RichMarkdownBlock} from '../markdown/RichMarkdownBlocks';
 
 /** Code, table and quote surfaces for the active chat background (Dark keeps its earlier values). */
 const colors = themed(() => ({...baseColors, ink: chatColors.textSecondary, muted: chatColors.textTertiary,
@@ -64,10 +66,24 @@ const openLink = ({url}: {url: string}) => {
 };
 
 const MarkdownChunk = memo(function MarkdownChunk({text, active, trailing, chinese}: {text: string; active: boolean; trailing: boolean; chinese: boolean}) {
-  return <EnrichedMarkdownText markdown={text} markdownStyle={chinese ? markdownStyles.chinese : markdownStyles.latin} flavor="github" selectable={false}
-    allowFontScaling allowTrailingMargin={trailing} streamingAnimation={active} streamingConfig={streamingConfig}
-    textBreakStrategy="simple" md4cFlags={flags} enableTaskListItemToggle={false}
-    selectionMenuConfig={active ? selectionMenuConfig : undefined} onLinkPress={openLink} containerStyle={styles.width}/>;
+  const blocks = useMemo(() => splitMarkdownRenderBlocks(text), [text]);
+  const style = chinese ? markdownStyles.chinese : markdownStyles.latin;
+  if (blocks.length === 1 && blocks[0].kind === 'native') {
+    return <EnrichedMarkdownText markdown={blocks[0].text} markdownStyle={style} flavor="github" selectable={false}
+      allowFontScaling allowTrailingMargin={trailing} streamingAnimation={active} streamingConfig={streamingConfig}
+      textBreakStrategy="simple" md4cFlags={flags} enableTaskListItemToggle={false}
+      selectionMenuConfig={active ? selectionMenuConfig : undefined} onLinkPress={openLink} containerStyle={styles.width}/>;
+  }
+  return <View style={styles.width}>{blocks.map((block, index) => {
+    const isLast = index === blocks.length - 1;
+    const blockTrailing = isLast ? trailing : true;
+    return block.kind === 'native'
+      ? <EnrichedMarkdownText key={index} markdown={block.text} markdownStyle={style} flavor="github" selectable={false}
+          allowFontScaling allowTrailingMargin={blockTrailing} streamingAnimation={active && isLast} streamingConfig={streamingConfig}
+          textBreakStrategy="simple" md4cFlags={flags} enableTaskListItemToggle={false}
+          selectionMenuConfig={active && isLast ? selectionMenuConfig : undefined} onLinkPress={openLink} containerStyle={styles.width}/>
+      : <RichMarkdownBlock key={index} node={block.node} chinese={chinese} gitContext={block.gitContext} trailing={blockTrailing}/>;
+  })}</View>;
 });
 
 /** One streamed Markdown run. The upstream subscription coalesces deltas at 40ms. */

@@ -13,7 +13,7 @@
     "pregallery": "npm run prepare:feed-assets",
     "gallery": "expo start --web --localhost --port 8083",
     "typecheck": "tsc --noEmit",
-    "test": "node --test src/model/*.test.mjs src/feed/*.test.mjs src/hooks/*.test.mjs src/theme/*.test.mjs src/native/*.test.mjs src/plugins/*.test.mjs src/chat/*.test.mjs src/panels/*.test.mjs plugins/*.test.js scripts/*.test.cjs",
+    "test": "node --test src/model/*.test.mjs src/feed/*.test.mjs src/hooks/*.test.mjs src/theme/*.test.mjs src/native/*.test.mjs src/markdown/*.test.mjs src/plugins/*.test.mjs src/chat/*.test.mjs src/panels/*.test.mjs plugins/*.test.js scripts/*.test.cjs",
     "prebuild:android": "npm run patch:markdown && expo prebuild --platform android",
     "build:android": "bash scripts/build-android.sh",
     "lint": "eslint . --max-warnings 0",
