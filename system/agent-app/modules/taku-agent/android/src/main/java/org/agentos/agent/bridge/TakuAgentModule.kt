@@ -733,6 +733,16 @@ class TakuAgentModule : Module() {
       Prop("autoFocus") { view: SecretFieldView, value: Boolean -> view.autoFocus = value }
     }
 
+    View(WorkspaceMirrorView::class) {
+      Events("onMirrorInput", "onFrameState")
+      Prop("threadId") { view: WorkspaceMirrorView, value: String -> view.threadId = value }
+      Prop("screenKey") { view: WorkspaceMirrorView, value: String -> view.screenKey = value }
+      Prop("generation") { view: WorkspaceMirrorView, value: String -> view.generation = value }
+      Prop("interactive") { view: WorkspaceMirrorView, value: Boolean -> view.interactive = value }
+      Prop("active") { view: WorkspaceMirrorView, value: Boolean -> view.active = value }
+      OnViewDidUpdateProps { view: WorkspaceMirrorView -> view.syncState() }
+    }
+
     /**
      * Sends a gateway call whose secret is the text of a mounted [SecretFieldView]. The value
      * goes from the field to the gateway as a file descriptor and is never returned to React.

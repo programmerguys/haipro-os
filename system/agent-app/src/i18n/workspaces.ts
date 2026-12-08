@@ -38,6 +38,12 @@ const english = {
   remoteBusy: 'The computer is busy. Try again in a moment.',
   remoteFailed: 'The screen did not answer. Refresh to try again.',
   typePlaceholder: 'Type on this computer', send: 'Send', keyEnter: 'Enter', keyEscape: 'Esc', keyBackspace: 'Delete',
+  mirrorRunning: 'Running', mirrorTakeover: 'Taken over', mirrorPaused: 'Paused',
+  mirrorTakeControl: 'Take Control', mirrorReturnResume: 'Return & Resume',
+  mirrorBackKey: 'Back', mirrorPause: 'Pause', mirrorRelease: 'Release', mirrorClose: 'Close',
+  mirrorConnecting: 'Connecting to live screen…', mirrorInterrupted: 'Connection interrupted, reconnecting…',
+  mirrorTouchHint: 'Touch enabled · tap or swipe on screen', mirrorViewOnlyHint: 'View only · tap Take Control to operate',
+  mirrorInputFailed: 'Touch input was not delivered.', mirrorReleased: 'Background screen released.',
 } as const;
 
 type Key = keyof typeof english;
@@ -78,6 +84,12 @@ const chinese: Record<Key, string> = {
   remoteBusy: '这台电脑正忙，请稍后再试。',
   remoteFailed: '画面没有响应。请刷新后重试。',
   typePlaceholder: '在这台电脑上输入', send: '发送', keyEnter: '回车', keyEscape: 'Esc', keyBackspace: '删除',
+  mirrorRunning: '运行中', mirrorTakeover: '已接管', mirrorPaused: '已暂停',
+  mirrorTakeControl: '接管操作', mirrorReturnResume: '交还继续',
+  mirrorBackKey: '返回键', mirrorPause: '暂停', mirrorRelease: '释放', mirrorClose: '关闭',
+  mirrorConnecting: '正在连接实时画面…', mirrorInterrupted: '画面连接中断，正在重连…',
+  mirrorTouchHint: '已接管 · 可直接点击或滑动操作', mirrorViewOnlyHint: '仅查看 · 点击「接管操作」可触控',
+  mirrorInputFailed: '触控操作未送达。', mirrorReleased: '后台屏已释放。',
 };
 
 export type WorkspaceText = (key: Key) => string;

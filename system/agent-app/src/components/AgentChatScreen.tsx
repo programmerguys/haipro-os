@@ -63,6 +63,8 @@ import {rowTimes, timeSeparators} from '../chat/chatTimestamp';
 import {projectsStore, useProjects, useProjectTasks} from '../hooks/useProjects';
 import {useTaskRun} from '../hooks/useTaskRun';
 import {activeStripTasks, projectConversations, STRIP_LIMIT, stripFromDelegation, stripTasks, type ProjectSummary, type StripTask} from '../model/projects';
+import type {MirrorTarget} from '../model/workspaceMirror';
+import {WorkspaceMirrorModal} from './WorkspaceMirrorModal';
 import {extractOutboundDispatches, findTargetMessage, type OutboundDispatch} from '../model/outboundDispatches';
 import {pendingSessions} from '../model/externalSessions';
 import {SentImage} from '../chat/SentImage';
@@ -561,6 +563,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   useChatBackdrop();
   // Taku Home lists panels; opening one hands off to the desktop.
   const [composerHeight, setComposerHeight] = useState(40);
+  const [mirrorTarget, setMirrorTarget] = useState<MirrorTarget | null>(null);
   const [composerBox, setComposerBox] = useState(64);
   // Where the composer sits over the list (its stack, then the composer inside it), for its glass backdrop.
   const [stackFrame, setStackFrame] = useState<{x: number; y: number} | null>(null);
@@ -1459,7 +1462,16 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       }}
       ListFooterComponent={hasFooter ? <View style={styles.stack}>
       {!!props.workspaceError && <Label role="meta" style={styles.secondary}>{props.workspaceError}</Label>}
-      {workspaces.map(workspace => <WorkspaceCard key={`${workspace.screenKey}/${workspace.generation}`} workspace={workspace} language={language} onPress={() => props.onOpenWorkspace(workspace)}/>)}
+      {workspaces.map(workspace => <WorkspaceCard key={`${workspace.screenKey}/${workspace.generation}`} workspace={workspace} language={language}
+        onPress={() => setMirrorTarget({
+          threadId: workspace.threadId,
+          screenKey: workspace.screenKey,
+          generation: workspace.generation,
+          packageName: workspace.packageName,
+          label: workspace.title,
+          status: workspace.status,
+          controlOwner: workspace.controlOwner,
+        })}/>)}
       {proposals.map(view => {
         const own = view.threadId === sessionId;
         const thread = own ? undefined : props.threads.find(item => item.id === view.threadId);
@@ -1660,6 +1672,12 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
           close: closeSidebar,
         }}/>
     </Animated.View>}
+    <WorkspaceMirrorModal
+      target={mirrorTarget}
+      language={language}
+      dark={getChatAppearance() === 'dark'}
+      onClose={() => setMirrorTarget(null)}
+    />
     </View>
   </KeyboardAvoidingView>
   </DocumentPreviewProvider>;
