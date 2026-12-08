@@ -633,9 +633,19 @@ public final class HaiproEngineTest {
         fake.answers.remove("thread start");
         fake.answers.remove("thread show");
         fake.on("thread start", "{\"threadId\":\"t3-own\"}").on("thread show", show("completed", "r1", null, 2, "assistant", "r1", "Hi."));
+        // A Project's own conversation (owned by T3): its identity block rides along with the persona.
+        JSONObject project = new JSONObject().put("note", "You are the Supervisor.").put("projectId", "proj_0123456789abcdef").put("name", "TomorrowSee")
+                .put("defaultNodeId", "mac-mini").put("defaultCwd", "/Users/haipro/workspace/tomorrowsee-product");
+        List<String> asked = new ArrayList<>();
+        reloaded.projectContext = t -> { asked.add(t); return THREAD.equals(t) ? project : null; };
         reloaded.runTurn(THREAD, "own-1", "Hi", new JSONArray().put(turn("x", "completed", "secret old", "y")), new Recorder(), () -> false);
         String owned = fake.stdins.get(fake.calls.size() - 2);
         check("t3-own".equals(reloaded.t3Thread(THREAD)) && owned.contains("You are Kairos, brief.") && !owned.contains("secret old"), "owned: persona yes, recap no");
+        check(owned.contains("<haipro_project_context>") && owned.contains("Project: TomorrowSee (projectId proj_0123456789abcdef)")
+                && owned.contains("Repository directory (defaultCwd): /Users/haipro/workspace/tomorrowsee-product")
+                && owned.indexOf("<haipro_project_context>") < owned.indexOf("<owner_message>"), "a project's conversation on T3 carries its identity: " + owned);
+        check(asked.equals(List.of(THREAD)), "only the project's own conversation is asked for a project block: " + asked);
+        reloaded.projectContext = t -> null;
         check(reloaded.mirrorTurns(THREAD).isEmpty(), "owned turns are not mirror turns");
 
         // Main chat unknown (Assistant never reported it): nothing is mirrored.

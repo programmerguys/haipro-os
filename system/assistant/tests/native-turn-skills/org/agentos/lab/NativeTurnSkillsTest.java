@@ -355,6 +355,32 @@ public final class NativeTurnSkillsTest {
             int revision = HarnessContext.store().state(thread).getInt("revision");
             check(revision >= 4, "revisions keep counting up: " + revision);
             check(HarnessContext.read(thread, "Antigravity CLI (agy acp)").getString("runtime").startsWith("Antigravity"), "inspect names the agy runtime");
+            check(sent.stream().noneMatch(m -> m.contains("projectContext")), "a conversation that is no project's (Single Chat) carries no project identity");
+
+            // A Project's own conversation: its identity module rides in the context, and a filled-in binding is an update.
+            String project = UUID.randomUUID().toString();
+            JSONObject[] block = {new JSONObject().put("note", "You are the Supervisor.").put("projectId", "proj_0123456789abcdef").put("name", "TomorrowSee")};
+            java.util.function.Function<String, JSONObject> previousLookup = HarnessContext.projectContext;
+            HarnessContext.projectContext = id -> project.equals(id) ? block[0] : null;
+            try {
+                sent.clear();
+                JSONObject projectRequest = new JSONObject().put("conversationId", project).put("replyMode", "primary").put("prompt", "你可以看看我这个项目吗");
+                HarnessContext.Injector projectPrompt = new HarnessContext.Injector() {
+                    public String transport() { return "session/prompt"; }
+                    public void inject(String target, String message) { sent.add(message); }
+                };
+                HarnessContext.prepare(projectPrompt, project, projectRequest);
+                check(sent.size() == 2 && sent.get(1).contains("\"projectContext\"") && sent.get(1).contains("TomorrowSee") && sent.get(1).contains("proj_0123456789abcdef"),
+                        "a project's conversation gets its identity in the first context: " + sent);
+                sent.clear();
+                block[0] = new JSONObject(block[0].toString()).put("defaultNodeId", "mac-mini").put("defaultCwd", "/Users/haipro/workspace/tomorrowsee-product");
+                HarnessContext.prepare(projectPrompt, project, projectRequest);
+                check(sent.size() == 1 && sent.get(0).contains("projectContext") && sent.get(0).contains("/Users/haipro/workspace/tomorrowsee-product")
+                        && sent.get(0).contains("mac-mini") && !sent.get(0).contains("existing-thread-background"), "a filled-in directory is delivered as an update: " + sent);
+                sent.clear();
+                HarnessContext.prepare(prompt, thread, request);
+                check(sent.isEmpty(), "the other conversation is untouched by the project's identity");
+            } finally { HarnessContext.projectContext = previousLookup; }
         }
     }
     /**

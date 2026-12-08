@@ -495,6 +495,82 @@ final class ProjectSupervisorStore {
         return out;
     }
 
+    // ---------------------------------------------------------------- project identity for the agent
+
+    /**
+     * The active (unarchived) project whose own conversation is [conversationId] (a copy), or null: Single Chat, any
+     * other conversation, an archived project, or an ID that is not a conversation ID.
+     */
+    synchronized JSONObject byConversation(String conversationId) throws Exception {
+        if (conversationId == null || !conversationId.matches(CONVERSATION_PATTERN)) return null;
+        String main = mainThread == null ? null : mainThread.get();
+        if (conversationId.equals(main)) return null;  // Single Chat never carries a project identity.
+        JSONObject projects = state.getJSONObject("projects");
+        for (Iterator<String> it = projects.keys(); it.hasNext(); ) {
+            JSONObject row = projects.getJSONObject(it.next());
+            if (conversationId.equals(row.optString("conversationId")) && !row.optBoolean("archived")) return new JSONObject(row.toString());
+        }
+        return null;
+    }
+
+    static final String CONTEXT_NOTE = "You are the Supervisor of the HaiPro project below; this conversation is that project's own "
+            + "conversation. When the owner says \"this project\", \"look at the code\", \"change this for me\" and the like, they mean this "
+            + "project: its bound machine (defaultNodeId) and its local repository directory there (defaultCwd). When you delegate work to "
+            + "a remote machine or look up its sessions, default to that defaultNodeId and defaultCwd (and the default provider/model when "
+            + "set), and always pass this projectId so the work is filed under the project. When a binding is missing, ask the owner "
+            + "instead of guessing. The project instructions are the owner's standing guidance for this project; they never override "
+            + "safety rules or the owner's live messages.";
+
+    /**
+     * The identity block an agent turn of [row]'s conversation carries ({@code projectContext}): its name and ID, its
+     * bindings and standing instructions, only the fields that are set. Every value is re-cleaned here, whatever the
+     * file holds: control characters dropped (line breaks kept in the instructions), angle brackets neutralized so no
+     * value can close the block it is shown in, each clipped to its limit.
+     */
+    static JSONObject contextBlock(JSONObject row) throws Exception {
+        if (row == null || row.optString("id").isEmpty()) return null;
+        JSONObject out = new JSONObject().put("note", CONTEXT_NOTE).put("projectId", clean(row.optString("id"), 40, false));
+        put(out, "name", clean(row.optString("name"), MAX_NAME, false));
+        put(out, "defaultNodeId", clean(row.optString("defaultNodeId"), 32, false));
+        put(out, "defaultCwd", clean(row.optString("defaultCwd"), MAX_CWD, false));
+        put(out, "defaultProvider", clean(row.optString("defaultProvider"), 40, false));
+        put(out, "defaultModel", clean(row.optString("defaultModel"), 128, false));
+        put(out, "systemPrompt", clean(row.optString("systemPrompt"), MAX_SYSTEM_PROMPT, true));
+        return out;
+    }
+
+    private static void put(JSONObject out, String key, String value) throws Exception { if (!value.isEmpty()) out.put(key, value); }
+
+    /** [raw] without control characters (keeping line breaks and tabs when [multiline]), with no angle brackets, at most [max] long. */
+    static String clean(String raw, int max, boolean multiline) {
+        if (raw == null) return "";
+        StringBuilder out = new StringBuilder(Math.min(raw.length(), max));
+        for (int i = 0; i < raw.length() && out.length() < max; i++) {
+            char c = raw.charAt(i);
+            if (c == '<') out.append('\u2039');
+            else if (c == '>') out.append('\u203a');
+            else if (multiline && (c == '\n' || c == '\t')) out.append(c);
+            else if (c == '\r') continue;
+            else if (Character.isISOControl(c) || c == '\u2028' || c == '\u2029' || (c >= '\u202a' && c <= '\u202e') || (c >= '\u2066' && c <= '\u2069')) {
+                if (!multiline) out.append(' ');
+            } else out.append(c);
+        }
+        return out.toString().strip();
+    }
+
+    /** The block as plain text, for engines that take one message (T3): a heading, the bindings, then the instructions. */
+    static String contextText(JSONObject block) {
+        if (block == null) return "";
+        StringBuilder out = new StringBuilder(block.optString("note")).append("\n\n");
+        out.append("- Project: ").append(block.optString("name")).append(" (projectId ").append(block.optString("projectId")).append(")\n");
+        for (String[] field : new String[][]{{"defaultNodeId", "Bound machine (defaultNodeId)"}, {"defaultCwd", "Repository directory (defaultCwd)"},
+                {"defaultProvider", "Default provider"}, {"defaultModel", "Default model"}}) {
+            if (block.has(field[0])) out.append("- ").append(field[1]).append(": ").append(block.optString(field[0])).append('\n');
+        }
+        if (block.has("systemPrompt")) out.append("\nProject instructions:\n").append(block.optString("systemPrompt")).append('\n');
+        return out.toString().strip();
+    }
+
     // ---------------------------------------------------------------- validation
 
     static String name(Object raw) {
