@@ -6,7 +6,8 @@
  */
 import {
   localProject, parseLocalProjects, parseProjectAnswer, parseProjectList, parseProjectTasks, projectFields, projectsUnsupported,
-  type ProjectDraft, type ProjectSummary, type ProjectTaskSummary,
+  projectUpdatePayload,
+  type ProjectDraft, type ProjectSummary, type ProjectTaskSummary, type ProjectUpdateDraft,
 } from '../model/projects.ts';
 
 /** One `projects` call: `{op, ...fields}` → the gateway's `result`. Throws with `code` on failure. */
@@ -107,6 +108,43 @@ export class ProjectsStore {
     this.publish({...this.value, projects, supported: false, loaded: true});
     await this.saveLocals(projects);
     return project;
+  }
+
+  /** Updates an existing Bot's settings (name, icon, machine, cwd, prompt, pulse, triggers). */
+  async update(id: string, draft: ProjectUpdateDraft): Promise<ProjectSummary> {
+    const existing = this.value.projects.find(item => item.id === id);
+    if (this.value.supported && this.call && !existing?.local) {
+      const project = parseProjectAnswer(await this.call('update', projectUpdatePayload(id, draft)));
+      if (!project) throw Object.assign(new Error('PROJECT_ANSWER_INVALID'), {code: 'PROJECT_ANSWER_INVALID'});
+      const next = [project, ...this.value.projects.filter(item => item.id !== project.id)]
+        .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+      this.publish({...this.value, projects: next, loaded: true});
+      return project;
+    }
+    if (!existing) throw Object.assign(new Error('PROJECT_NOT_FOUND'), {code: 'PROJECT_NOT_FOUND'});
+    const nodeId = draft.defaultNodeId.trim();
+    const cwd = draft.defaultCwd.trim();
+    const prompt = draft.systemPrompt.trim();
+    const updated: ProjectSummary = {
+      ...existing,
+      name: draft.name.trim() || existing.name,
+      icon: draft.icon,
+      defaultNodeId: nodeId || undefined,
+      defaultCwd: cwd || undefined,
+      systemPrompt: prompt || undefined,
+      pulse: {
+        enabled: draft.pulse.enabled,
+        intervalMinutes: draft.pulse.intervalMinutes,
+        quietHours: draft.pulse.quietHours.trim(),
+        ...(existing.pulse?.lastPulseAtMs ? {lastPulseAtMs: existing.pulse.lastPulseAtMs} : {}),
+      },
+      triggers: draft.triggers.map(item => ({...item, ...(item.keywords ? {keywords: [...item.keywords]} : {})})),
+      updatedAtMs: this.clock(),
+    };
+    const next = this.value.projects.map(item => item.id === id ? updated : item);
+    this.publish({...this.value, projects: next});
+    await this.saveLocals(next);
+    return updated;
   }
 
   /** A phone-only project gets its conversation once its first message made one. */

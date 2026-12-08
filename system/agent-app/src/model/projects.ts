@@ -18,6 +18,30 @@ import {isOpen, type Delegation} from './delegation.ts';
 import type {Computer, DeviceKind} from './computers.ts';
 import type {ExternalSession} from './externalSessions.ts';
 
+export interface BotPulse {
+  enabled: boolean;
+  intervalMinutes: number;
+  /** `HH:MM-HH:MM` or `''` for no quiet hours. */
+  quietHours: string;
+  lastPulseAtMs?: number;
+}
+
+export const TRIGGER_SOURCES = ['lark', 'wechat', 'notification', 'github', 'webhook', 'calendar', 'delegate', 'custom'] as const;
+export type BotTriggerSource = typeof TRIGGER_SOURCES[number];
+export const PACKAGE_TRIGGER_SOURCES: readonly BotTriggerSource[] = ['notification', 'lark', 'wechat'];
+
+export interface BotTrigger {
+  id?: string;
+  enabled: boolean;
+  source: BotTriggerSource;
+  appPackage?: string;
+  keywords?: string[];
+  senderFilter?: string;
+  cooldownSeconds: number;
+  respectQuietHours: boolean;
+  instruction?: string;
+}
+
 export interface ProjectSummary {
   id: string;
   name: string;
@@ -41,6 +65,9 @@ export interface ProjectSummary {
   activeActivity?: string;
   /** Optional concise human-readable status while working (e.g. reasoning heading). */
   activeStatusText?: string;
+  pulse?: BotPulse;
+  triggers?: BotTrigger[];
+  bufferedEventCount?: number;
   createdAtMs: number;
   updatedAtMs: number;
   /** Kept on this phone only, because the system has no `projects` action yet. Never sent to the gateway. */
@@ -76,12 +103,56 @@ export interface ProjectDraft {
   systemPrompt?: string;
 }
 
+export interface ProjectUpdateDraft {
+  name: string;
+  icon: ProjectIcon;
+  systemPrompt: string;
+  defaultNodeId: string;
+  defaultCwd: string;
+  pulse: {
+    enabled: boolean;
+    intervalMinutes: number;
+    quietHours: string;
+  };
+  triggers: readonly BotTrigger[];
+}
+
+export type ProjectUpdateError =
+  | 'name'
+  | 'nodeId'
+  | 'cwd'
+  | 'pulseInterval'
+  | 'quietHours'
+  | 'triggersLimit'
+  | 'triggerPackage'
+  | 'triggerKeywords'
+  | 'triggerCooldown'
+  | 'triggerInstruction';
+
 /** The looks a project may wear: as a Bot, each names one of the eight Taku-sibling faces (chat/BotAvatar). */
 export const PROJECT_ICONS = ['folder', 'code', 'rocket', 'book', 'chart', 'bolt', 'flask', 'globe'] as const;
 export type ProjectIcon = typeof PROJECT_ICONS[number];
 
 export const MAX_PROJECT_NAME = 40;
-export const MAX_CWD = 240;
+export const MAX_CWD = 1024;
+export const MAX_SYSTEM_PROMPT = 4000;
+export const DEFAULT_PULSE_MINUTES = 60;
+export const MIN_PULSE_MINUTES = 15;
+export const MAX_PULSE_MINUTES = 1440;
+export const PULSE_INTERVAL_PRESETS = [15, 30, 60, 120, 240] as const;
+export const DEFAULT_QUIET_HOURS = '01:30-08:30';
+export const QUIET_HOURS_RE = /^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$/;
+export const NODE_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+export const PACKAGE_RE = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$/;
+export const TRIGGER_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$/;
+export const MAX_TRIGGERS = 20;
+export const MAX_KEYWORDS = 20;
+export const MAX_KEYWORD = 60;
+export const MAX_SENDER_FILTER = 120;
+export const MAX_TRIGGER_INSTRUCTION = 1000;
+export const MAX_PACKAGE = 128;
+export const DEFAULT_COOLDOWN_SECONDS = 60;
+export const MAX_COOLDOWN_SECONDS = 86_400;
 
 const record = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
   ? value as Record<string, unknown> : {};
@@ -96,22 +167,115 @@ const optional = (key: string, value: string): Record<string, string> => value ?
 export const projectIcon = (value: unknown): ProjectIcon =>
   (PROJECT_ICONS as readonly string[]).includes(value as string) ? value as ProjectIcon : 'folder';
 
+export const defaultBotPulse = (): BotPulse => ({
+  enabled: false,
+  intervalMinutes: DEFAULT_PULSE_MINUTES,
+  quietHours: DEFAULT_QUIET_HOURS,
+});
+
+export function parseBotPulse(value: unknown): BotPulse {
+  const raw = record(value);
+  const rawInterval = typeof raw.intervalMinutes === 'number' && Number.isInteger(raw.intervalMinutes)
+    ? raw.intervalMinutes : DEFAULT_PULSE_MINUTES;
+  const intervalMinutes = Math.min(MAX_PULSE_MINUTES, Math.max(MIN_PULSE_MINUTES, rawInterval));
+  const rawQuiet = typeof raw.quietHours === 'string' ? raw.quietHours.trim() : DEFAULT_QUIET_HOURS;
+  const quietHours = rawQuiet === '' || QUIET_HOURS_RE.test(rawQuiet) ? rawQuiet : DEFAULT_QUIET_HOURS;
+  const lastPulseAtMs = millis(raw.lastPulseAtMs);
+  return {
+    enabled: raw.enabled === true,
+    intervalMinutes,
+    quietHours,
+    ...(lastPulseAtMs > 0 ? {lastPulseAtMs} : {}),
+  };
+}
+
+export function parseKeywordsInput(raw: string): string[] {
+  const seen = new Set<string>();
+  for (const part of raw.split(/[,，\n]/)) {
+    const word = part.replace(/[\u0000-\u001f\u007f]+/g, '').trim().toLowerCase();
+    if (!word || word.length > MAX_KEYWORD) continue;
+    seen.add(word);
+    if (seen.size >= MAX_KEYWORDS) break;
+  }
+  return [...seen];
+}
+
+export function parseBotTrigger(value: unknown): BotTrigger | null {
+  const raw = record(value);
+  const source = raw.source;
+  if (typeof source !== 'string' || !(TRIGGER_SOURCES as readonly string[]).includes(source)) return null;
+  const id = typeof raw.id === 'string' && TRIGGER_ID_RE.test(raw.id.trim()) ? raw.id.trim() : undefined;
+  const rawPkg = text(raw.appPackage, MAX_PACKAGE);
+  const appPackage = rawPkg && PACKAGE_TRIGGER_SOURCES.includes(source as BotTriggerSource) && PACKAGE_RE.test(rawPkg) ? rawPkg : undefined;
+  const keywords: string[] = [];
+  if (Array.isArray(raw.keywords)) {
+    const seen = new Set<string>();
+    for (const item of raw.keywords) {
+      if (typeof item !== 'string') continue;
+      const word = item.replace(/[\u0000-\u001f\u007f]+/g, '').trim().toLowerCase();
+      if (!word || word.length > MAX_KEYWORD || seen.has(word)) continue;
+      seen.add(word);
+      keywords.push(word);
+      if (keywords.length >= MAX_KEYWORDS) break;
+    }
+  }
+  const senderFilter = text(raw.senderFilter, MAX_SENDER_FILTER) || undefined;
+  const rawCooldown = typeof raw.cooldownSeconds === 'number' && Number.isInteger(raw.cooldownSeconds)
+    ? raw.cooldownSeconds : DEFAULT_COOLDOWN_SECONDS;
+  const cooldownSeconds = Math.min(MAX_COOLDOWN_SECONDS, Math.max(0, rawCooldown));
+  const instruction = multiline(raw.instruction, MAX_TRIGGER_INSTRUCTION) || undefined;
+  return {
+    ...(id ? {id} : {}),
+    enabled: raw.enabled !== false,
+    source: source as BotTriggerSource,
+    ...(appPackage ? {appPackage} : {}),
+    ...(keywords.length ? {keywords} : {}),
+    ...(senderFilter ? {senderFilter} : {}),
+    cooldownSeconds,
+    respectQuietHours: raw.respectQuietHours !== false,
+    ...(instruction ? {instruction} : {}),
+  };
+}
+
+export function parseBotTriggers(value: unknown): BotTrigger[] {
+  if (!Array.isArray(value)) return [];
+  const out: BotTrigger[] = [];
+  const seenIds = new Set<string>();
+  for (const item of value) {
+    const parsed = parseBotTrigger(item);
+    if (!parsed) continue;
+    if (parsed.id) {
+      if (seenIds.has(parsed.id)) continue;
+      seenIds.add(parsed.id);
+    }
+    out.push(parsed);
+    if (out.length >= MAX_TRIGGERS) break;
+  }
+  return out;
+}
+
 export function parseProject(value: unknown): ProjectSummary | null {
   const raw = record(value);
   const id = text(raw.id, 80), name = text(raw.name, MAX_PROJECT_NAME);
   if (!id || !name) return null;
   const created = millis(raw.createdAtMs);
+  const hasPulse = raw.pulse !== null && typeof raw.pulse === 'object' && !Array.isArray(raw.pulse);
+  const hasTriggers = Array.isArray(raw.triggers);
+  const hasBuffered = typeof raw.bufferedEventCount === 'number' && Number.isInteger(raw.bufferedEventCount) && raw.bufferedEventCount >= 0;
   return {
     id, name, icon: projectIcon(raw.icon), conversationId: text(raw.conversationId, 128),
     ...optional('defaultNodeId', text(raw.defaultNodeId, 32)), ...optional('defaultCwd', text(raw.defaultCwd, MAX_CWD)),
     ...optional('defaultProvider', text(raw.defaultProvider, 32)), ...optional('defaultModel', text(raw.defaultModel, 80)),
-    ...optional('systemPrompt', multiline(raw.systemPrompt, 4000)),
+    ...optional('systemPrompt', multiline(raw.systemPrompt, MAX_SYSTEM_PROMPT)),
     archived: raw.archived === true, runningTaskCount: count(raw.runningTaskCount),
     ...optional('latestSummary', text(raw.latestSummary, 160)),
     ...optional('lastMessagePreview', text(raw.lastMessagePreview, 160)),
     ...(millis(raw.lastMessageAt) ? {lastMessageAt: millis(raw.lastMessageAt)} : {}),
     ...optional('activeActivity', text(raw.activeActivity, 32)),
     ...optional('activeStatusText', text(raw.activeStatusText, 80)),
+    ...(hasPulse ? {pulse: parseBotPulse(raw.pulse)} : {}),
+    ...(hasTriggers ? {triggers: parseBotTriggers(raw.triggers)} : {}),
+    ...(hasBuffered ? {bufferedEventCount: Math.min(raw.bufferedEventCount as number, 999)} : {}),
     createdAtMs: created, updatedAtMs: millis(raw.updatedAtMs) || created,
     ...(raw.local === true ? {local: true} : {}),
   };
@@ -176,8 +340,109 @@ export function projectFields(draft: ProjectDraft): Record<string, string> {
     ...optional('defaultCwd', text(draft.defaultCwd, MAX_CWD)),
     ...optional('defaultProvider', text(draft.defaultProvider, 32)),
     ...optional('defaultModel', text(draft.defaultModel, 80)),
-    ...optional('systemPrompt', multiline(draft.systemPrompt, 4000)),
+    ...optional('systemPrompt', multiline(draft.systemPrompt, MAX_SYSTEM_PROMPT)),
   };
+}
+
+/** Validates a full Bot settings draft against ProjectSupervisorStore.java's exact contract. */
+export function validateProjectUpdate(draft: ProjectUpdateDraft): ProjectUpdateError | null {
+  const name = text(draft.name, MAX_PROJECT_NAME);
+  if (!name) return 'name';
+  const nodeId = draft.defaultNodeId.trim();
+  if (nodeId && !NODE_ID_RE.test(nodeId)) return 'nodeId';
+  const cwd = draft.defaultCwd.trim();
+  if (cwd && (!cwd.startsWith('/') || cwd.length > MAX_CWD || /[\u0000\n\r]/.test(cwd))) return 'cwd';
+  const interval = draft.pulse.intervalMinutes;
+  if (!Number.isInteger(interval) || interval < MIN_PULSE_MINUTES || interval > MAX_PULSE_MINUTES) return 'pulseInterval';
+  const quiet = draft.pulse.quietHours.trim();
+  if (quiet && !QUIET_HOURS_RE.test(quiet)) return 'quietHours';
+  if (draft.triggers.length > MAX_TRIGGERS) return 'triggersLimit';
+  for (const trigger of draft.triggers) {
+    const pkg = (trigger.appPackage ?? '').trim();
+    if (pkg && (!PACKAGE_TRIGGER_SOURCES.includes(trigger.source) || !PACKAGE_RE.test(pkg) || pkg.length > MAX_PACKAGE)) return 'triggerPackage';
+    if ((trigger.keywords?.length ?? 0) > MAX_KEYWORDS) return 'triggerKeywords';
+    for (const kw of trigger.keywords ?? []) {
+      const cleaned = kw.trim();
+      if (!cleaned || cleaned.length > MAX_KEYWORD || /[\u0000-\u001f\u007f]/.test(cleaned)) return 'triggerKeywords';
+    }
+    if (!Number.isInteger(trigger.cooldownSeconds) || trigger.cooldownSeconds < 0 || trigger.cooldownSeconds > MAX_COOLDOWN_SECONDS) {
+      return 'triggerCooldown';
+    }
+    if ((trigger.instruction ?? '').trim().length > MAX_TRIGGER_INSTRUCTION) return 'triggerInstruction';
+  }
+  return null;
+}
+
+function serializeTrigger(trigger: BotTrigger): Record<string, unknown> {
+  const pkg = (trigger.appPackage ?? '').trim();
+  const sender = text(trigger.senderFilter, MAX_SENDER_FILTER);
+  const instruction = multiline(trigger.instruction, MAX_TRIGGER_INSTRUCTION);
+  const keywords = (trigger.keywords ?? [])
+    .map(kw => kw.replace(/[\u0000-\u001f\u007f]+/g, '').trim().toLowerCase())
+    .filter(Boolean)
+    .slice(0, MAX_KEYWORDS);
+  const uniqueKeywords = [...new Set(keywords)];
+  const out: Record<string, unknown> = {
+    enabled: Boolean(trigger.enabled),
+    source: trigger.source,
+    cooldownSeconds: Math.min(MAX_COOLDOWN_SECONDS, Math.max(0, Math.round(trigger.cooldownSeconds))),
+    respectQuietHours: Boolean(trigger.respectQuietHours),
+  };
+  if (trigger.id && TRIGGER_ID_RE.test(trigger.id.trim())) out.id = trigger.id.trim();
+  if (pkg && PACKAGE_TRIGGER_SOURCES.includes(trigger.source)) out.appPackage = pkg;
+  if (uniqueKeywords.length) out.keywords = uniqueKeywords;
+  if (sender) out.senderFilter = sender;
+  if (instruction) out.instruction = instruction;
+  return out;
+}
+
+/** Builds the exact JSON payload accepted by `projects/update` in ProjectSupervisorStore.java. */
+export function projectUpdatePayload(id: string, draft: ProjectUpdateDraft): Record<string, unknown> {
+  const nodeId = draft.defaultNodeId.trim();
+  const cwd = draft.defaultCwd.trim();
+  const prompt = multiline(draft.systemPrompt, MAX_SYSTEM_PROMPT);
+  return {
+    id,
+    name: text(draft.name, MAX_PROJECT_NAME),
+    icon: projectIcon(draft.icon),
+    defaultNodeId: nodeId || null,
+    defaultCwd: cwd || null,
+    systemPrompt: prompt || null,
+    pulse: {
+      enabled: Boolean(draft.pulse.enabled),
+      intervalMinutes: draft.pulse.intervalMinutes,
+      quietHours: draft.pulse.quietHours.trim(),
+    },
+    triggers: draft.triggers.map(serializeTrigger),
+  };
+}
+
+/** Initial settings draft hydrated from a ProjectSummary. */
+export function projectToUpdateDraft(project: ProjectSummary): ProjectUpdateDraft {
+  const pulse = project.pulse ?? defaultBotPulse();
+  return {
+    name: project.name,
+    icon: project.icon,
+    systemPrompt: project.systemPrompt ?? '',
+    defaultNodeId: project.defaultNodeId ?? '',
+    defaultCwd: project.defaultCwd ?? '',
+    pulse: {
+      enabled: pulse.enabled,
+      intervalMinutes: pulse.intervalMinutes,
+      quietHours: pulse.quietHours,
+    },
+    triggers: (project.triggers ?? []).map(t => ({
+      ...t,
+      ...(t.keywords ? {keywords: [...t.keywords]} : {}),
+    })),
+  };
+}
+
+/** Whether [draft] differs from [project] in any persisted field (controls the Save button). */
+export function projectUpdateDirty(project: ProjectSummary, draft: ProjectUpdateDraft): boolean {
+  const base = projectUpdatePayload(project.id, projectToUpdateDraft(project));
+  const next = projectUpdatePayload(project.id, draft);
+  return JSON.stringify(base) !== JSON.stringify(next);
 }
 
 /** Whether a gateway failure means this system has no `projects` action yet (or this is not the device app). */

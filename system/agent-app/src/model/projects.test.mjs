@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  localProject, parseLocalProjects, parseProject, parseProjectAnswer, parseProjectList, parseProjectTasks, projectFields, projectsUnsupported,
-  RECENT_MS, shortDuration, stripDuration, stripTasks,
+  localProject, parseBotPulse, parseBotTriggers, parseKeywordsInput, parseLocalProjects, parseProject, parseProjectAnswer,
+  parseProjectList, parseProjectTasks, projectFields, projectsUnsupported, projectToUpdateDraft, projectUpdateDirty,
+  projectUpdatePayload, RECENT_MS, shortDuration, stripDuration, stripTasks, validateProjectUpdate,
 } from './projects.ts';
 import {parseDelegation} from './delegation.ts';
 import {computerRoster} from './computers.ts';
@@ -140,4 +141,93 @@ test('new backend: list, create and tasks go through the projects action; a tran
   assert.equal(store.snapshot().supported, true);
   assert.deepEqual(store.snapshot().projects.map(p => p.id), ['n', 'a']);
   assert.equal(localProject({name: ''}, NOW, 'l').name, 'Project');
+});
+
+test('pulse & triggers: parse defensively from broker summary and serialize back to exact projects/update schema', () => {
+  const parsed = parseProject(row('p1', {
+    pulse: {enabled: true, intervalMinutes: 30, quietHours: '23:00-08:00', lastPulseAtMs: NOW - 10_000},
+    triggers: [
+      {id: 'trg_a1b2c3d4', enabled: true, source: 'lark', appPackage: 'com.ss.android.lark', keywords: [' Release ', 'release', 'URGENT'],
+        senderFilter: '海哥', cooldownSeconds: 120, respectQuietHours: true, instruction: '检查构建状态'},
+      {source: 'github', appPackage: 'com.invalid.ignored', cooldownSeconds: 60, respectQuietHours: false},
+      {source: 'unknown_source'},
+    ],
+    bufferedEventCount: 3,
+  }));
+  assert.deepEqual(parsed?.pulse, {enabled: true, intervalMinutes: 30, quietHours: '23:00-08:00', lastPulseAtMs: NOW - 10_000});
+  assert.equal(parsed?.bufferedEventCount, 3);
+  assert.equal(parsed?.triggers?.length, 2, 'invalid source is dropped');
+  assert.deepEqual(parsed?.triggers?.[0].keywords, ['release', 'urgent']);
+  assert.equal(parsed?.triggers?.[1].appPackage, undefined, 'appPackage ignored for non-notification sources');
+
+  // Defaults and clamping.
+  assert.deepEqual(parseBotPulse({intervalMinutes: 5, quietHours: 'bad'}), {enabled: false, intervalMinutes: 15, quietHours: '01:30-08:30'});
+  assert.deepEqual(parseBotTriggers([{source: 'wechat', cooldownSeconds: 999999}]),
+    [{enabled: true, source: 'wechat', cooldownSeconds: 86400, respectQuietHours: true}]);
+  assert.deepEqual(parseKeywordsInput('发布，报错, 发布\nurgent'), ['发布', '报错', 'urgent']);
+
+  // Draft hydration, dirty detection, and exact payload serialization.
+  const draft = projectToUpdateDraft(parsed);
+  assert.equal(projectUpdateDirty(parsed, draft), false);
+  const edited = {
+    ...draft,
+    name: 'TomorrowSee',
+    icon: 'rocket',
+    defaultNodeId: '',
+    defaultCwd: '/Users/haipro/workspace/tomorrowsee',
+    pulse: {enabled: true, intervalMinutes: 15, quietHours: ''},
+  };
+  assert.equal(projectUpdateDirty(parsed, edited), true);
+  assert.equal(validateProjectUpdate(edited), null);
+  const payload = projectUpdatePayload(parsed.id, edited);
+  assert.deepEqual(Object.keys(payload.pulse).sort(), ['enabled', 'intervalMinutes', 'quietHours'], 'pulse carries only broker-accepted keys');
+  assert.equal(payload.defaultNodeId, null, 'cleared optional fields send null');
+  assert.equal(payload.defaultCwd, '/Users/haipro/workspace/tomorrowsee');
+  assert.equal(payload.systemPrompt, null);
+});
+
+test('validateProjectUpdate enforces ProjectSupervisorStore constraints', () => {
+  const base = projectToUpdateDraft(parseProject(row('v1')));
+  assert.equal(validateProjectUpdate(base), null);
+  assert.equal(validateProjectUpdate({...base, name: '   '}), 'name');
+  assert.equal(validateProjectUpdate({...base, defaultNodeId: 'Mac Mini!'}), 'nodeId');
+  assert.equal(validateProjectUpdate({...base, defaultNodeId: 'mac-mini_01'}), null);
+  assert.equal(validateProjectUpdate({...base, defaultCwd: 'relative/path'}), 'cwd');
+  assert.equal(validateProjectUpdate({...base, defaultCwd: '/Users/haipro/app'}), null);
+  assert.equal(validateProjectUpdate({...base, pulse: {...base.pulse, intervalMinutes: 5}}), 'pulseInterval');
+  assert.equal(validateProjectUpdate({...base, pulse: {...base.pulse, quietHours: '25:00-08:00'}}), 'quietHours');
+  assert.equal(validateProjectUpdate({...base, pulse: {...base.pulse, quietHours: ''}}), null);
+  assert.equal(validateProjectUpdate({...base, triggers: [{enabled: true, source: 'github', appPackage: 'com.foo.bar', cooldownSeconds: 60, respectQuietHours: true}]}), 'triggerPackage');
+  assert.equal(validateProjectUpdate({...base, triggers: [{enabled: true, source: 'notification', appPackage: 'not_a_pkg', cooldownSeconds: 60, respectQuietHours: true}]}), 'triggerPackage');
+  assert.equal(validateProjectUpdate({...base, triggers: [{enabled: true, source: 'notification', appPackage: 'com.ss.android.lark', cooldownSeconds: 60, respectQuietHours: true}]}), null);
+  assert.equal(validateProjectUpdate({...base, triggers: [{enabled: true, source: 'lark', cooldownSeconds: -1, respectQuietHours: true}]}), 'triggerCooldown');
+});
+
+test('ProjectsStore.update sends projects/update and refreshes local list', async () => {
+  const calls = [];
+  const call = async (op, fields) => {
+    calls.push([op, fields]);
+    if (op === 'list') return {ok: true, projects: [row('a', {pulse: {enabled: false, intervalMinutes: 60, quietHours: '01:30-08:30'}, triggers: []})]};
+    if (op === 'update') return {ok: true, project: row('a', {...fields, updatedAtMs: NOW})};
+    return {};
+  };
+  const store = new ProjectsStore(call, {read: async () => null, write: async () => {}});
+  await store.refresh();
+  const current = store.snapshot().projects[0];
+  const updated = await store.update('a', {
+    ...projectToUpdateDraft(current),
+    name: 'TomorrowSee',
+    icon: 'bolt',
+    defaultNodeId: 'mac-mini',
+    defaultCwd: '/Users/haipro/workspace/tomorrowsee',
+    pulse: {enabled: true, intervalMinutes: 30, quietHours: '23:00-08:00'},
+    triggers: [{enabled: true, source: 'lark', keywords: ['发布'], cooldownSeconds: 60, respectQuietHours: true}],
+  });
+  assert.equal(calls[1][0], 'update');
+  assert.equal(calls[1][1].id, 'a');
+  assert.deepEqual(calls[1][1].pulse, {enabled: true, intervalMinutes: 30, quietHours: '23:00-08:00'});
+  assert.equal(updated.name, 'TomorrowSee');
+  assert.equal(store.snapshot().projects[0].icon, 'bolt');
+  assert.equal(store.snapshot().projects[0].pulse?.enabled, true);
+  assert.equal(store.snapshot().projects[0].triggers?.length, 1);
 });
