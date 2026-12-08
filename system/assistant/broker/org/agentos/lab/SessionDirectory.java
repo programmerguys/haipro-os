@@ -563,6 +563,112 @@ final class SessionDirectory {
         return null;
     }
 
+    private static final Pattern FEED_ENVELOPE = Pattern.compile("^\\s*(?:```\\w*\\s*)?(?:@taku\\.reply/|\\{[^\\n]*\"catalogVersion\")");
+    private static final Pattern REASONING_HEADING = Pattern.compile("^\\s*\\*\\*([^*\\n]{1,200})\\*\\*");
+    private static final Pattern WEB_TOOL = Pattern.compile("web|search|browse|browser|url|fetch|surf|internet");
+    private static final Pattern PHONE_TOOL = Pattern.compile("phone|screen|tap|swipe|open_app|android");
+    private static final Pattern COMPUTER_TOOL = Pattern.compile("delegate|remote|mac|runtime|node");
+    private static final Pattern MEMORY_TOOL = Pattern.compile("memory|recall|remember|history|session|conversation|asset|fact|profile|soul");
+    private static final Pattern WRITE_TOOL = Pattern.compile("write|edit|replace|patch|create_file|save|apply|insert|delete_file|move_file");
+    private static final Pattern READ_TOOL = Pattern.compile("read|view|open_file|cat|list_dir|ls|grep|find|glob");
+    private static final Set<String> READ_CMDS = Set.of("cat", "head", "tail", "less", "more", "nl", "bat", "sed", "awk", "rg", "grep", "ls", "find", "fd", "wc", "jq", "file", "stat", "tree", "diff");
+    private static final Set<String> WRITE_CMDS = Set.of("apply_patch", "applypatch", "tee", "touch", "mkdir", "mv", "cp", "rm", "chmod", "truncate", "patch");
+    private static final Set<String> WEB_CMDS = Set.of("curl", "wget", "http", "https");
+
+    /**
+     * v2.0 Projects sidebar summary for one local conversation: its newest plain-text message ({@code lastMessagePreview},
+     * {@code lastMessageAt}) and, while its latest turn is running or queued, what it is doing right now
+     * ({@code activeActivity} and optional {@code activeStatusText}). Returns null when the view is missing.
+     */
+    JSONObject conversationSummary(String sessionId) throws Exception {
+        if (sessionId == null || !LOCAL_ID.matcher(sessionId).matches() || hidden(sessionId)) return null;
+        JSONObject view = readJson(new File(views, sessionId + ".json"));
+        if (view == null) return null;
+        JSONObject out = new JSONObject();
+        List<JSONObject> all = messages(view);
+        for (int i = all.size() - 1; i >= 0; i--) {
+            JSONObject message = all.get(i);
+            String body = text(message.opt("text")).replaceAll("\\s+", " ").trim();
+            if (body.isEmpty() || FEED_ENVELOPE.matcher(body).find()) continue;
+            out.put("lastMessagePreview", clip(body, 160).text);
+            long at = message.optLong("at");
+            if (at > 0) out.put("lastMessageAt", at);
+            break;
+        }
+        JSONArray turns = view.optJSONArray("turns");
+        if (turns != null && turns.length() > 0) {
+            JSONObject latest = turns.optJSONObject(turns.length() - 1);
+            if (latest != null) {
+                long turnAt = Math.max(millis(latest.opt("completedAt")), Math.max(millis(latest.opt("updatedAt")),
+                        Math.max(millis(latest.opt("startedAt")), millis(latest.opt("createdAt")))));
+                if (turnAt > out.optLong("lastMessageAt") && out.has("lastMessagePreview")) out.put("lastMessageAt", turnAt);
+                String status = latest.optString("status");
+                if ("inProgress".equals(status) || "queued".equals(status)) {
+                    String activity = "thinking";
+                    String statusText = "";
+                    JSONArray items = latest.optJSONArray("items");
+                    for (int i = items == null ? -1 : items.length() - 1; i >= 0; i--) {
+                        JSONObject item = items.optJSONObject(i);
+                        if (item == null) continue;
+                        String type = item.optString("type");
+                        if ("userMessage".equals(type) || type.isEmpty()) continue;
+                        activity = classifyActiveItem(item);
+                        if ("reasoning".equals(type)) {
+                            String raw = text(item.opt("summary"));
+                            if (raw.isEmpty()) raw = text(item.opt("text"));
+                            java.util.regex.Matcher heading = REASONING_HEADING.matcher(raw);
+                            if (heading.find()) statusText = clip(heading.group(1).replaceAll("\\s+", " ").trim(), 60).text;
+                        }
+                        break;
+                    }
+                    out.put("activeActivity", activity);
+                    if (!statusText.isEmpty()) out.put("activeStatusText", statusText);
+                }
+            }
+        }
+        return out.length() == 0 ? null : out;
+    }
+
+    private static String classifyActiveItem(JSONObject item) {
+        String type = item.optString("type");
+        switch (type) {
+            case "reasoning":
+            case "agentMessage":
+                return "thinking";
+            case "webSearch":
+                return "browsing";
+            case "fileChange":
+                return "writing";
+            case "collabAgentToolCall":
+            case "collabToolCall":
+                return "computer";
+            case "commandExecution": {
+                String cmd = text(item.opt("command"));
+                if (cmd.isEmpty()) cmd = text(item.opt("text"));
+                String first = cmd.split("\\n", 2)[0].trim().toLowerCase(Locale.ROOT);
+                if (first.contains("delegate/") || first.contains("remote/")) return "computer";
+                if (first.contains("sessions/") || first.contains("assets/") || first.contains("org.agentos.memory")) return "recalling";
+                String[] tokens = first.split("\\s+");
+                String bin = tokens.length > 0 ? tokens[0].replaceAll("^.*/", "") : "";
+                if (WEB_CMDS.contains(bin)) return "browsing";
+                if (WRITE_CMDS.contains(bin)) return "writing";
+                if (READ_CMDS.contains(bin)) return "reading";
+                return "working";
+            }
+            default: {
+                String joined = (item.optString("tool") + " " + item.optString("name") + " "
+                        + item.optString("server") + " " + item.optString("namespace") + " " + type).toLowerCase(Locale.ROOT);
+                if (WEB_TOOL.matcher(joined).find()) return "browsing";
+                if (PHONE_TOOL.matcher(joined).find()) return "phone";
+                if (COMPUTER_TOOL.matcher(joined).find()) return "computer";
+                if (MEMORY_TOOL.matcher(joined).find()) return "recalling";
+                if (WRITE_TOOL.matcher(joined).find()) return "writing";
+                if (READ_TOOL.matcher(joined).find()) return "reading";
+                return "working";
+            }
+        }
+    }
+
     // ---------------------------------------------------------------- manage
 
     /**

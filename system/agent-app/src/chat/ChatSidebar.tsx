@@ -89,15 +89,20 @@ export interface SidebarProjects {
   computers?: readonly Computer[];
   /** The Bot whose conversation is on screen, '' for none. */
   currentProjectId?: string;
+  /** The live mood of the currently open Bot conversation, if any. */
+  currentBotMood?: AvatarMood | null;
   /** Opens with the new-Bot form showing (the gallery). */
   initialCreate?: boolean;
 }
 
 type SidebarRow = TaskListRow<TakuHomeThread> | {kind: 'project'; id: string; project: ProjectSummary};
 
-const projectMatches = (project: ProjectSummary, query: string) => {
+const projectMatches = (project: ProjectSummary, query: string, thread?: TakuHomeThread) => {
   const needle = query.trim().toLowerCase();
-  return !needle || [project.name, project.latestSummary ?? '', project.systemPrompt ?? '', project.defaultCwd ?? ''].some(text => text.toLowerCase().includes(needle));
+  return !needle || [
+    project.name, project.lastMessagePreview ?? '', project.latestSummary ?? '', project.systemPrompt ?? '',
+    thread?.lastReplyText ?? '', thread?.lastUserText ?? '', thread?.preview ?? '',
+  ].some(text => text.toLowerCase().includes(needle));
 };
 
 /** The search field: 48 dp, 16 dp above the gesture bar (or the keyboard). */
@@ -147,6 +152,7 @@ export function ChatSidebar({language, threads, threadId, primaryThreadId = '', 
     return () => back.remove();
   }, [creating]);
   const singleChat = Boolean(actions.openMainChat) && !projectMode;
+  const threadsById = useMemo(() => new Map(threads.map(thread => [thread.id, thread])), [threads]);
   const listThreads = useMemo(() => singleChat ? partitionThreads(threads, primaryThreadId).taskThreads : threads, [singleChat, threads, primaryThreadId]);
   const chats = useMemo(() => matchingChats(listThreads, query), [listThreads, query]);
   const externals = useMemo(() => singleChat && imported ? pendingSessions(imported.sessions, remote?.delegations ?? [], imported.adoptedHere) : [],
@@ -164,13 +170,14 @@ export function ChatSidebar({language, threads, threadId, primaryThreadId = '', 
   }, [taskStates]);
   const entries = useMemo<SidebarRow[]>(() => {
     if (projectMode) {
-      return (projects?.list ?? []).filter(project => !searching || projectMatches(project, query)).map(project => ({kind: 'project', id: project.id, project}));
+      return (projects?.list ?? []).filter(project => !searching || projectMatches(project, query, project.conversationId ? threadsById.get(project.conversationId) : undefined))
+        .map(project => ({kind: 'project', id: project.id, project}));
     }
     if (searching) {
       return mergeAllEntries(chats, runs.filter(run => remoteMatches(run, query)), externals.filter(session => sessionMatches(session, query)), roster, now);
     }
     return sortEntries(filterEntries(mergeAllEntries(listThreads, runs, externals, roster, now), view), view.sort, roster, localActive);
-  }, [projectMode, projects, searching, chats, runs, externals, query, roster, now, listThreads, view, localActive]);
+  }, [projectMode, projects, searching, threadsById, chats, runs, externals, query, roster, now, listThreads, view, localActive]);
   const sectionHead = useRef<React.ComponentRef<typeof View>>(null);
   const rootView = useRef<React.ComponentRef<typeof View>>(null);
   const toggleFilter = () => setFilterOpen(open => !open);
@@ -253,7 +260,11 @@ export function ChatSidebar({language, threads, threadId, primaryThreadId = '', 
         ListEmptyComponent={empty}
         ListFooterComponent={footer}
         renderItem={({item}) => item.kind === 'project'
-          ? <BotRow project={item.project} language={language} now={now}
+          ? <BotRow project={item.project}
+            thread={item.project.conversationId ? threadsById.get(item.project.conversationId) : undefined}
+            taskState={item.project.conversationId ? taskStates?.[item.project.conversationId] : undefined}
+            liveMood={!isMainChat && item.id === (projects?.currentProjectId ?? '') ? projects?.currentBotMood : undefined}
+            language={language} now={now}
             current={!isMainChat && item.id === (projects?.currentProjectId ?? '')} onPress={() => actions.openProject?.(item.project)}/>
           : item.kind === 'group' ? <GroupLabel group={item} language={language}/>
           : item.kind === 'remote'

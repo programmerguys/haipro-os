@@ -285,6 +285,10 @@ final class HaiproControl {
             SessionDirectory directory = sessions;
             return directory == null ? new java.util.ArrayList<>() : directory.localTasks(conversationId, limit);
         };
+        store.conversationSummaries = conversationId -> {
+            SessionDirectory directory = sessions;
+            return directory == null ? null : directory.conversationSummary(conversationId);
+        };
         RemoteDelegateManager manager = delegates;
         if (manager != null) manager.projects = store;
         // The heartbeat sends through sessions/send (backlog and rate caps, never Single Chat) and reads the reply back

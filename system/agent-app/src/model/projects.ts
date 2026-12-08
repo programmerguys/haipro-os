@@ -33,6 +33,14 @@ export interface ProjectSummary {
   archived: boolean;
   runningTaskCount: number;
   latestSummary?: string;
+  /** The newest plain-text message in this Bot's conversation, for the idle sidebar row. */
+  lastMessagePreview?: string;
+  /** When that newest message was sent or completed (Unix ms). */
+  lastMessageAt?: number;
+  /** Canonical live activity while the Bot is working (e.g. 'thinking', 'reading', 'browsing', 'computer'). */
+  activeActivity?: string;
+  /** Optional concise human-readable status while working (e.g. reasoning heading). */
+  activeStatusText?: string;
   createdAtMs: number;
   updatedAtMs: number;
   /** Kept on this phone only, because the system has no `projects` action yet. Never sent to the gateway. */
@@ -100,6 +108,10 @@ export function parseProject(value: unknown): ProjectSummary | null {
     ...optional('systemPrompt', multiline(raw.systemPrompt, 4000)),
     archived: raw.archived === true, runningTaskCount: count(raw.runningTaskCount),
     ...optional('latestSummary', text(raw.latestSummary, 160)),
+    ...optional('lastMessagePreview', text(raw.lastMessagePreview, 160)),
+    ...(millis(raw.lastMessageAt) ? {lastMessageAt: millis(raw.lastMessageAt)} : {}),
+    ...optional('activeActivity', text(raw.activeActivity, 32)),
+    ...optional('activeStatusText', text(raw.activeStatusText, 80)),
     createdAtMs: created, updatedAtMs: millis(raw.updatedAtMs) || created,
     ...(raw.local === true ? {local: true} : {}),
   };

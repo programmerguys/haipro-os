@@ -30,8 +30,12 @@ const mocks = new Map([
     export const StyleSheet = {create: value => value, hairlineWidth: 1, absoluteFill: {}};
     class Value { constructor(v) { this.v = v; } setValue(v) { this.v = v; } interpolate() { return 0; } }
     const run = {start() {}, stop() {}};
-    export const Animated = {Value, View: 'Animated.View', timing: () => run, loop: () => run, sequence: () => run};
-    export const Easing = {bezier: () => t => t, inOut: f => f, sin: t => t};
+    export const Animated = {
+      Value, View: 'Animated.View',
+      timing: () => run, spring: () => run, parallel: () => run, delay: () => run, loop: () => run, sequence: () => run,
+      add: () => new Value(0), multiply: () => new Value(0),
+    };
+    export const Easing = {bezier: () => t => t, inOut: f => f, in: f => f, out: f => f, sin: t => t, quad: t => t, linear: t => t, bounce: t => t};
     export const BackHandler = {addEventListener: () => ({remove() {}})};
     export const Keyboard = {dismiss() {}};
     export const Platform = {OS: 'android', select: v => v.android ?? v.default};
@@ -172,21 +176,25 @@ test('the Tasks become the Bots: heading, a + at its right, one row per Bot with
   assert.deepEqual(list(tree).props.data.map(entry => entry.id), ['shop', 'docs'], 'the Bots, not the phone\'s Tasks');
   const shop = drawRow(tree, list(tree).props.data[0]);
   assert.equal(shop.props.testID, 'bot-shop');
-  assert.match(textOf(shop), /Checkout redesign.*Tests green on Mac mini/);
-  // Running work is a dot at the right; the count is spoken.
-  assert.ok(byId(shop, 'bot-shop-dot'), 'a dot while its work runs');
-  assert.match(shop.props.accessibilityLabel, /Checkout redesign, 2 个运行中, Tests green on Mac mini/);
-  // The face leads the row: Taku's rounded square and two bean eyes, in this Bot's own colour and dress.
+  // Working Bot shows live status text (not stale summary) and animated mood without a corner dot.
+  assert.match(textOf(shop), /Checkout redesign.*正在思考…/);
+  assert.equal(byId(shop, 'bot-shop-dot'), undefined, 'no dot on a working Bot row');
+  assert.match(shop.props.accessibilityLabel, /Checkout redesign, 正在思考…/);
+  // The face leads the row: Taku's rounded square and animated expression in this Bot's own colour and dress.
   const face = byId(shop, 'bot-avatar-glasses');
   assert.ok(face, 'the code Bot wears glasses');
-  assert.equal(face.type, 'Svg');
+  assert.ok(byId(shop, 'bot-avatar-mood-thinking'), 'working Bot animates with thinking expression');
   const square = [...walk(face)].find(n => n.type === 'Rect' && n.props.width === 32);
   assert.equal(square.props.fill, BOT_LOOKS.code.face, 'its own soft colour');
   assert.ok(square.props.rx > 0, 'a rounded square, as Taku\'s face');
-  assert.equal([...walk(face)].filter(n => n.type === 'Rect' && n.props.width === 4).length, 2, 'Taku\'s two bean eyes');
+  // Idle Bot shows quiet static SVG bean eyes and clean empty state when it has no messages yet.
   const docs = drawRow(tree, list(tree).props.data[1]);
-  assert.ok(byId(docs, 'bot-avatar-beret'), 'another Bot, another look');
+  const docsFace = byId(docs, 'bot-avatar-beret');
+  assert.ok(docsFace, 'another Bot, another look');
+  assert.equal(docsFace.type, 'Svg', 'idle Bot uses quiet static SVG');
+  assert.equal([...walk(docsFace)].filter(n => n.type === 'Rect' && n.props.width === 4).length, 2, 'Taku\'s two bean eyes');
   assert.equal(byId(docs, 'bot-docs-dot'), undefined);
+  assert.match(textOf(docs), /还没有消息/);
   assert.doesNotMatch(textOf(docs), /运行中/);
   shop.props.onPress();
   assert.deepEqual(log, [['project', 'shop']], 'a tap opens that Bot\'s own one-on-one conversation');
@@ -198,10 +206,11 @@ test('the Tasks become the Bots: heading, a + at its right, one row per Bot with
   assert.equal(byId(header(onProject), 'sidebar-main').props.accessibilityState.selected, false);
 });
 
-test('eight distinct faces, each a Taku sibling: different colours, different accessories', () => {
+test('eight distinct faces, each a Taku sibling: different colours, distinct borders, different accessories', () => {
   const looks = Object.values(BOT_LOOKS);
   assert.equal(looks.length, 8);
   assert.equal(new Set(looks.map(look => look.face)).size, 8, 'eight colours');
+  assert.equal(new Set(looks.map(look => look.border)).size, 8, 'eight coordinated outline strokes');
   assert.equal(new Set(looks.map(look => look.accessory)).size, 8, 'eight accessories');
 });
 
@@ -282,7 +291,46 @@ test('older system: Bots stay usable on this phone, with one quiet note and no e
   const local = [{...projects[1], id: 'local-1', local: true, conversationId: '', latestSummary: undefined}];
   const tree = sidebar({language: 'en', projects: {list: local, supported: false}});
   assert.match(textOf(list(tree).props.ListFooterComponent), /on this phone only/);
-  assert.match(textOf(drawRow(tree, list(tree).props.data[0])), /On this phone/);
+  assert.match(textOf(drawRow(tree, list(tree).props.data[0])), /No messages yet/);
+});
+
+test('Bot rows never render defaultCwd, switch between live status + animated face and latest message, and handle empty state', () => {
+  const botList = parseProjectList({projects: [
+    {id: 'ts-idle', name: 'TomorrowSee', icon: 'rocket', conversationId: 'conv-ts', archived: false, runningTaskCount: 0,
+      defaultCwd: '/Users/haipro/workspace/tomorrowsee-product', systemPrompt: '你是 TomorrowSee 的专属 Bot (Supervisor)',
+      lastMessagePreview: '本周版本已发完，线上稳定。', lastMessageAt: NOW - 30_000,
+      createdAtMs: NOW - 9e6, updatedAtMs: NOW - 30_000},
+    {id: 'ts-busy', name: 'Researcher', icon: 'globe', conversationId: 'conv-res', archived: false, runningTaskCount: 1,
+      defaultCwd: '/Users/haipro/workspace/secret-repo', activeActivity: 'browsing', lastMessagePreview: '旧消息',
+      createdAtMs: NOW - 9e6, updatedAtMs: NOW - 10_000},
+    {id: 'ts-empty', name: 'Taku OS', icon: 'code', conversationId: 'conv-fresh', archived: false, runningTaskCount: 0,
+      defaultCwd: '/Users/haipro/workspace/should-never-appear', systemPrompt: '你是 Taku OS 项目的专属 Bot (Supervisor)，负责跟进系统研发。',
+      createdAtMs: NOW - 9e6, updatedAtMs: NOW - 5_000},
+  ]});
+  const tree = sidebar({language: 'zh', projects: {list: botList}});
+  const rows = list(tree).props.data.map(item => drawRow(tree, item));
+  const byTestId = id => rows.find(row => row.props.testID === id);
+
+  const idleRow = byTestId('bot-ts-idle');
+  assert.match(textOf(idleRow), /本周版本已发完，线上稳定。/);
+  assert.doesNotMatch(textOf(idleRow), /tomorrowsee-product|\/Users\/|Supervisor/);
+  assert.equal(byId(idleRow, 'bot-avatar-antenna').type, 'Svg', 'idle Bot stays quiet static SVG');
+
+  const busyRow = byTestId('bot-ts-busy');
+  assert.match(textOf(busyRow), /正在操作浏览器…/);
+  assert.doesNotMatch(textOf(busyRow), /secret-repo|旧消息/);
+  assert.ok(byId(busyRow, 'bot-avatar-mood-searching'), 'browsing Bot animates with searching expression');
+  assert.equal(byId(busyRow, 'bot-ts-busy-dot'), undefined, 'no corner or row dot');
+  const busySquare = [...walk(byId(busyRow, 'bot-avatar-sprout'))].find(n => n.type === 'Rect' && n.props.width === 32 && n.props.stroke);
+  assert.equal(busySquare.props.stroke, BOT_LOOKS.globe.border, 'active Bot avatar renders coordinated border stroke');
+  assert.ok(busySquare.props.strokeWidth >= 1, 'visible stroke width');
+
+  const emptyRow = byTestId('bot-ts-empty');
+  assert.match(textOf(emptyRow), /还没有消息/);
+  assert.doesNotMatch(textOf(emptyRow), /should-never-appear|\/Users\/|Supervisor|专属 Bot/);
+  const emptySquare = [...walk(byId(emptyRow, 'bot-avatar-glasses'))].find(n => n.type === 'Rect' && n.props.width === 32);
+  assert.equal(emptySquare.props.stroke, BOT_LOOKS.code.border, 'idle pale-blue Bot avatar renders visible border stroke');
+  assert.ok(emptySquare.props.strokeWidth >= 1, 'visible stroke width on idle avatar');
 });
 
 test('without projects the original Task list is untouched (the gallery\'s Task shots)', () => {

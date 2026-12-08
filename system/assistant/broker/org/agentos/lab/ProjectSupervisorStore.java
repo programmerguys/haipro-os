@@ -108,6 +108,9 @@ final class ProjectSupervisorStore {
     /** One conversation's turns as {@code local_task} rows (production: {@link SessionDirectory#localTasks}). */
     interface LocalTasks { List<JSONObject> tasks(String conversationId, int limit) throws Exception; }
 
+    /** Latest message preview and live activity for one conversation (production: {@link SessionDirectory#conversationSummary}). */
+    interface ConversationSummaries { JSONObject summary(String conversationId) throws Exception; }
+
     interface Change<T> { T apply(JSONObject next) throws Exception; }
 
     /** One edit of a project's heartbeat bookkeeping ({@link #editPulseState}). */
@@ -122,6 +125,7 @@ final class ProjectSupervisorStore {
     volatile Conversations conversations;
     volatile RemoteTasks remoteTasks;
     volatile LocalTasks localTasks;
+    volatile ConversationSummaries conversationSummaries;
     /** The main single chat's conversation (Single Chat's own local turns); null when unknown. */
     volatile Supplier<String> mainThread;
     private JSONObject state;
@@ -210,10 +214,20 @@ final class ProjectSupervisorStore {
                 .thenComparing(r -> r.optString("id")));
         JSONArray out = new JSONArray();
         for (JSONObject row : rows) {
-            int running = remote.getOrDefault(row.getString("id"), 0) + localRunning(row.optString("conversationId"));
-            out.put(summary(row, running));
+            String conversationId = row.optString("conversationId");
+            int remoteRunning = remote.getOrDefault(row.getString("id"), 0);
+            int running = remoteRunning + localRunning(conversationId);
+            out.put(summary(row, running, remoteRunning, conversationSummary(conversationId)));
         }
         return out;
+    }
+
+    /** Latest message preview and live activity for {@code conversationId}, or null when unknown. */
+    JSONObject conversationSummary(String conversationId) {
+        ConversationSummaries source = conversationSummaries;
+        if (source == null || conversationId.isEmpty()) return null;
+        try { return source.summary(conversationId); }
+        catch (Exception unreadable) { return null; }
     }
 
     /** How many turns of {@code conversationId} are running or queued (0 when unknown). */
@@ -229,11 +243,30 @@ final class ProjectSupervisorStore {
 
     /** The contract's {@code ProjectSummary}: exactly these fields, optional ones only when set. */
     static JSONObject summary(JSONObject row, int runningTaskCount) throws Exception {
+        return summary(row, runningTaskCount, 0, null);
+    }
+
+    static JSONObject summary(JSONObject row, int runningTaskCount, int remoteRunningCount, JSONObject conversation) throws Exception {
         JSONObject out = new JSONObject().put("id", row.getString("id")).put("name", row.getString("name"))
                 .put("icon", row.optString("icon", DEFAULT_ICON)).put("conversationId", row.getString("conversationId"));
         for (String key : OPTIONAL) if (!row.optString(key).isEmpty()) out.put(key, row.getString(key));
-        out.put("archived", row.optBoolean("archived")).put("runningTaskCount", Math.max(0, runningTaskCount));
+        int totalRunning = Math.max(0, runningTaskCount);
+        out.put("archived", row.optBoolean("archived")).put("runningTaskCount", totalRunning);
         if (!row.optString("latestSummary").isEmpty()) out.put("latestSummary", row.getString("latestSummary"));
+        if (conversation != null) {
+            String lastPreview = conversation.optString("lastMessagePreview").trim();
+            if (!lastPreview.isEmpty()) out.put("lastMessagePreview", lastPreview);
+            long lastAt = conversation.optLong("lastMessageAt");
+            if (lastAt > 0) out.put("lastMessageAt", lastAt);
+            String activeActivity = conversation.optString("activeActivity").trim();
+            if (!activeActivity.isEmpty()) out.put("activeActivity", activeActivity);
+            String activeStatusText = conversation.optString("activeStatusText").trim();
+            if (!activeStatusText.isEmpty()) out.put("activeStatusText", activeStatusText);
+        }
+        if (!out.has("activeActivity")) {
+            if (remoteRunningCount > 0) out.put("activeActivity", "computer");
+            else if (totalRunning > 0) out.put("activeActivity", "thinking");
+        }
         out.put("pulse", pulse(row));
         out.put("triggers", triggersOf(row));
         JSONObject triggerState = row.optJSONObject("triggerState");
@@ -255,13 +288,14 @@ final class ProjectSupervisorStore {
     }
 
     private JSONObject summaryOf(JSONObject row) throws Exception {
-        int running = 0;
+        int remoteRunning = 0;
         RemoteTasks source = remoteTasks;
         if (source != null) {
-            try { running = source.running().getOrDefault(row.getString("id"), 0); }
+            try { remoteRunning = source.running().getOrDefault(row.getString("id"), 0); }
             catch (Exception unavailable) { /* Counted as none: the record itself is what was asked for. */ }
         }
-        return summary(row, running + localRunning(row.optString("conversationId")));
+        String conversationId = row.optString("conversationId");
+        return summary(row, remoteRunning + localRunning(conversationId), remoteRunning, conversationSummary(conversationId));
     }
 
     /** A project's stored triggers (a copy; empty when none). */

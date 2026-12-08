@@ -55,9 +55,9 @@ export type RowEnd = {kind: 'time'; text: string} | {kind: 'word'; text: string;
  * title (the imported mark); [device] leads the second line. [leading] (a Bot's face) stands left of both lines,
  * centred on them.
  */
-export function TaskRowFrame({title, end, accessory, device, leading, meta, unread, current = false, label, testID, onPress}: {
+export function TaskRowFrame({title, end, accessory, device, leading, meta, metaColor, unread, current = false, label, testID, onPress}: {
   title: string; end: RowEnd | null; accessory?: React.ReactNode; device?: React.ReactNode; leading?: React.ReactNode; meta: string;
-  unread?: {testID: string} | null; current?: boolean; label: string; testID?: string; onPress: () => void;
+  metaColor?: string; unread?: {testID: string} | null; current?: boolean; label: string; testID?: string; onPress: () => void;
 }) {
   const lines = <>
     <View style={styles.taskLine}>
@@ -71,7 +71,7 @@ export function TaskRowFrame({title, end, accessory, device, leading, meta, unre
     </View>
     {(!!meta || !!device || !!unread) && <View style={styles.metaLine}>
       {device}
-      <Text numberOfLines={1} style={[chatType.bodyMd(containsChinese(meta)), styles.tertiary, styles.grow]}>{meta}</Text>
+      <Text numberOfLines={1} style={[chatType.bodyMd(containsChinese(meta)), metaColor ? {color: metaColor} : styles.tertiary, styles.grow]}>{meta}</Text>
       {unread && <View testID={unread.testID}><ChromeIcon name="unreadDot" size={8}/></View>}
     </View>}
   </>;
