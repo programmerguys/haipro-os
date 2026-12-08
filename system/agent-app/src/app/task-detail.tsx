@@ -3,6 +3,9 @@ import {ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View} from '
 import {SafeAreaView} from 'react-native-safe-area-context';
 import {useLocalSearchParams, useRouter} from 'expo-router';
 import {addEventListener} from 'expo-linking';
+import {useLocales} from 'expo-localization';
+import {languageFromLocales} from '../i18n';
+import {assistantScreensTextFor, type AssistantScreensText} from '../i18n/assistantScreens';
 import {Button} from '../management/controls';
 import {AgentGatewayError, callAgent} from '../native/agent';
 import {redirectSystemPath, taskIdParam} from '../native/assistantRoute';
@@ -11,27 +14,30 @@ import {colors, layout} from '../theme';
 type TaskDetail = {taskId: string; state: string; prompt: string; message: string};
 type TaskRead = {kind: 'loading'} | {kind: 'ready'; detail: TaskDetail} | {kind: 'error'; message: string};
 
-const taskStates: Record<string, string> = {
-  queued: 'Queued',
-  running: 'Running',
-  completed: 'Completed',
-  failed: 'Failed',
-  cancelled: 'Cancelled',
-  needs_user: 'Needs your attention',
-};
-
-function taskError(error: unknown): string {
-  const code = error instanceof AgentGatewayError ? error.code : '';
-  switch (code) {
-    case 'TASK_NOT_FOUND': return 'This task is no longer available.';
-    case 'INVALID_TASK_ID': return 'This link does not identify a valid task.';
-    case 'USER_LOCKED': return 'Unlock your device to view this task.';
-    case 'USER_UNAVAILABLE': return 'Task details are unavailable for this Android user.';
-    default: return 'Taku could not load the task details.';
+function taskStateLabel(state: string, t: AssistantScreensText): string {
+  switch (state) {
+    case 'queued': return t.stateQueued;
+    case 'running': return t.stateRunning;
+    case 'completed': return t.stateCompleted;
+    case 'failed': return t.stateFailed;
+    case 'cancelled': return t.stateCancelled;
+    case 'needs_user': return t.stateNeedsUser;
+    default: return t.statusUnavailable;
   }
 }
 
-function TaskBody({taskId}: {taskId: string}) {
+function taskError(error: unknown, t: AssistantScreensText): string {
+  const code = error instanceof AgentGatewayError ? error.code : '';
+  switch (code) {
+    case 'TASK_NOT_FOUND': return t.errTaskNotFound;
+    case 'INVALID_TASK_ID': return t.errInvalidTaskId;
+    case 'USER_LOCKED': return t.errTaskUserLocked;
+    case 'USER_UNAVAILABLE': return t.errTaskUserUnavailable;
+    default: return t.errTaskLoadFailed;
+  }
+}
+
+function TaskBody({taskId, t}: {taskId: string; t: AssistantScreensText}) {
   const router = useRouter();
   const [read, setRead] = useState<TaskRead>({kind: 'loading'});
   useEffect(() => {
@@ -41,9 +47,9 @@ function TaskBody({taskId}: {taskId: string}) {
       void callAgent<TaskDetail>('readTaskDetail', {taskId}).then(
         detail => {
           if (current !== revision) return;
-          setRead(detail?.taskId === taskId ? {kind: 'ready', detail} : {kind: 'error', message: taskError(null)});
+          setRead(detail?.taskId === taskId ? {kind: 'ready', detail} : {kind: 'error', message: taskError(null, t)});
         },
-        error => { if (current === revision) setRead({kind: 'error', message: taskError(error)}); },
+        error => { if (current === revision) setRead({kind: 'error', message: taskError(error, t)}); },
       );
     };
     load();
@@ -52,24 +58,24 @@ function TaskBody({taskId}: {taskId: string}) {
       if (redirectSystemPath({path: url, initial: false}) === `/task-detail?taskId=${taskId}`) load();
     });
     return () => { revision++; links.remove(); };
-  }, [taskId]);
+  }, [taskId, t]);
 
   if (read.kind === 'loading') {
-    return <ActivityIndicator color={colors.brand} accessibilityLabel="Loading task details"/>;
+    return <ActivityIndicator color={colors.brand} accessibilityLabel={t.loadingTaskDetails}/>;
   }
   if (read.kind === 'error') {
     return <Text accessibilityRole="alert" style={styles.body}>{read.message}</Text>;
   }
   const {detail} = read;
-  const status = Object.hasOwn(taskStates, detail.state) ? taskStates[detail.state] : 'Status unavailable';
+  const status = taskStateLabel(detail.state, t);
   return <>
     <Text accessibilityRole="header" style={styles.status}>{status}</Text>
     {detail.message ? <Text selectable style={styles.body}>{detail.message}</Text> : null}
     {detail.prompt ? <View style={styles.prompt}>
-      <Text accessibilityRole="header" style={styles.label}>Request</Text>
+      <Text accessibilityRole="header" style={styles.label}>{t.request}</Text>
       <Text selectable style={styles.body}>{detail.prompt}</Text>
     </View> : null}
-    <Button label="Task files" onPress={() => router.push({
+    <Button label={t.taskFiles} onPress={() => router.push({
       pathname: '/assistant-management', params: {section: 'files', taskId: detail.taskId},
     })}/>
   </>;
@@ -77,6 +83,7 @@ function TaskBody({taskId}: {taskId: string}) {
 
 export default function TaskDetailRoute() {
   const router = useRouter();
+  const t = assistantScreensTextFor(languageFromLocales(useLocales()));
   const {taskId: rawTaskId} = useLocalSearchParams();
   const taskId = taskIdParam(rawTaskId);
   return <SafeAreaView style={styles.page}>
@@ -85,13 +92,13 @@ export default function TaskDetailRoute() {
         if (router.canGoBack()) router.back();
         else router.replace('/');
       }}>
-        <Text style={styles.backText}>Back</Text>
+        <Text style={styles.backText}>{t.back}</Text>
       </Pressable>
-      <Text accessibilityRole="header" style={styles.title}>Task details</Text>
+      <Text accessibilityRole="header" style={styles.title}>{t.taskDetails}</Text>
     </View>
     <ScrollView contentContainerStyle={styles.content}>
-      {taskId ? <TaskBody key={taskId} taskId={taskId}/>
-        : <Text accessibilityRole="alert" style={styles.body}>This link does not identify a valid task.</Text>}
+      {taskId ? <TaskBody key={taskId} taskId={taskId} t={t}/>
+        : <Text accessibilityRole="alert" style={styles.body}>{t.errInvalidTaskId}</Text>}
     </ScrollView>
   </SafeAreaView>;
 }

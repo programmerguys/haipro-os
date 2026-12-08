@@ -50,9 +50,15 @@ const ERROR_KEYS: Record<ProjectUpdateError, keyof ProjectsText> = {
 
 const sourceLabel = (source: BotTriggerSource, t: ProjectsText): string => String(t[SOURCE_KEYS[source]]);
 
-const intervalLabel = (minutes: number): string => minutes >= 60 && minutes % 60 === 0 ? `${minutes / 60}h` : `${minutes}m`;
+const intervalLabel = (minutes: number, language: Language): string => {
+  if (language === 'zh') return minutes >= 60 && minutes % 60 === 0 ? `${minutes / 60} 小时` : `${minutes} 分钟`;
+  return minutes >= 60 && minutes % 60 === 0 ? `${minutes / 60}h` : `${minutes}m`;
+};
 
-const cooldownLabel = (seconds: number): string => seconds === 0 ? '0s' : seconds % 60 === 0 ? `${seconds / 60}m` : `${seconds}s`;
+const cooldownLabel = (seconds: number, language: Language): string => {
+  if (language === 'zh') return seconds === 0 ? '0 秒' : seconds % 60 === 0 ? `${seconds / 60} 分钟` : `${seconds} 秒`;
+  return seconds === 0 ? '0s' : seconds % 60 === 0 ? `${seconds / 60}m` : `${seconds}s`;
+};
 
 const splitQuietHours = (quietHours: string): [string, string] => {
   const parts = quietHours.trim().split('-');
@@ -444,7 +450,7 @@ export function BotSettingsSheet({project, computers, tasks, language, now: fixe
             <View style={styles.field}>
               <Text style={[chatType.bodySm(zh), styles.tertiary]}>{t.pulseInterval}</Text>
               <View style={styles.chips}>
-                {PULSE_INTERVAL_PRESETS.map(minutes => <Chip key={minutes} label={intervalLabel(minutes)}
+                {PULSE_INTERVAL_PRESETS.map(minutes => <Chip key={minutes} label={intervalLabel(minutes, language)}
                   selected={draft.pulse.intervalMinutes === minutes} testID={`bot-settings-interval-${minutes}`}
                   onPress={() => patchPulse({intervalMinutes: minutes})}/>)}
               </View>
@@ -504,7 +510,7 @@ export function BotSettingsSheet({project, computers, tasks, language, now: fixe
               const summaryParts = [
                 trigger.keywords?.length ? trigger.keywords.join(', ') : t.triggerAnyEvent,
                 trigger.senderFilter ?? '',
-                `${cooldownLabel(trigger.cooldownSeconds)}`,
+                `${cooldownLabel(trigger.cooldownSeconds, language)}`,
                 trigger.respectQuietHours ? t.triggerQuietRespected : '',
               ].filter(Boolean);
               return <View key={trigger.id ?? `idx-${index}`} testID={`bot-settings-trigger-row-${index}`}
@@ -578,7 +584,7 @@ export function BotSettingsSheet({project, computers, tasks, language, now: fixe
               <View style={styles.field}>
                 <Text style={[chatType.bodySm(zh), styles.tertiary]}>{t.triggerCooldown}</Text>
                 <View style={styles.chips}>
-                  {COOLDOWN_PRESETS.map(sec => <Chip key={sec} label={cooldownLabel(sec)}
+                  {COOLDOWN_PRESETS.map(sec => <Chip key={sec} label={cooldownLabel(sec, language)}
                     selected={editor.cooldownText.trim() === String(sec)} testID={`bot-settings-trigger-cooldown-${sec}`}
                     onPress={() => setEditor(prev => prev ? {...prev, cooldownText: String(sec)} : prev)}/>)}
                 </View>

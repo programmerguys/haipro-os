@@ -13,7 +13,7 @@ import {LiveVisionCallSheet, PhoneHandsetIcon, requestCameraPermission} from '..
 import {liveLightStyle, shouldShowLiveLight} from '../chat/liveGlow';
 import * as Haptics from 'expo-haptics';
 import {colors as baseColors, containsChinese, layout, typography, type TypeRole} from '../theme';
-import {languageFor, textFor, type Language, type TextKey} from '../i18n';
+import {languageFromLocales, textFor, type Language, type TextKey} from '../i18n';
 import {list, record, sentImageId, string, type Json, type MessageBlock, type MessagePart, type PendingQuestion, type SessionView, type ThreadSummary, type WorkspaceView} from '../model/session';
 import {Icon, IconButton} from './Icon';
 import {chatPresentation, type ChatMessageBlock} from '../model/chatPresentation';
@@ -509,7 +509,7 @@ interface WindowState {
 
 export function AgentChatScreen(props: AgentChatScreenProps) {
   const router = useRouter();
-  const locales = useLocales(), language = languageFor(locales[0]?.languageTag), t = textFor(language), ct = chatText(language), insets = useSafeAreaInsets();
+  const locales = useLocales(), language = languageFromLocales(locales), t = textFor(language), ct = chatText(language), insets = useSafeAreaInsets();
   const dimensions = useWindowDimensions();
   const [measuredHostHeight, setMeasuredHostHeight] = useState<number | null>(null);
   const nativeIme = Platform.OS === 'android' && Number(Platform.Version) >= 30;

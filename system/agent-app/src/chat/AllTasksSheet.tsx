@@ -83,7 +83,7 @@ export function AllTaskRow({task, language, now, onPress}: {task: StripTask; lan
   const t = projectsTextFor(language), zh = language === 'zh';
   const where = task.device?.label ?? t.thisPhone;
   const when = clockTime(Math.max(task.startedAtMs, task.endedAtMs));
-  const meta = [statusWord(task.status, language), task.origin === 'imported' ? t.imported : '', where, shortDuration(stripDuration(task, now)), when]
+  const meta = [statusWord(task.status, language), task.origin === 'imported' ? t.imported : '', where, shortDuration(stripDuration(task, now), language), when]
     .filter(Boolean).join(' · ');
   return <Pressable testID={`all-task-${task.id}`} accessibilityRole="button" accessibilityLabel={`${task.title}, ${meta}`} onPress={onPress}
     style={({pressed}) => [styles.row, stripOpen(task) && styles.openRow, pressed && styles.pressed]}>

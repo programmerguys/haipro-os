@@ -459,7 +459,7 @@ test('the All Tasks sheet lists every Task newest first (open, done, failed, imp
   assert.equal(byId(tree, 'all-tasks-sheet').props.style[1].height, 720);
   const rows = [...walk(tree)].filter(n => n.type === AllTaskRow);
   assert.deepEqual(rows.map(n => n.props.task.id), ['p1', 'dg_00000001abcdef', 'dg_00000002abcdef', 'f1', 'imported:mac-mini/abc'], 'newest first, history included');
-  assert.match(textOf(byId(tree, 'all-tasks-count')), /2 个进行中 · 共 5 个/);
+  assert.match(textOf(byId(tree, 'all-tasks-count')), /2 个运行中 · 共 5 个/);
   const done = expand(render(AllTaskRow, rows[2].props));
   assert.match(done.props.accessibilityLabel, /Audit deps, 已完成/);
   assert.ok(byId(done, 'all-task-device-dg_00000002abcdef'), 'a computer\'s run carries its device mark');
@@ -516,15 +516,15 @@ test('the run sheet is a block record, not a chat: the prompt on top, the blocks
   const tree = render(TaskRunSheet, sheetProps(), true);
   assert.equal(byId(tree, 'task-sheet').props.style[1].height, 680, '85 % of the host');
   assert.match(textOf(byId(tree, 'task-sheet-who')), /Mac mini · Opus 5\.5/);
-  assert.match(textOf(byId(tree, 'task-sheet-status')), /运行中 2m/);
+  assert.match(textOf(byId(tree, 'task-sheet-status')), /运行中 2分/);
   const blocks = sheetBlocks(tree);
   assert.equal(blocks[0].type, PromptBlock, 'the prompt block comes first');
   assert.deepEqual(blocks.slice(1).map(node => node.type === SteerBlockView ? `steer:${node.props.block.id}` : node.props.block.id), ['b1', 'b2', 'steer:s1', 'b3', 'b4'],
     'the steer sits between the work before and after it');
   const prompt = expand(blocks[0]);
-  assert.match(textOf(prompt), /^PROMPTRedesign the settings page/);
+  assert.match(textOf(prompt), /^任务指令Redesign the settings page/);
   const steer = expand(blocks[3]);
-  assert.match(textOf(steer), /↳ 中途补充指令 · Steer.*Also add a dark-mode toggle/);
+  assert.match(textOf(steer), /↳ 中途补充指令.*Also add a dark-mode toggle/);
   assert.equal(steer.props.style.borderStyle, 'dashed');
   assert.equal(steer.props.style.borderLeftWidth, 4);
   // Nothing in the record is a chat bubble.

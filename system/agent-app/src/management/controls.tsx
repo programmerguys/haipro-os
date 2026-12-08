@@ -1,5 +1,8 @@
 import {useCallback, useEffect, useRef, useState, type ReactNode} from 'react';
 import {ActivityIndicator, Alert, Pressable, StyleSheet, Text, TextInput, View, type TextInputProps} from 'react-native';
+import {getLocales, useLocales} from 'expo-localization';
+import {languageFromLocales} from '../i18n';
+import {assistantScreensTextFor, type AssistantScreensText} from '../i18n/assistantScreens';
 import {callAgent} from '../native/agent';
 import {colors, typography} from '../theme';
 
@@ -7,29 +10,33 @@ export function manage<T>(operation: string, params: Record<string, unknown> = {
   return callAgent<T>('manageAssistant', {operation, ...params});
 }
 
-const errors: Record<string, string> = {
-  INVALID_ARGUMENT: 'Check the values and try again.',
-  INVALID_THREAD_ID: 'Open a conversation before using this control.',
-  THREAD_UNAVAILABLE: 'This conversation is unavailable.',
-  TASK_THREAD_MISMATCH: 'This task belongs to another conversation.',
-  TASK_NOT_FOUND: 'This task no longer exists.',
-  TASK_UNAVAILABLE: 'The task record could not be read.',
-  INVALID_FILE_PATH: 'Use a visible path relative to the task workspace.',
-  UNSUPPORTED_FILE_TYPE: 'Choose a supported text file.',
-  FILE_NOT_FOUND: 'This file or folder is unavailable.',
-  FILE_TOO_LARGE: 'This file exceeds the editor’s size limit.',
-  FILES_UNAVAILABLE: 'The task workspace could not be accessed.',
-  USER_UNAVAILABLE: 'Assistant management is unavailable for this Android user.',
-  INVALID_CREDENTIAL: 'Enter a valid token.',
-  SECRET_EMPTY: 'Enter a token.',
-  REQUEST_EXPIRED: 'This request has ended. Refresh the pending requests.',
-  REQUEST_RESPONSE_FAILED: 'The response was not confirmed. Refresh the pending requests.',
-  REQUEST_UNAVAILABLE: 'This request cannot be shown.',
-  SECURE_INPUT_REQUIRED: 'This request must be answered in Taku Agent.',
-  RUNTIME_UNAVAILABLE: 'The native runtime could not complete this operation. Refresh before trying again.',
-};
+function managementError(code: string, t: AssistantScreensText): string {
+  const errors: Record<string, string> = {
+    INVALID_ARGUMENT: t.errMgmtInvalidArgument,
+    INVALID_THREAD_ID: t.errMgmtInvalidThread,
+    THREAD_UNAVAILABLE: t.errMgmtThreadUnavailable,
+    TASK_THREAD_MISMATCH: t.errMgmtTaskMismatch,
+    TASK_NOT_FOUND: t.errMgmtTaskNotFound,
+    TASK_UNAVAILABLE: t.errMgmtTaskUnavailable,
+    INVALID_FILE_PATH: t.errMgmtInvalidPath,
+    UNSUPPORTED_FILE_TYPE: t.errMgmtUnsupportedFile,
+    FILE_NOT_FOUND: t.errMgmtFileNotFound,
+    FILE_TOO_LARGE: t.errMgmtFileTooLarge,
+    FILES_UNAVAILABLE: t.errMgmtFilesUnavailable,
+    USER_UNAVAILABLE: t.errMgmtUserUnavailable,
+    INVALID_CREDENTIAL: t.errMgmtInvalidCredential,
+    SECRET_EMPTY: t.errMgmtSecretEmpty,
+    REQUEST_EXPIRED: t.errMgmtRequestExpired,
+    REQUEST_RESPONSE_FAILED: t.errMgmtRequestFailed,
+    REQUEST_UNAVAILABLE: t.errMgmtRequestUnavailable,
+    SECURE_INPUT_REQUIRED: t.errMgmtSecureInput,
+    RUNTIME_UNAVAILABLE: t.errMgmtRuntimeUnavailable,
+  };
+  return errors[code] ?? code;
+}
 
 export function useOperation() {
+  const t = assistantScreensTextFor(languageFromLocales(useLocales()));
   const pending = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -42,12 +49,12 @@ export function useOperation() {
       await action();
     } catch (failure) {
       const message = failure instanceof Error ? failure.message : String(failure);
-      setError(errors[message] ?? message);
+      setError(managementError(message, t));
     } finally {
       pending.current = false;
       setBusy(false);
     }
-  }, []);
+  }, [t]);
   return {busy, error, run, setError};
 }
 
@@ -61,7 +68,8 @@ export function useManagementData<T>(load: () => Promise<T>) {
 }
 
 export function confirm(title: string, description: string, execute: () => void, destructive = false) {
-  Alert.alert(title, description, [{text: 'Cancel', style: 'cancel'}, {text: 'Confirm', style: destructive ? 'destructive' : 'default', onPress: execute}]);
+  const t = assistantScreensTextFor(languageFromLocales(getLocales()));
+  Alert.alert(title, description, [{text: t.cancel, style: 'cancel'}, {text: t.confirm, style: destructive ? 'destructive' : 'default', onPress: execute}]);
 }
 
 export function Copy({children, muted = false}: {children: ReactNode; muted?: boolean}) {
@@ -88,15 +96,17 @@ export function Field({label, multiline, ...props}: TextInputProps & {label: str
 }
 
 export function Status({busy, error}: {busy: boolean; error: string}) {
-  return <>{busy && <ActivityIndicator accessibilityLabel="Working" color={colors.brand}/>}
+  const t = assistantScreensTextFor(languageFromLocales(useLocales()));
+  return <>{busy && <ActivityIndicator accessibilityLabel={t.working} color={colors.brand}/>}
     {error ? <Text selectable accessibilityLiveRegion="polite" style={styles.error}>{error}</Text> : null}</>;
 }
 
 export function Details({label, value}: {label: string; value: string | object | undefined}) {
+  const t = assistantScreensTextFor(languageFromLocales(useLocales()));
   const [open, setOpen] = useState(false);
   if (value === undefined) return null;
   return <View style={styles.field}>
-    <Button label={open ? `Hide ${label}` : `View ${label}`} onPress={() => setOpen(!open)}/>
+    <Button label={(open ? t.hideDetails : t.viewDetails).replace('{label}', label)} onPress={() => setOpen(!open)}/>
     {open && <Copy>{typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</Copy>}
   </View>;
 }

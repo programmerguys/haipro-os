@@ -27,10 +27,12 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import org.agentos.agent.home.R
 import org.agentos.agent.home.design.TakuIcon
 import org.agentos.agent.home.design.TakuIcons
 import org.agentos.agent.home.design.TakuSize
@@ -59,8 +61,11 @@ internal object QuickDispatch {
 internal fun ScreenshotChip(image: Bitmap, onRemove: () -> Unit) {
   val colors = TakuTheme.colors
   val bitmap = remember(image) { image.asImageBitmap() }
+  val attachedDesc = stringResource(R.string.assistant_current_screen_attached)
+  val removeDesc = stringResource(R.string.assistant_remove_screenshot)
+  val currentScreenLabel = stringResource(R.string.assistant_current_screen)
   Row(
-    Modifier.padding(start = 4.dp).semantics { contentDescription = "Current screen attached" },
+    Modifier.padding(start = 4.dp).semantics { contentDescription = attachedDesc },
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(TakuSpacing.sm),
   ) {
@@ -73,11 +78,11 @@ internal fun ScreenshotChip(image: Bitmap, onRemove: () -> Unit) {
       )
       Box(
         Modifier.align(Alignment.TopEnd).size(20.dp).clip(CircleShape).background(colors.surfaceInverse)
-          .clickable(onClick = onRemove).semantics { contentDescription = "Remove screenshot" },
+          .clickable(onClick = onRemove).semantics { contentDescription = removeDesc },
         contentAlignment = Alignment.Center,
       ) { TakuIcon(TakuIcons.Close, 10.dp, tint = colors.iconOnInverse) }
     }
-    BasicText("Current screen", style = TakuTheme.type.bodySm.copy(color = colors.textPlaceholder), maxLines = 1)
+    BasicText(currentScreenLabel, style = TakuTheme.type.bodySm.copy(color = colors.textPlaceholder), maxLines = 1)
   }
 }
 
@@ -106,10 +111,11 @@ private object PhoneHandset {
 @Composable
 internal fun CallButton(enabled: Boolean, onClick: () -> Unit) {
   val colors = TakuTheme.colors
+  val callDesc = stringResource(R.string.assistant_call_about_screen)
   Box(
     Modifier.size(TakuSize.control).clip(CircleShape).background(colors.fillControl)
       .clickable(enabled = enabled, onClick = onClick)
-      .semantics { contentDescription = "Call Taku about this screen" },
+      .semantics { contentDescription = callDesc },
     contentAlignment = Alignment.Center,
   ) {
     if (enabled) PhoneHandsetIcon(18.dp, colors.icon) else WorkingDots(ink = colors.textPrimary)

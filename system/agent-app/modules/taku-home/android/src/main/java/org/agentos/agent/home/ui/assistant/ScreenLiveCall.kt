@@ -3,6 +3,7 @@ package org.agentos.agent.home.ui.assistant
 import android.content.Context
 import android.net.Uri
 import org.json.JSONObject
+import java.util.Locale
 
 /**
  * The quick-dispatch overlay's call button: starts Live Talk and points its vision at the screen,
@@ -48,12 +49,22 @@ internal class ScreenLiveCall(private val call: (method: String, params: JSONObj
     }
 
     /** A short line for the overlay when the call could not start. */
-    fun failureText(code: String): String = when (code) {
-      "UNKNOWN_METHOD" -> "Screen calls aren't available on this build yet"
-      "VOICE_UNAVAILABLE" -> "The Taku Audio Engine is not installed"
-      "DEVICE_LOCKED" -> "Unlock the device to start a call"
-      "PERMISSION_DENIED" -> "Call access denied by App Permission Center"
-      else -> "Couldn't start the call ($code)"
+    fun failureText(code: String, zh: Boolean = Locale.getDefault().language.equals("zh", ignoreCase = true)): String = if (zh) {
+      when (code) {
+        "UNKNOWN_METHOD" -> "当前版本暂不支持屏幕实时通话"
+        "VOICE_UNAVAILABLE" -> "尚未安装 Taku Audio 语音引擎"
+        "DEVICE_LOCKED" -> "请先解锁设备再发起通话"
+        "PERMISSION_DENIED" -> "应用权限中心已拒绝通话权限"
+        else -> "无法发起通话（$code）"
+      }
+    } else {
+      when (code) {
+        "UNKNOWN_METHOD" -> "Screen calls aren't available on this build yet"
+        "VOICE_UNAVAILABLE" -> "The Taku Audio Engine is not installed"
+        "DEVICE_LOCKED" -> "Unlock the device to start a call"
+        "PERMISSION_DENIED" -> "Call access denied by App Permission Center"
+        else -> "Couldn't start the call ($code)"
+      }
     }
   }
 }

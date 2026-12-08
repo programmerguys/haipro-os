@@ -153,7 +153,7 @@ test('BotSettingsSheet renders all 5 sections, enables Save only when dirty, and
   assert.ok(byId(tree, 'bot-settings-section-tasks'));
   assert.equal(byId(tree, 'bot-settings-save').props.disabled, true, 'Save is disabled before edits');
   assert.match(textOf(byId(tree, 'bot-settings-buffered')), /2 条事件/);
-  assert.match(textOf(byId(tree, 'bot-settings-tasks-count')), /1 个进行中 · 共 1 个/);
+  assert.match(textOf(byId(tree, 'bot-settings-tasks-count')), /1 个运行中 · 共 1 个/);
 
   // Tapping an embedded task opens TaskRunSheet via onOpenTask.
   byId(tree, 'all-task-dg_00000001abcdef').props.onPress();

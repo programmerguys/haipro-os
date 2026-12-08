@@ -1,7 +1,10 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {ActivityIndicator, BackHandler, Pressable, ScrollView, StyleSheet, Text, View} from 'react-native';
 import {useFocusEffect, useRouter} from 'expo-router';
+import {useLocales} from 'expo-localization';
 import {SafeAreaView} from 'react-native-safe-area-context';
+import {languageFromLocales} from '../i18n';
+import {assistantScreensTextFor, type AssistantScreensText} from '../i18n/assistantScreens';
 import {AgentGatewayError, callAgent, closeAgent} from '../native/agent';
 import {colors, layout, typography} from '../theme';
 
@@ -17,22 +20,23 @@ interface CaptureSnapshot {
   job?: {id: string; threadId: string; taskId: string; state: string; result: string};
 }
 
-function failure(error: unknown): string {
+function failure(error: unknown, t: AssistantScreensText): string {
   const code = error instanceof AgentGatewayError ? error.code : '';
   switch (code) {
-    case 'CAPTURE_EXPIRED': return 'This suggestion expired. Capture the screen again.';
-    case 'CAPTURE_NOT_ACTIONABLE': return 'This screen has no suggestion to accept.';
-    case 'BACKGROUND_TASK_LIMIT': return 'Complete or stop an existing background task before accepting this suggestion.';
-    case 'USER_LOCKED': return 'Unlock the phone to view this suggestion.';
-    case 'USER_UNAVAILABLE': return 'Screen suggestions are unavailable for this Android user.';
-    case 'THREAD_UNAVAILABLE': return 'This suggestion has no conversation available.';
-    case 'AGENT_UI_UNAVAILABLE': return 'Taku could not open the conversation.';
-    default: return 'Could not read the screen suggestion. Retry to check its current status.';
+    case 'CAPTURE_EXPIRED': return t.errCaptureExpired;
+    case 'CAPTURE_NOT_ACTIONABLE': return t.errCaptureNotActionable;
+    case 'BACKGROUND_TASK_LIMIT': return t.errBackgroundTaskLimit;
+    case 'USER_LOCKED': return t.errCaptureUserLocked;
+    case 'USER_UNAVAILABLE': return t.errCaptureUserUnavailable;
+    case 'THREAD_UNAVAILABLE': return t.errCaptureThreadUnavailable;
+    case 'AGENT_UI_UNAVAILABLE': return t.errCaptureUiUnavailable;
+    default: return t.errCaptureLoadFailed;
   }
 }
 
 export function AssistantSuggestionScreen({captureId}: {captureId: string}) {
   const router = useRouter();
+  const t = assistantScreensTextFor(languageFromLocales(useLocales()));
   const [snapshot, setSnapshot] = useState<CaptureSnapshot | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -53,9 +57,9 @@ export function AssistantSuggestionScreen({captureId}: {captureId: string}) {
         setError('');
       }
     } catch (problem) {
-      if (activeCapture.current === captureId && mutation.current === version) setError(failure(problem));
+      if (activeCapture.current === captureId && mutation.current === version) setError(failure(problem, t));
     }
-  }, [captureId, valid]);
+  }, [captureId, valid, t]);
 
   const close = useCallback(async () => {
     if (inFlight.current) return;
@@ -68,12 +72,12 @@ export function AssistantSuggestionScreen({captureId}: {captureId: string}) {
       if (router.canGoBack()) router.back();
       else await closeAgent();
     } catch (problem) {
-      if (activeCapture.current === captureId) setError(failure(problem));
+      if (activeCapture.current === captureId) setError(failure(problem, t));
     } finally {
       inFlight.current = false;
       setBusy(false);
     }
-  }, [captureId, router, valid]);
+  }, [captureId, router, valid, t]);
 
   useFocusEffect(useCallback(() => {
     let active = true;
@@ -105,7 +109,7 @@ export function AssistantSuggestionScreen({captureId}: {captureId: string}) {
       const value = await callAgent<CaptureSnapshot>('capture/accept', {captureId});
       if (activeCapture.current === captureId) setSnapshot(value);
     } catch (problem) {
-      if (activeCapture.current === captureId) setError(failure(problem));
+      if (activeCapture.current === captureId) setError(failure(problem, t));
     } finally {
       inFlight.current = false;
       setBusy(false);
@@ -116,53 +120,64 @@ export function AssistantSuggestionScreen({captureId}: {captureId: string}) {
   const accepted = current?.state === 'accepted';
   const job = current?.job;
   const ready = current?.state === 'ready';
+  const jobStateLabel = (state: string): string => {
+    switch (state) {
+      case 'queued': return t.stateQueued;
+      case 'running': return t.stateRunning;
+      case 'completed': return t.stateCompleted;
+      case 'failed': return t.stateFailed;
+      case 'cancelled': return t.stateCancelled;
+      case 'needs_user': return t.stateNeedsUser;
+      default: return state.replace(/_/g, ' ');
+    }
+  };
   return <SafeAreaView style={styles.screen}>
     <View style={styles.header}>
       <Text style={styles.brand}>Taku</Text>
-      <Pressable accessibilityRole="button" accessibilityLabel="Close screen suggestions" disabled={busy}
+      <Pressable accessibilityRole="button" accessibilityLabel={t.closeSuggestions} disabled={busy}
         onPress={() => { void close(); }} style={styles.close}>
-        <Text style={styles.secondary}>Close</Text>
+        <Text style={styles.secondary}>{t.close}</Text>
       </Pressable>
     </View>
     <ScrollView contentContainerStyle={styles.content}>
       <View style={styles.card}>
         <Text accessibilityRole="header" style={styles.title}>
-          {!valid ? 'Suggestion unavailable' : current?.title || 'Loading screen suggestion'}
+          {!valid ? t.suggestionUnavailable : current?.title || t.loadingSuggestion}
         </Text>
         {current?.suggestion ? <Text style={styles.body}>{current.suggestion}</Text> : null}
         <Text style={styles.secondary}>
-          {!valid ? 'This link does not identify a screen suggestion.' : current?.message || 'Reading the current screenshot result.'}
+          {!valid ? t.invalidSuggestionLink : current?.message || t.readingScreenshot}
         </Text>
-        {waiting || valid && !current && !error ? <ActivityIndicator color={colors.brand} accessibilityLabel="Reading screen suggestion"/> : null}
+        {waiting || valid && !current && !error ? <ActivityIndicator color={colors.brand} accessibilityLabel={t.readingSuggestion}/> : null}
         {ready ? <>
-          <Text style={styles.secondary}>Taku will work in the background. Any action that needs confirmation will ask you before it proceeds.</Text>
-          <Pressable accessibilityRole="button" accessibilityLabel="Accept screen suggestion and hand to Agent" disabled={busy}
+          <Text style={styles.secondary}>{t.backgroundHint}</Text>
+          <Pressable accessibilityRole="button" accessibilityLabel={t.acceptA11y} disabled={busy}
             onPress={() => { void accept(); }} style={[styles.primary, busy && styles.disabled]}>
-            <Text style={styles.primaryLabel}>{busy ? 'Accepting…' : 'Accept suggestion'}</Text>
+            <Text style={styles.primaryLabel}>{busy ? t.accepting : t.acceptSuggestion}</Text>
           </Pressable>
           <Pressable accessibilityRole="button" disabled={busy} onPress={() => { void close(); }} style={styles.button}>
-            <Text style={styles.label}>No thanks</Text>
+            <Text style={styles.label}>{t.noThanks}</Text>
           </Pressable>
         </> : null}
         {accepted && job ? <>
-          <Text style={styles.label}>{job.state === 'starting' ? 'Starting background task…' : `Task ${job.state.replace(/_/g, ' ')}`}</Text>
+          <Text style={styles.label}>{job.state === 'starting' ? t.startingBackgroundTask : t.taskStatusPrefix.replace('{state}', jobStateLabel(job.state))}</Text>
           {job.result ? <Text style={styles.body}>{job.result}</Text> : null}
           {job.taskId ? <Pressable accessibilityRole="button" onPress={() => router.push({pathname: '/task-detail', params: {taskId: job.taskId}})} style={styles.primary}>
-            <Text style={styles.primaryLabel}>Open task</Text>
+            <Text style={styles.primaryLabel}>{t.openTask}</Text>
           </Pressable> : null}
           {job.threadId ? <Pressable accessibilityRole="button" onPress={() => {
-            void callAgent('capture/openConversation', {captureId}).catch(problem => setError(failure(problem)));
+            void callAgent('capture/openConversation', {captureId}).catch(problem => setError(failure(problem, t)));
           }} style={styles.button}>
-            <Text style={styles.label}>Open conversation</Text>
+            <Text style={styles.label}>{t.openConversation}</Text>
           </Pressable> : null}
         </> : null}
         {current?.state === 'no_screenshot' ? <Pressable accessibilityRole="button" onPress={() => router.push('/system-ai')} style={styles.button}>
-          <Text style={styles.label}>System AI settings</Text>
+          <Text style={styles.label}>{t.systemAiSettings}</Text>
         </Pressable> : null}
         {error ? <View accessibilityLiveRegion="polite" style={styles.problem}>
           <Text style={styles.error}>{error}</Text>
           <Pressable accessibilityRole="button" disabled={busy} onPress={() => { void refresh(); }} style={styles.button}>
-            <Text style={styles.label}>Refresh status</Text>
+            <Text style={styles.label}>{t.refreshStatus}</Text>
           </Pressable>
         </View> : null}
       </View>

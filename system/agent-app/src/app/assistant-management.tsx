@@ -1,6 +1,9 @@
 import {useLocalSearchParams, useRouter} from 'expo-router';
+import {useLocales} from 'expo-localization';
 import {ScrollView, StyleSheet, Text, View} from 'react-native';
 import {SafeAreaView} from 'react-native-safe-area-context';
+import {languageFromLocales} from '../i18n';
+import {assistantScreensTextFor, type AssistantScreensText} from '../i18n/assistantScreens';
 import {Button, Card, Copy} from '../management/controls';
 import {ConversationCleanupPanel, ConversationTitlePanel, FilesPanel, GoalPanel, HarnessPanel, QueuePanel} from '../management/ConversationManagement';
 import {CodexPluginsPanel, McpPanel} from '../management/CodexManagement';
@@ -9,24 +12,25 @@ import {SkillsPanel} from '../management/SkillsManagement';
 import {colors, typography} from '../theme';
 import {useTakuFonts} from '../theme/useTakuFonts';
 
-const titles = {
-  requests: 'Pending requests',
-  title: 'Conversation title',
-  goal: 'Conversation goal',
-  queue: 'Task queue',
-  files: 'Task files',
-  skills: 'Skills',
-  harness: 'Harness',
-  cleanup: 'Conversation cleanup',
-  'codex-plugins': 'Codex plugins',
-  mcp: 'Codex apps and MCP',
-} as const;
-type Section = keyof typeof titles;
-const sections = Object.keys(titles) as Section[];
+const sectionKey = {
+  requests: 'sectionRequests',
+  title: 'sectionTitle',
+  goal: 'sectionGoal',
+  queue: 'sectionQueue',
+  files: 'sectionFiles',
+  skills: 'sectionSkills',
+  harness: 'sectionHarness',
+  cleanup: 'sectionCleanup',
+  'codex-plugins': 'sectionCodexPlugins',
+  mcp: 'sectionMcp',
+} as const satisfies Record<string, keyof AssistantScreensText>;
+type Section = keyof typeof sectionKey;
+const sections = Object.keys(sectionKey) as Section[];
 
 export default function AssistantManagementRoute() {
   useTakuFonts();
   const router = useRouter();
+  const t = assistantScreensTextFor(languageFromLocales(useLocales()));
   const query = useLocalSearchParams<{section?: Section; threadId?: string; taskId?: string; requestKey?: string}>();
   const section = sections.find(name => name === query.section);
   const threadId = typeof query.threadId === 'string' ? query.threadId : undefined;
@@ -40,19 +44,19 @@ export default function AssistantManagementRoute() {
   };
   return <SafeAreaView style={styles.root}>
     <View style={styles.header}>
-      <Button label="Back" onPress={back}/>
-      <Text accessibilityRole="header" style={styles.heading}>{section ? titles[section] : 'Assistant management'}</Text>
+      <Button label={t.back} onPress={back}/>
+      <Text accessibilityRole="header" style={styles.heading}>{section ? t[sectionKey[section]] : t.assistantManagement}</Text>
     </View>
     <ScrollView key={`${section ?? 'index'}/${threadId ?? ''}/${taskId ?? ''}`} contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
       {!section && <>
-        {query.section ? <Copy>That management page is unavailable.</Copy> : null}
+        {query.section ? <Copy>{t.managementPageUnavailable}</Copy> : null}
         <Card>
-          {sections.map(name => <Button key={name} label={titles[name]} onPress={() => router.push({pathname: '/assistant-management',
+          {sections.map(name => <Button key={name} label={t[sectionKey[name]]} onPress={() => router.push({pathname: '/assistant-management',
             params: {section: name, ...(threadId ? {threadId} : {}), ...(name === 'files' && taskId ? {taskId} : {})}})}/>)}
-          <Button label="God Mode plugin market" onPress={() => router.push('/plugin-market')}/>
+          <Button label={t.pluginMarketGodMode} onPress={() => router.push('/plugin-market')}/>
         </Card>
       </>}
-      {needsThread && <Card><Copy>Open a conversation to use this control.</Copy></Card>}
+      {needsThread && <Card><Copy>{t.openConversationToUse}</Copy></Card>}
       {section === 'requests' && <RequestsPanel threadId={threadId} requestKey={requestKey}/>}
       {section === 'title' && threadId && <ConversationTitlePanel threadId={threadId}/>}
       {section === 'goal' && threadId && <GoalPanel threadId={threadId}/>}

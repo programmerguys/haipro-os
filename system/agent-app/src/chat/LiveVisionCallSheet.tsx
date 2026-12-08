@@ -31,11 +31,11 @@ export type CallSheetText = Record<keyof typeof EN, string>;
 const TEXT: Record<Lang, CallSheetText> = {
   en: EN,
   zh: {
-    camera: '摄像头', screen: '看屏幕', voiceOnly: '纯语音', mute: '静音', unmute: '取消静音', flip: '翻转镜头',
-    hangUp: '挂断', lookingAtScreen: '正在看屏幕', screenRate: '每秒最多一帧',
+    camera: '摄像头', screen: '屏幕共享', voiceOnly: '纯语音', mute: '静音', unmute: '取消静音', flip: '翻转镜头',
+    hangUp: '挂断', lookingAtScreen: '正在共享屏幕', screenRate: '每秒最多一帧',
     cameraFront: '前置镜头', cameraBack: '后置镜头', engine: '通话引擎', nextCall: '下次通话生效',
     taskBusy: '正在处理任务', taskDone: '任务有新进展', visionMode: '让 Taku 看什么',
-    cameraPermission: '未获得相机权限，已切到纯语音', screenDenied: '未允许看屏幕', cameraBusy: '镜头暂不可用',
+    cameraPermission: '未获得相机权限，已切到纯语音', screenDenied: '未允许屏幕共享', cameraBusy: '镜头暂不可用',
     visionUnsupported: '当前助手版本还不能看画面', visionMissing: '看画面需要更新 App',
   },
 };

@@ -129,7 +129,7 @@ export function TaskRunSheet({task, view, language, now: fixedNow, hostHeight, b
             <Text style={[chatType.bodySm(), styles.placeholder]}>·</Text>
             <View style={styles.mark}><StatusMark status={task.status}/></View>
             <Text testID="task-sheet-status" numberOfLines={1} style={[chatType.bodySm(zh), styles.tertiary]}>
-              {`${statusWord(task.status, language)} ${shortDuration(stripDuration(task, now))}`}</Text>
+              {`${statusWord(task.status, language)} ${shortDuration(stripDuration(task, now), language)}`}</Text>
           </View>
         </View>
         <RoundButton icon="close" iconSize={16} size={36} label={t.close} testID="task-sheet-close" onPress={onClose}/>
@@ -176,7 +176,7 @@ export function PromptBlock({text, t, language, initiallyExpanded = false}: {tex
   const long = !!text && (measured !== null ? measured > PROMPT_LINES : promptLooksLong(text));
   const style = [chatType.bodyMd(containsChinese(text) || language === 'zh'), text ? styles.primary : styles.placeholder];
   return <View testID="task-prompt-block" style={styles.prompt}>
-    <Text style={[chatType.bodySmMedium(), styles.label]}>{t.prompt}</Text>
+    <Text style={[chatType.bodySmMedium(language === 'zh'), styles.label]}>{t.prompt}</Text>
     <View>
       <Text testID="task-prompt-text" selectable numberOfLines={long && !expanded ? PROMPT_LINES : undefined} style={style}>{text || t.noPrompt}</Text>
       {/* Lays the full text out unseen once, to learn its real line count. */}
