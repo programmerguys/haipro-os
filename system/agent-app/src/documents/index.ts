@@ -14,8 +14,8 @@ export type {ArtifactCardListProps, ArtifactCardProps} from './ArtifactCard';
 export {ArtifactInfoSection} from './ArtifactInfoSection';
 export type {ArtifactInfoSectionProps} from './ArtifactInfoSection';
 export {ArtifactTypeGlyph} from './ArtifactGlyph';
-export {extractTurnArtifacts} from './turnArtifacts';
-export type {TurnArtifact} from './turnArtifacts';
+export {extractArtifactIdsFromText, extractTurnArtifacts, mergeTurnArtifacts} from './turnArtifacts';
+export type {MergeTurnArtifactsOptions, TurnArtifact} from './turnArtifacts';
 export {
   buildImageUri,
   classifyDocumentError,
