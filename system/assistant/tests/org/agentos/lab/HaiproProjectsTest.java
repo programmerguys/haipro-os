@@ -387,6 +387,27 @@ public final class HaiproProjectsTest {
         boolean listedOrphan = false;
         for (int i = 0; i < orphans.length(); i++) listedOrphan |= orphans.getJSONObject(i).getString("id").equals(adoptedId);
         check(listedOrphan, "...and lists under Single Chat");
+        for (int i = 0; i < orphans.length(); i++)
+            check(!orphans.getJSONObject(i).has("projectId"), "Single Chat's list never carries another (or a gone) Bot's projectId: " + orphans.getJSONObject(i));
+
+        // ---- Session isolation: Single Chat lists only its own untagged runs, never another conversation's or a live Bot's.
+        JSONObject bot = projects(control, "create", new JSONObject().put("name", "Isolation Bot")).getJSONObject("project");
+        String botId = bot.getString("id");
+        String other = "eeeeeeee-0000-4000-8000-000000000001";
+        String fromMain = control.control(new JSONObject(base.toString()).put("title", "From main").put("notifyThreadId", MAIN)).getString("taskId");
+        String fromOther = control.control(new JSONObject(base.toString()).put("title", "From other").put("notifyThreadId", other)).getString("taskId");
+        String fromBot = control.control(new JSONObject(base.toString()).put("title", "From bot").put("projectId", botId)).getString("taskId");
+        Set<String> mainIds = new java.util.HashSet<>();
+        JSONArray mainList = projects(control, "tasks", new JSONObject().put("limit", 50)).getJSONArray("tasks");
+        for (int i = 0; i < mainList.length(); i++) mainIds.add(mainList.getJSONObject(i).getString("id"));
+        check(mainIds.contains(fromMain) && !mainIds.contains(fromOther) && !mainIds.contains(fromBot),
+                "tasks(null): Single Chat's own run only, not another conversation's nor a live Bot's: " + mainIds);
+        JSONArray botList = projects(control, "tasks", new JSONObject().put("projectId", botId)).getJSONArray("tasks");
+        check(botList.length() == 1 && botList.getJSONObject(0).getString("id").equals(fromBot) && botList.getJSONObject(0).getString("projectId").equals(botId),
+                "tasks(projectId): the Bot's own run only: " + botList);
+        check(!RemoteDelegateManager.belongsToList(new JSONObject().put("threadId", other), null, Set.of(), "")
+                && RemoteDelegateManager.belongsToList(new JSONObject(), null, Set.of(), null),
+                "no main thread known: only runs naming no conversation are Single Chat's");
 
         // ---- The record file sheds old prompts and steers before it nears its cap.
         JSONObject big = new JSONObject().put("version", 1).put("tasks", new JSONObject());

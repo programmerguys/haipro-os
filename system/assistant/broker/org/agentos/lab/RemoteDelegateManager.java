@@ -401,22 +401,39 @@ final class RemoteDelegateManager {
         return out;
     }
 
-    /** Runs of one project (null: untagged runs, and runs whose project is no longer in {@code liveProjects}), newest first. */
+    /**
+     * Runs of one project, newest first. For null (Single Chat): untagged runs dispatched from Single Chat itself (no
+     * {@code threadId}, or the main thread's), and runs whose project is no longer in {@code liveProjects} (they wake
+     * Single Chat; listed without their dangling {@code projectId}). An untagged run another conversation dispatched
+     * belongs to that conversation, never to Single Chat's list.
+     */
     List<JSONObject> projectTasks(String projectId, Set<String> liveProjects, int limit) throws Exception {
+        String main = mainThread == null ? null : mainThread.get();
         List<JSONObject> picked = new ArrayList<>();
         synchronized (this) {
             JSONObject tasks = state.getJSONObject("tasks");
             for (Iterator<String> it = tasks.keys(); it.hasNext(); ) {
                 JSONObject t = tasks.getJSONObject(it.next());
-                String tagged = t.optString("projectId");
-                boolean mine = projectId == null ? tagged.isEmpty() || !liveProjects.contains(tagged) : projectId.equals(tagged);
-                if (mine) picked.add(new JSONObject(t.toString()));
+                if (belongsToList(t, projectId, liveProjects, main)) picked.add(new JSONObject(t.toString()));
             }
         }
         picked.sort(Comparator.<JSONObject>comparingLong(t -> t.optLong("createdAt")).thenComparingLong(t -> t.optLong("seq")).reversed());
         List<JSONObject> out = new ArrayList<>();
-        for (JSONObject row : picked.subList(0, Math.min(limit, picked.size()))) out.add(projectTask(row));
+        for (JSONObject row : picked.subList(0, Math.min(limit, picked.size()))) {
+            JSONObject task = projectTask(row);
+            if (projectId == null) task.remove("projectId");  // Single Chat's list: an orphan's project is gone.
+            out.add(task);
+        }
         return out;
+    }
+
+    /** Whether a stored run is listed for {@code projectId} (null: Single Chat; see {@link #projectTasks}). */
+    static boolean belongsToList(JSONObject row, String projectId, Set<String> liveProjects, String mainThread) {
+        String tagged = row.optString("projectId");
+        if (projectId != null) return projectId.equals(tagged);
+        if (!tagged.isEmpty()) return !liveProjects.contains(tagged);
+        String thread = row.optString("threadId");
+        return thread.isEmpty() || (mainThread != null && !mainThread.isEmpty() && thread.equals(mainThread));
     }
 
     /** Open runs per project ID ("" for untagged ones). */

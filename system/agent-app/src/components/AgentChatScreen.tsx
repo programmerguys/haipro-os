@@ -865,13 +865,16 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const allTaskList: StripTask[] = (() => {
     if (live.active || !stripPage) return [];
     const now = stripClock;
+    // Each page shows its own conversation's work only (model/projects ownedByScope): `remoteTasks.delegations` is the
+    // device-wide feed, every Bot's runs and Single Chat's alike, so it is never shown unfiltered.
     if (!isMainChat) return activeProject && !activeProject.local
-      ? stripTasks({project: projectTasks, delegations: remoteTasks.delegations, roster: remoteTasks.roster, restrict: true}, now, 'all') : [];
+      ? stripTasks({project: projectTasks, delegations: remoteTasks.delegations, roster: remoteTasks.roster,
+        owner: {kind: 'bot', projectId: activeProject.id, threadId: activeProject.conversationId || sessionId}}, now, 'all') : [];
     // Dispatched work only (model/projects isDispatchedTask): the phone's own conversations, and the turns of the one on
     // screen, are conversations, not Tasks, so a plain message ("现在怎么样了？") never becomes a capsule.
     const imported = pendingSessions(importedSessions.sessions, remoteTasks.delegations, importedSessions.adoptedHere);
     return stripTasks({...(projectsState.supported ? {project: projectTasks} : {}), delegations: remoteTasks.delegations, imported,
-      roster: remoteTasks.roster}, now, 'all');
+      roster: remoteTasks.roster, owner: {kind: 'main', threadId: sessionId || resolvedPrimaryId}}, now, 'all');
   })();
   // The strip shows open work only (running, queued, waiting on the owner); finished Tasks are in the All Tasks sheet.
   const stripList: StripTask[] = activeStripTasks(allTaskList).slice(0, STRIP_LIMIT);
