@@ -300,9 +300,10 @@ public final class AgentGatewayProtocolTest {
                 new JSONArray().put(new JSONObject().put("source", "lark").put("keywords", new JSONArray().put(7)))})
             rejectsWithCode("INVALID_triggers", () -> AgentGatewayProtocol.request("projects",
                     new JSONObject().put("op", "update").put("id", pid).put("triggers", badTriggers).toString()));
-        // No count caps: any number of triggers, and any number of keywords per trigger (each keyword still at most 60 chars).
+        // No count caps: any number of triggers, and any number of keywords per trigger (each keyword still at most 60 chars);
+        // only the request's byte size is bounded (REQUEST_TOO_LARGE).
         JSONArray manyKeywords = new JSONArray(), manyTriggers = new JSONArray();
-        for (int i = 0; i < 150; i++) manyKeywords.put("kw" + i);
+        for (int i = 0; i < 30; i++) manyKeywords.put("kw" + i);
         for (int i = 0; i < 64; i++) manyTriggers.put(new JSONObject().put("source", "custom").put("keywords", manyKeywords));
         check(AgentGatewayProtocol.request("projects", new JSONObject().put("op", "update").put("id", pid).put("triggers", manyTriggers).toString())
                 .getJSONArray("triggers").length() == 64);
