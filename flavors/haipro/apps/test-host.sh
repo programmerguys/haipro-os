@@ -47,7 +47,7 @@ inktests=flavors/haipro/apps/inkboard/tests
  $lab/ProactiveEventStore.java $lab/ProactiveEvents.java \
  $lab/HaiproStateFile.java $lab/WorkItemStore.java $lab/HeartbeatEvaluator.java $lab/RemoteNodeBridge.java $lab/RemoteDelegateManager.java $lab/SessionDirectory.java $lab/ScreenHubManager.java $lab/ErrorCodes.java $lab/ConnectRelayTransport.java $lab/HaiproControl.java $lab/T3EngineManager.java $lab/ProjectSupervisorStore.java $lab/T3EngineBackend.java $lab/PulseStore.java $lab/GoalStore.java \
  $lab/PersonalAssetStore.java $lab/DailyStore.java $lab/PersonalContextInjector.java $lab/OtaUpdateManager.java $lab/OtaSelfTest.java \
- $lab/AmbientEventStore.java $lab/AmbientEventHub.java $lab/InkboardStore.java \
+ $lab/AmbientEventStore.java $lab/AmbientEventHub.java $lab/InkboardStore.java $lab/ArtifactStore.java \
  system/assistant/src/org/agentos/assistant/CalendarEventWindow.java \
  flavors/haipro/apps/pulse/src/org/haipro/pulse/Deck.java \
  $tests/org/haipro/suite/core/SuiteCoreTest.java $tests/org/agentos/lab/HaiproSuiteContractTest.java \

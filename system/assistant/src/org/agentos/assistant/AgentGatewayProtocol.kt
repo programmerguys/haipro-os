@@ -56,6 +56,7 @@ internal class AgentGatewayProtocol private constructor() {
             "decide", "generateUi", "mainReply", "diningPoll", "panels", "cardView", "readMatter", "subscribeMatter", "unsubscribeMatter", "dispatchMatter", "analyzeCameraFrame", "audioCapabilities", "audioCommand",
             "readSystemAi", "setSystemAi", "bindSystemAiModel", "restoreSystemAi", "pluginManager", "readAccount", "openAssistantConnection",
             "readAppPermissions", "setAppPermissionMode", "setAppPermissionScope", "resetAppPermission", "events", "screens", "delegates", "projects",
+            "artifacts/publish", "artifacts/mark", "artifacts/list", "artifacts/read", "files/read",
             COMPOSER_READ, COMPOSER_WRITE, COMPOSER_IMPORT, COMPOSER_MOVE, COMPOSER_RECEIPT, COMPOSER_ATTACH,
             COMPOSER_REMOVE, COMPOSER_PLUGIN_ADD, COMPOSER_PLUGIN_REMOVE, COMPOSER_QUOTE_SET, COMPOSER_QUOTE_CLEAR, COMPOSER_OPTIONS_READ, COMPOSER_OPTIONS_WRITE, COMPOSER_SUBMIT, COMPOSER_SETTLE, COMPOSER_RELEASE,
             COMPOSER_HANDOFF, COMPOSER_RESTORE, COMPOSER_RESTORE_TASK, COMPOSER_CREATE_THREAD, COMPOSER_PRESERVE_DRAFT,
@@ -189,6 +190,38 @@ internal class AgentGatewayProtocol private constructor() {
             val call = JSONObject(input.toString())
             val operation = call.remove("op") as String
             return call.put("op", "haipro").put("action", "projects/$operation")
+        }
+
+        @JvmField val ARTIFACT_FILE_ACTIONS: Set<String> = java.util.Set.of(
+            "artifacts/publish", "artifacts/mark", "artifacts/list", "artifacts/read", "files/read")
+        private val ARTIFACT_FILE_FIELDS: Map<String, Set<String>> = mapOf(
+            "artifacts/publish" to setOf("conversationId", "projectId", "title", "summary", "path", "content", "mimeType", "nodeId"),
+            "artifacts/mark" to setOf("conversationId", "projectId", "title", "summary", "path", "content", "mimeType", "nodeId"),
+            "artifacts/list" to setOf("conversationId", "projectId", "limit"),
+            "artifacts/read" to setOf("artifactId", "path", "nodeId", "maxBytes"),
+            "files/read" to setOf("path", "nodeId", "maxBytes"))
+
+        /** Validates one `artifacts/*` or `files/read` request's envelope; the task service enforces path and size rules. */
+        @JvmStatic
+        @Throws(Exception::class)
+        fun artifactFileRequest(action: String, input: JSONObject): JSONObject {
+            val fields = ARTIFACT_FILE_FIELDS[action] ?: throw IOException("UNSUPPORTED_ACTION")
+            if (input.has("op") || input.has("action")) throw IOException("UNSUPPORTED_PARAMETER")
+            val keys = input.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                if (key !in fields) throw IOException("UNSUPPORTED_PARAMETER")
+            }
+            if (action == "files/read") text(input, "path", 2048)
+            return input
+        }
+
+        /** The task-service control call one `artifacts/*` or `files/read` request becomes. */
+        @JvmStatic
+        @Throws(Exception::class)
+        fun artifactFileExchange(action: String, input: JSONObject): JSONObject {
+            artifactFileRequest(action, input)
+            return JSONObject(input.toString()).put("op", "haipro").put("action", action)
         }
         @JvmField val QUESTIONS: Set<String> = java.util.Set.of("phone/askUser", "phone/confirmAction",
             "phone/action/requestApproval", "item/tool/requestUserInput")
@@ -384,6 +417,7 @@ internal class AgentGatewayProtocol private constructor() {
                 return input
             }
             if (action == "projects") return projectRequest(input)
+            if (action in ARTIFACT_FILE_ACTIONS) return artifactFileRequest(action, input)
             val fields: Set<String> = when (action) {
                 "readSession" -> java.util.Set.of("threadId", "refresh", "statusOnly")
                 "mainReply" -> java.util.Set.of("action", "threadId", "turnId", "replyId")
@@ -679,6 +713,7 @@ internal class AgentGatewayProtocol private constructor() {
         fun limit(action: String): Int = when (action) {
             "analyzeCameraFrame" -> 360_000
             "generateUi" -> 96_000
+            "artifacts/publish", "artifacts/mark" -> 2_600_000
             else -> MAX_REQUEST
         }
 

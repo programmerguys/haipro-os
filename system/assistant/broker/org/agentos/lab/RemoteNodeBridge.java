@@ -74,7 +74,7 @@ final class RemoteNodeBridge {
      * ({@link SessionDirectory#REMOTE_READ_BYTES}); a longer answer fails with {@code REMOTE_RESPONSE_TOO_LARGE},
      * never a silently cut (and so unparsable or misleading) body.
      */
-    static final int MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
+    static final int MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
     static final int MAX_NODES = 16, MAX_TASKS = 32, MAX_SEEN = 4096, MAX_DISPATCHES = 500, MAX_DATA_BYTES = 4096;
     static final int TIMEOUT_MS = 10_000, MAX_CALL_BODY_BYTES = 60_000;
     static final Set<String> NODE_FIELDS = Set.of("id", "label", "url", "tasks", "secretEnv", "secretFile", "transport",

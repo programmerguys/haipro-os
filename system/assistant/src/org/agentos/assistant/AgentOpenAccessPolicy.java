@@ -51,7 +51,9 @@ public final class AgentOpenAccessPolicy {
                 // HaiPro: ambient perception rules, injected events and the recent-event buffer (other apps' messages).
                 || method.startsWith("ambient/")
                 // HaiPro: the owner's life pulse (mood, energy, scene, focus) and long-term goals.
-                || method.startsWith("pulse/") || method.startsWith("goals/");
+                || method.startsWith("pulse/") || method.startsWith("goals/")
+                // HaiPro: durable artifact deliverables and controlled read-only file previews.
+                || method.startsWith("artifacts/") || method.equals("files/read");
         return ROOT_METHODS.contains(method) || sensitiveFamily && !CONTROL_READS.contains(method)
                 ? "taku.root" : "taku.control";
     }

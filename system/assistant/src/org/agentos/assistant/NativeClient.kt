@@ -44,7 +44,7 @@ internal object NativeClient {
             val count = input.read(buffer)
             if (count == -1) break
             output.write(buffer, 0, count)
-            if (output.size() > 6_000_000) throw IOException("Native result exceeds the limit")
+            if (output.size() > 16 * 1024 * 1024) throw IOException("Native result exceeds the limit")
         }
         val answer = JSONObject(output.toString("UTF-8"))
         if (!answer.optBoolean("ok")) {
