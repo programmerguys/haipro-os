@@ -42,8 +42,11 @@ final class AmbientEventStore {
     static final Set<String> DEFAULT_MODES = Set.of(MODE_WAKE, MODE_INJECT, MODE_RECORD);
     static final Set<String> QUIET_MODES = Set.of(MODE_INJECT, MODE_RECORD);
     static final List<String> PRIORITIES = List.of("low", "normal", "high", "urgent");
-    static final int MAX_RULES = 64, MAX_RULE_LIST = 32, MAX_PATTERN = 120, MAX_RECENT = 200, MAX_DEDUPE = 2048;
-    static final int MAX_PACKAGE_SOURCES = 32, MAX_SOURCE_SWITCHES = 32;
+    static final int MAX_PATTERN = 120, MAX_RECENT = 200, MAX_DEDUPE = 2048;
+    /** The default that capped wakes per hour before {@code maxWakesPerHour} meant "0 = no cap"; see {@link #UNCAPPED_WAKES}. */
+    static final long LEGACY_DEFAULT_WAKES_PER_HOUR = 6;
+    /** Top-level state marker: a stored {@code maxWakesPerHour} of the legacy default was already lifted to 0 (no cap). */
+    static final String UNCAPPED_WAKES = "wakeBudgetUncapped";
     static final long MAX_WINDOW_MS = 24 * 3_600_000L;
     static final String SOURCE_PATTERN = "[a-z][a-z0-9_]{1,31}", RULE_ID = "[a-z0-9][a-z0-9_.-]{0,63}";
     static final Set<String> CONFIG_FIELDS = Set.of("enabled", "targetThreadId", "followMainThread", "defaultMode", "priorityThreshold",
@@ -72,8 +75,11 @@ final class AmbientEventStore {
         else {
             if (loaded.optInt("version") != VERSION) throw new IllegalStateException("AMBIENT_STORE_UNSUPPORTED_VERSION");
             JSONObject config = config(loaded.optJSONObject("config") == null ? new JSONObject() : loaded.getJSONObject("config"), defaults());
+            // Configs saved while 6 wakes/hour was the default carry that 6 without the owner having chosen it: lift it once to 0 (no cap).
+            if (!loaded.optBoolean(UNCAPPED_WAKES) && config.optLong("maxWakesPerHour") == LEGACY_DEFAULT_WAKES_PER_HOUR) config.put("maxWakesPerHour", 0);
             state = new JSONObject().put("version", VERSION).put("revision", loaded.optLong("revision", 1)).put("config", config)
-                    .put("bindings", loaded.optJSONObject("bindings") == null ? new JSONObject() : loaded.getJSONObject("bindings"));
+                    .put("bindings", loaded.optJSONObject("bindings") == null ? new JSONObject() : loaded.getJSONObject("bindings"))
+                    .put(UNCAPPED_WAKES, true);
             if (loaded.has("mainThread")) {
                 try { state.put("mainThread", thread(loaded.opt("mainThread"))); }
                 catch (IllegalArgumentException corrupt) { /* Forgotten: the next report records it again. */ }
@@ -82,7 +88,7 @@ final class AmbientEventStore {
     }
 
     private static JSONObject empty() throws Exception {
-        return new JSONObject().put("version", VERSION).put("revision", 1).put("config", defaults()).put("bindings", new JSONObject());
+        return new JSONObject().put("version", VERSION).put("revision", 1).put("config", defaults()).put("bindings", new JSONObject()).put(UNCAPPED_WAKES, true);
     }
 
     long now() { return clock.getAsLong(); }
@@ -94,7 +100,7 @@ final class AmbientEventStore {
     static JSONObject defaults() throws Exception {
         return new JSONObject().put("enabled", true).put("targetThreadId", "").put("followMainThread", true)
                 .put("defaultMode", MODE_INJECT).put("priorityThreshold", "high").put("wakePermissionMode", "readOnly")
-                .put("wakeDebounceMs", 3_000).put("dedupeWindowMs", 120_000).put("wakeCooldownMs", 300_000).put("maxWakesPerHour", 6)
+                .put("wakeDebounceMs", 3_000).put("dedupeWindowMs", 120_000).put("wakeCooldownMs", 300_000).put("maxWakesPerHour", 0)
                 .put("quietHours", JSONObject.NULL).put("sources", new JSONObject()).put("packageSources", new JSONObject())
                 .put("rules", new JSONArray());
     }
@@ -153,7 +159,7 @@ final class AmbientEventStore {
         if (patch.has("wakeDebounceMs")) out.put("wakeDebounceMs", number(patch.opt("wakeDebounceMs"), 1, ProactiveEventBus.MAX_DEBOUNCE_MS));
         if (patch.has("dedupeWindowMs")) out.put("dedupeWindowMs", number(patch.opt("dedupeWindowMs"), 0, MAX_WINDOW_MS));
         if (patch.has("wakeCooldownMs")) out.put("wakeCooldownMs", number(patch.opt("wakeCooldownMs"), 0, MAX_WINDOW_MS));
-        if (patch.has("maxWakesPerHour")) out.put("maxWakesPerHour", number(patch.opt("maxWakesPerHour"), 0, 60));
+        if (patch.has("maxWakesPerHour")) out.put("maxWakesPerHour", number(patch.opt("maxWakesPerHour"), 0, Integer.MAX_VALUE));
         if (patch.has("quietHours")) out.put("quietHours", quietHours(patch.opt("quietHours")));
         if (patch.has("sources")) out.put("sources", sourceSwitches(patch.opt("sources")));
         if (patch.has("packageSources")) out.put("packageSources", packageSources(patch.opt("packageSources")));
@@ -213,7 +219,7 @@ final class AmbientEventStore {
     }
 
     private static JSONObject sourceSwitches(Object raw) throws Exception {
-        if (!(raw instanceof JSONObject spec) || spec.length() > MAX_SOURCE_SWITCHES) throw new IllegalArgumentException("AMBIENT_SOURCES_INVALID");
+        if (!(raw instanceof JSONObject spec)) throw new IllegalArgumentException("AMBIENT_SOURCES_INVALID");
         JSONObject out = new JSONObject();
         for (Iterator<String> it = spec.keys(); it.hasNext(); ) {
             String name = it.next();
@@ -224,7 +230,7 @@ final class AmbientEventStore {
     }
 
     private static JSONObject packageSources(Object raw) throws Exception {
-        if (!(raw instanceof JSONObject spec) || spec.length() > MAX_PACKAGE_SOURCES) throw new IllegalArgumentException("AMBIENT_PACKAGE_SOURCES_INVALID");
+        if (!(raw instanceof JSONObject spec)) throw new IllegalArgumentException("AMBIENT_PACKAGE_SOURCES_INVALID");
         JSONObject out = new JSONObject();
         for (Iterator<String> it = spec.keys(); it.hasNext(); ) {
             String pkg = it.next();
@@ -235,7 +241,7 @@ final class AmbientEventStore {
     }
 
     static JSONArray rules(Object raw) throws Exception {
-        if (!(raw instanceof JSONArray list) || list.length() > MAX_RULES) throw new IllegalArgumentException("AMBIENT_RULES_INVALID");
+        if (!(raw instanceof JSONArray list)) throw new IllegalArgumentException("AMBIENT_RULES_INVALID");
         JSONArray out = new JSONArray();
         Set<String> ids = new HashSet<>();
         for (int i = 0; i < list.length(); i++) {
@@ -290,7 +296,7 @@ final class AmbientEventStore {
     }
 
     private static JSONArray list(Object raw) {
-        if (!(raw instanceof JSONArray entries) || entries.length() == 0 || entries.length() > MAX_RULE_LIST) throw new IllegalArgumentException("AMBIENT_RULE_INVALID");
+        if (!(raw instanceof JSONArray entries) || entries.length() == 0) throw new IllegalArgumentException("AMBIENT_RULE_INVALID");
         JSONArray out = new JSONArray();
         for (int i = 0; i < entries.length(); i++) out.put(pattern(entries.opt(i)));
         return out;

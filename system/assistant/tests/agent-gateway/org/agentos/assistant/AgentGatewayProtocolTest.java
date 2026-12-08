@@ -218,6 +218,10 @@ public final class AgentGatewayProtocolTest {
         check(projectUpdate.getBoolean("archived") && projectUpdate.isNull("defaultCwd") && projectUpdate.isNull("paths"));
         rejectsWithCode("INVALID_paths", () -> AgentGatewayProtocol.request("projects", new JSONObject().put("op", "create").put("name", "A")
                 .put("paths", "/not-an-array").toString()));
+        JSONArray manyPaths = new JSONArray();
+        for (int i = 0; i < 64; i++) manyPaths.put("/srv/repo-" + i);
+        check(AgentGatewayProtocol.request("projects", new JSONObject().put("op", "create").put("name", "Many")
+                .put("paths", manyPaths).toString()).getJSONArray("paths").length() == 64);
         check(AgentGatewayProtocol.projectExchange(new JSONObject().put("op", "delete").put("id", pid)).getString("action").equals("projects/delete"));
         JSONObject projectTasks = AgentGatewayProtocol.projectExchange(new JSONObject(AgentGatewayProtocol.request("projects",
                 new JSONObject().put("op", "tasks").put("projectId", JSONObject.NULL).put("limit", 50).toString()).toString()));
@@ -296,6 +300,15 @@ public final class AgentGatewayProtocolTest {
                 new JSONArray().put(new JSONObject().put("source", "lark").put("keywords", new JSONArray().put(7)))})
             rejectsWithCode("INVALID_triggers", () -> AgentGatewayProtocol.request("projects",
                     new JSONObject().put("op", "update").put("id", pid).put("triggers", badTriggers).toString()));
+        // No count caps: any number of triggers, and any number of keywords per trigger (each keyword still at most 60 chars);
+        // only the request's byte size is bounded (REQUEST_TOO_LARGE).
+        JSONArray manyKeywords = new JSONArray(), manyTriggers = new JSONArray();
+        for (int i = 0; i < 30; i++) manyKeywords.put("kw" + i);
+        for (int i = 0; i < 64; i++) manyTriggers.put(new JSONObject().put("source", "custom").put("keywords", manyKeywords));
+        check(AgentGatewayProtocol.request("projects", new JSONObject().put("op", "update").put("id", pid).put("triggers", manyTriggers).toString())
+                .getJSONArray("triggers").length() == 64);
+        rejectsWithCode("INVALID_triggers", () -> AgentGatewayProtocol.request("projects", new JSONObject().put("op", "update").put("id", pid)
+                .put("triggers", new JSONArray().put(new JSONObject().put("source", "custom").put("keywords", new JSONArray().put("x".repeat(61))))).toString()));
         rejectsWithCode("UNSUPPORTED_ACTION", () -> AgentGatewayProtocol.request("projects/list", "{}"));
         // Artifacts & controlled read-only file access (`artifacts/*`, `files/read`).
         for (String act : new String[]{"artifacts/publish", "artifacts/mark", "artifacts/list", "artifacts/read", "files/read"}) {

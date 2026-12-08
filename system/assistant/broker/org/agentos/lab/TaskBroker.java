@@ -22,16 +22,16 @@ public final class TaskBroker {
     static final ConversationLanes.Signal WAKE = new ConversationLanes.Signal();
     /**
      * Direct agy conversations run their turns here, off the scan loop: one conversation strictly in
-     * order, up to three conversations at once, proactive wakes on at most two of those workers so a
-     * conversation the user is typing in is never queued behind another conversation's turn.
+     * order, and no cap on how many conversations (Bots) run at once, so a conversation the user is typing
+     * in is never queued behind another conversation's turn and many Bots work in parallel.
      */
-    static final int AGY_LANE_WORKERS = 3, AGY_LANE_BACKGROUND = 2;
+    static final int AGY_LANE_WORKERS = ConversationLanes.UNLIMITED, AGY_LANE_BACKGROUND = 0;
     static final ConversationLanes AGY_LANES = new ConversationLanes("agy-conversation-turn", AGY_LANE_WORKERS, AGY_LANE_BACKGROUND, WAKE::post);
     /**
      * Turns of conversations the phone's own T3 Engine owns ({@link T3EngineChat}), on lanes of their own so a
      * long T3 run never holds an agy worker. Empty unless the engine switch was set to t3.
      */
-    static final ConversationLanes T3_LANES = new ConversationLanes("t3-conversation-turn", 2, 1, WAKE::post);
+    static final ConversationLanes T3_LANES = new ConversationLanes("t3-conversation-turn", ConversationLanes.UNLIMITED, 0, WAKE::post);
     /** The scan loop's longest idle wait; task files other processes write are found within it. */
     static final long IDLE_SCAN_MS = 150;
 

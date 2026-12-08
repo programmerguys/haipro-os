@@ -88,7 +88,7 @@ class FilesReadTests(unittest.TestCase):
             "~/.haipro-bridge/secret",
             "~/.haipro-bridge/mac-mini.key",
             "~/.t3/userdata/statev2.sqlite",
-            "/Users/haipro/.t3/config.json",
+            os.path.join(os.path.expanduser("~"), ".t3", "config.json"),  # The same file by its absolute path.
             "~/.zshrc",
             "~/.zprofile",
             "~/.zshenv",

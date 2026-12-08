@@ -51,7 +51,7 @@ export interface ProjectSummary {
   conversationId: string;
   defaultNodeId?: string;
   defaultCwd?: string;
-  /** Default working directory guidance paths (0..MAX_PATHS, deduplicated); falls back to `[defaultCwd]`. */
+  /** Default working directory guidance paths (any number, deduplicated); falls back to `[defaultCwd]`. */
   paths: string[];
   defaultProvider?: string;
   defaultModel?: string;
@@ -135,10 +135,8 @@ export type ProjectUpdateError =
   | 'name'
   | 'nodeId'
   | 'cwd'
-  | 'pathsLimit'
   | 'pulseInterval'
   | 'quietHours'
-  | 'triggersLimit'
   | 'triggerPackage'
   | 'triggerKeywords'
   | 'triggerCooldown'
@@ -150,7 +148,6 @@ export type ProjectIcon = typeof PROJECT_ICONS[number];
 
 export const MAX_PROJECT_NAME = 40;
 export const MAX_CWD = 1024;
-export const MAX_PATHS = 20;
 export const MAX_SYSTEM_PROMPT = 4000;
 export const DEFAULT_PULSE_MINUTES = 60;
 export const MIN_PULSE_MINUTES = 15;
@@ -161,8 +158,6 @@ export const QUIET_HOURS_RE = /^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$
 export const NODE_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 export const PACKAGE_RE = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$/;
 export const TRIGGER_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$/;
-export const MAX_TRIGGERS = 20;
-export const MAX_KEYWORDS = 20;
 export const MAX_KEYWORD = 60;
 export const MAX_SENDER_FILTER = 120;
 export const MAX_TRIGGER_INSTRUCTION = 1000;
@@ -211,7 +206,6 @@ export function parseKeywordsInput(raw: string): string[] {
     const word = part.replace(/[\u0000-\u001f\u007f]+/g, '').trim().toLowerCase();
     if (!word || word.length > MAX_KEYWORD) continue;
     seen.add(word);
-    if (seen.size >= MAX_KEYWORDS) break;
   }
   return [...seen];
 }
@@ -232,7 +226,6 @@ export function parseBotTrigger(value: unknown): BotTrigger | null {
       if (!word || word.length > MAX_KEYWORD || seen.has(word)) continue;
       seen.add(word);
       keywords.push(word);
-      if (keywords.length >= MAX_KEYWORDS) break;
     }
   }
   const senderFilter = text(raw.senderFilter, MAX_SENDER_FILTER) || undefined;
@@ -265,7 +258,6 @@ export function parseBotTriggers(value: unknown): BotTrigger[] {
       seenIds.add(parsed.id);
     }
     out.push(parsed);
-    if (out.length >= MAX_TRIGGERS) break;
   }
   return out;
 }
@@ -276,7 +268,7 @@ export function isValidAbsolutePath(raw: string): boolean {
   return value.length > 0 && value.startsWith('/') && value.length <= MAX_CWD && !/[\u0000\n\r]/.test(value);
 }
 
-/** Parses `paths` from server JSON (deduplicated, bounded); falls back to `[defaultCwd]` if `paths` is absent/empty. */
+/** Parses `paths` from server JSON (deduplicated, any number); falls back to `[defaultCwd]` if `paths` is absent/empty. */
 export function parseProjectPaths(value: unknown, fallbackDefaultCwd = ''): string[] {
   const seen = new Set<string>();
   if (Array.isArray(value)) {
@@ -284,7 +276,6 @@ export function parseProjectPaths(value: unknown, fallbackDefaultCwd = ''): stri
       const cleaned = text(item, MAX_CWD);
       if (!cleaned) continue;
       seen.add(cleaned);
-      if (seen.size >= MAX_PATHS) break;
     }
     if (seen.size > 0) return [...seen];
   }
@@ -292,7 +283,7 @@ export function parseProjectPaths(value: unknown, fallbackDefaultCwd = ''): stri
   return cwd ? [cwd] : [];
 }
 
-/** Normalizes a draft's path list (deduplicated, trimmed, bounded); falls back to `[defaultCwd]` when `paths` is empty. */
+/** Normalizes a draft's path list (deduplicated, trimmed, any number); falls back to `[defaultCwd]` when `paths` is empty. */
 export function normalizeDraftPaths(paths: readonly string[] | undefined, fallbackDefaultCwd = ''): string[] {
   const seen = new Set<string>();
   if (paths && paths.length > 0) {
@@ -300,7 +291,6 @@ export function normalizeDraftPaths(paths: readonly string[] | undefined, fallba
       const cleaned = text(item, MAX_CWD);
       if (!cleaned) continue;
       seen.add(cleaned);
-      if (seen.size >= MAX_PATHS) break;
     }
     return [...seen];
   }
@@ -432,7 +422,6 @@ export function validateProjectUpdate(draft: ProjectUpdateDraft): ProjectUpdateE
   if (!name) return 'name';
   const nodeId = draft.defaultNodeId.trim();
   if (nodeId && !NODE_ID_RE.test(nodeId)) return 'nodeId';
-  if (draft.paths.length > MAX_PATHS) return 'pathsLimit';
   for (const item of draft.paths) {
     if (!isValidAbsolutePath(item)) return 'cwd';
   }
@@ -444,11 +433,9 @@ export function validateProjectUpdate(draft: ProjectUpdateDraft): ProjectUpdateE
   if (!Number.isInteger(interval) || interval < MIN_PULSE_MINUTES || interval > MAX_PULSE_MINUTES) return 'pulseInterval';
   const quiet = draft.pulse.quietHours.trim();
   if (quiet && !QUIET_HOURS_RE.test(quiet)) return 'quietHours';
-  if (draft.triggers.length > MAX_TRIGGERS) return 'triggersLimit';
   for (const trigger of draft.triggers) {
     const pkg = (trigger.appPackage ?? '').trim();
     if (pkg && (!PACKAGE_TRIGGER_SOURCES.includes(trigger.source) || !PACKAGE_RE.test(pkg) || pkg.length > MAX_PACKAGE)) return 'triggerPackage';
-    if ((trigger.keywords?.length ?? 0) > MAX_KEYWORDS) return 'triggerKeywords';
     for (const kw of trigger.keywords ?? []) {
       const cleaned = kw.trim();
       if (!cleaned || cleaned.length > MAX_KEYWORD || /[\u0000-\u001f\u007f]/.test(cleaned)) return 'triggerKeywords';
@@ -467,8 +454,7 @@ function serializeTrigger(trigger: BotTrigger): Record<string, unknown> {
   const instruction = multiline(trigger.instruction, MAX_TRIGGER_INSTRUCTION);
   const keywords = (trigger.keywords ?? [])
     .map(kw => kw.replace(/[\u0000-\u001f\u007f]+/g, '').trim().toLowerCase())
-    .filter(Boolean)
-    .slice(0, MAX_KEYWORDS);
+    .filter(Boolean);
   const uniqueKeywords = [...new Set(keywords)];
   const out: Record<string, unknown> = {
     enabled: Boolean(trigger.enabled),

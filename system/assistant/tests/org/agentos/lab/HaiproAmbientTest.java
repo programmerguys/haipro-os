@@ -336,8 +336,22 @@ public final class HaiproAmbientTest {
         check(newest(rig).getJSONObject("decision").getString("action").equals("wake"), "Budget refills after an hour");
         rig.hub.configure(new JSONObject().put("maxWakesPerHour", 0));
         clock.addAndGet(600_000L);
-        phoneNotification(rig, "com.tencent.mm", "w6", "Group D", "six");
-        check(newest(rig).getJSONObject("decision").getString("downgraded").equals("wake_budget"), "Budget 0 never wakes");
+        for (int i = 0; i < 30; i++) {
+            phoneNotification(rig, "com.tencent.mm", "w6-" + i, "Group D" + i, "six " + i);
+            JSONObject free = newest(rig).getJSONObject("decision");
+            check(free.getString("action").equals("wake") && !free.has("downgraded"), "maxWakesPerHour 0 means no cap: wake " + i);
+        }
+        check(AmbientEventStore.defaults().getLong("maxWakesPerHour") == 0, "By default wakes per hour are not capped");
+        HaiproWorkItemsTest.Memory legacy = new HaiproWorkItemsTest.Memory();
+        legacy.saved = new JSONObject().put("version", AmbientEventStore.VERSION).put("revision", 3).put("bindings", new JSONObject())
+                .put("config", AmbientEventStore.defaults().put("maxWakesPerHour", 6));
+        check(new AmbientEventStore(legacy, clock::get).config().getLong("maxWakesPerHour") == 0, "A config saved with the old default 6/h is lifted to no cap");
+        HaiproWorkItemsTest.Memory chosen = new HaiproWorkItemsTest.Memory();
+        chosen.saved = new JSONObject().put("version", AmbientEventStore.VERSION).put("revision", 3).put("bindings", new JSONObject())
+                .put(AmbientEventStore.UNCAPPED_WAKES, true).put("config", AmbientEventStore.defaults().put("maxWakesPerHour", 6));
+        check(new AmbientEventStore(chosen, clock::get).config().getLong("maxWakesPerHour") == 6, "A cap the owner set after the migration is kept");
+        check(AmbientEventStore.config(new JSONObject().put("maxWakesPerHour", 10_000), AmbientEventStore.defaults()).getLong("maxWakesPerHour") == 10_000,
+                "An explicit optional cap has no ceiling");
         rig.hub.configure(new JSONObject().put("wakePermissionMode", "ask").put("wakeDebounceMs", 10_000));
         check(binding(rig, MAIN, "wake").getString("permissionMode").equals("ask") && binding(rig, MAIN, "wake").getLong("debounceMs") == 10_000,
                 "Wake binding follows permission and debounce settings");
@@ -451,11 +465,15 @@ public final class HaiproAmbientTest {
         rejects("AMBIENT_RULE_DUPLICATE", () -> control.control(new JSONObject().put("action", "ambient/config").put("rules", new JSONArray()
                 .put(new JSONObject().put("id", "x").put("source", "sms").put("mode", "record")).put(new JSONObject().put("id", "x").put("source", "call").put("mode", "record")))));
         JSONArray many = new JSONArray();
-        for (int i = 0; i <= AmbientEventStore.MAX_RULES; i++) many.put(new JSONObject().put("id", "r" + i).put("source", "sms").put("mode", "record"));
-        rejects("AMBIENT_RULES_INVALID", () -> control.control(new JSONObject().put("action", "ambient/config").put("rules", many)));
+        JSONArray senders = new JSONArray();
+        for (int i = 0; i < 100; i++) senders.put("sender" + i);
+        for (int i = 0; i < 300; i++) many.put(new JSONObject().put("id", "r" + i).put("source", "sms").put("senders", senders).put("mode", "record"));
+        check(AmbientEventStore.rules(many).length() == 300, "No cap on how many rules there are or how long a rule's lists get");
+        rejects("AMBIENT_RULES_INVALID", () -> control.control(new JSONObject().put("action", "ambient/config").put("rules", "not a list")));
         rejects("UNSUPPORTED_PARAMETER", () -> control.control(new JSONObject().put("action", "ambient/config").put("secret", "x")));
         rejects("AMBIENT_MODE_INVALID", () -> control.control(new JSONObject().put("action", "ambient/config").put("defaultMode", "drop")));
-        rejects("AMBIENT_FIELD_INVALID", () -> control.control(new JSONObject().put("action", "ambient/config").put("maxWakesPerHour", 61)));
+        rejects("AMBIENT_FIELD_INVALID", () -> control.control(new JSONObject().put("action", "ambient/config").put("maxWakesPerHour", -1)));
+        rejects("AMBIENT_FIELD_INVALID", () -> control.control(new JSONObject().put("action", "ambient/config").put("maxWakesPerHour", 1.5)));
         rejects("AMBIENT_PACKAGE_SOURCES_INVALID", () -> control.control(new JSONObject().put("action", "ambient/config").put("packageSources", new JSONObject().put("org.agentos.assistant", "self"))));
         // ingest + recent through the router.
         control.control(new JSONObject().put("action", "ambient/ingest").put("events", new JSONArray()

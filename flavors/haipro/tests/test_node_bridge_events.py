@@ -217,7 +217,7 @@ class TemplateTests(Temp):
         return dict({"enabled": True, "argv": [sys.executable, "-c", code], "allowedCwds": [str(self.work)],
                      "timeoutSeconds": 20, "maxOutputBytes": 4096}, **extra)
 
-    def node(self, templates, max_running=2):
+    def node(self, templates, max_running=0):
         return bridge.Node("mac-mini", SECRET, ["echo", "template.run"], bridge.Deliverer("queue"), clock=lambda: NOW,
                            queue=self.queue(), templates=bridge.load_templates(self.write_templates(templates)), max_running=max_running)
 
@@ -316,6 +316,18 @@ class TemplateTests(Temp):
         self.assertTrue(receipt["data"]["stdoutTail"].rstrip().endswith("END"))
         self.assertLessEqual(len(node.status(signed_headers("GET", "/v1/tasks/rt_0123456789abcdef01234568", b""),
                                              "rt_0123456789abcdef01234568")["output"]), 1024)
+
+    def test_no_cap_by_default(self):
+        node = self.node({"wait": self.template("import time;time.sleep(1.0)")})
+        self.assertIsNone(node.running)
+        for i in range(4):
+            body = dispatch_body(task_input={"template": "wait"}, task_id="rt_0123456789abcdef0123457%d" % i)
+            self.assertEqual(node.dispatch(signed_headers("POST", bridge.DISPATCH_PATH, body), body)[0], 202)
+        for _ in range(200):
+            if len(self.receipts(node)) >= 4:
+                break
+            time.sleep(0.05)
+        self.assertEqual(len(self.receipts(node)), 4)
 
     def test_concurrency_cap(self):
         node = self.node({"wait": self.template("import time;time.sleep(1.5)")}, max_running=1)

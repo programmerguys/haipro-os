@@ -136,9 +136,16 @@ public final class HaiproProjectsTest {
         // ---- multi-path paths + defaultCwd backward compatibility.
         rejects("PROJECT_PATHS_INVALID", () -> projects(control, "create", new JSONObject().put("name", "Bad").put("paths", "/not-an-array")));
         rejects("PROJECT_PATHS_INVALID", () -> projects(control, "create", new JSONObject().put("name", "Bad").put("paths", new JSONArray().put("relative/dir"))));
-        JSONArray tooMany = new JSONArray();
-        for (int i = 0; i <= ProjectSupervisorStore.MAX_PATHS; i++) tooMany.put("/repo/" + i);
-        rejects("PROJECT_PATHS_INVALID", () -> projects(control, "create", new JSONObject().put("name", "TooMany").put("paths", tooMany)));
+        JSONArray manyPaths = new JSONArray();
+        for (int i = 0; i < 64; i++) manyPaths.put("/repo/" + i);
+        JSONObject wide = projects(control, "create", new JSONObject().put("name", "ManyPaths").put("paths", manyPaths)).getJSONObject("project");
+        check(wide.getJSONArray("paths").length() == 64, "No cap on how many paths a Bot has: " + wide.getJSONArray("paths").length());
+        JSONObject wideMoved = projects(control, "update", new JSONObject().put("id", wide.getString("id")).put("defaultCwd", "/repo/new")).getJSONObject("project");
+        check(wideMoved.getJSONArray("paths").length() == 64 && wideMoved.getJSONArray("paths").getString(0).equals("/repo/new")
+                && wideMoved.getJSONArray("paths").getString(63).equals("/repo/63"), "Moving defaultCwd keeps every other path");
+        check(ProjectSupervisorStore.contextBlock(store.get(wide.getString("id"))).getJSONArray("paths").length() == 64,
+                "The turn context lists every path, none cut off");
+        projects(control, "delete", new JSONObject().put("id", wide.getString("id")));
         JSONObject multi = projects(control, "create", new JSONObject().put("name", "FullStack")
                 .put("paths", new JSONArray().put(" /srv/web ").put("/srv/api").put("/srv/web"))).getJSONObject("project");
         check(multi.getString("defaultCwd").equals("/srv/web") && multi.getJSONArray("paths").length() == 2
@@ -186,8 +193,9 @@ public final class HaiproProjectsTest {
         store.conversations = title -> MAIN;
         rejects("PROJECT_CONVERSATION_UNAVAILABLE", () -> projects(control, "create", new JSONObject().put("name", "Not the main chat")));
         store.conversations = null;
-        for (int i = store.ids().size(); i < ProjectSupervisorStore.MAX_PROJECTS; i++) projects(control, "create", new JSONObject().put("name", "P" + i));
-        rejects("PROJECT_LIMIT_REACHED", () -> projects(control, "create", new JSONObject().put("name", "One too many")));
+        for (int i = store.ids().size(); i < 260; i++) projects(control, "create", new JSONObject().put("name", "P" + i));
+        check(store.ids().size() == 260 && projects(control, "create", new JSONObject().put("name", "Still more")).has("project"),
+                "No cap on how many Bots there are (past the old 200)");
 
         // ---- A foreign schema is refused, never silently rewritten.
         File other = Files.createTempDirectory("haipro-projects-bad").toFile();

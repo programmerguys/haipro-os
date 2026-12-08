@@ -142,11 +142,16 @@ public final class HaiproBotTriggersTest {
         rejects("PROJECT_TRIGGER_INVALID", () -> rig.update(id, list(t("bad id", "lark"))));
         rejects("PROJECT_TRIGGER_INVALID", () -> rig.update(id, list(t("a", "lark").put("instruction", "x".repeat(1001)))));
         rejects("PROJECT_TRIGGER_INVALID", () -> rig.update(id, "lark"));
-        JSONArray many = new JSONArray();
-        for (int i = 0; i <= ProjectSupervisorStore.MAX_TRIGGERS; i++) many.put(t("t" + i, "custom"));
-        rejects("PROJECT_TRIGGER_INVALID", () -> rig.update(id, many));
         check(rig.base.store.get(id).getJSONArray("triggers").getJSONObject(0).getString("id").equals(trigger.getString("id")),
                 "A refused update keeps the triggers there were");
+        JSONArray many = new JSONArray();
+        JSONArray manyWords = new JSONArray();
+        for (int i = 0; i < 120; i++) manyWords.put("词" + i);
+        for (int i = 0; i < 200; i++) many.put(t("t" + i, "custom").put("keywords", manyWords));
+        JSONObject wide = rig.update(id, many);
+        check(wide.getJSONArray("triggers").length() == 200 && wide.getJSONArray("triggers").getJSONObject(199).getJSONArray("keywords").length() == 120,
+                "No cap on how many triggers a Bot has or how many keywords a trigger takes");
+        rig.update(id, list(trigger));
 
         check(rig.update(id, JSONObject.NULL).getJSONArray("triggers").length() == 0 && !rig.base.store.get(id).has("triggers"), "null clears the list");
         check(rig.update(id, list(t("x", "github"))).getJSONArray("triggers").length() == 1, "Add again");
@@ -262,14 +267,33 @@ public final class HaiproBotTriggersTest {
         flood.base.now[0] = AFTERNOON + 11 * HOUR;
         String fid = flood.bot("Flood", list(t("lark", "lark").put("cooldownSeconds", 0))).getString("id");
         for (int i = 1; i <= 25; i++) flood.notify(LARK, "群", "a: 第" + i + "条");
-        check(flood.buffered(fid) == BotEventTriggerRouter.MAX_BUFFERED && flood.state(fid).getInt("droppedEvents") == 5, "The buffer keeps the newest 20");
+        check(flood.buffered(fid) == 25 && !flood.state(fid).has("droppedEvents"), "No buffer cap: all 25 events are kept, none dropped");
         JSONObject reopened = new ProjectSupervisorStore(persisted(flood), () -> flood.base.now[0]).get(fid);
-        check(reopened.getJSONObject("triggerState").getJSONArray("bufferedEvents").length() == 20, "The buffer survives a broker restart");
+        check(reopened.getJSONObject("triggerState").getJSONArray("bufferedEvents").length() == 25, "The buffer survives a broker restart");
         flood.base.now[0] = AFTERNOON + 17 * HOUR;
         flood.router.tick();
         String prompt = flood.lastPrompt();
-        check(prompt.contains("5 earlier events were left out") && prompt.contains("第25条") && !prompt.contains("第5条\"") && prompt.contains("第6条")
-                && prompt.length() <= BotEventTriggerRouter.MAX_PROMPT, "The merged wake says what was dropped and fits: " + prompt.length());
+        check(!prompt.contains("left out") && prompt.contains("第1条\"") && prompt.contains("第25条") && prompt.contains("Events (25, oldest first)")
+                && prompt.length() <= BotEventTriggerRouter.MAX_PROMPT && flood.buffered(fid) == 0, "The merged wake carries every event and fits: " + prompt.length());
+
+        Rig burst = new Rig();
+        burst.base.now[0] = AFTERNOON + 11 * HOUR;
+        String bid = burst.bot("Burst", list(t("lark", "lark").put("cooldownSeconds", 0))).getString("id");
+        int total = 300;
+        for (int i = 1; i <= total; i++) burst.notify(LARK, "群", "a: 第" + i + "条 " + "细节".repeat(40));
+        check(burst.buffered(bid) == total && !burst.state(bid).has("droppedEvents"), "Hundreds of quiet-hour events are all kept");
+        burst.base.now[0] = AFTERNOON + 17 * HOUR;
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (int round = 0; round < total && burst.buffered(bid) > 0; round++) {
+            burst.router.tick();
+            String wake = burst.lastPrompt();
+            check(wake.length() <= BotEventTriggerRouter.MAX_PROMPT, "Every wake fits one message: " + wake.length());
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("第(\\d+)条").matcher(wake);
+            while (m.find()) seen.add(m.group(1));
+            burst.answer("ok");
+            burst.base.now[0] += 60_000;
+        }
+        check(seen.size() == total && burst.buffered(bid) == 0, "Spread over several wakes, no event is ever lost: " + seen.size());
     }
 
     /** The store's persisted state, as a fresh broker would read it. */

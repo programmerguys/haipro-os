@@ -584,6 +584,12 @@ public final class HaiproDelegateTest {
         JSONArray nodes = first.getJSONArray("nodes");
         check(nodes.length() == 2 && nodes.getJSONObject(0).getString("nodeId").equals("mac-mini") && nodes.getJSONObject(0).getBoolean("default")
                 && nodes.getJSONObject(0).getBoolean("supported") && nodes.getJSONObject(0).getBoolean("reachable"), "The default machine is asked and listed first");
+        check(nodes.getJSONObject(0).getInt("maxRunning") == 2 && nodes.getJSONObject(0).getString("concurrency").equals("capped"),
+                "An explicit cap on the Mac reads as capped with its number");
+        JSONObject open = RemoteDelegateManager.nodeCapabilities(capabilityAnswer().put("maxRunning", 0));
+        check(open.getInt("maxRunning") == 0 && open.getString("concurrency").equals("unlimited"), "maxRunning 0 (the bridge default) reads as unlimited");
+        JSONObject missing = RemoteDelegateManager.nodeCapabilities(capabilityAnswer().put("maxRunning", JSONObject.NULL));
+        check(missing.getInt("maxRunning") == 0 && missing.getString("concurrency").equals("unlimited"), "a null or missing maxRunning reads as unlimited");
         check(!nodes.getJSONObject(1).getBoolean("supported") && nodes.getJSONObject(1).getString("nodeId").equals("macbook-air"),
                 "An older bridge without capabilities.list is listed as unsupported, not as broken");
         JSONObject recommended = first.getJSONObject("recommended");

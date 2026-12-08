@@ -22,7 +22,7 @@ Phase 4 起，桥接服务默认只监听 `127.0.0.1`，作为 Taku Connect 桌�
   - `system.status`：系统、负载、磁盘余量；
   - `notes.search`：只在 `--notes-dir` 内搜索 `.md/.txt/.org`，跳过指向目录外的符号链接；
   - `command.run`：只能运行 `--commands-file` 里由你预先定义的绝对路径 argv，不经过 shell，调用方不能传参数，20 秒超时，输出截断；
-  - `template.run`（Phase 4，默认关闭）：只运行 `--templates-file` 中显式 `"enabled": true` 的模板，工作目录必须落在模板白名单内（解析符号链接后判断），每个模板独立的超时上限与输出字节截断，同时最多 `--max-running` 个；详见下文「受控异步任务模板」。
+  - `template.run`（Phase 4，默认关闭）：只运行 `--templates-file` 中显式 `"enabled": true` 的模板，工作目录必须落在模板白名单内（解析符号链接后判断），每个模板独立的超时上限与输出字节截断；默认不限同时运行数，`--max-running N`（N>0）可选设上限；详见下文「受控异步任务模板」。
   - `sessions.list` / `sessions.read` / `sessions.send` / `sessions.stop`（默认关闭）：只运行 `--session-providers-file`（`0600`）里登记的会话命令，绝对路径 argv、不经过 shell，参数值逐项校验且不能以 `-` 开头，消息正文只走标准输入，同步签名应答；`send`/`stop` 还要求该来源配置了 `sendArgv`/`stopArgv`，否则该来源只读（见下文「跨端查阅与调度会话」）；也可以用 `--session-sources claude,codex,t3` 打开内置的只读扫描器（不需要来源文件）；
   - `delegate.adopt`（默认关闭，需要 `--session-sources` 和 `native` 引擎）：把扫描到的外部会话转成本机 HaiPro 原生任务继续聊，原工具一字不写（见下文「全源会话扫描与续聊接管」）；
 - **密钥**：只从 `--secret-file`（必须是仅属主可读写，否则拒绝启动）或环境变量 `HAIPRO_NODE_SECRET` 读取，至少 32 个字符。程序不打印、不记录、不发送密钥；访问日志只记录方法和路径。
@@ -343,7 +343,7 @@ adb shell content call --uri $URI --method delegate/start \
 
 - 每个运行器：命令是否存在且可执行（`binary`，只报命令名 `command`，**从不返回所在目录**）、可用引擎（`native` / `cli`）、`stream`、能否续聊（`resume`）、`models` / `defaultModel`、是否接受模型参数、`efforts`（有 `effortArgv` 才列出）；T3 映射的厂商另带 `t3` 引擎和 T3 默认模型。
 - 每个厂商：`status` 为 `ready` / `auth_expired` / `rate_limited` / `unavailable`，降级时附固定措辞的 `reason`、`errorCode`、`since`、`until` 与连续次数 `failures`；以及 `available`、`backends`、`defaultModel`、`models`、`efforts`。
-- 节点：`isolation`（worktree 可用时含 `worktree`，需要配置了 worktree 根目录且找得到 git）、`multiTurn`、`events`、`maxRunning`、`running`、`healthTtlSec`。
+- 节点：`isolation`（worktree 可用时含 `worktree`，需要配置了 worktree 根目录且找得到 git）、`multiTurn`、`events`、`maxRunning`（`0` = 不限并发）、`concurrency`（`unlimited` / `capped`）、`running`、`healthTtlSec`。
 
 健康状态完全来自真实运行，只在内存里（重启后都回到 `ready`）：一次运行以 `auth`（未登录、登录过期、API key 无效、401/403）失败，该厂商标为 `auth_expired`；以 `rate_limit`（429、usage limit、quota）失败标为 `rate_limited`；标记 15 分钟后自动失效，同类失败会续期，**同一厂商下一次干净结束的运行立即恢复 `ready`**。网络抖动、超时、续聊会话丢失、上下文超限等只属于单次运行的错误，以及取消，都不改变健康状态。原因文本是固定的，从不转述 CLI 的原话（可能带出密钥、路径或提示词）。
 
@@ -368,15 +368,14 @@ python3 flavors/haipro/bridge/haipro-node-bridge.py --node-id mac-mini \
   --labels always-on \
   --allowed-roots ~/src --allowed-roots ~/Documents/agent-work \
   --delegate-runners-file ~/.haipro-bridge/runners.json \
-  --delegate-t3-file ~/.haipro-bridge/t3.json \
-  --delegate-max-running 2
+  --delegate-t3-file ~/.haipro-bridge/t3.json
 ```
 
 MacBook Air 上同样启动，换成 `--node-id macbook-air --secret-file ~/.haipro-bridge/macbook-air.key --labels portable`。
 
 - 每个 `delegate.*` 任务都要在 `--tasks` 里显式列出才开启；只开 `delegate.status` 不能启动任务。开启任何一个都必须至少给 `--delegate-runners-file` 或 `--delegate-t3-file` 之一；给了运行器文件就必须同时给 `--allowed-roots`，否则拒绝启动。只配 T3 时可以不给白名单，但此时手机不能指定 `cwd`，一律用 `defaultProjectId`。
 - `--allowed-roots`：工作目录白名单（可重复，或用 `:` 分隔）。`cwd` 解析符号链接后必须落在其中某个目录内，否则返回 `403 CWD_NOT_ALLOWED`；不传 `cwd` 时用第一个根目录。不允许把 `/` 当白名单。
-- 同时运行的委派任务（CLI 子进程与 T3 线程合计）最多 `--delegate-max-running` 个（默认 2），超出返回 `429 BUSY`。
+- 委派任务（CLI 子进程、T3 线程与原生运行合计）默认**不限并发**：`--delegate-max-running` 默认 `0`，桥接层绝不因槽位满返回 `429 BUSY`，多个 Bot 可同时向同一台 Mac 委派。只有本机主人显式传 `--delegate-max-running N`（N>0）时才启用可选上限，满 N 个后新的 `delegate.start` / `delegate.send` / `adopt` 返回 `429 BUSY`（任务 ID 不被消耗，可稍后重试）。`capabilities.list` 的 `maxRunning` 为 `0` 且 `concurrency:"unlimited"` 表示不限；设了上限时为 N 且 `concurrency:"capped"`。
 - 所有运行记录持久化在 `<--state-dir>/delegate.sqlite3`（表 `delegated_tasks`：状态 `running`/`completed`/`failed`/`cancelled`、厂商、模型、强度、引擎、T3 线程 ID、摘要、输出尾段、退出码、耗时，文件 `0600`；旧版数据库启动时自动补列），完整输出在 `<--state-dir>/delegate-logs/<taskId>.log`（`0600`，只留在本机）。保留最近 500 条已结束的记录。
 - 桥接服务重启时，仍标为 `running` 的旧记录无法再跟踪，会被关闭为 `failed`（摘要以 `BRIDGE_RESTARTED` 开头）并照常回报手机。
 

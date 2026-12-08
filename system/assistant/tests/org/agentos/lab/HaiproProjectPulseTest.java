@@ -271,10 +271,10 @@ public final class HaiproProjectPulseTest {
         check(rig.decision(id).getString("action").equals("failed"), "A failed pulse turn closes the round");
 
         // ---- A send the session layer refuses is recorded as a check, not retried every scan.
-        rig.failSend = "SESSIONS_SEND_BACKLOG";
+        rig.failSend = "SESSIONS_ARCHIVED";
         rig.now[0] += 31 * MINUTE;
         JSONObject refused = rig.decision(id);
-        check(refused.getString("action").equals("send_failed") && refused.getString("code").equals("SESSIONS_SEND_BACKLOG")
+        check(refused.getString("action").equals("send_failed") && refused.getString("code").equals("SESSIONS_ARCHIVED")
                 && rig.decision(id).getString("action").equals("not_due"), "A refused send: recorded, waits for the next interval");
         rig.failSend = null;
 

@@ -28,7 +28,7 @@ import org.json.JSONObject;
  * {@code record} or {@code drop}); without a rule, events at or above {@code priorityThreshold} take
  * {@code defaultMode} and the rest are only recorded. A wake is then downgraded to silent context during
  * quiet hours (unless the rule bypasses them), within {@code wakeCooldownMs} of the last wake for the same
- * source and channel, and once {@code maxWakesPerHour} is spent. Every decision lands in the in-memory
+ * source and channel, and once {@code maxWakesPerHour} is spent when the owner set one (0, the default, is no cap). Every decision lands in the in-memory
  * ring buffer that {@code ambient/recent} reads.
  *
  * <p><b>Delivery.</b> The hub reuses the event bus instead of writing into conversations itself: it keeps
@@ -138,7 +138,6 @@ final class AmbientEventHub {
                 else replaced.put(rules.getJSONObject(i));
             }
             if (!found) {
-                if (replaced.length() >= AmbientEventStore.MAX_RULES) throw new IllegalArgumentException("AMBIENT_RULES_INVALID");
                 int at = replaced.length();
                 if (position != null) {
                     if (!(position instanceof Number n) || n.intValue() != n.doubleValue() || n.intValue() < 0) throw new IllegalArgumentException("AMBIENT_FIELD_INVALID");
@@ -483,7 +482,7 @@ final class AmbientEventHub {
             } else if (store.lastWake(channelKey) != Long.MIN_VALUE && now - store.lastWake(channelKey) < config.getLong("wakeCooldownMs")) {
                 mode = AmbientEventStore.MODE_INJECT;
                 decision.put("downgraded", "wake_cooldown");
-            } else if (store.wakesInLastHour(now) >= config.getLong("maxWakesPerHour")) {
+            } else if (config.getLong("maxWakesPerHour") > 0 && store.wakesInLastHour(now) >= config.getLong("maxWakesPerHour")) {
                 mode = AmbientEventStore.MODE_INJECT;
                 decision.put("downgraded", "wake_budget");
             }

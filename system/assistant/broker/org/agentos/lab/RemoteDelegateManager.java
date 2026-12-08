@@ -1267,7 +1267,8 @@ final class RemoteDelegateManager {
             }
             row.put("supported", true).put("fetchedAt", entry.optLong("fetchedAt")).put("isolation", entry.getJSONArray("isolation"))
                     .put("multiTurn", entry.optBoolean("multiTurn")).put("events", entry.optBoolean("events"))
-                    .put("backends", entry.getJSONArray("backends")).put("running", entry.optInt("running")).put("maxRunning", entry.optInt("maxRunning"));
+                    .put("backends", entry.getJSONArray("backends")).put("running", entry.optInt("running"));
+            concurrency(row, entry.optInt("maxRunning"));
             JSONArray list = entry.getJSONArray("providers");
             for (int i = 0; i < list.length(); i++) {
                 JSONObject provider = new JSONObject(list.getJSONObject(i).toString()).put("nodeId", id).put("nodeLabel", label);
@@ -1319,7 +1320,17 @@ final class RemoteDelegateManager {
         return new JSONObject().put("providers", providers).put("isolation", strings(answer.optJSONArray("isolation"), "shared|worktree", 2))
                 .put("backends", strings(answer.optJSONArray("backends"), "t3|cli|native", 3)).put("multiTurn", answer.optBoolean("multiTurn"))
                 .put("events", answer.optBoolean("events")).put("running", Math.max(0, answer.optInt("running")))
-                .put("maxRunning", Math.max(0, answer.optInt("maxRunning")));
+                .put("maxRunning", Math.max(0, answer.optInt("maxRunning")))
+                .put("concurrency", answer.optInt("maxRunning") > 0 ? "capped" : "unlimited");
+    }
+
+    /**
+     * A machine's optional cap on delegated runs at once: {@code maxRunning} N > 0 with {@code concurrency:"capped"}, or
+     * {@code maxRunning} 0 with {@code concurrency:"unlimited"} (the bridge default: it never refuses a run for slots).
+     */
+    static JSONObject concurrency(JSONObject row, int maxRunning) throws Exception {
+        int max = Math.max(0, maxRunning);
+        return row.put("maxRunning", max).put("concurrency", max > 0 ? "capped" : "unlimited");
     }
 
     private static boolean contains(JSONArray values, String wanted) {

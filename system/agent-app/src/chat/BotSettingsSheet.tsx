@@ -27,8 +27,8 @@ import type {ArtifactSummary} from '../documents/documentClientCore';
 import {projectsTextFor, type ProjectsText} from '../i18n/projects';
 import type {Computer} from '../model/computers';
 import {
-  allTasksOrder, DEFAULT_COOLDOWN_SECONDS, isValidAbsolutePath, MAX_CWD, MAX_PATHS, MAX_PROJECT_NAME, MAX_SENDER_FILTER,
-  MAX_SYSTEM_PROMPT, MAX_TRIGGER_INSTRUCTION, MAX_TRIGGERS, PACKAGE_TRIGGER_SOURCES, parseKeywordsInput, PROJECT_ICONS,
+  allTasksOrder, DEFAULT_COOLDOWN_SECONDS, isValidAbsolutePath, MAX_CWD, MAX_PROJECT_NAME, MAX_SENDER_FILTER,
+  MAX_SYSTEM_PROMPT, MAX_TRIGGER_INSTRUCTION, PACKAGE_TRIGGER_SOURCES, parseKeywordsInput, PROJECT_ICONS,
   projectToUpdateDraft, projectUpdateDirty, PULSE_INTERVAL_PRESETS, stripOpen, TRIGGER_SOURCES,
   validateProjectUpdate,
   type BotTrigger, type BotTriggerSource, type ProjectSummary, type ProjectUpdateDraft, type ProjectUpdateError,
@@ -49,8 +49,8 @@ const SOURCE_KEYS: Record<BotTriggerSource, keyof ProjectsText> = {
 };
 
 const ERROR_KEYS: Record<ProjectUpdateError, keyof ProjectsText> = {
-  name: 'errName', nodeId: 'errNodeId', cwd: 'errCwd', pathsLimit: 'errPathsLimit', pulseInterval: 'errPulseInterval', quietHours: 'errQuietHours',
-  triggersLimit: 'errTriggersLimit', triggerPackage: 'errTriggerPackage', triggerKeywords: 'errTriggerKeywords',
+  name: 'errName', nodeId: 'errNodeId', cwd: 'errCwd', pulseInterval: 'errPulseInterval', quietHours: 'errQuietHours',
+  triggerPackage: 'errTriggerPackage', triggerKeywords: 'errTriggerKeywords',
   triggerCooldown: 'errTriggerCooldown', triggerInstruction: 'errTriggerInstruction',
 };
 
@@ -196,10 +196,6 @@ export function BotSettingsSheet({project, computers, tasks, artifacts, loadArti
       setProblem('');
       return;
     }
-    if (draft.paths.length >= MAX_PATHS) {
-      setProblem(t.errPathsLimit);
-      return;
-    }
     patchPaths([...draft.paths, trimmed]);
     setNewPath('');
   };
@@ -283,10 +279,6 @@ export function BotSettingsSheet({project, computers, tasks, artifacts, loadArti
         return;
       }
       const mergedPaths = draft.paths.includes(pendingPath) ? [...draft.paths] : [...draft.paths, pendingPath];
-      if (mergedPaths.length > MAX_PATHS) {
-        setProblem(t.errPathsLimit);
-        return;
-      }
       draftToSave = {...draft, paths: mergedPaths, defaultCwd: mergedPaths[0] ?? ''};
     }
     const err = validateProjectUpdate(draftToSave);
@@ -411,7 +403,7 @@ export function BotSettingsSheet({project, computers, tasks, artifacts, loadArti
             <View style={styles.field}>
               <View style={styles.fieldHead}>
                 <Text style={[chatType.bodySm(zh), styles.tertiary, styles.grow]}>
-                  {draft.paths.length > 0 ? `${t.workingDir} · ${draft.paths.length}/${MAX_PATHS}` : t.workingDir}
+                  {draft.paths.length > 0 ? `${t.workingDir} · ${draft.paths.length}` : t.workingDir}
                 </Text>
                 {draft.paths.length > 0 && <Pressable testID="bot-settings-paths-clear" accessibilityRole="button"
                   onPress={() => { setNewPath(''); patchPaths([]); }} style={({pressed}) => [pressed && styles.pressed]}>
@@ -444,11 +436,11 @@ export function BotSettingsSheet({project, computers, tasks, artifacts, loadArti
                   accessibilityLabel={t.pathInputLabel} returnKeyType="done" onSubmitEditing={addPath}
                   style={[chatType.bodySm(), styles.primary, styles.input, styles.mono, styles.grow]}/>
                 <Pressable testID="bot-settings-path-add" accessibilityRole="button"
-                  disabled={!newPath.trim() || draft.paths.length >= MAX_PATHS}
+                  disabled={!newPath.trim()}
                   onPress={addPath}
                   style={({pressed}) => [
                     styles.pathAddButton,
-                    (!newPath.trim() || draft.paths.length >= MAX_PATHS) && styles.disabled,
+                    !newPath.trim() && styles.disabled,
                     pressed && styles.pressed,
                   ]}>
                   <Text style={[chatType.bodySmMedium(zh), styles.primary]}>{`+ ${t.pathAdd}`}</Text>
@@ -515,12 +507,11 @@ export function BotSettingsSheet({project, computers, tasks, artifacts, loadArti
         <View style={styles.section} testID="bot-settings-section-triggers">
           <View style={styles.sectionHead}>
             <Text style={[chatType.bodySmMedium(zh), styles.sectionLabel, styles.grow]}>
-              {`${t.sectionTriggers} · ${draft.triggers.length}/${MAX_TRIGGERS}`}
+              {draft.triggers.length > 0 ? `${t.sectionTriggers} · ${draft.triggers.length}` : t.sectionTriggers}
             </Text>
             <Pressable testID="bot-settings-trigger-add" accessibilityRole="button"
-              disabled={draft.triggers.length >= MAX_TRIGGERS}
               onPress={() => { setProblem(''); setEditor(emptyTriggerEditor()); }}
-              style={({pressed}) => [styles.smallAction, draft.triggers.length >= MAX_TRIGGERS && styles.disabled, pressed && styles.pressed]}>
+              style={({pressed}) => [styles.smallAction, pressed && styles.pressed]}>
               <Text style={[chatType.bodySmMedium(zh), styles.primary]}>{`+ ${t.triggersAdd}`}</Text>
             </Pressable>
           </View>

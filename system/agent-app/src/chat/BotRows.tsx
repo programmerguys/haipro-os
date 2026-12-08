@@ -26,7 +26,7 @@ import {DeviceBadge} from './TaskGlyphs';
 import {TaskRowFrame, type RowEnd} from './TaskDevices';
 import {containsChinese} from '../theme';
 import {projectsTextFor, type ProjectsText} from '../i18n/projects';
-import {MAX_CWD, MAX_PATHS, MAX_PROJECT_NAME, PROJECT_ICONS, type ProjectDraft, type ProjectIcon, type ProjectSummary} from '../model/projects';
+import {MAX_CWD, MAX_PROJECT_NAME, PROJECT_ICONS, type ProjectDraft, type ProjectIcon, type ProjectSummary} from '../model/projects';
 import type {Computer} from '../model/computers';
 import type {TaskState} from '../model/taskStatus';
 
@@ -204,7 +204,6 @@ export function NewBotForm({language, computers, top, onCancel, onCreate, initia
     const trimmed = cwd.trim();
     if (!trimmed) return;
     if (paths.includes(trimmed)) { setCwd(''); return; }
-    if (paths.length >= MAX_PATHS) return;
     setPaths(prev => [...prev, trimmed]);
     setCwd('');
   };
@@ -216,7 +215,7 @@ export function NewBotForm({language, computers, top, onCancel, onCreate, initia
     setBusy(true);
     setProblem('');
     const pending = cwd.trim();
-    const finalPaths = pending && !paths.includes(pending) && paths.length < MAX_PATHS ? [...paths, pending] : paths;
+    const finalPaths = pending && !paths.includes(pending) ? [...paths, pending] : paths;
     try {
       await onCreate({name: name.trim(), icon, ...(persona.trim() ? {systemPrompt: persona.trim()} : {}),
         ...(node ? {defaultNodeId: node} : {}),
@@ -296,10 +295,10 @@ export function NewBotForm({language, computers, top, onCancel, onCreate, initia
                 returnKeyType="done" onSubmitEditing={addPath}
                 style={[chatType.bodyMd(), styles.primary, styles.input, styles.mono, styles.grow]}/>
               <Pressable testID="bot-path-add" accessibilityRole="button"
-                disabled={!cwd.trim() || paths.length >= MAX_PATHS} onPress={addPath}
+                disabled={!cwd.trim()} onPress={addPath}
                 style={({pressed}) => [
                   styles.pathAddButton,
-                  (!cwd.trim() || paths.length >= MAX_PATHS) && styles.disabled,
+                  !cwd.trim() && styles.disabled,
                   pressed && styles.pressedOpacity,
                 ]}>
                 <Text style={[chatType.bodySmMedium(zh), styles.primary]}>{`+ ${t.pathAdd}`}</Text>
