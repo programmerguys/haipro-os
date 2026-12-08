@@ -24,9 +24,12 @@ import org.json.JSONObject;
  * atomically replaced by {@link HaiproStateFile}. Operations ({@code projects/<op>}, the Agent gateway's owner-only
  * {@code projects} action and the root-scoped open-access {@code projects/*} calls):
  * <ul>
- *   <li>{@code list} → {@code {ok, projects: ProjectSummary[]}}, each with its live {@code runningTaskCount};
+ *   <li>{@code list} → {@code {ok, projects: ProjectSummary[]}}, each with its live {@code runningTaskCount} and its real
+ *       {@code lastActivityAtMs}; active projects first, then pinned before the rest, then the most recently active (see
+ *       {@link #LIST_ORDER});
  *   <li>{@code create} → {@code {ok, project}}: a new conversation is opened for it first ({@link Conversations});
- *   <li>{@code update} → {@code {ok, project}}: optional fields take {@code null} to clear them;
+ *   <li>{@code update} → {@code {ok, project}}: optional fields take {@code null} to clear them; {@code pinned} (boolean)
+ *       pins or unpins the project (absent: unchanged, so older clients keep the pin as it is);
  *   <li>{@code delete} → {@code {ok, id}}: the record goes; its conversation stays (the owner's words), and its
  *       delegated runs fall back to waking Single Chat;
  *   <li>{@code tasks} → {@code {ok, tasks: ProjectTaskSummary[]}}: the project's running and recent work, newest first:
@@ -52,6 +55,13 @@ import org.json.JSONObject;
  * (see {@link #trigger}). {@link BotEventTriggerRouter} matches events against them and keeps its bookkeeping (the
  * buffered events awaiting the end of quiet hours, cooldowns, the awaited reply) under the record's internal
  * {@code triggerState}; a summary shows only how many events are buffered ({@code bufferedEventCount}).
+ *
+ * <p><b>Pin and activity</b>: a record may carry {@code pinned} (false when absent) and {@code pinnedAtMs} (when it was
+ * pinned; 0 when not pinned). Pinning an already pinned project keeps its first {@code pinnedAtMs}. A pin-only update is
+ * list bookkeeping, like the heartbeat's: it never bumps {@code updatedAtMs}. {@code updatedAtMs} keeps meaning "the record
+ * changed" (an edit, a delegated result); what the owner sees as "last active" is {@code lastActivityAtMs}, computed on
+ * every read as the newest of the Bot's own conversation (its last message or turn), its delegated runs, {@code updatedAtMs}
+ * and {@code createdAtMs}, because chatting with a Bot never writes the record.
  */
 final class ProjectSupervisorStore {
     static final int VERSION = 1;
@@ -85,7 +95,7 @@ final class ProjectSupervisorStore {
             "projects/list", Set.of(),
             "projects/create", Set.of("name", "icon", "defaultNodeId", "defaultCwd", "paths", "defaultProvider", "defaultModel", "systemPrompt", "triggers"),
             "projects/update", Set.of("id", "name", "icon", "defaultNodeId", "defaultCwd", "paths", "defaultProvider", "defaultModel", "systemPrompt", "archived",
-                    "pulse", "triggers"),
+                    "pulse", "triggers", "pinned"),
             "projects/delete", Set.of("id"),
             "projects/tasks", Set.of("projectId", "limit"),
             "projects/overview", Set.of());
@@ -103,6 +113,8 @@ final class ProjectSupervisorStore {
         List<JSONObject> tasks(String projectId, Set<String> liveProjects, int limit) throws Exception;
         /** Open runs per project ID ("" for untagged). */
         Map<String, Integer> running() throws Exception;
+        /** The newest moment any run of each project was created, heard from or closed (Unix ms; untagged runs left out). */
+        default Map<String, Long> latestActivity() throws Exception { return Map.of(); }
     }
 
     /** One conversation's turns as {@code local_task} rows (production: {@link SessionDirectory#localTasks}). */
@@ -200,26 +212,40 @@ final class ProjectSupervisorStore {
         return out;
     }
 
-    /** Active projects first, then most recently updated; each with its open work counted. */
+    /**
+     * The list's order over summaries: active before archived; pinned before the rest; within each group the most recently
+     * active first ({@code lastActivityAtMs}); ties broken by the newer pin, the newer edit, the newer record, then the ID,
+     * so the order is total and stable across reads.
+     */
+    static final Comparator<JSONObject> LIST_ORDER = Comparator.<JSONObject>comparingInt(r -> r.optBoolean("archived") ? 1 : 0)
+            .thenComparingInt(r -> r.optBoolean("pinned") ? 0 : 1)
+            .thenComparing(Comparator.<JSONObject>comparingLong(r -> r.optLong("lastActivityAtMs")).reversed())
+            .thenComparing(Comparator.<JSONObject>comparingLong(r -> r.optLong("pinnedAtMs")).reversed())
+            .thenComparing(Comparator.<JSONObject>comparingLong(r -> r.optLong("updatedAtMs")).reversed())
+            .thenComparing(Comparator.<JSONObject>comparingLong(r -> r.optLong("createdAtMs")).reversed())
+            .thenComparing(r -> r.optString("id"));
+
+    /** Every project in {@link #LIST_ORDER}, each with its open work counted and its real last activity. */
     JSONArray list() throws Exception {
         List<JSONObject> rows = rows();  // Read without the lock held: the task sources take their own.
         Map<String, Integer> remote = new HashMap<>();
+        Map<String, Long> delegated = new HashMap<>();
         RemoteTasks remoteSource = remoteTasks;
         if (remoteSource != null) {
             try { remote = remoteSource.running(); }
             catch (Exception unavailable) { System.err.println("HaiPro projects: delegated runs unavailable: " + unavailable.getMessage()); }
+            try { delegated = remoteSource.latestActivity(); }
+            catch (Exception unavailable) { /* Activity falls back to the conversation and the record itself. */ }
         }
-        rows.sort(Comparator.<JSONObject>comparingInt(r -> r.optBoolean("archived") ? 1 : 0)
-                .thenComparing(Comparator.<JSONObject>comparingLong(r -> r.optLong("updatedAtMs")).reversed())
-                .thenComparing(r -> r.optString("id")));
-        JSONArray out = new JSONArray();
+        List<JSONObject> summaries = new ArrayList<>();
         for (JSONObject row : rows) {
-            String conversationId = row.optString("conversationId");
-            int remoteRunning = remote.getOrDefault(row.getString("id"), 0);
+            String id = row.getString("id"), conversationId = row.optString("conversationId");
+            int remoteRunning = remote.getOrDefault(id, 0);
             int running = remoteRunning + localRunning(conversationId);
-            out.put(summary(row, running, remoteRunning, conversationSummary(conversationId)));
+            summaries.add(summary(row, running, remoteRunning, conversationSummary(conversationId), delegated.getOrDefault(id, 0L)));
         }
-        return out;
+        summaries.sort(LIST_ORDER);
+        return new JSONArray(summaries);
     }
 
     /** Latest message preview and live activity for {@code conversationId}, or null when unknown. */
@@ -247,6 +273,21 @@ final class ProjectSupervisorStore {
     }
 
     static JSONObject summary(JSONObject row, int runningTaskCount, int remoteRunningCount, JSONObject conversation) throws Exception {
+        return summary(row, runningTaskCount, remoteRunningCount, conversation, 0);
+    }
+
+    /**
+     * The newest moment the project saw any activity (Unix ms): its conversation's last message or turn, its delegated runs'
+     * latest moment, its record's last edit, or its creation, whichever is newest.
+     */
+    static long lastActivity(JSONObject row, JSONObject conversation, long delegatedAtMs) {
+        long at = Math.max(Math.max(row.optLong("updatedAtMs"), row.optLong("createdAtMs")), Math.max(0, delegatedAtMs));
+        if (conversation != null) at = Math.max(at, Math.max(conversation.optLong("lastActivityAt"), conversation.optLong("lastMessageAt")));
+        return at;
+    }
+
+    static JSONObject summary(JSONObject row, int runningTaskCount, int remoteRunningCount, JSONObject conversation, long delegatedAtMs)
+            throws Exception {
         JSONObject out = new JSONObject().put("id", row.getString("id")).put("name", row.getString("name"))
                 .put("icon", row.optString("icon", DEFAULT_ICON)).put("conversationId", row.getString("conversationId"));
         for (String key : OPTIONAL) if (!row.optString(key).isEmpty()) out.put(key, row.getString(key));
@@ -275,6 +316,9 @@ final class ProjectSupervisorStore {
         JSONObject triggerState = row.optJSONObject("triggerState");
         JSONArray buffered = triggerState == null ? null : triggerState.optJSONArray("bufferedEvents");
         out.put("bufferedEventCount", buffered == null ? 0 : buffered.length());
+        boolean pinned = row.optBoolean("pinned");
+        out.put("pinned", pinned).put("pinnedAtMs", pinned ? Math.max(0, row.optLong("pinnedAtMs")) : 0L);
+        out.put("lastActivityAtMs", lastActivity(row, conversation, delegatedAtMs));
         return out.put("createdAtMs", row.optLong("createdAtMs")).put("updatedAtMs", row.optLong("updatedAtMs"));
     }
 
@@ -292,13 +336,16 @@ final class ProjectSupervisorStore {
 
     private JSONObject summaryOf(JSONObject row) throws Exception {
         int remoteRunning = 0;
+        long delegatedAt = 0;
         RemoteTasks source = remoteTasks;
         if (source != null) {
             try { remoteRunning = source.running().getOrDefault(row.getString("id"), 0); }
             catch (Exception unavailable) { /* Counted as none: the record itself is what was asked for. */ }
+            try { delegatedAt = source.latestActivity().getOrDefault(row.getString("id"), 0L); }
+            catch (Exception unavailable) { /* Activity falls back to the conversation and the record itself. */ }
         }
         String conversationId = row.optString("conversationId");
-        return summary(row, remoteRunning + localRunning(conversationId), remoteRunning, conversationSummary(conversationId));
+        return summary(row, remoteRunning + localRunning(conversationId), remoteRunning, conversationSummary(conversationId), delegatedAt);
     }
 
     /** A project's stored triggers (a copy; empty when none). */
@@ -345,7 +392,7 @@ final class ProjectSupervisorStore {
             JSONObject projects = next.getJSONObject("projects");
             if (projects.length() >= MAX_PROJECTS) throw new IllegalStateException("PROJECT_LIMIT_REACHED");
             JSONObject row = new JSONObject().put("id", id).put("name", name).put("icon", icon).put("conversationId", conversationId)
-                    .put("archived", false).put("createdAtMs", now).put("updatedAtMs", now);
+                    .put("archived", false).put("pinned", false).put("pinnedAtMs", 0L).put("createdAtMs", now).put("updatedAtMs", now);
             for (String key : OPTIONAL) if (defaults.has(key)) row.put(key, defaults.getString(key));
             if (parsedPaths.length() > 0) row.put("paths", parsedPaths);
             if (triggers.length() > 0) row.put("triggers", triggers);
@@ -398,6 +445,19 @@ final class ProjectSupervisorStore {
             archived = flag;
         }
         Boolean archive = archived;
+        Boolean pinned = null;
+        if (spec.has("pinned")) {
+            if (!(spec.opt("pinned") instanceof Boolean flag)) throw new IllegalArgumentException("PROJECT_FIELD_INVALID");
+            pinned = flag;
+        }
+        Boolean pin = pinned;
+        // A pin-only update is list bookkeeping: it never makes the project look freshly edited (or active).
+        boolean edits = false;
+        for (Iterator<String> it = spec.keys(); it.hasNext(); ) {
+            String key = it.next();
+            if (!"id".equals(key) && !"pinned".equals(key)) edits = true;
+        }
+        boolean touches = edits || pin == null;
         boolean pulseReset = spec.has("pulse") && spec.isNull("pulse");
         JSONObject pulsePatch = spec.has("pulse") && !pulseReset ? pulsePatch(spec.opt("pulse")) : null;
         JSONArray triggers = spec.has("triggers") ? triggers(spec.opt("triggers")) : null;
@@ -425,6 +485,10 @@ final class ProjectSupervisorStore {
                 row.remove("paths");
             }
             if (archive != null) row.put("archived", archive.booleanValue());
+            if (pin != null) {
+                if (!pin) row.put("pinned", false).put("pinnedAtMs", 0L);
+                else if (!row.optBoolean("pinned") || row.optLong("pinnedAtMs") <= 0) row.put("pinned", true).put("pinnedAtMs", now);
+            }
             if (pulseReset || pulsePatch != null) {
                 boolean wasOn = pulse(row).getBoolean("enabled");
                 JSONObject config = pulseReset ? new JSONObject() : row.optJSONObject("pulse");
@@ -446,7 +510,7 @@ final class ProjectSupervisorStore {
                 if (triggers.length() == 0) row.remove("triggers"); else row.put("triggers", triggers);
                 pruneBuffered(row);
             }
-            row.put("updatedAtMs", Math.max(now, row.optLong("updatedAtMs")));
+            if (touches) row.put("updatedAtMs", Math.max(now, row.optLong("updatedAtMs")));
             return new JSONObject(row.toString());
         });
         Conversations factory = conversations;
@@ -594,7 +658,8 @@ final class ProjectSupervisorStore {
             running += count;
             JSONObject row = new JSONObject().put("id", summary.getString("id")).put("name", summary.getString("name"))
                     .put("icon", summary.getString("icon")).put("conversationId", summary.getString("conversationId"))
-                    .put("runningTaskCount", count).put("pulse", pulse).put("updatedAtMs", summary.optLong("updatedAtMs"));
+                    .put("runningTaskCount", count).put("pulse", pulse).put("pinned", summary.optBoolean("pinned"))
+                    .put("lastActivityAtMs", summary.optLong("lastActivityAtMs")).put("updatedAtMs", summary.optLong("updatedAtMs"));
             String latest = summary.optString("latestSummary");
             if (!latest.isEmpty()) row.put("latestSummary", latest);
             rows.put(row);

@@ -118,7 +118,8 @@ internal class AgentGatewayProtocol private constructor() {
         /**
          * v2.0 Projects / Supervisors (`haipro` control `projects/<op>`): the owner's project list with each project's
          * isolated conversation and live running count (`list`), creating, editing (`null` clears an optional default)
-         * and removing one (`create`, `update`, `delete`), and one project's running and recent work (`tasks`;
+         * and removing one (`create`, `update`, `delete`; `update` takes `pinned` to pin or unpin it, absent keeps the pin),
+         * and one project's running and recent work (`tasks`;
          * `projectId` absent or null reads Single Chat's). The request is flat: `{op, ...fields}`; every answer carries
          * `ok: true` (failures are the envelope's `code`). The gateway action is owner-only (`AgentGatewayProvider`).
          */
@@ -126,7 +127,8 @@ internal class AgentGatewayProtocol private constructor() {
         private val PROJECT_FIELDS: Map<String, Set<String>> = mapOf(
             "list" to setOf(),
             "create" to setOf("name", "icon", "defaultNodeId", "defaultCwd", "paths", "defaultProvider", "defaultModel", "systemPrompt"),
-            "update" to setOf("id", "name", "icon", "defaultNodeId", "defaultCwd", "paths", "defaultProvider", "defaultModel", "systemPrompt", "archived"),
+            "update" to setOf("id", "name", "icon", "defaultNodeId", "defaultCwd", "paths", "defaultProvider", "defaultModel", "systemPrompt", "archived",
+                "pinned"),
             "delete" to setOf("id"),
             "tasks" to setOf("projectId", "limit"))
         /** Project fields `update` may clear with `null` (`tasks` takes `projectId: null` for Single Chat). */
@@ -153,6 +155,7 @@ internal class AgentGatewayProtocol private constructor() {
                 val value = input.opt(key)
                 when (key) {
                     "archived" -> if (value !is Boolean) throw IOException("INVALID_archived")
+                    "pinned" -> if (value !is Boolean) throw IOException("INVALID_pinned")
                     "limit" -> {
                         val number = value as? Number ?: throw IOException("INVALID_limit")
                         if (number.toDouble() != number.toLong().toDouble() || number.toLong() < 1 || number.toLong() > 100) throw IOException("INVALID_limit")

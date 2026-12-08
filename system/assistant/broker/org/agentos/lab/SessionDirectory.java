@@ -577,7 +577,8 @@ final class SessionDirectory {
 
     /**
      * v2.0 Projects sidebar summary for one local conversation: its newest plain-text message ({@code lastMessagePreview},
-     * {@code lastMessageAt}) and, while its latest turn is running or queued, what it is doing right now
+     * {@code lastMessageAt}), its newest activity of any kind ({@code lastActivityAt}: that message or its latest turn's last
+     * moment, whichever is newer) and, while its latest turn is running or queued, what it is doing right now
      * ({@code activeActivity} and optional {@code activeStatusText}). Returns null when the view is missing.
      */
     JSONObject conversationSummary(String sessionId) throws Exception {
@@ -592,7 +593,7 @@ final class SessionDirectory {
             if (body.isEmpty() || FEED_ENVELOPE.matcher(body).find()) continue;
             out.put("lastMessagePreview", clip(body, 160).text);
             long at = message.optLong("at");
-            if (at > 0) out.put("lastMessageAt", at);
+            if (at > 0) out.put("lastMessageAt", at).put("lastActivityAt", at);
             break;
         }
         JSONArray turns = view.optJSONArray("turns");
@@ -602,6 +603,8 @@ final class SessionDirectory {
                 long turnAt = Math.max(millis(latest.opt("completedAt")), Math.max(millis(latest.opt("updatedAt")),
                         Math.max(millis(latest.opt("startedAt")), millis(latest.opt("createdAt")))));
                 if (turnAt > out.optLong("lastMessageAt") && out.has("lastMessagePreview")) out.put("lastMessageAt", turnAt);
+                // Any turn counts as activity, even one with no plain-text message yet (a Bot still at work on its first reply).
+                if (turnAt > out.optLong("lastActivityAt")) out.put("lastActivityAt", turnAt);
                 String status = latest.optString("status");
                 if ("inProgress".equals(status) || "queued".equals(status)) {
                     String activity = "thinking";

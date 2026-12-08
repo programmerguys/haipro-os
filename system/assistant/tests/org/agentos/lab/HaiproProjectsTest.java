@@ -37,6 +37,8 @@ public final class HaiproProjectsTest {
         routing();
         contextInjection();
         conversationSummaryFields();
+        pinAndActivity();
+        listOrderTieBreaks();
         System.out.println("HaiproProjectsTest: " + checks + " checks passed");
     }
 
@@ -94,7 +96,8 @@ public final class HaiproProjectsTest {
                 && full.getString("systemPrompt").equals("Work on the iOS app only.") && !full.getString("conversationId").equals(minimal.getString("conversationId")),
                 "create: every default kept (provider normalized), and a second, separate conversation");
         Set<String> summaryKeys = Set.of("id", "name", "icon", "conversationId", "defaultNodeId", "defaultCwd", "paths", "defaultProvider", "defaultModel",
-                "systemPrompt", "archived", "runningTaskCount", "latestSummary", "pulse", "triggers", "bufferedEventCount", "createdAtMs", "updatedAtMs");
+                "systemPrompt", "archived", "runningTaskCount", "latestSummary", "pulse", "triggers", "bufferedEventCount", "pinned", "pinnedAtMs",
+                "lastActivityAtMs", "createdAtMs", "updatedAtMs");
         check(summaryKeys.containsAll(full.keySet()), "ProjectSummary carries only the contract's fields: " + full.keySet());
         check(full.getJSONArray("paths").length() == 1 && full.getJSONArray("paths").getString(0).equals("/srv/work/renma"),
                 "create with defaultCwd only auto-populates paths[0]: " + full);
@@ -522,5 +525,132 @@ public final class HaiproProjectsTest {
         check(listedIdle.getInt("runningTaskCount") == 0 && !listedIdle.has("activeActivity")
                 && "已经打包完成，等你确认发布。".equals(listedIdle.optString("lastMessagePreview"))
                 && listedIdle.optLong("lastMessageAt") > 0, "idle bot carries lastMessagePreview and no activeActivity: " + listedIdle);
+    }
+
+    /**
+     * Pin and real activity: {@code pinned}/{@code pinnedAtMs} persist through {@code projects/update} (absent keeps them);
+     * a pin-only update never bumps {@code updatedAtMs}; {@code lastActivityAtMs} follows the Bot's conversation and its
+     * delegated runs although neither writes the record; the list puts pinned Bots first and orders each group by activity.
+     */
+    static void pinAndActivity() throws Exception {
+        File dir = Files.createTempDirectory("haipro-proj-pin").toFile();
+        long t0 = 1_800_000_000_000L;
+        long[] now = {t0};
+        ProjectSupervisorStore store = new ProjectSupervisorStore(new HaiproStateFile(dir, "supervisors", ProjectSupervisorStore.VERSION), () -> now[0]);
+        int[] opened = {0};
+        store.conversations = title -> String.format("bbbbbbbb-0000-4000-8000-%012d", ++opened[0]);
+        store.mainThread = () -> MAIN;
+        Map<String, JSONObject> conversations = new HashMap<>();
+        store.conversationSummaries = conversations::get;
+        Map<String, Long> delegated = new HashMap<>();
+        boolean[] remoteDown = {false};
+        store.remoteTasks = new ProjectSupervisorStore.RemoteTasks() {
+            @Override public List<JSONObject> tasks(String projectId, Set<String> live, int limit) { return new ArrayList<>(); }
+            @Override public Map<String, Integer> running() { return new HashMap<>(); }
+            @Override public Map<String, Long> latestActivity() {
+                if (remoteDown[0]) throw new IllegalStateException("DELEGATES_UNAVAILABLE");
+                return delegated;
+            }
+        };
+        JSONObject a = store.create(new JSONObject().put("name", "Alpha"));
+        now[0] += 1000;
+        JSONObject b = store.create(new JSONObject().put("name", "Beta"));
+        now[0] += 1000;
+        JSONObject c = store.create(new JSONObject().put("name", "Gamma"));
+        String A = a.getString("id"), B = b.getString("id"), C = c.getString("id");
+        check(!c.getBoolean("pinned") && c.getLong("pinnedAtMs") == 0 && c.getLong("lastActivityAtMs") == c.getLong("createdAtMs"),
+                "a new project is unpinned and last active when it was made: " + c);
+        JSONObject stored = new JSONObject(Files.readString(new File(dir, "supervisors.json").toPath())).getJSONObject("projects").getJSONObject(C);
+        check(stored.has("pinned") && !stored.getBoolean("pinned") && stored.getLong("pinnedAtMs") == 0, "create persists pinned=false, pinnedAtMs=0: " + stored);
+        check(ids(store.list()).equals(List.of(C, B, A)), "no activity yet: newest first: " + ids(store.list()));
+
+        // ---- Chatting with Alpha moves it up without writing its record.
+        conversations.put(a.getString("conversationId"), new JSONObject().put("lastMessageAt", t0 + 9_000).put("lastActivityAt", t0 + 10_000));
+        JSONArray listed = store.list();
+        check(ids(listed).equals(List.of(A, C, B)), "conversation activity reorders the list: " + ids(listed));
+        check(listed.getJSONObject(0).getLong("lastActivityAtMs") == t0 + 10_000 && listed.getJSONObject(0).getLong("updatedAtMs") == t0,
+                "lastActivityAtMs is the conversation's newest moment; updatedAtMs stays the record's: " + listed.getJSONObject(0));
+        // ---- A delegated run of Beta's moves it above.
+        delegated.put(B, t0 + 20_000);
+        check(ids(store.list()).equals(List.of(B, A, C)), "delegated activity reorders the list: " + ids(store.list()));
+        remoteDown[0] = true;
+        check(ids(store.list()).equals(List.of(A, C, B)), "delegated activity unavailable: the rest still orders the list");
+        remoteDown[0] = false;
+
+        // ---- Pin Gamma: it goes first although it is the least active; a pin-only update is not an edit.
+        rejects("PROJECT_FIELD_INVALID", () -> store.control("projects/update", new JSONObject().put("id", C).put("pinned", "yes")));
+        rejects("PROJECT_FIELD_INVALID", () -> store.control("projects/update", new JSONObject().put("id", C).put("pinned", JSONObject.NULL)));
+        now[0] = t0 + 30_000;
+        JSONObject pinned = store.control("projects/update", new JSONObject().put("id", C).put("pinned", true)).getJSONObject("project");
+        check(pinned.getBoolean("pinned") && pinned.getLong("pinnedAtMs") == t0 + 30_000 && pinned.getLong("updatedAtMs") == c.getLong("updatedAtMs")
+                && pinned.getLong("lastActivityAtMs") == c.getLong("createdAtMs"), "pin: pinnedAtMs is now, updatedAtMs and activity untouched: " + pinned);
+        check(ids(store.list()).equals(List.of(C, B, A)), "the pinned project leads the list: " + ids(store.list()));
+        now[0] = t0 + 40_000;
+        JSONObject again = store.control("projects/update", new JSONObject().put("id", C).put("pinned", true)).getJSONObject("project");
+        check(again.getLong("pinnedAtMs") == t0 + 30_000, "pinning a pinned project keeps its first pinnedAtMs: " + again);
+        JSONObject reopened = new ProjectSupervisorStore(new HaiproStateFile(dir, "supervisors", ProjectSupervisorStore.VERSION), () -> now[0]).get(C);
+        check(reopened.getBoolean("pinned") && reopened.getLong("pinnedAtMs") == t0 + 30_000, "the pin is persisted: " + reopened);
+
+        // ---- Two pinned: activity orders the pinned group too; the rest follow by activity.
+        store.control("projects/update", new JSONObject().put("id", A).put("pinned", true));
+        check(ids(store.list()).equals(List.of(A, C, B)), "pinned group by activity, then the rest: " + ids(store.list()));
+
+        // ---- An older client's update (no pinned field) keeps the pin.
+        now[0] = t0 + 50_000;
+        JSONObject renamed = store.control("projects/update", new JSONObject().put("id", C).put("name", "Gamma 2")).getJSONObject("project");
+        check(renamed.getBoolean("pinned") && renamed.getLong("pinnedAtMs") == t0 + 30_000 && renamed.getLong("updatedAtMs") == t0 + 50_000,
+                "an update without pinned keeps the pin and still counts as an edit: " + renamed);
+        check(ids(store.list()).equals(List.of(C, A, B)), "the edit is activity too: " + ids(store.list()));
+
+        // ---- Unpin clears pinnedAtMs to 0; an archived project goes last even when pinned.
+        JSONObject unpinned = store.control("projects/update", new JSONObject().put("id", C).put("pinned", false)).getJSONObject("project");
+        check(!unpinned.getBoolean("pinned") && unpinned.getLong("pinnedAtMs") == 0 && unpinned.getLong("updatedAtMs") == t0 + 50_000,
+                "unpin: pinned=false, pinnedAtMs=0, updatedAtMs untouched: " + unpinned);
+        check(ids(store.list()).equals(List.of(A, C, B)), "unpinned goes back among the rest by activity: " + ids(store.list()));
+        store.control("projects/update", new JSONObject().put("id", A).put("archived", true));
+        check(ids(store.list()).equals(List.of(C, B, A)), "archived last even when pinned: " + ids(store.list()));
+
+        // ---- overview: the active projects in list order, each with pinned and lastActivityAtMs.
+        store.control("projects/update", new JSONObject().put("id", A).put("archived", false));
+        store.control("projects/update", new JSONObject().put("id", B).put("pinned", true));
+        JSONObject overview = store.control("projects/overview", new JSONObject());
+        JSONArray rows = overview.getJSONArray("projects");
+        // Unarchiving Alpha was an edit (activity t0+50s); Beta's last activity is its delegated run (t0+20s).
+        check(ids(rows).equals(List.of(A, B, C)) && ids(rows).equals(ids(store.list())) && rows.getJSONObject(1).getBoolean("pinned")
+                && rows.getJSONObject(1).getLong("lastActivityAtMs") == t0 + 20_000 && rows.getJSONObject(1).has("updatedAtMs")
+                && !rows.getJSONObject(2).getBoolean("pinned"),
+                "overview follows the list, with pinned and lastActivityAtMs: " + rows);
+
+        // ---- The session projection: a turn still without a plain-text message is activity too.
+        File views = new File(dir, "views");
+        views.mkdirs();
+        SessionDirectory sessions = new SessionDirectory(views, null);
+        String quiet = "bbbbbbbb-0000-4000-8000-0000000000aa";
+        Files.writeString(new File(views, quiet + ".json").toPath(), new JSONObject().put("turns", new JSONArray()
+                .put(new JSONObject().put("id", "t1").put("status", "inProgress").put("startedAt", t0 + 60_000).put("items", new JSONArray()))).toString());
+        JSONObject summary = sessions.conversationSummary(quiet);
+        check(summary != null && summary.optLong("lastActivityAt") == t0 + 60_000 && !summary.has("lastMessageAt"),
+                "a turn with no message yet sets lastActivityAt only: " + summary);
+    }
+
+    /** {@link ProjectSupervisorStore#LIST_ORDER}'s tie-breaks: newer pin, newer edit, newer record, then the ID. */
+    static void listOrderTieBreaks() throws Exception {
+        java.util.function.Function<String, JSONObject> row = id -> {
+            try { return new JSONObject().put("id", id).put("archived", false).put("pinned", true).put("lastActivityAtMs", 100L); }
+            catch (Exception e) { throw new IllegalStateException(e); }
+        };
+        List<JSONObject> rows = new ArrayList<>(List.of(
+                row.apply("p_e"), row.apply("p_d").put("createdAtMs", 9L), row.apply("p_c").put("updatedAtMs", 9L),
+                row.apply("p_b").put("pinnedAtMs", 9L), row.apply("p_a").put("pinned", false).put("lastActivityAtMs", 999L), row.apply("p_f")));
+        rows.sort(ProjectSupervisorStore.LIST_ORDER);
+        List<String> order = new ArrayList<>();
+        for (JSONObject r : rows) order.add(r.getString("id"));
+        check(order.equals(List.of("p_b", "p_c", "p_d", "p_e", "p_f", "p_a")), "ties: pinnedAtMs, updatedAtMs, createdAtMs, id; unpinned after pinned: " + order);
+    }
+
+    static List<String> ids(JSONArray rows) throws Exception {
+        List<String> out = new ArrayList<>();
+        for (int i = 0; i < rows.length(); i++) out.add(rows.getJSONObject(i).getString("id"));
+        return out;
     }
 }

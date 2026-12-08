@@ -287,6 +287,10 @@ final class HaiproControl {
                 RemoteDelegateManager manager = delegates;
                 return manager == null ? new java.util.HashMap<>() : manager.runningByProject();
             }
+            @Override public java.util.Map<String, Long> latestActivity() throws Exception {
+                RemoteDelegateManager manager = delegates;
+                return manager == null ? new java.util.HashMap<>() : manager.latestActivityByProject();
+            }
         };
         store.localTasks = (conversationId, limit) -> {
             SessionDirectory directory = sessions;

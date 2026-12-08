@@ -246,6 +246,12 @@ public final class AgentGatewayProtocolTest {
         rejectsWithCode("INVALID_defaultCwd", () -> AgentGatewayProtocol.request("projects", new JSONObject().put("op", "create").put("name", "A")
                 .put("defaultCwd", JSONObject.NULL).toString()));
         rejectsWithCode("INVALID_archived", () -> AgentGatewayProtocol.request("projects", new JSONObject().put("op", "update").put("id", pid).put("archived", "true").toString()));
+        JSONObject projectPin = AgentGatewayProtocol.projectExchange(new JSONObject().put("op", "update").put("id", pid).put("pinned", true));
+        check(projectPin.getString("action").equals("projects/update") && projectPin.getBoolean("pinned") && !projectPin.has("archived"));
+        check(!AgentGatewayProtocol.projectExchange(new JSONObject().put("op", "update").put("id", pid).put("pinned", false)).getBoolean("pinned"));
+        rejectsWithCode("INVALID_pinned", () -> AgentGatewayProtocol.request("projects", new JSONObject().put("op", "update").put("id", pid).put("pinned", "true").toString()));
+        rejectsWithCode("INVALID_pinned", () -> AgentGatewayProtocol.request("projects", new JSONObject().put("op", "update").put("id", pid).put("pinned", JSONObject.NULL).toString()));
+        rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request("projects", new JSONObject().put("op", "create").put("name", "A").put("pinned", true).toString()));
         for (Object limit : new Object[]{0, 101, 1.5, "10"})
             rejectsWithCode("INVALID_limit", () -> AgentGatewayProtocol.request("projects", new JSONObject().put("op", "tasks").put("limit", limit).toString()));
         for (Object id : new Object[]{"proj_xyz", "dg_0123456789abcdef", 12, JSONObject.NULL})
