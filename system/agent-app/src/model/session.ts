@@ -5,6 +5,7 @@ import {parseMainReply} from './genuiCompose.ts';
 import {menuAppReply} from './menuAppReply.ts';
 
 import {mcpPresentation, mcpTool} from './mcpTools.ts';
+import {parseBotTriggerWake} from './botTriggerWake.ts';
 import {parseWakeFrame, type WakeFrame} from './proactiveEvents.ts';
 
 export type Json = Record<string, unknown>;
@@ -279,8 +280,9 @@ function userContent(item: Json): {text: string; attachments: string[]; quote?: 
       attachments.push(id ? `image:${id}` : 'image');
     }
   }
-  // The event bus's fixed opening of a wake turn (ProactiveEventContext.wakePrompt) is shown as a marker.
-  const eventWake = text.length === 1 && !attachments.length && !quote ? parseWakeFrame(text[0]) : null;
+  // The event bus's fixed opening of a wake turn (ProactiveEventContext.wakePrompt), and a Bot trigger's wake
+  // turn (BotEventTriggerRouter), are shown as a marker.
+  const eventWake = text.length === 1 && !attachments.length && !quote ? parseWakeFrame(text[0]) ?? parseBotTriggerWake(text[0]) : null;
   if (eventWake) return {text: '', attachments, eventWake};
   return {text: text.join('\n'), attachments, ...(quote ? {quote} : {})};
 }
