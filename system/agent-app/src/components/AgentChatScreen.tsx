@@ -59,7 +59,7 @@ import {MessageTimeSeparator, TimeRevealProvider, TimeRevealRow, useTimeReveal} 
 import {rowTimes, timeSeparators} from '../chat/chatTimestamp';
 import {projectsStore, useProjects, useProjectTasks} from '../hooks/useProjects';
 import {useTaskRun} from '../hooks/useTaskRun';
-import {activeStripTasks, projectConversations, STRIP_LIMIT, stripFromDelegation, stripTasks, type PhoneTask, type ProjectSummary, type StripTask} from '../model/projects';
+import {activeStripTasks, projectConversations, STRIP_LIMIT, stripFromDelegation, stripTasks, type ProjectSummary, type StripTask} from '../model/projects';
 import {pendingSessions} from '../model/externalSessions';
 import {SentImage} from '../chat/SentImage';
 import {ProposalCard} from '../chat/ProposalCard';
@@ -609,7 +609,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     void projectsStore().bindConversation(pendingProject, sessionId);
   }, [pendingProject, sessionId, isMainChat]);
   const projectThreads = useMemo(() => projectConversations(projectsState.projects), [projectsState.projects]);
-  // TAKU's own Tasks are the phone conversations that belong to no project.
+  // The phone's other conversations of no project (followed for the sidebar's badges; they are conversations, not Tasks).
   const stripThreads = useMemo(() => taskThreads.filter(thread => !projectThreads.has(thread.id)), [taskThreads, projectThreads]);
   // TAKU follows the newest Tasks' status while it is on screen; the open sidebar follows TAKU itself, whose Taku Bot
   // it shows (R02: a TAKU turn that ended under the open sidebar kept the working badge until the sidebar was opened again).
@@ -790,8 +790,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   // The Task row belongs to TAKU's own page only. Tasks have no cards in the conversation: one at work
   // (or waiting on the user) is a capsule in the row, a finished one is in the drawer's list.
   const onMainPage = isMainChat && !live.active;
-  // The Tasks of the conversation on screen, in the compact row under the title: TAKU's own (phone Tasks of no project,
-  // the computers' runs, imported conversations, Tasks of no project) or the open project's. No Task, no row.
+  // The Tasks of the conversation on screen, in the compact row under the title: TAKU's own (the computers' runs,
+  // imported conversations, delegated work of no project) or the open project's. No Task, no row.
   const stripClock = useClock(visible, undefined, 60_000);
   // iMessage-style time: a quiet line above the first message, a new day, or a 5-minute gap; each message's own minute
   // shows only while the list is slid left. Both wrap rows from outside, so Message and its parts stay as they are.
@@ -807,13 +807,10 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     const now = stripClock;
     if (!isMainChat) return activeProject && !activeProject.local
       ? stripTasks({project: projectTasks, delegations: remoteTasks.delegations, roster: remoteTasks.roster, restrict: true}, now, 'all') : [];
-    const phone: PhoneTask[] = stripThreads.slice(0, STRIP_TASKS * 3).map(thread => {
-      const status = tasks.board.states[thread.id]?.status ?? (thread.working ? 'inProgress' : undefined);
-      const at = thread.activityAt || (thread.updatedAt < 100_000_000_000 ? thread.updatedAt * 1000 : thread.updatedAt);
-      return {id: thread.id, title: thread.title || thread.preview || ct('newTask'), prompt: thread.preview, ...(status ? {status} : {}), startedAtMs: at, updatedAtMs: at};
-    });
+    // Dispatched work only (model/projects isDispatchedTask): the phone's own conversations, and the turns of the one on
+    // screen, are conversations, not Tasks, so a plain message ("现在怎么样了？") never becomes a capsule.
     const imported = pendingSessions(importedSessions.sessions, remoteTasks.delegations, importedSessions.adoptedHere);
-    return stripTasks({...(projectsState.supported ? {project: projectTasks} : {}), delegations: remoteTasks.delegations, phone, imported,
+    return stripTasks({...(projectsState.supported ? {project: projectTasks} : {}), delegations: remoteTasks.delegations, imported,
       roster: remoteTasks.roster}, now, 'all');
   })();
   // The strip shows open work only (running, queued, waiting on the owner); finished Tasks are in the All Tasks sheet.

@@ -74,7 +74,7 @@ const {TaskRowFrame} = await import('./TaskDevices.tsx');
 const {TopTaskStrip, TaskCapsule} = await import('./TopTaskStrip.tsx');
 const {TaskRunSheet, WorkBlockView, SteerBlockView, PromptBlock} = await import('./TaskRunSheet.tsx');
 const {AllTasksSheet, AllTaskRow, TaskListGlyph} = await import('./AllTasksSheet.tsx');
-const {parseProjectList, stripTasks, activeStripTasks} = await import('../model/projects.ts');
+const {parseProjectList, parseProjectTasks, isDispatchedTask, stripTasks, activeStripTasks} = await import('../model/projects.ts');
 const {parseDelegation} = await import('../model/delegation.ts');
 const {computerRoster} = await import('../model/computers.ts');
 
@@ -299,7 +299,9 @@ const runs = [
   parseDelegation({taskId: 'dg_00000002abcdef', title: 'Audit deps', nodeId: 'macbook-air', nodeLabel: 'MacBook Air', provider: 'codex', model: 'gpt-6.2-sol',
     status: 'completed', startedAtMs: NOW - 900_000, finishedAtMs: NOW - 600_000}),
 ];
-const strip = stripTasks({delegations: runs, phone: [{id: 'p1', title: 'Plan weekend', status: 'inProgress', startedAtMs: NOW - 42_000, updatedAtMs: NOW}],
+// A background run dispatched on this phone (no computer): a delegated Task like the computers' runs, with no device mark.
+const onPhone = (id, title, status, startedAtMs, updatedAtMs) => ({id, kind: 'delegate', title, prompt: title, status, startedAtMs, updatedAtMs});
+const strip = stripTasks({project: [onPhone('p1', 'Plan weekend', 'running', NOW - 42_000, NOW)], delegations: runs,
   roster: computerRoster(runs)}, NOW);
 
 test('the Task strip: one compact capsule per open Task (status mark, device mark for a computer only, short title, time); empty means no row', () => {
@@ -325,10 +327,45 @@ test('the strip shows running, queued and waiting Tasks only; done, failed and s
   const tree = render(TopTaskStrip, {tasks: mixed, language: 'zh', now: NOW, top: 100, onOpen: noop}, true);
   assert.deepEqual([...walk(tree)].filter(n => n.type === TaskCapsule).map(n => n.props.task.id), ['run', 'wait']);
   // A project's queued Task reads as running in the strip.
-  const queued = stripTasks({project: [{id: 'q1', kind: 'local', title: 'Queued', prompt: '', status: 'queued', startedAtMs: NOW - 1000, updatedAtMs: NOW - 1000}]}, NOW);
+  const queued = stripTasks({project: [{id: 'q1', kind: 'delegate', title: 'Queued', prompt: '', status: 'queued', startedAtMs: NOW - 1000, updatedAtMs: NOW - 1000}]}, NOW);
   assert.deepEqual(activeStripTasks(queued).map(task => task.status), ['running']);
   // Only history: nothing drawn, no height.
   assert.equal(render(TopTaskStrip, {tasks: [at('done', 'done'), at('fail', 'failed'), at('stop', 'stopped')], language: 'en', now: NOW, onOpen: noop}, true), null);
+});
+
+test('a Task is dispatched work only: a plain message to TAKU or a Bot never becomes a capsule or an All Tasks row', () => {
+  // 刘海 on the Pixel 9: "现在怎么样了？" sent to TAKU came back as a `• 现在怎么样了? 0s` capsule. The broker lists the
+  // conversation's own turns as `local_task` rows of projects/tasks; they are the conversation, not a Task.
+  const turn = parseProjectTasks({tasks: [{id: 'turn-1', kind: 'local_task', title: '现在怎么样了？', prompt: '现在怎么样了？', status: 'running',
+    startedAtMs: NOW, updatedAtMs: NOW}, {id: 'turn-0', kind: 'local_task', title: 'Hi', prompt: 'Hi', status: 'completed',
+    startedAtMs: NOW - 60_000, updatedAtMs: NOW - 50_000}]});
+  assert.equal(turn.length, 2);
+  assert.ok(turn.every(task => !isDispatchedTask(task)));
+  for (const scope of ['strip', 'all']) {
+    assert.deepEqual(stripTasks({project: turn, roster: []}, NOW, scope), [], `${scope}: a conversation turn alone is no Task`);
+  }
+  assert.equal(render(TopTaskStrip, {tasks: stripTasks({project: turn}, NOW), language: 'zh', now: NOW, onOpen: noop}, true), null,
+    'TAKU answering a message draws no row');
+  // TAKU's page (projectId null) and a Bot's page (restrict) alike: only the dispatched runs come through.
+  const mac = parseDelegation({taskId: 'dg_00000003abcdef', title: 'Run the release', nodeId: 'mac-mini', nodeLabel: 'Mac mini', status: 'queued',
+    startedAtMs: NOW - 5_000});
+  const listed = [...turn, {id: 'dg_00000003abcdef', kind: 'delegate', title: 'Run the release', prompt: 'Run the release', status: 'queued',
+    nodeId: 'mac-mini', startedAtMs: NOW - 5_000, updatedAtMs: NOW - 5_000}, onPhone('dg_00000004abcdef', 'Sort the photos', 'running', NOW - 9_000, NOW)];
+  const roster = computerRoster([mac]);
+  const main = activeStripTasks(stripTasks({project: listed, delegations: [mac], roster}, NOW));
+  const bot = activeStripTasks(stripTasks({project: listed, delegations: [mac], roster, restrict: true}, NOW));
+  assert.deepEqual(main.map(task => [task.id, task.status]), [['dg_00000003abcdef', 'running'], ['dg_00000004abcdef', 'running']],
+    'queued reads as running; newest start first');
+  assert.deepEqual(bot.map(task => task.id), main.map(task => task.id), 'the same Tasks whichever conversation is on screen');
+  assert.equal(main[0].device?.label, 'Mac mini');
+  assert.equal(main[1].device, undefined, 'a run dispatched on this phone has no device mark');
+  // The run finishes: it leaves the strip at once and stays in the All Tasks sheet; the turns never show in either.
+  const done = parseDelegation({...mac, status: 'completed', finishedAtMs: NOW});
+  const finished = [...listed.slice(0, 2), {...listed[2], status: 'completed', updatedAtMs: NOW}, {...listed[3], status: 'cancelled', updatedAtMs: NOW}];
+  assert.deepEqual(activeStripTasks(stripTasks({project: finished, delegations: [done], roster}, NOW)), []);
+  assert.equal(render(TopTaskStrip, {tasks: stripTasks({project: finished, delegations: [done], roster}, NOW), language: 'en', now: NOW, onOpen: noop}, true), null);
+  assert.deepEqual(stripTasks({project: finished, delegations: [done], roster}, NOW, 'all').map(task => [task.id, task.status]),
+    [['dg_00000003abcdef', 'done'], ['dg_00000004abcdef', 'stopped']]);
 });
 
 test('the All Tasks sheet lists every Task newest first (open, done, failed, imported) and a tap opens that Task\'s run', () => {
@@ -336,8 +373,8 @@ test('the All Tasks sheet lists every Task newest first (open, done, failed, imp
     device: {kind: 'desktop', number: 1, label: 'Mac mini'}, startedAtMs: NOW - 50 * 3600_000, endedAtMs: NOW - 50 * 3600_000};
   const failed = {id: 'f1', origin: 'phone', title: 'Book tickets', prompt: '', status: 'failed', startedAtMs: NOW - 20 * 3600_000, endedAtMs: NOW - 19 * 3600_000};
   // 'all' keeps what the strip's six-hour window drops.
-  const all = stripTasks({delegations: runs, phone: [{id: 'p1', title: 'Plan weekend', status: 'inProgress', startedAtMs: NOW - 42_000, updatedAtMs: NOW},
-    {id: 'f1', title: 'Book tickets', status: 'failed', startedAtMs: NOW - 20 * 3600_000, updatedAtMs: NOW - 19 * 3600_000}], roster: computerRoster(runs)}, NOW, 'all');
+  const all = stripTasks({project: [onPhone('p1', 'Plan weekend', 'running', NOW - 42_000, NOW),
+    onPhone('f1', 'Book tickets', 'failed', NOW - 20 * 3600_000, NOW - 19 * 3600_000)], delegations: runs, roster: computerRoster(runs)}, NOW, 'all');
   assert.deepEqual(all.map(task => task.id), ['p1', 'dg_00000001abcdef', 'dg_00000002abcdef', 'f1']);
   const opened = [];
   let closed = 0;

@@ -219,16 +219,6 @@ export interface StripTask {
   session?: ExternalSession;
 }
 
-/** A phone Task as the strip sees it: the listed thread and its live status, if followed. */
-export interface PhoneTask {
-  id: string;
-  title: string;
-  prompt?: string;
-  status?: 'inProgress' | 'needsYou' | 'done' | 'failed';
-  startedAtMs: number;
-  updatedAtMs: number;
-}
-
 /** Recently finished work stays in the strip this long, so a tap can still review it. */
 export const RECENT_MS = 6 * 3600_000;
 export const STRIP_LIMIT = 12;
@@ -238,6 +228,15 @@ const projectStatus = (status: ProjectTaskStatus): StripStatus => status === 'ru
 const delegationStatus = (delegation: Delegation): StripStatus => isOpen(delegation.status) ? 'running'
   : delegation.status === 'failed' ? 'failed' : delegation.status === 'cancelled' ? 'stopped' : 'done';
 export const stripOpen = (task: Pick<StripTask, 'status'>): boolean => task.status === 'running' || task.status === 'needsYou';
+
+/**
+ * The one meaning of "Task" across the app (the top strip and the All Tasks sheet alike): work handed off to run on its
+ * own, a delegated run on a computer (Mac mini, MacBook Air, …) or an adopted outside conversation. A turn of a
+ * conversation is not a Task, however long it runs: the owner's own message to TAKU or to a Bot ("现在怎么样了？") and
+ * the reply it gets belong to that conversation, never to the strip. The broker still lists those turns as
+ * `local_task` rows of `projects/tasks` (its heartbeat reads them as "the conversation is busy"); the app drops them here.
+ */
+export const isDispatchedTask = (task: Pick<ProjectTaskSummary, 'kind'>): boolean => task.kind !== 'local';
 
 const deviceOf = (nodeId: string | undefined, roster: readonly Computer[], label = '') => {
   if (!nodeId) return undefined;
@@ -264,13 +263,6 @@ export function stripFromProjectTask(task: ProjectTaskSummary, roster: readonly 
     ...(task.kind === 'local' ? {threadId: task.id} : {})};
 }
 
-export function stripFromPhone(task: PhoneTask): StripTask {
-  const status: StripStatus = task.status === 'inProgress' ? 'running' : task.status === 'needsYou' ? 'needsYou'
-    : task.status === 'failed' ? 'failed' : 'done';
-  return {id: task.id, origin: 'phone', title: task.title, prompt: task.prompt ?? '', status, startedAtMs: task.startedAtMs,
-    endedAtMs: stripOpen({status}) ? 0 : task.updatedAtMs, threadId: task.id};
-}
-
 export function stripFromImported(session: ExternalSession, roster: readonly Computer[]): StripTask {
   return {id: `imported:${session.key}`, origin: 'imported', title: session.title || session.preview || session.sessionId, prompt: session.preview,
     status: 'done', device: deviceOf(session.nodeId, roster, session.nodeLabel), ...(session.model ? {model: session.model} : {}),
@@ -283,16 +275,16 @@ const activity = (task: StripTask): number => Math.max(task.startedAtMs, task.en
  * The capsules for one conversation: open work first (newest first), then what finished within RECENT_MS, at most
  * STRIP_LIMIT, one per id (a project's own record wins over the same run seen in the delegated list, whose live status
  * then replaces it). TAKU's page passes every source; a project's page its own Tasks with `restrict`. Empty when
- * nothing is open or recent: the strip then takes no room.
+ * nothing is open or recent: the strip then takes no room. Only dispatched work counts ({@link isDispatchedTask}): the
+ * conversations' own turns, and the phone's other conversations, are never Tasks.
  */
-export function stripTasks(sources: {project?: readonly ProjectTaskSummary[]; delegations?: readonly Delegation[]; phone?: readonly PhoneTask[];
+export function stripTasks(sources: {project?: readonly ProjectTaskSummary[]; delegations?: readonly Delegation[];
   imported?: readonly ExternalSession[]; roster?: readonly Computer[];
   /** A project's page: of the delegated runs only those the project lists (their live status replaces the record's). */
   restrict?: boolean}, now: number, scope: 'strip' | 'all' = 'strip'): StripTask[] {
   const roster = sources.roster ?? [];
   const byId = new Map<string, StripTask>();
-  for (const task of sources.project ?? []) byId.set(task.id, stripFromProjectTask(task, roster));
-  const known = new Set(byId.keys());
+  for (const task of sources.project ?? []) if (isDispatchedTask(task)) byId.set(task.id, stripFromProjectTask(task, roster));
   for (const delegation of sources.delegations ?? []) {
     const live = stripFromDelegation(delegation, roster);
     const listed = byId.get(delegation.taskId);
@@ -300,7 +292,6 @@ export function stripTasks(sources: {project?: readonly ProjectTaskSummary[]; de
     byId.set(live.id, listed ? {...listed, status: live.status, endedAtMs: live.endedAtMs, durationMs: live.durationMs ?? listed.durationMs,
       device: listed.device ?? live.device} : live);
   }
-  for (const task of sources.phone ?? []) if (!known.has(task.id)) byId.set(task.id, stripFromPhone(task));
   for (const session of sources.imported ?? []) {
     const task = stripFromImported(session, roster);
     if (!byId.has(task.id)) byId.set(task.id, task);

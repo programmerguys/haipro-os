@@ -76,8 +76,9 @@ export function ProjectShot({language, theme}: {language: SampleLanguage; theme:
     run(5, {title: text.runs[2], status: 'failed'}),
   ];
   const roster = computerRoster(runs);
-  const strip = stripTasks({delegations: runs, phone: [{id: 'local-1', title: text.local, status: 'needsYou', startedAtMs: NOW - 42_000, updatedAtMs: NOW - 42_000}],
-    roster}, NOW);
+  // A background run dispatched on this phone (no computer, so no device mark) waits on the owner beside the computers' runs.
+  const strip = stripTasks({project: [{id: 'dg_local00000001', kind: 'delegate', title: text.local, prompt: text.local, status: 'needsYou',
+    startedAtMs: NOW - 42_000, updatedAtMs: NOW - 42_000}], delegations: runs, roster}, NOW);
   const view: TaskRunView = {prompt: text.prompt, blocks: [
     {kind: 'thinking', id: 'b1', title: text.thinking, detail: text.thinkingDetail, status: 'done'},
     {kind: 'search', id: 'b2', title: text.search, detail: text.searchDetail, status: 'done'},
