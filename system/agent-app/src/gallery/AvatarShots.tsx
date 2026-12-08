@@ -45,7 +45,7 @@ function PairShot({expression, language}: {expression: AvatarExpression; languag
     <View style={styles.pairSidebar}>
       <ChatSidebar language={language} threads={[]} threadId="main" primaryThreadId="main" isMainChat mainState={state} mainMood={mood} mainLine={line}
         insets={{top: 0, bottom: 0}} imeBottom={0}
-        actions={{openThread: noop, openMainChat: noop, newChat: noop, openSettings: noop, openPanels: noop, openPlugins: noop, close: noop}}/>
+        actions={{openThread: noop, openMainChat: noop, newChat: noop, openSettings: noop, openPanels: noop, openPlugins: noop, openScreens: noop, close: noop}}/>
     </View>
   </View>;
 }

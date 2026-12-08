@@ -104,7 +104,7 @@ export function TaskShot({language, theme}: {language: SampleLanguage; theme: 'd
   const sidebar = (testID: string, view?: TaskListView, panel = false) => <View testID={testID} style={styles.sidebar}>
     <ChatSidebar language={language} threads={[{id: 'main', title: 'TAKU', preview: '', updatedAt: NOW}, ...local]} threadId="main" primaryThreadId="main" isMainChat
       remote={{delegations: runs, roster}} imported={{sessions}} initialView={view} initialFilterOpen={panel} insets={{top: 0, bottom: 0}} imeBottom={0}
-      actions={{openThread: noop, openMainChat: noop, newChat: noop, openSettings: noop, openPanels: noop, openPlugins: noop, close: noop, openRemoteTask: noop, openImported: noop}}/>
+      actions={{openThread: noop, openMainChat: noop, newChat: noop, openSettings: noop, openPanels: noop, openPlugins: noop, openScreens: noop, close: noop, openRemoteTask: noop, openImported: noop}}/>
   </View>;
   const imported = sessions[0];
   const transcript = parseTranscript({messages: text.history.map((line, index) => ({seq: index + 1, role: index % 2 ? 'assistant' : 'user', text: line}))});

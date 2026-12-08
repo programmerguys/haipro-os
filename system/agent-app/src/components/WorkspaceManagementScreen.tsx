@@ -4,7 +4,7 @@ import {useLocalSearchParams, useRouter} from 'expo-router';
 import {useLocales} from 'expo-localization';
 import {StatusBar} from 'expo-status-bar';
 import {SafeAreaView} from 'react-native-safe-area-context';
-import {languageFor} from '../i18n';
+import {languageFromLocales} from '../i18n';
 import {workspaceText, type WorkspaceText} from '../i18n/workspaces';
 import {sameWorkspace, workspaceCanPreview, workspaceLease, type ManagedWorkspace, type WorkspaceApps, type WorkspaceCatalog, type WorkspaceLease} from '../model/workspaces';
 import {LIST_REFRESH_MS, LOCAL_TARGET, keepSelection, parseScreenList, showsSwitcher, type ScreenEntry} from '../model/screens';
@@ -57,7 +57,7 @@ function WorkspaceButton({title, onPress, disabled = false, destructive = false,
 
 function WorkspaceManagementScreen({initialLease, invalidLease}: {initialLease: WorkspaceLease | null; invalidLease: boolean}) {
   const router = useRouter();
-  const language = languageFor(useLocales()[0]?.languageTag), t = workspaceText(language);
+  const language = languageFromLocales(useLocales()), t = workspaceText(language);
   const [fonts, fontError] = useTakuFonts();
   const dark = useColorScheme() === 'dark';
   const palette = workspacePalette(dark);
@@ -71,6 +71,7 @@ function WorkspaceManagementScreen({initialLease, invalidLease}: {initialLease: 
   const [blocked, setBlocked] = useState<string[]>([]);
   const [limitOpen, setLimitOpen] = useState(false);
   const [screenList, setScreenList] = useState<ScreenEntry[]>([]);
+  const [screensLoading, setScreensLoading] = useState(false);
   const [target, setTarget] = useState(LOCAL_TARGET);
   const [screenRefresh, setScreenRefresh] = useState(0);
   const [canvasTouched, setCanvasTouched] = useState(false);
@@ -100,15 +101,18 @@ function WorkspaceManagementScreen({initialLease, invalidLease}: {initialLease: 
   // The Unified Screen Hub's screens. A failed read keeps the last list (or none): the phone's own page never depends on it.
   const loadScreens = useCallback(async () => {
     if (!mounted.current || !foreground.current) return;
+    setScreensLoading(true);
     try {
       const next = parseScreenList(await callAgent<unknown>('screens', {operation: 'list', args: {}}));
       if (!mounted.current) return;
       setScreenList(next);
       setTarget(previous => keepSelection(previous, next));
     } catch {
-      // Older task services have no screen hub; the page stays single-screen.
+      // Older task services have no screen hub; the page stays on the phone background screen with empty remote guidance.
+    } finally {
+      if (mounted.current) setScreensLoading(false);
     }
-  }, [setScreenList, setTarget]);
+  }, [setScreenList, setScreensLoading, setTarget]);
 
   useEffect(() => {
     const first = setTimeout(() => { void loadScreens(); }, 0);
@@ -123,7 +127,7 @@ function WorkspaceManagementScreen({initialLease, invalidLease}: {initialLease: 
     const timer = setInterval(() => { void refresh(); }, 4000);
     const subscription = AppState.addEventListener('change', state => {
       foreground.current = state === 'active';
-      if (foreground.current) void refresh();
+      if (foreground.current) { void refresh(); void loadScreens(); }
       else invalidateRead();
     });
     return () => {
@@ -133,7 +137,7 @@ function WorkspaceManagementScreen({initialLease, invalidLease}: {initialLease: 
       clearInterval(timer);
       subscription.remove();
     };
-  }, [refresh]);
+  }, [loadScreens, refresh]);
 
   const run = async <T,>(action: AgentAction, input: Record<string, unknown> = {}): Promise<T | undefined> => {
     if (!mounted.current || !foreground.current || changing.current) return undefined;
@@ -227,6 +231,7 @@ function WorkspaceManagementScreen({initialLease, invalidLease}: {initialLease: 
         }} disabled={!remote && (busy || loading)}/>
       </View>
       {showsSwitcher(screenList) && <ScreenSwitcher screens={screenList} selected={remote ? target : LOCAL_TARGET} palette={palette} dark={dark} chinese={language === 'zh'} t={t}
+        refreshing={screensLoading} onRefresh={() => { void loadScreens(); }}
         onSelect={value => { setTarget(value); if (value !== LOCAL_TARGET) setScreenRefresh(0); }}/>}
       {remote && <>
         <Text accessibilityRole="header" style={[typography('heading', language === 'zh'), {color: palette.ink}]}>{remote.label}</Text>

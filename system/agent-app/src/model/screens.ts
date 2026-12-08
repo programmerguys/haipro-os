@@ -62,8 +62,21 @@ export function parseScreenList(value: unknown): ScreenEntry[] {
   return out.sort((a, b) => Number(b.kind === 'local') - Number(a.kind === 'local'));
 }
 
-/** Whether the page shows the screen switcher at all: only when a Mac is configured. One screen keeps the page as it was. */
-export const showsSwitcher = (screens: readonly ScreenEntry[]): boolean => screens.some(screen => screen.kind === 'remote');
+/** Default entry for this phone's background screen when `screen/list` has not returned one yet. */
+export const LOCAL_SCREEN_FALLBACK: ScreenEntry = {
+  target: LOCAL_TARGET, kind: 'local', label: '', online: true, status: 'ready', width: 0, height: 0, capabilities: [], error: '',
+};
+
+/** Whether at least one remote computer screen is currently reported by the hub. */
+export const hasRemoteScreens = (screens: readonly ScreenEntry[]): boolean => screens.some(screen => screen.kind === 'remote');
+
+/** The unified screen hub always shows the top switcher so phone background and remote computer status stay clear. */
+export const showsSwitcher = (_screens?: readonly ScreenEntry[]): boolean => true;
+
+/** Switcher tabs in display order: this phone's background screen always leads, followed by any remote computers. */
+export function switcherScreens(screens: readonly ScreenEntry[]): ScreenEntry[] {
+  return screens.some(screen => screen.kind === 'local') ? [...screens] : [LOCAL_SCREEN_FALLBACK, ...screens];
+}
 
 /** The selection after a new list: a Mac that left the configuration falls back to the phone's background screen. */
 export function keepSelection(selected: string, screens: readonly ScreenEntry[]): string {
