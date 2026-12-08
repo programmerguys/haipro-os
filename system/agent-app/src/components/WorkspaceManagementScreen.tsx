@@ -10,6 +10,7 @@ import {sameWorkspace, workspaceCanPreview, workspaceLease, type ManagedWorkspac
 import {LIST_REFRESH_MS, LOCAL_TARGET, keepSelection, parseScreenList, showsSwitcher, type ScreenEntry} from '../model/screens';
 import {AgentGatewayError, callAgent, closeAgent, type AgentAction} from '../native/agent';
 import {RemoteScreenView, ScreenSwitcher, workspacePalette} from './RemoteScreenView';
+import {WorkspaceMirrorModal} from './WorkspaceMirrorModal';
 import {colors, layout, typography} from '../theme';
 import {useTakuFonts} from '../theme/useTakuFonts';
 
@@ -75,6 +76,7 @@ function WorkspaceManagementScreen({initialLease, invalidLease}: {initialLease: 
   const [target, setTarget] = useState(LOCAL_TARGET);
   const [screenRefresh, setScreenRefresh] = useState(0);
   const [canvasTouched, setCanvasTouched] = useState(false);
+  const [mirrorTarget, setMirrorTarget] = useState<ManagedWorkspace | null>(null);
   const mounted = useRef(false), foreground = useRef(AppState.currentState === 'active');
   const changing = useRef(false), reading = useRef(false), revision = useRef(0);
 
@@ -173,6 +175,7 @@ function WorkspaceManagementScreen({initialLease, invalidLease}: {initialLease: 
   }, [back]);
 
   const screen = selected ? data?.screens.find(value => sameWorkspace(value, selected)) : undefined;
+  const activeMirror = mirrorTarget ? (data?.screens.find(value => sameWorkspace(value, mirrorTarget)) ?? mirrorTarget) : null;
   const remote = target !== LOCAL_TARGET ? screenList.find(value => value.target === target) : undefined;
   const range = data?.limits?.maxActiveScreens;
   const count = data ? new Set(data.screens.map(value => value.threadId)).size : 0;
@@ -257,7 +260,7 @@ function WorkspaceManagementScreen({initialLease, invalidLease}: {initialLease: 
           {!!screen.lastError && copy(screen.lastError, true)}
         </View>
         <View style={panel}>
-          <WorkspaceButton {...buttonStyle} title={t('preview')} onPress={() => { void run('workspaces/preview', {...workspaceLease(screen)!}); }} disabled={busy || !workspaceCanPreview(screen)}/>
+          <WorkspaceButton {...buttonStyle} title={t('preview')} onPress={() => { setMirrorTarget(screen); }} disabled={busy || !workspaceCanPreview(screen)}/>
           {copy(t('controlsCopy'), true)}
           <WorkspaceButton {...buttonStyle} title={t('pause')} onPress={() => { void run('workspaces/pause', {...workspaceLease(screen)!}); }} disabled={busy || !workspaceCanPreview(screen) || screen.controlOwner === 'paused'}/>
           <WorkspaceButton {...buttonStyle} title={t('open')} onPress={() => { void run('workspaces/open', {...workspaceLease(screen)!}); }} disabled={busy}/>
@@ -323,6 +326,13 @@ function WorkspaceManagementScreen({initialLease, invalidLease}: {initialLease: 
         </View>
       </SafeAreaView></View>
     </Modal>
+    <WorkspaceMirrorModal
+      target={activeMirror}
+      language={language}
+      dark={dark}
+      onClose={() => { setMirrorTarget(null); void refresh(); }}
+      onReleased={() => { setMirrorTarget(null); setSelected(null); setNotice('closed'); void refresh(); }}
+    />
   </SafeAreaView>;
 }
 
