@@ -59,7 +59,10 @@ final class T3EngineManager {
     /** Recaps and handbacks: at most this many turns, each message clipped, the whole block bounded. */
     static final int RECAP_TURNS = 8, RECAP_MESSAGE = 1_200, RECAP_BUDGET = 12_000;
     static final String TOOLS_NOTE = "HaiPro Local MCP tools (haipro_*) reach this phone: screens, memory and cards, daily, "
-            + "boards, goals, sessions, delegation and status. Use them instead of guessing about the owner's phone or data.";
+            + "boards, goals, sessions, delegation, artifacts and status. Use them instead of guessing about the owner's phone or data.";
+    static final String ARTIFACT_NOTE = "Reply style & Artifacts: keep chat replies concise and conclusion-first (key takeaway + next step). "
+            + "For any long report, plan, multi-project inventory, code analysis, comparison table or detailed list, write it as a .md document "
+            + "and publish it via `artifacts/publish` (with title and one-line summary) instead of dumping long walls of text into the narrow chat bubble.";
 
     private static volatile T3EngineManager shared;
 
@@ -562,10 +565,13 @@ final class T3EngineManager {
         StringBuilder out = new StringBuilder();
         if (personal != null) {
             out.append("<haipro_personal_context>\n").append(personal.optString("note")).append("\n\n")
-                    .append(personal.optString("text")).append("\n\n").append(TOOLS_NOTE).append("\n</haipro_personal_context>\n\n");
+                    .append(personal.optString("text")).append("\n\n").append(TOOLS_NOTE).append("\n\n").append(ARTIFACT_NOTE)
+                    .append("\n</haipro_personal_context>\n\n");
         }
         if (project != null) {
-            out.append("<haipro_project_context>\n").append(ProjectSupervisorStore.contextText(project)).append("\n</haipro_project_context>\n\n");
+            out.append("<haipro_project_context>\n").append(ProjectSupervisorStore.contextText(project));
+            if (personal == null) out.append("\n\n").append(ARTIFACT_NOTE);
+            out.append("\n</haipro_project_context>\n\n");
         }
         if (recap != null && !recap.isEmpty()) {
             out.append("<haipro_recent_conversation note=\"Earlier turns of this same conversation that you did not answer "

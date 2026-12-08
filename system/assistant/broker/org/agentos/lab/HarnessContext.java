@@ -27,6 +27,15 @@ final class HarnessContext {
             Use the actual values and omit the line when any field is missing or ambiguous.
             Finding candidates does not authorize sending a poll. A booking requires later confirmation.
             """;
+    private static final String ARTIFACT_DELIVERY = """
+
+            Keep chat replies concise and conclusion-first: lead with the direct answer, key takeaway, and next step.
+            Whenever an answer needs a long report, plan, multi-project inventory, code analysis, comparison table,
+            or detailed list, write the full Markdown document and publish it as an Artifact deliverable via
+            `artifacts/publish` (with `conversationId`, optional `projectId`, `title`, one-line `summary`, and `content`
+            or `path`). In the chat bubble, give only the short conclusion and point to the published Artifact so the
+            user can read the full document comfortably in the full-screen reader instead of scrolling a narrow chat window.
+            """;
     private static HarnessStore store;
     static boolean auditIncomplete;
     /**
@@ -271,7 +280,7 @@ final class HarnessContext {
         JSONObject contract=primary?HarnessCatalog.replyContract():null;
         JSONObject replyMode=new JSONObject().put("mode",primary?"primary-markdown":"upstream-schema");
         if(primary)replyMode.put("protocol",contract.getString("protocol")).put("catalogVersion",contract.getString("catalogVersion"))
-                .put("contractHash",contract.getString("contractHash")).put("instructions",contract.getString("prompt")+"\n"+UiCardRequest.ROLES+DINING_CANDIDATES);
+                .put("contractHash",contract.getString("contractHash")).put("instructions",contract.getString("prompt")+"\n"+UiCardRequest.ROLES+DINING_CANDIDATES+ARTIFACT_DELIVERY);
         else replyMode.put("instructions","Primary reply framing is disabled for this turn. Follow the caller's outputSchema or realtime protocol; do not emit Markdown-first chat or @taku.reply framing.");
         value.put("replyContract",replyMode);
         String digest=store().object(value);

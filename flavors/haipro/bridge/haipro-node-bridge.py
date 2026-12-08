@@ -178,7 +178,11 @@ BUILTIN_TASKS = ("echo", "system.status", "notes.search", "command.run", "templa
                  "delegate.cleanup", "delegate.adopt", "capabilities.list", "sessions.list", "sessions.read",
                  "sessions.send", "sessions.stop",
                  "screen.info", "screen.snapshot", "screen.screenshot", "screen.click", "screen.type", "screen.press", "screen.scroll",
-                 "screen.launch")
+                 "screen.launch", "files.read")
+FILES_TASKS = ("files.read",)
+FILES_MAX_TEXT_BYTES = 2 * 1024 * 1024
+FILES_MAX_BINARY_BYTES = 10 * 1024 * 1024
+FILES_MAX_PATH = 2048
 DELEGATE_TASKS = ("delegate.start", "delegate.status", "delegate.list", "delegate.cancel", "delegate.send", "delegate.events",
                   "delegate.cleanup", "capabilities.list")
 ADOPT_TASKS = ("delegate.adopt",)   # Needs --session-sources as well as the native engine; opt-in on its own.
@@ -3784,6 +3788,235 @@ class Deliverer:
         return "none"
 
 
+# ---------------------------------------------------------------- controlled read-only file access (files.read)
+
+_FILE_SENSITIVE_EXTENSIONS = (
+    ".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".kdbx",
+    ".keychain", ".keychain-db", ".mobileprovision", ".ppk", ".ovpn",
+)
+_FILE_SENSITIVE_BASENAMES = frozenset((
+    ".env", ".netrc", ".pgpass", ".npmrc", ".pypirc", ".htpasswd", ".git-credentials",
+    "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "authorized_keys", "known_hosts",
+    "credentials.json", "secrets.json", "secret.json", "token.json",
+    "owner.token", "node.key", "tls.key", "remote-nodes.json", "shadow", "sudoers", "master.passwd",
+))
+_FILE_MIME_MAP = {
+    ".md": "text/markdown",
+    ".markdown": "text/markdown",
+    ".txt": "text/plain",
+    ".log": "text/plain",
+    ".csv": "text/csv",
+    ".tsv": "text/tab-separated-values",
+    ".json": "application/json",
+    ".jsonl": "application/x-ndjson",
+    ".yaml": "text/yaml",
+    ".yml": "text/yaml",
+    ".toml": "text/plain",
+    ".xml": "application/xml",
+    ".html": "text/html",
+    ".htm": "text/html",
+    ".css": "text/css",
+    ".js": "text/javascript",
+    ".mjs": "text/javascript",
+    ".ts": "text/typescript",
+    ".tsx": "text/typescript",
+    ".jsx": "text/javascript",
+    ".py": "text/x-python",
+    ".java": "text/x-java",
+    ".kt": "text/x-kotlin",
+    ".kts": "text/x-kotlin",
+    ".swift": "text/x-swift",
+    ".go": "text/x-go",
+    ".rs": "text/x-rust",
+    ".c": "text/x-c",
+    ".h": "text/x-c",
+    ".cpp": "text/x-c++",
+    ".sh": "text/x-shellscript",
+    ".zsh": "text/x-shellscript",
+    ".sql": "text/x-sql",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".pdf": "application/pdf",
+    ".zip": "application/zip",
+    ".gz": "application/gzip",
+}
+_FILE_TEXT_MIMES = frozenset(("application/json", "application/x-ndjson", "application/xml", "image/svg+xml"))
+
+
+def is_sensitive_file_path(raw_path):
+    """True when [raw_path] points to a credential, private key, keychain or bridge/agent secret."""
+    if not isinstance(raw_path, str) or not raw_path or "\x00" in raw_path:
+        return True
+    normalized = raw_path.replace("\\", "/").lower()
+    while "//" in normalized:
+        normalized = normalized.replace("//", "/")
+    if normalized in ("/dev", "/proc", "/sys") or normalized.startswith(("/dev/", "/proc/", "/sys/")):
+        return True
+    if any(needle in normalized for needle in (
+        "/library/keychains/",
+        "/data/misc/keystore",
+        "/data/misc/keychain",
+        "/.config/haipro-connect/",
+        "/.config/gh/",
+        "/.docker/config.json",
+        "/.codex/auth.json",
+        "/haipro/connect/",
+        "/haipro/remote-nodes.json",
+    )):
+        return True
+    for seg in normalized.split("/"):
+        if not seg:
+            continue
+        if seg in (".ssh", ".gnupg", ".aws", ".kube"):
+            return True
+        if seg == ".claude" or seg.startswith(".claude"):
+            return True
+        if seg == ".env" or seg.startswith(".env.") or seg.endswith(".env"):
+            return True
+        if seg in _FILE_SENSITIVE_BASENAMES:
+            return True
+        if seg.startswith(("id_rsa", "id_ed25519", "id_ecdsa", "id_dsa")):
+            return True
+        if seg.endswith(_FILE_SENSITIVE_EXTENSIONS):
+            return True
+    return False
+
+
+def _looks_binary(sample):
+    if b"\x00" in sample:
+        return True
+    try:
+        sample.decode("utf-8")
+        return False
+    except UnicodeDecodeError:
+        if len(sample) >= 8192:
+            for trim in (1, 2, 3):
+                try:
+                    sample[:-trim].decode("utf-8")
+                    return False
+                except UnicodeDecodeError:
+                    pass
+        return True
+
+
+def _infer_file_mime(name, sample):
+    ext = os.path.splitext(name.lower())[1]
+    if ext in _FILE_MIME_MAP:
+        return _FILE_MIME_MAP[ext]
+    if _looks_binary(sample):
+        return "application/octet-stream"
+    return "text/plain"
+
+
+def _is_binary_mime(mime_type, sample):
+    if not mime_type:
+        return _looks_binary(sample)
+    if mime_type.startswith("text/") or mime_type in _FILE_TEXT_MIMES:
+        return False
+    return True
+
+
+def _decode_utf8_trimmed(raw, truncated):
+    if not truncated:
+        return raw.decode("utf-8", errors="replace")
+    for trim in range(0, min(4, len(raw) + 1)):
+        chunk = raw[: len(raw) - trim] if trim else raw
+        try:
+            return chunk.decode("utf-8")
+        except UnicodeDecodeError:
+            pass
+    return raw.decode("utf-8", errors="replace")
+
+
+def read_safe_file(task_input):
+    """Controlled read-only file preview ({path, maxBytes?}) for files.read."""
+    if not isinstance(task_input, dict):
+        raise BridgeError("INPUT_INVALID")
+    if set(task_input.keys()) - {"path", "maxBytes"}:
+        raise BridgeError("INPUT_INVALID")
+    raw_path = task_input.get("path")
+    if not isinstance(raw_path, str):
+        raise BridgeError("FILE_PATH_INVALID")
+    raw_path = raw_path.strip()
+    if not raw_path or len(raw_path) > FILES_MAX_PATH or "\x00" in raw_path:
+        raise BridgeError("FILE_PATH_INVALID")
+    expanded = os.path.expanduser(raw_path)
+    if not os.path.isabs(expanded):
+        raise BridgeError("FILE_PATH_INVALID")
+    if is_sensitive_file_path(raw_path) or is_sensitive_file_path(expanded):
+        raise BridgeError("FILE_PATH_FORBIDDEN", 403)
+
+    max_bytes = None
+    if "maxBytes" in task_input and task_input["maxBytes"] is not None:
+        raw_max = task_input["maxBytes"]
+        if isinstance(raw_max, bool) or not isinstance(raw_max, int) or raw_max < 1 or raw_max > FILES_MAX_BINARY_BYTES:
+            raise BridgeError("FILE_MAX_BYTES_INVALID")
+        max_bytes = raw_max
+
+    if not os.path.exists(expanded):
+        raise BridgeError("FILE_NOT_FOUND", 404)
+    resolved = os.path.realpath(expanded)
+    if is_sensitive_file_path(resolved):
+        raise BridgeError("FILE_PATH_FORBIDDEN", 403)
+    try:
+        st = os.stat(resolved)
+    except OSError:
+        raise BridgeError("FILE_NOT_FOUND", 404)
+    if not stat.S_ISREG(st.st_mode):
+        raise BridgeError("FILE_NOT_REGULAR")
+
+    size_bytes = int(st.st_size)
+    try:
+        with open(resolved, "rb") as handle:
+            sample = handle.read(8192)
+    except PermissionError:
+        raise BridgeError("FILE_NOT_READABLE", 403)
+    except OSError:
+        raise BridgeError("FILE_READ_FAILED", 500)
+
+    name = os.path.basename(resolved)
+    mime_type = _infer_file_mime(name, sample)
+    binary = _is_binary_mime(mime_type, sample)
+    hard_limit = FILES_MAX_BINARY_BYTES if binary else FILES_MAX_TEXT_BYTES
+    if max_bytes is not None and max_bytes > hard_limit:
+        raise BridgeError("FILE_MAX_BYTES_INVALID")
+    if max_bytes is None and size_bytes > hard_limit:
+        raise BridgeError("FILE_TOO_LARGE", 413)
+
+    read_limit = min(max_bytes, hard_limit) if max_bytes is not None else hard_limit
+    truncated = size_bytes > read_limit
+    to_read = min(size_bytes, read_limit)
+    try:
+        with open(resolved, "rb") as handle:
+            raw_bytes = handle.read(to_read)
+    except PermissionError:
+        raise BridgeError("FILE_NOT_READABLE", 403)
+    except OSError:
+        raise BridgeError("FILE_READ_FAILED", 500)
+
+    if binary:
+        encoding = "base64"
+        content = base64.b64encode(raw_bytes).decode("ascii")
+    else:
+        encoding = "utf-8"
+        content = _decode_utf8_trimmed(raw_bytes, truncated)
+
+    return {
+        "ok": True,
+        "path": resolved,
+        "name": name,
+        "mimeType": mime_type,
+        "sizeBytes": size_bytes,
+        "encoding": encoding,
+        "content": content,
+        "truncated": truncated,
+    }
+
+
 # ---------------------------------------------------------------- node
 
 class Node:
@@ -3792,7 +4025,7 @@ class Node:
         if not NODE_ID.match(node_id or ""):
             raise BridgeError("NODE_ID_INVALID")
         unknown = [t for t in tasks if t not in TASKS and t not in DELEGATE_TASKS and t not in ADOPT_TASKS and t not in SESSION_TASKS
-                   and t not in SCREEN_TASKS]
+                   and t not in SCREEN_TASKS and t not in FILES_TASKS]
         if unknown:
             raise BridgeError("TASK_UNKNOWN:" + ",".join(unknown))
         if "command.run" in tasks and not commands:
@@ -3883,6 +4116,8 @@ class Node:
             return 200, self.sync_call(task_id, task, task_input, self.sessions.handle, "SESSIONS_ERROR")
         if task in SCREEN_TASKS:
             return 200, self.sync_call(task_id, task, task_input, self.screen_call, "SCREEN_ERROR")
+        if task in FILES_TASKS:
+            return 200, self.sync_call(task_id, task, task_input, self.files_call, "FILES_ERROR")
         if limited and not self.running.acquire(blocking=False):
             with self.guard.lock:
                 self.guard.seen.pop(event_id, None)  # Let the phone retry the same task later.
@@ -3933,6 +4168,12 @@ class Node:
         if task == "screen.info":
             result["capabilities"] = [op for op in result.get("capabilities", []) if "screen." + op in self.tasks]
         return result
+
+    def files_call(self, task, task_input):
+        """files.read: controlled read-only file preview for artifacts and phone-side file taps."""
+        if task != "files.read":
+            raise BridgeError("TASK_NOT_ALLOWED", 403)
+        return read_safe_file(task_input)
 
     def run(self, task_id, task, task_input):
         try:

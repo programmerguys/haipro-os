@@ -129,7 +129,7 @@ class AgentGatewayProvider : ContentProvider() {
         if (method.startsWith("composer/") || method.startsWith("workspaces/") || method.startsWith("capture/") ||
             method.startsWith("accounts/") || method.startsWith("requests/") || method.startsWith("live/") ||
             // Event bindings can start an agent turn and their log holds other apps' content: owner only, as on open access.
-            method in setOf("getWorkspaces", "openWorkspace", "assistCapture", "assistInvocation", "readTaskDetail", "manageSystemAi", "manageAssistant", "diningPoll", "events", "screens", "delegates", "projects")) {
+            method in setOf("getWorkspaces", "openWorkspace", "assistCapture", "assistInvocation", "readTaskDetail", "manageSystemAi", "manageAssistant", "diningPoll", "events", "screens", "delegates", "projects", "artifacts/publish", "artifacts/mark", "artifacts/list", "artifacts/read", "files/read")) {
             ComposerState.userError(context!!, callerUid)?.let { return error(Bundle(), it) }
         }
         if ("nativeMatter" == method || "nativeAudio" == method) {
@@ -210,6 +210,9 @@ class AgentGatewayProvider : ContentProvider() {
             "delegates" -> return NativeClient.exchange(AgentGatewayProtocol.delegateExchange(input.getString("operation"), input.getJSONObject("args")))
             // v2.0 Projects / Supervisors, exactly as `projects/<op>` reaches the task service from open access.
             "projects" -> return NativeClient.exchange(AgentGatewayProtocol.projectExchange(input))
+            // Durable Artifact deliverables and controlled read-only file previews (`artifacts/*`, `files/read`).
+            "artifacts/publish", "artifacts/mark", "artifacts/list", "artifacts/read", "files/read" ->
+                return NativeClient.exchange(AgentGatewayProtocol.artifactFileExchange(action, input))
             "readMatter" -> return matters.read(input.getString("matterId"))
             "subscribeMatter" -> return matterStreams.subscribe(input.getJSONArray("matterIds"), callerUid)
             "unsubscribeMatter" -> return matterStreams.unsubscribe(input.getString("subscriptionId"), callerUid)
@@ -739,7 +742,7 @@ class AgentGatewayProvider : ContentProvider() {
 
     companion object {
         private const val INLINE_BYTES = 256 * 1024
-        private const val MAX_RESULT_BYTES = 8 * 1024 * 1024
+        private const val MAX_RESULT_BYTES = 16 * 1024 * 1024
         private const val MAX_BUFFERED_BYTES = 16 * 1024 * 1024
 
         private fun textInput(text: String): JSONArray = JSONArray().put(JSONObject().put("type", "text").put("text", text))

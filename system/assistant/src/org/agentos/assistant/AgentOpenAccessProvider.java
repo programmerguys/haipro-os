@@ -140,7 +140,9 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                 }
                 return transport(out, new JSONObject().put("ok", true).put("result", result), caller);
             }
-            if (arg != null && arg.length() > AgentGatewayProtocol.MAX_REQUEST) throw new IOException("INVALID_ARGUMENT");
+            int maxArg = method.equals("artifacts/publish") || method.equals("artifacts/mark")
+                    ? 2_600_000 : AgentGatewayProtocol.MAX_REQUEST;
+            if (arg != null && arg.length() > maxArg) throw new IOException("INVALID_ARGUMENT");
             JSONObject input = arg == null || arg.isEmpty() ? new JSONObject() : new JSONObject(arg);
             if (diningCallback) return transport(out, DiningPollAccess.brokerCallback(context, input), caller);
             JSONObject result;
@@ -155,6 +157,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                     || method.startsWith("daily/")
                     || method.startsWith("ota/") || method.startsWith("ambient/") || method.startsWith("inkboard/")
                     || method.startsWith("pulse/") || method.startsWith("goals/") || method.startsWith("projects/")
+                    || method.startsWith("artifacts/") || method.equals("files/read")
                     || AgentOpenAccessPolicy.HAIPRO_SESSION_METHODS.contains(method) || method.startsWith("screen/")) {
                 if (input.has("op") || input.has("action")) throw new IOException("UNSUPPORTED_PARAMETER");
                 result = NativeClient.exchange(new JSONObject(input.toString()).put("op", "haipro").put("action", method));

@@ -253,6 +253,23 @@ public final class AgentGatewayProtocolTest {
         rejectsWithCode("INVALID_PROJECT_ID", () -> AgentGatewayProtocol.request("projects", new JSONObject().put("op", "update").put("name", "x").toString()));
         rejectsWithCode("INVALID_PROJECT_ID", () -> AgentGatewayProtocol.request("projects", new JSONObject().put("op", "tasks").put("projectId", "nope").toString()));
         rejectsWithCode("UNSUPPORTED_ACTION", () -> AgentGatewayProtocol.request("projects/list", "{}"));
+        // Artifacts & controlled read-only file access (`artifacts/*`, `files/read`).
+        for (String act : new String[]{"artifacts/publish", "artifacts/mark", "artifacts/list", "artifacts/read", "files/read"}) {
+            check(AgentGatewayProtocol.ACTIONS.contains(act));
+        }
+        JSONObject artPub = AgentGatewayProtocol.artifactFileExchange("artifacts/publish",
+                AgentGatewayProtocol.request("artifacts/publish", new JSONObject()
+                        .put("conversationId", THREAD).put("title", "Report").put("content", "# Hello").toString()));
+        check(artPub.getString("op").equals("haipro") && artPub.getString("action").equals("artifacts/publish")
+                && artPub.getString("title").equals("Report"));
+        check(AgentGatewayProtocol.limit("artifacts/publish") >= 2_500_000);
+        JSONObject fileRead = AgentGatewayProtocol.artifactFileExchange("files/read",
+                AgentGatewayProtocol.request("files/read", new JSONObject().put("path", "/tmp/a.md").put("nodeId", "mac-mini").toString()));
+        check(fileRead.getString("op").equals("haipro") && fileRead.getString("action").equals("files/read")
+                && fileRead.getString("nodeId").equals("mac-mini"));
+        rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request("artifacts/list", new JSONObject().put("op", "haipro").toString()));
+        rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request("files/read", new JSONObject().put("path", "/tmp/a.md").put("extra", 1).toString()));
+        rejectsWithCode("INVALID_path", () -> AgentGatewayProtocol.request("files/read", new JSONObject().put("path", " ").toString()));
         // HaiPro hosts no HTML mini apps any more (apps are native APKs): the gateway has no `miniapps` action.
         rejectsWithCode("UNSUPPORTED_ACTION", () -> AgentGatewayProtocol.request("miniapps", "{\"operation\":\"list\",\"args\":{}}"));
         rejectsWithCode("UNSUPPORTED_ACTION", () -> AgentGatewayProtocol.request("miniapps/list", "{}"));

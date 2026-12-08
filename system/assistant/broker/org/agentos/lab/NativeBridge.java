@@ -321,7 +321,7 @@ final class NativeBridge {
   if (uid == 0 || uid == 1000) return true;
   return pluginClient(input) && (uid == 2000 || permissionProvider.test(uid));
  }
- static final int MAX_REQUEST=2_000_000;
+ static final int MAX_REQUEST=3_000_000;
  static final int MAX_APP_REQUEST=64*1024;
  /**
   * Root, system and shell send up to 2 MB. An app is checked against the Permission Center before

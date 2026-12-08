@@ -64,6 +64,7 @@ final class HaiproControl {
             "inkboard/list", "inkboard/get", "inkboard/check", "inkboard/save", "inkboard/archive", "inkboard/unarchive", "inkboard/delete",
             "engine/status", "engine/set",
             "projects/list", "projects/create", "projects/update", "projects/delete", "projects/tasks", "projects/overview",
+            "artifacts/publish", "artifacts/mark", "artifacts/list", "artifacts/read", "files/read",
             BotEventTriggerRouter.ACTION);
     static final int BRIEF_ITEMS = 10, BRIEF_CONTACTS = 5, BRIEF_CONTACT_DAYS = 30;
 
@@ -98,6 +99,8 @@ final class HaiproControl {
     volatile SupervisorPulseScheduler projectPulses;
     /** The Bots' event triggers ({@link BotEventTriggerRouter}, `projects/trigger-event`); null without projects. */
     volatile BotEventTriggerRouter botTriggers;
+    /** Durable Artifact deliverables and controlled read-only file access (`artifacts/*`, `files/read`); null when unavailable. */
+    volatile ArtifactStore artifacts;
     private final RemoteNodeBridge.Publisher publisher;
     private final ZoneId zone;
 
@@ -152,6 +155,8 @@ final class HaiproControl {
             catch (Exception unavailable) { System.err.println("HaiPro projects unavailable: " + unavailable.getMessage()); }
             try { shared.attachInkboards(new InkboardStore(new HaiproStateFile(directory, "inkboards", InkboardStore.VERSION), System::currentTimeMillis)); }
             catch (Exception unavailable) { System.err.println("HaiPro ink boards unavailable: " + unavailable.getMessage()); }
+            try { shared.attachArtifacts(new ArtifactStore(new File("/data/local/agentos/artifacts"), remote, System::currentTimeMillis)); }
+            catch (Exception unavailable) { System.err.println("HaiPro artifacts unavailable: " + unavailable.getMessage()); }
             try {
                 ProactiveEventBus events = null;
                 try { events = ProactiveEvents.shared().bus; }
@@ -249,6 +254,8 @@ final class HaiproControl {
         T3EngineManager.install(manager);
     }
     void attachInkboards(InkboardStore store) { inkboards = store; }
+
+    void attachArtifacts(ArtifactStore store) { artifacts = store; }
 
     /**
      * Connects Projects to what they aggregate and route: each project's own conversation is opened through
@@ -504,6 +511,11 @@ final class HaiproControl {
         if (action.startsWith("inkboard/")) {
             InkboardStore store = inkboards;
             if (store == null) throw new IllegalStateException("INKBOARD_UNAVAILABLE");
+            return store.control(action, spec);
+        }
+        if (action.startsWith("artifacts/") || action.equals("files/read")) {
+            ArtifactStore store = artifacts;
+            if (store == null) throw new IllegalStateException("ARTIFACTS_UNAVAILABLE");
             return store.control(action, spec);
         }
         if (action.startsWith("screen/")) {
