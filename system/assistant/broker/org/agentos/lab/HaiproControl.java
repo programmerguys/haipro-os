@@ -63,7 +63,8 @@ final class HaiproControl {
             "goals/list", "goals/get", "goals/add", "goals/update", "goals/pause", "goals/resume", "goals/complete", "goals/delete",
             "inkboard/list", "inkboard/get", "inkboard/check", "inkboard/save", "inkboard/archive", "inkboard/unarchive", "inkboard/delete",
             "engine/status", "engine/set",
-            "projects/list", "projects/create", "projects/update", "projects/delete", "projects/tasks", "projects/overview");
+            "projects/list", "projects/create", "projects/update", "projects/delete", "projects/tasks", "projects/overview",
+            BotEventTriggerRouter.ACTION);
     static final int BRIEF_ITEMS = 10, BRIEF_CONTACTS = 5, BRIEF_CONTACT_DAYS = 30;
 
     private static volatile HaiproControl shared;
@@ -95,6 +96,8 @@ final class HaiproControl {
     volatile ProjectSupervisorStore projects;
     /** Each project's own heartbeat ({@link SupervisorPulseScheduler}), run from the heartbeat timer; null without projects. */
     volatile SupervisorPulseScheduler projectPulses;
+    /** The Bots' event triggers ({@link BotEventTriggerRouter}, `projects/trigger-event`); null without projects. */
+    volatile BotEventTriggerRouter botTriggers;
     private final RemoteNodeBridge.Publisher publisher;
     private final ZoneId zone;
 
@@ -207,6 +210,9 @@ final class HaiproControl {
         // a hub attached later, or a new main conversation, applies at once).
         manager.mainThread = this::mainThreadId;
         manager.mainWaker = event -> {
+            // Single Chat's delegated results may also wake a Bot with a `delegate` trigger (a Bot's own runs never get here).
+            BotEventTriggerRouter router = botTriggers;
+            if (router != null) router.observeDelegate(new JSONObject(event.toString()));
             AmbientEventHub hub = ambient;
             if (hub == null) return new JSONObject().put("action", "recorded").put("undelivered", "ambient_unavailable");
             return hub.deliverTaskResult(event);
@@ -294,7 +300,16 @@ final class HaiproControl {
             SessionDirectory directory = sessions;
             return directory == null ? null : directory.markedTurn(conversationId, marker);
         };
+        // Event triggers wake a Bot through the very same path (its own conversation, never Single Chat) and read the answer
+        // back the same way; the heartbeat timer flushes what they buffered.
+        BotEventTriggerRouter router = new BotEventTriggerRouter(store, zone == null ? ZoneId.systemDefault() : zone);
+        router.delivery = pulses.delivery;
+        router.replies = pulses.replies;
+        pulses.triggers = router;
+        botTriggers = router;
         projectPulses = pulses;
+        AmbientEventHub hub = ambient;
+        if (hub != null) hub.botTriggers = this::forwardToBots;
     }
 
     /** The device's background-screen driver for `screen/*` target `local:bg`; called by TaskBroker. */
@@ -332,12 +347,19 @@ final class HaiproControl {
      */
     void attachAmbient(AmbientEventHub hub) {
         ambient = hub;
+        hub.botTriggers = this::forwardToBots;
         remote.addEventHook(hub::observeRemote);
         ProactiveEventSources.ambientSink = hub::observeBus;
         try { if (hub.adoptMainThread()) System.err.println("HaiPro ambient: bound the recorded main conversation at start"); }
         catch (Exception unavailable) { System.err.println("HaiPro ambient main thread: " + unavailable.getMessage()); }
         try { hub.syncBindings(); }
         catch (Exception unavailable) { System.err.println("HaiPro ambient bindings: " + unavailable.getMessage()); }
+    }
+
+    /** A perception event for the Bots' triggers (read live: projects attached later apply at once). */
+    private void forwardToBots(JSONObject event) {
+        BotEventTriggerRouter router = botTriggers;
+        if (router != null) router.observeAmbient(event);
     }
 
     static HaiproControl shared() throws IOException {
@@ -464,6 +486,11 @@ final class HaiproControl {
             GoalStore store = goals;
             if (store == null) throw new IllegalStateException("GOALS_UNAVAILABLE");
             return store.control(action, spec);
+        }
+        if (BotEventTriggerRouter.ACTION.equals(action)) {
+            BotEventTriggerRouter router = botTriggers;
+            if (router == null) throw new IllegalStateException("PROJECT_UNAVAILABLE");
+            return router.control(spec);
         }
         if (action.startsWith("projects/")) {
             ProjectSupervisorStore store = projects;
