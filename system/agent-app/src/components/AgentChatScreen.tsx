@@ -21,7 +21,6 @@ import {turnError, turnErrorKey} from '../model/turnError';
 import {taskMessage} from '../model/taskMessage';
 import {FIRST_RESPONSE_TIMEOUT_MS, type OptimisticSubmission} from '../model/optimisticChat';
 import {WorkingDots} from '../chat/WorkingDots';
-import {workStatusText, workStep} from '../chat/workStatus';
 import {gatewayLoad, onImeInsets, showKeyboard, type PanelTarget} from '../native/agent';
 import {useChatBackdrop} from '../chat/useChatBackdrop';
 import {ReplyMenu, type ReplyMenuTarget} from './ReplyMenu';
@@ -293,89 +292,49 @@ function WorkStatus({text}: {text: string}) {
   </View>;
 }
 
-function Message({block, language, renderMarkdown, renderCard, demand, onLongPressReply}: {block: ChatMessageBlock; language: Language; renderMarkdown?: AgentChatScreenProps['renderMarkdown']; renderCard?: AgentChatScreenProps['renderCard']; demand: CardDemand; onLongPressReply?: (block: ChatMessageBlock, body: ViewHandle) => void}) {
+/** The owner's own row: their bubble (with its reaction and quote), or the marker of what woke TAKU. */
+function UserMessage({block, language, onLongPressReply}: {block: ChatMessageBlock; language: Language; onLongPressReply?: (block: ChatMessageBlock, body: ViewHandle) => void}) {
   const mine = useRef<ViewHandle>(null);
   const t = textFor(language);
-  const body = useRef<ViewHandle>(null);
-  const {fontScale} = useWindowDimensions();
-  const hasText = Boolean(block.text.trim());
-  // Live reasoning is its own sign of work. Between its end and the first word of the reply the
-  // dots return, whether or not a request is tracked for this reply.
-  const waiting = block.role === 'assistant' && block.active && !['failed', 'stopped'].includes(block.status)
-    && !hasBody(block) && !block.activity.length && !block.thinking?.active;
-  // A restored turn/started snapshot can precede both its user item and task metadata.
-  // Bound even that native-only placeholder; never fabricate a request to track it.
-  const untrackedPending = waiting && block.responsePending === undefined;
-  // The timeout belongs to the block it was started for; a different block starts unexpired.
-  const [timedOutBlock, setTimedOutBlock] = useState<string | null>(null);
-  const untrackedTimeout = timedOutBlock === block.id;
-  useEffect(() => {
-    if (!untrackedPending) return;
-    const id = block.id;
-    const timer = setTimeout(() => setTimedOutBlock(id), FIRST_RESPONSE_TIMEOUT_MS);
-    return () => clearTimeout(timer);
-  }, [block.id, untrackedPending]);
-  if (block.role === 'user') {
-    // A turn the event bus started has no message from the user: the stream marks what woke TAKU.
-    if (block.eventWake) return <EventWakeMarker frame={block.eventWake} language={language}/>;
-    // Long press opens Quote / Copy / Select over the bubble (iMessage), as on Taku's replies.
-    const longPress = () => { if (mine.current) onLongPressReply?.(block, mine.current); };
-    const bubble = <Pressable ref={mine} testID={`user-message-${block.id}`} style={styles.userBubble}
-      disabled={!block.text || !onLongPressReply} onLongPress={longPress}
-      accessibilityActions={block.text ? [{name: 'longpress', label: t('copy')}] : undefined} onAccessibilityAction={longPress}>
-      {!!block.text && <Text style={[chatType.bodyLg(containsChinese(block.text)), styles.userText]}>{block.text}</Text>}
-      {block.attachments.map((name, i) => {
-        // A sent image shows itself (issue #131 F04); a file or plugin keeps its name.
-        const image = sentImageId(name);
-        return image ? <SentImage key={`${name}-${i}`} fileId={image} language={language}/>
-          : <Label key={`${name}-${i}`} role="caption" style={styles.attachment}>{name === 'image' ? t('image') : name}</Label>;
-      })}
-      {block.requestStopped && <Label role="caption" style={styles.secondary}>{t('requestStopped')}</Label>}
-    </Pressable>;
-    const quoted = block.quote && <SentQuote quote={block.quote} language={language}/>;
-    return <View style={styles.userWrap}>{block.reaction ? <View>
-      <View style={styles.userWrapReacted}>{bubble}</View>
-      <View testID={`reaction-${block.id}`} accessible accessibilityLabel={`${t('reactionLabel')} ${block.reaction}`} style={styles.reaction}>
-        <Svg pointerEvents="none" style={StyleSheet.absoluteFill} width="100%" height="100%">
-          <Defs><LinearGradient id="reaction-frost" x1="0%" y1="0%" x2="0%" y2="100%">
-            <Stop offset="0" stopColor={chatColors.bubble} stopOpacity={0.32}/>
-            <Stop offset="1" stopColor={chatColors.bubble} stopOpacity={0.12}/>
-          </LinearGradient></Defs>
-          <Rect width="100%" height="100%" fill="url(#reaction-frost)"/>
-        </Svg>
-        <View pointerEvents="none" style={styles.reactionTint}/>
-        <Text allowFontScaling={false} style={styles.reactionText}>{block.reaction}</Text>
-      </View>
-    </View> : bubble}{quoted}</View>;
-  }
-  // Long press opens Copy / Select once the reply text is final (or a primary card while streaming).
-  const canCopy = !!block.text && (!block.active || block.parts.some(part => part.card?.kind === 'primary'));
-  const responseError = (block.responseError && taskMessage(language, block.responseErrorCode, block.responseError)) || (block.responseErrorKey ? t(block.responseErrorKey) : untrackedPending && untrackedTimeout ? t('replyTimeout') : '');
-  const pending = !responseError && ((block.responsePending ?? untrackedPending) || waiting && !!block.thinking);
-  const showState = !responseError && (block.status === 'failed' || block.status === 'stopped');
-  // While the turn runs, one line says what Taku is doing; finished tool calls are not listed.
-  const step = responseError ? null : workStep(block) ?? (pending && !hasBody(block) ? {kind: 'working' as const} : null);
-  return <View style={styles.assistant}>
-    {(hasBody(block) || !!responseError) && <Pressable ref={body} testID={`reply-body-${block.id}`} style={{minHeight: 26 * fontScale}}
-      disabled={!canCopy || !onLongPressReply} onLongPress={() => { if (body.current) onLongPressReply?.(block, body.current); }}
-      accessibilityActions={canCopy ? [{name: 'longpress', label: t('copy')}] : undefined}
-      onAccessibilityAction={() => { if (body.current) onLongPressReply?.(block, body.current); }}>
-      {hasBody(block) && <MessageBody block={block} language={language} renderMarkdown={renderMarkdown} renderCard={renderCard} demand={demand}/>}
-      {!!responseError && <Label accessibilityLiveRegion="polite" role="meta" style={{color: colors.error}}>{responseError}</Label>}
-    </Pressable>}
-    {/* Work this reply handed to the owner's machines: inline under the reply, one compact card per run. */}
-    <DelegationCards activity={block.activity} language={language}/>
-    {step && <WorkStatus text={workStatusText(step, key => t(key as TextKey))}/>}
-    {showState && <View style={styles.stateRow}><Label role="meta" style={{color: block.status === 'failed' ? colors.error : colors.secondary}}>{t(block.status === 'stopped' ? (hasText || block.activity.length ? 'responseStopped' : 'requestStopped') : statusKey[block.status])}</Label></View>}
-  </View>;
+  // A turn the event bus started has no message from the user: the stream marks what woke TAKU.
+  if (block.eventWake) return <EventWakeMarker frame={block.eventWake} language={language}/>;
+  // Long press opens Quote / Copy / Select over the bubble (iMessage), as on Taku's replies.
+  const longPress = () => { if (mine.current) onLongPressReply?.(block, mine.current); };
+  const bubble = <Pressable ref={mine} testID={`user-message-${block.id}`} style={styles.userBubble}
+    disabled={!block.text || !onLongPressReply} onLongPress={longPress}
+    accessibilityActions={block.text ? [{name: 'longpress', label: t('copy')}] : undefined} onAccessibilityAction={longPress}>
+    {!!block.text && <Text style={[chatType.bodyLg(containsChinese(block.text)), styles.userText]}>{block.text}</Text>}
+    {block.attachments.map((name, i) => {
+      // A sent image shows itself (issue #131 F04); a file or plugin keeps its name.
+      const image = sentImageId(name);
+      return image ? <SentImage key={`${name}-${i}`} fileId={image} language={language}/>
+        : <Label key={`${name}-${i}`} role="caption" style={styles.attachment}>{name === 'image' ? t('image') : name}</Label>;
+    })}
+    {block.requestStopped && <Label role="caption" style={styles.secondary}>{t('requestStopped')}</Label>}
+  </Pressable>;
+  const quoted = block.quote && <SentQuote quote={block.quote} language={language}/>;
+  return <View style={styles.userWrap}>{block.reaction ? <View>
+    <View style={styles.userWrapReacted}>{bubble}</View>
+    <View testID={`reaction-${block.id}`} accessible accessibilityLabel={`${t('reactionLabel')} ${block.reaction}`} style={styles.reaction}>
+      <Svg pointerEvents="none" style={StyleSheet.absoluteFill} width="100%" height="100%">
+        <Defs><LinearGradient id="reaction-frost" x1="0%" y1="0%" x2="0%" y2="100%">
+          <Stop offset="0" stopColor={chatColors.bubble} stopOpacity={0.32}/>
+          <Stop offset="1" stopColor={chatColors.bubble} stopOpacity={0.12}/>
+        </LinearGradient></Defs>
+        <Rect width="100%" height="100%" fill="url(#reaction-frost)"/>
+      </Svg>
+      <View pointerEvents="none" style={styles.reactionTint}/>
+      <Text allowFontScaling={false} style={styles.reactionText}>{block.reaction}</Text>
+    </View>
+  </View> : bubble}{quoted}</View>;
 }
 
 /**
- * A Task's reply (never TAKU's single chat, which keeps Message above unchanged): the process trace in place of the
- * one-line work status, live while the turn runs and folded into one line above the answer once it ends
- * (chat/TaskTrace, after pingdotgg/t3code's work log), then the same answer, delegation cards and end state.
+ * Every assistant reply, TAKU's single chat and a Task's alike: the process trace in place of a one-line work status,
+ * live while the turn runs and folded into one line above the answer once it ends ("Worked for 24s · 8 steps ▸",
+ * chat/TaskTrace, after pingdotgg/t3code's work log), then the answer, delegation cards and end state.
  */
-function TaskMessage({block, language, renderMarkdown, renderCard, demand, onLongPressReply}: {block: ChatMessageBlock; language: Language; renderMarkdown?: AgentChatScreenProps['renderMarkdown']; renderCard?: AgentChatScreenProps['renderCard']; demand: CardDemand; onLongPressReply?: (block: ChatMessageBlock, body: ViewHandle) => void}) {
+function ReplyMessage({block, language, renderMarkdown, renderCard, demand, onLongPressReply}: {block: ChatMessageBlock; language: Language; renderMarkdown?: AgentChatScreenProps['renderMarkdown']; renderCard?: AgentChatScreenProps['renderCard']; demand: CardDemand; onLongPressReply?: (block: ChatMessageBlock, body: ViewHandle) => void}) {
   const t = textFor(language);
   const body = useRef<ViewHandle>(null);
   const {fontScale} = useWindowDimensions();
@@ -1286,13 +1245,12 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       <StandaloneDelegationList delegations={placement.leading} computerOf={computerOf} language={language} onOpen={openDelegation}/>
       </View>}
       renderItem={({item: block, index}) => {
-        // Reasoning is not shown (BUG-0061); while it runs, the work status says Taku is thinking.
-        // TAKU's single chat draws every row as Message, exactly as before; a Task's replies carry the process trace.
-        const rowNode = turnPresentation(isMainChat, block) === 'taskTurn'
-          ? <TaskMessage block={block} language={language} renderMarkdown={props.renderMarkdown} renderCard={props.renderCard}
+        // One renderer for every conversation: TAKU's single chat and a Task's replies both carry the process trace
+        // (live steps while the turn runs, folded to one line once it ends); the owner's rows stay bubbles.
+        const rowNode = turnPresentation(block) === 'reply'
+          ? <ReplyMessage block={block} language={language} renderMarkdown={props.renderMarkdown} renderCard={props.renderCard}
             demand={rowDemand(demandBand, index)} onLongPressReply={openReplyMenu}/>
-          : <Message block={block} language={language} renderMarkdown={props.renderMarkdown} renderCard={props.renderCard}
-        demand={rowDemand(demandBand, index)} onLongPressReply={openReplyMenu}/>;
+          : <UserMessage block={block} language={language} onLongPressReply={openReplyMenu}/>;
         // A follow-up sent while Taku works waits its turn: one quiet line under it, no card, no error.
         const queuedNode = block.queued ? <View>{rowNode}<QueuedNote id={block.id} language={language}/></View> : rowNode;
         const row = <TimeRevealRow atMs={rowTiming.times.get(block.id)} testID={`message-time-${block.id}`}>

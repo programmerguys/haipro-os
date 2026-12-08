@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {registerHooks} from 'node:module';
-import {createHash} from 'node:crypto';
 import {existsSync, readFileSync} from 'node:fs';
 import ts from 'typescript';
 
@@ -375,17 +374,29 @@ test('a step with output opens to it on a tap', () => {
   assert.equal(textOf(byId(tree, 'trace-detail-c')), '$ npm test\nok');
 });
 
-test('single chat is untouched: Message, MessageBody and WorkStatus are byte-for-byte what main ships, and TAKU routes to Message', () => {
+test('single chat draws its replies with the Task trace: one ReplyMessage for every conversation, no single-chat branch', () => {
   const source = readFileSync(new URL('../components/AgentChatScreen.tsx', import.meta.url), 'utf8');
   const pick = name => {
     const start = source.indexOf(`\nfunction ${name}(`);
     assert.ok(start >= 0, name);
     return source.slice(start + 1, source.indexOf('\n}\n', start) + 2);
   };
-  const hash = text => createHash('sha256').update(text).digest('hex');
-  // Hashes of these functions at origin/main a7caec5a, before the Task trace existed.
-  assert.equal(hash(pick('Message')), '51890b7df67d8408ba3cdd4b1c996b88e5c3334cc22f1bc318411ad0f9561236');
-  assert.equal(hash(pick('MessageBody')), 'a77bf12c0b8b115b57028cfa6f8aa8f774b6019a00cc3b2e34dc722069951f01');
-  assert.equal(hash(pick('WorkStatus')), '2c0b06c0b3c61567d76e8acbcf245d32325d57e243a3688dff7ea2c611705d7e');
-  assert.match(source, /turnPresentation\(isMainChat, block\) === 'taskTurn'\s*\?\s*<TaskMessage[\s\S]*?:\s*<Message /, 'rows route through turnPresentation');
+  // Rows route on the block's role alone, never on whether this is TAKU's main conversation.
+  assert.match(source, /turnPresentation\(block\) === 'reply'\s*\?\s*<ReplyMessage[\s\S]*?:\s*<UserMessage /, 'rows route through turnPresentation');
+  assert.doesNotMatch(source, /turnPresentation\(isMainChat/);
+  assert.doesNotMatch(source, /\nfunction (Message|TaskMessage)\(/, 'the old single-chat renderer is gone');
+  const reply = pick('ReplyMessage');
+  // Live steps while the turn runs, folded to "Worked for …" once it ends; the dots only before the first step.
+  assert.match(reply, /\{traced && <TaskTrace block=\{block\} language=\{language\}\/>\}/);
+  assert.match(reply, /\{starting && <WorkStatus text=\{t\('working'\)\}\/>\}/);
+  // The answer stays Markdown-first with its cards and inline buttons, the delegation cards and the end state.
+  assert.match(reply, /<MessageBody block=\{block\} language=\{language\} renderMarkdown=\{renderMarkdown\} renderCard=\{renderCard\} demand=\{demand\}\/>/);
+  assert.match(reply, /<DelegationCards activity=\{block\.activity\}/);
+  assert.match(reply, /testID=\{`reply-body-\$\{block\.id\}`\}/);
+  assert.match(pick('MessageBody'), /renderMarkdown\(part\.text, part\.active, part\.id\)/);
+  assert.match(pick('MessageBody'), /<MenuAppCard /);
+  const user = pick('UserMessage');
+  assert.match(user, /<EventWakeMarker /);
+  assert.match(user, /testID=\{`user-message-\$\{block\.id\}`\}/);
+  assert.doesNotMatch(user, /TaskTrace|WorkStatus/);
 });

@@ -132,10 +132,9 @@ test('turn time: the runtime’s own times win, else the phone’s clock from fi
   assert.equal(clock.observe({id: 'l', active: false}, 99_000), 24_000, 'frozen once ended');
 });
 
-test('single chat is untouched: TAKU’s replies are always drawn as Message, only Task replies get the trace', () => {
+test('one renderer: every assistant reply gets the trace, TAKU’s single chat exactly like a Task; the owner’s rows stay bubbles', () => {
   const block = replyOf(turnRoot());
-  assert.equal(turnPresentation(true, block), 'message');
-  assert.equal(turnPresentation(true, {role: 'user'}), 'message');
-  assert.equal(turnPresentation(false, {role: 'user'}), 'message');
-  assert.equal(turnPresentation(false, block), 'taskTurn');
+  assert.equal(turnPresentation(block), 'reply');
+  assert.equal(turnPresentation({role: 'user'}), 'user');
+  assert.equal(turnPresentation.length, 1, 'no conversation kind to branch on');
 });
