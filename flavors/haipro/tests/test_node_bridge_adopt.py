@@ -499,14 +499,17 @@ class AdoptTests(Fixtures):
         self.assertEqual(code(dict(base, prompt="x" * (bridge.MAX_DELEGATE_PROMPT + 1))), "DELEGATE_PROMPT_INVALID")
         self.assertEqual(code(dict(base, taskId="nope")), "DELEGATE_ID_INVALID")
         self.assertEqual(code(dict(base, sourceSessionId="no-such-session")), "SESSION_NOT_FOUND")
-        self.assertEqual(code(dict(base, cwd="/etc")), "CWD_NOT_ALLOWED")
+        self.assertEqual(code(dict(base, cwd=str(self.root / "missing"))), "CWD_NOT_ALLOWED")
         self.assertEqual(code(dict(base, provider="gemini")), "RUNNER_NOT_ALLOWED")  # An explicit provider never falls back.
         self.executor.sources = {"claude": self.executor.sources["claude"]}
         self.assertEqual(code(dict(base, source="t3", sourceSessionId=T3_ID)), "ADOPT_SOURCE_NOT_ENABLED")
-        # A conversation whose directory is outside --allowed-roots stays where it is unless the owner names one inside.
+        # A conversation whose directory is outside --allowed-roots is allowed by default when the directory exists,
+        # and refused only when strict_allowed_roots is enabled.
         jsonl(self.claude_dir / "-elsewhere" / "44444444-2222-4333-8444-555555555555.jsonl", [
             {"type": "user", "cwd": str(self.root), "timestamp": "2026-12-05T00:00:00Z", "message": {"role": "user", "content": "elsewhere"}}])
+        self.executor.strict_allowed_roots = True
         self.assertEqual(code(dict(base, sourceSessionId="44444444-2222-4333-8444-555555555555")), "CWD_NOT_ALLOWED")
+        self.executor.strict_allowed_roots = False
         moved = self.executor.adopt(dict(base, sourceSessionId="44444444-2222-4333-8444-555555555555", cwd=str(self.repo)))
         self.assertEqual(moved["cwd"], str(self.repo))
         self.finished(moved["taskId"])

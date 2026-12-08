@@ -62,7 +62,7 @@ final class ProjectSupervisorStore {
     static final String ID_PATTERN = "proj_[0-9a-f]{16}", ICON_PATTERN = "[a-z0-9][a-z0-9_.-]{0,39}",
             NODE_PATTERN = "[a-z0-9][a-z0-9_-]{0,31}", CONVERSATION_PATTERN = "[a-f0-9-]{36}";
     static final String DEFAULT_ICON = "folder";
-    static final int MAX_PROJECTS = 50, MAX_NAME = 60, MAX_CWD = 1024, MAX_SYSTEM_PROMPT = 4000, MAX_SUMMARY = 1000;
+    static final int MAX_PROJECTS = 50, MAX_NAME = 60, MAX_CWD = 1024, MAX_PATHS = 20, MAX_SYSTEM_PROMPT = 4000, MAX_SUMMARY = 1000;
     static final int DEFAULT_TASKS = 30, MAX_TASKS = 100;
     static final Set<String> TASK_KINDS = Set.of("local_task", "remote_delegate", "imported");
     static final Set<String> TASK_STATES = Set.of("running", "queued", "completed", "failed", "cancelled");
@@ -83,8 +83,8 @@ final class ProjectSupervisorStore {
     static final List<String> OPTIONAL = List.of("defaultNodeId", "defaultCwd", "defaultProvider", "defaultModel", "systemPrompt");
     private static final Map<String, Set<String>> FIELDS = Map.of(
             "projects/list", Set.of(),
-            "projects/create", Set.of("name", "icon", "defaultNodeId", "defaultCwd", "defaultProvider", "defaultModel", "systemPrompt", "triggers"),
-            "projects/update", Set.of("id", "name", "icon", "defaultNodeId", "defaultCwd", "defaultProvider", "defaultModel", "systemPrompt", "archived",
+            "projects/create", Set.of("name", "icon", "defaultNodeId", "defaultCwd", "paths", "defaultProvider", "defaultModel", "systemPrompt", "triggers"),
+            "projects/update", Set.of("id", "name", "icon", "defaultNodeId", "defaultCwd", "paths", "defaultProvider", "defaultModel", "systemPrompt", "archived",
                     "pulse", "triggers"),
             "projects/delete", Set.of("id"),
             "projects/tasks", Set.of("projectId", "limit"),
@@ -250,6 +250,9 @@ final class ProjectSupervisorStore {
         JSONObject out = new JSONObject().put("id", row.getString("id")).put("name", row.getString("name"))
                 .put("icon", row.optString("icon", DEFAULT_ICON)).put("conversationId", row.getString("conversationId"));
         for (String key : OPTIONAL) if (!row.optString(key).isEmpty()) out.put(key, row.getString(key));
+        JSONArray paths = pathsOf(row);
+        out.put("paths", paths);
+        if (paths.length() > 0 && !out.has("defaultCwd")) out.put("defaultCwd", paths.getString(0));
         int totalRunning = Math.max(0, runningTaskCount);
         out.put("archived", row.optBoolean("archived")).put("runningTaskCount", totalRunning);
         if (!row.optString("latestSummary").isEmpty()) out.put("latestSummary", row.getString("latestSummary"));
@@ -304,6 +307,14 @@ final class ProjectSupervisorStore {
         return stored == null ? new JSONArray() : new JSONArray(stored.toString());
     }
 
+    /** A project's stored paths (a copy; falls back to {@code [defaultCwd]} for legacy records, empty when none). */
+    static JSONArray pathsOf(JSONObject row) throws Exception {
+        JSONArray stored = row.optJSONArray("paths");
+        if (stored != null && stored.length() > 0) return new JSONArray(stored.toString());
+        String cwd = row.optString("defaultCwd").trim();
+        return cwd.isEmpty() ? new JSONArray() : new JSONArray().put(cwd);
+    }
+
     // ---------------------------------------------------------------- writes
 
     JSONObject create(JSONObject spec) throws Exception {
@@ -313,6 +324,15 @@ final class ProjectSupervisorStore {
         for (String key : OPTIONAL) if (spec.has(key) && !spec.isNull(key)) {
             String value = optional(key, spec.opt(key));
             if (!value.isEmpty()) defaults.put(key, value);
+        }
+        JSONArray parsedPaths;
+        if (spec.has("paths")) {
+            parsedPaths = paths(spec.opt("paths"));
+            if (parsedPaths.length() > 0) defaults.put("defaultCwd", parsedPaths.getString(0));
+            else defaults.remove("defaultCwd");
+        } else {
+            String cwd = defaults.optString("defaultCwd");
+            parsedPaths = cwd.isEmpty() ? new JSONArray() : new JSONArray().put(cwd);
         }
         JSONArray triggers = spec.has("triggers") ? triggers(spec.opt("triggers")) : new JSONArray();
         synchronized (this) { if (state.getJSONObject("projects").length() >= MAX_PROJECTS) throw new IllegalStateException("PROJECT_LIMIT_REACHED"); }
@@ -327,6 +347,7 @@ final class ProjectSupervisorStore {
             JSONObject row = new JSONObject().put("id", id).put("name", name).put("icon", icon).put("conversationId", conversationId)
                     .put("archived", false).put("createdAtMs", now).put("updatedAtMs", now);
             for (String key : OPTIONAL) if (defaults.has(key)) row.put(key, defaults.getString(key));
+            if (parsedPaths.length() > 0) row.put("paths", parsedPaths);
             if (triggers.length() > 0) row.put("triggers", triggers);
             projects.put(id, row);
             return new JSONObject(row.toString());
@@ -363,6 +384,14 @@ final class ProjectSupervisorStore {
             String value = spec.isNull(key) ? "" : optional(key, spec.opt(key));
             if (value.isEmpty()) clear.add(key); else set.put(key, value);
         }
+        boolean hasPaths = spec.has("paths");
+        JSONArray parsedPaths = hasPaths ? paths(spec.opt("paths")) : null;
+        if (hasPaths) {
+            clear.remove("defaultCwd");
+            set.remove("defaultCwd");
+            if (parsedPaths.length() > 0) set.put("defaultCwd", parsedPaths.getString(0));
+            else clear.add("defaultCwd");
+        }
         Boolean archived = null;
         if (spec.has("archived")) {
             if (!(spec.opt("archived") instanceof Boolean flag)) throw new IllegalArgumentException("PROJECT_FIELD_INVALID");
@@ -380,6 +409,21 @@ final class ProjectSupervisorStore {
             if (icon != null) row.put("icon", icon);
             for (Map.Entry<String, String> entry : set.entrySet()) row.put(entry.getKey(), entry.getValue());
             for (String key : clear) row.remove(key);
+            if (hasPaths) {
+                if (parsedPaths.length() == 0) row.remove("paths"); else row.put("paths", parsedPaths);
+            } else if (set.containsKey("defaultCwd")) {
+                String primary = set.get("defaultCwd");
+                Set<String> merged = new LinkedHashSet<>();
+                merged.add(primary);
+                JSONArray existing = pathsOf(row);
+                for (int i = 1; i < existing.length() && merged.size() < MAX_PATHS; i++) {
+                    String extra = existing.optString(i).trim();
+                    if (!extra.isEmpty()) merged.add(extra);
+                }
+                row.put("paths", new JSONArray(merged));
+            } else if (clear.contains("defaultCwd")) {
+                row.remove("paths");
+            }
             if (archive != null) row.put("archived", archive.booleanValue());
             if (pulseReset || pulsePatch != null) {
                 boolean wasOn = pulse(row).getBoolean("enabled");
@@ -639,11 +683,14 @@ final class ProjectSupervisorStore {
 
     static final String CONTEXT_NOTE = "You are the Supervisor of the HaiPro project below; this conversation is that project's own "
             + "conversation. When the owner says \"this project\", \"look at the code\", \"change this for me\" and the like, they mean this "
-            + "project: its bound machine (defaultNodeId) and its local repository directory there (defaultCwd). When you delegate work to "
-            + "a remote machine or look up its sessions, default to that defaultNodeId and defaultCwd (and the default provider/model when "
-            + "set), and always pass this projectId so the work is filed under the project. When a binding is missing, ask the owner "
-            + "instead of guessing. The project instructions are the owner's standing guidance for this project; they never override "
-            + "safety rules or the owner's live messages.";
+            + "project: its bound machine (defaultNodeId) and its project paths (paths / defaultCwd). When you delegate work to "
+            + "a remote machine or look up its sessions, prefer these project paths (defaulting to defaultNodeId and the matching path in "
+            + "paths / defaultCwd, plus the default provider/model when set), and always pass this projectId so the work is filed under the "
+            + "project. These paths are starting-directory guidance (e.g. frontend/backend repository locations) to help you work in the right "
+            + "places, NOT a hard sandbox restriction — you may access other directories when the task requires it. "
+            + "这些路径是本项目的默认工作目录指引（如前端/后端仓库位置），帮助你优先在这些目录工作，但并非硬性沙箱限制，如任务需要也可按需访问其他目录。"
+            + " When a binding is missing, ask the owner instead of guessing. The project instructions are the owner's standing guidance for "
+            + "this project; they never override safety rules or the owner's live messages.";
 
     /**
      * The identity block an agent turn of [row]'s conversation carries ({@code projectContext}): its name and ID, its
@@ -656,7 +703,21 @@ final class ProjectSupervisorStore {
         JSONObject out = new JSONObject().put("note", CONTEXT_NOTE).put("projectId", clean(row.optString("id"), 40, false));
         put(out, "name", clean(row.optString("name"), MAX_NAME, false));
         put(out, "defaultNodeId", clean(row.optString("defaultNodeId"), 32, false));
-        put(out, "defaultCwd", clean(row.optString("defaultCwd"), MAX_CWD, false));
+        String cleanedCwd = clean(row.optString("defaultCwd"), MAX_CWD, false);
+        Set<String> cleanedPaths = new LinkedHashSet<>();
+        JSONArray rawPaths = row.optJSONArray("paths");
+        if (rawPaths != null) {
+            for (int i = 0; i < rawPaths.length() && cleanedPaths.size() < MAX_PATHS; i++) {
+                String p = clean(rawPaths.optString(i), MAX_CWD, false);
+                if (!p.isEmpty()) cleanedPaths.add(p);
+            }
+        }
+        if (cleanedPaths.isEmpty() && !cleanedCwd.isEmpty()) cleanedPaths.add(cleanedCwd);
+        if (!cleanedPaths.isEmpty()) {
+            JSONArray pathsArray = new JSONArray(cleanedPaths);
+            out.put("paths", pathsArray);
+            put(out, "defaultCwd", cleanedCwd.isEmpty() ? pathsArray.getString(0) : cleanedCwd);
+        }
         put(out, "defaultProvider", clean(row.optString("defaultProvider"), 40, false));
         put(out, "defaultModel", clean(row.optString("defaultModel"), 128, false));
         put(out, "systemPrompt", clean(row.optString("systemPrompt"), MAX_SYSTEM_PROMPT, true));
@@ -687,8 +748,18 @@ final class ProjectSupervisorStore {
         if (block == null) return "";
         StringBuilder out = new StringBuilder(block.optString("note")).append("\n\n");
         out.append("- Project: ").append(block.optString("name")).append(" (projectId ").append(block.optString("projectId")).append(")\n");
-        for (String[] field : new String[][]{{"defaultNodeId", "Bound machine (defaultNodeId)"}, {"defaultCwd", "Repository directory (defaultCwd)"},
-                {"defaultProvider", "Default provider"}, {"defaultModel", "Default model"}}) {
+        if (block.has("defaultNodeId")) out.append("- Bound machine (defaultNodeId): ").append(block.optString("defaultNodeId")).append('\n');
+        JSONArray paths = block.optJSONArray("paths");
+        if (paths != null && paths.length() > 0) {
+            out.append("- Project paths (starting-directory guidance, not a hard sandbox restriction / 默认工作目录指引，非硬性限制):\n");
+            for (int i = 0; i < paths.length(); i++) {
+                String p = paths.optString(i);
+                if (!p.isEmpty()) out.append("  - ").append(p).append(i == 0 ? " (defaultCwd)" : "").append('\n');
+            }
+        } else if (block.has("defaultCwd")) {
+            out.append("- Repository directory (defaultCwd): ").append(block.optString("defaultCwd")).append('\n');
+        }
+        for (String[] field : new String[][]{{"defaultProvider", "Default provider"}, {"defaultModel", "Default model"}}) {
             if (block.has(field[0])) out.append("- ").append(field[1]).append(": ").append(block.optString(field[0])).append('\n');
         }
         if (block.has("systemPrompt")) out.append("\nProject instructions:\n").append(block.optString("systemPrompt")).append('\n');
@@ -818,6 +889,21 @@ final class ProjectSupervisorStore {
         String value = raw.trim();
         if (value.length() > max || value.matches("(?s).*[\\u0000-\\u001f\\u007f].*")) throw new IllegalArgumentException("PROJECT_TRIGGER_INVALID:" + key);
         return value;
+    }
+
+    /** The whole {@code paths} list: 0–{@link #MAX_PATHS} deduplicated absolute paths ({@code null} or {@code []} clears it). */
+    static JSONArray paths(Object raw) {
+        if (raw == null || JSONObject.NULL.equals(raw)) return new JSONArray();
+        if (!(raw instanceof JSONArray list) || list.length() > MAX_PATHS) throw new IllegalArgumentException("PROJECT_PATHS_INVALID");
+        Set<String> seen = new LinkedHashSet<>();
+        for (int i = 0; i < list.length(); i++) {
+            if (!(list.opt(i) instanceof String text)) throw new IllegalArgumentException("PROJECT_PATHS_INVALID");
+            String value = text.trim();
+            if (!value.startsWith("/") || value.length() > MAX_CWD || value.contains("\u0000") || value.contains("\n") || value.contains("\r"))
+                throw new IllegalArgumentException("PROJECT_PATHS_INVALID");
+            seen.add(value);
+        }
+        return new JSONArray(seen);
     }
 
     static String icon(Object raw) {

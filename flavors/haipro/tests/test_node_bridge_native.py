@@ -632,7 +632,8 @@ class WorktreeTests(NativeBase):
         cases = (
             ({"repoPath": str(self.repo) + "/../repo"}, "REPO_PATH_INVALID"),
             ({"repoPath": "relative/repo"}, "REPO_PATH_INVALID"),
-            ({"repoPath": str(self.outside)}, "CWD_NOT_ALLOWED"),
+            ({"repoPath": str(self.outside)}, "REPO_INVALID"),
+            ({"repoPath": str(self.work / "missing")}, "CWD_NOT_ALLOWED"),
             ({"repoPath": str(self.repo / "sub")}, "REPO_NOT_TOPLEVEL"),
             ({"repoPath": str(plain)}, "REPO_INVALID"),
             ({"repoPath": str(self.repo), "baseRef": "--upload-pack=evil"}, "WORKTREE_BASE_INVALID"),

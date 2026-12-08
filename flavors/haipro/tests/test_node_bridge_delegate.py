@@ -93,15 +93,17 @@ class DelegateBase(unittest.TestCase):
         self.runners_file.write_text(json.dumps({"schema": bridge.DELEGATE_RUNNERS_SCHEMA, "runners": runners}), encoding="utf-8")
         os.chmod(str(self.runners_file), 0o600)
 
-    def make(self, grace=0.5, max_running=2, labels=("always-on",)):
+    def make(self, grace=0.5, max_running=2, labels=("always-on",), roots=None, strict_allowed_roots=False):
         state = self.root / "state"
         queue = bridge.EventQueue(state / "events.sqlite3")
         store = bridge.DelegateStore(state / "delegate.sqlite3")
         self.addCleanup(queue.close)
         self.addCleanup(store.close)
+        parsed_roots = bridge.parse_roots([str(self.work)]) if roots is None else bridge.parse_roots(roots)
         executor = bridge.DelegateExecutor("mac-mini", store, queue, bridge.load_runners(self.runners_file),
-                                           bridge.parse_roots([str(self.work)]), state / "delegate-logs",
-                                           max_running=max_running, kill_grace=grace, labels=labels)
+                                           parsed_roots, state / "delegate-logs",
+                                           max_running=max_running, kill_grace=grace, labels=labels,
+                                           strict_allowed_roots=strict_allowed_roots)
         self.addCleanup(self.stop_all, executor)
         return executor, store, queue
 
@@ -197,8 +199,26 @@ class StartAndPersistTests(DelegateBase):
 
 
 class AllowlistTests(DelegateBase):
-    def test_cwd_outside_roots_is_refused(self):
-        executor, store, _ = self.make()
+    def test_unrestricted_cwd_by_default_allows_any_existing_dir(self):
+        # Default mode: --allowed-roots is a starting-directory hint, not a hard sandbox.
+        executor, store, _ = self.make(roots=[])
+        self.assertFalse(executor.describe()["strictAllowedRoots"])
+        started = executor.start({"title": "Outside", "prompt": "hi", "runner": "mock", "cwd": str(self.outside)})
+        self.assertEqual(started["cwd"], str(self.outside))
+        self.finished(executor, started["taskId"])
+        # Omitting cwd when roots is empty falls back to the home directory.
+        fallback = executor.start({"title": "Home", "prompt": "hi", "runner": "mock"})
+        self.assertEqual(fallback["cwd"], os.path.realpath(os.path.expanduser("~")))
+        self.finished(executor, fallback["taskId"])
+        # Relative or non-existent paths are still rejected.
+        for bad in ("relative/path", str(self.work / "missing")):
+            with self.assertRaises(bridge.BridgeError) as caught:
+                executor.start({"title": "Bad", "prompt": "x", "runner": "mock", "cwd": bad})
+            self.assertEqual(caught.exception.code, "CWD_NOT_ALLOWED", bad)
+
+    def test_cwd_outside_roots_is_refused_when_strict(self):
+        executor, store, _ = self.make(strict_allowed_roots=True)
+        self.assertTrue(executor.describe()["strictAllowedRoots"])
         link = self.work / "escape"
         link.symlink_to(self.outside)
         for cwd in (str(self.outside), str(link), "relative/path", str(self.work / "repo" / ".." / ".." / "outside"),
@@ -208,6 +228,10 @@ class AllowlistTests(DelegateBase):
             self.assertEqual(caught.exception.code, "CWD_NOT_ALLOWED", cwd)
         self.assertEqual(store.list(), [])
         self.assertEqual(list((self.root / "state").glob("delegate-logs/*.log")), [])
+        # Strict mode with runners requires --allowed-roots.
+        with self.assertRaises(bridge.BridgeError) as caught:
+            self.make(roots=[], strict_allowed_roots=True)
+        self.assertEqual(caught.exception.code, "ALLOWED_ROOTS_REQUIRED")
 
     def test_runner_and_input_validation(self):
         executor, _, _ = self.make()
@@ -370,7 +394,7 @@ class SignedDispatchTests(DelegateBase):
     def test_refusals_over_dispatch(self):
         node, _, _ = self.node()
         with self.assertRaises(bridge.BridgeError) as caught:
-            self.dispatch(node, "delegate.start", {"title": "x", "prompt": "x", "runner": "mock", "cwd": str(self.outside)},
+            self.dispatch(node, "delegate.start", {"title": "x", "prompt": "x", "runner": "mock", "cwd": str(self.work / "missing")},
                           "rt_000000000000000000000009")
         self.assertEqual((caught.exception.code, caught.exception.status), ("CWD_NOT_ALLOWED", 403))
         # A refused call is not burned in the replay guard, so a corrected retry is possible.
