@@ -68,13 +68,15 @@ test('the strip: open work first, then recent; nothing open or recent means no s
       finishedAtMs: NOW - RECENT_MS - 60_000}),
   ];
   const roster = computerRoster(runs);
-  const phone = [{id: 'p1', title: 'Plan weekend', status: 'needsYou', startedAtMs: NOW - 30_000, updatedAtMs: NOW - 30_000}];
-  const strip = stripTasks({delegations: runs, phone, roster}, NOW);
+  // A background run dispatched on this phone (a project task with no computer) and the main conversation's own turn.
+  const project = [{id: 'p1', kind: 'delegate', title: 'Plan weekend', prompt: '', status: 'needsYou', startedAtMs: NOW - 30_000, updatedAtMs: NOW - 30_000},
+    {id: 'turn-1', kind: 'local', title: 'How is it going?', prompt: '', status: 'running', startedAtMs: NOW - 1_000, updatedAtMs: NOW}];
+  const strip = stripTasks({project, delegations: runs, roster}, NOW);
   assert.deepEqual(strip.map(task => [task.id, task.status]), [['p1', 'needsYou'], ['dg_00000001abcdef', 'running'], ['dg_00000002abcdef', 'done']]);
   assert.equal(strip[0].device, undefined, 'this phone carries no device mark');
   assert.deepEqual(strip[1].device, {kind: 'desktop', number: 1, label: 'Mac mini'});
   assert.deepEqual(strip[2].device, {kind: 'laptop', number: 2, label: 'Air'});
-  assert.deepEqual(stripTasks({delegations: [runs[2]], phone: [], roster}, NOW), [], 'nothing open or recent: no strip');
+  assert.deepEqual(stripTasks({delegations: [runs[2]], roster}, NOW), [], 'nothing open or recent: no strip');
   assert.equal(shortDuration(stripDuration(strip[1], NOW)), '2m');
   assert.equal(shortDuration(stripDuration(strip[2], NOW)), '5m');
   assert.equal(shortDuration(3_900_000), '1h 05m');
