@@ -1,0 +1,108 @@
+import type {Language} from './index';
+
+const en = {
+  title: 'GitHub polling & read-only PAT',
+  intro: 'This phone checks your Bots’ GitHub repositories for new PRs, pushes, reviews and CI results and wakes the Bot that watches them, even when your Mac is off.',
+  summaryNoToken: 'No token yet · not polling',
+  summaryOff: 'Paused by you',
+  summaryPaused: 'Waiting for the GitHub rate limit to reset',
+  summaryUnauthorized: 'GitHub rejected the token · replace it',
+  summaryNoRepos: 'No Bot watches a repository yet',
+  summaryWatching: 'Watching {count} repositories',
+  enabled: 'Poll GitHub',
+  enabledSub: 'Only runs while a token is configured.',
+  interval: 'Check every',
+  tokenConfigured: 'Read-only token is configured',
+  tokenMissing: 'No token configured',
+  tokenHint: 'Create a fine-grained token with read-only access to Pull requests, Checks, Commit statuses and Metadata. It is stored only on this phone (owner-only file) and never shown again.',
+  tokenField: 'Paste a GitHub personal access token',
+  saveToken: 'Save token',
+  replaceToken: 'Replace token',
+  clearToken: 'Remove token',
+  clearConfirmTitle: 'Remove the GitHub token?',
+  clearConfirmBody: 'Polling stops until you add a token again.',
+  cancel: 'Cancel',
+  tokenSaved: 'Token saved. Polling starts now.',
+  tokenCleared: 'Token removed.',
+  pollNow: 'Check now',
+  pollRequested: 'Checking now…',
+  lastPoll: 'Last check · {time}',
+  neverPolled: 'Not checked yet',
+  quota: 'Quota · {remaining}/{limit} left · resets {time}',
+  pausedUntil: 'Paused until {time}',
+  repos: 'Watched repositories',
+  noRepos: 'Add owner/repo under a Bot’s settings → GitHub repositories.',
+  repoBaseline: 'Baseline recorded · {open} open PRs',
+  repoPending: 'First check pending',
+  repoNetwork: 'Network unavailable · retrying',
+  repoNotFound: 'Not found or no access',
+  repoForbidden: 'Access denied',
+  repoServer: 'GitHub error · retrying',
+  repoError: 'Could not check · retrying',
+  unavailable: 'GitHub polling is not available on this system yet.',
+  errToken: 'This does not look like a GitHub token (ghp_…, github_pat_…).',
+  errEmpty: 'Paste a token first.',
+  errGeneric: 'Could not complete that. Try again.',
+  working: 'Working…',
+  refresh: 'Refresh',
+} as const;
+
+export type GithubTextKey = keyof typeof en;
+
+const zh: Record<GithubTextKey, string> = {
+  title: 'GitHub 轮询与只读 PAT',
+  intro: '手机直接检查各 Bot 监听的 GitHub 仓库，有新 PR、推送、Review 或 CI 结果时唤醒对应 Bot，无需 Mac 开机。',
+  summaryNoToken: '尚未配置令牌 · 未轮询',
+  summaryOff: '已手动暂停',
+  summaryPaused: '等待 GitHub 限流重置',
+  summaryUnauthorized: 'GitHub 拒绝了令牌 · 请更换',
+  summaryNoRepos: '还没有 Bot 监听仓库',
+  summaryWatching: '正在监听 {count} 个仓库',
+  enabled: '轮询 GitHub',
+  enabledSub: '仅在已配置令牌时运行。',
+  interval: '检查间隔',
+  tokenConfigured: '已配置只读令牌',
+  tokenMissing: '未配置令牌',
+  tokenHint: '请创建细粒度令牌，仅授予 Pull requests、Checks、Commit statuses 与 Metadata 的只读权限。令牌只保存在本机（仅属主可读）且不会再显示。',
+  tokenField: '粘贴 GitHub 个人访问令牌',
+  saveToken: '保存令牌',
+  replaceToken: '更换令牌',
+  clearToken: '移除令牌',
+  clearConfirmTitle: '移除 GitHub 令牌？',
+  clearConfirmBody: '移除后将停止轮询，直到重新添加令牌。',
+  cancel: '取消',
+  tokenSaved: '令牌已保存，立即开始轮询。',
+  tokenCleared: '令牌已移除。',
+  pollNow: '立即检查',
+  pollRequested: '正在检查…',
+  lastPoll: '上次检查 · {time}',
+  neverPolled: '尚未检查',
+  quota: '配额 · 剩余 {remaining}/{limit} · {time} 重置',
+  pausedUntil: '暂停至 {time}',
+  repos: '监听中的仓库',
+  noRepos: '在 Bot 设置 → GitHub 监听仓库 中添加 owner/repo。',
+  repoBaseline: '已建立基线 · {open} 个开放 PR',
+  repoPending: '等待首次检查',
+  repoNetwork: '网络不可用 · 稍后重试',
+  repoNotFound: '仓库不存在或无权访问',
+  repoForbidden: '访问被拒绝',
+  repoServer: 'GitHub 出错 · 稍后重试',
+  repoError: '检查失败 · 稍后重试',
+  unavailable: '当前系统暂不支持 GitHub 轮询。',
+  errToken: '这看起来不像 GitHub 令牌（ghp_…、github_pat_…）。',
+  errEmpty: '请先粘贴令牌。',
+  errGeneric: '操作未完成，请重试。',
+  working: '处理中…',
+  refresh: '刷新',
+};
+
+export type GithubText = (key: GithubTextKey, values?: Record<string, string | number>) => string;
+
+export function githubTextFor(language: Language): GithubText {
+  const table = language === 'zh' ? zh : en;
+  return (key, values) => {
+    let out: string = table[key];
+    if (values) for (const [name, value] of Object.entries(values)) out = out.replace(`{${name}}`, String(value));
+    return out;
+  };
+}

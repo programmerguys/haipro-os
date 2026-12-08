@@ -52,6 +52,8 @@ public final class AgentOpenAccessPolicy {
                 || method.startsWith("ambient/")
                 // HaiPro: the owner's life pulse (mood, energy, scene, focus) and long-term goals.
                 || method.startsWith("pulse/") || method.startsWith("goals/")
+                // HaiPro: the phone's GitHub PR/CI watcher and its read-only token (the owner's repositories, private ones too).
+                || method.startsWith("github/")
                 // HaiPro: durable artifact deliverables and controlled read-only file previews.
                 || method.startsWith("artifacts/") || method.equals("files/read")
                 // HaiPro: runtime engine switch (agy vs local T3 Engine).

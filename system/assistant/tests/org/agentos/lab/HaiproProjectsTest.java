@@ -96,7 +96,7 @@ public final class HaiproProjectsTest {
                 && full.getString("systemPrompt").equals("Work on the iOS app only.") && !full.getString("conversationId").equals(minimal.getString("conversationId")),
                 "create: every default kept (provider normalized), and a second, separate conversation");
         Set<String> summaryKeys = Set.of("id", "name", "icon", "conversationId", "defaultNodeId", "defaultCwd", "paths", "defaultProvider", "defaultModel",
-                "systemPrompt", "archived", "runningTaskCount", "latestSummary", "pulse", "triggers", "bufferedEventCount", "pinned", "pinnedAtMs",
+                "systemPrompt", "archived", "runningTaskCount", "latestSummary", "pulse", "triggers", "githubRepos", "bufferedEventCount", "pinned", "pinnedAtMs",
                 "lastActivityAtMs", "createdAtMs", "updatedAtMs");
         check(summaryKeys.containsAll(full.keySet()), "ProjectSummary carries only the contract's fields: " + full.keySet());
         check(full.getJSONArray("paths").length() == 1 && full.getJSONArray("paths").getString(0).equals("/srv/work/renma"),

@@ -27,7 +27,8 @@ import type {ArtifactSummary} from '../documents/documentClientCore';
 import {projectsTextFor, type ProjectsText} from '../i18n/projects';
 import type {Computer} from '../model/computers';
 import {
-  allTasksOrder, DEFAULT_COOLDOWN_SECONDS, isValidAbsolutePath, MAX_CWD, MAX_PROJECT_NAME, MAX_SENDER_FILTER,
+  allTasksOrder, DEFAULT_COOLDOWN_SECONDS, isValidAbsolutePath, isValidGithubRepo, MAX_CWD, MAX_GITHUB_REPO,
+  MAX_PROJECT_NAME, MAX_SENDER_FILTER,
   MAX_SYSTEM_PROMPT, MAX_TRIGGER_INSTRUCTION, PACKAGE_TRIGGER_SOURCES, parseKeywordsInput, PROJECT_ICONS,
   projectToUpdateDraft, projectUpdateDirty, PULSE_INTERVAL_PRESETS, stripOpen, TRIGGER_SOURCES,
   validateProjectUpdate,
@@ -50,6 +51,7 @@ const SOURCE_KEYS: Record<BotTriggerSource, keyof ProjectsText> = {
 
 const ERROR_KEYS: Record<ProjectUpdateError, keyof ProjectsText> = {
   name: 'errName', nodeId: 'errNodeId', cwd: 'errCwd', pulseInterval: 'errPulseInterval', quietHours: 'errQuietHours',
+  githubRepo: 'errGithubRepo',
   triggerPackage: 'errTriggerPackage', triggerKeywords: 'errTriggerKeywords',
   triggerCooldown: 'errTriggerCooldown', triggerInstruction: 'errTriggerInstruction',
 };
@@ -150,6 +152,7 @@ export function BotSettingsSheet({project, computers, tasks, artifacts, loadArti
 
   const [draft, setDraft] = useState<ProjectUpdateDraft>(() => projectToUpdateDraft(project));
   const [newPath, setNewPath] = useState('');
+  const [newRepo, setNewRepo] = useState('');
   const [quietStart, setQuietStart] = useState(() => splitQuietHours(project.pulse?.quietHours ?? projectToUpdateDraft(project).pulse.quietHours)[0]);
   const [quietEnd, setQuietEnd] = useState(() => splitQuietHours(project.pulse?.quietHours ?? projectToUpdateDraft(project).pulse.quietHours)[1]);
   const [editor, setEditor] = useState<TriggerEditorState | null>(null);
@@ -168,7 +171,8 @@ export function BotSettingsSheet({project, computers, tasks, artifacts, loadArti
     finally { setPinGoal(null); }
   };
 
-  const dirty = useMemo(() => projectUpdateDirty(project, draft) || newPath.trim().length > 0, [project, draft, newPath]);
+  const dirty = useMemo(() => projectUpdateDirty(project, draft) || newPath.trim().length > 0 || newRepo.trim().length > 0,
+    [project, draft, newPath, newRepo]);
   const canSave = dirty && !busy;
 
   const taskList = allTasksOrder(tasks);
@@ -202,6 +206,26 @@ export function BotSettingsSheet({project, computers, tasks, artifacts, loadArti
 
   const removePath = (index: number) => {
     patchPaths(draft.paths.filter((_, i) => i !== index));
+  };
+
+  /** The repositories with [raw] added (any number; a duplicate is kept once): null (and the problem shown) when it is malformed. */
+  const withRepo = (repos: readonly string[], raw: string): string[] | null => {
+    const repo = raw.trim();
+    if (!repo) return [...repos];
+    if (!isValidGithubRepo(repo)) { setProblem(t.errGithubRepo); return null; }
+    if (repos.some(item => item.toLowerCase() === repo.toLowerCase())) return [...repos];
+    return [...repos, repo];
+  };
+
+  const addRepo = () => {
+    const next = withRepo(draft.githubRepos, newRepo);
+    if (!next) return;
+    patchDraft({githubRepos: next});
+    setNewRepo('');
+  };
+
+  const removeRepo = (index: number) => {
+    patchDraft({githubRepos: draft.githubRepos.filter((_, i) => i !== index)});
   };
 
   const patchPulse = (patch: Partial<ProjectUpdateDraft['pulse']>) => {
@@ -281,6 +305,12 @@ export function BotSettingsSheet({project, computers, tasks, artifacts, loadArti
       const mergedPaths = draft.paths.includes(pendingPath) ? [...draft.paths] : [...draft.paths, pendingPath];
       draftToSave = {...draft, paths: mergedPaths, defaultCwd: mergedPaths[0] ?? ''};
     }
+    const pendingRepo = newRepo.trim();
+    if (pendingRepo) {
+      const repos = withRepo(draftToSave.githubRepos, pendingRepo);
+      if (!repos) return;
+      draftToSave = {...draftToSave, githubRepos: repos};
+    }
     const err = validateProjectUpdate(draftToSave);
     if (err) {
       setProblem(String(t[ERROR_KEYS[err]]));
@@ -296,10 +326,11 @@ export function BotSettingsSheet({project, computers, tasks, artifacts, loadArti
         const [a, b] = splitQuietHours(next.pulse.quietHours);
         setQuietStart(a);
         setQuietEnd(b);
-      } else if (pendingPath) {
+      } else if (pendingPath || pendingRepo) {
         setDraft(draftToSave);
       }
       setNewPath('');
+      setNewRepo('');
       setBusy(false);
     } catch {
       setProblem(t.saveFailed);
@@ -640,6 +671,53 @@ export function BotSettingsSheet({project, computers, tasks, artifacts, loadArti
                 </Pressable>
               </View>
             </View>}
+          </View>
+
+          {/* GitHub repositories this phone watches for the Bot (GitHubPoller); same compact editor as the paths. */}
+          <View style={styles.card} testID="bot-settings-github">
+            <View style={styles.field}>
+              <View style={styles.fieldHead}>
+                <Text style={[chatType.bodySm(zh), styles.tertiary, styles.grow]}>
+                  {draft.githubRepos.length > 0 ? `${t.githubRepos} · ${draft.githubRepos.length}` : t.githubRepos}
+                </Text>
+                {draft.githubRepos.length > 0 && <Pressable testID="bot-settings-github-clear" accessibilityRole="button"
+                  onPress={() => { setNewRepo(''); patchDraft({githubRepos: []}); }} style={({pressed}) => [pressed && styles.pressed]}>
+                  <Text style={[chatType.bodySm(zh), styles.tertiary]}>{t.clear}</Text>
+                </Pressable>}
+              </View>
+              {draft.githubRepos.length > 0 && <View testID="bot-settings-github-list" style={styles.pathsList}>
+                {draft.githubRepos.map((item, index) => <View key={item} testID={`bot-settings-github-row-${index}`}
+                  style={[styles.pathRow, index > 0 && styles.pathRowBorder]}>
+                  <View style={styles.pathMain}>
+                    <Text numberOfLines={1} ellipsizeMode="middle" style={[chatType.bodySm(), styles.primary, styles.mono, styles.grow]}>{item}</Text>
+                  </View>
+                  <Pressable testID={`bot-settings-github-delete-${index}`} accessibilityRole="button"
+                    accessibilityLabel={`${t.githubRepoRemove} ${item}`} onPress={() => removeRepo(index)}
+                    style={({pressed}) => [styles.pathDelete, pressed && styles.pressed]}>
+                    <Text style={[chatType.bodyMd(), styles.tertiary]}>×</Text>
+                  </Pressable>
+                </View>)}
+              </View>}
+              <View style={styles.pathAddRow}>
+                <TextInput testID="bot-settings-github-input" value={newRepo}
+                  onChangeText={value => { setProblem(''); setNewRepo(value); }}
+                  maxLength={MAX_GITHUB_REPO} autoCapitalize="none" autoCorrect={false}
+                  placeholder={t.githubRepoPlaceholder} placeholderTextColor={chatColors.placeholder}
+                  accessibilityLabel={t.githubRepoInputLabel} returnKeyType="done" onSubmitEditing={addRepo}
+                  style={[chatType.bodySm(), styles.primary, styles.input, styles.mono, styles.grow]}/>
+                <Pressable testID="bot-settings-github-add" accessibilityRole="button"
+                  disabled={!newRepo.trim()}
+                  onPress={addRepo}
+                  style={({pressed}) => [
+                    styles.pathAddButton,
+                    !newRepo.trim() && styles.disabled,
+                    pressed && styles.pressed,
+                  ]}>
+                  <Text style={[chatType.bodySmMedium(zh), styles.primary]}>{`+ ${t.githubRepoAdd}`}</Text>
+                </Pressable>
+              </View>
+              <Text testID="bot-settings-github-hint" style={[chatType.bodySm(zh), styles.placeholder]}>{t.githubReposHint}</Text>
+            </View>
           </View>
         </View>
 

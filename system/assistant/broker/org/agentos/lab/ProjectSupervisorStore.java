@@ -62,6 +62,12 @@ import org.json.JSONObject;
  * changed" (an edit, a delegated result); what the owner sees as "last active" is {@code lastActivityAtMs}, computed on
  * every read as the newest of the Bot's own conversation (its last message or turn), its delegated runs, {@code updatedAtMs}
  * and {@code createdAtMs}, because chatting with a Bot never writes the record.
+ * <p><b>GitHub repositories ({@code githubRepos})</b>: the {@code owner/repo} names a Bot watches (any number,
+ * deduplicated case-insensitively, each matching {@link #GITHUB_REPO_PATTERN}); {@code create} and {@code update} take the whole
+ * list ({@code null} or {@code []} clears it). {@link GitHubPoller} polls the union of every active Bot's list (plus the
+ * {@code owner/repo} sender filters of enabled {@code github} triggers), and {@link BotEventTriggerRouter} wakes a Bot for an event
+ * of one of its own repositories even without an explicit {@code github} trigger (the implicit trigger
+ * {@link #GITHUB_REPOS_TRIGGER}). Older clients that never send the field leave it untouched.
  */
 final class ProjectSupervisorStore {
     static final int VERSION = 1;
@@ -91,11 +97,17 @@ final class ProjectSupervisorStore {
             MAX_PACKAGE = 128, DEFAULT_COOLDOWN_SECONDS = 60, MAX_COOLDOWN_SECONDS = 86_400;
     /** Optional project fields: absent in a summary until set; {@code null} in an update clears one. */
     static final List<String> OPTIONAL = List.of("defaultNodeId", "defaultCwd", "defaultProvider", "defaultModel", "systemPrompt");
+    /** A GitHub repository a Bot watches: {@code owner/repo} (never {@code .} or {@code ..} as either part). */
+    static final String GITHUB_REPO_PATTERN = "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+";
+    static final int MAX_GITHUB_REPO = 140;
+    /** The implicit trigger id an event of one of a Bot's own {@code githubRepos} matches when no explicit trigger does. */
+    static final String GITHUB_REPOS_TRIGGER = "github-repos";
     private static final Map<String, Set<String>> FIELDS = Map.of(
             "projects/list", Set.of(),
-            "projects/create", Set.of("name", "icon", "defaultNodeId", "defaultCwd", "paths", "defaultProvider", "defaultModel", "systemPrompt", "triggers"),
+            "projects/create", Set.of("name", "icon", "defaultNodeId", "defaultCwd", "paths", "defaultProvider", "defaultModel", "systemPrompt", "triggers",
+                    "githubRepos"),
             "projects/update", Set.of("id", "name", "icon", "defaultNodeId", "defaultCwd", "paths", "defaultProvider", "defaultModel", "systemPrompt", "archived",
-                    "pulse", "triggers", "pinned"),
+                    "pulse", "triggers", "pinned", "githubRepos"),
             "projects/delete", Set.of("id"),
             "projects/tasks", Set.of("projectId", "limit"),
             "projects/overview", Set.of());
@@ -313,6 +325,7 @@ final class ProjectSupervisorStore {
         }
         out.put("pulse", pulse(row));
         out.put("triggers", triggersOf(row));
+        out.put("githubRepos", githubReposOf(row));
         JSONObject triggerState = row.optJSONObject("triggerState");
         JSONArray buffered = triggerState == null ? null : triggerState.optJSONArray("bufferedEvents");
         out.put("bufferedEventCount", buffered == null ? 0 : buffered.length());
@@ -354,6 +367,20 @@ final class ProjectSupervisorStore {
         return stored == null ? new JSONArray() : new JSONArray(stored.toString());
     }
 
+    /** A project's watched GitHub repositories (a copy; empty when none). */
+    static JSONArray githubReposOf(JSONObject row) throws Exception {
+        JSONArray stored = row.optJSONArray("githubRepos");
+        return stored == null ? new JSONArray() : new JSONArray(stored.toString());
+    }
+
+    /** Whether [row] lists [repo] among its {@code githubRepos} (case-insensitive, as GitHub names are). */
+    static boolean watchesRepo(JSONObject row, String repo) throws Exception {
+        if (repo == null || repo.isEmpty()) return false;
+        JSONArray repos = githubReposOf(row);
+        for (int i = 0; i < repos.length(); i++) if (repos.getString(i).equalsIgnoreCase(repo)) return true;
+        return false;
+    }
+
     /** A project's stored paths (a copy; falls back to {@code [defaultCwd]} for legacy records, empty when none). */
     static JSONArray pathsOf(JSONObject row) throws Exception {
         JSONArray stored = row.optJSONArray("paths");
@@ -382,6 +409,7 @@ final class ProjectSupervisorStore {
             parsedPaths = cwd.isEmpty() ? new JSONArray() : new JSONArray().put(cwd);
         }
         JSONArray triggers = spec.has("triggers") ? triggers(spec.opt("triggers")) : new JSONArray();
+        JSONArray repos = spec.has("githubRepos") ? githubRepos(spec.opt("githubRepos")) : new JSONArray();
         String conversationId = openConversation(name);
         byte[] nonce = new byte[8];
         random.nextBytes(nonce);
@@ -394,6 +422,7 @@ final class ProjectSupervisorStore {
             for (String key : OPTIONAL) if (defaults.has(key)) row.put(key, defaults.getString(key));
             if (parsedPaths.length() > 0) row.put("paths", parsedPaths);
             if (triggers.length() > 0) row.put("triggers", triggers);
+            if (repos.length() > 0) row.put("githubRepos", repos);
             projects.put(id, row);
             return new JSONObject(row.toString());
         });
@@ -459,6 +488,7 @@ final class ProjectSupervisorStore {
         boolean pulseReset = spec.has("pulse") && spec.isNull("pulse");
         JSONObject pulsePatch = spec.has("pulse") && !pulseReset ? pulsePatch(spec.opt("pulse")) : null;
         JSONArray triggers = spec.has("triggers") ? triggers(spec.opt("triggers")) : null;
+        JSONArray repos = spec.has("githubRepos") ? githubRepos(spec.opt("githubRepos")) : null;
         long now = clock.getAsLong();
         JSONObject updated = change(next -> {
             JSONObject row = next.getJSONObject("projects").optJSONObject(id);
@@ -504,8 +534,13 @@ final class ProjectSupervisorStore {
                 if (!on) state.remove("pending");
                 if (state.length() == 0) row.remove("pulseState"); else row.put("pulseState", state);
             }
-            if (triggers != null) {
-                if (triggers.length() == 0) row.remove("triggers"); else row.put("triggers", triggers);
+            if (repos != null) {
+                if (repos.length() == 0) row.remove("githubRepos"); else row.put("githubRepos", repos);
+            }
+            if (triggers != null || repos != null) {
+                if (triggers != null) {
+                    if (triggers.length() == 0) row.remove("triggers"); else row.put("triggers", triggers);
+                }
                 pruneBuffered(row);
             }
             if (touches) row.put("updatedAtMs", Math.max(now, row.optLong("updatedAtMs")));
@@ -584,7 +619,7 @@ final class ProjectSupervisorStore {
             boolean armed = false;
             JSONArray triggers = triggersOf(row);
             for (int i = 0; i < triggers.length() && !armed; i++) armed = triggers.getJSONObject(i).optBoolean("enabled", true);
-            if (armed || open) out.add(row);
+            if (armed || open || githubReposOf(row).length() > 0) out.add(row);
         }
         out.sort(Comparator.comparing(r -> r.optString("id")));
         return out;
@@ -608,6 +643,49 @@ final class ProjectSupervisorStore {
         });
     }
 
+    /**
+     * Every GitHub repository some active Bot watches, for {@link GitHubPoller}: each Bot's {@code githubRepos} plus the
+     * {@code senderFilter} of its enabled {@code github} triggers when that names one repository ({@code owner/repo}).
+     * Deduplicated case-insensitively (the first spelling wins), sorted for a stable polling order.
+     */
+    java.util.SortedMap<String, String> watchedGithubRepos() throws Exception {
+        java.util.SortedMap<String, String> out = new java.util.TreeMap<>();
+        for (JSONObject row : rows()) {
+            if (row.optBoolean("archived")) continue;
+            JSONArray repos = githubReposOf(row);
+            for (int i = 0; i < repos.length(); i++) out.putIfAbsent(repos.getString(i).toLowerCase(java.util.Locale.ROOT), repos.getString(i));
+            JSONArray triggers = triggersOf(row);
+            for (int i = 0; i < triggers.length(); i++) {
+                JSONObject trigger = triggers.getJSONObject(i);
+                String filter = trigger.optString("senderFilter").trim();
+                if (!trigger.optBoolean("enabled", true) || !"github".equals(trigger.optString("source")) || !validRepo(filter)) continue;
+                out.putIfAbsent(filter.toLowerCase(java.util.Locale.ROOT), filter);
+            }
+        }
+        return out;
+    }
+
+    /** Whether [value] is one {@code owner/repo} name ({@link #GITHUB_REPO_PATTERN}, neither part {@code .} nor {@code ..}). */
+    static boolean validRepo(String value) {
+        if (value == null || value.length() > MAX_GITHUB_REPO || !value.matches(GITHUB_REPO_PATTERN)) return false;
+        for (String part : value.split("/")) if (part.equals(".") || part.equals("..")) return false;
+        return true;
+    }
+
+    /** The whole {@code githubRepos} list: any number of {@code owner/repo} names, deduplicated ({@code null} or {@code []} clears it). */
+    static JSONArray githubRepos(Object raw) {
+        if (raw == null || JSONObject.NULL.equals(raw)) return new JSONArray();
+        if (!(raw instanceof JSONArray list)) throw new IllegalArgumentException("PROJECT_GITHUB_REPOS_INVALID");
+        Map<String, String> seen = new java.util.LinkedHashMap<>();
+        for (int i = 0; i < list.length(); i++) {
+            if (!(list.opt(i) instanceof String text)) throw new IllegalArgumentException("PROJECT_GITHUB_REPOS_INVALID");
+            String value = text.trim();
+            if (!validRepo(value)) throw new IllegalArgumentException("PROJECT_GITHUB_REPOS_INVALID");
+            seen.putIfAbsent(value.toLowerCase(java.util.Locale.ROOT), value);
+        }
+        return new JSONArray(seen.values());
+    }
+
     /** Buffered events whose trigger is gone or switched off are dropped with it: they would never be delivered. */
     private static void pruneBuffered(JSONObject row) throws Exception {
         JSONObject state = row.optJSONObject("triggerState");
@@ -617,6 +695,7 @@ final class ProjectSupervisorStore {
         JSONArray triggers = triggersOf(row);
         for (int i = 0; i < triggers.length(); i++)
             if (triggers.getJSONObject(i).optBoolean("enabled", true)) live.add(triggers.getJSONObject(i).getString("id"));
+        if (githubReposOf(row).length() > 0) live.add(GITHUB_REPOS_TRIGGER);
         JSONArray kept = new JSONArray();
         for (int i = 0; i < buffered.length(); i++) if (live.contains(buffered.getJSONObject(i).optString("triggerId"))) kept.put(buffered.get(i));
         if (kept.length() == 0) state.remove("bufferedEvents"); else state.put("bufferedEvents", kept);

@@ -222,6 +222,46 @@ public final class AgentGatewayProtocolTest {
         for (int i = 0; i < 64; i++) manyPaths.put("/srv/repo-" + i);
         check(AgentGatewayProtocol.request("projects", new JSONObject().put("op", "create").put("name", "Many")
                 .put("paths", manyPaths).toString()).getJSONArray("paths").length() == 64);
+        // The Bot settings sheet saves heartbeat, triggers and watched GitHub repositories through the same update.
+        JSONObject botUpdate = AgentGatewayProtocol.projectExchange(new JSONObject(AgentGatewayProtocol.request("projects", new JSONObject().put("op", "update")
+                .put("id", pid).put("pulse", new JSONObject().put("enabled", true)).put("triggers", new JSONArray().put(new JSONObject().put("source", "github")))
+                .put("githubRepos", new JSONArray().put("programmerguys/haipro-os").put("Taku-OS/taku-os")).toString()).toString()));
+        check(botUpdate.getString("action").equals("projects/update") && botUpdate.getJSONArray("githubRepos").length() == 2
+                && botUpdate.getJSONObject("pulse").getBoolean("enabled") && botUpdate.getJSONArray("triggers").length() == 1);
+        check(AgentGatewayProtocol.request("projects", new JSONObject().put("op", "update").put("id", pid).put("githubRepos", JSONObject.NULL)
+                .put("triggers", JSONObject.NULL).put("pulse", JSONObject.NULL).toString()).isNull("githubRepos"));
+        check(AgentGatewayProtocol.request("projects", new JSONObject().put("op", "create").put("name", "A")
+                .put("githubRepos", new JSONArray().put("owner/app")).toString()).getJSONArray("githubRepos").length() == 1);
+        rejectsWithCode("INVALID_githubRepos", () -> AgentGatewayProtocol.request("projects", new JSONObject().put("op", "update").put("id", pid)
+                .put("githubRepos", "owner/app").toString()));
+        rejectsWithCode("INVALID_githubRepos", () -> AgentGatewayProtocol.request("projects", new JSONObject().put("op", "update").put("id", pid)
+                .put("githubRepos", new JSONArray().put(3)).toString()));
+        // No cap on how many repositories or triggers a Bot has: the gateway passes any number through.
+        JSONArray manyRepos = new JSONArray(), manyGithubTriggers = new JSONArray();
+        for (int i = 0; i < 64; i++) { manyRepos.put("owner/r" + i); manyGithubTriggers.put(new JSONObject().put("source", "github")); }
+        JSONObject many = AgentGatewayProtocol.request("projects", new JSONObject().put("op", "update").put("id", pid)
+                .put("githubRepos", manyRepos).put("triggers", manyGithubTriggers).toString());
+        check(many.getJSONArray("githubRepos").length() == 64 && many.getJSONArray("triggers").length() == 64);
+        rejectsWithCode("INVALID_pulse", () -> AgentGatewayProtocol.request("projects", new JSONObject().put("op", "update").put("id", pid).put("pulse", "on").toString()));
+        rejectsWithCode("INVALID_triggers", () -> AgentGatewayProtocol.request("projects", new JSONObject().put("op", "update").put("id", pid).put("triggers", "x").toString()));
+        rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request("projects", new JSONObject().put("op", "create").put("name", "A")
+                .put("pulse", new JSONObject()).toString()));
+        // The GitHub watcher: owner-only actions mapped onto haipro github/<op>; the token never rides in the argument string.
+        check(AgentGatewayProtocol.ACTIONS.containsAll(AgentGatewayProtocol.GITHUB_ACTIONS));
+        JSONObject githubStatus = AgentGatewayProtocol.githubExchange("github/status", AgentGatewayProtocol.request("github/status", "{}"), null);
+        check(githubStatus.getString("op").equals("haipro") && githubStatus.getString("action").equals("github/status") && githubStatus.length() == 2);
+        JSONObject githubConfig = AgentGatewayProtocol.githubExchange("github/config", AgentGatewayProtocol.request("github/config",
+                new JSONObject().put("enabled", true).put("intervalSeconds", 600).put("pollNow", true).toString()), null);
+        check(githubConfig.getInt("intervalSeconds") == 600 && githubConfig.getBoolean("pollNow") && githubConfig.getString("action").equals("github/config"));
+        rejectsWithCode("INVALID_intervalSeconds", () -> AgentGatewayProtocol.request("github/config", new JSONObject().put("intervalSeconds", 60).toString()));
+        rejectsWithCode("INVALID_intervalSeconds", () -> AgentGatewayProtocol.request("github/config", new JSONObject().put("intervalSeconds", 1.5).toString()));
+        rejectsWithCode("INVALID_enabled", () -> AgentGatewayProtocol.request("github/config", new JSONObject().put("enabled", "yes").toString()));
+        rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request("github/token/set", new JSONObject().put("token", "ghp_x").toString()));
+        rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request("github/status", new JSONObject().put("action", "github/token/clear").toString()));
+        rejectsWithCode("KEY_SOURCE_REQUIRED", () -> AgentGatewayProtocol.githubExchange("github/token/set", new JSONObject(), null));
+        JSONObject tokenSet = AgentGatewayProtocol.githubExchange("github/token/set", AgentGatewayProtocol.request("github/token/set", "{}"), " ghp_fromdescriptor \n");
+        check(tokenSet.getString("token").equals("ghp_fromdescriptor") && tokenSet.getString("action").equals("github/token/set"));
+        check(!AgentGatewayProtocol.githubExchange("github/token/clear", new JSONObject(), "ghp_ignored").has("token"));
         check(AgentGatewayProtocol.projectExchange(new JSONObject().put("op", "delete").put("id", pid)).getString("action").equals("projects/delete"));
         JSONObject projectTasks = AgentGatewayProtocol.projectExchange(new JSONObject(AgentGatewayProtocol.request("projects",
                 new JSONObject().put("op", "tasks").put("projectId", JSONObject.NULL).put("limit", 50).toString()).toString()));

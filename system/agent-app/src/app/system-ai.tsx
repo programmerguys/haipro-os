@@ -43,6 +43,8 @@ import { activeSources } from "../model/proactiveEvents";
 import { createEventsRepository } from "../native/proactive";
 import { AgyGeminiAccount } from "../settings/AccountSettings";
 import { AudioSettingsSection } from "../settings/AudioSettingsSection";
+import { GitHubPollerSettings, githubEntrySummary, useGithubStatus } from "../settings/GitHubSettings";
+import { githubTextFor } from "../i18n/github";
 import { useChatAppearance } from "../chat/chatTheme";
 import { engineLabel, LIVE_PROVIDERS, useLiveProvider } from "../chat/useLiveTalk";
 import { saveChatAppearance } from "../native/chatAppearance";
@@ -74,11 +76,12 @@ type UsageRecord = {
   status: string;
   code?: string;
 };
-type Section = "connection" | "account" | "audio";
-const SECTION_KEYS: readonly Section[] = ["connection", "account", "audio"];
-function sectionTitle(section: Section, t: SystemAiText): string {
+type Section = "connection" | "account" | "audio" | "github";
+const SECTION_KEYS: readonly Section[] = ["connection", "account", "audio", "github"];
+function sectionTitle(section: Section, t: SystemAiText, language: Language): string {
   if (section === "connection") return t("mainAssistantConnection");
   if (section === "audio") return t("audioSectionTitle");
+  if (section === "github") return githubTextFor(language)("title");
   return t("accounts");
 }
 /** Tolerates fields an older or partial read leaves out. */
@@ -350,8 +353,12 @@ export default function SystemAiScreen() {
   // which the screenshot protection for one-time codes and key fields would not cover.
   const accountPage = section === "account";
   const audioPage = section === "audio";
-  const subPage = accountPage || audioPage;
+  // The GitHub token field is a credential too: its own page, for the same reason.
+  const githubPage = section === "github";
+  const subPage = accountPage || audioPage || githubPage;
   const sheetSection = subPage ? null : section;
+  const githubText = githubTextFor(language);
+  const githubStatus = useGithubStatus(!subPage);
   const [permissions, setPermissions] = useState<AppPermissionsSnapshot | null>(null);
   const [permissionRepository] = useState(() =>
     createNativeAppPermissionsRepository((action, params) => callAgent(action, params)),
@@ -589,10 +596,18 @@ export default function SystemAiScreen() {
           <Text style={{ fontSize: 28, color: palette.ink }}>‹</Text>
         </Pressable>
         <Label color={palette.ink} size={22} medium style={{ flex: 1 }}>
-          {subPage && section ? sectionTitle(section, t) : t("title")}
+          {subPage && section ? sectionTitle(section, t, language) : t("title")}
         </Label>
       </View>
-      {accountPage ? (
+      {githubPage ? (
+        <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
+          <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+            <View style={[styles.card, styles.page, { backgroundColor: palette.card }]}>
+              <GitHubPollerSettings palette={palette} language={language} />
+            </View>
+          </ScrollView>
+        </KeyboardAvoidingView>
+      ) : accountPage ? (
         <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
           <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
             <View style={[styles.card, styles.page, { backgroundColor: palette.card }]}>
@@ -720,6 +735,10 @@ export default function SystemAiScreen() {
                 sub={accountsSummary(data.connected, language)}
                 issue={data.connected ? undefined : t("notSignedIn")}
                 onPress={() => setSection("account")} />
+              <Row palette={palette} title={githubText("title")}
+                sub={githubEntrySummary(githubStatus, githubText)}
+                issue={githubStatus && githubStatus.status.tokenConfigured && githubStatus.status.pauseReason === "unauthorized" ? githubText("summaryUnauthorized") : undefined}
+                onPress={() => setSection("github")} />
             </View>
             <View style={styles.section}>
               <Label color={palette.ink} size={18} medium>{t("appsAndFeatures")}</Label>
@@ -833,7 +852,7 @@ export default function SystemAiScreen() {
               )}
             </ScrollView>
             {!data.connected ? <Pressable accessibilityRole="button" style={styles.managementLink} onPress={() => { setScene(null); setSection("account"); }}>
-              <Label color={palette.ink} medium>{sectionTitle("account", t)}  ›</Label>
+              <Label color={palette.ink} medium>{sectionTitle("account", t, language)}  ›</Label>
             </Pressable> : null}
           </View>
         </View>
@@ -844,7 +863,7 @@ export default function SystemAiScreen() {
           <View style={[styles.sheet, { backgroundColor: palette.card, maxHeight: "85%", paddingBottom: Math.max(insets.bottom, 16) + 20 }]}>
             <View style={[styles.grabber, { backgroundColor: palette.line }]} />
             <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 16 }}>
-              <Label color={palette.ink} size={20} medium style={{ flex: 1 }}>{sheetSection ? sectionTitle(sheetSection, t) : ""}</Label>
+              <Label color={palette.ink} size={20} medium style={{ flex: 1 }}>{sheetSection ? sectionTitle(sheetSection, t, language) : ""}</Label>
               <Pressable accessibilityRole="button" style={{ padding: 10 }} onPress={() => setSection(null)}><Label color={palette.ink} size={14}>{t("done")}</Label></Pressable>
             </View>
             <ScrollView>
