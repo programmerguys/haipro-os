@@ -43,6 +43,15 @@ import org.json.JSONObject;
  * quietHours ("01:30-08:30"; "" for none), lastPulseAtMs?}}; {@code update} takes a partial {@code pulse} object
  * ({@code pulse: null} resets it to the defaults). {@link SupervisorPulseScheduler} reads it and keeps its own bookkeeping
  * under the record's internal {@code pulseState} (never part of a summary, never bumping {@code updatedAtMs}).
+ *
+ * <p><b>Event triggers ({@code triggers})</b>: what wakes a Bot besides its heartbeat, Renma-style: a Lark or WeChat message,
+ * any app's notification, a GitHub PR/CI event, a webhook, a calendar reminder, a delegated result or a custom event.
+ * Every project carries {@code triggers: BotTrigger[]} (empty by default, at most {@link #MAX_TRIGGERS}); {@code create} and
+ * {@code update} take the whole list ({@code null} or {@code []} clears it). A {@code BotTrigger} is {@code {id, enabled
+ * (true), source, appPackage?, keywords?, senderFilter?, cooldownSeconds (60), respectQuietHours (true), instruction?}}
+ * (see {@link #trigger}). {@link BotEventTriggerRouter} matches events against them and keeps its bookkeeping (the
+ * buffered events awaiting the end of quiet hours, cooldowns, the awaited reply) under the record's internal
+ * {@code triggerState}; a summary shows only how many events are buffered ({@code bufferedEventCount}).
  */
 final class ProjectSupervisorStore {
     static final int VERSION = 1;
@@ -61,13 +70,22 @@ final class ProjectSupervisorStore {
     static final String DEFAULT_QUIET_HOURS = "01:30-08:30";
     static final String QUIET_PATTERN = "([01][0-9]|2[0-3]):[0-5][0-9]-([01][0-9]|2[0-3]):[0-5][0-9]";
     static final Set<String> PULSE_FIELDS = Set.of("enabled", "intervalMinutes", "quietHours");
+    /** Event families a {@code BotTrigger} listens to ({@link BotEventTriggerRouter#families}). */
+    static final Set<String> TRIGGER_SOURCES = Set.of("notification", "lark", "wechat", "github", "webhook", "calendar", "delegate", "custom");
+    /** Families whose events come from a phone notification, the only ones {@code appPackage} can narrow. */
+    static final Set<String> PACKAGE_TRIGGER_SOURCES = Set.of("notification", "lark", "wechat");
+    static final Set<String> TRIGGER_FIELDS = Set.of("id", "enabled", "source", "appPackage", "keywords", "senderFilter", "cooldownSeconds",
+            "respectQuietHours", "instruction");
+    static final String TRIGGER_ID_PATTERN = "[A-Za-z0-9][A-Za-z0-9_.-]{0,39}", PACKAGE_PATTERN = "[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+";
+    static final int MAX_TRIGGERS = 20, MAX_KEYWORDS = 20, MAX_KEYWORD = 60, MAX_SENDER_FILTER = 120, MAX_INSTRUCTION = 1000,
+            MAX_PACKAGE = 128, DEFAULT_COOLDOWN_SECONDS = 60, MAX_COOLDOWN_SECONDS = 86_400;
     /** Optional project fields: absent in a summary until set; {@code null} in an update clears one. */
     static final List<String> OPTIONAL = List.of("defaultNodeId", "defaultCwd", "defaultProvider", "defaultModel", "systemPrompt");
     private static final Map<String, Set<String>> FIELDS = Map.of(
             "projects/list", Set.of(),
-            "projects/create", Set.of("name", "icon", "defaultNodeId", "defaultCwd", "defaultProvider", "defaultModel", "systemPrompt"),
+            "projects/create", Set.of("name", "icon", "defaultNodeId", "defaultCwd", "defaultProvider", "defaultModel", "systemPrompt", "triggers"),
             "projects/update", Set.of("id", "name", "icon", "defaultNodeId", "defaultCwd", "defaultProvider", "defaultModel", "systemPrompt", "archived",
-                    "pulse"),
+                    "pulse", "triggers"),
             "projects/delete", Set.of("id"),
             "projects/tasks", Set.of("projectId", "limit"),
             "projects/overview", Set.of());
@@ -94,6 +112,9 @@ final class ProjectSupervisorStore {
 
     /** One edit of a project's heartbeat bookkeeping ({@link #editPulseState}). */
     interface StateEdit { void apply(JSONObject state) throws Exception; }
+
+    /** One edit of a project's event-trigger bookkeeping ({@link #editTriggerState}); returns what the caller needs back. */
+    interface TriggerEdit<T> { T apply(JSONObject row, JSONObject state) throws Exception; }
 
     private final ProactiveEventBus.Persistence persistence;
     private final LongSupplier clock;
@@ -195,7 +216,8 @@ final class ProjectSupervisorStore {
         return out;
     }
 
-    private int localRunning(String conversationId) {
+    /** How many turns of {@code conversationId} are running or queued (0 when unknown). */
+    int localRunning(String conversationId) {
         LocalTasks source = localTasks;
         if (source == null || conversationId.isEmpty()) return 0;
         try {
@@ -213,6 +235,10 @@ final class ProjectSupervisorStore {
         out.put("archived", row.optBoolean("archived")).put("runningTaskCount", Math.max(0, runningTaskCount));
         if (!row.optString("latestSummary").isEmpty()) out.put("latestSummary", row.getString("latestSummary"));
         out.put("pulse", pulse(row));
+        out.put("triggers", triggersOf(row));
+        JSONObject triggerState = row.optJSONObject("triggerState");
+        JSONArray buffered = triggerState == null ? null : triggerState.optJSONArray("bufferedEvents");
+        out.put("bufferedEventCount", buffered == null ? 0 : buffered.length());
         return out.put("createdAtMs", row.optLong("createdAtMs")).put("updatedAtMs", row.optLong("updatedAtMs"));
     }
 
@@ -238,6 +264,12 @@ final class ProjectSupervisorStore {
         return summary(row, running + localRunning(row.optString("conversationId")));
     }
 
+    /** A project's stored triggers (a copy; empty when none). */
+    static JSONArray triggersOf(JSONObject row) throws Exception {
+        JSONArray stored = row.optJSONArray("triggers");
+        return stored == null ? new JSONArray() : new JSONArray(stored.toString());
+    }
+
     // ---------------------------------------------------------------- writes
 
     JSONObject create(JSONObject spec) throws Exception {
@@ -248,6 +280,7 @@ final class ProjectSupervisorStore {
             String value = optional(key, spec.opt(key));
             if (!value.isEmpty()) defaults.put(key, value);
         }
+        JSONArray triggers = spec.has("triggers") ? triggers(spec.opt("triggers")) : new JSONArray();
         synchronized (this) { if (state.getJSONObject("projects").length() >= MAX_PROJECTS) throw new IllegalStateException("PROJECT_LIMIT_REACHED"); }
         String conversationId = openConversation(name);
         byte[] nonce = new byte[8];
@@ -260,6 +293,7 @@ final class ProjectSupervisorStore {
             JSONObject row = new JSONObject().put("id", id).put("name", name).put("icon", icon).put("conversationId", conversationId)
                     .put("archived", false).put("createdAtMs", now).put("updatedAtMs", now);
             for (String key : OPTIONAL) if (defaults.has(key)) row.put(key, defaults.getString(key));
+            if (triggers.length() > 0) row.put("triggers", triggers);
             projects.put(id, row);
             return new JSONObject(row.toString());
         });
@@ -303,6 +337,7 @@ final class ProjectSupervisorStore {
         Boolean archive = archived;
         boolean pulseReset = spec.has("pulse") && spec.isNull("pulse");
         JSONObject pulsePatch = spec.has("pulse") && !pulseReset ? pulsePatch(spec.opt("pulse")) : null;
+        JSONArray triggers = spec.has("triggers") ? triggers(spec.opt("triggers")) : null;
         long now = clock.getAsLong();
         JSONObject updated = change(next -> {
             JSONObject row = next.getJSONObject("projects").optJSONObject(id);
@@ -328,6 +363,10 @@ final class ProjectSupervisorStore {
                 if (on && !wasOn) state.put("enabledAtMs", now).remove("lastCheckAtMs");
                 if (!on) state.remove("pending");
                 if (state.length() == 0) row.remove("pulseState"); else row.put("pulseState", state);
+            }
+            if (triggers != null) {
+                if (triggers.length() == 0) row.remove("triggers"); else row.put("triggers", triggers);
+                pruneBuffered(row);
             }
             row.put("updatedAtMs", Math.max(now, row.optLong("updatedAtMs")));
             return new JSONObject(row.toString());
@@ -391,6 +430,57 @@ final class ProjectSupervisorStore {
             if (state.length() == 0) row.remove("pulseState"); else row.put("pulseState", state);
             return null;
         });
+    }
+
+    // ---------------------------------------------------------------- event-trigger bookkeeping
+
+    /** Copies of the active projects with an enabled trigger or trigger bookkeeping still to finish, for {@link BotEventTriggerRouter}. */
+    List<JSONObject> triggering() throws Exception {
+        List<JSONObject> out = new ArrayList<>();
+        for (JSONObject row : rows()) {
+            if (row.optBoolean("archived")) continue;
+            JSONObject state = row.optJSONObject("triggerState");
+            boolean open = state != null && (state.has("pending") || state.optJSONArray("bufferedEvents") != null);
+            boolean armed = false;
+            JSONArray triggers = triggersOf(row);
+            for (int i = 0; i < triggers.length() && !armed; i++) armed = triggers.getJSONObject(i).optBoolean("enabled", true);
+            if (armed || open) out.add(row);
+        }
+        out.sort(Comparator.comparing(r -> r.optString("id")));
+        return out;
+    }
+
+    /**
+     * Edits one project's internal {@code triggerState} (created when missing) atomically with a fresh copy of the record,
+     * without touching {@code updatedAtMs}. A project deleted meanwhile is ignored (the edit is not called; null comes back).
+     */
+    <T> T editTriggerState(String projectId, TriggerEdit<T> edit) throws Exception {
+        return change(next -> {
+            JSONObject row = next.getJSONObject("projects").optJSONObject(projectId);
+            if (row == null) return null;
+            JSONObject state = row.optJSONObject("triggerState");
+            if (state == null) state = new JSONObject();
+            T result = edit.apply(new JSONObject(row.toString()), state);
+            JSONArray buffered = state.optJSONArray("bufferedEvents");
+            if (buffered != null && buffered.length() == 0) state.remove("bufferedEvents");
+            if (state.length() == 0) row.remove("triggerState"); else row.put("triggerState", state);
+            return result;
+        });
+    }
+
+    /** Buffered events whose trigger is gone or switched off are dropped with it: they would never be delivered. */
+    private static void pruneBuffered(JSONObject row) throws Exception {
+        JSONObject state = row.optJSONObject("triggerState");
+        JSONArray buffered = state == null ? null : state.optJSONArray("bufferedEvents");
+        if (buffered == null) return;
+        Set<String> live = new LinkedHashSet<>();
+        JSONArray triggers = triggersOf(row);
+        for (int i = 0; i < triggers.length(); i++)
+            if (triggers.getJSONObject(i).optBoolean("enabled", true)) live.add(triggers.getJSONObject(i).getString("id"));
+        JSONArray kept = new JSONArray();
+        for (int i = 0; i < buffered.length(); i++) if (live.contains(buffered.getJSONObject(i).optString("triggerId"))) kept.put(buffered.get(i));
+        if (kept.length() == 0) state.remove("bufferedEvents"); else state.put("bufferedEvents", kept);
+        if (state.length() == 0) row.remove("triggerState");
     }
 
     // ---------------------------------------------------------------- overview
@@ -533,6 +623,91 @@ final class ProjectSupervisorStore {
             }
         }
         return out;
+    }
+
+    /** The whole {@code triggers} list: at most {@link #MAX_TRIGGERS}, unique IDs ({@code null} clears it). */
+    JSONArray triggers(Object raw) throws Exception {
+        if (raw == null || JSONObject.NULL.equals(raw)) return new JSONArray();
+        if (!(raw instanceof JSONArray list) || list.length() > MAX_TRIGGERS) throw new IllegalArgumentException("PROJECT_TRIGGER_INVALID");
+        JSONArray out = new JSONArray();
+        Set<String> ids = new LinkedHashSet<>();
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject trigger = trigger(list.opt(i));
+            if (!trigger.has("id")) {
+                byte[] nonce = new byte[4];
+                random.nextBytes(nonce);
+                trigger.put("id", "trg_" + RemoteNodeBridge.hex(nonce));
+            }
+            if (!ids.add(trigger.getString("id"))) throw new IllegalArgumentException("PROJECT_TRIGGER_INVALID:duplicate_id");
+            out.put(trigger);
+        }
+        return out;
+    }
+
+    /** One {@code BotTrigger}, normalized: defaults filled in, keywords trimmed, lower-cased and deduplicated; no ID yet when none was given. */
+    static JSONObject trigger(Object raw) throws Exception {
+        if (!(raw instanceof JSONObject spec)) throw new IllegalArgumentException("PROJECT_TRIGGER_INVALID");
+        for (Iterator<String> it = spec.keys(); it.hasNext(); ) {
+            String key = it.next();
+            if (!TRIGGER_FIELDS.contains(key)) throw new IllegalArgumentException("PROJECT_TRIGGER_INVALID:" + key);
+        }
+        JSONObject out = new JSONObject();
+        if (spec.has("id") && !spec.isNull("id")) {
+            if (!(spec.opt("id") instanceof String id) || !id.matches(TRIGGER_ID_PATTERN)) throw new IllegalArgumentException("PROJECT_TRIGGER_INVALID:id");
+            out.put("id", id);
+        }
+        out.put("enabled", flag(spec, "enabled", true));
+        if (!(spec.opt("source") instanceof String source) || !TRIGGER_SOURCES.contains(source)) throw new IllegalArgumentException("PROJECT_TRIGGER_INVALID:source");
+        out.put("source", source);
+        String pkg = text(spec, "appPackage", MAX_PACKAGE);
+        if (!pkg.isEmpty()) {
+            if (!pkg.matches(PACKAGE_PATTERN) || !PACKAGE_TRIGGER_SOURCES.contains(source)) throw new IllegalArgumentException("PROJECT_TRIGGER_INVALID:appPackage");
+            out.put("appPackage", pkg);
+        }
+        if (spec.has("keywords") && !spec.isNull("keywords")) {
+            if (!(spec.opt("keywords") instanceof JSONArray list) || list.length() > MAX_KEYWORDS) throw new IllegalArgumentException("PROJECT_TRIGGER_INVALID:keywords");
+            Set<String> words = new LinkedHashSet<>();
+            for (int i = 0; i < list.length(); i++) {
+                if (!(list.opt(i) instanceof String word)) throw new IllegalArgumentException("PROJECT_TRIGGER_INVALID:keywords");
+                String value = word.strip().toLowerCase(java.util.Locale.ROOT);
+                if (value.isEmpty() || value.length() > MAX_KEYWORD || value.matches("(?s).*[\\u0000-\\u001f\\u007f].*"))
+                    throw new IllegalArgumentException("PROJECT_TRIGGER_INVALID:keywords");
+                words.add(value);
+            }
+            if (!words.isEmpty()) out.put("keywords", new JSONArray(words));
+        }
+        String sender = text(spec, "senderFilter", MAX_SENDER_FILTER);
+        if (!sender.isEmpty()) out.put("senderFilter", sender);
+        int cooldown = DEFAULT_COOLDOWN_SECONDS;
+        if (spec.has("cooldownSeconds") && !spec.isNull("cooldownSeconds")) {
+            Object value = spec.opt("cooldownSeconds");
+            if (!(value instanceof Number n) || n.doubleValue() != n.intValue() || n.intValue() < 0 || n.intValue() > MAX_COOLDOWN_SECONDS)
+                throw new IllegalArgumentException("PROJECT_TRIGGER_INVALID:cooldownSeconds");
+            cooldown = n.intValue();
+        }
+        out.put("cooldownSeconds", cooldown).put("respectQuietHours", flag(spec, "respectQuietHours", true));
+        if (spec.has("instruction") && !spec.isNull("instruction")) {
+            if (!(spec.opt("instruction") instanceof String text)) throw new IllegalArgumentException("PROJECT_TRIGGER_INVALID:instruction");
+            String value = text.strip();
+            if (value.length() > MAX_INSTRUCTION || value.contains("\u0000")) throw new IllegalArgumentException("PROJECT_TRIGGER_INVALID:instruction");
+            if (!value.isEmpty()) out.put("instruction", value);
+        }
+        return out;
+    }
+
+    private static boolean flag(JSONObject spec, String key, boolean fallback) {
+        if (!spec.has(key) || spec.isNull(key)) return fallback;
+        if (!(spec.opt(key) instanceof Boolean value)) throw new IllegalArgumentException("PROJECT_TRIGGER_INVALID:" + key);
+        return value;
+    }
+
+    /** An optional single-line text field of a trigger, trimmed ("" when absent or null). */
+    private static String text(JSONObject spec, String key, int max) {
+        if (!spec.has(key) || spec.isNull(key)) return "";
+        if (!(spec.opt(key) instanceof String raw)) throw new IllegalArgumentException("PROJECT_TRIGGER_INVALID:" + key);
+        String value = raw.trim();
+        if (value.length() > max || value.matches("(?s).*[\\u0000-\\u001f\\u007f].*")) throw new IllegalArgumentException("PROJECT_TRIGGER_INVALID:" + key);
+        return value;
     }
 
     static String icon(Object raw) {

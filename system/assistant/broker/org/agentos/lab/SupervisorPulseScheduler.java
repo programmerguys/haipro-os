@@ -55,6 +55,8 @@ final class SupervisorPulseScheduler {
     private final SecureRandom random = new SecureRandom();
     volatile Delivery delivery;
     volatile Replies replies;
+    /** The Bots' event triggers ({@link BotEventTriggerRouter}): each scan also collects their answers and flushes what waited. */
+    volatile BotEventTriggerRouter triggers;
     private long lastScan = Long.MIN_VALUE;
 
     SupervisorPulseScheduler(ProjectSupervisorStore store, ZoneId zone) {
@@ -67,11 +69,16 @@ final class SupervisorPulseScheduler {
         long now = store.now();
         if (lastScan != Long.MIN_VALUE && now - lastScan < SCAN_MS && now >= lastScan) return null;
         lastScan = now;
-        try { return tick(); }
+        JSONArray decisions;
+        try { decisions = tick(); }
         catch (Exception failure) {
             System.err.println("HaiPro project pulse: " + failure.getMessage());
-            return null;
+            decisions = null;
         }
+        // After the heartbeats: a Bot out of quiet hours (or no longer busy) gets the events it buffered in one wake.
+        BotEventTriggerRouter router = triggers;
+        if (router != null) router.tickQuietly();
+        return decisions;
     }
 
     /** One scan over every project whose heartbeat is on: one decision per project ({@code {projectId, action, ...}}). */
