@@ -16,9 +16,15 @@
  * (chat/BotRows: each gateway project is one Bot, with its own face, memory and one-on-one conversation; Bots never
  * share a group chat) with a `+` that opens the new-Bot form, and the search finds Bots. A conversation's own Tasks
  * then live in the strip under its title row (chat/TopTaskStrip).
+ *
+ * The Bots list has one order, with no sort control: pinned Bots first, then each group by its real last activity
+ * (model/projects compareProjects over chat/botRowState botActivityAt, the same moment each row's time shows). With
+ * `togglePinProject` and `archiveProject` a Bot row slides left to show Pin / Unpin and Archive (chat/BotRows
+ * SwipeableBotRow); at most one row is open (chat/botSwipe), and it closes when another row is swiped, the list scrolls,
+ * anything in the sidebar is tapped (a tap then only closes it), or Back is pressed.
  */
-import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {BackHandler, FlatList, Keyboard, Platform, Pressable, StyleSheet, Text, TextInput, View} from 'react-native';
+import React, {useCallback, useEffect, useMemo, useReducer, useRef, useState} from 'react';
+import {Alert, BackHandler, FlatList, Keyboard, Platform, Pressable, StyleSheet, Text, TextInput, View} from 'react-native';
 import {EdgeBlur} from '../native/EdgeBlur';
 import {GlassRim} from './ChatSurfaces';
 import {ChromeIcon, type ChromeIconName} from './ChromeIcon';
@@ -43,9 +49,11 @@ import {taskListTextFor} from '../i18n/taskList';
 import {ExternalSessionRow, RemoteTaskRow, TaskRowFrame, type RowEnd} from './TaskDevices';
 import {FilterButton, TaskFilterPanel} from './TaskFilterMenu';
 import {DeviceBadge} from './TaskGlyphs';
-import {BotRow, NewBotForm} from './BotRows';
+import {BotRow, NewBotForm, SwipeableBotRow} from './BotRows';
+import {botActivityAt} from './botRowState';
+import {rowTapAction, SWIPE_IDLE, swipeReducer} from './botSwipe';
 import {projectsTextFor} from '../i18n/projects';
-import type {ProjectDraft, ProjectSummary} from '../model/projects';
+import {sortProjects, type ProjectDraft, type ProjectSummary} from '../model/projects';
 
 type Language = 'en' | 'zh';
 
@@ -58,6 +66,10 @@ export type ChatSidebarActions = {
   openProject?: (project: ProjectSummary) => void;
   /** Resolves once the Bot's project exists (on the system, or on this phone); rejects when it was refused. */
   createProject?: (draft: ProjectDraft) => Promise<ProjectSummary>;
+  /** A Bot row's swipe: pins or unpins it (the list reorders at once). With archiveProject, the rows slide. */
+  togglePinProject?: (project: ProjectSummary) => void;
+  /** A Bot row's swipe, once confirmed: archives it (it leaves the list; its conversation stays). */
+  archiveProject?: (project: ProjectSummary) => void;
   openSettings: () => void;
   openPanels: () => void;
   openPlugins: () => void;
@@ -169,16 +181,39 @@ export function ChatSidebar({language, threads, threadId, primaryThreadId = '', 
     const status = taskStates?.[id]?.status;
     return status === 'inProgress' || status === 'needsYou';
   }, [taskStates]);
+  const threadOf = useCallback((project: ProjectSummary) => project.conversationId ? threadsById.get(project.conversationId) : undefined, [threadsById]);
   const entries = useMemo<SidebarRow[]>(() => {
     if (projectMode) {
-      return (projects?.list ?? []).filter(project => !searching || projectMatches(project, query, project.conversationId ? threadsById.get(project.conversationId) : undefined))
+      // Pinned first, then the most recently active (the phone's live view of a conversation counts too).
+      const ordered = sortProjects(projects?.list ?? [], project => botActivityAt(project, threadOf(project)));
+      return ordered.filter(project => !searching || projectMatches(project, query, threadOf(project)))
         .map(project => ({kind: 'project', id: project.id, project}));
     }
     if (searching) {
       return mergeAllEntries(chats, runs.filter(run => remoteMatches(run, query)), externals.filter(session => sessionMatches(session, query)), roster, now);
     }
     return sortEntries(filterEntries(mergeAllEntries(listThreads, runs, externals, roster, now), view), view.sort, roster, localActive);
-  }, [projectMode, projects, searching, threadsById, chats, runs, externals, query, roster, now, listThreads, view, localActive]);
+  }, [projectMode, projects, searching, threadOf, chats, runs, externals, query, roster, now, listThreads, view, localActive]);
+  // The Bot rows' swipe: one open row at most, forgotten when its Bot leaves the list.
+  const swipeable = projectMode && Boolean(actions.togglePinProject && actions.archiveProject);
+  const [swipe, dispatchSwipe] = useReducer(swipeReducer, SWIPE_IDLE);
+  const entryIds = useMemo(() => entries.map(entry => entry.id), [entries]);
+  useEffect(() => { dispatchSwipe({type: 'prune', ids: entryIds}); }, [entryIds]);
+  useEffect(() => {
+    // Android's back (the key, or an edge swipe that began on a row) closes the open row before anything else.
+    if (swipe.openId === null) return;
+    const back = BackHandler.addEventListener('hardwareBackPress', () => { dispatchSwipe({type: 'close'}); return true; });
+    return () => back.remove();
+  }, [swipe.openId]);
+  // The rows read both the Tasks' states and the swipe; either changing re-renders them.
+  const listExtra = useMemo(() => ({taskStates, swipe}), [taskStates, swipe]);
+  const closeSwipe = useCallback(() => { if (swipe.openId !== null) dispatchSwipe({type: 'close'}); }, [swipe.openId]);
+  const confirmArchive = useCallback((project: ProjectSummary) => {
+    Alert.alert(pt.archiveTitle, pt.archiveBody, [
+      {text: pt.cancel, style: 'cancel'},
+      {text: pt.archive, style: 'destructive', onPress: () => { dispatchSwipe({type: 'close'}); actions.archiveProject?.(project); }},
+    ]);
+  }, [actions, pt]);
   const sectionHead = useRef<React.ComponentRef<typeof View>>(null);
   const rootView = useRef<React.ComponentRef<typeof View>>(null);
   const toggleFilter = () => setFilterOpen(open => !open);
@@ -211,7 +246,7 @@ export function ChatSidebar({language, threads, threadId, primaryThreadId = '', 
   const face = takuFace(mainState, mainMood);
   const botLabel = [t('openMainChat'), mainState === 'idle' ? '' : t(mainState === 'working' ? 'botWorking' : 'botMessage'), mainLine]
     .filter(Boolean).join(', ');
-  const header = <View style={styles.listHeader}>
+  const header = <View style={styles.listHeader} onTouchStart={closeSwipe}>
     {!searching && <>
       {actions.openMainChat && <Pressable testID="sidebar-main" accessibilityRole="button" accessibilityLabel={botLabel}
         accessibilityState={{selected: isMainChat}} onPress={actions.openMainChat} style={({pressed}) => [styles.bot, pressed && styles.pressedOpacity]}>
@@ -253,7 +288,9 @@ export function ChatSidebar({language, threads, threadId, primaryThreadId = '', 
     <EdgeBlur style={StyleSheet.absoluteFill} topSharp={top + 8} topFull={0}
       bottomSharp={height > 0 ? height - bottomSpace - 24 : -1} bottomFull={height} sigma={chatBlur.edgeSigma} fade>
       <FlatList<SidebarRow> testID={searching ? 'sidebar-search-results' : 'chat-sidebar'} data={entries} keyExtractor={entry => entry.id}
-        removeClippedSubviews={false} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" extraData={taskStates}
+        removeClippedSubviews={false} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" extraData={listExtra}
+        // A row being dragged sideways holds the list still; a vertical scroll closes the open row.
+        scrollEnabled={swipe.draggingId === null} onScrollBeginDrag={swipeable ? () => dispatchSwipe({type: 'scroll'}) : undefined}
         // Android flashes a scrollbar when the list appears; at the sidebar's edge the top blur would
         // smear it across the chat as it slides in (a light band, then a fading line at the right edge).
         showsVerticalScrollIndicator={false}
@@ -262,12 +299,22 @@ export function ChatSidebar({language, threads, threadId, primaryThreadId = '', 
         ListEmptyComponent={empty}
         ListFooterComponent={footer}
         renderItem={({item}) => item.kind === 'project'
-          ? <BotRow project={item.project}
-            thread={item.project.conversationId ? threadsById.get(item.project.conversationId) : undefined}
-            taskState={item.project.conversationId ? taskStates?.[item.project.conversationId] : undefined}
-            liveMood={!isMainChat && item.id === (projects?.currentProjectId ?? '') ? projects?.currentBotMood : undefined}
-            language={language} now={now}
-            current={!isMainChat && item.id === (projects?.currentProjectId ?? '')} onPress={() => actions.openProject?.(item.project)}/>
+          ? swipeable
+            ? <SwipeableBotRow project={item.project} thread={threadOf(item.project)}
+              taskState={item.project.conversationId ? taskStates?.[item.project.conversationId] : undefined}
+              liveMood={!isMainChat && item.id === (projects?.currentProjectId ?? '') ? projects?.currentBotMood : undefined}
+              language={language} now={now} current={!isMainChat && item.id === (projects?.currentProjectId ?? '')}
+              open={swipe.openId === item.id}
+              onSwipeBegin={() => dispatchSwipe({type: 'begin', id: item.id})}
+              onSwipeSettle={open => dispatchSwipe({type: 'settle', id: item.id, open})}
+              onTogglePin={() => { dispatchSwipe({type: 'close'}); actions.togglePinProject?.(item.project); }}
+              onArchive={() => confirmArchive(item.project)}
+              onPress={() => { if (rowTapAction(swipe) === 'close') dispatchSwipe({type: 'close'}); else actions.openProject?.(item.project); }}/>
+            : <BotRow project={item.project} thread={threadOf(item.project)}
+              taskState={item.project.conversationId ? taskStates?.[item.project.conversationId] : undefined}
+              liveMood={!isMainChat && item.id === (projects?.currentProjectId ?? '') ? projects?.currentBotMood : undefined}
+              language={language} now={now}
+              current={!isMainChat && item.id === (projects?.currentProjectId ?? '')} onPress={() => actions.openProject?.(item.project)}/>
           : item.kind === 'group' ? <GroupLabel group={item} language={language}/>
           : item.kind === 'remote'
             ? <RemoteTaskRow delegation={item.delegation} computer={item.computer} language={language} now={now}
@@ -288,7 +335,7 @@ export function ChatSidebar({language, threads, threadId, primaryThreadId = '', 
       <RoundButton icon="sidebarSettings" iconSize={18} label={t('settings')} testID="sidebar-settings" onPress={actions.openSettings}/>
       <RoundButton icon="chevronRight" iconSize={18} label={t('closeSidebar')} testID="sidebar-close" onPress={actions.close}/>
     </View>}
-    <View style={[styles.searchBar, {bottom: fieldBottom}]}>
+    <View style={[styles.searchBar, {bottom: fieldBottom}]} onTouchStart={closeSwipe}>
       <View style={styles.searchField}>
         <GlassRim radius={SEARCH_HEIGHT / 2}/>
         <View style={styles.searchGlyph}><ChromeIcon name="searchField" size={18}/></View>

@@ -17,6 +17,7 @@ const mocks = new Map([
     export const createElement = (type, props, ...children) => ({type, props: {...props, ...(children.length ? {children: children.length === 1 ? children[0] : children} : {})}});
     export const memo = component => component;
     export const useEffect = () => {}, useRef = value => ({current: value}), useMemo = build => build(), useCallback = fn => fn;
+    export const useReducer = (_reducer, initial) => [initial, () => {}];
     export const useState = initial => {
       const slots = runtime.slots;
       const slot = runtime.index++;
@@ -34,6 +35,8 @@ const mocks = new Map([
     export const Animated = {Value, View: 'Animated.View', timing: () => run, loop: () => run, sequence: () => run};
     export const Easing = {bezier: () => t => t, inOut: f => f, sin: t => t};
     export const BackHandler = {addEventListener: () => ({remove() {}})};
+    export const PanResponder = {create: config => ({config, panHandlers: {}})};
+    export const Alert = {alert() {}};
     export const Keyboard = {dismiss() {}};
     export const Platform = {OS: 'android', select: v => v.android ?? v.default};
   `)],
@@ -360,4 +363,40 @@ test('AgentChatScreen wires uniform BotInfoGlyph for both Bot pages and Single C
   assert.match(source, /testID="open-all-tasks"[\s\S]*?<BotInfoGlyph running=\{stripShown\}\/>/);
   assert.doesNotMatch(source, /<TaskListGlyph/);
   assert.match(source, /botSettingsOpen && activeProject && !sheetTask && <BotSettingsSheet/);
+});
+
+test('BotSettingsSheet: "Pin this Bot" writes pinned at once, outside the draft (Save stays idle), and says so when refused', async () => {
+  const calls = [];
+  let refuse = false;
+  const project = sampleProject();
+  assert.equal(project.pinned, false, 'an older summary without pinned parses as unpinned');
+  const props = {
+    project, computers: roster, tasks, language: 'zh', now: NOW, hostHeight: 900, bottomInset: 20,
+    onSave: async () => project, onOpenTask: () => {}, onClose: () => {},
+    onSetPinned: async pinned => { calls.push(pinned); if (refuse) throw Object.assign(new Error('x'), {code: 'UNSUPPORTED_PARAMETER'}); },
+  };
+  let tree = expand(render(BotSettingsSheet, props, true));
+  const row = byId(tree, 'bot-settings-pin-row');
+  assert.ok(row, 'the pin row sits in Identity & Look');
+  assert.match(textOf(row), /置顶此 Bot.*置顶的 Bot 会固定显示在列表最上方。/);
+  const toggle = byId(tree, 'bot-settings-pin-toggle');
+  assert.equal(toggle.props.accessibilityState.checked, false);
+  assert.equal(toggle.props.accessibilityRole, 'switch');
+  toggle.props.onPress();
+  await flush();
+  assert.deepEqual(calls, [true], 'it pins at once');
+  tree = expand(render(BotSettingsSheet, props));
+  assert.equal(byId(tree, 'bot-settings-save').props.disabled, true, 'pinning is not an unsaved edit');
+  // The list's project now says pinned: the switch follows it.
+  tree = expand(render(BotSettingsSheet, {...props, project: {...project, pinned: true, pinnedAtMs: NOW}}));
+  assert.equal(byId(tree, 'bot-settings-pin-toggle').props.accessibilityState.checked, true);
+  refuse = true;
+  byId(tree, 'bot-settings-pin-toggle').props.onPress();
+  await flush();
+  assert.deepEqual(calls, [true, false]);
+  tree = expand(render(BotSettingsSheet, {...props, project: {...project, pinned: true, pinnedAtMs: NOW}}));
+  assert.match(textOf(byId(tree, 'bot-settings-error')), /置顶状态没有改成功/);
+  // A host without the pin shows no row.
+  tree = expand(render(BotSettingsSheet, {...props, onSetPinned: undefined}, true));
+  assert.equal(byId(tree, 'bot-settings-pin-row'), undefined);
 });

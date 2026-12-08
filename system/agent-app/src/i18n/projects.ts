@@ -76,6 +76,12 @@ const en = {
   steerUnsupported: 'This Task can’t take instructions from here.',
   steerBusy: 'This computer’s run takes the next instruction once its current turn ends.',
   kindThinking: 'Thinking', kindCommand: 'Command', kindFile: 'Files', kindSearch: 'Search', kindTool: 'Tool', kindResult: 'Result',
+  // Bot list: pin and archive (row swipe actions, Bot Settings).
+  pin: 'Pin', unpin: 'Unpin', archive: 'Archive', pinned: 'Pinned',
+  pinThisBot: 'Pin this Bot', pinThisBotHint: 'Pinned Bots stay at the top of the list.',
+  pinFailed: 'Couldn’t change the pin. Try again.',
+  archiveTitle: 'Archive this Bot?', archiveBody: 'It leaves the Bots list. Its conversation and memory are kept.',
+  archiveFailed: 'Couldn’t archive this Bot. Try again.',
 };
 
 const zh: typeof en = {
@@ -144,6 +150,11 @@ const zh: typeof en = {
   steerUnsupported: '这个任务暂不支持从这里补充指令。',
   steerBusy: '这台电脑上的任务要等当前这一轮结束后才能接收补充指令。',
   kindThinking: '思考', kindCommand: '命令', kindFile: '文件改动', kindSearch: '搜索', kindTool: '工具', kindResult: '结果',
+  pin: '置顶', unpin: '取消置顶', archive: '归档', pinned: '已置顶',
+  pinThisBot: '置顶此 Bot', pinThisBotHint: '置顶的 Bot 会固定显示在列表最上方。',
+  pinFailed: '置顶状态没有改成功，请重试。',
+  archiveTitle: '归档这个 Bot？', archiveBody: '它会从 Bots 列表中移除，对话与记忆都会保留。',
+  archiveFailed: '归档失败，请重试。',
 };
 
 export type ProjectsText = typeof en;

@@ -17,6 +17,7 @@ const mocks = new Map([
     export const createElement = (type, props, ...children) => ({type, props: {...props, ...(children.length ? {children: children.length === 1 ? children[0] : children} : {})}});
     export const memo = component => component;
     export const useEffect = () => {}, useRef = value => ({current: value}), useMemo = build => build(), useCallback = fn => fn;
+    export const useReducer = (_reducer, initial) => [initial, () => {}];
     export const useState = initial => {
       const slot = runtime.index++;
       if (!(slot in runtime.slots)) runtime.slots[slot] = typeof initial === 'function' ? initial() : initial;
@@ -37,6 +38,8 @@ const mocks = new Map([
     };
     export const Easing = {bezier: () => t => t, inOut: f => f, in: f => f, out: f => f, sin: t => t, quad: t => t, linear: t => t, bounce: t => t};
     export const BackHandler = {addEventListener: () => ({remove() {}})};
+    export const PanResponder = {created: [], create(config) { this.created.push(config); return {config, panHandlers: {}}; }};
+    export const Alert = {alert() {}};
     export const Keyboard = {dismiss() {}};
     export const Platform = {OS: 'android', select: v => v.android ?? v.default};
   `)],
@@ -72,7 +75,7 @@ registerHooks({
   },
 });
 const {ChatSidebar} = await import('./ChatSidebar.tsx');
-const {BotRow, NewBotForm} = await import('./BotRows.tsx');
+const {BotRow, NewBotForm, SwipeableBotRow} = await import('./BotRows.tsx');
 const {BOT_LOOKS} = await import('./BotAvatar.tsx');
 const {TaskRowFrame} = await import('./TaskDevices.tsx');
 const {TopTaskStrip, TaskCapsule} = await import('./TopTaskStrip.tsx');
@@ -665,4 +668,75 @@ test('the chat screen mounts the strip above the conversation and the original s
   assert.match(source, /\{isMainChat && !live\.active\s*\? <View testID="chat-title"[^]*?<TakuHeaderFace[^]*?: <Text testID="chat-title"/);
   assert.doesNotMatch(source, /(?<!Taku)BotAvatar/, 'no Bot face in a Bot\'s title row');
   void BotRow;
+});
+
+test('Bots list: pinned first, then each group by real last activity (live conversation included); the row time shows that activity', () => {
+  const rows = parseProjectList({projects: [
+    {id: 'old', name: 'Old', icon: 'book', conversationId: 'conv-old', archived: false, runningTaskCount: 0, createdAtMs: NOW - 9e6, updatedAtMs: NOW - 9e6,
+      lastActivityAtMs: NOW - 8e6},
+    {id: 'chatty', name: 'Chatty', icon: 'code', conversationId: 'conv-chatty', archived: false, runningTaskCount: 0, createdAtMs: NOW - 9e6,
+      updatedAtMs: NOW - 9e6, lastActivityAtMs: NOW - 5e6},
+    {id: 'pinA', name: 'Pinned A', icon: 'rocket', conversationId: 'conv-pina', archived: false, runningTaskCount: 0, createdAtMs: NOW - 9e6,
+      updatedAtMs: NOW - 9e6, lastActivityAtMs: NOW - 7e6, pinned: true, pinnedAtMs: NOW - 1e6},
+    {id: 'pinB', name: 'Pinned B', icon: 'chart', conversationId: 'conv-pinb', archived: false, runningTaskCount: 0, createdAtMs: NOW - 9e6,
+      updatedAtMs: NOW - 9e6, lastActivityAtMs: NOW - 6e6, pinned: true, pinnedAtMs: NOW - 2e6},
+  ]});
+  // The phone sees "Old" active just now: it overtakes "Chatty" within the unpinned group, never the pinned ones.
+  const live = [...threads, {id: 'conv-old', title: 'Old', preview: 'hi', updatedAt: NOW - 60_000, activityAt: NOW - 60_000}];
+  const tree = sidebar({threads: live, projects: {list: rows}});
+  assert.deepEqual(list(tree).props.data.map(entry => entry.id), ['pinB', 'pinA', 'old', 'chatty']);
+  const pinned = drawRow(tree, list(tree).props.data[0]);
+  assert.ok(byId(pinned, 'bot-pinned-pinB'), 'a pinned Bot carries the small pin mark');
+  assert.match(pinned.props.accessibilityLabel, /Pinned B, 已置顶/);
+  const old = drawRow(tree, list(tree).props.data[2]);
+  assert.equal(byId(old, 'bot-pinned-old'), undefined, 'no pin mark on an unpinned Bot');
+  const minutes = new Date(NOW - 60_000);
+  assert.match(textOf(old), new RegExp(`${minutes.getHours()}:${String(minutes.getMinutes()).padStart(2, '0')}`), 'the time is the live activity');
+});
+
+test('Bots list swipe: rows slide only with both actions; the drag is the row\'s alone; Pin and Archive (confirmed) reach the host', async () => {
+  const RN = await import('react-native');
+  const alerts = [];
+  RN.Alert.alert = (...args) => alerts.push(args);
+  const log = [];
+  const plain = sidebar({}, true, log);
+  assert.notEqual(list(plain).props.renderItem({item: list(plain).props.data[0]}).type, SwipeableBotRow, 'no actions, no swipe');
+  const actions = {...sidebarActions(log), togglePinProject: project => log.push(['pin', project.id]), archiveProject: project => log.push(['archive', project.id])};
+  const tree = sidebar({actions}, true, log);
+  assert.equal(list(tree).props.scrollEnabled, true, 'the list scrolls while no row is dragged');
+  assert.equal(typeof list(tree).props.onScrollBeginDrag, 'function', 'a vertical scroll closes the open row');
+  const item = list(tree).props.renderItem({item: list(tree).props.data[0]});
+  assert.equal(item.type, SwipeableBotRow);
+  assert.equal(item.props.open, false);
+  const row = render(SwipeableBotRow, item.props, true);
+  assert.equal(row.props.testID, 'bot-swipe-shop');
+  // The responder's contract: only a clearly sideways leftward move takes a closed row, and once taken it is never
+  // handed back (no scroll, drawer or other ancestor can take the gesture over) and the native list is blocked.
+  const config = RN.PanResponder.created.at(-1);
+  assert.equal(config.onMoveShouldSetPanResponder({}, {dx: -24, dy: 3}), true, 'leftward: the row');
+  assert.equal(config.onMoveShouldSetPanResponder({}, {dx: 24, dy: 3}), false, 'rightward on a closed row: not the row');
+  assert.equal(config.onMoveShouldSetPanResponder({}, {dx: -12, dy: 30}), false, 'vertical: the list scrolls');
+  assert.equal(config.onMoveShouldSetPanResponder({}, {dx: -4, dy: 0}), false, 'within the slop: still a tap');
+  assert.equal(config.onPanResponderTerminationRequest(), false);
+  assert.equal(config.onShouldBlockNativeResponder(), true);
+  const actionsView = byId(row, 'bot-actions-shop');
+  assert.equal(actionsView.props.pointerEvents, 'none', 'closed: the buttons take no touches');
+  const pin = byId(row, 'bot-action-pin-shop'), archive = byId(row, 'bot-action-archive-shop');
+  assert.equal(pin.props.label, '置顶');
+  assert.equal(render(pin.type, pin.props).props.accessibilityLabel, '置顶', 'the button speaks its action');
+  assert.equal(archive.props.label, '归档');
+  const frame = render(row.props.children[0].props.children.type, row.props.children[0].props.children.props);
+  assert.deepEqual(frame.props.accessibilityActions.map(action => action.label), ['置顶', '归档'], 'screen readers get both actions');
+  pin.props.onPress();
+  assert.deepEqual(log.at(-1), ['pin', 'shop']);
+  item.props.onTogglePin();
+  assert.deepEqual(log.at(-1), ['pin', 'shop'], 'the list closes the row and hands the Bot over');
+  item.props.onArchive();
+  assert.equal(alerts.length, 1, 'archiving asks first');
+  assert.deepEqual([alerts[0][0], alerts[0][1]], ['归档这个 Bot？', '它会从 Bots 列表中移除，对话与记忆都会保留。']);
+  assert.ok(!log.some(entry => entry[0] === 'archive'), 'nothing is archived before the owner confirms');
+  alerts[0][2].find(button => button.style === 'destructive').onPress();
+  assert.deepEqual(log.at(-1), ['archive', 'shop']);
+  item.props.onPress();
+  assert.deepEqual(log.at(-1), ['project', 'shop'], 'with no row open a tap opens the Bot');
 });

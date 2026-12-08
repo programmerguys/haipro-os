@@ -16,6 +16,7 @@ const mocks = new Map([
     export const createElement = (type, props, ...children) => ({type, props: {...props, ...(children.length ? {children: children.length === 1 ? children[0] : children} : {})}});
     export const memo = component => component;
     export const useEffect = () => {}, useRef = value => ({current: value}), useMemo = build => build(), useCallback = fn => fn;
+    export const useReducer = (_reducer, initial) => [initial, () => {}];
     export const useState = initial => [typeof initial === 'function' ? initial() : initial, () => {}];
     export const useSyncExternalStore = (_subscribe, snapshot) => snapshot();
     export default {createElement, Fragment};
@@ -27,6 +28,8 @@ const mocks = new Map([
     export const Animated = {View: 'Animated.View', Value, timing: () => ({start() {}, stop() {}})};
     export const Easing = {out: f => f, cubic: x => x};
     export const BackHandler = {addEventListener: () => ({remove() {}})};
+    export const PanResponder = {create: config => ({config, panHandlers: {}})};
+    export const Alert = {alert() {}};
     export const Keyboard = {dismiss() {}};
     export const AppState = {currentState: 'active', addEventListener: () => ({remove() {}})};
     export const AccessibilityInfo = {isReduceMotionEnabled: async () => false, addEventListener: () => ({remove() {}})};

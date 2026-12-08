@@ -430,6 +430,26 @@ final class RemoteDelegateManager {
         return out;
     }
 
+    /**
+     * The newest moment of each project's runs (Unix ms): created, started, updated, heard from (while open) or finished,
+     * whichever is newest. Untagged runs (Single Chat's) are left out.
+     */
+    synchronized Map<String, Long> latestActivityByProject() throws Exception {
+        Map<String, Long> out = new HashMap<>();
+        JSONObject tasks = state.getJSONObject("tasks");
+        for (Iterator<String> it = tasks.keys(); it.hasNext(); ) {
+            JSONObject t = tasks.getJSONObject(it.next());
+            String project = t.optString("projectId");
+            if (project.isEmpty()) continue;
+            // lastHeardAt moves on any contact (a status read too), so it counts only while the run is open.
+            long heard = OPEN.contains(t.optString("status")) ? t.optLong("lastHeardAt") : 0;
+            long at = Math.max(Math.max(t.optLong("createdAt"), t.optLong("startedAtMs")),
+                    Math.max(Math.max(t.optLong("updatedAt"), heard), Math.max(t.optLong("finishedAt"), t.optLong("finishedAtMs"))));
+            if (at > 0) out.merge(project, at, Math::max);
+        }
+        return out;
+    }
+
     /** A stored row with its card fields filled in (older rows carry none of them). */
     private static JSONObject withCard(JSONObject row) throws Exception {
         if (row == null) return null;

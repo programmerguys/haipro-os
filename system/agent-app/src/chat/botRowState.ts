@@ -7,6 +7,7 @@
  *   the subtitle shows concise human-readable live status and the avatar takes the matching animated expression.
  * - When the Bot is idle / done, the subtitle shows the latest message preview from its conversation
  *   (or a quiet empty-state line when there are no messages yet), and the avatar stays quietly idle.
+ * - The row's time is the Bot's real last activity ([botActivityAt]), the same moment the list is ordered by.
  */
 import type {Language} from '../i18n/index.ts';
 import {projectsTextFor, type ProjectsText} from '../i18n/projects.ts';
@@ -108,6 +109,20 @@ function threadLatestMessage(thread?: TakuHomeThread, systemPrompt?: string): st
     || cleanMessage(thread.preview, systemPrompt);
 }
 
+/** A conversation's own clock, which may be in seconds, in Unix ms (0 when unknown). */
+const threadMs = (thread?: TakuHomeThread): number => {
+  const raw = thread?.activityAt || thread?.updatedAt || 0;
+  return raw > 0 && raw < 100_000_000_000 ? raw * 1000 : Math.max(0, raw);
+};
+
+/**
+ * When a Bot was last active (Unix ms): the system's lastActivityAtMs (its conversation, delegated runs, edits) or the
+ * phone's live view of its conversation, whichever is newer. The list's order and the row's time both read this, so
+ * the newest-looking row is always the one on top of its group.
+ */
+export const botActivityAt = (project: Pick<ProjectSummary, 'lastActivityAtMs'>, thread?: TakuHomeThread): number =>
+  Math.max(project.lastActivityAtMs || 0, threadMs(thread));
+
 /**
  * Computes the Bot row's live vs. idle state, animated avatar expression, and subtitle text.
  * Guarantees that `project.defaultCwd` is never used as the subtitle.
@@ -163,12 +178,12 @@ export function botRowPresentation({project, thread, taskState, liveMood, langua
   const threadMsg = threadLatestMessage(thread, project.systemPrompt);
   const summaryMsg = cleanMessage(project.latestSummary, project.systemPrompt);
   const brokerAt = project.lastMessageAt ?? 0;
-  const threadAt = thread?.activityAt ?? thread?.updatedAt ?? 0;
+  const threadAt = threadMs(thread);
   const latestMessage = (threadMsg && (!brokerMsg || (threadAt > brokerAt && brokerAt > 0)))
     ? threadMsg
     : (brokerMsg || threadMsg || summaryMsg);
 
-  const timestampMs = Math.max(brokerAt, threadAt, project.updatedAtMs);
+  const timestampMs = Math.max(brokerAt, botActivityAt(project, thread));
   if (latestMessage) {
     return {working: false, mood, subtitle: latestMessage, subtitleTone: 'message', timestampMs};
   }

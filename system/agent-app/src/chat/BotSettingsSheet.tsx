@@ -3,6 +3,9 @@
  * Bot's conversation. Groups everything that defines the Bot into five clean sections — Identity & Look, Computer &
  * Folder, Heartbeat & Schedule (PR #75 `pulse`), Event Triggers (PR #81 `triggers`), and All Tasks (PR #82 dispatched
  * work only) — with a Save button that highlights only when there are unsaved changes.
+ *
+ * "Pin this Bot" sits at the top of Identity & Look as the fallback to the Bots list's row swipe. It is not part of the
+ * draft: it writes the same `pinned` field at once (the list reorders behind the sheet) and never makes Save light up.
  */
 import React, {useEffect, useMemo, useState} from 'react';
 import {Animated, Easing, Pressable, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
@@ -120,7 +123,7 @@ export function BotInfoGlyph({running, size = 18}: {running: boolean; size?: num
   </View>;
 }
 
-export function BotSettingsSheet({project, computers, tasks, artifacts, loadArtifacts, onOpenArtifact, language, now: fixedNow, hostHeight, bottomInset, onSave, onOpenTask, onClose}: {
+export function BotSettingsSheet({project, computers, tasks, artifacts, loadArtifacts, onOpenArtifact, language, now: fixedNow, hostHeight, bottomInset, onSave, onSetPinned, onOpenTask, onClose}: {
   project: ProjectSummary;
   computers: readonly Computer[];
   tasks: readonly StripTask[];
@@ -132,6 +135,8 @@ export function BotSettingsSheet({project, computers, tasks, artifacts, loadArti
   hostHeight: number;
   bottomInset: number;
   onSave: (draft: ProjectUpdateDraft) => Promise<ProjectSummary | void>;
+  /** Pins or unpins the Bot at once (absent: no pin row, e.g. a host without it). */
+  onSetPinned?: (pinned: boolean) => Promise<unknown>;
   onOpenTask: (task: StripTask) => void;
   onClose: () => void;
 }) {
@@ -150,6 +155,18 @@ export function BotSettingsSheet({project, computers, tasks, artifacts, loadArti
   const [editor, setEditor] = useState<TriggerEditorState | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState('');
+  // The pin follows the Bot as the list holds it; while a change is out, the switch shows where it is going.
+  const [pinGoal, setPinGoal] = useState<boolean | null>(null);
+  const pinnedNow = pinGoal ?? project.pinned;
+  const togglePinned = async () => {
+    if (!onSetPinned || pinGoal !== null) return;
+    const next = !project.pinned;
+    setPinGoal(next);
+    setProblem('');
+    try { await onSetPinned(next); }
+    catch { setProblem(t.pinFailed); }
+    finally { setPinGoal(null); }
+  };
 
   const dirty = useMemo(() => projectUpdateDirty(project, draft) || newPath.trim().length > 0, [project, draft, newPath]);
   const canSave = dirty && !busy;
@@ -337,6 +354,13 @@ export function BotSettingsSheet({project, computers, tasks, artifacts, loadArti
         <View style={styles.section} testID="bot-settings-section-identity">
           <Text style={[chatType.bodySmMedium(zh), styles.sectionLabel]}>{t.sectionIdentity}</Text>
           <View style={styles.card}>
+            {onSetPinned && <View testID="bot-settings-pin-row" style={styles.switchRow}>
+              <View style={styles.grow}>
+                <Text style={[chatType.bodyMdMedium(zh), styles.primary]}>{t.pinThisBot}</Text>
+                <Text style={[chatType.bodySm(zh), styles.tertiary]}>{t.pinThisBotHint}</Text>
+              </View>
+              <PillToggle testID="bot-settings-pin-toggle" value={pinnedNow} label={t.pinThisBot} onToggle={() => { void togglePinned(); }}/>
+            </View>}
             <View style={styles.field}>
               <Text style={[chatType.bodySm(zh), styles.tertiary]}>{t.botName}</Text>
               <TextInput testID="bot-settings-name" value={draft.name} onChangeText={value => patchDraft({name: value})}
