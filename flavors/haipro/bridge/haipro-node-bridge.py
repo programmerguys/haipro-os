@@ -4588,6 +4588,12 @@ def build_parser():
     ambient.add_argument("--metadata", default="{}", help="JSON object of up to 16 scalar values")
     ambient.add_argument("--event-id", help="stable ID for idempotent retries (default: derived from the request)")
     ambient.add_argument("--bridge-url", default="http://127.0.0.1:8787", help="the local bridge (default http://127.0.0.1:8787)")
+    chat_send = commands.add_parser("chat-send", help="queue one signed direct chat message (topic chat.send) to the phone's main chat or a Bot")
+    chat_send.add_argument("--text", required=True, help="message body (up to {} chars)".format(CHAT_SEND_MAX_TEXT))
+    chat_send.add_argument("--target", default="main", help="main, project:<id-or-name>, or conversation:<id> (default main)")
+    chat_send.add_argument("--sender", default="", help="optional sender label (for example Kairos)")
+    chat_send.add_argument("--event-id", help="stable ID for idempotent retries (default: derived from the request)")
+    chat_send.add_argument("--bridge-url", default="http://127.0.0.1:8787", help="the local bridge (default http://127.0.0.1:8787)")
     flush = commands.add_parser("flush", help="push receipts waiting in the outbox over adb")
     flush.add_argument("--outbox-dir", default=os.path.join(os.path.expanduser("~"), ".haipro-bridge", "outbox"))
     flush.add_argument("--adb-serial")
@@ -4610,6 +4616,48 @@ AMBIENT_TOPIC = "ambient.event"
 AMBIENT_PRIORITIES = ("low", "normal", "high", "urgent")
 AMBIENT_SOURCE = re.compile(r"[a-z][a-z0-9_]{1,31}\Z")
 AMBIENT_METADATA_KEY = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,31}\Z")
+
+CHAT_SEND_TOPIC = "chat.send"
+CHAT_SEND_MAX_TEXT = 8000
+CHAT_SEND_MAX_SENDER = 80
+CHAT_SEND_MAX_TARGET = 128
+CHAT_SEND_CONVERSATION = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}\Z")
+
+
+def chat_send_data(text, target="main", sender=""):
+    """The `data` of a ``chat.send`` direct message event for the phone's main chat or a Bot."""
+    if not isinstance(text, str) or not text.strip():
+        raise BridgeError("CHAT_TEXT_EMPTY")
+    if len(text) > CHAT_SEND_MAX_TEXT:
+        raise BridgeError("CHAT_TEXT_TOO_LONG")
+    if not isinstance(target, str):
+        raise BridgeError("CHAT_TARGET_INVALID")
+    target = target.strip() or "main"
+    if len(target) > CHAT_SEND_MAX_TARGET or any(ord(ch) < 32 or ord(ch) == 127 for ch in target):
+        raise BridgeError("CHAT_TARGET_INVALID")
+    if target == "main":
+        pass
+    elif target.startswith("project:"):
+        ref = target[len("project:"):].strip()
+        if not ref:
+            raise BridgeError("CHAT_TARGET_INVALID")
+        target = "project:" + ref
+    elif target.startswith("conversation:"):
+        conv_id = target[len("conversation:"):].strip()
+        if not conv_id or not CHAT_SEND_CONVERSATION.match(conv_id):
+            raise BridgeError("CHAT_TARGET_INVALID")
+        target = "conversation:" + conv_id
+    else:
+        raise BridgeError("CHAT_TARGET_INVALID")
+    if not isinstance(sender, str):
+        raise BridgeError("CHAT_SENDER_INVALID")
+    sender_clean = re.sub(r"[\x00-\x1f\x7f]+", " ", sender).strip()
+    if len(sender_clean) > CHAT_SEND_MAX_SENDER:
+        raise BridgeError("CHAT_SENDER_INVALID")
+    data = {"text": text, "target": target}
+    if sender_clean:
+        data["sender"] = sender_clean
+    return data
 
 
 def ambient_data(source="mac_bridge", category="", sender="", channel="", title="", summary="", priority="normal",
@@ -4697,6 +4745,12 @@ def main(argv=None):
             data = ambient_data(args.source, args.category, args.sender, args.channel, args.title, args.summary, args.priority,
                                 args.dedupe_key, json.loads(args.metadata))
             body, headers = emit_request(args.node_id, secret, AMBIENT_TOPIC, data.get("summary", data.get("title", "")), data, args.event_id)
+            result = post_emit(args.bridge_url.rstrip("/"), body, headers)
+            print("queued {} as seq {}{}".format(result.get("eventId"), result.get("seq"), " (duplicate)" if result.get("duplicate") else ""))
+            return 0
+        if args.command == "chat-send":
+            data = chat_send_data(args.text, args.target, args.sender)
+            body, headers = emit_request(args.node_id, secret, CHAT_SEND_TOPIC, clip(data["text"].strip(), 200), data, args.event_id)
             result = post_emit(args.bridge_url.rstrip("/"), body, headers)
             print("queued {} as seq {}{}".format(result.get("eventId"), result.get("seq"), " (duplicate)" if result.get("duplicate") else ""))
             return 0

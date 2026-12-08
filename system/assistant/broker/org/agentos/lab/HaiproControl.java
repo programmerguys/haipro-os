@@ -70,6 +70,8 @@ final class HaiproControl {
             "github/status", "github/config", "github/token/set", "github/token/clear",
             BotEventTriggerRouter.ACTION);
     static final int BRIEF_ITEMS = 10, BRIEF_CONTACTS = 5, BRIEF_CONTACT_DAYS = 30;
+    static final String CHAT_SEND_TOPIC = "chat.send";
+    static final int CHAT_SEND_MAX_TEXT = 8000, CHAT_SEND_MAX_LABEL = 80;
 
     private static volatile HaiproControl shared;
     final WorkItemStore items;
@@ -121,6 +123,7 @@ final class HaiproControl {
         this.publisher = publisher;
         this.assets = assets;
         this.zone = zone;
+        if (remote != null) remote.addEventHook(this::onRemoteChatSend);
     }
 
     /** Called once by TaskBroker after the event bus. A failure leaves these calls unavailable, not the broker. */
@@ -215,6 +218,100 @@ final class HaiproControl {
         remote.addEventHook(manager::onRemoteEvent);
         manager.setReporter((nodeId, result) -> remote.dispatch(new JSONObject().put("nodeId", nodeId)
                 .put("task", OtaUpdateManager.REPORT_TASK).put("input", result)));
+    }
+
+    /**
+     * Trusted direct-message channel ({@code chat.send}) from a configured remote node:
+     * verified and deduped by {@link RemoteNodeBridge}, completely bypassing {@code ambient.json}.
+     * Routes to Single Chat ({@code main}), a Bot/Project ({@code project:<id-or-name>}), or a
+     * local conversation ({@code conversation:<id>}). Never throws or blocks the consumer thread.
+     */
+    void onRemoteChatSend(String nodeId, JSONObject event) {
+        if (event == null || !CHAT_SEND_TOPIC.equals(event.optString("topic"))) return;
+        try {
+            JSONObject data = event.optJSONObject("data");
+            if (data == null) return;
+            String rawText = data.optString("text", "").trim();
+            if (rawText.isEmpty()) return;
+            if (rawText.length() > CHAT_SEND_MAX_TEXT) rawText = rawText.substring(0, CHAT_SEND_MAX_TEXT);
+            String target = data.optString("target", "main").trim();
+            if (target.isEmpty()) target = "main";
+            String sender = cleanChatLabel(data.optString("sender", ""));
+            String fromNode = cleanChatLabel(nodeId);
+            String prefix;
+            if (!fromNode.isEmpty() && !sender.isEmpty()) prefix = "[来自 " + fromNode + " · " + sender + "] ";
+            else if (!sender.isEmpty()) prefix = "[来自 " + sender + "] ";
+            else if (!fromNode.isEmpty()) prefix = "[来自 " + fromNode + "] ";
+            else prefix = "";
+            String prompt = prefix + rawText;
+            SessionDirectory directory = sessions;
+            if (directory == null) {
+                System.err.println("HaiPro chat.send: sessions unavailable");
+                return;
+            }
+            String conversationId;
+            boolean requireIndexed = false;
+            if ("main".equals(target)) {
+                conversationId = mainThreadId();
+                if ((conversationId == null || conversationId.isEmpty()) && ambient != null) {
+                    conversationId = ambient.store.config().optString("targetThreadId");
+                }
+                if (conversationId == null || conversationId.isEmpty()) {
+                    System.err.println("HaiPro chat.send: main thread unknown");
+                    return;
+                }
+            } else if (target.startsWith("project:")) {
+                String ref = target.substring("project:".length()).trim();
+                ProjectSupervisorStore store = projects;
+                if (ref.isEmpty() || store == null) {
+                    System.err.println("HaiPro chat.send: project store unavailable or empty ref");
+                    return;
+                }
+                JSONObject project = store.findByIdOrName(ref);
+                if (project == null) {
+                    System.err.println("HaiPro chat.send: project not found: " + cleanChatLabel(ref));
+                    return;
+                }
+                conversationId = project.optString("conversationId");
+                if (conversationId.isEmpty()) {
+                    System.err.println("HaiPro chat.send: project has no conversation: " + project.optString("id"));
+                    return;
+                }
+            } else if (target.startsWith("conversation:")) {
+                conversationId = target.substring("conversation:".length()).trim();
+                if (conversationId.isEmpty()) return;
+                requireIndexed = true;
+            } else {
+                System.err.println("HaiPro chat.send: unsupported target: " + cleanChatLabel(target));
+                return;
+            }
+            JSONObject sent = directory.sendDirect(conversationId, prompt, requireIndexed);
+            System.err.println("HaiPro chat.send: queued " + sent.optString("taskId")
+                    + " -> " + conversationId + " (target=" + cleanChatLabel(target) + ", node=" + fromNode + ")");
+        } catch (Exception failure) {
+            System.err.println("HaiPro chat.send (node " + nodeId + "): " + failure.getMessage());
+        }
+    }
+
+    static String cleanChatLabel(String raw) {
+        if (raw == null) return "";
+        StringBuilder out = new StringBuilder(Math.min(raw.length(), CHAT_SEND_MAX_LABEL));
+        boolean space = false;
+        for (int i = 0; i < raw.length(); i++) {
+            char ch = raw.charAt(i);
+            if (ch < 32 || ch == 127 || Character.isWhitespace(ch)) {
+                if (out.length() > 0) space = true;
+                continue;
+            }
+            if (space) {
+                if (out.length() >= CHAT_SEND_MAX_LABEL) break;
+                out.append(' ');
+                space = false;
+            }
+            if (out.length() >= CHAT_SEND_MAX_LABEL) break;
+            out.append(ch);
+        }
+        return out.toString().trim();
     }
 
     /** Connects delegated work to the remote bridge: a verified `delegate.result` event closes its task and wakes Single Chat. */

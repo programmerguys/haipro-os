@@ -110,6 +110,7 @@ public final class HaiproRemoteBridgeTest {
             nodeConfig(root);
             signatures();
             dispatchAndIngest();
+            chatSendChannel(root);
             httpResponseSize();
         } finally {
             HaiproWorkItemsTest.deleteTree(root);
@@ -303,5 +304,107 @@ public final class HaiproRemoteBridgeTest {
         JSONObject large = control.control(signed("mac-mini", new JSONObject(connector.toString()).put("eventId", "evt-mail-0004")
                 .put("data", new JSONObject().put("blob", big.toString())), clock.get()).put("action", "remote/ingest"));
         check(large.getJSONObject("event").getInt("deliveries") == 1 && bus.log(1, true).getJSONObject(0).getJSONObject("payload").getBoolean("dataDropped"), "Oversized data dropped, event kept");
+    }
+
+    /**
+     * Direct trusted {@code chat.send} channel: routes to Single Chat ({@code main}), Bot by ID or name
+     * ({@code project:<id-or-name>}), or local conversation ({@code conversation:<id>}), completely
+     * bypassing {@code ambient.json} while preserving HMAC verification and {@code seen} dedupe.
+     */
+    static void chatSendChannel(File root) throws Exception {
+        File views = new File(root, "chat-send-views");
+        views.mkdirs();
+        String mainId = "11111111-0000-4000-8000-000000000001";
+        String botConvId = "22222222-0000-4000-8000-000000000002";
+        String otherConvId = "33333333-0000-4000-8000-000000000003";
+        Files.writeString(new File(views, "threads.json").toPath(), new JSONObject().put("data", new JSONArray()
+                .put(new JSONObject().put("id", mainId).put("title", "TAKU"))
+                .put(new JSONObject().put("id", botConvId).put("title", "Renma Bot"))
+                .put(new JSONObject().put("id", otherConvId).put("title", "Other"))).toString());
+
+        java.util.List<String[]> queued = new java.util.ArrayList<>();
+        java.util.concurrent.atomic.AtomicBoolean mainBusy = new java.util.concurrent.atomic.AtomicBoolean(true);
+        SessionDirectory.Actuator actuator = new SessionDirectory.Actuator() {
+            int seq;
+            @Override public String create() { return botConvId; }
+            @Override public void rename(String sessionId, String title) { }
+            @Override public JSONObject remove(String sessionId, String target) { return new JSONObject(); }
+            @Override public void unarchive(String sessionId) { }
+            @Override public String activeTurn(String sessionId) { return mainId.equals(sessionId) && mainBusy.get() ? "turn-active" : ""; }
+            @Override public void interrupt(String sessionId, String turnId) { }
+            @Override public String queue(String sessionId, String text, String model) {
+                String taskId = "task-" + (++seq);
+                queued.add(new String[]{sessionId, text, taskId});
+                return taskId;
+            }
+            @Override public int cancelQueued(String sessionId) { return 0; }
+        };
+
+        ProactiveEventBus bus = new ProactiveEventBus(new Memory(), clock::get, ZONE);
+        RemoteNodeBridge.Publisher publisher = (source, fields) -> ProactiveEventSources.publish(bus, ProactiveEventSources.BROKER, source, fields, clock.get());
+        WorkItemStore items = new WorkItemStore(new Memory(), clock::get);
+        RemoteNodeBridge remote = new RemoteNodeBridge(() -> config(), ENV::get, new Memory(), new FakeNode(), clock::get, items);
+        HaiproControl control = new HaiproControl(items, new HeartbeatEvaluator(items, ZONE), remote, publisher, null, ZONE);
+
+        SessionDirectory sessions = new SessionDirectory(views, remote);
+        sessions.actuator = actuator;
+        control.attachSessions(sessions);
+
+        // Ambient hub with restrictive noise config (enabled=false, defaultMode=drop) — chat.send must bypass it completely.
+        AmbientEventStore ambientStore = new AmbientEventStore(new Memory(), clock::get);
+        AmbientEventHub ambient = new AmbientEventHub(ambientStore, bus, ZONE);
+        control.attachAmbient(ambient);
+        control.control(new JSONObject().put("action", "ambient/main-thread").put("threadId", mainId));
+        control.control(new JSONObject().put("action", "ambient/config").put("enabled", false).put("defaultMode", "record"));
+
+        ProjectSupervisorStore projects = new ProjectSupervisorStore(new Memory(), clock::get);
+        control.attachProjects(projects);
+        JSONObject created = control.control(new JSONObject().put("action", "projects/create").put("name", "Renma Bot"));
+        String projectId = created.getJSONObject("project").getString("id");
+        check(botConvId.equals(created.getJSONObject("project").getString("conversationId")), "Bot uses its own conversation");
+
+        // 1. Direct message to main (even while main has an active turn and ambient is disabled/drop).
+        JSONObject toMain = new JSONObject().put("eventId", "evt-chat-main-0001").put("kind", "event").put("topic", "chat.send")
+                .put("summary", "hello main")
+                .put("data", new JSONObject().put("text", "你好 TAKU").put("target", "main").put("sender", "Kairos\n\t"));
+        JSONObject mainReq = signed("mac-mini", toMain, clock.get());
+        JSONObject mainRes = control.control(new JSONObject(mainReq.toString()).put("action", "remote/ingest"));
+        check(mainRes.getBoolean("accepted"), "chat.send to main accepted");
+        check(queued.size() == 1 && mainId.equals(queued.get(0)[0])
+                && "[来自 mac-mini · Kairos] 你好 TAKU".equals(queued.get(0)[1]),
+                "chat.send reaches main thread with cleaned sender prefix: " + java.util.Arrays.toString(queued.get(0)));
+        check(control.control(new JSONObject().put("action", "ambient/recent")).getJSONArray("events").length() == 0,
+                "chat.send completely bypasses ambient.json");
+
+        // 2. Replay with the same eventId is dropped by RemoteNodeBridge seen guard (no duplicate chat turn).
+        JSONObject dupRes = control.control(new JSONObject(mainReq.toString()).put("action", "remote/ingest"));
+        check(dupRes.getBoolean("duplicate") && queued.size() == 1, "Replayed chat.send is deduped by seen");
+
+        // 3. Direct message to Bot by project ID.
+        JSONObject toBotId = new JSONObject().put("eventId", "evt-chat-bot-0002").put("kind", "event").put("topic", "chat.send")
+                .put("data", new JSONObject().put("text", "跑一下单测").put("target", "project:" + projectId).put("sender", "Kairos"));
+        control.control(signed("mac-mini", toBotId, clock.get()).put("action", "remote/ingest"));
+        check(queued.size() == 2 && botConvId.equals(queued.get(1)[0])
+                && "[来自 mac-mini · Kairos] 跑一下单测".equals(queued.get(1)[1]), "chat.send routes by projectId");
+
+        // 4. Direct message to Bot by project name (case-insensitive).
+        JSONObject toBotName = new JSONObject().put("eventId", "evt-chat-bot-0003").put("kind", "event").put("topic", "chat.send")
+                .put("data", new JSONObject().put("text", "汇报进度").put("target", "project:renma bot"));
+        control.control(signed("mac-mini", toBotName, clock.get()).put("action", "remote/ingest"));
+        check(queued.size() == 3 && botConvId.equals(queued.get(2)[0])
+                && "[来自 mac-mini] 汇报进度".equals(queued.get(2)[1]), "chat.send routes by project name");
+
+        // 5. Direct message to explicit conversation:<id>.
+        JSONObject toConv = new JSONObject().put("eventId", "evt-chat-conv-0004").put("kind", "event").put("topic", "chat.send")
+                .put("data", new JSONObject().put("text", "直达会话").put("target", "conversation:" + otherConvId));
+        control.control(signed("mac-mini", toConv, clock.get()).put("action", "remote/ingest"));
+        check(queued.size() == 4 && otherConvId.equals(queued.get(3)[0])
+                && "[来自 mac-mini] 直达会话".equals(queued.get(3)[1]), "chat.send routes by conversation:<id>");
+
+        // 6. Unknown project or blank text never throws or breaks remote/ingest.
+        JSONObject badTarget = new JSONObject().put("eventId", "evt-chat-bad-0005").put("kind", "event").put("topic", "chat.send")
+                .put("data", new JSONObject().put("text", "hello").put("target", "project:does-not-exist"));
+        JSONObject badRes = control.control(signed("mac-mini", badTarget, clock.get()).put("action", "remote/ingest"));
+        check(badRes.getBoolean("accepted") && queued.size() == 4, "Unknown target is safely ignored without throwing");
     }
 }
