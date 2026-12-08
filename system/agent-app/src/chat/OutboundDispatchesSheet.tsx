@@ -223,6 +223,7 @@ const styles = themedStyles(() => StyleSheet.create({
     width: 26,
     height: 26,
     borderRadius: 13,
+    flexShrink: 0,
     backgroundColor: chatColors.fillControl,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: chatColors.cardOutline,

@@ -1652,7 +1652,7 @@ const styles = themedStyles(() => StyleSheet.create({
     borderColor: chatColors.reactionRing, backgroundColor: chatColors.reactionFill},
   reactionText: {...chatType.bodyLg(), color: '#FFFFFF'}, assistant: {gap: chatMetrics.replyGap}, messageParts: {gap: chatMetrics.replyGap},
   replyBodyRow: {flexDirection: 'row', alignItems: 'flex-end', gap: 6},
-  replyBodyShrink: {flexShrink: 1},
+  replyBodyShrink: {flexShrink: 1, minWidth: 0},
   // Live work status (BUG-0061): the 16dp nine-dot loader, then one line of what Taku is doing.
   workStatus: {flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 28, alignSelf: 'flex-start', maxWidth: '100%'},
   workStatusText: {flexShrink: 1, lineHeight: 20},

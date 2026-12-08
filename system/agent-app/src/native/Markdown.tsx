@@ -111,7 +111,9 @@ export const AgentMarkdown = memo(function AgentMarkdown({text, active, scope}: 
   const rowScope = scope || `text:${textKey(text)}`;
   return <View style={styles.width}>{segments.map((segment, index) => segment.kind === 'markdown'
     ? <StreamedMarkdown key={index} text={segment.text} active={active && index === segments.length - 1} chinese={chinese}/>
-    : <InlineButtonRow key={index} buttons={segment.buttons} scope={rowScope} first={index === 0}/>)}</View>;
+    : <InlineButtonRow key={index} buttons={segment.buttons} scope={rowScope}
+        first={index === 0} last={index === segments.length - 1}
+        afterButtons={index > 0 && segments[index - 1].kind === 'buttons'}/>)}</View>;
 });
 
 /** A short, stable key for a text (FNV-1a). */
