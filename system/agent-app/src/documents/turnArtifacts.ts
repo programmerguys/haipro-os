@@ -16,6 +16,8 @@ type ArtifactMethod = 'artifacts/publish' | 'artifacts/mark';
 
 const ARTIFACT_METHODS: readonly ArtifactMethod[] = ['artifacts/publish', 'artifacts/mark'];
 const ARTIFACT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{1,127}$/;
+const MENTIONED_ARTIFACT_ID_RE = /\bart_[0-9a-f]{16,64}\b/gi;
+const READ_ONLY_ARTIFACT_CALL_RE = /\b(?:--method\s+['"]?|haipro\s+)artifacts(?:\/|\s+)(?:list|read)\b/;
 
 const asRecord = (value: unknown): Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -38,22 +40,26 @@ function detectArtifactMethod(
   }
 
   const text = item.text || '';
+  if (!text) return null;
   const firstLine = text.split('\n', 1)[0] ?? '';
 
   for (const method of ARTIFACT_METHODS) {
     const escaped = method.replace('/', '\\/');
-    const methodRe = new RegExp(`(?:--method\\s+['"]?|\\b)${escaped}(?:['"]?(?:\\s|$))`);
-    const match = methodRe.exec(firstLine);
+    const methodRe = new RegExp(`(?:--method\\s+['"]?|\\b)${escaped}(?:['"]?(?:\\s|$|[,)}\\]"']))`);
+    const match = methodRe.exec(text);
     if (match) {
-      // Ignore read-only shell commands that merely inspect files mentioning `artifacts/publish`.
-      if (/\b(?:cat|grep|rg|head|tail|sed|awk|echo|ls|find|git)\b/.test(firstLine) && !/\bcontent\s+call\b/.test(firstLine)) {
+      // Ignore read-only shell commands that merely inspect source files mentioning `artifacts/publish`.
+      const isReadOnlyInspect =
+        /\b(?:cat|grep|rg|head|tail|sed|awk|echo|ls|find|git|strings)\b/.test(firstLine) &&
+        !/\b(?:content\s+call|python3?|node|bash|sh)\b/.test(text);
+      if (isReadOnlyInspect) {
         continue;
       }
       return {method, index: match.index, fromToolName: false};
     }
   }
 
-  const cliMatch = /\b(?:haipro|agentos|taku)\s+artifacts\s+(publish|mark)\b/.exec(firstLine);
+  const cliMatch = /\b(?:haipro|agentos|taku)\s+artifacts\s+(publish|mark)\b/.exec(text);
   if (cliMatch) {
     return {
       method: `artifacts/${cliMatch[1]}` as ArtifactMethod,
@@ -62,15 +68,21 @@ function detectArtifactMethod(
     };
   }
 
+  // Fallback for Bundle[{result=...}] or python/shell script outputs that published an artifact
+  // without exposing `--method artifacts/publish` on the first line (e.g. truncated or heredoc scripts).
+  if (!READ_ONLY_ARTIFACT_CALL_RE.test(text) && /"artifact"\s*:\s*\{[^}]*"artifactId"\s*:\s*"art_[0-9a-f]{16,}/i.test(text)) {
+    return {method: 'artifacts/publish', index: 0, fromToolName: true};
+  }
+
   return null;
 }
 
 function parseCallSpec(text: string, methodIndex: number): Record<string, unknown> {
-  const firstLine = text.split('\n', 1)[0] ?? '';
-  const slice = methodIndex >= 0 && methodIndex < firstLine.length ? firstLine.slice(methodIndex) : firstLine;
-  const direct = jsonObjects(slice, 2)[0];
+  const lineEnd = text.indexOf('\n', Math.max(0, methodIndex));
+  const lineSlice = lineEnd >= 0 ? text.slice(Math.max(0, methodIndex), lineEnd) : text.slice(Math.max(0, methodIndex));
+  const direct = jsonObjects(lineSlice, 2)[0];
   if (direct) return direct;
-  const unescaped = slice.replace(/'\\''/g, "'").replace(/\\"/g, '"');
+  const unescaped = lineSlice.replace(/'\\''/g, "'").replace(/\\"/g, '"');
   return jsonObjects(unescaped, 2)[0] ?? {};
 }
 
@@ -182,6 +194,130 @@ export function extractTurnArtifacts(
       } else {
         byId.set(artifact.artifactId, out.length);
         out.push(artifact);
+      }
+    }
+  }
+
+  return out;
+}
+
+/** Extract unique `art_<hex>` artifact IDs referenced in assistant reply prose, in order of appearance. */
+export function extractArtifactIdsFromText(text: string | undefined): string[] {
+  if (!text) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  MENTIONED_ARTIFACT_ID_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = MENTIONED_ARTIFACT_ID_RE.exec(text)) !== null) {
+    const id = m[0];
+    if (!seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+    }
+  }
+  return out;
+}
+
+function inferMentionedTitle(text: string, artifactId: string): string | undefined {
+  const idx = text.indexOf(artifactId);
+  if (idx <= 0) return undefined;
+  const prefix = text.slice(Math.max(0, idx - 120), idx);
+  const match = /《([^《》\r\n]{1,80})》[^《》\r\n]{0,12}$/.exec(prefix);
+  return match?.[1]?.trim() || undefined;
+}
+
+function mergeArtifactRecords(primary: TurnArtifact, enrichment: TurnArtifact): TurnArtifact {
+  const summary = primary.summary ?? enrichment.summary;
+  const mimeType = primary.mimeType ?? enrichment.mimeType;
+  const sizeBytes = primary.sizeBytes ?? enrichment.sizeBytes;
+  const nodeId = primary.nodeId ?? enrichment.nodeId;
+  const conversationId = primary.conversationId ?? enrichment.conversationId;
+  const projectId = primary.projectId ?? enrichment.projectId;
+  const createdAt = primary.createdAt ?? enrichment.createdAt;
+  const title = primary.title && primary.title !== primary.artifactId ? primary.title : enrichment.title || primary.title;
+  return {
+    artifactId: primary.artifactId,
+    title,
+    ...(summary !== undefined ? {summary} : {}),
+    path: primary.path || enrichment.path,
+    ...(mimeType !== undefined ? {mimeType} : {}),
+    ...(sizeBytes !== undefined ? {sizeBytes} : {}),
+    ...(nodeId !== undefined ? {nodeId} : {}),
+    ...(conversationId !== undefined ? {conversationId} : {}),
+    ...(projectId !== undefined ? {projectId} : {}),
+    ...(createdAt !== undefined ? {createdAt} : {}),
+  };
+}
+
+export interface MergeTurnArtifactsOptions {
+  replyText?: string;
+  conversationArtifacts?: readonly ArtifactSummary[];
+  startedAtMs?: number;
+  completedAtMs?: number;
+}
+
+/**
+ * Combine activity-extracted turn artifacts with:
+ * 1. `art_<hex>` IDs explicitly mentioned in the reply prose (enriched from `conversationArtifacts`,
+ *    or rendered as a clickable card immediately if `artifacts/list` has not loaded yet);
+ * 2. `conversationArtifacts` created within this turn's `[startedAtMs, completedAtMs]` window.
+ */
+export function mergeTurnArtifacts(
+  fromActivity: readonly TurnArtifact[],
+  options: MergeTurnArtifactsOptions = {},
+): TurnArtifact[] {
+  const byCatalogId = new Map<string, ArtifactSummary>();
+  if (options.conversationArtifacts?.length) {
+    for (const item of options.conversationArtifacts) {
+      if (item?.artifactId && !byCatalogId.has(item.artifactId)) {
+        byCatalogId.set(item.artifactId, item);
+      }
+    }
+  }
+
+  const out: TurnArtifact[] = [];
+  const seen = new Set<string>();
+
+  for (const item of fromActivity) {
+    if (seen.has(item.artifactId)) continue;
+    seen.add(item.artifactId);
+    const catalog = byCatalogId.get(item.artifactId);
+    out.push(catalog ? mergeArtifactRecords(item, catalog) : item);
+  }
+
+  for (const id of extractArtifactIdsFromText(options.replyText)) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const catalog = byCatalogId.get(id);
+    if (catalog) {
+      out.push(catalog);
+    } else {
+      const inferredTitle = options.replyText ? inferMentionedTitle(options.replyText, id) : undefined;
+      out.push({
+        artifactId: id,
+        title: inferredTitle || id,
+        path: '',
+      });
+    }
+  }
+
+  const start = options.startedAtMs;
+  const end = options.completedAtMs;
+  if (
+    options.conversationArtifacts?.length &&
+    typeof start === 'number' &&
+    Number.isFinite(start) &&
+    start > 0 &&
+    typeof end === 'number' &&
+    Number.isFinite(end) &&
+    end >= start
+  ) {
+    for (const item of options.conversationArtifacts) {
+      if (!item?.artifactId || seen.has(item.artifactId)) continue;
+      if (typeof item.createdAt !== 'number' || !Number.isFinite(item.createdAt)) continue;
+      if (item.createdAt >= start - 2_000 && item.createdAt <= end + 5_000) {
+        seen.add(item.artifactId);
+        out.push(item);
       }
     }
   }

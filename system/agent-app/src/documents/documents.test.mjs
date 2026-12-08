@@ -34,7 +34,7 @@ import {
   normalizeDocumentResponse,
   readDocumentWithGateway,
 } from './documentClientCore.ts';
-import {extractTurnArtifacts} from './turnArtifacts.ts';
+import {extractArtifactIdsFromText, extractTurnArtifacts, mergeTurnArtifacts} from './turnArtifacts.ts';
 import {documentTextFor, documentTranslate} from './documentI18n.ts';
 import {classifyInlineCode, tokenizeInlineText} from '../markdown/inlineEntity.ts';
 import {isGatewayRead} from '../native/gatewayLoad.ts';
@@ -633,4 +633,82 @@ test('blocks unresolved bare filenames before files/read and classifies INVALID_
   const source = readFileSync(new URL('../components/AgentChatScreen.tsx', import.meta.url), 'utf8');
   assert.match(source, /<DocumentTurnScope activity=\{block\.activity\}><MessageBody\b/);
   assert.match(source, /<DocumentPreviewProvider\b[^>]*defaultPaths=\{activeProject\?\.paths\}/);
+});
+
+test('extracts artifacts from Bundle/script outputs and falls back to reply art_ IDs and conversation catalog', () => {
+  // 1. Multi-line python/shell command returning Android Bundle[{result=...}]
+  const bundleActivity = [
+    {
+      id: 't2/1',
+      type: 'commandExecution',
+      titleKey: 'command',
+      name: '',
+      text: [
+        'python3 - <<\'EOF\'',
+        'import subprocess',
+        'subprocess.run(["content", "call", "--uri", "content://org.agentos.assistant.open-access", "--method", "artifacts/publish", "--arg", payload])',
+        'EOF',
+        'Result: Bundle[{result={"ok":true,"result":{"artifact":{"artifactId":"art_66e951ccd466e741c8bba23d","title":"HaiPro OS 事件监听与当前生效全景","path":"/data/local/agentos/artifacts/files/art_66e951ccd466e741c8bba23d.md","mimeType":"text/markdown","sizeBytes":6279}}}}]',
+      ].join('\n'),
+      status: 'completed',
+    },
+  ];
+  const fromBundle = extractTurnArtifacts(bundleActivity);
+  assert.equal(fromBundle.length, 1);
+  assert.equal(fromBundle[0].artifactId, 'art_66e951ccd466e741c8bba23d');
+  assert.equal(fromBundle[0].title, 'HaiPro OS 事件监听与当前生效全景');
+  assert.equal(fromBundle[0].sizeBytes, 6279);
+
+  // 2. Real Pixel 9 Agy ACP repro: truncated mcpToolCall with empty activity text, ID mentioned in reply prose
+  const replyText = '写好发布成文档了：**《HaiPro OS 事件监听与当前生效全景》**（`art_66e951ccd466e741c8bba23d`），直接点开全屏看就行。';
+  assert.deepEqual(extractArtifactIdsFromText(replyText), ['art_66e951ccd466e741c8bba23d']);
+
+  // Before artifacts/list returns: immediately produces a clickable card with inferred title
+  const immediate = mergeTurnArtifacts([], {replyText});
+  assert.equal(immediate.length, 1);
+  assert.equal(immediate[0].artifactId, 'art_66e951ccd466e741c8bba23d');
+  assert.equal(immediate[0].title, 'HaiPro OS 事件监听与当前生效全景');
+
+  // After artifacts/list returns: enriched with full summary, path, mimeType, and sizeBytes
+  const catalogArtifact = {
+    artifactId: 'art_66e951ccd466e741c8bba23d',
+    conversationId: 'aea713fe-4366-4ee7-b445-d4ea2eec80ed',
+    title: 'HaiPro OS 事件监听与当前生效全景',
+    summary: '盘点 Pixel 9 全部可监听事件源与 43 条 ambient 规则。',
+    path: '/data/local/agentos/artifacts/files/art_66e951ccd466e741c8bba23d.md',
+    mimeType: 'text/markdown',
+    sizeBytes: 6279,
+    createdAt: 1796710938150,
+  };
+  const enriched = mergeTurnArtifacts([], {
+    replyText,
+    conversationArtifacts: [catalogArtifact],
+  });
+  assert.equal(enriched.length, 1);
+  assert.deepEqual(enriched[0], catalogArtifact);
+
+  // 3. Time-window match attaches an artifact published during the turn even if reply prose omits its ID
+  const byTime = mergeTurnArtifacts([], {
+    replyText: '文档已经发布好了，点下方卡片查看。',
+    conversationArtifacts: [catalogArtifact],
+    startedAtMs: 1796710895000,
+    completedAtMs: 1796710940000,
+  });
+  assert.equal(byTime.length, 1);
+  assert.equal(byTime[0].artifactId, 'art_66e951ccd466e741c8bba23d');
+
+  // 4. Deduplicates across activity + replyText + conversationArtifacts
+  const deduped = mergeTurnArtifacts(fromBundle, {
+    replyText,
+    conversationArtifacts: [catalogArtifact],
+    startedAtMs: 1796710895000,
+    completedAtMs: 1796710940000,
+  });
+  assert.equal(deduped.length, 1);
+  assert.equal(deduped[0].summary, catalogArtifact.summary);
+
+  // 5. AgentChatScreen wires mergeTurnArtifacts and conversationArtifacts
+  const screenSource = readFileSync(new URL('../components/AgentChatScreen.tsx', import.meta.url), 'utf8');
+  assert.match(screenSource, /mergeTurnArtifacts\(extractTurnArtifacts\(block\.activity\)/);
+  assert.match(screenSource, /conversationArtifacts=\{conversationArtifacts\}/);
 });

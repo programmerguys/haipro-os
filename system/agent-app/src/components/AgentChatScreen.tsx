@@ -92,8 +92,8 @@ import {attachmentPreviewUri} from '../native/composerPicker';
 import type {ComposerPickerKind} from '../native/composerPicker';
 import {DocumentPreviewProvider, DocumentTurnScope, type DocumentPreviewContextValue} from '../documents/DocumentPreviewContext';
 import {ArtifactCardList} from '../documents/ArtifactCard';
-import {listArtifacts} from '../documents/documentClient';
-import {extractTurnArtifacts} from '../documents/turnArtifacts';
+import {listArtifacts, type ArtifactSummary} from '../documents/documentClient';
+import {extractTurnArtifacts, mergeTurnArtifacts} from '../documents/turnArtifacts';
 
 const colors = themed(() => ({...baseColors, ink: chatColors.textPrimary, secondary: chatColors.textSecondary,
   muted: chatColors.textTertiary, border: chatColors.hairline, subtle: chatColors.fillControl,
@@ -350,7 +350,7 @@ function UserMessage({block, language, onLongPressReply}: {block: ChatMessageBlo
  * live while the turn runs and folded into one line above the answer once it ends ("Worked for 24s · 8 steps ▸",
  * chat/TaskTrace, after pingdotgg/t3code's work log), then the answer, delegation cards and end state.
  */
-function ReplyMessage({block, language, renderMarkdown, renderCard, demand, onLongPressReply, outboundDispatches, onOpenOutbound}: {block: ChatMessageBlock; language: Language; renderMarkdown?: AgentChatScreenProps['renderMarkdown']; renderCard?: AgentChatScreenProps['renderCard']; demand: CardDemand; onLongPressReply?: (block: ChatMessageBlock, body: ViewHandle) => void; outboundDispatches?: readonly OutboundDispatch[]; onOpenOutbound?: (dispatches: readonly OutboundDispatch[]) => void}) {
+function ReplyMessage({block, language, renderMarkdown, renderCard, demand, onLongPressReply, outboundDispatches, onOpenOutbound, conversationArtifacts}: {block: ChatMessageBlock; language: Language; renderMarkdown?: AgentChatScreenProps['renderMarkdown']; renderCard?: AgentChatScreenProps['renderCard']; demand: CardDemand; onLongPressReply?: (block: ChatMessageBlock, body: ViewHandle) => void; outboundDispatches?: readonly OutboundDispatch[]; onOpenOutbound?: (dispatches: readonly OutboundDispatch[]) => void; conversationArtifacts?: readonly ArtifactSummary[]}) {
   const t = textFor(language);
   const body = useRef<ViewHandle>(null);
   const {fontScale} = useWindowDimensions();
@@ -372,7 +372,15 @@ function ReplyMessage({block, language, renderMarkdown, renderCard, demand, onLo
   const starting = !responseError && waiting && (block.responsePending ?? true);
   const hasOutbound = Boolean(outboundDispatches && outboundDispatches.length > 0 && onOpenOutbound);
   const hasReplyContent = hasBody(block) || !!responseError;
-  const turnArtifacts = useMemo(() => extractTurnArtifacts(block.activity), [block.activity]);
+  const turnArtifacts = useMemo(
+    () => mergeTurnArtifacts(extractTurnArtifacts(block.activity), {
+      replyText: block.text,
+      conversationArtifacts,
+      startedAtMs: block.startedAtMs,
+      completedAtMs: block.completedAtMs,
+    }),
+    [block.activity, block.text, block.startedAtMs, block.completedAtMs, conversationArtifacts],
+  );
   return <View testID={`task-turn-${block.id}`} style={styles.assistant}>
     {traced && <TaskTrace block={block} language={language}/>}
     {starting && <WorkStatus text={t('working')}/>}
@@ -1321,6 +1329,17 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     const fallback = await listArtifacts({conversationId: activeProjectConversationId});
     return fallback.artifacts;
   }, [activeProjectId, activeProjectConversationId]);
+  const [conversationArtifacts, setConversationArtifacts] = useState<readonly ArtifactSummary[]>([]);
+  const lastBlock = blocks[blocks.length - 1];
+  const artifactRefreshKey = `${activeProjectId || ''}|${sessionId || resolvedPrimaryId || ''}|${blocks.length}|${lastBlock?.id || ''}|${lastBlock?.status || ''}|${running ? '1' : '0'}`;
+  useEffect(() => {
+    let cancelled = false;
+    const loader = activeProjectId ? loadBotArtifacts : loadMainArtifacts;
+    void loader()
+      .then(items => { if (!cancelled) setConversationArtifacts(items); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [activeProjectId, loadBotArtifacts, loadMainArtifacts, artifactRefreshKey]);
   const openInfoArtifact = useCallback((artifact: Parameters<DocumentPreviewContextValue['openArtifact']>[0]) => {
     documentPreviewRef.current?.openArtifact(artifact);
   }, []);
@@ -1390,7 +1409,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       onScrollEndDrag={event => {onScroll(event); markScroll('dragEnd');}}
       onMomentumScrollBegin={() => markScroll('momentumBegin')}
       onMomentumScrollEnd={event => {onScroll(event); markScroll('momentumEnd');}}
-      extraData={[demandBand, placement, rowTiming, outboundByBlock, highlightedBlockId]} onViewableItemsChanged={viewability.onViewableItemsChanged}
+      extraData={[demandBand, placement, rowTiming, outboundByBlock, highlightedBlockId, conversationArtifacts]} onViewableItemsChanged={viewability.onViewableItemsChanged}
       viewabilityConfig={viewability.viewabilityConfig}
       keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" onContentSizeChange={(_w, height) => {
         scrollMetrics.current.contentHeight = height;
@@ -1422,7 +1441,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
         const rowNode = turnPresentation(block) === 'reply'
           ? <ReplyMessage block={block} language={language} renderMarkdown={props.renderMarkdown} renderCard={props.renderCard}
             demand={rowDemand(demandBand, index)} onLongPressReply={openReplyMenu}
-            outboundDispatches={outboundByBlock.get(block.id)} onOpenOutbound={openOutboundDispatches}/>
+            outboundDispatches={outboundByBlock.get(block.id)} onOpenOutbound={openOutboundDispatches}
+            conversationArtifacts={conversationArtifacts}/>
           : <UserMessage block={block} language={language} onLongPressReply={openReplyMenu}/>;
         // A follow-up sent while Taku works waits its turn: one quiet line under it, no card, no error.
         const queuedNode = block.queued ? <View>{rowNode}<QueuedNote id={block.id} language={language}/></View> : rowNode;
