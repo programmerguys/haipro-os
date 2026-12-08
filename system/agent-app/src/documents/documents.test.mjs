@@ -22,9 +22,12 @@ import {
   buildImageUri,
   classifyDocumentError,
   DocumentReadError,
+  listArtifactsWithGateway,
+  normalizeArtifactListResponse,
   normalizeDocumentResponse,
   readDocumentWithGateway,
 } from './documentClientCore.ts';
+import {extractTurnArtifacts} from './turnArtifacts.ts';
 import {documentTextFor, documentTranslate} from './documentI18n.ts';
 import {classifyInlineCode, tokenizeInlineText} from '../markdown/inlineEntity.ts';
 import {isGatewayRead} from '../native/gatewayLoad.ts';
@@ -167,6 +170,7 @@ test('highlights TypeScript, JSON, YAML, and unified Diff lines', () => {
 test('reads files and artifacts via gateway, handles fallback and structured errors', async () => {
   assert.equal(isGatewayRead('files/read'), true);
   assert.equal(isGatewayRead('artifacts/read'), true);
+  assert.equal(isGatewayRead('artifacts/list'), true);
 
   const calls = [];
   const doc = await readDocumentWithGateway(
@@ -291,6 +295,8 @@ test('provides complete zh and en document viewer copy', () => {
     'pdfCardSubtitle', 'officeCardSubtitle', 'binaryCardSubtitle',
     'pathLabel', 'typeLabel', 'sizeLabel', 'nodeLabel', 'unknownSize',
     'zoomIn', 'zoomOut', 'zoomReset', 'imageLoadError', 'openFileHint',
+    'artifactReadAction', 'artifactSectionTitle', 'artifactEmpty',
+    'artifactLoading', 'artifactLoadFailed', 'artifactCount', 'artifactUntitled',
   ];
   for (const key of keys) {
     const zhText = zh(key);
@@ -301,4 +307,162 @@ test('provides complete zh and en document viewer copy', () => {
     assert.equal(documentTranslate('zh', key), zhText);
     assert.equal(documentTranslate('en', key), enText);
   }
+});
+
+test('extracts artifacts/publish and artifacts/mark from shell and MCP steps with deduplication', () => {
+  const activity = [
+    // Shell content call for artifacts/publish
+    {
+      id: 't1/cmd-1',
+      type: 'commandExecution',
+      titleKey: 'command',
+      name: '',
+      status: 'completed',
+      text: `content call --uri content://org.agentos.assistant.open-access --method artifacts/publish --arg '{"conversationId":"conv-1","title":"Q4 Architecture Review","summary":"Comparison of broker and bridge throughput."}'
+Result: Bundle[{result={"ok":true,"result":{"artifactId":"art_0123456789abcdef01234567","conversationId":"conv-1","projectId":"proj_0123456789abcdef","title":"Q4 Architecture Review","summary":"Comparison of broker and bridge throughput.","path":"/data/local/agentos/artifacts/files/art_0123456789abcdef01234567.md","mimeType":"text/markdown","sizeBytes":8420,"createdAt":1765000001000}}}]`,
+    },
+    // Duplicate of same artifactId (should deduplicate, not render twice)
+    {
+      id: 't1/cmd-dup',
+      type: 'commandExecution',
+      titleKey: 'command',
+      name: '',
+      status: 'completed',
+      text: `content call --uri content://org.agentos.assistant.open-access --method artifacts/publish --arg '{}'
+{"ok":true,"result":{"artifactId":"art_0123456789abcdef01234567","title":"Q4 Architecture Review","path":"/data/local/agentos/artifacts/files/art_0123456789abcdef01234567.md"}}`,
+    },
+    // MCP tool call for artifacts/mark on remote Mac
+    {
+      id: 't1/mcp-1',
+      type: 'mcpToolCall',
+      titleKey: 'tool',
+      name: 'haipro_artifacts_mark',
+      status: 'completed',
+      text: `{"artifactId":"art_fedcba9876543210fedcba98","title":"Release Diff","summary":"Full patch for PR #96.","path":"/Users/haipro/haipro-os/release.patch","mimeType":"text/x-diff","sizeBytes":3072,"nodeId":"mac-mini","createdAt":1765000002000}`,
+    },
+    // Failed step should be ignored
+    {
+      id: 't1/cmd-fail',
+      type: 'commandExecution',
+      titleKey: 'command',
+      name: '',
+      status: 'failed',
+      text: `content call --method artifacts/publish --arg '{}'
+{"ok":true,"result":{"artifactId":"art_aaaaaaaaaaaaaaaaaaaaaaaa","title":"Should Ignore","path":"/tmp/x.md"}}`,
+    },
+    // ok: false response should be ignored
+    {
+      id: 't1/mcp-err',
+      type: 'mcpToolCall',
+      titleKey: 'tool',
+      name: 'haipro_artifacts_publish',
+      status: 'completed',
+      text: `{"ok":false,"error":"FILE_PATH_FORBIDDEN"}`,
+    },
+    // Read-only grep mentioning artifacts/publish should be ignored
+    {
+      id: 't1/grep-1',
+      type: 'commandExecution',
+      titleKey: 'command',
+      name: '',
+      status: 'completed',
+      text: `rg "artifacts/publish" system/
+{"artifactId":"art_bbbbbbbbbbbbbbbbbbbbbbbb","title":"False Positive","path":"/tmp/a.md"}`,
+    },
+  ];
+
+  const extracted = extractTurnArtifacts(activity);
+  assert.equal(extracted.length, 2);
+  assert.deepEqual(extracted[0], {
+    artifactId: 'art_0123456789abcdef01234567',
+    conversationId: 'conv-1',
+    projectId: 'proj_0123456789abcdef',
+    title: 'Q4 Architecture Review',
+    summary: 'Comparison of broker and bridge throughput.',
+    path: '/data/local/agentos/artifacts/files/art_0123456789abcdef01234567.md',
+    mimeType: 'text/markdown',
+    sizeBytes: 8420,
+    createdAt: 1765000001000,
+  });
+  assert.deepEqual(extracted[1], {
+    artifactId: 'art_fedcba9876543210fedcba98',
+    title: 'Release Diff',
+    summary: 'Full patch for PR #96.',
+    path: '/Users/haipro/haipro-os/release.patch',
+    mimeType: 'text/x-diff',
+    sizeBytes: 3072,
+    nodeId: 'mac-mini',
+    createdAt: 1765000002000,
+  });
+  assert.deepEqual(extractTurnArtifacts([]), []);
+  assert.deepEqual(extractTurnArtifacts(undefined), []);
+});
+
+test('lists artifacts via gateway with strict filter params, normalization, deduplication, and error classification', async () => {
+  const calls = [];
+  const res = await listArtifactsWithGateway(
+    {projectId: 'proj_0123456789abcdef', conversationId: '   ', limit: 25},
+    async (action, params) => {
+      calls.push({action, params});
+      return {
+        artifacts: [
+          {
+            artifactId: 'art_111111111111111111111111',
+            title: 'Weekly Report',
+            summary: 'Key metrics and blockers.',
+            path: '/data/local/agentos/artifacts/files/art_111.md',
+            mimeType: 'text/markdown',
+            sizeBytes: 4096,
+            createdAt: 1765000005000,
+          },
+          // Duplicate artifactId should be dropped
+          {
+            artifactId: 'art_111111111111111111111111',
+            title: 'Weekly Report Duplicate',
+            path: '/data/local/agentos/artifacts/files/art_111.md',
+          },
+          // Record missing title falls back to basename
+          {
+            artifactId: 'art_222222222222222222222222',
+            path: '/Users/haipro/docs/design.pdf',
+            sizeBytes: 102400,
+            nodeId: 'mac-mini',
+          },
+          // Invalid record without artifactId is skipped
+          {title: 'No ID'},
+        ],
+        total: 5,
+        truncated: true,
+      };
+    },
+  );
+
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].action, 'artifacts/list');
+  assert.deepEqual(calls[0].params, {projectId: 'proj_0123456789abcdef', limit: 25});
+  assert.equal(res.total, 5);
+  assert.equal(res.truncated, true);
+  assert.equal(res.artifacts.length, 2);
+  assert.equal(res.artifacts[0].title, 'Weekly Report');
+  assert.equal(res.artifacts[1].title, 'design.pdf');
+  assert.equal(res.artifacts[1].nodeId, 'mac-mini');
+
+  // Nested envelope normalization
+  const nested = normalizeArtifactListResponse({
+    result: {
+      artifacts: [{artifactId: 'art_333', title: 'Plan', path: '/tmp/plan.md'}],
+      total: 1,
+      truncated: false,
+    },
+  });
+  assert.equal(nested.artifacts.length, 1);
+  assert.equal(nested.artifacts[0].artifactId, 'art_333');
+
+  // Error classification
+  await assert.rejects(
+    () => listArtifactsWithGateway({}, async () => {
+      throw Object.assign(new Error('Unsupported action'), {code: 'UNSUPPORTED_ACTION'});
+    }),
+    err => err instanceof DocumentReadError && err.code === 'UNSUPPORTED_ACTION',
+  );
 });

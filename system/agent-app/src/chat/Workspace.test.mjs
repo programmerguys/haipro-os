@@ -502,6 +502,31 @@ test('AllTasksSheet renders the Personal Agent global info header and settings s
   assert.match(enAllText, /Personal Agent/);
   assert.match(textOf(byId(enTree, 'all-tasks-open-ai-settings')), /Taku AI Settings/);
   assert.match(textOf(byId(enTree, 'all-tasks-open-voice-settings')), /Voice & Audio Settings/);
+
+  // Personal Agent info sheet also renders Documents & Artifacts with empty and populated rows.
+  const openedArtifacts = [];
+  const artifactsTree = render(AllTasksSheet, {
+    tasks: [],
+    artifacts: [{
+      artifactId: 'art_main_1',
+      title: 'Daily Briefing',
+      summary: 'Top priorities for today.',
+      path: '/data/local/agentos/artifacts/files/art_main_1.md',
+      mimeType: 'text/markdown',
+      sizeBytes: 1536,
+    }],
+    language: 'en', now: NOW, hostHeight: 1000, bottomInset: 0, personalAgent: true,
+    onOpenArtifact: artifact => openedArtifacts.push(artifact.artifactId),
+    onOpenAiSettings: noop, onOpenVoiceSettings: noop, onOpen: noop, onClose: noop,
+  }, true);
+  const sectionNode = [...walk(artifactsTree)].find(n => typeof n.type === 'function' && n.props?.testIDPrefix === 'all-tasks-artifacts');
+  assert.ok(sectionNode, 'ArtifactInfoSection mounted in personalAgent mode');
+  const renderedSection = sectionNode.type(sectionNode.props);
+  const artifactRow = byId(renderedSection, 'all-tasks-artifacts-row-art_main_1');
+  assert.ok(artifactRow, 'artifact row rendered in Single Chat info sheet');
+  assert.match(textOf(artifactRow), /Daily Briefing/);
+  artifactRow.props.onPress();
+  assert.deepEqual(openedArtifacts, ['art_main_1']);
 });
 
 test('the list glyph carries a breathing dot only while a Task runs', () => {

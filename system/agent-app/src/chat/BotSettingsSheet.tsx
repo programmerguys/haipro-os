@@ -18,6 +18,8 @@ import {useClock} from './TopTaskStrip';
 import {chatColors, chatMetrics, chatType, themedStyles} from './chatTheme';
 import {useMotionAllowed} from './useMotionAllowed';
 import {containsChinese} from '../theme';
+import {ArtifactInfoSection} from '../documents/ArtifactInfoSection';
+import type {ArtifactSummary} from '../documents/documentClientCore';
 import {projectsTextFor, type ProjectsText} from '../i18n/projects';
 import type {Computer} from '../model/computers';
 import {
@@ -117,10 +119,13 @@ export function BotInfoGlyph({running, size = 18}: {running: boolean; size?: num
   </View>;
 }
 
-export function BotSettingsSheet({project, computers, tasks, language, now: fixedNow, hostHeight, bottomInset, onSave, onOpenTask, onClose}: {
+export function BotSettingsSheet({project, computers, tasks, artifacts, loadArtifacts, onOpenArtifact, language, now: fixedNow, hostHeight, bottomInset, onSave, onOpenTask, onClose}: {
   project: ProjectSummary;
   computers: readonly Computer[];
   tasks: readonly StripTask[];
+  artifacts?: readonly ArtifactSummary[];
+  loadArtifacts?: () => Promise<readonly ArtifactSummary[]>;
+  onOpenArtifact?: (artifact: ArtifactSummary) => void;
   language: Language;
   now?: number;
   hostHeight: number;
@@ -635,6 +640,15 @@ export function BotSettingsSheet({project, computers, tasks, language, now: fixe
             </Text>}
           </View>
         </View>
+
+        {/* Group 6 · Documents & Artifacts */}
+        <ArtifactInfoSection
+          language={language}
+          artifacts={artifacts}
+          loadArtifacts={loadArtifacts}
+          onOpenArtifact={onOpenArtifact}
+          testIDPrefix="bot-settings-artifacts"
+        />
 
       </ScrollView>
     </Animated.View>

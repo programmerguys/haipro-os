@@ -90,7 +90,10 @@ import type {ComposerAttachment, ComposerPlugin, ComposerQuote, ComposerRecovery
 import type {PluginRepository} from '../plugins/contracts';
 import {attachmentPreviewUri} from '../native/composerPicker';
 import type {ComposerPickerKind} from '../native/composerPicker';
-import {DocumentPreviewProvider} from '../documents/DocumentPreviewContext';
+import {DocumentPreviewProvider, type DocumentPreviewContextValue} from '../documents/DocumentPreviewContext';
+import {ArtifactCardList} from '../documents/ArtifactCard';
+import {listArtifacts} from '../documents/documentClient';
+import {extractTurnArtifacts} from '../documents/turnArtifacts';
 
 const colors = themed(() => ({...baseColors, ink: chatColors.textPrimary, secondary: chatColors.textSecondary,
   muted: chatColors.textTertiary, border: chatColors.hairline, subtle: chatColors.fillControl,
@@ -369,6 +372,7 @@ function ReplyMessage({block, language, renderMarkdown, renderCard, demand, onLo
   const starting = !responseError && waiting && (block.responsePending ?? true);
   const hasOutbound = Boolean(outboundDispatches && outboundDispatches.length > 0 && onOpenOutbound);
   const hasReplyContent = hasBody(block) || !!responseError;
+  const turnArtifacts = useMemo(() => extractTurnArtifacts(block.activity), [block.activity]);
   return <View testID={`task-turn-${block.id}`} style={styles.assistant}>
     {traced && <TaskTrace block={block} language={language}/>}
     {starting && <WorkStatus text={t('working')}/>}
@@ -387,6 +391,7 @@ function ReplyMessage({block, language, renderMarkdown, renderCard, demand, onLo
       <OutboundPaperplaneButton count={outboundDispatches.length} language={language}
         testID={`outbound-dispatches-btn-${block.id}`} onPress={() => onOpenOutbound(outboundDispatches)}/>
     </View>}
+    {turnArtifacts.length > 0 && <ArtifactCardList artifacts={turnArtifacts} language={language} testID={`turn-artifacts-${block.id}`}/>}
     <DelegationCards activity={block.activity} language={language}/>
     {showState && <View style={styles.stateRow}><Label role="meta" style={{color: block.status === 'failed' ? colors.error : colors.secondary}}>{t(block.status === 'stopped' ? (hasText || block.activity.length ? 'responseStopped' : 'requestStopped') : statusKey[block.status])}</Label></View>}
   </View>;
@@ -1301,12 +1306,30 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
         beginLiveCall();
       }} style={styles.composerAction}><PhoneHandsetIcon size={18}/></Pressable>}
   </>;
+  const documentPreviewRef = useRef<DocumentPreviewContextValue | null>(null);
+  const loadMainArtifacts = useCallback(async () => {
+    const conversationId = sessionId || resolvedPrimaryId || undefined;
+    const result = await listArtifacts(conversationId ? {conversationId} : {});
+    return result.artifacts;
+  }, [sessionId, resolvedPrimaryId]);
+  const activeProjectId = activeProject?.id;
+  const activeProjectConversationId = activeProject?.conversationId;
+  const loadBotArtifacts = useCallback(async () => {
+    if (!activeProjectId) return [];
+    const result = await listArtifacts({projectId: activeProjectId});
+    if (result.artifacts.length > 0 || !activeProjectConversationId) return result.artifacts;
+    const fallback = await listArtifacts({conversationId: activeProjectConversationId});
+    return fallback.artifacts;
+  }, [activeProjectId, activeProjectConversationId]);
+  const openInfoArtifact = useCallback((artifact: Parameters<DocumentPreviewContextValue['openArtifact']>[0]) => {
+    documentPreviewRef.current?.openArtifact(artifact);
+  }, []);
   const hasFooter = Boolean(
     props.workspaceError || workspaces.length || proposals.length || props.session?.questions.length ||
     props.session?.nativeOnlyRequests || taskFailure || props.recovery.length ||
     (panelTarget && !running && !props.session?.queued && !pendingSubmission) || pendingSubmission,
   );
-  return <DocumentPreviewProvider language={language} defaultNodeId={activeProject?.defaultNodeId} defaultCwd={activeProject?.defaultCwd}>
+  return <DocumentPreviewProvider language={language} defaultNodeId={activeProject?.defaultNodeId} defaultCwd={activeProject?.defaultCwd} controllerRef={documentPreviewRef}>
     <KeyboardAvoidingView style={styles.flex} behavior="padding" enabled={!nativeIme && keyboardVisible}
     onLayout={event => {if (nativeIme) setMeasuredHostHeight(event.nativeEvent.layout.height);}}>
     <StatusBar style={getChatAppearance() === 'dark' ? 'light' : 'dark'}/>
@@ -1572,6 +1595,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     {/* A row opens its run sheet in the list's place; closing the run (or Back) returns to the sheet. */}
     {allTasksOpen && !sheetTask && <AllTasksSheet tasks={allTaskList} language={language} hostHeight={hostHeight}
       bottomInset={keyboardVisible ? space.bottom : insets.bottom} personalAgent={isMainChat}
+      loadArtifacts={isMainChat ? loadMainArtifacts : undefined}
+      onOpenArtifact={isMainChat ? openInfoArtifact : undefined}
       onOpenAiSettings={isMainChat ? () => { closeAllTasks(); router.push('/system-ai'); } : undefined}
       onOpenVoiceSettings={isMainChat ? () => { closeAllTasks(); openAudioSettings(); } : undefined}
       onClose={closeAllTasks}
@@ -1582,6 +1607,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     {botSettingsOpen && activeProject && !sheetTask && <BotSettingsSheet project={activeProject} computers={remoteTasks.roster}
       tasks={allTaskList} language={language} hostHeight={hostHeight}
       bottomInset={keyboardVisible ? space.bottom : insets.bottom}
+      loadArtifacts={loadBotArtifacts}
+      onOpenArtifact={openInfoArtifact}
       onSave={draft => projectsStore().update(activeProject.id, draft)}
       onOpenTask={task => { Keyboard.dismiss(); setOpenRun({task, threadId: props.draftSessionId}); }}
       onClose={closeBotSettings}/>}

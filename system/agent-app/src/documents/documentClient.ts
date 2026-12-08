@@ -8,8 +8,15 @@ import {
   buildImageUri,
   classifyDocumentError,
   DocumentReadError,
+  listArtifactsWithGateway,
+  normalizeArtifactListResponse,
+  normalizeArtifactSummary,
   normalizeDocumentResponse,
   readDocumentWithGateway,
+  type ArtifactListGatewayCaller,
+  type ArtifactListRequest,
+  type ArtifactListResult,
+  type ArtifactSummary,
   type DocumentErrorCode,
   type DocumentGatewayCaller,
   type DocumentOpenRequest,
@@ -21,14 +28,31 @@ export {
   buildImageUri,
   classifyDocumentError,
   DocumentReadError,
+  listArtifactsWithGateway,
+  normalizeArtifactListResponse,
+  normalizeArtifactSummary,
   normalizeDocumentResponse,
   readDocumentWithGateway,
 };
-export type {DocumentErrorCode, DocumentGatewayCaller, DocumentOpenRequest, DocumentPayload};
+export type {
+  ArtifactListGatewayCaller,
+  ArtifactListRequest,
+  ArtifactListResult,
+  ArtifactSummary,
+  DocumentErrorCode,
+  DocumentGatewayCaller,
+  DocumentOpenRequest,
+  DocumentPayload,
+};
 
 /** Read a file or artifact via the Taku Agent gateway. */
 export function readDocument(request: DocumentOpenRequest): Promise<DocumentPayload> {
   return readDocumentWithGateway(request, (action, params) => callAgent<Record<string, unknown>>(action, params));
+}
+
+/** List durable artifacts via `artifacts/list` (optionally filtered by `conversationId` or `projectId`). */
+export function listArtifacts(request: ArtifactListRequest = {}): Promise<ArtifactListResult> {
+  return listArtifactsWithGateway(request, (action, params) => callAgent<Record<string, unknown>>(action, params));
 }
 
 function sanitizeCacheName(name: string): string {
