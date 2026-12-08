@@ -68,10 +68,16 @@ final class SessionDirectory {
     static final int MAX_REMOTE_NODES = 8;
     /** One message (the composer's own cap) and one title (the native rename's cap). */
     static final int MAX_TEXT_CHARS = 16_000, MAX_TITLE_CHARS = 120;
-    /** Messages sent here that may wait unstarted in one conversation at once. */
-    static final int MAX_PENDING_SENDS = 3;
-    /** Rolling send budget: per conversation and in all, over {@link #SEND_WINDOW_MS}. Breaks conversation ping-pong. */
-    static final int MAX_SENDS_PER_TARGET = 8, MAX_SENDS_TOTAL = 40;
+    /**
+     * Messages sent here that may wait unstarted in one conversation at once: a memory guard only (each is at most
+     * {@link #MAX_TEXT_CHARS}), high enough that a coordinating Bot can hand one worker conversation a whole batch.
+     */
+    static final int MAX_PENDING_SENDS = 50;
+    /**
+     * Rolling send budget: per conversation and in all, over {@link #SEND_WINDOW_MS}. A runaway guard against two
+     * conversations driving each other forever, sized so a coordinating Bot can fan work out to many Bots in parallel.
+     */
+    static final int MAX_SENDS_PER_TARGET = 60, MAX_SENDS_TOTAL = 400;
     static final long SEND_WINDOW_MS = 10 * 60_000L;
     private static final Pattern LOCAL_ID = Pattern.compile("[a-f0-9-]{36}");
     private static final Pattern REMOTE_ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}");

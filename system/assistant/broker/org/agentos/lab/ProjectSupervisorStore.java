@@ -72,7 +72,7 @@ final class ProjectSupervisorStore {
     static final String ID_PATTERN = "proj_[0-9a-f]{16}", ICON_PATTERN = "[a-z0-9][a-z0-9_.-]{0,39}",
             NODE_PATTERN = "[a-z0-9][a-z0-9_-]{0,31}", CONVERSATION_PATTERN = "[a-f0-9-]{36}";
     static final String DEFAULT_ICON = "folder";
-    static final int MAX_PROJECTS = 50, MAX_NAME = 60, MAX_CWD = 1024, MAX_PATHS = 20, MAX_SYSTEM_PROMPT = 4000, MAX_SUMMARY = 1000;
+    static final int MAX_PROJECTS = 200, MAX_NAME = 60, MAX_CWD = 1024, MAX_PATHS = 20, MAX_SYSTEM_PROMPT = 4000, MAX_SUMMARY = 1000;
     static final int DEFAULT_TASKS = 30, MAX_TASKS = 100;
     static final Set<String> TASK_KINDS = Set.of("local_task", "remote_delegate", "imported");
     static final Set<String> TASK_STATES = Set.of("running", "queued", "completed", "failed", "cancelled");
@@ -87,7 +87,7 @@ final class ProjectSupervisorStore {
     static final Set<String> TRIGGER_FIELDS = Set.of("id", "enabled", "source", "appPackage", "keywords", "senderFilter", "cooldownSeconds",
             "respectQuietHours", "instruction");
     static final String TRIGGER_ID_PATTERN = "[A-Za-z0-9][A-Za-z0-9_.-]{0,39}", PACKAGE_PATTERN = "[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+";
-    static final int MAX_TRIGGERS = 20, MAX_KEYWORDS = 20, MAX_KEYWORD = 60, MAX_SENDER_FILTER = 120, MAX_INSTRUCTION = 1000,
+    static final int MAX_TRIGGERS = 50, MAX_KEYWORDS = 20, MAX_KEYWORD = 60, MAX_SENDER_FILTER = 120, MAX_INSTRUCTION = 1000,
             MAX_PACKAGE = 128, DEFAULT_COOLDOWN_SECONDS = 60, MAX_COOLDOWN_SECONDS = 86_400;
     /** Optional project fields: absent in a summary until set; {@code null} in an update clears one. */
     static final List<String> OPTIONAL = List.of("defaultNodeId", "defaultCwd", "defaultProvider", "defaultModel", "systemPrompt");

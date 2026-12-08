@@ -242,7 +242,27 @@ public final class HaiproTurnLatencyTest {
 
     // ---- ConversationLanes --------------------------------------------------------------------
 
+    /** No cap (what the broker uses): many conversations, background or not, all run at once. */
+    static void unlimitedLanes() throws Exception {
+        ConversationLanes lanes = new ConversationLanes("test-unlimited-lane", ConversationLanes.UNLIMITED, 0, null);
+        CountDownLatch hold = new CountDownLatch(1);
+        int many = 12;
+        CountDownLatch started = new CountDownLatch(many);
+        Runnable blocked = () -> { started.countDown(); try { hold.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); } };
+        for (int i = 0; i < many; i++)
+            check(lanes.submit("L" + i, "t" + i, i % 2 == 0, blocked), "conversation " + i + " starts without waiting for a slot");
+        check(started.await(5, TimeUnit.SECONDS) && lanes.active() == many, "all twelve conversations run at once");
+        check(!lanes.submit("L0", "t0-next", false, () -> {}), "one conversation still runs strictly one turn at a time");
+        hold.countDown();
+        waitFor(() -> lanes.active() == 0, "all unlimited lanes drain");
+        check(lanes.shutdown(2000), "the unlimited pool shuts down");
+        boolean refused = false;
+        try { new ConversationLanes("bad", -1, 0, null); } catch (IllegalArgumentException expected) { refused = true; }
+        check(refused, "a negative worker count is refused");
+    }
+
     static void lanes() throws Exception {
+        unlimitedLanes();
         AtomicInteger idle = new AtomicInteger();
         ConversationLanes lanes = new ConversationLanes("test-lane", 3, 2, idle::incrementAndGet);
 

@@ -145,7 +145,7 @@ Templates are off by default. To run one, `template.run` must be in `--tasks`, t
 - Task input is `{template, cwd?}`. `cwd` must resolve, after following symlinks, to an entry in `allowedCwds` or a directory below one, otherwise the dispatch fails with `403 CWD_NOT_ALLOWED`. `/` isn't accepted as an allowlist entry. Unknown templates get `403 TEMPLATE_NOT_ALLOWED`, and both refusals happen at dispatch time.
 - `timeoutSeconds` is 1–3600 (default 300). On timeout the whole process group is killed. `maxOutputBytes` is 1024–1048576 (default 65536). The bridge keeps the tail of stdout up to that size and reports `truncated`.
 - No `HAIPRO_*` environment variable reaches the child, so the shared secret stays with the bridge. Stdin is `/dev/null`.
-- At most `--max-running` templates (default 2) run at once. Beyond that, dispatch answers `429 BUSY` and the task ID stays usable, so the phone can retry.
+- Templates run without a concurrency cap by default (`--max-running 0`). An owner may pass `--max-running N` (N > 0) for an optional cap; beyond it, dispatch answers `429 BUSY` and the task ID stays usable, so the phone can retry.
 - The receipt `{status, summary, data: {template, cwd, exitCode, timedOut, durationMs, stdoutBytes, truncated, stdoutTail (≤ 2000 chars), stderrTail}}` goes into the queue. The full captured output stays on the Mac (`GET /v1/tasks/<taskId>`).
 
 ## Tests

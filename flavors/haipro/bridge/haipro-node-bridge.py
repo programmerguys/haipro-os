@@ -37,8 +37,8 @@ Safety boundary: only the tasks named with ``--tasks`` run: ``echo``,
 shell, no caller-supplied arguments, bounded time and output) and
 ``template.run`` (only templates explicitly enabled in the owner's local
 ``--templates-file``: fixed argv, working directory inside the template's
-allowlist, per-template timeout and output cap, at most ``--max-running`` at
-once). ``template.run`` is off unless both the task and a template are enabled.
+allowlist, per-template timeout and output cap; ``--max-running`` is an optional
+cap on how many run at once, 0 by default: no cap). ``template.run`` is off unless both the task and a template are enabled.
 ``ota.report`` only records the phone's answer to an ``ota.apply`` push (see
 ``flavors/haipro/ota/``) as an owner-only file under ``--ota-reports-dir``.
 
@@ -2001,7 +2001,7 @@ class DelegateExecutor:
       ``isolation: "worktree"`` each run gets its own git worktree that is removed again when it is safe.
     """
 
-    def __init__(self, node_id, store, queue, runners, roots, log_dir, max_running=2, clock=time.time,
+    def __init__(self, node_id, store, queue, runners, roots, log_dir, max_running=0, clock=time.time,
                  kill_grace=DELEGATE_KILL_GRACE, labels=(), t3=None, t3_client_impl=None, t3_poll=None, worktrees=None, health=None,
                  t3_state_db=None, strict_allowed_roots=False):
         if not runners and t3 is None:
@@ -2017,7 +2017,8 @@ class DelegateExecutor:
         self.roots = list(roots or [])
         self.strict_allowed_roots = bool(strict_allowed_roots)
         self.log_dir = pathlib.Path(log_dir)
-        self.max_running = max(1, int(max_running))
+        # Optional cap on runs at once (CLI, T3 and native together); 0 (the default) or less means no cap.
+        self.max_running = max(0, int(max_running or 0))
         self.clock = clock
         self.kill_grace = kill_grace
         self.labels = list(labels)
@@ -2204,6 +2205,11 @@ class DelegateExecutor:
         cli = sum(1 for p in self.processes.values() if p.poll() is None)
         return cli + sum(1 for task_id in self.wakeups if task_id not in self.processes) + len(self.native_runs)
 
+    def _check_capacity(self):
+        """Refuses a new run with ``429 BUSY`` only when the owner set an explicit cap and it is reached; no cap by default."""
+        if self.max_running > 0 and self._open_runs() >= self.max_running:
+            raise BridgeError("BUSY", 429)
+
     def start(self, task_input):
         if isinstance(task_input, dict) and task_input.get("backend") == "native" and isinstance(task_input.get("taskId"), str):
             existing = self.store.get(task_input["taskId"])  # A retried native start: its worktree and branch exist by now.
@@ -2222,8 +2228,7 @@ class DelegateExecutor:
             existing = self.store.get(task_id)
             if existing is not None:  # Concurrent retry with the same taskId: same answer, no second process.
                 return dict(self.view(existing), duplicate=True)
-            if self._open_runs() >= self.max_running:
-                raise BridgeError("BUSY", 429)
+            self._check_capacity()
             self.log_dir.mkdir(parents=True, exist_ok=True)
             os.chmod(str(self.log_dir), 0o700)
             log_path = self.log_dir / (task_id + ".log")
@@ -2261,8 +2266,7 @@ class DelegateExecutor:
             existing = self.store.get(task_id)
             if existing is not None:
                 return dict(self.view(existing), duplicate=True)
-            if self._open_runs() >= self.max_running:
-                raise BridgeError("BUSY", 429)
+            self._check_capacity()
             now = self.now_ms()
             self.store.insert({"task_id": task_id, "title": plan["title"], "runner": "t3", "model": plan["model"], "cwd": plan["cwd"],
                                "status": "running", "timeout_sec": plan["timeoutSec"], "prompt_chars": len(plan["prompt"]), "log_path": "",
@@ -2581,7 +2585,7 @@ class DelegateExecutor:
 
     def describe(self):
         out = {"runners": sorted(self.runners), "allowedRoots": len(self.roots), "strictAllowedRoots": self.strict_allowed_roots,
-               "maxRunning": self.max_running,
+               "maxRunning": self.max_running, "concurrency": "capped" if self.max_running > 0 else "unlimited",
                "providers": sorted({r["provider"] for r in self.runners.values() if r["provider"]})}
         if self.t3 is not None:
             out["t3"] = {"transport": self.t3["transport"], "providers": sorted(self.t3["providerMap"]),
@@ -2673,7 +2677,7 @@ class DelegateExecutor:
                 "isolation": ["shared", "worktree"] if worktrees else ["shared"], "worktrees": worktrees,
                 "multiTurn": any(r.get("resume") for p in providers for r in p["runners"] if r["binary"]),
                 "events": native is not None and any(r.get("stream") for r in self.runners.values()),
-                "maxRunning": self.max_running, "running": running, "healthTtlSec": native.HEALTH_TTL_SECONDS if native is not None else 0}
+                "maxRunning": self.max_running, "concurrency": "capped" if self.max_running > 0 else "unlimited", "running": running, "healthTtlSec": native.HEALTH_TTL_SECONDS if native is not None else 0}
 
     def capability_summary(self):
         """The short form for GET /health: each provider's status, and whether worktrees work. Never runs a probe."""
@@ -2763,8 +2767,7 @@ class DelegateExecutor:
             existing = self.store.get(task_id)
             if existing is not None:
                 return dict(self.view(existing), duplicate=True)
-            if self._open_runs() >= self.max_running:
-                raise BridgeError("BUSY", 429)
+            self._check_capacity()
             self.log_dir.mkdir(parents=True, exist_ok=True)
             os.chmod(str(self.log_dir), 0o700)
             now = self.now_ms()
@@ -3089,8 +3092,7 @@ class DelegateExecutor:
                 raise BridgeError("DELEGATE_BUSY", 409)
             if not row["provider_session_id"]:
                 raise BridgeError("DELEGATE_NO_SESSION", 409)
-            if self._open_runs() >= self.max_running:
-                raise BridgeError("BUSY", 429)
+            self._check_capacity()
             now = self.now_ms()
             expected_turns = row["turns"]
             next_turn = expected_turns + 1
@@ -4166,7 +4168,7 @@ def read_safe_file(task_input, forbidden_paths=None):
 
 class Node:
     def __init__(self, node_id, secret, tasks, deliverer, notes_dir=None, commands=None, clock=time.time,
-                 queue=None, templates=None, max_running=2, ota_reports_dir=None, delegate=None, labels=(), sessions=None, screen=None,
+                 queue=None, templates=None, max_running=0, ota_reports_dir=None, delegate=None, labels=(), sessions=None, screen=None,
                  secret_file=None):
         if not NODE_ID.match(node_id or ""):
             raise BridgeError("NODE_ID_INVALID")
@@ -4202,7 +4204,8 @@ class Node:
         self.deliverer = deliverer
         self.config = {"notes_dir": notes_dir, "commands": commands or {}, "templates": templates or {}, "ota_reports_dir": ota_reports_dir}
         self.queue = queue
-        self.running = threading.BoundedSemaphore(max(1, int(max_running)))
+        # template.run's optional cap on runs at once; None (max_running 0, the default) means no cap.
+        self.running = threading.BoundedSemaphore(int(max_running)) if int(max_running or 0) > 0 else None
         self.clock = clock
         self.guard = ReplayGuard(clock)
         self.results = {}
@@ -4265,6 +4268,7 @@ class Node:
             return 200, self.sync_call(task_id, task, task_input, self.screen_call, "SCREEN_ERROR")
         if task in FILES_TASKS:
             return 200, self.sync_call(task_id, task, task_input, self.files_call, "FILES_ERROR")
+        limited = limited and self.running is not None
         if limited and not self.running.acquire(blocking=False):
             with self.guard.lock:
                 self.guard.seen.pop(event_id, None)  # Let the phone retry the same task later.
@@ -4527,7 +4531,8 @@ def build_parser():
     serve.add_argument("--notes-dir", help="root folder for notes.search (read-only)")
     serve.add_argument("--commands-file", help="JSON {name: [absolute argv]} for command.run")
     serve.add_argument("--templates-file", help="owner's local JSON task templates for template.run (keep it out of any repository)")
-    serve.add_argument("--max-running", type=int, default=2, help="template.run tasks allowed at once (default 2)")
+    serve.add_argument("--max-running", type=int, default=0,
+                       help="optional cap on template.run tasks at once; 0 (the default) means no cap")
     serve.add_argument("--labels", default="", help="comma-separated labels the phone shows for this node (for example always-on,gpu)")
     serve.add_argument("--allowed-roots", action="append", default=[],
                        help="optional default starting directories for delegate.start (repeat or separate with '{}'); "
@@ -4546,7 +4551,8 @@ def build_parser():
     serve.add_argument("--codex-sessions-dir", help="Codex rollouts for --session-sources codex (default ~/.codex/sessions)")
     serve.add_argument("--t3-state-db", help="T3 Code state database for --session-sources t3 and for mirroring T3-backed delegated runs' activity, opened read-only (default ~/.t3/userdata/statev2.sqlite)")
     serve.add_argument("--node-label", default="", help="this Mac's name in session rows (default the node ID)")
-    serve.add_argument("--delegate-max-running", type=int, default=2, help="delegated agent runs allowed at once (default 2)")
+    serve.add_argument("--delegate-max-running", type=int, default=0,
+                       help="optional cap on delegated agent runs at once (CLI, T3 and native together); 0 (the default) means no cap")
     serve.add_argument("--delegate-worktrees-root",
                        help="owner-only folder for isolated git worktrees of native runs (default <state-dir>/delegate-worktrees)")
     serve.add_argument("--deliver", choices=("queue", "outbox", "adb", "none"), default="queue",

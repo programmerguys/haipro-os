@@ -634,13 +634,14 @@ public final class HaiproSessionsTest {
         rejects("SESSIONS_SCOPE_INVALID", () -> call(control, "sessions/send", new JSONObject().put("scope", "all").put("sessionId", A).put("text", "hi")));
         rejects("UNSUPPORTED_PARAMETER", () -> call(control, "sessions/send", new JSONObject().put("sessionId", A).put("text", "hi").put("permissionMode", "full")));
 
-        // Backlog: at most MAX_PENDING_SENDS unstarted messages wait in one conversation.
-        call(control, "sessions/send", new JSONObject().put("sessionId", A).put("text", "two"));
-        call(control, "sessions/send", new JSONObject().put("sessionId", A).put("text", "three"));
-        rejects("SESSIONS_SEND_BACKLOG", () -> call(control, "sessions/send", new JSONObject().put("sessionId", A).put("text", "four")));
+        // Backlog: well past the old cap of 3, a batch of messages may wait in one conversation; only the memory guard refuses.
+        check(SessionDirectory.MAX_PENDING_SENDS >= 50, "the backlog is a memory guard, not a low slot count");
+        for (int i = 2; i <= SessionDirectory.MAX_PENDING_SENDS; i++)
+            call(control, "sessions/send", new JSONObject().put("sessionId", A).put("text", "batch " + i));
+        rejects("SESSIONS_SEND_BACKLOG", () -> call(control, "sessions/send", new JSONObject().put("sessionId", A).put("text", "one past the guard")));
         // Rolling budget per conversation: two conversations bouncing messages run out of budget.
         runtime.drain();
-        for (int i = 0; i < SessionDirectory.MAX_SENDS_PER_TARGET - 3; i++) {
+        for (int i = 0; i < SessionDirectory.MAX_SENDS_PER_TARGET - SessionDirectory.MAX_PENDING_SENDS; i++) {
             call(control, "sessions/send", new JSONObject().put("sessionId", A).put("text", "ping " + i));
             runtime.drain();
         }

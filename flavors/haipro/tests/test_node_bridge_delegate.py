@@ -279,11 +279,42 @@ class AllowlistTests(DelegateBase):
         self.assertEqual(argv, ["/bin/echo", "say {cwd}"])
 
     def test_concurrency_cap(self):
+        # An explicit cap (opt-in) still refuses past N with 429 BUSY.
         executor, _, _ = self.make(max_running=1)
         executor.start({"title": "One", "prompt": "sleep a", "runner": "mock"})
         with self.assertRaises(bridge.BridgeError) as caught:
             executor.start({"title": "Two", "prompt": "sleep b", "runner": "mock"})
-        self.assertEqual(caught.exception.code, "BUSY")
+        self.assertEqual((caught.exception.code, caught.exception.status), ("BUSY", 429))
+        self.assertEqual(executor.describe()["concurrency"], "capped")
+
+    def test_no_cap_by_default(self):
+        # The default (0) never refuses for slots: more than two runs go at once, none answers BUSY.
+        executor, _, _ = self.make(max_running=0)
+        self.assertEqual(executor.max_running, 0)
+        answers = [executor.start({"title": "Run %d" % i, "prompt": "sleep %d" % i, "runner": "mock"}) for i in range(5)]
+        self.assertTrue(all(a["status"] == "running" for a in answers))
+        with executor.lock:
+            self.assertEqual(executor._open_runs(), 5)
+        self.assertEqual(executor.describe()["maxRunning"], 0)
+        self.assertEqual(executor.describe()["concurrency"], "unlimited")
+        for answer in answers:
+            executor.cancel({"taskId": answer["taskId"]})
+
+    def test_constructor_default_is_uncapped(self):
+        state = self.root / "state-default"
+        queue = bridge.EventQueue(state / "events.sqlite3")
+        store = bridge.DelegateStore(state / "delegate.sqlite3")
+        self.addCleanup(queue.close)
+        self.addCleanup(store.close)
+        runners, roots = bridge.load_runners(self.runners_file), bridge.parse_roots([str(self.work)])
+        self.assertEqual(bridge.DelegateExecutor("mac-mini", store, queue, runners, roots, state / "logs").max_running, 0)
+        self.assertEqual(bridge.DelegateExecutor("mac-mini", store, queue, runners, roots, state / "logs", max_running=-3).max_running, 0)
+
+    def test_cli_defaults_are_uncapped(self):
+        args = bridge.build_parser().parse_args(["--node-id", "n", "--secret-file", "/dev/null", "serve"])
+        self.assertEqual((args.max_running, args.delegate_max_running), (0, 0))
+        capped = bridge.build_parser().parse_args(["--node-id", "n", "--secret-file", "/dev/null", "serve", "--delegate-max-running", "3"])
+        self.assertEqual(capped.delegate_max_running, 3)
 
 
 class CancelTests(DelegateBase):

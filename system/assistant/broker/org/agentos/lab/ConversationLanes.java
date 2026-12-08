@@ -10,15 +10,19 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Runs whole turns off the broker's scan loop: one conversation's tasks strictly one after another,
- * different conversations side by side on at most {@code workers} daemon threads. Background work
- * (a proactive event wake, a memory hand-over) may hold at most {@code backgroundLimit} of them, so a
- * conversation the user is typing in always finds a free worker.
+ * different conversations side by side on daemon threads. With {@code workers} 0 ({@link #UNLIMITED}, what
+ * the broker uses) there is no cap: every conversation with a queued turn runs at once, so many Bots work in
+ * parallel. A positive {@code workers} is an optional cap; then background work (a proactive event wake, a
+ * memory hand-over) may hold at most {@code backgroundLimit} of them, so a conversation the user is typing in
+ * always finds a free worker. Without a cap that reservation is moot and {@code backgroundLimit} is ignored.
  *
  * <p>Only the scan loop submits; ordering inside a conversation is the scan's job: it offers a
  * conversation's tasks oldest first and stops offering that conversation's later tasks in the same
  * scan once one was refused ({@link Scan}).
  */
 final class ConversationLanes {
+    /** {@code workers} value for no cap on conversations running at once. */
+    static final int UNLIMITED = 0;
     private final int workers, backgroundLimit;
     private final ExecutorService executor;
     private final Runnable onIdle;
@@ -28,15 +32,17 @@ final class ConversationLanes {
     private int background;
 
     ConversationLanes(String name, int workers, int backgroundLimit, Runnable onIdle) {
-        if (workers < 1 || backgroundLimit < 0 || backgroundLimit > workers) throw new IllegalArgumentException("lanes");
+        if (workers < 0 || backgroundLimit < 0 || workers > 0 && backgroundLimit > workers) throw new IllegalArgumentException("lanes");
         this.workers = workers;
         this.backgroundLimit = backgroundLimit;
         this.onIdle = onIdle == null ? () -> {} : onIdle;
-        this.executor = Executors.newFixedThreadPool(workers, r -> {
+        java.util.concurrent.ThreadFactory daemon = r -> {
             Thread t = new Thread(r, name);
             t.setDaemon(true);
             return t;
-        });
+        };
+        // No cap: idle threads are reused and end after a minute, so the pool holds only what is running.
+        this.executor = workers == UNLIMITED ? Executors.newCachedThreadPool(daemon) : Executors.newFixedThreadPool(workers, daemon);
     }
 
     /** True while [task] runs (or was accepted to run) on a worker. */
@@ -53,8 +59,9 @@ final class ConversationLanes {
      */
     boolean submit(String lane, String task, boolean isBackground, Runnable work) {
         synchronized (this) {
-            if (running.containsKey(lane) || tasks.contains(task) || running.size() >= workers) return false;
-            if (isBackground && background >= backgroundLimit) return false;
+            if (running.containsKey(lane) || tasks.contains(task)) return false;
+            if (workers != UNLIMITED && running.size() >= workers) return false;
+            if (workers != UNLIMITED && isBackground && background >= backgroundLimit) return false;
             running.put(lane, task);
             tasks.add(task);
             if (isBackground) background++;
