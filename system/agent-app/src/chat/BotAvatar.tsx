@@ -22,20 +22,23 @@ export {botAvatarExpression};
 
 export type BotAccessory = 'sparkle' | 'glasses' | 'antenna' | 'beret' | 'shades' | 'headphones' | 'cap' | 'sprout';
 
-/** One look: the face's soft colour, the deeper tone of the same hue its accessory wears, and the accessory. */
-export interface BotLook {face: string; accent: string; accessory: BotAccessory}
+/** One look: the face's soft colour, its coordinated outline stroke, the deeper accent its accessory wears, and the accessory. */
+export interface BotLook {face: string; border: string; accent: string; accessory: BotAccessory}
 
 /** The eight looks, in the order the new-Bot form offers them (warm amber first, the default `folder`). */
 export const BOT_LOOKS: Record<ProjectIcon, BotLook> = {
-  folder: {face: '#FFE2A8', accent: '#E39A2D', accessory: 'sparkle'},
-  code: {face: '#CFDDF0', accent: '#4F74A8', accessory: 'glasses'},
-  rocket: {face: '#FFCDB8', accent: '#EE6B3B', accessory: 'antenna'},
-  book: {face: '#DED4F4', accent: '#7E66C4', accessory: 'beret'},
-  chart: {face: '#DADDE2', accent: '#6E7581', accessory: 'shades'},
-  bolt: {face: '#C6EADB', accent: '#2F9670', accessory: 'headphones'},
-  flask: {face: '#F8CFD8', accent: '#D25674', accessory: 'cap'},
-  globe: {face: '#E2E8CC', accent: '#6F8C3C', accessory: 'sprout'},
+  folder: {face: '#FFD98E', border: '#D99E38', accent: '#D98C1F', accessory: 'sparkle'},
+  code: {face: '#BBD2F2', border: '#6A91C4', accent: '#466DA3', accessory: 'glasses'},
+  rocket: {face: '#FFC2A8', border: '#DE7F58', accent: '#E86230', accessory: 'antenna'},
+  book: {face: '#D0C2F2', border: '#8E78C9', accent: '#755CC0', accessory: 'beret'},
+  chart: {face: '#CBD1DA', border: '#828B99', accent: '#636B78', accessory: 'shades'},
+  bolt: {face: '#B2E3CE', border: '#4DA684', accent: '#2A8F6A', accessory: 'headphones'},
+  flask: {face: '#F6BCCB', border: '#D46E88', accent: '#CC4E6D', accessory: 'cap'},
+  globe: {face: '#D2DFB0', border: '#829E4E', accent: '#678535', accessory: 'sprout'},
 };
+
+/** Face rounded-square outline stroke width (in 48-unit viewBox) so every avatar edge stays crisp on light, dark, and selected rows. */
+const FACE_STROKE_WIDTH = 1.35;
 
 /** Taku's eye ink (chatColors.botInk), the same in both appearances: the faces are light in both. */
 const INK = '#1B1B1B';
@@ -195,7 +198,7 @@ export function BotAvatar({icon, size = 40, mood = 'idle', testID}: {
   if (!active) {
     return <Svg testID={id} width={size} height={size} viewBox="0 0 48 48">
       {a === 'headphones' && <Path d="M9 25v-3a15 15 0 0 1 30 0v3" stroke={look.accent} strokeWidth={2.4} strokeLinecap="round" fill="none"/>}
-      <Rect x={8} y={8} width={32} height={32} rx={9.6} fill={look.face}/>
+      <Rect x={8} y={8} width={32} height={32} rx={9.6} fill={look.face} stroke={look.border} strokeWidth={FACE_STROKE_WIDTH}/>
       {!hidden && <><Rect x={19.9} y={18.6} width={4} height={9.6} rx={2} fill={INK}/><Rect x={27.1} y={18.6} width={4} height={9.6} rx={2} fill={INK}/></>}
       {a === 'sparkle' && <><Path d="M39 3.5c.5 2.6 1.4 3.5 4 4-2.6.5-3.5 1.4-4 4-.5-2.6-1.4-3.5-4-4 2.6-.5 3.5-1.4 4-4Z" fill={look.accent}/>
         <Circle cx={44} cy={14} r={1.2} fill={look.accent}/></>}
@@ -241,7 +244,7 @@ export function BotAvatar({icon, size = 40, mood = 'idle', testID}: {
   return <Animated.View testID={id} style={[{width: size, height: size}, shadesTransform && {transform: shadesTransform}]}>
     <Svg width={size} height={size} viewBox="0 0 48 48" style={StyleSheet.absoluteFill} pointerEvents="none">
       {a === 'headphones' && <Path d="M9 25v-3a15 15 0 0 1 30 0v3" stroke={look.accent} strokeWidth={2.4} strokeLinecap="round" fill="none"/>}
-      <Rect x={8} y={8} width={32} height={32} rx={9.6} fill={look.face}/>
+      <Rect x={8} y={8} width={32} height={32} rx={9.6} fill={look.face} stroke={look.border} strokeWidth={FACE_STROKE_WIDTH}/>
     </Svg>
     {!hidden && <View testID={`bot-avatar-mood-${expression}`} pointerEvents="none"
       style={{position: 'absolute', left: inset, top: inset, width: faceSize, height: faceSize, borderRadius: faceRadius, overflow: 'hidden'}}>
@@ -258,6 +261,9 @@ export function BotAvatar({icon, size = 40, mood = 'idle', testID}: {
       </View>
     </View>}
     {hidden && <View testID={`bot-avatar-mood-${expression}`} pointerEvents="none" style={styles.hiddenMarker}/>}
+    <Svg width={size} height={size} viewBox="0 0 48 48" style={StyleSheet.absoluteFill} pointerEvents="none">
+      <Rect x={8} y={8} width={32} height={32} rx={9.6} fill="none" stroke={look.border} strokeWidth={FACE_STROKE_WIDTH}/>
+    </Svg>
     <AccessorySvg look={look} size={size}/>
   </Animated.View>;
 }

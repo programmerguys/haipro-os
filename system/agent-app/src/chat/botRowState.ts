@@ -84,13 +84,28 @@ function liveMoodLabel(mood: AvatarMood, language: Language, t: ProjectsText): s
   return activityLabel(mood.expression, t);
 }
 
-function threadLatestMessage(thread?: TakuHomeThread): string {
+function isSystemPromptLeak(candidate: string, systemPrompt?: string): boolean {
+  const text = candidate.trim();
+  if (!text) return true;
+  if (/^<haipro_(?:project|personal)_context>/i.test(text)) return true;
+  const prompt = (systemPrompt ?? '').trim();
+  if (!prompt) return false;
+  const firstLine = prompt.split('\n').map(line => line.trim()).find(Boolean) ?? '';
+  const flatPrompt = prompt.replace(/\s+/g, ' ');
+  const flatText = text.replace(/\s+/g, ' ');
+  return flatText === flatPrompt || (firstLine.length >= 8 && (flatText === firstLine || flatPrompt.startsWith(flatText)));
+}
+
+function cleanMessage(candidate: string | undefined, systemPrompt?: string): string {
+  const trimmed = (candidate ?? '').trim();
+  return trimmed && !isSystemPromptLeak(trimmed, systemPrompt) ? trimmed : '';
+}
+
+function threadLatestMessage(thread?: TakuHomeThread, systemPrompt?: string): string {
   if (!thread) return '';
-  const reply = (thread.lastReplyText ?? '').trim();
-  if (reply) return reply;
-  const user = (thread.lastUserText ?? '').trim();
-  if (user) return user;
-  return (thread.preview ?? '').trim();
+  return cleanMessage(thread.lastReplyText, systemPrompt)
+    || cleanMessage(thread.lastUserText, systemPrompt)
+    || cleanMessage(thread.preview, systemPrompt);
 }
 
 /**
@@ -144,13 +159,14 @@ export function botRowPresentation({project, thread, taskState, liveMood, langua
     ? 'confused'
     : 'idle';
 
-  const brokerMsg = (project.lastMessagePreview ?? '').trim();
-  const threadMsg = threadLatestMessage(thread);
+  const brokerMsg = cleanMessage(project.lastMessagePreview, project.systemPrompt);
+  const threadMsg = threadLatestMessage(thread, project.systemPrompt);
+  const summaryMsg = cleanMessage(project.latestSummary, project.systemPrompt);
   const brokerAt = project.lastMessageAt ?? 0;
   const threadAt = thread?.activityAt ?? thread?.updatedAt ?? 0;
   const latestMessage = (threadMsg && (!brokerMsg || (threadAt > brokerAt && brokerAt > 0)))
     ? threadMsg
-    : (brokerMsg || threadMsg || (project.latestSummary ?? '').trim());
+    : (brokerMsg || threadMsg || summaryMsg);
 
   const timestampMs = Math.max(brokerAt, threadAt, project.updatedAtMs);
   if (latestMessage) {

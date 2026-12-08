@@ -206,10 +206,11 @@ test('the Tasks become the Bots: heading, a + at its right, one row per Bot with
   assert.equal(byId(header(onProject), 'sidebar-main').props.accessibilityState.selected, false);
 });
 
-test('eight distinct faces, each a Taku sibling: different colours, different accessories', () => {
+test('eight distinct faces, each a Taku sibling: different colours, distinct borders, different accessories', () => {
   const looks = Object.values(BOT_LOOKS);
   assert.equal(looks.length, 8);
   assert.equal(new Set(looks.map(look => look.face)).size, 8, 'eight colours');
+  assert.equal(new Set(looks.map(look => look.border)).size, 8, 'eight coordinated outline strokes');
   assert.equal(new Set(looks.map(look => look.accessory)).size, 8, 'eight accessories');
 });
 
@@ -296,13 +297,14 @@ test('older system: Bots stay usable on this phone, with one quiet note and no e
 test('Bot rows never render defaultCwd, switch between live status + animated face and latest message, and handle empty state', () => {
   const botList = parseProjectList({projects: [
     {id: 'ts-idle', name: 'TomorrowSee', icon: 'rocket', conversationId: 'conv-ts', archived: false, runningTaskCount: 0,
-      defaultCwd: '/Users/haipro/workspace/tomorrowsee-product', lastMessagePreview: '本周版本已发完，线上稳定。', lastMessageAt: NOW - 30_000,
+      defaultCwd: '/Users/haipro/workspace/tomorrowsee-product', systemPrompt: '你是 TomorrowSee 的专属 Bot (Supervisor)',
+      lastMessagePreview: '本周版本已发完，线上稳定。', lastMessageAt: NOW - 30_000,
       createdAtMs: NOW - 9e6, updatedAtMs: NOW - 30_000},
     {id: 'ts-busy', name: 'Researcher', icon: 'globe', conversationId: 'conv-res', archived: false, runningTaskCount: 1,
       defaultCwd: '/Users/haipro/workspace/secret-repo', activeActivity: 'browsing', lastMessagePreview: '旧消息',
       createdAtMs: NOW - 9e6, updatedAtMs: NOW - 10_000},
-    {id: 'ts-empty', name: 'FreshBot', icon: 'folder', conversationId: 'conv-fresh', archived: false, runningTaskCount: 0,
-      defaultCwd: '/Users/haipro/workspace/should-never-appear',
+    {id: 'ts-empty', name: 'Taku OS', icon: 'code', conversationId: 'conv-fresh', archived: false, runningTaskCount: 0,
+      defaultCwd: '/Users/haipro/workspace/should-never-appear', systemPrompt: '你是 Taku OS 项目的专属 Bot (Supervisor)，负责跟进系统研发。',
       createdAtMs: NOW - 9e6, updatedAtMs: NOW - 5_000},
   ]});
   const tree = sidebar({language: 'zh', projects: {list: botList}});
@@ -311,7 +313,7 @@ test('Bot rows never render defaultCwd, switch between live status + animated fa
 
   const idleRow = byTestId('bot-ts-idle');
   assert.match(textOf(idleRow), /本周版本已发完，线上稳定。/);
-  assert.doesNotMatch(textOf(idleRow), /tomorrowsee-product|\/Users\//);
+  assert.doesNotMatch(textOf(idleRow), /tomorrowsee-product|\/Users\/|Supervisor/);
   assert.equal(byId(idleRow, 'bot-avatar-antenna').type, 'Svg', 'idle Bot stays quiet static SVG');
 
   const busyRow = byTestId('bot-ts-busy');
@@ -319,10 +321,16 @@ test('Bot rows never render defaultCwd, switch between live status + animated fa
   assert.doesNotMatch(textOf(busyRow), /secret-repo|旧消息/);
   assert.ok(byId(busyRow, 'bot-avatar-mood-searching'), 'browsing Bot animates with searching expression');
   assert.equal(byId(busyRow, 'bot-ts-busy-dot'), undefined, 'no corner or row dot');
+  const busySquare = [...walk(byId(busyRow, 'bot-avatar-sprout'))].find(n => n.type === 'Rect' && n.props.width === 32 && n.props.stroke);
+  assert.equal(busySquare.props.stroke, BOT_LOOKS.globe.border, 'active Bot avatar renders coordinated border stroke');
+  assert.ok(busySquare.props.strokeWidth >= 1, 'visible stroke width');
 
   const emptyRow = byTestId('bot-ts-empty');
   assert.match(textOf(emptyRow), /还没有消息/);
-  assert.doesNotMatch(textOf(emptyRow), /should-never-appear|\/Users\//);
+  assert.doesNotMatch(textOf(emptyRow), /should-never-appear|\/Users\/|Supervisor|专属 Bot/);
+  const emptySquare = [...walk(byId(emptyRow, 'bot-avatar-glasses'))].find(n => n.type === 'Rect' && n.props.width === 32);
+  assert.equal(emptySquare.props.stroke, BOT_LOOKS.code.border, 'idle pale-blue Bot avatar renders visible border stroke');
+  assert.ok(emptySquare.props.strokeWidth >= 1, 'visible stroke width on idle avatar');
 });
 
 test('without projects the original Task list is untouched (the gallery\'s Task shots)', () => {

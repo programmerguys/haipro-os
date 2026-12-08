@@ -29,15 +29,25 @@ test('botAvatarExpression maps unified moods and aliases cleanly', () => {
   assert.equal(botAvatarExpression('unknown-value'), 'idle');
 });
 
-test('never falls back to defaultCwd when there are no messages', () => {
-  const zh = botRowPresentation({project: baseProject(), language: 'zh'});
+test('never falls back to defaultCwd or systemPrompt when there are no chat messages', () => {
+  const prompt = '你是 HaiPro OS 项目的专属 Bot (Supervisor)，负责跟进发版和 Issue。';
+  const zh = botRowPresentation({project: baseProject({systemPrompt: prompt}), language: 'zh'});
   assert.equal(zh.working, false);
   assert.equal(zh.mood, 'idle');
   assert.equal(zh.subtitle, '还没有消息');
   assert.equal(zh.subtitleTone, 'empty');
-  assert.doesNotMatch(zh.subtitle, /tomorrowsee-product|\/Users\//);
+  assert.doesNotMatch(zh.subtitle, /tomorrowsee-product|\/Users\/|Supervisor|专属 Bot/);
 
-  const en = botRowPresentation({project: baseProject(), language: 'en'});
+  // Even if a system prompt or context envelope leaks into preview/latestSummary, never render it.
+  const leaked = botRowPresentation({
+    project: baseProject({systemPrompt: prompt, latestSummary: prompt}),
+    thread: {id: 'conv-1', title: 'HaiPro OS', preview: '<haipro_project_context>\nname: HaiPro OS', updatedAt: NOW - 1000},
+    language: 'zh',
+  });
+  assert.equal(leaked.subtitle, '还没有消息');
+  assert.equal(leaked.subtitleTone, 'empty');
+
+  const en = botRowPresentation({project: baseProject({systemPrompt: prompt}), language: 'en'});
   assert.equal(en.subtitle, 'No messages yet');
   assert.equal(en.subtitleTone, 'empty');
 });
