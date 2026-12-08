@@ -657,12 +657,15 @@ export function stripDuration(task: StripTask, now: number): number {
   return Math.max(0, (task.endedAtMs || now) - task.startedAtMs);
 }
 
-/** `42s`, `3m`, `1h 05m`: short enough for a capsule. */
-export function shortDuration(ms: number): string {
+/** `42s`, `3m`, `1h 05m` (or `42秒`, `3分`, `1小时05分` in Chinese): short enough for a capsule. */
+export function shortDuration(ms: number, language: 'en' | 'zh' = 'en'): string {
+  const zh = language === 'zh';
   const seconds = Math.floor(ms / 1000);
-  if (seconds < 60) return `${seconds}s`;
+  if (seconds < 60) return zh ? `${seconds}秒` : `${seconds}s`;
   const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m`;
-  return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, '0')}m`;
+  if (minutes < 60) return zh ? `${minutes}分` : `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  const rem = String(minutes % 60).padStart(2, '0');
+  return zh ? `${hours}小时${rem}分` : `${hours}h ${rem}m`;
 }
 

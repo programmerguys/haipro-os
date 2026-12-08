@@ -60,4 +60,20 @@
   <string name="home_dining_share_message">%1$s\n\n这条订位信息已经发到原 WhatsApp 群了吗？</string>
   <string name="home_dining_share_confirm">已发送</string>
   <string name="home_dining_share_unavailable">无法保存分享确认</string>
+  <string name="assistant_ask_placeholder">让 Taku 帮你做任何事…</string>
+  <string name="assistant_ask_label">向 Taku 提问</string>
+  <string name="assistant_listening">正在聆听…</string>
+  <string name="assistant_listening_a11y">正在聆听</string>
+  <string name="assistant_recognising">正在识别…</string>
+  <string name="assistant_recognising_a11y">正在识别</string>
+  <string name="assistant_not_recognised">未能识别</string>
+  <string name="assistant_not_recognised_tail">未能识别：%1$s</string>
+  <string name="assistant_stop_dictation">停止语音输入</string>
+  <string name="assistant_send">发送</string>
+  <string name="assistant_dictate">语音输入</string>
+  <string name="assistant_draft_full">草稿已满，识别内容已为你保留：</string>
+  <string name="assistant_current_screen">当前屏幕</string>
+  <string name="assistant_current_screen_attached">已附加当前屏幕截图</string>
+  <string name="assistant_remove_screenshot">移除截图</string>
+  <string name="assistant_call_about_screen">就当前屏幕与 Taku 实时通话</string>
 </resources>

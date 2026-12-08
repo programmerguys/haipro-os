@@ -24,7 +24,7 @@ import {
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useLocales } from "expo-localization";
 import { callAgent, closeAgent } from "../native/agent";
-import { languageFor } from "../i18n";
+import { languageFromLocales, type Language } from "../i18n";
 import { accountTextFor, type AccountText } from "../i18n/accounts";
 import { permissionTextFor } from "../i18n/permissions";
 import { proactiveTextFor } from "../i18n/proactive";
@@ -74,10 +74,10 @@ type UsageRecord = {
   code?: string;
 };
 type Section = "connection" | "account";
-const sectionTitles: Record<Section, string> = {
-  connection: "Main assistant connection",
-  account: "Accounts",
-};
+const SECTION_KEYS: readonly Section[] = ["connection", "account"];
+function sectionTitle(section: Section, t: SystemAiText): string {
+  return section === "connection" ? t("mainAssistantConnection") : t("accounts");
+}
 /** Tolerates fields an older or partial read leaves out. */
 function normalize(raw: Partial<State>): State {
   return {
@@ -92,34 +92,37 @@ function normalize(raw: Partial<State>): State {
     audioAvailable: !!raw.audioAvailable,
   };
 }
-function failure(error: unknown): string {
+function failure(error: unknown, t: SystemAiText): string {
   const message = error instanceof Error ? error.message : String(error);
   const known: Record<string, string> = {
-    INVALID_ARGUMENT: "Check the settings and try again.",
-    INVALID_CONNECTION: "Choose an available Gemini model.",
-    APP_NOT_FOUND: "This app is no longer registered for system AI.",
-    FEATURE_UNAVAILABLE: "Install or enable the corresponding Taku app first.",
-    SETTINGS_CHANGED: "These settings changed. Refresh before trying again.",
-    AGY_NOT_INSTALLED: "The Antigravity CLI (agy) is not installed on this phone.",
-    AGY_SIGN_IN_REQUIRED: "Sign in to Gemini under Accounts first.",
-    MODEL_UNAVAILABLE: "This Gemini model is not offered right now.",
-    TASKS_RUNNING: "Tasks are still running or queued. Switch after they finish.",
+    INVALID_ARGUMENT: t("errInvalidArgument"),
+    INVALID_CONNECTION: t("errInvalidConnection"),
+    APP_NOT_FOUND: t("errAppNotFound"),
+    FEATURE_UNAVAILABLE: t("errFeatureUnavailable"),
+    SETTINGS_CHANGED: t("errSettingsChanged"),
+    AGY_NOT_INSTALLED: t("errAgyNotInstalled"),
+    AGY_SIGN_IN_REQUIRED: t("errAgySignInRequired"),
+    MODEL_UNAVAILABLE: t("errModelUnavailable"),
+    TASKS_RUNNING: t("errTasksRunning"),
   };
   return known[message] ?? message;
 }
-function consumerName(consumer: string): string {
-  return ({ memory: "Memory", "agent-ui": "Agent UI cards", "org.agentos.audio": "Voice translation" } as Record<string, string>)[consumer] ?? consumer;
+function consumerName(consumer: string, t: SystemAiText): string {
+  return ({ memory: t("consumerMemory"), "agent-ui": t("consumerAgentUi"), "org.agentos.audio": t("consumerAudio") } as Record<string, string>)[consumer] ?? consumer;
 }
-function usageReason(record: UsageRecord): string {
+function usageStatusLabel(status: string, t: SystemAiText): string {
+  return status === "completed" ? t("callStatusCompleted") : status === "canceled" ? t("callStatusCanceled") : t("callStatusIncomplete");
+}
+function usageReason(record: UsageRecord, t: SystemAiText): string {
   const reasons: Record<string, string> = {
-    auth_required: "Gemini sign-in expired. Sign in again under Accounts.",
-    quota: "The Gemini quota or rate limit was reached.",
-    timeout: "The model response timed out.",
-    rate_limited: "Too many calls. Retry later.",
-    disabled: "System AI permission for this feature is paused.",
-    invalid_request: "The model does not support this input.",
+    auth_required: t("usageAuthRequired"),
+    quota: t("usageQuota"),
+    timeout: t("usageTimeout"),
+    rate_limited: t("usageRateLimited"),
+    disabled: t("usageDisabled"),
+    invalid_request: t("usageInvalidRequest"),
   };
-  return reasons[record.code ?? ""] ?? (record.status === "completed" ? "Completed" : record.status === "canceled" ? "Canceled" : "Connection temporarily unavailable");
+  return reasons[record.code ?? ""] ?? (record.status === "completed" ? t("callStatusCompleted") : record.status === "canceled" ? t("callStatusCanceled") : t("usageConnectionUnavailable"));
 }
 const featureScenes: { scene: SystemAiScene; icon: string }[] = [
   { scene: "assistant", icon: "assistant" },
@@ -241,10 +244,12 @@ function FeatureIcon({ name, color }: { name: string; color: string }) {
   };
   return <Svg width={24} height={24} viewBox="0 0 24 24" {...common}>{paths[name]}</Svg>;
 }
-function ManagementDetails({ section, palette, accountText, onUpdated, onOpenAccounts }: {
+function ManagementDetails({ section, palette, language, t, accountText, onUpdated, onOpenAccounts }: {
   section: Section;
   onOpenAccounts?: () => void;
   palette: Palette;
+  language: Language;
+  t: SystemAiText;
   accountText: AccountText;
   onUpdated: () => void;
 }) {
@@ -265,12 +270,12 @@ function ManagementDetails({ section, palette, accountText, onUpdated, onOpenAcc
       const value = await callAgent<AssistantConnection>("manageSystemAi", { operation: "readConnection" });
       if (active.current) { setConnection(value); setError(""); }
     } catch (problem) {
-      if (active.current) setError(failure(problem));
+      if (active.current) setError(failure(problem, t));
     } finally {
       loading.current = false;
       if (active.current) setBusy(false);
     }
-  }, [section]);
+  }, [section, t]);
   useEffect(() => {
     active.current = true;
     // Read the owning service when this sheet opens or its native flow returns.
@@ -287,10 +292,10 @@ function ManagementDetails({ section, palette, accountText, onUpdated, onOpenAcc
     setOperationError("");
     try {
       await callAgent("manageSystemAi", { operation: "selectConnection", mode: AGY_MODE, model });
-      if (active.current) setNotice("Updated");
+      if (active.current) setNotice(t("updated"));
       onUpdated();
     } catch (problem) {
-      if (active.current) setOperationError(failure(problem));
+      if (active.current) setOperationError(failure(problem, t));
     } finally {
       changing.current = false;
       if (active.current) { setBusy(false); void refresh(); }
@@ -305,32 +310,32 @@ function ManagementDetails({ section, palette, accountText, onUpdated, onOpenAcc
     {notice ? <Label color={palette.ink} size={14}>{notice}</Label> : null}
     {!connection && !error ? <ActivityIndicator color={colors.brand} /> : null}
     {connection ? <>
-      <Label color={palette.sub} size={14}>{connectionSummary(connection.model)} · runs agy acp on this phone</Label>
-      {connectionChoices(connection).map((choice) => <Row key={choice.key} palette={palette} title={choice.title} sub={choice.sub}
+      <Label color={palette.sub} size={14}>{connectionSummary(connection.model)} · {t("runsAgyOnPhone")}</Label>
+      {connectionChoices(connection, language).map((choice) => <Row key={choice.key} palette={palette} title={choice.title} sub={choice.sub}
         trailing={choice.selected ? "✓" : choice.model ? "" : "›"}
         onPress={() => {
           if (busy) return;
           if (choice.model) { if (!choice.selected) void select(choice.model); }
           else onOpenAccounts?.();
         }} />)}
-      {connectionWarnings(connection).map((warning) => <Label key={warning} color="#CC2A4A" size={14}>{warning}</Label>)}
-      <Label color={palette.sub} size={13}>The new model applies to the next turn. Finish running and queued tasks before switching.</Label>
+      {connectionWarnings(connection, language).map((warning) => <Label key={warning} color="#CC2A4A" size={14}>{warning}</Label>)}
+      <Label color={palette.sub} size={13}>{t("modelAppliesNextTurn")}</Label>
     </> : null}
     {busy ? <ActivityIndicator color={colors.brand} /> : null}
     <Pressable accessibilityRole="button" disabled={busy} style={styles.managementLink} onPress={() => void refresh()}>
-      <Label color={palette.ink} medium>Refresh</Label>
+      <Label color={palette.ink} medium>{t("refresh")}</Label>
     </Pressable>
   </View>;
 }
 export default function SystemAiScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ section?: string }>();
-  const section = typeof params.section === "string" && Object.hasOwn(sectionTitles, params.section) ? params.section as Section : null;
+  const section = typeof params.section === "string" && (SECTION_KEYS as readonly string[]).includes(params.section) ? params.section as Section : null;
   const setSection = useCallback((next: Section | null) => router.setParams({ section: next ?? "" }), [router]);
   const [fonts, fontError] = useTakuFonts();
   const insets = useSafeAreaInsets();
   const palette = useColorScheme() === "dark" ? dark : light;
-  const language = languageFor(useLocales()[0]?.languageTag);
+  const language = languageFromLocales(useLocales());
   const t = systemAiTextFor(language);
   // The chat's background (Settings.Secure taku_chat_appearance); Dark is the default.
   const chatAppearance = useChatAppearance();
@@ -503,7 +508,7 @@ export default function SystemAiScreen() {
   }, [router]);
   const openFeature = async (feature: "audio" | "ime" | "memory") => {
     try { await callAgent("manageSystemAi", { operation: "openFeature", feature }); }
-    catch (problem) { ToastAndroid.show(failure(problem), ToastAndroid.LONG); }
+    catch (problem) { ToastAndroid.show(failure(problem, t), ToastAndroid.LONG); }
   };
   useEffect(() => {
     const sub = BackHandler.addEventListener("hardwareBackPress", () => {
@@ -580,14 +585,14 @@ export default function SystemAiScreen() {
           <Text style={{ fontSize: 28, color: palette.ink }}>‹</Text>
         </Pressable>
         <Label color={palette.ink} size={22} medium style={{ flex: 1 }}>
-          {accountPage ? sectionTitles.account : t("title")}
+          {accountPage ? sectionTitle("account", t) : t("title")}
         </Label>
       </View>
       {accountPage ? (
         <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
           <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
             <View style={[styles.card, styles.page, { backgroundColor: palette.card }]}>
-              <ManagementDetails key="account" section="account" palette={palette} accountText={accountText}
+              <ManagementDetails key="account" section="account" palette={palette} language={language} t={t} accountText={accountText}
                 onUpdated={() => void refresh()} />
             </View>
           </ScrollView>
@@ -679,77 +684,75 @@ export default function SystemAiScreen() {
                 }} />)}
             </View>
             <View style={styles.section}>
-              <Label color={palette.ink} size={18} medium>{language === "zh" ? "实时语音通话引擎" : "Live Talk engine"}</Label>
+              <Label color={palette.ink} size={18} medium>{t("liveEngineTitle")}</Label>
               <Label color={palette.sub} size={13} style={{ marginTop: 4 }}>
-                {language === "zh" ? "视频与语音通话使用的模型，下次通话生效" : "The model behind voice and video calls; applies from the next call"}
+                {t("liveEngineSubtitle")}
               </Label>
             </View>
             <View testID="live-provider-settings" style={[styles.card, { backgroundColor: palette.card }]}>
               {LIVE_PROVIDERS.map((option) => <Row key={option} palette={palette}
-                title={`${engineLabel(option)}${option === "gemini-live" ? (language === "zh" ? "（默认）" : " (default)") : (language === "zh" ? "（备选）" : " (fallback)")}`}
-                sub={option === "gemini-live"
-                  ? (language === "zh" ? "Google Gemini Live，可看摄像头与屏幕" : "Google Gemini Live, sees the camera and screen")
-                  : (language === "zh" ? "经 FAL 的 Grok Voice，需要 FAL Key" : "Grok Voice via FAL, needs a FAL key")}
-                issue={liveEngine.error && liveEngine.provider === option ? (language === "zh" ? "切换失败，请稍后重试" : "Could not switch, try again") : undefined}
+                title={`${engineLabel(option)}${option === "gemini-live" ? t("liveEngineDefault") : t("liveEngineFallback")}`}
+                sub={option === "gemini-live" ? t("liveEngineGeminiSub") : t("liveEngineFalSub")}
+                issue={liveEngine.error && liveEngine.provider === option ? t("liveEngineSwitchFailed") : undefined}
                 trailing={liveEngine.provider === option ? "✓" : ""}
                 onPress={() => {
                   if (!liveEngine.busy && option !== liveEngine.provider) void liveEngine.choose(option);
                 }} />)}
             </View>
             <View style={styles.section}>
-              <Label color={palette.ink} size={18} medium>Account and connection</Label>
+              <Label color={palette.ink} size={18} medium>{t("accountAndConnection")}</Label>
             </View>
             <View style={[styles.card, { backgroundColor: palette.card }]}>
-              <Row palette={palette} title="Main assistant connection"
+              <Row palette={palette} title={t("mainAssistantConnection")}
                 sub={connectionSummary(data.defaultModel)}
                 onPress={() => setSection("connection")} />
-              <Row palette={palette} title="Accounts"
-                sub={accountsSummary(data.connected)}
+              <Row palette={palette} title={t("accounts")}
+                sub={accountsSummary(data.connected, language)}
                 issue={data.connected ? undefined : t("notSignedIn")}
                 onPress={() => setSection("account")} />
             </View>
             <View style={styles.section}>
-              <Label color={palette.ink} size={18} medium>Apps and features</Label>
+              <Label color={palette.ink} size={18} medium>{t("appsAndFeatures")}</Label>
             </View>
             <View style={[styles.card, { backgroundColor: palette.card }]}>
               {data.apps.map((app) => <View key={app.id} style={styles.switchRow}>
                 <View style={{ flex: 1, gap: 4 }}>
-                  <Label color={palette.ink} medium>Allow {app.name} to use AI</Label>
-                  <Label color={palette.sub} size={13}>{app.id === "memory" ? "Recording and analysis settings remain independent"
-                    : app.id === "agent-ui" ? "Lay out the supplied card data"
-                    : "Process content explicitly submitted by this app"}</Label>
+                  <Label color={palette.ink} medium>{t("allowAppAi", { app: app.name })}</Label>
+                  <Label color={palette.sub} size={13}>{app.id === "memory" ? t("allowAppMemorySub")
+                    : app.id === "agent-ui" ? t("allowAppAgentUiSub")
+                    : t("allowAppDefaultSub")}</Label>
                 </View>
-                <Switch accessibilityLabel={`Allow ${app.name} to use AI`} disabled={busy} value={app.enabled}
+                <Switch accessibilityLabel={t("allowAppAi", { app: app.name })} disabled={busy} value={app.enabled}
                   onValueChange={(enabled) => void mutate("manageSystemAi", { operation: "setApp", app: app.id, enabled })}
                   trackColor={{ true: colors.brand, false: palette.line }} thumbColor="#fff" />
               </View>)}
-              <Row palette={palette} title="Input method settings" sub="Enabled keyboards and the default input method" onPress={() => void openFeature("ime")} />
-              <Row palette={palette} title="Memory settings" sub="Recording sources, analysis, and retention" onPress={() => void openFeature("memory")} />
-              <Row palette={palette} title="Taku Audio" sub={data.audioAvailable ? "Voice, models, translation, and local reading" : "Install or enable Taku Audio first"} onPress={() => void openFeature("audio")} />
-              <Row palette={palette} title="Background workspaces" sub="Preview, take over, pause, and release task screens" onPress={() => router.push("/workspaces")} />
+              <Row palette={palette} title={t("inputMethodSettings")} sub={t("inputMethodSettingsSub")} onPress={() => void openFeature("ime")} />
+              <Row palette={palette} title={t("memorySettings")} sub={t("memorySettingsSub")} onPress={() => void openFeature("memory")} />
+              <Row palette={palette} title={t("takuAudio")} sub={data.audioAvailable ? t("takuAudioSub") : t("takuAudioUnavailableSub")} onPress={() => void openFeature("audio")} />
+              <Row palette={palette} title={t("backgroundWorkspaces")} sub={t("backgroundWorkspacesSub")} onPress={() => router.push("/workspaces")} />
               <View style={styles.switchRow}>
                 <View style={{ flex: 1, gap: 4 }}>
-                  <Label color={palette.ink} medium>Allow assistant screenshots</Label>
-                  <Label color={palette.sub} size={13}>Android supplies a screenshot when requested. Protected screens remain hidden.</Label>
+                  <Label color={palette.ink} medium>{t("allowAssistScreenshots")}</Label>
+                  <Label color={palette.sub} size={13}>{t("allowAssistScreenshotsSub")}</Label>
                 </View>
-                <Switch accessibilityLabel="Allow assistant screenshots" disabled={busy} value={data.assistScreenshotsEnabled}
+                <Switch accessibilityLabel={t("allowAssistScreenshots")} disabled={busy} value={data.assistScreenshotsEnabled}
                   onValueChange={(enabled) => void mutate("manageSystemAi", { operation: "setAssistScreenshots", enabled })}
                   trackColor={{ true: colors.brand, false: palette.line }} thumbColor="#fff" />
               </View>
             </View>
             <View style={styles.section}>
-              <Label color={palette.ink} size={18} medium>Recent calls</Label>
-              <Label color={palette.sub} size={13} style={{ marginTop: 4 }}>Call source, model, duration, status, and error type.</Label>
+              <Label color={palette.ink} size={18} medium>{t("recentCalls")}</Label>
+              <Label color={palette.sub} size={13} style={{ marginTop: 4 }}>{t("recentCallsSub")}</Label>
             </View>
             <View style={[styles.card, { backgroundColor: palette.card }]}>
               {data.usage.length ? data.usage.slice().reverse().map((record, index) => <Row key={`${record.at}-${index}`} palette={palette}
-                title={`${consumerName(record.consumer)} · ${record.status === "completed" ? "Completed" : record.status === "canceled" ? "Canceled" : "Incomplete"}`}
-                sub={`${modelName(record.model, data.models, t)} · ${(record.elapsedMs / 1000).toFixed(1)} seconds`}
-                onPress={() => Alert.alert("Call details", `${consumerName(record.consumer)}\n${modelName(record.model, data.models, t)}\n${new Date(record.at).toLocaleString()}\n${usageReason(record)}`)} />)
-                : <View style={styles.empty}><Label color={palette.sub} size={14}>No system AI call records yet.</Label></View>}
+                title={`${consumerName(record.consumer, t)} · ${usageStatusLabel(record.status, t)}`}
+                sub={`${modelName(record.model, data.models, t)} · ${t("callDurationSeconds", { seconds: (record.elapsedMs / 1000).toFixed(1) })}`}
+                onPress={() => Alert.alert(t("callDetailsTitle"), `${consumerName(record.consumer, t)}\n${modelName(record.model, data.models, t)}\n${new Date(record.at).toLocaleString()}\n${usageReason(record, t)}`)} />)
+                : <View style={styles.empty}><Label color={palette.sub} size={14}>{t("noRecentCalls")}</Label></View>}
             </View>
             <Pressable accessibilityRole="button" style={styles.managementLink} onPress={() => void refresh()}>
-              <Label color={palette.ink} medium>Refresh connection and calls</Label>
+              <Label color={palette.ink} medium>{t("refreshConnectionAndCalls")}</Label>
             </Pressable>
       </ScrollView>
       )}
@@ -820,22 +823,22 @@ export default function SystemAiScreen() {
               )}
             </ScrollView>
             {!data.connected ? <Pressable accessibilityRole="button" style={styles.managementLink} onPress={() => { setScene(null); setSection("account"); }}>
-              <Label color={palette.ink} medium>{sectionTitles.account}  ›</Label>
+              <Label color={palette.ink} medium>{sectionTitle("account", t)}  ›</Label>
             </Pressable> : null}
           </View>
         </View>
       </Modal>
       <Modal visible={sheetSection !== null} transparent animationType="slide" onRequestClose={() => setSection(null)}>
         <View style={[styles.modal, { backgroundColor: palette.overlay }]}>
-          <Pressable accessibilityLabel="Close settings details" style={{ flex: 1 }} onPress={() => setSection(null)} />
+          <Pressable accessibilityLabel={t("closeSettingsDetails")} style={{ flex: 1 }} onPress={() => setSection(null)} />
           <View style={[styles.sheet, { backgroundColor: palette.card, maxHeight: "85%", paddingBottom: Math.max(insets.bottom, 16) + 20 }]}>
             <View style={[styles.grabber, { backgroundColor: palette.line }]} />
             <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 16 }}>
-              <Label color={palette.ink} size={20} medium style={{ flex: 1 }}>{sheetSection ? sectionTitles[sheetSection] : ""}</Label>
-              <Pressable accessibilityRole="button" style={{ padding: 10 }} onPress={() => setSection(null)}><Label color={palette.ink} size={14}>Done</Label></Pressable>
+              <Label color={palette.ink} size={20} medium style={{ flex: 1 }}>{sheetSection ? sectionTitle(sheetSection, t) : ""}</Label>
+              <Pressable accessibilityRole="button" style={{ padding: 10 }} onPress={() => setSection(null)}><Label color={palette.ink} size={14}>{t("done")}</Label></Pressable>
             </View>
             <ScrollView>
-              {sheetSection ? <ManagementDetails key={sheetSection} section={sheetSection} palette={palette} accountText={accountText} onUpdated={() => void refresh()}
+              {sheetSection ? <ManagementDetails key={sheetSection} section={sheetSection} palette={palette} language={language} t={t} accountText={accountText} onUpdated={() => void refresh()}
                 onOpenAccounts={() => setSection("account")} /> : null}
             </ScrollView>
           </View>

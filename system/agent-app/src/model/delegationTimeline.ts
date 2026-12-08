@@ -166,17 +166,22 @@ export function cardElapsed(delegation: Delegation, now: number): number {
   return start && end ? Math.max(0, end - start) : 0;
 }
 
-/** A compact duration: `24s`, `1m 24s`, `1h 02m`. */
-export function cardDuration(ms: number): string {
+/** A compact duration: `24s`, `1m 24s`, `1h 02m` (or `24秒`, `1分24秒`, `1小时02分` in Chinese). */
+export function cardDuration(ms: number, language: 'en' | 'zh' = 'en'): string {
+  const zh = language === 'zh';
   const total = Math.max(0, Math.floor(ms / 1000));
-  if (total < 60) return `${total}s`;
+  if (total < 60) return zh ? `${total}秒` : `${total}s`;
   const minutes = Math.floor(total / 60);
-  if (minutes < 60) return `${minutes}m ${String(total % 60).padStart(2, '0')}s`;
-  return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, '0')}m`;
+  if (minutes < 60) {
+    const sec = String(total % 60).padStart(2, '0');
+    return zh ? `${minutes}分${sec}秒` : `${minutes}m ${sec}s`;
+  }
+  const rem = String(minutes % 60).padStart(2, '0');
+  return zh ? `${Math.floor(minutes / 60)}小时${rem}分` : `${Math.floor(minutes / 60)}h ${rem}m`;
 }
 
 /** The card's time: open runs tick, finished runs show their total (nothing when no time is known). */
-export function cardTime(delegation: Delegation, now: number): string {
+export function cardTime(delegation: Delegation, now: number, language: 'en' | 'zh' = 'en'): string {
   const ms = cardElapsed(delegation, now);
-  return ms > 0 || (isOpen(delegation.status) && runStart(delegation)) ? cardDuration(ms) : '';
+  return ms > 0 || (isOpen(delegation.status) && runStart(delegation)) ? cardDuration(ms, language) : '';
 }

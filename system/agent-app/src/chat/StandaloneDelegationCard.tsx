@@ -84,7 +84,7 @@ export function ComputerTag({computer, language}: {computer: CardComputer; langu
 /** The right of the top row: how the run stands and how long it has taken. */
 export function statusLine(delegation: Delegation, now: number, language: Language): string {
   const t = delegationTextFor(language).card;
-  const time = cardTime(delegation, now);
+  const time = cardTime(delegation, now, language);
   const word = delegation.status === 'running' ? t.running : delegation.status === 'queued' ? t.queued
     : delegation.status === 'completed' ? t.took : delegation.status === 'failed' ? t.failed : t.cancelled;
   if (!time) return word;

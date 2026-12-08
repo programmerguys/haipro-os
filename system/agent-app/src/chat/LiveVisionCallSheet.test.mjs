@@ -75,7 +75,7 @@ test('the camera preview is the native frame view, never an image passed through
 test('settings offers Gemini Live 4 (default) and FAL AI (fallback)', () => {
   assert.match(settings, /testID="live-provider-settings"/);
   assert.match(settings, /LIVE_PROVIDERS\.map\(\(option\) => <Row/);
-  assert.match(settings, /option === "gemini-live" \? \(language === "zh" \? "（默认）" : " \(default\)"\) : \(language === "zh" \? "（备选）" : " \(fallback\)"\)/);
+  assert.match(settings, /option === "gemini-live" \? t\("liveEngineDefault"\) : t\("liveEngineFallback"\)/);
   assert.match(settings, /void liveEngine\.choose\(option\)/);
 });
 

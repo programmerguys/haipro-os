@@ -144,13 +144,13 @@ test('the time: a live clock while it runs, the frozen total once it ends, in ta
   assert.equal(live.time, 'Running · 1m 24s');
   assert.ok(byId(live.tree, 'delegation-pulse'), 'a breathing dot');
   assert.equal(view(delegation(), {now: START + 85_000}).time, 'Running · 1m 25s', 'one second later it has ticked');
-  assert.equal(view(delegation(), {now: START + 24_000, language: 'zh'}).time, '运行中 · 24s');
+  assert.equal(view(delegation(), {now: START + 24_000, language: 'zh'}).time, '运行中 · 24秒');
   const style = [byId(live.tree, 'standalone-time').props.style].flat(3).filter(Boolean);
   assert.ok(style.some(s => s.fontVariant?.includes('tabular-nums')));
   const done = view(delegation({status: 'completed', durationMs: 138_000, updatedAtMs: START + 999_000}), {now: START + 5e6});
   assert.equal(done.time, 'Took 2m 18s');
   assert.ok(byId(done.tree, 'delegation-outcome-completed'));
-  assert.equal(view(delegation({status: 'completed', durationMs: 138_000}), {language: 'zh'}).time, '耗时 2m 18s');
+  assert.equal(view(delegation({status: 'completed', durationMs: 138_000}), {language: 'zh'}).time, '耗时 2分18秒');
   assert.equal(view(delegation({status: 'failed', startedAtMs: undefined, createdAtMs: START, updatedAtMs: START + 42_000})).time, 'Failed · 42s');
   assert.equal(statusLine(delegation({status: 'cancelled', finishedAtMs: START + 9000}), 0, 'en'), 'Stopped · 9s');
   assert.equal(statusLine(delegation({status: 'queued', startedAtMs: undefined}), START, 'en'), 'Queued', 'no start known yet: just the word');

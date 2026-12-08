@@ -68,7 +68,7 @@ export function TopTaskStrip({tasks, language, now: fixedNow, top, onOpen}: {
 }
 
 export function TaskCapsule({task, language, now, onPress}: {task: StripTask; language: Language; now: number; onPress: () => void}) {
-  const duration = shortDuration(stripDuration(task, now));
+  const duration = shortDuration(stripDuration(task, now), language);
   const where = task.device ? task.device.label : '';
   return <Pressable testID={`strip-task-${task.id}`} accessibilityRole="button"
     accessibilityLabel={[task.title, statusWord(task.status, language), where, duration].filter(Boolean).join(', ')} onPress={onPress}

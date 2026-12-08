@@ -69,8 +69,10 @@ import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import org.agentos.agent.home.R
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -171,13 +173,22 @@ fun BoxScope.TextComposer(
       (voice.target == VoiceTarget.Hold && voice.phase == VoicePhase.Finalizing)
   }
   val incomplete = voice.outcome is VoiceOutcome.Failed
+  val listeningText = stringResource(R.string.assistant_listening)
+  val recognisingText = stringResource(R.string.assistant_recognising)
+  val notRecognisedText = stringResource(R.string.assistant_not_recognised)
+  val askLabel = stringResource(R.string.assistant_ask_label)
+  val askPlaceholder = stringResource(R.string.assistant_ask_placeholder)
+  val recognisingA11y = stringResource(R.string.assistant_recognising_a11y)
+  val stopDictationDesc = stringResource(R.string.assistant_stop_dictation)
+  val sendDesc = stringResource(R.string.assistant_send)
+  val dictateDesc = stringResource(R.string.assistant_dictate)
   val tailStatus = when {
     tail == null -> null
-    incomplete -> if (tail.isBlank()) "Not recognised" else "Not recognised: $tail"
+    incomplete -> if (tail.isBlank()) notRecognisedText else stringResource(R.string.assistant_not_recognised_tail, tail)
     voice.phase == VoicePhase.Closed -> null
     tail.isNotBlank() -> tail
-    voice.phase == VoicePhase.Capturing || voice.phase == VoicePhase.Preparing -> "Listening…"
-    else -> "Recognising…"
+    voice.phase == VoicePhase.Capturing || voice.phase == VoicePhase.Preparing -> listeningText
+    else -> recognisingText
   }
   // Keep (or bring back) the keyboard across dictation start/stop, e.g. after the stop button.
   LaunchedEffect(dictating) { if (open) { runCatching { focus.requestFocus() }; keyboard?.show() } }
@@ -251,13 +262,13 @@ fun BoxScope.TextComposer(
               keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Send),
               keyboardActions = KeyboardActions(onSend = { if (!capturing) send() }),
               modifier = Modifier.fillMaxWidth().focusRequester(focus).graphicsLayer { alpha = if (capturing) 0f else 1f }
-                .semantics { contentDescription = "Ask Taku" },
+                .semantics { contentDescription = askLabel },
               decorationBox = { inner ->
-                if (value.text.isEmpty()) BasicText("Ask Taku to do anything...", style = TakuTheme.type.bodyLg.copy(color = colors.textPlaceholder), maxLines = 1)
+                if (value.text.isEmpty()) BasicText(askPlaceholder, style = TakuTheme.type.bodyLg.copy(color = colors.textPlaceholder), maxLines = 1)
                 inner()
               },
             )
-            if (capturing) DictationLine(tailStatus ?: "Listening…")
+            if (capturing) DictationLine(tailStatus ?: listeningText)
           }
           // Preparing, or recognising the tail: the draft stays visible, the state is separate.
           if (!capturing && tailStatus != null) DictationText(tailStatus)
@@ -268,13 +279,13 @@ fun BoxScope.TextComposer(
         if (capturing) DictationMeter(voice.levels)
         when {
           dictating && voice.phase != VoicePhase.Preparing && voice.phase != VoicePhase.Capturing ->
-            Box(Modifier.size(TakuSize.control).semantics { contentDescription = "Recognising" }, contentAlignment = Alignment.Center) { WorkingDots(ink = TakuTheme.colors.textPrimary) }
-          dictating -> RoundButton(colors.surfaceInverse, "Stop dictation", onClick = { session.stopDictation() }) {
+            Box(Modifier.size(TakuSize.control).semantics { contentDescription = recognisingA11y }, contentAlignment = Alignment.Center) { WorkingDots(ink = TakuTheme.colors.textPrimary) }
+          dictating -> RoundButton(colors.surfaceInverse, stopDictationDesc, onClick = { session.stopDictation() }) {
             Box(Modifier.size(12.dp).clip(RoundedCornerShape(TakuRadius.sm)).background(colors.iconOnInverse))
           }
           // Figma 1-3 send (node 1:3663): #1B1B1B arrow on Main/Brand (issue #32 C3).
-          canSend -> RoundButton(colors.accentSend, "Send", onClick = { send() }) { TakuIcon(TakuIcons.ArrowUp, 18.dp, tint = colors.icon) }
-          else -> RoundButton(null, "Dictate", onClick = { session.startDictation() }) { TakuIcon(TakuIcons.Mic, 18.dp, tint = colors.icon) }
+          canSend -> RoundButton(colors.accentSend, sendDesc, onClick = { send() }) { TakuIcon(TakuIcons.ArrowUp, 18.dp, tint = colors.icon) }
+          else -> RoundButton(null, dictateDesc, onClick = { session.startDictation() }) { TakuIcon(TakuIcons.Mic, 18.dp, tint = colors.icon) }
         }
         if (QuickDispatch.offersCall(quickDispatch, dictating)) CallButton(enabled = !calling, onClick = startCall)
       }
@@ -292,7 +303,7 @@ private fun RetainedVoice(result: RetainedVoiceResult, modifier: Modifier = Modi
     modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, bottom = 4.dp),
     verticalArrangement = Arrangement.spacedBy(TakuSpacing.xs),
   ) {
-    BasicText("The draft is full. Your words are kept:", style = TakuTheme.type.bodySm.copy(color = colors.textPlaceholder), maxLines = 2)
+    BasicText(stringResource(R.string.assistant_draft_full), style = TakuTheme.type.bodySm.copy(color = colors.textPlaceholder), maxLines = 2)
     SelectionContainer {
       BasicText(
         result.text,
@@ -365,7 +376,8 @@ private fun DictationMeter(levels: List<Float>) {
   val ink = TakuTheme.colors.surfaceInverse
   val shape = remember { floatArrayOf(8f, 13f, 6f, 8f, 11f, 4f) }
   val dots = 29
-  Canvas(Modifier.size(width = ((dots + shape.size) * 5 - 2).dp, height = 32.dp).semantics { contentDescription = "Listening" }) {
+  val listeningA11y = stringResource(R.string.assistant_listening_a11y)
+  Canvas(Modifier.size(width = ((dots + shape.size) * 5 - 2).dp, height = 32.dp).semantics { contentDescription = listeningA11y }) {
     val unit = 3.dp.toPx(); val pitch = 5.dp.toPx(); val cy = size.height / 2f
     for (i in 0 until dots) {
       drawRoundRect(ink, Offset(i * pitch, cy - unit / 2), androidx.compose.ui.geometry.Size(unit, unit), CornerRadius(unit / 2), alpha = 0.2f)

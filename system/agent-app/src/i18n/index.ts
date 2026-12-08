@@ -125,5 +125,9 @@ const chinese: Record<TextKey, string> = {
   departure: '出发', arrival: '到达', openMap: '在地图中打开',
 };
 export const languageFor = (locale?: string | null): Language => locale?.toLowerCase().startsWith('zh') ? 'zh' : 'en';
+export function languageFromLocales(locales?: readonly {languageTag?: string | null; languageCode?: string | null}[] | null): Language {
+  const first = locales?.[0];
+  return languageFor(first?.languageTag || first?.languageCode);
+}
 export const translate = (language: Language, key: TextKey): string => (language === 'zh' ? chinese : english)[key];
 export const textFor = (language: Language) => (key: TextKey): string => translate(language, key);

@@ -76,7 +76,7 @@ const en = {
 };
 
 const zh: typeof en = {
-  singleChat: 'Single Chat', personalAgent: '个人助理', bots: '我的 Bots', newBot: '新建 Bot',
+  singleChat: '主对话', personalAgent: '个人助理', bots: '我的 Bots', newBot: '新建 Bot',
   noBots: '还没有 Bot。每个 Bot 都有独立的记忆和专属对话，像跟朋友一对一聊天。',
   searchBots: '搜索 Bot', noMatchingBots: '没有匹配的 Bot',
   localOnly: '仅本机', running: '{count} 个运行中', botsOlder: '当前系统版本暂不支持云端 Bot，Bot 先保存在本机，更新 HaiPro 后同步。',
@@ -93,7 +93,7 @@ const zh: typeof en = {
   lookSparkle: '星芒', lookGlasses: '眼镜', lookAntenna: '天线', lookBeret: '贝雷帽',
   lookShades: '墨镜', lookHeadphones: '耳机', lookCap: '鸭舌帽', lookSprout: '嫩芽',
   tasksHere: '当前会话的任务', thisPhone: '本机',
-  allTasks: '全部任务', allTasksCount: '{open} 个进行中 · 共 {count} 个', noTasks: '这个会话还没有任务。', imported: '外部导入',
+  allTasks: '全部任务', allTasksCount: '{open} 个运行中 · 共 {count} 个', noTasks: '这个会话还没有任务。', imported: '外部导入',
   botSettings: 'Bot 配置', save: '保存', saving: '保存中…', saveFailed: '保存失败，请检查配置后重试。',
   sectionIdentity: '基本信息与外观', sectionEnvironment: '运行设备与目录', sectionPulse: '心跳与时间系统',
   sectionTriggers: '事件自动化唤醒', sectionTasks: '全部任务',
@@ -129,7 +129,7 @@ const zh: typeof en = {
   errTriggerKeywords: '关键词最多 20 个，每个不超过 60 字。',
   errTriggerCooldown: '冷却时间需为 0 到 86400 之间的整数秒。',
   errTriggerInstruction: '唤醒指令不能超过 1000 字。',
-  close: '关闭', prompt: 'PROMPT', steerLabel: '↳ 中途补充指令 · Steer', steerPending: '发送中', steerPlaceholder: '中途补充指令（Steer）…',
+  close: '关闭', prompt: '任务指令', steerLabel: '↳ 中途补充指令', steerPending: '发送中', steerPlaceholder: '中途补充指令…',
   send: '发送', stop: '停止', stopping: '正在停止…', showMore: '展开完整输出', showLess: '收起',
   statusRunning: '运行中', statusNeedsYou: '等你处理', statusDone: '已完成', statusFailed: '失败', statusStopped: '已停止',
   loadingRun: '正在读取执行记录…', runUnavailable: '暂时读不到这次执行的记录。', noBlocks: '还没有执行记录。',
