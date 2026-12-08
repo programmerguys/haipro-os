@@ -207,13 +207,17 @@ public final class AgentGatewayProtocolTest {
         JSONObject projectList = AgentGatewayProtocol.projectExchange(new JSONObject().put("op", "list"));
         check(projectList.getString("op").equals("haipro") && projectList.getString("action").equals("projects/list") && projectList.length() == 2);
         JSONObject projectCreate = AgentGatewayProtocol.projectExchange(new JSONObject(AgentGatewayProtocol.request("projects", new JSONObject().put("op", "create")
-                .put("name", "Renma").put("icon", "hammer").put("defaultNodeId", "mac-mini").put("defaultCwd", "/srv/work").put("defaultProvider", "claude")
+                .put("name", "Renma").put("icon", "hammer").put("defaultNodeId", "mac-mini").put("defaultCwd", "/srv/work")
+                .put("paths", new JSONArray().put("/srv/work").put("/srv/api")).put("defaultProvider", "claude")
                 .put("defaultModel", "claude-opus-5-5").put("systemPrompt", "iOS only").toString()).toString()));
         check(projectCreate.getString("action").equals("projects/create") && projectCreate.getString("name").equals("Renma")
+                && projectCreate.getJSONArray("paths").length() == 2
                 && projectCreate.getString("systemPrompt").equals("iOS only") && projectCreate.getString("op").equals("haipro"));
         JSONObject projectUpdate = AgentGatewayProtocol.request("projects", new JSONObject().put("op", "update").put("id", pid).put("archived", true)
-                .put("defaultCwd", JSONObject.NULL).put("name", "Renma iOS").toString());
-        check(projectUpdate.getBoolean("archived") && projectUpdate.isNull("defaultCwd"));
+                .put("defaultCwd", JSONObject.NULL).put("paths", JSONObject.NULL).put("name", "Renma iOS").toString());
+        check(projectUpdate.getBoolean("archived") && projectUpdate.isNull("defaultCwd") && projectUpdate.isNull("paths"));
+        rejectsWithCode("INVALID_paths", () -> AgentGatewayProtocol.request("projects", new JSONObject().put("op", "create").put("name", "A")
+                .put("paths", "/not-an-array").toString()));
         check(AgentGatewayProtocol.projectExchange(new JSONObject().put("op", "delete").put("id", pid)).getString("action").equals("projects/delete"));
         JSONObject projectTasks = AgentGatewayProtocol.projectExchange(new JSONObject(AgentGatewayProtocol.request("projects",
                 new JSONObject().put("op", "tasks").put("projectId", JSONObject.NULL).put("limit", 50).toString()).toString()));

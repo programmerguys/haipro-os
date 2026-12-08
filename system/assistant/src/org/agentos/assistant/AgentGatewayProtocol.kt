@@ -124,12 +124,12 @@ internal class AgentGatewayProtocol private constructor() {
         @JvmField val PROJECT_OPERATIONS: Set<String> = java.util.Set.of("list", "create", "update", "delete", "tasks")
         private val PROJECT_FIELDS: Map<String, Set<String>> = mapOf(
             "list" to setOf(),
-            "create" to setOf("name", "icon", "defaultNodeId", "defaultCwd", "defaultProvider", "defaultModel", "systemPrompt"),
-            "update" to setOf("id", "name", "icon", "defaultNodeId", "defaultCwd", "defaultProvider", "defaultModel", "systemPrompt", "archived"),
+            "create" to setOf("name", "icon", "defaultNodeId", "defaultCwd", "paths", "defaultProvider", "defaultModel", "systemPrompt"),
+            "update" to setOf("id", "name", "icon", "defaultNodeId", "defaultCwd", "paths", "defaultProvider", "defaultModel", "systemPrompt", "archived"),
             "delete" to setOf("id"),
             "tasks" to setOf("projectId", "limit"))
         /** Project fields `update` may clear with `null` (`tasks` takes `projectId: null` for Single Chat). */
-        private val PROJECT_NULLABLE: Set<String> = setOf("icon", "defaultNodeId", "defaultCwd", "defaultProvider", "defaultModel", "systemPrompt")
+        private val PROJECT_NULLABLE: Set<String> = setOf("icon", "defaultNodeId", "defaultCwd", "paths", "defaultProvider", "defaultModel", "systemPrompt")
         private val PROJECT_ID = Pattern.compile("proj_[0-9a-f]{16}")
 
         /**
@@ -160,6 +160,15 @@ internal class AgentGatewayProtocol private constructor() {
                         if (key == "projectId" && input.isNull(key)) continue
                         val id = value as? String ?: throw IOException("INVALID_PROJECT_ID")
                         if (!PROJECT_ID.matcher(id).matches()) throw IOException("INVALID_PROJECT_ID")
+                    }
+                    "paths" -> {
+                        if (input.isNull(key) && operation == "update") continue
+                        val list = value as? JSONArray ?: throw IOException("INVALID_paths")
+                        if (list.length() > 20) throw IOException("INVALID_paths")
+                        for (i in 0 until list.length()) {
+                            val item = list.opt(i) as? String ?: throw IOException("INVALID_paths")
+                            if (item.length > 1024) throw IOException("INVALID_paths")
+                        }
                     }
                     else -> {
                         if (input.isNull(key) && operation == "update" && key in PROJECT_NULLABLE) continue

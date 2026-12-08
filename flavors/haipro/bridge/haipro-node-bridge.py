@@ -1986,10 +1986,10 @@ class DelegateExecutor:
 
     def __init__(self, node_id, store, queue, runners, roots, log_dir, max_running=2, clock=time.time,
                  kill_grace=DELEGATE_KILL_GRACE, labels=(), t3=None, t3_client_impl=None, t3_poll=None, worktrees=None, health=None,
-                 t3_state_db=None):
+                 t3_state_db=None, strict_allowed_roots=False):
         if not runners and t3 is None:
             raise BridgeError("RUNNERS_REQUIRED")
-        if runners and not roots:
+        if strict_allowed_roots and runners and not roots:
             raise BridgeError("ALLOWED_ROOTS_REQUIRED")
         if queue is None:
             raise BridgeError("QUEUE_REQUIRED")
@@ -1998,6 +1998,7 @@ class DelegateExecutor:
         self.queue = queue
         self.runners = runners or {}
         self.roots = list(roots or [])
+        self.strict_allowed_roots = bool(strict_allowed_roots)
         self.log_dir = pathlib.Path(log_dir)
         self.max_running = max(1, int(max_running))
         self.clock = clock
@@ -2043,11 +2044,16 @@ class DelegateExecutor:
 
     # -- validation
 
+    def _default_cwd(self):
+        return self.roots[0] if self.roots else os.path.expanduser("~")
+
     def _cwd(self, requested):
         if not isinstance(requested, str) or not os.path.isabs(requested) or len(requested) > 1024 or "\x00" in requested:
             raise BridgeError("CWD_NOT_ALLOWED", 403)
-        cwd = os.path.realpath(requested)  # Symlinks cannot leave the allowlist.
-        if not any(cwd == root or cwd.startswith(root.rstrip(os.sep) + os.sep) for root in self.roots) or not os.path.isdir(cwd):
+        cwd = os.path.realpath(requested)
+        if not os.path.isdir(cwd):
+            raise BridgeError("CWD_NOT_ALLOWED", 403)
+        if self.strict_allowed_roots and not any(cwd == root or cwd.startswith(root.rstrip(os.sep) + os.sep) for root in self.roots):
             raise BridgeError("CWD_NOT_ALLOWED", 403)
         return cwd
 
@@ -2147,7 +2153,7 @@ class DelegateExecutor:
             raise BridgeError("DELEGATE_PROMPT_INVALID")
         if model and not runner["modelArgv"]:
             raise BridgeError("DELEGATE_MODEL_UNSUPPORTED")
-        cwd = self._cwd(task_input.get("cwd") or self.roots[0])
+        cwd = self._cwd(task_input.get("cwd") or self._default_cwd())
         timeout = task_input.get("timeoutSec", runner["defaultTimeoutSec"])
         if not isinstance(timeout, int) or isinstance(timeout, bool) or not MIN_DELEGATE_TIMEOUT <= timeout <= runner["maxTimeoutSec"]:
             raise BridgeError("DELEGATE_TIMEOUT_INVALID")
@@ -2547,7 +2553,8 @@ class DelegateExecutor:
         return self.view(self.store.get(task_id))
 
     def describe(self):
-        out = {"runners": sorted(self.runners), "allowedRoots": len(self.roots), "maxRunning": self.max_running,
+        out = {"runners": sorted(self.runners), "allowedRoots": len(self.roots), "strictAllowedRoots": self.strict_allowed_roots,
+               "maxRunning": self.max_running,
                "providers": sorted({r["provider"] for r in self.runners.values() if r["provider"]})}
         if self.t3 is not None:
             out["t3"] = {"transport": self.t3["transport"], "providers": sorted(self.t3["providerMap"]),
@@ -2704,7 +2711,7 @@ class DelegateExecutor:
         else:
             if any(k in task_input for k in ("repoPath", "baseRef", "branch")):
                 raise BridgeError("INPUT_INVALID")
-            cwd = self._cwd(task_input.get("cwd") or self.roots[0])
+            cwd = self._cwd(task_input.get("cwd") or self._default_cwd())
         timeout = task_input.get("timeoutSec", runner["defaultTimeoutSec"])
         if not isinstance(timeout, int) or isinstance(timeout, bool) or not MIN_DELEGATE_TIMEOUT <= timeout <= runner["maxTimeoutSec"]:
             raise BridgeError("DELEGATE_TIMEOUT_INVALID")
@@ -4135,7 +4142,10 @@ def build_parser():
     serve.add_argument("--max-running", type=int, default=2, help="template.run tasks allowed at once (default 2)")
     serve.add_argument("--labels", default="", help="comma-separated labels the phone shows for this node (for example always-on,gpu)")
     serve.add_argument("--allowed-roots", action="append", default=[],
-                       help="working-directory allowlist for delegate.start (repeat the flag or separate with '{}')".format(os.pathsep))
+                       help="optional default starting directories for delegate.start (repeat or separate with '{}'); "
+                            "only enforced as a hard allowlist when --strict-allowed-roots is also passed".format(os.pathsep))
+    serve.add_argument("--strict-allowed-roots", action="store_true", default=False,
+                       help="enforce --allowed-roots as a hard working-directory allowlist for delegate.start / delegate.adopt")
     serve.add_argument("--delegate-runners-file", help="owner's local JSON agent runner templates for delegate.start (keep it out of any repository)")
     serve.add_argument("--delegate-t3-file",
                        help="owner-only (0600) JSON of this Mac's T3 Server for delegate.start backend t3/auto (keep it out of any repository)")
@@ -4323,7 +4333,7 @@ def main(argv=None):
                                         runners, parse_roots(args.allowed_roots),
                                         os.path.join(args.state_dir, "delegate-logs"), args.delegate_max_running, labels=labels,
                                         t3=load_t3_config(args.delegate_t3_file), worktrees=worktrees,
-                                        t3_state_db=args.t3_state_db)
+                                        t3_state_db=args.t3_state_db, strict_allowed_roots=args.strict_allowed_roots)
         source_names = [n.strip() for n in args.session_sources.split(",") if n.strip()]
         if any(n not in SESSION_SOURCES for n in source_names) or len(set(source_names)) != len(source_names):
             raise BridgeError("SESSION_SOURCES_INVALID")

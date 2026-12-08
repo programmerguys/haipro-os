@@ -93,9 +93,11 @@ public final class HaiproProjectsTest {
                 && full.getString("defaultProvider").equals("claude") && full.getString("defaultModel").equals("claude-opus-5-5")
                 && full.getString("systemPrompt").equals("Work on the iOS app only.") && !full.getString("conversationId").equals(minimal.getString("conversationId")),
                 "create: every default kept (provider normalized), and a second, separate conversation");
-        Set<String> summaryKeys = Set.of("id", "name", "icon", "conversationId", "defaultNodeId", "defaultCwd", "defaultProvider", "defaultModel",
+        Set<String> summaryKeys = Set.of("id", "name", "icon", "conversationId", "defaultNodeId", "defaultCwd", "paths", "defaultProvider", "defaultModel",
                 "systemPrompt", "archived", "runningTaskCount", "latestSummary", "pulse", "triggers", "bufferedEventCount", "createdAtMs", "updatedAtMs");
         check(summaryKeys.containsAll(full.keySet()), "ProjectSummary carries only the contract's fields: " + full.keySet());
+        check(full.getJSONArray("paths").length() == 1 && full.getJSONArray("paths").getString(0).equals("/srv/work/renma"),
+                "create with defaultCwd only auto-populates paths[0]: " + full);
 
         // ---- The file: schema, version, owner-only, atomic (no leftover temp file).
         File file = new File(dir, "supervisors.json");
@@ -122,10 +124,34 @@ public final class HaiproProjectsTest {
         now[0] += 1000;
         JSONObject cleared = projects(control, "update", new JSONObject().put("id", full.getString("id")).put("name", "Renma iOS")
                 .put("defaultCwd", JSONObject.NULL).put("systemPrompt", "").put("defaultModel", "claude-sonnet-5-5")).getJSONObject("project");
-        check(cleared.getString("name").equals("Renma iOS") && !cleared.has("defaultCwd") && !cleared.has("systemPrompt")
+        check(cleared.getString("name").equals("Renma iOS") && !cleared.has("defaultCwd") && cleared.getJSONArray("paths").length() == 0
+                && !cleared.has("systemPrompt")
                 && cleared.getString("defaultModel").equals("claude-sonnet-5-5") && cleared.getString("defaultNodeId").equals("mac-mini")
                 && cleared.getLong("updatedAtMs") == now[0] && cleared.getLong("createdAtMs") == full.getLong("createdAtMs")
                 && cleared.getString("conversationId").equals(full.getString("conversationId")), "update: set, clear with null or \"\", keep the rest");
+
+        // ---- multi-path paths + defaultCwd backward compatibility.
+        rejects("PROJECT_PATHS_INVALID", () -> projects(control, "create", new JSONObject().put("name", "Bad").put("paths", "/not-an-array")));
+        rejects("PROJECT_PATHS_INVALID", () -> projects(control, "create", new JSONObject().put("name", "Bad").put("paths", new JSONArray().put("relative/dir"))));
+        JSONArray tooMany = new JSONArray();
+        for (int i = 0; i <= ProjectSupervisorStore.MAX_PATHS; i++) tooMany.put("/repo/" + i);
+        rejects("PROJECT_PATHS_INVALID", () -> projects(control, "create", new JSONObject().put("name", "TooMany").put("paths", tooMany)));
+        JSONObject multi = projects(control, "create", new JSONObject().put("name", "FullStack")
+                .put("paths", new JSONArray().put(" /srv/web ").put("/srv/api").put("/srv/web"))).getJSONObject("project");
+        check(multi.getString("defaultCwd").equals("/srv/web") && multi.getJSONArray("paths").length() == 2
+                && multi.getJSONArray("paths").getString(0).equals("/srv/web") && multi.getJSONArray("paths").getString(1).equals("/srv/api"),
+                "create with paths deduplicates and syncs defaultCwd to paths[0]: " + multi);
+        JSONObject updatedDefault = projects(control, "update", new JSONObject().put("id", multi.getString("id"))
+                .put("defaultCwd", "/srv/web-v2")).getJSONObject("project");
+        check(updatedDefault.getString("defaultCwd").equals("/srv/web-v2") && updatedDefault.getJSONArray("paths").length() == 2
+                && updatedDefault.getJSONArray("paths").getString(0).equals("/srv/web-v2")
+                && updatedDefault.getJSONArray("paths").getString(1).equals("/srv/api"),
+                "update defaultCwd alone updates paths[0] while keeping secondary paths: " + updatedDefault);
+        JSONObject emptyPaths = projects(control, "update", new JSONObject().put("id", multi.getString("id"))
+                .put("paths", new JSONArray())).getJSONObject("project");
+        check(!emptyPaths.has("defaultCwd") && emptyPaths.getJSONArray("paths").length() == 0,
+                "update paths=[] clears both paths and defaultCwd: " + emptyPaths);
+        projects(control, "delete", new JSONObject().put("id", multi.getString("id")));
         JSONObject archived = projects(control, "update", new JSONObject().put("id", cleared.getString("id")).put("archived", true)).getJSONObject("project");
         check(archived.getBoolean("archived"), "update: archived");
         listed = projects(control, "list", new JSONObject()).getJSONArray("projects");
@@ -384,21 +410,30 @@ public final class HaiproProjectsTest {
                 && !block.has("defaultProvider") && !block.has("defaultModel") && !block.has("systemPrompt"),
                 "a bare project: name and projectId only, unset bindings left out: " + block);
         String bareText = ProjectSupervisorStore.contextText(block);
-        check(bareText.contains("Project: TomorrowSee (projectId " + id + ")") && !bareText.contains("Repository directory") && !bareText.contains("Bound machine") && !bareText.contains("Project instructions"),
+        check(bareText.contains("Project: TomorrowSee (projectId " + id + ")") && !bareText.contains("Repository directory")
+                && !bareText.contains("Project paths") && !bareText.contains("Bound machine") && !bareText.contains("Project instructions"),
                 "the bare text block names the project and omits empty lines: " + bareText);
 
         // projects/update fills in the bindings later; the next turn's block has them.
         projects(control, "update", new JSONObject().put("id", id).put("defaultNodeId", "mac-mini")
-                .put("defaultCwd", "/Users/haipro/workspace/tomorrowsee-product").put("defaultProvider", "claude").put("defaultModel", "claude-opus-5-5")
+                .put("paths", new JSONArray().put("/Users/haipro/workspace/tomorrowsee-product").put("/Users/haipro/workspace/tomorrowsee-backend"))
+                .put("defaultProvider", "claude").put("defaultModel", "claude-opus-5-5")
                 .put("systemPrompt", "Ship the web app.\nNever touch production data."));
         block = control.projectContext(conversation);
         check(block.getString("defaultNodeId").equals("mac-mini") && block.getString("defaultCwd").equals("/Users/haipro/workspace/tomorrowsee-product")
+                && block.getJSONArray("paths").length() == 2
+                && block.getJSONArray("paths").getString(0).equals("/Users/haipro/workspace/tomorrowsee-product")
+                && block.getJSONArray("paths").getString(1).equals("/Users/haipro/workspace/tomorrowsee-backend")
+                && block.getString("note").contains("并非硬性沙箱限制")
                 && block.getString("defaultProvider").equals("claude") && block.getString("defaultModel").equals("claude-opus-5-5")
-                && block.getString("systemPrompt").equals("Ship the web app.\nNever touch production data."), "update backfills node, cwd, defaults and instructions: " + block);
+                && block.getString("systemPrompt").equals("Ship the web app.\nNever touch production data."), "update backfills node, paths, cwd, defaults and instructions: " + block);
         String text = ProjectSupervisorStore.contextText(block);
-        check(text.contains("Bound machine (defaultNodeId): mac-mini") && text.contains("Repository directory (defaultCwd): /Users/haipro/workspace/tomorrowsee-product")
+        check(text.contains("Bound machine (defaultNodeId): mac-mini")
+                && text.contains("/Users/haipro/workspace/tomorrowsee-product (defaultCwd)")
+                && text.contains("/Users/haipro/workspace/tomorrowsee-backend")
+                && text.contains("并非硬性沙箱限制")
                 && text.contains("Project instructions:\nShip the web app.\nNever touch production data.") && text.contains("projectId"),
-                "the text block lists the bindings and instructions: " + text);
+                "the text block lists all paths, guidance note, bindings and instructions: " + text);
 
         // Single Chat, unknown conversations, malformed IDs and archived projects: nothing.
         check(control.projectContext(MAIN) == null, "Single Chat never carries a project identity");

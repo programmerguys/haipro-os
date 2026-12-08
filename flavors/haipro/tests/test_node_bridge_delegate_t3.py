@@ -413,7 +413,7 @@ class CliFallbackTests(Base):
         cases = [({"provider": "mistral"}, "DELEGATE_PROVIDER_INVALID"), ({"effort": "ultra"}, "DELEGATE_EFFORT_INVALID"),
                  ({"backend": "ssh"}, "DELEGATE_BACKEND_INVALID"), ({"model": "--dangerously-skip-permissions"}, "DELEGATE_MODEL_INVALID"),
                  ({"model": "a b"}, "DELEGATE_MODEL_INVALID"), ({"title": "-rf"}, "DELEGATE_TITLE_INVALID"),
-                 ({"shell": "sh -c"}, "INPUT_INVALID"), ({"cwd": "/etc"}, "CWD_NOT_ALLOWED")]
+                 ({"shell": "sh -c"}, "INPUT_INVALID"), ({"cwd": str(self.work / "missing")}, "CWD_NOT_ALLOWED")]
         for extra, code in cases:
             task = dict({"title": "ok", "prompt": "go", "provider": "claude"}, **extra)
             with self.assertRaises(bridge.BridgeError, msg=str(extra)) as refused:
@@ -485,9 +485,11 @@ class ConfigTests(Base):
         executor, _, _ = self.make(t3=self.jsonrpc_config(server), roots=False)
         old = executor.status({"taskId": "dg_00000000000000000000b001"})
         self.assertEqual((old["backend"], old["provider"], old["remoteThreadId"]), ("cli", "", ""))
-        with self.assertRaises(bridge.BridgeError) as no_roots:
-            executor.start({"title": "x", "prompt": "go", "provider": "claude", "cwd": str(self.work)})
-        self.assertEqual(no_roots.exception.code, "CWD_NOT_ALLOWED")
+        started = executor.start({"title": "x", "prompt": "go", "provider": "claude", "cwd": str(self.work)})
+        self.assertEqual(started["cwd"], str(self.work))
+        with self.assertRaises(bridge.BridgeError) as bad_dir:
+            executor.start({"title": "x", "prompt": "go", "provider": "claude", "cwd": str(self.work / "missing")})
+        self.assertEqual(bad_dir.exception.code, "CWD_NOT_ALLOWED")
         with self.assertRaises(bridge.BridgeError) as no_cli:
             executor.start({"title": "x", "prompt": "go", "backend": "cli"})
         self.assertEqual(no_cli.exception.code, "RUNNER_NOT_ALLOWED")
