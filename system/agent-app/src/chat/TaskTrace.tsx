@@ -1,13 +1,13 @@
 /**
  * Inspired by pingdotgg/t3code (MIT License): its work log and the "Worked for …" fold above a finished answer.
  *
- * A Task reply's process trace. While the turn runs, every step shows as it happens: the reasoning heading, each
+ * A reply's process trace. While the turn runs, every step shows as it happens: the reasoning heading, each
  * command ("Running git"), edit ("Edited src/app.ts"), search, sub-agent or phone tool, with a breathing dot on
  * the step at work and a live stopwatch. The moment the turn ends the steps fold into one quiet line above the
  * answer ("已执行 8 步操作 · 24秒 ▸"), which opens again on a tap. A step with output (a command's, an edit's paths,
  * the full reasoning) opens on its own tap.
  *
- * Only Task conversations draw this; TAKU's single chat keeps its own reply exactly as it was.
+ * Every assistant reply draws this: TAKU's single chat, a Task and a project's conversation alike.
  */
 import React, {memo, useEffect, useMemo, useState} from 'react';
 import {Pressable, StyleSheet, Text, View} from 'react-native';

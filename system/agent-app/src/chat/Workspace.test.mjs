@@ -422,7 +422,7 @@ test('the scrim and the Close button both put the sheet away', () => {
   assert.equal(closed.length, 2);
 });
 
-test('the chat screen mounts the strip above the hash-locked conversation and the original sidebar with Projects in the Tasks\' place', () => {
+test('the chat screen mounts the strip above the conversation and the original sidebar with Projects in the Tasks\' place', () => {
   const source = readFileSync(new URL('../components/AgentChatScreen.tsx', import.meta.url), 'utf8');
   assert.match(source, /<ChatSidebar\b/);
   assert.doesNotMatch(source, /WorkspaceSidebar/);

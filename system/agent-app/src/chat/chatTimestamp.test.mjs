@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {
   formatClock, formatSeparator, isRevealGesture, revealOffset, rowTimes, timeSeparators,
@@ -111,7 +110,7 @@ test('the slide starts only on a clear leftward move, follows the finger, then r
   assert.equal(revealOffset(-TIME_REVEAL_WIDTH - 100), -(TIME_REVEAL_WIDTH + 20));
 });
 
-test('the chat list draws the time lines around its rows, and Message, MessageBody and WorkStatus stay byte-for-byte', () => {
+test('the chat list draws the time lines around its rows, and the row renderers stay free of them', () => {
   const source = readFileSync(new URL('../components/AgentChatScreen.tsx', import.meta.url), 'utf8');
   const render = source.slice(source.indexOf('renderItem={({item: block, index}) => {'), source.indexOf('ListFooterComponent='));
   assert.match(render, /<TimeRevealRow atMs=\{rowTiming\.times\.get\(block\.id\)\}/);
@@ -119,13 +118,11 @@ test('the chat list draws the time lines around its rows, and Message, MessageBo
   assert.match(source, /<View style=\{styles\.flex\} \{\.\.\.timeReveal\.panHandlers\}>\s*<FlatList/);
   const pick = name => {
     const start = source.indexOf(`\nfunction ${name}(`);
+    assert.ok(start >= 0, name);
     return source.slice(start + 1, source.indexOf('\n}\n', start) + 2);
   };
-  const hash = text => createHash('sha256').update(text).digest('hex');
-  assert.equal(hash(pick('Message')), '51890b7df67d8408ba3cdd4b1c996b88e5c3334cc22f1bc318411ad0f9561236');
-  assert.equal(hash(pick('MessageBody')), 'a77bf12c0b8b115b57028cfa6f8aa8f774b6019a00cc3b2e34dc722069951f01');
-  assert.equal(hash(pick('WorkStatus')), '2c0b06c0b3c61567d76e8acbcf245d32325d57e243a3688dff7ea2c611705d7e');
-  for (const name of ['Message', 'MessageBody', 'WorkStatus']) assert.doesNotMatch(pick(name), /TimeReveal|MessageTimeSeparator/);
+  // The time lines wrap the rows from outside; the shared renderers never draw them themselves.
+  for (const name of ['UserMessage', 'ReplyMessage', 'MessageBody', 'WorkStatus']) assert.doesNotMatch(pick(name), /TimeReveal|MessageTimeSeparator/);
 });
 
 test('the separator is quiet: 11 dp, tabular digits, the placeholder tone, no box or rule', () => {

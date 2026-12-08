@@ -5,8 +5,7 @@
  *
  * A Task's process trace, as plain data: the steps of one reply (MessageBlock) in the order they happened, the
  * live label of each, the fold's summary line, and the fold rule itself (open while the turn runs, folded when it
- * ends, the user's own choice in between). Only Task conversations draw it; TAKU's single chat keeps its one-line
- * work status. Free of React and native imports, so it runs in plain Node tests.
+ * ends, the user's own choice in between). Every conversation draws it, TAKU's single chat and Tasks alike. Free of React and native imports, so it runs in plain Node tests.
  */
 import {activityName, type Activity, type ItemStatus, type MessageBlock} from './session.ts';
 import {fill, type TaskTraceText} from '../i18n/taskTrace.ts';
@@ -169,7 +168,7 @@ export function foldSummary(block: Pick<TraceBlock, 'status'>, counts: TraceCoun
   return duration ? fill(t.worked, {duration, steps}) : fill(t.workedPlain, {steps});
 }
 
-/** Whether a reply has a trace at all: a Task reply with any step. */
+/** Whether a reply has a trace at all: an assistant reply with any step. */
 export const hasTrace = (block: TraceBlock): boolean => block.role === 'assistant' && traceCounts(block).steps > 0;
 
 /**
@@ -215,9 +214,9 @@ export class TurnClock {
 export const turnClock = new TurnClock();
 
 /**
- * Which way a reply is drawn. TAKU's single chat (the main conversation) keeps its message exactly as before;
- * only a Task's assistant replies get the trace.
+ * Which way a row is drawn. Every assistant reply gets the trace, in TAKU's single chat exactly as in a Task or a
+ * project's conversation; the owner's own rows stay bubbles.
  */
-export type TurnPresentation = 'message' | 'taskTurn';
-export const turnPresentation = (isMainChat: boolean, block: Pick<MessageBlock, 'role'>): TurnPresentation =>
-  !isMainChat && block.role === 'assistant' ? 'taskTurn' : 'message';
+export type TurnPresentation = 'user' | 'reply';
+export const turnPresentation = (block: Pick<MessageBlock, 'role'>): TurnPresentation =>
+  block.role === 'assistant' ? 'reply' : 'user';
