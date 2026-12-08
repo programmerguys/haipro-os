@@ -26,7 +26,7 @@ export const homeColors = {
    * badge is cut from the face by a Content/800 ring, Main/Foreground while working and Main/Brand
    * for a new message.
    */
-  botFace: '#F1F1F3', botInk: '#1B1B1B', botRing: content(0.8), brand: '#FF5A1F',
+  botFace: '#F1F1F3', botBorder: content(0.14), botInk: '#1B1B1B', botRing: content(0.8), brand: '#FF5A1F',
   /** Floating chrome (title-row buttons, composer menus); the light chat keeps its white glass. */
   glass: surface(0.8),
   /** Chat Polish 2-x / 3-x: current row, dialog scrim, field inset, primary pill and destructive text. */

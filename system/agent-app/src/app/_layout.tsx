@@ -20,5 +20,5 @@ export default function AgentLayout() {
     });
     return () => subscription.remove();
   }, [pathname, router]);
-  return <SafeAreaProvider><StatusBar style="dark"/><Stack screenOptions={{headerShown: false}}/></SafeAreaProvider>;
+  return <SafeAreaProvider><StatusBar style="dark"/><Stack screenOptions={{headerShown: false, animation: 'none', contentStyle: {backgroundColor: 'transparent'}}}/></SafeAreaProvider>;
 }
