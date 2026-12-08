@@ -180,11 +180,6 @@ public final class HaiproSessionsTest {
             cancelled += n;
             return n;
         }
-        public int pendingSends(String id) throws Exception {
-            int n = 0;
-            for (JSONObject task : queued) if (task.getString("sessionId").equals(id) && !task.getBoolean("started")) n++;
-            return n;
-        }
         /** The broker ran every queued task. */
         void drain() throws Exception { for (JSONObject task : queued) task.put("started", true); }
     }
@@ -583,8 +578,6 @@ public final class HaiproSessionsTest {
         rejects("SESSIONS_CONTROL_UNAVAILABLE", () -> call(control, "sessions/send", new JSONObject().put("sessionId", A).put("text", "hi")));
         FakeRuntime runtime = new FakeRuntime(root);
         directory.actuator = runtime;
-        AtomicLong now = new AtomicLong(1_000_000L);
-        directory.clock = now::get;
         String main = B;
         directory.mainThread = () -> main;
 
@@ -634,21 +627,17 @@ public final class HaiproSessionsTest {
         rejects("SESSIONS_SCOPE_INVALID", () -> call(control, "sessions/send", new JSONObject().put("scope", "all").put("sessionId", A).put("text", "hi")));
         rejects("UNSUPPORTED_PARAMETER", () -> call(control, "sessions/send", new JSONObject().put("sessionId", A).put("text", "hi").put("permissionMode", "full")));
 
-        // Backlog: well past the old cap of 3, a batch of messages may wait in one conversation; only the memory guard refuses.
-        check(SessionDirectory.MAX_PENDING_SENDS >= 50, "the backlog is a memory guard, not a low slot count");
-        for (int i = 2; i <= SessionDirectory.MAX_PENDING_SENDS; i++)
-            call(control, "sessions/send", new JSONObject().put("sessionId", A).put("text", "batch " + i));
-        rejects("SESSIONS_SEND_BACKLOG", () -> call(control, "sessions/send", new JSONObject().put("sessionId", A).put("text", "one past the guard")));
-        // Rolling budget per conversation: two conversations bouncing messages run out of budget.
+        // No backlog cap and no rolling rate limit: any number of messages may wait in one conversation, and Bots fan out freely.
+        int backlog = 500;
+        for (int i = 2; i <= backlog; i++)
+            check(call(control, "sessions/send", new JSONObject().put("sessionId", A).put("text", "batch " + i)).getBoolean("queued"), "Backlog send " + i + " queues");
+        long waitingInA = runtime.queued.stream().filter(task -> task.getString("sessionId").equals(A) && !task.getBoolean("started")).count();
+        check(waitingInA == backlog, "Hundreds of messages wait in one conversation, none refused: " + waitingInA);
         runtime.drain();
-        for (int i = 0; i < SessionDirectory.MAX_SENDS_PER_TARGET - SessionDirectory.MAX_PENDING_SENDS; i++) {
-            call(control, "sessions/send", new JSONObject().put("sessionId", A).put("text", "ping " + i));
-            runtime.drain();
-        }
-        rejects("SESSIONS_SEND_RATE_LIMITED", () -> call(control, "sessions/send", new JSONObject().put("sessionId", A).put("text", "one too many")));
-        now.addAndGet(SessionDirectory.SEND_WINDOW_MS + 1);
-        check(call(control, "sessions/send", new JSONObject().put("sessionId", A).put("text", "after the window")).getBoolean("queued"),
-                "The budget rolls over");
+        for (int i = 0; i < 1_000; i++) call(control, "sessions/send", new JSONObject().put("sessionId", A).put("text", "fan-out " + i));
+        runtime.drain();
+        check(call(control, "sessions/send", new JSONObject().put("sessionId", A).put("text", "still free")).getBoolean("queued"),
+                "A thousand sends within minutes are never rate limited");
 
         // stop: interrupts the running turn and cancels what still waits; idle is not an error; the main chat never stops itself.
         runtime.active.put(A, "turn-a2");
@@ -700,7 +689,6 @@ public final class HaiproSessionsTest {
     }
 
     static void remoteWrites(HaiproControl control, SessionDirectory directory, FakeMac mini, FakeMac air) throws Exception {
-        directory.clock = clock::get;
         int before = mini.requests.size();
         JSONObject sent = call(control, "sessions/send", new JSONObject().put("scope", "remote").put("nodeId", "mac-mini").put("provider", "codex")
                 .put("sessionId", "019a-mini-1").put("text", "Run the tests again and report"));
@@ -717,27 +705,27 @@ public final class HaiproSessionsTest {
                 .put("provider", "claude").put("sessionId", "sess_air_1").put("text", "hi")));
         rejects("SESSIONS_NODE_NOT_ENABLED", () -> call(control, "sessions/stop", new JSONObject().put("scope", "remote").put("nodeId", "macbook-air")
                 .put("provider", "claude").put("sessionId", "sess_air_1")));
-        for (int i = 0; i <= SessionDirectory.MAX_SENDS_PER_TARGET; i++)
-            rejects("REMOTE_CALL_REJECTED:SESSION_NOT_FOUND", () -> call(control, "sessions/send", new JSONObject().put("scope", "remote")
-                    .put("provider", "codex").put("sessionId", "missing").put("text", "hi")));  // A failed send gives its budget back.
+        rejects("REMOTE_CALL_REJECTED:SESSION_NOT_FOUND", () -> call(control, "sessions/send", new JSONObject().put("scope", "remote")
+                .put("provider", "codex").put("sessionId", "missing").put("text", "hi")));
         rejects("SESSIONS_PROVIDER_INVALID", () -> call(control, "sessions/send", new JSONObject().put("scope", "remote").put("sessionId", "019a-mini-1").put("text", "hi")));
         rejects("SESSIONS_PROVIDER_INVALID", () -> call(control, "sessions/stop", new JSONObject().put("scope", "remote").put("provider", "phone").put("sessionId", "x1")));
         rejects("SESSIONS_ID_INVALID", () -> call(control, "sessions/send", new JSONObject().put("scope", "remote").put("provider", "codex").put("sessionId", "-rf").put("text", "hi")));
         rejects("UNSUPPORTED_PARAMETER", () -> call(control, "sessions/send", new JSONObject().put("scope", "remote").put("provider", "codex")
                 .put("sessionId", "019a-mini-1").put("text", "hi").put("model", "x")));
         for (JSONObject sentRequest : air.requests) check(!sentRequest.getString("task").equals("sessions.send"), "Nothing was sent to a Mac that did not enable it");
-        for (int i = 0; i < SessionDirectory.MAX_SENDS_PER_TARGET - 1; i++)
-            call(control, "sessions/send", new JSONObject().put("scope", "remote").put("provider", "codex").put("sessionId", "019a-mini-1").put("text", "again " + i));
-        rejects("SESSIONS_SEND_RATE_LIMITED", () -> call(control, "sessions/send", new JSONObject().put("scope", "remote").put("provider", "codex")
-                .put("sessionId", "019a-mini-1").put("text", "loop")));
+        for (int i = 0; i < 300; i++)
+            check(call(control, "sessions/send", new JSONObject().put("scope", "remote").put("provider", "codex").put("sessionId", "019a-mini-1")
+                    .put("text", "again " + i)).getBoolean("sent"), "Remote sends are never rate limited: " + i);
     }
 
     static void harness() throws Exception {
         String skill = Files.readString(java.nio.file.Path.of("system/assistant/assets/skills/haipro-personal-workflow/SKILL.md"));
         for (String needle : new String[]{"sessions/list", "sessions/read", "beforeSeq", "maxCharsPerMessage", "scope", "nodeId",
                 "sessions/create", "sessions/send", "sessions/stop", "sessions/rename", "sessions/archive", "sessions/unarchive", "sessions/delete",
-                "SESSIONS_MAIN_THREAD_PROTECTED", "SESSIONS_SELF_SEND", "SESSIONS_SEND_RATE_LIMITED", "sessions.send", "sessions.stop"})
+                "SESSIONS_MAIN_THREAD_PROTECTED", "SESSIONS_SELF_SEND", "SESSIONS_SELF_STOP", "SESSIONS_ARCHIVED", "sessions.send", "sessions.stop"})
             check(skill.contains(needle), "Built-in skill documents " + needle);
+        for (String gone : new String[]{"SESSIONS_SEND_RATE_LIMITED", "SESSIONS_SEND_BACKLOG"})
+            check(!skill.contains(gone), "The built-in skill no longer documents the removed cap " + gone);
         check(!skill.contains("Strictly read-only") && !skill.contains("Never send a message to"), "The old read-only restriction is gone");
         java.util.regex.Matcher description = java.util.regex.Pattern.compile("(?m)^description: (.*)$").matcher(skill);
         check(description.find() && description.group(1).contains("sessions/list") && description.group(1).contains("sessions/read")

@@ -174,7 +174,6 @@ internal class AgentGatewayProtocol private constructor() {
                     "paths" -> {
                         if (input.isNull(key) && operation == "update") continue
                         val list = value as? JSONArray ?: throw IOException("INVALID_paths")
-                        if (list.length() > 20) throw IOException("INVALID_paths")
                         for (i in 0 until list.length()) {
                             val item = list.opt(i) as? String ?: throw IOException("INVALID_paths")
                             if (item.length > 1024) throw IOException("INVALID_paths")
@@ -207,7 +206,6 @@ internal class AgentGatewayProtocol private constructor() {
                     "triggers" -> {
                         if (input.isNull(key)) continue
                         val list = value as? JSONArray ?: throw IOException("INVALID_triggers")
-                        if (list.length() > 20) throw IOException("INVALID_triggers")
                         for (i in 0 until list.length()) {
                             val item = list.opt(i) as? JSONObject ?: throw IOException("INVALID_triggers")
                             val itemKeys = item.keys()
@@ -243,7 +241,6 @@ internal class AgentGatewayProtocol private constructor() {
                             }
                             if (item.has("keywords") && !item.isNull("keywords")) {
                                 val keywords = item.opt("keywords") as? JSONArray ?: throw IOException("INVALID_triggers")
-                                if (keywords.length() > 20) throw IOException("INVALID_triggers")
                                 for (k in 0 until keywords.length()) {
                                     val word = keywords.opt(k) as? String ?: throw IOException("INVALID_triggers")
                                     if (word.length > 60) throw IOException("INVALID_triggers")

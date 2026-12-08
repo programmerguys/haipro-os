@@ -49,7 +49,7 @@ import org.json.JSONObject;
  *
  * <p><b>Event triggers ({@code triggers})</b>: what wakes a Bot besides its heartbeat, Renma-style: a Lark or WeChat message,
  * any app's notification, a GitHub PR/CI event, a webhook, a calendar reminder, a delegated result or a custom event.
- * Every project carries {@code triggers: BotTrigger[]} (empty by default, at most {@link #MAX_TRIGGERS}); {@code create} and
+ * Every project carries {@code triggers: BotTrigger[]} (empty by default, no count cap); {@code create} and
  * {@code update} take the whole list ({@code null} or {@code []} clears it). A {@code BotTrigger} is {@code {id, enabled
  * (true), source, appPackage?, keywords?, senderFilter?, cooldownSeconds (60), respectQuietHours (true), instruction?}}
  * (see {@link #trigger}). {@link BotEventTriggerRouter} matches events against them and keeps its bookkeeping (the
@@ -72,7 +72,7 @@ final class ProjectSupervisorStore {
     static final String ID_PATTERN = "proj_[0-9a-f]{16}", ICON_PATTERN = "[a-z0-9][a-z0-9_.-]{0,39}",
             NODE_PATTERN = "[a-z0-9][a-z0-9_-]{0,31}", CONVERSATION_PATTERN = "[a-f0-9-]{36}";
     static final String DEFAULT_ICON = "folder";
-    static final int MAX_PROJECTS = 200, MAX_NAME = 60, MAX_CWD = 1024, MAX_PATHS = 20, MAX_SYSTEM_PROMPT = 4000, MAX_SUMMARY = 1000;
+    static final int MAX_NAME = 60, MAX_CWD = 1024, MAX_SYSTEM_PROMPT = 4000, MAX_SUMMARY = 1000;
     static final int DEFAULT_TASKS = 30, MAX_TASKS = 100;
     static final Set<String> TASK_KINDS = Set.of("local_task", "remote_delegate", "imported");
     static final Set<String> TASK_STATES = Set.of("running", "queued", "completed", "failed", "cancelled");
@@ -87,7 +87,7 @@ final class ProjectSupervisorStore {
     static final Set<String> TRIGGER_FIELDS = Set.of("id", "enabled", "source", "appPackage", "keywords", "senderFilter", "cooldownSeconds",
             "respectQuietHours", "instruction");
     static final String TRIGGER_ID_PATTERN = "[A-Za-z0-9][A-Za-z0-9_.-]{0,39}", PACKAGE_PATTERN = "[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+";
-    static final int MAX_TRIGGERS = 50, MAX_KEYWORDS = 20, MAX_KEYWORD = 60, MAX_SENDER_FILTER = 120, MAX_INSTRUCTION = 1000,
+    static final int MAX_KEYWORD = 60, MAX_SENDER_FILTER = 120, MAX_INSTRUCTION = 1000,
             MAX_PACKAGE = 128, DEFAULT_COOLDOWN_SECONDS = 60, MAX_COOLDOWN_SECONDS = 86_400;
     /** Optional project fields: absent in a summary until set; {@code null} in an update clears one. */
     static final List<String> OPTIONAL = List.of("defaultNodeId", "defaultCwd", "defaultProvider", "defaultModel", "systemPrompt");
@@ -382,7 +382,6 @@ final class ProjectSupervisorStore {
             parsedPaths = cwd.isEmpty() ? new JSONArray() : new JSONArray().put(cwd);
         }
         JSONArray triggers = spec.has("triggers") ? triggers(spec.opt("triggers")) : new JSONArray();
-        synchronized (this) { if (state.getJSONObject("projects").length() >= MAX_PROJECTS) throw new IllegalStateException("PROJECT_LIMIT_REACHED"); }
         String conversationId = openConversation(name);
         byte[] nonce = new byte[8];
         random.nextBytes(nonce);
@@ -390,7 +389,6 @@ final class ProjectSupervisorStore {
         long now = clock.getAsLong();
         JSONObject created = change(next -> {
             JSONObject projects = next.getJSONObject("projects");
-            if (projects.length() >= MAX_PROJECTS) throw new IllegalStateException("PROJECT_LIMIT_REACHED");
             JSONObject row = new JSONObject().put("id", id).put("name", name).put("icon", icon).put("conversationId", conversationId)
                     .put("archived", false).put("pinned", false).put("pinnedAtMs", 0L).put("createdAtMs", now).put("updatedAtMs", now);
             for (String key : OPTIONAL) if (defaults.has(key)) row.put(key, defaults.getString(key));
@@ -476,7 +474,7 @@ final class ProjectSupervisorStore {
                 Set<String> merged = new LinkedHashSet<>();
                 merged.add(primary);
                 JSONArray existing = pathsOf(row);
-                for (int i = 1; i < existing.length() && merged.size() < MAX_PATHS; i++) {
+                for (int i = 1; i < existing.length(); i++) {
                     String extra = existing.optString(i).trim();
                     if (!extra.isEmpty()) merged.add(extra);
                 }
@@ -772,7 +770,7 @@ final class ProjectSupervisorStore {
         Set<String> cleanedPaths = new LinkedHashSet<>();
         JSONArray rawPaths = row.optJSONArray("paths");
         if (rawPaths != null) {
-            for (int i = 0; i < rawPaths.length() && cleanedPaths.size() < MAX_PATHS; i++) {
+            for (int i = 0; i < rawPaths.length(); i++) {
                 String p = clean(rawPaths.optString(i), MAX_CWD, false);
                 if (!p.isEmpty()) cleanedPaths.add(p);
             }
@@ -871,10 +869,10 @@ final class ProjectSupervisorStore {
         return out;
     }
 
-    /** The whole {@code triggers} list: at most {@link #MAX_TRIGGERS}, unique IDs ({@code null} clears it). */
+    /** The whole {@code triggers} list: any number, unique IDs ({@code null} clears it). */
     JSONArray triggers(Object raw) throws Exception {
         if (raw == null || JSONObject.NULL.equals(raw)) return new JSONArray();
-        if (!(raw instanceof JSONArray list) || list.length() > MAX_TRIGGERS) throw new IllegalArgumentException("PROJECT_TRIGGER_INVALID");
+        if (!(raw instanceof JSONArray list)) throw new IllegalArgumentException("PROJECT_TRIGGER_INVALID");
         JSONArray out = new JSONArray();
         Set<String> ids = new LinkedHashSet<>();
         for (int i = 0; i < list.length(); i++) {
@@ -911,7 +909,7 @@ final class ProjectSupervisorStore {
             out.put("appPackage", pkg);
         }
         if (spec.has("keywords") && !spec.isNull("keywords")) {
-            if (!(spec.opt("keywords") instanceof JSONArray list) || list.length() > MAX_KEYWORDS) throw new IllegalArgumentException("PROJECT_TRIGGER_INVALID:keywords");
+            if (!(spec.opt("keywords") instanceof JSONArray list)) throw new IllegalArgumentException("PROJECT_TRIGGER_INVALID:keywords");
             Set<String> words = new LinkedHashSet<>();
             for (int i = 0; i < list.length(); i++) {
                 if (!(list.opt(i) instanceof String word)) throw new IllegalArgumentException("PROJECT_TRIGGER_INVALID:keywords");
@@ -956,10 +954,10 @@ final class ProjectSupervisorStore {
         return value;
     }
 
-    /** The whole {@code paths} list: 0–{@link #MAX_PATHS} deduplicated absolute paths ({@code null} or {@code []} clears it). */
+    /** The whole {@code paths} list: any number of deduplicated absolute paths ({@code null} or {@code []} clears it). */
     static JSONArray paths(Object raw) {
         if (raw == null || JSONObject.NULL.equals(raw)) return new JSONArray();
-        if (!(raw instanceof JSONArray list) || list.length() > MAX_PATHS) throw new IllegalArgumentException("PROJECT_PATHS_INVALID");
+        if (!(raw instanceof JSONArray list)) throw new IllegalArgumentException("PROJECT_PATHS_INVALID");
         Set<String> seen = new LinkedHashSet<>();
         for (int i = 0; i < list.length(); i++) {
             if (!(list.opt(i) instanceof String text)) throw new IllegalArgumentException("PROJECT_PATHS_INVALID");

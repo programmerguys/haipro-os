@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  isValidAbsolutePath, localProject, MAX_PATHS, parseBotPulse, parseBotTriggers, parseKeywordsInput, parseLocalProjects,
+  isValidAbsolutePath, localProject, parseBotPulse, parseBotTriggers, parseKeywordsInput, parseLocalProjects,
   parseProject, parseProjectAnswer, parseProjectList, parseProjectPaths, parseProjectTasks, projectFields,
   projectsUnsupported, projectToUpdateDraft, projectUpdateDirty, projectUpdatePayload, RECENT_MS, shortDuration,
   stripDuration, stripTasks, validateProjectUpdate,
@@ -237,7 +237,7 @@ test('ProjectsStore.update sends projects/update and refreshes local list', asyn
 });
 
 test('multi-path paths: parses server paths, falls back to [defaultCwd] on old servers, saves and clears cleanly', async () => {
-  // Server returns explicit paths array (deduped, capped at MAX_PATHS) and derives defaultCwd from paths[0].
+  // Server returns explicit paths array (deduped, any number) and derives defaultCwd from paths[0].
   const withPaths = parseProject(row('mp1', {
     paths: [' /Users/haipro/web ', '/Users/haipro/api', '/Users/haipro/web', '', 42],
   }));
@@ -254,18 +254,18 @@ test('multi-path paths: parses server paths, falls back to [defaultCwd] on old s
   assert.deepEqual(empty?.paths, []);
   assert.equal(empty?.defaultCwd, undefined);
 
-  // Cap at MAX_PATHS (20).
-  const many = Array.from({length: MAX_PATHS + 5}, (_, i) => `/Users/haipro/repo-${i}`);
-  assert.equal(parseProjectPaths(many).length, MAX_PATHS);
+  // No cap on how many paths a Bot has.
+  const many = Array.from({length: 120}, (_, i) => `/Users/haipro/repo-${i}`);
+  assert.equal(parseProjectPaths(many).length, 120);
   assert.equal(isValidAbsolutePath('/Users/haipro/app'), true);
   assert.equal(isValidAbsolutePath('relative/app'), false);
 
-  // Validation enforces absolute path on every entry and MAX_PATHS limit.
+  // Validation enforces an absolute path on every entry, never a count.
   const base = projectToUpdateDraft(withPaths);
   assert.deepEqual(base.paths, ['/Users/haipro/web', '/Users/haipro/api']);
   assert.equal(base.defaultCwd, '/Users/haipro/web');
   assert.equal(validateProjectUpdate({...base, paths: ['/Users/haipro/web', 'bad/path']}), 'cwd');
-  assert.equal(validateProjectUpdate({...base, paths: many}), 'pathsLimit');
+  assert.equal(validateProjectUpdate({...base, paths: many}), null);
 
   // Saving multiple paths sends both `paths` and `defaultCwd: paths[0]`.
   const multiPayload = projectUpdatePayload('mp1', {
@@ -293,4 +293,20 @@ test('multi-path paths: parses server paths, falls back to [defaultCwd] on old s
   const clearedLocal = await localStore.update('local-mp', {...projectToUpdateDraft(created), paths: [], defaultCwd: ''});
   assert.deepEqual(clearedLocal.paths, []);
   assert.equal(clearedLocal.defaultCwd, undefined);
+});
+
+test('no count caps on triggers or keywords: parse, validate and serialize keep every one', () => {
+  const keywords = Array.from({length: 150}, (_, i) => `kw${i}`);
+  assert.equal(parseKeywordsInput(keywords.join(',')).length, 150);
+  const triggers = Array.from({length: 240}, (_, i) => ({id: `t${i}`, source: 'custom', keywords, cooldownSeconds: 0}));
+  const parsed = parseBotTriggers(triggers);
+  assert.equal(parsed.length, 240);
+  assert.equal(parsed[239].keywords?.length, 150);
+  const base = projectToUpdateDraft(parseProject(row('caps', {})));
+  assert.equal(validateProjectUpdate({...base, triggers: parsed}), null);
+  const payload = projectUpdatePayload('caps', {...base, triggers: parsed});
+  assert.equal(payload.triggers.length, 240);
+  assert.equal(payload.triggers[0].keywords.length, 150);
+  // Single-field validity still holds.
+  assert.equal(validateProjectUpdate({...base, triggers: [{...parsed[0], keywords: ['x'.repeat(61)]}]}), 'triggerKeywords');
 });

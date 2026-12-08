@@ -33,8 +33,8 @@ import org.json.JSONObject;
  * here looks exactly as if the owner had done it by hand. A message is always queued as an ordinary task, never run
  * inside the call, so the caller's own turn can never wait on itself. Guard rails: the main single chat (and any
  * conversation with a running turn) cannot be archived or deleted, the main single chat cannot send to or stop
- * itself while it runs, and sends are capped per conversation (queued backlog and a rolling rate) so two
- * conversations can never drive each other in a loop.
+ * itself while it runs. There is no cap on how many messages may be sent or wait queued: any number of Bots may fan
+ * work out to each other and queue behind one another freely.
  *
  * <p>Everything a machine returns is untrusted outside content: it is re-validated and clipped here.
  */
@@ -68,17 +68,6 @@ final class SessionDirectory {
     static final int MAX_REMOTE_NODES = 8;
     /** One message (the composer's own cap) and one title (the native rename's cap). */
     static final int MAX_TEXT_CHARS = 16_000, MAX_TITLE_CHARS = 120;
-    /**
-     * Messages sent here that may wait unstarted in one conversation at once: a memory guard only (each is at most
-     * {@link #MAX_TEXT_CHARS}), high enough that a coordinating Bot can hand one worker conversation a whole batch.
-     */
-    static final int MAX_PENDING_SENDS = 50;
-    /**
-     * Rolling send budget: per conversation and in all, over {@link #SEND_WINDOW_MS}. A runaway guard against two
-     * conversations driving each other forever, sized so a coordinating Bot can fan work out to many Bots in parallel.
-     */
-    static final int MAX_SENDS_PER_TARGET = 60, MAX_SENDS_TOTAL = 400;
-    static final long SEND_WINDOW_MS = 10 * 60_000L;
     private static final Pattern LOCAL_ID = Pattern.compile("[a-f0-9-]{36}");
     private static final Pattern REMOTE_ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}");
     private static final Pattern PROVIDER = Pattern.compile("[a-z][a-z0-9_.-]{0,63}");
@@ -117,8 +106,6 @@ final class SessionDirectory {
         String queue(String sessionId, String text, String model) throws Exception;
         /** Cancels that conversation's tasks that have not started; how many. */
         int cancelQueued(String sessionId) throws Exception;
-        /** Messages queued through {@link #queue} in that conversation that have not started yet. */
-        int pendingSends(String sessionId) throws Exception;
     }
 
     /** The chat projection directory ({@code <runtime>/agent-view}); its parent holds {@code thread-availability/}. */
@@ -130,9 +117,6 @@ final class SessionDirectory {
     volatile Actuator actuator;
     /** The main single chat's conversation ID (the ambient hub's record), or null when unknown; set by HaiproControl. */
     volatile java.util.function.Supplier<String> mainThread = () -> null;
-    java.util.function.LongSupplier clock = System::currentTimeMillis;
-    /** Recent sends ({@code [time, target]}), for the rolling budget; guarded by itself. */
-    private final java.util.ArrayDeque<Object[]> sends = new java.util.ArrayDeque<>();
 
     SessionDirectory(File views, RemoteNodeBridge remote) {
         this.views = views;
@@ -693,10 +677,7 @@ final class SessionDirectory {
         String model = optionalId(spec, "model", MODEL, "SESSIONS_MODEL_INVALID");
         if (!model.isEmpty() && prompt.isEmpty()) throw new IllegalArgumentException("SESSIONS_MODEL_NEEDS_PROMPT");
         Actuator act = actuator();
-        Object[] reserved = prompt.isEmpty() ? null : reserve("*new*");
-        String id;
-        try { id = act.create(); }
-        catch (Exception failure) { release(reserved); throw failure; }
+        String id = act.create();
         if (id == null || !LOCAL_ID.matcher(id).matches()) throw new IllegalStateException("SESSIONS_CREATE_FAILED");
         JSONObject result = new JSONObject().put("scope", "local").put("provider", LOCAL_PROVIDER).put("sessionId", id).put("created", true);
         if (!title.isEmpty()) {
@@ -709,7 +690,6 @@ final class SessionDirectory {
                 result.put("queued", true).put("taskId", task);
                 if (!model.isEmpty()) result.put("model", model);
             } catch (Exception failure) {
-                release(reserved);
                 result.put("queued", false).put("sendError", code(failure, "SESSIONS_SEND_FAILED"));
             }
         } else result.put("queued", false);
@@ -729,12 +709,8 @@ final class SessionDirectory {
         if (scope.equals("remote")) {
             if (spec.has("model")) throw new IllegalArgumentException("UNSUPPORTED_PARAMETER");
             RemoteTarget target = remoteTarget(spec, sessionId, SEND_TASK);
-            Object[] reserved = reserve("remote:" + target.node.getString("id") + "/" + target.provider + "/" + sessionId);
-            JSONObject answer;
-            try {
-                answer = remote.call(target.node.getString("id"), SEND_TASK,
-                        new JSONObject().put("provider", target.provider).put("sessionId", sessionId).put("text", text));
-            } catch (Exception failure) { release(reserved); throw failure; }
+            JSONObject answer = remote.call(target.node.getString("id"), SEND_TASK,
+                    new JSONObject().put("provider", target.provider).put("sessionId", sessionId).put("text", text));
             return target.header(new JSONObject().put("sent", true).put("accepted", answer.optBoolean("accepted", true)), sessionId)
                     .put("chars", text.length()).put("untrusted", true);
         }
@@ -747,11 +723,7 @@ final class SessionDirectory {
         if (active == null) active = "";
         // The main single chat running this very call would only queue a message to itself: refuse, never loop.
         if (!active.isEmpty() && sessionId.equals(mainThread())) throw new IllegalStateException("SESSIONS_SELF_SEND");
-        if (act.pendingSends(sessionId) >= MAX_PENDING_SENDS) throw new IllegalStateException("SESSIONS_SEND_BACKLOG");
-        Object[] reserved = reserve(sessionId);
-        String task;
-        try { task = act.queue(sessionId, text, model); }
-        catch (Exception failure) { release(reserved); throw failure; }
+        String task = act.queue(sessionId, text, model);
         JSONObject result = new JSONObject().put("scope", "local").put("provider", LOCAL_PROVIDER).put("sessionId", sessionId)
                 .put("sent", true).put("queued", true).put("taskId", task).put("busy", !active.isEmpty()).put("chars", text.length());
         if (!model.isEmpty()) result.put("model", model);
@@ -881,28 +853,6 @@ final class SessionDirectory {
         if (title.isEmpty() || title.length() > MAX_TITLE_CHARS || title.chars().anyMatch(c -> c < 32))
             throw new IllegalArgumentException("SESSIONS_TITLE_INVALID");
         return title;
-    }
-
-    /**
-     * Takes one send from the per-conversation and overall rolling budgets, atomically, before anything is queued or
-     * sent; refuses past either. {@link #release} gives it back when the send then fails.
-     */
-    private Object[] reserve(String target) {
-        synchronized (sends) {
-            long now = clock.getAsLong();
-            while (!sends.isEmpty() && (long) sends.peekFirst()[0] <= now - SEND_WINDOW_MS) sends.pollFirst();
-            int mine = 0;
-            for (Object[] sent : sends) if (target.equals(sent[1])) mine++;
-            if (mine >= MAX_SENDS_PER_TARGET || sends.size() >= MAX_SENDS_TOTAL) throw new IllegalStateException("SESSIONS_SEND_RATE_LIMITED");
-            Object[] entry = {now, target};
-            sends.addLast(entry);
-            return entry;
-        }
-    }
-
-    private void release(Object[] entry) {
-        if (entry == null) return;
-        synchronized (sends) { sends.remove(entry); }
     }
 
     /** A machine-side conversation to write to: its validated ID and provider, on a machine that enabled the task. */

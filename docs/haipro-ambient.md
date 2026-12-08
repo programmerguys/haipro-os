@@ -58,7 +58,7 @@ Phone mapping: IM packages map to their source (`com.tencent.mm` → `wechat`, `
 2. Same `dedupeKey` inside `dedupeWindowMs` → `duplicate`: the earlier record's `repeats` goes up, nothing is delivered again.
 3. The first enabled rule whose every criterion matches decides the mode. Without one, an event at or above `priorityThreshold` takes `defaultMode`; the rest are `recorded` (`no_rule`).
 4. `drop` → `muted` (a trace without content). `record` → `recorded`.
-5. A `wake_agent` is downgraded to silent context during quiet hours (to `quietHours.mode`, unless the rule has `bypassQuietHours`), within `wakeCooldownMs` of the last wake for the same source and channel (`wake_cooldown`), or after `maxWakesPerHour` wakes in the last hour (`wake_budget`). With `quietHours.mode: "record"`, silent context is held too.
+5. A `wake_agent` is downgraded to silent context during quiet hours (to `quietHours.mode`, unless the rule has `bypassQuietHours`), within `wakeCooldownMs` of the last wake for the same source and channel (`wake_cooldown`), or, only when the owner set a positive `maxWakesPerHour`, after that many wakes in the last hour (`wake_budget`; the default 0 is no cap, and a config saved with the old default 6 is lifted to 0 once). With `quietHours.mode: "record"`, silent context is held too.
 6. Without a target conversation or bus the event is `recorded` with `undelivered` (`no_target`, `bus_unavailable`, `delivery_failed:<code>`).
 
 ## Delivery into the single chat
@@ -104,13 +104,13 @@ call ambient/ingest '{"event":{"source":"task","title":"Nightly build finished",
 | `wakeDebounceMs` | 3000 | 1–10000 |
 | `dedupeWindowMs` | 120000 | 0–86400000 (0 turns dedupe off) |
 | `wakeCooldownMs` | 300000 | 0–86400000 |
-| `maxWakesPerHour` | 6 | 0–60 |
+| `maxWakesPerHour` | 0 (no cap) | 0 = no cap, or any positive hourly cap |
 | `quietHours` | `null` | `{start, end, timeZone?, mode?: inject_only|record}` (may cross midnight) |
-| `sources` | `{}` | `{"<source>": bool}` (≤ 32) |
-| `packageSources` | `{}` | `{"<package>": "<source>"}` (≤ 32, not Taku's packages) |
-| `rules` | `[]` | ≤ 64 |
+| `sources` | `{}` | `{"<source>": bool}` (any number) |
+| `packageSources` | `{}` | `{"<package>": "<source>"}` (any number, not Taku's packages) |
+| `rules` | `[]` | any number |
 
-Rule: `{id, mode, label?, enabled?, source?, packageName?, origin?, senders?, channels?, keywords?, minPriority?, bypassQuietHours?}`; at least one criterion. `senders`, `channels` (≤ 32 each) and `origin` are case-insensitive globs (`*`, `?`), `keywords` (≤ 32) are case-insensitive substrings of title or summary; no regular expression is built from owner text.
+Rule: `{id, mode, label?, enabled?, source?, packageName?, origin?, senders?, channels?, keywords?, minPriority?, bypassQuietHours?}`; at least one criterion. `senders`, `channels` (any number of entries) and `origin` are case-insensitive globs (`*`, `?`), `keywords` (any number) are case-insensitive substrings of title or summary; no regular expression is built from owner text.
 
 ### `ambient/recent`
 

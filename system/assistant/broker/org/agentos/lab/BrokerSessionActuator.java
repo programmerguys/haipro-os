@@ -111,15 +111,6 @@ final class BrokerSessionActuator implements SessionDirectory.Actuator {
         return cancelled;
     }
 
-    @Override public int pendingSends(String sessionId) throws Exception {
-        int pending = 0;
-        for (File directory : recentTasks()) {
-            JSONObject request = waiting(directory, sessionId);
-            if (request != null && request.optBoolean("sessionSend") && !new File(directory, "cancel").exists()) pending++;
-        }
-        return pending;
-    }
-
     /** A chat task of [sessionId] that is ready but has neither started nor finished; null otherwise. */
     private static JSONObject waiting(File directory, String sessionId) {
         try {

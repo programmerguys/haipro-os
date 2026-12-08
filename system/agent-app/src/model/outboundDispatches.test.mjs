@@ -163,8 +163,8 @@ test('ignores failed, stopped, remote-only, empty-create, and unrelated tool cal
     contentCall(
       'act-rejected',
       'sessions/send',
-      {sessionId: 'conv-tomorrowsee', text: 'Backlog full'},
-      {ok: false, code: 'SESSIONS_SEND_BACKLOG'},
+      {sessionId: 'conv-tomorrowsee', text: 'Archived target'},
+      {ok: false, code: 'SESSIONS_ARCHIVED'},
     ),
     // Remote Mac session (not jumpable inside phone conversation list)
     contentCall(
