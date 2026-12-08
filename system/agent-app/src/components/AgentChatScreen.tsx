@@ -738,7 +738,11 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const ownDelegations = useMemo(() => live.active || !stripPage ? []
     : conversationDelegations(remoteTasks.delegations, {sessionId, isMainChat, ...(activeProject ? {projectId: activeProject.id} : {})}),
   [live.active, stripPage, remoteTasks.delegations, sessionId, isMainChat, activeProject]);
-  const placement = useMemo(() => placeDelegations(rows, ownDelegations, olderRows), [rows, ownDelegations, olderRows]);
+  // Cards older than every loaded row lead the list only when nothing older can still appear: no earlier page to mount
+  // and the runtime's history is whole. Otherwise they wait for their rows (All Tasks lists every run meanwhile).
+  const historyComplete = !!props.session?.historyComplete;
+  const placement = useMemo(() => placeDelegations(rows, ownDelegations, olderRows || !historyComplete),
+    [rows, ownDelegations, olderRows, historyComplete]);
   const computerOf = useCallback((delegation: Delegation) => cardComputer(delegation, remoteTasks.roster), [remoteTasks.roster]);
   const reopenBrowsing = !panelLaunch && chatWindow.position?.mode === 'anchor';
   const hidden = chatWindow.settle;

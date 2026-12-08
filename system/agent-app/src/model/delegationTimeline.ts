@@ -30,9 +30,11 @@ export function belongsTo(delegation: Delegation, scope: ConversationScope): boo
   return scope.isMainChat;
 }
 
-/** When it was dispatched: the task service's record time, else its start, else its last update; 0 when unknown. */
-export const dispatchedAt = (delegation: Delegation): number =>
-  delegation.createdAtMs || delegation.startedAtMs || delegation.updatedAtMs || 0;
+/**
+ * When it was dispatched: the task service's record time, else its start; 0 when unknown. Never its last update: a
+ * finished run the service touched today would otherwise pass for one dispatched today and fall to the newest reply.
+ */
+export const dispatchedAt = (delegation: Delegation): number => delegation.createdAtMs || delegation.startedAtMs || 0;
 
 /** The conversation's own records, oldest first (equal times keep the list's order). */
 export function conversationDelegations(delegations: readonly Delegation[], scope: ConversationScope): Delegation[] {
@@ -57,44 +59,67 @@ export interface DelegationPlacement {
   placed: Set<string>;
 }
 
-type TimedRow = Pick<MessageBlock, 'id' | 'activity' | 'startedAtMs' | 'completedAtMs'>;
+type TimedRow = Pick<MessageBlock, 'id' | 'activity' | 'startedAtMs' | 'completedAtMs'> & {turnId?: string};
 
 /**
- * Puts each card among the loaded rows. A reply whose own `delegate/start` names the task anchors it right after that
- * reply. Otherwise it follows the last row that began at or before its dispatch (a row without a time takes the one
- * before it). A card older than every loaded row goes first, unless older rows are still to load, where it is left
- * out (it will show with them). With no time on any row, cards follow the last row.
+ * Each row's own moment for placing cards: its turn's start (the runtime puts a turn's times on its reply, so a user
+ * row reads them from a reply of the same turn), else its end; 0 when nothing says. A row never borrows the time of
+ * an earlier turn: an untimed message sent today must not pass for yesterday's, or every card of yesterday's last turn
+ * would follow it to the bottom of the conversation.
+ */
+function placementTimes(rows: readonly TimedRow[]): number[] {
+  const turnStart = new Map<string, number>();
+  for (const row of rows) if (row.turnId && row.startedAtMs && !turnStart.has(row.turnId)) turnStart.set(row.turnId, row.startedAtMs);
+  return rows.map(row => row.startedAtMs || (row.turnId ? turnStart.get(row.turnId) : 0) || row.completedAtMs || 0);
+}
+
+/**
+ * Puts each card among the loaded rows, and never lets a card of earlier work sit under the newest message.
+ *
+ * - A reply whose own `delegate/start` names the task anchors it right after that reply, whatever the clocks say.
+ * - Otherwise its dispatch time (`createdAtMs`, else its start) places it after the last timed row that began at or
+ *   before it (and after the untimed rows of that same turn), so it stays where it happened and scrolls up with the
+ *   history. It follows the newest message only when that message is timed and began before the dispatch.
+ * - Older than every loaded row: first, when nothing older is left to load ([olderRows] false); else left out (it
+ *   shows with the rows it belongs to once they load).
+ * - No dispatch time, or no timed row to measure against: left out. Its place is unknown, and the newest message is
+ *   not a default; the task list (All Tasks) still shows it.
  */
 export function placeDelegations(rows: readonly TimedRow[], delegations: readonly Delegation[], olderRows: boolean): DelegationPlacement {
   const placement: DelegationPlacement = {leading: [], after: new Map(), placed: new Set()};
   if (!delegations.length) return placement;
   const anchors = new Map<string, string>();
-  let carried = 0;
-  const times = rows.map(row => {
-    for (const started of delegationsFromActivity(row.activity)) if (!anchors.has(started.taskId)) anchors.set(started.taskId, row.id);
-    carried = row.startedAtMs || row.completedAtMs || carried;
-    return carried;
-  });
-  const timed = times.some(Boolean);
+  for (const row of rows) for (const started of delegationsFromActivity(row.activity)) if (!anchors.has(started.taskId)) anchors.set(started.taskId, row.id);
+  const times = placementTimes(rows);
   const put = (rowId: string, delegation: Delegation) => {
     const list = placement.after.get(rowId) ?? [];
     list.push(delegation);
     placement.after.set(rowId, list);
     placement.placed.add(delegation.taskId);
   };
+  const lead = (delegation: Delegation) => {
+    if (olderRows) return;
+    placement.leading.push(delegation);
+    placement.placed.add(delegation.taskId);
+  };
+  const firstTimed = times.findIndex(Boolean);
   for (const delegation of delegations) {
     const anchor = anchors.get(delegation.taskId);
     if (anchor) { put(anchor, delegation); continue; }
-    if (!rows.length) {
-      if (!olderRows) { placement.leading.push(delegation); placement.placed.add(delegation.taskId); }
-      continue;
-    }
     const at = dispatchedAt(delegation);
-    if (!timed || !at) { put(rows[rows.length - 1].id, delegation); continue; }
+    if (!rows.length) { if (at) lead(delegation); continue; }
+    if (!at || firstTimed < 0) continue;
     let index = -1;
     for (let i = 0; i < rows.length; i++) if (times[i] && times[i] <= at) index = i;
-    if (index >= 0) put(rows[index].id, delegation);
-    else if (!olderRows) { placement.leading.push(delegation); placement.placed.add(delegation.taskId); }
+    if (index < 0) {
+      // Older than the first timed row: only first when no untimed row precedes that one (else its place is unknown).
+      if (firstTimed === 0) lead(delegation);
+      continue;
+    }
+    // The untimed rows that close the same turn (a reply whose turn carries no time) still come before the card.
+    const turn = rows[index].turnId;
+    while (turn && index + 1 < rows.length && !times[index + 1] && rows[index + 1].turnId === turn) index++;
+    put(rows[index].id, delegation);
   }
   return placement;
 }

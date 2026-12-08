@@ -37,10 +37,11 @@ test('a record belongs to its conversation, else its project, else TAKU\'s singl
   assert.equal(belongsTo(bare, {sessionId: 'task-1', isMainChat: false}), false, 'a Task page shows none of the unowned runs');
 });
 
-test('the conversation\'s records come oldest first by createdAtMs, else startedAtMs, else updatedAtMs, each once', () => {
+test('the conversation\'s records come oldest first by createdAtMs, else startedAtMs (never updatedAtMs), each once', () => {
   const a = run(1, {createdAtMs: T0 + 3000}), b = run(2, {startedAtMs: T0 + 1000}), c = run(3, {updatedAtMs: T0 + 2000});
-  assert.deepEqual([a, b, c].map(dispatchedAt), [T0 + 3000, T0 + 1000, T0 + 2000]);
-  assert.deepEqual(conversationDelegations([a, b, c, a], MAIN).map(d => d.taskId), [id(2), id(3), id(1)]);
+  assert.deepEqual([a, b, c].map(dispatchedAt), [T0 + 3000, T0 + 1000, 0], 'a last update is not a dispatch time');
+  assert.equal(dispatchedAt(run(4, {createdAtMs: T0, updatedAtMs: T0 + 86_400_000})), T0, 'touched a day later: still dispatched at T0');
+  assert.deepEqual(conversationDelegations([a, b, c, a], MAIN).map(d => d.taskId), [id(3), id(2), id(1)]);
 });
 
 const row = (rowId, startedAtMs, activity = []) => ({id: rowId, activity, ...(startedAtMs ? {startedAtMs} : {})});
@@ -72,11 +73,21 @@ test('older than every loaded row: first when the history is complete, left for 
   const windowed = placeDelegations(rows, [early], true);
   assert.equal(windowed.leading.length, 0);
   assert.equal(windowed.placed.has(id(1)), false, 'not placed, so the reply that dispatched it (when it loads) still may show it');
-  // A row without a time takes the one before it: a later dispatch follows the untimed reply.
-  assert.deepEqual(placeDelegations(rows, [run(2, {createdAtMs: T0 + 11_000})], false).after.get('a1')?.map(d => d.taskId), [id(2)]);
-  // No row has a time: cards follow the last row.
-  assert.deepEqual(placeDelegations([row('x'), row('y')], [run(3)], false).after.get('y')?.map(d => d.taskId), [id(3)]);
-  assert.deepEqual(placeDelegations([], [run(4)], false).leading.map(d => d.taskId), [id(4)]);
+  // An untimed reply reads its turn's time, so a dispatch of that turn follows the reply.
+  const turned = [{...row('u1', T0 + 10_000), turnId: 't1'}, {...row('a1'), turnId: 't1'}];
+  assert.deepEqual(placeDelegations(turned, [run(2, {createdAtMs: T0 + 11_000})], false).after.get('a1')?.map(d => d.taskId), [id(2)]);
+  // A row never borrows an earlier turn's time: the dispatch stays after the turn it happened in.
+  const later = [...turned, {...row('u2'), turnId: 't2'}, {...row('a2'), turnId: 't2'}];
+  const kept = placeDelegations(later, [run(3, {createdAtMs: T0 + 11_000})], false);
+  assert.deepEqual(kept.after.get('a1')?.map(d => d.taskId), [id(3)]);
+  assert.equal(kept.after.has('a2'), false, 'never under the newest, untimed reply');
+  // No row has a time, or the card has none: its place is unknown, so it is left out, never put under the newest row.
+  const blind = placeDelegations([row('x'), row('y')], [run(4, {createdAtMs: T0})], false);
+  assert.equal(blind.after.size + blind.leading.length, 0);
+  const timeless = placeDelegations([row('x', T0), row('y', T0 + 1000)], [run(5)], false);
+  assert.equal(timeless.after.size + timeless.leading.length, 0);
+  assert.equal(timeless.placed.has(id(5)), false);
+  assert.deepEqual(placeDelegations([], [run(6, {createdAtMs: T0})], false).leading.map(d => d.taskId), [id(6)]);
 });
 
 test('provider brands: Claude, Gemini, OpenAI (Codex) and T3', () => {

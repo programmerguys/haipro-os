@@ -62,7 +62,7 @@ registerHooks({
 const {StandaloneDelegationCardView, StandaloneDelegationCard, StandaloneDelegationList, ProviderLogo, statusLine, brandColor} = await import('./StandaloneDelegationCard.tsx');
 const {DelegationCards} = await import('./DelegationCard.tsx');
 const {parseDelegation} = await import('../model/delegation.ts');
-const {cardComputer} = await import('../model/delegationTimeline.ts');
+const {cardComputer, placeDelegations} = await import('../model/delegationTimeline.ts');
 const {chatColors} = await import('./chatTheme.ts');
 
 const T1 = 'dg_0123456789abcdef01234567';
@@ -195,4 +195,35 @@ test('the conversation inserts the cards beside messages, never inside Message, 
   assert.match(source, /<StandaloneTaskIds\.Provider value=\{placement\.placed\}>/);
   assert.match(source, /const openDelegation = \(delegation: Delegation\) => \{[\s\S]*?setOpenRun\(\{task: \{\.\.\.stripFromDelegation\(delegation, remoteTasks\.roster\), prompt: delegation\.prompt \?\? ''\}/);
   assert.match(source, /\{sheetTask && <TaskRunSheet/);
+});
+
+test('yesterday\'s finished runs stay with yesterday\'s messages; this morning\'s reply with no dispatch has no card under it', () => {
+  const DAY = 86_400_000, YESTERDAY = START - DAY, TODAY = START;
+  const ids = ['dg_00000000000000000000aa01', 'dg_00000000000000000000aa02', 'dg_00000000000000000000aa03', 'dg_00000000000000000000aa04'];
+  const titles = ['T3 链路验通', '修复 open-access', '合入 PR #39', '松绑 primary-card'];
+  // Four finished runs from yesterday, each touched again by the task service this morning (updatedAtMs today).
+  const old = ids.map((taskId, i) => delegation({taskId, title: titles[i], status: 'completed', durationMs: 60_000, startedAtMs: undefined,
+    createdAtMs: YESTERDAY + (i + 1) * 60_000 + 5000, updatedAtMs: TODAY + 1000}));
+  const start = taskId => ({id: 'item', status: 'completed',
+    text: `content call --method delegate/start --arg '{"provider":"claude"}'\nResult: Bundle[{result={"ok":true,"result":{"taskId":"${taskId}","status":"running"}}}]`});
+  // Yesterday: four turns, the first reply's activity still names its dispatch, the others' do not.
+  const rows = ids.flatMap((taskId, i) => [{id: `u${i}`, turnId: `t${i}`, role: 'user', activity: []},
+    {id: `a${i}`, turnId: `t${i}`, role: 'assistant', activity: i === 0 ? [start(taskId)] : [], startedAtMs: YESTERDAY + (i + 1) * 60_000}]);
+  // This morning: 「你好」 and 「早啊刘海，我在……」, no tool call; the reply's turn time not reported yet.
+  rows.push({id: 'u-today', turnId: 't-today', role: 'user', activity: []}, {id: 'a-today', turnId: 't-today', role: 'assistant', activity: [], text: '早啊刘海，我在……'});
+  const placement = placeDelegations(rows, old, false);
+  assert.equal(placement.after.get('a-today'), undefined, '0 cards under the newest reply');
+  assert.equal(placement.after.get('u-today'), undefined);
+  assert.deepEqual(ids.map((taskId, i) => placement.after.get(`a${i}`)?.map(d => d.taskId)), ids.map(taskId => [taskId]), 'each with its own turn');
+  // The same morning, timed: still nothing under it.
+  rows[rows.length - 1] = {...rows[rows.length - 1], startedAtMs: TODAY};
+  assert.equal(placeDelegations(rows, old, false).after.get('a-today'), undefined);
+  // Only today's two rows loaded, yesterday still to load (or history incomplete): the old cards are not shown at all.
+  const window = placeDelegations(rows.slice(-2), old, true);
+  assert.equal(window.after.size + window.leading.length, 0);
+  // A run this turn dispatched shows under this turn's reply: anchored by its call, or by a dispatch after the turn began.
+  const fresh = delegation({taskId: 'dg_00000000000000000000bb01', status: 'running', startedAtMs: undefined, createdAtMs: TODAY + 4000});
+  const anchoredRows = [...rows.slice(0, -1), {...rows[rows.length - 1], activity: [start(fresh.taskId)]}];
+  assert.deepEqual(placeDelegations(anchoredRows, [...old, fresh], false).after.get('a-today')?.map(d => d.taskId), [fresh.taskId]);
+  assert.deepEqual(placeDelegations(rows, [...old, fresh], false).after.get('a-today')?.map(d => d.taskId), [fresh.taskId]);
 });
