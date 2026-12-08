@@ -58,18 +58,11 @@ import androidx.compose.ui.unit.lerp
 import kotlinx.coroutines.delay
 import org.agentos.agent.home.ui.effects.Shaders
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.size
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.layout.boundsInRoot
-import androidx.compose.ui.semantics.CustomAccessibilityAction
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.customActions
 
 /**
  * The bottom edge and assistant entry (0-0 / 0-1): progressive blur + #E3E3E3 fade over
  * the scene, the refractive glass sphere rising 40 dp when touched with the prismatic glow
- * and the gesture hint, the Taku capsule (one tap into the chat) and the page dots.
+ * and "Double tap to type or hold to talk", plus the page dots.
  *
  * Geometry (dp, from the 412×917 frames): the 158 dp fade frame starts 118 dp above the
  * bottom (158 when expanded); the sphere ellipse is centred 126.5 dp below the frame top,
@@ -121,18 +114,14 @@ internal fun BoxScope.AssistantEntry(scene: GraphicsLayer, controller: HomeContr
     drawLayer(region)
   }
 
-  // Touch target: the visible part of the sphere. Tap opens the chat (at once on the Taku capsule,
-  // after the double-tap window elsewhere), double tap types (1-2), press and hold talks (1-1);
-  // while held, the finger is tracked over the Cancel / Keep talking arcs.
+  // Touch target: the visible part of the sphere. Tap shows the hint, double tap types (1-2),
+  // press and hold talks (1-1); while held, the finger is tracked over the Cancel / Keep talking arcs.
   var origin by remember { mutableStateOf(Offset.Zero) }
-  // The capsule's bounds in root px, grown by a touch slop. It has no pointer input of its own,
-  // so a hold that starts on it still talks.
-  var capsule by remember { mutableStateOf(Rect.Zero) }
   Box(
     Modifier
       .align(Alignment.BottomCenter)
       .fillMaxWidth()
-      .height(lerp(80.dp, 110.dp, e))
+      .height(lerp(70.dp, 110.dp, e))
       .onGloballyPositioned { origin = it.positionInRoot() }
       .pointerInput(gestures) {
         awaitEachGesture {
@@ -183,28 +172,22 @@ internal fun BoxScope.AssistantEntry(scene: GraphicsLayer, controller: HomeContr
             }
           } else {
             up.consume()
-            // The capsule fades out while the hint shows; then it is plain arc.
-            val onCapsule = e < 0.5f && capsule.contains(origin + up.position)
-            val second = if (!HomeChatEntry.waitsForSecondTap(onCapsule)) null
-              else withTimeoutOrNull(viewConfiguration.doubleTapTimeoutMillis) { awaitFirstDown() }
-            if (second != null) {
+            val second = withTimeoutOrNull(viewConfiguration.doubleTapTimeoutMillis) { awaitFirstDown() }
+            if (second == null) controller.assistantExpanded = !controller.assistantExpanded
+            else {
               if (gestures.systemStart) return@awaitEachGesture
               second.consume()
               val secondUp = waitForUpOrCancellation() ?: return@awaitEachGesture
               secondUp.consume()
-            }
-            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            when (HomeChatEntry.forTap(onCapsule, secondTap = second != null)) {
-              HomeChatEntry.Action.OpenChat -> controller.openMainChat()
-              HomeChatEntry.Action.OpenComposer -> controller.openTextInput()
+              haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+              controller.openTextInput()
             }
           }
         }
       }
       .semantics {
-        contentDescription = HomeChatEntry.DESCRIPTION
-        onClick("Open the chat with Taku") { controller.openMainChat(); true }
-        customActions = listOf(CustomAccessibilityAction("Type to Taku") { controller.openTextInput(); true })
+        contentDescription = "Taku. Double tap to type or hold to talk"
+        onClick("Type to Taku") { controller.openTextInput(); true }
         // Accessibility: long click starts listening, the next one sends what was heard.
         onLongClick("Talk to Taku") {
           if (controller.assistant.state.value.entry == org.agentos.agent.home.assistant.EntryMode.Voice) controller.releaseVoiceHold() else controller.startVoiceHold()
@@ -213,17 +196,8 @@ internal fun BoxScope.AssistantEntry(scene: GraphicsLayer, controller: HomeContr
       },
   )
 
-  val slop = with(density) { 8.dp.toPx() }
-  TakuCapsule(
-    Modifier
-      .align(Alignment.BottomCenter)
-      .padding(bottom = navInset + TakuSpacing.sm + 6.dp + TakuSpacing.xs)
-      .onGloballyPositioned { capsule = it.boundsInRoot().inflate(slop) }
-      .graphicsLayer { alpha = 1f - e; translationY = e * 8.dp.toPx() },
-  )
-
   BasicText(
-    HomeChatEntry.HINT,
+    "Double tap to type or hold to talk",
     style = type.bodyMd.copy(color = TakuTheme.colors.textPlaceholder, shadow = Shadow(TakuTheme.colors.textGlow, Offset(0f, with(density) { 2.dp.toPx() }), with(density) { 4.dp.toPx() })),
     modifier = Modifier
       .align(Alignment.BottomCenter)
@@ -232,34 +206,4 @@ internal fun BoxScope.AssistantEntry(scene: GraphicsLayer, controller: HomeContr
   )
 
   PageDots(pageCount, page, Modifier.align(Alignment.BottomCenter).padding(bottom = navInset + TakuSpacing.sm))
-}
-
-/**
- * The Taku capsule: a small glass pill with TAKU's face (a disc with two eyes) and its name,
- * sitting on the bottom arc so the way into the chat is visible without knowing any gesture.
- * Purely visual; [AssistantEntry]'s touch target owns the taps (see [HomeChatEntry]).
- */
-@Composable
-private fun TakuCapsule(modifier: Modifier = Modifier) {
-  val c = TakuTheme.colors
-  Row(
-    horizontalArrangement = Arrangement.spacedBy(6.dp),
-    verticalAlignment = Alignment.CenterVertically,
-    modifier = modifier
-      .height(26.dp)
-      .clip(CircleShape)
-      .background(c.surfaceGlass)
-      .border(0.5.dp, c.glassRim, CircleShape)
-      .padding(start = 6.dp, end = 12.dp)
-      .clearAndSetSemantics {},
-  ) {
-    Canvas(Modifier.size(16.dp)) {
-      drawCircle(c.surfaceInverse)
-      val eye = size.minDimension * 0.09f
-      val y = size.height * 0.46f
-      drawCircle(c.canvas, radius = eye, center = Offset(size.width * 0.36f, y))
-      drawCircle(c.canvas, radius = eye, center = Offset(size.width * 0.64f, y))
-    }
-    BasicText(HomeChatEntry.LABEL, style = TakuTheme.type.bodySmMedium.copy(color = c.textPrimary))
-  }
 }

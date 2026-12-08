@@ -523,12 +523,6 @@ Figma 1-1 … 1-6. Native Kotlin/Compose (`assistant/`, `ui/assistant/`); state 
   Agent methods and protocol are in the preinstalled `taku-open-access` skill. The
   `AssistantOverlayActivity` supplies cross-app presentation through the native assistant;
   it does not create a Home controller or a second recording/session.
-* **Chat**: a tap opens TAKU's own conversation (Single Chat) in the chat activity, with the
-  main thread from the gateway's `readMainThread` (none recorded: the chat resolves its own
-  startup). The Taku capsule (face + name) on the arc above the page dots acts at once; a tap
-  elsewhere on the arc acts after the double-tap window, so double tap and hold keep working.
-  The capsule has no pointer input of its own: a hold that starts on it still talks. Decisions
-  are in `ui/HomeChatEntry.kt`, tested by `scripts/test-gesture-policy.sh`.
 * **Text (1-2, 1-3)**: double tap. A glass capsule pops off the sphere with a metaball neck and
   flies up, widening into the 380 × 64 Surface/900 field 16 dp above the keyboard; the lower
   screen frosts (σ0→6, #E3E3E3 → 90 %). Empty field: microphone (dictation, 1-5); text: brand
