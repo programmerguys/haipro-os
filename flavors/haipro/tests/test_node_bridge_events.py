@@ -386,6 +386,69 @@ class HttpTests(Temp):
             server.shutdown()
             server.server_close()
 
+    def test_chat_send_data_and_cli(self):
+        self.assertEqual(bridge.chat_send_data("hello"), {"text": "hello", "target": "main"})
+        self.assertEqual(
+            bridge.chat_send_data("ping", target="project:Renma Bot", sender="Kairos\n\t(mac)"),
+            {"text": "ping", "target": "project:Renma Bot", "sender": "Kairos (mac)"},
+        )
+        self.assertEqual(
+            bridge.chat_send_data("hi", target="conversation:aaaaaaaa-0000-4000-8000-000000000001"),
+            {"text": "hi", "target": "conversation:aaaaaaaa-0000-4000-8000-000000000001"},
+        )
+        for bad_args in (
+            ("   ", "main", ""),
+            ("x" * (bridge.CHAT_SEND_MAX_TEXT + 1), "main", ""),
+            ("hi", "unknown:foo", ""),
+            ("hi", "project:   ", ""),
+            ("hi", "conversation:../bad", ""),
+            ("hi", "main", "s" * (bridge.CHAT_SEND_MAX_SENDER + 1)),
+        ):
+            with self.assertRaises(bridge.BridgeError):
+                bridge.chat_send_data(*bad_args)
+
+        secret_file = self.root / "secret"
+        secret_file.write_text(SECRET.decode("utf-8"), encoding="utf-8")
+        os.chmod(str(secret_file), 0o600)
+        queue = self.queue()
+        node = bridge.Node("mac-mini", SECRET, ["echo"], bridge.Deliverer("queue"), queue=queue)
+        server = bridge.http.server.ThreadingHTTPServer(("127.0.0.1", 0), bridge.make_handler(node))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = "http://127.0.0.1:{}".format(server.server_address[1])
+        try:
+            rc = bridge.main([
+                "--node-id", "mac-mini",
+                "--secret-file", str(secret_file),
+                "chat-send",
+                "--text", "hello TAKU",
+                "--target", "project:proj_0123456789abcdef",
+                "--sender", "Kairos",
+                "--event-id", "evt-chat-send-0001",
+                "--bridge-url", base,
+            ])
+            self.assertEqual(rc, 0)
+            # Duplicate event-id stays idempotent.
+            rc_dup = bridge.main([
+                "--node-id", "mac-mini",
+                "--secret-file", str(secret_file),
+                "chat-send",
+                "--text", "hello TAKU",
+                "--target", "project:proj_0123456789abcdef",
+                "--sender", "Kairos",
+                "--event-id", "evt-chat-send-0001",
+                "--bridge-url", base,
+            ])
+            self.assertEqual(rc_dup, 0)
+            rows, head = queue.page(0, 10)
+            self.assertEqual((len(rows), head), (1, 1))
+            queued = json.loads(rows[0][1])
+            self.assertEqual(queued["topic"], "chat.send")
+            self.assertEqual(queued["eventId"], "evt-chat-send-0001")
+            self.assertEqual(queued["data"], {"text": "hello TAKU", "target": "project:proj_0123456789abcdef", "sender": "Kairos"})
+        finally:
+            server.shutdown()
+            server.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

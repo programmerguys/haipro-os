@@ -731,6 +731,25 @@ final class SessionDirectory {
     }
 
     /**
+     * Direct trusted delivery (for example signed {@code chat.send} from a configured remote node):
+     * queues one ordinary chat turn in a local conversation without the {@code SESSIONS_SELF_SEND}
+     * guard that only prevents the main chat from calling {@code sessions/send} on itself.
+     */
+    JSONObject sendDirect(String sessionId, String text, boolean requireIndexed) throws Exception {
+        if (sessionId == null || !LOCAL_ID.matcher(sessionId).matches()) throw new IllegalArgumentException("SESSIONS_ID_INVALID");
+        if (text == null || text.isBlank() || text.length() > MAX_TEXT_CHARS) throw new IllegalArgumentException("SESSIONS_TEXT_INVALID");
+        if (hidden(sessionId) || availability(sessionId).equals("deleted")) throw new IllegalArgumentException("SESSIONS_NOT_FOUND");
+        if (availability(sessionId).equals("archived")) throw new IllegalStateException("SESSIONS_ARCHIVED");
+        if (requireIndexed) localTarget(new JSONObject(), sessionId);
+        Actuator act = actuator();
+        String active = act.activeTurn(sessionId);
+        if (active == null) active = "";
+        String task = act.queue(sessionId, text, "");
+        return new JSONObject().put("scope", "local").put("provider", LOCAL_PROVIDER).put("sessionId", sessionId)
+                .put("sent", true).put("queued", true).put("taskId", task).put("busy", !active.isEmpty()).put("chars", text.length());
+    }
+
+    /**
      * {@code sessions/stop}: interrupts the running turn and cancels the messages still waiting in that conversation.
      * Idle is not an error ({@code stopped:false}). The main single chat cannot stop itself while it runs.
      */

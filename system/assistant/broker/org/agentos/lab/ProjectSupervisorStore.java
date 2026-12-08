@@ -207,6 +207,29 @@ final class ProjectSupervisorStore {
         return row == null ? null : new JSONObject(row.toString());
     }
 
+    /**
+     * An active (unarchived) project looked up by exact ID, exact name, or case-insensitive name (a copy), or null.
+     */
+    synchronized JSONObject findByIdOrName(String ref) throws Exception {
+        if (ref == null) return null;
+        String needle = ref.trim();
+        if (needle.isEmpty()) return null;
+        JSONObject projects = state.getJSONObject("projects");
+        if (needle.matches(ID_PATTERN)) {
+            JSONObject byId = projects.optJSONObject(needle);
+            if (byId != null && !byId.optBoolean("archived")) return new JSONObject(byId.toString());
+        }
+        JSONObject caseMatch = null;
+        for (Iterator<String> it = projects.keys(); it.hasNext(); ) {
+            JSONObject row = projects.getJSONObject(it.next());
+            if (row.optBoolean("archived")) continue;
+            String name = row.optString("name", "").trim();
+            if (name.equals(needle)) return new JSONObject(row.toString());
+            if (caseMatch == null && name.equalsIgnoreCase(needle)) caseMatch = row;
+        }
+        return caseMatch == null ? null : new JSONObject(caseMatch.toString());
+    }
+
     /** A stored project by ID, or {@code PROJECT_ID_INVALID} / {@code PROJECT_NOT_FOUND}. */
     JSONObject require(Object raw) throws Exception {
         if (!(raw instanceof String id) || !id.matches(ID_PATTERN)) throw new IllegalArgumentException("PROJECT_ID_INVALID");
