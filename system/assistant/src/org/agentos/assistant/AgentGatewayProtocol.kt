@@ -201,7 +201,7 @@ internal class AgentGatewayProtocol private constructor() {
             "artifacts/read" to setOf("artifactId", "path", "nodeId", "maxBytes"),
             "files/read" to setOf("path", "nodeId", "maxBytes"))
 
-        /** Validates one `artifacts/*` or `files/read` request's envelope; the task service enforces path and size rules. */
+        /** Validates one `artifacts/<action>` or `files/read` request's envelope; the task service enforces path and size rules. */
         @JvmStatic
         @Throws(Exception::class)
         fun artifactFileRequest(action: String, input: JSONObject): JSONObject {
@@ -216,7 +216,7 @@ internal class AgentGatewayProtocol private constructor() {
             return input
         }
 
-        /** The task-service control call one `artifacts/*` or `files/read` request becomes. */
+        /** The task-service control call one `artifacts/<action>` or `files/read` request becomes. */
         @JvmStatic
         @Throws(Exception::class)
         fun artifactFileExchange(action: String, input: JSONObject): JSONObject {
