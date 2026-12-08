@@ -461,6 +461,7 @@ public final class HaiproDelegateTest {
         multiTurnAndWakeup(control, manager, mini, bus, store);
         adopt(control, manager, mini);
         promptPreviews(control, manager, store);
+        timeoutConvergence(control, manager, mini, bus);
         System.out.println("HaiproDelegateTest passed (" + checks + " checks)");
     }
 
@@ -947,6 +948,54 @@ public final class HaiproDelegateTest {
         JSONObject shedRow = big.getJSONObject("tasks").getJSONObject("dg_00000000");
         check(!shedRow.has("prompt") && shedRow.getBoolean("detailShed") && shedRow.getString("promptPreview").equals("z…"),
                 "Shedding an old record's prompt keeps its preview");
+    }
+
+    /** CE-10: tick() reaps OPEN tasks exceeding timeoutSec + TIMEOUT_GRACE_MS, marks terminal state and notifies. */
+    static void timeoutConvergence(HaiproControl control, RemoteDelegateManager manager, FakeMac mini, ProactiveEventBus bus) throws Exception {
+        ProjectSupervisorStore projects = new ProjectSupervisorStore(new HaiproWorkItemsTest.Memory(), clock::get);
+        control.attachProjects(projects);
+        projects.conversations = null;
+        JSONObject bot = control.control(new JSONObject().put("action", "projects/create").put("name", "Watchdog Bot")).getJSONObject("project");
+        String pid = bot.getString("id");
+        List<JSONObject> mainWakes = new ArrayList<>();
+        manager.mainThread = () -> MAIN;
+        manager.mainWaker = event -> { mainWakes.add(event); return new JSONObject().put("action", "wake"); };
+
+        // Start two tasks with timeoutSec = 60: one for Single Chat (no notifyThreadId), one for the Bot.
+        JSONObject single = control.control(new JSONObject().put("action", "delegate/start").put("title", "Mac power loss single")
+                .put("prompt", "Build release").put("provider", "claude").put("backend", "native").put("timeoutSec", 60));
+        JSONObject botRun = control.control(new JSONObject().put("action", "delegate/start").put("title", "Mac power loss bot")
+                .put("prompt", "Check CI").put("provider", "claude").put("backend", "native").put("timeoutSec", 60).put("projectId", pid));
+        String singleId = single.getString("taskId"), botTaskId = botRun.getString("taskId");
+
+        // Within timeout + grace: tasks stay OPEN.
+        clock.addAndGet(60_000L + RemoteDelegateManager.TIMEOUT_GRACE_MS - 1_000L);
+        manager.tick();
+        check("running".equals(task(manager, singleId).getString("status"))
+                && "running".equals(task(manager, botTaskId).getString("status")),
+                "CE-10: OPEN tasks inside timeout+grace remain running");
+
+        // Past timeout + grace: tick() reaps both tasks, marks failed+timedOut, notifies Single Chat and updates Bot summary.
+        clock.addAndGet(2_000L);
+        manager.tick();
+        JSONObject reapedSingle = task(manager, singleId), reapedBot = task(manager, botTaskId);
+        check("failed".equals(reapedSingle.getString("status")) && reapedSingle.optBoolean("timedOut")
+                && "timeout".equals(reapedSingle.optString("resultVia")),
+                "CE-10: Single Chat task reaped as failed+timedOut: " + reapedSingle);
+        check("failed".equals(reapedBot.getString("status")) && reapedBot.optBoolean("timedOut")
+                && "timeout".equals(reapedBot.optString("resultVia")),
+                "CE-10: Bot task reaped as failed+timedOut: " + reapedBot);
+        check(manager.runningByProject().getOrDefault(pid, 0) == 0, "CE-10: Bot running count drops to 0 after timeout reap");
+        check(projects.get(pid).optString("latestSummary").contains("timed out"),
+                "CE-10: Bot latestSummary updated with timeout notice: " + projects.get(pid).optString("latestSummary"));
+        check(mainWakes.size() == 1 && singleId.equals(mainWakes.get(0).getJSONObject("metadata").getString("taskId")),
+                "CE-10: Single Chat woken once for timed-out task (Bot task does not wake Single Chat): " + mainWakes.size());
+
+        // Idempotency: another tick() and a late delegate.result event change nothing.
+        manager.tick();
+        check(mainWakes.size() == 1, "CE-10: subsequent tick() does not re-notify");
+        check(manager.apply("mac-mini", new JSONObject().put("taskId", singleId).put("status", "completed").put("summary", "late"), "event") == null,
+                "CE-10: late result for timed-out turn is ignored");
     }
 
     /** What TaskBroker does with a wake: create its job, run it, mark it finished (the conversation is free again). */

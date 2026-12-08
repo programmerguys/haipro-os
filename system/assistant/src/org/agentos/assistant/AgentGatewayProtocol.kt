@@ -123,16 +123,22 @@ internal class AgentGatewayProtocol private constructor() {
          * `projectId` absent or null reads Single Chat's). The request is flat: `{op, ...fields}`; every answer carries
          * `ok: true` (failures are the envelope's `code`). The gateway action is owner-only (`AgentGatewayProvider`).
          */
-        @JvmField val PROJECT_OPERATIONS: Set<String> = java.util.Set.of("list", "create", "update", "delete", "tasks")
+        @JvmField val PROJECT_OPERATIONS: Set<String> = java.util.Set.of("list", "create", "update", "delete", "tasks", "overview")
         private val PROJECT_FIELDS: Map<String, Set<String>> = mapOf(
             "list" to setOf(),
-            "create" to setOf("name", "icon", "defaultNodeId", "defaultCwd", "paths", "defaultProvider", "defaultModel", "systemPrompt"),
+            "create" to setOf("name", "icon", "defaultNodeId", "defaultCwd", "paths", "defaultProvider", "defaultModel", "systemPrompt", "triggers"),
             "update" to setOf("id", "name", "icon", "defaultNodeId", "defaultCwd", "paths", "defaultProvider", "defaultModel", "systemPrompt", "archived",
-                "pinned"),
+                "pinned", "pulse", "triggers"),
             "delete" to setOf("id"),
-            "tasks" to setOf("projectId", "limit"))
+            "tasks" to setOf("projectId", "limit"),
+            "overview" to setOf())
         /** Project fields `update` may clear with `null` (`tasks` takes `projectId: null` for Single Chat). */
         private val PROJECT_NULLABLE: Set<String> = setOf("icon", "defaultNodeId", "defaultCwd", "paths", "defaultProvider", "defaultModel", "systemPrompt")
+        private val PROJECT_PULSE_FIELDS: Set<String> = setOf("enabled", "intervalMinutes", "quietHours")
+        private val PROJECT_TRIGGER_FIELDS: Set<String> = setOf("id", "enabled", "source", "appPackage", "keywords", "senderFilter",
+            "cooldownSeconds", "respectQuietHours", "instruction")
+        private val PROJECT_TRIGGER_SOURCES: Set<String> = setOf("notification", "lark", "wechat", "github", "webhook", "calendar", "delegate", "custom")
+        private val PROJECT_QUIET_HOURS = Pattern.compile("([01][0-9]|2[0-3]):[0-5][0-9]-([01][0-9]|2[0-3]):[0-5][0-9]")
         private val PROJECT_ID = Pattern.compile("proj_[0-9a-f]{16}")
 
         /**
@@ -172,6 +178,77 @@ internal class AgentGatewayProtocol private constructor() {
                         for (i in 0 until list.length()) {
                             val item = list.opt(i) as? String ?: throw IOException("INVALID_paths")
                             if (item.length > 1024) throw IOException("INVALID_paths")
+                        }
+                    }
+                    "pulse" -> {
+                        if (input.isNull(key)) continue
+                        val pulse = value as? JSONObject ?: throw IOException("INVALID_pulse")
+                        val pulseKeys = pulse.keys()
+                        while (pulseKeys.hasNext()) {
+                            val pk = pulseKeys.next()
+                            if (pk !in PROJECT_PULSE_FIELDS) throw IOException("INVALID_pulse")
+                            val pv = pulse.opt(pk)
+                            when (pk) {
+                                "enabled" -> if (pv !is Boolean) throw IOException("INVALID_pulse")
+                                "intervalMinutes" -> {
+                                    val number = pv as? Number ?: throw IOException("INVALID_pulse")
+                                    if (number.toDouble() != number.toLong().toDouble() || number.toLong() < 15 || number.toLong() > 1440)
+                                        throw IOException("INVALID_pulse")
+                                }
+                                "quietHours" -> {
+                                    if (pulse.isNull(pk)) continue
+                                    val window = (pv as? String)?.trim() ?: throw IOException("INVALID_pulse")
+                                    if (window.isNotEmpty() && !PROJECT_QUIET_HOURS.matcher(window).matches())
+                                        throw IOException("INVALID_pulse")
+                                }
+                            }
+                        }
+                    }
+                    "triggers" -> {
+                        if (input.isNull(key)) continue
+                        val list = value as? JSONArray ?: throw IOException("INVALID_triggers")
+                        if (list.length() > 20) throw IOException("INVALID_triggers")
+                        for (i in 0 until list.length()) {
+                            val item = list.opt(i) as? JSONObject ?: throw IOException("INVALID_triggers")
+                            val itemKeys = item.keys()
+                            while (itemKeys.hasNext()) {
+                                if (itemKeys.next() !in PROJECT_TRIGGER_FIELDS) throw IOException("INVALID_triggers")
+                            }
+                            val source = item.opt("source") as? String ?: throw IOException("INVALID_triggers")
+                            if (source !in PROJECT_TRIGGER_SOURCES) throw IOException("INVALID_triggers")
+                            if (item.has("id") && !item.isNull("id")) {
+                                val tid = item.opt("id") as? String ?: throw IOException("INVALID_triggers")
+                                if (tid.length > 64) throw IOException("INVALID_triggers")
+                            }
+                            if (item.has("enabled") && !item.isNull("enabled") && item.opt("enabled") !is Boolean)
+                                throw IOException("INVALID_triggers")
+                            if (item.has("respectQuietHours") && !item.isNull("respectQuietHours") && item.opt("respectQuietHours") !is Boolean)
+                                throw IOException("INVALID_triggers")
+                            if (item.has("appPackage") && !item.isNull("appPackage")) {
+                                val pkg = item.opt("appPackage") as? String ?: throw IOException("INVALID_triggers")
+                                if (pkg.length > 128) throw IOException("INVALID_triggers")
+                            }
+                            if (item.has("senderFilter") && !item.isNull("senderFilter")) {
+                                val sender = item.opt("senderFilter") as? String ?: throw IOException("INVALID_triggers")
+                                if (sender.length > 128) throw IOException("INVALID_triggers")
+                            }
+                            if (item.has("instruction") && !item.isNull("instruction")) {
+                                val inst = item.opt("instruction") as? String ?: throw IOException("INVALID_triggers")
+                                if (inst.length > 1000) throw IOException("INVALID_triggers")
+                            }
+                            if (item.has("cooldownSeconds") && !item.isNull("cooldownSeconds")) {
+                                val cd = item.opt("cooldownSeconds") as? Number ?: throw IOException("INVALID_triggers")
+                                if (cd.toDouble() != cd.toLong().toDouble() || cd.toLong() < 0 || cd.toLong() > 86_400)
+                                    throw IOException("INVALID_triggers")
+                            }
+                            if (item.has("keywords") && !item.isNull("keywords")) {
+                                val keywords = item.opt("keywords") as? JSONArray ?: throw IOException("INVALID_triggers")
+                                if (keywords.length() > 20) throw IOException("INVALID_triggers")
+                                for (k in 0 until keywords.length()) {
+                                    val word = keywords.opt(k) as? String ?: throw IOException("INVALID_triggers")
+                                    if (word.length > 60) throw IOException("INVALID_triggers")
+                                }
+                            }
                         }
                     }
                     else -> {

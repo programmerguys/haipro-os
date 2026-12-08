@@ -86,7 +86,7 @@ final class RemoteDelegateManager {
     static final long CAPABILITIES_TTL_MS = 60_000L, CAPABILITIES_WAIT_MS = 12_000L;
     static final String MODEL_PATTERN = "[A-Za-z0-9][A-Za-z0-9_.:/@-]{0,79}", REMOTE_THREAD_PATTERN = "[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}";
     static final int MAX_TASKS = 300, MAX_PROMPT = 16_000, MAX_TITLE = 120, MAX_SUMMARY = 1000;
-    static final long DEFAULT_TIMEOUT_SEC = 1800, WAIT_MARGIN_MS = 10 * 60_000L;
+    static final long DEFAULT_TIMEOUT_SEC = 1800, WAIT_MARGIN_MS = 10 * 60_000L, TIMEOUT_GRACE_MS = 120_000L;
     static final int MAX_DELIVERY_ATTEMPTS = 10;
     /**
      * What a record keeps for the work-order sheet: the initial prompt (clipped) and the owner's mid-run steers
@@ -1507,6 +1507,7 @@ final class RemoteDelegateManager {
         else if (main != null && !main.isEmpty() && main.equals(row.optString("threadId"))) skip = "thread_wakes_itself";
         // Reactive wakeup routing: a project's run wakes the project's conversation (its notify wait), not Single Chat.
         else if (liveProject(row) != null) skip = "project_conversation";
+        else if (projects != null && projects.byConversation(row.optString("threadId")) != null) skip = "project_conversation";
         else if (main == null || main.isEmpty()) skip = "no_main_thread";
         long now = clock.getAsLong();
         JSONObject attempt;
@@ -1550,6 +1551,8 @@ final class RemoteDelegateManager {
         JSONObject worktree = row.optJSONObject("worktree");
         if (worktree != null && !worktree.optString("branch").isEmpty()) metadata.put("worktreeBranch", worktree.optString("branch"));
         if (worktree != null && !worktree.optString("state").isEmpty()) metadata.put("worktreeState", worktree.optString("state"));
+        if (!row.optString("projectId").isEmpty()) metadata.put("projectId", row.getString("projectId"));
+        if (!row.optString("threadId").isEmpty()) metadata.put("threadId", row.getString("threadId"));
         String summary = row.optString("summary");
         return new JSONObject().put("source", "task").put("category", "delegate_result").put("sender", row.optString("nodeLabel", row.optString("nodeId")))
                 .put("channel", row.optString("taskId")).put("title", ProactiveEventSources.clip(headline, AmbientEventHub.MAX_TITLE, false))
@@ -1559,23 +1562,35 @@ final class RemoteDelegateManager {
     }
 
     /**
-     * Poll-timer step: keep a wait armed for every conversation with open runs, and deliver again any result that
-     * reached nobody yet (at most {@link #MAX_DELIVERY_ATTEMPTS} times, within a day of the result).
+     * Poll-timer step: reap open runs that exceeded {@code timeoutSec} plus {@link #TIMEOUT_GRACE_MS}, keep a wait
+     * armed for every conversation with remaining open runs, and deliver again any result that reached nobody yet
+     * (at most {@link #MAX_DELIVERY_ATTEMPTS} times, within a day of the result).
      */
     void tick() {
         try {
             long now = clock.getAsLong();
             Set<String> waiting = new LinkedHashSet<>();
+            List<JSONObject> expired = new ArrayList<>();
             List<String> undelivered = new ArrayList<>(), mainRetry = new ArrayList<>();
             synchronized (this) {
                 JSONObject tasks = state.getJSONObject("tasks");
                 for (Iterator<String> it = tasks.keys(); it.hasNext(); ) {
                     JSONObject t = tasks.getJSONObject(it.next());
+                    String status = t.optString("status");
+                    if (OPEN.contains(status)) {
+                        long startedAt = t.optLong("startedAtMs", t.optLong("createdAt"));
+                        long timeoutSec = Math.max(30L, t.optLong("timeoutSec", DEFAULT_TIMEOUT_SEC));
+                        if (startedAt > 0 && now - startedAt >= timeoutSec * 1000L + TIMEOUT_GRACE_MS) {
+                            expired.add(new JSONObject(t.toString()));
+                            continue;
+                        }
+                        String thread = t.optString("threadId");
+                        if (!thread.isEmpty()) waiting.add(thread);
+                        continue;
+                    }
                     String thread = t.optString("threadId");
-                    if (thread.isEmpty()) continue;
-                    if (OPEN.contains(t.optString("status"))) waiting.add(thread);
                     JSONObject notified = t.optJSONObject("notified");
-                    if (TERMINAL.contains(t.optString("status")) && notified != null && !notified.optBoolean("reached")
+                    if (!thread.isEmpty() && TERMINAL.contains(status) && notified != null && !notified.optBoolean("reached")
                             && notified.optInt("attempts") < MAX_DELIVERY_ATTEMPTS && now - t.optLong("finishedAt") < 86_400_000L)
                         undelivered.add(t.getString("taskId"));
                 }
@@ -1587,6 +1602,21 @@ final class RemoteDelegateManager {
                             && !undelivered.contains(t.getString("taskId")))
                         mainRetry.add(t.getString("taskId"));
                 }
+            }
+            for (JSONObject row : expired) {
+                long startedAt = row.optLong("startedAtMs", row.optLong("createdAt"));
+                long elapsed = Math.max(0L, now - startedAt);
+                long timeoutSec = Math.max(30L, row.optLong("timeoutSec", DEFAULT_TIMEOUT_SEC));
+                String nodeId = row.optString("nodeId");
+                String who = row.optString("nodeLabel", nodeId);
+                JSONObject timeoutData = new JSONObject()
+                        .put("taskId", row.getString("taskId"))
+                        .put("status", "failed")
+                        .put("turn", Math.max(1, row.optInt("turn", 1)))
+                        .put("timedOut", true)
+                        .put("elapsedMs", elapsed)
+                        .put("summary", "Timed out after " + duration(elapsed) + " without a final result from " + who + " (limit " + timeoutSec + "s).");
+                apply(nodeId, timeoutData, "timeout");
             }
             for (String taskId : undelivered) deliver(taskId);
             for (String taskId : mainRetry) wakeMain(taskId);
@@ -1603,7 +1633,7 @@ final class RemoteDelegateManager {
         for (Iterator<String> it = tasks.keys(); it.hasNext(); ) {
             JSONObject t = tasks.getJSONObject(it.next());
             if (!thread.equals(t.optString("threadId")) || !OPEN.contains(t.optString("status"))) continue;
-            longest = Math.max(longest, t.optLong("createdAt") + t.optLong("timeoutSec", DEFAULT_TIMEOUT_SEC) * 1000L - now);
+            longest = Math.max(longest, t.optLong("startedAtMs", t.optLong("createdAt")) + t.optLong("timeoutSec", DEFAULT_TIMEOUT_SEC) * 1000L - now);
         }
         return longest + WAIT_MARGIN_MS;
     }

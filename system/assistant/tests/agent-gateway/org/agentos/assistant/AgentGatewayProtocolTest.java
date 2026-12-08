@@ -203,7 +203,7 @@ public final class AgentGatewayProtocolTest {
         rejects(() -> AgentGatewayProtocol.request("delegates", "{\"operation\":\"list\"}"));
         // v2.0 Projects / Supervisors: a flat {op, ...fields} request per operation, owner-only, mapped onto projects/<op>.
         String pid = "proj_0123456789abcdef";
-        check(AgentGatewayProtocol.ACTIONS.contains("projects") && AgentGatewayProtocol.PROJECT_OPERATIONS.equals(java.util.Set.of("list", "create", "update", "delete", "tasks")));
+        check(AgentGatewayProtocol.ACTIONS.contains("projects") && AgentGatewayProtocol.PROJECT_OPERATIONS.equals(java.util.Set.of("list", "create", "update", "delete", "tasks", "overview")));
         JSONObject projectList = AgentGatewayProtocol.projectExchange(new JSONObject().put("op", "list"));
         check(projectList.getString("op").equals("haipro") && projectList.getString("action").equals("projects/list") && projectList.length() == 2);
         JSONObject projectCreate = AgentGatewayProtocol.projectExchange(new JSONObject(AgentGatewayProtocol.request("projects", new JSONObject().put("op", "create")
@@ -258,6 +258,44 @@ public final class AgentGatewayProtocolTest {
             rejectsWithCode("INVALID_PROJECT_ID", () -> AgentGatewayProtocol.request("projects", new JSONObject().put("op", "delete").put("id", id).toString()));
         rejectsWithCode("INVALID_PROJECT_ID", () -> AgentGatewayProtocol.request("projects", new JSONObject().put("op", "update").put("name", "x").toString()));
         rejectsWithCode("INVALID_PROJECT_ID", () -> AgentGatewayProtocol.request("projects", new JSONObject().put("op", "tasks").put("projectId", "nope").toString()));
+        // CE-01: projects/overview, pulse on update, triggers on create & update (matching BotSettingsSheet payloads).
+        JSONObject projectOverview = AgentGatewayProtocol.projectExchange(new JSONObject(AgentGatewayProtocol.request("projects", "{\"op\":\"overview\"}").toString()));
+        check(projectOverview.getString("op").equals("haipro") && projectOverview.getString("action").equals("projects/overview") && projectOverview.length() == 2);
+        rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request("projects", new JSONObject().put("op", "overview").put("id", pid).toString()));
+        JSONObject pulsePayload = new JSONObject().put("enabled", true).put("intervalMinutes", 30).put("quietHours", "23:00-08:00");
+        JSONArray triggersPayload = new JSONArray().put(new JSONObject().put("id", "trg_a1b2c3d4").put("enabled", true).put("source", "lark")
+                .put("appPackage", "com.ss.android.lark").put("keywords", new JSONArray().put("发布")).put("senderFilter", "ops")
+                .put("cooldownSeconds", 60).put("respectQuietHours", true).put("instruction", "Check release status"));
+        JSONObject botSettingsUpdate = AgentGatewayProtocol.projectExchange(new JSONObject(AgentGatewayProtocol.request("projects",
+                new JSONObject().put("op", "update").put("id", pid).put("pulse", pulsePayload).put("triggers", triggersPayload).toString()).toString()));
+        check(botSettingsUpdate.getString("action").equals("projects/update")
+                && botSettingsUpdate.getJSONObject("pulse").getInt("intervalMinutes") == 30
+                && botSettingsUpdate.getJSONArray("triggers").length() == 1);
+        JSONObject clearPulseAndTriggers = AgentGatewayProtocol.request("projects",
+                new JSONObject().put("op", "update").put("id", pid).put("pulse", JSONObject.NULL).put("triggers", JSONObject.NULL).toString());
+        check(clearPulseAndTriggers.isNull("pulse") && clearPulseAndTriggers.isNull("triggers"));
+        JSONObject createWithTriggers = AgentGatewayProtocol.projectExchange(new JSONObject(AgentGatewayProtocol.request("projects",
+                new JSONObject().put("op", "create").put("name", "Ops Bot").put("triggers", triggersPayload).toString()).toString()));
+        check(createWithTriggers.getString("action").equals("projects/create") && createWithTriggers.getJSONArray("triggers").length() == 1);
+        check(AgentGatewayProtocol.request("projects", new JSONObject().put("op", "update").put("id", pid)
+                .put("pulse", new JSONObject().put("quietHours", "")).toString()).getJSONObject("pulse").getString("quietHours").isEmpty());
+        rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request("projects",
+                new JSONObject().put("op", "create").put("name", "A").put("pulse", pulsePayload).toString()));
+        for (Object badPulse : new Object[]{"on", new JSONArray(), new JSONObject().put("unknown", 1),
+                new JSONObject().put("enabled", "yes"), new JSONObject().put("intervalMinutes", 5),
+                new JSONObject().put("intervalMinutes", 1441), new JSONObject().put("intervalMinutes", 30.5),
+                new JSONObject().put("quietHours", "25:00-08:00"), new JSONObject().put("quietHours", 123)})
+            rejectsWithCode("INVALID_pulse", () -> AgentGatewayProtocol.request("projects",
+                    new JSONObject().put("op", "update").put("id", pid).put("pulse", badPulse).toString()));
+        for (Object badTriggers : new Object[]{"none", new JSONObject(), new JSONArray().put("not-an-object"),
+                new JSONArray().put(new JSONObject().put("source", "email")),
+                new JSONArray().put(new JSONObject().put("source", "lark").put("extra", 1)),
+                new JSONArray().put(new JSONObject().put("source", "lark").put("enabled", "true")),
+                new JSONArray().put(new JSONObject().put("source", "lark").put("cooldownSeconds", -1)),
+                new JSONArray().put(new JSONObject().put("source", "lark").put("keywords", "single")),
+                new JSONArray().put(new JSONObject().put("source", "lark").put("keywords", new JSONArray().put(7)))})
+            rejectsWithCode("INVALID_triggers", () -> AgentGatewayProtocol.request("projects",
+                    new JSONObject().put("op", "update").put("id", pid).put("triggers", badTriggers).toString()));
         rejectsWithCode("UNSUPPORTED_ACTION", () -> AgentGatewayProtocol.request("projects/list", "{}"));
         // Artifacts & controlled read-only file access (`artifacts/*`, `files/read`).
         for (String act : new String[]{"artifacts/publish", "artifacts/mark", "artifacts/list", "artifacts/read", "files/read"}) {

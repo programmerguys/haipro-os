@@ -66,7 +66,8 @@ public final class HaiproOtaTest {
         final File apps;
         final List<List<String>> commands = new ArrayList<>();
         int restarts, halts = -1;
-        boolean pmFails;
+        boolean pmFails, chconFails;
+        String pmFailOnContains;
         Phone(File apps) { this.apps = apps; }
         File apk(String pkg) { return new File(new File(apps, pkg), "base.apk"); }
         public OtaUpdateManager.Result exec(List<String> argv, Map<String, String> env, long timeoutMs) throws Exception {
@@ -75,15 +76,18 @@ public final class HaiproOtaTest {
             switch (tool) {
                 case "pm":
                     if (argv.get(1).equals("path")) return new OtaUpdateManager.Result(0, "package:" + apk(argv.get(2)).getPath() + "\n");
-                    if (pmFails) return new OtaUpdateManager.Result(1, "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE]");
-                    byte[] bytes = Files.readAllBytes(new File(argv.get(3)).toPath());
+                    String apkPath = argv.get(argv.size() - 1);
+                    if (pmFails || (pmFailOnContains != null && apkPath.contains(pmFailOnContains)))
+                        return new OtaUpdateManager.Result(1, "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE]");
+                    byte[] bytes = Files.readAllBytes(new File(apkPath).toPath());
                     String pkg = new String(bytes, StandardCharsets.UTF_8).split("\\|")[0];
                     apk(pkg).getParentFile().mkdirs();
                     Files.write(apk(pkg).toPath(), bytes);
                     return new OtaUpdateManager.Result(0, "Success\n");
                 case "ls": return new OtaUpdateManager.Result(0, "u:object_r:system_file:s0 " + argv.get(2) + "\n");
                 case "stat": return new OtaUpdateManager.Result(0, "0 0 644\n");
-                case "chown": case "chmod": case "chcon": return new OtaUpdateManager.Result(0, "");
+                case "chown": case "chmod": return new OtaUpdateManager.Result(0, "");
+                case "chcon": return chconFails ? new OtaUpdateManager.Result(1, "chcon failed") : new OtaUpdateManager.Result(0, "");
                 case "app_process": {
                     String jar = new String(Files.readAllBytes(new File(env.get("CLASSPATH")).toPath()), StandardCharsets.UTF_8);
                     return jar.contains("broken") ? new OtaUpdateManager.Result(1, "java.lang.NoClassDefFoundError")
@@ -122,6 +126,8 @@ public final class HaiproOtaTest {
             downgrade();
             remotePush();
             ed25519();
+            ce04CrashRecoveryNoPermanentBusy();
+            ce05AtomicRollbackConsistency();
         } finally {
             HaiproWorkItemsTest.deleteTree(root);
         }
@@ -451,5 +457,89 @@ public final class HaiproOtaTest {
         check(ota.control("ota/check", new JSONObject().put("manifest", envelope)).getString("gitSha").equals("abcdef12"), "Ed25519 manifest verified");
         rejects("OTA_SIGNATURE_INVALID", () -> ota.control("ota/check", new JSONObject().put("manifest", new JSONObject(envelope.toString()).put("payload", payload.replace("abcdef12", "abcdef13")))));
         rejects("OTA_SIGNATURE_ALG_MISMATCH", () -> ota.control("ota/check", new JSONObject().put("manifest", sign(payload))));
+    }
+
+    /** CE-04: Crash during swapping (both state.job and state.pending present) must not permanently deadlock OTA_BUSY. */
+    static void ce04CrashRecoveryNoPermanentBusy() throws Exception {
+        // Re-configure HMAC after ed25519() changed config.
+        manager().control("ota/config", cfg());
+        String oldBroker = text(live);
+        String oldSha = OtaUpdateManager.sha256(oldBroker.getBytes(StandardCharsets.UTF_8));
+        String newSha = OtaUpdateManager.sha256("broker-ce04-new".getBytes(StandardCharsets.UTF_8));
+        HaiproStateFile stateFile = new HaiproStateFile(new File(haipro, "ota"), "ota-state", OtaUpdateManager.VERSION);
+        JSONObject state = stateFile.load();
+        JSONObject leakedJob = new JSONObject().put("id", "ota_ce04dead").put("origin", new JSONObject().put("kind", "pull"))
+                .put("state", "running").put("startedAt", clock.get()).put("dryRun", false).put("steps", new JSONArray());
+        JSONObject pending = new JSONObject().put("state", "swapping").put("brokerPath", live.getPath())
+                .put("oldSha", oldSha).put("newSha", newSha).put("backupJar", live.getPath())
+                .put("attributes", new JSONObject().put("context", "u:object_r:system_file:s0").put("uid", 0).put("gid", 0).put("mode", "644"))
+                .put("attempts", 0).put("watchdogSeconds", 15)
+                .put("manifest", new JSONObject().put("gitSha", "ce040001").put("version", "test-ce04").put("createdAt", 10_000L))
+                .put("job", new JSONObject(leakedJob.toString()));
+        state.put("job", leakedJob).put("pending", pending);
+        stateFile.save(state);
+
+        // Fresh Broker starts after crash before state.remove("job") ran; old jar is still live -> finishPending() must clear both pending and job.
+        OtaUpdateManager recovered = manager();
+        check(recovered.guard().equals("finalized"), "CE-04: interrupted swap finalized");
+        JSONObject status = recovered.control("ota/status", new JSONObject());
+        check("idle".equals(status.getString("state")) && !status.has("job") && !status.has("pending"),
+                "CE-04: finishPending clears state.job so status returns to idle: " + status);
+        // Subsequent OTA apply must NOT fail with OTA_BUSY.
+        publish("ce040002", 10_001, Map.of("broker", oldBroker));
+        JSONObject next = recovered.control("ota/apply", new JSONObject().put("wait", true));
+        check("idle".equals(next.getString("state")) && "up_to_date".equals(next.getJSONObject("last").getString("state")),
+                "CE-04: subsequent ota/apply succeeds instead of OTA_BUSY: " + next);
+    }
+
+    /** CE-05: Atomic rollback restores both Broker jar and APKs consistently on post-boot rollback and mid-apply failures. */
+    static void ce05AtomicRollbackConsistency() throws Exception {
+        OtaUpdateManager ota = manager();
+        // Establish known baseline for broker + both APKs.
+        Files.write(live.toPath(), "broker-base".getBytes(StandardCharsets.UTF_8));
+        Files.write(phone.apk("org.agentos.assistant").toPath(), "org.agentos.assistant|base".getBytes(StandardCharsets.UTF_8));
+        Files.write(phone.apk("org.agentos.agent").toPath(), "org.agentos.agent|base".getBytes(StandardCharsets.UTF_8));
+
+        // 1. Full update (assistant + agent + broker), then watchdog rollback -> broker AND both APKs roll back to base!
+        publish("ce050001", 11_000, Map.of("broker", "broker-bad", "assistant", "org.agentos.assistant|bad", "agent", "org.agentos.agent|bad"));
+        ota.control("ota/apply", new JSONObject().put("wait", true));
+        check(text(live).equals("broker-bad") && text(phone.apk("org.agentos.assistant")).endsWith("|bad")
+                && text(phone.apk("org.agentos.agent")).endsWith("|bad"), "CE-05: new broker and APKs installed before boot");
+        OtaUpdateManager booted = manager();
+        check(booted.guard().equals("armed"), "CE-05: new broker armed");
+        booted.watchdogExpired();
+        check(phone.halts == 1 && text(live).equals("broker-base"), "CE-05: watchdog rolled back broker jar");
+        check(text(phone.apk("org.agentos.assistant")).endsWith("|base") && text(phone.apk("org.agentos.agent")).endsWith("|base"),
+                "CE-05: watchdog also rolled back both APKs to match broker");
+        phone.halts = -1;
+        check(manager().guard().equals("finalized"), "CE-05: old broker finalizes rollback");
+        check("idle".equals(manager().control("ota/status", new JSONObject()).getString("state")), "CE-05: idle after rollback");
+
+        // 2. Partial APK install failure: assistant succeeds, agent fails -> assistant is rolled back to base!
+        publish("ce050002", 11_001, Map.of("broker", "broker-v2b", "assistant", "org.agentos.assistant|v2b", "agent", "org.agentos.agent|v2b"));
+        phone.pmFailOnContains = "agent.apk";
+        try {
+            JSONObject res = manager().control("ota/apply", new JSONObject().put("wait", true));
+            check("idle".equals(res.getString("state")) && "failed".equals(res.getJSONObject("last").getString("state"))
+                    && res.getJSONObject("last").getBoolean("rolledBack"), "CE-05: partial APK failure records rolledBack=true: " + res);
+        } finally {
+            phone.pmFailOnContains = null;
+        }
+        check(text(phone.apk("org.agentos.assistant")).endsWith("|base") && text(phone.apk("org.agentos.agent")).endsWith("|base")
+                && text(live).equals("broker-base"), "CE-05: assistant rolled back to base when agent install failed");
+
+        // 3. Broker swap failure (chcon fails) after both APKs installed -> both APKs rolled back, broker untouched, pending cleared!
+        publish("ce050003", 11_002, Map.of("broker", "broker-v2c", "assistant", "org.agentos.assistant|v2c", "agent", "org.agentos.agent|v2c"));
+        phone.chconFails = true;
+        try {
+            JSONObject res = manager().control("ota/apply", new JSONObject().put("wait", true));
+            check("idle".equals(res.getString("state")) && !res.has("pending") && !res.has("job")
+                    && "failed".equals(res.getJSONObject("last").getString("state"))
+                    && res.getJSONObject("last").getBoolean("rolledBack"), "CE-05: swap failure clears pending/job and rolls back APKs: " + res);
+        } finally {
+            phone.chconFails = false;
+        }
+        check(text(live).equals("broker-base") && text(phone.apk("org.agentos.assistant")).endsWith("|base")
+                && text(phone.apk("org.agentos.agent")).endsWith("|base"), "CE-05: broker and both APKs consistent at base after swap failure");
     }
 }

@@ -76,12 +76,29 @@ final class BotEventTriggerRouter {
 
     /** {@code projects/trigger-event}: {@code {event: {source, title?, text?, sender?, channel?, appPackage?, url?, dedupeKey?}, projectId?}}. */
     JSONObject control(JSONObject spec) throws Exception {
+        return control(spec, null);
+    }
+
+    /**
+     * {@code projects/trigger-event} with server-derived caller conversation identity: when {@code callerConversationId}
+     * belongs to a Bot, {@code fromProjectId} is forcibly injected/overwritten regardless of what the caller passed.
+     */
+    JSONObject control(JSONObject spec, String callerConversationId) throws Exception {
         WorkItemStore.only(spec, Set.of("event", "projectId"));
         String only = null;
         if (spec.has("projectId") && !spec.isNull("projectId")) only = store.require(spec.opt("projectId")).getString("id");
         if (!(spec.opt("event") instanceof JSONObject raw)) throw new IllegalArgumentException("PROJECT_TRIGGER_EVENT_INVALID");
         JSONObject event = external(raw);
+        String callerProjectId = resolveCallerProjectId(callerConversationId);
+        if (callerProjectId != null) event.put("fromProjectId", callerProjectId);
         return new JSONObject().put("ok", true).put("results", route(event, only));
+    }
+
+    /** Resolves a conversation/session ID to its owning Bot project ID, or null if not a Bot conversation. */
+    private String resolveCallerProjectId(String conversationId) throws Exception {
+        if (conversationId == null || conversationId.isEmpty()) return null;
+        JSONObject project = store.byConversation(conversationId);
+        return project == null ? null : project.getString("id");
     }
 
     /** One standard event of the ambient hub. Never throws: perception must not break its producers. */
@@ -99,6 +116,14 @@ final class BotEventTriggerRouter {
         try {
             JSONObject event = fromAmbient(raw);
             if (event == null) return;
+            if (event.optString("fromProjectId").isEmpty()) {
+                JSONObject meta = raw.optJSONObject("metadata");
+                if (meta != null) {
+                    String origin = resolveCallerProjectId(meta.optString("threadId"));
+                    if (origin == null) origin = resolveCallerProjectId(meta.optString("conversationId"));
+                    if (origin != null) event.put("fromProjectId", origin);
+                }
+            }
             event.put("families", new JSONArray().put("delegate"));
             route(event, null);
         } catch (Exception failure) {
