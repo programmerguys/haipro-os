@@ -252,15 +252,68 @@ function mergeArtifactRecords(primary: TurnArtifact, enrichment: TurnArtifact): 
 export interface MergeTurnArtifactsOptions {
   replyText?: string;
   conversationArtifacts?: readonly ArtifactSummary[];
+  conversationId?: string;
+  projectId?: string;
   startedAtMs?: number;
   completedAtMs?: number;
+}
+
+const EMPTY_ARTIFACTS: readonly ArtifactSummary[] = Object.freeze([]);
+
+/** Build a stable scope key binding cached `conversationArtifacts` to the active bot/conversation. */
+export function buildArtifactScopeKey(scope: {projectId?: string; conversationId?: string}): string {
+  const projectId = pickNonEmptyString(scope.projectId);
+  const conversationId = pickNonEmptyString(scope.conversationId);
+  if (!projectId && !conversationId) return '';
+  return `${projectId || ''}|${conversationId || ''}`;
+}
+
+/** Return cached artifacts only when they belong to the current `scopeKey` (zero cross-conversation bleed). */
+export function selectScopedArtifacts(
+  state: {key: string; rows: readonly ArtifactSummary[]},
+  scopeKey: string,
+): readonly ArtifactSummary[] {
+  if (!scopeKey || state.key !== scopeKey) return EMPTY_ARTIFACTS;
+  return state.rows;
+}
+
+/** Build a scoped main-chat `artifacts/list` request, refusing unfiltered `{}` queries when no ID is known. */
+export function buildMainArtifactsRequest(
+  sessionId?: string,
+  resolvedPrimaryId?: string,
+): {conversationId: string} | null {
+  const conversationId = pickNonEmptyString(sessionId) ?? pickNonEmptyString(resolvedPrimaryId);
+  return conversationId ? {conversationId} : null;
+}
+
+function matchesTimeWindowScope(
+  item: ArtifactSummary,
+  expectedConversationId: string | undefined,
+  expectedProjectId: string | undefined,
+): boolean {
+  const itemConversationId = pickNonEmptyString(item.conversationId);
+  const itemProjectId = pickNonEmptyString(item.projectId);
+  if (expectedProjectId && itemProjectId && itemProjectId !== expectedProjectId) {
+    return false;
+  }
+  if (expectedConversationId && itemConversationId && itemConversationId !== expectedConversationId) {
+    return false;
+  }
+  if (expectedConversationId && !expectedProjectId && itemProjectId && itemConversationId !== expectedConversationId) {
+    return false;
+  }
+  if (expectedProjectId && !expectedConversationId && itemConversationId && itemProjectId !== expectedProjectId) {
+    return false;
+  }
+  return true;
 }
 
 /**
  * Combine activity-extracted turn artifacts with:
  * 1. `art_<hex>` IDs explicitly mentioned in the reply prose (enriched from `conversationArtifacts`,
  *    or rendered as a clickable card immediately if `artifacts/list` has not loaded yet);
- * 2. `conversationArtifacts` created within this turn's `[startedAtMs, completedAtMs]` window.
+ * 2. `conversationArtifacts` created within this turn's `[startedAtMs, completedAtMs]` window,
+ *    skipping any artifact whose `conversationId` or `projectId` conflicts with the active scope.
  */
 export function mergeTurnArtifacts(
   fromActivity: readonly TurnArtifact[],
@@ -303,6 +356,8 @@ export function mergeTurnArtifacts(
 
   const start = options.startedAtMs;
   const end = options.completedAtMs;
+  const expectedConversationId = pickNonEmptyString(options.conversationId);
+  const expectedProjectId = pickNonEmptyString(options.projectId);
   if (
     options.conversationArtifacts?.length &&
     typeof start === 'number' &&
@@ -314,6 +369,7 @@ export function mergeTurnArtifacts(
   ) {
     for (const item of options.conversationArtifacts) {
       if (!item?.artifactId || seen.has(item.artifactId)) continue;
+      if (!matchesTimeWindowScope(item, expectedConversationId, expectedProjectId)) continue;
       if (typeof item.createdAt !== 'number' || !Number.isFinite(item.createdAt)) continue;
       if (item.createdAt >= start - 2_000 && item.createdAt <= end + 5_000) {
         seen.add(item.artifactId);

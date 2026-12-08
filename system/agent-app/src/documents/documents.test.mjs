@@ -34,7 +34,14 @@ import {
   normalizeDocumentResponse,
   readDocumentWithGateway,
 } from './documentClientCore.ts';
-import {extractArtifactIdsFromText, extractTurnArtifacts, mergeTurnArtifacts} from './turnArtifacts.ts';
+import {
+  buildArtifactScopeKey,
+  buildMainArtifactsRequest,
+  extractArtifactIdsFromText,
+  extractTurnArtifacts,
+  mergeTurnArtifacts,
+  selectScopedArtifacts,
+} from './turnArtifacts.ts';
 import {documentTextFor, documentTranslate} from './documentI18n.ts';
 import {classifyInlineCode, tokenizeInlineText} from '../markdown/inlineEntity.ts';
 import {isGatewayRead} from '../native/gatewayLoad.ts';
@@ -711,4 +718,97 @@ test('extracts artifacts from Bundle/script outputs and falls back to reply art_
   const screenSource = readFileSync(new URL('../components/AgentChatScreen.tsx', import.meta.url), 'utf8');
   assert.match(screenSource, /mergeTurnArtifacts\(extractTurnArtifacts\(block\.activity\)/);
   assert.match(screenSource, /conversationArtifacts=\{conversationArtifacts\}/);
+});
+
+test('CE-11: binds conversationArtifacts to scope key, prevents Bot A->B crosstalk, and rejects unfiltered queries', () => {
+  const botAArtifact = {
+    artifactId: 'art_aaaaaaaaaaaaaaaaaaaaaaaa',
+    projectId: 'proj-bot-a',
+    conversationId: 'conv-bot-a',
+    title: 'Bot A Report',
+    path: '/tmp/bot-a.md',
+    createdAt: 1796710910000,
+  };
+  const botBArtifact = {
+    artifactId: 'art_bbbbbbbbbbbbbbbbbbbbbbbb',
+    projectId: 'proj-bot-b',
+    conversationId: 'conv-bot-b',
+    title: 'Bot B Report',
+    path: '/tmp/bot-b.md',
+    createdAt: 1796710912000,
+  };
+  const mainArtifact = {
+    artifactId: 'art_cccccccccccccccccccccccc',
+    conversationId: 'conv-main',
+    title: 'Main Report',
+    path: '/tmp/main.md',
+    createdAt: 1796710915000,
+  };
+  const unscopedLegacyArtifact = {
+    artifactId: 'art_dddddddddddddddddddddddd',
+    title: 'Legacy Unscoped Report',
+    path: '/tmp/legacy.md',
+    createdAt: 1796710916000,
+  };
+
+  // 1. Fast-switching Bot A -> Bot B (or offline where Bot B's fetch fails) never leaks Bot A's cached rows
+  const scopeA = buildArtifactScopeKey({projectId: 'proj-bot-a', conversationId: 'conv-bot-a'});
+  const scopeB = buildArtifactScopeKey({projectId: 'proj-bot-b', conversationId: 'conv-bot-b'});
+  assert.notEqual(scopeA, scopeB);
+  const cachedState = {key: scopeA, rows: [botAArtifact]};
+  assert.deepEqual(selectScopedArtifacts(cachedState, scopeA), [botAArtifact]);
+  assert.deepEqual(selectScopedArtifacts(cachedState, scopeB), []);
+  assert.deepEqual(selectScopedArtifacts(cachedState, ''), []);
+
+  // 2. Empty scope (both sessionId and resolvedPrimaryId empty) refuses unfiltered listArtifacts({})
+  assert.equal(buildArtifactScopeKey({projectId: undefined, conversationId: undefined}), '');
+  assert.equal(buildArtifactScopeKey({projectId: '  ', conversationId: ''}), '');
+  assert.equal(buildMainArtifactsRequest('', ''), null);
+  assert.equal(buildMainArtifactsRequest(undefined, undefined), null);
+  assert.deepEqual(buildMainArtifactsRequest('conv-main', 'conv-primary'), {conversationId: 'conv-main'});
+  assert.deepEqual(buildMainArtifactsRequest('', 'conv-primary'), {conversationId: 'conv-primary'});
+
+  // 3. mergeTurnArtifacts enforces conversationId / projectId consistency on time-window matches
+  const botBTurn = mergeTurnArtifacts([], {
+    replyText: 'Done.',
+    conversationArtifacts: [botAArtifact, botBArtifact, mainArtifact, unscopedLegacyArtifact],
+    conversationId: 'conv-bot-b',
+    projectId: 'proj-bot-b',
+    startedAtMs: 1796710900000,
+    completedAtMs: 1796710920000,
+  });
+  assert.deepEqual(
+    botBTurn.map(a => a.artifactId),
+    [botBArtifact.artifactId, unscopedLegacyArtifact.artifactId],
+  );
+
+  // Main chat turn rejects other conversations and project-scoped artifacts without matching conversationId
+  const projectOnlyArtifact = {
+    artifactId: 'art_eeeeeeeeeeeeeeeeeeeeeeee',
+    projectId: 'proj-bot-a',
+    title: 'Project Only',
+    path: '/tmp/proj-only.md',
+    createdAt: 1796710913000,
+  };
+  const mainTurn = mergeTurnArtifacts([], {
+    replyText: 'Done.',
+    conversationArtifacts: [botAArtifact, projectOnlyArtifact, mainArtifact],
+    conversationId: 'conv-main',
+    startedAtMs: 1796710900000,
+    completedAtMs: 1796710920000,
+  });
+  assert.deepEqual(
+    mainTurn.map(a => a.artifactId),
+    [mainArtifact.artifactId],
+  );
+
+  // 4. AgentChatScreen uses scoped state + buildMainArtifactsRequest and never fires unfiltered listArtifacts({})
+  const screenSource = readFileSync(new URL('../components/AgentChatScreen.tsx', import.meta.url), 'utf8');
+  assert.match(screenSource, /const artifactScopeKey = buildArtifactScopeKey\(/);
+  assert.match(screenSource, /const conversationArtifacts = selectScopedArtifacts\(scopedArtifacts, artifactScopeKey\);/);
+  assert.match(screenSource, /const request = buildMainArtifactsRequest\(sessionId, resolvedPrimaryId\);/);
+  assert.doesNotMatch(screenSource, /listArtifacts\(\s*\{\s*\}\s*\)/);
+  assert.doesNotMatch(screenSource, /listArtifacts\([^)]*\?\s*\{conversationId\}\s*:\s*\{\s*\}\)/);
+  assert.match(screenSource, /conversationId=\{artifactConversationId\}/);
+  assert.match(screenSource, /projectId=\{activeProjectId\}/);
 });
