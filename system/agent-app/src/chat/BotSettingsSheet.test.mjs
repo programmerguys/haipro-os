@@ -293,10 +293,11 @@ test('BotSettingsSheet supports adding, toggling, and deleting event trigger rul
   assert.equal(byId(tree, 'bot-settings-trigger-row-1'), undefined);
 });
 
-test('AgentChatScreen wires info button for Bot pages while preserving All Tasks for Single Chat', () => {
+test('AgentChatScreen wires uniform BotInfoGlyph for both Bot pages and Single Chat', () => {
   const source = readFileSync(new URL('../components/AgentChatScreen.tsx', import.meta.url), 'utf8');
   assert.match(source, /const isBotPage = !isMainChat && !!activeProject;/);
   assert.match(source, /testID="open-bot-settings"[\s\S]*?<BotInfoGlyph running=\{stripShown\}\/>/);
-  assert.match(source, /testID="open-all-tasks"[\s\S]*?<TaskListGlyph running=\{stripShown\}\/>/);
+  assert.match(source, /testID="open-all-tasks"[\s\S]*?<BotInfoGlyph running=\{stripShown\}\/>/);
+  assert.doesNotMatch(source, /<TaskListGlyph/);
   assert.match(source, /botSettingsOpen && activeProject && !sheetTask && <BotSettingsSheet/);
 });

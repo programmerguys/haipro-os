@@ -10,7 +10,8 @@ import {Animated, Easing, Pressable, ScrollView, StyleSheet, Text, View} from 'r
 import Svg, {Path} from 'react-native-svg';
 import {RoundButton} from './ChatOverlays';
 import {PulseDot} from './DelegationCard';
-import {chatColors, chatMetrics, chatType, themedStyles} from './chatTheme';
+import {chatColors, chatMetrics, chatTitle, chatType, themedStyles} from './chatTheme';
+import {TakuBotAvatar} from './TakuBotAvatar';
 import {DeviceBadge} from './TaskGlyphs';
 import {StatusMark, statusWord, useClock} from './TopTaskStrip';
 import {clockTime} from './TaskRunSheet';
@@ -24,12 +25,15 @@ type Language = 'en' | 'zh';
 /** The sheet's share of the host's height: a list, lighter than the run sheet's 85 %. */
 export const ALL_TASKS_SHARE = 0.72;
 
-export function AllTasksSheet({tasks, language, now: fixedNow, hostHeight, bottomInset, onOpen, onClose}: {
+export function AllTasksSheet({tasks, language, now: fixedNow, hostHeight, bottomInset, personalAgent = false, onOpenAiSettings, onOpenVoiceSettings, onOpen, onClose}: {
   tasks: readonly StripTask[];
   language: Language;
   now?: number;
   hostHeight: number;
   bottomInset: number;
+  personalAgent?: boolean;
+  onOpenAiSettings?: () => void;
+  onOpenVoiceSettings?: () => void;
   onOpen: (task: StripTask) => void;
   onClose: () => void;
 }) {
@@ -43,20 +47,51 @@ export function AllTasksSheet({tasks, language, now: fixedNow, hostHeight, botto
   const list = allTasksOrder(tasks);
   const open = list.filter(stripOpen).length;
   const now = useClock(open > 0, fixedNow);
+  const countText = t.allTasksCount.replace('{open}', String(open)).replace('{count}', String(list.length));
+  const showShortcuts = personalAgent && (Boolean(onOpenAiSettings) || Boolean(onOpenVoiceSettings));
   return <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
     <Pressable testID="all-tasks-scrim" accessibilityLabel={t.close} onPress={onClose} style={[StyleSheet.absoluteFill, styles.scrim]}/>
     <Animated.View testID="all-tasks-sheet" accessibilityViewIsModal
       style={[styles.sheet, {height, transform: [{translateY: rise.interpolate({inputRange: [0, 1], outputRange: [0, height]})}]}]}>
       <View style={styles.grabberRow}><View style={styles.grabber}/></View>
       <View style={styles.head}>
+        {personalAgent && <TakuBotAvatar state="idle" size={40} badge={false}/>}
         <View style={styles.grow}>
-          <Text accessibilityRole="header" style={[chatType.bodyLgMedium(zh), styles.primary]}>{t.allTasks}</Text>
-          <Text testID="all-tasks-count" style={[chatType.bodySm(zh), styles.tertiary]}>
-            {t.allTasksCount.replace('{open}', String(open)).replace('{count}', String(list.length))}</Text>
+          <Text accessibilityRole="header" style={[chatType.bodyLgMedium(personalAgent ? false : zh), styles.primary]}>
+            {personalAgent ? chatTitle : t.allTasks}
+          </Text>
+          {personalAgent
+            ? <Text numberOfLines={1} style={[chatType.bodySm(zh), styles.tertiary]}>{t.personalAgentSubtitle}</Text>
+            : <Text testID="all-tasks-count" style={[chatType.bodySm(zh), styles.tertiary]}>{countText}</Text>}
         </View>
         <RoundButton icon="close" iconSize={16} size={36} label={t.close} testID="all-tasks-close" onPress={onClose}/>
       </View>
       <ScrollView testID="all-tasks-list" style={styles.grow} contentContainerStyle={[styles.rows, {paddingBottom: bottomInset + 16}]}>
+        {showShortcuts && <View testID="all-tasks-personal-header" style={styles.quickCard}>
+          {onOpenAiSettings && <Pressable testID="all-tasks-open-ai-settings" accessibilityRole="button"
+            accessibilityLabel={t.takuAiSettings} onPress={onOpenAiSettings}
+            style={({pressed}) => [styles.quickRow, pressed && styles.pressed]}>
+            <View style={styles.grow}>
+              <Text style={[chatType.bodyMdMedium(zh), styles.primary]}>{t.takuAiSettings}</Text>
+              <Text numberOfLines={1} style={[chatType.bodySm(zh), styles.tertiary]}>{t.takuAiSettingsSub}</Text>
+            </View>
+            <Text style={[chatType.bodyMd(), styles.tertiary]}>›</Text>
+          </Pressable>}
+          {onOpenAiSettings && onOpenVoiceSettings && <View style={styles.quickDivider}/>}
+          {onOpenVoiceSettings && <Pressable testID="all-tasks-open-voice-settings" accessibilityRole="button"
+            accessibilityLabel={t.voiceAudioSettings} onPress={onOpenVoiceSettings}
+            style={({pressed}) => [styles.quickRow, pressed && styles.pressed]}>
+            <View style={styles.grow}>
+              <Text style={[chatType.bodyMdMedium(zh), styles.primary]}>{t.voiceAudioSettings}</Text>
+              <Text numberOfLines={1} style={[chatType.bodySm(zh), styles.tertiary]}>{t.voiceAudioSettingsSub}</Text>
+            </View>
+            <Text style={[chatType.bodyMd(), styles.tertiary]}>›</Text>
+          </Pressable>}
+        </View>}
+        {personalAgent && <View style={styles.sectionHead}>
+          <Text style={[chatType.bodySmMedium(zh), styles.tertiary, styles.grow]}>{t.allTasks}</Text>
+          <Text testID="all-tasks-count" style={[chatType.bodySm(zh), styles.tertiary]}>{countText}</Text>
+        </View>}
         {list.map(task => <AllTaskRow key={task.id} task={task} language={language} now={now} onPress={() => onOpen(task)}/>)}
         {!list.length && <Text testID="all-tasks-empty" style={[chatType.bodyMd(zh), styles.tertiary, styles.empty]}>{t.noTasks}</Text>}
       </ScrollView>
@@ -108,7 +143,12 @@ const styles = themedStyles(() => StyleSheet.create({
   grabber: {width: 36, height: 4, borderRadius: 2, backgroundColor: chatColors.hairline},
   head: {flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: chatMetrics.side + 4, paddingTop: 4, paddingBottom: 12,
     borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: chatColors.hairline},
-  rows: {paddingHorizontal: chatMetrics.side, paddingTop: 8, gap: 2},
+  rows: {paddingHorizontal: chatMetrics.side, paddingTop: 12, gap: 4},
+  quickCard: {borderRadius: 16, marginBottom: 12, backgroundColor: chatColors.surfaceRaised,
+    borderWidth: StyleSheet.hairlineWidth, borderColor: chatColors.hairline, overflow: 'hidden'},
+  quickRow: {flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12, paddingHorizontal: 14},
+  quickDivider: {height: StyleSheet.hairlineWidth, backgroundColor: chatColors.hairline, marginLeft: 14},
+  sectionHead: {flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 8, paddingTop: 4, paddingBottom: 4},
   row: {flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 10, paddingHorizontal: 8, borderRadius: 12},
   openRow: {backgroundColor: chatColors.fillControl},
   mark: {width: 14, alignItems: 'center', justifyContent: 'center'},

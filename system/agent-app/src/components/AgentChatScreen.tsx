@@ -50,7 +50,7 @@ import {type TakuBotState} from '../chat/TakuBotAvatar';
 import {useAvatarMood} from '../chat/AvatarBubble';
 import {projectsTextFor} from '../i18n/projects';
 import {TakuHeaderFace} from '../chat/TakuHeaderFace';
-import {AllTasksSheet, TaskListGlyph} from '../chat/AllTasksSheet';
+import {AllTasksSheet} from '../chat/AllTasksSheet';
 import {JumpHighlightRow, OutboundDispatchesSheet, OutboundPaperplaneButton} from '../chat/OutboundDispatchesSheet';
 import {BotInfoGlyph, BotSettingsSheet} from '../chat/BotSettingsSheet';
 import {avatarLanguage, avatarLineText, takuFace} from '../chat/avatarExpression';
@@ -176,6 +176,14 @@ function promptFalKey(ct: ReturnType<typeof chatText>, message: 'voiceFalKeyMiss
   Alert.alert(ct('voiceFalKeyTitle'), ct(message), [
     {text: ct('cancel'), style: 'cancel'},
     {text: ct('addFalKey'), onPress: () => { openAiSetup('fal'); }},
+  ]);
+}
+
+/** A missing Gemini Live API key is configured in Taku Audio settings. */
+function promptGeminiLiveKey(ct: ReturnType<typeof chatText>, onOpenAudioSettings: () => void) {
+  Alert.alert(ct('liveGeminiKeyTitle'), ct('liveGeminiKeyMissing'), [
+    {text: ct('cancel'), style: 'cancel'},
+    {text: ct('openTakuAudioSettings'), onPress: onOpenAudioSettings},
   ]);
 }
 
@@ -1103,17 +1111,20 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const voice = live.active ? live.state : null;
   const liveLevel = voice?.capturing ? voice.levels.at(-1) ?? 0 : 0;
   const liveFalKeyMissing = voice?.setup === 'fal';
+  const liveGeminiKeyMissing = voice?.setup === 'gemini';
   const liveStatus = liveFalKeyMissing ? 'liveFalKeyMissing'
+    : liveGeminiKeyMissing ? 'liveGeminiKeyMissing'
     : voice?.lifecycle === 'connecting' ? 'liveConnecting'
     : voice?.lifecycle === 'disconnected' ? 'liveDisconnected'
     : voice?.lifecycle === 'failed' ? 'liveFailed'
     : voice?.muted ? 'liveMicPaused' : voice?.playback.state === 'speaking' ? 'liveSpeaking'
     : voice?.capturing ? 'listening' : 'liveReady';
   const liveDisconnected = voice?.lifecycle === 'disconnected' || voice?.lifecycle === 'failed';
+  const openAudioSettings = () => { void openVoiceSettings().catch(() => onVoiceFailure('unavailable')); };
   const beginLiveTalk = () => { void live.start().catch(error => onVoiceFailure(failureOf(error?.code))); };
   // The call button opens a video call: the back camera first, flip / screen / voice only in the sheet.
   const beginLiveCall = () => { void live.start(DEFAULT_CALL_VISION).catch(error => onVoiceFailure(failureOf(error?.code))); };
-  // Live Talk learns of a missing fal key only after it tried to connect: prompt once per failed attempt.
+  // Live Talk learns of a missing key only after it tried to connect: prompt once per failed attempt.
   const falPrompted = useRef<string | null>(null);
   const falAttempt = liveFalKeyMissing && voice ? `${voice.sessionId}:${voice.generation}` : null;
   useEffect(() => {
@@ -1121,6 +1132,17 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     falPrompted.current = falAttempt;
     promptFalKey(chatText(language), 'liveFalKeyMissing');
   }, [falAttempt, language]);
+  const geminiPrompted = useRef<string | null>(null);
+  const geminiAttempt = liveGeminiKeyMissing && voice ? `${voice.sessionId}:${voice.generation}` : null;
+  useEffect(() => {
+    if (!geminiAttempt || geminiPrompted.current === geminiAttempt) return;
+    geminiPrompted.current = geminiAttempt;
+    promptGeminiLiveKey(chatText(language), () => {
+      void openVoiceSettings().catch(() => {
+        if (Platform.OS === 'android') ToastAndroid.show(chatText(language)('voiceUnavailable'), ToastAndroid.SHORT);
+      });
+    });
+  }, [geminiAttempt, language]);
   const caret = insertedCaret?.threadId === props.draftSessionId && insertedCaret.text === props.draft ? insertedCaret.caret : null;
   // Figma 1-2: an `@` at a word start in the focused composer opens the plugin suggestions.
   const caretNow = caretAt?.threadId === props.draftSessionId ? Math.min(caretAt.caret, props.draft.length) : props.draft.length;
@@ -1444,7 +1466,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
         <GlassRim radius={20}/><ChromeIcon name={backToTaku ? 'chevron' : 'burgerTitle'} size={18}/>
       </Pressable>
       <View style={styles.headerTrailing} pointerEvents="box-none">
-        {/* On a Bot's page: `ⓘ` opens Bot Settings (including its All Tasks). On Single Chat: list opens All Tasks. */}
+        {/* Both Bot pages and Single Chat use `ⓘ` for visual consistency; a breathing dot shows while work runs. */}
         {tasksButton && (isBotPage
           ? <Pressable testID="open-bot-settings" accessibilityRole="button" accessibilityLabel={projectsTextFor(language).botSettings}
             accessibilityState={{expanded: botSettingsOpen}} hitSlop={4}
@@ -1452,11 +1474,12 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
             style={({pressed}) => [styles.headerButton, pressed && styles.headerButtonPressed]}>
             <GlassRim radius={20}/><BotInfoGlyph running={stripShown}/>
           </Pressable>
-          : <Pressable testID="open-all-tasks" accessibilityRole="button" accessibilityLabel={projectsTextFor(language).allTasks}
+          : <Pressable testID="open-all-tasks" accessibilityRole="button"
+            accessibilityLabel={isMainChat ? projectsTextFor(language).personalAgentInfo : projectsTextFor(language).allTasks}
             accessibilityState={{expanded: allTasksOpen}} hitSlop={4}
             onPress={() => { Keyboard.dismiss(); setAllTasksFor(props.draftSessionId); }}
             style={({pressed}) => [styles.headerButton, pressed && styles.headerButtonPressed]}>
-            <GlassRim radius={20}/><TaskListGlyph running={stripShown}/>
+            <GlassRim radius={20}/><BotInfoGlyph running={stripShown}/>
           </Pressable>)}
       </View>
     </View>
@@ -1489,6 +1512,9 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
         {liveFalKeyMissing && <Label role="meta" style={[styles.center, styles.secondary]}>{ct('liveFalKeyMissing')}</Label>}
         {liveFalKeyMissing &&
           <Pressable testID="live-talk-add-fal-key" accessibilityRole="button" onPress={() => { openAiSetup('fal'); }}><Label role="label">{ct('addFalKey')}</Label></Pressable>}
+        {liveGeminiKeyMissing && <Label role="meta" style={[styles.center, styles.secondary]}>{ct('liveGeminiKeyMissing')}</Label>}
+        {liveGeminiKeyMissing &&
+          <Pressable testID="live-talk-open-audio-settings" accessibilityRole="button" onPress={openAudioSettings}><Label role="label">{ct('openTakuAudioSettings')}</Label></Pressable>}
         {liveDisconnected &&
           <Pressable testID="live-talk-reconnect" accessibilityRole="button" onPress={beginLiveTalk}><Label role="label">{ct('liveReconnect')}</Label></Pressable>}
     </LiveVisionCallSheet> : <>
@@ -1543,7 +1569,10 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     </View>
     {/* A row opens its run sheet in the list's place; closing the run (or Back) returns to the sheet. */}
     {allTasksOpen && !sheetTask && <AllTasksSheet tasks={allTaskList} language={language} hostHeight={hostHeight}
-      bottomInset={keyboardVisible ? space.bottom : insets.bottom} onClose={closeAllTasks}
+      bottomInset={keyboardVisible ? space.bottom : insets.bottom} personalAgent={isMainChat}
+      onOpenAiSettings={isMainChat ? () => { closeAllTasks(); router.push('/system-ai'); } : undefined}
+      onOpenVoiceSettings={isMainChat ? () => { closeAllTasks(); openAudioSettings(); } : undefined}
+      onClose={closeAllTasks}
       onOpen={task => { Keyboard.dismiss(); setOpenRun({task, threadId: props.draftSessionId}); }}/>}
     {outboundSheetOpen && outboundSheet && <OutboundDispatchesSheet dispatches={outboundSheet.dispatches} language={language}
       hostHeight={hostHeight} bottomInset={keyboardVisible ? space.bottom : insets.bottom}

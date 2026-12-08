@@ -25,8 +25,11 @@ const en = {
   lookShades: 'Shades', lookHeadphones: 'Headphones', lookCap: 'Cap', lookSprout: 'Sprout',
   // Strip.
   tasksHere: 'Tasks in this conversation', thisPhone: 'This phone',
-  // All Tasks sheet.
+  // All Tasks & Personal Agent Info sheet.
   allTasks: 'All Tasks', allTasksCount: '{open} running · {count} in all', noTasks: 'No Tasks in this conversation yet.', imported: 'Imported',
+  personalAgentInfo: 'TAKU Info & Tasks', personalAgentSubtitle: 'Personal Agent · Global tasks & settings',
+  takuAiSettings: 'Taku AI Settings', takuAiSettingsSub: 'Models, accounts & Live Talk engine',
+  voiceAudioSettings: 'Voice & Audio Settings', voiceAudioSettingsSub: 'Taku Audio, dictation & API keys',
   // Bot Settings sheet.
   botSettings: 'Bot Settings', save: 'Save', saving: 'Saving…', saveFailed: 'Couldn’t save changes. Check your inputs and try again.',
   sectionIdentity: 'Identity & Look', sectionEnvironment: 'Computer & Folder', sectionPulse: 'Heartbeat & Schedule',
@@ -94,6 +97,9 @@ const zh: typeof en = {
   lookShades: '墨镜', lookHeadphones: '耳机', lookCap: '鸭舌帽', lookSprout: '嫩芽',
   tasksHere: '当前会话的任务', thisPhone: '本机',
   allTasks: '全部任务', allTasksCount: '{open} 个运行中 · 共 {count} 个', noTasks: '这个会话还没有任务。', imported: '外部导入',
+  personalAgentInfo: 'TAKU 信息与任务', personalAgentSubtitle: '个人助理 · 全局任务与快捷设置',
+  takuAiSettings: 'Taku AI 设置', takuAiSettingsSub: '模型、账号与实时通话引擎',
+  voiceAudioSettings: '语音与音频设置', voiceAudioSettingsSub: 'Taku Audio、听写与密钥配置',
   botSettings: 'Bot 配置', save: '保存', saving: '保存中…', saveFailed: '保存失败，请检查配置后重试。',
   sectionIdentity: '基本信息与外观', sectionEnvironment: '运行设备与目录', sectionPulse: '心跳与时间系统',
   sectionTriggers: '事件自动化唤醒', sectionTasks: '全部任务',

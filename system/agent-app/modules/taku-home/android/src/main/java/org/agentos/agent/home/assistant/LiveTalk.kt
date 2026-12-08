@@ -45,7 +45,7 @@ internal data class LiveTalkSnapshot(
   val levels: List<Float> = emptyList(),
   val task: LiveTaskView? = null,
   val error: String? = null,
-  /** The `ai-setup` service whose setup page fixes [error] (`fal` for a missing fal key), else null. */
+  /** The setup target whose page fixes [error] (`fal` for fal key, `gemini` for Gemini Live key in Taku Audio), else null. */
   val setup: String? = null,
   /** What the owner shares with the provider: `off`, `camera` or `screen` (Gemini Live only). */
   val vision: String = "off",
@@ -394,7 +394,7 @@ internal class LiveTalk(
 
   /**
    * The engine refused the open request before naming a provider, so a missing key may be fal's or
-   * Gemini's: ask Taku Audio which one, and offer the fal connection card only for fal. The answer
+   * Gemini's: ask Taku Audio which one, and offer the corresponding setup target. The answer
    * applies to this exact failure; a reconnect or close in the meantime discards it.
    */
   private fun resolveSetup(s: Session, code: String) {

@@ -37,10 +37,13 @@ test('the chat mounts the sheet in place of the old live panel, nowhere near the
   assert.doesNotMatch(screen, /styles\.livePanel/);
   for (const handler of ['onToggleMic', 'onHangUp={live.stop}', 'onVisionMode={mode => { void live.setVisionMode(mode)', 'onFlip={() => { void live.flipCamera()'])
     assert.ok(screen.includes(handler), handler);
-  // The fal key prompt and reconnect stay with the chat, passed in as children.
+  // Missing-key prompts (fal and Gemini Live) and reconnect stay with the chat, passed in as children.
   const mounted = screen.slice(screen.indexOf('<LiveVisionCallSheet'), screen.indexOf('</LiveVisionCallSheet>'));
   assert.match(mounted, /live-talk-add-fal-key/);
+  assert.match(mounted, /live-talk-open-audio-settings/);
   assert.match(mounted, /live-talk-reconnect/);
+  assert.match(screen, /const liveGeminiKeyMissing = voice\?\.setup === 'gemini';/);
+  assert.match(screen, /openTakuAudioSettings/);
 });
 
 test('the sheet offers mute, flip and hang up, and a camera / screen / voice-only switch', () => {

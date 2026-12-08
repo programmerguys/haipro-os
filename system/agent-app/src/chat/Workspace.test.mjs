@@ -476,6 +476,34 @@ test('the All Tasks sheet lists every Task newest first (open, done, failed, imp
   assert.ok(byId(empty, 'all-tasks-empty'));
 });
 
+test('AllTasksSheet renders the Personal Agent global info header and settings shortcuts in Single Chat mode', () => {
+  let aiOpened = 0, voiceOpened = 0;
+  const zhTree = render(AllTasksSheet, {
+    tasks: strip, language: 'zh', now: NOW, hostHeight: 1000, bottomInset: 0, personalAgent: true,
+    onOpenAiSettings: () => { aiOpened++; }, onOpenVoiceSettings: () => { voiceOpened++; }, onOpen: noop, onClose: noop,
+  }, true);
+  assert.ok(byId(zhTree, 'all-tasks-personal-header'));
+  const zhAllText = [...walk(zhTree)].filter(n => n.type === 'Text').map(textOf).join(' ');
+  assert.match(zhAllText, /TAKU/);
+  assert.match(zhAllText, /个人助理/);
+  assert.match(textOf(byId(zhTree, 'all-tasks-open-ai-settings')), /Taku AI 设置/);
+  assert.match(textOf(byId(zhTree, 'all-tasks-open-voice-settings')), /语音与音频设置/);
+  assert.match(textOf(byId(zhTree, 'all-tasks-count')), /2 个运行中 · 共 3 个/);
+  byId(zhTree, 'all-tasks-open-ai-settings').props.onPress();
+  byId(zhTree, 'all-tasks-open-voice-settings').props.onPress();
+  assert.equal(aiOpened, 1);
+  assert.equal(voiceOpened, 1);
+
+  const enTree = render(AllTasksSheet, {
+    tasks: [], language: 'en', now: NOW, hostHeight: 1000, bottomInset: 0, personalAgent: true,
+    onOpenAiSettings: noop, onOpenVoiceSettings: noop, onOpen: noop, onClose: noop,
+  }, true);
+  const enAllText = [...walk(enTree)].filter(n => n.type === 'Text').map(textOf).join(' ');
+  assert.match(enAllText, /Personal Agent/);
+  assert.match(textOf(byId(enTree, 'all-tasks-open-ai-settings')), /Taku AI Settings/);
+  assert.match(textOf(byId(enTree, 'all-tasks-open-voice-settings')), /Voice & Audio Settings/);
+});
+
 test('the list glyph carries a breathing dot only while a Task runs', () => {
   assert.ok(byId(render(TaskListGlyph, {running: true}, true), 'all-tasks-running-dot'));
   assert.equal(byId(render(TaskListGlyph, {running: false}, true), 'all-tasks-running-dot'), undefined);
@@ -488,10 +516,11 @@ test('the title row\'s trailing area keeps only All Tasks (no Collapse button), 
   const trailing = source.slice(start, source.indexOf('</View>', start));
   assert.match(trailing, /testID="open-all-tasks"/);
   assert.match(trailing, /styles\.headerButton, pressed && styles\.headerButtonPressed/, 'the same glass circle as the left menu button');
-  assert.match(trailing, /<GlassRim radius=\{20\}\/><TaskListGlyph running=\{stripShown\}\/>/);
+  assert.match(trailing, /<GlassRim radius=\{20\}\/><BotInfoGlyph running=\{stripShown\}\/>/);
   assert.match(trailing, /setAllTasksFor\(props\.draftSessionId\)/);
   assert.match(source, /rightButtons=\{tasksButton \? 1 : 0\}/, 'header face accounts for the single trailing button');
   assert.match(source, /<AllTasksSheet tasks=\{allTaskList\}/);
+  assert.match(source, /personalAgent=\{isMainChat\}/);
   assert.match(source, /\{allTasksOpen && !sheetTask && <AllTasksSheet/, 'the run sheet takes the list\'s place');
   assert.match(source, /onOpen=\{task => \{ Keyboard\.dismiss\(\); setOpenRun\(\{task, threadId: props\.draftSessionId\}\); \}\}\/>/);
   assert.match(source, /const stripList: StripTask\[\] = activeStripTasks\(allTaskList\)/);

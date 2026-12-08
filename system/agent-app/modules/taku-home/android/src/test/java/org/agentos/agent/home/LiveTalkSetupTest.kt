@@ -7,18 +7,19 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class LiveTalkSetupTest {
-  private fun settings(profile: String, falConfigured: Boolean) = JSONObject()
+  private fun settings(profile: String, falConfigured: Boolean, geminiConfigured: Boolean = false) = JSONObject()
     .put("fal", JSONObject().put("configured", falConfigured))
-    .put("live", JSONObject().put("profileId", profile).put("gemini", JSONObject().put("configured", false)))
+    .put("live", JSONObject().put("profileId", profile).put("gemini", JSONObject().put("configured", geminiConfigured)))
 
   @Test fun aMissingFalKeyForGrokOpensTheFalCard() {
     assertEquals("fal", LiveTalkSetup.service("PROVIDER_NOT_CONFIGURED", null, settings("fal-grok", false)))
   }
 
-  @Test fun aMissingGeminiKeyIsNotFixedByTheFalCard() {
-    assertNull(LiveTalkSetup.service("PROVIDER_NOT_CONFIGURED", null, settings("gemini-live", false)))
-    assertNull(LiveTalkSetup.service("PROVIDER_NOT_CONFIGURED", "gemini-live", null))
-    assertNull(LiveTalkSetup.service("PROVIDER_REMOVED", "gemini-live", settings("gemini-live", true)))
+  @Test fun aMissingGeminiKeyOpensGeminiSetupGuidance() {
+    assertEquals("gemini", LiveTalkSetup.service("PROVIDER_NOT_CONFIGURED", null, settings("gemini-live", false, geminiConfigured = false)))
+    assertEquals("gemini", LiveTalkSetup.service("PROVIDER_NOT_CONFIGURED", "gemini-live", null))
+    assertEquals("gemini", LiveTalkSetup.service("PROVIDER_REMOVED", "gemini-live", settings("gemini-live", true, geminiConfigured = true)))
+    assertNull(LiveTalkSetup.service("PROVIDER_NOT_CONFIGURED", null, settings("gemini-live", false, geminiConfigured = true)))
   }
 
   @Test fun anAcceptedGrokConnectionLosingItsKeyOpensTheFalCard() {
@@ -27,10 +28,11 @@ class LiveTalkSetupTest {
   }
 
   @Test fun withoutTheProviderOnlyTakuAudiosOwnAnswerCounts() {
-    // A configured fal key means the missing key is someone else's; unknown settings prove nothing.
+    // A configured key means the missing key is someone else's; unknown settings prove nothing.
     assertNull(LiveTalkSetup.service("PROVIDER_NOT_CONFIGURED", null, settings("fal-grok", true)))
     assertNull(LiveTalkSetup.service("PROVIDER_NOT_CONFIGURED", null, null))
     assertNull(LiveTalkSetup.service("PROVIDER_NOT_CONFIGURED", null, JSONObject().put("live", JSONObject().put("profileId", "fal-grok"))))
+    assertNull(LiveTalkSetup.service("PROVIDER_NOT_CONFIGURED", null, JSONObject().put("live", JSONObject().put("profileId", "gemini-live"))))
   }
 
   @Test fun otherFailuresNeedNoSetupPage() {
