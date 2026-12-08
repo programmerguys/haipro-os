@@ -1301,8 +1301,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     {/* Glass title row ("Single Chat Flow" 1-0 / side task 1725:5516): the sidebar menu on the left, centred title, and the All Tasks button on the right (1:1 symmetry). */}
     <View style={[styles.header, {top: insets.top}]} pointerEvents="box-none">
       {/* On TAKU the title is Taku Bot's face (1725:3040) at the 40 dp of the title row's buttons, without
-          a status disc; its eyes look at the work while TAKU runs, a small prop (a book, a pen, a `>_`) shows what
-          the work is, and a word or two floats beside it, left or right, in the gap before the buttons (no row of
+          a status disc or corner ornament; its eyes carry restrained intrinsic motion while TAKU thinks or works,
+          and a concise status line floats beside it, left or right, in the gap before the buttons (no row of
           its own; hidden under an error banner). A Task and Live Talk keep their words. */}
       {isMainChat && !live.active
         ? <View testID="chat-title" accessible accessibilityRole="header" accessibilityLabel={pageTitle} style={styles.titleAvatar} pointerEvents="none">

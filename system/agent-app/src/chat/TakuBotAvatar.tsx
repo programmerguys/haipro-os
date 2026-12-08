@@ -54,14 +54,31 @@ function motionFor(rig: Rig, pose: FacePose): Animated.CompositeAnimation {
   switch (pose.motion) {
     case 'glance': return Animated.loop(Animated.sequence([rest(p * 0.4), go(rig.mx, -a * 2.4, 320), rest(p * 0.16),
       go(rig.mx, 0, 420), rest(p * 0.3), Animated.parallel([go(rig.mx, a * 0.6, 500), go(rig.my, -a * 0.4, 500)]), Animated.parallel([go(rig.mx, 0, 500), go(rig.my, 0, 500)])]));
-    case 'breathe': return Animated.loop(Animated.sequence([go(rig.ms, a, p / 2), go(rig.ms, 0, p / 2)]));
-    case 'pulse': return Animated.loop(Animated.sequence([go(rig.ms, -a, p * 0.3), go(rig.ms, 0, p * 0.4), rest(p * 0.3)]));
-    // Reading: along a line left to right, then a quick return to the next.
-    case 'scan': return Animated.loop(Animated.sequence([go(rig.mx, -a, 1), go(rig.mx, a, p * 0.72, Easing.linear), rest(80), go(rig.mx, -a, p * 0.22)]));
-    case 'nod': return Animated.loop(Animated.sequence([go(rig.my, a, p * 0.35), go(rig.my, 0, p * 0.35), rest(p * 0.3)]));
-    case 'hop': return Animated.loop(Animated.sequence([go(rig.my, -a, p * 0.18, Easing.out(Easing.quad)), go(rig.my, 0, p * 0.32, Easing.bounce),
-      rest(p * 0.2), go(rig.mx, a * 0.8, p * 0.15), rest(p * 0.6), go(rig.mx, 0, p * 0.15)]));
-    case 'sweep': return Animated.loop(Animated.sequence([go(rig.mx, -a, p * 0.4), rest(p * 0.1), go(rig.mx, a, p * 0.4), rest(p * 0.1)]));
+    // Thinking: calm, unhurried pondering gaze shift with a micro head-tilt and whisper-soft breath.
+    case 'breathe': return Animated.loop(Animated.sequence([
+      Animated.parallel([go(rig.mx, a, p * 0.24), go(rig.my, -a * 0.35, p * 0.24), go(rig.mt, 2.2, p * 0.24), go(rig.ms, 0.024, p * 0.24)]),
+      rest(p * 0.14),
+      Animated.parallel([go(rig.mx, -a * 0.85, p * 0.28), go(rig.my, -a * 0.15, p * 0.28), go(rig.mt, -1.8, p * 0.28), go(rig.ms, 0, p * 0.28)]),
+      rest(p * 0.14),
+      Animated.parallel([go(rig.mx, 0, p * 0.2), go(rig.my, 0, p * 0.2), go(rig.mt, 0, p * 0.2), go(rig.ms, 0, p * 0.2)]),
+      rest(p * 0.1),
+    ]));
+    case 'pulse': return Animated.loop(Animated.sequence([
+      Animated.parallel([go(rig.ms, -a, p * 0.35), go(rig.my, -0.8, p * 0.35)]),
+      Animated.parallel([go(rig.ms, 0, p * 0.35), go(rig.my, 0, p * 0.35)]),
+      rest(p * 0.3),
+    ]));
+    // Reading: smooth, calm eye tracking across a line and back.
+    case 'scan': return Animated.loop(Animated.sequence([
+      go(rig.mx, -a, p * 0.15), go(rig.mx, a, p * 0.55), rest(p * 0.12), go(rig.mx, -a, p * 0.18),
+    ]));
+    case 'nod': return Animated.loop(Animated.sequence([go(rig.my, a, p * 0.32), go(rig.my, 0, p * 0.32), rest(p * 0.36)]));
+    // Phone: gentle unhurried glance down and slightly aside, without cartoonish bounce.
+    case 'hop': return Animated.loop(Animated.sequence([
+      go(rig.my, -a * 0.6, p * 0.22), go(rig.my, 0, p * 0.24), rest(p * 0.16),
+      go(rig.mx, a * 0.9, p * 0.18), rest(p * 0.2), go(rig.mx, 0, p * 0.2),
+    ]));
+    case 'sweep': return Animated.loop(Animated.sequence([go(rig.mx, -a, p * 0.36), rest(p * 0.14), go(rig.mx, a, p * 0.36), rest(p * 0.14)]));
     case 'drift': return Animated.loop(Animated.sequence([Animated.parallel([go(rig.mx, a, p / 4), go(rig.my, -a * 0.5, p / 4)]),
       Animated.parallel([go(rig.mx, 0, p / 4), go(rig.my, 0, p / 4)]), Animated.parallel([go(rig.mx, -a * 0.6, p / 4), go(rig.my, a * 0.3, p / 4)]),
       Animated.parallel([go(rig.mx, 0, p / 4), go(rig.my, 0, p / 4)])]));
@@ -69,7 +86,7 @@ function motionFor(rig: Rig, pose: FacePose): Animated.CompositeAnimation {
     case 'dart': return Animated.sequence([go(rig.mx, a, p * 0.5, Easing.out(Easing.quad)), rest(180), go(rig.mx, 0, p * 1.4)]);
     // Happy: two small bounces, then a held smile.
     case 'bob': return Animated.sequence([go(rig.my, -a, p * 0.25), go(rig.my, 0, p * 0.25), go(rig.my, -a * 0.6, p * 0.25), go(rig.my, 0, p * 0.25)]);
-    case 'wobble': return Animated.loop(Animated.sequence([go(rig.mt, -a, p * 0.25), go(rig.mt, a, p * 0.4), go(rig.mt, 0, p * 0.35), rest(1400)]));
+    case 'wobble': return Animated.loop(Animated.sequence([go(rig.mt, -a, p * 0.28), go(rig.mt, a, p * 0.38), go(rig.mt, 0, p * 0.34), rest(1800)]));
   }
 }
 

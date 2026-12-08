@@ -1,10 +1,10 @@
 /**
- * Taku Bot in the chat's title row on TAKU: the 40 dp face, the prop it holds while it works (a book, a pen, a `>_`…,
- * chat/TakuProp) tucked into one lower corner, and its short line (「我想一下…」) floating beside the face on the other
- * side, with a small tail pointing at it. The line takes no row of its own: it lives in the gap between the face and
- * the title row's buttons, alternating sides as new lines come (headerFace `bubbleSide`), wrapping across up to two
- * compact lines (~36 dp tall inside the 64 dp row) rather than ever clipping to a single character or touching a button.
- * Nothing here takes touches.
+ * Taku Bot in the chat's title row on TAKU: the clean 40 dp face (with restrained intrinsic eye motion and zero
+ * corner badges, thought bubbles, or floating stickers) and its concise status capsule (「正在思考…」) beside the
+ * face, with a small tail pointing at it. The capsule takes no row of its own: it lives in the gap between the face
+ * and the title row's buttons, alternating sides as new lines come (headerFace `bubbleSide`), wrapping across up to
+ * two compact lines (~36 dp tall inside the 64 dp row) rather than ever clipping to a single character or touching a
+ * button. Nothing here takes touches.
  */
 import React, {useEffect, useState} from 'react';
 import {Animated, Easing, StyleSheet, Text, View} from 'react-native';
@@ -14,10 +14,9 @@ import {chatColors, chatType, themedStyles} from './chatTheme';
 import {
   BUBBLE_FACE_GAP, BUBBLE_PADDING, BUBBLE_PADDING_Y, bubbleRoom, bubbleSide, HEADER_BUBBLE_FONT_SIZE,
   HEADER_BUBBLE_LINE_HEIGHT, HEADER_BUBBLE_MAX_LINES, HEADER_BUBBLE_MIN_HEIGHT, HEADER_BUBBLE_RADIUS,
-  HEADER_FACE, HEADER_ROW_HEIGHT, headerLineText, PROP_OVERHANG, propGaze, propLean, takuPropFor, type FaceSide,
+  HEADER_FACE, HEADER_ROW_HEIGHT, headerLineText, type FaceSide,
 } from './headerFace';
 import {TakuBotAvatar, type TakuBotState} from './TakuBotAvatar';
-import {PROP_DISC, TakuPropView} from './TakuProp';
 import {containsChinese} from '../theme';
 import {useMotionAllowed} from './useMotionAllowed';
 
@@ -43,8 +42,6 @@ export function TakuHeaderFace({state, mood, language, screenWidth, side, rightB
   const shown = line.text;
   const room = bubbleRoom(screenWidth, side, rightButtons);
   const bubbleOn: FaceSide = shown ? bubbleSide(line.seq, shown, room, fontScale) : 'left';
-  const propOn: FaceSide = bubbleOn === 'left' ? 'right' : 'left';
-  const prop = takuPropFor(mood);
   const [fade] = useState(() => new Animated.Value(text ? 1 : 0));
   useEffect(() => {
     const target = text ? 1 : 0;
@@ -55,15 +52,8 @@ export function TakuHeaderFace({state, mood, language, screenWidth, side, rightB
   }, [fade, text, moving]);
   const slotWidth = room[bubbleOn];
   const toward = bubbleOn === 'left' ? 1 : -1;
-  const lean = propLean(prop, propOn);
-  const sparkles = prop === 'sparkles';
-  const corner = HEADER_FACE - PROP_DISC + PROP_OVERHANG;
   return <View testID="taku-header-face" style={styles.face}>
-    <View style={lean ? {transform: [{rotate: `${lean}deg`}]} : undefined}>
-      <TakuBotAvatar state={state} expression={mood.expression} size={HEADER_FACE} badge={false} gazeBias={propGaze(prop, propOn)}/>
-    </View>
-    {prop && <TakuPropView key={`${prop}/${propOn}`} prop={prop}
-      style={{top: sparkles ? 2 - PROP_OVERHANG : corner - 2, [propOn]: -PROP_OVERHANG}}/>}
+    <TakuBotAvatar state={state} expression={mood.expression} size={HEADER_FACE} badge={false}/>
     {!!shown && slotWidth > 0 && <Animated.View testID={`taku-header-bubble-${bubbleOn}`} pointerEvents="none"
       style={[styles.bubbleWrap,
         bubbleOn === 'left'
