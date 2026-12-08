@@ -51,6 +51,7 @@ import {projectsTextFor} from '../i18n/projects';
 import {TakuHeaderFace} from '../chat/TakuHeaderFace';
 import {AllTasksSheet, TaskListGlyph} from '../chat/AllTasksSheet';
 import {JumpHighlightRow, OutboundDispatchesSheet, OutboundPaperplaneButton} from '../chat/OutboundDispatchesSheet';
+import {BotInfoGlyph, BotSettingsSheet} from '../chat/BotSettingsSheet';
 import {avatarLanguage, avatarLineText, takuFace} from '../chat/avatarExpression';
 import {takuBotState} from '../chat/takuBotState';
 import {PanelContextChip, PanelEditPrompt, usePanelTitle} from '../chat/PanelEditing';
@@ -856,17 +857,27 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     const back = BackHandler.addEventListener('hardwareBackPress', () => { closeRun(); return true; });
     return () => back.remove();
   }, [runTask, closeRun]);
-  // The title row's list button pulls up every Task of the page; a row there opens its run sheet over it, and the list
-  // comes back when the run sheet is put away (Back: the run sheet's handler, registered later, answers first).
+  // The title row's trailing button: on Single Chat it pulls up every Task of the page; on a Bot's page it is an `ⓘ`
+  // button that opens that Bot's settings sheet (which also embeds its All Tasks). A task row opens its run sheet over
+  // either sheet, and Back closes the run sheet first before returning to the sheet underneath.
   const tasksButton = stripPage && !live.active;
+  const isBotPage = !isMainChat && !!activeProject;
   const [allTasksFor, setAllTasksFor] = useState<string | null>(null);
-  const allTasksOpen = tasksButton && allTasksFor === props.draftSessionId;
+  const allTasksOpen = tasksButton && !isBotPage && allTasksFor === props.draftSessionId;
   const closeAllTasks = useCallback(() => setAllTasksFor(null), []);
   useEffect(() => {
     if (!allTasksOpen) return;
     const back = BackHandler.addEventListener('hardwareBackPress', () => { closeAllTasks(); return true; });
     return () => back.remove();
   }, [allTasksOpen, closeAllTasks]);
+  const [botSettingsFor, setBotSettingsFor] = useState<string | null>(null);
+  const botSettingsOpen = tasksButton && isBotPage && botSettingsFor === props.draftSessionId;
+  const closeBotSettings = useCallback(() => setBotSettingsFor(null), []);
+  useEffect(() => {
+    if (!botSettingsOpen) return;
+    const back = BackHandler.addEventListener('hardwareBackPress', () => { closeBotSettings(); return true; });
+    return () => back.remove();
+  }, [botSettingsOpen, closeBotSettings]);
   // Proposals show on the page of the conversation they would wake; TAKU's own page gathers them all.
   const proposals = useMemo(() => live.active ? [] : proposalsFor(proactive.board.views, {threadId: sessionId, main: isMainChat}),
     [live.active, proactive.board.views, sessionId, isMainChat]);
@@ -1431,13 +1442,20 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
         <GlassRim radius={20}/><ChromeIcon name={backToTaku ? 'chevron' : 'burgerTitle'} size={18}/>
       </Pressable>
       <View style={styles.headerTrailing} pointerEvents="box-none">
-        {/* Every Task of this page, open and finished, in a sheet from the bottom; a breathing dot while any runs. */}
-        {tasksButton && <Pressable testID="open-all-tasks" accessibilityRole="button" accessibilityLabel={projectsTextFor(language).allTasks}
-          accessibilityState={{expanded: allTasksOpen}} hitSlop={4}
-          onPress={() => { Keyboard.dismiss(); setAllTasksFor(props.draftSessionId); }}
-          style={({pressed}) => [styles.headerButton, pressed && styles.headerButtonPressed]}>
-          <GlassRim radius={20}/><TaskListGlyph running={stripShown}/>
-        </Pressable>}
+        {/* On a Bot's page: `ⓘ` opens Bot Settings (including its All Tasks). On Single Chat: list opens All Tasks. */}
+        {tasksButton && (isBotPage
+          ? <Pressable testID="open-bot-settings" accessibilityRole="button" accessibilityLabel={projectsTextFor(language).botSettings}
+            accessibilityState={{expanded: botSettingsOpen}} hitSlop={4}
+            onPress={() => { Keyboard.dismiss(); setBotSettingsFor(props.draftSessionId); }}
+            style={({pressed}) => [styles.headerButton, pressed && styles.headerButtonPressed]}>
+            <GlassRim radius={20}/><BotInfoGlyph running={stripShown}/>
+          </Pressable>
+          : <Pressable testID="open-all-tasks" accessibilityRole="button" accessibilityLabel={projectsTextFor(language).allTasks}
+            accessibilityState={{expanded: allTasksOpen}} hitSlop={4}
+            onPress={() => { Keyboard.dismiss(); setAllTasksFor(props.draftSessionId); }}
+            style={({pressed}) => [styles.headerButton, pressed && styles.headerButtonPressed]}>
+            <GlassRim radius={20}/><TaskListGlyph running={stripShown}/>
+          </Pressable>)}
       </View>
     </View>
     {/* A capsule enters its Task's conversation in one tap; the chevron leads back to TAKU. */}
@@ -1521,13 +1539,19 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       renderMarkdown={props.renderMarkdown} onClose={closeReplyMenu} onQuote={quoteItem} onPin={pinToPanels}/>}
     </Animated.View>
     </View>
-    {/* A row opens its run sheet in the list's place; closing the run (or Back) returns to the list. */}
+    {/* A row opens its run sheet in the list's place; closing the run (or Back) returns to the sheet. */}
     {allTasksOpen && !sheetTask && <AllTasksSheet tasks={allTaskList} language={language} hostHeight={hostHeight}
       bottomInset={keyboardVisible ? space.bottom : insets.bottom} onClose={closeAllTasks}
       onOpen={task => { Keyboard.dismiss(); setOpenRun({task, threadId: props.draftSessionId}); }}/>}
     {outboundSheetOpen && outboundSheet && <OutboundDispatchesSheet dispatches={outboundSheet.dispatches} language={language}
       hostHeight={hostHeight} bottomInset={keyboardVisible ? space.bottom : insets.bottom}
       onSelect={handleSelectOutboundDispatch} onClose={closeOutboundSheet}/>}
+    {botSettingsOpen && activeProject && !sheetTask && <BotSettingsSheet project={activeProject} computers={remoteTasks.roster}
+      tasks={allTaskList} language={language} hostHeight={hostHeight}
+      bottomInset={keyboardVisible ? space.bottom : insets.bottom}
+      onSave={draft => projectsStore().update(activeProject.id, draft)}
+      onOpenTask={task => { Keyboard.dismiss(); setOpenRun({task, threadId: props.draftSessionId}); }}
+      onClose={closeBotSettings}/>}
     {sheetTask && <TaskRunSheet task={sheetTask} view={run.snapshot.view} language={language} hostHeight={hostHeight}
       bottomInset={keyboardVisible ? space.bottom : insets.bottom} loading={run.snapshot.loading} failed={run.snapshot.failed} canSteer={run.snapshot.canSteer}
       onSteer={text => run.feed ? run.feed.steer(text) : Promise.reject(Object.assign(new Error('STEER_UNSUPPORTED'), {code: 'STEER_UNSUPPORTED'}))}

@@ -1,0 +1,236 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {registerHooks} from 'node:module';
+import {existsSync, readFileSync} from 'node:fs';
+import ts from 'typescript';
+
+// Host-side render harness matching Workspace.test.mjs: React, React Native and SVG build a plain element tree.
+const runtime = {slots: [], index: 0};
+globalThis[Symbol.for('taku.bot-settings-test')] = runtime;
+const access = "const runtime = globalThis[Symbol.for('taku.bot-settings-test')];";
+const moduleUrl = source => `data:text/javascript,${encodeURIComponent(`${access}\n${source}`)}`;
+const stub = names => moduleUrl(names.map(name => `export const ${name} = '${name}';`).join('\n'));
+
+const mocks = new Map([
+  ['react', moduleUrl(`
+    export const Fragment = 'Fragment';
+    export const createElement = (type, props, ...children) => ({type, props: {...props, ...(children.length ? {children: children.length === 1 ? children[0] : children} : {})}});
+    export const memo = component => component;
+    export const useEffect = () => {}, useRef = value => ({current: value}), useMemo = build => build(), useCallback = fn => fn;
+    export const useState = initial => {
+      const slots = runtime.slots;
+      const slot = runtime.index++;
+      if (!(slot in slots)) slots[slot] = typeof initial === 'function' ? initial() : initial;
+      return [slots[slot], next => { slots[slot] = typeof next === 'function' ? next(slots[slot]) : next; }];
+    };
+    export const useSyncExternalStore = (_subscribe, snapshot) => snapshot();
+    export default {createElement, Fragment};
+  `)],
+  ['react-native', moduleUrl(`
+    export const View = 'View', Text = 'Text', Pressable = 'Pressable', FlatList = 'FlatList', TextInput = 'TextInput', ScrollView = 'ScrollView';
+    export const StyleSheet = {create: value => value, hairlineWidth: 1, absoluteFill: {}};
+    class Value { constructor(v) { this.v = v; } setValue(v) { this.v = v; } interpolate() { return 0; } }
+    const run = {start() {}, stop() {}};
+    export const Animated = {Value, View: 'Animated.View', timing: () => run, loop: () => run, sequence: () => run};
+    export const Easing = {bezier: () => t => t, inOut: f => f, sin: t => t};
+    export const BackHandler = {addEventListener: () => ({remove() {}})};
+    export const Keyboard = {dismiss() {}};
+    export const Platform = {OS: 'android', select: v => v.android ?? v.default};
+  `)],
+  ['react-native-svg', moduleUrl(`export default 'Svg'; export const Path = 'Path', Circle = 'Circle', Rect = 'Rect', Defs = 'Defs', LinearGradient = 'LinearGradient', Stop = 'Stop';`)],
+  ['./ChatSurfaces', stub(['GlassRim'])],
+  ['./ChatOverlays', stub(['RoundButton'])],
+  ['./DelegationCard', stub(['PulseDot', 'OutcomeGlyph'])],
+  ['./ChromeIcon', stub(['ChromeIcon'])],
+  ['./useMotionAllowed', moduleUrl(`export const useMotionAllowed = () => false;`)],
+]);
+
+const root = new URL('../', import.meta.url).href;
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (mocks.has(specifier) && context.parentURL?.startsWith(root)) return {url: mocks.get(specifier), shortCircuit: true};
+    if (context.parentURL?.startsWith(root) && specifier.startsWith('.') && !/\.[a-z]+$/i.test(specifier)) {
+      for (const suffix of ['.tsx', '.ts', '/index.ts']) {
+        const url = new URL(`${specifier}${suffix}`, context.parentURL);
+        if (existsSync(url)) return {url: url.href, shortCircuit: true};
+      }
+    }
+    if (mocks.has(specifier)) return {url: mocks.get(specifier), shortCircuit: true};
+    return nextResolve(specifier, context);
+  },
+  load(url, context, nextLoad) {
+    if (url.startsWith('file:') && url.endsWith('.json')) return {format: 'module', shortCircuit: true, source: `export default ${readFileSync(new URL(url), 'utf8')};`};
+    if (url.startsWith(root) && /\.tsx?$/.test(url)) return {format: 'module', shortCircuit: true,
+      source: ts.transpileModule(readFileSync(new URL(url), 'utf8'), {compilerOptions: {jsx: ts.JsxEmit.React, module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022}}).outputText};
+    return nextLoad(url, context);
+  },
+});
+
+const {BotInfoGlyph, BotSettingsSheet} = await import('./BotSettingsSheet.tsx');
+const {parseProject, stripTasks} = await import('../model/projects.ts');
+const {parseDelegation} = await import('../model/delegation.ts');
+const {computerRoster} = await import('../model/computers.ts');
+
+function* walk(node) {
+  if (node == null || typeof node !== 'object') return;
+  if (Array.isArray(node)) { for (const child of node) yield* walk(child); return; }
+  yield node;
+  yield* walk(node.props?.children);
+}
+const textOf = node => node == null || typeof node === 'boolean' ? '' : typeof node !== 'object' ? String(node)
+  : Array.isArray(node) ? node.map(textOf).join('') : ['Text', 'Fragment', 'View', 'Pressable'].includes(node.type) ? textOf(node.props.children) : '';
+const byId = (tree, id) => [...walk(tree)].find(n => n.props?.testID === id);
+const mounts = new Map();
+const render = (component, props, fresh = false) => {
+  if (fresh) mounts.clear();
+  if (!mounts.has(component)) mounts.set(component, []);
+  runtime.slots = mounts.get(component);
+  runtime.index = 0;
+  return component(props);
+};
+const expand = (node, depth = 0) => {
+  if (node == null || typeof node !== 'object' || depth > 12) return node;
+  if (Array.isArray(node)) return node.map(child => expand(child, depth));
+  if (typeof node.type === 'function') return expand(render(node.type, node.props), depth + 1);
+  return {...node, props: {...node.props, children: expand(node.props?.children, depth)}};
+};
+const flush = () => new Promise(resolve => setImmediate(resolve));
+
+const NOW = 1_765_000_000_000;
+const sampleProject = () => parseProject({
+  id: 'proj_0123456789abcdef',
+  name: 'TomorrowSee',
+  icon: 'code',
+  conversationId: '11111111-1111-1111-1111-111111111111',
+  defaultNodeId: 'mac-mini',
+  defaultCwd: '/Users/haipro/workspace/tomorrowsee',
+  systemPrompt: '盯着发布与报错，汇报保持简短。',
+  archived: false,
+  runningTaskCount: 1,
+  pulse: {enabled: false, intervalMinutes: 60, quietHours: '01:30-08:30'},
+  triggers: [{id: 'trg_a1b2c3d4', enabled: true, source: 'lark', keywords: ['发布'], cooldownSeconds: 60, respectQuietHours: true}],
+  bufferedEventCount: 2,
+  createdAtMs: NOW - 86_400_000,
+  updatedAtMs: NOW - 60_000,
+});
+
+const roster = computerRoster([
+  parseDelegation({taskId: 'dg_00000001abcdef', title: 'Build iOS', nodeId: 'mac-mini', nodeLabel: 'Mac mini', status: 'running', startedAtMs: NOW - 30_000}),
+]);
+
+const tasks = stripTasks({
+  project: [
+    {id: 'dg_00000001abcdef', kind: 'delegate', title: 'Build iOS', prompt: 'Build release', status: 'running', nodeId: 'mac-mini', startedAtMs: NOW - 30_000, updatedAtMs: NOW},
+    {id: 'local-turn-1', kind: 'local', title: '普通聊天', prompt: '你好', status: 'completed', startedAtMs: NOW - 10_000, updatedAtMs: NOW - 5_000},
+  ],
+  roster,
+}, NOW, 'all');
+
+test('BotInfoGlyph draws the info circle icon and shows a running dot only while work is active', () => {
+  const idle = render(BotInfoGlyph, {running: false}, true);
+  assert.ok(byId(idle, 'bot-info-glyph'));
+  assert.equal(byId(idle, 'bot-info-running-dot'), undefined);
+  const active = render(BotInfoGlyph, {running: true}, true);
+  assert.ok(byId(active, 'bot-info-running-dot'));
+});
+
+test('BotSettingsSheet renders all 5 sections, enables Save only when dirty, and saves validated payload', async () => {
+  const saved = [];
+  const opened = [];
+  const project = sampleProject();
+  const props = {
+    project, computers: roster, tasks, language: 'zh', now: NOW, hostHeight: 900, bottomInset: 20,
+    onSave: async draft => { saved.push(draft); return project; },
+    onOpenTask: task => { opened.push(task.id); },
+    onClose: () => {},
+  };
+
+  let tree = expand(render(BotSettingsSheet, props, true));
+  assert.ok(byId(tree, 'bot-settings-section-identity'));
+  assert.ok(byId(tree, 'bot-settings-section-environment'));
+  assert.ok(byId(tree, 'bot-settings-section-pulse'));
+  assert.ok(byId(tree, 'bot-settings-section-triggers'));
+  assert.ok(byId(tree, 'bot-settings-section-tasks'));
+  assert.equal(byId(tree, 'bot-settings-save').props.disabled, true, 'Save is disabled before edits');
+  assert.match(textOf(byId(tree, 'bot-settings-buffered')), /2 条事件/);
+  assert.match(textOf(byId(tree, 'bot-settings-tasks-count')), /1 个进行中 · 共 1 个/);
+
+  // Tapping an embedded task opens TaskRunSheet via onOpenTask.
+  byId(tree, 'all-task-dg_00000001abcdef').props.onPress();
+  assert.deepEqual(opened, ['dg_00000001abcdef']);
+
+  // Edit look, pulse toggle, interval, and quiet hours.
+  byId(tree, 'bot-settings-look-rocket').props.onPress();
+  tree = expand(render(BotSettingsSheet, props));
+  assert.equal(byId(tree, 'bot-settings-save').props.disabled, false, 'Save highlights once dirty');
+  byId(tree, 'bot-settings-pulse-toggle').props.onPress();
+  tree = expand(render(BotSettingsSheet, props));
+  byId(tree, 'bot-settings-interval-30').props.onPress();
+  tree = expand(render(BotSettingsSheet, props));
+  byId(tree, 'bot-settings-quiet-23:00-08:00').props.onPress();
+  tree = expand(render(BotSettingsSheet, props));
+
+  // Invalid cwd shows inline error and blocks save.
+  byId(tree, 'bot-settings-cwd').props.onChangeText('relative/dir');
+  tree = expand(render(BotSettingsSheet, props));
+  byId(tree, 'bot-settings-save').props.onPress();
+  await flush();
+  tree = expand(render(BotSettingsSheet, props));
+  assert.equal(saved.length, 0);
+  assert.match(textOf(byId(tree, 'bot-settings-error')), /绝对路径/);
+
+  // Fix cwd and save succeeds.
+  byId(tree, 'bot-settings-cwd').props.onChangeText('/Users/haipro/workspace/tomorrowsee-v2');
+  tree = expand(render(BotSettingsSheet, props));
+  byId(tree, 'bot-settings-save').props.onPress();
+  await flush();
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].icon, 'rocket');
+  assert.deepEqual(saved[0].pulse, {enabled: true, intervalMinutes: 30, quietHours: '23:00-08:00'});
+  assert.equal(saved[0].defaultCwd, '/Users/haipro/workspace/tomorrowsee-v2');
+});
+
+test('BotSettingsSheet supports adding, toggling, and deleting event trigger rules', () => {
+  const project = sampleProject();
+  const props = {
+    project, computers: roster, tasks: [], language: 'en', now: NOW, hostHeight: 900, bottomInset: 20,
+    onSave: async () => project, onOpenTask: () => {}, onClose: () => {},
+  };
+
+  let tree = expand(render(BotSettingsSheet, props, true));
+  assert.ok(byId(tree, 'bot-settings-trigger-row-0'));
+  assert.equal(byId(tree, 'bot-settings-trigger-editor'), undefined);
+
+  // Open new trigger editor: default source is lark, so appPackage input is shown.
+  byId(tree, 'bot-settings-trigger-add').props.onPress();
+  tree = expand(render(BotSettingsSheet, props));
+  assert.ok(byId(tree, 'bot-settings-trigger-editor'));
+  assert.ok(byId(tree, 'bot-settings-trigger-package'), 'appPackage shown for lark');
+
+  // Switch source to github: appPackage input hides.
+  byId(tree, 'bot-settings-trigger-source-github').props.onPress();
+  tree = expand(render(BotSettingsSheet, props));
+  assert.equal(byId(tree, 'bot-settings-trigger-package'), undefined, 'appPackage hidden for github');
+
+  byId(tree, 'bot-settings-trigger-keywords').props.onChangeText('PR, CI');
+  tree = expand(render(BotSettingsSheet, props));
+  byId(tree, 'bot-settings-trigger-cooldown-300').props.onPress();
+  tree = expand(render(BotSettingsSheet, props));
+  byId(tree, 'bot-settings-trigger-save').props.onPress();
+  tree = expand(render(BotSettingsSheet, props));
+  assert.equal(byId(tree, 'bot-settings-trigger-editor'), undefined);
+  assert.ok(byId(tree, 'bot-settings-trigger-row-1'), 'second trigger rule added');
+
+  // Delete the first rule.
+  byId(tree, 'bot-settings-trigger-delete-0').props.onPress();
+  tree = expand(render(BotSettingsSheet, props));
+  assert.equal(byId(tree, 'bot-settings-trigger-row-1'), undefined);
+});
+
+test('AgentChatScreen wires info button for Bot pages while preserving All Tasks for Single Chat', () => {
+  const source = readFileSync(new URL('../components/AgentChatScreen.tsx', import.meta.url), 'utf8');
+  assert.match(source, /const isBotPage = !isMainChat && !!activeProject;/);
+  assert.match(source, /testID="open-bot-settings"[\s\S]*?<BotInfoGlyph running=\{stripShown\}\/>/);
+  assert.match(source, /testID="open-all-tasks"[\s\S]*?<TaskListGlyph running=\{stripShown\}\/>/);
+  assert.match(source, /botSettingsOpen && activeProject && !sheetTask && <BotSettingsSheet/);
+});
