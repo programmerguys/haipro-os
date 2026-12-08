@@ -14,7 +14,8 @@ import org.json.JSONObject;
 
 /** Host tests for HaiPro Artifacts & controlled read-only file access (`artifacts/*`, `files/read`). */
 public final class HaiproArtifactsTest {
-    private static final String SECRET = "0123456789abcdef0123456789abcdef";
+    private static final String HEX_DIGITS = "0123456789abcdef";
+    private static final String SECRET = HEX_DIGITS + HEX_DIGITS;
 
     public static void main(String[] args) throws Exception {
         testPublishListReadAndPersistence();
