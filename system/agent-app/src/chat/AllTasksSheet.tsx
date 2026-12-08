@@ -17,6 +17,8 @@ import {StatusMark, statusWord, useClock} from './TopTaskStrip';
 import {clockTime} from './TaskRunSheet';
 import {useMotionAllowed} from './useMotionAllowed';
 import {containsChinese} from '../theme';
+import {ArtifactInfoSection} from '../documents/ArtifactInfoSection';
+import type {ArtifactSummary} from '../documents/documentClientCore';
 import {projectsTextFor} from '../i18n/projects';
 import {allTasksOrder, shortDuration, stripDuration, stripOpen, type StripTask} from '../model/projects';
 
@@ -25,8 +27,11 @@ type Language = 'en' | 'zh';
 /** The sheet's share of the host's height: a list, lighter than the run sheet's 85 %. */
 export const ALL_TASKS_SHARE = 0.72;
 
-export function AllTasksSheet({tasks, language, now: fixedNow, hostHeight, bottomInset, personalAgent = false, onOpenAiSettings, onOpenVoiceSettings, onOpen, onClose}: {
+export function AllTasksSheet({tasks, artifacts, loadArtifacts, onOpenArtifact, language, now: fixedNow, hostHeight, bottomInset, personalAgent = false, onOpenAiSettings, onOpenVoiceSettings, onOpen, onClose}: {
   tasks: readonly StripTask[];
+  artifacts?: readonly ArtifactSummary[];
+  loadArtifacts?: () => Promise<readonly ArtifactSummary[]>;
+  onOpenArtifact?: (artifact: ArtifactSummary) => void;
   language: Language;
   now?: number;
   hostHeight: number;
@@ -88,6 +93,15 @@ export function AllTasksSheet({tasks, language, now: fixedNow, hostHeight, botto
             <Text style={[chatType.bodyMd(), styles.tertiary]}>›</Text>
           </Pressable>}
         </View>}
+        {personalAgent && <View style={styles.artifactsWrap}>
+          <ArtifactInfoSection
+            language={language}
+            artifacts={artifacts}
+            loadArtifacts={loadArtifacts}
+            onOpenArtifact={onOpenArtifact}
+            testIDPrefix="all-tasks-artifacts"
+          />
+        </View>}
         {personalAgent && <View style={styles.sectionHead}>
           <Text style={[chatType.bodySmMedium(zh), styles.tertiary, styles.grow]}>{t.allTasks}</Text>
           <Text testID="all-tasks-count" style={[chatType.bodySm(zh), styles.tertiary]}>{countText}</Text>
@@ -148,6 +162,7 @@ const styles = themedStyles(() => StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth, borderColor: chatColors.hairline, overflow: 'hidden'},
   quickRow: {flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12, paddingHorizontal: 14},
   quickDivider: {height: StyleSheet.hairlineWidth, backgroundColor: chatColors.hairline, marginLeft: 14},
+  artifactsWrap: {marginBottom: 14},
   sectionHead: {flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 8, paddingTop: 4, paddingBottom: 4},
   row: {flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 10, paddingHorizontal: 8, borderRadius: 12},
   openRow: {backgroundColor: chatColors.fillControl},

@@ -40,6 +40,13 @@ const english = {
   zoomReset: 'Reset zoom',
   imageLoadError: 'Could not display this image.',
   openFileHint: 'Tap to preview document',
+  artifactReadAction: 'Read',
+  artifactSectionTitle: 'Documents & Artifacts',
+  artifactEmpty: 'No artifacts yet',
+  artifactLoading: 'Loading artifacts…',
+  artifactLoadFailed: 'Could not load artifacts.',
+  artifactCount: '{count} items',
+  artifactUntitled: 'Untitled document',
 } as const;
 
 export type DocumentTextKey = keyof typeof english;
@@ -80,6 +87,13 @@ const chinese: Record<DocumentTextKey, string> = {
   zoomReset: '还原缩放',
   imageLoadError: '无法加载该图片。',
   openFileHint: '点击全屏预览文档',
+  artifactReadAction: '全屏阅读',
+  artifactSectionTitle: '文档与交付物',
+  artifactEmpty: '暂无交付物文档',
+  artifactLoading: '正在加载交付物…',
+  artifactLoadFailed: '暂时无法加载交付物列表。',
+  artifactCount: '共 {count} 份',
+  artifactUntitled: '未命名文档',
 };
 
 export const documentTranslate = (language: Language, key: DocumentTextKey): string =>

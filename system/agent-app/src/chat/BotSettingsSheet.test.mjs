@@ -293,6 +293,36 @@ test('BotSettingsSheet supports adding, toggling, and deleting event trigger rul
   assert.equal(byId(tree, 'bot-settings-trigger-row-1'), undefined);
 });
 
+test('BotSettingsSheet renders Documents & Artifacts section with empty state and openable rows', () => {
+  const opened = [];
+  const emptyTree = expand(render(BotSettingsSheet, {
+    project: sampleProject(), computers: roster, tasks: [], artifacts: [],
+    language: 'zh', now: NOW, hostHeight: 900, bottomInset: 20,
+    onSave: async () => {}, onOpenTask: () => {}, onOpenArtifact: a => opened.push(a.artifactId), onClose: () => {},
+  }, true));
+  assert.ok(byId(emptyTree, 'bot-settings-artifacts-section'));
+  assert.match(textOf(byId(emptyTree, 'bot-settings-artifacts-empty')), /暂无交付物文档/);
+
+  const populatedTree = expand(render(BotSettingsSheet, {
+    project: sampleProject(), computers: roster, tasks: [],
+    artifacts: [{
+      artifactId: 'art_bot_1',
+      title: '发布检查清单',
+      summary: '包含 6 项构建与回归验证步骤。',
+      path: '/data/local/agentos/artifacts/files/art_bot_1.md',
+      mimeType: 'text/markdown',
+      sizeBytes: 2048,
+    }],
+    language: 'zh', now: NOW, hostHeight: 900, bottomInset: 20,
+    onSave: async () => {}, onOpenTask: () => {}, onOpenArtifact: a => opened.push(a.artifactId), onClose: () => {},
+  }, true));
+  const row = byId(populatedTree, 'bot-settings-artifacts-row-art_bot_1');
+  assert.ok(row, 'bot artifact row rendered');
+  assert.match(textOf(row), /发布检查清单/);
+  row.props.onPress();
+  assert.deepEqual(opened, ['art_bot_1']);
+});
+
 test('AgentChatScreen wires uniform BotInfoGlyph for both Bot pages and Single Chat', () => {
   const source = readFileSync(new URL('../components/AgentChatScreen.tsx', import.meta.url), 'utf8');
   assert.match(source, /const isBotPage = !isMainChat && !!activeProject;/);

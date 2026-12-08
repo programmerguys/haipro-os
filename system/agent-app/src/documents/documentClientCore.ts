@@ -72,6 +72,36 @@ export type DocumentGatewayCaller = (
   params: Record<string, unknown>,
 ) => Promise<Record<string, unknown>>;
 
+export interface ArtifactSummary {
+  artifactId: string;
+  title: string;
+  summary?: string;
+  path: string;
+  mimeType?: string;
+  sizeBytes?: number;
+  nodeId?: string;
+  conversationId?: string;
+  projectId?: string;
+  createdAt?: number;
+}
+
+export interface ArtifactListRequest {
+  conversationId?: string;
+  projectId?: string;
+  limit?: number;
+}
+
+export interface ArtifactListResult {
+  artifacts: ArtifactSummary[];
+  total: number;
+  truncated: boolean;
+}
+
+export type ArtifactListGatewayCaller = (
+  action: 'artifacts/list',
+  params: Record<string, unknown>,
+) => Promise<Record<string, unknown>>;
+
 function asRecord(value: unknown): Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -298,6 +328,84 @@ export async function readDocumentWithGateway(
       ...(request.nodeId ? {nodeId: request.nodeId} : {}),
     });
     return normalizeDocumentResponse(response, fallback);
+  } catch (error) {
+    throw classifyDocumentError(error);
+  }
+}
+
+/** Normalize one raw artifact record from `artifacts/list`, `artifacts/publish`, or `artifacts/mark`. */
+export function normalizeArtifactSummary(raw: unknown): ArtifactSummary | null {
+  const src = asRecord(raw);
+  const artifactId = pickString(src.artifactId, src.id)?.trim();
+  if (!artifactId) return null;
+
+  const path = pickString(src.path, src.resolvedPath)?.trim() ?? '';
+  const rawTitle = pickString(src.title, src.name)?.trim();
+  const title = rawTitle || (path ? fileNameOf(path) : '') || artifactId;
+  const summary = pickString(src.summary, src.description)?.trim();
+  const mimeType = pickString(src.mimeType, src.mime, src.contentType)?.trim();
+  const sizeBytes = pickNumber(src.sizeBytes, src.size, src.bytes);
+  const nodeId = pickString(src.nodeId)?.trim();
+  const conversationId = pickString(src.conversationId)?.trim();
+  const projectId = pickString(src.projectId)?.trim();
+  const createdAt = pickNumber(src.createdAt, src.createdAtMs);
+
+  return {
+    artifactId,
+    title,
+    ...(summary ? {summary} : {}),
+    path,
+    ...(mimeType ? {mimeType} : {}),
+    ...(sizeBytes !== undefined ? {sizeBytes} : {}),
+    ...(nodeId ? {nodeId} : {}),
+    ...(conversationId ? {conversationId} : {}),
+    ...(projectId ? {projectId} : {}),
+    ...(createdAt !== undefined ? {createdAt} : {}),
+  };
+}
+
+/** Normalize a raw `artifacts/list` response into a deduplicated `ArtifactListResult`. */
+export function normalizeArtifactListResponse(raw: unknown): ArtifactListResult {
+  const root = asRecord(raw);
+  const nested = asRecord(root.result ?? root.data);
+  const src = Object.keys(nested).length > 0 && ('artifacts' in nested || 'items' in nested) ? nested : root;
+  const rawList = Array.isArray(src.artifacts)
+    ? src.artifacts
+    : Array.isArray(src.items)
+      ? src.items
+      : [];
+
+  const artifacts: ArtifactSummary[] = [];
+  const seen = new Set<string>();
+  for (const item of rawList) {
+    const normalized = normalizeArtifactSummary(item);
+    if (!normalized || seen.has(normalized.artifactId)) continue;
+    seen.add(normalized.artifactId);
+    artifacts.push(normalized);
+  }
+
+  const total = pickNumber(src.total) ?? artifacts.length;
+  const truncated = src.truncated === true;
+  return {artifacts, total, truncated};
+}
+
+/** List durable artifacts via `artifacts/list`, sending only schema-approved filter fields. */
+export async function listArtifactsWithGateway(
+  request: ArtifactListRequest,
+  callGateway: ArtifactListGatewayCaller,
+): Promise<ArtifactListResult> {
+  const params: Record<string, unknown> = {};
+  const conversationId = request.conversationId?.trim();
+  const projectId = request.projectId?.trim();
+  if (conversationId) params.conversationId = conversationId;
+  if (projectId) params.projectId = projectId;
+  if (typeof request.limit === 'number' && Number.isInteger(request.limit) && request.limit >= 1) {
+    params.limit = Math.min(request.limit, 200);
+  }
+
+  try {
+    const response = await callGateway('artifacts/list', params);
+    return normalizeArtifactListResponse(response);
   } catch (error) {
     throw classifyDocumentError(error);
   }
