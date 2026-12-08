@@ -110,10 +110,12 @@ test('only the conversation screen handles its bottom Back step', async () => {
   assert.match(screen, /addChatBack\(BackHandler, \(\) => chatBack\.current\)/);
 });
 
-test('AgentLayout keeps the chat alive in a Stack and prefers dismissAll/back over replace', async () => {
+test('AgentLayout keeps the chat alive in a Stack with a transparent backdrop and prefers dismissAll/back over replace', async () => {
   const {readFile} = await import('node:fs/promises');
   const layout = await readFile(new URL('../app/_layout.tsx', import.meta.url), 'utf8');
-  assert.match(layout, /<Stack\s+screenOptions=\{\{headerShown:\s*false\}\}\s*\/>/);
+  assert.match(layout, /<Stack\s+screenOptions=\{\{[\s\S]*?headerShown:\s*false[\s\S]*?\}\}\s*\/>/);
+  assert.match(layout, /contentStyle:\s*\{\s*backgroundColor:\s*['"]transparent['"]\s*\}/);
+  assert.match(layout, /animation:\s*['"]none['"]/);
   assert.doesNotMatch(layout, /<Slot\b/);
   assert.match(layout, /router\.canDismiss\(\)/);
   assert.match(layout, /router\.dismissAll\(\)/);

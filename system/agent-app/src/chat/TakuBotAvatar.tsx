@@ -162,10 +162,11 @@ export function TakuBotAvatar({state, expression, size = 80, badge = true, gazeB
 }
 
 const styles = themedStyles(() => StyleSheet.create({
-  face: {width: FACE_SIZE, height: FACE_SIZE, borderRadius: FACE_RADIUS, backgroundColor: chatColors.botFace, alignItems: 'center', justifyContent: 'center'},
+  face: {width: FACE_SIZE, height: FACE_SIZE, borderRadius: FACE_RADIUS, backgroundColor: chatColors.botFace,
+    borderWidth: 1.5, borderColor: chatColors.botBorder, alignItems: 'center', justifyContent: 'center'},
   eyes: {flexDirection: 'row', gap: EYE_GAP},
   // The eyes and their lids stay inside the face's rounded square; the badge may run past it.
-  clip: {position: 'absolute', left: 0, top: 0, right: 0, bottom: 0, borderRadius: FACE_RADIUS, overflow: 'hidden', alignItems: 'center', justifyContent: 'center'},
+  clip: {position: 'absolute', left: 0, top: 0, right: 0, bottom: 0, borderRadius: FACE_RADIUS - 1.5, overflow: 'hidden', alignItems: 'center', justifyContent: 'center'},
   eye: {width: EYE_WIDTH, height: EYE_HEIGHT},
   ink: {position: 'absolute', left: 0, top: 0, right: 0, bottom: 0, borderRadius: 5, backgroundColor: chatColors.botInk},
   // Lids are the face's own colour laid over the ink, so a lidded eye is simply less ink. They are
