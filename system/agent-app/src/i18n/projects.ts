@@ -1,19 +1,23 @@
 import type {Language} from './index';
 
 /**
- * Copy for the v2.0 workspace: the sidebar's Single Chat and Projects, the new-project sheet, the Task strip under the
+ * Copy for the v2.0 workspace: the sidebar's Single Chat and Bots (the gateway's projects), the new-Bot form, the Task strip under the
  * title row and the Task run sheet (its prompt, its blocks, the steer box).
  */
 const en = {
-  // Sidebar.
-  singleChat: 'Single Chat', personalAgent: 'Personal Agent', projects: 'Projects', newProject: 'New project',
-  noProjects: 'No projects yet. A project keeps its own supervisor conversation and its Tasks.',
-  searchProjects: 'Search projects', noMatchingProjects: 'No matching projects',
-  localOnly: 'On this phone', running: '{count} running', projectsOlder: 'This system keeps projects on this phone only until HaiPro is updated.',
-  // New project.
-  projectName: 'Project name', projectNamePlaceholder: 'e.g. Checkout redesign', icon: 'Icon', defaultMac: 'Default computer (optional)',
-  anyComputer: 'Any', workingDir: 'Working directory (optional)', workingDirPlaceholder: '~/work/repo', create: 'Create', cancel: 'Cancel',
-  createFailed: 'Couldn’t create the project. Try again.',
+  // Sidebar: every project is a Bot of its own, talked to one on one (never a group).
+  singleChat: 'Single Chat', personalAgent: 'Personal Agent', bots: 'Bots', newBot: 'New Bot',
+  noBots: 'No Bots yet. Each Bot keeps its own memory and its own conversation, one on one, like texting a friend.',
+  searchBots: 'Search Bots', noMatchingBots: 'No matching Bots',
+  localOnly: 'On this phone', running: '{count} running', botsOlder: 'This system keeps Bots on this phone only until HaiPro is updated.',
+  // New Bot.
+  botName: 'Name', botNamePlaceholder: 'e.g. TomorrowSee', look: 'Look',
+  persona: 'In a sentence, who is it?', personaPlaceholder: 'e.g. Watches TomorrowSee’s releases and keeps it short.',
+  linkComputer: 'Computer and folder (optional)', defaultMac: 'Computer',
+  anyComputer: 'Any', workingDir: 'Working folder', workingDirPlaceholder: '~/work/repo', create: 'Create', cancel: 'Cancel',
+  createFailed: 'Couldn’t create the Bot. Try again.',
+  lookSparkle: 'Sparkle', lookGlasses: 'Glasses', lookAntenna: 'Antenna', lookBeret: 'Beret',
+  lookShades: 'Shades', lookHeadphones: 'Headphones', lookCap: 'Cap', lookSprout: 'Sprout',
   // Strip.
   tasksHere: 'Tasks in this conversation', thisPhone: 'This phone',
   // All Tasks sheet.
@@ -31,13 +35,17 @@ const en = {
 };
 
 const zh: typeof en = {
-  singleChat: 'Single Chat', personalAgent: '个人助理', projects: '项目', newProject: '新建项目',
-  noProjects: '还没有项目。每个项目有自己的总控对话和任务。',
-  searchProjects: '搜索项目', noMatchingProjects: '没有匹配的项目',
-  localOnly: '仅本机', running: '{count} 个运行中', projectsOlder: '当前系统版本暂不支持云端项目，项目先保存在本机，更新 HaiPro 后同步。',
-  projectName: '项目名', projectNamePlaceholder: '例如：结账页改版', icon: '图标', defaultMac: '默认电脑（可选）',
-  anyComputer: '不指定', workingDir: '工作目录（可选）', workingDirPlaceholder: '~/work/repo', create: '创建', cancel: '取消',
-  createFailed: '项目没有创建成功，请重试。',
+  singleChat: 'Single Chat', personalAgent: '个人助理', bots: '我的 Bots', newBot: '新建 Bot',
+  noBots: '还没有 Bot。每个 Bot 都有独立的记忆和专属对话，像跟朋友一对一聊天。',
+  searchBots: '搜索 Bot', noMatchingBots: '没有匹配的 Bot',
+  localOnly: '仅本机', running: '{count} 个运行中', botsOlder: '当前系统版本暂不支持云端 Bot，Bot 先保存在本机，更新 HaiPro 后同步。',
+  botName: '名字', botNamePlaceholder: '例如：TomorrowSee', look: '头像',
+  persona: '一句话介绍它', personaPlaceholder: '例如：帮我盯着 TomorrowSee 的发布，说话简短直接。',
+  linkComputer: '关联电脑与目录（可选）', defaultMac: '电脑',
+  anyComputer: '不指定', workingDir: '工作目录', workingDirPlaceholder: '~/work/repo', create: '创建', cancel: '取消',
+  createFailed: 'Bot 没有创建成功，请重试。',
+  lookSparkle: '星芒', lookGlasses: '眼镜', lookAntenna: '天线', lookBeret: '贝雷帽',
+  lookShades: '墨镜', lookHeadphones: '耳机', lookCap: '鸭舌帽', lookSprout: '嫩芽',
   tasksHere: '当前会话的任务', thisPhone: '本机',
   allTasks: '全部任务', allTasksCount: '{open} 个进行中 · 共 {count} 个', noTasks: '这个会话还没有任务。', imported: '外部导入',
   close: '关闭', prompt: 'PROMPT', steerLabel: '↳ 中途补充指令 · Steer', steerPending: '发送中', steerPlaceholder: '中途补充指令（Steer）…',

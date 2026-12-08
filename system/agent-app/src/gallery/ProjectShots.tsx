@@ -67,7 +67,7 @@ export function ProjectShot({language, theme}: {language: SampleLanguage; theme:
   // The chat palette is global; the shot sets it once, before its first styles are read.
   useState(() => applyChatAppearance(theme));
   const text = copy[language];
-  const projects = parseProjectList({projects: text.projects.map((name, index) => ({id: `p${index}`, name, icon: ['code', 'book', 'chart'][index],
+  const projects = parseProjectList({projects: text.projects.map((name, index) => ({id: `p${index}`, name, icon: ['code', 'bolt', 'flask'][index],
     conversationId: `conv-${index}`, archived: false, runningTaskCount: [2, 0, 1][index], latestSummary: text.summaries[index],
     createdAtMs: NOW - 9e7, updatedAtMs: NOW - [60_000, 7_200_000, 86_400_000 * 2][index]}))});
   const runs = [
@@ -101,8 +101,8 @@ export function ProjectShot({language, theme}: {language: SampleLanguage; theme:
       onSteer={async () => {}} onStop={async () => {}} onClose={noop} initialExpanded={['b3']}/>}
   </View>;
   return <ScrollView style={styles.page} contentContainerStyle={styles.stream}>
-    <Section title="v2.0 · Original sidebar: Taku Bot on top, Projects in the Tasks' place">{sidebar('shot-workspace-sidebar')}</Section>
-    <Section title="v2.0 · New project (+): name, glyph, default computer, working directory">{sidebar('shot-new-project', true)}</Section>
+    <Section title="v2.0 · Original sidebar: Taku Bot on top, the Bots in the Tasks' place">{sidebar('shot-workspace-sidebar')}</Section>
+    <Section title="v2.0 · New Bot (+): name, face, who it is; computer and folder folded away">{sidebar('shot-new-project', true)}</Section>
     <Section title="v2.0 · Task strip under the title">{conversation('shot-task-strip', false)}</Section>
     <Section title="v2.0 · Task run sheet: prompt block, run blocks, steer block, live block">{conversation('shot-task-sheet', true)}</Section>
     <Section title="v2.0 · Task run sheet: a long prompt folds to four lines; nothing recorded yet, waiting for output">

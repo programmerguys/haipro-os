@@ -68,7 +68,8 @@ registerHooks({
   },
 });
 const {ChatSidebar} = await import('./ChatSidebar.tsx');
-const {ProjectRow, NewProjectForm} = await import('./ProjectRows.tsx');
+const {BotRow, NewBotForm} = await import('./BotRows.tsx');
+const {BOT_LOOKS} = await import('./BotAvatar.tsx');
 const {TaskRowFrame} = await import('./TaskDevices.tsx');
 const {TopTaskStrip, TaskCapsule} = await import('./TopTaskStrip.tsx');
 const {TaskRunSheet, WorkBlockView, SteerBlockView, PromptBlock} = await import('./TaskRunSheet.tsx');
@@ -115,13 +116,13 @@ const sidebarActions = (log = []) => ({openMainChat: () => log.push(['main']), o
   createProject: async draft => { log.push(['create', draft]); return {...projects[0], id: 'new', name: draft.name}; },
   openSettings: () => log.push(['settings']), openPanels: () => log.push(['panels']), openPlugins: () => log.push(['plugins']), close: noop});
 const threads = [{id: 'main', title: 'TAKU', preview: '', updatedAt: NOW}, {id: 't1', title: 'Phone task', preview: 'hi', updatedAt: NOW}];
-/** The chat screen's sidebar: the original ChatSidebar with the Projects in the Tasks' place. */
+/** The chat screen's sidebar: the original ChatSidebar with the Bots in the Tasks' place. */
 const sidebar = (props = {}, fresh = true, log = []) => render(ChatSidebar, {language: 'zh', threads, threadId: 'main', primaryThreadId: 'main', isMainChat: true,
   now: NOW, insets: {top: 0, bottom: 0}, imeBottom: 0, actions: sidebarActions(log), ...props, projects: {list: projects, ...props.projects}}, fresh);
 const list = tree => byId(tree, 'chat-sidebar') ?? byId(tree, 'sidebar-search-results');
 // Not expanded: expanding renders child components, whose hook slots would then take the sidebar's own state changes.
 const header = tree => list(tree).props.ListHeaderComponent;
-/** A row as drawn: ProjectRow, then the Task row frame it hands its parts to. */
+/** A row as drawn: BotRow, then the Task row frame it hands its parts to. */
 const drawRow = (tree, item) => {
   let row = list(tree).props.renderItem({item});
   while (row && typeof row.type === 'function' && row.type !== TaskRowFrame) row = render(row.type, row.props);
@@ -137,8 +138,8 @@ test('the sidebar keeps the original layout: Settings and Close on top, Taku Bot
   assert.equal(byId(tree, 'sidebar-settings').props.icon, 'sidebarSettings');
   // TAKU's big face (Taku Bot) is the Single Chat entry at the top of the list; Panels and Plugins under it.
   const head = header(tree);
-  const order = ids(head, /^(sidebar-main|sidebar-panels|sidebar-plugins|projects-new)$/);
-  assert.deepEqual(order, ['sidebar-main', 'sidebar-panels', 'sidebar-plugins', 'projects-new'], 'Taku Bot, Panels, Plugins, then the Projects heading');
+  const order = ids(head, /^(sidebar-main|sidebar-panels|sidebar-plugins|bots-new)$/);
+  assert.deepEqual(order, ['sidebar-main', 'sidebar-panels', 'sidebar-plugins', 'bots-new'], 'Taku Bot, Panels, Plugins, then the Bots heading');
   const bot = byId(head, 'sidebar-main');
   assert.ok([...walk(bot)].some(n => n.type === 'TakuBotAvatar'), 'the entry is Taku Bot\'s face, not a small card');
   assert.equal([...walk(bot)].find(n => n.type === 'TakuBotAvatar').props.size, undefined, 'at its original (large) size');
@@ -148,40 +149,63 @@ test('the sidebar keeps the original layout: Settings and Close on top, Taku Bot
   byId(head, 'sidebar-plugins').props.onPress();
   byId(tree, 'sidebar-settings').props.onPress();
   assert.deepEqual(log, [['main'], ['panels'], ['plugins'], ['settings']]);
-  // The search field stays along the bottom; it now finds projects.
+  // The search field stays along the bottom; it now finds Bots.
   const search = byId(tree, 'sidebar-search-input');
   assert.ok(search, 'the search field stays');
-  assert.equal(search.props.accessibilityLabel, '搜索项目');
+  assert.equal(search.props.accessibilityLabel, '搜索 Bot');
 });
 
-test('the Tasks become the Projects: heading, a + at its right, one row per project in the Tasks\' row frame; no Task rows or filter', () => {
+test('the Tasks become the Bots: heading, a + at its right, one row per Bot with its own Taku-sibling face; no Task rows, filter or group chat', () => {
   const log = [];
   const tree = sidebar({}, true, log);
   const head = header(tree);
-  assert.match(textOf(head), /项目/);
+  assert.match(textOf(head), /我的 Bots/);
+  assert.doesNotMatch(textOf(head), /项目|Projects/);
   assert.equal(byId(head, 'sidebar-new-chat'), undefined, 'no New task');
   assert.equal(ids(head, /^task-filter/).length, 0, 'no Task filter');
   const actions = byId(head, 'sidebar-section-actions').props.children;
-  const plus = (Array.isArray(actions) ? actions : [actions]).filter(Boolean)[0];
-  assert.equal(plus.props.testID, 'projects-new');
-  assert.equal(plus.props.children.props.name, 'plus', 'a quiet + in the New task slot');
-  assert.deepEqual(list(tree).props.data.map(entry => entry.id), ['shop', 'docs'], 'the projects, not the phone\'s Tasks');
+  const plus = (Array.isArray(actions) ? actions : [actions]).filter(Boolean);
+  assert.equal(plus.length, 1, 'one + and nothing else: no group chat');
+  assert.equal(plus[0].props.testID, 'bots-new');
+  assert.equal(plus[0].props.accessibilityLabel, '新建 Bot');
+  assert.equal(plus[0].props.children.props.name, 'plus', 'a quiet + in the New task slot');
+  assert.deepEqual(list(tree).props.data.map(entry => entry.id), ['shop', 'docs'], 'the Bots, not the phone\'s Tasks');
   const shop = drawRow(tree, list(tree).props.data[0]);
-  assert.equal(shop.props.testID, 'project-shop');
-  assert.match(textOf(shop), /Checkout redesign.*2 个运行中.*Tests green on Mac mini/);
-  assert.ok(byId(shop, 'project-glyph-code'), 'the glyph leads the summary line');
+  assert.equal(shop.props.testID, 'bot-shop');
+  assert.match(textOf(shop), /Checkout redesign.*Tests green on Mac mini/);
+  // Running work is a dot at the right; the count is spoken.
+  assert.ok(byId(shop, 'bot-shop-dot'), 'a dot while its work runs');
+  assert.match(shop.props.accessibilityLabel, /Checkout redesign, 2 个运行中, Tests green on Mac mini/);
+  // The face leads the row: Taku's rounded square and two bean eyes, in this Bot's own colour and dress.
+  const face = byId(shop, 'bot-avatar-glasses');
+  assert.ok(face, 'the code Bot wears glasses');
+  assert.equal(face.type, 'Svg');
+  const square = [...walk(face)].find(n => n.type === 'Rect' && n.props.width === 32);
+  assert.equal(square.props.fill, BOT_LOOKS.code.face, 'its own soft colour');
+  assert.ok(square.props.rx > 0, 'a rounded square, as Taku\'s face');
+  assert.equal([...walk(face)].filter(n => n.type === 'Rect' && n.props.width === 4).length, 2, 'Taku\'s two bean eyes');
   const docs = drawRow(tree, list(tree).props.data[1]);
+  assert.ok(byId(docs, 'bot-avatar-beret'), 'another Bot, another look');
+  assert.equal(byId(docs, 'bot-docs-dot'), undefined);
   assert.doesNotMatch(textOf(docs), /运行中/);
   shop.props.onPress();
-  assert.deepEqual(log, [['project', 'shop']]);
+  assert.deepEqual(log, [['project', 'shop']], 'a tap opens that Bot\'s own one-on-one conversation');
   assert.equal(list(tree).props.ListFooterComponent, undefined, 'a system with projects shows no local note');
-  // On a project's page its row shows selected and TAKU's does not.
+  assert.equal(ids(tree, /group|群/i).length, 0, 'no group chat anywhere');
+  // On a Bot's page its row shows selected and TAKU's does not.
   const onProject = sidebar({isMainChat: false, threadId: 'conv-shop', projects: {currentProjectId: 'shop'}});
   assert.equal(drawRow(onProject, list(onProject).props.data[0]).props.accessibilityState.selected, true);
   assert.equal(byId(header(onProject), 'sidebar-main').props.accessibilityState.selected, false);
 });
 
-test('the search finds projects by name or summary', () => {
+test('eight distinct faces, each a Taku sibling: different colours, different accessories', () => {
+  const looks = Object.values(BOT_LOOKS);
+  assert.equal(looks.length, 8);
+  assert.equal(new Set(looks.map(look => look.face)).size, 8, 'eight colours');
+  assert.equal(new Set(looks.map(look => look.accessory)).size, 8, 'eight accessories');
+});
+
+test('the search finds Bots by name, summary or who they are', () => {
   let tree = sidebar({});
   byId(tree, 'sidebar-search-input').props.onFocus();
   byId(tree, 'sidebar-search-input').props.onChangeText('docs');
@@ -192,38 +216,69 @@ test('the search finds projects by name or summary', () => {
   assert.deepEqual(list(tree).props.data.map(entry => entry.id), ['shop']);
   byId(tree, 'sidebar-search-input').props.onChangeText('zzz');
   tree = sidebar({}, false);
-  assert.match(textOf(list(tree).props.ListEmptyComponent), /没有匹配的项目/);
+  assert.match(textOf(list(tree).props.ListEmptyComponent), /没有匹配的 Bot/);
 });
 
-test('the + opens the new-project form: name, glyph, default computer and directory; Create hands the draft over', async () => {
+test('the + opens the new-Bot form: name, face and who it is up front, computer and folder folded away; Create hands the draft over', async () => {
   const log = [];
   let tree = sidebar({language: 'en', projects: {list: []}}, true, log);
-  assert.ok(byId(expand(list(tree).props.ListEmptyComponent), 'projects-empty'));
-  assert.equal([...walk(tree)].some(n => n.type === NewProjectForm), false);
-  byId(header(tree), 'projects-new').props.onPress();
+  const empty = expand(list(tree).props.ListEmptyComponent);
+  assert.ok(byId(empty, 'bots-empty'));
+  assert.match(textOf(empty), /No Bots yet\. Each Bot keeps its own memory and its own conversation, one on one/);
+  assert.equal([...walk(tree)].some(n => n.type === NewBotForm), false);
+  byId(header(tree), 'bots-new').props.onPress();
   tree = sidebar({language: 'en', projects: {list: []}}, false, log);
-  const formNode = [...walk(tree)].find(n => n.type === NewProjectForm);
+  const formNode = [...walk(tree)].find(n => n.type === NewBotForm);
   assert.ok(formNode, 'the form opens');
   const roster = computerRoster([parseDelegation({taskId: 'dg_00000001abcdef', nodeId: 'mac-mini', nodeLabel: 'Mac mini', status: 'running', startedAtMs: NOW})]);
   const props = {...formNode.props, computers: roster};
-  let form = render(NewProjectForm, props, true);
-  assert.equal(byId(form, 'project-create').props.disabled, true, 'no name, no Create');
-  byId(form, 'project-name-input').props.onChangeText('Shop');
-  form = render(NewProjectForm, props);
-  byId(form, 'project-icon-rocket').props.onPress();
-  form = render(NewProjectForm, props);
-  byId(form, 'project-node-mac-mini').props.onPress();
-  form = render(NewProjectForm, props);
-  byId(form, 'project-cwd-input').props.onChangeText('~/work/shop');
-  form = render(NewProjectForm, props);
-  assert.equal(byId(form, 'project-create').props.disabled, false);
-  byId(form, 'project-create').props.onPress();
+  let form = render(NewBotForm, props, true);
+  assert.match(textOf(form), /New Bot/);
+  assert.doesNotMatch(textOf(form), /group|project/i, 'no group chat, no project words');
+  assert.equal(byId(form, 'bot-create').props.disabled, true, 'no name, no Create');
+  // The eight faces to pick from, the first chosen.
+  assert.deepEqual(ids(form, /^bot-look-/), Object.keys(BOT_LOOKS).map(icon => `bot-look-${icon}`));
+  assert.equal(byId(form, 'bot-look-folder').props.accessibilityState.selected, true);
+  assert.equal(byId(form, 'bot-look-code').props.accessibilityLabel, 'Glasses');
+  // The technical fields wait behind the fold.
+  assert.equal(byId(form, 'bot-link-toggle').props.accessibilityState.expanded, false);
+  assert.equal(byId(form, 'bot-cwd-input'), undefined, 'no folder until unfolded');
+  assert.equal(byId(form, 'bot-node-mac-mini'), undefined, 'no computer until unfolded');
+  byId(form, 'bot-name-input').props.onChangeText('TomorrowSee');
+  form = render(NewBotForm, props);
+  byId(form, 'bot-look-rocket').props.onPress();
+  form = render(NewBotForm, props);
+  assert.ok(byId(form, 'bot-form-preview'), 'the chosen face beside its name');
+  assert.match(textOf(form), /TomorrowSee/);
+  byId(form, 'bot-persona-input').props.onChangeText('  Watches the releases.  ');
+  form = render(NewBotForm, props);
+  byId(form, 'bot-link-toggle').props.onPress();
+  form = render(NewBotForm, props);
+  byId(form, 'bot-node-mac-mini').props.onPress();
+  form = render(NewBotForm, props);
+  byId(form, 'bot-cwd-input').props.onChangeText('~/work/tomorrowsee');
+  form = render(NewBotForm, props);
+  assert.equal(byId(form, 'bot-create').props.disabled, false);
+  byId(form, 'bot-create').props.onPress();
   await flush();
-  assert.deepEqual(log, [['create', {name: 'Shop', icon: 'rocket', defaultNodeId: 'mac-mini', defaultCwd: '~/work/shop'}], ['project', 'new']],
-    'created, then its conversation opens');
+  assert.deepEqual(log, [['create', {name: 'TomorrowSee', icon: 'rocket', systemPrompt: 'Watches the releases.', defaultNodeId: 'mac-mini', defaultCwd: '~/work/tomorrowsee'}],
+    ['project', 'new']], 'created, then its one-on-one conversation opens');
 });
 
-test('older system: projects stay usable on this phone, with one quiet note and no error', () => {
+test('a life Bot needs nothing but a name: no computer, no folder, no persona', async () => {
+  const log = [];
+  const props = {language: 'zh', computers: [], top: 0, onCancel: noop, onCreate: async draft => { log.push(draft); }};
+  let form = render(NewBotForm, props, true);
+  assert.match(textOf(form), /新建 Bot/);
+  assert.match(textOf(form), /关联电脑与目录（可选）/);
+  byId(form, 'bot-name-input').props.onChangeText('健身搭子');
+  form = render(NewBotForm, props);
+  byId(form, 'bot-create').props.onPress();
+  await flush();
+  assert.deepEqual(log, [{name: '健身搭子', icon: 'folder'}]);
+});
+
+test('older system: Bots stay usable on this phone, with one quiet note and no error', () => {
   const local = [{...projects[1], id: 'local-1', local: true, conversationId: '', latestSummary: undefined}];
   const tree = sidebar({language: 'en', projects: {list: local, supported: false}});
   assert.match(textOf(list(tree).props.ListFooterComponent), /on this phone only/);
@@ -235,7 +290,7 @@ test('without projects the original Task list is untouched (the gallery\'s Task 
     actions: {openThread() {}, openMainChat() {}, newChat() {}, openSettings() {}, openPanels() {}, openPlugins() {}, close() {}}}, true);
   assert.deepEqual(list(tree).props.data.map(entry => entry.id), ['t1']);
   assert.ok(byId(header(tree), 'sidebar-new-chat'));
-  assert.equal(byId(header(tree), 'projects-new'), undefined);
+  assert.equal(byId(header(tree), 'bots-new'), undefined);
 });
 
 const runs = [
@@ -433,7 +488,9 @@ test('the chat screen mounts the strip above the hash-locked conversation and th
   assert.match(source, /<TopTaskStrip language=\{language\} top=\{headerBottom\} tasks=\{stripList\}/);
   assert.match(source, /const contentTop = headerBottom \+ \(stripShown \? TOP_STRIP_HEIGHT : 0\);/);
   assert.match(source, /<TaskRunSheet task=\{sheetTask\}/);
-  // A project's page is named after the project; TAKU stays TAKU.
+  // A Bot's page is named after the Bot, in words only; only TAKU's title row draws a face (Taku's).
   assert.match(source, /isMainChat \? chatTitle : activeProject \? activeProject\.name/);
-  void ProjectRow;
+  assert.match(source, /\{isMainChat && !live\.active\s*\? <View testID="chat-title"[^]*?<TakuHeaderFace[^]*?: <Text testID="chat-title"/);
+  assert.doesNotMatch(source, /(?<!Taku)BotAvatar/, 'no Bot face in a Bot\'s title row');
+  void BotRow;
 });

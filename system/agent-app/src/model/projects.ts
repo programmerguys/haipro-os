@@ -68,7 +68,7 @@ export interface ProjectDraft {
   systemPrompt?: string;
 }
 
-/** The monochrome glyphs a project may wear (drawn in chat/ProjectGlyph). */
+/** The looks a project may wear: as a Bot, each names one of the eight Taku-sibling faces (chat/BotAvatar). */
 export const PROJECT_ICONS = ['folder', 'code', 'rocket', 'book', 'chart', 'bolt', 'flask', 'globe'] as const;
 export type ProjectIcon = typeof PROJECT_ICONS[number];
 

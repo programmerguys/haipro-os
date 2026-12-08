@@ -32,7 +32,7 @@ const mocks = new Map([
     export const AccessibilityInfo = {isReduceMotionEnabled: async () => false, addEventListener: () => ({remove() {}})};
     export const Platform = {OS: 'android', select: v => v.android ?? v.default};
   `)],
-  // The project glyphs the sidebar's Projects list draws (chat/ProjectRows).
+  // The Bot faces the sidebar's Bots list draws (chat/BotAvatar).
   ['react-native-svg', moduleUrl(`export default 'Svg'; export const Path = 'Path', Circle = 'Circle', Rect = 'Rect';`)],
   ['../native/EdgeBlur', stub(['EdgeBlur'])],
   ['./ChatSurfaces', stub(['GlassRim'])],

@@ -52,14 +52,14 @@ export type RowEnd = {kind: 'time'; text: string} | {kind: 'word'; text: string;
 
 /**
  * One Task row (0-0 geometry: 8 dp inset, 12 dp vertical, 4 dp between lines). [accessory] sits right after the
- * title (the imported mark); [device] leads the second line.
+ * title (the imported mark); [device] leads the second line. [leading] (a Bot's face) stands left of both lines,
+ * centred on them.
  */
-export function TaskRowFrame({title, end, accessory, device, meta, unread, current = false, label, testID, onPress}: {
-  title: string; end: RowEnd | null; accessory?: React.ReactNode; device?: React.ReactNode; meta: string; unread?: {testID: string} | null;
-  current?: boolean; label: string; testID?: string; onPress: () => void;
+export function TaskRowFrame({title, end, accessory, device, leading, meta, unread, current = false, label, testID, onPress}: {
+  title: string; end: RowEnd | null; accessory?: React.ReactNode; device?: React.ReactNode; leading?: React.ReactNode; meta: string;
+  unread?: {testID: string} | null; current?: boolean; label: string; testID?: string; onPress: () => void;
 }) {
-  return <Pressable testID={testID} accessibilityRole="button" accessibilityState={{selected: current}} accessibilityLabel={label} onPress={onPress}
-    style={({pressed}) => [styles.task, current && styles.current, pressed && styles.pressed]}>
+  const lines = <>
     <View style={styles.taskLine}>
       <View style={styles.titleWrap}>
         <Text numberOfLines={1} style={[chatType.bodyLg(containsChinese(title)), styles.primary, styles.title]}>{title}</Text>
@@ -74,6 +74,10 @@ export function TaskRowFrame({title, end, accessory, device, meta, unread, curre
       <Text numberOfLines={1} style={[chatType.bodyMd(containsChinese(meta)), styles.tertiary, styles.grow]}>{meta}</Text>
       {unread && <View testID={unread.testID}><ChromeIcon name="unreadDot" size={8}/></View>}
     </View>}
+  </>;
+  return <Pressable testID={testID} accessibilityRole="button" accessibilityState={{selected: current}} accessibilityLabel={label} onPress={onPress}
+    style={({pressed}) => [styles.task, !!leading && styles.withLeading, current && styles.current, pressed && styles.pressed]}>
+    {leading ? <>{leading}<View style={styles.leadingLines}>{lines}</View></> : lines}
   </Pressable>;
 }
 
@@ -121,6 +125,8 @@ export const ExternalSessionRow = memo(function ExternalSessionRow({session, com
 const styles = themedStyles(() => StyleSheet.create({
   task: {paddingHorizontal: 8, paddingVertical: 12, borderRadius: 8, gap: 4},
   taskLine: {flexDirection: 'row', alignItems: 'center', gap: 12},
+  withLeading: {flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 10},
+  leadingLines: {flex: 1, minWidth: 0, gap: 4},
   titleWrap: {flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0},
   title: {flexShrink: 1},
   origin: {opacity: 0.9},
