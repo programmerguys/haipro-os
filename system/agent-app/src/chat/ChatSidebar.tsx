@@ -74,6 +74,7 @@ export type ChatSidebarActions = {
   openPanels: () => void;
   openPlugins: () => void;
   openScreens: () => void;
+  openConnect?: () => void;
   close: () => void;
   /** Opens a computer's delegated run (its taskId); absent where the host has no remote Task page. */
   openRemoteTask?: (taskId: string) => void;
@@ -262,6 +263,7 @@ export function ChatSidebar({language, threads, threadId, primaryThreadId = '', 
         <NavRow icon="panels" label={t('panels')} testID="sidebar-panels" onPress={actions.openPanels}/>
         <NavRow icon="plugins" label={t('attachPlugins')} testID="sidebar-plugins" onPress={actions.openPlugins}/>
         <NavRow icon="screens" label={t('screens')} testID="sidebar-screens" onPress={actions.openScreens}/>
+        {actions.openConnect && <NavRow icon="connect" label={t('connect')} testID="sidebar-connect" onPress={actions.openConnect}/>}
       </View>
     </>}
     <View ref={sectionHead} collapsable={false} style={styles.sectionHead}>
