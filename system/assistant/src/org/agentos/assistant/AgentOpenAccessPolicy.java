@@ -53,7 +53,9 @@ public final class AgentOpenAccessPolicy {
                 // HaiPro: the owner's life pulse (mood, energy, scene, focus) and long-term goals.
                 || method.startsWith("pulse/") || method.startsWith("goals/")
                 // HaiPro: durable artifact deliverables and controlled read-only file previews.
-                || method.startsWith("artifacts/") || method.equals("files/read");
+                || method.startsWith("artifacts/") || method.equals("files/read")
+                // HaiPro: runtime engine switch (agy vs local T3 Engine).
+                || method.startsWith("engine/");
         return ROOT_METHODS.contains(method) || sensitiveFamily && !CONTROL_READS.contains(method)
                 ? "taku.root" : "taku.control";
     }

@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -217,7 +218,16 @@ final class HaiproControl {
         manager.mainWaker = event -> {
             // Single Chat's delegated results may also wake a Bot with a `delegate` trigger (a Bot's own runs never get here).
             BotEventTriggerRouter router = botTriggers;
-            if (router != null) router.observeDelegate(new JSONObject(event.toString()));
+            if (router != null) {
+                JSONObject copy = new JSONObject(event.toString());
+                JSONObject meta = copy.optJSONObject("metadata");
+                if (meta != null && meta.optString("projectId").isEmpty()) {
+                    String botId = callerProjectId(meta.optString("threadId"));
+                    if (botId == null) botId = callerProjectId(meta.optString("conversationId"));
+                    if (botId != null) meta.put("projectId", botId);
+                }
+                router.observeDelegate(copy);
+            }
             AmbientEventHub hub = ambient;
             if (hub == null) return new JSONObject().put("action", "recorded").put("undelivered", "ambient_unavailable");
             return hub.deliverTaskResult(event);
@@ -447,12 +457,47 @@ final class HaiproControl {
         return round;
     }
 
+    static final Set<String> CALLER_CONTEXT_FIELDS = Set.of("callerConversationId", "callerSessionId", "callerThreadId");
+
+    private static String callerConversation(JSONObject input) {
+        for (String key : List.of("callerConversationId", "callerSessionId", "callerThreadId")) {
+            Object raw = input.opt(key);
+            if (raw instanceof String text && !text.trim().isEmpty()) return text.trim();
+        }
+        return null;
+    }
+
+    String callerProjectId(String conversationId) throws Exception {
+        ProjectSupervisorStore store = projects;
+        if (store == null || conversationId == null || conversationId.isEmpty()) return null;
+        JSONObject project = store.byConversation(conversationId);
+        return project == null ? null : project.getString("id");
+    }
+
+    private static void stampAmbientOrigin(JSONObject event, String projectId) throws Exception {
+        if (event == null || projectId == null || projectId.isEmpty()) return;
+        JSONObject meta = event.optJSONObject("metadata");
+        if (meta == null) {
+            meta = new JSONObject();
+            event.put("metadata", meta);
+        }
+        meta.put("projectId", projectId);
+    }
+
     JSONObject control(JSONObject input) throws Exception {
+        return control(input, callerConversation(input));
+    }
+
+    JSONObject control(JSONObject input, String callerConversationId) throws Exception {
         String action = input.optString("action");
         if (!ACTIONS.contains(action)) throw new IllegalArgumentException("HAIPRO_ACTION_INVALID");
+        String resolvedCaller = callerConversationId != null && !callerConversationId.isEmpty()
+                ? callerConversationId : callerConversation(input);
         JSONObject spec = new JSONObject(input.toString());
         spec.remove("op");
         spec.remove("action");
+        for (String key : CALLER_CONTEXT_FIELDS) spec.remove(key);
+        String callerProject = callerProjectId(resolvedCaller);
         switch (action) {
             case "workitems/list":
                 WorkItemStore.only(spec, Set.of("status"));
@@ -505,7 +550,7 @@ final class HaiproControl {
         if (BotEventTriggerRouter.ACTION.equals(action)) {
             BotEventTriggerRouter router = botTriggers;
             if (router == null) throw new IllegalStateException("PROJECT_UNAVAILABLE");
-            return router.control(spec);
+            return router.control(spec, resolvedCaller);
         }
         if (action.startsWith("projects/")) {
             ProjectSupervisorStore store = projects;
@@ -535,11 +580,27 @@ final class HaiproControl {
         if (action.startsWith("delegate/")) {
             RemoteDelegateManager manager = delegates;
             if (manager == null) throw new IllegalStateException("DELEGATE_UNAVAILABLE");
+            if (Set.of("delegate/start", "delegate/adopt", "delegate/send").contains(action)) {
+                String botProject = callerProject;
+                if (botProject == null && spec.opt("notifyThreadId") instanceof String notifyThread) {
+                    botProject = callerProjectId(notifyThread);
+                }
+                if (botProject != null && (!spec.has("projectId") || spec.isNull("projectId") || "".equals(spec.opt("projectId")))) {
+                    spec.put("projectId", botProject);
+                }
+            }
             return manager.control(action, spec);
         }
         if (action.startsWith("ambient/")) {
             AmbientEventHub hub = ambient;
             if (hub == null) throw new IllegalStateException("AMBIENT_UNAVAILABLE");
+            if ("ambient/ingest".equals(action) && callerProject != null) {
+                stampAmbientOrigin(spec.optJSONObject("event"), callerProject);
+                JSONArray batch = spec.optJSONArray("events");
+                for (int i = 0; batch != null && i < batch.length(); i++) {
+                    stampAmbientOrigin(batch.optJSONObject(i), callerProject);
+                }
+            }
             return hub.control(action, spec);
         }
         if (action.startsWith("ota/")) {

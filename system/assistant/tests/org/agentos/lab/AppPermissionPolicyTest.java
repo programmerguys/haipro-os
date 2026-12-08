@@ -42,7 +42,8 @@ public final class AppPermissionPolicyTest {
                 "sessions/archive", "sessions/unarchive", "sessions/delete",
                 "screen/list", "screen/screenshot", "screen/click", "screen/type", "screen/launch",
                 "ambient/config", "ambient/ingest", "ambient/recent", "ambient/main-thread",
-                "pulse/get", "pulse/set", "goals/list", "goals/add", "goals/pause", "goals/resume", "goals/complete", "goals/delete"}) {
+                "pulse/get", "pulse/set", "goals/list", "goals/add", "goals/pause", "goals/resume", "goals/complete", "goals/delete",
+                "engine/status", "engine/set", "engine/futureOperation"}) {
             check("PERMISSION_DENIED".equals(AgentOpenAccessPolicy.denial(method, scope -> {
                 try { return store.check(app, scope).getBoolean("allowed"); }
                 catch (Exception failure) { throw new AssertionError(failure); }

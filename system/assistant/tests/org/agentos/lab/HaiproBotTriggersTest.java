@@ -107,6 +107,7 @@ public final class HaiproBotTriggersTest {
         injection();
         isolation();
         delegateAndExternal();
+        ce02ServerEnforcedBotOrigin();
         System.out.println("HaiproBotTriggersTest: " + checks + " checks passed");
     }
 
@@ -414,5 +415,95 @@ public final class HaiproBotTriggersTest {
         gh.hub.ingest(new JSONObject().put("event", new JSONObject().put("source", "github").put("title", "CI failed on main")
                 .put("channel", "programmerguys/haipro-os")));
         check(gh.sent().size() == 1 && gh.lastPrompt().contains("CI failed on main"), "ambient/ingest github events reach github triggers (repo filter)");
+    }
+
+    /**
+     * CE-02: Server-side forced fromProjectId injection/override and forced projectId tagging for Bot delegations,
+     * sealing Bot-to-Bot mutual trigger loops even when a Bot omits or clears fromProjectId / projectId.
+     */
+    static void ce02ServerEnforcedBotOrigin() throws Exception {
+        Rig rig = new Rig();
+        rig.base.control.ambient = rig.hub;
+        JSONObject a = rig.bot("BotA", list(t("lark-a", "lark").put("cooldownSeconds", 0), t("dlg-a", "delegate").put("cooldownSeconds", 0)));
+        JSONObject b = rig.bot("BotB", list(t("lark-b", "lark").put("cooldownSeconds", 0), t("dlg-b", "delegate").put("cooldownSeconds", 0)));
+        String convA = a.getString("conversationId");
+
+        // 1. Bot A calls projects/trigger-event omitting fromProjectId (envelope callerConversationId / callerSessionId / 2-arg control):
+        //    server forcibly injects fromProjectId = Bot A -> 0 Bots triggered!
+        JSONArray r1 = rig.base.control.control(new JSONObject().put("action", "projects/trigger-event")
+                .put("callerConversationId", convA)
+                .put("event", new JSONObject().put("source", "lark").put("text", "ping B without fromProjectId"))).getJSONArray("results");
+        check(r1.length() == 0 && rig.sent().isEmpty(), "CE-02: Bot calling trigger-event without fromProjectId triggers no Bot");
+
+        JSONArray r2 = rig.base.control.control(new JSONObject().put("action", "projects/trigger-event")
+                .put("callerSessionId", convA).put("projectId", b.getString("id"))
+                .put("event", new JSONObject().put("source", "lark").put("text", "targeted ping with empty fromProjectId").put("fromProjectId", "")))
+                .getJSONArray("results");
+        check(r2.length() == 0 && rig.sent().isEmpty(), "CE-02: Bot targeting another Bot with empty fromProjectId is blocked");
+
+        JSONArray r3 = rig.base.control.control(new JSONObject().put("action", "projects/trigger-event")
+                .put("event", new JSONObject().put("source", "lark").put("text", "2-arg control from Bot A")), convA).getJSONArray("results");
+        check(r3.length() == 0 && rig.sent().isEmpty(), "CE-02: 2-arg control with Bot callerConversationId forces fromProjectId");
+
+        // 2. Bot A calls ambient/ingest without metadata.projectId -> server stamps metadata.projectId -> Bot B NOT triggered.
+        rig.base.control.control(new JSONObject().put("action", "ambient/ingest")
+                .put("callerConversationId", convA)
+                .put("event", new JSONObject().put("source", "lark").put("title", "From Bot A").put("summary", "Try to wake Bot B")));
+        check(rig.sent().isEmpty(), "CE-02: Bot calling ambient/ingest without metadata.projectId triggers no Bot");
+
+        // 3. Single Chat calling trigger-event with callerConversationId = MAIN still triggers Bots normally.
+        JSONArray mainRes = rig.base.control.control(new JSONObject().put("action", "projects/trigger-event")
+                .put("callerConversationId", HaiproDelegateTest.MAIN)
+                .put("event", new JSONObject().put("source", "lark").put("text", "from single chat"))).getJSONArray("results");
+        check(mainRes.length() == 2 && rig.sent().size() == 2, "Single Chat caller still triggers matching Bots");
+        for (int i = 0; i < rig.sent().size(); i++) {
+            rig.base.turns.put(rig.marker(rig.sent().get(i)[1]), new JSONObject().put("status", "completed").put("text", "no_reply"));
+        }
+        rig.router.tick();
+        int sentBeforeDelegate = rig.sent().size();
+
+        // 4. Bot A starts a remote delegation WITHOUT projectId (via callerConversationId or notifyThreadId = convA):
+        //    server forcibly tags projectId = a.id, so its completion never wakes Bot B's delegate trigger!
+        HaiproDelegateTest.FakeMac mini = new HaiproDelegateTest.FakeMac("mac-mini", HaiproDelegateTest.MINI_SECRET);
+        RemoteNodeBridge.Transport transport = (method, url, headers, body) -> {
+            try { return mini.handle(method, url.getRawPath() + (url.getRawQuery() == null ? "" : "?" + url.getRawQuery()), headers, body); }
+            catch (Exception e) { throw new java.io.IOException(e.getMessage()); }
+        };
+        ProactiveEventBus bus = new ProactiveEventBus(new HaiproWorkItemsTest.Memory(), () -> rig.base.now[0], HaiproProjectPulseTest.ZONE);
+        RemoteNodeBridge.Publisher pub = (src, fields) -> ProactiveEventSources.publish(bus, ProactiveEventSources.BROKER, src, fields, rig.base.now[0]);
+        RemoteNodeBridge remote = new RemoteNodeBridge(HaiproDelegateTest::config, HaiproDelegateTest.ENV::get,
+                new HaiproDelegateTest.Memory(), transport, () -> rig.base.now[0], rig.base.control.items);
+        RemoteDelegateManager delegates = new RemoteDelegateManager(new HaiproDelegateTest.Memory(), remote, pub,
+                RemoteDelegateManager.busWaker(bus), () -> rig.base.now[0]);
+        HaiproControl dlgControl = new HaiproControl(rig.base.control.items, rig.base.control.heartbeat, remote, pub);
+        dlgControl.projects = rig.base.store;
+        dlgControl.botTriggers = rig.router;
+        dlgControl.ambient = rig.hub;
+        dlgControl.attachDelegates(delegates);
+
+        JSONObject startedByCaller = dlgControl.control(new JSONObject().put("action", "delegate/start")
+                .put("callerConversationId", convA)
+                .put("title", "Bot A untagged delegate").put("prompt", "Run check").put("provider", "claude").put("backend", "native"));
+        check(a.getString("id").equals(startedByCaller.optString("projectId")),
+                "CE-02: Bot delegation without projectId (via callerConversationId) is forcibly tagged: " + startedByCaller);
+        String t1 = startedByCaller.getString("taskId");
+        delegates.apply("mac-mini", new JSONObject().put("taskId", t1).put("status", "completed").put("summary", "done"), "event");
+        check(rig.sent().size() == sentBeforeDelegate, "CE-02: Completed Bot A delegation never wakes Bot B's delegate trigger");
+
+        JSONObject startedByNotify = dlgControl.control(new JSONObject().put("action", "delegate/start")
+                .put("notifyThreadId", convA)
+                .put("title", "Bot A notifyThreadId delegate").put("prompt", "Run check 2").put("provider", "claude").put("backend", "native"));
+        check(a.getString("id").equals(startedByNotify.optString("projectId")),
+                "CE-02: Bot delegation without projectId (via notifyThreadId) is forcibly tagged: " + startedByNotify);
+        String t2 = startedByNotify.getString("taskId");
+        delegates.apply("mac-mini", new JSONObject().put("taskId", t2).put("status", "completed").put("summary", "done 2"), "event");
+        check(rig.sent().size() == sentBeforeDelegate, "CE-02: Completed notifyThreadId Bot delegation never wakes Bot B");
+
+        // 5. Bot A cannot strip projectId via delegate/send with projectId: null.
+        mini.tasks.get(t1).put("status", "completed");
+        JSONObject sentNext = dlgControl.control(new JSONObject().put("action", "delegate/send")
+                .put("callerConversationId", convA).put("taskId", t1).put("prompt", "turn 2").put("projectId", JSONObject.NULL));
+        check(a.getString("id").equals(sentNext.optString("projectId")),
+                "CE-02: Bot delegate/send with projectId:null stays tagged to Bot A: " + sentNext);
     }
 }

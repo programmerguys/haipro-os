@@ -240,14 +240,15 @@ final class OtaUpdateManager {
         sendReportAsync();
     }
 
-    /** Put the backup jar back (same owner, mode and context, atomic rename) and exit so init starts it. */
+    /** Put the backup jar (and any backed-up APKs) back and exit so init starts the restored jar. */
     private void rollback(String reason) throws Exception {
         JSONObject pending = state.getJSONObject("pending");
         armed = false;
         try {
             File backup = new File(pending.getString("backupJar"));
-            if (!sha256(backup).equals(pending.getString("oldSha"))) throw new IOException("OTA_BACKUP_MISMATCH");
+            if (!backup.isFile() || !sha256(backup).equals(pending.getString("oldSha"))) throw new IOException("OTA_BACKUP_MISMATCH");
             install(backup, new File(pending.getString("brokerPath")), pending.getJSONObject("attributes"), pending.getString("oldSha"));
+            restoreApks(pending.optJSONObject("apkBackups"), null);
         } catch (Exception failed) {
             // Leave the new jar running rather than loop: the backup stays where pending says for a manual restore.
             pending.put("rollbackError", String.valueOf(failed.getMessage()));
@@ -270,6 +271,7 @@ final class OtaUpdateManager {
         if (pending.has("rollbackError")) job.put("rollbackError", pending.getString("rollbackError")).put("backupJar", pending.getString("backupJar"));
         if ("succeeded".equals(outcome)) markInstalled(job, pending.getJSONObject("manifest"));
         state.remove("pending");
+        state.remove("job");
         remember(state, job);
         queueReport(job);
         stateFile.save(state);
@@ -441,16 +443,58 @@ final class OtaUpdateManager {
                 probe(new File(plan.get("broker").getString("staged")), new File(staging, "selftest"), watchdog(cfg));
             }
             if (spec.optBoolean("dryRun")) { finishJob("verified", null, payload); return; }
-            JSONArray done = new JSONArray();
-            for (String name : List.of("assistant", "agent")) {
-                if (!plan.containsKey(name)) continue;
-                step("install", name);
-                installApk(name, new File(plan.get(name).getString("staged")), plan.get(name).getString("sha256"));
-                done.put(name);
-                synchronized (this) { job().put("installed", done); stateFile.save(state); }
+            File backupDir = null;
+            JSONObject apkBackups = new JSONObject();
+            List<String> installedApks = new ArrayList<>();
+            boolean hasApks = plan.containsKey("assistant") || plan.containsKey("agent");
+            if (hasApks) {
+                ensureRoot(new File(cfg.optString("backupRoot", DEFAULT_BACKUP)), "OTA_BACKUP_UNAVAILABLE");
+                for (String name : List.of("assistant", "agent")) {
+                    if (!plan.containsKey(name)) continue;
+                    File currentApk = currentApkFile(name);
+                    if (currentApk == null || !currentApk.isFile()) continue;
+                    if (backupDir == null) backupDir = createBackupDir(cfg, payload);
+                    String oldApkSha = sha256(currentApk);
+                    File backupApk = new File(backupDir, name + ".apk");
+                    Files.copy(currentApk.toPath(), backupApk.toPath(), StandardCopyOption.COPY_ATTRIBUTES);
+                    owner(backupApk, "rw-------");
+                    if (!sha256(backupApk).equals(oldApkSha)) throw new IOException("OTA_BACKUP_MISMATCH");
+                    apkBackups.put(name, new JSONObject().put("path", backupApk.getPath()).put("sha256", oldApkSha));
+                }
+                if (apkBackups.length() > 0) {
+                    synchronized (this) { job().put("apkBackups", apkBackups); stateFile.save(state); }
+                }
             }
-            if (!plan.containsKey("broker")) { finishJob("succeeded", null, payload); return; }
-            swapBroker(cfg, live, plan.get("broker"), payload);
+            JSONArray done = new JSONArray();
+            try {
+                for (String name : List.of("assistant", "agent")) {
+                    if (!plan.containsKey(name)) continue;
+                    step("install", name);
+                    installApk(name, new File(plan.get(name).getString("staged")), plan.get(name).getString("sha256"));
+                    installedApks.add(name);
+                    done.put(name);
+                    synchronized (this) { job().put("installed", done); stateFile.save(state); }
+                }
+                if (!plan.containsKey("broker")) { finishJob("succeeded", null, payload); return; }
+                swapBroker(cfg, live, plan.get("broker"), payload, backupDir, apkBackups);
+            } catch (Exception failed) {
+                if (!installedApks.isEmpty() && apkBackups.length() > 0) {
+                    try {
+                        restoreApks(apkBackups, installedApks);
+                        synchronized (this) { if (state.has("job")) job().put("rolledBack", true); }
+                    } catch (Exception rollbackFailed) {
+                        synchronized (this) {
+                            if (state.has("job")) {
+                                String existing = job().optString("rollbackError");
+                                job().put("rollbackError", existing.isEmpty()
+                                        ? String.valueOf(rollbackFailed.getMessage())
+                                        : existing + "; " + rollbackFailed.getMessage());
+                            }
+                        }
+                    }
+                }
+                throw failed;
+            }
         } catch (Exception failed) {
             try { finishJob("failed", String.valueOf(failed.getMessage()), null); }
             catch (Exception unsaved) { System.err.println("HaiPro OTA: " + unsaved.getMessage()); }
@@ -460,17 +504,22 @@ final class OtaUpdateManager {
         }
     }
 
-    /** Back up, write `pending`, replace atomically, then hand over to the new jar. */
-    private void swapBroker(JSONObject cfg, File live, JSONObject artifact, JSONObject payload) throws Exception {
-        step("backup", "broker");
-        String oldSha = sha256(live), newSha = artifact.getString("sha256");
-        JSONObject attributes = attributes(live);
+    private File createBackupDir(JSONObject cfg, JSONObject payload) throws IOException {
         File backupDir = new File(new File(cfg.optString("backupRoot", DEFAULT_BACKUP), payload.getString("gitSha")), "ota-" + clock.getAsLong());
         File shaDir = backupDir.getParentFile();
         boolean created = !shaDir.exists();
         if (!backupDir.mkdirs()) throw new IOException("OTA_BACKUP_UNAVAILABLE");
         if (created) owner(shaDir, "rwx------");
         owner(backupDir, "rwx------");
+        return backupDir;
+    }
+
+    /** Back up, write `pending`, replace atomically, then hand over to the new jar. */
+    private void swapBroker(JSONObject cfg, File live, JSONObject artifact, JSONObject payload, File existingBackupDir, JSONObject apkBackups) throws Exception {
+        step("backup", "broker");
+        String oldSha = sha256(live), newSha = artifact.getString("sha256");
+        JSONObject attributes = attributes(live);
+        File backupDir = existingBackupDir != null ? existingBackupDir : createBackupDir(cfg, payload);
         File backupJar = new File(backupDir, live.getName());
         Files.copy(live.toPath(), backupJar.toPath(), StandardCopyOption.COPY_ATTRIBUTES);
         if (!sha256(backupJar).equals(oldSha)) throw new IOException("OTA_BACKUP_MISMATCH");
@@ -482,6 +531,7 @@ final class OtaUpdateManager {
             JSONObject pending = new JSONObject().put("state", "swapping").put("brokerPath", live.getPath()).put("oldSha", oldSha).put("newSha", newSha)
                     .put("backupJar", backupJar.getPath()).put("attributes", attributes).put("attempts", 0).put("watchdogSeconds", watchdog(cfg))
                     .put("manifest", manifestRecord(payload)).put("job", job());
+            if (apkBackups != null && apkBackups.length() > 0) pending.put("apkBackups", apkBackups);
             job().put("brokerBackup", backupJar.getPath()).put("oldBrokerSha", oldSha).put("newBrokerSha", newSha);
             state.put("pending", pending);
             stateFile.save(state);
@@ -492,8 +542,18 @@ final class OtaUpdateManager {
         } catch (Exception failed) {
             // The rename never happened or the new file is wrong: put the old jar back if needed, then report.
             synchronized (this) {
-                String now = sha256(live);
-                if (!now.equals(oldSha)) install(backupJar, live, attributes, oldSha);
+                String currentLive = "";
+                try { currentLive = live.isFile() ? sha256(live) : ""; }
+                catch (Exception unreadable) { currentLive = ""; }
+                if (!currentLive.equals(oldSha)) {
+                    try {
+                        install(backupJar, live, attributes, oldSha);
+                        job().put("rolledBack", true);
+                    } catch (Exception rollbackFailed) {
+                        job().put("rollbackError", String.valueOf(rollbackFailed.getMessage()))
+                                .put("backupJar", backupJar.getPath());
+                    }
+                }
                 state.remove("pending");
                 stateFile.save(state);
             }
@@ -807,6 +867,21 @@ final class OtaUpdateManager {
 
     // ---------------------------------------------------------------- device steps
 
+    /** The installed `base.apk` file for an APK component, or null when not installed or unreadable. */
+    private File currentApkFile(String component) {
+        try {
+            Result path = device.exec(List.of(SH + "pm", "path", PACKAGES.get(component)), Map.of(), TOOL_TIMEOUT_MS);
+            for (String line : path.output().split("\n")) {
+                line = line.trim();
+                if (line.startsWith("package:") && line.endsWith("/base.apk")) {
+                    File apk = new File(line.substring(8));
+                    if (apk.isFile()) return apk;
+                }
+            }
+        } catch (Exception unreadable) { /* Unknown counts as missing. */ }
+        return null;
+    }
+
     /** SHA-256 of what is installed now: the live Broker jar, or the package's base.apk from `pm path`. */
     private String currentSha(JSONObject cfg, String component) {
         try {
@@ -814,14 +889,8 @@ final class OtaUpdateManager {
                 File live = new File(cfg.optString("brokerPath", DEFAULT_BROKER));
                 return live.isFile() ? sha256(live) : "";
             }
-            Result path = device.exec(List.of(SH + "pm", "path", PACKAGES.get(component)), Map.of(), TOOL_TIMEOUT_MS);
-            for (String line : path.output().split("\n")) {
-                line = line.trim();
-                if (line.startsWith("package:") && line.endsWith("/base.apk")) {
-                    File apk = new File(line.substring(8));
-                    return apk.isFile() ? sha256(apk) : "";
-                }
-            }
+            File apk = currentApkFile(component);
+            return apk != null ? sha256(apk) : "";
         } catch (Exception unreadable) { /* Unknown counts as different: the update installs it. */ }
         return "";
     }
@@ -832,6 +901,35 @@ final class OtaUpdateManager {
         if (result.exit() != 0 || !result.output().contains("Success"))
             throw new IOException("OTA_PM_INSTALL_FAILED:" + component + ":" + ProactiveEventSources.clip(result.output().trim(), 160, false));
         if (!expectedSha.equals(currentSha(new JSONObject(), component))) throw new IOException("OTA_PM_VERIFY_FAILED:" + component);
+    }
+
+    /** Restore backed-up APKs (`pm install -r -d`, keeping user data) so APK and Broker versions stay consistent. */
+    private void restoreApks(JSONObject apkBackups, List<String> onlyComponents) throws Exception {
+        if (apkBackups == null || apkBackups.length() == 0) return;
+        List<String> targets = new ArrayList<>();
+        if (onlyComponents != null) {
+            for (int i = onlyComponents.size() - 1; i >= 0; i--) targets.add(onlyComponents.get(i));
+        } else {
+            targets.add("agent");
+            targets.add("assistant");
+        }
+        List<String> failures = new ArrayList<>();
+        for (String component : targets) {
+            JSONObject record = apkBackups.optJSONObject(component);
+            if (record == null) continue;
+            try {
+                File backup = new File(record.getString("path"));
+                String expectedSha = record.getString("sha256");
+                if (!backup.isFile() || !sha256(backup).equals(expectedSha)) throw new IOException("OTA_APK_BACKUP_MISMATCH:" + component);
+                Result result = device.exec(List.of(SH + "pm", "install", "-r", "-d", backup.getPath()), Map.of(), PM_TIMEOUT_MS);
+                if (result.exit() != 0 || !result.output().contains("Success"))
+                    throw new IOException("OTA_PM_ROLLBACK_FAILED:" + component + ":" + ProactiveEventSources.clip(result.output().trim(), 160, false));
+                if (!expectedSha.equals(currentSha(new JSONObject(), component))) throw new IOException("OTA_PM_ROLLBACK_VERIFY_FAILED:" + component);
+            } catch (Exception failed) {
+                failures.add(String.valueOf(failed.getMessage()));
+            }
+        }
+        if (!failures.isEmpty()) throw new IOException(String.join("; ", failures));
     }
 
     /** Boot the staged jar in its own app_process (OtaSelfTest) before anything live changes. */
@@ -922,7 +1020,8 @@ final class OtaUpdateManager {
         JSONObject job = state.optJSONObject("job");
         if (job == null) return;
         long now = clock.getAsLong();
-        job.put("state", outcome).put("finishedAt", now).put("durationMs", now - job.optLong("startedAt", now)).put("rolledBack", false);
+        job.put("state", outcome).put("finishedAt", now).put("durationMs", now - job.optLong("startedAt", now))
+                .put("rolledBack", job.optBoolean("rolledBack", false));
         if (error != null) job.put("error", error);
         if ("succeeded".equals(outcome) && payload != null) markInstalled(job, manifestRecord(payload));
         state.remove("job");
