@@ -90,6 +90,7 @@ import type {ComposerAttachment, ComposerPlugin, ComposerQuote, ComposerRecovery
 import type {PluginRepository} from '../plugins/contracts';
 import {attachmentPreviewUri} from '../native/composerPicker';
 import type {ComposerPickerKind} from '../native/composerPicker';
+import {DocumentPreviewProvider} from '../documents/DocumentPreviewContext';
 
 const colors = themed(() => ({...baseColors, ink: chatColors.textPrimary, secondary: chatColors.textSecondary,
   muted: chatColors.textTertiary, border: chatColors.hairline, subtle: chatColors.fillControl,
@@ -1305,7 +1306,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     props.session?.nativeOnlyRequests || taskFailure || props.recovery.length ||
     (panelTarget && !running && !props.session?.queued && !pendingSubmission) || pendingSubmission,
   );
-  return <KeyboardAvoidingView style={styles.flex} behavior="padding" enabled={!nativeIme && keyboardVisible}
+  return <DocumentPreviewProvider language={language} defaultNodeId={activeProject?.defaultNodeId} defaultCwd={activeProject?.defaultCwd}>
+    <KeyboardAvoidingView style={styles.flex} behavior="padding" enabled={!nativeIme && keyboardVisible}
     onLayout={event => {if (nativeIme) setMeasuredHostHeight(event.nativeEvent.layout.height);}}>
     <StatusBar style={getChatAppearance() === 'dark' ? 'light' : 'dark'}/>
     <View style={[styles.host, nativeIme && {paddingBottom: space.bottom}]}
@@ -1611,7 +1613,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
         }}/>
     </Animated.View>}
     </View>
-  </KeyboardAvoidingView>;
+  </KeyboardAvoidingView>
+  </DocumentPreviewProvider>;
 }
 
 /** Slides the sidebar out to the left and the conversation back, then calls [done]. */

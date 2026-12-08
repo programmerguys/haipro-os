@@ -1,9 +1,12 @@
 package org.agentos.agent.bridge
 
 import android.app.Application
+import android.content.ActivityNotFoundException
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
+import android.webkit.MimeTypeMap
+import androidx.core.content.FileProvider
 import android.view.WindowInsets
 import android.view.inputmethod.InputMethodManager
 import android.graphics.Color
@@ -25,6 +28,7 @@ import expo.modules.kotlin.modules.ModuleDefinition
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.IOException
 import java.util.UUID
 
@@ -590,6 +594,11 @@ class TakuAgentModule : Module() {
       activity != null && MenuAppLaunch.open(activity, packageName)
     }.runOnQueue(Queues.MAIN)
 
+    AsyncFunction("openFileWithSystem") { path: String, mimeType: String ->
+      val context = conversationActivity() ?: appContext.currentActivity ?: appContext.reactContext
+      context != null && openLocalFileWithSystem(context, path, mimeType)
+    }.runOnQueue(Queues.MAIN)
+
     Function("launchThreadId") {
       latestThreadId ?: conversationActivity()?.intent?.getStringExtra(EXTRA_THREAD_ID) ?: ""
     }
@@ -800,5 +809,49 @@ class TakuAgentModule : Module() {
       }
       Unit
     }.runOnQueue(Queues.MAIN)
+  }
+
+  private fun openLocalFileWithSystem(context: Context, rawPath: String, rawMimeType: String): Boolean {
+    val trimmed = rawPath.trim()
+    if (trimmed.isEmpty()) return false
+    val uri: Uri = when {
+      trimmed.startsWith("content://") -> Uri.parse(trimmed)
+      else -> {
+        val localPath = if (trimmed.startsWith("file://")) Uri.parse(trimmed).path ?: return false else trimmed
+        val source = File(localPath)
+        if (!source.exists() || !source.isFile) return false
+        val authority = "${context.packageName}.taku.documentprovider"
+        try {
+          FileProvider.getUriForFile(context, authority, source)
+        } catch (_: IllegalArgumentException) {
+          val dir = File(context.cacheDir, "shared-documents").apply { mkdirs() }
+          val safeName = source.name.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "document" }
+          val staged = File(dir, safeName)
+          try {
+            source.copyTo(staged, overwrite = true)
+            FileProvider.getUriForFile(context, authority, staged)
+          } catch (_: Exception) {
+            return false
+          }
+        }
+      }
+    }
+    val ext = trimmed.substringAfterLast('.', "").lowercase()
+    val inferred = if (ext.isNotEmpty()) MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) else null
+    val resolvedMime = rawMimeType.trim().takeIf { it.isNotEmpty() && it != "application/octet-stream" }
+      ?: inferred
+      ?: "*/*"
+    val intent = Intent(Intent.ACTION_VIEW).apply {
+      setDataAndType(uri, resolvedMime)
+      addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    return try {
+      context.startActivity(Intent.createChooser(intent, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+      true
+    } catch (_: ActivityNotFoundException) {
+      false
+    } catch (_: SecurityException) {
+      false
+    }
   }
 }
