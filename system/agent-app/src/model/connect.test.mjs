@@ -6,12 +6,39 @@ import {
   mergeConnectNodes, orbitLayout, orbitName, parseRemoteNodes, stateTone, statusLabel, transportLabel,
 } from './connect.ts';
 
-test('inferDeviceType maps Mac mini, laptops, servers, and generic desktops', () => {
+test('inferDeviceType maps TVs, Mac mini, laptops, servers, and generic desktops', () => {
+  assert.equal(inferDeviceType('xiaomi-tv', '客厅小米电视', [], 'AndroidTV'), 'tv');
+  assert.equal(inferDeviceType('living-room', '客厅电视'), 'tv');
+  assert.equal(inferDeviceType('media-box', 'Media Box', ['linux'], 'AndroidTV'), 'tv');
+  assert.equal(inferDeviceType('apple-tv', 'Apple TV'), 'tv');
+  assert.equal(inferDeviceType('activity-node', 'Activity Node'), 'desktop');
   assert.equal(inferDeviceType('mac-mini', 'Mac mini'), 'mac_mini');
   assert.equal(inferDeviceType('macbook-air', 'MacBook Air'), 'laptop');
   assert.equal(inferDeviceType('work-mbp', 'Work Pro'), 'laptop');
   assert.equal(inferDeviceType('prod-vps', 'Ubuntu Box'), 'server');
   assert.equal(inferDeviceType('studio', 'Mac Studio'), 'desktop');
+});
+
+test('parseRemoteNodes and mergeConnectNodes preserve platform for TV detection', () => {
+  const parsed = parseRemoteNodes({
+    configured: true,
+    nodes: [
+      {
+        id: 'xiaomi-tv',
+        name: '客厅小米电视',
+        platform: 'AndroidTV',
+        transport: 'connect',
+        tasks: ['screen.screenshot'],
+        secretReady: true,
+        connect: {registered: true, accountTokenReady: true, session: {active: true}},
+      },
+    ],
+  });
+  assert.equal(parsed.nodes[0].platform, 'AndroidTV');
+  assert.equal(parsed.nodes[0].label, '客厅小米电视');
+  const merged = mergeConnectNodes({remoteNodes: parsed.nodes});
+  assert.equal(merged[0].deviceType, 'tv');
+  assert.equal(merged[0].status, 'online');
 });
 
 test('parseRemoteNodes defensively parses valid nodes and ignores malformed entries', () => {

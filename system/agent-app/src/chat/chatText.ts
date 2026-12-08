@@ -1,7 +1,7 @@
 /** Chat (2-1) and Taku Home (2-5) copy in English and Chinese. */
 const en = {
   home: 'Taku Home', collapse: 'Collapse', search: 'Search', searchTasks: 'Search tasks', back: 'Back', retry: 'Try again', loading: 'Loading…',
-  all: 'All', panels: 'Panels', screens: 'Screens', seeAll: 'See all',
+  all: 'All', panels: 'Panels', screens: 'Screens', connect: 'Connect', seeAll: 'See all',
   // Single Chat: the main conversation is TAKU (chatTheme.chatTitle); every other conversation is a Task.
   tasks: 'Tasks', task: 'Task', newTask: 'New task', viewTask: 'View task', backToTaku: 'Back to TAKU',
   needsYou: 'Needs you', inProgress: 'In progress', taskDone: 'Done', taskFailed: 'Didn’t finish',
@@ -90,7 +90,7 @@ const en = {
 type Key = keyof typeof en;
 const zh: Record<Key, string> = {
   home: 'Taku 主页', collapse: '收起', search: '搜索', searchTasks: '搜索任务', back: '返回', retry: '重试', loading: '加载中…',
-  all: '全部', panels: '面板', screens: '屏幕', seeAll: '查看全部',
+  all: '全部', panels: '面板', screens: '屏幕', connect: '设备连接', seeAll: '查看全部',
   tasks: '任务', task: '任务', newTask: '新建任务', viewTask: '查看任务', backToTaku: '返回 TAKU',
   needsYou: '待你处理', inProgress: '进行中', taskDone: '已完成', taskFailed: '未完成',
   activeTasks: '进行中的任务', openMenu: '打开菜单', closeMenu: '关闭菜单',

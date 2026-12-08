@@ -1,0 +1,11 @@
+<resources>
+  <string name="taku_connect_title">HaiPro Connect</string>
+  <plurals name="taku_connect_devices">
+    <item quantity="one">%d device</item>
+    <item quantity="other">%d devices</item>
+  </plurals>
+  <plurals name="taku_connect_online">
+    <item quantity="one">%d online</item>
+    <item quantity="other">%d online</item>
+  </plurals>
+</resources>

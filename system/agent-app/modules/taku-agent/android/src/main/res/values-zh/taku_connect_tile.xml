@@ -1,0 +1,9 @@
+<resources>
+  <string name="taku_connect_title">设备连接</string>
+  <plurals name="taku_connect_devices">
+    <item quantity="other">%d 台设备</item>
+  </plurals>
+  <plurals name="taku_connect_online">
+    <item quantity="other">%d 台在线</item>
+  </plurals>
+</resources>

@@ -1706,6 +1706,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
           openPanels: () => { setLayer(null); router.push('/panels'); },
           openPlugins: () => { setLayer(null); router.push('/plugin-market'); },
           openScreens: () => { setLayer(null); router.push('/workspaces'); },
+          openConnect: () => { setLayer(null); router.push('/connect'); },
           close: closeSidebar,
         }}/>
     </Animated.View>}

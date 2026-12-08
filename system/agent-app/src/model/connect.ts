@@ -32,6 +32,7 @@ export interface RawRemoteNode {
   transport: ConnectTransport;
   tasks: string[];
   labels: string[];
+  platform: string;
   pollSeconds: number;
   secretReady: boolean;
   connectRegistered: boolean;
@@ -80,9 +81,10 @@ const str = (value: unknown, max = 80): string =>
 const strList = (value: unknown, limit = 64): string[] =>
   Array.isArray(value) ? value.map(item => str(item, 64)).filter(Boolean).slice(0, limit) : [];
 
-/** Infers the best built-in hardware icon for a connected computer. */
-export function inferDeviceType(nodeId: string, label = '', labels: readonly string[] = []): DeviceType {
-  const names = `${nodeId} ${label} ${labels.join(' ')}`.toLowerCase();
+/** Infers the best built-in hardware icon for a connected device. */
+export function inferDeviceType(nodeId: string, label = '', labels: readonly string[] = [], platform = ''): DeviceType {
+  const names = `${nodeId} ${label} ${labels.join(' ')} ${platform}`.toLowerCase();
+  if (/(^|[\s_-])(tv|android[\s_-]?tv|apple[\s_-]?tv|google[\s_-]?tv|smart[\s_-]?tv|fire[\s_-]?tv|webos|tizen)([\s_-]|$)|电视/.test(names)) return 'tv';
   if (/mac[\s_-]*mini/.test(names)) return 'mac_mini';
   if (/\b(server|vps|nas|linux|ubuntu|debian|rack|cloud|ec2|droplet)\b|[-_](srv|vps)\b/.test(names)) return 'server';
   if (/macbook|\bair\b|laptop|notebook|thinkpad|\bmbp\b|\bmba\b|portable/.test(names)) return 'laptop';
@@ -108,10 +110,11 @@ export function parseRemoteNodes(value: unknown): ParsedRemoteNodes {
     const pollOk = pollObj && typeof pollObj.ok === 'boolean' ? pollObj.ok : null;
     nodes.push({
       id,
-      label: str(row.label, 80) || id,
+      label: str(row.label, 80) || str(row.name, 80) || id,
       transport,
       tasks: strList(row.tasks, 64),
       labels: strList(row.labels, 16),
+      platform: str(row.platform, 48) || str(connectObj.platform, 48),
       pollSeconds: typeof row.pollSeconds === 'number' && Number.isFinite(row.pollSeconds) && row.pollSeconds > 0 ? Math.round(row.pollSeconds) : 0,
       secretReady: row.secretReady !== false,
       connectRegistered: connectObj.registered === true,
@@ -202,7 +205,7 @@ export function mergeConnectNodes(input: {
     merged.push({
       id,
       label,
-      deviceType: inferDeviceType(id, label, labels),
+      deviceType: inferDeviceType(id, label, labels, raw?.platform ?? ''),
       transport,
       status,
       capabilities,

@@ -121,7 +121,7 @@ const projects = parseProjectList({projects: [
 const noop = () => {};
 const sidebarActions = (log = []) => ({openMainChat: () => log.push(['main']), openProject: project => log.push(['project', project.id]),
   createProject: async draft => { log.push(['create', draft]); return {...projects[0], id: 'new', name: draft.name}; },
-  openSettings: () => log.push(['settings']), openPanels: () => log.push(['panels']), openPlugins: () => log.push(['plugins']), openScreens: () => log.push(['screens']), close: noop});
+  openSettings: () => log.push(['settings']), openPanels: () => log.push(['panels']), openPlugins: () => log.push(['plugins']), openScreens: () => log.push(['screens']), openConnect: () => log.push(['connect']), close: noop});
 const threads = [{id: 'main', title: 'TAKU', preview: '', updatedAt: NOW}, {id: 't1', title: 'Phone task', preview: 'hi', updatedAt: NOW}];
 /** The chat screen's sidebar: the original ChatSidebar with the Bots in the Tasks' place. */
 const sidebar = (props = {}, fresh = true, log = []) => render(ChatSidebar, {language: 'zh', threads, threadId: 'main', primaryThreadId: 'main', isMainChat: true,
@@ -145,12 +145,15 @@ test('the sidebar keeps the original layout: Settings and Close on top, Taku Bot
   assert.equal(byId(tree, 'sidebar-settings').props.icon, 'sidebarSettings');
   // TAKU's big face (Taku Bot) is the Single Chat entry at the top of the list; Panels, Plugins and Screens under it.
   const head = header(tree);
-  const order = ids(head, /^(sidebar-main|sidebar-panels|sidebar-plugins|sidebar-screens|bots-new)$/);
-  assert.deepEqual(order, ['sidebar-main', 'sidebar-panels', 'sidebar-plugins', 'sidebar-screens', 'bots-new'], 'Taku Bot, Panels, Plugins, Screens, then the Bots heading');
+  const order = ids(head, /^(sidebar-main|sidebar-panels|sidebar-plugins|sidebar-screens|sidebar-connect|bots-new)$/);
+  assert.deepEqual(order, ['sidebar-main', 'sidebar-panels', 'sidebar-plugins', 'sidebar-screens', 'sidebar-connect', 'bots-new'], 'Taku Bot, Panels, Plugins, Screens, Connect, then the Bots heading');
   assert.equal(byId(head, 'sidebar-screens').props.icon, 'screens');
   assert.equal(byId(head, 'sidebar-screens').props.label, '屏幕');
+  assert.equal(byId(head, 'sidebar-connect').props.icon, 'connect');
+  assert.equal(byId(head, 'sidebar-connect').props.label, '设备连接');
   const enHead = header(sidebar({language: 'en', mainLine: ''}, true, []));
   assert.equal(byId(enHead, 'sidebar-screens').props.label, 'Screens');
+  assert.equal(byId(enHead, 'sidebar-connect').props.label, 'Connect');
   const bot = byId(head, 'sidebar-main');
   assert.ok([...walk(bot)].some(n => n.type === 'TakuBotAvatar'), 'the entry is Taku Bot\'s face, not a small card');
   assert.equal([...walk(bot)].find(n => n.type === 'TakuBotAvatar').props.size, undefined, 'at its original (large) size');
@@ -159,8 +162,9 @@ test('the sidebar keeps the original layout: Settings and Close on top, Taku Bot
   byId(head, 'sidebar-panels').props.onPress();
   byId(head, 'sidebar-plugins').props.onPress();
   byId(head, 'sidebar-screens').props.onPress();
+  byId(head, 'sidebar-connect').props.onPress();
   byId(tree, 'sidebar-settings').props.onPress();
-  assert.deepEqual(log, [['main'], ['panels'], ['plugins'], ['screens'], ['settings']]);
+  assert.deepEqual(log, [['main'], ['panels'], ['plugins'], ['screens'], ['connect'], ['settings']]);
   // The search field stays along the bottom; it now finds Bots.
   const search = byId(tree, 'sidebar-search-input');
   assert.ok(search, 'the search field stays');
