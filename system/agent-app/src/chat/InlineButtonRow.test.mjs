@@ -65,6 +65,10 @@ test('a row lays its buttons side by side and wraps; primary is solid, secondary
   const layout = flatStyle(row.props.style);
   assert.equal(layout.flexDirection, 'row');
   assert.equal(layout.flexWrap, 'wrap');
+  assert.equal(layout.marginTop, 12, 'a clear 12 dp between the paragraph above and the row');
+  assert.ok(layout.gap >= 8 && layout.rowGap >= 8 && layout.columnGap >= 8, '≥ 8 dp between capsules across and down');
+  assert.equal(flatStyle(InlineButtonRow({buttons: buttonsOf('[btn:A](prompt:a)'), scope: 'r0', first: true}).props.style).marginTop, 0,
+    'a row that opens the reply takes no top gap');
   assert.deepEqual(labels, ['A 方案', 'B 方案', '文档']);
   const [primary, secondary] = pressables.map(p => flatStyle(p.props.style));
   assert.equal(primary.backgroundColor, primary.borderColor);

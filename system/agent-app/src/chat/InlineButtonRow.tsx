@@ -18,10 +18,11 @@ export const InlinePromptContext = createContext<InlinePromptSender | null>(null
 /** Sent state outlives a row's remount (a reply scrolled away and back keeps its ✓). */
 const latch = new PromptLatch();
 
-export const InlineButtonRow = memo(function InlineButtonRow({buttons, scope}: {buttons: InlineButton[]; scope: string}) {
+/** [first]: the row opens the reply (no text above it), so it takes no top gap. */
+export const InlineButtonRow = memo(function InlineButtonRow({buttons, scope, first = false}: {buttons: InlineButton[]; scope: string; first?: boolean}) {
   const send = useContext(InlinePromptContext);
   const [, changed] = useReducer((n: number) => n + 1, 0);
-  return <View style={styles.row} accessibilityRole="toolbar">
+  return <View style={[styles.row, first && styles.leading]} accessibilityRole="toolbar">
     {buttons.map(button => {
       const primary = button.style === 'primary';
       const key = `${scope}#${button.key}`;
@@ -50,8 +51,12 @@ export const InlineButtonRow = memo(function InlineButtonRow({buttons, scope}: {
 });
 
 const styles = themedStyles(() => StyleSheet.create({
-  // Sits in the reply's 12 dp paragraph rhythm; 32 dp capsules plus an 8 dp hit slop reach 48 dp targets.
-  row: {flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, alignSelf: 'stretch', marginBottom: chatMetrics.replyGap},
+  // Sits in the reply's 12 dp paragraph rhythm on both sides: the paragraph above ends without a margin of its own, so
+  // the row keeps its own 12 dp from it. 8 dp between capsules across and down; 32 dp capsules plus an 8 dp hit slop
+  // reach 48 dp targets.
+  row: {flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, rowGap: 8, columnGap: 8, alignSelf: 'stretch',
+    marginTop: chatMetrics.replyGap, marginBottom: chatMetrics.replyGap},
+  leading: {marginTop: 0},
   button: {minHeight: 32, borderRadius: 16, paddingHorizontal: 14, alignItems: 'center', justifyContent: 'center', maxWidth: '100%', borderWidth: 1},
   // The chat's own pill pair: white on Dark, near-black on Light, always ≥ 4.5:1 against its label.
   primary: {backgroundColor: chatColors.pill, borderColor: chatColors.pill},
