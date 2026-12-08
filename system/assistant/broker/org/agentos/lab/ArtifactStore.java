@@ -2,17 +2,23 @@ package org.agentos.lab;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.channels.SeekableByteChannel;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Comparator;
 import java.util.Iterator;
@@ -62,13 +68,16 @@ final class ArtifactStore {
 
     private static final Set<String> SENSITIVE_EXTENSIONS = Set.of(
             ".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".kdbx",
-            ".keychain", ".keychain-db", ".mobileprovision", ".ppk", ".ovpn");
+            ".keychain", ".keychain-db", ".mobileprovision", ".ppk", ".ovpn", ".secret");
 
     private static final Set<String> SENSITIVE_BASENAMES = Set.of(
             ".env", ".netrc", ".pgpass", ".npmrc", ".pypirc", ".htpasswd", ".git-credentials",
+            ".zshrc", ".zprofile", ".zshenv", ".zlogin", ".zsh_history",
+            ".bashrc", ".bash_profile", ".bash_login", ".bash_history", ".profile",
             "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "authorized_keys", "known_hosts",
             "credentials.json", "secrets.json", "secret.json", "token.json",
-            "owner.token", "node.key", "tls.key", "remote-nodes.json", "shadow", "sudoers", "master.passwd");
+            "owner.token", "node.key", "tls.key", "bridge.secret", "node.secret", "haipro.secret",
+            "remote-nodes.json", "shadow", "sudoers", "master.passwd");
 
     private static final Map<String, String> EXTENSION_MIME = Map.ofEntries(
             Map.entry(".md", "text/markdown"),
@@ -238,15 +247,17 @@ final class ArtifactStore {
             validatePathSyntax(trimmedPath);
             if (isSensitivePath(trimmedPath)) throw new SecurityException("FILE_PATH_FORBIDDEN");
             if (nodeId.isEmpty()) {
-                File file = resolveSafeLocalFile(trimmedPath);
-                long length = file.length();
-                byte[] sample = readPrefix(file, 8192);
-                mimeType = !explicitMime.isEmpty() ? explicitMime : inferMimeType(file.getName(), sample, false);
-                boolean binary = isBinaryMime(mimeType, sample);
-                long limit = binary ? MAX_BINARY_BYTES : MAX_TEXT_BYTES;
-                if (length > limit) throw new IllegalArgumentException("ARTIFACT_TOO_LARGE");
-                storedPath = file.getCanonicalPath();
-                sizeBytes = length;
+                try (OpenedSafeFile opened = openSafeLocalFile(trimmedPath)) {
+                    long length = opened.sizeBytes;
+                    byte[] sample = readFromChannel(opened.channel, (int) Math.min(length, 8192L));
+                    String name = opened.canonicalPath.getFileName() == null ? "" : opened.canonicalPath.getFileName().toString();
+                    mimeType = !explicitMime.isEmpty() ? explicitMime : inferMimeType(name, sample, false);
+                    boolean binary = isBinaryMime(mimeType, sample);
+                    long limit = binary ? MAX_BINARY_BYTES : MAX_TEXT_BYTES;
+                    if (length > limit) throw new IllegalArgumentException("ARTIFACT_TOO_LARGE");
+                    storedPath = opened.canonicalPath.toString();
+                    sizeBytes = length;
+                }
             } else {
                 storedPath = trimmedPath;
                 mimeType = !explicitMime.isEmpty() ? explicitMime : inferMimeType(trimmedPath, null, false);
@@ -398,37 +409,41 @@ final class ArtifactStore {
     }
 
     private JSONObject readLocalFile(String rawPath, String mimeHint, Integer maxBytes) throws Exception {
-        File file = resolveSafeLocalFile(rawPath);
-        long sizeBytes = file.length();
-        byte[] sample = readPrefix(file, 8192);
-        String mimeType = (mimeHint != null && !mimeHint.isEmpty()) ? mimeHint : inferMimeType(file.getName(), sample, false);
-        boolean binary = isBinaryMime(mimeType, sample);
-        int hardLimit = binary ? MAX_BINARY_BYTES : MAX_TEXT_BYTES;
-        if (maxBytes != null && maxBytes > hardLimit) throw new IllegalArgumentException("FILE_MAX_BYTES_INVALID");
-        if (maxBytes == null && sizeBytes > hardLimit) throw new IllegalArgumentException("FILE_TOO_LARGE");
+        try (OpenedSafeFile opened = openSafeLocalFile(rawPath)) {
+            long sizeBytes = opened.sizeBytes;
+            byte[] sample = readFromChannel(opened.channel, (int) Math.min(sizeBytes, 8192L));
+            String name = opened.canonicalPath.getFileName() == null ? "" : opened.canonicalPath.getFileName().toString();
+            String mimeType = (mimeHint != null && !mimeHint.isEmpty()) ? mimeHint : inferMimeType(name, sample, false);
+            boolean binary = isBinaryMime(mimeType, sample);
+            int hardLimit = binary ? MAX_BINARY_BYTES : MAX_TEXT_BYTES;
+            if (maxBytes != null && maxBytes > hardLimit) throw new IllegalArgumentException("FILE_MAX_BYTES_INVALID");
+            if (maxBytes == null && sizeBytes > hardLimit) throw new IllegalArgumentException("FILE_TOO_LARGE");
 
-        int readLimit = maxBytes != null ? Math.min(maxBytes, hardLimit) : hardLimit;
-        boolean truncated = sizeBytes > readLimit;
-        int toRead = (int) Math.min(sizeBytes, readLimit);
-        byte[] bytes = readExact(file, toRead);
-        String encoding;
-        String content;
-        if (binary) {
-            encoding = "base64";
-            content = Base64.getEncoder().encodeToString(bytes);
-        } else {
-            encoding = "utf-8";
-            content = decodeUtf8TrimmingIncompleteTail(bytes, truncated);
+            int readLimit = maxBytes != null ? Math.min(maxBytes, hardLimit) : hardLimit;
+            boolean truncated = sizeBytes > readLimit;
+            int toRead = (int) Math.min(sizeBytes, readLimit);
+            byte[] bytes = toRead <= sample.length
+                    ? Arrays.copyOf(sample, toRead)
+                    : readRemainingFromChannel(opened.channel, sample, toRead);
+            String encoding;
+            String content;
+            if (binary) {
+                encoding = "base64";
+                content = Base64.getEncoder().encodeToString(bytes);
+            } else {
+                encoding = "utf-8";
+                content = decodeUtf8TrimmingIncompleteTail(bytes, truncated);
+            }
+            return new JSONObject()
+                    .put("ok", true)
+                    .put("path", opened.canonicalPath.toString())
+                    .put("name", name)
+                    .put("mimeType", mimeType)
+                    .put("sizeBytes", sizeBytes)
+                    .put("encoding", encoding)
+                    .put("content", content)
+                    .put("truncated", truncated);
         }
-        return new JSONObject()
-                .put("ok", true)
-                .put("path", file.getCanonicalPath())
-                .put("name", file.getName())
-                .put("mimeType", mimeType)
-                .put("sizeBytes", sizeBytes)
-                .put("encoding", encoding)
-                .put("content", content)
-                .put("truncated", truncated);
     }
 
     /**
@@ -445,8 +460,9 @@ final class ArtifactStore {
         if (normalized.contains("/library/keychains/")
                 || normalized.contains("/data/misc/keystore")
                 || normalized.contains("/data/misc/keychain")
-                || normalized.contains("/.config/haipro-connect/")
-                || normalized.contains("/.config/gh/")
+                || normalized.contains("/.config/haipro-connect")
+                || normalized.contains("/.haipro-bridge")
+                || normalized.contains("/.config/gh")
                 || normalized.contains("/.docker/config.json")
                 || normalized.contains("/.codex/auth.json")
                 || normalized.contains("/haipro/connect/")
@@ -456,7 +472,8 @@ final class ArtifactStore {
         for (int i = 0; i < segments.length; i++) {
             String seg = segments[i];
             if (seg.isEmpty()) continue;
-            if (seg.equals(".ssh") || seg.equals(".gnupg") || seg.equals(".aws") || seg.equals(".kube")) return true;
+            if (seg.equals(".ssh") || seg.equals(".gnupg") || seg.equals(".aws") || seg.equals(".kube")
+                    || seg.equals(".t3") || seg.equals(".haipro-bridge") || seg.equals(".haipro-connect")) return true;
             if (seg.equals(".claude") || seg.startsWith(".claude")) return true;
             if (seg.equals(".env") || seg.startsWith(".env.") || seg.endsWith(".env")) return true;
             if (SENSITIVE_BASENAMES.contains(seg)) return true;
@@ -469,16 +486,83 @@ final class ArtifactStore {
         return false;
     }
 
-    private File resolveSafeLocalFile(String rawPath) throws Exception {
+    private static final class OpenedSafeFile implements AutoCloseable {
+        final Path canonicalPath;
+        final SeekableByteChannel channel;
+        final long sizeBytes;
+
+        OpenedSafeFile(Path canonicalPath, SeekableByteChannel channel, long sizeBytes) {
+            this.canonicalPath = canonicalPath;
+            this.channel = channel;
+            this.sizeBytes = sizeBytes;
+        }
+
+        @Override
+        public void close() throws IOException {
+            channel.close();
+        }
+    }
+
+    private static OpenedSafeFile openSafeLocalFile(String rawPath) throws Exception {
         if (!rawPath.startsWith("/")) throw new IllegalArgumentException("FILE_PATH_INVALID");
-        File raw = new File(rawPath);
-        if (!raw.exists()) throw new IllegalArgumentException("FILE_NOT_FOUND");
-        File canonical = raw.getCanonicalFile();
-        if (isSensitivePath(canonical.getAbsolutePath())) throw new SecurityException("FILE_PATH_FORBIDDEN");
-        Path p = canonical.toPath();
-        if (!Files.isRegularFile(p)) throw new IllegalArgumentException("FILE_NOT_REGULAR");
-        if (!Files.isReadable(p)) throw new SecurityException("FILE_NOT_READABLE");
-        return canonical;
+        Path raw = Path.of(rawPath);
+        Path canonical;
+        try {
+            canonical = raw.toRealPath();
+        } catch (NoSuchFileException e) {
+            throw new IllegalArgumentException("FILE_NOT_FOUND");
+        } catch (AccessDeniedException e) {
+            throw new SecurityException("FILE_NOT_READABLE");
+        }
+        if (isSensitivePath(canonical.toString())) throw new SecurityException("FILE_PATH_FORBIDDEN");
+        BasicFileAttributes attrs;
+        try {
+            attrs = Files.readAttributes(canonical, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        } catch (NoSuchFileException e) {
+            throw new IllegalArgumentException("FILE_NOT_FOUND");
+        } catch (AccessDeniedException e) {
+            throw new SecurityException("FILE_NOT_READABLE");
+        }
+        if (attrs.isSymbolicLink()) throw new SecurityException("FILE_PATH_FORBIDDEN");
+        if (!attrs.isRegularFile()) throw new IllegalArgumentException("FILE_NOT_REGULAR");
+        SeekableByteChannel channel;
+        try {
+            channel = Files.newByteChannel(canonical, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS);
+        } catch (NoSuchFileException e) {
+            throw new IllegalArgumentException("FILE_NOT_FOUND");
+        } catch (AccessDeniedException e) {
+            throw new SecurityException("FILE_NOT_READABLE");
+        } catch (IOException e) {
+            throw new SecurityException("FILE_PATH_FORBIDDEN");
+        }
+        try {
+            BasicFileAttributes postAttrs = Files.readAttributes(canonical, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (postAttrs.isSymbolicLink() || !postAttrs.isRegularFile()) {
+                throw new SecurityException("FILE_PATH_FORBIDDEN");
+            }
+            if (attrs.fileKey() != null && postAttrs.fileKey() != null && !attrs.fileKey().equals(postAttrs.fileKey())) {
+                throw new SecurityException("FILE_PATH_FORBIDDEN");
+            }
+            Path recheck = canonical.toRealPath();
+            if (isSensitivePath(recheck.toString())) {
+                throw new SecurityException("FILE_PATH_FORBIDDEN");
+            }
+            return new OpenedSafeFile(recheck, channel, channel.size());
+        } catch (Exception e) {
+            try {
+                channel.close();
+            } catch (IOException ignored) { }
+            if (e instanceof NoSuchFileException) {
+                throw new IllegalArgumentException("FILE_NOT_FOUND");
+            }
+            if (e instanceof AccessDeniedException) {
+                throw new SecurityException("FILE_NOT_READABLE");
+            }
+            if (e instanceof IOException) {
+                throw new SecurityException("FILE_PATH_FORBIDDEN");
+            }
+            throw e;
+        }
     }
 
     private static void validatePathSyntax(String path) {
@@ -594,22 +678,28 @@ final class ArtifactStore {
         HaiproStateFile.owner(target, "rw-------");
     }
 
-    private static byte[] readPrefix(File file, int maxBytes) throws IOException {
-        int want = (int) Math.min(file.length(), maxBytes);
-        return readExact(file, want);
+    private static byte[] readFromChannel(SeekableByteChannel channel, int limit) throws IOException {
+        if (limit <= 0) return new byte[0];
+        ByteArrayOutputStream out = new ByteArrayOutputStream(Math.min(limit, 65_536));
+        ByteBuffer buf = ByteBuffer.allocate(Math.min(limit, 8192));
+        int remaining = limit;
+        while (remaining > 0) {
+            buf.clear();
+            if (remaining < buf.capacity()) buf.limit(remaining);
+            int n = channel.read(buf);
+            if (n < 0) break;
+            out.write(buf.array(), 0, n);
+            remaining -= n;
+        }
+        return out.toByteArray();
     }
 
-    private static byte[] readExact(File file, int limit) throws IOException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream(Math.min(limit, 65_536));
-        byte[] buf = new byte[8192];
-        int remaining = limit;
-        try (FileInputStream in = new FileInputStream(file)) {
-            while (remaining > 0) {
-                int n = in.read(buf, 0, Math.min(buf.length, remaining));
-                if (n < 0) break;
-                out.write(buf, 0, n);
-                remaining -= n;
-            }
+    private static byte[] readRemainingFromChannel(SeekableByteChannel channel, byte[] prefix, int totalLimit) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream(Math.min(totalLimit, 65_536));
+        out.write(prefix);
+        int remaining = totalLimit - prefix.length;
+        if (remaining > 0) {
+            out.write(readFromChannel(channel, remaining));
         }
         return out.toByteArray();
     }

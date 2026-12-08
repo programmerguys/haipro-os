@@ -5,7 +5,9 @@ import json
 import os
 import pathlib
 import tempfile
+import threading
 import unittest
+from unittest import mock
 
 BRIDGE = pathlib.Path(__file__).resolve().parents[1] / "bridge" / "haipro-node-bridge.py"
 spec = importlib.util.spec_from_file_location("haipro_node_bridge_files", BRIDGE)
@@ -17,7 +19,8 @@ SECRET = b"0123456789abcdef0123456789abcdef"
 
 class FilesReadTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        tmp_base = "/tmp" if bridge.is_sensitive_file_path(tempfile.gettempdir()) else None
+        self.tmp = tempfile.TemporaryDirectory(dir=tmp_base)
         self.root = pathlib.Path(self.tmp.name)
 
     def tearDown(self):
@@ -82,6 +85,19 @@ class FilesReadTests(unittest.TestCase):
             "~/Library/Keychains/login.keychain-db",
             "~/.config/haipro-connect/node.key",
             "~/.config/haipro-connect/owner.token",
+            "~/.haipro-bridge/secret",
+            "~/.haipro-bridge/mac-mini.key",
+            "~/.t3/userdata/statev2.sqlite",
+            "/Users/haipro/.t3/config.json",
+            "~/.zshrc",
+            "~/.zprofile",
+            "~/.zshenv",
+            "~/.bashrc",
+            "~/.bash_profile",
+            "~/.bash_history",
+            "~/.profile",
+            "/tmp/bridge.secret",
+            "/tmp/custom.secret",
             "/etc/shadow",
         ]
         for path in forbidden:
@@ -90,7 +106,7 @@ class FilesReadTests(unittest.TestCase):
                 bridge.read_safe_file({"path": path})
             self.assertEqual(ctx.exception.code, "FILE_PATH_FORBIDDEN")
 
-        # Symlink to .env must be blocked after realpath resolution
+        # Symlink to .env / .zshrc / .t3 must be blocked after realpath resolution
         env_file = self.root / ".env"
         env_file.write_text("SECRET=123\n", encoding="utf-8")
         link = self.root / "readme.md"
@@ -98,6 +114,104 @@ class FilesReadTests(unittest.TestCase):
         with self.assertRaises(bridge.BridgeError) as ctx:
             bridge.read_safe_file({"path": str(link)})
         self.assertEqual(ctx.exception.code, "FILE_PATH_FORBIDDEN")
+
+        zshrc = self.root / ".zshrc"
+        zshrc.write_text("export API_KEY=topsecret\n", encoding="utf-8")
+        rc_link = self.root / "shell-notes.txt"
+        os.symlink(str(zshrc), str(rc_link))
+        with self.assertRaises(bridge.BridgeError) as ctx:
+            bridge.read_safe_file({"path": str(rc_link)})
+        self.assertEqual(ctx.exception.code, "FILE_PATH_FORBIDDEN")
+
+        t3_dir = self.root / ".t3"
+        t3_dir.mkdir()
+        (t3_dir / "state.txt").write_text("token=abc\n", encoding="utf-8")
+        dir_link = self.root / "workspace-link"
+        os.symlink(str(t3_dir), str(dir_link))
+        with self.assertRaises(bridge.BridgeError) as ctx:
+            bridge.read_safe_file({"path": str(dir_link / "state.txt")})
+        self.assertEqual(ctx.exception.code, "FILE_PATH_FORBIDDEN")
+
+    def test_runtime_secret_file_forbidden_even_with_innocent_name(self):
+        secret_file = self.root / "plain-config.txt"
+        secret_file.write_text("0123456789abcdef0123456789abcdef\n", encoding="utf-8")
+        link = self.root / "alias.md"
+        os.symlink(str(secret_file), str(link))
+        with self.assertRaises(bridge.BridgeError) as ctx:
+            bridge.read_safe_file({"path": str(secret_file)}, forbidden_paths=(str(secret_file),))
+        self.assertEqual(ctx.exception.code, "FILE_PATH_FORBIDDEN")
+        with self.assertRaises(bridge.BridgeError) as ctx2:
+            bridge.read_safe_file({"path": str(link)}, forbidden_paths=(str(secret_file),))
+        self.assertEqual(ctx2.exception.code, "FILE_PATH_FORBIDDEN")
+
+    def test_toctou_symlink_swap_blocked_by_nofollow(self):
+        safe = self.root / "report.md"
+        safe.write_text("safe content\n", encoding="utf-8")
+        secret = self.root / ".env"
+        secret.write_text("TOP_SECRET=leaked\n", encoding="utf-8")
+
+        # Direct _open_nofollow_path on a symlink must fail with FILE_PATH_FORBIDDEN (ELOOP).
+        direct_link = self.root / "direct.md"
+        os.symlink(str(safe), str(direct_link))
+        with self.assertRaises(bridge.BridgeError) as ctx:
+            bridge._open_nofollow_path(os.path.realpath(str(self.root)) + "/direct.md")
+        self.assertEqual(ctx.exception.code, "FILE_PATH_FORBIDDEN")
+
+        # Simulate TOCTOU: right after realpath() returns safe path, attacker swaps it with symlink to .env.
+        real_realpath = os.path.realpath
+        swapped = {"done": False}
+
+        def swapping_realpath(path):
+            result = real_realpath(path)
+            if not swapped["done"] and result == real_realpath(str(safe)):
+                swapped["done"] = True
+                os.unlink(result)
+                os.symlink(str(secret), result)
+            return result
+
+        with mock.patch("os.path.realpath", side_effect=swapping_realpath):
+            with self.assertRaises(bridge.BridgeError) as ctx2:
+                bridge.read_safe_file({"path": str(safe)})
+        self.assertEqual(ctx2.exception.code, "FILE_PATH_FORBIDDEN")
+
+    def test_concurrent_toctou_symlink_race_never_leaks_secret(self):
+        safe = self.root / "safe.txt"
+        safe.write_text("PUBLIC_OK\n", encoding="utf-8")
+        secret = self.root / ".env"
+        secret.write_text("SECRET_NEVER_LEAK\n", encoding="utf-8")
+        target = self.root / "raced.txt"
+        target.write_text("PUBLIC_OK\n", encoding="utf-8")
+        stop = threading.Event()
+
+        def flipper():
+            tmp_link = self.root / ".flip.tmp"
+            i = 0
+            while not stop.is_set():
+                try:
+                    if tmp_link.exists() or tmp_link.is_symlink():
+                        os.unlink(str(tmp_link))
+                    if i % 2 == 0:
+                        os.symlink(str(secret), str(tmp_link))
+                    else:
+                        tmp_link.write_text("PUBLIC_OK\n", encoding="utf-8")
+                    os.replace(str(tmp_link), str(target))
+                except OSError:
+                    pass
+                i += 1
+
+        worker = threading.Thread(target=flipper, daemon=True)
+        worker.start()
+        try:
+            for _ in range(120):
+                try:
+                    res = bridge.read_safe_file({"path": str(target)})
+                    self.assertNotIn("SECRET_NEVER_LEAK", res["content"])
+                    self.assertEqual(res["content"], "PUBLIC_OK\n")
+                except bridge.BridgeError as err:
+                    self.assertIn(err.code, ("FILE_PATH_FORBIDDEN", "FILE_NOT_FOUND"))
+        finally:
+            stop.set()
+            worker.join(timeout=5)
 
     def test_missing_and_directory_rejected(self):
         with self.assertRaises(bridge.BridgeError) as ctx:

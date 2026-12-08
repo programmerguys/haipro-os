@@ -430,6 +430,59 @@ class SignedDispatchTests(DelegateBase):
         self.assertEqual(result["status"], "running")
         self.assertEqual(self.finished(executor, result["taskId"])["status"], "completed")
 
+    def test_concurrent_start_same_task_id_linearizable_no_orphan(self):
+        """CE-06: concurrent retries of delegate.start with the same taskId spawn at most one process."""
+        import threading
+        spawn_log = self.root / "spawns.log"
+        agent = self.root / "counting_agent.py"
+        agent.write_text(textwrap.dedent('''\
+            import os, sys, time
+            with open(os.environ["SPAWN_LOG"], "a") as out:
+                out.write(str(os.getpid()) + "\\n")
+            time.sleep(0.15)
+            print("done")
+        '''), encoding="utf-8")
+        os.environ["SPAWN_LOG"] = str(spawn_log)
+        self.addCleanup(os.environ.pop, "SPAWN_LOG", None)
+        self.write_runners({
+            "counting": {"argv": [sys.executable, str(agent), "{prompt}"], "defaultTimeoutSec": 60, "maxTimeoutSec": 600},
+        })
+        executor, _, _ = self.make(max_running=8)
+        task_id = "dg_0123456789abcdef01234567"
+        workers = 8
+        barrier = threading.Barrier(workers)
+        results = []
+        errors = []
+        lock = threading.Lock()
+
+        def call_start():
+            try:
+                barrier.wait(timeout=5)
+                res = executor.start({"taskId": task_id, "title": "Concurrent", "prompt": "go",
+                                      "runner": "counting", "cwd": str(self.work / "repo")})
+                with lock:
+                    results.append(res)
+            except Exception as err:
+                with lock:
+                    errors.append(err)
+
+        threads = [threading.Thread(target=call_start) for _ in range(workers)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=15)
+
+        self.assertEqual(errors, [], "concurrent idempotent starts must not raise errors")
+        self.assertEqual(len(results), workers)
+        fresh = [r for r in results if not r.get("duplicate")]
+        dupes = [r for r in results if r.get("duplicate")]
+        self.assertEqual(len(fresh), 1)
+        self.assertEqual(len(dupes), workers - 1)
+        done = self.finished(executor, task_id)
+        self.assertEqual(done["status"], "completed")
+        pids = [line.strip() for line in spawn_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertEqual(len(pids), 1, f"expected exactly 1 spawned process, got {pids}")
+
 
 if __name__ == "__main__":
     unittest.main()

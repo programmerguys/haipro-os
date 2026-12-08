@@ -105,6 +105,11 @@ never written by this program.
 """
 import argparse
 import base64
+import errno
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 import hashlib
 import hmac
 import http.server
@@ -1746,11 +1751,19 @@ class DelegateStore:
                 ",".join(k + " = ?" for k in fields)), list(fields.values()) + [task_id])
             return cursor.rowcount == 1
 
-    def reopen(self, task_id, **fields):
-        """Move a finished row back to running for its next turn; returns False when it is running already."""
+    def reopen(self, task_id, expected_turns=None, **fields):
+        """Move a finished row back to running for its next turn; returns False when running already or turns changed."""
+        unknown = set(fields) - set(self.FIELDS)
+        if unknown:
+            raise ValueError(unknown)
+        clauses = ["task_id = ?", "status != 'running'"]
+        params = list(fields.values()) + [task_id]
+        if expected_turns is not None:
+            clauses.append("turns = ?")
+            params.append(expected_turns)
         with self.lock:
-            cursor = self.db.execute("UPDATE delegated_tasks SET {} WHERE task_id = ? AND status != 'running'".format(
-                ",".join(k + " = ?" for k in fields)), list(fields.values()) + [task_id])
+            cursor = self.db.execute("UPDATE delegated_tasks SET {} WHERE {}".format(
+                ",".join(k + " = ?" for k in fields), " AND ".join(clauses)), params)
             return cursor.rowcount == 1
 
     def add_event(self, task_id, turn, kind, data, cap=DELEGATE_EVENTS_MAX):
@@ -2206,6 +2219,9 @@ class DelegateExecutor:
         if plan["backend"] == "native":
             return self.start_native(plan)
         with self.lock:
+            existing = self.store.get(task_id)
+            if existing is not None:  # Concurrent retry with the same taskId: same answer, no second process.
+                return dict(self.view(existing), duplicate=True)
             if self._open_runs() >= self.max_running:
                 raise BridgeError("BUSY", 429)
             self.log_dir.mkdir(parents=True, exist_ok=True)
@@ -2223,10 +2239,14 @@ class DelegateExecutor:
                                                start_new_session=True, env=child_environment())
             except OSError:
                 raise BridgeError("RUNNER_START_FAILED", 500)
-            self.store.insert({"task_id": task_id, "title": plan["title"], "runner": plan["runner"], "model": plan["model"],
-                               "cwd": plan["cwd"], "status": "running", "pid": process.pid, "timeout_sec": plan["timeoutSec"],
-                               "prompt_chars": len(plan["prompt"]), "log_path": str(log_path), "created_at": now, "started_at": now,
-                               "provider": plan["provider"], "effort": plan["effort"], "backend": "cli"})
+            try:
+                self.store.insert({"task_id": task_id, "title": plan["title"], "runner": plan["runner"], "model": plan["model"],
+                                   "cwd": plan["cwd"], "status": "running", "pid": process.pid, "timeout_sec": plan["timeoutSec"],
+                                   "prompt_chars": len(plan["prompt"]), "log_path": str(log_path), "created_at": now, "started_at": now,
+                                   "provider": plan["provider"], "effort": plan["effort"], "backend": "cli"})
+            except BaseException:
+                self.terminate(process)
+                raise
             self.processes[task_id] = process
             watcher = threading.Thread(target=self.watch, args=(task_id, process, plan["timeoutSec"],
                                        plan["prompt"] if stdin is subprocess.PIPE else None), daemon=True)
@@ -2238,6 +2258,9 @@ class DelegateExecutor:
         """Record the run as queued and answer at once; the thread is created and followed in the background."""
         task_id = plan["taskId"]
         with self.lock:
+            existing = self.store.get(task_id)
+            if existing is not None:
+                return dict(self.view(existing), duplicate=True)
             if self._open_runs() >= self.max_running:
                 raise BridgeError("BUSY", 429)
             now = self.now_ms()
@@ -2737,6 +2760,9 @@ class DelegateExecutor:
         task_id = plan["taskId"]
         worktree = plan["worktree"]
         with self.lock:
+            existing = self.store.get(task_id)
+            if existing is not None:
+                return dict(self.view(existing), duplicate=True)
             if self._open_runs() >= self.max_running:
                 raise BridgeError("BUSY", 429)
             self.log_dir.mkdir(parents=True, exist_ok=True)
@@ -3024,33 +3050,41 @@ class DelegateExecutor:
 
     def send(self, task_input):
         """The next turn of a native run's conversation: the provider resumes its own session (``--resume`` / ``session/load``)."""
-        row = self._task_row(task_input, ("taskId", "prompt", "timeoutSec", "turn"), ("taskId", "prompt"))
-        task_id, prompt = row["task_id"], task_input["prompt"]
-        if row["backend"] != "native":
-            raise BridgeError("DELEGATE_NOT_NATIVE", 409)
+        if not isinstance(task_input, dict) or set(task_input) - {"taskId", "prompt", "timeoutSec", "turn"} \
+                or "taskId" not in task_input or "prompt" not in task_input:
+            raise BridgeError("INPUT_INVALID")
+        task_id = str(task_input["taskId"])
+        if not DELEGATE_ID.match(task_id):
+            raise BridgeError("INPUT_INVALID")
+        prompt = task_input["prompt"]
         wanted = task_input.get("turn")
-        if wanted is not None:
-            if not isinstance(wanted, int) or isinstance(wanted, bool) or wanted < 2:
-                raise BridgeError("INPUT_INVALID")
-            if row["turns"] >= wanted:  # The phone retried the same message: same answer, no second turn.
-                return dict(self.view(row), duplicate=True)
-            if wanted != row["turns"] + 1:
-                raise BridgeError("DELEGATE_TURN_MISMATCH", 409)
+        if wanted is not None and (not isinstance(wanted, int) or isinstance(wanted, bool) or wanted < 2):
+            raise BridgeError("INPUT_INVALID")
         if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > MAX_DELEGATE_PROMPT or "\x00" in prompt:
             raise BridgeError("DELEGATE_PROMPT_INVALID")
-        runner = self.runners.get(row["runner"])
-        if runner is None or not runner.get("stream"):
-            raise BridgeError("RUNNER_NOT_ALLOWED", 403)
-        if runner["promptVia"] == "argv" and prompt.startswith("-"):
-            raise BridgeError("DELEGATE_PROMPT_INVALID")
-        if not self._resumable(runner):
-            raise BridgeError("DELEGATE_RESUME_UNSUPPORTED", 409)
-        if row["worktree_state"] in ("deleted", "failed"):
-            raise BridgeError("DELEGATE_WORKTREE_DELETED", 409)
-        timeout = task_input.get("timeoutSec", row["timeout_sec"])
-        if not isinstance(timeout, int) or isinstance(timeout, bool) or not MIN_DELEGATE_TIMEOUT <= timeout <= runner["maxTimeoutSec"]:
-            raise BridgeError("DELEGATE_TIMEOUT_INVALID")
         with self.lock:
+            row = self.store.get(task_id)
+            if row is None:
+                raise BridgeError("DELEGATE_UNKNOWN", 404)
+            if row["backend"] != "native":
+                raise BridgeError("DELEGATE_NOT_NATIVE", 409)
+            if wanted is not None:
+                if row["turns"] >= wanted:  # The phone retried the same message: same answer, no second turn.
+                    return dict(self.view(row), duplicate=True)
+                if wanted != row["turns"] + 1:
+                    raise BridgeError("DELEGATE_TURN_MISMATCH", 409)
+            runner = self.runners.get(row["runner"])
+            if runner is None or not runner.get("stream"):
+                raise BridgeError("RUNNER_NOT_ALLOWED", 403)
+            if runner["promptVia"] == "argv" and prompt.startswith("-"):
+                raise BridgeError("DELEGATE_PROMPT_INVALID")
+            if not self._resumable(runner):
+                raise BridgeError("DELEGATE_RESUME_UNSUPPORTED", 409)
+            if row["worktree_state"] in ("deleted", "failed"):
+                raise BridgeError("DELEGATE_WORKTREE_DELETED", 409)
+            timeout = task_input.get("timeoutSec", row["timeout_sec"])
+            if not isinstance(timeout, int) or isinstance(timeout, bool) or not MIN_DELEGATE_TIMEOUT <= timeout <= runner["maxTimeoutSec"]:
+                raise BridgeError("DELEGATE_TIMEOUT_INVALID")
             if row["status"] == "running" or task_id in self.native_runs:
                 raise BridgeError("DELEGATE_BUSY", 409)
             if not row["provider_session_id"]:
@@ -3058,13 +3092,15 @@ class DelegateExecutor:
             if self._open_runs() >= self.max_running:
                 raise BridgeError("BUSY", 429)
             now = self.now_ms()
+            expected_turns = row["turns"]
+            next_turn = expected_turns + 1
             worktree = row["isolation"] == "worktree" and row["worktree_state"] != "active"
-            if not self.store.reopen(task_id, status="running", turns=row["turns"] + 1, summary="", exit_code=None, timed_out=0,
-                                     cancel_requested=0, started_at=now, finished_at=None, elapsed_ms=None, result_seq=None, pid=None,
-                                     pid_start="", timeout_sec=timeout, prompt_chars=len(prompt),
-                                     remote_status="preparing" if worktree else "starting"):
+            if not self.store.reopen(task_id, expected_turns=expected_turns, status="running", turns=next_turn, summary="",
+                                     exit_code=None, timed_out=0, cancel_requested=0, started_at=now, finished_at=None,
+                                     elapsed_ms=None, result_seq=None, pid=None, pid_start="", timeout_sec=timeout,
+                                     prompt_chars=len(prompt), remote_status="preparing" if worktree else "starting"):
                 raise BridgeError("DELEGATE_BUSY", 409)
-            self.store.add_prompt(task_id, row["turns"] + 1, prompt, now)  # Only an adopted run keeps its conversation's text.
+            self.store.add_prompt(task_id, next_turn, prompt, now)  # Only an adopted run keeps its conversation's text.
             self._launch_native(task_id, prompt)
         return self.view(self.store.get(task_id))
 
@@ -3792,13 +3828,16 @@ class Deliverer:
 
 _FILE_SENSITIVE_EXTENSIONS = (
     ".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".kdbx",
-    ".keychain", ".keychain-db", ".mobileprovision", ".ppk", ".ovpn",
+    ".keychain", ".keychain-db", ".mobileprovision", ".ppk", ".ovpn", ".secret",
 )
 _FILE_SENSITIVE_BASENAMES = frozenset((
     ".env", ".netrc", ".pgpass", ".npmrc", ".pypirc", ".htpasswd", ".git-credentials",
+    ".zshrc", ".zprofile", ".zshenv", ".zlogin", ".zsh_history",
+    ".bashrc", ".bash_profile", ".bash_login", ".bash_history", ".profile",
     "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "authorized_keys", "known_hosts",
     "credentials.json", "secrets.json", "secret.json", "token.json",
-    "owner.token", "node.key", "tls.key", "remote-nodes.json", "shadow", "sudoers", "master.passwd",
+    "owner.token", "node.key", "tls.key", "bridge.secret", "node.secret", "haipro.secret",
+    "remote-nodes.json", "shadow", "sudoers", "master.passwd",
 ))
 _FILE_MIME_MAP = {
     ".md": "text/markdown",
@@ -3860,8 +3899,9 @@ def is_sensitive_file_path(raw_path):
         "/library/keychains/",
         "/data/misc/keystore",
         "/data/misc/keychain",
-        "/.config/haipro-connect/",
-        "/.config/gh/",
+        "/.config/haipro-connect",
+        "/.haipro-bridge",
+        "/.config/gh",
         "/.docker/config.json",
         "/.codex/auth.json",
         "/haipro/connect/",
@@ -3871,7 +3911,7 @@ def is_sensitive_file_path(raw_path):
     for seg in normalized.split("/"):
         if not seg:
             continue
-        if seg in (".ssh", ".gnupg", ".aws", ".kube"):
+        if seg in (".ssh", ".gnupg", ".aws", ".kube", ".t3", ".haipro-bridge", ".haipro-connect"):
             return True
         if seg == ".claude" or seg.startswith(".claude"):
             return True
@@ -3932,7 +3972,96 @@ def _decode_utf8_trimmed(raw, truncated):
     return raw.decode("utf-8", errors="replace")
 
 
-def read_safe_file(task_input):
+def _forbidden_path_set(forbidden_paths=None):
+    """Canonicalized set of runtime secret files (e.g. --secret-file / HAIPRO_NODE_SECRET_FILE) that files.read must refuse."""
+    candidates = list(forbidden_paths or ())
+    env_secret = os.environ.get("HAIPRO_NODE_SECRET_FILE")
+    if env_secret:
+        candidates.append(env_secret)
+    out = set()
+    for item in candidates:
+        if not isinstance(item, str) or not item.strip():
+            continue
+        expanded = os.path.expanduser(item.strip())
+        out.add(os.path.normpath(expanded))
+        try:
+            out.add(os.path.realpath(expanded))
+        except OSError:
+            pass
+    return out
+
+
+def _matches_forbidden(path, forbidden_set):
+    if not forbidden_set or not path:
+        return False
+    norm = os.path.normpath(path)
+    if norm in forbidden_set:
+        return True
+    try:
+        return os.path.realpath(norm) in forbidden_set
+    except OSError:
+        return False
+
+
+def _fd_realpath(fd):
+    """Best-effort kernel-verified path of an open file descriptor (F_GETPATH on macOS, /proc/self/fd on Linux)."""
+    if fcntl is not None and sys.platform == "darwin":
+        f_getpath = getattr(fcntl, "F_GETPATH", 50)
+        try:
+            buf = fcntl.fcntl(fd, f_getpath, b"\x00" * 1024)
+            path = buf.split(b"\x00", 1)[0].decode("utf-8", errors="surrogateescape")
+            return path or None
+        except OSError:
+            return None
+    proc_link = "/proc/self/fd/{}".format(fd)
+    try:
+        return os.readlink(proc_link)
+    except OSError:
+        return None
+
+
+def _open_nofollow_path(resolved_path):
+    """Open an already-resolved absolute path segment-by-segment with O_NOFOLLOW so no component can swap to a symlink."""
+    parts = [part for part in resolved_path.split(os.sep) if part]
+    if not parts:
+        raise BridgeError("FILE_NOT_REGULAR")
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    step_flags = dir_flags | getattr(os, "O_NOFOLLOW", 0)
+    leaf_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    dir_fd = None
+    try:
+        dir_fd = os.open(os.sep, dir_flags)
+        for part in parts[:-1]:
+            try:
+                next_fd = os.open(part, step_flags, dir_fd=dir_fd)
+            except OSError as error:
+                if error.errno == errno.ELOOP:
+                    raise BridgeError("FILE_PATH_FORBIDDEN", 403)
+                if error.errno in (errno.ENOENT, errno.ENOTDIR):
+                    raise BridgeError("FILE_NOT_FOUND", 404)
+                if error.errno in (errno.EACCES, errno.EPERM):
+                    raise BridgeError("FILE_NOT_READABLE", 403)
+                raise BridgeError("FILE_READ_FAILED", 500)
+            os.close(dir_fd)
+            dir_fd = next_fd
+        try:
+            return os.open(parts[-1], leaf_flags, dir_fd=dir_fd)
+        except OSError as error:
+            if error.errno == errno.ELOOP:
+                raise BridgeError("FILE_PATH_FORBIDDEN", 403)
+            if error.errno == errno.ENOENT:
+                raise BridgeError("FILE_NOT_FOUND", 404)
+            if error.errno in (errno.EACCES, errno.EPERM):
+                raise BridgeError("FILE_NOT_READABLE", 403)
+            if error.errno == errno.EISDIR:
+                raise BridgeError("FILE_NOT_REGULAR")
+            raise BridgeError("FILE_READ_FAILED", 500)
+    finally:
+        if dir_fd is not None:
+            os.close(dir_fd)
+
+
+def read_safe_file(task_input, forbidden_paths=None):
     """Controlled read-only file preview ({path, maxBytes?}) for files.read."""
     if not isinstance(task_input, dict):
         raise BridgeError("INPUT_INVALID")
@@ -3947,7 +4076,8 @@ def read_safe_file(task_input):
     expanded = os.path.expanduser(raw_path)
     if not os.path.isabs(expanded):
         raise BridgeError("FILE_PATH_INVALID")
-    if is_sensitive_file_path(raw_path) or is_sensitive_file_path(expanded):
+    forbidden_set = _forbidden_path_set(forbidden_paths)
+    if is_sensitive_file_path(raw_path) or is_sensitive_file_path(expanded) or _matches_forbidden(expanded, forbidden_set):
         raise BridgeError("FILE_PATH_FORBIDDEN", 403)
 
     max_bytes = None
@@ -3957,46 +4087,61 @@ def read_safe_file(task_input):
             raise BridgeError("FILE_MAX_BYTES_INVALID")
         max_bytes = raw_max
 
-    if not os.path.exists(expanded):
-        raise BridgeError("FILE_NOT_FOUND", 404)
     resolved = os.path.realpath(expanded)
-    if is_sensitive_file_path(resolved):
+    if is_sensitive_file_path(resolved) or _matches_forbidden(resolved, forbidden_set):
         raise BridgeError("FILE_PATH_FORBIDDEN", 403)
-    try:
-        st = os.stat(resolved)
-    except OSError:
-        raise BridgeError("FILE_NOT_FOUND", 404)
-    if not stat.S_ISREG(st.st_mode):
-        raise BridgeError("FILE_NOT_REGULAR")
 
-    size_bytes = int(st.st_size)
+    fd = _open_nofollow_path(resolved)
+    handle = None
     try:
-        with open(resolved, "rb") as handle:
+        try:
+            st = os.fstat(fd)
+        except OSError:
+            raise BridgeError("FILE_NOT_FOUND", 404)
+        if not stat.S_ISREG(st.st_mode):
+            raise BridgeError("FILE_NOT_REGULAR")
+        fd_path = _fd_realpath(fd)
+        if fd_path:
+            if is_sensitive_file_path(fd_path) or is_sensitive_file_path(os.path.realpath(fd_path)) \
+                    or _matches_forbidden(fd_path, forbidden_set):
+                raise BridgeError("FILE_PATH_FORBIDDEN", 403)
+            resolved = fd_path
+        handle = os.fdopen(fd, "rb")
+        fd = None  # Owned by handle now.
+        size_bytes = int(st.st_size)
+        try:
             sample = handle.read(8192)
-    except PermissionError:
-        raise BridgeError("FILE_NOT_READABLE", 403)
-    except OSError:
-        raise BridgeError("FILE_READ_FAILED", 500)
+        except PermissionError:
+            raise BridgeError("FILE_NOT_READABLE", 403)
+        except OSError:
+            raise BridgeError("FILE_READ_FAILED", 500)
 
-    name = os.path.basename(resolved)
-    mime_type = _infer_file_mime(name, sample)
-    binary = _is_binary_mime(mime_type, sample)
-    hard_limit = FILES_MAX_BINARY_BYTES if binary else FILES_MAX_TEXT_BYTES
-    if max_bytes is not None and max_bytes > hard_limit:
-        raise BridgeError("FILE_MAX_BYTES_INVALID")
-    if max_bytes is None and size_bytes > hard_limit:
-        raise BridgeError("FILE_TOO_LARGE", 413)
+        name = os.path.basename(resolved)
+        mime_type = _infer_file_mime(name, sample)
+        binary = _is_binary_mime(mime_type, sample)
+        hard_limit = FILES_MAX_BINARY_BYTES if binary else FILES_MAX_TEXT_BYTES
+        if max_bytes is not None and max_bytes > hard_limit:
+            raise BridgeError("FILE_MAX_BYTES_INVALID")
+        if max_bytes is None and size_bytes > hard_limit:
+            raise BridgeError("FILE_TOO_LARGE", 413)
 
-    read_limit = min(max_bytes, hard_limit) if max_bytes is not None else hard_limit
-    truncated = size_bytes > read_limit
-    to_read = min(size_bytes, read_limit)
-    try:
-        with open(resolved, "rb") as handle:
-            raw_bytes = handle.read(to_read)
-    except PermissionError:
-        raise BridgeError("FILE_NOT_READABLE", 403)
-    except OSError:
-        raise BridgeError("FILE_READ_FAILED", 500)
+        read_limit = min(max_bytes, hard_limit) if max_bytes is not None else hard_limit
+        truncated = size_bytes > read_limit
+        to_read = min(size_bytes, read_limit)
+        if to_read <= len(sample):
+            raw_bytes = sample[:to_read]
+        else:
+            try:
+                raw_bytes = sample + handle.read(to_read - len(sample))
+            except PermissionError:
+                raise BridgeError("FILE_NOT_READABLE", 403)
+            except OSError:
+                raise BridgeError("FILE_READ_FAILED", 500)
+    finally:
+        if handle is not None:
+            handle.close()
+        elif fd is not None:
+            os.close(fd)
 
     if binary:
         encoding = "base64"
@@ -4021,7 +4166,8 @@ def read_safe_file(task_input):
 
 class Node:
     def __init__(self, node_id, secret, tasks, deliverer, notes_dir=None, commands=None, clock=time.time,
-                 queue=None, templates=None, max_running=2, ota_reports_dir=None, delegate=None, labels=(), sessions=None, screen=None):
+                 queue=None, templates=None, max_running=2, ota_reports_dir=None, delegate=None, labels=(), sessions=None, screen=None,
+                 secret_file=None):
         if not NODE_ID.match(node_id or ""):
             raise BridgeError("NODE_ID_INVALID")
         unknown = [t for t in tasks if t not in TASKS and t not in DELEGATE_TASKS and t not in ADOPT_TASKS and t not in SESSION_TASKS
@@ -4048,6 +4194,7 @@ class Node:
         self.node_id = node_id
         self.screen = screen
         self.sessions = sessions
+        self.forbidden_paths = (secret_file,) if secret_file else ()
         self.delegate = delegate
         self.labels = list(labels)
         self.secret = secret
@@ -4173,7 +4320,7 @@ class Node:
         """files.read: controlled read-only file preview for artifacts and phone-side file taps."""
         if task != "files.read":
             raise BridgeError("TASK_NOT_ALLOWED", 403)
-        return read_safe_file(task_input)
+        return read_safe_file(task_input, forbidden_paths=self.forbidden_paths)
 
     def run(self, task_id, task, task_input):
         try:
@@ -4593,7 +4740,8 @@ def main(argv=None):
         node = Node(args.node_id, secret, tasks, Deliverer(args.deliver, args.outbox_dir, args.adb_serial),
                     notes_dir=args.notes_dir, commands=load_commands(args.commands_file), queue=queue,
                     templates=load_templates(args.templates_file) if "template.run" in tasks else {}, max_running=args.max_running,
-                    ota_reports_dir=args.ota_reports_dir or os.path.join(args.state_dir, "ota-reports"), delegate=delegate, labels=labels, sessions=sessions, screen=screen)
+                    ota_reports_dir=args.ota_reports_dir or os.path.join(args.state_dir, "ota-reports"), delegate=delegate, labels=labels, sessions=sessions, screen=screen,
+                    secret_file=args.secret_file)
         server = http.server.ThreadingHTTPServer((args.bind, args.port), make_handler(node))
         if args.bind not in ("127.0.0.1", "::1", "localhost"):
             sys.stderr.write("warning: listening on {} (not loopback); put TLS in front of it\n".format(args.bind))
