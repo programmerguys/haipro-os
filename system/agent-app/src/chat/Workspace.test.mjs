@@ -558,6 +558,11 @@ test('the title row\'s trailing area keeps only All Tasks (no Collapse button), 
   assert.match(source, /onOpen=\{task => \{ Keyboard\.dismiss\(\); setOpenRun\(\{task, threadId: props\.draftSessionId\}\); \}\}\/>/);
   assert.match(source, /const stripList: StripTask\[\] = activeStripTasks\(allTaskList\)/);
   assert.match(source, /stripTasks\([\s\S]*?, now, 'all'\)/);
+  // Session isolation: each page's strip is scoped to its own conversation, never the device-wide feed unfiltered.
+  assert.match(source, /owner: \{kind: 'bot', projectId: activeProject\.id, threadId: activeProject\.conversationId \|\| sessionId\}/);
+  assert.match(source, /owner: \{kind: 'main', threadId: sessionId \|\| resolvedPrimaryId\}/);
+  assert.equal((source.match(/stripTasks\(\{/g) ?? []).length, (source.match(/owner: \{kind: '/g) ?? []).length,
+    'every stripTasks call on the chat screen names its owner');
 });
 
 const view = {prompt: 'Redesign the settings page.\nKeep the current colours.', blocks: [

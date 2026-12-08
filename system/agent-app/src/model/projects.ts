@@ -102,6 +102,8 @@ export interface ProjectTaskSummary {
   provider?: string;
   model?: string;
   projectId?: string;
+  /** The conversation the run belongs to (wakes), when the broker says (`conversationId`, or an older `threadId`). */
+  conversationId?: string;
   startedAtMs: number;
   updatedAtMs: number;
   durationMs?: number;
@@ -418,6 +420,7 @@ export function parseProjectTask(value: unknown): ProjectTaskSummary | null {
     ...optional('nodeId', text(raw.nodeId, 32)), ...optional('nodeLabel', text(raw.nodeLabel, 60)),
     ...optional('provider', text(raw.provider, 32)), ...optional('model', text(raw.model, 80)),
     ...optional('projectId', text(raw.projectId, 80)),
+    ...optional('conversationId', text(raw.conversationId, 128) || text(raw.threadId, 128)),
     startedAtMs: started, updatedAtMs: millis(raw.updatedAtMs) || started,
     ...(duration !== undefined ? {durationMs: duration} : {}),
   };
@@ -630,6 +633,41 @@ export const stripOpen = (task: Pick<StripTask, 'status'>): boolean => task.stat
  */
 export const isDispatchedTask = (task: Pick<ProjectTaskSummary, 'kind'>): boolean => task.kind !== 'local';
 
+/**
+ * The conversation a Task strip (and its All Tasks sheet) belongs to. Each page shows its own dispatched work only, never
+ * another conversation's: Single Chat (TAKU's main conversation), one Bot's conversation, or a plain conversation.
+ */
+export type StripScope =
+  | {kind: 'main'; threadId: string}
+  | {kind: 'bot'; projectId: string; threadId: string}
+  | {kind: 'conversation'; threadId: string};
+
+/** Who a record says owns it: the Bot (`projectId`) and the conversation it wakes (`conversationId`, older `threadId`). */
+export interface TaskOwner {
+  projectId?: string | null;
+  conversationId?: string | null;
+  threadId?: string | null;
+}
+
+/**
+ * Whether a record belongs to the conversation on screen. A Bot's tag decides first (a run moved under a Bot is that
+ * Bot's, whichever conversation started it); an untagged record goes by its conversation; a record naming neither is
+ * an older Single Chat dispatch.
+ * - Single Chat: no Bot, and no conversation other than Single Chat's own.
+ * - A Bot: tagged with that Bot, or untagged and in that Bot's conversation.
+ * - A plain conversation: untagged and in exactly that conversation.
+ */
+export function ownedByScope(owner: TaskOwner, scope: StripScope): boolean {
+  const project = (owner.projectId ?? '').trim();
+  const thread = (owner.conversationId || owner.threadId || '').trim();
+  const here = scope.threadId.trim();
+  switch (scope.kind) {
+    case 'main': return !project && (!thread || (!!here && thread === here));
+    case 'bot': return project ? project === scope.projectId : !!thread && !!here && thread === here;
+    case 'conversation': return !project && !!thread && !!here && thread === here;
+  }
+}
+
 const deviceOf = (nodeId: string | undefined, roster: readonly Computer[], label = '') => {
   if (!nodeId) return undefined;
   const computer = roster.find(item => item.nodeId === nodeId);
@@ -672,19 +710,29 @@ const activity = (task: StripTask): number => Math.max(task.startedAtMs, task.en
  */
 export function stripTasks(sources: {project?: readonly ProjectTaskSummary[]; delegations?: readonly Delegation[];
   imported?: readonly ExternalSession[]; roster?: readonly Computer[];
-  /** A project's page: of the delegated runs only those the project lists (their live status replaces the record's). */
-  restrict?: boolean}, now: number, scope: 'strip' | 'all' = 'strip'): StripTask[] {
+  /** Of the delegated runs only those the project lists (their live status replaces the record's). */
+  restrict?: boolean;
+  /**
+   * The conversation on screen ({@link ownedByScope}): its own records only. `project` is the broker's list for this
+   * conversation, but a record of another Bot or conversation in it is still dropped; a delegated run it does not list
+   * (the device-wide `delegate/list` feed carries every Bot's) must belong here by its own tags. Imported outside
+   * conversations not yet adopted are Single Chat's.
+   */
+  owner?: StripScope}, now: number, scope: 'strip' | 'all' = 'strip'): StripTask[] {
   const roster = sources.roster ?? [];
+  const owner = sources.owner;
   const byId = new Map<string, StripTask>();
-  for (const task of sources.project ?? []) if (isDispatchedTask(task)) byId.set(task.id, stripFromProjectTask(task, roster));
+  for (const task of sources.project ?? []) {
+    if (isDispatchedTask(task) && (!owner || ownedByScope(task, owner))) byId.set(task.id, stripFromProjectTask(task, roster));
+  }
   for (const delegation of sources.delegations ?? []) {
     const live = stripFromDelegation(delegation, roster);
     const listed = byId.get(delegation.taskId);
-    if (sources.restrict && !listed) continue;
+    if (!listed && (sources.restrict || (owner && !ownedByScope(delegation, owner)))) continue;
     byId.set(live.id, listed ? {...listed, status: live.status, endedAtMs: live.endedAtMs, durationMs: live.durationMs ?? listed.durationMs,
       device: listed.device ?? live.device} : live);
   }
-  for (const session of sources.imported ?? []) {
+  for (const session of owner && owner.kind !== 'main' ? [] : sources.imported ?? []) {
     const task = stripFromImported(session, roster);
     if (!byId.has(task.id)) byId.set(task.id, task);
   }

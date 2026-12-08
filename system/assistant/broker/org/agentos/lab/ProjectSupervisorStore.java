@@ -35,8 +35,9 @@ import org.json.JSONObject;
  *   <li>{@code tasks} → {@code {ok, tasks: ProjectTaskSummary[]}}: the project's running and recent work, newest first:
  *       delegated runs tagged with its {@code projectId} ({@code remote_delegate}, or {@code imported} for adopted
  *       outside conversations) and the turns of its own conversation ({@code local_task}). With {@code projectId}
- *       absent or null, the same for Single Chat: untagged runs (and runs whose project is gone) and the main
- *       conversation's turns.
+ *       absent or null, the same for Single Chat: untagged runs dispatched from Single Chat itself (an untagged run
+ *       of another conversation is never listed here), runs whose project is gone (without their dangling
+ *       {@code projectId}), and the main conversation's turns.
  *   <li>{@code overview} → {@code {ok, generatedAtMs, totals, projects: ProjectOverview[], digest}}: a read-only roll-up of
  *       every active (unarchived) project for Single Chat ("how is everything going?"): its name, open work, latest
  *       summary and heartbeat, plus a plain-text digest, one line per project.
@@ -121,7 +122,10 @@ final class ProjectSupervisorStore {
 
     /** Delegated runs as {@code ProjectTaskSummary} rows (production: {@link RemoteDelegateManager}). */
     interface RemoteTasks {
-        /** Runs of {@code projectId}; for null, runs with no project or one not in {@code liveProjects}. Newest first. */
+        /**
+         * Runs of {@code projectId}; for null (Single Chat), untagged runs of Single Chat's own (no conversation, or the main
+         * one; never another conversation's) and runs whose project is not in {@code liveProjects}. Newest first.
+         */
         List<JSONObject> tasks(String projectId, Set<String> liveProjects, int limit) throws Exception;
         /** Open runs per project ID ("" for untagged). */
         Map<String, Integer> running() throws Exception;
