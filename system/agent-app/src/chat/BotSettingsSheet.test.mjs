@@ -170,24 +170,90 @@ test('BotSettingsSheet renders all 5 sections, enables Save only when dirty, and
   byId(tree, 'bot-settings-quiet-23:00-08:00').props.onPress();
   tree = expand(render(BotSettingsSheet, props));
 
-  // Invalid cwd shows inline error and blocks save.
-  byId(tree, 'bot-settings-cwd').props.onChangeText('relative/dir');
+  // Invalid path shows inline error and blocks add/save.
+  byId(tree, 'bot-settings-path-input').props.onChangeText('relative/dir');
   tree = expand(render(BotSettingsSheet, props));
+  byId(tree, 'bot-settings-path-add').props.onPress();
+  tree = expand(render(BotSettingsSheet, props));
+  assert.match(textOf(byId(tree, 'bot-settings-error')), /绝对路径/);
   byId(tree, 'bot-settings-save').props.onPress();
   await flush();
   tree = expand(render(BotSettingsSheet, props));
   assert.equal(saved.length, 0);
-  assert.match(textOf(byId(tree, 'bot-settings-error')), /绝对路径/);
 
-  // Fix cwd and save succeeds.
-  byId(tree, 'bot-settings-cwd').props.onChangeText('/Users/haipro/workspace/tomorrowsee-v2');
+  // Add a second valid path and save succeeds with both paths.
+  byId(tree, 'bot-settings-path-input').props.onChangeText('/Users/haipro/workspace/tomorrowsee-api');
   tree = expand(render(BotSettingsSheet, props));
+  byId(tree, 'bot-settings-path-add').props.onPress();
+  tree = expand(render(BotSettingsSheet, props));
+  assert.ok(byId(tree, 'bot-settings-path-row-0'));
+  assert.ok(byId(tree, 'bot-settings-path-row-1'));
+  assert.match(textOf(byId(tree, 'bot-settings-path-primary')), /主目录/);
+  assert.match(textOf(byId(tree, 'bot-settings-paths-hint')), /仅作为默认工作目录指引，不限制 Bot 访问其他目录/);
   byId(tree, 'bot-settings-save').props.onPress();
   await flush();
   assert.equal(saved.length, 1);
   assert.equal(saved[0].icon, 'rocket');
   assert.deepEqual(saved[0].pulse, {enabled: true, intervalMinutes: 30, quietHours: '23:00-08:00'});
-  assert.equal(saved[0].defaultCwd, '/Users/haipro/workspace/tomorrowsee-v2');
+  assert.equal(saved[0].defaultCwd, '/Users/haipro/workspace/tomorrowsee');
+  assert.deepEqual(saved[0].paths, ['/Users/haipro/workspace/tomorrowsee', '/Users/haipro/workspace/tomorrowsee-api']);
+});
+
+test('BotSettingsSheet supports multi-path add, delete, primary promotion, and clearing all paths', async () => {
+  const saved = [];
+  const project = parseProject({
+    id: 'proj_0123456789abcdef',
+    name: 'Fullstack',
+    icon: 'code',
+    conversationId: '11111111-1111-1111-1111-111111111111',
+    paths: ['/Users/haipro/web', '/Users/haipro/api'],
+    archived: false,
+    runningTaskCount: 0,
+    createdAtMs: NOW - 86_400_000,
+    updatedAtMs: NOW - 60_000,
+  });
+  const props = {
+    project, computers: roster, tasks: [], language: 'en', now: NOW, hostHeight: 900, bottomInset: 20,
+    onSave: async draft => { saved.push(draft); return {...project, paths: [...draft.paths], defaultCwd: draft.paths[0]}; },
+    onOpenTask: () => {}, onClose: () => {},
+  };
+
+  let tree = expand(render(BotSettingsSheet, props, true));
+  assert.match(textOf(byId(tree, 'bot-settings-path-primary')), /Primary/);
+  assert.match(textOf(byId(tree, 'bot-settings-paths-hint')), /default working directory guidance/);
+
+  // Adding a duplicate is silently deduped; adding a new third path appends it.
+  byId(tree, 'bot-settings-path-input').props.onChangeText('/Users/haipro/web');
+  tree = expand(render(BotSettingsSheet, props));
+  byId(tree, 'bot-settings-path-add').props.onPress();
+  tree = expand(render(BotSettingsSheet, props));
+  assert.equal(byId(tree, 'bot-settings-path-row-2'), undefined);
+
+  byId(tree, 'bot-settings-path-input').props.onChangeText('/Users/haipro/ios');
+  tree = expand(render(BotSettingsSheet, props));
+  byId(tree, 'bot-settings-path-add').props.onPress();
+  tree = expand(render(BotSettingsSheet, props));
+  assert.ok(byId(tree, 'bot-settings-path-row-2'));
+
+  // Deleting the first (primary) path promotes the second path to primary.
+  byId(tree, 'bot-settings-path-delete-0').props.onPress();
+  tree = expand(render(BotSettingsSheet, props));
+  byId(tree, 'bot-settings-save').props.onPress();
+  await flush();
+  assert.equal(saved.length, 1);
+  assert.deepEqual(saved[0].paths, ['/Users/haipro/api', '/Users/haipro/ios']);
+  assert.equal(saved[0].defaultCwd, '/Users/haipro/api');
+
+  // Clearing all paths saves an empty list and empty defaultCwd.
+  tree = expand(render(BotSettingsSheet, props));
+  byId(tree, 'bot-settings-paths-clear').props.onPress();
+  tree = expand(render(BotSettingsSheet, props));
+  assert.equal(byId(tree, 'bot-settings-paths-list'), undefined);
+  byId(tree, 'bot-settings-save').props.onPress();
+  await flush();
+  assert.equal(saved.length, 2);
+  assert.deepEqual(saved[1].paths, []);
+  assert.equal(saved[1].defaultCwd, '');
 });
 
 test('BotSettingsSheet supports adding, toggling, and deleting event trigger rules', () => {

@@ -4,7 +4,7 @@
  *
  * Gateway contract (action `projects`, one `op` per call):
  *   list   → {ok, projects: ProjectSummary[]}
- *   create {name, icon?, defaultNodeId?, defaultCwd?, defaultProvider?, defaultModel?, systemPrompt?} → {ok, project}
+ *   create {name, icon?, defaultNodeId?, defaultCwd?, paths?, defaultProvider?, defaultModel?, systemPrompt?} → {ok, project}
  *   update {id, ...same fields} → {ok, project}
  *   delete {id} → {ok, id}
  *   tasks  {projectId?: string | null, limit?: number} → {ok, tasks: ProjectTaskSummary[]}
@@ -51,6 +51,8 @@ export interface ProjectSummary {
   conversationId: string;
   defaultNodeId?: string;
   defaultCwd?: string;
+  /** Default working directory guidance paths (0..MAX_PATHS, deduplicated); falls back to `[defaultCwd]`. */
+  paths: string[];
   defaultProvider?: string;
   defaultModel?: string;
   systemPrompt?: string;
@@ -98,6 +100,7 @@ export interface ProjectDraft {
   icon?: ProjectIcon;
   defaultNodeId?: string;
   defaultCwd?: string;
+  paths?: readonly string[];
   defaultProvider?: string;
   defaultModel?: string;
   systemPrompt?: string;
@@ -109,6 +112,7 @@ export interface ProjectUpdateDraft {
   systemPrompt: string;
   defaultNodeId: string;
   defaultCwd: string;
+  paths: readonly string[];
   pulse: {
     enabled: boolean;
     intervalMinutes: number;
@@ -121,6 +125,7 @@ export type ProjectUpdateError =
   | 'name'
   | 'nodeId'
   | 'cwd'
+  | 'pathsLimit'
   | 'pulseInterval'
   | 'quietHours'
   | 'triggersLimit'
@@ -135,6 +140,7 @@ export type ProjectIcon = typeof PROJECT_ICONS[number];
 
 export const MAX_PROJECT_NAME = 40;
 export const MAX_CWD = 1024;
+export const MAX_PATHS = 20;
 export const MAX_SYSTEM_PROMPT = 4000;
 export const DEFAULT_PULSE_MINUTES = 60;
 export const MIN_PULSE_MINUTES = 15;
@@ -254,17 +260,58 @@ export function parseBotTriggers(value: unknown): BotTrigger[] {
   return out;
 }
 
+/** Whether [raw] is a valid absolute POSIX path accepted by ProjectSupervisorStore. */
+export function isValidAbsolutePath(raw: string): boolean {
+  const value = raw.trim();
+  return value.length > 0 && value.startsWith('/') && value.length <= MAX_CWD && !/[\u0000\n\r]/.test(value);
+}
+
+/** Parses `paths` from server JSON (deduplicated, bounded); falls back to `[defaultCwd]` if `paths` is absent/empty. */
+export function parseProjectPaths(value: unknown, fallbackDefaultCwd = ''): string[] {
+  const seen = new Set<string>();
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const cleaned = text(item, MAX_CWD);
+      if (!cleaned) continue;
+      seen.add(cleaned);
+      if (seen.size >= MAX_PATHS) break;
+    }
+    if (seen.size > 0) return [...seen];
+  }
+  const cwd = text(fallbackDefaultCwd, MAX_CWD);
+  return cwd ? [cwd] : [];
+}
+
+/** Normalizes a draft's path list (deduplicated, trimmed, bounded); falls back to `[defaultCwd]` when `paths` is empty. */
+export function normalizeDraftPaths(paths: readonly string[] | undefined, fallbackDefaultCwd = ''): string[] {
+  const seen = new Set<string>();
+  if (paths && paths.length > 0) {
+    for (const item of paths) {
+      const cleaned = text(item, MAX_CWD);
+      if (!cleaned) continue;
+      seen.add(cleaned);
+      if (seen.size >= MAX_PATHS) break;
+    }
+    return [...seen];
+  }
+  const cwd = text(fallbackDefaultCwd, MAX_CWD);
+  return cwd ? [cwd] : [];
+}
+
 export function parseProject(value: unknown): ProjectSummary | null {
   const raw = record(value);
   const id = text(raw.id, 80), name = text(raw.name, MAX_PROJECT_NAME);
   if (!id || !name) return null;
   const created = millis(raw.createdAtMs);
+  const rawDefaultCwd = text(raw.defaultCwd, MAX_CWD);
+  const paths = parseProjectPaths(raw.paths, rawDefaultCwd);
+  const defaultCwd = paths[0] || rawDefaultCwd;
   const hasPulse = raw.pulse !== null && typeof raw.pulse === 'object' && !Array.isArray(raw.pulse);
   const hasTriggers = Array.isArray(raw.triggers);
   const hasBuffered = typeof raw.bufferedEventCount === 'number' && Number.isInteger(raw.bufferedEventCount) && raw.bufferedEventCount >= 0;
   return {
     id, name, icon: projectIcon(raw.icon), conversationId: text(raw.conversationId, 128),
-    ...optional('defaultNodeId', text(raw.defaultNodeId, 32)), ...optional('defaultCwd', text(raw.defaultCwd, MAX_CWD)),
+    ...optional('defaultNodeId', text(raw.defaultNodeId, 32)), ...optional('defaultCwd', defaultCwd), paths,
     ...optional('defaultProvider', text(raw.defaultProvider, 32)), ...optional('defaultModel', text(raw.defaultModel, 80)),
     ...optional('systemPrompt', multiline(raw.systemPrompt, MAX_SYSTEM_PROMPT)),
     archived: raw.archived === true, runningTaskCount: count(raw.runningTaskCount),
@@ -332,12 +379,13 @@ export function parseProjectTasks(value: unknown): ProjectTaskSummary[] {
 }
 
 /** The fields a create or update sends: trimmed, bounded, empty ones left out. */
-export function projectFields(draft: ProjectDraft): Record<string, string> {
+export function projectFields(draft: ProjectDraft): Record<string, unknown> {
+  const paths = normalizeDraftPaths(draft.paths, draft.defaultCwd);
   return {
     name: text(draft.name, MAX_PROJECT_NAME),
     ...optional('icon', draft.icon ? projectIcon(draft.icon) : ''),
     ...optional('defaultNodeId', text(draft.defaultNodeId, 32)),
-    ...optional('defaultCwd', text(draft.defaultCwd, MAX_CWD)),
+    ...(paths.length > 0 ? {defaultCwd: paths[0], paths} : {}),
     ...optional('defaultProvider', text(draft.defaultProvider, 32)),
     ...optional('defaultModel', text(draft.defaultModel, 80)),
     ...optional('systemPrompt', multiline(draft.systemPrompt, MAX_SYSTEM_PROMPT)),
@@ -350,8 +398,14 @@ export function validateProjectUpdate(draft: ProjectUpdateDraft): ProjectUpdateE
   if (!name) return 'name';
   const nodeId = draft.defaultNodeId.trim();
   if (nodeId && !NODE_ID_RE.test(nodeId)) return 'nodeId';
-  const cwd = draft.defaultCwd.trim();
-  if (cwd && (!cwd.startsWith('/') || cwd.length > MAX_CWD || /[\u0000\n\r]/.test(cwd))) return 'cwd';
+  if (draft.paths.length > MAX_PATHS) return 'pathsLimit';
+  for (const item of draft.paths) {
+    if (!isValidAbsolutePath(item)) return 'cwd';
+  }
+  if (draft.paths.length === 0) {
+    const cwd = draft.defaultCwd.trim();
+    if (cwd && !isValidAbsolutePath(cwd)) return 'cwd';
+  }
   const interval = draft.pulse.intervalMinutes;
   if (!Number.isInteger(interval) || interval < MIN_PULSE_MINUTES || interval > MAX_PULSE_MINUTES) return 'pulseInterval';
   const quiet = draft.pulse.quietHours.trim();
@@ -399,14 +453,15 @@ function serializeTrigger(trigger: BotTrigger): Record<string, unknown> {
 /** Builds the exact JSON payload accepted by `projects/update` in ProjectSupervisorStore.java. */
 export function projectUpdatePayload(id: string, draft: ProjectUpdateDraft): Record<string, unknown> {
   const nodeId = draft.defaultNodeId.trim();
-  const cwd = draft.defaultCwd.trim();
+  const paths = normalizeDraftPaths(draft.paths, draft.defaultCwd);
   const prompt = multiline(draft.systemPrompt, MAX_SYSTEM_PROMPT);
   return {
     id,
     name: text(draft.name, MAX_PROJECT_NAME),
     icon: projectIcon(draft.icon),
     defaultNodeId: nodeId || null,
-    defaultCwd: cwd || null,
+    defaultCwd: paths[0] ?? null,
+    paths,
     systemPrompt: prompt || null,
     pulse: {
       enabled: Boolean(draft.pulse.enabled),
@@ -420,12 +475,14 @@ export function projectUpdatePayload(id: string, draft: ProjectUpdateDraft): Rec
 /** Initial settings draft hydrated from a ProjectSummary. */
 export function projectToUpdateDraft(project: ProjectSummary): ProjectUpdateDraft {
   const pulse = project.pulse ?? defaultBotPulse();
+  const paths = parseProjectPaths(project.paths, project.defaultCwd);
   return {
     name: project.name,
     icon: project.icon,
     systemPrompt: project.systemPrompt ?? '',
     defaultNodeId: project.defaultNodeId ?? '',
-    defaultCwd: project.defaultCwd ?? '',
+    defaultCwd: paths[0] ?? '',
+    paths,
     pulse: {
       enabled: pulse.enabled,
       intervalMinutes: pulse.intervalMinutes,
@@ -451,8 +508,9 @@ export const projectsUnsupported = (code: unknown): boolean => code === 'UNSUPPO
 
 /** A phone-only project for an older system: same shape, `local: true`, no conversation until its first message. */
 export function localProject(draft: ProjectDraft, now: number, id: string): ProjectSummary {
+  const paths = normalizeDraftPaths(draft.paths, draft.defaultCwd);
   return {id, name: text(draft.name, MAX_PROJECT_NAME) || 'Project', icon: projectIcon(draft.icon), conversationId: '',
-    ...optional('defaultNodeId', text(draft.defaultNodeId, 32)), ...optional('defaultCwd', text(draft.defaultCwd, MAX_CWD)),
+    ...optional('defaultNodeId', text(draft.defaultNodeId, 32)), ...optional('defaultCwd', paths[0] ?? ''), paths,
     archived: false, runningTaskCount: 0, createdAtMs: now, updatedAtMs: now, local: true};
 }
 

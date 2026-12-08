@@ -5,8 +5,8 @@
  * Free of React and React Native, so it runs in plain Node tests.
  */
 import {
-  localProject, parseLocalProjects, parseProjectAnswer, parseProjectList, parseProjectTasks, projectFields, projectsUnsupported,
-  projectUpdatePayload,
+  localProject, normalizeDraftPaths, parseLocalProjects, parseProjectAnswer, parseProjectList, parseProjectTasks, projectFields,
+  projectsUnsupported, projectUpdatePayload,
   type ProjectDraft, type ProjectSummary, type ProjectTaskSummary, type ProjectUpdateDraft,
 } from '../model/projects.ts';
 
@@ -123,14 +123,15 @@ export class ProjectsStore {
     }
     if (!existing) throw Object.assign(new Error('PROJECT_NOT_FOUND'), {code: 'PROJECT_NOT_FOUND'});
     const nodeId = draft.defaultNodeId.trim();
-    const cwd = draft.defaultCwd.trim();
+    const paths = normalizeDraftPaths(draft.paths, draft.defaultCwd);
     const prompt = draft.systemPrompt.trim();
     const updated: ProjectSummary = {
       ...existing,
       name: draft.name.trim() || existing.name,
       icon: draft.icon,
       defaultNodeId: nodeId || undefined,
-      defaultCwd: cwd || undefined,
+      defaultCwd: paths[0] || undefined,
+      paths,
       systemPrompt: prompt || undefined,
       pulse: {
         enabled: draft.pulse.enabled,
