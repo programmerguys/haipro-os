@@ -137,6 +137,7 @@ export function commandMood(text: string): AvatarMood {
   const method = /--method\s+['"]?([a-z][a-z0-9_-]*(?:\/[a-z0-9_.-]+)*)/i.exec(line)?.[1].toLowerCase();
   if (/\bcontent\s+(?:call|query|read)\b/.test(line)) {
     if (method?.startsWith('delegate/')) return {expression: 'computer', line: method === 'delegate/start' ? 'delegate' : 'delegateCheck'};
+    if (method?.startsWith('projects/')) return {expression: 'reading', line: 'check'};
     if (method?.startsWith('remote/')) return {expression: 'computer', line: 'computer'};
     if (method?.startsWith('sessions/')) return {expression: 'recalling', line: 'recall'};
     if (method?.startsWith('ambient/')) return {expression: 'noticing', line: 'notice'};

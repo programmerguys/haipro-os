@@ -1,31 +1,32 @@
 /**
  * Taku Bot's face in the chat's title row, as pure data for TakuHeaderFace (and its tests):
  *
- * - the short line it says beside its face (「我想一下…」, "Let me think…"): the sidebar keeps the full
+ * - the short line it says beside its face (「正在思考…」, "Thinking…"): the sidebar keeps the full
  *   first-person sentence (avatarLineText); the title row sits in the gap between its face and its buttons,
  *   wrapping across up to two compact lines so natural phrasing fits without clipping to a single character;
  * - which side of the face that line sits on: alternating, pseudo-randomly, each time a new line appears,
- *   always choosing a side where it fits within two lines (with one button on each side, both gaps are symmetric);
- * - the small prop beside the face that shows what it is doing (a book while it reads, a pen while it
- *   writes, a `>_` while it runs a command…), tucked into the face's lower corner on the side away from
- *   the line, so the two never meet.
+ *   always choosing a side where it fits within two lines (with one button on each side, both gaps are symmetric).
+ *
+ * The face itself stays clean and unornamented (no corner discs, thought bubbles, or floating stickers);
+ * thinking and working states are carried purely by the bean eyes' restrained intrinsic motion plus this
+ * concise status capsule beside it.
  */
 import type {Language} from '../i18n/index.ts';
 import type {AvatarLine, AvatarMood} from './avatarExpression.ts';
 
-/** The title row's short lines: natural 4–8 Chinese chars (or compact English), fitting comfortably in 1–2 lines. */
+/** The title row's short lines: calm, restrained 4–9 Chinese chars (or compact English), fitting in 1–2 lines. */
 export const HEADER_LINES: Record<Language, Record<AvatarLine, string>> = {
   zh: {
-    read: '正在翻文件看…', write: '正在帮你改代码…', note: '帮你记一下…', run: '跑个命令试试', phone: '在手机上点点看',
-    computer: '在电脑上处理中', delegate: '交给 Mac 去跑了', delegateCheck: '问问 Mac 进度…', search: '在帮你找资料…',
-    recall: '让我想想之前…', notice: '咦，收到新消息', think: '我想一下…', tidy: '先帮你理一理…', check: '查一下代码马上好',
-    helper: '叫个帮手一起看', tool: '正在处理稍等下', done: '快搞定了！', stuck: '嗯…有点卡住了',
+    read: '正在看文件…', write: '正在改代码…', note: '正在记下来…', run: '正在运行命令…', phone: '正在操作手机…',
+    computer: '正在电脑上处理…', delegate: '正在派任务…', delegateCheck: '正在查任务进度…', search: '正在查资料…',
+    recall: '正在翻记录…', notice: '收到新消息', think: '正在思考…', tidy: '正在整理思路…', check: '正在查项目…',
+    helper: '正在协同处理…', tool: '正在处理…', done: '已处理好', stuck: '遇到点问题，再看看',
   },
   en: {
-    read: 'Reading files…', write: 'Editing code…', note: 'Taking a note…', run: 'Running a check…', phone: 'Tapping on phone…',
-    computer: 'Working on Mac…', delegate: 'Sent to the Mac', delegateCheck: 'Checking Mac…', search: 'Looking it up…',
-    recall: 'Thinking back…', notice: 'Oh, new update', think: 'Let me think…', tidy: 'Tidying this up…', check: 'Checking code…',
-    helper: 'Calling a helper…', tool: 'One moment…', done: 'All done!', stuck: 'Hmm, stuck…',
+    read: 'Reading files…', write: 'Editing code…', note: 'Taking a note…', run: 'Running command…', phone: 'Using phone…',
+    computer: 'Working on Mac…', delegate: 'Dispatching task…', delegateCheck: 'Checking progress…', search: 'Looking it up…',
+    recall: 'Checking history…', notice: 'New update', think: 'Thinking…', tidy: 'Organizing…', check: 'Checking project…',
+    helper: 'Coordinating…', tool: 'Working on it…', done: 'All set', stuck: 'Hit a snag…',
   },
 };
 
@@ -115,54 +116,4 @@ export function bubbleSide(seq: number, text: string, room: Record<FaceSide, num
   const other: FaceSide = wanted === 'left' ? 'right' : 'left';
   if (fits(other)) return other;
   return room.left >= room.right ? 'left' : 'right';
-}
-
-// ---- The prop ------------------------------------------------------------------------------------
-
-/** What Taku holds beside its face while it works. */
-export type TakuProp = 'book' | 'pen' | 'terminal' | 'magnifier' | 'thought' | 'gear' | 'bolt' | 'sparkles';
-export const TAKU_PROPS: readonly TakuProp[] = ['book', 'pen', 'terminal', 'magnifier', 'thought', 'gear', 'bolt', 'sparkles'];
-
-/**
- * The prop for a mood, or null (idle, noticing, confused: the eyes say it). A generic tool call shows the gear
- * even though its face is `running`; recalling past chats leafs through the book.
- */
-export function takuPropFor(mood: AvatarMood): TakuProp | null {
-  if (mood.line === 'tool' || mood.line === 'helper') return 'gear';
-  switch (mood.expression) {
-    case 'reading': case 'recalling': return 'book';
-    case 'writing': return 'pen';
-    case 'running': return 'terminal';
-    case 'searching': return 'magnifier';
-    case 'thinking': return 'thought';
-    case 'computer': return 'gear';
-    case 'phone': return 'bolt';
-    case 'happy': return 'sparkles';
-    default: return null;
-  }
-}
-
-/** The prop's own size and how far it runs past the face's corner (dp): inside the 64 dp row, clear of the line. */
-export const PROP_SIZE = 16;
-export const PROP_OVERHANG = 7;
-
-/**
- * Where the eyes look while holding [prop] on [side] (an offset added to the pose's gaze, dp on the 80 dp face):
- * down at the book or the pen, toward the terminal or the lens; the thought, the gear and the sparkles keep the pose.
- */
-export function propGaze(prop: TakuProp | null, side: FaceSide): {x: number; y: number} {
-  const toward = side === 'left' ? -1 : 1;
-  switch (prop) {
-    case 'book': return {x: toward * 5, y: 6};
-    case 'pen': return {x: toward * 6 + 10, y: 4};
-    case 'terminal': return {x: toward * 4, y: 3};
-    case 'magnifier': return {x: toward * 3, y: 0};
-    default: return {x: 0, y: 0};
-  }
-}
-
-/** The face leans a few degrees toward a pen or a book, as one does over work in hand. */
-export function propLean(prop: TakuProp | null, side: FaceSide): number {
-  const toward = side === 'left' ? -1 : 1;
-  return prop === 'pen' ? toward * 6 : prop === 'book' ? toward * 3 : 0;
 }

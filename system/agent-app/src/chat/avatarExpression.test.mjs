@@ -34,6 +34,9 @@ test('twelve expressions, each with its own pose', () => {
   assert.ok(FACE_POSES.computer.gaze.x > 0 && FACE_POSES.computer.gaze.y < 0, 'computer looks up and right');
   assert.ok(FACE_POSES.recalling.gaze.x < 0 && FACE_POSES.recalling.gaze.y < 0, 'recalling looks up and left');
   assert.ok(FACE_POSES.thinking.gaze.y < -8, 'thinking looks up');
+  assert.equal(FACE_POSES.thinking.blink, true, 'thinking blinks naturally');
+  assert.ok(MOTION[FACE_POSES.thinking.motion].period >= 3000, 'thinking micro-motion is calm and unhurried');
+  assert.ok(MOTION[FACE_POSES.thinking.motion].amount <= 4, 'thinking gaze shift stays restrained');
   assert.deepEqual(FACE_POSES.writing.gaze, {x: -10, y: 2}, 'writing keeps 0-0’s look down at the work');
   assert.deepEqual(FACE_POSES.idle.gaze, {x: 11, y: -8}, 'idle keeps 0-1’s upward gaze');
   assert.ok(FACE_POSES.searching.left.open > 1 && FACE_POSES.noticing.left.open > 1, 'searching and noticing open wide');
@@ -69,6 +72,7 @@ test('content call methods: delegate/*, sessions/*, assets/*, ambient/*', () => 
   assert.deepEqual(toolMood(call('delegate/start')), {expression: 'computer', line: 'delegate'});
   assert.deepEqual(toolMood(call('delegate/status')), {expression: 'computer', line: 'delegateCheck'});
   assert.deepEqual(toolMood(call('delegate/list')), {expression: 'computer', line: 'delegateCheck'});
+  assert.deepEqual(toolMood(call('projects/list')), {expression: 'reading', line: 'check'});
   assert.deepEqual(toolMood(call('remote/run')), {expression: 'computer', line: 'computer'});
   assert.deepEqual(toolMood(call('sessions/list')), {expression: 'recalling', line: 'recall'});
   assert.deepEqual(toolMood(call('sessions/read')), {expression: 'recalling', line: 'recall'});

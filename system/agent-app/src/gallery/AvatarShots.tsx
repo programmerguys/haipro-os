@@ -12,7 +12,7 @@ import {AVATAR_EXPRESSIONS, avatarLineText, takuFace, type AvatarExpression, typ
 import {ChatSidebar} from '../chat/ChatSidebar';
 import {chatColors, chatType, themedStyles} from '../chat/chatTheme';
 import {TakuBotAvatar} from '../chat/TakuBotAvatar';
-import {headerLineText, takuPropFor} from '../chat/headerFace';
+import {headerLineText} from '../chat/headerFace';
 import type {Language} from '../i18n';
 
 const SAMPLE: Record<AvatarExpression, AvatarMood> = {
@@ -63,7 +63,7 @@ export function AvatarShot({expression, language}: {expression: string; language
         <TakuBotAvatar state="idle" expression={name} size={80} badge={false}/>
       </View>
       <View style={styles.bubbleSlot}><TakuHeaderFace state="idle" mood={SAMPLE[name]} language={language} screenWidth={TITLE_WIDTH} side={16} rightButtons={1}/></View>
-      <Text style={[chatType.bodySmMedium(), styles.name]}>{`${name} · ${takuPropFor(SAMPLE[name]) ?? '—'} · ${headerLineText(SAMPLE[name], language) || '—'}`}</Text>
+      <Text style={[chatType.bodySmMedium(), styles.name]}>{`${name} · ${headerLineText(SAMPLE[name], language) || '—'}`}</Text>
     </View>)}
   </ScrollView>;
 }
