@@ -8,12 +8,18 @@
 import React, {memo} from 'react';
 import {Linking, Platform, Pressable, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
 import Svg, {Circle, Path} from 'react-native-svg';
-import {chatColors, getChatAppearance, themed, themedStyles} from '../chat/chatTheme';
+import {assistantBubbleContentWidth, chatColors, getChatAppearance, themed, themedStyles} from '../chat/chatTheme';
 import {containsChinese} from '../theme';
 import {isWebUrl} from '../native/MarkdownLinks';
 import {useDocumentPreview} from '../documents/DocumentPreviewContext';
 import {dispatchFileEntityOpen, type FileOpenHandler} from '../documents/documentTarget';
-import type {FileIconTone, InlineEntity} from './inlineEntity';
+import {
+  CHIP_CHROME_WIDTH,
+  compactEntityLabel,
+  inlineChipMaxWidth,
+  type FileIconTone,
+  type InlineEntity,
+} from './inlineEntity';
 
 interface EntityPalette {
   file: Record<FileIconTone, string>;
@@ -84,6 +90,8 @@ const palette = themed<EntityPalette>(() =>
 );
 
 const ICON_SIZE = 12.5;
+const MONO_LABEL_SIZE = 12.5;
+const PROSE_LABEL_SIZE = 13.5;
 const GITHUB_PATH =
   'M8 1.25C4.27 1.25 1.25 4.27 1.25 8C1.25 10.99 3.19 13.52 5.87 14.41C6.21 14.47 6.33 14.26 6.33 14.08C6.33 13.92 6.32 13.38 6.32 12.8C4.45 13.21 4.05 12 4.05 12C3.74 11.22 3.3 11.01 3.3 11.01C2.69 10.59 3.35 10.6 3.35 10.6C4.03 10.65 4.38 11.3 4.38 11.3C4.98 12.33 5.96 12.03 6.35 11.86C6.41 11.42 6.58 11.12 6.78 10.95C5.28 10.78 3.71 10.2 3.71 7.62C3.71 6.89 3.97 6.29 4.4 5.82C4.33 5.65 4.1 4.97 4.46 4.05C4.46 4.05 5.03 3.87 6.32 4.74C6.86 4.59 7.43 4.52 8 4.52C8.57 4.52 9.14 4.59 9.68 4.74C10.97 3.87 11.54 4.05 11.54 4.05C11.9 4.97 11.67 5.65 11.6 5.82C12.03 6.29 12.29 6.89 12.29 7.62C12.29 10.21 10.72 10.78 9.21 10.95C9.46 11.16 9.68 11.57 9.68 12.21C9.68 13.12 9.67 13.85 9.67 14.08C9.67 14.26 9.79 14.48 10.14 14.41C12.81 13.52 14.75 10.99 14.75 8C14.75 4.27 11.73 1.25 8 1.25Z';
 
@@ -205,20 +213,29 @@ const openEntityUrl = (url: string) => {
  * Compact T3-style inline entity chip that sits inside a React Native `<Text>` stream.
  * Height is fixed at 20 dp (within the 24 dp reply line height) with optical translateY alignment
  * so Android / Pixel 9 never inflates line spacing or splits the icon from its label.
+ *
+ * [maxWidth] is the chip's hard width bound, computed by the Markdown renderer from the real width of the block
+ * it sits in (`inlineChipMaxWidth`). Android lays an inline view out as one unbreakable glyph, so the chip must fit
+ * by itself: the label is shortened up front (a path keeps its last directory or file name) and the native middle
+ * ellipsis and clip only cover the estimate's error.
  */
 export const InlineEntityChip = memo(function InlineEntityChip({
   entity,
   chinese,
+  maxWidth: maxWidthProp,
   onOpenFile,
 }: {
   entity: InlineEntity;
   chinese: boolean;
+  maxWidth?: number;
   onOpenFile?: FileOpenHandler;
 }) {
-  const {width} = useWindowDimensions();
+  const {width, fontScale} = useWindowDimensions();
   const documentPreview = useDocumentPreview();
   const fileOpenHandler = onOpenFile ?? documentPreview?.openFile;
-  const maxWidth = Math.max(180, Math.min(340, Math.floor(width - 104)));
+  const maxWidth = maxWidthProp ?? inlineChipMaxWidth(assistantBubbleContentWidth(width));
+  const labelSize = (entity.mono ? MONO_LABEL_SIZE : PROSE_LABEL_SIZE) * (fontScale || 1);
+  const label = compactEntityLabel(entity, maxWidth - CHIP_CHROME_WIDTH, labelSize);
   const isLink = Boolean(entity.url && isWebUrl(entity.url));
   const isInteractiveFile = entity.kind === 'file' && Boolean(fileOpenHandler);
   const labelIsChinese = containsChinese(entity.label);
@@ -242,7 +259,7 @@ export const InlineEntityChip = memo(function InlineEntityChip({
           entity.mono ? styles.monoLabel : styles.proseLabel,
           isLink ? styles.linkLabel : styles.entityLabel,
         ]}>
-        {entity.label}
+        {label}
       </Text>
     </>
   );
@@ -284,7 +301,7 @@ export const InlineEntityChip = memo(function InlineEntityChip({
   }
 
   return (
-    <View style={[styles.chip, styles.defaultChip, {maxWidth}]}>
+    <View accessible accessibilityLabel={entity.label} style={[styles.chip, styles.defaultChip, {maxWidth}]}>
       {content}
     </View>
   );
@@ -301,6 +318,9 @@ const styles = themedStyles(() =>
       borderRadius: 5,
       borderWidth: StyleSheet.hairlineWidth,
       gap: 4,
+      minWidth: 0,
+      flexShrink: 1,
+      overflow: 'hidden',
       transform: [{translateY: Platform.OS === 'android' ? 3 : 2}],
     },
     defaultChip: {
@@ -327,10 +347,10 @@ const styles = themedStyles(() =>
       lineHeight: 16,
     },
     monoLabel: {
-      fontSize: 12.5,
+      fontSize: MONO_LABEL_SIZE,
     },
     proseLabel: {
-      fontSize: 13.5,
+      fontSize: PROSE_LABEL_SIZE,
     },
     entityLabel: {
       color: palette.entityText,

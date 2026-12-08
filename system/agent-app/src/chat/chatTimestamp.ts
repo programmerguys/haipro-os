@@ -123,9 +123,18 @@ export function isRevealGesture(dx: number, dy: number): boolean {
   return dx <= -TIME_REVEAL_SLOP && Math.abs(dx) > Math.abs(dy) * 2;
 }
 
-/** The slide's offset for a finger at [dx]: follows the finger up to the column's width, then resists. */
+/** How far past the minute column the rows may be pulled before they stop: a short, firm rubber band. */
+export const TIME_REVEAL_OVERSHOOT = 12;
+/** The rows' furthest slide in either direction: the minute column plus its overshoot, never more. */
+export const TIME_REVEAL_MAX = TIME_REVEAL_WIDTH + TIME_REVEAL_OVERSHOOT;
+
+/**
+ * The slide's offset for a finger at [dx]: follows the finger up to the column's width, then resists and stops at
+ * [TIME_REVEAL_MAX]. The bound is hard: a long drag (or a bad touch sample) must never carry the whole conversation
+ * off the screen's left edge — an unbounded rubber band moved it ~100 dp on a 300 dp swipe.
+ */
 export function revealOffset(dx: number): number {
-  if (dx >= 0) return 0;
+  if (!Number.isFinite(dx) || dx >= 0) return 0;
   const over = -dx - TIME_REVEAL_WIDTH;
-  return over <= 0 ? dx : -(TIME_REVEAL_WIDTH + over * 0.2);
+  return over <= 0 ? dx : -(TIME_REVEAL_WIDTH + Math.min(over * 0.2, TIME_REVEAL_OVERSHOOT));
 }

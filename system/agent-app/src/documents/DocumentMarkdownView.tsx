@@ -2,8 +2,8 @@
  * Full-width native Markdown document renderer for the fullscreen viewer.
  * Reuses `EnrichedMarkdownText` + `RichMarkdownBlock` without narrow chat-bubble margins.
  */
-import React, {memo, useMemo} from 'react';
-import {Linking, ScrollView, StyleSheet, View} from 'react-native';
+import React, {memo, useMemo, useState} from 'react';
+import {Linking, ScrollView, StyleSheet, View, useWindowDimensions} from 'react-native';
 import {EnrichedMarkdownText, type MarkdownStyle} from 'react-native-enriched-markdown';
 import {chatColors, chatMetrics, getChatAppearance, themed, themedStyles} from '../chat/chatTheme';
 import {splitMarkdownRenderBlocks} from '../markdown/markdownBlocks';
@@ -110,6 +110,7 @@ const documentStyles = themed(() => ({
 }));
 
 const mdFlags = {latexMath: false};
+const DOCUMENT_GUTTER = 16;
 const openWebLink = ({url}: {url: string}) => {
   if (isWebUrl(url)) void Linking.openURL(url.trim()).catch(() => {});
 };
@@ -128,13 +129,21 @@ export const DocumentMarkdownView = memo(function DocumentMarkdownView({
   const chinese = useMemo(() => containsChinese(markdown), [markdown]);
   const blocks = useMemo(() => splitMarkdownRenderBlocks(markdown), [markdown]);
   const style = chinese ? documentStyles.chinese : documentStyles.latin;
+  // The page's own content width bounds its inline chips (it is set by the viewer, not by the content, so measuring
+  // it cannot feed back); before the first layout, the full-screen viewer's width less its gutters.
+  const {width: windowWidth} = useWindowDimensions();
+  const [measuredWidth, setMeasuredWidth] = useState<number | null>(null);
+  const contentWidth = measuredWidth ?? Math.max(0, windowWidth - DOCUMENT_GUTTER * 2);
 
   return (
     <ScrollView
       style={styles.scroll}
       contentContainerStyle={[styles.content, {paddingBottom: bottomInset + 36}]}
       showsVerticalScrollIndicator>
-      <View style={styles.inner}>
+      <View style={styles.inner} onLayout={event => {
+        const next = Math.round(event.nativeEvent.layout.width);
+        setMeasuredWidth(previous => (previous === next ? previous : next));
+      }}>
         {blocks.map((block, index) => {
           const isLast = index === blocks.length - 1;
           return block.kind === 'native' ? (
@@ -161,6 +170,7 @@ export const DocumentMarkdownView = memo(function DocumentMarkdownView({
               gitContext={block.gitContext}
               trailing={!isLast}
               onOpenFile={onOpenFile}
+              contentWidth={contentWidth}
             />
           );
         })}
@@ -175,7 +185,7 @@ const styles = themedStyles(() =>
       flex: 1,
     },
     content: {
-      paddingHorizontal: 16,
+      paddingHorizontal: DOCUMENT_GUTTER,
       paddingTop: 14,
     },
     inner: {

@@ -1,10 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  CHIP_CHROME_WIDTH,
+  CHIP_LINE_RESERVE,
+  CHIP_MAX_WIDTH,
   classifyInlineCode,
   classifyLink,
+  compactEntityLabel,
+  estimateLabelWidth,
+  inlineChipMaxWidth,
+  MARKDOWN_LIST_INDENT,
+  MARKDOWN_QUOTE_INDENT,
   tokenizeInlineText,
 } from './inlineEntity.ts';
+import {readFileSync} from 'node:fs';
 import {splitMarkdownRenderBlocks} from './markdownBlocks.ts';
 
 const entitiesOf = (text, gitContext = false) =>
@@ -206,4 +215,110 @@ test('splitMarkdownRenderBlocks keeps plain prose, fenced code, and tables nativ
   assert.equal(blocks[1].node.type, 'paragraph');
   assert.equal(blocks[2].kind, 'native');
   assert.match(blocks[2].text, /^```ts[\s\S]*其他部分没有特殊实体。$/);
+});
+
+// --- Inline chip width bounds (Pixel 9 regression: a folder chip ran through the reply bubble's right edge) ---
+
+// Mirrors chatTheme's assistantBubbleContentWidth: 16 dp gutters × 2, the 48 dp opposite inset, 8 dp padding × 2.
+const bubbleContent = windowWidth => windowWidth - 16 * 2 - 48 - 8 * 2;
+
+test('a chip is never wider than the block it sits in, at any nesting or screen width', () => {
+  for (const windowWidth of [320, 360, 393, 411, 448, 600, 800, 1280]) {
+    const content = bubbleContent(windowWidth);
+    for (const indent of [0, MARKDOWN_LIST_INDENT, MARKDOWN_LIST_INDENT * 2, MARKDOWN_QUOTE_INDENT + MARKDOWN_LIST_INDENT, MARKDOWN_LIST_INDENT * 5]) {
+      const available = content - indent;
+      const max = inlineChipMaxWidth(available);
+      assert.ok(max <= Math.max(available, 96), `${windowWidth}/${indent}: ${max} > ${available}`);
+      assert.ok(max <= CHIP_MAX_WIDTH);
+      // With room, the reserve for glued punctuation ("（" + chip + "）") is kept beside the chip.
+      if (available - CHIP_LINE_RESERVE >= 96 && available - CHIP_LINE_RESERVE <= CHIP_MAX_WIDTH) {
+        assert.equal(max, Math.floor(available - CHIP_LINE_RESERVE));
+      }
+    }
+  }
+  // Pixel 9 (411 dp): the old bound (width - 104 = 307 dp, + 4 dp margins) overflowed a list item's 283 dp line.
+  const listLine = bubbleContent(411) - MARKDOWN_LIST_INDENT;
+  assert.ok(inlineChipMaxWidth(listLine) + CHIP_LINE_RESERVE <= listLine);
+  assert.equal(inlineChipMaxWidth(0), 96);
+  assert.equal(inlineChipMaxWidth(Number.NaN), 96);
+  assert.equal(inlineChipMaxWidth(50), 50, 'a tiny line takes the chip at its own width, not a clamp past it');
+});
+
+test('a long path label keeps its last directory or file name instead of losing it to a middle cut', () => {
+  const folder = {kind: 'folder', label: '/Users/haipro/works/2026/projects/notes-for-tomorrows', mono: true};
+  const width = 180;
+  const short = compactEntityLabel(folder, width, 12.5);
+  assert.ok(estimateLabelWidth(short, 12.5, true) <= width, short);
+  assert.ok(short.startsWith('…/'), short);
+  assert.ok(short.endsWith('notes-for-tomorrows'), short);
+
+  const roomy = compactEntityLabel(folder, 260, 12.5);
+  assert.ok(roomy.endsWith('/projects/notes-for-tomorrows'), `keeps parents that fit: ${roomy}`);
+  assert.ok(estimateLabelWidth(roomy, 12.5, true) <= 260);
+
+  const file = {kind: 'file', label: '/Users/haipro/works/src/components/AVeryLongComponentNameThatNeverEnds.tsx:42', mono: true};
+  const tight = compactEntityLabel(file, 120, 12.5);
+  assert.ok(estimateLabelWidth(tight, 12.5, true) <= 120, tight);
+  assert.ok(tight.startsWith('…/'), tight);
+  assert.ok(tight.endsWith('.tsx:42'), `keeps the extension and line: ${tight}`);
+  assert.ok(tight.includes('…', 2), tight);
+
+  const trailing = compactEntityLabel({kind: 'folder', label: '/Users/haipro/works/2026/longer-directory-name/', mono: true}, 190, 12.5);
+  assert.ok(trailing.endsWith('/longer-directory-name/'), trailing);
+
+  // Short labels and labels that fit come back untouched.
+  assert.equal(compactEntityLabel({kind: 'file', label: 'package.json', mono: true}, 200, 12.5), 'package.json');
+  // Non-path entities are middle-truncated within the budget.
+  const url = compactEntityLabel({kind: 'url', label: 'example.com/a/very/long/path/that/keeps/going/on', mono: false}, 100, 13.5);
+  assert.ok(estimateLabelWidth(url, 13.5, false) <= 100, url);
+});
+
+test('every compacted label fits its budget, including CJK names and absurdly narrow chips', () => {
+  const labels = [
+    '/Users/haipro/works/2026/projects/notes-for-tomorrows',
+    '/Users/haipro/文档/项目资料/二〇二六年度工作计划与复盘总结',
+    'src/a.ts',
+    '/a',
+    '/' + 'x'.repeat(300),
+  ];
+  for (const label of labels) {
+    for (const budget of [40, 80, 160, 250]) {
+      const out = compactEntityLabel({kind: 'folder', label, mono: true}, budget, 12.5);
+      assert.ok(out.length > 0);
+      if (estimateLabelWidth(label, 12.5, true) > budget && budget >= 40) {
+        assert.ok(estimateLabelWidth(out, 12.5, true) <= Math.max(budget, estimateLabelWidth('…/…x', 12.5, true)), `${label} @${budget}: ${out}`);
+      }
+    }
+  }
+  assert.ok(estimateLabelWidth('目录', 16, false) === 32, 'wide glyphs take a full em');
+});
+
+test('chips are bounded by the real block width: renderer threads indents, the chip compacts and clips', () => {
+  const blocks = readFileSync(new URL('./RichMarkdownBlocks.tsx', import.meta.url), 'utf8');
+  assert.match(blocks, /available - MARKDOWN_LIST_INDENT/);
+  assert.match(blocks, /available - MARKDOWN_QUOTE_INDENT/);
+  assert.match(blocks, /inlineChipMaxWidth\(available\)/);
+  assert.match(blocks, /contentWidth \?\? assistantBubbleContentWidth\(width\)/);
+  for (const use of blocks.match(/<InlineEntityChip [^>]*\/>/g) ?? []) assert.match(use, /maxWidth=\{chipMaxWidth\}/);
+
+  const chip = readFileSync(new URL('./InlineEntityIcons.tsx', import.meta.url), 'utf8');
+  // The old guess ignored the bubble chrome and every indent.
+  assert.doesNotMatch(chip, /width - 104/);
+  assert.match(chip, /compactEntityLabel\(entity, maxWidth - CHIP_CHROME_WIDTH, labelSize\)/);
+  assert.match(chip, /\{label\}\s*<\/Text>/);
+  const chipStyle = chip.slice(chip.indexOf('    chip: {'), chip.indexOf('    defaultChip:'));
+  assert.match(chipStyle, /overflow: 'hidden'/);
+  assert.match(chipStyle, /minWidth: 0/);
+  assert.ok(CHIP_CHROME_WIDTH >= 5 * 2 + 12.5 + 4 + 2 * 2, 'chrome budget covers padding, icon, gap and margins');
+
+  // The bubble's width comes from one helper, and the bubble clips as the last guard.
+  const surfaces = readFileSync(new URL('../chat/ChatSurfaces.tsx', import.meta.url), 'utf8');
+  assert.match(surfaces, /maxWidth: assistantBubbleMaxWidth\(width\)/);
+  const bubble = surfaces.slice(surfaces.indexOf('  bubble: {'), surfaces.indexOf('  quickStarts:'));
+  assert.match(bubble, /overflow: 'hidden'/);
+  const theme = readFileSync(new URL('../chat/chatTheme.ts', import.meta.url), 'utf8');
+  assert.match(theme, /assistantBubbleMaxWidth\(windowWidth\) - chatMetrics\.bubblePadding \* 2/);
+
+  const doc = readFileSync(new URL('../documents/DocumentMarkdownView.tsx', import.meta.url), 'utf8');
+  assert.match(doc, /contentWidth=\{contentWidth\}/);
 });

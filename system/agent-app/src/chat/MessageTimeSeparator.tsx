@@ -12,7 +12,7 @@
 import React, {createContext, useContext, useMemo, useState, type ReactNode} from 'react';
 import {Animated, PanResponder, StyleSheet, Text, View, type GestureResponderHandlers} from 'react-native';
 import {chatColors, chatType, themedStyles} from './chatTheme';
-import {formatClock, formatSeparator, isRevealGesture, revealOffset, TIME_REVEAL_WIDTH, type TimeLanguage} from './chatTimestamp';
+import {formatClock, formatSeparator, isRevealGesture, revealOffset, TIME_REVEAL_MAX, TIME_REVEAL_WIDTH, type TimeLanguage} from './chatTimestamp';
 
 export function MessageTimeSeparator({atMs, nowMs, language, withDay = false, testID}: {
   atMs: number; nowMs: number; language: TimeLanguage; withDay?: boolean; testID?: string;
@@ -25,12 +25,26 @@ export function MessageTimeSeparator({atMs, nowMs, language, withDay = false, te
 
 const RevealContext = createContext<Animated.Value | null>(null);
 
-/** The slide's shared offset and the touch handlers that drive it; spread [panHandlers] on a view around the list. */
-export function useTimeReveal(): {offset: Animated.Value; panHandlers: GestureResponderHandlers} {
+/** The slide back to rest, on the JS driver (see [useTimeReveal]). */
+export const TIME_REVEAL_SETTLE = {toValue: 0, useNativeDriver: false, speed: 18, bounciness: 4} as const;
+
+/**
+ * The slide's shared offset and the touch handlers that drive it; spread [panHandlers] on a view around the list.
+ *
+ * Rest is 0, and every path back to rest ends there exactly:
+ * - The finger drives the offset with `setValue` on the JS thread, so the settle spring runs on the JS driver too.
+ *   One driver keeps one truth: a native-driven spring leaves the JS value at the last finger position until its end
+ *   event arrives, and any row that renders in that window (a streaming reply re-renders rows constantly) commits
+ *   that stale offset to its view after the native animation has finished, stranding the conversation off-screen.
+ * - When the spring completes, the value is set to 0 outright; [reset] snaps to rest from outside (the list calls it
+ *   when a vertical drag starts, which a slide can never coexist with).
+ */
+export function useTimeReveal(): {offset: Animated.Value; panHandlers: GestureResponderHandlers; reset: () => void} {
   const [offset] = useState(() => new Animated.Value(0));
-  const panHandlers = useMemo(() => {
-    const settle = () => Animated.spring(offset, {toValue: 0, useNativeDriver: true, speed: 18, bounciness: 4}).start();
-    return PanResponder.create({
+  const reveal = useMemo(() => {
+    const settle = () => Animated.spring(offset, TIME_REVEAL_SETTLE).start(({finished}) => { if (finished) offset.setValue(0); });
+    const reset = () => { offset.stopAnimation(); offset.setValue(0); };
+    const panHandlers = PanResponder.create({
       onMoveShouldSetPanResponder: (_event, gesture) => isRevealGesture(gesture.dx, gesture.dy),
       onPanResponderGrant: () => offset.stopAnimation(),
       onPanResponderMove: (_event, gesture) => offset.setValue(revealOffset(gesture.dx)),
@@ -39,8 +53,9 @@ export function useTimeReveal(): {offset: Animated.Value; panHandlers: GestureRe
       onPanResponderRelease: settle,
       onPanResponderTerminate: settle,
     }).panHandlers;
+    return {panHandlers, reset};
   }, [offset]);
-  return {offset, panHandlers};
+  return {offset, ...reveal};
 }
 
 export function TimeRevealProvider({offset, children}: {offset: Animated.Value; children: ReactNode}) {
@@ -52,7 +67,9 @@ export function TimeRevealRow({atMs, testID, children}: {atMs: number | undefine
   const offset = useContext(RevealContext);
   if (!offset) return <>{children}</>;
   const opacity = offset.interpolate({inputRange: [-TIME_REVEAL_WIDTH, -8, 0], outputRange: [1, 0, 0], extrapolate: 'clamp'});
-  return <Animated.View style={{transform: [{translateX: offset}]}}>
+  // The clamp repeats revealOffset's bound at the view, so no value — whatever drives it — slides a row further.
+  const translateX = offset.interpolate({inputRange: [-TIME_REVEAL_MAX, 0], outputRange: [-TIME_REVEAL_MAX, 0], extrapolate: 'clamp'});
+  return <Animated.View style={{transform: [{translateX}]}}>
     {children}
     {atMs !== undefined && <Animated.Text testID={testID} pointerEvents="none" importantForAccessibility="no"
       style={[styles.clock, {opacity}]} numberOfLines={1}>{formatClock(atMs)}</Animated.Text>}
