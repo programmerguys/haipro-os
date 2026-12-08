@@ -4,6 +4,33 @@
  * without the engine.
  */
 import {requireOptionalNativeModule} from 'expo';
+import {
+  AUDIO_DICTATION_SCOPE,
+  AUDIO_SETTINGS_ROUTE,
+  AudioSettingsError,
+  decodeAudioSettingsEnvelope,
+  encodeAudioSettingsCommand,
+  type AudioLiveProfileId,
+  type AudioSettingsCommand,
+  type AudioSettingsSnapshot,
+} from '../model/audioSettings.ts';
+
+export type {
+  AudioDictationBackend,
+  AudioDictationError,
+  AudioDictationLanguage,
+  AudioDictationSettings,
+  AudioFalModel,
+  AudioFalSettings,
+  AudioGeminiSettings,
+  AudioLiveProfileId,
+  AudioLiveSettings,
+  AudioReadingLanguage,
+  AudioReadingSettings,
+  AudioSettingsCommand,
+  AudioSettingsSnapshot,
+} from '../model/audioSettings.ts';
+export {AUDIO_DICTATION_SCOPE, AUDIO_SETTINGS_ROUTE, AudioSettingsError} from '../model/audioSettings.ts';
 
 type Subscription = {remove(): void};
 
@@ -68,6 +95,7 @@ type SpeechEvent = {speech: ReplySpeech | null};
 type TakuVoiceModule = {
   isAvailable(): boolean;
   openSettings(): Promise<void>;
+  callAudioSettings(commandJson: string): Promise<string>;
   enterChat(owner: string, threadId: string): Promise<void>;
   leaveChat(owner: string): Promise<void>;
   start(owner: string, threadId: string): Promise<VoiceStartSnapshot>;
@@ -85,9 +113,94 @@ export function voiceAvailable(): boolean {
   try { return nativeModule?.isAvailable() ?? false; } catch { return false; }
 }
 
+/** Routes in-app to the integrated Audio & Live Talk settings section instead of launching an external app. */
+export async function openAudioSettings(): Promise<void> {
+  const {router} = await import('expo-router');
+  router.push(AUDIO_SETTINGS_ROUTE);
+}
+
+/** Alias kept for existing callers; opens the in-app `/system-ai?section=audio` section. */
 export async function openVoiceSettings(): Promise<void> {
-  if (!nativeModule) throw new Error('Voice settings are not available');
-  await nativeModule.openSettings();
+  await openAudioSettings();
+}
+
+export async function callAudioSettings(command: AudioSettingsCommand): Promise<AudioSettingsSnapshot> {
+  const payload = encodeAudioSettingsCommand(command);
+  if (!nativeModule?.callAudioSettings) {
+    throw new AudioSettingsError('CONFIG_UNAVAILABLE', 'Audio settings are not available on this device');
+  }
+  try {
+    const raw = await nativeModule.callAudioSettings(payload);
+    return decodeAudioSettingsEnvelope(raw);
+  } catch (error) {
+    if (error instanceof AudioSettingsError) throw error;
+    const code = typeof (error as {code?: unknown})?.code === 'string'
+      ? (error as {code: string}).code
+      : 'CONFIG_UNAVAILABLE';
+    const message = error instanceof Error && error.message
+      ? error.message
+      : 'Audio settings request failed';
+    throw new AudioSettingsError(code, message);
+  }
+}
+
+export function readAudioSettings(): Promise<AudioSettingsSnapshot> {
+  return callAudioSettings({action: 'read'});
+}
+
+export function saveLiveKey(key: string): Promise<AudioSettingsSnapshot> {
+  return callAudioSettings({action: 'saveLiveKey', key});
+}
+
+export function clearLiveKey(): Promise<AudioSettingsSnapshot> {
+  return callAudioSettings({action: 'removeLiveKey'});
+}
+
+export function saveFalKey(key: string): Promise<AudioSettingsSnapshot> {
+  return callAudioSettings({action: 'saveFalKey', key});
+}
+
+export function clearFalKey(): Promise<AudioSettingsSnapshot> {
+  return callAudioSettings({action: 'removeFalKey'});
+}
+
+export function selectFalModel(model: string): Promise<AudioSettingsSnapshot> {
+  return callAudioSettings({action: 'selectFalModel', model});
+}
+
+export function setLiveProfile(profileId: AudioLiveProfileId): Promise<AudioSettingsSnapshot> {
+  return callAudioSettings({action: 'selectLiveProvider', profileId});
+}
+
+export function setAudioEnabled(enabled: boolean): Promise<AudioSettingsSnapshot> {
+  return callAudioSettings({action: 'setAudioEnabled', enabled});
+}
+
+export function configureReading(language: string, voiceId: string, speed: number): Promise<AudioSettingsSnapshot> {
+  return callAudioSettings({action: 'configureReading', language, voiceId, speed});
+}
+
+export function resetReading(language: string): Promise<AudioSettingsSnapshot> {
+  return callAudioSettings({action: 'resetReading', language});
+}
+
+export function configureDictation(
+  primaryProfileId: string,
+  fallbackProfileId: string | null,
+  language: string,
+  scope: string = AUDIO_DICTATION_SCOPE,
+): Promise<AudioSettingsSnapshot> {
+  return callAudioSettings({
+    action: 'configureDictation',
+    scope,
+    primaryProfileId,
+    fallbackProfileId,
+    language,
+  });
+}
+
+export function resetDictation(scope: string = AUDIO_DICTATION_SCOPE): Promise<AudioSettingsSnapshot> {
+  return callAudioSettings({action: 'resetDictation', scope});
 }
 
 export async function startVoice(owner: string, threadId: string): Promise<VoiceStartSnapshot> {

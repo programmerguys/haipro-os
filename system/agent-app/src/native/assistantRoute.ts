@@ -1,5 +1,5 @@
 const scheme = 'taku-agent://';
-const sections = {connection: true, account: true};
+const sections = {connection: true, account: true, audio: true};
 const threadIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const screenKeyPattern = /^task-[a-f0-9]{20}$/;
 

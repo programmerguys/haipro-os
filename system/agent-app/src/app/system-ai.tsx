@@ -42,6 +42,7 @@ import { createNativeAppPermissionsRepository } from "../model/appPermissionsRep
 import { activeSources } from "../model/proactiveEvents";
 import { createEventsRepository } from "../native/proactive";
 import { AgyGeminiAccount } from "../settings/AccountSettings";
+import { AudioSettingsSection } from "../settings/AudioSettingsSection";
 import { useChatAppearance } from "../chat/chatTheme";
 import { engineLabel, LIVE_PROVIDERS, useLiveProvider } from "../chat/useLiveTalk";
 import { saveChatAppearance } from "../native/chatAppearance";
@@ -73,10 +74,12 @@ type UsageRecord = {
   status: string;
   code?: string;
 };
-type Section = "connection" | "account";
-const SECTION_KEYS: readonly Section[] = ["connection", "account"];
+type Section = "connection" | "account" | "audio";
+const SECTION_KEYS: readonly Section[] = ["connection", "account", "audio"];
 function sectionTitle(section: Section, t: SystemAiText): string {
-  return section === "connection" ? t("mainAssistantConnection") : t("accounts");
+  if (section === "connection") return t("mainAssistantConnection");
+  if (section === "audio") return t("audioSectionTitle");
+  return t("accounts");
 }
 /** Tolerates fields an older or partial read leaves out. */
 function normalize(raw: Partial<State>): State {
@@ -346,8 +349,9 @@ export default function SystemAiScreen() {
   // Sign-in and key entry are a page of this screen, not a sheet: a sheet is a separate window,
   // which the screenshot protection for one-time codes and key fields would not cover.
   const accountPage = section === "account";
-  const sheetSection = accountPage ? null : section;
-  const subPage = accountPage;
+  const audioPage = section === "audio";
+  const subPage = accountPage || audioPage;
+  const sheetSection = subPage ? null : section;
   const [permissions, setPermissions] = useState<AppPermissionsSnapshot | null>(null);
   const [permissionRepository] = useState(() =>
     createNativeAppPermissionsRepository((action, params) => callAgent(action, params)),
@@ -506,7 +510,7 @@ export default function SystemAiScreen() {
     router.replace("/");
     void closeAgent();
   }, [router]);
-  const openFeature = async (feature: "audio" | "ime" | "memory") => {
+  const openFeature = async (feature: "ime" | "memory") => {
     try { await callAgent("manageSystemAi", { operation: "openFeature", feature }); }
     catch (problem) { ToastAndroid.show(failure(problem, t), ToastAndroid.LONG); }
   };
@@ -585,7 +589,7 @@ export default function SystemAiScreen() {
           <Text style={{ fontSize: 28, color: palette.ink }}>‹</Text>
         </Pressable>
         <Label color={palette.ink} size={22} medium style={{ flex: 1 }}>
-          {accountPage ? sectionTitle("account", t) : t("title")}
+          {subPage && section ? sectionTitle(section, t) : t("title")}
         </Label>
       </View>
       {accountPage ? (
@@ -595,6 +599,12 @@ export default function SystemAiScreen() {
               <ManagementDetails key="account" section="account" palette={palette} language={language} t={t} accountText={accountText}
                 onUpdated={() => void refresh()} />
             </View>
+          </ScrollView>
+        </KeyboardAvoidingView>
+      ) : audioPage ? (
+        <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
+          <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+            <AudioSettingsSection palette={palette} t={t} onChanged={() => void refresh()} />
           </ScrollView>
         </KeyboardAvoidingView>
       ) : (
@@ -728,7 +738,7 @@ export default function SystemAiScreen() {
               </View>)}
               <Row palette={palette} title={t("inputMethodSettings")} sub={t("inputMethodSettingsSub")} onPress={() => void openFeature("ime")} />
               <Row palette={palette} title={t("memorySettings")} sub={t("memorySettingsSub")} onPress={() => void openFeature("memory")} />
-              <Row palette={palette} title={t("takuAudio")} sub={data.audioAvailable ? t("takuAudioSub") : t("takuAudioUnavailableSub")} onPress={() => void openFeature("audio")} />
+              <Row palette={palette} title={t("takuAudio")} sub={data.audioAvailable ? t("takuAudioSub") : t("takuAudioUnavailableSub")} onPress={() => setSection("audio")} />
               <Row palette={palette} title={t("backgroundWorkspaces")} sub={t("backgroundWorkspacesSub")} onPress={() => router.push("/workspaces")} />
               <View style={styles.switchRow}>
                 <View style={{ flex: 1, gap: 4 }}>
