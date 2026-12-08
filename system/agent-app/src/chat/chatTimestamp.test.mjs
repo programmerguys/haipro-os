@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {
   formatClock, formatSeparator, isRevealGesture, revealOffset, rowTimes, timeSeparators,
-  TIME_GAP_MS, TIME_REVEAL_SLOP, TIME_REVEAL_WIDTH,
+  TIME_GAP_MS, TIME_REVEAL_MAX, TIME_REVEAL_OVERSHOOT, TIME_REVEAL_SLOP, TIME_REVEAL_WIDTH,
 } from './chatTimestamp.ts';
 
 // Local wall-clock times, so the expectations hold in any time zone. "Now" is Tuesday 8 Dec 2026, 15:00.
@@ -107,7 +107,38 @@ test('the slide starts only on a clear leftward move, follows the finger, then r
   assert.equal(revealOffset(10), 0);
   assert.equal(revealOffset(-20), -20);
   assert.equal(revealOffset(-TIME_REVEAL_WIDTH), -TIME_REVEAL_WIDTH);
-  assert.equal(revealOffset(-TIME_REVEAL_WIDTH - 100), -(TIME_REVEAL_WIDTH + 20));
+  assert.equal(revealOffset(-TIME_REVEAL_WIDTH - 30), -(TIME_REVEAL_WIDTH + 6), 'resists past the column');
+  assert.equal(revealOffset(-TIME_REVEAL_WIDTH - 100), -TIME_REVEAL_MAX, 'and stops at the bound');
+});
+
+test('the slide is hard-bounded: no drag, however long or malformed, carries the rows past the minute column', () => {
+  // Pixel 9 regression: a ~300 dp swipe left the whole conversation ~100 dp off the left edge.
+  for (const dx of [-120, -300, -412, -2000, -1e9, -Infinity, Number.NaN]) {
+    const offset = revealOffset(dx);
+    assert.ok(offset >= -TIME_REVEAL_MAX && offset <= 0, `dx ${dx} -> ${offset}`);
+  }
+  assert.equal(TIME_REVEAL_MAX, TIME_REVEAL_WIDTH + TIME_REVEAL_OVERSHOOT);
+  assert.ok(TIME_REVEAL_MAX <= 72, 'the slide never moves the rows much more than the minute column');
+  assert.equal(revealOffset(-1e9), -TIME_REVEAL_MAX);
+  assert.equal(revealOffset(Number.NaN), 0);
+});
+
+test('every way back to rest ends at 0 on one driver, and a vertical drag snaps the rows home', () => {
+  const source = readFileSync(new URL('./MessageTimeSeparator.tsx', import.meta.url), 'utf8');
+  const hook = source.slice(source.indexOf('export function useTimeReveal'), source.indexOf('export function TimeRevealProvider'));
+  // The finger drives the value from JS; a native-driven settle would leave JS and native disagreeing mid-spring.
+  assert.match(source, /TIME_REVEAL_SETTLE = \{toValue: 0, useNativeDriver: false/);
+  assert.doesNotMatch(source, /useNativeDriver: true/);
+  assert.match(hook, /onPanResponderRelease: settle/);
+  assert.match(hook, /onPanResponderTerminate: settle/);
+  assert.match(hook, /start\(\(\{finished\}\) => \{ if \(finished\) offset\.setValue\(0\); \}\)/);
+  assert.match(hook, /const reset = \(\) => \{ offset\.stopAnimation\(\); offset\.setValue\(0\); \}/);
+  // The row clamps the offset itself, so nothing drives it past the bound.
+  const row = source.slice(source.indexOf('export function TimeRevealRow'));
+  assert.match(row, /inputRange: \[-TIME_REVEAL_MAX, 0\], outputRange: \[-TIME_REVEAL_MAX, 0\], extrapolate: 'clamp'/);
+  assert.match(row, /transform: \[\{translateX\}\]/);
+  const screen = readFileSync(new URL('../components/AgentChatScreen.tsx', import.meta.url), 'utf8');
+  assert.match(screen, /onScrollBeginDrag=\{\(\) => \{timeReveal\.reset\(\); markScroll\('dragBegin'\);\}\}/);
 });
 
 test('the chat list draws the time lines around its rows, and the row renderers stay free of them', () => {

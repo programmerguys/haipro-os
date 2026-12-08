@@ -400,3 +400,87 @@ export function tokenizeInlineText(text: string, gitContext = false): InlineText
 
 /** True when a plain paragraph/block has Git/PR context for `#123` and bare commit SHA recognition. */
 export const hasGitContext = (text: string): boolean => GIT_CONTEXT_RE.test(text);
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Inline chip geometry.
+//
+// A chip is an inline attachment inside a React Native <Text>. On Android the paragraph is laid out by StaticLayout,
+// which treats the attachment as one unbreakable glyph: it can move it to the next line, but it can never shrink or
+// wrap it. A chip wider than the space it is given therefore runs straight through the bubble's right edge. The chip's
+// width must be bounded by the real content width of the block it sits in (bubble or document page, minus every list /
+// quote indent above it), with room left for the punctuation that Unicode line breaking glues to it ("（", "）", "：").
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** Room kept beside a chip for the characters line breaking will not separate from it: two CJK glyphs at 16 dp. */
+export const CHIP_LINE_RESERVE = 32;
+/** The narrowest a chip is made before it simply takes the whole (tiny) line. */
+export const CHIP_MIN_WIDTH = 96;
+/** The widest a chip ever gets, even on tablets: a path label longer than this reads worse, not better. */
+export const CHIP_MAX_WIDTH = 340;
+/** Chip chrome outside the label: 5 dp padding × 2, 12.5 dp icon, 4 dp gap, hairline borders, 2 dp margin × 2. */
+export const CHIP_CHROME_WIDTH = 32;
+/** Indent a Markdown list item takes from its content: 8 dp padding, 20 dp marker, 4 dp marker margin. */
+export const MARKDOWN_LIST_INDENT = 32;
+/** Indent a Markdown blockquote takes from its content: 3 dp rule and 10 dp padding on both sides. */
+export const MARKDOWN_QUOTE_INDENT = 23;
+
+/**
+ * The widest an inline chip may be inside a block whose content is [available] dp wide. Never wider than the block
+ * itself, whatever the clamps say.
+ */
+export function inlineChipMaxWidth(available: number): number {
+  if (!Number.isFinite(available) || available <= 0) return CHIP_MIN_WIDTH;
+  const width = Math.min(CHIP_MAX_WIDTH, Math.max(CHIP_MIN_WIDTH, available - CHIP_LINE_RESERVE));
+  return Math.floor(Math.min(width, available));
+}
+
+const WIDE_CHAR_RE = /[ᄀ-ᅟ⺀-꓏가-힣豈-﫿︰-﹏＀-｠￠-￦]/u;
+
+/** A conservative estimate of a label's drawn width: wide (CJK / full-width) glyphs take a full em. */
+export function estimateLabelWidth(label: string, fontSize: number, mono: boolean): number {
+  const narrow = fontSize * (mono ? 0.62 : 0.58);
+  let width = 0;
+  for (const char of label) width += WIDE_CHAR_RE.test(char) ? fontSize : narrow;
+  return width;
+}
+
+const ELLIPSIS = '…';
+
+function truncateMiddle(text: string, fits: (candidate: string) => boolean): string {
+  const chars = Array.from(text);
+  // Keep the end (an extension, a final word) a little longer than the start.
+  for (let keep = chars.length - 1; keep >= 2; keep--) {
+    const tail = Math.ceil(keep * 0.6);
+    const head = keep - tail;
+    const candidate = chars.slice(0, head).join('') + ELLIPSIS + chars.slice(chars.length - tail).join('');
+    if (fits(candidate)) return candidate;
+  }
+  return chars.length > 0 ? ELLIPSIS + chars[chars.length - 1] : text;
+}
+
+/**
+ * The label a chip shows in [labelWidth] dp. A path keeps what identifies it — the file or last directory name and as
+ * many parents as fit, behind "…/" — instead of a mid-string cut that hides the name; a name that is still too long
+ * is cut in the middle, keeping its extension. Short labels and non-path entities come back unchanged.
+ */
+export function compactEntityLabel(entity: Pick<InlineEntity, 'kind' | 'label' | 'mono'>, labelWidth: number, fontSize: number): string {
+  const {label} = entity;
+  const fits = (candidate: string) => estimateLabelWidth(candidate, fontSize, entity.mono) <= labelWidth;
+  if (fits(label)) return label;
+  if (entity.kind === 'file' || entity.kind === 'folder') {
+    // Splitting on "/" keeps a ":line" / ":line:col" suffix with the file name it belongs to.
+    const trailingSlash = label.length > 1 && label.endsWith('/');
+    const body = trailingSlash ? label.slice(0, -1) : label;
+    const segments = body.split('/').filter(Boolean);
+    if (segments.length > 1) {
+      for (let count = segments.length - 1; count >= 1; count--) {
+        const candidate = `${ELLIPSIS}/${segments.slice(segments.length - count).join('/')}${trailingSlash ? '/' : ''}`;
+        if (fits(candidate)) return candidate;
+      }
+    }
+    const name = segments[segments.length - 1] ?? body;
+    const prefix = segments.length > 1 ? `${ELLIPSIS}/` : '';
+    return prefix + truncateMiddle(name, candidate => fits(prefix + candidate));
+  }
+  return truncateMiddle(label, fits);
+}

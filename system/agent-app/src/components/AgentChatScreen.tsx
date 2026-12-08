@@ -1405,7 +1405,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
         scrollIntent.current = createScrollIntent();
         scrollToEnd(true);
       }}
-      onScrollBeginDrag={() => markScroll('dragBegin')}
+      // A vertical drag and a sideways slide never coexist: starting one puts the rows back at rest.
+      onScrollBeginDrag={() => {timeReveal.reset(); markScroll('dragBegin');}}
       onScrollEndDrag={event => {onScroll(event); markScroll('dragEnd');}}
       onMomentumScrollBegin={() => markScroll('momentumBegin')}
       onMomentumScrollEnd={event => {onScroll(event); markScroll('momentumEnd');}}

@@ -192,7 +192,17 @@ export const chatTitle = 'TAKU';
  * Figma 2-1 geometry (dp); `strip` is the room the pinned Task row takes under the title: the
  * conversation starts 80 dp below the title row (1-0 1725:1974; 60 dp capsules, 20 dp below).
  */
-export const chatMetrics = {side: 16, header: 64, itemGap: 24, replyGap: 12, composerBottom: 40, bubbleMinInset: 48, composerMax: 380, strip: 80};
+export const chatMetrics = {side: 16, header: 64, itemGap: 24, replyGap: 12, composerBottom: 40, bubbleMinInset: 48, bubblePadding: 8, composerMax: 380, strip: 80};
+
+/** The reply bubble's widest outer width on a [windowWidth] dp screen: both list gutters and the 48 dp opposite inset. */
+export function assistantBubbleMaxWidth(windowWidth: number): number {
+  return Math.max(0, windowWidth - chatMetrics.side * 2 - chatMetrics.bubbleMinInset);
+}
+
+/** The widest content (Markdown, inline chips) a reply bubble can hold: its widest outer width less its padding. */
+export function assistantBubbleContentWidth(windowWidth: number): number {
+  return Math.max(0, assistantBubbleMaxWidth(windowWidth) - chatMetrics.bubblePadding * 2);
+}
 
 /** Motion: the sidebar's push in and out (the drawer's curve, kept quick) and the shared press fade. */
 export const chatMotion = {drawerMs: 280, drawerCloseMs: 220, drawerEase: [0.22, 1, 0.36, 1] as const, colorMs: 200};

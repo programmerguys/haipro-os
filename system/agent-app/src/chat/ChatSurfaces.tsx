@@ -1,14 +1,18 @@
 import React, {useMemo, useState, type ReactNode} from 'react';
 import {Pressable, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
 import Svg, {Defs, LinearGradient, Path, Rect, Stop} from 'react-native-svg';
-import {chatColors, chatMetrics, chatType, themedStyles} from './chatTheme';
+import {assistantBubbleMaxWidth, chatColors, chatMetrics, chatType, themedStyles} from './chatTheme';
 import {RIM_BANDS, rimSegments} from './glassRim';
 import {chatText, type ChatTextKey} from './chatText';
 
-/** Figma 300:677 / 300:686: hug the reply, leaving 48dp at the opposite edge. */
+/**
+ * Figma 300:677 / 300:686: hug the reply, leaving 48dp at the opposite edge. Its content is sized to fit
+ * (`assistantBubbleContentWidth`, which inline chips are bounded by); the clip is the last guard that nothing drawn
+ * inside a reply ever crosses its edge.
+ */
 export function AssistantBubble({children}: {children: ReactNode}) {
   const {width} = useWindowDimensions();
-  return <View style={[styles.bubble, {maxWidth: Math.max(0, width - chatMetrics.side * 2 - chatMetrics.bubbleMinInset)}]}>{children}</View>;
+  return <View style={[styles.bubble, {maxWidth: assistantBubbleMaxWidth(width)}]}>{children}</View>;
 }
 
 const quickStarts: readonly (readonly [label: ChatTextKey, prompt: ChatTextKey])[] = [
@@ -67,7 +71,7 @@ export function ComposerGlassRim({multiline}: {multiline: boolean}) {
 
 const styles = themedStyles(() => StyleSheet.create({
   bubble: {alignSelf: 'flex-start', backgroundColor: chatColors.assistantBubble, borderRadius: 16,
-    borderBottomLeftRadius: 4, padding: 8, gap: 8},
+    borderBottomLeftRadius: 4, padding: chatMetrics.bubblePadding, gap: 8, overflow: 'hidden'},
   quickStarts: {flexDirection: 'row', flexWrap: 'wrap', gap: 8},
   quickStart: {height: 38, borderRadius: 19, paddingHorizontal: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: chatColors.assistantBubble},
   quickStartPressed: {opacity: 0.7},

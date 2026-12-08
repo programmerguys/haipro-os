@@ -6,12 +6,15 @@
  * rhythm, list indentation, and blockquote styling.
  */
 import React, {Fragment, memo} from 'react';
-import {Linking, StyleSheet, Text, View} from 'react-native';
-import {chatColors, chatMetrics, getChatAppearance, themed, themedStyles} from '../chat/chatTheme';
+import {Linking, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
+import {assistantBubbleContentWidth, chatColors, chatMetrics, getChatAppearance, themed, themedStyles} from '../chat/chatTheme';
 import {isWebUrl} from '../native/MarkdownLinks';
 import {
   classifyInlineCode,
   classifyLink,
+  inlineChipMaxWidth,
+  MARKDOWN_LIST_INDENT,
+  MARKDOWN_QUOTE_INDENT,
   tokenizeInlineText,
 } from './inlineEntity';
 import type {FileOpenHandler} from '../documents/documentTarget';
@@ -34,6 +37,7 @@ function renderInlineNodes(
   chinese: boolean,
   gitContext: boolean,
   keyPrefix: string,
+  chipMaxWidth: number,
   onOpenFile?: FileOpenHandler,
 ): React.ReactNode {
   if (!nodes?.length) return null;
@@ -46,7 +50,7 @@ function renderInlineNodes(
           <Fragment key={key}>
             {parts.map((part, pIdx) =>
               part.kind === 'entity' ? (
-                <InlineEntityChip key={`${key}.e${pIdx}`} entity={part.entity} chinese={chinese} onOpenFile={onOpenFile} />
+                <InlineEntityChip key={`${key}.e${pIdx}`} entity={part.entity} chinese={chinese} maxWidth={chipMaxWidth} onOpenFile={onOpenFile} />
               ) : (
                 <Fragment key={`${key}.t${pIdx}`}>{part.text}</Fragment>
               ),
@@ -58,7 +62,7 @@ function renderInlineNodes(
         const value = node.value ?? '';
         const entity = classifyInlineCode(value);
         if (entity) {
-          return <InlineEntityChip key={key} entity={entity} chinese={chinese} onOpenFile={onOpenFile} />;
+          return <InlineEntityChip key={key} entity={entity} chinese={chinese} maxWidth={chipMaxWidth} onOpenFile={onOpenFile} />;
         }
         return (
           <Text key={key} style={styles.inlineCode}>
@@ -70,7 +74,7 @@ function renderInlineNodes(
         const label = linkTextOf(node);
         const entity = classifyLink(label, node.url);
         if (entity) {
-          return <InlineEntityChip key={key} entity={entity} chinese={chinese} onOpenFile={onOpenFile} />;
+          return <InlineEntityChip key={key} entity={entity} chinese={chinese} maxWidth={chipMaxWidth} onOpenFile={onOpenFile} />;
         }
         const url = node.url;
         if (url && isWebUrl(url)) {
@@ -80,35 +84,35 @@ function renderInlineNodes(
               style={styles.link}
               accessibilityRole="link"
               onPress={() => void Linking.openURL(url.trim()).catch(() => {})}>
-              {renderInlineNodes(node.children, chinese, gitContext, key, onOpenFile)}
+              {renderInlineNodes(node.children, chinese, gitContext, key, chipMaxWidth, onOpenFile)}
             </Text>
           );
         }
-        return <Fragment key={key}>{renderInlineNodes(node.children, chinese, gitContext, key, onOpenFile)}</Fragment>;
+        return <Fragment key={key}>{renderInlineNodes(node.children, chinese, gitContext, key, chipMaxWidth, onOpenFile)}</Fragment>;
       }
       case 'strong':
         return (
           <Text key={key} style={chinese ? styles.strongChinese : styles.strongLatin}>
-            {renderInlineNodes(node.children, chinese, gitContext, key, onOpenFile)}
+            {renderInlineNodes(node.children, chinese, gitContext, key, chipMaxWidth, onOpenFile)}
           </Text>
         );
       case 'emphasis':
         return (
           <Text key={key} style={styles.emphasis}>
-            {renderInlineNodes(node.children, chinese, gitContext, key, onOpenFile)}
+            {renderInlineNodes(node.children, chinese, gitContext, key, chipMaxWidth, onOpenFile)}
           </Text>
         );
       case 'delete':
         return (
           <Text key={key} style={styles.strike}>
-            {renderInlineNodes(node.children, chinese, gitContext, key, onOpenFile)}
+            {renderInlineNodes(node.children, chinese, gitContext, key, chipMaxWidth, onOpenFile)}
           </Text>
         );
       case 'break':
         return <Fragment key={key}>{'\n'}</Fragment>;
       default:
         return node.children?.length ? (
-          <Fragment key={key}>{renderInlineNodes(node.children, chinese, gitContext, key, onOpenFile)}</Fragment>
+          <Fragment key={key}>{renderInlineNodes(node.children, chinese, gitContext, key, chipMaxWidth, onOpenFile)}</Fragment>
         ) : (
           <Fragment key={key}>{node.value ?? ''}</Fragment>
         );
@@ -122,6 +126,7 @@ function renderBlockNode(
   gitContext: boolean,
   trailing: boolean,
   keyPrefix: string,
+  available: number,
   onOpenFile?: FileOpenHandler,
 ): React.ReactNode {
   const bodyStyle = chinese ? styles.bodyChinese : styles.bodyLatin;
@@ -129,7 +134,7 @@ function renderBlockNode(
     case 'paragraph':
       return (
         <Text key={keyPrefix} style={[bodyStyle, trailing && styles.blockGap]}>
-          {renderInlineNodes(node.children, chinese, gitContext, keyPrefix, onOpenFile)}
+          {renderInlineNodes(node.children, chinese, gitContext, keyPrefix, inlineChipMaxWidth(available), onOpenFile)}
         </Text>
       );
     case 'heading': {
@@ -144,7 +149,7 @@ function renderBlockNode(
               : styles.h4;
       return (
         <Text key={keyPrefix} style={[headingStyle, trailing && styles.blockGap]}>
-          {renderInlineNodes(node.children, chinese, gitContext, keyPrefix, onOpenFile)}
+          {renderInlineNodes(node.children, chinese, gitContext, keyPrefix, inlineChipMaxWidth(available), onOpenFile)}
         </Text>
       );
     }
@@ -153,7 +158,8 @@ function renderBlockNode(
       return (
         <View key={keyPrefix} style={[styles.blockquote, trailing && styles.blockGap]}>
           {children.map((child, idx) =>
-            renderBlockNode(child, chinese, gitContext, idx < children.length - 1, `${keyPrefix}.q${idx}`, onOpenFile),
+            renderBlockNode(child, chinese, gitContext, idx < children.length - 1, `${keyPrefix}.q${idx}`,
+              available - MARKDOWN_QUOTE_INDENT, onOpenFile),
           )}
         </View>
       );
@@ -177,6 +183,7 @@ function renderBlockNode(
                       gitContext,
                       cIdx < itemChildren.length - 1,
                       `${keyPrefix}.li${idx}.${cIdx}`,
+                      available - MARKDOWN_LIST_INDENT,
                       onOpenFile,
                     ),
                   )}
@@ -190,26 +197,35 @@ function renderBlockNode(
     default:
       return (
         <Text key={keyPrefix} style={[bodyStyle, trailing && styles.blockGap]}>
-          {renderInlineNodes(node.children, chinese, gitContext, keyPrefix, onOpenFile)}
+          {renderInlineNodes(node.children, chinese, gitContext, keyPrefix, inlineChipMaxWidth(available), onOpenFile)}
         </Text>
       );
   }
 }
 
+/**
+ * One Markdown block with inline entity chips. [contentWidth] is the widest the block can be laid out (dp); it
+ * defaults to a chat reply bubble's content width, and every chip in the block — less each list / quote indent above
+ * it — is bounded by it, so a long path can never push past the bubble or page edge (see `inlineChipMaxWidth`).
+ */
 export const RichMarkdownBlock = memo(function RichMarkdownBlock({
   node,
   chinese,
   gitContext,
   trailing,
   onOpenFile,
+  contentWidth,
 }: {
   node: MdastNode;
   chinese: boolean;
   gitContext: boolean;
   trailing: boolean;
   onOpenFile?: FileOpenHandler;
+  contentWidth?: number;
 }) {
-  return <View style={styles.width}>{renderBlockNode(node, chinese, gitContext, trailing, 'b', onOpenFile)}</View>;
+  const {width} = useWindowDimensions();
+  const available = contentWidth ?? assistantBubbleContentWidth(width);
+  return <View style={styles.width}>{renderBlockNode(node, chinese, gitContext, trailing, 'b', available, onOpenFile)}</View>;
 });
 
 const styles = themedStyles(() =>
