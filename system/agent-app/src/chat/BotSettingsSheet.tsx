@@ -12,6 +12,7 @@ import {BotAvatar} from './BotAvatar';
 import {lookName} from './BotRows';
 import {RoundButton} from './ChatOverlays';
 import {PulseDot} from './DelegationCard';
+import {EventSourceIcon} from './EventSourceIcon';
 import {DeviceBadge} from './TaskGlyphs';
 import {clockTime} from './TaskRunSheet';
 import {useClock} from './TopTaskStrip';
@@ -521,7 +522,8 @@ export function BotSettingsSheet({project, computers, tasks, artifacts, loadArti
               return <View key={trigger.id ?? `idx-${index}`} testID={`bot-settings-trigger-row-${index}`}
                 style={[styles.triggerRow, index > 0 && styles.triggerRowBorder]}>
                 <View style={styles.triggerTop}>
-                  <View style={styles.sourceBadge}>
+                  <View testID={`bot-settings-trigger-source-badge-${index}`} style={styles.sourceBadge}>
+                    <EventSourceIcon source={trigger.source} appPackage={trigger.appPackage}/>
                     <Text style={[chatType.bodySmMedium(zh), styles.primary]}>{sourceLabel(trigger.source, t)}</Text>
                   </View>
                   <View style={styles.grow}>
@@ -558,6 +560,7 @@ export function BotSettingsSheet({project, computers, tasks, artifacts, loadArti
                 <Text style={[chatType.bodySm(zh), styles.tertiary]}>{t.triggerSource}</Text>
                 <View style={styles.chips}>
                   {TRIGGER_SOURCES.map(src => <Chip key={src} label={sourceLabel(src, t)} selected={editor.source === src}
+                    badge={<EventSourceIcon source={src} appPackage={editor.source === src ? editor.appPackage : undefined}/>}
                     testID={`bot-settings-trigger-source-${src}`}
                     onPress={() => setEditor(prev => prev ? {...prev, source: src} : prev)}/>)}
                 </View>
@@ -731,7 +734,7 @@ const styles = themedStyles(() => StyleSheet.create({
   triggerRow: {gap: 8, paddingVertical: 6},
   triggerRowBorder: {borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: chatColors.hairline, paddingTop: 12},
   triggerTop: {flexDirection: 'row', alignItems: 'center', gap: 10},
-  sourceBadge: {paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8, backgroundColor: chatColors.fillControl},
+  sourceBadge: {flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8, backgroundColor: chatColors.fillControl},
   triggerActions: {flexDirection: 'row', justifyContent: 'flex-end', gap: 14},
   textAction: {paddingVertical: 2, paddingHorizontal: 4},
   editorBox: {gap: 12, paddingTop: 4},

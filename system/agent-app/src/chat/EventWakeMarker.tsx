@@ -6,20 +6,25 @@
  */
 import React from 'react';
 import {StyleSheet, Text, View} from 'react-native';
-import {Icon} from '../components/Icon';
+import {EventSourceIcon} from './EventSourceIcon';
 import {chatColors, chatType, themedStyles} from './chatTheme';
-import {sourceIcon} from './proactiveSource';
+import {eventSourceName, resolveEventSource, wakeSourceHint} from './eventSource';
 import {proactiveTextFor} from '../i18n/proactive';
 import {clip, type WakeFrame} from '../model/proactiveEvents';
 import {containsChinese} from '../theme';
 
 export function EventWakeMarker({frame, language}: {frame: WakeFrame; language: 'en' | 'zh'}) {
   const t = proactiveTextFor(language);
+  // The app or event behind the wake: a Bot trigger's first event (WeChat behind a notification rule), a perception
+  // tag in the label, or the binding's source. Sources the Proactivity copy does not name take this table's name.
+  const kind = resolveEventSource(wakeSourceHint(frame));
+  const named = t.source(frame.source) !== frame.source;
+  const lead = frame.wait !== 'none' || (named && frame.origin !== 'bot') ? t.wake(frame) : t('wokenBy', {source: eventSourceName(kind, language)});
   const detail = clip(frame.label, 48) || (frame.events > 1 ? t.plural('eventsOne', 'events', frame.events) : '');
-  const text = [t.wake(frame), detail].filter(Boolean).join(' · ');
+  const text = [lead, detail].filter(Boolean).join(' · ');
   return <View testID={`event-wake-${frame.bindingId}`} accessible accessibilityRole="text" accessibilityLabel={text} style={styles.row}>
     <View style={styles.marker}>
-      <Icon name={sourceIcon(frame.source)} size={14} color={chatColors.textTertiary}/>
+      <EventSourceIcon kind={kind} size={14}/>
       <Text numberOfLines={1} style={[chatType.bodySm(containsChinese(text)), styles.text]}>{text}</Text>
     </View>
   </View>;

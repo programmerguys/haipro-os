@@ -293,6 +293,36 @@ test('BotSettingsSheet supports adding, toggling, and deleting event trigger rul
   assert.equal(byId(tree, 'bot-settings-trigger-row-1'), undefined);
 });
 
+test('BotSettingsSheet shows each rule and each Source chip with its event source icon', () => {
+  const base = sampleProject();
+  const project = {...base, triggers: [
+    ...base.triggers,
+    {id: 'trg_wx', enabled: true, source: 'notification', appPackage: 'com.tencent.wework', keywords: [], cooldownSeconds: 60, respectQuietHours: true},
+  ]};
+  const props = {
+    project, computers: roster, tasks: [], language: 'zh', now: NOW, hostHeight: 900, bottomInset: 20,
+    onSave: async () => project, onOpenTask: () => {}, onClose: () => {},
+  };
+  let tree = expand(render(BotSettingsSheet, props, true));
+  const badge = byId(tree, 'bot-settings-trigger-source-badge-0');
+  assert.ok(byId(badge, 'event-source-icon-lark'), 'the Lark rule shows the Lark tile');
+  assert.equal(textOf(badge), '飞书', 'the label stays next to the icon');
+  // A notification rule pinned to an app shows that app.
+  assert.ok(byId(byId(tree, 'bot-settings-trigger-source-badge-1'), 'event-source-icon-wecom'));
+
+  byId(tree, 'bot-settings-trigger-add').props.onPress();
+  tree = expand(render(BotSettingsSheet, props));
+  for (const source of ['lark', 'wechat', 'notification', 'github', 'webhook', 'calendar', 'delegate', 'custom']) {
+    assert.ok(byId(byId(tree, `bot-settings-trigger-source-${source}`), `event-source-icon-${source}`), source);
+  }
+  // The selected notification chip follows the package being typed.
+  byId(tree, 'bot-settings-trigger-source-notification').props.onPress();
+  tree = expand(render(BotSettingsSheet, props));
+  byId(tree, 'bot-settings-trigger-package').props.onChangeText('com.Slack');
+  tree = expand(render(BotSettingsSheet, props));
+  assert.ok(byId(byId(tree, 'bot-settings-trigger-source-notification'), 'event-source-icon-slack'));
+});
+
 test('BotSettingsSheet renders Documents & Artifacts section with empty state and openable rows', () => {
   const opened = [];
   const emptyTree = expand(render(BotSettingsSheet, {

@@ -629,6 +629,12 @@ export interface WakeFrame {
   events: number;
   /** A one-shot wait that got its event, or ran out. */
   wait: 'none' | 'received' | 'timedOut';
+  /** `bot`: a Bot's event trigger woke its own conversation (model/botTriggerWake), not the event bus. */
+  origin?: 'bot';
+  /** The source of the first event when it differs from the binding's own (a `notification` trigger fired by WeChat). */
+  eventSource?: string;
+  /** The first event's Android package, when it came from a phone notification. */
+  appPackage?: string;
 }
 
 const WAKE = new RegExp('^\\[Taku event wake: not a message from the user\\]\\n'

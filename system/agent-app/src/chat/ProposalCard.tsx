@@ -10,10 +10,10 @@
 import React, {useEffect, useState} from 'react';
 import {Animated, Platform, Pressable, StyleSheet, Text, View} from 'react-native';
 import * as Haptics from 'expo-haptics';
-import {Icon} from '../components/Icon';
 import {chatColors, chatMotion, chatType, themedStyles} from './chatTheme';
 import {chatText} from './chatText';
-import {sourceIcon} from './proactiveSource';
+import {EventSourceIcon} from './EventSourceIcon';
+import {eventRecordHint} from './eventSource';
 import {proactiveTextFor} from '../i18n/proactive';
 import {clip, isSnoozed, localClock, type ProposalView} from '../model/proactiveEvents';
 import {containsChinese} from '../theme';
@@ -60,7 +60,7 @@ export function ProposalCard({language, view, conversation, now, onConfirm, onDi
     const until = t('laterAt', {time: localClock(view.snoozedUntil)});
     return <Pressable testID={`proposal-fold-${view.taskId}`} accessibilityRole="button" accessibilityLabel={`${source}. ${content.title}. ${until}. ${t('showNow')}`}
       onPress={onShow} style={({pressed}) => [styles.fold, pressed && styles.pressed]}>
-      <Icon name={sourceIcon(view.binding.source)} size={16} color={chatColors.textSecondary}/>
+      <EventSourceIcon {...eventRecordHint(view.events[0], view.binding.source)} size={16}/>
       <Text numberOfLines={1} style={[chatType.bodyMdMedium(containsChinese(content.title)), styles.foldTitle]}>{content.title}</Text>
       <Text numberOfLines={1} style={[chatType.bodyMd(zh), styles.foldTime]}>{until}</Text>
     </Pressable>;
@@ -86,7 +86,7 @@ export function ProposalCard({language, view, conversation, now, onConfirm, onDi
     <View style={styles.head}>
       <Pressable testID={`proposal-source-${view.taskId}`} accessibilityRole="button" accessibilityLabel={`${source}. ${t('manage')}`} disabled={!onManage} onPress={onManage} hitSlop={8}
         style={({pressed}) => [styles.badge, pressed && styles.pressed]}>
-        <View style={styles.disc}><Icon name={sourceIcon(view.binding.source)} size={16} color={chatColors.icon}/></View>
+        <View style={styles.disc}><EventSourceIcon {...eventRecordHint(view.events[0], view.binding.source)} size={16}/></View>
         <Text numberOfLines={1} style={[chatType.bodyMdMedium(containsChinese(source)), styles.source]}>{source}</Text>
       </Pressable>
       <Text accessibilityLiveRegion="polite" numberOfLines={1} style={[chatType.bodyMd(zh), styles.status, {color: status.color}]}>{status.text}</Text>
