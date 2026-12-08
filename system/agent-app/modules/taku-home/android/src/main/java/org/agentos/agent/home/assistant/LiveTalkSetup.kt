@@ -5,12 +5,13 @@ import android.net.Uri
 import org.json.JSONObject
 
 /**
- * Which Taku Home setup page (the `ai-setup` services) fixes a Live Talk failure. The Audio Engine
- * reports the same `PROVIDER_NOT_CONFIGURED` for a missing fal key (Grok Voice) and a missing Gemini
- * Live key, so the engine code alone cannot say whether the fal connection card helps.
+ * Which setup target fixes a Live Talk missing-key failure. The Audio Engine reports the same
+ * `PROVIDER_NOT_CONFIGURED` for a missing fal key (Grok Voice) and a missing Gemini Live key, so
+ * the engine code alone cannot say which provider needs a key.
  */
 internal object LiveTalkSetup {
   const val FAL = "fal"
+  const val GEMINI = "gemini"
   private const val FAL_GROK = "fal-grok"
   private val MISSING_KEY = setOf("PROVIDER_NOT_CONFIGURED", "PROVIDER_REMOVED")
   private const val AUDIO = "content://org.agentos.audio.open-access"
@@ -19,17 +20,30 @@ internal object LiveTalkSetup {
   fun missingKey(code: String) = code in MISSING_KEY
 
   /**
-   * [FAL] when the failure is a missing fal key, else null. [provider] is the profile the engine
-   * accepted for this connection; when the open request itself was refused it is null, and the
-   * answer comes from Taku Audio's [settings] read: the selected Live provider is Grok via fal and
-   * Taku Audio reports no fal key.
+   * [FAL] when the failure is a missing fal key, [GEMINI] when it is a missing Gemini Live key,
+   * else null. [provider] is the profile the engine accepted for this connection; when the open
+   * request itself was refused it is null, and the answer comes from Taku Audio's [settings] read.
    */
   fun service(code: String, provider: String?, settings: JSONObject?): String? {
     if (!missingKey(code)) return null
-    if (provider != null) return FAL.takeIf { provider == FAL_GROK }
-    val selected = settings?.optJSONObject("live")?.optString("profileId")
-    val falConfigured = settings?.optJSONObject("fal")?.opt("configured") as? Boolean ?: return null
-    return FAL.takeIf { selected == FAL_GROK && !falConfigured }
+    if (provider != null) return when (provider) {
+      FAL_GROK -> FAL
+      GEMINI_LIVE -> GEMINI
+      else -> null
+    }
+    val live = settings?.optJSONObject("live") ?: return null
+    val selected = live.optString("profileId").takeIf { it in PROVIDERS } ?: GEMINI_LIVE
+    return when (selected) {
+      FAL_GROK -> {
+        val falConfigured = settings.optJSONObject("fal")?.opt("configured") as? Boolean ?: return null
+        FAL.takeIf { !falConfigured }
+      }
+      GEMINI_LIVE -> {
+        val geminiConfigured = live.optJSONObject("gemini")?.opt("configured") as? Boolean ?: return null
+        GEMINI.takeIf { !geminiConfigured }
+      }
+      else -> null
+    }
   }
 
   /** Taku Audio's settings read (the same one onboarding uses); null when unavailable. Blocking. */

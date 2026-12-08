@@ -18,8 +18,8 @@ export type LiveTalkState = {
   levels: number[];
   task: {requestId: string | null; taskId: string | null; turnId: string | null; state: string; version: number; error: string | null} | null;
   error: string | null;
-  /** The setup page that fixes `error`: `fal` when Live Talk needs a fal key. */
-  setup?: 'fal' | null;
+  /** The setup target that fixes `error`: `fal` for a fal key, `gemini` for a Gemini Live key in Taku Audio. */
+  setup?: 'fal' | 'gemini' | null;
 };
 
 /** What Live Talk looks at: the camera, the screen (≤1 fps), or nothing (voice only). */
