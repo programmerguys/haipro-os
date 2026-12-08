@@ -126,6 +126,33 @@ export type LiveTalkOptions = {
   requestCamera?: () => Promise<boolean>;
 };
 
+/**
+ * Determines whether an incoming Live Talk snapshot should replace [previous].
+ * Checks `sessionId` and `generation` alongside `sequence` so a reconnect or new
+ * session that resets `sequence` is accepted instead of silently dropping events (CE-09),
+ * while stale snapshots from older generations or previous sessions are still rejected.
+ */
+export function shouldAcceptLiveSnapshot(
+  previous: LiveTalkState | null,
+  next: LiveTalkState | null | undefined,
+  seenSessions?: ReadonlySet<string>,
+): next is LiveTalkState {
+  if (!next) return false;
+  if (!previous) return true;
+  const prevGen = typeof previous.generation === 'number' ? previous.generation : 0;
+  const nextGen = typeof next.generation === 'number' ? next.generation : 0;
+  if (next.sessionId === previous.sessionId) {
+    if (nextGen < prevGen) return false;
+    if (nextGen > prevGen) return true;
+    return next.sequence > previous.sequence;
+  }
+  if (nextGen < prevGen) return false;
+  if (nextGen > prevGen) return true;
+  if (seenSessions?.has(next.sessionId)) return false;
+  if (next.lifecycle === 'closed' && previous.lifecycle !== 'closed' && next.sequence <= previous.sequence) return false;
+  return true;
+}
+
 export function useLiveTalk(threadId: string, loading: boolean, selectThread: (id: string) => void, options: LiveTalkOptions = {}) {
   const [state, setState] = useState<LiveTalkState | null>(null);
   const [vision, setVisionState] = useState<LiveVisionState>({...OFF_VISION, supported: hasVisionNative()});
@@ -133,25 +160,48 @@ export function useLiveTalk(threadId: string, loading: boolean, selectThread: (i
   const visionNow = useRef(vision);
   const setVision = useCallback((next: LiveVisionState) => { visionNow.current = next; setVisionState(next); }, []);
   const latest = useRef<LiveTalkState | null>(null);
+  const seenSessions = useRef<Set<string>>(new Set());
   const previousThread = useRef(threadId);
+  const currentThread = useRef(threadId);
+  useEffect(() => { currentThread.current = threadId; }, [threadId]);
+  /** Tracks a `live-start` whose caller switched away before the session snapshot arrived. */
+  const abandonedStart = useRef<{threadId: string} | null>(null);
+  const stopSessionRef = useRef<(sessionId: string) => void>(() => {});
   /** The vision a just-started call should open with, applied once its session id is known. */
   const pendingVision = useRef<{mode: VisionMode; facing: CameraFacing} | null>(null);
   const requestCamera = options.requestCamera;
   const accept = useCallback((snapshot: Snapshot) => {
     const next = snapshot?.liveTalk;
-    if (!next || (latest.current && next.sequence <= latest.current.sequence)) return;
+    if (!shouldAcceptLiveSnapshot(latest.current, next, seenSessions.current)) return;
+    if (latest.current && latest.current.sessionId !== next.sessionId) {
+      seenSessions.current.add(latest.current.sessionId);
+    }
     latest.current = next;
     setState(next);
+    const abandoned = abandonedStart.current;
+    if (
+      abandoned &&
+      next.lifecycle !== 'closed' &&
+      currentThread.current !== abandoned.threadId &&
+      currentThread.current !== (next.threadId ?? '') &&
+      (!abandoned.threadId || next.threadId === abandoned.threadId || next.threadId === null)
+    ) {
+      abandonedStart.current = null;
+      pendingVision.current = null;
+      stopSessionRef.current(next.sessionId);
+    }
   }, []);
-  const action = useCallback(async (method: string, params: object) => {
+  const action = useCallback(async (method: string, params: object): Promise<Snapshot | undefined> => {
     if (!native) throw new Error('Live Talk is not available');
     const response = JSON.parse(await native.liveAction(method, JSON.stringify(params)));
     if (!response?.ok) throw Object.assign(new Error(response?.message || 'Live Talk did not respond'), {code: response?.code});
     accept(response.result);
+    return response.result as Snapshot | undefined;
   }, [accept]);
   const stopSession = useCallback((sessionId: string) => {
     void action('assistant/live-stop', {sessionId}).catch(() => {});
   }, [action]);
+  useEffect(() => { stopSessionRef.current = stopSession; }, [stopSession]);
   useEffect(() => {
     if (!native) return;
     let mounted = true;
@@ -210,20 +260,40 @@ export function useLiveTalk(threadId: string, loading: boolean, selectThread: (i
   }, [sessionId, applyVision]);
 
   const start = useCallback(async (initial: {mode: VisionMode; facing: CameraFacing} | null = null) => {
+    const startThreadId = threadId;
+    abandonedStart.current = null;
     pendingVision.current = initial;
+    let result: Snapshot | undefined;
     try {
-      await action('assistant/live-start', {threadId});
+      result = await action('assistant/live-start', {threadId: startThreadId});
     } catch (error) {
       pendingVision.current = null;
       throw error;
     }
+    const session = result?.liveTalk ?? latest.current;
+    const switchedAway =
+      currentThread.current !== startThreadId &&
+      !(startThreadId === '' && session?.threadId && currentThread.current === session.threadId);
+    if (switchedAway) {
+      pendingVision.current = null;
+      if (
+        session &&
+        session.lifecycle !== 'closed' &&
+        (!startThreadId || session.threadId === startThreadId || session.threadId === null)
+      ) {
+        stopSession(session.sessionId);
+      } else {
+        abandonedStart.current = {threadId: startThreadId};
+      }
+      return;
+    }
     // A call that was already open answers with its existing session id, which no effect sees change.
-    const wanted = pendingVision.current, session = latest.current;
+    const wanted = pendingVision.current;
     if (wanted && session && session.lifecycle !== 'closed') {
       pendingVision.current = null;
       await applyVision(session.sessionId, wanted.mode, wanted.facing).catch(() => {});
     }
-  }, [action, threadId, applyVision]);
+  }, [action, threadId, applyVision, stopSession]);
   const setVisionMode = useCallback((mode: VisionMode, facing?: CameraFacing) => {
     if (!sessionId) return Promise.resolve(vision);
     return applyVision(sessionId, mode, facing ?? vision.facing);
