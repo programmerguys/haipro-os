@@ -13,7 +13,10 @@ import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {Animated, Easing, StyleSheet, View} from 'react-native';
 import Svg, {Circle, Path, Rect} from 'react-native-svg';
 import type {ProjectIcon} from '../model/projects';
-import {BLINK, blinkGap, FACE_POSES, MOTION, POSE_SPRING, type FacePose} from './avatarFace';
+import {
+  BLINK, blinkGap, EYE_GAP, EYE_HEIGHT, EYE_LID_HEIGHT, EYE_WIDTH, FACE_POSES, FACE_SIZE,
+  motionPlanFor, POSE_SPRING, scaledRigLayout, type FacePose, type MotionEasing, type MotionStep,
+} from './avatarFace';
 import {botAvatarExpression, type BotAvatarMood} from './botRowState';
 import {useMotionAllowed} from './useMotionAllowed';
 
@@ -42,12 +45,16 @@ const FACE_STROKE_WIDTH = 1.35;
 
 /** Taku's eye ink (chatColors.botInk), the same in both appearances: the faces are light in both. */
 const INK = '#1B1B1B';
-const LID = 26;
-const ease = () => (Easing?.inOut ? Easing.inOut(Easing.sin) : (t: number) => t);
+const LID = EYE_LID_HEIGHT;
+const easingFor = (kind: MotionEasing = 'inOutSine') => {
+  const e = Easing as Partial<typeof Easing> | undefined;
+  if (kind === 'outQuad') return e?.out && e?.quad ? e.out(e.quad) : (t: number) => t;
+  return e?.inOut && e?.sin ? e.inOut(e.sin) : (t: number) => t;
+};
 
 type Value = Animated.Value;
 const val = (n: number) => new Animated.Value(n);
-const go = (v: Value, toValue: number, duration: number, easing = ease()) =>
+const go = (v: Value, toValue: number, duration: number, easing = easingFor()) =>
   Animated.timing(v, {toValue, duration, easing, useNativeDriver: true});
 const rest = (ms: number) => Animated.delay(ms);
 
@@ -73,52 +80,21 @@ const targets = (rig: BotRig, pose: FacePose): [Value, number][] => [
   [rig.rOpen, pose.right.open], [rig.rTop, pose.right.lidTop], [rig.rBottom, pose.right.lidBottom],
 ];
 
+function stepAnimation(rig: BotRig, step: MotionStep): Animated.CompositeAnimation {
+  if (step.type === 'rest') return rest(step.duration);
+  const easing = easingFor(step.easing);
+  const anims: Animated.CompositeAnimation[] = [];
+  if (step.mx !== undefined) anims.push(go(rig.mx, step.mx, step.duration, easing));
+  if (step.my !== undefined) anims.push(go(rig.my, step.my, step.duration, easing));
+  if (step.ms !== undefined) anims.push(go(rig.ms, step.ms, step.duration, easing));
+  if (step.mt !== undefined) anims.push(go(rig.mt, step.mt, step.duration, easing));
+  return anims.length === 1 ? anims[0] : Animated.parallel(anims);
+}
+
 function motionFor(rig: BotRig, pose: FacePose): Animated.CompositeAnimation {
-  const {period: p, amount: a} = MOTION[pose.motion];
-  switch (pose.motion) {
-    // Thinking: soft upward gaze wander + gentle breath so it reads clearly at 40 dp.
-    case 'breathe':
-      return Animated.loop(Animated.sequence([
-        Animated.parallel([go(rig.mx, 4.5, p * 0.4), go(rig.my, -2, p * 0.4), go(rig.ms, a, p * 0.4)]),
-        rest(p * 0.12),
-        Animated.parallel([go(rig.mx, -4, p * 0.45), go(rig.my, -1, p * 0.45), go(rig.ms, 0, p * 0.45)]),
-        rest(p * 0.12),
-        Animated.parallel([go(rig.mx, 0, p * 0.35), go(rig.my, 0, p * 0.35)]),
-      ]));
-    case 'pulse':
-      return Animated.loop(Animated.sequence([go(rig.ms, -a, p * 0.3), go(rig.ms, 0, p * 0.4), rest(p * 0.3)]));
-    case 'scan':
-      return Animated.loop(Animated.sequence([go(rig.mx, -a, 1), go(rig.mx, a, p * 0.72, Easing.linear), rest(80), go(rig.mx, -a, p * 0.22)]));
-    case 'nod':
-      return Animated.loop(Animated.sequence([go(rig.my, a, p * 0.35), go(rig.my, 0, p * 0.35), rest(p * 0.3)]));
-    case 'hop':
-      return Animated.loop(Animated.sequence([
-        go(rig.my, -a, p * 0.18, Easing.out(Easing.quad)),
-        go(rig.my, 0, p * 0.32, Easing.bounce),
-        rest(p * 0.2),
-        go(rig.mx, a * 0.8, p * 0.15),
-        rest(p * 0.5),
-        go(rig.mx, 0, p * 0.15),
-      ]));
-    case 'sweep':
-      return Animated.loop(Animated.sequence([go(rig.mx, -a, p * 0.4), rest(p * 0.1), go(rig.mx, a, p * 0.4), rest(p * 0.1)]));
-    case 'drift':
-      return Animated.loop(Animated.sequence([
-        Animated.parallel([go(rig.mx, a, p / 4), go(rig.my, -a * 0.5, p / 4)]),
-        Animated.parallel([go(rig.mx, 0, p / 4), go(rig.my, 0, p / 4)]),
-        Animated.parallel([go(rig.mx, -a * 0.6, p / 4), go(rig.my, a * 0.3, p / 4)]),
-        Animated.parallel([go(rig.mx, 0, p / 4), go(rig.my, 0, p / 4)]),
-      ]));
-    case 'dart':
-      return Animated.sequence([go(rig.mx, a, p * 0.5, Easing.out(Easing.quad)), rest(180), go(rig.mx, 0, p * 1.4)]);
-    case 'bob':
-      return Animated.sequence([go(rig.my, -a, p * 0.25), go(rig.my, 0, p * 0.25), go(rig.my, -a * 0.6, p * 0.25), go(rig.my, 0, p * 0.25)]);
-    case 'wobble':
-      return Animated.loop(Animated.sequence([go(rig.mt, -a, p * 0.25), go(rig.mt, a, p * 0.4), go(rig.mt, 0, p * 0.35), rest(1400)]));
-    case 'glance':
-    default:
-      return Animated.loop(Animated.sequence([rest(p * 0.5), go(rig.mx, 0, 200)]));
-  }
+  const plan = motionPlanFor(pose.motion);
+  const sequence = Animated.sequence(plan.steps.map(step => stepAnimation(rig, step)));
+  return plan.loop ? Animated.loop(sequence) : sequence;
 }
 
 function AccessorySvg({look, size}: {look: BotLook; size: number}) {
@@ -166,11 +142,14 @@ export function BotAvatar({icon, size = 40, mood = 'idle', testID}: {
       for (const v of micro) v.setValue(0);
       return;
     }
-    const settle = Animated.parallel([
-      ...targets(rig, pose).map(([v, toValue]) => Animated.spring(v, {toValue, ...POSE_SPRING, useNativeDriver: true})),
-      ...micro.map(v => go(v, 0, 180)),
+    const settle = Animated.parallel(
+      targets(rig, pose).map(([v, toValue]) => Animated.spring(v, {toValue, ...POSE_SPRING, useNativeDriver: true})),
+    );
+    const loop = Animated.sequence([
+      Animated.parallel(micro.map(v => go(v, 0, 180))),
+      rest(40),
+      motionFor(rig, pose),
     ]);
-    const loop = Animated.sequence([rest(200), motionFor(rig, pose)]);
     settle.start();
     loop.start();
     return () => { settle.stop(); loop.stop(); };
@@ -218,11 +197,11 @@ export function BotAvatar({icon, size = 40, mood = 'idle', testID}: {
     </Svg>;
   }
 
-  // Active: the 32x32 face in the 48x48 box carries the animated 80x80 Taku eye rig scaled by faceSize/80.
+  // Active: the 32x32 face in the 48x48 box carries the animated 80x80 Taku eye rig scaled around its centre.
   const inset = (size * 8) / 48;
   const faceSize = (size * 32) / 48;
   const faceRadius = (faceSize * 9.6) / 32;
-  const eyeScale = faceSize / 80;
+  const {offset: rigOffset, scale: eyeScale} = scaledRigLayout(faceSize);
 
   const eye = (open: Value, top: Value, bottom: Value) => (
     <Animated.View style={[styles.eye, {transform: [{scaleY: Animated.multiply(open, rig.blink)}]}]}>
@@ -248,7 +227,7 @@ export function BotAvatar({icon, size = 40, mood = 'idle', testID}: {
     </Svg>
     {!hidden && <View testID={`bot-avatar-mood-${expression}`} pointerEvents="none"
       style={{position: 'absolute', left: inset, top: inset, width: faceSize, height: faceSize, borderRadius: faceRadius, overflow: 'hidden'}}>
-      <View style={[styles.rigBox, {transform: [{scale: eyeScale}], transformOrigin: 'top left'}]}>
+      <View style={[styles.rigBox, {left: rigOffset, top: rigOffset, transform: [{scale: eyeScale}]}]}>
         <Animated.View style={[styles.eyes, {transform: [
           {translateX: Animated.add(rig.gx, rig.mx)},
           {translateY: Animated.add(rig.gy, rig.my)},
@@ -269,9 +248,9 @@ export function BotAvatar({icon, size = 40, mood = 'idle', testID}: {
 }
 
 const styles = StyleSheet.create({
-  rigBox: {width: 80, height: 80, alignItems: 'center', justifyContent: 'center'},
-  eyes: {flexDirection: 'row', gap: 8},
-  eye: {width: 10, height: 24},
+  rigBox: {position: 'absolute', width: FACE_SIZE, height: FACE_SIZE, alignItems: 'center', justifyContent: 'center'},
+  eyes: {flexDirection: 'row', gap: EYE_GAP},
+  eye: {width: EYE_WIDTH, height: EYE_HEIGHT},
   ink: {position: 'absolute', left: 0, top: 0, right: 0, bottom: 0, borderRadius: 5, backgroundColor: INK},
   lidTop: {position: 'absolute', left: -3, top: -1, width: 16, height: LID},
   lidBottom: {position: 'absolute', left: -4, top: -1, width: 18, height: LID, borderTopLeftRadius: 9, borderTopRightRadius: 9},

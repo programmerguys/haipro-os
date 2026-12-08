@@ -1,7 +1,10 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {Animated, Easing, StyleSheet, View} from 'react-native';
 import {expressionForBotState, type AvatarExpression} from './avatarExpression';
-import {BLINK, blinkGap, FACE_POSES, MOTION, POSE_SPRING, type FacePose} from './avatarFace';
+import {
+  BLINK, blinkGap, EYE_GAP, EYE_HEIGHT, EYE_LID_HEIGHT, EYE_WIDTH, FACE_POSES, FACE_RADIUS, FACE_SIZE,
+  motionPlanFor, POSE_SPRING, scaledRigLayout, type FacePose, type MotionEasing, type MotionStep,
+} from './avatarFace';
 import {ChromeIcon} from './ChromeIcon';
 import {chatColors, themedStyles} from './chatTheme';
 import {useMotionAllowed} from './useMotionAllowed';
@@ -42,52 +45,32 @@ const targets = (rig: Rig, pose: FacePose): [Value, number][] => [
   [rig.rOpen, pose.right.open], [rig.rTop, pose.right.lidTop], [rig.rBottom, pose.right.lidBottom],
 ];
 
-/** A lid's height: the eye's 24 dp plus 1 dp past each end. */
-const LID = 26;
-const ease = Easing.inOut(Easing.sin);
-const go = (v: Value, toValue: number, duration: number, easing = ease) => Animated.timing(v, {toValue, duration, easing, useNativeDriver: true});
+const LID = EYE_LID_HEIGHT;
+const easingFor = (kind: MotionEasing = 'inOutSine') => {
+  const e = Easing as Partial<typeof Easing> | undefined;
+  if (kind === 'outQuad') return e?.out && e?.quad ? e.out(e.quad) : (t: number) => t;
+  return e?.inOut && e?.sin ? e.inOut(e.sin) : (t: number) => t;
+};
+const go = (v: Value, toValue: number, duration: number, easing = easingFor()) =>
+  Animated.timing(v, {toValue, duration, easing, useNativeDriver: true});
 const rest = (ms: number) => Animated.delay(ms);
 
-/** The loop that keeps an expression alive (FACE_POSES `motion`), built from MOTION's period and amount. */
+/** Runs a unit-typed MotionPlan from avatarFace so TakuBotAvatar and BotAvatar stay in lockstep. */
+function stepAnimation(rig: Rig, step: MotionStep): Animated.CompositeAnimation {
+  if (step.type === 'rest') return rest(step.duration);
+  const easing = easingFor(step.easing);
+  const anims: Animated.CompositeAnimation[] = [];
+  if (step.mx !== undefined) anims.push(go(rig.mx, step.mx, step.duration, easing));
+  if (step.my !== undefined) anims.push(go(rig.my, step.my, step.duration, easing));
+  if (step.ms !== undefined) anims.push(go(rig.ms, step.ms, step.duration, easing));
+  if (step.mt !== undefined) anims.push(go(rig.mt, step.mt, step.duration, easing));
+  return anims.length === 1 ? anims[0] : Animated.parallel(anims);
+}
+
 function motionFor(rig: Rig, pose: FacePose): Animated.CompositeAnimation {
-  const {period: p, amount: a} = MOTION[pose.motion];
-  switch (pose.motion) {
-    case 'glance': return Animated.loop(Animated.sequence([rest(p * 0.4), go(rig.mx, -a * 2.4, 320), rest(p * 0.16),
-      go(rig.mx, 0, 420), rest(p * 0.3), Animated.parallel([go(rig.mx, a * 0.6, 500), go(rig.my, -a * 0.4, 500)]), Animated.parallel([go(rig.mx, 0, 500), go(rig.my, 0, 500)])]));
-    // Thinking: calm, unhurried pondering gaze shift with a micro head-tilt and whisper-soft breath.
-    case 'breathe': return Animated.loop(Animated.sequence([
-      Animated.parallel([go(rig.mx, a, p * 0.24), go(rig.my, -a * 0.35, p * 0.24), go(rig.mt, 2.2, p * 0.24), go(rig.ms, 0.024, p * 0.24)]),
-      rest(p * 0.14),
-      Animated.parallel([go(rig.mx, -a * 0.85, p * 0.28), go(rig.my, -a * 0.15, p * 0.28), go(rig.mt, -1.8, p * 0.28), go(rig.ms, 0, p * 0.28)]),
-      rest(p * 0.14),
-      Animated.parallel([go(rig.mx, 0, p * 0.2), go(rig.my, 0, p * 0.2), go(rig.mt, 0, p * 0.2), go(rig.ms, 0, p * 0.2)]),
-      rest(p * 0.1),
-    ]));
-    case 'pulse': return Animated.loop(Animated.sequence([
-      Animated.parallel([go(rig.ms, -a, p * 0.35), go(rig.my, -0.8, p * 0.35)]),
-      Animated.parallel([go(rig.ms, 0, p * 0.35), go(rig.my, 0, p * 0.35)]),
-      rest(p * 0.3),
-    ]));
-    // Reading: smooth, calm eye tracking across a line and back.
-    case 'scan': return Animated.loop(Animated.sequence([
-      go(rig.mx, -a, p * 0.15), go(rig.mx, a, p * 0.55), rest(p * 0.12), go(rig.mx, -a, p * 0.18),
-    ]));
-    case 'nod': return Animated.loop(Animated.sequence([go(rig.my, a, p * 0.32), go(rig.my, 0, p * 0.32), rest(p * 0.36)]));
-    // Phone: gentle unhurried glance down and slightly aside, without cartoonish bounce.
-    case 'hop': return Animated.loop(Animated.sequence([
-      go(rig.my, -a * 0.6, p * 0.22), go(rig.my, 0, p * 0.24), rest(p * 0.16),
-      go(rig.mx, a * 0.9, p * 0.18), rest(p * 0.2), go(rig.mx, 0, p * 0.2),
-    ]));
-    case 'sweep': return Animated.loop(Animated.sequence([go(rig.mx, -a, p * 0.36), rest(p * 0.14), go(rig.mx, a, p * 0.36), rest(p * 0.14)]));
-    case 'drift': return Animated.loop(Animated.sequence([Animated.parallel([go(rig.mx, a, p / 4), go(rig.my, -a * 0.5, p / 4)]),
-      Animated.parallel([go(rig.mx, 0, p / 4), go(rig.my, 0, p / 4)]), Animated.parallel([go(rig.mx, -a * 0.6, p / 4), go(rig.my, a * 0.3, p / 4)]),
-      Animated.parallel([go(rig.mx, 0, p / 4), go(rig.my, 0, p / 4)])]));
-    // Noticing: one quick look toward the new thing and back, then still.
-    case 'dart': return Animated.sequence([go(rig.mx, a, p * 0.5, Easing.out(Easing.quad)), rest(180), go(rig.mx, 0, p * 1.4)]);
-    // Happy: two small bounces, then a held smile.
-    case 'bob': return Animated.sequence([go(rig.my, -a, p * 0.25), go(rig.my, 0, p * 0.25), go(rig.my, -a * 0.6, p * 0.25), go(rig.my, 0, p * 0.25)]);
-    case 'wobble': return Animated.loop(Animated.sequence([go(rig.mt, -a, p * 0.28), go(rig.mt, a, p * 0.38), go(rig.mt, 0, p * 0.34), rest(1800)]));
-  }
+  const plan = motionPlanFor(pose.motion);
+  const sequence = Animated.sequence(plan.steps.map(step => stepAnimation(rig, step)));
+  return plan.loop ? Animated.loop(sequence) : sequence;
 }
 
 /**
@@ -118,11 +101,14 @@ export function TakuBotAvatar({state, expression, size = 80, badge = true, gazeB
       for (const v of micro) v.setValue(0);
       return;
     }
-    const settle = Animated.parallel([
-      ...targets(rig, pose).map(([v, toValue]) => Animated.spring(v, {toValue, ...POSE_SPRING, useNativeDriver: true})),
-      ...micro.map(v => go(v, 0, 220)),
+    const settle = Animated.parallel(
+      targets(rig, pose).map(([v, toValue]) => Animated.spring(v, {toValue, ...POSE_SPRING, useNativeDriver: true})),
+    );
+    const loop = Animated.sequence([
+      Animated.parallel(micro.map(v => go(v, 0, 200))),
+      rest(60),
+      motionFor(rig, pose),
     ]);
-    const loop = Animated.sequence([rest(260), motionFor(rig, pose)]);
     settle.start();
     loop.start();
     return () => { settle.stop(); loop.stop(); };
@@ -165,19 +151,22 @@ export function TakuBotAvatar({state, expression, size = 80, badge = true, gazeB
       {state === 'working' ? <WorkingDots size={12} color="#FFFFFF"/> : <ChromeIcon name="botMessage" size={12} color="#FFFFFF"/>}
     </View>}
   </View>;
-  if (size === 80) return drawn;
-  // Smaller faces are the same drawing scaled, so corners, eyes and gaze keep their proportions.
+  if (size === FACE_SIZE) return drawn;
+  // Smaller faces are the same 80×80 drawing scaled around its centre so eyes and gaze keep exact proportions on Android/iOS/Web.
+  const {offset, scale} = scaledRigLayout(size);
   return <View style={{width: size, height: size}}>
-    <View style={{transform: [{scale: size / 80}], transformOrigin: 'top left'}}>{drawn}</View>
+    <View style={{position: 'absolute', left: offset, top: offset, width: FACE_SIZE, height: FACE_SIZE, transform: [{scale}]}}>
+      {drawn}
+    </View>
   </View>;
 }
 
 const styles = themedStyles(() => StyleSheet.create({
-  face: {width: 80, height: 80, borderRadius: 24, backgroundColor: chatColors.botFace, alignItems: 'center', justifyContent: 'center'},
-  eyes: {flexDirection: 'row', gap: 8},
+  face: {width: FACE_SIZE, height: FACE_SIZE, borderRadius: FACE_RADIUS, backgroundColor: chatColors.botFace, alignItems: 'center', justifyContent: 'center'},
+  eyes: {flexDirection: 'row', gap: EYE_GAP},
   // The eyes and their lids stay inside the face's rounded square; the badge may run past it.
-  clip: {position: 'absolute', left: 0, top: 0, right: 0, bottom: 0, borderRadius: 24, overflow: 'hidden', alignItems: 'center', justifyContent: 'center'},
-  eye: {width: 10, height: 24},
+  clip: {position: 'absolute', left: 0, top: 0, right: 0, bottom: 0, borderRadius: FACE_RADIUS, overflow: 'hidden', alignItems: 'center', justifyContent: 'center'},
+  eye: {width: EYE_WIDTH, height: EYE_HEIGHT},
   ink: {position: 'absolute', left: 0, top: 0, right: 0, bottom: 0, borderRadius: 5, backgroundColor: chatColors.botInk},
   // Lids are the face's own colour laid over the ink, so a lidded eye is simply less ink. They are
   // wider than the eye and start 1 dp past it, so no hairline of ink shows around them. The upper
