@@ -28,6 +28,7 @@ type AgentNativeModule = {
   showKeyboard(): Promise<void>;
   readMenuApp(packageName: string): Promise<MenuAppInfo | null>;
   openMenuApp(packageName: string): Promise<boolean>;
+  openFileWithSystem?(path: string, mimeType: string): Promise<boolean>;
   addListener(event: 'onSessionEventBatch', listener: (event: NativeSessionBatch) => void): {remove(): void};
   addListener(event: 'onMatterEventBatch', listener: (event: NativeMatterBatch) => void): {remove(): void};
   addListener(event: 'onOpenConversation', listener: () => void): {remove(): void};
@@ -76,7 +77,9 @@ export type AgentAction =
   // HaiPro delegated work for the chat's delegation cards (list, status, cancel): `{operation, args}`, see model/delegation.
   | 'delegates'
   // v2.0 workspace projects (list, create, update, delete, tasks): `{op, ...fields}`, see model/projects.
-  | 'projects';
+  | 'projects'
+  // Document & artifact reader: `{path, nodeId?, maxBytes?}` / `{artifactId, nodeId?, maxBytes?}`, see documents/documentClient.
+  | 'files/read' | 'artifacts/read';
 
 /** App Permission Center request/response contract; each of the four actions resolves with `AppPermissionsSnapshot`. */
 export type {
@@ -193,6 +196,19 @@ export async function readMenuApp(packageName: string): Promise<MenuAppInfo | nu
 
 export async function openMenuApp(packageName: string): Promise<boolean> {
   return requireAgentNative().openMenuApp(packageName);
+}
+
+/**
+ * Hands a local file path or content URI to Android's `ACTION_VIEW` via `FileProvider`.
+ * Returns `false` off-device, on older native builds without the bridge, or when no handler app exists.
+ */
+export async function openDocumentWithSystem(path: string, mimeType = 'application/octet-stream'): Promise<boolean> {
+  if (!nativeModule?.openFileWithSystem) return false;
+  try {
+    return await nativeModule.openFileWithSystem(path, mimeType);
+  } catch {
+    return false;
+  }
 }
 
 /**

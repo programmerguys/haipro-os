@@ -14,6 +14,7 @@ import {
   classifyLink,
   tokenizeInlineText,
 } from './inlineEntity';
+import type {FileOpenHandler} from '../documents/documentTarget';
 import type {MdastNode} from './markdownBlocks';
 import {InlineEntityChip} from './InlineEntityIcons';
 
@@ -33,6 +34,7 @@ function renderInlineNodes(
   chinese: boolean,
   gitContext: boolean,
   keyPrefix: string,
+  onOpenFile?: FileOpenHandler,
 ): React.ReactNode {
   if (!nodes?.length) return null;
   return nodes.map((node, index) => {
@@ -44,7 +46,7 @@ function renderInlineNodes(
           <Fragment key={key}>
             {parts.map((part, pIdx) =>
               part.kind === 'entity' ? (
-                <InlineEntityChip key={`${key}.e${pIdx}`} entity={part.entity} chinese={chinese} />
+                <InlineEntityChip key={`${key}.e${pIdx}`} entity={part.entity} chinese={chinese} onOpenFile={onOpenFile} />
               ) : (
                 <Fragment key={`${key}.t${pIdx}`}>{part.text}</Fragment>
               ),
@@ -56,7 +58,7 @@ function renderInlineNodes(
         const value = node.value ?? '';
         const entity = classifyInlineCode(value);
         if (entity) {
-          return <InlineEntityChip key={key} entity={entity} chinese={chinese} />;
+          return <InlineEntityChip key={key} entity={entity} chinese={chinese} onOpenFile={onOpenFile} />;
         }
         return (
           <Text key={key} style={styles.inlineCode}>
@@ -68,7 +70,7 @@ function renderInlineNodes(
         const label = linkTextOf(node);
         const entity = classifyLink(label, node.url);
         if (entity) {
-          return <InlineEntityChip key={key} entity={entity} chinese={chinese} />;
+          return <InlineEntityChip key={key} entity={entity} chinese={chinese} onOpenFile={onOpenFile} />;
         }
         const url = node.url;
         if (url && isWebUrl(url)) {
@@ -78,35 +80,35 @@ function renderInlineNodes(
               style={styles.link}
               accessibilityRole="link"
               onPress={() => void Linking.openURL(url.trim()).catch(() => {})}>
-              {renderInlineNodes(node.children, chinese, gitContext, key)}
+              {renderInlineNodes(node.children, chinese, gitContext, key, onOpenFile)}
             </Text>
           );
         }
-        return <Fragment key={key}>{renderInlineNodes(node.children, chinese, gitContext, key)}</Fragment>;
+        return <Fragment key={key}>{renderInlineNodes(node.children, chinese, gitContext, key, onOpenFile)}</Fragment>;
       }
       case 'strong':
         return (
           <Text key={key} style={chinese ? styles.strongChinese : styles.strongLatin}>
-            {renderInlineNodes(node.children, chinese, gitContext, key)}
+            {renderInlineNodes(node.children, chinese, gitContext, key, onOpenFile)}
           </Text>
         );
       case 'emphasis':
         return (
           <Text key={key} style={styles.emphasis}>
-            {renderInlineNodes(node.children, chinese, gitContext, key)}
+            {renderInlineNodes(node.children, chinese, gitContext, key, onOpenFile)}
           </Text>
         );
       case 'delete':
         return (
           <Text key={key} style={styles.strike}>
-            {renderInlineNodes(node.children, chinese, gitContext, key)}
+            {renderInlineNodes(node.children, chinese, gitContext, key, onOpenFile)}
           </Text>
         );
       case 'break':
         return <Fragment key={key}>{'\n'}</Fragment>;
       default:
         return node.children?.length ? (
-          <Fragment key={key}>{renderInlineNodes(node.children, chinese, gitContext, key)}</Fragment>
+          <Fragment key={key}>{renderInlineNodes(node.children, chinese, gitContext, key, onOpenFile)}</Fragment>
         ) : (
           <Fragment key={key}>{node.value ?? ''}</Fragment>
         );
@@ -120,13 +122,14 @@ function renderBlockNode(
   gitContext: boolean,
   trailing: boolean,
   keyPrefix: string,
+  onOpenFile?: FileOpenHandler,
 ): React.ReactNode {
   const bodyStyle = chinese ? styles.bodyChinese : styles.bodyLatin;
   switch (node.type) {
     case 'paragraph':
       return (
         <Text key={keyPrefix} style={[bodyStyle, trailing && styles.blockGap]}>
-          {renderInlineNodes(node.children, chinese, gitContext, keyPrefix)}
+          {renderInlineNodes(node.children, chinese, gitContext, keyPrefix, onOpenFile)}
         </Text>
       );
     case 'heading': {
@@ -141,7 +144,7 @@ function renderBlockNode(
               : styles.h4;
       return (
         <Text key={keyPrefix} style={[headingStyle, trailing && styles.blockGap]}>
-          {renderInlineNodes(node.children, chinese, gitContext, keyPrefix)}
+          {renderInlineNodes(node.children, chinese, gitContext, keyPrefix, onOpenFile)}
         </Text>
       );
     }
@@ -150,7 +153,7 @@ function renderBlockNode(
       return (
         <View key={keyPrefix} style={[styles.blockquote, trailing && styles.blockGap]}>
           {children.map((child, idx) =>
-            renderBlockNode(child, chinese, gitContext, idx < children.length - 1, `${keyPrefix}.q${idx}`),
+            renderBlockNode(child, chinese, gitContext, idx < children.length - 1, `${keyPrefix}.q${idx}`, onOpenFile),
           )}
         </View>
       );
@@ -174,6 +177,7 @@ function renderBlockNode(
                       gitContext,
                       cIdx < itemChildren.length - 1,
                       `${keyPrefix}.li${idx}.${cIdx}`,
+                      onOpenFile,
                     ),
                   )}
                 </View>
@@ -186,7 +190,7 @@ function renderBlockNode(
     default:
       return (
         <Text key={keyPrefix} style={[bodyStyle, trailing && styles.blockGap]}>
-          {renderInlineNodes(node.children, chinese, gitContext, keyPrefix)}
+          {renderInlineNodes(node.children, chinese, gitContext, keyPrefix, onOpenFile)}
         </Text>
       );
   }
@@ -197,13 +201,15 @@ export const RichMarkdownBlock = memo(function RichMarkdownBlock({
   chinese,
   gitContext,
   trailing,
+  onOpenFile,
 }: {
   node: MdastNode;
   chinese: boolean;
   gitContext: boolean;
   trailing: boolean;
+  onOpenFile?: FileOpenHandler;
 }) {
-  return <View style={styles.width}>{renderBlockNode(node, chinese, gitContext, trailing, 'b')}</View>;
+  return <View style={styles.width}>{renderBlockNode(node, chinese, gitContext, trailing, 'b', onOpenFile)}</View>;
 });
 
 const styles = themedStyles(() =>

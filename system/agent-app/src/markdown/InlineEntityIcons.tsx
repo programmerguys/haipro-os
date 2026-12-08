@@ -11,6 +11,8 @@ import Svg, {Circle, Path} from 'react-native-svg';
 import {chatColors, getChatAppearance, themed, themedStyles} from '../chat/chatTheme';
 import {containsChinese} from '../theme';
 import {isWebUrl} from '../native/MarkdownLinks';
+import {useDocumentPreview} from '../documents/DocumentPreviewContext';
+import {dispatchFileEntityOpen, type FileOpenHandler} from '../documents/documentTarget';
 import type {FileIconTone, InlineEntity} from './inlineEntity';
 
 interface EntityPalette {
@@ -207,13 +209,18 @@ const openEntityUrl = (url: string) => {
 export const InlineEntityChip = memo(function InlineEntityChip({
   entity,
   chinese,
+  onOpenFile,
 }: {
   entity: InlineEntity;
   chinese: boolean;
+  onOpenFile?: FileOpenHandler;
 }) {
   const {width} = useWindowDimensions();
+  const documentPreview = useDocumentPreview();
+  const fileOpenHandler = onOpenFile ?? documentPreview?.openFile;
   const maxWidth = Math.max(180, Math.min(340, Math.floor(width - 104)));
   const isLink = Boolean(entity.url && isWebUrl(entity.url));
+  const isInteractiveFile = entity.kind === 'file' && Boolean(fileOpenHandler);
   const labelIsChinese = containsChinese(entity.label);
   const labelFont = entity.mono
     ? 'TakuCode'
@@ -251,6 +258,23 @@ export const InlineEntityChip = memo(function InlineEntityChip({
         style={({pressed}) => [
           styles.chip,
           styles.linkChip,
+          {maxWidth},
+          pressed && styles.pressed,
+        ]}>
+        {content}
+      </Pressable>
+    );
+  }
+
+  if (isInteractiveFile) {
+    return (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={entity.label}
+        onPress={() => { dispatchFileEntityOpen(entity, fileOpenHandler); }}
+        style={({pressed}) => [
+          styles.chip,
+          styles.defaultChip,
           {maxWidth},
           pressed && styles.pressed,
         ]}>
