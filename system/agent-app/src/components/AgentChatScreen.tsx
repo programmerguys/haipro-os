@@ -1663,6 +1663,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       onOpenArtifact={isMainChat ? openInfoArtifact : undefined}
       onOpenAiSettings={isMainChat ? () => { closeAllTasks(); router.push('/system-ai'); } : undefined}
       onOpenVoiceSettings={isMainChat ? () => { closeAllTasks(); openAudioSettings(); } : undefined}
+      onOpenConnect={isMainChat ? () => { closeAllTasks(); router.push('/connect'); } : undefined}
       onClose={closeAllTasks}
       onOpen={task => { Keyboard.dismiss(); setOpenRun({task, threadId: props.draftSessionId}); }}/>}
     {outboundSheetOpen && outboundSheet && <OutboundDispatchesSheet dispatches={outboundSheet.dispatches} language={language}

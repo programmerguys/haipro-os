@@ -45,6 +45,9 @@ import { AgyGeminiAccount } from "../settings/AccountSettings";
 import { AudioSettingsSection } from "../settings/AudioSettingsSection";
 import { GitHubPollerSettings, githubEntrySummary, useGithubStatus } from "../settings/GitHubSettings";
 import { githubTextFor } from "../i18n/github";
+import { connectTextFor } from "../i18n/connect";
+import { connectEntrySummary, mergeConnectNodes, parseRemoteNodes, type HaiproNode } from "../model/connect";
+import { parseScreenList } from "../model/screens";
 import { useChatAppearance } from "../chat/chatTheme";
 import { engineLabel, LIVE_PROVIDERS, useLiveProvider } from "../chat/useLiveTalk";
 import { saveChatAppearance } from "../native/chatAppearance";
@@ -246,6 +249,7 @@ function FeatureIcon({ name, color }: { name: string; color: string }) {
     text: <Path d="M4 5h16M12 5v14M8 19h8M5 9v-4M19 9v-4" />,
     shield: <><Path d="M12 3 5 6v5c0 4.5 3 8.3 7 10 4-1.7 7-5.5 7-10V6l-7-3Z" /><Path d="m9 12 2 2 4-4" /></>,
     proactive: <Path d="M13 3 5 13.5h6L10 21l8-10.5h-6L13 3Z" />,
+    connect: <><Rect x="4" y="5" width="16" height="10" rx="2" /><Path d="M2.5 18.5h19l-1.5-3.5H4z" /></>,
     account: <><Circle cx="12" cy="8.5" r="3.5" /><Path d="M5 20a7 7 0 0 1 14 0" /></>,
   };
   return <Svg width={24} height={24} viewBox="0 0 24 24" {...common}>{paths[name]}</Svg>;
@@ -358,6 +362,8 @@ export default function SystemAiScreen() {
   const subPage = accountPage || audioPage || githubPage;
   const sheetSection = subPage ? null : section;
   const githubText = githubTextFor(language);
+  const connectText = connectTextFor(language);
+  const [connectNodes, setConnectNodes] = useState<HaiproNode[]>([]);
   const githubStatus = useGithubStatus(!subPage);
   const [permissions, setPermissions] = useState<AppPermissionsSnapshot | null>(null);
   const [permissionRepository] = useState(() =>
@@ -452,6 +458,31 @@ export default function SystemAiScreen() {
       sub.remove();
     };
   }, [permissionRepository]);
+  useEffect(() => {
+    if (params.section === "connect") router.replace("/connect");
+  }, [router, params.section]);
+  useEffect(() => {
+    let active = true;
+    const readConnect = () => {
+      void Promise.allSettled([
+        callAgent<Record<string, unknown>>("remote/nodes", {}),
+        callAgent<Record<string, unknown>>("screens", { operation: "list", args: {} }),
+      ]).then(([remoteRes, screensRes]) => {
+        if (!active) return;
+        const remoteNodes = remoteRes.status === "fulfilled" ? parseRemoteNodes(remoteRes.value).nodes : [];
+        const screens = screensRes.status === "fulfilled" ? parseScreenList(screensRes.value) : [];
+        setConnectNodes(mergeConnectNodes({ remoteNodes, screens }));
+      });
+    };
+    readConnect();
+    const sub = AppState.addEventListener("change", (s) => {
+      if (s === "active") readConnect();
+    });
+    return () => {
+      active = false;
+      sub.remove();
+    };
+  }, []);
   const permissionSummary = permissions
     ? [
         permissionText.mode(permissions.mode),
@@ -670,6 +701,13 @@ export default function SystemAiScreen() {
                 sub={proactivitySummary}
                 icon="proactive"
                 onPress={() => router.push("/proactive-events")}
+              />
+              <Row
+                palette={palette}
+                title={connectText("entryTitle")}
+                sub={connectEntrySummary(connectNodes, language)}
+                icon="connect"
+                onPress={() => router.push("/connect")}
               />
             </View>
             <View style={styles.section}>

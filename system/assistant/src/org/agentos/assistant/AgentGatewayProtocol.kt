@@ -57,6 +57,7 @@ internal class AgentGatewayProtocol private constructor() {
             "readSystemAi", "setSystemAi", "bindSystemAiModel", "restoreSystemAi", "pluginManager", "readAccount", "openAssistantConnection",
             "readAppPermissions", "setAppPermissionMode", "setAppPermissionScope", "resetAppPermission", "events", "screens", "delegates", "projects",
             "artifacts/publish", "artifacts/mark", "artifacts/list", "artifacts/read", "files/read",
+            "remote/nodes",
             "github/status", "github/config", "github/token/set", "github/token/clear",
             COMPOSER_READ, COMPOSER_WRITE, COMPOSER_IMPORT, COMPOSER_MOVE, COMPOSER_RECEIPT, COMPOSER_ATTACH,
             COMPOSER_REMOVE, COMPOSER_PLUGIN_ADD, COMPOSER_PLUGIN_REMOVE, COMPOSER_QUOTE_SET, COMPOSER_QUOTE_CLEAR, COMPOSER_OPTIONS_READ, COMPOSER_OPTIONS_WRITE, COMPOSER_SUBMIT, COMPOSER_SETTLE, COMPOSER_RELEASE,

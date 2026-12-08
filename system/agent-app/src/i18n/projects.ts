@@ -30,6 +30,7 @@ const en = {
   personalAgentInfo: 'TAKU Info & Tasks', personalAgentSubtitle: 'Personal Agent · Global tasks & settings',
   takuAiSettings: 'Taku AI Settings', takuAiSettingsSub: 'Models, accounts & Live Talk engine',
   voiceAudioSettings: 'Voice & Audio Settings', voiceAudioSettingsSub: 'Taku Audio, dictation & API keys',
+  connectDevices: 'Connected Computers', connectDevicesSub: 'HaiPro Connect · status & remote screens',
   // Bot Settings sheet.
   botSettings: 'Bot Settings', save: 'Save', saving: 'Saving…', saveFailed: 'Couldn’t save changes. Check your inputs and try again.',
   sectionIdentity: 'Identity & Look', sectionEnvironment: 'Computer & Folder', sectionPulse: 'Heartbeat & Schedule',
@@ -108,6 +109,7 @@ const zh: typeof en = {
   personalAgentInfo: 'TAKU 信息与任务', personalAgentSubtitle: '个人助理 · 全局任务与快捷设置',
   takuAiSettings: 'Taku AI 设置', takuAiSettingsSub: '模型、账号与实时通话引擎',
   voiceAudioSettings: '语音与音频设置', voiceAudioSettingsSub: 'Taku Audio、听写与密钥配置',
+  connectDevices: '设备连接', connectDevicesSub: 'HaiPro Connect · 电脑状态与远程屏幕',
   botSettings: 'Bot 配置', save: '保存', saving: '保存中…', saveFailed: '保存失败，请检查配置后重试。',
   sectionIdentity: '基本信息与外观', sectionEnvironment: '运行设备与目录', sectionPulse: '心跳与时间系统',
   sectionTriggers: '事件自动化唤醒', sectionTasks: '全部任务',

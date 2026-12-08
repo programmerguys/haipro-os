@@ -485,10 +485,10 @@ test('the All Tasks sheet lists every Task newest first (open, done, failed, imp
 });
 
 test('AllTasksSheet renders the Personal Agent global info header and settings shortcuts in Single Chat mode', () => {
-  let aiOpened = 0, voiceOpened = 0;
+  let aiOpened = 0, voiceOpened = 0, connectOpened = 0;
   const zhTree = render(AllTasksSheet, {
     tasks: strip, language: 'zh', now: NOW, hostHeight: 1000, bottomInset: 0, personalAgent: true,
-    onOpenAiSettings: () => { aiOpened++; }, onOpenVoiceSettings: () => { voiceOpened++; }, onOpen: noop, onClose: noop,
+    onOpenAiSettings: () => { aiOpened++; }, onOpenVoiceSettings: () => { voiceOpened++; }, onOpenConnect: () => { connectOpened++; }, onOpen: noop, onClose: noop,
   }, true);
   assert.ok(byId(zhTree, 'all-tasks-personal-header'));
   const zhAllText = [...walk(zhTree)].filter(n => n.type === 'Text').map(textOf).join(' ');
@@ -496,20 +496,24 @@ test('AllTasksSheet renders the Personal Agent global info header and settings s
   assert.match(zhAllText, /个人助理/);
   assert.match(textOf(byId(zhTree, 'all-tasks-open-ai-settings')), /Taku AI 设置/);
   assert.match(textOf(byId(zhTree, 'all-tasks-open-voice-settings')), /语音与音频设置/);
+  assert.match(textOf(byId(zhTree, 'all-tasks-open-connect')), /设备连接/);
   assert.match(textOf(byId(zhTree, 'all-tasks-count')), /2 个运行中 · 共 3 个/);
   byId(zhTree, 'all-tasks-open-ai-settings').props.onPress();
   byId(zhTree, 'all-tasks-open-voice-settings').props.onPress();
+  byId(zhTree, 'all-tasks-open-connect').props.onPress();
   assert.equal(aiOpened, 1);
   assert.equal(voiceOpened, 1);
+  assert.equal(connectOpened, 1);
 
   const enTree = render(AllTasksSheet, {
     tasks: [], language: 'en', now: NOW, hostHeight: 1000, bottomInset: 0, personalAgent: true,
-    onOpenAiSettings: noop, onOpenVoiceSettings: noop, onOpen: noop, onClose: noop,
+    onOpenAiSettings: noop, onOpenVoiceSettings: noop, onOpenConnect: noop, onOpen: noop, onClose: noop,
   }, true);
   const enAllText = [...walk(enTree)].filter(n => n.type === 'Text').map(textOf).join(' ');
   assert.match(enAllText, /Personal Agent/);
   assert.match(textOf(byId(enTree, 'all-tasks-open-ai-settings')), /Taku AI Settings/);
   assert.match(textOf(byId(enTree, 'all-tasks-open-voice-settings')), /Voice & Audio Settings/);
+  assert.match(textOf(byId(enTree, 'all-tasks-open-connect')), /Connected Computers/);
 
   // Personal Agent info sheet also renders Documents & Artifacts with empty and populated rows.
   const openedArtifacts = [];
