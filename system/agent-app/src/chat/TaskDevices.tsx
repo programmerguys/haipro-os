@@ -55,9 +55,12 @@ export type RowEnd = {kind: 'time'; text: string} | {kind: 'word'; text: string;
  * title (the imported mark); [device] leads the second line. [leading] (a Bot's face) stands left of both lines,
  * centred on them.
  */
-export function TaskRowFrame({title, end, accessory, device, leading, meta, metaColor, unread, current = false, label, testID, onPress}: {
+export function TaskRowFrame({title, end, accessory, device, leading, meta, metaColor, unread, current = false, label, testID, onPress,
+  accessibilityActions, onAccessibilityAction}: {
   title: string; end: RowEnd | null; accessory?: React.ReactNode; device?: React.ReactNode; leading?: React.ReactNode; meta: string;
   metaColor?: string; unread?: {testID: string} | null; current?: boolean; label: string; testID?: string; onPress: () => void;
+  /** Extra actions a screen reader offers on the row (a Bot row's swipe buttons). */
+  accessibilityActions?: readonly {name: string; label: string}[]; onAccessibilityAction?: (name: string) => void;
 }) {
   const lines = <>
     <View style={styles.taskLine}>
@@ -76,6 +79,8 @@ export function TaskRowFrame({title, end, accessory, device, leading, meta, meta
     </View>}
   </>;
   return <Pressable testID={testID} accessibilityRole="button" accessibilityState={{selected: current}} accessibilityLabel={label} onPress={onPress}
+    accessibilityActions={accessibilityActions ? [...accessibilityActions] : undefined}
+    onAccessibilityAction={onAccessibilityAction ? event => onAccessibilityAction(event.nativeEvent.actionName) : undefined}
     style={({pressed}) => [styles.task, !!leading && styles.withLeading, current && styles.current, pressed && styles.pressed]}>
     {leading ? <>{leading}<View style={styles.leadingLines}>{lines}</View></> : lines}
   </Pressable>;

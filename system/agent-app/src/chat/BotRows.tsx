@@ -2,17 +2,24 @@
  * The Bots in the original sidebar (chat/ChatSidebar). Each gateway project is one Bot, talked to one on one in its own
  * conversation; there are no group chats between Bots, and nothing here offers one.
  *
- * - BotRow: the Bot's face (chat/BotAvatar) at the left, then the Tasks' row frame: its name, a dot while its work runs
- *   (or when it was last active), and one quiet line of its latest news or, before any, who it is.
+ * - BotRow: the Bot's face (chat/BotAvatar) at the left, then the Tasks' row frame: its name (with a small pin when
+ *   pinned), a dot while its work runs (or when it was last active), and one quiet line of its latest news or, before
+ *   any, who it is.
+ * - SwipeableBotRow: a BotRow that slides left to show two quiet buttons, Pin / Unpin and Archive (rules and the
+ *   one-open-row state in chat/botSwipe). It takes a horizontal drag for itself and never hands it back mid-way, so
+ *   neither the list's scroll nor anything around the sidebar can take the gesture over; a vertical drag stays the
+ *   list's, and a tap still opens the Bot.
  * - NewBotForm (the `+`): a name, one of the eight faces and a sentence on who it is (the project's `systemPrompt`) up
  *   front; a default computer and working folder folded away below, for a Bot that works in a repository.
  */
-import React, {useState} from 'react';
-import {Pressable, StyleSheet, Text, TextInput, View} from 'react-native';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {Animated, PanResponder, Pressable, StyleSheet, Text, TextInput, View} from 'react-native';
+import Svg, {Path} from 'react-native-svg';
 import {chatColors, chatMetrics, chatType, themedStyles} from './chatTheme';
 import {listTime, type TakuHomeThread} from './homeModel';
 import {BOT_LOOKS, BotAvatar, type BotAccessory} from './BotAvatar';
 import {botRowPresentation} from './botRowState';
+import {isRowSwipe, settleSwipe, SWIPE_ACTION_GAP, SWIPE_ACTION_WIDTH, SWIPE_OPEN_WIDTH, swipeOffset} from './botSwipe';
 import type {AvatarMood} from './avatarExpression';
 import {ChromeIcon} from './ChromeIcon';
 import {DeviceBadge} from './TaskGlyphs';
@@ -40,11 +47,16 @@ export const lookName = (icon: ProjectIcon, t: ProjectsText): string => String(t
  * its name, and a single-line subtitle that shows what it is doing right now while active or its
  * latest message when idle (never a file path).
  */
-export function BotRow({project, thread, taskState, liveMood, language, now, current, onPress}: {
+export function BotRow({project, thread, taskState, liveMood, language, now, current, onPress, accessibilityActions, onAccessibilityAction}: {
   project: ProjectSummary; thread?: TakuHomeThread; taskState?: TaskState; liveMood?: AvatarMood | null;
   language: Language; now: number; current: boolean; onPress: () => void;
+  /** The swipe's actions, offered to screen readers as the row's own (they cannot swipe it). */
+  accessibilityActions?: readonly {name: string; label: string}[];
+  onAccessibilityAction?: (name: string) => void;
 }) {
+  const t = projectsTextFor(language);
   const presentation = botRowPresentation({project, thread, taskState, liveMood, language});
+  // The time is the Bot's real last activity (botActivityAt), the same moment the list is ordered by.
   const end: RowEnd | null = !presentation.working && presentation.timestampMs
     ? {kind: 'time', text: listTime(presentation.timestampMs, now, language)}
     : null;
@@ -54,9 +66,113 @@ export function BotRow({project, thread, taskState, liveMood, language, now, cur
       ? chatColors.textPlaceholder
       : undefined;
   const endText = end?.kind === 'time' ? end.text : '';
+  const pin = project.pinned
+    ? <View testID={`bot-pinned-${project.id}`} style={styles.pinMark}><PinGlyph size={12} color={chatColors.textPlaceholder} filled/></View>
+    : undefined;
   return <TaskRowFrame testID={`bot-${project.id}`} title={project.name} end={end} meta={presentation.subtitle} metaColor={metaColor}
-    current={current} leading={<BotAvatar icon={project.icon} size={40} mood={presentation.mood}/>}
-    label={[project.name, endText, presentation.subtitle].filter(Boolean).join(', ')} onPress={onPress}/>;
+    current={current} leading={<BotAvatar icon={project.icon} size={40} mood={presentation.mood}/>} accessory={pin}
+    label={[project.name, project.pinned ? t.pinned : '', endText, presentation.subtitle].filter(Boolean).join(', ')} onPress={onPress}
+    accessibilityActions={accessibilityActions} onAccessibilityAction={onAccessibilityAction}/>;
+}
+
+/** A pushpin, leaning as pins do: filled for the row's quiet mark, outlined (or struck through) on the swipe buttons. */
+export function PinGlyph({size, color, filled = false, struck = false}: {size: number; color: string; filled?: boolean; struck?: boolean}) {
+  return <Svg width={size} height={size} viewBox="0 0 24 24" accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+    <Path d="M9 3.6h6l-.9 5.1 2.9 3.2v1.3H7v-1.3l2.9-3.2L9 3.6Z" fill={filled ? color : 'none'} stroke={color}
+      strokeWidth={filled ? 1.2 : 1.7} strokeLinejoin="round" rotation={40} origin="12, 12"/>
+    <Path d="M12 13.2v7.2" stroke={color} strokeWidth={filled ? 1.8 : 1.7} strokeLinecap="round" rotation={40} origin="12, 12"/>
+    {struck && <Path d="M4.5 4.5l15 15" stroke={color} strokeWidth={1.7} strokeLinecap="round"/>}
+  </Svg>;
+}
+
+/** An archive box: lid, body and its label slot. */
+export function ArchiveGlyph({size, color}: {size: number; color: string}) {
+  return <Svg width={size} height={size} viewBox="0 0 24 24" accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+    <Path d="M4 4.8h16a.8.8 0 0 1 .8.8v2.2a.8.8 0 0 1-.8.8H4a.8.8 0 0 1-.8-.8V5.6a.8.8 0 0 1 .8-.8Z" fill="none" stroke={color} strokeWidth={1.7}
+      strokeLinejoin="round"/>
+    <Path d="M5 8.6v9.4a1.6 1.6 0 0 0 1.6 1.6h10.8a1.6 1.6 0 0 0 1.6-1.6V8.6" fill="none" stroke={color} strokeWidth={1.7} strokeLinejoin="round"/>
+    <Path d="M10 12.2h4" stroke={color} strokeWidth={1.7} strokeLinecap="round"/>
+  </Svg>;
+}
+
+/**
+ * A Bot row that slides left to show Pin / Unpin and Archive. [open] is the list's word (chat/botSwipe's one open row);
+ * the row reports a drag's start and where it settled, and follows [open] whenever it changes from outside (another row
+ * opened, the list scrolled, a tap elsewhere). While the finger is down the drag is the row's alone: it refuses to hand
+ * the touch over and blocks the native list from intercepting it.
+ */
+export function SwipeableBotRow({open, onSwipeBegin, onSwipeSettle, onTogglePin, onArchive, ...row}: React.ComponentProps<typeof BotRow> & {
+  open: boolean; onSwipeBegin: () => void; onSwipeSettle: (open: boolean) => void; onTogglePin: () => void; onArchive: () => void;
+}) {
+  const t = projectsTextFor(row.language), zh = row.language === 'zh';
+  const pinned = row.project.pinned;
+  const [offset] = useState(() => new Animated.Value(0));
+  const position = useRef(0), base = useRef(0), dragging = useRef(false);
+  // Gesture callbacks outlive renders; they read the latest props from this box.
+  const latest = useRef({open, onSwipeBegin, onSwipeSettle});
+  useEffect(() => { latest.current = {open, onSwipeBegin, onSwipeSettle}; });
+  useEffect(() => {
+    const id = offset.addListener(({value}) => { position.current = value; });
+    return () => offset.removeListener(id);
+  }, [offset]);
+  const settleTo = useCallback((toOpen: boolean) => {
+    Animated.spring(offset, {toValue: toOpen ? -SWIPE_OPEN_WIDTH : 0, useNativeDriver: true, speed: 22, bounciness: 0}).start();
+  }, [offset]);
+  // Closed or opened from outside: follow, unless a finger is moving it right now.
+  useEffect(() => { if (!dragging.current) settleTo(open); }, [open, settleTo]);
+  const endDrag = useCallback((dx: number, vx: number) => {
+    dragging.current = false;
+    const toOpen = settleSwipe(swipeOffset(base.current, dx), vx);
+    settleTo(toOpen);
+    latest.current.onSwipeSettle(toOpen);
+  }, [settleTo]);
+  // The responder's callbacks read the refs only while a gesture runs, never during render.
+  // eslint-disable-next-line react-hooks/refs
+  const responder = useMemo(() => PanResponder.create({
+    onMoveShouldSetPanResponder: (_event, gesture) => isRowSwipe(gesture.dx, gesture.dy, latest.current.open),
+    onPanResponderGrant: () => {
+      dragging.current = true;
+      base.current = position.current;
+      offset.stopAnimation();
+      latest.current.onSwipeBegin();
+    },
+    onPanResponderMove: (_event, gesture) => offset.setValue(swipeOffset(base.current, gesture.dx)),
+    // Once sideways, the drag finishes as the row's: the list (or a drawer gesture) never takes it back mid-way.
+    onPanResponderTerminationRequest: () => false,
+    onShouldBlockNativeResponder: () => true,
+    onPanResponderRelease: (_event, gesture) => endDrag(gesture.dx, gesture.vx),
+    onPanResponderTerminate: (_event, gesture) => endDrag(gesture.dx, gesture.vx),
+  }), [offset, endDrag]);
+  const actions = useMemo(() => [
+    {name: 'togglePin', label: pinned ? t.unpin : t.pin},
+    {name: 'archive', label: t.archive},
+  ], [pinned, t]);
+  const act = (name: string) => { if (name === 'togglePin') onTogglePin(); else if (name === 'archive') onArchive(); };
+  const reveal = offset.interpolate({inputRange: [-SWIPE_OPEN_WIDTH, -12, 0], outputRange: [1, 0.35, 0], extrapolate: 'clamp'});
+  return <View testID={`bot-swipe-${row.project.id}`} style={styles.swipeClip} {...responder.panHandlers}>
+    <Animated.View style={{transform: [{translateX: offset}]}}>
+      <BotRow {...row} accessibilityActions={actions} onAccessibilityAction={act}/>
+    </Animated.View>
+    {/* The buttons trail the row in from its right edge, so nothing ever sits under the row's text. */}
+    <Animated.View testID={`bot-actions-${row.project.id}`} pointerEvents={open ? 'box-none' : 'none'}
+      accessibilityElementsHidden={!open} importantForAccessibility={open ? 'auto' : 'no-hide-descendants'}
+      style={[styles.swipeActions, {opacity: reveal, transform: [{translateX: Animated.add(offset, SWIPE_OPEN_WIDTH)}]}]}>
+      <SwipeAction testID={`bot-action-pin-${row.project.id}`} label={pinned ? t.unpin : t.pin} zh={zh} onPress={onTogglePin}
+        icon={<PinGlyph size={18} color={chatColors.textPrimary} struck={pinned}/>} color={chatColors.textPrimary}/>
+      <SwipeAction testID={`bot-action-archive-${row.project.id}`} label={t.archive} zh={zh} onPress={onArchive}
+        icon={<ArchiveGlyph size={18} color={chatColors.textSecondary}/>} color={chatColors.textSecondary}/>
+    </Animated.View>
+  </View>;
+}
+
+function SwipeAction({label, icon, color, zh, onPress, testID}: {
+  label: string; icon: React.ReactNode; color: string; zh: boolean; onPress: () => void; testID: string;
+}) {
+  return <Pressable testID={testID} accessibilityRole="button" accessibilityLabel={label} onPress={onPress}
+    style={({pressed}) => [styles.swipeAction, pressed && styles.swipeActionPressed]}>
+    {icon}
+    <Text numberOfLines={1} style={[chatType.bodySm(zh), {color}]}>{label}</Text>
+  </Pressable>;
 }
 
 /** The `+` form: name, face and who it is; a computer and working folder folded away for the Bots that need them. */
@@ -208,6 +324,14 @@ function Chip({label, selected, onPress, testID, badge}: {label: string; selecte
 
 const styles = themedStyles(() => StyleSheet.create({
   pressedOpacity: {opacity: 0.7},
+  pinMark: {marginLeft: 4, justifyContent: 'center'},
+  // The row keeps its own 8 dp corner; the clip hides the buttons waiting past its right edge.
+  swipeClip: {overflow: 'hidden', borderRadius: 8},
+  swipeActions: {position: 'absolute', top: 0, bottom: 0, right: 0, width: SWIPE_OPEN_WIDTH, flexDirection: 'row', alignItems: 'stretch',
+    paddingVertical: 6, paddingLeft: SWIPE_ACTION_GAP, gap: SWIPE_ACTION_GAP},
+  swipeAction: {width: SWIPE_ACTION_WIDTH, borderRadius: 14, alignItems: 'center', justifyContent: 'center', gap: 4,
+    backgroundColor: chatColors.fillControl, borderWidth: StyleSheet.hairlineWidth, borderColor: chatColors.hairline},
+  swipeActionPressed: {opacity: 0.6},
   scrim: {backgroundColor: chatColors.scrim},
   form: {position: 'absolute', left: chatMetrics.side, right: chatMetrics.side, gap: 16, padding: 20, borderRadius: 20,
     backgroundColor: chatColors.popover, borderWidth: StyleSheet.hairlineWidth, borderColor: chatColors.hairline},

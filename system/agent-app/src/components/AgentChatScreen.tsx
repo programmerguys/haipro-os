@@ -1631,6 +1631,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       loadArtifacts={loadBotArtifacts}
       onOpenArtifact={openInfoArtifact}
       onSave={draft => projectsStore().update(activeProject.id, draft)}
+      onSetPinned={pinned => projectsStore().setPinned(activeProject.id, pinned)}
       onOpenTask={task => { Keyboard.dismiss(); setOpenRun({task, threadId: props.draftSessionId}); }}
       onClose={closeBotSettings}/>}
     {sheetTask && <TaskRunSheet task={sheetTask} view={run.snapshot.view} language={language} hostHeight={hostHeight}
@@ -1654,6 +1655,9 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
             closeSidebar();
           },
           createProject: draft => projectsStore().create(draft),
+          // The list moves at once; a refusal puts the row back where it was (the store rolls back).
+          togglePinProject: project => { void projectsStore().setPinned(project.id, !project.pinned).catch(() => {}); },
+          archiveProject: project => { void projectsStore().archive(project.id).catch(() => {}); },
           openSettings: () => { setLayer(null); router.push('/system-ai'); },
           openPanels: () => { setLayer(null); router.push('/panels'); },
           openPlugins: () => { setLayer(null); router.push('/plugin-market'); },

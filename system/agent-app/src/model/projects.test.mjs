@@ -26,7 +26,7 @@ test('projects list: the contract’s fields parse; archived, nameless and dupli
   assert.deepEqual(list[1], {id: 'a', name: 'Project a', icon: 'code', conversationId: 'conv-a', defaultNodeId: 'mac-mini', defaultCwd: '~/work/shop',
     paths: ['~/work/shop'],
     defaultProvider: 'claude', defaultModel: 'claude-opus-5-5', systemPrompt: 'Ship small PRs.', archived: false, runningTaskCount: 2,
-    latestSummary: 'Checkout tests green', createdAtMs: NOW - 100_000, updatedAtMs: NOW - 9_000});
+    latestSummary: 'Checkout tests green', pinned: false, pinnedAtMs: 0, lastActivityAtMs: NOW - 9_000, createdAtMs: NOW - 100_000, updatedAtMs: NOW - 9_000});
   assert.deepEqual(parseProjectList({}), []);
   assert.equal(parseProjectAnswer({ok: true, project: row('z')}).id, 'z');
   assert.equal(parseProjectAnswer({ok: true}), null);

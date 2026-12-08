@@ -3,9 +3,9 @@
  * conversation (`conversationId`) kept apart from TAKU's single chat, and the Tasks that belong to it.
  *
  * Gateway contract (action `projects`, one `op` per call):
- *   list   → {ok, projects: ProjectSummary[]}
+ *   list   → {ok, projects: ProjectSummary[]} (pinned first, then the most recently active; see compareProjects)
  *   create {name, icon?, defaultNodeId?, defaultCwd?, paths?, defaultProvider?, defaultModel?, systemPrompt?} → {ok, project}
- *   update {id, ...same fields} → {ok, project}
+ *   update {id, ...same fields, archived?, pinned?} → {ok, project} (`pinned` absent keeps the pin as it is)
  *   delete {id} → {ok, id}
  *   tasks  {projectId?: string | null, limit?: number} → {ok, tasks: ProjectTaskSummary[]}
  *
@@ -70,7 +70,17 @@ export interface ProjectSummary {
   pulse?: BotPulse;
   triggers?: BotTrigger[];
   bufferedEventCount?: number;
+  /** Pinned to the top of the Bots list (false on a system that predates pins). */
+  pinned: boolean;
+  /** When it was pinned (Unix ms); 0 while not pinned. */
+  pinnedAtMs: number;
+  /**
+   * When the Bot was last active (Unix ms): its conversation, its delegated runs or an edit, whichever is newest. The
+   * system computes it; an older one that does not falls back to the newest of lastMessageAt, updatedAtMs and createdAtMs.
+   */
+  lastActivityAtMs: number;
   createdAtMs: number;
+  /** The record's last edit (not its last chat: see lastActivityAtMs). */
   updatedAtMs: number;
   /** Kept on this phone only, because the system has no `projects` action yet. Never sent to the gateway. */
   local?: boolean;
@@ -309,6 +319,9 @@ export function parseProject(value: unknown): ProjectSummary | null {
   const hasPulse = raw.pulse !== null && typeof raw.pulse === 'object' && !Array.isArray(raw.pulse);
   const hasTriggers = Array.isArray(raw.triggers);
   const hasBuffered = typeof raw.bufferedEventCount === 'number' && Number.isInteger(raw.bufferedEventCount) && raw.bufferedEventCount >= 0;
+  const updated = millis(raw.updatedAtMs) || created;
+  const pinned = raw.pinned === true;
+  const lastActivityAtMs = Math.max(millis(raw.lastActivityAtMs), millis(raw.lastMessageAt), updated, created);
   return {
     id, name, icon: projectIcon(raw.icon), conversationId: text(raw.conversationId, 128),
     ...optional('defaultNodeId', text(raw.defaultNodeId, 32)), ...optional('defaultCwd', defaultCwd), paths,
@@ -323,21 +336,42 @@ export function parseProject(value: unknown): ProjectSummary | null {
     ...(hasPulse ? {pulse: parseBotPulse(raw.pulse)} : {}),
     ...(hasTriggers ? {triggers: parseBotTriggers(raw.triggers)} : {}),
     ...(hasBuffered ? {bufferedEventCount: Math.min(raw.bufferedEventCount as number, 999)} : {}),
-    createdAtMs: created, updatedAtMs: millis(raw.updatedAtMs) || created,
+    pinned, pinnedAtMs: pinned ? millis(raw.pinnedAtMs) : 0, lastActivityAtMs,
+    createdAtMs: created, updatedAtMs: updated,
     ...(raw.local === true ? {local: true} : {}),
   };
 }
 
-/** `op:"list"`: the live projects, most recently active first. Archived ones are left out of the sidebar. */
+type Sortable = Pick<ProjectSummary, 'id' | 'pinned' | 'pinnedAtMs' | 'lastActivityAtMs' | 'updatedAtMs' | 'createdAtMs'>;
+
+/**
+ * The Bots list's one order (the same as the system's `projects/list`): pinned before the rest; within each group the
+ * most recently active first; ties broken by the newer pin, the newer edit, the newer record, then the id, so the order
+ * is total and never flickers between reads. [activityOf] lets the sidebar fold in a conversation's live activity.
+ */
+export function compareProjects<T extends Sortable>(a: T, b: T, activityOf: (project: T) => number = project => project.lastActivityAtMs): number {
+  return Number(b.pinned) - Number(a.pinned)
+    || activityOf(b) - activityOf(a)
+    || b.pinnedAtMs - a.pinnedAtMs
+    || b.updatedAtMs - a.updatedAtMs
+    || b.createdAtMs - a.createdAtMs
+    || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}
+
+/** [projects] in compareProjects order (a new array). */
+export const sortProjects = <T extends Sortable>(projects: readonly T[], activityOf?: (project: T) => number): T[] =>
+  [...projects].sort((a, b) => compareProjects(a, b, activityOf));
+
+/** `op:"list"`: the live projects, pinned first, then most recently active (compareProjects). Archived ones are left out. */
 export function parseProjectList(value: unknown): ProjectSummary[] {
   const rows = record(value).projects;
   if (!Array.isArray(rows)) return [];
   const seen = new Set<string>();
-  return rows.map(parseProject).filter((project): project is ProjectSummary => {
+  return sortProjects(rows.map(parseProject).filter((project): project is ProjectSummary => {
     if (!project || project.archived || seen.has(project.id)) return false;
     seen.add(project.id);
     return true;
-  }).sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  }));
 }
 
 /** `op:"create"` / `op:"update"`: the project the system now holds. */
@@ -511,7 +545,7 @@ export function localProject(draft: ProjectDraft, now: number, id: string): Proj
   const paths = normalizeDraftPaths(draft.paths, draft.defaultCwd);
   return {id, name: text(draft.name, MAX_PROJECT_NAME) || 'Project', icon: projectIcon(draft.icon), conversationId: '',
     ...optional('defaultNodeId', text(draft.defaultNodeId, 32)), ...optional('defaultCwd', paths[0] ?? ''), paths,
-    archived: false, runningTaskCount: 0, createdAtMs: now, updatedAtMs: now, local: true};
+    archived: false, runningTaskCount: 0, pinned: false, pinnedAtMs: 0, lastActivityAtMs: now, createdAtMs: now, updatedAtMs: now, local: true};
 }
 
 /** Phone-only projects as saved (JSON), parsed back defensively; at most 50. */

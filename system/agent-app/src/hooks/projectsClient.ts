@@ -6,7 +6,7 @@
  */
 import {
   localProject, normalizeDraftPaths, parseLocalProjects, parseProjectAnswer, parseProjectList, parseProjectTasks, projectFields,
-  projectsUnsupported, projectUpdatePayload,
+  projectsUnsupported, projectUpdatePayload, sortProjects,
   type ProjectDraft, type ProjectSummary, type ProjectTaskSummary, type ProjectUpdateDraft,
 } from '../model/projects.ts';
 
@@ -36,6 +36,10 @@ export class ProjectsStore {
   private value: ProjectsSnapshot = emptyProjects;
   private readonly listeners = new Set<() => void>();
   private reading: Promise<void> | null = null;
+  /** Bumped by every local change, so a list read that started before one never overwrites it. */
+  private epoch = 0;
+  /** The latest pin request per project: an older answer that arrives late is ignored. */
+  private readonly pinRequests = new Map<string, number>();
 
   private readonly call: ProjectsCall | null;
   private readonly storage: ProjectStorage;
@@ -81,8 +85,11 @@ export class ProjectsStore {
 
   private async read(): Promise<void> {
     if (!this.value.supported || !this.call) return this.fallBack();
+    const epoch = this.epoch;
     try {
       const projects = parseProjectList(await this.call('list', {}));
+      // A pin, archive or edit made while this read was out: its answer may predate it, so read again instead.
+      if (epoch !== this.epoch) return this.read();
       this.publish({projects, supported: true, loaded: true, failed: false});
     } catch (problem) {
       if (projectsUnsupported(codeOf(problem))) return this.fallBack();
@@ -96,7 +103,8 @@ export class ProjectsStore {
       try {
         const project = parseProjectAnswer(await this.call('create', projectFields(draft)));
         if (!project) throw Object.assign(new Error('PROJECT_ANSWER_INVALID'), {code: 'PROJECT_ANSWER_INVALID'});
-        this.publish({...this.value, projects: [project, ...this.value.projects.filter(item => item.id !== project.id)], loaded: true});
+        this.epoch++;
+        this.publish({...this.value, projects: sortProjects([project, ...this.value.projects.filter(item => item.id !== project.id)]), loaded: true});
         return project;
       } catch (problem) {
         if (!projectsUnsupported(codeOf(problem))) throw problem;
@@ -104,7 +112,7 @@ export class ProjectsStore {
       }
     }
     const project = localProject(draft, this.clock(), this.newId());
-    const projects = [project, ...this.value.projects];
+    const projects = sortProjects([project, ...this.value.projects]);
     this.publish({...this.value, projects, supported: false, loaded: true});
     await this.saveLocals(projects);
     return project;
@@ -116,9 +124,8 @@ export class ProjectsStore {
     if (this.value.supported && this.call && !existing?.local) {
       const project = parseProjectAnswer(await this.call('update', projectUpdatePayload(id, draft)));
       if (!project) throw Object.assign(new Error('PROJECT_ANSWER_INVALID'), {code: 'PROJECT_ANSWER_INVALID'});
-      const next = [project, ...this.value.projects.filter(item => item.id !== project.id)]
-        .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
-      this.publish({...this.value, projects: next, loaded: true});
+      this.epoch++;
+      this.publish({...this.value, projects: sortProjects([project, ...this.value.projects.filter(item => item.id !== project.id)]), loaded: true});
       return project;
     }
     if (!existing) throw Object.assign(new Error('PROJECT_NOT_FOUND'), {code: 'PROJECT_NOT_FOUND'});
@@ -141,18 +148,83 @@ export class ProjectsStore {
       },
       triggers: draft.triggers.map(item => ({...item, ...(item.keywords ? {keywords: [...item.keywords]} : {})})),
       updatedAtMs: this.clock(),
+      lastActivityAtMs: Math.max(existing.lastActivityAtMs, this.clock()),
     };
-    const next = this.value.projects.map(item => item.id === id ? updated : item);
+    const next = sortProjects(this.value.projects.map(item => item.id === id ? updated : item));
     this.publish({...this.value, projects: next});
     await this.saveLocals(next);
     return updated;
+  }
+
+  /** Replaces one project in the list (if it is still there) and keeps the list in order. */
+  private replace(project: ProjectSummary) {
+    if (!this.value.projects.some(item => item.id === project.id)) return;
+    this.publish({...this.value, projects: sortProjects(this.value.projects.map(item => item.id === project.id ? project : item))});
+  }
+
+  /**
+   * Pins or unpins a Bot (row swipe, Bot Settings). The list moves at once; the system's answer then replaces the guess,
+   * or the old pin comes back and this rejects. Only `{id, pinned}` is sent, so nothing else of the Bot is touched.
+   * On a system without projects the pin is kept with the phone's own Bots.
+   */
+  async setPinned(id: string, pinned: boolean): Promise<ProjectSummary> {
+    const existing = this.value.projects.find(item => item.id === id);
+    if (!existing) throw Object.assign(new Error('PROJECT_NOT_FOUND'), {code: 'PROJECT_NOT_FOUND'});
+    const guess: ProjectSummary = {...existing, pinned,
+      pinnedAtMs: pinned ? (existing.pinned && existing.pinnedAtMs > 0 ? existing.pinnedAtMs : this.clock()) : 0};
+    const request = (this.pinRequests.get(id) ?? 0) + 1;
+    this.pinRequests.set(id, request);
+    this.epoch++;
+    this.replace(guess);
+    if (!this.value.supported || !this.call || existing.local) {
+      await this.saveLocals(this.value.projects);
+      return guess;
+    }
+    try {
+      const project = parseProjectAnswer(await this.call('update', {id, pinned}));
+      if (!project) throw Object.assign(new Error('PROJECT_ANSWER_INVALID'), {code: 'PROJECT_ANSWER_INVALID'});
+      if (this.pinRequests.get(id) === request) { this.epoch++; this.replace(project); }
+      return project;
+    } catch (problem) {
+      if (this.pinRequests.get(id) === request) {
+        const current = this.value.projects.find(item => item.id === id);
+        if (current) { this.epoch++; this.replace({...current, pinned: existing.pinned, pinnedAtMs: existing.pinnedAtMs}); }
+      }
+      throw problem;
+    }
+  }
+
+  /**
+   * Archives a Bot: it leaves the list at once (its conversation stays on the system); the list puts it back if the
+   * system refuses, and this rejects. A phone-only Bot is simply taken off this phone's list.
+   */
+  async archive(id: string): Promise<void> {
+    const index = this.value.projects.findIndex(item => item.id === id);
+    if (index < 0) return;
+    const existing = this.value.projects[index];
+    this.epoch++;
+    this.pinRequests.delete(id);
+    this.publish({...this.value, projects: this.value.projects.filter(item => item.id !== id)});
+    if (!this.value.supported || !this.call || existing.local) {
+      await this.saveLocals(this.value.projects);
+      return;
+    }
+    try {
+      await this.call('update', {id, archived: true});
+    } catch (problem) {
+      this.epoch++;
+      if (!this.value.projects.some(item => item.id === id)) this.publish({...this.value, projects: sortProjects([existing, ...this.value.projects])});
+      throw problem;
+    }
   }
 
   /** A phone-only project gets its conversation once its first message made one. */
   async bindConversation(projectId: string, conversationId: string): Promise<void> {
     const project = this.value.projects.find(item => item.id === projectId);
     if (!project || !project.local || project.conversationId || !conversationId) return;
-    const projects = this.value.projects.map(item => item.id === projectId ? {...item, conversationId, updatedAtMs: this.clock()} : item);
+    const at = this.clock();
+    const projects = sortProjects(this.value.projects.map(item => item.id === projectId
+      ? {...item, conversationId, updatedAtMs: at, lastActivityAtMs: Math.max(item.lastActivityAtMs, at)} : item));
     this.publish({...this.value, projects});
     await this.saveLocals(projects);
   }

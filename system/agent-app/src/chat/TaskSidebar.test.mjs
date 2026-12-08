@@ -34,6 +34,8 @@ const mocks = new Map([
     export const Animated = {Value, View: 'Animated.View', timing: () => run, spring: () => run, parallel: () => run, delay: () => run, loop: () => run, sequence: () => run, add: () => new Value(0), multiply: () => new Value(0)};
     export const Easing = {bezier: () => t => t, inOut: f => f, in: f => f, out: f => f, sin: t => t, quad: t => t, linear: t => t, bounce: t => t};
     export const BackHandler = {addEventListener: () => ({remove() {}})};
+    export const PanResponder = {create: config => ({config, panHandlers: {}})};
+    export const Alert = {alert() {}};
     export const Keyboard = {dismiss() {}};
     export const Platform = {OS: 'android', select: v => v.android ?? v.default};
   `)],
