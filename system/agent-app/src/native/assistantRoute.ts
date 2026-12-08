@@ -1,5 +1,5 @@
 const scheme = 'taku-agent://';
-const sections = {connection: true, account: true, audio: true};
+const sections = {connection: true, account: true, audio: true, connect: true};
 const threadIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const screenKeyPattern = /^task-[a-f0-9]{20}$/;
 
@@ -17,11 +17,11 @@ export function redirectSystemPath({path}: {path: string; initial: boolean}): st
   const nativeLink = path.startsWith(scheme);
   const local = nativeLink ? path.slice(scheme.length) : path;
   if (nativeLink && (local === '' || local === '/')) return '/';
-  const match = /^\/?(task-detail|system-ai|workspaces|plugin-market|proactive-events|assistant-suggestion|assistant-management)\/?(?:\?([^#]*))?$/.exec(local);
+  const match = /^\/?(task-detail|system-ai|connect|workspaces|plugin-market|proactive-events|assistant-suggestion|assistant-management)\/?(?:\?([^#]*))?$/.exec(local);
   if (!match) return path;
   const [, name, query] = match;
   const route = `/${name}`;
-  if (name === 'plugin-market') return route;
+  if (name === 'plugin-market' || name === 'connect') return route;
   if (name === 'task-detail') {
     const taskId = /^taskId=([0-9]{1,20})$/.exec(query ?? '')?.[1];
     return taskId ? `${route}?taskId=${taskId}` : route;
@@ -31,6 +31,7 @@ export function redirectSystemPath({path}: {path: string; initial: boolean}): st
     const params = new URLSearchParams(query ?? '');
     if (name === 'system-ai') {
       const section = one(params, 'section');
+      if (section === 'connect') return '/connect';
       return section && Object.hasOwn(sections, section) ? `${route}?section=${section}` : route;
     }
     if (name === 'proactive-events') {

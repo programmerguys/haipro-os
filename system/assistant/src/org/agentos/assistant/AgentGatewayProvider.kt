@@ -130,6 +130,7 @@ class AgentGatewayProvider : ContentProvider() {
             method.startsWith("accounts/") || method.startsWith("requests/") || method.startsWith("live/") ||
             // Event bindings can start an agent turn and their log holds other apps' content: owner only, as on open access.
             method in setOf("getWorkspaces", "openWorkspace", "assistCapture", "assistInvocation", "readTaskDetail", "manageSystemAi", "manageAssistant", "diningPoll", "events", "screens", "delegates", "projects", "artifacts/publish", "artifacts/mark", "artifacts/list", "artifacts/read", "files/read",
+                "remote/nodes",
                 "github/status", "github/config", "github/token/set", "github/token/clear")) {
             ComposerState.userError(context!!, callerUid)?.let { return error(Bundle(), it) }
         }
@@ -217,6 +218,8 @@ class AgentGatewayProvider : ContentProvider() {
             // Durable Artifact deliverables and controlled read-only file previews (`artifacts/*`, `files/read`).
             "artifacts/publish", "artifacts/mark", "artifacts/list", "artifacts/read", "files/read" ->
                 return NativeClient.exchange(AgentGatewayProtocol.artifactFileExchange(action, input))
+            // Read-only list of configured haipro-connect / direct remote nodes and their health status.
+            "remote/nodes" -> return NativeClient.exchange(JSONObject().put("op", "haipro").put("action", "remote/nodes"))
             // The phone's GitHub PR / review / CI watcher, exactly as `github/<op>` reaches the task service from open access.
             "github/status", "github/config", "github/token/clear" -> return NativeClient.exchange(AgentGatewayProtocol.githubExchange(action, input))
             "readMatter" -> return matters.read(input.getString("matterId"))

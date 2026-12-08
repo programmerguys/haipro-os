@@ -80,6 +80,8 @@ export type AgentAction =
   | 'projects'
   // Document & artifact reader: `{path, nodeId?, maxBytes?}` / `{artifactId, nodeId?, maxBytes?}` / `{conversationId?, projectId?, limit?}`, see documents/documentClient.
   | 'files/read' | 'artifacts/read' | 'artifacts/list'
+  // Read-only list of configured haipro-connect / direct remote nodes and their health status, see model/connect.
+  | 'remote/nodes'
   // The phone's GitHub PR / review / CI watcher (status, settings, read-only token), see model/githubPoller.
   | 'github/status' | 'github/config' | 'github/token/set' | 'github/token/clear';
 

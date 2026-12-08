@@ -39,11 +39,17 @@ function errorText(code: string, t: WorkspaceText): string {
 }
 
 export default function WorkspaceManagementRoute() {
-  const {threadId, screenKey, generation} = useLocalSearchParams<{threadId?: string | string[]; screenKey?: string | string[]; generation?: string | string[]}>();
+  const {threadId, screenKey, generation, target} = useLocalSearchParams<{
+    threadId?: string | string[];
+    screenKey?: string | string[];
+    generation?: string | string[];
+    target?: string | string[];
+  }>();
   const linked = threadId !== undefined || screenKey !== undefined || generation !== undefined;
   const lease = linked ? workspaceLease({threadId, screenKey, generation}) : null;
-  const screen = lease ? `${lease.threadId}/${lease.screenKey}/${lease.generation}` : linked ? 'invalid' : 'list';
-  return <WorkspaceManagementScreen key={screen} initialLease={lease} invalidLease={linked && !lease}/>;
+  const initialTarget = typeof target === 'string' && /^remote:[a-z0-9][a-z0-9_-]{0,31}$/.test(target) ? target : LOCAL_TARGET;
+  const screen = lease ? `${lease.threadId}/${lease.screenKey}/${lease.generation}` : linked ? 'invalid' : `list:${initialTarget}`;
+  return <WorkspaceManagementScreen key={screen} initialLease={lease} invalidLease={linked && !lease} initialTarget={initialTarget}/>;
 }
 
 function WorkspaceButton({title, onPress, disabled = false, destructive = false, palette, chinese}: {
@@ -56,7 +62,7 @@ function WorkspaceButton({title, onPress, disabled = false, destructive = false,
   </Pressable>;
 }
 
-function WorkspaceManagementScreen({initialLease, invalidLease}: {initialLease: WorkspaceLease | null; invalidLease: boolean}) {
+function WorkspaceManagementScreen({initialLease, invalidLease, initialTarget}: {initialLease: WorkspaceLease | null; invalidLease: boolean; initialTarget: string}) {
   const router = useRouter();
   const language = languageFromLocales(useLocales()), t = workspaceText(language);
   const [fonts, fontError] = useTakuFonts();
@@ -73,7 +79,7 @@ function WorkspaceManagementScreen({initialLease, invalidLease}: {initialLease: 
   const [limitOpen, setLimitOpen] = useState(false);
   const [screenList, setScreenList] = useState<ScreenEntry[]>([]);
   const [screensLoading, setScreensLoading] = useState(false);
-  const [target, setTarget] = useState(LOCAL_TARGET);
+  const [target, setTarget] = useState(initialTarget);
   const [screenRefresh, setScreenRefresh] = useState(0);
   const [canvasTouched, setCanvasTouched] = useState(false);
   const [mirrorTarget, setMirrorTarget] = useState<ManagedWorkspace | null>(null);

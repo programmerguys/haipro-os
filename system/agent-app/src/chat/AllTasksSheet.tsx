@@ -27,7 +27,7 @@ type Language = 'en' | 'zh';
 /** The sheet's share of the host's height: a list, lighter than the run sheet's 85 %. */
 export const ALL_TASKS_SHARE = 0.72;
 
-export function AllTasksSheet({tasks, artifacts, loadArtifacts, onOpenArtifact, language, now: fixedNow, hostHeight, bottomInset, personalAgent = false, onOpenAiSettings, onOpenVoiceSettings, onOpen, onClose}: {
+export function AllTasksSheet({tasks, artifacts, loadArtifacts, onOpenArtifact, language, now: fixedNow, hostHeight, bottomInset, personalAgent = false, onOpenAiSettings, onOpenVoiceSettings, onOpenConnect, onOpen, onClose}: {
   tasks: readonly StripTask[];
   artifacts?: readonly ArtifactSummary[];
   loadArtifacts?: () => Promise<readonly ArtifactSummary[]>;
@@ -39,6 +39,7 @@ export function AllTasksSheet({tasks, artifacts, loadArtifacts, onOpenArtifact, 
   personalAgent?: boolean;
   onOpenAiSettings?: () => void;
   onOpenVoiceSettings?: () => void;
+  onOpenConnect?: () => void;
   onOpen: (task: StripTask) => void;
   onClose: () => void;
 }) {
@@ -53,7 +54,7 @@ export function AllTasksSheet({tasks, artifacts, loadArtifacts, onOpenArtifact, 
   const open = list.filter(stripOpen).length;
   const now = useClock(open > 0, fixedNow);
   const countText = t.allTasksCount.replace('{open}', String(open)).replace('{count}', String(list.length));
-  const showShortcuts = personalAgent && (Boolean(onOpenAiSettings) || Boolean(onOpenVoiceSettings));
+  const showShortcuts = personalAgent && (Boolean(onOpenAiSettings) || Boolean(onOpenVoiceSettings) || Boolean(onOpenConnect));
   return <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
     <Pressable testID="all-tasks-scrim" accessibilityLabel={t.close} onPress={onClose} style={[StyleSheet.absoluteFill, styles.scrim]}/>
     <Animated.View testID="all-tasks-sheet" accessibilityViewIsModal
@@ -89,6 +90,16 @@ export function AllTasksSheet({tasks, artifacts, loadArtifacts, onOpenArtifact, 
             <View style={styles.grow}>
               <Text style={[chatType.bodyMdMedium(zh), styles.primary]}>{t.voiceAudioSettings}</Text>
               <Text numberOfLines={1} style={[chatType.bodySm(zh), styles.tertiary]}>{t.voiceAudioSettingsSub}</Text>
+            </View>
+            <Text style={[chatType.bodyMd(), styles.tertiary]}>›</Text>
+          </Pressable>}
+          {(onOpenAiSettings || onOpenVoiceSettings) && onOpenConnect && <View style={styles.quickDivider}/>}
+          {onOpenConnect && <Pressable testID="all-tasks-open-connect" accessibilityRole="button"
+            accessibilityLabel={t.connectDevices} onPress={onOpenConnect}
+            style={({pressed}) => [styles.quickRow, pressed && styles.pressed]}>
+            <View style={styles.grow}>
+              <Text style={[chatType.bodyMdMedium(zh), styles.primary]}>{t.connectDevices}</Text>
+              <Text numberOfLines={1} style={[chatType.bodySm(zh), styles.tertiary]}>{t.connectDevicesSub}</Text>
             </View>
             <Text style={[chatType.bodyMd(), styles.tertiary]}>›</Text>
           </Pressable>}

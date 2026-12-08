@@ -22,6 +22,9 @@ test('other assistant links keep their own destinations and validated parameters
   assert.equal(open('taku-agent:///'), '/');
   assert.equal(open('taku-agent:///system-ai?section=account'), '/system-ai?section=account');
   assert.equal(open('taku-agent:///system-ai?section=audio'), '/system-ai?section=audio');
+  assert.equal(open('taku-agent:///system-ai?section=connect'), '/connect');
+  assert.equal(open('taku-agent:///connect'), '/connect');
+  assert.equal(open('taku-agent://connect'), '/connect');
   assert.equal(open('taku-agent:///system-ai?section=routing'), '/system-ai', 'model groups are gone');
   assert.equal(open('taku-agent:///system-ai?section=constructor'), '/system-ai');
   assert.equal(open(`taku-agent:///workspaces?${lease}`), `/workspaces?${lease}`);

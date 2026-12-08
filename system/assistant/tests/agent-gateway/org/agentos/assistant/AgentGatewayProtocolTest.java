@@ -246,6 +246,11 @@ public final class AgentGatewayProtocolTest {
         rejectsWithCode("INVALID_triggers", () -> AgentGatewayProtocol.request("projects", new JSONObject().put("op", "update").put("id", pid).put("triggers", "x").toString()));
         rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request("projects", new JSONObject().put("op", "create").put("name", "A")
                 .put("pulse", new JSONObject()).toString()));
+        // Read-only haipro-connect node list: strictly empty args, no mutation or validation params.
+        check(AgentGatewayProtocol.ACTIONS.contains("remote/nodes"));
+        check(AgentGatewayProtocol.request("remote/nodes", "{}").length() == 0);
+        rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request("remote/nodes", new JSONObject().put("validate", new JSONObject()).toString()));
+        rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request("remote/nodes", new JSONObject().put("action", "remote/dispatch").toString()));
         // The GitHub watcher: owner-only actions mapped onto haipro github/<op>; the token never rides in the argument string.
         check(AgentGatewayProtocol.ACTIONS.containsAll(AgentGatewayProtocol.GITHUB_ACTIONS));
         JSONObject githubStatus = AgentGatewayProtocol.githubExchange("github/status", AgentGatewayProtocol.request("github/status", "{}"), null);
