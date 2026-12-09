@@ -10,7 +10,8 @@
 # the Unified Screen Hub (screen/* over the phone's background screen and opted-in Macs: listing, offline and slow machines,
 # validation, coordinates, per-node allowlists, untrusted answers), first-round conversation titles (cleaning, manual lock, main chat skipped, dedupe, fallback), the owner's ink boards (inkboard/*: lint with paths, storage, search, archive, delete), v2.0 Projects (projects/*: the supervisors store, projectId on delegated runs, wake routing to the project's conversation, steer blocks, each project's heartbeat, the read-only overview and the Bots' event triggers: matching, cooldowns, quiet-hours buffering, merged wakes, no_reply, injection hygiene, isolation, and the phone-side GitHub PR/review/CI poller: ETag 304s, silent baseline, transitions, restart-safe dedupe, rate limits, backoff, the 0600 token file), the engine switch and the local T3 Engine adapter
 # (engine/status|set, T3-owned conversations, T3EngineBackend lifecycle and streaming against scripted and real mock controllers), and time to first token
-# (bounded cached context reads, parallel memory reads with write invalidation, per-conversation turn lanes, the timing line). Needs only a JDK 17+ and the pinned org.json jar.
+# (bounded cached context reads, parallel memory reads with write invalidation, per-conversation turn lanes, the timing line), and the
+# M2.2 hot-reload base (RCU rule bundles, the versioned invoke bus, the broker-held rollback_index floor). Needs only a JDK 17+ and the pinned org.json jar.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 JDK="${JAVA_HOME:-}"
@@ -48,6 +49,7 @@ lab=system/assistant/broker/org/agentos/lab
  $lab/PersonalAssetStore.java $lab/DailyStore.java $lab/PersonalContextInjector.java $lab/OtaUpdateManager.java $lab/OtaSelfTest.java \
  $lab/AmbientEventStore.java $lab/AmbientEventHub.java $lab/SessionAutoTitle.java $lab/InkboardStore.java $lab/ArtifactStore.java $lab/ProjectSupervisorStore.java $lab/SupervisorPulseScheduler.java $lab/BotEventTriggerRouter.java $lab/GitHubPoller.java \
  $lab/PrepareCache.java $lab/MemoryContext.java $lab/ConversationLanes.java $lab/TurnTimings.java \
+ $lab/RuleBundleRegistry.java $lab/InvokeBus.java $lab/RollbackIndexStore.java \
  system/assistant/src/org/agentos/assistant/CalendarEventWindow.java \
  system/assistant/tests/org/agentos/lab/HaiproWorkItemsTest.java \
  system/assistant/tests/org/agentos/lab/HaiproRemoteBridgeTest.java \
@@ -69,7 +71,8 @@ lab=system/assistant/broker/org/agentos/lab
  system/assistant/tests/org/agentos/lab/HaiproProjectPulseTest.java \
  system/assistant/tests/org/agentos/lab/HaiproBotTriggersTest.java \
  system/assistant/tests/org/agentos/lab/HaiproGitHubPollerTest.java \
+ system/assistant/tests/org/agentos/lab/HaiproHotReloadTest.java \
  system/assistant/tests/org/agentos/lab/ErrorCodesTest.java
-for test in org.agentos.lab.HaiproWorkItemsTest org.agentos.lab.HaiproRemoteBridgeTest org.agentos.lab.HaiproConnectTest org.agentos.lab.HaiproAssetsTest org.agentos.lab.HaiproDailyTest org.agentos.lab.HaiproOtaTest org.agentos.lab.HaiproDelegateTest org.agentos.lab.HaiproSessionsTest org.agentos.lab.HaiproScreenHubTest org.agentos.lab.HaiproAmbientTest org.agentos.lab.HaiproPulseGoalsTest org.agentos.lab.HaiproAutoTitleTest org.agentos.lab.HaiproTurnLatencyTest org.agentos.lab.HaiproInkboardTest org.agentos.lab.HaiproArtifactsTest org.agentos.lab.HaiproEngineTest org.agentos.lab.HaiproProjectsTest org.agentos.lab.HaiproProjectPulseTest org.agentos.lab.HaiproBotTriggersTest org.agentos.lab.HaiproGitHubPollerTest org.agentos.lab.ErrorCodesTest; do
+for test in org.agentos.lab.HaiproWorkItemsTest org.agentos.lab.HaiproRemoteBridgeTest org.agentos.lab.HaiproConnectTest org.agentos.lab.HaiproAssetsTest org.agentos.lab.HaiproDailyTest org.agentos.lab.HaiproOtaTest org.agentos.lab.HaiproDelegateTest org.agentos.lab.HaiproSessionsTest org.agentos.lab.HaiproScreenHubTest org.agentos.lab.HaiproAmbientTest org.agentos.lab.HaiproPulseGoalsTest org.agentos.lab.HaiproAutoTitleTest org.agentos.lab.HaiproTurnLatencyTest org.agentos.lab.HaiproInkboardTest org.agentos.lab.HaiproArtifactsTest org.agentos.lab.HaiproEngineTest org.agentos.lab.HaiproProjectsTest org.agentos.lab.HaiproProjectPulseTest org.agentos.lab.HaiproBotTriggersTest org.agentos.lab.HaiproGitHubPollerTest org.agentos.lab.HaiproHotReloadTest org.agentos.lab.ErrorCodesTest; do
   "$JDK/bin/java" -cp "$task_out/classes:$task_json" "$test"
 done
