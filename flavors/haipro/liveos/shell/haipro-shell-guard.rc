@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+# Boot guard of the Live-OS shell warm-cut lane (docs/live-os/shell-lane.md). Installed to /system_ext/etc/init/.
+# `boot` runs before zygote: a trial interrupted by a reboot is put back to prev / golden, and after 3 boots that never
+# reached sys.boot_completed every shell unit goes back to its golden copy. `boot-ok` resets the counter.
+# u:r:su:s0 exists on userdebug only, matching the broker on this device; a dedicated domain is D2.
+
+on post-fs-data
+    exec u:r:su:s0 root root -- /system/bin/sh /system_ext/bin/haipro-shell-guard boot
+
+on property:sys.boot_completed=1
+    exec u:r:su:s0 root root -- /system/bin/sh /system_ext/bin/haipro-shell-guard boot-ok
