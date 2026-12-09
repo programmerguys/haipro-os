@@ -26,6 +26,8 @@ import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import kotlinx.coroutines.launch
+import org.agentos.agent.bridge.genui.GenUiSurfaceView
+import org.agentos.agent.bridge.genui.GenUiSurfaces
 import org.agentos.agent.bridge.hotbundle.HotBundleRuntime
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -505,6 +507,14 @@ class TakuAgentModule : Module() {
     Function("hotCutStateGet") { key: String -> HotBundleRuntime.snapshotStore()?.getString(key) }
     Function("hotCutStateRemove") { key: String -> HotBundleRuntime.snapshotStore()?.remove(key); true }
     Function("hotCutStateKeys") { prefix: String -> HotBundleRuntime.snapshotStore()?.keys(prefix) ?: emptyList() }
+    /**
+     * L1 GenUI lane: applies one `haipro.genui-ast/1` binary patch (base64) to a surface's tree and
+     * returns the Commit timing as JSON. No bundle, no Hermes compile; mounted [GenUiSurfaceView]s with
+     * the same id update only the affected native Views on the UI thread.
+     */
+    Function("genuiAstCommit") { surfaceId: String, frameBase64: String -> GenUiSurfaces.commit(surfaceId, frameBase64) }
+    Function("genuiAstReset") { surfaceId: String -> GenUiSurfaces.reset(surfaceId) }
+    Function("genuiAstStats") { surfaceId: String -> GenUiSurfaces.stats(surfaceId) }
     /** The chat background, `dark` (default) or `light`; see [ChatAppearance]. */
     Function("chatAppearance") {
       val context = appContext.reactContext?.applicationContext ?: return@Function ChatAppearance.DARK
@@ -753,6 +763,11 @@ class TakuAgentModule : Module() {
       android.util.Log.d("TakuBackdrop", "enabled=$enabled host=${appContext.currentActivity?.javaClass?.simpleName} chat=${chatActivity?.javaClass?.simpleName}")
       applyBackdrop(if (enabled) Backdrop(sigmaDp, Color.parseColor(tint), Color.parseColor(fallback)) else null)
     }.runOnQueue(Queues.MAIN)
+
+    View(GenUiSurfaceView::class) {
+      Events("onAction")
+      Prop("surfaceId") { view: GenUiSurfaceView, value: String -> view.surfaceId = value }
+    }
 
     View(SecretFieldView::class) {
       Prop("fieldId") { view: SecretFieldView, value: String -> view.fieldId = value }
