@@ -1,0 +1,9 @@
+{
+  "schema": "haipro.hot-bundle-signed/1",
+  "payload": "{\"buildId\":\"py-fixture-1\",\"bundle\":{\"file\":\"index.android.bundle\",\"sha256\":\"1adb5419ff369867528bca22097d41abe031ba5ad1d5b721c521a0149fa720af\",\"size\":60},\"createdAt\":1796788850,\"minAbi\":1,\"rollbackIndex\":1,\"schema\":\"haipro.hot-bundle/1\"}",
+  "signature": {
+    "alg": "ed25519",
+    "keyId": "ed25519:7e7619e24d3ddf1d",
+    "value": "4sVoLt2k50VtWIH10iGXf6OmMppMfv+sPsNtxN6iEt4+AKe5TIE5Q6ift+Qu38MMlJ20d+eEoUw0Lrn4B/uwBA=="
+  }
+}

@@ -19,6 +19,8 @@ dependencies {
   implementation 'androidx.core:core:1.17.0'
   // The route resolution suspends on the app context's background scope.
   implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2'
+  // Hot-bundle slots hook ExpoReactHostFactory (ReactNativeHostHandler) and reload the single ReactHost.
+  implementation 'com.facebook.react:react-android'
   testImplementation 'junit:junit:4.13.2'
   // The tile parses gateway JSON; the android.jar org.json is a stub in local unit tests.
   testImplementation 'org.json:json:20250517'

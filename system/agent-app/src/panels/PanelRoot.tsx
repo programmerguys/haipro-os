@@ -18,6 +18,7 @@ import type {CardPresentation} from '../model/genui';
 import {getPanel, requirePanelContract} from './client';
 import {onPanelNavigation, onPanelsChanged, panelNavigationNow, type PanelNavigation} from './host';
 import type {PanelDetail} from '../model/panel';
+import {useHotBundleFirstFrame} from '../native/hotBundle';
 
 type Load = {kind: 'loading'} | {kind: 'missing'} | {kind: 'failed'; code: string}
   | {kind: 'ready'; detail: PanelDetail; presentation?: CardPresentation};
@@ -38,6 +39,7 @@ export default function TakuPanelRoot({panelId}: {panelId?: string}) {
   const [actionError, setActionError] = useState('');
   const [continuing, setContinuing] = useState(false);
   const readGeneration = useRef(0);
+  useHotBundleFirstFrame();
   const readQueue = useRef<{running: boolean; pending: {panelId: string; generation: number} | null}>({running: false, pending: null});
 
   const read = useCallback(async (currentPanelId: string) => {

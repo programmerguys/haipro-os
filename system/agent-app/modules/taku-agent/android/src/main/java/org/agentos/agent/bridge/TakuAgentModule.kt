@@ -26,6 +26,7 @@ import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import kotlinx.coroutines.launch
+import org.agentos.agent.bridge.hotbundle.HotBundleRuntime
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -478,6 +479,10 @@ class TakuAgentModule : Module() {
         ).also { it.attach(host, appContext.currentActivity) }
       }
     }
+    /** JS first frame committed: settles a TRIAL hot bundle (see hotbundle/HotBundleWatchdog). */
+    Function("hotBundleCommitReady") { HotBundleRuntime.commitReady() }
+    /** Hot-slot state, quarantine and this process's launch plan as JSON (drill / diagnostics). */
+    Function("hotBundleStatus") { HotBundleRuntime.statusJson() }
     /** The chat background, `dark` (default) or `light`; see [ChatAppearance]. */
     Function("chatAppearance") {
       val context = appContext.reactContext?.applicationContext ?: return@Function ChatAppearance.DARK
