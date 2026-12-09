@@ -4,16 +4,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MinusOneSurfaceProviderTest {
-  private class FakeSurface(val n: Int) : EmbeddedSurface {
+  private class FakeSurface(val n: Int, val timeline: MutableList<String>? = null) : EmbeddedSurface {
     val log = ArrayList<String>()
     var throwOn: String? = null
     var ime: ((Boolean) -> Unit)? = null
     override val surfacePackage: Any = "pkg-$n"
-    private fun call(s: String) { log += s; if (throwOn != null && s.startsWith(throwOn!!)) throw IllegalStateException(s) }
+    private fun call(s: String) { log += s; timeline?.add("pkg-$n $s"); if (throwOn != null && s.startsWith(throwOn!!)) throw IllegalStateException(s) }
     override fun resize(widthPx: Int, heightPx: Int) = call("resize ${widthPx}x$heightPx")
     override fun setImeInset(bottomPx: Int) = call("ime $bottomPx")
     override fun setDormant(dormant: Boolean) = call("dormant=$dormant")
     override fun clearInputFocus() = call("clearFocus")
+    override fun stopForReload() = call("stopForReload")
     override fun release() = call("release")
   }
 
@@ -232,6 +233,160 @@ class MinusOneSurfaceProviderTest {
     provider.detach("ghost")
     assertEquals(0, provider.sessionCount)
   }
+
+  // ---------------------------------------------------------------------- reloads (hot cut, rollback)
+
+  private fun reload() { provider.stopForReload(); provider.remountAfterReload() }
+
+  @Test fun consecutiveReloadsRemountAFreshSurfaceEachTimeAndReleaseTheOldOne() {
+    val home = FakeClient("home")
+    provider.attach(home, "token", 0, viewport, SurfaceBrokerWire.VERSION)
+    repeat(3) { reload() }
+    // One new surface per reload, all sent under the same session id; Home swaps the package.
+    assertEquals(listOf("surface pkg-1 #1", "surface pkg-2 #1", "surface pkg-3 #1", "surface pkg-4 #1"), home.events)
+    // Every replaced surface was stopped before its reload and released after it, exactly once.
+    for (old in built.dropLast(1)) assertEquals(listOf("stopForReload", "release"), old.log)
+    assertEquals(emptyList<String>(), built.last().log)
+    assertEquals(1, provider.sessionCount)
+    assertEquals(1L, provider.sessionId("home"))
+    assertEquals(0, provider.stoppedForReloadCount)
+  }
+
+  @Test fun theOldSurfaceKeepsItsFrameUntilTheClientHasTheNewPackage() {
+    val timeline = ArrayList<String>()
+    val home = object : MinusOneSurfaceProvider.Client {
+      override val key: Any = "home"
+      override fun onSurface(surfacePackage: Any, sessionId: Long) { timeline += "client got $surfacePackage" }
+      override fun onError(code: Int) { timeline += "error $code" }
+      override fun onImeRequest(show: Boolean) {}
+    }
+    factoryResult = { FakeSurface(built.size + 1, timeline) }
+    provider.attach(home, "token", 0, viewport, SurfaceBrokerWire.VERSION)
+    provider.stopForReload()
+    assertEquals(1, provider.stoppedForReloadCount)
+    // Stopped, not released: the window keeps the last frame while the reload runs.
+    assertEquals(listOf("client got pkg-1", "pkg-1 stopForReload"), timeline)
+    provider.remountAfterReload()
+    assertEquals(listOf("client got pkg-1", "pkg-1 stopForReload", "client got pkg-2", "pkg-1 release"), timeline)
+  }
+
+  @Test fun aDormantSessionIsRebuiltDormant() {
+    val home = FakeClient("home")
+    provider.attach(home, "token", 0, viewport, SurfaceBrokerWire.VERSION)
+    provider.setVisibility("home", visible = false, progress = 0f)
+    reload()
+    assertEquals(listOf("dormant=true"), built[1].log)
+    assertEquals(true, provider.isDormant("home"))
+  }
+
+  @Test fun stoppingTwiceBeforeTheRemountStopsOnce() {
+    // A rollback or APK-fallback reload can start before the previous one's remount ran.
+    val home = FakeClient("home")
+    provider.attach(home, "token", 0, viewport, SurfaceBrokerWire.VERSION)
+    provider.stopForReload()
+    provider.stopForReload()
+    provider.remountAfterReload()
+    provider.remountAfterReload()
+    assertEquals(listOf("stopForReload", "release"), built[0].log)
+    assertEquals(2, built.size)
+    assertEquals(listOf("surface pkg-1 #1", "surface pkg-2 #1"), home.events)
+  }
+
+  @Test fun aSessionTheHotCutSuspendedIsLeftForItsWake() {
+    val home = FakeClient("home")
+    provider.attach(home, "token", 0, viewport, SurfaceBrokerWire.VERSION)
+    provider.suspendForCut()
+    reload()
+    assertEquals(1, built.size)
+    assertEquals(1, provider.suspendedCount)
+    provider.remountSuspended()
+    assertEquals(listOf("surface pkg-1 #1", "surface pkg-2 #1"), home.events)
+  }
+
+  @Test fun aSuspendAfterTheStopWinsAndTheRemountSkipsIt() {
+    val home = FakeClient("home")
+    provider.attach(home, "token", 0, viewport, SurfaceBrokerWire.VERSION)
+    provider.stopForReload()
+    provider.suspendForCut()
+    provider.remountAfterReload()
+    assertEquals(listOf("stopForReload", "release"), built[0].log)
+    assertEquals(1, built.size)
+    assertEquals(0, provider.stoppedForReloadCount)
+    assertEquals(1, provider.suspendedCount)
+  }
+
+  @Test fun aFailedRebuildDropsTheSessionAndTellsTheClient() {
+    val home = FakeClient("home")
+    provider.attach(home, "token", 0, viewport, SurfaceBrokerWire.VERSION)
+    provider.stopForReload()
+    factoryResult = { throw IllegalStateException("no runtime") }
+    provider.remountAfterReload()
+    assertEquals("error ${SurfaceBrokerWire.ERR_SURFACE_CREATE_FAILED}", home.events.last())
+    assertEquals(listOf("stopForReload", "release"), built[0].log)
+    assertEquals(0, provider.sessionCount)
+    assertEquals(listOf<Any>("home"), gone)
+  }
+
+  @Test fun aClientThatDetachedDuringTheReloadGetsNothing() {
+    val home = FakeClient("home")
+    provider.attach(home, "token", 0, viewport, SurfaceBrokerWire.VERSION)
+    provider.stopForReload()
+    provider.detach("home")
+    provider.remountAfterReload()
+    assertEquals(1, built.size)
+    assertEquals(listOf("stopForReload", "release"), built[0].log)
+  }
+
+  @Test fun aClientThatDiesOnTheNewPackageLeavesNoSurfaceBehind() {
+    val home = FakeClient("home")
+    provider.attach(home, "token", 0, viewport, SurfaceBrokerWire.VERSION)
+    provider.stopForReload()
+    home.throwOnSurface = true
+    provider.remountAfterReload()
+    assertEquals(listOf("stopForReload", "release"), built[0].log)
+    assertEquals(listOf("release"), built[1].log)
+    assertEquals(0, provider.sessionCount)
+  }
+
+  @Test fun aSurfaceThatThrowsOnStopIsDroppedAndTheClientReconnects() {
+    val home = FakeClient("home")
+    provider.attach(home, "token", 0, viewport, SurfaceBrokerWire.VERSION)
+    built[0].throwOn = "stopForReload"
+    provider.stopForReload()
+    provider.remountAfterReload()
+    assertEquals("error ${SurfaceBrokerWire.ERR_SURFACE_CREATE_FAILED}", home.events.last())
+    assertEquals(1, built.size)
+    assertEquals(0, provider.sessionCount)
+  }
+
+  @Test fun registeredProvidersFollowTheHostsReloads() {
+    val home = FakeClient("home")
+    provider.attach(home, "token", 0, viewport, SurfaceBrokerWire.VERSION)
+    MinusOneReloads.register(provider)
+    MinusOneReloads.register(provider)
+    try {
+      assertEquals(1, MinusOneReloads.size)
+      MinusOneReloads.beforeReload()
+      MinusOneReloads.afterReload()
+      assertEquals(listOf("surface pkg-1 #1", "surface pkg-2 #1"), home.events)
+    } finally {
+      MinusOneReloads.unregister(provider)
+    }
+    MinusOneReloads.beforeReload()
+    assertEquals(0, provider.stoppedForReloadCount)
+  }
+
+  @Test fun everySessionIsRebuiltOnItsOwnReload() {
+    val home = FakeClient("home")
+    val second = FakeClient("second")
+    provider.attach(home, "token", 0, viewport, SurfaceBrokerWire.VERSION)
+    provider.attach(second, "token", 0, viewport, SurfaceBrokerWire.VERSION)
+    repeat(2) { reload() }
+    assertEquals(listOf("surface pkg-1 #1", "surface pkg-3 #1", "surface pkg-5 #1"), home.events)
+    assertEquals(listOf("surface pkg-2 #2", "surface pkg-4 #2", "surface pkg-6 #2"), second.events)
+    assertEquals(6, built.size)
+    assertEquals(4, built.count { it.log.lastOrNull() == "release" })
+  }
 }
 
 /** Shell 1 in the five-shell pool: suspend at a cut while off screen, remount on the next show. */
@@ -243,6 +398,7 @@ class MinusOneShellSurfaceTest {
     override fun setImeInset(bottomPx: Int) {}
     override fun setDormant(dormant: Boolean) { log += "dormant=$dormant" }
     override fun clearInputFocus() {}
+    override fun stopForReload() { log += "stopForReload" }
     override fun release() { log += "release" }
   }
 

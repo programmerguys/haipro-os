@@ -66,6 +66,15 @@ object HotBundleRuntime {
   val surfaces = SurfaceLazyInvalidationRegistry()
   /** Set by the surface owner (Taku Home's card pool) to detach off-screen surfaces before a cut. */
   @Volatile var surfaceController: SurfaceController? = null
+  /**
+   * Surface owners rebuilt around every reload this runtime issues (hot cut, rollback, APK fallback)
+   * instead of being restarted in place: the -1 page's broker (see [ReloadParticipant]).
+   */
+  private val reloadParticipants = ReloadParticipants { message, error -> Log.w(TAG, message, error) }
+  private val minusOneReloads = object : ReloadParticipant {
+    override fun beforeReload() = org.agentos.agent.bridge.surface.MinusOneReloads.beforeReload()
+    override fun afterReload() = org.agentos.agent.bridge.surface.MinusOneReloads.afterReload()
+  }
   /** Set by the five-shell pool (bridge/shells/FiveShells): hears each cut's phases. Null by default. */
   @Volatile var cutListener: HotCutListener? = null
   /** Posts `onHotCutQuiesce {token, deadline}` to the JS runtime that owns this emitter. */
@@ -111,6 +120,8 @@ object HotBundleRuntime {
     if (manager != null) return
     // Opt-in only (files/five_shell_pool); off, nothing is created and no controller is set.
     try { org.agentos.agent.bridge.shells.FiveShells.install(application) } catch (e: Exception) { Log.w(TAG, "five shells off: ${e.message}") }
+    // The -1 page's broker windows (SurfaceControlViewHost) are rebuilt around each reload, never restarted in place.
+    reloadParticipants.add(minusOneReloads)
     val created = try { createManager(application) } catch (e: Exception) {
       Log.w(TAG, "hot bundles off: ${e.message}")
       return
@@ -317,9 +328,16 @@ object HotBundleRuntime {
   private fun startReload(reason: String, done: (Throwable?) -> Unit) {
     val host = reactHost?.get() ?: return done(null)
     main.post {
-      val task = try { host.reload(reason) } catch (e: Exception) { return@post done(e) }
+      // Same main-thread turn as the reload call: nothing can restart these surfaces in between.
+      reloadParticipants.beforeReload()
+      val task = try { host.reload(reason) } catch (e: Exception) {
+        reloadParticipants.afterReload()
+        return@post done(e)
+      }
       reloadWatch.execute {
         val finished = try { task.waitForCompletion(RELOAD_WATCH_MS, TimeUnit.MILLISECONDS) } catch (_: InterruptedException) { false }
+        // Posted before done(): a fallback reload issued by done() runs its beforeReload after this.
+        main.post { reloadParticipants.afterReload() }
         when {
           !finished -> { Log.w(TAG, "reload still running after ${RELOAD_WATCH_MS} ms ($reason)"); done(null) }
           task.isFaulted() -> done(task.getError() ?: IllegalStateException("reload faulted"))

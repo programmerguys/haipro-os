@@ -11,6 +11,11 @@ interface EmbeddedSurface {
   fun setDormant(dormant: Boolean)
   /** The keyboard closed on Home's side: blur the focused field. */
   fun clearInputFocus()
+  /**
+   * A `ReactHost.reload` is about to run: detach the React surface from the host so the reload does
+   * not restart it in place, but keep the window and its last frame on screen until [release].
+   */
+  fun stopForReload()
   fun release()
 }
 
@@ -55,8 +60,14 @@ class MinusOneSurfaceProvider(
     fun onImeRequest(show: Boolean)
   }
 
-  /** [surface] is null while a hot cut left the session suspended (detached from the host). */
-  private class Session(val id: Long, val client: Client, var surface: EmbeddedSurface?, var viewport: Viewport, var dormant: Boolean)
+  /**
+   * [surface] is null while a hot cut left the session suspended (detached from the host).
+   * [stoppedForReload]: [surface] still shows its last frame but no longer runs; [remountAfterReload]
+   * replaces it.
+   */
+  private class Session(val id: Long, val client: Client, var surface: EmbeddedSurface?, var viewport: Viewport, var dormant: Boolean) {
+    var stoppedForReload = false
+  }
 
   private val sessions = LinkedHashMap<Any, Session>()
   private var nextId = 0L
@@ -66,6 +77,8 @@ class MinusOneSurfaceProvider(
   val anyVisible: Boolean get() = sessions.values.any { !it.dormant }
   /** Sessions a hot cut suspended; they get a fresh surface on [remountSuspended]. */
   val suspendedCount: Int get() = sessions.values.count { it.surface == null }
+  /** Sessions whose surface was stopped for a reload; they get a fresh surface on [remountAfterReload]. */
+  val stoppedForReloadCount: Int get() = sessions.values.count { it.stoppedForReload }
   private var lastAnyVisible = false
   private var lastHostToken: Any? = null
   private var lastDisplayId = 0
@@ -151,8 +164,60 @@ class MinusOneSurfaceProvider(
     for (session in sessions.values) {
       val surface = session.surface ?: continue
       session.surface = null
+      session.stoppedForReload = false
       quietly { surface.release() }
     }
+  }
+
+  /**
+   * Main thread, right before every `ReactHost.reload` (hot cut, rollback, APK fallback): each live
+   * surface is detached from the host and keeps its last frame. Left attached, the reload would restart
+   * the same `ReactSurface` in place inside its SurfaceControlViewHost window, which runs the new JS but
+   * draws nothing (the -1 page went blank after a hot cut until a cold start). Suspended sessions
+   * (no surface) are left to [remountSuspended].
+   */
+  fun stopForReload() {
+    for ((key, session) in sessions.entries.toList()) {
+      val surface = session.surface ?: continue
+      if (session.stoppedForReload) continue
+      session.stoppedForReload = true
+      guard(key) { surface.stopForReload() }
+    }
+  }
+
+  /**
+   * Main thread, once the reload settled: every session stopped by [stopForReload] gets a brand-new
+   * `MinusOneFeed` surface and window on the host's current runtime, sent to its client under the same
+   * session id (Home swaps the package), and only then is the old one released, so the page goes from
+   * the old frame to the new one without a blank in between. A surface that cannot be built is reported
+   * to its client, which reconnects with backoff. Never throws: there is nobody to catch it.
+   */
+  fun remountAfterReload() {
+    for ((key, session) in sessions.entries.toList()) {
+      if (!session.stoppedForReload) continue
+      session.stoppedForReload = false
+      val old = session.surface ?: continue
+      val fresh = try {
+        factory.create(lastDisplayId, lastHostToken, session.viewport) { show -> sessions[key]?.let { quietly { it.client.onImeRequest(show) } } }
+      } catch (e: Exception) { null }
+      if (fresh == null) {
+        sessions.remove(key)
+        quietly { old.release() }
+        quietly { session.client.onError(SurfaceBrokerWire.ERR_SURFACE_CREATE_FAILED) }
+        gone(key)
+        continue
+      }
+      session.surface = fresh
+      if (session.dormant) quietly { fresh.setDormant(true) }
+      try {
+        session.client.onSurface(fresh.surfacePackage, session.id)
+      } catch (e: Exception) {
+        release(key)
+        gone(key)
+      }
+      quietly { old.release() }
+    }
+    visibilityChanged()
   }
 
   /**

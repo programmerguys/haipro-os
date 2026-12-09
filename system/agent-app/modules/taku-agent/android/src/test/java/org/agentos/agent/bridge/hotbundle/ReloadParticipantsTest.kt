@@ -1,0 +1,67 @@
+package org.agentos.agent.bridge.hotbundle
+
+import java.io.File
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ReloadParticipantsTest {
+  private class Recorder(val name: String, val log: MutableList<String>, val throwOn: String? = null) : ReloadParticipant {
+    override fun beforeReload() { log += "$name before"; if (throwOn == "before") throw IllegalStateException(name) }
+    override fun afterReload() { log += "$name after"; if (throwOn == "after") throw IllegalStateException(name) }
+  }
+
+  @Test fun everyParticipantHearsEachPhaseInRegistrationOrder() {
+    val log = ArrayList<String>()
+    val participants = ReloadParticipants()
+    participants.add(Recorder("a", log))
+    participants.add(Recorder("b", log))
+    repeat(2) { participants.beforeReload(); participants.afterReload() }
+    assertEquals(listOf("a before", "b before", "a after", "b after", "a before", "b before", "a after", "b after"), log)
+  }
+
+  @Test fun aThrowingParticipantIsLoggedAndTheOthersStillRun() {
+    val log = ArrayList<String>()
+    val errors = ArrayList<String>()
+    val participants = ReloadParticipants { message, _ -> errors += message }
+    participants.add(Recorder("a", log, throwOn = "before"))
+    participants.add(Recorder("b", log, throwOn = "after"))
+    participants.beforeReload()
+    participants.afterReload()
+    assertEquals(listOf("a before", "b before", "a after", "b after"), log)
+    assertEquals(listOf("reload participant failed in beforeReload", "reload participant failed in afterReload"), errors)
+  }
+
+  @Test fun addingTwiceRegistersOnceAndRemovedParticipantsHearNothing() {
+    val log = ArrayList<String>()
+    val participants = ReloadParticipants()
+    val a = Recorder("a", log)
+    participants.add(a)
+    participants.add(a)
+    assertEquals(1, participants.size)
+    participants.remove(a)
+    participants.beforeReload()
+    participants.afterReload()
+    assertEquals(emptyList<String>(), log)
+  }
+
+  /**
+   * The -1 page went blank after a hot cut because `ReactHost.reload` restarted its SurfaceControlViewHost
+   * surface in place. Guard the wiring that prevents it: the runtime stops the participants in the same
+   * main-thread turn as the reload call, rebuilds them once the reload Task settled (before a fallback
+   * reload can start), and registers the -1 page's providers.
+   */
+  @Test fun everyRuntimeReloadIsWrappedByTheParticipants() {
+    val runtime = File("src/main/java/org/agentos/agent/bridge/hotbundle/HotBundleRuntime.kt").readText()
+    val start = runtime.substring(runtime.indexOf("private fun startReload("))
+    val body = start.substring(0, start.indexOf("\n  }\n"))
+    val before = body.indexOf("reloadParticipants.beforeReload()")
+    val reload = body.indexOf("host.reload(reason)")
+    val after = body.indexOf("main.post { reloadParticipants.afterReload() }")
+    val done = body.indexOf("when {")
+    assertTrue("beforeReload must precede host.reload", before in 0 until reload)
+    assertTrue("afterReload must be posted before done() can start a fallback reload", after in reload until done)
+    assertTrue(runtime.contains("reloadParticipants.add(minusOneReloads)"))
+    assertTrue(runtime.contains("MinusOneReloads.beforeReload()") && runtime.contains("MinusOneReloads.afterReload()"))
+  }
+}
