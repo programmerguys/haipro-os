@@ -3,7 +3,7 @@
 
 PATH shims stand in for toybox and the Android commands (pidof, kill, am, pm, cmd, dumpsys, stop, start, timeout,
 setsid, stat, chown, chcon, sha256sum, date). A small "world" file plays the processes: each APK sha has a behaviour
-(good, no-start, flap, die-late, probe-fail, probe-hang) that the unit's process follows after a restart, so the guard's
+(good, no-start, flap, die-late, blink, blink-stuck, probe-fail, probe-hang) that the unit's process follows after a restart, so the guard's
 every branch (spec §5.5 DoD) is driven by real files and real timing, under /bin/sh and dash.
 """
 
@@ -72,6 +72,18 @@ def pid_now(w, proc, now=None):
         return None
     return p["pid"]
 
+BLANKS = {"blink": 2, "blink-stuck": 10 ** 9}  # empty pidof reads a live process gives once it has settled
+
+def pidof_reads(w, proc):
+    """pidof as the guard sees it: the "blink" behaviours drop a few reads although the process is alive."""
+    pid = pid_now(w, proc)
+    p = w["procs"].get(proc)
+    if pid is not None and p["behaviour"] in BLANKS and time.time() - p["start"] >= 0.3 \
+            and p.get("blanked", 0) < BLANKS[p["behaviour"]]:
+        p["blanked"] = p.get("blanked", 0) + 1
+        return None
+    return pid
+
 def restart(w, proc, delay=None):
     w["nextPid"] += 10
     w["procs"][proc] = {"pid": w["nextPid"], "start": time.time() + (w["restartDelay"] if delay is None else delay),
@@ -83,20 +95,22 @@ def record(w):
 def ams_retry(w, proc):
     """AMS restarts a crashed persistent / bound process on its own; the retry picks up whatever APK is there now."""
     p = w["procs"].get(proc)
-    if p and not p.get("dead") and p["behaviour"] in ("no-start", "flap", "die-late") \
+    if p and not p.get("dead") and p["behaviour"] in ("no-start", "flap", "die-late", "blink-stuck") \
             and behaviour(w, proc) != p["behaviour"] and time.time() >= p["start"]:
         restart(w, proc)
 
 if name == "pidof":
     with World() as w:
         ams_retry(w, args[0])
-        pid = pid_now(w, args[0])
+        pid = pidof_reads(w, args[0])
     if pid is None:
         sys.exit(1)
     print(pid)
 elif name == "kill":
     target = int(args[-1])
     with World() as w:
+        if args[0] == "-0":  # liveness only, never a restart
+            sys.exit(0 if any(pid_now(w, proc) == target for proc in w["procs"]) else 1)
         record(w)
         for proc in w["procs"]:
             if pid_now(w, proc) == target:
@@ -469,6 +483,31 @@ class CutTest(GuardCase):
         self.assertLess(out["restartMs"], 1500)
         self.assertLess(time.time() - t0, 6)
 
+    def test_3b_transient_empty_pidof_is_not_a_flap(self):
+        # two empty pidof reads while the new process lives: the guard re-checks and commits
+        sha = self.sim.stage("systemui", "blinky", "blink")
+        rc, out, proc = self.sim.run("cut", "systemui")
+        log = (self.sim.udir("systemui") / "guard.log").read_text()
+        self.assertEqual(rc, 0, log)
+        self.assert_cut(out, "committed", "ok")
+        self.assertEqual(self.sim.target_sha("systemui"), sha)
+        self.assertEqual(self.sim.world()["procs"]["com.android.systemui"]["blanked"], 2)
+        self.assertIn("still alive (2/3)", log)
+        self.assertNotIn("flap", log)
+
+    def test_3c_empty_pidof_that_persists_rolls_back(self):
+        # a live pid that pidof keeps missing: three consecutive empty reads end the trial as a flap, fast
+        self.sim.stage("systemui", "stuck", "blink-stuck")
+        t0 = time.time()
+        rc, out, _ = self.sim.run("cut", "systemui")
+        log = (self.sim.udir("systemui") / "guard.log").read_text()
+        self.assertEqual(rc, 10, log)
+        self.assert_cut(out, "rolled_back_prev", "flap")
+        self.assertIn("(3 empty reads)", log)
+        self.assertEqual(self.sim.target_sha("systemui"), self.golden_sha)
+        self.assertLess(out["restartMs"], 1500)
+        self.assertLess(time.time() - t0, 10)
+
     def test_4_probe_failure_and_hung_probe(self):
         self.sim.stage("systemui", "nojson", "probe-fail")
         rc, out, _ = self.sim.run("cut", "systemui")
@@ -486,6 +525,10 @@ class CutTest(GuardCase):
         self.assertEqual(rc, 10)
         self.assert_cut(out, "rolled_back_prev", "flap")
         self.assertIsInstance(out["probeMs"], int, "the probe passed before the process died")
+        # a pid that is really gone is not debounced: kill -0 confirms the exit on the first empty read
+        log = (self.sim.udir("systemui") / "guard.log").read_text()
+        self.assertIn("-> none (exited)", log)
+        self.assertNotIn("still alive", log)
 
     def test_6_missing_prev_goes_straight_to_golden(self):
         a = self.sim.stage("systemui", "a")
