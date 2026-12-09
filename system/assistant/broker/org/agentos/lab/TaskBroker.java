@@ -208,6 +208,8 @@ public final class TaskBroker {
             if (!directory.isDirectory()
                     || !new File(directory, "ready").exists()
                     || new File(directory, "done").exists()) continue;
+            // Its turn was re-attached on a detached agy child (AgyAcpChat.reattachOrReap): still running.
+            if (AgyAcpChat.adoptedTask(directory.getName())) continue;
             try {
                 JSONObject status = new JSONObject(read(new File(directory, "state.json")));
                 if ("running".equals(status.optString("state"))) {
@@ -284,14 +286,18 @@ public final class TaskBroker {
         HaiproControl.controlSessions(new BrokerSessionActuator());
         // `screen/*` target local:bg: the existing background screen, behind its own user-takeover gate.
         HaiproControl.attachLocalScreen(new ScreenHubLocalDriver());
+        // agy turns the previous broker left running on a detached child are re-attached (their tasks stay
+        // running); every other agy process it left behind holds its dead MCP grants and is ended.
+        AgyAcpChat.reattachOrReap();
         recoverInterrupted();
-        // agy processes the previous broker left behind hold its dead MCP grants: end them first.
-        AgyAcpChat.reapPreviousBroker();
-        // Direct agy turns the previous broker left in progress end as interrupted (no dangling inProgress).
+        // Direct agy turns the previous broker left in progress end as interrupted (no dangling inProgress),
+        // except the re-attached ones, which this runtime is running again.
         AgyAcpChat.restoreViews();
         retirePanelCapabilities();
         AccountBridge.start();
         NativeBridge.start();
+        // Re-attached turns bring their conversations up to date and stream on from the journal.
+        AgyAcpChat.resumeAdopted();
         // Task updates queued so far (recoverInterrupted's failures) go out now that the app can reach the broker.
         BroadcastNotifier.SHARED.open();
         // Build properties and the app catalog load in the background, not in the first turn.

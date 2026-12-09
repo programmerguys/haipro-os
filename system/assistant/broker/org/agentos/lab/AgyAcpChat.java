@@ -3,12 +3,17 @@ package org.agentos.lab;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import org.json.JSONArray;
@@ -51,7 +56,36 @@ final class AgyAcpChat {
             return new JSONArray().put(mcp().grant(thread, connection));
         }
         @Override public void connectionEnded(Object connection) { mcp().revokeOwner(connection); }
+        @Override public String projected(String thread, String turn, String item) { return projectedText(thread, turn, item); }
     };
+
+    /** What the saved projection shows for one item of [turn] ("" when absent, null when there is no view). */
+    static String projectedText(String thread, String turn, String item) {
+        try {
+            ensureView(thread);
+            JSONObject view = AgentViews.snapshot(thread);
+            if (view == null) return null;
+            JSONArray turns = view.optJSONArray("turns");
+            if (turns != null) for (int i = 0; i < turns.length(); i++) {
+                JSONObject t = turns.optJSONObject(i);
+                if (t == null || !turn.equals(t.optString("id"))) continue;
+                JSONArray items = t.optJSONArray("items");
+                if (items != null) for (int j = 0; j < items.length(); j++) {
+                    JSONObject it = items.optJSONObject(j);
+                    if (it == null || !item.equals(it.optString("id"))) continue;
+                    if ("reasoning".equals(it.optString("type"))) { JSONArray summary = it.optJSONArray("summary"); return summary == null ? "" : summary.optString(0, ""); }
+                    return it.optString("text", "");
+                }
+            }
+            return "";
+        } catch (Exception unreadable) {
+            return null;
+        }
+    }
+
+    /** Phone tools that only read: run again after a broker restart is harmless. Everything else may change something. */
+    static final Set<String> READ_ONLY_PHONE_TOOLS = Set.of("apps", "device_info", "memory_get", "memory_search", "notebook_lists",
+            "notebook_query", "notebook_recall", "notebook_read_video", "observe_background", "read_web_address", "screen_status");
 
     /** The phone tools agy sessions call: the same schema and executor path as Codex's dynamic tools. */
     static final AgyMcpServer.Backend PHONE_TOOLS = new AgyMcpServer.Backend() {
@@ -68,6 +102,10 @@ final class AgyAcpChat {
             if (ticket == null || !granted.getAsBoolean()) { answer.complete(PhoneNativeTools.failure("This execution turn has stopped; the late phone operation was not performed")); return; }
             JSONObject params = new JSONObject().put("threadId", thread).put("turnId", ticket.turnId).put("namespace", AgyMcpServer.NAME)
                     .put("tool", tool).put("arguments", arguments).put("callId", UUID.randomUUID().toString());
+            // Logged before it can act, resolved once it returned: a broker restart in between reports a
+            // mutating call as INTERRUPTED_UNKNOWN on the re-attached turn instead of repeating it.
+            String intent = "phone:" + params.getString("callId");
+            ticket.intent(intent, "taku_phone." + tool, !READ_ONLY_PHONE_TOOLS.contains(tool));
             NativeBridge.Replies replies = new NativeBridge.Replies() {
                 public void nativeReply(Object id, JSONObject result) { answer.complete(result); }
                 public void nativeReject(Object id) throws Exception { answer.complete(PhoneNativeTools.failure("The user cancelled this phone operation")); }
@@ -80,7 +118,7 @@ final class AgyAcpChat {
             };
             // However the call ends (its connection dropped, its grant was revoked, its turn ended), a
             // card still shown for it is withdrawn with it.
-            answer.whenComplete((result, failure) -> NativeBridge.withdraw(replies));
+            answer.whenComplete((result, failure) -> { NativeBridge.withdraw(replies); ticket.result(intent); });
             NativeBridge.phoneCall(replies, params.getString("callId"), params);
         }
     };
@@ -95,17 +133,79 @@ final class AgyAcpChat {
     /** The live MCP listener's port, for relays started with a stale one (see {@link AgyMcpRelay}). */
     static final File MCP_ENDPOINT = new File(TaskBroker.ROOT, "agy-mcp/endpoint.json");
 
+    /** Detached agy children: they outlive a broker restart ({@link TurnChildren}). */
+    static final File TURN_CHILDREN = new File(TaskBroker.ROOT, "turns");
+    private static TurnChildren children;
+
+    static synchronized TurnChildren children() {
+        if (children == null) children = new TurnChildren(TURN_CHILDREN, TurnChildren.android(), AgyAcpRuntime.PROCESS);
+        return children;
+    }
+
+    /** Turns re-attached at this broker's start, by task id ("" ids are workspace turns, not listed). */
+    private static final Map<String, AgyAcpRuntime.Adopted> ADOPTED = new ConcurrentHashMap<>();
+
+    /** True for a task whose turn this broker re-attached: it is still running, never "interrupted". */
+    static boolean adoptedTask(String taskId) { return taskId != null && ADOPTED.containsKey(taskId); }
+
     /**
-     * Broker start: ends {@code agy acp} processes the previous broker left behind (their MCP grants
-     * died with it) and drops its endpoint file, before this broker starts any agy.
+     * Broker start, before {@link TaskBroker#recoverInterrupted}: re-attaches the agy child a previous
+     * broker left running with turns in flight ({@link AgyAcpRuntime#reattach}), so those turns keep
+     * streaming instead of failing with BROKER_RESTARTED. Every other child is ended, and so is any
+     * {@code agy acp} the previous broker started over pipes (its MCP grants died with it). The previous
+     * endpoint file is dropped. Nothing is published until {@link #resumeAdopted}.
      */
-    static void reapPreviousBroker() {
+    static void reattachOrReap() {
         AgyMcpServer.clearStaleEndpoint(MCP_ENDPOINT);
+        Set<Integer> keep = new HashSet<>();
         try {
-            List<Integer> ended = AgyAcpRuntime.reapOrphans(new File("/proc"), android.os.Process::killProcess);
+            TurnChildren found = children();
+            AgyAcpRuntime agy = runtime();
+            // The runtime has one agent connection, so at most one child is re-attached (a dead one too:
+            // its journal is then read to the end on resume). The broker never runs two at once anyway.
+            boolean attached = false;
+            for (TurnChild child : found.adoptable()) {
+                List<AgyAcpRuntime.Adopted> adopted = attached ? List.of() : agy.reattach(child, AgyAcpChat::wanted);
+                if (adopted.isEmpty()) { found.reap(child, "no turn to resume"); continue; }
+                attached = true;
+                if (child.alive()) keep.add(child.pid);
+                for (AgyAcpRuntime.Adopted turn : adopted) if (!turn.taskId.isEmpty()) ADOPTED.put(turn.taskId, turn);
+                System.err.println("agy acp: re-attached " + adopted.size() + " turn(s) of child " + child.id);
+            }
+        } catch (Throwable unavailable) {
+            System.err.println("agy acp: re-attach skipped (" + unavailable.getClass().getSimpleName() + ")");
+        }
+        try {
+            List<Integer> ended = AgyAcpRuntime.reapOrphans(new File("/proc"), android.os.Process::killProcess, keep);
             if (!ended.isEmpty()) System.err.println("agy acp: ended " + ended.size() + " process(es) left by the previous broker");
         } catch (Throwable unavailable) {
             System.err.println("agy acp: orphan check skipped (" + unavailable.getClass().getSimpleName() + ")");
+        }
+    }
+
+    /** Once the chat side is up (views restored, native socket served): re-attached turns publish and read on. */
+    static void resumeAdopted() {
+        AgyAcpRuntime r;
+        synchronized (AgyAcpChat.class) { r = runtime; }
+        if (r != null) r.resumeAdopted();
+    }
+
+    /**
+     * A turn record worth re-attaching: its conversation is still agy's and not being removed, and its
+     * task (if any) is still running and not done. A workspace turn has no task.
+     */
+    static boolean wanted(JSONObject record) {
+        try {
+            String thread = record.optString("thread");
+            if (!NativeBridge.agySessions.agy(thread) || !NativeBridge.agySessions.removal(thread).isEmpty()) return false;
+            String task = record.optString("taskId");
+            if (task.isEmpty()) return true;
+            if (!task.matches("[A-Za-z0-9._-]{1,128}")) return false;
+            File dir = new File(TaskBroker.TASKS, task);
+            if (!new File(dir, "ready").exists() || new File(dir, "done").exists()) return false;
+            return "running".equals(new JSONObject(TaskBroker.read(new File(dir, "state.json"))).optString("state"));
+        } catch (Exception unreadable) {
+            return false;
         }
     }
 
@@ -122,7 +222,8 @@ final class AgyAcpChat {
 
     static synchronized AgyAcpRuntime runtime() {
         if (runtime == null) {
-            runtime = new AgyAcpRuntime(AgyAcpRuntime.PROCESS, AgyGemini.binary(), NativeBridge.agySessions, HOST, System.getenv());
+            // Detached children (journal + cursor) so a broker restart keeps running turns; pipes when that is not possible.
+            runtime = new AgyAcpRuntime(children(), AgyGemini.binary(), NativeBridge.agySessions, HOST, System.getenv());
             runtime.autoApproveAsk = AgyAcpPolicy.AUTO_APPROVE_ASK;
             // The ~240 MB agent is retired once idle; the next turn restarts it and resumes with session/load.
             reaper = Executors.newSingleThreadScheduledExecutor(r -> { Thread t = new Thread(r, "agy-acp-idle"); t.setDaemon(true); return t; });
@@ -399,6 +500,8 @@ final class AgyAcpChat {
      */
     static void run(File directory, JSONObject request, boolean pumpBroker) throws Exception {
         String thread = request.getString("conversationId");
+        AgyAcpRuntime.Adopted adopted = ADOPTED.get(request.optString("id"));
+        if (adopted != null) { finishAdopted(directory, request, adopted, pumpBroker); return; }
         if (new File(directory, "cancel").exists()) { end(directory, request, "cancelled", "Cancelled before execution."); return; }
         if (!AgyGemini.installed()) { end(directory, request, "failed", "The Antigravity CLI (agy) is not installed on this phone."); return; }
         if (SessionRemovalRuntime.pending(thread) || !NativeBridge.agySessions.removal(thread).isEmpty()) {
@@ -437,6 +540,7 @@ final class AgyAcpChat {
         catch (Exception auditUnavailable) { HarnessContext.auditIncomplete = true; }
         AgyAcpRuntime.TurnRequest turn = new AgyAcpRuntime.TurnRequest(thread, turnId, AgyAcpPrompt.blocks(input, false, AgyAcpPrompt.DISK), input,
                 model, effort, permission, composer(thread, request, input));
+        turn.taskId = request.getString("id");
         AtomicReference<Object> ended = new AtomicReference<>();
         Thread worker = new Thread(() -> {
             try { ended.set(agy.prompt(turn)); } catch (Exception failure) { ended.set(failure); }
@@ -461,6 +565,41 @@ final class AgyAcpChat {
         if (HarnessContext.auditIncomplete) System.err.println("agy turn harness receipts incomplete");
         AgyAcpRuntime.Outcome outcome = result instanceof AgyAcpRuntime.Outcome ? (AgyAcpRuntime.Outcome) result
                 : new AgyAcpRuntime.Outcome("failed", "AGY_AGENT_EXITED", "", "");
+        settle(directory, request, thread, turnId, outcome);
+        // The task's end is saved: the turn's durable record goes (until here a restart re-attaches it).
+        agy.settled(turnId);
+    }
+
+    static final String RESTARTED_TASK = "The background service restarted without confirming this turn completed. Check any actions already taken before resubmitting.";
+
+    /**
+     * A task whose turn this broker re-attached at start: it runs on its conversation's lane like any agy
+     * task, waits for the adopted turn (stopping it when the task is cancelled) and ends the task the same
+     * way. A child that died before answering ends it as today's restart does.
+     */
+    private static void finishAdopted(File directory, JSONObject request, AgyAcpRuntime.Adopted adopted, boolean pumpBroker) throws Exception {
+        AgyAcpRuntime agy = runtime();
+        boolean cancelSent = false;
+        while (!adopted.outcome.isDone()) {
+            if (!cancelSent && new File(directory, "cancel").exists()) {
+                cancelSent = agy.cancel(adopted.thread, adopted.turnId);
+                TaskBroker.state(directory, request, "running", "Stopping. Completed actions will not be automatically undone.");
+            }
+            if (pumpBroker) {
+                TaskBroker.controls();
+                try { CodexAppServer.tick(); } catch (Exception codexUnavailable) { System.err.println("codex pump during agy turn: " + codexUnavailable.getClass().getSimpleName()); }
+            }
+            try { adopted.outcome.get(100, TimeUnit.MILLISECONDS); } catch (TimeoutException waiting) { }
+        }
+        AgyAcpRuntime.Outcome outcome = adopted.outcome.get();
+        if ("failed".equals(outcome.status) && "AGY_AGENT_EXITED".equals(outcome.error)) end(directory, request, "failed", RESTARTED_TASK);
+        else settle(directory, request, adopted.thread, adopted.turnId, outcome);
+        ADOPTED.remove(adopted.taskId);
+        agy.settled(adopted.turnId);
+    }
+
+    /** Ends [request]'s task from its turn's [outcome]. */
+    private static void settle(File directory, JSONObject request, String thread, String turnId, AgyAcpRuntime.Outcome outcome) throws Exception {
         String status, message;
         switch (outcome.status) {
             case "completed":

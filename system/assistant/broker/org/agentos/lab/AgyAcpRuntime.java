@@ -122,6 +122,40 @@ final class AgyAcpRuntime {
             }
             return true;
         }
+        /**
+         * A detached child ({@link TurnChildren}) that outlives the broker: its output is read from this
+         * journal instead of {@link #stdout}, and its turns can be picked up by the next broker
+         * ({@link #reattach}). Null for a plain child over pipes.
+         */
+        default Durable durable() { return null; }
+    }
+
+    /**
+     * The durable side of a detached child: its stdout journal with a saved cursor, small named records
+     * (each in-flight turn, the agent's {@code initialize} answer) and its {@link ToolIntentLog}. Defined
+     * here so this runtime never depends on how the child was started.
+     */
+    interface Durable {
+        /** The next complete journal line, waiting up to [waitMillis]; null when none (yet). */
+        String nextLine(long waitMillis) throws IOException;
+        /** Byte offset just after the last line returned (always a line boundary). */
+        long offset();
+        void seek(long offset) throws IOException;
+        /** The cursor saved by the broker that handled this child before (0 for a new child). */
+        long cursor();
+        /** Saves [offset] (every frame before it was fully handled) as the cursor. */
+        void checkpoint(long offset, long frames) throws IOException;
+        void put(String name, JSONObject value) throws IOException;
+        JSONObject get(String name);
+        void remove(String name);
+        List<JSONObject> records(String prefix);
+        void intent(String callId, String tool, boolean mutating, JSONObject context) throws IOException;
+        void result(String callId) throws IOException;
+        boolean resolved(String callId) throws IOException;
+        /** Intents without a result: {@code {callId, tool, mutating, context}}. */
+        List<JSONObject> unresolved() throws IOException;
+        /** The journal outgrew its limit: retire the child as soon as no turn uses it. */
+        boolean rotationDue();
     }
 
     /** Starts a child. Only {@link #launch} calls it, after the whitelist check. */
@@ -172,7 +206,10 @@ final class AgyAcpRuntime {
      * before this broker starts any agy. [proc] is {@code /proc} (tests pass a fake tree); [kill]
      * sends SIGKILL. Returns the pids it ended. Anything unreadable is skipped, never guessed.
      */
-    static List<Integer> reapOrphans(File proc, java.util.function.IntConsumer kill) {
+    static List<Integer> reapOrphans(File proc, java.util.function.IntConsumer kill) { return reapOrphans(proc, kill, Set.of()); }
+
+    /** The same, sparing [keep]: detached children this broker just re-attached ({@link #reattach}). */
+    static List<Integer> reapOrphans(File proc, java.util.function.IntConsumer kill, Set<Integer> keep) {
         List<Integer> ended = new ArrayList<>();
         File[] entries = proc == null ? null : proc.listFiles();
         if (entries == null) return ended;
@@ -180,7 +217,7 @@ final class AgyAcpRuntime {
             if (!entry.getName().matches("[0-9]{1,10}")) continue;
             try {
                 int pid = Integer.parseInt(entry.getName());
-                if (pid <= 1) continue;
+                if (pid <= 1 || keep.contains(pid)) continue;
                 if (!orphanedAgent(readProc(new File(entry, "cmdline")), readProc(new File(entry, "stat")))) continue;
                 kill.accept(pid);
                 ended.add(pid);
@@ -252,6 +289,12 @@ final class AgyAcpRuntime {
          * {@link #mcpServers} made for its sessions go with it.
          */
         default void connectionEnded(Object connection) {}
+        /**
+         * What the projection shows now for one streaming item of [turn] (an {@code agentMessage}'s text, a
+         * {@code reasoning} item's first summary part): "" when the item is not there, null when this host
+         * keeps no projection. A re-attached turn uses it to send exactly the missing tail of a reply.
+         */
+        default String projected(String thread, String turn, String item) { return null; }
     }
 
     static final class AcpError extends IOException {
@@ -337,6 +380,27 @@ final class AgyAcpRuntime {
         private final Turn turn;
         private Ticket(AgyAcpRuntime runtime, Turn turn) { this.runtime = runtime; this.turn = turn; this.turnId = turn.turnId; }
         boolean live() { return runtime.active.get(turn.thread) == turn && turn.live(); }
+
+        /**
+         * Logs that this call is about to act ({@link ToolIntentLog}) on a detached child, so a broker
+         * restart before {@link #result} reports a [mutating] one as {@code INTERRUPTED_UNKNOWN} instead of
+         * repeating it. A no-op over pipes.
+         */
+        void intent(String callId, String tool, boolean mutating) {
+            Durable d = durable();
+            if (d == null) return;
+            try { d.intent(callId, tool, mutating, new JSONObject().put("thread", turn.thread).put("turn", turn.turnId)); }
+            catch (Exception unavailable) { System.err.println("agy tool intent not logged: " + unavailable.getClass().getSimpleName()); }
+        }
+
+        /** The call's effect is complete (it returned, or was refused before acting). */
+        void result(String callId) {
+            Durable d = durable();
+            if (d == null) return;
+            try { d.result(callId); } catch (Exception unavailable) { System.err.println("agy tool result not logged: " + unavailable.getClass().getSimpleName()); }
+        }
+
+        private Durable durable() { return turn.promptOwner instanceof Connection ? ((Connection) turn.promptOwner).agent.durable() : null; }
     }
 
     /**
@@ -385,9 +449,16 @@ final class AgyAcpRuntime {
      * probe or start in progress. Graceful (SIGTERM, then a forced stop after a short wait); pending
      * nothing. True when it retired a running agent.
      */
-    boolean retireIdle() {
+    boolean retireIdle() { return retire(false); }
+
+    /** Right after a turn: retires only a connection that is due ({@link #retireNow}), never merely idle. */
+    private void retireIfDue() { retire(true); }
+
+    private boolean retire(boolean dueOnly) {
         if (users.get() > 0 || !active.isEmpty()) return false;
-        if (System.nanoTime() - lastUsedNanos < TimeUnit.MILLISECONDS.toNanos(idleLimitMillis)) return false;
+        Connection seen;
+        synchronized (this) { seen = connection; }
+        if (!retireNow(seen) && (dueOnly || System.nanoTime() - lastUsedNanos < TimeUnit.MILLISECONDS.toNanos(idleLimitMillis))) return false;
         if (!starter.tryLock()) return false;
         try {
             Connection current;
@@ -395,7 +466,7 @@ final class AgyAcpRuntime {
                 // Re-checked under the start lock: a turn, probe or release that began (or just ended,
                 // refreshing lastUsedNanos) meanwhile keeps the agent.
                 if (users.get() > 0 || !active.isEmpty() || connection == null) return false;
-                if (System.nanoTime() - lastUsedNanos < TimeUnit.MILLISECONDS.toNanos(idleLimitMillis)) return false;
+                if (!retireNow(connection) && (dueOnly || System.nanoTime() - lastUsedNanos < TimeUnit.MILLISECONDS.toNanos(idleLimitMillis))) return false;
                 epoch++;
                 current = connection;
                 connection = null;
@@ -407,6 +478,19 @@ final class AgyAcpRuntime {
         } finally {
             starter.unlock();
         }
+    }
+
+    /**
+     * A connection that should end as soon as nothing uses it, without the idle wait: one re-attached
+     * from a previous broker (its sessions' phone-tool grants died with that broker, so it only finishes
+     * the turns it was running), or a detached child whose journal outgrew its limit (rotation: the next
+     * turn starts a fresh child with a fresh journal and resumes the conversation with session/load).
+     */
+    private static boolean retireNow(Connection c) {
+        if (c == null) return false;
+        if (c.adopted) return true;
+        Durable d = c.agent.durable();
+        return d != null && d.rotationDue();
     }
 
     /** True while an agent process is up (for tests and the idle check). */
@@ -497,6 +581,8 @@ final class AgyAcpRuntime {
          * never started (another turn runs, the conversation is being removed, an early error).
          */
         final CompletableFuture<Boolean> admission = new CompletableFuture<>();
+        /** The broker task this turn answers ("" for a workspace turn), kept in the turn's durable record. */
+        volatile String taskId = "";
         TurnRequest(String thread, String turnId, JSONArray prompt, JSONArray userContent, String model, String effort, String permissionMode) {
             this(thread, turnId, prompt, userContent, model, effort, permissionMode, null);
         }
@@ -576,7 +662,8 @@ final class AgyAcpRuntime {
         Stop stop = () -> turn.cancelRequested ? STOP_CANCELLED : System.nanoTime() > deadline ? STOP_TIMEOUT : null;
         String status = "failed", error = "", stopReason = "";
         Connection c = null;
-        boolean composed = false, confirmed = false;
+        boolean composed = false;
+        final boolean[] confirmed = {false};
         CompletableFuture<Void> written = null;
         try {
             turn.started();
@@ -602,48 +689,25 @@ final class AgyAcpRuntime {
                 turn.timings.prepared((turn.timings.now() - composing) / 1_000_000L);
             }
             if (bindings.removed(request.thread)) throw new IOException("AGY_THREAD_REMOVED");
-            c.listeners.put(session, turn);
+            long requestId = c.ids.incrementAndGet();
+            c.listen(session, turn);
+            // A detached child gets the turn's durable record before the prompt line can reach it, so a
+            // broker that dies from here on leaves enough for the next one to pick the turn up (reattach).
+            turn.record(c, session, requestId);
             // Queued for the writer thread: a stuck pipe cannot hold this loop, so cancel and the budget still act.
-            Request sent = c.request("session/prompt", new JSONObject().put("sessionId", session).put("prompt", prompt));
+            Request sent = c.request("session/prompt", new JSONObject().put("sessionId", session).put("prompt", prompt), requestId);
             written = sent.written;
             // From the moment the prompt is written, phone-tool calls of this process may bind to this
             // turn; a call arriving earlier is left over from a previous one.
             final Connection owner = c;
             written.thenRun(() -> { turn.promptOwner = owner; turn.timings.promptWritten(); });
-            CompletableFuture<JSONObject> answer = sent.answer;
-            long stopBy = 0;
-            boolean cancelSent = false, timedOut = false;
-            JSONObject result;
-            while (true) {
-                if (composed && !confirmed && written.isDone() && !written.isCompletedExceptionally()) { confirmed = true; confirmWritten(request); }
-                try { result = answer.get(50, TimeUnit.MILLISECONDS); turn.delivered = true; break; }
-                catch (TimeoutException waiting) {
-                    long now = System.nanoTime();
-                    if (!cancelSent && (turn.cancelRequested || now > deadline)) {
-                        timedOut = !turn.cancelRequested;
-                        // From here the turn is over for the chat: grace-period output and questions are dropped.
-                        turn.halt();
-                        c.notify("session/cancel", new JSONObject().put("sessionId", session));
-                        cancelSent = true;
-                        stopBy = now + TimeUnit.MILLISECONDS.toNanos(cancelGraceMillis);
-                    } else if (cancelSent && now > stopBy) {
-                        // The agent never confirmed: end the process; the next turn restarts it.
-                        drop(c);
-                        status = timedOut ? "failed" : "interrupted";
-                        error = "AGY_STOP_UNCONFIRMED";
-                        return new Outcome(status, error, turn.reply(), "");
-                    }
-                }
-            }
-            stopReason = result.optString("stopReason");
-            switch (stopReason) {
-                case "end_turn": status = "completed"; break;
-                case "cancelled": status = timedOut ? "failed" : "interrupted"; if (timedOut) error = STOP_TIMEOUT; break;
-                case "refusal": error = "AGY_REFUSED"; break;
-                case "max_tokens": case "max_turn_requests": error = "AGY_STOPPED_EARLY"; break;
-                default: error = "AGY_STOPPED_EARLY";
-            }
-            return new Outcome(status, error, turn.reply(), stopReason);
+            final CompletableFuture<Void> line = written;
+            final boolean confirms = composed;
+            Outcome ended = await(turn, c, session, sent.answer, deadline, () -> {
+                if (confirms && !confirmed[0] && line.isDone() && !line.isCompletedExceptionally()) { confirmed[0] = true; confirmWritten(request); }
+            });
+            status = ended.status; error = ended.error; stopReason = ended.stopReason;
+            return ended;
         } catch (Stopped stopped) {
             boolean cancelled = STOP_CANCELLED.equals(stopped.getMessage());
             status = cancelled ? "interrupted" : "failed";
@@ -666,15 +730,78 @@ final class AgyAcpRuntime {
             if (c != null && turn.session != null) c.listeners.remove(turn.session, turn);
             turn.stopPermissions();
             // Receipts are confirmed only once the prompt line was actually written to the agent.
-            if (composed && !confirmed && written != null && written.isDone() && !written.isCompletedExceptionally()) { confirmed = true; confirmWritten(request); }
+            if (composed && !confirmed[0] && written != null && written.isDone() && !written.isCompletedExceptionally()) { confirmed[0] = true; confirmWritten(request); }
             // The context composed for this prompt never reached the agent: it is sent again next turn.
             if (composed && !turn.delivered) try { request.composer.undelivered(); } catch (Exception ignored) { }
             request.admission.completeExceptionally(new IOException("AGY_TURN_NOT_STARTED"));
             active.remove(request.thread, turn);
+            // A broker task's record stays until its owner saved the task's end (settled); a turn without
+            // a task is done here.
+            if (request.taskId.isEmpty()) settled(request.turnId);
             used();
             turn.completed(new Outcome(status, error, "", stopReason));
             TurnTimings.emit(turn.timings.line(request.thread, request.turnId, status, error));
+            // A rotated journal (or a re-attached child) ends once nothing uses it.
+            retireIfDue();
         }
+    }
+
+    /**
+     * Waits for [turn]'s {@code session/prompt} answer while honouring its cancel and deadline: on either,
+     * {@code session/cancel} and a grace period, then the process is ended. Shared by a turn this broker
+     * started and one it re-attached ({@link #finishAdopted}). [poll] runs on every wait step.
+     */
+    private Outcome await(Turn turn, Connection c, String session, CompletableFuture<JSONObject> answer, long deadline, Runnable poll) throws Exception {
+        long stopBy = 0;
+        boolean cancelSent = false, timedOut = false;
+        JSONObject result;
+        while (true) {
+            poll.run();
+            try { result = answer.get(50, TimeUnit.MILLISECONDS); turn.delivered = true; break; }
+            catch (TimeoutException waiting) {
+                long now = System.nanoTime();
+                if (!cancelSent && (turn.cancelRequested || now > deadline)) {
+                    timedOut = !turn.cancelRequested;
+                    // From here the turn is over for the chat: grace-period output and questions are dropped.
+                    turn.halt();
+                    c.notify("session/cancel", new JSONObject().put("sessionId", session));
+                    cancelSent = true;
+                    stopBy = now + TimeUnit.MILLISECONDS.toNanos(cancelGraceMillis);
+                } else if (cancelSent && now > stopBy) {
+                    // The agent never confirmed: end the process; the next turn restarts it.
+                    drop(c);
+                    return new Outcome(timedOut ? "failed" : "interrupted", "AGY_STOP_UNCONFIRMED", turn.reply(), "");
+                }
+            }
+        }
+        String stopReason = result.optString("stopReason"), status = "failed", error = "";
+        switch (stopReason) {
+            case "end_turn": status = "completed"; break;
+            case "cancelled": status = timedOut ? "failed" : "interrupted"; if (timedOut) error = STOP_TIMEOUT; break;
+            case "refusal": error = "AGY_REFUSED"; break;
+            case "max_tokens": case "max_turn_requests": error = "AGY_STOPPED_EARLY"; break;
+            default: error = "AGY_STOPPED_EARLY";
+        }
+        return new Outcome(status, error, turn.reply(), stopReason);
+    }
+
+    /** How a failed wait ends a turn, the same way {@link #prompt} maps it. */
+    static Outcome failure(Exception failure, String reply) {
+        if (failure instanceof Stopped) {
+            boolean cancelled = STOP_CANCELLED.equals(failure.getMessage());
+            return new Outcome(cancelled ? "interrupted" : "failed", cancelled ? "" : STOP_TIMEOUT, reply, cancelled ? "cancelled" : "");
+        }
+        if (failure instanceof ExecutionException) {
+            Throwable cause = failure.getCause();
+            return new Outcome("failed", cause instanceof AcpError && ((AcpError) cause).code == AUTH_REQUIRED ? "AGY_SIGN_IN_REQUIRED"
+                    : cause instanceof AcpError ? "AGY_AGENT_ERROR" : "AGY_AGENT_EXITED", reply, "");
+        }
+        if (failure instanceof AcpError) {
+            AcpError e = (AcpError) failure;
+            return new Outcome("failed", e.code == AUTH_REQUIRED ? "AGY_SIGN_IN_REQUIRED" : e.getMessage() != null && e.getMessage().startsWith("AGY_") ? e.getMessage() : "AGY_AGENT_ERROR", reply, "");
+        }
+        String message = failure.getMessage() == null ? "" : failure.getMessage();
+        return new Outcome("failed", failure instanceof IOException && (message.startsWith("AGY_") || message.startsWith("ACP_")) ? message : "AGY_AGENT_EXITED", reply, "");
     }
 
     private static void confirmWritten(TurnRequest request) {
@@ -689,6 +816,199 @@ final class AgyAcpRuntime {
         if (turn == null || (turnId != null && !turnId.isEmpty() && !turnId.equals(turn.turnId))) return false;
         turn.cancel();
         return true;
+    }
+
+    // ---- re-attach after a broker restart (detached children) ------------------------------------
+
+    static final String RECORD_PREFIX = "turn-", INIT_RECORD = "init", RECORD_SCHEMA = "haipro.turn-record/1";
+    /** Tool name of an agent-to-client JSON-RPC request in a child's intent log ({@code acp:<id>}). */
+    static final String INTERRUPTED_UNKNOWN = "INTERRUPTED_UNKNOWN";
+
+    static String recordName(String turnId) { return RECORD_PREFIX + turnId; }
+
+    /** Turn records written on a detached child, by turn id, until their owner settles them. */
+    private final Map<String, Durable> recorded = new ConcurrentHashMap<>();
+
+    /**
+     * The broker task of [turnId] recorded its end (state, result, done): the turn's durable record is
+     * removed. Until then a broker restart picks the turn up again, so no turn can end twice or never.
+     */
+    void settled(String turnId) {
+        Durable d = turnId == null ? null : recorded.remove(turnId);
+        if (d != null) d.remove(recordName(turnId));
+    }
+
+    /** One turn a previous broker left running on a detached child, re-attached by this one. */
+    static final class Adopted {
+        final String taskId, thread, turnId;
+        /** How the turn ended, once it has. */
+        final CompletableFuture<Outcome> outcome = new CompletableFuture<>();
+        Adopted(String taskId, String thread, String turnId) { this.taskId = taskId; this.thread = thread; this.turnId = turnId; }
+    }
+
+    /** The connection {@link #reattach} rebuilt, and its turns, until {@link #resumeAdopted}. */
+    private Connection adopting;
+    private List<Turn> adoptedTurns = new ArrayList<>();
+
+    /**
+     * Broker start, before anything else uses this runtime: picks up the turns a previous broker left
+     * running on detached [child]. Each turn record the [wanted] test keeps becomes a running turn of
+     * this runtime again (so {@link #running}, {@link #cancel} and stale-turn settling see it), and the
+     * child's journal is re-read from the earliest such turn's start in replay mode: the turn's state
+     * (reply, open message and reasoning items, tools) is rebuilt by the same reducer that streamed it,
+     * with nothing published, agent requests held back and answers kept for later. Nothing is sent to the
+     * chat until {@link #resumeAdopted}. Returns the adopted turns; empty means nothing to resume here
+     * (the caller then ends the child). Records [wanted] refuses are deleted.
+     */
+    List<Adopted> reattach(Agent child, java.util.function.Predicate<JSONObject> wanted) throws Exception {
+        Durable d = child == null ? null : child.durable();
+        if (d == null) return new ArrayList<>();
+        synchronized (this) { if (connection != null || starting != null || adopting != null) throw new IOException("AGY_ALREADY_RUNNING"); }
+        List<JSONObject> records = new ArrayList<>();
+        for (JSONObject r : d.records(RECORD_PREFIX)) {
+            boolean keep;
+            try { keep = validRecord(r) && wanted.test(r); } catch (Exception unreadable) { keep = false; }
+            if (keep) records.add(r);
+            else try { d.remove(recordName(r.optString("turnId"))); } catch (Exception ignored) { }
+        }
+        if (records.isEmpty()) return new ArrayList<>();
+        Connection c = new Connection(child, true);
+        JSONObject init = d.get(INIT_RECORD);
+        c.init = init == null ? new JSONObject() : init;
+        // Request ids above anything the previous broker sent, so its late answers never match ours.
+        long base = System.currentTimeMillis() * 1000L, from = Long.MAX_VALUE, cursor = d.cursor();
+        List<Turn> turns = new ArrayList<>();
+        List<Adopted> handles = new ArrayList<>();
+        try {
+            for (JSONObject r : records) {
+                String thread = r.getString("thread"), turnId = r.getString("turnId");
+                TurnRequest request = new TurnRequest(thread, turnId, new JSONArray(), new JSONArray(), "", "", r.optString("permissionMode", "full"));
+                request.taskId = r.optString("taskId");
+                long left = Math.max(0, r.optLong("deadlineAtMs") - System.currentTimeMillis());
+                Turn turn = new Turn(request, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(left));
+                if (active.putIfAbsent(thread, turn) != null) { d.remove(recordName(turnId)); continue; }
+                turns.add(turn);
+                users.incrementAndGet();
+                turn.session = r.getString("session");
+                turn.requestId = r.getLong("requestId");
+                turn.fromOffset = r.optLong("fromOffset", 0);
+                turn.stopAt = r.optLong("stopAt", -1);
+                turn.recordOn(c, d, r);
+                turn.quiet = true;
+                turn.replayCursor = cursor;
+                turn.answer = new CompletableFuture<>();
+                turn.adopted = new Adopted(request.taskId, thread, turnId);
+                c.pending.put(turn.requestId, turn.answer);
+                c.listeners.put(turn.session, turn);
+                base = Math.max(base, turn.requestId + 1);
+                from = Math.min(from, turn.fromOffset);
+                handles.add(turn.adopted);
+            }
+            if (turns.isEmpty()) { c.detach(); return handles; }
+            c.ids.set(base);
+            c.replaying = true;
+            d.seek(Math.max(0, from));
+            long start = d.offset();
+            for (String line; (line = d.nextLine(0)) != null; ) {
+                long end = d.offset();
+                JSONObject message = null;
+                try { message = new JSONObject(line); } catch (Exception notProtocol) { /* skipped, like the live reader */ }
+                if (message != null) synchronized (c.dispatchLock) {
+                    c.frameStart = start; c.frameEnd = end;
+                    try { c.dispatch(message); } catch (Exception lost) { System.err.println("agy replay frame not handled: " + lost.getClass().getSimpleName()); }
+                }
+                start = end;
+            }
+            c.processed = d.offset();
+        } catch (Exception failed) {
+            // Never leave a half re-attached turn registered: it would hold its conversation "running" forever.
+            for (Turn turn : turns) { active.remove(turn.thread, turn); recorded.remove(turn.turnId); users.decrementAndGet(); }
+            c.detach();
+            throw failed;
+        }
+        synchronized (this) { connection = c; adopting = c; adoptedTurns = turns; }
+        return handles;
+    }
+
+    private static boolean validRecord(JSONObject r) {
+        return RECORD_SCHEMA.equals(r.optString("schema")) && AgyAcpSessions.validThread(r.optString("thread"))
+                && r.optString("turnId").matches("[A-Za-z0-9._-]{1,128}") && !r.optString("session").isEmpty()
+                && r.optLong("requestId", 0) > 0 && r.optLong("fromOffset", -1) >= 0;
+    }
+
+    /**
+     * Second half of a re-attach, once the chat side is up: each adopted turn first brings the chat in line
+     * with the journal ({@link Turn#resync}: what was published after the cursor again, minus streamed
+     * deltas, then exactly the missing tail of its open message), then the agent requests the previous
+     * broker never finished answering are answered (they change nothing, so they are simply run again),
+     * phone tools that were in flight are reported (a mutating one as {@code INTERRUPTED_UNKNOWN}, never
+     * repeated), answers already in the journal end their turns, and the journal is read on live from
+     * where the replay stopped.
+     */
+    void resumeAdopted() {
+        Connection c;
+        List<Turn> turns;
+        synchronized (this) { c = adopting; turns = adoptedTurns; adopting = null; adoptedTurns = new ArrayList<>(); }
+        if (c == null) return;
+        Durable d = c.agent.durable();
+        for (Turn turn : turns) {
+            try { turn.resync(); } catch (Exception lost) { System.err.println("agy re-attached turn not resynced: " + lost.getClass().getSimpleName()); }
+            if (turn.stopAt >= 0) turn.cancelRequested = true;
+        }
+        List<JSONObject> requests, answers;
+        synchronized (c.dispatchLock) {
+            c.replaying = false;
+            requests = new ArrayList<>(c.deferredRequests); answers = new ArrayList<>(c.deferredAnswers);
+            c.deferredRequests.clear(); c.deferredAnswers.clear();
+        }
+        Set<String> again = new HashSet<>();
+        for (JSONObject request : requests) {
+            String callId = "acp:" + request.opt("id");
+            boolean done;
+            try { done = d.resolved(callId); } catch (IOException unreadable) { done = false; }
+            if (done) continue;
+            again.add(callId);
+            try { c.agentRequest(request); } catch (Exception lost) { System.err.println("agy request not answered after re-attach: " + lost.getClass().getSimpleName()); }
+        }
+        try {
+            for (JSONObject open : d.unresolved()) {
+                String callId = open.optString("callId");
+                if (again.contains(callId)) continue;
+                if (!callId.startsWith("acp:") && open.optBoolean("mutating", true)) {
+                    JSONObject context = open.optJSONObject("context");
+                    String turnId = context == null ? "" : context.optString("turn");
+                    for (Turn turn : turns) if (turn.turnId.equals(turnId)) turn.interrupted(open.optString("tool"), callId);
+                }
+                d.result(callId);
+            }
+        } catch (Exception unreadable) {
+            System.err.println("agy intents not settled after re-attach: " + unreadable.getClass().getSimpleName());
+        }
+        for (JSONObject answer : answers) c.answer(answer);
+        for (Turn turn : turns) {
+            Thread waiter = new Thread(() -> finishAdopted(turn, c), "agy-acp-adopted-turn");
+            waiter.setDaemon(true);
+            waiter.start();
+        }
+        c.startReader();
+    }
+
+    /** The rest of a re-attached turn: the same wait and ending as {@link #prompt}. */
+    private void finishAdopted(Turn turn, Connection c) {
+        Outcome outcome = null;
+        try { outcome = await(turn, c, turn.session, turn.answer, turn.deadline, () -> { }); }
+        catch (Exception failed) { outcome = failure(failed, turn.reply()); }
+        finally {
+            c.listeners.remove(turn.session, turn);
+            turn.stopPermissions();
+            active.remove(turn.thread, turn);
+            if (turn.request.taskId.isEmpty()) settled(turn.turnId);
+            used();
+            if (outcome == null) outcome = new Outcome("failed", "AGY_AGENT_EXITED", turn.reply(), "");
+            turn.completed(new Outcome(outcome.status, outcome.error, "", outcome.stopReason));
+            turn.adopted.outcome.complete(outcome);
+            retireIfDue();
+        }
     }
 
     /** Opens [thread]'s ACP session on [c]: reuse, {@code session/load}, or {@code session/new}; persists the binding. */
@@ -889,6 +1209,9 @@ final class AgyAcpRuntime {
                         .put("clientInfo", new JSONObject().put("name", "taku-os").put("version", "1")), requestTimeoutMillis, stop);
                 if (init.optInt("protocolVersion", -1) != PROTOCOL_VERSION) throw new IOException("AGY_PROTOCOL_UNSUPPORTED");
                 c.init = init;
+                // A later broker that re-attaches this child needs its capabilities (loadSession) without asking again.
+                Durable durable = agent.durable();
+                if (durable != null) try { durable.put(INIT_RECORD, init); } catch (IOException unavailable) { System.err.println("agy initialize not recorded: " + unavailable.getClass().getSimpleName()); }
                 synchronized (this) {
                     // close() while initializing took this connection away (or bumped the epoch): never publish it.
                     if (epoch != startedIn || starting != c || c.dead) throw new IOException("AGY_AGENT_EXITED");
@@ -952,6 +1275,30 @@ final class AgyAcpRuntime {
         /** Stage timings of this turn's first token, logged once it ends. */
         final TurnTimings timings = new TurnTimings();
 
+        // ---- durability (detached children only) ----
+        /** Journal offset from which this turn's session updates belong to it. */
+        long fromOffset;
+        /** Journal offset at which the previous broker stopped publishing it (cancel or budget); -1 if it never did. */
+        long stopAt = -1;
+        long requestId;
+        /** Where its record lives, and the record itself (rewritten once when it stops). */
+        private Durable recordStore;
+        private JSONObject record;
+        private Connection recordConnection;
+        private final Object recordLock = new Object();
+        /** Re-attached: its {@code session/prompt} answer, and the handle its owner waits on. */
+        CompletableFuture<JSONObject> answer;
+        Adopted adopted;
+        /** Replay mode: state is rebuilt from the journal and nothing reaches the host. */
+        boolean quiet;
+        long replayCursor;
+        /** The frame being replayed lies (at least partly) after the cursor: it was never fully published. */
+        private boolean afterCursor;
+        /** What replay would have published for frames after the cursor, in order. */
+        private final List<JSONObject> held = new ArrayList<>();
+        /** The open items as of the cursor (what the chat showed when the previous broker last saved it). */
+        private String cursorMessageItem = "", cursorMessage = "", cursorReasoningItem = "", cursorReasoning = "";
+
         Turn(TurnRequest request, long deadline) { this.request = request; this.thread = request.thread; this.turnId = request.turnId; this.deadline = deadline; }
 
         synchronized String reply() { return reply.toString(); }
@@ -970,12 +1317,109 @@ final class AgyAcpRuntime {
         void cancel() {
             synchronized (this) { cancelRequested = true; }
             stopPermissions();
+            markStopped();
         }
 
         /** The budget ran out and {@code session/cancel} is being sent: stop publishing, withdraw questions. */
         void halt() {
             synchronized (this) { halted = true; }
             stopPermissions();
+            markStopped();
+        }
+
+        /**
+         * Writes this turn's durable record on a detached child: enough for a later broker to find the turn
+         * again ({@link #reattach}). Best effort: a record that cannot be written only means this turn
+         * would not survive a broker restart, never that it fails.
+         */
+        void record(Connection c, String session, long requestId) {
+            Durable d = c.agent.durable();
+            if (d == null || !turnId.matches("[A-Za-z0-9._-]{1,128}")) return;
+            try {
+                long left = Math.max(0, TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime()));
+                JSONObject r = new JSONObject().put("schema", RECORD_SCHEMA).put("thread", thread).put("turnId", turnId)
+                        .put("taskId", request.taskId).put("session", session).put("requestId", requestId).put("fromOffset", fromOffset)
+                        .put("permissionMode", request.permissionMode).put("deadlineAtMs", System.currentTimeMillis() + left)
+                        .put("createdAtMs", System.currentTimeMillis());
+                d.put(recordName(turnId), r);
+                this.requestId = requestId;
+                recordOn(c, d, r);
+            } catch (Exception unavailable) {
+                System.err.println("agy turn not recorded for re-attach: " + unavailable.getClass().getSimpleName());
+            }
+        }
+
+        void recordOn(Connection c, Durable d, JSONObject r) {
+            synchronized (recordLock) { recordConnection = c; recordStore = d; record = r; }
+            recorded.put(turnId, d);
+        }
+
+        /** The previous broker's publishing stopped here: a replay never publishes past it. */
+        private void markStopped() {
+            synchronized (recordLock) {
+                if (recordStore == null || record == null || record.has("stopAt")) return;
+                try { record.put("stopAt", recordConnection.processed); recordStore.put(recordName(turnId), record); }
+                catch (Exception unavailable) { System.err.println("agy turn stop not recorded: " + unavailable.getClass().getSimpleName()); }
+            }
+        }
+
+        /** One replayed {@code session/update}: the same reduction as live, published only after the cursor (held). */
+        synchronized void replay(JSONObject update, long frameEnd) throws Exception {
+            afterCursor = frameEnd > replayCursor;
+            update(update);
+            if (!afterCursor) { cursorMessageItem = messageItem; cursorMessage = currentMessage; cursorReasoningItem = reasoningItem; cursorReasoning = currentReasoning; }
+        }
+
+        /**
+         * Leaves replay mode and brings the chat in line with the journal. Held events (frames after the
+         * cursor) are published again except streamed deltas: every one of them is a complete item state
+         * ({@code item/started}, {@code item/completed}), so publishing one twice changes nothing. Then each
+         * open streaming item gets exactly what the chat is missing: the projection's own text when the host
+         * keeps one, otherwise the text as of the cursor. When the chat shows something that is not a
+         * prefix of the journal's text, the item is completed with the exact text and the next chunk opens
+         * a new item. Either way the reply is neither cut nor doubled.
+         */
+        synchronized void resync() throws Exception {
+            quiet = false;
+            List<JSONObject> again = new ArrayList<>(held);
+            held.clear();
+            for (JSONObject event : again) {
+                String method = event.optString("method");
+                if ("item/agentMessage/delta".equals(method) || REASONING_SUMMARY_DELTA.equals(method)) continue;
+                try { host.event(event); } catch (Exception lost) { System.err.println("agy replayed event not projected: " + lost.getClass().getSimpleName()); }
+            }
+            if (!messageItem.isEmpty()) {
+                String shown = host.projected(thread, turnId, messageItem);
+                if (shown == null) shown = messageItem.equals(cursorMessageItem) ? cursorMessage : "";
+                if (currentMessage.startsWith(shown)) {
+                    emit("item/started", new JSONObject().put("item", new JSONObject().put("id", messageItem).put("type", "agentMessage").put("text", "").put("phase", JSONObject.NULL)));
+                    String rest = currentMessage.substring(shown.length());
+                    if (!rest.isEmpty()) emit("item/agentMessage/delta", new JSONObject().put("itemId", messageItem).put("delta", rest));
+                } else closeMessage();
+            }
+            if (!reasoningItem.isEmpty()) {
+                String shown = host.projected(thread, turnId, reasoningItem);
+                if (shown == null) shown = reasoningItem.equals(cursorReasoningItem) ? cursorReasoning : "";
+                if (currentReasoning.startsWith(shown)) {
+                    emit("item/started", new JSONObject().put("item", new JSONObject().put("id", reasoningItem).put("type", "reasoning")
+                            .put("summary", new JSONArray()).put("content", new JSONArray())).put("startedAtMs", System.currentTimeMillis()));
+                    String rest = currentReasoning.substring(shown.length());
+                    if (!rest.isEmpty()) emit(REASONING_SUMMARY_DELTA, new JSONObject().put("itemId", reasoningItem).put("delta", rest).put("summaryIndex", 0));
+                } else closeReasoning();
+            }
+        }
+
+        /** A mutating phone tool was running for this turn when the previous broker died: it may or may not have acted. */
+        synchronized void interrupted(String tool, String callId) {
+            try {
+                String name = tool == null || tool.isEmpty() ? "tool" : AgyAcpPolicy.clip(tool, 120);
+                emit("item/completed", new JSONObject().put("item", new JSONObject().put("id", turnId + "-interrupted-" + (++items))
+                        .put("type", "mcpToolCall").put("server", "taku_phone").put("tool", name).put("status", "failed")
+                        .put("arguments", new JSONObject()).put("callId", AgyAcpPolicy.clip(callId, 128))
+                        .put("error", new JSONObject().put("message", INTERRUPTED_UNKNOWN))));
+            } catch (Exception lost) {
+                System.err.println("agy interrupted tool not projected: " + lost.getClass().getSimpleName());
+            }
         }
 
         void started() throws Exception {
@@ -1006,7 +1450,9 @@ final class AgyAcpRuntime {
         void emit(String method, JSONObject params) throws Exception {
             params.put("threadId", thread);
             if (!params.has("turn")) params.put("turnId", turnId);
-            host.event(new JSONObject().put("method", method).put("params", params));
+            JSONObject event = new JSONObject().put("method", method).put("params", params);
+            if (quiet) { if (afterCursor) held.add(new JSONObject(event.toString())); return; }
+            host.event(event);
         }
 
         private String nextId(String kind) { return turnId + "-" + kind + "-" + (++items); }
@@ -1201,16 +1647,33 @@ final class AgyAcpRuntime {
         /** Completed once {@link #end} finished, the process included (graceful retirement waits for it). */
         final CompletableFuture<Void> exited = new CompletableFuture<>();
         volatile JSONObject init = new JSONObject();
+        /** Picked up from a previous broker ({@link #reattach}): it finishes its turns, then retires. */
+        final boolean adopted;
+        /**
+         * Journal bookkeeping (detached children). Each frame is dispatched under this lock, and a turn's
+         * start offset is taken under it too, so a frame is either before a turn or belongs to it.
+         */
+        final Object dispatchLock = new Object();
+        /** Offset just after the last frame fully handled (its effects done): what a checkpoint saves. */
+        volatile long processed;
+        private long frames;
+        /** Replay mode ({@link #reattach}): updates are reduced quietly, requests and answers are held. */
+        volatile boolean replaying;
+        long frameStart, frameEnd;
+        final List<JSONObject> deferredRequests = new ArrayList<>(), deferredAnswers = new ArrayList<>();
+        private boolean checkpointFailed;
 
-        Connection(Agent agent) {
+        Connection(Agent agent) { this(agent, false); }
+
+        /** [adopted]: built by {@link #reattach}; its reader starts only once {@link #resumeAdopted} runs. */
+        Connection(Agent agent, boolean adopted) {
             this.agent = agent;
+            this.adopted = adopted;
             this.out = agent.stdin();
             Thread writer = new Thread(this::write, "agy-acp-stdin");
             writer.setDaemon(true);
             writer.start();
-            Thread reader = new Thread(this::read, "agy-acp-stdout");
-            reader.setDaemon(true);
-            reader.start();
+            if (!adopted) startReader();
             Thread errors = new Thread(() -> {
                 // Diagnostics stay inside the child; draining keeps it from blocking on a full pipe.
                 try (InputStream in = agent.stderr()) { if (in != null) { byte[] b = new byte[4096]; while (in.read(b) != -1) { } } }
@@ -1220,8 +1683,23 @@ final class AgyAcpRuntime {
             errors.start();
         }
 
-        Request request(String method, JSONObject params) throws IOException {
-            long id = ids.incrementAndGet();
+        void startReader() {
+            Thread reader = new Thread(agent.durable() != null ? this::readJournal : this::read, "agy-acp-stdout");
+            reader.setDaemon(true);
+            reader.start();
+        }
+
+        /** Registers [turn] for [session]'s updates, from the current journal position on. */
+        void listen(String session, Turn turn) {
+            synchronized (dispatchLock) { listeners.put(session, turn); turn.fromOffset = processed; }
+        }
+
+        /** A re-attach that kept nothing: lets go of the child without ending it (the caller decides). */
+        void detach() { dead = true; outbox.add(new Outgoing(new byte[0])); }
+
+        Request request(String method, JSONObject params) throws IOException { return request(method, params, ids.incrementAndGet()); }
+
+        Request request(String method, JSONObject params, long id) throws IOException {
             CompletableFuture<JSONObject> answer = new CompletableFuture<>();
             pending.put(id, answer);
             CompletableFuture<Void> written;
@@ -1307,32 +1785,111 @@ final class AgyAcpRuntime {
             }
         }
 
+        /**
+         * A detached child's output: the journal, from the cursor on. A frame counts as handled once its
+         * effects are done (published, request answered or queued, answer delivered); the cursor is saved
+         * after that, at most every 50 ms while frames stream, at every pause and after every answer. Once
+         * the child has exited, what it wrote is all on disk, so the journal is read to its end first.
+         */
+        private void readJournal() {
+            Durable d = agent.durable();
+            long saved = System.nanoTime();
+            boolean unsaved = false;
+            try {
+                while (!dead) {
+                    String line = d.nextLine(50);
+                    if (line == null) {
+                        if (unsaved) { checkpoint(d); unsaved = false; saved = System.nanoTime(); }
+                        if (agent.alive()) continue;
+                        while (!dead && (line = d.nextLine(0)) != null) handle(d, line);
+                        if (!dead) checkpoint(d);
+                        break;
+                    }
+                    boolean answered = handle(d, line);
+                    unsaved = true;
+                    if (answered || System.nanoTime() - saved > TimeUnit.MILLISECONDS.toNanos(50)) { checkpoint(d); unsaved = false; saved = System.nanoTime(); }
+                }
+            } catch (IOException ignored) {
+                // The journal went away or was truncated under us: everything pending fails below.
+            } finally {
+                if (unsaved) checkpoint(d);
+                close();
+            }
+        }
+
+        /** One journal frame, dispatched live; true when it answered one of our requests. */
+        private boolean handle(Durable d, String line) {
+            JSONObject message = null;
+            try { message = new JSONObject(line); } catch (Exception notProtocol) { /* skipped */ }
+            synchronized (dispatchLock) {
+                frameStart = processed;
+                frameEnd = d.offset();
+                if (message != null) {
+                    try { dispatch(message); } catch (Exception lost) { System.err.println("agy message not handled: " + lost.getClass().getSimpleName()); }
+                }
+                processed = frameEnd;
+                frames++;
+            }
+            return message != null && message.has("id") && message.optString("method").isEmpty();
+        }
+
+        private void checkpoint(Durable d) {
+            try { d.checkpoint(processed, frames); checkpointFailed = false; }
+            catch (IOException unavailable) {
+                if (!checkpointFailed) System.err.println("agy journal cursor not saved: " + unavailable.getClass().getSimpleName());
+                checkpointFailed = true;
+            }
+        }
+
         private void dispatch(JSONObject message) throws Exception {
             boolean hasId = message.has("id") && !message.isNull("id");
             String method = message.optString("method");
             if (hasId && method.isEmpty()) {
-                CompletableFuture<JSONObject> answer = pending.remove(message.optLong("id", -1));
-                if (answer == null) return;
-                JSONObject error = message.optJSONObject("error");
-                if (error != null) answer.completeExceptionally(new AcpError(error.optInt("code", -32603), AgyAcpPolicy.clip(error.optString("message", "error"), 200)));
-                else { JSONObject result = message.optJSONObject("result"); answer.complete(result == null ? new JSONObject() : result); }
+                if (replaying) { if (pending.containsKey(message.optLong("id", -1))) deferredAnswers.add(message); return; }
+                answer(message);
                 return;
             }
-            if (hasId) { agentRequest(message); return; }
+            if (hasId) { if (replaying) deferredRequests.add(message); else agentRequest(message); return; }
             if (!"session/update".equals(method)) return;
             JSONObject params = message.optJSONObject("params");
             if (params == null) return;
             Turn turn = listeners.get(params.optString("sessionId"));
             JSONObject update = params.optJSONObject("update");
-            if (turn != null && update != null) turn.update(update);
+            if (turn == null || update == null) return;
+            if (replaying) {
+                // Only the frames that were this turn's when it ran, and none past where its publishing stopped.
+                if (frameStart >= turn.fromOffset && (turn.stopAt < 0 || frameStart < turn.stopAt)) turn.replay(update, frameEnd);
+                return;
+            }
+            turn.update(update);
         }
 
-        /** Requests from the agent. Permission answers may wait for the user, so they run on their own thread. */
-        private void agentRequest(JSONObject message) throws Exception {
+        /** An answer to one of our requests. */
+        void answer(JSONObject message) {
+            CompletableFuture<JSONObject> answer = pending.remove(message.optLong("id", -1));
+            if (answer == null) return;
+            JSONObject error = message.optJSONObject("error");
+            if (error != null) answer.completeExceptionally(new AcpError(error.optInt("code", -32603), AgyAcpPolicy.clip(error.optString("message", "error"), 200)));
+            else { JSONObject result = message.optJSONObject("result"); answer.complete(result == null ? new JSONObject() : result); }
+        }
+
+        /**
+         * Requests from the agent. Permission answers may wait for the user, so they run on their own thread.
+         * On a detached child each is logged as an intent first and resolved once its answer was written,
+         * so a broker restart in between answers it again (answering changes nothing by itself).
+         */
+        void agentRequest(JSONObject message) throws Exception {
             Object id = message.get("id");
-            if (!"session/request_permission".equals(message.optString("method"))) {
+            String method = message.optString("method");
+            String callId = "acp:" + id;
+            Durable d = agent.durable();
+            if (d != null) {
+                try { d.intent(callId, method, false, null); }
+                catch (IOException unavailable) { System.err.println("agy request intent not logged: " + unavailable.getClass().getSimpleName()); }
+            }
+            if (!"session/request_permission".equals(method)) {
                 // No fs/terminal capability was declared; nothing else is served.
-                send(new JSONObject().put("id", id).put("error", new JSONObject().put("code", -32601).put("message", "Method not found")));
+                resolveOnWrite(d, callId, send(new JSONObject().put("id", id).put("error", new JSONObject().put("code", -32601).put("message", "Method not found"))));
                 return;
             }
             JSONObject params = message.optJSONObject("params");
@@ -1340,13 +1897,20 @@ final class AgyAcpRuntime {
             Thread worker = new Thread(() -> {
                 try {
                     JSONObject outcome = turn == null ? new JSONObject().put("outcome", "cancelled") : turn.permission(params);
-                    send(new JSONObject().put("id", id).put("result", new JSONObject().put("outcome", outcome)));
+                    resolveOnWrite(d, callId, send(new JSONObject().put("id", id).put("result", new JSONObject().put("outcome", outcome))));
                 } catch (Exception lost) {
                     System.err.println("agy permission not answered: " + lost.getClass().getSimpleName());
                 }
             }, "agy-acp-permission");
             worker.setDaemon(true);
             worker.start();
+        }
+
+        private void resolveOnWrite(Durable d, String callId, CompletableFuture<Void> written) {
+            if (d == null) return;
+            written.thenRun(() -> {
+                try { d.result(callId); } catch (IOException unavailable) { System.err.println("agy request result not logged: " + unavailable.getClass().getSimpleName()); }
+            });
         }
 
         /**
