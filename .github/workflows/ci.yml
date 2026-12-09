@@ -125,6 +125,8 @@ jobs:
         run: python3 tests/download-retry.test.py
       - name: Proactive event bus and first-party sources (host)
         run: bash system/assistant/test-proactive-events-host.sh
+      - name: Broker task queue retention and live-task scan (host)
+        run: bash system/assistant/test-task-retention-host.sh
       - name: HaiPro work items, heartbeat and remote bridge (host)
         run: bash system/assistant/test-haipro-host.sh
       - name: HaiPro Suite apps shared core and broker contract (host)
