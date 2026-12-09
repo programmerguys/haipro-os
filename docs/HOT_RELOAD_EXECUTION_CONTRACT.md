@@ -136,7 +136,7 @@ block scoping 必须保留：随包的 `hermesc` 默认关闭 `-Xes6-block-scopi
 | 里程碑 | 状态 | PR | 合并 SHA | 独立 QA | Commit p50/p95 | Photon p50/p95 | 毒包演练 | 备注 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | M1.1 | 已合入 | [#121](https://github.com/programmerguys/haipro-os/pull/121) | `ae057d8f` | 见 #121 | — | — | 接口就绪，真机待 M1.3 | 本单不刷机，避免与 Gemini Live 推包冲突 |
-| M1.2 | 待 QA | PR_PLACEHOLDER | — | 待定 | 真机待测 | 真机待测 | 不涉及（只改开发态，不改生产加载路径） | Mac 实测见 §4.4：单文件转译 3.3–4.4×，写盘→HMR update p50 98.5→42.1 ms；本单不碰手机 |
+| M1.2 | 待 QA | [#122](https://github.com/programmerguys/haipro-os/pull/122) | — | 待定 | 真机待测 | 真机待测 | 不涉及（只改开发态，不改生产加载路径） | Mac 实测见 §4.4：单文件转译 3.3–4.4×，写盘→HMR update p50 98.5→42.1 ms；本单不碰手机 |
 | M1.3 | 未开始 | — | — | — | — | — | — | |
 | M1.4 | 未开始 | — | — | — | — | — | — | |
 | M1.5 | 未开始 | — | — | — | — | — | — | 原 M1.2 签名发布链路，2026-12-09 顺延 |
