@@ -82,7 +82,7 @@ class HotCutAnimationBarrierTest {
   /** A fake JS participant answering on another thread, like the JS thread would. */
   private fun barrier(timeoutMs: Long = 200, answer: (HotCutAnimationBarrier, Long) -> Unit): HotCutAnimationBarrier {
     lateinit var b: HotCutAnimationBarrier
-    b = HotCutAnimationBarrier({ token -> pool.execute { answer(b, token) }; true }, timeoutMs)
+    b = HotCutAnimationBarrier({ token, _ -> pool.execute { answer(b, token) }; true }, timeoutMs)
     return b
   }
 
@@ -104,7 +104,7 @@ class HotCutAnimationBarrierTest {
   @Test fun gestureOrSilenceRefuses() {
     assertEquals("gesture-active", (barrier { b, t -> b.onQuiesced(t, 0, 0, true) }.quiesce() as HotCutAnimationBarrier.Result.Refused).reason)
     assertEquals("timeout", (barrier(timeoutMs = 50) { _, _ -> }.quiesce() as HotCutAnimationBarrier.Result.Refused).reason)
-    val nobody = HotCutAnimationBarrier({ false })
+    val nobody = HotCutAnimationBarrier({ _, _ -> false })
     assertEquals("no-js-participant", (nobody.quiesce() as HotCutAnimationBarrier.Result.Refused).reason)
     assertFalse(nobody.quiesce().safe)
   }
@@ -123,7 +123,7 @@ class HotCutAnimationBarrierTest {
     val asked = CountDownLatch(1)
     lateinit var b: HotCutAnimationBarrier
     var token = 0L
-    b = HotCutAnimationBarrier({ t -> token = t; asked.countDown(); true }, 2_000)
+    b = HotCutAnimationBarrier({ t, _ -> token = t; asked.countDown(); true }, 2_000)
     val first = Executors.newSingleThreadExecutor().submit<HotCutAnimationBarrier.Result> { b.quiesce() }
     assertTrue(asked.await(1, TimeUnit.SECONDS))
     assertEquals("busy-barrier", (b.quiesce() as HotCutAnimationBarrier.Result.Refused).reason)
@@ -238,7 +238,7 @@ class HotCutCoordinatorTest {
   private var jsAnswer: (HotCutAnimationBarrier, Long) -> Unit = { b, t -> b.onQuiesced(t, 0, 0, false) }
 
   private val manager by lazy { HotBundleSlotManager(File(tmp.root, "hot_slots"), HotBundleVerifier(signer.trust), { now }) }
-  private val barrier: HotCutAnimationBarrier = HotCutAnimationBarrier({ t -> jsAnswer(barrierRef, t); true }, 200)
+  private val barrier: HotCutAnimationBarrier = HotCutAnimationBarrier({ t, _ -> jsAnswer(barrierRef, t); true }, 200)
   private val barrierRef get() = barrier
   private val snapshot by lazy { HotCutStateSnapshot(File(tmp.root, "state.kv")) }
   private val coordinator by lazy {

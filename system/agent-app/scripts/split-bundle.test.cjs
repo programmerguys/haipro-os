@@ -173,6 +173,19 @@ test('linkCheck catches undefined deps, duplicate ids, wrong segments and a vend
   assert.ok(dup.errors.some((e) => e.includes('must not run')));
 });
 
+test('linkCheck refuses one module key under two ids across the layers', () => {
+  const shared = 'node_modules/shared/index.js';
+  const v = {modules: [{key: shared, id: 5, layer: 'vendor', deps: []}], run: []};
+  const a = {modules: [{key: shared, id: LAYER_BASE.app + 9, layer: 'app', deps: [5]}], run: [LAYER_BASE.app + 9]};
+  const result = linkCheck(v, a);
+  assert.equal(result.ok, false);
+  assert.ok(result.errors.some((e) => e.includes(`${shared} has id 5 in vendor and id ${LAYER_BASE.app + 9} in app`)), result.errors.join('\n'));
+  // The same key with the same id in both manifests is still the "defined twice" error, not this one.
+  const same = linkCheck(v, {modules: [{key: shared, id: 5, layer: 'vendor', deps: []}], run: []});
+  assert.ok(same.errors.some((e) => e.includes('defined twice')));
+  assert.ok(!same.errors.some((e) => e.includes('has id 5 in vendor and')));
+});
+
 test('build driver: arguments, the bundled hermesc and React Native\'s release flags', () => {
   assert.deepEqual(parseArgs(['--out', 'o', '--base', 'b', '--full']), {entry: 'index.ts', base: 'b', out: 'o', full: true});
   assert.throws(() => parseArgs([]), /--out/);

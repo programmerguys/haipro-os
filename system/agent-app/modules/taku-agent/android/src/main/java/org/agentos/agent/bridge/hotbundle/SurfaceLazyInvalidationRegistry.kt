@@ -25,6 +25,8 @@ class SurfaceLazyInvalidationRegistry {
   private val entries = LinkedHashMap<String, Entry>()
   private var generation = 0L
   private var cutInFlight: CutPlan? = null
+  /** Surfaces recreated by [onWake] while [cutInFlight] was open (they may run the cut's bundle). */
+  private val wokenDuringCut = HashSet<String>()
 
   @get:Synchronized val currentGeneration: Long get() = generation
 
@@ -37,6 +39,7 @@ class SurfaceLazyInvalidationRegistry {
   @Synchronized
   fun unregister(id: String) {
     entries.remove(id)
+    wokenDuringCut.remove(id)
   }
 
   /** The surface became visible / went off screen; never touches its generation. */
@@ -61,6 +64,7 @@ class SurfaceLazyInvalidationRegistry {
         entries[id] = entry.copy(state = State.DIRTY)
       }
     }
+    wokenDuringCut.clear()
     return CutPlan(generation, remount, dirty).also { cutInFlight = it }
   }
 
@@ -76,21 +80,27 @@ class SurfaceLazyInvalidationRegistry {
     if (cutInFlight != plan) return
     for (id in plan.remount) entries[id]?.let { entries[id] = it.copy(generation = plan.generation, state = State.LIVE) }
     cutInFlight = null
+    wokenDuringCut.clear()
   }
 
   /**
-   * The cut was abandoned before the reload (barrier refused, promotion failed): nothing was reloaded,
-   * so the surfaces that were only marked are still valid. Detached ones stay stale and recreate on wake.
+   * The cut was abandoned (barrier refused, promotion failed) or undone (rollback, failed reload). The
+   * surfaces that were only marked are valid again under the bumped counter. Detached ones, and any
+   * surface recreated by [onWake] while the cut was open (it may have been built on the abandoned
+   * bundle), belong to no generation and are recreated on their next wake — always correct, at worst
+   * one extra recreate.
    */
   @Synchronized
   fun abortCut(plan: CutPlan) {
     if (cutInFlight != plan) return
     cutInFlight = null
-    // The running code did not change, so every surface still attached is current under the bumped
-    // counter; a detached one belongs to no generation and is recreated on wake (always correct).
     for ((id, entry) in entries) {
-      entries[id] = if (entry.state == State.DETACHED) entry.copy(generation = -1) else entry.copy(generation = generation, state = State.LIVE)
+      entries[id] = when {
+        entry.state == State.DETACHED || id in wokenDuringCut -> entry.copy(generation = -1)
+        else -> entry.copy(generation = generation, state = State.LIVE)
+      }
     }
+    wokenDuringCut.clear()
   }
 
   /**
@@ -102,6 +112,7 @@ class SurfaceLazyInvalidationRegistry {
     val entry = entries[id] ?: return false
     val stale = entry.generation != generation || entry.state != State.LIVE
     entries[id] = entry.copy(foreground = true, generation = generation, state = State.LIVE)
+    if (stale && cutInFlight != null) wokenDuringCut += id
     return stale
   }
 

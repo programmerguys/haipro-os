@@ -25,7 +25,12 @@ import java.util.zip.CRC32
  *
  * Layout: `"HCS1"` · u32 used bytes · records `u32 crc · u16 keyLen · i32 valueLen (-1 = deleted) · key · value`.
  */
-class HotCutStateSnapshot(private val file: File, private val initialCapacity: Int = INITIAL_CAPACITY) {
+class HotCutStateSnapshot(
+  private val file: File,
+  private val initialCapacity: Int = INITIAL_CAPACITY,
+  /** `temp.renameTo(file)`; tests inject a failing rename. */
+  private val renameHook: (File, File) -> Boolean = { temp, target -> temp.renameTo(target) },
+) {
   private var channel: FileChannel? = null
   private var map: MappedByteBuffer? = null
   private var used = HEADER
@@ -56,8 +61,10 @@ class HotCutStateSnapshot(private val file: File, private val initialCapacity: I
 
   @Synchronized
   fun remove(key: String) {
-    if (values.remove(key) == null) return
+    if (!values.containsKey(key)) return
+    // Tombstone first: if the log cannot take it (compaction failed), memory still matches the disk.
     append(checkKey(key), null)
+    values.remove(key)
   }
 
   @Synchronized
@@ -65,8 +72,14 @@ class HotCutStateSnapshot(private val file: File, private val initialCapacity: I
 
   @Synchronized
   fun clear() {
+    val before = LinkedHashMap(values)
     values.clear()
-    rewrite(initialCapacity)
+    try {
+      rewrite(initialCapacity)
+    } catch (e: Exception) {
+      values.putAll(before) // the old log is still the file and still mapped
+      throw e
+    }
   }
 
   /** Forces the mapping to storage (msync). The cut calls this once; per-key writes never do. */
@@ -141,6 +154,14 @@ class HotCutStateSnapshot(private val file: File, private val initialCapacity: I
     val size = RECORD_HEADER + key.size + (value?.size ?: 0)
     if (used + size > map!!.capacity()) compact(size)
     val buf = map!!
+    // Record first, header last: a crash in between leaves the old `used`, so the half record is ignored.
+    used += writeRecord(buf, used, key, value)
+    buf.putInt(4, used)
+  }
+
+  /** Writes one record at [at] in [buf]; returns its size. Does not touch the header. */
+  private fun writeRecord(buf: MappedByteBuffer, at: Int, key: ByteArray, value: ByteArray?): Int {
+    val size = RECORD_HEADER + key.size + (value?.size ?: 0)
     val body = ByteArray(size - 4)
     java.nio.ByteBuffer.wrap(body).order(ByteOrder.LITTLE_ENDIAN).apply {
       putShort(key.size.toShort())
@@ -148,11 +169,9 @@ class HotCutStateSnapshot(private val file: File, private val initialCapacity: I
       put(key)
       if (value != null) put(value)
     }
-    // Record first, header last: a crash in between leaves the old `used`, so the half record is ignored.
-    buf.putInt(used, crc32(body))
-    for (i in body.indices) buf.put(used + 4 + i, body[i])
-    used += size
-    buf.putInt(4, used)
+    buf.putInt(at, crc32(body))
+    for (i in body.indices) buf.put(at + 4 + i, body[i])
+    return size
   }
 
   /** Rewrites only the live values; doubles the file when they would fill more than half of it. */
@@ -164,24 +183,34 @@ class HotCutStateSnapshot(private val file: File, private val initialCapacity: I
     rewrite(capacity)
   }
 
+  /**
+   * Builds the compacted log in a temp file, then renames it over the old one: a crash mid-compaction
+   * leaves either the old complete log or the new complete log. Nothing of this object changes until the
+   * rename succeeded — if building or renaming fails, [map], [channel] and [used] still describe the old
+   * log, which is still the file on disk, so later writes keep landing where a reopen will find them.
+   */
   private fun rewrite(capacity: Int) {
-    val snapshot = LinkedHashMap(values)
     val temp = File(file.parentFile, file.name + ".compact")
     temp.delete()
-    // Build the compacted log in a temp file, then rename over the old one: a crash mid-compaction
-    // leaves either the old complete log or the new complete log.
-    RandomAccessFile(temp, "rw").use { raf ->
-      raf.setLength(capacity.toLong())
-      val out = raf.channel.map(FileChannel.MapMode.READ_WRITE, 0, capacity.toLong()).also { it.order(ByteOrder.LITTLE_ENDIAN) }
-      map = out
-      used = HEADER
-      initHeader()
-      for ((k, v) in snapshot) append(k.toByteArray(Charsets.UTF_8), v)
-      out.force()
+    try {
+      RandomAccessFile(temp, "rw").use { raf ->
+        raf.setLength(capacity.toLong())
+        val out = raf.channel.map(FileChannel.MapMode.READ_WRITE, 0, capacity.toLong()).also { it.order(ByteOrder.LITTLE_ENDIAN) }
+        var at = HEADER
+        for ((k, v) in values) at += writeRecord(out, at, k.toByteArray(Charsets.UTF_8), v)
+        out.putInt(0, MAGIC)
+        out.putInt(4, at)
+        out.force()
+      }
+      if (!renameHook(temp, file)) throw IllegalStateException("cannot replace ${file.path}")
+    } catch (e: Exception) {
+      temp.delete()
+      throw e
     }
-    channel?.close()
-    if (!temp.renameTo(file)) throw IllegalStateException("cannot replace ${file.path}")
     AtomicFile.fsyncDirectory(file.parentFile!!)
+    channel?.close()
+    channel = null
+    map = null
     open()
   }
 

@@ -172,16 +172,22 @@ function applySplitBundle(config, {projectRoot, env = process.env} = {}) {
 
 /**
  * Proves two layer manifests (HAIPRO_SPLIT_MODULES_OUT) link into one runtime: every module id is
- * unique and inside its layer's segment, every dependency and every `__r` target is defined by one of
+ * unique and inside its layer's segment, a module key has the same id wherever it appears, every dependency and every `__r` target is defined by one of
  * the two layers, and nothing in vendor depends on app code except Metro-visible app modules that the
  * app layer defines (expo-router's require.context module). Returns {ok, errors, stats}.
  */
 function linkCheck(vendor, app) {
   const errors = [];
   const defined = new Map();
+  const byKey = new Map();
   for (const manifest of [vendor, app]) {
     for (const m of manifest.modules) {
       if (m.id === null || m.id === undefined) continue;
+      // One source module must have one id in both export runs: under two ids it would be defined (and
+      // initialised) twice in the one runtime, and each layer would bind to a different instance.
+      const seen = byKey.get(m.key);
+      if (seen && seen.id !== m.id) errors.push(`${m.key} has id ${seen.id} in ${seen.layer} and id ${m.id} in ${m.layer}`);
+      else if (!seen) byKey.set(m.key, m);
       const segment = m.id >= LAYER_BASE.app ? 'app' : 'vendor';
       if (segment !== m.layer) errors.push(`${m.key} (${m.layer}) has id ${m.id} in the ${segment} segment`);
       if (defined.has(m.id)) errors.push(`id ${m.id} defined twice: ${defined.get(m.id).key}, ${m.key}`);

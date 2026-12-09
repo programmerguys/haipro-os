@@ -11,6 +11,8 @@ android {
   defaultConfig {
     versionCode 1
     versionName '0.1.0'
+    // Keeps the members HotBundleSplitLoader reaches by reflection in minified app builds.
+    consumerProguardFiles 'consumer-rules.pro'
   }
 }
 

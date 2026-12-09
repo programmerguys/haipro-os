@@ -76,6 +76,8 @@ class TakuAgentModule : Module() {
   private val authority = "org.agentos.assistant.agent-gateway"
   /** Written from the intent callbacks and the route read; read by JS on its own thread. */
   @Volatile private var latestThreadId: String? = null
+  /** This module instance's hot-cut quiesce emitter (see HotBundleRuntime.releaseQuiesceEmitter). */
+  @Volatile private var myQuiesceEmitter: HotBundleRuntime.QuiesceEmitter? = null
   private val mainHandler = Handler(Looper.getMainLooper())
   private val composerPicker by lazy {
     ComposerPicker(mainHandler, appContext.backgroundCoroutineScope, ::callGateway) { threadId ->
@@ -491,7 +493,10 @@ class TakuAgentModule : Module() {
     Function("hotCutEnabled") { HotBundleRuntime.hotCutEnabled() }
     /** src/native/hotCut.ts subscribed to `onHotCutQuiesce`: it is now the barrier's JS participant. */
     Function("hotCutListen") {
-      HotBundleRuntime.quiesceEmitter = { token -> sendEvent("onHotCutQuiesce", mapOf("token" to token.toDouble())) }
+      val emitter = myQuiesceEmitter ?: HotBundleRuntime.QuiesceEmitter { token, deadline ->
+        sendEvent("onHotCutQuiesce", mapOf("token" to token.toDouble(), "deadline" to deadline.toDouble()))
+      }.also { myQuiesceEmitter = it }
+      HotBundleRuntime.listenQuiesce(emitter)
       true
     }
     /** JS answer to `onHotCutQuiesce`: animations cancelled, frames drained, gesture in flight. */
@@ -559,9 +564,11 @@ class TakuAgentModule : Module() {
       if (backdrop?.activity?.isDestroyed == true) releaseBackdrop(backdrop)
     } }
     OnDestroy {
-      // The JS runtime this module served is gone (reload or teardown): no quiesce participant until
-      // the next runtime's hotCut.ts subscribes again.
-      HotBundleRuntime.quiesceEmitter = null
+      // The JS runtime this module served is gone (reload or teardown). Clear only our own emitter: the
+      // next runtime's module may already have subscribed during host.reload(), and wiping its emitter
+      // would leave every later cut refused with no-js-participant.
+      HotBundleRuntime.releaseQuiesceEmitter(myQuiesceEmitter)
+      myQuiesceEmitter = null
       handoffCalls.shutdown()
       SecretFields.onSubmit = null
       composerPicker.close()

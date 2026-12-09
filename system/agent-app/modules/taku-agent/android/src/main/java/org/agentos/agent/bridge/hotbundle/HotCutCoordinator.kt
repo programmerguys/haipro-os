@@ -93,7 +93,10 @@ class HotCutCoordinator(
     }
     try { snapshot?.flush() } catch (e: Exception) { log("snapshot flush failed: ${e.message}") }
     val cut = surfaces.beginCut()
-    val plan = manager.resolveForLaunch(promotePending = true)
+    val plan = try { manager.resolveForLaunch(promotePending = true) } catch (e: Exception) {
+      surfaces.abortCut(cut) // nothing was promoted or reloaded: the surfaces are still current
+      throw e
+    }
     if (plan.slot != pending || !plan.trial) {
       // The pending build did not verify any more (dropped, not quarantined); nothing was reloaded.
       surfaces.abortCut(cut)
@@ -106,7 +109,14 @@ class HotCutCoordinator(
     timeline = t
     inFlight = cut
     t.mark(HotCutTimeline.RELOAD, clock())
-    reload(plan)
+    try {
+      reload(plan)
+    } catch (e: Exception) {
+      // The TRIAL is on disk; the watchdog / next launch settles it. Here only the cut's bookkeeping
+      // is dropped so no stale timeline or surface plan outlives a reload that never started.
+      onRolledBack()
+      throw e
+    }
     log("hot-cut started build=$buildId barrier=$gate remount=${cut.remount.size} dirty=${cut.dirty.size}")
     return Outcome.Started(plan, gate, cut)
   }
@@ -127,9 +137,14 @@ class HotCutCoordinator(
     log(t.logLine())
   }
 
-  /** The new build was rolled back (watchdog, crash): the surfaces marked for it are recreated on wake. */
+  /**
+   * The new build was rolled back (watchdog, crash) or its reload failed: the surfaces marked for it are
+   * recreated on wake, and its timeline is dropped so status never reports a cut that did not land (a
+   * late `onCommitReady` / `onFirstFrame` from the fallback finds no timeline and does nothing).
+   */
   fun onRolledBack() {
     inFlight?.let(surfaces::abortCut)
     inFlight = null
+    timeline = null
   }
 }

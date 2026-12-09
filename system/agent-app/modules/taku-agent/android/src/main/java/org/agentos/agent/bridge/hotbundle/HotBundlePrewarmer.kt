@@ -1,8 +1,7 @@
 package org.agentos.agent.bridge.hotbundle
 
 import java.io.File
-import java.io.RandomAccessFile
-import java.nio.channels.FileChannel
+import java.io.FileInputStream
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicReference
 
@@ -17,18 +16,31 @@ fun interface PageCacheWarmer {
 }
 
 /**
- * `FileChannel.map(READ_ONLY)` + `MappedByteBuffer.load()`: libcore's `load()` issues
- * `madvise(MADV_WILLNEED)` on the mapping and then touches one byte per page, so the pages are resident
- * when it returns. The mapping is dropped afterwards; the page cache keeps the pages (they are clean
- * file pages, reclaimable under pressure). Deliberately not used: `mlock` (red line 7 — pins memory the
- * system cannot reclaim) and `memfd_create` (red line 4 — an anonymous copy that fs-verity cannot seal
- * and Hermes would not share with the file's page cache).
+ * Sequential `read(2)` of the whole file through one reused 64 KiB buffer: every page passes through the
+ * kernel page cache (and readahead pulls the next ones in), so the pages are resident when it returns,
+ * and nothing of the file stays in the Java heap.
+ *
+ * Deliberately not `FileChannel.map` + `MappedByteBuffer.load()`: touching a mapped page whose read
+ * fails (EIO on a bad block, a file truncated after mapping) raises `SIGBUS`, which no Java `catch`
+ * sees — the process dies instead of the warm being skipped — and the unmapped `MappedByteBuffer`
+ * keeps its VMA until a GC finalises it. Here the same faults are an `IOException`, which
+ * [HotBundlePrewarmer] treats as an optimisation miss. Also not used: `mlock` (red line 7 — pins
+ * memory the system cannot reclaim) and `memfd_create` (red line 4 — an anonymous copy that fs-verity
+ * cannot seal and Hermes would not share with the file's page cache).
  */
-object MappedPageCacheWarmer : PageCacheWarmer {
-  override fun warm(file: File): Long = RandomAccessFile(file, "r").use { raf ->
-    val length = raf.length()
-    if (length > 0) raf.channel.map(FileChannel.MapMode.READ_ONLY, 0, length).load()
-    length
+object SequentialReadPageCacheWarmer : PageCacheWarmer {
+  private const val BUFFER_BYTES = 64 * 1024
+  private val buffer = ThreadLocal.withInitial { ByteArray(BUFFER_BYTES) }
+
+  override fun warm(file: File): Long = FileInputStream(file).use { input ->
+    val chunk = buffer.get()
+    var total = 0L
+    while (true) {
+      val n = input.read(chunk)
+      if (n < 0) break
+      total += n
+    }
+    total
   }
 }
 
@@ -43,7 +55,7 @@ object MappedPageCacheWarmer : PageCacheWarmer {
 class HotBundlePrewarmer(
   private val manager: HotBundleSlotManager,
   private val executor: Executor,
-  private val warmer: PageCacheWarmer = MappedPageCacheWarmer,
+  private val warmer: PageCacheWarmer = SequentialReadPageCacheWarmer,
   private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
   private val log: (String) -> Unit = {},
 ) {

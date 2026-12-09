@@ -200,9 +200,9 @@ class HotBundleSplitStageTest {
     assertEquals(0, report.warmedFiles)
   }
 
-  @Test fun mappedWarmerReadsTheWholeFile() {
-    val file = tmp.newFile().apply { writeBytes(ByteArray(3 * 4096 + 7) { it.toByte() }) }
-    assertEquals(file.length(), MappedPageCacheWarmer.warm(file))
-    assertEquals(0L, MappedPageCacheWarmer.warm(tmp.newFile()))
+  @Test fun sequentialWarmerReadsTheWholeFile() {
+    val file = tmp.newFile().apply { writeBytes(ByteArray(3 * 65536 + 7) { it.toByte() }) }
+    assertEquals(file.length(), SequentialReadPageCacheWarmer.warm(file))
+    assertEquals(0L, SequentialReadPageCacheWarmer.warm(tmp.newFile()))
   }
 }

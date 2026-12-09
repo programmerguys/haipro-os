@@ -11,7 +11,9 @@ import pathlib
 import random
 import sys
 import tempfile
+import time
 import unittest
+import zlib
 
 OTA = pathlib.Path(__file__).resolve().parents[1] / "ota"
 sys.path.insert(0, str(OTA))
@@ -87,6 +89,57 @@ class HpdiffTest(unittest.TestCase):
         info = hpdiff.header(patch)
         self.assertEqual((info["oldSize"], info["newSize"]), (len(old), len(new)))
         self.assertEqual(info["newSha256"], hashlib.sha256(new).hexdigest())
+
+    @staticmethod
+    def raw_patch(old, new, ctrl, diff=b"", extra=b"", old_size=None, tail=(b"", b"", b"")):
+        """An HPD1 patch from hand-written (uncompressed) streams, optionally with junk after a trailer."""
+        streams = [zlib.compress(bytes(s), 9) + t for s, t in zip((ctrl, diff, extra), tail)]
+        head = hpdiff.HEADER.pack(hpdiff.MAGIC, len(old) if old_size is None else old_size, len(new),
+                                  hashlib.sha256(old).digest(), hashlib.sha256(new).digest(), *(len(s) for s in streams))
+        return head + b"".join(streams)
+
+    @staticmethod
+    def varints(*values):
+        out = bytearray()
+        for value in values:
+            hpdiff._varint(value, out)
+        return bytes(out)
+
+    def test_zero_progress_triples_are_refused_fast(self):
+        old, new = b"a" * 64, b"b" * 8
+        # One leading zero-progress triple (a seek to the first match) is what the differ itself emits.
+        ok = self.raw_patch(old, new, self.varints(0, 0, hpdiff._zigzag(10)) + self.varints(0, 8, 0), extra=new)
+        self.assertEqual(hpdiff.apply(old, ok), new)
+        # A second one is a work-amplification bomb: 4 bytes of output budget, millions of no-op triples.
+        bomb_ctrl = self.varints(0, 0, 0) * 3 + self.varints(0, 8, 0)
+        with self.assertRaises(hpdiff.PatchError) as raised:
+            hpdiff.apply(old, self.raw_patch(old, new, bomb_ctrl, extra=new))
+        self.assertIn("zero-progress", str(raised.exception))
+        # And the ctrl cap (4 * new + 64) stops a long stream of them before it is even parsed.
+        started = time.monotonic()
+        with self.assertRaises(hpdiff.PatchError) as raised:
+            hpdiff.apply(old, self.raw_patch(old, new, self.varints(0, 0, 0) * 2_000_000, extra=new))
+        self.assertIn("ctrl stream size", str(raised.exception))
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual(hpdiff.ctrl_cap(10), 104)
+        self.assertEqual(hpdiff.ctrl_cap(hpdiff.MAX_BUNDLE_BYTES), hpdiff.MAX_CTRL_BYTES)
+
+    def test_bytes_after_a_zlib_trailer_and_oversized_bases_are_refused(self):
+        old = bytecode_like(5_000, 4)
+        new = old[:100] + b"edit" + old[100:]
+        ctrl = self.varints(100, 4, 0, len(old) - 100, 0, 0)
+        diff = bytes(len(old))
+        good = self.raw_patch(old, new, ctrl, diff, b"edit")
+        self.assertEqual(hpdiff.apply(old, good), new)
+        for which in range(3):
+            tail = [b"", b"", b""]
+            tail[which] = b"\x00junk"
+            with self.subTest(stream=which), self.assertRaises(hpdiff.PatchError) as raised:
+                hpdiff.apply(old, self.raw_patch(old, new, ctrl, diff, b"edit", tail=tuple(tail)))
+            self.assertEqual(raised.exception.code, "PATCH_CORRUPT")
+        with self.assertRaises(hpdiff.PatchError) as raised:
+            hpdiff.header(self.raw_patch(old, new, ctrl, diff, b"edit", old_size=hpdiff.MAX_BUNDLE_BYTES + 1))
+        self.assertIn("sizes", str(raised.exception))
 
 
 @unittest.skipUnless(otalib.openssl_binary(), "openssl with Ed25519 not available")

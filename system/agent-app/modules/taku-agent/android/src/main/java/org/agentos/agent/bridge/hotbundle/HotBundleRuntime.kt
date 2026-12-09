@@ -18,6 +18,7 @@ import java.lang.ref.WeakReference
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONObject
 
 /**
@@ -51,9 +52,25 @@ object HotBundleRuntime {
   val surfaces = SurfaceLazyInvalidationRegistry()
   /** Set by the surface owner (Taku Home's card pool) to detach off-screen surfaces before a cut. */
   @Volatile var surfaceController: SurfaceController? = null
-  /** Set by TakuAgentModule: posts `onHotCutQuiesce` to JS; null while no JS participant listens. */
-  @Volatile var quiesceEmitter: ((Long) -> Unit)? = null
-  private val barrier = HotCutAnimationBarrier({ token -> quiesceEmitter?.let { it(token); true } ?: false })
+  /** Posts `onHotCutQuiesce {token, deadline}` to the JS runtime that owns this emitter. */
+  fun interface QuiesceEmitter {
+    fun emit(token: Long, deadlineMs: Long)
+  }
+
+  /**
+   * The current JS participant (set by the TakuAgentModule of the live runtime); null while none
+   * listens. Owned by identity: during `host.reload()` the new runtime's module can subscribe before
+   * the old module's `OnDestroy` runs, so a module only ever clears *its own* emitter
+   * ([releaseQuiesceEmitter]), never a newer one.
+   */
+  val quiesceEmitter = AtomicReference<QuiesceEmitter?>(null)
+  private val barrier = HotCutAnimationBarrier({ token, deadline -> quiesceEmitter.get()?.let { it.emit(token, deadline); true } ?: false })
+
+  /** The JS runtime behind [emitter] subscribed: it is now the barrier's participant. */
+  fun listenQuiesce(emitter: QuiesceEmitter) = quiesceEmitter.set(emitter)
+
+  /** The runtime behind [emitter] is gone; clears the slot only if nobody newer took it meanwhile. */
+  fun releaseQuiesceEmitter(emitter: QuiesceEmitter?): Boolean = emitter != null && quiesceEmitter.compareAndSet(emitter, null)
   private var watchdog: HotBundleWatchdog? = null
   private var reactHost: WeakReference<ReactHost>? = null
   private val main by lazy { Handler(Looper.getMainLooper()) }
@@ -225,6 +242,7 @@ object HotBundleRuntime {
   fun requestHotCut(): String {
     val cut = coordinator ?: return JSONObject().put("result", "off").toString()
     io.execute {
+      // hotCut() aborts its own surface cut on a throw; the runtime only records the outcome.
       val outcome = try { cut.hotCut() } catch (e: Exception) { HotCutCoordinator.Outcome.Skipped("error: ${e.message}") }
       Log.i(TAG, "hot-cut outcome: $outcome")
     }
@@ -278,6 +296,9 @@ object HotBundleRuntime {
       commitGate.reset()
     }
     watchdog?.disarm()
+    // A hot cut whose reload faulted never reaches its first frame: drop its timeline and surface cut
+    // (surfaces woken meanwhile ran on the failed bundle and are recreated on their next wake).
+    coordinator?.onRolledBack()
     return true
   }
 
@@ -304,9 +325,12 @@ object HotBundleRuntime {
     watchdog?.disarm()
     coordinator?.onRolledBack()
     // Same single ReactHost, reloaded: its delegate asks bundleFile() again and gets the fallback.
-    plan = current.resolveForLaunch(promotePending = false)
+    // Nothing is delivered until the reload's loader reports it: a commit for the rolled-back build
+    // arriving meanwhile must not settle the fallback.
     delivered = null
+    plan = current.resolveForLaunch(promotePending = false)
     commitGate.reset()
+    maybeArm()
     reloadGuard.reload("hot-bundle rollback: ${event.reason}")
   }
 
