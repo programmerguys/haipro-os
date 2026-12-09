@@ -4,6 +4,7 @@ import {SafeAreaProvider} from 'react-native-safe-area-context';
 import {StatusBar} from 'expo-status-bar';
 import {onOpenConversation} from '../native/agent';
 import {startChatAppearance} from '../native/chatAppearance';
+import {useHotBundleFirstFrame} from '../native/hotBundle';
 
 // The chat background setting, loaded before the chat first renders and followed from then on.
 startChatAppearance();
@@ -11,6 +12,7 @@ startChatAppearance();
 export default function AgentLayout() {
   const pathname = usePathname();
   const router = useRouter();
+  useHotBundleFirstFrame();
   useEffect(() => {
     const subscription = onOpenConversation(() => {
       if (pathname === '/') return;

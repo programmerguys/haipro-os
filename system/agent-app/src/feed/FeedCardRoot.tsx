@@ -6,6 +6,7 @@ import {validateFeedSpec} from './feedCatalog';
 import {FeedActionError, FeedBackdrop, feedRegistry} from './feedRegistry';
 import {FeedStatus, FeedText} from './feedVisual';
 import {dispatchAction, getCard, onCardChanged, reportCardHeight, type DispatchResult} from './native';
+import {useHotBundleFirstFrame} from '../native/hotBundle';
 
 export type FeedCard = {
   schema: 'taku.feed-card/1'; id: string; summary: string;
@@ -80,6 +81,7 @@ export function FeedCardView({card, onDispatch, onHeight}: {
 /** Registered with AppRegistry as `TakuFeedCard`; initial props `{cardId}`. */
 export default function FeedCardRoot({cardId}: {cardId: string}) {
   const [version, setVersion] = useState(0);
+  useHotBundleFirstFrame();
   // version is the change signal from onCardChanged; the card itself is read from native.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const card = useMemo(() => parseFeedCard(getCard(cardId)), [cardId, version]);

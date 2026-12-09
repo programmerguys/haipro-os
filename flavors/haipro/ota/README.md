@@ -15,6 +15,7 @@
 | [`ota-serve.py`](ota-serve.py) | 只读 HTTP 分发：只提供 `GET /manifest.json` 与清单里列出的文件；默认只绑定 `127.0.0.1`；`--announce-url` 启动后顺带推送一次 |
 | [`ota-push.py`](ota-push.py) | 向已配对手机推送签名 `ota.apply` 指令（桥接队列或 `--adb`），`--wait` 等待手机回报 |
 | [`otalib.py`](otalib.py) | 共享的清单格式、签名/验签、产物校验 |
+| [`hot-bundle-publish.py`](hot-bundle-publish.py) | Taku Agent 热 JS 包签名（`haipro.hot-bundle/1`，同一 Ed25519 密钥格式）、`trust` 输出只读信任锚、`drill-commands` 打印毒包演练 adb 命令；手机端是 A/B 双槽安全带，见 [执行契约](../../../docs/HOT_RELOAD_EXECUTION_CONTRACT.md) |
 | [`../bridge/haipro-node-bridge.py`](../bridge/haipro-node-bridge.py) | 新增 `ota.report` 任务：把手机回报写成 `<state-dir>/ota-reports/<requestId>.json`（`0600`） |
 | `system/assistant/broker/.../OtaUpdateManager.java` | 手机端统一执行器（`ota/config`、`ota/check`、`ota/apply`、`ota/status`） |
 | `.../OtaSelfTest.java`、`.../OtaNativeHealth.java` | 换包前的独立进程自检；换包后经原生 socket 的端到端自检 |

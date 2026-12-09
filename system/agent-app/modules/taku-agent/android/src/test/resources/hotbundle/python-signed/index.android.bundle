@@ -1,0 +1,2 @@
+/* hot-bundle fixture */
+globalThis.__hotBundleFixture = 1;
