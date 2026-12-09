@@ -57,6 +57,11 @@ type Hub struct {
 
 	mu      sync.Mutex
 	tunnels map[string]*tunnel
+
+	// Test-only seams (nil in production) that pause at the two interleavings
+	// the tunnel-epoch races depend on.
+	beforeRegister func(machineID string, epoch uint64)
+	afterPick      func(machineID string)
 }
 
 type tunnel struct {
@@ -196,8 +201,20 @@ func (h *Hub) ServeTunnel(w http.ResponseWriter, r *http.Request) {
 	for _, name := range targets {
 		t.targets[name] = true
 	}
+	if h.beforeRegister != nil {
+		h.beforeRegister(machineID, epoch)
+	}
 	h.mu.Lock()
 	old := h.tunnels[machineID]
+	// Re-check under the lock that installs the tunnel: the check before the
+	// welcome can race a concurrent handshake of the same machine, and an
+	// older epoch must never displace (and then kill) a newer live tunnel.
+	if epoch > 0 && old != nil && !old.session.IsClosed() && old.epoch >= epoch {
+		h.mu.Unlock()
+		_ = session.Close()
+		h.logf("relay: machine %s tunnel epoch %d lost the race to live epoch %d; closed", machineID, epoch, old.epoch)
+		return
+	}
 	h.tunnels[machineID] = t
 	h.mu.Unlock()
 	if old != nil {
@@ -296,16 +313,28 @@ var ErrOffline = protocol.Errorf(http.StatusServiceUnavailable, protocol.CodeMac
 // Forward relays one request to a machine's target. The caller must close
 // the returned body. Body bytes must already be bounded by the caller.
 func (h *Hub) Forward(ctx context.Context, machineID string, req protocol.StreamRequest, body []byte) (*protocol.StreamResponse, io.ReadCloser, error) {
+	// Count the stream under the same lock that picks the tunnel, so a drain
+	// started by a concurrent epoch switch cannot see it idle and close it.
 	h.mu.Lock()
 	t := h.tunnels[machineID]
+	if t != nil {
+		t.begin()
+	}
 	h.mu.Unlock()
-	if t == nil || t.session.IsClosed() {
+	if h.afterPick != nil {
+		h.afterPick(machineID)
+	}
+	if t == nil {
+		return nil, nil, ErrOffline
+	}
+	if t.session.IsClosed() {
+		t.end()
 		return nil, nil, ErrOffline
 	}
 	if !t.targets[req.Target] {
+		t.end()
 		return nil, nil, protocol.Errorf(http.StatusNotFound, protocol.CodeTargetNotFound, "machine does not serve target %q", req.Target)
 	}
-	t.begin()
 	stream, err := t.session.OpenStream()
 	if err != nil {
 		t.end()

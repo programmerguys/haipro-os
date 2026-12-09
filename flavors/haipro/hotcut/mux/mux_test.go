@@ -390,3 +390,49 @@ func TestAdminSocket(t *testing.T) {
 		t.Fatal("unknown slot accepted")
 	}
 }
+
+// A worker that floods a connection the moment it opens overflows the client
+// buffer on the worker-reader goroutine (deliver -> onSlow); WS and SSE clients
+// that do not read are dropped and nobody else stalls. The ordering guarantee
+// itself (onSlow set before publish) is pinned by TestOpenPublishesClientWithOnSlow.
+func TestSlowClientFloodedAtOpenIsDroppedWithoutRace(t *testing.T) {
+	r := newRig(t, mux.Config{ClientBuffer: 1})
+	var w *worker.Worker
+	opts := worker.Options{ControlPath: r.ctl, Slot: "a", Build: "flood"}
+	opts.OnOpen = func(conn uint64, meta []byte, replay bool) {
+		for i := 0; i < 256; i++ {
+			_ = w.SendTo(conn, []byte(strings.Repeat("x", 32<<10)), false)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var err error
+	w, err = worker.Start(ctx, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = w.Serve() }()
+	r.workers["a"] = w
+	r.waitAttached("a")
+	if _, err := r.m.Cutover("a", 0); err != nil {
+		t.Fatal(err)
+	}
+	for round := 0; round < 5; round++ {
+		// WS and SSE both register their onSlow through open().
+		c := r.dialWS()
+		req, _ := http.NewRequest("GET", r.srv.URL+"/events", nil)
+		req.Header.Set("Accept", "text/event-stream")
+		resp, err := http.DefaultClient.Do(req)
+		if err == nil {
+			defer resp.Body.Close()
+		}
+		_ = c
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for r.m.Snapshot().Conns > 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := r.m.Snapshot().Conns; n != 0 {
+		t.Fatalf("flooded clients that do not read must be dropped, %d left", n)
+	}
+}

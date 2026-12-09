@@ -22,7 +22,7 @@ type client struct {
 	out    chan outMsg
 	gone   chan struct{}
 	once   sync.Once
-	onSlow func()
+	onSlow func() // set before the client is published in m.conns; never written after
 }
 
 type outMsg struct {
@@ -48,9 +48,11 @@ func (c *client) deliver(payload []byte, end bool) {
 
 func (c *client) close() { c.once.Do(func() { close(c.gone) }) }
 
-func (m *Mux) open(kind, path string) (*client, error) {
+// open registers a client. onSlow is fixed before the client becomes visible
+// to the worker reader (c.deliver), so the two never race on it.
+func (m *Mux) open(kind, path string, onSlow func()) (*client, error) {
 	meta, _ := json.Marshal(wire.ConnMeta{Kind: kind, Path: path})
-	c := &client{id: m.nextConn.Add(1), meta: meta, out: make(chan outMsg, m.cfg.ClientBuffer), gone: make(chan struct{})}
+	c := &client{id: m.nextConn.Add(1), meta: meta, out: make(chan outMsg, m.cfg.ClientBuffer), gone: make(chan struct{}), onSlow: onSlow}
 	m.connMu.Lock()
 	m.conns[c.id] = c
 	m.connMu.Unlock()
@@ -93,14 +95,13 @@ func (m *Mux) serveWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	conn.SetReadLimit(1 << 20)
-	c, err := m.open("ws", r.URL.Path)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c, err := m.open("ws", r.URL.Path, cancel)
 	if err != nil {
 		_ = conn.Close(websocket.StatusTryAgainLater, "MUX_QUEUE_FULL")
 		return
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	c.onSlow = func() { cancel() }
 	go func() {
 		defer cancel()
 		for {
@@ -149,15 +150,14 @@ func (m *Mux) serveSSE(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
 		return
 	}
-	c, err := m.open("sse", r.URL.Path)
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	c, err := m.open("sse", r.URL.Path, cancel)
 	if err != nil {
 		http.Error(w, "MUX_QUEUE_FULL", http.StatusServiceUnavailable)
 		return
 	}
 	defer m.forget(c)
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
-	c.onSlow = func() { cancel() }
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
@@ -191,7 +191,7 @@ func (m *Mux) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	c, err := m.open("http", r.URL.Path)
+	c, err := m.open("http", r.URL.Path, nil)
 	if err != nil {
 		http.Error(w, "MUX_QUEUE_FULL", http.StatusServiceUnavailable)
 		return

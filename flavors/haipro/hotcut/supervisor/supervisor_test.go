@@ -427,3 +427,35 @@ func TestTrustFileValidation(t *testing.T) {
 }
 
 func syscallAlive(pid int) error { return syscall.Kill(pid, 0) }
+
+// QA P1: a new worker that is unhealthy AND will not quiesce. The first
+// rollback cutover times out (the mux keeps it active rather than allow two
+// writers); the supervisor must kill it and then really activate the old
+// worker, or traffic is black-holed forever.
+func TestHungNewWorkerRollbackRestoresTraffic(t *testing.T) {
+	e := newEnv(t)
+	e.install("a", "build-1", 1, "")
+	if _, err := e.sup.Boot(); err != nil {
+		t.Fatal(err)
+	}
+	s := e.stream()
+	time.Sleep(20 * time.Millisecond)
+	e.install("b", "build-hung", 2, "no-probe,slow-quiesce")
+	started := time.Now()
+	rep, err := e.sup.Deploy("b")
+	if err == nil || !rep.RolledBack || rep.RollbackError != "" {
+		t.Fatalf("want a completed rollback, got %v %+v", err, rep)
+	}
+	if ms := e.m.Snapshot(); ms.Active != "a" || ms.Paused {
+		t.Fatalf("the old worker must be active again: %+v", ms)
+	}
+	if pids := e.sup.PIDs(); pids["b"] != 0 || pids["a"] == 0 {
+		t.Fatalf("hung worker must be stopped: %v", pids)
+	}
+	if q := e.sup.Snapshot().Quarantine; len(q) != 1 || q[0] != "build-hung" {
+		t.Fatalf("quarantine %v", q)
+	}
+	time.Sleep(20 * time.Millisecond)
+	bySlot := s.finish(t) // every message answered (frames held by the hung worker are replayed), no disconnect
+	t.Logf("rolled back after %s (rollback %d µs); answers %v", time.Since(started).Round(time.Millisecond), rep.RollbackMicros, bySlot)
+}

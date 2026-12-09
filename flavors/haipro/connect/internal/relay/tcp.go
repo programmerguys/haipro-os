@@ -19,13 +19,24 @@ import (
 // in both directions and release must be called once it is done; a refusal
 // by the gate comes back as its protocol error.
 func (h *Hub) DialTCP(ctx context.Context, machineID string, req protocol.StreamRequest) (*yamux.Stream, func(), error) {
+	// Counted under the lock that picks the tunnel (see Forward).
 	h.mu.Lock()
 	t := h.tunnels[machineID]
+	if t != nil {
+		t.begin()
+	}
 	h.mu.Unlock()
-	if t == nil || t.session.IsClosed() {
+	if t == nil {
+		return nil, nil, ErrOffline
+	}
+	var once sync.Once
+	release := func() { once.Do(func() { t.end() }) }
+	if t.session.IsClosed() {
+		release()
 		return nil, nil, ErrOffline
 	}
 	if !t.targets[req.Target] {
+		release()
 		return nil, nil, protocol.Errorf(http.StatusNotFound, protocol.CodeTargetNotFound, "machine does not serve target %q", req.Target)
 	}
 	max := h.MaxTCPPerMachine
@@ -34,11 +45,12 @@ func (h *Hub) DialTCP(ctx context.Context, machineID string, req protocol.Stream
 	}
 	if t.tcpOpen.Add(1) > int64(max) {
 		t.tcpOpen.Add(-1)
+		release()
 		return nil, nil, protocol.Errorf(http.StatusTooManyRequests, protocol.CodeRateLimited, "too many open TCP streams to this machine")
 	}
-	t.begin()
-	var once sync.Once
-	release := func() { once.Do(func() { t.tcpOpen.Add(-1); t.end() }) }
+	endInflight := release
+	var openOnce sync.Once
+	release = func() { openOnce.Do(func() { t.tcpOpen.Add(-1); endInflight() }) }
 	stream, err := t.session.OpenStream()
 	if err != nil {
 		release()

@@ -72,15 +72,17 @@ type State struct {
 
 // Report describes one deploy or boot.
 type Report struct {
-	Slot           string            `json:"slot"`
-	BuildID        string            `json:"buildId,omitempty"`
-	OK             bool              `json:"ok"`
-	Code           string            `json:"code,omitempty"`
-	ReadyMicros    int64             `json:"readyMicros,omitempty"`
-	Cutover        mux.CutoverResult `json:"cutover"`
-	HealthyMicros  int64             `json:"healthyMicros,omitempty"`
-	RolledBack     bool              `json:"rolledBack,omitempty"`
-	RollbackMicros int64             `json:"rollbackMicros,omitempty"`
+	Slot          string            `json:"slot"`
+	BuildID       string            `json:"buildId,omitempty"`
+	OK            bool              `json:"ok"`
+	Code          string            `json:"code,omitempty"`
+	ReadyMicros   int64             `json:"readyMicros,omitempty"`
+	Cutover       mux.CutoverResult `json:"cutover"`
+	HealthyMicros int64             `json:"healthyMicros,omitempty"`
+	// RolledBack is true only when the old worker is active again.
+	RolledBack     bool   `json:"rolledBack,omitempty"`
+	RollbackMicros int64  `json:"rollbackMicros,omitempty"`
+	RollbackError  string `json:"rollbackError,omitempty"`
 }
 
 type proc struct {
@@ -360,10 +362,21 @@ func (s *Supervisor) activate(slot string, boot bool) (Report, error) {
 	}
 	if err != nil {
 		rbStart := time.Now()
-		rep.RolledBack = true
 		if old != nil {
-			if _, rbErr := s.cfg.Mux.Cutover(oldSlot, old.pid()); rbErr != nil {
-				s.logf("supervisor: rollback cutover to %s failed: %v", oldSlot, rbErr)
+			_, rbErr := s.cfg.Mux.Cutover(oldSlot, old.pid())
+			if rbErr != nil {
+				// The new worker would not quiesce (hung): the mux kept it active to
+				// avoid two writers. Kill it, so the mux sees it gone, then activate
+				// the old worker for real; otherwise traffic would wait forever.
+				s.logf("supervisor: rollback cutover to %s failed (%v); killing the new worker and retrying", oldSlot, rbErr)
+				s.stop(p, 0)
+				rbErr = s.cutoverUntil(oldSlot, old.pid(), 3*time.Second)
+			}
+			if rbErr == nil {
+				rep.RolledBack = true
+			} else {
+				rep.RollbackError = codeOf(rbErr)
+				s.logf("supervisor: rollback to %s failed: %v", oldSlot, rbErr)
 			}
 		}
 		s.stop(p, 0)
@@ -397,6 +410,19 @@ func (s *Supervisor) activate(slot string, boot bool) (Report, error) {
 	}
 	s.logf("supervisor: %s slot %s build %s committed (ready %d µs, window %d µs)", kind, slot, man.BuildID, rep.ReadyMicros, cut.WindowMicros)
 	return rep, nil
+}
+
+// cutoverUntil retries a cutover while the mux is still noticing a killed
+// worker; it gives up at once if the target itself is gone.
+func (s *Supervisor) cutoverUntil(slot string, pid int, within time.Duration) error {
+	deadline := time.Now().Add(within)
+	for {
+		_, err := s.cfg.Mux.Cutover(slot, pid)
+		if err == nil || codeOf(err) == "MUX_SLOT_NOT_ATTACHED" || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 func codeOf(err error) string {
