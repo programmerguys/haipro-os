@@ -76,18 +76,23 @@ class ClassifyAndSingleTrackTest(unittest.TestCase):
         self.assertIn("adb_push_hot_bundle", by_step)
         self.assertIn("PIXEL9USB", by_step["adb_push_hot_bundle"]["cmd"])
 
-    def test_l2_hbc_with_prev_build_dir_passes_base_and_app_alt(self):
+    def test_l2_hbc_with_prev_build_dir_and_prev_signed_dir_split_paths(self):
         changes = haipro_hot.parse_git_name_status("M\tsystem/agent-app/src/App.tsx\n")
         plan = haipro_hot.plan_hot_ship(
             changes,
             build_id="b-102",
             rollback_index=8,
-            prev_build_dir="out/prev-split",
+            prev_build_dir="out/prev-build",
+            prev_signed_dir="out/prev-signed",
         )
         by_step = {c["step"]: c for c in plan["commands"]}
-        self.assertIn("--base", by_step["build_split_hbc"]["cmd"])
-        self.assertIn("--base-dir", by_step["sign_split_hbc"]["cmd"])
-        self.assertIn("--app-alt", by_step["sign_split_hbc"]["cmd"])
+        build_cmd = by_step["build_split_hbc"]["cmd"]
+        sign_cmd = by_step["sign_split_hbc"]["cmd"]
+        self.assertTrue(build_cmd[build_cmd.index("--base") + 1].endswith("out/prev-build"))
+        self.assertTrue(sign_cmd[sign_cmd.index("--base-dir") + 1].endswith("out/prev-signed"))
+        self.assertIn("--app-alt", sign_cmd)
+        # P2: default signing key expands ~
+        self.assertFalse(sign_cmd[sign_cmd.index("--signing-key") + 1].startswith("~"))
 
     def test_bg_rcu_rules_validates_and_pushes_atomically_without_ota_publish(self):
         changes = haipro_hot.parse_git_name_status(
@@ -105,7 +110,37 @@ class ClassifyAndSingleTrackTest(unittest.TestCase):
         self.assertTrue(any(".default.json.tmp" in c for c in cmds))
         self.assertTrue(any(f"mv {haipro_hot.RCU_BUNDLES_DIR}/.default.json.tmp" in c for c in cmds))
 
-    def test_bg_daemon_hotcut_go_uses_go_build_and_supervisor_not_ota_publish(self):
+    def test_bg_rcu_rules_deleted_file_skips_json_validation_and_removes_on_device(self):
+        changes = haipro_hot.parse_git_name_status("D\tbundles/routing/obsolete.json\n")
+        plan = haipro_hot.plan_hot_ship(changes, device="PIXEL9USB")
+        self.assertEqual(plan["execution_tracks"], [haipro_hot.TRACK_BG_RCU])
+        steps = [c["step"] for c in plan["commands"]]
+        self.assertNotIn("validate_rcu_bundles", steps)
+        cmds = [" ".join(c["cmd"]) for c in plan["commands"]]
+        self.assertTrue(any(f"rm -f {haipro_hot.RCU_BUNDLES_DIR}/obsolete.json" in c for c in cmds))
+
+    def test_bg_daemon_hotcut_worker_cross_compiles_signs_pushes_and_deploys_slot(self):
+        changes = haipro_hot.parse_git_name_status("M\tflavors/haipro/hotcut/worker/worker.go\n")
+        plan = haipro_hot.plan_hot_ship(changes, device="PIXEL9USB", build_id="w-9", rollback_index=9)
+        self.assertEqual(plan["decision"], "route_bg_daemon_hotcut")
+        by_step = {c["step"]: c for c in plan["commands"]}
+        self.assertEqual(
+            by_step["build_hotcut_worker_arm64"]["env"],
+            {"GOOS": "linux", "GOARCH": "arm64", "CGO_ENABLED": "0"},
+        )
+        self.assertIn("sign", by_step["sign_hotcut_worker_slot"]["cmd"])
+        self.assertFalse(
+            by_step["sign_hotcut_worker_slot"]["cmd"][
+                by_step["sign_hotcut_worker_slot"]["cmd"].index("-key") + 1
+            ].startswith("~")
+        )
+        self.assertIn("/data/haipro/slots/b/", by_step["push_hotcut_worker_slot"]["cmd"])
+        self.assertEqual(
+            by_step["supervisor_deploy_slot"]["cmd"],
+            ["adb", "-s", "PIXEL9USB", "shell", "haipro-supervisor", "deploy", "-slot", "b"],
+        )
+
+    def test_bg_daemon_hotcut_resident_and_connect_do_not_fake_slot_deploy(self):
         changes = haipro_hot.parse_git_name_status(
             "M\tflavors/haipro/hotcut/mux/mux.go\n"
             "M\tflavors/haipro/connect/cmd/haipro-connect/main.go\n"
@@ -113,12 +148,17 @@ class ClassifyAndSingleTrackTest(unittest.TestCase):
         plan = haipro_hot.plan_hot_ship(changes, device="PIXEL9USB")
         self.assertEqual(plan["decision"], "route_bg_daemon_hotcut")
         self.assertEqual(plan["execution_tracks"], [haipro_hot.TRACK_BG_DAEMON])
-        self.assertEqual(plan["estimated_ms"]["label"], "30-50ms")
+        by_step = {c["step"]: c for c in plan["commands"]}
         cmds = [" ".join(c["cmd"]) for c in plan["commands"]]
         self.assertFalse(any("ota-publish.py" in c for c in cmds))
-        self.assertTrue(any("go build" in c and "./cmd/haipro-supervisor" in c for c in cmds))
-        self.assertTrue(any("go build" in c and "./cmd/haipro-connect" in c for c in cmds))
-        self.assertTrue(any("haipro-supervisor deploy -slot b" in c for c in cmds))
+        # P1-A: resident broker-mux / supervisor & connect MUST NOT pretend `deploy -slot b` hot-swaps them
+        self.assertFalse(any("haipro-supervisor deploy" in c for c in cmds))
+        self.assertEqual(
+            by_step["build_hotcut_resident_arm64"]["env"],
+            {"GOOS": "linux", "GOARCH": "arm64", "CGO_ENABLED": "0"},
+        )
+        self.assertTrue(by_step["stage_hotcut_resident_restart"].get("advisory"))
+        self.assertTrue(by_step["reload_haipro_connect_mbb"].get("advisory"))
 
     def test_bg_daemon_broker_java_uses_ota_publish_broker(self):
         changes = haipro_hot.parse_git_name_status(
@@ -146,6 +186,23 @@ class ClassifyAndSingleTrackTest(unittest.TestCase):
         self.assertIn("--serial", cmd)
         self.assertIn("PIXEL9USB", cmd)
         self.assertIn("--backup-dir", cmd)
+
+    def test_priv_app_default_ota_route_builds_apk_before_ota_publish(self):
+        # P1-B: without --adb/--device, must build fresh APK before calling ota-publish.py
+        changes = haipro_hot.parse_git_name_status(
+            "M\tsystem/agent-app/modules/taku-agent/android/src/main/java/Bridge.kt\n"
+            "M\tsystem/assistant/src/main/java/Main.kt\n"
+        )
+        plan = haipro_hot.plan_hot_ship(changes)
+        steps = [c["step"] for c in plan["commands"]]
+        self.assertIn("build_priv_app_agent_apk", steps)
+        self.assertIn("build_priv_app_assistant_apk", steps)
+        self.assertLess(steps.index("build_priv_app_agent_apk"), steps.index("ota_publish_priv_app"))
+        self.assertLess(steps.index("build_priv_app_assistant_apk"), steps.index("ota_publish_priv_app"))
+        pub_cmd = next(c["cmd"] for c in plan["commands"] if c["step"] == "ota_publish_priv_app")
+        self.assertIn("--agent-apk", pub_cmd)
+        self.assertIn("--assistant-apk", pub_cmd)
+        self.assertFalse(pub_cmd[pub_cmd.index("--signing-key") + 1].startswith("~"))
 
     def test_high_risk_native_system_and_build_files_always_blocked(self):
         # P1 #5: every single one of these MUST hit TRACK_APEX_ROM (blocked=True)

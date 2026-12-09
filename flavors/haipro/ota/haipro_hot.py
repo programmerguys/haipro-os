@@ -4,7 +4,8 @@
 
 Subcommands:
     haipro ship --hot [--dry-run] [--base REF] [--json]
-                      [--signing-key KEY] [--out-dir DIR] [--prev-build-dir DIR]
+                      [--signing-key KEY] [--out-dir DIR]
+                      [--prev-build-dir DIR] [--prev-signed-dir DIR]
                       [--build-id ID] [--rollback-index N] [--device SERIAL] [--adb]
     haipro dev --hot  [--dry-run] [--device SERIAL] [--json]
                       [--port PORT] [--debounce-ms MS]
@@ -479,17 +480,21 @@ def _build_track_commands(
     signing_key: str,
     out_dir: str,
     prev_build_dir: Optional[str],
+    prev_signed_dir: Optional[str],
     build_id: str,
     rollback_index: int,
     device: Optional[str],
     use_adb: bool,
+    deleted_files: Optional[set] = None,
 ) -> List[Dict[str, Any]]:
     """Build concrete CLI commands for a given track, 100% aligned with real downstream script CLIs."""
     abs_out = _resolve_out_dir(repo_root, out_dir)
+    expanded_key = os.path.expanduser(signing_key)
     adb = _adb_prefix(device)
+    deleted = deleted_files or set()
 
     if track == TRACK_L1_GENUI:
-        json_files = [str((repo_root / f).resolve()) for f in files if f.endswith(".json")]
+        json_files = [str((repo_root / f).resolve()) for f in files if f.endswith(".json") and f not in deleted]
         cmds: List[Dict[str, Any]] = []
         if json_files:
             cmds.append(
@@ -539,7 +544,7 @@ def _build_track_commands(
             "flavors/haipro/ota/hot-bundle-publish.py",
             "sign-split",
             "--signing-key",
-            signing_key,
+            expanded_key,
             "--vendor",
             str(abs_split_build / "vendor.hbc"),
             "--app",
@@ -552,16 +557,21 @@ def _build_track_commands(
             str(abs_signed_dir),
         ]
         if prev_build_dir:
-            abs_prev = _resolve_out_dir(repo_root, prev_build_dir)
-            build_cmd.extend(["--base", str(abs_prev)])
-            sign_cmd.extend(["--base-dir", str(abs_prev), "--app-alt", str(abs_split_build / "app.base.hbc")])
+            abs_prev_build = _resolve_out_dir(repo_root, prev_build_dir)
+            build_cmd.extend(["--base", str(abs_prev_build)])
+            sign_cmd.extend(["--app-alt", str(abs_split_build / "app.base.hbc")])
+        effective_signed_base = prev_signed_dir or prev_build_dir
+        if effective_signed_base:
+            abs_prev_signed = _resolve_out_dir(repo_root, effective_signed_base)
+            sign_cmd.extend(["--base-dir", str(abs_prev_signed)])
 
         # L2 hot-bundle-signed/1 is NOT accepted by ota-push.py (which only accepts haipro.ota-signed/1).
         # Deliver directly into the M1.1/M1.3 root-only hot_inbox over ADB (never drill-commands fake-exec).
-        deliver_dir = abs_signed_dir / "delta" if prev_build_dir else abs_signed_dir
+        use_delta = bool(effective_signed_base)
+        deliver_dir = abs_signed_dir / "delta" if use_delta else abs_signed_dir
         push_files = (
             [f"{deliver_dir}/."]
-            if prev_build_dir
+            if use_delta
             else [
                 str(deliver_dir / "vendor.hbc"),
                 str(deliver_dir / "app.hbc"),
@@ -607,27 +617,33 @@ def _build_track_commands(
         ]
 
     if track == TRACK_BG_RCU:
-        abs_files = [str((repo_root / f).resolve()) for f in files]
-        cmds = [
-            {
-                "track": track,
-                "step": "validate_rcu_bundles",
-                "description": "Validate RCU rule bundle JSON files before pushing to broker bundles/",
-                "cmd": [
-                    "python3",
-                    "-c",
-                    "import json, pathlib, sys; [json.loads(pathlib.Path(p).read_text(encoding='utf-8')) for p in sys.argv[1:]]",
-                    *abs_files,
-                ],
-            },
+        active_files = [f for f in files if f not in deleted]
+        removed_files = [f for f in files if f in deleted]
+        abs_active = [str((repo_root / f).resolve()) for f in active_files]
+        cmds = []
+        if abs_active:
+            cmds.append(
+                {
+                    "track": track,
+                    "step": "validate_rcu_bundles",
+                    "description": "Validate non-deleted RCU rule bundle JSON files before pushing to broker bundles/",
+                    "cmd": [
+                        "python3",
+                        "-c",
+                        "import json, pathlib, sys; [json.loads(pathlib.Path(p).read_text(encoding='utf-8')) for p in sys.argv[1:]]",
+                        *abs_active,
+                    ],
+                }
+            )
+        cmds.append(
             {
                 "track": track,
                 "step": "adb_mkdir_rcu_bundles",
                 "description": f"Ensure broker RCU rule bundle directory exists ({RCU_BUNDLES_DIR})",
                 "cmd": [*adb, "shell", f"mkdir -p {RCU_BUNDLES_DIR}"],
-            },
-        ]
-        for rel, abs_path in zip(files, abs_files):
+            }
+        )
+        for rel, abs_path in zip(active_files, abs_active):
             fname = pathlib.PurePosixPath(rel).name
             tmp_remote = f"{RCU_BUNDLES_DIR}/.{fname}.tmp"
             final_remote = f"{RCU_BUNDLES_DIR}/{fname}"
@@ -647,58 +663,145 @@ def _build_track_commands(
                     "cmd": [*adb, "shell", "mv", tmp_remote, final_remote],
                 }
             )
+        for rel in removed_files:
+            fname = pathlib.PurePosixPath(rel).name
+            cmds.append(
+                {
+                    "track": track,
+                    "step": f"remove_rcu_bundle_{fname}",
+                    "description": f"Remove deleted rule bundle {fname} from {RCU_BUNDLES_DIR} to trigger WatchService RCU swap",
+                    "cmd": [*adb, "shell", "rm", "-f", f"{RCU_BUNDLES_DIR}/{fname}"],
+                }
+            )
         return cmds
 
     if track == TRACK_BG_DAEMON:
-        touches_hotcut = any(f.startswith("flavors/haipro/hotcut/") for f in files)
+        hotcut_files = [f for f in files if f.startswith("flavors/haipro/hotcut/")]
+        touches_hotcut_worker = any(
+            f.startswith(("flavors/haipro/hotcut/worker/", "flavors/haipro/hotcut/cmd/hotcut-echo-worker/"))
+            for f in hotcut_files
+        )
+        touches_hotcut_resident = any(
+            not f.startswith(("flavors/haipro/hotcut/worker/", "flavors/haipro/hotcut/cmd/hotcut-echo-worker/"))
+            for f in hotcut_files
+        )
         touches_connect = any(f.startswith("flavors/haipro/connect/") for f in files)
         touches_broker = any(f.startswith("system/assistant/broker/") for f in files)
         abs_daemon_dir = abs_out / "daemon-hotcut"
+        arm64_env = {"GOOS": "linux", "GOARCH": "arm64", "CGO_ENABLED": "0"}
         cmds = []
-        if touches_hotcut:
-            cmds.append(
-                {
-                    "track": track,
-                    "step": "build_hotcut_supervisor",
-                    "description": "Build Go haipro-supervisor & broker-mux binaries",
-                    "cwd": "flavors/haipro/hotcut",
-                    "cmd": ["go", "build", "-o", str(abs_daemon_dir / "haipro-supervisor"), "./cmd/haipro-supervisor"],
-                }
+        if touches_hotcut_worker:
+            abs_slot_b = abs_daemon_dir / "slot-b"
+            cmds.extend(
+                [
+                    {
+                        "track": track,
+                        "step": "build_hotcut_worker_arm64",
+                        "description": "Cross-compile hotcut worker binary for Android arm64",
+                        "cwd": "flavors/haipro/hotcut",
+                        "env": arm64_env,
+                        "cmd": ["go", "build", "-o", str(abs_slot_b / "worker"), "./cmd/hotcut-echo-worker"],
+                    },
+                    {
+                        "track": track,
+                        "step": "sign_hotcut_worker_slot",
+                        "description": "Sign standby slot-b worker payload with haipro-supervisor sign",
+                        "cwd": "flavors/haipro/hotcut",
+                        "cmd": [
+                            "go",
+                            "run",
+                            "./cmd/haipro-supervisor",
+                            "sign",
+                            "-key",
+                            expanded_key,
+                            "-slot-dir",
+                            str(abs_slot_b),
+                            "-build",
+                            build_id,
+                            "-rollback-index",
+                            str(rollback_index),
+                            "-payload",
+                            "worker",
+                        ],
+                    },
+                    {
+                        "track": track,
+                        "step": "push_hotcut_worker_slot",
+                        "description": "Push signed worker binary and manifest to /data/haipro/slots/b/",
+                        "cmd": [
+                            *adb,
+                            "push",
+                            str(abs_slot_b / "worker"),
+                            str(abs_slot_b / "manifest.json"),
+                            str(abs_slot_b / "manifest.sig"),
+                            "/data/haipro/slots/b/",
+                        ],
+                    },
+                    {
+                        "track": track,
+                        "step": "supervisor_deploy_slot",
+                        "description": "Trigger zero-drop dual-slot hot cut via haipro-supervisor deploy -slot b (30-50ms)",
+                        "cmd": [*adb, "shell", "haipro-supervisor", "deploy", "-slot", "b"],
+                    },
+                ]
             )
-            cmds.append(
-                {
-                    "track": track,
-                    "step": "build_hotcut_mux",
-                    "description": "Build Go broker-mux binary",
-                    "cwd": "flavors/haipro/hotcut",
-                    "cmd": ["go", "build", "-o", str(abs_daemon_dir / "broker-mux"), "./cmd/broker-mux"],
-                }
-            )
-            cmds.append(
-                {
-                    "track": track,
-                    "step": "supervisor_deploy_slot",
-                    "description": "Trigger zero-drop dual-slot hot cut via haipro-supervisor deploy -slot b (30-50ms)",
-                    "cmd": [*adb, "shell", "haipro-supervisor", "deploy", "-slot", "b"],
-                }
+        if touches_hotcut_resident:
+            cmds.extend(
+                [
+                    {
+                        "track": track,
+                        "step": "build_hotcut_resident_arm64",
+                        "description": "Cross-compile resident broker-mux & haipro-supervisor for Android arm64",
+                        "cwd": "flavors/haipro/hotcut",
+                        "env": arm64_env,
+                        "cmd": [
+                            "go",
+                            "build",
+                            "-o",
+                            str(abs_daemon_dir) + "/",
+                            "./cmd/broker-mux",
+                            "./cmd/haipro-supervisor",
+                        ],
+                    },
+                    {
+                        "track": track,
+                        "step": "stage_hotcut_resident_restart",
+                        "advisory": True,
+                        "description": (
+                            "Resident control-plane daemon (broker-mux / haipro-supervisor) cannot self-hot-cut "
+                            "via `deploy -slot`; stage arm64 binaries and perform an explicit daemon restart"
+                        ),
+                        "cmd": [
+                            *adb,
+                            "push",
+                            str(abs_daemon_dir / "broker-mux"),
+                            str(abs_daemon_dir / "haipro-supervisor"),
+                            "/data/haipro/staging/",
+                        ],
+                    },
+                ]
             )
         if touches_connect:
-            cmds.append(
-                {
-                    "track": track,
-                    "step": "build_haipro_connect",
-                    "description": "Build Go haipro-connect daemon binary",
-                    "cwd": "flavors/haipro/connect",
-                    "cmd": ["go", "build", "-o", str(abs_daemon_dir / "haipro-connect"), "./cmd/haipro-connect"],
-                }
-            )
-            cmds.append(
-                {
-                    "track": track,
-                    "step": "supervisor_deploy_connect",
-                    "description": "Trigger dual-slot MBB tunnel_epoch hot cut via haipro-supervisor deploy -slot b",
-                    "cmd": [*adb, "shell", "haipro-supervisor", "deploy", "-slot", "b"],
-                }
+            cmds.extend(
+                [
+                    {
+                        "track": track,
+                        "step": "build_haipro_connect",
+                        "description": "Build Go haipro-connect desktop/relay daemon binary",
+                        "cwd": "flavors/haipro/connect",
+                        "cmd": ["go", "build", "-o", str(abs_daemon_dir / "haipro-connect"), "./cmd/haipro-connect"],
+                    },
+                    {
+                        "track": track,
+                        "step": "reload_haipro_connect_mbb",
+                        "advisory": True,
+                        "description": (
+                            "haipro-connect is a desktop/server daemon (not a phone worker slot); "
+                            "install the binary and restart or send SIGHUP for MBB tunnel_epoch switch"
+                        ),
+                        "cmd": ["pkill", "-HUP", "-x", "haipro-connect"],
+                    },
+                ]
             )
         if touches_broker:
             abs_broker_ota = abs_out / "broker-ota"
@@ -721,7 +824,7 @@ def _build_track_commands(
                         "flavors/haipro/ota/ota-publish.py",
                         "publish",
                         "--signing-key",
-                        signing_key,
+                        expanded_key,
                         "--out-dir",
                         str(abs_broker_ota),
                         "--broker",
@@ -793,10 +896,33 @@ def _build_track_commands(
                 )
         else:
             abs_priv_ota = abs_out / "priv-app"
+            publish_artifact_flags: List[str] = []
             if touches_agent:
                 components.append("agent")
+                cmds.append(
+                    {
+                        "track": track,
+                        "step": "build_priv_app_agent_apk",
+                        "description": "Build fresh TakuAgent.apk before OTA signing (avoids republishing stale APK)",
+                        "cmd": ["bash", "system/agent-app/scripts/build-android.sh"],
+                    }
+                )
+                publish_artifact_flags.extend(
+                    ["--agent-apk", str((repo_root / "system/agent-app/out/TakuAgent.apk").resolve())]
+                )
             if touches_assistant:
                 components.append("assistant")
+                cmds.append(
+                    {
+                        "track": track,
+                        "step": "build_priv_app_assistant_apk",
+                        "description": "Build fresh AgentOSAssistant.apk before OTA signing",
+                        "cmd": ["bash", "system/assistant/build.sh", "--apk-only"],
+                    }
+                )
+                publish_artifact_flags.extend(
+                    ["--assistant-apk", str((repo_root / "system/assistant/out/AgentOSAssistant.apk").resolve())]
+                )
             cmds.append(
                 {
                     "track": track,
@@ -807,9 +933,10 @@ def _build_track_commands(
                         "flavors/haipro/ota/ota-publish.py",
                         "publish",
                         "--signing-key",
-                        signing_key,
+                        expanded_key,
                         "--out-dir",
                         str(abs_priv_ota),
+                        *publish_artifact_flags,
                     ],
                 }
             )
@@ -856,6 +983,7 @@ def plan_hot_ship(
     signing_key: str = "~/.haipro-ota/signing.pem",
     out_dir: str = "out/hot-ship",
     prev_build_dir: Optional[str] = None,
+    prev_signed_dir: Optional[str] = None,
     build_id: Optional[str] = None,
     rollback_index: int = 1,
     device: Optional[str] = None,
@@ -866,8 +994,13 @@ def plan_hot_ship(
     track_files: Dict[str, List[str]] = {}
     non_runtime_files: List[str] = []
     classified_changes: List[Dict[str, Any]] = []
+    deleted_files: set = set()
 
     for ch in changes:
+        if ch.status == "D":
+            deleted_files.add(ch.path)
+        elif ch.status == "R" and ch.old_path:
+            deleted_files.add(ch.old_path)
         matched_tracks: List[str] = []
         for p in ch.all_paths():
             t = classify_path(p)
@@ -964,10 +1097,12 @@ def plan_hot_ship(
                 signing_key=signing_key,
                 out_dir=out_dir,
                 prev_build_dir=prev_build_dir,
+                prev_signed_dir=prev_signed_dir,
                 build_id=effective_build_id,
                 rollback_index=rollback_index,
                 device=device,
                 use_adb=use_adb,
+                deleted_files=deleted_files,
             )
         )
 
@@ -1358,9 +1493,13 @@ def build_parser() -> argparse.ArgumentParser:
     ship.add_argument("--dry-run", action="store_true", help="Print routing plan without executing commands")
     ship.add_argument("--base", dest="base_ref", help="Compare against git ref (e.g. origin/main)")
     ship.add_argument("--json", action="store_true", dest="as_json", help="Emit structured JSON plan")
-    ship.add_argument("--signing-key", default=os.environ.get("HAIPRO_OTA_SIGNING_KEY", "~/.haipro-ota/signing.pem"))
+    ship.add_argument(
+        "--signing-key",
+        default=os.path.expanduser(os.environ.get("HAIPRO_OTA_SIGNING_KEY", "~/.haipro-ota/signing.pem")),
+    )
     ship.add_argument("--out-dir", default="out/hot-ship")
-    ship.add_argument("--prev-build-dir", help="Previous split-hbc build dir for M1.3 HPD1 KB delta patches")
+    ship.add_argument("--prev-build-dir", help="Previous build-split-hbc.cjs output dir (--base for hermesc -base-bytecode)")
+    ship.add_argument("--prev-signed-dir", help="Previous hot-bundle-publish.py sign-split output dir (--base-dir for HPD1 patches)")
     ship.add_argument("--build-id")
     ship.add_argument("--rollback-index", type=int, default=1)
     ship.add_argument("--device", help="Target ADB device serial/endpoint")
@@ -1410,9 +1549,10 @@ def main(
             changes,
             repo_root=repo_root,
             base_ref=args.base_ref,
-            signing_key=args.signing_key,
+            signing_key=os.path.expanduser(args.signing_key),
             out_dir=args.out_dir,
             prev_build_dir=args.prev_build_dir,
+            prev_signed_dir=args.prev_signed_dir,
             build_id=args.build_id,
             rollback_index=args.rollback_index,
             device=args.device,
