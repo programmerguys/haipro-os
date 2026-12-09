@@ -5,10 +5,14 @@ import PanelRoot from './src/panels/PanelRoot';
 import MinusOneFeedRoot from './src/minusone/MinusOneFeedRoot';
 import {feedGenerationTask} from './src/feed/feedGenerationTask';
 import {installHmrProbe} from './src/native/hmrProbe';
+import {installImmediateReactRefresh} from './src/native/hmrFastRefresh';
 import {installHotCut} from './src/native/hotCutInstall';
 
-// Dev-only Fast Refresh latency probe (HOT_RELOAD_EXECUTION_CONTRACT.md, M1.2): logs receive -> commit -> frame.
-if (__DEV__) installHmrProbe();
+// Dev-only Fast Refresh latency probe (M1.2) + immediate update-done refresh flush (Fable 5.2 PR-4).
+if (__DEV__) {
+  installHmrProbe();
+  installImmediateReactRefresh();
+}
 // L2 hot cut (M1.3): animation barrier participant + Animated tracking; a no-op unless hot bundles are on.
 installHotCut();
 

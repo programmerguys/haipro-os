@@ -1,6 +1,6 @@
 # HaiPro OS 全系统热重载 v2.0：执行契约（单一事实源）
 
-> 状态：**生效中**。基线 tag `baseline/pre-hot-reload-v2` 指向 `cb3ce802`（origin/main，2026-12-09）。
+> 状态：**生效中**。基线 tag `baseline/pre-hot-reload-v2` 指向 `cb3ce802`（origin/main，2026-12-09），目标基线为 **Android 17（LineageOS 24.0 / API 37）+ GKI 6.1**。
 > 本文件是 v2.0 终审版落地执行的**唯一事实源**：闸门、红线、里程碑 DoD、指标口径和进度表都以这里为准。
 > 每个微里程碑合并后，由该里程碑的 PR 更新本文件的 [状态追踪表](#5-状态追踪表)（PR 号、合并 SHA、真机实测数据）。
 > 与本文冲突的口头约定、聊天记录或旧文档一律以本文为准；要改规则，先改本文件，并在同一个 PR 里说明理由。
@@ -33,7 +33,7 @@ M1.1 的自查结果：只有一个 ReactHost，回滚时调用的是同一个 h
 
 M1.2 的自查结果：Mac 端没有任何常驻编译进程（没有 `hermesc-daemon`），开发态更新仍走 Metro 现有的 `/hot` WebSocket（没有 QUIC）；Metro 的依赖图、HMR 协议和 Expo transform worker 原样保留，只替换单文件的 `babelTransformerPath`；Fast Refresh 仍只在开发态生效，生产包 100% 走 Babel（红线 2、5）。
 
-M1.3 的自查结果：热切只调用同一个 host 的 `reload()`（`HotCutCoordinator` 的 `reload` 回调 → `HotBundleRuntime.reloadForCut`），拆包两层由同一个 `JSBundleLoader` 先后排进同一个 Hermes runtime，没有第二个 ReactHost，也没有阴影预热（红线 1）；生产热更仍以整包（两层同一签名清单）为单位，没有 `react-refresh` 生产化（红线 2）；切包前 `HotCutAnimationBarrier` 要求 JS 停掉所有登记的动画并等两帧排空，有手势或 JS 无应答就推迟，不存在“停 1 帧续跑”（红线 3）；`.hbc` 是落盘文件，补丁还原写普通文件并 fsync 后交给 fs-verity，预热用 `FileChannel.map` + `MappedByteBuffer.load()`（`MADV_WILLNEED`），全程没有 `memfd_create`、`mlock`，也没有创建 ADPF 会话（红线 4、7）；没有 `hermesc-daemon`、QUIC、eBPF、`io_uring`（红线 5、6、7）。
+M1.3 的自查结果：热切只调用同一个 host 的 `reload()`（`HotCutCoordinator` 的 `reload` 回调 → `HotBundleRuntime.reloadForCut`），拆包两层由同一个 `JSBundleLoader` 先后排进同一个 Hermes runtime，没有第二个 ReactHost，也没有阴影预热（红线 1）；生产热更仍以整包（两层同一签名清单）为单位，没有 `react-refresh` 生产化（红线 2）；切包前 `HotCutAnimationBarrier` 要求 JS 停掉所有登记的动画并等两帧排空，有手势或 JS 无应答就推迟，不存在“停 1 帧续跑”（红线 3）；`.hbc` 是落盘文件，补丁还原写普通文件并 fsync 后交给 fs-verity，预热已由 PR #132 升级为 64 KiB 复用缓冲顺序 `read()`（消除 `mmap` `SIGBUS` 与 VMA 泄漏），全程没有 `memfd_create`、`mlock`，也没有创建 ADPF 会话（红线 4、7）；没有 `hermesc-daemon`、QUIC、eBPF、`io_uring`（红线 5、6、7）。
 
 ## 3. 四阶段十二个微里程碑
 
@@ -176,15 +176,18 @@ block scoping 必须保留：随包的 `hermesc` 默认关闭 `-Xes6-block-scopi
 
 | 里程碑 | 状态 | PR | 合并 SHA | 独立 QA | Commit p50/p95 | Photon p50/p95 | 毒包演练 | 备注 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| M1.1 | 已合入 | [#121](https://github.com/programmerguys/haipro-os/pull/121) | `ae057d8f` | 见 #121 | — | — | 接口就绪，真机待 M1.4 | 本单不刷机，避免与 Gemini Live 推包冲突 |
-| M1.2 | 已合入 | [#122](https://github.com/programmerguys/haipro-os/pull/122) | `7f3a97e8` | 见 #122 | 真机待测 | 真机待测 | 不涉及（只改开发态，不改生产加载路径） | Mac 实测见 §4.4：单文件转译 3.3–4.4×，写盘→HMR update p50 98.5→42.1 ms；本单不碰手机 |
-| M1.3 | 待 QA | [#124](https://github.com/programmerguys/haipro-os/pull/124) | — | 待定 | 真机待测 | 真机待测 | 真机待测（拆包补丁可经 inbox 投递，见 §4.5） | 本机实测见 §4.5：单行改动补丁 2,574 B（数值）/ 5,975 B（新字符串），全量单包 6,491,910 B；未变 vendor 逐字节复用；本单不碰手机 |
-| M1.4 | 未开始 | — | — | — | — | — | — | 原 M1.3 真机毒包演练 + 基线，2026-12-09 顺延 |
-| M1.5 | 未开始 | — | — | — | — | — | — | 原 M1.4 离线自保 + 断点续传，2026-12-09 顺延 |
-| M1.6 | 未开始 | — | — | — | — | — | — | 原 M1.2 签名发布链路，2026-12-09 两次顺延 |
-| M2.1 | 未开始 | — | — | — | — | — | — | |
-| M2.2 | 未开始 | — | — | — | — | — | — | |
-| M2.3 | 未开始 | — | — | — | — | — | — | |
-| M3.1 | 未开始 | — | — | — | — | — | — | |
-| M3.2 | 未开始 | — | — | — | — | — | — | |
-| M4.1 | 未开始 | — | — | — | — | — | — | |
+| M1.1 | 已合入 | [#121](https://github.com/programmerguys/haipro-os/pull/121) | `ae057d8f` | 见 #121 | — | — | 接口就绪，真机待 M1.4 | 本单不刷机，避免与 Gemini Live 推包冲突；红队加固见 #127 |
+| M1.2 | 已合入 | [#122](https://github.com/programmerguys/haipro-os/pull/122) | `7f3a97e8` | 见 #122 | 真机待测 | 真机待测 | 不涉及（只改开发态，不改生产加载路径） | Mac 实测见 §4.4：单文件转译 3.3–4.4×，写盘→HMR update p50 98.5→42.1 ms；红队加固见 #127 |
+| M1.3 | 已合入 | [#124](https://github.com/programmerguys/haipro-os/pull/124) | `bedcecd5` | 见 #124 | 真机待测 | 真机待测 | 真机待测（拆包补丁可经 inbox 投递，见 §4.5） | 本机实测见 §4.5：单行改动补丁 2,574 B（数值）/ 5,975 B（新字符串），全量单包 6,491,910 B；未变 vendor 逐字节复用；红队加固与 64 KiB 顺序 `read()` 预热升级见 #132 |
+| M1.4 | 已合入（Wave 1） | [#126](https://github.com/programmerguys/haipro-os/pull/126) | `7a888539` | 见 #126 | 真机待测 | 真机待测 | 真机待测 | 原生 -1 页壳（`TakuSurfaceBroker` + `SurfaceControlViewHost` + 固定 60px 模糊 + `ImeFocusProxy`）；真机毒包演练与基线留待上机轮 |
+| M1.5 | 未开始 | — | — | — | — | — | — | 离线自保 + 断点续传（待 Wave 2/上机轮） |
+| M1.6 | 未开始 | — | — | — | — | — | — | 签名发布链路（待 Wave 2/上机轮） |
+| M2.1 | 已合入（Wave 1） | [#128](https://github.com/programmerguys/haipro-os/pull/128) | `e4d9dce2` | 见 #128 | 真机待测 | 真机待测 | 真机待测 | L1 GenUI AST 通道（`haipro.genui-ast/1` 二进制补丁、Kotlin 补丁引擎与原生渲染器） |
+| M2.2 | 已合入（Wave 1） | [#123](https://github.com/programmerguys/haipro-os/pull/123) | `f1adee5a` | 见 #123 | 真机待测 | 真机待测 | 不涉及（broker 侧） | `broker-mux` + `haipro-supervisor` 零丢包热切、RCU 规则束、`tunnel_epoch` MBB；红队 C 加固见 #131 |
+| M2.3 | 已合入（Wave 1） | [#125](https://github.com/programmerguys/haipro-os/pull/125) | `96302ada` | 见 #125 | — | — | 不涉及（开发 CLI） | `haipro dev --hot` & `haipro ship --hot` 智能 Git 路由 CLI |
+| M3.1 | 已合入（Wave 1） | [#133](https://github.com/programmerguys/haipro-os/pull/133) | `cffdff95` | 见 #133 | 真机待测 | 真机待测 | 真机待测 | 单 `ReactHost` 承载五壳（`FiveShellSurfacePool`） |
+| M3.2 | 已合入（Wave 1） | [#129](https://github.com/programmerguys/haipro-os/pull/129) | `f1ce6b1c` | 见 #129 | 真机待测 | 真机待测 | 不涉及（音频层） | `AudioIoShim`：Live Talk、听写与视觉在热切期间不中断 |
+| M4.1 | 已合入（Wave 1） | [#130](https://github.com/programmerguys/haipro-os/pull/130) | `c33bad69` | 见 #130 | 真机待测 | 真机待测 | 真机待测 | 私有 Custom APEX 骨架 + 无线 OverlayFS 增量同步 |
+| 红队 A+B | 已合入 | [#127](https://github.com/programmerguys/haipro-os/pull/127) | `1d9d3d81` | 见 #127 | — | — | — | M1.1 / M1.2 红队 P0/P1 加固 + M1.3 ctrl-stream 上限 |
+| 红队 C | 已合入 | [#131](https://github.com/programmerguys/haipro-os/pull/131) | `0c6689ff` | 见 #131 | — | — | — | M2.2（`hotcut`/`connect`/`broker`）红队加固（4 P0 + 5 P1 + 4 P2） |
+| 红队 D | 已合入 | [#132](https://github.com/programmerguys/haipro-os/pull/132) | `a9930660` | 见 #132 | — | — | — | M1.3 红队加固（3 P0 + 4 P1 + 3 P2）；预热升级为 64 KiB 复用缓冲顺序 `read()`，消除 `mmap` `SIGBUS` 与 VMA 泄漏 |
