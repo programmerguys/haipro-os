@@ -1,0 +1,35 @@
+{
+  "type": "assistant.session",
+  "version": 1,
+  "cases": [
+    {
+      "name": "full",
+      "payload": {
+        "id": "as_1",
+        "mode": "voice",
+        "thread": "thr_1"
+      },
+      "latest": {
+        "id": "as_1",
+        "mode": "voice",
+        "thread": "thr_1"
+      }
+    },
+    {
+      "name": "id only",
+      "payload": {
+        "id": "as_2"
+      },
+      "latest": {
+        "id": "as_2"
+      }
+    },
+    {
+      "name": "no id",
+      "payload": {
+        "mode": "voice"
+      },
+      "latest": null
+    }
+  ]
+}

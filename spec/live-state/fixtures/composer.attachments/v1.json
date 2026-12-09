@@ -1,0 +1,57 @@
+{
+  "type": "composer.attachments",
+  "version": 1,
+  "cases": [
+    {
+      "name": "two refs",
+      "payload": {
+        "ids": [
+          "att_1",
+          "att_2"
+        ]
+      },
+      "latest": {
+        "ids": [
+          "att_1",
+          "att_2"
+        ]
+      }
+    },
+    {
+      "name": "more than 8 keeps the first 8",
+      "payload": {
+        "ids": [
+          "a0",
+          "a1",
+          "a2",
+          "a3",
+          "a4",
+          "a5",
+          "a6",
+          "a7",
+          "a8",
+          "a9"
+        ]
+      },
+      "latest": {
+        "ids": [
+          "a0",
+          "a1",
+          "a2",
+          "a3",
+          "a4",
+          "a5",
+          "a6",
+          "a7"
+        ]
+      }
+    },
+    {
+      "name": "no list",
+      "payload": {
+        "ids": "att_1"
+      },
+      "latest": null
+    }
+  ]
+}

@@ -1,0 +1,34 @@
+{
+  "type": "scroll",
+  "version": 0,
+  "note": "Bare HotCutStateSnapshot values; src/chat/chatHotCutKeeper.ts parsePosition is the decoder.",
+  "cases": [
+    {
+      "name": "bottom",
+      "payload": "{\"mode\":\"bottom\"}",
+      "latest": {
+        "mode": "bottom"
+      }
+    },
+    {
+      "name": "anchor",
+      "payload": "{\"mode\":\"anchor\",\"anchorId\":\"b42\",\"anchorOffsetPx\":-12.5,\"windowStartId\":\"b10\"}",
+      "latest": {
+        "mode": "anchor",
+        "anchorId": "b42",
+        "anchorOffsetPx": -12.5,
+        "windowStartId": "b10"
+      }
+    },
+    {
+      "name": "a bare offset from the oldest writer is not a position",
+      "payload": "812.5",
+      "latest": null
+    },
+    {
+      "name": "torn JSON",
+      "payload": "{\"mode\":\"anch",
+      "latest": null
+    }
+  ]
+}

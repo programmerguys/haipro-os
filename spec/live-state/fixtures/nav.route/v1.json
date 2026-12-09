@@ -1,0 +1,175 @@
+{
+  "type": "nav.route",
+  "version": 1,
+  "cases": [
+    {
+      "name": "index only",
+      "payload": {
+        "stack": [
+          {
+            "name": "index",
+            "params": {}
+          }
+        ]
+      },
+      "latest": {
+        "stack": [
+          {
+            "name": "index",
+            "params": {}
+          }
+        ]
+      }
+    },
+    {
+      "name": "panel over index",
+      "payload": {
+        "stack": [
+          {
+            "name": "index",
+            "params": {}
+          },
+          {
+            "name": "panel",
+            "params": {
+              "id": "weather"
+            }
+          }
+        ]
+      },
+      "latest": {
+        "stack": [
+          {
+            "name": "index",
+            "params": {}
+          },
+          {
+            "name": "panel",
+            "params": {
+              "id": "weather"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "non-string params are dropped",
+      "payload": {
+        "stack": [
+          {
+            "name": "index"
+          },
+          {
+            "name": "task-detail",
+            "params": {
+              "taskId": "t9",
+              "n": 3
+            }
+          }
+        ]
+      },
+      "latest": {
+        "stack": [
+          {
+            "name": "index",
+            "params": {}
+          },
+          {
+            "name": "task-detail",
+            "params": {
+              "taskId": "t9"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "more than 8 screens keeps the top 8",
+      "payload": {
+        "stack": [
+          {
+            "name": "s0",
+            "params": {}
+          },
+          {
+            "name": "s1",
+            "params": {}
+          },
+          {
+            "name": "s2",
+            "params": {}
+          },
+          {
+            "name": "s3",
+            "params": {}
+          },
+          {
+            "name": "s4",
+            "params": {}
+          },
+          {
+            "name": "s5",
+            "params": {}
+          },
+          {
+            "name": "s6",
+            "params": {}
+          },
+          {
+            "name": "s7",
+            "params": {}
+          },
+          {
+            "name": "s8",
+            "params": {}
+          },
+          {
+            "name": "s9",
+            "params": {}
+          }
+        ]
+      },
+      "latest": {
+        "stack": [
+          {
+            "name": "s2",
+            "params": {}
+          },
+          {
+            "name": "s3",
+            "params": {}
+          },
+          {
+            "name": "s4",
+            "params": {}
+          },
+          {
+            "name": "s5",
+            "params": {}
+          },
+          {
+            "name": "s6",
+            "params": {}
+          },
+          {
+            "name": "s7",
+            "params": {}
+          },
+          {
+            "name": "s8",
+            "params": {}
+          },
+          {
+            "name": "s9",
+            "params": {}
+          }
+        ]
+      }
+    },
+    {
+      "name": "no stack",
+      "payload": {},
+      "latest": null
+    }
+  ]
+}

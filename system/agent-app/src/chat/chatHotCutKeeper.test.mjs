@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {createStateSnapshot, MAX_VALUE_BYTES} from '../native/hotCut.ts';
-import {createChatHotCutKeeper, parsePosition, SCROLL_INTERVAL_MS} from './chatHotCutKeeper.ts';
+import {createChatHotCutKeeper, createChatPlaceKeeper, parsePosition, SCROLL_INTERVAL_MS} from './chatHotCutKeeper.ts';
 
 /** The native mmap store as JS sees it (HotCutStateSnapshot.kt): survives the "reload" below. */
 function fakeNativeStore() {
@@ -114,4 +114,61 @@ test('everything is inert while hot bundles are off', () => {
   // And with no native store at all (an older APK under a newer bundle).
   const none = createChatHotCutKeeper(createStateSnapshot(null), {enabled: true});
   assert.equal(none.reconcile('s1', ''), null);
+});
+
+/** The StateCells keeper as the chat sees it (src/state/restoreContract.ts), recording calls. */
+function fakePlaceCells({session = null, focus = null} = {}) {
+  const log = [];
+  return {
+    log,
+    sessionSelected: (id) => { log.push(['session', id]); return true; },
+    sessionCleared: () => { log.push(['cleared']); return true; },
+    takeSession: () => { const s = session; session = null; return s; },
+    focusChanged: (id, f) => { log.push(['focus', id, {...f}]); },
+    takeFocus: (id) => { const f = focus?.[id] ?? null; if (focus) delete focus[id]; return f; },
+  };
+}
+
+test('place: only the surface that owns the selection writes session/current; a new chat clears it', () => {
+  const cells = fakePlaceCells();
+  const place = createChatPlaceKeeper(cells);
+  place.conversationSelected('thr_1', false);
+  assert.deepEqual(cells.log, [], 'the -1 page does not own the choice');
+  place.conversationSelected('thr_1', true);
+  place.conversationSelected('', true);
+  assert.deepEqual(cells.log, [['session', 'thr_1'], ['cleared']]);
+});
+
+test('place: the restored conversation is handed out once, and only to the owning surface', () => {
+  const place = createChatPlaceKeeper(fakePlaceCells({session: 'thr_9'}));
+  assert.equal(place.restoredConversation(false), null);
+  assert.equal(place.restoredConversation(true), 'thr_9');
+  assert.equal(place.restoredConversation(true), null);
+  assert.equal(createChatPlaceKeeper(null).restoredConversation(true), null, 'no store: nothing');
+});
+
+test('place: focus, blur and caret merge into one value per conversation; repeats are not written', () => {
+  const cells = fakePlaceCells();
+  const place = createChatPlaceKeeper(cells);
+  place.focusChanged('s1', true, true);
+  place.selectionChanged('s1', 7, 3);
+  place.selectionChanged('s1', 3, 7);
+  place.focusChanged('s1', false, true);
+  place.selectionChanged('s1', -1, 2);
+  assert.deepEqual(cells.log, [
+    ['focus', 's1', {focused: true, selStart: 0, selEnd: 0, imeVisible: true}],
+    ['focus', 's1', {focused: true, selStart: 3, selEnd: 7, imeVisible: true}],
+    ['focus', 's1', {focused: false, selStart: 3, selEnd: 7, imeVisible: false}],
+  ]);
+});
+
+test('place: a focus intent comes back once, only if the input was focused, clamped to the text', () => {
+  const place = createChatPlaceKeeper(fakePlaceCells({focus: {
+    s1: {focused: true, selStart: 4, selEnd: 40, imeVisible: true},
+    s2: {focused: false, selStart: 1, selEnd: 1, imeVisible: false},
+  }}));
+  assert.deepEqual(place.takeFocusIntent('s1', 10), {selStart: 4, selEnd: 10});
+  assert.equal(place.takeFocusIntent('s1', 10), null, 'once');
+  assert.equal(place.takeFocusIntent('s2', 10), null, 'blurred: no refocus');
+  assert.equal(place.takeFocusIntent('', 10), null);
 });

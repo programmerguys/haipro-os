@@ -48,8 +48,9 @@ class LiveOsHostTest {
   }
 
   @Test fun withNoInstallerInTheApkNothingIsRegisteredAndNothingIsLogged() {
-    // A0 ships neither PolicyInstaller nor StateInstaller: both are skipped silently.
-    assertEquals(emptyList<String>(), run(LiveOsHost.INSTALLERS))
+    // Installer classes missing from the APK are skipped silently. (Since PR B1 the real StateInstaller is in the
+    // APK, so this uses names that are guaranteed absent; StateInstallerTest covers the real one.)
+    assertEquals(emptyList<String>(), run(listOf("$pkg.policy.PolicyInstallerAbsent", "$pkg.state.StateInstallerAbsent")))
     assertEquals(listOf(LiveOsHost.STATUS_CALL), LiveOsHost.names())
     assertTrue(logged.toString(), logged.isEmpty())
   }

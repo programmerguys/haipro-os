@@ -1,0 +1,45 @@
+{
+  "type": "_test.counter",
+  "version": 3,
+  "note": "Test-only type: exercises the migration and trial-downgrade machinery over three major versions. v1 {n}; v2 {count, unit} (n renamed, unit added, default 'item'); v3 {count:{value, unit}}. A downgrade keeps the newer fields as extras the older reader ignores (rule 1), and the migration up prefers them, so downgrade-then-migrate is lossless.",
+  "cases": [
+    {
+      "name": "nested",
+      "payload": {
+        "count": {
+          "value": 7,
+          "unit": "km"
+        }
+      },
+      "latest": {
+        "count": {
+          "value": 7,
+          "unit": "km"
+        }
+      },
+      "down": {
+        "count": 7,
+        "unit": "km"
+      }
+    },
+    {
+      "name": "nested default",
+      "payload": {
+        "count": {
+          "value": 2,
+          "unit": "item"
+        }
+      },
+      "latest": {
+        "count": {
+          "value": 2,
+          "unit": "item"
+        }
+      },
+      "down": {
+        "count": 2,
+        "unit": "item"
+      }
+    }
+  ]
+}

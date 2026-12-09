@@ -1,0 +1,37 @@
+{
+  "type": "session.current",
+  "version": 1,
+  "cases": [
+    {
+      "name": "thread id",
+      "payload": {
+        "id": "thr_01HZX3"
+      },
+      "latest": {
+        "id": "thr_01HZX3"
+      }
+    },
+    {
+      "name": "unknown fields are ignored (rule 1)",
+      "payload": {
+        "id": "t2",
+        "future": true
+      },
+      "latest": {
+        "id": "t2"
+      }
+    },
+    {
+      "name": "empty id is refused",
+      "payload": {
+        "id": ""
+      },
+      "latest": null
+    },
+    {
+      "name": "not an object",
+      "payload": "t3",
+      "latest": null
+    }
+  ]
+}

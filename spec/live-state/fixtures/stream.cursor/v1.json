@@ -1,0 +1,32 @@
+{
+  "type": "stream.cursor",
+  "version": 1,
+  "cases": [
+    {
+      "name": "cursor",
+      "payload": {
+        "brokerEpoch": "e-17",
+        "seq": 4211
+      },
+      "latest": {
+        "brokerEpoch": "e-17",
+        "seq": 4211
+      }
+    },
+    {
+      "name": "negative seq",
+      "payload": {
+        "brokerEpoch": "e-17",
+        "seq": -1
+      },
+      "latest": null
+    },
+    {
+      "name": "no epoch",
+      "payload": {
+        "seq": 3
+      },
+      "latest": null
+    }
+  ]
+}

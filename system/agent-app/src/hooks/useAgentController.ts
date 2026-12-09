@@ -18,6 +18,8 @@ import {emptySessionStream, reduceSessionBatch, retainSessionBlocks, streamCurso
 import {acceptOptimisticReceipt, beginOptimisticSubmission, reconcileOptimisticSubmission, recoverQueuedSubmission, waitingInQueue, FIRST_RESPONSE_TIMEOUT_MS, type OptimisticSubmission} from '../model/optimisticChat';
 import {isMainConversation, resolveSingleChatStartup, shouldClaimPrimaryThread} from '../model/singleChat';
 import {NO_PRIMARY_THREAD, PRIMARY_THREAD} from './primaryThread';
+import {stateHandles} from '../state/stateHandles';
+import {streamRegressed} from '../state/restoreContract';
 
 const SELECTED = 'taku.agent.selected.v1';
 
@@ -288,6 +290,8 @@ export function useAgentController({surface = 'conversation'}: AgentControllerOp
     const slot = composer(id);
     draftReady.current = false; draftFailed.current = false; setDraftAvailable(false); setRestoring(true); setPendingSubmission(null);
     selectedRef.current = id;
+    // Live-OS state cell session/current (src/state/restoreContract.ts): a restart comes back to this conversation.
+    stateHandles.place()?.conversationSelected(id, host.remembersSelection);
     if (!preserveConversationKey) setConversationKey(id || 'new');
     streamRef.current = {state: emptySessionStream(id), healthy: false, failed: false};
     sidebandRef.current = {};
@@ -498,7 +502,8 @@ export function useAgentController({surface = 'conversation'}: AgentControllerOp
           primaryThreadRef.current = storedPrimary;
           setPrimaryThreadId(storedPrimary);
         }
-        const preferred = explicitRoute || storedPrimary || '';
+        // After a reload or a process death the conversation that was open wins over the stored main one.
+        const preferred = explicitRoute || stateHandles.place()?.restoredConversation(host.remembersSelection) || storedPrimary || '';
         if (preferred) {
           await restoreConversation({
             preferred,
@@ -553,7 +558,7 @@ export function useAgentController({surface = 'conversation'}: AgentControllerOp
   useEffect(() => {
     if (!selected || !visible) return;
     let cancelled = false, retry: ReturnType<typeof setTimeout> | undefined;
-    let subscription: {remove(): void} | undefined, failures = 0;
+    let subscription: {remove(): void} | undefined, failures = 0, cursorChecked = false;
     const ticket = generation.current;
     const isCurrent = () => !cancelled && mounted.current && generation.current === ticket;
     const reconnect = (lost = true) => {
@@ -576,6 +581,14 @@ export function useAgentController({surface = 'conversation'}: AgentControllerOp
           sidebandRef.current = reconcileStreamHistory(before, next, sidebandRef.current);
           streamRef.current = {state: next, healthy: next.ready && !next.needsResync && !batch.closed, failed: false};
           if (next.needsResync) { reconnect(false); return; }
+          // Live-OS state cell stream/<session>: a first snapshot behind what the previous generation showed recovers.
+          if (next.ready) {
+            if (!cursorChecked) {
+              cursorChecked = true;
+              if (streamRegressed(stateHandles.keeper()?.takeStream(selected) ?? null, next.brokerEpoch, next.seq)) recoverRef.current();
+            }
+            stateHandles.keeper()?.streamApplied(selected, next.brokerEpoch, next.seq);
+          }
           // A new broker epoch (the broker restarted) or a stream back after failing: recover.
           if (next.ready && (recovery.current.stream.epoch(next.brokerEpoch) || streamRef.current.healthy && recovery.current.stream.read(true))) recoverRef.current();
           if (next.ready && next.revision !== before.revision) {
