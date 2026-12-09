@@ -107,9 +107,11 @@ class HotBundleSlotManager(
    */
   fun stageSplit(envelope: ByteArray, source: File): StageResult = staging(envelope) { manifest, incoming ->
     if (!manifest.split) throw HotBundleRejected("LAYOUT_MISMATCH", "single-file manifests are staged with stage")
+    BoundedFiles.rejectSymlink(source)
     for (spec in manifest.files) {
       val out = File(incoming, spec.name)
       val full = File(source, spec.name)
+      BoundedFiles.rejectSymlink(full)
       if (full.isFile) {
         full.inputStream().use { copyVerified(it, out, spec) }
         continue
@@ -125,6 +127,7 @@ class HotBundleSlotManager(
         }
         else -> {
           val patchFile = File(source, patch.patchFile!!)
+          BoundedFiles.rejectSymlink(patchFile)
           if (!patchFile.isFile) throw HotBundleRejected("MISSING_BUNDLE", patch.patchFile)
           if (patchFile.length() != patch.patchSize) throw HotBundleRejected("PATCH_SIZE_MISMATCH", "${patchFile.length()} != ${patch.patchSize}")
           val bytes = patchFile.readBytes()
@@ -186,7 +189,7 @@ class HotBundleSlotManager(
   private fun findBaseLayer(sha256: String, size: Long?): File? {
     for (slot in listOf(Slot.A, Slot.B)) {
       val dir = File(root, slot.dirName!!)
-      val manifest = try { verifier.verifyEnvelope(File(dir, MANIFEST_FILE).readBytes()) } catch (_: Exception) { continue }
+      val manifest = try { verifier.verifyEnvelope(BoundedFiles.readManifest(File(dir, MANIFEST_FILE))) } catch (_: Exception) { continue }
       val spec = manifest.files.firstOrNull { it.sha256 == sha256 && (size == null || it.size == size) } ?: continue
       val file = File(dir, spec.name)
       if (file.isFile && file.length() == spec.size) return file
@@ -320,9 +323,10 @@ class HotBundleSlotManager(
         )
         state to plan
       }
-    } catch (e: Exception) {
-      // The safety belt must never be the reason the app does not start.
-      log("resolve failed, using APK bundle: ${e.message}")
+    } catch (e: Throwable) {
+      // The safety belt must never be the reason the app does not start: not even an Error (OOM, stack
+      // overflow, a linkage problem) raised while reading slot files may escape into a crash loop.
+      log("resolve failed, using APK bundle: ${e.javaClass.simpleName} ${e.message}")
       LaunchPlan.builtin(now, "resolve-error")
     }
   }
@@ -443,7 +447,7 @@ class HotBundleSlotManager(
     if (record.hostAbi != hostAbi) return false.also { log("slot ${slot.id} staged for host ABI ${record.hostAbi}, host is $hostAbi") }
     val dir = File(root, slot.dirName ?: return false)
     return try {
-      val manifest = verifier.verifyEnvelope(File(dir, MANIFEST_FILE).readBytes())
+      val manifest = verifier.verifyEnvelope(BoundedFiles.readManifest(File(dir, MANIFEST_FILE)))
       if (manifest.buildId != record.buildId || manifest.sha256 != record.sha256 || manifest.size != record.size) {
         throw HotBundleRejected("RECORD_MISMATCH", slot.id)
       }

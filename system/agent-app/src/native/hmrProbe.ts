@@ -10,6 +10,11 @@
  * - frame: the next requestAnimationFrame callback after the commit, the JS-side proxy for the first
  *   frame on screen (contract §4.1 Photon still needs SurfaceFlinger / gfxinfo for the real number).
  *
+ * A batch that never reaches `performReactRefresh()` (Metro falls back to a full reload for an edited
+ * module that was never initialised, a new file, or a module that threw while re-evaluating) leaves its
+ * received time behind; the next batch arriving more than [STALE_BATCH_MS] later starts its own clock, so
+ * one abandoned update cannot inflate every later sample. A refresh that throws records no sample.
+ *
  * Pure logic over an injected environment so node tests can drive it; React Native wiring is
  * `installHmrProbe()` from index.ts behind `__DEV__`. Production bundles never call it.
  */
@@ -34,6 +39,8 @@ export type HmrProbeEnv = {
   log?: (line: string) => void;
   /** Samples kept for `summary()` / on-device collection; oldest dropped first. */
   capacity?: number;
+  /** A pending received time older than this when the next module arrives is discarded (default 2000 ms). */
+  staleBatchMs?: number;
 };
 
 export type HmrProbe = {
@@ -43,6 +50,11 @@ export type HmrProbe = {
 };
 
 const PROBE_KEY = '__HAIPRO_HMR_PROBE__';
+/**
+ * Upper bound between two modules of one HMR batch, or between the last module and the refresh: Metro
+ * sends a batch in one message and metro-runtime refreshes 30 ms after it; 2 s is far beyond that.
+ */
+export const STALE_BATCH_MS = 2000;
 const round = (value: number) => Math.round(value * 10) / 10;
 
 function percentile(values: number[], q: number): number {
@@ -60,44 +72,62 @@ export function createHmrProbe(env: HmrProbeEnv): HmrProbe | null {
   if (typeof refresh?.performReactRefresh !== 'function' || typeof define !== 'function') return null;
 
   const capacity = env.capacity ?? 200;
+  const staleBatchMs = env.staleBatchMs ?? STALE_BATCH_MS;
   const log = env.log ?? (() => {});
   const samples: HmrSample[] = [];
   let seq = 0;
   let receivedAt: number | null = null;
+  let lastModuleAt = 0;
   let modules = 0;
+  let installed = true;
 
   const originalRefresh = refresh.performReactRefresh;
   const wrappedDefine: Define = function (this: unknown, ...args: unknown[]) {
     if (args.length >= 5 && args[4] != null) {
-      receivedAt ??= env.now();
+      const now = env.now();
+      // The previous batch never refreshed (full-reload fallback, error, new module): start over.
+      if (receivedAt != null && now - lastModuleAt > staleBatchMs) {
+        receivedAt = null;
+        modules = 0;
+      }
+      receivedAt ??= now;
+      lastModuleAt = now;
       modules += 1;
     }
     return define.apply(this, args);
   };
   const wrappedRefresh = function (this: unknown, ...args: unknown[]) {
     const started = env.now();
+    let failed = false;
     try {
       return originalRefresh.apply(this, args);
+    } catch (error) {
+      failed = true;
+      throw error;
     } finally {
       const committed = env.now();
       const from = receivedAt ?? started;
       const count = modules;
       receivedAt = null;
       modules = 0;
-      const id = ++seq;
-      env.requestAnimationFrame(() => {
-        const sample: HmrSample = {
-          seq: id,
-          modules: count,
-          commitMs: round(committed - from),
-          frameMs: round(env.now() - from),
-          refreshMs: round(committed - started),
-        };
-        samples.push(sample);
-        if (samples.length > capacity) samples.shift();
-        log(`[haipro-hmr-probe] seq=${sample.seq} modules=${sample.modules} commitMs=${sample.commitMs} ` +
-          `frameMs=${sample.frameMs} refreshMs=${sample.refreshMs}`);
-      });
+      // A refresh that threw committed nothing: no sample (it would read as a fast success).
+      if (!failed && installed) {
+        const id = ++seq;
+        env.requestAnimationFrame(() => {
+          if (!installed) return;
+          const sample: HmrSample = {
+            seq: id,
+            modules: count,
+            commitMs: round(committed - from),
+            frameMs: round(env.now() - from),
+            refreshMs: round(committed - started),
+          };
+          samples.push(sample);
+          if (samples.length > capacity) samples.shift();
+          log(`[haipro-hmr-probe] seq=${sample.seq} modules=${sample.modules} commitMs=${sample.commitMs} ` +
+            `frameMs=${sample.frameMs} refreshMs=${sample.refreshMs}`);
+        });
+      }
     }
   };
 
@@ -116,6 +146,8 @@ export function createHmrProbe(env: HmrProbeEnv): HmrProbe | null {
       };
     },
     uninstall() {
+      // Frame callbacks already requested must not record into a probe that is gone.
+      installed = false;
       if (g[`${prefix}__d`] === wrappedDefine) g[`${prefix}__d`] = define;
       if (refresh.performReactRefresh === wrappedRefresh) refresh.performReactRefresh = originalRefresh;
       delete g[PROBE_KEY];

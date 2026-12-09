@@ -39,6 +39,10 @@ const queueOf = root => require(path.join(root, 'src/lib/debounceAsyncQueue.js')
 test('HAIPRO_HMR_DEBOUNCE_MS defaults to 8 ms and is clamped to Metro\'s 0..50 ms', () => {
   assert.equal(debounceMs({}), 8);
   assert.equal(debounceMs({HAIPRO_HMR_DEBOUNCE_MS: ''}), 8);
+  // Whitespace-only is unset too (Number('  ') === 0 would silently disable the debounce).
+  assert.equal(debounceMs({HAIPRO_HMR_DEBOUNCE_MS: ' '}), 8);
+  assert.equal(debounceMs({HAIPRO_HMR_DEBOUNCE_MS: ' \t\n'}), 8);
+  assert.equal(debounceMs({HAIPRO_HMR_DEBOUNCE_MS: ' 5 '}), 5);
   assert.equal(debounceMs({HAIPRO_HMR_DEBOUNCE_MS: '5'}), 5);
   assert.equal(debounceMs({HAIPRO_HMR_DEBOUNCE_MS: '10'}), 10);
   assert.equal(debounceMs({HAIPRO_HMR_DEBOUNCE_MS: '50'}), 50);

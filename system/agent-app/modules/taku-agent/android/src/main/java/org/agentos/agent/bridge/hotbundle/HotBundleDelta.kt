@@ -28,6 +28,12 @@ object HotBundleDelta {
   const val HEADER_SIZE = 4 + 8 + 8 + 32 + 32 + 4 + 4 + 4
   private const val MAX_CTRL_PER_BYTE = 30L
 
+  /**
+   * Inflated control-stream cap: a few varint triples per output byte at most, and never more than the
+   * largest bundle we accept, so a hostile header cannot make the inflater buffer ~2 GB (30 × 64 MB).
+   */
+  internal fun ctrlCap(newSize: Long): Long = minOf(MAX_CTRL_PER_BYTE * (newSize + 1), HotBundleManifest.MAX_BUNDLE_BYTES)
+
   data class Header(val oldSize: Long, val newSize: Long, val oldSha256: String, val newSha256: String, val ctrl: Int, val diff: Int, val extra: Int)
 
   fun header(patch: ByteArray): Header {
@@ -70,7 +76,7 @@ object HotBundleDelta {
     val baseSha = base.inputStream().use { sha256Hex(it) }
     if (baseSha != h.oldSha256) throw HotBundleRejected("BASE_MISMATCH", "base digest")
     var offset = HEADER_SIZE
-    val ctrl = inflate(patch, offset, h.ctrl, MAX_CTRL_PER_BYTE * (h.newSize + 1), "ctrl"); offset += h.ctrl
+    val ctrl = inflate(patch, offset, h.ctrl, ctrlCap(h.newSize), "ctrl"); offset += h.ctrl
     val add = inflate(patch, offset, h.diff, h.newSize, "diff"); offset += h.diff
     val extra = inflate(patch, offset, h.extra, h.newSize, "extra")
     val digest = MessageDigest.getInstance("SHA-256")
