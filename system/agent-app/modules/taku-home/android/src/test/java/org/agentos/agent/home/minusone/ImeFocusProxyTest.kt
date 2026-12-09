@@ -1,5 +1,6 @@
 package org.agentos.agent.home.minusone
 
+import java.io.File
 import org.agentos.agent.home.minusone.ImeFocusProxy.State
 import org.junit.Assert.*
 import org.junit.Test
@@ -107,6 +108,39 @@ class ImeFocusProxyTest {
     proxy.onSurfaceLost()
     assertEquals(State.IDLE, proxy.state)
     assertEquals(listOf("revoke", "hide"), log)
+  }
+
+  /** QA P1 (#126): page dropped by the pager (detach) and paged back (re-attach) with Home focused. */
+  @Test fun reattachWithWindowFocusAllowsTheKeyboardAgain() {
+    shown()
+    proxy.onHostDetached()
+    assertEquals(State.IDLE, proxy.state)
+    assertEquals(listOf("revoke", "hide", "report=false"), log)
+    log.clear()
+    proxy.onHostAttached(windowHasFocus = true)
+    proxy.onRemoteImeRequest(true)
+    assertEquals(State.REQUESTED, proxy.state)
+    assertEquals(listOf("grant"), log)
+    proxy.onImeInsets(true)
+    assertEquals(State.SHOWN, proxy.state)
+  }
+
+  @Test fun reattachWithoutWindowFocusStillRefuses() {
+    proxy.onShellVisible(true)
+    proxy.onHostDetached()
+    proxy.onHostAttached(windowHasFocus = false)
+    proxy.onRemoteImeRequest(true)
+    assertEquals(State.IDLE, proxy.state)
+    assertEquals(listOf("report=false"), log)
+  }
+
+  /** The shell must feed the real window focus back on attach, not only register the listener. */
+  @Test fun shellReReadsWindowFocusOnAttach() {
+    val source = File("src/main/java/org/agentos/agent/home/minusone/MinusOneSurfaceShell.kt").readText()
+    val attached = source.substringAfter("override fun onViewAttachedToWindow(v: View) {").substringBefore("override fun onViewDetachedFromWindow")
+    assertTrue(attached, attached.contains("ime.onHostAttached(v.hasWindowFocus())"))
+    val detached = source.substringAfter("override fun onViewDetachedFromWindow(v: View) {").substringBefore("})")
+    assertTrue(detached, detached.contains("ime.onHostDetached()"))
   }
 
   @Test fun releaseWhileIdleDoesNothing() {

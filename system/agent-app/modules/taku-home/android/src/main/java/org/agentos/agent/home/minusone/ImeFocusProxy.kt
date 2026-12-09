@@ -67,6 +67,16 @@ class ImeFocusProxy(private val port: Port) {
     if (!focused) release(reportHidden = true)
   }
 
+  /**
+   * The host SurfaceView joined a window again (paging back after the pager dropped the page).
+   * Detaching recorded "no window focus"; without re-reading the real focus here, [windowFocused]
+   * would stay false while Home is focused and every later keyboard request would be refused.
+   */
+  fun onHostAttached(windowHasFocus: Boolean) = onHostWindowFocus(windowHasFocus)
+
+  /** The host SurfaceView left its window: treat it as focus loss. */
+  fun onHostDetached() = onHostWindowFocus(false)
+
   /** The -1 page is on-screen (progress > 0 and visible) or not. */
   fun onShellVisible(visible: Boolean) {
     shellVisible = visible

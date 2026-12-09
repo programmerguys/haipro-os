@@ -35,6 +35,12 @@ class MinusOneSurfaceProvider(
   private val factory: EmbeddedSurfaceFactory,
   private val sdkInt: Int,
   private val maxSessions: Int = 2,
+  /**
+   * A client has no session any more (detached, died, evicted, failed attach, broken surface).
+   * The service drops its per-client bookkeeping here. Not called for the internal release of a
+   * re-attach, and not called when a rejected re-attach leaves the client's old session running.
+   */
+  private val onClientGone: (Any) -> Unit = {},
 ) {
   interface Client {
     /** Identity of the caller (its client binder). */
@@ -54,9 +60,9 @@ class MinusOneSurfaceProvider(
   fun sessionId(key: Any): Long? = sessions[key]?.id
 
   fun attach(client: Client, hostToken: Any?, displayId: Int, viewport: Viewport, version: Int) {
-    if (version != SurfaceBrokerWire.VERSION) return client.onError(SurfaceBrokerWire.ERR_VERSION_MISMATCH)
-    if (sdkInt < SurfaceBrokerWire.MIN_SDK) return client.onError(SurfaceBrokerWire.ERR_UNSUPPORTED_SDK)
-    if (!viewport.valid) return client.onError(SurfaceBrokerWire.ERR_BAD_VIEWPORT)
+    if (version != SurfaceBrokerWire.VERSION) return reject(client, SurfaceBrokerWire.ERR_VERSION_MISMATCH)
+    if (sdkInt < SurfaceBrokerWire.MIN_SDK) return reject(client, SurfaceBrokerWire.ERR_UNSUPPORTED_SDK)
+    if (!viewport.valid) return reject(client, SurfaceBrokerWire.ERR_BAD_VIEWPORT)
     // A re-attach from the same client replaces its old surface; it never stacks a second one.
     release(client.key)
     while (sessions.size >= maxSessions) {
@@ -64,12 +70,13 @@ class MinusOneSurfaceProvider(
       val evicted = sessions.remove(oldest) ?: break
       quietly { evicted.surface.release() }
       quietly { evicted.client.onError(SurfaceBrokerWire.ERR_EVICTED) }
+      gone(oldest)
     }
     val surface = try {
       factory.create(displayId, hostToken, viewport) { show -> sessions[client.key]?.let { quietly { it.client.onImeRequest(show) } } }
     } catch (e: Exception) {
-      return client.onError(SurfaceBrokerWire.ERR_SURFACE_CREATE_FAILED)
-    } ?: return client.onError(SurfaceBrokerWire.ERR_NO_REACT_HOST)
+      return reject(client, SurfaceBrokerWire.ERR_SURFACE_CREATE_FAILED)
+    } ?: return reject(client, SurfaceBrokerWire.ERR_NO_REACT_HOST)
     val session = Session(++nextId, client, surface, viewport, dormant = false)
     sessions[client.key] = session
     try {
@@ -77,6 +84,7 @@ class MinusOneSurfaceProvider(
     } catch (e: Exception) {
       // The client died between attach and reply: do not keep a surface nobody can show.
       release(client.key)
+      gone(client.key)
     }
   }
 
@@ -103,10 +111,10 @@ class MinusOneSurfaceProvider(
     if (!shown) guard(key) { session.surface.clearInputFocus() }
   }
 
-  fun detach(key: Any) = release(key)
+  fun detach(key: Any) { release(key); gone(key) }
 
   /** The client's binder died (Home crashed or was killed): free its surface. */
-  fun clientDied(key: Any) = release(key)
+  fun clientDied(key: Any) { release(key); gone(key) }
 
   fun releaseAll() {
     val all = sessions.values.toList()
@@ -127,8 +135,16 @@ class MinusOneSurfaceProvider(
       val session = sessions.remove(key) ?: return
       quietly { session.surface.release() }
       quietly { session.client.onError(SurfaceBrokerWire.ERR_SURFACE_CREATE_FAILED) }
+      gone(key)
     }
   }
+
+  private fun reject(client: Client, code: Int) {
+    quietly { client.onError(code) }
+    if (client.key !in sessions) gone(client.key)
+  }
+
+  private fun gone(key: Any) = quietly { onClientGone(key) }
 
   private inline fun quietly(block: () -> Unit) {
     try { block() } catch (_: Exception) {}

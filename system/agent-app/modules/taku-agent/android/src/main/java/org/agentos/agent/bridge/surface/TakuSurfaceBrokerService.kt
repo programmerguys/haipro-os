@@ -39,7 +39,8 @@ class TakuSurfaceBrokerService : Service() {
 
   override fun onCreate() {
     super.onCreate()
-    provider = MinusOneSurfaceProvider(ReactEmbeddedSurfaceFactory(this), Build.VERSION.SDK_INT)
+    // Evicted, rejected, broken, detached or dead clients leave the map at once, not at onDestroy.
+    provider = MinusOneSurfaceProvider(ReactEmbeddedSurfaceFactory(this), Build.VERSION.SDK_INT) { key -> dropClient(key as IBinder) }
   }
 
   override fun onBind(intent: Intent?): IBinder = stub
@@ -76,7 +77,7 @@ class TakuSurfaceBrokerService : Service() {
           val progress = data.readFloat()
           main.post { provider.setVisibility(caller, visible, progress) }
         }
-        SurfaceBrokerWire.DETACH -> main.post { provider.detach(caller); dropClient(caller) }
+        SurfaceBrokerWire.DETACH -> main.post { provider.detach(caller) }
         SurfaceBrokerWire.IME_STATE -> {
           val shown = data.readInt() != 0
           main.post { provider.imeState(caller, shown) }
@@ -110,7 +111,7 @@ class TakuSurfaceBrokerService : Service() {
     override fun onImeRequest(show: Boolean) = send(SurfaceBrokerWire.ON_IME_REQUEST) { writeInt(if (show) 1 else 0) }
 
     override fun binderDied() {
-      main.post { provider.clientDied(binder); clients.remove(binder) }
+      main.post { provider.clientDied(binder) }
     }
 
     fun unlink() { runCatching { binder.unlinkToDeath(this, 0) } }

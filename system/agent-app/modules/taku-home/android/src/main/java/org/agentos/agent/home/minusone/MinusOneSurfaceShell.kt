@@ -125,11 +125,13 @@ class MinusOneShellHost(context: Context) {
     surfaceView.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
       override fun onViewAttachedToWindow(v: View) {
         v.viewTreeObserver.addOnWindowFocusChangeListener(focusListener)
+        // The listener only reports future changes; re-read the current focus (detach set it false).
+        ime.onHostAttached(v.hasWindowFocus())
         if (v.width > 0 && v.height > 0) session.start(SurfaceViewport(v.width, v.height, v.resources.displayMetrics.densityDpi, imeBottom))
       }
       override fun onViewDetachedFromWindow(v: View) {
         v.viewTreeObserver.removeOnWindowFocusChangeListener(focusListener)
-        ime.onHostWindowFocus(false)
+        ime.onHostDetached()
       }
     })
     surfaceView.setOnApplyWindowInsetsListener { v, insets ->

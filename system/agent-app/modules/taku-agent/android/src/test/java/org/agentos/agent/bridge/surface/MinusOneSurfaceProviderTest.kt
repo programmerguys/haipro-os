@@ -31,7 +31,8 @@ class MinusOneSurfaceProviderTest {
   private val built = ArrayList<FakeSurface>()
   private var factoryResult: () -> FakeSurface? = { FakeSurface(built.size + 1) }
   private val factory = EmbeddedSurfaceFactory { _, _, _, ime -> factoryResult()?.also { it.ime = ime; built += it } }
-  private val provider = MinusOneSurfaceProvider(factory, sdkInt = 36)
+  private val gone = ArrayList<Any>()
+  private val provider = MinusOneSurfaceProvider(factory, sdkInt = 36) { gone += it }
   private val viewport = Viewport(1080, 2400, 420, 0)
 
   @Test fun attachServesOneSurfacePerClient() {
@@ -171,6 +172,57 @@ class MinusOneSurfaceProviderTest {
     provider.releaseAll()
     assertEquals(0, provider.sessionCount)
     assertEquals(listOf("release"), built[0].log)
+  }
+
+  /** QA P2 (#126): every way a client ends up without a session reports it once, so the service can drop it. */
+  @Test fun clientsWithoutASessionAreReportedGone() {
+    val a = FakeClient("a"); val b = FakeClient("b"); val c = FakeClient("c")
+    provider.attach(a, null, 0, viewport, SurfaceBrokerWire.VERSION)
+    provider.attach(b, null, 0, viewport, SurfaceBrokerWire.VERSION)
+    assertTrue(gone.isEmpty())
+    provider.attach(c, null, 0, viewport, SurfaceBrokerWire.VERSION) // evicts a
+    assertEquals(listOf<Any>("a"), gone)
+    provider.detach("b")
+    provider.clientDied("c")
+    assertEquals(listOf<Any>("a", "b", "c"), gone)
+  }
+
+  @Test fun failedAttachesReportTheClientGone() {
+    provider.attach(FakeClient("v"), null, 0, viewport, SurfaceBrokerWire.VERSION + 1)
+    provider.attach(FakeClient("p"), null, 0, viewport.copy(widthPx = 0), SurfaceBrokerWire.VERSION)
+    factoryResult = { null }
+    provider.attach(FakeClient("n"), null, 0, viewport, SurfaceBrokerWire.VERSION)
+    factoryResult = { throw IllegalStateException("boom") }
+    provider.attach(FakeClient("x"), null, 0, viewport, SurfaceBrokerWire.VERSION)
+    factoryResult = { FakeSurface(built.size + 1) }
+    provider.attach(FakeClient("d").apply { throwOnSurface = true }, null, 0, viewport, SurfaceBrokerWire.VERSION)
+    assertEquals(listOf<Any>("v", "p", "n", "x", "d"), gone)
+    assertEquals(0, provider.sessionCount)
+  }
+
+  @Test fun brokenSurfaceReportsTheClientGone() {
+    provider.attach(FakeClient("home"), null, 0, viewport, SurfaceBrokerWire.VERSION)
+    built[0].throwOn = "resize"
+    provider.updateViewport("home", viewport.copy(widthPx = 900))
+    assertEquals(listOf<Any>("home"), gone)
+  }
+
+  @Test fun reattachKeepsTheClient() {
+    val home = FakeClient("home")
+    provider.attach(home, null, 0, viewport, SurfaceBrokerWire.VERSION)
+    provider.attach(home, null, 0, viewport, SurfaceBrokerWire.VERSION)
+    assertTrue("a successful re-attach must not drop the client", gone.isEmpty())
+    // A rejected re-attach leaves the old session running, so the client stays too.
+    provider.attach(home, null, 0, viewport.copy(heightPx = 0), SurfaceBrokerWire.VERSION)
+    assertEquals(1, provider.sessionCount)
+    assertTrue(gone.isEmpty())
+  }
+
+  @Test fun throwingGoneCallbackDoesNotEscape() {
+    val p = MinusOneSurfaceProvider(factory, sdkInt = 36) { throw IllegalStateException("map gone") }
+    p.attach(FakeClient("home"), null, 0, viewport, SurfaceBrokerWire.VERSION)
+    p.detach("home")
+    assertEquals(0, p.sessionCount)
   }
 
   @Test fun callsForUnknownClientsAreIgnored() {
