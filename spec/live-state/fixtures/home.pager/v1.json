@@ -1,0 +1,38 @@
+{
+  "type": "home.pager",
+  "version": 1,
+  "cases": [
+    {
+      "name": "feed",
+      "payload": {
+        "page": -1
+      },
+      "latest": {
+        "page": -1
+      }
+    },
+    {
+      "name": "home page 2",
+      "payload": {
+        "page": 2
+      },
+      "latest": {
+        "page": 2
+      }
+    },
+    {
+      "name": "below the feed",
+      "payload": {
+        "page": -2
+      },
+      "latest": null
+    },
+    {
+      "name": "not a number",
+      "payload": {
+        "page": "1"
+      },
+      "latest": null
+    }
+  ]
+}

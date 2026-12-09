@@ -1,0 +1,31 @@
+{
+  "type": "draft",
+  "version": 0,
+  "note": "Bare HotCutStateSnapshot values (no envelope) read as version 0; the stamp format is src/native/hotCut.ts encodeDraft.",
+  "cases": [
+    {
+      "name": "stamped draft",
+      "payload": "\u00011733800000000\u0001hello wor",
+      "latest": {
+        "text": "hello wor",
+        "savedAt": 1733800000000
+      }
+    },
+    {
+      "name": "bare text from an older writer",
+      "payload": "hello",
+      "latest": {
+        "text": "hello",
+        "savedAt": null
+      }
+    },
+    {
+      "name": "text that starts with the mark but has no stamp",
+      "payload": "\u0001abc",
+      "latest": {
+        "text": "\u0001abc",
+        "savedAt": null
+      }
+    }
+  ]
+}

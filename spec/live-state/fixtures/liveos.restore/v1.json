@@ -1,0 +1,29 @@
+{
+  "type": "liveos.restore",
+  "version": 1,
+  "cases": [
+    {
+      "name": "report",
+      "payload": {
+        "atMs": 1733800000000,
+        "totalMs": 4.2,
+        "stages": {
+          "session": {
+            "outcome": "restored",
+            "ms": 0.4
+          }
+        }
+      },
+      "latest": {
+        "atMs": 1733800000000,
+        "totalMs": 4.2,
+        "stages": {
+          "session": {
+            "outcome": "restored",
+            "ms": 0.4
+          }
+        }
+      }
+    }
+  ]
+}

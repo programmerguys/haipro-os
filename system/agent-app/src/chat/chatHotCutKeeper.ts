@@ -93,3 +93,67 @@ export function createChatHotCutKeeper(state: ChatHotCutState | null | undefined
 }
 
 export type ChatHotCutKeeper = ReturnType<typeof createChatHotCutKeeper>;
+
+/** What the chat needs of the StateCells keeper (src/state/restoreContract.ts). */
+export type ChatPlaceCells = {
+  sessionSelected: (id: string) => boolean;
+  sessionCleared: () => boolean;
+  takeSession: () => string | null;
+  focusChanged: (sessionId: string, focus: {focused: boolean; selStart: number; selEnd: number; imeVisible: boolean}) => void;
+  takeFocus: (sessionId: string) => {focused: boolean; selStart: number; selEnd: number; imeVisible: boolean} | null;
+};
+
+/**
+ * The chat's place beyond the draft and the reading position (spec §3.4): which conversation is open
+ * (`session/current`) and where the composer's caret was (`composer/<session>/focus`). These live in StateCells
+ * (`live_state/agent.kv`), not in the hot-cut snapshot above, so they come back after a process death and an APK
+ * swap too, with hot bundles on or off.
+ *
+ * Conversation. Only the surface that remembers its selection writes it (the -1 page shows the same conversation
+ * without owning the choice). Opening a new, empty conversation clears it, so a restart lands on the main
+ * conversation rather than an older one. The restored id is handed out once per runtime.
+ *
+ * Focus intent. Focus, blur and caret moves are merged into one value per conversation and written at most every
+ * 100 ms (the keeper throttles; the last change always lands). After a reload the intent is handed out once, and
+ * only when the input was focused: the screen focuses it again and puts the selection back, clamped to the text.
+ */
+export function createChatPlaceKeeper(cells: ChatPlaceCells | null | undefined) {
+  const focus = new Map<string, {focused: boolean; selStart: number; selEnd: number; imeVisible: boolean}>();
+  const update = (sessionId: string, patch: Partial<{focused: boolean; selStart: number; selEnd: number; imeVisible: boolean}>) => {
+    if (!cells || !sessionId) return;
+    const before = focus.get(sessionId) ?? {focused: false, selStart: 0, selEnd: 0, imeVisible: false};
+    const next = {...before, ...patch};
+    if (next.focused === before.focused && next.selStart === before.selStart && next.selEnd === before.selEnd && next.imeVisible === before.imeVisible && focus.has(sessionId)) return;
+    focus.set(sessionId, next);
+    cells.focusChanged(sessionId, next);
+  };
+  return {
+    /** A conversation was selected on a surface; `remembers` = that surface owns the choice. */
+    conversationSelected(id: string, remembers: boolean) {
+      if (!cells || !remembers) return;
+      if (id) cells.sessionSelected(id);
+      else cells.sessionCleared();
+    },
+    /** The conversation the previous generation showed, once per runtime; null on a surface that does not own it. */
+    restoredConversation(remembers: boolean): string | null {
+      return cells && remembers ? cells.takeSession() : null;
+    },
+    focusChanged(sessionId: string, focused: boolean, imeVisible: boolean) {
+      update(sessionId, {focused, imeVisible: focused && imeVisible});
+    },
+    selectionChanged(sessionId: string, start: number, end: number) {
+      if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < 0) return;
+      update(sessionId, {selStart: Math.min(start, end), selEnd: Math.max(start, end)});
+    },
+    /** Once per conversation per runtime: the selection to restore if the input was focused, clamped to `textLength`. */
+    takeFocusIntent(sessionId: string, textLength: number): {selStart: number; selEnd: number} | null {
+      if (!cells || !sessionId) return null;
+      const kept = cells.takeFocus(sessionId);
+      if (!kept?.focused) return null;
+      const clamp = (n: number) => Math.max(0, Math.min(textLength, n));
+      return {selStart: clamp(kept.selStart), selEnd: clamp(kept.selEnd)};
+    },
+  };
+}
+
+export type ChatPlaceKeeper = ReturnType<typeof createChatPlaceKeeper>;

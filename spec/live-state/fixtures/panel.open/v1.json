@@ -1,0 +1,55 @@
+{
+  "type": "panel.open",
+  "version": 1,
+  "cases": [
+    {
+      "name": "sidebar",
+      "payload": {
+        "open": [
+          "sidebar"
+        ]
+      },
+      "latest": {
+        "open": [
+          "sidebar"
+        ]
+      }
+    },
+    {
+      "name": "sheet with its target",
+      "payload": {
+        "open": [
+          "all-tasks:thr_1"
+        ]
+      },
+      "latest": {
+        "open": [
+          "all-tasks:thr_1"
+        ]
+      }
+    },
+    {
+      "name": "nothing open",
+      "payload": {
+        "open": []
+      },
+      "latest": {
+        "open": []
+      }
+    },
+    {
+      "name": "non-string ids are dropped",
+      "payload": {
+        "open": [
+          "sidebar",
+          4
+        ]
+      },
+      "latest": {
+        "open": [
+          "sidebar"
+        ]
+      }
+    }
+  ]
+}

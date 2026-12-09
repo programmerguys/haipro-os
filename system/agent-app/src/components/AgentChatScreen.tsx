@@ -42,6 +42,7 @@ import {useReplySpeechState, useVoiceChatFocus} from '../chat/useVoiceChatFocus'
 import {openVoiceSettings, stopReplySpeech} from '../native/voice';
 import {openAiSetup} from '../native/aiSetup';
 import {chatHotCut} from '../native/hotCutInstall';
+import {useAttachmentMemory, useComposerFocusMemory, usePanelMemory, useRestoredPanels} from '../state/useChatStateCells';
 import {DictationBar} from './DictationBar';
 import {ChatSidebar} from '../chat/ChatSidebar';
 import {TaskTrace} from '../chat/TaskTrace';
@@ -545,6 +546,8 @@ interface WindowState {
 export function AgentChatScreen(props: AgentChatScreenProps) {
   // The window this chat lives in: the conversation Activity's router stack, or Taku Home's -1 page (src/chat/chatHost.ts).
   const host = useChatHost();
+  // Live-OS state cells (src/state/restoreContract.ts): the sidebar and sheets this host had open before a reload.
+  const restoredPanels = useRestoredPanels(host.viewScope);
   const {focused: isFocused, ownsWindow} = host;
   const locales = useLocales(), language = languageFromLocales(locales), t = textFor(language), ct = chatText(language), insets = useSafeAreaInsets();
   const dimensions = useWindowDimensions();
@@ -571,10 +574,10 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   }, [nativeIme, hostIme]);
   // An outside open (island card, Feed, Panel) shows that conversation, and dismisses any open navigation overlay.
   const externalOpens = props.externalOpens ?? 0;
-  const [openedLayer, setLayer] = useState<Layer | null>(() => props.initialSidebar ? {kind: 'sidebar', opens: externalOpens} : null);
+  const [openedLayer, setLayer] = useState<Layer | null>(() => props.initialSidebar || restoredPanels.sidebar ? {kind: 'sidebar', opens: externalOpens} : null);
   const layer = openedLayer?.opens === externalOpens ? openedLayer : null;
   // The sidebar pushes in from the left while the conversation slides right (0 closed, 1 open).
-  const [drawer] = useState(() => new Animated.Value(props.initialSidebar ? 1 : 0));
+  const [drawer] = useState(() => new Animated.Value(props.initialSidebar || restoredPanels.sidebar ? 1 : 0));
   // An outside open dismisses the sidebar at once; the conversation is back in place.
   useEffect(() => { if (!layer) drawer.setValue(0); }, [layer, drawer]);
   useChatBackdrop(ownsWindow);
@@ -847,6 +850,9 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     const kept = chatHotCut.reconcile(keptSessionId, keptDraft);
     if (kept !== null) applyKeptDraft(kept);
   }, [draftReady, keptSessionId, keptDraft, applyKeptDraft]);
+  // Live-OS state cells: composer focus and caret, pending attachment refs (src/state/useChatStateCells.ts).
+  const focusMemory = useComposerFocusMemory(keptSessionId, draftReady, keptDraft, input, keyboardVisible);
+  useAttachmentMemory(keptSessionId, props.attachments);
   // A runtime turn error is summarized and capped, its full text behind Show details; app errors
   // (props.error) are already localized and shown in full (BUG-0055).
   const banner = !error ? null : props.error ? {summary: props.error, detail: ''} : turnError(error, language === 'zh');
@@ -925,7 +931,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   // either sheet, and Back closes the run sheet first before returning to the sheet underneath.
   const tasksButton = stripPage && !live.active;
   const isBotPage = !isMainChat && !!activeProject;
-  const [allTasksFor, setAllTasksFor] = useState<string | null>(null);
+  const [allTasksFor, setAllTasksFor] = useState<string | null>(restoredPanels.allTasks);
   const allTasksOpen = tasksButton && !isBotPage && allTasksFor === props.draftSessionId;
   const closeAllTasks = useCallback(() => setAllTasksFor(null), []);
   useEffect(() => {
@@ -933,7 +939,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     const back = BackHandler.addEventListener('hardwareBackPress', () => { closeAllTasks(); return true; });
     return () => back.remove();
   }, [isFocused, allTasksOpen, closeAllTasks]);
-  const [botSettingsFor, setBotSettingsFor] = useState<string | null>(null);
+  const [botSettingsFor, setBotSettingsFor] = useState<string | null>(restoredPanels.botSettings);
   const botSettingsOpen = tasksButton && isBotPage && botSettingsFor === props.draftSessionId;
   const closeBotSettings = useCallback(() => setBotSettingsFor(null), []);
   useEffect(() => {
@@ -941,6 +947,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     const back = BackHandler.addEventListener('hardwareBackPress', () => { closeBotSettings(); return true; });
     return () => back.remove();
   }, [isFocused, botSettingsOpen, closeBotSettings]);
+  usePanelMemory(host.viewScope, sidebarOpen, allTasksOpen ? allTasksFor : null, botSettingsOpen ? botSettingsFor : null);
   // Proposals show on the page of the conversation they would wake; TAKU's own page gathers them all.
   const proposals = useMemo(() => live.active ? [] : proposalsFor(proactive.board.views, {threadId: sessionId, main: isMainChat}),
     [live.active, proactive.board.views, sessionId, isMainChat]);
@@ -1313,6 +1320,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     onSelectionChange={event => {
       const range = event.nativeEvent.selection;
       selection.current = {threadId: props.draftSessionId, range};
+      focusMemory.selection(range.start, range.end);
       setCaretAt({threadId: props.draftSessionId, caret: range.end});
       if (caret !== null && range.start === caret && range.end === caret) setInsertedCaret(null);
     }}
@@ -1322,8 +1330,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       const last = props.plugins.at(-1);
       if (event.nativeEvent.key === 'Backspace' && last && range?.start === 0 && range.end === 0) props.onRemovePlugin(last.id);
     }}
-    editable={!props.loading && !props.busy && draftReady} onFocus={() => { setInputFocused(true); if (!hostIme) void showKeyboard().catch(() => {}); }}
-    onBlur={() => setInputFocused(false)}
+    editable={!props.loading && !props.busy && draftReady} onFocus={() => { setInputFocused(true); focusMemory.focus(true); if (!hostIme) void showKeyboard().catch(() => {}); }}
+    onBlur={() => { setInputFocused(false); focusMemory.focus(false); }}
     onContentSizeChange={event => {
       const height = Math.max(40, Math.min(144, Math.ceil(event.nativeEvent.contentSize.height)));
       setComposerHeight(height);

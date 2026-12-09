@@ -1,0 +1,59 @@
+{
+  "type": "composer.focus",
+  "version": 1,
+  "cases": [
+    {
+      "name": "focused with a selection",
+      "payload": {
+        "focused": true,
+        "selStart": 3,
+        "selEnd": 7,
+        "imeVisible": true
+      },
+      "latest": {
+        "focused": true,
+        "selStart": 3,
+        "selEnd": 7,
+        "imeVisible": true
+      }
+    },
+    {
+      "name": "blurred",
+      "payload": {
+        "focused": false,
+        "selStart": 0,
+        "selEnd": 0,
+        "imeVisible": false
+      },
+      "latest": {
+        "focused": false,
+        "selStart": 0,
+        "selEnd": 0,
+        "imeVisible": false
+      }
+    },
+    {
+      "name": "reversed selection is ordered",
+      "payload": {
+        "focused": true,
+        "selStart": 9,
+        "selEnd": 2,
+        "imeVisible": false
+      },
+      "latest": {
+        "focused": true,
+        "selStart": 2,
+        "selEnd": 9,
+        "imeVisible": false
+      }
+    },
+    {
+      "name": "missing focused",
+      "payload": {
+        "selStart": 1,
+        "selEnd": 1
+      },
+      "latest": null
+    }
+  ]
+}

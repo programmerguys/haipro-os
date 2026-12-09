@@ -195,6 +195,8 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
     label = "workspace blur",
   ) { expanded -> if (expanded) 1f else 0f }
   val allSet = onboarding.step == OnboardingStep.ALL_SET
+  // Live-OS state cell home/pager (HomePageMemory.kt): back on the page Home was on after a restart.
+  RememberHomePage(controller, pager, enabled = !allSet)
   // Continue composes the pager for the first time, still at its initial Home page. Ask for the
   // Feed in the apply phase, before that first layout, so Home never flashes before the Feed.
   SideEffect { if (allSet && pager.currentPage != PAGE_FEED) pager.requestScrollToPage(PAGE_FEED) }
