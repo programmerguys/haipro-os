@@ -45,6 +45,7 @@ import argparse
 import base64
 import hashlib
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -245,7 +246,7 @@ def _link_or_write(path, data, source=None):
     try:
         if source is None:
             raise OSError("no source")
-        temp.hardlink_to(source)
+        os.link(source, temp)  # Path.hardlink_to is 3.10+; macOS /usr/bin/python3 is 3.9
     except OSError:
         temp.write_bytes(data)
     temp.replace(path)

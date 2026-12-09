@@ -66,7 +66,10 @@ class HotInboxDebouncer(
      * ATTRIB event (or [retry]).
      */
     fun readable(files: List<File>): Boolean = files.all { file ->
-      !file.exists() || try {
+      // A link is "ready" on purpose: staging refuses it at once (BoundedFiles: SYMLINK) and the inbox is
+      // cleaned, instead of NOFOLLOW's ELOOP looking like a not-yet-readable push retried forever.
+      // (`exists()` follows links, so a dangling link must be caught before it.)
+      Files.isSymbolicLink(file.toPath()) || !file.exists() || try {
         Files.newInputStream(file.toPath(), LinkOption.NOFOLLOW_LINKS).use { it.read(ByteArray(1)) }
         true
       } catch (_: Exception) {

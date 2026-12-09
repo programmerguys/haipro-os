@@ -378,6 +378,23 @@ class HotInboxDebouncerTest {
     assertEquals(1, settled)
   }
 
+  @Test fun aLinkedPushIsReadySoStagingRefusesItInsteadOfRetryingForever() {
+    val target = File(tmp.newFolder(), "elsewhere.hbc").apply { writeBytes(ByteArray(8)) }
+    val manifest = File(tmp.root, "manifest.json").apply { writeText("{}") }
+    val linked = File(tmp.root, "overlay.hbc")
+    Files.createSymbolicLink(linked.toPath(), target.toPath())
+    val dangling = File(tmp.root, "app.hbc")
+    Files.createSymbolicLink(dangling.toPath(), File(tmp.root, "missing").toPath())
+    assertTrue(HotInboxDebouncer.readable(listOf(manifest, linked, dangling)))
+    // ...and the staging that follows refuses the link outright.
+    try {
+      BoundedFiles.rejectSymlink(linked)
+      fail("link accepted")
+    } catch (e: HotBundleRejected) {
+      assertEquals("SYMLINK", e.code)
+    }
+  }
+
   @Test fun unreadablePushesAreNotReady() {
     val ok = File(tmp.root, "manifest.json").apply { writeText("{}") }
     val locked = File(tmp.root, "overlay.hbc").apply { writeBytes(ByteArray(4)) }
