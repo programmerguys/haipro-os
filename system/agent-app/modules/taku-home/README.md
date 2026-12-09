@@ -629,6 +629,21 @@ content call --uri $A --method assistant/voice-cancel
   identity through cancellation, so old cleanup cannot stop or deliver into a newer recording.
   Starting one recorder cancels the other because the Engine owns one microphone lease.
 
+  **Voice across a hot cut** (`AudioIoShim`, hot bundles only). Capture, playback and the Gemini
+  Live session with its `sessionResumption` handle stay in the Audio Engine process; Live Talk,
+  dictation, reply reading and camera/screen share are owned by native objects in this process.
+  A JS reload (the M1.3 hot cut) used to end all of them, because `TakuVoice`'s module teardown
+  released the chat's voice focus, and releasing the call's thread ends Live Talk. Now the old
+  runtime's hot-cut participant calls `TakuVoice.hotCutArm()` in the barrier turn, before it answers.
+  For the next 8 s, which covers the 3 s TRIAL and a rollback reload, the focus release and the
+  vision end are held (`HOT_CUT_HOLD`) instead of run. The new runtime takes them back when it
+  re-enters the same thread or views vision again (`ATTACHED`, nothing released, the engine sees
+  no cancel). An empty first render ("" thread) does not count. If nobody takes them back within
+  8 s, each held teardown runs exactly once (`RELEASED`). A committed first frame
+  (`hotCutSettle`) or a refused barrier answer (`hotCutDisarm`) ends the arm early. Screen-off and
+  leaving the chat Activity still end the call at once. `TakuVoice.audioIoShimStatus()` returns
+  `{phase, armed, held, holds, adopted, released}`; logcat tag `AudioIoShim`.
+
 ## Design notes
 
 * All desktop pages share the existing wallpaper drawn once behind the pager. The wallpaper

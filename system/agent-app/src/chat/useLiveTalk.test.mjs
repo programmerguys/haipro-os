@@ -404,3 +404,24 @@ test('CE-09: shouldAcceptLiveSnapshot pure rules handle generation, sessionId, a
   assert.equal(shouldAcceptLiveSnapshot(s1, {...s1, sessionId: 's2', sequence: 1}), true);
   assert.equal(shouldAcceptLiveSnapshot({...s1, sessionId: 's2', sequence: 1}, {...s1, sessionId: 's1', sequence: 99}, new Set(['s1'])), false);
 });
+
+test('hot cut: the new runtime picks up the running call and its camera share without touching either', async t => {
+  // Native (AudioIoShim) held the call and the camera across the reload; the fresh hook has no history:
+  // no route restored yet (empty thread), no seen sessions, and the call is far into its sequence.
+  const calls = [];
+  const env = environment(t, '', visionNative(calls, {
+    liveVisionState: async () => JSON.stringify({mode: 'camera', facing: 'front', sessionId: 'live-7', frames: 412, dropped: 3, error: null, transport: true}),
+  }));
+  env.initial(snapshot('call-thread', true, 9_000, 'live-7', 3)); await env.settle();
+  assert.deepEqual(env.selected, ['call-thread'], 'the chat follows the call back to its thread');
+  assert.equal(env.host.result.active, true);
+  assert.equal(env.host.result.state.sessionId, 'live-7');
+  assert.equal(env.host.result.vision.mode, 'camera');
+  assert.equal(env.host.result.vision.facing, 'front');
+  assert.equal(env.host.result.vision.frames, 412);
+  assert.deepEqual(env.actions, [], 'no live-start or live-stop: the call was never interrupted');
+  assert.deepEqual(calls, [], 'no vision switch: the camera never stopped');
+  // Later events from the same call keep flowing into the new runtime.
+  env.emit(snapshot('call-thread', true, 9_001, 'live-7', 3)); await env.settle();
+  assert.equal(env.host.result.state.sequence, 9_001);
+});
