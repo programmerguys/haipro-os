@@ -3040,7 +3040,6 @@ final class TaskBroker {
     }
 
     static String command(String... arguments) throws Exception {
-        if (List.of(arguments).contains("org.agentos.assistant.WORKSPACE_REVOKED")) return "";
         throw new IOException("Unexpected host command in unit test");
     }
 }

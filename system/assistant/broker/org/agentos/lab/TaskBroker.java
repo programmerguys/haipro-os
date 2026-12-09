@@ -195,21 +195,12 @@ public final class TaskBroker {
         return b.toString("UTF-8");
     }
 
+    /**
+     * Queues an async TASK_UPDATE broadcast and returns at once: a wedged system_server must never hold the
+     * lane, the scan loop or startup that changed the task (see BroadcastNotifier).
+     */
     static void notifyUser(String id) {
-        try {
-            command(
-                    "/system/bin/am",
-                    "broadcast",
-                    "-a",
-                    "org.agentos.assistant.TASK_UPDATE",
-                    "-n",
-                    "org.agentos.assistant/.TaskNotificationReceiver",
-                    "--es",
-                    "task_id",
-                    id);
-        } catch (Exception e) {
-            System.err.println("notification: " + e);
-        }
+        BroadcastNotifier.SHARED.notifyTask(id);
     }
 
     static void recoverInterrupted() throws Exception {
@@ -301,6 +292,8 @@ public final class TaskBroker {
         retirePanelCapabilities();
         AccountBridge.start();
         NativeBridge.start();
+        // Task updates queued so far (recoverInterrupted's failures) go out now that the app can reach the broker.
+        BroadcastNotifier.SHARED.open();
         // Build properties and the app catalog load in the background, not in the first turn.
         TurnPrefetch.device();
         // Serving: a swapped jar now proves itself over the native socket, then commits (or restores the old jar).

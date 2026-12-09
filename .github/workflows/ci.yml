@@ -127,6 +127,8 @@ jobs:
         run: bash system/assistant/test-proactive-events-host.sh
       - name: Broker task queue retention and live-task scan (host)
         run: bash system/assistant/test-task-retention-host.sh
+      - name: Broker app broadcasts stay async and bounded (host)
+        run: bash system/assistant/test-broker-notify-host.sh
       - name: HaiPro work items, heartbeat and remote bridge (host)
         run: bash system/assistant/test-haipro-host.sh
       - name: HaiPro Suite apps shared core and broker contract (host)

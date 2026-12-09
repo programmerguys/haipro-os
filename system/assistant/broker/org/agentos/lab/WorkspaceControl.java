@@ -282,13 +282,13 @@ final class WorkspaceControl {
                 + "explain the restriction and completed work to the user. This tool operation was not performed. Choose the next step again.";
     }
 
+    private static final java.util.concurrent.atomic.AtomicLong REVOCATION_NOTICES = new java.util.concurrent.atomic.AtomicLong();
+
     private static void notifyRevocation(RevocationReceipt receipt) {
+        // Async and off this thread: a wedged system_server must not hold the revocation path (BroadcastNotifier).
         try {
-            TaskBroker.command("/system/bin/am", "broadcast",
-                    "--user", Integer.toString(receipt.screen().userId()),
-                    "-a", "org.agentos.assistant.WORKSPACE_REVOKED",
-                    "-n", "org.agentos.assistant/.TaskNotificationReceiver",
-                    "--es", "revocation", receipt.json().toString());
+            BroadcastNotifier.SHARED.post("revocation:" + REVOCATION_NOTICES.incrementAndGet(),
+                    BroadcastNotifier.revocation(receipt.screen().userId(), receipt.json().toString()));
         } catch (Exception error) {
             android.util.Log.w("TakuDedicatedScreens", "revocation notification: " + NativeBridge.publicError(error));
         }
