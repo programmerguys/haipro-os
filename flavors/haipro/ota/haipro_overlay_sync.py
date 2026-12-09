@@ -3,15 +3,19 @@
 """Wireless incremental OverlayFS hot-sync tool for userdebug beta devices.
 
 Inspired by AOSP `adevice` and Android OverlayFS (`adb remount`), this tool
-performs file-level SHA-256 + mode + SELinux-context incremental syncing from
-local AOSP product output directories (system, system_ext, product) to a
-userdebug device over USB or wireless ADB.
+performs file-level SHA-256 + mode incremental syncing from local AOSP product
+output directories (system, system_ext, product) to a userdebug device over
+USB or wireless ADB, restoring SELinux labels via device-native `restorecon`.
 
 Safety guarantees:
 - Strictly separates pure app/priv-app/framework JAR changes (targeted or
   userspace soft-restart `stop && start`) from high-risk system changes
   (sepolicy, init.rc, kernel/boot images, fstab, linker, APEX) which require
   a full reboot and are BLOCKED by default unless --allow-reboot is passed.
+- Strict partition boundary enforcement: device manifest entries must match
+  `/{partition}/{rel_path}` within allowed partitions; diff/delete only operate
+  on scanned partitions, and untouched partitions are preserved when persisting
+  the manifest.
 - --dry-run performs ZERO ADB write operations.
 - --reset-overlay restores clean partitions (clears manifest, re-enables
   dm-verity, reboots).
@@ -41,6 +45,7 @@ from typing import Any, Callable, Sequence
 
 SCHEMA_VERSION = 1
 DEFAULT_PARTITIONS: tuple[str, ...] = ("system", "system_ext", "product")
+ALLOWED_PARTITIONS: frozenset[str] = frozenset(DEFAULT_PARTITIONS)
 DEFAULT_DEVICE_MANIFEST = "/data/local/tmp/haipro_overlay_manifest.json"
 HASH_CHUNK_BYTES = 65536
 
@@ -62,7 +67,6 @@ class FileRecord:
     sha256: str
     size: int
     mode: str
-    selinux_context: str
 
     def to_manifest_entry(self) -> dict[str, Any]:
         return {
@@ -71,19 +75,40 @@ class FileRecord:
             "sha256": self.sha256,
             "size": self.size,
             "mode": self.mode,
-            "selinux_context": self.selinux_context,
         }
 
     @classmethod
     def from_manifest_entry(cls, device_path: str, entry: dict[str, Any]) -> "FileRecord":
+        partition = entry.get("partition")
+        rel_path = entry.get("rel_path")
+        if not isinstance(partition, str) or partition not in ALLOWED_PARTITIONS:
+            raise SyncError(
+                f"Manifest entry for {device_path!r} has disallowed partition {partition!r}; "
+                f"allowed: {sorted(ALLOWED_PARTITIONS)}"
+            )
+        if not isinstance(rel_path, str) or not rel_path or rel_path.startswith("/"):
+            raise SyncError(f"Manifest entry for {device_path!r} has invalid rel_path {rel_path!r}")
+        validate_safe_path(rel_path)
+        validate_safe_path(device_path)
+        expected_device_path = f"/{partition}/{posixpath.normpath(rel_path)}"
+        if device_path != expected_device_path or posixpath.normpath(rel_path) != rel_path:
+            raise SyncError(
+                f"Manifest path boundary violation: {device_path!r} does not match "
+                f"expected /{partition}/{rel_path}"
+            )
+        sha256_val = entry.get("sha256")
+        mode_val = entry.get("mode")
+        if not isinstance(sha256_val, str) or not sha256_val:
+            raise SyncError(f"Manifest entry for {device_path!r} missing valid sha256")
+        if not isinstance(mode_val, str) or not re.match(r"^[0-7]{3,4}$", mode_val):
+            raise SyncError(f"Manifest entry for {device_path!r} has invalid mode {mode_val!r}")
         return cls(
             device_path=device_path,
-            partition=str(entry["partition"]),
-            rel_path=str(entry["rel_path"]),
-            sha256=str(entry["sha256"]),
+            partition=partition,
+            rel_path=rel_path,
+            sha256=sha256_val,
             size=int(entry.get("size", 0)),
-            mode=str(entry["mode"]),
-            selinux_context=str(entry["selinux_context"]),
+            mode=mode_val,
         )
 
 
@@ -177,38 +202,27 @@ def infer_mode(local_path: pathlib.Path, rel_posix: str) -> str:
     return "0644"
 
 
-def infer_selinux_context(partition: str, rel_posix: str) -> str:
-    parts = pathlib.PurePosixPath(rel_posix).parts
-    top = parts[0] if parts else ""
-    if top in ("bin", "xbin"):
-        if partition == "system":
-            return "u:object_r:system_bin_file:s0"
-        return "u:object_r:system_file:s0"
-    if top in ("lib", "lib64"):
-        return "u:object_r:system_lib_file:s0"
-    return "u:object_r:system_file:s0"
-
-
 def scan_local_partitions(
     product_out: pathlib.Path,
     partitions: Sequence[str] = DEFAULT_PARTITIONS,
-) -> tuple[dict[str, FileRecord], dict[str, pathlib.Path]]:
-    """Scan local build output directories and return (records_by_device_path, local_path_map)."""
+) -> tuple[dict[str, FileRecord], dict[str, pathlib.Path], tuple[str, ...]]:
+    """Scan local build output directories and return (records, local_paths, scanned_partitions)."""
     root = product_out.resolve()
     if not root.is_dir():
         raise SyncError(f"Local product output directory does not exist: {root}")
 
     records: dict[str, FileRecord] = {}
     local_paths: dict[str, pathlib.Path] = {}
-    scanned_any_partition = False
+    scanned_partitions: list[str] = []
 
     for partition in partitions:
-        if partition not in DEFAULT_PARTITIONS:
+        if partition not in ALLOWED_PARTITIONS:
             raise SyncError(f"Unsupported partition {partition!r}; allowed: {DEFAULT_PARTITIONS}")
         part_dir = root / partition
         if not part_dir.is_dir():
             continue
-        scanned_any_partition = True
+        if partition not in scanned_partitions:
+            scanned_partitions.append(partition)
         for dirpath, dirnames, filenames in os.walk(part_dir, followlinks=False):
             dirnames.sort()
             filenames.sort()
@@ -228,39 +242,44 @@ def scan_local_partitions(
                     sha256=sha256_file(fpath),
                     size=fpath.stat().st_size,
                     mode=infer_mode(fpath, rel_posix),
-                    selinux_context=infer_selinux_context(partition, rel_posix),
                 )
                 records[device_path] = rec
                 local_paths[device_path] = fpath.resolve()
 
-    if not scanned_any_partition:
+    if not scanned_partitions:
         raise SyncError(
             f"None of the requested partitions {list(partitions)} exist under {root}"
         )
 
-    return records, local_paths
+    return records, local_paths, tuple(scanned_partitions)
 
 
 def compute_diff(
     local_records: dict[str, FileRecord],
     device_records: dict[str, FileRecord],
+    *,
+    scoped_partitions: Sequence[str] | None = None,
 ) -> SyncDiff:
+    """Compute incremental diff restricted strictly to scoped_partitions."""
+    scope = frozenset(scoped_partitions) if scoped_partitions is not None else None
     diff = SyncDiff()
+
     for path in sorted(local_records):
         local = local_records[path]
+        if scope is not None and local.partition not in scope:
+            continue
         remote = device_records.get(path)
         if remote is None:
             diff.added.append(local)
-        elif (
-            local.sha256 != remote.sha256
-            or local.mode != remote.mode
-            or local.selinux_context != remote.selinux_context
-        ):
+        elif local.sha256 != remote.sha256 or local.mode != remote.mode:
             diff.modified.append(local)
         else:
             diff.unchanged.append(path)
 
     for path in sorted(device_records):
+        remote = device_records[path]
+        if scope is not None and remote.partition not in scope:
+            continue
         if path not in local_records:
             diff.deleted.append(path)
 
@@ -344,11 +363,33 @@ def parse_device_manifest(raw_text: str) -> tuple[dict[str, FileRecord], dict[st
         raise SyncError("Device manifest 'files' field must be an object")
     records: dict[str, FileRecord] = {}
     for device_path, entry in files_obj.items():
-        validate_safe_path(device_path)
+        if not isinstance(device_path, str):
+            raise SyncError(f"Malformed manifest key: {device_path!r}")
         if not isinstance(entry, dict):
-            raise SyncError(f"Malformed manifest entry for {device_path}")
+            raise SyncError(f"Malformed manifest entry for {device_path!r}")
         records[device_path] = FileRecord.from_manifest_entry(device_path, entry)
     return records, data
+
+
+def merge_manifest_records(
+    device_records: dict[str, FileRecord],
+    local_records: dict[str, FileRecord],
+    scanned_partitions: Sequence[str],
+) -> tuple[dict[str, FileRecord], tuple[str, ...]]:
+    """Preserve records for untouched partitions while replacing scanned partitions."""
+    scanned_set = frozenset(scanned_partitions)
+    merged: dict[str, FileRecord] = {
+        path: rec
+        for path, rec in device_records.items()
+        if rec.partition not in scanned_set
+    }
+    for path, rec in local_records.items():
+        if rec.partition in scanned_set:
+            merged[path] = rec
+    all_partitions = tuple(
+        p for p in DEFAULT_PARTITIONS if p in scanned_set or any(r.partition == p for r in merged.values())
+    )
+    return merged, all_partitions
 
 
 def serialize_device_manifest(
@@ -440,6 +481,9 @@ class AdbClient:
     def root(self) -> None:
         self._exec(["root"], write=True)
 
+    def wait_for_device(self) -> None:
+        self._exec(["wait-for-device"], write=True)
+
     def remount(self) -> None:
         self._exec(["remount"], write=True)
 
@@ -451,7 +495,7 @@ class AdbClient:
         self._exec(["push", abs_local, record.device_path], write=True)
         q_remote = shlex.quote(record.device_path)
         self._exec(["shell", f"chmod {shlex.quote(record.mode)} {q_remote}"], write=True)
-        self._exec(["shell", f"chcon {shlex.quote(record.selinux_context)} {q_remote}"], write=True)
+        self._exec(["shell", f"restorecon {q_remote}"], write=True)
 
     def delete_file(self, device_path: str) -> None:
         validate_safe_path(device_path)
@@ -499,6 +543,7 @@ def build_sync_plan(
 
     cmds: list[list[str]] = [
         adb_base + ["root"],
+        adb_base + ["wait-for-device"],
         adb_base + ["remount"],
     ]
     for rec in diff.added + diff.modified:
@@ -507,7 +552,7 @@ def build_sync_plan(
         cmds.append(adb_base + ["shell", f"mkdir -p {shlex.quote(parent_dir)}"])
         cmds.append(adb_base + ["push", str(local_paths[rec.device_path]), rec.device_path])
         cmds.append(adb_base + ["shell", f"chmod {shlex.quote(rec.mode)} {q_remote}"])
-        cmds.append(adb_base + ["shell", f"chcon {shlex.quote(rec.selinux_context)} {q_remote}"])
+        cmds.append(adb_base + ["shell", f"restorecon {q_remote}"])
     for path in diff.deleted:
         cmds.append(adb_base + ["shell", f"rm -f {shlex.quote(path)}"])
     cmds.append(adb_base + ["push", "<manifest.tmp>", f"{device_manifest}.tmp"])
@@ -526,6 +571,7 @@ def build_reset_overlay_plan(adb_base: list[str], device_manifest: str) -> list[
     validate_safe_path(device_manifest)
     return [
         adb_base + ["root"],
+        adb_base + ["wait-for-device"],
         adb_base + ["shell", f"rm -f {shlex.quote(device_manifest)}"],
         adb_base + ["enable-verity"],
         adb_base + ["reboot"],
@@ -552,6 +598,7 @@ def run_reset_overlay(client: AdbClient, device_manifest: str) -> dict[str, Any]
     executed = False
     if not client.dry_run:
         client.root()
+        client.wait_for_device()
         client.delete_file(device_manifest)
         client.enable_verity()
         client.reboot()
@@ -575,7 +622,9 @@ def run_sync(
     allow_reboot: bool = False,
     local_manifest_file: pathlib.Path | None = None,
 ) -> tuple[int, dict[str, Any]]:
-    local_records, local_paths = scan_local_partitions(product_out, partitions=partitions)
+    local_records, local_paths, scanned_partitions = scan_local_partitions(
+        product_out, partitions=partitions
+    )
 
     if local_manifest_file is not None:
         raw_manifest = (
@@ -587,7 +636,11 @@ def run_sync(
         raw_manifest = client.read_device_manifest(device_manifest)
 
     device_records, _ = parse_device_manifest(raw_manifest)
-    diff = compute_diff(local_records, device_records)
+    diff = compute_diff(
+        local_records,
+        device_records,
+        scoped_partitions=scanned_partitions,
+    )
     risk = assess_risk(diff, allow_reboot=allow_reboot)
     plan = build_sync_plan(
         diff,
@@ -603,7 +656,7 @@ def run_sync(
         "dry_run": client.dry_run,
         "executed": False,
         "product_out": str(product_out.resolve()),
-        "partitions": list(partitions),
+        "partitions": list(scanned_partitions),
         "device_manifest": device_manifest,
         "summary": {
             "added": len(diff.added),
@@ -631,13 +684,17 @@ def run_sync(
         )
 
     client.root()
+    client.wait_for_device()
     client.remount()
     for rec in diff.added + diff.modified:
         client.push_file(local_paths[rec.device_path], rec)
     for path in diff.deleted:
         client.delete_file(path)
 
-    manifest_text = serialize_device_manifest(local_records, partitions=partitions)
+    merged_records, merged_partitions = merge_manifest_records(
+        device_records, local_records, scanned_partitions
+    )
+    manifest_text = serialize_device_manifest(merged_records, partitions=merged_partitions)
     client.write_device_manifest(device_manifest, manifest_text)
 
     if risk.restart_action == "reboot_required":

@@ -56,6 +56,8 @@ PRIVATE_KEY_MARKERS = (
     "BEGIN OPENSSH PRIVATE KEY",
 )
 
+FORBIDDEN_KEY_EXTENSIONS = frozenset({".pem", ".pk8", ".key", ".jks", ".keystore"})
+
 
 @dataclass
 class ValidationResult:
@@ -175,23 +177,28 @@ def validate_android_bp(bp_path: pathlib.Path, apex_name: str | None, result: Va
         if marker in text:
             result.errors.append(f"Android.bp must not contain private key material ({marker})")
 
+    code_lines = [line.split("//", 1)[0] for line in text.splitlines()]
+    code_text = "\n".join(code_lines)
+
     for block in ("apex", "apex_key", "android_app_certificate"):
-        if not re.search(rf"^\s*{block}\s*\{{", text, flags=re.M):
+        if not re.search(rf"^\s*{block}\s*\{{", code_text, flags=re.M):
             result.errors.append(f"Android.bp missing required {block} module declaration")
 
-    has_isolated_module = bool(
-        re.search(
-            r"^\s*(java_library|bootclasspath_fragment|systemserverclasspath_fragment)\s*\{",
-            text,
-            flags=re.M,
-        )
+    has_standalone_module = bool(
+        re.search(r"^\s*(java_library|cc_library|cc_binary)\s*\{", code_text, flags=re.M)
     )
-    if not has_isolated_module:
+    if not has_standalone_module:
         result.errors.append(
-            "Android.bp must declare an isolated java_library / bootclasspath_fragment / systemserverclasspath_fragment"
+            "Android.bp must declare a standalone java_library / cc_library / cc_binary module"
         )
 
-    if apex_name and f'name: "{apex_name}"' not in text:
+    for conflicting_fragment in ("bootclasspath_fragment", "systemserverclasspath_fragment"):
+        if re.search(rf"\b{conflicting_fragment}\b", code_text):
+            result.errors.append(
+                f"Android.bp must not declare {conflicting_fragment} when supportsRebootlessUpdate is true"
+            )
+
+    if apex_name and f'name: "{apex_name}"' not in code_text:
         result.errors.append(f'Android.bp must declare name: "{apex_name}" matching apex_manifest.json')
 
 
@@ -245,6 +252,15 @@ def validate_sepolicy(apex_dir: pathlib.Path, result: ValidationResult) -> None:
                     result.errors.append(f"{rel}:{lineno}: {message} ({code})")
 
 
+def validate_no_private_key_files(apex_dir: pathlib.Path, result: ValidationResult) -> None:
+    for path in sorted(apex_dir.rglob("*")):
+        if path.is_file() and path.suffix.lower() in FORBIDDEN_KEY_EXTENSIONS:
+            rel = str(path.relative_to(apex_dir))
+            result.errors.append(
+                f"Forbidden signing/private key file in APEX directory: {rel}"
+            )
+
+
 def validate_apex_dir(
     apex_dir: pathlib.Path,
     *,
@@ -256,6 +272,7 @@ def validate_apex_dir(
         result.errors.append(f"APEX directory does not exist: {resolved}")
         return result
 
+    validate_no_private_key_files(resolved, result)
     validate_manifest(resolved / "apex_manifest.json", result, prev_version=prev_version)
     validate_android_bp(resolved / "Android.bp", result.apex_name, result)
     validate_file_contexts(resolved / "file_contexts", result)

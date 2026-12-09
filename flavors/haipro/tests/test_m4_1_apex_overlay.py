@@ -52,7 +52,7 @@ def _run_cli(mod, argv: list[str], **kwargs: Any) -> tuple[int, str, str]:
 class MockDevice:
     """In-memory fake ADB runner simulating a userdebug Android device."""
 
-    WRITE_SUBCOMMANDS = frozenset({"root", "remount", "push", "enable-verity", "reboot"})
+    WRITE_SUBCOMMANDS = frozenset({"root", "wait-for-device", "remount", "push", "enable-verity", "reboot"})
 
     def __init__(self, *, build_type: str = "userdebug") -> None:
         self.build_type = build_type
@@ -195,6 +195,26 @@ class ApexBuilderTests(unittest.TestCase):
         self.assertFalse(res.ok)
         self.assertTrue(any("Duplicate" in e for e in res.errors))
 
+    def test_private_key_files_in_apex_dir_rejected(self) -> None:
+        for fname in ("com.haipro.runtime.pem", "release.pk8"):
+            key_file = self.work_apex / fname
+            key_file.write_text("dummy-key-placeholder\n", encoding="utf-8")
+            res = APEX.validate_apex_dir(self.work_apex)
+            self.assertFalse(res.ok, f"{fname} should be rejected")
+            self.assertTrue(any("private key file" in e.lower() for e in res.errors), res.errors)
+            key_file.unlink()
+
+    def test_classpath_fragment_conflicts_with_rebootless_update(self) -> None:
+        bp_path = self.work_apex / "Android.bp"
+        bp_path.write_text(
+            bp_path.read_text(encoding="utf-8")
+            + '\nsystemserverclasspath_fragment {\n    name: "bad-fragment",\n}\n',
+            encoding="utf-8",
+        )
+        res = APEX.validate_apex_dir(self.work_apex)
+        self.assertFalse(res.ok)
+        self.assertTrue(any("systemserverclasspath_fragment" in e for e in res.errors))
+
     def test_selinux_redline_violations_blocked(self) -> None:
         bad_rules = [
             ("allow haipro_runtime bpfloader:process transition;", "bpfloader"),
@@ -253,7 +273,7 @@ class OverlaySyncTests(unittest.TestCase):
         device = MockDevice()
         client = SYNC.AdbClient(serial="emulator-5554", runner=device.runner)
 
-        # 1. First sync: all 4 files added
+        # 1. First sync: all 4 files added; root -> wait-for-device -> remount; uses restorecon (never chcon)
         code, out, err = _run_cli(
             SYNC,
             ["--product-out", str(self.product_out), "--json"],
@@ -265,6 +285,15 @@ class OverlaySyncTests(unittest.TestCase):
         self.assertEqual(report1["summary"], {"added": 4, "modified": 0, "deleted": 0, "unchanged": 0})
         self.assertEqual(report1["risk"]["restart_action"], "soft_restart")
         self.assertEqual(len(device.pushed), 4)
+        idx_root = device.commands.index(["adb", "-s", "emulator-5554", "root"])
+        idx_wait = device.commands.index(["adb", "-s", "emulator-5554", "wait-for-device"])
+        idx_remount = device.commands.index(["adb", "-s", "emulator-5554", "remount"])
+        self.assertLess(idx_root, idx_wait)
+        self.assertLess(idx_wait, idx_remount)
+        shell_cmds = [c[4] for c in device.commands if len(c) >= 5 and c[3] == "shell"]
+        self.assertTrue(any(s.startswith("restorecon ") for s in shell_cmds))
+        self.assertFalse(any(s.startswith("chcon ") for s in shell_cmds))
+        self.assertNotIn("system_bin_file", OVERLAY_SYNC_PATH.read_text(encoding="utf-8"))
 
         # 2. Second sync with no changes: zero pushes, zero writes
         device.pushed.clear()
@@ -447,7 +476,7 @@ class OverlaySyncTests(unittest.TestCase):
         for local_src, _remote_dst in device.pushed:
             self.assertTrue(local_src.startswith("/"), f"Local push path must be absolute: {local_src}")
 
-        # Every shell chmod/chcon command must properly quote metacharacters
+        # Every shell chmod/restorecon command must properly quote metacharacters
         shell_cmds = [c[2] for c in device.commands if len(c) >= 3 and c[1] == "shell"]
         dash_chmod = [s for s in shell_cmds if "leading-dash" in s and s.startswith("chmod ")]
         self.assertEqual(len(dash_chmod), 1)
@@ -455,6 +484,99 @@ class OverlaySyncTests(unittest.TestCase):
         self.assertEqual(tokens[0], "chmod")
         self.assertEqual(tokens[1], "0644")
         self.assertEqual(tokens[2], "/system/framework/-leading-dash;touch $(id).jar")
+
+        dash_restorecon = [s for s in shell_cmds if "leading-dash" in s and s.startswith("restorecon ")]
+        self.assertEqual(len(dash_restorecon), 1)
+        r_tokens = shlex.split(dash_restorecon[0])
+        self.assertEqual(r_tokens, ["restorecon", "/system/framework/-leading-dash;touch $(id).jar"])
+        self.assertFalse(any(s.startswith("chcon ") for s in shell_cmds))
+
+    def test_partial_partition_sync_preserves_other_partitions_and_never_deletes_them(self) -> None:
+        device = MockDevice()
+        client = SYNC.AdbClient(runner=device.runner)
+
+        # Full sync of system, system_ext, product
+        code, _, err = _run_cli(SYNC, ["--product-out", str(self.product_out)], client=client)
+        self.assertEqual(code, 0, err)
+
+        # Now modify a file in `system` and sync ONLY `--partitions system`
+        self._write("system/framework/services.jar", b"jar-v2")
+        device.pushed.clear()
+        device.deleted.clear()
+        code, out, err = _run_cli(
+            SYNC,
+            ["--product-out", str(self.product_out), "--partitions", "system", "--json"],
+            client=client,
+        )
+        self.assertEqual(code, 0, err)
+        report = json.loads(out)
+        self.assertTrue(report["executed"])
+        self.assertEqual(report["partitions"], ["system"])
+        self.assertEqual(report["deleted"], [])
+        self.assertEqual(device.deleted, [])
+        self.assertEqual(report["modified"], ["/system/framework/services.jar"])
+
+        # Persisted manifest must still retain untouched system_ext & product records
+        persisted = json.loads(device.manifest_text)
+        self.assertIn("/system_ext/app/HaiproDaily/HaiproDaily.apk", persisted["files"])
+        self.assertIn("/product/overlay/HaiproOverlay.apk", persisted["files"])
+        self.assertIn("/system/framework/services.jar", persisted["files"])
+
+    def test_malicious_manifest_path_outside_partitions_rejected_with_zero_deletes(self) -> None:
+        malicious_manifests = [
+            {
+                "schema_version": 1,
+                "partitions": ["system"],
+                "files": {
+                    "/data/system/packages.xml": {
+                        "partition": "system",
+                        "rel_path": "packages.xml",
+                        "sha256": "deadbeef",
+                        "size": 10,
+                        "mode": "0644",
+                    }
+                },
+            },
+            {
+                "schema_version": 1,
+                "partitions": ["data"],
+                "files": {
+                    "/data/system/packages.xml": {
+                        "partition": "data",
+                        "rel_path": "system/packages.xml",
+                        "sha256": "deadbeef",
+                        "size": 10,
+                        "mode": "0644",
+                    }
+                },
+            },
+            {
+                "schema_version": 1,
+                "partitions": ["system"],
+                "files": {
+                    "/system/../data/system/packages.xml": {
+                        "partition": "system",
+                        "rel_path": "../data/system/packages.xml",
+                        "sha256": "deadbeef",
+                        "size": 10,
+                        "mode": "0644",
+                    }
+                },
+            },
+        ]
+        for bad in malicious_manifests:
+            device = MockDevice()
+            device.manifest_text = json.dumps(bad)
+            client = SYNC.AdbClient(runner=device.runner)
+            code, out, _ = _run_cli(
+                SYNC,
+                ["--product-out", str(self.product_out), "--json"],
+                client=client,
+            )
+            self.assertEqual(code, SYNC.EXIT_ERROR)
+            self.assertFalse(json.loads(out)["ok"])
+            self.assertEqual(device.deleted, [])
+            self.assertEqual(device.write_commands, [])
 
     def test_user_build_rejected_for_live_sync(self) -> None:
         device = MockDevice(build_type="user")
