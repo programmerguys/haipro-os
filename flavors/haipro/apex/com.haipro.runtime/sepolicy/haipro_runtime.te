@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: Apache-2.0
+# Minimal least-privilege SELinux skeleton for com.haipro.runtime APEX.
+# Complies with HaiPro OS Hot Reload v2.0 red-line prohibitions:
+# - No eBPF / bpfloader access
+# - No io_uring permissions
+# - No full-memory mlock / ipc_lock
+# - No memfd_create executable mappings
+
+type haipro_runtime, domain;
+
+# Allow system_server to read packaged javalib / config files from the mounted APEX.
+allow system_server system_file:dir r_dir_perms;
+allow system_server system_file:file r_file_perms;
+
+# Allow haipro_runtime domain read/write only on its own dedicated data directory.
+allow haipro_runtime haipro_runtime_data_file:dir create_dir_perms;
+allow haipro_runtime haipro_runtime_data_file:file create_file_perms;
