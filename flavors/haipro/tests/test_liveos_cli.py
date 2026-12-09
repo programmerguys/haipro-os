@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 import pathlib
 import subprocess
 import sys
@@ -278,10 +279,38 @@ class AdbHelpersTest(unittest.TestCase):
         adb = FakeAdb()
         _adb.root_shell("S1", "echo 'a b' && id -u", runner=adb)
         self.assertEqual(adb.calls[0][:4], ["adb", "-s", "S1", "shell"])
-        self.assertEqual(adb.calls[0][4], "su 0 sh -c 'echo '\"'\"'a b'\"'\"' && id -u'")
+        self.assertEqual(adb.calls[0][4], _adb.ROOT_SH_C + "'echo '\"'\"'a b'\"'\"' && id -u'")
         with self.assertRaises(_adb.AdbError) as failed:
             _adb.root_shell("S1", "false", runner=FakeAdb(returncode=1))
         self.assertEqual(failed.exception.code, "ADB_ROOT_SHELL_FAILED")
+
+    def _device_sh(self, shell_arg, uid, with_su):
+        """Runs an `adb shell` argument with a real sh whose PATH holds only a fake `id` and maybe a `su`."""
+        with tempfile.TemporaryDirectory() as bin_dir:
+            def tool(name, body):
+                path = os.path.join(bin_dir, name)
+                with open(path, "w") as handle:
+                    handle.write("#!/bin/sh\n" + body + "\n")
+                os.chmod(path, 0o755)
+            tool("id", f'[ "$1" = -u ] && echo {uid}')
+            if with_su:  # `su 0 sh -c X`: drop "0", run the rest as uid 0 (marked for the test)
+                tool("su", 'shift; SU_USED=1 exec "$@"')
+            os.symlink("/bin/sh", os.path.join(bin_dir, "sh"))
+            return subprocess.run(["/bin/sh", "-c", shell_arg], env={"PATH": bin_dir}, capture_output=True, text=True)
+
+    def test_root_prefix_runs_direct_on_a_uid0_adb_without_su(self):
+        # Pixel 9 userdebug: `adb shell` is uid=0 and there is no su binary at all.
+        proc = self._device_sh(_adb.root_sh_c("echo \"ran:${SU_USED:-direct}\""), uid=0, with_su=False)
+        self.assertEqual((proc.returncode, proc.stdout.strip()), (0, "ran:direct"), proc.stderr)
+        failed = self._device_sh(_adb.root_sh_c("exit 7"), uid=0, with_su=False)
+        self.assertEqual(failed.returncode, 7)
+
+    def test_root_prefix_uses_su_when_adb_shell_is_not_root(self):
+        proc = self._device_sh(_adb.root_sh_c("echo \"ran:${SU_USED:-direct}\""), uid=2000, with_su=True)
+        self.assertEqual((proc.returncode, proc.stdout.strip()), (0, "ran:1"), proc.stderr)
+        missing = self._device_sh(_adb.root_sh_c("echo hi"), uid=2000, with_su=False)
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertNotIn("hi", missing.stdout)
 
     def test_atomic_push_stages_then_renames_with_the_reference_owner_and_label(self):
         with tempfile.NamedTemporaryFile() as local:

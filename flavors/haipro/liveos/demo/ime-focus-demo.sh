@@ -14,7 +14,7 @@
 #   status     print the receipt;  trace  pull and decode the trace ring;  reset  remove the inbox table
 #   all        baseline act1 act2 act3 malformed (restart and regress are separate: they disturb Home)
 #
-# Needs: adb with root (`su 0`), TakuAgent with the embedded -1 page on (files/minus_one_surface), the -1 page
+# Needs: adb with root (direct uid-0 adb, or `su 0`), TakuAgent with the embedded -1 page on (files/minus_one_surface), the -1 page
 # on screen, and the screen position of its text field: --tap X,Y (or IME_DEMO_TAP=X,Y). The script never types
 # text, so nothing can be sent as a turn. Raw data goes to --out (default .tmp-verify/ime-focus-demo/<stamp>/);
 # copy the run you keep into the evidence folder named in docs/live-os/status/A2.md.
@@ -65,7 +65,7 @@ root_sh() {
   local local_script="$OUT/.root.sh"
   cat > "$local_script"
   "${ADB[@]}" push "$local_script" "$STAGE.sh" >/dev/null
-  "${ADB[@]}" shell "su 0 sh $STAGE.sh; rc=\$?; rm -f $STAGE.sh; exit \$rc"
+  "${ADB[@]}" shell "\$([ \"\$(id -u)\" = 0 ] || echo su 0) sh $STAGE.sh; rc=\$?; rm -f $STAGE.sh; exit \$rc"
 }
 
 need_tap() {

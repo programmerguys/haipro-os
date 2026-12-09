@@ -14,6 +14,7 @@
     "pathTemplate": "/os-update/v1/{channel}/{device}/{type}/{incr}"
   },
   "builtinSkills": [
-    "haipro-personal-workflow"
+    "haipro-personal-workflow",
+    "haipro-live-os"
   ]
 }

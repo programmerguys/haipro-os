@@ -15,13 +15,14 @@ public final class NativeTurnSkillsTest {
     private static final String LIBTV = "taku-libtv";
     private static final String HIGGSFIELD = "taku-higgsfield";
     private static final String HAIPRO_WORKFLOW = "haipro-personal-workflow";
+    private static final String HAIPRO_LIVE_OS = "haipro-live-os";
     private static final String V1 = "---\nname: taku-open-access\ndescription: Old device access.\n---\nVersion one.\n";
     private static final String V2 = V1.replace("Old device access.", "New device access.") + "New command.\n";
     private static final String V3 = V2 + "Another new command.\n";
     private static final String FIGMA_MOTION = "taku-figma-motion";
     private static final List<String> BUILTINS = List.of("taku-app-development", "taku-system-ai-settings",
             NAME, "taku-plugin-creator", FIGMA_MOTION, LIBTV, "taku-capcut-editing", HIGGSFIELD,
-            HAIPRO_WORKFLOW);
+            HAIPRO_WORKFLOW, HAIPRO_LIVE_OS);
     private static int checks;
 
     private static void check(boolean value, String message) {
@@ -43,7 +44,8 @@ public final class NativeTurnSkillsTest {
         unsafe.putObject(unsafe.staticFieldBase(target), unsafe.staticFieldOffset(target), home);
     }
     private static String document(String name) throws IOException {
-        if (name.equals(LIBTV) || name.equals(HIGGSFIELD) || name.equals(HAIPRO_WORKFLOW)) {
+        if (name.equals(LIBTV) || name.equals(HIGGSFIELD) || name.equals(HAIPRO_WORKFLOW)
+                || name.equals(HAIPRO_LIVE_OS)) {
             return Files.readString(Path.of("system/assistant/assets/skills", name, "SKILL.md"));
         }
         return "---\nname: " + name + "\ndescription: Fixture skill.\n---\n";
@@ -443,6 +445,7 @@ public final class NativeTurnSkillsTest {
             installBuiltinOnNativeTurn(LIBTV);
             installBuiltinOnNativeTurn(HIGGSFIELD);
             installBuiltinOnNativeTurn(HAIPRO_WORKFLOW);
+            installBuiltinOnNativeTurn(HAIPRO_LIVE_OS);
             for (String method : List.of("turn/start", "thread/realtime/start")) {
                 for (boolean existing : new boolean[]{false, true})
                     for (String reason : List.of("", "LOCAL_MODIFIED", "UNVERIFIED_BASELINE")) upgrade(method, existing, reason);

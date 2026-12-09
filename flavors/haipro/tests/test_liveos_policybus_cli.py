@@ -11,6 +11,7 @@ import base64
 import contextlib
 import io
 import json
+import os
 import pathlib
 import shlex
 import subprocess
@@ -50,8 +51,8 @@ class FakePhone:
             return ok()
         assert cmd[:4] == ["adb", "-s", "PIXEL9", "shell"], cmd
         shell = cmd[4]
-        assert shell.startswith("su 0 sh -c "), shell
-        script = shlex.split(shell)[4]
+        assert shell.startswith(_adb.ROOT_SH_C), shell
+        script = shlex.split(shell[len(_adb.ROOT_SH_C):])[0]
         if "pgrep -f org.agentos.lab.TaskBroker" in script:
             return ok(self.jar + "\n" if self.jar else "")
         if "app_process" in script:
@@ -148,6 +149,40 @@ class SocketPathTest(unittest.TestCase):
         req = {"action": "policy/put", "table": "x" * policybus.MAX_TABLE_BYTES, "trialMode": "auto", "trialMs": 600000, "note": "n" * 512}
         payload = base64.b64encode(json.dumps(req, separators=(",", ":")).encode()).decode()
         self.assertLess(len(payload), 128 * 1024 - 1024)
+
+
+class DirectRootTest(unittest.TestCase):
+    """Pixel 9 userdebug: `adb shell` is already uid=0 and there is no `su` binary. The real `adb shell` argument
+    runs in a real sh whose PATH has a uid-0 `id`, a `su` that fails loudly, and stand-ins for the phone tools."""
+
+    def test_status_reaches_the_client_without_su(self):
+        with tempfile.TemporaryDirectory() as bin_dir:
+            def tool(name, body):
+                path = os.path.join(bin_dir, name)
+                pathlib.Path(path).write_text("#!/bin/sh\n" + body + "\n")
+                os.chmod(path, 0o755)
+            tool("id", '[ "$1" = -u ] && echo 0')
+            tool("su", 'echo "su: not found" >&2; exit 127')
+            tool("pgrep", "exit 1")
+            tool("app_process", 'printf \'{"ok":true,"result":{"classpath":"%s","action":"%s"}}\\n\' '
+                 '"$CLASSPATH" "$(echo "$3" | base64 -d | sed -n \'s/.*"action":"\\([^"]*\\)".*/\\1/p\')"')
+            calls = []
+
+            def device(cmd, **kwargs):
+                calls.append(cmd)
+                if cmd == ["adb", "devices"]:
+                    return subprocess.CompletedProcess(cmd, 0, "List of devices attached\nPIXEL9\tdevice\n", "")
+                self.assertEqual(cmd[:4], ["adb", "-s", "PIXEL9", "shell"])
+                return subprocess.run(["/bin/sh", "-c", cmd[4]], env={"PATH": bin_dir + ":/usr/bin:/bin"},
+                                      capture_output=True, text=True, timeout=20)
+
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = policybus.main(["status"], runner=device, env={}, sleep=lambda s: None)
+        self.assertEqual(code, 0, err.getvalue())
+        self.assertEqual(json.loads(out.getvalue()), {"classpath": policybus.DEFAULT_BROKER_JAR, "action": "policy/status"})
+        self.assertNotIn("su: not found", err.getvalue())
+        self.assertEqual(len([c for c in calls if c[3:4] == ["shell"]]), 2, "probe + client, no extra uid probe")
 
 
 class LocalChecksTest(unittest.TestCase):

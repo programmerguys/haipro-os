@@ -60,7 +60,7 @@ for i in $(seq 1 "$rounds"); do
   how="$mode"
   if [ "$mode" = mixed ]; then how=$([ $((RANDOM % 2)) = 0 ] && echo kill9 || echo force-stop); fi
   case "$how" in
-    kill9) adb_ shell "su 0 sh -c 'kill -9 \$(pidof $package)'" || true ;;
+    kill9) adb_ shell "\$([ \"\$(id -u)\" = 0 ] || echo su 0) sh -c 'kill -9 \$(pidof $package)'" || true ;;
     force-stop) adb_ shell am force-stop "$package" ;;
     hotcut) sh -c "$hotcut_cmd" ;;
   esac

@@ -23,6 +23,14 @@ Runner = Callable[..., subprocess.CompletedProcess]
 SERIAL_ENV = ("HAIPRO_SERIAL", "ANDROID_SERIAL")
 STAGING_DIR = "/data/local/tmp"
 _REMOTE = re.compile(r"/[A-Za-z0-9._/@+-]+")
+# The root-shell prefix: `su 0` only when the adb shell is not already uid 0. A userdebug Pixel 9 with direct-root
+# adb (`adb shell` is uid=0) has no `su` binary at all, while other devices need `su 0`; the device decides per call.
+ROOT_SH_C = '$([ "$(id -u)" = 0 ] || echo su 0) sh -c '
+
+
+def root_sh_c(script: str) -> str:
+    """The `adb shell` argument that runs ``script`` as root, with or without a `su` binary on the device."""
+    return ROOT_SH_C + shlex.quote(script)
 
 
 class AdbError(RuntimeError):
@@ -64,8 +72,8 @@ def resolve_serial(explicit: Optional[str] = None, *, env: Optional[Mapping[str,
 
 def root_shell(serial: Optional[str], script: str, *, runner: Runner = subprocess.run, timeout: float = 60,
                check: bool = True) -> subprocess.CompletedProcess:
-    """Runs a POSIX sh script as root on the device (``su 0 sh -c``), capturing text output."""
-    cmd = [*adb_base(serial), "shell", "su 0 sh -c " + shlex.quote(script)]
+    """Runs a POSIX sh script as root on the device (``root_sh_c``: direct when uid 0, else ``su 0``)."""
+    cmd = [*adb_base(serial), "shell", root_sh_c(script)]
     try:
         proc = runner(cmd, capture_output=True, text=True, timeout=timeout, check=False)
     except subprocess.TimeoutExpired as exc:

@@ -6,7 +6,7 @@ whose name matches `[a-z][a-z0-9_]*`; modules starting with `_` are shared helpe
 
 | Path | What | PR |
 | --- | --- | --- |
-| `cli/_adb.py` | `resolve_serial` (`--serial` → `$HAIPRO_SERIAL` / `$ANDROID_SERIAL` → the only device), `root_shell` (`su 0 sh -c`), `atomic_push` (stage → `.part` with the reference directory's owner and SELinux label → `mv`) | A0 |
+| `cli/_adb.py` | `resolve_serial` (`--serial` → `$HAIPRO_SERIAL` / `$ANDROID_SERIAL` → the only device), `root_shell` (`sh -c` when `adb shell` is already uid 0, else `su 0 sh -c`), `atomic_push` (stage → `.part` with the reference directory's owner and SELinux label → `mv`) | A0 |
 | `cli/policy.py` | `lint`, `replay`, `diff`, `gen-builtins [--check]` | A1 |
 | `cli/policybus.py` | `put`, `status`, `revert`, `reset`, `trace`, `replay` | A3 |
 | `cli/shell.py`, `shell/` | `units`, `golden`, `build`, `diff`, `cut`, `status`, `rollback`, `drill`; `units.json`, `guard.sh` | A4 |
