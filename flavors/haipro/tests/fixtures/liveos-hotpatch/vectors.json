@@ -1,0 +1,85 @@
+{
+  "schema": "haipro.liveos-hotpatch-vectors/1",
+  "baseBuildId": "hp-fixture-base",
+  "edits": [
+    "feed-color.module.js",
+    "badge-new.module.js",
+    "app-multiline.module.js"
+  ],
+  "rejects": [
+    {
+      "name": "unknown-dependency",
+      "code": "HOTPATCH_DEP_UNKNOWN",
+      "source": "// @module src/nodeps.ts\nr(\"src/missing.ts\")\n"
+    },
+    {
+      "name": "unbalanced",
+      "code": "HOTPATCH_MODULE_UNBALANCED",
+      "source": "// @module src/nodeps.ts\nfunction x(){return [1,2}\n"
+    },
+    {
+      "name": "unterminated-template",
+      "code": "HOTPATCH_MODULE_UNBALANCED",
+      "source": "// @module src/nodeps.ts\nvar s=`open ${1}\n"
+    },
+    {
+      "name": "no-header",
+      "code": "HOTPATCH_MODULE_HEADER",
+      "source": "e.x=1\n"
+    },
+    {
+      "name": "new-vendor-module",
+      "code": "HOTPATCH_NEW_VENDOR_MODULE",
+      "source": "// @module node_modules/leftpad/index.js\nm.exports=1\n"
+    },
+    {
+      "name": "index-out-of-range",
+      "code": "HOTPATCH_DEP_INDEX",
+      "source": "// @module src/unused.ts\n// @deps [\"node_modules/react/index.js\"]\nvar t=r(d[3])\n"
+    },
+    {
+      "name": "escaped-key",
+      "code": "HOTPATCH_DEP_KEY_INVALID",
+      "source": "// @module src/nodeps.ts\nr(\"src\\\\x.ts\")\n"
+    },
+    {
+      "name": "bad-factory",
+      "code": "HOTPATCH_MODULE_HEADER",
+      "source": "// @module src/nodeps.ts\n// @factory function(g,r,r,a,m,e,d)\ne.x=1\n"
+    }
+  ],
+  "pathHash": [
+    {
+      "key": "src/App.tsx",
+      "id": 1107273888
+    },
+    {
+      "key": "src/minusone/Badge.tsx",
+      "id": 2121295867
+    },
+    {
+      "key": "node_modules/react/index.js",
+      "id": 1015469985
+    },
+    {
+      "key": "src/路径/模块.tsx",
+      "id": 1379353387
+    }
+  ],
+  "collision": {
+    "key": "src/minusone/Badge.tsx",
+    "taken": {
+      "src/zz-squatter.ts": 2121295867
+    },
+    "expectId": 2118636731
+  },
+  "createdAt": 1796840000,
+  "overlay": {
+    "buildId": "hp-2-fixture",
+    "rollbackIndex": 2
+  },
+  "reset": {
+    "buildId": "hp-3-base",
+    "rollbackIndex": 3
+  }
+}

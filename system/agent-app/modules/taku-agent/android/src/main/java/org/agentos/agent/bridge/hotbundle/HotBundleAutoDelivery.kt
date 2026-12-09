@@ -11,6 +11,11 @@ import java.nio.file.LinkOption
  * once the inbox has been quiet that long. Events for the app's own outputs ([IGNORED]) never re-arm it,
  * and an entry that is a symbolic link is refused here already (staging refuses links too).
  *
+ * Live-OS B3: the broker's on-phone hot patcher writes every file complete (`.part` → owner and label → rename)
+ * and drops an [ATOMIC_MARKER] holding the SHA-256 of its `manifest.json` just before the manifest. While that
+ * marker matches the manifest in the inbox there is nothing left to settle, so the drain runs at once (debounce
+ * 0). A stale marker matches no other manifest, so an adb push is never shortened by one.
+ *
  * Pure JVM: the Android `FileObserver` adapter lives in [HotBundleRuntime]; tests drive [onEvent].
  */
 class HotInboxDebouncer(
@@ -33,7 +38,7 @@ class HotInboxDebouncer(
         return
       }
     }
-    rearm(debounceMs)
+    rearm(if (atomicDelivery(inbox)) 0 else debounceMs)
   }
 
   /** Looks again after [delayMs] (a push not yet readable, or staging refused while a TRIAL runs). */
@@ -58,6 +63,28 @@ class HotInboxDebouncer(
     const val DEBOUNCE_MS = 150L
     /** Files the app itself writes into the inbox. */
     val IGNORED = setOf("last_result.json")
+    /** Written by the broker's hot patcher: the SHA-256 (hex) of the `manifest.json` it delivered complete. */
+    const val ATOMIC_MARKER = ".atomic"
+    private const val MANIFEST = "manifest.json"
+    private val SHA256_HEX = Regex("[0-9a-f]{64}")
+
+    /**
+     * True when [ATOMIC_MARKER] names the `manifest.json` now in [inbox]: every file of that delivery was renamed
+     * into place complete before the manifest, so staging may start without waiting for a push to settle.
+     * Links, an oversized manifest or marker, or any read failure count as "not atomic" (the normal 150 ms path).
+     */
+    fun atomicDelivery(inbox: File): Boolean = try {
+      val marker = File(inbox, ATOMIC_MARKER)
+      val manifest = File(inbox, MANIFEST)
+      if (Files.isSymbolicLink(marker.toPath()) || Files.isSymbolicLink(manifest.toPath())) false
+      else if (!marker.isFile || !manifest.isFile || marker.length() > 128 || manifest.length() > HotBundleManifest.MAX_ENVELOPE_BYTES) false
+      else {
+        val expected = Files.readAllBytes(marker.toPath()).toString(Charsets.US_ASCII).trim()
+        SHA256_HEX.matches(expected) && sha256Hex(Files.readAllBytes(manifest.toPath())) == expected
+      }
+    } catch (_: Exception) {
+      false
+    }
 
     /**
      * Whether everything a push delivered can be opened by this process right now. Root pushes files
