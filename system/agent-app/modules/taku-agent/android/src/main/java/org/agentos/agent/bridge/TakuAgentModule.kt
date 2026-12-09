@@ -456,7 +456,7 @@ class TakuAgentModule : Module() {
 
   override fun definition() = ModuleDefinition {
     Name("TakuAgent")
-    Events("onOpenConversation", "onOpenThread", "onDraft", "onImeInsets", "onSessionEventBatch", "onMatterEventBatch", "onConversationVisibility", "onSecretSubmit", "onComposerAttachment", "onChatAppearance")
+    Events("onOpenConversation", "onOpenThread", "onDraft", "onImeInsets", "onSessionEventBatch", "onMatterEventBatch", "onConversationVisibility", "onSecretSubmit", "onComposerAttachment", "onChatAppearance", "onHotCutQuiesce")
     OnCreate {
       SecretFields.onSubmit = { fieldId -> sendEvent("onSecretSubmit", mapOf("fieldId" to fieldId)) }
       val application = appContext.reactContext?.applicationContext as? Application
@@ -483,6 +483,28 @@ class TakuAgentModule : Module() {
     Function("hotBundleCommitReady") { HotBundleRuntime.commitReady() }
     /** Hot-slot state, quarantine and this process's launch plan as JSON (drill / diagnostics). */
     Function("hotBundleStatus") { HotBundleRuntime.statusJson() }
+    /** L2 hot cut (M1.3): quiesce animations, promote the prewarmed pending build, reload in place. Async. */
+    Function("hotBundleHotCut") { HotBundleRuntime.requestHotCut() }
+    /** Whether hot bundles (and so the hot cut) are on; checked once by src/native/hotCutInstall.ts. */
+    Function("hotCutEnabled") { HotBundleRuntime.hotCutEnabled() }
+    /** src/native/hotCut.ts subscribed to `onHotCutQuiesce`: it is now the barrier's JS participant. */
+    Function("hotCutListen") {
+      HotBundleRuntime.quiesceEmitter = { token -> sendEvent("onHotCutQuiesce", mapOf("token" to token.toDouble())) }
+      true
+    }
+    /** JS answer to `onHotCutQuiesce`: animations cancelled, frames drained, gesture in flight. */
+    Function("hotCutQuiesced") { token: Double, cancelled: Int, frames: Int, busy: Boolean ->
+      HotBundleRuntime.hotCutQuiesced(token.toLong(), cancelled, frames, busy)
+    }
+    /** Fine-grained hot-cut state (HotCutStateSnapshot): one small value per key; no-ops while off. */
+    Function("hotCutStatePut") { key: String, value: String ->
+      val store = HotBundleRuntime.snapshotStore() ?: return@Function false
+      store.putString(key, value)
+      true
+    }
+    Function("hotCutStateGet") { key: String -> HotBundleRuntime.snapshotStore()?.getString(key) }
+    Function("hotCutStateRemove") { key: String -> HotBundleRuntime.snapshotStore()?.remove(key); true }
+    Function("hotCutStateKeys") { prefix: String -> HotBundleRuntime.snapshotStore()?.keys(prefix) ?: emptyList() }
     /** The chat background, `dark` (default) or `light`; see [ChatAppearance]. */
     Function("chatAppearance") {
       val context = appContext.reactContext?.applicationContext ?: return@Function ChatAppearance.DARK
@@ -527,6 +549,9 @@ class TakuAgentModule : Module() {
       if (backdrop?.activity?.isDestroyed == true) releaseBackdrop(backdrop)
     } }
     OnDestroy {
+      // The JS runtime this module served is gone (reload or teardown): no quiesce participant until
+      // the next runtime's hotCut.ts subscribes again.
+      HotBundleRuntime.quiesceEmitter = null
       handoffCalls.shutdown()
       SecretFields.onSubmit = null
       composerPicker.close()

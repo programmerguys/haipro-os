@@ -10,7 +10,9 @@ import android.os.HandlerThread
 import android.os.Looper
 import android.security.FileIntegrityManager
 import android.util.Log
+import android.view.Choreographer
 import com.facebook.react.ReactHost
+import com.facebook.react.common.build.ReactBuildConfig
 import java.io.File
 import java.lang.ref.WeakReference
 import java.util.concurrent.Executors
@@ -32,7 +34,21 @@ object HotBundleRuntime {
 
   @Volatile private var manager: HotBundleSlotManager? = null
   @Volatile private var plan: LaunchPlan? = null
+  /** The plan React Native actually loaded (single-file seam or split loader); commits need it. */
+  @Volatile private var delivered: LaunchPlan? = null
   @Volatile private var foreground = false
+  /** Whether [HotBundleSplitLoader] owns the host's loader; split slots are unlaunchable otherwise. */
+  @Volatile private var splitLoaderInstalled = false
+  private var prewarmer: HotBundlePrewarmer? = null
+  private var coordinator: HotCutCoordinator? = null
+  @Volatile private var snapshot: HotCutStateSnapshot? = null
+  /** Off-screen surface bookkeeping for cuts; the surface owner registers its surfaces here. */
+  val surfaces = SurfaceLazyInvalidationRegistry()
+  /** Set by the surface owner (Taku Home's card pool) to detach off-screen surfaces before a cut. */
+  @Volatile var surfaceController: SurfaceController? = null
+  /** Set by TakuAgentModule: posts `onHotCutQuiesce` to JS; null while no JS participant listens. */
+  @Volatile var quiesceEmitter: ((Long) -> Unit)? = null
+  private val barrier = HotCutAnimationBarrier({ token -> quiesceEmitter?.let { it(token); true } ?: false })
   private var watchdog: HotBundleWatchdog? = null
   private var reactHost: WeakReference<ReactHost>? = null
   private val main by lazy { Handler(Looper.getMainLooper()) }
@@ -53,6 +69,15 @@ object HotBundleRuntime {
       Cancellable { timers.removeCallbacks(runnable) }
     }, ::onRollback)
     installCrashRecorder()
+    if (created.enabled) {
+      prewarmer = HotBundlePrewarmer(created, io, log = { Log.i(TAG, it) })
+      snapshot = try { HotCutStateSnapshot(File(application.filesDir, "hot_cut/state.kv")) } catch (e: Exception) {
+        Log.w(TAG, "hot-cut snapshot off: ${e.message}"); null
+      }
+      coordinator = HotCutCoordinator(created, barrier, surfaces, snapshot, object : SurfaceController {
+        override fun detach(id: String) { surfaceController?.detach(id) }
+      }, ::reloadForCut, log = { Log.i(TAG, it) })
+    }
     application.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
       override fun onActivityResumed(activity: Activity) { foreground = true; maybeArm() }
       override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
@@ -83,6 +108,7 @@ object HotBundleRuntime {
       verifier = HotBundleVerifier(TrustAnchors.merge(*anchors.toTypedArray())),
       fsVerity = verity,
       log = { Log.i(TAG, it) },
+      splitSupported = { splitLoaderInstalled },
     )
   }
 
@@ -90,32 +116,91 @@ object HotBundleRuntime {
   fun bundleFile(useDeveloperSupport: Boolean): String? {
     if (useDeveloperSupport) return null
     val current = manager ?: return null
-    val resolved = synchronized(this) { plan ?: current.resolveForLaunch().also { plan = it } }
-    Log.i(TAG, "JS from ${resolved.slot.id} build=${resolved.buildId} trial=${resolved.trial} (${resolved.reason})")
-    maybeArm()
+    val resolved = currentPlan(current)
+    delivered = resolved.takeIf { it.bundlePath != null || it.slot == Slot.BUILTIN }
     return resolved.bundlePath
   }
 
-  fun onReactHost(host: ReactHost) {
+  private fun currentPlan(current: HotBundleSlotManager): LaunchPlan {
+    val resolved = synchronized(this) { plan ?: current.resolveForLaunch().also { plan = it } }
+    Log.i(TAG, "JS from ${resolved.slot.id} build=${resolved.buildId} trial=${resolved.trial} layout=${if (resolved.split) "split" else "single"} (${resolved.reason})")
+    maybeArm()
+    return resolved
+  }
+
+  fun onReactHost(context: Context, host: ReactHost) {
     reactHost = WeakReference(host)
+    val current = manager ?: return
+    // Release builds with hot bundles on: one dynamic loader for cold start, hot cut and rollback.
+    // Debug builds load from Metro (and DevLauncher owns this loader slot); no trust = nothing to load.
+    if (!current.enabled || ReactBuildConfig.DEBUG) return
+    val loader = HotBundleSplitLoader(context.assets, { currentPlan(current) }, { delivered = it })
+    splitLoaderInstalled = HotBundleSplitLoader.install(host, loader) { Log.w(TAG, it) }
+    Log.i(TAG, "split loader ${if (splitLoaderInstalled) "installed" else "unavailable; split slots disabled"}")
   }
 
   /** Called from JS once its first frame committed (see src/native/hotBundle.ts). */
   fun commitReady(): String {
     val current = plan?.takeIf { it.slot != Slot.BUILTIN } ?: return JSONObject().put("result", "builtin").toString()
     val dog = watchdog ?: return JSONObject().put("result", "off").toString()
+    // Never commit a build React Native did not load (e.g. a plan resolved but the loader fell back).
+    if (delivered?.launchAt != current.launchAt) return JSONObject().put("result", "undelivered").toString()
     if (current.drill == "withhold-commit") {
       Log.w(TAG, "drill withhold-commit: ignoring the first-frame commit of ${current.buildId}")
       return JSONObject().put("result", "withheld").toString()
     }
     val result = dog.commitReady(current)
+    coordinator?.let { cut ->
+      cut.onCommitReady()
+      main.post { Choreographer.getInstance().postFrameCallback { cut.onFirstFrame() } }
+    }
     if (current.drill == "crash-early") {
       main.postDelayed({ throw IllegalStateException("hot-bundle drill crash-early (${current.buildId})") }, CRASH_EARLY_DELAY_MS)
     }
     return JSONObject().put("result", result.javaClass.simpleName).put("buildId", current.buildId ?: JSONObject.NULL).toString()
   }
 
-  fun statusJson(): String = manager?.statusJson(plan)?.toString() ?: JSONObject().put("enabled", false).toString()
+  fun statusJson(): String = manager?.statusJson(plan)?.apply {
+    put("splitLoader", splitLoaderInstalled)
+    prewarmer?.lastReport?.let { r ->
+      put("prewarm", JSONObject().put("stageMs", r.stageMs).put("warmMs", r.warmMs).put("warmedBytes", r.warmedBytes)
+        .put("result", if (r.result is StageResult.Staged) "staged" else (r.result as StageResult.Rejected).code))
+    }
+    coordinator?.timeline?.let { put("hotCut", it.toJson()) }
+  }?.toString() ?: JSONObject().put("enabled", false).toString()
+
+  // ---------------------------------------------------------------------------------- L2 hot cut (M1.3)
+
+  /**
+   * Runs one hot cut on the io thread (the barrier waits for JS, so it must never block the JS thread).
+   * The outcome is logged and lands in [statusJson]; returns immediately.
+   */
+  fun requestHotCut(): String {
+    val cut = coordinator ?: return JSONObject().put("result", "off").toString()
+    io.execute {
+      val outcome = try { cut.hotCut() } catch (e: Exception) { HotCutCoordinator.Outcome.Skipped("error: ${e.message}") }
+      Log.i(TAG, "hot-cut outcome: $outcome")
+    }
+    return JSONObject().put("result", "scheduled").toString()
+  }
+
+  /** JS answer to `onHotCutQuiesce` (src/native/hotCut.ts). */
+  fun hotCutQuiesced(token: Long, cancelled: Int, frames: Int, busy: Boolean): Boolean = barrier.onQuiesced(token, cancelled, frames, busy)
+
+  /** True when hot bundles are on in this process (a trusted key, not disabled); no disk access. */
+  fun hotCutEnabled(): Boolean = coordinator != null
+
+  /** Fine-grained snapshot store; null (and every call a no-op) while hot bundles are off. */
+  fun snapshotStore(): HotCutStateSnapshot? = snapshot
+
+  private fun reloadForCut(next: LaunchPlan) {
+    plan = next
+    delivered = null
+    watchdog?.disarm()
+    maybeArm()
+    val host = reactHost?.get() ?: return
+    main.post { runCatching { host.reload("hot-bundle hot cut: ${next.buildId}") }.onFailure { Log.w(TAG, "hot-cut reload failed", it) } }
+  }
 
   /** Records an instance exception before the host rethrows it (see [HotBundlePackage]). */
   fun recordCrash() {
@@ -142,6 +227,7 @@ object HotBundleRuntime {
     Log.w(TAG, "rolled back ${event.from.id}(${event.badBuildId}) -> ${event.to.id}: ${event.reason}")
     val current = manager ?: return
     watchdog?.disarm()
+    coordinator?.onRolledBack()
     // Same single ReactHost, reloaded: its delegate asks bundleFile() again and gets the fallback.
     plan = current.resolveForLaunch(promotePending = false)
     val host = reactHost?.get() ?: return
@@ -149,26 +235,33 @@ object HotBundleRuntime {
   }
 
   /**
-   * Root-only drill trigger: `files/hot_inbox/{manifest.json,index.android.bundle}` (adb root shell can
-   * write there, other apps cannot) is staged once and removed; the outcome lands in
-   * `hot_inbox/last_result.json`. The staged build is tried on the next cold start.
+   * Root-only drill trigger: `files/hot_inbox/manifest.json` plus either `index.android.bundle` (manifest
+   * v1) or the split layers / `*.hpd1` patches (manifest v2) — adb root shell can write there, other apps
+   * cannot — is staged once (through [HotBundlePrewarmer]: rebuild, verify, seal, page-cache warm) and
+   * removed; the outcome lands in `hot_inbox/last_result.json`. The staged build is tried on the next cold
+   * start, or right away by `TakuAgent.hotBundleHotCut()`.
    */
   private fun consumeInbox(context: Context) {
     val inbox = File(context.filesDir, INBOX)
     val envelope = File(inbox, HotBundleSlotManager.MANIFEST_FILE)
     val bundle = File(inbox, HotBundleManifest.BUNDLE_FILE)
-    if (!envelope.isFile || !bundle.isFile) return
-    val current = manager ?: return
-    val result = try { bundle.inputStream().use { current.stage(envelope.readBytes(), it) } } catch (e: Exception) {
-      StageResult.Rejected("IO_ERROR", e.message ?: "")
+    val split = !bundle.isFile && (HotBundleManifest.SPLIT_FILES.any { File(inbox, it).isFile } ||
+      HotBundleManifest.SPLIT_FILES.any { File(inbox, it + HotBundleManifest.PATCH_SUFFIX).isFile })
+    if (!envelope.isFile || (!bundle.isFile && !split)) return
+    val warm = prewarmer ?: return
+    val report = warm.runNow {
+      if (split) manager!!.stageSplit(envelope.readBytes(), inbox) else bundle.inputStream().use { manager!!.stage(envelope.readBytes(), it) }
     }
+    val result = report.result
     val json = when (result) {
       is StageResult.Staged -> JSONObject().put("result", "staged").put("slot", result.slot.id).put("buildId", result.manifest.buildId)
-        .put("fsVerity", result.verityDigest != null)
+        .put("fsVerity", result.verityDigest != null).put("layout", result.manifest.layout)
+        .put("stageMs", report.stageMs).put("warmMs", report.warmMs).put("warmedBytes", report.warmedBytes)
       is StageResult.Rejected -> JSONObject().put("result", "rejected").put("code", result.code).put("detail", result.detail)
     }
     envelope.delete()
     bundle.delete()
+    HotBundleManifest.SPLIT_FILES.forEach { File(inbox, it).delete(); File(inbox, it + HotBundleManifest.PATCH_SUFFIX).delete() }
     runCatching { AtomicFile(File(inbox, "last_result.json")).write(json.toString(2).toByteArray()) }
     Log.i(TAG, "inbox: $json")
   }

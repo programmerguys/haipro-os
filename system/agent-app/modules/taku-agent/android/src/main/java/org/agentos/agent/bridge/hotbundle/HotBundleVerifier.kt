@@ -23,10 +23,34 @@ object HotBundleAbi {
 /** Why a hot bundle was refused. Codes are stable strings for logs, status JSON and the drill tooling. */
 class HotBundleRejected(val code: String, detail: String) : Exception("$code: $detail")
 
+/** One file of a slot as the signed manifest names it. */
+data class LayerFile(val name: String, val sha256: String, val size: Long)
+
 /**
- * Signed hot-bundle manifest (`haipro.hot-bundle/1`), the same envelope shape as the system OTA
- * (`flavors/haipro/ota/README.md`): the signature covers the raw UTF-8 bytes of `payload`, which is never
- * re-serialised on either side.
+ * How a layer can be delivered without its full bytes (manifest v2): `hpd1` = an HPD1 delta against the
+ * file with [baseSha256] from build [baseBuildId] (a slot on the phone); `reuse` = that base file is the
+ * layer, byte for byte (an unchanged vendor layer). The patch file's own digest is signed, so a damaged
+ * download is refused before any byte of it is interpreted.
+ */
+data class LayerPatch(
+  val file: String,
+  val codec: String,
+  val patchFile: String?,
+  val patchSha256: String?,
+  val patchSize: Long,
+  val baseBuildId: String,
+  val baseSha256: String,
+)
+
+/**
+ * Signed hot-bundle manifest, the same envelope shape as the system OTA (`flavors/haipro/ota/README.md`):
+ * the signature covers the raw UTF-8 bytes of `payload`, which is never re-serialised on either side.
+ *
+ * - `haipro.hot-bundle/1` (M1.1): one `index.android.bundle`.
+ * - `haipro.hot-bundle/2` (M1.3): layout `split-hbc`, two Hermes bytecode layers loaded in order into one
+ *   runtime, `vendor.hbc` (node_modules, immutable between most releases) then `app.hbc`, each with its
+ *   own SHA-256/size, plus optional per-layer [LayerPatch]es. [sha256]/[size] are then the content id
+ *   (SHA-256 over `name:sha256:size` lines) and the total size, so slot records keep one identity.
  */
 data class HotBundleManifest(
   val buildId: String,
@@ -39,27 +63,50 @@ data class HotBundleManifest(
   /** Owner-signed drill knob for on-device poison rehearsals; null in normal builds. */
   val drill: String?,
   val keyId: String,
+  val layout: String = LAYOUT_SINGLE,
+  val files: List<LayerFile> = listOf(LayerFile(bundleFile, sha256, size)),
+  val patches: List<LayerPatch> = emptyList(),
 ) {
+  val split: Boolean get() = layout == LAYOUT_SPLIT
+
   companion object {
     const val ENVELOPE_SCHEMA = "haipro.hot-bundle-signed/1"
     const val PAYLOAD_SCHEMA = "haipro.hot-bundle/1"
+    const val PAYLOAD_SCHEMA_V2 = "haipro.hot-bundle/2"
     const val BUNDLE_FILE = "index.android.bundle"
+    const val LAYOUT_SINGLE = "single"
+    const val LAYOUT_SPLIT = "split-hbc"
+    const val VENDOR_FILE = "vendor.hbc"
+    const val APP_FILE = "app.hbc"
+    /** Load order of a split slot: the vendor layer creates the module registry the app layer fills. */
+    val SPLIT_FILES = listOf(VENDOR_FILE, APP_FILE)
+    const val PATCH_SUFFIX = ".hpd1"
+    val CODECS = setOf("hpd1", "reuse")
     const val MAX_BUNDLE_BYTES = 64L * 1024 * 1024
     const val MAX_ENVELOPE_BYTES = 64 * 1024
     val DRILLS = setOf("withhold-commit", "crash-early")
     private val BUILD_ID = Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
     private val SHA256 = Regex("[0-9a-f]{64}")
 
+    /** Content id of a split slot: binds every layer's name, digest and size into one digest. */
+    fun contentId(files: List<LayerFile>): String =
+      sha256Hex(files.joinToString("") { "${it.name}:${it.sha256}:${it.size}\n" }.toByteArray(Charsets.UTF_8))
+
     /** Parses the payload fields after the signature has been checked; never trusts unsigned bytes. */
     internal fun fromPayload(payload: String, keyId: String): HotBundleManifest {
       val json = try { JSONObject(payload) } catch (e: Exception) { throw HotBundleRejected("MALFORMED", "payload is not JSON") }
-      if (json.optString("schema") != PAYLOAD_SCHEMA) throw HotBundleRejected("MALFORMED", "payload schema")
+      val schema = json.optString("schema")
+      if (schema != PAYLOAD_SCHEMA && schema != PAYLOAD_SCHEMA_V2) throw HotBundleRejected("MALFORMED", "payload schema")
       val buildId = json.optString("buildId")
       if (!BUILD_ID.matches(buildId)) throw HotBundleRejected("MALFORMED", "buildId")
       val rollbackIndex = json.optLong("rollbackIndex", -1)
       if (rollbackIndex < 0) throw HotBundleRejected("MALFORMED", "rollbackIndex")
       val minAbi = json.optInt("minAbi", -1)
       if (minAbi < 0) throw HotBundleRejected("MALFORMED", "minAbi")
+      val drill = if (json.has("drill") && !json.isNull("drill")) json.optString("drill") else null
+      if (drill != null && drill !in DRILLS) throw HotBundleRejected("MALFORMED", "drill")
+      val createdAt = json.optLong("createdAt", 0)
+      if (schema == PAYLOAD_SCHEMA_V2) return fromSplitPayload(json, buildId, rollbackIndex, minAbi, createdAt, drill, keyId)
       val bundle = json.optJSONObject("bundle") ?: throw HotBundleRejected("MALFORMED", "bundle")
       val file = bundle.optString("file")
       if (file != BUNDLE_FILE) throw HotBundleRejected("MALFORMED", "bundle.file must be $BUNDLE_FILE")
@@ -67,9 +114,56 @@ data class HotBundleManifest(
       if (!SHA256.matches(sha)) throw HotBundleRejected("MALFORMED", "bundle.sha256")
       val size = bundle.optLong("size", -1)
       if (size <= 0 || size > MAX_BUNDLE_BYTES) throw HotBundleRejected("MALFORMED", "bundle.size")
-      val drill = if (json.has("drill") && !json.isNull("drill")) json.optString("drill") else null
-      if (drill != null && drill !in DRILLS) throw HotBundleRejected("MALFORMED", "drill")
-      return HotBundleManifest(buildId, rollbackIndex, minAbi, file, sha, size, json.optLong("createdAt", 0), drill, keyId)
+      return HotBundleManifest(buildId, rollbackIndex, minAbi, file, sha, size, createdAt, drill, keyId)
+    }
+
+    private fun fromSplitPayload(
+      json: JSONObject, buildId: String, rollbackIndex: Long, minAbi: Int, createdAt: Long, drill: String?, keyId: String,
+    ): HotBundleManifest {
+      if (json.optString("layout") != LAYOUT_SPLIT) throw HotBundleRejected("MALFORMED", "layout")
+      val layers = json.optJSONArray("layers") ?: throw HotBundleRejected("MALFORMED", "layers")
+      if (layers.length() != SPLIT_FILES.size) throw HotBundleRejected("MALFORMED", "layers must be ${SPLIT_FILES.joinToString()}")
+      val files = (0 until layers.length()).map { i ->
+        val layer = layers.optJSONObject(i) ?: throw HotBundleRejected("MALFORMED", "layers[$i]")
+        val name = layer.optString("file")
+        if (name != SPLIT_FILES[i]) throw HotBundleRejected("MALFORMED", "layers[$i].file must be ${SPLIT_FILES[i]}")
+        val sha = layer.optString("sha256")
+        if (!SHA256.matches(sha)) throw HotBundleRejected("MALFORMED", "layers[$i].sha256")
+        val size = layer.optLong("size", -1)
+        if (size <= 0 || size > MAX_BUNDLE_BYTES) throw HotBundleRejected("MALFORMED", "layers[$i].size")
+        LayerFile(name, sha, size)
+      }
+      val total = files.sumOf { it.size }
+      if (total > MAX_BUNDLE_BYTES) throw HotBundleRejected("MALFORMED", "total size")
+      val patchJson = json.optJSONArray("patches")
+      val patches = (0 until (patchJson?.length() ?: 0)).map { i ->
+        val p = patchJson!!.optJSONObject(i) ?: throw HotBundleRejected("MALFORMED", "patches[$i]")
+        val file = p.optString("file")
+        if (file !in SPLIT_FILES) throw HotBundleRejected("MALFORMED", "patches[$i].file")
+        val codec = p.optString("codec")
+        if (codec !in CODECS) throw HotBundleRejected("MALFORMED", "patches[$i].codec")
+        val baseBuild = p.optString("baseBuildId")
+        if (!BUILD_ID.matches(baseBuild)) throw HotBundleRejected("MALFORMED", "patches[$i].baseBuildId")
+        val baseSha = p.optString("baseSha256")
+        if (!SHA256.matches(baseSha)) throw HotBundleRejected("MALFORMED", "patches[$i].baseSha256")
+        if (codec == "reuse") {
+          if (baseSha != files.first { it.name == file }.sha256) throw HotBundleRejected("MALFORMED", "patches[$i] reuse of a different file")
+          LayerPatch(file, codec, null, null, 0, baseBuild, baseSha)
+        } else {
+          val patchFile = p.optString("patchFile")
+          if (patchFile != file + PATCH_SUFFIX) throw HotBundleRejected("MALFORMED", "patches[$i].patchFile")
+          val patchSha = p.optString("patchSha256")
+          if (!SHA256.matches(patchSha)) throw HotBundleRejected("MALFORMED", "patches[$i].patchSha256")
+          val patchSize = p.optLong("patchSize", -1)
+          if (patchSize <= HotBundleDelta.HEADER_SIZE || patchSize > MAX_BUNDLE_BYTES) throw HotBundleRejected("MALFORMED", "patches[$i].patchSize")
+          LayerPatch(file, codec, patchFile, patchSha, patchSize, baseBuild, baseSha)
+        }
+      }
+      if (patches.map { it.file }.toSet().size != patches.size) throw HotBundleRejected("MALFORMED", "duplicate patch")
+      return HotBundleManifest(
+        buildId, rollbackIndex, minAbi, APP_FILE, contentId(files), total, createdAt, drill, keyId,
+        layout = LAYOUT_SPLIT, files = files, patches = patches,
+      )
     }
   }
 }
@@ -151,10 +245,16 @@ class HotBundleVerifier(private val trust: TrustAnchors, private val hostAbi: In
   }
 
   fun checkBundle(manifest: HotBundleManifest, bundle: File) {
-    if (!bundle.isFile) throw HotBundleRejected("MISSING_BUNDLE", bundle.name)
-    if (bundle.length() != manifest.size) throw HotBundleRejected("SIZE_MISMATCH", "${bundle.length()} != ${manifest.size}")
-    val actual = bundle.inputStream().use { sha256Hex(it) }
-    if (actual != manifest.sha256) throw HotBundleRejected("SHA_MISMATCH", "bundle digest differs from the signed manifest")
+    check(!manifest.split) { "split manifests are checked per layer (checkFile)" }
+    checkFile(manifest.files.single(), bundle)
+  }
+
+  /** Size + SHA-256 of one slot file against its signed entry. */
+  fun checkFile(spec: LayerFile, file: File) {
+    if (!file.isFile) throw HotBundleRejected("MISSING_BUNDLE", file.name)
+    if (file.length() != spec.size) throw HotBundleRejected("SIZE_MISMATCH", "${spec.name}: ${file.length()} != ${spec.size}")
+    val actual = file.inputStream().use { sha256Hex(it) }
+    if (actual != spec.sha256) throw HotBundleRejected("SHA_MISMATCH", "${spec.name} digest differs from the signed manifest")
   }
 }
 
