@@ -13,3 +13,8 @@
 -keepclassmembers class org.agentos.agent.home.TakuReactHost {
   com.facebook.react.ReactHost *;
 }
+# Live-OS installers (liveos/LiveOsHost.kt INSTALLERS) are found by class name; a Kotlin `object` through INSTANCE.
+-keep class * implements org.agentos.agent.bridge.liveos.LiveOsHost$Installer {
+  <init>();
+  public static ** INSTANCE;
+}

@@ -14,6 +14,12 @@ android {
     // Keeps the members HotBundleSplitLoader reaches by reflection in minified app builds.
     consumerProguardFiles 'consumer-rules.pro'
   }
+  sourceSets {
+    main {
+      // The Live-OS kernel (pure Java, shared with the broker jar): policy tables (A1), StateCells (B1).
+      java.srcDirs += ["${projectDir}/../../../../live-kernel/java"]
+    }
+  }
 }
 
 dependencies {

@@ -35,7 +35,7 @@ def java_sources(app=None):
 
 def broker_actions():
     text = (REPO / "system/assistant/broker/org/agentos/lab/HaiproControl.java").read_text(encoding="utf-8")
-    block = re.search(r"static final Set<String> ACTIONS = Set\.of\((.*?)\);", text, re.S).group(1)
+    block = re.search(r"static final Set<String> CORE_ACTIONS = Set\.of\((.*?)\);", text, re.S).group(1)
     return set(re.findall(r'"([^"]+)"', block))
 
 

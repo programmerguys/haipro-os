@@ -29,6 +29,7 @@ import kotlinx.coroutines.launch
 import org.agentos.agent.bridge.genui.GenUiSurfaceView
 import org.agentos.agent.bridge.genui.GenUiSurfaces
 import org.agentos.agent.bridge.hotbundle.HotBundleRuntime
+import org.agentos.agent.bridge.liveos.LiveOsHost
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -515,6 +516,13 @@ class TakuAgentModule : Module() {
     Function("hotCutStateGet") { key: String -> HotBundleRuntime.snapshotStore()?.getString(key) }
     Function("hotCutStateRemove") { key: String -> HotBundleRuntime.snapshotStore()?.remove(key); true }
     Function("hotCutStateKeys") { prefix: String -> HotBundleRuntime.snapshotStore()?.keys(prefix) ?: emptyList() }
+    /**
+     * Live-OS seam (liveos/LiveOsHost.kt, src/native/liveOs.ts): one named call with JSON in and out; never throws.
+     * Synchronous on the JS thread, so only for in-memory handlers; `liveOsCallAsync` runs off the JS thread.
+     */
+    Function("liveOsCall") { name: String, argsJson: String -> LiveOsHost.call(name, argsJson) }
+    AsyncFunction("liveOsCallAsync") { name: String, argsJson: String -> LiveOsHost.call(name, argsJson) }
+      .runOnQueue(appContext.backgroundCoroutineScope)
     /**
      * L1 GenUI lane: applies one `haipro.genui-ast/1` binary patch (base64) to a surface's tree and
      * returns the Commit timing as JSON. No bundle, no Hermes compile; mounted [GenUiSurfaceView]s with
