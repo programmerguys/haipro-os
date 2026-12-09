@@ -36,11 +36,17 @@ data class SlotRecord(
   /** True once this build reached a JS first-frame commit at least once. */
   val committed: Boolean,
   val drill: String?,
+  /** Split slots (manifest v2): fs-verity digest per sealed layer file; [verityDigest] stays single-file. */
+  val layerVerity: Map<String, String> = emptyMap(),
 ) {
+  /** The recorded fs-verity digest of slot file [name], whatever the layout. */
+  fun verityOf(name: String): String? = layerVerity[name] ?: verityDigest.takeIf { name == HotBundleManifest.BUNDLE_FILE }
+
   fun toJson(): JSONObject = JSONObject()
     .put("buildId", buildId).put("rollbackIndex", rollbackIndex).put("sha256", sha256).put("size", size)
     .put("hostAbi", hostAbi).put("verityDigest", verityDigest ?: JSONObject.NULL).put("committed", committed)
     .put("drill", drill ?: JSONObject.NULL)
+    .apply { if (layerVerity.isNotEmpty()) put("layerVerity", JSONObject(layerVerity)) }
 
   companion object {
     fun fromJson(json: JSONObject) = SlotRecord(
@@ -52,6 +58,7 @@ data class SlotRecord(
       verityDigest = json.optString("verityDigest").takeIf { !json.isNull("verityDigest") && it.isNotEmpty() },
       committed = json.optBoolean("committed"),
       drill = json.optString("drill").takeIf { !json.isNull("drill") && it.isNotEmpty() },
+      layerVerity = json.optJSONObject("layerVerity")?.let { o -> o.keys().asSequence().associateWith { o.getString(it) } } ?: emptyMap(),
     )
   }
 }

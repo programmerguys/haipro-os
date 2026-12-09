@@ -364,6 +364,32 @@ transform worker are unchanged; production bundles always use Expo's Babel trans
   Babel vs Rust) and `node scripts/bench-hmr-server.cjs --port <metro port>` (write →
   HMR update against a running `expo start`).
 
+### Production split bundle and L2 hot cut
+
+M1.3 in `docs/HOT_RELOAD_EXECUTION_CONTRACT.md` (§3, §4.5). Nothing here changes the APK
+build: `metro.config.js` only installs the split serializer when `HAIPRO_SPLIT_LAYER` is set,
+and the phone side does nothing unless a trusted hot-bundle key is installed.
+
+- `node scripts/build-split-hbc.cjs --out DIR [--base PREVIOUS_DIR] [--full]` serialises the
+  same Metro graph twice (`scripts/split-bundle.cjs`): `vendor` (prelude, polyfills,
+  `node_modules`) and `app` (first-party modules and the `__r` run calls), with module ids
+  hashed from location-independent paths and segmented by layer (vendor `[0, 2^30)`, app
+  `[2^30, 2^31)`). It link-checks the two layers and compiles each with the bundled
+  `hermesc -emit-binary -O`; with `--base` it also compiles `app.base.hbc` with
+  `-base-bytecode` and reuses an unchanged `vendor.hbc`.
+- `flavors/haipro/ota/hot-bundle-publish.py sign-split` signs a `haipro.hot-bundle/2` build
+  and, against the previous one, writes `delta/` with only the HPD1 patches
+  (`flavors/haipro/ota/hpdiff.py`); `verify-split` rebuilds and checks it like the phone.
+- `node scripts/bench-split-hbc.cjs` runs the one-line-edit benchmark (base build, two real
+  one-line edits, signed deltas, verify) and restores the edited file.
+- Phone side (`modules/taku-agent/.../hotbundle/`): `HotBundlePrewarmer` (patch → verify →
+  fs-verity → page-cache warm, off the cut path), `HotBundleSplitLoader` (vendor then app
+  into the one runtime), `HotCutCoordinator` with `HotCutAnimationBarrier`,
+  `SurfaceLazyInvalidationRegistry` and `HotCutStateSnapshot`. JS side:
+  `src/native/hotCut.ts` (barrier participant, Animated tracking, snapshot client), installed
+  from `index.ts` through `src/native/hotCutInstall.ts`; `TakuAgent.hotBundleHotCut()` asks
+  for a cut.
+
 ### Dependency policy
 
 - **Locked sources.** Before installation, CI runs `node scripts/check-dependency-lock.cjs`.

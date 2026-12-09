@@ -1,0 +1,9 @@
+{
+  "schema": "haipro.hot-bundle-signed/1",
+  "payload": "{\"buildId\":\"py-split-1\",\"createdAt\":1796794365,\"layers\":[{\"file\":\"vendor.hbc\",\"sha256\":\"ef1718e6a9b98f96bb778224969b7af639133806a476b0f599bde01fd401be89\",\"size\":12000},{\"file\":\"app.hbc\",\"sha256\":\"1a40758183bc3d183c385f72ba10bd9012c04b8721d18672022132aa496dd50d\",\"size\":6000}],\"layout\":\"split-hbc\",\"minAbi\":1,\"rollbackIndex\":1,\"schema\":\"haipro.hot-bundle/2\"}",
+  "signature": {
+    "alg": "ed25519",
+    "keyId": "ed25519:cc5c844b715677e0",
+    "value": "3CuTlLA98fASaasFpySJMQC9vaOux+KtR2s6oH28wwF33afS2dhLK0BuY4IsXhw0M9PDjJ4wtz3xyx9wTv8DDQ=="
+  }
+}

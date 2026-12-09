@@ -1,0 +1,26 @@
+import {Animated} from 'react-native';
+import {requireOptionalNativeModule} from 'expo';
+import {createHotCutParticipant, createStateSnapshot, instrumentAnimated, type HotCutNative} from './hotCut';
+
+type Native = HotCutNative & {hotCutEnabled?: () => boolean};
+
+const native = requireOptionalNativeModule<Native>('TakuAgent');
+
+/** The animation barrier's JS participant for this runtime (see hotCut.ts). */
+export const hotCut = createHotCutParticipant(native);
+/** Fine-grained hot-cut state (draft / scroll / current session); no-ops while hot bundles are off. */
+export const hotCutState = createStateSnapshot(native);
+
+function hotBundlesEnabled(): boolean {
+  try { return native?.hotCutEnabled?.() === true; } catch { return false; }
+}
+
+/**
+ * Called once from index.ts. Does nothing unless hot bundles are on (a trusted key is installed), so the
+ * default build keeps React Native's Animated untouched and never subscribes.
+ */
+export function installHotCut(): void {
+  if (!hotBundlesEnabled()) return;
+  instrumentAnimated(Animated as unknown as Record<string, unknown>, hotCut);
+  hotCut.listen();
+}

@@ -25,7 +25,7 @@ class HotBundlePackage : Package {
     listOf(object : ReactNativeHostHandler {
       override fun getJSBundleFile(useDeveloperSupport: Boolean): String? = HotBundleRuntime.bundleFile(useDeveloperSupport)
 
-      override fun onDidCreateReactHost(context: Context, reactNativeHost: ReactHost) = HotBundleRuntime.onReactHost(reactNativeHost)
+      override fun onDidCreateReactHost(context: Context, reactNativeHost: ReactHost) = HotBundleRuntime.onReactHost(context, reactNativeHost)
 
       // With no host handlers ExpoReactHostDelegate rethrows instance exceptions; once any handler is
       // registered it only notifies them. Release builds have no other handler, so rethrow to keep the

@@ -86,3 +86,93 @@ fun bundleBytes(tag: String, size: Int = 4096): ByteArray {
 }
 
 fun ByteArray.stream() = ByteArrayInputStream(this)
+
+/** A split (manifest v2) payload; [patches] are raw JSON patch entries. */
+fun TestSigner.splitPayload(
+  buildId: String,
+  vendor: ByteArray,
+  app: ByteArray,
+  rollbackIndex: Long = 1,
+  patches: List<JSONObject> = emptyList(),
+  appSha: String = sha256Hex(app),
+  layerOrder: List<String> = HotBundleManifest.SPLIT_FILES,
+): String {
+  val bytes = mapOf(HotBundleManifest.VENDOR_FILE to vendor, HotBundleManifest.APP_FILE to app)
+  val layers = org.json.JSONArray()
+  for (name in layerOrder) {
+    val data = bytes.getValue(name)
+    layers.put(JSONObject().put("file", name).put("sha256", if (name == HotBundleManifest.APP_FILE) appSha else sha256Hex(data)).put("size", data.size))
+  }
+  return JSONObject()
+    .put("schema", HotBundleManifest.PAYLOAD_SCHEMA_V2).put("buildId", buildId).put("rollbackIndex", rollbackIndex)
+    .put("minAbi", 1).put("createdAt", 1_800_000_000L).put("layout", HotBundleManifest.LAYOUT_SPLIT).put("layers", layers)
+    .apply { if (patches.isNotEmpty()) put("patches", org.json.JSONArray(patches)) }
+    .toString()
+}
+
+fun hpdPatchEntry(file: String, baseBuildId: String, base: ByteArray, patch: ByteArray): JSONObject = JSONObject()
+  .put("file", file).put("codec", "hpd1").put("baseBuildId", baseBuildId).put("baseSha256", sha256Hex(base))
+  .put("patchFile", file + HotBundleManifest.PATCH_SUFFIX).put("patchSha256", sha256Hex(patch)).put("patchSize", patch.size)
+
+fun reuseEntry(file: String, baseBuildId: String, base: ByteArray): JSONObject = JSONObject()
+  .put("file", file).put("codec", "reuse").put("baseBuildId", baseBuildId).put("baseSha256", sha256Hex(base))
+
+/**
+ * Minimal HPD1 encoder for tests (the real differ is flavors/haipro/ota/hpdiff.py): explicit control
+ * triples (add, extra, seek) over [old]/[new]; streams are zlib-deflated like the Python side.
+ */
+object TestHpd {
+  data class Triple3(val add: Long, val extra: Long, val seek: Long)
+
+  fun encode(
+    old: ByteArray, new: ByteArray, triples: List<Triple3>,
+    diffOverride: ByteArray? = null, newShaOverride: ByteArray? = null, newSizeOverride: Long? = null,
+  ): ByteArray {
+    val ctrl = java.io.ByteArrayOutputStream()
+    val diff = java.io.ByteArrayOutputStream()
+    val extra = java.io.ByteArrayOutputStream()
+    var np = 0; var op = 0L
+    for (t in triples) {
+      varint(t.add, ctrl); varint(t.extra, ctrl); varint(if (t.seek >= 0) t.seek shl 1 else ((-t.seek) shl 1) - 1, ctrl)
+      if (diffOverride == null) for (i in 0 until t.add.toInt()) diff.write((new[np + i] - old[(op + i).toInt()]) and 0xff)
+      np += t.add.toInt(); op += t.add
+      if (np + t.extra <= new.size) extra.write(new, np, t.extra.toInt())
+      np += t.extra.toInt()
+      op += t.seek
+    }
+    val streams = listOf(ctrl.toByteArray(), diffOverride ?: diff.toByteArray(), extra.toByteArray()).map(::deflate)
+    val header = java.nio.ByteBuffer.allocate(HotBundleDelta.HEADER_SIZE).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+      .put("HPD1".toByteArray()).putLong(old.size.toLong()).putLong(newSizeOverride ?: new.size.toLong())
+      .put(java.security.MessageDigest.getInstance("SHA-256").digest(old))
+      .put(newShaOverride ?: java.security.MessageDigest.getInstance("SHA-256").digest(new))
+      .putInt(streams[0].size).putInt(streams[1].size).putInt(streams[2].size)
+    return header.array() + streams[0] + streams[1] + streams[2]
+  }
+
+  /** Copy-with-add over the common prefix, the rest as extra bytes. */
+  fun simple(old: ByteArray, new: ByteArray): ByteArray {
+    val add = minOf(old.size, new.size).toLong()
+    return encode(old, new, listOf(Triple3(add, new.size - add, 0)))
+  }
+
+  fun deflate(bytes: ByteArray): ByteArray {
+    val d = java.util.zip.Deflater(9)
+    d.setInput(bytes); d.finish()
+    val out = java.io.ByteArrayOutputStream()
+    val buf = ByteArray(4096)
+    while (!d.finished()) out.write(buf, 0, d.deflate(buf))
+    d.end()
+    return out.toByteArray()
+  }
+
+  private fun varint(value: Long, out: java.io.ByteArrayOutputStream) {
+    var v = value
+    while (true) {
+      val b = (v and 0x7f).toInt(); v = v ushr 7
+      if (v != 0L) out.write(b or 0x80) else { out.write(b); return }
+    }
+  }
+}
+
+/** Reads a test resource directory (src/test/resources/hotbundle/<name>). */
+fun resourceDir(name: String): File = File(requireNotNull(TestSigner::class.java.classLoader!!.getResource("hotbundle/$name")) { name }.toURI())

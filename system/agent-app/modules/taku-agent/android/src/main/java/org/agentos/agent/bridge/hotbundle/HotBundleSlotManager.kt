@@ -19,7 +19,15 @@ data class LaunchPlan(
   val launchAt: Long,
   val drill: String?,
   val reason: String,
+  /**
+   * Split slots (manifest v2): absolute layer paths in load order (vendor, then app), loaded into the one
+   * Hermes runtime by [HotBundleSplitLoader]; [bundlePath] is then null so the single-file seam can never
+   * hand React Native half a split build.
+   */
+  val layers: List<String> = emptyList(),
 ) {
+  val split: Boolean get() = layers.isNotEmpty()
+
   companion object {
     fun builtin(at: Long, reason: String) = LaunchPlan(Slot.BUILTIN, null, null, false, at, null, reason)
   }
@@ -65,6 +73,12 @@ class HotBundleSlotManager(
   private val log: (String) -> Unit = {},
   private val hostAbi: Int = HotBundleAbi.HOST,
   stateFaultHook: ((String) -> Unit)? = null,
+  /**
+   * Whether this process can load a split (vendor + app) slot, i.e. [HotBundleSplitLoader] owns the
+   * host's bundle loader. When it does not, split slots are treated as unlaunchable (fallback without
+   * quarantine), so a TRIAL can never be committed for a build React Native did not actually run.
+   */
+  private val splitSupported: () -> Boolean = { true },
 ) {
   /** One in-process lock per directory: JVM file locks are per-process and throw if taken twice. */
   private val lock = LOCKS.computeIfAbsent(root.absoluteFile.normalize().path) { ReentrantLock() }
@@ -79,31 +93,82 @@ class HotBundleSlotManager(
    * Verifies a signed manifest + bundle and installs them into the inactive slot as `pending`; the
    * next cold start tries it. Never touches the active slot or the committed fallback.
    */
-  fun stage(envelope: ByteArray, bundle: InputStream): StageResult {
-    // The slow part (copy + SHA-256 + fs-verity Merkle tree) runs outside the state lock, so a large
-    // download never delays a concurrent cold start's resolveForLaunch().
+  fun stage(envelope: ByteArray, bundle: InputStream): StageResult = staging(envelope) { manifest, incoming ->
+    if (manifest.split) throw HotBundleRejected("LAYOUT_MISMATCH", "split manifests are staged with stageSplit")
+    copyVerified(bundle, File(incoming, HotBundleManifest.BUNDLE_FILE), manifest.files.single())
+  }
+
+  /**
+   * Stages a split (manifest v2) build from [source]: each layer is taken from `source/<file>` when the
+   * full file is there, otherwise rebuilt from its signed [LayerPatch] against a base layer this phone
+   * already holds in a slot (`hpd1` delta, or `reuse` = hard link / copy of an identical file, which
+   * keeps an fs-verity-sealed vendor inode sealed). Every rebuilt layer is checked against its signed
+   * SHA-256 before the slot can exist; a damaged patch is refused by its own signed digest first.
+   */
+  fun stageSplit(envelope: ByteArray, source: File): StageResult = staging(envelope) { manifest, incoming ->
+    if (!manifest.split) throw HotBundleRejected("LAYOUT_MISMATCH", "single-file manifests are staged with stage")
+    for (spec in manifest.files) {
+      val out = File(incoming, spec.name)
+      val full = File(source, spec.name)
+      if (full.isFile) {
+        full.inputStream().use { copyVerified(it, out, spec) }
+        continue
+      }
+      val patch = manifest.patches.firstOrNull { it.file == spec.name }
+        ?: throw HotBundleRejected("MISSING_BUNDLE", "${spec.name}: neither the file nor a patch was delivered")
+      val base = findBaseLayer(patch.baseSha256, spec.size.takeIf { patch.codec == "reuse" })
+        ?: throw HotBundleRejected("BASE_MISSING", "${spec.name}: no slot holds base ${patch.baseBuildId}")
+      when (patch.codec) {
+        "reuse" -> {
+          linkOrCopy(base, out)
+          verifier.checkFile(spec, out)
+        }
+        else -> {
+          val patchFile = File(source, patch.patchFile!!)
+          if (!patchFile.isFile) throw HotBundleRejected("MISSING_BUNDLE", patch.patchFile)
+          if (patchFile.length() != patch.patchSize) throw HotBundleRejected("PATCH_SIZE_MISMATCH", "${patchFile.length()} != ${patch.patchSize}")
+          val bytes = patchFile.readBytes()
+          if (sha256Hex(bytes) != patch.patchSha256) throw HotBundleRejected("PATCH_SHA_MISMATCH", "${patch.patchFile} differs from the signed manifest")
+          HotBundleDelta.apply(base, bytes, out, spec.sha256, spec.size)
+        }
+      }
+    }
+  }
+
+  /**
+   * The shared staging pipeline: verify the envelope, refuse early, let [fill] write the slot's files
+   * into a private incoming directory (outside the state lock, so a large copy or a patch never delays a
+   * concurrent cold start), seal with fs-verity, then swap the directory into the inactive slot.
+   */
+  private fun staging(envelope: ByteArray, fill: (HotBundleManifest, File) -> Unit): StageResult {
     val incoming = File(root, "$INCOMING_PREFIX${System.nanoTime()}")
     return try {
       val manifest = verifier.verifyEnvelope(envelope)
       state().let { snapshot -> admit(snapshot, manifest) } // early refusal before copying anything
       sweepIncoming()
       if (!incoming.mkdirs()) throw IOException("cannot create ${incoming.path}")
-      val bundleFile = File(incoming, HotBundleManifest.BUNDLE_FILE)
-      copyVerified(bundle, bundleFile, manifest)
+      fill(manifest, incoming)
       File(incoming, MANIFEST_FILE).writeBytes(envelope)
       AtomicFile.fsyncFile(File(incoming, MANIFEST_FILE))
       AtomicFile.fsyncDirectory(incoming)
-      // Sealing stays with the inode, so the later rename keeps the file verity-protected.
-      val digest = fsVerity.enable(bundleFile)
-      log(if (digest != null) "fs-verity sealed ${manifest.buildId}" else "fs-verity unavailable for ${manifest.buildId}; launches re-hash the bundle")
+      // Sealing stays with the inode, so the later rename keeps the files verity-protected. A reused
+      // (hard-linked) layer may already be sealed: keep its digest instead of sealing twice.
+      val seals = manifest.files.associate { spec ->
+        val file = File(incoming, spec.name)
+        spec.name to (fsVerity.digest(file) ?: fsVerity.enable(file))
+      }
+      val sealed = seals.values.all { it != null }
+      log(if (sealed) "fs-verity sealed ${manifest.buildId}" else "fs-verity unavailable for ${manifest.buildId}; launches re-hash the bundle")
+      val digest = if (manifest.split) null else seals.values.single()
+      val layerVerity = if (manifest.split) seals.filterValues { it != null }.mapValues { it.value!! } else emptyMap()
       mutate { state ->
         try {
           admit(state, manifest) // re-checked: the state may have moved while copying
           val target = stageTarget(state)
           installSlot(target, incoming)
-          val record = SlotRecord(manifest.buildId, manifest.rollbackIndex, manifest.sha256, manifest.size, hostAbi, digest, false, manifest.drill)
+          val record = SlotRecord(manifest.buildId, manifest.rollbackIndex, manifest.sha256, manifest.size, hostAbi, digest, false, manifest.drill, layerVerity)
           state.copy(slots = state.slots + (target to record), pending = target, lastEvent = "staged:${target.id}:${manifest.buildId}") to
-            StageResult.Staged(target, manifest, digest)
+            StageResult.Staged(target, manifest, digest ?: layerVerity[HotBundleManifest.APP_FILE])
         } catch (e: HotBundleRejected) {
           state to StageResult.Rejected(e.code, e.message ?: e.code)
         }
@@ -115,6 +180,28 @@ class HotBundleSlotManager(
     } finally {
       incoming.deleteRecursively()
     }.also { if (it is StageResult.Rejected) log("stage rejected ${it.code}: ${it.detail}") }
+  }
+
+  /** A slot file this phone holds whose signed digest is [sha256] (hash re-checked by the consumer). */
+  private fun findBaseLayer(sha256: String, size: Long?): File? {
+    for (slot in listOf(Slot.A, Slot.B)) {
+      val dir = File(root, slot.dirName!!)
+      val manifest = try { verifier.verifyEnvelope(File(dir, MANIFEST_FILE).readBytes()) } catch (_: Exception) { continue }
+      val spec = manifest.files.firstOrNull { it.sha256 == sha256 && (size == null || it.size == size) } ?: continue
+      val file = File(dir, spec.name)
+      if (file.isFile && file.length() == spec.size) return file
+    }
+    return null
+  }
+
+  /** Hard link (same inode: no copy, fs-verity seal kept); a plain copy where links are refused. */
+  private fun linkOrCopy(source: File, target: File) {
+    try {
+      java.nio.file.Files.createLink(target.toPath(), source.toPath())
+    } catch (_: Exception) {
+      target.delete()
+      source.inputStream().use { input -> FileOutputStream(target).use { out -> input.copyTo(out, 64 * 1024); out.fd.sync() } }
+    }
   }
 
   private fun admit(state: HotBundleState, manifest: HotBundleManifest) {
@@ -145,7 +232,7 @@ class HotBundleSlotManager(
     root.listFiles()?.filter { it.name.startsWith(INCOMING_PREFIX) && it.lastModified() < cutoff }?.forEach { it.deleteRecursively() }
   }
 
-  private fun copyVerified(input: InputStream, out: File, manifest: HotBundleManifest) {
+  private fun copyVerified(input: InputStream, out: File, manifest: LayerFile) {
     val digest = MessageDigest.getInstance("SHA-256")
     var total = 0L
     FileOutputStream(out).use { output ->
@@ -162,7 +249,7 @@ class HotBundleSlotManager(
       output.fd.sync()
     }
     if (total != manifest.size) throw HotBundleRejected("SIZE_MISMATCH", "$total != ${manifest.size}")
-    if (hex(digest.digest()) != manifest.sha256) throw HotBundleRejected("SHA_MISMATCH", "bundle digest differs from the signed manifest")
+    if (hex(digest.digest()) != manifest.sha256) throw HotBundleRejected("SHA_MISMATCH", "${manifest.name} digest differs from the signed manifest")
   }
 
   // ----------------------------------------------------------------------------------------- launch
@@ -175,6 +262,7 @@ class HotBundleSlotManager(
   fun resolveForLaunch(promotePending: Boolean = true): LaunchPlan {
     val now = clock()
     if (!enabled) return LaunchPlan.builtin(now, if (verifier.hasTrust) "disabled" else "no-trust")
+    val canSplit = splitSupported()
     return try {
       mutate { initial ->
         var state = initial
@@ -186,7 +274,8 @@ class HotBundleSlotManager(
         if (previous != null && previous.trial && previous.armed && !previous.committed && state.status == SlotStatus.TRIAL && state.active == previous.slot) {
           state = rollback(state, "trial-died-uncommitted").also { events += it.second.reason }.first
         }
-        if (promotePending) state.pending?.let { candidate ->
+        // A split build this process cannot load stays pending for a process that can.
+        if (promotePending) state.pending?.takeIf { canSplit || !isSplit(it) }?.let { candidate ->
           val record = state.slots[candidate]
           state = if (record != null && record.buildId !in quarantine.read() && slotValid(candidate, record)) {
             state.copy(
@@ -199,6 +288,12 @@ class HotBundleSlotManager(
             state.copy(pending = null, lastEvent = "pending-dropped:${candidate.id}")
           }
         }
+        // No split loader in this process (it is a per-APK capability, see HotBundleSplitLoader.install):
+        // run the APK bundle this once without touching the slots, so the build is neither rolled back nor
+        // quarantined, and record no launch, so nothing this process does can commit or condemn it.
+        if (!canSplit && isSplit(state.active)) {
+          return@mutate state.copy(launch = null) to LaunchPlan.builtin(now, "split-unsupported")
+        }
         // The active slot must still verify (files intact, signature, host ABI) every launch.
         while (state.active != Slot.BUILTIN) {
           val record = state.slots[state.active]
@@ -209,9 +304,14 @@ class HotBundleSlotManager(
         val record = state.record(state.active)
         val launch = LaunchRecord(state.active, record?.buildId, now, state.status == SlotStatus.TRIAL, state.status == SlotStatus.COMMITTED)
         state = state.copy(launch = launch)
+        val slotDir = state.active.dirName?.let { File(root, it) }
+        val layers = if (slotDir != null && File(slotDir, HotBundleManifest.APP_FILE).isFile) {
+          HotBundleManifest.SPLIT_FILES.map { File(slotDir, it).absolutePath }
+        } else emptyList()
         val plan = LaunchPlan(
+          layers = layers,
           slot = state.active,
-          bundlePath = record?.let { File(File(root, state.active.dirName!!), HotBundleManifest.BUNDLE_FILE).absolutePath },
+          bundlePath = record?.takeIf { layers.isEmpty() }?.let { File(slotDir, HotBundleManifest.BUNDLE_FILE).absolutePath },
           buildId = record?.buildId,
           trial = state.status == SlotStatus.TRIAL,
           launchAt = now,
@@ -293,6 +393,13 @@ class HotBundleSlotManager(
 
   fun quarantined(): Set<String> = quarantine.read()
 
+  /** The bundle files of [slot] in load order (vendor, app for split slots); empty for BUILTIN. */
+  fun slotFiles(slot: Slot): List<File> {
+    val dir = File(root, slot.dirName ?: return emptyList())
+    val split = HotBundleManifest.SPLIT_FILES.map { File(dir, it) }
+    return if (split.last().isFile) split.filter { it.isFile } else listOf(File(dir, HotBundleManifest.BUNDLE_FILE)).filter { it.isFile }
+  }
+
   fun statusJson(plan: LaunchPlan?): JSONObject = JSONObject()
     .put("enabled", enabled)
     .put("trustedKeys", org.json.JSONArray(verifier.trustedKeyIds.toList()))
@@ -301,6 +408,7 @@ class HotBundleSlotManager(
     .put("quarantine", quarantine.toJson())
     .put("plan", plan?.let {
       JSONObject().put("slot", it.slot.id).put("buildId", it.buildId ?: JSONObject.NULL).put("trial", it.trial)
+        .put("layout", if (it.split) HotBundleManifest.LAYOUT_SPLIT else HotBundleManifest.LAYOUT_SINGLE)
         .put("launchAt", it.launchAt).put("drill", it.drill ?: JSONObject.NULL).put("reason", it.reason)
     } ?: JSONObject.NULL)
 
@@ -329,18 +437,27 @@ class HotBundleSlotManager(
     return next to RollbackEvent(bad, badBuild, target, reason)
   }
 
+  private fun isSplit(slot: Slot): Boolean = slot.dirName?.let { File(File(root, it), HotBundleManifest.APP_FILE).isFile } ?: false
+
   private fun slotValid(slot: Slot, record: SlotRecord): Boolean {
     if (record.hostAbi != hostAbi) return false.also { log("slot ${slot.id} staged for host ABI ${record.hostAbi}, host is $hostAbi") }
     val dir = File(root, slot.dirName ?: return false)
-    val bundle = File(dir, HotBundleManifest.BUNDLE_FILE)
     return try {
       val manifest = verifier.verifyEnvelope(File(dir, MANIFEST_FILE).readBytes())
       if (manifest.buildId != record.buildId || manifest.sha256 != record.sha256 || manifest.size != record.size) {
         throw HotBundleRejected("RECORD_MISMATCH", slot.id)
       }
-      if (bundle.length() != manifest.size) throw HotBundleRejected("SIZE_MISMATCH", slot.id)
-      val sealed = record.verityDigest != null && fsVerity.digest(bundle) == record.verityDigest
-      if (!sealed) verifier.checkBundle(manifest, bundle)
+      if (manifest.split && !splitSupported()) throw HotBundleRejected("LAYOUT_UNSUPPORTED", "${slot.id}: no split loader in this process")
+      // A split slot must not also carry a stray single bundle (and vice versa): the plan picks by file.
+      val stray = File(dir, if (manifest.split) HotBundleManifest.BUNDLE_FILE else HotBundleManifest.APP_FILE)
+      if (stray.exists()) throw HotBundleRejected("LAYOUT_MISMATCH", "${slot.id}: unexpected ${stray.name}")
+      for (spec in manifest.files) {
+        val file = File(dir, spec.name)
+        if (file.length() != spec.size) throw HotBundleRejected("SIZE_MISMATCH", "${slot.id}/${spec.name}")
+        val recorded = record.verityOf(spec.name)
+        val sealed = recorded != null && fsVerity.digest(file) == recorded
+        if (!sealed) verifier.checkFile(spec, file)
+      }
       true
     } catch (e: Exception) {
       log("slot ${slot.id} invalid: ${e.message}")
