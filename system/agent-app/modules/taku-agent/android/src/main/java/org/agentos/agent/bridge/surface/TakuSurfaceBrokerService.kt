@@ -1,0 +1,230 @@
+package org.agentos.agent.bridge.surface
+
+import android.annotation.SuppressLint
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.hardware.display.DisplayManager
+import android.os.Binder
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.Parcel
+import android.os.Process
+import android.util.Log
+import android.view.MotionEvent
+import android.view.SurfaceControlViewHost
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.ViewGroup
+import android.view.ViewTreeObserver
+import android.view.WindowManager
+import android.widget.FrameLayout
+import android.window.InputTransferToken
+import com.facebook.react.ReactApplication
+import com.facebook.react.interfaces.fabric.ReactSurface
+
+/**
+ * Binder front of [MinusOneSurfaceProvider]: the hot core's `TakuSurfaceBroker`.
+ *
+ * Calls are one-way and re-posted to the main thread, where SurfaceControlViewHost and React
+ * surfaces must live. Only this app's UID may call (the service is also not exported).
+ */
+class TakuSurfaceBrokerService : Service() {
+  private val main = Handler(Looper.getMainLooper())
+  private lateinit var provider: MinusOneSurfaceProvider
+  private val clients = HashMap<IBinder, RemoteClient>()
+
+  override fun onCreate() {
+    super.onCreate()
+    provider = MinusOneSurfaceProvider(ReactEmbeddedSurfaceFactory(this), Build.VERSION.SDK_INT)
+  }
+
+  override fun onBind(intent: Intent?): IBinder = stub
+
+  override fun onDestroy() {
+    provider.releaseAll()
+    clients.values.forEach { it.unlink() }
+    clients.clear()
+    super.onDestroy()
+  }
+
+  private val stub = object : Binder() {
+    init { attachInterface(null, SurfaceBrokerWire.DESCRIPTOR) }
+
+    override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+      if (code == INTERFACE_TRANSACTION) return super.onTransact(code, data, reply, flags)
+      if (Binder.getCallingUid() != Process.myUid()) return false
+      data.enforceInterface(SurfaceBrokerWire.DESCRIPTOR)
+      val caller = data.readStrongBinder() ?: return false
+      when (code) {
+        SurfaceBrokerWire.ATTACH -> {
+          val hostToken = InputTransferToken.CREATOR.createFromParcel(data)
+          val displayId = data.readInt()
+          val viewport = data.readViewport()
+          val version = data.readInt()
+          main.post { provider.attach(clientFor(caller), hostToken, displayId, viewport, version) }
+        }
+        SurfaceBrokerWire.UPDATE_VIEWPORT -> {
+          val viewport = data.readViewport()
+          main.post { provider.updateViewport(caller, viewport) }
+        }
+        SurfaceBrokerWire.SET_VISIBILITY -> {
+          val visible = data.readInt() != 0
+          val progress = data.readFloat()
+          main.post { provider.setVisibility(caller, visible, progress) }
+        }
+        SurfaceBrokerWire.DETACH -> main.post { provider.detach(caller); dropClient(caller) }
+        SurfaceBrokerWire.IME_STATE -> {
+          val shown = data.readInt() != 0
+          main.post { provider.imeState(caller, shown) }
+        }
+        else -> return super.onTransact(code, data, reply, flags)
+      }
+      return true
+    }
+  }
+
+  private fun clientFor(binder: IBinder): RemoteClient = clients.getOrPut(binder) { RemoteClient(binder) }
+
+  private fun dropClient(binder: IBinder) { clients.remove(binder)?.unlink() }
+
+  private fun Parcel.readViewport() = Viewport(readInt(), readInt(), readInt(), readInt())
+
+  /** The Home client's callback binder; its death frees the session's surface. */
+  private inner class RemoteClient(private val binder: IBinder) : MinusOneSurfaceProvider.Client, IBinder.DeathRecipient {
+    override val key: Any get() = binder
+
+    init { runCatching { binder.linkToDeath(this, 0) } }
+
+    override fun onSurface(surfacePackage: Any, sessionId: Long) = send(SurfaceBrokerWire.ON_SURFACE) {
+      writeLong(sessionId)
+      writeInt(1)
+      (surfacePackage as SurfaceControlViewHost.SurfacePackage).writeToParcel(this, 0)
+    }
+
+    override fun onError(code: Int) = send(SurfaceBrokerWire.ON_ERROR) { writeInt(code) }
+
+    override fun onImeRequest(show: Boolean) = send(SurfaceBrokerWire.ON_IME_REQUEST) { writeInt(if (show) 1 else 0) }
+
+    override fun binderDied() {
+      main.post { provider.clientDied(binder); clients.remove(binder) }
+    }
+
+    fun unlink() { runCatching { binder.unlinkToDeath(this, 0) } }
+
+    private inline fun send(code: Int, body: Parcel.() -> Unit) {
+      val data = Parcel.obtain()
+      try {
+        data.writeInterfaceToken(SurfaceBrokerWire.CLIENT_DESCRIPTOR)
+        data.body()
+        binder.transact(code, data, null, IBinder.FLAG_ONEWAY)
+      } finally {
+        data.recycle()
+      }
+    }
+  }
+
+  private companion object { const val TAG = "TakuSurfaceBroker" }
+}
+
+/**
+ * Builds `MinusOneFeed` on the application's one ReactHost (the same host as the feed cards and
+ * panels) and wraps it in a SurfaceControlViewHost. It never constructs a ReactHost.
+ */
+internal class ReactEmbeddedSurfaceFactory(private val context: Context) : EmbeddedSurfaceFactory {
+  override fun create(displayId: Int, hostToken: Any?, viewport: Viewport, onImeRequest: (Boolean) -> Unit): EmbeddedSurface? {
+    if (Build.VERSION.SDK_INT < SurfaceBrokerWire.MIN_SDK) return null
+    val host = (context.applicationContext as? ReactApplication)?.reactHost ?: return null
+    val display = context.getSystemService(DisplayManager::class.java)?.getDisplay(displayId)
+      ?: throw IllegalStateException("display $displayId is gone")
+    val displayContext = context.createDisplayContext(display)
+    val hostInput = hostToken as InputTransferToken
+    val windows = displayContext.getSystemService(WindowManager::class.java)
+    val viewHost = SurfaceControlViewHost(displayContext, display, hostInput)
+    var surface: ReactSurface? = null
+    try {
+      val props = Bundle().apply { putInt("densityDpi", viewport.densityDpi) }
+      surface = host.createSurface(displayContext, SurfaceBrokerWire.COMPONENT, props).also { it.start() }
+      val slop = ViewConfiguration.get(displayContext).scaledTouchSlop.toFloat()
+      var embeddedInput: InputTransferToken? = null
+      // Hands the current gesture from the embedded window to Home's window (API 35).
+      val root = TouchHandoffFrame(displayContext, TouchHandoffPolicy(slop)) {
+        val from = embeddedInput
+        from != null && windows != null && windows.transferTouchGesture(from, hostInput)
+      }
+      surface.view?.let { view ->
+        (view.parent as? ViewGroup)?.removeView(view)
+        root.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+      }
+      root.setPadding(0, 0, 0, viewport.imeBottomPx)
+      viewHost.setView(root, viewport.widthPx, viewport.heightPx)
+      val pkg = viewHost.surfacePackage ?: throw IllegalStateException("no surface package")
+      embeddedInput = pkg.inputTransferToken
+      return ReactEmbeddedSurface(viewHost, surface, root, pkg, onImeRequest)
+    } catch (e: Exception) {
+      Log.w("TakuSurfaceBroker", "cannot build ${SurfaceBrokerWire.COMPONENT}", e)
+      runCatching { surface?.stop() }
+      runCatching { viewHost.release() }
+      throw e
+    }
+  }
+}
+
+private class ReactEmbeddedSurface(
+  private val viewHost: SurfaceControlViewHost,
+  private val surface: ReactSurface,
+  private val root: View,
+  override val surfacePackage: SurfaceControlViewHost.SurfacePackage,
+  onImeRequest: (Boolean) -> Unit,
+) : EmbeddedSurface {
+  private var textFocused = false
+  private val focusListener = ViewTreeObserver.OnGlobalFocusChangeListener { _, now ->
+    val editing = now != null && now.onCheckIsTextEditor()
+    if (editing != textFocused) { textFocused = editing; onImeRequest(editing) }
+  }
+
+  init { root.viewTreeObserver.addOnGlobalFocusChangeListener(focusListener) }
+
+  override fun resize(widthPx: Int, heightPx: Int) = viewHost.relayout(widthPx, heightPx)
+
+  override fun setImeInset(bottomPx: Int) = root.setPadding(0, 0, 0, bottomPx)
+
+  override fun setDormant(dormant: Boolean) {
+    // INVISIBLE skips the embedded window's draw traversal: no buffers while off-screen. The JS
+    // runtime keeps running; pausing JS work for off-screen surfaces is a later milestone.
+    root.visibility = if (dormant) View.INVISIBLE else View.VISIBLE
+  }
+
+  override fun clearInputFocus() { root.findFocus()?.clearFocus() }
+
+  override fun release() {
+    runCatching { root.viewTreeObserver.removeOnGlobalFocusChangeListener(focusListener) }
+    runCatching { surface.stop() }
+    runCatching { surfacePackage.release() }
+    viewHost.release()
+  }
+}
+
+/** Root of the embedded window: hands clearly horizontal gestures back to Home's pager. */
+@SuppressLint("ViewConstructor")
+private class TouchHandoffFrame(
+  context: Context,
+  private val policy: TouchHandoffPolicy,
+  private val transfer: () -> Boolean,
+) : FrameLayout(context) {
+  override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+    when (event.actionMasked) {
+      MotionEvent.ACTION_DOWN -> policy.down(event.x, event.y)
+      MotionEvent.ACTION_MOVE -> if (policy.decision == TouchHandoffPolicy.Decision.UNDECIDED &&
+        policy.move(event.x, event.y) == TouchHandoffPolicy.Decision.HOST) {
+        if (runCatching { transfer() }.getOrDefault(false)) return true
+        policy.transferRefused()
+      }
+      MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> policy.end()
+    }
+    return false
+  }
+}

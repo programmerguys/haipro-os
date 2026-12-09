@@ -24,6 +24,9 @@
       <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
       <meta-data android:name="android.service.quicksettings.ACTIVE_TILE" android:value="false" />
     </service>
+    <!-- TakuSurfaceBroker: hands Home's -1 page a SurfacePackage of the hot core's MinusOneFeed
+         surface (modules/taku-home/surface-broker.contract.json). App-internal only. -->
+    <service android:name="org.agentos.agent.bridge.surface.TakuSurfaceBrokerService" android:exported="false" />
     <provider
       android:name="androidx.core.content.FileProvider"
       android:authorities="${applicationId}.taku.documentprovider"

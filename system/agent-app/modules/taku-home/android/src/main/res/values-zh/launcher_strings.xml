@@ -76,4 +76,6 @@
   <string name="assistant_current_screen_attached">已附加当前屏幕截图</string>
   <string name="assistant_remove_screenshot">移除截图</string>
   <string name="assistant_call_about_screen">就当前屏幕与 Taku 实时通话</string>
+  <string name="minus_one_connecting">正在连接…</string>
+  <string name="minus_one_unavailable">此设备不支持</string>
 </resources>

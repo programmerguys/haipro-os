@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -46,7 +47,11 @@ import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import org.agentos.agent.home.minusone.MinusOneShellHost
+import org.agentos.agent.home.minusone.MinusOneSurfaceFlag
+import org.agentos.agent.home.minusone.MinusOneSurfaceShell
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -85,6 +90,11 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
   val scene = rememberGraphicsLayer()
   val menuOpen = controller.menu != null
   val scrim by animateFloatAsState(if (menuOpen) 1f else 0f, tween(220), label = "scrim")
+  // Opt-in embedded -1 page (MinusOneSurfaceFlag): one host per Home screen, outside the pager so
+  // paging away and back keeps the hot core's surface instead of rebuilding it. Off by default.
+  val context = LocalContext.current
+  val minusOne = remember { if (MinusOneSurfaceFlag.enabled(context)) MinusOneShellHost(context) else null }
+  DisposableEffect(minusOne) { onDispose { minusOne?.dispose() } }
 
   LaunchedEffect(pager) {
     snapshotFlow { pager.currentPage == PAGE_FEED && !pager.isScrollInProgress }.collect { controller.feedOnScreen = it }
@@ -222,6 +232,7 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
               Box(Modifier.fillMaxSize().clipToBounds()) {
                 val panelId = controller.panelAt(page)
                 when {
+                  page == PAGE_FEED && minusOne != null -> MinusOneSurfaceShell(minusOne, pager, PAGE_FEED, backdrop, topInset, bottomInset)
                   page == PAGE_FEED -> FeedPage(state, controller, backdrop, feedList, topInset, bottomInset)
                   page == PAGE_HOME -> HomePage(controller, 0, state, backdrop, homeScroll, topInset - 1.dp + if (controller.editingHome) 48.dp else 0.dp, bottomInset)
                   panelId != null -> PanelPage(
