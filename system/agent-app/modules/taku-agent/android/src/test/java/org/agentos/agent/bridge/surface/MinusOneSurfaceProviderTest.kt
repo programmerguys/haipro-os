@@ -233,3 +233,69 @@ class MinusOneSurfaceProviderTest {
     assertEquals(0, provider.sessionCount)
   }
 }
+
+/** Shell 1 in the five-shell pool: suspend at a cut while off screen, remount on the next show. */
+class MinusOneShellSurfaceTest {
+  private class Surface(val n: Int) : EmbeddedSurface {
+    val log = ArrayList<String>()
+    override val surfacePackage: Any = "pkg-$n"
+    override fun resize(widthPx: Int, heightPx: Int) {}
+    override fun setImeInset(bottomPx: Int) {}
+    override fun setDormant(dormant: Boolean) { log += "dormant=$dormant" }
+    override fun clearInputFocus() {}
+    override fun release() { log += "release" }
+  }
+
+  private class Client(override val key: Any) : MinusOneSurfaceProvider.Client {
+    val events = ArrayList<String>()
+    override fun onSurface(surfacePackage: Any, sessionId: Long) { events += "surface $surfacePackage #$sessionId" }
+    override fun onError(code: Int) { events += "error $code" }
+    override fun onImeRequest(show: Boolean) {}
+  }
+
+  private val host = Any()
+  private val built = ArrayList<Surface>()
+  private var hostUp = true
+  private val factory = EmbeddedSurfaceFactory { _, _, _, _ -> if (hostUp) Surface(built.size + 1).also { built += it } else null }
+  private val registry = org.agentos.agent.bridge.hotbundle.SurfaceLazyInvalidationRegistry()
+  private val pool = org.agentos.agent.bridge.shells.FiveShellSurfacePool(registry, { host })
+  private lateinit var provider: MinusOneSurfaceProvider
+  private val viewport = Viewport(1080, 2400, 420, 0)
+
+  private fun setUp(): Client {
+    provider = MinusOneSurfaceProvider(factory, sdkInt = 36, onAnyVisible = MinusOneShellSurface.visibilityRelay { pool })
+    pool.register(MinusOneShellSurface({ provider }, { host }), visible = false)
+    return Client("home").also { provider.attach(it, "token", 0, viewport, SurfaceBrokerWire.VERSION) }
+  }
+
+  @Test fun offscreenAtACutTheSurfaceIsReleasedAndAFreshOneIsSentOnTheNextShow() {
+    val home = setUp()
+    val shell = org.agentos.agent.bridge.shells.OsShell.MINUS_ONE.surfaceId
+    assertTrue(registry.snapshot().single { it.id == shell }.foreground)
+    provider.setVisibility("home", visible = false, progress = 0f)
+    assertFalse(registry.snapshot().single { it.id == shell }.foreground)
+    // The coordinator's cut: off-screen shells are detached through the pool.
+    val cut = registry.beginCut()
+    pool.detach(shell); registry.markDetached(shell); registry.completeCut(cut)
+    assertEquals(listOf("dormant=true", "release"), built[0].log)
+    assertEquals(1, provider.sessionCount)
+    assertEquals(1, provider.suspendedCount)
+    // Swiping back: the provider reports visible, the pool sees it stale and remounts.
+    provider.setVisibility("home", visible = true, progress = 1f)
+    assertEquals(0, provider.suspendedCount)
+    assertEquals(listOf("surface pkg-1 #1", "surface pkg-2 #1"), home.events)
+    assertFalse(registry.isDirty(shell))
+  }
+
+  @Test fun noHostOnRemountReportsTheClientAndCountsAFault() {
+    val home = setUp()
+    provider.setVisibility("home", visible = false, progress = 0f)
+    val shell = org.agentos.agent.bridge.shells.OsShell.MINUS_ONE.surfaceId
+    registry.beginCut().also { pool.detach(shell); registry.markDetached(shell); registry.completeCut(it) }
+    hostUp = false
+    provider.setVisibility("home", visible = true, progress = 1f)
+    assertEquals("error ${SurfaceBrokerWire.ERR_SURFACE_CREATE_FAILED}", home.events.last())
+    assertEquals(0, provider.sessionCount)
+    assertEquals(org.agentos.agent.bridge.shells.FiveShellSurfacePool.Health.DEGRADED, pool.health(org.agentos.agent.bridge.shells.OsShell.MINUS_ONE))
+  }
+}

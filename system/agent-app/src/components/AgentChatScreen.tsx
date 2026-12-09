@@ -39,6 +39,7 @@ import {failureOf, insertDictation, type DraftSelection} from '../chat/dictation
 import {useReplySpeechState, useVoiceChatFocus} from '../chat/useVoiceChatFocus';
 import {openVoiceSettings, stopReplySpeech} from '../native/voice';
 import {openAiSetup} from '../native/aiSetup';
+import {chatHotCut} from '../native/hotCutInstall';
 import {DictationBar} from './DictationBar';
 import {ChatSidebar} from '../chat/ChatSidebar';
 import {TaskTrace} from '../chat/TaskTrace';
@@ -741,7 +742,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   let chatWindow = windowState;
   if (chatWindow.viewKey !== viewKey || (!chatWindow.window && visibleBlocks.length > 0)) {
     const position: ScrollPosition | undefined = chatWindow.viewKey === viewKey ? chatWindow.position
-      : panelLaunch ? {mode: 'bottom'} : chatPositions.get(viewKey);
+      : panelLaunch ? {mode: 'bottom'} : chatPositions.get(viewKey) ?? chatHotCut.restorePosition(viewKey) ?? undefined;
     // Rows that first arrive with a message just sent (a new conversation) follow the pinned turn instead.
     const sending = chatWindow.viewKey === viewKey && scrollState.mode === 'pinned';
     const window = visibleBlocks.length === 0 ? null : sending ? initialWindow(visibleBlocks, visibleBlocks.length)
@@ -830,6 +831,15 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   // instead of looking tappable and ignoring the tap.
   const refreshing = props.busy || props.loading;
   const draftReady = props.draftReady ?? true;
+  // Hot cut: mirror the composer text into the native snapshot, and once the new runtime has restored a
+  // conversation's draft, bring back the newest text typed before the reload (src/chat/chatHotCutKeeper.ts).
+  const {draftSessionId: keptSessionId, draft: keptDraft, onDraftChange: applyKeptDraft} = props;
+  useEffect(() => {
+    if (!chatHotCut.enabled || !draftReady || !keptSessionId) return;
+    if (chatHotCut.reconciled(keptSessionId)) { chatHotCut.draftChanged(keptSessionId, keptDraft); return; }
+    const kept = chatHotCut.reconcile(keptSessionId, keptDraft);
+    if (kept !== null) applyKeptDraft(kept);
+  }, [draftReady, keptSessionId, keptDraft, applyKeptDraft]);
   // A runtime turn error is summarized and capped, its full text behind Show details; app errors
   // (props.error) are already localized and shown in full (BUG-0055).
   const banner = !error ? null : props.error ? {summary: props.error, detail: ''} : turnError(error, language === 'zh');
@@ -964,8 +974,13 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     // While hidden the list moves to where it was left; that is not a new place to remember.
     if (settling.current) return;
     const position = capturePosition({rows, frames: rowFrames.frames, offsetY: contentOffset.y, distanceFromBottom: dist, windowStartId: rows[0]?.id ?? ''});
-    if (position) chatPositions.set(viewKey, position);
+    if (position) { chatPositions.set(viewKey, position); chatHotCut.rememberPosition(viewKey, position); }
     if (shouldLoadOlder({offsetY: contentOffset.y, viewportHeight: layoutMeasurement.height, hasOlder: olderRows, loading: loadingOlder.current})) loadOlder();
+  };
+  /** Scroll end: the reading position goes to the hot-cut snapshot now, not on the next throttle tick. */
+  const keepPosition = () => {
+    const position = chatPositions.get(viewKey);
+    if (position) chatHotCut.rememberPosition(viewKey, position, true);
   };
   const sendAndFollow = () => {
     // Dismiss the keyboard and keep the newest turn comfortably above the composer with no giant bottom spacer.
@@ -1434,9 +1449,9 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       }}
       // A vertical drag and a sideways slide never coexist: starting one puts the rows back at rest.
       onScrollBeginDrag={() => {timeReveal.reset(); markScroll('dragBegin');}}
-      onScrollEndDrag={event => {onScroll(event); markScroll('dragEnd');}}
+      onScrollEndDrag={event => {onScroll(event); markScroll('dragEnd'); keepPosition();}}
       onMomentumScrollBegin={() => markScroll('momentumBegin')}
-      onMomentumScrollEnd={event => {onScroll(event); markScroll('momentumEnd');}}
+      onMomentumScrollEnd={event => {onScroll(event); markScroll('momentumEnd'); keepPosition();}}
       extraData={[demandBand, placement, rowTiming, outboundByBlock, highlightedBlockId, conversationArtifacts]} onViewableItemsChanged={viewability.onViewableItemsChanged}
       viewabilityConfig={viewability.viewabilityConfig}
       keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" onContentSizeChange={(_w, height) => {

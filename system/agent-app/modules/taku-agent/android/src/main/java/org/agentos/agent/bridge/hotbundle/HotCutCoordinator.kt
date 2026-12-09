@@ -9,6 +9,22 @@ interface SurfaceController {
 }
 
 /**
+ * Hears where a cut is, so a surface owner can do more than detach: the five-shell pool
+ * (`bridge/shells/FiveShellSurfacePool`) uses it to keep a visible capsule on its native L1 track while
+ * the L2 surface restarts, and to tell visible shells their surfaces now run the new generation.
+ * Callbacks run on the coordinator's thread and must only hand work off (never block); a throw is
+ * caught and logged, it never stops the cut.
+ */
+interface HotCutListener {
+  /** Off-screen surfaces are detached and the reload is about to be issued. */
+  fun onCutStarted(cut: SurfaceLazyInvalidationRegistry.CutPlan) {}
+  /** The new bundle committed and drew its first frame; [cut]'s remounted surfaces are current. */
+  fun onCutCompleted(cut: SurfaceLazyInvalidationRegistry.CutPlan) {}
+  /** The cut was abandoned before the reload, or its build rolled back afterwards. */
+  fun onCutAborted(cut: SurfaceLazyInvalidationRegistry.CutPlan) {}
+}
+
+/**
  * Commit / Photon marks for one cut (contract §4.1), all on one monotonic clock in ms:
  * `trigger` (cut requested) → `barrier` (animations quiesced) → `reload` (same ReactHost reload issued)
  * → `commit` (JS `hotBundleCommitReady()`, next rAF after the root committed) → `frame` (first frame
@@ -66,6 +82,8 @@ class HotCutCoordinator(
   private val reload: (LaunchPlan) -> Unit,
   private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
   private val log: (String) -> Unit = {},
+  /** Optional observer of the cut's phases (the five-shell pool); null keeps the M1.3 behavior. */
+  private val listener: () -> HotCutListener? = { null },
 ) {
   sealed class Outcome {
     data class Started(val plan: LaunchPlan, val barrier: HotCutAnimationBarrier.Result, val cut: SurfaceLazyInvalidationRegistry.CutPlan) : Outcome()
@@ -100,6 +118,7 @@ class HotCutCoordinator(
     if (plan.slot != pending || !plan.trial) {
       // The pending build did not verify any more (dropped, not quarantined); nothing was reloaded.
       surfaces.abortCut(cut)
+      tellListener { it.onCutAborted(cut) }
       log("hot-cut abandoned: pending ${pending.id} did not promote (${plan.reason})")
       return Outcome.Skipped("promotion-failed")
     }
@@ -108,6 +127,7 @@ class HotCutCoordinator(
     }
     timeline = t
     inFlight = cut
+    tellListener { it.onCutStarted(cut) }
     t.mark(HotCutTimeline.RELOAD, clock())
     try {
       reload(plan)
@@ -132,8 +152,10 @@ class HotCutCoordinator(
     val t = timeline ?: return
     if (t.at(HotCutTimeline.COMMIT) == null || t.at(HotCutTimeline.FRAME) != null) return
     t.mark(HotCutTimeline.FRAME, clock())
-    inFlight?.let(surfaces::completeCut)
+    val cut = inFlight
+    cut?.let(surfaces::completeCut)
     inFlight = null
+    if (cut != null) tellListener { it.onCutCompleted(cut) }
     log(t.logLine())
   }
 
@@ -143,8 +165,15 @@ class HotCutCoordinator(
    * late `onCommitReady` / `onFirstFrame` from the fallback finds no timeline and does nothing).
    */
   fun onRolledBack() {
-    inFlight?.let(surfaces::abortCut)
+    val cut = inFlight
+    cut?.let(surfaces::abortCut)
     inFlight = null
     timeline = null
+    if (cut != null) tellListener { it.onCutAborted(cut) }
+  }
+
+  private inline fun tellListener(block: (HotCutListener) -> Unit) {
+    val target = try { listener() } catch (e: Exception) { null } ?: return
+    try { block(target) } catch (e: Exception) { log("hot-cut listener failed: ${e.message}") }
   }
 }

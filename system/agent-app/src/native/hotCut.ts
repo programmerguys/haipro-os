@@ -210,13 +210,17 @@ export function decodeDraft(value: string): {text: string; savedAt: number | nul
  * one (otherwise the last short version would come back after a reload, silently losing everything typed
  * since), and `restoreDraft(id, {notBefore})` refuses a stored draft older than what the caller already
  * knows — so a stale value that survived a failed remove can never be resurrected over newer text.
+ *
+ * Any other value over the limit (a scroll position) is not written either, and its older value is
+ * removed for the same reason.
  */
 export function createStateSnapshot(native: HotCutNative | null | undefined, options: {now?: () => number} = {}) {
   const now = options.now ?? (() => Date.now());
   let lastStamp = 0;
   const stamp = () => (lastStamp = Math.max(lastStamp + 1, now()));
   const put = (key: string, value: string): boolean => {
-    if (typeof native?.hotCutStatePut !== 'function' || utf8Length(value) > MAX_VALUE_BYTES) return false;
+    if (typeof native?.hotCutStatePut !== 'function') return false;
+    if (utf8Length(value) > MAX_VALUE_BYTES) { remove(key); return false; }
     try { return native.hotCutStatePut(key, value) === true; } catch { return false; }
   };
   const get = (key: string): string | null => {
@@ -252,5 +256,16 @@ export function createStateSnapshot(native: HotCutNative | null | undefined, opt
     },
     saveCurrentSession: (sessionId: string) => put(stateKeys.currentSession, sessionId),
     restoreCurrentSession: () => get(stateKeys.currentSession),
+    /** A structured scroll position (anchor row + offset) as one small JSON value under `scroll/<surface>`. */
+    savePosition: (surfaceId: string, position: unknown) => {
+      let json: string;
+      try { json = JSON.stringify(position); } catch { return false; }
+      return typeof json === 'string' && put(stateKeys.scroll(surfaceId), json);
+    },
+    restorePosition: (surfaceId: string): unknown => {
+      const value = get(stateKeys.scroll(surfaceId));
+      if (value === null) return null;
+      try { return JSON.parse(value); } catch { return null; }
+    },
   };
 }

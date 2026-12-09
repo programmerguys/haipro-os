@@ -1,5 +1,8 @@
 package org.agentos.agent.bridge.surface
 
+import org.agentos.agent.bridge.shells.FiveShells
+import org.agentos.agent.bridge.shells.OsShell
+
 import android.annotation.SuppressLint
 import android.app.Service
 import android.content.Context
@@ -40,12 +43,25 @@ class TakuSurfaceBrokerService : Service() {
   override fun onCreate() {
     super.onCreate()
     // Evicted, rejected, broken, detached or dead clients leave the map at once, not at onDestroy.
-    provider = MinusOneSurfaceProvider(ReactEmbeddedSurfaceFactory(this), Build.VERSION.SDK_INT) { key -> dropClient(key as IBinder) }
+    // With the five-shell pool on (files/five_shell_pool + minus_one_surface), the -1 page is Shell 1:
+    // off-screen at a hot cut it is suspended instead of restarted, and remounted when shown again.
+    val pool = FiveShells.poolFor(this, OsShell.MINUS_ONE)
+    provider = MinusOneSurfaceProvider(ReactEmbeddedSurfaceFactory(this), Build.VERSION.SDK_INT,
+      onClientGone = { key -> dropClient(key as IBinder) },
+      onAnyVisible = if (pool != null) MinusOneShellSurface.visibilityRelay { pool } else { _ -> })
+    if (pool != null) {
+      shell = MinusOneShellSurface({ if (::provider.isInitialized) provider else null }, { (application as? ReactApplication)?.reactHost })
+        .also { pool.register(it, visible = false) }
+    }
   }
+
+  private var shell: MinusOneShellSurface? = null
 
   override fun onBind(intent: Intent?): IBinder = stub
 
   override fun onDestroy() {
+    shell?.let { FiveShells.pool?.unregister(OsShell.MINUS_ONE, it) }
+    shell = null
     provider.releaseAll()
     clients.values.forEach { it.unlink() }
     clients.clear()

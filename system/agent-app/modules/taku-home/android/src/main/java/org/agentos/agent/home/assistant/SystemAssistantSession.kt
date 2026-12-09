@@ -155,6 +155,7 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
   override fun onShow(args: Bundle?, flags: Int) {
     super.onShow(args, flags)
     shown = true
+    VoiceLiveShells.get(ctx)?.onShow()
     val locked = ctx.getSystemService(KeyguardManager::class.java).isKeyguardLocked
     if (menuVoiceHold) {
       val gestureId = request?.getString(SystemAssistantEntry.GESTURE_ID)
@@ -334,6 +335,7 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
   }
 
   override fun onHide() {
+    VoiceLiveShells.get(ctx)?.onHide()
     // Starting the assistant hides this session, and Android cancels the outstanding screenshot
     // and page requests with it: hand off what arrived (the handoff keeps its generation), and
     // never let the hide take the open assistant's invocation down with it.

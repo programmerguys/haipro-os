@@ -8,6 +8,7 @@ import android.view.ViewGroup
 import com.facebook.react.ReactApplication
 import com.facebook.react.ReactHost
 import com.facebook.react.interfaces.fabric.ReactSurface
+import org.agentos.agent.bridge.shells.FiveShells
 
 /**
  * Keeps one running React Native surface (`TakuFeedCard`) per visible feed card. Lazy lists
@@ -18,6 +19,13 @@ class ReactCardPool(private val activity: Activity, private val limit: Int = 14)
   val host: ReactHost? = (activity.application as? ReactApplication)?.reactHost
   private val surfaces = LinkedHashMap<String, ReactSurface>(16, 0.75f, true)
   private val attached = HashMap<String, Int>()
+  /**
+   * With the five-shell pool on, off-screen cards are detached at a hot cut instead of restarted by the
+   * reload, and rebuilt when shown again. Null (unchanged behavior) otherwise.
+   */
+  private val hotCut: CardHotCutMembership? = FiveShells.pool?.let { pool ->
+    CardHotCutMembership(pool) { key -> if (key !in attached) surfaces.remove(key)?.let { runCatching { it.stop() } } }
+  }
 
   /** The card's surface view, detached from any previous parent; null when React Native is unavailable. */
   fun acquire(cardId: String): View? = acquire(cardId, COMPONENT, Bundle().apply { putString("cardId", cardId) })
@@ -40,7 +48,15 @@ class ReactCardPool(private val activity: Activity, private val limit: Int = 14)
   private fun acquire(key: String, component: String, props: Bundle): View? {
     val reactHost = host ?: return null
     return try {
-      val surface = surfaces.getOrPut(key) { reactHost.createSurface(activity, component, props).also { it.start() } }
+      val existing = surfaces[key]
+      if (existing != null && hotCut?.shown(key) == true) {
+        // A hot cut left it stale (or a fault did): rebuild on the current bundle.
+        surfaces.remove(key)
+        runCatching { existing.stop() }
+      }
+      val surface = surfaces.getOrPut(key) {
+        reactHost.createSurface(activity, component, props).also { it.start(); hotCut?.created(key) }
+      }
       attached[key] = (attached[key] ?: 0) + 1
       surface.view?.also { (it.parent as? ViewGroup)?.removeView(it) }
     } catch (e: RuntimeException) {
@@ -51,7 +67,7 @@ class ReactCardPool(private val activity: Activity, private val limit: Int = 14)
 
   fun release(cardId: String) {
     val count = (attached[cardId] ?: 0) - 1
-    if (count <= 0) attached.remove(cardId) else attached[cardId] = count
+    if (count <= 0) { attached.remove(cardId); hotCut?.hidden(cardId) } else attached[cardId] = count
     trim()
   }
 
@@ -59,18 +75,22 @@ class ReactCardPool(private val activity: Activity, private val limit: Int = 14)
   fun drop(cardId: String) {
     if (cardId in attached) return
     surfaces.remove(cardId)?.stop()
+    hotCut?.stopped(cardId)
   }
 
   private fun trim() {
     while (surfaces.size > limit) {
       val victim = surfaces.keys.firstOrNull { it !in attached } ?: return
       surfaces.remove(victim)?.stop()
+      hotCut?.stopped(victim)
     }
   }
 
   fun destroy() {
     surfaces.values.forEach { runCatching { it.stop() } }
+    surfaces.keys.forEach { hotCut?.stopped(it) }
     surfaces.clear(); attached.clear()
+    hotCut?.close()
   }
 
   private companion object {
