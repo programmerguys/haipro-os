@@ -17,7 +17,7 @@ internal data class ReplySpeech(val threadId: String, val replyId: String, val p
 /** Main-thread owner shared by Expo and the Android provider. */
 internal class ChatVoiceSession private constructor(private val context: Context) {
   private data class Focus(val owner: String, val threadId: String)
-  private data class Recording(val focus: Focus, val operationId: Long, var engineId: Long? = null)
+  private data class Recording(var focus: Focus, val operationId: Long, var engineId: Long? = null)
 
   private val speechFlow = MutableStateFlow<ReplySpeech?>(null)
   val speech = speechFlow.asStateFlow()
@@ -27,6 +27,8 @@ internal class ChatVoiceSession private constructor(private val context: Context
   private val engine = EngineVoiceInput(context, settingsScope = AssistantSession.DESKTOP_SCOPE)
   private var focus: Focus? = null
   val visibleThread: String? get() = focus?.threadId
+  /** The thread [owner] has focused, or null when the focus belongs to someone else (or nobody). */
+  fun threadOf(owner: String): String? = focus?.takeIf { it.owner == owner }?.threadId
   private var recording: Recording? = null
   private var nextOperation = 0L
   private var reader: AudioReader? = null
@@ -49,6 +51,29 @@ internal class ChatVoiceSession private constructor(private val context: Context
     release()
     focus = next
     AssistantSession.get(context).onChatVoiceFocus(threadId)
+  }
+
+  /**
+   * A reloaded JS runtime (hot cut) re-entered [threadId] under a new [owner] while the old owner's
+   * leave was held by [AudioIoShim]: the focus and any running dictation or reply reading move to the
+   * new owner without being released. False when the focus is not on [threadId].
+   */
+  fun adopt(owner: String, threadId: String): Boolean {
+    val current = focus?.takeIf { it.threadId == threadId } ?: return false
+    if (current.owner == owner) return true
+    val next = Focus(owner, threadId)
+    focus = next
+    // Moved in place: a start still waiting on reply reading checks `recording === run`.
+    recording?.let { run ->
+      run.focus = next
+      dictationFlow.value?.let { publish(run, it.voice) }
+    }
+    return true
+  }
+
+  /** After [adopt]: a call on [threadId] that waits for its chat host may connect now. */
+  fun refocused(threadId: String) {
+    if (focus?.threadId == threadId) AssistantSession.get(context).onChatVoiceFocus(threadId)
   }
 
   fun leave(owner: String) {

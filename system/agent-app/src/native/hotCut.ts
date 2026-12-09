@@ -30,15 +30,31 @@ export const DRAIN_FRAMES = 2;
 /** Mirrors HotCutStateSnapshot.MAX_VALUE_BYTES. */
 export const MAX_VALUE_BYTES = 16 * 1024;
 
-type Options = {requestFrame?: (callback: () => void) => unknown};
+type Options = {
+  requestFrame?: (callback: () => void) => unknown;
+  /**
+   * Called in the quiesce turn before a non-busy answer is sent, i.e. before native can reload this
+   * runtime. Participants that own something native must keep across the reload arm it here (the voice
+   * hold, src/native/voiceHotCut.ts). Never called for a busy answer.
+   */
+  prepare?: (token: number) => void;
+  /** Called when native turned the non-busy answer down (too late, superseded): no reload follows. */
+  abort?: (token: number) => void;
+};
 
 export function createHotCutParticipant(native: HotCutNative | null | undefined, options: Options = {}) {
   const requestFrame = options.requestFrame ?? ((callback: () => void) => requestAnimationFrame(callback));
+  const {prepare, abort} = options;
   const animations = new Set<{cancel: () => void}>();
   let gestures = 0;
 
   function answer(token: number, cancelled: number, frames: number, busy: boolean) {
-    try { native?.hotCutQuiesced?.(token, cancelled, frames, busy); } catch {}
+    let accepted: boolean | undefined;
+    try { accepted = native?.hotCutQuiesced?.(token, cancelled, frames, busy); } catch { accepted = false; }
+    if (!busy && accepted === false) { try { abort?.(token); } catch {} }
+  }
+  function ready(token: number) {
+    try { prepare?.(token); } catch {}
   }
 
   return {
@@ -62,6 +78,7 @@ export function createHotCutParticipant(native: HotCutNative | null | undefined,
     get activeGestures() { return gestures; },
     onQuiesce(token: number) {
       if (gestures > 0) return answer(token, 0, 0, true);
+      ready(token);
       if (animations.size === 0) return answer(token, 0, 0, false);
       const running = [...animations];
       animations.clear();

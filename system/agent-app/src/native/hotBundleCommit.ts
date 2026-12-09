@@ -6,12 +6,15 @@
 export type HotBundleNative = {hotBundleCommitReady?: () => string};
 
 /** One report per JS runtime: whichever root (chat, feed card, panel) paints first settles the trial. */
-export function createFirstFrameReporter(native: HotBundleNative | null | undefined) {
+export function createFirstFrameReporter(native: HotBundleNative | null | undefined, onReported?: (response: string | undefined) => void) {
   let reported = false;
   return function reportFirstFrame(): boolean {
     if (reported || typeof native?.hotBundleCommitReady !== 'function') return false;
     reported = true;
-    try { native.hotBundleCommitReady(); } catch {}
+    let response: string | undefined;
+    try { response = native.hotBundleCommitReady(); } catch {}
+    // Native's answer decides whether a rollback reload can still follow (voiceHotCut.ts settlesAfterCommit).
+    try { onReported?.(response); } catch {}
     return true;
   };
 }

@@ -3,6 +3,10 @@ package org.agentos.agent.home
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.exception.Exceptions
@@ -17,8 +21,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import org.agentos.agent.home.assistant.AssistantException
 import org.agentos.agent.home.assistant.AssistantSession
+import org.agentos.agent.home.assistant.AudioIoShim
 import org.agentos.agent.home.assistant.ChatDictation
 import org.agentos.agent.home.assistant.ChatVoiceSession
+import org.agentos.agent.home.assistant.HotCutChatFocus
 import org.agentos.agent.home.assistant.ReplySpeech
 import org.agentos.agent.home.assistant.EngineVoiceInput
 import org.agentos.agent.home.assistant.VoiceInput
@@ -37,7 +43,6 @@ class TakuVoiceModule : Module() {
   private var ownedChat: ChatVoiceSession? = null
   private var liveWatcher: Job? = null
   private var visionWatcher: Job? = null
-  private var visionCallWatcher: Job? = null
   /** A screen share waiting on the system consent dialog: (Live Talk session, its promise). */
   private var pendingScreen: Pair<String, Promise>? = null
 
@@ -52,17 +57,9 @@ class TakuVoiceModule : Module() {
     throw CodedException(error.code, error.message, error)
   }
 
-  /** The camera and screen never outlive the call: any close, failure or new session ends them. */
-  private fun watchVisionCall() {
-    if (visionCallWatcher?.isActive == true) return
-    val session = AssistantSession.get(context)
-    visionCallWatcher = scope.launch {
-      session.liveState.collect { live ->
-        val vision = LiveVision.state.value
-        val owner = vision.sessionId ?: return@collect
-        if (live == null || !live.open || live.sessionId != owner || live.lifecycle == "failed") LiveVision.end(context)
-      }
-    }
+  /** A view of Live Talk's eyes is back (new runtime after a hot cut): adopt a held camera/screen share. */
+  private fun attachVision() {
+    VoiceHotCut.shim.attach(AudioIoShim.VISION, LiveVision.state.value.sessionId)
   }
 
   override fun definition() = ModuleDefinition {
@@ -71,14 +68,23 @@ class TakuVoiceModule : Module() {
 
     AsyncFunction("enterChat") { owner: String, threadId: String ->
       val session = chat
-      session.enter(owner, threadId)
+      // After a hot cut the new runtime re-enters the call's thread under a new owner: it takes over the
+      // held focus (Live Talk, dictation, reply reading keep running) instead of releasing it.
+      VoiceHotCut.chatFocus(session).enter(owner, threadId)
       ownedChat = session
       chatOwner = owner
     }.runOnQueue(Queues.MAIN)
     AsyncFunction("leaveChat") { owner: String ->
-      chat.leave(owner)
+      VoiceHotCut.chatFocus(chat).leave(owner)
       if (chatOwner == owner) chatOwner = null
     }.runOnQueue(Queues.MAIN)
+
+    // Hot-cut hold (src/native/voiceHotCut.ts): the old runtime arms right before it answers the
+    // animation barrier; the new runtime settles on its first committed frame.
+    Function("hotCutArm") { VoiceHotCut.shim.arm(); true }
+    Function("hotCutDisarm") { VoiceHotCut.shim.disarm(); true }
+    Function("hotCutSettle") { VoiceHotCut.shim.settle(); true }
+    Function("audioIoShimStatus") { VoiceHotCut.statusJson() }
 
     OnStartObserving("onVoice") {
       voiceWatcher?.cancel()
@@ -112,7 +118,8 @@ class TakuVoiceModule : Module() {
       if (mode != "off" && (live == null || !live.open || live.sessionId != sessionId)) {
         promise.reject(CodedException("LIVE_NOT_ACTIVE", "Start Live Talk first", null)); return@AsyncFunction
       }
-      watchVisionCall()
+      VoiceHotCut.guardVision(context)
+      attachVision()
       when (mode) {
         "off" -> { LiveVision.stop(context); promise.resolve(visionJson(backendVision(sessionId, mode, lens))) }
         "camera" -> {
@@ -152,8 +159,9 @@ class TakuVoiceModule : Module() {
         }
       }
     }
-    AsyncFunction("liveVisionState") { visionJson(null) }.runOnQueue(Queues.MAIN)
+    AsyncFunction("liveVisionState") { attachVision(); visionJson(null) }.runOnQueue(Queues.MAIN)
     OnStartObserving("onLiveVision") {
+      attachVision()
       visionWatcher?.cancel()
       visionWatcher = scope.launch {
         LiveVision.state.collect { sendEvent("onLiveVision", mapOf("json" to visionJson(null))) }
@@ -202,10 +210,13 @@ class TakuVoiceModule : Module() {
       pendingScreen = null
       val owner = chatOwner
       val session = ownedChat
-      if (owner != null && session != null) android.os.Handler(android.os.Looper.getMainLooper()).post {
-        session.leave(owner)
+      val app = appContext.reactContext?.applicationContext
+      // Every reload destroys this module. During a hot cut both teardowns are held by AudioIoShim until
+      // the new runtime attaches (or its deadline passes); otherwise they run now, as before.
+      Handler(Looper.getMainLooper()).post {
+        if (owner != null && session != null) VoiceHotCut.chatFocus(session).leave(owner)
+        VoiceHotCut.endVision(app)
       }
-      LiveVision.end(appContext.reactContext)
       scope.cancel()
     }
   }
@@ -369,4 +380,66 @@ internal fun VoiceInput.finish(operationId: Long) {
 
 internal fun VoiceInput.cancel(operationId: Long) {
   if (state.value.operationId == operationId) cancel()
+}
+
+/**
+ * Process-resident half of the voice hot cut: the [AudioIoShim] (teardowns run on the main thread) and
+ * the guard that ends the camera and screen with the call. The guard lives here, not in the module,
+ * because a reload cancels the module's scope and a call can outlive any one runtime.
+ */
+internal object VoiceHotCut {
+  private val main = Handler(Looper.getMainLooper())
+  val shim = AudioIoShim(
+    schedule = { delay, task ->
+      val runnable = Runnable(task)
+      main.postDelayed(runnable, delay)
+      AudioIoShim.Cancel { main.removeCallbacks(runnable) }
+    },
+    clock = SystemClock::elapsedRealtime,
+    run = { task -> if (Looper.myLooper() == Looper.getMainLooper()) task() else main.post(task) },
+    log = { Log.i("AudioIoShim", it) },
+  )
+  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+  private var visionGuard: Job? = null
+
+  /** Main thread. The camera and screen never outlive the call: any close, failure or new session ends them. */
+  fun guardVision(context: android.content.Context) {
+    if (visionGuard?.isActive == true) return
+    val app = context.applicationContext
+    val session = AssistantSession.get(app)
+    visionGuard = scope.launch {
+      session.liveState.collect { live ->
+        val owner = LiveVision.state.value.sessionId ?: return@collect
+        if (live == null || !live.open || live.sessionId != owner || live.lifecycle == "failed") LiveVision.end(app)
+      }
+    }
+  }
+
+  private var focus: HotCutChatFocus? = null
+
+  /** Main thread. The process's one [ChatVoiceSession] behind the hot-cut focus rules. */
+  fun chatFocus(session: ChatVoiceSession): HotCutChatFocus = focus ?: HotCutChatFocus(shim, object : HotCutChatFocus.Port {
+    override fun enter(owner: String, threadId: String) = session.enter(owner, threadId)
+    override fun adopt(owner: String, threadId: String) = session.adopt(owner, threadId)
+    override fun leave(owner: String) = session.leave(owner)
+    override fun threadOf(owner: String) = session.threadOf(owner)
+    override fun refocused(threadId: String) = session.refocused(threadId)
+  }).also { focus = it }
+
+  /** Main thread. The runtime that showed the camera/screen preview is gone: end vision unless held. */
+  fun endVision(app: android.content.Context?) {
+    val vision = LiveVision.state.value
+    val owner = vision.sessionId
+    // A late release only ends the share it held, never a newer call's.
+    if (vision.mode == "off" || owner == null ||
+      !shim.hold(AudioIoShim.VISION, owner) { if (LiveVision.state.value.sessionId == owner) LiveVision.end(app) })
+      LiveVision.end(app)
+  }
+
+  fun statusJson(): String {
+    val status = shim.status()
+    return JSONObject().put("phase", status.phase.name).put("armed", status.armed)
+      .put("held", org.json.JSONArray(status.held)).put("holds", status.holds)
+      .put("adopted", status.adopted).put("released", status.released).toString()
+  }
 }

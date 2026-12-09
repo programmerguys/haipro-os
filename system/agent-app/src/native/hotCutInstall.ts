@@ -1,13 +1,17 @@
 import {Animated} from 'react-native';
 import {requireOptionalNativeModule} from 'expo';
 import {createHotCutParticipant, createStateSnapshot, instrumentAnimated, type HotCutNative} from './hotCut';
+import {createVoiceHotCut, type VoiceHotCutNative} from './voiceHotCut';
 
 type Native = HotCutNative & {hotCutEnabled?: () => boolean};
 
 const native = requireOptionalNativeModule<Native>('TakuAgent');
 
+/** Native voice hold (Live Talk, dictation, reply reading, camera/screen share) across the reload. */
+export const voiceHotCut = createVoiceHotCut(requireOptionalNativeModule<VoiceHotCutNative>('TakuVoice'));
+
 /** The animation barrier's JS participant for this runtime (see hotCut.ts). */
-export const hotCut = createHotCutParticipant(native);
+export const hotCut = createHotCutParticipant(native, {prepare: () => { voiceHotCut.arm(); }, abort: () => { voiceHotCut.disarm(); }});
 /** Fine-grained hot-cut state (draft / scroll / current session); no-ops while hot bundles are off. */
 export const hotCutState = createStateSnapshot(native);
 
