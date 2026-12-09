@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/hashicorp/yamux"
@@ -35,7 +36,9 @@ func (h *Hub) DialTCP(ctx context.Context, machineID string, req protocol.Stream
 		t.tcpOpen.Add(-1)
 		return nil, nil, protocol.Errorf(http.StatusTooManyRequests, protocol.CodeRateLimited, "too many open TCP streams to this machine")
 	}
-	release := func() { t.tcpOpen.Add(-1) }
+	t.begin()
+	var once sync.Once
+	release := func() { once.Do(func() { t.tcpOpen.Add(-1); t.end() }) }
 	stream, err := t.session.OpenStream()
 	if err != nil {
 		release()

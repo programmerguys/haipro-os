@@ -50,7 +50,10 @@ type Hub struct {
 	ResponseTimeout time.Duration
 	// MaxTCPPerMachine bounds concurrent raw TCP streams per machine (default 32).
 	MaxTCPPerMachine int
-	Logf             func(format string, args ...any)
+	// DrainTimeout bounds how long a replaced tunnel (FeatureTunnelEpoch)
+	// keeps serving the streams already on it (default 30 s).
+	DrainTimeout time.Duration
+	Logf         func(format string, args ...any)
 
 	mu      sync.Mutex
 	tunnels map[string]*tunnel
@@ -62,6 +65,22 @@ type tunnel struct {
 	session   *yamux.Session
 	since     time.Time
 	tcpOpen   atomic.Int64
+	// epoch is the daemon's tunnel epoch (0: legacy daemon, replaced at once).
+	epoch uint64
+	// inflight counts streams the relay opened and has not finished.
+	inflight atomic.Int64
+	idle     chan struct{} // signalled when inflight drops to zero
+}
+
+func (t *tunnel) begin() { t.inflight.Add(1) }
+
+func (t *tunnel) end() {
+	if t.inflight.Add(-1) == 0 {
+		select {
+		case t.idle <- struct{}{}:
+		default:
+		}
+	}
 }
 
 // NewHub returns a hub with default timeouts.
@@ -81,6 +100,7 @@ type Status struct {
 	Online  bool
 	Targets []string
 	Since   time.Time
+	Epoch   uint64
 }
 
 // Status reports whether a machine has a live tunnel.
@@ -91,7 +111,7 @@ func (h *Hub) Status(machineID string) Status {
 	if !ok || t.session.IsClosed() {
 		return Status{}
 	}
-	s := Status{Online: true, Since: t.since}
+	s := Status{Online: true, Since: t.since, Epoch: t.epoch}
 	for name := range t.targets {
 		s.Targets = append(s.Targets, name)
 	}
@@ -129,8 +149,16 @@ func (h *Hub) ServeTunnel(w http.ResponseWriter, r *http.Request) {
 	}
 	conn.SetReadLimit(8 << 20)
 	ctx, cancel := context.WithTimeout(r.Context(), h.HandshakeTimeout)
-	machineID, targets, err := h.handshake(ctx, conn)
+	machineID, targets, epoch, err := h.handshake(ctx, conn)
 	cancel()
+	if err == nil && epoch > 0 {
+		h.mu.Lock()
+		current := h.tunnels[machineID]
+		if current != nil && !current.session.IsClosed() && current.epoch >= epoch {
+			err = protocol.Errorf(http.StatusConflict, protocol.CodeStaleEpoch, "a newer tunnel of this machine is live")
+		}
+		h.mu.Unlock()
+	}
 	if err != nil {
 		code := protocol.CodeOf(err)
 		if code == "" {
@@ -164,7 +192,7 @@ func (h *Hub) ServeTunnel(w http.ResponseWriter, r *http.Request) {
 		_ = conn.CloseNow()
 		return
 	}
-	t := &tunnel{machineID: machineID, targets: map[string]bool{}, session: session, since: time.Now()}
+	t := &tunnel{machineID: machineID, targets: map[string]bool{}, session: session, since: time.Now(), epoch: epoch, idle: make(chan struct{}, 1)}
 	for _, name := range targets {
 		t.targets[name] = true
 	}
@@ -173,10 +201,15 @@ func (h *Hub) ServeTunnel(w http.ResponseWriter, r *http.Request) {
 	h.tunnels[machineID] = t
 	h.mu.Unlock()
 	if old != nil {
-		_ = old.session.Close() // The newest connection of a machine wins.
+		if old.epoch > 0 && epoch > old.epoch {
+			// Make-before-break: new streams already go to t; old finishes what it carries.
+			go h.drain(old)
+		} else {
+			_ = old.session.Close() // Legacy daemon: the newest connection of a machine wins at once.
+		}
 	}
 	h.Auth.Connected(machineID, targets)
-	h.logf("relay: machine %s online with targets %v", machineID, targets)
+	h.logf("relay: machine %s online with targets %v (tunnel epoch %d)", machineID, targets, epoch)
 	select {
 	case <-session.CloseChan():
 	case <-r.Context().Done():
@@ -190,43 +223,71 @@ func (h *Hub) ServeTunnel(w http.ResponseWriter, r *http.Request) {
 	h.logf("relay: machine %s offline", machineID)
 }
 
-func (h *Hub) handshake(ctx context.Context, conn *websocket.Conn) (string, []string, error) {
+// drain closes a replaced tunnel once the streams it carries are finished.
+func (h *Hub) drain(t *tunnel) {
+	timeout := h.DrainTimeout
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	for t.inflight.Load() > 0 {
+		select {
+		case <-t.idle:
+		case <-t.session.CloseChan():
+			return
+		case <-deadline.C:
+			h.logf("relay: machine %s tunnel epoch %d still busy after %s; closing", t.machineID, t.epoch, timeout)
+			_ = t.session.Close()
+			return
+		}
+	}
+	h.logf("relay: machine %s tunnel epoch %d drained", t.machineID, t.epoch)
+	_ = t.session.Close()
+}
+
+func (h *Hub) handshake(ctx context.Context, conn *websocket.Conn) (string, []string, uint64, error) {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
-		return "", nil, err
+		return "", nil, 0, err
 	}
 	nonce := crypto.B64.EncodeToString(raw)
-	challenge, _ := json.Marshal(protocol.Challenge{Type: "challenge", Version: protocol.TunnelVersion, Nonce: nonce})
+	challenge, _ := json.Marshal(protocol.Challenge{Type: "challenge", Version: protocol.TunnelVersion, Nonce: nonce,
+		Features: []string{protocol.FeatureTunnelEpoch}})
 	if err := conn.Write(ctx, websocket.MessageText, challenge); err != nil {
-		return "", nil, err
+		return "", nil, 0, err
 	}
 	kind, data, err := conn.Read(ctx)
 	if err != nil {
-		return "", nil, err
+		return "", nil, 0, err
 	}
 	var hello protocol.Hello
 	if kind != websocket.MessageText || len(data) > 64<<10 || json.Unmarshal(data, &hello) != nil || hello.Type != "hello" {
-		return "", nil, protocol.Errorf(http.StatusBadRequest, protocol.CodeBadRequest, "hello expected")
+		return "", nil, 0, protocol.Errorf(http.StatusBadRequest, protocol.CodeBadRequest, "hello expected")
 	}
 	if hello.Version != protocol.TunnelVersion || hello.Nonce != nonce || !protocol.ValidMachineID(hello.MachineID) || len(hello.Targets) > 64 {
-		return "", nil, protocol.Errorf(http.StatusUnauthorized, protocol.CodeUnauthorized, "hello invalid")
+		return "", nil, 0, protocol.Errorf(http.StatusUnauthorized, protocol.CodeUnauthorized, "hello invalid")
 	}
 	seen := map[string]bool{}
 	for _, name := range hello.Targets {
 		if !protocol.ValidTarget(name) || seen[name] {
-			return "", nil, protocol.Errorf(http.StatusBadRequest, protocol.CodeBadRequest, "target name invalid")
+			return "", nil, 0, protocol.Errorf(http.StatusBadRequest, protocol.CodeBadRequest, "target name invalid")
 		}
 		seen[name] = true
 	}
 	key, err := h.Auth.MachineKey(hello.MachineID)
 	if err != nil {
-		return "", nil, err
+		return "", nil, 0, err
+	}
+	input := protocol.HelloSigningInput(hello.MachineID, nonce, h.ServerOrigin, hello.Targets)
+	if hello.Epoch > 0 {
+		input = protocol.HelloSigningInputEpoch(hello.MachineID, nonce, h.ServerOrigin, hello.Targets, hello.Epoch)
 	}
 	sig, err := crypto.B64.DecodeString(hello.Signature)
-	if err != nil || !ed25519.Verify(key, protocol.HelloSigningInput(hello.MachineID, nonce, h.ServerOrigin, hello.Targets), sig) {
-		return "", nil, protocol.Errorf(http.StatusUnauthorized, protocol.CodeUnauthorized, "hello signature")
+	if err != nil || !ed25519.Verify(key, input, sig) {
+		return "", nil, 0, protocol.Errorf(http.StatusUnauthorized, protocol.CodeUnauthorized, "hello signature")
 	}
-	return hello.MachineID, hello.Targets, nil
+	return hello.MachineID, hello.Targets, hello.Epoch, nil
 }
 
 // ErrOffline reports a machine without a live tunnel.
@@ -244,8 +305,10 @@ func (h *Hub) Forward(ctx context.Context, machineID string, req protocol.Stream
 	if !t.targets[req.Target] {
 		return nil, nil, protocol.Errorf(http.StatusNotFound, protocol.CodeTargetNotFound, "machine does not serve target %q", req.Target)
 	}
+	t.begin()
 	stream, err := t.session.OpenStream()
 	if err != nil {
+		t.end()
 		return nil, nil, ErrOffline
 	}
 	req.BodyLength = int64(len(body))
@@ -254,6 +317,7 @@ func (h *Hub) Forward(ctx context.Context, machineID string, req protocol.Stream
 	fail := func(err error) (*protocol.StreamResponse, io.ReadCloser, error) {
 		stop()
 		_ = stream.Close()
+		t.end()
 		return nil, nil, err
 	}
 	_ = stream.SetWriteDeadline(time.Now().Add(h.ResponseTimeout))
@@ -278,12 +342,13 @@ func (h *Hub) Forward(ctx context.Context, machineID string, req protocol.Stream
 	if resp.Status < 100 || resp.Status > 999 {
 		return fail(protocol.Errorf(http.StatusBadGateway, protocol.CodeInternal, "invalid answer from the machine"))
 	}
-	return &resp, &streamBody{stream: stream, stop: stop}, nil
+	return &resp, &streamBody{stream: stream, stop: stop, done: t.end}, nil
 }
 
 type streamBody struct {
 	stream *yamux.Stream
 	stop   func() bool
+	done   func()
 	once   sync.Once
 }
 
@@ -299,6 +364,7 @@ func (b *streamBody) Close() error {
 	b.once.Do(func() {
 		b.stop()
 		_ = b.stream.Close()
+		b.done()
 	})
 	return nil
 }

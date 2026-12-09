@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -42,7 +43,14 @@ type Daemon struct {
 	BackoffMin, BackoffMax time.Duration
 	// MaxBodyBytes bounds a relayed request body (default 16 MiB).
 	MaxBodyBytes int64
+	// DrainTimeout bounds how long a replaced tunnel may keep serving after a
+	// Rotate (the relay normally closes it as soon as it is idle; default 35 s).
+	DrainTimeout time.Duration
 	Logf         func(format string, args ...any)
+
+	rotate    chan chan error
+	rotOnce   sync.Once
+	epochNext atomic.Uint64
 
 	mu        sync.Mutex
 	status    Status
@@ -64,12 +72,60 @@ type Status struct {
 	Attempts    int      `json:"attempts"`
 	Requests    int64    `json:"requests"`
 	NextRetryAt int64    `json:"nextRetryAt,omitempty"`
-	PID         int      `json:"pid"`
-	UpdatedAt   int64    `json:"updatedAt"`
+	// TunnelEpoch is the live tunnel's epoch (0 against a relay without FeatureTunnelEpoch).
+	TunnelEpoch uint64 `json:"tunnelEpoch,omitempty"`
+	Rotations   int    `json:"rotations,omitempty"`
+	PID         int    `json:"pid"`
+	UpdatedAt   int64  `json:"updatedAt"`
 }
 
 // ErrFatal wraps refusals that retrying cannot fix (a revoked machine).
 var ErrFatal = errors.New("fatal")
+
+// ErrRotateUnsupported means the relay does not advertise FeatureTunnelEpoch,
+// so a new tunnel would cut the old one; the live tunnel is left alone.
+var ErrRotateUnsupported = errors.New("relay does not support make-before-break tunnel rotation")
+
+// ErrNotConnected means there is no live tunnel to rotate.
+var ErrNotConnected = errors.New("no live tunnel")
+
+func (d *Daemon) rotateChan() chan chan error {
+	d.rotOnce.Do(func() { d.rotate = make(chan chan error) })
+	return d.rotate
+}
+
+// Rotate replaces the live tunnel make-before-break: a new tunnel with a
+// higher epoch is dialed and authenticated while the old one keeps serving;
+// only once the relay routes new streams to it does the old tunnel drain and
+// close. If the new tunnel cannot be made, the old one is untouched.
+func (d *Daemon) Rotate(ctx context.Context) error {
+	reply := make(chan error, 1)
+	select {
+	case d.rotateChan() <- reply:
+	case <-ctx.Done():
+		return ErrNotConnected
+	}
+	select {
+	case err := <-reply:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// nextEpoch is monotonic across reconnects and restarts (wall clock seeded).
+func (d *Daemon) nextEpoch() uint64 {
+	for {
+		cur := d.epochNext.Load()
+		next := uint64(time.Now().UnixNano())
+		if next <= cur {
+			next = cur + 1
+		}
+		if d.epochNext.CompareAndSwap(cur, next) {
+			return next
+		}
+	}
+}
 
 func (d *Daemon) logf(format string, args ...any) {
 	if d.Logf != nil {
@@ -188,29 +244,36 @@ func (d *Daemon) tunnelURL() (string, string, error) {
 	return origin + protocol.PathTunnel, origin, nil
 }
 
-// connectOnce dials, authenticates and serves one tunnel until it drops.
-func (d *Daemon) connectOnce(ctx context.Context) error {
+// live is one authenticated tunnel.
+type live struct {
+	session  *yamux.Session
+	epoch    uint64
+	rotating bool // the relay advertised FeatureTunnelEpoch
+}
+
+// dialTunnel dials and authenticates one tunnel and starts its yamux session.
+func (d *Daemon) dialTunnel(ctx context.Context) (*live, error) {
 	tunnelURL, origin, err := d.tunnelURL()
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrFatal, err)
+		return nil, fmt.Errorf("%w: %v", ErrFatal, err)
 	}
 	client, err := HTTPClient(d.Config.CAFile, 0)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrFatal, err)
+		return nil, fmt.Errorf("%w: %v", ErrFatal, err)
 	}
 	dialCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	conn, _, err := websocket.Dial(dialCtx, tunnelURL, &websocket.DialOptions{HTTPClient: client, CompressionMode: websocket.CompressionDisabled,
 		HTTPHeader: http.Header{"User-Agent": {Agent}}})
 	if err != nil {
-		return fmt.Errorf("dial: %w", err)
+		return nil, fmt.Errorf("dial: %w", err)
 	}
 	conn.SetReadLimit(8 << 20)
-	if err := d.handshake(dialCtx, conn, origin); err != nil {
+	epoch, err := d.handshake(dialCtx, conn, origin)
+	if err != nil {
 		_ = conn.CloseNow()
-		return err
+		return nil, err
 	}
-	cancel()
 	netConn := websocket.NetConn(context.Background(), conn, websocket.MessageBinary)
 	cfg := yamux.DefaultConfig()
 	cfg.LogOutput = io.Discard
@@ -220,60 +283,125 @@ func (d *Daemon) connectOnce(ctx context.Context) error {
 	session, err := yamux.Server(netConn, cfg)
 	if err != nil {
 		_ = conn.CloseNow()
-		return err
+		return nil, err
 	}
-	defer session.Close()
-	d.logf("daemon: tunnel up to %s as %s, targets %v", origin, d.Config.MachineID, d.Gate.Targets())
-	d.setStatus(func(s *Status) { s.State, s.ConnectedAt, s.LastError = "connected", time.Now().Unix(), "" })
-	stop := context.AfterFunc(ctx, func() { _ = session.Close() })
-	defer stop()
+	return &live{session: session, epoch: epoch, rotating: epoch > 0}, nil
+}
+
+// accept serves one tunnel's streams until it closes; done receives the reason.
+func (d *Daemon) accept(ctx context.Context, t *live, done chan<- error) {
 	for {
-		stream, err := session.AcceptStream()
+		stream, err := t.session.AcceptStream()
 		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			return fmt.Errorf("tunnel closed: %w", err)
+			done <- err
+			return
 		}
 		go d.handleStream(ctx, stream)
 	}
 }
 
-func (d *Daemon) handshake(ctx context.Context, conn *websocket.Conn, origin string) error {
+// connectOnce dials, authenticates and serves tunnels until the live one drops.
+func (d *Daemon) connectOnce(ctx context.Context) error {
+	cur, err := d.dialTunnel(ctx)
+	if err != nil {
+		return err
+	}
+	_, origin, _ := d.tunnelURL()
+	d.logf("daemon: tunnel up to %s as %s, targets %v (epoch %d)", origin, d.Config.MachineID, d.Gate.Targets(), cur.epoch)
+	d.setStatus(func(s *Status) {
+		s.State, s.ConnectedAt, s.LastError, s.TunnelEpoch = "connected", time.Now().Unix(), "", cur.epoch
+	})
+	done := make(chan error, 1)
+	go d.accept(ctx, cur, done)
+	defer func() { _ = cur.session.Close() }()
+	rotate := d.rotateChan()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case err := <-done:
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return fmt.Errorf("tunnel closed: %w", err)
+		case reply := <-rotate:
+			if !cur.rotating {
+				reply <- ErrRotateUnsupported
+				continue
+			}
+			next, err := d.dialTunnel(ctx)
+			if err != nil {
+				// Make failed: nothing was broken, the old tunnel keeps serving.
+				reply <- fmt.Errorf("rotate: %w", err)
+				continue
+			}
+			nextDone := make(chan error, 1)
+			go d.accept(ctx, next, nextDone)
+			old := cur
+			// The old accept loop ends when the relay closes it after draining;
+			// its in-flight streams keep running on their own goroutines.
+			go func() {
+				timeout := d.DrainTimeout
+				if timeout <= 0 {
+					timeout = 35 * time.Second
+				}
+				select {
+				case <-old.session.CloseChan():
+				case <-time.After(timeout):
+					_ = old.session.Close()
+				case <-ctx.Done():
+					_ = old.session.Close()
+				}
+			}()
+			cur, done = next, nextDone
+			d.logf("daemon: tunnel rotated make-before-break: epoch %d -> %d", old.epoch, cur.epoch)
+			d.setStatus(func(s *Status) { s.TunnelEpoch, s.ConnectedAt = cur.epoch, time.Now().Unix(); s.Rotations++ })
+			reply <- nil
+		}
+	}
+}
+
+func (d *Daemon) handshake(ctx context.Context, conn *websocket.Conn, origin string) (uint64, error) {
 	kind, data, err := conn.Read(ctx)
 	if err != nil {
-		return fmt.Errorf("handshake: %w", err)
+		return 0, fmt.Errorf("handshake: %w", err)
 	}
 	var challenge protocol.Challenge
 	if kind != websocket.MessageText || json.Unmarshal(data, &challenge) != nil || challenge.Type != "challenge" || challenge.Nonce == "" {
-		return errors.New("handshake: challenge expected")
+		return 0, errors.New("handshake: challenge expected")
 	}
 	if challenge.Version != protocol.TunnelVersion {
-		return fmt.Errorf("%w: server speaks tunnel version %d, want %d", ErrFatal, challenge.Version, protocol.TunnelVersion)
+		return 0, fmt.Errorf("%w: server speaks tunnel version %d, want %d", ErrFatal, challenge.Version, protocol.TunnelVersion)
 	}
 	targets := d.Gate.Targets()
-	hello := protocol.Hello{Type: "hello", Version: protocol.TunnelVersion, MachineID: d.Config.MachineID, Nonce: challenge.Nonce, Targets: targets, Agent: Agent,
-		Signature: crypto.B64.EncodeToString(signHello(d.Identity, d.Config.MachineID, challenge.Nonce, origin, targets))}
+	hello := protocol.Hello{Type: "hello", Version: protocol.TunnelVersion, MachineID: d.Config.MachineID, Nonce: challenge.Nonce, Targets: targets, Agent: Agent}
+	if challenge.HasFeature(protocol.FeatureTunnelEpoch) {
+		hello.Epoch = d.nextEpoch()
+		hello.Signature = crypto.B64.EncodeToString(ed25519Sign(d.Identity,
+			protocol.HelloSigningInputEpoch(d.Config.MachineID, challenge.Nonce, origin, targets, hello.Epoch)))
+	} else {
+		hello.Signature = crypto.B64.EncodeToString(signHello(d.Identity, d.Config.MachineID, challenge.Nonce, origin, targets))
+	}
 	out, _ := json.Marshal(hello)
 	if err := conn.Write(ctx, websocket.MessageText, out); err != nil {
-		return fmt.Errorf("handshake: %w", err)
+		return 0, fmt.Errorf("handshake: %w", err)
 	}
 	kind, data, err = conn.Read(ctx)
 	if err != nil {
-		return fmt.Errorf("handshake: %w", err)
+		return 0, fmt.Errorf("handshake: %w", err)
 	}
 	var welcome protocol.Welcome
 	if kind != websocket.MessageText || json.Unmarshal(data, &welcome) != nil {
-		return errors.New("handshake: welcome expected")
+		return 0, errors.New("handshake: welcome expected")
 	}
 	if welcome.Type != "welcome" || welcome.MachineID != d.Config.MachineID {
 		switch welcome.Code {
 		case protocol.CodeMachineRevoked, protocol.CodeMachineSuspended:
-			return fmt.Errorf("%w: server refused the machine: %s", ErrFatal, welcome.Code)
+			return 0, fmt.Errorf("%w: server refused the machine: %s", ErrFatal, welcome.Code)
 		}
-		return fmt.Errorf("handshake refused: %s", welcome.Code)
+		return 0, fmt.Errorf("handshake refused: %s", welcome.Code)
 	}
-	return nil
+	return hello.Epoch, nil
 }
 
 func signHello(id *crypto.Identity, machineID, nonce, origin string, targets []string) []byte {
