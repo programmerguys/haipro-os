@@ -1,14 +1,18 @@
 package org.agentos.lab;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.ClosedWatchServiceException;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardWatchEventKinds;
 import java.nio.file.WatchKey;
 import java.nio.file.WatchService;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -17,6 +21,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
@@ -42,6 +47,13 @@ import org.json.JSONObject;
  * fingerprint poll as a safety net (1 s, or 50 ms where no WatchService exists), so a saved bundle is live well under
  * 100 ms. Writers should write a temporary file and rename it; names starting with {@code .} or ending in
  * {@code .tmp} are ignored, and a torn write simply fails validation until the complete file lands.
+ *
+ * <p>Only regular files are read, never through a symbolic link (checked without following links, then opened with
+ * {@code NOFOLLOW_LINKS}), and never more than {@link #MAX_FILE_BYTES} + 1 bytes: a symlink to another file, a FIFO
+ * or {@code /dev/zero} dropped into the directory is refused ({@code BUNDLE_NOT_REGULAR} / {@code BUNDLE_TOO_LARGE})
+ * and the published snapshot stays. If the directory itself is replaced (renamed over), the watch is re-registered
+ * on the new directory; the fingerprint includes file keys (inodes), so even an identical-looking replacement is seen.
+ * Deny globs are matched by a linear wildcard matcher, never a backtracking regex.
  *
  * <p>Bundle file {@code <id>.json}:
  * <pre>{"schema":"haipro.bundle/1","id":"im-routes","kind":"route|trigger|policy|prompt","version":3,"body":{...}}</pre>
@@ -69,11 +81,11 @@ final class RuleBundleRegistry {
         final Map<String, String> routes;           // capability -> capability
         final Map<String, String> prompts;          // id -> text
         final List<JSONObject> triggers;
-        final List<Pattern> deny;
+        final List<String> deny;                    // validated globs (GLOB), matched by globMatches
         final int maxPayloadBytes;
 
         Snapshot(long revision, long loadedAt, String digest, Map<String, JSONObject> bundles, Map<String, String> routes,
-                 Map<String, String> prompts, List<JSONObject> triggers, List<Pattern> deny, int maxPayloadBytes) {
+                 Map<String, String> prompts, List<JSONObject> triggers, List<String> deny, int maxPayloadBytes) {
             this.revision = revision;
             this.loadedAt = loadedAt;
             this.digest = digest;
@@ -96,7 +108,7 @@ final class RuleBundleRegistry {
         }
 
         boolean denied(String capability) {
-            for (Pattern p : deny) if (p.matcher(capability).matches()) return true;
+            for (String glob : deny) if (globMatches(glob, capability)) return true;
             return false;
         }
     }
@@ -165,10 +177,58 @@ final class RuleBundleRegistry {
         return all;
     }
 
-    private static String fingerprint(File[] files) {
+    /** Attributes of the path itself (a symbolic link is reported as one, never followed); null if it is gone. */
+    static BasicFileAttributes attributes(Path path) {
+        try { return Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS); }
+        catch (IOException gone) { return null; }
+    }
+
+    private String fingerprint(File[] files) {
         StringBuilder b = new StringBuilder();
-        for (File f : files) b.append(f.getName()).append(':').append(f.length()).append(':').append(f.lastModified()).append('\n');
+        BasicFileAttributes dir = attributes(directory.toPath());
+        b.append("dir:").append(dir == null ? "-" : String.valueOf(dir.fileKey())).append('\n');
+        for (File f : files) {
+            BasicFileAttributes a = attributes(f.toPath());
+            b.append(f.getName()).append(':');
+            if (a == null) b.append('-');
+            else b.append(a.size()).append(':').append(a.lastModifiedTime().toMillis()).append(':').append(a.fileKey())
+                    .append(':').append(a.isRegularFile() ? 'f' : 'x');
+            b.append('\n');
+        }
         return b.toString();
+    }
+
+    /**
+     * Reads one bundle file: a regular file, not a symbolic link, at most {@link #MAX_FILE_BYTES}. The type is checked
+     * without following links and the file is opened with {@code NOFOLLOW_LINKS} (a link swapped in between fails to
+     * open); the read itself stops after {@code MAX_FILE_BYTES + 1} bytes, so a file that grows, or a device swapped
+     * in, can never make the reader allocate more than that.
+     */
+    static byte[] readBounded(Path path, String name) throws BundleException {
+        BasicFileAttributes a = attributes(path);
+        if (a == null) throw new BundleException("BUNDLE_READ_FAILED", name);
+        if (a.isSymbolicLink() || !a.isRegularFile()) throw new BundleException("BUNDLE_NOT_REGULAR", name);
+        if (a.size() > MAX_FILE_BYTES) throw new BundleException("BUNDLE_TOO_LARGE", name);
+        byte[] buf = new byte[(int) Math.min(MAX_FILE_BYTES + 1, Math.max(a.size(), 0) + 1)];
+        int n = 0;
+        try (InputStream in = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS)) {
+            while (true) {
+                if (n == buf.length) {
+                    if (buf.length > MAX_FILE_BYTES) throw new BundleException("BUNDLE_TOO_LARGE", name);
+                    buf = Arrays.copyOf(buf, (int) Math.min(MAX_FILE_BYTES + 1, (long) buf.length * 2));
+                }
+                int r = in.read(buf, n, buf.length - n);
+                if (r < 0) break;
+                n += r;
+            }
+        } catch (BundleException tooLarge) {
+            throw tooLarge;
+        } catch (IOException unreadable) {
+            throw new BundleException("BUNDLE_READ_FAILED", name);
+        }
+        BasicFileAttributes after = attributes(path);
+        if (after == null || !Objects.equals(after.fileKey(), a.fileKey())) throw new BundleException("BUNDLE_READ_FAILED", name);
+        return Arrays.copyOf(buf, n);
     }
 
     static final class BundleException extends Exception {
@@ -182,13 +242,12 @@ final class RuleBundleRegistry {
         Map<String, String> routeFiles = new TreeMap<>();
         Map<String, String> prompts = new TreeMap<>();
         List<JSONObject> triggers = new ArrayList<>();
-        List<Pattern> deny = new ArrayList<>();
+        List<String> deny = new ArrayList<>();
         int maxPayload = DEFAULT_MAX_PAYLOAD;
         MessageDigest sha = MessageDigest.getInstance("SHA-256");
         for (File f : files) {
             String name = f.getName();
-            if (f.length() > MAX_FILE_BYTES) throw new BundleException("BUNDLE_TOO_LARGE", name);
-            byte[] raw = Files.readAllBytes(f.toPath());
+            byte[] raw = readBounded(f.toPath(), name);
             JSONObject bundle;
             try { bundle = new JSONObject(new String(raw, StandardCharsets.UTF_8)); }
             catch (Exception notJson) { throw new BundleException("BUNDLE_JSON_INVALID", name); }
@@ -217,7 +276,7 @@ final class RuleBundleRegistry {
                 }
                 default: {
                     JSONArray globs = body.optJSONArray("deny");
-                    for (int i = 0; globs != null && i < globs.length(); i++) deny.add(globPattern(globs.getString(i)));
+                    for (int i = 0; globs != null && i < globs.length(); i++) deny.add(globs.getString(i));
                     if (body.has("maxPayloadBytes")) maxPayload = Math.min(maxPayload, body.getInt("maxPayloadBytes"));
                 }
             }
@@ -233,14 +292,36 @@ final class RuleBundleRegistry {
     /** A conflict between two files names both ("a.json,b.json"). */
     private static String both(String first, String second) { return first.equals(second) ? first : first + "," + second; }
 
-    static Pattern globPattern(String glob) {
-        StringBuilder re = new StringBuilder();
-        for (char c : glob.toCharArray()) {
-            if (c == '*') re.append("[a-z0-9_.-]*");
-            else if (c == '.') re.append("\\.");
-            else re.append(c);
+    /** The characters a {@code *} may stand for (everything a capability is made of). */
+    static boolean starClass(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-';
+    }
+
+    /**
+     * Whether {@code text} matches {@code glob} ({@code *} = any run of {@link #starClass} characters, everything else
+     * literal), with the classic two-pointer matcher: it only ever backtracks to the most recent star, so it runs in
+     * O(|glob| x |text|) at worst, never exponentially like a backtracking regex with many stars.
+     */
+    static boolean globMatches(String glob, String text) {
+        int g = 0, t = 0, star = -1, mark = 0;
+        while (t < text.length()) {
+            if (g < glob.length() && glob.charAt(g) == '*') {
+                star = g++;
+                mark = t;
+            } else if (g < glob.length() && glob.charAt(g) == text.charAt(t)) {
+                g++;
+                t++;
+            } else if (star >= 0 && starClass(text.charAt(mark))) {
+                // Let the last star swallow one more character and retry after it. (An earlier star could not
+                // do better: it would have to swallow the same character.)
+                g = star + 1;
+                t = ++mark;
+            } else {
+                return false;
+            }
         }
-        return Pattern.compile(re.toString());
+        while (g < glob.length() && glob.charAt(g) == '*') g++;
+        return g == glob.length();
     }
 
     private static void only(JSONObject o, Set<String> allowed, String file) throws Exception {
@@ -347,37 +428,70 @@ final class RuleBundleRegistry {
         if (t != null) t.interrupt();
     }
 
+    /** The directory's identity (inode); changes when the directory is replaced. Null while it is missing. */
+    private Object directoryKey() {
+        BasicFileAttributes a = attributes(directory.toPath());
+        return a == null ? null : a.fileKey();
+    }
+
+    private static WatchKey register(Path dir, WatchService service) throws IOException {
+        return dir.register(service, StandardWatchEventKinds.ENTRY_CREATE, StandardWatchEventKinds.ENTRY_MODIFY, StandardWatchEventKinds.ENTRY_DELETE);
+    }
+
     private void watchLoop() {
         Path dir = directory.toPath();
         WatchService service = null;
+        WatchKey registered = null;
+        Object registeredDir = null;
         try {
             service = FileSystems.getDefault().newWatchService();
             // A polling WatchService (macOS JDKs scan every few seconds) is slower than our own poll.
             if (service.getClass().getName().contains("Polling")) throw new IllegalStateException("polling watch service");
-            dir.register(service, StandardWatchEventKinds.ENTRY_CREATE, StandardWatchEventKinds.ENTRY_MODIFY, StandardWatchEventKinds.ENTRY_DELETE);
+            registeredDir = directoryKey();
+            registered = register(dir, service);
             watching = true;
         } catch (Exception unavailable) {
             watching = false;
             if (service != null) try { service.close(); } catch (Exception ignored) { }
             service = null;
         }
-        long pollMs = service == null ? 50 : 1000;
         try {
             while (watcher == Thread.currentThread()) {
                 boolean event = false;
                 if (service != null) {
-                    WatchKey key = service.poll(pollMs, TimeUnit.MILLISECONDS);
+                    // While the watch is lost (directory replaced or gone) poll fast until it is back.
+                    WatchKey key = service.poll(registered == null ? 50 : 1000, TimeUnit.MILLISECONDS);
                     if (key != null) {
                         event = true;
                         key.pollEvents();
-                        key.reset();
+                        // reset() is false once the key is invalid: the watched directory was deleted or renamed away.
+                        if (!key.reset() && key == registered) registered = null;
                         // Debounce: a rename or a burst of saves lands as one reload.
                         Thread.sleep(5);
                         WatchKey more;
-                        while ((more = service.poll()) != null) { more.pollEvents(); more.reset(); }
+                        while ((more = service.poll()) != null) {
+                            more.pollEvents();
+                            if (!more.reset() && more == registered) registered = null;
+                        }
                     }
+                    Object now = directoryKey();
+                    if (registered != null && !Objects.equals(now, registeredDir)) {
+                        // Same path, different directory (renamed over): the old watch sees nothing any more.
+                        registered.cancel();
+                        registered = null;
+                    }
+                    if (registered == null && now != null) {
+                        try {
+                            registered = register(dir, service);
+                            registeredDir = now;
+                            event = true; // whatever happened while unwatched is picked up by this reload
+                        } catch (IOException notYet) {
+                            registered = null;
+                        }
+                    }
+                    watching = registered != null;
                 } else {
-                    Thread.sleep(pollMs);
+                    Thread.sleep(50);
                 }
                 try { reload(event); }
                 catch (Exception failure) { System.err.println("HaiPro bundles: reload failed: " + failure.getClass().getSimpleName()); }

@@ -60,8 +60,9 @@ type Hub struct {
 
 	// Test-only seams (nil in production) that pause at the two interleavings
 	// the tunnel-epoch races depend on.
-	beforeRegister func(machineID string, epoch uint64)
-	afterPick      func(machineID string)
+	beforeRegister  func(machineID string, epoch uint64)
+	afterPick       func(machineID string)
+	beforeConnected func(machineID string, epoch uint64)
 }
 
 type tunnel struct {
@@ -218,14 +219,27 @@ func (h *Hub) ServeTunnel(w http.ResponseWriter, r *http.Request) {
 	h.tunnels[machineID] = t
 	h.mu.Unlock()
 	if old != nil {
-		if old.epoch > 0 && epoch > old.epoch {
-			// Make-before-break: new streams already go to t; old finishes what it carries.
+		if old.epoch > 0 && (epoch > old.epoch || epoch == 0) {
+			// Make-before-break: new streams already go to t; old finishes what it
+			// carries. That includes a legacy (epoch 0) hello replacing an epoch
+			// tunnel, e.g. a downgraded daemon: it must not kill streams in flight.
 			go h.drain(old)
 		} else {
-			_ = old.session.Close() // Legacy daemon: the newest connection of a machine wins at once.
+			_ = old.session.Close() // Both legacy: the newest connection of a machine wins at once.
 		}
 	}
-	h.Auth.Connected(machineID, targets)
+	if h.beforeConnected != nil {
+		h.beforeConnected(machineID, epoch)
+	}
+	// Record the connection only if this tunnel is still the machine's route: a
+	// newer tunnel may have replaced it meanwhile, and its Connected (with its
+	// own targets) must not be overwritten by ours.
+	h.mu.Lock()
+	current := h.tunnels[machineID] == t && !session.IsClosed()
+	h.mu.Unlock()
+	if current {
+		h.Auth.Connected(machineID, targets)
+	}
 	h.logf("relay: machine %s online with targets %v (tunnel epoch %d)", machineID, targets, epoch)
 	select {
 	case <-session.CloseChan():

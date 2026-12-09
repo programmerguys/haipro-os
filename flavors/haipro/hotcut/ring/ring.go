@@ -117,8 +117,11 @@ func Open(f *os.File) (*Ring, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The capacity comes from a peer: compare it without adding to it (no
+	// uint64 wrap-around) and insist on the power of two the mask relies on.
+	capacity := binary.LittleEndian.Uint64(mem[offCap:])
 	if binary.LittleEndian.Uint32(mem[offMagic:]) != Magic || binary.LittleEndian.Uint32(mem[offVersion:]) != Version ||
-		binary.LittleEndian.Uint64(mem[offCap:])+HeaderSize != uint64(size) {
+		capacity != uint64(size)-HeaderSize || capacity&(capacity-1) != 0 {
 		_ = unmap(mem)
 		return nil, ErrCorrupt
 	}
@@ -142,13 +145,19 @@ func (r *Ring) Capacity() int { return int(r.cap) }
 // MaxFrame is the largest payload Push accepts.
 func (r *Ring) MaxFrame() int { return int(r.cap/2) - recHeader }
 
-// Close unmaps the ring and closes its descriptor.
+// Close unmaps the ring and closes its descriptor. It is idempotent; the
+// owner must make sure no Push or Pop runs during or after it.
 func (r *Ring) Close() error {
-	err := unmap(r.mem)
+	var err error
+	if r.mem != nil {
+		err = unmap(r.mem)
+		r.mem, r.data = nil, nil
+	}
 	if r.file != nil {
 		if cerr := r.file.Close(); err == nil {
 			err = cerr
 		}
+		r.file = nil
 	}
 	return err
 }
@@ -165,6 +174,12 @@ func (r *Ring) Push(payload []byte) (wake bool, err error) {
 	need := align8(recHeader + uint64(len(payload)))
 	head := atomic.LoadUint64(r.head)
 	tail := atomic.LoadUint64(r.tail)
+	// tail is written by the peer: a value ahead of head (or a head that is
+	// not record aligned) would make the free-space arithmetic wrap around and
+	// let this push overwrite unread records.
+	if head-tail > r.cap || head&7 != 0 {
+		return false, ErrCorrupt
+	}
 	pos := head & r.mask
 	pad := uint64(0)
 	if pos+need > r.cap {

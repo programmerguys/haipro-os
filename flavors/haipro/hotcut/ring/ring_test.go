@@ -176,3 +176,97 @@ func TestParkWakeProtocol(t *testing.T) {
 		t.Fatal("only one wake-up per park")
 	}
 }
+
+// Red team P1-1: the capacity in the shared header comes from the peer. One
+// that is not exactly the mapped data region, or not a power of two (the mask
+// would then alias records), is refused instead of trusted.
+func TestOpenRefusesForgedCapacity(t *testing.T) {
+	r, err := Create("forged", 8192)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	for _, forged := range []uint64{
+		6144,                  // smaller than the region and not a power of two
+		^uint64(0) - 255,      // capacity + HeaderSize wraps around to 0 in uint64
+		^uint64(0) - 255 + 64, // wraps around to a small positive size
+		4096,                  // a power of two, but not the region that is mapped
+	} {
+		binary.LittleEndian.PutUint64(r.mem[offCap:], forged)
+		if _, err := Open(dup(t, r.File())); !errors.Is(err, ErrCorrupt) {
+			t.Fatalf("forged capacity %d accepted: %v", forged, err)
+		}
+	}
+	binary.LittleEndian.PutUint64(r.mem[offCap:], 8192)
+	peer, err := Open(dup(t, r.File()))
+	if err != nil {
+		t.Fatalf("the honest header must still open: %v", err)
+	}
+	_ = peer.Close()
+}
+
+// Red team P1-1: a peer that moves tail past head would make the free-space
+// computation wrap around; Push must report corruption, not overwrite records.
+func TestPushRefusesCorruptCursors(t *testing.T) {
+	r, err := Create("cursors", 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if _, err := r.Push([]byte("one")); err != nil {
+		t.Fatal(err)
+	}
+	head := *r.head
+	*r.tail = head + 64 // tail ahead of head: head-tail wraps to ~2^64
+	if _, err := r.Push([]byte("two")); !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("tail ahead of head accepted: %v", err)
+	}
+	*r.tail = 0
+	*r.head = head + 3 // not record aligned
+	if _, err := r.Push([]byte("two")); !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("misaligned head accepted: %v", err)
+	}
+	*r.head = head
+	if _, err := r.Push([]byte("two")); err != nil {
+		t.Fatalf("sane cursors must push: %v", err)
+	}
+}
+
+// Red team P1-2: Close is idempotent (both owners of a failed start may call it).
+func TestCloseIsIdempotent(t *testing.T) {
+	r, err := Create("twice", 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Close(); err != nil {
+		t.Fatalf("second Close: %v", err)
+	}
+}
+
+// The case the old size check missed: a region whose size matches the header
+// exactly but is not a power of two (r.mask would alias distinct offsets).
+func TestOpenRefusesNonPowerOfTwoRegion(t *testing.T) {
+	const capacity = 6144
+	f, err := os.CreateTemp(t.TempDir(), "ring")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hdr := make([]byte, HeaderSize+capacity)
+	binary.LittleEndian.PutUint32(hdr[offMagic:], Magic)
+	binary.LittleEndian.PutUint32(hdr[offVersion:], Version)
+	binary.LittleEndian.PutUint64(hdr[offCap:], capacity)
+	if _, err := f.Write(hdr); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Open(f)
+	if !errors.Is(err, ErrCorrupt) {
+		if r != nil {
+			_ = r.Close()
+		}
+		t.Fatalf("non power-of-two capacity accepted: %v", err)
+	}
+	_ = f.Close()
+}

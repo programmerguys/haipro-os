@@ -26,6 +26,7 @@ const (
 	ConfigFile   = "config.json"   // server, machine ID, pinned server key
 	TargetsFile  = "targets.json"  // loopback target allowlist, 0600
 	StatusFile   = "status.json"   // written by serve, read by status
+	EpochFile    = "tunnel-epoch"  // the last tunnel epoch sent (monotonic across restarts and clock steps)
 )
 
 // Config is what registration stores: where the server is and who we are there.

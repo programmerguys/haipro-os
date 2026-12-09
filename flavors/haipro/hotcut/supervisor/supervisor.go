@@ -94,13 +94,29 @@ type proc struct {
 func (p *proc) pid() int { return p.cmd.Process.Pid }
 
 // Supervisor manages the slots.
+//
+// Every operation that starts or replaces workers (Boot, Deploy, Watch's
+// crash restart) runs under opMu, one at a time: two overlapping deploys
+// would otherwise both spawn, both cut over and each stop "the old" worker,
+// leaving an orphan or two actives. Every process is tracked under mu from
+// the moment it is spawned (staging until committed, then procs), so
+// Shutdown can always find and kill all of them, including one that is
+// still waiting for its ready byte or sitting in probation.
 type Supervisor struct {
-	cfg   Config
-	keys  map[string]ed25519.PublicKey
-	mu    sync.Mutex
-	state State
-	procs map[string]*proc
+	cfg     Config
+	keys    map[string]ed25519.PublicKey
+	opMu    sync.Mutex
+	mu      sync.Mutex
+	state   State
+	procs   map[string]*proc   // committed (active) worker per slot
+	staging map[*proc]struct{} // spawned, not committed: ready wait, cutover, probation
+	closed  bool
+	ctx     context.Context // ends at Shutdown
+	cancel  context.CancelFunc
 }
+
+// errShuttingDown refuses work after Shutdown started.
+var errShuttingDown = errors.New("SUPERVISOR_SHUTTING_DOWN")
 
 // New loads the trust file and the state.
 func New(cfg Config) (*Supervisor, error) {
@@ -126,7 +142,8 @@ func New(cfg Config) (*Supervisor, error) {
 	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
 		return nil, err
 	}
-	s := &Supervisor{cfg: cfg, keys: keys, procs: map[string]*proc{}}
+	s := &Supervisor{cfg: cfg, keys: keys, procs: map[string]*proc{}, staging: map[*proc]struct{}{}}
+	s.ctx, s.cancel = context.WithCancel(context.Background())
 	s.state = State{Version: 1, Builds: map[string]string{}}
 	if raw, err := os.ReadFile(s.statePath()); err == nil {
 		var st State
@@ -225,12 +242,21 @@ func (s *Supervisor) launch(slot string) (*proc, Manifest, time.Duration, error)
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	started := time.Now()
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		_ = readW.Close()
+		return nil, man, 0, errShuttingDown
+	}
 	if err := cmd.Start(); err != nil {
+		s.mu.Unlock()
 		_ = readW.Close()
 		return nil, man, 0, fmt.Errorf("SUPERVISOR_SPAWN_FAILED: %w", err)
 	}
-	_ = readW.Close()
 	p := &proc{slot: slot, build: man.BuildID, cmd: cmd, exited: make(chan struct{})}
+	s.staging[p] = struct{}{} // tracked before anything can fail or Shutdown can miss it
+	s.mu.Unlock()
+	_ = readW.Close()
 	go func() { _ = cmd.Wait(); close(p.exited) }()
 	_ = readR.SetReadDeadline(started.Add(s.cfg.ReadyTimeout))
 	var one [1]byte
@@ -238,7 +264,10 @@ func (s *Supervisor) launch(slot string) (*proc, Manifest, time.Duration, error)
 	if n == 1 && one[0] == 'R' {
 		return p, man, time.Since(started), nil
 	}
-	s.stop(p, 0)
+	s.discard(p)
+	if s.ctx.Err() != nil {
+		return nil, man, 0, errShuttingDown
+	}
 	if errors.Is(rerr, os.ErrDeadlineExceeded) {
 		return nil, man, 0, errors.New("SUPERVISOR_READY_TIMEOUT")
 	}
@@ -248,26 +277,44 @@ func (s *Supervisor) launch(slot string) (*proc, Manifest, time.Duration, error)
 	return nil, man, 0, errors.New("SUPERVISOR_READY_FAILED")
 }
 
-// stop terminates a worker (SIGTERM, then SIGKILL after grace).
+// signalGroup signals the worker's whole process group (it is started with
+// Setpgid, so the group id is its pid): helpers it forked die with it.
+func (p *proc) signalGroup(sig syscall.Signal) {
+	if err := syscall.Kill(-p.pid(), sig); err != nil && err != syscall.ESRCH {
+		_ = p.cmd.Process.Signal(sig)
+	}
+}
+
+// stop terminates a worker and everything in its process group (SIGTERM,
+// then SIGKILL after grace). It returns once the worker was reaped.
 func (s *Supervisor) stop(p *proc, grace time.Duration) {
 	if p == nil {
 		return
 	}
 	select {
 	case <-p.exited:
+		p.signalGroup(syscall.SIGKILL) // the leader is gone; its children must not linger
 		return
 	default:
 	}
 	if grace > 0 {
-		_ = p.cmd.Process.Signal(syscall.SIGTERM)
+		p.signalGroup(syscall.SIGTERM)
 		select {
 		case <-p.exited:
-			return
 		case <-time.After(grace):
 		}
 	}
-	_ = p.cmd.Process.Kill()
+	p.signalGroup(syscall.SIGKILL)
 	<-p.exited
+	p.signalGroup(syscall.SIGKILL) // members that ignored SIGTERM and outlived the leader
+}
+
+// discard stops a worker that was never committed and forgets it.
+func (s *Supervisor) discard(p *proc) {
+	s.stop(p, 0)
+	s.mu.Lock()
+	delete(s.staging, p)
+	s.mu.Unlock()
 }
 
 // verificationFailure is a refusal that says nothing about the build's runtime health.
@@ -283,6 +330,8 @@ func verificationFailure(err error) bool {
 
 // Boot starts the recorded active slot (or a), falling back to the other slot.
 func (s *Supervisor) Boot() (Report, error) {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
 	s.mu.Lock()
 	first := s.state.Active
 	if !validSlot(first) {
@@ -306,6 +355,8 @@ func (s *Supervisor) Deploy(slot string) (Report, error) {
 	if !validSlot(slot) {
 		return Report{Slot: slot, Code: "SUPERVISOR_SLOT_INVALID"}, errors.New("SUPERVISOR_SLOT_INVALID")
 	}
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
 	s.mu.Lock()
 	active := s.state.Active
 	running := s.procs[active] != nil
@@ -325,7 +376,7 @@ func (s *Supervisor) activate(slot string, boot bool) (Report, error) {
 	p, man, ready, err := s.launch(slot)
 	rep.BuildID, rep.ReadyMicros = man.BuildID, ready.Microseconds()
 	if err != nil {
-		if !verificationFailure(err) {
+		if !verificationFailure(err) && !errors.Is(err, errShuttingDown) {
 			s.mu.Lock()
 			s.quarantineLocked(man.BuildID)
 			s.mu.Unlock()
@@ -339,10 +390,14 @@ func (s *Supervisor) activate(slot string, boot bool) (Report, error) {
 		old = nil
 	}
 	s.mu.Unlock()
+	if s.ctx.Err() != nil {
+		s.discard(p)
+		return fail(errShuttingDown.Error())
+	}
 	cut, err := s.cfg.Mux.Cutover(slot, p.pid())
 	rep.Cutover = cut
 	if err != nil {
-		s.stop(p, 0)
+		s.discard(p)
 		s.mu.Lock()
 		s.quarantineLocked(man.BuildID)
 		s.mu.Unlock()
@@ -357,8 +412,15 @@ func (s *Supervisor) activate(slot string, boot bool) (Report, error) {
 		select {
 		case <-p.exited:
 			err = errors.New("SUPERVISOR_WORKER_DIED_IN_PROBATION")
+		case <-s.ctx.Done():
+			err = errShuttingDown
 		case <-time.After(time.Until(healthStart.Add(s.cfg.HealthTimeout))):
 		}
+	}
+	if err != nil && s.ctx.Err() != nil {
+		// Shutting down: nothing to roll back to or quarantine; Shutdown stops the rest.
+		s.discard(p)
+		return fail(errShuttingDown.Error())
 	}
 	if err != nil {
 		rbStart := time.Now()
@@ -369,7 +431,7 @@ func (s *Supervisor) activate(slot string, boot bool) (Report, error) {
 				// avoid two writers. Kill it, so the mux sees it gone, then activate
 				// the old worker for real; otherwise traffic would wait forever.
 				s.logf("supervisor: rollback cutover to %s failed (%v); killing the new worker and retrying", oldSlot, rbErr)
-				s.stop(p, 0)
+				s.stop(p, 0) // still in staging until discard below
 				rbErr = s.cutoverUntil(oldSlot, old.pid(), 3*time.Second)
 			}
 			if rbErr == nil {
@@ -379,7 +441,7 @@ func (s *Supervisor) activate(slot string, boot bool) (Report, error) {
 				s.logf("supervisor: rollback to %s failed: %v", oldSlot, rbErr)
 			}
 		}
-		s.stop(p, 0)
+		s.discard(p)
 		rep.RollbackMicros = time.Since(rbStart).Microseconds()
 		s.mu.Lock()
 		s.quarantineLocked(man.BuildID)
@@ -388,6 +450,12 @@ func (s *Supervisor) activate(slot string, boot bool) (Report, error) {
 		return fail(codeOf(err))
 	}
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		s.discard(p)
+		return fail(errShuttingDown.Error())
+	}
+	delete(s.staging, p)
 	s.procs[slot] = p
 	delete(s.procs, other(slot))
 	s.state.Active, s.state.LastGood = slot, slot
@@ -436,7 +504,8 @@ func codeOf(err error) string {
 }
 
 // Watch restarts the active worker if it dies (clients stay connected; the
-// mux holds and replays their frames) until ctx ends.
+// mux holds and replays their frames) until ctx ends. A restart is an
+// operation like Deploy and never overlaps one.
 func (s *Supervisor) Watch(ctx context.Context) {
 	for {
 		s.mu.Lock()
@@ -446,6 +515,8 @@ func (s *Supervisor) Watch(ctx context.Context) {
 			select {
 			case <-ctx.Done():
 				return
+			case <-s.ctx.Done():
+				return
 			case <-time.After(200 * time.Millisecond):
 				continue
 			}
@@ -453,43 +524,73 @@ func (s *Supervisor) Watch(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-s.ctx.Done():
+			return
 		case <-p.exited:
 		}
+		s.opMu.Lock()
 		s.mu.Lock()
-		still := s.procs[p.slot] == p
+		still := !s.closed && s.procs[p.slot] == p
 		if still {
 			delete(s.procs, p.slot)
 		}
 		s.mu.Unlock()
-		if !still {
+		if !still || ctx.Err() != nil {
+			s.opMu.Unlock()
 			continue
 		}
+		p.signalGroup(syscall.SIGKILL) // whatever the dead worker forked goes with it
 		s.logf("supervisor: active worker slot %s exited; restarting", p.slot)
+		var failed bool
 		if _, err := s.activate(p.slot, true); err != nil {
 			if _, err2 := s.activate(other(p.slot), true); err2 != nil {
 				s.logf("supervisor: no worker could be restarted: %v / %v", err, err2)
-				select {
-				case <-ctx.Done():
-					return
-				case <-time.After(time.Second):
-				}
+				failed = true
+			}
+		}
+		s.opMu.Unlock()
+		if failed {
+			select {
+			case <-ctx.Done():
+				return
+			case <-s.ctx.Done():
+				return
+			case <-time.After(time.Second):
 			}
 		}
 	}
 }
 
-// Shutdown stops every worker.
+// Shutdown stops every worker: committed ones and those still being started,
+// cut over or on probation (an operation in progress sees the shutdown and
+// gives up without touching the mux). Nothing can be launched after it.
 func (s *Supervisor) Shutdown() {
 	s.mu.Lock()
-	procs := make([]*proc, 0, len(s.procs))
+	s.closed = true
+	s.cancel()
+	type victim struct {
+		p     *proc
+		grace time.Duration
+	}
+	var all []victim
 	for _, p := range s.procs {
-		procs = append(procs, p)
+		all = append(all, victim{p, 2 * time.Second})
+	}
+	for p := range s.staging {
+		all = append(all, victim{p, 0})
 	}
 	s.procs = map[string]*proc{}
+	s.staging = map[*proc]struct{}{}
 	s.mu.Unlock()
-	for _, p := range procs {
-		s.stop(p, 2*time.Second)
+	var wg sync.WaitGroup
+	for _, v := range all {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s.stop(v.p, v.grace)
+		}()
 	}
+	wg.Wait()
 }
 
 // PIDs lists running workers by slot (for tests and status).

@@ -103,3 +103,45 @@ func TestDNSOverride(t *testing.T) {
 		t.Fatal("invalid override accepted")
 	}
 }
+
+// Red team P1-5: the tunnel epoch never goes backwards, not across a restart
+// with the wall clock stepped back (it is persisted in Dir), and it is never
+// 0 (a pre-1970 clock would otherwise read as a legacy daemon).
+func TestTunnelEpochSurvivesRestartAndClockStepBack(t *testing.T) {
+	dir := t.TempDir()
+	base := time.Unix(1_800_000_000, 0)
+	d1 := &Daemon{Dir: dir, now: func() time.Time { return base }, Logf: t.Logf}
+	e1 := d1.nextEpoch()
+	if e1 != uint64(base.UnixNano()) || d1.nextEpoch() != e1+1 {
+		t.Fatalf("first daemon: %d", e1)
+	}
+	// Restart with the clock an hour behind (NTP step, RTC drift).
+	d2 := &Daemon{Dir: dir, now: func() time.Time { return base.Add(-time.Hour) }, Logf: t.Logf}
+	if e2 := d2.nextEpoch(); e2 != e1+2 {
+		t.Fatalf("after a restart with the clock stepped back: %d, want %d", e2, e1+2)
+	}
+	// No state directory: monotonic in memory, and never 0 even before 1970.
+	d3 := &Daemon{now: func() time.Time { return time.Unix(0, -5) }, Logf: t.Logf}
+	if a, b := d3.nextEpoch(), d3.nextEpoch(); a == 0 || b <= a {
+		t.Fatalf("pre-1970 clock: %d then %d", a, b)
+	}
+	d4 := &Daemon{now: func() time.Time { return time.Unix(0, 0) }, Logf: t.Logf}
+	if e := d4.nextEpoch(); e == 0 {
+		t.Fatal("epoch 0 is the legacy marker and must never be sent")
+	}
+}
+
+// Red team P2: Rotate on a daemon without a live tunnel answers at once
+// instead of blocking until the caller's deadline.
+func TestRotateWithoutTunnelFailsFast(t *testing.T) {
+	d := &Daemon{Logf: t.Logf}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	started := time.Now()
+	if err := d.Rotate(ctx); err != ErrNotConnected {
+		t.Fatalf("want ErrNotConnected, got %v", err)
+	}
+	if took := time.Since(started); took > 200*time.Millisecond {
+		t.Fatalf("Rotate blocked for %s", took)
+	}
+}

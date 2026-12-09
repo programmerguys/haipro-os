@@ -16,7 +16,7 @@
  ┌──────────────── broker-mux（极薄、常驻、不含业务逻辑）────────────────┐
  │ 连接表 · 暂存队列 · 切流屏障 · 未确认帧重放                              │
  └───────┬──────────────────────────────────────────────┬──────────────┘
-         │ memfd 环 ×2 + 1 字节唤醒 socket（SCM_RIGHTS 交接）  │
+         │ memfd 环 ×2（SCM_RIGHTS 交接）+ 控制连接上的 1 字节唤醒│
          ▼                                              ▼
    worker 槽 A（Active，可写）                      worker 槽 B（Warm Standby，只读预热）
    /data/haipro/slots/a                            /data/haipro/slots/b
@@ -25,7 +25,7 @@
 | 包 / 二进制 | 作用 |
 | --- | --- |
 | [`ring`](ring/ring.go) | 单生产者单消费者无锁帧环：一个 mmap 描述符（Linux/Android 用 `memfd_create`，其他系统用立即 unlink 的临时文件），`sync/atomic` 游标，`madvise(MADV_WILLNEED)` 预热 |
-| [`wire`](wire/wire.go) | 32 字节帧头、双向通道（两个环 + 1 字节唤醒 socket）、控制 socket（JSON 行 + `SCM_RIGHTS`） |
+| [`wire`](wire/wire.go) | 32 字节帧头、双向通道（两个环 + 控制连接上的 1 字节唤醒，proto 2 起不再在途传 socket）、控制 socket（JSON 行 + `SCM_RIGHTS`） |
 | [`mux`](mux/mux.go) / `cmd/broker-mux` | 终结外部连接、维护连接表、切流屏障、worker 死亡时暂存并重放 |
 | [`worker`](worker/worker.go) | worker SDK：Warm Standby、`WriteGate`（拿到 Active 令牌前拒绝一切写事务）、Quiesce、1 字节就绪信号、`WarmFile` |
 | [`supervisor`](supervisor/supervisor.go) / `cmd/haipro-supervisor` | A/B 槽：Ed25519 验签、SHA-256、rollback floor、隔离名单、3 s 看门狗 + 试用期回滚、崩溃重启 |
@@ -44,6 +44,14 @@ pause dispatch → 等待正在写入旧环的 Send 结束
 
 屏障帧和数据帧走同一个环，“屏障之前的帧都已完成”不需要额外记账（Chandy–Lamport marker 的同构做法）。旧 worker 没有在超时内 Quiesce 时，切流放弃，旧 worker 继续 Active，绝不出现两个写者。新 worker 拒绝激活时，旧 worker 重新激活。
 
+有界与隔离（红队 C 加固）：
+
+- 每个阶段（等待在途 dispatch、推 `TQuiesce` 并等 `TQuiesced`、推 `TActivate` 并等 `TActive`）都受 `BarrierTimeout` 约束：屏障帧用 `Duplex.SendContext` 推送，worker 停止消费、环满时到时即放弃，绝不无限自旋。
+- 往环里推帧时从不持有 `m.mu`：重新宣告的 `TOpen` 先排到队首，再由 `flushTo` 在锁外按序推送；目标 worker 卡住时剩余帧留在队列（dispatch 保持暂停、保序），后台 `kick` 继续重试，mux 的状态查询、dispatch 与死亡处理不受影响。
+- `TActivate` 超时：立即关闭目标的通道将其隔离；worker 在打开写闸前会先探测通道是否已被关闭，迟到的激活永远不会形成第二个写者。旧 worker 一旦 `TQuiesced` 就不再是 active；只有重新激活成功（并用新 token 重新探活）才恢复，否则同样隔离、流量排队，绝不灌给写闸已关的 worker。
+- worker 的 `OnQuiesce` 返回错误时不回 `TQuiesced`、重新打开写闸：mux 超时放弃切流，旧 worker 仍是唯一写者。
+- proto 2：唤醒字节直接走控制连接，SCM_RIGHTS 只传两个环 fd。不再在途传 socket：proto 1 下，另一个进程大量关闭 Unix socket 时，新 attach 的 worker 会在对端仍打开（fd、inode 均未变）的唤醒 socket 上读到 EOF（macOS 上加压可稳定复现，main 上同样存在）；现象与内核在途描述符 GC 冲掉传输中 socket 的竞态一致（推断，未做内核跟踪）。
+
 保证：计划内切流是 exactly-once 且保序。worker 崩溃时，未确认（`TAck`）的帧回到队首，重放给下一个 Active worker，是 at-least-once。客户端连接在任何情况下都不会断开；只有不读数据的慢客户端，或暂存队列满（`MUX_QUEUE_FULL`，WS 1013）时才会被断开。
 
 ## Warm Standby 与 SQLite
@@ -56,6 +64,7 @@ worker 在 Standby 阶段只能做只读工作：SQLite 用 `mode=ro` + `PRAGMA 
 - 部署：验签 → 拉起，通知管道作为 fd 3（`HOTCUT_NOTIFY_FD`），与 s6 notification-fd / `sd_notify` 同构 → 在 3 s 内收到 1 字节 `R` → `mux.Cutover` → 试用期 3 s：必须答复探针，且在窗口结束时仍存活 → 提交（`supervisor.json` 原子替换，floor 上调，停掉旧 worker）。
 - 回滚：试用期内探针超时或进程死亡 → 切回仍在 Warm Standby 的旧 worker，停掉新 worker，build 进入隔离名单。拉起阶段失败根本不会碰到流量。验签类拒收（签名、摘要、floor、隔离）不进隔离名单。
 - 已提交的 Active worker 崩溃：`Watch` 重启它，期间客户端帧由 mux 暂存。
+- `Boot` / `Deploy` / `Watch` 的重启由 `opMu` 串行化；每个进程从 spawn 起就被登记（未提交的在 staging），`Shutdown` 会杀掉全部在途与活跃 worker，并且总是对整个进程组发信号（`kill(-pgid)`），worker fork 出的子进程不会残留；试用期中的部署看到 Shutdown 会立即放弃，不回滚、不隔离 build。
 
 ```bash
 haipro-supervisor keygen -out signing-key.json > slot-trust.json   # 私钥不入仓
