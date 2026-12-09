@@ -1,0 +1,5 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <!-- Debug variant only: DevWifiLowLatencyController holds a low-latency WifiLock while a debuggable
+       build is in the foreground (HOT_RELOAD_EXECUTION_CONTRACT.md, M1.2). Release APKs never merge this. -->
+  <uses-permission android:name="android.permission.WAKE_LOCK" />
+</manifest>

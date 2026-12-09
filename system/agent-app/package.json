@@ -68,6 +68,7 @@
     "zustand": "^5.0.16"
   },
   "devDependencies": {
+    "@swc/core": "1.16.22",
     "@types/react": "~19.3.0",
     "eslint": "^9.39.5",
     "eslint-config-expo": "~58.0.4",
@@ -92,7 +93,8 @@
   },
   "allowScripts": {
     "react-native-enriched-markdown@1.1.1": true,
-    "unrs-resolver": false
+    "unrs-resolver": false,
+    "@swc/core@1.16.22": false
   },
   "overrides": {
     "@expo/cli": {

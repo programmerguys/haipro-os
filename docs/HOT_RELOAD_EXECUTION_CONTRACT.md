@@ -31,18 +31,23 @@
 
 M1.1 的自查结果：只有一个 ReactHost，回滚时调用的是同一个 host 的 `reload()`；bundle 是普通磁盘文件，由 RN 的 `JSBundleLoader.createFileLoader` 直接读取，不经过 memfd；没有用到 ADPF、io_uring、mlock 或 eBPF。
 
-## 3. 四阶段十个微里程碑
+M1.2 的自查结果：Mac 端没有任何常驻编译进程（没有 `hermesc-daemon`），开发态更新仍走 Metro 现有的 `/hot` WebSocket（没有 QUIC）；Metro 的依赖图、HMR 协议和 Expo transform worker 原样保留，只替换单文件的 `babelTransformerPath`；Fast Refresh 仍只在开发态生效，生产包 100% 走 Babel（红线 2、5）。
+
+## 3. 四阶段十一个微里程碑
 
 指标列里的数值是**目标**。每关的真机实测值填到 §5。M1.2 及以后各关的 DoD 是本契约当前的约束版本，开工前如需调整，先改本文件。
+
+> 变更记录（2026-12-09，M1.2 PR）：开发态无线 HMR 极速化插入为 **M1.2**；原 M1.2「签名发布链路」顺延为 **M1.5**，范围、DoD 和目标指标一字未改。理由：开发态 HMR 只改 Debug 包和 Mac 端开发服务器，不碰生产 JS/原生加载路径，也不依赖签名链路；先缩短开发回路，后续各关的上机迭代都会受益。M1.3/M1.4 编号不变。
 
 ### 阶段 1：安全底座
 
 | 里程碑 | 范围 | DoD（全部满足才算完成） | 目标指标 |
 | --- | --- | --- | --- |
 | **M1.1** 执行契约 + 安全带 | 本文件；`baseline/pre-hot-reload-v2` tag；TakuAgent 原生层的 A/B 双槽（`HotBundleSlotManager`）、Ed25519 + SHA-256 + `rollback_index` + `min_abi` 验签（`HotBundleVerifier`）、fs-verity 封存、3 s Watchdog + 毒包熔断（`HotBundleWatchdog`）、JS 首帧心跳、root-only 演练 inbox、签名工具 `hot-bundle-publish.py` | ① tag 已推到 origin；② 没有信任密钥时，每次启动都 100% 使用 APK 内置包（零破坏）；③ 单测覆盖：A↔B 切换、验签失败拒收、`rollback_index` 降级拒收、3 s 超时回滚 + 拉黑、30 s 窗口内连崩 2 次熔断、双槽都坏时退回黄金包、断电原子性、并发不丢更新；④ Gradle 与 JS 全量测试全绿；⑤ 独立 QA 复核 | 启动解析开销：fs-verity 已封存时 ≤ 5 ms，未封存时对 10 MB bundle 全量 SHA-256 ≤ 60 ms；Watchdog 判定 = 3000 ms ± 1 帧 |
-| **M1.2** 签名发布链路 | `ota/apply` 新增 `jsBundle` 组件，Mac 端 `ota-publish` / `ota-serve` 产出 hot-bundle 清单；trust.json 随 APK 资产或 `/system_ext` 下发；`rollbackFloor` 移到 JS 写不到的位置（broker 托管） | ① Mac 发布 → 手机拉取 → stage → 冷启动 TRIAL → commit 全链路在真机跑通；② 远程推送永远不能降级；③ trust 只从只读位置加载（有测试证明）；④ floor 被篡改后仍会拒收旧包 | 发布到 stage 完成 ≤ 1 个 poll 周期 + 下载时间 |
+| **M1.2** 开发态无线 HMR 极速化 | Debug 包前台持有 `WIFI_MODE_FULL_LOW_LATENCY` WifiLock（`DevWifiLowLatencyController`，`WAKE_LOCK` 只在 debug manifest 声明）；Metro 自定义 `babelTransformerPath` 双轨单文件转译（`scripts/metro-fast-transformer.cjs`：一方业务源码走 SWC，其余走 Expo Babel）；Metro HMR 合批 50 ms → `HAIPRO_HMR_DEBOUNCE_MS`（默认 8 ms，`scripts/metro-hmr-debounce.cjs`）；App 内 HMR 测速探针（`src/native/hmrProbe.ts`） | ① Release 包零持锁、零 WifiManager 调用，Debug 包锁随前台 Activity acquire/release，缺权限或 `WifiManager == null` 时降级不崩溃（Kotlin 单测）；② 只有一方源码（`src/`、`app/`）、原生开发态包、且不含 Flow / `'worklet'` / Reanimated·Gesture API / `process.env` 内联 / 装饰器等 Babel 专属特性的文件走 Rust 轨，其余（含 `node_modules`、生产包、任何 Rust 轨异常）静默回退 Babel，`HAIPRO_FAST_TRANSFORM=0` 一键纯 Babel；③ 经 Expo transform worker 全流程，所有一方业务文件两轨的依赖集合一致、React Refresh 注册一致；④ 防抖只改 Metro 真实存在的调用点，并做版本与源码形态校验，不写无效配置字段；⑤ 本地单文件转译微基准与 Mac 端写盘→HMR update 测速入库（§4.4）；⑥ 真机按 §4.4 采集 HMR Commit/Frame（n ≥ 20，p50/p95），开/关低延迟锁各一组；⑦ 独立 QA 复核 | 单文件转译（典型业务 `.tsx`）≥ 3×；Mac 写盘→HMR update p50 ≤ 50 ms（典型业务文件）；真机开锁后 HMR Frame 的 p95−p50 抖动比关锁时下降 |
 | **M1.3** 真机毒包演练 + 基线 | 4 类毒包：`withhold-commit`、`crash-early`、篡改字节、降级重放；采集冷启动 Commit/Photon 基线 | ① 4 类毒包在 Pixel 9 上都自动回到 `last_good` 或黄金包，坏 build 进入 `quarantine.list`；② 不出现启动死循环；③ 基线数据（n ≥ 20，p50/p95）入库 | 回滚后首帧（Photon）≤ 3 s + 一次冷 reload |
 | **M1.4** 离线自保 + 断点续传 | HTTP Range 续传，下载暂存区原子提交，断网和断电恢复 | ① 下载在任意字节处中断都能续传，完成后验签结果一致；② 断网时启动 100% 使用 `last_good`；③ 故障注入覆盖截断、重复、乱序和断电 | 续传额外开销 ≤ 1 个 RTT |
+| **M1.5** 签名发布链路 | `ota/apply` 新增 `jsBundle` 组件，Mac 端 `ota-publish` / `ota-serve` 产出 hot-bundle 清单；trust.json 随 APK 资产或 `/system_ext` 下发；`rollbackFloor` 移到 JS 写不到的位置（broker 托管） | ① Mac 发布 → 手机拉取 → stage → 冷启动 TRIAL → commit 全链路在真机跑通；② 远程推送永远不能降级；③ trust 只从只读位置加载（有测试证明）；④ floor 被篡改后仍会拒收旧包 | 发布到 stage 完成 ≤ 1 个 poll 周期 + 下载时间 |
 
 ### 阶段 2：进程内温重载
 
@@ -88,7 +93,7 @@ M1.1 的自查结果：只有一个 ReactHost，回滚时调用的是同一个 h
 - 信任锚只从只读位置加载：APK 资产 `hot-bundle/trust.json`，或 `/system_ext/etc/haipro/hot-bundle-trust.json`、`/product/etc/haipro/hot-bundle-trust.json`。没有信任锚时功能完全不生效，连目录都不会创建。
 - Watchdog 只在有 Activity 真正显示该包时才开始计时（headless JS 启动不会产生首帧，不计入）。
 - fs-verity：通过 `FileIntegrityManager.setupFsVerity` / `getFsVerityDigest` 反射调用。公开 SDK 36/37 不包含这两个方法；如果被拒（隐藏 API 策略、文件系统或内核不支持），只打印降级日志，启动时改为全量校验 SHA-256。是否需要 ROM 侧豁免或 JNI ioctl，留到 M1.3 用真机结论决定。
-- 已知限制（后续里程碑处理）：`rollbackFloor` 目前存放在 JS 能写到的 app 私有目录（M1.2 迁走）；已 commit 的 build 发生原生崩溃（非 Java/JS 异常）时，不计入早夭计数。
+- 已知限制（后续里程碑处理）：`rollbackFloor` 目前存放在 JS 能写到的 app 私有目录（M1.5 迁走）；已 commit 的 build 发生原生崩溃（非 Java/JS 异常）时，不计入早夭计数。
 
 ### 4.3 毒包演练（M1.1 提供接口，M1.3 在真机执行）
 
@@ -98,16 +103,43 @@ M1.1 的自查结果：只有一个 ReactHost，回滚时调用的是同一个 h
 4. 观察：`adb logcat -s HotBundle`，`active_slot.json`、`quarantine.list`、`hot_inbox/last_result.json`；在 JS 里调用 `TakuAgent.hotBundleStatus()`。
 5. 期望：`withhold-commit` 在 3000 ms 时回滚，回滚后同一个 ReactHost 执行 `reload()`，加载 `last_good`，该 build 进入 quarantine；`crash-early` 在 commit 1.5 s 后崩溃，连续两次后熔断。
 
+### 4.4 开发态 HMR 口径与测速（M1.2）
+
+开发态回路分成两段，各自有采集工具；两段都只用于开发态，生产包不经过其中任何一段。
+
+- **Mac 段**（写盘 → Metro 推出 `update`）：FS 事件（macOS 无 watchman 时为 `fs.watch`/FSEvents，实测 p50 11.6 ms、p95 12.9 ms，JS 层没有可调参数）+ HMR 合批（Metro 0.87 `HmrServer` 写死 `debounceAsyncQueue(…, 50)`，现由 `HAIPRO_HMR_DEBOUNCE_MS` 控制，默认 8 ms，`=50` 恢复原值）+ 单文件转译 + Metro 自身的依赖收集与序列化。采集：`node scripts/bench-hmr-server.cjs --port <metro端口> --file <业务文件> --samples 20`（需要先用待测环境变量启动 `expo start`）。
+- **手机段**（收到更新 → JS Commit → 下一帧）：`src/native/hmrProbe.ts` 在 `__DEV__` 下包装 Metro 的 `__d`（只有热更新会传第 5 个参数 inverseDependencies）和 `__ReactRefresh.performReactRefresh`（内部同步 flush，返回即已 commit），在下一次 `requestAnimationFrame` 回调时打印 `[haipro-hmr-probe] seq= modules= commitMs= frameMs= refreshMs=`，样本保存在 `globalThis.__HAIPRO_HMR_PROBE__.samples`，可调用 `.summary()` 取 p50/p95。`commitMs` 包含 metro-runtime 在 refresh 前写死的 30 ms 等待（`require.js`），这是手机段剩下的最大固定开销。`frameMs` 是 JS 侧的帧代理值；按 §4.1 定义的 Photon 仍以 `dumpsys gfxinfo framestats` 为准。采集：`adb logcat -s ReactNativeJS | grep haipro-hmr-probe`。
+- **双轨转译日志**：Metro 每个 worker 线程在一批转译结束后打印一行 `[haipro-fast-transform] pid= tid= burst: … total: rust a/b (x%) avg rust …ms babel …ms fallback n | babel reasons …`；`HAIPRO_FAST_TRANSFORM_STATS=0` 关闭，`HAIPRO_FAST_TRANSFORM_DEBUG=1` 打印每次回退原因。
+- **Wi-Fi 低延迟锁**：Debug 包启动时 `adb logcat -s DevWifiLowLatency` 会打印安装日志；锁状态看 `adb shell dumpsys wifi` 里 `WifiLockManager` 一节。真机 A/B 用同一个 Debug 包：关锁组先执行 `adb shell run-as org.agentos.agent touch files/dev_wifi_lock_off` 再重启 App（删除这个文件就恢复）。两组保持 AP、距离和信道不变。
+
+M1.2 本地实测（Apple M4 Pro / macOS 27.2 / Node 26.4，`@swc/core` 1.16.22，Metro 0.87.1，n = 40 次单文件 / n = 20 次 HMR，`--clear` 冷缓存后的热 worker）：
+
+| 测项 | 文件 | Babel 轨 p50 / p95 | M1.2 p50 / p95 | 倍数（p50） |
+| --- | --- | --- | --- | --- |
+| 单文件转译（仅 `babelTransformerPath` 一步） | `src/components/ReplyMenu.tsx`（7 KB，121 行） | 4.34 / 6.72 ms | 1.31 / 3.99 ms | 3.3× |
+| 单文件转译（仅 `babelTransformerPath` 一步） | `src/components/AgentChatScreen.tsx`（136 KB） | 129.33 / 156.50 ms | 29.72 / 34.11 ms | 4.4× |
+| 整个 Expo transform worker（转译 + 依赖收集 + 包装 + source map） | `ReplyMenu.tsx` | 6.70 / 9.17 ms | 4.63 / 6.98 ms | 1.4× |
+| 整个 Expo transform worker | `AgentChatScreen.tsx` | 171.69 / 211.33 ms | 85.09 / 133.94 ms | 2.0× |
+| Mac 段：写盘 → HMR `update`（真实 `expo start`） | `ReplyMenu.tsx` | 98.5 / 113.7 ms | 42.1 / 66.1 ms | 2.3× |
+| Mac 段：写盘 → HMR `update`（真实 `expo start`） | `AgentChatScreen.tsx` | 282.2 / 351.7 ms | 158.5 / 210.6 ms | 1.8× |
+
+拆分对照（`ReplyMenu.tsx`，写盘 → `update` p50/p95）：只换 Rust 轨、合批仍 50 ms 时为 97.9 / 113.8 ms；只把合批降到 8 ms 时为 66.2 / 74.8 ms；小文件的收益主要来自合批，大文件两者都有贡献。冷启动整包构建（2044 个模块，约 80% 来自 `node_modules`，必走 Babel）两种配置都是 2.6–2.8 s，没有变化。复现：`node scripts/bench-metro-fast-transformer.cjs` 和上面的 `bench-hmr-server.cjs`。
+
+双轨等价性（301 个一方 `.ts/.tsx` 文件，经 Expo transform worker 全流程）：299 个命中 Rust 轨（另外 1 个因 `process.env`、1 个因 async generator 回退 Babel）；依赖集合 301/301 一致；React Refresh 注册出现在完全相同的 113 个文件里。已知且接受的差异，都只出现在开发态包里：Rust 轨用 React 的开发态 JSX 运行时（`jsxDEV`，来自 `react/jsx-dev-runtime`，SWC 只在 development 模式下生成 Refresh 注册），Babel 轨用 `jsx()`；开发态栈帧的函数名对 JSX 内联回调显示为 `_jsxDEV$argument_1.onPress`，而 Babel 轨显示为 `Pressable.props.onPress`（Babel 在 JSX 编译前生成函数映射）；带初始值的 TS 类字段用赋值语义而不是 define 语义，只有父类同名访问器这种极端情况才会有差别。
+
+block scoping 必须保留：随包的 `hermesc` 默认关闭 `-Xes6-block-scoping`，`for (let i…)` 里的闭包会共享同一个绑定（IR 已确认），所以 Rust 轨和 Babel 轨一样把 `let`/`const` 降级为 `var`（SWC `env.include: transform-block-scoping`）。
+
 ## 5. 状态追踪表
 
 每关合并后由该关的 PR 更新这张表。真机数据填 p50/p95（n）；还没测的填「—」。
 
 | 里程碑 | 状态 | PR | 合并 SHA | 独立 QA | Commit p50/p95 | Photon p50/p95 | 毒包演练 | 备注 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| M1.1 | 待 QA | [#121](https://github.com/programmerguys/haipro-os/pull/121) | — | 待定 | — | — | 接口就绪，真机待 M1.3 | 本单不刷机，避免与 Gemini Live 推包冲突 |
-| M1.2 | 未开始 | — | — | — | — | — | — | |
+| M1.1 | 已合入 | [#121](https://github.com/programmerguys/haipro-os/pull/121) | `ae057d8f` | 见 #121 | — | — | 接口就绪，真机待 M1.3 | 本单不刷机，避免与 Gemini Live 推包冲突 |
+| M1.2 | 待 QA | [#122](https://github.com/programmerguys/haipro-os/pull/122) | — | 待定 | 真机待测 | 真机待测 | 不涉及（只改开发态，不改生产加载路径） | Mac 实测见 §4.4：单文件转译 3.3–4.4×，写盘→HMR update p50 98.5→42.1 ms；本单不碰手机 |
 | M1.3 | 未开始 | — | — | — | — | — | — | |
 | M1.4 | 未开始 | — | — | — | — | — | — | |
+| M1.5 | 未开始 | — | — | — | — | — | — | 原 M1.2 签名发布链路，2026-12-09 顺延 |
 | M2.1 | 未开始 | — | — | — | — | — | — | |
 | M2.2 | 未开始 | — | — | — | — | — | — | |
 | M2.3 | 未开始 | — | — | — | — | — | — | |
