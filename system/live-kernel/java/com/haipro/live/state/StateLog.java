@@ -38,6 +38,16 @@ import java.util.zip.CRC32;
  * mid-compaction leaves either the complete old log or the complete new one; a leftover {@code .compact} is
  * deleted on open. Nothing of this object changes until the rename succeeded.
  *
+ * <p>Directory fsync. Without it the rename's directory entry may not be on storage, and a power cut can bring
+ * the old log back after writes already went to the new one. So no record is written before the entry of the
+ * file it lands in is durable: open fsyncs the directory, and so does compaction after the rename. When that
+ * fsync fails with a real I/O error the log fails closed: open throws {@code STATE_IO}; compaction throws
+ * {@code STATE_IO} and drops its mapping, so every later write fails with {@code STATE_CLOSED} until the owner
+ * reopens (either file holds the same live values, so memory and whichever log survives agree). A failed fsync
+ * is never retried in place: after one, the kernel may already have dropped the dirty state it reported on.
+ * Only a filesystem that does not support directory fsync at all ({@code EINVAL}, {@code ENOTSUP}, a platform
+ * that cannot open a directory) is skipped, as on such a filesystem the rename is all the durability there is.
+ *
  * <p>Writes land in the shared page-cache mapping, so they survive the process being killed; {@link #flush}
  * (msync) is for the moment before a planned cut. One writer per file and per process: the in-memory index is
  * not re-read when another writer appends.
@@ -57,9 +67,21 @@ public final class StateLog {
         boolean rename(File temp, File target) throws IOException;
     }
 
+    /**
+     * Makes a directory's entries durable (fsync of the directory). Throws on a real I/O error; returns quietly
+     * only where directory fsync is unsupported. Tests inject a failing one to stand in for a bad disk.
+     */
+    public interface DirectorySync {
+        void sync(File dir) throws IOException;
+    }
+
+    /** The real one: {@code FileChannel.open(dir, READ).force(true)}. */
+    public static final DirectorySync FSYNC_DIRECTORY = StateLog::fsyncDirectory;
+
     private final File file;
     private final int initialCapacity;
     private final Renamer renamer;
+    private final DirectorySync directorySync;
     private FileChannel channel;
     private MappedByteBuffer map;
     private int used = HEADER;
@@ -72,18 +94,28 @@ public final class StateLog {
     }
 
     public StateLog(File file, int initialCapacity, Renamer renamer) {
+        this(file, initialCapacity, renamer, FSYNC_DIRECTORY);
+    }
+
+    public StateLog(File file, int initialCapacity, Renamer renamer, DirectorySync directorySync) {
         if (initialCapacity < HEADER + RECORD_HEADER + 1 || initialCapacity > MAX_FILE_BYTES) {
             throw new IllegalArgumentException("initialCapacity " + initialCapacity);
         }
         this.file = file;
         this.initialCapacity = initialCapacity;
         this.renamer = renamer;
+        this.directorySync = directorySync;
         File stale = compactFile();
         if (stale.exists() && !stale.delete()) throw new StateException(StateException.IO);
         try {
             open();
-        } catch (IOException e) {
-            throw new StateException(StateException.IO, e);
+            // The entry of the file every later write lands in (new, or renamed in by a compaction whose own
+            // directory fsync failed) is durable before the first write.
+            directorySync.sync(file.getAbsoluteFile().getParentFile());
+        } catch (IOException | RuntimeException e) {
+            closeChannel();
+            map = null;
+            throw e instanceof StateException ? (StateException) e : new StateException(StateException.IO, e);
         }
     }
 
@@ -289,9 +321,16 @@ public final class StateLog {
             temp.delete();
             throw e instanceof StateException ? (StateException) e : new StateException(StateException.IO, e);
         }
-        fsyncDirectory(file.getAbsoluteFile().getParentFile());
+        // The old mapping now points at an unlinked inode; it goes either way.
         closeChannel();
         map = null;
+        try {
+            directorySync.sync(file.getAbsoluteFile().getParentFile());
+        } catch (IOException | RuntimeException e) {
+            // The rename may not be durable: a power cut can bring back the old log. Writing on into the new one
+            // could lose those writes, so fail closed (STATE_CLOSED from here) and let the owner reopen.
+            throw new StateException(StateException.IO, e);
+        }
         try {
             open();
         } catch (IOException e) {
@@ -311,13 +350,36 @@ public final class StateLog {
         channel = null;
     }
 
-    private static void fsyncDirectory(File dir) {
+    private static void fsyncDirectory(File dir) throws IOException {
         if (dir == null) return;
-        try (FileChannel ch = FileChannel.open(dir.toPath(), StandardOpenOption.READ)) {
-            ch.force(true);
-        } catch (IOException | RuntimeException ignored) {
-            // Some platforms cannot open a directory; the rename itself is still atomic.
+        FileChannel ch;
+        try {
+            ch = FileChannel.open(dir.toPath(), StandardOpenOption.READ);
+        } catch (UnsupportedOperationException e) {
+            return; // a filesystem provider with no directory channels
+        } catch (IOException e) {
+            if (WINDOWS) return; // cannot open a directory at all; the rename itself is still atomic
+            throw e;
         }
+        try (FileChannel c = ch) {
+            c.force(true);
+        } catch (IOException e) {
+            if (!directorySyncUnsupported(e)) throw e;
+        }
+    }
+
+    private static final boolean WINDOWS =
+            System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).startsWith("windows");
+
+    /**
+     * True for the errno texts of a filesystem that does not implement directory fsync (EINVAL, ENOTSUP /
+     * EOPNOTSUPP, ENOSYS), never for EIO, ENOSPC and the like. The JDK reports errno only as strerror text, the
+     * same strings on Linux, Android (bionic) and macOS.
+     */
+    static boolean directorySyncUnsupported(IOException e) {
+        String m = e.getMessage();
+        if (m == null) return false;
+        return m.contains("Invalid argument") || m.contains("not supported") || m.contains("Function not implemented");
     }
 
     private void initHeader() {

@@ -41,6 +41,8 @@ public final class StateKernelTests {
             badHeaders();
             compaction();
             compactionRenameFails();
+            compactionDirectorySyncFails();
+            openDirectorySyncFails();
             staleCompactFile();
             logFull();
             concurrentWriters();
@@ -229,6 +231,81 @@ public final class StateKernelTests {
         for (Map.Entry<String, String> e : expected.entrySet()) intact &= e.getValue().equals(text(reopened.get(e.getKey())));
         check(intact && reopened.droppedOnOpen() == 0, "after a crash mid-compaction the old log is complete");
         reopened.close();
+    }
+
+    /** The rename succeeded but the directory fsync after it failed (EIO): fail closed, lose nothing. */
+    static void compactionDirectorySyncFails() {
+        File f = new File(tmp, "dirsync/state.kv");
+        AtomicBoolean fail = new AtomicBoolean(false);
+        List<File> synced = new ArrayList<>();
+        StateLog log = new StateLog(f, 512, File::renameTo, dir -> {
+            synced.add(dir);
+            if (fail.get()) throw new IOException("Input/output error");
+            StateLog.FSYNC_DIRECTORY.sync(dir);
+        });
+        check(synced.size() == 1 && synced.get(0).equals(f.getAbsoluteFile().getParentFile()), "open fsyncs the log's directory");
+        Map<String, String> expected = new LinkedHashMap<>();
+        int i = 0;
+        while (log.usedBytes() + 60 < log.capacity()) {
+            String k = "k/" + i, v = "v" + i + repeat('x', 30);
+            log.put(k, bytes(v));
+            expected.put(k, v);
+            i++;
+        }
+        fail.set(true);
+        String code = null;
+        try {
+            for (int j = 0; j < 20; j++) log.put("over/" + j, bytes(repeat('y', 40)));
+        } catch (StateException e) {
+            code = e.code;
+        }
+        check(StateException.IO.equals(code), "a compaction whose directory fsync fails reports STATE_IO, not silence");
+        check(synced.size() == 2, "the directory fsync ran after the rename");
+        check(log.compactions() == 0, "a compaction whose rename is not durable does not count");
+        expectCode(StateException.CLOSED, () -> log.put("after", bytes("x")), "no write lands after a failed directory fsync");
+        expectCode(StateException.CLOSED, () -> log.remove("k/0"), "nor a tombstone");
+        boolean memory = true;
+        for (Map.Entry<String, String> e : expected.entrySet()) memory &= e.getValue().equals(text(log.get(e.getKey())));
+        check(memory && log.get("over/0") == null, "memory keeps exactly the values both logs hold");
+        check(!new File(f.getParentFile(), "state.kv.compact").exists(), "the temp file was renamed, not left over");
+        log.close();
+        fail.set(false);
+        StateLog reopened = new StateLog(f, 512, File::renameTo, dir -> {
+            synced.add(dir);
+            StateLog.FSYNC_DIRECTORY.sync(dir);
+        });
+        check(synced.size() == 3, "reopening fsyncs the directory before the first write");
+        boolean intact = true;
+        for (Map.Entry<String, String> e : expected.entrySet()) intact &= e.getValue().equals(text(reopened.get(e.getKey())));
+        check(intact && reopened.droppedOnOpen() == 0 && reopened.get("over/0") == null, "the renamed-in log is complete");
+        reopened.put("after", bytes("x"));
+        check("x".equals(text(reopened.get("after"))), "the reopened log takes writes again");
+        reopened.close();
+
+        // A filesystem without directory fsync (EINVAL / ENOTSUP) is skipped by the real sync; EIO never is.
+        check(StateLog.directorySyncUnsupported(new IOException("Invalid argument")), "EINVAL means unsupported");
+        check(StateLog.directorySyncUnsupported(new IOException("Operation not supported")), "ENOTSUP means unsupported");
+        check(!StateLog.directorySyncUnsupported(new IOException("Input/output error")), "EIO is a real error");
+        check(!StateLog.directorySyncUnsupported(new IOException("No space left on device")), "ENOSPC is a real error");
+        check(!StateLog.directorySyncUnsupported(new IOException((String) null)), "no message is a real error");
+        boolean realSync = true;
+        try {
+            StateLog.FSYNC_DIRECTORY.sync(f.getAbsoluteFile().getParentFile());
+        } catch (IOException e) {
+            realSync = false;
+        }
+        check(realSync, "the real directory fsync works on this host");
+    }
+
+    static void openDirectorySyncFails() {
+        File f = new File(tmp, "dirsync-open/state.kv");
+        expectCode(StateException.IO, () -> new StateLog(f, 512, File::renameTo, dir -> {
+            throw new IOException("Input/output error");
+        }), "open fails loudly when the directory fsync fails");
+        StateLog ok = new StateLog(f, 512);
+        ok.put("k", bytes("v"));
+        check("v".equals(text(ok.get("k"))), "a later open with a working disk is usable");
+        ok.close();
     }
 
     static void staleCompactFile() throws IOException {
