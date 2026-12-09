@@ -44,7 +44,8 @@ import org.json.JSONObject;
  * (gateway action `screens`). Apps the owner keeps are native Android APKs (taku-app-development), not hosted pages.
  */
 final class HaiproControl {
-    static final Set<String> ACTIONS = Set.of("workitems/list", "workitems/get", "workitems/add", "workitems/update", "workitems/done",
+    /** The actions this class serves itself. {@link #ACTIONS} adds the Live-OS families ({@link LiveOsFamilies}). */
+    static final Set<String> CORE_ACTIONS = Set.of("workitems/list", "workitems/get", "workitems/add", "workitems/update", "workitems/done",
             "heartbeat/status", "heartbeat/evaluate", "heartbeat/configure",
             "remote/nodes", "remote/tasks", "remote/dispatch", "remote/ingest", "remote/connect/identity", "remote/events/poll",
             "assets/facts/upsert", "assets/facts/list", "assets/facts/retire",
@@ -70,6 +71,8 @@ final class HaiproControl {
             "github/status", "github/config", "github/token/set", "github/token/clear",
             "invoke", "bundles/status", "bundles/reload", "rollback/get", "rollback/check", "rollback/raise",
             BotEventTriggerRouter.ACTION);
+    /** Every `haipro` action: {@link #CORE_ACTIONS} and the Live-OS families, whether or not a family is installed. */
+    static final Set<String> ACTIONS = union(CORE_ACTIONS, LiveOsFamilies.ACTIONS);
     static final int BRIEF_ITEMS = 10, BRIEF_CONTACTS = 5, BRIEF_CONTACT_DAYS = 30;
     static final String CHAT_SEND_TOPIC = "chat.send";
     static final int CHAT_SEND_MAX_TEXT = 8000, CHAT_SEND_MAX_LABEL = 80;
@@ -117,6 +120,13 @@ final class HaiproControl {
     final InvokeBus invokeBus = new InvokeBus(() -> bundles, ACTIONS);
     private final RemoteNodeBridge.Publisher publisher;
     private final ZoneId zone;
+
+    private static Set<String> union(Set<String> a, Set<String> b) {
+        Set<String> all = new HashSet<>(a);
+        all.addAll(b);
+        if (all.size() != a.size() + b.size()) throw new IllegalStateException("HAIPRO_ACTIONS_OVERLAP");
+        return Set.copyOf(all);
+    }
 
     HaiproControl(WorkItemStore items, HeartbeatEvaluator heartbeat, RemoteNodeBridge remote, RemoteNodeBridge.Publisher publisher) {
         this(items, heartbeat, remote, publisher, null, ZoneId.systemDefault());
@@ -205,6 +215,9 @@ final class HaiproControl {
             return thread;
         });
         poller.scheduleWithFixedDelay(HaiproControl::pollShared, 20, 15, TimeUnit.SECONDS);
+        // Live-OS families (policy/*, shell/*, state/*, hotpatch/*, evolve/*): each one is optional and isolated.
+        try { LiveOsFamilies.install(directory); }
+        catch (RuntimeException | LinkageError unavailable) { System.err.println("HaiPro Live-OS unavailable: " + unavailable); }
     }
 
     static void pollShared() {
@@ -640,6 +653,7 @@ final class HaiproControl {
         spec.remove("op");
         spec.remove("action");
         for (String key : CALLER_CONTEXT_FIELDS) spec.remove(key);
+        if (LiveOsFamilies.owns(action)) return LiveOsFamilies.dispatch(action, spec, resolvedCaller);
         String callerProject = callerProjectId(resolvedCaller);
         switch (action) {
             case "workitems/list":

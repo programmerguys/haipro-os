@@ -21,7 +21,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/HeartbeatEvaluator.java \
  system/assistant/broker/org/agentos/lab/RemoteNodeBridge.java system/assistant/broker/org/agentos/lab/RemoteDelegateManager.java system/assistant/broker/org/agentos/lab/SessionDirectory.java system/assistant/broker/org/agentos/lab/ScreenHubManager.java system/assistant/broker/org/agentos/lab/ErrorCodes.java \
  system/assistant/broker/org/agentos/lab/ConnectRelayTransport.java \
- system/assistant/broker/org/agentos/lab/HaiproControl.java system/assistant/broker/org/agentos/lab/T3EngineManager.java system/assistant/broker/org/agentos/lab/T3EngineBackend.java system/assistant/broker/org/agentos/lab/DailyStore.java \
+ system/assistant/broker/org/agentos/lab/HaiproControl.java system/assistant/broker/org/agentos/lab/LiveOsFamilies.java system/assistant/broker/org/agentos/lab/T3EngineManager.java system/assistant/broker/org/agentos/lab/T3EngineBackend.java system/assistant/broker/org/agentos/lab/DailyStore.java \
  system/assistant/broker/org/agentos/lab/PulseStore.java system/assistant/broker/org/agentos/lab/GoalStore.java system/assistant/broker/org/agentos/lab/InkboardStore.java system/assistant/broker/org/agentos/lab/ArtifactStore.java system/assistant/broker/org/agentos/lab/ProjectSupervisorStore.java system/assistant/broker/org/agentos/lab/SupervisorPulseScheduler.java system/assistant/broker/org/agentos/lab/BotEventTriggerRouter.java system/assistant/broker/org/agentos/lab/GitHubPoller.java system/assistant/broker/org/agentos/lab/RuleBundleRegistry.java system/assistant/broker/org/agentos/lab/InvokeBus.java system/assistant/broker/org/agentos/lab/RollbackIndexStore.java \
  system/assistant/broker/org/agentos/lab/AmbientEventStore.java system/assistant/broker/org/agentos/lab/AmbientEventHub.java \
  system/assistant/broker/org/agentos/lab/PersonalAssetStore.java \
@@ -80,7 +80,7 @@ compile_jvm "$task_out/task-ownership" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/HeartbeatEvaluator.java \
  system/assistant/broker/org/agentos/lab/RemoteNodeBridge.java system/assistant/broker/org/agentos/lab/RemoteDelegateManager.java system/assistant/broker/org/agentos/lab/SessionDirectory.java system/assistant/broker/org/agentos/lab/ScreenHubManager.java system/assistant/broker/org/agentos/lab/ErrorCodes.java \
  system/assistant/broker/org/agentos/lab/ConnectRelayTransport.java \
- system/assistant/broker/org/agentos/lab/HaiproControl.java system/assistant/broker/org/agentos/lab/T3EngineManager.java system/assistant/broker/org/agentos/lab/T3EngineBackend.java system/assistant/broker/org/agentos/lab/DailyStore.java \
+ system/assistant/broker/org/agentos/lab/HaiproControl.java system/assistant/broker/org/agentos/lab/LiveOsFamilies.java system/assistant/broker/org/agentos/lab/T3EngineManager.java system/assistant/broker/org/agentos/lab/T3EngineBackend.java system/assistant/broker/org/agentos/lab/DailyStore.java \
  system/assistant/broker/org/agentos/lab/PulseStore.java system/assistant/broker/org/agentos/lab/GoalStore.java system/assistant/broker/org/agentos/lab/InkboardStore.java system/assistant/broker/org/agentos/lab/ArtifactStore.java system/assistant/broker/org/agentos/lab/ProjectSupervisorStore.java system/assistant/broker/org/agentos/lab/SupervisorPulseScheduler.java system/assistant/broker/org/agentos/lab/BotEventTriggerRouter.java system/assistant/broker/org/agentos/lab/GitHubPoller.java system/assistant/broker/org/agentos/lab/RuleBundleRegistry.java system/assistant/broker/org/agentos/lab/InvokeBus.java system/assistant/broker/org/agentos/lab/RollbackIndexStore.java \
  system/assistant/broker/org/agentos/lab/AmbientEventStore.java system/assistant/broker/org/agentos/lab/AmbientEventHub.java \
  system/assistant/broker/org/agentos/lab/PersonalAssetStore.java \
@@ -120,7 +120,7 @@ compile_jvm "$task_out/task-ownership" "$task_json:$ANDROID_JAR" \
 # Compile the production broker to catch drift in the native screen lease and callback adapters.
 compile_jvm "$task_out/dining" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/*.java \
- system/assistant/broker/org/agentos/lab/*.kt \
+ system/assistant/broker/org/agentos/lab/*.kt $(find system/live-kernel/java -name '*.java' | LC_ALL=C sort) \
  system/ai/client/org/agentos/ai/NotebookSocialSource.java \
  tooling/app-kit/apk-shell/src/org/agentos/runtime/AppApiClient.java \
  system/assistant/src/org/agentos/assistant/DiningPollBookingFlow.java \

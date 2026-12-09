@@ -8,7 +8,7 @@ task_json="${TAKU_TEST_JSON_JAR:-$PWD/out/ime-replies-host/json-20240303.jar}"
 if [ ! -f "$task_json" ]; then bash system/assistant/test-confirmation-host.sh; fi
 mkdir -p "$task_out/classes"
 compile_jvm "$task_out/classes" "$ANDROID_JAR:$task_json" \
- system/assistant/broker/org/agentos/lab/*.java system/assistant/broker/org/agentos/lab/*.kt \
+ system/assistant/broker/org/agentos/lab/*.java system/assistant/broker/org/agentos/lab/*.kt $(find system/live-kernel/java -name '*.java' | LC_ALL=C sort) \
  system/ai/client/org/agentos/ai/NotebookSocialSource.java \
  tooling/app-kit/apk-shell/src/org/agentos/runtime/AppApiClient.java \
  system/assistant/tests/org/agentos/lab/BuiltinSkillUpdateTest.java \

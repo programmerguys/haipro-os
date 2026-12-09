@@ -10,6 +10,7 @@ Subcommands:
     haipro dev --hot  [--dry-run] [--device SERIAL] [--json]
                       [--port PORT] [--debounce-ms MS]
                       [--lan-host HOST] [--tailscale-host HOST]
+    haipro live TOOL [ARGS...]   (Live-OS host tools: flavors/haipro/liveos/cli/TOOL.py, see docs/live-os/)
 
 Aligned with HaiPro OS Hot Reload v2.0 execution contract:
   - L1 GenUI AST track (~10-12 ms; dedicated L1 AST schema/template channel)
@@ -17,6 +18,8 @@ Aligned with HaiPro OS Hot Reload v2.0 execution contract:
   - Backend RCU rule-bundle track (~0.1 s; JSON validation + atomic push to broker bundles/)
   - Backend daemon dual-slot hot-cut track (30-50 ms; Go hotcut/connect + haipro-supervisor / broker OTA)
   - Priv-App diff overlay track (5-15 s; scripts/push-l3-apk.py or ota-publish.py + ota-push.py)
+  - Shell warm-cut track (seconds; SystemUI / Launcher3 single-process swap via `haipro live shell`, Live-OS A4).
+    Without a shell build backend it blocks exactly like the ROM track (exit code 3) and prints the commands.
   - Low-level APEX / ROM / native C++ / build-system track (blocks blind hot push; exit code 3)
 """
 
@@ -46,6 +49,7 @@ RCU_BUNDLES_DIR = "/data/local/agentos/runtime/haipro/bundles"
 TRACK_BG_DAEMON = "bg_daemon_hotcut"
 TRACK_BG_RCU = "bg_rcu_rules"
 TRACK_PRIV_APP = "priv_app_overlay"
+TRACK_SHELL_WARM = "shell_warm_cut"
 TRACK_L2_HBC = "l2_hbc_hot"
 TRACK_L1_GENUI = "l1_genui_ast"
 TRACK_APEX_ROM = "apex_rom_staged"
@@ -55,6 +59,7 @@ EXECUTION_ORDER: Tuple[str, ...] = (
     TRACK_BG_DAEMON,
     TRACK_BG_RCU,
     TRACK_PRIV_APP,
+    TRACK_SHELL_WARM,
     TRACK_L2_HBC,
     TRACK_L1_GENUI,
 )
@@ -100,6 +105,14 @@ TRACK_METADATA: Dict[str, Dict[str, Any]] = {
         "requires_reboot": False,
         "blocks_hot_push": False,
     },
+    TRACK_SHELL_WARM: {
+        "id": TRACK_SHELL_WARM,
+        "name": "Shell Warm Cut (SystemUI / Launcher3, one process)",
+        "estimated_ms": (2000, 10000),
+        "estimated_label": "seconds (one-process warm cut, A4 budget)",
+        "requires_reboot": False,
+        "blocks_hot_push": False,
+    },
     TRACK_APEX_ROM: {
         "id": TRACK_APEX_ROM,
         "name": "Low-Level APEX / ROM Staged",
@@ -109,6 +122,25 @@ TRACK_METADATA: Dict[str, Dict[str, Any]] = {
         "blocks_hot_push": True,
     },
 }
+
+# Live-OS shell warm-cut lane (spec §2.2 units.json, §2.7): source prefix -> shell unit. The lane's own
+# flavors/haipro/liveos/shell/units.json (PR A4) is authoritative when present; this is the fallback.
+SHELL_UNIT_SOURCES: Tuple[Tuple[str, str], ...] = (
+    ("system/island/", "systemui"),
+    ("system/lockscreen/", "systemui"),
+    ("image/island/", "systemui"),
+    ("image/lockscreen/", "systemui"),
+    ("image/recents/", "launcher"),
+    ("image/launcher/", "launcher"),
+)
+SHELL_UNITS_FILE = "flavors/haipro/liveos/shell/units.json"
+LIVEOS_CLI_DIR = "flavors/haipro/liveos/cli"
+# system/island/src/org/agentos/island is also compiled into taku-home (its build.gradle srcDirs).
+SHELL_ALSO_PRIV_APP_PREFIXES = ("system/island/src/org/agentos/island/",)
+# The Live-OS kernel is pure Java compiled into both TakuAgent and task-broker.jar (spec §0.5: APK lane).
+LIVE_KERNEL_SOURCES = "system/live-kernel/java/"
+LIVE_KERNEL_DIR = "system/live-kernel/"
+LIVE_TOOL_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 
 DEFAULT_METRO_PORT = 8081
 DEFAULT_HMR_DEBOUNCE_MS = 8
@@ -398,6 +430,10 @@ def classify_path(path: str) -> str:
         return TRACK_APEX_ROM
     if p in APEX_ROM_BUILD_SCRIPTS:
         return TRACK_APEX_ROM
+    # 1b. Live-OS shell warm-cut lane (SystemUI / Launcher3 sources and patches). Whether it can run is decided
+    # per plan (a shell build backend must exist); without one the plan blocks exactly like the ROM track.
+    if shell_unit_for(p) is not None:
+        return TRACK_SHELL_WARM
     if any(p.startswith(prefix) for prefix in APEX_ROM_PREFIXES):
         return TRACK_APEX_ROM
     if "/sepolicy/" in f"/{p}" or "/apex/" in f"/{p}":
@@ -454,6 +490,13 @@ def classify_path(path: str) -> str:
     ):
         return TRACK_L2_HBC
 
+    # 7b. Live-OS kernel: runtime sources ride the APK lane (and the broker jar, see classify_path_tracks);
+    # its host test scripts and fixtures are not runtime.
+    if p.startswith(LIVE_KERNEL_SOURCES) and suffix in (".java", ".kt"):
+        return TRACK_PRIV_APP
+    if p.startswith(LIVE_KERNEL_DIR):
+        return TRACK_NON_RUNTIME
+
     # 8. Host tooling / repo infra vs conservative block for unrecognized system/ runtime files
     if p.startswith(("flavors/haipro/ota/", "scripts/", "sdk/", "spec/")):
         return TRACK_NON_RUNTIME
@@ -463,6 +506,114 @@ def classify_path(path: str) -> str:
     return TRACK_NON_RUNTIME
 
 
+def shell_unit_for(path: str) -> Optional[str]:
+    """The shell unit (systemui / launcher) whose sources contain this path, or None."""
+    p = normalize_repo_path(path)
+    for prefix, unit in SHELL_UNIT_SOURCES:
+        if p.startswith(prefix):
+            return unit
+    return None
+
+
+def _shell_units(repo_root: pathlib.Path) -> List[Tuple[str, str]]:
+    """(prefix, unit) pairs: the lane's units.json when present and valid, else SHELL_UNIT_SOURCES."""
+    try:
+        data = json.loads((repo_root / SHELL_UNITS_FILE).read_text(encoding="utf-8"))
+        pairs = [
+            (normalize_repo_path(src).rstrip("/") + "/", str(unit))
+            for unit, spec in data["units"].items()
+            for src in spec.get("sources", [])
+        ]
+        if pairs:
+            return pairs
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return list(SHELL_UNIT_SOURCES)
+
+
+def classify_path_tracks(path: str) -> List[str]:
+    """Every track a path needs: classify_path's track plus the ones sharing its sources."""
+    primary = classify_path(path)
+    p = normalize_repo_path(path)
+    tracks = [primary]
+    if primary == TRACK_PRIV_APP and p.startswith(LIVE_KERNEL_SOURCES):
+        tracks.append(TRACK_BG_DAEMON)  # compiled into task-broker.jar too
+    if primary == TRACK_SHELL_WARM and p.startswith(SHELL_ALSO_PRIV_APP_PREFIXES):
+        tracks.append(TRACK_PRIV_APP)
+    return tracks
+
+
+def _load_liveos_tool(repo_root: pathlib.Path, tool: str) -> Any:
+    """Imports flavors/haipro/liveos/cli/<tool>.py as package module liveos.cli.<tool> from this repo root."""
+    import importlib
+
+    if not LIVE_TOOL_RE.fullmatch(tool):
+        raise ImportError(f"invalid live tool name: {tool!r}")
+    flavor_dir = (repo_root / "flavors" / "haipro").resolve()
+    if not (flavor_dir / "liveos" / "cli" / f"{tool}.py").is_file():
+        raise ImportError(f"unknown live tool: {tool}")
+    # Another repo root (tests, a second worktree) may have imported its own liveos package: drop it.
+    for name in [n for n in sys.modules if n == "liveos" or n.startswith("liveos.")]:
+        origin = getattr(sys.modules[name], "__file__", None) or ""
+        if not origin or not pathlib.Path(origin).resolve().is_relative_to(flavor_dir):
+            del sys.modules[name]
+    if str(flavor_dir) not in sys.path:
+        sys.path.insert(0, str(flavor_dir))
+    return importlib.import_module(f"liveos.cli.{tool}")
+
+
+def detect_shell_backend(repo_root: pathlib.Path) -> Optional[str]:
+    """The shell lane's build backend for `haipro ship --hot`, or None.
+
+    Contract with PR A4: flavors/haipro/liveos/cli/shell.py may define ``ship_backend(repo_root) -> Optional[str]``
+    returning "tree" or "prebuilt" when it can build a unit APK from this checkout. Absent module, absent function,
+    a falsy answer or any error means no backend, and the plan blocks with exit code 3 as before.
+    """
+    try:
+        module = _load_liveos_tool(repo_root, "shell")
+        backend = getattr(module, "ship_backend", None)
+        answer = backend(repo_root) if callable(backend) else None
+    except Exception:  # noqa: BLE001 - any failure means "no backend"
+        return None
+    return answer if isinstance(answer, str) and answer else None
+
+
+def live_tools(repo_root: pathlib.Path) -> List[str]:
+    cli = repo_root / LIVEOS_CLI_DIR
+    if not cli.is_dir():
+        return []
+    return sorted(f.stem for f in cli.glob("*.py") if LIVE_TOOL_RE.fullmatch(f.stem))
+
+
+def run_live(argv: Sequence[str], repo_root: pathlib.Path = ROOT) -> int:
+    """`haipro live TOOL ARGS...` -> flavors/haipro/liveos/cli/TOOL.py main(ARGS)."""
+    tools = live_tools(repo_root)
+    usage = "usage: haipro live TOOL [ARGS...]\ntools: " + (", ".join(tools) if tools else "(none yet)")
+    if not argv or argv[0] in ("-h", "--help"):
+        print(usage, file=sys.stdout if argv else sys.stderr)
+        return 0 if argv else 2
+    tool, rest = argv[0], list(argv[1:])
+    if tool not in tools:
+        print(f"error: unknown live tool {tool!r}\n{usage}", file=sys.stderr)
+        return 2
+    try:
+        module = _load_liveos_tool(repo_root, tool)
+    except ImportError as exc:
+        print(f"error: cannot load live tool {tool!r}: {exc}", file=sys.stderr)
+        return 2
+    entry = getattr(module, "main", None)
+    if not callable(entry):
+        print(f"error: live tool {tool!r} has no main(argv)", file=sys.stderr)
+        return 2
+    try:
+        code = entry(rest)
+    except SystemExit as exc:  # argparse inside the tool
+        code = exc.code
+    if code is None:
+        return 0
+    return code if isinstance(code, int) else 1
+
+
 def _adb_prefix(device: Optional[str]) -> List[str]:
     return ["adb", "-s", device] if device else ["adb"]
 
@@ -470,6 +621,55 @@ def _adb_prefix(device: Optional[str]) -> List[str]:
 def _resolve_out_dir(repo_root: pathlib.Path, out_dir: str) -> pathlib.Path:
     p = pathlib.Path(out_dir)
     return p.resolve() if p.is_absolute() else (repo_root / p).resolve()
+
+
+def _shell_warm_commands(
+    files: List[str],
+    *,
+    repo_root: pathlib.Path,
+    backend: Optional[str],
+    out_dir: str,
+    device: Optional[str],
+    advisory: bool,
+) -> List[Dict[str, Any]]:
+    """`haipro live shell build` + `cut` per touched unit (spec §2.7). Advisory when no backend can build."""
+    pairs = _shell_units(repo_root)
+    units: List[str] = []
+    for f in files:
+        p = normalize_repo_path(f)
+        unit = next((u for prefix, u in pairs if p.startswith(prefix)), None) or shell_unit_for(p)
+        if unit and unit not in units:
+            units.append(unit)
+    abs_out = _resolve_out_dir(repo_root, out_dir) / "shell"
+    serial = ["--serial", device] if device else []
+    cmds: List[Dict[str, Any]] = []
+    for unit in sorted(units):
+        unit_out = abs_out / unit
+        build = {
+            "track": TRACK_SHELL_WARM,
+            "step": f"shell_build_{unit}",
+            "channel": TRACK_SHELL_WARM,
+            "description": f"Build the {unit} APK ({backend or 'no backend: tree needs a pinned source tree'})",
+            "cmd": [
+                "scripts/haipro", "live", "shell", "build", "--unit", unit,
+                "--backend", backend or "tree", "--out", str(unit_out),
+            ],
+        }
+        cut = {
+            "track": TRACK_SHELL_WARM,
+            "step": f"shell_cut_{unit}",
+            "channel": TRACK_SHELL_WARM,
+            "description": f"Warm-cut {unit} (one process; on-device guard rolls back to prev / golden)",
+            "cmd": [
+                "scripts/haipro", "live", "shell", "cut", "--unit", unit,
+                "--apk", str(unit_out / f"{unit}.apk"), "--json", *serial,
+            ],
+        }
+        if advisory:
+            build["advisory"] = True
+            cut["advisory"] = True
+        cmds.extend([build, cut])
+    return cmds
 
 
 def _build_track_commands(
@@ -688,7 +888,7 @@ def _build_track_commands(
             for f in hotcut_files
         )
         touches_connect = any(f.startswith("flavors/haipro/connect/") for f in files)
-        touches_broker = any(f.startswith("system/assistant/broker/") for f in files)
+        touches_broker = any(f.startswith(("system/assistant/broker/", LIVE_KERNEL_SOURCES)) for f in files)
         abs_daemon_dir = abs_out / "daemon-hotcut"
         arm64_env = {"GOOS": "linux", "GOARCH": "arm64", "CGO_ENABLED": "0"}
         cmds = []
@@ -996,8 +1196,13 @@ def plan_hot_ship(
     rollback_index: int = 1,
     device: Optional[str] = None,
     use_adb: bool = False,
+    shell_backend: Optional[Callable[[pathlib.Path], Optional[str]]] = None,
 ) -> Dict[str, Any]:
-    """Analyze Git changes and produce a safety-merged multi-track hot-ship plan."""
+    """Analyze Git changes and produce a safety-merged multi-track hot-ship plan.
+
+    ``shell_backend`` answers which shell build backend can serve the shell warm-cut track (default:
+    detect_shell_backend, which asks flavors/haipro/liveos/cli/shell.py); None blocks that track like the ROM one.
+    """
     effective_build_id = build_id or f"hot-{int(time.time())}"
     track_files: Dict[str, List[str]] = {}
     non_runtime_files: List[str] = []
@@ -1011,16 +1216,16 @@ def plan_hot_ship(
             deleted_files.add(ch.old_path)
         matched_tracks: List[str] = []
         for p in ch.all_paths():
-            t = classify_path(p)
-            if t not in matched_tracks:
-                matched_tracks.append(t)
-            if t == TRACK_NON_RUNTIME:
-                if p not in non_runtime_files:
-                    non_runtime_files.append(p)
-            else:
-                bucket = track_files.setdefault(t, [])
-                if p not in bucket:
-                    bucket.append(p)
+            for t in classify_path_tracks(p):
+                if t not in matched_tracks:
+                    matched_tracks.append(t)
+                if t == TRACK_NON_RUNTIME:
+                    if p not in non_runtime_files:
+                        non_runtime_files.append(p)
+                else:
+                    bucket = track_files.setdefault(t, [])
+                    if p not in bucket:
+                        bucket.append(p)
         classified_changes.append({**ch.to_dict(), "tracks": matched_tracks})
 
     raw_tracks = sorted(track_files.keys())
@@ -1048,27 +1253,52 @@ def plan_hot_ship(
             "commands": [],
         }
 
+    # The shell warm-cut lane needs a build backend; without one it blocks like the ROM track (exit code 3).
+    shell_backend_name: Optional[str] = None
+    shell_unavailable = False
+    if TRACK_SHELL_WARM in track_files:
+        shell_backend_name = (shell_backend or detect_shell_backend)(repo_root)
+        shell_unavailable = shell_backend_name is None
+
     # Safety Gate 1: APEX / ROM / sepolicy / framework / native C++ / build files block blind hot push
-    if TRACK_APEX_ROM in track_files:
+    if TRACK_APEX_ROM in track_files or shell_unavailable:
         blocked = True
         requires_reboot = True
-        apex_paths = track_files[TRACK_APEX_ROM]
-        warnings.append(
-            "BLOCKED: High-risk low-level/native/build paths touched ("
-            + ", ".join(apex_paths[:5])
-            + (" ..." if len(apex_paths) > 5 else "")
-            + "). Hot push aborted; route to Staged APEX / full ROM OTA with reboot."
-        )
+        if TRACK_APEX_ROM in track_files:
+            apex_paths = track_files[TRACK_APEX_ROM]
+            warnings.append(
+                "BLOCKED: High-risk low-level/native/build paths touched ("
+                + ", ".join(apex_paths[:5])
+                + (" ..." if len(apex_paths) > 5 else "")
+                + "). Hot push aborted; route to Staged APEX / full ROM OTA with reboot."
+            )
+        if shell_unavailable:
+            shell_paths = track_files[TRACK_SHELL_WARM]
+            warnings.append(
+                "BLOCKED: SHELL_WARM_CUT_UNAVAILABLE: SystemUI / Launcher3 paths touched ("
+                + ", ".join(shell_paths[:5])
+                + (" ..." if len(shell_paths) > 5 else "")
+                + ") but no shell build backend is available (flavors/haipro/liveos/cli/shell.py ship_backend). "
+                "Build the unit APK elsewhere, then run the [advisory] `haipro live shell` commands below; "
+                "otherwise route to a full ROM OTA."
+            )
         other_tracks = [t for t in raw_tracks if t != TRACK_APEX_ROM]
         for other in other_tracks:
             upgrades.append(
                 {
                     "from": other,
                     "to": TRACK_APEX_ROM,
-                    "reason": "Blocked and routed to Staged APEX / ROM because low-level/native/build files changed.",
+                    "reason": (
+                        "Blocked and routed to Staged APEX / ROM because low-level/native/build files changed."
+                        if TRACK_APEX_ROM in track_files
+                        else "Blocked and routed to Staged APEX / ROM because no shell build backend is available."
+                    ),
                 }
             )
         execution_tracks = [TRACK_APEX_ROM]
+        if shell_unavailable:
+            # Print what the warm cut would run (advisory: never executed while blocked).
+            execution_tracks.append(TRACK_SHELL_WARM)
     else:
         # Safety Gate 2: Native (Priv-App) + L2 JS (.hbc) -> upgrade L2 into Priv-App
         active_tracks = set(raw_tracks)
@@ -1090,11 +1320,25 @@ def plan_hot_ship(
     min_ms = 0
     max_ms = 0
     for track in execution_tracks:
+        files_for_track = list(track_files.get(track, []))
+        if track == TRACK_SHELL_WARM:
+            shell_cmds = _shell_warm_commands(
+                files_for_track,
+                repo_root=repo_root,
+                backend=shell_backend_name,
+                out_dir=out_dir,
+                device=device,
+                advisory=blocked,
+            )
+            commands.extend(shell_cmds)
+            if blocked:
+                continue  # listed for the operator; not part of the estimate or the execution
         meta = TRACK_METADATA[track]
         lo, hi = meta["estimated_ms"]
         min_ms += lo
         max_ms += hi
-        files_for_track = list(track_files.get(track, []))
+        if track == TRACK_SHELL_WARM:
+            continue
         if track == TRACK_PRIV_APP and TRACK_L2_HBC in track_files:
             files_for_track.extend(track_files[TRACK_L2_HBC])
         commands.extend(
@@ -1131,6 +1375,7 @@ def plan_hot_ship(
     if blocked:
         decision = "block_route_to_apex_rom"
         est_label = TRACK_METADATA[TRACK_APEX_ROM]["estimated_label"]
+        execution_tracks = [TRACK_APEX_ROM]
     elif len(execution_tracks) == 1:
         decision = f"route_{execution_tracks[0]}"
         est_label = TRACK_METADATA[execution_tracks[0]]["estimated_label"]
@@ -1151,6 +1396,7 @@ def plan_hot_ship(
         "upgrades": upgrades,
         "warnings": warnings,
         "estimated_ms": {"min": min_ms, "max": max_ms, "label": est_label},
+        "shell_backend": shell_backend_name,
         "track_files": track_files,
         "non_runtime_files": non_runtime_files,
         "changes": classified_changes,
@@ -1536,6 +1782,12 @@ def build_parser() -> argparse.ArgumentParser:
     ship.add_argument("--adb", action="store_true", help="Deliver via ADB instead of bridge OTA queue")
     ship.add_argument("--no-untracked", action="store_true", help="Ignore untracked files in git status")
 
+    sub.add_parser(
+        "live",
+        help="Live-OS host tools: haipro live TOOL [ARGS...] runs flavors/haipro/liveos/cli/TOOL.py (see docs/live-os/)",
+        add_help=False,
+    )
+
     dev = sub.add_parser("dev", help="Start M1.2 ultra-fast dev HMR loop with automatic Pixel 9 link discovery")
     dev.add_argument("--hot", action="store_true", required=True, help="Required: enable M1.2 hot dev mode (SWC + 8ms debounce)")
     dev.add_argument("--dry-run", action="store_true", help="Print discovered link and startup commands only")
@@ -1556,8 +1808,11 @@ def main(
     runner: Optional[Callable[..., subprocess.CompletedProcess]] = None,
     env: Optional[Dict[str, str]] = None,
 ) -> int:
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if raw and raw[0] == "live":
+        return run_live(raw[1:], repo_root=repo_root)
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(raw)
 
     if args.subcommand == "ship":
         try:

@@ -58,7 +58,9 @@ cp out/resources.apk out/unsigned.apk
 "$TOOLS/zipalign" -f 4 out/unsigned.apk out/aligned.apk
 JAVA_HOME="$JDK" "$TOOLS/apksigner" sign --key "$SIGNING/platform.pk8" --cert "$SIGNING/platform.x509.pem" --out out/AgentOSAssistant.apk out/aligned.apk
 if [ "${1:-}" = "--apk-only" ]; then exit 0; fi
+# The Live-OS kernel (system/live-kernel/java, pure Java) is compiled into both the broker and TakuAgent.
 compile_jvm out/broker-classes "$ANDROID_JAR" broker/org/agentos/lab/*.java broker/org/agentos/lab/*.kt \
+ $(find ../live-kernel/java -name '*.java' | LC_ALL=C sort) \
  ../ai/client/org/agentos/ai/NotebookSocialSource.java \
  ../../tooling/app-kit/apk-shell/src/org/agentos/runtime/AppApiClient.java
 "$JDK/bin/jar" --create --file out/broker-classes.jar -C out/broker-classes .

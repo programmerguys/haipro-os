@@ -28,7 +28,7 @@ rm -rf "$perm_out"
 mkdir -p "$perm_out"
 compile_jvm "$perm_out" "$cp:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/*.java \
- system/assistant/broker/org/agentos/lab/*.kt \
+ system/assistant/broker/org/agentos/lab/*.kt $(find system/live-kernel/java -name '*.java' | LC_ALL=C sort) \
  system/ai/client/org/agentos/ai/AiClient.java \
  system/ai/client/org/agentos/ai/NotebookSocialSource.java \
  tooling/app-kit/apk-shell/src/org/agentos/runtime/AppApiClient.java \

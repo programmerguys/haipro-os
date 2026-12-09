@@ -117,6 +117,11 @@ object HotBundleRuntime {
 
   @Synchronized
   fun install(application: Application) {
+    // Live-OS seam (liveos/LiveOsHost.kt): idempotent, independent of hot bundles, never fails this install.
+    try { org.agentos.agent.bridge.liveos.LiveOsHost.install(application) } catch (e: Throwable) {
+      if (e is VirtualMachineError) throw e
+      Log.w(TAG, "Live-OS off: ${e.message}")
+    }
     if (manager != null) return
     // Opt-in only (files/five_shell_pool); off, nothing is created and no controller is set.
     try { org.agentos.agent.bridge.shells.FiveShells.install(application) } catch (e: Exception) { Log.w(TAG, "five shells off: ${e.message}") }

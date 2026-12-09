@@ -196,3 +196,23 @@ block scoping 必须保留：随包的 `hermesc` 默认关闭 `-Xes6-block-scopi
 | Wave 2-B | 已合入 | [#136](https://github.com/programmerguys/haipro-os/pull/136) | `c881a7ee` | — | — | — | — | `overlay.hbc` 覆盖层；`FileObserver` 免重启自动入槽；10 段 `HotCutTimeline` 埋点 |
 
 2026-12-09 Pixel 9（Android 17 / API 37，`main@c881a7ee`）真机实测：基线拆包 6.50 MB；3 轮单行改动 `overlay.hbc` 16.5 KB（含清单 17.6 KB）免重启热切，PID `18399` 不变、0 崩溃；中位数 Commit 413 ms（最快 392 ms）/ 首帧 463 ms（最快 420 ms）/ 推送完成至首帧 694 ms（最快 652 ms），Mac `hermesc` 6.2–6.3 ms。`RuleBundleRegistry` 5 轮热载：内核重载 0.34–0.87 ms、端到端可见 3.3–7.9 ms（`watching: true`）。毒包演练 3,054 ms Watchdog 回滚，3,160 ms 切回健康 B 槽并写入 `quarantine.list`，重推 `rejected QUARANTINED`；进程存活、0 崩溃、无需人工干预。已清理临时信任锚点，手机恢复 `no-trust`。
+
+## 6. Live-OS 扩展
+
+> 2026-12-10 起生效。Live-OS 把热重载从「TakuAgent 的 JS」扩到系统策略、SystemUI / Launcher3 壳、状态外置和手机本地自进化。设计、PR 切片和每张 PR 的状态见 [`docs/live-os/`](live-os/README.md)；本节只记规则。
+
+**刘海 2026-12-10 拍板（原话）：**「不考虑安全问题，要 100% 允许热重写」「不要加那种保守的安全限制，我们要大胆去实现，做别人做不到的事情！」落到 Live-OS 上是四条：
+
+1. **不设权限环。** 不分「只认发行钥」「Agent 不可改」「只在开发态开放」，也没有审批弹窗。手机上的 Agent、本地进化总线、adb 三个入口对所有热车道权限相同。
+2. **签名只用来标记完整性和来源。** 手机用本机生成的设备钥自签，签完即受信。
+3. **可靠性只靠自愈。** 3 秒看门狗自动回滚、黄金保底壳、`evolve/` 一键撤销。
+4. **只保留回滚成立的两个物理条件，它们不是权限：** 结构校验（解析失败的表不生效，旧表继续用）；自愈内核（`PolicyHost` 与内置表、`HotBundleSlotManager` / `HotBundleWatchdog` 与 APK 内置包、`guard.sh` 与黄金副本、OTA 看门狗、账本 `refs/clean`、原生救援磁贴）不在任何热车道的寻址范围里，改它走 APK / ROM 慢车道。
+
+已接受的后果写一次，不做成闸门：网页或消息里的提示注入可以经 Agent 直达输入焦点策略和系统界面代码；回滚能撤销「改坏了」，撤销不了已经发出去的东西。四个写入口都是单点（`LivePolicyBus.put`、`OnDeviceHotPatchService.apply`、`guard.sh cut`、`EvolveLedger.commit`），以后要加闸只改这四处。
+
+**和本契约的关系：**
+
+- 五道闸门照旧适用：G2 作者不自合、独立 QA 逐条复核；G4 性能结论只认 Pixel 9、n ≥ 20、报 p50/p95；凡涉及加载路径都做毒包演练。拍板去掉的是权限闸，不是这五道质量闸。
+- 七条红线不动。说明一条：B3 的常驻微链接器（Broker 里的 `MicroLinker`）不是红线 5 说的 `hermesc-daemon`。它只把已编好的模块源码按链接表重写成 `__d(...)` 定义，不编译 Hermes 字节码；手机上本来就没有 `hermesc`。
+- 接缝（PR A0）：`haipro` op 的 `policy/*`、`shell/*`、`state/*`、`hotpatch/*`、`evolve/*` 五个动作族经 `LiveOsFamilies` 按类名加载；TakuAgent 侧经 `LiveOsHost` 与 JS 的 `liveOsCall`；主机侧 `haipro live TOOL`；`haipro ship --hot` 的 `shell_warm_cut` 通道（没有壳构建后端时与今天一样以退出码 3 拦截）。之后的 Live-OS PR 只新增文件，不再改本契约以外的共享热文件。
+- 状态不写进 §5 的大表：每张 Live-OS PR 写自己的 [`docs/live-os/status/<PR>.md`](live-os/status/README.md)。

@@ -61,7 +61,7 @@ task_sources=(
 source scripts/compile-jvm.sh
 mkdir -p "$task_out/broker"
 compile_jvm "$task_out/broker" "$task_json:$ANDROID_JAR" \
- system/assistant/broker/org/agentos/lab/*.java system/assistant/broker/org/agentos/lab/*.kt \
+ system/assistant/broker/org/agentos/lab/*.java system/assistant/broker/org/agentos/lab/*.kt $(find system/live-kernel/java -name '*.java' | LC_ALL=C sort) \
  system/ai/client/org/agentos/ai/NotebookSocialSource.java \
  tooling/app-kit/apk-shell/src/org/agentos/runtime/AppApiClient.java \
  system/assistant/tests/agy-acp/org/agentos/lab/AgyAcpChatCatalogTest.java \
