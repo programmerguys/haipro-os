@@ -79,9 +79,18 @@ class HotBundleSlotManager(
    * quarantine), so a TRIAL can never be committed for a build React Native did not actually run.
    */
   private val splitSupported: () -> Boolean = { true },
+  /** `File.renameTo`; tests inject a failing rename to exercise [installSlot]'s recovery. */
+  private val rename: (File, File) -> Boolean = { from, to -> from.renameTo(to) },
 ) {
   /** One in-process lock per directory: JVM file locks are per-process and throw if taken twice. */
   private val lock = LOCKS.computeIfAbsent(root.absoluteFile.normalize().path) { ReentrantLock() }
+  /**
+   * Serialises whole staging pipelines (not the state: [lock] stays short). A split delivery reads its
+   * base layer out of a slot directory for the whole patch apply, outside [lock]; a second staging that
+   * replaced that slot meanwhile would pull the base out from under it (TOCTOU), so only one staging per
+   * root runs at a time — in this process ([STAGING_LOCKS]) and across processes ([STAGING_LOCK_FILE]).
+   */
+  private val stagingLock = STAGING_LOCKS.computeIfAbsent(root.absoluteFile.normalize().path) { ReentrantLock() }
   private val stateFile = AtomicFile(File(root, STATE_FILE), stateFaultHook)
   private val quarantine = QuarantineList(AtomicFile(File(root, QUARANTINE_FILE)))
 
@@ -143,7 +152,18 @@ class HotBundleSlotManager(
    * into a private incoming directory (outside the state lock, so a large copy or a patch never delays a
    * concurrent cold start), seal with fs-verity, then swap the directory into the inactive slot.
    */
-  private fun staging(envelope: ByteArray, fill: (HotBundleManifest, File) -> Unit): StageResult {
+  private fun staging(envelope: ByteArray, fill: (HotBundleManifest, File) -> Unit): StageResult = stagingLock.withLock {
+    try {
+      if (!root.isDirectory && !root.mkdirs()) throw IOException("cannot create ${root.path}")
+      RandomAccessFile(File(root, STAGING_LOCK_FILE), "rw").use { raf ->
+        raf.channel.lock().use { stagingLocked(envelope, fill) }
+      }
+    } catch (e: IOException) {
+      StageResult.Rejected("IO_ERROR", e.message ?: e.javaClass.simpleName).also { log("stage rejected IO_ERROR: ${it.detail}") }
+    }
+  }
+
+  private fun stagingLocked(envelope: ByteArray, fill: (HotBundleManifest, File) -> Unit): StageResult {
     val incoming = File(root, "$INCOMING_PREFIX${System.nanoTime()}")
     return try {
       val manifest = verifier.verifyEnvelope(envelope)
@@ -185,9 +205,15 @@ class HotBundleSlotManager(
     }.also { if (it is StageResult.Rejected) log("stage rejected ${it.code}: ${it.detail}") }
   }
 
-  /** A slot file this phone holds whose signed digest is [sha256] (hash re-checked by the consumer). */
+  /**
+   * A slot file this phone holds whose signed digest is [sha256] (hash re-checked by the consumer). The
+   * active slot comes first: staging never replaces it (see [stageTarget]), so a base taken from it
+   * stays put; the other slot is only the fallback (it is the next staging target).
+   */
   private fun findBaseLayer(sha256: String, size: Long?): File? {
-    for (slot in listOf(Slot.A, Slot.B)) {
+    val active = state().active
+    val order = if (active == Slot.A || active == Slot.B) listOf(active, active.other) else listOf(Slot.A, Slot.B)
+    for (slot in order) {
       val dir = File(root, slot.dirName!!)
       val manifest = try { verifier.verifyEnvelope(BoundedFiles.readManifest(File(dir, MANIFEST_FILE))) } catch (_: Exception) { continue }
       val spec = manifest.files.firstOrNull { it.sha256 == sha256 && (size == null || it.size == size) } ?: continue
@@ -223,8 +249,14 @@ class HotBundleSlotManager(
     val dir = File(root, target.dirName!!)
     val retired = File(root, "${target.dirName}.old")
     retired.deleteRecursively()
-    if (dir.exists() && !dir.renameTo(retired)) throw IOException("cannot retire ${dir.path}")
-    if (!incoming.renameTo(dir)) throw IOException("cannot install ${dir.path}")
+    if (dir.exists() && !rename(dir, retired)) throw IOException("cannot retire ${dir.path}")
+    if (!rename(incoming, dir)) {
+      // Put the previous slot back: the state still points at it (this mutation is about to fail), so
+      // leaving it parked under `.old` would make a committed slot vanish on the next launch.
+      val restored = !retired.exists() || rename(retired, dir)
+      if (restored) AtomicFile.fsyncDirectory(root)
+      throw IOException("cannot install ${dir.path}${if (restored) "" else "; previous slot left at ${retired.path}"}")
+    }
     AtomicFile.fsyncDirectory(root)
     retired.deleteRecursively()
   }
@@ -496,6 +528,8 @@ class HotBundleSlotManager(
 
   companion object {
     private val LOCKS = java.util.concurrent.ConcurrentHashMap<String, ReentrantLock>()
+    private val STAGING_LOCKS = java.util.concurrent.ConcurrentHashMap<String, ReentrantLock>()
+    const val STAGING_LOCK_FILE = ".staging.lock"
     const val STATE_FILE = "active_slot.json"
     const val QUARANTINE_FILE = "quarantine.list"
     const val DISABLED_FILE = "disabled"

@@ -20,7 +20,7 @@ function natives({accept = true} = {}) {
     hotCutSettle: () => { log.push('voice.settle'); return true; },
     audioIoShimStatus: () => JSON.stringify({phase: 'HOT_CUT_HOLD', armed: true, held: ['chat-focus'], holds: 1, adopted: 0, released: 0}),
   };
-  return {log, agent, voice, emit: (token) => listener({token})};
+  return {log, agent, voice, emit: (token, deadline) => listener(deadline === undefined ? {token} : {token, deadline})};
 }
 
 function wire(n, frames) {
@@ -41,15 +41,36 @@ test('idle cut: the voice hold is armed before native gets the answer (so before
   assert.deepEqual(n.log, ['voice.arm', 'agent.answer 4 busy=false']);
 });
 
-test('animating cut: armed in the quiesce turn, answered only after the drain frames', () => {
+test('animating cut: armed only after the drain cleared, right before the answer', () => {
   const n = natives();
   const queue = [];
   const {participant} = wire(n, {requestFrame: (cb) => queue.push(cb)});
   participant.trackAnimation(() => n.log.push('animation.stop'));
   n.emit(5);
-  assert.deepEqual(n.log, ['voice.arm', 'animation.stop']);
+  assert.deepEqual(n.log, ['animation.stop'], 'nothing armed while the drain could still turn busy');
   while (queue.length) queue.shift()();
-  assert.deepEqual(n.log, ['voice.arm', 'animation.stop', 'agent.answer 5 busy=false']);
+  assert.deepEqual(n.log, ['animation.stop', 'voice.arm', 'agent.answer 5 busy=false']);
+});
+
+test('a request past its deadline never arms the hold (native already refused on timeout)', () => {
+  const n = natives();
+  wire(n);
+  n.emit(9, Date.now() - 1);
+  assert.deepEqual(n.log, ['agent.answer 9 busy=true']);
+});
+
+test('a drain that turns busy (new gesture / animation) never arms the hold', () => {
+  for (const intrude of ['gesture', 'animation']) {
+    const n = natives();
+    const queue = [];
+    const {participant} = wire(n, {requestFrame: (cb) => queue.push(cb)});
+    participant.trackAnimation(() => n.log.push('animation.stop'));
+    n.emit(8);
+    if (intrude === 'gesture') participant.beginGesture();
+    else participant.trackAnimation(() => {});
+    while (queue.length) queue.shift()();
+    assert.deepEqual(n.log, ['animation.stop', 'agent.answer 8 busy=true'], intrude);
+  }
 });
 
 test('a gesture in flight answers busy and never arms: nothing will reload', () => {

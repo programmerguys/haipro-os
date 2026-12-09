@@ -31,7 +31,14 @@ ZLIB_LEVEL = 9
 BLOCK = 16           # seed length for the exact-match index
 STRIDE = 4           # index every 4th old position; seeds are verified and extended both ways
 GIVE_UP = 64         # stop extending a fuzzy match after this many bytes without improvement
-MAX_CTRL_RATIO = 3   # ctrl stream can never legitimately exceed 3 varints per new byte
+# Mirrors HotBundleDelta.kt, so a patch the phone would refuse is refused here at publish time.
+MAX_BUNDLE_BYTES = 64 * 1024 * 1024
+MAX_CTRL_BYTES = 16 * 1024 * 1024
+
+
+def ctrl_cap(new_size):
+    """Inflated ctrl-stream cap: every triple after the first produces >= 1 byte; 4 bytes/byte + slack."""
+    return min(4 * new_size + 64, MAX_CTRL_BYTES)
 
 
 class PatchError(Exception):
@@ -66,7 +73,7 @@ def _read_varint(data, pos):
         if not byte & 0x80:
             return result, pos
         shift += 7
-        if shift > 63:
+        if shift > 56:  # same 9-byte limit as HotBundleDelta.kt
             raise PatchError("PATCH_CORRUPT", "varint too long")
 
 
@@ -207,6 +214,8 @@ def header(patch):
     magic, old_size, new_size, old_sha, new_sha, c, d, e = HEADER.unpack_from(patch)
     if magic != MAGIC:
         raise PatchError("PATCH_CORRUPT", "magic")
+    if old_size > MAX_BUNDLE_BYTES or not 0 < new_size <= MAX_BUNDLE_BYTES:
+        raise PatchError("PATCH_CORRUPT", "sizes")
     if HEADER.size + c + d + e != len(patch):
         raise PatchError("PATCH_CORRUPT", "stream lengths")
     return {"oldSize": old_size, "newSize": new_size, "oldSha256": old_sha.hex(), "newSha256": new_sha.hex(),
@@ -219,7 +228,8 @@ def _inflate(data, cap, what):
         out = decomp.decompress(data, cap + 1)
     except zlib.error as error:
         raise PatchError("PATCH_CORRUPT", f"{what}: {error}") from None
-    if len(out) > cap or decomp.unconsumed_tail or not decomp.eof:
+    # unused_data: bytes after the zlib trailer (the phone refuses them too, so must we).
+    if len(out) > cap or decomp.unconsumed_tail or not decomp.eof or decomp.unused_data:
         raise PatchError("PATCH_CORRUPT", f"{what} stream size")
     return out
 
@@ -233,16 +243,20 @@ def apply(old, patch):
     n_new = info["newSize"]
     c, d, e = info["streams"]
     pos = HEADER.size
-    ctrl = _inflate(patch[pos:pos + c], MAX_CTRL_RATIO * 10 * (n_new + 1), "ctrl")
+    ctrl = _inflate(patch[pos:pos + c], ctrl_cap(n_new), "ctrl")
     add = _inflate(patch[pos + c:pos + c + d], n_new, "diff")
     extra = _inflate(patch[pos + c + d:pos + c + d + e], n_new, "extra")
     out = bytearray()
     cp = ap = ep = op = 0
+    triples = 0
     while cp < len(ctrl):
         a_len, cp = _read_varint(ctrl, cp)
         e_len, cp = _read_varint(ctrl, cp)
         seek, cp = _read_varint(ctrl, cp)
         seek = (seek >> 1) ^ -(seek & 1)
+        if a_len == 0 and e_len == 0 and triples:
+            raise PatchError("PATCH_CORRUPT", "zero-progress control triple")
+        triples += 1
         if a_len > n_new - len(out) or op + a_len > len(old) or ap + a_len > len(add):
             raise PatchError("PATCH_CORRUPT", "add out of range")
         out += bytes((old[op + i] + add[ap + i]) & 0xFF for i in range(a_len))

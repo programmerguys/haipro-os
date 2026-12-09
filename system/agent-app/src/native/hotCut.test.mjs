@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {DRAIN_FRAMES, MAX_VALUE_BYTES, createHotCutParticipant, createStateSnapshot, instrumentAnimated, stateKeys} from './hotCut.ts';
+import {DRAIN_FRAMES, MAX_VALUE_BYTES, createHotCutParticipant, createStateSnapshot, decodeDraft, encodeDraft, instrumentAnimated, stateKeys} from './hotCut.ts';
 
 function fakeNative() {
   const answers = [];
@@ -8,7 +8,7 @@ function fakeNative() {
   let listener = null;
   return {
     answers, store,
-    emit: (token) => listener({token}),
+    emit: (token, deadline) => listener(deadline === undefined ? {token} : {token, deadline}),
     listening: () => listener !== null,
     native: {
       hotCutListen: () => true,
@@ -113,6 +113,7 @@ test('state snapshot: fine-grained keys shared with Kotlin, big values refused',
   assert.equal(s.saveScroll('chat', 1834.56), true);
   assert.equal(s.saveCurrentSession('sess-1'), true);
   assert.deepEqual([...fake.store.keys()], ['draft/sess-1', 'scroll/chat', 'session/current']);
+  assert.equal(decodeDraft(fake.store.get('draft/sess-1')).text, '半句话');
   assert.equal(s.restoreDraft('sess-1'), '半句话');
   assert.equal(s.restoreScroll('chat'), 1834.6);
   assert.equal(s.restoreScroll('missing'), null);
@@ -122,5 +123,98 @@ test('state snapshot: fine-grained keys shared with Kotlin, big values refused',
   assert.equal(s.saveScroll('chat', NaN), false);
   assert.equal(s.saveDraft('big', 'x'.repeat(MAX_VALUE_BYTES + 1)), false);
   assert.equal(s.saveDraft('cjk', '字'.repeat(Math.floor(MAX_VALUE_BYTES / 3) + 1)), false, 'limit is UTF-8 bytes');
-  assert.equal(s.saveDraft('ok', 'x'.repeat(MAX_VALUE_BYTES)), true);
+  const overhead = encodeDraft('', Date.now()).length;
+  assert.equal(s.saveDraft('ok', 'x'.repeat(MAX_VALUE_BYTES - overhead)), true, 'the stored value (stamp + text) is what is capped');
+  assert.equal(s.saveDraft('ok2', 'x'.repeat(MAX_VALUE_BYTES - overhead + 1)), false);
+});
+
+test('a draft that outgrows the limit removes the stored one instead of leaving a stale short version', () => {
+  const fake = fakeNative();
+  const s = createStateSnapshot(fake.native);
+  assert.equal(s.saveDraft('sess', 'short start'), true);
+  assert.equal(s.saveDraft('sess', 'x'.repeat(MAX_VALUE_BYTES + 10)), false);
+  assert.equal(fake.store.has(stateKeys.draft('sess')), false, 'the stale short draft must not come back after a reload');
+  assert.equal(s.restoreDraft('sess'), null);
+});
+
+test('draft stamps are a generation: a stale draft never resurrects over newer text', () => {
+  const fake = fakeNative();
+  let clock = 1_000;
+  const s = createStateSnapshot(fake.native, {now: () => clock});
+  s.saveDraft('sess', 'old');
+  const oldStamp = s.draftSavedAt('sess');
+  s.saveDraft('sess', 'same millisecond');
+  assert.ok(s.draftSavedAt('sess') > oldStamp, 'strictly increasing even within one ms');
+  // The remove of an oversized draft fails (native throws): the old value survives on disk...
+  const stale = fake.store.get('draft/sess');
+  fake.native.hotCutStateRemove = () => { throw new Error('io'); };
+  clock = 5_000;
+  assert.equal(s.saveDraft('sess', 'x'.repeat(MAX_VALUE_BYTES + 1)), false);
+  assert.equal(fake.store.get('draft/sess'), stale);
+  // ...but a caller that knows newer text exists (e.g. it held it since 5000) refuses it.
+  assert.equal(s.restoreDraft('sess', {notBefore: 5_000}), null);
+  assert.equal(s.restoreDraft('sess'), 'same millisecond');
+  // Values from a writer without stamps still restore, but never pass a notBefore check.
+  fake.store.set('draft/legacy', 'plain');
+  assert.equal(s.restoreDraft('legacy'), 'plain');
+  assert.equal(s.restoreDraft('legacy', {notBefore: 1}), null);
+  assert.equal(s.draftSavedAt('legacy'), null);
+});
+
+test('drain window: a gesture or a new animation starting before the answer turns it into busy', () => {
+  for (const intrude of ['gesture', 'animation']) {
+    const fake = fakeNative();
+    const frames = frameQueue();
+    const p = createHotCutParticipant(fake.native, frames);
+    p.trackAnimation(() => {});
+    p.onQuiesce(4);
+    let untrack = null;
+    if (intrude === 'gesture') p.beginGesture();
+    else untrack = p.trackAnimation(() => { throw new Error('must not be cancelled'); });
+    frames.flush();
+    assert.deepEqual(fake.answers, [{token: 4, cancelled: 1, frames: DRAIN_FRAMES, busy: true}], intrude);
+    assert.equal(p.activeAnimations, intrude === 'animation' ? 1 : 0, 'the late animation is left running');
+    untrack?.();
+  }
+  // An animation that starts and ends inside the drain leaves the moment safe.
+  const fake = fakeNative();
+  const frames = frameQueue();
+  const p = createHotCutParticipant(fake.native, frames);
+  p.trackAnimation(() => {});
+  p.onQuiesce(5);
+  p.trackAnimation(() => {})();
+  frames.flush();
+  assert.deepEqual(fake.answers, [{token: 5, cancelled: 1, frames: DRAIN_FRAMES, busy: false}]);
+});
+
+test('a quiesce request that arrives after native gave up cancels nothing', () => {
+  const fake = fakeNative();
+  const frames = frameQueue();
+  let clock = 10_000;
+  const p = createHotCutParticipant(fake.native, {...frames, now: () => clock});
+  let stopped = 0;
+  p.trackAnimation(() => { stopped += 1; });
+  p.listen();
+  fake.emit(1, 9_999); // deadline already passed
+  assert.equal(stopped, 0, 'the user animation keeps running');
+  assert.equal(p.activeAnimations, 1);
+  assert.deepEqual(fake.answers, [{token: 1, cancelled: 0, frames: 0, busy: true}]);
+  assert.equal(frames.pending(), 0);
+  fake.emit(2, clock + 250); // in time: cancels and drains as before
+  assert.equal(stopped, 1);
+  frames.flush();
+  assert.deepEqual(fake.answers.at(-1), {token: 2, cancelled: 1, frames: DRAIN_FRAMES, busy: false});
+  fake.emit(3); // an older native without deadlines still works
+  assert.deepEqual(fake.answers.at(-1), {token: 3, cancelled: 0, frames: 0, busy: false});
+});
+
+test('an Animated start() that throws is untracked at once', () => {
+  const fake = fakeNative();
+  const p = createHotCutParticipant(fake.native, frameQueue());
+  const Animated = {timing: () => ({start() { throw new Error('bad config'); }, stop() {}})};
+  instrumentAnimated(Animated, p);
+  assert.throws(() => Animated.timing({}, {}).start(), /bad config/);
+  assert.equal(p.activeAnimations, 0, 'no phantom animation blocks every later cut');
+  p.onQuiesce(1);
+  assert.deepEqual(fake.answers, [{token: 1, cancelled: 0, frames: 0, busy: false}]);
 });

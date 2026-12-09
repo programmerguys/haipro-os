@@ -345,8 +345,9 @@ class HotBundleRedTeamTest {
   // ---------------------------------------------------------------- M1.3 QA: bounded control stream
 
   @Test fun m1_3_controlStreamCapNeverExceedsTheBundleLimit() {
-    assertEquals(30L * 101, HotBundleDelta.ctrlCap(100))
-    assertEquals(HotBundleManifest.MAX_BUNDLE_BYTES, HotBundleDelta.ctrlCap(HotBundleManifest.MAX_BUNDLE_BYTES))
+    // Tightened in the M1.3 red-team round: min(4 * newSize + 64, 16 MiB).
+    assertEquals(4L * 100 + 64, HotBundleDelta.ctrlCap(100))
+    assertEquals(HotBundleDelta.MAX_CTRL_BYTES, HotBundleDelta.ctrlCap(HotBundleManifest.MAX_BUNDLE_BYTES))
     assertTrue(HotBundleDelta.ctrlCap(HotBundleManifest.MAX_BUNDLE_BYTES / 2) <= HotBundleManifest.MAX_BUNDLE_BYTES)
   }
 

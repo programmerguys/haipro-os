@@ -20,10 +20,15 @@ import java.util.concurrent.atomic.AtomicReference
  * treated as unsafe. [quiesce] blocks, so it must never run on the JS or main thread.
  */
 class HotCutAnimationBarrier(
-  /** Posts the quiesce request to JS; false when no JS participant is listening. */
-  private val requestQuiesce: (token: Long) -> Boolean,
+  /**
+   * Posts the quiesce request to JS; false when no JS participant is listening. [deadlineMs] is the
+   * wall-clock time (`System.currentTimeMillis`, the same clock as JS `Date.now()`) after which this
+   * barrier has already refused: a request JS only sees later must not cancel the user's animations.
+   */
+  private val requestQuiesce: (token: Long, deadlineMs: Long) -> Boolean,
   private val timeoutMs: Long = DEFAULT_TIMEOUT_MS,
   private val clock: () -> Long = { System.nanoTime() },
+  private val wallClock: () -> Long = System::currentTimeMillis,
 ) {
   sealed class Result {
     abstract val elapsedMs: Double
@@ -49,7 +54,7 @@ class HotCutAnimationBarrier(
     val pending = Pending(tokens.incrementAndGet())
     if (!inFlight.compareAndSet(null, pending)) return Result.Refused("busy-barrier", ms())
     try {
-      if (!requestQuiesce(pending.token)) return Result.Refused("no-js-participant", ms())
+      if (!requestQuiesce(pending.token, wallClock() + timeoutMs)) return Result.Refused("no-js-participant", ms())
       if (!pending.latch.await(timeoutMs, TimeUnit.MILLISECONDS)) return Result.Refused("timeout", ms())
       return when {
         pending.busy -> Result.Refused("gesture-active", ms())

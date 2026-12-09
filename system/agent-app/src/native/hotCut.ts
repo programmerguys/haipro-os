@@ -8,7 +8,11 @@
  *   by instrumentAnimated; Reanimated shared values / frame callbacks register their own cancel, e.g.
  *   `trackAnimation(() => cancelAnimation(sv))`), wait DRAIN_FRAMES frames so the UI thread has no
  *   callback left that points into this runtime, then answer (drained, 1–2 frames);
- * - a gesture in flight → answer busy; native postpones the cut.
+ * - a gesture in flight → answer busy; native postpones the cut. A gesture or a new animation that
+ *   starts during the drain also turns the answer into busy (red line 3 holds until the answer);
+ * - `prepare` (e.g. the AudioIoShim voice hold) runs only right before a non-busy answer;
+ * - a request that reaches JS after its `deadline` (native already refused on timeout) cancels
+ *   nothing: the user's animations are not killed for a cut that will not happen.
  * Native refuses on its own if no answer arrives, so a stuck or missing participant never cuts blind.
  *
  * State snapshot: one small value per key (draft per session, scroll offset per surface, current
@@ -21,7 +25,7 @@ export type HotCutNative = {
   hotCutStatePut?: (key: string, value: string) => boolean;
   hotCutStateGet?: (key: string) => string | null | undefined;
   hotCutStateRemove?: (key: string) => boolean;
-  addListener?: (event: string, listener: (event: {token: number}) => void) => {remove: () => void};
+  addListener?: (event: string, listener: (event: {token: number; deadline?: number}) => void) => {remove: () => void};
 };
 
 export const QUIESCE_EVENT = 'onHotCutQuiesce';
@@ -32,10 +36,14 @@ export const MAX_VALUE_BYTES = 16 * 1024;
 
 type Options = {
   requestFrame?: (callback: () => void) => unknown;
+  /** Wall clock for the quiesce `deadline` (same clock as native's `System.currentTimeMillis`). */
+  now?: () => number;
   /**
-   * Called in the quiesce turn before a non-busy answer is sent, i.e. before native can reload this
-   * runtime. Participants that own something native must keep across the reload arm it here (the voice
-   * hold, src/native/voiceHotCut.ts). Never called for a busy answer.
+   * Called right before a non-busy answer is sent, i.e. before native can reload this runtime — after
+   * the deadline check and, when animations were drained, after the drain and its re-check, so it never
+   * runs for a request native already gave up on or for an answer that turned busy. Participants that
+   * own something native must keep across the reload arm it here (the voice hold,
+   * src/native/voiceHotCut.ts). Never called for a busy answer.
    */
   prepare?: (token: number) => void;
   /** Called when native turned the non-busy answer down (too late, superseded): no reload follows. */
@@ -44,6 +52,7 @@ type Options = {
 
 export function createHotCutParticipant(native: HotCutNative | null | undefined, options: Options = {}) {
   const requestFrame = options.requestFrame ?? ((callback: () => void) => requestAnimationFrame(callback));
+  const now = options.now ?? (() => Date.now());
   const {prepare, abort} = options;
   const animations = new Set<{cancel: () => void}>();
   let gestures = 0;
@@ -76,10 +85,17 @@ export function createHotCutParticipant(native: HotCutNative | null | undefined,
     },
     get activeAnimations() { return animations.size; },
     get activeGestures() { return gestures; },
-    onQuiesce(token: number) {
+    /**
+     * [deadline] is native's wall-clock refusal time (`System.currentTimeMillis`, same clock as
+     * `Date.now()`); past it the barrier has already given up, so nothing is cancelled.
+     */
+    onQuiesce(token: number, deadline?: number) {
+      if (typeof deadline === 'number' && Number.isFinite(deadline) && now() > deadline) return answer(token, 0, 0, true);
       if (gestures > 0) return answer(token, 0, 0, true);
-      ready(token);
-      if (animations.size === 0) return answer(token, 0, 0, false);
+      if (animations.size === 0) {
+        ready(token);
+        return answer(token, 0, 0, false);
+      }
       const running = [...animations];
       animations.clear();
       let cancelled = 0;
@@ -89,15 +105,23 @@ export function createHotCutParticipant(native: HotCutNative | null | undefined,
       let frames = 0;
       const tick = () => {
         frames += 1;
-        if (frames >= DRAIN_FRAMES) answer(token, cancelled, frames, false);
-        else requestFrame(tick);
+        if (frames < DRAIN_FRAMES) return void requestFrame(tick);
+        // Red line 3 holds until the answer: a gesture or an animation that started during the drain
+        // makes this moment unsafe after all. Those new animations are left running; native postpones,
+        // and nothing was armed for a reload that will not come (prepare runs only when it is clear).
+        const busy = gestures > 0 || animations.size > 0;
+        if (!busy) ready(token);
+        answer(token, cancelled, frames, busy);
       };
       requestFrame(tick);
     },
     /** Subscribes to native's quiesce requests; returns the unsubscribe function. */
     listen(): () => void {
       if (typeof native?.addListener !== 'function' || typeof native.hotCutListen !== 'function') return () => {};
-      const subscription = native.addListener(QUIESCE_EVENT, (event) => this.onQuiesce(Number(event?.token)));
+      const subscription = native.addListener(QUIESCE_EVENT, (event) => {
+        const deadline = event?.deadline === undefined ? undefined : Number(event.deadline);
+        this.onQuiesce(Number(event?.token), deadline);
+      });
       try { native.hotCutListen(); } catch {}
       return () => subscription.remove();
     },
@@ -127,10 +151,16 @@ export function instrumentAnimated(Animated: AnimatedLike, participant: HotCutPa
       const start = animation.start;
       animation.start = function trackedStart(this: unknown, callback?: (result: unknown) => void) {
         const untrack = participant.trackAnimation(() => animation.stop?.());
-        return start.call(this, (result: unknown) => {
+        try {
+          return start.call(this, (result: unknown) => {
+            untrack();
+            callback?.(result);
+          });
+        } catch (error) {
+          // A start() that throws never calls back: untrack now or the barrier sees it forever.
           untrack();
-          callback?.(result);
-        });
+          throw error;
+        }
       };
       return animation;
     };
@@ -157,12 +187,34 @@ export const stateKeys = {
   currentSession: 'session/current',
 };
 
+const DRAFT_MARK = '\u0001';
+const DRAFT_STAMP = /^\u0001(\d+)\u0001/;
+
+/** Stored form of a draft: `\u0001<savedAt ms>\u0001<text>` (the stamp is a generation, see below). */
+export function encodeDraft(text: string, savedAt: number): string {
+  return `${DRAFT_MARK}${Math.max(0, Math.floor(savedAt))}${DRAFT_MARK}${text}`;
+}
+
+/** `{text, savedAt}` of a stored draft; a value without a stamp (older writer) has savedAt null. */
+export function decodeDraft(value: string): {text: string; savedAt: number | null} {
+  const match = DRAFT_STAMP.exec(value);
+  return match ? {text: value.slice(match[0].length), savedAt: Number(match[1])} : {text: value, savedAt: null};
+}
+
 /**
  * Fine-grained snapshot client. Every call is a no-op returning false/null while hot bundles are off
  * (native has no store) or when a value is over MAX_VALUE_BYTES — a long draft is skipped rather than
  * turning one keystroke into a large write.
+ *
+ * Drafts carry a strictly increasing save stamp. A draft that grows past the limit removes the stored
+ * one (otherwise the last short version would come back after a reload, silently losing everything typed
+ * since), and `restoreDraft(id, {notBefore})` refuses a stored draft older than what the caller already
+ * knows — so a stale value that survived a failed remove can never be resurrected over newer text.
  */
-export function createStateSnapshot(native: HotCutNative | null | undefined) {
+export function createStateSnapshot(native: HotCutNative | null | undefined, options: {now?: () => number} = {}) {
+  const now = options.now ?? (() => Date.now());
+  let lastStamp = 0;
+  const stamp = () => (lastStamp = Math.max(lastStamp + 1, now()));
   const put = (key: string, value: string): boolean => {
     if (typeof native?.hotCutStatePut !== 'function' || utf8Length(value) > MAX_VALUE_BYTES) return false;
     try { return native.hotCutStatePut(key, value) === true; } catch { return false; }
@@ -173,8 +225,25 @@ export function createStateSnapshot(native: HotCutNative | null | undefined) {
   };
   const remove = (key: string) => { try { native?.hotCutStateRemove?.(key); } catch {} };
   return {
-    saveDraft: (sessionId: string, text: string) => (text ? put(stateKeys.draft(sessionId), text) : (remove(stateKeys.draft(sessionId)), true)),
-    restoreDraft: (sessionId: string) => get(stateKeys.draft(sessionId)),
+    saveDraft: (sessionId: string, text: string): boolean => {
+      const key = stateKeys.draft(sessionId);
+      if (!text) return (remove(key), true);
+      const value = encodeDraft(text, stamp());
+      if (utf8Length(value) > MAX_VALUE_BYTES) return (remove(key), false);
+      return put(key, value);
+    },
+    restoreDraft: (sessionId: string, {notBefore}: {notBefore?: number} = {}): string | null => {
+      const value = get(stateKeys.draft(sessionId));
+      if (value === null) return null;
+      const {text, savedAt} = decodeDraft(value);
+      if (notBefore !== undefined && (savedAt === null || savedAt < notBefore)) return null;
+      return text;
+    },
+    /** When the stored draft of [sessionId] was saved (ms), or null. */
+    draftSavedAt: (sessionId: string): number | null => {
+      const value = get(stateKeys.draft(sessionId));
+      return value === null ? null : decodeDraft(value).savedAt;
+    },
     saveScroll: (surfaceId: string, offset: number) => Number.isFinite(offset) && put(stateKeys.scroll(surfaceId), String(Math.round(offset * 10) / 10)),
     restoreScroll: (surfaceId: string) => {
       const value = get(stateKeys.scroll(surfaceId));
