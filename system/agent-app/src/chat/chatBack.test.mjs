@@ -123,11 +123,13 @@ test('AgentLayout keeps the chat alive in a Stack with a transparent backdrop an
   assert.match(layout, /router\.back\(\)/);
 });
 
-test('AgentChatScreen guards hardware Back listeners with useIsFocused and registers chatBack first', async () => {
+test('AgentChatScreen guards hardware Back listeners with the chat host focus and registers chatBack first', async () => {
   const {readFile} = await import('node:fs/promises');
   const screen = await readFile(new URL('../components/AgentChatScreen.tsx', import.meta.url), 'utf8');
-  assert.match(screen, /useIsFocused/);
-  assert.match(screen, /const isFocused = useIsFocused\(\)/);
+  // Focus is the host's: the router's useIsFocused in the conversation Activity, never on Home's -1 page.
+  assert.match(screen, /const \{focused: isFocused, ownsWindow\} = host;/);
+  const routerHost = await readFile(new URL('./RouterChatHost.tsx', import.meta.url), 'utf8');
+  assert.match(routerHost, /const focused = useIsFocused\(\);/);
   // Every BackHandler effect in AgentChatScreen must be gated on isFocused so pushed sub-pages keep Back.
   const backEffects = [...screen.matchAll(/useEffect\(\(\) => \{\s*([^\n]+)\n(?:(?!useEffect\()[\s\S])*?(?:addChatBack|BackHandler\.addEventListener)\(/g)];
   assert.equal(backEffects.length, 8, `expected all 8 BackHandler effects, found ${backEffects.length}`);

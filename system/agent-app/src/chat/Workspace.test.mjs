@@ -671,7 +671,7 @@ test('the chat screen mounts the strip above the conversation and the original s
   assert.match(source, /projects=\{\{list: projectsState\.projects, supported: projectsState\.supported/);
   assert.match(source, /openProject: project =>/);
   assert.match(source, /createProject: draft => projectsStore\(\)\.create\(draft\)/);
-  assert.match(source, /openScreens: \(\) => \{ setLayer\(null\); router\.push\('\/workspaces'\); \}/);
+  assert.match(source, /openScreens: \(\) => \{ setLayer\(null\); host\.navigate\('\/workspaces'\); \}/);
   assert.equal(existsSync(new URL('./WorkspaceSidebar.tsx', import.meta.url)), false, 'the reworked sidebar is gone');
   assert.match(source, /<TopTaskStrip language=\{language\} top=\{headerBottom\} tasks=\{stripList\}/);
   assert.match(source, /const contentTop = headerBottom \+ \(stripShown \? TOP_STRIP_HEIGHT : 0\);/);

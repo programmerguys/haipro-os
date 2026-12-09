@@ -3,7 +3,6 @@ import {ActivityIndicator, Alert, Animated, AppState, BackHandler, Easing, FlatL
 import type {NativeScrollEvent, NativeSyntheticEvent, StyleProp, TextProps, ViewProps, ViewStyle} from 'react-native';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import {useLocales} from 'expo-localization';
-import {useIsFocused, useRouter} from 'expo-router';
 import {StatusBar} from 'expo-status-bar';
 import Svg, {Defs, LinearGradient, Rect, Stop} from 'react-native-svg';
 import {VoiceEffect} from '../native/VoiceEffect';
@@ -23,6 +22,8 @@ import {FIRST_RESPONSE_TIMEOUT_MS, type OptimisticSubmission} from '../model/opt
 import {WorkingDots} from '../chat/WorkingDots';
 import {gatewayLoad, onImeInsets, showKeyboard, type PanelTarget} from '../native/agent';
 import {useChatBackdrop} from '../chat/useChatBackdrop';
+import {useChatHost} from '../chat/ChatHostContext';
+import {AUDIO_SETTINGS_ROUTE} from '../model/audioSettings';
 import {BotBackdropTint} from '../chat/BotBackdropLayer';
 import {ReplyMenu, type ReplyMenuTarget} from './ReplyMenu';
 import {cardPanelActions, pinCardToPanels} from '../hooks/useGenUi';
@@ -541,16 +542,21 @@ interface WindowState {
 }
 
 export function AgentChatScreen(props: AgentChatScreenProps) {
-  const router = useRouter();
-  const isFocused = useIsFocused();
+  // The window this chat lives in: the conversation Activity's router stack, or Taku Home's -1 page (src/chat/chatHost.ts).
+  const host = useChatHost();
+  const {focused: isFocused, ownsWindow} = host;
   const locales = useLocales(), language = languageFromLocales(locales), t = textFor(language), ct = chatText(language), insets = useSafeAreaInsets();
   const dimensions = useWindowDimensions();
   const [measuredHostHeight, setMeasuredHostHeight] = useState<number | null>(null);
-  const nativeIme = Platform.OS === 'android' && Number(Platform.Version) >= 30;
+  // On the -1 page the embedding window pads the React root above the keyboard itself: the chat
+  // just lays out in the smaller root, with no IME geometry or keyboard avoidance of its own.
+  const hostIme = host.ime === 'host';
+  const nativeIme = !hostIme && Platform.OS === 'android' && Number(Platform.Version) >= 30;
   const [imeGeometry, setImeGeometry] = useState<ImeGeometry | null>(null);
   const [legacyKeyboardVisible, setKeyboardVisible] = useState(() => Keyboard.isVisible());
-  const keyboardVisible = nativeIme ? imeGeometry?.visible === true : legacyKeyboardVisible;
+  const keyboardVisible = nativeIme ? imeGeometry?.visible === true : !hostIme && legacyKeyboardVisible;
   useEffect(() => {
+    if (hostIme) return;
     if (nativeIme) {
       const subscription = onImeInsets(setImeGeometry);
       return () => subscription.remove();
@@ -561,7 +567,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       if (state === 'active') setKeyboardVisible(Keyboard.isVisible());
     });
     return () => {show.remove(); hide.remove(); lifecycle.remove();};
-  }, [nativeIme]);
+  }, [nativeIme, hostIme]);
   // An outside open (island card, Feed, Panel) shows that conversation, and dismisses any open navigation overlay.
   const externalOpens = props.externalOpens ?? 0;
   const [openedLayer, setLayer] = useState<Layer | null>(() => props.initialSidebar ? {kind: 'sidebar', opens: externalOpens} : null);
@@ -570,7 +576,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const [drawer] = useState(() => new Animated.Value(props.initialSidebar ? 1 : 0));
   // An outside open dismisses the sidebar at once; the conversation is back in place.
   useEffect(() => { if (!layer) drawer.setValue(0); }, [layer, drawer]);
-  useChatBackdrop();
+  useChatBackdrop(ownsWindow);
   // Taku Home lists panels; opening one hands off to the desktop.
   const [composerHeight, setComposerHeight] = useState(40);
   const [mirrorTarget, setMirrorTarget] = useState<MirrorTarget | null>(null);
@@ -713,11 +719,11 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     return () => { current = false; };
   }, [visible, mainTurnRunning, isMainChat, onOpenHistory, finishedTasks]);
   // Requests the cards cannot answer in place are handled on the pending-requests page.
-  const openRequests = (requestKey?: string) => router.push({pathname: '/assistant-management',
+  const openRequests = (requestKey?: string) => host.navigate({pathname: '/assistant-management',
     params: {section: 'requests', ...(sessionId ? {threadId: sessionId} : {}), ...(requestKey ? {requestKey} : {})}});
   const live = useLiveTalk(props.draftSessionId, props.loading, props.onSelectThread, {requestCamera: requestCameraPermission});
   const pendingSubmission = props.pendingSubmission?.threadId === props.draftSessionId ? props.pendingSubmission : null;
-  const viewKey = `${props.conversationKey ?? sessionId}/chat`;
+  const viewKey = `${props.conversationKey ?? sessionId}/${host.viewScope}`;
   // Entering Panel editing follows the latest turn, so Taku's question and its suggestions show above
   // the composer even in a conversation whose reading position was restored (issue #52 item 5).
   const panelLaunch = props.panelTarget?.launchId ?? '';
@@ -1152,7 +1158,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   }, onVoiceFailure);
   const dictating = dictation.phase !== 'idle';
   const {cancel: cancelDictation} = dictation;
-  useVoiceChatFocus(props.draftSessionId, !layer, setVoiceOwner, cancelDictation);
+  useVoiceChatFocus(props.draftSessionId, !layer && isFocused, setVoiceOwner, cancelDictation);
   const speech = useReplySpeechState();
   const speaking = speech?.threadId === props.draftSessionId && speech.phase !== 'failed' ? speech : null;
   useEffect(() => {
@@ -1172,29 +1178,30 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     : voice?.muted ? 'liveMicPaused' : voice?.playback.state === 'speaking' ? 'liveSpeaking'
     : voice?.capturing ? 'listening' : 'liveReady';
   const liveDisconnected = voice?.lifecycle === 'disconnected' || voice?.lifecycle === 'failed';
-  const openAudioSettings = () => { void openVoiceSettings().catch(() => onVoiceFailure('unavailable')); };
+  const openAudioSettings = () => host.navigate(AUDIO_SETTINGS_ROUTE);
   const beginLiveTalk = () => { void live.start().catch(error => onVoiceFailure(failureOf(error?.code))); };
   // The call button opens a video call: the back camera first, flip / screen / voice only in the sheet.
   const beginLiveCall = () => { void live.start(DEFAULT_CALL_VISION).catch(error => onVoiceFailure(failureOf(error?.code))); };
   // Live Talk learns of a missing key only after it tried to connect: prompt once per failed attempt.
   const falPrompted = useRef<string | null>(null);
   const falAttempt = liveFalKeyMissing && voice ? `${voice.sessionId}:${voice.generation}` : null;
+  // Live Talk is one call per app: only the chat that owns the window prompts, never a second copy on the -1 page.
   useEffect(() => {
-    if (!falAttempt || falPrompted.current === falAttempt) return;
+    if (!ownsWindow || !falAttempt || falPrompted.current === falAttempt) return;
     falPrompted.current = falAttempt;
     promptFalKey(chatText(language), 'liveFalKeyMissing');
-  }, [falAttempt, language]);
+  }, [ownsWindow, falAttempt, language]);
   const geminiPrompted = useRef<string | null>(null);
   const geminiAttempt = liveGeminiKeyMissing && voice ? `${voice.sessionId}:${voice.generation}` : null;
   useEffect(() => {
-    if (!geminiAttempt || geminiPrompted.current === geminiAttempt) return;
+    if (!ownsWindow || !geminiAttempt || geminiPrompted.current === geminiAttempt) return;
     geminiPrompted.current = geminiAttempt;
     promptGeminiLiveKey(chatText(language), () => {
       void openVoiceSettings().catch(() => {
         if (Platform.OS === 'android') ToastAndroid.show(chatText(language)('voiceUnavailable'), ToastAndroid.SHORT);
       });
     });
-  }, [geminiAttempt, language]);
+  }, [ownsWindow, geminiAttempt, language]);
   const caret = insertedCaret?.threadId === props.draftSessionId && insertedCaret.text === props.draft ? insertedCaret.caret : null;
   // Figma 1-2: an `@` at a word start in the focused composer opens the plugin suggestions.
   const caretNow = caretAt?.threadId === props.draftSessionId ? Math.min(caretAt.caret, props.draft.length) : props.draft.length;
@@ -1218,6 +1225,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   };
   const chooseAttachment = (choice: AttachChoice) => {
     setAttachMenu(null);
+    // The pickers answer to the conversation Activity only (TakuAgentModule.pickComposerAttachment).
+    if (choice !== 'plugins' && !host.activityFeatures) { host.openConversation(); return; }
     if (choice !== 'plugins') { props.onPickAttachment(choice); return; }
     // Plugins types the `@` itself, so the suggestions open where the user was writing.
     const next = insertMentionTrigger(props.draft, caretNow);
@@ -1311,7 +1320,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       const last = props.plugins.at(-1);
       if (event.nativeEvent.key === 'Backspace' && last && range?.start === 0 && range.end === 0) props.onRemovePlugin(last.id);
     }}
-    editable={!props.loading && !props.busy && draftReady} onFocus={() => { setInputFocused(true); void showKeyboard().catch(() => {}); }}
+    editable={!props.loading && !props.busy && draftReady} onFocus={() => { setInputFocused(true); if (!hostIme) void showKeyboard().catch(() => {}); }}
     onBlur={() => setInputFocused(false)}
     onContentSizeChange={event => {
       const height = Math.max(40, Math.min(144, Math.ceil(event.nativeEvent.contentSize.height)));
@@ -1332,8 +1341,9 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       onPress={stopReading} style={({pressed}) => [styles.composerAction, styles.stop, pressed && styles.stopPressed]}><View style={styles.stopGlyph}/></Pressable>}
     <Pressable testID="voice-input" accessibilityRole="button" accessibilityLabel={ct('voice')} accessibilityHint={ct('voiceSettingsHint')}
       accessibilityState={{disabled: sendHeld || props.draftRevision === null || !voiceEnabled}} disabled={sendHeld || props.draftRevision === null || !voiceEnabled}
-      onLongPress={() => { void openVoiceSettings().catch(() => onVoiceFailure('unavailable')); }}
-      onPress={dictation.start} style={({pressed}) => [styles.composerAction, pressed && styles.pressed]}><ChromeIcon name="mic" size={18}/></Pressable>
+      onLongPress={openAudioSettings}
+      // Dictation needs the conversation Activity's voice focus; elsewhere the mic opens the conversation.
+      onPress={host.activityFeatures ? dictation.start : host.openConversation} style={({pressed}) => [styles.composerAction, pressed && styles.pressed]}><ChromeIcon name="mic" size={18}/></Pressable>
     {hasDraft && <Pressable testID="send-message" accessibilityRole="button" accessibilityLabel={t('send')} accessibilityState={{busy: props.busy}}
       onPress={() => { if (!sendHeld) sendAndFollow(); }} style={({pressed}) => [styles.composerAction, styles.send, pressed && {opacity: 0.8}]}>
       {/* Figma 1-3 send (node 1:3663): #1B1B1B arrow on Main/Brand (issue #32 C3). */}
@@ -1342,6 +1352,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     {!hasDraft && <Pressable testID="live-talk-start" accessibilityRole="button" accessibilityLabel={ct('liveTalk')}
       disabled={!voiceEnabled} onPress={() => {
         Keyboard.dismiss();
+        if (!host.activityFeatures) { host.openConversation(); return; }
         beginLiveCall();
       }} style={styles.composerAction}><PhoneHandsetIcon size={18}/></Pressable>}
   </>;
@@ -1393,7 +1404,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   return <DocumentPreviewProvider language={language} defaultNodeId={activeProject?.defaultNodeId} defaultCwd={activeProject?.defaultCwd} defaultPaths={activeProject?.paths} controllerRef={documentPreviewRef}>
     <KeyboardAvoidingView style={styles.flex} behavior="padding" enabled={!nativeIme && keyboardVisible}
     onLayout={event => {if (nativeIme) setMeasuredHostHeight(event.nativeEvent.layout.height);}}>
-    <StatusBar style={getChatAppearance() === 'dark' ? 'light' : 'dark'}/>
+    {ownsWindow && <StatusBar style={getChatAppearance() === 'dark' ? 'light' : 'dark'}/>}
     <View style={[styles.host, nativeIme && {paddingBottom: space.bottom}]}
       onLayout={event => {if (!nativeIme) setMeasuredHostHeight(event.nativeEvent.layout.height);}}>
     <View style={StyleSheet.absoluteFill} pointerEvents={layer ? 'none' : 'box-none'} importantForAccessibility={layer ? 'no-hide-descendants' : 'auto'}>
@@ -1523,7 +1534,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
           onLater={() => { const folded = proactive.snooze(view.taskId); if (folded) setProposalClock(Date.now()); return folded; }}
           onShow={() => proactive.show(view.taskId)} onClear={() => proactive.dismiss(view.taskId)}
           onView={own || !thread ? undefined : () => selectTaskThread(view.threadId)}
-          onManage={() => router.push('/proactive-events')}/>;
+          onManage={() => host.navigate('/proactive-events')}/>;
       })}
       {props.session?.questions.map(question => <PendingCard key={question.key} question={question} language={language} busy={props.busy} onAnswer={props.onAnswer} onOpenRequest={() => openRequests(question.key)}/>)}
       {!!props.session?.nativeOnlyRequests && <View style={styles.question}><Label role="label">{t('needsYou')}</Label><Pressable accessibilityRole="button" onPress={() => openRequests()} style={styles.answerButton}><Label role="meta">{language === 'zh' ? '查看待处理请求' : 'Review pending requests'}</Label></Pressable></View>}
@@ -1676,9 +1687,9 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       bottomInset={keyboardVisible ? space.bottom : insets.bottom} personalAgent={isMainChat}
       loadArtifacts={isMainChat ? loadMainArtifacts : undefined}
       onOpenArtifact={isMainChat ? openInfoArtifact : undefined}
-      onOpenAiSettings={isMainChat ? () => { closeAllTasks(); router.push('/system-ai'); } : undefined}
+      onOpenAiSettings={isMainChat ? () => { closeAllTasks(); host.navigate('/system-ai'); } : undefined}
       onOpenVoiceSettings={isMainChat ? () => { closeAllTasks(); openAudioSettings(); } : undefined}
-      onOpenConnect={isMainChat ? () => { closeAllTasks(); router.push('/connect'); } : undefined}
+      onOpenConnect={isMainChat ? () => { closeAllTasks(); host.navigate('/connect'); } : undefined}
       onClose={closeAllTasks}
       onOpen={task => { Keyboard.dismiss(); setOpenRun({task, threadId: props.draftSessionId}); }}/>}
     {outboundSheetOpen && outboundSheet && <OutboundDispatchesSheet dispatches={outboundSheet.dispatches} language={language}
@@ -1717,11 +1728,11 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
           // The list moves at once; a refusal puts the row back where it was (the store rolls back).
           togglePinProject: project => { void projectsStore().setPinned(project.id, !project.pinned).catch(() => {}); },
           archiveProject: project => { void projectsStore().archive(project.id).catch(() => {}); },
-          openSettings: () => { setLayer(null); router.push('/system-ai'); },
-          openPanels: () => { setLayer(null); router.push('/panels'); },
-          openPlugins: () => { setLayer(null); router.push('/plugin-market'); },
-          openScreens: () => { setLayer(null); router.push('/workspaces'); },
-          openConnect: () => { setLayer(null); router.push('/connect'); },
+          openSettings: () => { setLayer(null); host.navigate('/system-ai'); },
+          openPanels: () => { setLayer(null); host.navigate('/panels'); },
+          openPlugins: () => { setLayer(null); host.navigate('/plugin-market'); },
+          openScreens: () => { setLayer(null); host.navigate('/workspaces'); },
+          openConnect: () => { setLayer(null); host.navigate('/connect'); },
           close: closeSidebar,
         }}/>
     </Animated.View>}
