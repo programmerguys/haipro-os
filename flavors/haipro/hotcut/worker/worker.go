@@ -3,8 +3,9 @@
 //
 // Life of a worker process started by haipro-supervisor:
 //
-//  1. Dial the mux control socket, receive [req ring, resp ring, wake socket]
-//     through SCM_RIGHTS and map the rings.
+//  1. Dial the mux control socket, receive [req ring, resp ring] through
+//     SCM_RIGHTS and map the rings; the control connection then carries the
+//     1-byte wake-ups.
 //  2. Prewarm: open every store read-only (SQLite with mode=ro, query_only),
 //     fault hot files into the page cache with madvise(MADV_WILLNEED). The
 //     WriteGate refuses every write transaction: a standby must never take a
@@ -188,38 +189,49 @@ func Start(ctx context.Context, opts Options) (*Worker, error) {
 		return nil, err
 	}
 	var welcome wire.Welcome
-	files, err := ctl.ReadWithFiles(&welcome, 3)
+	files, err := ctl.ReadWithFiles(&welcome, 2)
 	if err != nil {
+		_ = ctl.Conn.Close()
+		return nil, err
+	}
+	// Until the Duplex owns them, every descriptor that has not been handed
+	// to a ring or the wake conn is closed on the way out (no fd/mmap leak on
+	// a half-failed start).
+	var req, resp *ring.Ring
+	fail := func(err error, unowned ...*os.File) (*Worker, error) {
+		for _, f := range unowned {
+			_ = f.Close()
+		}
+		if req != nil {
+			_ = req.Close()
+		}
+		if resp != nil {
+			_ = resp.Close()
+		}
 		_ = ctl.Conn.Close()
 		return nil, err
 	}
 	if !welcome.OK {
-		_ = ctl.Conn.Close()
-		return nil, errors.New(welcome.Code)
+		return fail(errors.New(welcome.Code), files...)
 	}
-	req, err := ring.Open(files[0])
-	if err != nil {
-		_ = ctl.Conn.Close()
-		return nil, err
+	if req, err = ring.Open(files[0]); err != nil {
+		req = nil
+		return fail(err, files...)
 	}
-	resp, err := ring.Open(files[1])
-	if err != nil {
-		_ = req.Close()
-		_ = ctl.Conn.Close()
-		return nil, err
+	if resp, err = ring.Open(files[1]); err != nil {
+		resp = nil
+		return fail(err, files[1])
 	}
-	wake, err := wire.FileUnixConn(files[2])
+	wake, err := ctl.Raw() // the control connection is the wake channel from here on
 	if err != nil {
-		_ = req.Close()
-		_ = resp.Close()
-		_ = ctl.Conn.Close()
-		return nil, err
+		return fail(err)
 	}
 	w := &Worker{opts: opts, Gate: NewWriteGate(), dx: wire.NewDuplex(resp, req, wake), ctl: ctl,
 		sem: make(chan struct{}, opts.Concurrency), done: map[uint64]bool{}}
 	if opts.Prewarm != nil {
 		if err := opts.Prewarm(w.Gate); err != nil {
 			w.Close()
+			w.dx.Release()
 			return nil, err
 		}
 	}
@@ -289,7 +301,12 @@ func (w *Worker) Serve() error {
 	for {
 		f, err := w.dx.Recv()
 		if err != nil {
+			// The mux is gone: finish what runs, never keep writes open
+			// without it, and unmap the rings once nothing can touch them.
 			w.inflight.Wait()
+			w.Gate.close()
+			w.Close()
+			w.dx.Release()
 			return err
 		}
 		switch f.Type {
@@ -318,13 +335,29 @@ func (w *Worker) Serve() error {
 					continue // no TActive: the mux times out and keeps the old worker
 				}
 			}
+			// An activation that took longer than the mux's barrier timeout was
+			// abandoned: the mux closed this channel to fence us off. Opening the
+			// gate now would make a second writer next to the one it fell back to.
+			if w.dx.PeerClosed() {
+				continue
+			}
 			w.Gate.openWith(token)
 			_ = w.dx.Send(wire.Frame{Type: wire.TActive, Payload: []byte(token)})
 		case wire.TQuiesce:
 			w.inflight.Wait()
+			token := w.Gate.Token()
 			w.Gate.close()
 			if w.opts.OnQuiesce != nil {
-				_ = w.opts.OnQuiesce()
+				if err := w.opts.OnQuiesce(); err != nil {
+					// Our state is not safely handed over (e.g. the commit failed): do
+					// not claim TQuiesced. The mux times out, aborts the cutover and keeps
+					// us as the single writer, so reopen the gate we just closed.
+					if token != "" {
+						w.Gate.openWith(token)
+					}
+					w.finish(0, true)
+					continue
+				}
 			}
 			w.finish(0, true)
 			_ = w.dx.Send(wire.Frame{Type: wire.TQuiesced})

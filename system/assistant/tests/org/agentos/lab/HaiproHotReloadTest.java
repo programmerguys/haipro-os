@@ -5,8 +5,12 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.FileTime;
+import java.util.Random;
+import java.util.regex.Pattern;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -65,6 +69,10 @@ public final class HaiproHotReloadTest {
         concurrentReadersNeverSeeTornRules();
         watcherLatency();
         invokeBus();
+        hostileFilesKeepTheSnapshot();
+        replacedDirectoryIsWatchedAgain();
+        globsMatchInLinearTime();
+        invokePayloadsAreCopies();
         rollbackIndex();
         controlWiring();
         System.out.println("HaiproHotReloadTest passed " + checks + " checks");
@@ -268,6 +276,176 @@ public final class HaiproHotReloadTest {
         check(r.getLong("bundleRevision") == 1 && r.getJSONObject("result").getString("action").equals("ambient/recent"), "Old call stays on its snapshot: " + r);
         r = bus.invoke(new JSONObject().put("capability", "chat.recent"), legacy);
         check(r.getLong("bundleRevision") == 2 && r.getString("resolved").equals("workitems.list"), "Next call sees the new snapshot: " + r);
+    }
+
+    /**
+     * Red team P0-4: a symlink (to another file, or to /dev/zero), a FIFO or an oversized file in the bundle directory
+     * is refused without following it, blocking on it or reading it whole, and the published snapshot stays.
+     */
+    static void hostileFilesKeepTheSnapshot() throws Exception {
+        File dir = tempDir("hostile");
+        RuleBundleRegistry reg = new RuleBundleRegistry(dir, clock::get);
+        put(dir, "greeting", bundle("greeting", "prompt", 1, new JSONObject().put("text", "hello")));
+        check(reg.reload().getBoolean("changed"), "Baseline load");
+        RuleBundleRegistry.Snapshot good = reg.current();
+        File outside = new File(tempDir("outside"), "evil.json");
+        Files.write(outside.toPath(), bundle("evil", "prompt", 1, new JSONObject().put("text", "pwned")).getBytes(StandardCharsets.UTF_8));
+        String[][] hostile = {
+                {"evil", "symlink to a valid bundle outside the directory", "BUNDLE_NOT_REGULAR"},
+                {"zero", "symlink to /dev/zero", "BUNDLE_NOT_REGULAR"},
+                {"pipe", "FIFO", "BUNDLE_NOT_REGULAR"},
+                {"huge", "file one byte over the limit", "BUNDLE_TOO_LARGE"},
+        };
+        for (String[] h : hostile) {
+            File f = new File(dir, h[0] + ".json");
+            switch (h[0]) {
+                case "evil": Files.createSymbolicLink(f.toPath(), outside.toPath()); break;
+                case "zero": Files.createSymbolicLink(f.toPath(), new File("/dev/zero").toPath()); break;
+                case "pipe": {
+                    Process mk = new ProcessBuilder("mkfifo", f.getPath()).inheritIO().start();
+                    check(mk.waitFor() == 0, "mkfifo");
+                    break;
+                }
+                default: {
+                    byte[] big = new byte[(int) RuleBundleRegistry.MAX_FILE_BYTES + 1];
+                    Arrays.fill(big, (byte) ' ');
+                    Files.write(f.toPath(), big);
+                }
+            }
+            long t0 = System.nanoTime();
+            JSONObject r = reg.reload();
+            long ms = (System.nanoTime() - t0) / 1_000_000;
+            check(r.has("error") && r.getJSONObject("error").getString("code").equals(h[2]) && r.getJSONObject("error").getString("file").equals(h[0] + ".json"),
+                    h[1] + " must be refused with " + h[2] + ": " + r);
+            check(reg.current() == good && reg.current().prompts.get("greeting").equals("hello") && !reg.current().prompts.containsKey("evil"),
+                    h[1] + ": the old snapshot must stay published");
+            check(ms < 2000, h[1] + ": refused without blocking (" + ms + " ms)");
+            check(f.delete(), "cleanup " + h[0]);
+        }
+        // The bounded reader itself never returns more than the limit, even for a file that claims to be small.
+        rejectsBundle("BUNDLE_NOT_REGULAR", () -> RuleBundleRegistry.readBounded(new File("/dev/zero").toPath(), "zero"));
+        check(reg.reload().getBoolean("changed") == false && !reg.reload().has("error"), "Clean again after the hostile files are gone");
+    }
+
+    interface BundleAction { void run() throws Exception; }
+    static void rejectsBundle(String code, BundleAction action) throws Exception {
+        try { action.run(); }
+        catch (RuleBundleRegistry.BundleException expected) { check(expected.code.equals(code), "Expected " + code + " got " + expected.code); return; }
+        throw new AssertionError("Expected " + code);
+    }
+
+    /**
+     * Red team P1-4: the bundle directory is replaced by renaming a new one over it. The old watch is dead (its key
+     * resets to invalid); the registry re-registers on the new directory, and the file-key fingerprint notices the
+     * replacement even when names, sizes and modification times are identical.
+     */
+    static void replacedDirectoryIsWatchedAgain() throws Exception {
+        File parent = tempDir("swap");
+        File dir = new File(parent, "bundles");
+        check(dir.mkdir(), "mkdir");
+        RuleBundleRegistry reg = new RuleBundleRegistry(dir, clock::get);
+        FileTime stamp = FileTime.fromMillis(1_700_000_000_000L);
+        put(dir, "p", bundle("p", "prompt", 1, new JSONObject().put("text", "AAAA")));
+        Files.setLastModifiedTime(new File(dir, "p.json").toPath(), stamp);
+        reg.reload();
+        reg.startWatching();
+        Thread.sleep(150);
+        for (String text : new String[] {"BBBB", "CCCC"}) {
+            File next = new File(parent, "bundles.next");
+            check(next.mkdir(), "mkdir next");
+            put(next, "p", bundle("p", "prompt", 1, new JSONObject().put("text", text))); // same name, size, version
+            Files.setLastModifiedTime(new File(next, "p.json").toPath(), stamp);         // and the same mtime
+            File old = new File(parent, "bundles.old-" + text);
+            Files.move(dir.toPath(), old.toPath(), StandardCopyOption.ATOMIC_MOVE);
+            Files.move(next.toPath(), dir.toPath(), StandardCopyOption.ATOMIC_MOVE);
+            long t0 = System.nanoTime();
+            while (!text.equals(reg.current().prompts.get("p"))) {
+                if (System.nanoTime() - t0 > 5_000_000_000L) throw new AssertionError("Replaced directory never reloaded (" + text + ")");
+                Thread.sleep(5);
+            }
+            check(true, "Replaced directory reloaded: " + text);
+            // Still watched afterwards: a plain save in the new directory is picked up too.
+            put(dir, "q", bundle("q", "prompt", 1, new JSONObject().put("text", "after-" + text)));
+            t0 = System.nanoTime();
+            while (!("after-" + text).equals(reg.current().prompts.get("q"))) {
+                if (System.nanoTime() - t0 > 5_000_000_000L) throw new AssertionError("Save after the swap never reloaded (" + text + ")");
+                Thread.sleep(5);
+            }
+            check(new File(dir, "q.json").delete(), "cleanup q");
+            Thread.sleep(150);
+        }
+        reg.stopWatching();
+    }
+
+    /** Red team P1-4: deny globs are matched without regex backtracking, with the old semantics. */
+    static void globsMatchInLinearTime() throws Exception {
+        String[][] table = {
+                {"ota.*", "ota.apply", "true"}, {"ota.*", "otb.apply", "false"}, {"*", "ambient.recent", "true"},
+                {"*.recent", "ambient.recent", "true"}, {"a*c", "abc", "true"}, {"a*c", "abd", "false"},
+                {"a**b", "ab", "true"}, {"ambient.recent", "ambient.recent", "true"}, {"ambient.recent", "ambient.recents", "false"},
+                {"*a", "", "false"}, {"*", "", "true"}, {"a*b*c", "aXbc", "false"}, {"a*b*c", "axxbyyc", "true"},
+        };
+        for (String[] row : table) {
+            check(RuleBundleRegistry.globMatches(row[0], row[1]) == Boolean.parseBoolean(row[2]), "glob " + row[0] + " vs " + row[1]);
+        }
+        // Same answers as the old regex translation on random globs and capabilities.
+        Random rnd = new Random(42);
+        String alphabet = "ab.-_*";
+        for (int i = 0; i < 20000; i++) {
+            StringBuilder g = new StringBuilder(), t = new StringBuilder();
+            for (int k = 1 + rnd.nextInt(8); k > 0; k--) g.append(alphabet.charAt(rnd.nextInt(alphabet.length())));
+            for (int k = rnd.nextInt(12); k > 0; k--) t.append(alphabet.charAt(rnd.nextInt(alphabet.length() - 1)));
+            check(RuleBundleRegistry.globMatches(g.toString(), t.toString()) == oldRegex(g.toString()).matcher(t).matches(),
+                    "glob equivalence " + g + " vs " + t);
+        }
+        // The ReDoS shape: many stars and a tail that never matches, against the longest possible capability.
+        String evil = "a*".repeat(79) + "z";
+        String text = "a".repeat(32) + ".a" + "a".repeat(47) + ".a" + "a".repeat(47) + ".a" + "a".repeat(47) + ".a" + "a".repeat(47);
+        check(RuleBundleRegistry.GLOB.matcher(evil).matches(), "the evil glob passes validation");
+        long t0 = System.nanoTime();
+        for (int i = 0; i < 100; i++) check(!RuleBundleRegistry.globMatches(evil, text), "no match");
+        double ms = (System.nanoTime() - t0) / 1e6 / 100;
+        System.out.printf("Deny glob worst case (79 stars, %d-char capability): %.3f ms per match%n", text.length(), ms);
+        check(ms < 5, "Glob matching must stay in the millisecond range, was " + ms + " ms");
+        // The policy uses it: a deny with that glob loads and evaluates promptly.
+        File dir = tempDir("redos");
+        RuleBundleRegistry reg = new RuleBundleRegistry(dir, clock::get);
+        put(dir, "guard", bundle("guard", "policy", 1, new JSONObject().put("deny", new JSONArray().put(evil).put("ota.*"))));
+        check(reg.reload().getBoolean("changed"), "Evil glob policy loads");
+        t0 = System.nanoTime();
+        check(!reg.current().denied(text) && reg.current().denied("ota.apply"), "Policy evaluation");
+        check((System.nanoTime() - t0) / 1e6 < 50, "Policy evaluation stays fast");
+    }
+
+    /** The regex translation the registry used before (the semantics reference). */
+    static Pattern oldRegex(String glob) {
+        StringBuilder re = new StringBuilder();
+        for (char c : glob.toCharArray()) {
+            if (c == '*') re.append("[a-z0-9_.-]*");
+            else if (c == '.') re.append("\\.");
+            else re.append(Pattern.quote(String.valueOf(c)));
+        }
+        return Pattern.compile(re.toString());
+    }
+
+    /** Red team P2: handlers get a private copy of the payload; trigger lists never expose snapshot objects. */
+    static void invokePayloadsAreCopies() throws Exception {
+        File dir = tempDir("copies");
+        RuleBundleRegistry reg = new RuleBundleRegistry(dir, clock::get);
+        put(dir, "hooks", bundle("hooks", "trigger", 1, new JSONObject().put("triggers", new JSONArray()
+                .put(new JSONObject().put("id", "t1").put("source", "ambient").put("invoke", new JSONObject().put("capability", "ambient.recent"))))));
+        reg.reload();
+        InvokeBus bus = new InvokeBus(() -> reg, java.util.Set.of("ambient/recent"));
+        bus.register("test.mutate", payload -> { payload.put("injected", true); return new JSONObject(); });
+        JSONObject callerPayload = new JSONObject().put("limit", 1);
+        bus.invoke(new JSONObject().put("capability", "test.mutate").put("payload", callerPayload), (a, p) -> new JSONObject());
+        check(!callerPayload.has("injected"), "A handler must not mutate the caller's payload");
+        bus.invoke(new JSONObject().put("capability", "ambient.recent").put("payload", callerPayload), (a, p) -> { p.put("legacy", 1); return new JSONObject(); });
+        check(!callerPayload.has("legacy"), "A legacy action must not mutate the caller's payload");
+        JSONObject listed = bus.invoke(new JSONObject().put("capability", "bundles.triggers"), (a, p) -> new JSONObject())
+                .getJSONObject("result").getJSONArray("triggers").getJSONObject(0);
+        listed.put("source", "tampered");
+        check(reg.current().triggers.get(0).getString("source").equals("ambient"), "Listed triggers are copies, the snapshot is untouched");
     }
 
     static void rollbackIndex() throws Exception {

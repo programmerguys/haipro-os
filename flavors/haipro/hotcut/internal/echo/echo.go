@@ -25,7 +25,10 @@ type Reply struct {
 
 // Faults inject failures (HOTCUT_FAULT, comma separated):
 // exit-before-ready, fail-prewarm, refuse-activate, no-probe, exit-after-activate,
-// slow-quiesce (3 s), crash-on-data. One option is not a failure: fsync-quiesce
+// slow-quiesce (3 s), crash-on-data, slow-activate (activation takes 600 ms),
+// refuse-reactivate (accepts only its first activation), fail-quiesce (the
+// quiesce commit fails), hang-on-data (the first message never returns, so the
+// worker stops consuming its ring). One option is not a failure: fsync-quiesce
 // makes the quiesce commit 64 KiB with fsync, like a real store releasing its writes.
 type Faults map[string]bool
 
@@ -62,9 +65,14 @@ func Options(slot string, faults Faults) worker.Options {
 		}
 		return nil
 	}
+	activations := 0
 	opts.OnActivate = func() error {
-		if faults["refuse-activate"] {
+		activations++
+		if faults["refuse-activate"] || faults["refuse-reactivate"] && activations > 1 {
 			return errors.New("refused")
+		}
+		if faults["slow-activate"] {
+			time.Sleep(600 * time.Millisecond)
 		}
 		if faults["exit-after-activate"] {
 			go func() { time.Sleep(50 * time.Millisecond); os.Exit(4) }()
@@ -74,6 +82,9 @@ func Options(slot string, faults Faults) worker.Options {
 	opts.OnQuiesce = func() error {
 		if faults["slow-quiesce"] {
 			time.Sleep(3 * time.Second)
+		}
+		if faults["fail-quiesce"] {
+			return errors.New("commit failed")
 		}
 		if faults["fsync-quiesce"] {
 			return commit()
@@ -96,6 +107,9 @@ func Attach(opts worker.Options, slot string, faults Faults, send func(conn uint
 	opts.OnData = func(c *worker.Call) {
 		if faults["crash-on-data"] {
 			os.Exit(5)
+		}
+		if faults["hang-on-data"] {
+			time.Sleep(time.Minute) // stops consuming: the request ring fills up behind us
 		}
 		// Every message is a tiny write transaction: it must be admitted.
 		end, err := gate().Begin()

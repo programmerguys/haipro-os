@@ -42,9 +42,25 @@ type rig struct {
 	workers map[string]*worker.Worker
 }
 
+// testLogf forwards to t.Logf until the test's cleanup starts: mux goroutines
+// keep logging worker deaths while the rig is torn down, and t.Logf after the
+// test completed panics.
+func testLogf(t *testing.T) func(string, ...any) {
+	var mu sync.Mutex
+	done := false
+	t.Cleanup(func() { mu.Lock(); done = true; mu.Unlock() })
+	return func(format string, args ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !done {
+			t.Logf(format, args...)
+		}
+	}
+}
+
 func newRig(t *testing.T, cfg mux.Config) *rig {
 	t.Helper()
-	cfg.Logf = t.Logf
+	cfg.Logf = testLogf(t)
 	m := mux.New(cfg)
 	ctl := filepath.Join(shortDir(t), "c.sock")
 	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: ctl, Net: "unix"})
@@ -434,5 +450,231 @@ func TestSlowClientFloodedAtOpenIsDroppedWithoutRace(t *testing.T) {
 	}
 	if n := r.m.Snapshot().Conns; n != 0 {
 		t.Fatalf("flooded clients that do not read must be dropped, %d left", n)
+	}
+}
+
+// replies reads a WebSocket in the background (a Read with an expiring
+// context would close the connection itself).
+func replies(t *testing.T, c *websocket.Conn) <-chan echo.Reply {
+	t.Helper()
+	out := make(chan echo.Reply, 1024)
+	go func() {
+		for {
+			_, data, err := c.Read(context.Background())
+			if err != nil {
+				close(out)
+				return
+			}
+			var rep echo.Reply
+			_ = json.Unmarshal(data, &rep)
+			out <- rep
+		}
+	}()
+	return out
+}
+
+// within runs f and fails the test if it does not return in d (a deadlock).
+func within(t *testing.T, d time.Duration, what string, f func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { defer close(done); f() }()
+	select {
+	case <-done:
+	case <-time.After(d):
+		t.Fatalf("%s did not return within %s (deadlock)", what, d)
+	}
+}
+
+// Red team P0-2: the old worker stops consuming, its request ring fills and a
+// client dispatch blocks on it. The cutover used to wait for that dispatch
+// forever (and a TQuiesce push into the full ring would spin forever, holding
+// the cutover lock). It must give up within the barrier timeout, keep the old
+// worker as the only writer, and never wedge the mux lock.
+func TestCutoverFromStalledWorkerTimesOutInsteadOfDeadlocking(t *testing.T) {
+	r := newRig(t, mux.Config{RingBytes: 4096, BarrierTimeout: 200 * time.Millisecond})
+	r.start("a", "hang-on-data")
+	r.start("b", "")
+	r.cutover("a")
+	c := r.dialWS()
+	payload := strings.Repeat("x", 1000)
+	go func() {
+		for i := 0; i < 32; i++ {
+			if c.Write(context.Background(), websocket.MessageText, []byte(payload)) != nil {
+				return
+			}
+		}
+	}()
+	time.Sleep(150 * time.Millisecond) // a hangs on the first message; four more fill its ring; the next blocks
+	var res mux.CutoverResult
+	var err error
+	started := time.Now()
+	within(t, 3*time.Second, "Cutover", func() { res, err = r.m.Cutover("b", 0) })
+	if err == nil || res.Code != "MUX_BARRIER_TIMEOUT" {
+		t.Fatalf("want MUX_BARRIER_TIMEOUT, got %v %+v", err, res)
+	}
+	if took := time.Since(started); took > time.Second {
+		t.Fatalf("cutover took %s, want about the 200 ms barrier timeout", took)
+	}
+	var s mux.Status
+	within(t, 500*time.Millisecond, "Snapshot", func() { s = r.m.Snapshot() })
+	if s.Active != "a" {
+		t.Fatalf("the stalled worker must stay the single writer: %+v", s)
+	}
+	if r.workers["b"].Gate.Active() {
+		t.Fatal("b must not have been activated")
+	}
+}
+
+// Red team P0-2: flushing the queue into a newly active worker that stops
+// consuming used to push under the mux lock and block forever on its full
+// ring, freezing every dispatch, status call and death handler. Now the flush
+// gives up after the barrier timeout, the frames stay queued, and the mux
+// keeps answering.
+func TestFlushIntoStalledWorkerNeverHoldsTheMuxLock(t *testing.T) {
+	r := newRig(t, mux.Config{RingBytes: 4096, BarrierTimeout: 200 * time.Millisecond})
+	r.start("b", "hang-on-data")
+	c := r.dialWS()
+	payload := strings.Repeat("y", 1000)
+	for i := 0; i < 20; i++ {
+		if err := c.Write(context.Background(), websocket.MessageText, []byte(payload)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for r.m.Snapshot().Pending < 21 { // TOpen + 20 messages, no worker active yet
+		if time.Now().After(deadline) {
+			t.Fatalf("frames not queued: %+v", r.m.Snapshot())
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	var res mux.CutoverResult
+	var err error
+	cutDone := make(chan struct{})
+	go func() { defer close(cutDone); res, err = r.m.Cutover("b", 0) }()
+	// While the flush is stuck on b's full ring, the mux lock must stay free.
+	for i := 0; i < 5; i++ {
+		within(t, 200*time.Millisecond, "Snapshot during a stalled flush", func() { _ = r.m.Snapshot() })
+		time.Sleep(20 * time.Millisecond)
+	}
+	select {
+	case <-cutDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Cutover never returned: the flush blocked on the stalled worker")
+	}
+	if err != nil || !res.OK {
+		t.Fatalf("the activation itself succeeded: %v %+v", err, res)
+	}
+	s := r.m.Snapshot()
+	if s.Active != "b" || s.Pending == 0 || s.Dropped != 0 {
+		t.Fatalf("unsent frames must stay queued, none dropped: %+v", s)
+	}
+}
+
+// Red team P0-3: a target that answers TActive only after the barrier
+// timeout. The mux falls back to the old worker, so the late one must be
+// fenced off (its channel closed) and must never open its write gate: two
+// open gates would be two writers.
+func TestLateActivationIsFencedOff(t *testing.T) {
+	r := newRig(t, mux.Config{BarrierTimeout: 200 * time.Millisecond})
+	r.start("a", "")
+	b := r.start("b", "slow-activate")
+	r.cutover("a")
+	res, err := r.m.Cutover("b", 0)
+	if err == nil || res.Code != "MUX_ACTIVATE_FAILED" {
+		t.Fatalf("want MUX_ACTIVATE_FAILED, got %v %+v", err, res)
+	}
+	if s := r.m.Snapshot(); s.Active != "a" || s.Paused {
+		t.Fatalf("a must be active again: %+v", s)
+	}
+	// b finishes OnActivate 600 ms in; watch its gate well past that.
+	for end := time.Now().Add(time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+		if b.Gate.Active() {
+			t.Fatal("the late activator opened its write gate next to the active worker")
+		}
+	}
+	for _, w := range r.m.Snapshot().Workers {
+		if strings.HasPrefix(w, "b:") {
+			t.Fatalf("b must be detached (fenced off): %v", r.m.Snapshot().Workers)
+		}
+	}
+	c := r.dialWS()
+	got := replies(t, c)
+	_ = c.Write(context.Background(), websocket.MessageText, []byte("x"))
+	select {
+	case rep := <-got:
+		if rep.Slot != "a" || strings.HasPrefix(rep.Data, "ERR") {
+			t.Fatalf("a must serve with writes open: %+v", rep)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no reply from a")
+	}
+}
+
+// Red team P0-3: the target refuses activation and the quiesced old worker
+// refuses to take the token back. The old code left the old worker as
+// m.active anyway and fed it traffic it could only refuse (writes closed).
+// Now nothing is active: traffic queues until a worker really activates.
+func TestFailedReactivationQueuesInsteadOfFeedingQuiescedWorker(t *testing.T) {
+	r := newRig(t, mux.Config{BarrierTimeout: 200 * time.Millisecond})
+	r.start("a", "refuse-reactivate")
+	r.start("b", "refuse-activate")
+	r.cutover("a")
+	c := r.dialWS()
+	got := replies(t, c)
+	if _, err := r.m.Cutover("b", 0); err == nil {
+		t.Fatal("activation of b must fail")
+	}
+	if s := r.m.Snapshot(); s.Active != "" || s.Paused {
+		t.Fatalf("no worker may be active (a is quiesced and refused the token): %+v", s)
+	}
+	_ = c.Write(context.Background(), websocket.MessageText, []byte("held"))
+	select {
+	case rep := <-got:
+		t.Fatalf("traffic reached a worker that is not active: %+v", rep)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if s := r.m.Snapshot(); s.Pending == 0 || s.Conns != 1 {
+		t.Fatalf("the frame must be held with the client connected: %+v", s)
+	}
+	r.start("c", "")
+	r.cutover("c")
+	select {
+	case rep := <-got:
+		if rep.Slot != "c" || rep.Data != "held" {
+			t.Fatalf("the held frame must be served by c: %+v", rep)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("held frame never delivered")
+	}
+}
+
+// Red team P1-3: OnQuiesce fails (its commit did not land). The worker must
+// not claim TQuiesced: the cutover times out and the old worker stays the
+// single writer, with its gate open again.
+func TestFailedQuiesceCommitKeepsSingleWriter(t *testing.T) {
+	r := newRig(t, mux.Config{BarrierTimeout: 200 * time.Millisecond})
+	a := r.start("a", "fail-quiesce")
+	b := r.start("b", "")
+	r.cutover("a")
+	res, err := r.m.Cutover("b", 0)
+	if err == nil || res.Code != "MUX_BARRIER_TIMEOUT" {
+		t.Fatalf("a failed quiesce must abort the cutover, got %v %+v", err, res)
+	}
+	if s := r.m.Snapshot(); s.Active != "a" || s.Paused {
+		t.Fatalf("a must stay active: %+v", s)
+	}
+	if !a.Gate.Active() || b.Gate.Active() {
+		t.Fatalf("exactly one writer: a=%v b=%v", a.Gate.Active(), b.Gate.Active())
+	}
+	c := r.dialWS()
+	got := replies(t, c)
+	_ = c.Write(context.Background(), websocket.MessageText, []byte("x"))
+	select {
+	case rep := <-got:
+		if rep.Slot != "a" || strings.HasPrefix(rep.Data, "ERR") {
+			t.Fatalf("a must keep serving with writes open: %+v", rep)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no reply from a")
 	}
 }

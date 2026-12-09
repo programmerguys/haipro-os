@@ -15,9 +15,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -48,9 +48,18 @@ type Daemon struct {
 	DrainTimeout time.Duration
 	Logf         func(format string, args ...any)
 
-	rotate    chan chan error
-	rotOnce   sync.Once
-	epochNext atomic.Uint64
+	rotate  chan chan error
+	rotOnce sync.Once
+
+	epochMu     sync.Mutex
+	epochLast   uint64
+	epochLoaded bool
+	now         func() time.Time // test seam (nil: time.Now)
+
+	// liveDone is non-nil while a tunnel is up and closed when it goes down
+	// (guarded by mu), so Rotate can fail fast instead of waiting on a
+	// connect loop that is not listening.
+	liveDone chan struct{}
 
 	mu        sync.Mutex
 	status    Status
@@ -99,9 +108,17 @@ func (d *Daemon) rotateChan() chan chan error {
 // only once the relay routes new streams to it does the old tunnel drain and
 // close. If the new tunnel cannot be made, the old one is untouched.
 func (d *Daemon) Rotate(ctx context.Context) error {
+	d.mu.Lock()
+	up := d.liveDone
+	d.mu.Unlock()
+	if up == nil {
+		return ErrNotConnected // backing off or not started: nobody would take the request
+	}
 	reply := make(chan error, 1)
 	select {
 	case d.rotateChan() <- reply:
+	case <-up:
+		return ErrNotConnected
 	case <-ctx.Done():
 		return ErrNotConnected
 	}
@@ -113,18 +130,42 @@ func (d *Daemon) Rotate(ctx context.Context) error {
 	}
 }
 
-// nextEpoch is monotonic across reconnects and restarts (wall clock seeded).
+// nextEpoch is monotonic across reconnects and, when Dir is set, across
+// restarts and wall-clock steps backwards: it is max(now, last+1), where last
+// is persisted in Dir/EpochFile before the epoch is used. A clock before 1970
+// (UnixNano <= 0, e.g. an RTC-less board at boot) never yields 0, which the
+// relay would read as a legacy daemon. Without Dir it stays monotonic in memory.
 func (d *Daemon) nextEpoch() uint64 {
-	for {
-		cur := d.epochNext.Load()
-		next := uint64(time.Now().UnixNano())
-		if next <= cur {
-			next = cur + 1
-		}
-		if d.epochNext.CompareAndSwap(cur, next) {
-			return next
+	d.epochMu.Lock()
+	defer d.epochMu.Unlock()
+	if !d.epochLoaded {
+		d.epochLoaded = true
+		if d.Dir != "" {
+			if raw, err := os.ReadFile(filepath.Join(d.Dir, EpochFile)); err == nil {
+				if v, err := strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 64); err == nil {
+					d.epochLast = v
+				}
+			}
 		}
 	}
+	clock := d.now
+	if clock == nil {
+		clock = time.Now
+	}
+	next := uint64(1)
+	if ns := clock().UnixNano(); ns > 0 {
+		next = uint64(ns)
+	}
+	if next <= d.epochLast {
+		next = d.epochLast + 1
+	}
+	d.epochLast = next
+	if d.Dir != "" {
+		if err := crypto.WriteFileAtomic(filepath.Join(d.Dir, EpochFile), []byte(strconv.FormatUint(next, 10)+"\n")); err != nil {
+			d.logf("daemon: cannot persist the tunnel epoch (monotonic in memory only): %v", err)
+		}
+	}
+	return next
 }
 
 func (d *Daemon) logf(format string, args ...any) {
@@ -306,6 +347,18 @@ func (d *Daemon) connectOnce(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	up := make(chan struct{})
+	d.mu.Lock()
+	d.liveDone = up
+	d.mu.Unlock()
+	defer func() {
+		d.mu.Lock()
+		if d.liveDone == up {
+			d.liveDone = nil
+		}
+		d.mu.Unlock()
+		close(up)
+	}()
 	_, origin, _ := d.tunnelURL()
 	d.logf("daemon: tunnel up to %s as %s, targets %v (epoch %d)", origin, d.Config.MachineID, d.Gate.Targets(), cur.epoch)
 	d.setStatus(func(s *Status) {

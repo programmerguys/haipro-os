@@ -54,7 +54,8 @@ final class InvokeBus {
             RuleBundleRegistry.Snapshot s = snapshot();
             String source = payload.optString("source", "");
             JSONArray out = new JSONArray();
-            for (JSONObject t : s.triggers) if (source.isEmpty() || source.equals(t.optString("source"))) out.put(t);
+            // Copies: the snapshot's objects are shared by every reader and must never be handed out mutable.
+            for (JSONObject t : s.triggers) if (source.isEmpty() || source.equals(t.optString("source"))) out.put(new JSONObject(t.toString()));
             return new JSONObject().put("triggers", out).put("bundleRevision", s.revision);
         });
     }
@@ -91,7 +92,9 @@ final class InvokeBus {
         String capability = (String) raw;
         Object p = spec.opt("payload");
         if (p != null && !(p instanceof JSONObject)) throw new IllegalArgumentException("INVOKE_PAYLOAD_INVALID");
-        JSONObject payload = p == null ? new JSONObject() : (JSONObject) p;
+        // A private copy: a handler or legacy action that mutates its payload must not change the caller's
+        // request object (which may be reused or still be read), nor what the size check below measured.
+        JSONObject payload = p == null ? new JSONObject() : new JSONObject(p.toString());
         RuleBundleRegistry.Snapshot rules = snapshot(); // one snapshot for the whole call
         if (payload.toString().getBytes(StandardCharsets.UTF_8).length > rules.maxPayloadBytes) throw new IllegalArgumentException("INVOKE_PAYLOAD_TOO_LARGE");
         String resolved = rules.resolve(capability);

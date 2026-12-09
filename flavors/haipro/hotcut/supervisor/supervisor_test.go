@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -34,6 +35,16 @@ func TestMain(m *testing.M) {
 				faults = v
 			}
 		}
+		if strings.Contains(faults, "spawn-child") {
+			// A helper the worker forked (same process group): it must die with
+			// the worker. Its pid and ours land in the slot directory (our cwd).
+			child := exec.Command("sleep", "60")
+			if err := child.Start(); err != nil {
+				fmt.Fprintln(os.Stderr, "worker:", err)
+				os.Exit(2)
+			}
+			_ = os.WriteFile("child.pid", []byte(fmt.Sprintf("%d %d", os.Getpid(), child.Process.Pid)), 0o600)
+		}
 		opts := worker.FromEnv(worker.Options{})
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		w, err := echo.Start(ctx, opts.ControlPath, opts.Slot, echo.ParseFaults(faults), opts.Notify)
@@ -57,6 +68,7 @@ type env struct {
 	srv   *httptest.Server
 	sup   *supervisor.Supervisor
 	trust string
+	logf  func(string, ...any)
 }
 
 func newEnv(t *testing.T) *env {
@@ -71,7 +83,16 @@ func newEnv(t *testing.T) *env {
 	if err := os.WriteFile(trust, supervisor.TrustFor(pub), 0o444); err != nil {
 		t.Fatal(err)
 	}
-	m := mux.New(mux.Config{Logf: t.Logf})
+	var logMu sync.Mutex
+	logDone := false
+	logf := func(format string, args ...any) {
+		logMu.Lock()
+		defer logMu.Unlock()
+		if !logDone {
+			t.Logf(format, args...)
+		}
+	}
+	m := mux.New(mux.Config{Logf: logf})
 	ctl := filepath.Join(dir, "m.sock")
 	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: ctl, Net: "unix"})
 	if err != nil {
@@ -80,9 +101,10 @@ func newEnv(t *testing.T) *env {
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() { _ = m.ServeControl(ctx, l) }()
 	srv := httptest.NewServer(m.Handler())
-	e := &env{t: t, dir: dir, priv: priv, m: m, ctl: ctl, srv: srv, trust: trust}
+	e := &env{t: t, dir: dir, priv: priv, m: m, ctl: ctl, srv: srv, trust: trust, logf: logf}
 	e.sup = e.newSupervisor()
 	t.Cleanup(func() {
+		defer func() { logMu.Lock(); logDone = true; logMu.Unlock() }()
 		srv.CloseClientConnections()
 		srv.Close()
 		e.sup.Shutdown()
@@ -94,7 +116,7 @@ func newEnv(t *testing.T) *env {
 func (e *env) newSupervisor() *supervisor.Supervisor {
 	self, _ := os.Executable()
 	sup, err := supervisor.New(supervisor.Config{SlotsDir: filepath.Join(e.dir, "slots"), StateDir: filepath.Join(e.dir, "state"),
-		TrustFile: e.trust, ControlPath: e.ctl, Mux: e.m, Logf: e.t.Logf,
+		TrustFile: e.trust, ControlPath: e.ctl, Mux: e.m, Logf: e.logf,
 		Env: []string{"HOTCUT_TEST_WORKER=1", "HOTCUT_TEST_BIN=" + self}})
 	if err != nil {
 		e.t.Fatal(err)
@@ -458,4 +480,141 @@ func TestHungNewWorkerRollbackRestoresTraffic(t *testing.T) {
 	time.Sleep(20 * time.Millisecond)
 	bySlot := s.finish(t) // every message answered (frames held by the hung worker are replayed), no disconnect
 	t.Logf("rolled back after %s (rollback %d µs); answers %v", time.Since(started).Round(time.Millisecond), rep.RollbackMicros, bySlot)
+}
+
+// waitGone waits until pid no longer exists (reaped by its parent or init).
+func waitGone(pid int, within time.Duration) bool {
+	deadline := time.Now().Add(within)
+	for time.Now().Before(deadline) {
+		if syscallAlive(pid) == syscall.ESRCH {
+			return true
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return false
+}
+
+// Red team P0-1: two overlapping deploys of the same slot. Before opMu both
+// spawned, both cut over and each stopped "the old" worker: an orphaned
+// worker the supervisor no longer tracked, or two live ones. Now they run one
+// after the other: one commits, the other finds the slot already active.
+func TestConcurrentDeploysNeverOrphanOrDoubleActivate(t *testing.T) {
+	e := newEnv(t)
+	e.install("a", "build-1", 1, "")
+	if _, err := e.sup.Boot(); err != nil {
+		t.Fatal(err)
+	}
+	e.install("b", "build-2", 2, "")
+	type result struct {
+		rep supervisor.Report
+		err error
+	}
+	results := make(chan result, 2)
+	start := make(chan struct{})
+	for i := 0; i < 2; i++ {
+		go func() {
+			<-start
+			rep, err := e.sup.Deploy("b")
+			results <- result{rep, err}
+		}()
+	}
+	close(start)
+	r1, r2 := <-results, <-results
+	ok, refused := 0, 0
+	for _, r := range []result{r1, r2} {
+		switch {
+		case r.err == nil && r.rep.OK:
+			ok++
+		case r.rep.Code == "SUPERVISOR_SLOT_ACTIVE":
+			refused++
+		default:
+			t.Fatalf("unexpected deploy outcome: %v %+v", r.err, r.rep)
+		}
+	}
+	if ok != 1 || refused != 1 {
+		t.Fatalf("want one commit and one SLOT_ACTIVE, got %d/%d", ok, refused)
+	}
+	pids := e.sup.PIDs()
+	if len(pids) != 1 || pids["b"] == 0 {
+		t.Fatalf("exactly one tracked worker (b) must remain: %v", pids)
+	}
+	// The mux must see exactly that one worker: no orphan stays attached.
+	want := fmt.Sprintf("b:%d", pids["b"])
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		ms := e.m.Snapshot()
+		if len(ms.Workers) == 1 && ms.Workers[0] == want && ms.Active == "b" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("mux sees %v (active %s), want only %s", ms.Workers, ms.Active, want)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// Red team P0-1: Shutdown while a deploy sits in its 3 s probation. The
+// in-flight worker is not committed yet, so the old Shutdown (procs only)
+// left it running; and only the leader was signalled, so a forked helper
+// survived. Now Shutdown kills every tracked worker's whole process group and
+// the deploy gives up at once instead of waiting out the probation.
+func TestShutdownDuringProbationKillsInFlightProcessGroup(t *testing.T) {
+	e := newEnv(t)
+	e.install("a", "build-1", 1, "")
+	if _, err := e.sup.Boot(); err != nil {
+		t.Fatal(err)
+	}
+	oldPID := e.sup.PIDs()["a"]
+	dir := e.install("b", "build-2", 2, "spawn-child")
+	done := make(chan error, 1)
+	var rep supervisor.Report
+	go func() {
+		var err error
+		rep, err = e.sup.Deploy("b")
+		done <- err
+	}()
+	// Wait until b is active in the mux (cut over, healthy): it is in probation.
+	deadline := time.Now().Add(3 * time.Second)
+	for e.m.Snapshot().Active != "b" {
+		if time.Now().After(deadline) {
+			t.Fatalf("b never became active: %+v", e.m.Snapshot())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "child.pid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var workerPID, childPID int
+	if _, err := fmt.Sscanf(string(raw), "%d %d", &workerPID, &childPID); err != nil {
+		t.Fatal(err)
+	}
+	if pids := e.sup.PIDs(); pids["b"] != 0 {
+		t.Fatalf("b must still be on probation (uncommitted): %v", pids)
+	}
+	started := time.Now()
+	e.sup.Shutdown()
+	select {
+	case err := <-done:
+		if err == nil || rep.Code != "SUPERVISOR_SHUTTING_DOWN" {
+			t.Fatalf("deploy must give up on shutdown: %v %+v", err, rep)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("deploy kept waiting out its probation after Shutdown")
+	}
+	if took := time.Since(started); took > 2500*time.Millisecond {
+		t.Fatalf("shutdown took %s", took)
+	}
+	for name, pid := range map[string]int{"in-flight worker": workerPID, "its forked child": childPID, "old worker": oldPID} {
+		if !waitGone(pid, 2*time.Second) {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+			t.Fatalf("%s (pid %d) survived Shutdown", name, pid)
+		}
+	}
+	if q := e.sup.Snapshot().Quarantine; len(q) != 0 {
+		t.Fatalf("a shutdown is not the build's fault: quarantine %v", q)
+	}
+	if _, err := e.sup.Deploy("b"); err == nil {
+		t.Fatal("no deploy may start after Shutdown")
+	}
 }

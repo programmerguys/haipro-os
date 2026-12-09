@@ -115,7 +115,8 @@ func TestTunnelEpochOrdering(t *testing.T) {
 	if second.IsClosed() {
 		t.Fatal("new tunnel closed")
 	}
-	// A legacy daemon (no epoch) still replaces the tunnel at once, as before.
+	// A legacy daemon (no epoch) takes over as well; the idle epoch tunnel it
+	// replaces is drained, i.e. closed at once.
 	_, _ = holdTunnel(t, url, id, "m_1", 0)
 	waitEpoch(t, hub, "m_1", 0)
 	select {
@@ -311,5 +312,99 @@ func TestStreamPickedBeforeSwitchIsNotDrainedAway(t *testing.T) {
 	case <-old.CloseChan():
 	case <-time.After(2 * time.Second):
 		t.Fatal("old tunnel not closed after its last stream")
+	}
+}
+
+// Red team P1-5: a legacy hello (epoch 0, e.g. a downgraded daemon) replacing
+// a live epoch tunnel used to close it at once, killing the streams in flight
+// on it. It now drains like any make-before-break switch.
+func TestLegacyHelloNeverKillsInFlightEpochStreams(t *testing.T) {
+	id, _ := crypto.GenerateIdentity()
+	hub := NewHub(&fakeAuth{keys: map[string]ed25519.PublicKey{"m_1": id.Public}}, origin, origin)
+	hub.Logf = t.Logf
+	hub.DrainTimeout = 5 * time.Second
+	ts := httptest.NewServer(http.HandlerFunc(hub.ServeTunnel))
+	defer ts.Close()
+	defer hub.Close()
+	url := strings.Replace(ts.URL, "http", "ws", 1)
+
+	_, old := holdTunnel(t, url, id, "m_1", 10)
+	waitEpoch(t, hub, "m_1", 10)
+	release := make(chan struct{})
+	go func() {
+		s, err := old.AcceptStream()
+		if err != nil {
+			return
+		}
+		var req protocol.StreamRequest
+		_ = protocol.ReadFrame(s, &req)
+		<-release
+		_ = protocol.WriteFrame(s, protocol.StreamResponse{Status: 200, Header: http.Header{}})
+		_, _ = s.Write([]byte("in-flight-body"))
+		_ = s.Close()
+	}()
+	type result struct {
+		body string
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		_, body, err := hub.Forward(context.Background(), "m_1", protocol.StreamRequest{Target: "haipro", Method: "GET", RequestURI: "/slow"}, nil)
+		if err != nil {
+			done <- result{err: err}
+			return
+		}
+		defer body.Close()
+		data, err := io.ReadAll(body)
+		done <- result{string(data), err}
+	}()
+	time.Sleep(50 * time.Millisecond) // in flight on the epoch-10 tunnel
+	_, _ = holdTunnel(t, url, id, "m_1", 0)
+	waitEpoch(t, hub, "m_1", 0)
+	time.Sleep(50 * time.Millisecond)
+	if old.IsClosed() {
+		t.Fatal("a legacy hello must not kill the epoch tunnel's in-flight streams")
+	}
+	close(release)
+	if r := <-done; r.err != nil || r.body != "in-flight-body" {
+		t.Fatalf("in-flight request across a legacy takeover: %+v", r)
+	}
+	select {
+	case <-old.CloseChan():
+	case <-time.After(2 * time.Second):
+		t.Fatal("drained tunnel was not closed")
+	}
+}
+
+// Red team P2: Auth.Connected is recorded only for the tunnel that is still
+// the machine's route. A slower handshake that was displaced between
+// registering and recording must not report itself connected after the newer one.
+func TestConnectedRecordedOnlyForCurrentTunnel(t *testing.T) {
+	id, _ := crypto.GenerateIdentity()
+	auth := &fakeAuth{keys: map[string]ed25519.PublicKey{"m_1": id.Public}}
+	hub := NewHub(auth, origin, origin)
+	hub.Logf = t.Logf
+	ts := httptest.NewServer(http.HandlerFunc(hub.ServeTunnel))
+	defer ts.Close()
+	defer hub.Close()
+	url := strings.Replace(ts.URL, "http", "ws", 1)
+	paused, resume := make(chan struct{}), make(chan struct{})
+	hub.beforeConnected = func(_ string, epoch uint64) {
+		if epoch == 10 {
+			close(paused)
+			<-resume
+		}
+	}
+	go func() { _, _ = holdTunnel(t, url, id, "m_1", 10) }()
+	<-paused // epoch 10 is registered but has not recorded Connected yet
+	_, _ = holdTunnel(t, url, id, "m_1", 20)
+	waitEpoch(t, hub, "m_1", 20)
+	close(resume)
+	time.Sleep(100 * time.Millisecond)
+	auth.mu.Lock()
+	got := append([]string(nil), auth.connected...)
+	auth.mu.Unlock()
+	if len(got) != 1 {
+		t.Fatalf("only the current tunnel may record Connected, got %v", got)
 	}
 }
