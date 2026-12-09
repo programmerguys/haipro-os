@@ -10,13 +10,15 @@ let backdropUsers = 0;
  * The window blurs whatever lies under it (Feed, Home or another app) while a chat-styled screen
  * shows: the chat itself and its Panels pages.
  */
-export function useChatBackdrop(): void {
+export function useChatBackdrop(enabled = true): void {
   useEffect(() => {
+    // A chat drawn in another app window (Taku Home's -1 page) must not restyle the Activity's window.
+    if (!enabled) return;
     backdropUsers += 1;
     void setWindowBackdrop({sigmaDp: chatBlur.backdropSigma, tint: chatColors.backdropTintArgb, fallback: chatColors.backdropFallback}).catch(() => {});
     return () => {
       backdropUsers -= 1;
       if (backdropUsers === 0) void setWindowBackdrop(null).catch(() => {});
     };
-  }, []);
+  }, [enabled]);
 }

@@ -4,6 +4,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import {useLocales} from 'expo-localization';
 import {getPanel} from '../panels/client';
 import {callAgent, closeAgent, consumePanelLaunch, isPanelLaunchConsumed, launchPanelTarget, launchThreadId, newRequestId, onOpenThread, selectConversation, setHandoffCandidate, subscribeSession, watchConversationVisible, AgentGatewayError, type PanelTarget} from '../native/agent';
+import {bindAgentSurface, type AgentSurface} from './agentSurface';
 import {handoffCandidate, sendInFlight} from '../model/islandHandoff';
 import {onComposerAttachment, pickComposerAttachment, type ComposerPickerKind} from '../native/composerPicker';
 import {continuedSessionRoot, projectSession, projectThreads, projectWorkspaces, record, string, type Json, type SessionView, type ThreadSummary, type WorkspaceView} from '../model/session';
@@ -73,7 +74,15 @@ async function settledSourceVersion(panelId: string): Promise<number> {
 /** Shared across the controller's lifetimes, so a remount still opens recent conversations at once. */
 const recentConversations = createRecentConversations();
 
-export function useAgentController() {
+export interface AgentControllerOptions {
+  /** Which window shows this controller's conversation (src/hooks/agentSurface.ts); fixed for its lifetime. */
+  surface?: AgentSurface;
+}
+
+export function useAgentController({surface = 'conversation'}: AgentControllerOptions = {}) {
+  // The native singletons this controller may touch; bound once, as the surface never changes.
+  const [host] = useState(() => bindAgentSurface(surface, {selectConversation, closeAgent, setHandoffCandidate, launchThreadId,
+    launchPanelTarget, onOpenThread, watchConversationVisible, appState: AppState}));
   const [session, setSession] = useState<SessionView | null>(null);
   const [threads, setThreads] = useState<ThreadSummary[]>([]);
   const [workspaces, setWorkspaces] = useState<WorkspaceView[]>([]);
@@ -299,7 +308,7 @@ export function useAgentController() {
       isCurrent,
       read: async () => {
         selectionWrites.current = selectionWrites.current.catch(() => {}).then(async () => {
-          if (isCurrent()) await AsyncStorage.setItem(SELECTED, id);
+          if (isCurrent() && host.remembersSelection) await AsyncStorage.setItem(SELECTED, id);
         });
         await selectionWrites.current;
         const [restored, stored] = await Promise.all([slot.restore(), id ? AsyncStorage.getItem(pendingKey(id)) : Promise.resolve(null)]);
@@ -360,7 +369,7 @@ export function useAgentController() {
       },
       settled: () => setRestoring(false),
     });
-  }, [assignPanelTarget, composer, showDraft, syncNativeSelection, updateOptimistic]);
+  }, [assignPanelTarget, composer, host, showDraft, syncNativeSelection, updateOptimistic]);
 
   /**
    * Records TAKU's own thread. '' is recorded too (as NO_PRIMARY_THREAD): it says TAKU was started
@@ -426,10 +435,10 @@ export function useAgentController() {
   // Back is owned by the conversation screen (chat/chatBack.ts); this is its last step, from the list.
   const hide = useCallback(() => {
     const saved = draftReady.current ? composer(selectedRef.current).flush() : Promise.resolve();
-    void saved.catch(() => {}).then(() => closeAgent()).catch(e => {
+    void saved.catch(() => {}).then(() => host.closeAgent()).catch(e => {
       if (mounted.current) setError(messageRef.current(e));
     });
-  }, [composer]);
+  }, [composer, host]);
 
   // Native reads this when the chat stops: a running turn goes to the island (BUG-0027).
   // The chat's own message row exists from the tap, so leaving right after Send still hands off.
@@ -441,17 +450,14 @@ export function useAgentController() {
   const handoffKnown = candidate?.knownTurnIds ? JSON.stringify(candidate.knownTurnIds) : '';
   const handoffSending = sendInFlight(selected, optimisticSubmissions);
   useEffect(() => {
-    setHandoffCandidate({threadId: handoffThread, turnId: handoffTurn, taskId: handoffTask, knownTurnIds: handoffKnown, sending: handoffSending});
-  }, [handoffThread, handoffTurn, handoffTask, handoffKnown, handoffSending]);
-  useEffect(() => () => setHandoffCandidate({threadId: '', turnId: '', taskId: '', knownTurnIds: '', sending: false}), []);
+    host.setHandoffCandidate({threadId: handoffThread, turnId: handoffTurn, taskId: handoffTask, knownTurnIds: handoffKnown, sending: handoffSending});
+  }, [host, handoffThread, handoffTurn, handoffTask, handoffKnown, handoffSending]);
+  useEffect(() => () => host.setHandoffCandidate({threadId: '', turnId: '', taskId: '', knownTurnIds: '', sending: false}), [host]);
 
   useEffect(() => {
     mounted.current = true;
-    let appActive = AppState.currentState === 'active', conversationStarted = false;
-    const updateVisibility = () => setVisible(appActive && conversationStarted);
-    const listener = AppState.addEventListener('change', state => { appActive = state === 'active'; updateVisibility(); });
-    const visibility = watchConversationVisible(started => { conversationStarted = started; updateVisibility(); });
-    const openListener = onOpenThread((id, target, problem) => {
+    const visibility = host.watchVisible(setVisible);
+    const openListener = host.onOpenThread((id, target, problem) => {
       setExternalOpens(count => count + 1);
       if (problem) {
         launchFailure.current = problem;
@@ -472,10 +478,10 @@ export function useAgentController() {
     const initialGeneration = generation.current;
     void (async () => {
       try {
-        const target = await launchPanelTarget();
+        const target = await host.launchPanelTarget();
         if (!mounted.current || generation.current !== initialGeneration) return;
         assignPanelTarget(target);
-        const explicitRoute = panelTarget.current?.originThreadId || launchThreadId();
+        const explicitRoute = panelTarget.current?.originThreadId || host.launchThreadId();
         const [recordedPrimary, legacySelected, sharedPrimary] = await Promise.all([
           AsyncStorage.getItem(PRIMARY_THREAD),
           AsyncStorage.getItem(SELECTED),
@@ -539,10 +545,10 @@ export function useAgentController() {
       // This is a request-generation counter, not a rendered node reference.
       // eslint-disable-next-line react-hooks/exhaustive-deps
       ++generation.current;
-      listener.remove(); visibility.remove(); openListener.remove();
+      visibility.remove(); openListener.remove();
     };
     // Locale changes do not recreate the session or discard a draft.
-  }, [assignPanelTarget, loadThreads, persistPrimaryThread, select]);
+  }, [assignPanelTarget, host, loadThreads, persistPrimaryThread, select]);
 
   useEffect(() => {
     if (!selected || !visible) return;
@@ -697,12 +703,12 @@ export function useAgentController() {
         setBusy(false);
         const id = pendingOpen.current; pendingOpen.current = null;
         const createTask = pendingTaskCreation.current; pendingTaskCreation.current = null;
-        if (id === '') selectConversation(null);
+        if (id === '') host.selectConversation(null);
         if (id !== null) void select(id).catch(e => { if (selectedRef.current === id) setError(messageRef.current(e)); });
         else createTask?.();
       }
     }
-  }, [message, select]);
+  }, [host, message, select]);
 
   /**
    * Draft actions need the restored draft. Without it they stop before run(), which clears the
@@ -790,10 +796,10 @@ export function useAgentController() {
     if (move) updateOptimistic(requests => requests.map(request => request.requestId === move.requestId ? {...request, threadId: id} : request));
     await select(id, Boolean(move));
     // Native follows the created conversation (intent, launch route, island reclaim), as for any selection.
-    if (selectedRef.current === id) selectConversation(id);
+    if (selectedRef.current === id) host.selectConversation(id);
     void loadThreads().catch(() => {});
     return {id, draft};
-  }, [composer, loadThreads, persistPrimaryThread, select, updateOptimistic]);
+  }, [composer, host, loadThreads, persistPrimaryThread, select, updateOptimistic]);
 
   const deliver = useCallback(async (pending: ComposerSubmission, lookupOnly = false) => {
     const id = pending.threadId, ticket = generation.current;
@@ -1085,11 +1091,11 @@ export function useAgentController() {
     const ticket = generation.current;
     if (launchFailure.current) {
       try {
-        const target = await launchPanelTarget(true);
+        const target = await host.launchPanelTarget(true);
         if (!mounted.current || generation.current !== ticket) return;
         assignPanelTarget(target);
         launchFailure.current = null;
-        const id = target?.originThreadId || launchThreadId() || selectedRef.current;
+        const id = target?.originThreadId || host.launchThreadId() || selectedRef.current;
         await select(id);
         if (pendingOpen.current === id) pendingOpen.current = null;
       } catch (problem) {
@@ -1101,7 +1107,7 @@ export function useAgentController() {
     if (!mounted.current || generation.current !== ticket) return;
     void loadThreads().catch(() => {});
     await select(selectedRef.current);
-  }), [assignPanelTarget, loadThreads, run, select]);
+  }), [assignPanelTarget, host, loadThreads, run, select]);
 
   const createTaskThread = useCallback(() => {
     const openTask = () => {
@@ -1119,11 +1125,11 @@ export function useAgentController() {
     if (actionRunning.current) return;
     // TAKU's own thread, or the empty conversation while it has none. A Task is never promoted.
     const target = primaryThreadRef.current;
-    selectConversation(target || null);
+    host.selectConversation(target || null);
     assignPanelTarget(null);
     launchFailure.current = null;
     void select(target).catch(e => { if (selectedRef.current === target) setError(message(e)); });
-  }, [assignPanelTarget, message, select]);
+  }, [assignPanelTarget, host, message, select]);
 
   /**
    * TAKU continues in a new conversation: the way out when its own thread can no longer answer
@@ -1147,7 +1153,7 @@ export function useAgentController() {
           await callAgent('composer/restoreTask', {threadId: source, expectedRevision: revision, taskId, afresh: true}), ''));
       }
       persistPrimaryThread('');
-      selectConversation(null);
+      host.selectConversation(null);
       assignPanelTarget(null);
       launchFailure.current = null;
       pendingOpen.current = '';
@@ -1155,7 +1161,7 @@ export function useAgentController() {
       if (!restoreAttachments && carry.trim() && freshEmpty && selectedRef.current === '' &&
           fresh.snapshot?.revision === freshRevision && !fresh.text.trim()) await saveDraft('', carry);
     });
-  }, [assignPanelTarget, composer, persistPrimaryThread, run, saveDraft, select]);
+  }, [assignPanelTarget, composer, host, persistPrimaryThread, run, saveDraft, select]);
 
   return {
     session, cachedBlocks: cachedConversationRows(recentConversations, {selected, session, loading: loading || restoring, failed: Boolean(readError || selectionError || error)}),
@@ -1195,7 +1201,7 @@ export function useAgentController() {
     onSendPrompt: sendPrompt,
     onSelectThread: (id: string) => {
       if (actionRunning.current) return;
-      selectConversation(id);
+      host.selectConversation(id);
       assignPanelTarget(null);
       launchFailure.current = null;
       void select(id).catch(e => { if (selectedRef.current === id) setError(message(e)); });

@@ -35,11 +35,14 @@ const mocks = new Map([
       runtime.consumed.add(id); runtime.events.push(['consume', id]);
     };
     export const onOpenThread = listener => {runtime.openListeners.add(listener); return {remove() {runtime.openListeners.delete(listener);}};};
-    export const selectConversation = id => {runtime.target = null; runtime.threadId = id || '';};
+    export const selectConversation = id => {runtime.selections.push(id || null); runtime.target = null; runtime.threadId = id || '';};
     export const setHandoffCandidate = report => {runtime.handoffs.push(report.threadId || null); runtime.sending = report.sending;};
     export const subscribeSession = () => ({remove() {}});
-    export const watchConversationVisible = listener => {listener(true); return {remove() {}};};
-    export const closeAgent = async () => {};
+    export const watchConversationVisible = listener => {
+      runtime.visibilityListeners.add(listener); listener(runtime.conversationStarted);
+      return {remove() {runtime.visibilityListeners.delete(listener);}};
+    };
+    export const closeAgent = async () => {runtime.closes++;};
     export class AgentGatewayError extends Error {constructor(message, code = 'GATEWAY_UNAVAILABLE') {super(message); this.code = code;}};`)],
 ]);
 const hookUrl = new URL('./useAgentController.ts', import.meta.url).href;
@@ -60,7 +63,7 @@ const deferred = () => {let resolve; const promise = new Promise(yes => {resolve
 
 function reset(t) {
   Object.assign(runtime, {sequence: 0, storage: new Map(), drafts: new Map(), receipts: new Map(), consumed: new Set(),
-    events: [], calls: [], lookups: [], completed: [], handoffs: [], openListeners: new Set(), attachmentListeners: new Set(), target: {...target}, threadId: 'thread-a',
+    events: [], calls: [], lookups: [], completed: [], handoffs: [], selections: [], closes: 0, conversationStarted: true, visibilityListeners: new Set(), openListeners: new Set(), attachmentListeners: new Set(), target: {...target}, threadId: 'thread-a',
     failConsumption: false, mounts: [], receipt: async (args, panelId) => accepted(args, panelId)});
   runtime.callAgent = async (action, params = {}) => {
     const threadId = params.threadId;
@@ -130,7 +133,7 @@ function reset(t) {
   t.after(() => {for (const mounted of runtime.mounts) mounted.unmount();});
 }
 
-function mount() {
+function mount(options) {
   const host = {
     slots: [], queued: [], index: 0, dirty: true, active: true, result: null,
     state(initial) {
@@ -161,7 +164,7 @@ function mount() {
     },
     Render() {
       this.index = 0; this.dirty = false; runtime.current = this;
-      this.result = useAgentController(); runtime.current = null;
+      this.result = useAgentController(options); runtime.current = null;
       for (const effect of this.queued.splice(0)) effect();
     },
     unmount() {
@@ -949,4 +952,39 @@ test('re-selecting the already-loaded thread via onSelectThread also refreshes s
   readGate.resolve();
   await flush(host);
   assert.ok(readCalls >= 1, 'silent refresh still reads the latest session');
+});
+
+// Taku Home's -1 page runs a second controller on the same React host (src/hooks/agentSurface.ts).
+test('the -1 page controller opens TAKU and never takes the conversation Activity\'s route, hand-off or window', async t => {
+  reset(t);
+  // The Activity was launched for a Panel in thread-a; TAKU's own conversation is thread-b.
+  runtime.storage.set(primaryKey, 'thread-b');
+  const page = mount({surface: 'minusOne'}); await flush(page);
+  assert.equal(page.result.draftSessionId, 'thread-b', 'the launch route belongs to the Activity');
+  assert.equal(page.result.isMainChat, true);
+  assert.equal(page.result.panelTarget, null);
+  assert.equal(runtime.openListeners.size, 0, 'outside opens go to the Activity only');
+  await send(page, 'Plan my day');
+  assert.deepEqual([runtime.calls.at(-1).threadId, runtime.calls.at(-1).text], ['thread-b', 'Plan my day']);
+  assert.equal(runtime.consumed.size, 0, 'the Activity\'s Panel launch is not spent');
+  page.result.onSelectThread('thread-a'); await flush(page);
+  assert.equal(page.result.draftSessionId, 'thread-a');
+  page.result.onClose(); await flush(page);
+  page.unmount();
+  assert.deepEqual(runtime.selections, [], 'the native selection stays the Activity\'s');
+  assert.deepEqual(runtime.handoffs, [], 'the island hand-off slot stays the Activity\'s');
+  assert.equal(runtime.closes, 0, 'nothing closes the conversation Activity');
+  assert.equal(runtime.storage.has('taku.agent.selected.v1'), false);
+});
+
+test('the -1 page counts as on screen while the conversation Activity is stopped', async t => {
+  reset(t);
+  runtime.storage.set(primaryKey, 'thread-b');
+  runtime.conversationStarted = true;
+  const page = mount({surface: 'minusOne'}); await flush(page);
+  const activity = mount(); await flush(activity);
+  assert.deepEqual([page.result.visible, activity.result.visible], [false, true]);
+  for (const listener of runtime.visibilityListeners) listener(false);
+  await flush(page); await flush(activity);
+  assert.deepEqual([page.result.visible, activity.result.visible], [true, false]);
 });
