@@ -57,6 +57,20 @@ while an icon is dragged past the last app page, and an app page other than 0 di
   Home at that exact ID. Rename, move, unpin and continue use the same native validation
   as the GUI. See the [Panel contract](../../../../docs/panel-rebuild-spec.md) and the
   [preinstalled command guide](../../../assistant/assets/skills/taku-open-access/SKILL.md).
+* **Embedded -1 page (opt-in, off by default)**: with `files/minus_one_surface` present
+  (`adb shell run-as org.agentos.agent touch files/minus_one_surface`, then restart Home; API 35+),
+  the feed page becomes a thin native shell (`home/minusone/`) around the hot core's
+  `MinusOneFeed` React surface, served through `TakuSurfaceBroker`
+  ([wire contract](surface-broker.contract.json); provider in
+  `modules/taku-agent/.../bridge/surface/`). The surface arrives as a
+  `SurfaceControlViewHost.SurfacePackage` in a `SurfaceView`; the shell blurs the wallpaper
+  once at a constant 60 px and the swipe animates alpha only (`MinusOneMotion`). Off-screen,
+  the provider stops drawing the surface. A failed or dead broker shows a light placeholder
+  and reconnects with exponential backoff (`MinusOneShellSession`); reconnects that come due
+  off-screen wait until the page is shown. Keyboard focus for the embedded field goes through
+  `ImeFocusProxy`; horizontal swipes that start on the surface are handed back to the pager.
+  Every Home → broker call is one-way. Both run in the app process today, because the one
+  React host lives there; the Binder contract does not assume the same process.
 * **Further home pages**: six rows of four, the height of page 0's widgets plus its three rows.
   Pages never scroll; a full page pushes its last icon to the next page.
 * **One scrolling page** (alternative): long-press empty home space → "Show all apps on one

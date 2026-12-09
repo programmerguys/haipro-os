@@ -1,0 +1,30 @@
+{
+  "comment": "Wire contract of TakuSurfaceBroker (Taku Home -1 page <-> hot-core surface provider). Both sides keep their own Kotlin constants; TakuSurfaceBrokerWireTest (taku-home) and SurfaceBrokerWireTest (taku-agent) pin them to this file. Change the version when an existing transaction changes shape.",
+  "descriptor": "org.agentos.agent.surface.ITakuSurfaceBroker",
+  "clientDescriptor": "org.agentos.agent.surface.ITakuSurfaceClient",
+  "version": 1,
+  "serviceClass": "org.agentos.agent.bridge.surface.TakuSurfaceBrokerService",
+  "component": "MinusOneFeed",
+  "blurRadiusPx": 60,
+  "minSdk": 35,
+  "broker": {
+    "ATTACH": 1,
+    "UPDATE_VIEWPORT": 2,
+    "SET_VISIBILITY": 3,
+    "DETACH": 4,
+    "IME_STATE": 5
+  },
+  "client": {
+    "ON_SURFACE": 1,
+    "ON_ERROR": 2,
+    "ON_IME_REQUEST": 3
+  },
+  "errors": {
+    "UNSUPPORTED_SDK": 1,
+    "NO_REACT_HOST": 2,
+    "SURFACE_CREATE_FAILED": 3,
+    "BAD_VIEWPORT": 4,
+    "VERSION_MISMATCH": 5,
+    "EVICTED": 6
+  }
+}

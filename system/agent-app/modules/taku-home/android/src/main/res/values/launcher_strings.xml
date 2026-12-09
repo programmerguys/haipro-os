@@ -76,4 +76,6 @@
   <string name="assistant_current_screen_attached">Current screen attached</string>
   <string name="assistant_remove_screenshot">Remove screenshot</string>
   <string name="assistant_call_about_screen">Call Taku about this screen</string>
+  <string name="minus_one_connecting">Connecting…</string>
+  <string name="minus_one_unavailable">Unavailable on this device</string>
 </resources>

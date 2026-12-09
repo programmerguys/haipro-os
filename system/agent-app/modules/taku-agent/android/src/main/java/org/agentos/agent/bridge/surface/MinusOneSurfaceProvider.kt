@@ -1,0 +1,152 @@
+package org.agentos.agent.bridge.surface
+
+/** One embedded `MinusOneFeed` surface: the Android side wraps a SurfaceControlViewHost. */
+interface EmbeddedSurface {
+  /** Opaque `SurfaceControlViewHost.SurfacePackage` handed to the client. */
+  val surfacePackage: Any
+  fun resize(widthPx: Int, heightPx: Int)
+  /** Keyboard overlap at the bottom of the surface (Home uses adjustNothing). */
+  fun setImeInset(bottomPx: Int)
+  /** Off-screen: stop drawing (the root view goes invisible, so its window produces no frames). */
+  fun setDormant(dormant: Boolean)
+  /** The keyboard closed on Home's side: blur the focused field. */
+  fun clearInputFocus()
+  fun release()
+}
+
+/** Builds embedded surfaces on the one hot React host; never creates a host of its own. */
+fun interface EmbeddedSurfaceFactory {
+  /**
+   * Returns null when the app has no React host yet. [onImeRequest] fires when a text field inside
+   * the surface gains (true) or loses (false) focus.
+   */
+  fun create(displayId: Int, hostToken: Any?, viewport: Viewport, onImeRequest: (Boolean) -> Unit): EmbeddedSurface?
+}
+
+/**
+ * Hot-core side of the -1 page: serves `TakuSurfaceBroker` sessions, one per client binder.
+ *
+ * Every surface is a `ReactSurface("MinusOneFeed")` of the single application ReactHost, so the
+ * contract's "one host, many surfaces" rule holds: the broker adds a surface, not a runtime. All
+ * calls arrive on the main thread (the service re-posts its one-way Binder calls). Nothing here may
+ * throw back into the caller: a broken surface is released and reported as an error code.
+ */
+class MinusOneSurfaceProvider(
+  private val factory: EmbeddedSurfaceFactory,
+  private val sdkInt: Int,
+  private val maxSessions: Int = 2,
+  /**
+   * A client has no session any more (detached, died, evicted, failed attach, broken surface).
+   * The service drops its per-client bookkeeping here. Not called for the internal release of a
+   * re-attach, and not called when a rejected re-attach leaves the client's old session running.
+   */
+  private val onClientGone: (Any) -> Unit = {},
+) {
+  interface Client {
+    /** Identity of the caller (its client binder). */
+    val key: Any
+    fun onSurface(surfacePackage: Any, sessionId: Long)
+    fun onError(code: Int)
+    fun onImeRequest(show: Boolean)
+  }
+
+  private class Session(val id: Long, val client: Client, val surface: EmbeddedSurface, var viewport: Viewport, var dormant: Boolean)
+
+  private val sessions = LinkedHashMap<Any, Session>()
+  private var nextId = 0L
+
+  val sessionCount: Int get() = sessions.size
+  fun isDormant(key: Any): Boolean? = sessions[key]?.dormant
+  fun sessionId(key: Any): Long? = sessions[key]?.id
+
+  fun attach(client: Client, hostToken: Any?, displayId: Int, viewport: Viewport, version: Int) {
+    if (version != SurfaceBrokerWire.VERSION) return reject(client, SurfaceBrokerWire.ERR_VERSION_MISMATCH)
+    if (sdkInt < SurfaceBrokerWire.MIN_SDK) return reject(client, SurfaceBrokerWire.ERR_UNSUPPORTED_SDK)
+    if (!viewport.valid) return reject(client, SurfaceBrokerWire.ERR_BAD_VIEWPORT)
+    // A re-attach from the same client replaces its old surface; it never stacks a second one.
+    release(client.key)
+    while (sessions.size >= maxSessions) {
+      val oldest = sessions.keys.first()
+      val evicted = sessions.remove(oldest) ?: break
+      quietly { evicted.surface.release() }
+      quietly { evicted.client.onError(SurfaceBrokerWire.ERR_EVICTED) }
+      gone(oldest)
+    }
+    val surface = try {
+      factory.create(displayId, hostToken, viewport) { show -> sessions[client.key]?.let { quietly { it.client.onImeRequest(show) } } }
+    } catch (e: Exception) {
+      return reject(client, SurfaceBrokerWire.ERR_SURFACE_CREATE_FAILED)
+    } ?: return reject(client, SurfaceBrokerWire.ERR_NO_REACT_HOST)
+    val session = Session(++nextId, client, surface, viewport, dormant = false)
+    sessions[client.key] = session
+    try {
+      client.onSurface(surface.surfacePackage, session.id)
+    } catch (e: Exception) {
+      // The client died between attach and reply: do not keep a surface nobody can show.
+      release(client.key)
+      gone(client.key)
+    }
+  }
+
+  fun updateViewport(key: Any, viewport: Viewport) {
+    val session = sessions[key] ?: return
+    if (!viewport.valid || viewport == session.viewport) return
+    val old = session.viewport
+    session.viewport = viewport
+    if (old.widthPx != viewport.widthPx || old.heightPx != viewport.heightPx) guard(key) { session.surface.resize(viewport.widthPx, viewport.heightPx) }
+    if (old.imeBottomPx != viewport.imeBottomPx) guard(key) { session.surface.setImeInset(viewport.imeBottomPx) }
+  }
+
+  /** Dormant = hidden or progress 0: the surface stops drawing until it is shown again. */
+  fun setVisibility(key: Any, visible: Boolean, progress: Float) {
+    val session = sessions[key] ?: return
+    val dormant = !visible || progress.isNaN() || progress <= 0f
+    if (dormant == session.dormant) return
+    session.dormant = dormant
+    guard(key) { session.surface.setDormant(dormant) }
+  }
+
+  fun imeState(key: Any, shown: Boolean) {
+    val session = sessions[key] ?: return
+    if (!shown) guard(key) { session.surface.clearInputFocus() }
+  }
+
+  fun detach(key: Any) { release(key); gone(key) }
+
+  /** The client's binder died (Home crashed or was killed): free its surface. */
+  fun clientDied(key: Any) { release(key); gone(key) }
+
+  fun releaseAll() {
+    val all = sessions.values.toList()
+    sessions.clear()
+    all.forEach { quietly { it.surface.release() } }
+  }
+
+  private fun release(key: Any) {
+    val session = sessions.remove(key) ?: return
+    quietly { session.surface.release() }
+  }
+
+  /** A surface that throws is broken: release it and tell its client to reconnect. */
+  private inline fun guard(key: Any, block: () -> Unit) {
+    try {
+      block()
+    } catch (e: Exception) {
+      val session = sessions.remove(key) ?: return
+      quietly { session.surface.release() }
+      quietly { session.client.onError(SurfaceBrokerWire.ERR_SURFACE_CREATE_FAILED) }
+      gone(key)
+    }
+  }
+
+  private fun reject(client: Client, code: Int) {
+    quietly { client.onError(code) }
+    if (client.key !in sessions) gone(client.key)
+  }
+
+  private fun gone(key: Any) = quietly { onClientGone(key) }
+
+  private inline fun quietly(block: () -> Unit) {
+    try { block() } catch (_: Exception) {}
+  }
+}
