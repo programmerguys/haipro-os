@@ -99,8 +99,10 @@ export function createHmrProbe(env: HmrProbeEnv): HmrProbe | null {
   const wrappedRefresh = function (this: unknown, ...args: unknown[]) {
     const started = env.now();
     let failed = false;
+    let result: unknown;
     try {
-      return originalRefresh.apply(this, args);
+      result = originalRefresh.apply(this, args);
+      return result;
     } catch (error) {
       failed = true;
       throw error;
@@ -110,8 +112,9 @@ export function createHmrProbe(env: HmrProbeEnv): HmrProbe | null {
       const count = modules;
       receivedAt = null;
       modules = 0;
-      // A refresh that threw committed nothing: no sample (it would read as a fast success).
-      if (!failed && installed) {
+      // A refresh that threw committed nothing; a trailing no-op refresh (returns null with 0 modules,
+      // e.g. metro-runtime's 30 ms timer after an immediate update-done flush) must not record a duplicate sample.
+      if (!failed && installed && !(result === null && count === 0)) {
         const id = ++seq;
         env.requestAnimationFrame(() => {
           if (!installed) return;
