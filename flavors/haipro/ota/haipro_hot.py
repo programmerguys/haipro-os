@@ -4,19 +4,19 @@
 
 Subcommands:
     haipro ship --hot [--dry-run] [--base REF] [--json]
-                      [--signing-key KEY] [--out-dir DIR] [--build-id ID]
-                      [--rollback-index N] [--device SERIAL] [--adb]
+                      [--signing-key KEY] [--out-dir DIR] [--prev-build-dir DIR]
+                      [--build-id ID] [--rollback-index N] [--device SERIAL] [--adb]
     haipro dev --hot  [--dry-run] [--device SERIAL] [--json]
                       [--port PORT] [--debounce-ms MS]
                       [--lan-host HOST] [--tailscale-host HOST]
 
 Aligned with HaiPro OS Hot Reload v2.0 execution contract:
-  - L1 GenUI AST track (~10-12 ms)
-  - L2 .hbc diff hot-bundle track (~200-300 ms)
-  - Backend RCU rule-bundle track (~0.1 s)
-  - Backend daemon dual-slot hot-cut track (30-50 ms)
-  - Priv-App diff overlay track (5-15 s)
-  - Low-level APEX / ROM staged track (blocks blind hot push; requires reboot)
+  - L1 GenUI AST track (~10-12 ms; dedicated L1 AST schema/template channel)
+  - L2 .hbc diff hot-bundle track (~200-300 ms; M1.3 split-hbc + hot-bundle-publish.py sign-split)
+  - Backend RCU rule-bundle track (~0.1 s; JSON validation + atomic push to broker bundles/)
+  - Backend daemon dual-slot hot-cut track (30-50 ms; Go hotcut/connect + haipro-supervisor / broker OTA)
+  - Priv-App diff overlay track (5-15 s; scripts/push-l3-apk.py or ota-publish.py + ota-push.py)
+  - Low-level APEX / ROM / native C++ / build-system track (blocks blind hot push; exit code 3)
 """
 
 from __future__ import annotations
@@ -32,10 +32,14 @@ import shlex
 import subprocess
 import sys
 import time
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 AGENT_APP_DIR = ROOT / "system" / "agent-app"
+AGENT_PACKAGE = "org.agentos.agent"
+HOT_INBOX_DIR = f"/data/user/0/{AGENT_PACKAGE}/files/hot_inbox"
+GENUI_AST_DIR = f"/data/user/0/{AGENT_PACKAGE}/files/genui_ast"
+RCU_BUNDLES_DIR = "/data/local/agentos/runtime/haipro/bundles"
 
 # Track identifiers (ordered by dependency-safe execution order for hot tracks)
 TRACK_BG_DAEMON = "bg_daemon_hotcut"
@@ -65,7 +69,7 @@ TRACK_METADATA: Dict[str, Dict[str, Any]] = {
     },
     TRACK_L2_HBC: {
         "id": TRACK_L2_HBC,
-        "name": "L2 .hbc Diff Hot Bundle",
+        "name": "L2 .hbc Diff Hot Bundle (split-hbc)",
         "estimated_ms": (200, 300),
         "estimated_label": "~200-300ms",
         "requires_reboot": False,
@@ -107,9 +111,8 @@ TRACK_METADATA: Dict[str, Dict[str, Any]] = {
 
 DEFAULT_METRO_PORT = 8081
 DEFAULT_HMR_DEBOUNCE_MS = 8
-DEFAULT_FAST_TRANSFORM = "1"
 
-# Path classification patterns
+# High-risk low-level / native / ROM / APEX prefixes (100% blocked from blind hot push)
 APEX_ROM_PREFIXES = (
     "framework/",
     "frameworks/",
@@ -121,8 +124,28 @@ APEX_ROM_PREFIXES = (
     "device/",
     "kernel/",
     "init/",
+    # Non-hot-reloadable system/ ROM & HAL modules (anything in system/ other than agent-app & assistant)
+    "system/camera-pipeline/",
+    "system/audio-engine/",
+    "system/display/",
+    "system/island/",
+    "system/lockscreen/",
+    "system/memory/",
+    "system/overlay/",
+    "system/proactivity/",
+    "system/surfaces/",
+    "system/taku-surf/",
+    "system/tryon/",
+    "system/desktop-widgets/",
+    "system/environment-signals/",
+    "system/notebook/",
+    "system/plugins/",
+    "system/ai/",
 )
+APEX_ROM_EXTENSIONS = {".c", ".cpp", ".cc", ".h", ".hpp", ".bp", ".mk", ".te"}
 APEX_ROM_BASENAMES = {
+    "Android.bp",
+    "Android.mk",
     "file_contexts",
     "seapp_contexts",
     "property_contexts",
@@ -132,6 +155,24 @@ APEX_ROM_BASENAMES = {
     "apex_manifest.json",
     "apex_manifest.pb",
 }
+APEX_ROM_BUILD_SCRIPTS = {
+    "scripts/build-android.sh",
+    "scripts/pixel9-image.py",
+    "scripts/pixel9-ota.py",
+    "scripts/publish-rom-release.py",
+    "scripts/make-release-keys.py",
+    "scripts/aosp-test-keys.py",
+    "scripts/image_build_config.py",
+    "scripts/image_runtime_snapshot.py",
+}
+# Directories where native/build/runtime code must be blocked rather than silently ignored
+HIGH_RISK_INFRA_PREFIXES = (
+    "adapters/",
+    "tooling/",
+    "core/",
+    "flavors/haipro/apps/",
+)
+HIGH_RISK_INFRA_EXTENSIONS = {".c", ".cpp", ".cc", ".h", ".hpp", ".bp", ".mk", ".java", ".kt", ".sh", ".aidl"}
 
 NON_RUNTIME_PREFIXES = (
     "docs/",
@@ -188,19 +229,7 @@ L2_JS_PREFIXES = (
     "system/agent-app/assets/",
 )
 L2_JS_EXTENSIONS = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".css", ".json"}
-NATIVE_EXTENSIONS = {
-    ".kt",
-    ".java",
-    ".aidl",
-    ".cpp",
-    ".cc",
-    ".c",
-    ".h",
-    ".hpp",
-    ".gradle",
-    ".kts",
-    ".pro",
-}
+PRIV_APP_NATIVE_EXTENSIONS = {".kt", ".java", ".aidl", ".gradle", ".kts", ".pro"}
 
 PIXEL9_HINTS = ("pixel 9", "pixel_9", "tokay", "caiman", "komodo", "tegu", "pixel9")
 TRANSPORT_PRIORITY = ("usb", "lan", "tailscale")
@@ -246,14 +275,46 @@ class DeviceCandidate:
 
 
 def normalize_repo_path(path: str) -> str:
-    cleaned = path.strip().replace("\\", "/")
+    cleaned = path.replace("\\", "/")
     while cleaned.startswith("./"):
         cleaned = cleaned[2:]
     return cleaned
 
 
+def parse_git_name_status_z(output: str) -> List[GitChange]:
+    """Parse NUL-delimited `git diff --name-status -z` output safely (handles UTF-8, tabs, quotes, spaces)."""
+    tokens = output.split("\0")
+    changes: List[GitChange] = []
+    i = 0
+    while i < len(tokens):
+        code = tokens[i]
+        i += 1
+        if not code:
+            continue
+        kind = code[0]
+        score: Optional[int] = None
+        if len(code) > 1 and code[1:].isdigit():
+            score = int(code[1:])
+        if kind in ("R", "C"):
+            if i + 1 >= len(tokens):
+                break
+            old_p = normalize_repo_path(tokens[i])
+            new_p = normalize_repo_path(tokens[i + 1])
+            i += 2
+            changes.append(GitChange(status=kind, path=new_p, old_path=old_p, score=score))
+        else:
+            if i >= len(tokens):
+                break
+            p = normalize_repo_path(tokens[i])
+            i += 1
+            changes.append(GitChange(status=kind, path=p, score=score))
+    return changes
+
+
 def parse_git_name_status(output: str) -> List[GitChange]:
-    """Parse `git diff --name-status` lines including renames (R###) and copies (C###)."""
+    """Parse either NUL-delimited (`-z`) or newline/tab `git diff --name-status` output."""
+    if "\0" in output:
+        return parse_git_name_status_z(output)
     changes: List[GitChange] = []
     for raw_line in output.splitlines():
         line = raw_line.strip("\r\n")
@@ -284,7 +345,7 @@ def collect_git_changes(
     include_untracked: bool = True,
     runner: Optional[Callable[..., subprocess.CompletedProcess]] = None,
 ) -> List[GitChange]:
-    """Collect changed files from git (working tree + staged, or against `--base REF`)."""
+    """Collect changed files from git using `-z` (NUL-delimited) to prevent filename quoting/tab bypasses."""
     exec_run = runner or subprocess.run
     seen: Dict[Tuple[str, str, Optional[str]], GitChange] = {}
 
@@ -298,19 +359,20 @@ def collect_git_changes(
         return proc.stdout
 
     if base_ref:
-        for ch in parse_git_name_status(_run_git(["diff", "--name-status", "-M", base_ref])):
+        for ch in parse_git_name_status(_run_git(["diff", "--name-status", "-M", "-z", base_ref])):
             seen[(ch.status, ch.path, ch.old_path)] = ch
     else:
         for diff_args in (
-            ["diff", "--cached", "--name-status", "-M"],
-            ["diff", "--name-status", "-M"],
+            ["diff", "--cached", "--name-status", "-M", "-z"],
+            ["diff", "--name-status", "-M", "-z"],
         ):
             for ch in parse_git_name_status(_run_git(diff_args)):
                 seen[(ch.status, ch.path, ch.old_path)] = ch
 
     if include_untracked:
-        untracked_out = _run_git(["ls-files", "--others", "--exclude-standard"])
-        for raw in untracked_out.splitlines():
+        untracked_out = _run_git(["ls-files", "--others", "--exclude-standard", "-z"])
+        raw_items = untracked_out.split("\0") if "\0" in untracked_out else untracked_out.splitlines()
+        for raw in raw_items:
             p = normalize_repo_path(raw)
             if p:
                 key = ("A", p, None)
@@ -330,14 +392,18 @@ def classify_path(path: str) -> str:
     name = pure.name
     suffix = pure.suffix.lower()
 
-    # 1. Low-level APEX / ROM / sepolicy / framework / services (highest priority gate)
-    if p == "Android.bp":
+    # 1. High-risk low-level APEX / ROM / sepolicy / C/C++ / AOSP build files (ALWAYS highest priority!)
+    if suffix in APEX_ROM_EXTENSIONS or name in APEX_ROM_BASENAMES:
+        return TRACK_APEX_ROM
+    if p in APEX_ROM_BUILD_SCRIPTS:
         return TRACK_APEX_ROM
     if any(p.startswith(prefix) for prefix in APEX_ROM_PREFIXES):
         return TRACK_APEX_ROM
-    if suffix == ".te" or name in APEX_ROM_BASENAMES:
-        return TRACK_APEX_ROM
     if "/sepolicy/" in f"/{p}" or "/apex/" in f"/{p}":
+        return TRACK_APEX_ROM
+    if any(p.startswith(prefix) for prefix in HIGH_RISK_INFRA_PREFIXES) and (
+        suffix in HIGH_RISK_INFRA_EXTENSIONS or name in ("AndroidManifest.xml", "build.sh")
+    ):
         return TRACK_APEX_ROM
 
     # 2. Non-runtime docs, tests, metadata
@@ -366,17 +432,15 @@ def classify_path(path: str) -> str:
     if any(p.startswith(prefix) for prefix in DAEMON_HOTCUT_PREFIXES):
         return TRACK_BG_DAEMON
 
-    # 6. Priv-App diff overlay (native Kotlin/Java/Manifest/permissions/plugins)
+    # 6. Priv-App diff overlay (ONLY agent-app & assistant Kotlin/Java/Manifest/plugins/resources)
     if p.startswith("system/agent-app/modules/") and (
-        "/android/" in p or suffix in NATIVE_EXTENSIONS or name == "AndroidManifest.xml"
+        "/android/" in p or suffix in PRIV_APP_NATIVE_EXTENSIONS or name == "AndroidManifest.xml"
     ):
         return TRACK_PRIV_APP
     if p.startswith(("system/agent-app/android/", "system/agent-app/plugins/", "system/assistant/src/")):
         return TRACK_PRIV_APP
-    if p in ("system/agent-app/Android.bp", "system/assistant/Android.bp"):
-        return TRACK_PRIV_APP
-    if p.startswith("system/") and (
-        suffix in NATIVE_EXTENSIONS
+    if p.startswith(("system/agent-app/", "system/assistant/")) and (
+        suffix in PRIV_APP_NATIVE_EXTENSIONS
         or name == "AndroidManifest.xml"
         or name.startswith("privapp-permissions")
         or "/res/" in p
@@ -389,248 +453,269 @@ def classify_path(path: str) -> str:
     ):
         return TRACK_L2_HBC
 
-    # 8. Host tooling / repo infra vs unknown system runtime fallback
-    if p.startswith(("flavors/haipro/ota/", "scripts/", "tooling/", "sdk/", "adapters/", "core/", "spec/")):
+    # 8. Host tooling / repo infra vs conservative block for unrecognized system/ runtime files
+    if p.startswith(("flavors/haipro/ota/", "scripts/", "sdk/", "spec/")):
         return TRACK_NON_RUNTIME
     if p.startswith("system/"):
-        return TRACK_PRIV_APP
+        return TRACK_APEX_ROM
 
     return TRACK_NON_RUNTIME
+
+
+def _adb_prefix(device: Optional[str]) -> List[str]:
+    return ["adb", "-s", device] if device else ["adb"]
+
+
+def _resolve_out_dir(repo_root: pathlib.Path, out_dir: str) -> pathlib.Path:
+    p = pathlib.Path(out_dir)
+    return p.resolve() if p.is_absolute() else (repo_root / p).resolve()
 
 
 def _build_track_commands(
     track: str,
     files: List[str],
     *,
+    repo_root: pathlib.Path,
     signing_key: str,
     out_dir: str,
+    prev_build_dir: Optional[str],
     build_id: str,
     rollback_index: int,
     device: Optional[str],
     use_adb: bool,
 ) -> List[Dict[str, Any]]:
-    """Build concrete CLI commands for a given track, integrating repo scripts."""
-    adb_flag = ["--adb"] + (["--adb-serial", device] if device else []) if use_adb else []
-    device_flag = ["--serial", device] if device else []
+    """Build concrete CLI commands for a given track, 100% aligned with real downstream script CLIs."""
+    abs_out = _resolve_out_dir(repo_root, out_dir)
+    adb = _adb_prefix(device)
 
     if track == TRACK_L1_GENUI:
-        return [
-            {
-                "track": track,
-                "step": "push_genui_ast",
-                "description": "Sign and hot-push L1 GenUI AST / Schema bundle (~10-12ms)",
-                "cmd": [
-                    "python3",
-                    "flavors/haipro/ota/hot-bundle-publish.py",
-                    "sign",
-                    "--signing-key",
-                    signing_key,
-                    "--bundle",
-                    files[0] if files else "genui/schema.json",
-                    "--build-id",
-                    build_id,
-                    "--rollback-index",
-                    str(rollback_index),
-                    "--out-dir",
-                    f"{out_dir}/l1-genui",
-                ],
-            },
-            {
-                "track": track,
-                "step": "deliver_genui_ast",
-                "description": "Deliver signed L1 GenUI AST manifest via OTA push",
-                "cmd": [
-                    "python3",
-                    "flavors/haipro/ota/ota-push.py",
-                    "--manifest-file",
-                    f"{out_dir}/l1-genui/manifest.json",
-                    *adb_flag,
-                ],
-            },
-        ]
-
-    if track == TRACK_L2_HBC:
-        bundle_out = f"{out_dir}/l2-hbc/index.android.bundle"
-        cmds: List[Dict[str, Any]] = [
-            {
-                "track": track,
-                "step": "bundle_hbc",
-                "description": "Compile JS/TSX into Hermes bytecode (.hbc) bundle",
-                "cwd": "system/agent-app",
-                "cmd": [
-                    "npx",
-                    "expo",
-                    "export:embed",
-                    "--platform",
-                    "android",
-                    "--dev",
-                    "false",
-                    "--entry-file",
-                    "index.ts",
-                    "--bundle-output",
-                    bundle_out,
-                ],
-            },
-            {
-                "track": track,
-                "step": "sign_hbc",
-                "description": "Sign L2 .hbc hot bundle with Ed25519 + rollback_index (M1.1 safety belt)",
-                "cmd": [
-                    "python3",
-                    "flavors/haipro/ota/hot-bundle-publish.py",
-                    "sign",
-                    "--signing-key",
-                    signing_key,
-                    "--bundle",
-                    bundle_out,
-                    "--build-id",
-                    build_id,
-                    "--rollback-index",
-                    str(rollback_index),
-                    "--out-dir",
-                    f"{out_dir}/l2-hbc",
-                ],
-            },
-        ]
-        if use_adb:
+        json_files = [str((repo_root / f).resolve()) for f in files if f.endswith(".json")]
+        cmds: List[Dict[str, Any]] = []
+        if json_files:
             cmds.append(
                 {
                     "track": track,
-                    "step": "adb_stage_hbc",
-                    "description": "Generate ADB inbox stage commands for signed L2 .hbc bundle",
+                    "step": "validate_genui_ast",
+                    "channel": "l1_genui_ast",
+                    "description": "Validate L1 GenUI AST JSON schema/template files (never signed as index.android.bundle)",
                     "cmd": [
                         "python3",
-                        "flavors/haipro/ota/hot-bundle-publish.py",
-                        "drill-commands",
-                        "--out-dir",
-                        f"{out_dir}/l2-hbc",
-                        *device_flag,
+                        "-c",
+                        "import json, pathlib, sys; [json.loads(pathlib.Path(p).read_text(encoding='utf-8')) for p in sys.argv[1:]]",
+                        *json_files,
                     ],
                 }
             )
-        else:
+        cmds.append(
+            {
+                "track": track,
+                "step": "stage_genui_ast_advisory",
+                "channel": "l1_genui_ast",
+                "advisory": True,
+                "description": (
+                    f"L1 GenUI AST target channel ({GENUI_AST_DIR}, ~10-12ms); "
+                    "M2.1 L1 GenUI AST runtime receiver pending merge (not disguised as Hermes index.android.bundle)"
+                ),
+                "cmd": [
+                    *adb,
+                    "shell",
+                    f"mkdir -p {GENUI_AST_DIR}",
+                ],
+            }
+        )
+        return cmds
+
+    if track == TRACK_L2_HBC:
+        abs_split_build = abs_out / "l2-split-build"
+        abs_signed_dir = abs_out / "l2-hbc"
+        build_cmd = [
+            "node",
+            "scripts/build-split-hbc.cjs",
+            "--out",
+            str(abs_split_build),
+        ]
+        sign_cmd = [
+            "python3",
+            "flavors/haipro/ota/hot-bundle-publish.py",
+            "sign-split",
+            "--signing-key",
+            signing_key,
+            "--vendor",
+            str(abs_split_build / "vendor.hbc"),
+            "--app",
+            str(abs_split_build / "app.hbc"),
+            "--build-id",
+            build_id,
+            "--rollback-index",
+            str(rollback_index),
+            "--out-dir",
+            str(abs_signed_dir),
+        ]
+        if prev_build_dir:
+            abs_prev = _resolve_out_dir(repo_root, prev_build_dir)
+            build_cmd.extend(["--base", str(abs_prev)])
+            sign_cmd.extend(["--base-dir", str(abs_prev), "--app-alt", str(abs_split_build / "app.base.hbc")])
+
+        # L2 hot-bundle-signed/1 is NOT accepted by ota-push.py (which only accepts haipro.ota-signed/1).
+        # Deliver directly into the M1.1/M1.3 root-only hot_inbox over ADB (never drill-commands fake-exec).
+        deliver_dir = abs_signed_dir / "delta" if prev_build_dir else abs_signed_dir
+        push_files = (
+            [f"{deliver_dir}/."]
+            if prev_build_dir
+            else [
+                str(deliver_dir / "vendor.hbc"),
+                str(deliver_dir / "app.hbc"),
+                str(deliver_dir / "manifest.json"),
+            ]
+        )
+        return [
+            {
+                "track": track,
+                "step": "build_split_hbc",
+                "description": "Build M1.3 two-layer split-hbc (vendor.hbc + app.hbc) using absolute output path",
+                "cwd": "system/agent-app",
+                "cmd": build_cmd,
+            },
+            {
+                "track": track,
+                "step": "sign_split_hbc",
+                "description": "Sign haipro.hot-bundle/2 split-hbc with Ed25519 + rollback_index (M1.1/M1.3)",
+                "cmd": sign_cmd,
+            },
+            {
+                "track": track,
+                "step": "adb_mkdir_hot_inbox",
+                "description": f"Prepare root-only hot_inbox ({HOT_INBOX_DIR}) on device",
+                "cmd": [*adb, "shell", f"mkdir -p {HOT_INBOX_DIR}"],
+            },
+            {
+                "track": track,
+                "step": "adb_push_hot_bundle",
+                "description": "Push signed split-hbc layers and manifest.json to hot_inbox",
+                "cmd": [*adb, "push", *push_files, f"{HOT_INBOX_DIR}/"],
+            },
+            {
+                "track": track,
+                "step": "adb_fixup_hot_inbox_selinux",
+                "description": "Fix hot_inbox ownership and SELinux context so TakuAgent stages on next reload",
+                "cmd": [
+                    *adb,
+                    "shell",
+                    f"u=$(stat -c %u /data/user/0/{AGENT_PACKAGE}); chown -R $u:$u {HOT_INBOX_DIR}; restorecon -R {HOT_INBOX_DIR}",
+                ],
+            },
+        ]
+
+    if track == TRACK_BG_RCU:
+        abs_files = [str((repo_root / f).resolve()) for f in files]
+        cmds = [
+            {
+                "track": track,
+                "step": "validate_rcu_bundles",
+                "description": "Validate RCU rule bundle JSON files before pushing to broker bundles/",
+                "cmd": [
+                    "python3",
+                    "-c",
+                    "import json, pathlib, sys; [json.loads(pathlib.Path(p).read_text(encoding='utf-8')) for p in sys.argv[1:]]",
+                    *abs_files,
+                ],
+            },
+            {
+                "track": track,
+                "step": "adb_mkdir_rcu_bundles",
+                "description": f"Ensure broker RCU rule bundle directory exists ({RCU_BUNDLES_DIR})",
+                "cmd": [*adb, "shell", f"mkdir -p {RCU_BUNDLES_DIR}"],
+            },
+        ]
+        for rel, abs_path in zip(files, abs_files):
+            fname = pathlib.PurePosixPath(rel).name
+            tmp_remote = f"{RCU_BUNDLES_DIR}/.{fname}.tmp"
+            final_remote = f"{RCU_BUNDLES_DIR}/{fname}"
             cmds.append(
                 {
                     "track": track,
-                    "step": "ota_push_hbc",
-                    "description": "Push signed L2 .hbc bundle via ota-push.py",
-                    "cmd": [
-                        "python3",
-                        "flavors/haipro/ota/ota-push.py",
-                        "--manifest-file",
-                        f"{out_dir}/l2-hbc/manifest.json",
-                    ],
+                    "step": f"push_rcu_bundle_{fname}",
+                    "description": f"Stage {fname} to hidden temp file for atomic RCU reload (~0.1s)",
+                    "cmd": [*adb, "push", abs_path, tmp_remote],
+                }
+            )
+            cmds.append(
+                {
+                    "track": track,
+                    "step": f"commit_rcu_bundle_{fname}",
+                    "description": f"Atomically rename {fname} into {RCU_BUNDLES_DIR} to trigger WatchService RCU swap",
+                    "cmd": [*adb, "shell", "mv", tmp_remote, final_remote],
                 }
             )
         return cmds
 
-    if track == TRACK_BG_RCU:
-        return [
-            {
-                "track": track,
-                "step": "publish_rcu_rules",
-                "description": "Publish RCU rule bundle for Broker RuleBundleRegistry (~0.1s reload)",
-                "cmd": [
-                    "python3",
-                    "flavors/haipro/ota/ota-publish.py",
-                    "publish",
-                    "--signing-key",
-                    signing_key,
-                    "--out-dir",
-                    f"{out_dir}/rcu-rules",
-                ],
-            },
-            {
-                "track": track,
-                "step": "push_rcu_rules",
-                "description": "Push RCU rule bundle update to broker",
-                "cmd": [
-                    "python3",
-                    "flavors/haipro/ota/ota-push.py",
-                    "--manifest-file",
-                    f"{out_dir}/rcu-rules/manifest.json",
-                    "--components",
-                    "broker",
-                    *adb_flag,
-                ],
-            },
-        ]
-
     if track == TRACK_BG_DAEMON:
-        return [
-            {
-                "track": track,
-                "step": "publish_daemon_slot",
-                "description": "Sign and package backend daemon / broker artifact for dual-slot hot cut (30-50ms)",
-                "cmd": [
-                    "python3",
-                    "flavors/haipro/ota/ota-publish.py",
-                    "publish",
-                    "--signing-key",
-                    signing_key,
-                    "--out-dir",
-                    f"{out_dir}/daemon-hotcut",
-                ],
-            },
-            {
-                "track": track,
-                "step": "push_daemon_slot",
-                "description": "Trigger dual-slot warm-standby cutover via ota-push.py (broker-mux zero-drop)",
-                "cmd": [
-                    "python3",
-                    "flavors/haipro/ota/ota-push.py",
-                    "--manifest-file",
-                    f"{out_dir}/daemon-hotcut/manifest.json",
-                    "--components",
-                    "broker",
-                    *adb_flag,
-                ],
-            },
-        ]
-
-    if track == TRACK_PRIV_APP:
-        touches_assistant = any(f.startswith("system/assistant/") for f in files)
-        touches_agent = any(f.startswith(("system/agent-app/", "app/")) for f in files) or not touches_assistant
-        components: List[str] = []
+        touches_hotcut = any(f.startswith("flavors/haipro/hotcut/") for f in files)
+        touches_connect = any(f.startswith("flavors/haipro/connect/") for f in files)
+        touches_broker = any(f.startswith("system/assistant/broker/") for f in files)
+        abs_daemon_dir = abs_out / "daemon-hotcut"
         cmds = []
-        if touches_agent:
-            components.append("agent")
+        if touches_hotcut:
             cmds.append(
                 {
                     "track": track,
-                    "step": "push_priv_app_agent",
-                    "description": "Build and diff-overlay TakuAgent Priv-App APK (5-15s)",
-                    "cmd": [
-                        "python3",
-                        "scripts/push-l3-apk.py",
-                        "--component",
-                        "agent-app",
-                        *device_flag,
-                    ],
+                    "step": "build_hotcut_supervisor",
+                    "description": "Build Go haipro-supervisor & broker-mux binaries",
+                    "cwd": "flavors/haipro/hotcut",
+                    "cmd": ["go", "build", "-o", str(abs_daemon_dir / "haipro-supervisor"), "./cmd/haipro-supervisor"],
                 }
             )
-        if touches_assistant:
-            components.append("assistant")
             cmds.append(
                 {
                     "track": track,
-                    "step": "push_priv_app_assistant",
-                    "description": "Build and diff-overlay AgentOSAssistant Priv-App APK (5-15s)",
-                    "cmd": [
-                        "python3",
-                        "scripts/push-l3-apk.py",
-                        "--component",
-                        "assistant",
-                        *device_flag,
-                    ],
+                    "step": "build_hotcut_mux",
+                    "description": "Build Go broker-mux binary",
+                    "cwd": "flavors/haipro/hotcut",
+                    "cmd": ["go", "build", "-o", str(abs_daemon_dir / "broker-mux"), "./cmd/broker-mux"],
                 }
             )
-        if not use_adb:
             cmds.append(
                 {
                     "track": track,
-                    "step": "ota_publish_priv_app",
-                    "description": "Publish signed Priv-App OTA manifest",
+                    "step": "supervisor_deploy_slot",
+                    "description": "Trigger zero-drop dual-slot hot cut via haipro-supervisor deploy -slot b (30-50ms)",
+                    "cmd": [*adb, "shell", "haipro-supervisor", "deploy", "-slot", "b"],
+                }
+            )
+        if touches_connect:
+            cmds.append(
+                {
+                    "track": track,
+                    "step": "build_haipro_connect",
+                    "description": "Build Go haipro-connect daemon binary",
+                    "cwd": "flavors/haipro/connect",
+                    "cmd": ["go", "build", "-o", str(abs_daemon_dir / "haipro-connect"), "./cmd/haipro-connect"],
+                }
+            )
+            cmds.append(
+                {
+                    "track": track,
+                    "step": "supervisor_deploy_connect",
+                    "description": "Trigger dual-slot MBB tunnel_epoch hot cut via haipro-supervisor deploy -slot b",
+                    "cmd": [*adb, "shell", "haipro-supervisor", "deploy", "-slot", "b"],
+                }
+            )
+        if touches_broker:
+            abs_broker_ota = abs_out / "broker-ota"
+            adb_push_flags = ["--adb", *(["--adb-serial", device] if device else [])] if use_adb else []
+            cmds.append(
+                {
+                    "track": track,
+                    "step": "build_broker_jar",
+                    "description": "Build task-broker.jar",
+                    "cmd": ["bash", "system/assistant/build.sh"],
+                }
+            )
+            cmds.append(
+                {
+                    "track": track,
+                    "step": "publish_broker_ota",
+                    "description": "Sign task-broker.jar OTA manifest via ota-publish.py",
                     "cmd": [
                         "python3",
                         "flavors/haipro/ota/ota-publish.py",
@@ -638,7 +723,93 @@ def _build_track_commands(
                         "--signing-key",
                         signing_key,
                         "--out-dir",
-                        f"{out_dir}/priv-app",
+                        str(abs_broker_ota),
+                        "--broker",
+                        str((repo_root / "system/assistant/out/task-broker.jar").resolve()),
+                    ],
+                }
+            )
+            cmds.append(
+                {
+                    "track": track,
+                    "step": "push_broker_ota",
+                    "description": "Push signed broker update via ota-push.py --components broker",
+                    "cmd": [
+                        "python3",
+                        "flavors/haipro/ota/ota-push.py",
+                        "--manifest-file",
+                        str(abs_broker_ota / "manifest.json"),
+                        "--components",
+                        "broker",
+                        *adb_push_flags,
+                    ],
+                }
+            )
+        return cmds
+
+    if track == TRACK_PRIV_APP:
+        touches_assistant = any(f.startswith("system/assistant/") for f in files)
+        touches_agent = any(f.startswith(("system/agent-app/", "app/")) for f in files) or not touches_assistant
+        components: List[str] = []
+        cmds = []
+        if use_adb or device:
+            # Align 100% with real scripts/push-l3-apk.py: positional component + required --serial + required --backup-dir
+            serial = device or "PIXEL9_SERIAL"
+            if touches_agent:
+                components.append("agent")
+                cmds.append(
+                    {
+                        "track": track,
+                        "step": "push_priv_app_agent",
+                        "description": "Build and diff-overlay TakuAgent Priv-App APK via scripts/push-l3-apk.py (5-15s)",
+                        "cmd": [
+                            "python3",
+                            "scripts/push-l3-apk.py",
+                            "agent-app",
+                            "--serial",
+                            serial,
+                            "--backup-dir",
+                            str(abs_out / f"l3-backup-agent-app-{build_id}"),
+                        ],
+                    }
+                )
+            if touches_assistant:
+                components.append("assistant")
+                cmds.append(
+                    {
+                        "track": track,
+                        "step": "push_priv_app_assistant",
+                        "description": "Build and diff-overlay AgentOSAssistant Priv-App APK via scripts/push-l3-apk.py (5-15s)",
+                        "cmd": [
+                            "python3",
+                            "scripts/push-l3-apk.py",
+                            "assistant",
+                            "--serial",
+                            serial,
+                            "--backup-dir",
+                            str(abs_out / f"l3-backup-assistant-{build_id}"),
+                        ],
+                    }
+                )
+        else:
+            abs_priv_ota = abs_out / "priv-app"
+            if touches_agent:
+                components.append("agent")
+            if touches_assistant:
+                components.append("assistant")
+            cmds.append(
+                {
+                    "track": track,
+                    "step": "ota_publish_priv_app",
+                    "description": "Publish signed Priv-App OTA manifest via ota-publish.py",
+                    "cmd": [
+                        "python3",
+                        "flavors/haipro/ota/ota-publish.py",
+                        "publish",
+                        "--signing-key",
+                        signing_key,
+                        "--out-dir",
+                        str(abs_priv_ota),
                     ],
                 }
             )
@@ -651,7 +822,7 @@ def _build_track_commands(
                         "python3",
                         "flavors/haipro/ota/ota-push.py",
                         "--manifest-file",
-                        f"{out_dir}/priv-app/manifest.json",
+                        str(abs_priv_ota / "manifest.json"),
                         "--components",
                         ",".join(components),
                     ],
@@ -664,7 +835,7 @@ def _build_track_commands(
             {
                 "track": track,
                 "step": "staged_apex_rom_flow",
-                "description": "Route high-risk framework/sepolicy/APEX changes to Staged APEX / full ROM OTA (reboot required)",
+                "description": "Route high-risk framework/sepolicy/APEX/native changes to Staged APEX / full ROM OTA (reboot required)",
                 "cmd": [
                     "python3",
                     "scripts/pixel9-ota.py",
@@ -680,9 +851,11 @@ def _build_track_commands(
 def plan_hot_ship(
     changes: Sequence[GitChange],
     *,
+    repo_root: pathlib.Path = ROOT,
     base_ref: Optional[str] = None,
     signing_key: str = "~/.haipro-ota/signing.pem",
     out_dir: str = "out/hot-ship",
+    prev_build_dir: Optional[str] = None,
     build_id: Optional[str] = None,
     rollback_index: int = 1,
     device: Optional[str] = None,
@@ -734,13 +907,13 @@ def plan_hot_ship(
             "commands": [],
         }
 
-    # Safety Gate 1: APEX / ROM / sepolicy / framework blocks blind hot push
+    # Safety Gate 1: APEX / ROM / sepolicy / framework / native C++ / build files block blind hot push
     if TRACK_APEX_ROM in track_files:
         blocked = True
         requires_reboot = True
         apex_paths = track_files[TRACK_APEX_ROM]
         warnings.append(
-            "BLOCKED: High-risk low-level paths touched ("
+            "BLOCKED: High-risk low-level/native/build paths touched ("
             + ", ".join(apex_paths[:5])
             + (" ..." if len(apex_paths) > 5 else "")
             + "). Hot push aborted; route to Staged APEX / full ROM OTA with reboot."
@@ -751,7 +924,7 @@ def plan_hot_ship(
                 {
                     "from": other,
                     "to": TRACK_APEX_ROM,
-                    "reason": "Blocked and routed to Staged APEX / ROM because low-level framework/sepolicy/APEX files changed.",
+                    "reason": "Blocked and routed to Staged APEX / ROM because low-level/native/build files changed.",
                 }
             )
         execution_tracks = [TRACK_APEX_ROM]
@@ -770,7 +943,6 @@ def plan_hot_ship(
                     ),
                 }
             )
-            # Merge JS files into priv-app context for traceability without losing raw track_files
         execution_tracks = [t for t in EXECUTION_ORDER if t in active_tracks]
 
     commands: List[Dict[str, Any]] = []
@@ -788,8 +960,10 @@ def plan_hot_ship(
             _build_track_commands(
                 track,
                 files_for_track,
+                repo_root=repo_root,
                 signing_key=signing_key,
                 out_dir=out_dir,
+                prev_build_dir=prev_build_dir,
                 build_id=effective_build_id,
                 rollback_index=rollback_index,
                 device=device,
@@ -835,7 +1009,6 @@ def _classify_endpoint_transport(target: str) -> str:
     elif target.startswith("[") and "]:" in target:
         host = target[1 : target.index("]:")]
     else:
-        # Pure serial (no port) -> USB
         return "usb"
 
     try:
@@ -1132,7 +1305,8 @@ def render_ship_human(plan: Dict[str, Any], dry_run: bool) -> str:
     if plan["commands"]:
         lines.append("Commands:")
         for entry in plan["commands"]:
-            lines.append(f"  $ {_format_cmd(entry)}")
+            tag = " [advisory]" if entry.get("advisory") else ""
+            lines.append(f"  $ {_format_cmd(entry)}{tag}")
     return "\n".join(lines)
 
 
@@ -1180,12 +1354,13 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="subcommand", required=True)
 
     ship = sub.add_parser("ship", help="Analyze git diff and route changes to the optimal hot-reload track")
-    ship.add_argument("--hot", action="store_true", help="Enable v2.0 multi-track hot-reload router")
+    ship.add_argument("--hot", action="store_true", required=True, help="Required: enable v2.0 multi-track hot-reload router")
     ship.add_argument("--dry-run", action="store_true", help="Print routing plan without executing commands")
     ship.add_argument("--base", dest="base_ref", help="Compare against git ref (e.g. origin/main)")
     ship.add_argument("--json", action="store_true", dest="as_json", help="Emit structured JSON plan")
     ship.add_argument("--signing-key", default=os.environ.get("HAIPRO_OTA_SIGNING_KEY", "~/.haipro-ota/signing.pem"))
     ship.add_argument("--out-dir", default="out/hot-ship")
+    ship.add_argument("--prev-build-dir", help="Previous split-hbc build dir for M1.3 HPD1 KB delta patches")
     ship.add_argument("--build-id")
     ship.add_argument("--rollback-index", type=int, default=1)
     ship.add_argument("--device", help="Target ADB device serial/endpoint")
@@ -1193,7 +1368,7 @@ def build_parser() -> argparse.ArgumentParser:
     ship.add_argument("--no-untracked", action="store_true", help="Ignore untracked files in git status")
 
     dev = sub.add_parser("dev", help="Start M1.2 ultra-fast dev HMR loop with automatic Pixel 9 link discovery")
-    dev.add_argument("--hot", action="store_true", help="Enable M1.2 hot dev mode (SWC + 8ms debounce)")
+    dev.add_argument("--hot", action="store_true", required=True, help="Required: enable M1.2 hot dev mode (SWC + 8ms debounce)")
     dev.add_argument("--dry-run", action="store_true", help="Print discovered link and startup commands only")
     dev.add_argument("--device", help="Explicit Pixel 9 ADB serial or host:port")
     dev.add_argument("--json", action="store_true", dest="as_json", help="Emit structured JSON plan")
@@ -1233,9 +1408,11 @@ def main(
 
         plan = plan_hot_ship(
             changes,
+            repo_root=repo_root,
             base_ref=args.base_ref,
             signing_key=args.signing_key,
             out_dir=args.out_dir,
+            prev_build_dir=args.prev_build_dir,
             build_id=args.build_id,
             rollback_index=args.rollback_index,
             device=args.device,
@@ -1250,6 +1427,9 @@ def main(
             return 0
         if plan["blocked"]:
             return 3
+        if args.adb and not args.device and TRACK_PRIV_APP in plan["execution_tracks"]:
+            print("error: Priv-App ADB overlay via scripts/push-l3-apk.py requires --device SERIAL", file=sys.stderr)
+            return 2
         return _execute_commands(plan["commands"], repo_root=repo_root, runner=runner)
 
     if args.subcommand == "dev":

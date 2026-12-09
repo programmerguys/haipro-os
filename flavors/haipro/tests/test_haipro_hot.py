@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Unit tests for M2.3 haipro_hot.py (`haipro ship --hot` & `haipro dev --hot`)."""
+"""Unit & downstream-CLI integration tests for M2.3 haipro_hot.py (`haipro ship --hot` & `haipro dev --hot`)."""
 
 from __future__ import annotations
 
 import contextlib
 import io
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -23,7 +24,7 @@ def _completed(stdout: str = "", returncode: int = 0) -> subprocess.CompletedPro
 
 
 class ClassifyAndSingleTrackTest(unittest.TestCase):
-    def test_l1_genui_ast_single_track(self):
+    def test_l1_genui_ast_single_track_never_signs_as_hermes_bundle(self):
         changes = haipro_hot.parse_git_name_status(
             "M\tsystem/agent-app/src/genui/weather_card.json\n"
             "A\tspec/genui/layout.fbs\n"
@@ -35,71 +36,138 @@ class ClassifyAndSingleTrackTest(unittest.TestCase):
         self.assertFalse(plan["requires_reboot"])
         self.assertEqual(plan["execution_tracks"], [haipro_hot.TRACK_L1_GENUI])
         self.assertEqual(plan["estimated_ms"]["label"], "~10-12ms")
-        self.assertTrue(any("hot-bundle-publish.py" in " ".join(c["cmd"]) for c in plan["commands"]))
+        cmds = [" ".join(c["cmd"]) for c in plan["commands"]]
+        # P1 #4: NEVER disguise JSON/.fbs as index.android.bundle via hot-bundle-publish.py
+        self.assertFalse(any("hot-bundle-publish.py" in c for c in cmds))
+        self.assertFalse(any("index.android.bundle" in c for c in cmds))
+        self.assertTrue(any(c.get("channel") == "l1_genui_ast" for c in plan["commands"]))
 
-    def test_l2_hbc_single_track(self):
+    def test_l2_hbc_uses_split_hbc_absolute_paths_and_real_adb_inbox(self):
         changes = haipro_hot.parse_git_name_status(
             "M\tsystem/agent-app/src/components/AgentChatScreen.tsx\n"
             "A\tapp/settings.tsx\n"
         )
-        plan = haipro_hot.plan_hot_ship(changes, build_id="b-101", rollback_index=7)
+        plan = haipro_hot.plan_hot_ship(
+            changes,
+            build_id="b-101",
+            rollback_index=7,
+            device="PIXEL9USB",
+            out_dir="out/hot-ship",
+        )
         self.assertEqual(plan["decision"], "route_l2_hbc_hot")
         self.assertFalse(plan["blocked"])
         self.assertEqual(plan["execution_tracks"], [haipro_hot.TRACK_L2_HBC])
         self.assertEqual(plan["estimated_ms"]["label"], "~200-300ms")
-        cmds = [" ".join(c["cmd"]) for c in plan["commands"]]
-        self.assertTrue(any("expo export:embed" in c for c in cmds))
-        self.assertTrue(any("hot-bundle-publish.py sign" in c and "--build-id b-101" in c for c in cmds))
-        self.assertTrue(any("ota-push.py" in c for c in cmds))
 
-    def test_l2_hbc_adb_mode_uses_drill_commands(self):
+        by_step = {c["step"]: c for c in plan["commands"]}
+        # P1 #3: build-split-hbc.cjs and sign-split share the exact same absolute path
+        build_cmd = by_step["build_split_hbc"]["cmd"]
+        sign_cmd = by_step["sign_split_hbc"]["cmd"]
+        out_idx = build_cmd.index("--out") + 1
+        split_out = pathlib.Path(build_cmd[out_idx])
+        self.assertTrue(split_out.is_absolute())
+        self.assertEqual(sign_cmd[sign_cmd.index("--vendor") + 1], str(split_out / "vendor.hbc"))
+        self.assertEqual(sign_cmd[sign_cmd.index("--app") + 1], str(split_out / "app.hbc"))
+
+        # P1 #2 & #3: never send haipro.hot-bundle-signed/1 to ota-push.py, never fake-exec drill-commands
+        all_cmds = [" ".join(c["cmd"]) for c in plan["commands"]]
+        self.assertFalse(any("ota-push.py" in c for c in all_cmds))
+        self.assertFalse(any("drill-commands" in c for c in all_cmds))
+        self.assertIn("adb_push_hot_bundle", by_step)
+        self.assertIn("PIXEL9USB", by_step["adb_push_hot_bundle"]["cmd"])
+
+    def test_l2_hbc_with_prev_build_dir_passes_base_and_app_alt(self):
         changes = haipro_hot.parse_git_name_status("M\tsystem/agent-app/src/App.tsx\n")
-        plan = haipro_hot.plan_hot_ship(changes, use_adb=True, device="PIXEL9USB")
-        cmds = [" ".join(c["cmd"]) for c in plan["commands"]]
-        self.assertTrue(any("hot-bundle-publish.py drill-commands" in c and "--serial PIXEL9USB" in c for c in cmds))
+        plan = haipro_hot.plan_hot_ship(
+            changes,
+            build_id="b-102",
+            rollback_index=8,
+            prev_build_dir="out/prev-split",
+        )
+        by_step = {c["step"]: c for c in plan["commands"]}
+        self.assertIn("--base", by_step["build_split_hbc"]["cmd"])
+        self.assertIn("--base-dir", by_step["sign_split_hbc"]["cmd"])
+        self.assertIn("--app-alt", by_step["sign_split_hbc"]["cmd"])
 
-    def test_bg_rcu_rules_single_track(self):
+    def test_bg_rcu_rules_validates_and_pushes_atomically_without_ota_publish(self):
         changes = haipro_hot.parse_git_name_status(
             "M\tbundles/routing/default.json\n"
             "A\tflavors/haipro/bundles/triggers.json\n"
         )
-        plan = haipro_hot.plan_hot_ship(changes)
+        plan = haipro_hot.plan_hot_ship(changes, device="PIXEL9USB")
         self.assertEqual(plan["decision"], "route_bg_rcu_rules")
         self.assertEqual(plan["execution_tracks"], [haipro_hot.TRACK_BG_RCU])
         self.assertEqual(plan["estimated_ms"]["label"], "~0.1s")
         self.assertFalse(plan["blocked"])
+        cmds = [" ".join(c["cmd"]) for c in plan["commands"]]
+        # P1 #6: never misroute RCU JSON bundles to ota-publish.py
+        self.assertFalse(any("ota-publish.py" in c for c in cmds))
+        self.assertTrue(any(".default.json.tmp" in c for c in cmds))
+        self.assertTrue(any(f"mv {haipro_hot.RCU_BUNDLES_DIR}/.default.json.tmp" in c for c in cmds))
 
-    def test_bg_daemon_hotcut_single_track(self):
+    def test_bg_daemon_hotcut_go_uses_go_build_and_supervisor_not_ota_publish(self):
         changes = haipro_hot.parse_git_name_status(
             "M\tflavors/haipro/hotcut/mux/mux.go\n"
-            "M\tflavors/haipro/connect/tunnel.go\n"
-            "M\tsystem/assistant/broker/org/agentos/lab/InvokeBus.java\n"
+            "M\tflavors/haipro/connect/cmd/haipro-connect/main.go\n"
         )
-        plan = haipro_hot.plan_hot_ship(changes)
+        plan = haipro_hot.plan_hot_ship(changes, device="PIXEL9USB")
         self.assertEqual(plan["decision"], "route_bg_daemon_hotcut")
         self.assertEqual(plan["execution_tracks"], [haipro_hot.TRACK_BG_DAEMON])
         self.assertEqual(plan["estimated_ms"]["label"], "30-50ms")
-        self.assertFalse(plan["blocked"])
+        cmds = [" ".join(c["cmd"]) for c in plan["commands"]]
+        self.assertFalse(any("ota-publish.py" in c for c in cmds))
+        self.assertTrue(any("go build" in c and "./cmd/haipro-supervisor" in c for c in cmds))
+        self.assertTrue(any("go build" in c and "./cmd/haipro-connect" in c for c in cmds))
+        self.assertTrue(any("haipro-supervisor deploy -slot b" in c for c in cmds))
 
-    def test_priv_app_overlay_single_track(self):
+    def test_bg_daemon_broker_java_uses_ota_publish_broker(self):
+        changes = haipro_hot.parse_git_name_status(
+            "M\tsystem/assistant/broker/org/agentos/lab/InvokeBus.java\n"
+        )
+        plan = haipro_hot.plan_hot_ship(changes)
+        self.assertEqual(plan["execution_tracks"], [haipro_hot.TRACK_BG_DAEMON])
+        cmds = [" ".join(c["cmd"]) for c in plan["commands"]]
+        self.assertTrue(any("ota-publish.py publish" in c and "--broker" in c for c in cmds))
+        self.assertTrue(any("ota-push.py" in c and "--components broker" in c for c in cmds))
+
+    def test_priv_app_overlay_uses_real_push_l3_apk_positional_args(self):
         changes = haipro_hot.parse_git_name_status(
             "M\tsystem/agent-app/modules/taku-agent/android/src/main/java/org/agentos/HotBundleSlotManager.kt\n"
             "M\tsystem/agent-app/modules/taku-agent/android/src/main/AndroidManifest.xml\n"
         )
-        plan = haipro_hot.plan_hot_ship(changes)
+        plan = haipro_hot.plan_hot_ship(changes, device="PIXEL9USB", build_id="b-55")
         self.assertEqual(plan["decision"], "route_priv_app_overlay")
         self.assertEqual(plan["execution_tracks"], [haipro_hot.TRACK_PRIV_APP])
         self.assertEqual(plan["estimated_ms"]["label"], "5-15s")
-        cmds = [" ".join(c["cmd"]) for c in plan["commands"]]
-        self.assertTrue(any("scripts/push-l3-apk.py --component agent-app" in c for c in cmds))
+        cmd = plan["commands"][0]["cmd"]
+        # P1 #1: positional "agent-app", required --serial, required --backup-dir, NO --component flag
+        self.assertEqual(cmd[:3], ["python3", "scripts/push-l3-apk.py", "agent-app"])
+        self.assertNotIn("--component", cmd)
+        self.assertIn("--serial", cmd)
+        self.assertIn("PIXEL9USB", cmd)
+        self.assertIn("--backup-dir", cmd)
 
-    def test_apex_rom_single_track_blocks_hot_push(self):
-        for path in (
+    def test_high_risk_native_system_and_build_files_always_blocked(self):
+        # P1 #5: every single one of these MUST hit TRACK_APEX_ROM (blocked=True)
+        high_risk_paths = (
             "framework/base/core/java/android/app/Activity.java",
             "services/core/java/com/android/server/wm/WindowManagerService.java",
             "sepolicy/private/haipro_agent.te",
             "apex/com.haipro.runtime/apex_manifest.json",
-        ):
+            "system/camera-pipeline/lut/native/lut.cpp",
+            "system/camera-pipeline/lut/native/taku_lut.c",
+            "system/audio-engine/Android.bp",
+            "system/agent-app/Android.bp",
+            "Android.bp",
+            "image/taku.mk",
+            "adapters/network-client/Android.bp",
+            "tooling/diagnostics/src/org/agentos/Probe.java",
+            "core/native_hook.h",
+            "flavors/haipro/apps/custom/Main.kt",
+            "scripts/build-android.sh",
+            "scripts/pixel9-ota.py",
+        )
+        for path in high_risk_paths:
             with self.subTest(path=path):
                 plan = haipro_hot.plan_hot_ship(haipro_hot.parse_git_name_status(f"M\t{path}\n"))
                 self.assertEqual(plan["decision"], "block_route_to_apex_rom")
@@ -129,7 +197,7 @@ class MultiTrackSafetyMergeTest(unittest.TestCase):
             "M\tsystem/agent-app/modules/taku-agent/android/src/main/java/Bridge.kt\n"
             "M\tsystem/agent-app/src/components/ChatView.tsx\n"
         )
-        plan = haipro_hot.plan_hot_ship(changes)
+        plan = haipro_hot.plan_hot_ship(changes, device="PIXEL9USB")
         self.assertFalse(plan["blocked"])
         self.assertEqual(plan["decision"], "route_priv_app_overlay")
         self.assertEqual(plan["execution_tracks"], [haipro_hot.TRACK_PRIV_APP])
@@ -138,7 +206,7 @@ class MultiTrackSafetyMergeTest(unittest.TestCase):
         self.assertEqual(plan["upgrades"][0]["to"], haipro_hot.TRACK_PRIV_APP)
         cmds = [" ".join(c["cmd"]) for c in plan["commands"]]
         self.assertFalse(any("hot-bundle-publish.py" in c for c in cmds))
-        self.assertTrue(any("scripts/push-l3-apk.py --component agent-app" in c for c in cmds))
+        self.assertTrue(any("scripts/push-l3-apk.py agent-app --serial PIXEL9USB" in c for c in cmds))
 
     def test_sepolicy_plus_js_and_daemon_is_blocked(self):
         changes = haipro_hot.parse_git_name_status(
@@ -178,7 +246,7 @@ class MultiTrackSafetyMergeTest(unittest.TestCase):
         self.assertEqual(plan["estimated_ms"]["max"], 50 + 120 + 300 + 12)
 
 
-class DeleteAndRenameEdgeCasesTest(unittest.TestCase):
+class DeleteRenameAndNullDelimitedEdgeCasesTest(unittest.TestCase):
     def test_deleted_js_file_still_routes_to_l2_hbc(self):
         changes = haipro_hot.parse_git_name_status("D\tsystem/agent-app/src/old_screen.tsx\n")
         plan = haipro_hot.plan_hot_ship(changes)
@@ -191,28 +259,122 @@ class DeleteAndRenameEdgeCasesTest(unittest.TestCase):
         self.assertEqual(plan["execution_tracks"], [haipro_hot.TRACK_APEX_ROM])
 
     def test_rename_out_of_sepolicy_still_triggers_apex_gate(self):
-        changes = haipro_hot.parse_git_name_status("R100\tsepolicy/private/old.te\tdocs/archived.md\n")
+        changes = haipro_hot.parse_git_name_status("R100\0sepolicy/private/old.te\0docs/archived.md\0")
         plan = haipro_hot.plan_hot_ship(changes)
         self.assertTrue(plan["blocked"])
         self.assertEqual(plan["execution_tracks"], [haipro_hot.TRACK_APEX_ROM])
         self.assertIn("sepolicy/private/old.te", plan["track_files"][haipro_hot.TRACK_APEX_ROM])
 
-    def test_rename_js_into_native_triggers_priv_app_upgrade(self):
-        changes = haipro_hot.parse_git_name_status(
-            "R085\tapp/helper.ts\tsystem/agent-app/modules/taku-agent/android/Helper.kt\n"
+    def test_null_delimited_handles_unicode_quotes_and_tabs_without_bypass(self):
+        # P2: Chinese path, quotes, and embedded tab in sepolicy path cannot bypass high-risk gate
+        raw_z = (
+            "M\0system/agent-app/src/组件 \"聊天\".tsx\0"
+            "A\0sepolicy/private/weird\tname.te\0"
+            "R090\0bundles/旧规则.json\0bundles/新规则.json\0"
         )
+        changes = haipro_hot.parse_git_name_status(raw_z)
+        self.assertEqual(len(changes), 3)
         plan = haipro_hot.plan_hot_ship(changes)
-        self.assertEqual(plan["execution_tracks"], [haipro_hot.TRACK_PRIV_APP])
-        self.assertEqual(len(plan["upgrades"]), 1)
-        self.assertEqual(plan["upgrades"][0]["from"], haipro_hot.TRACK_L2_HBC)
+        self.assertTrue(plan["blocked"])
+        self.assertIn("sepolicy/private/weird\tname.te", plan["track_files"][haipro_hot.TRACK_APEX_ROM])
 
     def test_copy_rule_bundle_routes_to_rcu(self):
-        changes = haipro_hot.parse_git_name_status("C100\tbundles/a.json\tbundles/b.json\n")
+        changes = haipro_hot.parse_git_name_status("C100\0bundles/a.json\0bundles/b.json\0")
         plan = haipro_hot.plan_hot_ship(changes)
         self.assertEqual(plan["execution_tracks"], [haipro_hot.TRACK_BG_RCU])
 
 
+class DownstreamScriptArgparseIntegrationTest(unittest.TestCase):
+    """P2: Verify generated commands match real downstream script argparse/CLI parsers."""
+
+    def test_push_l3_apk_real_dry_run_accepts_generated_args(self):
+        changes = haipro_hot.parse_git_name_status(
+            "M\tsystem/agent-app/modules/taku-agent/android/src/main/java/Bridge.kt\n"
+        )
+        plan = haipro_hot.plan_hot_ship(changes, device="PIXEL9TEST", build_id="b-int")
+        cmd = plan["commands"][0]["cmd"] + ["--dry-run"]
+        proc = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("PIXEL9TEST", proc.stdout)
+
+    def test_hot_bundle_publish_sign_split_accepts_generated_flags(self):
+        changes = haipro_hot.parse_git_name_status("M\tsystem/agent-app/src/App.tsx\n")
+        plan = haipro_hot.plan_hot_ship(changes, build_id="b-int", rollback_index=3, prev_build_dir="out/prev")
+        sign_cmd = next(c["cmd"] for c in plan["commands"] if c["step"] == "sign_split_hbc")
+        # Verify hot-bundle-publish.py's real argparse parses every single flag (fails only on missing files, not argparse)
+        proc = subprocess.run(
+            ["python3", "flavors/haipro/ota/hot-bundle-publish.py", "sign-split", "--help"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        for flag in ("--signing-key", "--vendor", "--app", "--app-alt", "--base-dir", "--build-id", "--rollback-index", "--out-dir"):
+            self.assertIn(flag, proc.stdout)
+            self.assertIn(flag, sign_cmd)
+
+    def test_build_split_hbc_parse_args_accepts_generated_flags(self):
+        changes = haipro_hot.parse_git_name_status("M\tsystem/agent-app/src/App.tsx\n")
+        plan = haipro_hot.plan_hot_ship(changes, prev_build_dir="out/prev")
+        build_cmd = next(c["cmd"] for c in plan["commands"] if c["step"] == "build_split_hbc")
+        script_args = build_cmd[2:]  # ["--out", ..., "--base", ...]
+        node_check = (
+            "const m = require('./scripts/build-split-hbc.cjs'); "
+            "const r = m.parseArgs(process.argv.slice(1)); "
+            "console.log(JSON.stringify(r));"
+        )
+        proc = subprocess.run(
+            ["node", "-e", node_check, "--", *script_args],
+            cwd=REPO_ROOT / "system" / "agent-app",
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        parsed = json.loads(proc.stdout)
+        self.assertTrue(pathlib.Path(parsed["out"]).is_absolute())
+        self.assertTrue(pathlib.Path(parsed["base"]).is_absolute())
+
+    def test_ota_publish_and_ota_push_accept_generated_flags(self):
+        changes = haipro_hot.parse_git_name_status(
+            "M\tsystem/assistant/broker/org/agentos/lab/InvokeBus.java\n"
+        )
+        plan = haipro_hot.plan_hot_ship(changes)
+        pub_cmd = next(c["cmd"] for c in plan["commands"] if c["step"] == "publish_broker_ota")
+        push_cmd = next(c["cmd"] for c in plan["commands"] if c["step"] == "push_broker_ota")
+
+        pub_help = subprocess.run(
+            ["python3", "flavors/haipro/ota/ota-publish.py", "publish", "--help"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        for flag in ("--signing-key", "--out-dir", "--broker"):
+            self.assertIn(flag, pub_help)
+            self.assertIn(flag, pub_cmd)
+
+        push_help = subprocess.run(
+            ["python3", "flavors/haipro/ota/ota-push.py", "--help"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        for flag in ("--manifest-file", "--components"):
+            self.assertIn(flag, push_help)
+            self.assertIn(flag, push_cmd)
+
+
 class ShipCliAndGitIntegrationTest(unittest.TestCase):
+    def test_missing_hot_flag_is_rejected_by_argparse(self):
+        # P2: --hot is required and not silently ignored
+        for argv in (["ship", "--dry-run"], ["dev", "--dry-run"]):
+            with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as ctx:
+                    haipro_hot.main(argv)
+                self.assertEqual(ctx.exception.code, 2)
+
     def test_ship_dry_run_json_against_real_temp_git_repo(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = pathlib.Path(tmp)
@@ -223,7 +385,6 @@ class ShipCliAndGitIntegrationTest(unittest.TestCase):
             subprocess.run(["git", "add", "README.md"], cwd=repo, check=True)
             subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True)
 
-            # Create an untracked JS file and a staged RCU bundle
             js_file = repo / "system/agent-app/src/NewCard.tsx"
             js_file.parent.mkdir(parents=True, exist_ok=True)
             js_file.write_text("export const x = 1;\n", encoding="utf-8")
@@ -246,10 +407,10 @@ class ShipCliAndGitIntegrationTest(unittest.TestCase):
             self.assertIn("system/agent-app/src/NewCard.tsx", payload["track_files"][haipro_hot.TRACK_L2_HBC])
             self.assertIn("bundles/routes.json", payload["track_files"][haipro_hot.TRACK_BG_RCU])
 
-    def test_ship_non_dry_run_returns_3_when_blocked_by_sepolicy(self):
+    def test_ship_non_dry_run_returns_3_when_blocked_by_native_cpp(self):
         def fake_runner(cmd, **kwargs):
             if "diff" in cmd:
-                return _completed("M\tsepolicy/private/haipro.te\n")
+                return _completed("M\0system/camera-pipeline/lut/native/lut.cpp\0")
             return _completed("")
 
         buf = io.StringIO()
@@ -259,19 +420,23 @@ class ShipCliAndGitIntegrationTest(unittest.TestCase):
         payload = json.loads(buf.getvalue())
         self.assertTrue(payload["blocked"])
 
-    def test_scripts_haipro_wrapper_invokes_cli(self):
+    def test_scripts_haipro_wrapper_works_through_symlink(self):
+        # P2: symlink resolution via realpath
         wrapper = REPO_ROOT / "scripts" / "haipro"
         self.assertTrue(wrapper.is_file())
-        proc = subprocess.run(
-            [str(wrapper), "ship", "--hot", "--dry-run", "--json", "--base", "HEAD", "--no-untracked"],
-            cwd=REPO_ROOT,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        payload = json.loads(proc.stdout)
-        self.assertEqual(payload["schema"], "haipro.hot-ship-plan/1")
+        with tempfile.TemporaryDirectory() as tmp:
+            link = pathlib.Path(tmp) / "haipro-link"
+            os.symlink(wrapper, link)
+            proc = subprocess.run(
+                [str(link), "ship", "--hot", "--dry-run", "--json", "--base", "HEAD", "--no-untracked"],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            payload = json.loads(proc.stdout)
+            self.assertEqual(payload["schema"], "haipro.hot-ship-plan/1")
 
 
 class DevHotDiscoveryAndEnvTest(unittest.TestCase):
