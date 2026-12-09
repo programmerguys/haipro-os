@@ -4,7 +4,7 @@
 
 Subcommands:
     haipro ship --hot [--dry-run] [--base REF] [--json]
-                      [--signing-key KEY] [--out-dir DIR]
+                      [--signing-key KEY] [--slot-key JSON_KEY] [--out-dir DIR]
                       [--prev-build-dir DIR] [--prev-signed-dir DIR]
                       [--build-id ID] [--rollback-index N] [--device SERIAL] [--adb]
     haipro dev --hot  [--dry-run] [--device SERIAL] [--json]
@@ -478,6 +478,7 @@ def _build_track_commands(
     *,
     repo_root: pathlib.Path,
     signing_key: str,
+    slot_key: Optional[str],
     out_dir: str,
     prev_build_dir: Optional[str],
     prev_signed_dir: Optional[str],
@@ -490,6 +491,7 @@ def _build_track_commands(
     """Build concrete CLI commands for a given track, 100% aligned with real downstream script CLIs."""
     abs_out = _resolve_out_dir(repo_root, out_dir)
     expanded_key = os.path.expanduser(signing_key)
+    expanded_slot_key = os.path.expanduser(slot_key) if slot_key else None
     adb = _adb_prefix(device)
     deleted = deleted_files or set()
 
@@ -692,6 +694,8 @@ def _build_track_commands(
         cmds = []
         if touches_hotcut_worker:
             abs_slot_b = abs_daemon_dir / "slot-b"
+            slot_key_arg = expanded_slot_key or "<HAIPRO_SLOT_SIGNING_KEY_JSON>"
+            slot_advisory = expanded_slot_key is None
             cmds.extend(
                 [
                     {
@@ -705,15 +709,16 @@ def _build_track_commands(
                     {
                         "track": track,
                         "step": "sign_hotcut_worker_slot",
-                        "description": "Sign standby slot-b worker payload with haipro-supervisor sign",
+                        "description": "Sign standby slot-b worker payload with haipro-supervisor sign (JSON slot key)",
                         "cwd": "flavors/haipro/hotcut",
+                        **({"advisory": True} if slot_advisory else {}),
                         "cmd": [
                             "go",
                             "run",
                             "./cmd/haipro-supervisor",
                             "sign",
                             "-key",
-                            expanded_key,
+                            slot_key_arg,
                             "-slot-dir",
                             str(abs_slot_b),
                             "-build",
@@ -728,6 +733,7 @@ def _build_track_commands(
                         "track": track,
                         "step": "push_hotcut_worker_slot",
                         "description": "Push signed worker binary and manifest to /data/haipro/slots/b/",
+                        **({"advisory": True} if slot_advisory else {}),
                         "cmd": [
                             *adb,
                             "push",
@@ -741,6 +747,7 @@ def _build_track_commands(
                         "track": track,
                         "step": "supervisor_deploy_slot",
                         "description": "Trigger zero-drop dual-slot hot cut via haipro-supervisor deploy -slot b (30-50ms)",
+                        **({"advisory": True} if slot_advisory else {}),
                         "cmd": [*adb, "shell", "haipro-supervisor", "deploy", "-slot", "b"],
                     },
                 ]
@@ -981,6 +988,7 @@ def plan_hot_ship(
     repo_root: pathlib.Path = ROOT,
     base_ref: Optional[str] = None,
     signing_key: str = "~/.haipro-ota/signing.pem",
+    slot_key: Optional[str] = None,
     out_dir: str = "out/hot-ship",
     prev_build_dir: Optional[str] = None,
     prev_signed_dir: Optional[str] = None,
@@ -1095,6 +1103,7 @@ def plan_hot_ship(
                 files_for_track,
                 repo_root=repo_root,
                 signing_key=signing_key,
+                slot_key=slot_key,
                 out_dir=out_dir,
                 prev_build_dir=prev_build_dir,
                 prev_signed_dir=prev_signed_dir,
@@ -1104,6 +1113,19 @@ def plan_hot_ship(
                 use_adb=use_adb,
                 deleted_files=deleted_files,
             )
+        )
+    if (
+        not blocked
+        and TRACK_BG_DAEMON in execution_tracks
+        and any(
+            f.startswith(("flavors/haipro/hotcut/worker/", "flavors/haipro/hotcut/cmd/hotcut-echo-worker/"))
+            for f in track_files.get(TRACK_BG_DAEMON, [])
+        )
+        and not slot_key
+    ):
+        warnings.append(
+            "MISSING_SLOT_KEY: hotcut worker slot signing requires --slot-key (or HAIPRO_SLOT_SIGNING_KEY) "
+            "pointing to a haipro-supervisor keygen JSON key file (separate from --signing-key PEM)."
         )
 
     if blocked:
@@ -1496,6 +1518,14 @@ def build_parser() -> argparse.ArgumentParser:
     ship.add_argument(
         "--signing-key",
         default=os.path.expanduser(os.environ.get("HAIPRO_OTA_SIGNING_KEY", "~/.haipro-ota/signing.pem")),
+        help="Ed25519 PEM / HMAC key for OTA & hot-bundle signing",
+    )
+    ship.add_argument(
+        "--slot-key",
+        default=os.path.expanduser(os.environ["HAIPRO_SLOT_SIGNING_KEY"])
+        if os.environ.get("HAIPRO_SLOT_SIGNING_KEY")
+        else None,
+        help="haipro-supervisor keygen JSON key file for hotcut worker slot signing (env: HAIPRO_SLOT_SIGNING_KEY)",
     )
     ship.add_argument("--out-dir", default="out/hot-ship")
     ship.add_argument("--prev-build-dir", help="Previous build-split-hbc.cjs output dir (--base for hermesc -base-bytecode)")
@@ -1550,6 +1580,7 @@ def main(
             repo_root=repo_root,
             base_ref=args.base_ref,
             signing_key=os.path.expanduser(args.signing_key),
+            slot_key=os.path.expanduser(args.slot_key) if args.slot_key else None,
             out_dir=args.out_dir,
             prev_build_dir=args.prev_build_dir,
             prev_signed_dir=args.prev_signed_dir,
@@ -1567,6 +1598,12 @@ def main(
             return 0
         if plan["blocked"]:
             return 3
+        if any(w.startswith("MISSING_SLOT_KEY:") for w in plan["warnings"]):
+            print(
+                "error: hotcut worker slot signing requires --slot-key (or HAIPRO_SLOT_SIGNING_KEY) JSON key",
+                file=sys.stderr,
+            )
+            return 2
         if args.adb and not args.device and TRACK_PRIV_APP in plan["execution_tracks"]:
             print("error: Priv-App ADB overlay via scripts/push-l3-apk.py requires --device SERIAL", file=sys.stderr)
             return 2

@@ -121,24 +121,75 @@ class ClassifyAndSingleTrackTest(unittest.TestCase):
 
     def test_bg_daemon_hotcut_worker_cross_compiles_signs_pushes_and_deploys_slot(self):
         changes = haipro_hot.parse_git_name_status("M\tflavors/haipro/hotcut/worker/worker.go\n")
-        plan = haipro_hot.plan_hot_ship(changes, device="PIXEL9USB", build_id="w-9", rollback_index=9)
+        plan = haipro_hot.plan_hot_ship(
+            changes,
+            device="PIXEL9USB",
+            build_id="w-9",
+            rollback_index=9,
+            signing_key="~/ota-signing.pem",
+            slot_key="~/slot-signing.json",
+        )
         self.assertEqual(plan["decision"], "route_bg_daemon_hotcut")
+        self.assertEqual(plan["warnings"], [])
         by_step = {c["step"]: c for c in plan["commands"]}
         self.assertEqual(
             by_step["build_hotcut_worker_arm64"]["env"],
             {"GOOS": "linux", "GOARCH": "arm64", "CGO_ENABLED": "0"},
         )
-        self.assertIn("sign", by_step["sign_hotcut_worker_slot"]["cmd"])
-        self.assertFalse(
-            by_step["sign_hotcut_worker_slot"]["cmd"][
-                by_step["sign_hotcut_worker_slot"]["cmd"].index("-key") + 1
-            ].startswith("~")
-        )
+        sign_cmd = by_step["sign_hotcut_worker_slot"]["cmd"]
+        self.assertIn("sign", sign_cmd)
+        key_val = sign_cmd[sign_cmd.index("-key") + 1]
+        self.assertFalse(key_val.startswith("~"))
+        self.assertTrue(key_val.endswith("slot-signing.json"))
+        self.assertFalse(by_step["sign_hotcut_worker_slot"].get("advisory", False))
         self.assertIn("/data/haipro/slots/b/", by_step["push_hotcut_worker_slot"]["cmd"])
         self.assertEqual(
             by_step["supervisor_deploy_slot"]["cmd"],
             ["adb", "-s", "PIXEL9USB", "shell", "haipro-supervisor", "deploy", "-slot", "b"],
         )
+
+    def test_slot_key_and_signing_key_are_independent_in_mixed_worker_and_js_change(self):
+        changes = haipro_hot.parse_git_name_status(
+            "M\tflavors/haipro/hotcut/worker/worker.go\n"
+            "M\tsystem/agent-app/src/App.tsx\n"
+        )
+        plan = haipro_hot.plan_hot_ship(
+            changes,
+            signing_key="~/keys/ota.pem",
+            slot_key="~/keys/slot.json",
+            device="PIXEL9USB",
+        )
+        by_step = {c["step"]: c for c in plan["commands"]}
+        slot_cmd = by_step["sign_hotcut_worker_slot"]["cmd"]
+        hbc_cmd = by_step["sign_split_hbc"]["cmd"]
+        slot_key_val = slot_cmd[slot_cmd.index("-key") + 1]
+        ota_key_val = hbc_cmd[hbc_cmd.index("--signing-key") + 1]
+        self.assertTrue(slot_key_val.endswith("/keys/slot.json"))
+        self.assertTrue(ota_key_val.endswith("/keys/ota.pem"))
+        self.assertNotEqual(slot_key_val, ota_key_val)
+
+    def test_missing_slot_key_warns_on_dry_run_and_fails_fast_on_exec(self):
+        def fake_runner(cmd, **kwargs):
+            if "diff" in cmd:
+                return _completed("M\0flavors/haipro/hotcut/worker/worker.go\0")
+            return _completed("")
+
+        buf_dry = io.StringIO()
+        with contextlib.redirect_stdout(buf_dry):
+            rc_dry = haipro_hot.main(["ship", "--hot", "--dry-run", "--json"], runner=fake_runner)
+        self.assertEqual(rc_dry, 0)
+        plan = json.loads(buf_dry.getvalue())
+        self.assertTrue(any(w.startswith("MISSING_SLOT_KEY:") for w in plan["warnings"]))
+        by_step = {c["step"]: c for c in plan["commands"]}
+        self.assertTrue(by_step["sign_hotcut_worker_slot"].get("advisory"))
+        self.assertTrue(by_step["supervisor_deploy_slot"].get("advisory"))
+
+        buf_exec = io.StringIO()
+        err_exec = io.StringIO()
+        with contextlib.redirect_stdout(buf_exec), contextlib.redirect_stderr(err_exec):
+            rc_exec = haipro_hot.main(["ship", "--hot", "--json"], runner=fake_runner)
+        self.assertEqual(rc_exec, 2)
+        self.assertIn("--slot-key", err_exec.getvalue())
 
     def test_bg_daemon_hotcut_resident_and_connect_do_not_fake_slot_deploy(self):
         changes = haipro_hot.parse_git_name_status(
