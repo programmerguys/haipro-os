@@ -68,6 +68,7 @@ final class HaiproControl {
             "projects/list", "projects/create", "projects/update", "projects/delete", "projects/tasks", "projects/overview",
             "artifacts/publish", "artifacts/mark", "artifacts/list", "artifacts/read", "files/read",
             "github/status", "github/config", "github/token/set", "github/token/clear",
+            "invoke", "bundles/status", "bundles/reload", "rollback/get", "rollback/check", "rollback/raise",
             BotEventTriggerRouter.ACTION);
     static final int BRIEF_ITEMS = 10, BRIEF_CONTACTS = 5, BRIEF_CONTACT_DAYS = 30;
     static final String CHAT_SEND_TOPIC = "chat.send";
@@ -108,6 +109,12 @@ final class HaiproControl {
     volatile ArtifactStore artifacts;
     /** The GitHub PR / review / CI watcher (`github/*`, see {@link GitHubPoller}); null when unavailable. */
     volatile GitHubPoller github;
+    /** Hot-reloaded rule bundles (`bundles/*`, RCU snapshots, see {@link RuleBundleRegistry}); null when unavailable. */
+    volatile RuleBundleRegistry bundles;
+    /** The broker-held anti-downgrade floor (`rollback/*`, see {@link RollbackIndexStore}); null when unavailable. */
+    volatile RollbackIndexStore rollback;
+    /** The versioned general instruction bus (`invoke`, see {@link InvokeBus}): always present, rules optional. */
+    final InvokeBus invokeBus = new InvokeBus(() -> bundles, ACTIONS);
     private final RemoteNodeBridge.Publisher publisher;
     private final ZoneId zone;
 
@@ -171,6 +178,10 @@ final class HaiproControl {
             catch (Exception unavailable) { System.err.println("HaiPro ink boards unavailable: " + unavailable.getMessage()); }
             try { shared.attachArtifacts(new ArtifactStore(new File("/data/local/agentos/artifacts"), remote, System::currentTimeMillis)); }
             catch (Exception unavailable) { System.err.println("HaiPro artifacts unavailable: " + unavailable.getMessage()); }
+            try { shared.attachBundles(new RuleBundleRegistry(new File(directory, "bundles"), System::currentTimeMillis)); }
+            catch (Exception unavailable) { System.err.println("HaiPro rule bundles unavailable: " + unavailable.getMessage()); }
+            try { shared.rollback = new RollbackIndexStore(RollbackIndexStore.DEFAULT_DIR, System::currentTimeMillis); }
+            catch (Exception unavailable) { System.err.println("HaiPro rollback index unavailable: " + unavailable.getMessage()); }
             try {
                 ProactiveEventBus events = null;
                 try { events = ProactiveEvents.shared().bus; }
@@ -218,6 +229,13 @@ final class HaiproControl {
         remote.addEventHook(manager::onRemoteEvent);
         manager.setReporter((nodeId, result) -> remote.dispatch(new JSONObject().put("nodeId", nodeId)
                 .put("task", OtaUpdateManager.REPORT_TASK).put("input", result)));
+    }
+
+    /** Loads the rule bundles once and keeps them hot (watcher thread); readers never block on a reload. */
+    void attachBundles(RuleBundleRegistry registry) throws Exception {
+        registry.reload();
+        bundles = registry;
+        registry.startWatching();
     }
 
     /**
@@ -650,7 +668,33 @@ final class HaiproControl {
             case "remote/connect/identity": return remote.connectIdentity(spec);
             case "remote/events/poll": return remote.poll(spec, publisher);
             case "brief/context": return brief(spec);
+            case "invoke": {
+                // Routed actions run for the same caller, with their own validation and errors.
+                final String caller = resolvedCaller;
+                return invokeBus.invoke(spec, (routed, payload) -> {
+                    JSONObject call = new JSONObject(payload.toString());
+                    for (String key : CALLER_CONTEXT_FIELDS) call.remove(key);
+                    return control(call.put("action", routed), caller);
+                });
+            }
+            case "bundles/status": {
+                WorkItemStore.only(spec, Set.of());
+                RuleBundleRegistry registry = bundles;
+                if (registry == null) throw new IllegalStateException("BUNDLES_UNAVAILABLE");
+                return registry.status();
+            }
+            case "bundles/reload": {
+                WorkItemStore.only(spec, Set.of());
+                RuleBundleRegistry registry = bundles;
+                if (registry == null) throw new IllegalStateException("BUNDLES_UNAVAILABLE");
+                return registry.reload();
+            }
             default: break;
+        }
+        if (action.startsWith("rollback/")) {
+            RollbackIndexStore store = rollback;
+            if (store == null) throw new IllegalStateException("ROLLBACK_UNAVAILABLE");
+            return store.control(action, spec);
         }
         if (action.startsWith("daily/")) {
             DailyStore store = daily;

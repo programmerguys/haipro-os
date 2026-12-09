@@ -290,6 +290,26 @@ func serve(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	d := &daemon.Daemon{Config: cfg, Identity: id, Gate: g, Dir: *dir, BackoffMax: *backoffMax}
+	// SIGHUP rotates the tunnel make-before-break (network change, relay
+	// upgrade, a new daemon build taking over): the old tunnel keeps serving
+	// until the new one carries the traffic.
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	defer signal.Stop(hup)
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-hup:
+				rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+				if err := d.Rotate(rctx); err != nil {
+					log.Printf("tunnel rotation: %v", err)
+				}
+				cancel()
+			}
+		}
+	}()
 	log.Printf("machine %s -> %s, targets %v", cfg.MachineID, cfg.Server, g.Targets())
 	return d.Run(ctx)
 }

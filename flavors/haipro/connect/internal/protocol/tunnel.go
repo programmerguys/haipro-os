@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -24,6 +25,25 @@ type Challenge struct {
 	Type    string `json:"type"` // "challenge"
 	Version int    `json:"version"`
 	Nonce   string `json:"nonce"`
+	// Features lists additive capabilities (older servers send none).
+	Features []string `json:"features,omitempty"`
+}
+
+// FeatureTunnelEpoch: the relay understands Hello.Epoch and switches tunnels
+// make-before-break. A higher epoch of the same machine becomes the route for
+// new streams while the older tunnel keeps serving the streams already on it
+// and is closed only once they are done (or after the drain timeout). Without
+// it the newest connection of a machine replaces the old one at once.
+const FeatureTunnelEpoch = "tunnel-epoch"
+
+// HasFeature reports whether a challenge advertises a feature.
+func (c Challenge) HasFeature(name string) bool {
+	for _, f := range c.Features {
+		if f == name {
+			return true
+		}
+	}
+	return false
 }
 
 // Hello is the daemon's signed answer.
@@ -33,8 +53,10 @@ type Hello struct {
 	MachineID string   `json:"machineId"`
 	Nonce     string   `json:"nonce"`
 	Targets   []string `json:"targets"`
-	Signature string   `json:"signature"` // Ed25519 over HelloSigningInput, base64url
+	Signature string   `json:"signature"` // Ed25519 over HelloSigningInput (HelloSigningInputEpoch when Epoch > 0), base64url
 	Agent     string   `json:"agent,omitempty"`
+	// Epoch orders the tunnels of one machine (FeatureTunnelEpoch); 0 means legacy.
+	Epoch uint64 `json:"epoch,omitempty"`
 }
 
 // Welcome accepts the tunnel; Reject (Type "reject") refuses it with a code.
@@ -52,6 +74,16 @@ func HelloSigningInput(machineID, nonce, serverOrigin string, targets []string) 
 	sorted := append([]string(nil), targets...)
 	sort.Strings(sorted)
 	return []byte("haipro-connect-tunnel-v1\n" + machineID + "\n" + nonce + "\n" + serverOrigin + "\n" + strings.Join(sorted, ","))
+}
+
+// HelloSigningInputEpoch also binds the tunnel epoch, so a relay cannot be
+// made to treat a tunnel as newer (or older) than the daemon said. The
+// distinct prefix keeps it from ever verifying as a v1 input.
+func HelloSigningInputEpoch(machineID, nonce, serverOrigin string, targets []string, epoch uint64) []byte {
+	sorted := append([]string(nil), targets...)
+	sort.Strings(sorted)
+	return []byte("haipro-connect-tunnel-v1+epoch\n" + machineID + "\n" + nonce + "\n" + serverOrigin + "\n" + strings.Join(sorted, ",") +
+		"\n" + strconv.FormatUint(epoch, 10))
 }
 
 // Stream kinds. A StreamRequest without "kind" is an HTTP request, the only

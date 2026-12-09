@@ -40,11 +40,17 @@ BRIDGE = REPO / "flavors" / "haipro" / "bridge" / "haipro-node-bridge.py"
 LAB = REPO / "system" / "assistant" / "broker" / "org" / "agentos" / "lab"
 JSON_JAR_SHA256 = "3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed"
 JSON_JAR_URL = "https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar"
+# The broker classes HaiproControl needs, the same set test-haipro-host.sh compiles.
 BROKER_SOURCES = [
     "ProactiveCron", "ProactiveEventBus", "ProactiveEventContext", "ProactiveEventJobs", "ProactiveEventSources",
     "DeviceContextGate", "OneTimeCodeFilter", "SensitiveAppPolicy", "ProactiveEventStore", "ProactiveEvents",
-    "HaiproStateFile", "WorkItemStore", "HeartbeatEvaluator", "RemoteNodeBridge", "ConnectRelayTransport",
-    "HaiproControl", "PersonalAssetStore",
+    "HaiproStateFile", "WorkItemStore", "HeartbeatEvaluator", "RemoteNodeBridge", "RemoteDelegateManager",
+    "SessionDirectory", "ScreenHubManager", "ErrorCodes", "ConnectRelayTransport", "HaiproControl", "T3EngineManager",
+    "T3EngineBackend", "PulseStore", "GoalStore", "PersonalAssetStore", "DailyStore", "PersonalContextInjector",
+    "OtaUpdateManager", "OtaSelfTest", "AmbientEventStore", "AmbientEventHub", "SessionAutoTitle", "InkboardStore",
+    "ArtifactStore", "ProjectSupervisorStore", "SupervisorPulseScheduler", "BotEventTriggerRouter", "GitHubPoller",
+    "PrepareCache", "MemoryContext", "ConversationLanes", "TurnTimings", "RuleBundleRegistry", "InvokeBus",
+    "RollbackIndexStore",
 ]
 
 
@@ -220,7 +226,7 @@ def main():
         classes = private_dir(work / "classes")
         sources = [str(LAB / (name + ".java")) for name in BROKER_SOURCES]
         sources += [str(REPO / "system" / "assistant" / "src" / "org" / "agentos" / "assistant" / "CalendarEventWindow.java"),
-                    str(HERE / "ConnectFourWayE2E.java")]
+                    str(HERE / "BrokerHostStubs.java"), str(HERE / "ConnectFourWayE2E.java")]
         run([str(jdk / "bin" / "javac"), "--release", "17", "-nowarn", "-cp", str(jar), "-d", str(classes)] + sources)
         java_work = private_dir(work / "phone")
         log("running the Java phone driver")

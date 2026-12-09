@@ -48,7 +48,7 @@ haipro-connect keygen                                   # Ed25519 机器身份�
 haipro-connect register -server https://connect.example.com -account-token-file ./owner.token -name mac-mini
 haipro-connect targets add haipro http://127.0.0.1:8787 # 只接受 127.0.0.1 / ::1 字面地址 + 显式端口
 haipro-connect targets check                            # 校验并探测本地端口
-haipro-connect serve                                    # 建议用 launchd 常驻
+haipro-connect serve                                    # 建议用 launchd 常驻；kill -HUP 无感切换隧道（tunnel_epoch，先建后断）
 haipro-connect status -account-token-file ./owner.token # 本地状态 + 服务端视角（online / targets）
 ```
 

@@ -52,6 +52,7 @@ const (
 	CodeTargetUnreachable = "TARGET_UNREACHABLE"
 	CodeInternal          = "INTERNAL"
 	CodeTooLarge          = "PAYLOAD_TOO_LARGE"
+	CodeStaleEpoch        = "TUNNEL_EPOCH_STALE"
 )
 
 // Error is a coded failure that maps to an HTTP status and the JSON body
