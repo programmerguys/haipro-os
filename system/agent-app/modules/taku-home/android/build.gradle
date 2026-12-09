@@ -48,6 +48,9 @@ dependencies {
   implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2'
   implementation 'androidx.core:core-ktx:1.17.0'
   implementation 'com.facebook.react:react-android'
+  // The hot core: Home's card pool and the voice live shell join the hot cut's surface registry and the
+  // five-shell pool (bridge/hotbundle, bridge/shells). One direction only: the bridge never depends on Home.
+  implementation project(':taku-agent-bridge')
   // Render the original local Figma SVGs without redrawing or altering their paths.
   implementation 'com.caverock:androidsvg-aar:1.4'
 }

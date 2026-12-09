@@ -52,6 +52,8 @@ object HotBundleRuntime {
   val surfaces = SurfaceLazyInvalidationRegistry()
   /** Set by the surface owner (Taku Home's card pool) to detach off-screen surfaces before a cut. */
   @Volatile var surfaceController: SurfaceController? = null
+  /** Set by the five-shell pool (bridge/shells/FiveShells): hears each cut's phases. Null by default. */
+  @Volatile var cutListener: HotCutListener? = null
   /** Posts `onHotCutQuiesce {token, deadline}` to the JS runtime that owns this emitter. */
   fun interface QuiesceEmitter {
     fun emit(token: Long, deadlineMs: Long)
@@ -93,6 +95,8 @@ object HotBundleRuntime {
   @Synchronized
   fun install(application: Application) {
     if (manager != null) return
+    // Opt-in only (files/five_shell_pool); off, nothing is created and no controller is set.
+    try { org.agentos.agent.bridge.shells.FiveShells.install(application) } catch (e: Exception) { Log.w(TAG, "five shells off: ${e.message}") }
     val created = try { createManager(application) } catch (e: Exception) {
       Log.w(TAG, "hot bundles off: ${e.message}")
       return
@@ -111,7 +115,7 @@ object HotBundleRuntime {
       }
       coordinator = HotCutCoordinator(created, barrier, surfaces, snapshot, object : SurfaceController {
         override fun detach(id: String) { surfaceController?.detach(id) }
-      }, ::reloadForCut, log = { Log.i(TAG, it) })
+      }, ::reloadForCut, log = { Log.i(TAG, it) }, listener = { cutListener })
     }
     application.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
       override fun onActivityResumed(activity: Activity) {
@@ -231,7 +235,10 @@ object HotBundleRuntime {
         .put("result", if (r.result is StageResult.Staged) "staged" else (r.result as StageResult.Rejected).code))
     }
     coordinator?.timeline?.let { put("hotCut", it.toJson()) }
-  }?.toString() ?: JSONObject().put("enabled", false).toString()
+    org.agentos.agent.bridge.shells.FiveShells.pool?.let { put("fiveShells", it.statusJson()) }
+  }?.toString() ?: JSONObject().put("enabled", false).apply {
+    org.agentos.agent.bridge.shells.FiveShells.pool?.let { put("fiveShells", it.statusJson()) }
+  }.toString()
 
   // ---------------------------------------------------------------------------------- L2 hot cut (M1.3)
 

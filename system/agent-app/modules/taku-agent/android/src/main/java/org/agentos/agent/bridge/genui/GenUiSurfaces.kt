@@ -36,6 +36,9 @@ object GenUiSurfaces {
     return GenUiAstStore().also { stores[surfaceId] = it }
   }
 
+  /** The store for [surfaceId] if one exists; never creates one (the capsule shell asks "is there an L1 frame?"). */
+  @Synchronized fun peek(surfaceId: String): GenUiAstStore? = stores[surfaceId]
+
   /** `{ok, revision, commitUs, decodeUs, applyUs, changes}` or `{ok:false, code, revision}`; never throws. */
   fun commit(surfaceId: String, frameBase64: String): String {
     val store = try { store(surfaceId) } catch (e: IllegalArgumentException) { return error("BAD_SURFACE", 0) }

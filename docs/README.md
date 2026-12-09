@@ -23,6 +23,7 @@ These are the engineering docs for this repository. For user-facing installation
 - [System AI data contract](system-ai-data-contract.md): structured data contract for System AI consumers
 - [Hot reload execution contract](HOT_RELOAD_EXECUTION_CONTRACT.md) (中文): HaiPro OS hot reload v2.0 gates, red lines, micro-milestone DoD and status table; single source of truth
 - [L1 GenUI AST lane](genui-ast.md): `haipro.genui-ast/1` binary AST patches for AI cards and widgets, TS diff compiler, Kotlin patch engine and native renderer
+- [One runtime, five shells](one-runtime-five-shells.md): the five OS touch points (-1 page, desktop capsule, edge sidebar, power-key live shell, lock screen) on the single ReactHost; pool, lazy invalidation, fault isolation, switches and status
 - [Local socket security](local-socket-security.md): peer-UID and permission gating for on-device abstract sockets
 - [Security hardening audit (2026-12-03)](archive/security-hardening-audit-2026-12-03.md) & [hardening todo](archive/security-hardening-todo-2026-12-03.md) (中文, archived): Enforcing SELinux, non-root daemon, and `user/release-keys` verification audit and tracking checklist, recorded before the local model gateway was removed
 - [Feed recommendation API](feed-recommendation-api.en.md) ([中文](feed-recommendation-api.md)): Feed ranking and recommendation contract

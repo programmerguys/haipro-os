@@ -116,6 +116,15 @@ class SurfaceLazyInvalidationRegistry {
     return stale
   }
 
+  /**
+   * Marks one surface stale outside a cut (its owner failed half way through building it, or was let
+   * back in after a quarantine): the next [onWake] recreates it.
+   */
+  @Synchronized
+  fun invalidate(id: String) {
+    entries[id]?.let { entries[id] = it.copy(state = State.DETACHED, generation = -1) }
+  }
+
   @Synchronized
   fun isDirty(id: String): Boolean = entries[id]?.let { it.state != State.LIVE || it.generation != generation } ?: false
 
