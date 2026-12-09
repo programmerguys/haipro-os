@@ -1,0 +1,21 @@
+{
+  "schema": "haipro.policy/1",
+  "id": "systemui.lockscreen.params",
+  "kind": "params",
+  "port": {
+    "id": "systemui.lockscreen.params",
+    "abi": 1
+  },
+  "meta": {
+    "title": "锁屏参数",
+    "basis": "TakuLockscreenPolicy @ fbe62b17"
+  },
+  "params": {
+    "instantWake": true,
+    "hideNotificationsUntilAuthenticated": true,
+    "compactClockWhenExpanded": true,
+    "normalizeLargeClockScale": true,
+    "fadeMs": 200,
+    "shortcutFillAlpha": 0.92
+  }
+}

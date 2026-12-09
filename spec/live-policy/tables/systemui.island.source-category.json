@@ -1,0 +1,84 @@
+{
+  "schema": "haipro.policy/1",
+  "id": "systemui.island.source-category",
+  "kind": "decision",
+  "port": {
+    "id": "systemui.island.source-category",
+    "abi": 1
+  },
+  "meta": {
+    "title": "岛的来源分类",
+    "basis": "IslandSourcePolicy.category @ fbe62b17"
+  },
+  "decision": {
+    "rows": [
+      {
+        "if": {
+          "callStyle": true,
+          "dialer": true
+        },
+        "out": "call"
+      },
+      {
+        "if": {
+          "callStyle": true,
+          "ownCalls": true
+        },
+        "out": "call"
+      },
+      {
+        "if": {
+          "callStyle": true,
+          "system": true
+        },
+        "out": "call"
+      },
+      {
+        "if": {
+          "category": "call",
+          "dialer": true,
+          "ongoing": true
+        },
+        "out": "call"
+      },
+      {
+        "if": {
+          "category": "call",
+          "dialer": true,
+          "fullScreen": true
+        },
+        "out": "call"
+      },
+      {
+        "if": {
+          "category": "alarm",
+          "fullScreen": true
+        },
+        "out": "alarm"
+      },
+      {
+        "if": {
+          "category": "alarm",
+          "ongoing": true,
+          "countdown": true
+        },
+        "out": "timer"
+      },
+      {
+        "if": {
+          "category": "alarm",
+          "ongoing": true
+        },
+        "out": "alarm"
+      },
+      {
+        "if": {
+          "category": "stopwatch",
+          "ongoing": true
+        },
+        "out": "timer"
+      }
+    ],
+    "default": "none"
+  }
+}

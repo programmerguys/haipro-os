@@ -1,0 +1,24 @@
+{
+  "schema": "haipro.policy/1",
+  "id": "systemui.island.open-while-locked",
+  "kind": "decision",
+  "port": {
+    "id": "systemui.island.open-while-locked",
+    "abi": 1
+  },
+  "meta": {
+    "title": "锁屏下点岛能否直接打开",
+    "basis": "IslandLockScreenPolicy.openWhileLocked @ fbe62b17 (tier <= TIER_ALARM)"
+  },
+  "decision": {
+    "rows": [
+      {
+        "if": {
+          "tierBelow": 2
+        },
+        "out": "ALLOW"
+      }
+    ],
+    "default": "DENY"
+  }
+}

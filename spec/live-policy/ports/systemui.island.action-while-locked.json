@@ -1,0 +1,24 @@
+{
+  "schema": "haipro.policy-port/1",
+  "id": "systemui.island.action-while-locked",
+  "abi": 1,
+  "host": "systemui",
+  "kind": "decision",
+  "meta": {
+    "title": "Whether an island action button runs while locked",
+    "hostClass": "com.android.systemui.taku.island.IslandLockScreenPolicy#actionWhileLocked",
+    "inputs": "category is left out when the activity has none"
+  },
+  "decision": {
+    "inputs": {
+      "tier": "int",
+      "nativeAction": "bool",
+      "category": "string",
+      "authenticationRequired": "bool"
+    },
+    "outputs": [
+      "ALLOW",
+      "DENY"
+    ]
+  }
+}

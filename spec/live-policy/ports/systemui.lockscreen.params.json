@@ -1,0 +1,42 @@
+{
+  "schema": "haipro.policy-port/1",
+  "id": "systemui.lockscreen.params",
+  "abi": 1,
+  "host": "systemui",
+  "kind": "params",
+  "meta": {
+    "title": "Taku lock screen parameters",
+    "hostClass": "com.android.systemui.taku.lockscreen.TakuLockscreenPolicy",
+    "notLive": "SHOW_HOME_SURFACE_AT and EXIT_TO_HOME_AT initialise an upstream const val (KeyguardUnlockAnimationController) and stay compile-time constants"
+  },
+  "params": {
+    "instantWake": {
+      "type": "bool",
+      "default": true
+    },
+    "hideNotificationsUntilAuthenticated": {
+      "type": "bool",
+      "default": true
+    },
+    "compactClockWhenExpanded": {
+      "type": "bool",
+      "default": true
+    },
+    "normalizeLargeClockScale": {
+      "type": "bool",
+      "default": true
+    },
+    "fadeMs": {
+      "type": "int",
+      "min": 0,
+      "max": 2000,
+      "default": 200
+    },
+    "shortcutFillAlpha": {
+      "type": "float",
+      "min": 0.0,
+      "max": 1.0,
+      "default": 0.92
+    }
+  }
+}

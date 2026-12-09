@@ -1,0 +1,30 @@
+{
+  "schema": "haipro.policy-port/1",
+  "id": "systemui.island.lock-exposure",
+  "abi": 1,
+  "host": "systemui",
+  "kind": "decision",
+  "meta": {
+    "title": "What the lock screen shows of one island activity",
+    "hostClass": "com.android.systemui.taku.island.IslandLockScreenPolicy#exposure",
+    "inputs": "tier is IslandStore's tier (0 call, 1 alarm, 2 recording/cast, 3 Taku AI work, 4 activity); the rest are the exposure() parameters",
+    "outputs": "HIDDEN = not on the lock screen; GLYPH = glyph only; FULL = capsule and card with content"
+  },
+  "decision": {
+    "inputs": {
+      "enabled": "bool",
+      "tier": "int",
+      "assistant": "bool",
+      "authenticated": "bool",
+      "secret": "bool",
+      "allowedOnLockScreen": "bool",
+      "needsRedaction": "bool",
+      "profileLocked": "bool"
+    },
+    "outputs": [
+      "HIDDEN",
+      "GLYPH",
+      "FULL"
+    ]
+  }
+}

@@ -164,8 +164,11 @@ def main():
     source = ROOT / 'system/island/src'
     java = str(Path(os.environ['JAVA_HOME']) / 'bin/java')
     javac = str(Path(os.environ['JAVA_HOME']) / 'bin/javac')
+    # Live-OS (C1): the kernel subset update-patch.py installs next to the island sources.
+    kernel = [path for path in (ROOT / 'system/live-kernel/java').rglob('*.java')
+              if path.name not in ('PolicyCli.java', 'PolicyReplay.java', 'AgentCells.java')]
     subprocess.run([javac, '--release', '17', '-cp', os.pathsep.join(dependencies), '-d', str(classes),
-                    *map(str, source.rglob('*.java'))], check=True)
+                    *map(str, source.rglob('*.java')), *map(str, kernel)], check=True)
     subprocess.run([java, '-Xmx2g', '-cp', os.pathsep.join([*kotlin, reflect, coroutines, annotations]),
                     'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-no-stdlib', '-no-reflect',
                     '-jvm-target', '17', '-classpath', os.pathsep.join([*dependencies, str(classes)]),

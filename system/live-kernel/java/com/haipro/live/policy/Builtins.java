@@ -10,7 +10,7 @@ public final class Builtins {
     private Builtins() {}
 
     /** Port ids with a built-in table. */
-    public static final String[] IDS = {"home.minusone.ime-focus"};
+    public static final String[] IDS = {"home.minusone.ime-focus", "launcher.recents.params", "systemui.island.access", "systemui.island.action-while-locked", "systemui.island.lock-exposure", "systemui.island.open-while-locked", "systemui.island.source-category", "systemui.lockscreen.params"};
 
     /** home.minusone.ime-focus: port abi 1, host agent, fsm, 16 rules. */
     public static final String HOME_MINUSONE_IME_FOCUS_PORT =
@@ -53,10 +53,152 @@ public final class Builtins {
         + ",\"id\":\"home.minusone.ime-focus\"},\"schema\":\"haipro.policy/1\"}";
     public static final String HOME_MINUSONE_IME_FOCUS_DIGEST = "7d181253f816a20d36d3f1a385aea685a9bcefa5cd821833b2cb4b62eecb9bbb";
 
+    /** launcher.recents.params: port abi 1, host launcher, params. */
+    public static final String LAUNCHER_RECENTS_PARAMS_PORT =
+        "{\"abi\":1,\"host\":\"launcher\",\"id\":\"launcher.recents.params\",\"kind\":\"params\",\"meta\":{\""
+        + "hostClass\":\"com.android.quickstep.util.TakuRecentsLivePolicy\",\"title\":\"Taku overview deck appe"
+        + "arance (phone portrait)\",\"users\":\"TaskCornerRadius (cornerRadiusDp), TakuRecentsDepth (deckOverl"
+        + "ap, minPageStrideDp, rearScaleDrop, rearTint)\"},\"params\":{\"cornerRadiusDp\":{\"default\":36,\"ma"
+        + "x\":96,\"min\":0,\"type\":\"float\"},\"deckOverlap\":{\"default\":0.81999999999999995115018691649311"
+        + "222136020660400390625,\"max\":0.9499999999999999555910790149937383830547332763671875,\"min\":0,\"typ"
+        + "e\":\"float\"},\"minPageStrideDp\":{\"default\":48,\"max\":400,\"min\":0,\"type\":\"float\"},\"rearS"
+        + "caleDrop\":{\"default\":0.040000000000000000832667268468867405317723751068115234375,\"max\":0.5,\"mi"
+        + "n\":0,\"type\":\"float\"},\"rearTint\":{\"default\":0.1400000000000000133226762955018784850835800170"
+        + "8984375,\"max\":0.330000000000000015543122344752191565930843353271484375,\"min\":0,\"type\":\"float"
+        + "\"}},\"schema\":\"haipro.policy-port/1\"}";
+    public static final String LAUNCHER_RECENTS_PARAMS_TABLE =
+        "{\"id\":\"launcher.recents.params\",\"kind\":\"params\",\"meta\":{\"basis\":\"taku-recents.patch Tas"
+        + "kCornerRadius / TakuRecentsDepth @ fbe62b17\",\"title\":\"\u6700\u8fd1\u4efb\u52a1\u5916\u89c2\u53c2"
+        + "\u6570\"},\"params\":{\"cornerRadiusDp\":36,\"deckOverlap\":0.81999999999999995115018691649311222136"
+        + "020660400390625,\"minPageStrideDp\":48,\"rearScaleDrop\":0.04000000000000000083266726846886740531772"
+        + "3751068115234375,\"rearTint\":0.14000000000000001332267629550187848508358001708984375},\"port\":{\"a"
+        + "bi\":1,\"id\":\"launcher.recents.params\"},\"schema\":\"haipro.policy/1\"}";
+    public static final String LAUNCHER_RECENTS_PARAMS_DIGEST = "2bca03c01951649375eb213d5a4c54a49f2a9b69dc605c0be6cb04767eb74560";
+
+    /** systemui.island.access: port abi 1, host systemui, params. */
+    public static final String SYSTEMUI_ISLAND_ACCESS_PORT =
+        "{\"abi\":1,\"host\":\"systemui\",\"id\":\"systemui.island.access\",\"kind\":\"params\",\"meta\":{\"f"
+        + "ormat\":\"each value is a comma-separated list of provider method names; spaces and empty items are "
+        + "ignored. tier() checks public, global, admin in that order; everything else is control. targeted is "
+        + "independent.\",\"hostClass\":\"com.android.systemui.taku.island.IslandAccessPolicy\",\"title\":\"Isl"
+        + "and provider method tiers\"},\"params\":{\"admin\":{\"default\":\"setEnabled,setAllowed,setProtocol,"
+        + "setLockScreen\",\"maxLength\":1024,\"type\":\"string\"},\"global\":{\"default\":\"next\",\"maxLength"
+        + "\":1024,\"type\":\"string\"},\"public\":{\"default\":\"capabilities,canShowIsland\",\"maxLength\":10"
+        + "24,\"type\":\"string\"},\"targeted\":{\"default\":\"get,select,expand,tap,dismiss,hide,open,action\""
+        + ",\"maxLength\":1024,\"type\":\"string\"}},\"schema\":\"haipro.policy-port/1\"}";
+    public static final String SYSTEMUI_ISLAND_ACCESS_TABLE =
+        "{\"id\":\"systemui.island.access\",\"kind\":\"params\",\"meta\":{\"basis\":\"IslandAccessPolicy PUBL"
+        + "IC/GLOBAL/ADMIN/TARGETED @ fbe62b17\",\"title\":\"\u5c9b\u7684\u8c03\u7528\u5206\u7ea7\"},\"params\""
+        + ":{\"admin\":\"setEnabled,setAllowed,setProtocol,setLockScreen\",\"global\":\"next\",\"public\":\"cap"
+        + "abilities,canShowIsland\",\"targeted\":\"get,select,expand,tap,dismiss,hide,open,action\"},\"port\":"
+        + "{\"abi\":1,\"id\":\"systemui.island.access\"},\"schema\":\"haipro.policy/1\"}";
+    public static final String SYSTEMUI_ISLAND_ACCESS_DIGEST = "c9d27f46debb56d23bed15ebd7df7542924ed70caa8d1f2846f1a026d4864277";
+
+    /** systemui.island.action-while-locked: port abi 1, host systemui, decision. */
+    public static final String SYSTEMUI_ISLAND_ACTION_WHILE_LOCKED_PORT =
+        "{\"abi\":1,\"decision\":{\"inputs\":{\"authenticationRequired\":\"bool\",\"category\":\"string\",\"n"
+        + "ativeAction\":\"bool\",\"tier\":\"int\"},\"outputs\":[\"ALLOW\",\"DENY\"]},\"host\":\"systemui\",\"i"
+        + "d\":\"systemui.island.action-while-locked\",\"kind\":\"decision\",\"meta\":{\"hostClass\":\"com.andr"
+        + "oid.systemui.taku.island.IslandLockScreenPolicy#actionWhileLocked\",\"inputs\":\"category is left ou"
+        + "t when the activity has none\",\"title\":\"Whether an island action button runs while locked\"},\"sc"
+        + "hema\":\"haipro.policy-port/1\"}";
+    public static final String SYSTEMUI_ISLAND_ACTION_WHILE_LOCKED_TABLE =
+        "{\"decision\":{\"default\":\"DENY\",\"rows\":[{\"if\":{\"authenticationRequired\":true},\"out\":\"DE"
+        + "NY\"},{\"if\":{\"nativeAction\":true},\"out\":\"ALLOW\"},{\"if\":{\"tierBelow\":4},\"out\":\"ALLOW\""
+        + "},{\"if\":{\"category\":\"media\"},\"out\":\"ALLOW\"}]},\"id\":\"systemui.island.action-while-locked"
+        + "\",\"kind\":\"decision\",\"meta\":{\"basis\":\"IslandLockScreenPolicy.actionWhileLocked @ fbe62b17\""
+        + ",\"title\":\"\u9501\u5c4f\u4e0b\u5c9b\u7684\u6309\u94ae\u80fd\u5426\u6267\u884c\"},\"port\":{\"abi\""
+        + ":1,\"id\":\"systemui.island.action-while-locked\"},\"schema\":\"haipro.policy/1\"}";
+    public static final String SYSTEMUI_ISLAND_ACTION_WHILE_LOCKED_DIGEST = "aec678e4e6006e39e80d721d5420fac0b53c04a4c5bf8889d52ccf719ad6dad6";
+
+    /** systemui.island.lock-exposure: port abi 1, host systemui, decision. */
+    public static final String SYSTEMUI_ISLAND_LOCK_EXPOSURE_PORT =
+        "{\"abi\":1,\"decision\":{\"inputs\":{\"allowedOnLockScreen\":\"bool\",\"assistant\":\"bool\",\"authe"
+        + "nticated\":\"bool\",\"enabled\":\"bool\",\"needsRedaction\":\"bool\",\"profileLocked\":\"bool\",\"se"
+        + "cret\":\"bool\",\"tier\":\"int\"},\"outputs\":[\"HIDDEN\",\"GLYPH\",\"FULL\"]},\"host\":\"systemui\""
+        + ",\"id\":\"systemui.island.lock-exposure\",\"kind\":\"decision\",\"meta\":{\"hostClass\":\"com.androi"
+        + "d.systemui.taku.island.IslandLockScreenPolicy#exposure\",\"inputs\":\"tier is IslandStore's tier (0 "
+        + "call, 1 alarm, 2 recording/cast, 3 Taku AI work, 4 activity); the rest are the exposure() parameters"
+        + "\",\"outputs\":\"HIDDEN = not on the lock screen; GLYPH = glyph only; FULL = capsule and card with c"
+        + "ontent\",\"title\":\"What the lock screen shows of one island activity\"},\"schema\":\"haipro.policy"
+        + "-port/1\"}";
+    public static final String SYSTEMUI_ISLAND_LOCK_EXPOSURE_TABLE =
+        "{\"decision\":{\"default\":\"FULL\",\"rows\":[{\"if\":{\"enabled\":false},\"out\":\"HIDDEN\"},{\"if"
+        + "\":{\"tierBelow\":4},\"out\":\"FULL\"},{\"if\":{\"secret\":true},\"out\":\"HIDDEN\"},{\"if\":{\"allo"
+        + "wedOnLockScreen\":false},\"out\":\"HIDDEN\"},{\"if\":{\"assistant\":true,\"authenticated\":false},\""
+        + "out\":\"HIDDEN\"},{\"if\":{\"authenticated\":false,\"needsRedaction\":true},\"out\":\"GLYPH\"},{\"if"
+        + "\":{\"needsRedaction\":true,\"profileLocked\":true},\"out\":\"GLYPH\"}]},\"id\":\"systemui.island.lo"
+        + "ck-exposure\",\"kind\":\"decision\",\"meta\":{\"basis\":\"IslandLockScreenPolicy.exposure @ fbe62b17"
+        + "\",\"title\":\"\u5c9b\u7684\u9501\u5c4f\u53ef\u89c1\u6027\"},\"port\":{\"abi\":1,\"id\":\"systemui.i"
+        + "sland.lock-exposure\"},\"schema\":\"haipro.policy/1\"}";
+    public static final String SYSTEMUI_ISLAND_LOCK_EXPOSURE_DIGEST = "5c6ec1585c0a766051aa40fa3a56a7c96280979ca1b55c38950ae16519cdba09";
+
+    /** systemui.island.open-while-locked: port abi 1, host systemui, decision. */
+    public static final String SYSTEMUI_ISLAND_OPEN_WHILE_LOCKED_PORT =
+        "{\"abi\":1,\"decision\":{\"inputs\":{\"tier\":\"int\"},\"outputs\":[\"ALLOW\",\"DENY\"]},\"host\":\""
+        + "systemui\",\"id\":\"systemui.island.open-while-locked\",\"kind\":\"decision\",\"meta\":{\"hostClass"
+        + "\":\"com.android.systemui.taku.island.IslandLockScreenPolicy#openWhileLocked\",\"title\":\"Whether a"
+        + " tap may open an island activity's screen while locked\"},\"schema\":\"haipro.policy-port/1\"}";
+    public static final String SYSTEMUI_ISLAND_OPEN_WHILE_LOCKED_TABLE =
+        "{\"decision\":{\"default\":\"DENY\",\"rows\":[{\"if\":{\"tierBelow\":2},\"out\":\"ALLOW\"}]},\"id\":"
+        + "\"systemui.island.open-while-locked\",\"kind\":\"decision\",\"meta\":{\"basis\":\"IslandLockScreenPo"
+        + "licy.openWhileLocked @ fbe62b17 (tier <= TIER_ALARM)\",\"title\":\"\u9501\u5c4f\u4e0b\u70b9\u5c9b"
+        + "\u80fd\u5426\u76f4\u63a5\u6253\u5f00\"},\"port\":{\"abi\":1,\"id\":\"systemui.island.open-while-lock"
+        + "ed\"},\"schema\":\"haipro.policy/1\"}";
+    public static final String SYSTEMUI_ISLAND_OPEN_WHILE_LOCKED_DIGEST = "b808a8d51acc9710cf8c95554b2839152115cae47488bbfdcc1ec82baffddf6a";
+
+    /** systemui.island.source-category: port abi 1, host systemui, decision. */
+    public static final String SYSTEMUI_ISLAND_SOURCE_CATEGORY_PORT =
+        "{\"abi\":1,\"decision\":{\"inputs\":{\"callStyle\":\"bool\",\"category\":\"string\",\"countdown\":\""
+        + "bool\",\"dialer\":\"bool\",\"fullScreen\":\"bool\",\"ongoing\":\"bool\",\"ownCalls\":\"bool\",\"syst"
+        + "em\":\"bool\"},\"outputs\":[\"call\",\"alarm\",\"timer\",\"none\"]},\"host\":\"systemui\",\"id\":\"s"
+        + "ystemui.island.source-category\",\"kind\":\"decision\",\"meta\":{\"hostClass\":\"com.android.systemu"
+        + "i.taku.island.IslandSourcePolicy#category\",\"inputs\":\"category is Notification.category, left out"
+        + " when null\",\"outputs\":\"none = not a system island source (null in Java)\",\"title\":\"System not"
+        + "ification classification for the island\"},\"schema\":\"haipro.policy-port/1\"}";
+    public static final String SYSTEMUI_ISLAND_SOURCE_CATEGORY_TABLE =
+        "{\"decision\":{\"default\":\"none\",\"rows\":[{\"if\":{\"callStyle\":true,\"dialer\":true},\"out\":"
+        + "\"call\"},{\"if\":{\"callStyle\":true,\"ownCalls\":true},\"out\":\"call\"},{\"if\":{\"callStyle\":tr"
+        + "ue,\"system\":true},\"out\":\"call\"},{\"if\":{\"category\":\"call\",\"dialer\":true,\"ongoing\":tru"
+        + "e},\"out\":\"call\"},{\"if\":{\"category\":\"call\",\"dialer\":true,\"fullScreen\":true},\"out\":\"c"
+        + "all\"},{\"if\":{\"category\":\"alarm\",\"fullScreen\":true},\"out\":\"alarm\"},{\"if\":{\"category\""
+        + ":\"alarm\",\"countdown\":true,\"ongoing\":true},\"out\":\"timer\"},{\"if\":{\"category\":\"alarm\","
+        + "\"ongoing\":true},\"out\":\"alarm\"},{\"if\":{\"category\":\"stopwatch\",\"ongoing\":true},\"out\":"
+        + "\"timer\"}]},\"id\":\"systemui.island.source-category\",\"kind\":\"decision\",\"meta\":{\"basis\":\""
+        + "IslandSourcePolicy.category @ fbe62b17\",\"title\":\"\u5c9b\u7684\u6765\u6e90\u5206\u7c7b\"},\"port"
+        + "\":{\"abi\":1,\"id\":\"systemui.island.source-category\"},\"schema\":\"haipro.policy/1\"}";
+    public static final String SYSTEMUI_ISLAND_SOURCE_CATEGORY_DIGEST = "9489cd09c4baf2efc3350b999fa3aba34c8aeb133792d70f2ca3b4b61e37f549";
+
+    /** systemui.lockscreen.params: port abi 1, host systemui, params. */
+    public static final String SYSTEMUI_LOCKSCREEN_PARAMS_PORT =
+        "{\"abi\":1,\"host\":\"systemui\",\"id\":\"systemui.lockscreen.params\",\"kind\":\"params\",\"meta\":"
+        + "{\"hostClass\":\"com.android.systemui.taku.lockscreen.TakuLockscreenPolicy\",\"notLive\":\"SHOW_HOME"
+        + "_SURFACE_AT and EXIT_TO_HOME_AT initialise an upstream const val (KeyguardUnlockAnimationController)"
+        + " and stay compile-time constants\",\"title\":\"Taku lock screen parameters\"},\"params\":{\"compactC"
+        + "lockWhenExpanded\":{\"default\":true,\"type\":\"bool\"},\"fadeMs\":{\"default\":200,\"max\":2000,\"m"
+        + "in\":0,\"type\":\"int\"},\"hideNotificationsUntilAuthenticated\":{\"default\":true,\"type\":\"bool\""
+        + "},\"instantWake\":{\"default\":true,\"type\":\"bool\"},\"normalizeLargeClockScale\":{\"default\":tru"
+        + "e,\"type\":\"bool\"},\"shortcutFillAlpha\":{\"default\":0.920000000000000039968028886505635455250740"
+        + "05126953125,\"max\":1,\"min\":0,\"type\":\"float\"}},\"schema\":\"haipro.policy-port/1\"}";
+    public static final String SYSTEMUI_LOCKSCREEN_PARAMS_TABLE =
+        "{\"id\":\"systemui.lockscreen.params\",\"kind\":\"params\",\"meta\":{\"basis\":\"TakuLockscreenPolic"
+        + "y @ fbe62b17\",\"title\":\"\u9501\u5c4f\u53c2\u6570\"},\"params\":{\"compactClockWhenExpanded\":true"
+        + ",\"fadeMs\":200,\"hideNotificationsUntilAuthenticated\":true,\"instantWake\":true,\"normalizeLargeCl"
+        + "ockScale\":true,\"shortcutFillAlpha\":0.92000000000000003996802888650563545525074005126953125},\"por"
+        + "t\":{\"abi\":1,\"id\":\"systemui.lockscreen.params\"},\"schema\":\"haipro.policy/1\"}";
+    public static final String SYSTEMUI_LOCKSCREEN_PARAMS_DIGEST = "847303b6827572d7990c8c0151477c190aba9567da88dcd89ce5ae722fd863d9";
+
     /** The port spec for {@code id}, or null. */
     public static byte[] port(String id) {
         switch (id) {
             case "home.minusone.ime-focus": return utf8(HOME_MINUSONE_IME_FOCUS_PORT);
+            case "launcher.recents.params": return utf8(LAUNCHER_RECENTS_PARAMS_PORT);
+            case "systemui.island.access": return utf8(SYSTEMUI_ISLAND_ACCESS_PORT);
+            case "systemui.island.action-while-locked": return utf8(SYSTEMUI_ISLAND_ACTION_WHILE_LOCKED_PORT);
+            case "systemui.island.lock-exposure": return utf8(SYSTEMUI_ISLAND_LOCK_EXPOSURE_PORT);
+            case "systemui.island.open-while-locked": return utf8(SYSTEMUI_ISLAND_OPEN_WHILE_LOCKED_PORT);
+            case "systemui.island.source-category": return utf8(SYSTEMUI_ISLAND_SOURCE_CATEGORY_PORT);
+            case "systemui.lockscreen.params": return utf8(SYSTEMUI_LOCKSCREEN_PARAMS_PORT);
             default: return null;
         }
     }
@@ -65,6 +207,13 @@ public final class Builtins {
     public static byte[] table(String id) {
         switch (id) {
             case "home.minusone.ime-focus": return utf8(HOME_MINUSONE_IME_FOCUS_TABLE);
+            case "launcher.recents.params": return utf8(LAUNCHER_RECENTS_PARAMS_TABLE);
+            case "systemui.island.access": return utf8(SYSTEMUI_ISLAND_ACCESS_TABLE);
+            case "systemui.island.action-while-locked": return utf8(SYSTEMUI_ISLAND_ACTION_WHILE_LOCKED_TABLE);
+            case "systemui.island.lock-exposure": return utf8(SYSTEMUI_ISLAND_LOCK_EXPOSURE_TABLE);
+            case "systemui.island.open-while-locked": return utf8(SYSTEMUI_ISLAND_OPEN_WHILE_LOCKED_TABLE);
+            case "systemui.island.source-category": return utf8(SYSTEMUI_ISLAND_SOURCE_CATEGORY_TABLE);
+            case "systemui.lockscreen.params": return utf8(SYSTEMUI_LOCKSCREEN_PARAMS_TABLE);
             default: return null;
         }
     }
@@ -73,6 +222,13 @@ public final class Builtins {
     public static String digest(String id) {
         switch (id) {
             case "home.minusone.ime-focus": return HOME_MINUSONE_IME_FOCUS_DIGEST;
+            case "launcher.recents.params": return LAUNCHER_RECENTS_PARAMS_DIGEST;
+            case "systemui.island.access": return SYSTEMUI_ISLAND_ACCESS_DIGEST;
+            case "systemui.island.action-while-locked": return SYSTEMUI_ISLAND_ACTION_WHILE_LOCKED_DIGEST;
+            case "systemui.island.lock-exposure": return SYSTEMUI_ISLAND_LOCK_EXPOSURE_DIGEST;
+            case "systemui.island.open-while-locked": return SYSTEMUI_ISLAND_OPEN_WHILE_LOCKED_DIGEST;
+            case "systemui.island.source-category": return SYSTEMUI_ISLAND_SOURCE_CATEGORY_DIGEST;
+            case "systemui.lockscreen.params": return SYSTEMUI_LOCKSCREEN_PARAMS_DIGEST;
             default: return null;
         }
     }

@@ -1,0 +1,20 @@
+{
+  "schema": "haipro.policy-port/1",
+  "id": "systemui.island.open-while-locked",
+  "abi": 1,
+  "host": "systemui",
+  "kind": "decision",
+  "meta": {
+    "title": "Whether a tap may open an island activity's screen while locked",
+    "hostClass": "com.android.systemui.taku.island.IslandLockScreenPolicy#openWhileLocked"
+  },
+  "decision": {
+    "inputs": {
+      "tier": "int"
+    },
+    "outputs": [
+      "ALLOW",
+      "DENY"
+    ]
+  }
+}

@@ -5,6 +5,13 @@ Native source for the Taku lock screen. The spec and plan are in
 LineageOS `frameworks/base`, not an app or an overlay window. Authentication, the bouncer, biometrics,
 emergency call and accessibility all stay upstream code.
 
+Live-OS (C1): `TakuLockscreenPolicy`'s tunables (`INSTANT_WAKE`, `HIDE_NOTIFICATIONS_UNTIL_AUTHENTICATED`,
+`FADE_MS`, the compact-clock rule, the large-clock scale normalisation, the shortcut fill alpha) read the
+`systemui.lockscreen.params` table through SystemUI's policy host (see system/island/README.md), so the policy bus
+changes them without restarting SystemUI. `SHOW_HOME_SURFACE_AT` and `EXIT_TO_HOME_AT` stay constants: they
+initialise an upstream `const val`. AI runs are kept in the state cells `lockscreen/ai-runs/<h>` across a SystemUI
+restart. `typecheck.py` now also compiles the kernel subset and the island's Java glue it calls.
+
 ## Phase 1: frame
 
 - `TakuKeyguardBlueprint` is the stock section list with `TakuBackgroundSection` first and

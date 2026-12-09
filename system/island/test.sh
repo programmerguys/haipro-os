@@ -5,13 +5,25 @@ output=../../out/island-host-tests
 mkdir -p "$output"
 task_javac="${JAVA_HOME:+$JAVA_HOME/bin/}javac"
 task_java="${JAVA_HOME:+$JAVA_HOME/bin/}java"
-"$task_javac" --release 17 -d "$output" src/com/android/systemui/taku/island/IslandStore.java tests/IslandStoreTest.java src/com/android/systemui/taku/island/IslandSourcePolicy.java tests/IslandSourcePolicyTest.java
+# Live-OS (C1): the policies below read decision / params tables through the same kernel sources the
+# SystemUI patch carries (update-patch.py), so the host tests run the built-in tables, not a copy.
+kernel=()
+while IFS= read -r file; do kernel+=("$file"); done < <(find ../live-kernel/java -name '*.java' \
+    ! -name PolicyCli.java ! -name PolicyReplay.java ! -name AgentCells.java | sort)
+"$task_javac" --release 17 -d "$output" "${kernel[@]}" src/com/haipro/live/shell/ShellLivePolicy.java
+"$task_javac" --release 17 -cp "$output" -d "$output" src/com/android/systemui/taku/island/IslandStore.java tests/IslandStoreTest.java src/com/android/systemui/taku/island/IslandSourcePolicy.java tests/IslandSourcePolicyTest.java
 "$task_java" -cp "$output" IslandStoreTest
 "$task_java" -cp "$output" IslandSourcePolicyTest
-"$task_javac" --release 17 -d "$output" src/com/android/systemui/taku/island/IslandStore.java src/com/android/systemui/taku/island/IslandLockScreenPolicy.java tests/IslandLockScreenPolicyTest.java
+"$task_javac" --release 17 -cp "$output" -d "$output" src/com/android/systemui/taku/island/IslandStore.java src/com/android/systemui/taku/island/IslandLockScreenPolicy.java tests/IslandLockScreenPolicyTest.java
 "$task_java" -cp "$output" IslandLockScreenPolicyTest
-"$task_javac" --release 17 -d "$output" src/com/android/systemui/taku/island/IslandAccessPolicy.java tests/IslandAccessPolicyTest.java
+"$task_javac" --release 17 -cp "$output" -d "$output" src/com/android/systemui/taku/island/IslandAccessPolicy.java tests/IslandAccessPolicyTest.java
 "$task_java" -cp "$output" IslandAccessPolicyTest
+"$task_javac" --release 17 -cp "$output" -d "$output" tests/host-shims/android/os/FileObserver.java \
+    src/com/haipro/live/shell/ShellPolicyDirectory.java ../live-kernel/tests/ShellPortsReference.java tests/IslandShellPortsTest.java
+"$task_java" -cp "$output" IslandShellPortsTest
+"$task_javac" --release 17 -cp "$output" -d "$output" src/com/android/systemui/taku/island/IslandStore.java \
+    src/com/android/systemui/taku/island/IslandStateCells.java tests/IslandStateCellsTest.java
+"$task_java" -cp "$output" IslandStateCellsTest
 "$task_javac" --release 17 -d "$output" src/com/android/systemui/taku/island/IslandLockScreenRefresh.java tests/IslandLockScreenRefreshTest.java
 "$task_java" -cp "$output" IslandLockScreenRefreshTest
 json_jar="$output/json-20240303.jar"

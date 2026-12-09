@@ -10,6 +10,12 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 INPUTS = ROOT / 'image/island'
+KERNEL = ROOT / 'system/live-kernel/java'
+KERNEL_EXCLUDED = {'PolicyCli.java', 'PolicyReplay.java', 'AgentCells.java'}
+
+
+def kernel_sources():
+    return [path for path in sorted(KERNEL.rglob('*.java')) if path.name not in KERNEL_EXCLUDED]
 
 
 def digest(data):
@@ -43,6 +49,12 @@ def update(upstream):
                 name = 'packages/SystemUI/src/' + str(source.relative_to(ROOT / 'system/island/src'))
                 after[name] = source.read_text()
                 sources[name] = str(source.relative_to(ROOT))
+        # Live-OS (C1, spec §1.2): the pure-Java kernel SystemUI's policy host and state cells run on, the same
+        # sources TakuAgent and the broker compile. Host tools (CLI, replay) and TakuAgent's cell table stay out.
+        for source in kernel_sources():
+            name = 'packages/SystemUI/src/' + str(source.relative_to(KERNEL))
+            after[name] = source.read_text()
+            sources[name] = str(source.relative_to(ROOT))
         output = []
         files = []
         for name in sorted(after):

@@ -9,6 +9,10 @@ import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parent.parent
 INPUTS = ROOT / 'image/island'
+# Live-OS (C1): the pure-Java kernel (policy tables, state cells) ships inside the island patch as well; host
+# tools and TakuAgent's cell table stay out. Must match system/island/update-patch.py.
+KERNEL = 'system/live-kernel/java/'
+KERNEL_EXCLUDED = {'PolicyCli.java', 'PolicyReplay.java', 'AgentCells.java'}
 HOOKS = {
     'packages/SystemUI/src/com/android/systemui/statusbar/chips/ui/viewmodel/OngoingActivityChipsViewModel.kt',
     'packages/SystemUI/AndroidManifest.xml',
@@ -39,16 +43,20 @@ def load_contract():
     require(digest(patch) == value['patchSha256'], 'Island patch bytes differ')
     sources = {str(path.relative_to(ROOT)): path for path in
                (ROOT / 'system/island/src').rglob('*') if path.is_file()}
-    expected = HOOKS | {
-        'packages/SystemUI/src/' + name.removeprefix('system/island/src/') for name in sources}
+    sources.update({str(path.relative_to(ROOT)): path for path in (ROOT / KERNEL).rglob('*.java')
+                    if path.is_file() and path.name not in KERNEL_EXCLUDED})
+    target = {'packages/SystemUI/src/' + name.removeprefix('system/island/src/').removeprefix(KERNEL): name
+              for name in sources}
+    require(len(target) == len(sources), 'Island and kernel sources collide')
+    expected = HOOKS | set(target)
     paths = [entry['path'] for entry in value['files']]
     require(set(paths) == expected and len(paths) == len(expected), 'Island target coverage differs')
     for entry in value['files']:
         if entry['path'] in HOOKS:
             require(entry['beforeSha256'] is not None, 'Missing upstream hook hash')
         else:
-            name = 'system/island/src/' + entry['path'].removeprefix('packages/SystemUI/src/')
-            require(entry.get('source') == name and entry['beforeSha256'] is None,
+            name = target.get(entry['path'])
+            require(name is not None and entry.get('source') == name and entry['beforeSha256'] is None,
                     'Invalid island source mapping')
             require(digest(sources[name]) == entry['afterSha256'], 'Island source differs from patch')
     touched = set()

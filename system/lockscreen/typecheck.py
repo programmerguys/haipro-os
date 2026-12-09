@@ -9,12 +9,22 @@ type errors early; the platform build remains the real check.
       --android-jar /path/to/android.jar --coroutines-jar kotlinx-coroutines-core-jvm.jar
 """
 import argparse
+import os
 from pathlib import Path
 import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCES = ROOT / 'system/lockscreen/src'
+# Live-OS (C1): real Java classes the lock screen calls, compiled first and put on the Kotlin classpath: the
+# kernel subset the SystemUI patch carries (system/island/update-patch.py), the shell policy glue, and the island
+# state cells (pure Java). Kotlin island classes stay doubles below.
+KERNEL = ROOT / 'system/live-kernel/java'
+KERNEL_EXCLUDED = {'PolicyCli.java', 'PolicyReplay.java', 'AgentCells.java'}
+ISLAND_JAVA = [ROOT / 'system/island/src/com/haipro/live/shell/ShellLivePolicy.java',
+               ROOT / 'system/island/src/com/haipro/live/shell/ShellPolicyDirectory.java',
+               ROOT / 'system/island/src/com/android/systemui/taku/island/IslandStore.java',
+               ROOT / 'system/island/src/com/android/systemui/taku/island/IslandStateCells.java']
 
 DOUBLES = {
     'Dagger.kt': '''package com.android.systemui.dagger
@@ -136,6 +146,13 @@ abstract class IslandPresenter {
 }
 class IslandEngine { companion object { const val LOCKED = "locked" } }
 object IslandRuntime { fun call(method: String, arg: String?, extra: String?, scope: Int = -1): org.json.JSONObject = TODO() }
+object IslandLiveState {
+ data class Snapshot(val openedAtElapsed: Long, val selection: IslandStateCells.Selection?, val expanded: IslandStateCells.Expanded?,
+  val hidden: Set<String>, val alerts: Map<String, Long>, val folded: Set<String>, val aiRuns: List<Map<String, Any?>>) {
+  fun restoring(nowElapsed: Long): Boolean = TODO() }
+ fun whenLoaded(listener: (Snapshot) -> Unit): Unit = TODO()
+ fun saveAiRuns(runs: List<Map<String, Any?>>): Unit = TODO()
+}
 class IslandStatusView(context: android.content.Context) : android.view.ViewGroup(context) {
  interface Gestures { fun tap(key: String); fun longPress(key: String); fun next(); fun hide(key: String) }
  var gestures: Gestures? = null
@@ -373,8 +390,13 @@ def main():
         for name, text in DOUBLES.items():
             (doubles / name).write_text(text)
         sources = [str(path) for path in sorted(SOURCES.rglob('*.kt'))]
+        java_classes = Path(temp) / 'java'
+        java = [str(path) for path in sorted(KERNEL.rglob('*.java')) if path.name not in KERNEL_EXCLUDED]
+        java += [str(path) for path in ISLAND_JAVA]
+        javac = os.environ.get('JAVAC') or (str(Path(os.environ['JAVA_HOME']) / 'bin/javac') if os.environ.get('JAVA_HOME') else 'javac')
+        subprocess.run([javac, '--release', '17', '-cp', str(args.android_jar), '-d', str(java_classes), *java], check=True)
         command = [str(args.kotlinc), '-nowarn', '-jvm-target', '17', '-d', str(Path(temp) / 'out'),
-                   '-classpath', f'{args.android_jar}:{args.coroutines_jar}', *sources,
+                   '-classpath', f'{args.android_jar}:{args.coroutines_jar}:{java_classes}', *sources,
                    *[str(path) for path in sorted(doubles.iterdir()) if path.suffix in ('.kt', '.java')]]
         subprocess.run(command, check=True)
     print(f'typecheck ok: {len(sources)} owned sources')

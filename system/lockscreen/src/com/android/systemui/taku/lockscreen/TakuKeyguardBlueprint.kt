@@ -24,6 +24,7 @@ import com.android.systemui.power.domain.interactor.PowerInteractor
 import com.android.systemui.settings.UserTracker
 import com.android.systemui.res.R
 import com.android.systemui.shared.R as sharedR
+import com.haipro.live.shell.ShellLivePolicy
 import java.util.concurrent.Executor
 import javax.inject.Inject
 import kotlinx.coroutines.DisposableHandle
@@ -260,8 +261,18 @@ constructor(private val keyguardClockInteractor: KeyguardClockInteractor) : Keyg
     }
 }
 
-/** Taku lock-screen policy shared with the upstream hooks in `image/lockscreen`. */
+/**
+ * Taku lock-screen policy shared with the upstream hooks in `image/lockscreen`.
+ *
+ * Live-OS (C1): the tunable values are the `systemui.lockscreen.params` table
+ * (spec/live-policy/tables/systemui.lockscreen.params.json), hot-swappable through the policy bus without
+ * restarting SystemUI; each read is one volatile slot read ([ShellLivePolicy.Port]). The built-in table holds the
+ * values this object had as constants. [SHOW_HOME_SURFACE_AT] and [EXIT_TO_HOME_AT] initialise an upstream
+ * `const val` and stay compile-time constants.
+ */
 object TakuLockscreenPolicy {
+    private val params = ShellLivePolicy.port("systemui.lockscreen.params")
+
     /**
      * Stock large clocks are designed for a 0.9 awake scale. Taku's outlines and top date already
      * have their final Figma dimensions, so normalize that baseline while preserving AOD's relative
@@ -269,14 +280,16 @@ object TakuLockscreenPolicy {
      */
     @JvmStatic
     fun clockScale(view: View, scale: Float): Float =
-        if (view is TakuClockFaceView) scale / BurnInModel.MAX_LARGE_CLOCK_SCALE else scale
+        if (view is TakuClockFaceView && params.bool("normalizeLargeClockScale")) scale / BurnInModel.MAX_LARGE_CLOCK_SCALE
+        else scale
 
     /**
      * Notifications stay hidden on the lock screen until the user authenticates (face unlock keeps the
      * user on the lock screen; see docs/lock-screen.md). Applied in KeyguardNotificationVisibilityProvider,
      * which already re-filters when the keyguard's unlocked state changes.
      */
-    const val HIDE_NOTIFICATIONS_UNTIL_AUTHENTICATED = true
+    val HIDE_NOTIFICATIONS_UNTIL_AUTHENTICATED: Boolean
+        get() = params.bool("hideNotificationsUntilAuthenticated")
 
     /**
      * The tall clock while the notifications are collapsed, the compact one while the user drags them
@@ -285,7 +298,8 @@ object TakuLockscreenPolicy {
      * panel hook in NotificationPanelViewController and by [TakuNotificationSection].
      */
     @JvmStatic
-    fun clockSize(): ClockSize = if (notificationsExpanded) ClockSize.SMALL else ClockSize.LARGE
+    fun clockSize(): ClockSize =
+        if (notificationsExpanded && params.bool("compactClockWhenExpanded")) ClockSize.SMALL else ClockSize.LARGE
 
     /** Mirror of [TakuLockscreenExpansion.expanded] for the panel hook; main thread. */
     @JvmField
@@ -293,14 +307,16 @@ object TakuLockscreenPolicy {
     var notificationsExpanded = false
 
     /** Cards and the Taku button fade in and out over this time. */
-    const val FADE_MS = 200L
+    val FADE_MS: Long
+        get() = params.number("fadeMs").toLong()
 
     /**
      * Waking the screen shows the lock screen at once, wallpaper and all (Figma 979:429), instead of
      * the stock fade from black. Hook in DozingToLockscreenTransitionViewModel (the keyguard root's
      * alpha); [TakuBackgroundSection] keeps the wallpaper opaque while awake.
      */
-    const val INSTANT_WAKE = true
+    val INSTANT_WAKE: Boolean
+        get() = params.bool("instantWake")
 
     /**
      * Whether the light reveal scrim skips its animation (hook in LightRevealScrimInteractor): when the
@@ -347,8 +363,9 @@ object TakuLockscreenPolicy {
     private val LOCK_SCREEN_STATES =
         setOf(KeyguardState.LOCKSCREEN, KeyguardState.PRIMARY_BOUNCER, KeyguardState.ALTERNATE_BOUNCER)
 
-    /** Figma 979:455 / 979:463: white at 92 % behind a `#1B1B1B` 24 dp icon. */
-    private val SHORTCUT_FILL = Color.argb(0.92f, 1f, 1f, 1f)
+    /** Figma 979:455 / 979:463: white at 92 % (`shortcutFillAlpha`) behind a `#1B1B1B` 24 dp icon. */
+    private val SHORTCUT_FILL: Int
+        get() = Color.argb(params.number("shortcutFillAlpha").toFloat(), 1f, 1f, 1f)
     private val SHORTCUT_ICON = Color.rgb(0x1B, 0x1B, 0x1B)
 
     /**

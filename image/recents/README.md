@@ -38,6 +38,27 @@ input/output file hashes and supports an already-applied patch. Unknown or parti
 stop without resetting the checkout. Its receipt proves source application only, never APK build or
 device acceptance. `python3 tests/recents-patches.test.py` exercises real upstream fixtures.
 
+## Live parameters (Live-OS C1)
+
+The deck's corner radius (`TaskCornerRadius`, 36 dp) and its overlap (0.82), minimum page stride (48 dp), rear-card
+scale drop (0.04) and veil (0.14) (`TakuRecentsDepth`) are the `launcher.recents.params` table
+(`spec/live-policy/{ports,tables}/launcher.recents.params.json`). `TakuRecentsLivePolicy` is Launcher3's
+`PolicyHost` over `/data/user/0/com.android.launcher3/files/live_policy/`, started lazily from the first
+`TaskCornerRadius.get`; a table the policy bus renames in applies to the next layout or frame without restarting
+Launcher3. Until then, and if the host cannot start, the built-in values (the literals above) apply.
+
+Owned sources live in `image/recents/src/` (installed under `quickstep/src/`), next to the shared Java glue
+(`system/island/src/com/haipro/live/shell/`) and the kernel subset (`system/live-kernel/java`). Regenerate the
+patch and manifest with:
+
+```sh
+python3 image/recents/update-patch.py            # pinned upstream bytes from tests/fixtures/recents
+python3 image/recents/update-patch.py --upstream-root /path/to/packages/apps/Launcher3
+```
+
+It applies the current patch to the pinned upstream files, installs the owned sources, applies its anchored
+`EDITS` and writes the result with `git diff --cached`; a second run changes nothing.
+
 ## Agent interface
 
 See the preinstalled `taku-open-access` documentation for `content://com.android.launcher3.taku.recents`.

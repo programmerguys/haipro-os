@@ -1,0 +1,42 @@
+{
+  "schema": "haipro.policy/1",
+  "id": "systemui.island.action-while-locked",
+  "kind": "decision",
+  "port": {
+    "id": "systemui.island.action-while-locked",
+    "abi": 1
+  },
+  "meta": {
+    "title": "锁屏下岛的按钮能否执行",
+    "basis": "IslandLockScreenPolicy.actionWhileLocked @ fbe62b17"
+  },
+  "decision": {
+    "rows": [
+      {
+        "if": {
+          "authenticationRequired": true
+        },
+        "out": "DENY"
+      },
+      {
+        "if": {
+          "nativeAction": true
+        },
+        "out": "ALLOW"
+      },
+      {
+        "if": {
+          "tierBelow": 4
+        },
+        "out": "ALLOW"
+      },
+      {
+        "if": {
+          "category": "media"
+        },
+        "out": "ALLOW"
+      }
+    ],
+    "default": "DENY"
+  }
+}

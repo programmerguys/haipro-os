@@ -1,0 +1,20 @@
+{
+  "schema": "haipro.policy/1",
+  "id": "launcher.recents.params",
+  "kind": "params",
+  "port": {
+    "id": "launcher.recents.params",
+    "abi": 1
+  },
+  "meta": {
+    "title": "最近任务外观参数",
+    "basis": "taku-recents.patch TaskCornerRadius / TakuRecentsDepth @ fbe62b17"
+  },
+  "params": {
+    "cornerRadiusDp": 36.0,
+    "deckOverlap": 0.82,
+    "minPageStrideDp": 48.0,
+    "rearScaleDrop": 0.04,
+    "rearTint": 0.14
+  }
+}

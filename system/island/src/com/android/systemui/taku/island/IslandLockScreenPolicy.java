@@ -1,7 +1,10 @@
 /* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 package com.android.systemui.taku.island;
 
+import com.haipro.live.shell.ShellLivePolicy;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -11,6 +14,12 @@ import java.util.Set;
  *
  * Activities stay on the lock screen in full while the phone is locked, like Live Activities on
  * iOS; ordinary notifications keep the lock screen's own hide-until-authenticated rule.
+ *
+ * <p>Live-OS (C1): {@link #exposure}, {@link #openWhileLocked} and {@link #actionWhileLocked} are
+ * {@code decision} tables (spec/live-policy/tables/systemui.island.*.json), hot-swappable through the
+ * policy bus without restarting SystemUI. The comments below describe the built-in tables, which are
+ * exactly the rules this class had in code (system/live-kernel/tests/ShellPortsEquivalenceTest
+ * compares every input combination).
  */
 public final class IslandLockScreenPolicy {
     /** Not on the lock screen. */
@@ -22,6 +31,10 @@ public final class IslandLockScreenPolicy {
 
     /** Field [IslandActivity#category] of a Now Playing activity. */
     public static final String MEDIA = "media";
+
+    static final ShellLivePolicy.Port EXPOSURE = ShellLivePolicy.port("systemui.island.lock-exposure");
+    static final ShellLivePolicy.Port OPEN_WHILE_LOCKED = ShellLivePolicy.port("systemui.island.open-while-locked");
+    static final ShellLivePolicy.Port ACTION_WHILE_LOCKED = ShellLivePolicy.port("systemui.island.action-while-locked");
 
     private IslandLockScreenPolicy() {}
 
@@ -40,15 +53,25 @@ public final class IslandLockScreenPolicy {
      */
     public static int exposure(boolean enabled, int tier, boolean assistant, boolean authenticated,
             boolean secret, boolean allowedOnLockScreen, boolean needsRedaction, boolean profileLocked) {
-        if (!enabled) return HIDDEN;
-        // Stock Android already shows and operates calls, alarms and recording over the lock screen.
-        // Taku AI work is SystemUI's own text about the user's own request on this lock screen: no
-        // notification content, so there is nothing to hide while locked.
-        if (tier < IslandStore.TIER_ACTIVITY) return FULL;
-        if (secret || !allowedOnLockScreen) return HIDDEN;
-        if (assistant && !authenticated) return HIDDEN;
-        // Authenticating reveals the content, except for a profile that is still locked.
-        return needsRedaction && (!authenticated || profileLocked) ? GLYPH : FULL;
+        // Built-in table, in order: !enabled -> HIDDEN. Calls, alarms, recording and Taku AI work
+        // (tier < TIER_ACTIVITY) -> FULL: stock Android already shows those over the lock screen, and
+        // Taku AI work is SystemUI's own text about the user's own request. secret or not allowed on
+        // the lock screen -> HIDDEN. The assistant before authentication -> HIDDEN. Needs redaction
+        // while not authenticated, or in a profile that is still locked -> GLYPH. Otherwise FULL.
+        Map<String, Object> in = new HashMap<>(16);
+        in.put("enabled", enabled);
+        in.put("tier", tier);
+        in.put("assistant", assistant);
+        in.put("authenticated", authenticated);
+        in.put("secret", secret);
+        in.put("allowedOnLockScreen", allowedOnLockScreen);
+        in.put("needsRedaction", needsRedaction);
+        in.put("profileLocked", profileLocked);
+        switch (EXPOSURE.decide(in)) {
+            case "HIDDEN": return HIDDEN;
+            case "GLYPH": return GLYPH;
+            default: return FULL;
+        }
     }
 
     /**
@@ -56,7 +79,10 @@ public final class IslandLockScreenPolicy {
      * whose screens show over the keyguard as in stock Android. Anything else needs the user first.
      */
     public static boolean openWhileLocked(int tier) {
-        return tier <= IslandStore.TIER_ALARM;
+        // Built-in table: tier < TIER_ALARM + 1 -> ALLOW, else DENY.
+        Map<String, Object> in = new HashMap<>(2);
+        in.put("tier", tier);
+        return "ALLOW".equals(OPEN_WHILE_LOCKED.decide(in));
     }
 
     /**
@@ -75,8 +101,14 @@ public final class IslandLockScreenPolicy {
      * call, alarm or Now Playing card, as the stock shade's buttons do.
      */
     public static boolean actionWhileLocked(int tier, boolean nativeAction, String category, boolean authenticationRequired) {
-        if (authenticationRequired) return false;
-        return nativeAction || tier < IslandStore.TIER_ACTIVITY || MEDIA.equals(category);
+        // Built-in table: authenticationRequired -> DENY; nativeAction, tier < TIER_ACTIVITY or
+        // category MEDIA -> ALLOW; else DENY. A null category is left out (it matches no row).
+        Map<String, Object> in = new HashMap<>(8);
+        in.put("tier", tier);
+        in.put("nativeAction", nativeAction);
+        if (category != null) in.put("category", category);
+        in.put("authenticationRequired", authenticationRequired);
+        return "ALLOW".equals(ACTION_WHILE_LOCKED.decide(in));
     }
 
     /**

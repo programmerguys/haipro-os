@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
-# Live-OS kernel host tests (PR A1, spec §5.2 DoD ①–⑧). Plain JDK 17, no Android, no network.
+# Live-OS kernel host tests (PR A1, spec §5.2 DoD ①–⑧; C1 adds ShellPortsEquivalenceTest, §5.10). Plain JDK 17, no Android, no network.
 #   bash system/live-kernel/test.sh            full run (100,000 fuzz sequences per table)
 #   FUZZ_SEQUENCES=1000 bash system/live-kernel/test.sh   quick run
 set -euo pipefail
@@ -17,7 +17,7 @@ task_java="${JAVA_HOME:+$JAVA_HOME/bin/}java"
   $(find java -name '*.java' | sort) tests/*.java
 props=(-Dspec=../../spec/live-policy -Dkernel=java "-Dfuzz.sequences=${FUZZ_SEQUENCES:-100000}" "-Dbench.out=$output/bench.json")
 for suite in MiniJsonTest PolicyParserTest ParamsDecisionTest ImeFocusEquivalenceTest ImeFocusFuzzTest ReplayTest \
-    MigrationTest PolicyHostTest PolicyTraceTest BuiltinsTest PolicyBench; do
+    MigrationTest PolicyHostTest PolicyTraceTest BuiltinsTest ShellPortsEquivalenceTest PolicyBench; do
   echo "== $suite"
   "$task_java" "${props[@]}" -cp "$output/classes" "$suite"
 done

@@ -1,7 +1,7 @@
 {
   "schema": "taku.recents-patch/1",
   "upstreamCommit": "818f72b74e6f914cbca2b465776d6d20f960ee87",
-  "patchSha256": "b71365be95d556d7a6aad0039a9bd479704507e7822885fbf645cd5e8180ae0d",
+  "patchSha256": "43f5019d8c9b903e871c88eb78535f71bc52e7d80b4ae525f6364b13074d505e",
   "files": [
     {
       "path": "quickstep/AndroidManifest.xml",
@@ -51,12 +51,17 @@
     {
       "path": "quickstep/src/com/android/quickstep/util/TakuRecentsDepth.java",
       "beforeSha256": null,
-      "afterSha256": "1bb8618eeeb618c9be0584b333fc5caa8df82f061d73beafaa62248f40229f1d"
+      "afterSha256": "7e6a45e1eeba10f2db5e176afeb131d27eeb7d8a72d6ad929d3c0bb2f0515ec1"
+    },
+    {
+      "path": "quickstep/src/com/android/quickstep/util/TakuRecentsLivePolicy.java",
+      "beforeSha256": null,
+      "afterSha256": "3e034c1e989f1b03c44246fc46712b70355bdd971d8936e3ab24a0fd0919a609"
     },
     {
       "path": "quickstep/src/com/android/quickstep/util/TaskCornerRadius.java",
       "beforeSha256": "7b755425e47f8cfd5e06dd0e4b98c31c476e2219d7d69d3e8d4217a7cfc842eb",
-      "afterSha256": "19bf3e85ba96a1820e335aa8b5cde36ac2a321f7d8dd824a90b2ec95c2e05620"
+      "afterSha256": "a9a7e29895423731970c54bf90d047cf741a80f7b434aac9fa5e374be1f57a1e"
     },
     {
       "path": "quickstep/src/com/android/quickstep/util/TaskViewSimulator.java",
@@ -87,6 +92,126 @@
       "path": "quickstep/src/com/android/quickstep/views/TaskView.kt",
       "beforeSha256": "bb3449870f17f8468d69112f198256e1711263dd2b911b25794e18abc48e2317",
       "afterSha256": "f03b8fa4f7c1141f046db37b11953f942bccca4096559c1111e77e976a65ddf7"
+    },
+    {
+      "path": "quickstep/src/com/haipro/live/LiveKernel.java",
+      "beforeSha256": null,
+      "afterSha256": "d7ee49c7d9ad52b4a623bf1e0d3c04a7c6f56bc2e0facc1f2a96ffc0b7004a84"
+    },
+    {
+      "path": "quickstep/src/com/haipro/live/policy/Builtins.java",
+      "beforeSha256": null,
+      "afterSha256": "67cec337a04b6396687a4b7c6f83eca49f134c6f0dbe81519d485071a29a4bc2"
+    },
+    {
+      "path": "quickstep/src/com/haipro/live/policy/DecisionTable.java",
+      "beforeSha256": null,
+      "afterSha256": "56373f943fcfd4dafb98ff27cc3d3569e8b27865b5d207f89972364a5ff49f79"
+    },
+    {
+      "path": "quickstep/src/com/haipro/live/policy/FsmMachine.java",
+      "beforeSha256": null,
+      "afterSha256": "4bdeb8c23a4ba1fc1fd2ca29a5f1e04cb3b03c90fbd324c72bc904cca4e5d59f"
+    },
+    {
+      "path": "quickstep/src/com/haipro/live/policy/FsmObserver.java",
+      "beforeSha256": null,
+      "afterSha256": "ca452151776bbb345414c43d2a56ad8c7041bc924e7cb5eea3254e2edcc493a5"
+    },
+    {
+      "path": "quickstep/src/com/haipro/live/policy/FsmPort.java",
+      "beforeSha256": null,
+      "afterSha256": "0b0867aefa0030995cfd92f82472fd1b308ca976367b5bd20394f442918baf20"
+    },
+    {
+      "path": "quickstep/src/com/haipro/live/policy/MiniJson.java",
+      "beforeSha256": null,
+      "afterSha256": "97299edc367187110b0b14128a8433ba1e50c5864a230e1b642fcd956b73bfe9"
+    },
+    {
+      "path": "quickstep/src/com/haipro/live/policy/ParamsView.java",
+      "beforeSha256": null,
+      "afterSha256": "98b24366449b936cd34444f167a0fb5ca49417058d6df13038d7e3359c1b37cb"
+    },
+    {
+      "path": "quickstep/src/com/haipro/live/policy/PolicyHost.java",
+      "beforeSha256": null,
+      "afterSha256": "3b55d737d0ef2e20d8e326bc53aff0c2286012b5d1d356ce85a3dd9ab6a487dc"
+    },
+    {
+      "path": "quickstep/src/com/haipro/live/policy/PolicyParser.java",
+      "beforeSha256": null,
+      "afterSha256": "dd246c0a16dbfbe24844c40a6200e0248c5a897abd2358b10fdad38382bb4d4a"
+    },
+    {
+      "path": "quickstep/src/com/haipro/live/policy/PolicyRejected.java",
+      "beforeSha256": null,
+      "afterSha256": "0de9d69da1b2f753413496ecc9fe0e57fc04a3e2a22884561c0afa15a322d724"
+    },
+    {
+      "path": "quickstep/src/com/haipro/live/policy/PolicySlot.java",
+      "beforeSha256": null,
+      "afterSha256": "45423fe04fa798faa675cb57a5c30da8d21cd4e6fa48461a9591d4c5344bbda3"
+    },
+    {
+      "path": "quickstep/src/com/haipro/live/policy/PolicyTable.java",
+      "beforeSha256": null,
+      "afterSha256": "b5d4f16d6abd322919d44d66b050f8c6bb323a6a0b90c5f464932d8d07868c2d"
+    },
+    {
+      "path": "quickstep/src/com/haipro/live/policy/PolicyTrace.java",
+      "beforeSha256": null,
+      "afterSha256": "5bc9b9922b3b23443a20be6a52089075d00c40a13721777298fb81575efc4ea6"
+    },
+    {
+      "path": "quickstep/src/com/haipro/live/policy/PortSpec.java",
+      "beforeSha256": null,
+      "afterSha256": "900e57ffe8cd8c500cf5c06041cd405e8a93e1b8479748a1f30b707f347e3e53"
+    },
+    {
+      "path": "quickstep/src/com/haipro/live/shell/ShellLivePolicy.java",
+      "beforeSha256": null,
+      "afterSha256": "61a1eb062aeb661a0db1771068f9861338f2d3b22b358fbb52f9b7b37d114102"
+    },
+    {
+      "path": "quickstep/src/com/haipro/live/shell/ShellPolicyDirectory.java",
+      "beforeSha256": null,
+      "afterSha256": "60a7cc9d965641b269abc81122e7b804c854cd8c1e4b96dff4cfa43db71f8a1d"
+    },
+    {
+      "path": "quickstep/src/com/haipro/live/state/CellSpec.java",
+      "beforeSha256": null,
+      "afterSha256": "30e1fb0004e793b5d983e516ac83b99b5739f19f08ff8082bd853107a5759e73"
+    },
+    {
+      "path": "quickstep/src/com/haipro/live/state/Codec.java",
+      "beforeSha256": null,
+      "afterSha256": "7fee17af403da38871d96a685765b8fcf004171d01644c2ce348308951315288"
+    },
+    {
+      "path": "quickstep/src/com/haipro/live/state/Envelope.java",
+      "beforeSha256": null,
+      "afterSha256": "91d30a41352fd9ec9a687440f09d0b3a150c5a18af517ecde9f342e6ec5d2042"
+    },
+    {
+      "path": "quickstep/src/com/haipro/live/state/StateCells.java",
+      "beforeSha256": null,
+      "afterSha256": "a7b7da1747454651a68a9f9af3bebb6af38a3de0864259f62033b23f1b0eded4"
+    },
+    {
+      "path": "quickstep/src/com/haipro/live/state/StateException.java",
+      "beforeSha256": null,
+      "afterSha256": "94737787698c6bd8c660f8871308af1f3f312ec27bddefd4284da2d0c409e0b3"
+    },
+    {
+      "path": "quickstep/src/com/haipro/live/state/StateJson.java",
+      "beforeSha256": null,
+      "afterSha256": "087c2d2f3d011d6af5a61f0672d3572c9260619b2d44431274e33e411aa6d62d"
+    },
+    {
+      "path": "quickstep/src/com/haipro/live/state/StateLog.java",
+      "beforeSha256": null,
+      "afterSha256": "e160a5f11ba27ed9f481b152bb3365e539dd4cb5411d7a817609c2dc57ed264c"
     }
   ]
 }
