@@ -288,6 +288,50 @@ final class TurnProcesses {
         return processes;
     }
 
+    /**
+     * The other members of a detached turn child's session ({@link TurnChildren}): such a child was
+     * started with {@code setsid}, so after a broker restart it and its descendants (MCP relays, tool
+     * subprocesses) hang off init and the parent chain no longer finds them; their session id still
+     * does. [sid] is the child's pid (it leads its session) and [leaderStart] its start time from
+     * {@code meta.json}.
+     *
+     * <p>Never a wrong process: members are returned only while the leader itself is confirmed alive
+     * with that very start time (a session id is a pid, and a reused pid could lead someone else's
+     * session), and each member must have started no earlier than the leader. A dead or unreadable
+     * leader yields nothing; stragglers are then left alone rather than guessed at.
+     */
+    static List<Integer> sessionMembers(File procRoot, int sid, long leaderStart) {
+        List<Integer> members = new ArrayList<>();
+        if (sid <= 1) return members;
+        long[] leader = sessionStat(procRoot, sid);
+        if (leader == null || leader[0] != sid || leader[2] != leaderStart || leader[3] == 'Z') return members;
+        File[] entries = procRoot.listFiles();
+        if (entries == null) return members;
+        for (File entry : entries) {
+            if (!entry.getName().matches("[0-9]{1,10}")) continue;
+            int pid = Integer.parseInt(entry.getName());
+            if (pid == sid) continue;
+            long[] member = sessionStat(procRoot, pid);
+            if (member == null || member[0] != sid || member[3] == 'Z' || member[2] < leaderStart) continue;
+            members.add(pid);
+        }
+        // Re-checked last: a leader that died meanwhile might free its pid for reuse.
+        long[] again = sessionStat(procRoot, sid);
+        if (again == null || again[2] != leaderStart) members.clear();
+        return members;
+    }
+
+    /** {@code [session, ppid, starttime, state]} from /proc/<pid>/stat, or null when unreadable. */
+    static long[] sessionStat(File procRoot, int pid) {
+        try {
+            String stat = read(new File(procRoot, pid + "/stat"), 8192);
+            String[] fields = stat.substring(stat.lastIndexOf(')') + 2).trim().split(" +");
+            return new long[] {Long.parseLong(fields[3]), Long.parseLong(fields[1]), Long.parseLong(fields[19]), fields[0].charAt(0)};
+        } catch (IOException | RuntimeException unreadable) {
+            return null;
+        }
+    }
+
     private static boolean isPermissionDenied(Throwable error) {
         for (Throwable current = error; current != null; current = current.getCause()) {
             String message = current.getMessage();
