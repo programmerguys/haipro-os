@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// HaiPro OS private framework custom APEX skeleton (com.haipro.runtime).
+// Isolated from mainline AOSP framework.jar / services.jar so upstream sync
+// remains conflict-free and supportsRebootlessUpdate stays enabled.
+//
+// Signing keys are NEVER committed to this repository (enforced by
+// scripts/check_structure.py and flavors/haipro/apply-flavor.py).
+// Provide out-of-tree release keys via build-time overlay or sign-release.py.
+
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+apex_key {
+    name: "com.haipro.runtime.key",
+    public_key: "com.haipro.runtime.avbpubkey",
+    private_key: "com.haipro.runtime.pem",
+}
+
+android_app_certificate {
+    name: "com.haipro.runtime.certificate",
+    certificate: "com.haipro.runtime",
+}
+
+java_library {
+    name: "service-haipro-runtime",
+    sdk_version: "system_server_current",
+    installable: true,
+    apex_available: [
+        "com.haipro.runtime",
+    ],
+    srcs: [
+        "src/**/*.java",
+    ],
+    min_sdk_version: "35",
+}
+
+systemserverclasspath_fragment {
+    name: "com.haipro.runtime-systemserverclasspath-fragment",
+    standalone_contents: [
+        "service-haipro-runtime",
+    ],
+    apex_available: [
+        "com.haipro.runtime",
+    ],
+}
+
+apex {
+    name: "com.haipro.runtime",
+    manifest: "apex_manifest.json",
+    file_contexts: "file_contexts",
+    key: "com.haipro.runtime.key",
+    certificate: ":com.haipro.runtime.certificate",
+    system_ext_specific: true,
+    updatable: true,
+    min_sdk_version: "35",
+    systemserverclasspath_fragments: [
+        "com.haipro.runtime-systemserverclasspath-fragment",
+    ],
+    java_libs: [
+        "service-haipro-runtime",
+    ],
+}

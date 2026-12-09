@@ -1,0 +1,4 @@
+(/.*)?                                          u:object_r:system_file:s0
+/etc(/.*)?                                      u:object_r:system_file:s0
+/javalib(/.*)?                                  u:object_r:system_file:s0
+/bin(/.*)?                                      u:object_r:haipro_runtime_exec:s0

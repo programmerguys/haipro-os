@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# Minimal file types for com.haipro.runtime APEX.
+
+type haipro_runtime_exec, exec_type, file_type, system_file_type;
+type haipro_runtime_data_file, file_type, data_file_type;

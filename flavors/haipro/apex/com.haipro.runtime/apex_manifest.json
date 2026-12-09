@@ -1,0 +1,7 @@
+{
+  "name": "com.haipro.runtime",
+  "version": 1,
+  "supportsRebootlessUpdate": true,
+  "provideNativeLibs": [],
+  "requireNativeLibs": []
+}
