@@ -152,6 +152,12 @@ class MinusOneShellHost(context: Context) {
     session.onProgress(frame.progress)
   }
 
+  /**
+   * Home's activity resumed or paused. Window focus cannot tell Home leaving apart from the
+   * keyboard handoff to the embedded window, so app switches and screen lock arrive this way.
+   */
+  fun onHostActive(active: Boolean) = ime.onHostActive(active)
+
   fun dispose() {
     ime.onSurfaceLost()
     session.stop()

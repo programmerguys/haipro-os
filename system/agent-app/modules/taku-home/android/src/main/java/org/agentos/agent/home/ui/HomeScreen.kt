@@ -59,6 +59,9 @@ import androidx.compose.ui.unit.max
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.agentos.agent.home.ui.effects.Shaders
 import org.agentos.agent.home.onboarding.OnboardingRules
@@ -95,6 +98,20 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
   val context = LocalContext.current
   val minusOne = remember { if (MinusOneSurfaceFlag.enabled(context)) MinusOneShellHost(context) else null }
   DisposableEffect(minusOne) { onDispose { minusOne?.dispose() } }
+  val lifecycleOwner = LocalLifecycleOwner.current
+  DisposableEffect(minusOne, lifecycleOwner) {
+    val host = minusOne ?: return@DisposableEffect onDispose {}
+    // Replays up to the current state on add, so a resumed Home reports active right away.
+    val observer = LifecycleEventObserver { _, event ->
+      when (event) {
+        Lifecycle.Event.ON_RESUME -> host.onHostActive(true)
+        Lifecycle.Event.ON_PAUSE -> host.onHostActive(false)
+        else -> Unit
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+  }
 
   LaunchedEffect(pager) {
     snapshotFlow { pager.currentPage == PAGE_FEED && !pager.isScrollInProgress }.collect { controller.feedOnScreen = it }
