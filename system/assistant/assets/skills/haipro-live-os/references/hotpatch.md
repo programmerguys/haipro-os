@@ -1,3 +1,76 @@
-# hotpatch/*
+# hotpatch/* — change TakuAgent's own UI on the phone
 
-Not installed yet: every `hotpatch/*` action answers `LIVE_FAMILY_UNAVAILABLE`. The PR that ships this family replaces this file.
+Read a first-party module, edit it, apply it. The broker links it, signs it with the phone's own key and hot-cuts
+the app in place, usually in well under a second; no computer is involved. If the new code does not reach its first
+frame within 3 s (a syntax error, a crash) the app rolls back by itself and the build is quarantined. If it runs but
+looks wrong, undo it (below).
+
+All calls go through the `haipro` native op: `{"op": "haipro", "action": "hotpatch/…", …}`.
+
+## The loop
+
+1. Find the module: `hotpatch/module/get` with `query` (a substring of the path) → `{modules: [path keys]}`.
+2. Read it: `hotpatch/module/get` with `key` → `{key, source, origin}` (`origin`: `overlay` if already changed, else `kit`).
+3. Edit `source` and send it back whole: `hotpatch/apply` with `modules: [{source}]` (several modules may go together).
+4. Read the answer: `outcome` is `committed` (live now; `commitMs` is the time to first frame), `rolled_back` (the app
+   refused to run it: fix and apply again), `rejected` (staging refused, see `code`) or `pending` (the app was not
+   running; it takes the build on its next start).
+
+To undo one module, `hotpatch/apply` with `remove: ["<path key>"]`. To drop every change, `hotpatch/reset`. When the
+evolve ledger is installed, prefer `evolve/undo` / `evolve/clean` (they cover every lane).
+
+## Module source format
+
+```
+// @module src/minusone/MinusOneFeedRoot.tsx
+// @factory function(g,r,i,a,m,e,d)
+// @deps ["node_modules/react/index.js","src/i18n/index.ts"]
+"use strict";var t=r("node_modules/react/index.js"),n=r("src/i18n/index.ts");…
+```
+
+- The body is the production JavaScript Metro emitted (JSX and types are gone, it is minified). Change only what you
+  need: string literals, colours, numbers, small expressions. Keep everything else byte for byte.
+- A dependency is written by path: `r("<path key>")`, or `d["<path key>"]` where the map entry itself is passed.
+  Use the parameter names from `@factory` (some modules have `_r` or `_d`). Add a dependency by writing a new
+  `r("…")` with a path key that exists in the base or that you add in the same apply.
+- Keep the `// @module`, `// @factory` and `// @deps` lines as they are. Newlines in the body are fine.
+- A new first-party module (a path the base does not have) can be added; a new `node_modules/…` module cannot.
+- `r("…")` inside a string, comment, template text or regular expression is just text.
+
+## Actions
+
+| Action | Input | Output |
+| --- | --- | --- |
+| `hotpatch/status` | — | `{enabled, key:{keyId}, kit:{baseBuildId, modules}, overlay:{keys, bytes, pending}, rollbackIndex, last}` |
+| `hotpatch/enable` | — | `{keyId, trustInstalled, autoCut, appRestartNeeded}`: creates the device key, adds it to `/system_ext/etc/haipro/hot-bundle-trust.json`, creates `hot_slots/auto_cut`. Once per phone; restart TakuAgent once if `appRestartNeeded` |
+| `hotpatch/kit/install` | `path` (an `evolve-kit.zip` on the phone) | `{baseBuildId, modules, linkTable}` |
+| `hotpatch/module/get` | `key`, or `query` and optional `limit` | `{key, source, origin}` or `{modules, total}` |
+| `hotpatch/apply` | `modules: [{source, key?}]`, `remove: [key]`, `note`, `waitMs` (default 5000) | `{buildId, baseBuildId, rollbackIndex, overlayBytes, modules, linkMicros, signMicros, deliverMs, outcome, phase, commitMs?, code?}` |
+| `hotpatch/reset` | `waitMs` | same as apply, `overlayBytes: 0` |
+
+Changes are cumulative: every apply ships all modules changed so far against the same base. A rolled-back or refused
+build never becomes the base of the next one.
+
+## Error codes
+
+| Code | Meaning | What to do |
+| --- | --- | --- |
+| `HOTPATCH_NOT_ENABLED` | no device key yet | `hotpatch/enable` |
+| `HOTPATCH_NO_KIT` | no evolve kit installed | ask the owner to run `haipro live hotpatch kit push` once |
+| `HOTPATCH_BASE_MISSING`, `HOTPATCH_KIT_BASE_MISMATCH` | the app runs a different base than the kit | install the kit of the running base |
+| `HOTPATCH_MODULE_HEADER` | first line is not `// @module <key>`, or a bad `@factory` / `@deps` | restore the header lines |
+| `HOTPATCH_MODULE_UNBALANCED` | brackets, quotes, comments or template literals do not close | fix the edit |
+| `HOTPATCH_DEP_UNKNOWN` | `r("…")` names a module that is neither in the base nor in this apply | fix the path key |
+| `HOTPATCH_DEP_INDEX` | a numeric `d[N]` beyond the dependency list | write the dependency by path |
+| `HOTPATCH_DEP_KEY_INVALID` | an escape or newline inside `r("…")` | plain path keys only |
+| `HOTPATCH_NEW_VENDOR_MODULE` | a `node_modules/…` module the base lacks | needs a full build on the Mac |
+| `HOTPATCH_REMOVE_UNKNOWN` | `remove` names a module that is not changed | check `hotpatch/status` |
+| `HOTPATCH_INBOX_BUSY` | another push is waiting in the app's inbox | retry in a few seconds |
+| `HOTPATCH_TRUST_MALFORMED`, `HOTPATCH_TRUST_WRITE_FAILED` | the system trust file cannot be merged | report it; nothing was changed |
+| `HOTPATCH_APP_MISSING` | TakuAgent's data directory is not there | report it |
+
+## From the Mac
+
+`scripts/haipro live hotpatch kit build --base <split build dir> --build-id <its signed build id>`, then
+`kit push --zip …`, `enable`, `apply <file.module.js>`, `get`, `status`, `reset`. The Mac only triggers; linking and
+signing happen on the phone.
