@@ -76,7 +76,10 @@ class HotBundleVerifierTest {
 
   @Test fun payloadGatesRejectBadFields() {
     rejected("ABI_TOO_NEW") { verifier.verifyEnvelope(signer.envelope("b", bundle, minAbi = HotBundleAbi.HOST + 1)) }
-    rejected("MALFORMED") { verifier.verifyEnvelope(signer.envelope("../escape", bundle)) }
+    for (id in listOf("../escape", ".", "..", ".hidden", "-x", "_x", "a/b", "x".repeat(65))) {
+      rejected("MALFORMED") { verifier.verifyEnvelope(signer.envelope(id, bundle)) }
+    }
+    verifier.verifyEnvelope(signer.envelope("a" + "x".repeat(63), bundle))
     rejected("MALFORMED") { verifier.verifyEnvelope(signer.sign(signer.payload("b", bundle).replace(HotBundleManifest.BUNDLE_FILE, "other.bundle"))) }
     rejected("MALFORMED") { verifier.verifyEnvelope(signer.envelope("b", bundle, drill = "format-disk")) }
     rejected("MALFORMED") { verifier.verifyEnvelope(signer.sign(signer.payload("b", bundle, size = HotBundleManifest.MAX_BUNDLE_BYTES + 1))) }

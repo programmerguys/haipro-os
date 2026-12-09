@@ -76,7 +76,8 @@ object HotBundleRuntime {
       if (!file.isFile) continue
       try { anchors += TrustAnchors.parse(file.readText()) } catch (e: Exception) { Log.w(TAG, "$path ignored: ${e.message}") }
     }
-    val verity: FsVerity = if (Build.VERSION.SDK_INT >= 35) AndroidFsVerity(context) else FsVerity.Unsupported
+    // No trust = feature off: skip even the reflective API lookup.
+    val verity: FsVerity = if (anchors.isNotEmpty() && Build.VERSION.SDK_INT >= 35) AndroidFsVerity(context) else FsVerity.Unsupported
     return HotBundleSlotManager(
       root = File(context.filesDir, "hot_slots"),
       verifier = HotBundleVerifier(TrustAnchors.merge(*anchors.toTypedArray())),

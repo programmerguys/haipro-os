@@ -34,7 +34,7 @@ PAYLOAD_SCHEMA = "haipro.hot-bundle/1"
 TRUST_SCHEMA = "haipro.hot-bundle-trust/1"
 BUNDLE_FILE = "index.android.bundle"
 MAX_BUNDLE_BYTES = 64 * 1024 * 1024
-BUILD_ID = re.compile(r"[A-Za-z0-9._-]{1,64}\Z")
+BUILD_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
 DRILLS = ("withhold-commit", "crash-early")
 PACKAGE = "org.agentos.agent"
 

@@ -38,7 +38,7 @@ class HotBundlePublishTest(unittest.TestCase):
         self.assertEqual(payload["bundle"], {"file": "index.android.bundle", "size": 130,
                                              "sha256": hashlib.sha256(self.bundle.read_bytes()).hexdigest()})
         self.assertEqual((payload["rollbackIndex"], payload["minAbi"], payload["drill"]), (3, 1, "withhold-commit"))
-        for bad in (dict(build_id="../x"), dict(rollback_index=-1), dict(drill="rm-rf")):
+        for bad in (dict(build_id="../x"), dict(build_id="."), dict(build_id=".."), dict(build_id="-x"), dict(rollback_index=-1), dict(drill="rm-rf")):
             args = dict(build_id="b", rollback_index=1, min_abi=1, bundle=self.bundle)
             args.update(bad)
             with self.assertRaises(otalib.OtaError):

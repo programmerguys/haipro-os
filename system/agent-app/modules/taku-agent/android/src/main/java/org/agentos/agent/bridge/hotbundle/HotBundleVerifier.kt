@@ -47,7 +47,7 @@ data class HotBundleManifest(
     const val MAX_BUNDLE_BYTES = 64L * 1024 * 1024
     const val MAX_ENVELOPE_BYTES = 64 * 1024
     val DRILLS = setOf("withhold-commit", "crash-early")
-    private val BUILD_ID = Regex("[A-Za-z0-9._-]{1,64}")
+    private val BUILD_ID = Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
     private val SHA256 = Regex("[0-9a-f]{64}")
 
     /** Parses the payload fields after the signature has been checked; never trusts unsigned bytes. */
