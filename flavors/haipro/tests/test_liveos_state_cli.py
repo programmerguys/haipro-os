@@ -21,7 +21,7 @@ REPO_ROOT = HAIPRO.parents[1]
 sys.path.insert(0, str(HAIPRO / "ota"))
 sys.path.insert(0, str(HAIPRO))
 import haipro_hot  # noqa: E402
-from liveos.cli import state  # noqa: E402
+from liveos.cli import _adb, state  # noqa: E402
 
 GOLDEN = REPO_ROOT / "spec" / "live-state" / "fixtures" / "hcs1" / "interop.kv"
 
@@ -162,7 +162,7 @@ class DeviceReadTest(unittest.TestCase):
         files = state.read_device_files("SER", "org.agentos.agent", runner=runner)
         self.assertEqual(files, {"live_state/agent.kv": agent})
         self.assertEqual(len(seen), 2)
-        self.assertTrue(all(s.startswith("su 0 sh -c ") and "/data/data/org.agentos.agent/files/" in s for s in seen))
+        self.assertTrue(all(s.startswith(_adb.ROOT_SH_C) and "/data/data/org.agentos.agent/files/" in s for s in seen))
 
     def test_refuses_a_package_name_that_is_not_one(self):
         with self.assertRaises(state.StateError):

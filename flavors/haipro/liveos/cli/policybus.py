@@ -9,7 +9,7 @@
     haipro live policybus trace --id ID [--host HOST] [--limit N]
     haipro live policybus replay --id ID --table CANDIDATE.json [--host HOST]
 
-Two ways in, both over adb and a root shell (`su 0`):
+Two ways in, both over adb and a root shell (direct when `adb shell` is uid 0, else `su 0`):
 
 * ``--via socket`` (default): the broker's ``taku-agent-native`` socket, through
   ``app_process … org.agentos.lab.LivePolicyActions$Client <base64 request>`` with the broker's own jar (read from

@@ -14,11 +14,11 @@ import unittest
 
 HAIPRO = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HAIPRO))
-from liveos.cli import evolve  # noqa: E402
+from liveos.cli import _adb, evolve  # noqa: E402
 
 
 class FakeAdb:
-    """`adb push` stores files; `adb shell su 0 sh -c SCRIPT` answers the inbox request found in the script."""
+    """`adb push` stores files; `adb shell <root prefix> sh -c SCRIPT` answers the inbox request found in the script."""
 
     def __init__(self, answer=None, silent=False):
         self.pushed = {}
@@ -113,7 +113,7 @@ class EvolveCliTest(unittest.TestCase):
             self.assertTrue(remote.startswith("/data/local/tmp/haipro-evolve-"))
             self.assertEqual(adb.pushed[remote], b"__d(function(){})")
             self.assertEqual(adb.pushed[spec["changes"][2]["path"]], b"PK\x03\x04")
-            cleanup = [c for c in adb.calls if c[-1].startswith("su 0 sh -c 'rm -f") or "rm -f /data/local/tmp/haipro-evolve-" in c[-1]]
+            cleanup = [c for c in adb.calls if c[-1].startswith(_adb.ROOT_SH_C + "'rm -f") or "rm -f /data/local/tmp/haipro-evolve-" in c[-1]]
             self.assertTrue(any(remote in c[-1] for c in cleanup), "pushed files removed")
 
     def test_errors_and_exit_codes(self):

@@ -440,7 +440,7 @@ def drill(dev: Device, unit: str, poison: str, *, timeout: float = 240, workdir:
 
         def foreground(cid: str) -> None:
             # A foreground `cut` held by an adb client that we kill once the candidate is in place.
-            cmd = [*_adb.adb_base(dev.serial), "shell", "su 0 sh -c " + shlex.quote(dev.guard_cmd(
+            cmd = [*_adb.adb_base(dev.serial), "shell", _adb.root_sh_c(dev.guard_cmd(
                 "cut", unit, "--class", "code-only", "--id", cid, "--pusher", "drill-pusher-dies"))]
             holder["proc"] = dev.spawner(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             phase = _wait_phase(dev, unit, cid, ("swapped", "restarted"), 60)

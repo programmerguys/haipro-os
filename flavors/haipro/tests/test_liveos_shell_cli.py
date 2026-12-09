@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """PR A4: flavors/haipro/liveos/cli/shell.py (`haipro live shell …`) against a fake adb.
 
-The fake adb is a real one in miniature: `adb shell "su 0 sh -c '…'"` runs the script locally under the simulated
+The fake adb is a real one in miniature: `adb shell "<root prefix> sh -c '…'"` runs the script locally under the simulated
 phone of test_liveos_shell_guard (device paths mapped into a temp root), `push` / `pull` copy files, `reboot` runs the
 boot guard. So `cut`, `rollback`, `status` and the three drills drive the real guard.sh end to end; the CLI-only
 paths (units, build, diff, cert checks, ship_backend, --json shapes, exit codes) are checked directly.
@@ -31,6 +31,7 @@ sys.path.insert(0, str(HAIPRO / "ota"))
 sys.path.insert(0, str(HAIPRO))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import haipro_hot  # noqa: E402
+from liveos.cli import _adb  # noqa: E402
 from liveos.cli import shell as cli  # noqa: E402
 from liveos.shell import apkdiff, build_tree  # noqa: E402
 from test_liveos_shell_apkdiff import BASE, sign_block, write_apk  # noqa: E402
@@ -78,8 +79,8 @@ class FakeAdb:
             if self.fail_next_shell:
                 self.fail_next_shell -= 1
                 return self._done(255, "", "error: device offline")
-            if len(rest) == 1 and rest[0].startswith("su 0 sh -c "):
-                inner = shlex.split(rest[0][len("su 0 sh -c "):])[0]
+            if len(rest) == 1 and rest[0].startswith(_adb.ROOT_SH_C):
+                inner = shlex.split(rest[0][len(_adb.ROOT_SH_C):])[0]
                 proc = subprocess.run(["sh", "-c", self.rewrite(inner)], env=self.sim.env(), capture_output=True,
                                       text=True, timeout=kw.get("timeout") or 120)
                 return self._done(proc.returncode, proc.stdout, proc.stderr)
@@ -120,7 +121,7 @@ class FakeAdb:
     def popen(self, cmd, **kw):
         """A foreground `adb shell`. Killing the adb client hangs up the remote shell: SIGHUP to its group."""
         assert cmd[3] == "shell"
-        inner = shlex.split(cmd[4][len("su 0 sh -c "):])[0]
+        inner = shlex.split(cmd[4][len(_adb.ROOT_SH_C):])[0]
         proc = subprocess.Popen(["sh", "-c", self.rewrite(inner)], env=self.sim.env(), stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL, start_new_session=True)
         sim_procs = self.spawned
