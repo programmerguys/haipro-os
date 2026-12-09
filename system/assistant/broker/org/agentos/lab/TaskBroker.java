@@ -18,6 +18,8 @@ public final class TaskBroker {
     static java.nio.channels.FileLock guardLock;
     static final File ROOT = new File("/data/local/agentos/runtime"),
             TASKS = new File(ROOT, "tasks");
+    /** The live tasks of {@link #TASKS}; finished ones cost the scan nothing after they are first seen. */
+    static final TaskQueueIndex QUEUE = new TaskQueueIndex(TASKS);
     /** Posted when a task is queued or cancelled in this process, or a lane frees up: the scan runs at once. */
     static final ConversationLanes.Signal WAKE = new ConversationLanes.Signal();
     /**
@@ -211,9 +213,7 @@ public final class TaskBroker {
     }
 
     static void recoverInterrupted() throws Exception {
-        File[] directories = TASKS.listFiles();
-        if (directories == null) return;
-        for (File directory : directories) {
+        for (File directory : QUEUE.pending()) {
             if (!directory.isDirectory()
                     || !new File(directory, "ready").exists()
                     || new File(directory, "done").exists()) continue;
@@ -268,6 +268,8 @@ public final class TaskBroker {
         guard = new FileOutputStream(new File(ROOT, "broker.lock"));
         guardLock = guard.getChannel().tryLock();
         if (guardLock == null) return;
+        // Before the recursive chown/restorecon below and the first scan: both walk every task directory.
+        TaskRetention retention = startRetention();
         if (Process.myUid() == Process.ROOT_UID) {
             command("/system/bin/chown", "system:system", ROOT.getParent());
             command("/system/bin/chown", "-R", "system:system", ROOT.getPath());
@@ -303,12 +305,13 @@ public final class TaskBroker {
         TurnPrefetch.device();
         // Serving: a swapped jar now proves itself over the native socket, then commits (or restores the old jar).
         OtaUpdateManager.brokerServing();
+        scheduleRetention(retention);
         for (; ; ) {
-            File[] dirs = TASKS.listFiles();
-            if (dirs != null) {
-                Arrays.sort(dirs, Comparator.comparing(File::getName));
+            List<File> dirs = QUEUE.pending();
+            if (!dirs.isEmpty()) {
                 ConversationLanes.Scan scan = AGY_LANES.scan(), t3Scan = T3_LANES.scan();
                 for (File dir : dirs) {
+                    // Re-checked per entry: work run earlier in this pass (controls pumped by a turn) may have ended it.
                     if (!dir.isDirectory()
                             || !new File(dir, "ready").exists()
                             || new File(dir, "done").exists()) continue;
@@ -337,6 +340,37 @@ public final class TaskBroker {
             }
             CodexAppServer.tick();
             WAKE.await(IDLE_SCAN_MS);
+        }
+    }
+
+    /**
+     * Finished task directories are pruned once at start (synchronously, holding the broker lock, before
+     * anything walks them) and then every {@link TaskRetention#INTERVAL_MS} on a daemon thread. A task a lane
+     * still holds is never removed; {@link #QUEUE} forgets what is removed.
+     */
+    static TaskRetention startRetention() {
+        TaskRetention retention = new TaskRetention(TASKS.toPath(), new File(ROOT, "tasks-pruned").toPath(),
+                System::currentTimeMillis, name -> AGY_LANES.running(name) || T3_LANES.running(name), QUEUE::forget);
+        pruneTasks(retention);
+        return retention;
+    }
+
+    static void scheduleRetention(TaskRetention retention) {
+        ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread thread = new Thread(r, "task-retention");
+            thread.setDaemon(true);
+            thread.setPriority(Thread.MIN_PRIORITY);
+            return thread;
+        });
+        timer.scheduleWithFixedDelay(() -> pruneTasks(retention), TaskRetention.INTERVAL_MS, TaskRetention.INTERVAL_MS, TimeUnit.MILLISECONDS);
+    }
+
+    private static void pruneTasks(TaskRetention retention) {
+        try {
+            TaskRetention.Result result = retention.prune();
+            if (result.removed > 0) System.err.println("task retention: " + result);
+        } catch (Throwable failure) {
+            System.err.println("task retention failed: " + failure.getClass().getSimpleName());
         }
     }
 
@@ -428,9 +462,7 @@ public final class TaskBroker {
         if (handlingControls) return;
         handlingControls = true;
         try {
-            File[] directories = TASKS.listFiles();
-            if (directories == null) return;
-            for (File directory : directories) {
+            for (File directory : QUEUE.pending()) {
                 if (!directory.isDirectory()
                         || !new File(directory, "ready").exists()
                         || new File(directory, "done").exists()) continue;
