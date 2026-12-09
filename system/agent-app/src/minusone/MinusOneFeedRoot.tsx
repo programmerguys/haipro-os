@@ -8,8 +8,10 @@
  * shares the one ReactHost with the conversation Activity but no router, so it renders under its own
  * chat host (src/chat/chatHost.ts): no Back, voice focus, window backdrop or native route of its own,
  * route buttons and Activity-only tools open the app instead. Its controller is bound to the
- * `minusOne` surface (src/hooks/agentSurface.ts) for the same reason. The keyboard needs nothing here:
- * focusing the composer asks Home for the IME (ImeFocusProxy) and the embedded root is padded above it.
+ * `minusOne` surface (src/hooks/agentSurface.ts) for the same reason. The surface runs edge to edge:
+ * Home passes the navigation bar it measured as the initial prop `navigationBarBottom` (the chat's
+ * bottom safe area), and while the keyboard shows the embedded root is padded by the rest of it
+ * (src/minusone/minusOneLayout.ts). Focusing the composer asks Home for the IME (ImeFocusProxy).
  */
 import React, {useCallback, useMemo} from 'react';
 import {ActivityIndicator, Platform, Pressable, StatusBar, StyleSheet, Text, ToastAndroid, useWindowDimensions, View} from 'react-native';
@@ -35,7 +37,14 @@ const copy = {
   zh: {openFailed: '请打开 Taku 继续', failed: '对话暂时无法在这里显示。', open: '打开 Taku'},
 } as const;
 
-export default function MinusOneFeedRoot() {
+/** Initial props of the `MinusOneFeed` surface (TakuSurfaceBrokerService). */
+export interface MinusOneFeedProps {
+  densityDpi?: number;
+  /** The navigation bar under the surface in dp, measured by Home. */
+  navigationBarBottom?: number;
+}
+
+export default function MinusOneFeedRoot({navigationBarBottom}: MinusOneFeedProps) {
   useHotBundleFirstFrame();
   const language = languageFor(useLocales()[0]?.languageTag);
   const onOpenFailed = useCallback(() => {
@@ -45,19 +54,19 @@ export default function MinusOneFeedRoot() {
   return <View style={styles.root}>
     <ChatHostProvider host={host}>
       <MinusOneBoundary language={language} onOpen={host.openConversation}>
-        <MinusOneChat/>
+        <MinusOneChat navigationBarBottom={navigationBarBottom}/>
       </MinusOneBoundary>
     </ChatHostProvider>
   </View>;
 }
 
-function MinusOneChat() {
+function MinusOneChat({navigationBarBottom}: {navigationBarBottom?: number}) {
   const appearance = useChatAppearance();
   const controller = useAgentController({surface: 'minusOne'});
   const [fonts, fontError] = useTakuFonts();
   const {width, height} = useWindowDimensions();
   // No SafeAreaProvider: the embedded window has no system insets of its own (see minusOneLayout).
-  const insets = useMemo(() => minusOneInsets(StatusBar.currentHeight), []);
+  const insets = useMemo(() => minusOneInsets(StatusBar.currentHeight, navigationBarBottom), [navigationBarBottom]);
   const frame = useMemo(() => ({x: 0, y: 0, width, height}), [width, height]);
   const renderCard = useChatCardRenderer(controller.session?.id || '', controller.visible);
   return <>

@@ -14,7 +14,7 @@ package org.agentos.agent.home.minusone
 object TakuSurfaceBrokerWire {
   const val DESCRIPTOR = "org.agentos.agent.surface.ITakuSurfaceBroker"
   const val CLIENT_DESCRIPTOR = "org.agentos.agent.surface.ITakuSurfaceClient"
-  const val VERSION = 1
+  const val VERSION = 2
   /** Bound by class name: taku-home does not link against the provider module. */
   const val SERVICE_CLASS = "org.agentos.agent.bridge.surface.TakuSurfaceBrokerService"
   const val COMPONENT = "MinusOneFeed"
@@ -45,9 +45,13 @@ object TakuSurfaceBrokerWire {
   fun isPermanent(code: Int): Boolean = code == ERR_UNSUPPORTED_SDK || code == ERR_VERSION_MISMATCH
 }
 
-/** What the embedded surface needs to lay out: its pixel size, density and the keyboard overlap. */
-data class SurfaceViewport(val widthPx: Int, val heightPx: Int, val densityDpi: Int, val imeBottomPx: Int = 0) {
-  val valid: Boolean get() = widthPx > 0 && heightPx > 0 && densityDpi > 0 && imeBottomPx >= 0
+/**
+ * What the embedded surface needs to lay out: its pixel size, density, and how far the keyboard
+ * ([imeBottomPx]) and the navigation bar ([navBottomPx]) cover its bottom edge (MinusOneInsets).
+ * The keyboard overlap already includes the navigation bar it sits over; the provider never adds the two.
+ */
+data class SurfaceViewport(val widthPx: Int, val heightPx: Int, val densityDpi: Int, val imeBottomPx: Int = 0, val navBottomPx: Int = 0) {
+  val valid: Boolean get() = widthPx > 0 && heightPx > 0 && densityDpi > 0 && imeBottomPx >= 0 && navBottomPx >= 0
 }
 
 /**

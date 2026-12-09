@@ -51,14 +51,14 @@ test('the -1 page mounts the real conversation: the chat screen, its controller 
 
 test('the -1 page keeps reporting its first frame to the hot-bundle watchdog', () => {
   assert.match(root, /import \{useHotBundleFirstFrame\} from '\.\.\/native\/hotBundle';/);
-  const body = root.slice(root.indexOf('export default function MinusOneFeedRoot()'));
-  assert.match(body, /^export default function MinusOneFeedRoot\(\) \{\n  useHotBundleFirstFrame\(\);/, 'reported first, before anything can wait or fail');
+  const body = root.slice(root.indexOf('export default function MinusOneFeedRoot('));
+  assert.match(body, /^export default function MinusOneFeedRoot\([^)]*\) \{\n  useHotBundleFirstFrame\(\);/, 'reported first, before anything can wait or fail');
 });
 
 test('a render failure stays on the -1 page instead of taking down the shared runtime', () => {
   assert.match(root, /static getDerivedStateFromError\(\)/);
   const tree = root.slice(root.indexOf('return <View style={styles.root}>'), root.indexOf('function MinusOneChat'));
-  assert.ok(tree.indexOf('<MinusOneBoundary') < tree.indexOf('<MinusOneChat/>'), 'the boundary wraps the whole chat');
+  assert.ok(tree.indexOf('<MinusOneBoundary') < tree.indexOf('<MinusOneChat '), 'the boundary wraps the whole chat');
 });
 
 test('nothing the -1 page loads needs a mounted Expo Router', () => {
@@ -76,10 +76,45 @@ test('the conversation Activity gives the chat its router host', () => {
   assert.match(screen, /useAgentController\(\)/, 'the Activity keeps the conversation surface');
 });
 
-test('the chat clears the status bar and leaves a small gap above Home\'s bottom glass', () => {
-  assert.deepEqual(minusOneInsets(48), {top: 48 + TOP_GAP, right: 0, bottom: BOTTOM_GAP, left: 0});
-  assert.deepEqual(minusOneInsets(24.4), {top: Math.round(24.4 + TOP_GAP), right: 0, bottom: BOTTOM_GAP, left: 0});
-  for (const missing of [undefined, null, 0, Number.NaN, -3]) assert.equal(minusOneInsets(missing).top, FALLBACK_STATUS_BAR + TOP_GAP);
+test('the chat clears the status bar, and its composer sits right on the navigation bar with no extra gap', () => {
+  assert.equal(BOTTOM_GAP, 0, 'the composer\'s own 16 dp float is the only room, as in the conversation Activity');
+  assert.deepEqual(minusOneInsets(48, 24), {top: 48 + TOP_GAP, right: 0, bottom: 24, left: 0});
+  assert.deepEqual(minusOneInsets(24.4, 47.6), {top: Math.round(24.4 + TOP_GAP), right: 0, bottom: 48, left: 0});
+  for (const missing of [undefined, null, 0, Number.NaN, -3]) {
+    assert.equal(minusOneInsets(missing).top, FALLBACK_STATUS_BAR + TOP_GAP);
+    assert.equal(minusOneInsets(48, missing).bottom, 0, 'no bar reported: nothing reserved');
+  }
+});
+
+test('the bottom safe area is the navigation bar Home measured, never Home\'s 150 dp AI entry strip', () => {
+  assert.match(root, /export default function MinusOneFeedRoot\(\{navigationBarBottom\}: MinusOneFeedProps\)/);
+  assert.match(root, /minusOneInsets\(StatusBar\.currentHeight, navigationBarBottom\), \[navigationBarBottom\]\)/);
+  const service = readFileSync(join(appDir, 'modules/taku-agent/android/src/main/java/org/agentos/agent/bridge/surface/TakuSurfaceBrokerService.kt'), 'utf8');
+  assert.match(service, /putDouble\("navigationBarBottom", viewport\.navigationBarDp\)/, 'the prop name the root reads');
+  assert.match(service, /root\.setPadding\(0, 0, 0, viewport\.rootPaddingPx\)/, 'the root is padded by the keyboard above the bar, not the whole keyboard');
+  const shell = readFileSync(join(appDir, 'modules/taku-home/android/src/main/java/org/agentos/agent/home/minusone/MinusOneSurfaceShell.kt'), 'utf8');
+  assert.doesNotMatch(shell, /padding\(bottom = bottomInset\)/, 'the SurfaceView runs to the bottom edge');
+});
+
+/**
+ * The composer's distance from the window bottom as AgentChatScreen computes it on the -1 page
+ * (host IME: keyboardVisible stays false, so `insets.bottom + 16` over the root's bottom padding).
+ */
+function composerFromWindowBottom({imePx, navPx, densityDpi}) {
+  const scale = densityDpi / 160;
+  const navigationBarBottom = navPx / scale;
+  const rootPaddingPx = Math.max(0, imePx - navPx);
+  return rootPaddingPx / scale + minusOneInsets(48, navigationBarBottom).bottom + 16;
+}
+
+test('keyboard and navigation bar are counted once: 16 dp over the bar, or 16 dp over the keyboard', () => {
+  const device = {navPx: 63, densityDpi: 420}; // a gesture-bar phone at 2.625x
+  const scale = device.densityDpi / 160;
+  assert.ok(Math.abs(composerFromWindowBottom({...device, imePx: 0}) - (Math.round(63 / scale) + 16)) < 1e-9, 'keyboard hidden: right above the bar');
+  const keyboard = 1000;
+  const shown = composerFromWindowBottom({...device, imePx: keyboard});
+  assert.ok(Math.abs(shown - (keyboard / scale + 16)) < 1, `keyboard shown: 16 dp above its top edge, got ${shown}`);
+  assert.ok(shown < keyboard / scale + 16 + 63 / scale - 1, 'never the bar stacked on top of the keyboard');
 });
 
 test('the chat screen leaves the Activity window, IME, voice focus and Activity-only tools to its host', () => {
@@ -91,7 +126,9 @@ test('the chat screen leaves the Activity window, IME, voice focus and Activity-
   assert.match(screen, /useVoiceChatFocus\(props\.draftSessionId, !layer && isFocused,/);
   assert.match(screen, /onPress=\{host\.activityFeatures \? dictation\.start : host\.openConversation\}/);
   assert.match(screen, /if \(!host\.activityFeatures\) \{ host\.openConversation\(\); return; \}\n\s*beginLiveCall\(\);/);
-  assert.match(screen, /if \(choice !== 'plugins' && !host\.activityFeatures\) \{ host\.openConversation\(\); return; \}/);
+  assert.match(screen, /const action = attachmentAction\(host, choice\);/);
+  assert.match(screen, /if \(action === 'pick' && choice !== 'plugins'\) \{ props\.onPickAttachment\(choice\); return; \}/);
+  assert.doesNotMatch(screen, /choice !== 'plugins' && !host\.activityFeatures/, 'pickers no longer hand off on the -1 page');
   assert.match(screen, /const viewKey = `\$\{props\.conversationKey \?\? sessionId\}\/\$\{host\.viewScope\}`;/);
   assert.doesNotMatch(screen, /router\./, 'every route goes through host.navigate');
 });

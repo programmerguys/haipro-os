@@ -10,8 +10,12 @@
  *   in Home's window, where Home owns both; setting them would restyle the conversation Activity.
  * - `ime`: `activity` follows the conversation Activity's IME geometry (onImeInsets); `host` means the
  *   embedding window already pads the React root above the keyboard (ReactEmbeddedSurface.setImeInset).
- * - `activityFeatures`: attachment pickers, dictation and Live Talk need the conversation Activity
- *   (permissions, pickers, the voice focus); elsewhere their buttons hand off to it instead.
+ * - `activityFeatures`: dictation and Live Talk need the conversation Activity (its voice focus);
+ *   elsewhere their buttons hand off to it instead.
+ * - `attachmentPicker`: the image, camera and file pickers open in place. Both hosts can: with the
+ *   conversation Activity in front they open over it, otherwise (the -1 page) over Home through a
+ *   transparent picker host of their own (TakuAgentModule.pickComposerAttachment). Handing a pick off
+ *   to the app would put the conversation Activity over Home, which is never what a pick means.
  * - `navigate`: a route push in the stack; on the -1 page it opens the app at that route.
  * - `viewScope`: keeps each window's remembered reading position apart.
  *
@@ -25,6 +29,7 @@ export interface ChatHost {
   ownsWindow: boolean;
   ime: 'activity' | 'host';
   activityFeatures: boolean;
+  attachmentPicker: boolean;
   navigate(route: ChatRoute): void;
   /** Opens the conversation Activity on the main chat (the -1 page's way to a feature it cannot host). */
   openConversation(): void;
@@ -44,7 +49,7 @@ export function routeLink(route: ChatRoute): string {
 
 /** In the Expo Router stack: the router navigates; focus is the screen's navigation focus. */
 export function conversationChatHost(push: (route: ChatRoute) => void, focused: boolean): ChatHost {
-  return {kind: 'conversation', focused, ownsWindow: true, ime: 'activity', activityFeatures: true, navigate: push, openConversation() {}, viewScope: 'chat'};
+  return {kind: 'conversation', focused, ownsWindow: true, ime: 'activity', activityFeatures: true, attachmentPicker: true, navigate: push, openConversation() {}, viewScope: 'chat'};
 }
 
 /**
@@ -56,9 +61,17 @@ export function minusOneChatHost(openUrl: (url: string) => Promise<unknown>, onF
     try { void Promise.resolve(openUrl(url)).catch(onFailure); } catch { onFailure(); }
   };
   return {
-    kind: 'minusOne', focused: false, ownsWindow: false, ime: 'host', activityFeatures: false,
+    kind: 'minusOne', focused: false, ownsWindow: false, ime: 'host', activityFeatures: false, attachmentPicker: true,
     navigate: route => open(routeLink(route)),
     openConversation: () => open(APP_SCHEME),
     viewScope: 'minus-one',
   };
+}
+
+/** What the composer's attach menu does with a choice in [host]. */
+export type AttachmentAction = 'pick' | 'mention' | 'openConversation';
+
+export function attachmentAction(host: Pick<ChatHost, 'attachmentPicker'>, choice: string): AttachmentAction {
+  if (choice === 'plugins') return 'mention';
+  return host.attachmentPicker ? 'pick' : 'openConversation';
 }

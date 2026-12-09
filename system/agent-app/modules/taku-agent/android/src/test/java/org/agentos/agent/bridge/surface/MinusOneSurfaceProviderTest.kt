@@ -87,6 +87,31 @@ class MinusOneSurfaceProviderTest {
     assertEquals(listOf("ime 800", "resize 1080x2000"), built[0].log)
   }
 
+  @Test fun keyboardPaddingLeavesTheNavigationBarToTheChat() {
+    val home = FakeClient("home")
+    val withBar = viewport.copy(navBottomPx = 63)
+    provider.attach(home, "token", 0, withBar, SurfaceBrokerWire.VERSION)
+    provider.updateViewport("home", withBar.copy(imeBottomPx = 1000))
+    provider.updateViewport("home", withBar.copy(imeBottomPx = 40))   // below the bar: no padding
+    provider.updateViewport("home", withBar.copy(imeBottomPx = 0))    // still none: nothing sent
+    assertEquals(listOf("ime 937", "ime 0"), built[0].log)
+  }
+
+  @Test fun aNewNavigationBarHeightGetsAFreshSurfaceUnderTheSameSession() {
+    val home = FakeClient("home")
+    provider.attach(home, "token", 0, viewport.copy(navBottomPx = 63), SurfaceBrokerWire.VERSION)
+    provider.setVisibility("home", visible = false, progress = 0f)
+    provider.updateViewport("home", viewport.copy(navBottomPx = 126))
+    assertEquals(listOf("surface pkg-1 #1", "surface pkg-2 #1"), home.events)
+    assertEquals(listOf("dormant=true", "release"), built[0].log)
+    assertEquals("the fresh surface keeps the dormancy", listOf("dormant=true"), built[1].log)
+    assertEquals(1, provider.sessionCount)
+    factoryResult = { null }
+    provider.updateViewport("home", viewport.copy(navBottomPx = 0))
+    assertEquals("error ${SurfaceBrokerWire.ERR_SURFACE_CREATE_FAILED}", home.events.last())
+    assertEquals(0, provider.sessionCount)
+  }
+
   @Test fun offScreenSessionsGoDormantAndWakeOnce() {
     val home = FakeClient("home")
     provider.attach(home, "token", 0, viewport, SurfaceBrokerWire.VERSION)

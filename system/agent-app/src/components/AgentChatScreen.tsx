@@ -23,6 +23,7 @@ import {WorkingDots} from '../chat/WorkingDots';
 import {gatewayLoad, onImeInsets, showKeyboard, type PanelTarget} from '../native/agent';
 import {useChatBackdrop} from '../chat/useChatBackdrop';
 import {useChatHost} from '../chat/ChatHostContext';
+import {attachmentAction} from '../chat/chatHost';
 import {AUDIO_SETTINGS_ROUTE} from '../model/audioSettings';
 import {BotBackdropTint} from '../chat/BotBackdropLayer';
 import {ReplyMenu, type ReplyMenuTarget} from './ReplyMenu';
@@ -1225,9 +1226,10 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   };
   const chooseAttachment = (choice: AttachChoice) => {
     setAttachMenu(null);
-    // The pickers answer to the conversation Activity only (TakuAgentModule.pickComposerAttachment).
-    if (choice !== 'plugins' && !host.activityFeatures) { host.openConversation(); return; }
-    if (choice !== 'plugins') { props.onPickAttachment(choice); return; }
+    // Pickers open in place in both hosts (src/chat/chatHost.ts attachmentPicker); never via the app.
+    const action = attachmentAction(host, choice);
+    if (action === 'openConversation') { host.openConversation(); return; }
+    if (action === 'pick' && choice !== 'plugins') { props.onPickAttachment(choice); return; }
     // Plugins types the `@` itself, so the suggestions open where the user was writing.
     const next = insertMentionTrigger(props.draft, caretNow);
     props.onDraftChange(next.text);

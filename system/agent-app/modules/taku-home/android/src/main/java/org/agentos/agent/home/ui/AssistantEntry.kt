@@ -69,7 +69,18 @@ import androidx.compose.foundation.background
  * ry 78.5, rx 240 → 206 (scaled by width / 412).
  */
 @Composable
-internal fun BoxScope.AssistantEntry(scene: GraphicsLayer, controller: HomeController, pageCount: Int, page: Int, navInset: Dp, gestures: HomeGesturePolicy) {
+internal fun BoxScope.AssistantEntry(
+  scene: GraphicsLayer,
+  controller: HomeController,
+  pageCount: Int,
+  page: Int,
+  navInset: Dp,
+  gestures: HomeGesturePolicy,
+  /** 0..1, read in the draw phase only: the swipe to the -1 page fades the whole entry without recomposing. */
+  visibility: () -> Float = { 1f },
+  /** False hands every bottom touch to whatever is above or below (the -1 page's composer). */
+  interactive: Boolean = true,
+) {
   val density = LocalDensity.current
   val haptics = LocalHapticFeedback.current
   val type = TakuTheme.type
@@ -79,6 +90,8 @@ internal fun BoxScope.AssistantEntry(scene: GraphicsLayer, controller: HomeContr
   // Losing window focus mid-hold (shade, recents, another window) cancels it; it never sends.
   val windowFocused = LocalWindowInfo.current.isWindowFocused
   LaunchedEffect(windowFocused) { if (!windowFocused) controller.abortVoiceHold() }
+  // Handing the edge to the -1 page mid-hold cancels the hold; it never sends.
+  LaunchedEffect(interactive) { if (!interactive) controller.abortVoiceHold() }
   val visible = lerp(118.dp, 158.dp, e)
   val region = rememberGraphicsLayer()
   val fade = TakuTheme.colors.edgeFade
@@ -88,8 +101,11 @@ internal fun BoxScope.AssistantEntry(scene: GraphicsLayer, controller: HomeContr
     Modifier
       .align(Alignment.BottomCenter)
       .fillMaxWidth()
-      .height(visible),
+      .height(visible)
+      .graphicsLayer { alpha = visibility() },
   ) {
+    // Fully faded (the -1 page): skip the glass shader and the scene copy altogether.
+    if (visibility() <= 0f) return@Canvas
     val w = size.width
     val h = size.height
     val d = density.density
@@ -123,7 +139,8 @@ internal fun BoxScope.AssistantEntry(scene: GraphicsLayer, controller: HomeContr
       .fillMaxWidth()
       .height(lerp(70.dp, 110.dp, e))
       .onGloballyPositioned { origin = it.positionInRoot() }
-      .pointerInput(gestures) {
+      // Not interactive: no pointer input and no semantics at all, so the strip is not even hit-tested.
+      .then(if (!interactive) Modifier else Modifier.pointerInput(gestures) {
         awaitEachGesture {
           val down = awaitFirstDown()
           // This is the desktop entry, not the system nav handle. Keep mandatory/system
@@ -193,7 +210,7 @@ internal fun BoxScope.AssistantEntry(scene: GraphicsLayer, controller: HomeContr
           if (controller.assistant.state.value.entry == org.agentos.agent.home.assistant.EntryMode.Voice) controller.releaseVoiceHold() else controller.startVoiceHold()
           true
         }
-      },
+      }),
   )
 
   BasicText(
@@ -202,8 +219,8 @@ internal fun BoxScope.AssistantEntry(scene: GraphicsLayer, controller: HomeContr
     modifier = Modifier
       .align(Alignment.BottomCenter)
       .offset(y = -(158.dp - 80.dp - 20.dp))
-      .graphicsLayer { alpha = e; translationY = (1f - e) * 12.dp.toPx() },
+      .graphicsLayer { alpha = e * visibility(); translationY = (1f - e) * 12.dp.toPx() },
   )
 
-  PageDots(pageCount, page, Modifier.align(Alignment.BottomCenter).padding(bottom = navInset + TakuSpacing.sm))
+  PageDots(pageCount, page, Modifier.align(Alignment.BottomCenter).padding(bottom = navInset + TakuSpacing.sm).graphicsLayer { alpha = visibility() })
 }

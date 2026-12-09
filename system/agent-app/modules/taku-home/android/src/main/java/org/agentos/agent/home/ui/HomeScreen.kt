@@ -27,6 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
@@ -49,6 +50,7 @@ import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import org.agentos.agent.home.minusone.MinusOneMotion
 import org.agentos.agent.home.minusone.MinusOneShellHost
 import org.agentos.agent.home.minusone.MinusOneSurfaceFlag
 import org.agentos.agent.home.minusone.MinusOneSurfaceShell
@@ -89,6 +91,8 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
   val navInset = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
   // The frames put the first content at y = 65 under a 52 dp status bar.
   val topInset = max(statusInset, 52.dp) + 13.dp
+  // Desktop pages keep clear of the AI entry strip (bottom glass, sphere, page dots). The embedded
+  // -1 page does not take it: it runs edge to edge and the entry fades out over it (below).
   val bottomInset = 150.dp + navInset
   val scene = rememberGraphicsLayer()
   val menuOpen = controller.menu != null
@@ -249,7 +253,7 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
               Box(Modifier.fillMaxSize().clipToBounds()) {
                 val panelId = controller.panelAt(page)
                 when {
-                  page == PAGE_FEED && minusOne != null -> MinusOneSurfaceShell(minusOne, pager, PAGE_FEED, backdrop, topInset, bottomInset)
+                  page == PAGE_FEED && minusOne != null -> MinusOneSurfaceShell(minusOne, pager, PAGE_FEED, backdrop, topInset)
                   page == PAGE_FEED -> FeedPage(state, controller, backdrop, feedList, topInset, bottomInset)
                   page == PAGE_HOME -> HomePage(controller, 0, state, backdrop, homeScroll, topInset - 1.dp + if (controller.editingHome) 48.dp else 0.dp, bottomInset)
                   panelId != null -> PanelPage(
@@ -277,7 +281,15 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
           TopEdgeBlur(scene, statusInset + 28.dp)
           if (controller.editingHome) {
             PageDots(pager.pageCount, pager.currentPage, Modifier.align(Alignment.BottomCenter).padding(bottom = navInset + TakuSpacing.sm))
-          } else AssistantEntry(scene, controller, pager.pageCount, pager.currentPage, navInset, gestures)
+          } else {
+            // On the embedded -1 page the conversation owns the bottom edge: the entry fades out as the
+            // page comes in and stops taking touches once the page is mostly shown. Without the
+            // embedded page (native Feed) it stays exactly as it is on every page.
+            val entryProgress = { if (minusOne == null) 0f else MinusOneMotion.progress(pager.currentPage, pager.currentPageOffsetFraction, PAGE_FEED) }
+            val entryInteractive by remember(minusOne) { derivedStateOf { MinusOneMotion.entryInteractive(entryProgress()) } }
+            AssistantEntry(scene, controller, pager.pageCount, pager.currentPage, navInset, gestures,
+              visibility = { MinusOneMotion.entryAlpha(entryProgress()) }, interactive = entryInteractive)
+          }
           if (controller.editingHome) HomeEditingToolbar(controller, scene, statusInset)
         }
         // Onboarding's takeover owns Home: no workspace bookmark or previews over its card.

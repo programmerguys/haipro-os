@@ -111,7 +111,7 @@ class TakuSurfaceBrokerService : Service() {
 
   private fun dropClient(binder: IBinder) { clients.remove(binder)?.unlink() }
 
-  private fun Parcel.readViewport() = Viewport(readInt(), readInt(), readInt(), readInt())
+  private fun Parcel.readViewport() = Viewport(readInt(), readInt(), readInt(), readInt(), readInt())
 
   /** The Home client's callback binder; its death frees the session's surface. */
   private inner class RemoteClient(private val binder: IBinder) : MinusOneSurfaceProvider.Client, IBinder.DeathRecipient {
@@ -166,7 +166,12 @@ internal class ReactEmbeddedSurfaceFactory(private val context: Context) : Embed
     val viewHost = SurfaceControlViewHost(displayContext, display, hostInput)
     var surface: ReactSurface? = null
     try {
-      val props = Bundle().apply { putInt("densityDpi", viewport.densityDpi) }
+      // navigationBarBottom: the chat's bottom safe-area inset (MinusOneFeedRoot). A change of it
+      // rebuilds the surface (MinusOneSurfaceProvider.updateViewport), so it never goes stale.
+      val props = Bundle().apply {
+        putInt("densityDpi", viewport.densityDpi)
+        putDouble("navigationBarBottom", viewport.navigationBarDp)
+      }
       surface = host.createSurface(displayContext, SurfaceBrokerWire.COMPONENT, props).also { it.start() }
       val slop = ViewConfiguration.get(displayContext).scaledTouchSlop.toFloat()
       var embeddedInput: InputTransferToken? = null
@@ -179,7 +184,7 @@ internal class ReactEmbeddedSurfaceFactory(private val context: Context) : Embed
         (view.parent as? ViewGroup)?.removeView(view)
         root.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
       }
-      root.setPadding(0, 0, 0, viewport.imeBottomPx)
+      root.setPadding(0, 0, 0, viewport.rootPaddingPx)
       viewHost.setView(root, viewport.widthPx, viewport.heightPx)
       val pkg = viewHost.surfacePackage ?: throw IllegalStateException("no surface package")
       embeddedInput = pkg.inputTransferToken
