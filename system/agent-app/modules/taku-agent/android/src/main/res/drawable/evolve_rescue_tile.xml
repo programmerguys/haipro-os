@@ -1,0 +1,8 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Rescue: a counter-clockwise arrow (undo). Monochrome, tinted by the QS panel. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+  <path android:strokeColor="#FFFFFFFF" android:strokeWidth="1.75" android:strokeLineCap="round" android:strokeLineJoin="round" android:fillColor="#00000000"
+    android:pathData="M8,6.5H14.5A5.25,5.25 0,0 1,14.5 17H7"/>
+  <path android:strokeColor="#FFFFFFFF" android:strokeWidth="1.75" android:strokeLineCap="round" android:strokeLineJoin="round" android:fillColor="#00000000"
+    android:pathData="M10.75,3.5L7.75,6.5L10.75,9.5"/>
+</vector>
