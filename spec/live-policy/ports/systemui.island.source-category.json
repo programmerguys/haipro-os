@@ -1,0 +1,31 @@
+{
+  "schema": "haipro.policy-port/1",
+  "id": "systemui.island.source-category",
+  "abi": 1,
+  "host": "systemui",
+  "kind": "decision",
+  "meta": {
+    "title": "System notification classification for the island",
+    "hostClass": "com.android.systemui.taku.island.IslandSourcePolicy#category",
+    "inputs": "category is Notification.category, left out when null",
+    "outputs": "none = not a system island source (null in Java)"
+  },
+  "decision": {
+    "inputs": {
+      "category": "string",
+      "callStyle": "bool",
+      "system": "bool",
+      "dialer": "bool",
+      "ownCalls": "bool",
+      "ongoing": "bool",
+      "fullScreen": "bool",
+      "countdown": "bool"
+    },
+    "outputs": [
+      "call",
+      "alarm",
+      "timer",
+      "none"
+    ]
+  }
+}

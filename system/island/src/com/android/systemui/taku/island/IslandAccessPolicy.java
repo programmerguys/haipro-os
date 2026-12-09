@@ -1,6 +1,11 @@
 /* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 package com.android.systemui.taku.island;
 
+import com.haipro.live.policy.ParamsView;
+import com.haipro.live.policy.PolicyTable;
+import com.haipro.live.shell.ShellLivePolicy;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.Set;
 
 /**
@@ -13,6 +18,10 @@ import java.util.Set;
  * its behalf. {@code collapse} names no activity, so it folds the open card only when the caller
  * published it. {@code next}, which moves between every app's capsule, island settings and the
  * publisher allow-list stay with trusted callers.
+ *
+ * <p>Live-OS (C1): the four method-name sets are the {@code systemui.island.access} params table
+ * (comma-separated lists), hot-swappable through the policy bus. The built-in values are the sets this
+ * class had in code; the lists are parsed once per table and cached by its identity.
  */
 public final class IslandAccessPolicy {
     public enum Tier { PUBLIC, CONTROL, GLOBAL, ADMIN }
@@ -23,26 +32,64 @@ public final class IslandAccessPolicy {
     /** Scope of a trusted caller: every activity. Any other scope is the caller's own UID. */
     public static final int ALL_ACTIVITIES = -1;
 
-    private static final Set<String> PUBLIC = Set.of("capabilities", "canShowIsland");
-    /** Act on whichever activity the island presents, whoever published it. */
-    private static final Set<String> GLOBAL = Set.of("next");
-    private static final Set<String> ADMIN = Set.of("setEnabled", "setAllowed", "setProtocol", "setLockScreen");
-    /** Name one activity by key; a scoped caller must have published it. */
-    private static final Set<String> TARGETED =
-            Set.of("get", "select", "expand", "tap", "dismiss", "hide", "open", "action");
+    static final ShellLivePolicy.Port ACCESS = ShellLivePolicy.port("systemui.island.access");
+
+    /**
+     * The four sets of one table. {@code public}: anyone may call (canShowIsland only for its own
+     * package). {@code global}: act on whichever activity the island presents, whoever published it.
+     * {@code admin}: island settings and the allow-list. {@code targeted}: name one activity by key; a
+     * scoped caller must have published it.
+     */
+    private static final class Sets {
+        final PolicyTable table;
+        final Set<String> publicSet, global, admin, targeted;
+
+        Sets(PolicyTable table) {
+            this.table = table;
+            ParamsView values = ShellLivePolicy.Port.paramsOf(table);
+            publicSet = split(values.text("public"));
+            global = split(values.text("global"));
+            admin = split(values.text("admin"));
+            targeted = split(values.text("targeted"));
+        }
+    }
+
+    private static volatile Sets sets;
 
     private IslandAccessPolicy() {}
 
+    private static Sets sets() {
+        PolicyTable t = ACCESS.table();
+        Sets s = sets;
+        if (s == null || s.table != t) {
+            s = new Sets(t);
+            sets = s;
+        }
+        return s;
+    }
+
+    /** A comma-separated list of names; spaces and empty items are ignored. */
+    static Set<String> split(String csv) {
+        Set<String> out = new HashSet<>();
+        for (String item : csv.split(",")) {
+            String name = item.trim();
+            if (!name.isEmpty()) out.add(name);
+        }
+        return Collections.unmodifiableSet(out);
+    }
+
     /** Unknown names fall into CONTROL so an untrusted caller learns nothing about them. */
     public static Tier tier(String method) {
-        if (method != null && PUBLIC.contains(method)) return Tier.PUBLIC;
-        if (method != null && GLOBAL.contains(method)) return Tier.GLOBAL;
-        if (method != null && ADMIN.contains(method)) return Tier.ADMIN;
+        if (method == null) return Tier.CONTROL;
+        Sets s = sets();
+        if (s.publicSet.contains(method)) return Tier.PUBLIC;
+        if (s.global.contains(method)) return Tier.GLOBAL;
+        if (s.admin.contains(method)) return Tier.ADMIN;
         return Tier.CONTROL;
     }
 
     public static boolean targeted(String method) {
-        return method != null && TARGETED.contains(method);
+        return method != null && sets().targeted.contains(method);
     }
 
     /** The activities a caller may read and operate: all of them, or only its own UID's. */

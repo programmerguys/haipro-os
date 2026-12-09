@@ -1,0 +1,44 @@
+{
+  "schema": "haipro.policy-port/1",
+  "id": "launcher.recents.params",
+  "abi": 1,
+  "host": "launcher",
+  "kind": "params",
+  "meta": {
+    "title": "Taku overview deck appearance (phone portrait)",
+    "hostClass": "com.android.quickstep.util.TakuRecentsLivePolicy",
+    "users": "TaskCornerRadius (cornerRadiusDp), TakuRecentsDepth (deckOverlap, minPageStrideDp, rearScaleDrop, rearTint)"
+  },
+  "params": {
+    "cornerRadiusDp": {
+      "type": "float",
+      "min": 0.0,
+      "max": 96.0,
+      "default": 36.0
+    },
+    "deckOverlap": {
+      "type": "float",
+      "min": 0.0,
+      "max": 0.95,
+      "default": 0.82
+    },
+    "minPageStrideDp": {
+      "type": "float",
+      "min": 0.0,
+      "max": 400.0,
+      "default": 48.0
+    },
+    "rearScaleDrop": {
+      "type": "float",
+      "min": 0.0,
+      "max": 0.5,
+      "default": 0.04
+    },
+    "rearTint": {
+      "type": "float",
+      "min": 0.0,
+      "max": 0.33,
+      "default": 0.14
+    }
+  }
+}

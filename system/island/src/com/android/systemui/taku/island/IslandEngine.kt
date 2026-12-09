@@ -60,6 +60,12 @@ class IslandEngine @Inject constructor(
         private set
     /** Every key the store has extracted (including hidden and rejected); safe to read off-main. */
     @Volatile private var trackedKeys: Set<String> = emptySet()
+    /**
+     * Activities the user hid ([IslandStore.Entry.dismissed]), mirrored from the live state cells
+     * `island/hidden/<key>` ([IslandLiveState]) so a SystemUI restart keeps them hidden. Main thread.
+     */
+    private val hiddenKeys = mutableSetOf<String>()
+    private var savedAlertsVersion = 0L
 
     private val tick = Runnable { changed() }
     private val publishPresentation = Runnable { publishSnapshot() }
@@ -72,6 +78,7 @@ class IslandEngine @Inject constructor(
 
     fun start() {
         IslandRuntime.engine = this
+        IslandLiveState.whenLoaded { snapshot -> handler.post { restore(snapshot) } }
         policy.start { refresh() }
         users.addCallback(object : UserTracker.Callback {
             override fun onUserChanged(newUser: Int, userContext: Context) {
@@ -127,6 +134,25 @@ class IslandEngine @Inject constructor(
         for (item in notificationActivities()) append(item.key).append('=').append(lockScreenExposure(item.data)).append(';')
     }
 
+    /**
+     * The previous SystemUI process's hidden items and alert cooldowns (Live-OS §3.5). Hidden keys whose
+     * notification does not come back within the restore window are forgotten then.
+     */
+    private fun restore(snapshot: IslandLiveState.Snapshot) {
+        hiddenKeys.addAll(snapshot.hidden)
+        store.restoreAlerts(snapshot.alerts, SystemClock.elapsedRealtime())
+        savedAlertsVersion = store.alertsVersion()
+        for (key in store.keys()) if (hidden(key)) store.dismiss(key)
+        handler.postDelayed({
+            hiddenKeys.retainAll(store.keys())
+            IslandLiveState.retainHidden(store.keys())
+        }, IslandStateCells.RESTORE_WINDOW_MS)
+        changed()
+    }
+
+    /** The user hid [key]: in the live state cells, or (written before C1) in the lifetime preferences. */
+    private fun hidden(key: String) = key in hiddenKeys || prefs.getBoolean("dismissed|$key", false)
+
     fun attachPresentation(value: IslandPresentation) {
         presentation = value
         changed()
@@ -172,7 +198,7 @@ class IslandEngine @Inject constructor(
                             lifetime, payload.optInt("staleAfterS", 0),
                             activity.tier, payload.optBoolean("alert"), activity)) {
                         prefs.edit().putInt("lifetime|${sbn.key}", lifetime).apply()
-                        if (prefs.getBoolean("dismissed|${sbn.key}", false)) store.dismiss(sbn.key)
+                        if (hidden(sbn.key)) store.dismiss(sbn.key)
                     }
                 }
                 changed()
@@ -183,7 +209,7 @@ class IslandEngine @Inject constructor(
     fun putSystem(activity: IslandActivity, now: Long) {
         store.put(activity.key, store.begin(activity.key), now, firstSeen(activity.key, now),
             IslandStore.MAX_LIFETIME_S, 0, activity.tier, false, activity)
-        if (prefs.getBoolean("dismissed|${activity.key}", false)) store.dismiss(activity.key)
+        if (hidden(activity.key)) store.dismiss(activity.key)
         changed()
     }
 
@@ -195,12 +221,15 @@ class IslandEngine @Inject constructor(
     }
 
     private fun forgetLifetime(key: String) {
+        if (hiddenKeys.remove(key)) IslandLiveState.unhide(key)
         prefs.edit().remove("elapsed|$key").remove("wall|$key").remove("boot|$key")
             .remove("dismissed|$key").remove("lifetime|$key").apply()
     }
 
+    fun bootCount() = Settings.Global.getInt(context.contentResolver, "boot_count", -1)
+
     private fun firstSeen(key: String, now: Long): Long {
-        val boot = Settings.Global.getInt(context.contentResolver, "boot_count", -1)
+        val boot = bootCount()
         val wallNow = System.currentTimeMillis()
         if (prefs.getInt("boot|$key", -2) == boot) return prefs.getLong("elapsed|$key", now).coerceAtMost(now)
         val age = (wallNow - prefs.getLong("wall|$key", wallNow)).coerceIn(0, IslandStore.MAX_LIFETIME_MS)
@@ -272,6 +301,10 @@ class IslandEngine @Inject constructor(
         publishSnapshot()
         handler.removeCallbacks(tick)
         val now = SystemClock.elapsedRealtime()
+        if (store.alertsVersion() != savedAlertsVersion) {
+            savedAlertsVersion = store.alertsVersion()
+            IslandLiveState.saveAlerts(bootCount(), store.recentAlerts(now))
+        }
         val deadlines = active.flatMap { listOf(it.expiresAt, it.staleAt, it.alertUntil) }.filter { it > now }
         var next = deadlines.minOrNull()
         if (active.any { it.data.timed }) next = minOf(next ?: Long.MAX_VALUE, now + 1000)
@@ -392,7 +425,11 @@ class IslandEngine @Inject constructor(
             }
             "dismiss", "hide" -> mutate(scope) {
                 require(arg != null && store.dismiss(arg)) { "not_found" }
-                prefs.edit().putBoolean("dismissed|$arg", true).apply()
+                hiddenKeys.add(arg)
+                // Kept until the activity's lifetime ends at the latest (its 12 h ceiling).
+                val left = ((store.get(arg)?.expiresAt ?: Long.MAX_VALUE) - SystemClock.elapsedRealtime())
+                    .coerceIn(0, IslandStore.MAX_LIFETIME_MS)
+                IslandLiveState.hide(arg, System.currentTimeMillis() + left)
             }
             "open" -> mutate(scope) {
                 val activity = requireActivity(arg)

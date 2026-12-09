@@ -33,6 +33,36 @@ see the current review receipt for the new verification scope.
 - The phase-0 demo/probe commands from commit `1789122` have been replaced by production data and
   presentation operations. No demo island is automatically created.
 
+## Live-OS: policy tables and state cells (C1)
+
+Live-OS spec §1.5, §3.5, §5.10; status in [docs/live-os/status/C1.md](../../docs/live-os/status/C1.md).
+
+- **Policy tables.** `IslandLockScreenPolicy.exposure / openWhileLocked / actionWhileLocked` and
+  `IslandSourcePolicy.category` are `decision` tables, `IslandAccessPolicy`'s four method lists a `params` table,
+  `TakuLockscreenPolicy` (system/lockscreen) a `params` table: ports `systemui.island.*` and
+  `systemui.lockscreen.params` in `spec/live-policy/{ports,tables}/`, compiled into the kernel's `Builtins`. The
+  built-in tables are the rules these classes had in code; `system/live-kernel/tests/ShellPortsEquivalenceTest`
+  (tables) and `tests/IslandShellPortsTest` (the real classes) compare every input combination with a frozen copy
+  of that code. `IslandLivePolicy` is SystemUI's `PolicyHost` over
+  `/data/user_de/0/com.android.systemui/files/live_policy/`: a table the policy bus renames in applies at once, with
+  no SystemUI restart; deleting it returns to the built-in table. Until the host is attached (early start-up, host
+  tests) every port answers from its built-in table. `com.haipro.live.shell` (`ShellLivePolicy`,
+  `ShellPolicyDirectory`) is the Java glue shared with Launcher3 (image/recents).
+- **State cells.** `IslandLiveState` keeps `/data/user_de/0/com.android.systemui/files/live_state/systemui.kv`
+  (B1's `StateCells`) on its own thread; `IslandStateCells` is the cell table: `island/selection`,
+  `island/expanded`, `island/hidden/<h>`, `island/alerts`, `lockscreen/card-folded`, `lockscreen/ai-runs/<h>`.
+  After a restart a selection or open card comes back only when its activity is in the island again within 10 s
+  (its notification still exists); hidden items whose notification did not come back are forgotten then; alert
+  cooldowns are kept for the same boot only; folded lock-screen cards only while the keyguard still shows; an AI run
+  only when a card with the same notification and action is on the lock screen. Notifications, the lock state and
+  Do Not Disturb are never stored: SystemUI derives them again. The `dismissed|<key>` flag in the
+  `taku_island_lifetimes` preferences is still read (written before C1) but no longer written.
+- **The patch** carries the kernel subset (`system/live-kernel/java` minus `PolicyCli`, `PolicyReplay`,
+  `AgentCells`) under `packages/SystemUI/src/com/haipro/live/`; `update-patch.py` installs it and
+  `image/apply-island-patches.py` checks it like the island's own sources. The upstream bytes for
+  `update-patch.py --upstream-root` are the five hook files of LineageOS `android_frameworks_base` at the pinned
+  revision (the manifest's `beforeSha256` checks them).
+
 ## Lock status
 
 `IslandLockStatus` shows the device's lock state as a status: the capsule's disc and camera with a

@@ -1,0 +1,63 @@
+{
+  "schema": "haipro.policy/1",
+  "id": "systemui.island.lock-exposure",
+  "kind": "decision",
+  "port": {
+    "id": "systemui.island.lock-exposure",
+    "abi": 1
+  },
+  "meta": {
+    "title": "岛的锁屏可见性",
+    "basis": "IslandLockScreenPolicy.exposure @ fbe62b17"
+  },
+  "decision": {
+    "rows": [
+      {
+        "if": {
+          "enabled": false
+        },
+        "out": "HIDDEN"
+      },
+      {
+        "if": {
+          "tierBelow": 4
+        },
+        "out": "FULL"
+      },
+      {
+        "if": {
+          "secret": true
+        },
+        "out": "HIDDEN"
+      },
+      {
+        "if": {
+          "allowedOnLockScreen": false
+        },
+        "out": "HIDDEN"
+      },
+      {
+        "if": {
+          "assistant": true,
+          "authenticated": false
+        },
+        "out": "HIDDEN"
+      },
+      {
+        "if": {
+          "needsRedaction": true,
+          "authenticated": false
+        },
+        "out": "GLYPH"
+      },
+      {
+        "if": {
+          "needsRedaction": true,
+          "profileLocked": true
+        },
+        "out": "GLYPH"
+      }
+    ],
+    "default": "FULL"
+  }
+}

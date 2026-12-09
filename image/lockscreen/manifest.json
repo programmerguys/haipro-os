@@ -3,7 +3,7 @@
   "repository": "frameworks/base",
   "revision": "7f6de40b6429462d47ba9ba351b99943269c8067",
   "patch": "systemui-lockscreen.patch",
-  "patchSha256": "b64a383edeb3a909daf9d8e02b2863ba02dfa1e6fdfd23ea617a10edb969e485",
+  "patchSha256": "a1251ac2271faea66cfff5996dc96e97825e545691974cebbac0458d951112f0",
   "files": [
     {
       "path": "packages/SystemUI/AndroidManifest.xml",
@@ -208,7 +208,7 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuKeyguardBlueprint.kt",
       "beforeSha256": null,
-      "afterSha256": "a285d1a4a4774fcec71411eb5e5a0af240d80f2306e2aef6c291a7d8cc33eb05",
+      "afterSha256": "14053264e616c95880d6cd1fa9734cd53a72e9c1bcfa3c3519777448f2ab907b",
       "source": "system/lockscreen/src/com/android/systemui/taku/lockscreen/TakuKeyguardBlueprint.kt"
     },
     {
@@ -220,7 +220,7 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/lockscreen/TakuLockscreenAi.kt",
       "beforeSha256": null,
-      "afterSha256": "a9cf313d8c611e6274b6042aff3dae0c03d5fce0ea56ce8b7eced6fccd2614c3",
+      "afterSha256": "1477b9828f21e44c86eb0f2dc3e12f210c57fd1ee8e8b2ecc1d8fcbd8bf8fc7c",
       "source": "system/lockscreen/src/com/android/systemui/taku/lockscreen/TakuLockscreenAi.kt"
     },
     {

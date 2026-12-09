@@ -1,5 +1,14 @@
 {
   "schema": "haipro.policy-builtins/1",
-  "note": "Ports whose built-in table is compiled into the kernel's Builtins.java (TakuAgent and the broker). SystemUI and Launcher3 ports (C1) embed their own built-ins in their patches and are not listed here.",
-  "ids": ["home.minusone.ime-focus"]
+  "note": "Ports whose port spec and built-in table are compiled into Builtins.java. The same kernel sources (and so the same Builtins) go into TakuAgent, the broker, and since C1 the SystemUI and Launcher3 patches; LivePolicyBus validates every policy/* table against these. Each host registers only the ports whose host field names it.",
+  "ids": [
+    "home.minusone.ime-focus",
+    "launcher.recents.params",
+    "systemui.island.access",
+    "systemui.island.action-while-locked",
+    "systemui.island.lock-exposure",
+    "systemui.island.open-while-locked",
+    "systemui.island.source-category",
+    "systemui.lockscreen.params"
+  ]
 }

@@ -1,0 +1,19 @@
+{
+  "schema": "haipro.policy/1",
+  "id": "systemui.island.access",
+  "kind": "params",
+  "port": {
+    "id": "systemui.island.access",
+    "abi": 1
+  },
+  "meta": {
+    "title": "岛的调用分级",
+    "basis": "IslandAccessPolicy PUBLIC/GLOBAL/ADMIN/TARGETED @ fbe62b17"
+  },
+  "params": {
+    "public": "capabilities,canShowIsland",
+    "global": "next",
+    "admin": "setEnabled,setAllowed,setProtocol,setLockScreen",
+    "targeted": "get,select,expand,tap,dismiss,hide,open,action"
+  }
+}

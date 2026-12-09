@@ -32,6 +32,8 @@ public final class IslandStore<T> {
     public static final long ALERT_COOLDOWN_MS = 30_000L;
     /** Last presented alert per key; kept across removal so cancel-and-repost cannot skip the cooldown. */
     private final Map<String, Long> lastAlerts = new HashMap<>();
+    /** Bumped whenever {@link #lastAlerts} gains an entry, so a caller persists it only when it changed. */
+    private long alertsVersion;
     private final Map<String, Entry<T>> entries = new HashMap<>();
     private final Map<String, Long> revisions = new HashMap<>();
     private long sequence;
@@ -113,6 +115,7 @@ public final class IslandStore<T> {
                 entry.triggeredAt = now;
                 if (lastAlerts.size() >= 2 * MAX_ITEMS) lastAlerts.values().removeIf(at -> now - at >= ALERT_COOLDOWN_MS);
                 lastAlerts.put(key, now);
+                alertsVersion++;
             }
         }
         entry.alerting = alert;
@@ -130,6 +133,41 @@ public final class IslandStore<T> {
             entry.data = null;
         }
         return true;
+    }
+
+    /** Changes whenever a new alert starts a cooldown (see {@link #recentAlerts}). */
+    public long alertsVersion() { return alertsVersion; }
+
+    /**
+     * The cooldown entries still running at {@code now} (same clock as {@link #put}): what a restarted SystemUI
+     * needs so the same notification does not alert twice (Live-OS state cell {@code island/alerts}).
+     */
+    public Map<String, Long> recentAlerts(long now) {
+        Map<String, Long> out = new HashMap<>();
+        for (Map.Entry<String, Long> e : lastAlerts.entrySet()) {
+            long age = now - e.getValue();
+            if (age >= 0 && age < ALERT_COOLDOWN_MS) out.put(e.getKey(), e.getValue());
+        }
+        return out;
+    }
+
+    /**
+     * Restores cooldown entries saved by a previous SystemUI process of this boot. Only entries inside the cooldown
+     * at {@code now} are taken, and never over a newer alert this process has already presented.
+     */
+    public void restoreAlerts(Map<String, Long> saved, long now) {
+        for (Map.Entry<String, Long> e : saved.entrySet()) {
+            Long at = e.getValue();
+            if (e.getKey() == null || at == null) continue;
+            long age = now - at;
+            if (age < 0 || age >= ALERT_COOLDOWN_MS) continue;
+            Long mine = lastAlerts.get(e.getKey());
+            if (mine == null || mine < at) {
+                if (lastAlerts.size() >= 2 * MAX_ITEMS) lastAlerts.values().removeIf(t -> now - t >= ALERT_COOLDOWN_MS);
+                if (lastAlerts.size() >= 2 * MAX_ITEMS) break;
+                lastAlerts.put(e.getKey(), at);
+            }
+        }
     }
 
     public void remove(String key) {

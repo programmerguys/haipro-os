@@ -93,7 +93,10 @@ object LivePolicy {
   private fun registerBuiltins(h: PolicyHost) {
     for (id in Builtins.IDS) {
       try {
-        h.register(PortSpec.parse(Builtins.port(id)), Builtins.table(id))
+        val port = PortSpec.parse(Builtins.port(id))
+        // Builtins also carries other hosts' ports (systemui, launcher: C1); only this process's are hosted here.
+        if (port.host != HOST_ID) continue
+        h.register(port, Builtins.table(id))
       } catch (t: Throwable) {
         if (t is VirtualMachineError) throw t
         Log.w(TAG, "built-in policy $id not registered", t)

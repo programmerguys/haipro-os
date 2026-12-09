@@ -79,9 +79,24 @@ class IslandPresenter @Inject constructor(
     /** Lock-screen cards the user folded; they stay folded until the keyguard goes or a new alert. */
     private val folded = mutableSetOf<String>()
 
+    // Live-OS state cells (spec §3.5, [IslandLiveState]): what a restarted SystemUI picks up again.
+    /** The key the user (or an Agent) chose; the selection is "explicit" while it is still this key. */
+    private var explicitKey: String? = null
+    private var savedSelection: Pair<String?, Boolean>? = null
+    /** The open card's key while the user opened it (an alert's automatic card is never restored). */
+    private var savedExpanded: String? = null
+    private var expandSeq = 0L
+    private var savedFolded: Set<String> = emptySet()
+    /** The previous process's snapshot while its restore window runs, and what is still waiting in it. */
+    private var restoring: IslandLiveState.Snapshot? = null
+    private var pendingSelection: IslandStateCells.Selection? = null
+    private var pendingExpanded: IslandStateCells.Expanded? = null
+    private val endRestore = Runnable { finishRestore() }
+
     private val layout = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> layoutCapsule() }
 
     fun start() {
+        IslandLiveState.whenLoaded { snapshot -> handler.post { restore(snapshot) } }
         engine.attachPresentation(this)
         foreground.start {
             // Opening the card's own app (from the card or anywhere else) hands its content over.
@@ -113,6 +128,77 @@ class IslandPresenter @Inject constructor(
             }
         }
         scope.launch { lock.state.collect { layoutCapsule() } }
+    }
+
+    /**
+     * The previous SystemUI process's selection, open card and folded lock-screen cards. Selection and card come
+     * back only while their activity is in the island again within [IslandStateCells.RESTORE_WINDOW_MS] (its
+     * notification still exists); notifications return asynchronously after a restart, so each render in the window
+     * tries again. Folded cards come back only while the keyguard still shows. Anything the user does first wins.
+     */
+    private fun restore(snapshot: IslandLiveState.Snapshot) {
+        restoring = snapshot
+        pendingSelection = snapshot.selection?.takeIf { it.explicit }
+        pendingExpanded = snapshot.expanded
+        expandSeq = maxOf(expandSeq, snapshot.expanded?.seq ?: 0L)
+        if (keyguard.isShowing) folded.addAll(snapshot.folded)
+        savedFolded = snapshot.folded
+        handler.removeCallbacks(endRestore)
+        handler.postDelayed(endRestore, (snapshot.openedAtElapsed + IslandStateCells.RESTORE_WINDOW_MS -
+            SystemClock.elapsedRealtime()).coerceAtLeast(0))
+        applyRestore()
+        layoutCapsule()
+    }
+
+    /** During the restore window: select / open what the previous process had, once its activity is present. */
+    private fun applyRestore() {
+        val snapshot = restoring ?: return
+        val now = SystemClock.elapsedRealtime()
+        if (!snapshot.restoring(now)) return finishRestore()
+        val keys = items.map { it.key }
+        val head = items.firstOrNull()
+        IslandStateCells.restoreSelection(pendingSelection, keys, head != null && head.alertUntil > now)?.let { key ->
+            if (card != null && cardKey != key) collapse("restored")
+            selected = key
+            explicitKey = key
+        }
+        val wanted = pendingExpanded ?: return
+        val item = items.find { it.key == wanted.key } ?: return
+        if (item.data.capsuleOnly || card != null || !canExpand()) return
+        pendingExpanded = null
+        selected = item.key
+        explicitKey = item.key
+        open(item, covers(item.data), isAlert = false)
+    }
+
+    /** The window ended: whatever did not come back is forgotten, so a later restart does not try again. */
+    private fun finishRestore() {
+        handler.removeCallbacks(endRestore)
+        restoring = null
+        if (pendingExpanded != null && savedExpanded == null) IslandLiveState.clearExpanded()
+        pendingSelection = null
+        pendingExpanded = null
+        persistState()
+    }
+
+    /** The user acted: the previous process's selection and card no longer apply. */
+    private fun userActed() {
+        pendingSelection = null
+        pendingExpanded = null
+    }
+
+    /** Writes the selection and folded cards when they changed (cheap compare; the write is off-main). */
+    private fun persistState() {
+        val explicit = selected != null && selected == explicitKey
+        val selection = selected to explicit
+        if (selection != savedSelection && restoring == null) {
+            savedSelection = selection
+            IslandLiveState.saveSelection(selected, explicit)
+        }
+        if (folded != savedFolded) {
+            savedFolded = folded.toSet()
+            IslandLiveState.saveFolded(savedFolded)
+        }
     }
 
     fun attach(view: PhoneStatusBarView) {
@@ -160,13 +246,19 @@ class IslandPresenter @Inject constructor(
         // old head merely ending promotes the next one without overriding that choice.
         val overtaken = first != null && first.key != arbiterPrimary &&
             (items.any { it.key == arbiterPrimary } || first.key !in knownKeys)
-        if (old == null || overtaken) {
+        // After a restart every notification arrives as if new; within the restore window the restored
+        // choice holds unless the new head is alerting.
+        val holding = restoring != null && old != null && old.key == explicitKey &&
+            !(first != null && first.alertUntil > SystemClock.elapsedRealtime())
+        if (old == null || (overtaken && !holding)) {
             if (selected != first?.key && card != null) collapse("priority_changed")
             selected = first?.key
+            explicitKey = null
         }
         arbiterPrimary = first?.key
         knownKeys = items.map { it.key }.toSet()
         alertedUntil.keys.retainAll(items.map { it.key }.toSet())
+        applyRestore()
         val expanded = items.find { it.key == cardKey }
         if (card != null && expanded == null) collapse("source_ended")
         if (automatic && expanded != null && expanded.alertUntil <= SystemClock.elapsedRealtime()) collapse("alert_timeout")
@@ -200,7 +292,9 @@ class IslandPresenter @Inject constructor(
 
     override fun select(key: String): Boolean {
         if (items.none { it.key == key }) return false
+        userActed()
         selected = key
+        explicitKey = key
         if (card != null && cardKey != key) collapse("selection_changed")
         layoutCapsule()
         return true
@@ -234,14 +328,22 @@ class IslandPresenter @Inject constructor(
         if (keyguard.isShowing) {
             // The lock screen pins the card in its own column; only content it may show in full.
             if (!item.data.compactVisible || engine.lockScreenExposure(item.data) != IslandLockScreenPolicy.FULL) return false
+            userActed()
             selected = key
+            explicitKey = key
             folded.remove(key)
             layoutCapsule()
             return lockScreenState.value.card?.key == key
         }
         if (!canExpand()) return false
+        userActed()
         selected = key
-        if (cardKey == key && card != null) { automatic = false; return true }
+        explicitKey = key
+        if (cardKey == key && card != null) {
+            if (automatic) saveExpanded(key)
+            automatic = false
+            return true
+        }
         collapse("switch")
         return open(item, covers(item.data), false)
     }
@@ -268,6 +370,7 @@ class IslandPresenter @Inject constructor(
             cardRevision = item.revision
             automatic = isAlert
             reason = if (isAlert) "alert" else "expanded"
+            if (!isAlert) saveExpanded(item.key)
             layoutCapsule()
             true
         } catch (failure: RuntimeException) {
@@ -277,7 +380,13 @@ class IslandPresenter @Inject constructor(
         }
     }
 
+    private fun saveExpanded(key: String) {
+        savedExpanded = key
+        IslandLiveState.saveExpanded(key, ++expandSeq)
+    }
+
     override fun collapse(reason: String) {
+        if (reason == "agent") userActed()
         closeCard(reason)
         // An Agent's collapse folds the lock screen's pinned card, as the card's own handle does.
         if (reason == "agent") lockScreenState.value.card?.let { folded.add(it.key) }
@@ -287,6 +396,7 @@ class IslandPresenter @Inject constructor(
     /** The lock screen card's handle, swipe up or Close button. */
     fun foldLockScreenCard() {
         val pinned = lockScreenState.value.card ?: return
+        userActed()
         folded.add(pinned.key)
         reason = "lock_screen_folded"
         layoutCapsule()
@@ -330,6 +440,10 @@ class IslandPresenter @Inject constructor(
         card?.close()
         card = null
         cardKey = null
+        if (savedExpanded != null) {
+            savedExpanded = null
+            IslandLiveState.clearExpanded()
+        }
         automatic = false
         this.reason = reason
     }
@@ -341,6 +455,7 @@ class IslandPresenter @Inject constructor(
     private fun layoutCapsule() {
         try { layoutCapsuleNow() } finally {
             layoutLockScreen()
+            persistState()
             // An alert only expands for the head of the order. While a call, alarm, recording or
             // cast holds it, ordinary activities keep their stock heads-up instead of losing both.
             val now = canExpand() && items.none { it.data.tier < IslandStore.TIER_ACTIVITY }

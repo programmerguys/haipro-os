@@ -1,0 +1,34 @@
+{
+  "schema": "haipro.policy-port/1",
+  "id": "systemui.island.access",
+  "abi": 1,
+  "host": "systemui",
+  "kind": "params",
+  "meta": {
+    "title": "Island provider method tiers",
+    "hostClass": "com.android.systemui.taku.island.IslandAccessPolicy",
+    "format": "each value is a comma-separated list of provider method names; spaces and empty items are ignored. tier() checks public, global, admin in that order; everything else is control. targeted is independent."
+  },
+  "params": {
+    "public": {
+      "type": "string",
+      "maxLength": 1024,
+      "default": "capabilities,canShowIsland"
+    },
+    "global": {
+      "type": "string",
+      "maxLength": 1024,
+      "default": "next"
+    },
+    "admin": {
+      "type": "string",
+      "maxLength": 1024,
+      "default": "setEnabled,setAllowed,setProtocol,setLockScreen"
+    },
+    "targeted": {
+      "type": "string",
+      "maxLength": 1024,
+      "default": "get,select,expand,tap,dismiss,hide,open,action"
+    }
+  }
+}

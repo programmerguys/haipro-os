@@ -7,6 +7,8 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import com.android.systemui.dagger.SysUISingleton
+import com.android.systemui.taku.island.IslandLiveState
+import com.android.systemui.taku.island.IslandStateCells
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
@@ -60,6 +62,17 @@ constructor(
 
     /** The run of each card that has one, by notification key. */
     val runs: StateFlow<Map<String, TakuAiRun>> = _runs.asStateFlow()
+
+    /**
+     * Runs the previous SystemUI process left (Live-OS state cells `lockscreen/ai-runs/<h>`, spec §3.5), waiting
+     * for their card: a run comes back only when a card with the same notification and action
+     * ([TakuAiRun.source]) is on the lock screen within [IslandStateCells.RESTORE_WINDOW_MS]. Main thread.
+     */
+    private var pendingRuns: Map<String, TakuAiRun> = emptyMap()
+
+    init {
+        IslandLiveState.whenLoaded { snapshot -> main.post { restore(snapshot) } }
+    }
 
     // region Menu
 
@@ -247,6 +260,8 @@ constructor(
     fun clear() {
         _runs.value.values.mapNotNull { it.id }.forEach(::cancelRemote)
         _runs.value = emptyMap()
+        pendingRuns = emptyMap()
+        persist()
         declined.clear()
         granted.clear()
     }
@@ -256,6 +271,7 @@ constructor(
      * that reuses a notification key for another message or conversation must not get the old draft.
      */
     fun retain(cards: List<TakuNotificationCard>) {
+        adopt(cards)
         val byKey = cards.associateBy { it.key }
         _runs.value.values.filter { run ->
             val card = byKey[run.key] ?: return@filter true
@@ -323,13 +339,76 @@ constructor(
 
     private fun put(run: TakuAiRun) {
         _runs.value = _runs.value + (run.key to run)
+        persist()
     }
 
     private fun remove(key: String) {
         _runs.value = _runs.value - key
+        persist()
+    }
+
+    private fun persist() {
+        IslandLiveState.saveAiRuns(_runs.value.values.map(::encode))
+    }
+
+    private fun restore(snapshot: IslandLiveState.Snapshot) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (!snapshot.restoring(now)) return persist()
+        pendingRuns = snapshot.aiRuns.mapNotNull(::decode).filter { it.key !in _runs.value }.associateBy { it.key }
+        adopt(notifications.cards.value)
+        main.postDelayed({
+            pendingRuns = emptyMap()
+            persist()
+        }, (snapshot.openedAtElapsed + IslandStateCells.RESTORE_WINDOW_MS - now).coerceAtLeast(0))
+    }
+
+    /** Takes back the pending runs whose card is here with the same notification and action. */
+    private fun adopt(cards: List<TakuNotificationCard>) {
+        if (pendingRuns.isEmpty()) return
+        for (card in cards) {
+            val run = pendingRuns[card.key] ?: continue
+            val action = card.actions.firstOrNull { it.index == run.actionIndex } ?: continue
+            val agent = action.agent ?: continue
+            if (fingerprint(runRequest(card, action, agent)) != run.source) continue
+            pendingRuns = pendingRuns - card.key
+            if (card.key in _runs.value) continue
+            when {
+                // Still running in the assistant: follow it again.
+                run.state == TakuAiRun.State.WORKING && run.id != null -> {
+                    put(run)
+                    poll(run.key, run.generation, run.id, 0)
+                }
+                // The request was in flight without an id: sending it again could act twice.
+                run.state == TakuAiRun.State.WORKING -> put(run.copy(state = TakuAiRun.State.FAILED, error = INTERRUPTED))
+                else -> put(run)
+            }
+        }
     }
 
     // endregion
+
+    /** For the live state cells: a run as JSON values ([IslandStateCells] bounds it to 4 KB). */
+    private fun encode(run: TakuAiRun): Map<String, Any?> = linkedMapOf(
+        "key" to run.key, "actionIndex" to run.actionIndex.toLong(), "label" to run.label, "mode" to run.mode,
+        "state" to run.state.name, "text" to run.text, "error" to run.error, "id" to run.id,
+        "generation" to run.generation.toLong(), "needs" to run.needs, "permissionMode" to run.permissionMode,
+        "reason" to run.reason, "consented" to run.consented, "source" to run.source,
+    )
+
+    private fun decode(m: Map<String, Any?>): TakuAiRun? = try {
+        TakuAiRun(
+            key = m["key"] as String, actionIndex = (m["actionIndex"] as Long).toInt(), label = m["label"] as String,
+            mode = m["mode"] as String, state = TakuAiRun.State.valueOf(m["state"] as String),
+            text = m["text"] as String?, error = m["error"] as String?, id = m["id"] as String?,
+            generation = (m["generation"] as Long).toInt(),
+            needs = (m["needs"] as List<*>? ?: emptyList<Any>()).filterIsInstance<String>().filter { it in NEEDS },
+            permissionMode = m["permissionMode"] as String?, reason = m["reason"] as String?,
+            consented = m["consented"] == true, source = m["source"] as String,
+        )
+    } catch (e: RuntimeException) {
+        Log.w(TAG, "saved AI run dropped", e)
+        null
+    }
 
     /** For `cmd statusbar lockscreen ai`. */
     fun runsJson(): JSONArray = JSONArray().apply {
@@ -350,6 +429,8 @@ constructor(
         const val CONSENT_REQUIRED = "CONSENT_REQUIRED"
         /** The card's notification or AI action changed since the run started; the run has ended. */
         const val NOTIFICATION_CHANGED = "NOTIFICATION_CHANGED"
+        /** A run whose request was in flight when SystemUI restarted; it is not sent again. */
+        const val INTERRUPTED = "INTERRUPTED"
 
         /** What a run was made from: its full request (notification content, action, prompt), hashed. */
         fun fingerprint(request: JSONObject): String =

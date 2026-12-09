@@ -23,6 +23,10 @@ class IslandStartable @Inject constructor(
     @Background private val worker: Executor,
 ) : CoreStartable {
     override fun start() {
+        // Live-OS (C1): policy tables and state cells first. Both move their file work off the main
+        // thread; the state store reads the previous process's snapshot before any write queued below.
+        IslandLivePolicy.install(context)
+        IslandLiveState.install(context, engine.bootCount())
         engine.start()
         presenter.start()
         producer.start()
