@@ -4,6 +4,8 @@
 //	haipro-supervisor sign -key signing-key.json -slot-dir /data/haipro/slots/b -build b-42 -rollback-index 42 -payload worker
 //	haipro-supervisor run -trust /system_ext/etc/haipro/slot-trust.json -mux-control /data/haipro/run/broker-mux.sock
 //	haipro-supervisor deploy -slot b                          # hot-swap with 3 s watchdog rollback
+//	haipro-supervisor deploy -slot b -async                   # answer at the cutover; probation runs on
+//	haipro-supervisor deploy-status                           # verdict of the last -async deploy
 //	haipro-supervisor status
 package main
 
@@ -32,7 +34,7 @@ const defaultAdmin = "/data/haipro/run/haipro-supervisor.sock"
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: haipro-supervisor keygen|sign|run|deploy|status [flags]")
+		fmt.Fprintln(os.Stderr, "usage: haipro-supervisor keygen|sign|run|deploy|deploy-status|status [flags]")
 		os.Exit(2)
 	}
 	cmd, args := os.Args[1], os.Args[2:]
@@ -44,7 +46,7 @@ func main() {
 		err = sign(args)
 	case "run":
 		err = run(args)
-	case "deploy", "status":
+	case "deploy", "deploy-status", "status":
 		err = call(cmd, args)
 	default:
 		err = fmt.Errorf("unknown command %q", cmd)
@@ -160,10 +162,11 @@ func call(op string, args []string) error {
 	fs := flag.NewFlagSet(op, flag.ExitOnError)
 	admin := fs.String("admin", defaultAdmin, "supervisor admin socket")
 	slot := fs.String("slot", "", "slot to deploy (a or b)")
+	async := fs.Bool("async", false, "deploy: return once the cutover took effect; poll deploy-status for the verdict")
 	_ = fs.Parse(args)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	raw, err := supervisor.Call(ctx, *admin, op, strings.TrimSpace(*slot))
+	raw, err := supervisor.CallWith(ctx, *admin, op, strings.TrimSpace(*slot), *async)
 	if raw != nil {
 		fmt.Println(string(raw))
 	}

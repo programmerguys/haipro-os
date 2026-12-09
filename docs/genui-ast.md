@@ -13,6 +13,7 @@ only the affected Android Views.
 | Patch engine | `genuiAstPatch.ts` (`applyFrame`, reference) | `GenUiPatchEngine.kt`, `PersistentNodeMap.kt` |
 | Store, trust, timing | — | `GenUiAstStore.kt` (`GenUiAstStore`, `GenUiFrameVerifier`, `GenUiTimingProbe`) |
 | Rendering | `GenUiSurface.tsx`, `createGenUiAstBridge` | `GenUiNativeRenderer.kt`, `AndroidGenUiViewAdapter.kt`, `GenUiSurfaces.kt` |
+| Native direct lane | — | `GenUiDirectIngress.kt`, `GenUiSurfaces.commitDirectBytes` |
 
 Module surface: `TakuAgent.genuiAstCommit(surfaceId, frameBase64)` returns
 `{ok, revision, commitUs, decodeUs, applyUs, changes}` or `{ok:false, code, revision}`;
@@ -22,6 +23,26 @@ reset bumps the store's monotonic generation and notifies listeners inside the s
 drops events not newer than what it shows, applies a diff incrementally only when it is the immediate
 successor of the screen's generation (otherwise it re-mounts from that event's snapshot), and clears its
 views on reset. `genuiAstCommit` refuses base64 longer than 349,528 chars (a 256 KiB frame) before decoding.
+
+`TakuAgent.genuiAstCommitBytes(surfaceId, Uint8Array)` is the same lane without base64 (JSI copies the typed
+array into a `ByteArray` once) and returns the same JSON. `createGenUiAstBridge` prefers it when the native
+module has it and then encodes in-process frames without the SHA-256 trailer (see Trust); otherwise it falls
+back to `genuiAstCommit` with the trailer. `GenUiSurface` commits in a layout effect, so a tree change reaches
+the store in the same React commit that mounts or updates the host view, not one frame after the paint.
+
+### Native direct lane
+
+Producers that run in the app process but outside the JS bundle (broker push, a remote-node relay, a system
+service) call `GenUiSurfaces.commitDirectBytes(surfaceId, frameBytes, trustAnchors)`, or
+`GenUiDirectIngress.system().commit(surfaceId, frameBytes)` with anchors read once from
+`/system_ext/etc/haipro/genui-trust.json` / `/product/etc/haipro/genui-trust.json` (M1.1 trust-file format,
+a key separate from the hot-bundle key). Bytes go straight to verify → decode → store on the caller's thread;
+mounted `GenUiSurfaceView`s get the diff as an asynchronous main-looper message, so a commit that lands while
+a traversal is pending joins that frame instead of waiting behind the sync barrier. No JS thread, no base64.
+
+A surface has one writer lane (`js` or `direct`, see `genuiAstStats().origin`): the first successful commit
+claims it, a commit from the other lane is refused with `WRONG_ORIGIN` until `genuiAstReset`. A refused frame
+claims nothing, so a forged direct frame can never take a JS surface away.
 
 ## Tree model
 
@@ -104,11 +125,22 @@ app's own JS (`GenUiSurfaces`) require the SHA-256 trailer only, because that JS
 by the hot-bundle safety belt; a surface fed from outside the process sets `requireSignature`. A frame that
 carries a signature is always checked.
 
+Per-lane policy (`GenUiAstStore.commit(bytes, policy)`):
+
+| Entry | Policy | Unsigned frame | SHA-256 trailer |
+|-------|--------|----------------|-----------------|
+| `genuiAstCommit` (base64, JS) | `INTEGRITY_ONLY` | accepted | required |
+| `genuiAstCommitBytes` (JS) | `IN_PROCESS` | accepted | optional: same trust domain as the bundle, and the bridge cannot corrupt bytes the digest would catch; checked when present |
+| `commitDirectBytes` (native) | `signed(trust)` | `SIGNATURE_REQUIRED`; no anchors at all → `NO_TRUST_ANCHORS` | optional (the signature covers it) |
+
+The JS side skips the digest only for frames it hands to `genuiAstCommitBytes`; an explicit `sha256` or
+`sign` option always wins.
+
 Reason codes are identical on both sides: `TOO_LARGE TRUNCATED BAD_MAGIC BAD_VERSION BAD_FLAGS BAD_VARINT
 BAD_STRING BAD_REF BAD_OP BAD_TYPE BAD_VALUE NONCANONICAL TRAILING_BYTES TOO_DEEP LIMIT BAD_ID BAD_PROP
 UNKNOWN_PROP BAD_ACTION BAD_REVISION STALE_BASE MISSING_NODE MISSING_CHILD MULTI_PARENT DUPLICATE_CHILD
 LEAF_CHILDREN ORPHAN CYCLE NO_ROOT REMOVE_ROOT SHA_MISMATCH SHA_REQUIRED SIGNATURE_REQUIRED UNTRUSTED_KEY
-BAD_SIGNATURE`.
+BAD_SIGNATURE`. Native-only surface codes: `BAD_SURFACE BAD_BASE64 WRONG_ORIGIN NO_TRUST_ANCHORS`.
 
 ## Cross-language fixture and timing
 

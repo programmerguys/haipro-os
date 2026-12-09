@@ -10,6 +10,7 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardWatchEventKinds;
+import java.nio.file.WatchEvent;
 import java.nio.file.WatchKey;
 import java.nio.file.WatchService;
 import java.nio.file.attribute.BasicFileAttributes;
@@ -43,10 +44,17 @@ import org.json.JSONObject;
  * nothing). Old snapshots are reclaimed by the garbage collector once their last reader is done, which is the grace
  * period RCU needs.
  *
- * <p>Change detection is a {@link WatchService} on the directory (inotify on Linux) with a short debounce, plus a
- * fingerprint poll as a safety net (1 s, or 50 ms where no WatchService exists), so a saved bundle is live well under
- * 100 ms. Writers should write a temporary file and rename it; names starting with {@code .} or ending in
- * {@code .tmp} are ignored, and a torn write simply fails validation until the complete file lands.
+ * <p>Change detection is a {@link WatchService} on the directory (inotify on Linux), plus a fingerprint poll as a
+ * safety net (1 s, or 50 ms where no WatchService exists), so a saved bundle is live well under 100 ms. Writers
+ * should write a temporary file and rename it; names starting with {@code .} or ending in {@code .tmp} are ignored,
+ * and a torn write simply fails validation until the complete file lands. A rename into place arrives as
+ * {@code ENTRY_CREATE} of a complete file and is reloaded at once; only an in-place {@code ENTRY_MODIFY} (a writer
+ * that may still be writing) waits a short debounce, and events that touch only ignored names reload nothing.
+ *
+ * <p>Each file's parse result is cached under {@code (name, fileKey, size, mtime)}; a reload re-reads and
+ * re-validates only files whose key changed or that a watch event named, and re-runs just the cheap cross-file
+ * checks (route duplicates and chains) over the cached bundles. An explicit {@link #reload()} still re-reads
+ * everything.
  *
  * <p>Only regular files are read, never through a symbolic link (checked without following links, then opened with
  * {@code NOFOLLOW_LINKS}), and never more than {@link #MAX_FILE_BYTES} + 1 bytes: a symlink to another file, a FIFO
@@ -122,6 +130,18 @@ final class RuleBundleRegistry {
     private volatile long lastReloadMicros, reloads, rejected;
     private volatile boolean watching;
     private volatile Thread watcher;
+    /** name -> last good parse of that file; touched only under {@link #writer}. */
+    private final Map<String, Parsed> parsed = new TreeMap<>();
+    private volatile long filesParsed, filesReused;
+
+    /** One validated bundle file, valid while its {@link #key} still matches the file on disk. */
+    private static final class Parsed {
+        final String key;
+        final JSONObject bundle;
+        final byte[] sha; // SHA-256(name || raw bytes), folded into the snapshot digest
+
+        Parsed(String key, JSONObject bundle, byte[] sha) { this.key = key; this.bundle = bundle; this.sha = sha; }
+    }
 
     RuleBundleRegistry(File directory, LongSupplier clock) {
         this.directory = directory;
@@ -142,10 +162,21 @@ final class RuleBundleRegistry {
      * digest publishes nothing.
      */
     JSONObject reload(boolean force) throws Exception {
+        return reload(force, force ? null : Collections.emptySet());
+    }
+
+    /**
+     * {@code dirty} names files a watch event reported (their cached parse is dropped even if the attributes look the
+     * same, e.g. an in-place rewrite within one mtime tick); null drops the whole cache. A forced reload with an empty
+     * set re-checks the directory but trusts cached files whose {@code (name, fileKey, size, mtime)} is unchanged.
+     */
+    JSONObject reload(boolean force, Set<String> dirty) throws Exception {
         synchronized (writer) {
             long started = System.nanoTime();
             JSONObject result = new JSONObject();
             try {
+                if (dirty == null) parsed.clear();
+                else for (String name : dirty) parsed.remove(name);
                 File[] files = bundleFiles();
                 String print = fingerprint(files);
                 if (!force && print.equals(fingerprint)) return result.put("changed", false).put("revision", current.get().revision);
@@ -191,11 +222,15 @@ final class RuleBundleRegistry {
             BasicFileAttributes a = attributes(f.toPath());
             b.append(f.getName()).append(':');
             if (a == null) b.append('-');
-            else b.append(a.size()).append(':').append(a.lastModifiedTime().toMillis()).append(':').append(a.fileKey())
-                    .append(':').append(a.isRegularFile() ? 'f' : 'x');
+            else b.append(cacheKey(a));
             b.append('\n');
         }
         return b.toString();
+    }
+
+    /** {@code size:mtime:fileKey:type}, mtime at the file system's full precision (not truncated to ms). */
+    private static String cacheKey(BasicFileAttributes a) {
+        return a.size() + ":" + a.lastModifiedTime().toInstant() + ":" + a.fileKey() + ":" + (a.isRegularFile() ? 'f' : 'x');
     }
 
     /**
@@ -245,16 +280,14 @@ final class RuleBundleRegistry {
         List<String> deny = new ArrayList<>();
         int maxPayload = DEFAULT_MAX_PAYLOAD;
         MessageDigest sha = MessageDigest.getInstance("SHA-256");
+        Map<String, Parsed> seen = new TreeMap<>();
         for (File f : files) {
             String name = f.getName();
-            byte[] raw = readBounded(f.toPath(), name);
-            JSONObject bundle;
-            try { bundle = new JSONObject(new String(raw, StandardCharsets.UTF_8)); }
-            catch (Exception notJson) { throw new BundleException("BUNDLE_JSON_INVALID", name); }
-            validate(bundle, name);
+            Parsed one = parseOne(f.toPath(), name);
+            seen.put(name, one);
+            JSONObject bundle = one.bundle;
             String id = bundle.getString("id");
-            sha.update(name.getBytes(StandardCharsets.UTF_8));
-            sha.update(raw);
+            sha.update(one.sha);
             bundles.put(id, bundle);
             JSONObject body = bundle.getJSONObject("body");
             switch (bundle.getString("kind")) {
@@ -286,7 +319,37 @@ final class RuleBundleRegistry {
         }
         StringBuilder hex = new StringBuilder();
         for (byte x : sha.digest()) hex.append(String.format("%02x", x));
+        // Files that are gone leave the cache; only files of a fully valid set are kept (a refused set returns
+        // above, and its valid files stay cached under their own keys for the next attempt).
+        parsed.keySet().retainAll(seen.keySet());
         return new Snapshot(revision, clock.getAsLong(), hex.toString(), bundles, routes, prompts, triggers, deny, maxPayload);
+    }
+
+    /**
+     * The validated bundle in {@code path}: the cached parse when the file's key is unchanged, otherwise a bounded
+     * read + JSON parse + schema check. The key is taken before the read and must still match after it (readBounded
+     * also re-checks the file key), so a file replaced mid-read is never cached under the old key.
+     */
+    private Parsed parseOne(Path path, String name) throws Exception {
+        BasicFileAttributes before = attributes(path);
+        String key = before == null ? null : cacheKey(before);
+        Parsed cached = parsed.get(name);
+        if (cached != null && key != null && cached.key.equals(key)) { filesReused++; return cached; }
+        byte[] raw = readBounded(path, name);
+        JSONObject bundle;
+        try { bundle = new JSONObject(new String(raw, StandardCharsets.UTF_8)); }
+        catch (Exception notJson) { throw new BundleException("BUNDLE_JSON_INVALID", name); }
+        validate(bundle, name);
+        MessageDigest sha = MessageDigest.getInstance("SHA-256");
+        sha.update(name.getBytes(StandardCharsets.UTF_8));
+        sha.update(new byte[] {0});
+        sha.update(raw);
+        Parsed fresh = new Parsed(key, bundle, sha.digest());
+        filesParsed++;
+        BasicFileAttributes after = attributes(path);
+        if (key != null && after != null && key.equals(cacheKey(after))) parsed.put(name, fresh);
+        else parsed.remove(name);
+        return fresh;
     }
 
     /** A conflict between two files names both ("a.json,b.json"). */
@@ -408,7 +471,7 @@ final class RuleBundleRegistry {
         JSONObject out = new JSONObject().put("schema", "haipro.bundles/1").put("revision", s.revision).put("digest", s.digest)
                 .put("loadedAt", s.loadedAt).put("bundles", list).put("routes", new JSONObject(new LinkedHashMap<>(s.routes)))
                 .put("triggers", s.triggers.size()).put("watching", watching).put("reloads", reloads).put("rejected", rejected)
-                .put("lastReloadMicros", lastReloadMicros);
+                .put("lastReloadMicros", lastReloadMicros).put("filesParsed", filesParsed).put("filesReused", filesReused);
         if (lastError != null) out.put("lastError", lastError);
         return out;
     }
@@ -438,6 +501,25 @@ final class RuleBundleRegistry {
         return dir.register(service, StandardWatchEventKinds.ENTRY_CREATE, StandardWatchEventKinds.ENTRY_MODIFY, StandardWatchEventKinds.ENTRY_DELETE);
     }
 
+    /** Bundle file names a watch drain touched, and whether it needs a full re-read or a debounce. */
+    static final class WatchBatch {
+        final Set<String> names = new java.util.TreeSet<>();
+        boolean all, modified, other;
+
+        void add(List<WatchEvent<?>> events) {
+            for (WatchEvent<?> e : events) {
+                if (e.kind() == StandardWatchEventKinds.OVERFLOW || !(e.context() instanceof Path)) { all = true; continue; }
+                String name = ((Path) e.context()).getFileName().toString();
+                if (!name.endsWith(".json") || name.startsWith(".")) { other = true; continue; } // temp / dot files
+                names.add(name);
+                if (e.kind() == StandardWatchEventKinds.ENTRY_MODIFY) modified = true;
+            }
+        }
+
+        /** Whether this drain can change the published set (a temp file's own CREATE/MODIFY cannot). */
+        boolean relevant() { return all || !names.isEmpty(); }
+    }
+
     private void watchLoop() {
         Path dir = directory.toPath();
         WatchService service = null;
@@ -458,21 +540,29 @@ final class RuleBundleRegistry {
         try {
             while (watcher == Thread.currentThread()) {
                 boolean event = false;
+                WatchBatch batch = new WatchBatch();
                 if (service != null) {
                     // While the watch is lost (directory replaced or gone) poll fast until it is back.
                     WatchKey key = service.poll(registered == null ? 50 : 1000, TimeUnit.MILLISECONDS);
                     if (key != null) {
-                        event = true;
-                        key.pollEvents();
+                        batch.add(key.pollEvents());
                         // reset() is false once the key is invalid: the watched directory was deleted or renamed away.
-                        if (!key.reset() && key == registered) registered = null;
-                        // Debounce: a rename or a burst of saves lands as one reload.
-                        Thread.sleep(5);
+                        if (!key.reset() && key == registered) { registered = null; batch.all = true; }
                         WatchKey more;
                         while ((more = service.poll()) != null) {
-                            more.pollEvents();
-                            if (!more.reset() && more == registered) registered = null;
+                            batch.add(more.pollEvents());
+                            if (!more.reset() && more == registered) { registered = null; batch.all = true; }
                         }
+                        // Only an in-place write may still be in progress: let a burst of MODIFYs land as one reload.
+                        // A rename into place (CREATE of a complete file) or a delete reloads at once.
+                        if (batch.modified) {
+                            Thread.sleep(5);
+                            while ((more = service.poll()) != null) {
+                                batch.add(more.pollEvents());
+                                if (!more.reset() && more == registered) { registered = null; batch.all = true; }
+                            }
+                        }
+                        event = batch.relevant();
                     }
                     Object now = directoryKey();
                     if (registered != null && !Objects.equals(now, registeredDir)) {
@@ -485,6 +575,7 @@ final class RuleBundleRegistry {
                             registered = register(dir, service);
                             registeredDir = now;
                             event = true; // whatever happened while unwatched is picked up by this reload
+                            batch.all = true;
                         } catch (IOException notYet) {
                             registered = null;
                         }
@@ -493,7 +584,7 @@ final class RuleBundleRegistry {
                 } else {
                     Thread.sleep(50);
                 }
-                try { reload(event); }
+                try { reload(event, event ? (batch.all ? null : batch.names) : Collections.emptySet()); }
                 catch (Exception failure) { System.err.println("HaiPro bundles: reload failed: " + failure.getClass().getSimpleName()); }
             }
         } catch (InterruptedException | ClosedWatchServiceException stopped) {

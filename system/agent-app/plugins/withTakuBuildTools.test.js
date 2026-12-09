@@ -1,6 +1,8 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { configureProject, configureProperties, configureWrapper, GRADLE_SHA256 } = require('./withTakuBuildTools')._test;
+const {
+  configureProject, configureProperties, configureWrapper, configureDebugManifest, readTargetSdk, GRADLE_SHA256,
+} = require('./withTakuBuildTools')._test;
 
 test('keeps default SDK versions unless an override is explicit and removes stale experiment settings', () => {
   const original = [{ type: 'property', key: 'android.useAndroidX', value: 'true' }];
@@ -8,7 +10,8 @@ test('keeps default SDK versions unless an override is explicit and removes stal
     TAKU_NDK_VERSION: '28.0.13004108', TAKU_CMAKE_VERSION: '3.31.6',
   });
   assert.equal(experiment.find((item) => item.key === 'taku.ndkVersion').value, '28.0.13004108');
-  assert.deepEqual(configureProperties(experiment, {}), original);
+  const target = { type: 'property', key: 'android.targetSdkVersion', value: '37' };
+  assert.deepEqual(configureProperties(experiment, {}), [...original, target]);
   assert.throws(() => configureProperties(original, { TAKU_NDK_VERSION: '../ndk' }));
 });
 
@@ -27,4 +30,24 @@ test('applies the root override before Expo resolves defaults and repeated prebu
   assert.ok(configured.indexOf('ext.ndkVersion = takuNdkVersion') < configured.indexOf('apply plugin: "expo-root-project"'));
   assert.equal(configureProject(configured), configured);
   assert.throws(() => configureProject('plugins { id("other") }'));
+});
+
+test('targets Android 17 (API 37) by default, TAKU_TARGET_SDK=36 rolls back, nothing else is accepted', () => {
+  const props = (env) => configureProperties([], env).find((item) => item.key === 'android.targetSdkVersion').value;
+  assert.equal(props({}), '37');
+  assert.equal(props({ TAKU_TARGET_SDK: '36' }), '36');
+  assert.equal(readTargetSdk(''), '37');
+  for (const bad of ['35', '38', '37.0', 'latest', '3 7']) assert.throws(() => readTargetSdk(bad), /TAKU_TARGET_SDK/);
+  // A previous prebuild's value is replaced, never duplicated.
+  const twice = configureProperties(configureProperties([], { TAKU_TARGET_SDK: '36' }), {});
+  assert.deepEqual(twice.filter((item) => item.key === 'android.targetSdkVersion').map((item) => item.value), ['37']);
+});
+
+test('declares ACCESS_LOCAL_NETWORK for Metro in the debug manifest only, idempotently', () => {
+  const template = '<manifest xmlns:android="http://schemas.android.com/apk/res/android"\n    xmlns:tools="http://schemas.android.com/tools">\n\n    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>\n</manifest>\n';
+  const configured = configureDebugManifest(template);
+  assert.match(configured, /<uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK"\/>/);
+  assert.ok(configured.indexOf('ACCESS_LOCAL_NETWORK') > configured.indexOf('<manifest'));
+  assert.equal(configureDebugManifest(configured), configured);
+  assert.throws(() => configureDebugManifest('<resources/>'));
 });

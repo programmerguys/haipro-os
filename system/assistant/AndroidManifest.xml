@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.agentos.assistant" android:versionCode="81" android:versionName="20261204-assistant" android:sharedUserId="android.uid.system">
- <uses-sdk android:minSdkVersion="36" android:targetSdkVersion="36"/>
+ <uses-sdk android:minSdkVersion="36" android:targetSdkVersion="37"/>
  <permission android:name="org.agentos.assistant.permission.USE_AI" android:protectionLevel="normal"/>
  <permission android:name="org.agentos.permission.AGENT_CLIENT" android:protectionLevel="signature"/>
  <uses-permission android:name="android.permission.INTERNET"/>

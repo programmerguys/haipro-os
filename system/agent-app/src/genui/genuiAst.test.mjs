@@ -232,3 +232,51 @@ test('render bridge: refused frames keep the last good tree; no native module me
   assert.equal(native.surfaces.size, 0);
   assert.equal(bridge.revision, 0);
 });
+
+test('render bridge: the binary entry gets raw bytes without base64 or the redundant SHA trailer', () => {
+  const native = fakeNative();
+  const seen = [];
+  native.genuiAstCommitBytes = (surfaceId, frame) => {
+    assert.ok(frame instanceof Uint8Array, 'bytes, not a string');
+    seen.push(decodeFrame(frame));
+    return native.genuiAstCommit(surfaceId, Buffer.from(frame).toString('base64'));
+  };
+  const base64Calls = [];
+  const legacy = native.genuiAstCommit;
+  native.genuiAstCommit = (...args) => { base64Calls.push(args); return legacy(...args); };
+  const bridge = createGenUiAstBridge(native, 'capsule/sync');
+  const [, before, after] = CASES[0];
+  assert.equal(bridge.render(before).ok, true);
+  assert.equal(bridge.render(after).ok, true);
+  assert.equal(seen.length, 2);
+  assert.ok(seen.every((decoded) => decoded.hasSha === false), 'in-process frames skip the SHA-256 trailer');
+  // base64Calls only holds the fake's internal re-entry from genuiAstCommitBytes, never the bridge's own call
+  assert.equal(base64Calls.length, 2);
+  sameTree(native.surfaces.get('capsule/sync').tree, after);
+  // A frame without the trailer is 32 bytes shorter than the same frame with it.
+  const withSha = compileFrame(before, 1, after);
+  const withoutSha = compileFrame(before, 1, after, {sha256: false});
+  assert.equal(withSha.bytes.length - withoutSha.bytes.length, 32);
+});
+
+test('render bridge: explicit sha256 / signer options and the legacy base64 entry keep the trailer', () => {
+  const native = fakeNative();
+  const frames = [];
+  native.genuiAstCommitBytes = (surfaceId, frame) => { frames.push(decodeFrame(frame)); return native.genuiAstCommit(surfaceId, Buffer.from(frame).toString('base64')); };
+  createGenUiAstBridge(native, 'a', {sha256: true}).render(CASES[0][1]);
+  createGenUiAstBridge(native, 'b', {sign: testSigner}).render(CASES[0][1]);
+  assert.deepEqual(frames.map((frame) => frame.hasSha), [true, true]);
+  assert.ok(frames[1].signature, 'signed frames stay signed on the binary entry');
+  const legacyOnly = fakeNative();
+  const decoded = [];
+  const commit = legacyOnly.genuiAstCommit;
+  legacyOnly.genuiAstCommit = (surfaceId, base64) => { decoded.push(decodeFrame(new Uint8Array(Buffer.from(base64, 'base64')))); return commit(surfaceId, base64); };
+  assert.equal(createGenUiAstBridge(legacyOnly, 'c').render(CASES[0][1]).ok, true);
+  assert.equal(decoded[0].hasSha, true, 'an APK without the binary entry still gets the SHA trailer it requires');
+});
+
+test('render bridge: a throwing binary entry reports NATIVE_ERROR and keeps the last good tree', () => {
+  const bridge = createGenUiAstBridge({genuiAstCommitBytes: () => { throw new Error('gone'); }}, 's');
+  assert.equal(bridge.render(CASES[0][1]).code, 'NATIVE_ERROR');
+  assert.equal(bridge.revision, 0);
+});
