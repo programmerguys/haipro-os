@@ -18,6 +18,8 @@ export type LiveTalkState = {
   levels: number[];
   task: {requestId: string | null; taskId: string | null; turnId: string | null; state: string; version: number; error: string | null} | null;
   error: string | null;
+  /** The provider's own words for `error` (WebSocket close code/reason, HTTP status, network cause); never a key. */
+  errorDetail?: string | null;
   /** The setup target that fixes `error`: `fal` for a fal key, `gemini` for a Gemini Live key in Taku Audio. */
   setup?: 'fal' | 'gemini' | null;
 };
