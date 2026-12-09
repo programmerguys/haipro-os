@@ -16,24 +16,35 @@ import org.w3c.dom.Element
 class EvolveRescueTileTest {
   private fun tempDir(): File = Files.createTempDirectory("evolve-rescue").toFile()
 
-  /** A broker thread that claims the request like the real one (rename) and answers after [delayMs]. */
-  private fun broker(dir: File, delayMs: Long = 0, answer: (JSONObject) -> JSONObject): Thread = Thread {
-    val request = File(dir, "request.json")
-    val claimed = File(dir, ".request.claimed")
-    val deadline = System.currentTimeMillis() + 5_000
-    while (System.currentTimeMillis() < deadline) {
-      if (request.isFile && request.renameTo(claimed)) {
+  private fun waiting(dir: File): List<File> =
+    dir.listFiles { _, name -> name.startsWith("req-") && name.endsWith(".json") }.orEmpty().sortedBy { it.lastModified() }
+
+  /**
+   * A broker thread that claims requests like the real one (every waiting `req-<id>.json` renamed away first, then
+   * each answered in `res-<id>.json` after [delayMs]) until it has answered [count] of them.
+   */
+  private fun broker(dir: File, delayMs: Long = 0, count: Int = 1, answer: (JSONObject) -> JSONObject): Thread = Thread {
+    var answered = 0
+    val deadline = System.currentTimeMillis() + 10_000
+    while (answered < count && System.currentTimeMillis() < deadline) {
+      val claims = waiting(dir).mapNotNull { request ->
+        val id = request.name.removePrefix("req-").removeSuffix(".json")
+        File(dir, ".req-$id.claimed").takeIf { request.renameTo(it) }?.let { id to it }
+      }
+      for ((id, claimed) in claims) {
         val asked = JSONObject(claimed.readText())
         claimed.delete()
         Thread.sleep(delayMs)
-        val tmp = File(dir, ".result.json.tmp")
+        val tmp = File(dir, ".res-$id.json.tmp")
         tmp.writeText(answer(asked).put("id", asked.getString("id")).toString())
-        tmp.renameTo(File(dir, "result.json"))
-        return@Thread
+        tmp.renameTo(File(dir, "res-$id.json"))
+        answered++
       }
       Thread.sleep(5)
     }
   }.also { it.start() }
+
+  private fun leftovers(dir: File) = dir.listFiles().orEmpty().map { it.name }.sorted()
 
   @Test fun tapRunsUndoThroughTheBroker() {
     val dir = tempDir()
@@ -44,8 +55,7 @@ class EvolveRescueTileTest {
     assertEquals(EvolveRescue.Verdict.Done(true, "committed", null, 7L), verdict)
     assertEquals("undo", asked!!.getString("action"))
     assertTrue(asked!!.getLong("atMs") > 0)
-    assertFalse("result consumed", File(dir, "result.json").exists())
-    assertFalse(File(dir, "request.json").exists())
+    assertEquals("request and answer both gone", emptyList<String>(), leftovers(dir))
   }
 
   @Test fun brokerDownWithdrawsTheRequest() {
@@ -53,7 +63,7 @@ class EvolveRescueTileTest {
     var clock = 0L
     val verdict = EvolveRescue.run(dir, EvolveRescue.CLEAN, now = { clock }, sleep = { clock += it }, claimWaitMs = 1_000, resultWaitMs = 5_000)
     assertEquals(EvolveRescue.Verdict.BrokerDown, verdict)
-    assertFalse("an unclaimed request must not fire later", File(dir, "request.json").exists())
+    assertEquals("an unclaimed request must not fire later", emptyList<String>(), leftovers(dir))
   }
 
   @Test fun aSlowActionAfterTheClaimIsWaitedFor() {
@@ -69,21 +79,59 @@ class EvolveRescueTileTest {
     var clock = 0L
     val verdict = EvolveRescue.run(dir, EvolveRescue.UNDO, now = { clock }, sleep = {
       clock += it
-      File(dir, "request.json").renameTo(File(dir, ".request.claimed")) // claimed, never answered
+      waiting(dir).forEach { r -> r.renameTo(File(dir, "." + r.name.removeSuffix(".json") + ".claimed")) } // claimed, never answered
     }, claimWaitMs = 1_000, resultWaitMs = 2_000)
     assertEquals(EvolveRescue.Verdict.StillRunning, verdict)
   }
 
-  @Test fun anOldUnclaimedRequestIsReplacedAndOthersResultsIgnored() {
+  /** The G2 race: a tap and a long-press at once. Both must reach the broker and each must get its own answer. */
+  @Test fun twoRequestsAtOnceBothRunAndEachGetsItsOwnAnswer() {
     val dir = tempDir().also { it.mkdirs() }
-    File(dir, "request.json").writeText("""{"id":"old","action":"clean","atMs":1}""")
-    File(dir, "result.json").writeText("""{"id":"someone-else","ok":true}""")
+    val seen = java.util.Collections.synchronizedList(mutableListOf<String>())
+    val start = java.util.concurrent.CountDownLatch(1)
+    val verdicts = arrayOfNulls<EvolveRescue.Verdict>(2)
+    val callers = listOf(EvolveRescue.UNDO, EvolveRescue.CLEAN).mapIndexed { i, action ->
+      Thread { start.await(); verdicts[i] = EvolveRescue.run(dir, action, claimWaitMs = 2_000, resultWaitMs = 5_000) }.also { it.start() }
+    }
+    start.countDown()
+    // Wait until both requests are on disk before the broker looks, so neither can be the only one it sees.
+    val deadline = System.currentTimeMillis() + 2_000
+    while (waiting(dir).size < 2 && System.currentTimeMillis() < deadline) Thread.sleep(2)
+    assertEquals("both requests side by side, neither overwritten", 2, waiting(dir).size)
+    val b = broker(dir, delayMs = 50, count = 2) { asked ->
+      seen += asked.getString("action")
+      JSONObject().put("ok", true).put("outcome", if (asked.getString("action") == "clean") "clean" else "committed")
+    }
+    callers.forEach { it.join() }
+    b.join()
+    assertEquals(setOf("undo", "clean"), seen.toSet())
+    assertEquals(2, seen.size)
+    assertEquals("committed", (verdicts[0] as EvolveRescue.Verdict.Done).outcome)
+    assertEquals("clean", (verdicts[1] as EvolveRescue.Verdict.Done).outcome)
+    assertEquals(emptyList<String>(), leftovers(dir))
+  }
+
+  /** A request giving up withdraws its own file only: another caller's waiting request and answer stay put. */
+  @Test fun aTimeoutWithdrawsOnlyItsOwnRequest() {
+    val dir = tempDir().also { it.mkdirs() }
+    File(dir, "req-other.json").writeText("""{"id":"other","action":"clean","atMs":1}""")
+    File(dir, "res-someone.json").writeText("""{"id":"someone","ok":true}""")
+    var clock = 0L
+    val verdict = EvolveRescue.run(dir, EvolveRescue.UNDO, now = { clock }, sleep = { clock += it },
+      claimWaitMs = 1_000, resultWaitMs = 5_000, newId = { "mine" })
+    assertEquals(EvolveRescue.Verdict.BrokerDown, verdict)
+    assertEquals(listOf("req-other.json", "res-someone.json"), leftovers(dir))
+  }
+
+  @Test fun anotherRequestsAnswerIsNeverTakenForOurs() {
+    val dir = tempDir().also { it.mkdirs() }
+    // An answer under our file name that names someone else (a torn or misplaced write) is not ours.
+    File(dir, "res-mine.json").writeText("""{"id":"someone-else","ok":true}""")
     var seen: JSONObject? = null
     val b = broker(dir) { seen = it; JSONObject().put("ok", false).put("code", "EVOLVE_NOTHING_TO_UNDO") }
-    val verdict = EvolveRescue.run(dir, EvolveRescue.UNDO) as EvolveRescue.Verdict.Done
+    val verdict = EvolveRescue.run(dir, EvolveRescue.UNDO, newId = { "mine" }) as EvolveRescue.Verdict.Done
     b.join()
-    assertEquals("undo", seen!!.getString("action"))
-    assertNotEquals("old", seen!!.getString("id"))
+    assertEquals("mine", seen!!.getString("id"))
     assertEquals("EVOLVE_NOTHING_TO_UNDO", verdict.code)
     assertFalse(verdict.ok)
   }

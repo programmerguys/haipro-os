@@ -128,6 +128,7 @@ public final class EvolveLedgerTest {
         undoAfterAutoRevert();
         readOnlyDegradedStart();
         rescueTileProtocol();
+        rescueTileConcurrentRequests();
         adbInboxAndBootMarker();
         shellFamilyOverFakeGuard();
         guardBinaryAndShellLane();
@@ -443,47 +444,105 @@ public final class EvolveLedgerTest {
 
     // ------------------------------------------------------------------ rescue paths
 
+    static void tileAsk(File dir, String id, String action, long atMs) throws Exception {
+        Files.write(new File(dir, "req-" + id + ".json").toPath(), new JSONObject().put("id", id).put("action", action).put("atMs", atMs).toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    static JSONObject tileAnswer(File dir, String id) throws Exception {
+        return new JSONObject(new String(Files.readAllBytes(new File(dir, "res-" + id + ".json").toPath()), StandardCharsets.UTF_8));
+    }
+
     static void rescueTileProtocol() throws Exception {
         World w = new World("tile");
         w.commit("1", change("policy", "p.one", table("p.one", 2)));
         File dir = new File(w.dir, "app/files/evolve_rescue");
         dir.mkdirs();
         // tap = undo
-        Files.write(new File(dir, "request.json").toPath(), new JSONObject().put("id", "t1").put("action", "undo").put("atMs", now.get()).toString().getBytes(StandardCharsets.UTF_8));
+        tileAsk(dir, "t1", "undo", now.get());
         w.actions.pollOnce();
-        JSONObject result = new JSONObject(new String(Files.readAllBytes(new File(dir, "result.json").toPath()), StandardCharsets.UTF_8));
+        JSONObject result = tileAnswer(dir, "t1");
         check(result.getString("id").equals("t1") && result.getBoolean("ok") && result.getString("outcome").equals("committed"), "tile undo: " + result);
-        check(!new File(dir, "request.json").exists() && !new File(dir, ".request.claimed").exists(), "request consumed");
+        check(!new File(dir, "req-t1.json").exists() && !new File(dir, ".req-t1.claimed").exists(), "request consumed");
         check(w.policy.actual.length() == 0 && w.head().optString("actor").equals("tile"), "undo by tile");
         // tap with nothing left to undo
-        Files.write(new File(dir, "request.json").toPath(), new JSONObject().put("id", "t2").put("action", "undo").put("atMs", now.get()).toString().getBytes(StandardCharsets.UTF_8));
+        tileAsk(dir, "t2", "undo", now.get());
         w.actions.pollOnce();
-        result = new JSONObject(new String(Files.readAllBytes(new File(dir, "result.json").toPath()), StandardCharsets.UTF_8));
+        result = tileAnswer(dir, "t2");
         check(!result.getBoolean("ok") && result.getString("code").equals("EVOLVE_NOTHING_TO_UNDO"), "nothing to undo: " + result);
         // long-press = clean
         w.commit("2", change("overlay", "src/x.tsx", "__d(1)"));
-        Files.write(new File(dir, "request.json").toPath(), new JSONObject().put("id", "t3").put("action", "clean").put("atMs", now.get()).toString().getBytes(StandardCharsets.UTF_8));
+        tileAsk(dir, "t3", "clean", now.get());
         w.actions.pollOnce();
-        result = new JSONObject(new String(Files.readAllBytes(new File(dir, "result.json").toPath()), StandardCharsets.UTF_8));
+        result = tileAnswer(dir, "t3");
         check(result.getBoolean("ok") && w.head().optString("kind").equals("clean"), "tile clean");
         // a stale tap (broker was down for minutes) is not executed
         w.commit("3", change("overlay", "src/x.tsx", "__d(3)"));
-        Files.write(new File(dir, "request.json").toPath(), new JSONObject().put("id", "t4").put("action", "undo").put("atMs", now.get() - 5 * 60_000).toString().getBytes(StandardCharsets.UTF_8));
+        tileAsk(dir, "t4", "undo", now.get() - 5 * 60_000);
         w.actions.pollOnce();
-        result = new JSONObject(new String(Files.readAllBytes(new File(dir, "result.json").toPath()), StandardCharsets.UTF_8));
+        result = tileAnswer(dir, "t4");
         check(result.getString("code").equals("EVOLVE_RESCUE_EXPIRED") && EvolveLane.units("overlay", w.overlay.actual).length() == 1, "stale tap ignored");
         // anything but undo/clean is refused
-        Files.write(new File(dir, "request.json").toPath(), new JSONObject().put("id", "t5").put("action", "commit").put("atMs", now.get()).toString().getBytes(StandardCharsets.UTF_8));
+        tileAsk(dir, "t5", "commit", now.get());
         w.actions.pollOnce();
-        result = new JSONObject(new String(Files.readAllBytes(new File(dir, "result.json").toPath()), StandardCharsets.UTF_8));
+        result = tileAnswer(dir, "t5");
         check(result.getString("code").equals("EVOLVE_RESCUE_INVALID"), "only undo/clean from the tile");
-        Files.write(new File(dir, "request.json").toPath(), "not json".getBytes(StandardCharsets.UTF_8));
+        // the body must name the file's request: a file cannot speak for another id
+        Files.write(new File(dir, "req-t6.json").toPath(), new JSONObject().put("id", "t1").put("action", "undo").put("atMs", now.get()).toString().getBytes(StandardCharsets.UTF_8));
         w.actions.pollOnce();
-        check(!new File(dir, "request.json").exists(), "garbage request consumed, broker alive");
+        result = tileAnswer(dir, "t6");
+        check(result.getString("id").equals("t6") && result.getString("code").equals("EVOLVE_RESCUE_INVALID"), "body id must match its file: " + result);
+        check(tileAnswer(dir, "t1").getBoolean("ok"), "t1's own answer untouched");
+        Files.write(new File(dir, "req-t7.json").toPath(), "not json".getBytes(StandardCharsets.UTF_8));
+        Files.write(new File(dir, "req-bad id!.json").toPath(), "{}".getBytes(StandardCharsets.UTF_8));
+        w.actions.pollOnce();
+        check(!new File(dir, "req-t7.json").exists() && !tileAnswer(dir, "t7").getBoolean("ok"), "garbage request answered, broker alive");
+        check(!new File(dir, "req-bad id!.json").exists() && !new File(dir, "res-bad id!.json").exists(), "an unnameable id is dropped, not answered");
+        // a legacy single-file request is not ours to run
+        Files.write(new File(dir, "request.json").toPath(), new JSONObject().put("id", "old").put("action", "clean").put("atMs", now.get()).toString().getBytes(StandardCharsets.UTF_8));
+        long before = w.head().optLong("seq");
+        w.actions.pollOnce();
+        check(w.head().optLong("seq") == before, "legacy request.json ignored");
+        new File(dir, "request.json").delete();
         // no request → nothing happens; no rescue dir → nothing happens
         long seq = w.head().optLong("seq");
         w.actions.pollOnce();
         check(w.head().optLong("seq") == seq, "idle poll");
+    }
+
+    /**
+     * G2's race: a tap (undo) and a long-press (clean) both waiting before the broker looks. Neither request may
+     * replace or withdraw the other; one pass claims both, runs them oldest first, and answers each in its own file.
+     * Old answers nobody collected are trimmed; waiting requests never are.
+     */
+    static void rescueTileConcurrentRequests() throws Exception {
+        World w = new World("tile-race");
+        w.commit("1", change("policy", "p.one", table("p.one", 2)));
+        w.commit("2", change("overlay", "src/x.tsx", "__d(2)"));
+        File dir = new File(w.dir, "app/files/evolve_rescue");
+        dir.mkdirs();
+        tileAsk(dir, "tap", "undo", now.get());
+        new File(dir, "req-tap.json").setLastModified(System.currentTimeMillis() - 2_000);
+        tileAsk(dir, "press", "clean", now.get());
+        long seq = w.head().optLong("seq");
+        w.actions.pollOnce();
+        JSONObject tap = tileAnswer(dir, "tap"), press = tileAnswer(dir, "press");
+        check(tap.getString("id").equals("tap") && tap.getString("action").equals("undo") && tap.getBoolean("ok"), "tap answered: " + tap);
+        check(press.getString("id").equals("press") && press.getString("action").equals("clean") && press.getBoolean("ok"), "press answered: " + press);
+        check(w.head().optLong("seq") == seq + 2 && w.head().optString("kind").equals("clean"), "both ran, undo first then clean: " + w.head());
+        check(tap.getLong("seq") < press.getLong("seq"), "oldest request first");
+        String[] waiting = dir.list((d, n) -> n.startsWith("req-") || n.endsWith(".claimed"));
+        check(waiting != null && waiting.length == 0, "no request or claim left behind");
+        // trimming: an uncollected answer and a crash-orphaned claim go after ten minutes
+        File oldAnswer = new File(dir, "res-gone.json"), orphan = new File(dir, ".req-crash.claimed");
+        Files.write(oldAnswer.toPath(), "{}".getBytes(StandardCharsets.UTF_8));
+        Files.write(orphan.toPath(), "{}".getBytes(StandardCharsets.UTF_8));
+        long old = System.currentTimeMillis() - EvolveActions.RESCUE_KEEP_MS - 60_000;
+        oldAnswer.setLastModified(old);
+        orphan.setLastModified(old);
+        new File(dir, "res-tap.json").delete();
+        new File(dir, "res-press.json").delete();
+        w.actions.pollOnce();
+        check(!oldAnswer.exists() && !orphan.exists(), "old answer and orphaned claim trimmed");
     }
 
     static void adbInboxAndBootMarker() throws Exception {

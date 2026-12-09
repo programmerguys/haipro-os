@@ -6,9 +6,11 @@ import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
@@ -38,8 +40,8 @@ import org.json.JSONObject;
  * instead (required for a shell APK).
  *
  * <p>Three ways in that do not need the chat UI (spec §4.6): the native rescue tile
- * ({@code EvolveRescueTileService}: tap = undo, long-press = clean) drops {@code request.json} into TakuAgent's own
- * {@code files/evolve_rescue/} and reads {@code result.json} back; adb drops {@code {id, action, spec}} files into
+ * ({@code EvolveRescueTileService}: tap = undo, long-press = clean) drops {@code req-<id>.json} into TakuAgent's own
+ * {@code files/evolve_rescue/} and reads {@code res-<id>.json} back; adb drops {@code {id, action, spec}} files into
  * {@code <ledger>/inbox/} and reads {@code <ledger>/outbox/<id>.json} ({@code haipro live evolve}); and the boot
  * guard's {@code /data/haipro/shell/evolve-clean-requested} marker (three failed boots) makes the next broker start run
  * {@code evolve/clean}. The tile's and adb's directories are polled twice a second, each on its own daemon thread.
@@ -54,7 +56,8 @@ final class EvolveActions implements LiveOsFamilies.Family {
     static final String DEFAULT_SHELL_ROOT = "/data/haipro/shell";
     static final String CLEAN_MARKER = "evolve-clean-requested";
     static final long DEFAULT_WAIT_MS = 5000, MAX_WAIT_MS = 120_000;
-    static final long RESCUE_TTL_MS = 60_000;
+    static final long RESCUE_TTL_MS = 60_000, RESCUE_KEEP_MS = 10 * 60_000;
+    static final String RESCUE_REQUEST = "req-", RESCUE_RESULT = "res-";
     static final int MAX_CHANGES = 64, MAX_SHOW_BYTES = 16 * 1024, OUTBOX_KEEP = 64;
     private static final Pattern REQUEST_ID = Pattern.compile("[A-Za-z0-9._-]{1,64}");
     private static final Pattern ACTOR = Pattern.compile("[A-Za-z0-9._:@-]{1,64}");
@@ -531,27 +534,50 @@ final class EvolveActions implements LiveOsFamilies.Family {
 
     /**
      * The tile's protocol, in TakuAgent's own files dir (the app cannot reach the broker's socket; the broker, root,
-     * can reach the app's dir): {@code request.json} {@code {id, action: undo|clean, atMs}} → claimed by renaming it
-     * (so the tile, which deletes an unclaimed request when it gives up, and the broker never both act) → executed →
-     * {@code result.json} {@code {id, ok, action, outcome?, code?, seq?, atMs}}, written with the directory's owner and
-     * SELinux label so the app can read it. A request older than {@link #RESCUE_TTL_MS} is answered {@code expired},
-     * not executed: a tap from minutes ago, delivered when the broker comes back, must not undo something newer.
+     * can reach the app's dir). Every request has its own files, so two at once (a tap and a long-press, or two
+     * long-presses) never overwrite or withdraw each other: {@code req-<id>.json} {@code {id, action: undo|clean,
+     * atMs}} → claimed by renaming it to {@code .req-<id>.claimed} (so the tile, which deletes its own unclaimed
+     * request when it gives up, and the broker never both act) → executed → {@code res-<id>.json} {@code {id, ok,
+     * action, outcome?, code?, seq?, atMs}}, written with the directory's owner and SELinux label so the app can read
+     * it. A pass claims every waiting request first and then runs them oldest first, so a long undo does not leave the
+     * next request unclaimed past the tile's 3 s window. A request older than {@link #RESCUE_TTL_MS} is answered
+     * {@code expired}, not executed: a tap from minutes ago, delivered when the broker comes back, must not undo
+     * something newer. Answers nobody collected and claims a crash left behind are removed after {@link #RESCUE_KEEP_MS}.
      */
     void serveTile() throws Exception {
         if (rescueDir == null) return;
-        File request = new File(rescueDir, "request.json");
-        if (!request.isFile()) return;
-        File claimed = new File(rescueDir, ".request.claimed");
-        if (!request.renameTo(claimed)) return;
-        JSONObject result = new JSONObject();
-        String id = "";
+        File[] waiting = rescueDir.listFiles((dir, name) -> name.startsWith(RESCUE_REQUEST) && name.endsWith(".json"));
+        if (waiting != null && waiting.length > 0) {
+            Arrays.sort(waiting, (x, y) -> {
+                int byTime = Long.compare(x.lastModified(), y.lastModified());
+                return byTime != 0 ? byTime : x.getName().compareTo(y.getName());
+            });
+            List<String> ids = new ArrayList<>();
+            for (File request : waiting) {
+                String name = request.getName();
+                String id = name.substring(RESCUE_REQUEST.length(), name.length() - ".json".length());
+                if (!REQUEST_ID.matcher(id).matches()) { request.delete(); continue; } // no answer file can be named for it
+                if (request.renameTo(rescueClaim(id))) ids.add(id);
+            }
+            for (String id : ids) {
+                try { serveTileRequest(id); } // one unwritable answer must not strand the requests claimed after it
+                catch (Exception failed) { System.err.println("HaiPro evolve rescue " + id + ": " + failed); }
+            }
+        }
+        trimRescue();
+    }
+
+    private File rescueClaim(String id) { return new File(rescueDir, "." + RESCUE_REQUEST + id + ".claimed"); }
+
+    private void serveTileRequest(String id) throws Exception {
+        File claimed = rescueClaim(id);
+        JSONObject result = new JSONObject().put("id", id);
         try {
             JSONObject asked = new JSONObject(new String(Files.readAllBytes(claimed.toPath()), StandardCharsets.UTF_8));
-            id = asked.optString("id", "");
             String action = asked.optString("action", "");
-            result.put("id", id).put("action", action);
+            result.put("action", action);
             long age = clock.getAsLong() - asked.optLong("atMs", 0);
-            if (!REQUEST_ID.matcher(id).matches() || !("undo".equals(action) || "clean".equals(action))) {
+            if (!id.equals(asked.optString("id", "")) || !("undo".equals(action) || "clean".equals(action))) {
                 result.put("ok", false).put("code", "EVOLVE_RESCUE_INVALID");
             } else if (age > RESCUE_TTL_MS || age < -RESCUE_TTL_MS) {
                 result.put("ok", false).put("code", "EVOLVE_RESCUE_EXPIRED");
@@ -567,12 +593,21 @@ final class EvolveActions implements LiveOsFamilies.Family {
             claimed.delete();
         }
         result.put("atMs", clock.getAsLong());
-        File out = new File(rescueDir, "result.json");
-        File tmp = new File(rescueDir, ".result.json.tmp");
+        File out = new File(rescueDir, RESCUE_RESULT + id + ".json");
+        File tmp = new File(rescueDir, "." + RESCUE_RESULT + id + ".json.tmp");
         Files.write(tmp.toPath(), result.toString().getBytes(StandardCharsets.UTF_8));
         Platform.likeDirectory(tmp, rescueDir);
         if (!tmp.renameTo(out)) { tmp.delete(); throw new java.io.IOException("EVOLVE_RESCUE_RESULT_UNWRITABLE"); }
         ledger.journal(new JSONObject().put("op", "rescue").put("request", id).put("result", result));
+    }
+
+    /** Answers the tile stopped waiting for, and claims a broker crash left behind. Never touches a waiting request. */
+    private void trimRescue() {
+        long cutoff = System.currentTimeMillis() - RESCUE_KEEP_MS; // file times are wall-clock, whatever clock the ledger uses
+        File[] old = rescueDir.listFiles((dir, name) ->
+            (name.startsWith(RESCUE_RESULT) && name.endsWith(".json")) || (name.startsWith("." + RESCUE_REQUEST) && name.endsWith(".claimed")));
+        if (old == null) return;
+        for (File file : old) if (file.lastModified() < cutoff) file.delete();
     }
 
     /** adb's protocol: {@code <ledger>/inbox/<id>.json} {@code {id, action, spec}} → {@code <ledger>/outbox/<id>.json}. */

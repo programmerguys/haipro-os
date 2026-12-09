@@ -27,7 +27,7 @@ import org.json.JSONObject
  * It exists for the case the watchdogs cannot see: a change that starts, draws and does not crash, but draws the
  * chat blank or stops taking taps. Then nobody can ask the agent to undo, so this tile goes around the whole live
  * layer: no JS, no React, no gateway. It drops a request file into this app's own `files/evolve_rescue/`; the broker
- * (root) polls that directory, runs the action on the evolve ledger and writes `result.json` back with this app's
+ * (root) polls that directory, runs the action on the evolve ledger and writes the answer back with this app's
  * owner and label ([EvolveRescue] has the protocol). The app never needs the broker's socket, which app uids cannot
  * use.
  *
@@ -131,13 +131,15 @@ class EvolveRescueCleanActivity : Activity() {
 
 /**
  * The rescue protocol, kept free of Android types so it is tested on the JVM. Mirrors the broker's
- * `EvolveActions.serveTile`:
+ * `EvolveActions.serveTile`. Every request has its own files, named by its id, so two at once (a tap and a long-press, or two long-presses)
+ * never overwrite or withdraw each other:
  *
- * 1. Withdraw any earlier request still unclaimed (deleting it is how a request is cancelled).
- * 2. Write `request.json` `{id, action, atMs}` atomically (temp file, then rename).
- * 3. The broker claims it by renaming it away. Not claimed within [CLAIM_WAIT_MS]: delete it. If the delete wins,
- *    nobody will run it ([Verdict.BrokerDown]); if it loses, the broker just claimed it, so keep waiting.
- * 4. Wait up to [RESULT_WAIT_MS] for `result.json` with this id (an undo across a shell cut takes ~15 s).
+ * 1. Write `req-<id>.json` `{id, action, atMs}` atomically (a dot-named temp file the broker ignores, then rename).
+ * 2. The broker claims it by renaming it away. Not claimed within [CLAIM_WAIT_MS]: delete it — this request's file
+ *    and no other. If the delete wins, nobody will run it ([Verdict.BrokerDown]); if it loses, the broker just
+ *    claimed it, so keep waiting.
+ * 3. Wait up to [RESULT_WAIT_MS] for `res-<id>.json` (an undo across a shell cut takes ~15 s), then delete it. An
+ *    answer nobody collects is removed by the broker after ten minutes.
  */
 internal object EvolveRescue {
   const val UNDO = "undo"
@@ -159,7 +161,10 @@ internal object EvolveRescue {
   fun request(action: String, id: String, atMs: Long): String =
     JSONObject().put("id", id).put("action", action).put("atMs", atMs).toString()
 
-  /** The result for [id], or null when `result.json` is absent, torn, or answers another request. */
+  fun requestFile(dir: File, id: String) = File(dir, "req-$id.json")
+  fun resultFile(dir: File, id: String) = File(dir, "res-$id.json")
+
+  /** The result for [id], or null when the answer is absent, torn, or names another request. */
   fun parseResult(text: String?, id: String): Verdict.Done? {
     if (text.isNullOrBlank()) return null
     return try {
@@ -179,14 +184,14 @@ internal object EvolveRescue {
     sleep: (Long) -> Unit = { Thread.sleep(it) },
     claimWaitMs: Long = CLAIM_WAIT_MS,
     resultWaitMs: Long = RESULT_WAIT_MS,
+    newId: () -> String = { UUID.randomUUID().toString() },
   ): Verdict {
     require(action == UNDO || action == CLEAN) { "EVOLVE_RESCUE_INVALID" }
     if (!dir.isDirectory && !dir.mkdirs() && !dir.isDirectory) return Verdict.Failed("EVOLVE_RESCUE_DIR")
-    val request = File(dir, "request.json")
-    val result = File(dir, "result.json")
-    request.delete() // an older request nobody claimed: withdraw it
-    val id = UUID.randomUUID().toString()
-    val tmp = File(dir, ".request.json.tmp")
+    val id = newId()
+    val request = requestFile(dir, id)
+    val result = resultFile(dir, id)
+    val tmp = File(dir, ".req-$id.json.tmp")
     tmp.writeText(request(action, id, now()))
     if (!tmp.renameTo(request)) {
       tmp.delete()
