@@ -110,7 +110,7 @@ test('explicit fast-track requests throw loudly at startup when native dependenc
   );
 });
 
-test('app.config.js wraps app.json and enables noxcturnalTransformWorker only in dev', () => {
+test('app.config.js wraps app.json and omits noxcturnalTransformWorker outside dev noxcturnal mode', () => {
   const prevNodeEnv = process.env.NODE_ENV;
   const prevCi = process.env.CI;
   const prevNox = process.env.HAIPRO_NOXCTURNAL;
@@ -127,7 +127,14 @@ test('app.config.js wraps app.json and enables noxcturnalTransformWorker only in
 
     process.env.NODE_ENV = 'production';
     const prodConfig = appConfigFn({config: staticAppJson.expo});
-    assert.equal(prodConfig.experiments.noxcturnalTransformWorker, false);
+    assert.equal('noxcturnalTransformWorker' in prodConfig.experiments, false);
+    assert.deepEqual(prodConfig.experiments, staticAppJson.expo.experiments);
+
+    delete process.env.NODE_ENV;
+    process.env.CI = '1';
+    const ciConfig = appConfigFn({config: staticAppJson.expo});
+    assert.equal('noxcturnalTransformWorker' in ciConfig.experiments, false);
+    assert.deepEqual(ciConfig.experiments, staticAppJson.expo.experiments);
   } finally {
     if (prevNodeEnv === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = prevNodeEnv;
     if (prevCi === undefined) delete process.env.CI; else process.env.CI = prevCi;

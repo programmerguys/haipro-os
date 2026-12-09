@@ -4,14 +4,15 @@ import FeedCardRoot from './src/feed/FeedCardRoot';
 import PanelRoot from './src/panels/PanelRoot';
 import MinusOneFeedRoot from './src/minusone/MinusOneFeedRoot';
 import {feedGenerationTask} from './src/feed/feedGenerationTask';
-import {installHmrProbe} from './src/native/hmrProbe';
-import {installImmediateReactRefresh} from './src/native/hmrFastRefresh';
 import {installHotCut} from './src/native/hotCutInstall';
 
 // Dev-only Fast Refresh latency probe (M1.2) + immediate update-done refresh flush (Fable 5.2 PR-4).
+// Required inside `if (__DEV__)` so production bundles drop both modules completely.
 if (__DEV__) {
-  installHmrProbe();
-  installImmediateReactRefresh();
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  (require('./src/native/hmrProbe') as typeof import('./src/native/hmrProbe')).installHmrProbe();
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  (require('./src/native/hmrFastRefresh') as typeof import('./src/native/hmrFastRefresh')).installImmediateReactRefresh();
 }
 // L2 hot cut (M1.3): animation barrier participant + Animated tracking; a no-op unless hot bundles are on.
 installHotCut();

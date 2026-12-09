@@ -6,15 +6,17 @@ const {resolveTransformMode} = require('./scripts/metro-transform-mode.cjs');
  * version/versionCode/plugins and ROM build checksums).
  *
  * Enables Expo 58's native Oxc transform worker (`experiments.noxcturnalTransformWorker`)
- * strictly for dev builds; production exports/prebuilds always stay on 100% stock Babel.
+ * strictly for dev builds; in production/CI/babel/swc modes the key is omitted completely
+ * so `experiments` matches `app.json` and passes `expo-doctor` schema validation.
  */
 module.exports = ({config}) => {
   const {mode} = resolveTransformMode({appRoot: __dirname});
+  if (mode !== 'noxcturnal') return config;
   return {
     ...config,
     experiments: {
       ...(config.experiments ?? {}),
-      noxcturnalTransformWorker: mode === 'noxcturnal',
+      noxcturnalTransformWorker: true,
     },
   };
 };
