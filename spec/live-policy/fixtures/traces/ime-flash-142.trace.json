@@ -1,0 +1,25 @@
+{
+  "schema": "haipro.policy-trace/1",
+  "port": "home.minusone.ime-focus",
+  "note": "#142 on Pixel 9, under the pre-#143 logic (fixtures/home.minusone.ime-focus.pre143.json): page visible, the embedded field asks for the keyboard, focus is granted, and 27 ms later Home's window reports the focus loss that the grant itself causes. The old rule 5 reads it as Home leaving and takes focus back in that same dispatch: the keyboard flashes and closes. Timings follow the device log of #142 (handoff 20-35 ms after the grant); recorded fields are what the old table did.",
+  "start": { "state": "IDLE", "flags": { "windowFocused": true, "shellVisible": false } },
+  "records": [
+    { "tNanos": 845123000000, "event": "hostAttached", "arg": 1,
+      "before": "IDLE", "after": "IDLE", "rule": 8, "ops": [], "flags": { "windowFocused": true, "shellVisible": false } },
+    { "tNanos": 845128000000, "event": "hostActive", "arg": 1,
+      "before": "IDLE", "after": "IDLE", "rule": -1, "ops": [], "flags": { "windowFocused": true, "shellVisible": false } },
+    { "tNanos": 845535000000, "event": "shellVisible", "arg": 1,
+      "before": "IDLE", "after": "IDLE", "rule": 12, "ops": [], "flags": { "windowFocused": true, "shellVisible": true } },
+    { "tNanos": 846926000000, "event": "remoteImeRequest", "arg": 1,
+      "before": "IDLE", "after": "REQUESTED", "rule": 1, "ops": ["grantEmbeddedFocus"], "flags": { "windowFocused": true, "shellVisible": true } },
+    { "tNanos": 846953000000, "event": "hostWindowFocus", "arg": 0,
+      "before": "REQUESTED", "after": "IDLE", "rule": 5, "ops": ["revokeEmbeddedFocus", "hideIme", "reportImeShown:0"],
+      "flags": { "windowFocused": false, "shellVisible": true } },
+    { "tNanos": 846994000000, "event": "imeInsets", "arg": 1,
+      "before": "IDLE", "after": "IDLE", "rule": -1, "ops": [], "flags": { "windowFocused": false, "shellVisible": true } },
+    { "tNanos": 847155000000, "event": "imeInsets", "arg": 0,
+      "before": "IDLE", "after": "IDLE", "rule": -1, "ops": [], "flags": { "windowFocused": false, "shellVisible": true } },
+    { "tNanos": 847163000000, "event": "hostWindowFocus", "arg": 1,
+      "before": "IDLE", "after": "IDLE", "rule": 6, "ops": [], "flags": { "windowFocused": true, "shellVisible": true } }
+  ]
+}

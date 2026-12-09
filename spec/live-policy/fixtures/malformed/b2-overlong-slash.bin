@@ -1,0 +1,227 @@
+{
+ "schema": "haipro.policy/1",
+ "id": "home.minusone.ime-focus",
+ "kind": "fsm",
+ "port": {
+  "id": "home.minusone.ime-focus",
+  "abi": 1
+ },
+ "meta": {
+  "title": "��负一屏软键盘焦点",
+  "basis": "ImeFocusProxy.kt @ a1b4bdd1 (#143)"
+ },
+ "fsm": {
+  "states": [
+   "IDLE",
+   "REQUESTED",
+   "SHOWN"
+  ],
+  "initial": "IDLE",
+  "flags": {
+   "windowFocused": true,
+   "shellVisible": false,
+   "hostActive": true,
+   "handedOff": false
+  },
+  "resetOps": [
+   "revokeEmbeddedFocus",
+   "hideIme"
+  ],
+  "rules": [
+   {
+    "on": "remoteImeRequest",
+    "if": {
+     "arg": 0,
+     "stateNot": "IDLE"
+    },
+    "set": {
+     "handedOff": false
+    },
+    "goto": "IDLE",
+    "do": [
+     "revokeEmbeddedFocus",
+     "hideIme",
+     "reportImeShown:0"
+    ]
+   },
+   {
+    "on": "remoteImeRequest",
+    "if": {
+     "arg": 1,
+     "state": "IDLE",
+     "flags": {
+      "windowFocused": true,
+      "shellVisible": true,
+      "hostActive": true
+     }
+    },
+    "goto": "REQUESTED",
+    "do": [
+     "grantEmbeddedFocus"
+    ]
+   },
+   {
+    "on": "remoteImeRequest",
+    "if": {
+     "arg": 1,
+     "state": "IDLE"
+    },
+    "do": [
+     "reportImeShown:0"
+    ]
+   },
+   {
+    "on": "imeInsets",
+    "if": {
+     "arg": 1,
+     "state": "REQUESTED"
+    },
+    "goto": "SHOWN",
+    "do": [
+     "reportImeShown:1"
+    ]
+   },
+   {
+    "on": "imeInsets",
+    "if": {
+     "arg": 0,
+     "state": "SHOWN"
+    },
+    "set": {
+     "handedOff": false
+    },
+    "goto": "IDLE",
+    "do": [
+     "revokeEmbeddedFocus",
+     "reportImeShown:0"
+    ]
+   },
+   {
+    "on": "hostWindowFocus",
+    "if": {
+     "arg": 0,
+     "stateNot": "IDLE"
+    },
+    "set": {
+     "handedOff": true
+    }
+   },
+   {
+    "on": "hostWindowFocus",
+    "if": {
+     "arg": 1,
+     "stateNot": "IDLE",
+     "flags": {
+      "handedOff": true
+     }
+    },
+    "set": {
+     "handedOff": false
+    },
+    "goto": "IDLE",
+    "do": [
+     "revokeEmbeddedFocus",
+     "hideIme",
+     "reportImeShown:0"
+    ]
+   },
+   {
+    "on": "hostWindowFocus",
+    "if": {
+     "state": "IDLE"
+    },
+    "set": {
+     "windowFocused": "$arg"
+    }
+   },
+   {
+    "on": "hostAttached",
+    "set": {
+     "windowFocused": "$arg"
+    }
+   },
+   {
+    "on": "hostDetached",
+    "if": {
+     "stateNot": "IDLE"
+    },
+    "set": {
+     "handedOff": false,
+     "windowFocused": false
+    },
+    "goto": "IDLE",
+    "do": [
+     "revokeEmbeddedFocus",
+     "hideIme",
+     "reportImeShown:0"
+    ]
+   },
+   {
+    "on": "hostDetached",
+    "set": {
+     "windowFocused": false
+    }
+   },
+   {
+    "on": "hostActive",
+    "if": {
+     "arg": 0,
+     "stateNot": "IDLE"
+    },
+    "set": {
+     "hostActive": false,
+     "handedOff": false
+    },
+    "goto": "IDLE",
+    "do": [
+     "revokeEmbeddedFocus",
+     "hideIme",
+     "reportImeShown:0"
+    ]
+   },
+   {
+    "on": "hostActive",
+    "set": {
+     "hostActive": "$arg"
+    }
+   },
+   {
+    "on": "shellVisible",
+    "if": {
+     "arg": 0,
+     "stateNot": "IDLE"
+    },
+    "set": {
+     "shellVisible": false,
+     "handedOff": false
+    },
+    "goto": "IDLE",
+    "do": [
+     "revokeEmbeddedFocus",
+     "hideIme",
+     "reportImeShown:0"
+    ]
+   },
+   {
+    "on": "shellVisible",
+    "set": {
+     "shellVisible": "$arg"
+    }
+   },
+   {
+    "on": "surfaceLost",
+    "if": {
+     "stateNot": "IDLE"
+    },
+    "set": {
+     "handedOff": false
+    },
+    "goto": "IDLE",
+    "do": [
+     "revokeEmbeddedFocus",
+     "hideIme"
+    ]
+   }
+  ]
+ }
+}
