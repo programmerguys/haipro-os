@@ -340,6 +340,30 @@ versions. A new upstream recommendation can make an unchanged lockfile fail.
 Use the installed CLI's `install --fix` to align the dependencies and commit both
 `package.json` and `package-lock.json`; keep the compatibility check enabled.
 
+### Dev HMR fast path
+
+`metro.config.js` applies the M1.2 dev-loop changes from
+`docs/HOT_RELOAD_EXECUTION_CONTRACT.md` (§3, §4.4). Metro's graph, HMR protocol and
+transform worker are unchanged; production bundles always use Expo's Babel transformer.
+
+- `scripts/metro-fast-transformer.cjs` is the `babelTransformerPath`. First-party dev
+  sources under `src/` and `app/` go through `@swc/core` (TypeScript, JSX, React Refresh,
+  block scoping); `node_modules`, Flow, `'worklet'`, Reanimated or Gesture APIs,
+  `process.env`, decorators and other Babel-only features, and any Rust-track error go
+  through Expo's Babel transformer. `HAIPRO_FAST_TRANSFORM=0` turns the Rust track off;
+  `HAIPRO_FAST_TRANSFORM_STATS=0` silences the per-burst hit-rate line;
+  `HAIPRO_FAST_TRANSFORM_DEBUG=1` logs each fallback.
+- `scripts/metro-hmr-debounce.cjs` replaces Metro's fixed 50 ms HMR batch with
+  `HAIPRO_HMR_DEBOUNCE_MS` (default 8, `50` restores Metro's value). It only patches
+  Metro 0.87 copies whose `HmrServer` still has that exact call.
+- `src/native/hmrProbe.ts` (dev builds only) logs `[haipro-hmr-probe]` lines with
+  receive → commit → next-frame times for each Fast Refresh.
+- Debug APKs hold a low-latency Wi-Fi lock while in the foreground
+  (`DevWifiLowLatencyController`); release APKs never do.
+- Benchmarks: `node scripts/bench-metro-fast-transformer.cjs` (single-file transform,
+  Babel vs Rust) and `node scripts/bench-hmr-server.cjs --port <metro port>` (write →
+  HMR update against a running `expo start`).
+
 ### Dependency policy
 
 - **Locked sources.** Before installation, CI runs `node scripts/check-dependency-lock.cjs`.
