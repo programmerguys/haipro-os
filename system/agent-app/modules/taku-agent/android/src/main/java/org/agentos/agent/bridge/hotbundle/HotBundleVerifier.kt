@@ -57,6 +57,11 @@ data class LayerPatch(
  *   runtime, `vendor.hbc` (node_modules, immutable between most releases) then `app.hbc`, each with its
  *   own SHA-256/size, plus optional per-layer [LayerPatch]es. [sha256]/[size] are then the content id
  *   (SHA-256 over `name:sha256:size` lines) and the total size, so slot records keep one identity.
+ * - `haipro.hot-bundle/3` (W2 overlay): layout `split-hbc-overlay`, three layers in load order
+ *   `vendor.hbc` → `overlay.hbc` → `app.hbc`. Vendor and app are the [baseBuildId] build's layers byte for
+ *   byte (only `reuse` patches, all naming [baseBuildId]); the overlay holds the changed first-party module
+ *   definitions and always travels whole. Metro's production `define` keeps the first definition of an id,
+ *   so loading the overlay before the app layer replaces exactly those modules.
  */
 data class HotBundleManifest(
   val buildId: String,
@@ -72,20 +77,31 @@ data class HotBundleManifest(
   val layout: String = LAYOUT_SINGLE,
   val files: List<LayerFile> = listOf(LayerFile(bundleFile, sha256, size)),
   val patches: List<LayerPatch> = emptyList(),
+  /** v3 only: the full split build whose vendor/app layers this overlay build reuses. */
+  val baseBuildId: String? = null,
 ) {
-  val split: Boolean get() = layout == LAYOUT_SPLIT
+  /** Loaded layer by layer through [HotBundleSplitLoader] (v2 split and v3 overlay builds). */
+  val split: Boolean get() = layout == LAYOUT_SPLIT || layout == LAYOUT_OVERLAY
+  val overlay: Boolean get() = layout == LAYOUT_OVERLAY
+  /** The full split build this build's vendor/app layers belong to: itself (v2) or its base (v3). */
+  val lineage: String get() = baseBuildId ?: buildId
 
   companion object {
     const val ENVELOPE_SCHEMA = "haipro.hot-bundle-signed/1"
     const val PAYLOAD_SCHEMA = "haipro.hot-bundle/1"
     const val PAYLOAD_SCHEMA_V2 = "haipro.hot-bundle/2"
+    const val PAYLOAD_SCHEMA_V3 = "haipro.hot-bundle/3"
     const val BUNDLE_FILE = "index.android.bundle"
     const val LAYOUT_SINGLE = "single"
     const val LAYOUT_SPLIT = "split-hbc"
+    const val LAYOUT_OVERLAY = "split-hbc-overlay"
     const val VENDOR_FILE = "vendor.hbc"
+    const val OVERLAY_FILE = "overlay.hbc"
     const val APP_FILE = "app.hbc"
     /** Load order of a split slot: the vendor layer creates the module registry the app layer fills. */
     val SPLIT_FILES = listOf(VENDOR_FILE, APP_FILE)
+    /** Load order of an overlay slot: the overlay's definitions must land before the app layer's. */
+    val OVERLAY_FILES = listOf(VENDOR_FILE, OVERLAY_FILE, APP_FILE)
     const val PATCH_SUFFIX = ".hpd1"
     val CODECS = setOf("hpd1", "reuse")
     const val MAX_BUNDLE_BYTES = 64L * 1024 * 1024
@@ -119,7 +135,7 @@ data class HotBundleManifest(
     internal fun fromPayload(payload: String, keyId: String): HotBundleManifest {
       val json = try { JSONObject(payload) } catch (e: Exception) { throw HotBundleRejected("MALFORMED", "payload is not JSON") }
       val schema = json.optString("schema")
-      if (schema != PAYLOAD_SCHEMA && schema != PAYLOAD_SCHEMA_V2) throw HotBundleRejected("MALFORMED", "payload schema")
+      if (schema != PAYLOAD_SCHEMA && schema != PAYLOAD_SCHEMA_V2 && schema != PAYLOAD_SCHEMA_V3) throw HotBundleRejected("MALFORMED", "payload schema")
       val buildId = json.optString("buildId")
       if (!BUILD_ID.matches(buildId)) throw HotBundleRejected("MALFORMED", "buildId")
       val rollbackIndex = strictLong(json, "rollbackIndex", 0, Long.MAX_VALUE) ?: throw HotBundleRejected("MALFORMED", "rollbackIndex")
@@ -129,7 +145,8 @@ data class HotBundleManifest(
       val drill = if (json.has("drill") && !json.isNull("drill")) json.optString("drill") else null
       if (drill != null && drill !in DRILLS) throw HotBundleRejected("MALFORMED", "drill")
       val createdAt = json.optLong("createdAt", 0)
-      if (schema == PAYLOAD_SCHEMA_V2) return fromSplitPayload(json, buildId, rollbackIndex, minAbi, createdAt, drill, keyId)
+      if (schema == PAYLOAD_SCHEMA_V2) return fromSplitPayload(json, buildId, rollbackIndex, minAbi, createdAt, drill, keyId, overlay = false)
+      if (schema == PAYLOAD_SCHEMA_V3) return fromSplitPayload(json, buildId, rollbackIndex, minAbi, createdAt, drill, keyId, overlay = true)
       val bundle = json.optJSONObject("bundle") ?: throw HotBundleRejected("MALFORMED", "bundle")
       val file = bundle.optString("file")
       if (file != BUNDLE_FILE) throw HotBundleRejected("MALFORMED", "bundle.file must be $BUNDLE_FILE")
@@ -141,15 +158,23 @@ data class HotBundleManifest(
     }
 
     private fun fromSplitPayload(
-      json: JSONObject, buildId: String, rollbackIndex: Long, minAbi: Int, createdAt: Long, drill: String?, keyId: String,
+      json: JSONObject, buildId: String, rollbackIndex: Long, minAbi: Int, createdAt: Long, drill: String?, keyId: String, overlay: Boolean,
     ): HotBundleManifest {
-      if (json.optString("layout") != LAYOUT_SPLIT) throw HotBundleRejected("MALFORMED", "layout")
+      val layout = if (overlay) LAYOUT_OVERLAY else LAYOUT_SPLIT
+      val order = if (overlay) OVERLAY_FILES else SPLIT_FILES
+      if (json.optString("layout") != layout) throw HotBundleRejected("MALFORMED", "layout")
+      val baseBuildId = if (overlay) {
+        val base = json.optString("baseBuildId")
+        if (!BUILD_ID.matches(base)) throw HotBundleRejected("MALFORMED", "baseBuildId")
+        if (base == buildId) throw HotBundleRejected("MALFORMED", "an overlay build cannot be its own base")
+        base
+      } else null
       val layers = json.optJSONArray("layers") ?: throw HotBundleRejected("MALFORMED", "layers")
-      if (layers.length() != SPLIT_FILES.size) throw HotBundleRejected("MALFORMED", "layers must be ${SPLIT_FILES.joinToString()}")
+      if (layers.length() != order.size) throw HotBundleRejected("MALFORMED", "layers must be ${order.joinToString()}")
       val files = (0 until layers.length()).map { i ->
         val layer = layers.optJSONObject(i) ?: throw HotBundleRejected("MALFORMED", "layers[$i]")
         val name = layer.optString("file")
-        if (name != SPLIT_FILES[i]) throw HotBundleRejected("MALFORMED", "layers[$i].file must be ${SPLIT_FILES[i]}")
+        if (name != order[i]) throw HotBundleRejected("MALFORMED", "layers[$i].file must be ${order[i]}")
         val sha = layer.optString("sha256")
         if (!SHA256.matches(sha)) throw HotBundleRejected("MALFORMED", "layers[$i].sha256")
         val size = strictLong(layer, "size", 1, MAX_BUNDLE_BYTES) ?: -1
@@ -167,6 +192,9 @@ data class HotBundleManifest(
         if (codec !in CODECS) throw HotBundleRejected("MALFORMED", "patches[$i].codec")
         val baseBuild = p.optString("baseBuildId")
         if (!BUILD_ID.matches(baseBuild)) throw HotBundleRejected("MALFORMED", "patches[$i].baseBuildId")
+        // v3: vendor and app are the base's files as they are; the overlay always ships whole.
+        if (overlay && codec != "reuse") throw HotBundleRejected("MALFORMED", "patches[$i]: overlay builds only reuse base layers")
+        if (overlay && baseBuild != baseBuildId) throw HotBundleRejected("MALFORMED", "patches[$i].baseBuildId is not the build's baseBuildId")
         val baseSha = p.optString("baseSha256")
         if (!SHA256.matches(baseSha)) throw HotBundleRejected("MALFORMED", "patches[$i].baseSha256")
         if (codec == "reuse") {
@@ -185,7 +213,7 @@ data class HotBundleManifest(
       if (patches.map { it.file }.toSet().size != patches.size) throw HotBundleRejected("MALFORMED", "duplicate patch")
       return HotBundleManifest(
         buildId, rollbackIndex, minAbi, APP_FILE, contentId(files), total, createdAt, drill, keyId,
-        layout = LAYOUT_SPLIT, files = files, patches = patches,
+        layout = layout, files = files, patches = patches, baseBuildId = baseBuildId,
       )
     }
   }

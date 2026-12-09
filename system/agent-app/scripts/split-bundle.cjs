@@ -18,8 +18,18 @@
  * app id. Collisions inside a segment are resolved by deterministic re-hashing and reported; the
  * build manifest records every id so the publisher can prove the two layers agree.
  * Without HAIPRO_SPLIT_LAYER nothing here is installed and the APK bundle is built exactly as before.
+ *
+ * Overlay (LSM memtable, W2 PR-1): every manifest row also carries a content hash of the module as Metro
+ * serialises it (transformed code + dependency ids), and each manifest the digest of the whole vendor side
+ * of the graph. With HAIPRO_SPLIT_OVERLAY_BASE (the base build's app.modules.json) the app run additionally
+ * serialises *only* the app modules whose hash differs from the base (or that are new) into
+ * HAIPRO_SPLIT_OVERLAY_OUT: `__d` calls and nothing else. Loaded between vendor and the base's app layer,
+ * those definitions win because Metro's production `define` ignores a second definition of an id
+ * (metro-runtime require.js: `if (modules.has(moduleId)) return`), and the base app layer still runs the
+ * entry. overlayCheck proves the result links exactly like a full rebuild would.
  */
 const {Buffer} = require('buffer');
+const crypto = require('crypto');
 const path = require('path');
 
 const LAYERS = ['vendor', 'app'];
@@ -98,6 +108,31 @@ function createStableModuleIdFactory(projectRoot, {onCollision} = {}) {
   };
 }
 
+/** Content hash of one module as the serializer will emit it: its transformed output + resolved dep ids. */
+function moduleHash(module, deps) {
+  const hash = crypto.createHash('sha256');
+  for (const out of module.output || []) {
+    hash.update(String(out.type || ''));
+    hash.update('\0');
+    hash.update(String((out.data && out.data.code) || ''));
+    hash.update('\0');
+  }
+  hash.update(JSON.stringify(deps || []));
+  return hash.digest('hex').slice(0, 32);
+}
+
+/**
+ * Digest of the vendor side of a graph (prelude, polyfills, every vendor module: key, id, hash). Equal
+ * digests mean the vendor layer serialises to the same bytes, so an overlay build never has to export it.
+ */
+function vendorDigest(rows) {
+  const hash = crypto.createHash('sha256');
+  for (const row of [...rows].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))) {
+    hash.update(`${row.key}\0${row.id === null || row.id === undefined ? '' : row.id}\0${row.hash}\n`);
+  }
+  return hash.digest('hex');
+}
+
 function isVirtualScript(module) {
   const type = module.output && module.output[0] && module.output[0].type;
   return typeof type === 'string' && type.startsWith('js/script');
@@ -120,9 +155,10 @@ function layerOfModule(module) {
  * Wraps the configured serializer (Expo's) so it emits only [layer]'s modules. The vendor layer keeps
  * the prelude/polyfills and runs nothing; the app layer drops them and keeps the `__r` calls.
  */
-function wrapSerializer(serializer, layer, {onModules} = {}) {
+function wrapSerializer(serializer, layer, {onModules, overlay, keyOf = (p) => p} = {}) {
   if (!LAYERS.includes(layer)) throw new Error(`HAIPRO_SPLIT_LAYER must be vendor or app, got ${layer}`);
   if (typeof serializer !== 'function') throw new Error('split-bundle: no serializer to wrap');
+  if (overlay && layer !== 'app') throw new Error('split-bundle: an overlay is built from the app layer only');
   return async (entryPoint, preModules, graph, options) => {
     const baseFilter = options.processModuleFilter || (() => true);
     const keep = (module) => baseFilter(module) && layerOfModule(module) === layer;
@@ -132,26 +168,62 @@ function wrapSerializer(serializer, layer, {onModules} = {}) {
       runModule: layer === 'app' ? options.runModule : false,
       runBeforeMainModule: layer === 'app' ? options.runBeforeMainModule : [],
     };
-    if (onModules) {
-      const modules = [...preModules, ...graph.dependencies.values()];
-      onModules(modules.filter(keep).map((m) => ({
-        path: m.path,
-        layer: layerOfModule(m),
-        id: isVirtualScript(m) ? null : options.createModuleId(m.path),
-        deps: isVirtualScript(m) ? [] : [...(m.dependencies ? m.dependencies.values() : [])]
-          .filter((d) => typeof d.absolutePath === 'string' && graph.dependencies.has(d.absolutePath))
-          .map((d) => options.createModuleId(d.absolutePath)),
-      })), {
-        run: layer === 'app' && options.runModule
-          ? [...options.runBeforeMainModule.filter((p) => graph.dependencies.has(p)), entryPoint].map((p) => options.createModuleId(p))
-          : [],
+    const describe = (m) => {
+      const virtual = isVirtualScript(m);
+      const deps = virtual ? [] : [...(m.dependencies ? m.dependencies.values() : [])]
+        .filter((d) => typeof d.absolutePath === 'string' && graph.dependencies.has(d.absolutePath))
+        .map((d) => options.createModuleId(d.absolutePath));
+      return {module: m, path: m.path, layer: layerOfModule(m), id: virtual ? null : options.createModuleId(m.path), deps, hash: moduleHash(m, deps)};
+    };
+    const all = [...preModules, ...graph.dependencies.values()].filter(baseFilter).map(describe);
+    const own = all.filter((m) => m.layer === layer);
+    const run = layer === 'app' && options.runModule
+      ? [...options.runBeforeMainModule.filter((p) => graph.dependencies.has(p)), entryPoint].map((p) => options.createModuleId(p))
+      : [];
+    const digest = vendorDigest(all.filter((m) => m.layer === 'vendor').map((m) => ({key: keyOf(m.path), id: m.id, hash: m.hash})));
+    let overlayKeys = null;
+    if (overlay) {
+      // Only modules whose content (or dependency ids) differ from the base, or that the base lacks.
+      const changed = new Set(own.filter((m) => m.id !== null && overlay.isChanged(m.path, m.hash)).map((m) => m.module));
+      overlayKeys = [...changed].map((m) => m.path);
+      const result = await serializer(entryPoint, [], graph, {
+        ...options,
+        processModuleFilter: (m) => baseFilter(m) && changed.has(m),
+        runModule: false,
+        runBeforeMainModule: [],
       });
+      overlay.write(serializedCode(result), {count: changed.size});
+    }
+    if (onModules) {
+      onModules(own.map(({path: p, layer: l, id, deps, hash}) => ({path: p, layer: l, id, deps, hash})), {run, vendorDigest: digest, overlay: overlayKeys});
     }
     return serializer(entryPoint, layer === 'app' ? [] : preModules, graph, layered);
   };
 }
 
-/** metro.config.js hook: a no-op unless HAIPRO_SPLIT_LAYER is set. */
+/**
+ * The bundle text out of a serializer result: a code string, `{code}`, or Expo's static-output artifact
+ * list (`{artifacts: [{type: 'js', source}]}`, possibly as a JSON string), which is what `expo export:embed`
+ * hands its serializer for Hermes builds.
+ */
+function serializedCode(result) {
+  let value = result;
+  if (typeof value === 'string' && value.startsWith('{"artifacts"')) {
+    try { value = JSON.parse(value); } catch { return result; }
+  }
+  if (typeof value === 'string') return value;
+  if (value && typeof value.code === 'string') return value.code;
+  if (value && Array.isArray(value.artifacts)) {
+    const js = value.artifacts.filter((a) => a && a.type === 'js' && typeof a.source === 'string');
+    if (js.length === 1) return js[0].source;
+  }
+  throw new Error('split-bundle: the serializer returned neither code, {code} nor one js artifact');
+}
+
+/**
+ * metro.config.js hook: a no-op unless HAIPRO_SPLIT_LAYER is set. HAIPRO_SPLIT_OVERLAY_BASE (the base
+ * build's app.modules.json) + HAIPRO_SPLIT_OVERLAY_OUT turn the app run into an overlay run as well.
+ */
 function applySplitBundle(config, {projectRoot, env = process.env} = {}) {
   const layer = env.HAIPRO_SPLIT_LAYER;
   if (!layer) return config;
@@ -160,11 +232,24 @@ function applySplitBundle(config, {projectRoot, env = process.env} = {}) {
   config.serializer = config.serializer || {};
   config.serializer.createModuleIdFactory = createStableModuleIdFactory(root, {onCollision: (c) => collisions.push(c)});
   const manifestPath = env.HAIPRO_SPLIT_MODULES_OUT;
+  const fs = require('fs');
+  let overlay;
+  if (env.HAIPRO_SPLIT_OVERLAY_BASE && env.HAIPRO_SPLIT_OVERLAY_OUT) {
+    const base = JSON.parse(fs.readFileSync(env.HAIPRO_SPLIT_OVERLAY_BASE, 'utf8'));
+    const baseHashes = new Map(base.modules.map((m) => [m.key, m.hash]));
+    overlay = {
+      isChanged: (modulePath, hash) => baseHashes.get(moduleKey(modulePath, root)) !== hash,
+      write: (code) => fs.writeFileSync(env.HAIPRO_SPLIT_OVERLAY_OUT, code),
+    };
+  }
   config.serializer.customSerializer = wrapSerializer(config.serializer.customSerializer, layer, {
-    onModules: manifestPath ? (modules, {run}) => {
-      const fs = require('fs');
-      const rows = modules.map((m) => ({key: moduleKey(m.path, root), id: m.id, layer: m.layer, deps: m.deps}));
-      fs.writeFileSync(manifestPath, JSON.stringify({layer, collisions, run, modules: rows}) + '\n');
+    overlay,
+    keyOf: (p) => moduleKey(p, root),
+    onModules: manifestPath ? (modules, {run, vendorDigest: digest, overlay: overlayPaths}) => {
+      const rows = modules.map((m) => ({key: moduleKey(m.path, root), id: m.id, layer: m.layer, deps: m.deps, hash: m.hash}));
+      const doc = {layer, collisions, run, vendorDigest: digest, modules: rows};
+      if (overlayPaths) doc.overlay = overlayPaths.map((p) => moduleKey(p, root));
+      fs.writeFileSync(manifestPath, JSON.stringify(doc) + '\n');
     } : undefined,
   });
   return config;
@@ -215,8 +300,77 @@ function linkCheck(vendor, app) {
   };
 }
 
+/**
+ * Proves an overlay build links into the base exactly like a full rebuild would (`overlay ∪ app`):
+ *
+ * - the vendor side of the graph is unchanged (same digest), so the base vendor.hbc is this build's vendor;
+ * - the run statements are unchanged, so the base app layer runs the right entry;
+ * - every module this build did *not* put in the overlay exists in the base app layer under the same key,
+ *   id and content hash (an id that moved — a new module re-hashing an old one, say — means the base
+ *   bytecode would wire stale ids: refuse);
+ * - every overlay module keeps its base id, or, when new, takes an id no base module owns;
+ * - the merged view (base vendor + base app with the overlay rows in front) passes linkCheck.
+ *
+ * `base` = {vendor, app} manifests of the base build; `current` = this build's app manifest (with
+ * `overlay`, the overlay's module keys). Returns {ok, reason, errors, stats}; `reason` is the first
+ * failing rule (the build falls back to a full rebuild on any).
+ */
+function overlayCheck(base, current) {
+  const errors = [];
+  let reason = null;
+  const fail = (code, message) => { if (!reason) reason = code; errors.push(message); };
+  for (const [name, manifest] of [['base vendor', base.vendor], ['base app', base.app], ['current app', current]]) {
+    if (!manifest || !Array.isArray(manifest.modules)) return {ok: false, reason: 'manifest-missing', errors: [`${name} manifest missing`], stats: {}};
+    if (manifest.modules.some((m) => m.id !== null && m.id !== undefined && typeof m.hash !== 'string') || typeof manifest.vendorDigest !== 'string') {
+      return {ok: false, reason: 'base-without-hashes', errors: [`${name} manifest has no content hashes (built before overlays)`], stats: {}};
+    }
+  }
+  if (!Array.isArray(current.overlay)) return {ok: false, reason: 'not-an-overlay-run', errors: ['current manifest lists no overlay'], stats: {}};
+  if (current.vendorDigest !== base.vendor.vendorDigest || current.vendorDigest !== base.app.vendorDigest) {
+    fail('vendor-changed', 'the vendor side of the graph changed (new dependency, upgraded package or moved file)');
+  }
+  if (JSON.stringify(current.run || []) !== JSON.stringify(base.app.run || [])) fail('run-changed', 'the run statements changed');
+  const real = (m) => m.id !== null && m.id !== undefined;
+  const baseApp = new Map(base.app.modules.filter(real).map((m) => [m.key, m]));
+  const baseOwner = new Map();
+  for (const m of [...base.vendor.modules, ...base.app.modules].filter(real)) baseOwner.set(m.id, m.key);
+  const inOverlay = new Set(current.overlay);
+  const overlayRows = [];
+  for (const m of current.modules.filter(real)) {
+    const was = baseApp.get(m.key);
+    if (inOverlay.has(m.key)) {
+      overlayRows.push(m);
+      if (was && was.id !== m.id) fail('id-drift', `${m.key} moved from id ${was.id} to ${m.id}`);
+      if (!was && baseOwner.has(m.id)) fail('id-collision', `new module ${m.key} takes id ${m.id} of ${baseOwner.get(m.id)}`);
+      continue;
+    }
+    if (!was) fail('missing-from-overlay', `${m.key} is not in the base and not in the overlay`);
+    else if (was.id !== m.id) fail('id-drift', `${m.key} moved from id ${was.id} to ${m.id}`);
+    else if (was.hash !== m.hash) fail('stale-module', `${m.key} changed but is not in the overlay`);
+  }
+  for (const key of inOverlay) if (!current.modules.some((m) => m.key === key)) fail('overlay-unknown', `overlay module ${key} is not in the graph`);
+  // The merged runtime view: overlay definitions win (first define), the rest is the base app layer.
+  const merged = {
+    run: base.app.run || [],
+    modules: [...overlayRows, ...base.app.modules.filter((m) => real(m) && !inOverlay.has(m.key))],
+  };
+  const link = linkCheck(base.vendor, merged);
+  for (const e of link.errors) fail('link', e);
+  return {
+    ok: errors.length === 0,
+    reason,
+    errors,
+    stats: {overlayModules: overlayRows.length, newModules: overlayRows.filter((m) => !baseApp.has(m.key)).length,
+      appModules: current.modules.filter(real).length, ...link.stats},
+  };
+}
+
 module.exports = {
   linkCheck,
+  moduleHash,
+  overlayCheck,
+  serializedCode,
+  vendorDigest,
   LAYERS,
   LAYER_BASE,
   SEGMENT_MASK,

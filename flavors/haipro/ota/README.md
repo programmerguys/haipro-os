@@ -15,7 +15,7 @@
 | [`ota-serve.py`](ota-serve.py) | 只读 HTTP 分发：只提供 `GET /manifest.json` 与清单里列出的文件；默认只绑定 `127.0.0.1`；`--announce-url` 启动后顺带推送一次 |
 | [`ota-push.py`](ota-push.py) | 向已配对手机推送签名 `ota.apply` 指令（桥接队列或 `--adb`），`--wait` 等待手机回报 |
 | [`otalib.py`](otalib.py) | 共享的清单格式、签名/验签、产物校验 |
-| [`hot-bundle-publish.py`](hot-bundle-publish.py) | Taku Agent 热 JS 包签名（`haipro.hot-bundle/1`，同一 Ed25519 密钥格式）、`trust` 输出只读信任锚、`drill-commands` 打印毒包演练 adb 命令；`sign-split` / `verify-split` 签发和复核 `haipro.hot-bundle/2` 拆包（`vendor.hbc` + `app.hbc`，`delta/` 里只放 KB 级补丁）；手机端是 A/B 双槽安全带，见 [执行契约](../../../docs/HOT_RELOAD_EXECUTION_CONTRACT.md) |
+| [`hot-bundle-publish.py`](hot-bundle-publish.py) | Taku Agent 热 JS 包签名（`haipro.hot-bundle/1`，同一 Ed25519 密钥格式）、`trust` 输出只读信任锚、`drill-commands` 打印毒包演练 adb 命令；`sign-split` / `verify-split` 签发和复核 `haipro.hot-bundle/2` 拆包（`vendor.hbc` + `app.hbc`，`delta/` 里只放 KB 级补丁）；`sign-overlay` 签发 `haipro.hot-bundle/3` 覆盖层（`vendor.hbc` → `overlay.hbc` → `app.hbc`，vendor/app 以 `reuse` 复用 `baseBuildId` 的文件，`delta/` 里只有 manifest 和几 KB 的 `overlay.hbc`，超过 256 KiB 提示压实）；手机端是 A/B 双槽安全带，见 [执行契约](../../../docs/HOT_RELOAD_EXECUTION_CONTRACT.md) |
 | [`hpdiff.py`](hpdiff.py) | HPD1 确定性二进制差分（bsdiff 的复制加差/追加/寻址模型 + zlib），补丁绑定 base 与结果的 SHA-256；手机端 `HotBundleDelta.kt` 只用 `java.util.zip` 还原 |
 | [`../bridge/haipro-node-bridge.py`](../bridge/haipro-node-bridge.py) | 新增 `ota.report` 任务：把手机回报写成 `<state-dir>/ota-reports/<requestId>.json`（`0600`） |
 | `system/assistant/broker/.../OtaUpdateManager.java` | 手机端统一执行器（`ota/config`、`ota/check`、`ota/apply`、`ota/status`） |

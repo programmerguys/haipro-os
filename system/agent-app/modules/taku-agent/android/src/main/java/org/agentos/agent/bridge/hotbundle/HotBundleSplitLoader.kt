@@ -10,11 +10,14 @@ import com.facebook.react.bridge.JSBundleLoaderDelegate
  * loader every time it creates the instance (cold start, [HotCutCoordinator]'s in-place reload, a
  * rollback reload), and this one asks [plan] each time, so one object serves every case:
  *
- * - split slot → `vendor.hbc` then `app.hbc` into the same Hermes runtime. Both loads are queued on the
- *   JS thread's scheduler from this one call, in order, before anything else can be: the vendor layer's
- *   prelude creates the `__d`/`__r` module registry, the app layer fills it and runs the entry. React
- *   Native flushes buffered calls (surface starts) after each script, but those flushes are queued
- *   behind the app layer, which is already in the queue;
+ * - split slot → `vendor.hbc` then `app.hbc` into the same Hermes runtime (manifest v2), or `vendor.hbc` →
+ *   `overlay.hbc` → `app.hbc` (manifest v3). All loads are queued on the JS thread's scheduler from this one
+ *   call, in order, before anything else can be: the vendor layer's prelude creates the `__d`/`__r` module
+ *   registry, the overlay defines the changed first-party modules, and the app layer's own definitions of
+ *   those ids are then ignored — Metro's production `define` keeps the first definition
+ *   (`if (modules.has(moduleId)) return`) — before it runs the entry. Still one runtime, one ReactHost
+ *   (red line 1). React Native flushes buffered calls (surface starts) after each script, but those flushes
+ *   are queued behind the app layer, which is already in the queue;
  * - single-file slot → that file, as M1.1's `getJSBundleFile` seam would;
  * - otherwise → the APK's `assets://index.android.bundle`, exactly Expo's own fallback.
  *
@@ -26,16 +29,21 @@ class HotBundleSplitLoader(
   private val plan: () -> LaunchPlan?,
   private val delivered: (LaunchPlan?) -> Unit = {},
   private val assetUrl: String = "assets://${HotBundleManifest.BUNDLE_FILE}",
+  /** Hot-cut timeline marks: [MARK_INSTANCE] when React asks for the bundle (new instance built). */
+  private val mark: (String) -> Unit = {},
 ) : JSBundleLoader() {
   override fun loadScript(delegate: JSBundleLoaderDelegate): String {
+    mark(MARK_INSTANCE)
     val current = plan()
     return when {
       current != null && current.split -> {
-        val (vendor, app) = current.layers
-        delegate.loadScriptFromFile(vendor, vendor, false)
-        delegate.loadScriptFromFile(app, app, false)
+        val layers = current.layers
+        // The signed manifest fixed the order (vendor first: it creates the registry; app last: it runs the
+        // entry); the plan copies it. Anything but two or three layers is a bug, never a partial load.
+        check(layers.size in 2..3) { "unexpected split layers: $layers" }
+        for (layer in layers) delegate.loadScriptFromFile(layer, layer, false)
         delivered(current)
-        app
+        layers.last()
       }
       current?.bundlePath != null -> {
         delegate.loadScriptFromFile(current.bundlePath, current.bundlePath, false)
@@ -51,6 +59,8 @@ class HotBundleSplitLoader(
   }
 
   companion object {
+    const val MARK_INSTANCE = "instance"
+
     /**
      * Installs [loader] as the host delegate's loader through the `_jsBundleLoader` backing field that
      * ExpoReactHostDelegate keeps for exactly this (expo-dev-launcher replaces it the same way). Returns
