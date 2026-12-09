@@ -153,7 +153,9 @@ object GenUiPatchEngine {
       if (after.size > GenUiLimits.MAX_CHILDREN) throw GenUiAstRejected("LIMIT", "too many children")
       val next = HashSet<String>(after.size * 2)
       for (child in after) if (!next.add(child)) throw GenUiAstRejected("DUPLICATE_CHILD", id)
-      for (child in before) if (child !in next && parents[child] == id) { parents = parents.remove(child); detached += child }
+      // A child dropped again in the same frame is no longer "newly attached": its depth check would
+      // otherwise look up a parent it no longer has.
+      for (child in before) if (child !in next && parents[child] == id) { parents = parents.remove(child); attached -= child; detached += child }
       for (child in after) {
         val owner = parents[child]
         when {
@@ -177,7 +179,8 @@ object GenUiPatchEngine {
       for (id in detached) if (nodes[id] != null && id != rootId && !parents.containsKey(id)) throw GenUiAstRejected("ORPHAN", id)
       for (id in attached) {
         if (nodes[id] == null) continue
-        val budget = GenUiLimits.MAX_DEPTH - depthOf(parents[id]!!, rootId)
+        val parent = parents[id] ?: throw GenUiAstRejected("ORPHAN", id)
+        val budget = GenUiLimits.MAX_DEPTH - depthOf(parent, rootId)
         if (height(id, budget) > budget) throw GenUiAstRejected("TOO_DEEP", id)
       }
       for (id in structural) if (nodes[id] != null) depthOf(id, rootId)

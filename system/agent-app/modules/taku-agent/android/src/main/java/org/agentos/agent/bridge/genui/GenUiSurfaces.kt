@@ -3,6 +3,7 @@ package org.agentos.agent.bridge.genui
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import expo.modules.kotlin.AppContext
@@ -19,6 +20,7 @@ import org.json.JSONObject
  */
 object GenUiSurfaces {
   const val MAX_SURFACES = 64
+  const val MAX_FRAME_BASE64 = 4 * ((GenUiLimits.MAX_FRAME_BYTES + 2) / 3)
   private val SURFACE_ID = Regex("[A-Za-z0-9_.:/-]{1,128}")
   private val stores = LinkedHashMap<String, GenUiAstStore>()
 
@@ -37,6 +39,8 @@ object GenUiSurfaces {
   /** `{ok, revision, commitUs, decodeUs, applyUs, changes}` or `{ok:false, code, revision}`; never throws. */
   fun commit(surfaceId: String, frameBase64: String): String {
     val store = try { store(surfaceId) } catch (e: IllegalArgumentException) { return error("BAD_SURFACE", 0) }
+    // Refuse before decoding: base64 of a maximal frame is 4·⌈256 KiB / 3⌉ chars.
+    if (frameBase64.length > MAX_FRAME_BASE64) return error("TOO_LARGE", store.snapshot.revision)
     val bytes = try { Base64.getDecoder().decode(frameBase64) } catch (e: IllegalArgumentException) { return error("BAD_BASE64", store.snapshot.revision) }
     return try {
       val commit = store.commit(bytes)
@@ -73,6 +77,7 @@ class GenUiSurfaceView(context: Context, appContext: AppContext) : ExpoView(cont
   private var store: GenUiAstStore? = null
   private var renderer: GenUiNativeRenderer<android.view.View>? = null
   private var listener: GenUiAstStore.Listener? = null
+  private var postToken: Any? = null
 
   var surfaceId: String? = null
     set(value) {
@@ -102,18 +107,20 @@ class GenUiSurfaceView(context: Context, appContext: AppContext) : ExpoView(cont
       onAction(mapOf("nodeId" to action.nodeId, "event" to action.event, "action" to action.action, "params" to GenUiAstCodec.toJsonValue(action.params).toString()))
     }
     val view = GenUiNativeRenderer(adapter, target.probe)
-    val subscription = GenUiAstStore.Listener { snapshot, diff -> main.post { if (renderer === view) view.apply(snapshot, diff) } }
+    // Every runnable of this binding carries `token`, so unbind() can drop the ones not yet run.
+    val token = Any()
     store = target
     renderer = view
-    listener = subscription
-    target.addListener(subscription)
-    // Registered first, mounted second: a commit racing this line arrives as a diff based on an older
-    // revision than the mount and simply triggers one more re-mount.
-    view.mount(target.snapshot)
+    postToken = token
+    // Subscribe and read the start state atomically; events then reach the UI thread in generation
+    // order and the renderer drops anything not newer than what it shows.
+    listener = view.attach(target) { task -> main.postAtTime({ if (renderer === view) task.run() }, token, SystemClock.uptimeMillis()) }
   }
 
   private fun unbind() {
     listener?.let { store?.removeListener(it) }
+    postToken?.let(main::removeCallbacksAndMessages)
+    postToken = null
     listener = null
     store = null
     renderer = null

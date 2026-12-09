@@ -172,6 +172,22 @@ function applyRefusals() {
     ['no-root', toHex(encodeFrame({base: 0, target: 2, ops: [{op: 'SET_ROOT', id: 'missing'}]})), 'NO_ROOT'],
     ['patch-bad-prop', frame([{op: 'PATCH_PROPS', id: 'temp', set: {text: 'x'}, unset: []}]), 'UNKNOWN_PROP'],
     ['tree-too-deep', toHex(encodeFrame({base: 0, target: 2, ops: snapshotOps(chain(33))})), 'TOO_DEEP'],
+    // Regression (QA P1-1): the root attached under a node and detached again within one frame.
+    ['root-attach-detach-ok', frame([
+      {op: 'UPSERT_NODE', id: 'x', type: 'Box', props: {}, children: []},
+      {op: 'REORDER_CHILDREN', id: 'foot', children: ['open', 'x']},
+      {op: 'REORDER_CHILDREN', id: 'x', children: ['card']},
+      {op: 'REORDER_CHILDREN', id: 'x', children: []},
+    ]), null],
+    ['root-attach-detach-orphan', frame([
+      {op: 'UPSERT_NODE', id: 'x', type: 'Box', props: {}, children: ['card']},
+      {op: 'REORDER_CHILDREN', id: 'x', children: []},
+    ]), 'ORPHAN'],
+    ['child-attach-detach-orphan', frame([
+      {op: 'UPSERT_NODE', id: 'y', type: 'Text', props: {text: 'y'}, children: []},
+      {op: 'REORDER_CHILDREN', id: 'todo', children: ['t1', 't2', 't3', 'y']},
+      {op: 'REORDER_CHILDREN', id: 'todo', children: ['t1', 't2', 't3']},
+    ]), 'ORPHAN'],
     ['tree-max-depth-ok', toHex(encodeFrame({base: 0, target: 2, ops: snapshotOps(chain(32))})), null],
   ].map(([name, frameHex, code]) => ({name, snapshotHex: snapshot, frameHex, code}));
 }

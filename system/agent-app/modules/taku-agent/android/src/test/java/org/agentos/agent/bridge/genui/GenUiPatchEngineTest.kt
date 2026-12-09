@@ -193,6 +193,17 @@ class GenUiPatchEngineTest {
     assertEquals("LIMIT", GenUiFixture.code { GenUiPatchEngine.apply(GenUiSnapshot.EMPTY, GenUiFrame(0, 1, ops)) })
   }
 
+  @Test fun `module entry refuses oversized base64 before decoding and reports refusals as JSON`() {
+    assertEquals(349_528, GenUiSurfaces.MAX_FRAME_BASE64)
+    val huge = org.json.JSONObject(GenUiSurfaces.commit("test/huge", "A".repeat(GenUiSurfaces.MAX_FRAME_BASE64 + 4)))
+    assertEquals("TOO_LARGE", huge.getString("code"))
+    assertEquals("BAD_BASE64", org.json.JSONObject(GenUiSurfaces.commit("test/huge", "not base64!")).getString("code"))
+    val ok = org.json.JSONObject(GenUiSurfaces.commit("test/ok", java.util.Base64.getEncoder().encodeToString(GenUiAstCodec.encode(Trees.snapshot("card", card)))))
+    assertTrue(ok.getBoolean("ok"))
+    assertEquals("BAD_SURFACE", org.json.JSONObject(GenUiSurfaces.commit("bad surface id", "")).getString("code"))
+    GenUiSurfaces.reset("test/ok")
+  }
+
   @Test fun `Kotlin-signed frames verify with an M1_1 key id and only that key`() {
     val pair = KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
     val keyId = MessageDigest.getInstance("SHA-256").digest(pair.public.encoded).copyOf(8)

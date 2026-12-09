@@ -33,7 +33,9 @@ export function applyFrame(tree: GenUiTree, revision: number, frame: GenUiFrame)
     if (after.length > GENUI_LIMITS.maxChildren) reject('LIMIT', 'too many children');
     const next = new Set(after);
     if (next.size !== after.length) reject('DUPLICATE_CHILD', id);
-    for (const child of before) if (!next.has(child) && parents.get(child) === id) { parents.delete(child); detached.add(child); }
+    // A child dropped again in the same frame is no longer "newly attached" (its depth check would
+    // otherwise look up a parent it no longer has).
+    for (const child of before) if (!next.has(child) && parents.get(child) === id) { parents.delete(child); attached.delete(child); detached.add(child); }
     for (const child of after) {
       const owner = parents.get(child);
       if (owner === undefined) { parents.set(child, id); attached.add(child); detached.delete(child); }
@@ -119,7 +121,9 @@ export function applyFrame(tree: GenUiTree, revision: number, frame: GenUiFrame)
   for (const id of detached) if (nodes.has(id) && id !== root && !parents.has(id)) reject('ORPHAN', id);
   for (const id of attached) {
     if (!nodes.has(id)) continue;
-    const budget = GENUI_LIMITS.maxDepth - depthOf(parents.get(id) as string);
+    const parent = parents.get(id);
+    if (parent === undefined) return reject('ORPHAN', id);
+    const budget = GENUI_LIMITS.maxDepth - depthOf(parent);
     if (subtreeHeight(nodes, id, budget) > budget) reject('TOO_DEEP', id);
   }
   for (const id of structural) if (nodes.has(id)) depthOf(id);

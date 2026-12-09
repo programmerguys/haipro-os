@@ -21,8 +21,9 @@ interface GenUiViewAdapter<V : Any> {
 /**
  * Applies [PatchDiff]s straight to native views, keyed by `nodeId` (O(1) per change), without the JS
  * thread or a React reconciliation pass. Must be called on the thread that owns the views (the UI
- * thread on Android). A diff whose base revision is not the one on screen (missed frame, store reset,
- * late attach) re-mounts from that diff's own immutable snapshot, so the screen can never drift.
+ * thread on Android). Events carry the store generation: stale ones are dropped, and a diff that is
+ * not the immediate successor of what is on screen (missed frame, reordering, late attach) re-mounts
+ * from its own immutable snapshot, so the screen can neither drift nor roll back.
  */
 class GenUiNativeRenderer<V : Any>(
   private val adapter: GenUiViewAdapter<V>,
@@ -34,13 +35,26 @@ class GenUiNativeRenderer<V : Any>(
   /** Revision currently on screen; -1 before the first mount. */
   var revision: Long = -1
     private set
+  /** Store generation currently on screen; events at or below it are stale and dropped. */
+  var generation: Long = -1
+    private set
+  var dropped: Int = 0
+    private set
   var mounts: Int = 0
     private set
   val viewCount: Int get() = views.size
   fun viewOf(id: String): V? = views[id]
 
-  fun apply(snapshot: GenUiSnapshot, diff: PatchDiff) {
-    if (diff.baseRevision != revision) return mount(snapshot)
+  /**
+   * Applies one commit event. An event whose [generation] is not newer than the screen arrived late
+   * (thread hop, racing commits) and is dropped, so an old snapshot can never overwrite a newer one.
+   */
+  fun apply(generation: Long, snapshot: GenUiSnapshot, diff: PatchDiff) {
+    if (generation <= this.generation) { dropped++; return }
+    // A diff is only valid against the exact tree it was computed from: the previous generation.
+    // Revisions alone are not enough (they restart after a reset), so anything else re-mounts.
+    if (generation != this.generation + 1 || diff.baseRevision != revision) return mount(generation, snapshot)
+    this.generation = generation
     val start = clock()
     for (id in diff.removed) views.remove(id)?.let(adapter::discard)
     for (id in diff.replaced) views.remove(id)?.let(adapter::discard)
@@ -63,8 +77,20 @@ class GenUiNativeRenderer<V : Any>(
     probe?.recordRender(clock() - start)
   }
 
-  /** Full mount of [snapshot]: only on first attach or after a missed frame. */
-  fun mount(snapshot: GenUiSnapshot) {
+  /** Store reset: removes every mounted view. */
+  fun clear(generation: Long) {
+    if (generation <= this.generation) { dropped++; return }
+    this.generation = generation
+    for (view in views.values) adapter.discard(view)
+    views.clear()
+    adapter.mountRoot(null)
+    revision = GenUiSnapshot.EMPTY.revision
+  }
+
+  /** Full mount of [snapshot] at store [generation]: only on first attach or after a missed frame. */
+  fun mount(generation: Long, snapshot: GenUiSnapshot) {
+    if (generation < this.generation) { dropped++; return }
+    this.generation = generation
     val start = clock()
     for (view in views.values) adapter.discard(view)
     views.clear()
@@ -85,6 +111,17 @@ class GenUiNativeRenderer<V : Any>(
     revision = snapshot.revision
     mounts++
     probe?.recordRender(clock() - start)
+  }
+
+  /** Mounts the store's current state and returns a listener that feeds this renderer via [post]. */
+  fun attach(store: GenUiAstStore, post: (Runnable) -> Unit = Runnable::run): GenUiAstStore.Listener {
+    val listener = object : GenUiAstStore.Listener {
+      override fun onCommit(generation: Long, snapshot: GenUiSnapshot, diff: PatchDiff) = post(Runnable { apply(generation, snapshot, diff) })
+      override fun onReset(generation: Long) = post(Runnable { clear(generation) })
+    }
+    val state = store.subscribe(listener)
+    post(Runnable { mount(state.generation, state.snapshot) })
+    return listener
   }
 
   private fun sync(snapshot: GenUiSnapshot, id: String) {

@@ -47,61 +47,82 @@ class GenUiCommit(
   val frameBytes: Int,
   val decodeNanos: Long,
   val applyNanos: Long,
+  val generation: Long,
 ) {
   val commitNanos: Long get() = decodeNanos + applyNanos
 }
 
 /**
  * Current GenUI tree of one surface. [commit] runs decode → verify → apply under a lock and publishes
- * the new immutable snapshot with a single volatile write; listeners get the snapshot and the minimal
- * [PatchDiff] (the native renderer posts it to the UI thread). A refused frame changes nothing.
+ * the new immutable snapshot; [reset] drops it. Both bump a monotonic [generation] and notify listeners
+ * *inside* the lock, so events leave the store in generation order and a consumer that hops threads
+ * (the UI thread) can still discard anything older than what it already shows. A refused frame
+ * changes nothing and notifies nobody.
  */
 class GenUiAstStore(
   private val verifier: GenUiFrameVerifier = GenUiFrameVerifier.INTEGRITY_ONLY,
   val probe: GenUiTimingProbe = GenUiTimingProbe(),
   private val clock: () -> Long = System::nanoTime,
 ) {
-  fun interface Listener { fun onCommit(snapshot: GenUiSnapshot, diff: PatchDiff) }
+  /** Store events. Called with the store lock held: hand the work to another thread, do not call back in. */
+  interface Listener {
+    fun onCommit(generation: Long, snapshot: GenUiSnapshot, diff: PatchDiff)
+    /** The tree was dropped; whatever shows it must clear. */
+    fun onReset(generation: Long)
+  }
+
+  /** Generation + snapshot read atomically, e.g. for a view mounting while commits run. */
+  class State(val generation: Long, val snapshot: GenUiSnapshot)
 
   @Volatile var snapshot: GenUiSnapshot = GenUiSnapshot.EMPTY
+    private set
+  @Volatile var generation: Long = 0
     private set
 
   private val lock = Any()
   private val listeners = CopyOnWriteArrayList<Listener>()
 
-  fun addListener(listener: Listener) { listeners += listener }
+  /** Registers [listener] and returns the state it starts from; every later event has a higher generation. */
+  fun subscribe(listener: Listener): State = synchronized(lock) {
+    listeners += listener
+    State(generation, snapshot)
+  }
+
+  fun addListener(listener: Listener) { subscribe(listener) }
   fun removeListener(listener: Listener) { listeners -= listener }
   val hasListeners: Boolean get() = listeners.isNotEmpty()
 
-  fun commit(bytes: ByteArray): GenUiCommit {
-    val commit = synchronized(lock) {
-      val start = clock()
-      val decoded = try {
-        GenUiAstCodec.decode(bytes).also { verifier.verify(bytes, it) }
-      } catch (e: GenUiAstRejected) {
-        probe.recordRejected(e.code)
-        throw e
-      }
-      val decodedAt = clock()
-      val result = try {
-        GenUiPatchEngine.apply(snapshot, decoded.frame)
-      } catch (e: GenUiAstRejected) {
-        probe.recordRejected(e.code)
-        throw e
-      }
-      val appliedAt = clock()
-      snapshot = result.snapshot
-      GenUiCommit(result.snapshot, result.diff, bytes.size, decodedAt - start, appliedAt - decodedAt).also {
-        probe.recordCommit(it.decodeNanos, it.applyNanos, bytes.size)
-      }
+  fun commit(bytes: ByteArray): GenUiCommit = synchronized(lock) {
+    val start = clock()
+    val decoded = try {
+      GenUiAstCodec.decode(bytes).also { verifier.verify(bytes, it) }
+    } catch (e: GenUiAstRejected) {
+      probe.recordRejected(e.code)
+      throw e
     }
-    for (listener in listeners) listener.onCommit(commit.snapshot, commit.diff)
-    return commit
+    val decodedAt = clock()
+    val result = try {
+      GenUiPatchEngine.apply(snapshot, decoded.frame)
+    } catch (e: GenUiAstRejected) {
+      probe.recordRejected(e.code)
+      throw e
+    }
+    val appliedAt = clock()
+    snapshot = result.snapshot
+    val current = ++generation
+    val commit = GenUiCommit(result.snapshot, result.diff, bytes.size, decodedAt - start, appliedAt - decodedAt, current)
+    probe.recordCommit(commit.decodeNanos, commit.applyNanos, bytes.size)
+    for (listener in listeners) listener.onCommit(current, commit.snapshot, commit.diff)
+    commit
   }
 
-  /** Drops the tree (surface recreated); the next frame must be a snapshot. */
+  /** Drops the tree (surface recreated) and tells mounted views to clear; the next frame must be a snapshot. */
   fun reset() {
-    synchronized(lock) { snapshot = GenUiSnapshot.EMPTY }
+    synchronized(lock) {
+      snapshot = GenUiSnapshot.EMPTY
+      val current = ++generation
+      for (listener in listeners) listener.onReset(current)
+    }
   }
 }
 

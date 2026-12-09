@@ -17,7 +17,11 @@ only the affected Android Views.
 Module surface: `TakuAgent.genuiAstCommit(surfaceId, frameBase64)` returns
 `{ok, revision, commitUs, decodeUs, applyUs, changes}` or `{ok:false, code, revision}`;
 `genuiAstReset(surfaceId)`; `genuiAstStats(surfaceId)` (probe p50/p95/p99 and rejection counts).
-The native view `GenUiSurfaceView` (`surfaceId` prop, `onAction` event) renders a surface.
+The native view `GenUiSurfaceView` (`surfaceId` prop, `onAction` event) renders a surface. Every commit and every
+reset bumps the store's monotonic generation and notifies listeners inside the store lock; the renderer
+drops events not newer than what it shows, applies a diff incrementally only when it is the immediate
+successor of the screen's generation (otherwise it re-mounts from that event's snapshot), and clears its
+views on reset. `genuiAstCommit` refuses base64 longer than 349,528 chars (a 256 KiB frame) before decoding.
 
 ## Tree model
 

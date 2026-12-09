@@ -51,8 +51,7 @@ class GenUiNativeRendererTest {
     val store = GenUiAstStore()
     val adapter = RecordingAdapter()
     val renderer = GenUiNativeRenderer(adapter, store.probe)
-    renderer.mount(store.snapshot)
-    store.addListener { snapshot, diff -> renderer.apply(snapshot, diff) }
+    renderer.attach(store)
     return Triple(store, renderer, adapter)
   }
 
@@ -111,16 +110,76 @@ class GenUiNativeRendererTest {
     val (store, renderer, adapter) = storeWithRenderer()
     val (root, nodes) = Trees.feed(cards = 1, rows = 1)
     store.commit(GenUiAstCodec.encode(Trees.snapshot(root, nodes)))
-    store.reset()
-    store.commit(GenUiAstCodec.encode(Trees.snapshot(root, nodes, target = 1)))
+    // Skip a diff: the next one is based on a revision the screen never showed.
+    val skipped = GenUiPatchEngine.apply(store.snapshot, GenUiFrame(1, 2, listOf(GenUiOp.PatchProps("c0.title", mapOf("text" to "x"), emptyList()))))
+    val next = GenUiPatchEngine.apply(skipped.snapshot, GenUiFrame(2, 3, listOf(GenUiOp.PatchProps("c0.title", mapOf("text" to "y"), emptyList()))))
+    renderer.apply(store.generation + 1, next.snapshot, next.diff)
     assertEquals(2, renderer.mounts)
-    assertScreenMatches(store, adapter)
+    assertEquals(next.snapshot.toMap(), adapter.dump())
     // Late attach: a renderer created after commits starts from the current snapshot.
     val late = RecordingAdapter()
     val lateRenderer = GenUiNativeRenderer(late)
-    lateRenderer.mount(store.snapshot)
+    lateRenderer.attach(store)
     assertEquals(store.snapshot.toMap(), late.dump())
     assertSame(late.root, lateRenderer.viewOf(root))
+  }
+
+  @Test fun `reset clears mounted views, and the next snapshot mounts cleanly`() {
+    val (store, renderer, adapter) = storeWithRenderer()
+    val (root, nodes) = Trees.feed(cards = 1, rows = 2)
+    store.commit(GenUiAstCodec.encode(Trees.snapshot(root, nodes)))
+    store.reset()
+    assertEquals(null, adapter.root)
+    assertEquals(0, renderer.viewCount)
+    assertEquals(0L, store.snapshot.revision)
+    store.commit(GenUiAstCodec.encode(Trees.snapshot(root, nodes, target = 1)))
+    assertScreenMatches(store, adapter)
+  }
+
+  @Test fun `late UI-thread delivery never rolls the screen back (QA P1-2)`() {
+    val store = GenUiAstStore()
+    val adapter = RecordingAdapter()
+    val renderer = GenUiNativeRenderer(adapter)
+    val queue = ArrayList<Runnable>()
+    renderer.attach(store) { queue += it }
+    val (root, nodes) = Trees.feed(cards = 1, rows = 1)
+    store.commit(GenUiAstCodec.encode(Trees.snapshot(root, nodes)))
+    store.commit(GenUiAstCodec.encode(GenUiFrame(1, 2, listOf(GenUiOp.PatchProps("c0.title", mapOf("text" to "v2"), emptyList())))))
+    store.commit(GenUiAstCodec.encode(GenUiFrame(2, 3, listOf(GenUiOp.PatchProps("c0.title", mapOf("text" to "v3"), emptyList())))))
+    queue.reversed().forEach(Runnable::run)
+    assertEquals(store.snapshot.toMap(), adapter.dump())
+    assertEquals(3, renderer.dropped)
+    assertEquals(store.generation, renderer.generation)
+
+    // A reset overtaken by an older commit still ends empty.
+    queue.clear()
+    store.commit(GenUiAstCodec.encode(GenUiFrame(3, 4, listOf(GenUiOp.PatchProps("c0.title", mapOf("text" to "v4"), emptyList())))))
+    store.reset()
+    queue.reversed().forEach(Runnable::run)
+    assertEquals(null, adapter.root)
+    assertEquals(0, renderer.viewCount)
+  }
+
+  @Test fun `concurrent committers with shuffled delivery converge on the store's last snapshot`() {
+    val store = GenUiAstStore()
+    val adapter = RecordingAdapter()
+    val renderer = GenUiNativeRenderer(adapter)
+    val queue = java.util.Collections.synchronizedList(ArrayList<Runnable>())
+    renderer.attach(store) { queue += it }
+    val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
+    val jobs = (0 until 200).map { i ->
+      pool.submit {
+        val (root, nodes) = Trees.feed(cards = 1 + i % 3, rows = 1 + i % 2)
+        store.commit(GenUiAstCodec.encode(Trees.snapshot(root, nodes, target = 1L + i)))
+        if (i % 37 == 0) store.reset()
+      }
+    }
+    jobs.forEach { it.get() }
+    pool.shutdown()
+    val events = ArrayList(queue).also { it.shuffle(kotlin.random.Random(7)) }
+    events.forEach(Runnable::run)
+    assertEquals(store.generation, renderer.generation)
+    assertEquals(store.snapshot.toMap(), adapter.dump())
   }
 }
 
@@ -134,8 +193,7 @@ class GenUiCommitBenchmarkTest {
     val store = GenUiAstStore(probe = GenUiTimingProbe(capacity = 1000))
     val adapter = RecordingAdapter()
     val renderer = GenUiNativeRenderer(adapter, store.probe)
-    renderer.mount(store.snapshot)
-    store.addListener { snapshot, diff -> renderer.apply(snapshot, diff) }
+    renderer.attach(store)
     val (root, nodes) = Trees.feed(cards = 8, rows = 15)
     val snapshotBytes = GenUiAstCodec.encode(Trees.snapshot(root, nodes))
     store.commit(snapshotBytes)
@@ -147,7 +205,7 @@ class GenUiCommitBenchmarkTest {
     frames.take(300).forEach { store.commit(it) }
     val bench = GenUiAstStore(probe = GenUiTimingProbe(capacity = 1000))
     val benchRenderer = GenUiNativeRenderer(RecordingAdapter(), bench.probe)
-    bench.addListener { snapshot, diff -> benchRenderer.apply(snapshot, diff) }
+    benchRenderer.attach(bench)
     bench.commit(GenUiAstCodec.encode(store.snapshot.toSnapshotFrame(store.snapshot.revision)))
     val wall = LongArray(1000)
     for (i in 0 until 1000) {
