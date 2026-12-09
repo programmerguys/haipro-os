@@ -30,6 +30,7 @@ ROOT=${HAIPRO_SHELL_ROOT:-/data/haipro/shell}
 TICK=${HAIPRO_SHELL_TICK:-0.1}
 START_MS=${HAIPRO_SHELL_START_MS:-5000}
 SOFT_WAIT_MS=${HAIPRO_SHELL_SOFT_WAIT_MS:-60000}
+BLANK_READS=${HAIPRO_SHELL_BLANK_READS:-3} # consecutive empty pidof reads of a still-live pid that count as a flap
 HISTORY_MAX=16
 UNITS="systemui launcher"
 SELF=$0
@@ -194,6 +195,8 @@ pid_of_unit() {
 }
 
 alive() { [ -n "$1" ] && kill -0 "$1" 2>/dev/null; }
+
+unit_pid_alive() { [ -n "$1" ] && env kill -0 "$1" 2>/dev/null; } # same kill binary restart_unit signals with
 
 # ---------------------------------------------------------------- lock (one mutating guard at a time)
 
@@ -414,6 +417,7 @@ observe() { # start_deadline_ms
   T_PROBE=""
   OBS_REASON=""
   _ob_probed=0
+  _ob_blank=0
   while :; do
     _ob_now=$(now_ms)
     _ob_cur=$(pid_of_unit)
@@ -428,9 +432,28 @@ observe() { # start_deadline_ms
       fi
     fi
     if [ -n "$PID_AFTER" ]; then
+      if [ -z "$_ob_cur" ]; then
+        # pidof can come back empty for a beat while the process lives (/proc walk race, cmdline rewrite).
+        # A pid that is really gone rolls back now; a live one gets BLANK_READS-1 more ticks, then counts as a flap.
+        _ob_blank=$((_ob_blank + 1))
+        if ! unit_pid_alive "$PID_AFTER"; then
+          OBS_REASON=flap
+          log "flap $PID_AFTER -> none (exited)"
+          return 1
+        fi
+        if [ $_ob_blank -ge "$BLANK_READS" ]; then
+          OBS_REASON=flap
+          log "flap $PID_AFTER -> none ($_ob_blank empty reads)"
+          return 1
+        fi
+        log "pidof empty, $PID_AFTER still alive ($_ob_blank/$BLANK_READS)"
+        sleep "$TICK"
+        continue
+      fi
+      _ob_blank=0
       if [ "$_ob_cur" != "$PID_AFTER" ]; then
         OBS_REASON=flap
-        log "flap $PID_AFTER -> ${_ob_cur:-none}"
+        log "flap $PID_AFTER -> $_ob_cur"
         return 1
       fi
       if [ $_ob_probed = 0 ]; then
