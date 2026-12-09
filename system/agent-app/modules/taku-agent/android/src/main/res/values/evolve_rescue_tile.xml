@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- The native rescue tile (EvolveRescueTileService): tap = undo the last change, long-press = back to clean. -->
+<resources>
+  <string name="evolve_rescue_title">Undo change</string>
+  <string name="evolve_rescue_hint">Tap: undo · Hold: all clean</string>
+  <string name="evolve_rescue_working">Undoing…</string>
+  <string name="evolve_rescue_cleaning">Going back to clean…</string>
+  <string name="evolve_rescue_undone">Undid the last change</string>
+  <string name="evolve_rescue_partial">Undid part of the last change; some lanes were not reachable</string>
+  <string name="evolve_rescue_cleaned">Back to clean. Tap the tile to undo this</string>
+  <string name="evolve_rescue_noop">Nothing to change</string>
+  <string name="evolve_rescue_nothing">Nothing to undo</string>
+  <string name="evolve_rescue_running">Still working; the change finishes on its own</string>
+  <string name="evolve_rescue_down">Rescue service not running. Over adb: scripts/haipro live evolve %1$s</string>
+  <string name="evolve_rescue_failed">Could not undo (%1$s)</string>
+</resources>

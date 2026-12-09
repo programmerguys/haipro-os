@@ -24,6 +24,20 @@
       <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
       <meta-data android:name="android.service.quicksettings.ACTIVE_TILE" android:value="false" />
     </service>
+    <!-- Live-OS rescue tile (EvolveRescueTileService.kt): tap = evolve/undo, long-press = evolve/clean through
+         EvolveRescueCleanActivity, which acts only when the pressed tile (EXTRA_COMPONENT_NAME) is this one and
+         otherwise opens the app's info page, what Quick Settings shows for a package without this activity. -->
+    <service android:name="org.agentos.agent.bridge.EvolveRescueTileService" android:exported="true"
+      android:label="@string/evolve_rescue_title" android:icon="@drawable/evolve_rescue_tile"
+      android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+      <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+      <meta-data android:name="android.service.quicksettings.ACTIVE_TILE" android:value="false" />
+    </service>
+    <activity android:name="org.agentos.agent.bridge.EvolveRescueCleanActivity" android:exported="true"
+      android:theme="@android:style/Theme.Translucent.NoTitleBar" android:excludeFromRecents="true"
+      android:noHistory="true" android:taskAffinity="">
+      <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" /></intent-filter>
+    </activity>
     <!-- Hosts the composer's image / camera / file picker over Taku Home's -1 page
          (ComposerPickerHostActivity). Its own task: the empty taskAffinity keeps it out of the
          conversation Activity's task, so a pick never brings that Activity over Home; excluded from and

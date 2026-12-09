@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+  <string name="evolve_rescue_title">撤销改动</string>
+  <string name="evolve_rescue_hint">单击撤销 · 长按全部恢复</string>
+  <string name="evolve_rescue_working">正在撤销…</string>
+  <string name="evolve_rescue_cleaning">正在回到干净状态…</string>
+  <string name="evolve_rescue_undone">已撤销刚才的改动</string>
+  <string name="evolve_rescue_partial">已撤销一部分，有的通道暂时连不上</string>
+  <string name="evolve_rescue_cleaned">已回到干净状态，单击磁贴可以撤销这一步</string>
+  <string name="evolve_rescue_noop">没有需要改的</string>
+  <string name="evolve_rescue_nothing">没有可撤销的改动</string>
+  <string name="evolve_rescue_running">还在处理，会自己完成</string>
+  <string name="evolve_rescue_down">救援服务没有运行。可以用 adb：scripts/haipro live evolve %1$s</string>
+  <string name="evolve_rescue_failed">撤销没有成功（%1$s）</string>
+</resources>
