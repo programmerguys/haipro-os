@@ -58,6 +58,10 @@ class HotBundlePublishTest(unittest.TestCase):
         text = out.getvalue()
         self.assertIn("/data/user/0/org.agentos.agent/files/hot_inbox/manifest.json", text)
         self.assertIn("adb -s SER", text)
+        self.assertIn("ctx=$(ls -dZ", text)
+        self.assertIn("chcon -R \"$ctx\"", text)
+        self.assertNotIn("restorecon /system_ext/etc/haipro", text)
+        self.assertNotIn("restorecon -R /data/user/0", text)
 
     @unittest.skipUnless(otalib.openssl_binary(), "openssl with Ed25519 not available")
     def test_sign_produces_a_verifiable_envelope(self):
