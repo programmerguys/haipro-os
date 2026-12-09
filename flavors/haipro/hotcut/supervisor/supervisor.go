@@ -1,0 +1,557 @@
+// Package supervisor is haipro-supervisor: it keeps two worker slots
+// (/data/haipro/slots/{a,b}), starts the inactive one as a Warm Standby next
+// to the active one, asks broker-mux to cut over, and rolls back by itself if
+// the new worker is not healthy within 3 s.
+//
+//	verify(Ed25519, SHA-256, rollback floor, quarantine)
+//	─► spawn with a notification pipe ─► 1 byte "ready" (prewarmed, read-only, ≤ ReadyTimeout)
+//	─► mux.Cutover (old quiesces, new activates; clients never notice)
+//	─► probation (3 s): probe answered and still alive at the end ─► commit: active=new, floor↑, stop old
+//	                                                        └──► rollback: mux.Cutover(old warm standby), stop new, quarantine build
+//
+// Failures before the cutover never touch traffic: the old worker simply
+// stays active. The state file is replaced atomically, so a power cut leaves
+// either the old or the new decision, never a mix.
+package supervisor
+
+import (
+	"context"
+	"crypto/ed25519"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/programmerguys/haipro-os/flavors/haipro/hotcut/mux"
+	"github.com/programmerguys/haipro-os/flavors/haipro/hotcut/wire"
+	"github.com/programmerguys/haipro-os/flavors/haipro/hotcut/worker"
+)
+
+// MuxControl is what the supervisor needs from broker-mux (*mux.Mux in
+// process, *mux.Admin over the control socket).
+type MuxControl interface {
+	Cutover(slot string, pid int) (mux.CutoverResult, error)
+	WaitHealthy(slot string, pid int, timeout time.Duration) error
+}
+
+// Config configures a Supervisor.
+type Config struct {
+	SlotsDir    string // default /data/haipro/slots
+	StateDir    string // default /data/haipro/supervisor
+	TrustFile   string // read-only location, e.g. /system_ext/etc/haipro/slot-trust.json
+	ControlPath string // the mux control socket, passed to workers
+	Mux         MuxControl
+	// ReadyTimeout bounds spawn -> readiness byte (default 3 s).
+	ReadyTimeout time.Duration
+	// HealthTimeout is the post-cutover watchdog and probation window (default 3 s):
+	// the new worker must answer the probe within it and still be alive at its end.
+	HealthTimeout time.Duration
+	// Env is added to every worker's environment.
+	Env  []string
+	Logf func(format string, args ...any)
+}
+
+// State is persisted in <StateDir>/supervisor.json.
+type State struct {
+	Version    int               `json:"version"`
+	Active     string            `json:"active"`
+	LastGood   string            `json:"lastGood"`
+	Floor      uint64            `json:"floor"`
+	Builds     map[string]string `json:"builds"`
+	Quarantine []string          `json:"quarantine"`
+}
+
+// Report describes one deploy or boot.
+type Report struct {
+	Slot           string            `json:"slot"`
+	BuildID        string            `json:"buildId,omitempty"`
+	OK             bool              `json:"ok"`
+	Code           string            `json:"code,omitempty"`
+	ReadyMicros    int64             `json:"readyMicros,omitempty"`
+	Cutover        mux.CutoverResult `json:"cutover"`
+	HealthyMicros  int64             `json:"healthyMicros,omitempty"`
+	RolledBack     bool              `json:"rolledBack,omitempty"`
+	RollbackMicros int64             `json:"rollbackMicros,omitempty"`
+}
+
+type proc struct {
+	slot, build string
+	cmd         *exec.Cmd
+	exited      chan struct{}
+}
+
+func (p *proc) pid() int { return p.cmd.Process.Pid }
+
+// Supervisor manages the slots.
+type Supervisor struct {
+	cfg   Config
+	keys  map[string]ed25519.PublicKey
+	mu    sync.Mutex
+	state State
+	procs map[string]*proc
+}
+
+// New loads the trust file and the state.
+func New(cfg Config) (*Supervisor, error) {
+	if cfg.SlotsDir == "" {
+		cfg.SlotsDir = "/data/haipro/slots"
+	}
+	if cfg.StateDir == "" {
+		cfg.StateDir = "/data/haipro/supervisor"
+	}
+	if cfg.ReadyTimeout == 0 {
+		cfg.ReadyTimeout = 3 * time.Second
+	}
+	if cfg.HealthTimeout == 0 {
+		cfg.HealthTimeout = 3 * time.Second
+	}
+	if cfg.Mux == nil {
+		return nil, errors.New("SUPERVISOR_MUX_REQUIRED")
+	}
+	keys, err := LoadTrust(cfg.TrustFile)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
+		return nil, err
+	}
+	s := &Supervisor{cfg: cfg, keys: keys, procs: map[string]*proc{}}
+	s.state = State{Version: 1, Builds: map[string]string{}}
+	if raw, err := os.ReadFile(s.statePath()); err == nil {
+		var st State
+		if json.Unmarshal(raw, &st) == nil && st.Version == 1 {
+			if st.Builds == nil {
+				st.Builds = map[string]string{}
+			}
+			s.state = st
+		} else {
+			_ = os.Rename(s.statePath(), s.statePath()+".invalid")
+		}
+	}
+	return s, nil
+}
+
+func (s *Supervisor) logf(format string, args ...any) {
+	if s.cfg.Logf != nil {
+		s.cfg.Logf(format, args...)
+	} else {
+		log.Printf(format, args...)
+	}
+}
+
+func (s *Supervisor) statePath() string { return filepath.Join(s.cfg.StateDir, "supervisor.json") }
+
+func (s *Supervisor) saveLocked() error {
+	raw, _ := json.MarshalIndent(s.state, "", "  ")
+	return writeAtomic(s.statePath(), append(raw, '\n'))
+}
+
+// Snapshot returns a copy of the state.
+func (s *Supervisor) Snapshot() State {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st := s.state
+	st.Builds = map[string]string{}
+	for k, v := range s.state.Builds {
+		st.Builds[k] = v
+	}
+	st.Quarantine = append([]string(nil), s.state.Quarantine...)
+	return st
+}
+
+func (s *Supervisor) policyLocked() Policy {
+	q := map[string]bool{}
+	for _, b := range s.state.Quarantine {
+		q[b] = true
+	}
+	return Policy{Floor: s.state.Floor, Quarantine: q}
+}
+
+func (s *Supervisor) quarantineLocked(build string) {
+	if build == "" {
+		return
+	}
+	for _, b := range s.state.Quarantine {
+		if b == build {
+			return
+		}
+	}
+	s.state.Quarantine = append(s.state.Quarantine, build)
+	if len(s.state.Quarantine) > 64 {
+		s.state.Quarantine = s.state.Quarantine[len(s.state.Quarantine)-64:]
+	}
+	_ = s.saveLocked()
+}
+
+func validSlot(slot string) bool { return slot == "a" || slot == "b" }
+
+func other(slot string) string {
+	if slot == "a" {
+		return "b"
+	}
+	return "a"
+}
+
+// launch verifies a slot and starts its worker as a warm standby.
+func (s *Supervisor) launch(slot string) (*proc, Manifest, time.Duration, error) {
+	s.mu.Lock()
+	policy := s.policyLocked()
+	s.mu.Unlock()
+	man, payload, err := Verify(filepath.Join(s.cfg.SlotsDir, slot), s.keys, policy)
+	if err != nil {
+		return nil, man, 0, err
+	}
+	readR, readW, err := os.Pipe()
+	if err != nil {
+		return nil, man, 0, err
+	}
+	defer readR.Close()
+	cmd := exec.Command(payload, man.Args...)
+	cmd.Dir = filepath.Join(s.cfg.SlotsDir, slot)
+	cmd.Env = append(append(os.Environ(), s.cfg.Env...),
+		worker.EnvControl+"="+s.cfg.ControlPath, worker.EnvSlot+"="+slot, worker.EnvBuild+"="+man.BuildID, worker.EnvNotifyFD+"=3")
+	cmd.ExtraFiles = []*os.File{readW}
+	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	started := time.Now()
+	if err := cmd.Start(); err != nil {
+		_ = readW.Close()
+		return nil, man, 0, fmt.Errorf("SUPERVISOR_SPAWN_FAILED: %w", err)
+	}
+	_ = readW.Close()
+	p := &proc{slot: slot, build: man.BuildID, cmd: cmd, exited: make(chan struct{})}
+	go func() { _ = cmd.Wait(); close(p.exited) }()
+	_ = readR.SetReadDeadline(started.Add(s.cfg.ReadyTimeout))
+	var one [1]byte
+	n, rerr := readR.Read(one[:])
+	if n == 1 && one[0] == 'R' {
+		return p, man, time.Since(started), nil
+	}
+	s.stop(p, 0)
+	if errors.Is(rerr, os.ErrDeadlineExceeded) {
+		return nil, man, 0, errors.New("SUPERVISOR_READY_TIMEOUT")
+	}
+	if rerr == io.EOF || rerr == nil {
+		return nil, man, 0, errors.New("SUPERVISOR_WORKER_EXITED")
+	}
+	return nil, man, 0, errors.New("SUPERVISOR_READY_FAILED")
+}
+
+// stop terminates a worker (SIGTERM, then SIGKILL after grace).
+func (s *Supervisor) stop(p *proc, grace time.Duration) {
+	if p == nil {
+		return
+	}
+	select {
+	case <-p.exited:
+		return
+	default:
+	}
+	if grace > 0 {
+		_ = p.cmd.Process.Signal(syscall.SIGTERM)
+		select {
+		case <-p.exited:
+			return
+		case <-time.After(grace):
+		}
+	}
+	_ = p.cmd.Process.Kill()
+	<-p.exited
+}
+
+// verificationFailure is a refusal that says nothing about the build's runtime health.
+func verificationFailure(err error) bool {
+	switch err.Error() {
+	case "SUPERVISOR_MANIFEST_MISSING", "SUPERVISOR_SIGNATURE_MISSING", "SUPERVISOR_MANIFEST_INVALID",
+		"SUPERVISOR_SIGNATURE_INVALID", "SUPERVISOR_BUILD_QUARANTINED", "SUPERVISOR_ROLLBACK_INDEX",
+		"SUPERVISOR_PAYLOAD_MISSING", "SUPERVISOR_PAYLOAD_SHA256":
+		return true
+	}
+	return false
+}
+
+// Boot starts the recorded active slot (or a), falling back to the other slot.
+func (s *Supervisor) Boot() (Report, error) {
+	s.mu.Lock()
+	first := s.state.Active
+	if !validSlot(first) {
+		first = "a"
+	}
+	s.mu.Unlock()
+	rep, err := s.activate(first, true)
+	if err == nil {
+		return rep, nil
+	}
+	s.logf("supervisor: boot of slot %s failed (%v); trying slot %s", first, err, other(first))
+	rep2, err2 := s.activate(other(first), true)
+	if err2 != nil {
+		return rep2, fmt.Errorf("SUPERVISOR_NO_BOOTABLE_SLOT: %v / %v", err, err2)
+	}
+	return rep2, nil
+}
+
+// Deploy hot-swaps to slot, which must not be the active one.
+func (s *Supervisor) Deploy(slot string) (Report, error) {
+	if !validSlot(slot) {
+		return Report{Slot: slot, Code: "SUPERVISOR_SLOT_INVALID"}, errors.New("SUPERVISOR_SLOT_INVALID")
+	}
+	s.mu.Lock()
+	active := s.state.Active
+	running := s.procs[active] != nil
+	s.mu.Unlock()
+	if slot == active && running {
+		return Report{Slot: slot, Code: "SUPERVISOR_SLOT_ACTIVE"}, errors.New("SUPERVISOR_SLOT_ACTIVE")
+	}
+	return s.activate(slot, false)
+}
+
+func (s *Supervisor) activate(slot string, boot bool) (Report, error) {
+	rep := Report{Slot: slot}
+	fail := func(code string) (Report, error) {
+		rep.Code = code
+		return rep, errors.New(code)
+	}
+	p, man, ready, err := s.launch(slot)
+	rep.BuildID, rep.ReadyMicros = man.BuildID, ready.Microseconds()
+	if err != nil {
+		if !verificationFailure(err) {
+			s.mu.Lock()
+			s.quarantineLocked(man.BuildID)
+			s.mu.Unlock()
+		}
+		return fail(codeOf(err))
+	}
+	s.mu.Lock()
+	oldSlot := s.state.Active
+	old := s.procs[oldSlot]
+	if oldSlot == slot {
+		old = nil
+	}
+	s.mu.Unlock()
+	cut, err := s.cfg.Mux.Cutover(slot, p.pid())
+	rep.Cutover = cut
+	if err != nil {
+		s.stop(p, 0)
+		s.mu.Lock()
+		s.quarantineLocked(man.BuildID)
+		s.mu.Unlock()
+		return fail(codeOf(err))
+	}
+	healthStart := time.Now()
+	err = s.cfg.Mux.WaitHealthy(slot, p.pid(), s.cfg.HealthTimeout)
+	if err == nil {
+		rep.HealthyMicros = time.Since(healthStart).Microseconds()
+		// Probation: the old worker stays a warm standby for the whole watchdog
+		// window, so a crash shortly after the first answer still rolls back.
+		select {
+		case <-p.exited:
+			err = errors.New("SUPERVISOR_WORKER_DIED_IN_PROBATION")
+		case <-time.After(time.Until(healthStart.Add(s.cfg.HealthTimeout))):
+		}
+	}
+	if err != nil {
+		rbStart := time.Now()
+		rep.RolledBack = true
+		if old != nil {
+			if _, rbErr := s.cfg.Mux.Cutover(oldSlot, old.pid()); rbErr != nil {
+				s.logf("supervisor: rollback cutover to %s failed: %v", oldSlot, rbErr)
+			}
+		}
+		s.stop(p, 0)
+		rep.RollbackMicros = time.Since(rbStart).Microseconds()
+		s.mu.Lock()
+		s.quarantineLocked(man.BuildID)
+		s.mu.Unlock()
+		s.logf("supervisor: slot %s build %s unhealthy (%v); rolled back to %s", slot, man.BuildID, err, oldSlot)
+		return fail(codeOf(err))
+	}
+	s.mu.Lock()
+	s.procs[slot] = p
+	delete(s.procs, other(slot))
+	s.state.Active, s.state.LastGood = slot, slot
+	s.state.Builds[slot] = man.BuildID
+	if man.RollbackIndex > s.state.Floor {
+		s.state.Floor = man.RollbackIndex
+	}
+	err = s.saveLocked()
+	s.mu.Unlock()
+	if err != nil {
+		s.logf("supervisor: cannot persist state: %v", err)
+	}
+	if old != nil {
+		s.stop(old, 2*time.Second)
+	}
+	rep.OK = true
+	kind := "deploy"
+	if boot {
+		kind = "boot"
+	}
+	s.logf("supervisor: %s slot %s build %s committed (ready %d µs, window %d µs)", kind, slot, man.BuildID, rep.ReadyMicros, cut.WindowMicros)
+	return rep, nil
+}
+
+func codeOf(err error) string {
+	msg := err.Error()
+	for i, c := range msg {
+		if c == ':' || c == ' ' {
+			return msg[:i]
+		}
+	}
+	return msg
+}
+
+// Watch restarts the active worker if it dies (clients stay connected; the
+// mux holds and replays their frames) until ctx ends.
+func (s *Supervisor) Watch(ctx context.Context) {
+	for {
+		s.mu.Lock()
+		p := s.procs[s.state.Active]
+		s.mu.Unlock()
+		if p == nil {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(200 * time.Millisecond):
+				continue
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-p.exited:
+		}
+		s.mu.Lock()
+		still := s.procs[p.slot] == p
+		if still {
+			delete(s.procs, p.slot)
+		}
+		s.mu.Unlock()
+		if !still {
+			continue
+		}
+		s.logf("supervisor: active worker slot %s exited; restarting", p.slot)
+		if _, err := s.activate(p.slot, true); err != nil {
+			if _, err2 := s.activate(other(p.slot), true); err2 != nil {
+				s.logf("supervisor: no worker could be restarted: %v / %v", err, err2)
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(time.Second):
+				}
+			}
+		}
+	}
+}
+
+// Shutdown stops every worker.
+func (s *Supervisor) Shutdown() {
+	s.mu.Lock()
+	procs := make([]*proc, 0, len(s.procs))
+	for _, p := range s.procs {
+		procs = append(procs, p)
+	}
+	s.procs = map[string]*proc{}
+	s.mu.Unlock()
+	for _, p := range procs {
+		s.stop(p, 2*time.Second)
+	}
+}
+
+// PIDs lists running workers by slot (for tests and status).
+func (s *Supervisor) PIDs() map[string]int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[string]int{}
+	for slot, p := range s.procs {
+		out[slot] = p.pid()
+	}
+	return out
+}
+
+// request is one line on the supervisor's admin socket.
+type request struct {
+	Op   string `json:"op"` // deploy, status
+	Slot string `json:"slot,omitempty"`
+}
+
+type response struct {
+	OK     bool    `json:"ok"`
+	Code   string  `json:"code,omitempty"`
+	Report *Report `json:"report,omitempty"`
+	State  *State  `json:"state,omitempty"`
+}
+
+// ServeAdmin answers deploy/status requests on a root-only Unix socket.
+func (s *Supervisor) ServeAdmin(ctx context.Context, l *net.UnixListener) error {
+	stop := context.AfterFunc(ctx, func() { _ = l.Close() })
+	defer stop()
+	for {
+		c, err := l.AcceptUnix()
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
+		}
+		go func() {
+			defer c.Close()
+			ctl := wire.NewControl(c)
+			var req request
+			if ctl.Read(&req) != nil {
+				return
+			}
+			var resp response
+			switch req.Op {
+			case "deploy":
+				rep, err := s.Deploy(req.Slot)
+				resp = response{OK: err == nil, Code: rep.Code, Report: &rep}
+			case "status":
+				st := s.Snapshot()
+				resp = response{OK: true, State: &st}
+			default:
+				resp.Code = "SUPERVISOR_OP_INVALID"
+			}
+			_ = ctl.Write(resp)
+		}()
+	}
+}
+
+// Call sends one request to a running supervisor.
+func Call(ctx context.Context, path, op, slot string) (json.RawMessage, error) {
+	var d net.Dialer
+	c, err := d.DialContext(ctx, "unix", path)
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	ctl := wire.NewControl(c.(*net.UnixConn))
+	if err := ctl.Write(request{Op: op, Slot: slot}); err != nil {
+		return nil, err
+	}
+	var raw json.RawMessage
+	if err := ctl.Read(&raw); err != nil {
+		return nil, err
+	}
+	var resp response
+	_ = json.Unmarshal(raw, &resp)
+	if !resp.OK {
+		return raw, errors.New(resp.Code)
+	}
+	return raw, nil
+}
+
+// SortedQuarantine is for display.
+func (st State) SortedQuarantine() []string {
+	q := append([]string(nil), st.Quarantine...)
+	sort.Strings(q)
+	return q
+}

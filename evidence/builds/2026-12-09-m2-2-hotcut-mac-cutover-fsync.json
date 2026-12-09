@@ -1,0 +1,1485 @@
+{
+  "boundary": "Mac loopback, logic-level evidence; Pixel 9 numbers are required for gate G4",
+  "clientDisconnects": 0,
+  "clients": 8,
+  "cutoverToHealthyMs": {
+    "n": 200,
+    "p50": 4.691,
+    "p95": 5.258,
+    "p99": 6.78,
+    "max": 8.896,
+    "unit": "ms"
+  },
+  "cutoverWindowMs": {
+    "n": 200,
+    "p50": 4.688,
+    "p95": 5.257,
+    "p99": 6.779,
+    "max": 8.751,
+    "unit": "ms"
+  },
+  "cutovers": 200,
+  "cuts": [
+    {
+      "windowUs": 8751,
+      "quiesceUs": 8692,
+      "queued": 70,
+      "replayed": 8,
+      "healthyUs": 8896
+    },
+    {
+      "windowUs": 4847,
+      "quiesceUs": 4808,
+      "queued": 39,
+      "replayed": 8,
+      "healthyUs": 4849
+    },
+    {
+      "windowUs": 5209,
+      "quiesceUs": 5170,
+      "queued": 42,
+      "replayed": 8,
+      "healthyUs": 5210
+    },
+    {
+      "windowUs": 4711,
+      "quiesceUs": 4626,
+      "queued": 36,
+      "replayed": 8,
+      "healthyUs": 4713
+    },
+    {
+      "windowUs": 4898,
+      "quiesceUs": 4865,
+      "queued": 40,
+      "replayed": 8,
+      "healthyUs": 4899
+    },
+    {
+      "windowUs": 5114,
+      "quiesceUs": 5079,
+      "queued": 40,
+      "replayed": 8,
+      "healthyUs": 5115
+    },
+    {
+      "windowUs": 5190,
+      "quiesceUs": 5151,
+      "queued": 41,
+      "replayed": 8,
+      "healthyUs": 5192
+    },
+    {
+      "windowUs": 4520,
+      "quiesceUs": 4485,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4521
+    },
+    {
+      "windowUs": 5149,
+      "quiesceUs": 5109,
+      "queued": 43,
+      "replayed": 8,
+      "healthyUs": 5151
+    },
+    {
+      "windowUs": 4942,
+      "quiesceUs": 4906,
+      "queued": 40,
+      "replayed": 8,
+      "healthyUs": 4943
+    },
+    {
+      "windowUs": 4214,
+      "quiesceUs": 4180,
+      "queued": 34,
+      "replayed": 8,
+      "healthyUs": 4215
+    },
+    {
+      "windowUs": 4587,
+      "quiesceUs": 4553,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4588
+    },
+    {
+      "windowUs": 4068,
+      "quiesceUs": 4007,
+      "queued": 32,
+      "replayed": 8,
+      "healthyUs": 4069
+    },
+    {
+      "windowUs": 4043,
+      "quiesceUs": 4012,
+      "queued": 32,
+      "replayed": 8,
+      "healthyUs": 4044
+    },
+    {
+      "windowUs": 5257,
+      "quiesceUs": 5220,
+      "queued": 42,
+      "replayed": 8,
+      "healthyUs": 5258
+    },
+    {
+      "windowUs": 4688,
+      "quiesceUs": 4592,
+      "queued": 38,
+      "replayed": 8,
+      "healthyUs": 4691
+    },
+    {
+      "windowUs": 3791,
+      "quiesceUs": 3756,
+      "queued": 29,
+      "replayed": 8,
+      "healthyUs": 3792
+    },
+    {
+      "windowUs": 4118,
+      "quiesceUs": 4089,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4119
+    },
+    {
+      "windowUs": 4306,
+      "quiesceUs": 4249,
+      "queued": 34,
+      "replayed": 8,
+      "healthyUs": 4307
+    },
+    {
+      "windowUs": 4498,
+      "quiesceUs": 4471,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4500
+    },
+    {
+      "windowUs": 5121,
+      "quiesceUs": 5079,
+      "queued": 43,
+      "replayed": 8,
+      "healthyUs": 5122
+    },
+    {
+      "windowUs": 3973,
+      "quiesceUs": 3930,
+      "queued": 32,
+      "replayed": 8,
+      "healthyUs": 3974
+    },
+    {
+      "windowUs": 4209,
+      "quiesceUs": 4172,
+      "queued": 34,
+      "replayed": 8,
+      "healthyUs": 4210
+    },
+    {
+      "windowUs": 4548,
+      "quiesceUs": 4523,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4548
+    },
+    {
+      "windowUs": 3955,
+      "quiesceUs": 3929,
+      "queued": 30,
+      "replayed": 8,
+      "healthyUs": 3956
+    },
+    {
+      "windowUs": 4072,
+      "quiesceUs": 4041,
+      "queued": 34,
+      "replayed": 8,
+      "healthyUs": 4073
+    },
+    {
+      "windowUs": 5279,
+      "quiesceUs": 5255,
+      "queued": 42,
+      "replayed": 8,
+      "healthyUs": 5280
+    },
+    {
+      "windowUs": 4519,
+      "quiesceUs": 4490,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4521
+    },
+    {
+      "windowUs": 5041,
+      "quiesceUs": 4994,
+      "queued": 40,
+      "replayed": 8,
+      "healthyUs": 5042
+    },
+    {
+      "windowUs": 5136,
+      "quiesceUs": 5099,
+      "queued": 40,
+      "replayed": 8,
+      "healthyUs": 5138
+    },
+    {
+      "windowUs": 5133,
+      "quiesceUs": 5106,
+      "queued": 42,
+      "replayed": 8,
+      "healthyUs": 5134
+    },
+    {
+      "windowUs": 4613,
+      "quiesceUs": 4575,
+      "queued": 36,
+      "replayed": 8,
+      "healthyUs": 4614
+    },
+    {
+      "windowUs": 5121,
+      "quiesceUs": 5087,
+      "queued": 42,
+      "replayed": 8,
+      "healthyUs": 5123
+    },
+    {
+      "windowUs": 5221,
+      "quiesceUs": 5188,
+      "queued": 42,
+      "replayed": 8,
+      "healthyUs": 5223
+    },
+    {
+      "windowUs": 4562,
+      "quiesceUs": 4529,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4564
+    },
+    {
+      "windowUs": 5038,
+      "quiesceUs": 5003,
+      "queued": 40,
+      "replayed": 8,
+      "healthyUs": 5040
+    },
+    {
+      "windowUs": 6456,
+      "quiesceUs": 6410,
+      "queued": 52,
+      "replayed": 8,
+      "healthyUs": 6457
+    },
+    {
+      "windowUs": 6789,
+      "quiesceUs": 6740,
+      "queued": 55,
+      "replayed": 8,
+      "healthyUs": 6790
+    },
+    {
+      "windowUs": 5103,
+      "quiesceUs": 5067,
+      "queued": 41,
+      "replayed": 8,
+      "healthyUs": 5104
+    },
+    {
+      "windowUs": 4540,
+      "quiesceUs": 4510,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4541
+    },
+    {
+      "windowUs": 3983,
+      "quiesceUs": 3949,
+      "queued": 32,
+      "replayed": 8,
+      "healthyUs": 3984
+    },
+    {
+      "windowUs": 5135,
+      "quiesceUs": 5100,
+      "queued": 42,
+      "replayed": 8,
+      "healthyUs": 5136
+    },
+    {
+      "windowUs": 5182,
+      "quiesceUs": 5148,
+      "queued": 42,
+      "replayed": 8,
+      "healthyUs": 5183
+    },
+    {
+      "windowUs": 5679,
+      "quiesceUs": 5647,
+      "queued": 46,
+      "replayed": 8,
+      "healthyUs": 5680
+    },
+    {
+      "windowUs": 5234,
+      "quiesceUs": 5208,
+      "queued": 41,
+      "replayed": 8,
+      "healthyUs": 5234
+    },
+    {
+      "windowUs": 4603,
+      "quiesceUs": 4577,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4604
+    },
+    {
+      "windowUs": 3988,
+      "quiesceUs": 3963,
+      "queued": 32,
+      "replayed": 8,
+      "healthyUs": 3989
+    },
+    {
+      "windowUs": 4102,
+      "quiesceUs": 4077,
+      "queued": 34,
+      "replayed": 8,
+      "healthyUs": 4103
+    },
+    {
+      "windowUs": 5256,
+      "quiesceUs": 5231,
+      "queued": 42,
+      "replayed": 8,
+      "healthyUs": 5256
+    },
+    {
+      "windowUs": 4540,
+      "quiesceUs": 4503,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4541
+    },
+    {
+      "windowUs": 4993,
+      "quiesceUs": 4957,
+      "queued": 40,
+      "replayed": 8,
+      "healthyUs": 4994
+    },
+    {
+      "windowUs": 5143,
+      "quiesceUs": 5107,
+      "queued": 43,
+      "replayed": 8,
+      "healthyUs": 5145
+    },
+    {
+      "windowUs": 5248,
+      "quiesceUs": 5211,
+      "queued": 42,
+      "replayed": 8,
+      "healthyUs": 5249
+    },
+    {
+      "windowUs": 4585,
+      "quiesceUs": 4548,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4587
+    },
+    {
+      "windowUs": 5091,
+      "quiesceUs": 5044,
+      "queued": 40,
+      "replayed": 8,
+      "healthyUs": 5092
+    },
+    {
+      "windowUs": 4998,
+      "quiesceUs": 4959,
+      "queued": 40,
+      "replayed": 8,
+      "healthyUs": 5000
+    },
+    {
+      "windowUs": 5174,
+      "quiesceUs": 5143,
+      "queued": 42,
+      "replayed": 8,
+      "healthyUs": 5175
+    },
+    {
+      "windowUs": 4517,
+      "quiesceUs": 4483,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4518
+    },
+    {
+      "windowUs": 3929,
+      "quiesceUs": 3895,
+      "queued": 31,
+      "replayed": 8,
+      "healthyUs": 3931
+    },
+    {
+      "windowUs": 4142,
+      "quiesceUs": 4118,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4143
+    },
+    {
+      "windowUs": 4202,
+      "quiesceUs": 4165,
+      "queued": 34,
+      "replayed": 8,
+      "healthyUs": 4203
+    },
+    {
+      "windowUs": 4571,
+      "quiesceUs": 4537,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4572
+    },
+    {
+      "windowUs": 3956,
+      "quiesceUs": 3922,
+      "queued": 31,
+      "replayed": 8,
+      "healthyUs": 3957
+    },
+    {
+      "windowUs": 4086,
+      "quiesceUs": 4043,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4087
+    },
+    {
+      "windowUs": 4218,
+      "quiesceUs": 4196,
+      "queued": 33,
+      "replayed": 8,
+      "healthyUs": 4219
+    },
+    {
+      "windowUs": 3623,
+      "quiesceUs": 3597,
+      "queued": 28,
+      "replayed": 8,
+      "healthyUs": 3624
+    },
+    {
+      "windowUs": 3942,
+      "quiesceUs": 3918,
+      "queued": 31,
+      "replayed": 8,
+      "healthyUs": 3943
+    },
+    {
+      "windowUs": 4108,
+      "quiesceUs": 4083,
+      "queued": 34,
+      "replayed": 8,
+      "healthyUs": 4109
+    },
+    {
+      "windowUs": 4180,
+      "quiesceUs": 4155,
+      "queued": 34,
+      "replayed": 8,
+      "healthyUs": 4181
+    },
+    {
+      "windowUs": 3531,
+      "quiesceUs": 3504,
+      "queued": 27,
+      "replayed": 8,
+      "healthyUs": 3531
+    },
+    {
+      "windowUs": 4090,
+      "quiesceUs": 4066,
+      "queued": 32,
+      "replayed": 8,
+      "healthyUs": 4091
+    },
+    {
+      "windowUs": 4089,
+      "quiesceUs": 4064,
+      "queued": 34,
+      "replayed": 8,
+      "healthyUs": 4089
+    },
+    {
+      "windowUs": 4242,
+      "quiesceUs": 4219,
+      "queued": 33,
+      "replayed": 8,
+      "healthyUs": 4243
+    },
+    {
+      "windowUs": 4611,
+      "quiesceUs": 4581,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4612
+    },
+    {
+      "windowUs": 4058,
+      "quiesceUs": 4025,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4059
+    },
+    {
+      "windowUs": 5047,
+      "quiesceUs": 5012,
+      "queued": 40,
+      "replayed": 8,
+      "healthyUs": 5048
+    },
+    {
+      "windowUs": 4226,
+      "quiesceUs": 4187,
+      "queued": 34,
+      "replayed": 8,
+      "healthyUs": 4227
+    },
+    {
+      "windowUs": 4521,
+      "quiesceUs": 4489,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4523
+    },
+    {
+      "windowUs": 3951,
+      "quiesceUs": 3925,
+      "queued": 32,
+      "replayed": 8,
+      "healthyUs": 3952
+    },
+    {
+      "windowUs": 4120,
+      "quiesceUs": 4092,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4121
+    },
+    {
+      "windowUs": 5391,
+      "quiesceUs": 5343,
+      "queued": 42,
+      "replayed": 8,
+      "healthyUs": 5393
+    },
+    {
+      "windowUs": 4504,
+      "quiesceUs": 4462,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4506
+    },
+    {
+      "windowUs": 4933,
+      "quiesceUs": 4900,
+      "queued": 37,
+      "replayed": 8,
+      "healthyUs": 4934
+    },
+    {
+      "windowUs": 4131,
+      "quiesceUs": 4109,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4132
+    },
+    {
+      "windowUs": 5239,
+      "quiesceUs": 5209,
+      "queued": 42,
+      "replayed": 8,
+      "healthyUs": 5239
+    },
+    {
+      "windowUs": 4598,
+      "quiesceUs": 4570,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4599
+    },
+    {
+      "windowUs": 4980,
+      "quiesceUs": 4957,
+      "queued": 40,
+      "replayed": 8,
+      "healthyUs": 4981
+    },
+    {
+      "windowUs": 4088,
+      "quiesceUs": 4068,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4089
+    },
+    {
+      "windowUs": 5241,
+      "quiesceUs": 5216,
+      "queued": 42,
+      "replayed": 8,
+      "healthyUs": 5241
+    },
+    {
+      "windowUs": 4541,
+      "quiesceUs": 4509,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4543
+    },
+    {
+      "windowUs": 4024,
+      "quiesceUs": 3995,
+      "queued": 32,
+      "replayed": 8,
+      "healthyUs": 4025
+    },
+    {
+      "windowUs": 4047,
+      "quiesceUs": 4024,
+      "queued": 32,
+      "replayed": 8,
+      "healthyUs": 4048
+    },
+    {
+      "windowUs": 5219,
+      "quiesceUs": 5198,
+      "queued": 42,
+      "replayed": 8,
+      "healthyUs": 5220
+    },
+    {
+      "windowUs": 4603,
+      "quiesceUs": 4579,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4604
+    },
+    {
+      "windowUs": 4068,
+      "quiesceUs": 4049,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4068
+    },
+    {
+      "windowUs": 4023,
+      "quiesceUs": 4002,
+      "queued": 32,
+      "replayed": 8,
+      "healthyUs": 4024
+    },
+    {
+      "windowUs": 5238,
+      "quiesceUs": 5216,
+      "queued": 42,
+      "replayed": 8,
+      "healthyUs": 5239
+    },
+    {
+      "windowUs": 4594,
+      "quiesceUs": 4570,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4595
+    },
+    {
+      "windowUs": 4935,
+      "quiesceUs": 4911,
+      "queued": 40,
+      "replayed": 8,
+      "healthyUs": 4936
+    },
+    {
+      "windowUs": 4210,
+      "quiesceUs": 4185,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4211
+    },
+    {
+      "windowUs": 5166,
+      "quiesceUs": 5135,
+      "queued": 42,
+      "replayed": 8,
+      "healthyUs": 5167
+    },
+    {
+      "windowUs": 4539,
+      "quiesceUs": 4509,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4540
+    },
+    {
+      "windowUs": 3975,
+      "quiesceUs": 3952,
+      "queued": 32,
+      "replayed": 8,
+      "healthyUs": 3976
+    },
+    {
+      "windowUs": 4146,
+      "quiesceUs": 4127,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4147
+    },
+    {
+      "windowUs": 5173,
+      "quiesceUs": 5154,
+      "queued": 41,
+      "replayed": 8,
+      "healthyUs": 5174
+    },
+    {
+      "windowUs": 4651,
+      "quiesceUs": 4622,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4652
+    },
+    {
+      "windowUs": 3986,
+      "quiesceUs": 3953,
+      "queued": 31,
+      "replayed": 8,
+      "healthyUs": 3987
+    },
+    {
+      "windowUs": 5077,
+      "quiesceUs": 5047,
+      "queued": 42,
+      "replayed": 8,
+      "healthyUs": 5078
+    },
+    {
+      "windowUs": 5230,
+      "quiesceUs": 5205,
+      "queued": 42,
+      "replayed": 8,
+      "healthyUs": 5231
+    },
+    {
+      "windowUs": 4549,
+      "quiesceUs": 4527,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4549
+    },
+    {
+      "windowUs": 4010,
+      "quiesceUs": 3983,
+      "queued": 32,
+      "replayed": 8,
+      "healthyUs": 4011
+    },
+    {
+      "windowUs": 4090,
+      "quiesceUs": 4066,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4091
+    },
+    {
+      "windowUs": 5201,
+      "quiesceUs": 5177,
+      "queued": 41,
+      "replayed": 8,
+      "healthyUs": 5202
+    },
+    {
+      "windowUs": 4554,
+      "quiesceUs": 4528,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4555
+    },
+    {
+      "windowUs": 4013,
+      "quiesceUs": 3984,
+      "queued": 33,
+      "replayed": 8,
+      "healthyUs": 4016
+    },
+    {
+      "windowUs": 5050,
+      "quiesceUs": 5028,
+      "queued": 40,
+      "replayed": 8,
+      "healthyUs": 5051
+    },
+    {
+      "windowUs": 5305,
+      "quiesceUs": 5280,
+      "queued": 42,
+      "replayed": 8,
+      "healthyUs": 5306
+    },
+    {
+      "windowUs": 4567,
+      "quiesceUs": 4535,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4568
+    },
+    {
+      "windowUs": 4969,
+      "quiesceUs": 4926,
+      "queued": 40,
+      "replayed": 8,
+      "healthyUs": 4970
+    },
+    {
+      "windowUs": 5122,
+      "quiesceUs": 5085,
+      "queued": 42,
+      "replayed": 8,
+      "healthyUs": 5124
+    },
+    {
+      "windowUs": 5213,
+      "quiesceUs": 5180,
+      "queued": 42,
+      "replayed": 8,
+      "healthyUs": 5214
+    },
+    {
+      "windowUs": 4602,
+      "quiesceUs": 4562,
+      "queued": 37,
+      "replayed": 8,
+      "healthyUs": 4604
+    },
+    {
+      "windowUs": 4955,
+      "quiesceUs": 4915,
+      "queued": 38,
+      "replayed": 8,
+      "healthyUs": 4956
+    },
+    {
+      "windowUs": 5102,
+      "quiesceUs": 5066,
+      "queued": 42,
+      "replayed": 8,
+      "healthyUs": 5103
+    },
+    {
+      "windowUs": 5245,
+      "quiesceUs": 5209,
+      "queued": 42,
+      "replayed": 8,
+      "healthyUs": 5246
+    },
+    {
+      "windowUs": 4529,
+      "quiesceUs": 4495,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4530
+    },
+    {
+      "windowUs": 4990,
+      "quiesceUs": 4953,
+      "queued": 40,
+      "replayed": 8,
+      "healthyUs": 4991
+    },
+    {
+      "windowUs": 5088,
+      "quiesceUs": 5053,
+      "queued": 42,
+      "replayed": 8,
+      "healthyUs": 5089
+    },
+    {
+      "windowUs": 5214,
+      "quiesceUs": 5181,
+      "queued": 41,
+      "replayed": 8,
+      "healthyUs": 5215
+    },
+    {
+      "windowUs": 4539,
+      "quiesceUs": 4496,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4540
+    },
+    {
+      "windowUs": 4019,
+      "quiesceUs": 3997,
+      "queued": 32,
+      "replayed": 8,
+      "healthyUs": 4020
+    },
+    {
+      "windowUs": 4101,
+      "quiesceUs": 4081,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4102
+    },
+    {
+      "windowUs": 5236,
+      "quiesceUs": 5211,
+      "queued": 42,
+      "replayed": 8,
+      "healthyUs": 5237
+    },
+    {
+      "windowUs": 4661,
+      "quiesceUs": 4617,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4663
+    },
+    {
+      "windowUs": 5044,
+      "quiesceUs": 4995,
+      "queued": 40,
+      "replayed": 8,
+      "healthyUs": 5045
+    },
+    {
+      "windowUs": 3927,
+      "quiesceUs": 3899,
+      "queued": 32,
+      "replayed": 8,
+      "healthyUs": 3928
+    },
+    {
+      "windowUs": 4232,
+      "quiesceUs": 4208,
+      "queued": 33,
+      "replayed": 8,
+      "healthyUs": 4233
+    },
+    {
+      "windowUs": 4657,
+      "quiesceUs": 4617,
+      "queued": 36,
+      "replayed": 8,
+      "healthyUs": 4658
+    },
+    {
+      "windowUs": 4963,
+      "quiesceUs": 4933,
+      "queued": 38,
+      "replayed": 8,
+      "healthyUs": 4964
+    },
+    {
+      "windowUs": 5126,
+      "quiesceUs": 5099,
+      "queued": 43,
+      "replayed": 8,
+      "healthyUs": 5127
+    },
+    {
+      "windowUs": 5200,
+      "quiesceUs": 5176,
+      "queued": 41,
+      "replayed": 8,
+      "healthyUs": 5201
+    },
+    {
+      "windowUs": 4628,
+      "quiesceUs": 4600,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4629
+    },
+    {
+      "windowUs": 3981,
+      "quiesceUs": 3957,
+      "queued": 31,
+      "replayed": 8,
+      "healthyUs": 3982
+    },
+    {
+      "windowUs": 5049,
+      "quiesceUs": 5027,
+      "queued": 41,
+      "replayed": 8,
+      "healthyUs": 5049
+    },
+    {
+      "windowUs": 5238,
+      "quiesceUs": 5213,
+      "queued": 42,
+      "replayed": 8,
+      "healthyUs": 5239
+    },
+    {
+      "windowUs": 4559,
+      "quiesceUs": 4537,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4560
+    },
+    {
+      "windowUs": 5150,
+      "quiesceUs": 5061,
+      "queued": 42,
+      "replayed": 8,
+      "healthyUs": 5151
+    },
+    {
+      "windowUs": 5003,
+      "quiesceUs": 4971,
+      "queued": 40,
+      "replayed": 8,
+      "healthyUs": 5004
+    },
+    {
+      "windowUs": 5176,
+      "quiesceUs": 5136,
+      "queued": 42,
+      "replayed": 8,
+      "healthyUs": 5178
+    },
+    {
+      "windowUs": 6779,
+      "quiesceUs": 6739,
+      "queued": 54,
+      "replayed": 8,
+      "healthyUs": 6780
+    },
+    {
+      "windowUs": 4933,
+      "quiesceUs": 4901,
+      "queued": 40,
+      "replayed": 8,
+      "healthyUs": 4934
+    },
+    {
+      "windowUs": 5209,
+      "quiesceUs": 5167,
+      "queued": 42,
+      "replayed": 8,
+      "healthyUs": 5211
+    },
+    {
+      "windowUs": 4512,
+      "quiesceUs": 4468,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4514
+    },
+    {
+      "windowUs": 5082,
+      "quiesceUs": 5035,
+      "queued": 42,
+      "replayed": 8,
+      "healthyUs": 5083
+    },
+    {
+      "windowUs": 4991,
+      "quiesceUs": 4954,
+      "queued": 40,
+      "replayed": 8,
+      "healthyUs": 4992
+    },
+    {
+      "windowUs": 4780,
+      "quiesceUs": 4749,
+      "queued": 37,
+      "replayed": 8,
+      "healthyUs": 4782
+    },
+    {
+      "windowUs": 4195,
+      "quiesceUs": 4158,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4196
+    },
+    {
+      "windowUs": 5172,
+      "quiesceUs": 5135,
+      "queued": 42,
+      "replayed": 8,
+      "healthyUs": 5173
+    },
+    {
+      "windowUs": 4577,
+      "quiesceUs": 4538,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4578
+    },
+    {
+      "windowUs": 4961,
+      "quiesceUs": 4931,
+      "queued": 40,
+      "replayed": 8,
+      "healthyUs": 4963
+    },
+    {
+      "windowUs": 5121,
+      "quiesceUs": 5088,
+      "queued": 42,
+      "replayed": 8,
+      "healthyUs": 5122
+    },
+    {
+      "windowUs": 5221,
+      "quiesceUs": 5168,
+      "queued": 42,
+      "replayed": 8,
+      "healthyUs": 5222
+    },
+    {
+      "windowUs": 4602,
+      "quiesceUs": 4568,
+      "queued": 36,
+      "replayed": 8,
+      "healthyUs": 4603
+    },
+    {
+      "windowUs": 5027,
+      "quiesceUs": 4982,
+      "queued": 43,
+      "replayed": 8,
+      "healthyUs": 5028
+    },
+    {
+      "windowUs": 5077,
+      "quiesceUs": 5043,
+      "queued": 40,
+      "replayed": 8,
+      "healthyUs": 5078
+    },
+    {
+      "windowUs": 5187,
+      "quiesceUs": 5156,
+      "queued": 42,
+      "replayed": 8,
+      "healthyUs": 5188
+    },
+    {
+      "windowUs": 4505,
+      "quiesceUs": 4483,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4506
+    },
+    {
+      "windowUs": 5114,
+      "quiesceUs": 5069,
+      "queued": 42,
+      "replayed": 8,
+      "healthyUs": 5116
+    },
+    {
+      "windowUs": 5089,
+      "quiesceUs": 5053,
+      "queued": 40,
+      "replayed": 8,
+      "healthyUs": 5091
+    },
+    {
+      "windowUs": 5240,
+      "quiesceUs": 5152,
+      "queued": 42,
+      "replayed": 8,
+      "healthyUs": 5242
+    },
+    {
+      "windowUs": 4527,
+      "quiesceUs": 4497,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4528
+    },
+    {
+      "windowUs": 4003,
+      "quiesceUs": 3976,
+      "queued": 32,
+      "replayed": 8,
+      "healthyUs": 4004
+    },
+    {
+      "windowUs": 5076,
+      "quiesceUs": 5042,
+      "queued": 40,
+      "replayed": 8,
+      "healthyUs": 5077
+    },
+    {
+      "windowUs": 5215,
+      "quiesceUs": 5171,
+      "queued": 42,
+      "replayed": 8,
+      "healthyUs": 5216
+    },
+    {
+      "windowUs": 4570,
+      "quiesceUs": 4547,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4571
+    },
+    {
+      "windowUs": 3943,
+      "quiesceUs": 3920,
+      "queued": 32,
+      "replayed": 8,
+      "healthyUs": 3944
+    },
+    {
+      "windowUs": 4163,
+      "quiesceUs": 4138,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4163
+    },
+    {
+      "windowUs": 5215,
+      "quiesceUs": 5192,
+      "queued": 42,
+      "replayed": 8,
+      "healthyUs": 5216
+    },
+    {
+      "windowUs": 4562,
+      "quiesceUs": 4538,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4563
+    },
+    {
+      "windowUs": 4013,
+      "quiesceUs": 3989,
+      "queued": 32,
+      "replayed": 8,
+      "healthyUs": 4014
+    },
+    {
+      "windowUs": 5136,
+      "quiesceUs": 5115,
+      "queued": 42,
+      "replayed": 8,
+      "healthyUs": 5137
+    },
+    {
+      "windowUs": 5172,
+      "quiesceUs": 5147,
+      "queued": 42,
+      "replayed": 8,
+      "healthyUs": 5173
+    },
+    {
+      "windowUs": 4588,
+      "quiesceUs": 4563,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4589
+    },
+    {
+      "windowUs": 3991,
+      "quiesceUs": 3969,
+      "queued": 32,
+      "replayed": 8,
+      "healthyUs": 3992
+    },
+    {
+      "windowUs": 4124,
+      "quiesceUs": 4099,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4125
+    },
+    {
+      "windowUs": 5276,
+      "quiesceUs": 5231,
+      "queued": 42,
+      "replayed": 8,
+      "healthyUs": 5277
+    },
+    {
+      "windowUs": 4575,
+      "quiesceUs": 4527,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4577
+    },
+    {
+      "windowUs": 4966,
+      "quiesceUs": 4934,
+      "queued": 39,
+      "replayed": 8,
+      "healthyUs": 4967
+    },
+    {
+      "windowUs": 5105,
+      "quiesceUs": 5071,
+      "queued": 42,
+      "replayed": 8,
+      "healthyUs": 5106
+    },
+    {
+      "windowUs": 5270,
+      "quiesceUs": 5233,
+      "queued": 42,
+      "replayed": 8,
+      "healthyUs": 5271
+    },
+    {
+      "windowUs": 4628,
+      "quiesceUs": 4587,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4629
+    },
+    {
+      "windowUs": 5000,
+      "quiesceUs": 4969,
+      "queued": 40,
+      "replayed": 8,
+      "healthyUs": 5001
+    },
+    {
+      "windowUs": 5047,
+      "quiesceUs": 5016,
+      "queued": 40,
+      "replayed": 8,
+      "healthyUs": 5049
+    },
+    {
+      "windowUs": 5253,
+      "quiesceUs": 5217,
+      "queued": 42,
+      "replayed": 8,
+      "healthyUs": 5254
+    },
+    {
+      "windowUs": 4570,
+      "quiesceUs": 4537,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4571
+    },
+    {
+      "windowUs": 4923,
+      "quiesceUs": 4892,
+      "queued": 40,
+      "replayed": 8,
+      "healthyUs": 4924
+    },
+    {
+      "windowUs": 5179,
+      "quiesceUs": 5153,
+      "queued": 43,
+      "replayed": 8,
+      "healthyUs": 5180
+    },
+    {
+      "windowUs": 5196,
+      "quiesceUs": 5176,
+      "queued": 42,
+      "replayed": 8,
+      "healthyUs": 5197
+    },
+    {
+      "windowUs": 4554,
+      "quiesceUs": 4531,
+      "queued": 35,
+      "replayed": 8,
+      "healthyUs": 4555
+    },
+    {
+      "windowUs": 4987,
+      "quiesceUs": 4954,
+      "queued": 40,
+      "replayed": 8,
+      "healthyUs": 4988
+    }
+  ],
+  "host": "darwin/arm64 go1.27.0, 14 CPUs",
+  "interMessageIntervalS": 0.001,
+  "lostOrReordered": 0,
+  "messages": 34034,
+  "muxStatus": {
+    "active": "a",
+    "epoch": 201,
+    "workers": [
+      "a:96523",
+      "b:96524"
+    ],
+    "conns": 0,
+    "pending": 0,
+    "paused": false,
+    "dropped": 0,
+    "cutovers": 201,
+    "lastCutover": {
+      "ok": true,
+      "from": "b",
+      "to": "a",
+      "epoch": 201,
+      "windowMicros": 4987,
+      "quiesceMicros": 4954,
+      "queued": 40,
+      "replayed": 8
+    }
+  },
+  "quiesceCommit": "64 KiB write + fsync per quiesce",
+  "rttAllMs": {
+    "n": 34034,
+    "p50": 0.082,
+    "p95": 3.86,
+    "p99": 4.985,
+    "max": 8.934,
+    "unit": "ms"
+  },
+  "rttDuringCutoverMs": {
+    "n": 13947,
+    "p50": 0.617,
+    "p95": 4.552,
+    "p99": 5.258,
+    "max": 8.934,
+    "unit": "ms"
+  },
+  "rttSteadyMs": {
+    "n": 20087,
+    "p50": 0.077,
+    "p95": 0.113,
+    "p99": 0.145,
+    "max": 0.509,
+    "unit": "ms"
+  },
+  "windowDefinition": "dispatch paused -\u003e old quiesced -\u003e new activated -\u003e queue flushed -\u003e dispatch resumed",
+  "workerReadyMs": {
+    "n": 2,
+    "p50": 6.393,
+    "p95": 6.393,
+    "p99": 6.393,
+    "max": 6.393,
+    "unit": "ms"
+  }
+}

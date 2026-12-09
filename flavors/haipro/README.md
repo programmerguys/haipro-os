@@ -29,6 +29,7 @@ HaiPro OS 是基于开源 [Taku OS](https://github.com/Taku-OS/taku-os) 构建�
 | [`../../docs/haipro-ambient.md`](../../docs/haipro-ambient.md) | 感知层：标准事件、降噪规则、投递到 single chat、Mac `ambient.event` |
 | [`ota/`](ota/README.md) | 双向无感热更：`ota-publish.py`（签名清单）、`ota-serve.py`（只读分发）、`ota-push.py`（远程推送 `ota.apply` 并等回报）；手机端 `OtaUpdateManager`（`ota/config|check|apply|status`，15 秒看门狗自动回滚） |
 | [`tests/test_ota.py`](tests/test_ota.py) | 热更发布/签名/验签、篡改与 SHA-256 拒绝、只读分发、推送与回报测试（与 `HaiproOtaTest.java` 共享 HMAC 向量） |
+| [`hotcut/`](hotcut/README.md) | 热重载 M2.2 守护进程热切底座（Go）：极薄常驻 `broker-mux` 终结外部 WS/SSE/HTTP 长连接，`haipro-supervisor` 管 A/B 槽 Warm Standby、Ed25519 验签、3 s 看门狗回滚；memfd 无锁环 + 1 字节唤醒 + `SCM_RIGHTS`；Broker 侧 `bundles/` RCU 热载、`invoke` 总线与 `rollback/*` floor |
 | [`apps/`](apps/README.md) | HaiPro Suite：日报、记忆、白板、指挥台四款独立桌面 APK（共享设计系统与家族图标，经开放访问 provider 直连 Broker），`build-suite.sh` 一键编译签名 |
 | [`tests/test_suite_apps.py`](tests/test_suite_apps.py) | HaiPro Suite 的 Manifest、包名、家族图标、Broker 方法名、不含 HTML 小工具宿主与构建脚本测试 |
 | [`../../system/assistant/assets/skills/haipro-personal-workflow/SKILL.md`](../../system/assistant/assets/skills/haipro-personal-workflow/SKILL.md) | 预装的个人助理工作流技能 |
