@@ -120,8 +120,8 @@ if ((dry_run)); then
     ((online)) || printf 'Would connect to %s.\n' "$endpoint"
     printf 'Would verify ro.build.type=userdebug.\n'
     [[ -z $broker ]] || printf 'Would root and remount, back up Broker, atomically replace it with %s, and restart taku_broker.\n' "$broker"
-    [[ -z $assistant ]] || printf 'Would run adb install -r --no-incremental --no-incremental %s.\n' "$assistant"
-    [[ -z $agent ]] || printf 'Would run adb install -r --no-incremental --no-incremental %s.\n' "$agent"
+    [[ -z $assistant ]] || printf 'Would run adb install -r --no-incremental %s.\n' "$assistant"
+    [[ -z $agent ]] || printf 'Would run adb install -r --no-incremental %s.\n' "$agent"
     [[ -n $broker$assistant$agent ]] || printf 'No artifacts found. Build them or specify their paths.\n'
     ((skip_smoke)) || printf 'Would check Broker, recent crash logs and default input method.\n'
     exit 0
@@ -213,8 +213,8 @@ REPLACE
     trap - EXIT
 fi
 
-[[ -z $assistant ]] || "${device[@]}" install -r "$assistant"
-[[ -z $agent ]] || "${device[@]}" install -r "$agent"
+[[ -z $assistant ]] || "${device[@]}" install -r --no-incremental "$assistant"
+[[ -z $agent ]] || "${device[@]}" install -r --no-incremental "$agent"
 
 if (( ! skip_smoke )); then
     running=0

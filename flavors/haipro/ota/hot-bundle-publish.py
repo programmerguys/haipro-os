@@ -418,7 +418,7 @@ def drill_commands(args):
         f"{adb} shell 'mkdir -p {inbox}'",
         *(f"{adb} push {out / name} {inbox}/{name}" for name in names),
         f"{adb} push {out / 'manifest.json'} {inbox}/manifest.json",
-        f"{adb} shell 'u=$(stat -c %u /data/user/0/{PACKAGE}); ctx=$(ls -dZ /data/user/0/{PACKAGE}/files | awk \"{{print \\$1}}\"); chown -R $u:$u {inbox}; chcon -R \"$ctx\" {inbox}; restorecon /system_ext/etc/haipro'",
+        f"{adb} shell 'u=$(stat -c %u /data/user/0/{PACKAGE}); ctx=$(ls -dZ /data/user/0/{PACKAGE}/files | awk \"{{print \\$1}}\"); chown -R $u:$u {inbox}; chcon -R \"$ctx\" {inbox}'",
         "# the app's inbox watcher stages the build once the inbox settles (no restart); the cold starts",
         "# below cover builds without the watcher and the drills; opt in to automatic hot cuts with",
         f"#   {adb} shell 'touch /data/user/0/{PACKAGE}/files/hot_slots/auto_cut'",

@@ -191,7 +191,6 @@ block scoping 必须保留：随包的 `hermesc` 默认关闭 `-Xes6-block-scopi
 | 红队 A+B | 已合入 | [#127](https://github.com/programmerguys/haipro-os/pull/127) | `1d9d3d81` | 见 #127 | — | — | — | M1.1 / M1.2 红队 P0/P1 加固 + M1.3 ctrl-stream 上限 |
 | 红队 C | 已合入 | [#131](https://github.com/programmerguys/haipro-os/pull/131) | `0c6689ff` | 见 #131 | — | — | — | M2.2（`hotcut`/`connect`/`broker`）红队加固（4 P0 + 5 P1 + 4 P2） |
 | 红队 D | 已合入 | [#132](https://github.com/programmerguys/haipro-os/pull/132) | `a9930660` | 见 #132 | — | — | — | M1.3 红队加固（3 P0 + 4 P1 + 3 P2）；预热升级为 64 KiB 复用缓冲顺序 `read()`，消除 `mmap` `SIGBUS` 与 VMA 泄漏 |
-
 | Wave 2-A | 已合入 | [#134](https://github.com/programmerguys/haipro-os/pull/134) | `2481ba11` | — | — | — | — | 契约同步；开发态 Expo 58 内置 `Noxcturnal` Oxc；移除 30 ms 等待；自适应防抖 |
 | Wave 2-C | 已合入 | [#135](https://github.com/programmerguys/haipro-os/pull/135) | `94760dc6` | — | — | — | — | L1 原生直达 `GenUiDirectIngress` p50 5.3 µs；`RuleBundleRegistry` 缓存；`DeployAsync` 14 ms；双 App 升级 Android 17 `targetSdk 37` |
 | Wave 2-B | 已合入 | [#136](https://github.com/programmerguys/haipro-os/pull/136) | `c881a7ee` | — | — | — | — | `overlay.hbc` 覆盖层；`FileObserver` 免重启自动入槽；10 段 `HotCutTimeline` 埋点 |
