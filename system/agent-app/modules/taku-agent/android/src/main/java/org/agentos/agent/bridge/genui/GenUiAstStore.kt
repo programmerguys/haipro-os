@@ -37,6 +37,17 @@ class GenUiFrameVerifier(
 
   companion object {
     val INTEGRITY_ONLY = GenUiFrameVerifier()
+
+    /**
+     * In-process frames over the binary bridge: same trust domain as the JS bundle that compiled them,
+     * so the SHA-256 trailer guards nothing the bridge can corrupt and the encoder may omit it (saving
+     * the pure-JS digest). A trailer that is present is still checked by the codec; a signature still
+     * verifies.
+     */
+    val IN_PROCESS = GenUiFrameVerifier(requireSha = false)
+
+    /** Frames from outside the JS bundle: Ed25519 from [trust] is mandatory; the signature covers the digest's job. */
+    fun signed(trust: TrustAnchors) = GenUiFrameVerifier(trust, requireSignature = true, requireSha = false)
   }
 }
 
@@ -92,10 +103,16 @@ class GenUiAstStore(
   fun removeListener(listener: Listener) { listeners -= listener }
   val hasListeners: Boolean get() = listeners.isNotEmpty()
 
-  fun commit(bytes: ByteArray): GenUiCommit = synchronized(lock) {
+  /**
+   * Decode → verify → apply under the store lock. [policy] overrides the store's verifier for one call:
+   * the same surface store serves the in-process JS lane (integrity policy) and the native direct lane
+   * ([GenUiSurfaces.commitDirectBytes], signature required), so trust is a property of the source, not
+   * of the surface.
+   */
+  fun commit(bytes: ByteArray, policy: GenUiFrameVerifier = verifier): GenUiCommit = synchronized(lock) {
     val start = clock()
     val decoded = try {
-      GenUiAstCodec.decode(bytes).also { verifier.verify(bytes, it) }
+      GenUiAstCodec.decode(bytes).also { policy.verify(bytes, it) }
     } catch (e: GenUiAstRejected) {
       probe.recordRejected(e.code)
       throw e

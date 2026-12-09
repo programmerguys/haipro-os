@@ -1,4 +1,4 @@
-import React, {useEffect, useMemo} from 'react';
+import React, {useLayoutEffect, useMemo} from 'react';
 import {Platform, type ViewProps} from 'react-native';
 import {requireNativeView, requireOptionalNativeModule} from 'expo';
 import {createGenUiAstBridge, type GenUiNative} from './genuiAstPatch';
@@ -26,7 +26,10 @@ export type GenUiSurfaceProps = ViewProps & {
  */
 export function GenUiSurface({surfaceId, tree, onAction, ...props}: GenUiSurfaceProps) {
   const bridge = useMemo(() => createGenUiAstBridge(native, surfaceId), [surfaceId]);
-  useEffect(() => {
+  // Layout effect: the frame reaches the native store in the same commit that mounts or updates the
+  // host view, before the paint. A passive effect would run after it, so every change (and the first
+  // mount) would show one frame late.
+  useLayoutEffect(() => {
     const result = bridge.render(tree);
     if (result && !result.ok) console.warn('[genui-ast] frame refused', surfaceId, result.code);
   }, [bridge, surfaceId, tree]);

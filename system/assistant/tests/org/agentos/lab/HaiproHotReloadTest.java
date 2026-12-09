@@ -4,6 +4,9 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardWatchEventKinds;
+import java.nio.file.WatchEvent;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.FileTime;
 import java.util.Random;
@@ -71,6 +74,8 @@ public final class HaiproHotReloadTest {
         invokeBus();
         hostileFilesKeepTheSnapshot();
         replacedDirectoryIsWatchedAgain();
+        perFileParseCache();
+        watchBatchClassification();
         globsMatchInLinearTime();
         invokePayloadsAreCopies();
         rollbackIndex();
@@ -515,5 +520,100 @@ public final class HaiproHotReloadTest {
         r = control.control(new JSONObject().put("action", "invoke").put("capability", "rollback.check").put("payload", new JSONObject().put("component", "jsBundle").put("index", 3)));
         check(!r.getJSONObject("result").getBoolean("accepted"), "invoke -> rollback/check");
         check(HaiproControl.ACTIONS.contains("invoke") && HaiproControl.ACTIONS.contains("rollback/raise"), "Actions registered");
+    }
+
+    /**
+     * Single-file changes re-read one file, not the directory: the poll and watch paths reuse every cached parse whose
+     * (name, fileKey, size, mtime) is unchanged; a watch event naming a file drops its cache even when its attributes
+     * were forged back; an explicit reload re-reads everything.
+     */
+    static void perFileParseCache() throws Exception {
+        File dir = tempDir("cache");
+        RuleBundleRegistry reg = new RuleBundleRegistry(dir, clock::get);
+        int n = 200;
+        for (int i = 0; i < n; i++) put(dir, "r" + i, bundle("r" + i, "route", 1, new JSONObject().put("routes", new JSONArray().put(new JSONObject().put("capability", "alias.f" + i).put("to", "target.f" + i)))));
+        long t0 = System.nanoTime();
+        check(reg.reload().getBoolean("changed"), "first load");
+        double fullMs = (System.nanoTime() - t0) / 1e6;
+        JSONObject s0 = reg.status();
+        check(s0.getLong("filesParsed") == n && s0.getLong("filesReused") == 0, "first load parses all: " + s0);
+
+        // One file changes (atomic rename): the poll path re-reads exactly that file.
+        put(dir, "r7", bundle("r7", "route", 2, new JSONObject().put("routes", new JSONArray().put(new JSONObject().put("capability", "alias.f7").put("to", "target.changed")))));
+        long t1 = System.nanoTime();
+        JSONObject r = reg.reload(false);
+        double oneMs = (System.nanoTime() - t1) / 1e6;
+        JSONObject s1 = reg.status();
+        check(r.getBoolean("changed") && reg.current().resolve("alias.f7").equals("target.changed"), "poll picked up r7: " + r);
+        check(s1.getLong("filesParsed") == n + 1 && s1.getLong("filesReused") == n - 1, "only r7 re-parsed: " + s1);
+        System.out.printf("Bundle reload, 1 of %d files changed: full parse %.2fms -> cached %.2fms%n", n, fullMs, oneMs);
+
+        // In-place rewrite with the same size and a forged-back mtime: invisible to attributes, so only a watch event
+        // naming the file (dirty set) may re-read it, and it does.
+        File f = new File(dir, "r9.json");
+        java.nio.file.attribute.FileTime mtime = Files.getLastModifiedTime(f.toPath());
+        String before = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
+        String after = before.replace("target.f9", "target.g9");
+        check(after.length() == before.length(), "same size rewrite");
+        Files.write(f.toPath(), after.getBytes(StandardCharsets.UTF_8));
+        Files.setLastModifiedTime(f.toPath(), mtime);
+        check(reg.reload(true, java.util.Set.of("r9.json")).getBoolean("changed") && reg.current().resolve("alias.f9").equals("target.g9"), "dirty name re-read");
+        JSONObject s2 = reg.status();
+        check(s2.getLong("filesParsed") == n + 2, "one more parse: " + s2);
+
+        // A file that becomes invalid refuses the set; fixing it re-reads only that file again.
+        put(dir, "r3", "{");
+        check(reg.reload(false).has("error") && reg.current().resolve("alias.f3").equals("target.f3"), "invalid file refused, old rules stay");
+        put(dir, "r3", bundle("r3", "route", 3, new JSONObject().put("routes", new JSONArray().put(new JSONObject().put("capability", "alias.f3").put("to", "target.h3")))));
+        long parsedBefore = reg.status().getLong("filesParsed");
+        check(reg.reload(false).getBoolean("changed") && reg.current().resolve("alias.f3").equals("target.h3"), "fixed");
+        check(reg.status().getLong("filesParsed") == parsedBefore + 1, "fix re-reads one file");
+
+        // Cross-file rules still run over cached bundles: a new file duplicating a cached route is refused.
+        put(dir, "dup", bundle("dup", "route", 1, new JSONObject().put("routes", new JSONArray().put(new JSONObject().put("capability", "alias.f5").put("to", "x.y")))));
+        JSONObject dup = reg.reload(false);
+        check(dup.has("error") && dup.getJSONObject("error").getString("code").equals("BUNDLE_ROUTE_DUPLICATE"), "duplicate vs cached file: " + dup);
+        check(new File(dir, "dup.json").delete(), "cleanup");
+        check(!reg.reload(false).has("error"), "back to valid");
+
+        // Deleted files leave the published set and the cache; the same content digest publishes nothing.
+        check(new File(dir, "r0.json").delete(), "delete r0");
+        check(reg.reload(false).getBoolean("changed") && !reg.current().bundles.containsKey("r0"), "deletion");
+        String digest = reg.current().digest;
+        long explicitBefore = reg.status().getLong("filesParsed");
+        check(!reg.reload().getBoolean("changed") && reg.current().digest.equals(digest), "explicit reload, same digest");
+        check(reg.status().getLong("filesParsed") == explicitBefore + n - 1, "explicit reload re-reads everything");
+    }
+
+    static WatchEvent<Path> event(WatchEvent.Kind<Path> kind, String name) {
+        return new WatchEvent<>() {
+            public WatchEvent.Kind<Path> kind() { return kind; }
+            public int count() { return 1; }
+            public Path context() { return java.nio.file.Paths.get(name); }
+        };
+    }
+
+    /** CREATE (rename into place) and DELETE reload at once, MODIFY debounces, temp/dot-only drains reload nothing. */
+    static void watchBatchClassification() throws Exception {
+        RuleBundleRegistry.WatchBatch rename = new RuleBundleRegistry.WatchBatch();
+        rename.add(List.of(event(StandardWatchEventKinds.ENTRY_CREATE, ".p.json.tmp"), event(StandardWatchEventKinds.ENTRY_MODIFY, ".p.json.tmp"),
+                event(StandardWatchEventKinds.ENTRY_DELETE, ".p.json.tmp"), event(StandardWatchEventKinds.ENTRY_CREATE, "p.json")));
+        check(rename.relevant() && !rename.modified && !rename.all && rename.names.equals(java.util.Set.of("p.json")), "atomic rename: immediate, one dirty name");
+        RuleBundleRegistry.WatchBatch temp = new RuleBundleRegistry.WatchBatch();
+        temp.add(List.of(event(StandardWatchEventKinds.ENTRY_CREATE, ".p.json.tmp"), event(StandardWatchEventKinds.ENTRY_MODIFY, ".p.json.tmp"), event(StandardWatchEventKinds.ENTRY_CREATE, "notes.txt")));
+        check(!temp.relevant(), "temp-file-only drain reloads nothing");
+        RuleBundleRegistry.WatchBatch inPlace = new RuleBundleRegistry.WatchBatch();
+        inPlace.add(List.of(event(StandardWatchEventKinds.ENTRY_MODIFY, "p.json")));
+        check(inPlace.relevant() && inPlace.modified, "in-place write debounces");
+        RuleBundleRegistry.WatchBatch deleted = new RuleBundleRegistry.WatchBatch();
+        deleted.add(List.of(event(StandardWatchEventKinds.ENTRY_DELETE, "p.json")));
+        check(deleted.relevant() && !deleted.modified, "delete: immediate");
+        RuleBundleRegistry.WatchBatch overflow = new RuleBundleRegistry.WatchBatch();
+        overflow.add(List.of(new WatchEvent<Object>() {
+            public WatchEvent.Kind<Object> kind() { return StandardWatchEventKinds.OVERFLOW; }
+            public int count() { return 1; }
+            public Object context() { return null; }
+        }));
+        check(overflow.relevant() && overflow.all, "overflow: full re-read");
     }
 }

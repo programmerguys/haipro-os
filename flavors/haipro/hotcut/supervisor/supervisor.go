@@ -9,6 +9,11 @@
 //	─► probation (3 s): probe answered and still alive at the end ─► commit: active=new, floor↑, stop old
 //	                                                        └──► rollback: mux.Cutover(old warm standby), stop new, quarantine build
 //
+// Deploy runs all of it before returning. DeployAsync returns as soon as the
+// cutover took effect (traffic is on the new worker) and leaves health check,
+// probation and the commit-or-rollback verdict to a background goroutine that
+// still holds the operation lock; Deployment.Wait / LastDeployment report it.
+//
 // Failures before the cutover never touch traffic: the old worker simply
 // stays active. The state file is replaced atomically, so a power cut leaves
 // either the old or the new decision, never a mix.
@@ -83,6 +88,61 @@ type Report struct {
 	RolledBack     bool   `json:"rolledBack,omitempty"`
 	RollbackMicros int64  `json:"rollbackMicros,omitempty"`
 	RollbackError  string `json:"rollbackError,omitempty"`
+	// Phase is set by DeployAsync: "probation" while the verdict is pending,
+	// then "committed", "rolledBack" or "failed". Empty for synchronous calls.
+	Phase string `json:"phase,omitempty"`
+	// CutoverMicros is deploy start -> cutover effective (what DeployAsync waits for).
+	CutoverMicros int64 `json:"cutoverMicros,omitempty"`
+}
+
+// Deployment phases reported by DeployAsync.
+const (
+	PhaseProbation  = "probation"
+	PhaseCommitted  = "committed"
+	PhaseRolledBack = "rolledBack"
+	PhaseFailed     = "failed"
+)
+
+// Deployment is one DeployAsync in flight or finished.
+type Deployment struct {
+	ID   uint64
+	done chan struct{}
+	mu   sync.Mutex
+	rep  Report
+	err  error
+}
+
+// Done is closed once the verdict (commit or rollback) is in.
+func (d *Deployment) Done() <-chan struct{} { return d.done }
+
+// Report is the latest view: Phase "probation" until Done is closed.
+func (d *Deployment) Report() Report {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.rep
+}
+
+// Wait blocks until the verdict and returns the same result a synchronous Deploy would have.
+func (d *Deployment) Wait() (Report, error) {
+	<-d.done
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.rep, d.err
+}
+
+func (d *Deployment) finish(rep Report, err error) {
+	switch {
+	case err == nil:
+		rep.Phase = PhaseCommitted
+	case rep.RolledBack:
+		rep.Phase = PhaseRolledBack
+	default:
+		rep.Phase = PhaseFailed
+	}
+	d.mu.Lock()
+	d.rep, d.err = rep, err
+	d.mu.Unlock()
+	close(d.done)
 }
 
 type proc struct {
@@ -113,10 +173,16 @@ type Supervisor struct {
 	closed  bool
 	ctx     context.Context // ends at Shutdown
 	cancel  context.CancelFunc
+	bg      sync.WaitGroup // DeployAsync verdicts still running; Shutdown waits for them
+	deploys uint64
+	last    *Deployment // most recent DeployAsync, under mu
 }
 
 // errShuttingDown refuses work after Shutdown started.
 var errShuttingDown = errors.New("SUPERVISOR_SHUTTING_DOWN")
+
+// errBusy: DeployAsync never queues behind another operation (that is what Deploy is for).
+var errBusy = errors.New("SUPERVISOR_BUSY")
 
 // New loads the trust file and the state.
 func New(cfg Config) (*Supervisor, error) {
@@ -350,13 +416,21 @@ func (s *Supervisor) Boot() (Report, error) {
 	return rep2, nil
 }
 
-// Deploy hot-swaps to slot, which must not be the active one.
+// Deploy hot-swaps to slot, which must not be the active one, and returns
+// after the probation verdict (committed, or rolled back).
 func (s *Supervisor) Deploy(slot string) (Report, error) {
 	if !validSlot(slot) {
 		return Report{Slot: slot, Code: "SUPERVISOR_SLOT_INVALID"}, errors.New("SUPERVISOR_SLOT_INVALID")
 	}
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
+	if rep, err := s.refuseActiveLocked(slot); err != nil {
+		return rep, err
+	}
+	return s.activate(slot, false)
+}
+
+func (s *Supervisor) refuseActiveLocked(slot string) (Report, error) {
 	s.mu.Lock()
 	active := s.state.Active
 	running := s.procs[active] != nil
@@ -364,14 +438,96 @@ func (s *Supervisor) Deploy(slot string) (Report, error) {
 	if slot == active && running {
 		return Report{Slot: slot, Code: "SUPERVISOR_SLOT_ACTIVE"}, errors.New("SUPERVISOR_SLOT_ACTIVE")
 	}
-	return s.activate(slot, false)
+	return Report{}, nil
+}
+
+// DeployAsync is the non-blocking Deploy: it returns once the cutover took
+// effect (Report.Phase "probation", the new worker carries the traffic) and
+// finishes health check, the probation window and the commit-or-rollback in
+// the background. Failures before the cutover (verification, start, cutover)
+// return synchronously with Phase "failed", exactly like Deploy. It never
+// waits for another operation: one in progress (Boot, Deploy, a previous
+// DeployAsync still on probation, a crash restart) is SUPERVISOR_BUSY.
+// The background verdict keeps the operation lock, so nothing can overlap
+// it; Shutdown cuts the probation short and waits for it.
+func (s *Supervisor) DeployAsync(slot string) (*Deployment, Report, error) {
+	if !validSlot(slot) {
+		return nil, Report{Slot: slot, Code: "SUPERVISOR_SLOT_INVALID", Phase: PhaseFailed}, errors.New("SUPERVISOR_SLOT_INVALID")
+	}
+	if !s.opMu.TryLock() {
+		return nil, Report{Slot: slot, Code: errBusy.Error(), Phase: PhaseFailed}, errBusy
+	}
+	if rep, err := s.refuseActiveLocked(slot); err != nil {
+		s.opMu.Unlock()
+		rep.Phase = PhaseFailed
+		return nil, rep, err
+	}
+	started := time.Now()
+	pend, rep, err := s.cutover(slot)
+	if err != nil {
+		s.opMu.Unlock()
+		rep.Phase = PhaseFailed
+		return nil, rep, err
+	}
+	rep.CutoverMicros = time.Since(started).Microseconds()
+	rep.Phase = PhaseProbation
+	s.mu.Lock()
+	if s.closed {
+		// Shutdown began between the cutover and here: run the verdict inline,
+		// it sees the shutdown at once and discards the new worker.
+		s.mu.Unlock()
+		final, ferr := s.probate(pend, rep)
+		s.opMu.Unlock()
+		final.Phase = PhaseFailed
+		return nil, final, ferr
+	}
+	s.deploys++
+	d := &Deployment{ID: s.deploys, done: make(chan struct{}), rep: rep}
+	s.last = d
+	s.bg.Add(1)
+	s.mu.Unlock()
+	go func() {
+		defer s.bg.Done()
+		final, ferr := s.probate(pend, rep)
+		s.opMu.Unlock()
+		d.finish(final, ferr)
+	}()
+	return d, rep, nil
+}
+
+// LastDeployment is the most recent DeployAsync (nil if none): its Report
+// says whether the verdict is still pending.
+func (s *Supervisor) LastDeployment() *Deployment {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.last
+}
+
+// pending is a worker that carries the traffic but has not passed probation.
+type pending struct {
+	slot, oldSlot string
+	boot          bool
+	p, old        *proc
+	man           Manifest
 }
 
 func (s *Supervisor) activate(slot string, boot bool) (Report, error) {
+	pend, rep, err := s.cutoverAs(slot, boot)
+	if err != nil {
+		return rep, err
+	}
+	return s.probate(pend, rep)
+}
+
+func (s *Supervisor) cutover(slot string) (*pending, Report, error) { return s.cutoverAs(slot, false) }
+
+// cutoverAs verifies and starts slot, then moves the traffic to it. Any error
+// leaves the old worker active.
+func (s *Supervisor) cutoverAs(slot string, boot bool) (*pending, Report, error) {
 	rep := Report{Slot: slot}
-	fail := func(code string) (Report, error) {
+	fail := func(code string) (*pending, Report, error) {
 		rep.Code = code
-		return rep, errors.New(code)
+		return nil, rep, errors.New(code)
 	}
 	p, man, ready, err := s.launch(slot)
 	rep.BuildID, rep.ReadyMicros = man.BuildID, ready.Microseconds()
@@ -403,8 +559,20 @@ func (s *Supervisor) activate(slot string, boot bool) (Report, error) {
 		s.mu.Unlock()
 		return fail(codeOf(err))
 	}
+	return &pending{slot: slot, oldSlot: oldSlot, boot: boot, p: p, old: old, man: man}, rep, nil
+}
+
+// probate runs the health check and the probation window for a worker that
+// already carries the traffic, then commits it or rolls back to the old one.
+func (s *Supervisor) probate(pend *pending, rep Report) (Report, error) {
+	slot, oldSlot, boot, p, old, man := pend.slot, pend.oldSlot, pend.boot, pend.p, pend.old, pend.man
+	fail := func(code string) (Report, error) {
+		rep.Code = code
+		return rep, errors.New(code)
+	}
+	cut := rep.Cutover
 	healthStart := time.Now()
-	err = s.cfg.Mux.WaitHealthy(slot, p.pid(), s.cfg.HealthTimeout)
+	err := s.cfg.Mux.WaitHealthy(slot, p.pid(), s.cfg.HealthTimeout)
 	if err == nil {
 		rep.HealthyMicros = time.Since(healthStart).Microseconds()
 		// Probation: the old worker stays a warm standby for the whole watchdog
@@ -591,6 +759,9 @@ func (s *Supervisor) Shutdown() {
 		}()
 	}
 	wg.Wait()
+	// A DeployAsync verdict sees the cancelled context at once and gives up;
+	// wait for it so nothing logs or touches the mux after Shutdown returns.
+	s.bg.Wait()
 }
 
 // PIDs lists running workers by slot (for tests and status).
@@ -606,15 +777,19 @@ func (s *Supervisor) PIDs() map[string]int {
 
 // request is one line on the supervisor's admin socket.
 type request struct {
-	Op   string `json:"op"` // deploy, status
+	Op   string `json:"op"` // deploy, deploy-status, status
 	Slot string `json:"slot,omitempty"`
+	// Async makes "deploy" answer once the cutover took effect (Report.Phase
+	// "probation"); poll "deploy-status" for the verdict.
+	Async bool `json:"async,omitempty"`
 }
 
 type response struct {
-	OK     bool    `json:"ok"`
-	Code   string  `json:"code,omitempty"`
-	Report *Report `json:"report,omitempty"`
-	State  *State  `json:"state,omitempty"`
+	OK         bool    `json:"ok"`
+	Code       string  `json:"code,omitempty"`
+	Report     *Report `json:"report,omitempty"`
+	State      *State  `json:"state,omitempty"`
+	Deployment uint64  `json:"deployment,omitempty"`
 }
 
 // ServeAdmin answers deploy/status requests on a root-only Unix socket.
@@ -639,8 +814,24 @@ func (s *Supervisor) ServeAdmin(ctx context.Context, l *net.UnixListener) error 
 			var resp response
 			switch req.Op {
 			case "deploy":
+				if req.Async {
+					d, rep, err := s.DeployAsync(req.Slot)
+					resp = response{OK: err == nil, Code: rep.Code, Report: &rep}
+					if d != nil {
+						resp.Deployment = d.ID
+					}
+					break
+				}
 				rep, err := s.Deploy(req.Slot)
 				resp = response{OK: err == nil, Code: rep.Code, Report: &rep}
+			case "deploy-status":
+				d := s.LastDeployment()
+				if d == nil {
+					resp.Code = "SUPERVISOR_NO_DEPLOYMENT"
+					break
+				}
+				rep := d.Report()
+				resp = response{OK: true, Code: rep.Code, Report: &rep, Deployment: d.ID}
 			case "status":
 				st := s.Snapshot()
 				resp = response{OK: true, State: &st}
@@ -654,6 +845,11 @@ func (s *Supervisor) ServeAdmin(ctx context.Context, l *net.UnixListener) error 
 
 // Call sends one request to a running supervisor.
 func Call(ctx context.Context, path, op, slot string) (json.RawMessage, error) {
+	return CallWith(ctx, path, op, slot, false)
+}
+
+// CallWith is Call with the async flag ("deploy" answers at the cutover).
+func CallWith(ctx context.Context, path, op, slot string, async bool) (json.RawMessage, error) {
 	var d net.Dialer
 	c, err := d.DialContext(ctx, "unix", path)
 	if err != nil {
@@ -661,7 +857,7 @@ func Call(ctx context.Context, path, op, slot string) (json.RawMessage, error) {
 	}
 	defer c.Close()
 	ctl := wire.NewControl(c.(*net.UnixConn))
-	if err := ctl.Write(request{Op: op, Slot: slot}); err != nil {
+	if err := ctl.Write(request{Op: op, Slot: slot, Async: async}); err != nil {
 		return nil, err
 	}
 	var raw json.RawMessage

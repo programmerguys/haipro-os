@@ -64,6 +64,7 @@ worker 在 Standby 阶段只能做只读工作：SQLite 用 `mode=ro` + `PRAGMA 
 - 部署：验签 → 拉起，通知管道作为 fd 3（`HOTCUT_NOTIFY_FD`），与 s6 notification-fd / `sd_notify` 同构 → 在 3 s 内收到 1 字节 `R` → `mux.Cutover` → 试用期 3 s：必须答复探针，且在窗口结束时仍存活 → 提交（`supervisor.json` 原子替换，floor 上调，停掉旧 worker）。
 - 回滚：试用期内探针超时或进程死亡 → 切回仍在 Warm Standby 的旧 worker，停掉新 worker，build 进入隔离名单。拉起阶段失败根本不会碰到流量。验签类拒收（签名、摘要、floor、隔离）不进隔离名单。
 - 已提交的 Active worker 崩溃：`Watch` 重启它，期间客户端帧由 mux 暂存。
+- 非阻塞部署：`DeployAsync(slot)`（admin `{"op":"deploy","slot":"b","async":true}`，CLI `deploy -async`）在切流生效后立即返回 `Report.Phase="probation"`，健康检查、3 s 试用期与提交/回滚在后台完成，期间仍持有 `opMu`（任何操作都不会与它重叠）；`Deployment.Wait()` / `LastDeployment()` / admin `deploy-status` 查询裁决（`committed` / `rolledBack` / `failed`）。切流前的失败（验签、拉起、切流）同步返回 `failed`。已有操作在进行时 `DeployAsync` 不排队，直接返回 `SUPERVISOR_BUSY`；同步 `Deploy` 行为不变。`Shutdown` 会等后台裁决结束后才返回。
 - `Boot` / `Deploy` / `Watch` 的重启由 `opMu` 串行化；每个进程从 spawn 起就被登记（未提交的在 staging），`Shutdown` 会杀掉全部在途与活跃 worker，并且总是对整个进程组发信号（`kill(-pgid)`），worker fork 出的子进程不会残留；试用期中的部署看到 Shutdown 会立即放弃，不回滚、不隔离 build。
 
 ```bash
@@ -72,6 +73,7 @@ haipro-supervisor sign -key signing-key.json -slot-dir /data/haipro/slots/b -bui
 broker-mux -listen 127.0.0.1:8790 -control /data/haipro/run/broker-mux.sock
 haipro-supervisor run -trust /system_ext/etc/haipro/slot-trust.json
 haipro-supervisor deploy -slot b
+haipro-supervisor deploy -slot b -async && haipro-supervisor deploy-status
 ```
 
 ## 红线自查

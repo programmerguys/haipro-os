@@ -518,6 +518,11 @@ class TakuAgentModule : Module() {
      * the same id update only the affected native Views on the UI thread.
      */
     Function("genuiAstCommit") { surfaceId: String, frameBase64: String -> GenUiSurfaces.commit(surfaceId, frameBase64) }
+    /**
+     * Same lane without base64: JSI copies the JS Uint8Array into the ByteArray once. In-process frames
+     * may omit the SHA-256 trailer (see [GenUiSurfaces.commitBytes]); the JS bridge prefers this entry.
+     */
+    Function("genuiAstCommitBytes") { surfaceId: String, frame: ByteArray -> GenUiSurfaces.commitBytes(surfaceId, frame) }
     Function("genuiAstReset") { surfaceId: String -> GenUiSurfaces.reset(surfaceId) }
     Function("genuiAstStats") { surfaceId: String -> GenUiSurfaces.stats(surfaceId) }
     /** The chat background, `dark` (default) or `light`; see [ChatAppearance]. */

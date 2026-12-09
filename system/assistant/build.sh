@@ -34,7 +34,16 @@ CLEAN
 SIGNING=../../out/development-signing
 python3 ../../scripts/aosp-test-keys.py "$SIGNING"
 "$TOOLS/aapt2" compile --dir res -o out/resources.zip
-"$TOOLS/aapt2" link -o out/resources.apk -I "$ANDROID_JAR" --manifest AndroidManifest.xml --java out/generated -A assets -A out/reply-assets out/resources.zip
+# Android 17 (API 37) target by default; TAKU_ASSISTANT_TARGET_SDK=36 is the rollback switch. Only the
+# target moves: the APK still compiles against $ANDROID_JAR and keeps minSdk 36.
+ASSISTANT_TARGET_SDK="${TAKU_ASSISTANT_TARGET_SDK:-37}"
+case "$ASSISTANT_TARGET_SDK" in
+  36|37) ;;
+  *) echo "TAKU_ASSISTANT_TARGET_SDK must be 36 or 37" >&2; exit 2 ;;
+esac
+sed "s/android:targetSdkVersion=\"[0-9]*\"/android:targetSdkVersion=\"$ASSISTANT_TARGET_SDK\"/" AndroidManifest.xml > out/generated/AndroidManifest.xml
+grep -q "android:targetSdkVersion=\"$ASSISTANT_TARGET_SDK\"" out/generated/AndroidManifest.xml || { echo 'AndroidManifest.xml lost its uses-sdk targetSdkVersion' >&2; exit 1; }
+"$TOOLS/aapt2" link -o out/resources.apk -I "$ANDROID_JAR" --manifest out/generated/AndroidManifest.xml --java out/generated -A assets -A out/reply-assets out/resources.zip
 compile_jvm out/classes "$ANDROID_JAR:$AUDIO_CP" out/generated/org/agentos/assistant/R.java \
  src/org/agentos/assistant/*.java src/org/agentos/assistant/*.kt broker/org/agentos/lab/UiCardRequest.kt \
  broker/org/agentos/lab/ComposerInput.java broker/org/agentos/lab/ErrorCodes.java broker/org/agentos/lab/SensitiveAppPolicy.java broker/org/agentos/lab/OneTimeCodeFilter.java \

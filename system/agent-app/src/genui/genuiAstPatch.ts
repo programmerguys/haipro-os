@@ -147,7 +147,13 @@ function subtreeHeight(nodes: Map<string, GenUiNode>, id: string, budget: number
 
 /** Native surface methods (TakuAgent module). Results are JSON strings, like the rest of the module. */
 export interface GenUiNative {
+  /** Legacy entry: the frame as standard base64 (kept so older callers and APKs keep working). */
   genuiAstCommit?: (surfaceId: string, frameBase64: string) => string;
+  /**
+   * Binary entry (newer APKs): JSI copies the Uint8Array into a ByteArray once, no base64 on either
+   * side. Same trust domain as this bundle, so frames sent here may omit the SHA-256 trailer.
+   */
+  genuiAstCommitBytes?: (surfaceId: string, frame: Uint8Array) => string;
   genuiAstReset?: (surfaceId: string) => string;
 }
 
@@ -186,10 +192,18 @@ const parseResult = (text: unknown): {ok: boolean; code?: string; revision?: num
 export function createGenUiAstBridge(native: GenUiNative | null | undefined, surfaceId: string, options: EncodeOptions = {}): GenUiAstBridge {
   let shown: GenUiTree = emptyTree();
   let revision = 0;
-  const send = (compiled: CompiledFrame): GenUiCommitResult => {
+  // The transport is chosen per render and decides the encoding: the binary entry accepts in-process
+  // frames without the SHA-256 trailer (the pure-JS digest is most of the encode cost of a snapshot),
+  // the base64 entry still requires it. An explicit `sha256` or a signer in `options` always wins.
+  const binary = () => typeof native?.genuiAstCommitBytes === 'function';
+  const encodeOptions = (): EncodeOptions =>
+    binary() && options.sha256 === undefined && !options.sign ? {...options, sha256: false} : options;
+  const send = (compiled: CompiledFrame, useBinary: boolean): GenUiCommitResult => {
     let raw: unknown;
     try {
-      raw = native?.genuiAstCommit?.(surfaceId, toBase64(compiled.bytes));
+      raw = useBinary
+        ? native?.genuiAstCommitBytes?.(surfaceId, compiled.bytes)
+        : native?.genuiAstCommit?.(surfaceId, toBase64(compiled.bytes));
     } catch {
       return {ok: false, code: 'NATIVE_ERROR', bytes: compiled.bytes.length, snapshot: compiled.snapshot};
     }
@@ -199,14 +213,16 @@ export function createGenUiAstBridge(native: GenUiNative | null | undefined, sur
   return {
     get revision() { return revision; },
     render(next) {
-      if (!native?.genuiAstCommit) return null;
-      const compiled = compileFrame(shown, revision, next, options);
+      const useBinary = binary();
+      if (!useBinary && !native?.genuiAstCommit) return null;
+      const encoding = encodeOptions();
+      const compiled = compileFrame(shown, revision, next, encoding);
       if (!compiled) return {ok: true, revision, bytes: 0, snapshot: false};
-      let result = send(compiled);
+      let result = send(compiled, useBinary);
       // The native surface lost its tree (recreated view, process restart): resync with one snapshot.
       if (!result.ok && result.code === 'STALE_BASE' && !compiled.snapshot) {
-        const full = compileFrame(emptyTree(), revision, next, options);
-        if (full) result = send(full);
+        const full = compileFrame(emptyTree(), revision, next, encoding);
+        if (full) result = send(full, useBinary);
       }
       if (result.ok) { shown = next; revision = result.revision ?? revision + 1; }
       return result;
