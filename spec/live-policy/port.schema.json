@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://haipro.dev/spec/live-policy/port.schema.json",
+  "title": "haipro.policy-port/1",
+  "description": "A policy port: the frozen half of a Live-OS policy, compiled into its host. Documentation of the format; the kernel (system/live-kernel/java/com/haipro/live/policy/PortSpec.java) is the authority and also enforces the limits below. Event and op indexes follow name order, not key order.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "id", "abi", "host", "kind"],
+  "properties": {
+    "schema": { "const": "haipro.policy-port/1" },
+    "id": { "type": "string", "maxLength": 96, "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)*$" },
+    "abi": { "type": "integer", "minimum": 1, "maximum": 65535, "description": "Locks the event / op / state set; a table names the abi it was written for." },
+    "host": { "$ref": "#/$defs/name", "description": "Which process compiles the port in: agent, broker, systemui, launcher, system_server." },
+    "kind": { "enum": ["fsm", "params", "decision"] },
+    "meta": { "type": "object", "description": "Free-form; ignored by the kernel." },
+    "states": { "type": "array", "minItems": 1, "maxItems": 32, "uniqueItems": true, "items": { "$ref": "#/$defs/name" } },
+    "events": { "type": "object", "minProperties": 1, "maxProperties": 64, "propertyNames": { "$ref": "#/$defs/name" }, "additionalProperties": { "$ref": "#/$defs/argType" } },
+    "ops": { "type": "object", "maxProperties": 64, "propertyNames": { "$ref": "#/$defs/name" }, "additionalProperties": { "$ref": "#/$defs/argType" } },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "flags": { "type": "integer", "minimum": 1, "maximum": 32 },
+        "rules": { "type": "integer", "minimum": 1, "maximum": 256 },
+        "opsPerRule": { "type": "integer", "minimum": 1, "maximum": 8 }
+      }
+    },
+    "params": {
+      "type": "object",
+      "maxProperties": 64,
+      "propertyNames": { "$ref": "#/$defs/name" },
+      "additionalProperties": {
+        "oneOf": [
+          { "type": "object", "additionalProperties": false, "required": ["type", "min", "max", "default"],
+            "properties": { "type": { "const": "float" }, "min": { "type": "number" }, "max": { "type": "number" }, "default": { "type": "number" } } },
+          { "type": "object", "additionalProperties": false, "required": ["type", "min", "max", "default"],
+            "properties": { "type": { "const": "int" }, "min": { "type": "integer" }, "max": { "type": "integer" }, "default": { "type": "integer" } } },
+          { "type": "object", "additionalProperties": false, "required": ["type", "default"],
+            "properties": { "type": { "const": "bool" }, "default": { "type": "boolean" } } },
+          { "type": "object", "additionalProperties": false, "required": ["type", "default"],
+            "properties": { "type": { "const": "string" }, "default": { "type": "string" }, "maxLength": { "type": "integer", "minimum": 0, "maximum": 8192 },
+              "values": { "type": "array", "items": { "type": "string" } } } }
+        ]
+      }
+    },
+    "decision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["inputs", "outputs"],
+      "properties": {
+        "inputs": { "type": "object", "maxProperties": 32, "propertyNames": { "$ref": "#/$defs/name" }, "additionalProperties": { "enum": ["bool", "int", "string"] } },
+        "outputs": { "type": "array", "minItems": 1, "maxItems": 32, "uniqueItems": true, "items": { "$ref": "#/$defs/name" } }
+      }
+    }
+  },
+  "allOf": [
+    { "if": { "properties": { "kind": { "const": "fsm" } } },
+      "then": { "required": ["states", "events", "ops"], "not": { "anyOf": [{ "required": ["params"] }, { "required": ["decision"] }] } } },
+    { "if": { "properties": { "kind": { "const": "params" } } },
+      "then": { "required": ["params"], "not": { "anyOf": [{ "required": ["states"] }, { "required": ["events"] }, { "required": ["ops"] }, { "required": ["limits"] }, { "required": ["decision"] }] } } },
+    { "if": { "properties": { "kind": { "const": "decision" } } },
+      "then": { "required": ["decision"], "not": { "anyOf": [{ "required": ["states"] }, { "required": ["events"] }, { "required": ["ops"] }, { "required": ["limits"] }, { "required": ["params"] }] } } }
+  ],
+  "$defs": {
+    "name": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$" },
+    "argType": { "enum": ["none", "bool", "int"] }
+  }
+}

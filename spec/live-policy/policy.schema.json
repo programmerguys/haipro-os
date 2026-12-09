@@ -1,0 +1,99 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://haipro.dev/spec/live-policy/policy.schema.json",
+  "title": "haipro.policy/1",
+  "description": "A Live-OS policy table. Documentation of the shape; the kernel (PolicyParser.java) is the authority and additionally checks every name against the table's port (states, events, ops, flags, params, inputs, outputs), argument types, contradictions (state ∧ ¬stateNot empty, arg == argNot) and the limits: 64 KiB, nesting 8, 32 states, 32 flags (or the port's lower limit), 256 rules, 8 ops per rule.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "id", "kind", "port"],
+  "properties": {
+    "schema": { "const": "haipro.policy/1" },
+    "id": { "type": "string", "description": "Must equal the port id." },
+    "kind": { "enum": ["fsm", "params", "decision"] },
+    "port": {
+      "type": "object", "additionalProperties": false, "required": ["id", "abi"],
+      "properties": { "id": { "type": "string" }, "abi": { "type": "integer" } }
+    },
+    "meta": { "type": "object", "description": "Unknown keys are allowed here only. title (string) is shown in receipts and tools.",
+      "properties": { "title": { "type": "string" }, "basis": { "type": "string" }, "note": { "type": "string" } } },
+    "fsm": { "$ref": "#/$defs/fsm" },
+    "params": { "type": "object", "description": "Parameter name → value within the port's declared type and range; omitted keys take the port default." },
+    "decision": { "$ref": "#/$defs/decision" },
+    "bus": { "$ref": "#/$defs/bus" }
+  },
+  "allOf": [
+    { "if": { "properties": { "kind": { "const": "fsm" } } }, "then": { "required": ["fsm"], "not": { "anyOf": [{ "required": ["params"] }, { "required": ["decision"] }] } } },
+    { "if": { "properties": { "kind": { "const": "params" } } }, "then": { "required": ["params"], "not": { "anyOf": [{ "required": ["fsm"] }, { "required": ["decision"] }] } } },
+    { "if": { "properties": { "kind": { "const": "decision" } } }, "then": { "required": ["decision"], "not": { "anyOf": [{ "required": ["fsm"] }, { "required": ["params"] }] } } }
+  ],
+  "$defs": {
+    "name": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$" },
+    "opRef": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}(:-?[0-9]{1,10})?$", "description": "\"op\" for none ops, \"op:0\"/\"op:1\" for bool ops, \"op:N\" (32-bit) for int ops." },
+    "states": { "oneOf": [{ "$ref": "#/$defs/name" }, { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/name" } }] },
+    "fsm": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["states", "initial", "rules"],
+      "properties": {
+        "states": { "type": "array", "minItems": 1, "maxItems": 32, "uniqueItems": true, "items": { "$ref": "#/$defs/name" }, "description": "A subset of the port's states." },
+        "initial": { "$ref": "#/$defs/name" },
+        "flags": { "type": "object", "maxProperties": 32, "propertyNames": { "$ref": "#/$defs/name" }, "additionalProperties": { "type": "boolean" }, "description": "Flag name → default." },
+        "resetOps": { "type": "array", "maxItems": 8, "items": { "$ref": "#/$defs/opRef" }, "description": "Run on a table switch when the current state is not in this table, before entering initial." },
+        "rules": { "type": "array", "maxItems": 256, "items": { "$ref": "#/$defs/rule" } }
+      }
+    },
+    "rule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["on"],
+      "description": "Rules of one event are tried in order; the first match wins. set and goto apply together, then do runs in order.",
+      "properties": {
+        "on": { "$ref": "#/$defs/name" },
+        "if": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "state": { "$ref": "#/$defs/states" },
+            "stateNot": { "$ref": "#/$defs/states" },
+            "arg": { "type": "integer" },
+            "argNot": { "type": "integer" },
+            "flags": { "type": "object", "additionalProperties": { "type": "boolean" } }
+          }
+        },
+        "set": { "type": "object", "additionalProperties": { "oneOf": [{ "type": "boolean" }, { "const": "$arg" }] } },
+        "goto": { "$ref": "#/$defs/name" },
+        "do": { "type": "array", "maxItems": 8, "items": { "$ref": "#/$defs/opRef" } }
+      }
+    },
+    "decision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rows", "default"],
+      "properties": {
+        "rows": { "type": "array", "maxItems": 256, "items": {
+          "type": "object", "additionalProperties": false, "required": ["out"],
+          "properties": {
+            "if": { "type": "object", "description": "input (equality), inputNot, inputBelow / inputAtLeast (int), inputIn (list); all must hold." },
+            "out": { "$ref": "#/$defs/name" }
+          } } },
+        "default": { "$ref": "#/$defs/name" }
+      }
+    },
+    "bus": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Stamped by LivePolicyBus (A3); table authors leave it out. Not part of the digest.",
+      "properties": {
+        "seq": { "type": "integer", "minimum": 0 },
+        "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "atMs": { "type": "integer", "minimum": 0 },
+        "origin": { "type": "string", "maxLength": 256 },
+        "note": { "type": "string" },
+        "trial": {
+          "type": "object", "additionalProperties": false,
+          "properties": { "mode": { "enum": ["auto", "pin"] }, "ms": { "type": "integer", "minimum": 100, "maximum": 600000 } }
+        }
+      }
+    }
+  }
+}

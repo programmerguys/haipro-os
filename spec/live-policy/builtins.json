@@ -1,0 +1,5 @@
+{
+  "schema": "haipro.policy-builtins/1",
+  "note": "Ports whose built-in table is compiled into the kernel's Builtins.java (TakuAgent and the broker). SystemUI and Launcher3 ports (C1) embed their own built-ins in their patches and are not listed here.",
+  "ids": ["home.minusone.ime-focus"]
+}

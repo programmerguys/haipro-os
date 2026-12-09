@@ -1,0 +1,10 @@
+{
+ "schema": "haipro.policy/1",
+ "id": "home.minusone.ime-focus",
+ "kind": "fsm",
+ "port": {
+  "id": "home.minusone.ime-focus",
+  "abi": 1
+ },
+ "meta": {
+  "title": "负一屏

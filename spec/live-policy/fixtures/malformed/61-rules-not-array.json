@@ -1,0 +1,32 @@
+{
+ "schema": "haipro.policy/1",
+ "id": "home.minusone.ime-focus",
+ "kind": "fsm",
+ "port": {
+  "id": "home.minusone.ime-focus",
+  "abi": 1
+ },
+ "meta": {
+  "title": "负一屏软键盘焦点",
+  "basis": "ImeFocusProxy.kt @ a1b4bdd1 (#143)"
+ },
+ "fsm": {
+  "states": [
+   "IDLE",
+   "REQUESTED",
+   "SHOWN"
+  ],
+  "initial": "IDLE",
+  "flags": {
+   "windowFocused": true,
+   "shellVisible": false,
+   "hostActive": true,
+   "handedOff": false
+  },
+  "resetOps": [
+   "revokeEmbeddedFocus",
+   "hideIme"
+  ],
+  "rules": {}
+ }
+}

@@ -1,0 +1,19 @@
+{
+  "schema": "haipro.policy-port/1",
+  "id": "home.minusone.ime-focus",
+  "abi": 1,
+  "host": "agent",
+  "kind": "fsm",
+  "meta": {
+    "title": "Soft-keyboard focus for the embedded -1 page",
+    "hostClass": "org.agentos.agent.home.minusone.ImeFocusProxy",
+    "invariants": "ImeFocusInvariants (A2): INV-1 IME_STUCK_GRANT, INV-2 IME_FLAP, INV-3 kernel bounds"
+  },
+  "states": ["IDLE", "REQUESTED", "SHOWN"],
+  "events": {
+    "remoteImeRequest": "bool", "imeInsets": "bool", "hostWindowFocus": "bool", "hostAttached": "bool",
+    "hostDetached": "none", "hostActive": "bool", "shellVisible": "bool", "surfaceLost": "none"
+  },
+  "ops": { "grantEmbeddedFocus": "none", "revokeEmbeddedFocus": "none", "hideIme": "none", "reportImeShown": "bool" },
+  "limits": { "flags": 16, "rules": 128, "opsPerRule": 8 }
+}
