@@ -71,7 +71,16 @@ while an icon is dragged past the last app page, and an app page other than 0 di
   `ImeFocusProxy`. Granting focus moves window focus from Home's window to the embedded one, so
   Home's resulting `onWindowFocusChanged(false)` is the handoff and keeps the keyboard; leaving
   the page, the view detaching, Home pausing (app switch, lock), the keyboard closing, the field
-  blurring, or focus returning to Home's own window take focus back and hide it. Horizontal swipes that start on the surface are handed back to the pager.
+  blurring, or focus returning to Home's own window take focus back and hide it. These rules
+  are a hot policy table (Live-OS A2): `ImeFocusProxy` dispatches each event into the policy
+  kernel's `FsmMachine`, and the table `home.minusone.ime-focus`
+  ([built-in](../../../../spec/live-policy/tables/home.minusone.ime-focus.json), compiled in)
+  decides. A table renamed into `files/live_policy/home.minusone.ime-focus.json` takes effect at
+  the next event without a restart (`LivePolicy`, `bridge/liveos/policy/`); receipts go to
+  `files/live_policy/.status/`. Whatever the table says, `ImeFocusInvariants` releases focus
+  when the page or Home leaves (`IME_STUCK_GRANT`) and rolls back a table that flashes the
+  keyboard (`IME_FLAP`). Device demo: `flavors/haipro/liveos/demo/ime-focus-demo.sh`;
+  status: [`docs/live-os/status/A2.md`](../../../../docs/live-os/status/A2.md). Horizontal swipes that start on the surface are handed back to the pager.
   Every Home → broker call is one-way. Both run in the app process today, because the one
   React host lives there; the Binder contract does not assume the same process.
 * **Further home pages**: six rows of four, the height of page 0's widgets plus its three rows.
