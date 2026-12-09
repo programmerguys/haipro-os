@@ -1,0 +1,30 @@
+{
+  "schema": "haipro.shell-units/1",
+  "units": {
+    "systemui": {
+      "package": "com.android.systemui",
+      "process": "com.android.systemui",
+      "soongModule": "SystemUI",
+      "sources": ["system/island/", "system/lockscreen/", "image/island/", "image/lockscreen/"],
+      "restart": "kill",
+      "persistent": true,
+      "probe": { "argv": ["cmd", "statusbar", "island", "state"], "expect": "json" },
+      "probeDeadlineMs": 3000,
+      "commitWindowMs": 10000
+    },
+    "launcher": {
+      "package": "com.android.launcher3",
+      "process": "com.android.launcher3",
+      "soongModule": "Launcher3QuickStep",
+      "sources": ["image/recents/", "image/launcher/"],
+      "restart": "force-stop",
+      "persistent": false,
+      "probe": {
+        "argv": ["dumpsys", "activity", "service", "com.android.quickstep.TouchInteractionService"],
+        "expect": "contains:SERVICE com.android.launcher3/com.android.quickstep.TouchInteractionService"
+      },
+      "probeDeadlineMs": 3000,
+      "commitWindowMs": 10000
+    }
+  }
+}
