@@ -10,6 +10,7 @@ import {useLocales} from 'expo-localization';
 import {languageFor} from '../i18n';
 import {FeedText} from '../feed/feedVisual';
 import {content, frosted, radii, spacing, textStyle} from '../feed/feedTokens';
+import {useHotBundleFirstFrame} from '../native/hotBundle';
 
 const copy = {
   en: {title: 'Taku', prompt: 'Ask Taku'},
@@ -17,6 +18,7 @@ const copy = {
 } as const;
 
 export default function MinusOneFeedRoot() {
+  useHotBundleFirstFrame();
   const language = languageFor(useLocales()[0]?.languageTag);
   const text = copy[language];
   return (
