@@ -1,7 +1,13 @@
 package org.agentos.agent.bridge.hotbundle
 
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
+import java.math.BigInteger
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.NoSuchFileException
+import java.nio.file.attribute.BasicFileAttributes
 import java.security.KeyFactory
 import java.security.MessageDigest
 import java.security.PublicKey
@@ -88,6 +94,23 @@ data class HotBundleManifest(
     private val BUILD_ID = Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
     private val SHA256 = Regex("[0-9a-f]{64}")
 
+    /**
+     * [key] as a JSON integer within [min]..[max], or null. Only integral JSON numbers count: a float
+     * (`1.5`, `1e0`), a string or a boolean is refused instead of being coerced the way `optInt` /
+     * `optLong` do, and an out-of-range value is never truncated into range.
+     */
+    internal fun strictLong(json: JSONObject, key: String, min: Long, max: Long): Long? {
+      val value: Long = when (val raw = json.opt(key)) {
+        is Int -> raw.toLong()
+        is Long -> raw
+        is Short -> raw.toLong()
+        is Byte -> raw.toLong()
+        is BigInteger -> if (raw.bitLength() < 64) raw.toLong() else return null
+        else -> return null
+      }
+      return value.takeIf { it in min..max }
+    }
+
     /** Content id of a split slot: binds every layer's name, digest and size into one digest. */
     fun contentId(files: List<LayerFile>): String =
       sha256Hex(files.joinToString("") { "${it.name}:${it.sha256}:${it.size}\n" }.toByteArray(Charsets.UTF_8))
@@ -99,10 +122,10 @@ data class HotBundleManifest(
       if (schema != PAYLOAD_SCHEMA && schema != PAYLOAD_SCHEMA_V2) throw HotBundleRejected("MALFORMED", "payload schema")
       val buildId = json.optString("buildId")
       if (!BUILD_ID.matches(buildId)) throw HotBundleRejected("MALFORMED", "buildId")
-      val rollbackIndex = json.optLong("rollbackIndex", -1)
-      if (rollbackIndex < 0) throw HotBundleRejected("MALFORMED", "rollbackIndex")
-      val minAbi = json.optInt("minAbi", -1)
-      if (minAbi < 0) throw HotBundleRejected("MALFORMED", "minAbi")
+      val rollbackIndex = strictLong(json, "rollbackIndex", 0, Long.MAX_VALUE) ?: throw HotBundleRejected("MALFORMED", "rollbackIndex")
+      // Strict: `optInt` would truncate 1.9 to 1 and wrap 4294967297 to 1, letting a bundle that needs a
+      // newer native side pass the ABI gate on an older host.
+      val minAbi = strictLong(json, "minAbi", 0, Int.MAX_VALUE.toLong())?.toInt() ?: throw HotBundleRejected("MALFORMED", "minAbi")
       val drill = if (json.has("drill") && !json.isNull("drill")) json.optString("drill") else null
       if (drill != null && drill !in DRILLS) throw HotBundleRejected("MALFORMED", "drill")
       val createdAt = json.optLong("createdAt", 0)
@@ -112,7 +135,7 @@ data class HotBundleManifest(
       if (file != BUNDLE_FILE) throw HotBundleRejected("MALFORMED", "bundle.file must be $BUNDLE_FILE")
       val sha = bundle.optString("sha256")
       if (!SHA256.matches(sha)) throw HotBundleRejected("MALFORMED", "bundle.sha256")
-      val size = bundle.optLong("size", -1)
+      val size = strictLong(bundle, "size", 1, MAX_BUNDLE_BYTES) ?: -1
       if (size <= 0 || size > MAX_BUNDLE_BYTES) throw HotBundleRejected("MALFORMED", "bundle.size")
       return HotBundleManifest(buildId, rollbackIndex, minAbi, file, sha, size, createdAt, drill, keyId)
     }
@@ -129,7 +152,7 @@ data class HotBundleManifest(
         if (name != SPLIT_FILES[i]) throw HotBundleRejected("MALFORMED", "layers[$i].file must be ${SPLIT_FILES[i]}")
         val sha = layer.optString("sha256")
         if (!SHA256.matches(sha)) throw HotBundleRejected("MALFORMED", "layers[$i].sha256")
-        val size = layer.optLong("size", -1)
+        val size = strictLong(layer, "size", 1, MAX_BUNDLE_BYTES) ?: -1
         if (size <= 0 || size > MAX_BUNDLE_BYTES) throw HotBundleRejected("MALFORMED", "layers[$i].size")
         LayerFile(name, sha, size)
       }
@@ -154,7 +177,7 @@ data class HotBundleManifest(
           if (patchFile != file + PATCH_SUFFIX) throw HotBundleRejected("MALFORMED", "patches[$i].patchFile")
           val patchSha = p.optString("patchSha256")
           if (!SHA256.matches(patchSha)) throw HotBundleRejected("MALFORMED", "patches[$i].patchSha256")
-          val patchSize = p.optLong("patchSize", -1)
+          val patchSize = strictLong(p, "patchSize", 0, MAX_BUNDLE_BYTES) ?: -1
           if (patchSize <= HotBundleDelta.HEADER_SIZE || patchSize > MAX_BUNDLE_BYTES) throw HotBundleRejected("MALFORMED", "patches[$i].patchSize")
           LayerPatch(file, codec, patchFile, patchSha, patchSize, baseBuild, baseSha)
         }
@@ -251,10 +274,49 @@ class HotBundleVerifier(private val trust: TrustAnchors, private val hostAbi: In
 
   /** Size + SHA-256 of one slot file against its signed entry. */
   fun checkFile(spec: LayerFile, file: File) {
+    BoundedFiles.rejectSymlink(file)
     if (!file.isFile) throw HotBundleRejected("MISSING_BUNDLE", file.name)
     if (file.length() != spec.size) throw HotBundleRejected("SIZE_MISMATCH", "${spec.name}: ${file.length()} != ${spec.size}")
     val actual = file.inputStream().use { sha256Hex(it) }
     if (actual != spec.sha256) throw HotBundleRejected("SHA_MISMATCH", "${spec.name} digest differs from the signed manifest")
+  }
+}
+
+/**
+ * Reads of untrusted on-disk control files (slot and inbox `manifest.json`). The size gate comes before
+ * any buffering and the read itself is bounded, so a huge or growing file can never allocate more than
+ * [HotBundleManifest.MAX_ENVELOPE_BYTES] + 1 bytes (an OutOfMemoryError is not an Exception and would
+ * otherwise escape every `catch (e: Exception)` on the launch path). Symbolic links are refused, for the
+ * file and for the directory holding it: slot and inbox content must be what was written there.
+ */
+internal object BoundedFiles {
+  fun rejectSymlink(file: File) {
+    if (Files.isSymbolicLink(file.toPath())) throw HotBundleRejected("SYMLINK", "${file.name} is a symbolic link")
+  }
+
+  fun readManifest(file: File, max: Int = HotBundleManifest.MAX_ENVELOPE_BYTES): ByteArray {
+    file.parentFile?.let(::rejectSymlink)
+    val path = file.toPath()
+    val attrs = try {
+      Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+    } catch (_: NoSuchFileException) {
+      throw HotBundleRejected("MISSING_MANIFEST", file.name)
+    }
+    if (attrs.isSymbolicLink) throw HotBundleRejected("SYMLINK", "${file.name} is a symbolic link")
+    if (!attrs.isRegularFile) throw HotBundleRejected("MALFORMED", "${file.name} is not a regular file")
+    if (attrs.size() > max) throw HotBundleRejected("MALFORMED", "envelope too large (${attrs.size()} bytes)")
+    // NOFOLLOW at open time as well (O_NOFOLLOW): the link check above and the open are not atomic.
+    Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS).use { input ->
+      val out = ByteArrayOutputStream(minOf(attrs.size().toInt(), max) + 1)
+      val buffer = ByteArray(8 * 1024)
+      while (true) {
+        val n = input.read(buffer, 0, minOf(buffer.size, max + 1 - out.size()))
+        if (n < 0) break
+        out.write(buffer, 0, n)
+        if (out.size() > max) throw HotBundleRejected("MALFORMED", "envelope too large")
+      }
+      return out.toByteArray()
+    }
   }
 }
 

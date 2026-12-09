@@ -15,7 +15,9 @@ import com.facebook.react.ReactHost
 import com.facebook.react.common.build.ReactBuildConfig
 import java.io.File
 import java.lang.ref.WeakReference
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 
 /**
@@ -31,12 +33,15 @@ object HotBundleRuntime {
   private val SYSTEM_TRUST = listOf("/system_ext/etc/haipro/hot-bundle-trust.json", "/product/etc/haipro/hot-bundle-trust.json")
   private const val INBOX = "hot_inbox"
   private const val CRASH_EARLY_DELAY_MS = 1_500L
+  /** How long a reload Task is watched for a fault; a slower reload is logged, not treated as failed. */
+  private const val RELOAD_WATCH_MS = 60_000L
 
   @Volatile private var manager: HotBundleSlotManager? = null
   @Volatile private var plan: LaunchPlan? = null
   /** The plan React Native actually loaded (single-file seam or split loader); commits need it. */
   @Volatile private var delivered: LaunchPlan? = null
-  @Volatile private var foreground = false
+  /** Resumed Activities that really host React; the watchdog only runs while one is in front. */
+  private val reactForeground = ReactForegroundTracker()
   /** Whether [HotBundleSplitLoader] owns the host's loader; split slots are unlaunchable otherwise. */
   @Volatile private var splitLoaderInstalled = false
   private var prewarmer: HotBundlePrewarmer? = null
@@ -53,7 +58,20 @@ object HotBundleRuntime {
   private var reactHost: WeakReference<ReactHost>? = null
   private val main by lazy { Handler(Looper.getMainLooper()) }
   private val timers by lazy { Handler(HandlerThread("hot-bundle-watchdog").apply { start() }.looper) }
+  /** Slow work: inbox staging (copy, patch, seal, warm) and hot cuts (which wait on the JS barrier). */
   private val io = Executors.newSingleThreadExecutor { Thread(it, "hot-bundle-io") }
+  /** Short state transitions only (arm, disarm, commit): never queued behind [io]'s long jobs. */
+  private val control = guarded("hot-bundle-control")
+  private val reloadWatch = guarded("hot-bundle-reload-watch")
+  private val armer = HotBundleArmer(control, { plan }, { reactForeground.foreground }, { watchdog?.arm(it) }, { watchdog?.disarm() })
+  private val commitGate = HotBundleCommitGate(control, ::commitNow)
+  private val reloadGuard = HotBundleReloadGuard(::startReload, ::fallbackToBuiltin) { message, error -> Log.e(TAG, message, error) }
+
+  /** A single-thread executor whose task failures are logged instead of killing the process. */
+  private fun guarded(name: String): Executor {
+    val thread = Executors.newSingleThreadExecutor { Thread(it, name) }
+    return Executor { task -> thread.execute { runCatching { task.run() }.onFailure { Log.w(TAG, "$name task failed", it) } } }
+  }
 
   @Synchronized
   fun install(application: Application) {
@@ -79,15 +97,23 @@ object HotBundleRuntime {
       }, ::reloadForCut, log = { Log.i(TAG, it) })
     }
     application.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
-      override fun onActivityResumed(activity: Activity) { foreground = true; maybeArm() }
+      override fun onActivityResumed(activity: Activity) {
+        // Only a React host counts: a native page (setup, menu review) shows no JS frame to wait for.
+        if (!reactForeground.onResumed(activity)) return
+        maybeArm()
+        // A first-frame report JS sent before this Activity resumed is replayed after its first frame.
+        Choreographer.getInstance().postFrameCallback { if (reactForeground.foreground) commitGate.onForeground(plan) }
+      }
       override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
       override fun onActivityStarted(activity: Activity) {}
-      override fun onActivityPaused(activity: Activity) {}
-      override fun onActivityStopped(activity: Activity) {}
+      override fun onActivityPaused(activity: Activity) = leftForeground(activity)
+      override fun onActivityStopped(activity: Activity) = leftForeground(activity)
       override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
-      override fun onActivityDestroyed(activity: Activity) {}
+      override fun onActivityDestroyed(activity: Activity) = leftForeground(activity)
     })
-    if (created.enabled) io.execute { consumeInbox(application) }
+    if (created.enabled) io.execute {
+      try { consumeInbox(application) } catch (e: Throwable) { Log.w(TAG, "inbox ignored: ${e.javaClass.simpleName} ${e.message}") }
+    }
   }
 
   private fun createManager(context: Context): HotBundleSlotManager {
@@ -112,6 +138,10 @@ object HotBundleRuntime {
     )
   }
 
+  private fun leftForeground(activity: Activity) {
+    if (reactForeground.onLeft(activity)) armer.background()
+  }
+
   /** [HotBundlePackage]'s `getJSBundleFile`: a slot file path, or null for the APK bundle. */
   fun bundleFile(useDeveloperSupport: Boolean): String? {
     if (useDeveloperSupport) return null
@@ -122,7 +152,13 @@ object HotBundleRuntime {
   }
 
   private fun currentPlan(current: HotBundleSlotManager): LaunchPlan {
-    val resolved = synchronized(this) { plan ?: current.resolveForLaunch().also { plan = it } }
+    val resolved = synchronized(this) {
+      plan ?: try { current.resolveForLaunch() } catch (e: Throwable) {
+        // resolveForLaunch already degrades internally; this is the last line before a start-up crash loop.
+        Log.e(TAG, "launch resolution failed; using the APK bundle", e)
+        LaunchPlan.builtin(System.currentTimeMillis(), "resolve-error")
+      }.also { plan = it }
+    }
     Log.i(TAG, "JS from ${resolved.slot.id} build=${resolved.buildId} trial=${resolved.trial} layout=${if (resolved.split) "split" else "single"} (${resolved.reason})")
     maybeArm()
     return resolved
@@ -139,17 +175,29 @@ object HotBundleRuntime {
     Log.i(TAG, "split loader ${if (splitLoaderInstalled) "installed" else "unavailable; split slots disabled"}")
   }
 
-  /** Called from JS once its first frame committed (see src/native/hotBundle.ts). */
+  /**
+   * Called from JS (synchronously, on the JS thread) once its first frame committed (see
+   * src/native/hotBundle.ts). Only admits the report (see [HotBundleCommitGate]); the state fsync runs on
+   * the control thread so it never delays the frames right after the first one.
+   */
   fun commitReady(): String {
-    val current = plan?.takeIf { it.slot != Slot.BUILTIN } ?: return JSONObject().put("result", "builtin").toString()
-    val dog = watchdog ?: return JSONObject().put("result", "off").toString()
-    // Never commit a build React Native did not load (e.g. a plan resolved but the loader fell back).
-    if (delivered?.launchAt != current.launchAt) return JSONObject().put("result", "undelivered").toString()
-    if (current.drill == "withhold-commit") {
-      Log.w(TAG, "drill withhold-commit: ignoring the first-frame commit of ${current.buildId}")
-      return JSONObject().put("result", "withheld").toString()
+    if (manager == null || watchdog == null) return JSONObject().put("result", "off").toString()
+    val current = plan
+    val result = commitGate.request(current, delivered, reactForeground.foreground)
+    when (result) {
+      HotBundleCommitGate.WITHHELD -> Log.w(TAG, "drill withhold-commit: ignoring the first-frame commit of ${current?.buildId}")
+      HotBundleCommitGate.DEFERRED -> Log.i(TAG, "first frame of ${current?.buildId} reported before a React Activity resumed; held")
+      HotBundleCommitGate.UNDELIVERED -> Log.w(TAG, "first frame reported for ${current?.buildId}, which React Native did not load")
     }
+    return JSONObject().put("result", result).put("buildId", current?.buildId ?: JSONObject.NULL).toString()
+  }
+
+  /** Control thread: settles the TRIAL of [current] unless a newer launch replaced it meanwhile. */
+  private fun commitNow(current: LaunchPlan) {
+    val dog = watchdog ?: return
+    if (plan?.launchAt != current.launchAt) return
     val result = dog.commitReady(current)
+    Log.i(TAG, "first-frame commit of ${current.buildId}: $result")
     coordinator?.let { cut ->
       cut.onCommitReady()
       main.post { Choreographer.getInstance().postFrameCallback { cut.onFirstFrame() } }
@@ -157,7 +205,6 @@ object HotBundleRuntime {
     if (current.drill == "crash-early") {
       main.postDelayed({ throw IllegalStateException("hot-bundle drill crash-early (${current.buildId})") }, CRASH_EARLY_DELAY_MS)
     }
-    return JSONObject().put("result", result.javaClass.simpleName).put("buildId", current.buildId ?: JSONObject.NULL).toString()
   }
 
   fun statusJson(): String = manager?.statusJson(plan)?.apply {
@@ -196,10 +243,42 @@ object HotBundleRuntime {
   private fun reloadForCut(next: LaunchPlan) {
     plan = next
     delivered = null
+    commitGate.reset()
     watchdog?.disarm()
     maybeArm()
-    val host = reactHost?.get() ?: return
-    main.post { runCatching { host.reload("hot-bundle hot cut: ${next.buildId}") }.onFailure { Log.w(TAG, "hot-cut reload failed", it) } }
+    reloadGuard.reload("hot-bundle hot cut: ${next.buildId}")
+  }
+
+  /**
+   * One `ReactHost.reload` on the main thread, watched off it: `TaskInterface` has no completion
+   * callback, so a dedicated thread waits for it and reports a fault ([HotBundleReloadGuard] falls back).
+   * A cancelled Task was superseded by a newer reload and is not a failure.
+   */
+  private fun startReload(reason: String, done: (Throwable?) -> Unit) {
+    val host = reactHost?.get() ?: return done(null)
+    main.post {
+      val task = try { host.reload(reason) } catch (e: Exception) { return@post done(e) }
+      reloadWatch.execute {
+        val finished = try { task.waitForCompletion(RELOAD_WATCH_MS, TimeUnit.MILLISECONDS) } catch (_: InterruptedException) { false }
+        when {
+          !finished -> { Log.w(TAG, "reload still running after ${RELOAD_WATCH_MS} ms ($reason)"); done(null) }
+          task.isFaulted() -> done(task.getError() ?: IllegalStateException("reload faulted"))
+          else -> done(null)
+        }
+      }
+    }
+  }
+
+  /** In-process fallback to the APK bundle after a failed reload; false when that was already the plan. */
+  private fun fallbackToBuiltin(): Boolean {
+    synchronized(this) {
+      if (plan?.slot == Slot.BUILTIN) return false
+      plan = LaunchPlan.builtin(System.currentTimeMillis(), "reload-failed")
+      delivered = null
+      commitGate.reset()
+    }
+    watchdog?.disarm()
+    return true
   }
 
   /** Records an instance exception before the host rethrows it (see [HotBundlePackage]). */
@@ -209,11 +288,7 @@ object HotBundleRuntime {
     runCatching { manager?.recordCrash() }
   }
 
-  private fun maybeArm() {
-    val current = plan ?: return
-    if (!foreground || current.slot == Slot.BUILTIN) return
-    io.execute { watchdog?.arm(current) }
-  }
+  private fun maybeArm() = armer.request()
 
   private fun installCrashRecorder() {
     val previous = Thread.getDefaultUncaughtExceptionHandler()
@@ -230,8 +305,9 @@ object HotBundleRuntime {
     coordinator?.onRolledBack()
     // Same single ReactHost, reloaded: its delegate asks bundleFile() again and gets the fallback.
     plan = current.resolveForLaunch(promotePending = false)
-    val host = reactHost?.get() ?: return
-    main.post { runCatching { host.reload("hot-bundle rollback: ${event.reason}") }.onFailure { Log.w(TAG, "reload failed", it) } }
+    delivered = null
+    commitGate.reset()
+    reloadGuard.reload("hot-bundle rollback: ${event.reason}")
   }
 
   /**
@@ -243,6 +319,11 @@ object HotBundleRuntime {
    */
   private fun consumeInbox(context: Context) {
     val inbox = File(context.filesDir, INBOX)
+    // Never follow a link out of the inbox (nor delete through one): its content must be what root wrote.
+    if (java.nio.file.Files.isSymbolicLink(inbox.toPath())) {
+      Log.w(TAG, "inbox is a symbolic link; ignored")
+      return
+    }
     val envelope = File(inbox, HotBundleSlotManager.MANIFEST_FILE)
     val bundle = File(inbox, HotBundleManifest.BUNDLE_FILE)
     val split = !bundle.isFile && (HotBundleManifest.SPLIT_FILES.any { File(inbox, it).isFile } ||
@@ -250,7 +331,16 @@ object HotBundleRuntime {
     if (!envelope.isFile || (!bundle.isFile && !split)) return
     val warm = prewarmer ?: return
     val report = warm.runNow {
-      if (split) manager!!.stageSplit(envelope.readBytes(), inbox) else bundle.inputStream().use { manager!!.stage(envelope.readBytes(), it) }
+      try {
+        // Bounded, link-refusing read: an oversized or linked manifest is a rejection, never an OOM.
+        val envelopeBytes = BoundedFiles.readManifest(envelope)
+        if (split) manager!!.stageSplit(envelopeBytes, inbox) else {
+          BoundedFiles.rejectSymlink(bundle)
+          bundle.inputStream().use { manager!!.stage(envelopeBytes, it) }
+        }
+      } catch (e: HotBundleRejected) {
+        StageResult.Rejected(e.code, e.message ?: e.code)
+      }
     }
     val result = report.result
     val json = when (result) {

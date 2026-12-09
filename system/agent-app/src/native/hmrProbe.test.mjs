@@ -98,18 +98,75 @@ test('installing twice keeps one wrapper; uninstall restores Metro and React', (
   assert.equal(h.g.__HAIPRO_HMR_PROBE__, undefined);
 });
 
-test('a throwing refresh still resets the measurement and rethrows', () => {
+test('a throwing refresh resets the measurement, rethrows and records no sample', () => {
   const h = harness();
-  h.g.__ReactRefresh.performReactRefresh = () => { throw new Error('render failed'); };
+  let fail = true;
+  h.g.__ReactRefresh.performReactRefresh = () => { if (fail) throw new Error('render failed'); h.advance(4); };
   const probe = createHmrProbe(h.env);
   h.hotModule(1);
+  h.advance(500);
   assert.throws(() => h.refresh(), /render failed/);
   h.flushFrame(1);
+  assert.deepEqual(probe.samples, [], 'a failed refresh is not a (fast) success');
+  assert.equal(h.frames.length, 0, 'no frame callback requested for it');
+  // The next update is measured from its own arrival, not from the failed one.
+  fail = false;
   h.hotModule(2);
   h.advance(5);
-  assert.throws(() => h.refresh());
+  h.refresh();
   h.flushFrame(1);
-  assert.equal(probe.samples[1].commitMs, 5);
+  assert.equal(probe.samples.length, 1);
+  assert.equal(probe.samples[0].commitMs, 9);
+  assert.equal(probe.samples[0].seq, 1);
+});
+
+test('a batch that never refreshed (full-reload fallback) does not leak into the next sample', () => {
+  const h = harness();
+  const probe = createHmrProbe(h.env);
+  // Editing a never-initialised / new / throwing module: Metro defines it, then reloads instead of refreshing.
+  h.hotModule(1);
+  h.hotModule(2);
+  h.advance(60_000);
+  h.hotModule(3);
+  h.advance(10);
+  h.refresh();
+  h.flushFrame(2);
+  assert.deepEqual(probe.samples, [{seq: 1, modules: 1, commitMs: 14, frameMs: 16, refreshMs: 4}]);
+});
+
+test('modules of one batch within the window are still measured from the first one', () => {
+  const h = harness();
+  const probe = createHmrProbe({...h.env, staleBatchMs: 100});
+  h.hotModule(1);
+  h.advance(90);
+  h.hotModule(2);
+  h.advance(90);
+  h.hotModule(3);
+  h.advance(30);
+  h.refresh();
+  h.flushFrame(1);
+  assert.equal(probe.samples[0].modules, 3);
+  assert.equal(probe.samples[0].commitMs, 214);
+  // Just past the window: the stale batch is dropped.
+  h.hotModule(4);
+  h.advance(101);
+  h.hotModule(5);
+  h.refresh();
+  h.flushFrame(1);
+  assert.equal(probe.samples[1].modules, 1);
+  assert.equal(probe.samples[1].commitMs, 4);
+});
+
+test('frame callbacks pending at uninstall record nothing', () => {
+  const h = harness();
+  const probe = createHmrProbe(h.env);
+  h.hotModule(1);
+  h.refresh();
+  assert.equal(h.frames.length, 1);
+  probe.uninstall();
+  h.flushFrame(1);
+  assert.deepEqual(probe.samples, []);
+  assert.deepEqual(h.lines, []);
 });
 
 test('the sample ring buffer is bounded', () => {

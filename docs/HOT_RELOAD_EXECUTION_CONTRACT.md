@@ -96,7 +96,10 @@ M1.3 的自查结果：热切只调用同一个 host 的 `reload()`（`HotCutCoo
 
 - 目录：`/data/user/0/org.agentos.agent/files/hot_slots/{slot_a,slot_b}/{index.android.bundle,manifest.json}`、`active_slot.json`（temp + fsync + rename + 目录 fsync）、`quarantine.list`、`disabled`（运维熔断）、`.lock`（跨进程锁）。
 - 信任锚只从只读位置加载：APK 资产 `hot-bundle/trust.json`，或 `/system_ext/etc/haipro/hot-bundle-trust.json`、`/product/etc/haipro/hot-bundle-trust.json`。没有信任锚时功能完全不生效，连目录都不会创建。
-- Watchdog 只在有 Activity 真正显示该包时才开始计时（headless JS 启动不会产生首帧，不计入）。
+- Watchdog 只在承载 React 的 Activity（`ReactActivity` / `DefaultHardwareBackBtnHandler`，或实现 `HotBundleReactHostActivity` 标记）真正显示该包时才开始计时；纯原生页面（如 `ServiceSetupActivity`、`MenuReviewActivity`）和 headless JS 不产生 JS 首帧，不计入。最后一个 React Activity 暂停/停止/销毁时取消计时，回到前台重新给满 3000 ms。arm / disarm / commit 走独立的轻量线程，不排在收件箱拷贝或热切后面，过期代际（`launchAt`）的 arm 直接丢弃。
+- `hotBundleCommitReady()` 只接受 TRIAL、且 React Native 确实加载了的那次启动；React Activity 还没 resume 时先挂起，等其首帧后再提交；状态落盘（fsync）不在 JS 线程上执行。
+- `reload()` 的 Task 出错（回滚或热切）时，本进程改用 APK 黄金包再 reload 一次；仍失败则打 error 日志，不会静默白屏。
+- `manifest.json` 读取前先查大小（≤ 64 KB），读取本身有上限，并拒绝符号链接（文件与所在目录，包括 `hot_inbox/`）；启动解析路径上任何 `Throwable` 都降级到 APK 包。`minAbi` / `rollbackIndex` / 各 size 只接受范围内的 JSON 整数，不做截断。
 - fs-verity：通过 `FileIntegrityManager.setupFsVerity` / `getFsVerityDigest` 反射调用。公开 SDK 36/37 不包含这两个方法；如果被拒（隐藏 API 策略、文件系统或内核不支持），只打印降级日志，启动时改为全量校验 SHA-256。是否需要 ROM 侧豁免或 JNI ioctl，留到 M1.4 用真机结论决定。
 - 已知限制（后续里程碑处理）：`rollbackFloor` 目前存放在 JS 能写到的 app 私有目录（M1.6 迁走）；已 commit 的 build 发生原生崩溃（非 Java/JS 异常）时，不计入早夭计数。
 

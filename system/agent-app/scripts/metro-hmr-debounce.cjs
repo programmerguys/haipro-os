@@ -20,7 +20,8 @@ const HMR_CALL = /_debounceAsyncQueue\.default\)\(\s*async \(\) => \{[\s\S]{0,40
 
 function debounceMs(env = process.env) {
   const raw = env.HAIPRO_HMR_DEBOUNCE_MS;
-  if (raw == null || raw === '') return DEFAULT_DEBOUNCE_MS;
+  // Number('  ') is 0, not NaN: a blank value must mean "unset", never "no debounce at all".
+  if (raw == null || String(raw).trim() === '') return DEFAULT_DEBOUNCE_MS;
   const value = Number(raw);
   if (!Number.isFinite(value)) return DEFAULT_DEBOUNCE_MS;
   return Math.min(METRO_HMR_DEBOUNCE_MS, Math.max(0, Math.round(value)));
