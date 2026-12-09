@@ -68,7 +68,10 @@ while an icon is dragged past the last app page, and an app page other than 0 di
   the provider stops drawing the surface. A failed or dead broker shows a light placeholder
   and reconnects with exponential backoff (`MinusOneShellSession`); reconnects that come due
   off-screen wait until the page is shown. Keyboard focus for the embedded field goes through
-  `ImeFocusProxy`; horizontal swipes that start on the surface are handed back to the pager.
+  `ImeFocusProxy`. Granting focus moves window focus from Home's window to the embedded one, so
+  Home's resulting `onWindowFocusChanged(false)` is the handoff and keeps the keyboard; leaving
+  the page, the view detaching, Home pausing (app switch, lock), the keyboard closing, the field
+  blurring, or focus returning to Home's own window take focus back and hide it. Horizontal swipes that start on the surface are handed back to the pager.
   Every Home → broker call is one-way. Both run in the app process today, because the one
   React host lives there; the Binder contract does not assume the same process.
 * **Further home pages**: six rows of four, the height of page 0's widgets plus its three rows.
