@@ -53,6 +53,8 @@ class TakuSurfaceBrokerService : Service() {
       shell = MinusOneShellSurface({ if (::provider.isInitialized) provider else null }, { (application as? ReactApplication)?.reactHost })
         .also { pool.register(it, visible = false) }
     }
+    // Pool or not: every host reload rebuilds the -1 surfaces instead of restarting them in place.
+    MinusOneReloads.register(provider)
   }
 
   private var shell: MinusOneShellSurface? = null
@@ -60,6 +62,7 @@ class TakuSurfaceBrokerService : Service() {
   override fun onBind(intent: Intent?): IBinder = stub
 
   override fun onDestroy() {
+    MinusOneReloads.unregister(provider)
     shell?.let { FiveShells.pool?.unregister(OsShell.MINUS_ONE, it) }
     shell = null
     provider.releaseAll()
@@ -217,9 +220,20 @@ private class ReactEmbeddedSurface(
 
   override fun clearInputFocus() { root.findFocus()?.clearFocus() }
 
+  /** Set once [surface] left the host; stopping it again would hit the next runtime with a stale handler. */
+  private var stopped = false
+
+  override fun stopForReload() {
+    // ReactSurface.stop drops the surface from the host's attached set and stops it on the current
+    // runtime; Fabric keeps the mounted views, so the window still shows the last frame.
+    if (stopped) return
+    stopped = true
+    surface.stop()
+  }
+
   override fun release() {
     runCatching { root.viewTreeObserver.removeOnGlobalFocusChangeListener(focusListener) }
-    runCatching { surface.stop() }
+    if (!stopped) { stopped = true; runCatching { surface.stop() } }
     runCatching { surfacePackage.release() }
     viewHost.release()
   }
