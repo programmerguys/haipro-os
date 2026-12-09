@@ -62,7 +62,9 @@ class MinusOneShellHost(context: Context) {
   val surfaceView: SurfaceView = SurfaceView(context).apply {
     // Composited above Home's window: a SurfaceView behind the window punches a transparent hole
     // through whatever Compose drew there, which would erase the blurred backdrop. Above the
-    // window its own alpha fades it in over the blur. The shell keeps it out of the AI entry strip.
+    // window its own alpha fades it in over the blur. It runs edge to edge: Home fades its AI entry
+    // out as this page comes in (MinusOneMotion.entryAlpha), and the chat keeps its own composer clear
+    // of the navigation bar and the keyboard (viewport navBottomPx / imeBottomPx).
     setCompositionOrder(1)
     isFocusable = true
     isFocusableInTouchMode = true
@@ -114,11 +116,9 @@ class MinusOneShellHost(context: Context) {
   )
 
   private val focusListener = ViewTreeObserver.OnWindowFocusChangeListener { ime.onHostWindowFocus(it) }
-  private val layoutListener = View.OnLayoutChangeListener { v, l, t, r, b, _, _, _, _ ->
-    val viewport = SurfaceViewport(r - l, b - t, v.resources.displayMetrics.densityDpi, imeBottom)
-    if (v.isAttachedToWindow) session.start(viewport)
+  private val layoutListener = View.OnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+    if (v.isAttachedToWindow) viewport(v)?.let(session::start)
   }
-  private var imeBottom = 0
 
   init {
     surfaceView.addOnLayoutChangeListener(layoutListener)
@@ -127,7 +127,7 @@ class MinusOneShellHost(context: Context) {
         v.viewTreeObserver.addOnWindowFocusChangeListener(focusListener)
         // The listener only reports future changes; re-read the current focus (detach set it false).
         ime.onHostAttached(v.hasWindowFocus())
-        if (v.width > 0 && v.height > 0) session.start(SurfaceViewport(v.width, v.height, v.resources.displayMetrics.densityDpi, imeBottom))
+        viewport(v)?.let(session::start)
       }
       override fun onViewDetachedFromWindow(v: View) {
         v.viewTreeObserver.removeOnWindowFocusChangeListener(focusListener)
@@ -135,12 +135,30 @@ class MinusOneShellHost(context: Context) {
       }
     })
     surfaceView.setOnApplyWindowInsetsListener { v, insets ->
-      val imeVisible = insets.isVisible(WindowInsets.Type.ime())
-      imeBottom = insets.getInsets(WindowInsets.Type.ime()).bottom
-      ime.onImeInsets(imeVisible)
-      if (v.width > 0 && v.height > 0) session.onViewport(SurfaceViewport(v.width, v.height, v.resources.displayMetrics.densityDpi, imeBottom))
+      ime.onImeInsets(insets.isVisible(WindowInsets.Type.ime()))
+      viewport(v)?.let(session::onViewport)
       insets
     }
+  }
+
+  /**
+   * The viewport as the embedded window sees it. Insets are read from the window (rootWindowInsets,
+   * never the copy a parent may have offset) and turned into overlaps of this view's own bottom edge,
+   * so the keyboard and the navigation bar are each counted once, from where the surface really ends.
+   */
+  private fun viewport(v: View): SurfaceViewport? {
+    if (v.width <= 0 || v.height <= 0) return null
+    val insets = v.rootWindowInsets
+    val windowHeight = v.rootView.height
+    val location = IntArray(2).also(v::getLocationInWindow)
+    val bottom = location[1] + v.height
+    val imeBottom = insets?.getInsets(WindowInsets.Type.ime())?.bottom ?: 0
+    val navBottom = insets?.getInsets(WindowInsets.Type.navigationBars())?.bottom ?: 0
+    return SurfaceViewport(
+      v.width, v.height, v.resources.displayMetrics.densityDpi,
+      imeBottomPx = MinusOneInsets.overlap(imeBottom, windowHeight, bottom),
+      navBottomPx = MinusOneInsets.overlap(navBottom, windowHeight, bottom),
+    )
   }
 
   /** Every swipe frame: alpha on the SurfaceView (compositor-only) and, on flips, dormancy. */
@@ -189,7 +207,7 @@ class MinusOneShellHost(context: Context) {
  * created once per composition and never rebuilt per frame.
  */
 @Composable
-fun MinusOneSurfaceShell(host: MinusOneShellHost, pager: PagerState, feedPage: Int, backdrop: Backdrop?, topInset: Dp, bottomInset: Dp) {
+fun MinusOneSurfaceShell(host: MinusOneShellHost, pager: PagerState, feedPage: Int, backdrop: Backdrop?, topInset: Dp) {
   val blur = remember { constantBlur() }
   LaunchedEffect(host, pager) {
     snapshotFlow { MinusOneMotion.progress(pager.currentPage, pager.currentPageOffsetFraction, feedPage) }
@@ -213,8 +231,10 @@ fun MinusOneSurfaceShell(host: MinusOneShellHost, pager: PagerState, feedPage: I
     )
     AndroidView(
       factory = { host.surfaceView.also { (it.parent as? ViewGroup)?.removeView(it) } },
-      // The surface sits above the window, so it stops short of the AI entry and bottom glass.
-      modifier = Modifier.fillMaxSize().padding(bottom = bottomInset),
+      // Edge to edge, down to the screen's bottom: the chat's tint has no seam above the navigation
+      // bar, and the composer clears the bar and the keyboard itself (SurfaceViewport). Home's AI
+      // entry fades out under this page instead of reserving a strip of it (HomeScreen).
+      modifier = Modifier.fillMaxSize(),
     )
     if (!host.live) {
       BasicText(

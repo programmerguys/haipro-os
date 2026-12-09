@@ -16,6 +16,7 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.system.Os
 import android.system.OsConstants
+import androidx.activity.ComponentActivity
 import androidx.activity.result.ActivityResult
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.ActivityResultRegistryOwner
@@ -36,15 +37,23 @@ import java.io.IOException
  * stable result key: the recreated Activity collects the result and the selection is still
  * attached to the draft the system gateway holds. [onAttached] then tells React which
  * conversation's draft changed, since the promise that asked may no longer have a listener.
+ *
+ * Without the conversation Activity in front (Taku Home's -1 page asks), the picker is hosted by
+ * [ComposerPickerHostActivity] instead: a transparent Activity in a task of its own that owns the
+ * result registry for the picker, the camera and the camera permission, and finishes as soon as the
+ * pick is answered, so Home stays where it was and the conversation Activity never comes forward
+ * (ComposerPickerRules).
  */
 internal class ComposerPicker(
   private val main: Handler,
   private val background: CoroutineScope,
   private val callGateway: (ContentResolver, String, String, Bundle?) -> String,
   private val onAttached: (threadId: String) -> Unit,
+  private val startHost: (Context) -> Unit = ComposerPickerHosting::start,
 ) {
   private companion object {
     const val RESULT_KEY = "taku-composer-picker"
+    const val PERMISSION_KEY = "taku-composer-picker-camera"
     const val STORE = "composer-picker"
     const val CAMERA_GRANT = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
     /** A picker left open longer than this is not coming back. */
@@ -67,6 +76,15 @@ internal class ComposerPicker(
     /** The Activity that asked was recreated, so React may have missed the answer. */
     var recreated: Boolean = false,
     var transfer: CancellationSignal? = null,
+    /** Served by [ComposerPickerHostActivity] instead of the conversation Activity. */
+    val hosted: Boolean = false,
+    /** The picker (or camera) was launched from [activity]'s registry. */
+    var launched: Boolean = false,
+    /** The hosted camera permission dialog is up. */
+    var asking: Boolean = false,
+    var permissionLauncher: ActivityResultLauncher<String>? = null,
+    /** Fails a hosted pick whose trampoline never arrived. */
+    var arrival: Runnable? = null,
   )
 
   private var pending: Pending? = null
@@ -75,11 +93,15 @@ internal class ComposerPicker(
   /** A picker the chat opened is still waiting for its result (main thread). */
   val isOpen: Boolean get() = pending != null
 
+  /**
+   * [activity]: the resumed conversation Activity to open the picker over; null opens it through the
+   * trampoline started from [hostContext] (ComposerPickerRules.host).
+   */
   fun pick(
-    activity: Activity?, kind: String, threadId: String, expectedRevision: String,
+    activity: Activity?, hostContext: Context?, kind: String, threadId: String, expectedRevision: String,
     permissions: Permissions?, promise: Promise,
   ) {
-    if (closed || activity == null) {
+    if (closed || (activity == null && hostContext == null)) {
       promise.reject("PICKER_UNAVAILABLE", "Open the conversation before attaching a file", null)
       return
     }
@@ -97,6 +119,10 @@ internal class ComposerPicker(
         promise.reject("INVALID_ARGUMENT", "Unknown attachment picker kind", null)
         return
       }
+    }
+    if (activity == null) {
+      pickHosted(hostContext!!.applicationContext, source, threadId, expectedRevision, promise)
+      return
     }
     val request = Pending(activity.applicationContext, activity, source, threadId, expectedRevision, promise)
     pending = request
@@ -123,6 +149,82 @@ internal class ComposerPicker(
       unavailable(request)
     }
   }
+
+  private fun pickHosted(context: Context, kind: Kind, threadId: String, expectedRevision: String, promise: Promise) {
+    val request = Pending(context, null, kind, threadId, expectedRevision, promise, hosted = true)
+    pending = request
+    ComposerPickerHosting.bind(this)
+    val arrival = Runnable { if (owns(request) && request.activity == null && !request.launched && !request.asking) unavailable(request) }
+    request.arrival = arrival
+    main.postDelayed(arrival, ComposerPickerRules.ARRIVAL_TIMEOUT_MS)
+    try {
+      startHost(context)
+    } catch (_: Exception) {
+      unavailable(request)
+    }
+  }
+
+  /** Main thread, from [ComposerPickerHostActivity.onCreate]: false sends the trampoline away. */
+  fun onHostArrived(host: ComponentActivity): Boolean {
+    val request = pending
+    val decision = ComposerPickerRules.arrival(
+      closed = closed,
+      hostedPending = request != null && request.hosted && request.activity == null,
+      transferring = request?.transfer != null,
+      asking = request?.asking == true,
+      launched = request?.launched == true,
+    )
+    if (request == null || decision == ComposerPickerRules.Arrival.FINISH) return false
+    request.activity = host
+    request.arrival?.let(main::removeCallbacks)
+    request.arrival = null
+    try {
+      when (decision) {
+        ComposerPickerRules.Arrival.START ->
+          if (request.kind == Kind.CAMERA && host.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            request.asking = true
+            registerPermission(host, request).launch(Manifest.permission.CAMERA)
+          } else {
+            launch(request)
+          }
+        // Same stable keys as the launch: the recreated registry hands over the parked result.
+        ComposerPickerRules.Arrival.AWAIT_PERMISSION -> registerPermission(host, request)
+        ComposerPickerRules.Arrival.AWAIT_RESULT -> register(host, request)
+        ComposerPickerRules.Arrival.FINISH -> Unit
+      }
+    } catch (_: Exception) {
+      unavailable(request)
+    }
+    return true
+  }
+
+  /** Main thread, from [ComposerPickerHostActivity.onDestroy]. */
+  fun onHostDeparted(host: Activity) {
+    val request = pending
+    val owns = request != null && request.hosted && request.activity === host
+    val decision = ComposerPickerRules.departure(owns, host.isFinishing, request?.transfer != null)
+    if (decision == ComposerPickerRules.Departure.CANCEL) {
+      finish(request!!) { resolve() }
+      return
+    }
+    if (!owns) return
+    // Its registry dies with it; a recreated trampoline registers the same keys again.
+    request!!.activity = null
+    request.launcher = null
+    request.permissionLauncher = null
+  }
+
+  private fun registerPermission(host: ComponentActivity, request: Pending): ActivityResultLauncher<String> =
+    host.activityResultRegistry.register(PERMISSION_KEY, ActivityResultContracts.RequestPermission()) { granted ->
+      main.post {
+        if (!owns(request) || !request.asking) return@post
+        request.asking = false
+        request.permissionLauncher?.unregister()
+        request.permissionLauncher = null
+        if (granted) launch(request)
+        else finish(request) { reject("CAMERA_PERMISSION_DENIED", "Camera access is required to take a photo", null) }
+      }
+    }.also { request.permissionLauncher = it }
 
   private fun launch(request: Pending) {
     val activity = request.activity
@@ -151,6 +253,7 @@ internal class ComposerPicker(
       }
       save(request)
       register(activity, request).launch(intent)
+      request.launched = true
     } catch (_: Exception) {
       unavailable(request)
     }
@@ -184,6 +287,8 @@ internal class ComposerPicker(
     request.captured = camera != null
     val signal = CancellationSignal()
     request.transfer = signal
+    // The selection is in hand: Home comes back right away while it is attached in the background.
+    finishHost(request)
     background.launch {
       try {
         val envelope = attachAll(request.context.contentResolver, request, selected, signal)
@@ -266,14 +371,16 @@ internal class ComposerPicker(
   fun onActivityAvailable(activity: Activity) {
     if (closed || activity !is ActivityResultRegistryOwner) return
     val request = pending ?: restore(activity.applicationContext)?.also { pending = it } ?: return
-    if (request.activity != null || request.transfer != null) return
+    // A trampoline's pick is never collected by the conversation Activity.
+    if (request.hosted || request.activity != null || request.transfer != null) return
     request.activity = activity
     request.recreated = true
     try { register(activity, request) } catch (_: Exception) { clear(request) }
   }
 
   fun onActivityDestroyed(activity: Activity) {
-    val request = pending?.takeIf { it.activity === activity } ?: return
+    // The trampoline reports its own departure (onHostDeparted).
+    val request = pending?.takeIf { !it.hosted && it.activity === activity } ?: return
     // A finishing Activity is gone for good; one being recreated will come back for the result.
     if (activity.isFinishing && request.transfer == null) {
       finish(request) { resolve() }
@@ -286,6 +393,7 @@ internal class ComposerPicker(
 
   fun close() {
     closed = true
+    ComposerPickerHosting.unbind(this)
     main.post { pending?.let(::clear) }
   }
 
@@ -301,7 +409,12 @@ internal class ComposerPicker(
 
   private fun clear(request: Pending) {
     pending = null
+    request.arrival?.let(main::removeCallbacks)
+    request.arrival = null
+    request.permissionLauncher?.unregister()
     request.launcher?.unregister()
+    // A trampoline never outlives its request: an invisible Activity left over Home would eat its touches.
+    finishHost(request)
     request.transfer?.cancel()
     request.context.getSharedPreferences(STORE, Context.MODE_PRIVATE).edit().clear().apply()
     // An entry the camera never filled would show as a broken photo in the gallery.
@@ -310,8 +423,14 @@ internal class ComposerPicker(
     }
   }
 
+  private fun finishHost(request: Pending) {
+    if (!request.hosted) return
+    request.activity?.takeIf { !it.isFinishing && !it.isDestroyed }?.finish()
+  }
+
   private fun save(request: Pending) {
     request.context.getSharedPreferences(STORE, Context.MODE_PRIVATE).edit()
+      .putBoolean("hosted", request.hosted)
       .putString("kind", request.kind.name).putString("threadId", request.threadId)
       .putString("expectedRevision", request.expectedRevision).putString("camera", request.camera?.toString())
       .putLong("openedAt", System.currentTimeMillis()).apply()
@@ -322,7 +441,8 @@ internal class ComposerPicker(
     val kind = store.getString("kind", null)?.let { name -> Kind.values().firstOrNull { it.name == name } } ?: return null
     val request = Pending(context, null, kind, store.getString("threadId", "").orEmpty(),
       store.getString("expectedRevision", "").orEmpty(), null, camera = store.getString("camera", null)?.let(Uri::parse))
-    if (System.currentTimeMillis() - store.getLong("openedAt", 0) > STALE_MS) {
+    // A trampoline's pick dies with its process: the conversation Activity has no result to collect.
+    if (store.getBoolean("hosted", false) || System.currentTimeMillis() - store.getLong("openedAt", 0) > STALE_MS) {
       clear(request)
       return null
     }

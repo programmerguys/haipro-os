@@ -24,6 +24,19 @@
       <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
       <meta-data android:name="android.service.quicksettings.ACTIVE_TILE" android:value="false" />
     </service>
+    <!-- Hosts the composer's image / camera / file picker over Taku Home's -1 page
+         (ComposerPickerHostActivity). Its own task: the empty taskAffinity keeps it out of the
+         conversation Activity's task, so a pick never brings that Activity over Home; excluded from and
+         removed from recents; never noHistory, or the picker's result would have nobody to return to. -->
+    <activity android:name="org.agentos.agent.bridge.ComposerPickerHostActivity"
+      android:exported="false"
+      android:taskAffinity=""
+      android:excludeFromRecents="true"
+      android:autoRemoveFromRecents="true"
+      android:launchMode="standard"
+      android:noHistory="false"
+      android:theme="@android:style/Theme.Translucent.NoTitleBar"
+      android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|layoutDirection|locale" />
     <!-- TakuSurfaceBroker: hands Home's -1 page a SurfacePackage of the hot core's MinusOneFeed
          surface (modules/taku-home/surface-broker.contract.json). App-internal only. -->
     <service android:name="org.agentos.agent.bridge.surface.TakuSurfaceBrokerService" android:exported="false" />

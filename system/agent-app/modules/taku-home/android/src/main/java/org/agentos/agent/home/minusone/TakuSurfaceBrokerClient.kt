@@ -103,7 +103,7 @@ class TakuSurfaceBrokerClient(
   }
 
   private fun Parcel.writeViewport(v: SurfaceViewport) {
-    writeInt(v.widthPx); writeInt(v.heightPx); writeInt(v.densityDpi); writeInt(v.imeBottomPx)
+    writeInt(v.widthPx); writeInt(v.heightPx); writeInt(v.densityDpi); writeInt(v.imeBottomPx); writeInt(v.navBottomPx)
   }
 
   private inner class Connection : ServiceConnection, IBinder.DeathRecipient {

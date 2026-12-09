@@ -80,9 +80,9 @@ class TakuAgentModule : Module() {
   @Volatile private var myQuiesceEmitter: HotBundleRuntime.QuiesceEmitter? = null
   private val mainHandler = Handler(Looper.getMainLooper())
   private val composerPicker by lazy {
-    ComposerPicker(mainHandler, appContext.backgroundCoroutineScope, ::callGateway) { threadId ->
+    ComposerPicker(mainHandler, appContext.backgroundCoroutineScope, ::callGateway, onAttached = { threadId ->
       sendEvent("onComposerAttachment", mapOf("threadId" to threadId))
-    }
+    })
   }
   private var observingIme = false
   private var imeObserver: ImeInsetsObserver? = null
@@ -115,6 +115,9 @@ class TakuAgentModule : Module() {
     override fun onActivityStopped(activity: android.app.Activity) = Unit
     override fun onActivitySaveInstanceState(activity: android.app.Activity, state: android.os.Bundle) = Unit
   }
+
+  private fun isResumed(activity: android.app.Activity): Boolean =
+    (activity as? androidx.lifecycle.LifecycleOwner)?.lifecycle?.currentState?.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) == true
 
   /** ReactHost is shared with Home; conversation routes/windows belong only to MainActivity. */
   private fun conversationActivity(): android.app.Activity? =
@@ -628,8 +631,16 @@ class TakuAgentModule : Module() {
     }
 
     AsyncFunction("pickComposerAttachment") { kind: String, threadId: String, expectedRevision: String, promise: Promise ->
-      val activity = conversationActivity()?.takeIf { it === appContext.currentActivity }
-      composerPicker.pick(activity, kind, threadId, expectedRevision, appContext.permissions, promise)
+      // Over the conversation Activity only while it is really in front. Anywhere else (Home's -1
+      // page) a transparent trampoline hosts the picker: a stopped conversation Activity can still be
+      // ReactHost's current one, and launching from it would bring its task over Home.
+      val conversation = conversationActivity()?.takeIf { it === appContext.currentActivity && isResumed(it) }
+      when (ComposerPickerRules.host(conversation != null)) {
+        ComposerPickerRules.Host.CONVERSATION ->
+          composerPicker.pick(conversation, null, kind, threadId, expectedRevision, appContext.permissions, promise)
+        ComposerPickerRules.Host.TRAMPOLINE ->
+          composerPicker.pick(null, appContext.reactContext?.applicationContext, kind, threadId, expectedRevision, null, promise)
+      }
     }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("call") { action: String, params: String ->

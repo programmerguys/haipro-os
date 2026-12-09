@@ -47,5 +47,18 @@ object MinusOneMotion {
     return MinusOneFrame(progress = p, alpha = if (visible) alpha(p) else 0f, blurRadiusPx = BLUR_RADIUS_PX, dormant = dormant(p, visible))
   }
 
+  /**
+   * Home's AI entry (bottom glass, sphere, page dots) on the way to the -1 page: the exact
+   * complement of the page's own fade, so the conversation's composer takes the bottom edge over
+   * from the entry instead of stacking on top of it. 1 on every desktop page, 0 on the -1 page.
+   */
+  fun entryAlpha(progress: Float): Float = 1f - alpha(progress)
+
+  /**
+   * Whether the AI entry still takes touches. It hands the bottom edge to the -1 page once the page
+   * is more shown than not, so a settled -1 page never has a hidden entry under its composer.
+   */
+  fun entryInteractive(progress: Float): Boolean = sanitize(progress) < 0.5f
+
   private fun sanitize(progress: Float): Float = if (progress.isNaN()) 0f else progress.coerceIn(0f, 1f)
 }

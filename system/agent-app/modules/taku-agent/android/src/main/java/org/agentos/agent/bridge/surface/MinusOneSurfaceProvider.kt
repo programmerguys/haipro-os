@@ -5,7 +5,10 @@ interface EmbeddedSurface {
   /** Opaque `SurfaceControlViewHost.SurfacePackage` handed to the client. */
   val surfacePackage: Any
   fun resize(widthPx: Int, heightPx: Int)
-  /** Keyboard overlap at the bottom of the surface (Home uses adjustNothing). */
+  /**
+   * Bottom padding of the embedded root: the keyboard's overlap minus the navigation bar the chat
+   * already clears ([Viewport.rootPaddingPx]; Home uses adjustNothing).
+   */
   fun setImeInset(bottomPx: Int)
   /** Off-screen: stop drawing (the root view goes invisible, so its window produces no frames). */
   fun setDormant(dormant: Boolean)
@@ -123,8 +126,15 @@ class MinusOneSurfaceProvider(
     val old = session.viewport
     session.viewport = viewport
     val surface = session.surface ?: return
+    // The navigation bar reaches the chat as an initial prop: a new bar height (gesture ↔ buttons,
+    // rotation) gets a fresh surface built for it, so the chat's inset and the root padding never disagree.
+    if (old.navBottomPx != viewport.navBottomPx) {
+      if (!session.stoppedForReload) replaceSurface(key, session, surface)
+      visibilityChanged()
+      return
+    }
     if (old.widthPx != viewport.widthPx || old.heightPx != viewport.heightPx) guard(key) { surface.resize(viewport.widthPx, viewport.heightPx) }
-    if (old.imeBottomPx != viewport.imeBottomPx) guard(key) { surface.setImeInset(viewport.imeBottomPx) }
+    if (old.rootPaddingPx != viewport.rootPaddingPx) guard(key) { surface.setImeInset(viewport.rootPaddingPx) }
   }
 
   /** Dormant = hidden or progress 0: the surface stops drawing until it is shown again. */
@@ -197,27 +207,36 @@ class MinusOneSurfaceProvider(
       if (!session.stoppedForReload) continue
       session.stoppedForReload = false
       val old = session.surface ?: continue
-      val fresh = try {
-        factory.create(lastDisplayId, lastHostToken, session.viewport) { show -> sessions[key]?.let { quietly { it.client.onImeRequest(show) } } }
-      } catch (e: Exception) { null }
-      if (fresh == null) {
-        sessions.remove(key)
-        quietly { old.release() }
-        quietly { session.client.onError(SurfaceBrokerWire.ERR_SURFACE_CREATE_FAILED) }
-        gone(key)
-        continue
-      }
-      session.surface = fresh
-      if (session.dormant) quietly { fresh.setDormant(true) }
-      try {
-        session.client.onSurface(fresh.surfacePackage, session.id)
-      } catch (e: Exception) {
-        release(key)
-        gone(key)
-      }
-      quietly { old.release() }
+      replaceSurface(key, session, old)
     }
     visibilityChanged()
+  }
+
+  /**
+   * Builds a fresh surface for [session] from its current viewport and sends it under the same session
+   * id (Home swaps the package); only then is [old] released, so the page never blanks in between. A
+   * surface that cannot be built is reported to the client, which reconnects with backoff.
+   */
+  private fun replaceSurface(key: Any, session: Session, old: EmbeddedSurface) {
+    val fresh = try {
+      factory.create(lastDisplayId, lastHostToken, session.viewport) { show -> sessions[key]?.let { quietly { it.client.onImeRequest(show) } } }
+    } catch (e: Exception) { null }
+    if (fresh == null) {
+      sessions.remove(key)
+      quietly { old.release() }
+      quietly { session.client.onError(SurfaceBrokerWire.ERR_SURFACE_CREATE_FAILED) }
+      gone(key)
+      return
+    }
+    session.surface = fresh
+    if (session.dormant) quietly { fresh.setDormant(true) }
+    try {
+      session.client.onSurface(fresh.surfacePackage, session.id)
+    } catch (e: Exception) {
+      release(key)
+      gone(key)
+    }
+    quietly { old.release() }
   }
 
   /**
