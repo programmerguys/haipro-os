@@ -5,6 +5,7 @@ import android.app.Application
 import android.content.Context
 import android.os.Build
 import android.os.Bundle
+import android.os.FileObserver
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
@@ -12,6 +13,8 @@ import android.security.FileIntegrityManager
 import android.util.Log
 import android.view.Choreographer
 import com.facebook.react.ReactHost
+import com.facebook.react.ReactInstanceEventListener
+import com.facebook.react.bridge.ReactContext
 import com.facebook.react.common.build.ReactBuildConfig
 import java.io.File
 import java.lang.ref.WeakReference
@@ -33,6 +36,10 @@ object HotBundleRuntime {
   private const val TRUST_ASSET = "hot-bundle/trust.json"
   private val SYSTEM_TRUST = listOf("/system_ext/etc/haipro/hot-bundle-trust.json", "/product/etc/haipro/hot-bundle-trust.json")
   private const val INBOX = "hot_inbox"
+  private const val INBOX_NOT_READY_RETRY_MS = 250L
+  private const val INBOX_PARKED_RETRY_MS = 500L
+  private const val INBOX_PARKED_MAX_MS = 5_000L
+  private const val INBOX_REWATCH_MS = 1_000L
   private const val CRASH_EARLY_DELAY_MS = 1_500L
   /** How long a reload Task is watched for a fault; a slower reload is logged, not treated as failed. */
   private const val RELOAD_WATCH_MS = 60_000L
@@ -47,6 +54,13 @@ object HotBundleRuntime {
   @Volatile private var splitLoaderInstalled = false
   private var prewarmer: HotBundlePrewarmer? = null
   private var coordinator: HotCutCoordinator? = null
+  /** W2 PR-2: inbox pushes stage without a restart; the observer must stay strongly reachable. */
+  private var inboxObserver: FileObserver? = null
+  private var inboxDebouncer: HotInboxDebouncer? = null
+  /** A push refused only because a TRIAL was running; retried when that TRIAL commits. */
+  @Volatile private var inboxParked = false
+  private var parkedDelay = INBOX_PARKED_RETRY_MS / 2
+  private var autoCut: HotCutAutoTrigger? = null
   @Volatile private var snapshot: HotCutStateSnapshot? = null
   /** Off-screen surface bookkeeping for cuts; the surface owner registers its surfaces here. */
   val surfaces = SurfaceLazyInvalidationRegistry()
@@ -115,7 +129,15 @@ object HotBundleRuntime {
       }
       coordinator = HotCutCoordinator(created, barrier, surfaces, snapshot, object : SurfaceController {
         override fun detach(id: String) { surfaceController?.detach(id) }
-      }, ::reloadForCut, log = { Log.i(TAG, it) }, listener = { cutListener })
+      }, ::reloadForCut, log = { Log.i(TAG, it) }, listener = { cutListener }, foreground = { reactForeground.foreground })
+      val onIo = HotBundleScheduler { delay, task ->
+        val runnable = Runnable { io.execute { runCatching { task.run() }.onFailure { Log.w(TAG, "hot-bundle io task failed", it) } } }
+        timers.postDelayed(runnable, delay)
+        Cancellable { timers.removeCallbacks(runnable) }
+      }
+      val cutter = coordinator!!
+      autoCut = HotCutAutoTrigger(onIo, allowed = { autoCutAllowed(created) }, cut = { cutter.hotCut() }, log = { Log.i(TAG, it) })
+      watchInbox(application, onIo)
     }
     application.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
       override fun onActivityResumed(activity: Activity) {
@@ -132,9 +154,7 @@ object HotBundleRuntime {
       override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
       override fun onActivityDestroyed(activity: Activity) = leftForeground(activity)
     })
-    if (created.enabled) io.execute {
-      try { consumeInbox(application) } catch (e: Throwable) { Log.w(TAG, "inbox ignored: ${e.javaClass.simpleName} ${e.message}") }
-    }
+    if (created.enabled) io.execute { drainInbox(application) }
   }
 
   private fun createManager(context: Context): HotBundleSlotManager {
@@ -191,8 +211,18 @@ object HotBundleRuntime {
     // Release builds with hot bundles on: one dynamic loader for cold start, hot cut and rollback.
     // Debug builds load from Metro (and DevLauncher owns this loader slot); no trust = nothing to load.
     if (!current.enabled || ReactBuildConfig.DEBUG) return
-    val loader = HotBundleSplitLoader(context.assets, { currentPlan(current) }, { delivered = it })
+    val loader = HotBundleSplitLoader(context.assets, { currentPlan(current) }, { delivered = it }, mark = { coordinator?.mark(it) })
     splitLoaderInstalled = HotBundleSplitLoader.install(host, loader) { Log.w(TAG, it) }
+    // Hot-cut timeline marks inside ReactHost.reload: the old context is about to be destroyed, and the
+    // new bundle has been evaluated (a JS-queue task queued after the bundle scripts runs after them).
+    try {
+      host.addBeforeDestroyListener { coordinator?.mark(HotCutTimeline.DESTROY) }
+      host.addReactInstanceEventListener(object : ReactInstanceEventListener {
+        override fun onReactContextInitialized(context: ReactContext) {
+          if (coordinator?.timeline != null) context.runOnJSQueueThread { coordinator?.mark(HotCutTimeline.EVALUATED) }
+        }
+      })
+    } catch (e: Exception) { Log.w(TAG, "hot-cut phase marks off: ${e.message}") }
     Log.i(TAG, "split loader ${if (splitLoaderInstalled) "installed" else "unavailable; split slots disabled"}")
   }
 
@@ -219,6 +249,8 @@ object HotBundleRuntime {
     if (plan?.launchAt != current.launchAt) return
     val result = dog.commitReady(current)
     Log.i(TAG, "first-frame commit of ${current.buildId}: $result")
+    // A push that arrived during this TRIAL was parked in the inbox: stage it now.
+    if (inboxParked && result is CommitResult.Committed) inboxDebouncer?.retry(0)
     coordinator?.let { cut ->
       cut.onCommitReady()
       main.post { Choreographer.getInstance().postFrameCallback { cut.onFirstFrame() } }
@@ -230,6 +262,9 @@ object HotBundleRuntime {
 
   fun statusJson(): String = manager?.statusJson(plan)?.apply {
     put("splitLoader", splitLoaderInstalled)
+    put("inboxWatcher", inboxObserver != null)
+    manager?.let { put("autoCut", autoCutAllowed(it)) }
+    autoCut?.let { a -> put("autoCutAttempts", a.attempts); a.lastOutcome?.let { put("autoCutLast", it.toString()) } }
     prewarmer?.lastReport?.let { r ->
       put("prewarm", JSONObject().put("stageMs", r.stageMs).put("warmMs", r.warmMs).put("warmedBytes", r.warmedBytes)
         .put("result", if (r.result is StageResult.Staged) "staged" else (r.result as StageResult.Rejected).code))
@@ -341,26 +376,90 @@ object HotBundleRuntime {
     reloadGuard.reload("hot-bundle rollback: ${event.reason}")
   }
 
+  /** Explicit opt-in for automatic hot cuts after an inbox push: `files/hot_slots/auto_cut` exists. */
+  private fun autoCutAllowed(current: HotBundleSlotManager): Boolean =
+    current.enabled && File(current.root, HotBundleSlotManager.AUTO_CUT_FILE).exists()
+
   /**
-   * Root-only drill trigger: `files/hot_inbox/manifest.json` plus either `index.android.bundle` (manifest
-   * v1) or the split layers / `*.hpd1` patches (manifest v2) — adb root shell can write there, other apps
-   * cannot — is staged once (through [HotBundlePrewarmer]: rebuild, verify, seal, page-cache warm) and
-   * removed; the outcome lands in `hot_inbox/last_result.json`. The staged build is tried on the next cold
-   * start, or right away by `TakuAgent.hotBundleHotCut()`.
+   * Watches `files/hot_inbox` (W2 PR-2): a settled push is staged right away on the io thread instead of
+   * at the next cold start. Created by the app so it owns the directory; a linked inbox is never watched.
    */
-  private fun consumeInbox(context: Context) {
+  @Suppress("DEPRECATION")
+  private fun watchInbox(context: Context, scheduler: HotBundleScheduler) {
+    val inbox = File(context.filesDir, INBOX)
+    if (java.nio.file.Files.isSymbolicLink(inbox.toPath())) {
+      Log.w(TAG, "inbox is a symbolic link; not watched")
+      return
+    }
+    if (!inbox.isDirectory && !inbox.mkdirs()) {
+      Log.w(TAG, "inbox cannot be created; not watched")
+      return
+    }
+    val debouncer = HotInboxDebouncer(inbox, scheduler, onSettled = { drainInbox(context) }, log = { Log.w(TAG, it) })
+    inboxDebouncer = debouncer
+    val mask = FileObserver.CLOSE_WRITE or FileObserver.MOVED_TO or FileObserver.ATTRIB or FileObserver.DELETE_SELF or FileObserver.MOVE_SELF
+    val observer = object : FileObserver(inbox.path, mask) {
+      override fun onEvent(event: Int, path: String?) {
+        if (event and (DELETE_SELF or MOVE_SELF) != 0) {
+          // The inbox went away (rm -rf by root): watch the recreated one shortly.
+          main.postDelayed({ synchronized(this@HotBundleRuntime) { stopWatching(); watchInbox(context, scheduler) } }, INBOX_REWATCH_MS)
+          return
+        }
+        debouncer.onEvent(path)
+      }
+    }
+    observer.startWatching()
+    inboxObserver = observer
+    Log.i(TAG, "inbox watcher on")
+  }
+
+  /** Runs on the io thread: stages the inbox and decides what happens next. */
+  private fun drainInbox(context: Context) {
+    val outcome = try { consumeInbox(context) } catch (e: Throwable) {
+      Log.w(TAG, "inbox ignored: ${e.javaClass.simpleName} ${e.message}")
+      InboxOutcome.NOT_READY
+    }
+    inboxParked = outcome == InboxOutcome.PARKED
+    // A TRIAL with nobody looking (no armed watchdog) can last until the next launch: back off to 5 s.
+    parkedDelay = if (outcome == InboxOutcome.PARKED) minOf(parkedDelay * 2, INBOX_PARKED_MAX_MS) else INBOX_PARKED_RETRY_MS / 2
+    when (outcome) {
+      InboxOutcome.STAGED -> autoCut?.poke()
+      InboxOutcome.NOT_READY -> inboxDebouncer?.retry(INBOX_NOT_READY_RETRY_MS)
+      InboxOutcome.PARKED -> inboxDebouncer?.retry(parkedDelay)
+      InboxOutcome.EMPTY, InboxOutcome.REJECTED -> Unit
+    }
+  }
+
+  private enum class InboxOutcome { EMPTY, NOT_READY, PARKED, STAGED, REJECTED }
+
+  /**
+   * Root-only drill and delivery trigger: `files/hot_inbox/manifest.json` plus either `index.android.bundle`
+   * (manifest v1) or the split layers / overlay / `*.hpd1` patches (manifest v2 / v3) — adb root shell can
+   * write there, other apps cannot — is staged once (through [HotBundlePrewarmer]: rebuild, verify, seal,
+   * page-cache warm) and removed; the outcome lands in `hot_inbox/last_result.json`. Runs at process start
+   * and whenever the inbox watcher sees a push settle. A push this process cannot read yet (root has not
+   * `chown`ed / `restorecon`ed it) and a push refused only because a TRIAL is running stay in the inbox.
+   * The staged build is tried on the next cold start, right away by `TakuAgent.hotBundleHotCut()`, or by the
+   * auto hot cut when `hot_slots/auto_cut` allows it.
+   */
+  private fun consumeInbox(context: Context): InboxOutcome {
     val inbox = File(context.filesDir, INBOX)
     // Never follow a link out of the inbox (nor delete through one): its content must be what root wrote.
     if (java.nio.file.Files.isSymbolicLink(inbox.toPath())) {
       Log.w(TAG, "inbox is a symbolic link; ignored")
-      return
+      return InboxOutcome.EMPTY
     }
     val envelope = File(inbox, HotBundleSlotManager.MANIFEST_FILE)
     val bundle = File(inbox, HotBundleManifest.BUNDLE_FILE)
-    val split = !bundle.isFile && (HotBundleManifest.SPLIT_FILES.any { File(inbox, it).isFile } ||
-      HotBundleManifest.SPLIT_FILES.any { File(inbox, it + HotBundleManifest.PATCH_SUFFIX).isFile })
-    if (!envelope.isFile || (!bundle.isFile && !split)) return
-    val warm = prewarmer ?: return
+    val layerFiles = HotBundleManifest.OVERLAY_FILES.map { File(inbox, it) } +
+      HotBundleManifest.SPLIT_FILES.map { File(inbox, it + HotBundleManifest.PATCH_SUFFIX) }
+    val split = !bundle.isFile && layerFiles.any { it.isFile }
+    if (!envelope.isFile || (!bundle.isFile && !split)) return InboxOutcome.EMPTY
+    if (!HotInboxDebouncer.readable(listOf(envelope, bundle) + layerFiles)) {
+      Log.i(TAG, "inbox not readable yet (owner/label still root's); waiting")
+      return InboxOutcome.NOT_READY
+    }
+    val warm = prewarmer ?: return InboxOutcome.EMPTY
     val report = warm.runNow {
       try {
         // Bounded, link-refusing read: an oversized or linked manifest is a rejection, never an OOM.
@@ -374,17 +473,23 @@ object HotBundleRuntime {
       }
     }
     val result = report.result
+    if (result is StageResult.Rejected && result.code == "TRIAL_IN_PROGRESS") {
+      Log.i(TAG, "inbox parked until the running TRIAL settles")
+      return InboxOutcome.PARKED
+    }
     val json = when (result) {
       is StageResult.Staged -> JSONObject().put("result", "staged").put("slot", result.slot.id).put("buildId", result.manifest.buildId)
         .put("fsVerity", result.verityDigest != null).put("layout", result.manifest.layout)
         .put("stageMs", report.stageMs).put("warmMs", report.warmMs).put("warmedBytes", report.warmedBytes)
+        .apply { result.manifest.baseBuildId?.let { put("baseBuildId", it) } }
       is StageResult.Rejected -> JSONObject().put("result", "rejected").put("code", result.code).put("detail", result.detail)
     }
     envelope.delete()
     bundle.delete()
-    HotBundleManifest.SPLIT_FILES.forEach { File(inbox, it).delete(); File(inbox, it + HotBundleManifest.PATCH_SUFFIX).delete() }
+    layerFiles.forEach { it.delete() }
     runCatching { AtomicFile(File(inbox, "last_result.json")).write(json.toString(2).toByteArray()) }
     Log.i(TAG, "inbox: $json")
+    return if (result is StageResult.Staged) InboxOutcome.STAGED else InboxOutcome.REJECTED
   }
 }
 

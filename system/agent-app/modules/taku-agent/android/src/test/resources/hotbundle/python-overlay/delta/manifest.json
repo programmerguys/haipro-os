@@ -1,0 +1,9 @@
+{
+  "schema": "haipro.hot-bundle-signed/1",
+  "payload": "{\"baseBuildId\":\"py-base\",\"buildId\":\"py-ov1\",\"createdAt\":1796802272,\"layers\":[{\"file\":\"vendor.hbc\",\"sha256\":\"92dea3854265ca548bf8c6391e6a729d94442f8c264280c4c83d1bd61fdd92dd\",\"size\":6000},{\"file\":\"overlay.hbc\",\"sha256\":\"1c9091a28c733f1bd24766ce29d76c20554cdd7dd70bbcd6b1361373f6031e8a\",\"size\":700},{\"file\":\"app.hbc\",\"sha256\":\"a42035c0c19a197729fc0988893a13915d1c906261015588697523ef63c164b1\",\"size\":3000}],\"layout\":\"split-hbc-overlay\",\"minAbi\":1,\"patches\":[{\"baseBuildId\":\"py-base\",\"baseSha256\":\"92dea3854265ca548bf8c6391e6a729d94442f8c264280c4c83d1bd61fdd92dd\",\"codec\":\"reuse\",\"file\":\"vendor.hbc\"},{\"baseBuildId\":\"py-base\",\"baseSha256\":\"a42035c0c19a197729fc0988893a13915d1c906261015588697523ef63c164b1\",\"codec\":\"reuse\",\"file\":\"app.hbc\"}],\"rollbackIndex\":2,\"schema\":\"haipro.hot-bundle/3\"}",
+  "signature": {
+    "alg": "ed25519",
+    "keyId": "ed25519:77e8264d829fead7",
+    "value": "5+HxtGGzPjk52hNOqDbE48QDyZCx3rU2sZIPP93FT0kp7besxbx4oO5hodAeXoLewR8p/9ZhDALinrm7o5rsBg=="
+  }
+}

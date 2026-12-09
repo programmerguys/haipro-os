@@ -2,6 +2,7 @@
 """M1.3 split hot update: HPD1 delta (hpdiff.py) round trips and refusals, sign-split / verify-split
 (vendor reuse + app patch, dual-compile choice, tamper and corruption refusals), single-line-edit patch
 size, and the committed Kotlin cross-check fixture (python-split)."""
+import base64
 import contextlib
 import hashlib
 import importlib.util
@@ -282,3 +283,154 @@ class KotlinSplitFixtureTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+OVERLAY_FIXTURE = FIXTURE.parent / "python-overlay"
+
+
+@unittest.skipUnless(otalib.openssl_binary(), "openssl with Ed25519 not available")
+class SignOverlayTest(unittest.TestCase):
+    """W2 PR-1: manifest v3 (vendor -> overlay -> app), vendor/app reused from the base, overlay shipped whole."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.dir = pathlib.Path(temp.name)
+        self.key = self.dir / "k.pem"
+        otalib.generate_key(otalib.ALG_ED25519, self.key)
+        self.spki = otalib.ed25519_public_der(self.key)
+        self.trust = self.dir / "trust.json"
+        self.trust.write_text(json.dumps(hot.trust_document(self.spki)))
+        self.vendor, self.app = bytecode_like(80_000, 30), bytecode_like(40_000, 31)
+        (self.dir / "vendor.hbc").write_bytes(self.vendor)
+        (self.dir / "app.hbc").write_bytes(self.app)
+        self.base = self.dir / "base"
+        self.cli("sign-split", "--vendor", self.dir / "vendor.hbc", "--app", self.dir / "app.hbc", "--build-id", "b-1",
+                 "--rollback-index", "1", "--out-dir", self.base)
+
+    def cli(self, *args, expect=0):
+        out, err = io.StringIO(), io.StringIO()
+        signing = ["--signing-key", str(self.key)] if args[0] in ("sign-split", "sign-overlay") else []
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = hot.main([args[0], *signing, *map(str, args[1:])])
+        self.assertEqual(code, expect, err.getvalue())
+        self.stderr = err.getvalue()
+        text = (out.getvalue() if expect == 0 else err.getvalue()).strip().splitlines()
+        return json.loads(text[-1]) if text else None
+
+    def overlay(self, data, build_id="o-1", base=None, index=2, extra=()):
+        (self.dir / f"{build_id}.hbc").write_bytes(data)
+        return self.cli("sign-overlay", "--overlay", self.dir / f"{build_id}.hbc", "--base-dir", base or self.base,
+                        "--build-id", build_id, "--rollback-index", str(index), "--out-dir", self.dir / build_id, *extra)
+
+    def test_v3_payload_reuses_vendor_and_app_and_ships_only_the_overlay(self):
+        overlay = bytecode_like(6_000, 32)
+        report = self.overlay(overlay)
+        self.assertEqual((report["baseBuildId"], report["deliveryBytes"], report["compactSuggested"]), ("b-1", 6_000, False))
+        envelope, payload = hot.read_payload(self.dir / "o-1")
+        self.assertEqual((payload["schema"], payload["layout"], payload["baseBuildId"]), ("haipro.hot-bundle/3", "split-hbc-overlay", "b-1"))
+        self.assertEqual([e["file"] for e in payload["layers"]], ["vendor.hbc", "overlay.hbc", "app.hbc"], "load order")
+        self.assertEqual([(p["file"], p["codec"], p["baseBuildId"]) for p in payload["patches"]],
+                         [("vendor.hbc", "reuse", "b-1"), ("app.hbc", "reuse", "b-1")])
+        self.assertNotIn("overlay.hbc", {p["file"] for p in payload["patches"]}, "the overlay ships whole, never as a patch")
+        self.assertEqual(sorted(p.name for p in (self.dir / "o-1" / "delta").iterdir()), ["manifest.json", "overlay.hbc"])
+        for name in ("vendor.hbc", "app.hbc"):
+            self.assertEqual((self.dir / "o-1" / name).stat().st_ino, (self.base / name).stat().st_ino, f"{name} is a hard link")
+        _, rebuilt = hot.verify_split_dir(self.dir / "o-1" / "delta", self.spki, self.base)
+        self.assertEqual(rebuilt, {"vendor.hbc": self.vendor, "overlay.hbc": overlay, "app.hbc": self.app})
+        hot.verify_split_dir(self.dir / "o-1", self.spki)  # the full directory stands alone
+        verified = self.cli("verify-split", "--trust", self.trust, "--dir", self.dir / "o-1" / "delta", "--base-dir", self.base)
+        self.assertEqual(verified["verified"], ["app.hbc", "overlay.hbc", "vendor.hbc"])
+
+    def test_overlays_stay_cumulative_on_one_base_and_compaction_is_prompted(self):
+        self.overlay(bytecode_like(5_000, 33))
+        second = self.overlay(bytecode_like(7_000, 34), build_id="o-2", base=self.dir / "o-1", index=3)
+        self.assertEqual(second["baseBuildId"], "b-1", "an overlay build as --base-dir resolves to its base")
+        hot.verify_split_dir(self.dir / "o-2" / "delta", self.spki, self.dir / "o-1")
+        big = self.overlay(bytecode_like(9_000, 35), build_id="o-3", index=4, extra=("--compact-threshold", "8192"))
+        self.assertTrue(big["compactSuggested"])
+        self.assertIn("compact it", self.stderr)
+        # Compaction: a full build diffed against the overlay slot the phone runs.
+        (self.dir / "app2.hbc").write_bytes(self.app[:20_000] + b"compacted" + self.app[20_000:])
+        full = self.cli("sign-split", "--vendor", self.dir / "vendor.hbc", "--app", self.dir / "app2.hbc", "--base-dir", self.dir / "o-3",
+                        "--build-id", "b-2", "--rollback-index", "5", "--out-dir", self.dir / "b-2")
+        self.assertEqual({p["file"]: p["codec"] for p in full["patches"]}, {"vendor.hbc": "reuse", "app.hbc": "hpd1"})
+        hot.verify_split_dir(self.dir / "b-2" / "delta", self.spki, self.dir / "o-3")
+
+    def test_another_lineage_tampering_and_bad_shapes_are_refused(self):
+        self.overlay(bytecode_like(5_000, 36))
+        # Same vendor/app bytes signed under another build id: not the overlay's base.
+        stranger = self.dir / "stranger"
+        self.cli("sign-split", "--vendor", self.dir / "vendor.hbc", "--app", self.dir / "app.hbc", "--build-id", "b-9",
+                 "--rollback-index", "1", "--out-dir", stranger)
+        with self.assertRaises(otalib.OtaError) as raised:
+            hot.verify_split_dir(self.dir / "o-1" / "delta", self.spki, stranger)
+        self.assertEqual(raised.exception.code, "BASE_MISMATCH")
+        with self.assertRaises(otalib.OtaError) as raised:
+            hot.verify_split_dir(self.dir / "o-1" / "delta", self.spki)
+        self.assertEqual(raised.exception.code, "LAYER_MISSING")
+        delta = self.dir / "o-1" / "delta"
+        (delta / "overlay.hbc").write_bytes(b"x" + (delta / "overlay.hbc").read_bytes()[1:])
+        with self.assertRaises(otalib.OtaError) as raised:
+            hot.verify_split_dir(delta, self.spki, self.base)
+        self.assertEqual(raised.exception.code, "SHA_MISMATCH")
+        envelope = json.loads((delta / "manifest.json").read_text())
+        envelope["payload"] = envelope["payload"].replace('"baseBuildId":"b-1"', '"baseBuildId":"b-9"')
+        (delta / "manifest.json").write_text(json.dumps(envelope))
+        with self.assertRaises(otalib.OtaError) as raised:
+            hot.verify_split_dir(delta, self.spki, stranger)
+        self.assertEqual(raised.exception.code, "SIGNATURE_INVALID")
+        # Correctly signed but malformed v3 payloads.
+        layers = {"vendor.hbc": self.vendor, "overlay.hbc": b"o" * 99, "app.hbc": self.app}
+        good = [{"file": n, "codec": "reuse", "baseBuildId": "b-1", "baseSha256": hashlib.sha256(layers[n]).hexdigest()} for n in hot.SPLIT_FILES]
+        bad_patches = {
+            "hpd1 in v3": [dict(good[0]), dict(good[1], codec="hpd1")],
+            "patch for the overlay": [*good, dict(good[0], file="overlay.hbc")],
+            "patch of another base": [good[0], dict(good[1], baseBuildId="b-7")],
+        }
+        for label, patches in bad_patches.items():
+            with self.subTest(label):
+                out = self.dir / "bad"
+                out.mkdir(exist_ok=True)
+                payload = hot.build_overlay_payload("o-x", 2, 1, layers, "b-1", patches)
+                env = otalib.sign(payload, otalib.ALG_ED25519, self.key)
+                env["schema"] = hot.ENVELOPE_SCHEMA
+                (out / "manifest.json").write_text(json.dumps(env))
+                with self.assertRaises(otalib.OtaError) as raised:
+                    hot.verify_split_dir(out, self.spki, self.base)
+                self.assertEqual(raised.exception.code, "MANIFEST_INVALID")
+        for bad in (dict(base_build_id="o-x"), dict(base_build_id="../b"), dict(build_id="bad id")):
+            args = dict(build_id="o-x", rollback_index=2, min_abi=1, layers=layers, base_build_id="b-1", patches=good)
+            args.update(bad)
+            with self.subTest(bad=bad), self.assertRaises(otalib.OtaError):
+                hot.build_overlay_payload(**args)
+
+    def test_a_v1_base_is_refused(self):
+        bundle = self.dir / "index.android.bundle"
+        bundle.write_bytes(b"/* single */\n" * 20)
+        with contextlib.redirect_stdout(io.StringIO()):
+            hot.main(["sign", "--signing-key", str(self.key), "--bundle", str(bundle), "--build-id", "s-1", "--rollback-index", "1",
+                      "--out-dir", str(self.dir / "v1")])
+        error = self.overlay_error(self.dir / "v1")
+        self.assertEqual(error, {"error": "BASE_NOT_SPLIT"})
+
+    def overlay_error(self, base):
+        (self.dir / "e.hbc").write_bytes(b"e" * 10)
+        return self.cli("sign-overlay", "--overlay", self.dir / "e.hbc", "--base-dir", base, "--build-id", "o-e",
+                        "--rollback-index", "2", "--out-dir", self.dir / "o-e", expect=2)
+
+    def test_drill_commands_push_the_overlay(self):
+        self.overlay(bytecode_like(3_000, 37))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            hot.main(["drill-commands", "--out-dir", str(self.dir / "o-1" / "delta")])
+        pushes = [line for line in out.getvalue().splitlines() if " push " in line]
+        self.assertEqual([line.split()[-1].rsplit("/", 1)[-1] for line in pushes], ["overlay.hbc", "manifest.json"])
+
+    def test_overlay_fixture_verifies(self):
+        trust = json.loads((OVERLAY_FIXTURE / "trust.json").read_text())
+        spki = base64.b64decode(trust["keys"][0]["spki"])
+        hot.verify_split_dir(OVERLAY_FIXTURE / "base", spki)
+        payload, rebuilt = hot.verify_split_dir(OVERLAY_FIXTURE / "delta", spki, OVERLAY_FIXTURE / "base")
+        self.assertEqual((payload["buildId"], payload["baseBuildId"]), ("py-ov1", "py-base"))
+        self.assertEqual(list(rebuilt), ["vendor.hbc", "overlay.hbc", "app.hbc"])

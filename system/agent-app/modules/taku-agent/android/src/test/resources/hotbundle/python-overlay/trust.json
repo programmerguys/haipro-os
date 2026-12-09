@@ -1,0 +1,9 @@
+{
+  "schema": "haipro.hot-bundle-trust/1",
+  "keys": [
+    {
+      "keyId": "ed25519:77e8264d829fead7",
+      "spki": "MCowBQYDK2VwAyEAN9D/lyCjsVqNAljpNELcZla+OcoS9md3BzrUfx9Cbso="
+    }
+  ]
+}

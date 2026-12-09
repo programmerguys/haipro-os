@@ -11,6 +11,10 @@
  * the full single .hbc, the split layers, the HPD1 patch of each candidate compile (plain vs
  * `-base-bytecode`), the delivery the phone downloads, and verify-split's round trip; plus per-step
  * build times. The edited file is always restored, even on failure.
+ *
+ * Each edit is also built as an overlay on the base (`build-split-hbc.cjs --overlay-from`, W2 PR-1), signed
+ * with `sign-overlay` (manifest v3) and verified, so the report sets the full rebuild against the overlay
+ * build side by side (`overlay.ms`, `overlay.bytes`, `overlay.deliveryBytes`, `overlay.wallMs`).
  */
 const childProcess = require('child_process');
 const fs = require('fs');
@@ -77,8 +81,13 @@ function main() {
     const dir = path.join(work, edit.name);
     const restore = applyEdit(edit);
     let info;
+    let overlay;
+    let overlayWallMs;
     try {
       info = build({out: dir, entry: 'index.ts', base: baseDir, full: true});
+      const t = process.hrtime.bigint();
+      overlay = build({out: `${dir}-overlay`, entry: 'index.ts', base: null, full: false, overlayFrom: baseDir});
+      overlayWallMs = Math.round(Number(process.hrtime.bigint() - t) / 1e6);
     } finally {
       restore();
     }
@@ -91,6 +100,14 @@ function main() {
     const signMs = Number(process.hrtime.bigint() - t0) / 1e6;
     const verified = JSON.parse(py([PUBLISH, 'verify-split', '--trust', trust, '--dir', path.join(signedDir, 'delta'), '--base-dir', baseSigned]));
     const vendorIdentical = fs.readFileSync(path.join(dir, 'vendor.hbc')).equals(fs.readFileSync(path.join(baseDir, 'vendor.hbc')));
+    let overlayReport = {mode: overlay.mode, fallback: overlay.overlayFallback || null, ms: overlay.ms, wallMs: overlayWallMs};
+    if (overlay.mode === 'overlay') {
+      const signedOverlay = JSON.parse(py([PUBLISH, 'sign-overlay', '--signing-key', key, '--overlay', path.join(`${dir}-overlay`, 'overlay.hbc'),
+        '--base-dir', baseSigned, '--build-id', `bench-${edit.name}-ov`, '--rollback-index', String(i + 2), '--out-dir', `${signedDir}-overlay`]));
+      const verifiedOverlay = JSON.parse(py([PUBLISH, 'verify-split', '--trust', trust, '--dir', path.join(`${signedDir}-overlay`, 'delta'), '--base-dir', baseSigned]));
+      overlayReport = {...overlayReport, modules: overlay.overlay.overlayModules, bytes: overlay.bytes['overlay.hbc'],
+        deliveryBytes: signedOverlay.deliveryBytes, compactSuggested: signedOverlay.compactSuggested, verified: verifiedOverlay.verified};
+    }
     report.edits.push({
       edit: `${edit.file}: ${edit.from} -> ${edit.to}`,
       name: edit.name,
@@ -106,6 +123,7 @@ function main() {
       deliveryBytes: signed.deliveryBytes,
       verified: verified.verified,
       ms: {...info.ms, signSplit: Math.round(signMs)},
+      overlay: overlayReport,
     });
   }
   process.stdout.write(JSON.stringify(report, null, 2) + '\n');

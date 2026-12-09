@@ -26,10 +26,16 @@ interface HotCutListener {
 
 /**
  * Commit / Photon marks for one cut (contract §4.1), all on one monotonic clock in ms:
- * `trigger` (cut requested) → `barrier` (animations quiesced) → `reload` (same ReactHost reload issued)
- * → `commit` (JS `hotBundleCommitReady()`, next rAF after the root committed) → `frame` (first frame
- * callback after commit: the on-device Photon proxy; the real Photon is read from
+ * `trigger` (cut requested) → `barrier` (animations quiesced) → `prepared` (snapshot flushed, surfaces
+ * planned) → `verified` (slot signature + layer checks done) → `state` (TRIAL promotion durable) → `reload`
+ * (same ReactHost reload issued) → `destroy` (surfaces stopped, old ReactContext about to be destroyed) →
+ * `instance` (old instance gone, the new runtime asks for its bundle) → `evaluated` (the JS queue drained
+ * past the bundle scripts) → `commit` (JS `hotBundleCommitReady()`, next rAF after the root committed) →
+ * `frame` (first frame callback after commit: the on-device Photon proxy; the real Photon is read from
  * `dumpsys gfxinfo framestats` against the logged trigger time).
+ *
+ * [segments] turns the marks into the per-phase durations G4 reads (verify, state transaction, destroy,
+ * instance build, bundle evaluation, first-frame commit); a missing mark leaves its segment null.
  */
 class HotCutTimeline(val buildId: String?, val triggerAt: Long) {
   private val marks = LinkedHashMap<String, Long>()
@@ -41,20 +47,60 @@ class HotCutTimeline(val buildId: String?, val triggerAt: Long) {
   val commitMs: Long? get() = sinceTrigger(COMMIT)
   val photonProxyMs: Long? get() = sinceTrigger(FRAME)
 
+  /** Duration of each phase between consecutive marks (null while either end is missing). */
+  @Synchronized
+  fun segments(): LinkedHashMap<String, Long?> {
+    val out = LinkedHashMap<String, Long?>()
+    for ((name, from, to) in SEGMENTS) {
+      val start = if (from == TRIGGER) triggerAt else marks[from]
+      val end = marks[to]
+      out[name] = if (start != null && end != null) end - start else null
+    }
+    return out
+  }
+
   @Synchronized
   fun toJson(): JSONObject = JSONObject().put("buildId", buildId ?: JSONObject.NULL).put("triggerAt", triggerAt).apply {
     marks.forEach { (name, at) -> put("${name}Ms", at - triggerAt) }
+    put("segments", JSONObject().apply { segments().forEach { (name, ms) -> put(name, ms ?: JSONObject.NULL) } })
   }
 
   /** One grep-able logcat line per cut (`adb logcat -s HotBundle | grep hot-cut`). */
   fun logLine(): String = "hot-cut build=$buildId trigger=$triggerAt " +
-    listOf(BARRIER, RELOAD, COMMIT, FRAME).joinToString(" ") { "${it}Ms=${sinceTrigger(it) ?: "-"}" }
+    listOf(BARRIER, RELOAD, COMMIT, FRAME).joinToString(" ") { "${it}Ms=${sinceTrigger(it) ?: "-"}" } + " | " +
+    segments().entries.joinToString(" ") { (name, ms) -> "$name=${ms ?: "-"}" }
 
   companion object {
+    const val TRIGGER = "trigger"
     const val BARRIER = "barrier"
+    const val PREPARED = "prepared"
+    const val VERIFIED = HotBundleSlotManager.PHASE_VERIFIED
+    const val STATE = "state"
     const val RELOAD = "reload"
+    const val DESTROY = "destroy"
+    const val INSTANCE = HotBundleSplitLoader.MARK_INSTANCE
+    const val EVALUATED = "evaluated"
     const val COMMIT = "commit"
     const val FRAME = "frame"
+
+    /**
+     * (segment, from mark, to mark), all in ms: quiesce (barrier), prepare (snapshot + surface plan),
+     * verify (slot signature/layers), state (TRIAL transaction), issue (detach + reload call), stop (surface
+     * shutdown), destroyCreate (old instance destroyed, new runtime built), eval (bundle evaluation), render
+     * (first JS commit), frame (first frame after it).
+     */
+    val SEGMENTS = listOf(
+      Triple("quiesce", TRIGGER, BARRIER),
+      Triple("prepare", BARRIER, PREPARED),
+      Triple("verify", PREPARED, VERIFIED),
+      Triple("state", VERIFIED, STATE),
+      Triple("issue", STATE, RELOAD),
+      Triple("stop", RELOAD, DESTROY),
+      Triple("destroyCreate", DESTROY, INSTANCE),
+      Triple("eval", INSTANCE, EVALUATED),
+      Triple("render", EVALUATED, COMMIT),
+      Triple("frame", COMMIT, FRAME),
+    )
   }
 }
 
@@ -84,6 +130,8 @@ class HotCutCoordinator(
   private val log: (String) -> Unit = {},
   /** Optional observer of the cut's phases (the five-shell pool); null keeps the M1.3 behavior. */
   private val listener: () -> HotCutListener? = { null },
+  /** A React Activity is in front: the TRIAL launch is recorded armed in the promotion's own transaction. */
+  private val foreground: () -> Boolean = { false },
 ) {
   sealed class Outcome {
     data class Started(val plan: LaunchPlan, val barrier: HotCutAnimationBarrier.Result, val cut: SurfaceLazyInvalidationRegistry.CutPlan) : Outcome()
@@ -111,10 +159,14 @@ class HotCutCoordinator(
     }
     try { snapshot?.flush() } catch (e: Exception) { log("snapshot flush failed: ${e.message}") }
     val cut = surfaces.beginCut()
-    val plan = try { manager.resolveForLaunch(promotePending = true) } catch (e: Exception) {
+    t.mark(HotCutTimeline.PREPARED, clock())
+    val plan = try {
+      manager.resolveForLaunch(promotePending = true, armed = foreground()) { phase -> t.mark(phase, clock()) }
+    } catch (e: Exception) {
       surfaces.abortCut(cut) // nothing was promoted or reloaded: the surfaces are still current
       throw e
     }
+    t.mark(HotCutTimeline.STATE, clock())
     if (plan.slot != pending || !plan.trial) {
       // The pending build did not verify any more (dropped, not quarantined); nothing was reloaded.
       surfaces.abortCut(cut)
@@ -139,6 +191,16 @@ class HotCutCoordinator(
     }
     log("hot-cut started build=$buildId barrier=$gate remount=${cut.remount.size} dirty=${cut.dirty.size}")
     return Outcome.Started(plan, gate, cut)
+  }
+
+  /**
+   * A reload phase observed outside the coordinator (ReactHost destroy listener, the bundle loader, the JS
+   * queue): recorded only while a cut is in flight and before its commit, first mark wins.
+   */
+  fun mark(name: String) {
+    val t = timeline ?: return
+    if (inFlight == null || t.at(HotCutTimeline.COMMIT) != null) return
+    t.mark(name, clock())
   }
 
   /** JS reported its first committed frame on the new bundle. */

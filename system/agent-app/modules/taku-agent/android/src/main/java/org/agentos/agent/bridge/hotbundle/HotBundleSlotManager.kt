@@ -20,9 +20,10 @@ data class LaunchPlan(
   val drill: String?,
   val reason: String,
   /**
-   * Split slots (manifest v2): absolute layer paths in load order (vendor, then app), loaded into the one
-   * Hermes runtime by [HotBundleSplitLoader]; [bundlePath] is then null so the single-file seam can never
-   * hand React Native half a split build.
+   * Split slots: absolute layer paths in load order — vendor, then app (manifest v2) or vendor, overlay,
+   * app (manifest v3) — loaded into the one Hermes runtime by [HotBundleSplitLoader]; [bundlePath] is then
+   * null so the single-file seam can never hand React Native half a split build. Taken from the signed
+   * manifest's layer list, never from whatever files a directory happens to hold.
    */
   val layers: List<String> = emptyList(),
 ) {
@@ -59,6 +60,7 @@ sealed class CommitResult {
  * active_slot.json      state, atomic temp+fsync+rename
  * quarantine.list       build ids that must never run again
  * disabled              operator kill switch: always launch the APK bundle
+ * auto_cut              opt-in: hot-cut a staged inbox push without waiting for a restart
  * .lock                 cross-process lock
  * ```
  * Every mutation runs under an in-process lock plus an exclusive file lock, re-reads the state from
@@ -127,7 +129,8 @@ class HotBundleSlotManager(
       }
       val patch = manifest.patches.firstOrNull { it.file == spec.name }
         ?: throw HotBundleRejected("MISSING_BUNDLE", "${spec.name}: neither the file nor a patch was delivered")
-      val base = findBaseLayer(patch.baseSha256, spec.size.takeIf { patch.codec == "reuse" })
+      // An overlay sits on one exact base build: its layers must come from a slot of that lineage.
+      val base = findBaseLayer(patch.baseSha256, spec.size.takeIf { patch.codec == "reuse" }, lineage = manifest.baseBuildId)
         ?: throw HotBundleRejected("BASE_MISSING", "${spec.name}: no slot holds base ${patch.baseBuildId}")
       when (patch.codec) {
         "reuse" -> {
@@ -210,16 +213,20 @@ class HotBundleSlotManager(
    * active slot comes first: staging never replaces it (see [stageTarget]), so a base taken from it
    * stays put; the other slot is only the fallback (it is the next staging target).
    */
-  private fun findBaseLayer(sha256: String, size: Long?): File? {
+  private fun findBaseLayer(sha256: String, size: Long?, lineage: String? = null): File? {
     val active = state().active
     val order = if (active == Slot.A || active == Slot.B) listOf(active, active.other) else listOf(Slot.A, Slot.B)
+    var foreign: String? = null
     for (slot in order) {
       val dir = File(root, slot.dirName!!)
       val manifest = try { verifier.verifyEnvelope(BoundedFiles.readManifest(File(dir, MANIFEST_FILE))) } catch (_: Exception) { continue }
       val spec = manifest.files.firstOrNull { it.sha256 == sha256 && (size == null || it.size == size) } ?: continue
+      // [lineage] (v3 baseBuildId): the slot must be that base build or an overlay build on it.
+      if (lineage != null && (!manifest.split || manifest.lineage != lineage)) { foreign = manifest.lineage; continue }
       val file = File(dir, spec.name)
       if (file.isFile && file.length() == spec.size) return file
     }
+    if (foreign != null) throw HotBundleRejected("BASE_MISMATCH", "the matching base layer belongs to build $foreign, not $lineage")
     return null
   }
 
@@ -294,7 +301,17 @@ class HotBundleSlotManager(
    * evidence a previous process left behind. Called once per React instance creation; with
    * [promotePending] false (in-process reload after a rollback) it only re-validates and records.
    */
-  fun resolveForLaunch(promotePending: Boolean = true): LaunchPlan {
+  fun resolveForLaunch(
+    promotePending: Boolean = true,
+    /**
+     * An Activity is already showing React (an in-place hot cut): the launch record is written armed in
+     * the same state transaction as the TRIAL promotion, so the watchdog's [markArmed] has nothing left
+     * to write (one fsync per cut instead of two).
+     */
+    armed: Boolean = false,
+    /** Phase marks for the hot-cut timeline: `verified` once every slot check of this launch is done. */
+    phase: (String) -> Unit = {},
+  ): LaunchPlan {
     val now = clock()
     if (!enabled) return LaunchPlan.builtin(now, if (verifier.hasTrust) "disabled" else "no-trust")
     val canSplit = splitSupported()
@@ -302,17 +319,22 @@ class HotBundleSlotManager(
       mutate { initial ->
         var state = initial
         val events = ArrayList<String>()
+        // One full verification per slot per launch: a pending slot that becomes active is not re-hashed.
+        val checked = HashMap<Slot, HotBundleManifest?>()
+        val valid = { slot: Slot, record: SlotRecord ->
+          (if (slot in checked) checked[slot] else slotManifest(slot, record).also { checked[slot] = it }) != null
+        }
         // A process that showed a TRIAL build in front of the user and died before its first-frame
         // commit (native crash, ANR kill, watchdog never got to run): that build is bad. A launch that
         // never armed (headless JS, no Activity) proves nothing, so the build stays on trial.
         val previous = state.launch
         if (previous != null && previous.trial && previous.armed && !previous.committed && state.status == SlotStatus.TRIAL && state.active == previous.slot) {
-          state = rollback(state, "trial-died-uncommitted").also { events += it.second.reason }.first
+          state = rollback(state, "trial-died-uncommitted", valid = valid).also { events += it.second.reason }.first
         }
         // A split build this process cannot load stays pending for a process that can.
         if (promotePending) state.pending?.takeIf { canSplit || !isSplit(it) }?.let { candidate ->
           val record = state.slots[candidate]
-          state = if (record != null && record.buildId !in quarantine.read() && slotValid(candidate, record)) {
+          state = if (record != null && record.buildId !in quarantine.read() && valid(candidate, record)) {
             state.copy(
               lastGood = if (state.status == SlotStatus.COMMITTED) state.active else state.lastGood,
               active = candidate, status = SlotStatus.TRIAL, pending = null, crashStreak = 0,
@@ -332,17 +354,18 @@ class HotBundleSlotManager(
         // The active slot must still verify (files intact, signature, host ABI) every launch.
         while (state.active != Slot.BUILTIN) {
           val record = state.slots[state.active]
-          if (record != null && record.buildId !in quarantine.read() && slotValid(state.active, record)) break
+          if (record != null && record.buildId !in quarantine.read() && valid(state.active, record)) break
           // Damaged bytes do not prove the build itself bad: fall back without quarantining it.
-          state = rollback(state, "verify-failed", quarantineBad = false).first
+          state = rollback(state, "verify-failed", quarantineBad = false, valid = valid).first
         }
+        phase(PHASE_VERIFIED)
         val record = state.record(state.active)
-        val launch = LaunchRecord(state.active, record?.buildId, now, state.status == SlotStatus.TRIAL, state.status == SlotStatus.COMMITTED)
+        val launch = LaunchRecord(state.active, record?.buildId, now, state.status == SlotStatus.TRIAL, state.status == SlotStatus.COMMITTED,
+          armed = armed && state.active != Slot.BUILTIN)
         state = state.copy(launch = launch)
         val slotDir = state.active.dirName?.let { File(root, it) }
-        val layers = if (slotDir != null && File(slotDir, HotBundleManifest.APP_FILE).isFile) {
-          HotBundleManifest.SPLIT_FILES.map { File(slotDir, it).absolutePath }
-        } else emptyList()
+        val manifest = checked[state.active]
+        val layers = if (slotDir != null && manifest != null && manifest.split) manifest.files.map { File(slotDir, it.name).absolutePath } else emptyList()
         val plan = LaunchPlan(
           layers = layers,
           slot = state.active,
@@ -432,7 +455,7 @@ class HotBundleSlotManager(
   /** The bundle files of [slot] in load order (vendor, app for split slots); empty for BUILTIN. */
   fun slotFiles(slot: Slot): List<File> {
     val dir = File(root, slot.dirName ?: return emptyList())
-    val split = HotBundleManifest.SPLIT_FILES.map { File(dir, it) }
+    val split = HotBundleManifest.OVERLAY_FILES.map { File(dir, it) }
     return if (split.last().isFile) split.filter { it.isFile } else listOf(File(dir, HotBundleManifest.BUNDLE_FILE)).filter { it.isFile }
   }
 
@@ -444,7 +467,7 @@ class HotBundleSlotManager(
     .put("quarantine", quarantine.toJson())
     .put("plan", plan?.let {
       JSONObject().put("slot", it.slot.id).put("buildId", it.buildId ?: JSONObject.NULL).put("trial", it.trial)
-        .put("layout", if (it.split) HotBundleManifest.LAYOUT_SPLIT else HotBundleManifest.LAYOUT_SINGLE)
+        .put("layout", when (it.layers.size) { 0 -> HotBundleManifest.LAYOUT_SINGLE; 3 -> HotBundleManifest.LAYOUT_OVERLAY; else -> HotBundleManifest.LAYOUT_SPLIT })
         .put("launchAt", it.launchAt).put("drill", it.drill ?: JSONObject.NULL).put("reason", it.reason)
     } ?: JSONObject.NULL)
 
@@ -454,7 +477,12 @@ class HotBundleSlotManager(
    * Quarantines the active build and falls back: last good slot → the other slot if it ever committed
    * → the APK's golden bundle. Candidates must verify and not be quarantined themselves.
    */
-  private fun rollback(state: HotBundleState, reason: String, quarantineBad: Boolean = true): Pair<HotBundleState, RollbackEvent> {
+  private fun rollback(
+    state: HotBundleState,
+    reason: String,
+    quarantineBad: Boolean = true,
+    valid: (Slot, SlotRecord) -> Boolean = { slot, record -> slotManifest(slot, record) != null },
+  ): Pair<HotBundleState, RollbackEvent> {
     val bad = state.active
     val badBuild = state.record(bad)?.buildId
     if (badBuild != null && quarantineBad) quarantine.add(badBuild)
@@ -462,7 +490,7 @@ class HotBundleSlotManager(
     val candidates = listOf(state.lastGood, bad.other).filter { it != bad && it != Slot.BUILTIN }.distinct()
     val target = candidates.firstOrNull { slot ->
       val record = state.slots[slot]
-      record != null && record.committed && record.buildId !in bans && slotValid(slot, record)
+      record != null && record.committed && record.buildId !in bans && valid(slot, record)
     } ?: Slot.BUILTIN
     log("rollback ${bad.id}($badBuild) -> ${target.id}: $reason")
     val next = state.copy(
@@ -475,18 +503,25 @@ class HotBundleSlotManager(
 
   private fun isSplit(slot: Slot): Boolean = slot.dirName?.let { File(File(root, it), HotBundleManifest.APP_FILE).isFile } ?: false
 
-  private fun slotValid(slot: Slot, record: SlotRecord): Boolean {
-    if (record.hostAbi != hostAbi) return false.also { log("slot ${slot.id} staged for host ABI ${record.hostAbi}, host is $hostAbi") }
-    val dir = File(root, slot.dirName ?: return false)
+  /**
+   * The slot's verified manifest, or null when the slot must not launch (files, signature, host ABI,
+   * record). Every call re-reads and re-checks the slot: callers within one launch share one result.
+   */
+  private fun slotManifest(slot: Slot, record: SlotRecord): HotBundleManifest? {
+    if (record.hostAbi != hostAbi) return null.also { log("slot ${slot.id} staged for host ABI ${record.hostAbi}, host is $hostAbi") }
+    val dir = File(root, slot.dirName ?: return null)
+    slotChecks.incrementAndGet()
     return try {
       val manifest = verifier.verifyEnvelope(BoundedFiles.readManifest(File(dir, MANIFEST_FILE)))
       if (manifest.buildId != record.buildId || manifest.sha256 != record.sha256 || manifest.size != record.size) {
         throw HotBundleRejected("RECORD_MISMATCH", slot.id)
       }
       if (manifest.split && !splitSupported()) throw HotBundleRejected("LAYOUT_UNSUPPORTED", "${slot.id}: no split loader in this process")
-      // A split slot must not also carry a stray single bundle (and vice versa): the plan picks by file.
-      val stray = File(dir, if (manifest.split) HotBundleManifest.BUNDLE_FILE else HotBundleManifest.APP_FILE)
-      if (stray.exists()) throw HotBundleRejected("LAYOUT_MISMATCH", "${slot.id}: unexpected ${stray.name}")
+      // A slot holds exactly its manifest's layout: no stray single bundle beside split layers, no layer
+      // files beside a single bundle, no overlay beside a v2 split build.
+      val expected = manifest.files.map { it.name }.toSet()
+      val stray = (HotBundleManifest.OVERLAY_FILES + HotBundleManifest.BUNDLE_FILE).map { File(dir, it) }.firstOrNull { it.name !in expected && it.exists() }
+      if (stray != null) throw HotBundleRejected("LAYOUT_MISMATCH", "${slot.id}: unexpected ${stray.name}")
       for (spec in manifest.files) {
         val file = File(dir, spec.name)
         if (file.length() != spec.size) throw HotBundleRejected("SIZE_MISMATCH", "${slot.id}/${spec.name}")
@@ -494,12 +529,15 @@ class HotBundleSlotManager(
         val sealed = recorded != null && fsVerity.digest(file) == recorded
         if (!sealed) verifier.checkFile(spec, file)
       }
-      true
+      manifest
     } catch (e: Exception) {
       log("slot ${slot.id} invalid: ${e.message}")
-      false
+      null
     }
   }
+
+  /** Test seam: full slot verifications performed by this manager (cache misses only). */
+  internal val slotChecks = java.util.concurrent.atomic.AtomicInteger()
 
   private fun loadState(): HotBundleState {
     val bytes = try { stateFile.read() } catch (_: IOException) { null } ?: return HotBundleState()
@@ -533,11 +571,15 @@ class HotBundleSlotManager(
     const val STATE_FILE = "active_slot.json"
     const val QUARANTINE_FILE = "quarantine.list"
     const val DISABLED_FILE = "disabled"
+    /** Opt-in policy file: a staged inbox push is hot-cut automatically (HotBundleRuntime, W2 PR-2). */
+    const val AUTO_CUT_FILE = "auto_cut"
     const val MANIFEST_FILE = "manifest.json"
     const val LOCK_FILE = ".lock"
     private const val INCOMING_PREFIX = ".incoming-"
     const val COMMIT_TIMEOUT_MS = 3_000L
     const val EARLY_DEATH_WINDOW_MS = 30_000L
     const val CRASH_STREAK_LIMIT = 2
+    /** [resolveForLaunch] phase: every slot verification of the launch is done (state not yet written). */
+    const val PHASE_VERIFIED = "verified"
   }
 }

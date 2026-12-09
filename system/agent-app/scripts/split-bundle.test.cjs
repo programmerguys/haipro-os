@@ -4,11 +4,12 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const vm = require('node:vm');
 const {
-  LAYER_BASE, SEGMENT_MASK, applySplitBundle, createStableModuleIdFactory, fnv1a32, layerOfModule, layerOfPath, linkCheck, moduleKey,
-  wrapSerializer,
+  LAYER_BASE, SEGMENT_MASK, applySplitBundle, createStableModuleIdFactory, fnv1a32, layerOfModule, layerOfPath, linkCheck, moduleHash,
+  moduleKey, overlayCheck, serializedCode, vendorDigest, wrapSerializer,
 } = require('./split-bundle.cjs');
-const {HERMES_FLAGS, hermescPath, parseArgs} = require('./build-split-hbc.cjs');
+const {HERMES_FLAGS, OVERLAY_COMPACT_BYTES, hermescPath, overlayTextCheck, parseArgs} = require('./build-split-hbc.cjs');
 const {EDITS, applyEdit} = require('./bench-split-hbc.cjs');
 
 const ROOT = '/work/agent-app';
@@ -187,7 +188,11 @@ test('linkCheck refuses one module key under two ids across the layers', () => {
 });
 
 test('build driver: arguments, the bundled hermesc and React Native\'s release flags', () => {
-  assert.deepEqual(parseArgs(['--out', 'o', '--base', 'b', '--full']), {entry: 'index.ts', base: 'b', out: 'o', full: true});
+  assert.deepEqual(parseArgs(['--out', 'o', '--base', 'b', '--full']), {entry: 'index.ts', base: 'b', out: 'o', full: true, overlayFrom: null});
+  assert.deepEqual(parseArgs(['--out', 'o', '--overlay-from', 'b']), {entry: 'index.ts', base: null, out: 'o', full: false, overlayFrom: 'b'});
+  assert.throws(() => parseArgs(['--out', 'o', '--overlay-from', 'b', '--base', 'c']), /overlay-from takes no/);
+  assert.throws(() => parseArgs(['--out', 'o', '--overlay-from', 'b', '--full']), /overlay-from takes no/);
+  assert.equal(OVERLAY_COMPACT_BYTES, 256 * 1024);
   assert.throws(() => parseArgs([]), /--out/);
   assert.throws(() => parseArgs(['--out', 'o', '--wat']), /unknown/);
   assert.deepEqual(HERMES_FLAGS, ['-emit-binary', '-O', '-w']);
@@ -209,4 +214,159 @@ test('benchmark edits are real one-line edits of an existing file and are always
     }
     assert.equal(fs.readFileSync(file, 'utf8'), before);
   }
+});
+
+// ------------------------------------------------------------------------------------------ overlay (W2)
+
+/** A graph whose modules carry transformed code, so content hashes mean something. */
+function codeGraph(code = {}) {
+  const m = (p, type = 'js/module', deps = []) => ({
+    path: p, output: [{type, data: {code: code[p] || `__d(function(){/* ${path.basename(p)} */})`}}],
+    dependencies: new Map(deps.map((d) => [d, {absolutePath: d}])),
+  });
+  const react = `${ROOT}/node_modules/react/index.js`;
+  const entry = `${ROOT}/index.ts`;
+  const comp = `${ROOT}/src/C.tsx`;
+  const util = `${ROOT}/src/util.ts`;
+  const pre = [m('__prelude__', 'js/script/virtual'), m(`${ROOT}/node_modules/metro-runtime/require.js`, 'js/script')];
+  const extra = code.__extra || [];
+  const graph = {dependencies: new Map([
+    [react, m(react)],
+    [entry, m(entry, 'js/module', [comp, react])],
+    [comp, m(comp, 'js/module', [react, util, ...extra])],
+    [util, m(util)],
+    ...extra.map((p) => [p, m(p)]),
+  ])};
+  return {pre, graph, entry, comp, util, react};
+}
+
+/** Runs one export of [layer] through applySplitBundle; returns {manifest, code, overlay}. */
+async function exportLayer(dir, layer, code, overlayBase) {
+  const config = {serializer: {customSerializer: async (entryPoint, pre, graph, options) => {
+    const kept = [...pre, ...graph.dependencies.values()].filter(options.processModuleFilter);
+    return kept.map((m) => `__d(${m.output[0].data.code},${options.createModuleId(m.path)})`).join('\n');
+  }}};
+  const out = path.join(dir, `${layer}${overlayBase ? '.next' : ''}.json`);
+  const overlayOut = path.join(dir, 'overlay.js');
+  const env = {HAIPRO_SPLIT_LAYER: layer, HAIPRO_SPLIT_MODULES_OUT: out};
+  if (overlayBase) Object.assign(env, {HAIPRO_SPLIT_OVERLAY_BASE: overlayBase, HAIPRO_SPLIT_OVERLAY_OUT: overlayOut});
+  applySplitBundle(config, {projectRoot: ROOT, env});
+  const {pre, graph, entry} = codeGraph(code);
+  const createModuleId = config.serializer.createModuleIdFactory();
+  const text = await config.serializer.customSerializer(entry, pre, graph, {runModule: true, runBeforeMainModule: [], createModuleId});
+  return {manifest: JSON.parse(fs.readFileSync(out, 'utf8')), code: text, overlay: overlayBase ? fs.readFileSync(overlayOut, 'utf8') : null};
+}
+
+async function withDir(fn) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'overlay-test-'));
+  try { return await fn(dir); } finally { fs.rmSync(dir, {recursive: true, force: true}); }
+}
+
+test('module hashes follow code and dependency ids; the vendor digest ignores row order', () => {
+  const mod = (code) => ({output: [{type: 'js/module', data: {code}}]});
+  assert.equal(moduleHash(mod('a'), [1, 2]), moduleHash(mod('a'), [1, 2]));
+  assert.notEqual(moduleHash(mod('a'), [1, 2]), moduleHash(mod('b'), [1, 2]));
+  assert.notEqual(moduleHash(mod('a'), [1, 2]), moduleHash(mod('a'), [2, 1]), 'a rewired dependency is a change');
+  const rows = [{key: 'node_modules/a.js', id: 1, hash: 'x'}, {key: 'node_modules/b.js', id: 2, hash: 'y'}];
+  assert.equal(vendorDigest(rows), vendorDigest([...rows].reverse()));
+  assert.notEqual(vendorDigest(rows), vendorDigest([rows[0], {...rows[1], hash: 'z'}]));
+});
+
+test('an overlay run serialises only the changed app modules, as module definitions, and links over the base', async () => {
+  await withDir(async (dir) => {
+    const vendor = await exportLayer(dir, 'vendor', {});
+    const app = await exportLayer(dir, 'app', {});
+    fs.writeFileSync(path.join(dir, 'base-app.json'), JSON.stringify(app.manifest));
+    assert.ok(app.manifest.modules.every((m) => m.id === null || typeof m.hash === 'string'));
+    assert.equal(app.manifest.vendorDigest, vendor.manifest.vendorDigest, 'both runs see the same vendor graph');
+    const comp = `${ROOT}/src/C.tsx`;
+    const next = await exportLayer(dir, 'app', {[comp]: '__d(function(){/* C.tsx, one line edited */})'}, path.join(dir, 'base-app.json'));
+    assert.deepEqual(next.manifest.overlay, ['src/C.tsx']);
+    assert.equal(next.overlay, `__d(__d(function(){/* C.tsx, one line edited */}),${next.manifest.modules.find((m) => m.key === 'src/C.tsx').id})`);
+    assert.ok(!next.overlay.includes('index.ts') && !next.overlay.includes('util'), 'untouched modules stay in the base app layer');
+    const check = overlayCheck({vendor: vendor.manifest, app: app.manifest}, next.manifest);
+    assert.equal(check.ok, true, check.errors.join('\n'));
+    assert.deepEqual([check.stats.overlayModules, check.stats.newModules], [1, 0]);
+    // The overlay's statement is byte-identical to the full app layer's statement for that module.
+    assert.equal(overlayTextCheck(next.overlay, next.code, 1, app.code), null);
+  });
+});
+
+test('a new first-party module joins the overlay with a fresh id; a new vendor module forces a full build', async () => {
+  await withDir(async (dir) => {
+    const vendor = await exportLayer(dir, 'vendor', {});
+    const app = await exportLayer(dir, 'app', {});
+    fs.writeFileSync(path.join(dir, 'base-app.json'), JSON.stringify(app.manifest));
+    const fresh = `${ROOT}/src/Fresh.ts`;
+    const added = await exportLayer(dir, 'app', {__extra: [fresh]}, path.join(dir, 'base-app.json'));
+    assert.deepEqual(added.manifest.overlay.sort(), ['src/C.tsx', 'src/Fresh.ts'], 'the importer changed (new dep id) and the new file');
+    const ok = overlayCheck({vendor: vendor.manifest, app: app.manifest}, added.manifest);
+    assert.equal(ok.ok, true, ok.errors.join('\n'));
+    assert.equal(ok.stats.newModules, 1);
+    const pkg = `${ROOT}/node_modules/left-pad/index.js`;
+    const vendored = await exportLayer(dir, 'app', {__extra: [pkg]}, path.join(dir, 'base-app.json'));
+    const refused = overlayCheck({vendor: vendor.manifest, app: app.manifest}, vendored.manifest);
+    assert.equal(refused.ok, false);
+    assert.equal(refused.reason, 'vendor-changed');
+    assert.ok(refused.errors.some((e) => e.includes('depends on undefined module')), 'and the link check sees the missing vendor module');
+  });
+});
+
+test('overlayCheck refuses id drift, id collisions, stale modules, changed run statements and hashless bases', () => {
+  const v = {vendorDigest: 'v', run: [], modules: [{key: 'node_modules/r.js', id: 5, layer: 'vendor', deps: [], hash: 'r'}]};
+  const A = LAYER_BASE.app;
+  const app = {vendorDigest: 'v', run: [A + 1], modules: [
+    {key: 'index.ts', id: A + 1, layer: 'app', deps: [A + 2, 5], hash: 'i'},
+    {key: 'src/C.tsx', id: A + 2, layer: 'app', deps: [5], hash: 'c'},
+  ]};
+  const next = (patch) => ({...JSON.parse(JSON.stringify(app)), overlay: ['src/C.tsx'], ...patch});
+  const edited = next({modules: [app.modules[0], {...app.modules[1], hash: 'c2'}]});
+  assert.equal(overlayCheck({vendor: v, app}, edited).ok, true);
+  const reason = (current, base = {vendor: v, app}) => overlayCheck(base, current).reason;
+  assert.equal(reason({...edited, vendorDigest: 'v2'}), 'vendor-changed');
+  assert.equal(reason({...edited, run: [A + 2]}), 'run-changed');
+  assert.equal(reason(next({modules: [app.modules[0], {...app.modules[1], id: A + 9, hash: 'c2'}]})), 'id-drift');
+  assert.equal(reason(next({modules: [{...app.modules[0], id: A + 7}, {...app.modules[1], hash: 'c2'}]})), 'id-drift');
+  assert.equal(reason(next({overlay: ['src/C.tsx', 'src/N.ts'], modules: [...edited.modules, {key: 'src/N.ts', id: A + 1, layer: 'app', deps: [], hash: 'n'}]})), 'id-collision');
+  assert.equal(reason(next({overlay: [], modules: edited.modules})), 'stale-module');
+  assert.equal(reason(next({modules: [...edited.modules, {key: 'src/Lost.ts', id: A + 3, layer: 'app', deps: [], hash: 'l'}]})), 'missing-from-overlay');
+  assert.equal(reason(next({modules: [app.modules[0], {...app.modules[1], hash: 'c2', deps: [404]}]})), 'link');
+  assert.equal(reason(edited, {vendor: {...v, vendorDigest: undefined}, app}), 'base-without-hashes');
+  assert.equal(reason({...edited, overlay: undefined}), 'not-an-overlay-run');
+});
+
+test('serializedCode reads code strings, {code} and Expo static artifacts; overlayTextCheck guards the overlay text', () => {
+  assert.equal(serializedCode('x'), 'x');
+  assert.equal(serializedCode({code: 'y'}), 'y');
+  assert.equal(serializedCode({artifacts: [{type: 'map', source: '{}'}, {type: 'js', source: 'z'}]}), 'z');
+  assert.equal(serializedCode(JSON.stringify({artifacts: [{type: 'js', source: 'w'}]})), 'w');
+  assert.throws(() => serializedCode({artifacts: []}), /neither code/);
+  const full = '__d(a,1)\n__d(b,2)\n__r(1)';
+  assert.equal(overlayTextCheck('__d(b,2)\n', full, 1), null);
+  assert.match(overlayTextCheck('__d(b,3)', full, 1), /differ/);
+  assert.match(overlayTextCheck('__d(b,2)', full, 2), /expected 2/);
+  assert.match(overlayTextCheck('__d(b,2)\n__r(1)', full, 1), /other than module definitions/);
+  // Against the base app layer text: every non-overlay line must already be the base's.
+  assert.equal(overlayTextCheck('__d(b,2)', full, 1, '__d(a,1)\n__d(b,0)\n__r(1)'), null);
+  assert.match(overlayTextCheck('__d(b,2)', full, 1, '__d(a,9)\n__r(1)'), /neither in the overlay nor in the base/);
+  assert.match(overlayTextCheck('__d(b,2)', full, 1, '__d(a,1)\n__r(7)'), /neither in the overlay nor in the base/);
+});
+
+test('real Metro require.js: vendor -> overlay -> app in one runtime, the overlay definition wins', () => {
+  const requireJs = fs.readFileSync(require.resolve('metro-runtime/src/polyfills/require.js', {paths: [path.resolve(__dirname, '..')]}), 'utf8');
+  const runtime = {console};
+  runtime.globalThis = runtime;
+  vm.createContext(runtime);
+  vm.runInContext(`var __DEV__ = false, __METRO_GLOBAL_PREFIX__ = ''; (function (global) {${requireJs}\n})(globalThis);`, runtime);
+  const A = LAYER_BASE.app;
+  // vendor.hbc: the prelude above + a third-party module; runs nothing.
+  vm.runInContext(`__d(function (g, r, i, a, m, e) { e.name = 'react'; }, 5, []);`, runtime);
+  // overlay.hbc: the edited component, same id as in the base app layer.
+  vm.runInContext(`__d(function (g, r, i, a, m, e) { e.label = 'edited ' + r(5).name; }, ${A + 2}, [5]);`, runtime);
+  // app.hbc (the base): the stale component definition, the entry and the run statement.
+  vm.runInContext(`
+    __d(function (g, r, i, a, m, e) { e.label = 'stale'; }, ${A + 2}, [5]);
+    __d(function (g, r, i, a, m, e) { g.rendered = r(${A + 2}).label; }, ${A + 1}, [${A + 2}]);
+    __r(${A + 1});`, runtime);
+  assert.equal(runtime.rendered, 'edited react');
 });

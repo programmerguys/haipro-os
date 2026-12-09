@@ -390,6 +390,28 @@ and the phone side does nothing unless a trusted hot-bundle key is installed.
   from `index.ts` through `src/native/hotCutInstall.ts`; `TakuAgent.hotBundleHotCut()` asks
   for a cut.
 
+#### Overlay layer and auto delivery (W2 PR-1 + PR-2)
+
+- `node scripts/build-split-hbc.cjs --out DIR --overlay-from BASE_DIR` (BASE_DIR = a full split
+  build) runs one Metro export of the app layer and serialises only the first-party modules
+  whose content hash (transformed code + dependency ids) differs from the base into
+  `overlay.js`, compiles it alone (`overlay.hbc`, a few KB, ~7–11 ms of hermesc) and hard-links
+  the base's `vendor.hbc` / `app.hbc` beside it. `overlayCheck` (vendor graph and run
+  statements unchanged, every untouched module keeps its base id and hash, `overlay ∪ base app`
+  links) plus a byte check (every line of this build's full app layer is either an overlay line
+  or already a base line) must pass; any failure falls back to a full rebuild against the same
+  base (`build-info.json`: `mode`, `overlayFallback`). Overlays are cumulative on one base; above
+  256 KiB `compactSuggested` asks for a full rebuild.
+- `hot-bundle-publish.py sign-overlay --overlay DIR/overlay.hbc --base-dir BASE_SIGNED_DIR …` signs
+  `haipro.hot-bundle/3` (`split-hbc-overlay`: `vendor.hbc` → `overlay.hbc` → `app.hbc`,
+  vendor/app `reuse` against `baseBuildId`); `delta/` holds only the manifest and `overlay.hbc`.
+- Phone side: `HotBundleSplitLoader` loads the three layers in order into the one runtime —
+  Metro's production `define` ignores a second definition of an id, so the overlay's modules
+  win over the base app layer's. `hot_inbox` is watched (`FileObserver`, debounced, links
+  refused): a push stages without a restart, and with `files/hot_slots/auto_cut` present the
+  staged build is hot-cut automatically (busy barriers retry with backoff). `HotCutTimeline`
+  logs per-phase segments (`verify`, `state`, `stop`, `destroyCreate`, `eval`, `render`, `frame`).
+
 ### Dependency policy
 
 - **Locked sources.** Before installation, CI runs `node scripts/check-dependency-lock.cjs`.
