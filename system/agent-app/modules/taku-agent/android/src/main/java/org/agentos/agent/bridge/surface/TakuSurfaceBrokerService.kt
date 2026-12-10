@@ -24,6 +24,7 @@ import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.window.InputTransferToken
 import com.facebook.react.ReactApplication
@@ -127,7 +128,12 @@ class TakuSurfaceBrokerService : Service() {
 
     override fun onError(code: Int) = send(SurfaceBrokerWire.ON_ERROR) { writeInt(code) }
 
-    override fun onImeRequest(show: Boolean) = send(SurfaceBrokerWire.ON_IME_REQUEST) { writeInt(if (show) 1 else 0) }
+    // The second int was appended to ON_IME_REQUEST (surface-broker.contract.json clientPayloads); a Home
+    // that reads only the first still works, one that reads both treats a missing second as 0.
+    override fun onImeRequest(show: Boolean, windowFocused: Boolean) = send(SurfaceBrokerWire.ON_IME_REQUEST) {
+      writeInt(if (show) 1 else 0)
+      writeInt(if (windowFocused) 1 else 0)
+    }
 
     override fun binderDied() {
       main.post { provider.clientDied(binder) }
@@ -155,7 +161,7 @@ class TakuSurfaceBrokerService : Service() {
  * panels) and wraps it in a SurfaceControlViewHost. It never constructs a ReactHost.
  */
 internal class ReactEmbeddedSurfaceFactory(private val context: Context) : EmbeddedSurfaceFactory {
-  override fun create(displayId: Int, hostToken: Any?, viewport: Viewport, onImeRequest: (Boolean) -> Unit): EmbeddedSurface? {
+  override fun create(displayId: Int, hostToken: Any?, viewport: Viewport, onImeRequest: (show: Boolean, windowFocused: Boolean) -> Unit): EmbeddedSurface? {
     if (Build.VERSION.SDK_INT < SurfaceBrokerWire.MIN_SDK) return null
     val host = (context.applicationContext as? ReactApplication)?.reactHost ?: return null
     val display = context.getSystemService(DisplayManager::class.java)?.getDisplay(displayId)
@@ -203,12 +209,14 @@ private class ReactEmbeddedSurface(
   private val surface: ReactSurface,
   private val root: View,
   override val surfacePackage: SurfaceControlViewHost.SurfacePackage,
-  onImeRequest: (Boolean) -> Unit,
+  onImeRequest: (show: Boolean, windowFocused: Boolean) -> Unit,
 ) : EmbeddedSurface {
   private var textFocused = false
   private val focusListener = ViewTreeObserver.OnGlobalFocusChangeListener { _, now ->
     val editing = now != null && now.onCheckIsTextEditor()
-    if (editing != textFocused) { textFocused = editing; onImeRequest(editing) }
+    // hasWindowFocus: the embedded window can hold window focus while Home's own window reports none
+    // (it keeps focus across page swipes once granted); Home must not read that as "Home is not in front".
+    if (editing != textFocused) { textFocused = editing; onImeRequest(editing, root.hasWindowFocus()) }
   }
 
   init { root.viewTreeObserver.addOnGlobalFocusChangeListener(focusListener) }
@@ -223,7 +231,20 @@ private class ReactEmbeddedSurface(
     root.visibility = if (dormant) View.INVISIBLE else View.VISIBLE
   }
 
-  override fun clearInputFocus() { root.findFocus()?.clearFocus() }
+  override fun clearInputFocus() = EmbeddedFieldRelease.release(object : EmbeddedFieldRelease.Window {
+    override fun hasFocusedView() = root.findFocus() != null
+    override fun clearFocusedView() {
+      // Outside touch mode View.clearFocus hands focus to the first focusable view (a Pressable's
+      // ReactViewGroup), and the keyboard then serves that view as a TYPE_NULL editor. Block it.
+      val group = root as? ViewGroup
+      val before = group?.descendantFocusability
+      group?.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+      try { root.findFocus()?.clearFocus() } finally { if (before != null) group.descendantFocusability = before }
+    }
+    override fun hideSoftInput() {
+      root.context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(root.windowToken, 0)
+    }
+  })
 
   /** Set once [surface] left the host; stopping it again would hit the next runtime with a stale handler. */
   private var stopped = false

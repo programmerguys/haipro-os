@@ -988,3 +988,83 @@ test('the -1 page counts as on screen while the conversation Activity is stopped
   await flush(page); await flush(activity);
   assert.deepEqual([page.result.visible, activity.result.visible], [true, false]);
 });
+
+// Device regression (Pixel 9): each surface keeps its own ComposerDraft for the same thread. A draft changed on one
+// surface made the other surface's next keystroke hit DRAFT_REVISION_CONFLICT: the text was parked in recovery and
+// the composer snapped back, so on the -1 page typed text "could not be deleted" and deleted text came back.
+test('a draft changed in the conversation Activity is what the -1 page edits when it comes back on screen', async t => {
+  reset(t);
+  runtime.storage.set(primaryKey, 'thread-b');
+  runtime.conversationStarted = false; // Home in front: the -1 page is on screen
+  runtime.target = null; runtime.threadId = ''; // no launch route: the Activity opens TAKU's conversation too
+  const page = mount({surface: 'minusOne'}); await flush(page);
+  const activity = mount(); await flush(activity);
+  assert.deepEqual([page.result.visible, activity.result.visible], [true, false]);
+  assert.deepEqual([page.result.draftSessionId, activity.result.draftSessionId], ['thread-b', 'thread-b']);
+
+  assert.equal(page.result.onDraftChange('想'), true); await flush(page);
+  assert.equal(runtime.drafts.get('thread-b').text, '想');
+
+  // The user opens the conversation Activity: it shows the -1 page's text and deletes it there.
+  for (const listener of runtime.visibilityListeners) listener(true);
+  await flush(page); await flush(activity);
+  assert.equal(activity.result.draft, '想', 'the Activity picks up the text typed on the -1 page');
+  assert.equal(activity.result.onDraftChange(''), true); await flush(activity);
+  assert.equal(runtime.drafts.get('thread-b').text, '');
+
+  // Back on Home: the -1 page shows the emptied draft, not its stale '想'.
+  for (const listener of runtime.visibilityListeners) listener(false);
+  await flush(page); await flush(activity);
+  assert.equal(page.result.draft, '', 'the deleted draft does not come back on the -1 page');
+
+  // Typing there now saves cleanly: no conflict, no recovery card, no snap back.
+  assert.equal(page.result.onDraftChange('想想'), true); await flush(page);
+  assert.equal(page.result.draft, '想想');
+  assert.equal(runtime.drafts.get('thread-b').text, '想想');
+  assert.equal(page.result.error, '', 'no "saved draft changed elsewhere" banner');
+  assert.deepEqual(runtime.drafts.get('thread-b').recovery ?? [], [], 'nothing parked in recovery');
+});
+
+test('-1 composer lifecycle: type (pinyin and ASCII), backspace char by char to "", re-enter, and nothing resurrects', async t => {
+  reset(t);
+  runtime.storage.set(primaryKey, 'thread-b');
+  runtime.conversationStarted = false;
+  let page = mount({surface: 'minusOne'}); await flush(page);
+  for (const text of ['n', 'ni', '你', '你好', '你好 a', '你好 ab']) { assert.equal(page.result.onDraftChange(text), true); await flush(page); }
+  assert.equal(runtime.drafts.get('thread-b').text, '你好 ab');
+  for (const text of ['你好 a', '你好 ', '你好', '你', '']) {
+    assert.equal(page.result.onDraftChange(text), true, `the delete to ${JSON.stringify(text)} is accepted`);
+    await flush(page);
+    assert.equal(page.result.draft, text, 'the composer shows exactly what is left');
+  }
+  assert.equal(runtime.drafts.get('thread-b').text, '', 'deleting to empty saves an empty draft');
+  assert.equal(page.result.error, '');
+
+  // Swipe away and back with the conversation Activity in between, then a fresh -1 surface (reload / re-entry).
+  for (const listener of runtime.visibilityListeners) listener(true);
+  await flush(page);
+  for (const listener of runtime.visibilityListeners) listener(false);
+  await flush(page);
+  assert.equal(page.result.draft, '');
+  page.unmount();
+  page = mount({surface: 'minusOne'}); await flush(page);
+  assert.equal(page.result.draft, '', 'the old draft never comes back after re-entry');
+});
+
+test('a refresh never overwrites text typed on this surface that is still being saved', async t => {
+  reset(t);
+  runtime.storage.set(primaryKey, 'thread-b');
+  runtime.conversationStarted = false;
+  const page = mount({surface: 'minusOne'}); await flush(page);
+  const gate = deferred();
+  const call = runtime.callAgent;
+  runtime.callAgent = async (action, params) => { if (action === 'composer/write') await gate.promise; return call(action, params); };
+  assert.equal(page.result.onDraftChange('abc'), true);
+  for (const listener of runtime.visibilityListeners) listener(true);
+  for (const listener of runtime.visibilityListeners) listener(false);
+  await flush(page);
+  assert.equal(page.result.draft, 'abc', 'the pending edit stays on screen while the page comes back');
+  gate.resolve(); await flush(page);
+  assert.equal(runtime.drafts.get('thread-b').text, 'abc');
+  assert.equal(page.result.draft, 'abc');
+});

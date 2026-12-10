@@ -139,6 +139,38 @@ internal object ComposerAttachments {
         }
     }
 
+    /**
+     * Stores an invocation screenshot as an ordinary sent image: a UUID file in the attachments folder, so the
+     * message's `attachments[]` names it like a picked photo, the chat shows it (`sentImage`) and [sweep] keeps it
+     * as long as any other sent image. Returns the `attachments[]` entry.
+     */
+    @JvmStatic
+    fun storeInvocationImage(context: Context, image: Bitmap): JSONObject {
+        val file = File(directory(context), UUID.randomUUID().toString())
+        try {
+            val parent = file.parentFile!!
+            if (!parent.isDirectory && !parent.mkdirs() && !parent.isDirectory) throw IOException("SCREENSHOT_UNAVAILABLE")
+            FileOutputStream(file).use { output ->
+                if (!image.compress(Bitmap.CompressFormat.PNG, 100, output)) throw IOException("SCREENSHOT_UNAVAILABLE")
+                output.fd.sync()
+            }
+            return InvocationCapturePolicy.attachment(file.path, file.length())
+        } catch (failure: Exception) {
+            file.delete()
+            throw if (failure is IOException && failure.message == "SCREENSHOT_UNAVAILABLE") failure else IOException("SCREENSHOT_UNAVAILABLE", failure)
+        }
+    }
+
+    /** Deletes a stored invocation screenshot by its file ID (a message that was never sent). */
+    @JvmStatic
+    fun deleteStored(context: Context, id: String) {
+        if (!FILE_ID.matches(id)) return
+        File(directory(context), id).delete()
+    }
+
+    private fun directory(context: Context): File =
+        File(if (File(TaskRuntime.ROOT, "composer-attachments").isDirectory) TaskRuntime.ROOT else context.filesDir, "composer-attachments")
+
     @JvmStatic
     fun attachFd(context: Context, input: JSONObject, descriptor: ParcelFileDescriptor): JSONObject {
         val root = if (File(TaskRuntime.ROOT, "composer-attachments").isDirectory) TaskRuntime.ROOT else context.filesDir

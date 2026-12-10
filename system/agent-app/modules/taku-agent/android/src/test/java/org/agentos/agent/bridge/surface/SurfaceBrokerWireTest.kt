@@ -70,4 +70,22 @@ class SurfaceBrokerWireTest {
     assertFalse(Viewport(1, 1, 1, -1).valid)
     assertFalse(Viewport(0, 1, 1, 0).valid)
   }
+
+  /** ON_IME_REQUEST writes show, then the embedded window's focus (contract clientPayloads), in that order. */
+  @Test fun imeRequestAppendsTheEmbeddedWindowFocus() {
+    assertTrue(contract.getJSONObject("clientPayloads").getString("ON_IME_REQUEST").contains("embeddedWindowFocused"))
+    val service = File(sources, "TakuSurfaceBrokerService.kt").readText()
+    val send = service.substringAfter("override fun onImeRequest(show: Boolean, windowFocused: Boolean)").substringBefore("}")
+    assertTrue(send, send.indexOf("writeInt(if (show) 1 else 0)") in 0 until send.indexOf("writeInt(if (windowFocused) 1 else 0)"))
+    assertTrue(service.contains("onImeRequest(editing, root.hasWindowFocus())"))
+  }
+
+  /** The release blocks refocus and detaches the keyboard (EmbeddedFieldRelease), never a bare clearFocus. */
+  @Test fun clearInputFocusDetachesTheKeyboard() {
+    val service = File(sources, "TakuSurfaceBrokerService.kt").readText()
+    assertTrue(service.contains("override fun clearInputFocus() = EmbeddedFieldRelease.release("))
+    assertTrue(service.contains("FOCUS_BLOCK_DESCENDANTS"))
+    assertTrue(service.contains("hideSoftInputFromWindow(root.windowToken, 0)"))
+    assertFalse(service.contains("override fun clearInputFocus() { root.findFocus()?.clearFocus() }"))
+  }
 }

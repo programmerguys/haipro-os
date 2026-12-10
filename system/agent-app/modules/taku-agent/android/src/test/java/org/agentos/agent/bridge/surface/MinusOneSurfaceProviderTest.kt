@@ -7,7 +7,7 @@ class MinusOneSurfaceProviderTest {
   private class FakeSurface(val n: Int, val timeline: MutableList<String>? = null) : EmbeddedSurface {
     val log = ArrayList<String>()
     var throwOn: String? = null
-    var ime: ((Boolean) -> Unit)? = null
+    var ime: ((Boolean, Boolean) -> Unit)? = null
     override val surfacePackage: Any = "pkg-$n"
     private fun call(s: String) { log += s; timeline?.add("pkg-$n $s"); if (throwOn != null && s.startsWith(throwOn!!)) throw IllegalStateException(s) }
     override fun resize(widthPx: Int, heightPx: Int) = call("resize ${widthPx}x$heightPx")
@@ -26,7 +26,7 @@ class MinusOneSurfaceProviderTest {
       if (throwOnSurface) throw IllegalStateException("client died")
     }
     override fun onError(code: Int) { events += "error $code" }
-    override fun onImeRequest(show: Boolean) { events += "ime $show" }
+    override fun onImeRequest(show: Boolean, windowFocused: Boolean) { events += if (windowFocused) "ime $show focused" else "ime $show" }
   }
 
   private val built = ArrayList<FakeSurface>()
@@ -137,12 +137,20 @@ class MinusOneSurfaceProviderTest {
   @Test fun embeddedFieldFocusIsForwardedToTheClient() {
     val home = FakeClient("home")
     provider.attach(home, "token", 0, viewport, SurfaceBrokerWire.VERSION)
-    built[0].ime!!(true)
-    built[0].ime!!(false)
+    built[0].ime!!(true, false)
+    built[0].ime!!(false, false)
     assertEquals(listOf("surface pkg-1 #1", "ime true", "ime false"), home.events)
     provider.detach("home")
-    built[0].ime!!(true) // late focus event after release goes nowhere
+    built[0].ime!!(true, false) // late focus event after release goes nowhere
     assertEquals(3, home.events.size)
+  }
+
+  /** The embedded window's own focus travels with the request, so Home can tell "Home in front" from "Home left". */
+  @Test fun embeddedWindowFocusTravelsWithTheRequest() {
+    val home = FakeClient("home")
+    provider.attach(home, "token", 0, viewport, SurfaceBrokerWire.VERSION)
+    built[0].ime!!(true, true)
+    assertEquals(listOf("surface pkg-1 #1", "ime true focused"), home.events)
   }
 
   @Test fun clientDeathReleasesItsSurface() {
@@ -283,7 +291,7 @@ class MinusOneSurfaceProviderTest {
       override val key: Any = "home"
       override fun onSurface(surfacePackage: Any, sessionId: Long) { timeline += "client got $surfacePackage" }
       override fun onError(code: Int) { timeline += "error $code" }
-      override fun onImeRequest(show: Boolean) {}
+      override fun onImeRequest(show: Boolean, windowFocused: Boolean) {}
     }
     factoryResult = { FakeSurface(built.size + 1, timeline) }
     provider.attach(home, "token", 0, viewport, SurfaceBrokerWire.VERSION)
@@ -431,7 +439,7 @@ class MinusOneShellSurfaceTest {
     val events = ArrayList<String>()
     override fun onSurface(surfacePackage: Any, sessionId: Long) { events += "surface $surfacePackage #$sessionId" }
     override fun onError(code: Int) { events += "error $code" }
-    override fun onImeRequest(show: Boolean) {}
+    override fun onImeRequest(show: Boolean, windowFocused: Boolean) {}
   }
 
   private val host = Any()

@@ -22,8 +22,9 @@ import org.json.JSONObject
  * - **An entry part's intent** (FM-4's selection menu or share sheet): [overlay] with the target and cause it wrote.
  *
  * One-shot, like today's screenshot: [extra] answers only for the invocation the system names now (the caller passes
- * `SystemInvocation.latest`, which × and closing the bar clear), so a target never rides on a later message sent from
- * Home or another conversation. [end] drops everything when the bar closes.
+ * `SystemInvocation.latest`, which closing the bar clears; × marks the target [detached], and the gateway leaves the
+ * target out of a message sent without its screenshot), so a target never rides on a later message sent from Home or
+ * another conversation. [end] drops everything when the bar closes.
  */
 class AskTargets {
   /** Where the current target came from. */

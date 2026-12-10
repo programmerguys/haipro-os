@@ -7,6 +7,9 @@ import org.agentos.lab.ComposerInput
 import org.json.JSONObject
 
 internal object ComposerDelivery {
+    /** Longest a submit waits for its invocation's capture handoff (AssistantInvocationCapture.awaitReceived). */
+    const val CAPTURE_HANDOFF_WAIT_MS = 1_500L
+
     @JvmStatic
     fun createThread(): JSONObject = TaskRequests.control("thread/start", JSONObject())
 
@@ -67,12 +70,17 @@ internal object ComposerDelivery {
             val existing = ComposerState.submission(prefs, id)
             val pollSendIntent = input.optString("pollSendIntentId")
             if (existing == null && pollSendIntent.isNotEmpty()) DiningPollSend.checkSubmission(context, pollSendIntent, thread)
+            val invocationId = input.optString("invocationId").ifEmpty { null }
+            // A message sent while its invocation's capture is still being handed over (a quick side-key release)
+            // waits briefly for it instead of forfeiting the screenshot; outside every composer lock.
+            if (existing == null && pollSendIntent.isEmpty() && invocationId != null)
+                AssistantInvocationCapture.awaitReceived(invocationId, CAPTURE_HANDOFF_WAIT_MS)
             val reserve = { options: ComposerOptions.SubmissionOptions? ->
                 ComposerState.reserveSubmission(prefs, input) { target, output ->
                     checkNotNull(options).apply(prefs, target, output)
                     if (pollSendIntent.isEmpty()) {
-                        AssistantInvocationCapture.reserve(context, id, output,
-                            input.optString("invocationId").ifEmpty { null })
+                        AssistantInvocationCapture.reserve(context, id, output, invocationId,
+                            input.optBoolean("includeInvocationScreenshot", true))
                     }
                 }
             }

@@ -48,9 +48,12 @@ internal object QuickDispatch {
   /** After a dispatch, the overlay collapses as soon as the submission is no longer in flight. */
   fun closesAfterDispatch(dispatched: Boolean, sending: Boolean): Boolean = dispatched && !sending
 
-  /** The chip shows only in quick dispatch, for a screenshot the gateway kept, and not over live dictation. */
-  fun showsScreenshot(quickDispatch: Boolean, attached: Boolean, capturing: Boolean): Boolean =
-    quickDispatch && attached && !capturing
+  /**
+   * The chip shows only in quick dispatch, for a screenshot the gateway kept. It stays while the user dictates
+   * (a side-key hold speaks into the bar): the message being spoken will carry it, and its `×` is the one place to
+   * send the words without it.
+   */
+  fun showsScreenshot(quickDispatch: Boolean, attached: Boolean): Boolean = quickDispatch && attached
 
   /** The call button is offered only in quick dispatch, and not while dictating. */
   fun offersCall(quickDispatch: Boolean, dictating: Boolean): Boolean = quickDispatch && !dictating

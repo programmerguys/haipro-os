@@ -147,6 +147,9 @@ internal object TaskRequests {
         options.optJSONObject("quote")?.let { request.put("quote", ComposerQuote.resolve(it)) }
         // Fusion seam (FM-0): the invocation's target (AssistantInvocationCapture); HarnessEnvironment shape-checks it again.
         options.optJSONObject("invocationFusion")?.let { request.put("invocationFusion", it) }
+        // Why the invocation's screenshot is not among the attachments (sensitive app, protected window, off, removed).
+        options.optString("invocationScreenshotSkip").takeIf { it in InvocationCapturePolicy.SKIP_REASONS }
+            ?.let { request.put("invocationScreenshotSkip", it) }
         if (options.has("composerRequestId")) {
             request.put("composerRequestId", PanelProtocol.uuid(options, "composerRequestId"))
         }

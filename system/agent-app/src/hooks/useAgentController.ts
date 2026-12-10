@@ -270,6 +270,18 @@ export function useAgentController({surface = 'conversation'}: AgentControllerOp
     return applied;
   }, [composer, draftSelection, showDraft]);
 
+  // The conversation Activity and the -1 page each keep their own copy of the native draft (src/hooks/agentSurface.ts):
+  // coming back on screen, take the other surface's latest text instead of editing over a stale one (composerDraft refresh).
+  useEffect(() => {
+    if (!visible || !selected || !draftReady.current) return;
+    const id = selected, ticket = generation.current, slot = composer(id);
+    void slot.refresh().then(changed => {
+      if (!changed || !mounted.current || generation.current !== ticket || selectedRef.current !== id) return;
+      setDraftSnapshot(slot.snapshot);
+      if (slot.text !== draftRef.current) showDraft(slot.text);
+    }).catch(() => { /* The next save reads it again; a failed refresh changes nothing. */ });
+  }, [visible, selected, composer, showDraft]);
+
   const syncNativeSelection = useCallback((id: string, ticket: number) => {
     const resume = navigationWrites.current.catch(() => {}).then(async () => {
       if (id && mounted.current && generation.current === ticket) await callAgent('resumeThread', {threadId: id});
@@ -1090,9 +1102,6 @@ export function useAgentController({surface = 'conversation'}: AgentControllerOp
     return parseComposerSnapshot(await callAgent('composer/restoreTask', {threadId, expectedRevision: revision, taskId}), threadId);
   }), [changeAttachments]);
 
-  const restoreSavedDraft = useCallback((recoveryId: string) => changeAttachments(async ({threadId, revision}) =>
-    parseComposerSnapshot(await callAgent('composer/restore', {threadId, expectedRevision: revision, recoveryId}), threadId)), [changeAttachments]);
-
   const stop = useCallback(() => run(async () => {
     const current = sessionRef.current, task = taskRef.current;
     if (current?.activeTurnId) await callAgent('interrupt', {threadId: current.id, turnId: current.activeTurnId});
@@ -1192,8 +1201,6 @@ export function useAgentController({surface = 'conversation'}: AgentControllerOp
     attachments: draftSnapshot?.attachments ?? [],
     plugins: draftSnapshot?.plugins ?? [],
     quote: draftSnapshot?.quote ?? null,
-    recovery: draftSnapshot?.recovery ?? [],
-    onRestoreSavedDraft: restoreSavedDraft,
     onPickAttachment: pickAttachment,
     onRemoveAttachment: removeAttachment,
     /** The panel the next send edits (Edit with Taku), when it belongs to the open conversation. */

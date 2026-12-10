@@ -64,4 +64,15 @@ class TakuSurfaceBrokerWireTest {
     assertFalse(SurfaceViewport(1, 1, 0).valid)
     assertFalse(SurfaceViewport(1, 1, 1, imeBottomPx = -1).valid)
   }
+
+  /**
+   * ON_IME_REQUEST carries the embedded window's focus as an appended int (the -1 Backspace fix). Home must read it
+   * only when present, so a provider from before the flag still works within version 2.
+   */
+  @Test fun imeRequestReadsTheAppendedWindowFocusOnlyWhenPresent() {
+    assertTrue(contract.getJSONObject("clientPayloads").getString("ON_IME_REQUEST").contains("embeddedWindowFocused"))
+    val client = File("src/main/java/org/agentos/agent/home/minusone/TakuSurfaceBrokerClient.kt").readText()
+    assertTrue(client.contains("data.dataAvail() >= 4 && data.readInt() != 0"))
+    assertTrue(client.contains("listener.onImeRequest(show, embeddedFocused)"))
+  }
 }
