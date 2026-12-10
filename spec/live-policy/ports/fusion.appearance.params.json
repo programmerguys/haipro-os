@@ -1,0 +1,35 @@
+{
+  "schema": "haipro.policy-port/1",
+  "id": "fusion.appearance.params",
+  "abi": 1,
+  "host": "agent",
+  "kind": "params",
+  "meta": {
+    "title": "Fusion light / dark choice per surface",
+    "hostClass": "org.agentos.agent.home.fusion.core.FusionAppearance",
+    "users": "overApp: surfaces over other apps (system = follow the system dark mode); minusOne: the -1 page (chat = the chat's own appearance setting)"
+  },
+  "params": {
+    "overApp": {
+      "type": "string",
+      "default": "system",
+      "maxLength": 16,
+      "values": [
+        "system",
+        "light",
+        "dark"
+      ]
+    },
+    "minusOne": {
+      "type": "string",
+      "default": "chat",
+      "maxLength": 16,
+      "values": [
+        "chat",
+        "system",
+        "light",
+        "dark"
+      ]
+    }
+  }
+}

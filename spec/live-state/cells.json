@@ -6,7 +6,14 @@
     "live_state/agent.kv": "StateCells, enveloped values (0xC1 · u16 version · u32 epoch · u48 written-at ms · payload)",
     "hot_cut/state.kv": "HotCutStateSnapshot, bare values (read as version 0); drafts and scroll anchors stay here"
   },
-  "restoreOrder": ["session", "route", "panel", "composer", "focus", "stream"],
+  "restoreOrder": [
+    "session",
+    "route",
+    "panel",
+    "composer",
+    "focus",
+    "stream"
+  ],
   "cells": [
     {
       "type": "session.current",
@@ -183,6 +190,38 @@
       "content": "{atMs, totalMs, stages:{stage:{outcome, ms}}}: the last restore run, for the chaos script's timings",
       "write": "after each restore run",
       "restore": "never"
+    },
+    {
+      "type": "fusion.notch",
+      "key": "fusion/notch",
+      "writer": "native",
+      "file": "live_state/agent.kv",
+      "envelope": true,
+      "version": 1,
+      "minRead": 1,
+      "maxBytes": 1024,
+      "ttlMs": 3600000,
+      "stage": "native",
+      "compare": true,
+      "content": "{presentation, taskId?, until?, lit:[taskId]}: what the notch shows now (idle line lit hint needs card), the task it is about, when a lit line or hint expires (wall ms), and the tasks already lit once (each lights at most once; Fusion contract §1.4, §2.7.2)",
+      "write": "FM-1's NotchPart, when the presentation or its deadline changes",
+      "restore": "Home's process restart: a lit line keeps its deadline instead of lighting for another 10 s"
+    },
+    {
+      "type": "fusion.page",
+      "key": "fusion/page",
+      "writer": "js",
+      "file": "live_state/agent.kv",
+      "envelope": true,
+      "version": 1,
+      "minRead": 1,
+      "maxBytes": 256,
+      "ttlMs": 86400000,
+      "stage": "panel",
+      "compare": true,
+      "content": "{tab, stripOpen}: the Fusion -1 page's tab (chat apps saved settings) and whether its run strip is expanded",
+      "write": "FM-5's page, when the tab or the strip changes",
+      "restore": "the -1 page mounts on the same tab, so a hot cut never drops the user out of a tab or the chat draft"
     }
   ]
 }

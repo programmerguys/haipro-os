@@ -47,6 +47,15 @@ class HomeAssistantProvider : ContentProvider() {
       val p = parsed ?: JSONObject(arg)
       val onUiThread = Looper.myLooper() == Looper.getMainLooper()
       val writesDraft = method == "assistant/draft" || method == "assistant/release"
+      // Fusion Mode's Agent parity (FM-0 seam): what Fusion shows and the actions a user could take on it, from the
+      // same data the surfaces draw. Served by the Fusion parts; UNAVAILABLE until one is installed.
+      if (method == "fusion/state" || method == "fusion/act") {
+        val port = org.agentos.agent.home.fusion.core.FusionSeams.agent
+          ?: throw AssistantException("UNAVAILABLE", "Fusion Mode is not installed")
+        val result = if (method == "fusion/state") port.state() else port.act(p)
+        out.putString("result", JSONObject().put("ok", true).put("result", result).toString())
+        return out
+      }
       // Taku Audio settings IPC blocks, so it runs here on the binder thread, never on the UI thread.
       if (method == "assistant/live-provider") {
         val result = LiveTalkSetup.provider(ctx, p.optionalString("profileId"))

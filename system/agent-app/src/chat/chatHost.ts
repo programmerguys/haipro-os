@@ -18,6 +18,8 @@
  *   to the app would put the conversation Activity over Home, which is never what a pick means.
  * - `navigate`: a route push in the stack; on the -1 page it opens the app at that route.
  * - `viewScope`: keeps each window's remembered reading position apart.
+ * - `chrome`: `full` draws the chat's own title row and Task strip; `bare` leaves both to the page around the chat
+ *   (the Fusion -1 page, FM-5, draws its tabs and run strip there) and starts the list `topInset` dp from the top.
  *
  * No React or router import here, so node tests drive the -1 policy directly.
  */
@@ -34,6 +36,9 @@ export interface ChatHost {
   /** Opens the conversation Activity on the main chat (the -1 page's way to a feature it cannot host). */
   openConversation(): void;
   viewScope: string;
+  chrome: 'full' | 'bare';
+  /** With `chrome: 'bare'`: the space the surrounding page keeps above the chat, in dp. */
+  topInset?: number;
 }
 
 /** The app's own deep-link scheme (app.json `scheme`), filtered by src/native/assistantRoute.ts. */
@@ -49,7 +54,7 @@ export function routeLink(route: ChatRoute): string {
 
 /** In the Expo Router stack: the router navigates; focus is the screen's navigation focus. */
 export function conversationChatHost(push: (route: ChatRoute) => void, focused: boolean): ChatHost {
-  return {kind: 'conversation', focused, ownsWindow: true, ime: 'activity', activityFeatures: true, attachmentPicker: true, navigate: push, openConversation() {}, viewScope: 'chat'};
+  return {kind: 'conversation', focused, ownsWindow: true, ime: 'activity', activityFeatures: true, attachmentPicker: true, navigate: push, openConversation() {}, viewScope: 'chat', chrome: 'full'};
 }
 
 /**
@@ -65,6 +70,7 @@ export function minusOneChatHost(openUrl: (url: string) => Promise<unknown>, onF
     navigate: route => open(routeLink(route)),
     openConversation: () => open(APP_SCHEME),
     viewScope: 'minus-one',
+    chrome: 'full',
   };
 }
 

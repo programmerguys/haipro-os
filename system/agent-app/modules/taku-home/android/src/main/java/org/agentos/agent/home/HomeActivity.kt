@@ -113,8 +113,11 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
     pool = ReactCardPool(this)
     ContextCompat.registerReceiver(this, screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED)
     val repo = FeedRepository.get(this)
-    requestPanel(intent)
-    if (savedInstanceState == null) requestAssistant(intent)
+    // Fusion seam (FM-0): an intent a Fusion part consumes (a widget opening the -1 page) skips the usual routing.
+    if (org.agentos.agent.home.fusion.core.FusionSeams.homeIntent?.invoke(intent) != true) {
+      requestPanel(intent)
+      if (savedInstanceState == null) requestAssistant(intent)
+    }
     HomeRole.claim(this)
     window.decorView.addOnLayoutChangeListener(edgeExclusion)
     setContent {
@@ -255,6 +258,8 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     setIntent(intent)
+    // Fusion seam (FM-0): see onCreate.
+    if (org.agentos.agent.home.fusion.core.FusionSeams.homeIntent?.invoke(intent) == true) return
     if (intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_HOME)
       && intent.getBooleanExtra(RETURN_FROM_WORKSPACE, false)) {
       intent.removeExtra(RETURN_FROM_WORKSPACE)

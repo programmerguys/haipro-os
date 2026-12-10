@@ -216,3 +216,7 @@ block scoping 必须保留：随包的 `hermesc` 默认关闭 `-Xes6-block-scopi
 - 七条红线不动。说明一条：B3 的常驻微链接器（Broker 里的 `MicroLinker`）不是红线 5 说的 `hermesc-daemon`。它只把已编好的模块源码按链接表重写成 `__d(...)` 定义，不编译 Hermes 字节码；手机上本来就没有 `hermesc`。
 - 接缝（PR A0）：`haipro` op 的 `policy/*`、`shell/*`、`state/*`、`hotpatch/*`、`evolve/*` 五个动作族经 `LiveOsFamilies` 按类名加载；TakuAgent 侧经 `LiveOsHost` 与 JS 的 `liveOsCall`；主机侧 `haipro live TOOL`；`haipro ship --hot` 的 `shell_warm_cut` 通道（没有壳构建后端时与今天一样以退出码 3 拦截）。之后的 Live-OS PR 只新增文件，不再改本契约以外的共享热文件。
 - 状态不写进 §5 的大表：每张 Live-OS PR 写自己的 [`docs/live-os/status/<PR>.md`](live-os/status/README.md)。
+
+## 7. Fusion 扩展
+
+手机版 Fusion Mode（刘海任务三态、侧键就地问答、就地写回、选中文字与分享、负一屏四标签、轮盘与 Mac Agent 军团）沿用本契约的流水线与五道质量闸门，自己的契约、接缝、Token 与每张 PR 的状态都在 [`docs/fusion/`](fusion/README.md)。接缝（FM-0）在 Live-OS 接缝上再挂一层：`haipro` op 的第六个动作族 `fusion/*`（`FusionActions` 按名字加载各组）、`LiveOsHost` 的 `FusionInstaller`、Home 的 `FusionHost` / `FusionSeams`、十个 `fusion.*` 策略口与两格状态，主机侧 `haipro fusion TOOL`；之后的 Fusion PR 只新增文件或只改归自己独占的文件。

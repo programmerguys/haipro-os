@@ -15,6 +15,7 @@
   },
   "builtinSkills": [
     "haipro-personal-workflow",
-    "haipro-live-os"
+    "haipro-live-os",
+    "haipro-fusion"
   ]
 }

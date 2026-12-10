@@ -1,0 +1,60 @@
+{
+  "schema": "haipro.policy-port/1",
+  "id": "fusion.wheel.params",
+  "abi": 1,
+  "host": "agent",
+  "kind": "params",
+  "meta": {
+    "title": "Fusion hold wheel keys and recommendation",
+    "hostClass": "org.agentos.agent.home.fusion.wheel (FM-6A)",
+    "format": "a layout is five comma-separated keys from ask shot rec save tr, left to right; <layout>Rec is the recommended slot's default item; browsers / mailApps are package names"
+  },
+  "params": {
+    "base": {
+      "type": "string",
+      "default": "ask,shot,rec,save,tr",
+      "maxLength": 128
+    },
+    "web": {
+      "type": "string",
+      "default": "ask,shot,rec,save,tr",
+      "maxLength": 128
+    },
+    "mail": {
+      "type": "string",
+      "default": "ask,shot,rec,save,tr",
+      "maxLength": 128
+    },
+    "baseRec": {
+      "type": "string",
+      "default": "summary",
+      "maxLength": 64
+    },
+    "webRec": {
+      "type": "string",
+      "default": "summary",
+      "maxLength": 64
+    },
+    "mailRec": {
+      "type": "string",
+      "default": "reply",
+      "maxLength": 64
+    },
+    "recommendWaitMs": {
+      "type": "int",
+      "min": 0,
+      "max": 5000,
+      "default": 400
+    },
+    "browsers": {
+      "type": "string",
+      "default": "com.android.chrome,org.mozilla.firefox,com.microsoft.emmx,com.brave.browser,com.UCMobile,com.tencent.mtt,com.quark.browser",
+      "maxLength": 2048
+    },
+    "mailApps": {
+      "type": "string",
+      "default": "com.google.android.gm,com.microsoft.office.outlook,com.netease.mail,com.tencent.androidqqmail",
+      "maxLength": 2048
+    }
+  }
+}

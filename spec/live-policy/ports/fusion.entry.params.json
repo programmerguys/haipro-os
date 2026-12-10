@@ -1,0 +1,42 @@
+{
+  "schema": "haipro.policy-port/1",
+  "id": "fusion.entry.params",
+  "abi": 1,
+  "host": "agent",
+  "kind": "params",
+  "meta": {
+    "title": "Fusion entries: text menu and share sheet",
+    "hostClass": "org.agentos.agent.home.fusion.entry (FM-4)",
+    "users": "processText/share enable the two entry components (R10); defaultDestination saved|ask|mac"
+  },
+  "params": {
+    "processText": {
+      "type": "bool",
+      "default": true
+    },
+    "share": {
+      "type": "bool",
+      "default": true
+    },
+    "defaultDestination": {
+      "type": "string",
+      "default": "saved",
+      "maxLength": 16,
+      "values": [
+        "saved",
+        "ask",
+        "mac"
+      ]
+    },
+    "translatePrompt": {
+      "type": "string",
+      "default": "Translate the selected text into the user's language. Reply with the translation only.",
+      "maxLength": 512
+    },
+    "explainPrompt": {
+      "type": "string",
+      "default": "Explain the selected text briefly in the user's language.",
+      "maxLength": 512
+    }
+  }
+}

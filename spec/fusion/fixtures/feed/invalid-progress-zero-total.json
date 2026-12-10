@@ -1,0 +1,46 @@
+{
+  "schema": "haipro.fusion-feed/1",
+  "seq": 10,
+  "at": 1765339440123,
+  "boot": "b3f1c0de",
+  "tasks": [
+    {
+      "id": "dlg-7c2e",
+      "source": "delegate",
+      "state": "needs",
+      "title": "推送 PR #148",
+      "origin": {
+        "node": "mac-mini",
+        "nodeLabel": "Mac mini",
+        "agent": "Claude"
+      },
+      "threadId": "aea713fe-0000-4000-8000-000000000001",
+      "startedAt": 1765339012000,
+      "updatedAt": 1765339440100,
+      "progress": {
+        "done": 0,
+        "total": 0
+      },
+      "needs": {
+        "askId": "q-19",
+        "text": "要把修复推送到 PR #148 吗？",
+        "options": [
+          {
+            "id": "approve",
+            "label": "批准",
+            "primary": true
+          },
+          {
+            "id": "reject",
+            "label": "拒绝"
+          }
+        ],
+        "answerable": true
+      },
+      "result": null,
+      "ack": false,
+      "tracked": false,
+      "hidden": false
+    }
+  ]
+}

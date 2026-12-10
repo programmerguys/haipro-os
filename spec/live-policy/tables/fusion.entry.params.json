@@ -1,0 +1,20 @@
+{
+  "schema": "haipro.policy/1",
+  "id": "fusion.entry.params",
+  "kind": "params",
+  "port": {
+    "id": "fusion.entry.params",
+    "abi": 1
+  },
+  "meta": {
+    "title": "入口参数",
+    "basis": "Fusion contract §3.1 / appendix B @ 4b7dc54f"
+  },
+  "params": {
+    "processText": true,
+    "share": true,
+    "defaultDestination": "saved",
+    "translatePrompt": "Translate the selected text into the user's language. Reply with the translation only.",
+    "explainPrompt": "Explain the selected text briefly in the user's language."
+  }
+}

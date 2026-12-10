@@ -68,6 +68,16 @@ function decodeFocus(payload: unknown): FocusCell | null {
   return {focused: v.focused, selStart: Math.min(a, b), selEnd: Math.max(a, b), imeVisible: v.imeVisible === true};
 }
 
+export const FUSION_PAGE_TABS = ['chat', 'apps', 'saved', 'settings'] as const;
+export type FusionPageCell = {tab: typeof FUSION_PAGE_TABS[number]; stripOpen: boolean};
+
+function decodeFusionPage(payload: unknown): FusionPageCell | null {
+  const v = record(payload);
+  const tab = v?.tab;
+  if (typeof tab !== 'string' || !(FUSION_PAGE_TABS as readonly string[]).includes(tab)) return null;
+  return {tab: tab as FusionPageCell['tab'], stripOpen: v?.stripOpen === true};
+}
+
 /** The JS cells of spec/live-state/cells.json, keyed by type. */
 export const CELLS = {
   session: {type: 'session.current', version: 1, minRead: 1, maxBytes: 512, ttlMs: 0,
@@ -88,6 +98,9 @@ export const CELLS = {
     encode: (v: StreamCell) => ({brokerEpoch: v.brokerEpoch, seq: v.seq})} satisfies CellSpec<StreamCell>,
   restore: {type: 'liveos.restore', version: 1, minRead: 1, maxBytes: 2048, ttlMs: HOUR,
     decode: (p: unknown) => record(p) as RestoreReport | null, encode: (v: RestoreReport) => v} satisfies CellSpec<RestoreReport>,
+  // Fusion FM-0: the -1 page's tab and run strip (FM-5 writes and restores it; no restore stage reads it before then).
+  fusionPage: {type: 'fusion.page', version: 1, minRead: 1, maxBytes: 256, ttlMs: DAY,
+    decode: decodeFusionPage, encode: (v: FusionPageCell) => decodeFusionPage(v)} satisfies CellSpec<FusionPageCell>,
 };
 
 export const keys = {
@@ -98,6 +111,7 @@ export const keys = {
   focus: (sessionId: string) => `composer/${sessionId}/focus`,
   stream: (sessionId: string) => `stream/${sessionId}`,
   restore: 'liveos/restore',
+  fusionPage: 'fusion/page',
 };
 
 export const RESTORE_ORDER = ['session', 'route', 'panel', 'composer', 'focus', 'stream'] as const;

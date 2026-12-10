@@ -1,0 +1,158 @@
+{
+  "schema": "haipro.fusion-feed/1",
+  "seq": 3,
+  "at": 1765339440123,
+  "boot": "b3f1c0de",
+  "tasks": [
+    {
+      "id": "task-101",
+      "source": "task",
+      "state": "running",
+      "title": "整理今天的日程",
+      "origin": {
+        "node": "phone",
+        "nodeLabel": "Pixel 9",
+        "agent": "Taku"
+      },
+      "threadId": null,
+      "startedAt": 1765339012000,
+      "updatedAt": 1765339440100,
+      "progress": null,
+      "needs": null,
+      "result": null,
+      "ack": false,
+      "tracked": false,
+      "hidden": false
+    },
+    {
+      "id": "dlg-7c2e",
+      "source": "delegate",
+      "state": "needs",
+      "title": "推送 PR #148",
+      "origin": {
+        "node": "mac-mini",
+        "nodeLabel": "Mac mini",
+        "agent": "Claude"
+      },
+      "threadId": "aea713fe-0000-4000-8000-000000000001",
+      "startedAt": 1765339012000,
+      "updatedAt": 1765339440100,
+      "progress": {
+        "done": 4,
+        "total": 5
+      },
+      "needs": {
+        "askId": "q-19",
+        "text": "要把修复推送到 PR #148 吗？",
+        "options": [
+          {
+            "id": "approve",
+            "label": "批准",
+            "primary": true
+          },
+          {
+            "id": "reject",
+            "label": "拒绝"
+          }
+        ],
+        "answerable": true
+      },
+      "result": null,
+      "ack": false,
+      "tracked": false,
+      "hidden": false
+    },
+    {
+      "id": "task-102",
+      "source": "task",
+      "state": "done",
+      "title": "订明晚的位子",
+      "origin": {
+        "node": "phone",
+        "nodeLabel": "Pixel 9",
+        "agent": "Taku"
+      },
+      "threadId": "aea713fe-0000-4000-8000-000000000001",
+      "startedAt": 1765339012000,
+      "updatedAt": 1765339440100,
+      "progress": null,
+      "needs": null,
+      "result": {
+        "text": "已订好：明晚 7 点，2 位。"
+      },
+      "ack": true,
+      "tracked": false,
+      "hidden": false
+    },
+    {
+      "id": "task-103",
+      "source": "task",
+      "state": "failed",
+      "title": "发周报",
+      "origin": {
+        "node": "mac-mini",
+        "nodeLabel": "Mac mini",
+        "agent": "Claude"
+      },
+      "threadId": "aea713fe-0000-4000-8000-000000000001",
+      "startedAt": 1765339012000,
+      "updatedAt": 1765339440100,
+      "progress": null,
+      "needs": null,
+      "result": {
+        "text": "没有权限读取邮件"
+      },
+      "ack": false,
+      "tracked": false,
+      "hidden": false
+    },
+    {
+      "id": "task-104",
+      "source": "event",
+      "state": "stopped",
+      "title": "提醒买菜",
+      "origin": {
+        "node": "mac-mini",
+        "nodeLabel": "Mac mini",
+        "agent": "Claude"
+      },
+      "threadId": "aea713fe-0000-4000-8000-000000000001",
+      "startedAt": 1765339012000,
+      "updatedAt": 1765339440100,
+      "progress": null,
+      "needs": null,
+      "result": null,
+      "ack": false,
+      "tracked": false,
+      "hidden": false
+    },
+    {
+      "id": "probe-1",
+      "source": "probe",
+      "state": "running",
+      "title": "probe",
+      "origin": {
+        "node": "mac-mini",
+        "nodeLabel": "Mac mini",
+        "agent": "Claude"
+      },
+      "threadId": "aea713fe-0000-4000-8000-000000000001",
+      "startedAt": 1765339012000,
+      "updatedAt": 1765339440100,
+      "progress": {
+        "done": 0,
+        "total": 1
+      },
+      "needs": null,
+      "result": null,
+      "ack": false,
+      "tracked": true,
+      "hidden": false
+    }
+  ],
+  "counts": {
+    "running": 2,
+    "needs": 1,
+    "done": 1
+  }
+}

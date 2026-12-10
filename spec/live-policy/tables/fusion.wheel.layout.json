@@ -1,0 +1,42 @@
+{
+  "schema": "haipro.policy/1",
+  "id": "fusion.wheel.layout",
+  "kind": "decision",
+  "port": {
+    "id": "fusion.wheel.layout",
+    "abi": 1
+  },
+  "meta": {
+    "title": "轮盘布局",
+    "basis": "Fusion contract §3.1 / appendix B @ 4b7dc54f"
+  },
+  "decision": {
+    "rows": [
+      {
+        "if": {
+          "surfaceNot": "app"
+        },
+        "out": "none"
+      },
+      {
+        "if": {
+          "appClass": "browser"
+        },
+        "out": "web"
+      },
+      {
+        "if": {
+          "appClass": "mail"
+        },
+        "out": "mail"
+      },
+      {
+        "if": {
+          "surface": "app"
+        },
+        "out": "base"
+      }
+    ],
+    "default": "none"
+  }
+}

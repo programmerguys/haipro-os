@@ -1,0 +1,42 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<html lang="zh-Hans" data-theme="light" data-view="board">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Taku Mobile OS · Fusion Mode 全景设计画板</title>
+<!--
+  Taku Mobile OS · Fusion Mode · 全景设计画板 + 可交互原型（单文件）
+  设计提案，2026-12-10。视觉取自 Taku Mobile Design System v0.8（tokens 0.7.0）。
+  Space Grotesk、Hanken Grotesk、Doto 三套字体内嵌自设计系统包（SIL OFL 1.1）；
+  中文 Noto Sans SC 走 Google Fonts，离线时回退 PingFang SC。
+  图标内联自设计系统包：Taku 图标，以及 Material Symbols Rounded（Apache-2.0）。
+-->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500&family=Space+Grotesk:wght@400;500&family=Noto+Sans+SC:wght@400;500&family=Doto:wght@900&display=swap">
+<style>
+/*__FONTS__*/
+/*__CSS__*/
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="brand">__MARK__<b>Taku Mobile OS</b><span>· Fusion Mode</span></div>
+  <nav class="seg" aria-label="视图">
+    <button type="button" data-view="board" class="on"><span class="long">全景设计画板</span><span class="short">画板</span><small>Figma Spec 视图</small></button>
+    <button type="button" data-view="play"><span class="long">Pixel 9 真机交互试玩</span><span class="short">试玩</span></button>
+  </nav>
+  <div class="seg theme" role="group" aria-label="外观">
+    <button type="button" data-theme-set="light" class="on">__SUN__<span>Light</span></button>
+    <button type="button" data-theme-set="dark">__MOON__<span>Dark</span></button>
+  </div>
+</header>
+<main id="board" class="board"></main>
+<main id="play" class="play" hidden></main>
+<script>
+/*__JS__*/
+</script>
+</body>
+</html>

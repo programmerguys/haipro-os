@@ -1,0 +1,40 @@
+{
+  "type": "fusion.page",
+  "version": 1,
+  "cases": [
+    {
+      "name": "saved tab, strip open",
+      "payload": {
+        "tab": "saved",
+        "stripOpen": true
+      },
+      "latest": {
+        "tab": "saved",
+        "stripOpen": true
+      }
+    },
+    {
+      "name": "chat tab",
+      "payload": {
+        "tab": "chat"
+      },
+      "latest": {
+        "tab": "chat",
+        "stripOpen": false
+      }
+    },
+    {
+      "name": "unknown tab",
+      "payload": {
+        "tab": "feed",
+        "stripOpen": true
+      },
+      "latest": null
+    },
+    {
+      "name": "not an object",
+      "payload": "chat",
+      "latest": null
+    }
+  ]
+}

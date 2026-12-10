@@ -82,6 +82,8 @@ final class BroadcastNotifier {
     }
 
     private final Sender sender;
+    /** In-process observers of task changes (Fusion FM-0 seam: how FusionTasks learns a phone task changed). */
+    private final java.util.List<java.util.function.Consumer<String>> taskListeners = new java.util.concurrent.CopyOnWriteArrayList<>();
     /** Keyed so repeated updates for one task coalesce: the app re-reads the task's state on each one anyway. */
     private final LinkedHashMap<String, String[]> pending = new LinkedHashMap<>();
     private boolean open;
@@ -89,7 +91,20 @@ final class BroadcastNotifier {
 
     BroadcastNotifier(Sender sender) { this.sender = sender; }
 
-    void notifyTask(String id) { post("task:" + id, taskUpdate(id)); }
+    void notifyTask(String id) {
+        // Listeners run on the caller's thread and must stay quick; a failing one is logged and never stops the broadcast.
+        for (java.util.function.Consumer<String> listener : taskListeners) {
+            try { listener.accept(id); }
+            catch (RuntimeException | LinkageError failed) { System.err.println("notification: task listener failed: " + failed); }
+        }
+        post("task:" + id, taskUpdate(id));
+    }
+
+    /** Adds an in-process observer of {@link #notifyTask}; the broadcast itself is unchanged. */
+    void addTaskListener(java.util.function.Consumer<String> listener) {
+        if (listener == null) throw new IllegalArgumentException("listener");
+        taskListeners.add(listener);
+    }
 
     /** Never blocks on the send; a key already waiting keeps its place and is sent once. */
     void post(String key, String[] arguments) {

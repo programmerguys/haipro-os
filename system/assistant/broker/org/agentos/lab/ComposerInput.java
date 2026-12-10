@@ -138,8 +138,9 @@ public final class ComposerInput {
      * message's quote, not as typed text.
      */
     public static final Pattern QUOTE_NOTE = Pattern.compile(
-            "The user's message replies to (?:their earlier message|an earlier reply from Taku|the task \".*\"|the card \".*\"|the task|the card) "
-                    + "\\(quote: (message|reply|task|card), id: [A-Za-z0-9_.:/@-]{1,200}\\)\\. Quoted:\n(?s:.*)");
+            "The user's message replies to (?:their earlier message|an earlier reply from Taku|the task \".*\"|the card \".*\"|the task|the card"
+                    + "|text they selected in \".*\"|text they selected in another app) "
+                    + "\\(quote: (message|reply|task|card|selection), id: [A-Za-z0-9_.:/@-]{1,200}\\)\\. Quoted:\n(?s:.*)");
 
     public static boolean isQuote(String text) {
         return text != null && QUOTE_NOTE.matcher(text).matches();
@@ -171,6 +172,7 @@ public final class ComposerInput {
             case "reply": what = "an earlier reply from Taku"; break;
             case "task": what = title.isEmpty() ? "the task" : "the task \"" + title + "\""; break;
             case "card": what = title.isEmpty() ? "the card" : "the card \"" + title + "\""; break;
+            case "selection": what = title.isEmpty() ? "text they selected in another app" : "text they selected in \"" + title + "\""; break;
             default: throw new IOException("INVALID_ARGUMENT");
         }
         String id = quote.getString("id");

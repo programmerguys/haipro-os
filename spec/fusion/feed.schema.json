@@ -1,0 +1,160 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://haipro.dev/spec/fusion/feed.schema.json",
+  "title": "haipro.fusion-feed/1",
+  "description": "The one Fusion snapshot the broker (FusionFeed, single writer) delivers to files/fusion/feed.json and answers on fusion/status. Whole-snapshot replacement with a monotonic seq; a reader keeps only a seq newer than the one it holds and drops its seq when boot changes. Every section except schema/seq/at/boot is optional: a section is present once the group that owns it is installed (FM-0 ships none, so fusion/status answers only schema, seq, at, boot). Contract: .tmp-verify/fable52-fusion-mode-engineering-spec.md section 1.3; readers: FusionFeedReader.kt, src/fusion/feed.ts, flavors/haipro/fusion/cli/feed.py.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "seq", "at", "boot"],
+  "properties": {
+    "schema": { "const": "haipro.fusion-feed/1" },
+    "seq": { "type": "integer", "minimum": 0 },
+    "at": { "type": "integer", "minimum": 0, "description": "Wall-clock ms when this snapshot was published." },
+    "boot": { "type": "string", "minLength": 1, "maxLength": 64, "description": "Random id of this broker start." },
+    "tasks": { "type": "array", "maxItems": 64, "items": { "$ref": "#/$defs/task" } },
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["running", "needs", "done"],
+      "properties": {
+        "running": { "type": "integer", "minimum": 0 },
+        "needs": { "type": "integer", "minimum": 0 },
+        "done": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "budget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["hourLimit", "hourUsed", "dayGrown", "daySilenced"],
+      "properties": {
+        "hourLimit": { "type": "integer", "minimum": 0, "description": "0 = unlimited." },
+        "hourUsed": { "type": "integer", "minimum": 0 },
+        "dayGrown": { "type": "integer", "minimum": 0 },
+        "daySilenced": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "field": { "description": "FM-3's draft and write-back state; null when there is none.", "type": ["object", "null"] },
+    "fleet": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["ready", "nodes"],
+      "properties": {
+        "ready": { "type": "boolean" },
+        "nodes": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "label", "online", "agents", "running", "needs"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+              "label": { "type": "string", "maxLength": 128 },
+              "online": { "type": "boolean" },
+              "agents": { "type": "array", "maxItems": 16, "items": { "type": "string", "maxLength": 64 } },
+              "running": { "type": "integer", "minimum": 0 },
+              "needs": { "type": "integer", "minimum": 0 }
+            }
+          }
+        },
+        "latest": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["title", "endedAt"],
+          "properties": {
+            "title": { "type": "string", "maxLength": 240 },
+            "endedAt": { "type": "integer", "minimum": 0 }
+          }
+        }
+      }
+    },
+    "saved": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["count", "latestAt"],
+      "properties": {
+        "count": { "type": "integer", "minimum": 0 },
+        "latestAt": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "sidekey": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["down", "downAt", "upAt", "edge"],
+      "properties": {
+        "down": { "type": "boolean" },
+        "downAt": { "type": "integer", "minimum": 0 },
+        "upAt": { "type": "integer", "minimum": 0 },
+        "edge": { "type": "integer", "minimum": 0, "description": "Increments on every press or release edge." }
+      }
+    }
+  },
+  "$defs": {
+    "task": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "source", "state", "title", "origin", "threadId", "startedAt", "updatedAt", "progress", "needs", "result", "ack", "tracked", "hidden"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "source": { "enum": ["task", "delegate", "event", "workspace", "probe"] },
+        "state": { "enum": ["running", "needs", "done", "failed", "stopped"] },
+        "title": { "type": "string", "maxLength": 240 },
+        "origin": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["node", "nodeLabel", "agent"],
+          "properties": {
+            "node": { "type": "string", "maxLength": 128 },
+            "nodeLabel": { "type": "string", "maxLength": 128 },
+            "agent": { "type": "string", "maxLength": 64 }
+          }
+        },
+        "threadId": { "type": ["string", "null"], "maxLength": 128 },
+        "startedAt": { "type": "integer", "minimum": 0 },
+        "updatedAt": { "type": "integer", "minimum": 0 },
+        "progress": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["done", "total"],
+          "properties": {
+            "done": { "type": "integer", "minimum": 0 },
+            "total": { "type": "integer", "minimum": 1 }
+          }
+        },
+        "needs": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["askId", "text", "options", "answerable"],
+          "properties": {
+            "askId": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "text": { "type": "string", "maxLength": 600 },
+            "options": {
+              "type": "array",
+              "maxItems": 8,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["id", "label"],
+                "properties": {
+                  "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+                  "label": { "type": "string", "maxLength": 80 },
+                  "primary": { "type": "boolean" }
+                }
+              }
+            },
+            "answerable": { "type": "boolean" }
+          }
+        },
+        "result": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["text"],
+          "properties": { "text": { "type": "string", "maxLength": 4800, "description": "At most 1200 code points." } }
+        },
+        "ack": { "type": "boolean" },
+        "tracked": { "type": "boolean" },
+        "hidden": { "type": "boolean" }
+      }
+    }
+  }
+}

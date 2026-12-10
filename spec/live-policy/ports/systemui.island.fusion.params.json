@@ -1,0 +1,58 @@
+{
+  "schema": "haipro.policy-port/1",
+  "id": "systemui.island.fusion.params",
+  "abi": 1,
+  "host": "systemui",
+  "kind": "params",
+  "meta": {
+    "title": "Island-native Fusion line (FM-C1)",
+    "hostClass": "com.android.systemui.taku.island (FM-C1)",
+    "users": "nativeLine: SystemUI draws the line when it advertises fusion-line/1; idlePlate: optional idle black plate; geometry and timing overrides (tokens are the defaults)"
+  },
+  "params": {
+    "nativeLine": {
+      "type": "bool",
+      "default": true
+    },
+    "idlePlate": {
+      "type": "bool",
+      "default": false
+    },
+    "lineWidthDp": {
+      "type": "float",
+      "min": 8.0,
+      "max": 200.0,
+      "default": 76.0
+    },
+    "lineHeightDp": {
+      "type": "float",
+      "min": 1.0,
+      "max": 8.0,
+      "default": 2.0
+    },
+    "lineOffsetDp": {
+      "type": "float",
+      "min": 0.0,
+      "max": 60.0,
+      "default": 15.0
+    },
+    "sweepMs": {
+      "type": "int",
+      "min": 100,
+      "max": 10000,
+      "default": 1300
+    },
+    "doneFlashMs": {
+      "type": "int",
+      "min": 0,
+      "max": 5000,
+      "default": 1000
+    },
+    "morphMs": {
+      "type": "int",
+      "min": 0,
+      "max": 2000,
+      "default": 320
+    }
+  }
+}

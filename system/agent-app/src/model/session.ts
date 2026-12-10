@@ -81,7 +81,7 @@ export interface ProgressNote {
 }
 /** A quoted earlier item as a sent message carries it: what it was, its title and its text. */
 export interface MessageQuote {
-  kind: 'message' | 'reply' | 'task' | 'card';
+  kind: 'message' | 'reply' | 'task' | 'card' | 'selection';
   id: string;
   title?: string;
   text: string;
@@ -91,12 +91,13 @@ export interface MessageQuote {
  * The runtime's note for a quoting message (ComposerInput.appendQuote): what it replies to, the
  * quoted item's kind and id, then the quoted text.
  */
-const QUOTE_NOTE = /^The user's message replies to (?:their earlier message|an earlier reply from Taku|the (?:task|card) "(.*)"|the task|the card) \(quote: (message|reply|task|card), id: ([A-Za-z0-9_.:/@-]{1,200})\)\. Quoted:\n([\s\S]*)$/;
+const QUOTE_NOTE = /^The user's message replies to (?:their earlier message|an earlier reply from Taku|the (?:task|card) "(.*)"|the task|the card|text they selected in "(.*)"|text they selected in another app) \(quote: (message|reply|task|card|selection), id: ([A-Za-z0-9_.:/@-]{1,200})\)\. Quoted:\n([\s\S]*)$/;
 
 export function parseQuoteNote(value: string): MessageQuote | null {
   const match = QUOTE_NOTE.exec(value);
   if (!match) return null;
-  return {kind: match[2] as MessageQuote['kind'], id: match[3], ...(match[1] ? {title: match[1]} : {}), text: match[4]};
+  const title = match[1] ?? match[2];
+  return {kind: match[3] as MessageQuote['kind'], id: match[4], ...(title ? {title} : {}), text: match[5]};
 }
 export interface PendingQuestion {
   key: string;

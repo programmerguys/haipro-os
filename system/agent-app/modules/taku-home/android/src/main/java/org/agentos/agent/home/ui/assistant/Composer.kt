@@ -244,7 +244,10 @@ fun BoxScope.TextComposer(
   ) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(TakuSpacing.sm)) {
       val shot = attached
-      if (shot != null && QuickDispatch.showsScreenshot(quickDispatch, attached = true, capturing = capturing))
+      // Fusion seam (FM-0): FM-2's quote label draws here instead of the screenshot chip when it has a target.
+      val accessory = org.agentos.agent.home.fusion.core.FusionSeams.accessory
+      val drewAccessory = accessory != null && accessory()
+      if (!drewAccessory && shot != null && QuickDispatch.showsScreenshot(quickDispatch, attached = true, capturing = capturing))
         ScreenshotChip(shot.image, onRemove = { org.agentos.agent.home.assistant.SystemInvocation.detach() })
       Row(Modifier.fillMaxWidth().weight(1f, fill = false), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(TakuSpacing.sm)) {
         // 1-5 (node 1:4164) while capturing: one 40 dp line beside the meter and the stop button.

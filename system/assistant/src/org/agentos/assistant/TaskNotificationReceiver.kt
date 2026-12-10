@@ -40,6 +40,8 @@ class TaskNotificationReceiver : BroadcastReceiver() {
                 return // Progress, questions and results are owned by the system surface.
             }
             val state = TaskDetails.notificationState(context.filesDir, id)
+            // Fusion seam (FM-0): a Fusion task notice may replace the shared one (FusionTaskNotices, FM-1).
+            if (FusionTaskNotices.handle(context, id, state)) return
             val running = state.optString("state") == "running"
             val manager = taskNotifications(context)
             // Keep the Activity target for old notifications. Data distinguishes each task's PendingIntent.

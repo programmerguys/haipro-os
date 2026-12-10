@@ -83,7 +83,9 @@ export type AgentAction =
   // Read-only list of configured haipro-connect / direct remote nodes and their health status, see model/connect.
   | 'remote/nodes'
   // The phone's GitHub PR / review / CI watcher (status, settings, read-only token), see model/githubPoller.
-  | 'github/status' | 'github/config' | 'github/token/set' | 'github/token/clear';
+  | 'github/status' | 'github/config' | 'github/token/set' | 'github/token/clear'
+  // Phone Fusion Mode (`haipro` control `fusion/<operation>`): `{operation, args}`, see fusion/actions.
+  | 'fusion';
 
 /** App Permission Center request/response contract; each of the four actions resolves with `AppPermissionsSnapshot`. */
 export type {

@@ -1,0 +1,29 @@
+{
+  "schema": "haipro.policy-port/1",
+  "id": "fusion.field.eligibility",
+  "abi": 1,
+  "host": "agent",
+  "kind": "decision",
+  "meta": {
+    "title": "Fusion write-back: may this focused field receive a draft",
+    "hostClass": "org.agentos.agent.home.fusion.field (FM-3)",
+    "inputs": "inputClass: text number phone datetime unknown; variation: the TYPE_TEXT_VARIATION name; idHint: search url other",
+    "outputs": "writable readonly excluded (readonly: shown in the quote label, no write-back tool this turn)"
+  },
+  "decision": {
+    "inputs": {
+      "password": "bool",
+      "inputClass": "string",
+      "variation": "string",
+      "idHint": "string",
+      "sensitiveApp": "bool",
+      "assistBlocked": "bool",
+      "webEditor": "bool"
+    },
+    "outputs": [
+      "writable",
+      "readonly",
+      "excluded"
+    ]
+  }
+}

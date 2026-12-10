@@ -15,7 +15,7 @@
     "check:inventory": "python3 scripts/validate_capability_inventory.py",
     "check:structure": "python3 scripts/check_structure.py",
     "check:raw-interfaces": "python3 tests/raw-android-inventory.test.py",
-    "verify": "npm test && npm run check && npm run check:inventory && npm run check:raw-interfaces && npm run check:structure && npm run check:images && npm run check:emulator-runtime && npm run check:surfaces && npm run check:proactivity && npm run check:ota && npm run check:publication && npm run check:island",
+    "verify": "npm test && npm run check && npm run check:inventory && npm run check:raw-interfaces && npm run check:structure && npm run check:images && npm run check:emulator-runtime && npm run check:surfaces && npm run check:proactivity && npm run check:ota && npm run check:publication && npm run check:island && npm run check:fusion",
     "check:surfaces": "bash system/surfaces/test.sh",
     "build:android": "bash scripts/build-android.sh",
     "build:surfaces": "bash system/surfaces/build.sh",
@@ -28,6 +28,7 @@
     "check:ota": "python3 tests/incremental-ota-package.test.py && python3 tests/ota-release.test.py && python3 tests/ota-chain.test.py && python3 tests/ota-device.test.py && python3 tests/ota-updater.test.py && python3 tests/ota-source.test.py",
     "check:emulator-runtime": "python3 -B -m unittest discover -s tooling/emulator-runtime -p 'test_*.py' && python3 -B tests/lineage-emulator.test.py && python3 -B tests/emulator-default-apps.test.py",
     "check:publication": "python3 tests/release-inventory.test.py && python3 tests/license-packaging.test.py && python3 tests/publish-rom-release.test.py && python3 tests/cloud-builder-prune.test.py",
+    "check:fusion": "python3 -B flavors/haipro/fusion/cli/tokens.py gen --check && python3 -B flavors/haipro/fusion/cli/feed.py check-fixtures && python3 -B flavors/haipro/fusion/tools/redline_scan.py",
     "check:island": "python3 tests/island-patches.test.py && python3 tests/island-artifacts.test.py && bash system/island/test.sh",
     "release:rom": "python3 scripts/publish-rom-release.py"
   },

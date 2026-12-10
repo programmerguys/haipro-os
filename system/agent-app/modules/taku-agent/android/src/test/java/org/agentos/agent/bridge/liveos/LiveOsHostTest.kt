@@ -42,7 +42,8 @@ class LiveOsHostTest {
 
   @Test fun theInstallerNamesAreTheContract() {
     assertEquals(
-      listOf("org.agentos.agent.bridge.liveos.policy.PolicyInstaller", "org.agentos.agent.bridge.liveos.state.StateInstaller"),
+      listOf("org.agentos.agent.bridge.liveos.policy.PolicyInstaller", "org.agentos.agent.bridge.liveos.state.StateInstaller",
+        "org.agentos.agent.bridge.fusion.FusionInstaller"),
       LiveOsHost.INSTALLERS,
     )
   }

@@ -1,0 +1,61 @@
+{
+  "type": "fusion.notch",
+  "version": 1,
+  "cases": [
+    {
+      "name": "lit with deadline",
+      "payload": {
+        "presentation": "lit",
+        "taskId": "task-102",
+        "until": 1765339450000,
+        "lit": [
+          "task-102"
+        ]
+      },
+      "latest": {
+        "presentation": "lit",
+        "taskId": "task-102",
+        "until": 1765339450000,
+        "lit": [
+          "task-102"
+        ]
+      }
+    },
+    {
+      "name": "idle",
+      "payload": {
+        "presentation": "idle",
+        "lit": []
+      },
+      "latest": {
+        "presentation": "idle",
+        "lit": []
+      }
+    },
+    {
+      "name": "idle without lit list",
+      "payload": {
+        "presentation": "idle"
+      },
+      "latest": {
+        "presentation": "idle",
+        "lit": []
+      }
+    },
+    {
+      "name": "unknown presentation",
+      "payload": {
+        "presentation": "banner"
+      },
+      "latest": null
+    },
+    {
+      "name": "negative deadline",
+      "payload": {
+        "presentation": "lit",
+        "until": -1
+      },
+      "latest": null
+    }
+  ]
+}

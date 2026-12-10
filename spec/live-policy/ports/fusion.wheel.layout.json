@@ -1,0 +1,27 @@
+{
+  "schema": "haipro.policy-port/1",
+  "id": "fusion.wheel.layout",
+  "abi": 1,
+  "host": "agent",
+  "kind": "decision",
+  "meta": {
+    "title": "Fusion hold wheel: which key layout, by where the hold happens",
+    "hostClass": "org.agentos.agent.home.fusion.wheel (FM-6A)",
+    "inputs": "surface: home app; appClass: browser mail other (from fusion.wheel.params browsers/mailApps)",
+    "outputs": "none (only the two arcs) base web mail"
+  },
+  "decision": {
+    "inputs": {
+      "surface": "string",
+      "appClass": "string",
+      "hasField": "bool",
+      "hasSelection": "bool"
+    },
+    "outputs": [
+      "none",
+      "base",
+      "web",
+      "mail"
+    ]
+  }
+}

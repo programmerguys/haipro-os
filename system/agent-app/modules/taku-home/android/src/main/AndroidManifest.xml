@@ -109,6 +109,36 @@
         <action android:name="android.intent.action.USER_UNLOCKED" />
       </intent-filter>
     </receiver>
+    <!-- Fusion Mode entries (FM-0 stubs, docs/fusion/README.md). All three start disabled; FM-4 / FM-6B enable them
+         from the fusion.* policy tables with setComponentEnabledSetting. -->
+    <activity android:name="org.agentos.agent.home.fusion.entry.FusionProcessTextActivity"
+      android:enabled="false" android:exported="true" android:label="Taku" android:excludeFromRecents="true"
+      android:taskAffinity="" android:noHistory="true" android:theme="@android:style/Theme.Translucent.NoTitleBar">
+      <intent-filter>
+        <action android:name="android.intent.action.PROCESS_TEXT" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <data android:mimeType="text/plain" />
+      </intent-filter>
+    </activity>
+    <activity android:name="org.agentos.agent.home.fusion.entry.FusionShareActivity"
+      android:enabled="false" android:exported="true" android:label="Taku" android:excludeFromRecents="true"
+      android:taskAffinity="" android:noHistory="true" android:theme="@android:style/Theme.Translucent.NoTitleBar">
+      <intent-filter>
+        <action android:name="android.intent.action.SEND" />
+        <action android:name="android.intent.action.SEND_MULTIPLE" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <data android:mimeType="text/*" />
+        <data android:mimeType="image/*" />
+        <data android:mimeType="application/pdf" />
+        <data android:mimeType="*/*" />
+      </intent-filter>
+    </activity>
+    <receiver android:name="org.agentos.agent.home.fusion.fleet.FleetWidgetProvider"
+      android:enabled="false" android:exported="true" android:label="Mac Agent">
+      <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+      <meta-data android:name="android.appwidget.provider" android:resource="@xml/fusion_fleet_widget" />
+    </receiver>
+    <receiver android:name="org.agentos.agent.home.fusion.notch.FusionActionReceiver" android:exported="false" />
     <!-- Agent access to the feed: content call - -uri content://org.agentos.agent.home-feed -->
     <provider
       android:name="org.agentos.agent.home.feed.HomeFeedProvider"

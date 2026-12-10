@@ -16,6 +16,8 @@ import org.json.JSONObject
  *
  * - `org.agentos.agent.bridge.liveos.policy.PolicyInstaller`: policy tables in this process (PR A2).
  * - `org.agentos.agent.bridge.liveos.state.StateInstaller`: `state.put|get|remove|keys|dump` (PR B1).
+ * - `org.agentos.agent.bridge.fusion.FusionInstaller`: `fusion.feed.read|wait`, `fusion.appearance`, Home's Fusion
+ *   host (Fusion FM-0, docs/fusion/README.md).
  *
  * An installer class that is not in the APK is skipped; one that throws is logged and skipped. The others still
  * install. A call never throws into JS: it answers JSON, `{"ok":false,"code":…}` on failure.
@@ -40,6 +42,7 @@ object LiveOsHost {
   val INSTALLERS = listOf(
     "org.agentos.agent.bridge.liveos.policy.PolicyInstaller",
     "org.agentos.agent.bridge.liveos.state.StateInstaller",
+    "org.agentos.agent.bridge.fusion.FusionInstaller",
   )
 
   private val NAME = Regex("[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*){0,7}")
