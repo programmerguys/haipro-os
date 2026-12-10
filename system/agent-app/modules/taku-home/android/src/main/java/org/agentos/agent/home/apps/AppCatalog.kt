@@ -79,7 +79,7 @@ class AppCatalog private constructor(private val context: Context) {
       try {
         val core = corePackages()
         val list = launcher.getActivityList(null, user)
-          .filterNot { it.componentName.packageName == context.packageName && !it.componentName.className.endsWith(".MainActivity") }
+          .filter { LauncherPresentation.listed(it.componentName.packageName, context.packageName) }
         val collator = Collator.getInstance(Locale.getDefault())
         val apps = synchronized(infos) {
           infos.clear()

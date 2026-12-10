@@ -693,7 +693,9 @@ Only the four core roles of Figma 4-1 (phone, browser, messaging, camera, whiche
 them) and unbranded AOSP utilities (`com.android.*` settings, clock, calendar, contacts, files,
 gallery, calculator) render as black glyphs on the glass backplates; Google, third-party and Taku
 apps keep their own icons. `apps/list` reports `glyphIcon` and the local `iconAsset` (or null
-when supplied by Android). On first launch page 0
+when supplied by Android). Home never lists its own package's activities: the Taku
+conversation has no standalone icon and opens from the -1 page, the island, notifications,
+deep links and Fusion entries instead (`LauncherPresentation.listed`). On first launch page 0
 lists every app with phone, browser, messaging and camera first, and the shipped Taku
 activities (when at least two are installed) in folder `builtin-taku`. After that it is an
 ordinary folder: drag apps in or out, rename it (`layout/rename-folder`), or ungroup it.

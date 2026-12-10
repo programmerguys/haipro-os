@@ -31,6 +31,16 @@ object LauncherPresentation {
   fun iconAsset(packageName: String, resolvedRole: String?): String? =
     packageIcons[packageName] ?: resolvedRole?.takeIf { it in coreRoles }
 
+  /**
+   * Whether a launcher activity gets a Home slot. This package lists none of its own: Home itself
+   * is the desktop, and the conversation (MainActivity) is reached from the -1 page, the island,
+   * notifications, deep links, Fusion and the system assistant, never from a standalone icon.
+   * MainActivity keeps its MAIN/LAUNCHER filter so getLaunchIntentForPackage, `monkey -c LAUNCHER`
+   * (hot-bundle drills) and the lockscreen open-app default still resolve it; saved pages drop
+   * the old key through [HomePages.reconcile].
+   */
+  fun listed(packageName: String, homePackage: String): Boolean = packageName != homePackage
+
   /** Keep every installed activity discoverable, grouping only our shipped Taku apps. */
   fun grid(apps: List<LaunchableApp>, folderName: String = "Taku"): List<Slot> {
     val taku = apps.filter { it.packageName in takuIcons }.map { it.key }

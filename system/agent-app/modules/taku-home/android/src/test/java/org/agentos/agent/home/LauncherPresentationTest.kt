@@ -6,6 +6,8 @@ import org.agentos.agent.home.apps.Slot
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
+import javax.xml.parsers.DocumentBuilderFactory
+import org.w3c.dom.Element
 
 class LauncherPresentationTest {
   private fun app(pkg: String, activity: String = "Main") = LaunchableApp(
@@ -30,6 +32,37 @@ class LauncherPresentationTest {
   @Test fun singleTakuAppStaysLaunchableWithoutAnEmptyFolder() {
     assertEquals(listOf(Slot.App("org.agentos.agent/.Main")), LauncherPresentation.grid(listOf(app("org.agentos.agent"))))
     assertTrue(LauncherPresentation.grid(emptyList()).isEmpty())
+  }
+
+  @Test fun homeListsNoStandaloneIconOfItsOwnPackage() {
+    // The conversation (MainActivity) opens from -1, the island, notifications and Fusion only.
+    assertFalse(LauncherPresentation.listed("org.agentos.agent", "org.agentos.agent"))
+    for (pkg in listOf("org.agentos.assistant", "org.agentos.memory", "com.android.chrome"))
+      assertTrue(pkg, LauncherPresentation.listed(pkg, "org.agentos.agent"))
+    val catalog = File("src/main/java/org/agentos/agent/home/apps/AppCatalog.kt").readText()
+    assertTrue(catalog.contains("LauncherPresentation.listed(it.componentName.packageName, context.packageName)"))
+    assertFalse(catalog.contains("endsWith(\".MainActivity\")"))
+  }
+
+  @Test fun homeActivityKeepsItsHomeEntryAndOnlyItDeclaresHome() {
+    val doc = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+      .newDocumentBuilder().parse(File("src/main/AndroidManifest.xml"))
+    val ns = "http://schemas.android.com/apk/res/android"
+    fun Element.names(tag: String) = getElementsByTagName(tag).let { l -> (0 until l.length).map { (l.item(it) as Element).getAttributeNS(ns, "name") } }
+    val activities = doc.getElementsByTagName("activity").let { l -> (0 until l.length).map { l.item(it) as Element } }
+    val home = activities.single { it.getAttributeNS(ns, "name") == "org.agentos.agent.home.HomeActivity" }
+    assertEquals("true", home.getAttributeNS(ns, "exported"))
+    val homeFilter = home.getElementsByTagName("intent-filter").let { l -> (0 until l.length).map { l.item(it) as Element } }
+      .single { "android.intent.category.HOME" in it.names("category") }
+    assertEquals(listOf("android.intent.action.MAIN"), homeFilter.names("action"))
+    assertEquals(setOf("android.intent.category.HOME", "android.intent.category.DEFAULT"), homeFilter.names("category").toSet())
+    // The library manifest adds no launcher icon of its own; the app's only one is MainActivity's
+    // generated MAIN/LAUNCHER filter, which Home skips through LauncherPresentation.listed.
+    for (activity in activities) {
+      val categories = activity.names("category")
+      assertFalse(activity.getAttributeNS(ns, "name"), "android.intent.category.LAUNCHER" in categories)
+      if (activity !== home) assertFalse(activity.getAttributeNS(ns, "name"), "android.intent.category.HOME" in categories)
+    }
   }
 
   @Test fun coreAppsFollowDesignOrderAndUseAvailableLocalAssets() {
