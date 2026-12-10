@@ -18,6 +18,7 @@ public final class ComposerDeliveryTest {
             testSteer(files, true, true);
             for (String route : new String[]{"codex", "agy", "agy-ended", "agy-behind", "t3", "ended", "codex-race"}) testSteerMode(files, route);
             for (boolean agy : new boolean[]{true, false}) testConsecutiveSteers(files, agy);
+            for (String route : new String[]{"codex", "agy", "t3", "ended"}) testWakeScreenshotSteer(files, route);
         } finally {
             try (var paths = Files.walk(files)) {
                 for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(path);
@@ -234,6 +235,79 @@ public final class ComposerDeliveryTest {
         }
         check(delivered.equals(java.util.List.of("steer 1", "steer 2", "steer 3")), "delivered in FIFO order, none lost or overwritten: " + delivered);
         check(yields.size() == (agy ? 3 : 0), "agy asks the same turn to yield for each (idempotent); Codex never: " + yields);
+    }
+
+    /**
+     * A message sent from the side-key overlay while a turn runs (voice wake × live steer): whatever route the
+     * steer takes, it keeps the wake screenshot as one of its `attachments[]` (a `composer-attachments/<UUID>`
+     * image) and the app the user was in, next to the steer's own fields (`steerOf` for agy's continuation).
+     * The receipt it settles with is never `notSent`, the only state that deletes a promoted screenshot.
+     */
+    private static void testWakeScreenshotSteer(Path files, String route) throws Exception {
+        Context context = new Context(files.toFile());
+        SharedPreferences prefs = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE);
+        String thread = UUID.randomUUID().toString();
+        String text = "What is this setting?";
+        String app = "com.android.settings/.Settings";
+        Path shot = Files.createDirectories(files.resolve("composer-attachments")).resolve(UUID.randomUUID().toString());
+        Files.write(shot, new byte[]{(byte) 0x89, 'P', 'N', 'G'});
+        AssistantInvocationCapture.wakeScreenshot = shot.toFile();
+        AssistantInvocationCapture.wakeForeground = app;
+        AssistantInvocationCapture.settled.clear();
+        try {
+            String revision = ComposerState.write(prefs, thread, "", text).getString("revision");
+            JSONObject input = new JSONObject().put("action", "steer").put("threadId", thread).put("expectedTurnId", "turn-a")
+                    .put("requestId", UUID.randomUUID().toString()).put("revision", revision).put("attachmentIds", new JSONArray())
+                    .put("invocationId", UUID.randomUUID().toString());
+            var steered = new AtomicReference<JSONObject>();
+            boolean lane = route.equals("agy") || route.equals("t3");
+            NativeClient.transport = request -> {
+                if ("state".equals(request.getString("op"))) {
+                    JSONObject state = new JSONObject().put("ready", true).put("activeTurnId", route.equals("ended") ? "" : "turn-a");
+                    if (lane) state.put("followUps", "queue").put("steer", route.equals("t3") ? "queue" : "boundary");
+                    return state;
+                }
+                JSONObject params = request.getJSONObject("params");
+                return switch (request.getString("method")) {
+                    case "model/list" -> new JSONObject().put("data", new JSONArray().put(new JSONObject().put("model", "group/current")));
+                    case "thread/read" -> new JSONObject().put("thread", new JSONObject().put("id", params.getString("threadId")));
+                    case "turn/steer" -> { steered.set(params); yield new JSONObject().put("turnId", "turn-a"); }
+                    case "turn/yield" -> new JSONObject().put("waitingFor", new JSONArray());
+                    default -> throw new AssertionError(request);
+                };
+            };
+            TaskRequests.publishedOptions = null;
+            TaskRequests.publishedForeground = null;
+            JSONObject receipt = ComposerDelivery.call(context, AgentGatewayProtocol.COMPOSER_SUBMIT, input);
+            check("accepted".equals(receipt.getString("state")), route + ": wake steer accepted: " + receipt);
+            String mode = receipt.getJSONObject("result").optString("steerMode");
+            if (route.equals("codex")) {
+                check(mode.equals("live") && TaskRequests.publishedOptions == null, "codex: steered live: " + receipt);
+                JSONArray content = steered.get().getJSONArray("input");
+                boolean carried = false;
+                for (int i = 0; i < content.length(); i++)
+                    carried |= shot.toFile().getCanonicalPath().equals(content.getJSONObject(i).optString("path"));
+                check(carried, "codex: the live steer carries the wake screenshot into the running turn: " + content);
+            } else {
+                JSONObject published = TaskRequests.publishedOptions;
+                check(published != null && steered.get() == null, route + ": published as a task: " + receipt);
+                JSONArray attachments = published.getJSONArray("attachments");
+                check(attachments.length() == 1 && shot.toString().equals(attachments.getJSONObject(0).getString("path"))
+                        && InvocationCapturePolicy.ATTACHMENT_SOURCE.equals(attachments.getJSONObject(0).getString("source")),
+                        route + ": the task keeps the wake screenshot as its attachment: " + published);
+                check(app.equals(published.getString("invocationForeground")) && app.equals(TaskRequests.publishedForeground),
+                        route + ": the task keeps the app the user was in: " + published);
+                check(!published.optBoolean("includeScreenshot"), route + ": never also the legacy context.png");
+                check(route.equals("agy") == "turn-a".equals(published.optString("steerOf")), route + ": steerOf only on agy's continuation: " + published);
+                check(mode.equals(switch (route) { case "agy" -> "boundary"; case "t3" -> "queued"; default -> "newTurn"; }), route + ": mode " + receipt);
+            }
+            check(AssistantInvocationCapture.settled.size() == 1 && "accepted".equals(AssistantInvocationCapture.settled.get(0).getString("state")),
+                    route + ": settled as accepted, which keeps the stored screenshot: " + AssistantInvocationCapture.settled);
+            check(Files.isRegularFile(shot), route + ": the wake screenshot file is kept");
+        } finally {
+            AssistantInvocationCapture.wakeScreenshot = null;
+            AssistantInvocationCapture.wakeForeground = null;
+        }
     }
 
     private static void check(boolean condition, String message) {
