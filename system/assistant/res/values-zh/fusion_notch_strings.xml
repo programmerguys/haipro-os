@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Fusion FM-1：每个任务一条通知（契约 §3.2）。 -->
+<resources>
+  <string name="fusion_notch_task_channel">Taku 任务</string>
+  <string name="fusion_notch_task_running">在跑</string>
+  <string name="fusion_notch_task_needs">等你</string>
+  <string name="fusion_notch_task_done">完成</string>
+  <string name="fusion_notch_task_failed">没做完</string>
+  <string name="fusion_notch_task_view">查看</string>
+</resources>

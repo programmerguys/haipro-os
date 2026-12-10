@@ -1,0 +1,71 @@
+{
+  "task": {
+    "needs": {
+      "askId": "q-19",
+      "options": [
+        {
+          "id": "approve",
+          "label": "批准",
+          "primary": true
+        },
+        {
+          "id": "reject",
+          "label": "拒绝"
+        }
+      ],
+      "text": "要把修复推送到 PR #148 吗？",
+      "answerable": true
+    },
+    "hidden": false,
+    "origin": {
+      "node": "mac-mini",
+      "agent": "Claude",
+      "nodeLabel": "Mac mini"
+    },
+    "ack": false,
+    "startedAt": 1765339012000,
+    "tracked": false,
+    "source": "delegate",
+    "title": "推送 PR #148",
+    "threadId": "aea713fe-0001",
+    "result": null,
+    "progress": null,
+    "id": "dg_7c2e0001",
+    "state": "needs",
+    "updatedAt": 1765339440100
+  },
+  "payload": {
+    "expanded": {
+      "template": "assistant",
+      "primaryAction": "approve",
+      "assistant": {
+        "phase": "message",
+        "suggestions": [
+          "approve",
+          "reject"
+        ],
+        "heightDp": 220,
+        "token": "fusion:dg_7c2e0001"
+      },
+      "tapAction": "open",
+      "title": "Mac mini · Claude · 等你",
+      "body": "要把修复推送到 PR #148 吗？",
+      "actions": [
+        "approve",
+        "reject",
+        "open"
+      ]
+    },
+    "timeoutS": 3600,
+    "version": 2
+  },
+  "kind": "needs",
+  "copy": {
+    "needs": "等你",
+    "taku": "Taku",
+    "view": "查看",
+    "viewFull": "查看完整回复",
+    "failed": "没做完",
+    "done": "完成"
+  }
+}

@@ -1,0 +1,55 @@
+{
+  "task": {
+    "needs": null,
+    "hidden": false,
+    "origin": {
+      "node": "phone",
+      "agent": "Taku",
+      "nodeLabel": ""
+    },
+    "ack": false,
+    "startedAt": 1765339012000,
+    "tracked": false,
+    "source": "task",
+    "title": "发周报",
+    "threadId": "th-week",
+    "result": {"text": "Background execution failed. Check the results before retrying."},
+    "progress": null,
+    "id": "1765339012002",
+    "state": "failed",
+    "updatedAt": 1765339440100
+  },
+  "payload": {
+    "tap": "expand",
+    "expanded": {
+      "template": "assistant",
+      "primaryAction": "open",
+      "assistant": {
+        "phase": "message",
+        "suggestions": [],
+        "heightDp": 300,
+        "token": "fusion:1765339012002"
+      },
+      "tapAction": "open",
+      "title": "Taku · 没做完",
+      "body": "Background execution failed. Check the results before retrying.",
+      "actions": ["open"]
+    },
+    "compact": {"a": {
+      "pic": "taku",
+      "type": "icon",
+      "tint": true
+    }},
+    "timeoutS": 600,
+    "version": 2
+  },
+  "kind": "capsule",
+  "copy": {
+    "needs": "等你",
+    "taku": "Taku",
+    "view": "查看",
+    "viewFull": "查看完整回复",
+    "failed": "没做完",
+    "done": "完成"
+  }
+}

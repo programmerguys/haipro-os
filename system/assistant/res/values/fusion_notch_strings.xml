@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Fusion FM-1: one notification per task (contract §3.2). -->
+<resources>
+  <string name="fusion_notch_task_channel">Taku tasks</string>
+  <string name="fusion_notch_task_running">Running</string>
+  <string name="fusion_notch_task_needs">Needs you</string>
+  <string name="fusion_notch_task_done">Done</string>
+  <string name="fusion_notch_task_failed">Didn\'t finish</string>
+  <string name="fusion_notch_task_view">View</string>
+</resources>
