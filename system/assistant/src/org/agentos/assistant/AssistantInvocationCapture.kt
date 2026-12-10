@@ -181,7 +181,7 @@ internal object AssistantInvocationCapture {
             // Home's view of the page wins; the app latched at begin stays when Home knows none (or names Taku).
             val foreground = Policy.pick(input.getString("foreground"), current.foreground)
             val clientSkip = input.optString("skip").ifEmpty { null }
-            val refused = Policy.skipReason(foreground, allowed, clientSkip, hasImage = true)
+            val refused = Policy.handOffSkip(current.foreground, foreground, allowed, clientSkip)
             val fromGateway = refused == null && descriptor == null && current.fallback != null
             val image = when {
                 refused != null -> null

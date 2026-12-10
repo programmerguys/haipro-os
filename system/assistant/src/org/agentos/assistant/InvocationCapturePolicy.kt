@@ -76,6 +76,15 @@ internal object InvocationCapturePolicy {
         else -> null
     }
 
+    /**
+     * Why the capture handed over at `receive` keeps no image ([skipReason] for Home's [foreground]). A sensitive
+     * app [latched] at `begin` still refuses it when Home names another app: the screenshot shows the whole
+     * display, so in split screen (or after a focus change while the overlay opened) the sensitive app is on it.
+     */
+    @JvmStatic
+    fun handOffSkip(latched: String?, foreground: String?, screenshotsAllowed: Boolean, clientSkip: String?): String? =
+        if (sensitive(latched)) SKIP_SENSITIVE else skipReason(foreground, screenshotsAllowed, clientSkip, hasImage = true)
+
     /** Reasons that hold for the invocation whether or not a screenshot was asked for (they are the user's policy). */
     @JvmStatic
     fun policySkip(reason: String?): Boolean = reason == SKIP_SENSITIVE || reason == SKIP_SECURE || reason == SKIP_DISABLED

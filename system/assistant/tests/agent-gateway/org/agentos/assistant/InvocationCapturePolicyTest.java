@@ -33,6 +33,10 @@ public final class InvocationCapturePolicyTest {
         check("screenshot_disabled".equals(P.skipReason(XHS, false, null, true)), "assist_screenshot_enabled=0 keeps none (the Pixel 9 case)");
         check("unavailable".equals(P.skipReason(XHS, true, "unavailable", true)), "Home's veto (a fallback the overlay overtook) wins over an image");
         check("unavailable".equals(P.skipReason(XHS, true, null, false)), "nothing delivered");
+        check("sensitive_app".equals(P.handOffSkip(BANK, XHS, true, null)), "a sensitive app latched at begin refuses the hand-off even when Home names another app (split screen)");
+        check("sensitive_app".equals(P.handOffSkip(XHS, BANK, true, null)), "a sensitive app Home names at receive refuses it");
+        check(P.handOffSkip(XHS, XHS, true, null) == null && P.handOffSkip(null, XHS, true, null) == null, "an ordinary app keeps the hand-off");
+        check("screenshot_disabled".equals(P.handOffSkip(XHS, XHS, false, null)) && "flag_secure".equals(P.handOffSkip(XHS, XHS, true, "flag_secure")), "the live setting and Home's protected window still refuse");
         check(P.policySkip("sensitive_app") && P.policySkip("flag_secure") && P.policySkip("screenshot_disabled"), "policy reasons");
         check(!P.policySkip("unavailable") && !P.policySkip("user_detached") && !P.policySkip(null), "not policy reasons");
 
