@@ -12,8 +12,9 @@ internal class PanelNativeServices(private val context: Context) {
     companion object {
         /**
          * The broker's state for a conversation whose tasks run one after another on its lane (agy, the T3
-         * Engine): such a runtime cannot take input into a running turn, and needs none, since the next
-         * task simply waits for it. A steer there is queued as the conversation's next turn.
+         * Engine): such a runtime cannot take input into a running turn, so a steer is published as the
+         * conversation's next task. Whether the running turn then yields to it at a safe boundary (agy) or
+         * runs to its end first (T3) is `state.steer` ([SteerRoute]).
          */
         @JvmStatic fun queuesFollowUps(state: JSONObject): Boolean = state.optString("followUps") == "queue"
     }

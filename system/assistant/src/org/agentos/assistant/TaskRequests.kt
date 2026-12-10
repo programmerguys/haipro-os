@@ -153,6 +153,13 @@ internal object TaskRequests {
         if (options.has("composerRequestId")) {
             request.put("composerRequestId", PanelProtocol.uuid(options, "composerRequestId"))
         }
+        // A live steer's continuation (ComposerDelivery): the running turn it redirects. Only these are folded
+        // into, or yielded to by, that turn; background events, Bot triggers and sessions/send never carry it.
+        if (options.has("steerOf")) {
+            val turn = options.opt("steerOf") as? String ?: throw IOException("INVALID_ARGUMENT")
+            if (!turn.matches(Regex("[A-Za-z0-9._:-]{1,160}"))) throw IOException("INVALID_ARGUMENT")
+            request.put("steerOf", turn)
+        }
         if (options.has("diningBookingKey")) {
             val key = options.opt("diningBookingKey") as? String ?: throw IOException("BOOKING_RECEIPT_TARGET_CHANGED")
             if (!key.matches(Regex("booking:[a-f0-9]{40}"))) throw IOException("BOOKING_RECEIPT_TARGET_CHANGED")

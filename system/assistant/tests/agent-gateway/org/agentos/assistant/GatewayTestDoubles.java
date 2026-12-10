@@ -8,11 +8,14 @@ import java.nio.file.StandardCopyOption;
 final class TaskRequests {
     static volatile java.util.function.BiConsumer<File,String> beforeWrite;
     static org.json.JSONObject publishedOptions;
+    /** The `foreground` the last published task.json was written with. */
+    static String publishedForeground;
     static org.json.JSONObject control(String method, org.json.JSONObject params) { throw new AssertionError(method); }
     static String submit(String prompt, String foreground, android.graphics.Bitmap image, String thread,
                          org.json.JSONObject options, BeforePublish before) throws Exception {
         before.persist("123");
         publishedOptions = options;
+        publishedForeground = foreground;
         return "123";
     }
     interface BeforePublish { void persist(String taskId) throws Exception; }

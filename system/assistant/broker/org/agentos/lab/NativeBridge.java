@@ -107,10 +107,17 @@ final class NativeBridge {
     String method=input.optString("method");JSONObject params=input.optJSONObject("params");
     String thread=params==null?"":params.optString("threadId");
     if(!thread.isEmpty()){
-     // Neither agy nor the T3 Engine takes input into a running turn. Refusing a steer here proves nothing
-     // was sent, so the Assistant queues the message as the conversation's next turn (its lane runs it right
-     // after this one) instead of reporting an unknown delivery.
+     // Neither agy (ACP v1: one session/prompt at a time, session/cancel the only mid-turn control) nor the T3
+     // Engine (its CLI's send queues, stop stops) takes input into a running turn. Refusing a steer here
+     // proves nothing was sent, so the Assistant publishes the message as the conversation's next task.
      if(method.equals("turn/steer")&&queuesFollowUps(thread))throw new SteerNotSubmitted();
+     // The live half of an agy steer: that next task is a durable continuation, and the running turn yields
+     // to it at its next safe tool boundary (AgyAcpChat.yieldTo). The T3 Engine exposes no tool boundary
+     // (its CLI reports only run status), so nothing there is ever stopped for a steer: it stays queued.
+     if(method.equals("turn/yield")){
+      if(agySessions.agy(thread)&&!T3EngineManager.routedToT3(thread)&&T3EngineManager.chatActiveTurn(thread).isEmpty())return AgyAcpChat.yieldTo(params);
+      throw new IOException("STEER_QUEUE_ONLY");
+     }
      // T3-owned conversations (the phone's own T3 Engine) answer first; none exist unless the engine switch was set to t3.
      JSONObject t3=T3EngineManager.chatRpc(method,params);
      if(t3!=null)return t3;
@@ -132,6 +139,9 @@ final class NativeBridge {
     // so a steer (queued, above) and a stop (TaskRequests.interrupt) name the turn that really runs.
     String t3Turn=T3EngineManager.chatActiveTurn(thread);
     if(!t3Turn.isEmpty())r.put("activeTurnId",t3Turn);
+    // How a user's steer reaches the running turn: "boundary" (agy yields at its next safe tool boundary and
+    // runs the steer next in the same session) or "queue" (T3: after the turn ends; nothing is interrupted).
+    r.put("steer",agySessions.agy(thread)&&!T3EngineManager.routedToT3(thread)&&t3Turn.isEmpty()?"boundary":"queue");
     return r;
    }
    case "respond":case "reject":{

@@ -145,8 +145,39 @@ final class AgyAcpChat {
     /** Turns re-attached at this broker's start, by task id ("" ids are workspace turns, not listed). */
     private static final Map<String, AgyAcpRuntime.Adopted> ADOPTED = new ConcurrentHashMap<>();
 
-    /** True for a task whose turn this broker re-attached: it is still running, never "interrupted". */
-    static boolean adoptedTask(String taskId) { return taskId != null && ADOPTED.containsKey(taskId); }
+    /**
+     * True for a task whose turn this broker re-attached, or a live steer folded into such a turn (its
+     * {@code carrierTaskId}): it is still running, never "interrupted". The adopted carrier settles it.
+     */
+    static boolean adoptedTask(String taskId) {
+        if (taskId == null || !taskId.matches("[0-9]{1,18}")) return false;
+        if (ADOPTED.containsKey(taskId)) return true;
+        String carrier = carrierOf(new File(TaskBroker.TASKS, taskId));
+        return !carrier.isEmpty() && ADOPTED.containsKey(carrier);
+    }
+
+    /** The task whose turn carried the folded live steer in [directory] ({@code runtime-info.carrierTaskId}), or "". */
+    static String carrierOf(File directory) {
+        try {
+            String carrier = new JSONObject(TaskBroker.read(new File(directory, "runtime-info.json"))).optString("carrierTaskId", "");
+            return carrier.matches("[0-9]{1,18}") ? carrier : "";
+        } catch (Exception none) { return ""; }
+    }
+
+    /** The unfinished folded steers [carrier]'s turn carries, oldest first. */
+    static List<File> carriedBy(File tasks, String carrier) {
+        List<File> out = new ArrayList<>();
+        String[] names = tasks.list();
+        if (names == null || carrier == null || carrier.isEmpty()) return out;
+        List<Long> ids = new ArrayList<>();
+        for (String name : names) if (name.matches("[0-9]{1,18}")) ids.add(Long.parseLong(name));
+        java.util.Collections.sort(ids);
+        for (long id : ids) {
+            File dir = new File(tasks, Long.toString(id));
+            if (new File(dir, "ready").exists() && !new File(dir, "done").exists() && carrier.equals(carrierOf(dir))) out.add(dir);
+        }
+        return out;
+    }
 
     /**
      * Broker start, before {@link TaskBroker#recoverInterrupted}: re-attaches the agy child a previous
@@ -252,6 +283,113 @@ final class AgyAcpChat {
         synchronized (AgyAcpChat.class) { r = runtime; }
         if (r != null) r.cancel(thread, turn);
     }
+
+    /**
+     * {@code turn/yield}: the user's live steer for [thread]'s running turn {@code expectedTurnId}. The steer
+     * itself is already the durable continuation task {@code taskId} (published by the Assistant with
+     * {@code steerOf} = that turn); this only asks the running turn to make room for it at its next safe
+     * boundary ({@link AgyAcpRuntime#yieldAtBoundary}: no non-read-only tool in flight, never killed). Refused
+     * unless that continuation is really queued for this very turn, so a turn is never stopped for a message
+     * that is not there. {@code TURN_CHANGED} when the turn already ended: the continuation then simply runs
+     * next as a normal new turn.
+     */
+    static JSONObject yieldTo(JSONObject params) throws Exception {
+        String thread = params.getString("threadId"), turn = params.optString("expectedTurnId"), task = params.optString("taskId");
+        if (turn.isEmpty() || !task.matches("[0-9]{1,20}")) throw new IOException("INVALID_ARGUMENT");
+        if (!continuationQueued(TaskBroker.TASKS, task, thread, turn)) throw new IOException("STEER_CONTINUATION_MISSING");
+        // Yielding would hand the lane to whatever is queued first: never let a background task (a proactive
+        // event, a Bot trigger, a sessions/send) take the user's turn. The steer then just waits its turn.
+        if (queuedAhead(TaskBroker.TASKS, task, thread, turn)) throw new IOException("STEER_BEHIND_QUEUE");
+        AgyAcpRuntime r;
+        synchronized (AgyAcpChat.class) { r = runtime; }
+        if (r == null || !r.yieldAtBoundary(thread, turn)) throw new IOException("TURN_CHANGED");
+        JSONObject boundary = r.boundary(thread);
+        return new JSONObject().put("steerMode", "boundary").put("turnId", turn).put("taskId", task)
+                .put("waitingFor", boundary == null ? new JSONArray() : boundary.optJSONArray("waitingFor"));
+    }
+
+    /** True when task [task] is a queued (ready, not done, not cancelled) continuation of [thread]'s turn [turn]. */
+    static boolean continuationQueued(File tasks, String task, String thread, String turn) {
+        File dir = new File(tasks, task);
+        if (!new File(dir, "ready").exists() || new File(dir, "done").exists() || new File(dir, "cancel").exists()) return false;
+        try {
+            JSONObject request = new JSONObject(TaskBroker.read(new File(dir, "request.json")));
+            return task.equals(request.optString("id")) && thread.equals(request.optString("conversationId")) && turn.equals(request.optString("steerOf"));
+        } catch (Exception unreadable) {
+            return false;
+        }
+    }
+
+    /**
+     * True when another queued task of [thread] (not running, not a continuation of the same [turn]) would run
+     * before continuation [task]: yielding then would start that task, not the user's steer.
+     */
+    static boolean queuedAhead(File tasks, String task, String thread, String turn) {
+        if (!task.matches("[0-9]{1,18}")) return true;
+        long mine = Long.parseLong(task);
+        String[] names = tasks.list();
+        if (names == null) return false;
+        for (String name : names) {
+            if (!name.matches("[0-9]{1,18}") || Long.parseLong(name) >= mine) continue;
+            File dir = new File(tasks, name);
+            if (!new File(dir, "ready").exists() || new File(dir, "done").exists() || new File(dir, "cancel").exists()) continue;
+            try {
+                JSONObject request = new JSONObject(TaskBroker.read(new File(dir, "request.json")));
+                if (!thread.equals(request.optString("conversationId")) || turn.equals(request.optString("steerOf"))) continue;
+                File state = new File(dir, "state.json");
+                if (state.isFile() && "running".equals(new JSONObject(TaskBroker.read(state)).optString("state"))) continue;
+                return true;
+            } catch (Exception unreadable) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The live-steer continuations queued right behind task [current] of [thread] that redirect the same turn
+     * [steerOf] (the user sent several while it was still yielding), oldest first. Strict FIFO: the first
+     * queued task of [thread] that is anything else (a background event, a Bot trigger, a {@code sessions/send},
+     * a plain follow-up, a cancelled one) ends the run, so nothing is ever taken out of order and background
+     * work is never folded into the user's turn.
+     */
+    static List<File> steerFollowers(File tasks, String current, String thread, String steerOf) {
+        List<File> out = new ArrayList<>();
+        if (steerOf == null || steerOf.isEmpty() || !current.matches("[0-9]{1,18}")) return out;
+        String[] names = tasks.list();
+        if (names == null) return out;
+        long from = Long.parseLong(current);
+        List<Long> later = new ArrayList<>();
+        for (String name : names) if (name.matches("[0-9]{1,18}") && Long.parseLong(name) > from) later.add(Long.parseLong(name));
+        java.util.Collections.sort(later);
+        for (long id : later) {
+            File dir = new File(tasks, Long.toString(id));
+            if (!dir.isDirectory() || !new File(dir, "ready").exists() || new File(dir, "done").exists()) continue;
+            JSONObject request;
+            try { request = new JSONObject(TaskBroker.read(new File(dir, "request.json"))); }
+            catch (Exception unreadable) { break; }
+            if (!thread.equals(request.optString("conversationId"))) continue;
+            if (!steerOf.equals(request.optString("steerOf")) || new File(dir, "cancel").exists()) break;
+            out.add(dir);
+        }
+        return out;
+    }
+
+    /** One folded continuation's own message: text, quote, plugins, screenshot and attachments (no skills again). */
+    static JSONArray followerInput(File directory, JSONObject request) throws Exception { return followerInput(directory, request, ComposerInput.ATTACHMENTS); }
+
+    static JSONArray followerInput(File directory, JSONObject request, File attachments) throws Exception {
+        JSONArray content = ComposerInput.text(request.getString("prompt"));
+        ComposerInput.appendQuote(content, request.optJSONObject("quote"));
+        ComposerInput.appendPlugins(content, request.optJSONArray("plugins"));
+        String screenshot = screenshot(directory, request);
+        if (screenshot != null) content.put(new JSONObject().put("type", "localImage").put("path", screenshot));
+        ComposerInput.appendAttachments(content, request.optJSONArray("attachments"), attachments);
+        return content;
+    }
+
+    /** The label the model sees before each folded continuation (the chat shows the user's own message). */
+    static final String FOLLOWER_LABEL = "[Another message from the user, sent while you were working. Treat it as part of the same request.]";
 
     /**
      * A turn the broker starts itself (a workspace interaction: resume after a hand-over, or a message
@@ -502,6 +640,9 @@ final class AgyAcpChat {
         String thread = request.getString("conversationId");
         AgyAcpRuntime.Adopted adopted = ADOPTED.get(request.optString("id"));
         if (adopted != null) { finishAdopted(directory, request, adopted, pumpBroker); return; }
+        // A live steer an earlier turn already carried (folded in) whose end was never saved: never sent again as
+        // a turn of its own, which would apply the message twice. Its carrier's reply is in the conversation.
+        if (!carrierOf(directory).isEmpty()) { end(directory, request, "failed", RESTARTED_TASK); return; }
         if (new File(directory, "cancel").exists()) { end(directory, request, "cancelled", "Cancelled before execution."); return; }
         if (!AgyGemini.installed()) { end(directory, request, "failed", "The Antigravity CLI (agy) is not installed on this phone."); return; }
         if (SessionRemovalRuntime.pending(thread) || !NativeBridge.agySessions.removal(thread).isEmpty()) {
@@ -518,6 +659,25 @@ final class AgyAcpChat {
         JSONArray input;
         try { input = input(directory, request, thread); }
         catch (IOException invalid) { end(directory, request, "failed", "An attachment could not be read. Remove it and send again."); return; }
+        // Live steers sent while the turn this one continues was still yielding ride in this same turn, in order.
+        List<File> followers = steerFollowers(TaskBroker.TASKS, request.getString("id"), thread, request.optString("steerOf"));
+        JSONArray carrier = input;
+        List<JSONArray> extraUsers = new ArrayList<>();
+        List<JSONObject> followerRequests = new ArrayList<>();
+        if (!followers.isEmpty()) {
+            input = new JSONArray(carrier.toString());
+            for (File dir : followers) {
+                JSONObject follower;
+                JSONArray content;
+                try { follower = new JSONObject(TaskBroker.read(new File(dir, "request.json"))); content = followerInput(dir, follower); }
+                catch (Exception invalid) { break; }
+                followerRequests.add(follower);
+                extraUsers.add(content);
+                input.put(new JSONObject().put("type", "text").put("text", FOLLOWER_LABEL));
+                for (int i = 0; i < content.length(); i++) input.put(content.get(i));
+            }
+            followers = followers.subList(0, followerRequests.size());
+        }
         // One bound for every image of the turn (screenshot and attachments), checked before anything starts.
         try { AgyAcpPrompt.checkImageBudget(input); }
         catch (IOException tooLarge) { end(directory, request, "failed", failureMessage(AgyAcpRuntime.IMAGES_TOO_LARGE)); return; }
@@ -538,9 +698,19 @@ final class AgyAcpChat {
         HarnessContext.auditIncomplete = false;
         try { HarnessContext.turnStarted(thread, turnId, request.getString("id")); }
         catch (Exception auditUnavailable) { HarnessContext.auditIncomplete = true; }
-        AgyAcpRuntime.TurnRequest turn = new AgyAcpRuntime.TurnRequest(thread, turnId, AgyAcpPrompt.blocks(input, false, AgyAcpPrompt.DISK), input,
+        AgyAcpRuntime.TurnRequest turn = new AgyAcpRuntime.TurnRequest(thread, turnId, AgyAcpPrompt.blocks(input, false, AgyAcpPrompt.DISK), carrier,
                 model, effort, permission, composer(thread, request, input));
         turn.taskId = request.getString("id");
+        turn.extraUserContents.addAll(extraUsers);
+        // Each folded continuation's task follows this turn: running now, and ended with it below.
+        for (int i = 0; i < followers.size(); i++) {
+            File dir = followers.get(i);
+            JSONObject follower = followerRequests.get(i);
+            TaskBroker.write(new File(dir, "runtime-info.json"), new JSONObject().put("taskId", follower.getString("id"))
+                    .put("threadId", thread).put("conversationId", thread).put("turnId", turnId).put("runtime", AgyAcpRuntime.RUNTIME)
+                    .put("model", model).put("turnStarted", true).put("carrierTaskId", request.getString("id")).toString());
+            TaskBroker.state(dir, follower, "running", "Taku is working. You can continue using your phone.");
+        }
         AtomicReference<Object> ended = new AtomicReference<>();
         Thread worker = new Thread(() -> {
             try { ended.set(agy.prompt(turn)); } catch (Exception failure) { ended.set(failure); }
@@ -566,6 +736,10 @@ final class AgyAcpChat {
         AgyAcpRuntime.Outcome outcome = result instanceof AgyAcpRuntime.Outcome ? (AgyAcpRuntime.Outcome) result
                 : new AgyAcpRuntime.Outcome("failed", "AGY_AGENT_EXITED", "", "");
         settle(directory, request, thread, turnId, outcome);
+        for (int i = 0; i < followers.size(); i++) {
+            try { settle(followers.get(i), followerRequests.get(i), thread, turnId, outcome); }
+            catch (Exception lost) { System.err.println("agy folded steer task not settled: " + lost.getClass().getSimpleName()); }
+        }
         // The task's end is saved: the turn's durable record goes (until here a restart re-attaches it).
         agy.settled(turnId);
     }
@@ -592,8 +766,17 @@ final class AgyAcpChat {
             try { adopted.outcome.get(100, TimeUnit.MILLISECONDS); } catch (TimeoutException waiting) { }
         }
         AgyAcpRuntime.Outcome outcome = adopted.outcome.get();
-        if ("failed".equals(outcome.status) && "AGY_AGENT_EXITED".equals(outcome.error)) end(directory, request, "failed", RESTARTED_TASK);
+        boolean lost = "failed".equals(outcome.status) && "AGY_AGENT_EXITED".equals(outcome.error);
+        if (lost) end(directory, request, "failed", RESTARTED_TASK);
         else settle(directory, request, adopted.thread, adopted.turnId, outcome);
+        // The live steers folded into the adopted turn end with it, as they would have without the restart.
+        for (File follower : carriedBy(TaskBroker.TASKS, adopted.taskId)) {
+            try {
+                JSONObject followerRequest = new JSONObject(TaskBroker.read(new File(follower, "request.json")));
+                if (lost) end(follower, followerRequest, "failed", RESTARTED_TASK);
+                else settle(follower, followerRequest, adopted.thread, adopted.turnId, outcome);
+            } catch (Exception unsettled) { System.err.println("agy adopted folded steer not settled: " + unsettled.getClass().getSimpleName()); }
+        }
         ADOPTED.remove(adopted.taskId);
         agy.settled(adopted.turnId);
     }
@@ -604,7 +787,9 @@ final class AgyAcpChat {
         switch (outcome.status) {
             case "completed":
                 status = "completed";
-                message = "This turn has ended. See the reply for the actual results.";
+                message = AgyAcpRuntime.STEERED.equals(outcome.stopReason)
+                        ? "Redirected by your newer message, which Taku is handling next."
+                        : "This turn has ended. See the reply for the actual results.";
                 String readable = AgentViews.readableTurn(thread, turnId);
                 TaskBroker.write(new File(directory, "result.txt"), readable == null || readable.isEmpty() ? outcome.reply : readable);
                 break;

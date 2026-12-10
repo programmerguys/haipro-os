@@ -63,6 +63,7 @@ public final class NativeBridgeAgyRoutingTest {
         check(state.getBoolean("ready") && state.getString("activeTurnId").equals("turn-1") && state.getString("runtime").equals("agy_acp"), "agy state is ready without Codex");
         check(!NativeBridge.state(codex).has("activeTurnId"), "agy turn does not mark the Codex conversation active");
         check("queue".equals(state.optString("followUps")), "agy state says a follow-up is queued as the next turn");
+        check("boundary".equals(state.optString("steer")), "agy state says a steer yields the turn at a safe boundary: " + state);
 
         // Steer while agy runs a turn: refused at once as provably not sent (never an unknown delivery), so
         // the Assistant queues the message as the conversation's next turn. agy itself is never asked.
@@ -70,6 +71,10 @@ public final class NativeBridgeAgyRoutingTest {
         try { NativeBridge.routeAgy("rpc", rpc("turn/steer", agy)); throw new AssertionError("agy steer reached a runtime"); }
         catch (NativeBridge.SteerNotSubmitted expected) { check(AgyAcpChat.calls.isEmpty(), "agy steer is refused before the agy lane"); }
         check(NativeBridge.routeAgy("rpc", rpc("turn/steer", codex)) == null, "Codex steers natively");
+        // The live half of an agy steer reaches the agy lane (which checks the continuation and the turn).
+        JSONObject yielded = NativeBridge.routeAgy("rpc", new JSONObject().put("op", "rpc").put("method", "turn/yield")
+                .put("params", new JSONObject().put("threadId", agy).put("expectedTurnId", "turn-1").put("taskId", "123")));
+        check(yielded != null && "boundary".equals(yielded.getString("steerMode")) && AgyAcpChat.calls.contains("yield " + agy + " turn-1 123"), "turn/yield reaches the agy lane");
 
         // A T3 turn (it streams into the projection, not through this bridge): state names it and steer queues.
         String t3 = "4b8e6f9a-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
@@ -86,6 +91,13 @@ public final class NativeBridgeAgyRoutingTest {
                     && "queue".equals(t3State.optString("followUps")) && t3State.getString("runtime").equals(T3EngineBackend.RUNTIME), "T3 turn reported as the active turn: " + t3State);
             try { NativeBridge.routeAgy("rpc", rpc("turn/steer", t3)); throw new AssertionError("T3 steer not refused"); }
             catch (NativeBridge.SteerNotSubmitted expected) { check(true, "T3 steer queues"); }
+            check("queue".equals(t3State.optString("steer")), "T3 reports queue-only steering (no observable tool boundary)");
+            // Nothing on T3 is ever stopped for a steer: turn/yield is refused before reaching T3 (whose rpc would throw).
+            try {
+                NativeBridge.routeAgy("rpc", new JSONObject().put("op", "rpc").put("method", "turn/yield")
+                        .put("params", new JSONObject().put("threadId", t3).put("expectedTurnId", "t3-turn-1").put("taskId", "124")));
+                throw new AssertionError("T3 yield not refused");
+            } catch (java.io.IOException refused) { check("STEER_QUEUE_ONLY".equals(refused.getMessage()), "T3 yield refused as STEER_QUEUE_ONLY: " + refused.getMessage()); }
             check(NativeBridge.routeAgy("state", new JSONObject().put("op", "state").put("threadId", codex)) == null, "an idle Codex conversation is not T3's");
         } finally { T3EngineManager.chat = previousChat; }
 

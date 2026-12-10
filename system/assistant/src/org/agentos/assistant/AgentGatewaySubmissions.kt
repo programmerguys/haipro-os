@@ -122,6 +122,25 @@ internal class AgentGatewaySubmissions @JvmOverloads constructor(
         } finally { release(threadId, gate) }
     }
 
+    /**
+     * Records how an accepted steer reached its turn (`steerMode`, `steerFallbackReason`, ...) in its receipt's
+     * result, so a replay reports the same. Only an `accepted` receipt of [threadId] changes; delivery state never does.
+     */
+    @Throws(Exception::class)
+    fun annotateSteer(requestId: String, threadId: String, extra: JSONObject) {
+        val gate = sequence(threadId)
+        try {
+            val receipt = File(root, "steer-$requestId.json")
+            if (!receipt.isFile) return
+            val state = read(receipt)
+            if (state.optString("threadId") != threadId || state.optString("state") != "accepted") return
+            val result = state.optJSONObject("result") ?: JSONObject()
+            for (key in extra.keys()) result.put(key, extra.get(key))
+            state.put("result", result)
+            saveSteer(receipt, state)
+        } finally { release(threadId, gate) }
+    }
+
     @Throws(Exception::class)
     private fun fallback(receipt: File, state: JSONObject, fallback: Fallback, replayed: Boolean): JSONObject {
         if (!preflight(receipt, state, Preflight { fallback.check() }, true)) return publicReceipt(state).put("replayed", replayed)
@@ -260,7 +279,8 @@ internal class AgentGatewaySubmissions @JvmOverloads constructor(
         if (!published) {
             receipt.put("state", "deliveryUnknown").remove("result")
         } else if (fallback) {
-            receipt.put("state", "accepted").put("result", JSONObject().put("queuedAfterTurn", true))
+            // The steer mode recorded with it (annotateSteer) stays; delivery is what this lookup confirms.
+            receipt.put("state", "accepted").put("result", (receipt.optJSONObject("result") ?: JSONObject()).put("queuedAfterTurn", true))
         } else {
             receipt.put("state", "queued")
         }

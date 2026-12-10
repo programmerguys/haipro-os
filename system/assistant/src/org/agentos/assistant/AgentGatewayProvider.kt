@@ -309,7 +309,7 @@ class AgentGatewayProvider : ContentProvider() {
                     throw IOException("TURN_CHANGED")
             }, {
                 NativeClient.rpcSync("turn/steer", JSONObject().put("threadId", thread)
-                    .put("expectedTurnId", input.getString("expectedTurnId")).put("input", textInput(input.getString("text"))))
+                    .put("expectedTurnId", input.getString("expectedTurnId")).put("input", textInput(input.getString("text")))).put("steerMode", "live")
             }, object : AgentGatewaySubmissions.Fallback {
                 @Throws(Exception::class)
                 override fun check() { matters.services.checkFollowUp(thread) }

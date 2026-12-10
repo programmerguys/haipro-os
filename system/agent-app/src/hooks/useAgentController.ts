@@ -15,7 +15,7 @@ import {readCurrent, restoreConversation} from './readLifecycle';
 import {createRecoveryTracker, failurePlacement, recoveryPlan, RECOVERY_ATTEMPTS, RECOVERY_RETRY_MS, UNCONFIRMED_DELIVERY} from './gatewayRecovery';
 import {sessionReadOptions} from './sessionRead';
 import {emptySessionStream, reduceSessionBatch, retainSessionBlocks, streamCursor, streamSessionRoot, sessionRootForDisplay, reconcileStreamHistory} from '../model/sessionStream';
-import {acceptOptimisticReceipt, beginOptimisticSubmission, reconcileOptimisticSubmission, recoverQueuedSubmission, waitingInQueue, FIRST_RESPONSE_TIMEOUT_MS, type OptimisticSubmission} from '../model/optimisticChat';
+import {acceptOptimisticReceipt, beginOptimisticSubmission, reconcileOptimisticSubmission, recoverQueuedSubmission, carriedByRunningTurn, FIRST_RESPONSE_TIMEOUT_MS, type OptimisticSubmission} from '../model/optimisticChat';
 import {isMainConversation, resolveSingleChatStartup, shouldClaimPrimaryThread} from '../model/singleChat';
 import {NO_PRIMARY_THREAD, PRIMARY_THREAD} from './primaryThread';
 import {stateHandles} from '../state/stateHandles';
@@ -912,9 +912,10 @@ export function useAgentController({surface = 'conversation'}: AgentControllerOp
     if (!existingPending && !current?.activeTurnId && optimisticRef.current.some(request => request.threadId === id
       && (request.state === 'sending' || request.state === 'accepted' || request.state === 'timedOut')))
       throw new AgentGatewayError('Task is queued', 'QUEUED');
-    // A message accepted into the conversation's queue (waiting for the running turn) does not hold the next one back.
+    // A message the running turn will carry (a live steer it took, or one queued as its next task) does not hold
+    // the next one back: steers can follow each other while a turn runs, in order (the gateway serializes them).
     if (!existingPending && optimisticRef.current.some(request => request.threadId === id && !request.userBlockId
-      && !request.nonDeliverable && !['failed', 'stopped'].includes(request.state) && !(waitingInQueue(request) && request.taskId)))
+      && !request.nonDeliverable && !['failed', 'stopped'].includes(request.state) && !carriedByRunningTurn(request)))
       throw new AgentGatewayError('Previous message is awaiting its native record', 'QUEUED');
     if (panelTarget.current && isPanelLaunchConsumed(panelTarget.current.launchId) && !continuedLaunches.current.has(panelTarget.current.launchId))
       assignPanelTarget(null);

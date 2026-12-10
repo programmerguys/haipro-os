@@ -38,6 +38,7 @@ task_sources=(
  system/assistant/tests/agy-acp/org/agentos/lab/AgyMcpServerTest.java \
  system/assistant/tests/agy-acp/org/agentos/lab/AgyMcpRelayTest.java \
  system/assistant/tests/agy-acp/org/agentos/lab/AgyAcpPromptTest.java \
+ system/assistant/tests/agy-acp/org/agentos/lab/AgyAcpSteerTest.java \
  system/assistant/tests/agy-acp/org/agentos/lab/ApkPathTest.java
 "$JDK/bin/javac" --release 17 -cp "$task_json" -d "$task_out/connection" \
  system/assistant/broker/org/agentos/lab/AgyAcpPolicy.java \
@@ -54,6 +55,7 @@ task_sources=(
  "$JDK/bin/java" -cp "$task_out/runtime:$task_json" org.agentos.lab.AgyMcpServerTest
  "$JDK/bin/java" -cp "$task_out/runtime:$task_json" org.agentos.lab.AgyMcpRelayTest
  "$JDK/bin/java" -cp "$task_out/runtime:$task_json" org.agentos.lab.AgyAcpPromptTest
+ "$JDK/bin/java" -cp "$task_out/runtime:$task_json" org.agentos.lab.AgyAcpSteerTest
  "$JDK/bin/java" -cp "$task_out/runtime:$task_json" org.agentos.lab.ApkPathTest
  "$JDK/bin/java" -cp "$task_out/connection:$task_json" org.agentos.lab.ModelConnectionTest
 } | tee "$task_out/result.txt"
