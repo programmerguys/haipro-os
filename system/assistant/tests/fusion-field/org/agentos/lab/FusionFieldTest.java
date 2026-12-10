@@ -443,6 +443,57 @@ public final class FusionFieldTest {
         feed.close();
     }
 
+    /**
+     * Pixel 9 regression: the watch is off while no draft lives, so after idle {@code foregroundPackage} still names
+     * the last app watched. The first propose must read the front app before it publishes, or Home parks the card.
+     */
+    static void firstProposeAfterIdle() throws Exception {
+        System.out.println("== first propose after idle");
+        AtomicLong now = new AtomicLong(System.currentTimeMillis());
+        AtomicReference<String> top = new AtomicReference<>("com.tencent.mm");
+        AtomicInteger reads = new AtomicInteger();
+        FusionFieldActions a = new FusionFieldActions(tempDir(), tempDir(), new FakeHelper(),
+                () -> { reads.incrementAndGet(); return top.get(); }, (conv, prompt) -> "task-x", now::get);
+        List<JSONObject> published = new ArrayList<>();
+        FusionFeed feed = new FusionFeed(bytes -> {
+            synchronized (published) { published.add(new JSONObject(new String(bytes, StandardCharsets.UTF_8))); }
+            return true;
+        });
+        a.start(feed);
+        // Earlier session in WeChat: watched once, then the store went idle (no live or parked draft).
+        a.tickOnceForTest();
+        check(a.control("fusion/field/get", new JSONObject(), null).getJSONObject("field").getString("foreground").equals("com.tencent.mm"),
+                "the last watched app is WeChat");
+        check(!a.draftsForTest().active(), "idle: nothing live, so no ticker refreshes the foreground");
+
+        // The user is now in Lark; the first draft arrives.
+        top.set(LARK);
+        int before = reads.get();
+        JSONObject draft = a.control("fusion/field/propose", new JSONObject().put("text", "收到").put("target", TARGET.json()), null).getJSONObject("draft");
+        check(reads.get() == before + 1, "propose reads the front app synchronously (the ticker only reads after its first 1 s sleep)");
+        JSONObject section = a.control("fusion/field/get", new JSONObject(), null).getJSONObject("field");
+        check(section.getString("foreground").equals(LARK), "the section names the real front app, not the stale WeChat");
+        check(!section.isNull("current") && section.getJSONObject("current").getString("draftId").equals(draft.getString("draftId"))
+                && section.getJSONArray("parked").length() == 0, "the first draft is the current card, not parked");
+
+        // Every snapshot published with the card in it already carries the fresh foreground.
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+        boolean seen = false;
+        while (!seen && System.nanoTime() < deadline) {
+            synchronized (published) {
+                for (JSONObject snap : published) {
+                    JSONObject f = snap.optJSONObject("field");
+                    if (f == null || f.isNull("current")) continue;
+                    check(LARK.equals(f.optString("foreground")), "no snapshot pairs the card with the stale foreground");
+                    seen = true;
+                }
+            }
+            if (!seen) Thread.sleep(20);
+        }
+        check(seen, "the card reached the feed");
+        feed.close();
+    }
+
     public static void main(String[] args) throws Exception {
         text();
         windows();
@@ -450,6 +501,7 @@ public final class FusionFieldTest {
         splice();
         drafts();
         actions();
+        firstProposeAfterIdle();
         System.out.println("fusion field host test: " + checks + " checks passed");
     }
 }
