@@ -387,6 +387,8 @@ final class AgyAcpRuntime {
          * repeating it. A no-op over pipes.
          */
         void intent(String callId, String tool, boolean mutating) {
+            // In memory first, durable or not: a live-steer yield never cancels the turn while this runs.
+            turn.toolIntent(callId, mutating);
             Durable d = durable();
             if (d == null) return;
             try { d.intent(callId, tool, mutating, new JSONObject().put("thread", turn.thread).put("turn", turn.turnId)); }
@@ -395,6 +397,7 @@ final class AgyAcpRuntime {
 
         /** The call's effect is complete (it returned, or was refused before acting). */
         void result(String callId) {
+            turn.toolResult(callId);
             Durable d = durable();
             if (d == null) return;
             try { d.result(callId); } catch (Exception unavailable) { System.err.println("agy tool result not logged: " + unavailable.getClass().getSimpleName()); }
@@ -415,6 +418,35 @@ final class AgyAcpRuntime {
     }
     boolean anyRunning() { return !active.isEmpty(); }
     String activeTurn(String thread) { Turn t = active.get(thread); return t == null ? "" : t.turnId; }
+
+    /**
+     * Live steer for agy, the protocol-honest way. ACP v1 (and {@code agy acp} 1.5.28, whose {@code initialize}
+     * advertises no such capability) has no call that adds input to a running {@code session/prompt}: one prompt
+     * runs per session, and {@code session/cancel} is the only mid-turn control. So a steer is delivered as the
+     * next prompt of the same session, right after [thread]'s running turn [turnId] yields: once no
+     * non-read-only tool call of it is in flight (agy's own edits/commands as reported by
+     * {@code tool_call(_update)}, and every mutating Taku phone-tool call, see {@link Ticket#intent}) and tool
+     * activity has been quiet for {@link #YIELD_QUIET_MS}, {@link #await} sends {@code session/cancel}.
+     * Nothing is ever killed for a yield: the agent's own answer ends the turn ({@code stopReason
+     * "steered"}), and only the turn's normal budget can still end it as before. The caller must already have
+     * queued the continuation durably (the message itself); this only asks the turn to make room for it.
+     * False when [turnId] is not the live turn (it already ended: the continuation simply runs next).
+     */
+    boolean yieldAtBoundary(String thread, String turnId) {
+        Turn t = active.get(thread);
+        if (t == null || turnId == null || !turnId.equals(t.turnId) || !t.live()) return false;
+        t.yieldRequested = true;
+        return true;
+    }
+
+    /** What a yield waits for on [thread]'s live turn (titles of the unsafe in-flight tool calls); null when none runs. */
+    JSONObject boundary(String thread) throws Exception {
+        Turn t = active.get(thread);
+        if (t == null) return null;
+        JSONArray waiting = t.unsafeTools();
+        return new JSONObject().put("turnId", t.turnId).put("yieldRequested", t.yieldRequested).put("waitingFor", waiting)
+                .put("safe", t.safeBoundary(System.nanoTime()));
+    }
 
     /** The last {@code initialize} answer (protocol version, agent info, capabilities, auth methods), or null. */
     synchronized JSONObject initialized() { return connection == null || connection.dead ? null : connection.init; }
@@ -583,6 +615,12 @@ final class AgyAcpRuntime {
         final CompletableFuture<Boolean> admission = new CompletableFuture<>();
         /** The broker task this turn answers ("" for a workspace turn), kept in the turn's durable record. */
         volatile String taskId = "";
+        /**
+         * Further user messages this one turn carries, in order, each its own {@code userMessage} item after
+         * the first: live-steer continuations sent while the turn they redirect was still yielding (see
+         * {@code AgyAcpChat#absorbSteers}). Their content is already part of [prompt].
+         */
+        final List<JSONArray> extraUserContents = new ArrayList<>();
         TurnRequest(String thread, String turnId, JSONArray prompt, JSONArray userContent, String model, String effort, String permissionMode) {
             this(thread, turnId, prompt, userContent, model, effort, permissionMode, null);
         }
@@ -634,6 +672,25 @@ final class AgyAcpRuntime {
         static Stop deadline(long nanos) { return () -> System.nanoTime() > nanos ? STOP_TIMEOUT : null; }
     }
     static final String STOP_CANCELLED = "AGY_CANCELLED", STOP_TIMEOUT = "AGY_TURN_TIMEOUT";
+    /** The stop reason of a turn that yielded to a live steer ({@link #yieldAtBoundary}). */
+    static final String STEERED = "steered";
+    /** Tool activity must be this quiet before a yield cancels: a tool batch still starting is never cut. */
+    static final long YIELD_QUIET_MS = 300;
+
+    /**
+     * True for an in-flight agent tool call a yield must wait for. ACP tool kinds {@code read}, {@code search},
+     * {@code think} and {@code fetch} change nothing; anything else (edit, delete, move, execute, other, or no
+     * kind) may. Taku's own phone tools are judged by their actual intent instead ({@link Ticket#intent}): a
+     * mutating one is tracked exactly while it acts, and one that only arrives after the yield is refused
+     * before it acts (its turn is no longer live).
+     */
+    static boolean unsafeKind(String kind, String tool) {
+        if (tool != null && tool.startsWith("taku_phone.")) return false;
+        switch (kind == null ? "" : kind) {
+            case "read": case "search": case "think": case "fetch": return false;
+            default: return true;
+        }
+    }
 
     /** A setup wait (start, load, configure) ended by the turn's cancel or deadline. */
     static final class Stopped extends IOException { Stopped(String reason) { super(reason); } }
@@ -760,7 +817,22 @@ final class AgyAcpRuntime {
             try { result = answer.get(50, TimeUnit.MILLISECONDS); turn.delivered = true; break; }
             catch (TimeoutException waiting) {
                 long now = System.nanoTime();
-                if (!cancelSent && (turn.cancelRequested || now > deadline)) {
+                if (!cancelSent && !turn.cancelRequested && now <= deadline && turn.yieldRequested && turn.safeBoundary(now)) {
+                    // Live steer: a cooperative stop at a safe boundary. The agent keeps its process and session
+                    // (the steer is that session's next prompt); grace output is dropped like any stop's. No
+                    // escalation: the budget below is the only thing that may still end the process.
+                    turn.yielding = true;
+                    turn.halt();
+                    c.notify("session/cancel", new JSONObject().put("sessionId", session));
+                    cancelSent = true;
+                    stopBy = deadline;
+                } else if (cancelSent && turn.yielding && turn.cancelRequested && stopBy > now + TimeUnit.MILLISECONDS.toNanos(cancelGraceMillis)) {
+                    // The user pressed stop while it yielded: from now on it is an ordinary stop.
+                    stopBy = now + TimeUnit.MILLISECONDS.toNanos(cancelGraceMillis);
+                } else if (cancelSent && turn.yielding && now > deadline && stopBy == deadline) {
+                    timedOut = true;
+                    stopBy = now + TimeUnit.MILLISECONDS.toNanos(cancelGraceMillis);
+                } else if (!cancelSent && (turn.cancelRequested || now > deadline)) {
                     timedOut = !turn.cancelRequested;
                     // From here the turn is over for the chat: grace-period output and questions are dropped.
                     turn.halt();
@@ -775,6 +847,10 @@ final class AgyAcpRuntime {
             }
         }
         String stopReason = result.optString("stopReason"), status = "failed", error = "";
+        // A yield the agent confirmed (or that the model's own end beat): the turn is over and its reply
+        // stands; the user's steer runs next as this session's following prompt.
+        if (turn.yielding && !timedOut && !turn.cancelRequested && ("cancelled".equals(stopReason) || "end_turn".equals(stopReason)))
+            return new Outcome("completed", "", turn.reply(), STEERED);
         switch (stopReason) {
             case "end_turn": status = "completed"; break;
             case "cancelled": status = timedOut ? "failed" : "interrupted"; if (timedOut) error = STOP_TIMEOUT; break;
@@ -1270,6 +1346,16 @@ final class AgyAcpRuntime {
         private String messageItem = "", reasoningItem = "";
         private int items;
         private final Map<String, JSONObject> tools = new LinkedHashMap<>();
+        /** A live steer waits for this turn's next safe boundary ({@link #yieldAtBoundary}). */
+        volatile boolean yieldRequested;
+        /** {@code session/cancel} was sent for a steer yield: the turn ends "steered", never killed for it. */
+        volatile boolean yielding;
+        /** Mutating Taku phone-tool calls between their intent and their result ({@link Ticket#intent}). */
+        private final Set<String> mutatingCalls = ConcurrentHashMap.newKeySet();
+        /** Agent tool calls held at a permission question: not started, so a yield may cancel them. */
+        private final Set<String> awaitingPermission = ConcurrentHashMap.newKeySet();
+        /** Last tool start/finish seen ({@link System#nanoTime}); a yield needs it quiet for {@link #YIELD_QUIET_MS}. */
+        private volatile long lastToolEvent;
         private final Set<CompletableFuture<String>> permissions = Collections.newSetFromMap(new ConcurrentHashMap<>());
 
         /** Stage timings of this turn's first token, logged once it ends. */
@@ -1302,6 +1388,36 @@ final class AgyAcpRuntime {
         Turn(TurnRequest request, long deadline) { this.request = request; this.thread = request.thread; this.turnId = request.turnId; this.deadline = deadline; }
 
         synchronized String reply() { return reply.toString(); }
+
+        void toolIntent(String callId, boolean mutating) {
+            lastToolEvent = System.nanoTime();
+            if (mutating && callId != null) mutatingCalls.add(callId);
+        }
+
+        void toolResult(String callId) {
+            if (callId != null) mutatingCalls.remove(callId);
+            lastToolEvent = System.nanoTime();
+        }
+
+        /** Titles of agent tool calls in flight that may change something (not held at a permission question). */
+        synchronized JSONArray unsafeTools() {
+            JSONArray out = new JSONArray();
+            for (Map.Entry<String, JSONObject> entry : tools.entrySet()) {
+                JSONObject tool = entry.getValue();
+                if (!"inProgress".equals(tool.optString("status")) || awaitingPermission.contains(entry.getKey())) continue;
+                if (!unsafeKind(tool.optString("kind"), tool.optString("tool"))) continue;
+                out.put(tool.optString("tool"));
+            }
+            for (int i = 0; i < mutatingCalls.size(); i++) out.put("taku_phone");
+            return out;
+        }
+
+        /** No side-effecting call is in flight and tool activity has been quiet: cancelling now interrupts no write. */
+        boolean safeBoundary(long now) {
+            if (!mutatingCalls.isEmpty()) return false;
+            if (lastToolEvent != 0 && now - lastToolEvent < TimeUnit.MILLISECONDS.toNanos(YIELD_QUIET_MS)) return false;
+            return unsafeTools().length() == 0;
+        }
 
         /** True while agent output may still be published. */
         private boolean open() { return !finished && !cancelRequested && !halted; }
@@ -1424,7 +1540,10 @@ final class AgyAcpRuntime {
 
         void started() throws Exception {
             JSONObject user = new JSONObject().put("id", turnId + "-user").put("type", "userMessage").put("content", request.userContent);
-            emit("turn/started", new JSONObject().put("turn", new JSONObject().put("id", turnId).put("status", "inProgress").put("items", new JSONArray().put(user))));
+            JSONArray users = new JSONArray().put(user);
+            for (int i = 0; i < request.extraUserContents.size(); i++)
+                users.put(new JSONObject().put("id", turnId + "-user-" + (i + 2)).put("type", "userMessage").put("content", request.extraUserContents.get(i)));
+            emit("turn/started", new JSONObject().put("turn", new JSONObject().put("id", turnId).put("status", "inProgress").put("items", users)));
         }
 
         synchronized void completed(Outcome outcome) {
@@ -1512,6 +1631,7 @@ final class AgyAcpRuntime {
                 case "tool_call": case "tool_call_update": {
                     String call = update.optString("toolCallId");
                     if (call.isEmpty() || call.length() > 128) return;
+                    lastToolEvent = System.nanoTime();
                     closeMessage();
                     closeReasoning();
                     JSONObject tool = tools.get(call);
@@ -1545,6 +1665,14 @@ final class AgyAcpRuntime {
          * question shown just as the turn stops is withdrawn (its answer completed with {@code cancel}).
          */
         JSONObject permission(JSONObject params) throws Exception {
+            JSONObject asked = params.optJSONObject("toolCall");
+            String held = asked == null ? "" : asked.optString("toolCallId");
+            if (!held.isEmpty()) awaitingPermission.add(held);
+            try { return decide(params); }
+            finally { if (!held.isEmpty()) { awaitingPermission.remove(held); lastToolEvent = System.nanoTime(); } }
+        }
+
+        private JSONObject decide(JSONObject params) throws Exception {
             JSONArray offered = params.optJSONArray("options");
             synchronized (this) {
                 if (!open()) return outcome("cancel", offered);

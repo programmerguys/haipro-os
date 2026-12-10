@@ -16,6 +16,8 @@ public final class ComposerDeliveryTest {
         try {
             for (boolean active : new boolean[]{true, false}) testSteer(files, active, false);
             testSteer(files, true, true);
+            for (String route : new String[]{"codex", "agy", "agy-ended", "agy-behind", "t3", "ended", "codex-race"}) testSteerMode(files, route);
+            for (boolean agy : new boolean[]{true, false}) testConsecutiveSteers(files, agy);
         } finally {
             try (var paths = Files.walk(files)) {
                 for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(path);
@@ -47,7 +49,7 @@ public final class ComposerDeliveryTest {
         NativeClient.transport = request -> {
             if ("state".equals(request.getString("op"))) {
                 JSONObject state = new JSONObject().put("ready", true).put("activeTurnId", active ? "turn-a" : "");
-                return queues ? state.put("followUps", "queue") : state;
+                return queues ? state.put("followUps", "queue").put("steer", "queue") : state;
             }
             JSONObject params = request.getJSONObject("params");
             return switch (request.getString("method")) {
@@ -97,6 +99,141 @@ public final class ComposerDeliveryTest {
             check("group/current".equals(TaskRequests.publishedOptions.getString("model")), "published task uses the current assistant route");
             check(TaskRequests.publishedOptions.getJSONArray("attachments").getJSONObject(0).similar(photo), "published task retains the original menu photo and scan");
         }
+    }
+
+    /**
+     * The steer route each runtime really supports, end to end through ComposerDelivery, with a photo attached:
+     * codex → native turn/steer (live); agy → durable continuation task (steerOf) + turn/yield (boundary);
+     * agy whose turn ends as the yield arrives → that task is simply the next turn (newTurn), no loss;
+     * T3 → queued with its reason and never a yield; a turn already over → newTurn; Codex answering
+     * "no active turn to steer" → newTurn. A replay of the same requestId never publishes or yields again.
+     */
+    private static void testSteerMode(Path files, String route) throws Exception {
+        Context context = new Context(files.toFile());
+        SharedPreferences prefs = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE);
+        String thread = UUID.randomUUID().toString();
+        String text = "Use the blue one instead";
+        Path image = Files.createDirectories(files.resolve("composer-attachments")).resolve("blue.jpg");
+        Files.write(image, new byte[]{7});
+        JSONObject photo = new JSONObject().put("name", "blue.jpg").put("path", image.toString()).put("mime", "image/jpeg");
+        String revision = ComposerState.write(prefs, thread, "", text).getString("revision");
+        revision = ComposerState.addAttachment(prefs, thread, revision, photo).getString("revision");
+        JSONObject input = new JSONObject().put("action", "steer").put("threadId", thread).put("expectedTurnId", "turn-a")
+                .put("requestId", UUID.randomUUID().toString()).put("revision", revision).put("attachmentIds", new JSONArray().put("blue.jpg"));
+        var steers = new java.util.concurrent.atomic.AtomicInteger();
+        var yields = new java.util.ArrayList<JSONObject>();
+        boolean lane = route.startsWith("agy") || route.equals("t3");
+        NativeClient.transport = request -> {
+            if ("state".equals(request.getString("op"))) {
+                JSONObject state = new JSONObject().put("ready", true).put("activeTurnId", route.equals("ended") || route.equals("codex-race") && steers.get() > 0 ? "" : "turn-a");
+                if (lane) state.put("followUps", "queue").put("steer", route.equals("t3") ? "queue" : "boundary");
+                return state;
+            }
+            JSONObject params = request.getJSONObject("params");
+            return switch (request.getString("method")) {
+                case "model/list" -> new JSONObject().put("data", new JSONArray().put(new JSONObject().put("model", "group/current")));
+                case "thread/read" -> new JSONObject().put("thread", new JSONObject().put("id", params.getString("threadId")));
+                case "turn/steer" -> {
+                    steers.incrementAndGet();
+                    check(params.getJSONArray("input").getJSONObject(1).getString("path").equals(image.toFile().getCanonicalPath()), "live steer carries the photo");
+                    if (route.equals("codex-race")) throw new AgentGatewaySubmissions.SteerNotSubmitted();
+                    yield new JSONObject().put("turnId", "turn-a");
+                }
+                case "turn/yield" -> {
+                    yields.add(params);
+                    if (route.equals("agy-ended")) throw new java.io.IOException("TURN_CHANGED");
+                    if (route.equals("agy-behind")) throw new java.io.IOException("STEER_BEHIND_QUEUE");
+                    yield new JSONObject().put("steerMode", "boundary").put("waitingFor", new JSONArray().put("Edit notes.md"));
+                }
+                default -> throw new AssertionError(request);
+            };
+        };
+        TaskRequests.publishedOptions = null;
+        JSONObject receipt = ComposerDelivery.call(context, AgentGatewayProtocol.COMPOSER_SUBMIT, input);
+        check("accepted".equals(receipt.getString("state")), route + ": accepted, never QUEUED or busy: " + receipt);
+        JSONObject result = receipt.getJSONObject("result");
+        String mode = result.optString("steerMode");
+        switch (route) {
+            case "codex" -> check(mode.equals("live") && steers.get() == 1 && TaskRequests.publishedOptions == null && yields.isEmpty(), "codex steers natively: " + receipt);
+            case "agy" -> {
+                check(mode.equals("boundary") && steers.get() == 0 && result.getBoolean("queuedAfterTurn"), "agy: continuation + boundary yield: " + receipt);
+                check("turn-a".equals(TaskRequests.publishedOptions.getString("steerOf")), "the continuation names the turn it redirects");
+                check(yields.size() == 1 && yields.get(0).getString("taskId").equals(receipt.getString("taskId")) && yields.get(0).getString("expectedTurnId").equals("turn-a"),
+                        "yield asked only after the continuation was published, for that task and turn: " + yields);
+                check(result.getJSONArray("waitingFor").getString(0).equals("Edit notes.md"), "the receipt says what the yield waits for");
+            }
+            case "agy-ended" -> check(mode.equals("newTurn") && "TURN_ENDED".equals(result.getString("steerFallbackReason")) && yields.size() == 1
+                    && TaskRequests.publishedOptions != null, "the turn ended as the yield came: the published continuation is the next turn: " + receipt);
+            case "agy-behind" -> check(mode.equals("queued") && "BEHIND_QUEUED_TASK".equals(result.getString("steerFallbackReason")) && yields.size() == 1,
+                    "a background task queued first keeps its place; the steer is honestly queued: " + receipt);
+            case "t3" -> check(mode.equals("queued") && "RUNTIME_NO_MIDTURN_INPUT".equals(result.getString("steerFallbackReason")) && yields.isEmpty()
+                    && steers.get() == 0 && !TaskRequests.publishedOptions.has("steerOf"), "T3: honestly queued, nothing stopped: " + receipt);
+            case "ended", "codex-race" -> check(mode.equals("newTurn") && "TURN_ENDED".equals(result.getString("steerFallbackReason"))
+                    && TaskRequests.publishedOptions != null && !TaskRequests.publishedOptions.has("steerOf") && yields.isEmpty(), route + ": a normal new turn: " + receipt);
+            default -> throw new AssertionError(route);
+        }
+        if (TaskRequests.publishedOptions != null)
+            check(TaskRequests.publishedOptions.getJSONArray("attachments").getJSONObject(0).similar(photo), route + ": the published task keeps the photo");
+        check(Files.isRegularFile(image), route + ": the attachment is not deleted by the steer");
+        // Idempotent: the same requestId replays the recorded receipt (same mode) through the receipt fence;
+        // none of its callbacks (preflight, steer, publish) may run again.
+        int steered = steers.get(), yielded = yields.size();
+        JSONObject replay = AgentGatewaySubmissions.get(files.toFile()).steer(input.getString("requestId"), thread, "turn-a", text,
+                () -> { throw new AssertionError(route + ": replay ran the preflight"); },
+                () -> { throw new AssertionError(route + ": replay steered again"); },
+                new AgentGatewaySubmissions.Fallback() {
+                    public void check() { throw new AssertionError(route + ": replay checked a fallback"); }
+                    public String publish(TaskRequests.BeforePublish before) { throw new AssertionError(route + ": replay published again"); }
+                    public boolean published(String taskId) { return true; }
+                });
+        check(replay.getBoolean("replayed") && steers.get() == steered && yields.size() == yielded, route + ": a replay sends nothing again: " + replay);
+        check(mode.equals(replay.getJSONObject("result").optString("steerMode")), route + ": a replay reports the same steer mode: " + replay);
+        java.io.File saved = new java.io.File(new java.io.File(files.toFile(), "agent-ui-receipts"), "steer-" + input.getString("requestId") + ".json");
+        JSONObject stored = new JSONObject(new String(Files.readAllBytes(saved.toPath()), java.nio.charset.StandardCharsets.UTF_8));
+        check(mode.equals(stored.getJSONObject("result").optString("steerMode")), route + ": the steer mode is saved with the receipt: " + stored);
+    }
+
+    /**
+     * Steer #1, #2, #3 while one turn runs: each is accepted in order (never QUEUED / "awaiting its native
+     * record"), none overwrites another. Codex takes each natively; agy publishes three continuations of the
+     * same turn (which the broker folds into one turn, FIFO) and asks the turn to yield each time (idempotent).
+     */
+    private static void testConsecutiveSteers(Path files, boolean agy) throws Exception {
+        Context context = new Context(files.toFile());
+        SharedPreferences prefs = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE);
+        String thread = UUID.randomUUID().toString();
+        var delivered = new java.util.ArrayList<String>();
+        var yields = new java.util.ArrayList<String>();
+        NativeClient.transport = request -> {
+            if ("state".equals(request.getString("op"))) {
+                JSONObject state = new JSONObject().put("ready", true).put("activeTurnId", "turn-a");
+                return agy ? state.put("followUps", "queue").put("steer", "boundary") : state;
+            }
+            JSONObject params = request.getJSONObject("params");
+            return switch (request.getString("method")) {
+                case "model/list" -> new JSONObject().put("data", new JSONArray().put(new JSONObject().put("model", "group/current")));
+                case "thread/read" -> new JSONObject().put("thread", new JSONObject().put("id", params.getString("threadId")));
+                case "turn/steer" -> { delivered.add(params.getJSONArray("input").getJSONObject(0).getString("text")); yield new JSONObject(); }
+                case "turn/yield" -> { yields.add(params.getString("expectedTurnId")); yield new JSONObject().put("waitingFor", new JSONArray()); }
+                default -> throw new AssertionError(request);
+            };
+        };
+        for (int i = 1; i <= 3; i++) {
+            String text = "steer " + i;
+            String revision = ComposerState.write(prefs, thread, ComposerState.read(prefs, thread).optString("revision"), text).getString("revision");
+            JSONObject input = new JSONObject().put("action", "steer").put("threadId", thread).put("expectedTurnId", "turn-a")
+                    .put("requestId", UUID.randomUUID().toString()).put("revision", revision).put("attachmentIds", new JSONArray());
+            TaskRequests.publishedOptions = null;
+            JSONObject receipt = ComposerDelivery.call(context, AgentGatewayProtocol.COMPOSER_SUBMIT, input);
+            check("accepted".equals(receipt.getString("state")), "steer " + i + " accepted while the turn runs: " + receipt);
+            check((agy ? "boundary" : "live").equals(receipt.getJSONObject("result").getString("steerMode")), "steer " + i + " mode: " + receipt);
+            if (agy) {
+                check("turn-a".equals(TaskRequests.publishedOptions.getString("steerOf")), "steer " + i + " is a continuation of the running turn");
+                delivered.add(text);
+            }
+        }
+        check(delivered.equals(java.util.List.of("steer 1", "steer 2", "steer 3")), "delivered in FIFO order, none lost or overwritten: " + delivered);
+        check(yields.size() == (agy ? 3 : 0), "agy asks the same turn to yield for each (idempotent); Codex never: " + yields);
     }
 
     private static void check(boolean condition, String message) {

@@ -8,6 +8,10 @@ import org.json.JSONObject;
 /** Records which socket/control calls reached the agy lane; the production glue needs a device. */
 final class AgyAcpChat {
     static final List<String> calls = new CopyOnWriteArrayList<>();
+    static JSONObject yieldTo(JSONObject params) throws Exception {
+        calls.add("yield " + params.optString("threadId") + " " + params.optString("expectedTurnId") + " " + params.optString("taskId"));
+        return new JSONObject().put("steerMode", "boundary").put("turnId", params.optString("expectedTurnId"));
+    }
     static JSONObject rpc(String method, JSONObject params) throws Exception {
         calls.add("rpc " + method + " " + params.optString("threadId"));
         return new JSONObject().put("runtime", "agy_acp").put("method", method);

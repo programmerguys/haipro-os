@@ -35,7 +35,18 @@ export interface OptimisticSubmission {
    * and is not timed out as unanswered while it waits.
    */
   queued?: boolean;
+  /**
+   * How a message sent while a turn ran reached it (the gateway receipt's `steerMode`): `live` (injected into
+   * the running turn, Codex), `boundary` (the turn yields at its next safe tool step and this runs next in the
+   * same session, agy), `queued` (runs after the turn ends; `steerFallbackReason` says why) or `newTurn` (the
+   * turn had already ended).
+   */
+  steerMode?: SteerMode;
+  steerFallbackReason?: string;
 }
+
+export type SteerMode = 'live' | 'boundary' | 'queued' | 'newTurn';
+const STEER_MODES: readonly string[] = ['live', 'boundary', 'queued', 'newTurn'];
 
 /** Accepted and still waiting for the turn it was queued behind; its own turn has not started yet. */
 export const waitingInQueue = (request: OptimisticSubmission) => Boolean(request.queued && request.state === 'accepted' && !request.userBlockId);
@@ -54,14 +65,26 @@ export const hasResponse = (block: MessageBlock | undefined) => Boolean(block &&
 
 /** A rejected steer may have been published as a new, independently identified task. */
 export function acceptOptimisticReceipt(request: OptimisticSubmission, receipt: Record<string, unknown>): OptimisticSubmission {
-  const result = receipt.result;
-  const fallback = request.action === 'steer' && result !== null && typeof result === 'object'
-    && !Array.isArray(result) && (result as Record<string, unknown>).queuedAfterTurn === true
+  const result = receipt.result !== null && typeof receipt.result === 'object' && !Array.isArray(receipt.result)
+    ? receipt.result as Record<string, unknown> : null;
+  const fallback = request.action === 'steer' && result?.queuedAfterTurn === true
     && typeof receipt.taskId === 'string' && /^[0-9]+$/.test(receipt.taskId);
+  const reported = typeof result?.steerMode === 'string' && STEER_MODES.includes(result.steerMode) ? result.steerMode as SteerMode : undefined;
+  // An older Assistant reports only queuedAfterTurn: that was always a wait for the turn's end.
+  const steerMode = request.action !== 'steer' ? request.steerMode : fallback ? (reported && reported !== 'live' ? reported : 'queued') : reported || request.steerMode;
+  const reason = typeof result?.steerFallbackReason === 'string' ? result.steerFallbackReason : undefined;
   return {...request, state: ['settled', 'stopped'].includes(request.state) ? request.state : 'accepted',
     taskId: typeof receipt.taskId === 'string' && receipt.taskId ? receipt.taskId : request.taskId,
+    ...(steerMode ? {steerMode} : {}), ...(reason ? {steerFallbackReason: reason} : {}),
     ...(fallback ? {action: 'sendMessage' as const, expectedTurnId: undefined, queued: true} : {}), error: undefined, errorCode: undefined, errorKey: undefined, deliveryUnconfirmed: undefined};
 }
+
+/**
+ * An accepted message whose turn will carry it without holding the next one back: a live steer (the running
+ * turn takes it) or one queued as its own next task. Several can be sent in a row while a turn runs.
+ */
+export const carriedByRunningTurn = (request: OptimisticSubmission) => request.state === 'accepted'
+  && (request.steerMode === 'live' || waitingInQueue(request) && Boolean(request.taskId));
 
 /** Correlate only this request's new native records; receipts remain the delivery authority. */
 export function reconcileOptimisticSubmission(request: OptimisticSubmission, session: SessionView | null, now = Date.now()): OptimisticSubmission {
@@ -92,11 +115,16 @@ export function reconcileOptimisticSubmission(request: OptimisticSubmission, ses
       && !request.baselineBlockIds.includes(block.id)
       && (request.action === 'steer' ? userIndex >= 0 && index > userIndex : (userIndex < 0 || index > userIndex))
       && (nextUserIndex < 0 || index < nextUserIndex));
+  // Several messages of one turn (consecutive steers, or steers folded into one continuation) answered by a
+  // single reply after the last of them: that reply answers this one too. Not claimed as its own block.
+  const sharedReply = !assistant && nextUserIndex >= 0
+    ? blocks.find((block, index) => index > nextUserIndex && block.role === 'assistant' && block.turnId === turnId && hasResponse(block))
+    : undefined;
   let next = {...request, ...(turnId ? {turnId} : {}), ...(user ? {userBlockId: user.id} : {}),
     ...(assistant ? {assistantBlockId: assistant.id} : {}),
     // A queued message's wait for an answer starts with its own turn, not when it was queued.
     ...(user && waitingInQueue(request) ? {startedAt: now} : {})};
-  if (hasResponse(assistant)) {
+  if (hasResponse(assistant) || sharedReply) {
     next = {...next, state: 'settled', error: undefined, errorCode: undefined, errorKey: undefined, deliveryUnconfirmed: undefined};
   } else if (assistant?.status === 'stopped' || taskMatches && session?.taskState === 'cancelled') {
     next = {...next, state: 'stopped', error: undefined, errorCode: undefined, errorKey: undefined, deliveryUnconfirmed: undefined};

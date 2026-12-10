@@ -121,10 +121,24 @@ internal object ComposerDelivery {
         try { ComposerAttachments.sweep(context) } catch (_: Exception) { }
     }
 
+    /**
+     * The user's message while a turn runs: live steer, by what the conversation's runtime really supports.
+     *
+     * - Codex: native `turn/steer` into the running turn (`steerMode: "live"`).
+     * - agy (`state.steer == "boundary"`): ACP has no mid-turn input, so the message is published as a durable
+     *   continuation task (`steerOf` = the running turn) and the turn is asked to yield at its next safe tool
+     *   boundary (`turn/yield`): no write is ever cut, and the continuation runs at once in the same session
+     *   (`steerMode: "boundary"`).
+     * - T3 Engine (`state.steer == "queue"`): no boundary is observable, so nothing is stopped; the message runs
+     *   after the turn and says so (`steerMode: "queued"`, `steerFallbackReason`).
+     * - The turn already ended (or Codex says it did, `SteerNotSubmitted`): a normal new turn
+     *   (`steerMode: "newTurn"`). Either way exactly one effect happens per `requestId` (the receipt fence).
+     */
     private fun steer(context: Context, services: PanelNativeServices, request: JSONObject): JSONObject {
         val thread = request.getString("threadId")
         val turn = request.getString("expectedTurnId")
         val text = request.getString("text")
+        val requestId = request.getString("requestId")
         fun turnParams(): JSONObject {
             val options = request.getJSONObject("options")
             val input = ComposerInput.text(text)
@@ -135,23 +149,79 @@ internal object ComposerDelivery {
                 .put("expectedTurnId", turn)
         }
         lateinit var params: JSONObject
-        return services.submissions.steer(request.getString("requestId"), thread, turn, text, {
-            val state = NativeClient.state(thread)
-            // agy and the T3 Engine take no input into a running turn: nothing is sent, the message is
-            // queued as the conversation's next turn by the fallback below (quick, never "busy").
-            if (turn != state.optString("activeTurnId") || PanelNativeServices.queuesFollowUps(state)) throw IOException("TURN_CHANGED")
+        // What the preflight saw: how this message can reach the turn it was written for.
+        var route = SteerRoute.TURN_ENDED
+        val receipt = services.submissions.steer(requestId, thread, turn, text, {
+            route = SteerRoute.of(NativeClient.state(thread), turn)
+            // Anything but a native steer is published as the conversation's next task by the fallback below.
+            if (route != SteerRoute.NATIVE) throw IOException("TURN_CHANGED")
             params = turnParams()
             services.appendScreenshot(request, params.getJSONArray("input"))
         }, {
-            NativeClient.rpcSync("turn/steer", params)
+            NativeClient.rpcSync("turn/steer", params).put("steerMode", "live")
         }, object : AgentGatewaySubmissions.Fallback {
             override fun check() {
                 turnParams()
                 services.checkScreenshot(request)
                 services.checkFollowUp(thread)
             }
-            override fun publish(before: TaskRequests.BeforePublish): String = services.publish(request, before)
+            override fun publish(before: TaskRequests.BeforePublish): String =
+                services.publish(if (route == SteerRoute.BOUNDARY) continuation(request, turn) else request, before)
             override fun published(taskId: String): Boolean = taskId.matches(Regex("[0-9]{1,20}")) && File(File(TaskRuntime.TASKS, taskId), "ready").isFile
         })
+        if (receipt.optBoolean("replayed") || receipt.optString("state") != "accepted") return receipt
+        val result = receipt.optJSONObject("result") ?: return receipt
+        if (!result.optBoolean("queuedAfterTurn") || result.has("steerMode")) return receipt
+        val mode = when (route) {
+            SteerRoute.BOUNDARY -> try {
+                // The continuation is durable now; only then may the running turn be asked to make room for it.
+                val yielded = NativeClient.rpcSync("turn/yield", JSONObject().put("threadId", thread)
+                    .put("expectedTurnId", turn).put("taskId", receipt.getString("taskId")))
+                JSONObject().put("steerMode", "boundary").put("waitingFor", yielded.optJSONArray("waitingFor") ?: org.json.JSONArray())
+            } catch (refused: Exception) {
+                val why = refused.message ?: ""
+                when {
+                    why.contains("TURN_CHANGED") -> SteerRoute.mode("newTurn", "TURN_ENDED")
+                    why.contains("STEER_BEHIND_QUEUE") -> SteerRoute.mode("queued", "BEHIND_QUEUED_TASK")
+                    else -> SteerRoute.mode("queued", "YIELD_UNAVAILABLE")
+                }
+            }
+            SteerRoute.QUEUE -> SteerRoute.mode("queued", "RUNTIME_NO_MIDTURN_INPUT")
+            SteerRoute.OTHER_TURN -> SteerRoute.mode("queued", "TURN_CHANGED")
+            SteerRoute.NATIVE, SteerRoute.TURN_ENDED -> SteerRoute.mode("newTurn", "TURN_ENDED")
+        }
+        // Saved with the receipt, so a replay (and the app after a restart) reads the same mode.
+        try { services.submissions.annotateSteer(requestId, thread, mode) } catch (_: Exception) { }
+        for (key in mode.keys()) result.put(key, mode.get(key))
+        return receipt
+    }
+
+    /** [request] published as the durable continuation of [turn] (the broker folds and yields only for these). */
+    private fun continuation(request: JSONObject, turn: String): JSONObject {
+        val copy = JSONObject(request.toString())
+        copy.getJSONObject("options").put("steerOf", turn)
+        return copy
+    }
+}
+
+/** How a steer can reach the turn it targets, from the broker's `state` for that conversation. */
+internal enum class SteerRoute {
+    NATIVE, BOUNDARY, QUEUE, OTHER_TURN, TURN_ENDED;
+
+    companion object {
+        @JvmStatic
+        fun of(state: JSONObject, turn: String): SteerRoute {
+            val active = state.optString("activeTurnId")
+            return when {
+                active.isEmpty() -> TURN_ENDED
+                active != turn -> OTHER_TURN
+                !PanelNativeServices.queuesFollowUps(state) -> NATIVE
+                state.optString("steer") == "boundary" -> BOUNDARY
+                else -> QUEUE
+            }
+        }
+
+        @JvmStatic
+        fun mode(mode: String, reason: String): JSONObject = JSONObject().put("steerMode", mode).put("steerFallbackReason", reason)
     }
 }

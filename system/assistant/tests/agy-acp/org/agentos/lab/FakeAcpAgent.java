@@ -49,6 +49,10 @@ final class FakeAcpAgent implements AgyAcpRuntime.Agent {
     final Map<String, String> sessions = new ConcurrentHashMap<>();
     final AtomicInteger cancels = new AtomicInteger(), sessionCounter;
     final CountDownLatch promptStarted = new CountDownLatch(1);
+    /** {@code write-then-wait}: the edit tool runs until this is released; a cancel meanwhile is counted. */
+    final CountDownLatch writeRelease = new CountDownLatch(1), writeStarted = new CountDownLatch(1);
+    volatile boolean writeInFlight;
+    final AtomicInteger cancelsDuringWrite = new AtomicInteger();
     volatile boolean alive = true;
     private final Pipe toAgentPipe = new Pipe(), fromAgentPipe = new Pipe();
     private final OutputStream toAgent = new OutputStream() {
@@ -177,6 +181,7 @@ final class FakeAcpAgent implements AgyAcpRuntime.Agent {
                         break;
                     case "session/cancel":
                         cancels.incrementAndGet();
+                        if (writeInFlight) cancelsDuringWrite.incrementAndGet();
                         if ("chatty".equals(promptMode) && pendingPrompt != null) {
                             // Output and a permission request after the client asked to stop, then the confirmation.
                             long confirm = pendingPrompt;
@@ -218,8 +223,8 @@ final class FakeAcpAgent implements AgyAcpRuntime.Agent {
                         String prompt = scripted;
                         long promptId = message.getLong("id");
                         promptModels.add(promptSession + "=" + sessionModels.getOrDefault(promptSession, "gemini-3.8-flash"));
-                        if (prompt.equals("wait") || prompt.equals("ignore-cancel") || prompt.equals("chatty")) {
-                            promptMode = prompt.equals("wait") ? "wait" : prompt.equals("chatty") ? "chatty" : "ignore";
+                        if (prompt.equals("wait") || prompt.equals("ignore-cancel") || prompt.equals("chatty") || prompt.equals("write-then-wait")) {
+                            promptMode = prompt.equals("wait") || prompt.equals("write-then-wait") ? "wait" : prompt.equals("chatty") ? "chatty" : "ignore";
                             pendingPrompt = promptId;
                         }
                         promptStarted.countDown();
@@ -255,6 +260,18 @@ final class FakeAcpAgent implements AgyAcpRuntime.Agent {
                     break;
                 case "wait":
                     update(session, text("agent_message_chunk", "Working"));
+                    break;
+                case "write-then-wait":
+                    // A side-effecting tool (ACP kind "edit") in flight until the test releases it, then the
+                    // model keeps generating (waits for cancel like "wait").
+                    update(session, text("agent_message_chunk", "Editing"));
+                    update(session, new JSONObject().put("sessionUpdate", "tool_call").put("toolCallId", "w1").put("title", "Edit notes.md").put("kind", "edit").put("status", "in_progress"));
+                    writeInFlight = true;
+                    writeStarted.countDown();
+                    writeRelease.await();
+                    writeInFlight = false;
+                    update(session, new JSONObject().put("sessionUpdate", "tool_call_update").put("toolCallId", "w1").put("status", "completed"));
+                    update(session, text("agent_message_chunk", " wrote it"));
                     break;
                 case "ignore-cancel": case "chatty":
                     break;

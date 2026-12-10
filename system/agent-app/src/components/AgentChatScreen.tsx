@@ -15,7 +15,7 @@ import {colors as baseColors, containsChinese, layout, typography, type TypeRole
 import {languageFromLocales, textFor, type Language, type TextKey} from '../i18n';
 import {list, record, sentImageId, string, type Json, type MessageBlock, type MessagePart, type PendingQuestion, type SessionView, type ThreadSummary, type WorkspaceView} from '../model/session';
 import {Icon, IconButton} from './Icon';
-import {chatPresentation, type ChatMessageBlock} from '../model/chatPresentation';
+import {chatPresentation, steerNote, type ChatMessageBlock, type SteerNoteKey} from '../model/chatPresentation';
 import {turnError, turnErrorKey} from '../model/turnError';
 import {taskMessage} from '../model/taskMessage';
 import {FIRST_RESPONSE_TIMEOUT_MS, type OptimisticSubmission} from '../model/optimisticChat';
@@ -221,9 +221,13 @@ function OriginalRequestPreview({text, language}: {text: string; language: Langu
   </>;
 }
 
-/** Under a user message accepted as the conversation's next turn while the current one runs. */
-function QueuedNote({id, language}: {id: string; language: Language}) {
-  return <Label testID={`queued-${id}`} role="caption" style={[styles.secondary, styles.userNote]}>{textFor(language)('messageQueued')}</Label>;
+/**
+ * Under a user message sent while a turn ran: guiding the current reply (live steer, or the turn yields to it at
+ * its next safe step), or honestly queued until the reply ends (with why, when the engine cannot take it mid-reply).
+ */
+function SteerNote({id, note, language}: {id: string; note: SteerNoteKey; language: Language}) {
+  const queued = note === 'messageQueued' || note === 'messageQueuedNoMidTurn';
+  return <Label testID={`${queued ? 'queued' : 'steering'}-${id}`} role="caption" style={[styles.secondary, styles.userNote]}>{textFor(language)(note)}</Label>;
 }
 
 /**
@@ -1513,8 +1517,9 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
             conversationId={artifactConversationId}
             projectId={activeProjectId}/>
           : <UserMessage block={block} language={language} onLongPressReply={openReplyMenu}/>;
-        // A follow-up sent while Taku works waits its turn: one quiet line under it, no card, no error.
-        const queuedNode = block.queued ? <View>{rowNode}<QueuedNote id={block.id} language={language}/></View> : rowNode;
+        // A message sent while Taku works: one quiet line under it (guiding, or queued and why), no card, no error.
+        const note = steerNote(block);
+        const queuedNode = note ? <View>{rowNode}<SteerNote id={block.id} note={note} language={language}/></View> : rowNode;
         const row = <TimeRevealRow atMs={rowTiming.times.get(block.id)} testID={`message-time-${block.id}`}>
           <JumpHighlightRow highlighted={highlightedBlockId === block.id} testID={`jump-highlight-${block.id}`}>{queuedNode}</JumpHighlightRow>
         </TimeRevealRow>;

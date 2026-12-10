@@ -189,7 +189,95 @@ public final class AgyAcpChatCatalogTest {
         return n;
     }
 
+
+    static java.io.File queued(java.io.File tasks, long id, JSONObject request, boolean ready) throws Exception {
+        java.io.File dir = new java.io.File(tasks, Long.toString(id));
+        dir.mkdirs();
+        TaskBroker.write(new java.io.File(dir, "request.json"), request.put("id", Long.toString(id)).toString());
+        if (ready) TaskBroker.write(new java.io.File(dir, "ready"), "");
+        return dir;
+    }
+
+    /**
+     * Live steer on the broker side: a turn yields only for a continuation that is really queued for it, and the
+     * continuations queued right behind each other fold into one turn in strict FIFO order. Background work
+     * (proactive events, Bot triggers, sessions/send: none carries steerOf) is never folded and never jumped.
+     */
+    static void steerContinuations() throws Exception {
+        java.io.File tasks = java.nio.file.Files.createTempDirectory("agy-steer-tasks").toFile();
+        String thread = "5b8e6f9a-1c2d-4e5f-8a9b-0c1d2e3f4a60", other = "5b8e6f9a-1c2d-4e5f-8a9b-0c1d2e3f4a61";
+        queued(tasks, 100, new JSONObject().put("prompt", "first steer").put("conversationId", thread).put("steerOf", "turn-0"), true);
+        queued(tasks, 101, new JSONObject().put("prompt", "other chat").put("conversationId", other).put("steerOf", "turn-0"), true);
+        java.io.File attachments = new java.io.File(tasks.getParentFile(), "steer-attachments-" + System.nanoTime() + "/composer-attachments");
+        attachments.mkdirs();
+        java.io.File photo = new java.io.File(attachments, "1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed");
+        java.nio.file.Files.write(photo.toPath(), new byte[]{1, 2, 3});
+        queued(tasks, 102, new JSONObject().put("prompt", "second steer").put("conversationId", thread).put("steerOf", "turn-0")
+                .put("attachments", new JSONArray().put(new JSONObject().put("name", "menu.jpg").put("path", photo.getPath()).put("mime", "image/jpeg"))), true);
+        queued(tasks, 103, new JSONObject().put("prompt", "third steer").put("conversationId", thread).put("steerOf", "turn-0"), true);
+        queued(tasks, 104, new JSONObject().put("prompt", "a proactive event").put("conversationId", thread).put("eventWake", true), true);
+        queued(tasks, 105, new JSONObject().put("prompt", "late steer behind the event").put("conversationId", thread).put("steerOf", "turn-0"), true);
+        queued(tasks, 99, new JSONObject().put("prompt", "older").put("conversationId", thread).put("steerOf", "turn-0"), true);
+        java.util.List<java.io.File> folded = AgyAcpChat.steerFollowers(tasks, "100", thread, "turn-0");
+        check(folded.size() == 2 && folded.get(0).getName().equals("102") && folded.get(1).getName().equals("103"),
+                "FIFO: the next steers of this turn fold in, other chats are skipped, an older task is never taken: " + folded);
+        check(!folded.contains(new java.io.File(tasks, "105")), "nothing jumps the queued proactive event (strict FIFO, background never folded)");
+        check(AgyAcpChat.steerFollowers(tasks, "104", thread, "").isEmpty(), "a background task (no steerOf) folds nothing");
+        check(AgyAcpChat.steerFollowers(tasks, "100", thread, "turn-9").isEmpty(), "steers of another turn are not folded");
+        new java.io.File(new java.io.File(tasks, "103"), "cancel").createNewFile();
+        check(AgyAcpChat.steerFollowers(tasks, "100", thread, "turn-0").size() == 1, "a cancelled steer ends the run and is never sent");
+        JSONArray content = AgyAcpChat.followerInput(new java.io.File(tasks, "102"), new JSONObject(TaskBroker.read(new java.io.File(new java.io.File(tasks, "102"), "request.json"))), attachments);
+        check(content.getJSONObject(0).getString("text").equals("second steer") && content.getJSONObject(1).getString("type").equals("localImage")
+                && content.getJSONObject(1).getString("path").endsWith("1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed"),
+                "a folded steer keeps its own attachments: " + content);
+
+        // turn/yield is refused unless its continuation is queued for exactly that turn.
+        check(AgyAcpChat.continuationQueued(tasks, "100", thread, "turn-0"), "a queued continuation of the turn");
+        check(!AgyAcpChat.continuationQueued(tasks, "100", thread, "turn-1"), "not for another turn");
+        check(!AgyAcpChat.continuationQueued(tasks, "100", other, "turn-0"), "not for another conversation");
+        check(!AgyAcpChat.continuationQueued(tasks, "104", thread, "turn-0"), "a background event is no continuation");
+        check(!AgyAcpChat.continuationQueued(tasks, "103", thread, "turn-0"), "a cancelled one is not");
+        check(!AgyAcpChat.continuationQueued(tasks, "777", thread, "turn-0"), "a missing task is not");
+        queued(tasks, 106, new JSONObject().put("prompt", "unpublished").put("conversationId", thread).put("steerOf", "turn-0"), false);
+        check(!AgyAcpChat.continuationQueued(tasks, "106", thread, "turn-0"), "an unpublished (not ready) task is not");
+        TaskBroker.write(new java.io.File(new java.io.File(tasks, "100"), "done"), "completed");
+        check(!AgyAcpChat.continuationQueued(tasks, "100", thread, "turn-0"), "nor a finished one");
+        // A background task queued before the steer would take the lane if the turn yielded: no yield then.
+        java.io.File lane = java.nio.file.Files.createTempDirectory("agy-steer-ahead").toFile();
+        java.io.File runningDir = queued(lane, 300, new JSONObject().put("prompt", "the running turn").put("conversationId", thread), true);
+        TaskBroker.write(new java.io.File(runningDir, "state.json"), new JSONObject().put("state", "running").toString());
+        queued(lane, 302, new JSONObject().put("prompt", "steer").put("conversationId", thread).put("steerOf", "turn-0"), true);
+        check(!AgyAcpChat.queuedAhead(lane, "302", thread, "turn-0"), "only the running turn's own task is ahead: the steer may yield it");
+        queued(lane, 301, new JSONObject().put("prompt", "a Bot trigger").put("conversationId", thread).put("eventWake", true), true);
+        check(AgyAcpChat.queuedAhead(lane, "302", thread, "turn-0"), "a queued Bot/proactive task ahead: never yield the user's turn to it");
+        queued(lane, 299, new JSONObject().put("prompt", "earlier steer").put("conversationId", thread).put("steerOf", "turn-0"), true);
+        new java.io.File(new java.io.File(lane, "301"), "cancel").createNewFile();
+        check(!AgyAcpChat.queuedAhead(lane, "302", thread, "turn-0"), "an earlier steer of the same turn (or a cancelled task) is not in the way");
+        // The live handler refuses before touching any runtime when the continuation is not there.
+        try {
+            AgyAcpChat.yieldTo(new JSONObject().put("threadId", thread).put("expectedTurnId", "turn-0").put("taskId", "999999"));
+            check(false, "yield without a continuation must be refused");
+        } catch (java.io.IOException refused) {
+            check("STEER_CONTINUATION_MISSING".equals(refused.getMessage()), "refused as STEER_CONTINUATION_MISSING: " + refused.getMessage());
+        }
+        check(AgyAcpChat.failureMessage("") != null && AgyAcpRuntime.STEERED.equals("steered"), "steered stop reason");
+
+        // Boundary: only the user's own composer steer (ComposerDelivery) marks a continuation. Background
+        // producers (proactive events, Bot triggers, sessions/send, the supervisor pulse, the -1 page gateway
+        // steer) never write steerOf, so they stay queued after the active turn and never yield or fold into it.
+        for (String producer : new String[]{"ProactiveEventJobs", "ProactiveEvents", "ProactiveEventBus", "BotEventTriggerRouter",
+                "SessionDirectory", "SupervisorPulseScheduler", "HaiproControl", "TaskBroker", "NativeBridge"}) {
+            String source = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get("system/assistant/broker/org/agentos/lab/" + producer + ".java")), "UTF-8");
+            check(!source.contains("steerOf"), producer + " never marks a task as a live-steer continuation");
+        }
+        String gateway = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get("system/assistant/src/org/agentos/assistant/AgentGatewayProvider.kt")), "UTF-8");
+        check(!gateway.contains("steerOf") && !gateway.contains("turn/yield"), "the gateway's own steer action (Home, live memory) never yields a turn");
+        String composer = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get("system/assistant/src/org/agentos/assistant/ComposerDelivery.kt")), "UTF-8");
+        check(composer.indexOf("rpcSync(\"turn/yield\"") > composer.indexOf("services.submissions.steer("), "the yield is asked only after the continuation was durably published");
+    }
+
     public static void main(String[] args) throws Exception {
+        steerContinuations();
         removalOrderAndFence();
         phoneCallValidity();
         check(AgyAcpChat.failureMessage("AGY_IMAGES_TOO_LARGE").contains("too large"), "a clear message for an over-budget turn");

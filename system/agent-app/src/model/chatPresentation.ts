@@ -1,8 +1,19 @@
 import type {MessageBlock} from './session';
-import {hasResponse, waitingInQueue, type OptimisticSubmission, type ResponseErrorKey} from './optimisticChat.ts';
+import {hasResponse, waitingInQueue, type OptimisticSubmission, type ResponseErrorKey, type SteerMode} from './optimisticChat.ts';
+
+/** The quiet line under a message sent while a turn ran, as an i18n key; null when it needs none. */
+export type SteerNoteKey = 'messageGuiding' | 'messageGuidingNext' | 'messageQueued' | 'messageQueuedNoMidTurn';
+export function steerNote(block: Pick<ChatMessageBlock, 'queued' | 'steerMode' | 'steerFallbackReason'>): SteerNoteKey | null {
+  if (block.queued) {
+    if (block.steerMode === 'boundary') return 'messageGuidingNext';
+    if (block.steerMode === 'queued' && block.steerFallbackReason === 'RUNTIME_NO_MIDTURN_INPUT') return 'messageQueuedNoMidTurn';
+    return 'messageQueued';
+  }
+  return block.steerMode === 'live' ? 'messageGuiding' : null;
+}
 
 /** [queued]: the user's message waits for the running turn to end (see OptimisticSubmission.queued). */
-export type ChatMessageBlock = MessageBlock & {queued?: boolean; requestStopped?: boolean; responsePending?: boolean; responseError?: string; responseErrorCode?: string; responseErrorKey?: ResponseErrorKey};
+export type ChatMessageBlock = MessageBlock & {queued?: boolean; steerMode?: SteerMode; steerFallbackReason?: string; requestStopped?: boolean; responsePending?: boolean; responseError?: string; responseErrorCode?: string; responseErrorKey?: ResponseErrorKey};
 
 function optimisticBlocks(blocks: readonly MessageBlock[], requests: readonly OptimisticSubmission[]): ChatMessageBlock[] {
   const result: ChatMessageBlock[] = [...blocks];
@@ -23,9 +34,12 @@ function optimisticBlocks(blocks: readonly MessageBlock[], requests: readonly Op
     } else result[userIndex] = {...result[userIndex], id: `${prefix}/user`};
     // Queued behind the running turn: the message, marked Queued, and no waiting reply of its own yet.
     if (waitingInQueue(request) && assistantIndex < 0) {
-      result[userIndex] = {...result[userIndex], queued: true};
+      result[userIndex] = {...result[userIndex], queued: true, ...(request.steerMode ? {steerMode: request.steerMode} : {}),
+        ...(request.steerFallbackReason ? {steerFallbackReason: request.steerFallbackReason} : {})};
       continue;
     }
+    // A live steer the running turn took: "Guiding current reply" until that reply answers it.
+    if (request.steerMode === 'live' && request.state === 'accepted') result[userIndex] = {...result[userIndex], steerMode: 'live'};
     // Unconfirmed delivery is told once, by the pending-send card: no error row or waiting reply here.
     if (request.deliveryUnconfirmed && request.state === 'failed') {
       if (assistantIndex >= 0) result[assistantIndex] = {...result[assistantIndex], id: `${prefix}/assistant`};
