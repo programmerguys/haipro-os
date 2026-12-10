@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Fusion FM-3 in-place write-back: the draft card (contract §2.7.3, frame b2) and its notch hint (frame b3). -->
+<resources>
+  <string name="fusion_field_draft">Draft</string>
+  <string name="fusion_field_goes_into">goes into %1$s</string>
+  <string name="fusion_field_insert">Insert</string>
+  <string name="fusion_field_rewrite">Rewrite</string>
+  <string name="fusion_field_retry">Retry</string>
+  <string name="fusion_field_never_sends">Never sent for you</string>
+  <string name="fusion_field_inserting">Writing</string>
+  <string name="fusion_field_inserted_hint">Inserted · check before sending</string>
+  <string name="fusion_field_swipe">Swipe down to put the draft away</string>
+  <string name="fusion_field_error_copied">This field can\'t be written. Copied: long-press to paste</string>
+  <string name="fusion_field_error_target_changed">The field changed, so nothing was written. Go back to it and retry</string>
+  <string name="fusion_field_error_ambiguous">More than one field has focus, so nothing was written</string>
+  <string name="fusion_field_error_not_writable">This field can\'t be written</string>
+  <string name="fusion_field_error_readback">Couldn\'t confirm the text went in. Check the field</string>
+  <string name="fusion_field_error_busy">Busy right now. Try again in a moment</string>
+  <string name="fusion_field_error_timeout">Writing timed out. Check the field</string>
+  <string name="fusion_field_error_rewrite_timeout">No new wording came back</string>
+  <string name="fusion_field_error_rewrite_unavailable">Can\'t rewrite this draft</string>
+  <string name="fusion_field_error_other">Nothing was written</string>
+</resources>

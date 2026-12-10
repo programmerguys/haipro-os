@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+  <string name="fusion_field_draft">草稿</string>
+  <string name="fusion_field_goes_into">会写进%1$s</string>
+  <string name="fusion_field_insert">插入</string>
+  <string name="fusion_field_rewrite">重写</string>
+  <string name="fusion_field_retry">重试</string>
+  <string name="fusion_field_never_sends">不会替你发送</string>
+  <string name="fusion_field_inserting">正在写入</string>
+  <string name="fusion_field_inserted_hint">已插入 · 检查后再发送</string>
+  <string name="fusion_field_swipe">下滑收起草稿</string>
+  <string name="fusion_field_error_copied">这个输入框写不进去，已复制，长按粘贴</string>
+  <string name="fusion_field_error_target_changed">输入框变了，没有写入。回到那个输入框再试</string>
+  <string name="fusion_field_error_ambiguous">不止一个输入框有焦点，没有写入</string>
+  <string name="fusion_field_error_not_writable">这个输入框写不进去</string>
+  <string name="fusion_field_error_readback">写入后没能核对，看一下输入框</string>
+  <string name="fusion_field_error_busy">正忙，稍后再试</string>
+  <string name="fusion_field_error_timeout">写入超时，看一下输入框</string>
+  <string name="fusion_field_error_rewrite_timeout">没有换出新说法</string>
+  <string name="fusion_field_error_rewrite_unavailable">这份草稿没法重写</string>
+  <string name="fusion_field_error_other">没有写入</string>
+</resources>
