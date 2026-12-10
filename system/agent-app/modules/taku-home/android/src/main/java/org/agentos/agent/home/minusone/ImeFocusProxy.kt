@@ -97,7 +97,28 @@ class ImeFocusProxy internal constructor(
   internal val tableDigest: String get() = machine.table().digest
 
   /** The provider's text field gained (true) or lost (false) focus. */
-  fun onRemoteImeRequest(show: Boolean) = dispatch(ImeFocusPort.E_REMOTE_IME_REQUEST, show)
+  fun onRemoteImeRequest(show: Boolean) = onRemoteImeRequest(show, embeddedWindowFocused = false)
+
+  /**
+   * The provider's text field gained or lost focus; [embeddedWindowFocused] says the embedded window already
+   * holds window focus.
+   *
+   * The table refuses a request in IDLE unless Home's window is focused, and it learns that only from
+   * [onHostWindowFocus], which fires on Home's own window. But the embedded window keeps window focus once it has
+   * it (across page swipes and keyboard closes: the revoke does not always hand it back), and whenever it holds it
+   * Home's window reports *no* focus. Read as "Home left", that refused every later tap on the -1 composer: the
+   * provider was told the keyboard is off and blurred the field, while the keyboard the field had already opened
+   * stayed up and bound to it, so text went in and Backspace went nowhere (Pixel 9, WeType). A focused embedded
+   * window is Home's screen in front, so before such a request the host window focus is restated as held; after
+   * the grant, as handed off, which is what it really is (Home's window has no focus), so focus returning to
+   * Home's window still ends the session as for any other handoff.
+   */
+  fun onRemoteImeRequest(show: Boolean, embeddedWindowFocused: Boolean) {
+    val claim = show && embeddedWindowFocused && state == State.IDLE
+    if (claim) dispatch(ImeFocusPort.E_HOST_WINDOW_FOCUS, true)
+    dispatch(ImeFocusPort.E_REMOTE_IME_REQUEST, show)
+    if (claim && state != State.IDLE) dispatch(ImeFocusPort.E_HOST_WINDOW_FOCUS, false)
+  }
 
   /** IME insets on Home's window: the only proof that the keyboard is really up or down. */
   fun onImeInsets(visible: Boolean) = dispatch(ImeFocusPort.E_IME_INSETS, visible)

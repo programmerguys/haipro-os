@@ -19,6 +19,9 @@
     "ON_ERROR": 2,
     "ON_IME_REQUEST": 3
   },
+  "clientPayloads": {
+    "ON_IME_REQUEST": "int show (1 = a field gained focus, 0 = lost it), then int embeddedWindowFocused (1 = the embedded window holds window focus). The second int was appended within version 2: a reader treats it as 0 when absent, and a reader that ignores it still works."
+  },
   "errors": {
     "UNSUPPORTED_SDK": 1,
     "NO_REACT_HOST": 2,

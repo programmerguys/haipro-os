@@ -56,6 +56,20 @@ test('the same draft as restored needs no change, and clearing the draft clears 
   assert.equal(runtime(native).reconcile('s1', 'old text'), null);
 });
 
+test('backspacing char by char to empty leaves nothing for the next runtime to resurrect (-1 composer)', () => {
+  const native = fakeNativeStore();
+  const a = runtime(native);
+  a.reconcile('s1', '');
+  for (const text of ['n', '你', '你好', '你好 a', '你好 ab']) a.draftChanged('s1', text);
+  for (const text of ['你好 a', '你好 ', '你好', '你', '']) a.draftChanged('s1', text);
+  assert.equal(native.store.has('draft/s1'), false, 'the empty draft removes the key');
+  // A second surface on the same runtime (the conversation Activity) restores the emptied draft: still nothing.
+  a.draftChanged('s1', '');
+  assert.equal(native.store.has('draft/s1'), false);
+  // Reload, then re-entry with the composer's own store already empty: no older text comes back.
+  assert.equal(runtime(native).reconcile('s1', ''), null);
+});
+
 test('a draft over 16 KB is not written and removes the older one (never resurrect a shorter draft)', () => {
   const native = fakeNativeStore();
   const a = runtime(native);
