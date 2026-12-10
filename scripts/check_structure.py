@@ -3,6 +3,9 @@
 import json, pathlib, re, subprocess, unicodedata, urllib.parse
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 REQUIRED=['README.md','ARCHITECTURE.md','PHILOSOPHY.md','LICENSE','NOTICE','CONTRIBUTING.md','CODE_OF_CONDUCT.md','SECURITY.md','SUPPORT.md','GOVERNANCE.md','CHANGELOG.md','.github/CODEOWNERS','docs/README.md','docs/project-structure.md','docs/getting-started.md','docs/development.md','docs/standards.md','evidence/README.md','spec/protocol.schema.json','scripts/build-android.sh','tooling/diagnostics/build.sh']
+# Deterministic test fixtures that several runtimes read as-is (Python, node, Java host tests); regenerated and
+# compared byte for byte by their generator (--check). No signing material: the hotpatch kit is plain module text.
+ALLOWED_FIXTURE_ARTIFACTS={'flavors/haipro/tests/fixtures/liveos-hotpatch/kit.zip'}
 ALLOWED_ROOT_MD={'README.md','README.zh-CN.md','README.ja.md','ARCHITECTURE.md','PHILOSOPHY.md','CONTRIBUTING.md','CODE_OF_CONDUCT.md','SECURITY.md','SUPPORT.md','GOVERNANCE.md','CHANGELOG.md','AGENTS.md'}
 FORBIDDEN_DOC_PATTERNS=(
  ('larksuite.com','Internal Lark/Feishu URL'),
@@ -66,7 +69,7 @@ for name in sorted(paths):
  rel_parts=p.relative_to(ROOT).parts
  if p.is_symlink():errors.append('Source symlink: '+name)
  if any(x in rel_parts for x in ('out','node_modules','.codex')):errors.append('Generated/private directory tracked: '+name)
- if p.suffix.lower() in ('.apk','.dex','.jar','.img','.qcow2','.pk8','.pem','.key','.jks','.keystore','.zip','.tgz'):errors.append('Forbidden generated/signing artifact: '+name)
+ if p.suffix.lower() in ('.apk','.dex','.jar','.img','.qcow2','.pk8','.pem','.key','.jks','.keystore','.zip','.tgz') and name not in ALLOWED_FIXTURE_ARTIFACTS:errors.append('Forbidden generated/signing artifact: '+name)
  if p.name in ('auth.json','.env'):errors.append('Authentication artifact: '+name)
  if name in tracked and len(rel_parts)==1 and p.suffix=='.md' and p.name not in ALLOWED_ROOT_MD:
   errors.append('Unapproved root markdown file: '+name)

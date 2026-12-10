@@ -12,34 +12,47 @@ phone (`hotpatch/*` actions of the broker's `haipro` op). Every command prints o
     haipro live hotpatch apply FILE.module.js ... [--remove KEY ...] [--note TEXT] [--wait-ms N] [--serial S]
     haipro live hotpatch reset [--wait-ms N] [--serial S]
 
-Broker transport: ``adb forward tcp:0 localabstract:taku-agent-native`` (adbd runs as shell, uid 2000, which the
-broker's native socket admits), one JSON request, half-close, the answer to EOF, then the forward is removed.
+Every device command also takes ``--via app-process|forward`` and ``--broker-jar JAR``.
+
+Broker transport (default ``--via app-process``): a root shell over adb (direct when ``adb shell`` is uid 0, else
+``su 0``) runs ``app_process … org.agentos.lab.LivePolicyActions$Client <base64 request>`` with the running broker's
+own jar, the same client `haipro live policybus` uses. The broker's ``haipro`` op only admits root / system callers;
+``adb forward`` arrives as the shell uid (2000) and is refused by NativeBridge, which the Pixel 9 round showed.
+Requests above 16 KB of base64 travel as a pushed file read by the root shell; the client's argv still caps a request
+at 120 KB of base64. ``--via forward`` keeps the old ``adb forward tcp:0 localabstract:taku-agent-native`` path for a
+broker that admits the shell uid.
 Exit codes: 0 ok, 1 the broker refused (``code`` is its error code, e.g. HOTPATCH_DEP_UNKNOWN), 2 usage or transport.
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import pathlib
+import shlex
 import socket
 import subprocess
 import sys
+import tempfile
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 try:
-    from . import _adb
+    from . import _adb, policybus
 except ImportError:  # run as a plain script
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
-    from liveos.cli import _adb  # type: ignore
+    from liveos.cli import _adb, policybus  # type: ignore
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[4]
 KIT_SCRIPT = REPO_ROOT / "system" / "agent-app" / "scripts" / "build-evolve-kit.cjs"
 BROKER_SOCKET = "taku-agent-native"
 MAX_RESPONSE = 16 * 1024 * 1024
 DEFAULT_WAIT_MS = 5000
+VIAS = ("app-process", "forward")
+INLINE_PAYLOAD_MAX = 16 * 1024  # base64 bytes passed on the adb shell command line; larger requests go as a file
+CLIENT_ARG_MAX = 120 * 1024  # one argv string on Linux is capped at 128 KiB (MAX_ARG_STRLEN)
 Runner = Callable[..., subprocess.CompletedProcess]
 Connect = Callable[[int, float], socket.socket]
 
@@ -55,11 +68,70 @@ def _connect(port: int, timeout: float) -> socket.socket:
     return socket.create_connection(("127.0.0.1", port), timeout=timeout)
 
 
+def _answer(raw: bytes) -> Dict[str, Any]:
+    """The broker's answer object -> ``result``, or BrokerError with the broker's own code."""
+    try:
+        answer = json.loads(raw.decode("utf-8"))
+    except ValueError as exc:
+        raise _adb.AdbError("BROKER_ANSWER_INVALID", raw[:200].decode("utf-8", "replace")) from exc
+    if not isinstance(answer, dict):
+        raise _adb.AdbError("BROKER_ANSWER_INVALID", "not an object")
+    if answer.get("ok") is True:
+        return answer.get("result") or {}
+    message = str(answer.get("message") or "broker refused the call")
+    head = message.split(":", 1)[0].strip()
+    code = head if head.replace("_", "").isalnum() and head.upper() == head and head else "BROKER_REFUSED"
+    raise BrokerError(code, message)
+
+
 def broker_call(serial: Optional[str], action: str, spec: Optional[Dict[str, Any]] = None, *, timeout: float = 60.0,
-                runner: Runner = subprocess.run, connect: Connect = _connect) -> Dict[str, Any]:
+                runner: Runner = subprocess.run, connect: Connect = _connect, via: str = "app-process",
+                jar: Optional[str] = None) -> Dict[str, Any]:
     """One `haipro` op call; returns ``result`` or raises BrokerError (refused) / _adb.AdbError (transport)."""
     request = dict(spec or {})
     request.update({"op": "haipro", "action": action})
+    if via == "forward":
+        return _forward_call(serial, request, timeout=timeout, runner=runner, connect=connect)
+    if via != "app-process":
+        raise ValueError(f"--via {via}: one of {', '.join(VIAS)}")
+    return _client_call(serial, request, timeout=timeout, runner=runner, jar=jar)
+
+
+def _client_call(serial: Optional[str], request: Dict[str, Any], *, timeout: float, runner: Runner,
+                 jar: Optional[str]) -> Dict[str, Any]:
+    """The request through the phone-side root client (``app_process`` with the broker's jar)."""
+    payload = base64.b64encode(json.dumps(request, separators=(",", ":")).encode("utf-8")).decode("ascii")
+    if len(payload) > CLIENT_ARG_MAX:
+        raise _adb.AdbError("BROKER_REQUEST_TOO_LARGE", f"{len(payload)} bytes of base64 > {CLIENT_ARG_MAX}; split the apply")
+    jar_path = jar or policybus.broker_jar(serial, None, runner)
+    q = shlex.quote
+    staged = None
+    if len(payload) > INLINE_PAYLOAD_MAX:
+        staged = f"{_adb.STAGING_DIR}/haipro-hotpatch-{uuid.uuid4().hex}.b64"
+        with tempfile.NamedTemporaryFile("w", suffix=".b64", delete=False, encoding="ascii") as handle:
+            handle.write(payload)
+            local = handle.name
+        try:
+            push = runner([*_adb.adb_base(serial), "push", local, staged], capture_output=True, text=True, timeout=60, check=False)
+        finally:
+            os.unlink(local)
+        if push.returncode != 0:
+            raise _adb.AdbError("ADB_PUSH_FAILED", ((push.stderr or "") + (push.stdout or "")).strip()[-300:])
+        argument = f'"$(cat {q(staged)})"'
+        script = (f"trap 'rm -f {q(staged)}' EXIT; "
+                  f"CLASSPATH={q(jar_path)} app_process /system/bin {q(policybus.CLIENT_CLASS)} {argument}")
+    else:
+        script = f"CLASSPATH={q(jar_path)} exec app_process /system/bin {q(policybus.CLIENT_CLASS)} {payload}"
+    proc = _adb.root_shell(serial, script, runner=runner, timeout=timeout + 15, check=False)
+    lines = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip().startswith("{")]
+    if not lines:
+        raise _adb.AdbError("BROKER_CLIENT_FAILED", ((proc.stderr or "") + (proc.stdout or "")).strip()[-400:])
+    return _answer(lines[-1].encode("utf-8"))
+
+
+def _forward_call(serial: Optional[str], request: Dict[str, Any], *, timeout: float, runner: Runner,
+                  connect: Connect) -> Dict[str, Any]:
+    """The request over ``adb forward`` (shell uid; only for a broker that admits it)."""
     forward = runner([*_adb.adb_base(serial), "forward", "tcp:0", "localabstract:" + BROKER_SOCKET],
                      capture_output=True, text=True, check=False)
     port_text = (forward.stdout or "").strip()
@@ -88,19 +160,7 @@ def broker_call(serial: Optional[str], action: str, spec: Optional[Dict[str, Any
             raise _adb.AdbError("BROKER_UNAVAILABLE", exc.__class__.__name__) from exc
     finally:
         runner([*_adb.adb_base(serial), "forward", "--remove", f"tcp:{port}"], capture_output=True, text=True, check=False)
-    raw = b"".join(chunks)
-    try:
-        answer = json.loads(raw.decode("utf-8"))
-    except ValueError as exc:
-        raise _adb.AdbError("BROKER_ANSWER_INVALID", raw[:200].decode("utf-8", "replace")) from exc
-    if not isinstance(answer, dict):
-        raise _adb.AdbError("BROKER_ANSWER_INVALID", "not an object")
-    if answer.get("ok") is True:
-        return answer.get("result") or {}
-    message = str(answer.get("message") or "broker refused the call")
-    head = message.split(":", 1)[0].strip()
-    code = head if head.replace("_", "").isalnum() and head.upper() == head and head else "BROKER_REFUSED"
-    raise BrokerError(code, message)
+    return _answer(b"".join(chunks))
 
 
 def module_key(source: str) -> str:
@@ -124,7 +184,8 @@ def build_kit(base: str, build_id: str, out: Optional[str], zip_path: Optional[s
     return result
 
 
-def push_kit(serial: Optional[str], zip_path: str, *, runner: Runner = subprocess.run, connect: Connect = _connect) -> Dict[str, Any]:
+def push_kit(serial: Optional[str], zip_path: str, *, runner: Runner = subprocess.run, connect: Connect = _connect,
+             via: str = "app-process", jar: Optional[str] = None) -> Dict[str, Any]:
     if not os.path.isfile(zip_path):
         raise _adb.AdbError("ADB_LOCAL_MISSING", zip_path)
     remote = f"{_adb.STAGING_DIR}/haipro-evolve-kit-{uuid.uuid4().hex}.zip"
@@ -132,7 +193,7 @@ def push_kit(serial: Optional[str], zip_path: str, *, runner: Runner = subproces
     if proc.returncode != 0:
         raise _adb.AdbError("ADB_PUSH_FAILED", ((proc.stderr or "") + (proc.stdout or "")).strip()[-300:])
     try:
-        result = broker_call(serial, "hotpatch/kit/install", {"path": remote}, runner=runner, connect=connect)
+        result = broker_call(serial, "hotpatch/kit/install", {"path": remote}, runner=runner, connect=connect, via=via, jar=jar)
     finally:
         runner([*_adb.adb_base(serial), "shell", "rm", "-f", remote], capture_output=True, text=True, check=False)
     result["pushedBytes"] = os.path.getsize(zip_path)
@@ -142,6 +203,8 @@ def push_kit(serial: Optional[str], zip_path: str, *, runner: Runner = subproces
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="haipro live hotpatch", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--serial")
+    parser.add_argument("--via", choices=VIAS, default=None, help="broker transport (default app-process)")
+    parser.add_argument("--broker-jar", help="broker jar on the phone for the root client (default: the running broker's)")
     sub = parser.add_subparsers(dest="command", required=True)
     kit = sub.add_parser("kit")
     kit_sub = kit.add_subparsers(dest="kit_command", required=True)
@@ -170,6 +233,9 @@ def _parser() -> argparse.ArgumentParser:
     reset = sub.add_parser("reset")
     reset.add_argument("--wait-ms", type=int, default=DEFAULT_WAIT_MS)
     reset.add_argument("--serial", dest="serial_sub")
+    for device_cmd in (push, get, apply, reset, *(sub.choices[n] for n in ("enable", "status"))):
+        device_cmd.add_argument("--via", dest="via_sub", choices=VIAS)
+        device_cmd.add_argument("--broker-jar", dest="broker_jar_sub")
     return parser
 
 
@@ -179,9 +245,14 @@ def run(argv: Sequence[str], *, runner: Runner = subprocess.run, connect: Connec
     if args.command == "kit" and args.kit_command == "build":
         return build_kit(args.base, args.build_id, args.out, args.zip, runner=runner)
     serial = _adb.resolve_serial(getattr(args, "serial_sub", None) or args.serial, env=env, runner=runner)
-    call = lambda action, spec=None, timeout=60.0: broker_call(serial, action, spec, timeout=timeout, runner=runner, connect=connect)  # noqa: E731
+    via = getattr(args, "via_sub", None) or args.via or "app-process"
+    jar = getattr(args, "broker_jar_sub", None) or args.broker_jar
+    if via == "app-process" and not jar:
+        jar = policybus.broker_jar(serial, None, runner)  # once per command, not per call
+    call = lambda action, spec=None, timeout=60.0: broker_call(serial, action, spec, timeout=timeout, runner=runner,  # noqa: E731
+                                                               connect=connect, via=via, jar=jar)
     if args.command == "kit":
-        return push_kit(serial, args.zip, runner=runner, connect=connect)
+        return push_kit(serial, args.zip, runner=runner, connect=connect, via=via, jar=jar)
     if args.command == "enable":
         return call("hotpatch/enable")
     if args.command == "status":

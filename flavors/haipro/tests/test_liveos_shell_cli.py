@@ -365,7 +365,8 @@ class CutTest(CliCase):
         self.assertFalse(list((self.sim.base / "data" / "local" / "tmp").glob("haipro-*")), "staging cleaned")
         # second cut: the guard is already current, nothing reinstalled
         code, obj, _, _ = self.run_cli("cut", "--unit", "systemui", "--apk", str(self.candidate("good2")), "--json")
-        self.assertEqual((code, obj["guard"]["installed"]), (0, []))
+        self.assertEqual(code, 0, obj)
+        self.assertEqual(obj["guard"]["installed"], [])
         code, _, text, _ = self.run_cli("status", "--unit", "systemui")
         self.assertIn('"active"', text)
 

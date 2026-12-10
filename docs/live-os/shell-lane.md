@@ -46,7 +46,7 @@ equal.
 host: apkdiff (vs golden) → cert check → adb push → guard stage → guard cut --detach → poll status --id
 device (guard, root, detached with setsid, ignores HUP/INT/PIPE):
   1 pending.json written + synced              (armed)
-  2 APK in service → prev/, oat/ → .oat.prev   (prev-saved)
+  2 APK in service → <dir>/.haipro-prev (hard link; prev/ copy without links), oat/ → .oat.prev   (prev-saved)
   3 candidate → <dir>/.<apk>.next, owner/mode/label of the target, sync
   4 mv -f in the same directory                (swapped)        then: res-drift → overlay disable/enable
   5 kill <pid> | am force-stop | stop && start (restarted)      (manifest class → stop && start)
@@ -58,6 +58,16 @@ device (guard, root, detached with setsid, ignores HUP/INT/PIPE):
 
 Every rung of the rollback ladder is watched the same way (no-start / flap / probe), only with a commit window equal
 to the probe deadline. When prev and golden are the same bytes and prev just failed, golden is not tried again.
+
+The rungs sit beside the target as hard links (`<dir>/.haipro-prev`, `<dir>/.haipro-golden`), so putting one back is
+`ln` + `mv` on the target's own filesystem: no APK bytes move. The Pixel 9 round measured the old path at 16.8–19.7 s
+for a SystemUI recovery, almost all of it a 43 MB copy from `/data` onto the system overlay plus its sync. Golden is
+linked when it is captured (or copied there once, off the recovery path, when the target no longer holds it); prev is
+linked at step 2. The names do not end in `.apk`, because PackageManager parses every `*.apk` in a package directory
+as a split. Each rung is used only when its sha256 matches; otherwise the guard falls back to `golden/<apk>` (always
+kept) or `prev/<apk>`. On a filesystem without hard links, prev is copied to `prev/` as before and golden once into
+the directory. An in-place write to the target (not something the guard does) also changes a link that shares its
+inode; the sha check catches that, and `golden` repairs the golden rung.
 
 ## Guard reference
 
@@ -91,10 +101,11 @@ after a crash that never swapped), `rejected` / `error` (a detached cut that was
   boot-attempts                   boots since the last sys.boot_completed
   evolve-clean-requested          left after 3 unfinished boots, for the broker (B4)
   <unit>/golden/<apk> golden.json captured once, never overwritten (path, sha256, size, owner, mode, label)
-  <unit>/prev/<apk>   prev.sha    the APK in service before the last trial
+  <unit>/prev/<apk>   prev.sha    the APK in service before the last trial (only when hard links are unavailable)
   <unit>/stage/<apk>  <apk>.sha256
   <unit>/pending.json             {unit,id,target,stagedSha,prevSha,class,armedAtMs,deadlineMs,pusher,guardPid,phase}
-  <unit>/state.json               {unit,package,active,goldenSha,prevSha,target,quarantine,history,lastResult}
+  <unit>/state.json               {unit,package,active,goldenSha,prevSha,target,linked{prev,golden},quarantine,history,lastResult}
+<target dir>/.haipro-golden .haipro-prev   rollback rungs: hard links beside the target (same filesystem)
   <unit>/active quarantine history last.json results/<id>.json guard.log
 ```
 
@@ -161,6 +172,7 @@ root-only environment on a device and are not set by any shipped caller.
 | Is every step idempotent after `kill -9`? | `pending.json` is armed first; recovery looks at the target's sha256, not the phase: still prev → `aborted` (oat/ put back, nothing restarted); otherwise quarantine + rollback ladder. Every mutating command recovers an orphaned trial before doing anything; `boot` does it with file swaps only. | `test_kill9_*`, `test_8_*`, `test_8b_*`, `test_orphaned_trial_is_finished_by_the_poller` |
 | `pidof` empty during the restart gap, or still the old pid | before a new pid is seen, empty and the old pid both mean "not started yet" (5 s deadline); after it, any change or emptiness is a flap | `test_2_*`, `test_3_*`, `test_5_*` |
 | `mv` degrading to a copy across filesystems | the temporary file is created in the target's own directory, so the rename cannot cross a filesystem; the target's sha256 is checked after the rename | `test_1_normal_commit` (no `.next` left) |
+| A rollback copying a large APK across partitions | rungs are hard links beside the target; a rollback is `ln` + `mv` there, with a copy only when links are unavailable or a rung's sha256 is wrong | `FastRollbackTest` |
 | `pending.json` written, swap never happened, then `boot` | target sha equals `prevSha` → `aborted`, oat/ restored, candidate not quarantined | `test_8b_pending_written_but_never_swapped` |
 | The probe itself hangs | every probe attempt runs under `timeout -s KILL` with the time left before the probe deadline; `pm` / `am` / `cmd` are bounded too | `test_4_*`, `test_pm_that_hangs_is_cut_off` |
 | Two `cut`s at once | `mkdir` lock; a live owner → `LOCKED` (exit 20, also reported to a detached caller through `results/<id>.json`); a dead owner is taken over under a second lock so two takers cannot delete each other's fresh lock | `ConcurrencyTest` |

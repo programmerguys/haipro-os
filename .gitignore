@@ -25,6 +25,8 @@ credentials*
 userdata*
 *.log
 *.zip
+# Test fixture the hotpatch tests read (generate.py rebuilds it byte for byte).
+!flavors/haipro/tests/fixtures/liveos-hotpatch/kit.zip
 *.tar.gz
 *.tgz
 *.mp4
