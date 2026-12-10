@@ -14,9 +14,10 @@ import org.json.JSONObject
  * rejected from a third party.
  *
  * - [needs]: the needs-you card: band "where · who", the source's own words (R11), its options as buttons (or only
- *   "view" when it cannot be answered here).
+ *   "view" when it cannot be answered here); a tap anywhere else opens, never answers.
  * - [reply] with `capsule = true`: while the line is lit, an icon-only capsule (group A icon, no group B text) the
  *   user taps to open the reply; `capsule = false`: the same card once opened, without the capsule's short life.
+ *   Its one chip is "view full reply".
  */
 object FusionIslandPayloads {
   /** User-facing words, from `fusion_notch_strings.xml` on the phone and fixed in the goldens. */
@@ -51,6 +52,13 @@ object FusionIslandPayloads {
     return if (where.isEmpty() || task.source == "task" || task.source == "event") who else "$where · $who"
   }
 
+  /**
+   * The needs card. Stock SystemUI runs `tapAction ?: primaryAction` for a tap on the body, the corner glyph and the
+   * accessibility click (`IslandNativeCard.cardTap`), so both are always [OPEN], never an option: only a chip answers.
+   * [OPEN] opens the conversation, or TAKU itself for a task with none ([FusionIslandPublisher] handles both).
+   * Chips (`assistant.suggestions`, the only buttons the stock card draws): the options, or "view" alone when the
+   * ask cannot be answered here.
+   */
   fun needs(task: FusionSnapshot.Task, copy: Copy): JSONObject {
     val needs = requireNotNull(task.needs) { "not a needs task" }
     val actions = JSONArray()
@@ -59,17 +67,16 @@ object FusionIslandPayloads {
       actions.put(option.id)
       suggestions.put(option.id)
     }
-    if (task.threadId != null || !needs.answerable) actions.put(OPEN)
-    val primary = if (needs.answerable) (needs.options.firstOrNull { it.primary } ?: needs.options.firstOrNull())?.id else null
+    actions.put(OPEN)
+    if (!needs.answerable) suggestions.put(OPEN)
     val expanded = JSONObject().put("template", "assistant")
       .put("title", title("${band(task, copy)} · ${copy.needs}"))
       .put("body", chars(codePoints(needs.text, 600), MAX_BODY_CHARS))
       .put("actions", actions)
-      .put("primaryAction", primary ?: OPEN)
+      .put("primaryAction", OPEN)
+      .put("tapAction", OPEN)
       .put("assistant", JSONObject().put("token", token(task.id)).put("phase", "message").put("suggestions", suggestions)
         .put("heightDp", NEEDS_HEIGHT_DP))
-    // Tapping the card opens the conversation, when the card offers that at all.
-    if (task.threadId != null || !needs.answerable) expanded.put("tapAction", OPEN)
     return JSONObject().put("version", 2).put("timeoutS", NEEDS_TIMEOUT_S).put("expanded", expanded)
   }
 
@@ -87,7 +94,7 @@ object FusionIslandPayloads {
       .put("actions", JSONArray().put(OPEN))
       .put("primaryAction", OPEN)
       .put("tapAction", OPEN)
-      .put("assistant", JSONObject().put("token", token(task.id)).put("phase", "message").put("suggestions", JSONArray())
+      .put("assistant", JSONObject().put("token", token(task.id)).put("phase", "message").put("suggestions", JSONArray().put(OPEN))
         .put("heightDp", REPLY_HEIGHT_DP))
     val payload = JSONObject().put("version", 2)
     if (capsule) {
@@ -111,7 +118,7 @@ object FusionIslandPayloads {
     if (kind == "needs") {
       val needs = task.needs ?: return out
       if (needs.answerable) needs.options.take(3).forEach { out[it.id] = it.label }
-      if (task.threadId != null || !needs.answerable) out[OPEN] = copy.view
+      out[OPEN] = copy.view
     } else {
       out[OPEN] = copy.viewFull
     }

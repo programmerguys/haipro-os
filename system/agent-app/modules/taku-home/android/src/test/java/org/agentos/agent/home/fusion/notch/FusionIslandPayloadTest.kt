@@ -84,9 +84,42 @@ class FusionIslandPayloadTest {
     assertEquals(task.needs!!.text, payload.getJSONObject("expanded").getString("body"))
     assertEquals("Mac mini · Claude · 等你", payload.getJSONObject("expanded").getString("title"))
     assertEquals(listOf("approve", "reject", "open"), payload.getJSONObject("expanded").getJSONArray("actions").let { a -> (0 until a.length()).map(a::getString) })
-    assertEquals("approve", payload.getJSONObject("expanded").getString("primaryAction"))
+    assertEquals("open", payload.getJSONObject("expanded").getString("primaryAction"))
     assertEquals(mapOf("approve" to "批准", "reject" to "拒绝", "open" to "查看"),
       FusionIslandPayloads.labels(task, FusionIslandPayloads.Copy(view = "查看"), "needs"))
+  }
+
+  private fun strings(a: JSONArray): List<String> = (0 until a.length()).map(a::getString)
+
+  /** Stock SystemUI's body tap / corner glyph / accessibility click runs `tapAction ?: primaryAction`: never an option. */
+  @Test fun aTapOnANeedsCardNeverAnswers() {
+    val needs = fixtures().map { JSONObject(it.readText()) }.filter { it.getString("kind") == "needs" }
+    assertTrue("needs goldens", needs.size >= 3)
+    for (fixture in needs) {
+      val (payload, task) = build(fixture)
+      val expanded = payload.getJSONObject("expanded")
+      val tap = expanded.optString("tapAction").ifEmpty { expanded.optString("primaryAction") }
+      val options = task.needs!!.options.map { it.id }.toSet()
+      assertFalse("${fixture.optString("name")}: tap runs $tap", tap in options)
+      assertEquals(FusionIslandPayloads.OPEN, expanded.getString("tapAction"))
+      assertEquals(FusionIslandPayloads.OPEN, expanded.getString("primaryAction"))
+      assertTrue(FusionIslandPayloads.OPEN in strings(expanded.getJSONArray("actions")))
+      assertTrue(FusionIslandPayloads.OPEN in FusionIslandPayloads.labels(task, FusionIslandPayloads.Copy(), "needs"))
+    }
+    // The golden that used to approve on a tap: a proposal with no conversation.
+    val (payload, _) = build(JSONObject(File(dir, "needs-proposal-no-thread.json").readText()))
+    assertEquals("open", payload.getJSONObject("expanded").getString("tapAction"))
+  }
+
+  /** The stock card draws only `assistant.suggestions` as buttons: the reply's "view full reply", a view-only "view". */
+  @Test fun everyCardHasItsButtons() {
+    for (name in listOf("capsule-done.json", "capsule-failed.json", "card-long-reply.json", "needs-phone-view-only.json")) {
+      val (payload, _) = build(JSONObject(File(dir, name).readText()))
+      val suggestions = strings(payload.getJSONObject("expanded").getJSONObject("assistant").getJSONArray("suggestions"))
+      assertEquals(name, listOf(FusionIslandPayloads.OPEN), suggestions)
+    }
+    val (approve, _) = build(JSONObject(File(dir, "needs-mac-approve.json").readText()))
+    assertEquals(listOf("approve", "reject"), strings(approve.getJSONObject("expanded").getJSONObject("assistant").getJSONArray("suggestions")))
   }
 
   @Test fun aLongReplyIsCutTo1200CodePointsAndFitsSystemUi() {
@@ -108,7 +141,9 @@ class FusionIslandPayloadTest {
     val brand = FusionTokens.NotchColorArgb.line
     assertEquals(green, NotchLineMotion.flashColor(green, brand, 0, reduced = false))
     assertEquals(green, NotchLineMotion.flashColor(green, brand, 549, reduced = false))
-    assertEquals(NotchLineMotion.mix(green, brand, 0.5f), NotchLineMotion.flashColor(green, brand, 775, reduced = false))
+    // The cross to brand follows `ease` (FM-C1), not a straight line.
+    assertEquals(NotchLineMotion.mix(green, brand, NotchLineMotion.ease(0.5f)), NotchLineMotion.flashColor(green, brand, 775, reduced = false))
+    assertTrue(NotchLineMotion.ease(0.5f) > 0.6f)
     assertEquals(brand, NotchLineMotion.flashColor(green, brand, 1_000, reduced = false))
     // Reduced motion: the colour held 550 ms, then straight back.
     assertEquals(green, NotchLineMotion.flashColor(green, brand, 549, reduced = true))

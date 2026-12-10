@@ -20,9 +20,11 @@ object NotchMemory {
   /** The cell value for [state] at ([nowElapsed], [nowWall]). */
   fun toCell(state: NotchState, nowElapsed: Long, nowWall: Long): Map<String, Any> {
     val out = LinkedHashMap<String, Any>()
-    out["presentation"] = name(state.presentation)
-    FusionNotchReducer.islandTask(state.presentation)?.let { out["taskId"] = it }
-    when (val p = state.presentation) {
+    // A hint is not revived after a restart, but the lit line it covers is: that is what the cell keeps.
+    val shown = (state.presentation as? Presentation.Hint)?.resume ?: state.presentation
+    out["presentation"] = name(shown)
+    FusionNotchReducer.islandTask(shown)?.let { out["taskId"] = it }
+    when (val p = shown) {
       is Presentation.Lit -> {
         out["until"] = (nowWall + (p.untilElapsed - nowElapsed)).coerceAtLeast(0)
         out["firstLit"] = (nowWall - (nowElapsed - p.firstLitElapsed)).coerceAtLeast(0)

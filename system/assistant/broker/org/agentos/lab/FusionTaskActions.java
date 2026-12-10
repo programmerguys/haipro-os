@@ -323,26 +323,36 @@ final class FusionTaskActions implements FusionActions.Group {
             if (!offered) throw new IllegalArgumentException(OPTION_INVALID);
             String owner;
             synchronized (lock) { owner = owners.get(id); }
-            JSONObject delivered;
-            if ("probe".equals(owner)) {
-                synchronized (lock) {
-                    FusionTasks.Raw probe = probes.get(id);
-                    if (probe == null) throw new IllegalArgumentException(NOT_FOUND);
-                    probe.state = FusionTasks.RUNNING;
-                    probe.needs = null;
-                    probe.updatedAt = clock.getAsLong();
-                }
-                delivered = new JSONObject();
-            } else {
-                FusionTaskSources.Source source = null;
+            FusionTaskSources.Source source = null;
+            if (!"probe".equals(owner)) {
                 for (FusionTaskSources.Source s : sources) if (s.name().equals(owner)) { source = s; break; }
                 if (source == null) throw new IllegalStateException(FusionTaskSources.ANSWER_UNSUPPORTED);
-                delivered = source.answer(id, askId, optionId);
             }
-            ledger.answer(askId, id);
+            // Claim first, deliver second: once the source has acted outside the broker, nothing after it (a ledger
+            // write, the record, a refresh) can leave the ask open for a retry to deliver again.
+            if (!ledger.claim(askId, id)) throw new IllegalStateException(ASK_CLOSED);
+            JSONObject delivered;
+            try {
+                if (source == null) {
+                    synchronized (lock) {
+                        FusionTasks.Raw probe = probes.get(id);
+                        if (probe == null) throw new IllegalArgumentException(NOT_FOUND);
+                        probe.state = FusionTasks.RUNNING;
+                        probe.needs = null;
+                        probe.updatedAt = clock.getAsLong();
+                    }
+                    delivered = new JSONObject();
+                } else {
+                    delivered = source.answer(id, askId, optionId);
+                }
+            } catch (Exception refused) {
+                // The source refused (it threw before acting): the ask is open again for a real answer.
+                ledger.release(askId);
+                throw refused;
+            }
             JSONObject record = new JSONObject().put("askId", askId).put("optionId", optionId).put("at", clock.getAsLong());
             synchronized (lock) { answers.put(id, record); trimAnswers(); }
-            refresh();
+            try { refresh(); } catch (Exception late) { System.err.println("HaiPro Fusion refresh after answer failed: " + late); }
             return new JSONObject().put("taskId", id).put("answer", record).put("delivered", delivered == null ? new JSONObject() : delivered);
         }
     }

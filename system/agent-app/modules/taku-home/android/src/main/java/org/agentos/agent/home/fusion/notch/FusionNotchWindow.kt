@@ -25,15 +25,31 @@ import org.agentos.agent.home.fusion.core.FusionTokens
  * INTERNAL_SYSTEM_WINDOW, which Home holds) and drawn at opacity 1 ([fidelity] `trusted`). When that is refused, or
  * the policy says `trustedOverlay: off`, it is drawn at 0.8 like `WorkingGlowOverlay`, so it never trips the touch
  * occlusion rule for the status bar beneath ([fidelity] `alpha80`; the controller then shows hints on the island's
- * smallest card instead). Which one the Pixel 9 grants is V1, measured on the device.
+ * smallest card instead). Which one the Pixel 9 grants is V1, measured on the device. A policy flip while windows are
+ * up ([adoptPolicy]) takes them down at once, so the next render adds them again under the new rule.
+ *
+ * Geometry follows the display: a rotation (or any display change that moves the camera) takes both windows down
+ * and tells [onGeometry], and the controller draws them again at the new camera (a sweep can hang there for minutes,
+ * a solid line for hours).
  */
 internal class FusionNotchWindow(private val context: Context) {
   private val wm = context.getSystemService(WindowManager::class.java)
   private val main = Handler(Looper.getMainLooper())
   private var line: NotchLineView? = null
   private var lineLayout: NotchGeometry.Layout? = null
-  private var hint: View? = null
+  private var hint: NotchHintView? = null
+  /** Hints on their way out (their windows go when the exit animation ends). */
+  private val leaving = ArrayList<NotchHintView>()
   private var removeLine: Runnable? = null
+  /** The trustedOverlay policy each attached window was added under. */
+  private var linePolicy: String? = null
+  private var hintPolicy: String? = null
+  /** The camera the attached windows were placed at. */
+  private var placedAt: NotchGeometry.Camera? = null
+  private var placedRotation = 0
+  private var displayListener: android.hardware.display.DisplayManager.DisplayListener? = null
+  /** Called on the main thread after a display change moved the camera and the windows were taken down. */
+  var onGeometry: (() -> Unit)? = null
   /** `trusted`, `alpha80` or `unknown` (no window yet). */
   var fidelity = "unknown"
     private set
@@ -71,6 +87,12 @@ internal class FusionNotchWindow(private val context: Context) {
    * line is held back only by immersive full screen: the window stays, empty, to learn when the status bar returns).
    */
   fun line(mode: LineMode, progress: Float?, flash: Flash?, nowElapsed: Long, trustedPolicy: String, keepAttached: Boolean) {
+    // Added under another trustedOverlay rule: away now (no fade), and added again below under the new one.
+    if (line != null && linePolicy != trustedPolicy) {
+      removeLine?.let { main.removeCallbacks(it) }
+      removeLine = null
+      detachLine()
+    }
     if (mode == LineMode.Hidden && flash == null && line == null) {
       if (keepAttached) attachLine(trustedPolicy) else return
     }
@@ -106,6 +128,8 @@ internal class FusionNotchWindow(private val context: Context) {
       FusionSurfaces.addLineView(wm, view, params)
       line = view
       lineLayout = layout
+      linePolicy = trustedPolicy
+      placed(camera)
     } catch (failed: RuntimeException) {
       Log.w(TAG, "Fusion notch line window unavailable", failed)
     }
@@ -115,37 +139,97 @@ internal class FusionNotchWindow(private val context: Context) {
     val view = line ?: return
     line = null
     lineLayout = null
+    linePolicy = null
     runCatching { FusionSurfaces.removeOverlayView(wm, view) }
     if (immersive) { immersive = false; onImmersive?.invoke() }
   }
 
-  /** Shows the hint bar (replacing one already up) for a legal [cause]; the controller removes it at its deadline. */
+  /**
+   * Shows the hint bar (replacing one already up, at once) for a legal [cause]; the controller ends it at its
+   * deadline with [removeHint], which plays the way out. [text] is fitted to the bar first ([NotchHintView.fit]).
+   */
   fun hint(text: String, plain: Boolean, cause: FusionSurfaces.Cause, trustedPolicy: String) {
-    removeHint()
+    removeHint(animate = false)
     val camera = camera()
     val density = context.resources.displayMetrics.density
-    val box = NotchGeometry.hint(camera, density, NotchHintView.contentWidth(context, text, plain))
-    val view = NotchHintView(context, text, plain, camera, box).also { it.reduced = reduced }
+    val shown = NotchHintView.fit(context, text, plain)
+    val box = NotchGeometry.hint(camera, density, NotchHintView.contentWidth(context, shown, plain))
+    val view = NotchHintView(context, shown, plain, camera, box).also { it.reduced = reduced }
+    view.contentDescription = text
+    view.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
     try {
       FusionSurfaces.addOverlayView(wm, view, params(box, "TakuFusionHint", trustedPolicy), FusionSurfaces.Surface.Hint, cause)
       hint = view
+      hintPolicy = trustedPolicy
+      placed(camera)
     } catch (failed: RuntimeException) {
       Log.w(TAG, "Fusion hint window unavailable", failed)
     }
   }
 
-  fun removeHint() {
+  /** Ends the hint: [animate] plays the way out (text, then the shape back into the camera) before the window goes. */
+  fun removeHint(animate: Boolean = true) {
     val view = hint ?: return
     hint = null
-    runCatching { FusionSurfaces.removeOverlayView(wm, view) }
+    hintPolicy = null
+    if (!animate || !view.isAttachedToWindow) { detachHint(view); return }
+    leaving += view
+    view.onGone = { detachHint(view) }
+    view.leave()
+    // Fail-safe: a view that stops drawing (screen off mid-exit) still goes.
+    main.postDelayed({ detachHint(view) }, NotchHintMotion.outMs(reduced) + 100)
   }
 
-  /** Everything away at once (part stopped, screen off). */
+  private fun detachHint(view: NotchHintView) {
+    leaving -= view
+    if (view.isAttachedToWindow || view.parent != null) runCatching { FusionSurfaces.removeOverlayView(wm, view) }
+  }
+
+  /** Everything away at once (part stopped, screen off, display moved, policy flipped). */
   fun clear() {
     removeLine?.let { main.removeCallbacks(it) }
     removeLine = null
     detachLine()
-    removeHint()
+    removeHint(animate = false)
+    leaving.toList().forEach(::detachHint)
+  }
+
+  /**
+   * True (after taking every window down) when a window is up under a trustedOverlay rule other than [trustedPolicy]:
+   * the caller then draws again, and the windows come back under the new rule.
+   */
+  fun adoptPolicy(trustedPolicy: String): Boolean {
+    val stale = (line != null && linePolicy != trustedPolicy) || (hint != null && hintPolicy != trustedPolicy)
+    if (stale) clear()
+    return stale
+  }
+
+  private fun rotation(): Int = runCatching {
+    context.getSystemService(android.hardware.display.DisplayManager::class.java)?.getDisplay(android.view.Display.DEFAULT_DISPLAY)?.rotation
+  }.getOrNull() ?: 0
+
+  private fun placed(camera: NotchGeometry.Camera) {
+    placedAt = camera
+    placedRotation = rotation()
+    if (displayListener != null) return
+    val displays = context.getSystemService(android.hardware.display.DisplayManager::class.java) ?: return
+    val listener = object : android.hardware.display.DisplayManager.DisplayListener {
+      override fun onDisplayAdded(displayId: Int) = Unit
+      override fun onDisplayRemoved(displayId: Int) = Unit
+      override fun onDisplayChanged(displayId: Int) {
+        if (displayId != android.view.Display.DEFAULT_DISPLAY) return
+        val before = placedAt ?: return
+        if (line == null && hint == null) return
+        val moved = rotation() != placedRotation || runCatching { camera() }.getOrNull().let { it != null && it != before }
+        if (!moved) return
+        clear()
+        placedAt = null
+        // Next loop: the window metrics the new camera is read from have caught up with the display by then.
+        main.post { onGeometry?.invoke() }
+      }
+    }
+    displays.registerDisplayListener(listener, main)
+    displayListener = listener
   }
 
   private fun params(box: NotchGeometry.Box, title: String, trustedPolicy: String): WindowManager.LayoutParams {

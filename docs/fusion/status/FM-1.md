@@ -81,6 +81,39 @@ looked parts up in the real APK, so it failed as soon as any part shipped. It no
 - **Immersive** is the line window's insets (status bar hidden). While a running line is held back only by
   immersive, the empty window stays, so it can see the status bar come back. This needs checking on the device.
 
+## QA round 1 fixes (Codex ①, Fable 5.2 ②, on eb7d2467)
+
+- **One answer, durably** (Codex): `fusion/task/answer` claims the ask in the ledger (written to the store) *before*
+  the source acts, and gives the claim back only if the source throws. A ledger write, the record or a refresh
+  failing after delivery can no longer leave the ask open for a retry. `FusionActionReceiver` keeps the pressed asks
+  in device-protected prefs (newest 64, `commit`), so a replayed PendingIntent after a process death is dropped
+  before it reaches the broker. Proposal labels are cut to 80 like the text.
+- **Policy flips take effect on what is up** (Codex, Fable M9): a window added under another `trustedOverlay` rule
+  is taken down and added again under the new one; a lit line or an open card whose task the table now says `none`
+  for goes at once (only `none`: `needsQuiet` never takes back an open card).
+- **M1** the needs card's `primaryAction` and `tapAction` are always `open`; a body tap, the corner glyph or the
+  accessibility click never answers. **M2** the reply card's chip is "view full reply", a view-only needs card's is
+  "view". **M3** the island notification is private with a state-word public version; answer actions need an unlock.
+- **M4** halo σ = 7 dp (Skia radius `(σ − 0.5) / 0.57735`), always brand, 26 % / 42 % by mode, 300 ms between.
+  **M5** hint: ellipsized to the 320 dp bar, grows from the camera on `drawer`, leaves (text 160 ms, shape 224 ms;
+  reduced 120 ms fades), 1 dp `rimDark` in Dark, FM-C1's check glyph (1.5 dp). **M6** `cut()` ends in "…".
+  **M7** a display change that moves the camera takes the windows down and draws them again at the new camera.
+- **M8** a lit line covered by a hint keeps its capsule and comes back for the rest of its time without a second
+  flash; one pushed off by a needs card comes back the same way when the card goes (its capsule posted again,
+  `resumed`). Neither counts as a second light. **M10** a running task's notification has no text repeating its
+  title; an ended one without a message neither.
+- Also: progress clamped to the track, reduced motion jumps progress, the flash crosses on `ease`.
+- **Kept as designed** (刘海): a closed needs card leaves the untimed solid line, which is not touchable; the -1 page
+  strip or the task notification continue it.
+
+### Drawn by stock SystemUI (lane A cannot change)
+
+- The assistant card never draws `title` (`IslandAssistantCard.kt:69-73`): no "where · who" band, no "Needs you".
+- Every chip is drawn non-primary (`IslandAssistantCard.kt:90`): approve and reject look the same.
+- A body tap always runs `tapAction ?: primaryAction`, so it opens TAKU (now always `open`); "only the corner opens
+  the full conversation" is not possible on the stock card.
+- Chips are 40 dp high, under the 44 dp minimum target.
+
 ## Not done here, and why
 
 - **Hint on the island's smallest card when `fidelity` is `alpha80`** (§2.6): it depends on V1. The hint window
@@ -100,13 +133,13 @@ looked parts up in the real APK, so it failed as soon as any part shipped. It no
 
 | Check | Result |
 | --- | --- |
-| `bash system/assistant/test-fusion-tasks-host.sh` (android.jar `-Werror` pass, JVM pass, snapshot vs schema, Assistant notices) | pass: FusionTasksTest 106 checks, snapshot matches `haipro.fusion-feed/1`, FusionTaskNoticesTest 13 |
+| `bash system/assistant/test-fusion-tasks-host.sh` (android.jar `-Werror` pass, JVM pass, snapshot vs schema, Assistant notices) | pass: FusionTasksTest 114 checks, snapshot matches `haipro.fusion-feed/1`, FusionTaskNoticesTest 15 (after QA round 1) |
 | `bash system/assistant/test-fusion-island-payload-host.sh` (goldens through SystemUI's `IslandPayload.parse`) | pass: 6 goldens accepted from Taku Agent, `reserved_template` from a third party and an unsigned `org.agentos.agent` (18 checks) |
 | `test-fusion-core-host.sh`, `test-liveos-families-host.sh`, `test-liveos-policy-bus-host.sh`, `test-broker-notify-host.sh`, `test-builtin-skill-host.sh`, `test-native-turn-skills-host.sh`, `test-haipro-host.sh`, `test-proactive-events-host.sh` | all pass (130, 525, all suites, 22, 137, 186, 47, 20 checks) |
 | `bash system/assistant/build.sh` (Python 3.14 first on PATH, kotlinc 2.3.20) | broker jar + `AgentOSAssistant.apk`; Android API check: 0 references missing |
-| Gradle `:taku-home:testDebugUnitTest` (`JAVA_HOME=openjdk@17`, `--max-workers=4`) | 448 tests, 0 failed (410 before + 38 new: reducer 26, admission 3, geometry 4, payloads 5) |
+| Gradle `:taku-home:testDebugUnitTest` (`JAVA_HOME=openjdk@17`, `--max-workers=4`) | 492 tests, 0 failed after QA round 1 (first push: 448) |
 | Gradle `:taku-agent-bridge:testDebugUnitTest` | 376 tests, 0 failed |
-| `npm run check:fusion` | tokens match; 19/19 fixtures; red lines: 41 files, 0 violations |
+| `npm run check:fusion` | tokens match; 19/19 fixtures; red lines: 52 files, 0 violations |
 | `python3 scripts/check_structure.py` | no errors |
 | `python3 -m unittest flavors/haipro/tests/test_fusion_{cli,tokens,task_cli}.py` | 34 tests OK (2 skipped: Pillow) |
 | `flavors/haipro/apply-flavor.py --check` | only the two findings `main` already has (#158's hot-patch fixtures) |
@@ -138,6 +171,6 @@ overlay), V7 (icon-only capsule on 1.4.3) and V12 (question text) are decided th
 
 | Lane | Status |
 | --- | --- |
-| ① Logic and concurrency (Codex) | pending |
-| ② Visual and restraint (Fable 5.2: frames `run needs done open a4`) | pending (needs the device shots) |
+| ① Logic and concurrency (Codex) | round 1 CHANGES_REQUESTED on eb7d2467; fixed (see above), re-check pending |
+| ② Visual and restraint (Fable 5.2: frames `run needs done open a4`) | round 1 CHANGES_REQUESTED (M1–M10) on eb7d2467; fixed, re-check pending |
 | ③ Pixel 9 | pending |

@@ -56,8 +56,6 @@ internal object FusionTaskNotices {
         val builder = Notification.Builder(context, CHANNEL)
             .setSmallIcon(icon)
             .setContentTitle(notice.title)
-            .setContentText(notice.text)
-            .setStyle(Notification.BigTextStyle().bigText(notice.text))
             .setContentIntent(open)
             .setOnlyAlertOnce(true)
             .setOngoing(notice.ongoing)
@@ -66,6 +64,7 @@ internal object FusionTaskNotices {
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setPublicVersion(public)
             .setCategory(if (notice.ongoing) Notification.CATEGORY_PROGRESS else Notification.CATEGORY_STATUS)
+        if (notice.text.isNotEmpty()) builder.setContentText(notice.text).setStyle(Notification.BigTextStyle().bigText(notice.text))
         if (notice.view) {
             builder.addAction(Notification.Action.Builder(null as Icon?, words.view, open).setAuthenticationRequired(true).build())
         }

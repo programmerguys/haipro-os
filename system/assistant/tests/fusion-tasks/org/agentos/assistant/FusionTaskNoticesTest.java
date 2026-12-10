@@ -20,7 +20,7 @@ public final class FusionTaskNoticesTest {
         FusionTaskNoticesText.Words words = new FusionTaskNoticesText.Words("在跑", "等你", "完成", "没做完", "查看");
         FusionTaskNoticesText.Notice running = FusionTaskNoticesText.notice(new JSONObject().put("state", "running")
                 .put("prompt", "整理今天的邮件\n然后发给我").put("message", "Taku is working."), words);
-        check(running.getTitle().equals("在跑 · 整理今天的邮件") && running.getText().equals("整理今天的邮件"), "running: state word · first line of the task");
+        check(running.getTitle().equals("在跑 · 整理今天的邮件") && running.getText().isEmpty(), "running: state word · first line of the task, no text repeating it");
         check(running.getOngoing() && !running.getView() && !running.getCancel(), "running is ongoing, without a button");
         check(FusionTaskNoticesText.notice(new JSONObject().put("state", "queued").put("prompt", "x"), words).getOngoing(), "queued counts as running");
         FusionTaskNoticesText.Notice needs = FusionTaskNoticesText.notice(new JSONObject().put("state", "needs_user")
@@ -30,7 +30,10 @@ public final class FusionTaskNoticesTest {
         FusionTaskNoticesText.Notice done = FusionTaskNoticesText.notice(new JSONObject().put("state", "completed")
                 .put("prompt", "查天气").put("message", "明天晴，最高 12 度。"), words);
         check(done.getTitle().equals("完成 · 查天气") && done.getText().equals("明天晴，最高 12 度。") && !done.getOngoing(), "done: the result as text, dismissable");
-        check(FusionTaskNoticesText.notice(new JSONObject().put("state", "failed").put("prompt", "发周报"), words).getTitle().equals("没做完 · 发周报"), "failed");
+        FusionTaskNoticesText.Notice failed = FusionTaskNoticesText.notice(new JSONObject().put("state", "failed").put("prompt", "发周报"), words);
+        check(failed.getTitle().equals("没做完 · 发周报") && failed.getText().isEmpty(), "failed with no message: no text repeating the title");
+        check(FusionTaskNoticesText.notice(new JSONObject().put("state", "completed").put("prompt", "查天气").put("message", " 查天气 "), words)
+                .getText().isEmpty(), "a message that only repeats the task adds no text");
         check(FusionTaskNoticesText.notice(new JSONObject().put("state", "cancelled"), words).getCancel(), "a task the user stopped takes its notification away");
         check(FusionTaskNoticesText.notice(new JSONObject().put("state", "weird"), words) == null, "an unknown state falls back to the receiver's path");
         StringBuilder longTitle = new StringBuilder();
@@ -42,6 +45,7 @@ public final class FusionTaskNoticesTest {
         check(!source.contains("setRequestPromotedOngoing"), "R6: the notifier never asks for promotion");
         check(source.contains("IMPORTANCE_LOW") && !source.contains("IMPORTANCE_DEFAULT") && !source.contains("IMPORTANCE_HIGH")
                 && !source.contains("setSound") && !source.contains("Vibrat"), "R5: a low-importance channel, no sound, no vibration");
+        check(source.contains("if (notice.text.isNotEmpty()) builder.setContentText"), "an empty text sets neither the content text nor BigText");
         check(source.contains("setOnlyAlertOnce(true)") && source.contains("setAuthenticationRequired(true)"), "alerts once; the needs button asks for an unlock");
         System.out.println("FusionTaskNoticesTest: " + checks + " checks passed");
     }

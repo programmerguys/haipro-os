@@ -37,7 +37,7 @@
   "payload": {
     "expanded": {
       "template": "assistant",
-      "primaryAction": "approve",
+      "primaryAction": "open",
       "assistant": {
         "phase": "message",
         "suggestions": [

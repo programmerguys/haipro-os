@@ -26,7 +26,7 @@
       "primaryAction": "open",
       "assistant": {
         "phase": "message",
-        "suggestions": [],
+        "suggestions": ["open"],
         "heightDp": 300,
         "token": "fusion:dg_7c2e0002"
       },

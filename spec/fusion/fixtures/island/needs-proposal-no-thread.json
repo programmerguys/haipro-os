@@ -41,7 +41,7 @@
   "payload": {
     "expanded": {
       "template": "assistant",
-      "primaryAction": "approve",
+      "primaryAction": "open",
       "assistant": {
         "phase": "message",
         "suggestions": [
@@ -52,12 +52,14 @@
         "heightDp": 220,
         "token": "fusion:1765339012001"
       },
+      "tapAction": "open",
       "title": "Taku · 等你",
       "body": "新邮件：发票已到",
       "actions": [
         "approve",
         "reject",
-        "later"
+        "later",
+        "open"
       ]
     },
     "timeoutS": 3600,

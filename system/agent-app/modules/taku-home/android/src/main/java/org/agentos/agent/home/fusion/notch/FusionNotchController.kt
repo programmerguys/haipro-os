@@ -72,6 +72,8 @@ internal class FusionNotchController(private val context: Context) {
     if (started) return
     started = true
     window.onImmersive = { dispatch(NotchEvent.Context) }
+    // Rotated (the camera moved): the windows were taken down; draw again at the new camera, the hint included.
+    window.onGeometry = { hintShown = null; dispatch(NotchEvent.Context) }
     ContextCompat.registerReceiver(context, screen, IntentFilter().apply {
       addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_USER_PRESENT)
     }, ContextCompat.RECEIVER_NOT_EXPORTED)
@@ -142,7 +144,8 @@ internal class FusionNotchController(private val context: Context) {
       is Effect.PostNeeds -> island.postNeeds(effect.task, copy)
       is Effect.PostLitCapsule -> {
         // The device round's latency sample (fm1-notch.sh done): the snapshot's broker time against Home's lit time.
-        Log.i(TAG, "lit ${effect.task.id} seq=${state.snapshot.seq} snapshotAt=${state.snapshot.at} litAt=${System.currentTimeMillis()}")
+        Log.i(TAG, "lit ${effect.task.id} seq=${state.snapshot.seq} snapshotAt=${state.snapshot.at} litAt=${System.currentTimeMillis()}" +
+          if (effect.resumed) " resumed" else "")
         island.postReply(effect.task, copy, capsule = true)
       }
       Effect.ExpandCard -> FusionNotchReducer.islandTask(state.presentation)?.let(island::expand)
@@ -173,6 +176,8 @@ internal class FusionNotchController(private val context: Context) {
       hintShown = null
       return
     }
+    // trustedOverlay changed under windows that are up (e.g. `off`): they went down; add them again under the new rule.
+    if (window.adoptPolicy(params.trustedOverlay)) hintShown = null
     val p = state.presentation
     val mode = when (p) {
       is Presentation.Line -> when { p.solid -> LineMode.Solid; p.progress != null -> LineMode.Progress; else -> LineMode.Sweep }
@@ -184,8 +189,10 @@ internal class FusionNotchController(private val context: Context) {
     val keep = mode == LineMode.Hidden && context.immersive && heldByImmersive(state, context, params, admit)
     window.line(mode, (p as? Presentation.Line)?.progress, flash, context.nowElapsed, params.trustedOverlay, keep)
     if (p is Presentation.Hint) {
-      if (hintShown != p) {
-        hintShown = p
+      // The same hint with or without the lit line it covers is still the same bar: not shown again.
+      val shown = p.copy(resume = null)
+      if (hintShown != shown) {
+        hintShown = shown
         val cause = pendingHintCause ?: if (p.plain) FusionSurfaces.Cause.TaskFailureOutsideChat else FusionSurfaces.Cause.UserActionResult
         pendingHintCause = null
         window.hint(p.text, p.plain, cause, params.trustedOverlay)

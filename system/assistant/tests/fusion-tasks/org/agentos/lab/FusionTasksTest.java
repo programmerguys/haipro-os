@@ -69,6 +69,7 @@ public final class FusionTasksTest {
         delegates();
         ledger();
         actions(snapshotOut);
+        answerOnce();
         System.out.println("FusionTasksTest: " + checks + " checks passed");
     }
 
@@ -416,6 +417,56 @@ public final class FusionTasksTest {
         check(ledger.ack("dg_00000009", clock.get()), "hook task.ack");
         group.close();
         feed.close();
+        FusionActions.resetForTest();
+    }
+
+    // ------------------------------------------------------------------ one answer: claim first, deliver second
+
+    static void answerOnce() throws Exception {
+        System.out.println("== answer once (claim before delivery)");
+        AtomicLong clock = new AtomicLong(NOW);
+        FusionLedger.Store store = FusionLedger.memory();
+        FusionLedger ledger = new FusionLedger(store, clock::get, ZONE);
+        FusionTaskActions group = new FusionTaskActions(ledger, clock::get);
+        FusionTasks.Raw ev = new FusionTasks.Raw("ev_1", "event", "needs");
+        ev.title = "invoice";
+        ev.startedAt = NOW - 1_000;
+        ev.needs = FusionTasks.proposalNeeds("ev_1", "新邮件：发票已到", java.util.Map.of("approve", "批".repeat(200)));
+        check(ev.needs.getJSONArray("options").getJSONObject(0).getString("label").codePointCount(0, 80) <= 80
+                && ev.needs.getJSONArray("options").getJSONObject(0).getString("label").length() <= 80, "proposal labels are cut like the text");
+        int[] delivered = {0};
+        boolean[] refuse = {true};
+        boolean[] ledgerSawClaim = {false};
+        group.addSource(new FusionTaskSources.Source() {
+            @Override public String name() { return "event"; }
+            @Override public List<FusionTasks.Raw> read(long now) { return List.of(ev); }
+            @Override public JSONObject answer(String taskId, String askId, String optionId) {
+                if (refuse[0]) throw new IllegalStateException("EVENT_BUSY");
+                ledgerSawClaim[0] = ledger.answered(askId);
+                delivered[0]++;
+                return new JSONObject().put("ok", true);
+            }
+        });
+        group.refresh();
+        JSONObject spec = new JSONObject().put("taskId", "ev_1").put("askId", "proposal:ev_1").put("optionId", "approve");
+        rejects("EVENT_BUSY", () -> group.control("fusion/task/answer", spec, null));
+        check(!ledger.answered("proposal:ev_1") && delivered[0] == 0, "a source that refuses gives the claim back: the ask is open again");
+        refuse[0] = false;
+        group.control("fusion/task/answer", spec, null);
+        check(delivered[0] == 1 && ledgerSawClaim[0], "the ask is claimed (and written) before the source acts");
+        rejects("FUSION_ASK_CLOSED", () -> group.control("fusion/task/answer", spec, null));
+        check(delivered[0] == 1, "a repeat (the task still lists the ask) is closed, not delivered again");
+        FusionTaskActions restarted = new FusionTaskActions(new FusionLedger(store, clock::get, ZONE), clock::get);
+        restarted.addSource(new FusionTaskSources.Source() {
+            @Override public String name() { return "event"; }
+            @Override public List<FusionTasks.Raw> read(long now) { return List.of(ev); }
+            @Override public JSONObject answer(String taskId, String askId, String optionId) { delivered[0]++; return new JSONObject(); }
+        });
+        restarted.refresh();
+        rejects("FUSION_ASK_CLOSED", () -> restarted.control("fusion/task/answer", spec, null));
+        check(delivered[0] == 1, "a replayed button after a broker restart finds the ask closed (durable claim)");
+        group.close();
+        restarted.close();
         FusionActions.resetForTest();
     }
 }

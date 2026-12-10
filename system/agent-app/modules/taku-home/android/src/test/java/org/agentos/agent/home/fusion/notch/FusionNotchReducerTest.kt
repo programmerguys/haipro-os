@@ -254,12 +254,94 @@ class FusionNotchReducerTest {
     assertEquals(Presentation.Hint("需要权限", true, 6_000), step(NotchEvent.HintRequest("需要权限", true, true), context(0)))
     val long = step(NotchEvent.HintRequest("一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十", false, false), context(0)) as Presentation.Hint
     assertEquals(24, long.text.codePointCount(0, long.text.length))
+    assertTrue("a cut text says so", long.text.endsWith("…"))
     state = NotchState()
     feed(0, task("n", "needs"))
     assertEquals(Presentation.Needs("n", "ask-n"), step(NotchEvent.HintRequest("x", false, false), context(1)))
   }
 
+  // ---- covered lit lines come back (Fable M8) ---------------------------------------------------------------------
+
+  private val longReply = "a reply that is long enough to stay a lit line"
+
+  @Test fun aHintOverALitLineGivesItBackForTheRestOfItsTimeWithoutAFlash() {
+    feed(0, task("d", "done", result = longReply))
+    assertEquals(Presentation.Lit("d", 10_000, 0), state.presentation)
+    val hint = step(NotchEvent.HintRequest("已收藏", false, false), context(3_000)) as Presentation.Hint
+    assertEquals(Presentation.Lit("d", 10_000, 0), hint.resume)
+    assertFalse("the capsule stays under the hint", effects.contains(Effect.CancelIsland("d")))
+    assertEquals(Presentation.Lit("d", 10_000, 0), step(NotchEvent.Tick, context(4_800)))
+    assertTrue(effects.contains(Effect.DrawLine))
+    assertTrue("no second flash, no second light", effects.none { it == Effect.FlashGreen || it is Effect.PostLitCapsule })
+    assertEquals(Presentation.Idle, step(NotchEvent.Tick, context(10_000)))
+    assertTrue(effects.contains(Effect.CancelIsland("d")))
+  }
+
+  @Test fun aHintThatOutlastsTheLitLineLetsItGo() {
+    feed(0, task("d", "done", result = longReply))
+    step(NotchEvent.HintRequest("需要权限", true, true), context(8_000)) // 6 s permission hint, past the 10 s
+    assertTrue(step(NotchEvent.Tick, context(10_000)) is Presentation.Hint)
+    assertTrue("its capsule goes at its own deadline", effects.contains(Effect.CancelIsland("d")))
+    assertEquals(Presentation.Idle, step(NotchEvent.Tick, context(14_000)))
+  }
+
+  @Test fun tappingTheCapsuleUnderAHintOpensTheCard() {
+    feed(0, task("d", "done", result = longReply))
+    step(NotchEvent.HintRequest("已收藏", false, false), context(1_000))
+    assertEquals(Presentation.Card("d"), step(NotchEvent.TapCapsule, context(1_500)))
+  }
+
+  @Test fun aNeedsCardOverALitLineGivesItBackAfterwardsIfInTime() {
+    feed(0, task("d", "done", result = longReply))
+    val needs = feed(2_000, task("d", "done", result = longReply), task("n", "needs")) as Presentation.Needs
+    assertEquals(Presentation.Lit("d", 10_000, 0), needs.resume)
+    assertTrue(effects.contains(Effect.CancelIsland("d")))
+    assertEquals(Presentation.Lit("d", 10_000, 0), step(NotchEvent.Action("o0"), context(4_000)))
+    assertTrue("the capsule is posted again, marked resumed", effects.any { it is Effect.PostLitCapsule && it.task.id == "d" && it.resumed })
+    assertTrue(effects.none { it == Effect.FlashGreen })
+    assertTrue(effects.contains(Effect.DrawLine))
+    // Too late: the card stayed past the lit line's deadline.
+    state = NotchState()
+    feed(0, task("d", "done", result = longReply))
+    feed(2_000, task("d", "done", result = longReply), task("n", "needs"))
+    // The closed card's ask stays as the solid line; the lit line does not come back.
+    assertEquals(Presentation.Line(null, true), step(NotchEvent.CardClosed, context(12_000)))
+    assertTrue(effects.none { it is Effect.PostLitCapsule })
+  }
+
+  @Test fun progressNeverDrawsPastTheTrack() {
+    assertEquals(Presentation.Line(1f, false), feed(0, task("a", "running", tracked = true, progress = 7 to 4)))
+  }
+
+  @Test fun aCutTextEndsInAnEllipsis() {
+    assertEquals("Background execution fa…", FusionNotchReducer.cut("Background execution failed. Try again.", 24))
+    assertEquals("短句", FusionNotchReducer.cut("  短句 ", 24))
+    assertEquals("一二三…", FusionNotchReducer.cut("一二三四五", 4))
+    val emoji = FusionNotchReducer.cut("😀".repeat(30), 24)
+    assertEquals(24, emoji.codePointCount(0, emoji.length))
+    // The failure hint outside a chat (Fable M6).
+    feed(0, task("g", "running", threadId = null))
+    val hint = feed(1, task("g", "failed", threadId = null, result = "Background execution failed. Try again.")) as Presentation.Hint
+    assertEquals("Background execution fa…", hint.text)
+  }
+
   // ---- circuit breaker and reveal ---------------------------------------------------------------------------------
+
+  @Test fun anAllNoneTableTakesBackALitLineAndAnOpenCardAtOnce() {
+    val none: (Map<String, Any>) -> String = { "none" }
+    feed(0, task("d", "done", result = longReply))
+    assertEquals(Presentation.Idle, step(NotchEvent.Tick, context(1_500), none))
+    assertTrue(effects.contains(Effect.CancelIsland("d")))
+    assertTrue(effects.contains(Effect.ClearLine))
+    state = NotchState()
+    feed(0, task("n", "needs"))
+    assertEquals(Presentation.Idle, step(NotchEvent.Tick, context(1), none))
+    assertTrue(effects.contains(Effect.CancelIsland("n")))
+    // needsQuiet (budget, a busy screen) never takes back a card already open.
+    state = NotchState()
+    feed(0, task("n", "needs"))
+    assertEquals(Presentation.Needs("n", "ask-n"), step(NotchEvent.Tick, context(1)) { if (it["kind"] == "needs") "needsQuiet" else "none" })
+  }
 
   @Test fun anAllNoneTableTurnsTheNotchOff() {
     val none: (Map<String, Any>) -> String = { "none" }
@@ -337,8 +419,9 @@ class FusionNotchReducerTest {
       // R3: a reply card only ever follows a tap on that task's lit capsule.
       if (p is Presentation.Card && before != p) {
         assertEquals("card without a tap at event $n", NotchEvent.TapCapsule, event)
-        assertEquals(Presentation.Lit::class, before::class)
-        assertEquals(p.taskId, (before as Presentation.Lit).taskId)
+        // The capsule is that of a lit line, shown or kept under a hint.
+        val litBefore = before as? Presentation.Lit ?: (before as Presentation.Hint).resume
+        assertEquals(p.taskId, litBefore!!.taskId)
       }
       // R3: a needs card is only for a task that asks now.
       if (p is Presentation.Needs) {
@@ -346,7 +429,9 @@ class FusionNotchReducerTest {
         assertEquals("needs card for a task that does not ask, event $n", FusionSnapshot.State.Needs, asked?.state)
       }
       // Each task lights at most once.
-      out.filterIsInstance<Effect.PostLitCapsule>().forEach { lights.merge(it.task.id, 1, Int::plus) }
+      out.filterIsInstance<Effect.PostLitCapsule>().filter { !it.resumed }.forEach { lights.merge(it.task.id, 1, Int::plus) }
+      // A lit line back from under a card or a hint never flashes again.
+      if (out.any { it is Effect.PostLitCapsule && it.resumed }) assertTrue(out.none { it == Effect.FlashGreen || it == Effect.FlashRed })
       // A lit line never lasts longer than litMaxMs from its first light.
       if (p is Presentation.Lit) assertTrue("lit beyond litMaxMs at event $n", p.untilElapsed - p.firstLitElapsed <= params.litMaxMs)
       // R4 holds by construction (one presentation); the island never carries two of ours either.

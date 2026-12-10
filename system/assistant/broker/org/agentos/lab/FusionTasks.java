@@ -101,9 +101,9 @@ final class FusionTasks {
     /** The needs card of an event proposal: approve, decline, later (events/confirm, decline, snooze). */
     static JSONObject proposalNeeds(String taskId, String text, Map<String, String> labels) throws Exception {
         JSONArray options = new JSONArray()
-                .put(new JSONObject().put("id", "approve").put("label", labels.getOrDefault("approve", "批准")).put("primary", true))
-                .put(new JSONObject().put("id", "reject").put("label", labels.getOrDefault("reject", "拒绝")))
-                .put(new JSONObject().put("id", "later").put("label", labels.getOrDefault("later", "稍后")));
+                .put(new JSONObject().put("id", "approve").put("label", cut(labels.getOrDefault("approve", "批准"), 80)).put("primary", true))
+                .put(new JSONObject().put("id", "reject").put("label", cut(labels.getOrDefault("reject", "拒绝"), 80)))
+                .put(new JSONObject().put("id", "later").put("label", cut(labels.getOrDefault("later", "稍后"), 80)));
         return new JSONObject().put("askId", PROPOSAL + taskId).put("text", cut(text, NEEDS_TEXT_CHARS))
                 .put("options", options).put("answerable", true);
     }

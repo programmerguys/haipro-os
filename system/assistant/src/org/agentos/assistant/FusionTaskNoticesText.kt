@@ -27,7 +27,9 @@ internal object FusionTaskNoticesText {
             else -> return null
         }
         val title = "$label · $task"
-        val text = if (ongoing) task else cut(state.optString("message").trim().ifEmpty { task }, 400)
+        // The title already names the task: the text is only what it adds (the result, the question), never the
+        // task again. Running, or ended with nothing to say: no text (and no BigText) at all.
+        val text = if (ongoing) "" else cut(state.optString("message").trim(), 400).takeUnless { it == task }.orEmpty()
         return Notice(title, text, label, ongoing, view = state.optString("state") == "needs_user", cancel = false)
     }
 

@@ -12,10 +12,13 @@ sealed interface Presentation {
   data class Line(val progress: Float?, val solid: Boolean) : Presentation
   /** The lit line after a result, with the icon-only capsule; until [untilElapsed], at most litMaxMs from [firstLitElapsed]. */
   data class Lit(val taskId: String, val untilElapsed: Long, val firstLitElapsed: Long) : Presentation
-  /** One line under the camera until [untilElapsed]; [plain] = no check mark (failures, refusals). */
-  data class Hint(val text: String, val plain: Boolean, val untilElapsed: Long) : Presentation
-  /** The needs-you island card of [taskId]. */
-  data class Needs(val taskId: String, val askId: String) : Presentation
+  /**
+   * One line under the camera until [untilElapsed]; [plain] = no check mark (failures, refusals). [resume]: the lit
+   * line this hint covered — its capsule stays, and it comes back (no second flash) if its own deadline is not past.
+   */
+  data class Hint(val text: String, val plain: Boolean, val untilElapsed: Long, val resume: Lit? = null) : Presentation
+  /** The needs-you island card of [taskId]; [resume]: the lit line it pushed off (back when the card goes, if in time). */
+  data class Needs(val taskId: String, val askId: String, val resume: Lit? = null) : Presentation
   /** The reply card the user opened from the lit capsule. */
   data class Card(val taskId: String) : Presentation
 }
@@ -89,7 +92,8 @@ sealed interface Effect {
   data object FlashRed : Effect
   data class ShowHint(val text: String, val plain: Boolean, val ms: Long) : Effect
   data class PostNeeds(val task: FusionSnapshot.Task) : Effect
-  data class PostLitCapsule(val task: FusionSnapshot.Task) : Effect
+  /** The lit capsule; [resumed]: posted again for a lit line coming back after a card (not a new light). */
+  data class PostLitCapsule(val task: FusionSnapshot.Task, val resumed: Boolean = false) : Effect
   data object ExpandCard : Effect
   data object CollapseCard : Effect
   data class CancelIsland(val taskId: String) : Effect
@@ -163,16 +167,21 @@ object FusionNotchReducer {
     // 1. The event itself.
     when (event) {
       is NotchEvent.Feed -> s = s.copy(snapshot = event.snapshot)
-      NotchEvent.TapCapsule -> if (presentation is Presentation.Lit) presentation = Presentation.Card(presentation.taskId)
+      NotchEvent.TapCapsule -> when (val p = presentation) {
+        is Presentation.Lit -> presentation = Presentation.Card(p.taskId)
+        // The capsule of a lit line stays on the island under a hint: tapping it opens its card.
+        is Presentation.Hint -> p.resume?.let { presentation = Presentation.Card(it.taskId) }
+        else -> Unit
+      }
       is NotchEvent.Action -> (presentation as? Presentation.Needs)?.let { needs ->
         s = s.copy(answered = s.answered + needs.askId)
         effects += Effect.Answer(needs.taskId, needs.askId, event.optionId)
         effects += Effect.CollapseCard
         effects += Effect.CancelIsland(needs.taskId)
-        presentation = Presentation.Idle
+        presentation = needs.resume ?: Presentation.Idle // step 2 drops a lit line whose time is up
       }
       NotchEvent.Dismissed, NotchEvent.CardClosed -> when (val p = presentation) {
-        is Presentation.Needs -> { effects += Effect.CancelIsland(p.taskId); presentation = Presentation.Idle }
+        is Presentation.Needs -> { effects += Effect.CancelIsland(p.taskId); presentation = p.resume ?: Presentation.Idle }
         is Presentation.Card -> { effects += Effect.CancelIsland(p.taskId); presentation = Presentation.Idle }
         else -> Unit
       }
@@ -180,7 +189,7 @@ object FusionNotchReducer {
         val ms = if (event.permission) params.hintPermissionMs else params.hintMs
         val text = cut(event.text, params.hintMaxChars)
         if (text.isNotEmpty()) {
-          presentation = Presentation.Hint(text, event.plain, now + ms)
+          presentation = Presentation.Hint(text, event.plain, now + ms, covered(presentation))
           effects += Effect.ShowHint(text, event.plain, ms)
         }
       }
@@ -191,26 +200,43 @@ object FusionNotchReducer {
     val byId = tasks.associateBy { it.id }
     val budgetLeft = budgetLeft(s.snapshot, params)
 
-    // 2. What the current presentation no longer holds.
+    // 2. What the current presentation no longer holds. A lit line or an open card whose task the table now says
+    // `none` for (the all-`none` breaker table) goes at once, not at its deadline (only `none`: `needsQuiet` never
+    // takes back a card that is already open).
     var flash = s.flash?.takeIf { it.untilElapsed > now }
+    fun off(taskId: String): Boolean = byId[taskId]?.let { admit(admissionInputs(it, context, false, budgetLeft, params)) == "none" } ?: false
+    fun litHolds(p: Presentation.Lit): Boolean {
+      val task = byId[p.taskId]
+      val inChat = task?.threadId != null && task.threadId in context.visibleThreads
+      return p.untilElapsed > now && context.visible && !inChat && !off(p.taskId)
+    }
+    if (presentation is Presentation.Needs) {
+      val p = presentation as Presentation.Needs
+      val resume = p.resume?.takeIf(::litHolds)
+      if (resume != p.resume) presentation = p.copy(resume = resume)
+    }
     when (val p = presentation) {
-      is Presentation.Hint -> if (p.untilElapsed <= now) presentation = Presentation.Idle
-      is Presentation.Lit -> {
-        val task = byId[p.taskId]
-        val inChat = task?.threadId != null && task.threadId in context.visibleThreads
-        if (p.untilElapsed <= now || !context.visible || inChat) {
-          effects += Effect.CancelIsland(p.taskId)
-          presentation = Presentation.Idle
+      is Presentation.Hint -> {
+        val resume = p.resume?.takeIf(::litHolds)
+        presentation = when {
+          p.untilElapsed > now -> if (resume == p.resume) p else p.copy(resume = resume)
+          // The hint is over: the lit line it covered comes back for the rest of its 10 s, without a second flash.
+          resume != null -> resume
+          else -> Presentation.Idle
         }
+      }
+      is Presentation.Lit -> if (!litHolds(p)) {
+        effects += Effect.CancelIsland(p.taskId)
+        presentation = Presentation.Idle
       }
       is Presentation.Needs -> {
         val task = byId[p.taskId]
         val still = task != null && task.state == FusionSnapshot.State.Needs && task.needs?.askId == p.askId && !task.hidden &&
-          !(task.threadId != null && task.threadId in context.visibleThreads)
+          !(task.threadId != null && task.threadId in context.visibleThreads) && !off(p.taskId)
         if (!still) {
           effects += Effect.CollapseCard
           effects += Effect.CancelIsland(p.taskId)
-          presentation = Presentation.Idle
+          presentation = p.resume ?: Presentation.Idle
         }
       }
       is Presentation.Card -> {
@@ -250,7 +276,7 @@ object FusionNotchReducer {
       when (task.state) {
         FusionSnapshot.State.Running -> if (out == "line") {
           lineCount++
-          lineProgress = task.progress?.let { maxOf(0.08f, it.done.toFloat() / it.total) }
+          lineProgress = task.progress?.let { (it.done.toFloat() / it.total).coerceIn(0.08f, 1f) }
         }
         FusionSnapshot.State.Needs -> {
           val askId = task.needs?.askId ?: continue
@@ -287,7 +313,8 @@ object FusionNotchReducer {
     if (presentation !is Presentation.Needs && presentation !is Presentation.Card && needsCandidate != null) {
       val task = needsCandidate
       val askId = task.needs!!.askId
-      presentation = Presentation.Needs(task.id, askId)
+      // A lit line the card pushes off waits under it and comes back for the rest of its time once the card goes.
+      presentation = Presentation.Needs(task.id, askId, covered(presentation))
       shownNeeds += askId
       queue.remove(task.id)
       effects += Effect.PostNeeds(task)
@@ -299,7 +326,7 @@ object FusionNotchReducer {
       val (task, plain) = hint
       val text = cut(task.resultText ?: task.title, params.hintMaxChars)
       if (text.isNotEmpty()) {
-        presentation = Presentation.Hint(text, plain, now + params.hintMs)
+        presentation = Presentation.Hint(text, plain, now + params.hintMs, covered(presentation))
         effects += Effect.ShowHint(text, plain, params.hintMs)
         if (task.state == FusionSnapshot.State.Failed) report(task.id, "hint")
       }
@@ -341,6 +368,11 @@ object FusionNotchReducer {
     // The island activity follows the presentation: one that no longer shows its task is taken away.
     val islandBefore = islandTask(state.presentation)
     if (islandBefore != null && islandBefore != islandTask(next.presentation)) effects += Effect.CancelIsland(islandBefore)
+    // A lit line back from under a card: its capsule was taken off for the card, so it is posted again (no flash).
+    val litAfter = next.presentation as? Presentation.Lit
+    if (litAfter != null && islandBefore != litAfter.taskId && effects.none { it is Effect.PostLitCapsule }) {
+      byId[litAfter.taskId]?.let { effects += Effect.PostLitCapsule(it, resumed = true) }
+    }
     val drewAfter = drawsLine(next, now)
     if (drewAfter && !drewBefore) effects += Effect.DrawLine
     if (!drewAfter && drewBefore) effects += Effect.ClearLine
@@ -348,9 +380,18 @@ object FusionNotchReducer {
     return next to effects.distinct()
   }
 
+  /** The lit line [presentation] shows or holds under a hint, if any. */
+  private fun covered(presentation: Presentation): Presentation.Lit? = when (presentation) {
+    is Presentation.Lit -> presentation
+    is Presentation.Hint -> presentation.resume
+    is Presentation.Needs -> presentation.resume
+    else -> null
+  }
+
   /** The task whose island activity a presentation shows (the lit capsule and its card are one activity). */
   fun islandTask(presentation: Presentation): String? = when (presentation) {
     is Presentation.Lit -> presentation.taskId
+    is Presentation.Hint -> presentation.resume?.taskId
     is Presentation.Needs -> presentation.taskId
     is Presentation.Card -> presentation.taskId
     else -> null
@@ -390,7 +431,7 @@ object FusionNotchReducer {
   fun nextDeadline(state: NotchState, nowElapsed: Long): Long? {
     val times = ArrayList<Long>()
     when (val p = state.presentation) {
-      is Presentation.Hint -> times += p.untilElapsed
+      is Presentation.Hint -> { times += p.untilElapsed; p.resume?.let { times += it.untilElapsed } }
       is Presentation.Lit -> times += p.untilElapsed
       else -> Unit
     }
@@ -398,11 +439,13 @@ object FusionNotchReducer {
     return times.filter { it > nowElapsed }.minOrNull()
   }
 
-  /** At most [max] code points. */
+  /** At most [max] code points; a longer text keeps max − 1 and ends in "…" (never a word cut off mid-way silently). */
   fun cut(text: String, max: Int): String {
     val trimmed = text.trim()
     val count = trimmed.codePointCount(0, trimmed.length)
-    return if (count <= max) trimmed else trimmed.substring(0, trimmed.offsetByCodePoints(0, max))
+    if (count <= max) return trimmed
+    if (max <= 1) return "…"
+    return trimmed.substring(0, trimmed.offsetByCodePoints(0, max - 1)).trimEnd() + "…"
   }
 
   private fun Set<String>.retainListed(tasks: List<FusionSnapshot.Task>): Set<String> {

@@ -10,9 +10,12 @@ import org.json.JSONObject
 
 /**
  * The needs card's buttons (not exported; FM-1). Each button is its own PendingIntent (task, ask and option in its
- * data), so a press reaches the controller as that exact answer. A press replayed by the system answers nothing new:
- * the controller's card has moved on, and the broker answers an ask once (`FUSION_ASK_CLOSED`); this receiver also
- * drops a repeat of the last presses it has seen.
+ * data), so a press reaches the controller as that exact answer. One ask is answered once, in two layers:
+ *
+ * - here: the asks already pressed are kept on disk (device-protected prefs, the newest [KEEP]), so a press the
+ *   system replays — after this list's process died, or long after — is dropped before it reaches the broker;
+ * - in the broker, the authority: `fusion/task/answer` checks the live ask (task, askId, option offered, answerable)
+ *   and claims it in its ledger before the source acts, so any repeat is `FUSION_ASK_CLOSED`, across restarts too.
  */
 class FusionActionReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
@@ -21,7 +24,7 @@ class FusionActionReceiver : BroadcastReceiver() {
     val ask = intent.getStringExtra(EXTRA_ASK).orEmpty()
     val option = intent.getStringExtra(EXTRA_OPTION).orEmpty()
     if (task.isEmpty() || ask.isEmpty() || option.isEmpty()) return
-    if (!first("$task\n$ask")) return
+    if (!first(context, "$task\u001f$ask")) return
     val controller = NotchPart.controller
     if (controller != null) { controller.answer(task, ask, option); return }
     // No notch in this process (it failed to install): the broker still takes the answer.
@@ -38,13 +41,37 @@ class FusionActionReceiver : BroadcastReceiver() {
     const val EXTRA_TASK = "taskId"
     const val EXTRA_ASK = "askId"
     const val EXTRA_OPTION = "optionId"
-    private val seen = LinkedHashSet<String>()
+    const val KEEP = 64
+    private const val PREFS = "fusion_answers"
+    private const val SEEN = "seen"
+    private const val SEP = '\u001e'
 
-    /** True the first time [key] is pressed (the newest 64 are remembered). */
-    @Synchronized internal fun first(key: String): Boolean {
-      if (!seen.add(key)) return false
-      while (seen.size > 64) seen.remove(seen.first())
-      return true
+    /** True the first time [key] is pressed on this device (the newest [KEEP] are remembered across restarts). */
+    @Synchronized internal fun first(context: Context, key: String): Boolean {
+      val prefs = runCatching {
+        context.createDeviceProtectedStorageContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+      }.getOrNull()
+      if (prefs == null) {
+        // No storage (very early boot): this process's memory still drops repeats.
+        val (fresh, next) = remember(memory, key)
+        memory = next
+        return fresh
+      }
+      val (fresh, next) = remember(prefs.getString(SEEN, "").orEmpty(), key)
+      // commit, not apply: the next press may come from a new process right after this one dies.
+      if (fresh) prefs.edit().putString(SEEN, next).commit()
+      return fresh
+    }
+
+    private var memory = ""
+
+    /** Pure: whether [key] is new in [stored] (entries split by U+001E), and the list with it added, newest [KEEP]. */
+    internal fun remember(stored: String, key: String): Pair<Boolean, String> {
+      val seen = if (stored.isEmpty()) ArrayList() else stored.split(SEP).toMutableList()
+      if (key in seen) return false to stored
+      seen += key
+      while (seen.size > KEEP) seen.removeAt(0)
+      return true to seen.joinToString(SEP.toString())
     }
   }
 }

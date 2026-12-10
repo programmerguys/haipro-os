@@ -163,6 +163,22 @@ final class FusionLedger {
 
     synchronized boolean answered(String askId) { return answered.containsKey(askId); }
 
+    /**
+     * Claims [askId] before its answer is delivered (claim first, deliver second): false when it is already answered
+     * or claimed. The claim is written to the store before this returns, so a replayed button after a broker restart
+     * still finds the ask closed; once delivered, the claim simply is the answer. Delivery that throws gives the claim
+     * back ([release]): a source that refused the answer did nothing outside. A store that cannot be written keeps
+     * the claim in memory (one-answer still holds in this process) — never a second delivery for a failed write.
+     */
+    synchronized boolean claim(String askId, String taskId) {
+        return answer(askId, taskId);
+    }
+
+    /** Gives back a [claim] whose delivery failed before anything left the broker. */
+    synchronized void release(String askId) {
+        if (answered.remove(askId) != null) save();
+    }
+
     synchronized void track(String taskId) {
         tracked.put(taskId, clock.getAsLong());
         trim(tracked, MAX_TRACKED);

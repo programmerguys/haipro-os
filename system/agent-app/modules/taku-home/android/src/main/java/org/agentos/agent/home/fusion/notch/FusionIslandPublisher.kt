@@ -51,22 +51,34 @@ internal class FusionIslandPublisher(private val context: Context) {
   }
 
   fun postNeeds(task: FusionSnapshot.Task, copy: FusionIslandPayloads.Copy) =
-    post(task, FusionIslandPayloads.needs(task, copy), FusionIslandPayloads.labels(task, copy, "needs"), copy)
+    post(task, FusionIslandPayloads.needs(task, copy), FusionIslandPayloads.labels(task, copy, "needs"), copy.needs)
 
   fun postReply(task: FusionSnapshot.Task, copy: FusionIslandPayloads.Copy, capsule: Boolean) =
-    post(task, FusionIslandPayloads.reply(task, copy, capsule), FusionIslandPayloads.labels(task, copy, "reply"), copy)
+    post(task, FusionIslandPayloads.reply(task, copy, capsule), FusionIslandPayloads.labels(task, copy, "reply"),
+      if (task.state == FusionSnapshot.State.Failed) copy.failed else copy.done)
 
-  private fun post(task: FusionSnapshot.Task, payload: JSONObject, labels: Map<String, String>, copy: FusionIslandPayloads.Copy) {
+  /**
+   * Lock screen (contract §3.2): the card can outlive the unlock it was posted under (a needs card lives an hour), so
+   * the notification is private with a public version that says only the state word, and every answer button asks
+   * for an unlock first. [stateWord]: "Needs you", "Done" or "Didn't finish".
+   */
+  private fun post(task: FusionSnapshot.Task, payload: JSONObject, labels: Map<String, String>, stateWord: String) {
     val icon = Icon.createWithResource(context, context.applicationInfo.icon.takeIf { it != 0 } ?: android.R.drawable.ic_dialog_info)
     val actions = Bundle()
+    val public = Notification.Builder(context, CHANNEL).setSmallIcon(icon).setContentTitle(stateWord)
+      .setCategory(Notification.CATEGORY_STATUS).build()
     val notification = Notification.Builder(context, CHANNEL).setSmallIcon(icon)
       .setContentTitle(payload.getJSONObject("expanded").getString("title"))
       .setContentText(payload.getJSONObject("expanded").optString("body").take(200))
       .setOnlyAlertOnce(true).setCategory(Notification.CATEGORY_STATUS)
+      .setVisibility(Notification.VISIBILITY_PRIVATE)
+      .setPublicVersion(public)
       .setContentIntent(open(task))
     for ((id, label) in labels) {
       val intent = if (id == FusionIslandPayloads.OPEN) open(task) else answer(task, id)
-      val action = Notification.Action.Builder(null as Icon?, label, intent).build()
+      // Answers (approve, reject, …) act for the user: never from a locked screen.
+      val action = Notification.Action.Builder(null as Icon?, label, intent)
+        .setAuthenticationRequired(id != FusionIslandPayloads.OPEN).build()
       actions.putParcelable(id, action)
       notification.addAction(action)
     }
