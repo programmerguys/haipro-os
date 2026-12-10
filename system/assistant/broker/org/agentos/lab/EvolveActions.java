@@ -252,7 +252,7 @@ final class EvolveActions implements LiveOsFamilies.Family {
     private JSONObject summary(JSONObject state) throws Exception {
         JSONObject out = new JSONObject();
         for (String lane : EvolveLane.ORDER) {
-            JSONObject units = EvolveLane.units(lane, state.optJSONObject(lane));
+            JSONObject units = EvolveLane.units(lane, EvolveLane.builtinAsNull(lanes.get(lane), state.optJSONObject(lane)));
             JSONArray names = new JSONArray();
             for (Iterator<String> it = units.keys(); it.hasNext(); ) {
                 String unit = it.next();

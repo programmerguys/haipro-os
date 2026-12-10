@@ -141,6 +141,19 @@ public final class TurnDetachTest {
         check(a.isFile() && b.isFile() && TurnChild.read(a).trim().equals("4321"), "the child gets a process cgroup of its own in both hierarchies");
         check(moved.equals(a.getParentFile().getAbsolutePath() + ":" + b.getParentFile().getAbsolutePath()), "both paths recorded: " + moved);
         check(TurnChildren.escapeCgroup("0::/system.slice\n", 1, v2, v1).isEmpty(), "outside a service's process cgroup nothing moves");
+
+        // Android 17 (Pixel 9): services live under /system/uid_<uid>/pid_<pid>; the child goes beside the broker there.
+        TurnChildren.deleteTree(v2); TurnChildren.deleteTree(v1);
+        String a17 = TurnChildren.escapeCgroup("0::/system/uid_0/pid_1717\n", 5151, v2, v1);
+        File c = new File(v2, "system/uid_0/pid_5151/cgroup.procs");
+        check(c.isFile() && TurnChild.read(c).trim().equals("5151"), "Android 17: the child gets system/uid_0/pid_<child> in the unified hierarchy");
+        check(a17.equals(c.getParentFile().getAbsolutePath()), "Android 17 path recorded: " + a17);
+        check(!new File(v2, "uid_0").exists(), "Android 17: nothing is made under the old top-level uid_0");
+        String mixed = TurnChildren.escapeCgroup("0::/system/uid_1000/pid_9\n3:cpuacct:/uid_1000/pid_9\n", 77, v2, v1);
+        File d = new File(v2, "system/uid_1000/pid_77"), e = new File(v1, "uid_1000/pid_77");
+        check(mixed.equals(d.getAbsolutePath() + ":" + e.getAbsolutePath()), "each hierarchy keeps the broker's own parent: " + mixed);
+        for (String outside : new String[] {"0::/system/uid_0\n", "0::/system/uid_0/pid_x\n", "0::/../uid_0/pid_1\n", "0::/a/../uid_0/pid_1\n", "0::/system/uid_0/pid_1/extra\n"})
+            check(TurnChildren.escapeCgroup(outside, 1, v2, v1).isEmpty(), "not a service's process cgroup: " + outside.trim());
     }
 
     static void orphanReaperKeepsAdopted() throws Exception {

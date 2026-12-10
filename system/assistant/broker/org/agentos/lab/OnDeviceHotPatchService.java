@@ -28,6 +28,12 @@ import org.json.JSONObject;
  * <p>State lives in {@code <evolveRoot>/work/hotpatch/state.json}: the installed kit, the last rollback index,
  * the committed overlay set and at most one pending one (a build the app has not committed yet). A rolled-back or
  * refused build never becomes the base of the next apply. Each apply is appended to {@code journal.ndjson}.
+ *
+ * <p>Poison is remembered by content, not by build id: every rollback index re-signs the same overlay under a new
+ * {@code buildId}, so the app's {@code quarantine.list} alone would let a verbatim re-push crash it again.
+ * {@code <evolveRoot>/work/hotpatch/quarantine.json} ({@link Quarantine}) keeps the SHA-256 of every overlay the
+ * watchdog rolled back (per kit base), and an apply that renders the same bytes is refused with
+ * {@code HOTPATCH_QUARANTINED} before anything is signed or delivered.
  */
 final class OnDeviceHotPatchService {
     static final String STATE_SCHEMA = "haipro.hotpatch-state/1";
@@ -57,6 +63,7 @@ final class OnDeviceHotPatchService {
     private OverlaySet pendingSet;
     private String pendingBuildId;
     private JSONObject last;
+    private Quarantine quarantine;
     private volatile JSONObject snapshot = new JSONObject();
 
     OnDeviceHotPatchService(Config config) {
@@ -176,6 +183,14 @@ final class OnDeviceHotPatchService {
             byte[] overlay = candidate.isEmpty() ? null : candidate.render();
             long linkMicros = (System.nanoTime() - linkStart) / 1000;
             if (overlay != null && overlay.length > MAX_OVERLAY_BYTES) throw new HotPatchRejected("HOTPATCH_OVERLAY_TOO_LARGE", overlay.length + " bytes");
+            if (overlay != null) {
+                String sha = HotPatchSigner.sha256Hex(overlay);
+                JSONObject banned = quarantine.find(k.baseBuildId, sha);
+                if (banned != null) {
+                    throw new HotPatchRejected("HOTPATCH_QUARANTINED", "this overlay (sha256 " + sha.substring(0, 12) + ") was rolled back as "
+                            + banned.optString("buildId") + "; change the modules before applying again");
+                }
+            }
             return ship(s, k, base, candidate, overlay, linkMicros, note, waitMs, actor, t0, candidate.isEmpty() ? "apply-to-base" : "apply");
         } finally {
             lock.unlock();
@@ -258,6 +273,11 @@ final class OnDeviceHotPatchService {
         }
         long signMicros = (System.nanoTime() - signStart) / 1000;
         rollbackIndex = ri;
+        String overlaySha = overlay == null ? null : HotPatchSigner.sha256Hex(overlay);
+        if (overlaySha != null) {
+            quarantine.shipped(buildId, k.baseBuildId, overlaySha);
+            saveQuarantine();
+        }
         HotInboxDelivery.Result result;
         try {
             result = delivery.deliver(overlay, overlay == null ? base.appLayer : null, manifest, wait);
@@ -278,6 +298,8 @@ final class OnDeviceHotPatchService {
             default: // rolled_back, rejected: the candidate never becomes anyone's base
                 pendingSet = null;
                 pendingBuildId = null;
+                // Only the watchdog's verdict is poison; a staging refusal (signature, floor, same build) is not about the bytes.
+                if ("rolled_back".equals(result.outcome) && quarantine.ban(buildId)) saveQuarantine();
         }
         JSONObject out = new JSONObject().put("buildId", buildId).put("baseBuildId", base.lineage).put("rollbackIndex", ri)
                 .put("overlayBytes", overlay == null ? 0 : overlay.length).put("modules", new JSONArray(candidate.keys()))
@@ -296,9 +318,13 @@ final class OnDeviceHotPatchService {
 
     /** A pending build the app has since committed, rolled back or dropped. */
     private void reconcile() throws Exception {
-        if (pendingBuildId == null) return;
         HotInboxDelivery.AppState app = delivery.appState();
         if (app == null) return;
+        // Any build of ours the watchdog has rolled back since (pending or not): its overlay bytes are poison from now on.
+        boolean banned = false;
+        for (String id : app.quarantined) banned |= quarantine.ban(id);
+        if (banned) saveQuarantine();
+        if (pendingBuildId == null) return;
         JSONObject active = app.activeRecord();
         boolean waiting = delivery.inboxWaiting();
         String outcome = null;
@@ -438,6 +464,7 @@ final class OnDeviceHotPatchService {
             }
             last = json.optJSONObject("last");
         }
+        quarantine = Quarantine.load(new File(workDir(), Quarantine.FILE));
         signer = HotPatchSigner.loadOrCreate(keysDir(), false);
         loaded = true;
     }
@@ -451,6 +478,16 @@ final class OnDeviceHotPatchService {
                 .put("pending", pendingBuildId == null ? JSONObject.NULL : new JSONObject().put("buildId", pendingBuildId).put("overlay", pendingSet.toJson()))
                 .put("last", last == null ? JSONObject.NULL : last);
         HotPatchSigner.writeAtomic(new File(dir, "state.json"), json.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    private void saveQuarantine() {
+        try {
+            File dir = workDir();
+            if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("cannot create " + dir);
+            HotPatchSigner.writeAtomic(new File(dir, Quarantine.FILE), quarantine.toJson().toString().getBytes(StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            System.err.println("hotpatch: quarantine not saved: " + e);
+        }
     }
 
     private void journal(JSONObject entry) {
@@ -475,8 +512,84 @@ final class OnDeviceHotPatchService {
                 .put("overlay", current == null ? JSONObject.NULL : new JSONObject().put("keys", new JSONArray(current.keys()))
                         .put("bytes", current.isEmpty() ? 0 : current.render().length).put("pending", pendingBuildId != null))
                 .put("rollbackIndex", rollbackIndex)
+                .put("quarantined", quarantine == null ? 0 : quarantine.size())
                 .put("last", last == null ? JSONObject.NULL : last);
         snapshot = status;
         return new JSONObject(status.toString());
+    }
+
+    // ---------------------------------------------------------------------------------------------- quarantine
+
+    /**
+     * Overlay contents the app's watchdog rolled back, by SHA-256 and kit base ({@code haipro.hotpatch-quarantine/1}):
+     * {@code banned} is the poison list; {@code shipped} maps the last {@link #MAX_SHIPPED} build ids this broker
+     * signed to their overlay digest, so a build id found later in the app's {@code quarantine.list} (a pending build
+     * that crashed after the apply returned, or one rolled back after a broker restart) still names its bytes.
+     */
+    static final class Quarantine {
+        static final String FILE = "quarantine.json";
+        static final String SCHEMA = "haipro.hotpatch-quarantine/1";
+        static final int MAX_SHIPPED = 64;
+        static final int MAX_BANNED = 512;
+        /** key "<baseBuildId>:<sha256>" → {sha256, baseBuildId, buildId, atMs}; oldest first. */
+        private final java.util.LinkedHashMap<String, JSONObject> banned = new java.util.LinkedHashMap<>();
+        /** buildId → {sha256, baseBuildId}; oldest first. */
+        private final java.util.LinkedHashMap<String, JSONObject> shipped = new java.util.LinkedHashMap<>();
+
+        static Quarantine load(File file) {
+            Quarantine q = new Quarantine();
+            if (!file.isFile()) return q;
+            try {
+                JSONObject json = new JSONObject(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
+                if (!SCHEMA.equals(json.optString("schema"))) throw new IOException("schema " + json.optString("schema"));
+                JSONArray b = json.optJSONArray("banned");
+                if (b != null) for (int n = 0; n < b.length(); n++) {
+                    JSONObject e = b.getJSONObject(n);
+                    q.banned.put(key(e.getString("baseBuildId"), e.getString("sha256")), e);
+                }
+                JSONArray s = json.optJSONArray("shipped");
+                if (s != null) for (int n = 0; n < s.length(); n++) {
+                    JSONObject e = s.getJSONObject(n);
+                    q.shipped.put(e.getString("buildId"), e);
+                }
+            } catch (Exception unreadable) {
+                // A damaged list must not stop hot patching; the app's own quarantine.list still blocks the exact builds.
+                System.err.println("hotpatch: " + file + " unreadable (" + unreadable + "); starting an empty quarantine");
+            }
+            return q;
+        }
+
+        private static String key(String baseBuildId, String sha256) { return baseBuildId + ":" + sha256; }
+
+        int size() { return banned.size(); }
+
+        JSONObject find(String baseBuildId, String sha256) { return banned.get(key(baseBuildId, sha256)); }
+
+        void shipped(String buildId, String baseBuildId, String sha256) throws Exception {
+            shipped.remove(buildId);
+            shipped.put(buildId, new JSONObject().put("buildId", buildId).put("baseBuildId", baseBuildId).put("sha256", sha256));
+            trim(shipped, MAX_SHIPPED);
+        }
+
+        /** Bans the overlay of [buildId] if this broker shipped it; true when the list changed. */
+        boolean ban(String buildId) throws Exception {
+            JSONObject s = shipped.get(buildId);
+            if (s == null) return false;
+            String key = key(s.getString("baseBuildId"), s.getString("sha256"));
+            if (banned.containsKey(key)) return false;
+            banned.put(key, new JSONObject().put("sha256", s.getString("sha256")).put("baseBuildId", s.getString("baseBuildId"))
+                    .put("buildId", buildId).put("atMs", System.currentTimeMillis()));
+            trim(banned, MAX_BANNED);
+            return true;
+        }
+
+        private static void trim(java.util.LinkedHashMap<String, JSONObject> map, int max) {
+            java.util.Iterator<String> it = map.keySet().iterator();
+            while (map.size() > max && it.hasNext()) { it.next(); it.remove(); }
+        }
+
+        JSONObject toJson() throws Exception {
+            return new JSONObject().put("schema", SCHEMA).put("banned", new JSONArray(banned.values())).put("shipped", new JSONArray(shipped.values()));
+        }
     }
 }

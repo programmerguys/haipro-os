@@ -521,6 +521,28 @@ public final class HotPatchHostTest {
             JSONObject a3 = service.apply(modules("// @module src/nodeps.ts\n// @factory function(g,r,i,a,m,e,_d)\nthrow new Error('POISON')\n"), null, "poison", 5000, null);
             eq("rolled_back", a3.getString("outcome"), "poison outcome " + a3);
             eq(3, service.status().getJSONObject("overlay").getJSONArray("keys").length(), "rolled-back module is not kept");
+            // 3b. the same bytes again: re-signing would give a new buildId, so the broker refuses them by content.
+            String poison = "// @module src/nodeps.ts\n// @factory function(g,r,i,a,m,e,_d)\nthrow new Error('POISON')\n";
+            int stagedBefore = taku.seen;
+            rejects("HOTPATCH_QUARANTINED", () -> service.apply(modules(poison), null, "poison again", 5000, null));
+            eq(stagedBefore, taku.seen, "a quarantined overlay is never delivered");
+            eq(1, service.status().getInt("quarantined"), "one overlay digest quarantined");
+            JSONObject qfile = new JSONObject(read(new File(config.evolveRoot, "work/hotpatch/quarantine.json")));
+            eq("haipro.hotpatch-quarantine/1", qfile.getString("schema"), "quarantine file schema");
+            eq(a3.getString("buildId"), qfile.getJSONArray("banned").getJSONObject(0).getString("buildId"), "the ban names the rolled-back build");
+            rejects("HOTPATCH_QUARANTINED", () -> new OnDeviceHotPatchService(config).apply(modules(poison), null, "", 5000, null));
+            // 3c. a poison build that was still pending when apply returned is banned once the app's quarantine.list names it.
+            taku.paused.set(true);
+            String poison2 = poison.replace("POISON", "POISON two");
+            JSONObject p2 = service.apply(modules(poison2), null, "late poison", 100, null);
+            eq("pending", p2.getString("outcome"), "app paused → pending " + p2);
+            taku.paused.set(false);
+            long pdl = System.currentTimeMillis() + 3000;
+            while (service.status().getJSONObject("overlay").getBoolean("pending") && System.currentTimeMillis() < pdl) Thread.sleep(5);
+            eq("rolled_back", service.status().getJSONObject("last").getString("outcome"), "late poison reconciled as rolled back");
+            eq(2, service.status().getInt("quarantined"), "late poison quarantined by content");
+            rejects("HOTPATCH_QUARANTINED", () -> service.apply(modules(poison2), null, "", 5000, null));
+            eq(3, service.status().getJSONObject("overlay").getJSONArray("keys").length(), "set still the committed one");
             // 4. staging refused → rejected, set unchanged.
             taku.rejectNext = "SAME_BUILD";
             JSONObject a4 = service.apply(modules(read(fx("kit/modules/src%2Funused.ts.module.js"))), null, "", 5000, null);

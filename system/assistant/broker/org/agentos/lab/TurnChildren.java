@@ -257,8 +257,17 @@ final class TurnChildren implements AgyAcpRuntime.Launcher {
     }
 
     /**
+     * A service's process cgroup: {@code [<prefix>]/uid_<uid>/pid_<pid>}. The prefix is empty up to Android 16
+     * ({@code /uid_0/pid_N}) and {@code /system} on Android 17 ({@code /system/uid_0/pid_N}); any prefix of
+     * plain path segments is accepted, never one with "..". Groups: prefix (with its trailing '/'), uid, pid.
+     */
+    static final java.util.regex.Pattern SERVICE_CGROUP =
+            java.util.regex.Pattern.compile("^/((?:(?!\\.\\.?/)[A-Za-z0-9_.@:-]+/)*)uid_([0-9]+)/pid_([0-9]+)$");
+
+    /**
      * Moves [pid] into a process cgroup of its own beside the broker's. Android's init stops a service
-     * (and reaps a crashed one) by killing every process in {@code uid_<uid>/pid_<servicePid>}; a child
+     * (and reaps a crashed one) by killing every process in {@code [<prefix>/]uid_<uid>/pid_<servicePid>}
+     * ({@link #SERVICE_CGROUP}); the child's {@code pid_<pid>} is made in the same {@code uid_<uid>}. A child
      * still in there would die with the broker no matter its session. [selfCgroup] is the broker's
      * {@code /proc/self/cgroup}; [v2Root] and [v1Root] are where the unified and the legacy hierarchies are
      * mounted ({@code /sys/fs/cgroup}, {@code /acct}). Returns the cgroup paths joined by ':' ("" when none).
@@ -269,11 +278,12 @@ final class TurnChildren implements AgyAcpRuntime.Launcher {
         for (String line : selfCgroup.split("\n")) {
             String[] parts = line.trim().split(":", 3);
             if (parts.length != 3) continue;
-            java.util.regex.Matcher m = java.util.regex.Pattern.compile("^/uid_([0-9]+)/pid_([0-9]+)$").matcher(parts[2]);
-            if (!m.find()) continue;
+            java.util.regex.Matcher m = SERVICE_CGROUP.matcher(parts[2]);
+            if (!m.matches()) continue;
             File base = parts[0].equals("0") && parts[1].isEmpty() ? v2Root : v1Root;
             if (base == null) continue;
-            File target = new File(base, "uid_" + m.group(1) + "/pid_" + pid);
+            // Same parent as the broker's own pid_ directory: "/uid_0" on Android ≤ 16, "/system/uid_0" on 17.
+            File target = new File(base, m.group(1) + "uid_" + m.group(2) + "/pid_" + pid);
             String path = target.getAbsolutePath();
             if (moved.contains(path)) continue;
             try {

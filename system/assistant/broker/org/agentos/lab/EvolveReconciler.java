@@ -22,6 +22,10 @@ import org.json.JSONObject;
  * is what the lanes' watchdogs do; {@code external} otherwise (someone changed the lane outside the ledger). Either
  * way {@code kind} is {@code auto}. A lane that is unavailable, or whose {@code current()} fails, is left out: no
  * reading is not a drift.
+ *
+ * <p>Built in is null on both sides: lanes report a unit on its built-in content as null, and a HEAD value the lane
+ * calls {@link EvolveLane#builtin} (an older ledger's copy of a built-in table) is compared as null too, so neither
+ * the first boot nor {@code evolve/clean} records a phantom commit.
  */
 final class EvolveReconciler {
     /** How far back a unit's earlier values count as "known" for the auto-revert label. */
@@ -51,10 +55,11 @@ final class EvolveReconciler {
                 continue;
             }
             row.put("available", true);
-            List<String> drift = EvolveLane.differing(id, headState.optJSONObject(id), current);
+            JSONObject head = EvolveLane.builtinAsNull(lane, headState.optJSONObject(id));
+            List<String> drift = EvolveLane.differing(id, head, current);
             row.put("drift", new JSONArray(drift));
             if (!drift.isEmpty()) inSync = false;
-            JSONObject adopted = EvolveLane.withUnits(id, headState.optJSONObject(id), EvolveLane.units(id, current));
+            JSONObject adopted = EvolveLane.withUnits(id, head, EvolveLane.units(id, current));
             if (EvolveLane.OVERLAY.equals(id) && current.has("baseBuildId")) adopted.put("baseBuildId", current.get("baseBuildId"));
             actual.put(id, adopted);
         }
