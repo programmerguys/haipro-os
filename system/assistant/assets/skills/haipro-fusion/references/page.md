@@ -1,6 +1,8 @@
 # The −1 page: run strip, four tabs, "who may interrupt me" (`fusion/rules/*`, `fusion/apps/*`, FM-5)
 
-Swiping right from Home opens the −1 page. From the top it shows:
+Swiping right from Home opens the −1 page. **By default it is the classic chat alone** (the same conversation as the
+app; `src/fusion/pageMode.ts` `MINUS_ONE_PAGE_MODE = 'classic'`, 刘海 2026-12-10). The run strip and tabs below only show
+when that switch is `fusion`; every call in the table still works either way. With the switch on, from the top it shows:
 
 - **The run strip**: one card, a row per task, in this order: needs you (longest waiting first), running (latest
   started first), then the one most recent result of the last hour (done, or 没做完 for a failure). Two rows

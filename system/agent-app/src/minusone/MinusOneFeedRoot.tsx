@@ -29,14 +29,16 @@ import {startChatAppearance} from '../native/chatAppearance';
 import {useHotBundleFirstFrame} from '../native/hotBundle';
 import {minusOneInsets} from './minusOneLayout';
 import {fusionPage} from '../fusion/fusionPage';
-// The Fusion -1 page (FM-5) registers itself here; empty until then, so the page shows the chat alone.
+import {minusOnePage} from '../fusion/pageMode';
+// The Fusion -1 page (FM-5) registers itself here; it only shows when src/fusion/pageMode.ts says `fusion`.
 import '../fusion/page';
 
 // The chat background setting; safe to start again if the conversation Activity already did.
 startChatAppearance();
 
-// The Fusion -1 page around the chat (FM-5), registered by the '../fusion/page' import above; null shows the chat alone.
-const FusionPage = fusionPage();
+// The Fusion -1 page around the chat (FM-5), registered by the '../fusion/page' import above. Off by default
+// (MINUS_ONE_PAGE_MODE = 'classic'): null shows the classic chat alone, as before Fusion.
+const FusionPage = minusOnePage(fusionPage());
 
 const copy = {
   en: {openFailed: 'Open Taku to continue', failed: 'The conversation could not be shown here.', open: 'Open Taku'},
