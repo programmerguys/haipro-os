@@ -32,8 +32,7 @@ internal class IslandCardWindow(context: Context, initial: IslandActivity, cover
     private val command: (String, String?, String?) -> Unit, private val collapse: (String) -> Unit,
     private val covering: (Boolean) -> Unit,
     private val changed: () -> Unit) {
-    private val windowContext = context.createWindowContext(context.display,
-        WindowManager.LayoutParams.TYPE_STATUS_BAR_ADDITIONAL, null)
+    private val windowContext = context.createWindowContext(context.display, WINDOW_TYPE, null)
     private val wm = windowContext.getSystemService(WindowManager::class.java)
     private val density = windowContext.resources.displayMetrics.density
     private val metrics = wm.currentWindowMetrics
@@ -77,7 +76,7 @@ internal class IslandCardWindow(context: Context, initial: IslandActivity, cover
     private var heightCap = finalHeight
     private val params = WindowManager.LayoutParams(
         cardWidth, if (nativeContent) finalHeight else dp(48),
-        WindowManager.LayoutParams.TYPE_STATUS_BAR_ADDITIONAL, flags(), PixelFormat.TRANSLUCENT,
+        WINDOW_TYPE, flags(), PixelFormat.TRANSLUCENT,
     ).apply {
         title = "TakuIsland"
         gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
@@ -241,4 +240,9 @@ internal class IslandCardWindow(context: Context, initial: IslandActivity, cover
         return minOf(requested?.let { dp(it.coerceIn(96, 340)) } ?: templateView!!.heightFor(cardWidth), cap)
     }
     private fun dp(value: Int) = (value * density).toInt()
+
+    companion object {
+        /** The island's own windows (this card, the Fusion hint): a status-bar sibling above apps (hidden API). */
+        val WINDOW_TYPE = WindowManager.LayoutParams.TYPE_STATUS_BAR_ADDITIONAL
+    }
 }

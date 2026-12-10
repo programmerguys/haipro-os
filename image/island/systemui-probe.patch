@@ -1374,7 +1374,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandCardWindow.kt
-@@ -0,0 +1,244 @@
+@@ -0,0 +1,248 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island
 +
@@ -1409,8 +1409,7 @@
 +    private val command: (String, String?, String?) -> Unit, private val collapse: (String) -> Unit,
 +    private val covering: (Boolean) -> Unit,
 +    private val changed: () -> Unit) {
-+    private val windowContext = context.createWindowContext(context.display,
-+        WindowManager.LayoutParams.TYPE_STATUS_BAR_ADDITIONAL, null)
++    private val windowContext = context.createWindowContext(context.display, WINDOW_TYPE, null)
 +    private val wm = windowContext.getSystemService(WindowManager::class.java)
 +    private val density = windowContext.resources.displayMetrics.density
 +    private val metrics = wm.currentWindowMetrics
@@ -1454,7 +1453,7 @@
 +    private var heightCap = finalHeight
 +    private val params = WindowManager.LayoutParams(
 +        cardWidth, if (nativeContent) finalHeight else dp(48),
-+        WindowManager.LayoutParams.TYPE_STATUS_BAR_ADDITIONAL, flags(), PixelFormat.TRANSLUCENT,
++        WINDOW_TYPE, flags(), PixelFormat.TRANSLUCENT,
 +    ).apply {
 +        title = "TakuIsland"
 +        gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
@@ -1618,6 +1617,11 @@
 +        return minOf(requested?.let { dp(it.coerceIn(96, 340)) } ?: templateView!!.heightFor(cardWidth), cap)
 +    }
 +    private fun dp(value: Int) = (value * density).toInt()
++
++    companion object {
++        /** The island's own windows (this card, the Fusion hint): a status-bar sibling above apps (hidden API). */
++        val WINDOW_TYPE = WindowManager.LayoutParams.TYPE_STATUS_BAR_ADDITIONAL
++    }
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandContentConnection.kt
@@ -1767,7 +1771,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandEngine.kt
-@@ -0,0 +1,519 @@
+@@ -0,0 +1,522 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island
 +
@@ -2157,6 +2161,9 @@
 +                .put("enabled", policy.enabled).put("presentationAttached", presentation != null)
 +                .put("takuProducer", IslandRuntime.producerStatus)
 +                .put("compiledAndDeviceVerified", false)
++                // FM-C1: SystemUI draws `fusion.line` / `fusion.hint`; Taku Agent sends `fusion` only when listed here
++                // (an older ROM rejects the whole payload). Absent while systemui.island.fusion.params.nativeLine is off.
++                .put("features", IslandFusion.features())
 +                .put("operations", JSONArray(listOf("list", "get", "select", "next", "tap", "expand", "collapse", "dismiss", "hide", "action", "open", "settings", "setEnabled", "setAllowed", "setLockScreen")))
 +            "canShowIsland" -> JSONObject().put("ok", true).put("enabled", policy.enabled)
 +                .put("package", arg ?: JSONObject.NULL).put("customAllowed", arg != null && policy.canPost(arg))
@@ -2583,6 +2590,1403 @@
 +        activity.packageName == foregroundPackage && activity.packageName != homePackage
 +}
 --- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandFusionGeometry.java
+@@ -0,0 +1,504 @@
++/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
++package com.android.systemui.taku.island;
++
++/**
++ * The island-native Fusion line, hint and idle plate as pure numbers (FM-C1, contract 2.4–2.6): where each part sits
++ * relative to the camera and what the line looks like at a given time. No Android types, so the host tests run it
++ * ({@code IslandFusionGeometryTest}); {@code IslandFusionLine}, {@code IslandFusionHint} and {@code IslandFusionPlate}
++ * only paint what it returns.
++ *
++ * <p>Every length is in pixels: {@link Spec} carries the dp values ({@code IslandFusionTokens}, with the
++ * {@code systemui.island.fusion.params} overrides) and the display density. The origin is the camera centre
++ * {@code (cx, cy)} in the host view's own pixels ({@code IslandCameraGeometry.locate}).
++ *
++ * <p>Line semantics (contract 2.7.1–2.7.2): the steady colour is always {@code brand}. {@code tone} names a flash:
++ * whenever the line enters a state whose tone is {@code green} or {@code error} (a new mode or a new tone), it shows
++ * that colour for {@link Spec#flashHoldMs}, then crosses to brand by {@link Spec#flashMs}; {@code brand} never flashes.
++ * {@code lit} is the done state: full width, the done halo, and it goes dark at its deadline (10 s, kept across a
++ * SystemUI restart by the {@code fusion/lit} state cell).
++ */
++public final class IslandFusionGeometry {
++    public static final String SWEEP = "sweep", PROGRESS = "progress", SOLID = "solid", LIT = "lit", OFF = "off";
++    public static final String BRAND = "brand", GREEN = "green", ERROR = "error";
++    /** A lit line goes dark this long after SystemUI first draws it (contract 2.7.2, {@code doneLitMs} default). */
++    public static final long LIT_MS = 10_000L;
++    /** The camera tap target: at least the 44 dp minimum touch target, rounded up to a 48 dp square. */
++    public static final float TARGET_DP = 48f;
++    /** The hint's shape exits as its entry reversed at 0.7 of the duration (contract 2.5, 补定); the line's fade does not. */
++    public static final float EXIT_FACTOR = 0.7f;
++
++    private IslandFusionGeometry() {}
++
++    /** Token and parameter values; lengths in dp, durations in ms, colours ARGB. */
++    public static final class Spec {
++        public final float density;
++        public float lineWidth = 76, lineHeight = 2, lineRadius = 1, lineOffsetY = 15;
++        public float sweepFraction = 0.36f, progressMinFraction = 0.08f;
++        public float haloWidth = 76, haloHeight = 10, haloOffsetY = 17, haloOpacityRunning = 0.26f, haloOpacityDone = 0.42f;
++        public float windowWidth = 104, windowHeight = 24, windowOffsetX = -52, windowOffsetY = 6;
++        public float hintHeight = 70, hintMinWidth = 184, hintMaxWidth = 320, hintTextPadding = 52, hintRadius = 26;
++        public float hintOffsetY = -18, hintTextCenterY = 28, hintCheck = 18, hintCheckGap = 7, capsuleHeight = 32;
++        public float plateWidth = 124, plateHeight = 36, plateRadius = 18;
++        public float eyeWidth = 5, eyeHeight = 12, eyeRadius = 3, eyeGap = 12, eyeSquash = 0.12f, eyeShift = 3;
++        public long lineFadeMs = 200, sweepMs = 1300, progressMs = 300, flashMs = 1000, flashHoldMs = 550, haloFadeMs = 300;
++        public long morphMs = 320, contentInDelayMs = 100, contentInMs = 240, contentOutMs = 160, reducedFadeMs = 120;
++        /** Idle blink period; {@code blinkMs} is one way of the thinking glance (board: 0.9 s alternate). */
++        public long blinkPeriodMs = 5200, blinkMs = 900;
++        public float[] ease = {0.2f, 0.7f, 0.3f, 1f}, drawer = {0.22f, 1f, 0.36f, 1f};
++        public int brand = 0xFFFF5A1F, green = 0xFF64CE74, error = 0xFFCC2A4A;
++
++        public Spec(float density) {
++            this.density = density;
++        }
++
++        float px(float dp) {
++            return dp * density;
++        }
++
++        int tone(String tone) {
++            return GREEN.equals(tone) ? green : ERROR.equals(tone) ? error : brand;
++        }
++    }
++
++    /** An axis-aligned rectangle in pixels. */
++    public static final class Box {
++        public final float left, top, right, bottom;
++
++        public Box(float left, float top, float right, float bottom) {
++            this.left = left;
++            this.top = top;
++            this.right = right;
++            this.bottom = bottom;
++        }
++
++        public float width() {
++            return right - left;
++        }
++
++        public float height() {
++            return bottom - top;
++        }
++
++        public float centerX() {
++            return (left + right) / 2;
++        }
++
++        public float centerY() {
++            return (top + bottom) / 2;
++        }
++
++        public boolean contains(float x, float y) {
++            return x >= left && x <= right && y >= top && y <= bottom;
++        }
++
++        public Box offset(float dx, float dy) {
++            return new Box(left + dx, top + dy, right + dx, bottom + dy);
++        }
++
++        static Box union(Box... boxes) {
++            float l = Float.MAX_VALUE, t = Float.MAX_VALUE, r = -Float.MAX_VALUE, b = -Float.MAX_VALUE;
++            for (Box x : boxes) {
++                l = Math.min(l, x.left);
++                t = Math.min(t, x.top);
++                r = Math.max(r, x.right);
++                b = Math.max(b, x.bottom);
++            }
++            return new Box(l, t, r, b);
++        }
++
++        @Override
++        public String toString() {
++            return "[" + left + "," + top + " " + right + "," + bottom + "]";
++        }
++    }
++
++    // ------------------------------------------------------------------------------------------------ positions (2.6)
++
++    /** The track: left = cx − 38, top = cy + 15, 76 × 2. */
++    public static Box line(Spec s, float cx, float cy) {
++        float w = s.px(s.lineWidth);
++        float top = cy + s.px(s.lineOffsetY);
++        return new Box(cx - w / 2, top, cx + w / 2, top + s.px(s.lineHeight));
++    }
++
++    /** The halo ellipse: centre (cx, cy + 17), 76 × 10 (its blur spills past these bounds). */
++    public static Box halo(Spec s, float cx, float cy) {
++        float w = s.px(s.haloWidth), h = s.px(s.haloHeight), y = cy + s.px(s.haloOffsetY);
++        return new Box(cx - w / 2, y - h / 2, cx + w / 2, y + h / 2);
++    }
++
++    /** Home's line window, 104 × 24 at (cx − 52, cy + 6): where the line and its halo may draw. */
++    public static Box window(Spec s, float cx, float cy) {
++        float left = cx + s.px(s.windowOffsetX), top = cy + s.px(s.windowOffsetY);
++        return new Box(left, top, left + s.px(s.windowWidth), top + s.px(s.windowHeight));
++    }
++
++    /** The optional idle plate: 124 × 36, centred on the camera. */
++    public static Box plate(Spec s, float cx, float cy) {
++        float w = s.px(s.plateWidth), h = s.px(s.plateHeight);
++        return new Box(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2);
++    }
++
++    /**
++     * The plate's two eyes (5 × 12, 12 apart, centred on the camera), squashed vertically to {@code squash} of their
++     * height about their centre and shifted sideways by {@code shiftDp}.
++     */
++    public static Box[] eyes(Spec s, float cx, float cy, float squash, float shiftDp) {
++        float w = s.px(s.eyeWidth), h = s.px(s.eyeHeight) * clamp(squash, 0, 1), gap = s.px(s.eyeGap), dx = s.px(shiftDp);
++        return new Box[]{
++            new Box(cx - gap / 2 - w + dx, cy - h / 2, cx - gap / 2 + dx, cy + h / 2),
++            new Box(cx + gap / 2 + dx, cy - h / 2, cx + gap / 2 + w + dx, cy + h / 2),
++        };
++    }
++
++    /** The camera region as a tap target ({@code tapTarget: "camera"}). */
++    public static Box cameraTarget(Spec s, float cx, float cy) {
++        float half = s.px(TARGET_DP) / 2;
++        return new Box(cx - half, cy - half, cx + half, cy + half);
++    }
++
++    /** The island's Fusion view: everything above, so one view draws the plate, line and halo and takes the tap. */
++    public static Box view(Spec s, float cx, float cy) {
++        return Box.union(plate(s, cx, cy), window(s, cx, cy), cameraTarget(s, cx, cy), halo(s, cx, cy));
++    }
++
++    /** The view's box clipped to a host of height {@code hostHeight} (the status bar window ends there). */
++    public static Box clipped(Box box, float hostHeight) {
++        return new Box(box.left, Math.max(0, box.top), box.right, Math.min(hostHeight, box.bottom));
++    }
++
++    /** The whole 2 dp line is inside the host: the halo may be cut, the line itself never. */
++    public static boolean lineFits(Spec s, float cy, float hostHeight) {
++        return cy + s.px(s.lineOffsetY) >= 0 && cy + s.px(s.lineOffsetY + s.lineHeight) <= hostHeight;
++    }
++
++    /** Hint width: max(184, text + 52 [+ check 18 + gap 7]), at most 320 (contract 2.4). */
++    public static float hintWidth(Spec s, float textWidthPx, boolean check) {
++        float content = textWidthPx + s.px(s.hintTextPadding) + (check ? s.px(s.hintCheck + s.hintCheckGap) : 0);
++        return clamp(content, s.px(s.hintMinWidth), s.px(s.hintMaxWidth));
++    }
++
++    /** Room left for the hint's text at {@link #hintWidth}'s ceiling; longer text is ellipsized to it. */
++    public static float hintTextRoom(Spec s, boolean check) {
++        return s.px(s.hintMaxWidth - s.hintTextPadding) - (check ? s.px(s.hintCheck + s.hintCheckGap) : 0);
++    }
++
++    /** The one-line hint, centred on cx: top = cy − 18, height 70; its text centre is at cy + 28. */
++    public static Box hint(Spec s, float cx, float cy, float width) {
++        float top = cy + s.px(s.hintOffsetY);
++        return new Box(cx - width / 2, top, cx + width / 2, top + s.px(s.hintHeight));
++    }
++
++    public static float hintTextCenterY(Spec s, float cy) {
++        return cy + s.px(s.hintTextCenterY);
++    }
++
++    /** Where the hint grows from: a 32 dp circle on the camera (the capsule's height). */
++    public static Box hintSeed(Spec s, float cx, float cy) {
++        float r = s.px(s.capsuleHeight) / 2;
++        return new Box(cx - r, cy - r, cx + r, cy + r);
++    }
++
++    // ------------------------------------------------------------------------------------------------ the line
++
++    /** What the line looks like at one moment. Fractions are of the track's width. */
++    public static final class Frame {
++        public final float start, width, lineAlpha, haloAlpha;
++        public final int color;
++        /** The track (white 16 %) is drawn: only on a black backing, the capsule or the plate. */
++        public final boolean track;
++        /** Another frame differs from this one: keep invalidating. */
++        public final boolean animating;
++
++        Frame(float start, float width, int color, float lineAlpha, float haloAlpha, boolean track, boolean animating) {
++            this.start = start;
++            this.width = width;
++            this.color = color;
++            this.lineAlpha = lineAlpha;
++            this.haloAlpha = haloAlpha;
++            this.track = track;
++            this.animating = animating;
++        }
++
++        public boolean visible() {
++            return lineAlpha > 0 || haloAlpha > 0;
++        }
++    }
++
++    /**
++     * The line's state machine, fed by the presenter on every render ({@link #update}) and read by the view on every
++     * frame ({@link #frame}). Times are {@code SystemClock.uptimeMillis()}-like and only ever compared with each other.
++     * Not thread-safe: SystemUI's main thread only.
++     */
++    public static final class Line {
++        private final Spec spec;
++        /** What is drawn: {@link #OFF} while hidden, else the activity's mode. Sweep phase and fades follow this. */
++        private String mode = OFF;
++        private String tone = BRAND;
++        /** The activity's own mode and tone, hidden or not: only a change here flashes (a hide → show never does). */
++        private String wireMode = OFF;
++        private String wireTone = BRAND;
++        private float value = Float.NaN;
++        private boolean reduced;
++        private long modeAt = Long.MIN_VALUE / 4;
++        private long flashAt = Long.MIN_VALUE / 4;
++        private int flashColor;
++        private float widthFrom = 1, widthTo = 1;
++        private long widthAt = Long.MIN_VALUE / 4;
++        private float alphaFrom, alphaTo;
++        private long alphaAt = Long.MIN_VALUE / 4;
++        private float haloFrom, haloTo;
++        private long haloAt = Long.MIN_VALUE / 4;
++        private float lastStart = 0;
++
++        public Line(Spec spec) {
++            this.spec = spec;
++        }
++
++        public String mode() {
++            return mode;
++        }
++
++        public String tone() {
++            return tone;
++        }
++
++        /** {@link #update(String, float, String, boolean, boolean, boolean, long)} for a line that is not hidden. */
++        public void update(String mode, float value, String tone, boolean reduced, boolean resumed, long now) {
++            update(mode, value, tone, false, reduced, resumed, now);
++        }
++
++        /**
++         * The line SystemUI should draw now. {@code mode} is the activity's own mode, {@link #OFF} when there is no
++         * line (no activity, or a lit line past its deadline); {@code value} is NaN when absent. {@code hidden}: the line
++         * is covered (shade, heads-up, keyguard, card, landscape, status bar hidden) — it fades out and back in, but
++         * that is not a change of state, so coming back never replays a flash. A real change while hidden flashes at
++         * the moment it happened, so it is usually over by the time the line shows again. {@code resumed}: the state
++         * is being picked up again after a restart, so it appears at once with no flash.
++         */
++        public void update(String mode, float value, String tone, boolean hidden, boolean reduced, boolean resumed,
++                long now) {
++            String w = mode == null ? OFF : mode;
++            String t = tone == null ? BRAND : tone;
++            String m = hidden ? OFF : w;
++            this.reduced = reduced;
++            boolean wireChanged = !w.equals(this.wireMode) || !t.equals(this.wireTone);
++            float targetWidth = targetWidth(m, value);
++            if (!m.equals(this.mode)) modeAt = now;
++            if (!OFF.equals(w) && wireChanged && !BRAND.equals(t)) {
++                flashAt = resumed ? now - spec.flashMs : now;
++                flashColor = spec.tone(t);
++            }
++            if (!OFF.equals(m) && targetWidth != widthTo) {
++                widthFrom = OFF.equals(this.mode) || resumed ? targetWidth : width(now);
++                widthTo = targetWidth;
++                widthAt = now;
++            }
++            float alpha = OFF.equals(m) ? 0 : 1;
++            if (alpha != alphaTo) {
++                alphaFrom = resumed ? alpha : lineAlpha(now);
++                alphaTo = alpha;
++                alphaAt = now;
++            }
++            float halo = OFF.equals(m) ? 0 : LIT.equals(m) ? spec.haloOpacityDone : spec.haloOpacityRunning;
++            if (halo != haloTo) {
++                haloFrom = resumed ? halo : haloAlpha(now);
++                haloTo = halo;
++                haloAt = now;
++            }
++            this.mode = m;
++            this.tone = t;
++            this.wireMode = w;
++            this.wireTone = t;
++            this.value = value;
++        }
++
++        /** Sweep and progress without a value draw the moving segment; the rest are a width from the left. */
++        private boolean sweeping(String m, float v) {
++            return SWEEP.equals(m) || (PROGRESS.equals(m) && Float.isNaN(v));
++        }
++
++        private float targetWidth(String m, float v) {
++            if (OFF.equals(m)) return widthTo;
++            if (sweeping(m, v)) return reduced ? 1 : spec.sweepFraction;
++            if (PROGRESS.equals(m)) return Math.max(spec.progressMinFraction, clamp(v, 0, 1));
++            return 1;
++        }
++
++        private float width(long now) {
++            if (reduced) return widthTo;
++            return lerp(widthFrom, widthTo, bezier(spec.ease, progress(now - widthAt, spec.progressMs)));
++        }
++
++        private float lineAlpha(long now) {
++            // In and out both take lineFadeMs (contract 2.7: 200 ms); EXIT_FACTOR is for the hint's shape only.
++            return lerp(alphaFrom, alphaTo, progress(now - alphaAt, fade()));
++        }
++
++        private long fade() {
++            return reduced ? spec.reducedFadeMs : spec.lineFadeMs;
++        }
++
++        private float haloAlpha(long now) {
++            return lerp(haloFrom, haloTo, progress(now - haloAt, reduced ? spec.reducedFadeMs : spec.haloFadeMs));
++        }
++
++        /** The colour at {@code now}: brand, or a flash (hold, then a cross to brand; reduced motion: hold only). */
++        private int color(long now) {
++            long e = now - flashAt;
++            if (e < 0 || e >= spec.flashMs) return spec.brand;
++            if (e < spec.flashHoldMs) return flashColor;
++            if (reduced) return spec.brand;
++            return mix(flashColor, spec.brand, bezier(spec.ease, (float) (e - spec.flashHoldMs) / (spec.flashMs - spec.flashHoldMs)));
++        }
++
++        /** The segment's start for a sweep: left to right in {@link Spec#sweepMs} on the ease curve, back the same way. */
++        private float sweepStart(long now) {
++            if (reduced) return 0;
++            long period = Math.max(1, spec.sweepMs);
++            long e = Math.floorMod(now - modeAt, 2 * period);
++            float p = e < period ? (float) e / period : (float) (2 * period - e) / period;
++            return bezier(spec.ease, p) * (1 - spec.sweepFraction);
++        }
++
++        public Frame frame(long now, boolean backed) {
++            float alpha = lineAlpha(now), halo = haloAlpha(now);
++            float width = width(now);
++            boolean sweep = sweeping(mode, value) && !reduced;
++            float start = OFF.equals(mode) ? lastStart : sweep ? sweepStart(now) : 0;
++            if (!OFF.equals(mode)) lastStart = start;
++            int color = color(now);
++            boolean moving = (sweep && !OFF.equals(mode))
++                || (alpha != alphaTo) || (halo != haloTo) || (width != widthTo)
++                || (now - flashAt >= 0 && now - flashAt < spec.flashMs);
++            return new Frame(start, width, color, alpha, halo, backed, moving);
++        }
++    }
++
++    // ------------------------------------------------------------------------------------------------ hint and plate
++
++    /** The hint's shape (0 = the camera seed, 1 = the full bar) and its content's opacity at {@code elapsed}. */
++    public static final class HintFrame {
++        public final float morph, contentAlpha;
++        public final boolean done;
++
++        HintFrame(float morph, float contentAlpha, boolean done) {
++            this.morph = morph;
++            this.contentAlpha = contentAlpha;
++            this.done = done;
++        }
++    }
++
++    /**
++     * In: the shape grows from the camera in {@link Spec#morphMs} on the drawer curve; the text fades in after
++     * {@link Spec#contentInDelayMs} over {@link Spec#contentInMs}. At {@code showMs} it leaves: text out in
++     * {@link Spec#contentOutMs}, shape back in morph × 0.7. Reduced motion: no morph, a 120 ms fade each way.
++     */
++    public static HintFrame hint(Spec s, long elapsed, long showMs, boolean reduced) {
++        if (reduced) {
++            float in = progress(elapsed, s.reducedFadeMs);
++            float out = 1 - progress(elapsed - showMs, s.reducedFadeMs);
++            return new HintFrame(1, Math.min(in, out), elapsed >= showMs + s.reducedFadeMs);
++        }
++        long exit = (long) (s.morphMs * EXIT_FACTOR);
++        if (elapsed < showMs) {
++            float morph = bezier(s.drawer, progress(elapsed, s.morphMs));
++            float content = progress(elapsed - s.contentInDelayMs, s.contentInMs);
++            return new HintFrame(morph, content, false);
++        }
++        long e = elapsed - showMs;
++        float content = 1 - progress(e, s.contentOutMs);
++        float morph = 1 - bezier(s.drawer, progress(e, exit));
++        return new HintFrame(morph, content, e >= Math.max(exit, s.contentOutMs));
++    }
++
++    /** The box between the seed and the full bar at {@code morph}, with its corner radius. */
++    public static Box morph(Box seed, Box full, float morph) {
++        return new Box(lerp(seed.left, full.left, morph), lerp(seed.top, full.top, morph),
++            lerp(seed.right, full.right, morph), lerp(seed.bottom, full.bottom, morph));
++    }
++
++    public static float morphRadius(Spec s, float morph) {
++        return lerp(s.px(s.capsuleHeight) / 2, s.px(s.hintRadius), morph);
++    }
++
++    /** CSS {@code ease-in-out}: the board's glance curve. */
++    static final float[] EASE_IN_OUT = {0.42f, 0f, 0.58f, 1f};
++    /** The board's blink keyframes: open until 94 % of the period, shut (12 %) at 97 %, open again at 100 %. */
++    static final float BLINK_FROM = 0.94f, BLINK_SHUT = 0.97f;
++
++    /**
++     * The plate's eyes at {@code elapsed} (board: {@code .eyes i} animations). Idle: a blink every
++     * {@link Spec#blinkPeriodMs}, the last 6 % of each period, down to 12 % of the height. Thinking (a line is
++     * running): a continuous glance between −3 and +3 dp, {@link Spec#blinkMs} each way. Returns {squash, shiftDp}.
++     */
++    public static float[] eyes(Spec s, long elapsed, boolean thinking, boolean reduced) {
++        if (reduced) return new float[]{1, 0};
++        if (thinking) {
++            long half = Math.max(1, s.blinkMs);
++            long e = Math.floorMod(elapsed, 2 * half);
++            float p = e < half ? (float) e / half : (float) (2 * half - e) / half;
++            return new float[]{1, lerp(-s.eyeShift, s.eyeShift, bezier(EASE_IN_OUT, p))};
++        }
++        long period = Math.max(1, s.blinkPeriodMs);
++        float p = (float) Math.floorMod(elapsed, period) / period;
++        if (p < BLINK_FROM) return new float[]{1, 0};
++        float t = p < BLINK_SHUT ? (p - BLINK_FROM) / (BLINK_SHUT - BLINK_FROM) : (1 - p) / (1 - BLINK_SHUT);
++        return new float[]{lerp(1, s.eyeSquash, t), 0};
++    }
++
++    /** How long until the eyes next move: 0 while they move, else the wait for the next blink (no per-frame loop). */
++    public static long eyesIdleFor(Spec s, long elapsed, boolean thinking) {
++        if (thinking) return 0;
++        long period = Math.max(1, s.blinkPeriodMs);
++        long e = Math.floorMod(elapsed, period);
++        long from = (long) Math.floor(period * BLINK_FROM);
++        return e >= from ? 0 : from - e;
++    }
++
++    // ------------------------------------------------------------------------------------------------ maths
++
++    static float clamp(float v, float lo, float hi) {
++        return Math.max(lo, Math.min(hi, v));
++    }
++
++    static float lerp(float a, float b, float t) {
++        return a + (b - a) * t;
++    }
++
++    /** 0…1 progress of {@code elapsed} through {@code duration}; a zero duration is already done. */
++    static float progress(long elapsed, long duration) {
++        if (duration <= 0) return elapsed >= 0 ? 1 : 0;
++        return clamp((float) elapsed / duration, 0, 1);
++    }
++
++    /** ARGB linear mix. */
++    public static int mix(int from, int to, float t) {
++        int out = 0;
++        for (int shift = 0; shift <= 24; shift += 8) {
++            int a = (from >>> shift) & 0xff, b = (to >>> shift) & 0xff;
++            out |= (Math.round(lerp(a, b, clamp(t, 0, 1))) & 0xff) << shift;
++        }
++        return out;
++    }
++
++    /** y on a CSS cubic-bezier(x1, y1, x2, y2) at x = {@code t} (the same curve PathInterpolator draws). */
++    public static float bezier(float[] p, float t) {
++        if (t <= 0) return 0;
++        if (t >= 1) return 1;
++        float lo = 0, hi = 1, u = t;
++        for (int i = 0; i < 32; i++) {
++            u = (lo + hi) / 2;
++            float x = cubic(p[0], p[2], u);
++            if (Math.abs(x - t) < 1e-5f) break;
++            if (x < t) lo = u;
++            else hi = u;
++        }
++        return cubic(p[1], p[3], u);
++    }
++
++    private static float cubic(float a, float b, float u) {
++        float v = 1 - u;
++        return 3 * v * v * u * a + 3 * v * u * u * b + u * u * u;
++    }
++}
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandFusionHint.kt
+@@ -0,0 +1,163 @@
++/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
++package com.android.systemui.taku.island
++
++import android.animation.ValueAnimator
++import android.content.Context
++import android.content.res.Configuration
++import android.graphics.Canvas
++import android.graphics.Paint
++import android.graphics.Path
++import android.graphics.PixelFormat
++import android.graphics.RectF
++import android.graphics.Typeface
++import android.os.SystemClock
++import android.text.TextUtils
++import android.view.Gravity
++import android.view.View
++import android.view.WindowManager
++
++/**
++ * The one-line Fusion hint (FM-C1, contract 2.4 / 2.6; payload `fusion.hint`): a #121212 bar that grows out of the
++ * camera, 70 dp tall from cy − 18, max(184, text + 52) wide up to 320, radius 26. The upper 36 dp stay clear for the
++ * camera; the text line sits at the top of the lower 34 dp (its centre at cy + 28), led by an 18 dp green check
++ * unless the hint is `plain`. It shows for the payload's `ms` and leaves the way it came; the check and text are
++ * clipped to the bar as it is at that frame. Dark mode adds the 1 dp `rimDark` edge (white 10 %).
++ *
++ * Its own window, because the bar reaches below the status bar's window: [IslandCardWindow.WINDOW_TYPE] like the
++ * card, but not focusable and not touchable — a hint is never a target and never takes input from the app below.
++ * One instance per shown hint; [show] once, then it removes itself (or [close] early).
++ *
++ * [cameraX] / [cameraY] are the camera centre in screen pixels.
++ */
++internal class IslandFusionHint(context: Context, private val spec: IslandFusionGeometry.Spec,
++        private val text: String, private val plain: Boolean, private val showMs: Long,
++        private val cameraX: Float, private val cameraY: Float, private val ended: (IslandFusionHint) -> Unit) {
++    private val windowContext = context.createWindowContext(context.display, IslandCardWindow.WINDOW_TYPE, null)
++    private val wm = windowContext.getSystemService(WindowManager::class.java)
++    private val density = spec.density
++    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
++        color = IslandFusionTokens.text
++        textSize = 15 * windowContext.resources.displayMetrics.scaledDensity
++        typeface = Typeface.create(Typeface.DEFAULT, 500, false)
++    }
++    private val shown: String
++    private val width: Float
++    private val full: IslandFusionGeometry.Box
++    private val seed: IslandFusionGeometry.Box
++    private val reduced = !ValueAnimator.areAnimatorsEnabled()
++    private var startedAt = 0L
++    private var attached = false
++
++    init {
++        val room = IslandFusionGeometry.hintTextRoom(spec, !plain)
++        shown = TextUtils.ellipsize(text, android.text.TextPaint(textPaint), room, TextUtils.TruncateAt.END).toString()
++        width = IslandFusionGeometry.hintWidth(spec, textPaint.measureText(shown), !plain)
++        // Window coordinates: the full bar's box is the window; the camera is at (width / 2, -hintOffsetY).
++        val localCx = width / 2
++        val localCy = -spec.hintOffsetY * density
++        full = IslandFusionGeometry.hint(spec, localCx, localCy, width)
++        seed = IslandFusionGeometry.hintSeed(spec, localCx, localCy)
++    }
++
++    private val view = object : View(windowContext) {
++        private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = IslandFusionTokens.card }
++        private val check = Paint(Paint.ANTI_ALIAS_FLAG).apply {
++            color = IslandFusionTokens.green
++            style = Paint.Style.STROKE
++            strokeCap = Paint.Cap.ROUND
++            strokeJoin = Paint.Join.ROUND
++        }
++        private val checkPath = Path()
++        private val clip = Path()
++        private val rect = RectF()
++        private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
++        private val rim = if ((windowContext.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
++            Configuration.UI_MODE_NIGHT_YES) IslandFusionTokens.rimDark else IslandFusionTokens.rimLight
++
++        override fun onDraw(canvas: Canvas) {
++            val frame = IslandFusionGeometry.hint(spec, SystemClock.uptimeMillis() - startedAt, showMs, reduced)
++            if (frame.done) {
++                post { close() }
++                return
++            }
++            val box = IslandFusionGeometry.morph(seed, full, frame.morph)
++            val radius = IslandFusionGeometry.morphRadius(spec, frame.morph)
++            fill.alpha = if (reduced) (255 * frame.contentAlpha).toInt() else 255
++            rect.set(box.left, box.top, box.right, box.bottom)
++            canvas.drawRoundRect(rect, radius, radius, fill)
++            drawRim(canvas, rect, radius, density, rim, rimPaint, if (reduced) frame.contentAlpha else 1f)
++            if (frame.contentAlpha > 0f) {
++                // The board's notch is overflow: hidden — while the bar shrinks back, the text is cut by it, never
++                // left hanging outside the black.
++                clip.rewind()
++                clip.addRoundRect(rect, radius, radius, Path.Direction.CW)
++                canvas.save()
++                canvas.clipPath(clip)
++                val alpha = (255 * frame.contentAlpha).toInt()
++                val centerY = IslandFusionGeometry.hintTextCenterY(spec, -spec.hintOffsetY * density)
++                val checkSize = if (plain) 0f else (spec.hintCheck + spec.hintCheckGap) * density
++                val textWidth = textPaint.measureText(shown)
++                var x = (width - checkSize - textWidth) / 2
++                if (!plain) {
++                    drawCheck(canvas, x, centerY, spec.hintCheck * density, alpha)
++                    x += checkSize
++                }
++                textPaint.alpha = alpha * (IslandFusionTokens.text ushr 24) / 255
++                canvas.drawText(shown, x, centerY - (textPaint.ascent() + textPaint.descent()) / 2, textPaint)
++                canvas.restore()
++            }
++            postInvalidateOnAnimation()
++        }
++
++        /** The 24-unit check glyph (polyline 20,6 9,17 4,12, stroke 2) scaled to [size], centred at [cy]. */
++        private fun drawCheck(canvas: Canvas, left: Float, cy: Float, size: Float, alpha: Int) {
++            val u = size / 24f
++            val top = cy - size / 2
++            check.strokeWidth = 2 * u
++            check.alpha = alpha
++            checkPath.rewind()
++            checkPath.moveTo(left + 20 * u, top + 6 * u)
++            checkPath.lineTo(left + 9 * u, top + 17 * u)
++            checkPath.lineTo(left + 4 * u, top + 12 * u)
++            canvas.drawPath(checkPath, check)
++        }
++    }
++
++    fun show() {
++        val params = WindowManager.LayoutParams(
++            kotlin.math.ceil(width).toInt(), kotlin.math.ceil(spec.hintHeight * density).toInt(),
++            IslandCardWindow.WINDOW_TYPE,
++            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
++                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
++                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
++            PixelFormat.TRANSLUCENT,
++        ).apply {
++            title = "TakuFusionHint"
++            gravity = Gravity.TOP or Gravity.LEFT
++            x = Math.round(cameraX - width / 2)
++            y = Math.round(cameraY + spec.hintOffsetY * density)
++            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
++            setFitInsetsTypes(0)
++        }
++        view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
++        view.contentDescription = text
++        wm.addView(view, params)
++        attached = true
++        startedAt = SystemClock.uptimeMillis()
++        // Polite: spoken without moving focus (the hint never takes input).
++        view.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
++        view.invalidate()
++    }
++
++    /** Removes the window now (idempotent). */
++    fun close() {
++        if (!attached) return
++        attached = false
++        try { wm.removeViewImmediate(view) } catch (gone: IllegalArgumentException) {}
++        ended(this)
++    }
++
++    /** Stable fields only: the island snapshot is compared for changes before content observers are told. */
++    fun state(): org.json.JSONObject = org.json.JSONObject().put("text", shown).put("plain", plain).put("ms", showMs)
++        .put("widthDp", width / density)
++}
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandFusionLine.kt
+@@ -0,0 +1,495 @@
++/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
++package com.android.systemui.taku.island
++
++import android.animation.ValueAnimator
++import android.content.Context
++import android.content.res.Configuration
++import android.graphics.BlurMaskFilter
++import android.graphics.Canvas
++import android.graphics.Paint
++import android.graphics.RectF
++import android.os.Handler
++import android.os.SystemClock
++import android.view.Gravity
++import android.view.MotionEvent
++import android.view.View
++import android.view.ViewConfiguration
++import android.view.ViewGroup
++import android.view.accessibility.AccessibilityNodeInfo
++import android.widget.FrameLayout
++import kotlin.math.abs
++import org.json.JSONArray
++import org.json.JSONObject
++
++/**
++ * The island-native Fusion line (FM-C1, contract 2.6 / 3.9): the 2 dp line and its halo under the camera, the
++ * optional idle plate behind them, and the camera region as a tap target. One small view inside the status bar,
++ * beside the capsule, positioned from the real cutout ([IslandCameraGeometry]) — not inside [IslandCapsuleView]:
++ * an activity with a line and no `compact` has no capsule to draw in, and the halo spills past the capsule's bounds.
++ *
++ * It paints what [IslandFusionGeometry.Line] says for the current time and asks for another frame only while that
++ * frame is moving (a sweep, a fade, a flash), so a still line or an off one costs nothing per frame. It reads no
++ * policy while drawing: [IslandFusion] hands it a [IslandFusionGeometry.Spec] once per layout pass.
++ *
++ * Layers, bottom to top (board: the halo sits behind the black notch, so the black stays pure black and only the 2 dp
++ * line lies on it): [IslandFusionHalo] (a sibling below the capsule), the capsule, then this view's plate, track
++ * and line. The plate covers the halo the same way, since the halo is in the view underneath.
++ */
++internal class IslandFusionLine(context: Context, private val spec: IslandFusionGeometry.Spec,
++        private val tap: () -> Unit) : View(context) {
++    val line = IslandFusionGeometry.Line(spec)
++    /** The halo, drawn by a sibling view under the capsule from this view's [line] and camera position. */
++    val halo = IslandFusionHalo(context, spec, this)
++    private val plate = IslandFusionPlate()
++    private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
++    private val rect = RectF()
++    /** The camera centre in this view's pixels. */
++    var cx = 0f
++        private set
++    var cy = 0f
++        private set
++    var backed = false
++        private set
++    private var drawPlate = false
++    private var thinking = false
++    private var reduced = false
++    var targetActive = false
++        private set
++    private val epoch = SystemClock.uptimeMillis()
++    private var downX = 0f
++    private var downY = 0f
++    private var tracking = false
++
++    init {
++        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
++    }
++
++    /** One layout pass's input (main thread). [label] names the activity the camera target opens. */
++    /** [mode] is the activity's own mode; [hidden] covers it without changing it (so showing again does not flash). */
++    fun render(cameraX: Float, cameraY: Float, mode: String, hidden: Boolean, value: Float, tone: String,
++            backedByCapsule: Boolean, plate: Boolean, target: Boolean, label: String?, resumed: Boolean) {
++        cx = cameraX
++        cy = cameraY
++        reduced = !ValueAnimator.areAnimatorsEnabled()
++        line.update(mode, value, tone, hidden, reduced, resumed, SystemClock.uptimeMillis())
++        backed = backedByCapsule || plate
++        drawPlate = plate
++        dark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
++        thinking = !hidden && (mode == IslandFusionGeometry.SWEEP || mode == IslandFusionGeometry.PROGRESS)
++        if (targetActive != target) {
++            targetActive = target
++            isClickable = target
++            importantForAccessibility = if (target) IMPORTANT_FOR_ACCESSIBILITY_YES else IMPORTANT_FOR_ACCESSIBILITY_NO
++        }
++        contentDescription = if (target) label else null
++        invalidate()
++        halo.invalidate()
++    }
++
++    private var dark = false
++
++    override fun onDraw(canvas: Canvas) {
++        val now = SystemClock.uptimeMillis()
++        var next = Long.MAX_VALUE
++        if (drawPlate) next = plate.draw(canvas, spec, cx, cy, now - epoch, thinking, reduced,
++            if (dark) IslandFusionTokens.rimDark else IslandFusionTokens.rimLight)
++        val frame = line.frame(now, backed)
++        if (frame.visible()) drawLine(canvas, frame)
++        if (frame.animating) next = 0
++        if (next == 0L) postInvalidateOnAnimation()
++        else if (next != Long.MAX_VALUE) postInvalidateDelayed(next)
++    }
++
++    private fun drawLine(canvas: Canvas, frame: IslandFusionGeometry.Frame) {
++        val track = IslandFusionGeometry.line(spec, cx, cy)
++        val radius = spec.lineRadius * spec.density
++        if (frame.lineAlpha <= 0f) return
++        if (frame.track) {
++            linePaint.color = IslandFusionTokens.track
++            linePaint.alpha = ((IslandFusionTokens.track ushr 24) * frame.lineAlpha).toInt()
++            rect.set(track.left, track.top, track.right, track.bottom)
++            canvas.drawRoundRect(rect, radius, radius, linePaint)
++        }
++        val left = track.left + track.width() * frame.start
++        linePaint.color = frame.color
++        linePaint.alpha = (255 * frame.lineAlpha).toInt()
++        rect.set(left, track.top, left + track.width() * frame.width, track.bottom)
++        canvas.drawRoundRect(rect, radius, radius, linePaint)
++    }
++
++    /** The camera region is a target only with `tapTarget: "camera"` and no capsule; a vertical drag stays the shade's. */
++    override fun onTouchEvent(event: MotionEvent): Boolean {
++        if (!targetActive) return false
++        val target = IslandFusionGeometry.cameraTarget(spec, cx, cy)
++        when (event.actionMasked) {
++            MotionEvent.ACTION_DOWN -> {
++                tracking = target.contains(event.x, event.y)
++                downX = event.x
++                downY = event.y
++                return tracking
++            }
++            MotionEvent.ACTION_MOVE -> if (tracking) {
++                val slop = ViewConfiguration.get(context).scaledTouchSlop
++                if (abs(event.y - downY) > slop || abs(event.x - downX) > slop) {
++                    tracking = false
++                    parent?.requestDisallowInterceptTouchEvent(false)
++                    return false
++                }
++            }
++            MotionEvent.ACTION_UP -> if (tracking) {
++                tracking = false
++                if (target.contains(event.x, event.y)) performClick()
++                return true
++            }
++            MotionEvent.ACTION_CANCEL -> tracking = false
++        }
++        return tracking
++    }
++
++    override fun performClick(): Boolean {
++        super.performClick()
++        if (targetActive) tap()
++        return true
++    }
++
++    override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
++        super.onInitializeAccessibilityNodeInfo(info)
++        if (targetActive) info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK)
++    }
++
++    override fun onVisibilityAggregated(isVisible: Boolean) {
++        super.onVisibilityAggregated(isVisible)
++        // Hidden with the status bar (immersive, a full-screen app): no frames are drawn, so the loop stops; draw
++        // the current state at once when it comes back.
++        if (isVisible) invalidate()
++    }
++}
++
++/**
++ * The line's halo (contract 2.6): an orange ellipse, 76 × 10 at cy + 17, blurred like the board's CSS `blur(7px)`.
++ * A separate view so it can sit under the capsule (board: behind the notch) while the line itself lies over it;
++ * same box as [owner], which holds the state. Never a touch target.
++ */
++internal class IslandFusionHalo(context: Context, private val spec: IslandFusionGeometry.Spec,
++        private val owner: IslandFusionLine) : View(context) {
++    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
++    private val rect = RectF()
++    private var blurPx = -1f
++
++    init {
++        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
++        isClickable = false
++        isFocusable = false
++    }
++
++    override fun onTouchEvent(event: MotionEvent): Boolean = false
++
++    override fun onDraw(canvas: Canvas) {
++        val frame = owner.line.frame(SystemClock.uptimeMillis(), owner.backed)
++        if (frame.haloAlpha > 0f) {
++            val blur = blurRadius(spec.density * IslandFusionTokens.haloBlurDp)
++            if (blur != blurPx) {
++                blurPx = blur
++                paint.maskFilter = if (blur > 0f) BlurMaskFilter(blur, BlurMaskFilter.Blur.NORMAL) else null
++            }
++            val halo = IslandFusionGeometry.halo(spec, owner.cx, owner.cy)
++            paint.color = IslandFusionTokens.halo
++            paint.alpha = (255 * frame.haloAlpha).toInt()
++            rect.set(halo.left, halo.top, halo.right, halo.bottom)
++            canvas.drawOval(rect, paint)
++        }
++        if (frame.animating) postInvalidateOnAnimation()
++    }
++
++    override fun onVisibilityAggregated(isVisible: Boolean) {
++        super.onVisibilityAggregated(isVisible)
++        if (isVisible) invalidate()
++    }
++
++    companion object {
++        /**
++         * CSS `blur(r)` is a Gaussian with standard deviation r; Skia turns a [BlurMaskFilter] radius into
++         * σ = 0.57735 · radius + 0.5. So the radius for σ pixels is (σ − 0.5) / 0.57735 (σ = 7 dp → ≈ 11.3 dp at 2.625).
++         */
++        fun blurRadius(sigmaPx: Float): Float = if (sigmaPx <= 0.5f) 0f else (sigmaPx - 0.5f) / 0.57735f
++    }
++}
++
++/**
++ * What the island draws for Fusion (FM-C1, contract 3.9), decided once per presenter layout pass on SystemUI's main
++ * thread: which activity owns the line (the first, in island order, whose payload carries `fusion.line` — the parser
++ * already limited `fusion` to Taku Agent), whether it shows now, the lit line's deadline, the camera tap target, the
++ * idle plate and the one-line hint.
++ *
++ * An activity with `fusion.line` and no `compact` takes no capsule: the capsule rules never see it
++ * ([IslandActivity.compactVisible] is false), only this class does.
++ *
++ * Hidden — the line fades, no new hint, the target is off — while the card is open, on the lock screen (the status
++ * bar is under the keyguard), with the shade or a pinned heads-up over the top, in landscape (the camera is at a
++ * side), or while the status bar itself is hidden. A lit line's deadline keeps running while hidden.
++ */
++internal class IslandFusion(private val context: Context, private val handler: Handler,
++        private val relayout: () -> Unit, private val tap: (String) -> Unit) {
++    /** What the presenter knows about the surface this pass. */
++    data class Host(
++        val shown: Boolean,
++        val capsuleVisible: Boolean,
++        /** The camera centre in the status bar's pixels, and the bar's height. */
++        val cameraX: Int, val cameraY: Float, val barHeight: Int,
++    )
++
++    private val spec = IslandFusionGeometry.Spec(context.resources.displayMetrics.density).also(::tokens)
++    /**
++     * This process's start: for [IslandStateCells.RESTORE_WINDOW_MS] after it, hints already in the payloads are
++     * taken as seen (a SystemUI restart does not replay them) and a saved lit line may still be adopted. Measured here,
++     * not from the state snapshot, which loads asynchronously and may arrive after the first notifications.
++     */
++    private val startedAt = SystemClock.elapsedRealtime()
++
++    private fun restoring() = SystemClock.elapsedRealtime() - startedAt < IslandStateCells.RESTORE_WINDOW_MS
++    private var bar: ViewGroup? = null
++    private var view: IslandFusionLine? = null
++    private var hint: IslandFusionHint? = null
++    private var hintKey: String? = null
++    /** The last hint signature seen per activity: a hint shows once, when its signature first appears. */
++    private val seenHints = mutableMapOf<String, String>()
++    private var nativeLine = true
++    private var shown = false
++    private var lineKey: String? = null
++    private var lineMode = IslandFusionGeometry.OFF
++    private var drawnMode = IslandFusionGeometry.OFF
++    private var targetKey: String? = null
++    private var plate = false
++    private var lineFits = true
++    // The lit line (contract 2.7.2): lit for LIT_MS from the moment SystemUI first draws it, kept in the state cell.
++    private var litKey: String? = null
++    private var litSinceWall = 0L
++    private var litUntilWall = 0L
++    private var pendingLit: IslandStateCells.Lit? = null
++    private var resumeNext = false
++    private val litTimeout = Runnable { relayout() }
++
++    /** [below]: the capsule; the halo goes directly under it, the line on top of everything. */
++    fun attach(host: ViewGroup, below: View? = null) {
++        if (bar === host) return
++        detach()
++        bar = host
++        view = IslandFusionLine(host.context, spec) { targetKey?.let(tap) }.also {
++            val index = below?.let(host::indexOfChild)?.takeIf { i -> i >= 0 } ?: 0
++            host.addView(it.halo, index, FrameLayout.LayoutParams(1, 1, Gravity.TOP or Gravity.LEFT))
++            host.addView(it, FrameLayout.LayoutParams(1, 1, Gravity.TOP or Gravity.LEFT))
++        }
++    }
++
++    fun detach() {
++        closeHint()
++        view?.let { bar?.removeView(it.halo); bar?.removeView(it) }
++        view = null
++        bar = null
++    }
++
++    /**
++     * The previous process's lit line; adopted by the first pass that finds its activity, within the window. The
++     * snapshot may arrive after that activity was already seen and lit afresh: then the saved deadline replaces the
++     * fresh one (the flash already shown cannot be taken back, but the line does not stay lit for another 10 s).
++     */
++    fun restore(lit: IslandStateCells.Lit?) {
++        if (lit == null) return
++        val now = System.currentTimeMillis()
++        if (litKey == lit.key && restoring()) {
++            if (lit.until < litUntilWall) {
++                litSinceWall = lit.since
++                litUntilWall = lit.until
++                IslandLiveState.saveLit(lit.key, litSinceWall, litUntilWall)
++                relayout()
++            }
++            return
++        }
++        if (litKey == null && lit.until > now) {
++            pendingLit = lit
++            relayout()
++        }
++    }
++
++    fun layout(items: List<IslandStore.Entry<IslandActivity>>, host: Host) {
++        val params = IslandFusionParams.current()
++        tokens(spec)
++        params.apply(spec)
++        nativeLine = params.nativeLine
++        shown = host.shown && nativeLine
++        val now = System.currentTimeMillis()
++        val withFusion = items.filter { it.data.payload.optJSONObject("fusion") != null }
++        val owner = withFusion.firstOrNull { it.data.payload.getJSONObject("fusion").has("line") }
++        val wire = owner?.data?.payload?.getJSONObject("fusion")?.getJSONObject("line")
++        lineKey = owner?.key
++        lineMode = wire?.optString("mode", IslandFusionGeometry.OFF) ?: IslandFusionGeometry.OFF
++        val tone = wire?.optString("tone", IslandFusionGeometry.BRAND) ?: IslandFusionGeometry.BRAND
++        val value = if (wire?.has("value") == true) wire.getDouble("value").toFloat() else Float.NaN
++        trackLit(owner?.key, lineMode, now, restoring())
++        val lit = lineMode == IslandFusionGeometry.LIT
++        val effective = if (lit && now >= litUntilWall) IslandFusionGeometry.OFF else lineMode
++        drawnMode = if (shown) effective else IslandFusionGeometry.OFF
++        val targetOwner = withFusion.firstOrNull { it.data.payload.getJSONObject("fusion").optString("tapTarget") == "camera" }
++        targetKey = targetOwner?.key?.takeIf { shown && !host.capsuleVisible }
++        plate = shown && params.idlePlate && !host.capsuleVisible
++        lineFits = IslandFusionGeometry.lineFits(spec, host.cameraY, host.barHeight.toFloat())
++        place(host)
++        view?.render(host.cameraX - viewLeft, host.cameraY - viewTop, effective, !shown, value, tone, host.capsuleVisible,
++            plate, targetKey != null, targetOwner?.data?.title, resumeNext)
++        resumeNext = false
++        hints(items)
++    }
++
++    private var viewLeft = 0f
++    private var viewTop = 0f
++    /** The camera centre in screen pixels, for `state` (device scripts tap it). */
++    private var cameraScreenX = 0f
++    private var cameraScreenY = 0f
++
++    private fun place(host: Host) {
++        val v = view ?: return
++        val parent = bar ?: return
++        val origin = IntArray(2)
++        parent.getLocationOnScreen(origin)
++        cameraScreenX = origin[0] + host.cameraX.toFloat()
++        cameraScreenY = origin[1] + host.cameraY
++        val box = IslandFusionGeometry.clipped(IslandFusionGeometry.view(spec, host.cameraX.toFloat(), host.cameraY),
++            host.barHeight.toFloat())
++        viewLeft = box.left
++        viewTop = box.top
++        val params = FrameLayout.LayoutParams(kotlin.math.ceil(box.width()).toInt().coerceAtLeast(1),
++            kotlin.math.ceil(box.height()).toInt().coerceAtLeast(1), Gravity.TOP or Gravity.LEFT)
++        params.leftMargin = Math.round(box.left) - parent.paddingLeft
++        params.topMargin = Math.round(box.top) - parent.paddingTop
++        val previous = v.layoutParams as? FrameLayout.LayoutParams
++        if (previous == null || previous.width != params.width || previous.height != params.height ||
++            previous.leftMargin != params.leftMargin || previous.topMargin != params.topMargin) {
++            v.layoutParams = params
++            v.halo.layoutParams = FrameLayout.LayoutParams(params.width, params.height, params.gravity).also {
++                it.leftMargin = params.leftMargin
++                it.topMargin = params.topMargin
++            }
++        }
++        // Drawn coordinates are relative to where the view actually lands (margins are whole pixels).
++        viewLeft = (params.leftMargin + parent.paddingLeft).toFloat()
++        viewTop = (params.topMargin + parent.paddingTop).toFloat()
++    }
++
++    /**
++     * The lit deadline: set when SystemUI first sees activity [key] lit (or adopted from the previous process, then
++     * drawn without a second flash), cleared when the line leaves `lit` or its activity ends. Saved to the cell.
++     */
++    private fun trackLit(key: String?, mode: String, now: Long, restoring: Boolean) {
++        val restored = pendingLit
++        if (key != null && mode == IslandFusionGeometry.LIT) {
++            if (litKey != key) {
++                val adopted = IslandStateCells.restoreLit(restored, listOf(key))
++                litKey = key
++                if (adopted != null && adopted.until > now) {
++                    litSinceWall = adopted.since
++                    litUntilWall = adopted.until
++                    resumeNext = true
++                } else {
++                    litSinceWall = now
++                    litUntilWall = now + IslandFusionGeometry.LIT_MS
++                    IslandLiveState.saveLit(key, litSinceWall, litUntilWall)
++                }
++                pendingLit = null
++            }
++        } else if (litKey != null) {
++            litKey = null
++            litUntilWall = 0L
++            IslandLiveState.clearLit()
++        }
++        // The previous process's lit line whose activity did not come back in the window: forgotten.
++        if (pendingLit != null && !restoring) {
++            pendingLit = null
++            if (litKey == null) IslandLiveState.clearLit()
++        }
++        handler.removeCallbacks(litTimeout)
++        if (litKey != null && litUntilWall > now) handler.postDelayed(litTimeout, litUntilWall - now)
++    }
++
++    /**
++     * A hint shows once per signature (text, plain, ms) per activity, only while the island shows and outside a
++     * restart's restore window (a hint is at most 6 s; one that was up when SystemUI died is not replayed). A hint
++     * that arrives while hidden is dropped, never queued: nothing appears later on its own.
++     */
++    private fun hints(items: List<IslandStore.Entry<IslandActivity>>) {
++        if (!shown) closeHint()
++        else if (hintKey != null && items.none { it.key == hintKey }) closeHint()
++        val keys = mutableSetOf<String>()
++        for (item in items) {
++            keys.add(item.key)
++            val h = item.data.payload.optJSONObject("fusion")?.optJSONObject("hint")
++            if (h == null) {
++                seenHints.remove(item.key)
++                continue
++            }
++            val signature = h.getString("text") + '\u0000' + h.optBoolean("plain") + '\u0000' + h.getInt("ms")
++            if (seenHints.put(item.key, signature) == signature) continue
++            if (!shown || restoring()) continue
++            showHint(item.key, h.getString("text"), h.optBoolean("plain"), h.getInt("ms").toLong())
++        }
++        seenHints.keys.retainAll(keys)
++    }
++
++    private fun showHint(key: String, text: String, plain: Boolean, ms: Long) {
++        val parent = bar ?: return
++        closeHint()
++        val created = try {
++            IslandFusionHint(parent.context, spec, text, plain, ms, cameraScreenX, cameraScreenY) { ended -> if (hint === ended) { hint = null; hintKey = null } }
++                .also { it.show() }
++        } catch (failure: RuntimeException) {
++            null
++        }
++        hint = created
++        hintKey = created?.let { key }
++    }
++
++    private fun closeHint() {
++        val h = hint ?: return
++        hint = null
++        hintKey = null
++        h.close()
++    }
++
++    /** `state.presentation.fusion`: what is drawn now, for Agents and for Taku Agent's own checks. */
++    fun state(): JSONObject = JSONObject()
++        .put("nativeLine", nativeLine).put("features", features())
++        .put("shown", shown).put("lineFits", lineFits)
++        .put("cameraX", Math.round(cameraScreenX)).put("cameraY", Math.round(cameraScreenY))
++        .put("line", lineKey?.let { key -> JSONObject().put("key", key).put("mode", lineMode).put("drawn", drawnMode)
++            .put("litUntilWallMs", if (litKey == key) litUntilWall else JSONObject.NULL) } ?: JSONObject.NULL)
++        .put("tapTarget", targetKey ?: JSONObject.NULL).put("plate", plate)
++        .put("hint", hint?.let { JSONObject().put("key", hintKey).put("view", it.state()) } ?: JSONObject.NULL)
++
++    companion object {
++        /** `capabilities.features`: present only while `nativeLine` is on, so Taku Agent falls back to its own window. */
++        fun features(): JSONArray = if (IslandFusionParams.current().nativeLine)
++            JSONArray(listOf(IslandPayload.FEATURE_LINE, IslandPayload.FEATURE_HINT)) else JSONArray()
++
++        /** The generated tokens as a [IslandFusionGeometry.Spec]; [IslandFusionParams.apply] then overrides. */
++        fun tokens(s: IslandFusionGeometry.Spec) {
++            val t = IslandFusionTokens
++            s.lineWidth = t.lineWidthDp; s.lineHeight = t.lineHeightDp; s.lineRadius = t.lineRadiusDp
++            s.lineOffsetY = t.lineOffsetYDp; s.sweepFraction = t.sweepFraction; s.progressMinFraction = t.progressMinFraction
++            s.haloWidth = t.haloWidthDp; s.haloHeight = t.haloHeightDp; s.haloOffsetY = t.haloOffsetYDp
++            s.haloOpacityRunning = t.haloOpacityRunning; s.haloOpacityDone = t.haloOpacityDone
++            s.windowWidth = t.windowWidthDp; s.windowHeight = t.windowHeightDp
++            s.windowOffsetX = t.windowOffsetXDp; s.windowOffsetY = t.windowOffsetYDp
++            s.hintHeight = t.hintHeightDp; s.hintMinWidth = t.hintMinWidthDp; s.hintMaxWidth = t.hintMaxWidthDp
++            s.hintTextPadding = t.hintTextPaddingDp; s.hintRadius = t.hintRadiusDp; s.hintOffsetY = t.hintOffsetYDp
++            s.hintTextCenterY = t.hintTextCenterYDp; s.hintCheck = t.hintCheckDp; s.hintCheckGap = t.hintCheckGapDp
++            s.capsuleHeight = t.capsuleHeightDp
++            s.plateWidth = t.plateWidthDp; s.plateHeight = t.plateHeightDp; s.plateRadius = t.plateRadiusDp
++            s.eyeWidth = t.eyeWidthDp; s.eyeHeight = t.eyeHeightDp; s.eyeRadius = t.eyeRadiusDp; s.eyeGap = t.eyeGapDp
++            s.lineFadeMs = t.lineFadeMs; s.sweepMs = t.lineSweepMs; s.progressMs = t.lineProgressMs
++            s.flashMs = t.flashMs; s.flashHoldMs = t.flashHoldMs; s.haloFadeMs = t.haloFadeMs; s.morphMs = t.notchMorphMs
++            s.contentInDelayMs = t.cardContentInDelayMs; s.contentInMs = t.cardContentInMs; s.contentOutMs = t.cardContentOutMs
++            s.reducedFadeMs = t.reducedFadeMs; s.blinkPeriodMs = t.idleBlinkPeriodMs; s.blinkMs = t.idleThinkDurationMs
++            s.ease = t.easePoints; s.drawer = t.drawerPoints
++            s.brand = t.brand; s.green = t.green; s.error = t.error
++        }
++    }
++}
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandFusionParams.java
+@@ -0,0 +1,70 @@
++/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
++package com.android.systemui.taku.island;
++
++import com.haipro.live.policy.ParamsView;
++import com.haipro.live.policy.PolicyTable;
++import com.haipro.live.shell.ShellLivePolicy;
++
++/**
++ * The {@code systemui.island.fusion.params} policy port (FM-C1; the port and its built-in table come from FM-0):
++ * {@code nativeLine} turns the island-native line and hint on (and with them the {@code fusion-line/1} and
++ * {@code fusion-hint/1} capabilities Taku Agent reads), {@code idlePlate} the optional idle plate; the rest override
++ * token geometry and timing. The built-in table equals the tokens, so an unset port draws exactly the board.
++ *
++ * <p>Read once per layout pass and per table, never per frame: {@link #current} compares the active table's identity
++ * (one volatile read) and parses a new table once.
++ */
++public final class IslandFusionParams {
++    public static final String PORT = "systemui.island.fusion.params";
++    static final ShellLivePolicy.Port FUSION = ShellLivePolicy.port(PORT);
++
++    public final boolean nativeLine, idlePlate;
++    public final float lineWidthDp, lineHeightDp, lineOffsetDp;
++    public final long sweepMs, doneFlashMs, morphMs;
++    final PolicyTable table;
++
++    IslandFusionParams(PolicyTable table) {
++        this.table = table;
++        ParamsView v = ShellLivePolicy.Port.paramsOf(table);
++        nativeLine = v.bool("nativeLine");
++        idlePlate = v.bool("idlePlate");
++        lineWidthDp = (float) v.number("lineWidthDp");
++        lineHeightDp = (float) v.number("lineHeightDp");
++        lineOffsetDp = (float) v.number("lineOffsetDp");
++        sweepMs = (long) v.number("sweepMs");
++        doneFlashMs = (long) v.number("doneFlashMs");
++        morphMs = (long) v.number("morphMs");
++    }
++
++    private static volatile IslandFusionParams cached;
++
++    /** The values of the port's active table (the built-in one until SystemUI's policy host attaches). */
++    public static IslandFusionParams current() {
++        PolicyTable t = FUSION.table();
++        IslandFusionParams c = cached;
++        if (c == null || c.table != t) {
++            c = new IslandFusionParams(t);
++            cached = c;
++        }
++        return c;
++    }
++
++    /**
++     * Writes the overrides into {@code spec} (whose other fields hold the tokens). The flash keeps its token
++     * proportion: the hold is 55 % of {@code doneFlashMs}, as 550 of 1000 ms.
++     */
++    public IslandFusionGeometry.Spec apply(IslandFusionGeometry.Spec spec) {
++        float hold = spec.flashMs > 0 ? (float) spec.flashHoldMs / spec.flashMs : 0.55f;
++        spec.lineWidth = lineWidthDp;
++        spec.lineHeight = lineHeightDp;
++        spec.lineRadius = lineHeightDp / 2;
++        spec.lineOffsetY = lineOffsetDp;
++        // The halo's centre stays 1 dp below the line's centre (contract 2.4): 15 + 1 + 1 = 17 with the tokens.
++        spec.haloOffsetY = lineOffsetDp + lineHeightDp / 2 + 1;
++        spec.sweepMs = sweepMs;
++        spec.flashMs = doneFlashMs;
++        spec.flashHoldMs = Math.round(doneFlashMs * hold);
++        spec.morphMs = morphMs;
++        return spec;
++    }
++}
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandFusionPlate.kt
+@@ -0,0 +1,59 @@
++/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
++package com.android.systemui.taku.island
++
++import android.graphics.Canvas
++import android.graphics.Paint
++import android.graphics.RectF
++
++/**
++ * The optional idle plate (FM-C1, contract 2.6; `systemui.island.fusion.params.idlePlate`, default off until the
++ * designer decides): a 124 × 36 black plate with radius 18 centred on the camera, and two 5 × 12 eyes that blink
++ * every 5.2 s, or glance left and right while a line runs. Painted by [IslandFusionLine] under the line; the numbers
++ * and timelines are [IslandFusionGeometry]'s. In dark mode it carries the 1 dp `rimDark` edge (white 10 %).
++ */
++internal class IslandFusionPlate {
++    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
++    private val rect = RectF()
++    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
++
++    /**
++     * Draws the plate at ([cx], [cy]) in the canvas's pixels. Returns how long until the eyes move next: 0 means
++     * "redraw on the next frame", a positive value a delayed redraw (no per-frame loop between blinks).
++     */
++    fun draw(canvas: Canvas, spec: IslandFusionGeometry.Spec, cx: Float, cy: Float, elapsed: Long, thinking: Boolean,
++            reduced: Boolean, rim: Int): Long {
++        val plate = IslandFusionGeometry.plate(spec, cx, cy)
++        val radius = spec.plateRadius * spec.density
++        paint.color = IslandFusionTokens.plate
++        rect.set(plate.left, plate.top, plate.right, plate.bottom)
++        canvas.drawRoundRect(rect, radius, radius, paint)
++        drawRim(canvas, rect, radius, spec.density, rim, rimPaint)
++        val (squash, shift) = IslandFusionGeometry.eyes(spec, elapsed, thinking, reduced).let { it[0] to it[1] }
++        paint.color = 0xFFFFFFFF.toInt()
++        val eyeRadius = spec.eyeRadius * spec.density
++        for (eye in IslandFusionGeometry.eyes(spec, cx, cy, squash, shift)) {
++            rect.set(eye.left, eye.top, eye.right, eye.bottom)
++            val r = minOf(eyeRadius, eye.height() / 2, eye.width() / 2)
++            canvas.drawRoundRect(rect, r, r, paint)
++        }
++        return if (reduced) Long.MAX_VALUE else IslandFusionGeometry.eyesIdleFor(spec, elapsed, thinking)
++    }
++}
++
++/**
++ * The notch rim (tokens `rimLight` / `rimDark`): a 1 dp stroke on the inside of [box]'s rounded edge, at [rim]'s own
++ * alpha scaled by [alpha]. Nothing is drawn for a transparent rim (light mode). [box] is left as it was.
++ */
++internal fun drawRim(canvas: Canvas, box: RectF, radius: Float, density: Float, rim: Int, paint: Paint, alpha: Float = 1f) {
++    val a = ((rim ushr 24) * alpha).toInt()
++    if (a <= 0) return
++    val w = density
++    paint.style = Paint.Style.STROKE
++    paint.strokeWidth = w
++    paint.color = rim
++    paint.alpha = a
++    box.inset(w / 2, w / 2)
++    val r = (radius - w / 2).coerceAtLeast(0f)
++    canvas.drawRoundRect(box, r, r, paint)
++    box.inset(-w / 2, -w / 2)
++}
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandFusionTokens.kt
+@@ -0,0 +1,88 @@
++// SPDX-License-Identifier: Apache-2.0
++// GENERATED by flavors/haipro/fusion/cli/tokens.py from spec/fusion/tokens.json — do not edit.
++package com.android.systemui.taku.island
++
++/** Fusion tokens the island draws with (FM-C1): notch colours, geometry (dp), durations (ms), curves. */
++internal object IslandFusionTokens {
++  val plate: Int = 0xFF000000.toInt()
++  val card: Int = 0xFF121212.toInt()
++  val text: Int = 0xEBFFFFFF.toInt()
++  val textMuted: Int = 0xA3FFFFFF.toInt()
++  val chip: Int = 0x14FFFFFF.toInt()
++  val chipText: Int = 0xEBFFFFFF.toInt()
++  val chipPrimary: Int = 0xEBFFFFFF.toInt()
++  val chipPrimaryText: Int = 0xFF121212.toInt()
++  val line: Int = 0xFFFF5A1F.toInt()
++  val track: Int = 0x29FFFFFF.toInt()
++  val halo: Int = 0xFFFF5A1F.toInt()
++  val rimLight: Int = 0x00FFFFFF.toInt()
++  val rimDark: Int = 0x1AFFFFFF.toInt()
++  val selectionBar: Int = 0xFF121212.toInt()
++  val brand: Int = 0xFFFF5A1F.toInt()
++  val green: Int = 0xFF64CE74.toInt()
++  val error: Int = 0xFFCC2A4A.toInt()
++  val haloBlurDp = 7.0f
++  val haloOpacityRunning = 0.26f
++  val haloOpacityDone = 0.42f
++  val lineWidthDp = 76.0f
++  val lineHeightDp = 2.0f
++  val lineRadiusDp = 1.0f
++  val lineOffsetYDp = 15.0f
++  val sweepFraction = 0.36f
++  val progressMinFraction = 0.08f
++  val haloWidthDp = 76.0f
++  val haloHeightDp = 10.0f
++  val haloOffsetYDp = 17.0f
++  val windowWidthDp = 104.0f
++  val windowHeightDp = 24.0f
++  val windowOffsetXDp = -52.0f
++  val windowOffsetYDp = 6.0f
++  val hintHeightDp = 70.0f
++  val hintMinWidthDp = 184.0f
++  val hintMaxWidthDp = 320.0f
++  val hintTextPaddingDp = 52.0f
++  val hintRadiusDp = 26.0f
++  val hintCameraBandDp = 36.0f
++  val hintTextBandDp = 34.0f
++  val hintOffsetYDp = -18.0f
++  val hintTextCenterYDp = 28.0f
++  val hintCheckDp = 18.0f
++  val hintCheckGapDp = 7.0f
++  val cardSideInsetDp = 8.0f
++  val cardRadiusDp = 40.0f
++  val cardMaxScreenFraction = 0.3333f
++  val cardBandHeightDp = 36.0f
++  val cardBandPaddingXDp = 18.0f
++  val cardContentPaddingTopDp = 6.0f
++  val cardContentPaddingXDp = 16.0f
++  val cardContentPaddingBottomDp = 16.0f
++  val cardChipHeightDp = 40.0f
++  val cardChipPaddingXDp = 16.0f
++  val cardChipGapDp = 8.0f
++  val cardChipTopDp = 12.0f
++  val cardExpandDp = 36.0f
++  val capsuleHeightDp = 32.0f
++  val plateWidthDp = 124.0f
++  val plateHeightDp = 36.0f
++  val plateRadiusDp = 18.0f
++  val eyeWidthDp = 5.0f
++  val eyeHeightDp = 12.0f
++  val eyeRadiusDp = 3.0f
++  val eyeGapDp = 12.0f
++  val easePoints = floatArrayOf(0.2f, 0.7f, 0.3f, 1.0f)
++  val springPoints = floatArrayOf(0.3f, 1.45f, 0.5f, 1.0f)
++  val drawerPoints = floatArrayOf(0.22f, 1.0f, 0.36f, 1.0f)
++  const val lineFadeMs = 200L
++  const val lineSweepMs = 1300L
++  const val lineProgressMs = 300L
++  const val flashMs = 1000L
++  const val flashHoldMs = 550L
++  const val haloFadeMs = 300L
++  const val notchMorphMs = 320L
++  const val cardContentInDelayMs = 100L
++  const val cardContentInMs = 240L
++  const val cardContentOutMs = 160L
++  const val idleBlinkPeriodMs = 5200L
++  const val idleThinkDurationMs = 900L
++  const val reducedFadeMs = 120L
++}
+--- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandHeadsUpFilter.kt
 @@ -0,0 +1,17 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
@@ -2604,7 +4008,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandLivePolicy.kt
-@@ -0,0 +1,82 @@
+@@ -0,0 +1,84 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island
 +
@@ -2625,7 +4029,8 @@
 + *
 + * Ports: `systemui.island.lock-exposure`, `.open-while-locked`, `.action-while-locked`, `.source-category`
 + * (decision tables, read by [IslandLockScreenPolicy] and [IslandSourcePolicy]), `systemui.island.access`
-+ * ([IslandAccessPolicy]'s method lists) and `systemui.lockscreen.params` (TakuLockscreenPolicy). Callers hold
++ * ([IslandAccessPolicy]'s method lists), `systemui.lockscreen.params` (TakuLockscreenPolicy) and
++ * `systemui.island.fusion.params` ([IslandFusionParams], FM-C1). Callers hold
 + * [ShellLivePolicy.Port]s; until [install] has run they read the built-in tables, which are the rules SystemUI had
 + * in code. A table the bus renames in applies at once, no SystemUI restart; deleting it returns to the built-in.
 + *
@@ -2685,11 +4090,12 @@
 +    val PORTS = listOf(
 +        "systemui.island.lock-exposure", "systemui.island.open-while-locked", "systemui.island.action-while-locked",
 +        "systemui.island.source-category", "systemui.island.access", "systemui.lockscreen.params",
++        IslandFusionParams.PORT,
 +    )
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandLiveState.kt
-@@ -0,0 +1,136 @@
+@@ -0,0 +1,143 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island
 +
@@ -2731,6 +4137,8 @@
 +        val alerts: Map<String, Long>,
 +        val folded: Set<String>,
 +        val aiRuns: List<Map<String, Any?>>,
++        /** FM-C1: the lit Fusion line still lit when the previous process ended, or null. */
++        val lit: IslandStateCells.Lit? = null,
 +    ) {
 +        /** Saved selection and cards wait this long for their activity to come back. */
 +        fun restoring(nowElapsed: Long) = nowElapsed - openedAtElapsed < IslandStateCells.RESTORE_WINDOW_MS
@@ -2760,7 +4168,7 @@
 +                cells = store
 +                val now = SystemClock.elapsedRealtime()
 +                Snapshot(now, store.selection(), store.expanded(), store.hidden(System.currentTimeMillis()),
-+                    store.alerts(boot.toLong(), now), store.folded(), store.aiRuns())
++                    store.alerts(boot.toLong(), now), store.folded(), store.aiRuns(), store.lit(System.currentTimeMillis()))
 +            } catch (t: Throwable) {
 +                if (t is VirtualMachineError) throw t
 +                Log.w(TAG, "live state unavailable; nothing is restored after a restart", t)
@@ -2825,6 +4233,11 @@
 +    }
 +
 +    fun saveAiRuns(runs: List<Map<String, Any?>>) = write("ai-runs") { it.saveAiRuns(runs) }
++
++    /** FM-C1: activity [key]'s Fusion line lit at [sinceWallMs], dark at [untilWallMs]. */
++    fun saveLit(key: String, sinceWallMs: Long, untilWallMs: Long) = write("fusion-lit") { it.saveLit(key, sinceWallMs, untilWallMs) }
++
++    fun clearLit() = write("fusion-lit") { it.clearLit() }
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandLockScreenCard.kt
@@ -3393,7 +4806,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandPayload.java
-@@ -0,0 +1,386 @@
+@@ -0,0 +1,427 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island;
 +
@@ -3414,6 +4827,11 @@
 + * Bounded validation of the Taku Island extras ({@code taku.island.v2}, the only protocol). No
 + * class loading, URI fetching, action execution or view inflation. {@link #parse} returns the
 + * validated payload SystemUI renders.
++ *
++ * <p>Fusion (FM-C1): one optional top-level key, {@code fusion}, for Taku Agent only, still protocol
++ * version 2. A ROM that predates it rejects the whole payload ({@code unknown_field}), so Taku Agent
++ * sends it only after {@code capabilities.features} lists {@link #FEATURE_LINE} / {@link #FEATURE_HINT}.
++ * A payload without {@code fusion} validates exactly as before (IslandPayloadTest pins it byte for byte).
 + */
 +public final class IslandPayload {
 +    public static final int MAX_BYTES = 8192;
@@ -3423,6 +4841,13 @@
 +    /** Card background the accent colour must contrast with (IslandStyle card, opaque fallback). */
 +    private static final int CARD_RGB = 0x121212;
 +    private static final Set<String> AI_ANIMATIONS = new HashSet<>(Arrays.asList("ai-working", "ai-listening"));
++    /** {@code capabilities.features}: SystemUI draws {@code fusion.line} (and its camera tap target). */
++    public static final String FEATURE_LINE = "fusion-line/1";
++    /** {@code capabilities.features}: SystemUI draws {@code fusion.hint}. */
++    public static final String FEATURE_HINT = "fusion-hint/1";
++    public static final int FUSION_HINT_MAX_CHARS = 40;
++    public static final int FUSION_HINT_MIN_MS = 200;
++    public static final int FUSION_HINT_MAX_MS = 6000;
 +
 +    /** What the extractor verified about the posting package; never taken from the payload. */
 +    public static final class Publisher {
@@ -3484,7 +4909,7 @@
 +    }
 +
 +    private static Result validate(JSONObject value, Publisher publisher) throws JSONException {
-+        keys(value, "version compact expanded tap cardPosition alert timeoutS staleAfterS");
++        keys(value, "version compact expanded tap cardPosition alert timeoutS staleAfterS fusion");
 +        integer(value, "version", 2, 2, true);
 +        if (value.has("compact")) {
 +            JSONObject compact = object(value, "compact");
@@ -3499,7 +4924,36 @@
 +        bool(value, "alert");
 +        integer(value, "timeoutS", 1, MAX_LIFETIME_S, false);
 +        integer(value, "staleAfterS", 1, MAX_LIFETIME_S, false);
++        if (value.has("fusion")) {
++            require(publisher.taku, "reserved_fusion");
++            fusion(object(value, "fusion"));
++        }
 +        return new Result(value, null);
++    }
++
++    /**
++     * {@code {"line": {"mode", "value"?, "tone"}, "hint": {"text", "plain"?, "ms"}, "tapTarget"?: "camera"}} (FM-C1,
++     * contract 3.9). Checked after every v2 field, so a payload that was invalid before stays invalid with the same
++     * code; the publisher check comes first, so nothing else about the key leaks to other apps.
++     */
++    private static void fusion(JSONObject fusion) throws JSONException {
++        keys(fusion, "line hint tapTarget");
++        require(fusion.length() > 0, "empty_fusion");
++        if (fusion.has("line")) {
++            JSONObject line = object(fusion, "line");
++            keys(line, "mode value tone");
++            choice(line, "mode", "sweep progress solid lit off", true);
++            number(line, "value", 0, 1);
++            choice(line, "tone", "brand green error", true);
++        }
++        if (fusion.has("hint")) {
++            JSONObject hint = object(fusion, "hint");
++            keys(hint, "text plain ms");
++            text(hint, "text", 1, FUSION_HINT_MAX_CHARS, true);
++            bool(hint, "plain");
++            integer(hint, "ms", FUSION_HINT_MIN_MS, FUSION_HINT_MAX_MS, true);
++        }
++        choice(fusion, "tapTarget", "camera", false);
 +    }
 +
 +    private static void slot(JSONObject slot, boolean groupA, Publisher publisher) throws JSONException {
@@ -3961,7 +5415,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandPresenter.kt
-@@ -0,0 +1,605 @@
+@@ -0,0 +1,628 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island
 +
@@ -4058,6 +5512,8 @@
 +    private val endRestore = Runnable { finishRestore() }
 +
 +    private val layout = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> layoutCapsule() }
++    /** FM-C1: the island-native Fusion line, plate, camera target and hint ([IslandFusion]). */
++    private val fusion = IslandFusion(context, handler, relayout = { layoutCapsule() }, tap = { key -> invoke("tap", key) })
 +
 +    fun start() {
 +        IslandLiveState.whenLoaded { snapshot -> handler.post { restore(snapshot) } }
@@ -4107,6 +5563,7 @@
 +        expandSeq = maxOf(expandSeq, snapshot.expanded?.seq ?: 0L)
 +        if (keyguard.isShowing) folded.addAll(snapshot.folded)
 +        savedFolded = snapshot.folded
++        fusion.restore(snapshot.lit)
 +        handler.removeCallbacks(endRestore)
 +        handler.postDelayed(endRestore, (snapshot.openedAtElapsed + IslandStateCells.RESTORE_WINDOW_MS -
 +            SystemClock.elapsedRealtime()).coerceAtLeast(0))
@@ -4178,6 +5635,8 @@
 +            hide = { if (statusShown) lock.dismiss() else selected?.let { invoke("dismiss", it) } },
 +        )
 +        view.addView(capsule, FrameLayout.LayoutParams(dp(180), dp(28), Gravity.CENTER))
++        // The line above the capsule (it lies on the capsule's lower edge, contract 2.6); its halo below it.
++        fusion.attach(view, capsule)
 +        view.addOnLayoutChangeListener(layout)
 +        view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
 +            override fun onViewAttachedToWindow(v: View) = layoutCapsule()
@@ -4194,6 +5653,7 @@
 +        collapse("status_bar_detached")
 +        restoreCentered()
 +        bar?.removeOnLayoutChangeListener(layout)
++        fusion.detach()
 +        capsule?.let { bar?.removeView(it) }
 +        bar?.setTakuIslandProbeWidth(0)
 +        capsule = null
@@ -4418,6 +5878,7 @@
 +
 +    private fun layoutCapsule() {
 +        try { layoutCapsuleNow() } finally {
++            layoutFusion()
 +            layoutLockScreen()
 +            persistState()
 +            // An alert only expands for the head of the order. While a call, alarm, recording or
@@ -4512,6 +5973,20 @@
 +            contentLeft, contentRight, cameraX, leftWidth, width))
 +    }
 +
++    /**
++     * FM-C1: after the capsule, so [IslandFusion] knows whether a capsule backs the line. The line shows only where the
++     * status bar itself is up and nothing covers the camera: no card, keyguard, shade or pinned heads-up, not landscape.
++     * Zero policy reads per frame: the params port is read here, once per pass.
++     */
++    private fun layoutFusion() {
++        val view = bar ?: return
++        val camera = IslandCameraGeometry.locate(view, dp(64).toFloat())
++        val shown = view.isAttachedToWindow && view.isShown && view.alpha != 0f && card == null && !keyguard.isShowing &&
++            !shade.isAnyExpanded.value && !headsUp.hasPinnedHeadsUp() &&
++            context.resources.configuration.orientation != Configuration.ORIENTATION_LANDSCAPE
++        fusion.layout(items, IslandFusion.Host(shown, capsule?.visibility == View.VISIBLE, camera.x, camera.y, view.height))
++    }
++
 +    private fun relocateCentered() {
 +        val view = bar ?: return
 +        val target = view.findViewById<LinearLayout>(R.id.status_bar_start_side_except_heads_up) ?: return
@@ -4558,6 +6033,8 @@
 +            .put("card", it.card?.key ?: JSONObject.NULL) })
 +        // The lock status (IslandLockStatus), and whether this capsule is the one drawing it now.
 +        .put("lockStatus", lock.state.value.wire ?: JSONObject.NULL).put("lockStatusInCapsule", visible != null && statusShown)
++        // FM-C1: the island-native Fusion line, plate, camera target and hint.
++        .put("fusion", fusion.state())
 +    }
 +
 +    private fun invoke(method: String, arg: String?, extra: String? = null) {
@@ -5155,7 +6632,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandStateCells.java
-@@ -0,0 +1,363 @@
+@@ -0,0 +1,417 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island;
 +
@@ -5192,6 +6669,9 @@
 + *       is a hash of the notification key (keys are long and may hold any character)</td></tr>
 + *   <tr><td>{@code island/alerts}</td><td>{boot, at: {key: elapsedRealtime}}</td><td>the alert cooldown, so a
 + *       restart does not alert the same notification again; only entries of this boot inside the cooldown</td></tr>
++ *   <tr><td>{@code island/fusion-lit}</td><td>{key, since, until}</td><td>FM-C1: the lit (done) Fusion line's deadline,
++ *       so a restart neither flashes it again nor lights it for another 10 s; only while that activity is in the
++ *       island again (its notification still exists) and the deadline has not passed</td></tr>
 + *   <tr><td>{@code lockscreen/card-folded}</td><td>{keys}</td><td>while the keyguard still shows</td></tr>
 + *   <tr><td>{@code lockscreen/ai-runs/<h>}</td><td>one run, at most {@link #MAX_AI_RUN_BYTES}</td><td>at most
 + *       {@link #MAX_AI_RUNS}; adopted only by a card with the same notification and action</td></tr>
@@ -5218,6 +6698,7 @@
 +    public static final String ALERTS = "island/alerts";
 +    public static final String CARD_FOLDED = "lockscreen.card_folded";
 +    public static final String AI_RUNS_PREFIX = "lockscreen/ai-runs/";
++    public static final String FUSION_LIT = "island/fusion-lit";
 +
 +    static final Codec<Map<String, Object>> JSON = Codec.<Map<String, Object>>builder(
 +            p -> StateJson.object(new String(p, StandardCharsets.UTF_8)),
@@ -5230,6 +6711,8 @@
 +    static final CellSpec<Map<String, Object>> ALERTS_SPEC =
 +            new CellSpec<>("island.alerts", 1, 1, 12 * 1024, 10 * IslandStore.ALERT_COOLDOWN_MS, JSON);
 +    static final CellSpec<Map<String, Object>> FOLDED_SPEC = new CellSpec<>("lockscreen.card_folded", 1, 1, 8 * 1024, LIFETIME_MS, JSON);
++    /** A lit line lasts {@code IslandFusionGeometry.LIT_MS}; the cell outlives it only to be read after a restart. */
++    static final CellSpec<Map<String, Object>> FUSION_LIT_SPEC = new CellSpec<>("island.fusion_lit", 1, 1, 1024, 60_000L, JSON);
 +    static final CellSpec<Map<String, Object>> AI_RUN_SPEC = new CellSpec<>("lockscreen.ai_run", 1, 1, MAX_AI_RUN_BYTES, LIFETIME_MS, JSON);
 +
 +    private final StateCells cells;
@@ -5244,7 +6727,7 @@
 +
 +    /** Deletes expired values (see {@link StateCells#sweep}); returns how many. */
 +    public int sweep() {
-+        return cells.sweep(key -> key.equals(ALERTS) ? ALERTS_SPEC.ttlMs : LIFETIME_MS);
++        return cells.sweep(key -> key.equals(ALERTS) ? ALERTS_SPEC.ttlMs : key.equals(FUSION_LIT) ? FUSION_LIT_SPEC.ttlMs : LIFETIME_MS);
 +    }
 +
 +    // ---------------------------------------------------------------------------------------------- selection
@@ -5400,6 +6883,54 @@
 +            if (age >= 0 && age < IslandStore.ALERT_COOLDOWN_MS) out.put(e.getKey(), (Long) e.getValue());
 +        }
 +        return out;
++    }
++
++    // ---------------------------------------------------------------------------------------------- fusion lit line
++
++    /** The lit Fusion line of activity {@code key}: first drawn at {@code since}, dark at {@code until} (wall ms). */
++    public static final class Lit {
++        public final String key;
++        public final long since;
++        public final long until;
++
++        Lit(String key, long since, long until) {
++            this.key = key;
++            this.since = since;
++            this.until = until;
++        }
++    }
++
++    /** One lit line at a time: a newer one replaces the cell. */
++    public void saveLit(String key, long sinceWallMs, long untilWallMs) {
++        Map<String, Object> m = new LinkedHashMap<>();
++        m.put("key", key);
++        m.put("since", sinceWallMs);
++        m.put("until", untilWallMs);
++        put(FUSION_LIT, FUSION_LIT_SPEC, m);
++    }
++
++    public void clearLit() {
++        cells.cell(FUSION_LIT, FUSION_LIT_SPEC).clear();
++    }
++
++    /** The saved lit line whose deadline is still ahead of {@code nowWallMs}; null otherwise. */
++    public Lit lit(long nowWallMs) {
++        Map<String, Object> m = cells.cell(FUSION_LIT, FUSION_LIT_SPEC).get();
++        String key = m == null ? null : string(m.get("key"));
++        if (key == null || !(m.get("since") instanceof Long) || !(m.get("until") instanceof Long)) return null;
++        long since = (Long) m.get("since"), until = (Long) m.get("until");
++        // A deadline over: dark. The wall clock moved back past the moment it was lit, or a window longer than the
++        // cell itself lives: unreadable, so dark too rather than lit for longer than it should be.
++        if (until <= nowWallMs || since > nowWallMs || until - since > FUSION_LIT_SPEC.ttlMs) return null;
++        return new Lit(key, since, until);
++    }
++
++    /**
++     * What a restart picks up again: the saved lit line while its activity is present (its notification was not
++     * withdrawn while SystemUI was down) and still lit; else nothing, and the line, if any, starts afresh.
++     */
++    public static Lit restoreLit(Lit saved, Collection<String> present) {
++        return saved != null && present.contains(saved.key) ? saved : null;
 +    }
 +
 +    // ---------------------------------------------------------------------------------------------- lock screen

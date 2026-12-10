@@ -77,8 +77,12 @@ if not matches(path):
     path.write_bytes(data)
 PY
 "$task_javac" --release 17 -cp "$json_jar" -d "$output" tests/host-shims/android/util/*.java \
-    src/com/android/systemui/taku/island/IslandPayload.java tests/IslandPayloadTest.java
+    src/com/android/systemui/taku/island/IslandPayload.java tests/reference/IslandPayloadReference.java tests/IslandPayloadTest.java
 "$task_java" -cp "$output:$json_jar" IslandPayloadTest
+# FM-C1: the island-native Fusion line, hint and plate as pure geometry and timelines (tokens + built-in params).
+"$task_javac" --release 17 -cp "$output:$json_jar" -d "$output" src/com/android/systemui/taku/island/IslandFusionGeometry.java \
+    src/com/android/systemui/taku/island/IslandFusionParams.java tests/IslandFusionGeometryTest.java
+"$task_java" -cp "$output:$json_jar" IslandFusionGeometryTest
 "$task_javac" --release 17 -d "$output" src/com/android/systemui/taku/island/IslandCapsuleGeometry.java tests/IslandCapsuleGeometryTest.java
 "$task_java" -cp "$output" IslandCapsuleGeometryTest
 "$task_javac" --release 17 -d "$output" src/org/agentos/island/DotMatrixLoader.java tests/DotMatrixLoaderTest.java

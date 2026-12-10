@@ -387,6 +387,9 @@ class IslandEngine @Inject constructor(
                 .put("enabled", policy.enabled).put("presentationAttached", presentation != null)
                 .put("takuProducer", IslandRuntime.producerStatus)
                 .put("compiledAndDeviceVerified", false)
+                // FM-C1: SystemUI draws `fusion.line` / `fusion.hint`; Taku Agent sends `fusion` only when listed here
+                // (an older ROM rejects the whole payload). Absent while systemui.island.fusion.params.nativeLine is off.
+                .put("features", IslandFusion.features())
                 .put("operations", JSONArray(listOf("list", "get", "select", "next", "tap", "expand", "collapse", "dismiss", "hide", "action", "open", "settings", "setEnabled", "setAllowed", "setLockScreen")))
             "canShowIsland" -> JSONObject().put("ok", true).put("enabled", policy.enabled)
                 .put("package", arg ?: JSONObject.NULL).put("customAllowed", arg != null && policy.canPost(arg))

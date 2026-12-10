@@ -39,6 +39,8 @@ object IslandLiveState {
         val alerts: Map<String, Long>,
         val folded: Set<String>,
         val aiRuns: List<Map<String, Any?>>,
+        /** FM-C1: the lit Fusion line still lit when the previous process ended, or null. */
+        val lit: IslandStateCells.Lit? = null,
     ) {
         /** Saved selection and cards wait this long for their activity to come back. */
         fun restoring(nowElapsed: Long) = nowElapsed - openedAtElapsed < IslandStateCells.RESTORE_WINDOW_MS
@@ -68,7 +70,7 @@ object IslandLiveState {
                 cells = store
                 val now = SystemClock.elapsedRealtime()
                 Snapshot(now, store.selection(), store.expanded(), store.hidden(System.currentTimeMillis()),
-                    store.alerts(boot.toLong(), now), store.folded(), store.aiRuns())
+                    store.alerts(boot.toLong(), now), store.folded(), store.aiRuns(), store.lit(System.currentTimeMillis()))
             } catch (t: Throwable) {
                 if (t is VirtualMachineError) throw t
                 Log.w(TAG, "live state unavailable; nothing is restored after a restart", t)
@@ -133,4 +135,9 @@ object IslandLiveState {
     }
 
     fun saveAiRuns(runs: List<Map<String, Any?>>) = write("ai-runs") { it.saveAiRuns(runs) }
+
+    /** FM-C1: activity [key]'s Fusion line lit at [sinceWallMs], dark at [untilWallMs]. */
+    fun saveLit(key: String, sinceWallMs: Long, untilWallMs: Long) = write("fusion-lit") { it.saveLit(key, sinceWallMs, untilWallMs) }
+
+    fun clearLit() = write("fusion-lit") { it.clearLit() }
 }

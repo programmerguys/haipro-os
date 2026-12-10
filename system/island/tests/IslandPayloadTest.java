@@ -1,6 +1,9 @@
 /* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 import com.android.systemui.taku.island.IslandPayload;
 import com.android.systemui.taku.island.IslandPayload.Publisher;
+import com.android.systemui.taku.island.IslandPayloadReference;
+import java.util.ArrayList;
+import java.util.List;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -11,9 +14,15 @@ public final class IslandPayloadTest {
     private static final Publisher THIRD = new Publisher("org.example.delivery", false);
     private static final Publisher FAKE_TAKU = new Publisher("org.agentos.agent", false);
     private static int checks;
+    /** Every (payload, publisher) this test parses; the payloads without `fusion` replay through the frozen parser. */
+    private static final List<Object[]> corpus = new ArrayList<>();
 
+    private static IslandPayload.Result raw(String json, Publisher publisher) {
+        corpus.add(new Object[]{json, publisher});
+        return IslandPayload.parse(json, publisher);
+    }
     private static IslandPayload.Result v2(JSONObject payload, Publisher publisher) {
-        return IslandPayload.parse(payload.toString(), publisher);
+        return raw(payload.toString(), publisher);
     }
     private static JSONObject valid(JSONObject payload, Publisher publisher, String what) {
         checks++;
@@ -146,17 +155,17 @@ public final class IslandPayloadTest {
 
         // Reader bounds.
         checks++;
-        if (IslandPayload.parse("{\"version\":2,\"version\":2,\"expanded\":{}}", THIRD).isValid()) throw new AssertionError("duplicate key");
+        if (raw("{\"version\":2,\"version\":2,\"expanded\":{}}", THIRD).isValid()) throw new AssertionError("duplicate key");
         checks++;
-        if (!"payload_too_large".equals(IslandPayload.parse("{\"x\":\"" + "y".repeat(9000) + "\"}", THIRD).error)) throw new AssertionError("size");
+        if (!"payload_too_large".equals(raw("{\"x\":\"" + "y".repeat(9000) + "\"}", THIRD).error)) throw new AssertionError("size");
         checks++;
-        if (!"too_deep".equals(IslandPayload.parse("[[[[[[[[[]]]]]]]]]", THIRD).error)) throw new AssertionError("depth");
+        if (!"too_deep".equals(raw("[[[[[[[[[]]]]]]]]]", THIRD).error)) throw new AssertionError("depth");
         checks++;
-        if (!"unbalanced_json".equals(IslandPayload.parse("{\"version\":2,", THIRD).error)) throw new AssertionError("unbalanced");
+        if (!"unbalanced_json".equals(raw("{\"version\":2,", THIRD).error)) throw new AssertionError("unbalanced");
         checks++;
-        if (!"invalid_payload".equals(IslandPayload.parse("{\"version\":2 \"x\":1}", THIRD).error)) throw new AssertionError("malformed");
+        if (!"invalid_payload".equals(raw("{\"version\":2 \"x\":1}", THIRD).error)) throw new AssertionError("malformed");
         checks++;
-        if (!"missing_payload".equals(IslandPayload.parse(null, THIRD).error)) throw new AssertionError("null");
+        if (!"missing_payload".equals(raw(null, THIRD).error)) throw new AssertionError("null");
 
         // The previous wire version is gone: one protocol only.
         invalid(new JSONObject("{\"version\":1,\"category\":\"progress\",\"bigIsland\":{},\"expanded\":{\"template\":\"text\",\"title\":\"x\"}}"),
@@ -185,6 +194,151 @@ public final class IslandPayloadTest {
                 java.nio.file.Paths.get("../../spec/taku-island-v2.schema.json")), java.nio.charset.StandardCharsets.UTF_8));
         JSONArray examples = schema.getJSONArray("examples");
         for (int i = 0; i < examples.length(); i++) valid(examples.getJSONObject(i), THIRD, "schema example " + i);
+        fusion();
+        unchanged(examples);
         System.out.println("PASS: " + checks + " island payload checks");
+    }
+
+    private static JSONObject fusionPayload(JSONObject fusion) throws Exception {
+        return base().put("fusion", fusion);
+    }
+    private static JSONObject line(String mode, String tone) throws Exception {
+        return new JSONObject().put("mode", mode).put("tone", tone);
+    }
+    private static JSONObject hint(String text, int ms) throws Exception {
+        return new JSONObject().put("text", text).put("ms", ms);
+    }
+
+    /** FM-C1 (contract 3.9): every legal and illegal shape of the optional `fusion` key. */
+    private static void fusion() throws Exception {
+        // Legal shapes: each line mode and tone, progress with and without a value, hints, the camera tap target.
+        for (String mode : new String[]{"sweep", "progress", "solid", "lit", "off"})
+            for (String tone : new String[]{"brand", "green", "error"})
+                valid(fusionPayload(new JSONObject().put("line", line(mode, tone))), TAKU, "line " + mode + " " + tone);
+        valid(fusionPayload(new JSONObject().put("line", line("progress", "brand").put("value", 0))), TAKU, "progress 0");
+        valid(fusionPayload(new JSONObject().put("line", line("progress", "brand").put("value", 1))), TAKU, "progress 1");
+        valid(fusionPayload(new JSONObject().put("line", line("progress", "brand").put("value", .37))), TAKU, "progress .37");
+        valid(fusionPayload(new JSONObject().put("hint", hint("已完成", 1800))), TAKU, "hint");
+        valid(fusionPayload(new JSONObject().put("hint", hint("x".repeat(40), 200).put("plain", true))), TAKU, "hint 40 chars, 200 ms, plain");
+        valid(fusionPayload(new JSONObject().put("hint", hint("😀".repeat(40), 6000))), TAKU, "hint counts code points");
+        valid(fusionPayload(new JSONObject().put("tapTarget", "camera")), TAKU, "tap target alone");
+        JSONObject done = fusionPayload(new JSONObject().put("line", line("lit", "green"))
+                .put("hint", hint("回复好了", 1800)).put("tapTarget", "camera"));
+        done.put("tap", "expand").put("timeoutS", 15);
+        JSONObject parsed = valid(done, TAKU, "done: lit line, hint, camera tap, no capsule");
+        check(parsed.toString().equals(done.toString()), "a fusion payload is rendered as posted");
+        JSONObject withCapsule = with("compact", new JSONObject().put("a", new JSONObject().put("type", "animation").put("name", "ai-working")));
+        withCapsule.put("fusion", new JSONObject().put("line", line("sweep", "brand")));
+        valid(withCapsule, TAKU, "line under a capsule");
+
+        // Publisher: Taku Agent only, checked before anything else about the key.
+        JSONObject plain = fusionPayload(new JSONObject().put("line", line("sweep", "brand")));
+        invalid(plain, NOTEBOOK, "reserved_fusion", "platform app");
+        invalid(plain, THIRD, "reserved_fusion", "third party");
+        invalid(plain, FAKE_TAKU, "reserved_fusion", "package name alone is not Taku Agent");
+        invalid(base().put("fusion", 5), THIRD, "reserved_fusion", "third party learns nothing about the shape");
+
+        // Shape of the key itself.
+        invalid(base().put("fusion", 5), TAKU, "expected_object", "fusion is an object");
+        invalid(base().put("fusion", new JSONArray()), TAKU, "expected_object", "not an array");
+        invalid(fusionPayload(new JSONObject()), TAKU, "empty_fusion", "empty fusion");
+        invalid(fusionPayload(new JSONObject().put("glow", true)), TAKU, "unknown_field", "unknown fusion key");
+        invalid(fusionPayload(new JSONObject().put("line", line("sweep", "brand")).put("plate", true)), TAKU, "unknown_field", "plate is SystemUI's switch");
+        invalid(fusionPayload(new JSONObject().put("tapTarget", "capsule")), TAKU, "invalid_enum", "tap target enum");
+        invalid(fusionPayload(new JSONObject().put("tapTarget", true)), TAKU, "expected_string", "tap target type");
+
+        // Line.
+        invalid(fusionPayload(new JSONObject().put("line", "sweep")), TAKU, "expected_object", "line is an object");
+        invalid(fusionPayload(new JSONObject().put("line", line("sweep", "brand").put("width", 76))), TAKU, "unknown_field", "unknown line key");
+        invalid(fusionPayload(new JSONObject().put("line", new JSONObject().put("tone", "brand"))), TAKU, "invalid_payload", "mode required (missing required strings keep the parser's code)");
+        invalid(fusionPayload(new JSONObject().put("line", new JSONObject().put("mode", "sweep"))), TAKU, "invalid_payload", "tone required");
+        invalid(fusionPayload(new JSONObject().put("line", line("pulse", "brand"))), TAKU, "invalid_enum", "mode enum");
+        invalid(fusionPayload(new JSONObject().put("line", line("sweep", "orange"))), TAKU, "invalid_enum", "tone enum");
+        invalid(fusionPayload(new JSONObject().put("line", line("sweep", "#FF5A1F"))), TAKU, "invalid_enum", "tone is a name, not a colour");
+        invalid(fusionPayload(new JSONObject().put("line", line("progress", "brand").put("value", 1.01))), TAKU, "number_range", "value above 1");
+        invalid(fusionPayload(new JSONObject().put("line", line("progress", "brand").put("value", -0.01))), TAKU, "number_range", "value below 0");
+        invalid(fusionPayload(new JSONObject().put("line", line("progress", "brand").put("value", "0.5"))), TAKU, "expected_number", "value type");
+        checks++;
+        String nonfinite = fusionPayload(new JSONObject().put("line", line("progress", "brand"))).toString()
+                .replace("\"mode\":\"progress\"", "\"mode\":\"progress\",\"value\":1e999");
+        if (!"nonfinite_number".equals(raw(nonfinite, TAKU).error)) throw new AssertionError("nonfinite value");
+
+        // Hint.
+        invalid(fusionPayload(new JSONObject().put("hint", "done")), TAKU, "expected_object", "hint is an object");
+        invalid(fusionPayload(new JSONObject().put("hint", hint("x".repeat(41), 1800))), TAKU, "text_length", "hint over 40 code points");
+        invalid(fusionPayload(new JSONObject().put("hint", hint("😀".repeat(41), 1800))), TAKU, "text_length", "hint over 40 emoji");
+        invalid(fusionPayload(new JSONObject().put("hint", hint("", 1800))), TAKU, "text_length", "empty hint");
+        invalid(fusionPayload(new JSONObject().put("hint", new JSONObject().put("ms", 1800))), TAKU, "invalid_payload", "hint text required");
+        invalid(fusionPayload(new JSONObject().put("hint", new JSONObject().put("text", "x"))), TAKU, "missing_integer", "hint ms required");
+        invalid(fusionPayload(new JSONObject().put("hint", hint("x", 199))), TAKU, "number_range", "hint under 200 ms");
+        invalid(fusionPayload(new JSONObject().put("hint", hint("x", 6001))), TAKU, "number_range", "hint over 6 s");
+        invalid(fusionPayload(new JSONObject().put("hint", hint("x", 1800).put("ms", 1800.5))), TAKU, "expected_integer", "hint ms integer");
+        invalid(fusionPayload(new JSONObject().put("hint", hint("x", 1800).put("plain", "yes"))), TAKU, "expected_boolean", "plain type");
+        invalid(fusionPayload(new JSONObject().put("hint", hint("x", 1800).put("icon", "check"))), TAKU, "unknown_field", "unknown hint key");
+
+        // Still protocol 2, and the rest of the payload is validated first (its codes are unchanged).
+        invalid(fusionPayload(new JSONObject().put("tapTarget", "camera")).put("version", 3), TAKU, "number_range", "version stays 2");
+        JSONObject both = fusionPayload(new JSONObject().put("glow", true));
+        both.put("timeoutS", 0);
+        invalid(both, TAKU, "number_range", "an invalid v2 field reports first");
+    }
+
+    /**
+     * Contract 3.9 DoD / appendix C: a payload without `fusion` gives byte-for-byte the result the parser gave before
+     * FM-C1 (IslandPayloadReference, frozen from 53e5a213): validity, error code and the rendered payload.
+     */
+    private static void unchanged(JSONArray examples) throws Exception {
+        List<Object[]> cases = new ArrayList<>(corpus);
+        for (int i = 0; i < examples.length(); i++) cases.add(new Object[]{examples.getJSONObject(i).toString(), THIRD});
+        // Deterministic mutations of every object payload: each key dropped, and each key (top level and one level
+        // down) replaced by odd values, so the comparison reaches error paths the hand-written cases do not.
+        Object[] odd = {JSONObject.NULL, 0, -1, 2.5, "", "x", true, new JSONObject(), new JSONArray()};
+        for (Object[] item : new ArrayList<>(cases)) {
+            String json = (String) item[0];
+            if (json == null || !json.startsWith("{")) continue;
+            JSONObject payload;
+            try { payload = new JSONObject(json); } catch (Exception unreadable) { continue; }
+            for (String key : JSONObject.getNames(payload) == null ? new String[0] : JSONObject.getNames(payload)) {
+                JSONObject dropped = new JSONObject(json);
+                dropped.remove(key);
+                cases.add(new Object[]{dropped.toString(), item[1]});
+                for (Object value : odd) cases.add(new Object[]{new JSONObject(json).put(key, value).toString(), item[1]});
+                Object inner = payload.get(key);
+                if (!(inner instanceof JSONObject) || JSONObject.getNames((JSONObject) inner) == null) continue;
+                for (String sub : JSONObject.getNames((JSONObject) inner)) {
+                    for (Object value : odd) {
+                        JSONObject mutated = new JSONObject(json);
+                        mutated.getJSONObject(key).put(sub, value);
+                        cases.add(new Object[]{mutated.toString(), item[1]});
+                    }
+                }
+            }
+        }
+        int compared = 0;
+        for (Object[] item : cases) {
+            String json = (String) item[0];
+            Publisher publisher = (Publisher) item[1];
+            if (json != null && json.contains("\"fusion\"")) continue;
+            for (Publisher who : new Publisher[]{publisher, TAKU, NOTEBOOK, THIRD, FAKE_TAKU}) {
+                IslandPayload.Result now = IslandPayload.parse(json, who);
+                IslandPayloadReference.Result before = IslandPayloadReference.parse(json,
+                        new IslandPayloadReference.Publisher(who.packageName, who.platform));
+                checks++;
+                compared++;
+                if (now.isValid() != before.isValid() || !java.util.Objects.equals(now.error, before.error)
+                        || (now.isValid() && !now.payload.toString().equals(before.payload.toString())))
+                    throw new AssertionError("changed without fusion for " + who.packageName + ": " + json
+                            + " now=" + (now.isValid() ? now.payload : now.error) + " before=" + (before.isValid() ? before.payload : before.error));
+            }
+        }
+        check(compared > 10000, "the unchanged corpus is the whole suite (" + compared + ")");
+        // A pre-FM-C1 parser (today's ROM) rejects every fusion payload whole: why Home gates on capabilities.
+        for (Object[] item : corpus) {
+            String json = (String) item[0];
+            if (json == null || !json.contains("\"fusion\"")) continue;
+            checks++;
+            IslandPayloadReference.Result before = IslandPayloadReference.parse(json, new IslandPayloadReference.Publisher(IslandPayload.TAKU_PACKAGE, true));
+            if (before.isValid()) throw new AssertionError("old ROM accepted fusion: " + json);
+        }
     }
 }

@@ -145,5 +145,35 @@ public final class IslandStateCellsTest {
         long r3 = restarted.begin("y");
         restarted.put("y", r3, 25_000, 25_000, 60, 0, IslandStore.TIER_ACTIVITY, true, "data");
         check(restarted.get("y").alertUntil > 25_000, "a different notification still alerts");
+        fusionLit(file);
+    }
+
+    /** FM-C1: the lit Fusion line's deadline round-trips through kill -9 and restores only for a present activity. */
+    private static void fusionLit(File file) {
+        String key = "0|org.agentos.agent|7|fusion|10001";
+        IslandStateCells a = open(file, 1100);
+        a.saveLit(key, wall, wall + 10_000);
+        IslandStateCells b = open(file, 1200); // kill -9 between
+        IslandStateCells.Lit lit = b.lit(wall + 3_000);
+        check(lit != null, "lit line survives the restart");
+        eq(key, lit.key, "lit key");
+        eq(wall, lit.since, "lit since");
+        eq(wall + 10_000, lit.until, "lit until: the same deadline, not another 10 s");
+        eq(key, IslandStateCells.restoreLit(lit, List.of("other", key)).key, "activity present: picked up again");
+        eq(null, IslandStateCells.restoreLit(lit, List.of("other")), "notification withdrawn while down: not restored");
+        eq(null, IslandStateCells.restoreLit(null, List.of(key)), "nothing saved");
+        eq(null, b.lit(wall + 10_000), "deadline reached: dark");
+        eq(null, b.lit(wall - 1), "clock moved back past the moment it lit: dark");
+        b.saveLit(key, wall, wall + 120_000);
+        eq(null, open(file, 1300).lit(wall + 1), "a window longer than the cell lives is refused");
+        b.saveLit("newer", wall, wall + 10_000);
+        eq("newer", open(file, 1400).lit(wall + 1).key, "one lit line at a time: newer replaces");
+        b.clearLit();
+        eq(null, open(file, 1500).lit(wall + 1), "cleared");
+        b.saveLit(key, wall, wall + 10_000);
+        wall += 61_000;
+        IslandStateCells c = open(file, 1600);
+        eq(null, c.lit(wall), "past the cell's own lifetime");
+        check(c.sweep() >= 1, "sweep removes the old lit cell");
     }
 }

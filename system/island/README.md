@@ -63,6 +63,41 @@ Live-OS spec §1.5, §3.5, §5.10; status in [docs/live-os/status/C1.md](../../d
   `update-patch.py --upstream-root` are the five hook files of LineageOS `android_frameworks_base` at the pinned
   revision (the manifest's `beforeSha256` checks them).
 
+## Fusion: island-native line and hint (FM-C1)
+
+Fusion contract §2.4–2.6 and §3.9; status in [docs/fusion/status/FM-C1.md](../../docs/fusion/status/FM-C1.md).
+
+- **Payload.** `taku.island.v2` (still version 2) accepts one more optional top-level key, for Taku Agent only
+  (`reserved_fusion` for anyone else):
+  `"fusion": {"line": {"mode": "sweep|progress|solid|lit|off", "value"?: 0–1, "tone": "brand|green|error"},
+  "hint": {"text": ≤ 40 code points, "plain"?: bool, "ms": 200–6000}, "tapTarget"?: "camera"}`. Unknown sub-keys,
+  long text and out-of-range numbers reject the whole payload, as everywhere else. A payload without `fusion` parses
+  byte for byte as before (`tests/IslandPayloadTest` replays the suite through `tests/reference/IslandPayloadReference`,
+  the parser frozen before FM-C1). A ROM without FM-C1 rejects any payload with `fusion` (`unknown_field`), so Taku
+  Agent sends it only when `cmd statusbar island capabilities` lists `features: ["fusion-line/1", "fusion-hint/1"]`.
+- **Line semantics.** The steady colour is always brand. `tone` names a flash: entering a state (new mode or new
+  tone) whose tone is green or error shows that colour for 550 ms, then crosses to brand by 1 s; brand never
+  flashes. `sweep` (and `progress` without `value`) moves a 36 % segment back and forth in 1.3 s; `progress` is
+  max(8 %, value) from the left; `solid` is full and still; `lit` is full width with the 42 % halo and goes dark
+  10 s after SystemUI first draws it; `off` fades out. Reduced motion: no sweep or morph, 120 ms fades.
+- **Where.** `IslandFusionLine` is a small view in the status bar beside the capsule, positioned from the real cutout
+  (`IslandCameraGeometry`): line at (cx − 38, cy + 15), 76 × 2; halo centred at (cx, cy + 17); the optional idle plate
+  (`idlePlate`, default off) 124 × 36 on the camera. An activity with `fusion.line` and no `compact` takes no capsule.
+  `tapTarget: "camera"` makes a 48 dp square on the camera a tap target (same as `tap`) while no capsule shows. The
+  hint (`IslandFusionHint`) is its own non-focusable, non-touchable window, 70 dp tall from cy − 18. Nothing shows
+  while a card is open, on the lock screen, under the shade or a pinned heads-up, in landscape, or while the status
+  bar is hidden; a hint that arrives then is dropped, never queued.
+- **Numbers.** `IslandFusionTokens.kt` is generated from `spec/fusion/tokens.json`
+  (`python3 -B flavors/haipro/fusion/cli/tokens.py gen`; `npm run check:fusion` fails on a hand edit).
+  `IslandFusionGeometry` (pure Java, `tests/IslandFusionGeometryTest`) holds every position and timeline. The policy
+  port `systemui.island.fusion.params` (`IslandFusionParams`, read once per layout pass, never per frame) switches
+  `nativeLine` (and with it the two features) and `idlePlate`, and overrides geometry and timing.
+- **Restart.** The state cell `island/fusion-lit {key, since, until}` keeps a lit line's deadline: after a SystemUI
+  restart it is drawn again without a second flash and goes dark at the same moment, but only if its notification
+  is still there. Hints present at a restart are not replayed (10 s window).
+- **State.** `cmd statusbar island state` → `presentation.fusion`: `nativeLine`, `features`, `shown`, `lineFits`,
+  `cameraX/Y` (screen px), `line {key, mode, drawn, litUntilWallMs}`, `tapTarget`, `plate`, `hint`.
+
 ## Lock status
 
 `IslandLockStatus` shows the device's lock state as a status: the capsule's disc and camera with a

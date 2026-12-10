@@ -94,6 +94,8 @@ class IslandPresenter @Inject constructor(
     private val endRestore = Runnable { finishRestore() }
 
     private val layout = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> layoutCapsule() }
+    /** FM-C1: the island-native Fusion line, plate, camera target and hint ([IslandFusion]). */
+    private val fusion = IslandFusion(context, handler, relayout = { layoutCapsule() }, tap = { key -> invoke("tap", key) })
 
     fun start() {
         IslandLiveState.whenLoaded { snapshot -> handler.post { restore(snapshot) } }
@@ -143,6 +145,7 @@ class IslandPresenter @Inject constructor(
         expandSeq = maxOf(expandSeq, snapshot.expanded?.seq ?: 0L)
         if (keyguard.isShowing) folded.addAll(snapshot.folded)
         savedFolded = snapshot.folded
+        fusion.restore(snapshot.lit)
         handler.removeCallbacks(endRestore)
         handler.postDelayed(endRestore, (snapshot.openedAtElapsed + IslandStateCells.RESTORE_WINDOW_MS -
             SystemClock.elapsedRealtime()).coerceAtLeast(0))
@@ -214,6 +217,8 @@ class IslandPresenter @Inject constructor(
             hide = { if (statusShown) lock.dismiss() else selected?.let { invoke("dismiss", it) } },
         )
         view.addView(capsule, FrameLayout.LayoutParams(dp(180), dp(28), Gravity.CENTER))
+        // The line above the capsule (it lies on the capsule's lower edge, contract 2.6); its halo below it.
+        fusion.attach(view, capsule)
         view.addOnLayoutChangeListener(layout)
         view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) = layoutCapsule()
@@ -230,6 +235,7 @@ class IslandPresenter @Inject constructor(
         collapse("status_bar_detached")
         restoreCentered()
         bar?.removeOnLayoutChangeListener(layout)
+        fusion.detach()
         capsule?.let { bar?.removeView(it) }
         bar?.setTakuIslandProbeWidth(0)
         capsule = null
@@ -454,6 +460,7 @@ class IslandPresenter @Inject constructor(
 
     private fun layoutCapsule() {
         try { layoutCapsuleNow() } finally {
+            layoutFusion()
             layoutLockScreen()
             persistState()
             // An alert only expands for the head of the order. While a call, alarm, recording or
@@ -548,6 +555,20 @@ class IslandPresenter @Inject constructor(
             contentLeft, contentRight, cameraX, leftWidth, width))
     }
 
+    /**
+     * FM-C1: after the capsule, so [IslandFusion] knows whether a capsule backs the line. The line shows only where the
+     * status bar itself is up and nothing covers the camera: no card, keyguard, shade or pinned heads-up, not landscape.
+     * Zero policy reads per frame: the params port is read here, once per pass.
+     */
+    private fun layoutFusion() {
+        val view = bar ?: return
+        val camera = IslandCameraGeometry.locate(view, dp(64).toFloat())
+        val shown = view.isAttachedToWindow && view.isShown && view.alpha != 0f && card == null && !keyguard.isShowing &&
+            !shade.isAnyExpanded.value && !headsUp.hasPinnedHeadsUp() &&
+            context.resources.configuration.orientation != Configuration.ORIENTATION_LANDSCAPE
+        fusion.layout(items, IslandFusion.Host(shown, capsule?.visibility == View.VISIBLE, camera.x, camera.y, view.height))
+    }
+
     private fun relocateCentered() {
         val view = bar ?: return
         val target = view.findViewById<LinearLayout>(R.id.status_bar_start_side_except_heads_up) ?: return
@@ -594,6 +615,8 @@ class IslandPresenter @Inject constructor(
             .put("card", it.card?.key ?: JSONObject.NULL) })
         // The lock status (IslandLockStatus), and whether this capsule is the one drawing it now.
         .put("lockStatus", lock.state.value.wire ?: JSONObject.NULL).put("lockStatusInCapsule", visible != null && statusShown)
+        // FM-C1: the island-native Fusion line, plate, camera target and hint.
+        .put("fusion", fusion.state())
     }
 
     private fun invoke(method: String, arg: String?, extra: String? = null) {

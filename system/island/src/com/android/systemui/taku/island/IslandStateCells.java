@@ -34,6 +34,9 @@ import java.util.Set;
  *       is a hash of the notification key (keys are long and may hold any character)</td></tr>
  *   <tr><td>{@code island/alerts}</td><td>{boot, at: {key: elapsedRealtime}}</td><td>the alert cooldown, so a
  *       restart does not alert the same notification again; only entries of this boot inside the cooldown</td></tr>
+ *   <tr><td>{@code island/fusion-lit}</td><td>{key, since, until}</td><td>FM-C1: the lit (done) Fusion line's deadline,
+ *       so a restart neither flashes it again nor lights it for another 10 s; only while that activity is in the
+ *       island again (its notification still exists) and the deadline has not passed</td></tr>
  *   <tr><td>{@code lockscreen/card-folded}</td><td>{keys}</td><td>while the keyguard still shows</td></tr>
  *   <tr><td>{@code lockscreen/ai-runs/<h>}</td><td>one run, at most {@link #MAX_AI_RUN_BYTES}</td><td>at most
  *       {@link #MAX_AI_RUNS}; adopted only by a card with the same notification and action</td></tr>
@@ -60,6 +63,7 @@ public final class IslandStateCells {
     public static final String ALERTS = "island/alerts";
     public static final String CARD_FOLDED = "lockscreen.card_folded";
     public static final String AI_RUNS_PREFIX = "lockscreen/ai-runs/";
+    public static final String FUSION_LIT = "island/fusion-lit";
 
     static final Codec<Map<String, Object>> JSON = Codec.<Map<String, Object>>builder(
             p -> StateJson.object(new String(p, StandardCharsets.UTF_8)),
@@ -72,6 +76,8 @@ public final class IslandStateCells {
     static final CellSpec<Map<String, Object>> ALERTS_SPEC =
             new CellSpec<>("island.alerts", 1, 1, 12 * 1024, 10 * IslandStore.ALERT_COOLDOWN_MS, JSON);
     static final CellSpec<Map<String, Object>> FOLDED_SPEC = new CellSpec<>("lockscreen.card_folded", 1, 1, 8 * 1024, LIFETIME_MS, JSON);
+    /** A lit line lasts {@code IslandFusionGeometry.LIT_MS}; the cell outlives it only to be read after a restart. */
+    static final CellSpec<Map<String, Object>> FUSION_LIT_SPEC = new CellSpec<>("island.fusion_lit", 1, 1, 1024, 60_000L, JSON);
     static final CellSpec<Map<String, Object>> AI_RUN_SPEC = new CellSpec<>("lockscreen.ai_run", 1, 1, MAX_AI_RUN_BYTES, LIFETIME_MS, JSON);
 
     private final StateCells cells;
@@ -86,7 +92,7 @@ public final class IslandStateCells {
 
     /** Deletes expired values (see {@link StateCells#sweep}); returns how many. */
     public int sweep() {
-        return cells.sweep(key -> key.equals(ALERTS) ? ALERTS_SPEC.ttlMs : LIFETIME_MS);
+        return cells.sweep(key -> key.equals(ALERTS) ? ALERTS_SPEC.ttlMs : key.equals(FUSION_LIT) ? FUSION_LIT_SPEC.ttlMs : LIFETIME_MS);
     }
 
     // ---------------------------------------------------------------------------------------------- selection
@@ -242,6 +248,54 @@ public final class IslandStateCells {
             if (age >= 0 && age < IslandStore.ALERT_COOLDOWN_MS) out.put(e.getKey(), (Long) e.getValue());
         }
         return out;
+    }
+
+    // ---------------------------------------------------------------------------------------------- fusion lit line
+
+    /** The lit Fusion line of activity {@code key}: first drawn at {@code since}, dark at {@code until} (wall ms). */
+    public static final class Lit {
+        public final String key;
+        public final long since;
+        public final long until;
+
+        Lit(String key, long since, long until) {
+            this.key = key;
+            this.since = since;
+            this.until = until;
+        }
+    }
+
+    /** One lit line at a time: a newer one replaces the cell. */
+    public void saveLit(String key, long sinceWallMs, long untilWallMs) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("key", key);
+        m.put("since", sinceWallMs);
+        m.put("until", untilWallMs);
+        put(FUSION_LIT, FUSION_LIT_SPEC, m);
+    }
+
+    public void clearLit() {
+        cells.cell(FUSION_LIT, FUSION_LIT_SPEC).clear();
+    }
+
+    /** The saved lit line whose deadline is still ahead of {@code nowWallMs}; null otherwise. */
+    public Lit lit(long nowWallMs) {
+        Map<String, Object> m = cells.cell(FUSION_LIT, FUSION_LIT_SPEC).get();
+        String key = m == null ? null : string(m.get("key"));
+        if (key == null || !(m.get("since") instanceof Long) || !(m.get("until") instanceof Long)) return null;
+        long since = (Long) m.get("since"), until = (Long) m.get("until");
+        // A deadline over: dark. The wall clock moved back past the moment it was lit, or a window longer than the
+        // cell itself lives: unreadable, so dark too rather than lit for longer than it should be.
+        if (until <= nowWallMs || since > nowWallMs || until - since > FUSION_LIT_SPEC.ttlMs) return null;
+        return new Lit(key, since, until);
+    }
+
+    /**
+     * What a restart picks up again: the saved lit line while its activity is present (its notification was not
+     * withdrawn while SystemUI was down) and still lit; else nothing, and the line, if any, starts afresh.
+     */
+    public static Lit restoreLit(Lit saved, Collection<String> present) {
+        return saved != null && present.contains(saved.key) ? saved : null;
     }
 
     // ---------------------------------------------------------------------------------------------- lock screen

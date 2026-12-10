@@ -18,7 +18,8 @@ import org.json.JSONObject
  *
  * Ports: `systemui.island.lock-exposure`, `.open-while-locked`, `.action-while-locked`, `.source-category`
  * (decision tables, read by [IslandLockScreenPolicy] and [IslandSourcePolicy]), `systemui.island.access`
- * ([IslandAccessPolicy]'s method lists) and `systemui.lockscreen.params` (TakuLockscreenPolicy). Callers hold
+ * ([IslandAccessPolicy]'s method lists), `systemui.lockscreen.params` (TakuLockscreenPolicy) and
+ * `systemui.island.fusion.params` ([IslandFusionParams], FM-C1). Callers hold
  * [ShellLivePolicy.Port]s; until [install] has run they read the built-in tables, which are the rules SystemUI had
  * in code. A table the bus renames in applies at once, no SystemUI restart; deleting it returns to the built-in.
  *
@@ -78,5 +79,6 @@ object IslandLivePolicy {
     val PORTS = listOf(
         "systemui.island.lock-exposure", "systemui.island.open-while-locked", "systemui.island.action-while-locked",
         "systemui.island.source-category", "systemui.island.access", "systemui.lockscreen.params",
+        IslandFusionParams.PORT,
     )
 }
