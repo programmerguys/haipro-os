@@ -6,9 +6,18 @@ import com.android.systemui.taku.island.IslandFusionGeometry.HintFrame;
 import com.android.systemui.taku.island.IslandFusionGeometry.Line;
 import com.android.systemui.taku.island.IslandFusionGeometry.Spec;
 import com.android.systemui.taku.island.IslandFusionParams;
+import com.haipro.live.policy.PolicyHost;
+import com.haipro.live.shell.ShellLivePolicy;
+import com.haipro.live.shell.ShellPolicyDirectory;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
+import java.util.Comparator;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.stream.Stream;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -49,6 +58,7 @@ public final class IslandFusionGeometryTest {
         JSONObject tokens = new JSONObject(new String(Files.readAllBytes(Paths.get("../../spec/fusion/tokens.json")), StandardCharsets.UTF_8));
         defaults(tokens);
         params();
+        livePort();
         positions();
         hintWidth();
         sweep();
@@ -123,6 +133,54 @@ public final class IslandFusionGeometryTest {
         near(tokens.flashMs, applied.flashMs, "flash");
         near(tokens.flashHoldMs, applied.flashHoldMs, "flash hold");
         near(tokens.morphMs, applied.morphMs, "morph");
+    }
+
+    /**
+     * The port is SystemUI's (host `systemui`): a table the bus renames in turns the native line off (and with it the
+     * capabilities) or changes geometry at once; a bad value changes nothing; deleting it returns to the built-in.
+     */
+    private static void livePort() throws Exception {
+        Path dir = Files.createTempDirectory("island-fusion-policy");
+        ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
+        String id = IslandFusionParams.PORT;
+        try {
+            ShellPolicyDirectory io = new ShellPolicyDirectory(dir.resolve("live_policy").toFile(), scheduler, line -> {});
+            io.prepare();
+            Path root = io.root.toPath();
+            PolicyHost host = new PolicyHost("systemui", io, 4343);
+            check(ShellLivePolicy.attach(host), "attach");
+            check(Files.exists(root.resolve(".status/" + id + ".json")), "the fusion port registers in SystemUI's host");
+            check("builtin".equals(ShellLivePolicy.port(id).source()), "built-in until a table arrives");
+            IslandFusionParams before = IslandFusionParams.current();
+            deliver(root, host, id, "{\"nativeLine\":false,\"idlePlate\":true,\"lineWidthDp\":96}");
+            IslandFusionParams hot = IslandFusionParams.current();
+            check(hot != before, "a new table is parsed once");
+            check(!hot.nativeLine && hot.idlePlate, "switches follow the hot table");
+            near(96, hot.apply(new Spec(D)).lineWidth, "geometry override");
+            near(2, hot.apply(new Spec(D)).lineHeight, "left-out keys keep the built-in default");
+            near(1300, hot.apply(new Spec(D)).sweepMs, "left-out timing keeps the built-in default");
+            check(hot == IslandFusionParams.current(), "same table: cached");
+            deliver(root, host, id, "{\"lineWidthDp\":1000}");
+            check(IslandFusionParams.current() == hot, "out-of-range value refused, table kept");
+            Files.delete(root.resolve(id + ".json"));
+            host.onFileEvent(id + ".json");
+            check(IslandFusionParams.current().nativeLine, "reset to the built-in table");
+        } finally {
+            ShellLivePolicy.resetForTest();
+            scheduler.shutdownNow();
+            try (Stream<Path> walk = Files.walk(dir)) {
+                walk.sorted(Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
+            }
+        }
+    }
+
+    private static void deliver(Path dir, PolicyHost host, String id, String params) throws Exception {
+        String json = "{\"schema\":\"haipro.policy/1\",\"id\":\"" + id + "\",\"kind\":\"params\",\"port\":{\"id\":\"" + id
+            + "\",\"abi\":1},\"params\":" + params + "}";
+        Path tmp = dir.resolve("." + id + ".json.tmp");
+        Files.write(tmp, json.getBytes(StandardCharsets.UTF_8));
+        Files.move(tmp, dir.resolve(id + ".json"), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        host.onFileEvent(id + ".json");
     }
 
     private static void positions() {

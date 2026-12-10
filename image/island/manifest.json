@@ -3,7 +3,7 @@
   "repository": "frameworks/base",
   "revision": "7f6de40b6429462d47ba9ba351b99943269c8067",
   "patch": "systemui-probe.patch",
-  "patchSha256": "d63aed4f209ecebd26801d8b18a71a75c288479ed2a47d0acecd22b720b9e4a8",
+  "patchSha256": "2a451c9ed43bf2c4f0d1ffc6666aaff613930d7a652b0da617358cb5cb500188",
   "files": [
     {
       "path": "packages/SystemUI/AndroidManifest.xml",
@@ -75,7 +75,7 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandCardWindow.kt",
       "beforeSha256": null,
-      "afterSha256": "2142f015d79da234803dee369409c8c229f8d39949f737703efeb6ceb4486f5e",
+      "afterSha256": "ac5a2333b838e70d45c0ace16526c024c8ee996286007c7bd7588585f7e35e4b",
       "source": "system/island/src/com/android/systemui/taku/island/IslandCardWindow.kt"
     },
     {
@@ -87,7 +87,7 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandEngine.kt",
       "beforeSha256": null,
-      "afterSha256": "96bf0e33d9aecb9fdf96d13c30a29ac3fdde05383fc270ac4227754d35fa24d4",
+      "afterSha256": "486e77438f155801c62d873d7517427c7ff3708c824151e176c938ad483e3f46",
       "source": "system/island/src/com/android/systemui/taku/island/IslandEngine.kt"
     },
     {
@@ -103,6 +103,42 @@
       "source": "system/island/src/com/android/systemui/taku/island/IslandForeground.kt"
     },
     {
+      "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandFusionGeometry.java",
+      "beforeSha256": null,
+      "afterSha256": "a5d5f51f16753977da9ce1e4f2f5ad139deff66cbcf837419c3862831f88adf8",
+      "source": "system/island/src/com/android/systemui/taku/island/IslandFusionGeometry.java"
+    },
+    {
+      "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandFusionHint.kt",
+      "beforeSha256": null,
+      "afterSha256": "f51ed618611de15b079619dda2bc457d38ec5734ae9630d5af9bf53046e69ba9",
+      "source": "system/island/src/com/android/systemui/taku/island/IslandFusionHint.kt"
+    },
+    {
+      "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandFusionLine.kt",
+      "beforeSha256": null,
+      "afterSha256": "8e5d342776e65ca2fe61242030266bc2a14369c0f22e8e86e85740feae89b19e",
+      "source": "system/island/src/com/android/systemui/taku/island/IslandFusionLine.kt"
+    },
+    {
+      "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandFusionParams.java",
+      "beforeSha256": null,
+      "afterSha256": "a22329b9235f18ef375202b8fcc13fa7f3ca82e50a424d3301251c0864b35596",
+      "source": "system/island/src/com/android/systemui/taku/island/IslandFusionParams.java"
+    },
+    {
+      "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandFusionPlate.kt",
+      "beforeSha256": null,
+      "afterSha256": "427be7773148569299a17a419d0725450448ed69f1fb7fc18abb5e6dd7a10abe",
+      "source": "system/island/src/com/android/systemui/taku/island/IslandFusionPlate.kt"
+    },
+    {
+      "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandFusionTokens.kt",
+      "beforeSha256": null,
+      "afterSha256": "7dc35e1e6f8f75696d0c6488c31d999e13e8e747a1f25f74780ccd7ad3d8c456",
+      "source": "system/island/src/com/android/systemui/taku/island/IslandFusionTokens.kt"
+    },
+    {
       "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandHeadsUpFilter.kt",
       "beforeSha256": null,
       "afterSha256": "bcce48dcd97dc9fb7cb7a68337b780a5acdc902619786460e12be4eebd8fb4aa",
@@ -111,13 +147,13 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandLivePolicy.kt",
       "beforeSha256": null,
-      "afterSha256": "f9b048b69fbc01fc12292bf14b887bffaf917e1048b9a308435c5e3adafbf1f6",
+      "afterSha256": "a2c373670775b951eb487bd25f370a55a6de296b0a54b3281d3c2465267db551",
       "source": "system/island/src/com/android/systemui/taku/island/IslandLivePolicy.kt"
     },
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandLiveState.kt",
       "beforeSha256": null,
-      "afterSha256": "5e3d7bacdfb419aa8bec2e60bc598db7473515e4fb2205c5e1482f3f624fe8f7",
+      "afterSha256": "bc2f7086ecfc6911326c93f49614e8aa287012a120ab79de55aab1846cfe15de",
       "source": "system/island/src/com/android/systemui/taku/island/IslandLiveState.kt"
     },
     {
@@ -159,7 +195,7 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandPayload.java",
       "beforeSha256": null,
-      "afterSha256": "dda801761347a93448023a93632af2c857d89565ba3a37e638c7f85a57029d6b",
+      "afterSha256": "3be1261b466e291ede42e4ad649005e14bfcd54d04c528eead8dd2e0cc67ac6c",
       "source": "system/island/src/com/android/systemui/taku/island/IslandPayload.java"
     },
     {
@@ -177,7 +213,7 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandPresenter.kt",
       "beforeSha256": null,
-      "afterSha256": "13d71a4e7a16fd6c5fdb55e45f7a49af52cd71b2ab8f7d9f980109a9a6a483cf",
+      "afterSha256": "496a0dea664881da5567404d42a64437de1c1e165521d3cc245a9ff638b406dd",
       "source": "system/island/src/com/android/systemui/taku/island/IslandPresenter.kt"
     },
     {
@@ -225,7 +261,7 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandStateCells.java",
       "beforeSha256": null,
-      "afterSha256": "4fea3d359380f3ec0adfe8b5a281214baa910b345927f33c3f0733a0ecfd98c6",
+      "afterSha256": "3a3ffe3c3bdb8f9c1edf9ccf5d70a569d0e6e6d87dbb985fe994d2b504bfb479",
       "source": "system/island/src/com/android/systemui/taku/island/IslandStateCells.java"
     },
     {
