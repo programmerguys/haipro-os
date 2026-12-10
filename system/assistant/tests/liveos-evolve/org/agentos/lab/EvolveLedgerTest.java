@@ -134,6 +134,7 @@ public final class EvolveLedgerTest {
         guardBinaryAndShellLane();
         apkCertificates();
         policyAndOverlayAdapters();
+        builtinPolicyIsClean();
         rulesAdapter();
         liveBindingThroughFamilies();
         System.out.println("EvolveLedgerTest: " + checks + " checks passed");
@@ -740,6 +741,9 @@ public final class EvolveLedgerTest {
     /** In-memory policy/* and hotpatch/* families with the shapes of spec §1.6 and §4.3. */
     static final class FakeFamilies implements EvolveLane.Broker {
         final Map<String, JSONObject> tables = new LinkedHashMap<>();
+        /** Ports' built-in tables (compiled into the broker); a port with no bus table runs this. */
+        final Map<String, JSONObject> builtins = new LinkedHashMap<>();
+        int statusReads;
         final Map<String, String> modules = new LinkedHashMap<>();
         final List<String> calls = new ArrayList<>();
         String hostState = "applied";
@@ -750,15 +754,33 @@ public final class EvolveLedgerTest {
             if (policyAbsent && action.startsWith("policy/")) throw new EvolveLane.Unavailable("policy", action);
             switch (action) {
                 case "policy/list": {
+                    // Like the real bus: every port, a port without a bus table under its built-in digest.
                     JSONArray rows = new JSONArray();
-                    for (Map.Entry<String, JSONObject> t : tables.entrySet()) {
-                        String digest = EvolveObjects.sha256(EvolveObjects.canonical(t.getValue()));
-                        rows.put(new JSONObject().put("id", t.getKey()).put("digest", digest).put("hosts",
+                    java.util.Set<String> ids = new java.util.LinkedHashSet<>(builtins.keySet());
+                    ids.addAll(tables.keySet());
+                    for (String id : ids) {
+                        String digest = EvolveObjects.sha256(EvolveObjects.canonical(tables.containsKey(id) ? tables.get(id) : builtins.get(id)));
+                        rows.put(new JSONObject().put("id", id).put("digest", digest).put("hosts",
                                 new JSONObject().put("agent", new JSONObject().put("state", hostState).put("digest", digest))));
                     }
                     return new JSONObject().put("tables", rows);
                 }
-                case "policy/get": return new JSONObject().put("table", new JSONObject(tables.get(spec.getString("id")).toString()).put("bus", new JSONObject().put("seq", 7)));
+                case "policy/get": {
+                    String id = spec.getString("id");
+                    boolean onBus = tables.containsKey(id);
+                    JSONObject t = onBus ? tables.get(id) : builtins.get(id);
+                    return new JSONObject().put("id", id).put("source", onBus ? "bus" : "builtin")
+                            .put("digest", EvolveObjects.sha256(EvolveObjects.canonical(t)))
+                            .put("table", new JSONObject(t.toString()).put("bus", new JSONObject().put("seq", 7)));
+                }
+                case "policy/status": {
+                    statusReads++;
+                    JSONArray rows = new JSONArray();
+                    for (Map.Entry<String, JSONObject> b : builtins.entrySet()) {
+                        rows.put(new JSONObject().put("id", b.getKey()).put("builtinDigest", EvolveObjects.sha256(EvolveObjects.canonical(b.getValue()))));
+                    }
+                    return new JSONObject().put("tables", rows);
+                }
                 case "policy/put": {
                     JSONObject table = spec.getJSONObject("table");
                     if (!table.has("schema")) throw new IllegalArgumentException("POLICY_SCHEMA_UNSUPPORTED");
@@ -827,6 +849,58 @@ public final class EvolveLedgerTest {
         fam.hotpatchOutcome = "committed";
         o = overlay.apply(EvolveLane.emptyState("overlay"), 1000);
         check(o.ok() && fam.modules.isEmpty() && fam.calls.contains("hotpatch/reset"), "empty → reset to base");
+    }
+
+    /**
+     * Pixel 9 round (2026-12-10): the bus reports a port on its built-in table with that table's digest; the ledger's
+     * genesis and clean states say null. Built in must read as null, or boot records an "external" commit and every
+     * clean an "auto-revert" one.
+     */
+    static void builtinPolicyIsClean() throws Exception {
+        EvolveObjects objects = new EvolveObjects(Files.createTempDirectory("builtin-objects").toFile());
+        FakeFamilies fam = new FakeFamilies();
+        JSONObject builtinTable = table("p.port", 1);
+        fam.builtins.put("p.port", builtinTable);
+        EvolveLane.PolicyLane policy = new EvolveLane.PolicyLane(objects, fam);
+        JSONObject cur = policy.current();
+        check(cur.has("p.port") && cur.isNull("p.port"), "a port on its built-in table is null: " + cur);
+        String builtinBlob = objects.putJson(builtinTable);
+        check(policy.builtin("p.port", builtinBlob) && !policy.builtin("p.port", objects.putJson(table("p.port", 2))), "the lane knows its built-in blob");
+        fam.calls.clear();
+        check(policy.apply(new JSONObject().put("p.port", builtinBlob), 100).ok() && !fam.calls.contains("policy/put"), "an old ledger's built-in copy is never pinned on the bus");
+        // A bus table that is the built-in content verbatim: null too (digest equals policy/status's builtinDigest).
+        fam.tables.put("p.port", new JSONObject(builtinTable.toString()));
+        EvolveLane.PolicyLane fresh = new EvolveLane.PolicyLane(objects, fam);
+        check(fresh.current().isNull("p.port"), "bus table with the built-in digest is built in");
+        fresh.current();
+        check(fam.statusReads == 1, "built-in digests are read once: " + fam.statusReads);
+        fam.tables.put("p.port", table("p.port", 3));
+        check(objects.putJson(table("p.port", 3)).equals(fresh.current().getString("p.port")), "a different bus table is a blob");
+        fam.tables.clear();
+
+        // The ledger over the real policy lane: boot, commit, clean — no phantom auto commits.
+        World w = new World("builtin");
+        deleteTree(new File(w.dir, "evolve"));
+        w.lanes.put(EvolveLane.POLICY, new EvolveLane.PolicyLane(new EvolveObjects(new File(w.dir, "evolve/objects")), fam));
+        w.start();
+        check(w.head().getString("kind").equals("genesis"), "first boot on built-in tables records no external commit: " + w.head());
+        w.commit("tune", change("policy", "p.port", table("p.port", 2)));
+        check(fam.tables.containsKey("p.port"), "commit pushed the table");
+        w.call("evolve/clean", new JSONObject());
+        check(!fam.tables.containsKey("p.port"), "clean reset the port to built in");
+        w.call("evolve/status", new JSONObject());
+        check(w.head().getString("kind").equals("clean"), "clean leaves no auto-revert behind: " + w.head());
+        check(w.call("evolve/status", new JSONObject()).getBoolean("inSync"), "in sync after clean");
+        // An old ledger whose HEAD holds the built-in table as a blob: compared as null, not drift.
+        w.commit("legacy copy", change("policy", "p.port", builtinTable));
+        JSONObject legacyHead = w.head();
+        JSONObject st = w.call("evolve/status", new JSONObject());
+        check(st.getBoolean("inSync") && w.head().getString("id").equals(legacyHead.getString("id")), "built-in blob in HEAD is not drift: " + st);
+        check(st.getJSONObject("state").getJSONArray("policy").length() == 0, "status counts a built-in copy as clean: " + st.getJSONObject("state"));
+        check(!fam.tables.containsKey("p.port"), "and it was never pinned on the bus");
+        boolean anyAuto = false;
+        for (JSONObject c : w.actions.ledger.log(50)) anyAuto |= "auto".equals(c.optString("kind"));
+        check(!anyAuto, "no auto commit in the whole run");
     }
 
     static void rulesAdapter() throws Exception {

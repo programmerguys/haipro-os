@@ -62,6 +62,26 @@ interface EvolveLane {
     /** Drives the device to {@code desiredState} (ledger form) and waits up to {@code waitMs} for the lane's verdict. */
     Outcome apply(JSONObject desiredState, long waitMs) throws Exception;
 
+    /**
+     * True when {@code value} is this lane's built-in content for {@code unit}, i.e. the same as null. Ledgers written
+     * before the policy lane reported built-in tables as null hold such values; comparing through this keeps them from
+     * reading as drift. Only meaningful after {@link #current} has run once.
+     */
+    default boolean builtin(String unit, String value) { return false; }
+
+    /** A copy of {@code laneState} with every unit {@code lane} calls {@link #builtin} set to null (absent). */
+    static JSONObject builtinAsNull(EvolveLane lane, JSONObject laneState) throws Exception {
+        if (lane == null || laneState == null) return laneState;
+        String id = lane.id();
+        JSONObject units = new JSONObject(units(id, laneState).toString());
+        boolean changed = false;
+        for (Iterator<String> it = units(id, laneState).keys(); it.hasNext(); ) {
+            String unit = it.next();
+            if (lane.builtin(unit, value(units, unit))) { units.remove(unit); changed = true; }
+        }
+        return changed ? withUnits(id, laneState, units) : laneState;
+    }
+
     /** A lane's verdict on one {@link #apply}. */
     final class Outcome {
         /** APPLIED: the device runs the desired state. REVERTED: the lane's self-healing put it back. FAILED: refused or broke. */
@@ -208,7 +228,15 @@ interface EvolveLane {
 
     // ------------------------------------------------------------------ policy (A3)
 
-    /** Policy tables over {@code policy/list|get|put|reset}. Blob = the table's canonical JSON without its {@code bus} stamp. */
+    /**
+     * Policy tables over {@code policy/list|get|put|reset}. Blob = the table's canonical JSON without its {@code bus} stamp.
+     *
+     * <p>A port running its built-in table is null in ledger form, the same as the genesis and clean states: the bus
+     * lists every port and {@code policy/get} answers a port with no table on the bus with the built-in one
+     * ({@code source: "builtin"}); a bus table whose digest is the port's built-in digest ({@code policy/status}'s
+     * {@code builtinDigest}) is the built-in content too. Reporting those as blobs made the first boot record an
+     * {@code external} commit and every {@code evolve/clean} an {@code auto-revert} one (Pixel 9 round, 2026-12-10).
+     */
     final class PolicyLane implements EvolveLane {
         /** Host receipt states that mean "the host is not running the true-source table". */
         static final Set<String> HOST_FELL_BACK = Set.of("reverted", "rolled_back", "quarantined", "fallback", "builtin", "rejected");
@@ -216,6 +244,10 @@ interface EvolveLane {
         final Broker broker;
         /** Bus digest → blob, learned from {@code put} answers, to name what a host fell back to. */
         final Map<String, String> digests = new LinkedHashMap<>();
+        /** Port id → digest / blob of its built-in table (compiled into the broker: never changes while it runs). */
+        final Map<String, String> builtinDigests = new java.util.concurrent.ConcurrentHashMap<>();
+        final Map<String, String> builtinBlobs = new java.util.concurrent.ConcurrentHashMap<>();
+        private volatile boolean builtinStatusRead;
 
         PolicyLane(EvolveObjects objects, Broker broker) { this.objects = objects; this.broker = broker; }
 
@@ -237,10 +269,37 @@ interface EvolveLane {
                 JSONObject table = got.optJSONObject("table");
                 if (table == null) continue;
                 String blob = objects.putJson(strip(table));
+                String digest = got.optString("digest", row.optString("digest", ""));
+                if ("builtin".equals(got.optString("source")) || isBuiltinDigest(id, digest)) {
+                    builtinBlobs.put(id, blob);
+                    if (!digest.isEmpty()) builtinDigests.putIfAbsent(id, digest);
+                    out.put(id, JSONObject.NULL);
+                    continue;
+                }
                 if (row.optString("digest", "").length() > 0) remember(row.getString("digest"), blob);
                 out.put(id, blob);
             }
             return out;
+        }
+
+        @Override public boolean builtin(String unit, String value) {
+            return value != null && value.equals(builtinBlobs.get(unit));
+        }
+
+        /** True when [digest] is port [id]'s built-in table; reads {@code policy/status} once for the built-in digests. */
+        private boolean isBuiltinDigest(String id, String digest) {
+            if (digest == null || digest.isEmpty()) return false;
+            if (!builtinDigests.containsKey(id) && !builtinStatusRead) {
+                builtinStatusRead = true;
+                try {
+                    JSONArray rows = broker.call("policy/status", new JSONObject()).optJSONArray("tables");
+                    for (int i = 0; rows != null && i < rows.length(); i++) {
+                        JSONObject r = rows.optJSONObject(i);
+                        if (r != null && r.optString("builtinDigest", "").length() > 0) builtinDigests.put(r.optString("id"), r.getString("builtinDigest"));
+                    }
+                } catch (Exception unknown) { /* no built-in digests: such a table stays a blob, as before */ }
+            }
+            return digest.equals(builtinDigests.get(id));
         }
 
         /** "" = a host is on its built-in table; a blob or {@code host:<digest>} = a host runs that instead; null = all fine. */
@@ -279,6 +338,7 @@ interface EvolveLane {
             long started = System.nanoTime();
             for (String id : unitNames(have, desired)) {
                 String want = value(desired, id);
+                if (builtin(id, want)) want = null; // an old ledger's copy of the built-in table: reset, never pin it on the bus
                 if (java.util.Objects.equals(want, value(have, id))) continue;
                 try {
                     if (want == null) {
