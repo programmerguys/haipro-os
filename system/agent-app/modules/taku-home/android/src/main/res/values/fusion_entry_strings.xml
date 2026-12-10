@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Fusion FM-4: text-menu action bar, translation card, share card (contract §3.5). -->
+<resources>
+  <string name="fusion_entry_save">Save</string>
+  <string name="fusion_entry_translate">Translate</string>
+  <string name="fusion_entry_ask">Ask Taku</string>
+  <string name="fusion_entry_saved_hint">Saved</string>
+  <string name="fusion_entry_saved_many_hint">Saved %1$d items</string>
+  <string name="fusion_entry_save_failed_hint">Couldn\'t save</string>
+  <string name="fusion_entry_saved_full_hint">Saved is full</string>
+  <string name="fusion_entry_saved_too_large_hint">Too large to save (over 25 MB)</string>
+  <string name="fusion_entry_failed_retry">%1$s · try again</string>
+  <string name="fusion_entry_translate_failed_hint">Couldn\'t translate</string>
+  <string name="fusion_entry_mac_hint">Handed to Mac</string>
+  <string name="fusion_entry_mac_failed_hint">Couldn\'t reach the Mac</string>
+  <string name="fusion_entry_ask_failed_hint">Couldn\'t open Taku</string>
+  <string name="fusion_entry_translate_band">Translate · selected text</string>
+  <string name="fusion_entry_copy_translation">Copy translation</string>
+  <string name="fusion_entry_copied_hint">Copied</string>
+  <string name="fusion_entry_expand">Open in Taku</string>
+  <string name="fusion_entry_selection_title">%1$s · selected text</string>
+  <string name="fusion_entry_selection_cut">Cut to 2,000 characters</string>
+  <string name="fusion_entry_share_what">What should it do? (optional)</string>
+  <string name="fusion_entry_share_save">Save</string>
+  <string name="fusion_entry_share_ask">Ask Taku</string>
+  <string name="fusion_entry_share_mac">Hand to Mac</string>
+  <string name="fusion_entry_share_default">Leave it empty to save</string>
+  <string name="fusion_entry_share_reading">Reading…</string>
+  <string name="fusion_entry_share_images">%1$d images</string>
+  <string name="fusion_entry_share_files">%1$d files</string>
+  <string name="fusion_entry_share_first_ten">Only the first 10 are kept</string>
+  <string name="fusion_entry_share_skipped_large">%1$d over 25 MB skipped</string>
+  <string name="fusion_entry_share_skipped_unreadable">%1$d could not be read</string>
+  <string name="fusion_entry_share_nothing">Nothing here can be kept</string>
+  <string name="fusion_entry_unknown_app">App</string>
+</resources>

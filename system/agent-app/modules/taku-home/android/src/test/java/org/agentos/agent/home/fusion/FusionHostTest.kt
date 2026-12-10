@@ -46,7 +46,9 @@ class FusionHostTest {
   }
 
   @Test fun withNoPartInTheApkNothingLoadsAndNothingIsLogged() {
-    // FM-0 itself: no part class exists.
+    // No part class in the APK (FM-0 alone). Resolved through an empty map, not the real APK: once a part PR ships
+    // its part (FM-4's entry.EntryPart is the first), the real lookup finds it.
+    resolveTo(emptyMap())
     assertEquals(emptyList<String>(), FusionHost.runParts(FusionHost.PARTS) { error("never") })
     assertTrue(logged.isEmpty())
     assertEquals(-1L, FusionHost.feed.value.seq)

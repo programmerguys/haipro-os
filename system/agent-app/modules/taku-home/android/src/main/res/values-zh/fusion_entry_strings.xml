@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Fusion FM-4：文字菜单动作条、翻译卡、分享小卡（契约 §3.5）。 -->
+<resources>
+  <string name="fusion_entry_save">收藏</string>
+  <string name="fusion_entry_translate">翻译</string>
+  <string name="fusion_entry_ask">问 Taku</string>
+  <string name="fusion_entry_saved_hint">已存入收藏</string>
+  <string name="fusion_entry_saved_many_hint">已存入收藏 · %1$d 项</string>
+  <string name="fusion_entry_save_failed_hint">没存上</string>
+  <string name="fusion_entry_saved_full_hint">收藏满了</string>
+  <string name="fusion_entry_saved_too_large_hint">太大了，超过 25 MB 存不下</string>
+  <string name="fusion_entry_failed_retry">%1$s，可以再试一次</string>
+  <string name="fusion_entry_translate_failed_hint">翻译没成功</string>
+  <string name="fusion_entry_mac_hint">已交给 Mac</string>
+  <string name="fusion_entry_mac_failed_hint">Mac 没接上</string>
+  <string name="fusion_entry_ask_failed_hint">没打开 Taku</string>
+  <string name="fusion_entry_translate_band">翻译 · 选中的文字</string>
+  <string name="fusion_entry_copy_translation">复制译文</string>
+  <string name="fusion_entry_copied_hint">已复制</string>
+  <string name="fusion_entry_expand">在 Taku 里展开</string>
+  <string name="fusion_entry_selection_title">%1$s · 选中的文字</string>
+  <string name="fusion_entry_selection_cut">已截到 2000 字</string>
+  <string name="fusion_entry_share_what">要它做什么（可不填）</string>
+  <string name="fusion_entry_share_save">收藏</string>
+  <string name="fusion_entry_share_ask">问 Taku</string>
+  <string name="fusion_entry_share_mac">交给 Mac</string>
+  <string name="fusion_entry_share_default">不填就是收藏</string>
+  <string name="fusion_entry_share_reading">正在读取…</string>
+  <string name="fusion_entry_share_images">%1$d 张图片</string>
+  <string name="fusion_entry_share_files">%1$d 个文件</string>
+  <string name="fusion_entry_share_first_ten">只取前 10 个</string>
+  <string name="fusion_entry_share_skipped_large">%1$d 个超过 25 MB，已跳过</string>
+  <string name="fusion_entry_share_skipped_unreadable">%1$d 个读不出来</string>
+  <string name="fusion_entry_share_nothing">没有能收下的内容</string>
+  <string name="fusion_entry_unknown_app">应用</string>
+</resources>
