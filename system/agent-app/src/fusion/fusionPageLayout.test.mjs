@@ -9,7 +9,7 @@ import {fusionTokens} from './tokens.ts';
 import {fusionTextFor} from '../i18n/fusion.ts';
 import {PAGE_ICONS} from './page/pageIcons.ts';
 import {
-  APP_TONES, BODY_TOP, FALLBACK_STATUS_BAR, LCD_COLUMNS, LCD_GLYPHS, LCD_ROWS, TABS_HEIGHT, appTone, bodyTop, boxShadow, cardShadow, chatTopInset, composite,
+  APP_TONES, BODY_TOP, FALLBACK_STATUS_BAR, LCD_COLUMNS, LCD_GLYPHS, LCD_ROWS, TABS_HEIGHT, TAB_HIT_SLOP, appTone, bodyTop, boxShadow, cardShadow, chatTopInset, composite,
   estimateHeaderBottom, isLatin, lcdLayout, metricText, pageTop, parseColor, resolvePageTheme, splitRuns, stripHeight, typeStyle, underChatColor,
 } from './page/pageLayout.ts';
 import {SHOT_NOW, SHOT_RULES, SHOT_SAVED, SNAPSHOT_EIGHT, SNAPSHOT_FIVE, SNAPSHOT_NONE, SNAPSHOT_TWO} from './page/shots/fixtures.ts';
@@ -42,6 +42,28 @@ test('the chat\'s top inset follows the strip from no rows to five', () => {
   assert.deepEqual([stripHeight(2), stripHeight(5), stripHeight(5, true)], [96, 228, 272]);
   assert.equal(estimateHeaderBottom(top, 5, true), 390);
   assert.equal(BODY_TOP, 6);
+});
+
+test('a tab segment is touched over 44 dp: its touch area grows up and down only, and nothing drawn moves', () => {
+  const {padding, gap, height} = fusionTokens.size.tabs;
+  // Drawn 36 dp; touched through the trough's padding above and below it.
+  assert.ok(height < fusionTokens.size.minTouch, 'the segment alone is under the minimum, which is why it needs the slop');
+  assert.ok(height + 2 * padding >= fusionTokens.size.minTouch);
+  assert.equal(height + TAB_HIT_SLOP.top + TAB_HIT_SLOP.bottom, 44);
+  // The slop stays inside the trough (so it changes no layout), and never reaches the segment 2 dp away.
+  assert.deepEqual(TAB_HIT_SLOP, {top: padding, bottom: padding});
+  assert.deepEqual(Object.keys(TAB_HIT_SLOP).sort(), ['bottom', 'top'], 'no left or right');
+  assert.equal(height + TAB_HIT_SLOP.top + TAB_HIT_SLOP.bottom, TABS_HEIGHT);
+  assert.ok(gap < fusionTokens.size.minTouch - height, 'a sideways slop of the same size would overlap the next segment');
+  // The segment passes it to the pressable, which hands it to the touch target unchanged.
+  const tabs = code(sources['FusionTabs.tsx']), theme = code(sources['pageTheme.tsx']);
+  assert.match(tabs, /<PressScale testID=\{testID\} onPress=\{onPress\} hitSlop=\{TAB_HIT_SLOP\} accessibilityRole="tab"/);
+  assert.equal([...tabs.matchAll(/hitSlop/g)].length, 1);
+  assert.match(theme, /hitSlop\?: number \| Insets;/);
+  assert.match(theme, /<Pressable \{\.\.\.a11y\} onPress=\{onPress\} disabled=\{disabled\} hitSlop=\{hitSlop\}/);
+  // What is drawn is as it was: the trough's padding and the segment's height are still the tokens'.
+  assert.match(tabs, /tabs: \{flexDirection: 'row', gap: spec\.gap, padding: spec\.padding, borderRadius: 999\},/);
+  assert.match(tabs, /tab: \{height: spec\.height, borderRadius: 999, alignItems: 'center', justifyContent: 'center'\},/);
 });
 
 test('the layout follows the real rows: snapshot → rows → fold → header', () => {

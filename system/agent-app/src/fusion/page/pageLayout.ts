@@ -54,6 +54,12 @@ export function stripHeight(rows: number, more: boolean = false): number {
 export const TABS_HEIGHT = size.tabs.padding * 2 + size.tabs.height;
 
 /**
+ * How far a tab segment's touch area reaches past what is drawn: the trough's own padding above and below, so a 36 dp
+ * segment is touched over 44 dp (`size.minTouch`). No left or right: the next segment is only `size.tabs.gap` away.
+ */
+export const TAB_HIT_SLOP: {top: number; bottom: number} = {top: size.tabs.padding, bottom: size.tabs.padding};
+
+/**
  * The header's bottom edge (window dp) for a strip of [rows] rows, as the tokens lay it out. The page uses it for
  * its first frame, before `onLayout` has measured the real header (a larger font scale makes rows taller), so the chat
  * does not start at one height and jump to another.

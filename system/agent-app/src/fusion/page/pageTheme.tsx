@@ -6,7 +6,7 @@
  * (spec/fusion/tokens.json); nothing here knows about tasks, rules or saved items.
  */
 import React, {createContext, useContext, useEffect, useMemo, useRef, useState} from 'react';
-import {AccessibilityInfo, Animated, Easing, Platform, Pressable, StyleSheet, Text, View, type GestureResponderEvent, type StyleProp, type TextStyle, type ViewStyle} from 'react-native';
+import {AccessibilityInfo, Animated, Easing, Platform, Pressable, StyleSheet, Text, View, type GestureResponderEvent, type Insets, type StyleProp, type TextStyle, type ViewStyle} from 'react-native';
 import Svg, {Path} from 'react-native-svg';
 import {fusionColors, fusionTokens, type FusionColorName, type FusionTheme, type FusionTypeName} from '../tokens';
 import {PAGE_ICONS, type PageIconName} from './pageIcons';
@@ -128,7 +128,8 @@ export function PressScale({onPress, disabled, style, outerStyle, children, hitS
   /** The touch target around it, when it has to take part in its parent's layout (stretch, grow). */
   outerStyle?: StyleProp<ViewStyle>;
   children: React.ReactNode;
-  hitSlop?: number;
+  /** Touch area beyond the surface: one number for all four sides, or per side when a neighbour is close. */
+  hitSlop?: number | Insets;
   accessibilityRole?: 'button' | 'tab' | 'switch' | 'none';
   accessibilityLabel?: string;
   accessibilityHint?: string;

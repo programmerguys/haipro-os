@@ -4,13 +4,16 @@
  * apart, the selected one a `card` pill with the card shadow. Choosing a tab cross-fades the pill and the label
  * colour in 200 ms on the `ease` curve (contract §2.5); nothing slides. Labels carry no count, dot or badge: this
  * page only shows what the user comes to look at.
+ *
+ * A segment is drawn 36 dp tall and is touched over the trough's full 44 dp (`size.minTouch`): its touch area reaches
+ * through the 4 dp of trough above and below it (`TAB_HIT_SLOP`), and not sideways, where the next segment is 2 dp away.
  */
 import React, {useEffect, useRef, useState} from 'react';
 import {Animated, StyleSheet, View} from 'react-native';
 import type {FusionText} from '../../i18n/fusion';
 import {TABS, type FusionTab} from '../pageState';
 import {fusionTokens} from '../tokens';
-import {cardShadow} from './pageLayout';
+import {TAB_HIT_SLOP, cardShadow} from './pageLayout';
 import {FText, PressScale, pageEase, usePageTheme, useReducedMotion} from './pageTheme';
 
 const spec = fusionTokens.size.tabs;
@@ -26,7 +29,7 @@ function Tab({label, selected, onPress, testID}: {label: string; selected: boole
     Animated.timing(on, {toValue: selected ? 1 : 0, duration: reduced ? fusionTokens.timing.reducedFade : fusionTokens.timing.tabSwitch, easing: pageEase, useNativeDriver: true}).start();
   }, [selected, reduced, on]);
   return <View style={styles.cell}>
-    <PressScale testID={testID} onPress={onPress} accessibilityRole="tab" accessibilityLabel={label} accessibilityState={{selected}} style={styles.tab}>
+    <PressScale testID={testID} onPress={onPress} hitSlop={TAB_HIT_SLOP} accessibilityRole="tab" accessibilityLabel={label} accessibilityState={{selected}} style={styles.tab}>
       <Animated.View style={[StyleSheet.absoluteFill, styles.pill, {backgroundColor: color.card, boxShadow: cardShadow(name), opacity: on}]}/>
       <Animated.View style={[styles.label, {opacity: on.interpolate({inputRange: [0, 1], outputRange: [1, 0]})}]}>
         <FText type="tab" color={color.text2} chrome numberOfLines={1}>{label}</FText>
