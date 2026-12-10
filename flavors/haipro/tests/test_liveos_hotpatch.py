@@ -1,11 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
-"""PR B3: `haipro live hotpatch` (flavors/haipro/liveos/cli/hotpatch.py) against a fake adb and a fake broker socket,
-the kit build through build-evolve-kit.cjs, and the golden vectors regenerated with hot-bundle-publish.py."""
+"""PR B3: `haipro live hotpatch` (flavors/haipro/liveos/cli/hotpatch.py) against a fake adb that plays the phone's root
+`app_process` client (default transport) or a fake broker socket behind `adb forward` (``--via forward``), the kit
+build through build-evolve-kit.cjs, and the golden vectors regenerated with hot-bundle-publish.py."""
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import io
+import os
+import re
 import json
 import pathlib
 import shutil
@@ -61,20 +65,50 @@ class FakeBroker:
         self.server.close()
 
 
+BROKER_JAR = "/system_ext/framework/agentos-task-broker.jar:/system/framework/x.jar"
+CLIENT = re.compile(r"CLASSPATH=(\S+) (?:exec )?app_process /system/bin 'org\.agentos\.lab\.LivePolicyActions\$Client' (.+)$")
+
+
 class FakeAdb:
-    def __init__(self, port):
-        self.port = port
+    """adb with a direct-root shell: answers the broker-jar lookup, plays the app_process client (handing the decoded
+    request to ``broker.answer``), keeps pushed files, and serves ``adb forward`` for the old transport."""
+
+    def __init__(self, broker):
+        self.broker = broker
+        self.port = broker.port
         self.calls = []
+        self.pushed = {}
+        self.scripts = []
 
     def __call__(self, cmd, **kwargs):
         self.calls.append(cmd)
         if cmd[-3:-1] == ["forward", "tcp:0"]:
             return subprocess.CompletedProcess(cmd, 0, f"{self.port}\n", "")
+        if "push" in cmd:
+            self.pushed[cmd[-1]] = pathlib.Path(cmd[-2]).read_bytes()
+            return subprocess.CompletedProcess(cmd, 0, "1 file pushed\n", "")
+        if cmd[-2] == "shell" and cmd[-1].startswith(_adb.ROOT_SH_C):
+            script = cmd[-1][len(_adb.ROOT_SH_C):].strip("'").replace("'\"'\"'", "'")
+            self.scripts.append(script)
+            if "pgrep -f org.agentos.lab.TaskBroker" in script:
+                return subprocess.CompletedProcess(cmd, 0, BROKER_JAR + "\n", "")
+            m = CLIENT.search(script)
+            if m:
+                arg = m.group(2)
+                cat = re.fullmatch(r'"\$\(cat (\S+)\)"', arg)
+                payload = self.pushed[cat.group(1)].decode() if cat else arg
+                request = json.loads(base64.b64decode(payload))
+                request["op"] = "haipro"  # the client sets it, as the Java client does
+                self.broker.requests.append(request)
+                answer = self.broker.answer(request) if callable(self.broker.answer) else self.broker.answer
+                if answer is None:  # the client crashed before printing (no socket, wrong owner)
+                    return subprocess.CompletedProcess(cmd, 1, "", "java.io.IOException: POLICY_BUS_FAILED: native socket owned by uid 2000")
+                return subprocess.CompletedProcess(cmd, 0, "WARNING: linker noise\n" + json.dumps(answer) + "\n", "")
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
 
 def _main(argv, broker, env=None):
-    adb = FakeAdb(broker.port)
+    adb = FakeAdb(broker)
     out = io.StringIO()
     original = hotpatch.run
 
@@ -91,10 +125,59 @@ def _main(argv, broker, env=None):
 
 
 class BrokerCallTest(unittest.TestCase):
-    def test_status_goes_through_adb_forward_and_removes_it(self):
+    def test_status_goes_through_the_root_app_process_client(self):
         broker = FakeBroker({"ok": True, "result": {"enabled": True, "rollbackIndex": 7}})
         try:
             code, out, adb = _main(["status"], broker)
+        finally:
+            broker.close()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out["rollbackIndex"], 7)
+        self.assertEqual(broker.requests, [{"op": "haipro", "action": "hotpatch/status"}])
+        # no adb forward: that arrives as the shell uid, which NativeBridge refuses
+        self.assertFalse([c for c in adb.calls if "forward" in c], adb.calls)
+        client = [s for s in adb.scripts if "app_process" in s]
+        self.assertEqual(len(client), 1)
+        # the running broker's own jar (first CLASSPATH entry), through the uid-0-or-su prefix
+        self.assertIn("CLASSPATH=/system_ext/framework/agentos-task-broker.jar exec app_process", client[0])
+        self.assertTrue(all(c[-1].startswith(_adb.ROOT_SH_C) for c in adb.calls if c[-2:-1] == ["shell"]))
+
+    def test_explicit_jar_skips_the_lookup_and_client_failure_is_a_transport_error(self):
+        broker = FakeBroker(None)
+        try:
+            code, out, adb = _main(["status", "--broker-jar", "/data/local/tmp/b.jar"], broker)
+        finally:
+            broker.close()
+        self.assertEqual((code, out["code"]), (2, "BROKER_CLIENT_FAILED"))
+        self.assertIn("uid 2000", out["message"])
+        self.assertFalse([s for s in adb.scripts if "pgrep" in s])
+        self.assertIn("CLASSPATH=/data/local/tmp/b.jar", adb.scripts[0])
+
+    def test_large_request_travels_as_a_pushed_file_and_huge_one_is_refused(self):
+        broker = FakeBroker(lambda r: {"ok": True, "result": {"outcome": "committed", "bytes": len(r["modules"][0]["source"])}})
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                edit = pathlib.Path(tmp) / "big.module.js"
+                edit.write_text("// @module src/big.ts\n" + "x" * 30000)
+                code, out, adb = _main(["apply", str(edit)], broker)
+                self.assertEqual(code, 0, out)
+                self.assertGreater(out["bytes"], 30000)
+                staged = [c[-1] for c in adb.calls if "push" in c]
+                self.assertEqual(len(staged), 1)
+                self.assertRegex(staged[0], r"^/data/local/tmp/haipro-hotpatch-[0-9a-f]{32}\.b64$")
+                client = next(s for s in adb.scripts if "app_process" in s)
+                self.assertIn(f"trap 'rm -f {staged[0]}' EXIT", client)
+                edit.write_text("// @module src/huge.ts\n" + "x" * 100000)
+                code, out, adb = _main(["apply", str(edit)], broker)
+                self.assertEqual((code, out["code"]), (2, "BROKER_REQUEST_TOO_LARGE"))
+                self.assertFalse([s for s in adb.scripts if "app_process" in s])
+        finally:
+            broker.close()
+
+    def test_via_forward_keeps_the_old_transport_and_removes_it(self):
+        broker = FakeBroker({"ok": True, "result": {"enabled": True, "rollbackIndex": 7}})
+        try:
+            code, out, adb = _main(["--via", "forward", "status"], broker)
         finally:
             broker.close()
         self.assertEqual(code, 0)
@@ -165,8 +248,11 @@ class BrokerCallTest(unittest.TestCase):
         def no_forward(cmd, **kwargs):
             return subprocess.CompletedProcess(cmd, 1, "", "error: no devices/emulators found")
         with self.assertRaises(_adb.AdbError) as caught:
-            hotpatch.broker_call("x", "hotpatch/status", runner=no_forward)
+            hotpatch.broker_call("x", "hotpatch/status", runner=no_forward, via="forward")
         self.assertEqual(caught.exception.code, "ADB_FORWARD_FAILED")
+        with self.assertRaises(_adb.AdbError) as caught:
+            hotpatch.broker_call("x", "hotpatch/status", runner=no_forward, jar="/j.jar")
+        self.assertEqual(caught.exception.code, "BROKER_CLIENT_FAILED")
         broker = FakeBroker({"ok": True, "result": {}})
         try:
             code, out, _ = _main(["apply"], broker)

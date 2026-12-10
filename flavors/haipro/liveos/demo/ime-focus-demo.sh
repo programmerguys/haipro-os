@@ -117,7 +117,11 @@ chmod 0600 "\$T"
 ns=\$(date +%s%N)
 mv -f "\$T" "\$D/$ID.json"
 rm -f $STAGE.json
-echo "RENAMED_MS=\$((ns / 1000000))"
+# Android's mksh does 32-bit arithmetic: epoch ns (or ms) overflow it, so drop the last six digits as text.
+case "\$ns" in
+  *[!0-9]*|'') echo "RENAMED_MS=\$(date +%s)000" ;;
+  *) echo "RENAMED_MS=\${ns%??????}" ;;
+esac
 EOF
 }
 
@@ -148,7 +152,9 @@ kernel_classes() {
   if [ -z "$KERNEL_OUT" ]; then
     KERNEL_OUT="$OUT/.kernel"
     mkdir -p "$KERNEL_OUT"
-    nice -n 10 "$JAVAC" --release 17 -d "$KERNEL_OUT" $(find "$REPO/system/live-kernel/java/com/haipro/live/policy" -name '*.java') >/dev/null
+    local sources=()
+    while IFS= read -r src; do sources+=("$src"); done < <(find "$REPO/system/live-kernel/java/com/haipro/live/policy" -name '*.java')
+    nice -n 10 "$JAVAC" --release 17 -d "$KERNEL_OUT" "${sources[@]}" >/dev/null
   fi
   echo "$KERNEL_OUT"
 }
@@ -159,7 +165,8 @@ tap_once() {
   "${ADB[@]}" shell input tap "$x" "$y"
   sleep 0.3; a="$(ime_shown)"
   sleep 1.7; b="$(ime_shown)"
-  [ "$b" = true ] && { "${ADB[@]}" shell input keyevent 4; sleep 0.8; }
+  # Re-read before BACK: a BACK after the keyboard closed on its own leaves the -1 page for page 0.
+  [ "$b" = true ] && [ "$(ime_shown)" = true ] && { "${ADB[@]}" shell input keyevent 4; sleep 0.8; }
   echo "$a $b"
 }
 
@@ -188,7 +195,8 @@ EOF
 cmd_status() { receipt | tee "$OUT/receipt-$(date +%H%M%S).json"; }
 
 cmd_trace() {
-  local f="$OUT/trace-$(date +%H%M%S).ring"
+  local f
+  f="$OUT/trace-$(date +%H%M%S).ring"
   root_sh <<EOF > /dev/null
 cp $DIR/.trace/$ID.ring $STAGE.ring && chmod 0644 $STAGE.ring
 EOF
@@ -231,16 +239,18 @@ cmd_baseline() {
 
 STAMP="$(date +%s)"
 SEQ=$((STAMP * 100))
-next_seq() { SEQ=$((SEQ + 1)); echo "$SEQ"; }
+# Bumps SEQ in the calling shell; never call it as $(next_seq): a subshell's increment is lost and every push repeats
+# the same seq (the bus then ignores it as not newer).
+next_seq() { SEQ=$((SEQ + 1)); }
 
 push() { # name src mode
-  local f="$OUT/$1.json" seq; seq="$(next_seq)"
+  local f="$OUT/$1.json" seq; next_seq; seq="$SEQ"
   make_table "$2" "$seq" "$3" "ime-focus-demo $STAMP $1 $seq" > "$f"
   local digest; digest="$(digest_of "$f")"
   local renamed; renamed="$(put_table "$f")"
   local offer; offer="$(await_offer "$digest")" || die "$1: no receipt for $digest"
-  set -- "$1" $offer
-  local result="$2" applied="$3" micros="$4" code="$5"
+  local result applied micros code _at
+  read -r result applied micros code _at <<< "$offer"
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$seq" "$result" "$code" "$renamed" "$applied" "$micros" >> "$OUT/deliveries.tsv"
   say "$1: seq $seq $result $code  rename→applied $((applied - renamed)) ms, applyMicros $micros"
 }
@@ -261,7 +271,7 @@ cmd_act2() {
   [ "$ok" = "$TAPS" ] || say "act2: expected $TAPS/$TAPS"
   local i
   for i in $(seq 1 "$SAMPLES"); do push "act2-sample-$i" "$NEW_TABLE" auto; sleep 0.2; done
-  [ "$(pid)" = "$p0" ] && say "act2: same pid $p0, no restart" || say "act2: pid changed ($p0 → $(pid))"
+  if [ "$(pid)" = "$p0" ]; then say "act2: same pid $p0, no restart"; else say "act2: pid changed ($p0 → $(pid))"; fi
   python3 -I - "$OUT/deliveries.tsv" <<'EOF' | tee -a "$LOG"
 import statistics, sys
 lat, mic = [], []
@@ -290,9 +300,12 @@ cmd_act3() {
     say "act3 tap $i: keyboard at +0.3 s/+2 s = $r; lastOffer $(receipt_get lastOffer.result) $(receipt_get lastOffer.code)"
     sleep 1
   done
-  [ "$(receipt_get lastOffer.result)" = reverted ] && [ "$(receipt_get lastOffer.code)" = IME_FLAP ] \
-    && say "act3: reverted IME_FLAP" || say "act3: expected reverted IME_FLAP"
-  [ "$r" = "true true" ] && say "act3: third tap keeps the keyboard" || say "act3: third tap did not keep the keyboard"
+  if [ "$(receipt_get lastOffer.result)" = reverted ] && [ "$(receipt_get lastOffer.code)" = IME_FLAP ]; then
+    say "act3: reverted IME_FLAP"
+  else
+    say "act3: expected reverted IME_FLAP"
+  fi
+  if [ "$r" = "true true" ]; then say "act3: third tap keeps the keyboard"; else say "act3: third tap did not keep the keyboard"; fi
   cmd_trace >/dev/null
 }
 

@@ -214,6 +214,15 @@ elif name == "date":
 SHIM_NAMES = ("pidof", "kill", "am", "pm", "stop", "start", "cmd", "dumpsys", "timeout", "setsid", "sha256sum",
               "stat", "chown", "chcon", "date", "sync")
 
+# ln and cp sit on every cut's path, so they are plain sh (a Python start per call would skew the timing tests).
+SH_SHIMS = {
+    # SIM_NO_LINK: a filesystem without hard links
+    "ln": '#!/bin/sh\n[ -n "${SIM_NO_LINK:-}" ] && { echo "ln: Operation not permitted" >&2; exit 1; }\nexec /bin/ln "$@"\n',
+    # every call is logged; SIM_SLOW_CP: a large APK copied across partitions onto the system overlay, plus its sync
+    "cp": '#!/bin/sh\nfor _a; do _last=$_a; done\nprintf \'%s\\n\' "$*" >> "$SIM_WORLD.cp"\n'
+          'case "$_last" in */system_ext/*) [ -n "${SIM_SLOW_CP:-}" ] && sleep "$SIM_SLOW_CP" ;; esac\nexec /bin/cp "$@"\n',
+}
+
 PKG = {"com.android.systemui": "com.android.systemui", "com.android.launcher3": "com.android.launcher3"}
 
 
@@ -229,7 +238,7 @@ def sha_bytes(data: bytes) -> str:
 class DeviceSim:
     """A throwaway phone: a filesystem root, shims on PATH, a world file, and helpers to run the guard."""
 
-    def __init__(self, shell: str = "sh", timing: dict | None = None):
+    def __init__(self, shell: str = "sh", timing: dict | None = None, extra_env: dict | None = None):
         self._dir = tempfile.TemporaryDirectory(prefix="hsg-")
         self.base = pathlib.Path(os.path.realpath(self._dir.name))
         self.shell = shell
@@ -242,6 +251,9 @@ class DeviceSim:
         shim.chmod(0o755)
         for n in SHIM_NAMES:
             (self.bin / n).symlink_to(shim)
+        for n, text in SH_SHIMS.items():
+            (self.bin / n).write_text(text)
+            (self.bin / n).chmod(0o755)
         self.targets = {
             "com.android.systemui": self.base / "system_ext/priv-app/SystemUI/SystemUI.apk",
             "com.android.launcher3": self.base / "system_ext/priv-app/Launcher3QuickStep/Launcher3QuickStep.apk",
@@ -257,6 +269,7 @@ class DeviceSim:
                       "com.android.launcher3": {"pid": 2000, "start": 0, "behaviour": "good"}},
             "nextPid": 3000, "restartDelay": 0.15, "dieLate": 0.8, "calls": [],
         })
+        self.extra_env = dict(extra_env or {})
         self.timing = {"HAIPRO_SHELL_TICK": "0.05", "HAIPRO_SHELL_START_MS": "1500", "HAIPRO_SHELL_PROBE_MS": "1000",
                        "HAIPRO_SHELL_COMMIT_MS": "1200", "HAIPRO_SHELL_SOFT_WAIT_MS": "1500", **(timing or {})}
 
@@ -275,10 +288,14 @@ class DeviceSim:
     def calls(self, name: str) -> list:
         return [c for c in self.world()["calls"] if c[0] == name]
 
+    def cp_calls(self) -> list:
+        log = pathlib.Path(str(self.world_path) + ".cp")
+        return log.read_text().splitlines() if log.exists() else []
+
     # env / run -------------------------------------------------------------
     def env(self) -> dict:
         env = {"PATH": f"{self.bin}:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(self.base), "LC_ALL": "C",
-               "SIM_WORLD": str(self.world_path), "HAIPRO_SHELL_ROOT": str(self.root), **self.timing}
+               "SIM_WORLD": str(self.world_path), "HAIPRO_SHELL_ROOT": str(self.root), **self.timing, **self.extra_env}
         return env
 
     def argv(self, *args: str) -> list:
@@ -306,6 +323,13 @@ class DeviceSim:
 
     def target_sha(self, unit: str) -> str:
         return sha_bytes(self.target(unit).read_bytes())
+
+    def rung(self, unit: str, name: str) -> pathlib.Path:
+        """A rollback rung beside the target: .haipro-prev / .haipro-golden."""
+        return self.target(unit).parent / f".haipro-{name}"
+
+    def log(self, unit: str) -> str:
+        return (self.udir(unit) / "guard.log").read_text()
 
     def candidate(self, tag: str, behaviour: str = "good") -> tuple:
         data = fake_apk(tag)
@@ -386,6 +410,8 @@ class GoldenAndStageTest(GuardCase):
         self.assertEqual(rc, 0)
         self.assertFalse(out["created"])
         self.assertEqual(out["golden"]["sha256"], self.golden_sha)
+        # the in-place write also changed the golden link (same inode); golden puts a whole copy back beside the target
+        self.assertEqual(sha_bytes(self.sim.rung("systemui", "golden").read_bytes()), self.golden_sha)
 
     def test_corrupt_golden_is_an_error_not_a_recapture(self):
         (self.sim.udir("systemui") / "golden" / "SystemUI.apk").write_bytes(b"x")
@@ -440,7 +466,9 @@ class CutTest(GuardCase):
         self.assertEqual(self.sim.target_sha("systemui"), sha)
         self.assertFalse((u / "pending.json").exists())
         self.assertEqual((u / "active").read_text().strip(), sha)
-        self.assertEqual(sha_bytes((u / "prev" / "SystemUI.apk").read_bytes()), self.golden_sha)
+        # prev is a hard link beside the target (no copy under $ROOT)
+        self.assertEqual(sha_bytes(self.sim.rung("systemui", "prev").read_bytes()), self.golden_sha)
+        self.assertFalse((u / "prev" / "SystemUI.apk").exists())
         self.assertEqual(out["pidBefore"], "1000")
         self.assertNotIn(out["pidAfter"], ("", "1000"))
         for key in ("swapMs", "restartMs", "probeMs", "totalMs"):
@@ -537,7 +565,8 @@ class CutTest(GuardCase):
         # cut re-saves prev at step 2; lose it while the trial runs (disk trouble, a hand-cleaned directory)
         proc = self.sim.spawn("cut", "systemui", "--id", "m1")
         self.sim.wait_phase("systemui", ("swapped", "restarted"))
-        os.remove(self.sim.udir("systemui") / "prev" / "SystemUI.apk")
+        os.remove(self.sim.rung("systemui", "prev"))
+        self.assertFalse((self.sim.udir("systemui") / "prev" / "SystemUI.apk").exists())
         self.assertEqual(proc.wait(30), 11)
         out = self.sim.wait_result("systemui", "m1")
         self.assert_cut(out, "rolled_back_golden", "no-start")
@@ -651,9 +680,106 @@ class RollbackTest(GuardCase):
         self.assertEqual(out["outcome"], "noop")  # nothing was ever cut: golden is active
         self.sim.stage("systemui", "a")
         self.assertEqual(self.sim.run("cut", "systemui")[0], 0)
-        os.remove(self.sim.udir("systemui") / "prev" / "SystemUI.apk")
+        os.remove(self.sim.rung("systemui", "prev"))
         rc, out, _ = self.sim.run("rollback", "systemui", "prev")
         self.assertEqual((rc, out["outcome"]), (11, "rolled_back_golden"))
+
+
+class FastRollbackTest(GuardCase):
+    """Rollback rungs are hard links beside the target, so a rollback is ln + rename, never a copy across partitions
+    (the Pixel 9 round: 43 MB copy + sync made a SystemUI recovery take 16.8-19.7 s)."""
+
+    def test_rungs_are_links_beside_the_target_and_rollback_copies_nothing(self):
+        tgt, golden, prev = self.sim.target("systemui"), self.sim.rung("systemui", "golden"), self.sim.rung("systemui", "prev")
+        self.assertEqual(golden.stat().st_ino, tgt.stat().st_ino, "golden is linked at capture, not copied")
+        self.assertFalse(golden.name.endswith(".apk"), "PackageManager would parse a *.apk beside the target as a split")
+        a = self.sim.stage("systemui", "a")
+        self.assertEqual(self.sim.run("cut", "systemui")[0], 0)
+        self.assertEqual(prev.stat().st_ino, golden.stat().st_ino)
+        st = self.sim.status("systemui")["unit"]
+        self.assertEqual(st["linked"], {"prev": True, "golden": True})
+        self.sim.stage("systemui", "bad", "flap")
+        cps_before = len(self.sim.cp_calls())
+        rc, out, _ = self.sim.run("cut", "systemui")
+        self.assertEqual(rc, 10)
+        self.assert_cut(out, "rolled_back_prev", "flap")
+        self.assertEqual(self.sim.target_sha("systemui"), a)
+        self.assertEqual(tgt.stat().st_ino, prev.stat().st_ino, "prev went back as a link")
+        cps = self.sim.cp_calls()[cps_before:]
+        self.assertEqual(len(cps), 1, cps)  # the candidate only (stage/ -> beside the target); the rollback copied nothing
+        self.assertIn("install link .haipro-prev", self.sim.log("systemui"))
+        rc, out, _ = self.sim.run("rollback", "systemui", "golden")
+        self.assertEqual((rc, out["outcome"]), (11, "rolled_back_golden"))
+        self.assertEqual(tgt.stat().st_ino, golden.stat().st_ino)
+        self.assertEqual(self.sim.target_sha("systemui"), self.golden_sha)
+        self.assertFalse(list(tgt.parent.glob(".*.next")) + list(tgt.parent.glob(".haipro-*.tmp")))
+
+    def _slow_copy_recovery(self, extra_env):
+        sim = DeviceSim(extra_env={"SIM_SLOW_CP": "2.5", **extra_env})
+        self.addCleanup(sim.close)
+        self.assertEqual(sim.run("golden", "systemui")[0], 0)
+        sim.stage("systemui", "bad", "flap")
+        rc, out, _ = sim.run("cut", "systemui")
+        self.assertEqual(rc, 10, sim.log("systemui"))
+        self.assert_cut(out, "rolled_back_prev", "flap")
+        return out, sim
+
+    def test_recovery_time_does_not_depend_on_the_copy(self):
+        # every copy onto the system partition costs 2.5 s here; the link path recovers without paying it
+        linked, sim = self._slow_copy_recovery({})
+        self.assertIn("install link .haipro-prev", sim.log("systemui"))
+        copied, sim = self._slow_copy_recovery({"SIM_NO_LINK": "1"})
+        self.assertIn("install copy SystemUI.apk", sim.log("systemui"))
+        self.assertGreaterEqual(copied["recoverMs"], 2500, copied)
+        self.assertGreaterEqual(copied["recoverMs"] - linked["recoverMs"], 2000, (linked, copied))
+
+    def test_without_hard_links_it_falls_back_to_copies(self):
+        sim = DeviceSim(extra_env={"SIM_NO_LINK": "1"})
+        self.addCleanup(sim.close)
+        self.assertEqual(sim.run("golden", "systemui")[0], 0)
+        golden = sim.rung("systemui", "golden")
+        self.assertEqual(sha_bytes(golden.read_bytes()), self.golden_sha)  # one copy beside the target instead
+        self.assertNotEqual(golden.stat().st_ino, sim.target("systemui").stat().st_ino)
+        a = sim.stage("systemui", "a")
+        self.assertEqual(sim.run("cut", "systemui")[0], 0)
+        self.assertFalse(sim.rung("systemui", "prev").exists())
+        self.assertEqual(sha_bytes((sim.udir("systemui") / "prev" / "SystemUI.apk").read_bytes()), self.golden_sha)
+        self.assertEqual(sim.status("systemui")["unit"]["linked"], {"prev": False, "golden": True})
+        b = sim.stage("systemui", "b")
+        self.assertEqual(sim.run("cut", "systemui")[0], 0)
+        sim.stage("systemui", "bad", "no-start")
+        rc, out, _ = sim.run("cut", "systemui")
+        self.assertEqual((rc, out["outcome"]), (10, "rolled_back_prev"))
+        self.assertEqual(sim.target_sha("systemui"), b)
+        self.assertNotEqual(sim.target_sha("systemui"), a)
+        rc, out, _ = sim.run("rollback", "systemui", "golden")
+        self.assertEqual((rc, out["outcome"]), (11, "rolled_back_golden"))
+        self.assertEqual(sim.target_sha("systemui"), self.golden_sha)
+        self.assertIn("install copy .haipro-golden", sim.log("systemui"))
+
+    def test_a_damaged_link_falls_back_to_the_copy_under_root(self):
+        self.sim.stage("systemui", "a")
+        self.assertEqual(self.sim.run("cut", "systemui")[0], 0)
+        golden = self.sim.rung("systemui", "golden")
+        golden.unlink()
+        golden.write_bytes(b"not the golden APK")
+        rc, out, _ = self.sim.run("rollback", "systemui", "golden")
+        self.assertEqual((rc, out["outcome"]), (11, "rolled_back_golden"))
+        self.assertEqual(self.sim.target_sha("systemui"), self.golden_sha)
+        self.assertIn("install copy SystemUI.apk", self.sim.log("systemui"))
+
+    def test_boot_recovery_uses_the_links(self):
+        a = self.sim.stage("systemui", "a")
+        self.assertEqual(self.sim.run("cut", "systemui")[0], 0)
+        sha = self.sim.stage("systemui", "x")
+        proc = self.sim.spawn("cut", "systemui", "--id", "k9")
+        self.sim.wait_phase("systemui", ("restarted",))
+        proc.send_signal(signal.SIGKILL)
+        proc.wait(5)
+        self.assertEqual(self.sim.target_sha("systemui"), sha)
+        self.assertEqual(self.sim.run("boot")[0], 0)
+        self.assertEqual(self.sim.target_sha("systemui"), a)
+        self.assertEqual(self.sim.target("systemui").stat().st_ino, self.sim.rung("systemui", "prev").stat().st_ino)
 
 
 class CrashAndBootTest(GuardCase):

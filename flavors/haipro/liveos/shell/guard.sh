@@ -20,7 +20,9 @@
 #   * POSIX sh + toybox only (no awk, no bash-isms). Arithmetic stays small: Android's mksh is 32-bit, so time is
 #     milliseconds since this script started, never since the epoch.
 #   * pending.json is written and synced before anything is touched; the target path always holds a whole APK (copy
-#     next to it, then rename in the same directory); every step is safe to repeat after kill -9.
+#     or hard-link next to it, then rename in the same directory); every step is safe to repeat after kill -9.
+#   * The rollback rungs live beside the target as hard links (.haipro-prev, .haipro-golden), so a rollback is
+#     ln + rename on one filesystem, never a 43 MB copy across partitions. Without hard links it falls back to copies.
 #   * Decisions after a crash use the target's actual sha256, not the recorded phase.
 #   * One mutating guard at a time (mkdir lock with dead-owner takeover). A second cut is refused with LOCKED.
 #   * Every external command that can block (probe, pm, am, cmd) runs under a deadline.
@@ -255,6 +257,60 @@ golden_target() { json_get "$UDIR/golden.json" path; }
 golden_apk() { echo "$UDIR/golden/$(apk_name)"; }
 prev_apk() { echo "$UDIR/prev/$(apk_name)"; }
 
+# Rungs beside the target (same directory = same filesystem). Hard links of an APK that was in service, so making one
+# and putting one back are both ln + rename. The names must not end in .apk: PackageManager parses every *.apk in a
+# package directory as a split of that package.
+cache_dir() { _cd=$(golden_target); echo "${_cd%/*}"; }
+prev_cache() { echo "$(cache_dir)/.haipro-prev"; }
+golden_cache() { echo "$(cache_dir)/.haipro-golden"; }
+
+# The caller syncs: a cut's install_file syncs the target's filesystem before its rename, golden capture right after.
+cache_link() { # src dst: dst becomes a hard link of src (tmp + rename, so dst is whole or absent after kill -9)
+  rm -f "$2.tmp"
+  ln "$1" "$2.tmp" 2>/dev/null || { rm -f "$2.tmp"; return 1; }
+  mv -f "$2.tmp" "$2" || { rm -f "$2.tmp"; return 1; }
+}
+
+# Where the bytes of a rung are: the link beside the target first, then the copy under $ROOT; empty when neither
+# holds the expected sha (an in-place write to the target also changes a link that shares its inode).
+prev_src() { # sha
+  for _ps in "$(prev_cache)" "$(prev_apk)"; do
+    [ "$(sha_of "$_ps")" = "$1" ] && { echo "$_ps"; return 0; }
+  done
+  echo ""
+}
+
+golden_src() {
+  _gs_want=$(golden_sha)
+  for _gs in "$(golden_cache)" "$(golden_apk)"; do
+    [ "$(sha_of "$_gs")" = "$_gs_want" ] && { echo "$_gs"; return 0; }
+  done
+  echo ""
+}
+
+# Puts golden beside the target: a link while the target still holds golden, otherwise one copy from golden/
+# (off the recovery path: capture time or before a cut is armed). Never fails the caller.
+golden_cache_ensure() {
+  _ge_c=$(golden_cache)
+  _ge_sha=$(golden_sha)
+  [ "$(sha_of "$_ge_c")" = "$_ge_sha" ] && return 0
+  _ge_t=$(golden_target)
+  if [ "$(sha_of "$_ge_t")" = "$_ge_sha" ] && cache_link "$_ge_t" "$_ge_c"; then
+    sync_fs "$_ge_c"
+    log "golden linked beside the target"
+    return 0
+  fi
+  rm -f "$_ge_c.tmp"
+  if cp "$(golden_apk)" "$_ge_c.tmp" 2>/dev/null && sync_fs "$_ge_c.tmp" && mv -f "$_ge_c.tmp" "$_ge_c" &&
+    [ "$(sha_of "$_ge_c")" = "$_ge_sha" ]; then
+    log "golden copied beside the target"
+    return 0
+  fi
+  rm -f "$_ge_c.tmp" "$_ge_c"
+  log "no golden beside the target; rollbacks copy from $UDIR/golden"
+  return 0
+}
+
 quarantined() { [ -n "$1" ] && [ -f "$UDIR/quarantine" ] && grep -qx "$1" "$UDIR/quarantine"; }
 
 quarantine_add() { # sha: never the golden copy or the APK we would fall back to
@@ -287,8 +343,13 @@ json_str_lines() { # file -> comma-joined quoted lines
 unit_state_json() {
   _active=$(cat "$UDIR/active" 2>/dev/null)
   _last=$(cat "$UDIR/last.json" 2>/dev/null)
-  printf '{"unit":"%s","package":"%s","active":"%s","goldenSha":"%s","prevSha":"%s","target":"%s","quarantine":[%s],"history":[%s],"lastResult":%s}' \
-    "$U" "$U_PKG" "${_active:-golden}" "$(golden_sha)" "$(cat "$UDIR/prev.sha" 2>/dev/null)" "$(golden_target)" \
+  _us_pc=false; _us_gc=false
+  if [ -f "$UDIR/golden.json" ]; then
+    [ -f "$(prev_cache)" ] && _us_pc=true
+    [ -f "$(golden_cache)" ] && _us_gc=true
+  fi
+  printf '{"unit":"%s","package":"%s","active":"%s","goldenSha":"%s","prevSha":"%s","target":"%s","linked":{"prev":%s,"golden":%s},"quarantine":[%s],"history":[%s],"lastResult":%s}' \
+    "$U" "$U_PKG" "${_active:-golden}" "$(golden_sha)" "$(cat "$UDIR/prev.sha" 2>/dev/null)" "$(golden_target)" "$_us_pc" "$_us_gc" \
     "$(json_str_lines "$UDIR/quarantine")" "$(json_list_lines "$UDIR/history" "$HISTORY_MAX")" "${_last:-null}"
 }
 
@@ -313,8 +374,9 @@ record_result() { # json: last.json, history (capped), results/<id>.json, state.
 
 # ---------------------------------------------------------------- file swap
 
-# Puts $1 (expected sha $2) at the target [$3 = trusted: skip the pre-checks]: copy beside it as .<name>.next with the target's owner/mode/label, sync,
-# rename in the same directory, verify.
+# Puts $1 (expected sha $2) at the target [$3 = trusted: skip the pre-checks]: hard-link (a rung beside the target) or
+# copy it beside the target as .<name>.next with the target's owner/mode/label, sync, rename in the same directory,
+# verify.
 install_file() {
   _if_src=$1
   _if_want=$2
@@ -335,14 +397,21 @@ install_file() {
     _if_label=$(stat -c %C "$_if_tgt" 2>/dev/null || echo "$_if_label")
   fi
   rm -f "$_if_next"
-  cp "$_if_src" "$_if_next" || { rm -f "$_if_next"; return 1; }
+  if [ "${_if_src%/*}" = "$_if_dir" ] && ln "$_if_src" "$_if_next" 2>/dev/null; then
+    _if_how="link" # the rung keeps its own name, so it survives the next swap
+  else
+    rm -f "$_if_next"
+    cp "$_if_src" "$_if_next" || { rm -f "$_if_next"; return 1; }
+    _if_how="copy"
+  fi
   [ -n "$_if_owner" ] && chown "$_if_owner" "$_if_next" 2>/dev/null
   [ -n "$_if_mode" ] && chmod "$_if_mode" "$_if_next" 2>/dev/null
   [ -n "$_if_label" ] && chcon "$_if_label" "$_if_next" 2>/dev/null
-  sync_fs "$ROOT"
+  sync_fs "$_if_dir"
   mv -f "$_if_next" "$_if_tgt" || { rm -f "$_if_next"; return 1; }
-  sync_fs "$ROOT"
-  [ "$(sha_of "$_if_tgt")" = "$_if_want" ]
+  sync_fs "$_if_dir"
+  [ "$(sha_of "$_if_tgt")" = "$_if_want" ] || return 1
+  log "install $_if_how ${_if_src##*/}"
 }
 
 oat_stash() { # current oat/ belongs to the APK about to be replaced
@@ -478,10 +547,11 @@ observe() { # start_deadline_ms
 
 # ---------------------------------------------------------------- rollback ladder
 
-# Installs one rung, restarts, watches it to the end of a commit window.
-try_rung() { # src sha mode
-  install_file "$1" "$2" || { log "install $1 failed"; return 1; }
-  if [ "$1" = "$(prev_apk)" ]; then oat_restore; else oat_drop; fi
+# Installs one rung (src already resolved to the expected sha, or empty), restarts, watches it to the end of a commit
+# window.
+try_rung() { # src sha mode prev|golden
+  install_file "$1" "$2" trusted || { log "install ${4} rung failed"; return 1; }
+  if [ "$4" = prev ]; then oat_restore; else oat_drop; fi
   PID_BEFORE=$(pid_of_unit)
   restart_unit "$3"
   OBS_COMMIT_MS=$U_PROBE_MS # a rung only has to come up and pass the probe
@@ -490,7 +560,7 @@ try_rung() { # src sha mode
 
 # golden -> stop && start on golden. Sets OUTCOME, EXIT, T_RECOVERED.
 golden_or_soft() { # restart_mode
-  if try_rung "$(golden_apk)" "$(golden_sha)" "$1"; then
+  if try_rung "$(golden_src)" "$(golden_sha)" "$1" golden; then
     echo golden > "$UDIR/active"
     OUTCOME=rolled_back_golden; EXIT=11; T_RECOVERED=$T_PROBE
     return
@@ -500,7 +570,7 @@ golden_or_soft() { # restart_mode
 }
 
 soft_on_golden() {
-  install_file "$(golden_apk)" "$(golden_sha)"
+  install_file "$(golden_src)" "$(golden_sha)" trusted
   oat_drop
   echo golden > "$UDIR/active"
   PID_BEFORE=$(pid_of_unit)
@@ -514,8 +584,10 @@ soft_on_golden() {
 failover() { # candidate_sha restart_mode
   quarantine_add "$1"
   _fo_prev=$(cat "$UDIR/prev.sha" 2>/dev/null)
-  if [ -n "$_fo_prev" ] && [ "$_fo_prev" != "$1" ] && [ "$(sha_of "$(prev_apk)")" = "$_fo_prev" ]; then
-    if try_rung "$(prev_apk)" "$_fo_prev" "$2"; then
+  _fo_src=""
+  [ -n "$_fo_prev" ] && [ "$_fo_prev" != "$1" ] && _fo_src=$(prev_src "$_fo_prev")
+  if [ -n "$_fo_src" ]; then
+    if try_rung "$_fo_src" "$_fo_prev" "$2" prev; then
       echo "$_fo_prev" > "$UDIR/active"
       OUTCOME=rolled_back_prev; EXIT=10; T_RECOVERED=$T_PROBE
       return
@@ -576,12 +648,14 @@ recover_unit() { # live: 1 = processes may be restarted (not at boot)
   else
     # Boot: zygote is not up yet, a file swap is enough.
     _rc_prev_sha=$(cat "$UDIR/prev.sha" 2>/dev/null)
-    if [ -n "$_rc_prev_sha" ] && [ "$_rc_prev_sha" != "$CAND_SHA" ] && install_file "$(prev_apk)" "$_rc_prev_sha"; then
+    _rc_src=""
+    [ -n "$_rc_prev_sha" ] && [ "$_rc_prev_sha" != "$CAND_SHA" ] && _rc_src=$(prev_src "$_rc_prev_sha")
+    if [ -n "$_rc_src" ] && install_file "$_rc_src" "$_rc_prev_sha" trusted; then
       oat_restore
       echo "$_rc_prev_sha" > "$UDIR/active"
       _rc_out=rolled_back_prev; EXIT=10
     else
-      install_file "$(golden_apk)" "$(golden_sha)"
+      install_file "$(golden_src)" "$(golden_sha)" trusted
       oat_drop
       echo golden > "$UDIR/active"
       _rc_out=rolled_back_golden; EXIT=11
@@ -608,6 +682,7 @@ cmd_golden() {
   mkdir -p "$UDIR/golden" "$UDIR/prev" "$UDIR/stage" || fail GUARD_NO_ROOT "$UDIR"
   recover_unit 1
   if [ -f "$UDIR/golden.json" ] && [ "$(sha_of "$(golden_apk)")" = "$(golden_sha)" ]; then
+    golden_cache_ensure
     printf '{"ok":true,"created":false,"golden":%s}\n' "$(cat "$UDIR/golden.json")"
     lock_release
     return 0
@@ -627,6 +702,7 @@ cmd_golden() {
     "$(stat -c %C "$_g_pp" 2>/dev/null)" "$(wall_ms)")
   write_atomic "$UDIR/golden.json" "$_g_json"
   [ -f "$UDIR/active" ] || echo golden > "$UDIR/active"
+  golden_cache_ensure
   write_atomic "$UDIR/state.json" "$(unit_state_json)"
   log "golden captured $_g_pp $_g_sha"
   printf '{"ok":true,"created":true,"golden":%s}\n' "$_g_json"
@@ -711,6 +787,7 @@ cmd_cut() { # [--detach] [--class C] [--id ID] [--pusher WHO]
   [ -z "$_cut_pp" ] || [ "$_cut_pp" = "$CUT_TGT" ] || reject TARGET_MOVED "$_cut_pp != $CUT_TGT"
   CUT_CUR_SHA=$(sha_of "$CUT_TGT")
   [ "$CUT_CUR_SHA" = "$CAND_SHA" ] && reject ALREADY_ACTIVE "$CAND_SHA"
+  [ -f "$(golden_cache)" ] || golden_cache_ensure # a guard upgraded over an old capture: once, before arming
 
   CUT_MODE=$U_RESTART
   [ "$CUT_CLASS" = manifest ] && CUT_MODE=soft
@@ -726,13 +803,20 @@ cmd_cut() { # [--detach] [--class C] [--id ID] [--pusher WHO]
   # 1. arm the guard before touching anything
   write_atomic "$UDIR/pending.json" "$(_pending armed)" || fail WRITE_FAILED pending.json
   log "cut $CUT_ID armed $CAND_SHA class=$CUT_CLASS"
-  # 2. keep the APK in service as prev; move its oat/ aside
+  # 2. keep the APK in service as prev (a hard link beside the target; a copy under $ROOT without links); oat/ aside
   _cut_prev="$UDIR/prev/$(apk_name)"
   mkdir -p "$UDIR/prev"
-  if [ "$(sha_of "$_cut_prev")" != "$CUT_CUR_SHA" ]; then
-    if ! { cp "$CUT_TGT" "$_cut_prev.tmp" && sync_fs "$ROOT" && mv -f "$_cut_prev.tmp" "$_cut_prev"; }; then fail COPY_FAILED prev; fi
+  _cut_linked=0
+  if cache_link "$CUT_TGT" "$(prev_cache)"; then
+    _cut_linked=1
+  else
+    rm -f "$(prev_cache)"
+    if [ "$(sha_of "$_cut_prev")" != "$CUT_CUR_SHA" ]; then
+      if ! { cp "$CUT_TGT" "$_cut_prev.tmp" && sync_fs "$ROOT" && mv -f "$_cut_prev.tmp" "$_cut_prev"; }; then fail COPY_FAILED prev; fi
+    fi
   fi
   write_atomic "$UDIR/prev.sha" "$CUT_CUR_SHA"
+  [ $_cut_linked = 1 ] && rm -f "$_cut_prev" # an older APK; the link beside the target is prev now (state.json linked.prev)
   oat_stash
   write_atomic "$UDIR/pending.json" "$(_pending prev-saved)"
   # 3 + 4. candidate beside the target, then one rename
@@ -793,12 +877,14 @@ cmd_rollback() { # [prev|golden]
   PID_ORIG=$(pid_of_unit)
   T_ARM=$(now_ms); T_SWAPPED=$T_ARM; T_KILL0=""; T_NEWPID0=""; T_PROBE0=""
   _rb_prev=$(cat "$UDIR/prev.sha" 2>/dev/null)
+  _rb_src=""
   if [ "$_rb_to" = prev ]; then
-    [ -n "$_rb_prev" ] && [ "$(sha_of "$(prev_apk)")" = "$_rb_prev" ] || _rb_to=golden
+    [ -n "$_rb_prev" ] && _rb_src=$(prev_src "$_rb_prev")
+    [ -n "$_rb_src" ] || _rb_to=golden
   fi
   if [ "$_rb_to" = prev ]; then
     [ "$CAND_SHA" = "$_rb_prev" ] && { printf '{"ok":true,"unit":"%s","outcome":"noop","active":"%s"}\n' "$U" "$_rb_prev"; lock_release; return 0; }
-    if try_rung "$(prev_apk)" "$_rb_prev" "$U_RESTART"; then
+    if try_rung "$_rb_src" "$_rb_prev" "$U_RESTART" prev; then
       echo "$_rb_prev" > "$UDIR/active"
       OUTCOME=rolled_back_prev; EXIT=10
     else
@@ -896,7 +982,7 @@ cmd_boot() {
       [ "$(sha_of "$(golden_target)")" = "$(golden_sha)" ] && continue
       CUT_ID="b$(date +%s)-$_boot_u"; CUT_CLASS=""; CAND_SHA=$(sha_of "$(golden_target)")
       T_ARM=""; T_SWAPPED=""; T_KILL0=""; T_NEWPID0=""; T_PROBE0=""; T_RECOVERED=""
-      install_file "$(golden_apk)" "$(golden_sha)"
+      install_file "$(golden_src)" "$(golden_sha)" trusted
       oat_drop
       echo golden > "$UDIR/active"
       record_result "$(result_json boot rolled_back_golden boot-loop 11)"
