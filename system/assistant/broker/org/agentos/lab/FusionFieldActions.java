@@ -316,8 +316,14 @@ final class FusionFieldActions implements FusionActions.Group {
         return anchor;
     }
 
-    /** A new draft: publish it, find where the card goes, watch the foreground while it lives. */
+    /**
+     * A new draft: publish it, find where the card goes, watch the foreground while it lives.
+     * The foreground is read first: the watch is off while no draft lives, so {@code foregroundPackage} may name the
+     * last app watched long ago, and Home parks a card whose app is not in front (the first draft after idle parked
+     * within 42 ms on Pixel 9).
+     */
     private void proposed(JSONObject draft) {
+        refreshForeground();
         touch();
         ensureTicker();
         jobs.execute(() -> {
@@ -341,13 +347,7 @@ final class FusionFieldActions implements FusionActions.Group {
                 Thread.sleep(TICK_MS);
                 boolean changed;
                 try { changed = drafts.expire(); } catch (Exception broken) { changed = false; }
-                String top = null;
-                try { top = foreground.topPackage(); } catch (Exception unknown) { /* keep null */ }
-                if (!Objects.equals(top, foregroundPackage)) {
-                    foregroundPackage = top;
-                    foregroundAt = clock.getAsLong();
-                    changed = true;
-                }
+                if (refreshForeground()) changed = true;
                 if (changed) touch();
                 synchronized (this) {
                     if (!drafts.active()) { ticker = null; return; }
@@ -358,11 +358,20 @@ final class FusionFieldActions implements FusionActions.Group {
         }
     }
 
+    /** Reads the front app now; true when it changed. An unreadable front app counts as unknown (null). */
+    private synchronized boolean refreshForeground() {
+        String top = null;
+        try { top = foreground.topPackage(); } catch (Exception unknown) { /* keep null */ }
+        if (Objects.equals(top, foregroundPackage)) return false;
+        foregroundPackage = top;
+        foregroundAt = clock.getAsLong();
+        return true;
+    }
+
     /** Host tests: one tick without the thread. */
     void tickOnceForTest() throws Exception {
         boolean changed = drafts.expire();
-        String top = foreground.topPackage();
-        if (!Objects.equals(top, foregroundPackage)) { foregroundPackage = top; foregroundAt = clock.getAsLong(); changed = true; }
+        if (refreshForeground()) changed = true;
         if (changed) touch();
     }
 
