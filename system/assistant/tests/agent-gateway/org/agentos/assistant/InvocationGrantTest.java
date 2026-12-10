@@ -30,6 +30,10 @@ public final class InvocationGrantTest {
         check(!InvocationGrant.validBegin(begin(now).put("invocationId", "not-a-uuid")), "invocationId must be a UUID");
         check(!InvocationGrant.validBegin(begin(now).put("invocationId", 7)), "invocationId must be a string");
         check(!InvocationGrant.validBegin(begin(now).put("extra", 1)), "unknown fields are refused");
+        check(InvocationGrant.validBegin(begin(now).put("autoScreenshot", true).put("invocationId", A)
+                .put("foreground", "com.xingin.xhs/.index.v2.IndexActivityV2")), "begin latches the app in front");
+        check(!InvocationGrant.validBegin(begin(now).put("foreground", 7)), "foreground must be a string");
+        check(!InvocationGrant.validBegin(begin(now).put("foreground", "x".repeat(513))), "foreground at most 512 characters");
         check(!InvocationGrant.validBegin(new JSONObject().put("operation", "begin").put("capturedAt", "1")), "capturedAt must be a number");
         check(!InvocationGrant.validBegin(new JSONObject().put("operation", "begin")), "capturedAt is required");
         System.out.println("PASS InvocationGrantTest");

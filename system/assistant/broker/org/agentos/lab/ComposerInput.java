@@ -201,7 +201,35 @@ public final class ComposerInput {
         }
     }
 
-    /** Where the composer stores the files the user attached. */
+    /**
+     * The model-only lines a text-only runtime (the T3 Engine) gets after the user's words: the app the user invoked Taku from (the request's
+     * {@code foreground}, when it names a real app), and that [images] images are attached in the chat but this
+     * engine receives text only. Empty when there is neither. Never shown as the user's text: the projection keeps
+     * the prompt alone.
+     */
+    public static String textOnlyContext(JSONObject request, int images) {
+        String foreground = request.optString("foreground");
+        int slash = foreground.indexOf('/');
+        String app = (slash >= 0 ? foreground.substring(0, slash) : foreground).trim();
+        if (!app.matches("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")) app = "";
+        boolean known = !app.isEmpty() && !app.equals("org.agentos.agent") && !app.equals("org.agentos.assistant");
+        if (!known && images == 0) return "";
+        StringBuilder note = new StringBuilder("\n\n[Context, not typed by the user]");
+        if (known) note.append("\nThe user invoked Taku while using the app ").append(app)
+                .append(" (").append(request.optString("foreground").replaceAll("[\\p{Cntrl}]", " ")).append(").");
+        if (images > 0) note.append("\n").append(images == 1 ? "An image is" : images + " images are")
+                .append(" attached to this message in the chat, but this engine receives text only and cannot see ")
+                .append(images == 1 ? "it." : "them.");
+        String skip = request.optString("invocationScreenshotSkip");
+        if (!skip.isEmpty()) note.append("\nNo screenshot of that screen was attached (").append(skip.replaceAll("[^a-z_]", "")).append(").");
+        return note.toString();
+    }
+
+    /**
+     * Where the composer stores the files the user attached: the shared runtime folder the Assistant writes to
+     * whenever it exists (taku-runtime.rc creates it), and the Assistant's own files folder that held them before.
+     */
+    static final File RUNTIME_ATTACHMENTS = new File("/data/local/agentos/runtime/composer-attachments");
     static final File ATTACHMENTS = new File("/data/user/0/org.agentos.assistant/files/composer-attachments");
     static final long MAX_ATTACHMENT_BYTES = 20_000_000;
 
@@ -239,29 +267,60 @@ public final class ComposerInput {
         }
     }
 
-    /** Attachments for the direct agy lane (no menu-scan context): the same trusted-path check. */
+    /**
+     * Attachments for the direct agy lane (no menu-scan context): the same trusted-path check, against either
+     * attachments folder (images picked since the runtime folder exists live there; older ones in the app's files).
+     */
     public static void appendAttachments(JSONArray input, JSONArray attachments) throws Exception {
-        appendAttachments(input, attachments, ATTACHMENTS);
+        appendAttachments(input, attachments, RUNTIME_ATTACHMENTS, ATTACHMENTS);
     }
 
-    static void appendAttachments(JSONArray input, JSONArray attachments, File directory) throws Exception {
+    static void appendAttachments(JSONArray input, JSONArray attachments, File... directories) throws Exception {
         if (attachments == null) return;
-        turnParams(directory, "", "", input, attachments, false);
+        turnParams(directories, "", "", input, attachments, false);
+    }
+
+    /**
+     * The message's images as {@code localImage} items, for a runtime that only shows them (the T3 Engine's chat):
+     * each attachment with an {@code image/} type that passes the trusted-path check; anything else is left out.
+     */
+    public static JSONArray imageItems(JSONArray attachments) throws Exception {
+        return imageItems(attachments, RUNTIME_ATTACHMENTS, ATTACHMENTS);
+    }
+
+    static JSONArray imageItems(JSONArray attachments, File... directories) throws Exception {
+        JSONArray images = new JSONArray();
+        if (attachments == null) return images;
+        for (int index = 0; index < attachments.length() && images.length() < 8; index++) {
+            JSONObject item = attachments.optJSONObject(index);
+            if (item == null || !item.optString("mime").startsWith("image/")) continue;
+            File file = trustedFile(directories, item.optString("path"));
+            if (file != null) images.put(new JSONObject().put("type", "localImage").put("path", file.getPath()));
+        }
+        return images;
+    }
+
+    private static File trustedFile(File[] directories, String path) {
+        for (File directory : directories) {
+            File file = trustedFile(directory, path, MAX_ATTACHMENT_BYTES);
+            if (file != null) return file;
+        }
+        return null;
     }
 
     /** Materialize the selected files and their model-only context from the same frozen attachment list. */
     public static JSONObject turnParams(File filesDir, String thread, String text, JSONArray input, JSONArray attachments) throws Exception {
-        return turnParams(new File(filesDir, "composer-attachments"), thread, text, input, attachments, true);
+        return turnParams(new File[]{new File(filesDir, "composer-attachments")}, thread, text, input, attachments, true);
     }
 
-    private static JSONObject turnParams(File directory, String thread, String text, JSONArray input, JSONArray attachments, boolean menuContext) throws Exception {
+    private static JSONObject turnParams(File[] directories, String thread, String text, JSONArray input, JSONArray attachments, boolean menuContext) throws Exception {
         JSONObject params = new JSONObject().put("threadId", thread).put("input", input);
         if (attachments == null || attachments.length() == 0) return params;
         if (attachments.length() > 8) throw new IOException("ATTACHMENT_LIMIT");
         JSONObject context = new JSONObject();
         for (int index = 0; index < attachments.length(); index++) {
             JSONObject item = attachments.getJSONObject(index);
-            File file = trustedFile(directory, item.getString("path"), MAX_ATTACHMENT_BYTES);
+            File file = trustedFile(directories, item.getString("path"));
             if (file == null) throw new IOException("ATTACHMENT_UNAVAILABLE");
             boolean image = item.optString("mime").startsWith("image/");
             input.put(image ? new JSONObject().put("type", "localImage").put("path", file.getPath())

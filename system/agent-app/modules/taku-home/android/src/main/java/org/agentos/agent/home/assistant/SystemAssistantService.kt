@@ -117,19 +117,30 @@ object SystemAssistantEntry {
 
   /** `AssistUtils.INVOCATION_TYPE_KEY`: the system's own record of what invoked the assistant. */
   const val INVOCATION_TYPE = "invocation_type"
+  /** `AssistUtils.INVOCATION_TYPE_PHYSICAL_BUTTON` (a dedicated assistant key). */
+  const val PHYSICAL_BUTTON = 5
   /** `AssistUtils.INVOCATION_TYPE_POWER_BUTTON_LONG_PRESS`. */
   const val POWER_BUTTON_LONG_PRESS = 6
+  /** How long before the invocation a side-key press may have started and still be its press (FM-2's window). */
+  const val SIDE_KEY_WINDOW_MS = org.agentos.agent.home.fusion.ask.SideKeyHold.PRESS_WINDOW_MS
 
   /**
-   * The first message after a long press of the power key carries that moment's screenshot. Only
-   * the system's power-button invocation type grants it: `cmd voiceinteraction show`, Agent and
-   * unknown launches also open the [Route.Hardware] overlay but carry no screenshot by themselves.
+   * The first message after a long press of the side (power) key carries that moment's screenshot. A physical
+   * press grants it: the system's power-button or assistant-key invocation type, or (when the system does not pass
+   * one, as some builds do not) the side key's own press read by the broker (FM-2's `sidekey` feed) within
+   * [SIDE_KEY_WINDOW_MS]. `cmd voiceinteraction show`, Agent and other launches also open the [Route.Hardware]
+   * overlay but carry no screenshot by themselves: no key was pressed.
    */
-  fun autoScreenshot(args: android.os.Bundle?): Boolean =
-    autoScreenshot(args?.getString(TRIGGER), args?.getInt(INVOCATION_TYPE, -1) ?: -1)
+  fun autoScreenshotFor(args: android.os.Bundle?, sideKeyDownAt: Long? = null, nowWall: Long = System.currentTimeMillis()): Boolean =
+    autoScreenshot(args?.getString(TRIGGER), args?.getInt(INVOCATION_TYPE, -1) ?: -1, sideKeyDownAt, nowWall)
 
-  fun autoScreenshot(trigger: String?, invocationType: Int): Boolean =
-    trigger.isNullOrEmpty() && invocationType == POWER_BUTTON_LONG_PRESS
+  fun autoScreenshot(trigger: String?, invocationType: Int, sideKeyDownAt: Long? = null, nowWall: Long = 0): Boolean =
+    trigger.isNullOrEmpty() && (invocationType == POWER_BUTTON_LONG_PRESS || invocationType == PHYSICAL_BUTTON ||
+      sideKeyPressed(sideKeyDownAt, nowWall))
+
+  /** A side-key press that went down at [downAt] (wall clock) belongs to an invocation at [nowWall]. */
+  fun sideKeyPressed(downAt: Long?, nowWall: Long): Boolean =
+    downAt != null && downAt > 0 && nowWall - downAt in 0..SIDE_KEY_WINDOW_MS
 
   fun routeFor(trigger: String?): Route = when (trigger) {
     "nav_handle_long_press" -> Route.NavHold

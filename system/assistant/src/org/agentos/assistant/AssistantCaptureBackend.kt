@@ -266,18 +266,33 @@ internal object AssistantCaptureBackend {
         }
     }
 
-    private fun foreground(context: Context): String {
+    /** The top app on the main display (Display 0) that is not Taku's own, as a component; "Current app" when unknown. */
+    @JvmStatic
+    fun foreground(context: Context): String {
         try {
-            val manager = context.getSystemService(ActivityManager::class.java)
-            for (task in manager.getRunningTasks(20)) {
+            for (task in displayTasks(context)) {
                 val activity = task.topActivity ?: continue
-                if (task.javaClass.getField("displayId").getInt(task) == 0 &&
-                    activity.packageName != context.packageName && activity.packageName != "org.agentos.agent")
+                if (activity.packageName != context.packageName && activity.packageName != "org.agentos.agent")
                     return activity.flattenToShortString()
             }
         } catch (_: Exception) { }
         return "Current app"
     }
+
+    /**
+     * Whether one of Taku's own windows (the assistant overlay, Home) is the top task on Display 0, or that cannot be
+     * read: a capture of the screen now would show Taku, not the app the user invoked it from.
+     */
+    @JvmStatic
+    fun takuOnTop(context: Context): Boolean = try {
+        val top = displayTasks(context).firstNotNullOfOrNull { it.topActivity }
+        top == null || top.packageName == context.packageName || top.packageName == "org.agentos.agent"
+    } catch (_: Exception) { true }
+
+    @Suppress("DEPRECATION")
+    private fun displayTasks(context: Context): List<ActivityManager.RunningTaskInfo> =
+        context.getSystemService(ActivityManager::class.java).getRunningTasks(20)
+            .filter { it.javaClass.getField("displayId").getInt(it) == 0 }
 
     private fun <T> onMain(action: () -> T): T {
         if (Looper.myLooper() == Looper.getMainLooper()) return action()

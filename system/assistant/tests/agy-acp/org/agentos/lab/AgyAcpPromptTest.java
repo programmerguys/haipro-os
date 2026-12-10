@@ -115,5 +115,38 @@ public final class AgyAcpPromptTest {
             ComposerInput.appendAttachments(new JSONArray(), new JSONArray().put(new JSONObject().put("path", new java.io.File(attachments, "escape.png").getPath()).put("name", "e").put("mime", "image/png")), attachments);
             throw new AssertionError("symlinked attachment accepted");
         } catch (IOException e) { check(e.getMessage().equals("ATTACHMENT_UNAVAILABLE"), "an attachment symlink out of the trusted directory is refused (same check)"); }
+
+        // The Assistant writes attachments to the shared runtime folder whenever it exists: agy reads either folder.
+        java.io.File runtime = new java.io.File(base, "runtime-attachments");
+        runtime.mkdirs();
+        java.io.File wakeShot = new java.io.File(runtime, "00000000-0000-4000-8000-0000000000aa");
+        java.nio.file.Files.write(wakeShot.toPath(), PNG);
+        JSONArray wake = new JSONArray().put(new JSONObject().put("path", wakeShot.getPath()).put("name", "screenshot.png")
+                .put("mime", "image/png").put("size", PNG.length).put("source", "invocation"));
+        JSONArray both = new JSONArray();
+        ComposerInput.appendAttachments(both, wake, runtime, attachments);
+        check(both.length() == 1 && both.getJSONObject(0).getString("type").equals("localImage")
+                && both.getJSONObject(0).getString("path").equals(wakeShot.getCanonicalPath()),
+                "the side-key screenshot in the runtime folder reaches agy once, as a localImage");
+        try {
+            ComposerInput.appendAttachments(new JSONArray(), wake, attachments);
+            throw new AssertionError("a file outside every trusted folder was accepted");
+        } catch (IOException e) { check(e.getMessage().equals("ATTACHMENT_UNAVAILABLE"), "a folder not trusted is still refused"); }
+
+        // A text-only runtime (T3) shows the images in the chat and is told the truth about them.
+        JSONArray images = ComposerInput.imageItems(new JSONArray(wake.toString())
+                .put(new JSONObject().put("path", new java.io.File(attachments, "escape.png").getPath()).put("mime", "image/png"))
+                .put(new JSONObject().put("path", photo.getPath()).put("mime", "application/pdf")), runtime, attachments);
+        check(images.length() == 1 && images.getJSONObject(0).getString("path").equals(wakeShot.getCanonicalPath()),
+                "only trusted image attachments become chat images");
+        JSONObject request = new JSONObject().put("prompt", "我在干什么").put("foreground", "com.xingin.xhs/.index.v2.IndexActivityV2");
+        String note = ComposerInput.textOnlyContext(request, 1);
+        check(note.contains("com.xingin.xhs") && note.contains("receives text only"), "T3 learns the app and that it cannot see the image");
+        check(ComposerInput.textOnlyContext(new JSONObject().put("foreground", "Taku Agent"), 0).isEmpty(), "nothing to add, nothing added");
+        check(ComposerInput.textOnlyContext(new JSONObject().put("foreground", "org.agentos.agent/.home.HomeActivity"), 0).isEmpty(),
+                "Taku's own window is not where the user was");
+        check(ComposerInput.textOnlyContext(new JSONObject().put("foreground", "com.xingin.xhs/.A").put("invocationScreenshotSkip", "screenshot_disabled"), 0)
+                .contains("(screenshot_disabled)"), "the skip reason is stated");
+        check(!ComposerInput.isNote("我在干什么"), "the user's words stay the user's");
     }
 }

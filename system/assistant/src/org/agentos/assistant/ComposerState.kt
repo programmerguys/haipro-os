@@ -234,8 +234,9 @@ internal object ComposerState {
         if (text.isEmpty() && attachments.length() == 0) throw IOException("INVALID_TEXT")
         val pollSendIntent = input.optString("pollSendIntentId")
         val options = JSONObject().put("includeScreenshot", pollSendIntent.isEmpty() && prefs.getBoolean("includeScreenshot", false))
-        optionsFor(thread, options)
+        // Set first: the invocation screenshot joins the selected attachments (AssistantInvocationCapture.reserve).
         options.put("attachments", attachments)
+        optionsFor(thread, options)
         options.put("plugins", plugins)
         if (quote != null) options.put("quote", quote)
         if (pollSendIntent.isNotEmpty()) options.put("pollSendIntentId", pollSendIntent)
@@ -243,6 +244,19 @@ internal object ComposerState {
         persist(prefs, prefs.edit().putString(key, request.toString()).putString(pending, id), key, pending)
         retire(prefs, REQUEST_LEDGER, key, arrayOf(REQUEST_PREFIX))
         request to true
+    }
+
+    /** `InvocationCapturePolicy.ATTACHMENT_SOURCE` (ComposerStateTest checks they agree; this file compiles alone). */
+    private const val INVOCATION_ATTACHMENT_SOURCE = "invocation"
+
+    /** [items] without the entries the gateway added (an invocation screenshot), which no draft selected. */
+    fun draftAttachments(items: JSONArray): JSONArray {
+        val kept = JSONArray()
+        for (index in 0 until items.length()) {
+            val item = items.getJSONObject(index)
+            if (item.optString("source") != INVOCATION_ATTACHMENT_SOURCE) kept.put(item)
+        }
+        return kept
     }
 
     fun finishSubmission(prefs: SharedPreferences, request: JSONObject, accepted: Boolean) = synchronized(monitor) {
@@ -287,7 +301,8 @@ internal object ComposerState {
         if (id == prefs.getString(pending, null)) {
             val editor = prefs.edit().remove(pending)
             val options = request.getJSONObject("options")
-            val items = options.getJSONArray("attachments")
+            // The invocation screenshot the gateway added is not one of the draft's own attachments.
+            val items = draftAttachments(options.getJSONArray("attachments"))
             val sent = ComposerDraft(thread, request.getString("revision"), LegacyMenuFrame.restore(request.getString("text"), items), items.toString(),
                 (options.optJSONArray("plugins") ?: JSONArray()).toString(), options.optJSONObject("quote")?.toString().orEmpty())
             // The request holds the trimmed text; surrounding whitespace alone is not a different draft.

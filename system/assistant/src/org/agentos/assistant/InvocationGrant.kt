@@ -31,16 +31,18 @@ internal data class InvocationGrant(val available: Boolean, val claimedBy: Strin
 
     companion object {
         @JvmField val NONE = InvocationGrant(false)
-        private val BEGIN_FIELDS = setOf("operation", "capturedAt", "autoScreenshot", "invocationId")
+        private val BEGIN_FIELDS = setOf("operation", "capturedAt", "autoScreenshot", "invocationId", "foreground")
 
         /**
-         * `assistInvocation` `begin`: `{operation, capturedAt, autoScreenshot?, invocationId?}`, where
-         * `autoScreenshot` is a boolean and `invocationId` a UUID.
+         * `assistInvocation` `begin`: `{operation, capturedAt, autoScreenshot?, invocationId?, foreground?}`, where
+         * `autoScreenshot` is a boolean, `invocationId` a UUID and `foreground` the app in front when the
+         * invocation started (a component, at most 512 characters), latched before the overlay opens.
          */
         @JvmStatic
         fun validBegin(input: JSONObject): Boolean {
             if (!input.keys().asSequence().all(BEGIN_FIELDS::contains) || input.opt("capturedAt") !is Number) return false
             if (input.has("autoScreenshot") && input.opt("autoScreenshot") !is Boolean) return false
+            if (input.has("foreground") && (input.opt("foreground") as? String)?.let { it.length <= 512 } != true) return false
             val id = input.opt("invocationId") ?: return true
             return id is String && AgentGatewayProtocol.isUuid(id)
         }
