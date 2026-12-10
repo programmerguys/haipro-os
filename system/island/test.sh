@@ -77,7 +77,7 @@ if not matches(path):
     path.write_bytes(data)
 PY
 "$task_javac" --release 17 -cp "$json_jar" -d "$output" tests/host-shims/android/util/*.java \
-    src/com/android/systemui/taku/island/IslandPayload.java tests/IslandPayloadTest.java
+    src/com/android/systemui/taku/island/IslandPayload.java tests/reference/IslandPayloadReference.java tests/IslandPayloadTest.java
 "$task_java" -cp "$output:$json_jar" IslandPayloadTest
 "$task_javac" --release 17 -d "$output" src/com/android/systemui/taku/island/IslandCapsuleGeometry.java tests/IslandCapsuleGeometryTest.java
 "$task_java" -cp "$output" IslandCapsuleGeometryTest

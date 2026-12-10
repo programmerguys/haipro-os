@@ -18,6 +18,11 @@ import org.json.JSONObject;
  * Bounded validation of the Taku Island extras ({@code taku.island.v2}, the only protocol). No
  * class loading, URI fetching, action execution or view inflation. {@link #parse} returns the
  * validated payload SystemUI renders.
+ *
+ * <p>Fusion (FM-C1): one optional top-level key, {@code fusion}, for Taku Agent only, still protocol
+ * version 2. A ROM that predates it rejects the whole payload ({@code unknown_field}), so Taku Agent
+ * sends it only after {@code capabilities.features} lists {@link #FEATURE_LINE} / {@link #FEATURE_HINT}.
+ * A payload without {@code fusion} validates exactly as before (IslandPayloadTest pins it byte for byte).
  */
 public final class IslandPayload {
     public static final int MAX_BYTES = 8192;
@@ -27,6 +32,13 @@ public final class IslandPayload {
     /** Card background the accent colour must contrast with (IslandStyle card, opaque fallback). */
     private static final int CARD_RGB = 0x121212;
     private static final Set<String> AI_ANIMATIONS = new HashSet<>(Arrays.asList("ai-working", "ai-listening"));
+    /** {@code capabilities.features}: SystemUI draws {@code fusion.line} (and its camera tap target). */
+    public static final String FEATURE_LINE = "fusion-line/1";
+    /** {@code capabilities.features}: SystemUI draws {@code fusion.hint}. */
+    public static final String FEATURE_HINT = "fusion-hint/1";
+    public static final int FUSION_HINT_MAX_CHARS = 40;
+    public static final int FUSION_HINT_MIN_MS = 200;
+    public static final int FUSION_HINT_MAX_MS = 6000;
 
     /** What the extractor verified about the posting package; never taken from the payload. */
     public static final class Publisher {
@@ -88,7 +100,7 @@ public final class IslandPayload {
     }
 
     private static Result validate(JSONObject value, Publisher publisher) throws JSONException {
-        keys(value, "version compact expanded tap cardPosition alert timeoutS staleAfterS");
+        keys(value, "version compact expanded tap cardPosition alert timeoutS staleAfterS fusion");
         integer(value, "version", 2, 2, true);
         if (value.has("compact")) {
             JSONObject compact = object(value, "compact");
@@ -103,7 +115,36 @@ public final class IslandPayload {
         bool(value, "alert");
         integer(value, "timeoutS", 1, MAX_LIFETIME_S, false);
         integer(value, "staleAfterS", 1, MAX_LIFETIME_S, false);
+        if (value.has("fusion")) {
+            require(publisher.taku, "reserved_fusion");
+            fusion(object(value, "fusion"));
+        }
         return new Result(value, null);
+    }
+
+    /**
+     * {@code {"line": {"mode", "value"?, "tone"}, "hint": {"text", "plain"?, "ms"}, "tapTarget"?: "camera"}} (FM-C1,
+     * contract 3.9). Checked after every v2 field, so a payload that was invalid before stays invalid with the same
+     * code; the publisher check comes first, so nothing else about the key leaks to other apps.
+     */
+    private static void fusion(JSONObject fusion) throws JSONException {
+        keys(fusion, "line hint tapTarget");
+        require(fusion.length() > 0, "empty_fusion");
+        if (fusion.has("line")) {
+            JSONObject line = object(fusion, "line");
+            keys(line, "mode value tone");
+            choice(line, "mode", "sweep progress solid lit off", true);
+            number(line, "value", 0, 1);
+            choice(line, "tone", "brand green error", true);
+        }
+        if (fusion.has("hint")) {
+            JSONObject hint = object(fusion, "hint");
+            keys(hint, "text plain ms");
+            text(hint, "text", 1, FUSION_HINT_MAX_CHARS, true);
+            bool(hint, "plain");
+            integer(hint, "ms", FUSION_HINT_MIN_MS, FUSION_HINT_MAX_MS, true);
+        }
+        choice(fusion, "tapTarget", "camera", false);
     }
 
     private static void slot(JSONObject slot, boolean groupA, Publisher publisher) throws JSONException {

@@ -135,6 +135,33 @@ public final class IslandParserTests extends Instrumentation {
         valid(white.toString(), THIRD, "white card");
         white.getJSONObject("expanded").put("accentColor", "#FFE082");
         invalid(white.toString(), THIRD, "accent must contrast with the background");
+        fusion(base);
+    }
+
+    /** FM-C1: the optional `fusion` key on Android's JSON stack (the full matrix, with error codes, runs on the host). */
+    private void fusion(String base) throws Exception {
+        String line = "{\"line\":{\"mode\":\"sweep\",\"tone\":\"brand\"}}";
+        String done = "{\"line\":{\"mode\":\"lit\",\"tone\":\"green\"},\"hint\":{\"text\":\"回复好了\",\"ms\":1800},\"tapTarget\":\"camera\"}";
+        valid(with(base, line), TAKU, "fusion line for Taku Agent");
+        valid(with(base, done), TAKU, "fusion lit line, hint and camera tap");
+        valid(with(base, "{\"line\":{\"mode\":\"progress\",\"value\":0.4,\"tone\":\"brand\"}}"), TAKU, "fusion progress");
+        valid(with(base, "{\"hint\":{\"text\":\"" + "😀".repeat(40) + "\",\"ms\":6000,\"plain\":true}}"), TAKU, "fusion hint 40 code points");
+        check("reserved_fusion".equals(IslandPayload.parse(with(base, line), NOTEBOOK).error), "fusion: platform app");
+        check("reserved_fusion".equals(IslandPayload.parse(with(base, line), THIRD).error), "fusion: third party");
+        invalid(with(base, "{}"), TAKU, "fusion: empty");
+        invalid(with(base, "{\"glow\":true}"), TAKU, "fusion: unknown key");
+        invalid(with(base, "{\"line\":{\"mode\":\"sweep\",\"tone\":\"brand\",\"width\":76}}"), TAKU, "fusion: unknown line key");
+        invalid(with(base, "{\"line\":{\"mode\":\"progress\",\"value\":1.5,\"tone\":\"brand\"}}"), TAKU, "fusion: value above 1");
+        invalid(with(base, "{\"line\":{\"mode\":\"progress\",\"value\":-1,\"tone\":\"brand\"}}"), TAKU, "fusion: value below 0");
+        invalid(with(base, "{\"line\":{\"mode\":\"pulse\",\"tone\":\"brand\"}}"), TAKU, "fusion: mode enum");
+        invalid(with(base, "{\"hint\":{\"text\":\"" + "x".repeat(41) + "\",\"ms\":1800}}"), TAKU, "fusion: hint too long");
+        invalid(with(base, "{\"hint\":{\"text\":\"x\",\"ms\":6001}}"), TAKU, "fusion: hint too slow");
+        invalid(with(base, "{\"tapTarget\":\"capsule\"}"), TAKU, "fusion: tap target enum");
+        invalid(with(base, "5"), TAKU, "fusion: not an object");
+    }
+
+    private static String with(String base, String fusion) {
+        return base.substring(0, base.length() - 1) + ",\"fusion\":" + fusion + "}";
     }
 
     private void valid(String json, IslandPayload.Publisher publisher, String name) {
