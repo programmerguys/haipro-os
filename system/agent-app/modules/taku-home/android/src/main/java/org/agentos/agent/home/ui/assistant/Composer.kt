@@ -230,6 +230,10 @@ fun BoxScope.TextComposer(
     if (capturing) textScroll.animateScrollTo(textScroll.maxValue) else textScroll.scrollTo(0)
   }
 
+  // Fusion seam (FM-0): FM-2's quote label. Asked before the field so the screenshot chip inside it can step aside,
+  // drawn after it in this (unclipped) parent box so the label can float above the field's 32 dp rounded clip.
+  val accessory = org.agentos.agent.home.fusion.core.FusionSeams.accessory
+  val drewAccessory = accessory != null && accessory.active()
   Box(
     Modifier
       .offset { IntOffset(gap.roundToInt(), fieldTop.roundToInt()) }
@@ -244,7 +248,7 @@ fun BoxScope.TextComposer(
   ) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(TakuSpacing.sm)) {
       val shot = attached
-      if (shot != null && QuickDispatch.showsScreenshot(quickDispatch, attached = true, capturing = capturing))
+      if (!drewAccessory && shot != null && QuickDispatch.showsScreenshot(quickDispatch, attached = true, capturing = capturing))
         ScreenshotChip(shot.image, onRemove = { org.agentos.agent.home.assistant.SystemInvocation.detach() })
       Row(Modifier.fillMaxWidth().weight(1f, fill = false), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(TakuSpacing.sm)) {
         // 1-5 (node 1:4164) while capturing: one 40 dp line beside the meter and the stop button.
@@ -293,6 +297,8 @@ fun BoxScope.TextComposer(
       state.retainedVoice?.let { RetainedVoice(it, Modifier.weight(1f, fill = false)) }
     }
   }
+  if (drewAccessory && accessory != null) accessory.Draw(this, org.agentos.agent.home.fusion.core.FusionSeams.ComposerField(
+    left = gap, top = fieldTop, width = fieldWidth, height = measuredField, alpha = fieldAlpha))
 }
 
 /** A successful dictation too long for the draft: the whole result, selectable, copyable and scrollable. */

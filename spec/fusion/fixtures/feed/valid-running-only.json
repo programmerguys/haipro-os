@@ -1,0 +1,33 @@
+{
+  "schema": "haipro.fusion-feed/1",
+  "seq": 2,
+  "at": 1765339440123,
+  "boot": "b3f1c0de",
+  "tasks": [
+    {
+      "id": "task-101",
+      "source": "task",
+      "state": "running",
+      "title": "整理今天的日程",
+      "origin": {
+        "node": "phone",
+        "nodeLabel": "Pixel 9",
+        "agent": "Taku"
+      },
+      "threadId": null,
+      "startedAt": 1765339012000,
+      "updatedAt": 1765339440100,
+      "progress": null,
+      "needs": null,
+      "result": null,
+      "ack": false,
+      "tracked": false,
+      "hidden": false
+    }
+  ],
+  "counts": {
+    "running": 1,
+    "needs": 0,
+    "done": 0
+  }
+}

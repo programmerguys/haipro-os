@@ -63,6 +63,8 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
    * its own projection and stops at `PANEL_NOT_FOUND` rather than inventing a page.
    */
   private var panelRequest by mutableStateOf<Pair<String, Int>?>(null)
+  /** A Fusion part's "go to the -1 page" (FusionSeams.homeIntent, FM-6B), with a counter so asking twice still scrolls. */
+  private var fusionMinusOne by mutableStateOf<Pair<org.agentos.agent.home.fusion.core.FusionSeams.HomeRequest.MinusOne, Int>?>(null)
   private var openAttempt = 0
   private var resetOnResume = false
   /** The pending home reset comes from resuming after screen-off, not from a Home press. */
@@ -113,8 +115,11 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
     pool = ReactCardPool(this)
     ContextCompat.registerReceiver(this, screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED)
     val repo = FeedRepository.get(this)
-    requestPanel(intent)
-    if (savedInstanceState == null) requestAssistant(intent)
+    // Fusion seam (FM-0): an intent a Fusion part takes (a widget opening the -1 page) skips the usual routing.
+    if (!requestFusion(intent)) {
+      requestPanel(intent)
+      if (savedInstanceState == null) requestAssistant(intent)
+    }
     HomeRole.claim(this)
     window.decorView.addOnLayoutChangeListener(edgeExclusion)
     setContent {
@@ -153,6 +158,16 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
         // "You’re all set" keeps Home on the Feed until onboarding is done.
         val home = if (controller.onboarding.state.value.step == org.agentos.agent.home.onboarding.OnboardingStep.ALL_SET) org.agentos.agent.home.ui.PAGE_FEED else PAGE_HOME
         if (pager.currentPage != home) pager.animateScrollToPage(home) else homeScroll.animateScrollTo(0)
+      }
+      // Fusion seam (FM-0): a part asked for the -1 page. Home drives its own pager there, closing what a Home press
+      // closes, then hands the request (tab, strip) to the page through FusionHost.minusOneArrivals.
+      LaunchedEffect(fusionMinusOne) {
+        val (request, _) = fusionMinusOne ?: return@LaunchedEffect
+        controller.closeMenu(); controller.drag.menu = null; controller.openFolderId = null; controller.editingPins = false
+        controller.dismissWorkspaceTakeover()
+        if (pager.currentPage != org.agentos.agent.home.ui.PAGE_FEED) pager.animateScrollToPage(org.agentos.agent.home.ui.PAGE_FEED)
+        fusionMinusOne = null
+        org.agentos.agent.home.fusion.core.FusionHost.arrivedMinusOne(request)
       }
       LaunchedEffect(panelRequest, controller.panelsLoaded, controller.directoryReads) {
         val request = panelRequest ?: return@LaunchedEffect
@@ -255,6 +270,8 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     setIntent(intent)
+    // Fusion seam (FM-0): see onCreate.
+    if (requestFusion(intent)) return
     if (intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_HOME)
       && intent.getBooleanExtra(RETURN_FROM_WORKSPACE, false)) {
       intent.removeExtra(RETURN_FROM_WORKSPACE)
@@ -263,6 +280,23 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
     }
     val assistantEntry = requestAssistant(intent)
     if (!requestPanel(intent) && !assistantEntry && intent.hasCategory(Intent.CATEGORY_HOME)) { resetAfterScreenOff = false; homeSignal++ }
+  }
+
+  /**
+   * Fusion seam (FM-0): asks [org.agentos.agent.home.fusion.core.FusionSeams.homeIntent] whether a part takes
+   * [intent]. True means Home does nothing else with it; a `MinusOne` request also scrolls the pager to the -1 page
+   * (not while onboarding takes over Home). Without a part, false and nothing changes.
+   */
+  private fun requestFusion(intent: Intent?): Boolean {
+    if (intent == null) return false
+    val request = org.agentos.agent.home.fusion.core.FusionSeams.homeIntent?.invoke(intent) ?: return false
+    if (request is org.agentos.agent.home.fusion.core.FusionSeams.HomeRequest.MinusOne
+      && !org.agentos.agent.home.onboarding.OnboardingRules.takesOverHome(org.agentos.agent.home.onboarding.OnboardingRepository.get(this).state.value.step)) {
+      // The pending screen-off reset would scroll straight back to the desktop on resume.
+      resetOnResume = false
+      fusionMinusOne = request to ((fusionMinusOne?.second ?: 0) + 1)
+    }
+    return true
   }
 
   private fun requestAssistant(intent: Intent?): Boolean {

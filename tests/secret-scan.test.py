@@ -40,6 +40,36 @@ class SecretScanAllowlist(unittest.TestCase):
             with self.subTest(digest=digest):
                 self.assert_path_bound_allowlist('system/audio-engine/rom-input-lock.json', digest)
 
+    def test_live_policy_digest_constant_is_shape_and_path_bound(self):
+        config = SCRIPT.parents[1] / '.gitleaks.toml'
+        # A digest the generic detector does flag (the reviewed FUSION_SIDEKEY table digest).
+        digest = 'b53fa565723636d323149aae967260f25d2f25c98e4e946e50703cafa147b95c'
+        reviewed = 'system/live-kernel/java/com/haipro/live/policy/Builtins.java'
+        cases = (
+            (reviewed, f'    public static final String FUSION_SIDEKEY_PARAMS_DIGEST = "{digest}";\n', 0),
+            ('image/island/systemui-probe.patch',
+             f'+    public static final String SYSTEMUI_ISLAND_ACCESS_DIGEST = "{digest}";\n', 0),
+            # Same value under a non-digest name, or a non-hex value, stays detectable.
+            (reviewed, f'    public static final String FUSION_SIDEKEY_API_KEY = "{digest}";\n', 1),
+            (reviewed, '    public static final String FUSION_SIDEKEY_DIGEST = '
+             '"A7xQ9mK2pL8vR4tN6wY1zB3cD5eF0gH7jS9uV2iO4kM8nP1qW6rT3yU5xE0aZ7s";\n', 1),
+            # Same line at an unreviewed path stays detectable.
+            ('system/other/Builtins.java',
+             f'    public static final String FUSION_SIDEKEY_PARAMS_DIGEST = "{digest}";\n', 1),
+        )
+        for path_text, line, expected in cases:
+            with self.subTest(path=path_text, line=line), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory) / 'source'
+                path = root / path_text
+                path.parent.mkdir(parents=True)
+                path.write_text(line)
+                report = Path(directory) / 'report.json'
+                result = subprocess.run([
+                    SCANNER, 'dir', '.', '--config', str(config),
+                    '--redact=100', '--no-banner', '--report-format', 'json',
+                    '--report-path', str(report)], cwd=root, capture_output=True, text=True)
+                self.assertEqual(len(json.loads(report.read_text())), expected, result.stderr)
+
     def assert_path_bound_allowlist(self, reviewed_path, known):
         config = SCRIPT.parents[1] / '.gitleaks.toml'
         with tempfile.TemporaryDirectory() as directory:

@@ -10,7 +10,8 @@ export type ComposerPlugin = {id: string; name: string};
  * The earlier item the next message replies to (long press → Quote): one of the user's messages,
  * a Taku reply, a task card or a generated card. The native draft owns it (`composer/quote/set`).
  */
-export type ComposerQuote = {id: string; kind: 'message' | 'reply' | 'task' | 'card'; text: string; title?: string};
+/** `selection`: text the user selected in another app (Fusion text menu, FM-4); `title` names that app. */
+export type ComposerQuote = {id: string; kind: 'message' | 'reply' | 'task' | 'card' | 'selection'; text: string; title?: string};
 export type ComposerRecovery = {id: string; text: string; status: string; attachments: ComposerAttachment[]};
 export type ComposerSnapshot = {
   threadId: string; revision: string; text: string; attachments: ComposerAttachment[]; plugins: ComposerPlugin[]; quote: ComposerQuote | null;
@@ -84,7 +85,7 @@ function parseAttachments(items: unknown[]): ComposerAttachment[] {
   });
 }
 
-const quoteKinds = new Set(['message', 'reply', 'task', 'card']);
+const quoteKinds = new Set(['message', 'reply', 'task', 'card', 'selection']);
 
 export function parseQuote(value: unknown): ComposerQuote | null {
   if (value === null || value === undefined) return null;

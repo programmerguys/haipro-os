@@ -11,6 +11,7 @@ Subcommands:
                       [--port PORT] [--debounce-ms MS]
                       [--lan-host HOST] [--tailscale-host HOST]
     haipro live TOOL [ARGS...]   (Live-OS host tools: flavors/haipro/liveos/cli/TOOL.py, see docs/live-os/)
+    haipro fusion TOOL [ARGS...] (Fusion Mode host tools: flavors/haipro/fusion/cli/TOOL.py, see docs/fusion/)
 
 Aligned with HaiPro OS Hot Reload v2.0 execution contract:
   - L1 GenUI AST track (~10-12 ms; dedicated L1 AST schema/template channel)
@@ -135,6 +136,7 @@ SHELL_UNIT_SOURCES: Tuple[Tuple[str, str], ...] = (
 )
 SHELL_UNITS_FILE = "flavors/haipro/liveos/shell/units.json"
 LIVEOS_CLI_DIR = "flavors/haipro/liveos/cli"
+FUSION_CLI_DIR = "flavors/haipro/fusion/cli"
 # system/island/src/org/agentos/island is also compiled into taku-home (its build.gradle srcDirs).
 SHELL_ALSO_PRIV_APP_PREFIXES = ("system/island/src/org/agentos/island/",)
 # The Live-OS kernel is pure Java compiled into both TakuAgent and task-broker.jar (spec §0.5: APK lane).
@@ -1749,6 +1751,61 @@ def _execute_commands(
     return 0
 
 
+def _load_fusion_tool(repo_root: pathlib.Path, tool: str) -> Any:
+    """Imports flavors/haipro/fusion/cli/<tool>.py as package module fusion.cli.<tool> from this repo root."""
+    import importlib
+
+    if not LIVE_TOOL_RE.fullmatch(tool):
+        raise ImportError(f"invalid fusion tool name: {tool!r}")
+    flavor_dir = (repo_root / "flavors" / "haipro").resolve()
+    if not (flavor_dir / "fusion" / "cli" / f"{tool}.py").is_file():
+        raise ImportError(f"unknown fusion tool: {tool}")
+    # Another repo root (tests, a second worktree) may have imported its own fusion package: drop it.
+    for name in [n for n in sys.modules if n == "fusion" or n.startswith("fusion.")]:
+        origin = getattr(sys.modules[name], "__file__", None) or ""
+        if not origin or not pathlib.Path(origin).resolve().is_relative_to(flavor_dir):
+            del sys.modules[name]
+    if str(flavor_dir) not in sys.path:
+        sys.path.insert(0, str(flavor_dir))
+    return importlib.import_module(f"fusion.cli.{tool}")
+
+
+def fusion_tools(repo_root: pathlib.Path) -> List[str]:
+    cli = repo_root / FUSION_CLI_DIR
+    if not cli.is_dir():
+        return []
+    return sorted(f.stem for f in cli.glob("*.py") if LIVE_TOOL_RE.fullmatch(f.stem))
+
+
+def run_fusion(argv: Sequence[str], repo_root: pathlib.Path = ROOT) -> int:
+    """`haipro fusion TOOL ARGS...` -> flavors/haipro/fusion/cli/TOOL.py main(ARGS)."""
+    tools = fusion_tools(repo_root)
+    usage = "usage: haipro fusion TOOL [ARGS...]\ntools: " + (", ".join(tools) if tools else "(none yet)")
+    if not argv or argv[0] in ("-h", "--help"):
+        print(usage, file=sys.stdout if argv else sys.stderr)
+        return 0 if argv else 2
+    tool, rest = argv[0], list(argv[1:])
+    if tool not in tools:
+        print(f"error: unknown fusion tool {tool!r}\n{usage}", file=sys.stderr)
+        return 2
+    try:
+        module = _load_fusion_tool(repo_root, tool)
+    except ImportError as exc:
+        print(f"error: cannot load fusion tool {tool!r}: {exc}", file=sys.stderr)
+        return 2
+    entry = getattr(module, "main", None)
+    if not callable(entry):
+        print(f"error: fusion tool {tool!r} has no main(argv)", file=sys.stderr)
+        return 2
+    try:
+        code = entry(rest)
+    except SystemExit as exc:  # argparse inside the tool
+        code = exc.code
+    if code is None:
+        return 0
+    return code if isinstance(code, int) else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="haipro",
@@ -1788,6 +1845,12 @@ def build_parser() -> argparse.ArgumentParser:
         add_help=False,
     )
 
+    sub.add_parser(
+        "fusion",
+        help="Fusion Mode host tools: haipro fusion TOOL [ARGS...] runs flavors/haipro/fusion/cli/TOOL.py (see docs/fusion/)",
+        add_help=False,
+    )
+
     dev = sub.add_parser("dev", help="Start M1.2 ultra-fast dev HMR loop with automatic Pixel 9 link discovery")
     dev.add_argument("--hot", action="store_true", required=True, help="Required: enable M1.2 hot dev mode (SWC + 8ms debounce)")
     dev.add_argument("--dry-run", action="store_true", help="Print discovered link and startup commands only")
@@ -1811,6 +1874,8 @@ def main(
     raw = list(sys.argv[1:] if argv is None else argv)
     if raw and raw[0] == "live":
         return run_live(raw[1:], repo_root=repo_root)
+    if raw and raw[0] == "fusion":
+        return run_fusion(raw[1:], repo_root=repo_root)
     parser = build_parser()
     args = parser.parse_args(raw)
 

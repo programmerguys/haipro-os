@@ -59,6 +59,7 @@ internal class AgentGatewayProtocol private constructor() {
             "artifacts/publish", "artifacts/mark", "artifacts/list", "artifacts/read", "files/read",
             "remote/nodes",
             "github/status", "github/config", "github/token/set", "github/token/clear",
+            "fusion",
             COMPOSER_READ, COMPOSER_WRITE, COMPOSER_IMPORT, COMPOSER_MOVE, COMPOSER_RECEIPT, COMPOSER_ATTACH,
             COMPOSER_REMOVE, COMPOSER_PLUGIN_ADD, COMPOSER_PLUGIN_REMOVE, COMPOSER_QUOTE_SET, COMPOSER_QUOTE_CLEAR, COMPOSER_OPTIONS_READ, COMPOSER_OPTIONS_WRITE, COMPOSER_SUBMIT, COMPOSER_SETTLE, COMPOSER_RELEASE,
             COMPOSER_HANDOFF, COMPOSER_RESTORE, COMPOSER_RESTORE_TASK, COMPOSER_CREATE_THREAD, COMPOSER_PRESERVE_DRAFT,
@@ -96,6 +97,29 @@ internal class AgentGatewayProtocol private constructor() {
          */
         @JvmField val DELEGATE_OPERATIONS: Set<String> = java.util.Set.of("list", "status", "events", "cancel", "adopt", "send",
             "sessions_list", "sessions_read")
+        /**
+         * Phone Fusion Mode (`haipro` control `fusion/<operation>`, Fusion contract §3.1, docs/fusion/README.md): the
+         * shared snapshot (`status`) and every Fusion group's actions, exactly as the Agent reaches them through the
+         * `haipro` op. The gateway names the native action; the task service (FusionActions and its groups) validates
+         * `args`. A group that is not installed answers `FUSION_GROUP_UNAVAILABLE`. Owner only (`AgentGatewayProvider`).
+         */
+        @JvmField val FUSION_OPERATIONS: Set<String> = java.util.Set.of("status",
+            "task/list", "task/get", "task/answer", "task/hide", "task/unhide", "task/open", "task/track", "task/inject", "task/clear",
+            "notch/shown", "ledger/get", "ledger/reset",
+            "sidekey/state", "sidekey/arm",
+            "field/propose", "field/get", "field/insert", "field/discard", "field/probe", "tools/list", "tools/call",
+            "saved/add", "saved/list", "saved/get", "saved/delete", "saved/read", "entry/oneshot",
+            "rules/get", "rules/set", "rules/recent", "apps/list",
+            "wheel/recommend", "fleet/status", "fleet/handoff")
+
+        /** The task-service control call one `fusion` operation becomes: `{...args, op: "haipro", action: "fusion/<operation>"}`. */
+        @JvmStatic
+        @Throws(Exception::class)
+        fun fusionExchange(operation: String, args: JSONObject): JSONObject {
+            if (operation !in FUSION_OPERATIONS) throw IOException("UNSUPPORTED_FUSION_OPERATION")
+            if (args.has("op") || args.has("action")) throw IOException("UNSUPPORTED_PARAMETER")
+            return JSONObject(args.toString()).put("op", "haipro").put("action", "fusion/$operation")
+        }
         /** `delegates` operations that read machine-side conversations (`sessions/<list|read>`, always `scope:"remote"`). */
         @JvmField val DELEGATE_SESSION_OPERATIONS: Set<String> = java.util.Set.of("sessions_list", "sessions_read")
 
@@ -579,7 +603,7 @@ internal class AgentGatewayProtocol private constructor() {
                 "pluginManager" -> java.util.Set.of("operation", "argument", "name", "arguments")
                 "decide" -> java.util.Set.of("state", "questions")
                 "generateUi" -> java.util.Set.of("requestId", "instructions", "prompt", "catalogVersion")
-                "panels", "cardView", "events", "screens", "delegates" -> java.util.Set.of("operation", "args")
+                "panels", "cardView", "events", "screens", "delegates", "fusion" -> java.util.Set.of("operation", "args")
                 "setSystemAi" -> java.util.Set.of("enabled")
                 "bindSystemAiModel" -> java.util.Set.of("scene", "model")
                 "restoreSystemAi" -> java.util.Set.of("undo")
@@ -646,6 +670,10 @@ internal class AgentGatewayProtocol private constructor() {
                 val operation = text(input, "operation", 16)
                 if (operation !in DELEGATE_OPERATIONS) throw IOException("UNSUPPORTED_DELEGATE_OPERATION")
                 delegateExchange(operation, input.getJSONObject("args"))
+            }
+            if (action == "fusion") {
+                // As for `delegates`: the gateway names the native operation; the task service validates `args`.
+                fusionExchange(text(input, "operation", 32), input.getJSONObject("args"))
             }
             if (action == "mainReply") {
                 if (input.optString("action") != "read") throw IOException("INVALID_ARGUMENT")

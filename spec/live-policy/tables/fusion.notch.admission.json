@@ -1,0 +1,164 @@
+{
+  "schema": "haipro.policy/1",
+  "id": "fusion.notch.admission",
+  "kind": "decision",
+  "port": {
+    "id": "fusion.notch.admission",
+    "abi": 1
+  },
+  "meta": {
+    "title": "刘海准入",
+    "basis": "Fusion contract §3.1 / appendix B @ 4b7dc54f"
+  },
+  "decision": {
+    "rows": [
+      {
+        "if": {
+          "hidden": true
+        },
+        "out": "none"
+      },
+      {
+        "if": {
+          "kind": "needs",
+          "inChat": true
+        },
+        "out": "none"
+      },
+      {
+        "if": {
+          "kind": "needs",
+          "locked": true
+        },
+        "out": "needsQuiet"
+      },
+      {
+        "if": {
+          "kind": "needs",
+          "cardOpen": true
+        },
+        "out": "needsQuiet"
+      },
+      {
+        "if": {
+          "kind": "needs",
+          "budgetLeftBelow": 1
+        },
+        "out": "needsQuiet"
+      },
+      {
+        "if": {
+          "kind": "needs"
+        },
+        "out": "needs"
+      },
+      {
+        "if": {
+          "kind": "failed",
+          "outsideChat": true,
+          "locked": false,
+          "budgetLeftAtLeast": 1
+        },
+        "out": "hint"
+      },
+      {
+        "if": {
+          "kind": "failed",
+          "outsideChat": true
+        },
+        "out": "flash"
+      },
+      {
+        "if": {
+          "kind": "failed",
+          "inChat": true
+        },
+        "out": "flash"
+      },
+      {
+        "if": {
+          "kind": "failed",
+          "locked": true
+        },
+        "out": "none"
+      },
+      {
+        "if": {
+          "kind": "failed"
+        },
+        "out": "lit"
+      },
+      {
+        "if": {
+          "kind": "done",
+          "inChat": true
+        },
+        "out": "none"
+      },
+      {
+        "if": {
+          "kind": "done",
+          "locked": true
+        },
+        "out": "none"
+      },
+      {
+        "if": {
+          "kind": "done",
+          "ack": true,
+          "short": true,
+          "cardOpen": false
+        },
+        "out": "hint"
+      },
+      {
+        "if": {
+          "kind": "done"
+        },
+        "out": "lit"
+      },
+      {
+        "if": {
+          "kind": "running",
+          "inChat": true
+        },
+        "out": "none"
+      },
+      {
+        "if": {
+          "kind": "running",
+          "locked": true
+        },
+        "out": "none"
+      },
+      {
+        "if": {
+          "kind": "running",
+          "immersive": true
+        },
+        "out": "none"
+      },
+      {
+        "if": {
+          "kind": "running",
+          "tracked": true
+        },
+        "out": "line"
+      },
+      {
+        "if": {
+          "kind": "running",
+          "ageMsBelow": 20000
+        },
+        "out": "none"
+      },
+      {
+        "if": {
+          "kind": "running"
+        },
+        "out": "line"
+      }
+    ],
+    "default": "none"
+  }
+}

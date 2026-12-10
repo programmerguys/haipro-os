@@ -1,0 +1,36 @@
+{
+  "schema": "haipro.fusion-feed/1",
+  "seq": 6,
+  "at": 1765339440123,
+  "boot": "b3f1c0de",
+  "tasks": [
+    {
+      "id": "dlg-7c2e",
+      "source": "delegate",
+      "state": "needs",
+      "title": "推送 PR #148",
+      "origin": {
+        "node": "mac-mini",
+        "nodeLabel": "Mac mini",
+        "agent": "Claude"
+      },
+      "threadId": "aea713fe-0000-4000-8000-000000000001",
+      "startedAt": 1765339012000,
+      "updatedAt": 1765339440100,
+      "progress": {
+        "done": 4,
+        "total": 5
+      },
+      "needs": {
+        "askId": "t3-1",
+        "text": "在 T3 里等你回答",
+        "options": [],
+        "answerable": false
+      },
+      "result": null,
+      "ack": false,
+      "tracked": false,
+      "hidden": false
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "schema": "haipro.policy/1",
+  "id": "systemui.island.fusion.params",
+  "kind": "params",
+  "port": {
+    "id": "systemui.island.fusion.params",
+    "abi": 1
+  },
+  "meta": {
+    "title": "岛原生 Fusion 线",
+    "basis": "Fusion contract §3.1 / appendix B @ 4b7dc54f"
+  },
+  "params": {
+    "nativeLine": true,
+    "idlePlate": false,
+    "lineWidthDp": 76.0,
+    "lineHeightDp": 2.0,
+    "lineOffsetDp": 15.0,
+    "sweepMs": 1300,
+    "doneFlashMs": 1000,
+    "morphMs": 320
+  }
+}

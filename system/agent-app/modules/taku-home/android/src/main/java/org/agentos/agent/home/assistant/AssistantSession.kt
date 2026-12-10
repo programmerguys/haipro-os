@@ -28,6 +28,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.agentos.agent.home.ScreenState
+import org.agentos.agent.home.fusion.core.FusionSeams
 import org.json.JSONArray
 import org.json.JSONObject
 import org.agentos.agent.home.menuscan.MenuCapture
@@ -48,6 +49,8 @@ data class AssistantState(
   val hintExpanded: Boolean = false,
   val voiceFailure: String? = null,
   val holdZone: VoiceGesture.Zone = VoiceGesture.Zone.None,
+  /** The Fusion key under the finger during a hold (FusionSeams.holdZones, FM-6A); always null without it. */
+  val holdKey: String? = null,
   val island: IslandMode = IslandMode.Hidden,
   /** Explicit user presentation request; survives sampled Expanded -> Expanded updates. */
   val expansionRequest: Long = 0,
@@ -317,10 +320,15 @@ class AssistantSession private constructor(private val context: Context, private
               island = if (current.buildingApp && current.island == IslandMode.Hidden) IslandMode.Collapsed else current.island)
           }
           IslandHandoff.Outcome.DROP -> flow.update { if (it.handoff == handoff) it.copy(handoff = null) else it }
-          IslandHandoff.Outcome.REVEAL -> flow.update { current ->
-            if (current.handoff != handoff) current
-            else current.copy(handoff = null, revealPending = true, island = IslandMode.Expanded,
-              expansionRequest = ++expansionSequence)
+          IslandHandoff.Outcome.REVEAL -> {
+            // Fusion seam (FM-0): FM-1 may keep a finished turn quiet (the notch line lights instead of a card).
+            val quiet = FusionSeams.reveal?.onReveal(handoff.threadId, s.needsUser, s.error != null) == FusionSeams.Reveal.Quiet
+            flow.update { current ->
+              if (current.handoff != handoff) current
+              else if (quiet) current.copy(handoff = null)
+              else current.copy(handoff = null, revealPending = true, island = IslandMode.Expanded,
+                expansionRequest = ++expansionSequence)
+            }
           }
         }
       }
@@ -402,7 +410,12 @@ class AssistantSession private constructor(private val context: Context, private
     }
   }
 
-  private fun publishGesture() = flow.update { it.copy(holdZone = gesture.zone) }
+  /**
+   * Publishes the gesture's zone. Once the finger is no longer held (released, latched, cancelled, handed to Live
+   * Talk, revoked) the Fusion key goes too: a key left over from a cancelled hold must never be read as the next
+   * plain release (FusionSeams.holdZones, FM-6A). Without that seam holdKey is always null and this changes nothing.
+   */
+  private fun publishGesture() = flow.update { it.copy(holdZone = gesture.zone, holdKey = if (gesture.held) it.holdKey else null) }
 
   fun prepareHold(id: String, source: String, startedAt: Long): Boolean {
     if (id == gesture.id) return false
@@ -411,7 +424,8 @@ class AssistantSession private constructor(private val context: Context, private
     val changed = gesture.prepare(id, source, startedAt, android.os.SystemClock.uptimeMillis())
     if (changed) {
       heldMenu = if (source == "system") MenuCapture.currentReview() else null
-      flow.update { it.copy(holdZone = gesture.zone, voiceEntrySubmitted = false) }
+      // A new hold starts with no Fusion key, whatever an earlier one left.
+      flow.update { it.copy(holdZone = gesture.zone, holdKey = null, voiceEntrySubmitted = false) }
     }
     return changed
   }
@@ -451,14 +465,25 @@ class AssistantSession private constructor(private val context: Context, private
       throw AssistantException("INVALID_ARGUMENT", "coordinates must be finite and dimensions positive")
     val zone = org.agentos.agent.home.ui.assistant.VoiceArcs(width, height, context.resources.displayMetrics.density)
       .zone(androidx.compose.ui.geometry.Offset(x, y), width * 16f / 412f)
-    val changed = zone != gesture.zone
+    // Fusion seam (FM-0): a Fusion key under the finger (FM-6A's wheel); null and unchanged without it.
+    val key = FusionSeams.holdZones?.key(x, y, width, height)
+    val keyChanged = key != flow.value.holdKey
+    val changed = zone != gesture.zone || keyChanged
     gesture.move(zone); publishGesture()
+    if (keyChanged) flow.update { it.copy(holdKey = key) }
     return changed
   }
 
   fun releaseHold() {
     if (!gesture.held) return // The latched page / Live Talk owns subsequent taps.
     if (gesture.phase == VoiceGesture.Phase.Pending) return cancelVoice()
+    // Fusion seam (FM-0): a release on a Fusion key belongs to that key when its owner takes it.
+    val key = flow.value.holdKey
+    if (key != null) {
+      flow.update { it.copy(holdKey = null) }
+      val zones = FusionSeams.holdZones
+      if (zones != null && zones.release(key, this)) return
+    }
     when (gesture.zone) {
       VoiceGesture.Zone.Cancel -> cancelVoice()
       VoiceGesture.Zone.KeepTalking -> keepTalking()
@@ -1908,7 +1933,7 @@ class AssistantSession private constructor(private val context: Context, private
       .put("share", s.share?.json() ?: JSONObject.NULL)
       .put("pollPreparation", s.pollPreparation).put("pollSource", s.pollSource?.json() ?: JSONObject.NULL)
       .put("sending", s.sending).put("abandoned", s.abandoned)
-      .put("hintExpanded", s.hintExpanded).put("voiceContinuous", s.voiceContinuous).put("voicePaused", s.voicePaused).put("holdZone", s.holdZone.name.lowercase())
+      .put("hintExpanded", s.hintExpanded).put("voiceContinuous", s.voiceContinuous).put("voicePaused", s.voicePaused).put("holdZone", s.holdZone.name.lowercase()).put("holdKey", s.holdKey ?: JSONObject.NULL)
       .put("gesture", JSONObject().put("id", gesture.id).put("source", gesture.source)
         .put("phase", gesture.phase.name.lowercase()).put("sequence", gesture.sequence)
         .put("startedAt", gesture.startedAt).put("updatedAt", gesture.updatedAt))

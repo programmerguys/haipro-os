@@ -72,7 +72,10 @@ public final class AgentCells {
         new Entry("stream.cursor", "stream/<session>", "js", AGENT, true, 1, 1, 256, HOUR, "stream", true),
         new Entry("home.pager", "home/pager", "native", AGENT, true, 1, 1, 64, 10 * MINUTE, "native", true),
         new Entry("assistant.session", "assistant/session", "native", AGENT, true, 1, 1, 1024, HOUR, "native", true),
-        new Entry("liveos.restore", "liveos/restore", "js", AGENT, true, 1, 1, 2048, HOUR, "diagnostics", false)));
+        new Entry("liveos.restore", "liveos/restore", "js", AGENT, true, 1, 1, 2048, HOUR, "diagnostics", false),
+        // Fusion FM-0 (contract §3.1 #30): the notch's presentation and deadline (FM-1), the -1 page's tab (FM-5).
+        new Entry("fusion.notch", "fusion/notch", "native", AGENT, true, 1, 1, 1024, HOUR, "native", true),
+        new Entry("fusion.page", "fusion/page", "js", AGENT, true, 1, 1, 256, DAY, "panel", true)));
 
     /** The table entry for a concrete key of {@link #FILE}, or null. */
     public static Entry match(String key) {
@@ -119,11 +122,53 @@ public final class AgentCells {
             return value;
         }, value -> StateJson.write(value).getBytes(StandardCharsets.UTF_8)).build());
 
+    /**
+     * {@code fusion/notch}: the notch's presentation now (FM-1). The deadline survives a Home restart, and so does
+     * {@code firstLit} (when the current task first lit), so "lit for at most litMaxMs from first light" (contract
+     * §2.7.2) still holds after one. {@code lit} keeps the newest {@link #NOTCH_LIT_MAX} ids, newest last.
+     */
+    static final int NOTCH_LIT_MAX = 32;
+    static final java.util.Set<String> NOTCH_PRESENTATIONS = new java.util.HashSet<>(Arrays.asList("idle", "line", "lit", "hint", "needs", "card"));
+    public static final CellSpec<Map<String, Object>> FUSION_NOTCH = new CellSpec<>("fusion.notch", 1, 1, 1024, HOUR,
+        Codec.<Map<String, Object>>builder(payload -> fusionNotch(StateJson.object(utf8(payload))),
+            value -> StateJson.write(fusionNotch(value)).getBytes(StandardCharsets.UTF_8)).build());
+
+    private static Map<String, Object> fusionNotch(Map<String, Object> value) {
+        Object presentation = value.get("presentation");
+        if (!(presentation instanceof String) || !NOTCH_PRESENTATIONS.contains(presentation)) throw new IllegalArgumentException("presentation");
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("presentation", presentation);
+        Object task = value.get("taskId");
+        if (task != null) {
+            if (!(task instanceof String) || ((String) task).isEmpty() || ((String) task).length() > 128) throw new IllegalArgumentException("taskId");
+            out.put("taskId", task);
+        }
+        for (String key : new String[] {"until", "firstLit"}) {
+            Object at = value.get(key);
+            if (at == null) continue;
+            if (!(at instanceof Long) || (Long) at < 0) throw new IllegalArgumentException(key);
+            out.put(key, at);
+        }
+        List<Object> lit = new ArrayList<>();
+        Object listed = value.get("lit");
+        if (listed != null) {
+            if (!(listed instanceof List)) throw new IllegalArgumentException("lit");
+            for (Object id : (List<?>) listed) {
+                if (!(id instanceof String) || ((String) id).isEmpty() || ((String) id).length() > 128) throw new IllegalArgumentException("lit");
+                lit.add(id);
+            }
+        }
+        // Newest last: past the cap the oldest go, so a task that just lit is never forgotten (and never relit).
+        out.put("lit", lit.size() > NOTCH_LIT_MAX ? new ArrayList<>(lit.subList(lit.size() - NOTCH_LIT_MAX, lit.size())) : lit);
+        return out;
+    }
+
     /** Typed specs of the native cells, by type (the golden test walks these). */
     public static Map<String, CellSpec<?>> nativeSpecs() {
         Map<String, CellSpec<?>> out = new LinkedHashMap<>();
         out.put(HOME_PAGER.type, HOME_PAGER);
         out.put(ASSISTANT_SESSION.type, ASSISTANT_SESSION);
+        out.put(FUSION_NOTCH.type, FUSION_NOTCH);
         return out;
     }
 

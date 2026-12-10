@@ -177,7 +177,7 @@ test('the JS cells match spec/live-state/cells.json and their goldens', () => {
   assert.deepEqual(jsRows, Object.values(CELLS).map(s => s.type).sort(), 'every enveloped JS row has a codec');
   assert.deepEqual(SPEC.restoreOrder, [...RESTORE_ORDER]);
   const keyOf = {session: keys.session, route: keys.route, panel: keys.panel('<host>'), attachments: keys.attachments('<session>'),
-    focus: keys.focus('<session>'), stream: keys.stream('<session>'), restore: keys.restore};
+    focus: keys.focus('<session>'), stream: keys.stream('<session>'), restore: keys.restore, fusionPage: keys.fusionPage};
   for (const [name, spec] of Object.entries(CELLS)) assert.equal(byType.get(spec.type).key, keyOf[name], `${spec.type} key`);
 });
 

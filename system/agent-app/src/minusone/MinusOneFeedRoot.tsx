@@ -28,9 +28,15 @@ import {renderChatMarkdown, useChatCardRenderer} from '../chat/chatRenderers';
 import {startChatAppearance} from '../native/chatAppearance';
 import {useHotBundleFirstFrame} from '../native/hotBundle';
 import {minusOneInsets} from './minusOneLayout';
+import {fusionPage} from '../fusion/fusionPage';
+// The Fusion -1 page (FM-5) registers itself here; empty until then, so the page shows the chat alone.
+import '../fusion/page';
 
 // The chat background setting; safe to start again if the conversation Activity already did.
 startChatAppearance();
+
+// The Fusion -1 page around the chat (FM-5), registered by the '../fusion/page' import above; null shows the chat alone.
+const FusionPage = fusionPage();
 
 const copy = {
   en: {openFailed: 'Open Taku to continue', failed: 'The conversation could not be shown here.', open: 'Open Taku'},
@@ -54,7 +60,9 @@ export default function MinusOneFeedRoot({navigationBarBottom}: MinusOneFeedProp
   return <View style={styles.root}>
     <ChatHostProvider host={host}>
       <MinusOneBoundary language={language} onOpen={host.openConversation}>
-        <MinusOneChat navigationBarBottom={navigationBarBottom}/>
+        {FusionPage
+          ? <FusionPage chat={<MinusOneChat navigationBarBottom={navigationBarBottom}/>} navigationBarBottom={navigationBarBottom}/>
+          : <MinusOneChat navigationBarBottom={navigationBarBottom}/>}
       </MinusOneBoundary>
     </ChatHostProvider>
   </View>;

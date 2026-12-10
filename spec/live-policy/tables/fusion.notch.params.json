@@ -1,0 +1,24 @@
+{
+  "schema": "haipro.policy/1",
+  "id": "fusion.notch.params",
+  "kind": "params",
+  "port": {
+    "id": "fusion.notch.params",
+    "abi": 1
+  },
+  "meta": {
+    "title": "刘海时长与预算",
+    "basis": "Fusion contract §3.1 / appendix B @ 4b7dc54f"
+  },
+  "params": {
+    "doneLitMs": 10000,
+    "doneDeferMaxMs": 3600000,
+    "litMaxMs": 30000,
+    "hintMs": 1800,
+    "hintPermissionMs": 6000,
+    "hintMaxChars": 24,
+    "ackWindowMs": 15000,
+    "hourLimit": 2,
+    "trustedOverlay": "auto"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "schema": "haipro.policy/1",
+  "id": "fusion.appearance.params",
+  "kind": "params",
+  "port": {
+    "id": "fusion.appearance.params",
+    "abi": 1
+  },
+  "meta": {
+    "title": "外观参数",
+    "basis": "Fusion contract §3.1 / appendix B @ 4b7dc54f"
+  },
+  "params": {
+    "overApp": "system",
+    "minusOne": "chat"
+  }
+}

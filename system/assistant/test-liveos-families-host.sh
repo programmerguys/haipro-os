@@ -37,7 +37,7 @@ lab=system/assistant/broker/org/agentos/lab
  -sourcepath system/assistant/broker:system/assistant/src:system/live-kernel/java \
  $lab/LiveOsFamilies.java $lab/HaiproControl.java system/live-kernel/java/com/haipro/live/LiveKernel.java \
  system/assistant/tests/liveos-families/org/agentos/lab/LiveOsFamiliesTest.java
-for family in LivePolicyActions ShellLaneActions StateActions HotPatchActions EvolveActions; do
+for family in LivePolicyActions ShellLaneActions StateActions HotPatchActions EvolveActions FusionActions; do
   [ ! -e "$task_out/classes/org/agentos/lab/$family.class" ] || { echo "a family class leaked into the test classpath: $family" >&2; exit 1; }
 done
 "$JDK/bin/java" -cp "$task_out/classes:$task_json" org.agentos.lab.LiveOsFamiliesTest

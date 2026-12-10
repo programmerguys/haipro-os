@@ -10,7 +10,8 @@ import org.json.JSONObject
  * No Android access here.
  */
 internal object ComposerQuote {
-    val KINDS = setOf("message", "reply", "task", "card")
+    /** `selection`: text the user selected in another app (Fusion text menu, FM-4); title is that app's name. */
+    val KINDS = setOf("message", "reply", "task", "card", "selection")
     /** Longest quoted text kept; longer text is cut with an ellipsis (the model gets the same excerpt). */
     const val TEXT_LIMIT = 2_000
     private const val TITLE_LIMIT = 120

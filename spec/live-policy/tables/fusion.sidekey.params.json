@@ -1,0 +1,18 @@
+{
+  "schema": "haipro.policy/1",
+  "id": "fusion.sidekey.params",
+  "kind": "params",
+  "port": {
+    "id": "fusion.sidekey.params",
+    "abi": 1
+  },
+  "meta": {
+    "title": "侧键参数",
+    "basis": "Fusion contract §3.1 / appendix B @ 4b7dc54f"
+  },
+  "params": {
+    "hold": true,
+    "holdDecideMs": 300,
+    "holdMaxMs": 60000
+  }
+}

@@ -1,0 +1,34 @@
+{
+  "schema": "haipro.policy-port/1",
+  "id": "fusion.field.params",
+  "abi": 1,
+  "host": "agent",
+  "kind": "params",
+  "meta": {
+    "title": "Fusion write-back behaviour",
+    "hostClass": "org.agentos.agent.home.fusion.field (FM-3)"
+  },
+  "params": {
+    "insertMode": {
+      "type": "string",
+      "default": "paste",
+      "maxLength": 16,
+      "values": [
+        "paste",
+        "setText"
+      ]
+    },
+    "parkMinutes": {
+      "type": "int",
+      "min": 0,
+      "max": 1440,
+      "default": 10
+    },
+    "idleDismissMs": {
+      "type": "int",
+      "min": 0,
+      "max": 3600000,
+      "default": 120000
+    }
+  }
+}

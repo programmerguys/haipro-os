@@ -160,7 +160,61 @@ final class PhoneNativeTools {
   tools.put(ProactiveEvents.definition());
   tools.put(AudioBridge.definition());
   tools.put(PhoneSurf.definition());
+  appendFusionTools(tools);
   return new JSONArray().put(new JSONObject().put("type","namespace").put("name","taku_phone").put("description","Authorized user's Android phone primitives. Actions use the server-assigned per-thread execution screen; the model cannot select another thread's screen. With explicit user intent, prepare_foreground_draft may address a verified conversation on the main screen and notebook_open may open a saved Notebook item or its original post there.").put("tools",tools));
+ }
+ // ---- Fusion seam (FM-0, docs/fusion/README.md) ----
+ // A fusion group may publish tools of its own (fusion/tools/list) and serve them (fusion/tools/call). Both go
+ // through LiveOsFamilies.dispatch: with the family or the group absent, failing, or answering something malformed,
+ // there are no extra tools and every call takes the path it took before. A fusion tool never replaces a built-in.
+ private static final java.util.regex.Pattern FUSION_TOOL_NAME=java.util.regex.Pattern.compile("[a-z][a-z0-9_]{0,63}");
+ private static volatile java.util.Set<String> builtinNames;
+ private static void appendFusionTools(JSONArray tools){
+  java.util.Set<String> builtins=new java.util.HashSet<>();
+  for(int i=0;i<tools.length();i++){JSONObject t=tools.optJSONObject(i);if(t!=null)builtins.add(t.optString("name"));}
+  builtinNames=java.util.Collections.unmodifiableSet(builtins);
+  for(JSONObject definition:fusionTools(builtins))tools.put(definition);
+ }
+ /** Well-formed fusion tool definitions whose names are not built-in; empty whenever fusion cannot answer. */
+ private static java.util.List<JSONObject> fusionTools(java.util.Set<String> builtins){
+  java.util.List<JSONObject> out=new java.util.ArrayList<>();
+  JSONArray listed;
+  try{JSONObject answer=LiveOsFamilies.dispatch("fusion/tools/list",new JSONObject(),null);listed=answer==null?null:answer.optJSONArray("tools");}
+  catch(InterruptedException stopped){Thread.currentThread().interrupt();return out;}
+  catch(Exception|LinkageError unavailable){return out;}
+  if(listed==null)return out;
+  java.util.Set<String> seen=new java.util.HashSet<>();
+  for(int i=0;i<listed.length()&&out.size()<16;i++){
+   JSONObject t=listed.optJSONObject(i);
+   if(t==null||!"function".equals(t.opt("type"))||!(t.opt("name") instanceof String)||!(t.opt("description") instanceof String)||t.optJSONObject("inputSchema")==null)continue;
+   String name=t.optString("name");
+   if(!FUSION_TOOL_NAME.matcher(name).matches()||builtins.contains(name)||!seen.add(name))continue;
+   out.add(t);
+  }
+  return out;
+ }
+ /** Whether {@code name} is a fusion tool right now (and not a built-in). */
+ private static boolean fusionTool(String name){
+  java.util.Set<String> builtins=builtinNames;
+  if(builtins==null){
+   try{definitions();}catch(InterruptedException stopped){Thread.currentThread().interrupt();return false;}catch(Exception unavailable){return false;}
+   builtins=builtinNames;
+  }
+  if(builtins==null||builtins.contains(name))return false;
+  for(JSONObject t:fusionTools(builtins))if(t.optString("name").equals(name))return true;
+  return false;
+ }
+ /** Serves a fusion tool; null when fusion went away meanwhile, so the call takes its old path. */
+ private static JSONObject fusionCall(JSONObject p,String name,JSONObject args)throws Exception{
+  JSONObject answer;
+  try{answer=LiveOsFamilies.dispatch("fusion/tools/call",new JSONObject().put("tool",name).put("arguments",args)
+    .put("threadId",p.optString("threadId")).put("turnId",p.optString("turnId")),p.optString("threadId"));}
+  catch(IllegalStateException unavailable){
+   if(LiveOsFamilies.UNAVAILABLE.equals(unavailable.getMessage())||"FUSION_GROUP_UNAVAILABLE".equals(unavailable.getMessage()))return null;
+   throw unavailable;
+  }
+  if(answer==null)return null;
+  return answer.opt("contentItems") instanceof JSONArray?answer:text(answer.toString());
  }
  static JSONObject string(int max)throws Exception{return new JSONObject().put("type","string").put("minLength",1).put("maxLength",max);}
  private static JSONObject notebookEntryId()throws Exception{return string(64).put("minLength",64).put("pattern","^[0-9a-f]{64}$");}
@@ -242,6 +296,7 @@ final class PhoneNativeTools {
     args.remove("after");args.remove("mode");
    }
   }
+  if(fusionTool(name)){JSONObject served=fusionCall(p,name,args);if(served!=null)return served;}
   if(name.equals("surf")){
    try{return PhoneSurf.execute(PhoneSurf.prepare(p),false);}
    catch(InterruptedException stopped){throw stopped;}

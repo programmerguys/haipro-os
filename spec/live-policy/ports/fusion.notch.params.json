@@ -1,0 +1,71 @@
+{
+  "schema": "haipro.policy-port/1",
+  "id": "fusion.notch.params",
+  "abi": 1,
+  "host": "agent",
+  "kind": "params",
+  "meta": {
+    "title": "Fusion notch timings and budget",
+    "hostClass": "org.agentos.agent.home.fusion.notch (FM-1)",
+    "users": "doneLitMs/doneDeferMaxMs/litMaxMs (2.7.2), hintMs/hintPermissionMs/hintMaxChars (hint bar), ackWindowMs (ack), hourLimit (R8, 0 = unlimited), trustedOverlay (2.6)"
+  },
+  "params": {
+    "doneLitMs": {
+      "type": "int",
+      "min": 0,
+      "max": 3600000,
+      "default": 10000
+    },
+    "doneDeferMaxMs": {
+      "type": "int",
+      "min": 0,
+      "max": 86400000,
+      "default": 3600000
+    },
+    "litMaxMs": {
+      "type": "int",
+      "min": 0,
+      "max": 3600000,
+      "default": 30000
+    },
+    "hintMs": {
+      "type": "int",
+      "min": 0,
+      "max": 60000,
+      "default": 1800
+    },
+    "hintPermissionMs": {
+      "type": "int",
+      "min": 0,
+      "max": 60000,
+      "default": 6000
+    },
+    "hintMaxChars": {
+      "type": "int",
+      "min": 1,
+      "max": 200,
+      "default": 24
+    },
+    "ackWindowMs": {
+      "type": "int",
+      "min": 0,
+      "max": 600000,
+      "default": 15000
+    },
+    "hourLimit": {
+      "type": "int",
+      "min": 0,
+      "max": 1000,
+      "default": 2
+    },
+    "trustedOverlay": {
+      "type": "string",
+      "default": "auto",
+      "maxLength": 16,
+      "values": [
+        "auto",
+        "off"
+      ]
+    }
+  }
+}

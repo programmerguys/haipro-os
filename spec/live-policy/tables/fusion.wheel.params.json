@@ -1,0 +1,24 @@
+{
+  "schema": "haipro.policy/1",
+  "id": "fusion.wheel.params",
+  "kind": "params",
+  "port": {
+    "id": "fusion.wheel.params",
+    "abi": 1
+  },
+  "meta": {
+    "title": "轮盘参数",
+    "basis": "Fusion contract §3.1 / appendix B @ 4b7dc54f"
+  },
+  "params": {
+    "base": "ask,shot,rec,save,tr",
+    "web": "ask,shot,rec,save,tr",
+    "mail": "ask,shot,rec,save,tr",
+    "baseRec": "summary",
+    "webRec": "summary",
+    "mailRec": "reply",
+    "recommendWaitMs": 400,
+    "browsers": "com.android.chrome,org.mozilla.firefox,com.microsoft.emmx,com.brave.browser,com.UCMobile,com.tencent.mtt,com.quark.browser",
+    "mailApps": "com.google.android.gm,com.microsoft.office.outlook,com.netease.mail,com.tencent.androidqqmail"
+  }
+}

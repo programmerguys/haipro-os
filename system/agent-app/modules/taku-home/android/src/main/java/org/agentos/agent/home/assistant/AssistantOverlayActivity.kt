@@ -109,6 +109,8 @@ class AssistantOverlayActivity : AppCompatActivity() {
         if (!session.canOpenText) return false
         session.open(EntryMode.Text)
         quickDispatch.value = intent.getBooleanExtra(SystemAssistantEntry.EXTRA_QUICK_DISPATCH, false)
+        // Fusion seam (FM-0): the quote label's target for this text entry (FM-2 / FM-4); nothing without it.
+        org.agentos.agent.home.fusion.core.FusionSeams.overlayTarget?.invoke(intent)
       }
       "voice" -> {
         val id = intent.getStringExtra("gestureId").orEmpty()

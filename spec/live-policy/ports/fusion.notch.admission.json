@@ -1,0 +1,38 @@
+{
+  "schema": "haipro.policy-port/1",
+  "id": "fusion.notch.admission",
+  "abi": 1,
+  "host": "agent",
+  "kind": "decision",
+  "meta": {
+    "title": "Fusion notch admission: what one task shows on the notch now",
+    "hostClass": "org.agentos.agent.home.fusion.notch (FM-1, FusionNotchReducer)",
+    "inputs": "kind is the task state (running needs done failed stopped); ageMs since start; budgetLeft = hourLimit - hourUsed (large when unlimited)",
+    "outputs": "none line lit hint needs needsQuiet flash (contract §1.4)"
+  },
+  "decision": {
+    "inputs": {
+      "kind": "string",
+      "inChat": "bool",
+      "ageMs": "int",
+      "outsideChat": "bool",
+      "ack": "bool",
+      "tracked": "bool",
+      "short": "bool",
+      "budgetLeft": "int",
+      "locked": "bool",
+      "immersive": "bool",
+      "cardOpen": "bool",
+      "hidden": "bool"
+    },
+    "outputs": [
+      "none",
+      "line",
+      "lit",
+      "hint",
+      "needs",
+      "needsQuiet",
+      "flash"
+    ]
+  }
+}

@@ -57,6 +57,8 @@ fun BoxScope.AssistantLayer(
 
   VoiceHoldOverlay(scene, visible = state.entry == EntryMode.Voice, voice = voice,
     zone = state.holdZone, continuous = state.voiceContinuous, session = session)
+  // Fusion seam (FM-0): FM-6A's wheel keys over the hold arcs; nothing without it.
+  org.agentos.agent.home.fusion.core.FusionSeams.holdOverlay?.invoke(this, state.holdKey)
 
   if (state.entry == EntryMode.Text) Box(Modifier.fillMaxSize().pointerInput(session) {
     detectTapGestures { session.closeEntry() }

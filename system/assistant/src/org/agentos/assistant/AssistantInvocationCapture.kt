@@ -30,7 +30,11 @@ internal object AssistantInvocationCapture {
         val grant: InvocationGrant = InvocationGrant.NONE,
         /** The invoking client's ID for this invocation; a submit naming it may read this capture. */
         val id: String? = null,
+        /** Fusion seam (FM-0): the invocation's target as Home described it (FusionTarget JSON), or null. */
+        val fusion: String? = null,
     )
+    /** The largest `fusion` object a `receive` may carry, serialized. */
+    const val FUSION_MAX_BYTES = 2048
 
     private var invocation: Invocation? = null
     /** An invocation a message was already sent for before its capture arrived: it forfeits the grant. */
@@ -86,8 +90,13 @@ internal object AssistantInvocationCapture {
                     JSONObject().put("token", current.token)
                 }
                 "receive" -> {
-                    if (input.length() != 3 || input.opt("token") !is String || input.opt("foreground") !is String ||
-                        input.getString("foreground").length > 512) throw IOException("INVALID_ARGUMENT")
+                    // A fourth key is allowed only as `fusion` (Fusion FM-0): an object of at most 2048 bytes.
+                    val fusion = input.opt("fusion")
+                    val keys = if (input.has("fusion")) 4 else 3
+                    if (input.length() != keys || input.opt("token") !is String || input.opt("foreground") !is String ||
+                        input.getString("foreground").length > 512 ||
+                        (input.has("fusion") && (fusion !is JSONObject ||
+                            fusion.toString().toByteArray(Charsets.UTF_8).size > FUSION_MAX_BYTES))) throw IOException("INVALID_ARGUMENT")
                     val current = invocation
                     if (current == null || current.received || input.getString("token") != current.token ||
                         SystemClock.elapsedRealtime() - current.capturedAt > 10_000) throw IOException("CAPTURE_EXPIRED")
@@ -100,6 +109,7 @@ internal object AssistantInvocationCapture {
                         foreground = foreground,
                         image = image,
                         grant = if (sensitive) InvocationGrant.NONE else current.grant,
+                        fusion = if (sensitive) null else (fusion as? JSONObject)?.toString(),
                     )
                     JSONObject().put("available", image != null)
                 }
@@ -177,6 +187,7 @@ internal object AssistantInvocationCapture {
             }
             options.put("includeScreenshot", true)
             options.put("invocationScreenshot", requestId).put("invocationForeground", current.foreground)
+            current.fusion?.let { options.put("invocationFusion", JSONObject(it)) }
         } catch (failure: Exception) {
             file.delete()
             if (claimed) release(requestId)

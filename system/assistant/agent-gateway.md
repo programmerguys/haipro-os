@@ -158,6 +158,8 @@ Validation: `bash system/assistant/test-agent-gateway-host.sh` checks capability
 
 ## Projects (v2.0 Supervisors)
 
+`fusion` is owner-only (the same gate) and takes `{operation, args}`: `operation` is one of `AgentGatewayProtocol.FUSION_OPERATIONS` (`status`, `task/list`, …, the Fusion contract's action table) and becomes the task service's `haipro` control `fusion/<operation>` with `args` as its fields (`args` may not carry `op` or `action`). `status` answers the shared `haipro.fusion-feed/1` snapshot (`{afterSeq, waitMs ≤ 25000}` long-polls); a Fusion group that is not installed answers `FUSION_GROUP_UNAVAILABLE`. See docs/fusion/README.md.
+
 `projects` is owner-only (the same `ComposerState.userError` gate as `delegates`) and maps one flat request `{op, ...fields}` onto the task service's `projects/<op>` (open access reaches the same calls as `projects/*` behind `taku.root`). State lives in `<runtime>/haipro/supervisors.json` (`schema: "haipro.supervisors/1"`, mode `0600`, atomically replaced). Every project owns a conversation of its own (`conversationId`, opened with `sessions/create` and titled with the project's name), so its agy/T3 context never mixes with Single Chat. The gateway envelope is `{ok:true,result:R}`; every `R` below also carries `ok:true`.
 
 | `op` | Request fields | Result `R` |

@@ -10,7 +10,7 @@ final class AgentSkills {
     static final File HOME=new File("/data/local/agentos/home/.codex/skills");
     private static final List<String> BUILTINS=List.of("taku-app-development","taku-system-ai-settings",
             "taku-open-access","taku-plugin-creator","taku-figma-motion","taku-libtv","taku-capcut-editing","taku-higgsfield",
-            "haipro-personal-workflow","haipro-live-os");
+            "haipro-personal-workflow","haipro-live-os","haipro-fusion");
     /** Codex fills this from skills/list; the agy lane completes it from the skill files ({@link #refreshFromFiles}). */
     private static volatile JSONArray discovered=new JSONArray();
     static File staging() throws Exception {

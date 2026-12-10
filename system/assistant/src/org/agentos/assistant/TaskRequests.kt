@@ -145,6 +145,8 @@ internal object TaskRequests {
         if (options.has("attachments")) request.put("attachments", options.getJSONArray("attachments"))
         options.optJSONArray("plugins")?.takeIf { it.length() > 0 }?.let { request.put("plugins", it) }
         options.optJSONObject("quote")?.let { request.put("quote", ComposerQuote.resolve(it)) }
+        // Fusion seam (FM-0): the invocation's target (AssistantInvocationCapture); HarnessEnvironment shape-checks it again.
+        options.optJSONObject("invocationFusion")?.let { request.put("invocationFusion", it) }
         if (options.has("composerRequestId")) {
             request.put("composerRequestId", PanelProtocol.uuid(options, "composerRequestId"))
         }

@@ -1,0 +1,101 @@
+{
+  "schema": "haipro.fusion-feed/1",
+  "seq": 1287,
+  "at": 1765339440123,
+  "boot": "b3f1c0de",
+  "tasks": [
+    {
+      "id": "dlg-7c2e",
+      "source": "delegate",
+      "state": "needs",
+      "title": "推送 PR #148",
+      "origin": {
+        "node": "mac-mini",
+        "nodeLabel": "Mac mini",
+        "agent": "Claude",
+        "host": "mini.local"
+      },
+      "threadId": "aea713fe-0000-4000-8000-000000000001",
+      "startedAt": 1765339012000,
+      "updatedAt": 1765339440100,
+      "progress": {
+        "done": 4,
+        "total": 5,
+        "unit": "steps"
+      },
+      "needs": {
+        "askId": "q-19",
+        "text": "要把修复推送到 PR #148 吗？",
+        "options": [
+          {
+            "id": "approve",
+            "label": "批准",
+            "primary": true,
+            "icon": "check"
+          },
+          {
+            "id": "reject",
+            "label": "拒绝"
+          }
+        ],
+        "answerable": true,
+        "futureHint": "x"
+      },
+      "result": null,
+      "ack": false,
+      "tracked": false,
+      "hidden": false,
+      "futurePriority": 2
+    }
+  ],
+  "counts": {
+    "running": 3,
+    "needs": 1,
+    "done": 1,
+    "stopped": 0
+  },
+  "budget": {
+    "hourLimit": 2,
+    "hourUsed": 1,
+    "dayGrown": 2,
+    "daySilenced": 37,
+    "weekGrown": 3
+  },
+  "field": null,
+  "fleet": {
+    "ready": true,
+    "nodes": [
+      {
+        "id": "mac-mini",
+        "label": "Mac mini",
+        "online": true,
+        "agents": [
+          "Claude",
+          "Codex"
+        ],
+        "running": 2,
+        "needs": 1,
+        "battery": 80
+      }
+    ],
+    "latest": {
+      "title": "修好 PR #148 的 3 个测试",
+      "endedAt": 1765339320000
+    },
+    "futureFlag": true
+  },
+  "saved": {
+    "count": 42,
+    "latestAt": 1765339200000
+  },
+  "sidekey": {
+    "down": false,
+    "downAt": 0,
+    "upAt": 0,
+    "edge": 311,
+    "source": "power"
+  },
+  "futureSection": {
+    "x": 1
+  }
+}

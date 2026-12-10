@@ -10,7 +10,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import org.json.JSONObject;
 
 /**
- * The Live-OS seam in the {@code haipro} op (docs/live-os/README.md): five action families, each served by a
+ * The Live-OS seam in the {@code haipro} op (docs/live-os/README.md): six action families, each served by a
  * class a later PR adds to this package. {@link HaiproControl} knows only this class, so adding a family never
  * touches it, the host-test compile lists or {@code build.sh} again.
  *
@@ -21,6 +21,8 @@ import org.json.JSONObject;
  *       through {@code liveOsCall})</li>
  *   <li>{@code hotpatch/*} → {@code HotPatchActions} (PR B3, OnDeviceHotPatchService)</li>
  *   <li>{@code evolve/*} → {@code EvolveActions} (PR B4, the evolve ledger)</li>
+ *   <li>{@code fusion/*} → {@code FusionActions} (Fusion FM-0, docs/fusion/README.md: phone Fusion Mode; its own
+ *       groups load by name the same way, see {@link FusionActions})</li>
  * </ul>
  *
  * <p>A family class is package-private, has a {@code (File haiproDirectory)} constructor and implements
@@ -46,9 +48,12 @@ final class LiveOsFamilies {
     /** Prefix → class name in this package. */
     static final Map<String, String> FAMILIES = Map.of(
             "policy/", "LivePolicyActions", "shell/", "ShellLaneActions", "state/", "StateActions",
-            "hotpatch/", "HotPatchActions", "evolve/", "EvolveActions");
+            "hotpatch/", "HotPatchActions", "evolve/", "EvolveActions", "fusion/", "FusionActions");
 
-    /** Every Live-OS action, written once here (spec §1.6, §2.8, §4.3, §4.5) so no later PR edits a shared list. */
+    /**
+     * Every Live-OS action, written once here (spec §1.6, §2.8, §4.3, §4.5; Fusion contract §3.1 for {@code fusion/*})
+     * so no later PR edits a shared list.
+     */
     static final Set<String> ACTIONS = Set.of(
             // §1.6 Live Policy Bus (A3)
             "policy/ports", "policy/list", "policy/get", "policy/lint", "policy/put", "policy/revert",
@@ -60,7 +65,20 @@ final class LiveOsFamilies {
             "hotpatch/apply", "hotpatch/reset",
             // §4.5 evolve ledger (B4)
             "evolve/status", "evolve/log", "evolve/show", "evolve/commit", "evolve/undo", "evolve/checkout",
-            "evolve/clean", "evolve/diff");
+            "evolve/clean", "evolve/diff",
+            // Fusion contract §3.1 (FM-0 registers all of them; a group not in the jar answers FUSION_GROUP_UNAVAILABLE)
+            "fusion/status",
+            "fusion/task/list", "fusion/task/get", "fusion/task/answer", "fusion/task/hide", "fusion/task/unhide",
+            "fusion/task/open", "fusion/task/track", "fusion/task/inject", "fusion/task/clear", "fusion/notch/shown",
+            "fusion/ledger/get", "fusion/ledger/reset",
+            "fusion/sidekey/state", "fusion/sidekey/arm",
+            "fusion/field/propose", "fusion/field/get", "fusion/field/insert", "fusion/field/discard", "fusion/field/probe",
+            "fusion/tools/list", "fusion/tools/call",
+            "fusion/saved/add", "fusion/saved/list", "fusion/saved/get", "fusion/saved/delete", "fusion/saved/read",
+            "fusion/entry/oneshot",
+            "fusion/rules/get", "fusion/rules/set", "fusion/rules/recent", "fusion/apps/list",
+            "fusion/wheel/recommend",
+            "fusion/fleet/status", "fusion/fleet/handoff");
 
     private static File directory;
     /** Loaded families by prefix. */

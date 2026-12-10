@@ -1,0 +1,18 @@
+{
+  "schema": "haipro.policy/1",
+  "id": "fusion.field.params",
+  "kind": "params",
+  "port": {
+    "id": "fusion.field.params",
+    "abi": 1
+  },
+  "meta": {
+    "title": "写回参数",
+    "basis": "Fusion contract §3.1 / appendix B @ 4b7dc54f"
+  },
+  "params": {
+    "insertMode": "paste",
+    "parkMinutes": 10,
+    "idleDismissMs": 120000
+  }
+}

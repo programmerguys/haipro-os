@@ -3,7 +3,7 @@
   "repository": "frameworks/base",
   "revision": "7f6de40b6429462d47ba9ba351b99943269c8067",
   "patch": "systemui-probe.patch",
-  "patchSha256": "0f7d118ba5e26e78c7e355b494e0a7edd7faab49d2f5605560176f1c095210d2",
+  "patchSha256": "d63aed4f209ecebd26801d8b18a71a75c288479ed2a47d0acecd22b720b9e4a8",
   "files": [
     {
       "path": "packages/SystemUI/AndroidManifest.xml",
@@ -285,7 +285,7 @@
     {
       "path": "packages/SystemUI/src/com/haipro/live/policy/Builtins.java",
       "beforeSha256": null,
-      "afterSha256": "67cec337a04b6396687a4b7c6f83eca49f134c6f0dbe81519d485071a29a4bc2",
+      "afterSha256": "d39c0358110b1a0abbfae93c54055ad11c8386ec1385f4ef5cf556ef5c26dd2f",
       "source": "system/live-kernel/java/com/haipro/live/policy/Builtins.java"
     },
     {

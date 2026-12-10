@@ -1,0 +1,29 @@
+{
+  "schema": "haipro.policy-port/1",
+  "id": "fusion.sidekey.params",
+  "abi": 1,
+  "host": "agent",
+  "kind": "params",
+  "meta": {
+    "title": "Fusion side key: release-to-type vs hold-to-talk",
+    "hostClass": "org.agentos.agent.home.fusion.ask (FM-2)"
+  },
+  "params": {
+    "hold": {
+      "type": "bool",
+      "default": true
+    },
+    "holdDecideMs": {
+      "type": "int",
+      "min": 0,
+      "max": 2000,
+      "default": 300
+    },
+    "holdMaxMs": {
+      "type": "int",
+      "min": 1000,
+      "max": 600000,
+      "default": 60000
+    }
+  }
+}

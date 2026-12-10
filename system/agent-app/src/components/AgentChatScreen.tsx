@@ -602,7 +602,9 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const multilineComposer = props.draft.includes('\n') || composerHeight > oneLineHeight;
   // Figma 2-1: the title row sits under the status bar; the composer floats 40 dp above the screen
   // bottom (16 dp above the gesture bar). Figma 1-3: 16 dp above the keyboard.
-  const headerBottom = insets.top + chatMetrics.header;
+  // `bare` chrome (the Fusion -1 page, src/chat/chatHost.ts): no title row; the page above the chat keeps `topInset`.
+  const bareChrome = host.chrome === 'bare';
+  const headerBottom = bareChrome ? host.topInset ?? 0 : insets.top + chatMetrics.header;
   const composerBottom = (keyboardVisible ? 16 : insets.bottom + 16) + space.bottom;
   const composerTop = hostHeight - composerBottom - composerBox;
   const scroll = useRef<FlatList<ChatMessageBlock>>(null);
@@ -901,7 +903,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   })();
   // The strip shows open work only (running, queued, waiting on the owner); finished Tasks are in the All Tasks sheet.
   const stripList: StripTask[] = activeStripTasks(allTaskList).slice(0, STRIP_LIMIT);
-  const stripShown = stripList.length > 0;
+  const stripShown = !bareChrome && stripList.length > 0;
   // A capsule pulls the Task's run up from the bottom; the conversation stays. The sheet belongs to the conversation it
   // was opened in, and its live status replaces the capsule's once read.
   const [openRun, setOpenRun] = useState<{task: StripTask; threadId: string} | null>(null);
@@ -1427,7 +1429,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
         Both backgrounds use the same bands: the light one's (full only at the screen's very top,
         σ 12) left text legible under the title (it read as no blur at all). */}
     <EdgeBlur style={StyleSheet.absoluteFill} topSharp={contentTop + (stripShown ? 12 : 0)}
-      topFull={stripShown ? contentTop - 8 : insets.top}
+      topFull={stripShown ? contentTop - 8 : bareChrome ? headerBottom : insets.top}
       bottomSharp={composerTop} bottomFull={hostHeight - space.bottom}
       sigma={chatBlur.chromeSigma} fade uniformSigma={replyMenu ? chatBlur.menuSigma : 0}
       glass={voice ? null : attachOpen && attachFrame ? {...attachFrame, radius: ATTACH_MENU_RADIUS, sigma: chatBlur.glassSigma}
@@ -1567,7 +1569,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     </RowFramesContext.Provider>
     </EdgeBlur>
     {/* Glass title row ("Single Chat Flow" 1-0 / side task 1725:5516): the sidebar menu on the left, centred title, and the All Tasks button on the right (1:1 symmetry). */}
-    <View style={[styles.header, {top: insets.top}]} pointerEvents="box-none">
+    {!bareChrome && <View style={[styles.header, {top: insets.top}]} pointerEvents="box-none">
       {/* On TAKU the title is Taku Bot's face (1725:3040) at the 40 dp of the title row's buttons, without
           a status disc or corner ornament; its eyes carry restrained intrinsic motion while TAKU thinks or works,
           and a concise status line floats beside it, left or right, in the gap before the buttons (no row of
@@ -1602,7 +1604,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
             <GlassRim radius={20}/><BotInfoGlyph running={stripShown}/>
           </Pressable>)}
       </View>
-    </View>
+    </View>}
     {/* A capsule enters its Task's conversation in one tap; the chevron leads back to TAKU. */}
     {stripShown && <TopTaskStrip language={language} top={headerBottom} tasks={stripList}
       onOpen={task => { Keyboard.dismiss(); setOpenRun({task, threadId: props.draftSessionId}); }}/>}

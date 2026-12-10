@@ -224,6 +224,8 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
         structure.getWindowNodeAt(index).rootViewNode.isAssistBlocked
       }
     }
+    // Fusion seam (FM-0): FM-2 / FM-3 read the page's facts here; nothing without them.
+    org.agentos.agent.home.fusion.core.FusionSeams.assist?.onAssist(SystemInvocation.latest, state)
     if (shown && captureReady()) proceed()
   }
 
@@ -262,6 +264,8 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
           .put("manualScreen", args.getBoolean("manualScreen")).put("captureForeground", page)
         else JSONObject().put("operation", "receive").put("token", invocationToken ?: error("CAPTURE_UNAVAILABLE"))
           .put("foreground", page)
+          // Fusion seam (FM-0): this invocation's target (FusionTarget JSON, ≤ 2048 bytes), when FM-2 provides one.
+          .apply { org.agentos.agent.home.fusion.core.FusionSeams.invocationExtra?.invoke()?.let { put("fusion", it) } }
         val extras = Bundle()
         if (image != null) {
           file = File.createTempFile("assist-capture-", ".png", ctx.cacheDir)

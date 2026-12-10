@@ -47,8 +47,12 @@ public final class LivePolicyActionsTest {
             LiveOsFamilies.install(haipro.toFile());
             check(LiveOsFamilies.installed().contains("policy/"), "policy/ installed: " + LiveOsFamilies.installed());
             JSONObject ports = LiveOsFamilies.dispatch("policy/ports", new JSONObject(), "c");
-            eq(IME, ports.getJSONArray("ports").getJSONObject(0).getString("id"), "compiled ports");
-            eq("agent", ports.getJSONArray("ports").getJSONObject(0).getString("host"), "host");
+            // Ports are listed by id; since Fusion FM-0 the fusion.* ports sort before the IME port.
+            JSONObject ime = null;
+            for (int i = 0; i < ports.getJSONArray("ports").length(); i++)
+                if (IME.equals(ports.getJSONArray("ports").getJSONObject(i).getString("id"))) ime = ports.getJSONArray("ports").getJSONObject(i);
+            check(ime != null, "compiled ports include " + IME);
+            eq("agent", ime.getString("host"), "host");
             // The production host list points at /data/user/0/…: absent on a Mac, so the put is pending.
             JSONObject put = LiveOsFamilies.dispatch("policy/put", new JSONObject().put("table", text(variant(imeTable(), "fam"))), "c");
             eq(1L, put.getLong("seq"), "stamped");
