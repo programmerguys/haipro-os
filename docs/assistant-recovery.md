@@ -2,7 +2,7 @@
 
 Expo saves edits through the Kotlin composer. On-device agents can read the same draft by calling `composer/read` on `content://org.agentos.assistant.open-access` with the conversation UUID.
 
-On upgrade, Expo imports legacy drafts when you open their conversations. If a conversation already has a different draft, use **Restore saved draft** after clearing the editor. Repeating the upgrade import does not add a second copy of the same draft. After an interrupted send, Expo looks up the original receipt and preserves any newer draft.
+On upgrade, Expo imports legacy drafts when you open their conversations. If a conversation already has a different draft, the legacy text is kept as a saved draft (`composer/read` lists it under `recovery`; `composer/restore` puts it back into an empty editor). The chat screen does not show saved drafts. Repeating the upgrade import does not add a second copy of the same draft. After an interrupted send, Expo looks up the original receipt and preserves any newer draft.
 
 ## Run the live recovery regression
 

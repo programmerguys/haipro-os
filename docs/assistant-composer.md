@@ -12,7 +12,7 @@ Expo and on-device agents share the Kotlin composer. `composer/read` on `content
 
 After a task fails, use **Restore to draft** to recover its text and attachments into an empty composer. Save a newer draft before clearing it to make room. Review the recovered request before sending. If an attachment is missing, remove it and select the file again.
 
-Home handoffs open editable drafts. If a handoff displaces an existing draft, **Restore saved draft** recovers the displaced text and attachments. See the [installed Assistant draft commands](../system/assistant/assets/skills/taku-open-access/SKILL.md#assistant-drafts).
+Home handoffs open editable drafts. If a handoff displaces an existing draft, the Assistant keeps the displaced text and attachments as a saved draft. The chat screen does not show saved drafts; `composer/read` lists them under `recovery` and `composer/restore` puts one back into an empty editor. See the [installed Assistant draft commands](../system/assistant/assets/skills/taku-open-access/SKILL.md#assistant-drafts).
 
 Android supplies the foreground screenshot when both `assist_structure_enabled` and `assist_screenshot_enabled` are enabled. The system assistant also checks Android's assist metadata before handing off the image. If Android marks the foreground window as protected, `capture/read` reports `no_screenshot`. `capture/accept` returns `CAPTURE_NOT_ACTIONABLE`, and no task starts.
 
