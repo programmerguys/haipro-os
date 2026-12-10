@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Fusion FM-6B: the Mac Agent fleet widget. -->
+<resources>
+  <string name="fusion_fleet_title">Mac Agent 军团</string>
+  <string name="fusion_fleet_description">一眼看到你的 Mac：谁在线、在跑什么、哪件等你。</string>
+  <plurals name="fusion_fleet_needs">
+    <item quantity="other">%d 件等你</item>
+  </plurals>
+  <plurals name="fusion_fleet_more">
+    <item quantity="other">另 %d 台</item>
+  </plurals>
+  <string name="fusion_fleet_running">在跑</string>
+  <string name="fusion_fleet_phone">本机</string>
+  <string name="fusion_fleet_offline">离线</string>
+  <string name="fusion_fleet_latest">刚结束 · %1$s</string>
+  <string name="fusion_fleet_just_now">刚刚</string>
+  <plurals name="fusion_fleet_minutes_ago">
+    <item quantity="other">%d 分钟前</item>
+  </plurals>
+  <plurals name="fusion_fleet_hours_ago">
+    <item quantity="other">%d 小时前</item>
+  </plurals>
+  <string name="fusion_fleet_row_description">%1$s，%2$s，%3$d 件在跑</string>
+  <string name="fusion_fleet_online">在线</string>
+  <string name="fusion_fleet_open">打开负一屏的运行状态条</string>
+</resources>

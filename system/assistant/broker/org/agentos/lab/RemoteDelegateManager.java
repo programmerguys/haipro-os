@@ -7,9 +7,11 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.Comparator;
 import java.util.Iterator;
@@ -56,12 +58,20 @@ import org.json.JSONObject;
  * the ambient hub's {@code ambient/main-thread} target ({@link MainWaker}), keyed by the result's event ID
  * ({@code dlg-<id>-<status>} or {@code dlg-<id>-t<n>-<status>}): a replayed event, a status refresh that saw the same end
  * or a broker restart never wakes it twice, and a run the owner stopped from the phone does not wake it at all.
+ *
+ * <p><b>Waiting for the owner (Fusion FM-6B).</b> A machine whose runner asks before it acts queues a signed
+ * {@code delegate.question} on the same channel as the result: the run's record keeps it as an {@code ask}
+ * ({@code askId, kind, text, options, answerable, askedAt, expiresAt}; a T3 thread waiting in T3 is an ask that only
+ * T3 can answer) until the owner answers ({@link #answer}: a signed {@code delegate.answer}, once per {@code askId}),
+ * the machine says it is resolved (answered elsewhere or timed out there, the same topic with {@code resolved:true}),
+ * the turn closes, a new turn opens, or its time is up ({@link #tick}). A question for a closed turn or an older turn
+ * is ignored, so a finished run is never left "waiting". {@link #addListener} hears every change of the record.
  */
 final class RemoteDelegateManager {
     static final int VERSION = 1;
     static final String START = "delegate.start", STATUS = "delegate.status", LIST = "delegate.list", CANCEL = "delegate.cancel",
             SEND = "delegate.send", EVENTS = "delegate.events", CLEANUP = "delegate.cleanup", CAPABILITIES = "capabilities.list",
-            ADOPT = "delegate.adopt", RESULT_TOPIC = "delegate.result";
+            ADOPT = "delegate.adopt", RESULT_TOPIC = "delegate.result", QUESTION_TOPIC = "delegate.question", ANSWER = "delegate.answer";
     static final Set<String> ACTIONS = Set.of("delegate/nodes", "delegate/start", "delegate/status", "delegate/list", "delegate/cancel",
             "delegate/send", "delegate/events", "delegate/cleanup", "delegate/capabilities", "delegate/adopt");
     /** Where an outside conversation that {@code delegate/adopt} continues was started (the machine's read-only scanners). */
@@ -99,6 +109,14 @@ final class RemoteDelegateManager {
      */
     static final int MAX_PROMPT_PREVIEW = 240;
     static final long DETAIL_BUDGET_BYTES = 2L * 1024 * 1024;
+    /**
+     * Asks a record keeps (oldest first; {@code ask} is the first), the answers it remembers for an idempotent
+     * {@link #answer}, and the text it keeps of each: the machine's own words, clipped, never rewritten.
+     */
+    static final int MAX_ASKS = 4, MAX_ANSWERED = 8, MAX_ASK_TEXT = 500, MAX_ASK_DETAIL = 300, MAX_ASK_OPTIONS = 4, MAX_OPTION_LABEL = 40;
+    static final String ASK_ID_PATTERN = "q-[0-9a-f]{16}", OPTION_ID_PATTERN = "[\\x21-\\x7e]{1,64}";
+    /** A permission ask waits on the machine at most {@code timeoutMs} (default 10 min, at most 1 h); a minute of grace here. */
+    static final long ASK_DEFAULT_TIMEOUT_MS = 600_000L, ASK_MAX_TIMEOUT_MS = 3_600_000L, ASK_GRACE_MS = 60_000L;
 
     /** Arms the Single Chat wake for one conversation; production uses {@link #busWaker}. Returns {armed, via, reason?}. */
     interface Waker { JSONObject arm(String threadId, long timeoutMs, String note) throws Exception; }
@@ -131,6 +149,7 @@ final class RemoteDelegateManager {
     private final Waker waker;
     private final LongSupplier clock;
     private final SecureRandom random = new SecureRandom();
+    private final List<Consumer<String>> listeners = new CopyOnWriteArrayList<>();
     private JSONObject state;
 
     RemoteDelegateManager(ProactiveEventBus.Persistence persistence, RemoteNodeBridge remote, RemoteNodeBridge.Publisher publisher,
@@ -149,13 +168,30 @@ final class RemoteDelegateManager {
 
     private interface Change<T> { T apply(JSONObject next) throws Exception; }
 
-    private synchronized <T> T change(Change<T> operation) throws Exception {
-        JSONObject next = new JSONObject(state.toString());
-        T result = operation.apply(next);
-        prune(next);
-        persistence.save(next);
-        state = next;
+    private <T> T change(Change<T> operation) throws Exception {
+        T result;
+        synchronized (this) {
+            JSONObject next = new JSONObject(state.toString());
+            result = operation.apply(next);
+            prune(next);
+            persistence.save(next);
+            state = next;
+        }
+        changed();
         return result;
+    }
+
+    /**
+     * Hears every saved change of the records (after the lock is released, on the changing thread): Fusion's feed
+     * republishes its {@code fleet} section. A listener must return at once and never throws into the caller.
+     */
+    void addListener(Consumer<String> listener) { if (listener != null) listeners.add(listener); }
+
+    private void changed() {
+        for (Consumer<String> listener : listeners) {
+            try { listener.accept("delegates"); }
+            catch (RuntimeException failed) { System.err.println("HaiPro delegate listener: " + failed.getMessage()); }
+        }
     }
 
     private static void prune(JSONObject next) throws Exception {
@@ -1023,7 +1059,7 @@ final class RemoteDelegateManager {
                     .put("promptChars", prompt.length()).put("canContinue", false);
             if (timeoutSec > 0) mine.put("timeoutSec", timeoutSec);
             for (String stale : List.of("finishedAt", "finishedAtMs", "elapsedMs", "exitCode", "timedOut", "resultVia", "notified", "notice",
-                    "lastProgress", "resultEventId", "cancelRequestedTurn"))
+                    "lastProgress", "resultEventId", "cancelRequestedTurn", "asks", "ask"))
                 mine.remove(stale);
             JSONObject worktree = worktree(answer);
             if (worktree != null) mine.put("worktree", worktree);
@@ -1372,14 +1408,255 @@ final class RemoteDelegateManager {
      * phone's record once and wakes the requesting conversation. Must not throw (it runs on the ingesting thread).
      */
     void onRemoteEvent(String nodeId, JSONObject event) {
-        if (!RESULT_TOPIC.equals(event.optString("topic"))) return;
+        String topic = event.optString("topic");
+        if (!RESULT_TOPIC.equals(topic) && !QUESTION_TOPIC.equals(topic)) return;
         try {
             JSONObject data = event.optJSONObject("data");
             if (data == null) return;
-            apply(nodeId, data, "event", event.optString("eventId"));
+            if (QUESTION_TOPIC.equals(topic)) question(nodeId, data);
+            else apply(nodeId, data, "event", event.optString("eventId"));
         } catch (Exception failed) {
-            System.err.println("HaiPro delegate result: " + failed.getMessage());
+            System.err.println("HaiPro delegate " + (QUESTION_TOPIC.equals(topic) ? "question: " : "result: ") + failed.getMessage());
         }
+    }
+
+    // ---------------------------------------------------------------- waiting for the owner (Fusion FM-6B)
+
+    /**
+     * A verified {@code delegate.question} from the machine that runs the task: records the ask on the open turn it
+     * names, or drops it ({@code resolved:true}). Returns the record's asks after the change, or null when nothing
+     * changed (unknown task, another machine's task, a closed or older turn, a repeated or malformed question).
+     */
+    JSONArray question(String nodeId, JSONObject data) throws Exception {
+        String taskId = data.optString("taskId"), askId = data.optString("askId");
+        if (!taskId.matches("dg_[0-9a-f]{8,32}") || !askId.matches(ASK_ID_PATTERN)) return null;
+        Object rawTurn = data.opt("turn");
+        int turn = rawTurn instanceof Number n && n.intValue() == n.doubleValue() ? n.intValue() : 1;
+        if (turn < 1 || turn > MAX_TURNS) return null;
+        boolean resolved = data.optBoolean("resolved");
+        JSONObject ask = resolved ? null : askOf(data, askId, turn, clock.getAsLong());
+        if (!resolved && ask == null) return null;
+        return change(next -> {
+            JSONObject row = next.getJSONObject("tasks").optJSONObject(taskId);
+            // Only the machine that runs the task speaks for it, and only about its open turn (a question that arrives
+            // after the result, or one of a turn delegate/send already moved past, is stale).
+            if (row == null || !nodeId.equals(row.optString("nodeId")) || !OPEN.contains(row.optString("status"))) return null;
+            if (turn != Math.max(1, row.optInt("turn", 1))) return null;
+            JSONArray asks = row.optJSONArray("asks") == null ? new JSONArray() : row.getJSONArray("asks");
+            int at = indexOf(asks, askId);
+            if (resolved) {
+                if (at < 0) return null;
+                asks.remove(at);
+            } else {
+                if (at >= 0 || answeredOption(row, askId) != null) return null;  // A replayed question changes nothing.
+                asks.put(ask);
+                while (asks.length() > MAX_ASKS) asks.remove(0);
+            }
+            setAsks(row, asks);
+            row.put("updatedAt", clock.getAsLong());
+            return new JSONArray(asks.toString());
+        });
+    }
+
+    /** One question's ask as the record keeps it; null when its fields do not fit (an untrusted machine's input). */
+    static JSONObject askOf(JSONObject data, String askId, int turn, long now) throws Exception {
+        String kind = data.optString("kind");
+        if (!Set.of("permission", "t3").contains(kind)) return null;
+        JSONArray options = new JSONArray(), source = data.optJSONArray("options");
+        for (int i = 0; source != null && i < source.length() && options.length() < MAX_ASK_OPTIONS; i++) {
+            JSONObject o = source.optJSONObject(i);
+            if (o == null || !o.optString("id").matches(OPTION_ID_PATTERN) || !Set.of("allow", "reject").contains(o.optString("kind"))) return null;
+            options.put(new JSONObject().put("id", o.getString("id")).put("kind", o.getString("kind"))
+                    .put("label", ProactiveEventSources.clip(oneLine(o.optString("label")), MAX_OPTION_LABEL, false)));
+        }
+        // Only a permission ask with an allow and a reject choice can be answered from the phone; T3 waits in T3.
+        boolean answerable = "permission".equals(kind) && data.optBoolean("answerable") && hasKind(options, "allow") && hasKind(options, "reject");
+        long timeout = data.has("timeoutMs") ? Math.max(0, Math.min(ASK_MAX_TIMEOUT_MS, data.optLong("timeoutMs"))) : ASK_DEFAULT_TIMEOUT_MS;
+        if (timeout == 0) timeout = ASK_DEFAULT_TIMEOUT_MS;
+        JSONObject ask = new JSONObject().put("askId", askId).put("turn", turn).put("kind", kind)
+                .put("text", ProactiveEventSources.clip(oneLine(data.optString("text")), MAX_ASK_TEXT, false))
+                .put("options", answerable ? options : new JSONArray()).put("answerable", answerable).put("askedAt", now)
+                // The machine answers a permission ask as "reject" at its timeout; a T3 wait has no deadline here.
+                .put("expiresAt", "permission".equals(kind) ? now + timeout + ASK_GRACE_MS : 0L);
+        String detail = ProactiveEventSources.clip(oneLine(data.optString("detail")), MAX_ASK_DETAIL, false);
+        if (!detail.isEmpty()) ask.put("detail", detail);
+        // The machine's own clock when it asked: only for measuring how long a question takes to reach the phone.
+        if (data.optLong("askedAt") > 0) ask.put("sentAt", data.optLong("askedAt"));
+        return ask;
+    }
+
+    private static String oneLine(String text) { return text.replaceAll("[\\u0000-\\u001f\\u007f]+", " ").trim(); }
+
+    private static boolean hasKind(JSONArray options, String kind) {
+        for (int i = 0; i < options.length(); i++) if (kind.equals(options.optJSONObject(i).optString("kind"))) return true;
+        return false;
+    }
+
+    private static int indexOf(JSONArray asks, String askId) {
+        for (int i = 0; i < asks.length(); i++) if (askId.equals(asks.optJSONObject(i).optString("askId"))) return i;
+        return -1;
+    }
+
+    /** {@code asks} and its first one as {@code ask} (what the Fusion task adapter reads); both gone when empty. */
+    private static void setAsks(JSONObject row, JSONArray asks) throws Exception {
+        if (asks.length() == 0) { row.remove("asks"); row.remove("ask"); return; }
+        row.put("asks", asks).put("ask", new JSONObject(asks.getJSONObject(0).toString()));
+    }
+
+    private static String answeredOption(JSONObject row, String askId) {
+        JSONArray answered = row.optJSONArray("answered");
+        for (int i = 0; answered != null && i < answered.length(); i++)
+            if (askId.equals(answered.optJSONObject(i).optString("askId"))) return answered.optJSONObject(i).optString("optionId");
+        return null;
+    }
+
+    /**
+     * The owner's choice for one ask: a signed {@code delegate.answer} to the machine (no new action; Fusion's
+     * {@code fusion/task/answer} calls this through the {@code delegate.answer} hook). Once per {@code askId}: a second
+     * answer gets the first back ({@code duplicate:true}). Refusals: {@code DELEGATE_ASK_GONE} (no such open ask, or the
+     * machine says it already timed out or its turn ended; the ask is dropped), {@code DELEGATE_ASK_NOT_ANSWERABLE}
+     * (T3 waits in T3), {@code DELEGATE_OPTION_INVALID}, {@code DELEGATE_ANSWER_UNSUPPORTED} (the node or its bridge
+     * does not take {@code delegate.answer}). A machine that cannot be reached throws its transport error and keeps the ask.
+     */
+    JSONObject answer(String taskId, String askId, String optionId) throws Exception {
+        JSONObject row = requireRow(taskId);
+        if (askId == null || !askId.matches(ASK_ID_PATTERN)) throw new IllegalArgumentException("DELEGATE_ASK_INVALID");
+        if (optionId == null || !optionId.matches(OPTION_ID_PATTERN)) throw new IllegalArgumentException("DELEGATE_OPTION_INVALID");
+        String first = answeredOption(row, askId);
+        if (first != null) return answered(taskId, askId, first, decisionOf(row, askId, first), true);
+        JSONArray asks = row.optJSONArray("asks") == null ? new JSONArray() : row.getJSONArray("asks");
+        int at = indexOf(asks, askId);
+        if (at < 0 || !OPEN.contains(row.optString("status"))) throw new IllegalStateException("DELEGATE_ASK_GONE");
+        JSONObject ask = asks.getJSONObject(at);
+        if (!ask.optBoolean("answerable")) throw new IllegalStateException("DELEGATE_ASK_NOT_ANSWERABLE");
+        JSONObject chosen = null;
+        for (int i = 0; i < ask.getJSONArray("options").length(); i++)
+            if (optionId.equals(ask.getJSONArray("options").getJSONObject(i).optString("id"))) chosen = ask.getJSONArray("options").getJSONObject(i);
+        if (chosen == null) throw new IllegalArgumentException("DELEGATE_OPTION_INVALID");
+        String nodeId = row.getString("nodeId");
+        if (!lists(remote.configuredNode(nodeId), ANSWER)) throw new IllegalStateException("DELEGATE_ANSWER_UNSUPPORTED");
+        JSONObject result;
+        try {
+            result = remote.call(nodeId, ANSWER, new JSONObject().put("taskId", taskId).put("askId", askId).put("optionId", optionId));
+        } catch (IllegalStateException refused) {
+            String code = String.valueOf(refused.getMessage());
+            if (code.startsWith("REMOTE_CALL_REJECTED:TASK_NOT_ALLOWED") || code.startsWith("REMOTE_CALL_REJECTED:TASK_UNKNOWN"))
+                throw new IllegalStateException("DELEGATE_ANSWER_UNSUPPORTED");
+            for (String gone : List.of("ASK_EXPIRED", "ASK_ENDED", "ASK_NOT_FOUND", "ASK_NOT_ANSWERABLE", "DELEGATE_UNKNOWN"))
+                if (code.equals("REMOTE_CALL_REJECTED:" + gone)) {
+                    drop(taskId, askId);
+                    throw new IllegalStateException("DELEGATE_ASK_GONE:" + gone);
+                }
+            throw refused;
+        }
+        if (!taskId.equals(result.optString("taskId")) || !askId.equals(result.optString("askId"))) throw new SecurityException("DELEGATE_ANSWER_MISMATCH");
+        // The machine says which answer counts (an earlier one from elsewhere wins); it must be one it offered.
+        String effective = optionId;
+        for (int i = 0; i < ask.getJSONArray("options").length(); i++)
+            if (result.optString("optionId").equals(ask.getJSONArray("options").getJSONObject(i).optString("id"))) effective = result.getString("optionId");
+        String decided = effective, kind = decisionOf(ask, effective);
+        long now = clock.getAsLong();
+        change(next -> {
+            JSONObject mine = next.getJSONObject("tasks").optJSONObject(taskId);
+            if (mine == null) return null;
+            JSONArray left = mine.optJSONArray("asks") == null ? new JSONArray() : mine.getJSONArray("asks");
+            int index = indexOf(left, askId);
+            if (index >= 0) left.remove(index);
+            setAsks(mine, left);
+            JSONArray answered = mine.optJSONArray("answered") == null ? new JSONArray() : mine.getJSONArray("answered");
+            answered.put(new JSONObject().put("askId", askId).put("optionId", decided).put("decision", kind).put("at", now));
+            while (answered.length() > MAX_ANSWERED) answered.remove(0);
+            mine.put("answered", answered).put("updatedAt", now);
+            return null;
+        });
+        return answered(taskId, askId, effective, kind, result.optBoolean("duplicate"));
+    }
+
+    private static String decisionOf(JSONObject ask, String optionId) {
+        JSONArray options = ask.optJSONArray("options");
+        for (int i = 0; options != null && i < options.length(); i++)
+            if (optionId.equals(options.optJSONObject(i).optString("id"))) return "allow".equals(options.optJSONObject(i).optString("kind")) ? "allowed" : "rejected";
+        return "";
+    }
+
+    /** The decision recorded with an earlier answer of this ask. */
+    private static String decisionOf(JSONObject row, String askId, String optionId) {
+        JSONArray answered = row.optJSONArray("answered");
+        for (int i = 0; answered != null && i < answered.length(); i++)
+            if (askId.equals(answered.optJSONObject(i).optString("askId"))) return answered.optJSONObject(i).optString("decision");
+        return "";
+    }
+
+    private static JSONObject answered(String taskId, String askId, String optionId, String decision, boolean duplicate) throws Exception {
+        return new JSONObject().put("taskId", taskId).put("askId", askId).put("optionId", optionId).put("decision", decision)
+                .put("answered", true).put("duplicate", duplicate);
+    }
+
+    /** Drops one ask from a record (the machine says it is gone). */
+    private void drop(String taskId, String askId) throws Exception {
+        change(next -> {
+            JSONObject row = next.getJSONObject("tasks").optJSONObject(taskId);
+            JSONArray asks = row == null ? null : row.optJSONArray("asks");
+            int at = asks == null ? -1 : indexOf(asks, askId);
+            if (at < 0) return null;
+            asks.remove(at);
+            setAsks(row, asks);
+            return null;
+        });
+    }
+
+    /**
+     * What the Fusion fleet widget shows of these records, per machine: open runs, open runs that wait for the owner,
+     * the providers seen working there (newest first), last contact; plus the latest completed run (within a day) and
+     * every open ask. One pass under the lock; never copies the whole record file.
+     */
+    synchronized JSONObject fleet(long now) throws Exception {
+        JSONObject nodes = new JSONObject();
+        JSONArray asks = new JSONArray();
+        JSONObject latest = null;
+        List<JSONObject> rows = new ArrayList<>();
+        JSONObject tasks = state.getJSONObject("tasks");
+        for (Iterator<String> it = tasks.keys(); it.hasNext(); ) rows.add(tasks.getJSONObject(it.next()));
+        rows.sort(Comparator.comparingLong((JSONObject r) -> r.optLong("updatedAt")).reversed());
+        for (JSONObject row : rows) {
+            String nodeId = row.optString("nodeId"), status = row.optString("status");
+            if (nodeId.isEmpty()) continue;
+            JSONObject node = nodes.optJSONObject(nodeId);
+            if (node == null) nodes.put(nodeId, node = new JSONObject().put("running", 0).put("needs", 0).put("providers", new JSONArray())
+                    .put("lastHeardAt", 0L));
+            node.put("lastHeardAt", Math.max(node.getLong("lastHeardAt"), row.optLong("lastHeardAt")));
+            String provider = provider(row.optString("provider"));
+            if (provider != null && !"auto".equals(provider) && !contains(node.getJSONArray("providers"), provider)) node.getJSONArray("providers").put(provider);
+            if (OPEN.contains(status)) {
+                node.put("running", node.getInt("running") + 1);
+                JSONArray open = row.optJSONArray("asks");
+                if (open != null && open.length() > 0) {
+                    node.put("needs", node.getInt("needs") + 1);
+                    for (int i = 0; i < open.length(); i++)
+                        asks.put(new JSONObject(open.getJSONObject(i).toString()).put("taskId", row.optString("taskId")).put("nodeId", nodeId)
+                                .put("nodeLabel", row.optString("nodeLabel", nodeId)).put("title", row.optString("title"))
+                                .put("provider", provider == null ? "" : provider));
+                }
+            } else if ("completed".equals(status) && latest == null) {
+                long ended = row.optLong("finishedAt", row.optLong("finishedAtMs"));
+                if (ended > 0 && now - ended <= 86_400_000L) latest = new JSONObject().put("title", row.optString("title")).put("endedAt", ended)
+                        .put("taskId", row.optString("taskId")).put("nodeId", nodeId);
+            }
+        }
+        return new JSONObject().put("nodes", nodes).put("asks", asks).put("latest", latest == null ? JSONObject.NULL : latest);
+    }
+
+    /** The providers a machine said it can run now (its last {@code capabilities.list}, ready ones first); empty when unknown. */
+    JSONArray readyProviders(String nodeId) throws Exception {
+        JSONObject cached;
+        synchronized (capabilityCache) { cached = capabilityCache.get(nodeId); }
+        JSONArray out = new JSONArray();
+        JSONArray providers = cached == null ? null : cached.optJSONArray("providers");
+        for (int i = 0; providers != null && i < providers.length(); i++) {
+            JSONObject p = providers.getJSONObject(i);
+            if (p.optBoolean("available") && !"auto".equals(p.optString("provider")) && !contains(out, p.optString("provider"))) out.put(p.getString("provider"));
+        }
+        return out;
     }
 
     /** Last contact with the machine about a task, and its live summary; never changes the status. */
@@ -1460,6 +1737,7 @@ final class RemoteDelegateManager {
             JSONObject worktree = worktree(data);
             if (worktree != null) row.put("worktree", worktree);
             row.remove("lastProgress");
+            setAsks(row, new JSONArray());  // The turn is over: nothing of it waits for the owner any more.
             if (data.optString("remoteThreadId").matches(REMOTE_THREAD_PATTERN)) row.put("remoteThreadId", data.getString("remoteThreadId"));
             row.put("finishedAtMs", now);
             row.put("status", status).put("summary", ProactiveEventSources.clip(data.optString("summary"), MAX_SUMMARY, true))
@@ -1600,8 +1878,16 @@ final class RemoteDelegateManager {
             Set<String> waiting = new LinkedHashSet<>();
             List<JSONObject> expired = new ArrayList<>();
             List<String> undelivered = new ArrayList<>(), mainRetry = new ArrayList<>();
+            boolean asksDue = false;
             synchronized (this) {
                 JSONObject tasks = state.getJSONObject("tasks");
+                for (Iterator<String> it = tasks.keys(); it.hasNext() && !asksDue; ) {
+                    JSONArray asks = tasks.getJSONObject(it.next()).optJSONArray("asks");
+                    for (int i = 0; asks != null && i < asks.length(); i++) {
+                        long expires = asks.getJSONObject(i).optLong("expiresAt");
+                        if (expires > 0 && now >= expires) asksDue = true;
+                    }
+                }
                 for (Iterator<String> it = tasks.keys(); it.hasNext(); ) {
                     JSONObject t = tasks.getJSONObject(it.next());
                     String status = t.optString("status");
@@ -1646,12 +1932,35 @@ final class RemoteDelegateManager {
                         .put("summary", "Timed out after " + duration(elapsed) + " without a final result from " + who + " (limit " + timeoutSec + "s).");
                 apply(nodeId, timeoutData, "timeout");
             }
+            if (asksDue) expireAsks(now);
             for (String taskId : undelivered) deliver(taskId);
             for (String taskId : mainRetry) wakeMain(taskId);
             for (String thread : waiting) arm(thread, waitTimeout(thread));
         } catch (Exception failed) {
             System.err.println("HaiPro delegate tick: " + failed.getMessage());
         }
+    }
+
+    /**
+     * Drops every permission ask past its deadline: the machine has answered it as "reject" by then (its
+     * {@code resolved} event may still be on its way, or never come while the machine is away).
+     */
+    private void expireAsks(long now) throws Exception {
+        change(next -> {
+            JSONObject tasks = next.getJSONObject("tasks");
+            for (Iterator<String> it = tasks.keys(); it.hasNext(); ) {
+                JSONObject row = tasks.getJSONObject(it.next());
+                JSONArray asks = row.optJSONArray("asks");
+                if (asks == null) continue;
+                JSONArray left = new JSONArray();
+                for (int i = 0; i < asks.length(); i++) {
+                    long expires = asks.getJSONObject(i).optLong("expiresAt");
+                    if (expires <= 0 || now < expires) left.put(asks.getJSONObject(i));
+                }
+                if (left.length() != asks.length()) setAsks(row, left);
+            }
+            return null;
+        });
     }
 
     /** How long a conversation's wait should last: the longest remaining run time of its open runs, plus a margin. */

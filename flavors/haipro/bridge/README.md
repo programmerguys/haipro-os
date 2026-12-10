@@ -308,7 +308,7 @@ Mac 上跑着 T3 Code 的 T3 Server 时，委派任务可以直接在它上面�
 }
 ```
 
-- `stream`：`claude`（Claude Code `stream-json`：`system/init` 与 `result` 里的 `session_id`、`assistant` 的文本与 `tool_use`、`user` 的 `tool_result`、`stream_event` 的增量文本，增量与完整消息不会重复记录）、`codex`（`codex exec --json` 的 `thread.started` / `item.*` / `turn.*`，也认旧版 `{"msg": …}` 格式）、`acp`（Agent Client Protocol，例如 Antigravity 的 ACP 模式：桥接服务作为客户端发 `initialize` → `session/new` 或 `session/load` → `session/prompt`；不向 Agent 提供文件系统和终端，权限请求默认拒绝，`"acpPermission": "allow"` 才放行）或 `text`（任意 CLI，每行当作文本）。
+- `stream`：`claude`（Claude Code `stream-json`：`system/init` 与 `result` 里的 `session_id`、`assistant` 的文本与 `tool_use`、`user` 的 `tool_result`、`stream_event` 的增量文本，增量与完整消息不会重复记录）、`codex`（`codex exec --json` 的 `thread.started` / `item.*` / `turn.*`，也认旧版 `{"msg": …}` 格式）、`acp`（Agent Client Protocol，例如 Antigravity 的 ACP 模式：桥接服务作为客户端发 `initialize` → `session/new` 或 `session/load` → `session/prompt`；不向 Agent 提供文件系统和终端，权限请求默认拒绝，`"acpPermission": "allow"` 才放行）或 `text`（任意 CLI，每行当作文本）。`"acpPermission": "ask"` 让权限请求先问手机，见 1e。
 - `resumeArgv`：续聊时用的整条 argv，必须含 `{sessionId}`（不允许出现在 `argv` 里）；会话 ID 必须形如 `[A-Za-z0-9][A-Za-z0-9_.:@-]*`，不会被当成选项。ACP 不需要它（用 `session/load` 续聊，并丢弃 Agent 在加载时回放的旧消息）；`text` 不能续聊。
 - 提示词始终走标准输入（`promptVia: "stdin"`）或 ACP 协议（`promptVia: "acp"`），不进 argv，不经 shell。
 - 每个子进程用独立会话组启动（`start_new_session`）。取消、超时：先对整个进程组和已经 `setsid` 脱离进程组的子孙进程发 `SIGTERM`，宽限 3 秒后 `SIGKILL`；子孙进程按「pid + 启动时间」识别，pid 被系统复用时绝不误杀。Agent 已经给出最终结果却迟迟不退出时同样回收。桥接服务重启后，上次遗留的原生运行会先被关闭为 `BRIDGE_RESTARTED`，再按记录的 pid + 启动时间把仍在跑的进程树收掉。
@@ -359,6 +359,26 @@ adb shell content call --uri $URI --method delegate/start \
 
 原生任务运行中，`delegate.status` / `delegate.list` 多带 `lastProgress: {kind, text}`：当前这一轮最新一步的一行摘要（工具调用名加命令或文件、状态阶段、回复末尾 140 字），从不包含工具输出。
 
+### 1e. 先问手机再动手（`acpPermission: "ask"`、`delegate.question` / `delegate.answer`，Fusion FM-6B）
+
+默认不开：运行器仍按配置直接答复 ACP 的权限请求（`reject` 或 `allow`）。把某个 ACP 运行器改成 `"acpPermission": "ask"`，它在 Agent 请求权限时**不立即答复**，而是：
+
+1. 把这次请求挂起，记一条 `status` 事件 `{phase: "permission", decision: "pending", askId, title, options, timeoutMs}`；
+2. 在 `delegate.result` 的同一条签名事件通道里排一条 `topic: "delegate.question"`、`eventId: "dlq-<taskId>-<askId>"` 的事件，`data` 为 `{taskId, nodeId, turn, askId, kind: "permission", text, detail?, options:[{id, label, kind: "allow"|"reject"}], answerable: true, timeoutMs, askedAt, title}`。`text` 是 Agent 自己给的标题（截断，不改写），`detail` 是它的原始入参摘要；
+3. 等手机的 `delegate.answer {taskId, askId, optionId}`，或者超时（默认 10 分钟）。超时按 `reject` 的同一规则答复（先 `reject_once`，没有再 `reject_always`，都没有则 `cancelled`），手机上的卡随之消失。
+
+规则：
+
+- 手机只会看到「一次性」的选项：`allow_once` 和 `reject_once`（没有时用 `reject_always`）；`allow_always` 从不提供给手机。Agent 的请求里没有 `allow_once` 时没什么可问，按 `reject` 直接答复。
+- `delegate.answer` 幂等：同一个 `askId` 只有第一次生效，之后（任何选项）都返回第一次的答复和 `duplicate: true`。已超时返回 `409 ASK_EXPIRED`，那一轮已结束或被取消返回 `409 ASK_ENDED`，桥接服务没问过（包括重启之后）返回 `404 ASK_NOT_FOUND`。迟到的回答从不当成同意。
+- 每次问题结束（手机答复、超时）再排一条 `eventId: "dlq-<taskId>-<askId>-done"` 的事件，`data` 为 `{taskId, nodeId, turn, askId, resolved: true, outcome: "answered"|"expired"|"resolved", optionId?}`；回合结束不另发，`delegate.result` 本身就说明它结束了。
+- 同一回合可以连续或同时有多个请求，各有自己的 `askId`，按各自的 JSON-RPC ID 答复。
+- 桥接服务重启：上次挂起的回合按 `BRIDGE_RESTARTED` 关闭并回收进程，什么都没有被批准。
+- T3 后端：线程有待答请求（`pendingRequestCount > 0` 或 `waiting` / `needs_input` / `blocked`）时发一条 `kind: "t3"`、`answerable: false`、没有选项的问题（`text` 是线程最新的助手消息），T3 里答复后发 `outcome: "resolved"`。它只能在 T3 里回答，`delegate.answer` 返回 `409 ASK_NOT_ANSWERABLE`。
+- 用 `ask` 的运行器必须同时在 `--tasks` 里开 `delegate.answer`（否则启动报 `DELEGATE_ANSWER_REQUIRED`），手机端该节点的 `tasks` 里也要列出 `delegate.answer`。`/health` 的 `delegate.asks` 列出用 `ask` 的运行器和当前挂起的问题数。
+
+这是 Mac 侧的行为变化：改成 `ask` 后，那一轮会停下来等手机，最长到超时。改回 `reject` / `allow` 即恢复。
+
 ### 2. 每台 Mac：启动桥接服务
 
 ```bash
@@ -393,6 +413,7 @@ MacBook Air 上同样启动，换成 `--node-id macbook-air --secret-file ~/.hai
 | `delegate.events` | `{taskId, afterSeq?, limit?≤200, waitMs?≤8000}`（仅 native） | `{events, nextSeq, lastSeq, status, turn, done}`；也可用 SSE 订阅（见 1c） |
 | `delegate.cleanup` | `{taskId, deleteBranch?}`（仅 worktree 隔离的任务） | 回收结果 `cleanup: {worktree, branchDeleted, branchKept?}` 与最新任务状态 |
 | `capabilities.list` | `{probe?}` | 能力目录（`schema: "haipro.capabilities/1"`），见 1d |
+| `delegate.answer` | `{taskId, askId, optionId}`（仅 `ask` 运行器挂起的权限请求） | `{taskId, askId, optionId, decision: "allowed"|"rejected", state: "answered", duplicate}`；已超时 / 已结束 / 不存在 / 只能在 T3 回答分别为 `409 ASK_EXPIRED` / `409 ASK_ENDED` / `404 ASK_NOT_FOUND` / `409 ASK_NOT_ANSWERABLE`，见 1e |
 
 任务结束（`completed` / `failed` / `cancelled`，含超时）时写入一条事件：`topic: "delegate.result"`、`eventId: "dlg-<taskId>-<status>"`（原生任务第 N 轮（N > 1）为 `dlg-<taskId>-t<N>-<status>`，`data` 另含 `turn`、`canContinue`、`lastEventSeq` 等；手机按事件 ID 只唤醒主会话一次，旧轮次迟到的结果不会关闭新一轮），`data` 含 `taskId`、`nodeId`、`title`、`status`、`summary`（输出最后几行或 T3 最新助手消息）、`elapsedMs`、`runner`、`provider`、`model`、`effort`、`backend`、`remoteThreadId`、`startedAt`、`finishedAt`、`exitCode`、`timedOut`、`labels`。手机用已有的 `remote/events/poll` 拉取（建议节点配 `pollSeconds`），事件同样逐条签名。
 
