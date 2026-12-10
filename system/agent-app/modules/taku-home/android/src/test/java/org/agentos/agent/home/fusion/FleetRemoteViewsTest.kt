@@ -8,6 +8,7 @@ import org.agentos.agent.home.fusion.core.FusionSnapshot
 import org.agentos.agent.home.fusion.fleet.FleetDigits
 import org.agentos.agent.home.fusion.fleet.FleetIntents
 import org.agentos.agent.home.fusion.fleet.FleetModel
+import org.agentos.agent.home.fusion.fleet.FleetRemoteViews
 import org.agentos.agent.home.fusion.fleet.FleetTime
 import org.json.JSONArray
 import org.json.JSONObject
@@ -49,6 +50,41 @@ class FleetRemoteViewsTest {
     assertEquals(3, plan.rows.size)
     assertTrue(plan.showLatest)
     assertFalse(plan.compact)
+  }
+
+  @Test fun theDefaultSizeHoldsFrameE3AndASmallerOneSaysWhatItLeftOut() {
+    val model = FleetModel.parse(e3, null)!!
+    for ((w, h) in listOf(FOUR_BY_THREE, 380 to 278)) {
+      val plan = model.plan(w, h)  // The default 4×3: three machines and the last line, like the frame.
+      assertEquals(listOf("mac-mini", "macbook-air", "phone"), plan.rows.map { it.id })
+      assertTrue(plan.showLatest)
+      assertEquals(0, plan.hidden)
+      assertEquals(false, FleetRemoteViews.chrome(model, plan)[FleetRemoteViews.Part.MORE])
+    }
+    val small = model.plan(FOUR_BY_TWO.first, FOUR_BY_TWO.second)  // 4×2 has room for two machines only.
+    assertEquals(2, small.rows.size)
+    assertEquals(1, small.hidden)
+    assertFalse(small.showLatest)
+    val shown = FleetRemoteViews.chrome(model, small)
+    assertEquals("另 N 台 shows what did not fit", true, shown[FleetRemoteViews.Part.MORE])
+    assertEquals(false, shown[FleetRemoteViews.Part.FOOT])
+  }
+
+  @Test fun everyOptionalPartIsSetBothWaysSoAReapplyNeverKeepsAStaleOne() {
+    // RemoteViews.reapply keeps whatever a render does not touch: each part needs an answer on every render.
+    val waits = FleetModel.parse(e3, 1)!!
+    val before = FleetRemoteViews.chrome(waits, waits.plan(FOUR_BY_THREE.first, FOUR_BY_THREE.second))
+    assertEquals(FleetRemoteViews.Part.entries.toSet(), before.keys)
+    assertEquals(true, before[FleetRemoteViews.Part.NEEDS])
+    assertEquals(true, before[FleetRemoteViews.Part.NEEDS_DOT])
+    assertEquals(true, before[FleetRemoteViews.Part.FOOT])
+    // The one ask was answered and the last line went away (a day old): both parts now say GONE.
+    val answered = FleetModel.parse(JSONObject(e3.toString()).put("latest", JSONObject.NULL), 0)!!
+    val after = FleetRemoteViews.chrome(answered, answered.plan(FOUR_BY_THREE.first, FOUR_BY_THREE.second))
+    assertEquals(FleetRemoteViews.Part.entries.toSet(), after.keys)
+    for (part in FleetRemoteViews.Part.entries) assertEquals("$part", false, after[part])
+    // Shrunk below the last line: the foot goes too, though the model still has one.
+    assertEquals(false, FleetRemoteViews.chrome(waits, waits.plan(FOUR_BY_TWO.first, FOUR_BY_TWO.second))[FleetRemoteViews.Part.FOOT])
   }
 
   @Test fun theHeaderCountsWhatTheBrokerCounts() {
@@ -101,13 +137,22 @@ class FleetRemoteViewsTest {
       .put(node("a", "A idle", 0)).put(node("b", "B running", 2)).put(node("c", "C offline", 0, 0, false))
       .put(node("d", "D waits", 1, 1)).put(phone(0))
     val model = FleetModel.parse(JSONObject().put("ready", true).put("nodes", nodes), null)!!
-    val twoByTwo = model.plan(170, 170)  // 170 − 54 = 116: two rows, no last line.
+    // This Home's cells: (412 − 80) / 4 = 83 dp with 16 dp gaps (HomeWidgetHost), so 2×2 = 182 × 182,
+    // 4×2 = 380 × 182, 4×3 = 380 × 281 (278 when the screen is a little narrower).
+    val twoByTwo = model.plan(TWO_BY_TWO.first, TWO_BY_TWO.second)  // 182 − 54 = 128: two rows, no last line.
     assertEquals(listOf("b", "d"), twoByTwo.rows.map { it.id })
     assertEquals(3, twoByTwo.hidden)
     assertTrue(twoByTwo.compact)
-    val fourByTwo = model.plan(380, 260)  // 206: four rows.
-    // Waiting, running, then online (idle) machines are kept; the offline one gives way. Shown in config order.
-    assertEquals(listOf("a", "b", "d", "phone"), fourByTwo.rows.map { it.id })
+    val fourByTwo = model.plan(FOUR_BY_TWO.first, FOUR_BY_TWO.second)
+    assertEquals(listOf("b", "d"), fourByTwo.rows.map { it.id })
+    assertEquals(3, fourByTwo.hidden)
+    assertFalse(fourByTwo.compact)
+    for ((w, h) in listOf(FOUR_BY_THREE, 380 to 278)) {
+      val fourByThree = model.plan(w, h)  // 227 (224): four rows.
+      // Waiting, running, then online (idle) machines are kept; the offline one gives way. Shown in config order.
+      assertEquals(listOf("a", "b", "d", "phone"), fourByThree.rows.map { it.id })
+      assertEquals(1, fourByThree.hidden)
+    }
     assertEquals(listOf("a", "b", "c", "d", "phone"), model.plan(0, 0).rows.map { it.id })
     val many = JSONArray()
     for (i in 0 until 8) many.put(node("m$i", "M$i", if (i == 7) 1 else 0))
@@ -166,7 +211,7 @@ class FleetRemoteViewsTest {
     for (i in 0 until all.length) {
       val element = all.item(i) as Element
       assertTrue("${element.tagName} is not remotable", element.tagName in remotable)
-      val id = element.getAttributeNS("http://schemas.android.com/apk/res/android", "id")
+      val id = element.getAttributeNS(ANDROID, "id")
       if (id.isNotEmpty()) ids += id.removePrefix("@+id/")
     }
     assertEquals("view IDs are unique", ids.size, ids.toSet().size)
@@ -174,6 +219,41 @@ class FleetRemoteViewsTest {
       for (part in listOf("", "_line", "_dot", "_name", "_meta", "_count", "_lcd", "_num", "_state"))
         assertTrue("fusion_fleet_row$slot$part", "fusion_fleet_row$slot$part" in ids)
     assertFalse("no seventh slot", "fusion_fleet_row${FleetModel.MAX_SLOTS}" in ids)
+    assertTrue("另 N 台", "fusion_fleet_more" in ids)
+    val byId = (0 until all.length).map { all.item(it) as Element }
+      .associateBy { it.getAttributeNS(ANDROID, "id").removePrefix("@+id/") }
+    for (slot in 0 until FleetModel.MAX_SLOTS) {
+      // 在跑 sits on the digits' baseline (the board's align-items: baseline), not centred.
+      val state = byId.getValue("fusion_fleet_row${slot}_state")
+      assertEquals("bottom", state.getAttributeNS(ANDROID, "layout_gravity"))
+      assertEquals("3dp", state.getAttributeNS(ANDROID, "layout_marginBottom"))
+      // Name and agents share one weighted 0 dp box, so the count group is measured first and never clipped.
+      val box = byId.getValue("fusion_fleet_row${slot}_name").parentNode as Element
+      assertTrue(box === byId.getValue("fusion_fleet_row${slot}_meta").parentNode)
+      assertEquals("0dp", box.getAttributeNS(ANDROID, "layout_width"))
+      assertEquals("1", box.getAttributeNS(ANDROID, "layout_weight"))
+      assertTrue(box.parentNode === byId.getValue("fusion_fleet_row${slot}_count").parentNode)
+      assertEquals("wrap_content", byId.getValue("fusion_fleet_row${slot}_count").getAttributeNS(ANDROID, "layout_width"))
+    }
+  }
+
+  @Test fun theProviderDefaultsToFourByThree() {
+    val res = generateSequence(File("").absoluteFile) { it.parentFile }
+      .map { File(it, "src/main/res") }.firstOrNull { File(it, "xml/fusion_fleet_widget.xml").isFile }
+      ?: generateSequence(File("").absoluteFile) { it.parentFile }
+        .map { File(it, "system/agent-app/modules/taku-home/android/src/main/res") }.first { it.isDirectory }
+    val provider = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }.newDocumentBuilder()
+      .parse(File(res, "xml/fusion_fleet_widget.xml")).documentElement
+    assertEquals("4", provider.getAttributeNS(ANDROID, "targetCellWidth"))
+    assertEquals("3", provider.getAttributeNS(ANDROID, "targetCellHeight"))
+    assertEquals("250dp", provider.getAttributeNS(ANDROID, "minHeight"))
+  }
+
+  private companion object {
+    const val ANDROID = "http://schemas.android.com/apk/res/android"
+    val TWO_BY_TWO = 182 to 182
+    val FOUR_BY_TWO = 380 to 182
+    val FOUR_BY_THREE = 380 to 281
   }
 
   private fun grid(vararg rows: String): Set<Pair<Int, Int>> =

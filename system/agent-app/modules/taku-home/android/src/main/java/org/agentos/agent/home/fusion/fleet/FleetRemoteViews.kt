@@ -253,9 +253,16 @@ object FleetRemoteViews {
     views.tintBackground(R.id.fusion_fleet_root, CARD, night)
     views.tintImage(R.id.fusion_fleet_rim, RIM, night)
     views.textColor(R.id.fusion_fleet_title, TEXT, night)
+    // Every optional part's visibility is set on every render, both ways: a second updateAppWidget of the same
+    // layout is a RemoteViews.reapply onto the views already there, so a part this render leaves alone keeps the
+    // last render's state ("1 件等你" after the ask was answered).
+    val shown = chrome(model, plan)
+    for ((part, id) in CHROME_IDS) views.setViewVisibility(id, if (shown.getValue(part)) View.VISIBLE else View.GONE)
+    if (plan.hidden > 0) {
+      views.setTextViewText(R.id.fusion_fleet_more, res.getQuantityString(R.plurals.fusion_fleet_more, plan.hidden, plan.hidden))
+      views.textColor(R.id.fusion_fleet_more, TEXT3, night)
+    }
     if (model.needs > 0) {
-      views.setViewVisibility(R.id.fusion_fleet_needs_dot, View.VISIBLE)
-      views.setViewVisibility(R.id.fusion_fleet_needs, View.VISIBLE)
       views.tintImage(R.id.fusion_fleet_needs_dot, BRAND, night)
       views.setTextViewText(R.id.fusion_fleet_needs, res.getQuantityString(R.plurals.fusion_fleet_needs, model.needs, model.needs))
       views.textColor(R.id.fusion_fleet_needs, TEXT, night)
@@ -266,7 +273,6 @@ object FleetRemoteViews {
     }
     val latest = model.latest
     if (plan.showLatest && latest != null) {
-      views.setViewVisibility(R.id.fusion_fleet_foot, View.VISIBLE)
       views.background(R.id.fusion_fleet_foot_line, LINE, night)
       views.tintImage(R.id.fusion_fleet_check, CHECK, night)
       views.setTextViewText(R.id.fusion_fleet_latest, res.getString(R.string.fusion_fleet_latest, latest.title))
@@ -282,6 +288,24 @@ object FleetRemoteViews {
     views.setContentDescription(R.id.fusion_fleet_root, res.getString(R.string.fusion_fleet_open))
     return views
   }
+
+  /** The widget's optional parts outside the machine rows. */
+  enum class Part { NEEDS_DOT, NEEDS, MORE, FOOT }
+
+  private val CHROME_IDS = mapOf(
+    Part.NEEDS_DOT to R.id.fusion_fleet_needs_dot,
+    Part.NEEDS to R.id.fusion_fleet_needs,
+    Part.MORE to R.id.fusion_fleet_more,
+    Part.FOOT to R.id.fusion_fleet_foot,
+  ).also { check(it.keys == Part.entries.toSet()) }
+
+  /** Which optional parts one render shows; every [Part] has an answer, so render sets each one both ways (pure). */
+  fun chrome(model: FleetModel, plan: FleetPlan): Map<Part, Boolean> = mapOf(
+    Part.NEEDS_DOT to (model.needs > 0),
+    Part.NEEDS to (model.needs > 0),
+    Part.MORE to (plan.hidden > 0),
+    Part.FOOT to (plan.showLatest && model.latest != null),
+  )
 
   /** One machine slot's view IDs in `fusion_fleet_widget`. */
   private class Slot(val root: Int, val line: Int, val dot: Int, val name: Int, val meta: Int, val count: Int, val lcd: Int, val num: Int, val state: Int)

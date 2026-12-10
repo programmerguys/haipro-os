@@ -8,6 +8,10 @@
     <item quantity="one">%d waits for you</item>
     <item quantity="other">%d wait for you</item>
   </plurals>
+  <plurals name="fusion_fleet_more">
+    <item quantity="one">+%d more</item>
+    <item quantity="other">+%d more</item>
+  </plurals>
   <string name="fusion_fleet_running">running</string>
   <string name="fusion_fleet_phone">This phone</string>
   <string name="fusion_fleet_offline">Offline</string>
