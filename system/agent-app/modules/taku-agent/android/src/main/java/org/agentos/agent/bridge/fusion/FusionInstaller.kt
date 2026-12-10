@@ -128,9 +128,9 @@ object FusionInstaller : LiveOsHost.Installer {
     private fun ensureObserver() {
       if (observer != null) return
       // Through the process's one observer of this directory (Home's FusionFeedReader watches it too, and a second
-      // FileObserver would silence the first). Without one (no directory yet, or it failed to start) the wait still
-      // re-reads the file every second, and the next wait tries again.
-      observer = SharedDirectoryObserver.watch(directory) { _, path -> if (path == FILE) changed() }
+      // FileObserver would silence the first). A named event or a rescan tick (path null) wakes the waits; they also
+      // re-read the file every second, so even a watch that cannot start yet never stalls one.
+      observer = SharedDirectoryObserver.watch(directory) { _, path -> if (path == FILE || path == null) changed() }
     }
 
     companion object {
