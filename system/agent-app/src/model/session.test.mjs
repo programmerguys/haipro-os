@@ -540,6 +540,31 @@ test('a sent image keeps its stored file ID, never its private path, so the chat
   assert.ok(!JSON.stringify(shared).includes('/data/local'), 'no runtime path reaches the view');
 });
 
+test('a side-key wake message shows its words and the wake screenshot once, as a sent image, in agy and T3 alike', () => {
+  const id = '6a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d';
+  const shot = `/data/local/agentos/runtime/composer-attachments/${id}`;
+  // agy: the gateway promoted the screenshot to the request's attachments[]; the turn input carries it once.
+  const agy = projectSession({thread: {id: 't', turns: [{id: '1', status: 'completed', items: [{id: 'u', type: 'userMessage', content: [
+    {type: 'text', text: '我在干什么'},
+    {type: 'skill', name: 'taku-phone', path: '/system_ext/etc/taku/skills/taku-phone/SKILL.md'},
+    {type: 'localImage', path: shot},
+  ]}]}]}}).blocks.find(block => block.role === 'user');
+  assert.equal(agy.text, '我在干什么');
+  assert.deepEqual(agy.attachments, [`image:${id}`], 'one thumbnail, opened full screen by its stored ID');
+  // T3: the projection keeps the same image item (the engine itself is text-only and told so, not shown here).
+  const t3 = projectSession({thread: {id: 't', turns: [{id: '1', status: 'completed', items: [{id: '1-user', type: 'userMessage', content: [
+    {type: 'text', text: '我在干什么'},
+    {type: 'localImage', path: shot},
+  ]}]}]}}).blocks.find(block => block.role === 'user');
+  assert.deepEqual([t3.text, t3.attachments], ['我在干什么', [`image:${id}`]]);
+  // An older request's screenshot (the task's context.png) still shows as an image, without a viewer ID.
+  const legacy = projectSession({thread: {id: 't', turns: [{id: '1', status: 'completed', items: [{id: 'u', type: 'userMessage', content: [
+    {type: 'text', text: 'What is on screen?'},
+    {type: 'localImage', path: '/data/local/agentos/runtime/tasks/1796902022055/context.png'},
+  ]}]}]}}).blocks.find(block => block.role === 'user');
+  assert.deepEqual(legacy.attachments, ['image']);
+});
+
 test('a reply preview that is the reply protocol is dropped (#131 F01)', () => {
   const [row] = projectThreads({data: [{id: 'a', preview: 'x', lastReplyText: '@taku.reply/1 {"catalogVersion":"taku-chat-feed-1"}'}]});
   assert.equal(row.lastReplyText, '');

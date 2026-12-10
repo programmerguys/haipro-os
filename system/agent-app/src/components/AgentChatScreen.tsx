@@ -93,7 +93,7 @@ import {capturePosition, extendWindow, hasOlder, INITIAL_WINDOW_SIZE, initialWin
 import {ATTACH_MENU_RADIUS, AttachMenu, PluginChip, PluginSuggestions, type AttachChoice} from '../chat/ComposerMenus';
 import {ChromeIcon} from '../chat/ChromeIcon';
 import {insertMentionTrigger, mentionAt, removeMention} from '../chat/pluginMention';
-import type {ComposerAttachment, ComposerPlugin, ComposerQuote, ComposerRecovery} from '../hooks/composerDraft';
+import type {ComposerAttachment, ComposerPlugin, ComposerQuote} from '../hooks/composerDraft';
 import type {PluginRepository} from '../plugins/contracts';
 import {attachmentPreviewUri} from '../native/composerPicker';
 import type {ComposerPickerKind} from '../native/composerPicker';
@@ -128,8 +128,6 @@ export interface AgentChatScreenProps {
   draftSessionId: string;
   draftRevision: string | null;
   attachments: readonly ComposerAttachment[];
-  recovery: readonly ComposerRecovery[];
-  onRestoreSavedDraft: (id: string) => void;
   onPickAttachment: (kind: ComposerPickerKind) => void;
   onRemoveAttachment: (id: string) => void;
   /** Plugins attached to the next message with `@` (Figma 1-3); the native draft owns them. */
@@ -1413,7 +1411,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   }, []);
   const hasFooter = Boolean(
     props.workspaceError || workspaces.length || proposals.length || props.session?.questions.length ||
-    props.session?.nativeOnlyRequests || taskFailure || props.recovery.length ||
+    props.session?.nativeOnlyRequests || taskFailure ||
     (panelTarget && !running && !props.session?.queued && !pendingSubmission) || pendingSubmission,
   );
   return <DocumentPreviewProvider language={language} defaultNodeId={activeProject?.defaultNodeId} defaultCwd={activeProject?.defaultCwd} defaultPaths={activeProject?.paths} controllerRef={documentPreviewRef}>
@@ -1553,13 +1551,6 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       {!!props.session?.nativeOnlyRequests && <View style={styles.question}><Label role="label">{t('needsYou')}</Label><Pressable accessibilityRole="button" onPress={() => openRequests()} style={styles.answerButton}><Label role="meta">{language === 'zh' ? '查看待处理请求' : 'Review pending requests'}</Label></Pressable></View>}
       {taskFailure && <FailedTaskCard key={taskFailure.taskId} failure={taskFailure} language={language} busy={props.busy || props.loading} draftReady={draftReady} onRestore={props.onRestoreFailedTask}
         afresh={isMainChat && sessionId && onStartMainAfresh ? {label: ct('continueAfresh'), hint: ct('continueAfreshHint'), run: () => onStartMainAfresh(taskFailure.prompt, taskFailure.taskId)} : undefined}/>}
-      {props.recovery.map(entry => <View key={entry.id} style={styles.pendingSubmission}>
-        {!!entry.text && <OriginalRequestPreview text={entry.text} language={language}/>}
-        {entry.attachments.map(item => <Label key={item.id} role="caption">{item.name}</Label>)}
-        <Pressable testID="restore-saved-draft" accessibilityRole="button" accessibilityState={{disabled: props.busy || props.loading || !draftReady}}
-          disabled={props.busy || props.loading || !draftReady} style={[styles.pendingRetry, !draftReady && styles.sendDisabled]}
-          onPress={() => props.onRestoreSavedDraft(entry.id)}><Label role="meta">{language === 'zh' ? '恢复已保存草稿' : 'Restore saved draft'}</Label></Pressable>
-      </View>)}
       {panelTarget && !running && !props.session?.queued && !pendingSubmission && <PanelEditPrompt language={language} onSuggest={suggestEdit}/>}
       {pendingSubmission && <PendingSubmissionCard key={`${pendingSubmission.threadId}/${pendingSubmission.requestId}`} text={pendingSubmission.text} language={language}
         checking={props.busy} compact={visibleBlocks.some(block => block.id === `optimistic/${pendingSubmission.requestId}/user`)} onRetry={props.onRetrySubmission} onContinue={props.onContinueWithoutResending}/>}

@@ -59,4 +59,20 @@ class SystemAssistantRouteTest {
     assertFalse(SystemAssistantEntry.autoScreenshot("nav_handle_long_press", power))
     assertFalse(SystemAssistantEntry.autoScreenshot("nav_handle_double_tap", power))
   }
+
+  @Test fun aPhysicalSideKeyPressArmsItWhenTheSystemNamesNoInvocationType() {
+    val now = 1_000_000L
+    // A dedicated assistant key (INVOCATION_TYPE_PHYSICAL_BUTTON) is a physical press too.
+    assertTrue(SystemAssistantEntry.autoScreenshot(null, SystemAssistantEntry.PHYSICAL_BUTTON))
+    // Some builds pass no invocation type for the side key's long press: FM-2's broker saw the key go down.
+    assertTrue(SystemAssistantEntry.autoScreenshot(null, -1, sideKeyDownAt = now - 600, nowWall = now))
+    assertTrue(SystemAssistantEntry.autoScreenshot(null, -1, sideKeyDownAt = now - SystemAssistantEntry.SIDE_KEY_WINDOW_MS, nowWall = now))
+    // A press long before, a future stamp, or no broker reading: no key, no screenshot.
+    assertFalse(SystemAssistantEntry.autoScreenshot(null, -1, sideKeyDownAt = now - SystemAssistantEntry.SIDE_KEY_WINDOW_MS - 1, nowWall = now))
+    assertFalse(SystemAssistantEntry.autoScreenshot(null, -1, sideKeyDownAt = now + 10, nowWall = now))
+    assertFalse(SystemAssistantEntry.autoScreenshot(null, -1, sideKeyDownAt = null, nowWall = now))
+    assertFalse(SystemAssistantEntry.autoScreenshot(null, -1, sideKeyDownAt = 0, nowWall = now))
+    // A navigation gesture never does, whatever the key did.
+    assertFalse(SystemAssistantEntry.autoScreenshot("nav_handle_long_press", 1, sideKeyDownAt = now - 600, nowWall = now))
+  }
 }

@@ -1354,6 +1354,8 @@ class AssistantSession private constructor(private val context: Context, private
     // spoken in, and the separate poll execution conversation cannot claim an invocation image.
     val invocationId = if (poll != null) null
       else SystemInvocation.forSubmit(if (menu == null) SystemInvocation.latest else menu.invocationId)
+    // The user's × on the screenshot: the message keeps the invocation (and the app it was made from), not the image.
+    val screenshotDetached = invocationId != null && SystemInvocation.detached(invocationId)
     flow.update { it.copy(requestGeneration = it.requestGeneration + 1, optionsDismissed = false, optionShare = null,
       pollPreparation = pollSendIntentId != null, pollSource = it.pollSource.takeIf { pollSendIntentId != null },
       voiceEntrySubmitted = keepVoiceEntry && it.entry == EntryMode.Voice,
@@ -1412,7 +1414,7 @@ class AssistantSession private constructor(private val context: Context, private
           }
           if (editor !== target || flow.value.abandoned) return@withLock
           val request = HomeComposer.Request.new(saved, steerTurn,
-            pollSendIntentId = pollSendIntentId, invocationId = invocationId)
+            pollSendIntentId = pollSendIntentId, invocationId = invocationId, screenshotDetached = screenshotDetached)
           composer.remember(request)
           if (editor !== target || flow.value.abandoned) {
             composer.forget(request)

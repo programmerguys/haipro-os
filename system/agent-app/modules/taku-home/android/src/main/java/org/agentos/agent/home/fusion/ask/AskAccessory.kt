@@ -20,8 +20,8 @@ import org.agentos.agent.home.fusion.core.FusionSeams
 import org.agentos.agent.home.fusion.core.FusionTokens
 
 /**
- * FM-2's [FusionSeams.ComposerAccessory]: the quote label floating 8 dp above the ask bar (frame a2), in place of the
- * screenshot chip inside it.
+ * FM-2's [FusionSeams.ComposerAccessory]: the quote label floating 8 dp above the ask bar (frame a2). The screenshot
+ * chip inside the bar stays too (also while dictating), so the user sees the image the message will carry.
  *
  * When it shows (the same promise rule as today's chip, so the label never claims a screen the message will not carry):
  * - a side-key invocation: the bar is in quick dispatch and the gateway kept *this* invocation's screenshot;

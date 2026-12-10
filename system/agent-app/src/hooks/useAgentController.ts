@@ -1101,9 +1101,6 @@ export function useAgentController({surface = 'conversation'}: AgentControllerOp
     return parseComposerSnapshot(await callAgent('composer/restoreTask', {threadId, expectedRevision: revision, taskId}), threadId);
   }), [changeAttachments]);
 
-  const restoreSavedDraft = useCallback((recoveryId: string) => changeAttachments(async ({threadId, revision}) =>
-    parseComposerSnapshot(await callAgent('composer/restore', {threadId, expectedRevision: revision, recoveryId}), threadId)), [changeAttachments]);
-
   const stop = useCallback(() => run(async () => {
     const current = sessionRef.current, task = taskRef.current;
     if (current?.activeTurnId) await callAgent('interrupt', {threadId: current.id, turnId: current.activeTurnId});
@@ -1203,8 +1200,6 @@ export function useAgentController({surface = 'conversation'}: AgentControllerOp
     attachments: draftSnapshot?.attachments ?? [],
     plugins: draftSnapshot?.plugins ?? [],
     quote: draftSnapshot?.quote ?? null,
-    recovery: draftSnapshot?.recovery ?? [],
-    onRestoreSavedDraft: restoreSavedDraft,
     onPickAttachment: pickAttachment,
     onRemoveAttachment: removeAttachment,
     /** The panel the next send edits (Edit with Taku), when it belongs to the open conversation. */

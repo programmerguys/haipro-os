@@ -485,6 +485,11 @@ internal class AgentGatewayProtocol private constructor() {
                             input.opt("includeInvocationScreenshot") != false) throw IOException("INVALID_ARGUMENT")
                         fields.addAll(setOf("pollSendIntentId", "includeInvocationScreenshot"))
                         requireId(input, "pollSendIntentId")
+                    } else if (input.has("includeInvocationScreenshot")) {
+                        // The user removed the invocation screenshot (the overlay's ×): only `false`, only with the
+                        // invocation it belongs to. The message still names the invocation, so it keeps the app.
+                        if (!input.has("invocationId") || input.opt("includeInvocationScreenshot") != false) throw IOException("INVALID_ARGUMENT")
+                        fields.add("includeInvocationScreenshot")
                     }
                 }
                 PanelProtocol.exact(input, fields)
