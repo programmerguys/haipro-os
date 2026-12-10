@@ -1,6 +1,6 @@
 # FM-6B · Mac Agent fleet widget and the Mac approval round trip
 
-Branch `feat/fusion-fm6b-mac-fleet`, from `origin/main` @ `53e5a213` (FM-0 merged). Author: Claude Opus 5.5
+Branch `feat/fusion-fm6b-mac-fleet`, rebased on `origin/main` @ `bd5e4b0a` (FM-0, FM-C1, FM-4, FM-2 merged). Author: Claude Opus 5.5
 (implementation sub-agent). Not merged by its author (gate G2): it waits for the three independent QA passes below.
 Contract: `.tmp-verify/fable52-fusion-mode-engineering-spec.md` §3.8; reference frames `e3`, `e4`.
 
@@ -90,9 +90,8 @@ Contract: `.tmp-verify/fable52-fusion-mode-engineering-spec.md` §3.8; reference
 
 ## Outside this PR's files
 
-- `taku-home/.../test/.../fusion/FusionHostTest.kt` (FM-0's test), one line: `withNoPartInTheApkNothingLoads…` now
-  stands in "no part class" with `resolveTo(emptyMap())`. It asserted that no part class exists in the APK, which
-  every part PR makes false; FM-1 … FM-6A will need the same line (an identical edit merges cleanly).
+None. (FM-0's `FusionHostTest` asserted that no part class exists in the APK; FM-4 (#162) already made that case
+resolve through an empty map, which FM-6B's `fleet.FleetPart` needs too.)
 
 ## Notes for FM-0 / the contract
 
@@ -110,10 +109,10 @@ Contract: `.tmp-verify/fable52-fusion-mode-engineering-spec.md` §3.8; reference
 | Existing bridge suites (`test_node_bridge*.py`, 7 files) | 125 tests OK |
 | `bash system/assistant/test-fusion-fleet-host.sh` | android.jar pass (`-Xlint:all -Werror` on the fleet classes) + 76 checks: roster and counts, online by contact / pull / failed pull, agents, ask recording / replay / foreign / malformed / stale turn / T3, answer hook (signed call, once per ask, unreachable keeps the ask, `ASK_EXPIRED` drops it, unsupported bridge and node config), resolution, result clears and late question ignored, deadline expiry, new turn, latest within a day, handoff bounds, no Mac, no HaiPro |
 | `test-haipro-host.sh` (incl. `HaiproDelegateTest`), `test-fusion-core-host.sh`, `test-liveos-families-host.sh` | pass (unchanged) |
-| `./gradlew :taku-home:testDebugUnitTest :taku-agent-bridge:testDebugUnitTest --max-workers=4` | pass; taku-home 421 tests (11 new in `FleetRemoteViewsTest`: e3 model, 0 / 1 / 3 machines, header count, malformed rows, long names, small sizes, time buckets, dot-matrix digits vs frame e3, the tap's request, layout slots and remotable classes) |
+| `./gradlew :taku-home:testDebugUnitTest :taku-agent-bridge:testDebugUnitTest --max-workers=4` | pass on the rebased tree; taku-home 492 tests, taku-agent-bridge 376 (11 new in `FleetRemoteViewsTest`: e3 model, 0 / 1 / 3 machines, header count, malformed rows, long names, small sizes, time buckets, dot-matrix digits vs frame e3, the tap's request, layout slots and remotable classes) |
 | `npm run check:fusion` | tokens match, 19/19 fixtures, red lines: 0 violations |
 | `python3 scripts/check_structure.py` | pass |
-| `python3 -m unittest discover -s flavors/haipro/tests` | see the PR description |
+| `python3 -m unittest discover -s flavors/haipro/tests` | 565 tests: 7 failures + 1 error, the same eight on untouched `origin/main` `53e5a213` (`test_apply_flavor` ×4: #158's flavor-check findings; `test_hotpush_wifi` ×3; `test_liveos_shell_guard` ×1) |
 | `apply-flavor.py --check` | only the two findings already on `main` (#158's hot-patch fixture) |
 | gitleaks on the branch | no leaks |
 
