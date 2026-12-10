@@ -105,6 +105,7 @@ never written by this program.
 """
 import argparse
 import base64
+import collections
 import errno
 try:
     import fcntl
@@ -180,7 +181,7 @@ EVENT_ID = re.compile(r"[A-Za-z0-9_.:-]{8,128}\Z")
 TOPIC = re.compile(r"[a-z][a-z0-9_.-]{0,63}\Z")
 BUILTIN_TASKS = ("echo", "system.status", "notes.search", "command.run", "template.run", "ota.report",
                  "delegate.start", "delegate.status", "delegate.list", "delegate.cancel", "delegate.send", "delegate.events",
-                 "delegate.cleanup", "delegate.adopt", "capabilities.list", "sessions.list", "sessions.read",
+                 "delegate.cleanup", "delegate.answer", "delegate.adopt", "capabilities.list", "sessions.list", "sessions.read",
                  "sessions.send", "sessions.stop",
                  "screen.info", "screen.snapshot", "screen.screenshot", "screen.click", "screen.type", "screen.press", "screen.scroll",
                  "screen.launch", "files.read")
@@ -189,7 +190,7 @@ FILES_MAX_TEXT_BYTES = 2 * 1024 * 1024
 FILES_MAX_BINARY_BYTES = 10 * 1024 * 1024
 FILES_MAX_PATH = 2048
 DELEGATE_TASKS = ("delegate.start", "delegate.status", "delegate.list", "delegate.cancel", "delegate.send", "delegate.events",
-                  "delegate.cleanup", "capabilities.list")
+                  "delegate.cleanup", "delegate.answer", "capabilities.list")
 ADOPT_TASKS = ("delegate.adopt",)   # Needs --session-sources as well as the native engine; opt-in on its own.
 CAPABILITIES_SCHEMA = "haipro.capabilities/1"
 MAX_RUNNER_MODELS = 20
@@ -218,6 +219,12 @@ T3_INSTANCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}\Z")
 T3_START_TIMEOUT = 30            # The start runs in the background; the phone's answer never waits for it.
 T3_SUMMARY_CHARS = 1000
 DELEGATE_RESULT_TOPIC = "delegate.result"
+# A run that waits for its owner (Fusion FM-6B): an ACP permission request of an "ask" runner (answerable from the phone
+# with delegate.answer), or a T3 thread with a pending request (answered in T3 only). Same signed channel as the result.
+DELEGATE_QUESTION_TOPIC = "delegate.question"
+ASK_ID = re.compile(r"q-[0-9a-f]{16}\Z")
+ASK_OPTION_ID = re.compile(r"[\x21-\x7e]{1,64}\Z")
+ASK_RETAIN = 500                 # Closed asks remembered for an idempotent delegate.answer (this process only).
 MAX_DELEGATE_PROMPT = 16_000
 MIN_DELEGATE_TIMEOUT = 30
 MAX_DELEGATE_TIMEOUT = 4 * 3600
@@ -603,7 +610,10 @@ def load_runners(path):
     (``exec --json``), ``acp`` (an Agent Client Protocol agent such as Antigravity; ``promptVia: "acp"``, the
     prompt goes over the protocol on stdin) or ``text``. ``resumeArgv`` is the argv of a follow-up turn
     (``delegate.send``) and must contain ``{sessionId}``; ACP agents resume with ``session/load`` instead.
-    ``acpPermission`` (``reject`` by default, or ``allow``) answers an ACP agent's permission requests.
+    ``acpPermission`` (``reject`` by default, ``allow``, or ``ask``) answers an ACP agent's permission requests; ``ask``
+    parks each request, sends the phone a signed ``delegate.question`` and waits for ``delegate.answer`` (at most
+    ``haipro_native_runner.ASK_TIMEOUT_SECONDS``, then it is answered as ``reject`` would). ``ask`` needs
+    ``delegate.answer`` in ``--tasks``.
     """
     if not path:
         return {}
@@ -639,7 +649,7 @@ def load_runners(path):
         if via not in ("argv", "stdin", "acp") or (via == "argv") != has_prompt or any("{prompt}" in a for a in model_argv + effort_argv):
             raise bad
         stream, resume, permission = raw.get("stream", ""), raw.get("resumeArgv", []), raw.get("acpPermission", "reject")
-        if stream not in ("",) + DELEGATE_STREAMS or (via == "acp") != (stream == "acp") or permission not in ("reject", "allow"):
+        if stream not in ("",) + DELEGATE_STREAMS or (via == "acp") != (stream == "acp") or permission not in ("reject", "allow", "ask"):
             raise bad
         if not isinstance(resume, list) or not all(isinstance(a, str) for a in resume):
             raise bad
@@ -1034,6 +1044,16 @@ def t3_progress(answer, seen_running=False):
     if isinstance(thread.get("pendingRequestCount"), int) and thread["pendingRequestCount"] > 0 or status in ("waiting", "needs_input", "blocked"):
         return "running", summary or "waiting for an answer in T3"
     return "running", summary
+
+
+def t3_waiting(answer):
+    """True when a ``thread show`` answer says the thread waits for its owner (a pending request in T3)."""
+    if not isinstance(answer, dict):
+        return False
+    thread = answer.get("thread") if isinstance(answer.get("thread"), dict) else answer
+    status = str(thread.get("status") or "").strip().lower().replace("-", "_")
+    count = thread.get("pendingRequestCount")
+    return (isinstance(count, int) and not isinstance(count, bool) and count > 0) or status in ("waiting", "needs_input", "blocked")
 
 
 class T3CliClient:
@@ -2037,6 +2057,11 @@ class DelegateExecutor:
         self.native_runs = {}            # task_id -> {"thread", "process"} while a native turn (or its cleanup) is open.
         self.native_tails = {}           # task_id -> the open turn's latest assistant text.
         self.sources = {}                # delegate.adopt: the read-only conversation scanners by name (set by main / tests).
+        # delegate.question asks by askId: {"taskId", "turn", "kind", "state": open | answered | expired | ended | resolved,
+        # "optionId"}. Open ones are live in their turn's parser (permission) or T3 thread (t3); closed ones stay for an
+        # idempotent delegate.answer, newest ASK_RETAIN. In memory: a restarted bridge has closed every turn it held.
+        self.asks = collections.OrderedDict()
+        self.ask_lock = threading.Lock()
         self.adopt_lock = threading.Lock()
         self.events_changed = threading.Condition()
         self.lock = threading.Lock()
@@ -2197,6 +2222,8 @@ class DelegateExecutor:
             return self.cleanup(task_input)
         if task == "delegate.adopt":
             return self.adopt(task_input)
+        if task == "delegate.answer":
+            return self.answer(task_input)
         if task == "capabilities.list":
             return self.capabilities(task_input)
         return self.cancel(task_input)
@@ -2284,6 +2311,7 @@ class DelegateExecutor:
 
     def _finish_t3(self, task_id, status, summary):
         row = self.store.get(task_id)
+        self._end_asks(task_id)
         now = self.now_ms()
         if self.store.finish(task_id, status=status, summary=clip(summary, T3_SUMMARY_CHARS), output_tail=clip(summary, DELEGATE_TAIL_CHARS),
                              finished_at=now, elapsed_ms=max(0, now - (row["started_at"] or now)), remote_status=status):
@@ -2399,6 +2427,7 @@ class DelegateExecutor:
                     return
                 seen_running = seen_running or state == "running"
                 self.store.update(task_id, remote_status=state, summary=summary)
+                self._t3_waiting(task_id, max(1, row["turns"] or 1), t3_waiting(answer), summary)
             wake.wait(self.t3_poll)
             wake.clear()
 
@@ -2498,6 +2527,115 @@ class DelegateExecutor:
         self.store.update(task_id, result_seq=seq)
         return seq
 
+    # -- the owner's answers (delegate.question / delegate.answer, Fusion FM-6B)
+
+    def _queue_question(self, task_id, data, event_id, summary):
+        try:
+            self.queue.append(connector_event(self.node_id, DELEGATE_QUESTION_TOPIC, summary, data, event_id))
+        except BridgeError as error:  # A question the phone cannot hear still times out as a reject; never stops the run.
+            sys.stderr.write("delegate question {}: {}\n".format(task_id, error.code))
+
+    def _remember_ask(self, ask_id, record):
+        """Caller holds ask_lock."""
+        self.asks[ask_id] = record
+        self.asks.move_to_end(ask_id)
+        while len(self.asks) > ASK_RETAIN:
+            oldest = next(iter(self.asks))
+            if self.asks[oldest]["state"] == "open":
+                break  # Never forget a live one; it closes with its turn.
+            self.asks.popitem(last=False)
+
+    def _ask_opened(self, task_id, turn, kind, data):
+        """An ask began: remember it and queue the signed ``delegate.question`` for the phone."""
+        ask_id = data["askId"]
+        answerable = kind == "permission"
+        with self.ask_lock:
+            self._remember_ask(ask_id, {"taskId": task_id, "turn": turn, "kind": kind, "state": "open", "optionId": ""})
+        row = self.store.get(task_id)
+        question = {"taskId": task_id, "nodeId": self.node_id, "turn": turn, "askId": ask_id, "kind": kind,
+                    "text": clip(data.get("title", ""), 500), "options": list(data.get("options") or []), "answerable": answerable,
+                    "askedAt": self.now_ms(), "title": row["title"] if row else ""}
+        if answerable:
+            question["timeoutMs"] = int(data.get("timeoutMs") or 0)
+        if data.get("detail"):
+            question["detail"] = clip(data["detail"], 300)
+        self._queue_question(task_id, question, "dlq-{}-{}".format(task_id, ask_id), "{} waits: {}".format(
+            question["title"] or task_id, question["text"]))
+
+    def _ask_closed(self, task_id, turn, ask_id, state, option_id=""):
+        """An open ask ended (answered, expired, answered in T3): record it and tell the phone it is gone."""
+        with self.ask_lock:
+            record = self.asks.get(ask_id)
+            if record is None or record["state"] != "open":
+                return False
+            record.update(state=state, optionId=option_id)
+        data = {"taskId": task_id, "nodeId": self.node_id, "turn": turn, "askId": ask_id, "resolved": True, "outcome": state}
+        if option_id:
+            data["optionId"] = option_id
+        self._queue_question(task_id, data, "dlq-{}-{}-done".format(task_id, ask_id), "{}: {}".format(ask_id, state))
+        return True
+
+    def _end_asks(self, task_id):
+        """The turn closed: its open asks end with it (the result event tells the phone; no extra event)."""
+        with self.ask_lock:
+            for record in self.asks.values():
+                if record["taskId"] == task_id and record["state"] == "open":
+                    record["state"] = "ended"
+
+    def _t3_waiting(self, task_id, turn, waiting, summary):
+        """A T3-backed run: one unanswerable ask while its thread has a pending request in T3."""
+        with self.ask_lock:
+            current = next((a for a, r in self.asks.items() if r["taskId"] == task_id and r["kind"] == "t3" and r["state"] == "open"), None)
+        if waiting and current is None:
+            # The agent's newest words are usually the question itself; the phone shows them as given.
+            self._ask_opened(task_id, turn, "t3", {"askId": "q-" + secrets.token_hex(8), "title": summary or "", "options": []})
+        elif not waiting and current is not None:
+            self._ask_closed(task_id, turn, current, "resolved")
+
+    def answer(self, task_input):
+        """``delegate.answer {taskId, askId, optionId}``: the phone's choice for one pending permission request.
+
+        Idempotent per ``askId``: only the first answer takes effect; later ones (any option) get that first answer back
+        with ``duplicate: true``. An ask that already timed out, whose turn ended or that only T3 can answer is refused
+        (``ASK_EXPIRED`` / ``ASK_ENDED`` / ``ASK_NOT_ANSWERABLE``, 409); one this bridge process never asked is
+        ``ASK_NOT_FOUND`` (404), which is also what a restarted bridge says (its old turns were closed on restart).
+        """
+        row = self._task_row(task_input, ("taskId", "askId", "optionId"), required=("taskId", "askId", "optionId"))
+        task_id, ask_id, option_id = row["task_id"], task_input["askId"], task_input["optionId"]
+        if not isinstance(ask_id, str) or not ASK_ID.match(ask_id) or not isinstance(option_id, str) or not ASK_OPTION_ID.match(option_id):
+            raise BridgeError("INPUT_INVALID")
+        with self.ask_lock:
+            record = self.asks.get(ask_id)
+            record = dict(record) if record is not None and record["taskId"] == task_id else None
+        if record is None:
+            raise BridgeError("ASK_NOT_FOUND", 404)
+        if record["state"] == "answered":
+            return {"taskId": task_id, "askId": ask_id, "optionId": record["optionId"], "state": "answered", "duplicate": True}
+        if record["kind"] != "permission":
+            raise BridgeError("ASK_NOT_ANSWERABLE", 409)
+        if record["state"] != "open":
+            raise BridgeError("ASK_EXPIRED" if record["state"] == "expired" else "ASK_ENDED", 409)
+        with self.lock:
+            run = self.native_runs.get(task_id)
+        parser = run.get("parser") if run is not None else None
+        if parser is None or run.get("turn") != record["turn"]:
+            raise BridgeError("ASK_ENDED", 409)
+        try:
+            chosen = parser.answer(ask_id, option_id)
+        except native.NativeError as error:
+            raise BridgeError(error.code)
+        if chosen is None:  # Lost the race (another answer, the timeout or the turn's end): the parser says who won.
+            state, first = parser.outcome(ask_id) or ("ended", "")
+            if state == "answered":
+                return {"taskId": task_id, "askId": ask_id, "optionId": first, "state": "answered", "duplicate": True}
+            raise BridgeError("ASK_EXPIRED" if state == "expired" else "ASK_ENDED", 409)
+        run["flush"]()
+        self._ask_closed(task_id, record["turn"], ask_id, "answered", option_id)
+        self._event(task_id, record["turn"], "status", {"phase": "permission", "decision": chosen["decision"], "askId": ask_id,
+                                                        "via": "phone"})
+        return {"taskId": task_id, "askId": ask_id, "optionId": option_id, "decision": chosen["decision"], "state": "answered",
+                "duplicate": False}
+
     def view(self, row, tail=True):
         running = row["status"] == "running"
         t3 = row["backend"] == "t3"
@@ -2594,6 +2732,11 @@ class DelegateExecutor:
         if streaming and native is not None:
             out["native"] = {"runners": streaming, "resume": sorted(name for name in streaming if self._resumable(self.runners[name])),
                              "worktrees": self.worktrees is not None}
+        asking = sorted(name for name, r in self.runners.items() if r.get("acpPermission") == "ask")
+        if asking:
+            with self.ask_lock:
+                waiting = sum(1 for r in self.asks.values() if r["state"] == "open")
+            out["asks"] = {"runners": asking, "open": waiting}
         return out
 
     # -- capability discovery (capabilities.list, and the summary on GET /health)
@@ -2904,10 +3047,24 @@ class DelegateExecutor:
                 if line:
                     stderr_tail[:] = (stderr_tail + [line])[-20:]
 
+        def flush_outbox():
+            messages = parser.take_outbox()
+            if messages:
+                write_stdin(b"".join(json.dumps(m, separators=(",", ":")).encode("utf-8") + b"\n" for m in messages))
+
+        run = self.native_runs.get(task_id)
+        if run is not None:  # delegate.answer reaches this turn's parser through here.
+            run["parser"], run["flush"], run["turn"] = parser, flush_outbox, turn
+
         def watchdog():
             deadline = time.monotonic() + row["timeout_sec"]
             while not state["done"].wait(0.25):
                 coalescer.tick()
+                if hasattr(parser, "expire"):
+                    for ask_id in parser.expire():  # Unanswered past its time: answered as "reject" would.
+                        flush_outbox()
+                        self._ask_closed(task_id, turn, ask_id, "expired")
+                        coalescer.add("status", {"phase": "permission", "decision": "timeout", "askId": ask_id})
                 now = time.monotonic()
                 ended = state["parsed_at"] is not None and now - state["parsed_at"] > self.kill_grace + 2
                 if (now >= deadline or ended) and process.poll() is None:
@@ -2921,9 +3078,7 @@ class DelegateExecutor:
             threads.append(threading.Thread(target=write_stdin, args=(initial, True), daemon=True))  # A pipe never blocks the reader.
         for thread in threads:
             thread.start()
-        if parser.outbox:  # A protocol client (ACP) speaks first.
-            messages, parser.outbox = parser.outbox, []
-            write_stdin(b"".join(json.dumps(m, separators=(",", ":")).encode("utf-8") + b"\n" for m in messages))
+        flush_outbox()  # A protocol client (ACP) speaks first.
         tail = ""
         for raw in process.stdout:
             with log_lock:
@@ -2933,8 +3088,10 @@ class DelegateExecutor:
                 if kind == "text_delta":
                     tail = (tail + data.get("text", ""))[-DELEGATE_TAIL_CHARS:]
                     self.native_tails[task_id] = tail
-            if parser.outbox:
-                messages, parser.outbox = parser.outbox, []
+                elif kind == "status" and data.get("phase") == "permission" and data.get("decision") == "pending":
+                    self._ask_opened(task_id, turn, "permission", data)  # After its own event row (add() sank it).
+            messages = parser.take_outbox()
+            if messages:
                 write_stdin(b"".join(json.dumps(m, separators=(",", ":")).encode("utf-8") + b"\n" for m in messages),
                             close=parser.close_stdin)
             elif parser.close_stdin:
@@ -2979,6 +3136,7 @@ class DelegateExecutor:
         row = self.store.get(task_id)
         if row is None or row["status"] != "running":
             return  # Already closed (a cancel that raced the turn's own end).
+        self._end_asks(task_id)
         session = outcome.get("sessionId") or row["provider_session_id"]
         state = self._auto_cleanup(row, status)
         done = {"status": status, "summary": clip(summary, T3_SUMMARY_CHARS), "turn": row["turns"]}
@@ -4188,6 +4346,10 @@ class Node:
             raise BridgeError("SESSION_PROVIDERS_REQUIRED")
         if "delegate.adopt" in tasks and (delegate is None or not delegate.sources):
             raise BridgeError("ADOPT_SOURCES_REQUIRED")
+        # An "ask" runner with no way to answer would park every permission request until it times out.
+        if delegate is not None and "delegate.answer" not in tasks and any(
+                r.get("acpPermission") == "ask" for r in delegate.runners.values()):
+            raise BridgeError("DELEGATE_ANSWER_REQUIRED")
         for task, key in SESSION_WRITE_ARGV.items():
             if task in tasks and not sessions.writable(task):
                 raise BridgeError("SESSION_WRITE_PROVIDERS_REQUIRED:" + key)

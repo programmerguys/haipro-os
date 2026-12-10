@@ -24,6 +24,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import signal
 import subprocess
 import threading
@@ -34,6 +35,13 @@ STREAMS = ("claude", "codex", "acp", "text")
 PREVIEW_CHARS = 600
 TEXT_EVENT_CHARS = 2000
 SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}\Z")  # Lands in argv: never starts with "-".
+# acpPermission "ask": a permission request waits for the phone's answer (delegate.answer) at most this long, then it is
+# answered exactly as "reject" answers it today (Fusion contract FM-6B, Q6).
+PERMISSIONS = ("reject", "allow", "ask")
+ASK_TIMEOUT_SECONDS = 600
+ASK_ID = re.compile(r"q-[0-9a-f]{16}\Z")
+ASK_TEXT_CHARS = 500
+ASK_LABEL_CHARS = 40
 
 
 class NativeError(Exception):
@@ -108,9 +116,21 @@ class StreamParser:
         self.error_code = ""
         self.error_message = ""
         self.outbox = []
+        self.outbox_lock = threading.Lock()  # The reader thread and delegate.answer (another thread) both queue messages.
         self.close_stdin = False
         self.finished = False
         self.extra = {}
+
+    def send(self, message):
+        """Queue one JSON-RPC message for the process's stdin (any thread)."""
+        with self.outbox_lock:
+            self.outbox.append(message)
+
+    def take_outbox(self):
+        """The queued messages, removed (any thread); the caller writes them to stdin in this order."""
+        with self.outbox_lock:
+            messages, self.outbox = self.outbox, []
+        return messages
 
     def initial_input(self, prompt):
         """Bytes for stdin at start; ``None`` keeps stdin open (the parser writes through ``outbox``)."""
@@ -365,12 +385,20 @@ class AcpParser(StreamParser):
     and that replay is not recorded again), then one ``session/prompt``. ``agent_message_chunk`` updates are
     text, ``tool_call`` / ``tool_call_update`` are tool events. The bridge offers no file system or terminal;
     permission requests are rejected unless the runner says ``"acpPermission": "allow"``.
+
+    With ``"acpPermission": "ask"`` a permission request is not answered at once: it becomes a pending *ask* (a
+    ``status`` event with ``phase: "permission"``, ``decision: "pending"``, its ``askId``, the agent's own title and the
+    options the phone may pick) and waits for :meth:`answer` (the phone's ``delegate.answer``) or :meth:`expire` (after
+    ``ask_timeout`` seconds, answered exactly as ``"reject"`` answers it). The phone is only ever offered the
+    once-scoped choices: ``allow_once`` and ``reject_once`` (or ``reject_always`` when the agent offers no
+    ``reject_once``); a phone tap never grants an ``allow_always``. A request without an ``allow_once`` option has
+    nothing to ask and is rejected at once. Exactly one of answer / expire wins for each ask.
     """
 
     name = "acp"
     PROTOCOL_VERSION = 1
 
-    def __init__(self, *args, cwd="", **kwargs):
+    def __init__(self, *args, cwd="", ask_timeout=ASK_TIMEOUT_SECONDS, clock=time.monotonic, **kwargs):
         super().__init__(*args, **kwargs)
         self.cwd = cwd
         self.prompt = ""
@@ -379,11 +407,16 @@ class AcpParser(StreamParser):
         self.state = "init"
         self.texts = []
         self.tools = set()
+        self.ask_timeout = ask_timeout
+        self.clock = clock
+        self.asks = {}  # askId -> {"requestId", "options": {optionId: kind}, "reject", "deadline"}; guarded by asks_lock.
+        self.closed = {}  # askId -> ("answered", optionId) | ("expired", "") | ("ended", ""): who won each ask.
+        self.asks_lock = threading.Lock()
 
     def request(self, method, params):
         self.next_id += 1
         self.pending[self.next_id] = method
-        self.outbox.append({"jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params})
+        self.send({"jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params})
 
     def initial_input(self, prompt):
         self.prompt = prompt
@@ -395,6 +428,10 @@ class AcpParser(StreamParser):
         self.finished = True
         self.close_stdin = True
         self.state = "done"
+        with self.asks_lock:
+            for ask_id in self.asks:  # The turn is over: nothing is left to answer.
+                self.closed[ask_id] = ("ended", "")
+            self.asks.clear()
 
     def feed(self, line):
         message = self.json_line(line)
@@ -485,28 +522,107 @@ class AcpParser(StreamParser):
             return [("status", {"phase": "plan", "plan": _preview(entries)})]
         return []
 
+    @staticmethod
+    def _option(options, kinds):
+        """The first option (in the agent's order) whose kind is one of ``kinds``, as a dict; None without one."""
+        return next((o for o in options if isinstance(o, dict) and o.get("kind") in kinds
+                     and isinstance(o.get("optionId"), str) and o["optionId"]), None)
+
+    def _reply(self, request_id, option_id):
+        outcome = {"outcome": "selected", "optionId": option_id} if option_id else {"outcome": "cancelled"}
+        self.send({"jsonrpc": "2.0", "id": request_id, "result": {"outcome": outcome}})
+
     def agent_request(self, message):
         method, request_id = message.get("method"), message.get("id")
         if method == "session/request_permission":
-            options = (message.get("params") or {}).get("options") or []
+            params = message.get("params") or {}
+            options = params.get("options") or []
+            options = options if isinstance(options, list) else []
+            reject = self._option(options, ("reject_once",)) or self._option(options, ("reject_always",))
+            allow = self._option(options, ("allow_once",))
+            if self.permission == "ask" and allow is not None and self.state == "prompting":
+                return [self._open_ask(request_id, params, allow, reject)]
             wanted = ("allow_once", "allow_always") if self.permission == "allow" else ("reject_once", "reject_always")
-            chosen = next((o.get("optionId") for o in options if isinstance(o, dict) and o.get("kind") in wanted), None)
-            outcome = {"outcome": "selected", "optionId": chosen} if chosen else {"outcome": "cancelled"}
-            self.outbox.append({"jsonrpc": "2.0", "id": request_id, "result": {"outcome": outcome}})
+            chosen = self._option(options, wanted)
+            self._reply(request_id, chosen["optionId"] if chosen else None)
             return [("status", {"phase": "permission", "decision": "allowed" if chosen and self.permission == "allow" else "rejected"})]
         # No file system, terminal or extension methods are offered to the agent.
-        self.outbox.append({"jsonrpc": "2.0", "id": request_id, "error": {"code": -32601, "message": "method not supported by the bridge"}})
+        self.send({"jsonrpc": "2.0", "id": request_id, "error": {"code": -32601, "message": "method not supported by the bridge"}})
         return []
+
+    def _open_ask(self, request_id, params, allow, reject):
+        """Park one permission request as an ask; returns its ``status`` event (``decision: "pending"``)."""
+        tool = params.get("toolCall") if isinstance(params.get("toolCall"), dict) else {}
+        # The agent's own words, clipped, never rewritten (contract R11); its raw input is the detail line.
+        title = tool.get("title") if isinstance(tool.get("title"), str) else ""
+        title = " ".join(title.split())
+        detail = _preview(tool.get("rawInput"), 300) if tool.get("rawInput") not in (None, "", {}, []) else ""
+        text = _clip(title or detail or (tool.get("kind") if isinstance(tool.get("kind"), str) else "") or "permission", ASK_TEXT_CHARS)
+        offered = [allow] + ([reject] if reject is not None else [])
+        ask_id = "q-" + secrets.token_hex(8)
+        with self.asks_lock:
+            self.asks[ask_id] = {"requestId": request_id, "options": {o["optionId"]: o["kind"] for o in offered},
+                                 "reject": reject["optionId"] if reject is not None else None,
+                                 "deadline": self.clock() + self.ask_timeout}
+        data = {"phase": "permission", "decision": "pending", "askId": ask_id, "title": text,
+                "options": [{"id": _clip(o["optionId"], 64), "label": _clip(o.get("name") or o["kind"], ASK_LABEL_CHARS),
+                             "kind": "allow" if o["kind"].startswith("allow") else "reject"} for o in offered],
+                "timeoutMs": int(self.ask_timeout * 1000)}
+        if detail and detail != text:
+            data["detail"] = detail
+        return ("status", data)
+
+    def answer(self, ask_id, option_id):
+        """The phone's choice for one pending ask: queues the reply and returns ``{"decision", "optionId"}``.
+
+        None when the ask is not pending any more (answered, expired or its turn ended); NativeError
+        ``ASK_OPTION_INVALID`` (the ask stays pending) for an option that was not offered.
+        """
+        with self.asks_lock:
+            ask = self.asks.get(ask_id)
+            if ask is None:
+                return None
+            if option_id not in ask["options"]:
+                raise NativeError("ASK_OPTION_INVALID")
+            del self.asks[ask_id]
+            self.closed[ask_id] = ("answered", option_id)
+            self._reply(ask["requestId"], option_id)
+        decision = "allowed" if ask["options"][option_id].startswith("allow") else "rejected"
+        return {"decision": decision, "optionId": option_id}
+
+    def expire(self, now=None):
+        """Answers every ask past its deadline as ``"reject"`` would; returns their IDs (oldest deadline first)."""
+        now = self.clock() if now is None else now
+        with self.asks_lock:
+            due = sorted((a["deadline"], ask_id) for ask_id, a in self.asks.items() if a["deadline"] <= now)
+            expired = []
+            for _, ask_id in due:
+                ask = self.asks.pop(ask_id)
+                self.closed[ask_id] = ("expired", "")
+                self._reply(ask["requestId"], ask["reject"])
+                expired.append(ask_id)
+        return expired
+
+    def outcome(self, ask_id):
+        """How a closed ask ended: ``(state, optionId)``; None while it is open or unknown."""
+        with self.asks_lock:
+            return self.closed.get(ask_id)
+
+    def open_asks(self):
+        with self.asks_lock:
+            return sorted(self.asks)
 
 
 PARSERS = {"claude": ClaudeStreamParser, "codex": CodexJsonParser, "acp": AcpParser, "text": TextParser}
 
 
-def make_parser(stream, session_id="", permission="reject", cwd=""):
+def make_parser(stream, session_id="", permission="reject", cwd="", ask_timeout=ASK_TIMEOUT_SECONDS):
     if stream not in PARSERS:
         raise NativeError("STREAM_UNKNOWN")
+    if permission not in PERMISSIONS:
+        raise NativeError("PERMISSION_UNKNOWN")
     if stream == "acp":
-        return AcpParser(session_id, permission, cwd=cwd)
+        return AcpParser(session_id, permission, cwd=cwd, ask_timeout=ask_timeout)
     return PARSERS[stream](session_id, permission)
 
 
