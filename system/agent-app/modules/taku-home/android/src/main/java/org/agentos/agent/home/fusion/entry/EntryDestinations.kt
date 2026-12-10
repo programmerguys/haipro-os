@@ -53,14 +53,25 @@ object EntryDestinations {
     return args
   }
 
-  /** Saves every share item; returns how many were stored (duplicates count: they are in Saved). First error is thrown. */
-  fun saveShare(items: List<ShareIntake.Item>, title: String?, note: String?, sourcePackage: String?, sourceLabel: String?): Int {
-    var saved = 0
-    for (item in items) {
+  /**
+   * Saves every share item; returns how many were stored (duplicates count: they are in Saved). First error is thrown.
+   * [done] holds the indices already stored: a retry after a failure skips them (their staged copies were consumed).
+   */
+  fun saveShare(items: List<ShareIntake.Item>, title: String?, note: String?, sourcePackage: String?, sourceLabel: String?,
+    done: MutableSet<Int> = mutableSetOf()): Int {
+    for ((index, item) in items.withIndex()) {
+      if (index in done) continue
       call("saved/add", saveArgs(item, title, note, sourcePackage, sourceLabel))
-      saved++
+      done += index
     }
-    return saved
+    return done.size
+  }
+
+  /** How far a 问 Taku got, so a retry after a failure does not attach a file or append the note twice. */
+  class AskProgress {
+    var quoted = false
+    val attached = mutableSetOf<Int>()
+    var noted = false
   }
 
   /** One-shot translation of selected text (no conversation). [requestId] lets the bar cancel it when it closes. */
@@ -86,28 +97,33 @@ object EntryDestinations {
    * The entry continues the conversation it would anyway (its own thread, else TAKU's main one), so nothing here
    * creates a conversation or sends anything: the user still presses send.
    */
-  fun ask(context: Context, quote: Quote?, files: List<ShareIntake.Item.File>, note: String?, target: FusionTarget, cause: FusionSurfaces.Cause) {
+  fun ask(context: Context, quote: Quote?, files: List<ShareIntake.Item.File>, note: String?, target: FusionTarget, cause: FusionSurfaces.Cause,
+    progress: AskProgress = AskProgress()) {
     val gateway = AgentGateway(context.contentResolver)
     val session = AssistantSession.get(context)
     val thread = session.state.value.threadId ?: HomeComposer.mainThread(gateway) ?: ""
     var draft = gateway.call("composer/read", JSONObject().put("threadId", thread))
-    if (quote != null) {
+    if (quote != null && !progress.quoted) {
       draft = gateway.call("composer/quote/set", JSONObject().put("threadId", thread)
         .put("expectedRevision", draft.getString("revision"))
         .put("quote", JSONObject().put("id", "fusion-selection").put("kind", "selection").put("text", quote.text).put("title", quote.title)))
+      progress.quoted = true
     }
-    for (file in files) {
+    for ((index, file) in files.withIndex()) {
+      if (index in progress.attached) continue
       val params = JSONObject().put("threadId", thread).put("expectedRevision", draft.getString("revision"))
         .put("name", file.name.substringAfter('-')).put("mime", file.mime)
       ParcelFileDescriptor.open(File(file.path), ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
         draft = gateway.call("composer/attach", params, Bundle().apply { putParcelable("attachment", fd) })
       }
+      progress.attached += index
     }
     val words = note?.trim().orEmpty()
-    if (words.isNotEmpty()) {
+    if (words.isNotEmpty() && !progress.noted) {
       val current = draft.optString("text")
       draft = gateway.call("composer/write", JSONObject().put("threadId", thread).put("revision", draft.getString("revision"))
         .put("text", if (current.isBlank()) words else "$current\n$words"))
+      progress.noted = true
     }
     val intent = FusionTarget.write(Intent(context, AssistantOverlayActivity::class.java).putExtra("mode", "text")
       .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), target, cause)

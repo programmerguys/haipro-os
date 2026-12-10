@@ -12,6 +12,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -27,6 +28,9 @@ import org.json.JSONObject;
  *       with {@code ENTRY_CANCELLED} (the user closed the action bar). The model's late reply is discarded.</li>
  *   <li>The instructions are the built-in ones unless the caller passes {@code prompt} (Home passes the
  *       {@code fusion.entry.params} {@code translatePrompt} / {@code explainPrompt}, ≤ 512 chars).</li>
+ *   <li>Each slot is a {@link Permit} released exactly once: by the call when its body ran, or by the caller when
+ *       the call was cancelled (cancel, a repeated {@code requestId}, timeout) before its body ever started — a
+ *       cancelled {@code FutureTask} never runs its body, so a {@code finally} there alone would leak the slot.</li>
  * </ul>
  */
 final class FusionEntryOneShot {
@@ -57,15 +61,34 @@ final class FusionEntryOneShot {
     private final long timeoutMs;
     private final Semaphore slots = new Semaphore(MAX_CONCURRENT);
     private final Map<String, Future<String>> running = new ConcurrentHashMap<>();
-    private final ExecutorService worker = Executors.newCachedThreadPool(r -> {
-        Thread t = new Thread(r, "fusion-entry-oneshot");
-        t.setDaemon(true);
-        return t;
-    });
+    private final ExecutorService worker;
+
+    /**
+     * One acquired slot. {@code started} is claimed once, by the body (it runs and releases in its {@code finally})
+     * or by the caller after a cancel (the body will never run, so the caller releases); {@code released} makes the
+     * release happen at most once whatever the order.
+     */
+    private final class Permit {
+        private final AtomicBoolean started = new AtomicBoolean(), released = new AtomicBoolean();
+        boolean claimStart() { return started.compareAndSet(false, true); }
+        void release() { if (released.compareAndSet(false, true)) slots.release(); }
+        /** After a cancel: free the slot if the body never started (and now never will). */
+        void releaseIfNeverStarted() { if (claimStart()) release(); }
+    }
 
     FusionEntryOneShot(Model model, long timeoutMs) {
+        this(model, timeoutMs, Executors.newCachedThreadPool(r -> {
+            Thread t = new Thread(r, "fusion-entry-oneshot");
+            t.setDaemon(true);
+            return t;
+        }));
+    }
+
+    /** With [worker] as the executor (tests pass a queued one so a call can be cancelled before it starts). */
+    FusionEntryOneShot(Model model, long timeoutMs, ExecutorService worker) {
         this.model = model;
         this.timeoutMs = timeoutMs;
+        this.worker = worker;
     }
 
     JSONObject control(JSONObject spec) throws Exception {
@@ -87,17 +110,23 @@ final class FusionEntryOneShot {
         if (id == null) id = "r" + Long.toHexString(System.nanoTime());
         if (!model.ready()) throw new IllegalStateException(UNAVAILABLE);
         if (!slots.tryAcquire()) throw new IllegalStateException(BUSY);
+        Permit permit = new Permit();
         Future<String> call;
         try {
             call = worker.submit(() -> {
+                if (!permit.claimStart()) throw new CancellationException();
                 try { return model.complete(instructions, text, timeoutMs); }
-                finally { slots.release(); }
+                finally { permit.release(); }
             });
         } catch (RuntimeException rejected) {
-            slots.release();
+            permit.release();
             throw new IllegalStateException(FAILED);
         }
-        if (running.putIfAbsent(id, call) != null) { call.cancel(true); throw new IllegalArgumentException(FusionSavedStore.INVALID); }
+        if (running.putIfAbsent(id, call) != null) {
+            call.cancel(true);
+            permit.releaseIfNeverStarted();
+            throw new IllegalArgumentException(FusionSavedStore.INVALID);
+        }
         try {
             String result = call.get(timeoutMs + 1_000, TimeUnit.MILLISECONDS);
             return new JSONObject().put("kind", kind).put("requestId", id).put("result", result)
@@ -107,6 +136,10 @@ final class FusionEntryOneShot {
         } catch (TimeoutException late) {
             call.cancel(true);
             throw new IllegalStateException(TIMEOUT);
+        } catch (InterruptedException interrupted) {
+            call.cancel(true);
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(CANCELLED);
         } catch (ExecutionException failed) {
             Throwable cause = failed.getCause();
             if (cause instanceof java.net.SocketTimeoutException) throw new IllegalStateException(TIMEOUT);
@@ -115,10 +148,15 @@ final class FusionEntryOneShot {
             throw new IllegalStateException(FAILED);
         } finally {
             running.remove(id, call);
+            // Every way out: a call cancelled before its body ran never reaches the body's finally.
+            if (call.isCancelled()) permit.releaseIfNeverStarted();
         }
     }
 
     int inFlight() { return MAX_CONCURRENT - slots.availablePermits(); }
+
+    /** Whether a call named [id] is waiting or running (tests). */
+    boolean pending(String id) { return running.containsKey(id); }
 
     private static String requestId(JSONObject spec, boolean required) {
         String id = FusionSavedStore.string(spec, "requestId", 64, required);

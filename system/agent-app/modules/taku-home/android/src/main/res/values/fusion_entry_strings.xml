@@ -9,6 +9,8 @@
   <string name="fusion_entry_saved_many_hint">Saved %1$d items</string>
   <string name="fusion_entry_save_failed_hint">Couldn\'t save</string>
   <string name="fusion_entry_saved_full_hint">Saved is full</string>
+  <string name="fusion_entry_saved_too_large_hint">Too large to save (over 25 MB)</string>
+  <string name="fusion_entry_failed_retry">%1$s · try again</string>
   <string name="fusion_entry_translate_failed_hint">Couldn\'t translate</string>
   <string name="fusion_entry_mac_hint">Handed to Mac</string>
   <string name="fusion_entry_mac_failed_hint">Couldn\'t reach the Mac</string>

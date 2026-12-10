@@ -9,6 +9,8 @@
   <string name="fusion_entry_saved_many_hint">已存入收藏 · %1$d 项</string>
   <string name="fusion_entry_save_failed_hint">没存上</string>
   <string name="fusion_entry_saved_full_hint">收藏满了</string>
+  <string name="fusion_entry_saved_too_large_hint">太大了，超过 25 MB 存不下</string>
+  <string name="fusion_entry_failed_retry">%1$s，可以再试一次</string>
   <string name="fusion_entry_translate_failed_hint">翻译没成功</string>
   <string name="fusion_entry_mac_hint">已交给 Mac</string>
   <string name="fusion_entry_mac_failed_hint">Mac 没接上</string>

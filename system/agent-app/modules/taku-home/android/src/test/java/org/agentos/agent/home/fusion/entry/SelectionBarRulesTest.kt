@@ -2,12 +2,14 @@
 package org.agentos.agent.home.fusion.entry
 
 import androidx.compose.ui.unit.dp
+import org.agentos.agent.home.fusion.core.FusionNotch
 import org.agentos.agent.home.fusion.core.FusionSurfaces
 import org.agentos.agent.home.fusion.core.FusionTarget
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.json.JSONObject
 import org.junit.Test
 
 /** The text-menu entry (contract §3.5, §2.4 选中动作条, frame c1). */
@@ -75,9 +77,25 @@ class SelectionBarRulesTest {
     assertEquals(target.copy(text = "字".repeat(FusionTarget.SELECTION_LIMIT)), FusionTarget.fromJson(json))
   }
 
-  @Test fun onlyAFullStoreHasItsOwnHint() {
-    assertTrue(SelectionBarRules.saveFailureFull("SAVED_FULL"))
-    assertFalse(SelectionBarRules.saveFailureFull("SAVED_STORE_FAILED"))
-    assertFalse(SelectionBarRules.saveFailureFull(null))
+  @Test fun aFullStoreAndATooLargeItemHaveTheirOwnWords() {
+    assertEquals(SelectionBarRules.SaveFailure.Full, SelectionBarRules.saveFailure("SAVED_FULL"))
+    assertEquals(SelectionBarRules.SaveFailure.TooLarge, SelectionBarRules.saveFailure("SAVED_TOO_LARGE"))
+    assertEquals(SelectionBarRules.SaveFailure.Other, SelectionBarRules.saveFailure("SAVED_STORE_FAILED"))
+    assertEquals(SelectionBarRules.SaveFailure.Other, SelectionBarRules.saveFailure(null))
+  }
+
+  @Test fun theOwnTickGivesWayToTheNotchOnceFm1IsInstalled() {
+    FusionNotch.resetForTest()
+    assertTrue(SelectionBarRules.ownTick(FusionNotch.state()))      // no NotchPart: the surface ticks itself
+    assertTrue(SelectionBarRules.ownTick(null))
+    FusionNotch.impl = object : FusionNotch.Impl {
+      override fun hint(text: String, cause: FusionSurfaces.Cause, plain: Boolean, permission: Boolean) {}
+      override fun state(): JSONObject = JSONObject().put("installed", true).put("presentation", "idle")
+    }
+    try {
+      assertFalse(SelectionBarRules.ownTick(FusionNotch.state()))   // FM-1 here: FusionNotch.hint says it
+    } finally {
+      FusionNotch.resetForTest()
+    }
   }
 }

@@ -70,6 +70,7 @@ public final class FusionSavedTest {
         crashLeftovers();
         union();
         oneShot();
+        oneShotPermits();
         group();
         System.out.println("FusionSavedTest: " + checks + " checks passed");
     }
@@ -466,6 +467,67 @@ public final class FusionSavedTest {
         rejects("ENTRY_ONESHOT_TIMEOUT", () -> quick.control(new JSONObject().put("kind", "translate").put("text", "slow")));
         model.gate.countDown();
         o.close(); quick.close();
+    }
+
+    /** Waits up to 2 s for [cond]. */
+    static boolean within(java.util.function.BooleanSupplier cond) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + 2_000;
+        while (!cond.getAsBoolean() && System.currentTimeMillis() < deadline) Thread.sleep(5);
+        return cond.getAsBoolean();
+    }
+
+    /** Codex QA: a call cancelled before its body starts (cancel, repeated requestId) must give its slot back. */
+    static void oneShotPermits() throws Exception {
+        System.out.println("== one-shot permits: cancelled before start, repeated requestId");
+        FakeModel model = new FakeModel();
+        java.util.concurrent.ExecutorService queued = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "fusion-entry-oneshot-test");
+            t.setDaemon(true);
+            return t;
+        });
+        CountDownLatch blocker = new CountDownLatch(1);
+        queued.submit(() -> { blocker.await(); return null; }); // the only worker thread is busy: new calls wait in the queue
+        FusionEntryOneShot o = new FusionEntryOneShot(model, 2_000, queued);
+
+        for (int round = 0; round < FusionEntryOneShot.MAX_CONCURRENT + 1; round++) {
+            String id = "early-" + round;
+            AtomicReference<Throwable> out = new AtomicReference<>();
+            Thread t = new Thread(() -> { try { o.control(new JSONObject().put("kind", "translate").put("text", "x").put("requestId", id)); } catch (Throwable e) { out.set(e); } });
+            t.start();
+            check(within(() -> o.pending(id)), "round " + round + ": the call waits in the queue, never started");
+            check(o.control(new JSONObject().put("kind", "cancel").put("requestId", id)).getBoolean("cancelled"), "round " + round + ": cancel before start answers cancelled");
+            t.join(2_000);
+            check(out.get() != null && "ENTRY_CANCELLED".equals(out.get().getMessage()), "round " + round + ": the caller gets ENTRY_CANCELLED (" + out.get() + ")");
+            check(o.inFlight() == 0, "round " + round + ": the slot is back after a cancel before start (inFlight " + o.inFlight() + ")");
+        }
+
+        AtomicReference<Throwable> firstOut = new AtomicReference<>();
+        Thread first = new Thread(() -> { try { o.control(new JSONObject().put("kind", "translate").put("text", "x").put("requestId", "dup")); } catch (Throwable e) { firstOut.set(e); } });
+        first.start();
+        check(within(() -> o.pending("dup")), "the first call named dup waits in the queue");
+        for (int i = 0; i < FusionEntryOneShot.MAX_CONCURRENT + 1; i++) {
+            rejects("FUSION_ARGUMENT_INVALID", () -> o.control(new JSONObject().put("kind", "translate").put("text", "y").put("requestId", "dup")));
+            check(o.inFlight() == 1, "a repeated requestId gives its slot back at once (inFlight " + o.inFlight() + ")");
+        }
+        check(o.pending("dup"), "the first call named dup is untouched by the repeats");
+        check(o.control(new JSONObject().put("kind", "cancel").put("requestId", "dup")).getBoolean("cancelled"), "the first dup is cancelled before start");
+        first.join(2_000);
+        check("ENTRY_CANCELLED".equals(firstOut.get() == null ? null : firstOut.get().getMessage()) && o.inFlight() == 0, "every slot is back after cancels and repeats");
+        check(model.peak.get() == 0, "no cancelled-before-start body ever reached the model");
+
+        blocker.countDown();
+        AtomicReference<Throwable> a = new AtomicReference<>(), b = new AtomicReference<>();
+        model.gate = new CountDownLatch(1);
+        Thread ta = new Thread(() -> { try { o.control(new JSONObject().put("kind", "translate").put("text", "a").put("requestId", "full-a")); } catch (Throwable e) { a.set(e); } });
+        ta.start();
+        check(within(() -> model.active.get() == 1), "a call runs once the worker is free");
+        check(o.inFlight() == 1, "one slot taken by the running call");
+        model.gate.countDown();
+        ta.join(2_000);
+        check(a.get() == null && within(() -> o.inFlight() == 0), "the running call finishes and gives its slot back");
+        String done = o.control(new JSONObject().put("kind", "translate").put("text", "b")).getString("result");
+        check(done.equals("译文：b") && b.get() == null && o.inFlight() == 0, "after all of it the full capacity is still there");
+        o.close();
     }
 
     // ---- the group --------------------------------------------------------------------------------------------------

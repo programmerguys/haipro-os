@@ -28,8 +28,10 @@ import org.json.JSONObject
 
 /**
  * The share-sheet entry (`ACTION_SEND` / `SEND_MULTIPLE`, FM-4, contract §3.5): the half-height card over the app the
- * user shared from, with three destinations. It is a translucent task of its own above that app; whatever the user
- * picks, the card closes and they are back where they were. Closing it any other way does nothing at all.
+ * user shared from, with three destinations. It is a translucent task of its own above that app; once a destination
+ * is done the card closes and they are back where they were. If it fails, the card stays with the reason on its
+ * notice line and the staged copies kept, so the user can try again (a retry skips what already went through).
+ * Closing it any other way does nothing at all.
  *
  * Streams are copied in at once ([ShareIntake]), because the sender's read grant lasts only while this Activity lives;
  * the copies are handed to the broker (收藏) or the composer (问 Taku), and the staging directory is removed when the
@@ -41,6 +43,13 @@ class FusionShareActivity : ComponentActivity() {
   private val model = mutableStateOf<ShareCardModel?>(null)
   private val note = mutableStateOf("")
   private val busy = mutableStateOf(false)
+  /** Why the last destination failed (the card stays, its staged copies too, so the user can try again). */
+  private val failure = mutableStateOf<String?>(null)
+  /** 收藏 shows its tick before the card goes (only while FM-1's notch is absent). */
+  private val saved = mutableStateOf(false)
+  /** Items already in Saved and 问 Taku's progress: a retry does not redo them. Touched on [worker] only. */
+  private val savedItems = mutableSetOf<Int>()
+  private val askProgress = EntryDestinations.AskProgress()
   @Volatile private var result: ShareIntake.Result? = null
   private var sourcePackage: String? = null
   private var sourceLabel = ""
@@ -50,6 +59,7 @@ class FusionShareActivity : ComponentActivity() {
       return JSONObject().put("surface", "shareCard").put("reading", m?.reading != false).put("title", m?.title ?: "")
         .put("subtitle", m?.subtitle ?: "").put("kind", result?.target?.kind ?: JSONObject.NULL).put("count", result?.items?.size ?: 0)
         .put("notice", m?.notice ?: JSONObject.NULL).put("mac", m?.showMac == true).put("busy", busy.value)
+        .put("failure", failure.value ?: JSONObject.NULL).put("saved", saved.value)
     }
 
     override fun act(action: String, args: JSONObject): JSONObject {
@@ -94,7 +104,7 @@ class FusionShareActivity : ComponentActivity() {
       setContent {
         BackHandler { dismiss() }
         model.value?.let { m ->
-          ShareCardView(m, labels, colors, note.value, busy.value, reduced, onNote = { note.value = it.take(NOTE_MAX) },
+          ShareCardView(m, labels, colors, note.value, busy.value, reduced, failure.value, saved.value, onNote = { note.value = it.take(NOTE_MAX) },
             onSave = ::save, onAsk = ::ask, onMac = ::mac, onDismiss = ::dismiss)
         }
       }
@@ -139,16 +149,19 @@ class FusionShareActivity : ComponentActivity() {
     val read = result ?: return
     if (busy.value || read.empty) return
     busy.value = true
+    failure.value = null
     val words = note.value
     worker.execute {
-      val outcome = runCatching { EntryDestinations.saveShare(read.items, read.target.title.ifEmpty { null }, words, sourcePackage, sourceLabel) }
+      val outcome = runCatching { EntryDestinations.saveShare(read.items, read.target.title.ifEmpty { null }, words, sourcePackage, sourceLabel, savedItems) }
       main.post {
-        outcome.onSuccess { n -> hint(if (n > 1) getString(R.string.fusion_entry_saved_many_hint, n) else getString(R.string.fusion_entry_saved_hint)) }
-          .onFailure {
-            val full = EntryDestinations.code(it) == "SAVED_FULL"
-            hint(getString(if (full) R.string.fusion_entry_saved_full_hint else R.string.fusion_entry_save_failed_hint), plain = true)
-          }
-        close()
+        outcome.onSuccess { n ->
+          hint(if (n > 1) getString(R.string.fusion_entry_saved_many_hint, n) else getString(R.string.fusion_entry_saved_hint))
+          if (SelectionBarRules.ownTick(notchState())) {
+            // busy stays true: the card ignores taps and onStop while the tick shows.
+            saved.value = true
+            main.postDelayed({ close() }, SelectionBarRules.SAVED_TICK_MS)
+          } else close()
+        }.onFailure { failed(saveFailureText(it)) }
       }
     }
   }
@@ -157,6 +170,7 @@ class FusionShareActivity : ComponentActivity() {
     val read = result ?: return
     if (busy.value || read.empty) return
     busy.value = true
+    failure.value = null
     val words = note.value
     val app = applicationContext
     worker.execute {
@@ -168,11 +182,10 @@ class FusionShareActivity : ComponentActivity() {
             is ShareIntake.Item.File -> null
           }
         }?.let { EntryDestinations.Quote(it, "$sourceLabel · ${read.target.title}".take(120)) }
-        EntryDestinations.ask(app, quote, read.items.filterIsInstance<ShareIntake.Item.File>(), words, read.target, Cause.UserShare)
+        EntryDestinations.ask(app, quote, read.items.filterIsInstance<ShareIntake.Item.File>(), words, read.target, Cause.UserShare, askProgress)
       }
       main.post {
-        outcome.exceptionOrNull()?.let { hint(getString(R.string.fusion_entry_ask_failed_hint), plain = true) }
-        close()
+        if (outcome.isSuccess) close() else failed(getString(R.string.fusion_entry_ask_failed_hint))
       }
     }
   }
@@ -181,6 +194,7 @@ class FusionShareActivity : ComponentActivity() {
     val read = result ?: return
     if (busy.value || read.empty || model.value?.showMac != true) return
     busy.value = true
+    failure.value = null
     val prompt = buildList {
       note.value.trim().takeIf { it.isNotEmpty() }?.let(::add)
       for (item in read.items) when (item) {
@@ -192,11 +206,26 @@ class FusionShareActivity : ComponentActivity() {
     worker.execute {
       val outcome = runCatching { EntryDestinations.handToMac(prompt) }
       main.post {
-        hint(getString(if (outcome.isSuccess) R.string.fusion_entry_mac_hint else R.string.fusion_entry_mac_failed_hint), plain = outcome.isFailure)
-        close()
+        if (outcome.isSuccess) { hint(getString(R.string.fusion_entry_mac_hint)); close() }
+        else failed(getString(R.string.fusion_entry_mac_failed_hint))
       }
     }
   }
+
+  /** A destination failed: the card stays with the reason on its notice line, nothing is removed, the user may retry. */
+  private fun failed(reason: String) {
+    if (isFinishing || isDestroyed) return
+    busy.value = false
+    failure.value = getString(R.string.fusion_entry_failed_retry, reason)
+  }
+
+  private fun saveFailureText(error: Throwable): String = getString(when (SelectionBarRules.saveFailure(EntryDestinations.code(error))) {
+    SelectionBarRules.SaveFailure.Full -> R.string.fusion_entry_saved_full_hint
+    SelectionBarRules.SaveFailure.TooLarge -> R.string.fusion_entry_saved_too_large_hint
+    SelectionBarRules.SaveFailure.Other -> R.string.fusion_entry_save_failed_hint
+  })
+
+  private fun notchState(): JSONObject? = try { FusionNotch.state() } catch (_: Exception) { null }
 
   /** Closing is not saving: nothing is kept, the staged copies go. Ignored while a destination is running. */
   private fun dismiss() {

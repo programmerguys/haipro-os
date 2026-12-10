@@ -55,6 +55,9 @@ class FusionProcessTextActivity : ComponentActivity() {
   private var sourceLabel: String = ""
   private val busy = mutableStateOf<SelectionBarRules.Action?>(null)
   private val ticked = mutableStateOf<SelectionBarRules.Action?>(null)
+  /** The translation card's own line: why saving the translation failed (the card stays, the user may retry). */
+  private val cardNotice = mutableStateOf<String?>(null)
+  private val cardSaved = mutableStateOf(false)
   /** Null while on the bar; "" while the translation runs; the translation once it is back. */
   private val card = mutableStateOf<String?>(null)
   private var translateRequest: String? = null
@@ -114,8 +117,8 @@ class FusionProcessTextActivity : ComponentActivity() {
           Box(Modifier.padding(top = 8.dp, bottom = 8.dp)) {
             TranslationCard(getString(R.string.fusion_entry_translate_band), translation.ifEmpty { null },
               getString(R.string.fusion_entry_copy_translation), getString(R.string.fusion_entry_save),
-              getString(R.string.fusion_entry_expand), maxCard, reduced,
-              onCopy = ::copyTranslation, onSave = ::saveTranslation, onExpand = ::expandTranslation)
+              getString(R.string.fusion_entry_expand), maxCard, reduced, dark, cardSaved.value, cardNotice.value,
+              busy.value != null, onCopy = ::copyTranslation, onSave = ::saveTranslation, onExpand = ::expandTranslation)
           }
         }
       }
@@ -182,13 +185,15 @@ class FusionProcessTextActivity : ComponentActivity() {
         main.post {
           val error = outcome.exceptionOrNull()
           if (error == null) {
-            busy.value = null
-            ticked.value = SelectionBarRules.Action.Save
             hint(getString(R.string.fusion_entry_saved_hint))
-            main.postDelayed({ finish() }, SelectionBarRules.SAVED_TICK_MS)
+            // The bar's own tick only until FM-1's notch can say it; then the hint alone.
+            if (SelectionBarRules.ownTick(notchState())) {
+              busy.value = null
+              ticked.value = SelectionBarRules.Action.Save
+              main.postDelayed({ finish() }, SelectionBarRules.SAVED_TICK_MS)
+            } else finish()
           } else {
-            val full = SelectionBarRules.saveFailureFull(EntryDestinations.code(error))
-            hint(getString(if (full) R.string.fusion_entry_saved_full_hint else R.string.fusion_entry_save_failed_hint), plain = true)
+            hint(saveFailureText(error), plain = true)
             finish()
           }
         }
@@ -251,8 +256,10 @@ class FusionProcessTextActivity : ComponentActivity() {
   private fun saveTranslation() {
     val text = card.value?.takeIf { it.isNotEmpty() } ?: return
     val original = selection?.text.orEmpty()
-    if (busy.value != null) return
+    if (busy.value != null || cardSaved.value) return
     busy.value = SelectionBarRules.Action.Save
+    cardNotice.value = null
+    main.removeCallbacks(idle)
     worker.execute {
       // The translation first (title, preview), the original after it: both searchable, nothing in the short note.
       val outcome = runCatching {
@@ -260,10 +267,20 @@ class FusionProcessTextActivity : ComponentActivity() {
           .put("sourceLabel", sourceLabel).apply { sourcePackage?.let { put("sourcePackage", it) } })
       }
       main.post {
+        if (isFinishing || isDestroyed) return@post
         val error = outcome.exceptionOrNull()
-        if (error == null) hint(getString(R.string.fusion_entry_saved_hint))
-        else hint(getString(if (SelectionBarRules.saveFailureFull(EntryDestinations.code(error))) R.string.fusion_entry_saved_full_hint else R.string.fusion_entry_save_failed_hint), plain = true)
-        finish()
+        busy.value = null
+        if (error == null) {
+          hint(getString(R.string.fusion_entry_saved_hint))
+          if (SelectionBarRules.ownTick(notchState())) {
+            cardSaved.value = true
+            main.postDelayed({ finish() }, SelectionBarRules.SAVED_TICK_MS)
+          } else finish()
+        } else {
+          // The card stays with the reason under its chips; copy, save again or 展开 still work.
+          cardNotice.value = getString(R.string.fusion_entry_failed_retry, saveFailureText(error))
+          touched(SelectionBarRules.CARD_IDLE_MS)
+        }
       }
     }
   }
@@ -276,6 +293,14 @@ class FusionProcessTextActivity : ComponentActivity() {
     busy.value = SelectionBarRules.Action.Ask
     ask(picked.text + "\n\n" + text, getString(R.string.fusion_entry_translate_band))
   }
+
+  private fun saveFailureText(error: Throwable): String = getString(when (SelectionBarRules.saveFailure(EntryDestinations.code(error))) {
+    SelectionBarRules.SaveFailure.Full -> R.string.fusion_entry_saved_full_hint
+    SelectionBarRules.SaveFailure.TooLarge -> R.string.fusion_entry_saved_too_large_hint
+    SelectionBarRules.SaveFailure.Other -> R.string.fusion_entry_save_failed_hint
+  })
+
+  private fun notchState(): JSONObject? = try { FusionNotch.state() } catch (_: Exception) { null }
 
   private fun hint(text: String, plain: Boolean = false) {
     try { FusionNotch.hint(text, Cause.UserActionResult, plain = plain) } catch (_: Exception) {}

@@ -33,12 +33,17 @@ Home (`home/fusion/entry/`):
   问 Taku → quote (`kind: selection`, label 「<app> · 选中的文字」, plus 「· 已截到 2000 字」 past 2000) and the text entry.
 - Translation card (`TranslationCard`): the notch's reply-card look (width screen − 16, radius 40, `#121212`, band 36,
   chips 40) at the top of the same window; 复制译文, 存入收藏, 展开 (only then does it become a draft: original and
-  translation as the quote). 30 s idle.
+  translation as the quote). 30 s idle. Three dots while it runs, drawn still when animations are off or scaled
+  to 0; 1 dp `rimDark` in Dark. A failed 存入收藏 keeps the card and puts the reason (full / over 25 MB / other)
+  under the chips for a retry.
 - `FusionShareActivity` + `ShareCard` + `ShareIntake`: the half-height card (8 dp insets, radius 36, padding
   18 / 16 / 30, tray 44 / 12, field 48 / 24, destinations 14 below and 8 apart, 收藏 the only `inverse` button,
   「不填就是收藏」 at the right), scrim `scrim`. Streams copied at once into `cache/fusion-share/<uuid>/` (≤ 10, ≤ 25 MiB
   each, 10 s per stream, unreadable / too large / dropped counted on the card). Closing does nothing; the staged
-  copies are removed when the card closes.
+  copies are removed when the card closes. The bottom 8 dp sits above `WindowInsets.tappableElement` only (gesture
+  navigation: 8 dp from the edge, as c4; three-button: above the buttons); 1 dp `rimDark` in Dark. A failed
+  destination keeps the card and its staged copies, the reason on the notice line (`SAVED_TOO_LARGE` has its own
+  words), and a retry skips the items or composer steps that already went through.
 - `EntryDestinations`: 收藏 (`saved/add`), 问 Taku (`composer/quote/set`, `composer/attach` with the staged file's
   descriptor, `composer/write` for the note, then `AssistantOverlayActivity` text mode via
   `FusionSurfaces.startFusionActivity(AskBar, UserSelectionMenu | UserShare)` with `FusionTarget.write`), 交给 Mac
@@ -53,8 +58,9 @@ Tools and docs: `haipro fusion saved` (`fusion/cli/saved.py`), `demo/fm4-entry.s
 ## Choices the contract left open, and where I departed from its wording
 
 - **One-line feedback before FM-1.** `FusionNotch.hint` is a no-op until FM-1's NotchPart installs. So a save shows a
-  tick on the 收藏 button for 420 ms inside the bar's own window, then the bar goes; the notch hint 「已存入收藏」 follows
-  once FM-1 is in. No Toast, no notification.
+  tick for 420 ms on the surface it was made from (the bar's 收藏, the share card's 收藏, the translation card's
+  存入收藏), then it goes. `SelectionBarRules.ownTick` reads `FusionNotch.state().installed`: once FM-1 is in, the
+  tick gives way and the hint 「已存入收藏」 alone says it. No Toast, no notification.
 - **The translation card is this Activity's window, not the island.** The contract says the result appears "on the
   notch as a reply card". FM-0 gives FM-4 only `FusionNotch.hint`, and the island publisher is FM-1's, so the card is
   drawn by FM-4 in the notch's look at the top of the screen (surface `SelectionBar`'s window, cause
@@ -85,8 +91,8 @@ manifest change.
 
 | Check | Result |
 | --- | --- |
-| `bash system/assistant/test-fusion-saved-host.sh` (JDK 17; android.jar pass with `-Xlint:all -Werror` + API check) | 124 checks passed |
-| `./gradlew :taku-home:testDebugUnitTest :taku-agent-bridge:testDebugUnitTest --max-workers=4` | taku-home 435 tests, taku-agent 376 tests, 0 failures (new: EntryToggleTest 4, SelectionBarRulesTest 9, ShareIntakeTest 12) |
+| `bash system/assistant/test-fusion-saved-host.sh` (JDK 17; android.jar pass with `-Xlint:all -Werror` + API check) | 151 checks passed (QA round: one-shot permits released when a call is cancelled before it starts or repeats a requestId) |
+| `./gradlew :taku-home:testDebugUnitTest :taku-agent-bridge:testDebugUnitTest --max-workers=4` | taku-home 436 tests, 0 failures after the QA round (taku-agent 376 at first push; new: EntryToggleTest 4, SelectionBarRulesTest 10, ShareIntakeTest 12) |
 | `npm run check:fusion` | tokens match, 19/19 fixtures, red lines: 0 violations |
 | `python3 scripts/check_structure.py` | ok |
 | `python3 -m unittest flavors/haipro/tests/test_fusion_saved_cli.py flavors/haipro/tests/test_fusion_cli.py` (3.12 / 3.14) | 32 tests OK (2 skipped: Pillow, FM-0's) |

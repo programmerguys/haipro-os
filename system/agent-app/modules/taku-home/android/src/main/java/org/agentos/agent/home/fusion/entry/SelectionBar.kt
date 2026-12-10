@@ -79,8 +79,19 @@ object SelectionBarRules {
   /** The bar's height: two paddings and three 44 dp buttons (140 dp, frame c1). */
   val barHeight: Dp get() = FusionTokens.Size.SelectionBar.paddingY * 2 + FusionTokens.Size.SelectionBar.buttonHeight * ORDER.size
 
-  /** The hint for a failed save, by the broker's code. */
-  fun saveFailureFull(code: String?): Boolean = code == "SAVED_FULL"
+  /** Why a save failed, by the broker's code: each has its own words. */
+  enum class SaveFailure { Full, TooLarge, Other }
+  fun saveFailure(code: String?): SaveFailure = when (code) {
+    "SAVED_FULL" -> SaveFailure.Full
+    "SAVED_TOO_LARGE" -> SaveFailure.TooLarge
+    else -> SaveFailure.Other
+  }
+
+  /**
+   * Whether a surface shows its own tick for a done save: only while FM-1's notch is absent. Once NotchPart is
+   * installed ([notchState] says `installed`), the tick gives way to [org.agentos.agent.home.fusion.core.FusionNotch.hint].
+   */
+  fun ownTick(notchState: org.json.JSONObject?): Boolean = notchState?.optBoolean("installed", false) != true
 }
 
 /** The bar: 42 wide, #121212, 21 radius, three 42 × 44 buttons. [busy] shows the press circle on one button. */
@@ -151,6 +162,12 @@ internal fun TranslationCard(
   expandLabel: String,
   maxHeight: Dp,
   reduced: Boolean,
+  dark: Boolean,
+  /** The save chip shows its tick (no notch yet to say 「已存入收藏」). */
+  saved: Boolean,
+  /** One line under the chips: why the last action failed, so the user can try again; null for none. */
+  notice: String?,
+  busy: Boolean,
   onCopy: () -> Unit,
   onSave: () -> Unit,
   onExpand: () -> Unit,
@@ -166,6 +183,7 @@ internal fun TranslationCard(
       .padding(horizontal = 8.dp)
       .alpha(enter.value)
       .scale(if (reduced) 1f else 0.96f + 0.04f * enter.value)
+      .then(if (dark) Modifier.border(FusionTokens.notchRimWidth, FusionTokens.NotchColor.rimDark, shape) else Modifier)
       .background(FusionTokens.NotchColor.card, shape)
       .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
       .heightIn(max = maxHeight),
@@ -179,14 +197,17 @@ internal fun TranslationCard(
     }
     Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 16.dp)) {
       Box(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
-        if (text == null) LoadingDots()
+        if (text == null) LoadingDots(reduced)
         else BasicText(text, style = rememberEntryStyle(FusionTokens.Type.notchBody, FusionTokens.NotchColor.text))
       }
       if (text != null) {
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          NotchChip(copyLabel, primary = true, onClick = onCopy)
-          NotchChip(saveLabel, primary = false, onClick = onSave)
+          NotchChip(copyLabel, primary = true, enabled = !busy, onClick = onCopy)
+          NotchChip(saveLabel, primary = false, enabled = !busy && !saved, tick = saved, onClick = onSave)
+        }
+        notice?.let {
+          BasicText(it, Modifier.padding(top = 10.dp, start = 4.dp), style = rememberEntryStyle(FusionTokens.Type.notchChip, FusionTokens.NotchColor.textMuted), maxLines = 2)
         }
       }
     }
@@ -194,31 +215,39 @@ internal fun TranslationCard(
 }
 
 @Composable
-private fun NotchChip(label: String, primary: Boolean, onClick: () -> Unit) {
+private fun NotchChip(label: String, primary: Boolean, enabled: Boolean, tick: Boolean = false, onClick: () -> Unit) {
   val source = remember { MutableInteractionSource() }
   val pressed by source.collectIsPressedAsState()
   val color = if (primary) FusionTokens.NotchColor.chipPrimaryText else FusionTokens.NotchColor.chipText
   Box(
     Modifier
       .scale(if (pressed) FusionTokens.Size.pressScale else 1f)
+      .alpha(if (enabled || tick) 1f else 0.48f)
       .height(40.dp)
       .background(if (primary) FusionTokens.NotchColor.chipPrimary else FusionTokens.NotchColor.chip, CircleShape)
-      .clickable(interactionSource = source, indication = null, onClick = onClick)
+      .clickable(interactionSource = source, indication = null, enabled = enabled, onClick = onClick)
       .padding(horizontal = 16.dp),
     contentAlignment = Alignment.Center,
-  ) { BasicText(label, style = rememberEntryStyle(FusionTokens.Type.notchChip, color), maxLines = 1) }
+  ) {
+    if (tick) EntryGlyph(EntryIcon.Check, 18.dp, color)
+    else BasicText(label, style = rememberEntryStyle(FusionTokens.Type.notchChip, color), maxLines = 1)
+  }
 }
 
-/** Three quiet dots while the one-shot call runs (no spinner, no text). */
+/**
+ * Three quiet dots while the one-shot call runs (no spinner, no text). [reduced] (animations off or scaled to 0) draws
+ * them still: with a 0 scale every tween ends at once and the loop would step the lit dot every frame (30–60 Hz flicker).
+ */
 @Composable
-private fun LoadingDots() {
+private fun LoadingDots(reduced: Boolean) {
   val phase = remember { Animatable(0f) }
-  LaunchedEffect(Unit) {
+  LaunchedEffect(reduced) {
+    if (reduced) return@LaunchedEffect
     while (true) { phase.snapTo(0f); phase.animateTo(3f, tween(1200)) }
   }
   Row(Modifier.height(28.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
     for (i in 0 until 3) {
-      val on = phase.value.toInt() == i
+      val on = !reduced && phase.value.toInt() == i
       Box(Modifier.size(6.dp).background(if (on) FusionTokens.NotchColor.text else FusionTokens.NotchColor.textMuted, CircleShape))
     }
   }
