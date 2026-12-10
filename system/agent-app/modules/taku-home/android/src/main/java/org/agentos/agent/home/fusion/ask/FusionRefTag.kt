@@ -5,7 +5,7 @@ import android.graphics.BlurMaskFilter
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -91,9 +91,10 @@ internal fun FusionRefTag(label: RefLabels.Label, colors: RefTagColors, removeDe
   Row(
     modifier
       .fusionShadow(colors.shadow, size.radius)
-      .clip(shape)
-      .background(colors.background)
-      .consumeTaps()
+      // A shaped background, not a clip: a clip would also cut hit testing, and the ×'s 44 dp touch box overhangs
+      // the 6 dp right padding by 1 dp.
+      .background(colors.background, shape)
+      .takeTaps()
       .padding(start = size.paddingLeft, top = size.paddingTop, end = size.paddingRight, bottom = size.paddingBottom),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -144,17 +145,11 @@ internal fun FusionType.style(family: androidx.compose.ui.text.font.FontFamily?,
 )
 
 /**
- * Takes every pointer gesture that lands on the label, after its children (the ×) have had theirs: a tap on the label
- * is not a tap on whatever lies under it.
+ * Makes the label a hit target of its own, so a tap on it is not a tap on whatever lies under it. It only takes
+ * downs and ups its children (the ×) left unconsumed, and never consumes a move: consuming the moves of a press on
+ * the × would make its clickable cancel the click on a 1 px finger jitter.
  */
-private fun Modifier.consumeTaps(): Modifier = pointerInput(Unit) {
-  awaitEachGesture {
-    do {
-      val event = awaitPointerEvent()
-      event.changes.forEach { it.consume() }
-    } while (event.changes.any { it.pressed })
-  }
-}
+private fun Modifier.takeTaps(): Modifier = pointerInput(Unit) { detectTapGestures { } }
 
 /** Draws [layers] behind a rounded rectangle of [radius]: blurred layers as shadows, a 0-blur layer as a 1 px rim. */
 internal fun Modifier.fusionShadow(layers: List<FusionShadow>, radius: Dp): Modifier = drawBehind {
