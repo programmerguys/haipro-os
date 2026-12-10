@@ -270,6 +270,18 @@ export function useAgentController({surface = 'conversation'}: AgentControllerOp
     return applied;
   }, [composer, draftSelection, showDraft]);
 
+  // The conversation Activity and the -1 page each keep their own copy of the native draft (src/hooks/agentSurface.ts):
+  // coming back on screen, take the other surface's latest text instead of editing over a stale one (composerDraft refresh).
+  useEffect(() => {
+    if (!visible || !selected || !draftReady.current) return;
+    const id = selected, ticket = generation.current, slot = composer(id);
+    void slot.refresh().then(changed => {
+      if (!changed || !mounted.current || generation.current !== ticket || selectedRef.current !== id) return;
+      setDraftSnapshot(slot.snapshot);
+      if (slot.text !== draftRef.current) showDraft(slot.text);
+    }).catch(() => { /* The next save reads it again; a failed refresh changes nothing. */ });
+  }, [visible, selected, composer, showDraft]);
+
   const syncNativeSelection = useCallback((id: string, ticket: number) => {
     const resume = navigationWrites.current.catch(() => {}).then(async () => {
       if (id && mounted.current && generation.current === ticket) await callAgent('resumeThread', {threadId: id});

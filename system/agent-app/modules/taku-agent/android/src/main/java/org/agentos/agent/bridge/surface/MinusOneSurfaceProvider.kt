@@ -12,7 +12,11 @@ interface EmbeddedSurface {
   fun setImeInset(bottomPx: Int)
   /** Off-screen: stop drawing (the root view goes invisible, so its window produces no frames). */
   fun setDormant(dormant: Boolean)
-  /** The keyboard closed on Home's side: blur the focused field. */
+  /**
+   * The keyboard closed on Home's side, or Home refused it: blur the focused field and detach the
+   * keyboard from it ([EmbeddedFieldRelease]). A field that is blurred while the IME stays bound to it
+   * takes committed text but no key events, so Backspace silently does nothing.
+   */
   fun clearInputFocus()
   /**
    * A `ReactHost.reload` is about to run: detach the React surface from the host so the reload does
@@ -26,9 +30,10 @@ interface EmbeddedSurface {
 fun interface EmbeddedSurfaceFactory {
   /**
    * Returns null when the app has no React host yet. [onImeRequest] fires when a text field inside
-   * the surface gains (true) or loses (false) focus.
+   * the surface gains (show = true) or loses (false) focus; `windowFocused` says whether the embedded
+   * window itself holds window focus at that moment (see [Client.onImeRequest]).
    */
-  fun create(displayId: Int, hostToken: Any?, viewport: Viewport, onImeRequest: (Boolean) -> Unit): EmbeddedSurface?
+  fun create(displayId: Int, hostToken: Any?, viewport: Viewport, onImeRequest: (show: Boolean, windowFocused: Boolean) -> Unit): EmbeddedSurface?
 }
 
 /**
@@ -60,7 +65,11 @@ class MinusOneSurfaceProvider(
     val key: Any
     fun onSurface(surfacePackage: Any, sessionId: Long)
     fun onError(code: Int)
-    fun onImeRequest(show: Boolean)
+    /**
+     * A field gained ([show]) or lost focus. [windowFocused]: the embedded window already holds window
+     * focus, so Home's screen is in front even though Home's own window reports no focus.
+     */
+    fun onImeRequest(show: Boolean, windowFocused: Boolean)
   }
 
   /**
@@ -104,7 +113,7 @@ class MinusOneSurfaceProvider(
     lastHostToken = hostToken
     lastDisplayId = displayId
     val surface = try {
-      factory.create(displayId, hostToken, viewport) { show -> sessions[client.key]?.let { quietly { it.client.onImeRequest(show) } } }
+      factory.create(displayId, hostToken, viewport) { show, focused -> sessions[client.key]?.let { quietly { it.client.onImeRequest(show, focused) } } }
     } catch (e: Exception) {
       return reject(client, SurfaceBrokerWire.ERR_SURFACE_CREATE_FAILED)
     } ?: return reject(client, SurfaceBrokerWire.ERR_NO_REACT_HOST)
@@ -219,7 +228,7 @@ class MinusOneSurfaceProvider(
    */
   private fun replaceSurface(key: Any, session: Session, old: EmbeddedSurface) {
     val fresh = try {
-      factory.create(lastDisplayId, lastHostToken, session.viewport) { show -> sessions[key]?.let { quietly { it.client.onImeRequest(show) } } }
+      factory.create(lastDisplayId, lastHostToken, session.viewport) { show, focused -> sessions[key]?.let { quietly { it.client.onImeRequest(show, focused) } } }
     } catch (e: Exception) { null }
     if (fresh == null) {
       sessions.remove(key)
@@ -250,7 +259,7 @@ class MinusOneSurfaceProvider(
     for ((key, session) in sessions.entries.toList()) {
       if (session.surface != null) continue
       val surface = try {
-        factory.create(lastDisplayId, lastHostToken, session.viewport) { show -> sessions[key]?.let { quietly { it.client.onImeRequest(show) } } }
+        factory.create(lastDisplayId, lastHostToken, session.viewport) { show, focused -> sessions[key]?.let { quietly { it.client.onImeRequest(show, focused) } } }
       } catch (e: Exception) { failed = e; null }
       if (surface == null) {
         sessions.remove(key)

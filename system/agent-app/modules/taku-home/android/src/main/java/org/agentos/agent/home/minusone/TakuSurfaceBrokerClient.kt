@@ -32,7 +32,11 @@ class TakuSurfaceBrokerClient(
     fun onBrokerDied()
     fun onSurface(sessionId: Long, surfacePackage: SurfaceControlViewHost.SurfacePackage)
     fun onError(code: Int)
-    fun onImeRequest(show: Boolean)
+    /**
+     * A field in the surface gained ([show]) or lost focus. [embeddedWindowFocused]: the embedded window
+     * holds window focus at that moment (false from a provider that predates the flag).
+     */
+    fun onImeRequest(show: Boolean, embeddedWindowFocused: Boolean)
   }
 
   private val main = Handler(Looper.getMainLooper())
@@ -154,7 +158,9 @@ class TakuSurfaceBrokerClient(
         }
         TakuSurfaceBrokerWire.ON_IME_REQUEST -> {
           val show = data.readInt() != 0
-          main.post { if (client === this) listener.onImeRequest(show) }
+          // Appended second int (clientPayloads in surface-broker.contract.json); absent from an older provider.
+          val embeddedFocused = data.dataAvail() >= 4 && data.readInt() != 0
+          main.post { if (client === this) listener.onImeRequest(show, embeddedFocused) }
         }
         else -> return super.onTransact(code, data, reply, flags)
       }

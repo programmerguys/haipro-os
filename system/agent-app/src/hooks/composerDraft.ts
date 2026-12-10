@@ -189,6 +189,23 @@ export class ComposerDraft {
     });
   }
 
+  /**
+   * Re-reads the native draft, unless text typed here is still waiting to be saved. The conversation Activity and
+   * Taku Home's -1 page run their own controller, each with its own ComposerDraft for the same thread, so one may
+   * hold a snapshot the other has since replaced. Typing on that stale copy hits DRAFT_REVISION_CONFLICT: the
+   * keystroke is parked in recovery and the composer snaps to the other surface's text (on the -1 page this read
+   * as "the typed text cannot be deleted" / "a deleted draft comes back"). Resolves whether the snapshot changed.
+   */
+  refresh(): Promise<boolean> {
+    return this.enqueue(async () => {
+      const before = this.saved;
+      if (!before || this.edit) return false;
+      const next = await this.read();
+      this.saved = next;
+      return next.revision !== before.revision || next.text !== before.text;
+    });
+  }
+
   setText(text: string): void {
     this.edit = {text, baseText: this.edit?.baseText ?? this.saved?.text ?? ''};
   }

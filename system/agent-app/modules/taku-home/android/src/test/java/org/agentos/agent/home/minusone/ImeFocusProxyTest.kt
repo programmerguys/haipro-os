@@ -58,6 +58,82 @@ class ImeFocusProxyTest {
     assertEquals(State.REQUESTED, proxy.state)
   }
 
+  /**
+   * Device regression (Pixel 9, WeType, -1 composer): the embedded window kept window focus after an earlier
+   * session (page swipe back, keyboard closed), so Home's window had reported focus loss while IDLE. Every later
+   * tap on the composer was refused (`report=false` → the provider blurred the field) while the keyboard the field
+   * opened itself stayed up and bound to it: text went in, Backspace went nowhere. A request from a field whose
+   * embedded window holds focus is Home's screen in front and must be granted.
+   */
+  @Test fun requestFromAFocusedEmbeddedWindowIsGrantedAfterHomeWindowLostFocus() {
+    proxy.onShellVisible(true)
+    proxy.onHostWindowFocus(false) // the embedded window took (kept) window focus while IDLE
+    proxy.onRemoteImeRequest(true, embeddedWindowFocused = true)
+    assertEquals(State.REQUESTED, proxy.state)
+    assertEquals(listOf("grant"), log)
+    proxy.onImeInsets(true)
+    assertEquals(State.SHOWN, proxy.state)
+    assertEquals(listOf("grant", "report=true"), log)
+    assertFalse("never told the provider the keyboard is off", log.contains("report=false"))
+  }
+
+  /** The claimed focus counts as a handoff: focus coming back to Home's own window still ends the session. */
+  @Test fun focusReturningToHomeAfterAnEmbeddedWindowClaimClosesTheKeyboard() {
+    proxy.onShellVisible(true)
+    proxy.onHostWindowFocus(false)
+    proxy.onRemoteImeRequest(true, embeddedWindowFocused = true)
+    proxy.onImeInsets(true)
+    log.clear()
+    proxy.onHostWindowFocus(true)
+    assertEquals(State.IDLE, proxy.state)
+    assertEquals(listOf("revoke", "hide", "report=false"), log)
+  }
+
+  /** The host restates "keyboard visible" after a grant (MinusOneShellHost): idempotent once SHOWN, inert in IDLE. */
+  @Test fun restatedVisibleInsetsSettleAGrantAndAreInertOtherwise() {
+    proxy.onImeInsets(true) // IDLE: no session, nothing to do
+    assertEquals(State.IDLE, proxy.state)
+    assertTrue(log.toString(), log.isEmpty())
+    proxy.onShellVisible(true)
+    proxy.onHostWindowFocus(false)
+    proxy.onRemoteImeRequest(true, embeddedWindowFocused = true)
+    proxy.onImeInsets(true) // the keyboard was already up
+    proxy.onImeInsets(true)
+    assertEquals(State.SHOWN, proxy.state)
+    assertEquals(listOf("grant", "report=true"), log)
+  }
+
+  /** The flag only proves Home is in front; leaving the page or Home still refuses. */
+  @Test fun embeddedWindowFocusDoesNotOverrideAnOffScreenPageOrAPausedHome() {
+    proxy.onHostWindowFocus(false)
+    proxy.onRemoteImeRequest(true, embeddedWindowFocused = true) // shell not visible
+    assertEquals(State.IDLE, proxy.state)
+    assertEquals(listOf("report=false"), log)
+    log.clear()
+    proxy.onShellVisible(true)
+    proxy.onHostActive(false)
+    proxy.onRemoteImeRequest(true, embeddedWindowFocused = true)
+    assertEquals(State.IDLE, proxy.state)
+    assertEquals(listOf("report=false"), log)
+  }
+
+  /** Without the flag (an older provider, or the embedded window really unfocused) the refusal stands. */
+  @Test fun requestWithoutAnyWindowFocusIsStillRefused() {
+    proxy.onShellVisible(true)
+    proxy.onHostWindowFocus(false)
+    proxy.onRemoteImeRequest(true, embeddedWindowFocused = false)
+    assertEquals(State.IDLE, proxy.state)
+    assertEquals(listOf("report=false"), log)
+  }
+
+  /** A blur carries no claim: it releases exactly as before. */
+  @Test fun releaseFromAFocusedEmbeddedWindowStillRevokes() {
+    shown()
+    proxy.onRemoteImeRequest(false, embeddedWindowFocused = true)
+    assertEquals(State.IDLE, proxy.state)
+    assertEquals(listOf("revoke", "hide", "report=false"), log)
+  }
+
   @Test fun remoteReleaseHidesAndRevokes() {
     shown()
     proxy.onRemoteImeRequest(false)

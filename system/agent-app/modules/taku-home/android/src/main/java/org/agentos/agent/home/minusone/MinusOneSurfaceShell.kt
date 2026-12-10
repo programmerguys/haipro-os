@@ -107,7 +107,12 @@ class MinusOneShellHost(context: Context) {
         session.onSurface(sessionId)
       }
       override fun onError(code: Int) { dropSurface(); session.onError(code) }
-      override fun onImeRequest(show: Boolean) = ime.onRemoteImeRequest(show)
+      override fun onImeRequest(show: Boolean, embeddedWindowFocused: Boolean) {
+        ime.onRemoteImeRequest(show, embeddedWindowFocused)
+        // A keyboard the field already opened itself sends no new insets: settle a fresh grant on it now. Only
+        // "visible" is restated; a stale "hidden" here must never close a keyboard that is up.
+        if (show && surfaceView.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true) ime.onImeInsets(true)
+      }
     },
   )
 
