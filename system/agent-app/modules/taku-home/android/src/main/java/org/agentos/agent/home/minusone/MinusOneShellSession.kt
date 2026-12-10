@@ -131,6 +131,17 @@ class MinusOneShellSession(
     pushVisibility()
   }
 
+  /**
+   * The host SurfaceView left its window. Android releases a SurfaceView's child SurfacePackage on
+   * detach and never re-parents it, so whatever the broker sent is gone: the session ends here (the
+   * provider frees its surface) and the next [start], once the view is back with a size, attaches a
+   * fresh one. Never stays LIVE over an empty view. A permanent failure stays UNAVAILABLE.
+   */
+  fun onHostDetached() {
+    if (phase == Phase.IDLE || phase == Phase.STOPPED || phase == Phase.UNAVAILABLE) return
+    stop()
+  }
+
   fun imeState(shown: Boolean) {
     if (connected) guard { broker.imeState(shown) }
   }

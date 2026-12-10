@@ -30,9 +30,11 @@ import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.foundation.pager.PagerState
 import org.agentos.agent.home.R
@@ -55,8 +57,13 @@ object MinusOneSurfaceFlag {
 /**
  * Owns the -1 page's native host: one SurfaceView that carries the broker's SurfacePackage, the
  * connection state machine and the keyboard focus proxy. It lives as long as Home's screen, not as
- * long as the pager page, so paging away and back re-parents the same surface instead of
- * rebuilding the React surface.
+ * long as the pager page.
+ *
+ * The SurfaceView itself must never leave its window while the page is alive: a SurfaceView
+ * releases its child SurfacePackage in onDetachedFromWindow and cannot re-parent it afterwards
+ * (AOSP SurfaceView.releaseSurfaces(true)). Home therefore keeps it in [MinusOneSurfaceLayer],
+ * outside the pager, instead of inside the -1 page that the pager drops two pages away. Should it
+ * still detach (Home's tree rebuilt), the session ends and the next attach builds a fresh surface.
  */
 class MinusOneShellHost(context: Context) {
   val surfaceView: SurfaceView = SurfaceView(context).apply {
@@ -132,6 +139,10 @@ class MinusOneShellHost(context: Context) {
       override fun onViewDetachedFromWindow(v: View) {
         v.viewTreeObserver.removeOnWindowFocusChangeListener(focusListener)
         ime.onHostDetached()
+        // The SurfaceView drops its SurfacePackage on detach; keeping LIVE would show an empty
+        // (white) page forever. End the session; the attach above restarts it with a fresh surface.
+        session.onHostDetached()
+        dropSurface()
       }
     })
     surfaceView.setOnApplyWindowInsetsListener { v, insets ->
@@ -201,20 +212,45 @@ class MinusOneShellHost(context: Context) {
 }
 
 /**
- * The -1 page when the embedded surface is switched on: a wallpaper blurred once at a constant
- * 60 px, the SurfaceView with the hot core's `MinusOneFeed`, and a light placeholder while the
- * broker is connecting or recovering. The swipe animates alpha only; the blur effect object is
- * created once per composition and never rebuilt per frame.
+ * The embedded surface's own layer, composed once per Home screen and never inside the pager.
+ *
+ * HorizontalPager drops pages more than beyondViewportPageCount away from the current one; a
+ * SurfaceView on the -1 page would be detached on the second desktop page and lose its
+ * SurfacePackage for good (white -1 page on the way back). Here it stays attached and only slides
+ * with the -1 page ([MinusOneMotion.offsetFraction]). Home places it under the pager: the pager
+ * keeps every touch on Home's window, while the SurfaceView, composited above the window
+ * (setCompositionOrder), still shows on top and its embedded window takes its own touches.
  */
 @Composable
-fun MinusOneSurfaceShell(host: MinusOneShellHost, pager: PagerState, feedPage: Int, backdrop: Backdrop?, topInset: Dp) {
-  val blur = remember { constantBlur() }
+fun MinusOneSurfaceLayer(host: MinusOneShellHost, pager: PagerState, feedPage: Int) {
   LaunchedEffect(host, pager) {
     snapshotFlow { MinusOneMotion.progress(pager.currentPage, pager.currentPageOffsetFraction, feedPage) }
       .collect { host.onProgress(it) }
   }
-  // A jump straight to a far page can drop this page before a progress-0 frame is collected.
   DisposableEffect(host) { onDispose { host.onProgress(0f) } }
+  val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+  AndroidView(
+    factory = { host.surfaceView.also { (it.parent as? ViewGroup)?.removeView(it) } },
+    // Edge to edge, down to the screen's bottom: the chat's tint has no seam above the navigation
+    // bar, and the composer clears the bar and the keyboard itself (SurfaceViewport). Home's AI
+    // entry fades out under this page instead of reserving a strip of it (HomeScreen).
+    modifier = Modifier.fillMaxSize().graphicsLayer {
+      // Read in the draw phase: the swipe moves the layer, never recomposes or re-parents the view.
+      val offset = MinusOneMotion.offsetFraction(MinusOneMotion.progress(pager.currentPage, pager.currentPageOffsetFraction, feedPage)) * size.width
+      translationX = if (rtl) -offset else offset
+    },
+  )
+}
+
+/**
+ * The -1 page when the embedded surface is switched on: a wallpaper blurred once at a constant
+ * 60 px and a light placeholder while the broker is connecting or recovering; the hot core's
+ * `MinusOneFeed` itself shows through [MinusOneSurfaceLayer]. The swipe animates alpha only; the
+ * blur effect object is created once per composition and never rebuilt per frame.
+ */
+@Composable
+fun MinusOneSurfaceShell(host: MinusOneShellHost, pager: PagerState, feedPage: Int, backdrop: Backdrop?, topInset: Dp) {
+  val blur = remember { constantBlur() }
   val canvas = TakuTheme.colors.canvas
   Box(Modifier.fillMaxSize()) {
     Box(
@@ -228,13 +264,6 @@ fun MinusOneSurfaceShell(host: MinusOneShellHost, pager: PagerState, feedPage: I
         .drawBehind {
           if (backdrop != null) drawImage(backdrop.sharp, dstSize = IntSize(size.width.toInt(), size.height.toInt())) else drawRect(canvas)
         },
-    )
-    AndroidView(
-      factory = { host.surfaceView.also { (it.parent as? ViewGroup)?.removeView(it) } },
-      // Edge to edge, down to the screen's bottom: the chat's tint has no seam above the navigation
-      // bar, and the composer clears the bar and the keyboard itself (SurfaceViewport). Home's AI
-      // entry fades out under this page instead of reserving a strip of it (HomeScreen).
-      modifier = Modifier.fillMaxSize(),
     )
     if (!host.live) {
       BasicText(

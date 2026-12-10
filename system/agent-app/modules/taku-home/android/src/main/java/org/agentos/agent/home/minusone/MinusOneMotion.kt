@@ -60,5 +60,13 @@ object MinusOneMotion {
    */
   fun entryInteractive(progress: Float): Boolean = sanitize(progress) < 0.5f
 
+  /**
+   * Where the -1 page's surface sits, in page widths from its settled place: 0 when the page is
+   * fully shown, -1 when it is a whole page off to the start. The surface lives outside the pager
+   * (MinusOneSurfaceLayer), so it follows the -1 page by this offset; on every desktop page it
+   * rests one page away, exactly where the pager would have placed the -1 page.
+   */
+  fun offsetFraction(progress: Float): Float = sanitize(progress) - 1f
+
   private fun sanitize(progress: Float): Float = if (progress.isNaN()) 0f else progress.coerceIn(0f, 1f)
 }

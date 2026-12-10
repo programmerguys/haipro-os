@@ -18,7 +18,7 @@ class MinusOneBottomEdgeTest {
     assertTrue(homeScreen.contains("page == PAGE_FEED && minusOne != null -> MinusOneSurfaceShell(minusOne, pager, PAGE_FEED, backdrop, topInset)"))
     assertTrue(shell.contains("fun MinusOneSurfaceShell(host: MinusOneShellHost, pager: PagerState, feedPage: Int, backdrop: Backdrop?, topInset: Dp)"))
     assertFalse("the SurfaceView must not stop short of the AI entry strip", shell.contains("padding(bottom = bottomInset)"))
-    assertTrue(Regex("""AndroidView\(\s*factory = \{ host\.surfaceView[^\n]*\n(?:\s*//[^\n]*\n)*\s*modifier = Modifier\.fillMaxSize\(\),""").containsMatchIn(shell))
+    assertTrue(Regex("""AndroidView\(\s*factory = \{ host\.surfaceView[^\n]*\n(?:\s*//[^\n]*\n)*\s*modifier = Modifier\.fillMaxSize\(\)\.graphicsLayer \{""").containsMatchIn(shell))
   }
 
   @Test fun desktopPagesKeepTheirAiEntryStrip() {

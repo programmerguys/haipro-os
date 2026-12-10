@@ -53,6 +53,7 @@ import androidx.compose.ui.platform.LocalDensity
 import org.agentos.agent.home.minusone.MinusOneMotion
 import org.agentos.agent.home.minusone.MinusOneShellHost
 import org.agentos.agent.home.minusone.MinusOneSurfaceFlag
+import org.agentos.agent.home.minusone.MinusOneSurfaceLayer
 import org.agentos.agent.home.minusone.MinusOneSurfaceShell
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
@@ -97,8 +98,9 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
   val scene = rememberGraphicsLayer()
   val menuOpen = controller.menu != null
   val scrim by animateFloatAsState(if (menuOpen) 1f else 0f, tween(220), label = "scrim")
-  // Opt-in embedded -1 page (MinusOneSurfaceFlag): one host per Home screen, outside the pager so
-  // paging away and back keeps the hot core's surface instead of rebuilding it. Off by default.
+  // Opt-in embedded -1 page (MinusOneSurfaceFlag): one host per Home screen, and its SurfaceView in
+  // a layer outside the pager, so paging any distance away and back keeps the hot core's surface
+  // attached instead of losing or rebuilding it. Off by default.
   val context = LocalContext.current
   val minusOne = remember { if (MinusOneSurfaceFlag.enabled(context)) MinusOneShellHost(context) else null }
   DisposableEffect(minusOne) { onDispose { minusOne?.dispose() } }
@@ -241,6 +243,10 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
             Box(Modifier.fillMaxSize().drawBehind {
               if (backdrop != null) drawImage(backdrop.sharp, dstSize = IntSize(size.width.toInt(), size.height.toInt())) else drawRect(canvas)
             })
+            // The embedded -1 surface stays attached for the whole Home screen, under the pager: a
+            // SurfaceView inside the -1 page would be detached once the pager drops that page (two
+            // pages away) and lose its SurfacePackage for good. See MinusOneSurfaceLayer.
+            if (minusOne != null) MinusOneSurfaceLayer(minusOne, pager, PAGE_FEED)
             // While dragging, every page stays composed: the lifted icon's gesture lives on its source
             // page, which would otherwise leave composition two pages away and cancel the drag.
             HorizontalPager(
