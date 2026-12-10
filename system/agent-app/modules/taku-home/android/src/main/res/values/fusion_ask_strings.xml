@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Fusion FM-2: the ask bar's quote label and the side key's hints. -->
+<resources>
+  <string name="fusion_ask_window_content">Window content · %1$d chars</string>
+  <string name="fusion_ask_window_screenshot">Window screenshot</string>
+  <string name="fusion_ask_current_screen">Current screen</string>
+  <string name="fusion_ask_writable">Writable</string>
+  <string name="fusion_ask_field_at_cursor">Input field · at the cursor</string>
+  <string name="fusion_ask_selection_chars">%1$d characters</string>
+  <string name="fusion_ask_share_count">%1$d items</string>
+  <string name="fusion_ask_remove_reference">Remove reference</string>
+  <string name="fusion_ask_voice_unavailable">Voice is unavailable. Type instead</string>
+</resources>
