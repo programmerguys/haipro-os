@@ -3,7 +3,7 @@ package org.agentos.agent.home.fusion.field
 
 import android.annotation.SuppressLint
 import android.content.Context
-import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -35,18 +35,26 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
@@ -56,7 +64,9 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
@@ -69,6 +79,7 @@ import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.foundation.layout.offset
@@ -122,29 +133,54 @@ internal fun DraftCard(
   maxBodyHeight: Dp,
   onInsert: () -> Unit,
   onRewrite: () -> Unit,
-  onSwipe: () -> Unit,
+  /** The swipe passed 48 dp: true when the card is leaving, false when it stays (it then springs back). */
+  onSwipe: () -> Boolean,
   onTouch: () -> Unit,
 ) {
   val context = LocalContext.current
   val density = LocalDensity.current
-  val drag = remember { Animatable(0f) }
   val scope = rememberCoroutineScope()
   val dismissPx = with(density) { FusionTokens.Size.Draft.swipeDismiss.toPx() }
   val radius = FusionTokens.Size.Draft.radius
   val inserting = card.phase == DraftController.Phase.Inserting
   val rewriting = card.phase == DraftController.Phase.Rewriting
   val failed = card.phase == DraftController.Phase.Failed
+  // How far the card is pulled down, px. Synchronous state (no coroutine per delta), capped so the card never slides
+  // more than 2 × the dismiss distance out of its window, and always back at 0 unless the card is leaving.
+  val swipe = remember { SwipeDown(dismissPx * 2) }
+  val settle: () -> Unit = {
+    scope.launch {
+      if (!swipe.locked && swipe.pull >= dismissPx && onSwipe()) return@launch
+      swipe.springBack()
+    }
+  }
+  SideEffect { swipe.locked = inserting }
+  // Writing started mid-pull (or a stale offset survived): never leave the card where the finger left it.
+  LaunchedEffect(inserting) { if (inserting) swipe.springBack() }
+  // The body scrolls only when it overflows; once it is at the top, the rest of a downward drag pulls the card.
+  val currentSettle by rememberUpdatedState(settle)
+  val nested = remember(swipe) { swipe.connection { currentSettle() } }
+  val dismissLabel = stringResource(R.string.fusion_field_swipe)
   Box(
     Modifier
       .fillMaxWidth()
-      .offset { IntOffset(0, drag.value.roundToInt()) }
+      .offset { IntOffset(0, swipe.pull.roundToInt()) }
+      .graphicsLayer {
+        // Fades as it is pulled, so the part sliding out of the window does not end on a hard edge. ModulateAlpha:
+        // no offscreen buffer, which would clip the shadow drawn outside the card's bounds.
+        alpha = 1f - 0.5f * (swipe.pull / swipe.max).coerceIn(0f, 1f)
+        compositingStrategy = CompositingStrategy.ModulateAlpha
+      }
+      .semantics {
+        if (!inserting) customActions = listOf(CustomAccessibilityAction(dismissLabel) { onSwipe() })
+      }
+      .nestedScroll(nested)
       .draggable(
         orientation = Orientation.Vertical,
-        state = rememberDraggableState { delta -> scope.launch { drag.snapTo((drag.value + delta).coerceAtLeast(0f)) } },
+        enabled = !inserting,
+        state = rememberDraggableState { delta -> swipe.drag(delta) },
         onDragStarted = { onTouch() },
-        onDragStopped = {
-          if (drag.value >= dismissPx) onSwipe() else drag.animateTo(0f, tween(FusionTokens.Timing.reducedFade))
-        },
+        onDragStopped = { settle() },
       )
       .drawBehind { drawShadows(colors.shadow, radius.toPx(), colors.surface) }
       .clip(RoundedCornerShape(radius))
@@ -183,13 +219,14 @@ internal fun DraftCard(
       }
       Spacer(Modifier.height(DraftLayout.bodyTop))
       val bodyAlpha by animateFloatAsState(if (rewriting) 0.48f else 1f, tween(FusionTokens.Timing.selectColor), label = "draft-body")
+      val bodyScroll = rememberScrollState()
       BasicText(
         card.draft.text,
         style = textStyle(context, FusionTokens.Type.draftBody, card.draft.text, colors.text),
         modifier = Modifier
           .fillMaxWidth()
           .heightIn(min = FusionTokens.Size.Draft.bodyMinHeight, max = maxBodyHeight)
-          .verticalScroll(rememberScrollState())
+          .verticalScroll(bodyScroll, enabled = bodyScroll.maxValue > 0)
           .alpha(bodyAlpha),
       )
       val reason = DraftController.reason(card.error, card.copied)
@@ -215,6 +252,50 @@ internal fun DraftCard(
         val note = stringResource(R.string.fusion_field_never_sends)
         BasicText(note, style = textStyle(context, FusionTokens.Type.draftNote, note, colors.text3), maxLines = 1)
       }
+    }
+  }
+}
+
+/**
+ * The card's pull-down: [pull] in px, 0 … [max]. Fed by the card's own drag and by the body's leftover scroll
+ * ([connection]); [locked] (inserting) ignores both. Main thread only (Compose input and effects).
+ */
+internal class SwipeDown(val max: Float) {
+  var pull by mutableFloatStateOf(0f)
+    private set
+  var locked = false
+
+  /** One drag delta (down is positive); answers what it used. */
+  fun drag(delta: Float): Float {
+    if (locked) return 0f
+    val next = (pull + delta).coerceIn(0f, max)
+    val used = next - pull
+    pull = next
+    return used
+  }
+
+  suspend fun springBack() {
+    if (pull == 0f) return
+    animate(pull, 0f, animationSpec = tween(FusionTokens.Timing.reducedFade)) { value, _ -> pull = value }
+  }
+
+  fun connection(settle: () -> Unit) = object : NestedScrollConnection {
+    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+      // Finger going back up while the card is pulled down: lift the card before the body scrolls.
+      if (source != NestedScrollSource.UserInput || available.y >= 0f || pull <= 0f) return Offset.Zero
+      return Offset(0f, drag(available.y))
+    }
+
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+      // The body is at its top and the finger still goes down: the rest pulls the card.
+      if (source != NestedScrollSource.UserInput || available.y <= 0f) return Offset.Zero
+      return Offset(0f, drag(available.y))
+    }
+
+    override suspend fun onPreFling(available: Velocity): Velocity {
+      if (pull <= 0f) return Velocity.Zero
+      settle()
+      return available
     }
   }
 }

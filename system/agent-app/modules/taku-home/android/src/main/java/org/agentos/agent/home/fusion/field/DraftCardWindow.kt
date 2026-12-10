@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.PixelFormat
 import android.os.Build
 import android.view.Gravity
+import android.view.WindowInsets
 import android.view.WindowManager
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
@@ -17,6 +18,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalDensity
@@ -70,7 +72,13 @@ internal object DraftGeometry {
  * Main thread only.
  */
 internal class DraftCardWindow(private val context: Context, private val actions: Actions) {
-  interface Actions { fun insert(); fun rewrite(); fun swipe(); fun touch() }
+  interface Actions {
+    fun insert(); fun rewrite(); fun touch()
+    /** True when the card is leaving (the draft parked); false when it stays (inserting). */
+    fun swipe(): Boolean
+    /** The keyboard's height as this window's IME insets report it, px (0 when hidden). */
+    fun ime(height: Int)
+  }
 
   private val windows = context.getSystemService(WindowManager::class.java)
   private var view: ComposeView? = null
@@ -110,6 +118,11 @@ internal class DraftCardWindow(private val context: Context, private val actions
     compose.setViewTreeLifecycleOwner(lifecycle)
     compose.setViewTreeSavedStateRegistryOwner(lifecycle)
     compose.setContent { Content() }
+    // Follow the keyboard while the card is up: a height change re-probes the field and the card moves (QA ② #2).
+    compose.setOnApplyWindowInsetsListener { v, insets ->
+      if (Build.VERSION.SDK_INT >= 30) actions.ime(insets.getInsets(WindowInsets.Type.ime()).bottom)
+      v.onApplyWindowInsets(insets)
+    }
     for (type in listOf(TYPE_SYSTEM_ALERT, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)) {
       try {
         FusionSurfaces.addOverlayView(windows, compose, params(type, metrics, bottom, density),
@@ -186,6 +199,8 @@ internal class DraftCardWindow(private val context: Context, private val actions
         .padding(start = side, end = side, top = DraftGeometry.shadowTop, bottom = DraftGeometry.shadowBottom)
         .graphicsLayer {
           alpha = progress.value
+          // No offscreen buffer while fading in: it would clip the shadow and Dark's rim until the rise ends.
+          compositingStrategy = CompositingStrategy.ModulateAlpha
           translationY = (1f - progress.value) * with(density) { enter.distanceDp.dp.toPx() }
         },
     ) {

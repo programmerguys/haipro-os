@@ -57,7 +57,8 @@ Home (`home/fusion/field/`, part `field.FieldPart`):
   `TYPE_APPLICATION_OVERLAY`, then to parking the draft. Added only through `FusionSurfaces.addOverlayView`
   (`DraftCard × UserActionResult`, R1).
 - Agent parity: `fusion/state` → `{field: {card, window, current, parked, foreground}}`;
-  `fusion/act {part: "field", action: insert | rewrite | dismiss}`.
+  `fusion/act {part: "field", action: rewrite | dismiss}`; `insert` is refused there too
+  (`FIELD_INSERT_USER_ONLY`, `DraftController.agentEvent`).
 
 Tools and docs: `haipro fusion field get|propose|insert|discard|probe|clear`; `fusion/demo/fm3-writeback.sh`;
 skill `references/field.md`; strings `fusion_field_strings.xml` (en, zh).
@@ -68,8 +69,9 @@ skill `references/field.md`; strings `fusion_field_strings.xml` (en, zh).
    writable, but FM-0's `fusion/tools/list` has no turn context (the FM-0 QA ② note). The call is refused with
    `FIELD_NO_WRITABLE_TARGET` and the description says so. Contract amendment owed (FM-0 §3.1 / FM-3 §3.4).
 2. **Insert is the user's tap only.** §3.0 #10 asks for Agent parity on `insert`; b3's red line is 「不点不写」. An
-   Agent turn calling `fusion/field/insert` gets `FIELD_INSERT_USER_ONLY`; the owner path (the card, root scripts,
-   `fusion/act`) works. Reads and dismissals are fully at parity.
+   Agent turn calling `fusion/field/insert` gets `FIELD_INSERT_USER_ONLY`, and so does Home's
+   `fusion/act {part: "field", action: "insert"}` (QA ② round 1 found it open). The only writers are the user's tap
+   on the card and root scripts (`haipro fusion field insert`). Reads, rewrite and dismissal are at parity.
 3. **Rewrite is a broker action.** 「重写」 calls `fusion/field/propose {rewrite: draftId}`, which queues the
    fixed follow-up 「把刚才的草稿换一种说法…」 in the draft's conversation the way `sessions/send` does; the
    follow-up turn may propose because the conversation has a live draft (it inherits that draft's target).
@@ -84,12 +86,12 @@ skill `references/field.md`; strings `fusion_field_strings.xml` (en, zh).
    the APK, so every part PR breaks it. One line stubs the resolver (`resolveTo(emptyMap())`). FM-1/2/4/5/6 need the
    same line: whichever merges first carries it.
 
-## Depends on FM-2 for the real flow
+## The real flow goes through FM-2
 
-FM-3 turns facts into a field target, but FM-2's `AskPart` is what reads the AssistStructure, calls
-`FusionInvocation.fieldResolver`, puts the `Field` target in `FusionSeams.invocationExtra` and draws 「可写回」 on
-the quote label. Until FM-2 lands, no request carries a field target, so the model's tool is refused and only the
-owner path (`haipro fusion field propose`, the demo script) shows a card. FM-2 must prefer the `Field` target over
+FM-3 turns facts into a field target; FM-2's `AskPart` (merged, #161) reads the AssistStructure, calls
+`FusionInvocation.fieldResolver` (`AskTargets.facts`), puts the `Field` target in `FusionSeams.invocationExtra` and
+draws 「可写回」 on the quote label. Without FM-2 no request carries a field target, so the model's tool is refused
+and only the owner path (`haipro fusion field propose`, the demo script) shows a card. FM-2 must prefer the `Field` target over
 `Screen` when the eligibility answers non-null (`FusionTarget` holds one target).
 
 ## Local DoD (2026-12-10, this worktree)
@@ -121,7 +123,24 @@ Pending.
 
 ### ② Visual fidelity and restraint
 
-Pending (frames b1–b4; b1 and b3 depend on FM-2's label and FM-1's hint).
+Round 1 (head 22397c35): CHANGES_REQUESTED, three items, all fixed on the rebased branch:
+
+1. **Swipe while inserting left the card displaced.** The pull is now `SwipeDown` (DraftCard): off while inserting
+   (and sprung back if writing starts mid-pull), capped at 2 × 48 dp with a fade, and springs back whenever the
+   card stays. The body scrolls only when it overflows, and a `nestedScroll` connection hands the rest of a
+   downward drag (body at its top) to the pull, so a swipe on the text also puts the card away. A TalkBack custom
+   action (`fusion_field_swipe`) does the same.
+2. **The card did not follow the keyboard.** While the card is up, `Event.Ime` carries the keyboard height from two
+   sources (the card window's IME insets, and `InputMethodManager`'s visible height on the 1 s tick, since a
+   non-target window may not get IME insets); a change emits `Effect.Reanchor`, the runtime re-probes once 400 ms
+   later (the keyboard settles), and the new anchor moves the window. Not while inserting (the helper holds the
+   UiAutomation connection); the old reading is kept so the change still counts after a failed insert.
+3. **`fusion/act … insert` bypassed 「不点不写」.** Removed: `DraftController.agentEvent` maps only `rewrite` and
+   `dismiss`; `insert` answers `PERMISSION_DENIED` / `FIELD_INSERT_USER_ONLY`. `references/field.md` says so.
+
+Also from the non-blocking list: no offscreen layer while fading (shadow and Dark rim no longer pop in at the end).
+Device checks still open: whether the overlay gets IME insets at all, and whether the hidden visible-height call is
+reachable on the current ROM (if neither is, the card stays where it popped, as before).
 
 ### ③ Pixel 9 end to end
 

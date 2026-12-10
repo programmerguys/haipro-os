@@ -8,6 +8,8 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.util.Log
+import android.view.inputmethod.InputMethodManager
+import java.lang.reflect.Method
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
@@ -34,7 +36,7 @@ import org.json.JSONObject
  * - [FusionInvocation.fieldResolver]: FM-2's invocation facts → the field target ([FieldEligibility]); FM-3 never
  *   references an FM-2 class, and FM-2 never references this one.
  * - [FusionSeams.installAgent] `"field"`: Agent parity for the card (`fusion/state` → `{field: …}`, `fusion/act`
- *   `{part: "field", action: insert|rewrite|dismiss}`).
+ *   `{part: "field", action: rewrite|dismiss}`; never insert, see [DraftController.AGENT_ACTIONS]).
  *
  * The card follows the broker's `field` feed section through [DraftController]; its window is [DraftCardWindow].
  */
@@ -64,9 +66,14 @@ internal class DraftRuntime(private val context: Context, private val policy: Fu
   private val window = DraftCardWindow(context, object : DraftCardWindow.Actions {
     override fun insert() = dispatch(DraftController.Event.TapInsert)
     override fun rewrite() = dispatch(DraftController.Event.TapRewrite)
-    override fun swipe() = dispatch(DraftController.Event.Swipe)
+    override fun swipe(): Boolean { dispatch(DraftController.Event.Swipe); return state.card == null }
     override fun touch() = dispatch(DraftController.Event.Touch)
+    // Posted: insets arrive inside the window's layout pass, and dispatch may move that same window.
+    override fun ime(height: Int) { main.post { dispatch(DraftController.Event.Ime(IME_INSETS, height)) } }
   })
+  private val imeHeight = ImeHeight(context)
+  /** The pending re-probe after a keyboard change (one at a time; a newer change restarts the wait). */
+  private var reanchor: Runnable? = null
 
   fun start() {
     scope.launch {
@@ -78,6 +85,7 @@ internal class DraftRuntime(private val context: Context, private val policy: Fu
     scope.launch {
       while (true) {
         delay(1_000)
+        if (state.card != null) imeHeight.read()?.let { dispatch(DraftController.Event.Ime(IME_VISIBLE, it)) }
         if (state.card != null || state.section.current != null || state.armedPkg != null) dispatch(DraftController.Event.Tick)
       }
     }
@@ -119,6 +127,20 @@ internal class DraftRuntime(private val context: Context, private val policy: Fu
       is DraftController.Effect.Park -> call("field/discard",
         JSONObject().put("draftId", effect.draftId).put("park", true).put("parkMinutes", effect.minutes.coerceIn(0, 1440)), null)
       is DraftController.Effect.Probe -> call("field/probe", JSONObject().put("draftId", effect.draftId), null)
+      is DraftController.Effect.Reanchor -> {
+        // The keyboard animates for ~250 ms and both sources may report it: probe once, after it settles, if the
+        // same card is still up and not writing.
+        reanchor?.let(main::removeCallbacks)
+        val next = Runnable {
+          reanchor = null
+          val card = state.card
+          if (card != null && card.draft.id == effect.draftId && card.phase != DraftController.Phase.Inserting) {
+            call("field/probe", JSONObject().put("draftId", effect.draftId), null)
+          }
+        }
+        reanchor = next
+        main.postDelayed(next, REANCHOR_SETTLE_MS)
+      }
       is DraftController.Effect.Hint -> try {
         FusionNotch.hint(context.getString(R.string.fusion_field_inserted_hint), FusionSurfaces.Cause.UserActionResult)
       } catch (failed: RuntimeException) {
@@ -157,17 +179,13 @@ internal class DraftRuntime(private val context: Context, private val policy: Fu
     return FusionMotion.reduced(scale, ValueAnimator.areAnimatorsEnabled())
   }
 
-  /** Agent parity: what the card shows, and the three things a user can do on it. */
+  /** Agent parity: what the card shows, and two of the three things a user can do on it (not insert). */
   val agent = object : FusionSeams.AgentPort {
     override fun state(): JSONObject = onMain { snapshot() }
 
     override fun act(args: JSONObject): JSONObject {
-      val event = when (args.optString("action")) {
-        "insert" -> DraftController.Event.TapInsert
-        "rewrite" -> DraftController.Event.TapRewrite
-        "dismiss" -> DraftController.Event.Swipe
-        else -> throw org.agentos.agent.home.assistant.AssistantException("INVALID_ARGUMENT", "action must be insert, rewrite or dismiss")
-      }
+      // Rewrite and dismiss only: an Agent can never insert (FIELD_INSERT_USER_ONLY), only the user's tap does.
+      val event = DraftController.agentEvent(args.optString("action"))
       return onMain {
         val card = state.card ?: throw org.agentos.agent.home.assistant.AssistantException("FAILED_PRECONDITION", "No draft card is showing")
         val wanted = args.optString("draftId")
@@ -200,5 +218,35 @@ internal class DraftRuntime(private val context: Context, private val policy: Fu
     return value!!.getOrThrow()
   }
 
-  private companion object { const val TAG = "FusionField" }
+  private companion object {
+    const val TAG = "FusionField"
+    const val IME_INSETS = "insets"
+    const val IME_VISIBLE = "visible"
+    const val REANCHOR_SETTLE_MS = 400L
+  }
+}
+
+/**
+ * The keyboard's visible height from the input method manager (hidden `getInputMethodWindowVisibleHeight`, reachable
+ * for the platform-signed Home), read once a second while a card is up. The card's own window may not get IME insets
+ * (it is not the IME target), so this is the second source. Null when the platform does not offer it.
+ */
+internal class ImeHeight(context: Context) {
+  private val imm = context.getSystemService(InputMethodManager::class.java)
+  private var method: Method? = null
+  private var unavailable = false
+
+  fun read(): Int? {
+    if (unavailable || imm == null) return null
+    return try {
+      val m = method ?: InputMethodManager::class.java.getMethod("getInputMethodWindowVisibleHeight").also { method = it }
+      (m.invoke(imm) as? Int)?.coerceAtLeast(0)
+    } catch (_: ReflectiveOperationException) {
+      unavailable = true
+      null
+    } catch (_: RuntimeException) {
+      unavailable = true
+      null
+    }
+  }
 }

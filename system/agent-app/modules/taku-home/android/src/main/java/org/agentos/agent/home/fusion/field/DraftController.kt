@@ -17,7 +17,10 @@ import org.json.JSONObject
  *   the card, the button becomes 重试).
  * - It leaves by itself when the target app leaves the front or after [Params.idleDismissMs] without a touch; a
  *   48 dp swipe down dismisses it. Every dismissal parks the draft (never deletes it).
- * - Nothing here can send: the only write effect is [Effect.Insert], and only a tap produces it.
+ * - While the card is up it follows the keyboard: a change in the keyboard's height ([Event.Ime]) asks for a fresh
+ *   probe ([Effect.Reanchor]); the new anchor arrives with the feed and the window moves.
+ * - Nothing here can send: the only write effect is [Effect.Insert], and only a tap on the card produces it
+ *   ([AGENT_ACTIONS] has no insert).
  */
 object DraftController {
   const val POP_WINDOW_MS = 5 * 60_000L
@@ -27,6 +30,19 @@ object DraftController {
   const val INSERT_WAIT_MS = 14_000L
   /** An invocation in the same app re-shows a parked draft this long after it. */
   const val ARM_WINDOW_MS = 5 * 60_000L
+
+  /**
+   * What `fusion/act {part: "field"}` may press for an Agent. Never insert: the user's tap on 「插入」 is the only
+   * write (b3 「不点不写」, deviation 2); an Agent asking for it gets [INSERT_USER_ONLY].
+   */
+  val AGENT_ACTIONS: Map<String, Event> get() = mapOf("rewrite" to Event.TapRewrite, "dismiss" to Event.Swipe)
+  const val INSERT_USER_ONLY = "FIELD_INSERT_USER_ONLY"
+
+  /** The event an Agent's `fusion/act` action maps to; `insert` and anything unknown are refused. */
+  fun agentEvent(action: String): Event = AGENT_ACTIONS[action] ?: throw org.agentos.agent.home.assistant.AssistantException(
+    if (action == "insert") "PERMISSION_DENIED" else "INVALID_ARGUMENT",
+    if (action == "insert") "$INSERT_USER_ONLY: only the user's tap on the card inserts" else "action must be rewrite or dismiss",
+  )
 
   data class Anchor(val fieldTop: Int, val imeTop: Int, val screenHeight: Int, val error: String?, val at: Long)
 
@@ -66,6 +82,9 @@ object DraftController {
     val armedPkg: String? = null,
     val armedAt: Long = 0,
     val section: Section = Section.EMPTY,
+    /** The card [imeFor] was last seen with these keyboard heights (px), per source ([Event.Ime]). */
+    val imeFor: String? = null,
+    val ime: Map<String, Int> = emptyMap(),
   )
 
   sealed interface Event {
@@ -80,6 +99,11 @@ object DraftController {
     data object Touch : Event
     /** The broker refused an action outright (gateway error, busy, closed): the card says why and offers 重试. */
     data class Refused(val draftId: String, val code: String) : Event
+    /**
+     * The keyboard's height as one [source] sees it (the card window's IME insets, the input method's visible
+     * height): the first reading for a card is its baseline, a later different one re-anchors the card.
+     */
+    data class Ime(val source: String, val height: Int) : Event
   }
 
   sealed interface Effect {
@@ -87,6 +111,8 @@ object DraftController {
     data class Rewrite(val draftId: String) : Effect
     data class Park(val draftId: String, val minutes: Int) : Effect
     data class Probe(val draftId: String) : Effect
+    /** Probe again where the card's field and the keyboard are now (the runtime waits for the keyboard to settle). */
+    data class Reanchor(val draftId: String) : Effect
     data class Hint(val inserted: Boolean) : Effect
   }
 
@@ -139,6 +165,7 @@ object DraftController {
           s = s.copy(card = card.copy(phase = Phase.Failed, error = event.code, copied = false))
         }
       }
+      is Event.Ime -> s = onIme(s, event, effects)
       is Event.Armed -> {
         s = s.copy(armedPkg = event.pkg, armedAt = now)
         val parked = s.section.parked.firstOrNull { it.pkg == event.pkg }
@@ -149,6 +176,19 @@ object DraftController {
       }
     }
     return s to effects
+  }
+
+  private fun onIme(state: State, event: Event.Ime, effects: MutableList<Effect>): State {
+    val card = state.card ?: return state
+    val id = card.draft.id
+    if (state.imeFor != id) return state.copy(imeFor = id, ime = mapOf(event.source to event.height))
+    val before = state.ime[event.source] ?: return state.copy(ime = state.ime + (event.source to event.height))
+    if (before == event.height) return state
+    // Mid-insert the helper holds the one UiAutomation connection: keep the old reading, so the next one after the
+    // insert (failed: the card stays) still counts as a change.
+    if (card.phase == Phase.Inserting) return state
+    effects += Effect.Reanchor(id)
+    return state.copy(ime = state.ime + (event.source to event.height))
   }
 
   private fun onFeed(state: State, now: Long, params: Params, effects: MutableList<Effect>): State {

@@ -232,4 +232,120 @@ class DraftControllerTest {
     assertEquals(DraftController.Reason.Other, DraftController.reason("SOMETHING_NEW", false))
     assertFalse(DraftController.reason("FIELD_TIMEOUT", false) == DraftController.Reason.Other)
   }
+
+  // ---- QA ② round 1 ------------------------------------------------------------------------------------------
+
+  @Test fun anAgentCanNeverInsertThroughFusionAct() {
+    val refused = runCatching { DraftController.agentEvent("insert") }.exceptionOrNull()
+    assertTrue(refused is org.agentos.agent.home.assistant.AssistantException)
+    refused as org.agentos.agent.home.assistant.AssistantException
+    assertEquals("PERMISSION_DENIED", refused.code)
+    assertTrue(refused.message!!.startsWith(DraftController.INSERT_USER_ONLY))
+    assertEquals(setOf("rewrite", "dismiss"), DraftController.AGENT_ACTIONS.keys)
+    assertFalse("no agent action reduces to the tap", DraftController.AGENT_ACTIONS.values.any { it == Event.TapInsert })
+    assertEquals(Event.TapRewrite, DraftController.agentEvent("rewrite"))
+    assertEquals(Event.Swipe, DraftController.agentEvent("dismiss"))
+    val unknown = runCatching { DraftController.agentEvent("send") }.exceptionOrNull() as org.agentos.agent.home.assistant.AssistantException
+    assertEquals("INVALID_ARGUMENT", unknown.code)
+  }
+
+  @Test fun noAgentActionSequenceEverProducesAnInsert() {
+    val random = Random(7)
+    repeat(200) {
+      val r = Run().on(Event.Feed(section()), t0 + 1_000)
+      var now = t0 + 1_000
+      repeat(12) {
+        now += 500
+        val action = listOf("rewrite", "dismiss", "insert", "", "INSERT")[random.nextInt(5)]
+        runCatching { DraftController.agentEvent(action) }.getOrNull()?.let { r.on(it, now) }
+      }
+      assertTrue(r.effects.none { it is Effect.Insert })
+    }
+  }
+
+  @Test fun keyboardChangeReanchorsTheCardOnce() {
+    val r = Run().on(Event.Feed(section()), t0 + 1_000)
+    r.on(Event.Ime("insets", 0), t0 + 1_100)
+    r.on(Event.Ime("visible", 0), t0 + 1_100)
+    assertTrue("first readings are the baseline", r.effects.none { it is Effect.Reanchor })
+    r.on(Event.Ime("visible", 0), t0 + 2_100)
+    assertTrue("no change, no probe", r.effects.none { it is Effect.Reanchor })
+    r.on(Event.Ime("visible", 860), t0 + 3_100)
+    assertEquals(listOf<Effect>(Effect.Reanchor("fd-1")), r.effects.filterIsInstance<Effect.Reanchor>())
+    r.on(Event.Ime("visible", 860), t0 + 4_100)
+    assertEquals("the same height again: nothing", 1, r.effects.count { it is Effect.Reanchor })
+    r.on(Event.Ime("visible", 0), t0 + 5_100)
+    assertEquals("keyboard closed: again", 2, r.effects.count { it is Effect.Reanchor })
+    assertNotNull("re-anchoring never dismisses", r.state.card)
+  }
+
+  @Test fun theNewAnchorReachesTheCard() {
+    val r = Run().on(Event.Feed(section()), t0 + 1_000)
+    val moved = anchor.copy(imeTop = 1500, at = t0 + 3_500)
+    r.on(Event.Feed(section(draft(anchor = moved))), t0 + 3_600)
+    assertEquals(moved, r.state.card!!.draft.anchor)
+    assertEquals(Phase.Proposed, r.state.card!!.phase)
+  }
+
+  @Test fun keyboardChangeWhileInsertingWaitsForTheResult() {
+    val r = Run().on(Event.Feed(section()), t0 + 1_000)
+    r.on(Event.Ime("visible", 0), t0 + 1_100)
+    r.on(Event.TapInsert, t0 + 1_200)
+    r.on(Event.Ime("visible", 860), t0 + 1_500)
+    assertTrue("no probe while the helper writes", r.effects.none { it is Effect.Reanchor })
+    r.on(Event.Refused("fd-1", "FIELD_HELPER_BUSY"), t0 + 1_800)
+    r.on(Event.Ime("visible", 860), t0 + 2_100)
+    assertEquals("still a change after the failed insert", 1, r.effects.count { it is Effect.Reanchor })
+  }
+
+  @Test fun keyboardReadingsWithoutACardOrForANewCardAreBaselines() {
+    val r = Run().on(Event.Ime("visible", 860), t0)
+    assertTrue(r.effects.isEmpty())
+    r.on(Event.Feed(section()), t0 + 1_000).on(Event.Ime("visible", 0), t0 + 1_100)
+    r.on(Event.Feed(section(draft(id = "fd-2", supersedes = "fd-1"))), t0 + 1_500)
+    r.on(Event.Ime("visible", 860), t0 + 1_600)
+    assertTrue("a successor card starts from its own baseline", r.effects.none { it is Effect.Reanchor })
+  }
+
+  @Test fun swipeWhileInsertingKeepsTheCard() {
+    val r = Run().on(Event.Feed(section()), t0 + 1_000).on(Event.TapInsert, t0 + 1_200)
+    r.on(Event.Swipe, t0 + 1_400)
+    assertEquals(Phase.Inserting, r.state.card!!.phase)
+    assertTrue(r.effects.none { it is Effect.Park })
+  }
+
+  @Test fun pullIsCappedAndLockedWhileInserting() {
+    val swipe = SwipeDown(max = 200f)
+    assertEquals(150f, swipe.drag(150f), 0f)
+    assertEquals("capped at max", 50f, swipe.drag(500f), 0f)
+    assertEquals(200f, swipe.pull, 0f)
+    assertEquals(-200f, swipe.drag(-900f), 0f)
+    assertEquals("never above its place", 0f, swipe.pull, 0f)
+    swipe.locked = true
+    assertEquals(0f, swipe.drag(120f), 0f)
+    assertEquals(0f, swipe.pull, 0f)
+  }
+
+  @Test fun theBodysLeftoverScrollPullsTheCard() {
+    val swipe = SwipeDown(max = 200f)
+    var settled = 0
+    val c = swipe.connection { settled++ }
+    val user = androidx.compose.ui.input.nestedscroll.NestedScrollSource.UserInput
+    val zero = androidx.compose.ui.geometry.Offset.Zero
+    // Body at its top, finger going down: the rest pulls the card.
+    assertEquals(80f, c.onPostScroll(zero, androidx.compose.ui.geometry.Offset(0f, 80f), user).y, 0f)
+    assertEquals(80f, swipe.pull, 0f)
+    // Finger back up: lift the card before the body scrolls.
+    assertEquals(-30f, c.onPreScroll(androidx.compose.ui.geometry.Offset(0f, -30f), user).y, 0f)
+    assertEquals(50f, swipe.pull, 0f)
+    // Upward leftovers and fling leftovers never pull.
+    assertEquals(0f, c.onPostScroll(zero, androidx.compose.ui.geometry.Offset(0f, -10f), user).y, 0f)
+    assertEquals(0f, c.onPostScroll(zero, androidx.compose.ui.geometry.Offset(0f, 40f),
+      androidx.compose.ui.input.nestedscroll.NestedScrollSource.SideEffect).y, 0f)
+    assertEquals(50f, swipe.pull, 0f)
+    kotlinx.coroutines.runBlocking { c.onPreFling(androidx.compose.ui.unit.Velocity(0f, 0f)) }
+    assertEquals("the end of a pulling drag settles (dismiss or spring back)", 1, settled)
+    swipe.locked = true
+    assertEquals(0f, c.onPostScroll(zero, androidx.compose.ui.geometry.Offset(0f, 80f), user).y, 0f)
+  }
 }

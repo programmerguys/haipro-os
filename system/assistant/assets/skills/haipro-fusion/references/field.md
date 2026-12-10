@@ -35,8 +35,10 @@ The same state is in the snapshot (`fusion/status`, section `field`): `current` 
 `parked` (dismissed drafts, kept 10 minutes; Insert still works on them), `last`, `foreground` (the app in front,
 watched only while a draft is live or parked). Home's provider adds what the card shows now:
 `content://org.agentos.agent.home-assistant` `fusion/state` → `{field: {card, window, current, parked, foreground}}`,
-and `fusion/act {part: "field", action: "insert" | "rewrite" | "dismiss", draftId?}` presses the card's buttons
-(only when the user asked for exactly that).
+and `fusion/act {part: "field", action: "rewrite" | "dismiss", draftId?}` presses 「重写」 or puts the card away
+(only when the user asked for exactly that). **There is no insert for you anywhere:** only the user's own tap on
+the card's 「插入」 writes into the other app. `fusion/act` with `action: "insert"` is refused
+(`FIELD_INSERT_USER_ONLY`), like `fusion/field/insert` from an Agent turn.
 
 Draft states: `proposed` → `inserting` → `inserted` | `failed`; `rewriting` → (successor) `superseded`; `parked`;
 `discarded`. One live draft per conversation; a newer proposal supersedes the older one.
