@@ -76,7 +76,8 @@ Home (`home/fusion/ask/`, loaded as `ask.AskPart`):
    before 300 ms just types). When the hold starts dictation, the composer keeps its focus and keeps the keyboard
    shown across dictation start and stop (its existing behaviour for the mic button); the text field is hidden
    and the waveform and live transcript take its place. The keyboard going away while listening does not close the
-   bar. Frame a2 does not show the keyboard's state; QA ③ should compare on the device.
+   bar. Frame a2 shows no keyboard; keeping it down needs a Composer seam to defer the IME (a contract amendment),
+   so this stays until then. QA ③ should look at it on the device.
 
 ## Local DoD
 
