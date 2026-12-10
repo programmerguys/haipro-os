@@ -24,6 +24,7 @@ import {gatewayLoad, onImeInsets, showKeyboard, type PanelTarget} from '../nativ
 import {useChatBackdrop} from '../chat/useChatBackdrop';
 import {useChatHost} from '../chat/ChatHostContext';
 import {attachmentAction} from '../chat/chatHost';
+import {chatEdgeZones} from '../chat/chatEdgeZones';
 import {AUDIO_SETTINGS_ROUTE} from '../model/audioSettings';
 import {BotBackdropTint} from '../chat/BotBackdropLayer';
 import {ReplyMenu, type ReplyMenuTarget} from './ReplyMenu';
@@ -975,6 +976,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const takuLine = avatarLineText(takuMood, bubbleLanguage);
   // The conversation starts under the banner at whatever height it has, never beneath it.
   const listTopPadding = contentTop + (banner ? Math.max(errorHeight, 56) : 0);
+  // Never a zone of no length (src/chat/chatEdgeZones.ts): the bare −1 chat's was, and blanked its list on Android.
+  const edgeZones = chatEdgeZones({contentTop, stripShown, bareChrome, insetTop: insets.top, composerTop, hostBottom: hostHeight - space.bottom});
   // The Task row or error banner appearing moves the conversation by its height, as older rows
   // joining the window do: the list's maintainVisibleContentPosition moves with it, so the line under
   // the reader's eyes stays put. (Following re-applies the end.)
@@ -1428,9 +1431,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
         the Task row it is gone by its lower edge, so a message never shows through it.
         Both backgrounds use the same bands: the light one's (full only at the screen's very top,
         σ 12) left text legible under the title (it read as no blur at all). */}
-    <EdgeBlur style={StyleSheet.absoluteFill} topSharp={contentTop + (stripShown ? 12 : 0)}
-      topFull={stripShown ? contentTop - 8 : bareChrome ? headerBottom : insets.top}
-      bottomSharp={composerTop} bottomFull={hostHeight - space.bottom}
+    <EdgeBlur style={StyleSheet.absoluteFill} {...edgeZones}
       sigma={chatBlur.chromeSigma} fade uniformSigma={replyMenu ? chatBlur.menuSigma : 0}
       glass={voice ? null : attachOpen && attachFrame ? {...attachFrame, radius: ATTACH_MENU_RADIUS, sigma: chatBlur.glassSigma}
         : composerGlass}>

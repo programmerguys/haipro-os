@@ -17,7 +17,8 @@ import org.agentos.agent.home.assistant.IslandMode
  *
  * - On screen: the chat's focused thread (`ChatVoiceSession.visibleThread`, set while the full chat shows it) and
  *   the thread of Home's own conversation card while that card is up.
- * - Immersive: the line window's last insets (status bar hidden), see [FusionNotchWindow.immersive].
+ * - Immersive: the status bar hidden, as the notch's probe window last saw it ([FusionNotchWindow.immersive],
+ *   [NotchImmersive]); never the line window's own insets, which sit above the status bar and never see it.
  * - Another card: SystemUI's expanded card when it is not Fusion's ([FusionIslandPublisher.observed]).
  */
 internal class NotchContext(

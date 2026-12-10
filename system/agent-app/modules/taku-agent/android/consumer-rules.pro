@@ -18,3 +18,16 @@
   <init>();
   public static ** INSTANCE;
 }
+# Fusion Mode (bridge/fusion/FusionInstaller.kt HOST_CLASS) starts Home's FusionHost by class name, through its Kotlin
+# `object` INSTANCE and `install(Application)`; FusionHost then loads its parts (FusionHost.PARTS, one per
+# home/fusion/<part>) by class name too, each through INSTANCE or its no-argument constructor. Renamed or stripped,
+# `fusion/state` says "Fusion Mode is not installed" and no part runs. home/fusion/FusionKeepRulesTest.kt pins these
+# names against the real classes.
+-keep class org.agentos.agent.home.fusion.core.FusionHost {
+  public static ** INSTANCE;
+  public void install(android.app.Application);
+}
+-keep class * implements org.agentos.agent.home.fusion.core.FusionHost$Part {
+  <init>();
+  public static ** INSTANCE;
+}

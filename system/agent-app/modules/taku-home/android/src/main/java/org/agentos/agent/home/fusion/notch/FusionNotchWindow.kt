@@ -28,6 +28,10 @@ import org.agentos.agent.home.fusion.core.FusionTokens
  * smallest card instead). Which one the Pixel 9 grants is V1, measured on the device. A policy flip while windows are
  * up ([adoptPolicy]) takes them down at once, so the next render adds them again under the new rule.
  *
+ * Immersive full screen is read from a third window, [probe]: a 1 × 1 invisible `TYPE_APPLICATION_OVERLAY` layered
+ * below the status bar, attached and removed with the line. The line window itself cannot tell: it sits above the
+ * status bar, and WindowManager gives a window only the insets sources above it (see [NotchImmersive]).
+ *
  * Geometry follows the display: a rotation (or any display change that moves the camera) takes both windows down
  * and tells [onGeometry], and the controller draws them again at the new camera (a sweep can hang there for minutes,
  * a solid line for hours).
@@ -36,6 +40,8 @@ internal class FusionNotchWindow(private val context: Context) {
   private val wm = context.getSystemService(WindowManager::class.java)
   private val main = Handler(Looper.getMainLooper())
   private var line: NotchLineView? = null
+  /** The immersive probe, up while the line window is. */
+  private var probe: View? = null
   private var lineLayout: NotchGeometry.Layout? = null
   private var hint: NotchHintView? = null
   /** Hints on their way out (their windows go when the exit animation ends). */
@@ -53,7 +59,7 @@ internal class FusionNotchWindow(private val context: Context) {
   /** `trusted`, `alpha80` or `unknown` (no window yet). */
   var fidelity = "unknown"
     private set
-  /** Status bar hidden as the line window last saw it (immersive full screen). */
+  /** Status bar hidden as the probe window last saw it (immersive full screen); false while there is no probe. */
   var immersive = false
     private set
   /** Called on the main thread when [immersive] changes. */
@@ -118,11 +124,6 @@ internal class FusionNotchWindow(private val context: Context) {
     val density = context.resources.displayMetrics.density
     val layout = NotchGeometry.layout(camera, density)
     val view = NotchLineView(context, layout)
-    view.setOnApplyWindowInsetsListener { v, insets ->
-      val hidden = !insets.isVisible(WindowInsets.Type.statusBars())
-      if (hidden != immersive) { immersive = hidden; onImmersive?.invoke() }
-      v.onApplyWindowInsets(insets)
-    }
     val params = params(layout.window, "TakuFusionNotch", trustedPolicy)
     try {
       FusionSurfaces.addLineView(wm, view, params)
@@ -130,8 +131,41 @@ internal class FusionNotchWindow(private val context: Context) {
       lineLayout = layout
       linePolicy = trustedPolicy
       placed(camera)
+      attachProbe()
     } catch (failed: RuntimeException) {
       Log.w(TAG, "Fusion notch line window unavailable", failed)
+    }
+  }
+
+  /** The immersive probe (see the class comment). Without it (refused) the line never counts the screen immersive. */
+  private fun attachProbe() {
+    if (probe != null) return
+    val view = View(context)
+    view.setOnApplyWindowInsetsListener { v, insets ->
+      val type = WindowInsets.Type.statusBars()
+      val hidden = NotchImmersive.hidden(insets.getInsetsIgnoringVisibility(type).top, insets.isVisible(type))
+      if (hidden != immersive) { immersive = hidden; onImmersive?.invoke() }
+      v.onApplyWindowInsets(insets)
+    }
+    val params = WindowManager.LayoutParams(
+      1, 1, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+      PixelFormat.TRANSLUCENT,
+    ).apply {
+      // Top-left corner, inside the status bar's band (into the cutout too), so the bar's inset reaches it.
+      gravity = Gravity.TOP or Gravity.START
+      title = "TakuFusionNotchProbe"
+      layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+      fitInsetsTypes = 0
+      // Draws nothing and is never counted against touches beneath it.
+      alpha = 0f
+    }
+    try {
+      FusionSurfaces.addProbeView(wm, view, params)
+      probe = view
+    } catch (failed: RuntimeException) {
+      Log.w(TAG, "Fusion notch immersive probe unavailable", failed)
     }
   }
 
@@ -141,6 +175,8 @@ internal class FusionNotchWindow(private val context: Context) {
     lineLayout = null
     linePolicy = null
     runCatching { FusionSurfaces.removeOverlayView(wm, view) }
+    probe?.let { runCatching { FusionSurfaces.removeOverlayView(wm, it) } }
+    probe = null
     if (immersive) { immersive = false; onImmersive?.invoke() }
   }
 
