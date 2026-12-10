@@ -51,6 +51,11 @@ internal class HomeComposer(
     val pollSendIntentId: String? = null,
     /** The system invocation this composer belongs to; the gateway matches its screenshot by it. */
     val invocationId: String? = null,
+    /**
+     * The user removed the invocation's screenshot (the overlay's `×`): the message still names the invocation, so
+     * it keeps the app the user was in, but goes without the screenshot.
+     */
+    val screenshotDetached: Boolean = false,
   ) {
     fun key() = JSONObject().put("threadId", threadId).put("requestId", id)
 
@@ -58,6 +63,7 @@ internal class HomeComposer(
       .put("attachmentIds", JSONArray(attachmentIds)).apply {
         turnId?.let { put("expectedTurnId", it) }
         invocationId?.let { put("invocationId", it) }
+        if (invocationId != null && screenshotDetached && pollSendIntentId == null) put("includeInvocationScreenshot", false)
         pollSendIntentId?.let {
           put("pollSendIntentId", it)
           put("includeInvocationScreenshot", false)
@@ -65,15 +71,17 @@ internal class HomeComposer(
       }
 
     companion object {
-      fun new(draft: Draft, turnId: String?, pollSendIntentId: String? = null, invocationId: String? = null) = Request(draft.threadId, draft.revision,
+      fun new(draft: Draft, turnId: String?, pollSendIntentId: String? = null, invocationId: String? = null,
+              screenshotDetached: Boolean = false) = Request(draft.threadId, draft.revision,
         UUID.randomUUID().toString(), draft.text.trim(), if (turnId == null) "sendMessage" else "steer", turnId,
-        draft.attachments.map(Attachment::id), pollSendIntentId, invocationId)
+        draft.attachments.map(Attachment::id), pollSendIntentId, invocationId, screenshotDetached)
 
       fun parse(value: JSONObject) = Request(value.getString("threadId"), value.getString("revision"),
         value.getString("requestId"), value.getString("text"), value.getString("action"),
         value.optString("expectedTurnId").ifEmpty { null }, value.getJSONArray("attachmentIds").let { ids ->
           List(ids.length(), ids::getString)
-        }, value.optString("pollSendIntentId").ifEmpty { null }, value.optString("invocationId").ifEmpty { null })
+        }, value.optString("pollSendIntentId").ifEmpty { null }, value.optString("invocationId").ifEmpty { null },
+          value.has("invocationId") && !value.has("pollSendIntentId") && value.optBoolean("includeInvocationScreenshot", true) == false)
     }
   }
 

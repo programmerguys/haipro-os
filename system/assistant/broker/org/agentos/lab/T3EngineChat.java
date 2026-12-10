@@ -250,7 +250,15 @@ final class T3EngineChat {
                 .put("threadId", thread).put("conversationId", thread).put("turnId", turnId).put("runtime", T3EngineBackend.RUNTIME)
                 .put("turnStarted", true).toString());
         TaskBroker.state(directory, request, "running", "Taku is working. You can continue using your phone.");
-        JSONObject user = new JSONObject().put("id", turnId + "-user").put("type", "userMessage").put("content", ComposerInput.text(prompt));
+        // The conversation shows the message's images (a picked photo, the side-key screenshot) like any other
+        // runtime's: the projection keeps them, so the chat renders them now and after a reload.
+        JSONArray images = ComposerInput.imageItems(request.optJSONArray("attachments"));
+        JSONArray content = ComposerInput.text(prompt);
+        for (int i = 0; i < images.length(); i++) content.put(images.get(i));
+        JSONObject user = new JSONObject().put("id", turnId + "-user").put("type", "userMessage").put("content", content);
+        // T3 takes text only: it is told where the user was and, honestly, that it cannot see the attached images.
+        // (Only after words of the user's own: the T3 thread's title is the message's first line.)
+        String sent = prompt.isBlank() ? prompt : prompt + ComposerInput.textOnlyContext(request, images.length());
         emit(thread, turnId, "turn/started", new JSONObject().put("turn", new JSONObject().put("id", turnId).put("status", "inProgress").put("items", new JSONArray().put(user))));
         String messageItem = turnId + "-agent-1";
         AtomicBoolean stop = new AtomicBoolean(false);
@@ -259,7 +267,7 @@ final class T3EngineChat {
         boolean[] opened = {false};
         T3EngineBackend.Outcome outcome;
         try {
-            outcome = engine.runTurn(thread, turnId, prompt, history, new T3EngineBackend.Listener() {
+            outcome = engine.runTurn(thread, turnId, sent, history, new T3EngineBackend.Listener() {
                 @Override public void reply(String delta, String full, boolean replace) throws Exception {
                     if (!opened[0]) {
                         opened[0] = true;

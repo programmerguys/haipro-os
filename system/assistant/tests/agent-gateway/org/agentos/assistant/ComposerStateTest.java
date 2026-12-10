@@ -18,6 +18,7 @@ public final class ComposerStateTest {
         settlementPreservesLaterEdits();
         screenshotPreferenceIsFrozen();
         invocationCaptureIsReservedOnlyForSendableRequests();
+        invocationScreenshotIsAnAttachment();
         handoffPreservesDisplacedDraft();
         failedMenuToFreshDraft();
         legacyHomeAndPendingDelivery();
@@ -310,6 +311,49 @@ public final class ComposerStateTest {
                 .put("invocationId", "not-a-uuid").toString()));
         rejects("INVALID_invocationId", () -> AgentGatewayProtocol.request("composer/submit", new JSONObject(submit.toString())
                 .put("invocationId", 7).toString()));
+        // The overlay's ×: the message names its invocation (and keeps the app) but leaves the screenshot out.
+        check(!AgentGatewayProtocol.request("composer/submit", new JSONObject(submit.toString())
+                .put("invocationId", "00000000-0000-4000-8000-000000000011").put("includeInvocationScreenshot", false).toString())
+                .optBoolean("includeInvocationScreenshot", true), "submit may leave its invocation's screenshot out");
+        rejects("INVALID_ARGUMENT", () -> AgentGatewayProtocol.request("composer/submit", new JSONObject(submit.toString())
+                .put("invocationId", "00000000-0000-4000-8000-000000000011").put("includeInvocationScreenshot", true).toString()));
+        rejects("INVALID_ARGUMENT", () -> AgentGatewayProtocol.request("composer/submit", new JSONObject(submit.toString())
+                .put("includeInvocationScreenshot", false).toString()));
+    }
+
+    /**
+     * The side-key screenshot is one of the message's attachments (`options.attachments`, then the request's
+     * `attachments[]`), so every runtime sends it once as an image and the chat shows it like a picked photo. The
+     * capture reservation sees the draft's attachments first, and a message that goes back to the draft never turns
+     * the gateway's screenshot into a draft attachment.
+     */
+    private static void invocationScreenshotIsAnAttachment() throws Exception {
+        MemoryPreferences prefs = new MemoryPreferences();
+        String revision = ComposerState.write(prefs, THREAD, "", "我在干什么").getString("revision");
+        String id = "00000000-0000-4000-8000-000000000031";
+        JSONObject input = new JSONObject().put("threadId", THREAD).put("action", "sendMessage").put("revision", revision)
+                .put("requestId", id).put("attachmentIds", new JSONArray()).put("invocationId", "00000000-0000-4000-8000-000000000032");
+        String stored = "/data/local/agentos/runtime/composer-attachments/00000000-0000-4000-8000-0000000000aa";
+        JSONObject sent = STORE.reserveSubmission(prefs, input, (thread, options) -> {
+            JSONArray attachments = options.optJSONArray("attachments");
+            check(attachments != null && attachments.length() == 0, "the capture reservation sees the draft's attachments");
+            attachments.put(InvocationCapturePolicy.attachment(stored, 1234));
+            options.put("includeScreenshot", false).put("invocationForeground", "com.xingin.xhs/.index.v2.IndexActivityV2");
+            return kotlin.Unit.INSTANCE;
+        }).getFirst();
+        JSONObject options = sent.getJSONObject("options");
+        JSONArray attachments = options.getJSONArray("attachments");
+        check(attachments.length() == 1 && attachments.getJSONObject(0).getString("path").equals(stored)
+                && attachments.getJSONObject(0).getString("mime").equals("image/png")
+                && attachments.getJSONObject(0).getString("source").equals("invocation"),
+                "the screenshot is a standard image attachment of the request");
+        check(!options.getBoolean("includeScreenshot"), "and never also the legacy screenshot, so it is sent once");
+        check(options.getString("invocationForeground").startsWith("com.xingin.xhs/"), "the app goes with it");
+        JSONObject draft = STORE.releaseSubmission(prefs, THREAD, id);
+        check(draft.getString("text").equals("我在干什么") && draft.getJSONArray("attachments").length() == 0,
+                "a released message restores the words, not the gateway's screenshot");
+        check(ComposerState.INSTANCE.draftAttachments(new JSONArray().put(new JSONObject().put("path", "/a").put("mime", "image/png"))
+                .put(InvocationCapturePolicy.attachment(stored, 1))).length() == 1, "only the draft's own attachments are kept");
     }
 
     private static void pluginLookup() throws Exception {

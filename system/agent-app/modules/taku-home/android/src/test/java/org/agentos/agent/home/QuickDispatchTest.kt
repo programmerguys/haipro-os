@@ -46,11 +46,20 @@ class QuickDispatchTest {
     assertTrue(shot.offer("inv-1", "png"))
     assertEquals(InvocationScreenshot.Attached("inv-1", "png"), shot.attached.value)
     assertEquals("inv-1", shot.latest)
-    assertTrue(QuickDispatch.showsScreenshot(quickDispatch = true, attached = true, capturing = false))
+    assertTrue(QuickDispatch.showsScreenshot(quickDispatch = true, attached = true))
 
     shot.detach()
     assertNull(shot.attached.value)
-    assertNull("the next submit names no invocation, so it carries no screenshot", shot.latest)
+    assertEquals("the next submit still names the invocation, so it keeps the app", "inv-1", shot.latest)
+    assertTrue("but it asks for no screenshot", shot.detached("inv-1"))
+    assertFalse("a late capture of the removed screenshot never comes back", shot.offer("inv-1", "late"))
+    assertNull(shot.attached.value)
+
+    shot.end()
+    assertNull("closing the overlay forgets the invocation", shot.latest)
+    assertFalse(shot.detached("inv-1"))
+    shot.begin("inv-2")
+    assertFalse("a new invocation starts with its screenshot", shot.detached("inv-2"))
   }
 
   @Test fun aLateCaptureOfAnOlderInvocationNeverAttaches() {
@@ -67,9 +76,10 @@ class QuickDispatchTest {
   }
 
   @Test fun chipAndCallButtonBelongToQuickDispatchOnly() {
-    assertFalse(QuickDispatch.showsScreenshot(quickDispatch = false, attached = true, capturing = false))
-    assertFalse(QuickDispatch.showsScreenshot(quickDispatch = true, attached = true, capturing = true))
-    assertFalse(QuickDispatch.showsScreenshot(quickDispatch = true, attached = false, capturing = false))
+    assertFalse(QuickDispatch.showsScreenshot(quickDispatch = false, attached = true))
+    assertFalse(QuickDispatch.showsScreenshot(quickDispatch = true, attached = false))
+    // The preview stays while the user dictates (a side-key hold), so the spoken message's image and its × are visible.
+    assertTrue(QuickDispatch.showsScreenshot(quickDispatch = true, attached = true))
     assertTrue(QuickDispatch.offersCall(quickDispatch = true, dictating = false))
     assertFalse(QuickDispatch.offersCall(quickDispatch = true, dictating = true))
     assertFalse(QuickDispatch.offersCall(quickDispatch = false, dictating = false))

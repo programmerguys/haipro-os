@@ -23,8 +23,9 @@ import org.json.JSONObject
  * gateway attaches an invocation screenshot only when its capture belongs to that invocation.
  *
  * The quick-dispatch overlay (long-press power) shows that screenshot as a thumbnail ([attached])
- * once the gateway has accepted it. Removing the thumbnail forgets the invocation ID, so the next
- * submit names no invocation and goes out as plain text.
+ * once the gateway has accepted it. Removing the thumbnail ([detach]) keeps the invocation: the next
+ * submit still names it, so the message says which app the user was in, but asks the gateway to leave
+ * the screenshot out. Closing the overlay ([end]) forgets the invocation.
  */
 internal object SystemInvocation {
   private val screenshot = InvocationScreenshot<Bitmap>()
@@ -45,14 +46,17 @@ internal object SystemInvocation {
   /** The gateway holds [id]'s screenshot: show it, unless the overlay already moved on. */
   fun offer(id: String, thumbnail: Bitmap) = screenshot.offer(id, thumbnail)
 
-  /** The user removed the thumbnail: the next message goes without the screenshot. */
+  /** The user removed the thumbnail: the next message goes without the screenshot (it keeps the app). */
   fun detach() = screenshot.detach()
+
+  /** Whether the user removed [id]'s screenshot. */
+  fun detached(id: String): Boolean = screenshot.detached(id)
 
   /**
    * The overlay this invocation opened was closed or dismissed: later messages, from Home or
    * another conversation, no longer name it and so never claim its one-shot screenshot.
    */
-  fun end() = screenshot.detach()
+  fun end() = screenshot.end()
 }
 
 /**
@@ -64,23 +68,30 @@ internal class InvocationScreenshot<T : Any> {
 
   @Volatile var latest: String? = null
     private set
+  /** The invocation whose screenshot the user removed; its messages still name it, without the image. */
+  @Volatile private var detachedId: String? = null
   private val state = kotlinx.coroutines.flow.MutableStateFlow<Attached<T>?>(null)
   val attached: kotlinx.coroutines.flow.StateFlow<Attached<T>?> = state
 
   /** A new invocation (or none): the previous thumbnail never shows over it. */
-  @Synchronized fun begin(id: String?) { latest = id; state.value = null }
+  @Synchronized fun begin(id: String?) { latest = id; detachedId = null; state.value = null }
 
-  /** Only the current invocation's screenshot attaches; a late capture of an older one is dropped. */
+  /** Only the current invocation's screenshot attaches; a late capture of an older one, or a removed one, is dropped. */
   @Synchronized fun offer(id: String, image: T): Boolean {
-    if (latest != id) return false
+    if (latest != id || detachedId == id) return false
     state.value = Attached(id, image)
     return true
   }
 
   @Synchronized fun forget(id: String) { if (latest == id) begin(null) }
 
-  /** The `×` (or the overlay closing): no thumbnail, and no invocation for the next submit to name. */
-  @Synchronized fun detach() = begin(null)
+  /** The `×`: no thumbnail and no screenshot, but the invocation (and the app it was made from) stays named. */
+  @Synchronized fun detach() { detachedId = latest; state.value = null }
+
+  fun detached(id: String): Boolean = detachedId == id
+
+  /** The overlay closing: no thumbnail, and no invocation for the next submit to name. */
+  @Synchronized fun end() = begin(null)
 }
 
 /** System invocation has no legacy drawer: hardware entries always present the new UI. */
@@ -103,6 +114,9 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
   @Volatile private var invocationToken: String? = null
   /** This invocation's ID, when its screenshot may attach to the first message (long-press power). */
   @Volatile private var thumbnailFor: String? = null
+  /** The gateway's own Display-0 capture when Android delivered none ([InvocationContext.wantsFallback]). */
+  private enum class Fallback { None, Running, Done, Abandoned }
+  private var fallback = Fallback.None
 
   override fun onPrepareShow(args: Bundle?, flags: Int) {
     super.onPrepareShow(args, flags)
@@ -113,8 +127,10 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
     screenshotReceived = false
     assistReceived = false
     assistBlocked = false
-    foreground = args?.getParcelableArrayList(KEY_FOREGROUND_ACTIVITIES, ComponentName::class.java)
-      ?.firstOrNull()?.flattenToShortString()
+    // Latched now, before the overlay can take the screen: the first app in front that is not Taku's own.
+    foreground = InvocationContext.foreground(args?.getParcelableArrayList(KEY_FOREGROUND_ACTIVITIES, ComponentName::class.java)
+      ?.map { it.flattenToShortString() })
+    fallback = Fallback.None
     shown = false
     uiStarted = false
     handoffInFlight = false
@@ -126,7 +142,10 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
       AssistantSession.get(ctx).hasMenuForHold(args?.getString(SystemAssistantEntry.GESTURE_ID))
     if (request?.let(::isSuggestion) != true) {
       val capturedAt = SystemClock.elapsedRealtime()
-      val autoScreenshot = SystemAssistantEntry.autoScreenshot(args)
+      // The side key's own press (FM-2's broker feed) counts when the system names no invocation type.
+      val sideKey = try { org.agentos.agent.home.fusion.core.FusionHost.feed.value.sidekey } catch (_: RuntimeException) { null }
+      val autoScreenshot = SystemAssistantEntry.autoScreenshotFor(args, sideKey?.downAt, System.currentTimeMillis())
+      val latched = foreground
       // Named before the UI can open: a message sent before this invocation's capture reaches the
       // gateway names it too, so the gateway sends it as plain text instead of reading the
       // previous invocation's screenshot.
@@ -136,7 +155,7 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
       IO.execute {
         if (version != generation) return@execute
         try {
-          val result = try { gateway("assistInvocation", begin(capturedAt, autoScreenshot, invocationId)) }
+          val result = try { gateway("assistInvocation", begin(capturedAt, autoScreenshot, invocationId, latched)) }
           catch (rejected: IllegalStateException) {
             // A gateway without the one-shot grant (#57) or invocation IDs answers INVALID_ARGUMENT
             // to the field; the screenshot is still worth delivering, the user can attach it themselves.
@@ -144,7 +163,7 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
             Log.w("TakuSystemAssistant", "Gateway refused the invocation fields; requesting a plain capture")
             SystemInvocation.unsupported(invocationId)
             thumbnailFor = null
-            gateway("assistInvocation", begin(capturedAt, false, null))
+            gateway("assistInvocation", begin(capturedAt, false, null, null))
           }
           if (version == generation) invocationToken = result.getString("token")
         } catch (failure: Exception) { Log.w("TakuSystemAssistant", "Invocation capture authorization unavailable", failure) }
@@ -177,10 +196,42 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
     }
   }
 
-  /** Everything the system was asked for has arrived: open the assistant and hand the capture off. */
+  /**
+   * Everything the system was asked for has arrived: open the assistant and hand the capture off. When Android
+   * delivered no screenshot but the page shows an unprotected window, the gateway first takes its own capture of
+   * Display 0, and the overlay opens only after it (or after [FALLBACK_HOLD_MS], dropping that capture), so the
+   * capture is the user's screen, never the overlay.
+   */
   private fun proceed() {
+    if (fallback == Fallback.Running) return
+    if (fallback == Fallback.None && !uiStarted && InvocationContext.wantsFallback(thumbnailFor != null, foreground,
+        showFlags and SHOW_WITH_SCREENSHOT != 0, screenshotReceived, capture != null, assistReceived, assistBlocked)) {
+      captureDisplay()
+      return
+    }
     startUi()
     deliverCapture()
+  }
+
+  private fun captureDisplay() {
+    fallback = Fallback.Running
+    val version = generation
+    val resume = { outcome: Fallback ->
+      if (version == generation && fallback == Fallback.Running) {
+        fallback = outcome
+        if (shown) proceed()
+      }
+    }
+    // Queued after `begin` on the same thread, so the invocation's token is known by then.
+    IO.execute {
+      try {
+        val token = invocationToken
+        if (version == generation && token != null)
+          gateway("assistInvocation", JSONObject().put("operation", "capture").put("token", token))
+      } catch (failure: Exception) { Log.w("TakuSystemAssistant", "Display capture fallback unavailable: ${failure.message}") }
+      main.post { resume(Fallback.Done) }
+    }
+    main.postDelayed({ resume(Fallback.Abandoned) }, FALLBACK_HOLD_MS)
   }
 
   /**
@@ -190,7 +241,8 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
    */
   private fun startUi() {
     val args = request ?: return
-    if (uiStarted || isSuggestion(args)) return
+    // Never over a fallback capture still being taken: it would show the overlay instead of the user's screen.
+    if (uiStarted || isSuggestion(args) || fallback == Fallback.Running) return
     uiStarted = true
     try { startAssistantActivity(SystemAssistantEntry.launch(ctx, args)) }
     catch (failure: RuntimeException) {
@@ -218,7 +270,7 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
     if (menuVoiceHold || !state.isFocused || request == null) return
     assistReceived = true
     val structure = state.assistStructure
-    structure?.activityComponent?.flattenToShortString()?.let { foreground = it }
+    InvocationContext.real(structure?.activityComponent?.flattenToShortString())?.let { foreground = it }
     if (structure != null) {
       assistBlocked = (0 until structure.windowNodeCount).any { index ->
         structure.getWindowNodeAt(index).rootViewNode.isAssistBlocked
@@ -237,8 +289,15 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
     if (shown && captureReady()) proceed()
   }
 
-  private fun captureReady(): Boolean = showFlags and SHOW_WITH_SCREENSHOT == 0 ||
-    assistBlocked || screenshotReceived && (capture == null || assistReceived || showFlags and SHOW_WITH_ASSIST == 0)
+  private fun captureReady(): Boolean {
+    val delivered = showFlags and SHOW_WITH_SCREENSHOT == 0 ||
+      assistBlocked || screenshotReceived && (capture == null || assistReceived || showFlags and SHOW_WITH_ASSIST == 0)
+    // Without Android's screenshot, a fallback capture needs the page first (it is the only evidence that the window
+    // is not protected): wait for it, within the UI's grace.
+    val awaitingPage = thumbnailFor != null && showFlags and SHOW_WITH_ASSIST != 0 && !assistReceived &&
+      (showFlags and SHOW_WITH_SCREENSHOT == 0 || screenshotReceived && capture == null)
+    return delivered && !awaitingPage
+  }
 
   private fun deliverCapture() {
     val args = request ?: return
@@ -251,6 +310,7 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
     val opened = uiStarted
     val thumbnailId = thumbnailFor
     thumbnailFor = null
+    val skip = InvocationContext.clientSkip(assistBlocked, fallback == Fallback.Abandoned)
     request = null
     shown = false
     handoffInFlight = opened
@@ -264,6 +324,8 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
           .put("manualScreen", args.getBoolean("manualScreen")).put("captureForeground", page)
         else JSONObject().put("operation", "receive").put("token", invocationToken ?: error("CAPTURE_UNAVAILABLE"))
           .put("foreground", page)
+          // A protected window, or a fallback capture the overlay overtook: the gateway keeps no image at all.
+          .apply { if (skip != null) put("skip", skip) }
           // Fusion seam (FM-0): this invocation's target (FusionTarget JSON, ≤ 2048 bytes), when FM-2 provides one.
           .apply { org.agentos.agent.home.fusion.core.FusionSeams.invocationExtra?.invoke()?.let { put("fusion", it) } }
         val extras = Bundle()
@@ -278,8 +340,11 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
           val result = gateway(if (suggestion) "assistCapture" else "assistInvocation", payload, extras)
           // Shown only once the gateway kept it (not a sensitive app, screenshots allowed), so the
           // thumbnail never promises a screenshot the message will not carry.
-          if (!suggestion && image != null && thumbnailId != null && result.optBoolean("available"))
-            thumbnail(image)?.let { SystemInvocation.offer(thumbnailId, it) }
+          if (!suggestion && thumbnailId != null && result.optBoolean("available")) {
+            // Android's screenshot is here; the gateway's own capture comes back as a small preview.
+            val chip = if (image != null) thumbnail(image) else result.optString("thumbnail").takeIf { it.isNotEmpty() }?.let(::decodeThumbnail)
+            chip?.let { SystemInvocation.offer(thumbnailId, it) }
+          }
           if (suggestion) {
             val captureId = result.getString("captureId")
             target = Intent(Intent.ACTION_VIEW,
@@ -326,10 +391,16 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
     null
   }
 
-  private fun begin(capturedAt: Long, autoScreenshot: Boolean, invocationId: String?): JSONObject =
+  private fun decodeThumbnail(base64: String): Bitmap? = try {
+    val bytes = android.util.Base64.decode(base64, android.util.Base64.DEFAULT)
+    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+  } catch (failure: IllegalArgumentException) { null }
+
+  private fun begin(capturedAt: Long, autoScreenshot: Boolean, invocationId: String?, foreground: String?): JSONObject =
     JSONObject().put("operation", "begin").put("capturedAt", capturedAt)
       .apply { if (autoScreenshot) put("autoScreenshot", true) }
       .apply { if (invocationId != null) put("invocationId", invocationId) }
+      .apply { if (foreground != null) put("foreground", foreground) }
 
   private fun gateway(method: String, payload: JSONObject, extras: Bundle? = null): JSONObject {
     val response = ctx.contentResolver.call(Uri.parse("content://org.agentos.assistant.agent-gateway"), method, payload.toString(), extras)
@@ -350,6 +421,7 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
       return
     }
     generation++; shown = false; uiStarted = false; menuVoiceHold = false; request = null; capture = null; screenshotReceived = false; invocationToken = null
+    fallback = Fallback.None
     super.onHide()
   }
   override fun onDestroy() { main.removeCallbacksAndMessages(null); generation++; super.onDestroy() }
@@ -362,6 +434,11 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
     private const val CAPTURE_TIMEOUT_MS = 5_000L
     /** Longest side of the overlay's screenshot chip, in pixels. */
     private const val THUMBNAIL_PX = 256
+    /**
+     * Longest the overlay waits for the gateway's fallback capture of Display 0; past it the capture is dropped
+     * (reported as `unavailable`), since the overlay may already show in it. Within the gateway's 1.5 s window.
+     */
+    private const val FALLBACK_HOLD_MS = 900L
   }
 }
 
