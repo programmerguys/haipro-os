@@ -227,6 +227,8 @@ class FleetRemoteViewsTest {
       val state = byId.getValue("fusion_fleet_row${slot}_state")
       assertEquals("bottom", state.getAttributeNS(ANDROID, "layout_gravity"))
       assertEquals("3dp", state.getAttributeNS(ANDROID, "layout_marginBottom"))
+      // AOSP LinearLayout adds a bottom-gravity child's marginBottom twice when baseline-aligning; opt out.
+      assertEquals("false", byId.getValue("fusion_fleet_row${slot}_count").getAttributeNS(ANDROID, "baselineAligned"))
       // Name and agents share one weighted 0 dp box, so the count group is measured first and never clipped.
       val box = byId.getValue("fusion_fleet_row${slot}_name").parentNode as Element
       assertTrue(box === byId.getValue("fusion_fleet_row${slot}_meta").parentNode)

@@ -141,6 +141,7 @@
               android:id="@+id/fusion_fleet_row0_count"
               android:layout_width="wrap_content"
               android:layout_height="wrap_content"
+              android:baselineAligned="false"
               android:layout_marginStart="10dp"
               android:gravity="center_vertical"
               android:orientation="horizontal">
@@ -242,6 +243,7 @@
               android:id="@+id/fusion_fleet_row1_count"
               android:layout_width="wrap_content"
               android:layout_height="wrap_content"
+              android:baselineAligned="false"
               android:layout_marginStart="10dp"
               android:gravity="center_vertical"
               android:orientation="horizontal">
@@ -343,6 +345,7 @@
               android:id="@+id/fusion_fleet_row2_count"
               android:layout_width="wrap_content"
               android:layout_height="wrap_content"
+              android:baselineAligned="false"
               android:layout_marginStart="10dp"
               android:gravity="center_vertical"
               android:orientation="horizontal">
@@ -444,6 +447,7 @@
               android:id="@+id/fusion_fleet_row3_count"
               android:layout_width="wrap_content"
               android:layout_height="wrap_content"
+              android:baselineAligned="false"
               android:layout_marginStart="10dp"
               android:gravity="center_vertical"
               android:orientation="horizontal">
@@ -545,6 +549,7 @@
               android:id="@+id/fusion_fleet_row4_count"
               android:layout_width="wrap_content"
               android:layout_height="wrap_content"
+              android:baselineAligned="false"
               android:layout_marginStart="10dp"
               android:gravity="center_vertical"
               android:orientation="horizontal">
@@ -646,6 +651,7 @@
               android:id="@+id/fusion_fleet_row5_count"
               android:layout_width="wrap_content"
               android:layout_height="wrap_content"
+              android:baselineAligned="false"
               android:layout_marginStart="10dp"
               android:gravity="center_vertical"
               android:orientation="horizontal">
