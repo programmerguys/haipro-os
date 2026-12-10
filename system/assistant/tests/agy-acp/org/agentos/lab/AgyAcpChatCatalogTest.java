@@ -231,6 +231,22 @@ public final class AgyAcpChatCatalogTest {
                 && content.getJSONObject(1).getString("path").endsWith("1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed"),
                 "a folded steer keeps its own attachments: " + content);
 
+        // A broker restart re-attaching the carrier's turn: the steers folded into it are found by their carrier
+        // (runtime-info.carrierTaskId) so they are kept running and settled with it, never failed or re-run.
+        java.io.File carried = java.nio.file.Files.createTempDirectory("agy-steer-carried").toFile();
+        queued(carried, 400, new JSONObject().put("prompt", "carrier").put("conversationId", thread), true);
+        for (long id : new long[]{403, 401, 402}) {
+            java.io.File dir = queued(carried, id, new JSONObject().put("prompt", "steer " + id).put("conversationId", thread).put("steerOf", "turn-0"), true);
+            TaskBroker.write(new java.io.File(dir, "runtime-info.json"), new JSONObject().put("carrierTaskId", id == 402 ? "399" : "400").toString());
+        }
+        TaskBroker.write(new java.io.File(new java.io.File(carried, "403"), "done"), "completed");
+        check(AgyAcpChat.carrierOf(new java.io.File(carried, "401")).equals("400") && AgyAcpChat.carrierOf(new java.io.File(carried, "400")).isEmpty(),
+                "a folded steer names its carrier; the carrier itself has none");
+        java.util.List<java.io.File> folds = AgyAcpChat.carriedBy(carried, "400");
+        check(folds.size() == 1 && folds.get(0).getName().equals("401"), "only this carrier's unfinished folded steers: " + folds);
+        TaskBroker.write(new java.io.File(new java.io.File(carried, "401"), "runtime-info.json"), new JSONObject().put("carrierTaskId", "../400").toString());
+        check(AgyAcpChat.carrierOf(new java.io.File(carried, "401")).isEmpty(), "a malformed carrier id is ignored");
+
         // turn/yield is refused unless its continuation is queued for exactly that turn.
         check(AgyAcpChat.continuationQueued(tasks, "100", thread, "turn-0"), "a queued continuation of the turn");
         check(!AgyAcpChat.continuationQueued(tasks, "100", thread, "turn-1"), "not for another turn");

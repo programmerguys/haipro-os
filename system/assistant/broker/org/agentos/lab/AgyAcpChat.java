@@ -145,8 +145,39 @@ final class AgyAcpChat {
     /** Turns re-attached at this broker's start, by task id ("" ids are workspace turns, not listed). */
     private static final Map<String, AgyAcpRuntime.Adopted> ADOPTED = new ConcurrentHashMap<>();
 
-    /** True for a task whose turn this broker re-attached: it is still running, never "interrupted". */
-    static boolean adoptedTask(String taskId) { return taskId != null && ADOPTED.containsKey(taskId); }
+    /**
+     * True for a task whose turn this broker re-attached, or a live steer folded into such a turn (its
+     * {@code carrierTaskId}): it is still running, never "interrupted". The adopted carrier settles it.
+     */
+    static boolean adoptedTask(String taskId) {
+        if (taskId == null || !taskId.matches("[0-9]{1,18}")) return false;
+        if (ADOPTED.containsKey(taskId)) return true;
+        String carrier = carrierOf(new File(TaskBroker.TASKS, taskId));
+        return !carrier.isEmpty() && ADOPTED.containsKey(carrier);
+    }
+
+    /** The task whose turn carried the folded live steer in [directory] ({@code runtime-info.carrierTaskId}), or "". */
+    static String carrierOf(File directory) {
+        try {
+            String carrier = new JSONObject(TaskBroker.read(new File(directory, "runtime-info.json"))).optString("carrierTaskId", "");
+            return carrier.matches("[0-9]{1,18}") ? carrier : "";
+        } catch (Exception none) { return ""; }
+    }
+
+    /** The unfinished folded steers [carrier]'s turn carries, oldest first. */
+    static List<File> carriedBy(File tasks, String carrier) {
+        List<File> out = new ArrayList<>();
+        String[] names = tasks.list();
+        if (names == null || carrier == null || carrier.isEmpty()) return out;
+        List<Long> ids = new ArrayList<>();
+        for (String name : names) if (name.matches("[0-9]{1,18}")) ids.add(Long.parseLong(name));
+        java.util.Collections.sort(ids);
+        for (long id : ids) {
+            File dir = new File(tasks, Long.toString(id));
+            if (new File(dir, "ready").exists() && !new File(dir, "done").exists() && carrier.equals(carrierOf(dir))) out.add(dir);
+        }
+        return out;
+    }
 
     /**
      * Broker start, before {@link TaskBroker#recoverInterrupted}: re-attaches the agy child a previous
@@ -609,6 +640,9 @@ final class AgyAcpChat {
         String thread = request.getString("conversationId");
         AgyAcpRuntime.Adopted adopted = ADOPTED.get(request.optString("id"));
         if (adopted != null) { finishAdopted(directory, request, adopted, pumpBroker); return; }
+        // A live steer an earlier turn already carried (folded in) whose end was never saved: never sent again as
+        // a turn of its own, which would apply the message twice. Its carrier's reply is in the conversation.
+        if (!carrierOf(directory).isEmpty()) { end(directory, request, "failed", RESTARTED_TASK); return; }
         if (new File(directory, "cancel").exists()) { end(directory, request, "cancelled", "Cancelled before execution."); return; }
         if (!AgyGemini.installed()) { end(directory, request, "failed", "The Antigravity CLI (agy) is not installed on this phone."); return; }
         if (SessionRemovalRuntime.pending(thread) || !NativeBridge.agySessions.removal(thread).isEmpty()) {
@@ -732,8 +766,17 @@ final class AgyAcpChat {
             try { adopted.outcome.get(100, TimeUnit.MILLISECONDS); } catch (TimeoutException waiting) { }
         }
         AgyAcpRuntime.Outcome outcome = adopted.outcome.get();
-        if ("failed".equals(outcome.status) && "AGY_AGENT_EXITED".equals(outcome.error)) end(directory, request, "failed", RESTARTED_TASK);
+        boolean lost = "failed".equals(outcome.status) && "AGY_AGENT_EXITED".equals(outcome.error);
+        if (lost) end(directory, request, "failed", RESTARTED_TASK);
         else settle(directory, request, adopted.thread, adopted.turnId, outcome);
+        // The live steers folded into the adopted turn end with it, as they would have without the restart.
+        for (File follower : carriedBy(TaskBroker.TASKS, adopted.taskId)) {
+            try {
+                JSONObject followerRequest = new JSONObject(TaskBroker.read(new File(follower, "request.json")));
+                if (lost) end(follower, followerRequest, "failed", RESTARTED_TASK);
+                else settle(follower, followerRequest, adopted.thread, adopted.turnId, outcome);
+            } catch (Exception unsettled) { System.err.println("agy adopted folded steer not settled: " + unsettled.getClass().getSimpleName()); }
+        }
         ADOPTED.remove(adopted.taskId);
         agy.settled(adopted.turnId);
     }
