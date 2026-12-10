@@ -249,3 +249,20 @@ paths = ['''^tests/image\-derived\-snapshot\.test\.py$''']
 regexes = [
     '''^taku\-branding\-v1$''',
 ]
+
+[[rules.allowlists]]
+# Live-policy table digests: SHA-256 of a built-in policy table (Builtins.java and
+# the two shell patches that vendor it). The constant name ends in _DIGEST but the
+# generic detector reads "...KEY..." / "...ACCESS..." in it. Bound by path and by the
+# exact `NAME_DIGEST = "<64 hex>"` match shape, so any other assignment in these files stays detectable.
+description = "Live-policy built-in table SHA-256 digest constants"
+condition = "AND"
+regexTarget = "match"
+paths = [
+    '''^system/live\-kernel/java/com/haipro/live/policy/Builtins\.java$''',
+    '''^image/island/systemui\-probe\.patch$''',
+    '''^image/recents/taku\-recents\.patch$''',
+]
+regexes = [
+    '''^[A-Z][A-Z0-9_]*_DIGEST = "[0-9a-f]{64}"$''',
+]

@@ -48,11 +48,11 @@ class HomeAssistantProvider : ContentProvider() {
       val onUiThread = Looper.myLooper() == Looper.getMainLooper()
       val writesDraft = method == "assistant/draft" || method == "assistant/release"
       // Fusion Mode's Agent parity (FM-0 seam): what Fusion shows and the actions a user could take on it, from the
-      // same data the surfaces draw. Served by the Fusion parts; UNAVAILABLE until one is installed.
+      // same data the surfaces draw. Each part serves its own key: `fusion/state` merges them ({notch: …, wheel: …}),
+      // `fusion/act` goes to the part named by `part`. UNAVAILABLE until one is installed.
       if (method == "fusion/state" || method == "fusion/act") {
-        val port = org.agentos.agent.home.fusion.core.FusionSeams.agent
-          ?: throw AssistantException("UNAVAILABLE", "Fusion Mode is not installed")
-        val result = if (method == "fusion/state") port.state() else port.act(p)
+        val seams = org.agentos.agent.home.fusion.core.FusionSeams
+        val result = if (method == "fusion/state") seams.agentState() else seams.agentAct(p)
         out.putString("result", JSONObject().put("ok", true).put("result", result).toString())
         return out
       }

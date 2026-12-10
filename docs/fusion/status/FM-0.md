@@ -58,10 +58,28 @@ All shared-file edits of the contract's FM-0 list, plus the new files, except it
 | `system/agent-app`: `npm test` | 1325 tests, 0 failed |
 | `system/agent-app`: `npm run typecheck` | pass |
 | `system/agent-app`: `eslint src` | clean (`npm run lint` still reports 10 `no-undef Buffer` errors in `scripts/build-evolve-kit*.cjs`, the same as on `main` @ `4b7dc54f`) |
-| Gradle `:taku-home:testDebugUnitTest` | 405 tests, 0 failed |
+| Gradle `:taku-home:testDebugUnitTest` | 410 tests, 0 failed (after the QA ② fixes) |
 | Gradle `:taku-agent-bridge:testDebugUnitTest` | 376 tests, 0 failed |
 | `npm run check:fusion`, `npm run check:structure` | pass |
 | `python3 -m unittest flavors/haipro/tests/test_fusion_cli.py flavors/haipro/tests/test_fusion_tokens.py flavors/haipro/tests/test_haipro_hot.py` | pass (the probe and audit-sheet tests are skipped on a Python without Pillow) |
+
+## QA ② round 1 fixes
+
+QA ② (head `acdb5d2d`) asked for eight seam / CI changes and two hardening items. All landed in the follow-up
+commit; FM-0 behaviour is still unchanged (every seam is unset by default).
+
+| # | Change |
+| --- | --- |
+| 1 | `.gitleaks.toml`: path-bound allowlist for `NAME_DIGEST = "<64 hex>"` matches in `Builtins.java` and the island / recents patches (also covers #156's `SYSTEMUI_ISLAND_ACCESS_DIGEST`). `tests/secret-scan.test.py` pins that another name, a non-hex value or another path is still flagged. |
+| 2 | `FusionSurfaces.addOverlayView` / `addLineView` / `removeOverlayView` / `startFusionActivity`: the only `addView(` / `startActivity` in the Fusion sources. Parts call these; `redline_scan.ALLOWED` stays empty, and R1 exempts only `fusion/core/FusionSurfaces.kt` by path. |
+| 3 | `FusionSeams.agent` is a map keyed by part (`installAgent`). `fusion/state` answers `{<part>: …}`; `fusion/act` dispatches on `part` (`INVALID_ARGUMENT` without one, `UNAVAILABLE` for a part not installed). |
+| 4 | `FusionSeams.accessory` is a `ComposerAccessory` drawn in `TextComposer`'s parent box, outside the 32 dp clip, with the field's left / top / width / height / alpha; while it is active the screenshot chip is left out. |
+| 5 | `FusionTarget.EXTRA_TARGET` / `EXTRA_CAUSE`, `write` / `read` / `cause`, `fromJson` / `fromText`. `overlayTarget` and `assist` are FM-2's only (KDoc). |
+| 6 | `AssistantSession`: `prepareHold` clears `holdKey`, and so does every publish once the finger is no longer held (release, latch, cancel, Live Talk, revoke). |
+| 7 | `homeIntent` returns a `HomeRequest` (`Consumed`, or `MinusOne(tab, expandStrip)`); `HomeActivity` scrolls its pager to the -1 page and publishes the request on `FusionHost.minusOneArrivals`. |
+| 8 | `apply-flavor.py --check`: the six new `host-specific home path` hits are gone (paths joined from parts). The two left (`liveos-hotpatch/generate.py`, `kit.zip`) are #158's. |
+| + | Snapshot readers (Kotlin and TS) ignore unknown keys at every level; known keys stay strict. New fixture prefix `lenient-*` (schema-invalid, reader-valid). |
+| + | `fusion.notch` cell: optional `firstLit`; `lit` keeps the newest 32. `cells.json` `restoreOrder` back to its one-line form. |
 
 ## Device DoD (Pixel 9)
 

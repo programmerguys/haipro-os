@@ -410,7 +410,12 @@ class AssistantSession private constructor(private val context: Context, private
     }
   }
 
-  private fun publishGesture() = flow.update { it.copy(holdZone = gesture.zone) }
+  /**
+   * Publishes the gesture's zone. Once the finger is no longer held (released, latched, cancelled, handed to Live
+   * Talk, revoked) the Fusion key goes too: a key left over from a cancelled hold must never be read as the next
+   * plain release (FusionSeams.holdZones, FM-6A). Without that seam holdKey is always null and this changes nothing.
+   */
+  private fun publishGesture() = flow.update { it.copy(holdZone = gesture.zone, holdKey = if (gesture.held) it.holdKey else null) }
 
   fun prepareHold(id: String, source: String, startedAt: Long): Boolean {
     if (id == gesture.id) return false
@@ -419,7 +424,8 @@ class AssistantSession private constructor(private val context: Context, private
     val changed = gesture.prepare(id, source, startedAt, android.os.SystemClock.uptimeMillis())
     if (changed) {
       heldMenu = if (source == "system") MenuCapture.currentReview() else null
-      flow.update { it.copy(holdZone = gesture.zone, voiceEntrySubmitted = false) }
+      // A new hold starts with no Fusion key, whatever an earlier one left.
+      flow.update { it.copy(holdZone = gesture.zone, holdKey = null, voiceEntrySubmitted = false) }
     }
     return changed
   }

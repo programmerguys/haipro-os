@@ -57,21 +57,16 @@ const need = (condition: boolean): void => { if (!condition) throw new Invalid()
 const whole = (v: unknown): number => { need(typeof v === 'number' && Number.isInteger(v) && v >= 0); return v as number; };
 const text = (v: unknown, max: number): string => { need(typeof v === 'string' && v.length <= max); return v as string; };
 const bool = (v: unknown): boolean => { need(typeof v === 'boolean'); return v as boolean; };
+// Reader leniency (same as Home's FusionSnapshot): every key a reader uses is checked, keys it does not know are
+// ignored at every level. Broker, APK and this JS overlay are hot-pushed separately; a newer writer's extra field
+// must not blank the -1 page. The schema's `additionalProperties: false` binds the writer and its fixtures.
 const exact = (o: unknown, keys: string[]): Json => {
   need(isRecord(o));
   const record = o as Json;
-  need(Object.keys(record).length === keys.length && keys.every(k => k in record));
+  need(keys.every(k => k in record));
   return record;
 };
-const record = (o: unknown, required: string[], optional: string[] = []): Json => {
-  need(isRecord(o));
-  const r = o as Json;
-  for (const key of Object.keys(r)) need(required.includes(key) || optional.includes(key));
-  for (const key of required) need(key in r);
-  return r;
-};
-
-const TOP = ['schema', 'seq', 'at', 'boot', 'tasks', 'counts', 'budget', 'field', 'fleet', 'saved', 'sidekey'];
+const record = (o: unknown, required: string[]): Json => exact(o, required);
 const SOURCES = new Set(['task', 'delegate', 'event', 'workspace', 'probe']);
 const STATES = new Set(['running', 'needs', 'done', 'failed', 'stopped']);
 const TASK_KEYS = ['id', 'source', 'state', 'title', 'origin', 'threadId', 'startedAt', 'updatedAt', 'progress', 'needs', 'result', 'ack', 'tracked', 'hidden'];
@@ -95,7 +90,7 @@ function task(value: unknown): FusionTask {
     const askId = text(n.askId, 128);
     need(askId.length > 0);
     needs = {askId, text: text(n.text, 600), answerable: bool(n.answerable), options: (n.options as unknown[]).map(item => {
-      const o = record(item, ['id', 'label'], ['primary']);
+      const o = record(item, ['id', 'label']);
       const optionId = text(o.id, 64);
       need(optionId.length > 0);
       return {id: optionId, label: text(o.label, 80), ...('primary' in o ? {primary: bool(o.primary)} : {})};
@@ -113,7 +108,7 @@ function task(value: unknown): FusionTask {
 }
 
 function strict(value: unknown): FusionSnapshot {
-  const o = record(value, ['schema', 'seq', 'at', 'boot'], TOP);
+  const o = record(value, ['schema', 'seq', 'at', 'boot']);
   need(o.schema === FUSION_FEED_SCHEMA);
   const boot = text(o.boot, 64);
   need(boot.length > 0);
@@ -134,7 +129,7 @@ function strict(value: unknown): FusionSnapshot {
   if ('fleet' in o) {
     if (o.fleet === null) out.fleet = null;
     else {
-      const f = record(o.fleet, ['ready', 'nodes'], ['latest']);
+      const f = record(o.fleet, ['ready', 'nodes']);
       need(Array.isArray(f.nodes) && (f.nodes as unknown[]).length <= 32);
       const nodes = (f.nodes as unknown[]).map(item => {
         const n = exact(item, ['id', 'label', 'online', 'agents', 'running', 'needs']);
@@ -161,7 +156,7 @@ function strict(value: unknown): FusionSnapshot {
   return out;
 }
 
-/** The snapshot in [value] (an object or its JSON text), or null when it does not fit the schema. Never throws. */
+/** The snapshot in [value] (an object or its JSON text), or null when a field it reads does not fit. Never throws. */
 export function parseSnapshot(value: unknown): FusionSnapshot | null {
   try {
     const parsed = typeof value === 'string' ? JSON.parse(value) as unknown : value;

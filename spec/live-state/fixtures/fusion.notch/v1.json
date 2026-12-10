@@ -22,6 +22,112 @@
       }
     },
     {
+      "name": "lit keeps when it first lit",
+      "payload": {
+        "presentation": "lit",
+        "taskId": "task-102",
+        "until": 1765339450000,
+        "firstLit": 1765339440000,
+        "lit": [
+          "task-102"
+        ]
+      },
+      "latest": {
+        "presentation": "lit",
+        "taskId": "task-102",
+        "until": 1765339450000,
+        "firstLit": 1765339440000,
+        "lit": [
+          "task-102"
+        ]
+      }
+    },
+    {
+      "name": "lit list keeps the newest 32",
+      "payload": {
+        "presentation": "idle",
+        "lit": [
+          "t-00",
+          "t-01",
+          "t-02",
+          "t-03",
+          "t-04",
+          "t-05",
+          "t-06",
+          "t-07",
+          "t-08",
+          "t-09",
+          "t-10",
+          "t-11",
+          "t-12",
+          "t-13",
+          "t-14",
+          "t-15",
+          "t-16",
+          "t-17",
+          "t-18",
+          "t-19",
+          "t-20",
+          "t-21",
+          "t-22",
+          "t-23",
+          "t-24",
+          "t-25",
+          "t-26",
+          "t-27",
+          "t-28",
+          "t-29",
+          "t-30",
+          "t-31",
+          "t-32",
+          "t-33",
+          "t-34",
+          "t-35",
+          "t-36",
+          "t-37",
+          "t-38",
+          "t-39"
+        ]
+      },
+      "latest": {
+        "presentation": "idle",
+        "lit": [
+          "t-08",
+          "t-09",
+          "t-10",
+          "t-11",
+          "t-12",
+          "t-13",
+          "t-14",
+          "t-15",
+          "t-16",
+          "t-17",
+          "t-18",
+          "t-19",
+          "t-20",
+          "t-21",
+          "t-22",
+          "t-23",
+          "t-24",
+          "t-25",
+          "t-26",
+          "t-27",
+          "t-28",
+          "t-29",
+          "t-30",
+          "t-31",
+          "t-32",
+          "t-33",
+          "t-34",
+          "t-35",
+          "t-36",
+          "t-37",
+          "t-38",
+          "t-39"
+        ]
+      }
+    },
+    {
       "name": "idle",
       "payload": {
         "presentation": "idle",
@@ -54,6 +160,14 @@
       "payload": {
         "presentation": "lit",
         "until": -1
+      },
+      "latest": null
+    },
+    {
+      "name": "negative firstLit",
+      "payload": {
+        "presentation": "lit",
+        "firstLit": -5
       },
       "latest": null
     }

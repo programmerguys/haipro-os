@@ -122,7 +122,12 @@ public final class AgentCells {
             return value;
         }, value -> StateJson.write(value).getBytes(StandardCharsets.UTF_8)).build());
 
-    /** {@code fusion/notch}: the notch's presentation now (FM-1). The deadline survives a Home restart. */
+    /**
+     * {@code fusion/notch}: the notch's presentation now (FM-1). The deadline survives a Home restart, and so does
+     * {@code firstLit} (when the current task first lit), so "lit for at most litMaxMs from first light" (contract
+     * §2.7.2) still holds after one. {@code lit} keeps the newest {@link #NOTCH_LIT_MAX} ids, newest last.
+     */
+    static final int NOTCH_LIT_MAX = 32;
     static final java.util.Set<String> NOTCH_PRESENTATIONS = new java.util.HashSet<>(Arrays.asList("idle", "line", "lit", "hint", "needs", "card"));
     public static final CellSpec<Map<String, Object>> FUSION_NOTCH = new CellSpec<>("fusion.notch", 1, 1, 1024, HOUR,
         Codec.<Map<String, Object>>builder(payload -> fusionNotch(StateJson.object(utf8(payload))),
@@ -138,10 +143,11 @@ public final class AgentCells {
             if (!(task instanceof String) || ((String) task).isEmpty() || ((String) task).length() > 128) throw new IllegalArgumentException("taskId");
             out.put("taskId", task);
         }
-        Object until = value.get("until");
-        if (until != null) {
-            if (!(until instanceof Long) || (Long) until < 0) throw new IllegalArgumentException("until");
-            out.put("until", until);
+        for (String key : new String[] {"until", "firstLit"}) {
+            Object at = value.get(key);
+            if (at == null) continue;
+            if (!(at instanceof Long) || (Long) at < 0) throw new IllegalArgumentException(key);
+            out.put(key, at);
         }
         List<Object> lit = new ArrayList<>();
         Object listed = value.get("lit");
@@ -149,10 +155,11 @@ public final class AgentCells {
             if (!(listed instanceof List)) throw new IllegalArgumentException("lit");
             for (Object id : (List<?>) listed) {
                 if (!(id instanceof String) || ((String) id).isEmpty() || ((String) id).length() > 128) throw new IllegalArgumentException("lit");
-                if (lit.size() < 32) lit.add(id);
+                lit.add(id);
             }
         }
-        out.put("lit", lit);
+        // Newest last: past the cap the oldest go, so a task that just lit is never forgotten (and never relit).
+        out.put("lit", lit.size() > NOTCH_LIT_MAX ? new ArrayList<>(lit.subList(lit.size() - NOTCH_LIT_MAX, lit.size())) : lit);
         return out;
     }
 

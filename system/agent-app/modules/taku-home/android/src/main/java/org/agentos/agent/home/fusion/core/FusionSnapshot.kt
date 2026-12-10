@@ -5,9 +5,12 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * `haipro.fusion-feed/1` as Home reads it (spec/fusion/feed.schema.json, contract §1.3). [parse] is strict in the
- * same way as the schema and as `src/fusion/feed.ts` `parseSnapshot`: anything that does not fit is null, never a
- * half-read snapshot and never an exception. Sections Home does not draw yet are kept as raw JSON.
+ * `haipro.fusion-feed/1` as Home reads it (spec/fusion/feed.schema.json, contract §1.3). [parse] checks every
+ * field it reads the same way as the schema and as `src/fusion/feed.ts` `parseSnapshot`: a known field that does not
+ * fit makes the whole snapshot null, never a half-read snapshot and never an exception. Keys it does not know are
+ * ignored, at every level: the broker, this APK and the JS overlay are hot-pushed separately, and a newer writer's
+ * extra field must not blank the notch line on an older reader. The schema's `additionalProperties: false` binds
+ * the writer (its fixtures), not this reader. Sections Home does not draw yet are kept as raw JSON.
  */
 data class FusionSnapshot(
   val seq: Long,
@@ -57,7 +60,6 @@ data class FusionSnapshot(
     private val SOURCES = setOf("task", "delegate", "event", "workspace", "probe")
     private val STATES = mapOf("running" to State.Running, "needs" to State.Needs, "done" to State.Done,
       "failed" to State.Failed, "stopped" to State.Stopped)
-    private val TOP = setOf("schema", "seq", "at", "boot", "tasks", "counts", "budget", "field", "fleet", "saved", "sidekey")
     private val TASK_KEYS = setOf("id", "source", "state", "title", "origin", "threadId", "startedAt", "updatedAt", "progress",
       "needs", "result", "ack", "tracked", "hidden")
 
@@ -76,7 +78,6 @@ data class FusionSnapshot(
     private class Invalid : Exception()
 
     private fun strict(o: JSONObject): FusionSnapshot {
-      for (key in o.keys()) need(key in TOP)
       need(o.opt("schema") == SCHEMA)
       val seq = whole(o.opt("seq"))
       val at = whole(o.opt("at"))
@@ -113,7 +114,7 @@ data class FusionSnapshot(
     }
 
     private fun task(t: JSONObject): Task {
-      need(t.length() == TASK_KEYS.size && TASK_KEYS.all { t.has(it) })
+      need(TASK_KEYS.all { t.has(it) })
       val source = text(t.opt("source"), 16)
       need(source in SOURCES)
       val state = STATES[t.opt("state")] ?: throw Invalid()
@@ -133,7 +134,6 @@ data class FusionSnapshot(
           Needs(text(n.opt("askId"), 128).also { need(it.isNotEmpty()) }, text(n.opt("text"), 600),
             (0 until options.length()).map { i ->
               val option = options.opt(i) as? JSONObject ?: throw Invalid()
-              for (key in option.keys()) need(key == "id" || key == "label" || key == "primary")
               val primary = if (option.has("primary")) option.opt("primary") as? Boolean ?: throw Invalid() else false
               Option(text(option.opt("id"), 64).also { need(it.isNotEmpty()) }, text(option.opt("label"), 80), primary)
             }, n.opt("answerable") as? Boolean ?: throw Invalid())
@@ -153,7 +153,8 @@ data class FusionSnapshot(
     }
 
     private fun need(condition: Boolean) { if (!condition) throw Invalid() }
-    private fun exact(o: JSONObject, vararg keys: String) { need(o.length() == keys.size && keys.all { o.has(it) }) }
+    /** Every one of [keys] is present; other keys are a newer writer's and are ignored. */
+    private fun exact(o: JSONObject, vararg keys: String) { need(keys.all { o.has(it) }) }
     private fun whole(v: Any?): Long = when (v) {
       is Int -> v.toLong().also { need(it >= 0) }
       is Long -> v.also { need(it >= 0) }

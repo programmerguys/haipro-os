@@ -14,7 +14,9 @@
 * ``inject`` calls ``fusion/task/inject`` (FM-1). Until that group is in the broker jar the answer is
   ``FUSION_GROUP_UNAVAILABLE``, printed as a clean refusal.
 * ``check-fixtures`` is offline: every ``spec/fusion/fixtures/feed/valid-*.json`` must satisfy
-  ``spec/fusion/feed.schema.json`` and every ``invalid-*.json`` must not (``npm run check:fusion``).
+  ``spec/fusion/feed.schema.json`` and every ``invalid-*.json`` must not (``npm run check:fusion``). A
+  ``lenient-*.json`` must not either: it is what a newer writer may send (extra keys), which no writer here may
+  produce but every reader (Home's FusionSnapshot, ``src/fusion/feed.ts``) must still accept.
 
 Broker calls use the same transport as ``haipro live policybus``: a root shell runs
 ``app_process … org.agentos.lab.LivePolicyActions$Client <base64 request>`` with the running broker's own jar,
@@ -141,7 +143,7 @@ def snapshot_problems(text: str, schema: Optional[Dict[str, Any]] = None) -> Lis
 
 
 def check_fixtures(schema_path: pathlib.Path = SCHEMA_FILE, fixtures: pathlib.Path = FIXTURES_DIR) -> List[str]:
-    """Failures of the fixture set: a valid-* file with problems, an invalid-* file without, an unprefixed file."""
+    """Failures of the fixture set: a valid-* file with problems, an invalid-*/lenient-* file without, an unprefixed file."""
     schema = load_schema(schema_path)
     failures: List[str] = []
     files = sorted(fixtures.glob("*.json"))
@@ -152,11 +154,11 @@ def check_fixtures(schema_path: pathlib.Path = SCHEMA_FILE, fixtures: pathlib.Pa
         if f.name.startswith("valid-"):
             if problems:
                 failures.append(f"{f.name}: expected valid: {problems[0]}")
-        elif f.name.startswith("invalid-"):
+        elif f.name.startswith(("invalid-", "lenient-")):
             if not problems:
-                failures.append(f"{f.name}: expected invalid but it passes")
+                failures.append(f"{f.name}: expected schema-invalid but it passes")
         else:
-            failures.append(f"{f.name}: name must start with valid- or invalid-")
+            failures.append(f"{f.name}: name must start with valid-, invalid- or lenient-")
     return failures
 
 

@@ -34,8 +34,8 @@ they own.
 | Assistant APK | `TaskNotificationReceiver` asks `FusionTaskNotices.handle` first (stub: false) | FM-1 |
 | Assistant APK / broker / JS | quote kind `selection` (text selected in another app) | FM-4 |
 | TakuAgent | `LiveOsHost` installer `FusionInstaller`: `fusion.feed.read`, `fusion.feed.wait`, `fusion.appearance`; it creates `files/fusion/` and starts Home's `FusionHost` | — |
-| Home | `FusionHost` (parts loaded by name: `notch.NotchPart`, `ask.AskPart`, `field.FieldPart`, `entry.EntryPart`, `wheel.WheelPart`, `fleet.FleetPart`), `FusionSeams` (nine nullable seams, table in its KDoc), `FusionSurfaces` (red line R1 matrix), `FusionPolicy`, `FusionAppearance`, `FusionMotion`, `FusionNotch`, `FusionTarget`, `FusionInvocation`, `FusionSnapshot`, `FusionFeedReader`, `FusionTokens` (generated) | FM-1 … FM-6 |
-| Home | provider methods `fusion/state`, `fusion/act` on `content://org.agentos.agent.home-assistant` (Agent parity; `UNAVAILABLE` until a part sets `FusionSeams.agent`) | FM-1 … FM-6 |
+| Home | `FusionHost` (parts loaded by name: `notch.NotchPart`, `ask.AskPart`, `field.FieldPart`, `entry.EntryPart`, `wheel.WheelPart`, `fleet.FleetPart`), `FusionSeams` (nine seams, unset by default, table in its KDoc; `agent` is keyed by part), `FusionSurfaces` (red line R1 matrix and the only window / Activity entry points: `addOverlayView`, `addLineView`, `removeOverlayView`, `startFusionActivity`), `FusionPolicy`, `FusionAppearance`, `FusionMotion`, `FusionNotch`, `FusionTarget`, `FusionInvocation`, `FusionSnapshot`, `FusionFeedReader`, `FusionTokens` (generated) | FM-1 … FM-6 |
+| Home | provider methods `fusion/state`, `fusion/act` on `content://org.agentos.agent.home-assistant` (Agent parity; each part calls `FusionSeams.installAgent(<part>, port)`: `fusion/state` answers `{<part>: …}`, `fusion/act` goes to the port its `part` names; `UNAVAILABLE` until one is installed) | FM-1 … FM-6 |
 | Home manifest | `FusionProcessTextActivity`, `FusionShareActivity`, `FleetWidgetProvider` (all disabled), `FusionActionReceiver` | FM-4, FM-6B, FM-1 |
 | JS | `AgentAction` `fusion`; `ChatHost.chrome` (`full` / `bare`) and `topInset`; `src/fusion/{feed,actions,fusionPage,tokens}.ts`; the -1 page renders a registered Fusion page around the chat (none in FM-0) | FM-5 |
 | Policy | ten ports in `spec/live-policy/builtins.json`: `fusion.notch.admission`, `fusion.notch.params`, `fusion.field.eligibility`, `fusion.field.params`, `fusion.entry.params`, `fusion.wheel.layout`, `fusion.wheel.params`, `fusion.sidekey.params`, `fusion.appearance.params`, `systemui.island.fusion.params` | each PR |
@@ -54,11 +54,13 @@ tokens. The reference frames QA ② compares against are in [`board/frames/`](bo
 
 - `npm run check:fusion` (part of `npm run verify`): token drift, the snapshot fixtures against the schema, the
   red-line source scan (R1 single window entry, R5 no sound or vibration, R6 no promotion while running, R7
-  write-back never submits).
+  write-back never submits). Fixtures: `valid-*` pass the schema, `invalid-*` and `lenient-*` do not; readers
+  (Home's `FusionSnapshot`, `src/fusion/feed.ts`) accept `valid-*` and `lenient-*` (unknown keys are ignored, so a
+  broker / APK / JS overlay version skew never blanks a surface) and refuse `invalid-*`.
 - `bash system/assistant/test-fusion-core-host.sh`: the family, groups, feed and delivery on the JVM.
 - `python3 -m unittest flavors/haipro/tests/test_fusion_cli.py flavors/haipro/tests/test_fusion_tokens.py`.
-- Gradle: `FusionHostTest`, `FusionSurfacesTest`, `FusionFeedReaderTest`, `FusionSeamsDefaultTest`
-  (`:taku-home`), `FusionInstallerTest` (`:taku-agent-bridge`); `npm test` in `system/agent-app` runs
+- Gradle: `FusionHostTest`, `FusionSurfacesTest`, `FusionFeedReaderTest`, `FusionSeamsDefaultTest`,
+  `FusionSeamsAgentTest` (`:taku-home`), `FusionInstallerTest` (`:taku-agent-bridge`); `npm test` in `system/agent-app` runs
   `src/fusion/*.test.mjs`.
 
 ## Rules for the PRs after FM-0

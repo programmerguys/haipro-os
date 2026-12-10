@@ -56,6 +56,22 @@ object FusionHost {
     if (loadedParts.isNotEmpty()) startFeed(File(application.filesDir, FusionFeedReader.DIRECTORY))
   }
 
+  /** A [FusionSeams.HomeRequest.MinusOne] once Home's pager is on the -1 page; [sequence] grows by one each time. */
+  data class MinusOneArrival(val request: FusionSeams.HomeRequest.MinusOne, val sequence: Long)
+
+  private val minusOne = MutableStateFlow<MinusOneArrival?>(null)
+
+  /**
+   * The -1 page's side of [FusionSeams.homeIntent]: HomeActivity drives its pager to the -1 page, then publishes the
+   * request here, so the page (FM-5 / FM-6B) opens the asked tab and strip without touching HomeActivity.
+   */
+  val minusOneArrivals: StateFlow<MinusOneArrival?> get() = minusOne
+
+  /** HomeActivity only, on the main thread, after the pager reached the -1 page. */
+  fun arrivedMinusOne(request: FusionSeams.HomeRequest.MinusOne) {
+    minusOne.value = MinusOneArrival(request, (minusOne.value?.sequence ?: 0L) + 1)
+  }
+
   /** Parts that installed (diagnostics: `fusion/state`, tests). */
   fun parts(): List<String> = loadedParts
 
@@ -114,6 +130,7 @@ object FusionHost {
     installed = false
     loadedParts = emptyList()
     context = null
+    minusOne.value = null
     log = { message, error -> Log.w(TAG, message, error) }
     resolve = { name -> try { Class.forName(name, true, FusionHost::class.java.classLoader) } catch (_: ClassNotFoundException) { null } }
   }

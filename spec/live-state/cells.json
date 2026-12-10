@@ -6,14 +6,7 @@
     "live_state/agent.kv": "StateCells, enveloped values (0xC1 · u16 version · u32 epoch · u48 written-at ms · payload)",
     "hot_cut/state.kv": "HotCutStateSnapshot, bare values (read as version 0); drafts and scroll anchors stay here"
   },
-  "restoreOrder": [
-    "session",
-    "route",
-    "panel",
-    "composer",
-    "focus",
-    "stream"
-  ],
+  "restoreOrder": ["session", "route", "panel", "composer", "focus", "stream"],
   "cells": [
     {
       "type": "session.current",
@@ -203,7 +196,7 @@
       "ttlMs": 3600000,
       "stage": "native",
       "compare": true,
-      "content": "{presentation, taskId?, until?, lit:[taskId]}: what the notch shows now (idle line lit hint needs card), the task it is about, when a lit line or hint expires (wall ms), and the tasks already lit once (each lights at most once; Fusion contract §1.4, §2.7.2)",
+      "content": "{presentation, taskId?, until?, firstLit?, lit:[taskId]}: what the notch shows now (idle line lit hint needs card), the task it is about, when a lit line or hint expires (wall ms), when that task first lit (wall ms, so the 30 s cap from first light survives a Home restart), and the tasks already lit once, newest last, at most 32 (each lights at most once; Fusion contract §1.4, §2.7.2)",
       "write": "FM-1's NotchPart, when the presentation or its deadline changes",
       "restore": "Home's process restart: a lit line keeps its deadline instead of lighting for another 10 s"
     },

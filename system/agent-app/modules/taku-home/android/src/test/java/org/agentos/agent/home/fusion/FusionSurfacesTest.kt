@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.agentos.agent.home.fusion
 
+import android.content.ContextWrapper
+import android.content.Intent
+import android.os.Bundle
+import android.view.View
+import android.view.WindowManager
+import java.lang.reflect.Proxy
 import org.agentos.agent.home.fusion.core.FusionSurfaces
 import org.agentos.agent.home.fusion.core.FusionSurfaces.Cause
 import org.agentos.agent.home.fusion.core.FusionSurfaces.Surface
@@ -50,6 +56,59 @@ class FusionSurfacesTest {
         assertEquals("$surface × $cause ran its block", false, ran)
       }
     }
+  }
+
+  /** An instance without running its constructor (android.jar's constructors are stubs in JVM tests). */
+  private fun <T> blank(type: Class<T>): T {
+    val field = Class.forName("sun.misc.Unsafe").getDeclaredField("theUnsafe").apply { isAccessible = true }
+    val unsafe = field.get(null)
+    return type.cast(unsafe.javaClass.getMethod("allocateInstance", Class::class.java).invoke(unsafe, type))
+  }
+
+  private class RecordingContext : ContextWrapper(null) {
+    val started = mutableListOf<Intent>()
+    override fun startActivity(intent: Intent, options: Bundle?) { started += intent }
+  }
+
+  private fun recordingWindowManager(added: MutableList<View>): WindowManager =
+    Proxy.newProxyInstance(WindowManager::class.java.classLoader, arrayOf(WindowManager::class.java)) { _, method, args ->
+      if (method.name == "addView") added += args[0] as View
+      null
+    } as WindowManager
+
+  @Test fun theEntryPointsAddAWindowOrStartAnActivityOnlyForALegalPair() {
+    val added = mutableListOf<View>()
+    val wm = recordingWindowManager(added)
+    val view = blank(View::class.java)
+    val params = blank(WindowManager.LayoutParams::class.java)
+    val context = blank(RecordingContext::class.java).also { it.javaClass.getDeclaredField("started").apply { isAccessible = true }.set(it, mutableListOf<Intent>()) }
+    val intent = blank(Intent::class.java)
+
+    FusionSurfaces.addOverlayView(wm, view, params, Surface.ReplyCard, Cause.UserKey)
+    assertEquals(listOf(view), added)
+    FusionSurfaces.startFusionActivity(context, intent, Surface.AskBar, Cause.UserSelectionMenu)
+    assertEquals(listOf(intent), context.started)
+
+    for ((surface, cause) in listOf(Surface.NeedsCard to Cause.UserKey, Surface.Wheel to Cause.TaskNeeds)) {
+      try {
+        FusionSurfaces.addOverlayView(wm, view, params, surface, cause)
+        fail("$surface × $cause must throw")
+      } catch (expected: IllegalStateException) {
+        assertTrue(expected.message!!.startsWith("FUSION_SURFACE_CAUSE"))
+      }
+      try {
+        FusionSurfaces.startFusionActivity(context, intent, surface, cause)
+        fail("$surface × $cause must throw")
+      } catch (expected: IllegalStateException) {
+        assertTrue(expected.message!!.startsWith("FUSION_SURFACE_CAUSE"))
+      }
+    }
+    assertEquals("nothing added for an illegal pair", 1, added.size)
+    assertEquals("nothing started for an illegal pair", 1, context.started.size)
+
+    // The notch line is not a surface: the admission table decides it, so it takes no cause.
+    FusionSurfaces.addLineView(wm, view, params)
+    assertEquals(2, added.size)
   }
 
   @Test fun nothingAppearsOnItsOwnForADoneTask() {

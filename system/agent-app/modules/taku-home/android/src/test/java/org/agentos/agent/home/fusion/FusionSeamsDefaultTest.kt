@@ -8,6 +8,7 @@ import org.agentos.agent.home.fusion.core.FusionSurfaces
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -15,7 +16,7 @@ import org.junit.Test
  * did before), and the facade is inert until FM-1 installs the notch.
  */
 class FusionSeamsDefaultTest {
-  @Test fun allNineSeamsAreNullByDefault() {
+  @Test fun allNineSeamsAreUnsetByDefault() {
     assertNull(FusionSeams.reveal)
     assertNull(FusionSeams.assist)
     assertNull(FusionSeams.invocationExtra)
@@ -24,7 +25,7 @@ class FusionSeamsDefaultTest {
     assertNull(FusionSeams.holdZones)
     assertNull(FusionSeams.holdOverlay)
     assertNull(FusionSeams.homeIntent)
-    assertNull(FusionSeams.agent)
+    assertTrue(FusionSeams.agent.isEmpty())
   }
 
   @Test fun theSeamObjectHasExactlyTheNineContractSeams() {

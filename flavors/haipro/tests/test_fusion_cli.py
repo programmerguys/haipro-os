@@ -233,7 +233,7 @@ class RedlineScanTest(unittest.TestCase):
             self.assertEqual(redline_scan.main([]), 0)
 
     def test_each_forbidden_token_is_flagged(self):
-        home = "system/agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/fusion"
+        home = redline_scan.HOME_FUSION
         cases = {
             f"{home}/notch/NotchWindow.kt": ("windowManager.addView(view, params)", "R1"),
             f"{home}/entry/Open.kt": ("context.startActivity(intent)", "R1"),
@@ -265,9 +265,25 @@ class RedlineScanTest(unittest.TestCase):
                 "node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {\n"
                 "  putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, t) })\n"
                 "node.performAction(AccessibilityNodeInfo.ACTION_PASTE)\n")
-        self.assertEqual(redline_scan.scan_text("x/home/fusion/field/FusionFieldHelper.kt", text), [])
+        home = redline_scan.HOME_FUSION
+        self.assertEqual(redline_scan.scan_text(f"{home}/field/FusionFieldHelper.kt", text), [])
         surfaces = "fun show() { windowManager.addView(v, p); context.startActivity(i) }"
-        self.assertEqual(redline_scan.scan_text("x/home/fusion/core/FusionSurfaces.kt", surfaces), [])
+        self.assertEqual(redline_scan.scan_text(f"{home}/core/FusionSurfaces.kt", surfaces), [])
+        # Only core/FusionSurfaces.kt: a file of the same name in a part is scanned like any other.
+        self.assertEqual({v["token"] for v in redline_scan.scan_text(f"{home}/notch/FusionSurfaces.kt", surfaces)},
+                         {"addView", "startActivity"})
+
+    def test_parts_calling_the_surfaces_entry_points_pass(self):
+        # FM-1 … FM-4 show windows and Activities through FusionSurfaces, never touching ALLOWED.
+        home = redline_scan.HOME_FUSION
+        part = ("FusionSurfaces.addOverlayView(windowManager, view, params, Surface.ReplyCard, Cause.UserKey)\n"
+                "FusionSurfaces.addLineView(windowManager, line, params)\n"
+                "FusionSurfaces.removeOverlayView(windowManager, view)\n"
+                "FusionSurfaces.startFusionActivity(context, intent, Surface.AskBar, Cause.UserSelectionMenu)\n")
+        self.assertEqual(redline_scan.ALLOWED, {})
+        for rel in (f"{home}/notch/NotchPart.kt", f"{home}/ask/AskPart.kt", f"{home}/draft/DraftPart.kt",
+                    f"{home}/entry/SelectionPart.kt"):
+            self.assertEqual(redline_scan.scan_text(rel, part), [], rel)
         self.assertEqual([v["token"] for v in redline_scan.scan_text("x/FusionFieldHelper.kt", "ACTION_SCROLL_FORWARD")],
                          ["ACTION_SCROLL_FORWARD"])
 

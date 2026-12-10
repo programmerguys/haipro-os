@@ -16,7 +16,8 @@ test('every shared fixture parses as its name says, and parsing never throws', (
   for (const name of files) {
     const text = fs.readFileSync(path.join(FIXTURES, name), 'utf8');
     const parsed = parseSnapshot(text);
-    if (name.startsWith('valid-')) assert.ok(parsed, name);
+    // lenient-*: schema-invalid only by keys a newer writer added; readers ignore them.
+    if (name.startsWith('valid-') || name.startsWith('lenient-')) assert.ok(parsed, name);
     else assert.equal(parsed, null, name);
   }
   for (const junk of [undefined, null, 0, '', '{', [], 'null', {seq: 1}]) assert.equal(parseSnapshot(junk), null);
@@ -30,6 +31,15 @@ test('the full fixture keeps every field it carries', () => {
   assert.deepEqual(full.sidekey, {down: false, downAt: 0, upAt: 0, edge: 311});
   // An empty broker (FM-0: no group) answers only the header.
   assert.deepEqual(parseSnapshot(snap(1)), {seq: 1, at: 1, boot: 'b1'});
+});
+
+test('unknown keys from a newer writer are ignored, known ones still checked', () => {
+  const lenient = parseSnapshot(fs.readFileSync(path.join(FIXTURES, 'lenient-unknown-nested-fields.json'), 'utf8'));
+  const full = parseSnapshot(fs.readFileSync(path.join(FIXTURES, 'valid-full.json'), 'utf8'));
+  assert.deepEqual(lenient, full);
+  assert.equal(parseSnapshot(snap(1, 'b1', {counts: {running: 1, needs: 0, done: 0, later: 'x'}})).counts.running, 1);
+  assert.equal(parseSnapshot(snap(1, 'b1', {counts: {running: 1, needs: 0}})), null, 'a missing known key still fails');
+  assert.equal(parseSnapshot(snap(1, 'b1', {counts: {running: -1, needs: 0, done: 0}})), null);
 });
 
 test('the reader rule: a larger seq, or another boot', () => {

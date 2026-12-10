@@ -23,7 +23,8 @@ class FusionFeedReaderTest {
     assertTrue("at least 12 fixtures", files.size >= 12)
     for (file in files) {
       val parsed = FusionSnapshot.parse(file.readText())
-      if (file.name.startsWith("valid-")) assertNotNull(file.name, parsed)
+      // lenient-*: schema-invalid only by keys a newer writer added; readers ignore them.
+      if (file.name.startsWith("valid-") || file.name.startsWith("lenient-")) assertNotNull(file.name, parsed)
       else assertNull(file.name, parsed)
     }
   }
@@ -38,6 +39,17 @@ class FusionFeedReaderTest {
     assertEquals(FusionSnapshot.Counts(3, 1, 1), full.counts)
     assertEquals(311L, full.sidekey!!.edge)
     assertTrue(full.raw.containsKey("fleet"))
+  }
+
+  @Test fun unknownKeysFromANewerWriterAreIgnored() {
+    val lenient = FusionSnapshot.parse(File(fixtures, "lenient-unknown-nested-fields.json").readText())!!
+    val full = FusionSnapshot.parse(File(fixtures, "valid-full.json").readText())!!
+    assertEquals(full.copy(raw = emptyMap()), lenient.copy(raw = emptyMap()))
+    assertEquals(full.raw.keys, lenient.raw.keys)
+    val head = snap(1).dropLast(1)
+    assertEquals(1, FusionSnapshot.parse("$head,\"counts\":{\"running\":1,\"needs\":0,\"done\":0,\"later\":\"x\"}}")!!.counts!!.running)
+    assertNull("a missing known key still fails", FusionSnapshot.parse("$head,\"counts\":{\"running\":1,\"needs\":0}}"))
+    assertNull("a known key of the wrong type still fails", FusionSnapshot.parse("$head,\"counts\":{\"running\":-1,\"needs\":0,\"done\":0}}"))
   }
 
   @Test fun anEmptyBrokerSnapshotHasNoSections() {
