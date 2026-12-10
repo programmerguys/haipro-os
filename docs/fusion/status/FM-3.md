@@ -82,9 +82,8 @@ skill `references/field.md`; strings `fusion_field_strings.xml` (en, zh).
    re-checked at insert time inside the helper.
 6. **Layout numbers without a token**: `.draft p` margins 10 / 14, `.btn` 40 high and 18 per side, head gap 8, error
    line 4 above (DraftCard `DraftLayout`). tokens.json is FM-0's; adding them there is a follow-up.
-7. **`FusionHostTest.withNoPartInTheApkNothingLoadsAndNothingIsLogged`** (an FM-0 test) assumed no part class is in
-   the APK, so every part PR breaks it. One line stubs the resolver (`resolveTo(emptyMap())`). FM-1/2/4/5/6 need the
-   same line: whichever merges first carries it.
+7. ~~One line in `FusionHostTest`~~: no longer part of this PR. FM-4 (#162) landed the same stub on `main`; after
+   the rebase the file is `main`'s version.
 
 ## The real flow goes through FM-2
 
