@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Fusion FM-1：刘海岛卡片上的字（契约 §3.2）。 -->
+<resources>
+  <string name="fusion_notch_needs">等你</string>
+  <string name="fusion_notch_done">完成</string>
+  <string name="fusion_notch_failed">没做完</string>
+  <string name="fusion_notch_view">查看</string>
+  <string name="fusion_notch_view_full">查看完整回复</string>
+  <string name="fusion_notch_taku">Taku</string>
+</resources>

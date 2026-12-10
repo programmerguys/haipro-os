@@ -1,0 +1,77 @@
+{
+  "task": {
+    "needs": {
+      "askId": "proposal:1765339012001",
+      "options": [
+        {
+          "id": "approve",
+          "label": "批准",
+          "primary": true
+        },
+        {
+          "id": "reject",
+          "label": "拒绝"
+        },
+        {
+          "id": "later",
+          "label": "稍后"
+        }
+      ],
+      "text": "新邮件：发票已到",
+      "answerable": true
+    },
+    "hidden": false,
+    "origin": {
+      "node": "phone",
+      "agent": "Taku",
+      "nodeLabel": ""
+    },
+    "ack": false,
+    "startedAt": 1765339012000,
+    "tracked": false,
+    "source": "event",
+    "title": "Taku Events",
+    "threadId": null,
+    "result": null,
+    "progress": null,
+    "id": "1765339012001",
+    "state": "needs",
+    "updatedAt": 1765339440100
+  },
+  "payload": {
+    "expanded": {
+      "template": "assistant",
+      "primaryAction": "open",
+      "assistant": {
+        "phase": "message",
+        "suggestions": [
+          "approve",
+          "reject",
+          "later"
+        ],
+        "heightDp": 220,
+        "token": "fusion:1765339012001"
+      },
+      "tapAction": "open",
+      "title": "Taku · 等你",
+      "body": "新邮件：发票已到",
+      "actions": [
+        "approve",
+        "reject",
+        "later",
+        "open"
+      ]
+    },
+    "timeoutS": 3600,
+    "version": 2
+  },
+  "kind": "needs",
+  "copy": {
+    "needs": "等你",
+    "taku": "Taku",
+    "view": "查看",
+    "viewFull": "查看完整回复",
+    "failed": "没做完",
+    "done": "完成"
+  }
+}

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Fusion FM-1: the notch's island card words (contract §3.2). -->
+<resources>
+  <string name="fusion_notch_needs">Needs you</string>
+  <string name="fusion_notch_done">Done</string>
+  <string name="fusion_notch_failed">Didn\'t finish</string>
+  <string name="fusion_notch_view">View</string>
+  <string name="fusion_notch_view_full">View full reply</string>
+  <string name="fusion_notch_taku">Taku</string>
+</resources>

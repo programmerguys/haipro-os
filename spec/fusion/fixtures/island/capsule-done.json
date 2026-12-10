@@ -1,0 +1,55 @@
+{
+  "task": {
+    "needs": null,
+    "hidden": false,
+    "origin": {
+      "node": "mac-mini",
+      "agent": "Claude",
+      "nodeLabel": "Mac mini"
+    },
+    "ack": false,
+    "startedAt": 1765339012000,
+    "tracked": false,
+    "source": "delegate",
+    "title": "修好 PR #148 的 3 个测试",
+    "threadId": "aea713fe-0002",
+    "result": {"text": "3 个测试都修好了，已推送到 PR #148。"},
+    "progress": null,
+    "id": "dg_7c2e0002",
+    "state": "done",
+    "updatedAt": 1765339440100
+  },
+  "payload": {
+    "tap": "expand",
+    "expanded": {
+      "template": "assistant",
+      "primaryAction": "open",
+      "assistant": {
+        "phase": "message",
+        "suggestions": ["open"],
+        "heightDp": 300,
+        "token": "fusion:dg_7c2e0002"
+      },
+      "tapAction": "open",
+      "title": "Mac mini · Claude · 完成",
+      "body": "3 个测试都修好了，已推送到 PR #148。",
+      "actions": ["open"]
+    },
+    "compact": {"a": {
+      "pic": "taku",
+      "type": "icon",
+      "tint": true
+    }},
+    "timeoutS": 600,
+    "version": 2
+  },
+  "kind": "capsule",
+  "copy": {
+    "needs": "等你",
+    "taku": "Taku",
+    "view": "查看",
+    "viewFull": "查看完整回复",
+    "failed": "没做完",
+    "done": "完成"
+  }
+}

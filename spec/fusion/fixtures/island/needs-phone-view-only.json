@@ -1,0 +1,54 @@
+{
+  "task": {
+    "needs": {
+      "askId": "k-confirm",
+      "options": [],
+      "text": "确认向「楼下咖啡」付款 ¥32？",
+      "answerable": false
+    },
+    "hidden": false,
+    "origin": {
+      "node": "phone",
+      "agent": "Taku",
+      "nodeLabel": ""
+    },
+    "ack": false,
+    "startedAt": 1765339012000,
+    "tracked": false,
+    "source": "task",
+    "title": "付款",
+    "threadId": "th-pay",
+    "result": null,
+    "progress": null,
+    "id": "1765339012000",
+    "state": "needs",
+    "updatedAt": 1765339440100
+  },
+  "payload": {
+    "expanded": {
+      "template": "assistant",
+      "primaryAction": "open",
+      "assistant": {
+        "phase": "message",
+        "suggestions": ["open"],
+        "heightDp": 220,
+        "token": "fusion:1765339012000"
+      },
+      "tapAction": "open",
+      "title": "Taku · 等你",
+      "body": "确认向「楼下咖啡」付款 ¥32？",
+      "actions": ["open"]
+    },
+    "timeoutS": 3600,
+    "version": 2
+  },
+  "kind": "needs",
+  "copy": {
+    "needs": "等你",
+    "taku": "Taku",
+    "view": "查看",
+    "viewFull": "查看完整回复",
+    "failed": "没做完",
+    "done": "完成"
+  }
+}
