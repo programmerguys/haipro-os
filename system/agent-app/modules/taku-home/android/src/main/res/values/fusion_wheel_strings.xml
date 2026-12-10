@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Fusion FM-6A: the hold wheel's key captions, the instructions its recommended items send, its notch lines (contract §3.7). -->
+<resources>
+  <string name="fusion_wheel_key_ask">Ask screen</string>
+  <string name="fusion_wheel_key_shot">Screenshot</string>
+  <string name="fusion_wheel_key_save">Save</string>
+  <string name="fusion_wheel_key_translate">Translate</string>
+  <string name="fusion_wheel_item_summary">Summarize</string>
+  <string name="fusion_wheel_item_reply">Reply</string>
+  <string name="fusion_wheel_item_explain">Explain</string>
+  <string name="fusion_wheel_prompt_summary">Summarize this page.</string>
+  <string name="fusion_wheel_prompt_reply">Draft a reply to this.</string>
+  <string name="fusion_wheel_prompt_explain">Explain what is on this screen.</string>
+  <string name="fusion_wheel_save_unavailable_hint">Can\'t save screens yet</string>
+  <string name="fusion_wheel_translate_unavailable_hint">Can\'t translate yet</string>
+  <string name="fusion_wheel_send_failed_hint">Couldn\'t send</string>
+</resources>
