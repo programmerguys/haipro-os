@@ -65,6 +65,7 @@ public final class IslandFusionGeometryTest {
         progress();
         flashes();
         resumeAndOff();
+        hiddenDoesNotReplay();
         hint();
         eyes();
         curves();
@@ -335,12 +336,67 @@ public final class IslandFusionGeometryTest {
         off.update("off", Float.NaN, "brand", false, false, 650);
         near(start, off.frame(650, true).start, "fading out where it was");
         near(1, off.frame(650, true).lineAlpha, "fade-out starts from full");
-        near(0, off.frame(650 + 140, true).lineAlpha, "exit = 200 ms × 0.7");
+        check(off.frame(650 + 140, true).lineAlpha > 0, "the line's exit is not shortened by EXIT_FACTOR");
+        near(0, off.frame(650 + 200, true).lineAlpha, "exit = lineFadeMs, 200 ms");
         near(0, off.frame(650 + 300, true).haloAlpha, "halo out in 300 ms");
         check(!off.frame(1000, true).visible(), "gone");
         check(!off.frame(1000, true).animating, "and idle");
         off.update("sweep", Float.NaN, "brand", false, false, 2000);
         near(0, off.frame(2000, true).lineAlpha, "a new line fades in again");
+    }
+
+    /** QA ②: covering the line (shade, heads-up, keyguard) and showing it again is not a new state — no flash. */
+    private static void hiddenDoesNotReplay() {
+        Spec s = new Spec(D);
+        Line lit = new Line(s);
+        lit.update("sweep", Float.NaN, "brand", false, false, false, 0);
+        lit.update("lit", Float.NaN, "green", false, false, false, 1000);
+        check(lit.frame(1000, true).color == s.green, "done flashes once");
+        lit.update("lit", Float.NaN, "green", true, false, false, 1200);
+        near(1, lit.frame(1200, true).lineAlpha, "hide fades from full");
+        near(0, lit.frame(1400, true).lineAlpha, "hidden after the 200 ms fade");
+        check(!lit.frame(1500, true).visible(), "nothing drawn once the 300 ms halo fade ends");
+        lit.update("lit", Float.NaN, "green", false, false, false, 4000);
+        check(lit.frame(4000, true).color == s.brand, "shown again: no second green flash");
+        check(lit.frame(4100, true).color == s.brand, "and none a moment later");
+        near(1, lit.frame(4000, true).width, "full width at once, no regrow");
+        near(1, lit.frame(4200, true).lineAlpha, "fades back in over 200 ms");
+        check(!lit.frame(4300, true).animating, "then still");
+        // Hidden in the middle of the flash: showing again does not restart it.
+        Line mid = new Line(s);
+        mid.update("lit", Float.NaN, "green", false, false, false, 0);
+        mid.update("lit", Float.NaN, "green", true, false, false, 300);
+        mid.update("lit", Float.NaN, "green", false, false, false, 600);
+        check(mid.frame(1000, true).color == s.brand, "the flash ends on its own clock, 1 s after the state changed");
+        // A red failure, hidden and shown: no replay either.
+        Line fail = new Line(s);
+        fail.update("sweep", Float.NaN, "error", false, false, false, 0);
+        fail.update("sweep", Float.NaN, "error", true, false, false, 2000);
+        fail.update("sweep", Float.NaN, "error", false, false, false, 3000);
+        check(fail.frame(3000, true).color == s.brand, "error does not re-flash on show");
+        // A real change while hidden flashes at the moment it happened, not when the line reappears.
+        Line changed = new Line(s);
+        changed.update("sweep", Float.NaN, "brand", false, false, false, 0);
+        changed.update("sweep", Float.NaN, "brand", true, false, false, 500);
+        changed.update("lit", Float.NaN, "green", true, false, false, 1000);
+        changed.update("lit", Float.NaN, "green", false, false, false, 3000);
+        check(changed.frame(3000, true).color == s.brand, "a change made while hidden is not replayed later");
+        changed.update("lit", Float.NaN, "green", true, false, false, 3200);
+        changed.update("lit", Float.NaN, "green", false, false, false, 3400);
+        check(changed.frame(3400, true).color == s.brand, "nor on a second show");
+        // A real end and a new done line still flash.
+        Line again = new Line(s);
+        again.update("lit", Float.NaN, "green", false, false, false, 0);
+        again.update("off", Float.NaN, "brand", false, false, false, 2000);
+        again.update("lit", Float.NaN, "green", false, false, false, 5000);
+        check(again.frame(5000, true).color == s.green, "a new done state after a real off flashes");
+        // Hidden → shown with an in-flight change: the width still lands right.
+        Line prog = new Line(s);
+        prog.update("progress", .2f, "brand", false, false, false, 0);
+        prog.update("progress", .2f, "brand", true, false, false, 100);
+        prog.update("progress", .6f, "brand", true, false, false, 500);
+        prog.update("progress", .6f, "brand", false, false, false, 900);
+        near(.6, prog.frame(900, true).width, "the value reached while hidden shows at once");
     }
 
     private static void hint() {

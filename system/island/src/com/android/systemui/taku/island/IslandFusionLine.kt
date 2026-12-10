@@ -3,6 +3,7 @@ package com.android.systemui.taku.island
 
 import android.animation.ValueAnimator
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -29,19 +30,26 @@ import org.json.JSONObject
  * It paints what [IslandFusionGeometry.Line] says for the current time and asks for another frame only while that
  * frame is moving (a sweep, a fade, a flash), so a still line or an off one costs nothing per frame. It reads no
  * policy while drawing: [IslandFusion] hands it a [IslandFusionGeometry.Spec] once per layout pass.
+ *
+ * Layers, bottom to top (board: the halo sits behind the black notch, so the black stays pure black and only the 2 dp
+ * line lies on it): [IslandFusionHalo] (a sibling below the capsule), the capsule, then this view's plate, track
+ * and line. The plate covers the halo the same way, since the halo is in the view underneath.
  */
 internal class IslandFusionLine(context: Context, private val spec: IslandFusionGeometry.Spec,
         private val tap: () -> Unit) : View(context) {
     val line = IslandFusionGeometry.Line(spec)
+    /** The halo, drawn by a sibling view under the capsule from this view's [line] and camera position. */
+    val halo = IslandFusionHalo(context, spec, this)
     private val plate = IslandFusionPlate()
     private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val rect = RectF()
-    private var haloBlurPx = -1f
     /** The camera centre in this view's pixels. */
-    private var cx = 0f
-    private var cy = 0f
-    private var backed = false
+    var cx = 0f
+        private set
+    var cy = 0f
+        private set
+    var backed = false
+        private set
     private var drawPlate = false
     private var thinking = false
     private var reduced = false
@@ -57,15 +65,17 @@ internal class IslandFusionLine(context: Context, private val spec: IslandFusion
     }
 
     /** One layout pass's input (main thread). [label] names the activity the camera target opens. */
-    fun render(cameraX: Float, cameraY: Float, mode: String, value: Float, tone: String, backedByCapsule: Boolean,
-            plate: Boolean, target: Boolean, label: String?, resumed: Boolean) {
+    /** [mode] is the activity's own mode; [hidden] covers it without changing it (so showing again does not flash). */
+    fun render(cameraX: Float, cameraY: Float, mode: String, hidden: Boolean, value: Float, tone: String,
+            backedByCapsule: Boolean, plate: Boolean, target: Boolean, label: String?, resumed: Boolean) {
         cx = cameraX
         cy = cameraY
         reduced = !ValueAnimator.areAnimatorsEnabled()
-        line.update(mode, value, tone, reduced, resumed, SystemClock.uptimeMillis())
+        line.update(mode, value, tone, hidden, reduced, resumed, SystemClock.uptimeMillis())
         backed = backedByCapsule || plate
         drawPlate = plate
-        thinking = mode == IslandFusionGeometry.SWEEP || mode == IslandFusionGeometry.PROGRESS
+        dark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        thinking = !hidden && (mode == IslandFusionGeometry.SWEEP || mode == IslandFusionGeometry.PROGRESS)
         if (targetActive != target) {
             targetActive = target
             isClickable = target
@@ -73,12 +83,16 @@ internal class IslandFusionLine(context: Context, private val spec: IslandFusion
         }
         contentDescription = if (target) label else null
         invalidate()
+        halo.invalidate()
     }
+
+    private var dark = false
 
     override fun onDraw(canvas: Canvas) {
         val now = SystemClock.uptimeMillis()
         var next = Long.MAX_VALUE
-        if (drawPlate) next = plate.draw(canvas, spec, cx, cy, now - epoch, thinking, reduced)
+        if (drawPlate) next = plate.draw(canvas, spec, cx, cy, now - epoch, thinking, reduced,
+            if (dark) IslandFusionTokens.rimDark else IslandFusionTokens.rimLight)
         val frame = line.frame(now, backed)
         if (frame.visible()) drawLine(canvas, frame)
         if (frame.animating) next = 0
@@ -89,18 +103,6 @@ internal class IslandFusionLine(context: Context, private val spec: IslandFusion
     private fun drawLine(canvas: Canvas, frame: IslandFusionGeometry.Frame) {
         val track = IslandFusionGeometry.line(spec, cx, cy)
         val radius = spec.lineRadius * spec.density
-        if (frame.haloAlpha > 0f) {
-            val blur = spec.density * IslandFusionTokens.haloBlurDp
-            if (blur != haloBlurPx) {
-                haloBlurPx = blur
-                haloPaint.maskFilter = if (blur > 0f) BlurMaskFilter(blur, BlurMaskFilter.Blur.NORMAL) else null
-            }
-            val halo = IslandFusionGeometry.halo(spec, cx, cy)
-            haloPaint.color = IslandFusionTokens.halo
-            haloPaint.alpha = (255 * frame.haloAlpha).toInt()
-            rect.set(halo.left, halo.top, halo.right, halo.bottom)
-            canvas.drawOval(rect, haloPaint)
-        }
         if (frame.lineAlpha <= 0f) return
         if (frame.track) {
             linePaint.color = IslandFusionTokens.track
@@ -164,6 +166,56 @@ internal class IslandFusionLine(context: Context, private val spec: IslandFusion
 }
 
 /**
+ * The line's halo (contract 2.6): an orange ellipse, 76 × 10 at cy + 17, blurred like the board's CSS `blur(7px)`.
+ * A separate view so it can sit under the capsule (board: behind the notch) while the line itself lies over it;
+ * same box as [owner], which holds the state. Never a touch target.
+ */
+internal class IslandFusionHalo(context: Context, private val spec: IslandFusionGeometry.Spec,
+        private val owner: IslandFusionLine) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val rect = RectF()
+    private var blurPx = -1f
+
+    init {
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        isClickable = false
+        isFocusable = false
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean = false
+
+    override fun onDraw(canvas: Canvas) {
+        val frame = owner.line.frame(SystemClock.uptimeMillis(), owner.backed)
+        if (frame.haloAlpha > 0f) {
+            val blur = blurRadius(spec.density * IslandFusionTokens.haloBlurDp)
+            if (blur != blurPx) {
+                blurPx = blur
+                paint.maskFilter = if (blur > 0f) BlurMaskFilter(blur, BlurMaskFilter.Blur.NORMAL) else null
+            }
+            val halo = IslandFusionGeometry.halo(spec, owner.cx, owner.cy)
+            paint.color = IslandFusionTokens.halo
+            paint.alpha = (255 * frame.haloAlpha).toInt()
+            rect.set(halo.left, halo.top, halo.right, halo.bottom)
+            canvas.drawOval(rect, paint)
+        }
+        if (frame.animating) postInvalidateOnAnimation()
+    }
+
+    override fun onVisibilityAggregated(isVisible: Boolean) {
+        super.onVisibilityAggregated(isVisible)
+        if (isVisible) invalidate()
+    }
+
+    companion object {
+        /**
+         * CSS `blur(r)` is a Gaussian with standard deviation r; Skia turns a [BlurMaskFilter] radius into
+         * σ = 0.57735 · radius + 0.5. So the radius for σ pixels is (σ − 0.5) / 0.57735 (σ = 7 dp → ≈ 11.3 dp at 2.625).
+         */
+        fun blurRadius(sigmaPx: Float): Float = if (sigmaPx <= 0.5f) 0f else (sigmaPx - 0.5f) / 0.57735f
+    }
+}
+
+/**
  * What the island draws for Fusion (FM-C1, contract 3.9), decided once per presenter layout pass on SystemUI's main
  * thread: which activity owns the line (the first, in island order, whose payload carries `fusion.line` — the parser
  * already limited `fusion` to Taku Agent), whether it shows now, the lit line's deadline, the camera tap target, the
@@ -217,18 +269,21 @@ internal class IslandFusion(private val context: Context, private val handler: H
     private var resumeNext = false
     private val litTimeout = Runnable { relayout() }
 
-    fun attach(host: ViewGroup) {
+    /** [below]: the capsule; the halo goes directly under it, the line on top of everything. */
+    fun attach(host: ViewGroup, below: View? = null) {
         if (bar === host) return
         detach()
         bar = host
         view = IslandFusionLine(host.context, spec) { targetKey?.let(tap) }.also {
+            val index = below?.let(host::indexOfChild)?.takeIf { i -> i >= 0 } ?: 0
+            host.addView(it.halo, index, FrameLayout.LayoutParams(1, 1, Gravity.TOP or Gravity.LEFT))
             host.addView(it, FrameLayout.LayoutParams(1, 1, Gravity.TOP or Gravity.LEFT))
         }
     }
 
     fun detach() {
         closeHint()
-        view?.let { bar?.removeView(it) }
+        view?.let { bar?.removeView(it.halo); bar?.removeView(it) }
         view = null
         bar = null
     }
@@ -279,7 +334,7 @@ internal class IslandFusion(private val context: Context, private val handler: H
         plate = shown && params.idlePlate && !host.capsuleVisible
         lineFits = IslandFusionGeometry.lineFits(spec, host.cameraY, host.barHeight.toFloat())
         place(host)
-        view?.render(host.cameraX - viewLeft, host.cameraY - viewTop, drawnMode, value, tone, host.capsuleVisible,
+        view?.render(host.cameraX - viewLeft, host.cameraY - viewTop, effective, !shown, value, tone, host.capsuleVisible,
             plate, targetKey != null, targetOwner?.data?.title, resumeNext)
         resumeNext = false
         hints(items)
@@ -308,7 +363,13 @@ internal class IslandFusion(private val context: Context, private val handler: H
         params.topMargin = Math.round(box.top) - parent.paddingTop
         val previous = v.layoutParams as? FrameLayout.LayoutParams
         if (previous == null || previous.width != params.width || previous.height != params.height ||
-            previous.leftMargin != params.leftMargin || previous.topMargin != params.topMargin) v.layoutParams = params
+            previous.leftMargin != params.leftMargin || previous.topMargin != params.topMargin) {
+            v.layoutParams = params
+            v.halo.layoutParams = FrameLayout.LayoutParams(params.width, params.height, params.gravity).also {
+                it.leftMargin = params.leftMargin
+                it.topMargin = params.topMargin
+            }
+        }
         // Drawn coordinates are relative to where the view actually lands (margins are whole pixels).
         viewLeft = (params.leftMargin + parent.paddingLeft).toFloat()
         viewTop = (params.topMargin + parent.paddingTop).toFloat()

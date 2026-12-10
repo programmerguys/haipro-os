@@ -217,8 +217,8 @@ class IslandPresenter @Inject constructor(
             hide = { if (statusShown) lock.dismiss() else selected?.let { invoke("dismiss", it) } },
         )
         view.addView(capsule, FrameLayout.LayoutParams(dp(180), dp(28), Gravity.CENTER))
-        // Above the capsule: the line lies on the capsule's lower edge (contract 2.6).
-        fusion.attach(view)
+        // The line above the capsule (it lies on the capsule's lower edge, contract 2.6); its halo below it.
+        fusion.attach(view, capsule)
         view.addOnLayoutChangeListener(layout)
         view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) = layoutCapsule()

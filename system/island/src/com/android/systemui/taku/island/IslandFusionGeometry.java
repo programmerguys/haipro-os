@@ -24,7 +24,7 @@ public final class IslandFusionGeometry {
     public static final long LIT_MS = 10_000L;
     /** The camera tap target: at least the 44 dp minimum touch target, rounded up to a 48 dp square. */
     public static final float TARGET_DP = 48f;
-    /** Exits are the entry reversed at 0.7 of its duration (contract 2.5, 补定). */
+    /** The hint's shape exits as its entry reversed at 0.7 of the duration (contract 2.5, 补定); the line's fade does not. */
     public static final float EXIT_FACTOR = 0.7f;
 
     private IslandFusionGeometry() {}
@@ -232,8 +232,12 @@ public final class IslandFusionGeometry {
      */
     public static final class Line {
         private final Spec spec;
+        /** What is drawn: {@link #OFF} while hidden, else the activity's mode. Sweep phase and fades follow this. */
         private String mode = OFF;
         private String tone = BRAND;
+        /** The activity's own mode and tone, hidden or not: only a change here flashes (a hide → show never does). */
+        private String wireMode = OFF;
+        private String wireTone = BRAND;
         private float value = Float.NaN;
         private boolean reduced;
         private long modeAt = Long.MIN_VALUE / 4;
@@ -259,20 +263,29 @@ public final class IslandFusionGeometry {
             return tone;
         }
 
-        /**
-         * The line SystemUI should draw now. {@code mode} is {@link #OFF} when nothing is to be drawn (no activity, or
-         * hidden); {@code value} is NaN when absent. {@code resumed}: the state is being picked up again after a
-         * restart, so it appears at once with no flash.
-         */
+        /** {@link #update(String, float, String, boolean, boolean, boolean, long)} for a line that is not hidden. */
         public void update(String mode, float value, String tone, boolean reduced, boolean resumed, long now) {
-            String m = mode == null ? OFF : mode;
+            update(mode, value, tone, false, reduced, resumed, now);
+        }
+
+        /**
+         * The line SystemUI should draw now. {@code mode} is the activity's own mode, {@link #OFF} when there is no
+         * line (no activity, or a lit line past its deadline); {@code value} is NaN when absent. {@code hidden}: the line
+         * is covered (shade, heads-up, keyguard, card, landscape, status bar hidden) — it fades out and back in, but
+         * that is not a change of state, so coming back never replays a flash. A real change while hidden flashes at
+         * the moment it happened, so it is usually over by the time the line shows again. {@code resumed}: the state
+         * is being picked up again after a restart, so it appears at once with no flash.
+         */
+        public void update(String mode, float value, String tone, boolean hidden, boolean reduced, boolean resumed,
+                long now) {
+            String w = mode == null ? OFF : mode;
             String t = tone == null ? BRAND : tone;
+            String m = hidden ? OFF : w;
             this.reduced = reduced;
-            boolean modeChanged = !m.equals(this.mode);
-            boolean toneChanged = !t.equals(this.tone);
+            boolean wireChanged = !w.equals(this.wireMode) || !t.equals(this.wireTone);
             float targetWidth = targetWidth(m, value);
-            if (modeChanged) modeAt = now;
-            if (!OFF.equals(m) && (modeChanged || toneChanged) && !BRAND.equals(t)) {
+            if (!m.equals(this.mode)) modeAt = now;
+            if (!OFF.equals(w) && wireChanged && !BRAND.equals(t)) {
                 flashAt = resumed ? now - spec.flashMs : now;
                 flashColor = spec.tone(t);
             }
@@ -295,6 +308,8 @@ public final class IslandFusionGeometry {
             }
             this.mode = m;
             this.tone = t;
+            this.wireMode = w;
+            this.wireTone = t;
             this.value = value;
         }
 
@@ -316,8 +331,8 @@ public final class IslandFusionGeometry {
         }
 
         private float lineAlpha(long now) {
-            long d = alphaTo > alphaFrom ? fade() : (long) (fade() * (reduced ? 1 : EXIT_FACTOR));
-            return lerp(alphaFrom, alphaTo, progress(now - alphaAt, d));
+            // In and out both take lineFadeMs (contract 2.7: 200 ms); EXIT_FACTOR is for the hint's shape only.
+            return lerp(alphaFrom, alphaTo, progress(now - alphaAt, fade()));
         }
 
         private long fade() {

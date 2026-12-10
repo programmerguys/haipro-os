@@ -3,6 +3,7 @@ package com.android.systemui.taku.island
 
 import android.animation.ValueAnimator
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
@@ -19,7 +20,8 @@ import android.view.WindowManager
  * The one-line Fusion hint (FM-C1, contract 2.4 / 2.6; payload `fusion.hint`): a #121212 bar that grows out of the
  * camera, 70 dp tall from cy − 18, max(184, text + 52) wide up to 320, radius 26. The upper 36 dp stay clear for the
  * camera; the text line sits at the top of the lower 34 dp (its centre at cy + 28), led by an 18 dp green check
- * unless the hint is `plain`. It shows for the payload's `ms` and leaves the way it came.
+ * unless the hint is `plain`. It shows for the payload's `ms` and leaves the way it came; the check and text are
+ * clipped to the bar as it is at that frame. Dark mode adds the 1 dp `rimDark` edge (white 10 %).
  *
  * Its own window, because the bar reaches below the status bar's window: [IslandCardWindow.WINDOW_TYPE] like the
  * card, but not focusable and not touchable — a hint is never a target and never takes input from the app below.
@@ -66,7 +68,11 @@ internal class IslandFusionHint(context: Context, private val spec: IslandFusion
             strokeJoin = Paint.Join.ROUND
         }
         private val checkPath = Path()
+        private val clip = Path()
         private val rect = RectF()
+        private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        private val rim = if ((windowContext.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES) IslandFusionTokens.rimDark else IslandFusionTokens.rimLight
 
         override fun onDraw(canvas: Canvas) {
             val frame = IslandFusionGeometry.hint(spec, SystemClock.uptimeMillis() - startedAt, showMs, reduced)
@@ -79,7 +85,14 @@ internal class IslandFusionHint(context: Context, private val spec: IslandFusion
             fill.alpha = if (reduced) (255 * frame.contentAlpha).toInt() else 255
             rect.set(box.left, box.top, box.right, box.bottom)
             canvas.drawRoundRect(rect, radius, radius, fill)
+            drawRim(canvas, rect, radius, density, rim, rimPaint, if (reduced) frame.contentAlpha else 1f)
             if (frame.contentAlpha > 0f) {
+                // The board's notch is overflow: hidden — while the bar shrinks back, the text is cut by it, never
+                // left hanging outside the black.
+                clip.rewind()
+                clip.addRoundRect(rect, radius, radius, Path.Direction.CW)
+                canvas.save()
+                canvas.clipPath(clip)
                 val alpha = (255 * frame.contentAlpha).toInt()
                 val centerY = IslandFusionGeometry.hintTextCenterY(spec, -spec.hintOffsetY * density)
                 val checkSize = if (plain) 0f else (spec.hintCheck + spec.hintCheckGap) * density
@@ -91,6 +104,7 @@ internal class IslandFusionHint(context: Context, private val spec: IslandFusion
                 }
                 textPaint.alpha = alpha * (IslandFusionTokens.text ushr 24) / 255
                 canvas.drawText(shown, x, centerY - (textPaint.ascent() + textPaint.descent()) / 2, textPaint)
+                canvas.restore()
             }
             postInvalidateOnAnimation()
         }

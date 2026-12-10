@@ -2591,7 +2591,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandFusionGeometry.java
-@@ -0,0 +1,489 @@
+@@ -0,0 +1,504 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island;
 +
@@ -2618,7 +2618,7 @@
 +    public static final long LIT_MS = 10_000L;
 +    /** The camera tap target: at least the 44 dp minimum touch target, rounded up to a 48 dp square. */
 +    public static final float TARGET_DP = 48f;
-+    /** Exits are the entry reversed at 0.7 of its duration (contract 2.5, 补定). */
++    /** The hint's shape exits as its entry reversed at 0.7 of the duration (contract 2.5, 补定); the line's fade does not. */
 +    public static final float EXIT_FACTOR = 0.7f;
 +
 +    private IslandFusionGeometry() {}
@@ -2826,8 +2826,12 @@
 +     */
 +    public static final class Line {
 +        private final Spec spec;
++        /** What is drawn: {@link #OFF} while hidden, else the activity's mode. Sweep phase and fades follow this. */
 +        private String mode = OFF;
 +        private String tone = BRAND;
++        /** The activity's own mode and tone, hidden or not: only a change here flashes (a hide → show never does). */
++        private String wireMode = OFF;
++        private String wireTone = BRAND;
 +        private float value = Float.NaN;
 +        private boolean reduced;
 +        private long modeAt = Long.MIN_VALUE / 4;
@@ -2853,20 +2857,29 @@
 +            return tone;
 +        }
 +
-+        /**
-+         * The line SystemUI should draw now. {@code mode} is {@link #OFF} when nothing is to be drawn (no activity, or
-+         * hidden); {@code value} is NaN when absent. {@code resumed}: the state is being picked up again after a
-+         * restart, so it appears at once with no flash.
-+         */
++        /** {@link #update(String, float, String, boolean, boolean, boolean, long)} for a line that is not hidden. */
 +        public void update(String mode, float value, String tone, boolean reduced, boolean resumed, long now) {
-+            String m = mode == null ? OFF : mode;
++            update(mode, value, tone, false, reduced, resumed, now);
++        }
++
++        /**
++         * The line SystemUI should draw now. {@code mode} is the activity's own mode, {@link #OFF} when there is no
++         * line (no activity, or a lit line past its deadline); {@code value} is NaN when absent. {@code hidden}: the line
++         * is covered (shade, heads-up, keyguard, card, landscape, status bar hidden) — it fades out and back in, but
++         * that is not a change of state, so coming back never replays a flash. A real change while hidden flashes at
++         * the moment it happened, so it is usually over by the time the line shows again. {@code resumed}: the state
++         * is being picked up again after a restart, so it appears at once with no flash.
++         */
++        public void update(String mode, float value, String tone, boolean hidden, boolean reduced, boolean resumed,
++                long now) {
++            String w = mode == null ? OFF : mode;
 +            String t = tone == null ? BRAND : tone;
++            String m = hidden ? OFF : w;
 +            this.reduced = reduced;
-+            boolean modeChanged = !m.equals(this.mode);
-+            boolean toneChanged = !t.equals(this.tone);
++            boolean wireChanged = !w.equals(this.wireMode) || !t.equals(this.wireTone);
 +            float targetWidth = targetWidth(m, value);
-+            if (modeChanged) modeAt = now;
-+            if (!OFF.equals(m) && (modeChanged || toneChanged) && !BRAND.equals(t)) {
++            if (!m.equals(this.mode)) modeAt = now;
++            if (!OFF.equals(w) && wireChanged && !BRAND.equals(t)) {
 +                flashAt = resumed ? now - spec.flashMs : now;
 +                flashColor = spec.tone(t);
 +            }
@@ -2889,6 +2902,8 @@
 +            }
 +            this.mode = m;
 +            this.tone = t;
++            this.wireMode = w;
++            this.wireTone = t;
 +            this.value = value;
 +        }
 +
@@ -2910,8 +2925,8 @@
 +        }
 +
 +        private float lineAlpha(long now) {
-+            long d = alphaTo > alphaFrom ? fade() : (long) (fade() * (reduced ? 1 : EXIT_FACTOR));
-+            return lerp(alphaFrom, alphaTo, progress(now - alphaAt, d));
++            // In and out both take lineFadeMs (contract 2.7: 200 ms); EXIT_FACTOR is for the hint's shape only.
++            return lerp(alphaFrom, alphaTo, progress(now - alphaAt, fade()));
 +        }
 +
 +        private long fade() {
@@ -3083,12 +3098,13 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandFusionHint.kt
-@@ -0,0 +1,149 @@
+@@ -0,0 +1,163 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island
 +
 +import android.animation.ValueAnimator
 +import android.content.Context
++import android.content.res.Configuration
 +import android.graphics.Canvas
 +import android.graphics.Paint
 +import android.graphics.Path
@@ -3105,7 +3121,8 @@
 + * The one-line Fusion hint (FM-C1, contract 2.4 / 2.6; payload `fusion.hint`): a #121212 bar that grows out of the
 + * camera, 70 dp tall from cy − 18, max(184, text + 52) wide up to 320, radius 26. The upper 36 dp stay clear for the
 + * camera; the text line sits at the top of the lower 34 dp (its centre at cy + 28), led by an 18 dp green check
-+ * unless the hint is `plain`. It shows for the payload's `ms` and leaves the way it came.
++ * unless the hint is `plain`. It shows for the payload's `ms` and leaves the way it came; the check and text are
++ * clipped to the bar as it is at that frame. Dark mode adds the 1 dp `rimDark` edge (white 10 %).
 + *
 + * Its own window, because the bar reaches below the status bar's window: [IslandCardWindow.WINDOW_TYPE] like the
 + * card, but not focusable and not touchable — a hint is never a target and never takes input from the app below.
@@ -3152,7 +3169,11 @@
 +            strokeJoin = Paint.Join.ROUND
 +        }
 +        private val checkPath = Path()
++        private val clip = Path()
 +        private val rect = RectF()
++        private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
++        private val rim = if ((windowContext.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
++            Configuration.UI_MODE_NIGHT_YES) IslandFusionTokens.rimDark else IslandFusionTokens.rimLight
 +
 +        override fun onDraw(canvas: Canvas) {
 +            val frame = IslandFusionGeometry.hint(spec, SystemClock.uptimeMillis() - startedAt, showMs, reduced)
@@ -3165,7 +3186,14 @@
 +            fill.alpha = if (reduced) (255 * frame.contentAlpha).toInt() else 255
 +            rect.set(box.left, box.top, box.right, box.bottom)
 +            canvas.drawRoundRect(rect, radius, radius, fill)
++            drawRim(canvas, rect, radius, density, rim, rimPaint, if (reduced) frame.contentAlpha else 1f)
 +            if (frame.contentAlpha > 0f) {
++                // The board's notch is overflow: hidden — while the bar shrinks back, the text is cut by it, never
++                // left hanging outside the black.
++                clip.rewind()
++                clip.addRoundRect(rect, radius, radius, Path.Direction.CW)
++                canvas.save()
++                canvas.clipPath(clip)
 +                val alpha = (255 * frame.contentAlpha).toInt()
 +                val centerY = IslandFusionGeometry.hintTextCenterY(spec, -spec.hintOffsetY * density)
 +                val checkSize = if (plain) 0f else (spec.hintCheck + spec.hintCheckGap) * density
@@ -3177,6 +3205,7 @@
 +                }
 +                textPaint.alpha = alpha * (IslandFusionTokens.text ushr 24) / 255
 +                canvas.drawText(shown, x, centerY - (textPaint.ascent() + textPaint.descent()) / 2, textPaint)
++                canvas.restore()
 +            }
 +            postInvalidateOnAnimation()
 +        }
@@ -3235,12 +3264,13 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandFusionLine.kt
-@@ -0,0 +1,434 @@
+@@ -0,0 +1,495 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island
 +
 +import android.animation.ValueAnimator
 +import android.content.Context
++import android.content.res.Configuration
 +import android.graphics.BlurMaskFilter
 +import android.graphics.Canvas
 +import android.graphics.Paint
@@ -3267,19 +3297,26 @@
 + * It paints what [IslandFusionGeometry.Line] says for the current time and asks for another frame only while that
 + * frame is moving (a sweep, a fade, a flash), so a still line or an off one costs nothing per frame. It reads no
 + * policy while drawing: [IslandFusion] hands it a [IslandFusionGeometry.Spec] once per layout pass.
++ *
++ * Layers, bottom to top (board: the halo sits behind the black notch, so the black stays pure black and only the 2 dp
++ * line lies on it): [IslandFusionHalo] (a sibling below the capsule), the capsule, then this view's plate, track
++ * and line. The plate covers the halo the same way, since the halo is in the view underneath.
 + */
 +internal class IslandFusionLine(context: Context, private val spec: IslandFusionGeometry.Spec,
 +        private val tap: () -> Unit) : View(context) {
 +    val line = IslandFusionGeometry.Line(spec)
++    /** The halo, drawn by a sibling view under the capsule from this view's [line] and camera position. */
++    val halo = IslandFusionHalo(context, spec, this)
 +    private val plate = IslandFusionPlate()
 +    private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-+    private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
 +    private val rect = RectF()
-+    private var haloBlurPx = -1f
 +    /** The camera centre in this view's pixels. */
-+    private var cx = 0f
-+    private var cy = 0f
-+    private var backed = false
++    var cx = 0f
++        private set
++    var cy = 0f
++        private set
++    var backed = false
++        private set
 +    private var drawPlate = false
 +    private var thinking = false
 +    private var reduced = false
@@ -3295,15 +3332,17 @@
 +    }
 +
 +    /** One layout pass's input (main thread). [label] names the activity the camera target opens. */
-+    fun render(cameraX: Float, cameraY: Float, mode: String, value: Float, tone: String, backedByCapsule: Boolean,
-+            plate: Boolean, target: Boolean, label: String?, resumed: Boolean) {
++    /** [mode] is the activity's own mode; [hidden] covers it without changing it (so showing again does not flash). */
++    fun render(cameraX: Float, cameraY: Float, mode: String, hidden: Boolean, value: Float, tone: String,
++            backedByCapsule: Boolean, plate: Boolean, target: Boolean, label: String?, resumed: Boolean) {
 +        cx = cameraX
 +        cy = cameraY
 +        reduced = !ValueAnimator.areAnimatorsEnabled()
-+        line.update(mode, value, tone, reduced, resumed, SystemClock.uptimeMillis())
++        line.update(mode, value, tone, hidden, reduced, resumed, SystemClock.uptimeMillis())
 +        backed = backedByCapsule || plate
 +        drawPlate = plate
-+        thinking = mode == IslandFusionGeometry.SWEEP || mode == IslandFusionGeometry.PROGRESS
++        dark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
++        thinking = !hidden && (mode == IslandFusionGeometry.SWEEP || mode == IslandFusionGeometry.PROGRESS)
 +        if (targetActive != target) {
 +            targetActive = target
 +            isClickable = target
@@ -3311,12 +3350,16 @@
 +        }
 +        contentDescription = if (target) label else null
 +        invalidate()
++        halo.invalidate()
 +    }
++
++    private var dark = false
 +
 +    override fun onDraw(canvas: Canvas) {
 +        val now = SystemClock.uptimeMillis()
 +        var next = Long.MAX_VALUE
-+        if (drawPlate) next = plate.draw(canvas, spec, cx, cy, now - epoch, thinking, reduced)
++        if (drawPlate) next = plate.draw(canvas, spec, cx, cy, now - epoch, thinking, reduced,
++            if (dark) IslandFusionTokens.rimDark else IslandFusionTokens.rimLight)
 +        val frame = line.frame(now, backed)
 +        if (frame.visible()) drawLine(canvas, frame)
 +        if (frame.animating) next = 0
@@ -3327,18 +3370,6 @@
 +    private fun drawLine(canvas: Canvas, frame: IslandFusionGeometry.Frame) {
 +        val track = IslandFusionGeometry.line(spec, cx, cy)
 +        val radius = spec.lineRadius * spec.density
-+        if (frame.haloAlpha > 0f) {
-+            val blur = spec.density * IslandFusionTokens.haloBlurDp
-+            if (blur != haloBlurPx) {
-+                haloBlurPx = blur
-+                haloPaint.maskFilter = if (blur > 0f) BlurMaskFilter(blur, BlurMaskFilter.Blur.NORMAL) else null
-+            }
-+            val halo = IslandFusionGeometry.halo(spec, cx, cy)
-+            haloPaint.color = IslandFusionTokens.halo
-+            haloPaint.alpha = (255 * frame.haloAlpha).toInt()
-+            rect.set(halo.left, halo.top, halo.right, halo.bottom)
-+            canvas.drawOval(rect, haloPaint)
-+        }
 +        if (frame.lineAlpha <= 0f) return
 +        if (frame.track) {
 +            linePaint.color = IslandFusionTokens.track
@@ -3402,6 +3433,56 @@
 +}
 +
 +/**
++ * The line's halo (contract 2.6): an orange ellipse, 76 × 10 at cy + 17, blurred like the board's CSS `blur(7px)`.
++ * A separate view so it can sit under the capsule (board: behind the notch) while the line itself lies over it;
++ * same box as [owner], which holds the state. Never a touch target.
++ */
++internal class IslandFusionHalo(context: Context, private val spec: IslandFusionGeometry.Spec,
++        private val owner: IslandFusionLine) : View(context) {
++    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
++    private val rect = RectF()
++    private var blurPx = -1f
++
++    init {
++        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
++        isClickable = false
++        isFocusable = false
++    }
++
++    override fun onTouchEvent(event: MotionEvent): Boolean = false
++
++    override fun onDraw(canvas: Canvas) {
++        val frame = owner.line.frame(SystemClock.uptimeMillis(), owner.backed)
++        if (frame.haloAlpha > 0f) {
++            val blur = blurRadius(spec.density * IslandFusionTokens.haloBlurDp)
++            if (blur != blurPx) {
++                blurPx = blur
++                paint.maskFilter = if (blur > 0f) BlurMaskFilter(blur, BlurMaskFilter.Blur.NORMAL) else null
++            }
++            val halo = IslandFusionGeometry.halo(spec, owner.cx, owner.cy)
++            paint.color = IslandFusionTokens.halo
++            paint.alpha = (255 * frame.haloAlpha).toInt()
++            rect.set(halo.left, halo.top, halo.right, halo.bottom)
++            canvas.drawOval(rect, paint)
++        }
++        if (frame.animating) postInvalidateOnAnimation()
++    }
++
++    override fun onVisibilityAggregated(isVisible: Boolean) {
++        super.onVisibilityAggregated(isVisible)
++        if (isVisible) invalidate()
++    }
++
++    companion object {
++        /**
++         * CSS `blur(r)` is a Gaussian with standard deviation r; Skia turns a [BlurMaskFilter] radius into
++         * σ = 0.57735 · radius + 0.5. So the radius for σ pixels is (σ − 0.5) / 0.57735 (σ = 7 dp → ≈ 11.3 dp at 2.625).
++         */
++        fun blurRadius(sigmaPx: Float): Float = if (sigmaPx <= 0.5f) 0f else (sigmaPx - 0.5f) / 0.57735f
++    }
++}
++
++/**
 + * What the island draws for Fusion (FM-C1, contract 3.9), decided once per presenter layout pass on SystemUI's main
 + * thread: which activity owns the line (the first, in island order, whose payload carries `fusion.line` — the parser
 + * already limited `fusion` to Taku Agent), whether it shows now, the lit line's deadline, the camera tap target, the
@@ -3455,18 +3536,21 @@
 +    private var resumeNext = false
 +    private val litTimeout = Runnable { relayout() }
 +
-+    fun attach(host: ViewGroup) {
++    /** [below]: the capsule; the halo goes directly under it, the line on top of everything. */
++    fun attach(host: ViewGroup, below: View? = null) {
 +        if (bar === host) return
 +        detach()
 +        bar = host
 +        view = IslandFusionLine(host.context, spec) { targetKey?.let(tap) }.also {
++            val index = below?.let(host::indexOfChild)?.takeIf { i -> i >= 0 } ?: 0
++            host.addView(it.halo, index, FrameLayout.LayoutParams(1, 1, Gravity.TOP or Gravity.LEFT))
 +            host.addView(it, FrameLayout.LayoutParams(1, 1, Gravity.TOP or Gravity.LEFT))
 +        }
 +    }
 +
 +    fun detach() {
 +        closeHint()
-+        view?.let { bar?.removeView(it) }
++        view?.let { bar?.removeView(it.halo); bar?.removeView(it) }
 +        view = null
 +        bar = null
 +    }
@@ -3517,7 +3601,7 @@
 +        plate = shown && params.idlePlate && !host.capsuleVisible
 +        lineFits = IslandFusionGeometry.lineFits(spec, host.cameraY, host.barHeight.toFloat())
 +        place(host)
-+        view?.render(host.cameraX - viewLeft, host.cameraY - viewTop, drawnMode, value, tone, host.capsuleVisible,
++        view?.render(host.cameraX - viewLeft, host.cameraY - viewTop, effective, !shown, value, tone, host.capsuleVisible,
 +            plate, targetKey != null, targetOwner?.data?.title, resumeNext)
 +        resumeNext = false
 +        hints(items)
@@ -3546,7 +3630,13 @@
 +        params.topMargin = Math.round(box.top) - parent.paddingTop
 +        val previous = v.layoutParams as? FrameLayout.LayoutParams
 +        if (previous == null || previous.width != params.width || previous.height != params.height ||
-+            previous.leftMargin != params.leftMargin || previous.topMargin != params.topMargin) v.layoutParams = params
++            previous.leftMargin != params.leftMargin || previous.topMargin != params.topMargin) {
++            v.layoutParams = params
++            v.halo.layoutParams = FrameLayout.LayoutParams(params.width, params.height, params.gravity).also {
++                it.leftMargin = params.leftMargin
++                it.topMargin = params.topMargin
++            }
++        }
 +        // Drawn coordinates are relative to where the view actually lands (margins are whole pixels).
 +        viewLeft = (params.leftMargin + parent.paddingLeft).toFloat()
 +        viewTop = (params.topMargin + parent.paddingTop).toFloat()
@@ -3745,7 +3835,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandFusionPlate.kt
-@@ -0,0 +1,39 @@
+@@ -0,0 +1,59 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island
 +
@@ -3757,23 +3847,25 @@
 + * The optional idle plate (FM-C1, contract 2.6; `systemui.island.fusion.params.idlePlate`, default off until the
 + * designer decides): a 124 × 36 black plate with radius 18 centred on the camera, and two 5 × 12 eyes that blink
 + * every 5.2 s, or glance left and right while a line runs. Painted by [IslandFusionLine] under the line; the numbers
-+ * and timelines are [IslandFusionGeometry]'s.
++ * and timelines are [IslandFusionGeometry]'s. In dark mode it carries the 1 dp `rimDark` edge (white 10 %).
 + */
 +internal class IslandFusionPlate {
 +    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
 +    private val rect = RectF()
++    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
 +
 +    /**
 +     * Draws the plate at ([cx], [cy]) in the canvas's pixels. Returns how long until the eyes move next: 0 means
 +     * "redraw on the next frame", a positive value a delayed redraw (no per-frame loop between blinks).
 +     */
 +    fun draw(canvas: Canvas, spec: IslandFusionGeometry.Spec, cx: Float, cy: Float, elapsed: Long, thinking: Boolean,
-+            reduced: Boolean): Long {
++            reduced: Boolean, rim: Int): Long {
 +        val plate = IslandFusionGeometry.plate(spec, cx, cy)
 +        val radius = spec.plateRadius * spec.density
 +        paint.color = IslandFusionTokens.plate
 +        rect.set(plate.left, plate.top, plate.right, plate.bottom)
 +        canvas.drawRoundRect(rect, radius, radius, paint)
++        drawRim(canvas, rect, radius, spec.density, rim, rimPaint)
 +        val (squash, shift) = IslandFusionGeometry.eyes(spec, elapsed, thinking, reduced).let { it[0] to it[1] }
 +        paint.color = 0xFFFFFFFF.toInt()
 +        val eyeRadius = spec.eyeRadius * spec.density
@@ -3784,6 +3876,24 @@
 +        }
 +        return if (reduced) Long.MAX_VALUE else IslandFusionGeometry.eyesIdleFor(spec, elapsed, thinking)
 +    }
++}
++
++/**
++ * The notch rim (tokens `rimLight` / `rimDark`): a 1 dp stroke on the inside of [box]'s rounded edge, at [rim]'s own
++ * alpha scaled by [alpha]. Nothing is drawn for a transparent rim (light mode). [box] is left as it was.
++ */
++internal fun drawRim(canvas: Canvas, box: RectF, radius: Float, density: Float, rim: Int, paint: Paint, alpha: Float = 1f) {
++    val a = ((rim ushr 24) * alpha).toInt()
++    if (a <= 0) return
++    val w = density
++    paint.style = Paint.Style.STROKE
++    paint.strokeWidth = w
++    paint.color = rim
++    paint.alpha = a
++    box.inset(w / 2, w / 2)
++    val r = (radius - w / 2).coerceAtLeast(0f)
++    canvas.drawRoundRect(box, r, r, paint)
++    box.inset(-w / 2, -w / 2)
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandFusionTokens.kt
@@ -5525,8 +5635,8 @@
 +            hide = { if (statusShown) lock.dismiss() else selected?.let { invoke("dismiss", it) } },
 +        )
 +        view.addView(capsule, FrameLayout.LayoutParams(dp(180), dp(28), Gravity.CENTER))
-+        // Above the capsule: the line lies on the capsule's lower edge (contract 2.6).
-+        fusion.attach(view)
++        // The line above the capsule (it lies on the capsule's lower edge, contract 2.6); its halo below it.
++        fusion.attach(view, capsule)
 +        view.addOnLayoutChangeListener(layout)
 +        view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
 +            override fun onViewAttachedToWindow(v: View) = layoutCapsule()

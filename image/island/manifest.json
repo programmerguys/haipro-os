@@ -3,7 +3,7 @@
   "repository": "frameworks/base",
   "revision": "7f6de40b6429462d47ba9ba351b99943269c8067",
   "patch": "systemui-probe.patch",
-  "patchSha256": "2a451c9ed43bf2c4f0d1ffc6666aaff613930d7a652b0da617358cb5cb500188",
+  "patchSha256": "08fcc89e71a22f316a8dbea57f1ed9f0accde3a274b689926fc1360fbbafe91e",
   "files": [
     {
       "path": "packages/SystemUI/AndroidManifest.xml",
@@ -105,19 +105,19 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandFusionGeometry.java",
       "beforeSha256": null,
-      "afterSha256": "a5d5f51f16753977da9ce1e4f2f5ad139deff66cbcf837419c3862831f88adf8",
+      "afterSha256": "634f752ce0713dccf96d4ed4e51508bcf9ee86d833f600af5214e4af1e60a35c",
       "source": "system/island/src/com/android/systemui/taku/island/IslandFusionGeometry.java"
     },
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandFusionHint.kt",
       "beforeSha256": null,
-      "afterSha256": "f51ed618611de15b079619dda2bc457d38ec5734ae9630d5af9bf53046e69ba9",
+      "afterSha256": "6cadb87503c220fa3719ef3527255bc888a3767755c749b35ccbd67fcdf82d54",
       "source": "system/island/src/com/android/systemui/taku/island/IslandFusionHint.kt"
     },
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandFusionLine.kt",
       "beforeSha256": null,
-      "afterSha256": "8e5d342776e65ca2fe61242030266bc2a14369c0f22e8e86e85740feae89b19e",
+      "afterSha256": "d43e6dac9329d69f85dd6f2a7fcf72cd9b1f59abddf53bcbec21fc07981c9337",
       "source": "system/island/src/com/android/systemui/taku/island/IslandFusionLine.kt"
     },
     {
@@ -129,7 +129,7 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandFusionPlate.kt",
       "beforeSha256": null,
-      "afterSha256": "427be7773148569299a17a419d0725450448ed69f1fb7fc18abb5e6dd7a10abe",
+      "afterSha256": "07cf7c2a9efe5d4fb7573f5624cfc50c05adaa6c54a547f5c59409c0ee62a896",
       "source": "system/island/src/com/android/systemui/taku/island/IslandFusionPlate.kt"
     },
     {
@@ -213,7 +213,7 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandPresenter.kt",
       "beforeSha256": null,
-      "afterSha256": "496a0dea664881da5567404d42a64437de1c1e165521d3cc245a9ff638b406dd",
+      "afterSha256": "608309728bd3c3abfe030425354deb735a46c0f91013fd36b11904a08673f8c8",
       "source": "system/island/src/com/android/systemui/taku/island/IslandPresenter.kt"
     },
     {
