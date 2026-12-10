@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Fusion FM-6A：按住轮盘的键名、推荐位各项发出的指令、刘海提示（契约 §3.7）。 -->
+<resources>
+  <string name="fusion_wheel_key_ask">问这一屏</string>
+  <string name="fusion_wheel_key_shot">截图</string>
+  <string name="fusion_wheel_key_save">收藏</string>
+  <string name="fusion_wheel_key_translate">翻译</string>
+  <string name="fusion_wheel_item_summary">总结这页</string>
+  <string name="fusion_wheel_item_reply">帮我回复</string>
+  <string name="fusion_wheel_item_explain">解释一下</string>
+  <string name="fusion_wheel_prompt_summary">总结这一页。</string>
+  <string name="fusion_wheel_prompt_reply">帮我写一条回复。</string>
+  <string name="fusion_wheel_prompt_explain">解释一下这一屏。</string>
+  <string name="fusion_wheel_save_unavailable_hint">这一屏还存不了</string>
+  <string name="fusion_wheel_translate_unavailable_hint">这一屏还翻译不了</string>
+  <string name="fusion_wheel_send_failed_hint">没发出去</string>
+</resources>
