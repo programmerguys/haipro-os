@@ -23,8 +23,11 @@ Home (`home/fusion/ask/`, loaded as `ask.AskPart`):
 - `AskTargets` / `RefLabels`: the invocation's `FusionTarget` (FM-3's field when `fieldResolver` names one, else
   the screen; or an entry part's intent target), one-shot per invocation; the label's two lines.
 - `FusionRefTag` / `AskAccessory`: the label 8 dp above the bar, drawn outside the bar's clip (frame a2). Tokens:
-  `Size.Ref`, `Type.ref*`, `glassStrong`, `shadowFloat`. Light or dark comes from `FusionAppearance` (OverApp).
-- `SideKeyHold`: a pure state machine for the 300 ms decision and the hold.
+  `Size.Ref`, `Type.ref*`, `glassStrong`, `shadowFloat`. Light only for now, like the bar under it (departure 9).
+  A tap on the label stays on the label; the × has a 44 dp touch area around its 30 dp circle.
+- `SideKeyHold`: a pure state machine for the 300 ms decision and the hold. If the key stops being readable while
+  held, the release can no longer arrive, so the recording is cancelled like any other interruption and nothing is
+  sent.
 - `AnswerRule`: a pure function for card-action acknowledgement, short answers as hints, and the "do it in the
   background" offer.
 - Resources `fusion_ask_strings.xml` (values, values-zh). Skill reference `haipro-fusion/references/ask.md`. Device
@@ -65,12 +68,21 @@ Home (`home/fusion/ask/`, loaded as `ask.AskPart`):
    longs. `hasKey(…, 32)` exists for a 32-bit kernel.
 8. **Window title.** Most app windows are titled `com.app/.Activity`. Such a technical title falls back to the first
    visible text of a view whose id contains `title`. This is checked in V8.
+9. **The quote label is light in dark mode too.** The contract gives the label a dark theme (`FusionAppearance`,
+   OverApp), but the ask bar it sits on (`TextComposer`) has only a light face today. A dark label on a light bar
+   reads as two separate objects, so until the bar gets a dark face the label uses the light colours whatever the
+   system theme. `RefTagColors.Dark` stays defined; `AskAccessory` switches back in one line, together with the bar.
+10. **The keyboard stays up while holding to talk.** The bar opens in text mode with the keyboard up (a release
+   before 300 ms just types). When the hold starts dictation, the composer keeps its focus and keeps the keyboard
+   shown across dictation start and stop (its existing behaviour for the mic button); the text field is hidden
+   and the waveform and live transcript take its place. The keyboard going away while listening does not close the
+   bar. Frame a2 does not show the keyboard's state; QA ③ should compare on the device.
 
 ## Local DoD
 
 | Check | Result |
 | --- | --- |
-| `bash system/assistant/test-fusion-sidekey-host.sh` (android.jar `-Werror` pass, API check, JVM pass) | pass, 69 checks |
+| `bash system/assistant/test-fusion-sidekey-host.sh` (android.jar `-Werror` pass, API check, JVM pass) | pass, 76 checks (after the QA ①/② fixes) |
 | `bash system/assistant/test-fusion-core-host.sh` | pass |
 | `./gradlew --max-workers=4 :taku-home:testDebugUnitTest :taku-agent-bridge:testDebugUnitTest` (JDK 17) | taku-home 455 tests, 0 failed (45 new: SideKeyHoldTest 13, AnswerRuleTest 12, AskTargetsTest 12, AssistFactsReaderTest 8); taku-agent 376, 0 failed |
 | `npm run check:fusion` | tokens match, 19/19 fixtures, red lines: 33 files, 0 violations |
@@ -79,7 +91,8 @@ Home (`home/fusion/ask/`, loaded as `ask.AskPart`):
 DoD coverage: `SideKeyHoldTest` covers released before the invocation, released 1 ms before the decision,
 released after it, never released (60 s), screen off while deciding or holding, out-of-order and repeated edges,
 a press from long ago, an unreadable key, `hold` off, and a second open of the same invocation.
-`test-fusion-sidekey-host.sh` covers KEY_POWER only, device loss, re-arm, stale readers and malformed bytes.
+`test-fusion-sidekey-host.sh` covers KEY_POWER only, device loss, re-arm, eight concurrent re-arms probing once,
+stale readers and malformed bytes.
 `AssistFactsReaderTest` covers several windows, WebView nodes, passwords, a blocked page, more than 2048 nodes and
 a 10,000-deep chain. `AskTargetsTest` covers R1, R12 and the one-shot / × rules.
 
@@ -94,6 +107,6 @@ contract §3.3. If V2 fails, set `fusion.sidekey.params.hold` to false in the bu
 
 | Lane | Reviewer | Result |
 | --- | --- | --- |
-| ① logic and concurrency | Codex `gpt-6-luna` | pending |
-| ② visual and restraint (a1–a4) | Fable 5.2 | pending |
+| ① logic and concurrency | Codex `gpt-6-luna` | 2 must-fix (concurrent re-arm, unreadable while held): fixed |
+| ② visual and restraint (a1–a4) | Fable 5.2 | 4 must-fix (label in dark mode, 500 face, line height, tap-through / × area): fixed |
 | ③ Pixel 9 | device lane | pending |

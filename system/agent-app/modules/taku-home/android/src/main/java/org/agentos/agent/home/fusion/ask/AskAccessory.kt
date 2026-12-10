@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.agentos.agent.home.fusion.ask
 
-import android.content.res.Configuration
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -9,7 +8,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -18,8 +16,6 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.StateFlow
 import org.agentos.agent.home.R
 import org.agentos.agent.home.assistant.InvocationScreenshot
-import org.agentos.agent.home.fusion.core.FusionAppearance
-import org.agentos.agent.home.fusion.core.FusionHost
 import org.agentos.agent.home.fusion.core.FusionSeams
 import org.agentos.agent.home.fusion.core.FusionTokens
 
@@ -51,9 +47,9 @@ internal class AskAccessory(
   override fun Draw(scope: BoxScope, field: FusionSeams.ComposerField) {
     val current by targets.state.collectAsState()
     val label = RefLabels.label(current, words()) ?: return
-    val dark = (LocalConfiguration.current.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-    val theme = FusionAppearance.resolve(FusionAppearance.Surface.OverApp, systemDark = dark, chatDark = false, policy = FusionHost.policy)
-    val colors = if (theme == FusionAppearance.Theme.Dark) RefTagColors.Dark else RefTagColors.Light
+    // The label sits on the bar and follows it: the bar is light only today, so the label is too, whatever the system
+    // theme (FM-2 status, departure 9). Switch both together once the bar has a dark face.
+    val colors = RefTagColors.Light
     val gap = with(LocalDensity.current) { FusionTokens.Size.Ref.aboveBar.toPx() }
     FusionRefTag(
       label, colors, stringResource(R.string.fusion_ask_remove_reference), onRemove,

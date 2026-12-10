@@ -33,7 +33,7 @@ import org.json.JSONObject;
  *       text).</li>
  *   <li><b>Failure.</b> A device that fails or ends is dropped; when none is left the watch is unavailable, the
  *       section turns {@code null} and nothing retries on its own (no log flood). {@link #rearm} probes again, at
- *       most once per interval (the {@code fusion/sidekey/arm} action).</li>
+ *       most once per interval and never twice at once (the {@code fusion/sidekey/arm} action).</li>
  *   <li><b>Malformed input.</b> Bytes are taken in fixed-size {@code input_event} records (24 bytes for a 64-bit
  *       broker, 16 for 32-bit); a record of any content is either an edge or ignored, so no byte sequence can stop a
  *       reader.</li>
@@ -73,6 +73,8 @@ final class FusionSideKeyWatch {
     /** Bumped by every probe: readers of an older probe stop touching the state. */
     private int generation;
     private long probedAtElapsed = Long.MIN_VALUE / 2;
+    /** A {@link #rearm} probe is running: concurrent re-arms back off instead of starting a second one. */
+    private boolean probing;
 
     FusionSideKeyWatch() {
         this(() -> readDevicesFile(DEVICES_FILE), FileInputStream::new, System::currentTimeMillis,
@@ -135,9 +137,17 @@ final class FusionSideKeyWatch {
      */
     boolean rearm(long minIntervalMs) {
         synchronized (this) {
-            if (available || elapsedClock.getAsLong() - probedAtElapsed < minIntervalMs) return false;
+            long now = elapsedClock.getAsLong();
+            if (available || probing || now - probedAtElapsed < minIntervalMs) return false;
+            // Claim the probe under the same lock as the check: a second caller sees it and backs off.
+            probing = true;
+            probedAtElapsed = now;
         }
-        start();
+        try {
+            start();
+        } finally {
+            synchronized (this) { probing = false; }
+        }
         return true;
     }
 

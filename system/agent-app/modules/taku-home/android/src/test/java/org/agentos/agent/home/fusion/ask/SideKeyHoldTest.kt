@@ -96,7 +96,12 @@ class SideKeyHoldTest {
     assertTrue(effects.isEmpty())
     val (h, _) = opened(held())
     h.on(Event.Tick(1_300))
-    assertEquals("the watch lost the device while held: finish", listOf(Effect.FinishVoice("unreadable")), h.on(Event.Key(null, 2_000)))
+    assertEquals("the watch lost the device while held: cancel, never send half-said", listOf(Effect.CancelVoice),
+      h.on(Event.Key(null, 2_000)))
+    assertEquals(Phase.Done, h.state.phase)
+    assertEquals("unreadable", h.state.ended)
+    // The key coming back (with a release) after the cancel finishes nothing.
+    assertTrue(h.on(Event.Key(released(at = wall + 1_200, edge = 13), 2_200)).isEmpty())
     val (deciding, _) = opened(held())
     assertTrue(deciding.on(Event.Key(null, 1_100)).isEmpty())
     assertEquals(Phase.Text, deciding.state.phase)

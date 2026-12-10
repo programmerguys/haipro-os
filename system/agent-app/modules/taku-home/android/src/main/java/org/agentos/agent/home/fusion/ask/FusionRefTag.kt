@@ -5,6 +5,7 @@ import android.graphics.BlurMaskFilter
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -36,10 +38,12 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -73,18 +77,23 @@ internal data class RefTagColors(
 /**
  * The quote label above the ask bar (frame a2): icon 20, "App · title" (14/500) over "window content · N chars"
  * (12/400, text2), a "writable" pill for a write-back field, and a 30 dp × (icon 16, text3). Radius 16, padding
- * 8 / 6 / 8 / 12, gap 10, glassStrong with the float shadow. It only draws; [onRemove] is the ×.
+ * 8 / 6 / 8 / 12, gap 10, glassStrong with the float shadow. [onRemove] is the ×; its touch area is
+ * [FusionTokens.Size.minTouch] around the 30 dp circle, which keeps its drawn size and its place in the row. A tap
+ * anywhere else on the label is taken by the label, so it never reaches a full-screen "tap outside to close" layer.
  */
 @Composable
 internal fun FusionRefTag(label: RefLabels.Label, colors: RefTagColors, removeDescription: String, onRemove: () -> Unit, modifier: Modifier = Modifier) {
   val size = FusionTokens.Size.Ref
   val shape = RoundedCornerShape(size.radius)
   val body = TakuTheme.type.bodyMd.fontFamily
+  // The 500 tokens use the face's real Medium file: with the Regular family Compose would have to synthesise it.
+  val bodyMedium = TakuTheme.type.bodyMdMedium.fontFamily
   Row(
     modifier
       .fusionShadow(colors.shadow, size.radius)
       .clip(shape)
       .background(colors.background)
+      .consumeTaps()
       .padding(start = size.paddingLeft, top = size.paddingTop, end = size.paddingRight, bottom = size.paddingBottom),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -92,12 +101,12 @@ internal fun FusionRefTag(label: RefLabels.Label, colors: RefTagColors, removeDe
     RefIcon(label.icon, size.icon, colors.text2)
     Column(Modifier.weight(1f, fill = false)) {
       Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        BasicText(label.title, style = FusionTokens.Type.refTitle.style(body, colors.text), maxLines = 1,
+        BasicText(label.title, style = FusionTokens.Type.refTitle.style(bodyMedium, colors.text), maxLines = 1,
           overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
         label.tag?.let { tag ->
           Box(Modifier.height(size.tagHeight).clip(CircleShape).background(colors.inverse).padding(horizontal = size.tagPaddingX),
             contentAlignment = Alignment.Center) {
-            BasicText(tag, style = FusionTokens.Type.refTag.style(body, colors.onInverse), maxLines = 1)
+            BasicText(tag, style = FusionTokens.Type.refTag.style(bodyMedium, colors.onInverse), maxLines = 1)
           }
         }
       }
@@ -105,21 +114,47 @@ internal fun FusionRefTag(label: RefLabels.Label, colors: RefTagColors, removeDe
     }
     val press = remember { MutableInteractionSource() }
     val pressed by press.collectIsPressedAsState()
-    Box(
-      Modifier.size(size.close).scale(if (pressed) FusionTokens.Size.pressScale else 1f).clip(CircleShape)
-        .background(if (pressed) colors.pressed else Color.Transparent)
-        .clickable(interactionSource = press, indication = null, onClick = onRemove)
-        .semantics { contentDescription = removeDescription },
-      contentAlignment = Alignment.Center,
-    ) { RefIcon(RefLabels.Icon.Close, size.closeIcon, colors.text3) }
+    // The row lays out a 30 dp slot; the 44 dp touch box is centred on it and overhangs into the gap and padding.
+    Box(Modifier.size(size.close).wrapContentSize(unbounded = true), contentAlignment = Alignment.Center) {
+      Box(
+        Modifier.size(FusionTokens.Size.minTouch)
+          .clickable(interactionSource = press, indication = null, onClick = onRemove)
+          .semantics { contentDescription = removeDescription },
+        contentAlignment = Alignment.Center,
+      ) {
+        Box(
+          Modifier.size(size.close).scale(if (pressed) FusionTokens.Size.pressScale else 1f).clip(CircleShape)
+            .background(if (pressed) colors.pressed else Color.Transparent),
+          contentAlignment = Alignment.Center,
+        ) { RefIcon(RefLabels.Icon.Close, size.closeIcon, colors.text3) }
+      }
+    }
   }
 }
 
-/** The label's [FusionType] as a Compose style: Latin in the app's body face, letter spacing as the token says. */
+/**
+ * The label's [FusionType] as a Compose style: Latin in the app's body face, letter spacing as the token says. The
+ * line box is exactly [FusionType.lineHeight], text centred in it and not trimmed, as on the board (CSS line-height):
+ * that is what adds up to the reference frame's 51.47 dp label.
+ */
 internal fun FusionType.style(family: androidx.compose.ui.text.font.FontFamily?, color: Color) = TextStyle(
   fontFamily = family, fontSize = size, lineHeight = lineHeight, fontWeight = FontWeight(weight),
   letterSpacing = letterSpacingEm.em, color = color,
+  lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
 )
+
+/**
+ * Takes every pointer gesture that lands on the label, after its children (the ×) have had theirs: a tap on the label
+ * is not a tap on whatever lies under it.
+ */
+private fun Modifier.consumeTaps(): Modifier = pointerInput(Unit) {
+  awaitEachGesture {
+    do {
+      val event = awaitPointerEvent()
+      event.changes.forEach { it.consume() }
+    } while (event.changes.any { it.pressed })
+  }
+}
 
 /** Draws [layers] behind a rounded rectangle of [radius]: blurred layers as shadows, a 0-blur layer as a 1 px rim. */
 internal fun Modifier.fusionShadow(layers: List<FusionShadow>, radius: Dp): Modifier = drawBehind {

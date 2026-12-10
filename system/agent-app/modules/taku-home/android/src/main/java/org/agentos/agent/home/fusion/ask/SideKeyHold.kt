@@ -16,6 +16,7 @@ import org.agentos.agent.home.fusion.core.FusionSnapshot
  * | [Params.maxMs] of holding | [Effect.FinishVoice] (forced end) |
  * | screen off, the bar closed or lost focus ([Event.Interrupted]) | [Effect.CancelVoice] while holding; nothing else |
  * | the key cannot be read (no `sidekey` section, `hold` off) | released: text mode, exactly today's behaviour |
+ * | the key stops being readable while held | [Effect.CancelVoice]: an interruption, nothing half-said is sent |
  *
  * A press belongs to this invocation only when it went down at most [PRESS_WINDOW_MS] before the bar opened (the
  * system's long-press timeout plus the assistant's start) and has not been released since; anything else is treated
@@ -107,10 +108,11 @@ class SideKeyHold {
     private fun key(state: State, e: Event.Key): Pair<State, List<Effect>> {
       val k = e.key
       if (k == null) {
-        // The broker lost the key: read as released.
+        // The broker lost the key. Before the decision it reads as released (text mode). While holding, the release
+        // never comes, so the user's speech has no known end: an interruption, cancelled, never sent half-said.
         return when (state.phase) {
           Phase.Deciding -> state.copy(phase = Phase.Text, key = null) to emptyList()
-          Phase.Holding -> state.copy(phase = Phase.Done, key = null, ended = "unreadable") to listOf(Effect.FinishVoice("unreadable"))
+          Phase.Holding -> state.copy(phase = Phase.Done, key = null, ended = "unreadable") to listOf(Effect.CancelVoice)
           else -> state.copy(key = null) to emptyList()
         }
       }

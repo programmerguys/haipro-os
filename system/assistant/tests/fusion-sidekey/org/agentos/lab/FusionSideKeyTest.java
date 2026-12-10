@@ -12,6 +12,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
@@ -97,11 +100,14 @@ public final class FusionSideKeyTest {
     final AtomicLong wall = new AtomicLong(1_765_339_440_000L), elapsed = new AtomicLong(10_000);
     final Map<String, Device> devices = new ConcurrentHashMap<>();
     final AtomicInteger changes = new AtomicInteger();
+    /** Device opens by readers of {@link #watch}: a test swapping a stream waits until the old one was taken. */
+    final AtomicInteger opens = new AtomicInteger();
 
     FusionSideKeyWatch watch(String devicesText, int size) {
         FusionSideKeyWatch w = new FusionSideKeyWatch(() -> devicesText, path -> {
             Device d = devices.get(path);
             if (d == null) throw new IOException("ENOENT " + path);
+            opens.incrementAndGet();
             return d.in;
         }, wall::get, elapsed::get, size);
         w.onChange(changes::incrementAndGet);
@@ -220,6 +226,50 @@ public final class FusionSideKeyTest {
         d.end();
     }
 
+    void concurrentRearmProbesOnce() throws Exception {
+        System.out.println("== concurrent re-arms probe once");
+        devices.clear();
+        AtomicInteger reads = new AtomicInteger();
+        CountDownLatch release = new CountDownLatch(1);
+        boolean[] block = {false};
+        FusionSideKeyWatch w = new FusionSideKeyWatch(() -> {
+            reads.incrementAndGet();
+            if (block[0]) {
+                try { release.await(3, TimeUnit.SECONDS); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            }
+            return "N: Name=\"nothing\"\nH: Handlers=event1\nB: KEY=c000000000000 0\n";
+        }, path -> { throw new IOException("ENOENT"); }, wall::get, elapsed::get, 24);
+        check(!w.start(), "no power key device: unavailable");
+        reads.set(0);
+        block[0] = true;
+        elapsed.addAndGet(30_000);
+        int callers = 8;
+        CyclicBarrier go = new CyclicBarrier(callers);
+        AtomicInteger probed = new AtomicInteger();
+        List<Thread> threads = new ArrayList<>();
+        for (int i = 0; i < callers; i++) {
+            Thread t = new Thread(() -> {
+                try { go.await(3, TimeUnit.SECONDS); }
+                catch (Exception e) { throw new IllegalStateException(e); }
+                if (w.rearm(30_000)) probed.incrementAndGet();
+            });
+            threads.add(t);
+            t.start();
+        }
+        eventually(() -> reads.get() >= 1, "one re-arm is probing (blocked on the devices file)");
+        Thread.sleep(100);  // the other callers have had time to slip past an unguarded check
+        check(reads.get() == 1, "while one probe runs, no second probe starts: " + reads.get() + " reads");
+        release.countDown();
+        for (Thread t : threads) t.join(3_000);
+        check(probed.get() == 1 && reads.get() == 1, "exactly one of " + callers + " concurrent re-arms probed: "
+                + probed.get() + " probed, " + reads.get() + " reads");
+        block[0] = false;
+        check(!w.rearm(30_000), "the claimed probe counts toward the interval");
+        elapsed.addAndGet(30_000);
+        check(w.rearm(30_000) && reads.get() == 2, "after the probe finished and the interval passed, re-arm probes again");
+    }
+
     void staleReadersAreIgnored() throws Exception {
         System.out.println("== a re-probe retires the old readers");
         devices.clear();
@@ -227,7 +277,10 @@ public final class FusionSideKeyTest {
         devices.put("/dev/input/event2", first);
         String text = "N: Name=\"pwrkey\"\nH: Handlers=event2\nB: KEY=10000000000000 0\n";
         FusionSideKeyWatch w = watch(text, 24);
+        int opened = opens.get();
         check(w.start(), "started on the first stream");
+        // The first reader must have taken the first stream before it is swapped, or both readers share the second.
+        eventually(() -> opens.get() > opened, "the first reader opened its stream");
         // A second probe (as if the old device had failed and re-arm ran) opens a new stream.
         Device second = new Device();
         devices.put("/dev/input/event2", second);
@@ -318,6 +371,7 @@ public final class FusionSideKeyTest {
         t.onlyThePowerKey(16);
         t.malformedBytesDoNotStopTheReader();
         t.rearm();
+        t.concurrentRearmProbesOnce();
         t.staleReadersAreIgnored();
         t.eventSizeGuard();
         t.groupAndFeed();
