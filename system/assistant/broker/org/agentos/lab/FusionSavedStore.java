@@ -48,6 +48,9 @@ import org.json.JSONObject;
  *       path must be absolute and normal (no {@code ..}), lie strictly below a staging root, and no component below
  *       that root may be a symbolic link; the file itself must be a regular file. It is copied in (never moved
  *       across owners), then the staged copy is deleted.</li>
+ *   <li><b>Index size.</b> The index keeps a short preview (200 code points), the title (120) and the note (≤ 500
+ *       chars); the full text is in the body. HaiproStateFile caps the index at 4 MiB, which 2000 items fit unless
+ *       nearly every one carries a maximal CJK note; past that cap the add answers {@code SAVED_FULL} too.</li>
  *   <li><b>Duplicates.</b> The same kind with the same SHA-256 (file bytes, link URL or text) is stored once: a
  *       second add refreshes {@code savedAt} and answers {@code duplicate: true}.</li>
  * </ul>
@@ -59,7 +62,7 @@ final class FusionSavedStore {
     static final long MAX_ITEM_BYTES = 25L * 1024 * 1024, MAX_TOTAL_BYTES = 512L * 1024 * 1024;
     /** Longest text body (chars). The text menu sends at most 8000 and marks a longer selection {@code cut}. */
     static final int MAX_TEXT_CHARS = 20_000;
-    static final int PREVIEW_CODE_POINTS = 280, TITLE_CODE_POINTS = 120, NOTE_CHARS = 2000, LABEL_CHARS = 120;
+    static final int PREVIEW_CODE_POINTS = 200, TITLE_CODE_POINTS = 120, NOTE_CHARS = 500, LABEL_CHARS = 120;
     static final int MAX_READ_BYTES = 192 * 1024;
     static final Set<String> KINDS = Set.of("text", "link", "file", "image", "screen");
     static final Set<String> FILE_KINDS = Set.of("file", "image", "screen");
