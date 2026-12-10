@@ -6,9 +6,13 @@ import test from 'node:test';
 import {fusionPage, registerFusionPage, resetFusionPageForTest} from './fusionPage.ts';
 import {conversationChatHost, minusOneChatHost} from '../chat/chatHost.ts';
 
-test('no page is registered in FM-0, so the -1 page shows the chat alone', async () => {
-  await import('./page/index.ts');
+test('nothing registers a page until the -1 page loads FM-5\'s entry, which registers one', () => {
+  // The registry itself starts empty: importing fusionPage.ts alone (the conversation Activity does not) shows no page.
   assert.equal(fusionPage(), null);
+  // FM-5: src/fusion/page/index.ts, the module MinusOneFeedRoot imports, registers the page. (It imports React Native
+  // components, so a node test reads it instead of loading it.)
+  const entry = fs.readFileSync(path.join(import.meta.dirname, 'page/index.ts'), 'utf8');
+  assert.match(entry, /registerFusionPage\(FusionPage\);/);
 });
 
 test('a registered page is returned, and a later registration replaces it', () => {
