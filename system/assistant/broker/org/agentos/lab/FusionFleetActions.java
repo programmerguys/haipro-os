@@ -205,11 +205,12 @@ final class FusionFleetActions implements FusionActions.Group {
     }
 
     /**
-     * The {@code delegate.answer} hook: {@code {taskId, askId, optionId}} → {@link RemoteDelegateManager#answer}.
-     * {@value #ANSWER_UNSUPPORTED} when there is no delegated work here or the machine's bridge does not take answers.
+     * The {@code delegate.answer} hook: {@code {taskId: "dg_…", askId, optionId}} → {@link RemoteDelegateManager#answer}.
+     * Other keys the caller (FM-1's {@code fusion/task/answer}) carries along are ignored; the three are validated
+     * there. {@value #ANSWER_UNSUPPORTED} when there is no delegated work here or the machine's bridge does not take
+     * answers.
      */
     static JSONObject answer(RemoteDelegateManager manager, JSONObject spec) throws Exception {
-        WorkItemStore.only(spec, Set.of("taskId", "askId", "optionId"));
         if (manager == null) throw new IllegalStateException(ANSWER_UNSUPPORTED);
         try {
             return manager.answer(spec.optString("taskId"), spec.optString("askId"), spec.optString("optionId"));

@@ -118,6 +118,7 @@ public final class FusionFleetTest {
         String question(String taskId, int turn, String askId, String text) throws Exception {
             event("delegate.question", "dlq-" + taskId + "-" + askId, new JSONObject().put("taskId", taskId).put("nodeId", id).put("turn", turn)
                     .put("askId", askId).put("kind", "permission").put("text", text).put("answerable", true).put("timeoutMs", 600_000)
+                    .put("askedAt", clock.get() - 1_500)
                     .put("detail", "{\"command\":\"git push\"}")
                     .put("options", new JSONArray().put(new JSONObject().put("id", "yes").put("label", "Allow").put("kind", "allow"))
                             .put(new JSONObject().put("id", "no").put("label", "Reject").put("kind", "reject"))));
@@ -279,7 +280,8 @@ public final class FusionFleetTest {
         JSONObject ask = row(store, first).getJSONObject("ask");
         check(ask.getString("askId").equals(q1) && ask.getString("text").equals(text) && ask.getBoolean("answerable")
                 && ask.getJSONArray("options").length() == 2 && ask.getString("detail").equals("{\"command\":\"git push\"}")
-                && ask.getLong("expiresAt") == clock.get() + 600_000 + RemoteDelegateManager.ASK_GRACE_MS, "the question is the run's ask, word for word");
+                && ask.getLong("expiresAt") == clock.get() + 600_000 + RemoteDelegateManager.ASK_GRACE_MS
+                && ask.getLong("askedAt") - ask.getLong("sentAt") == 1_500, "the question is the run's ask, word for word (with the Mac's send time)");
         section = feed.await(before, 5_000).getJSONObject("fleet");
         check(node(section, "mac-mini").getInt("needs") == 1, "the machine's row counts one run that waits for you");
         JSONObject status = group.control("fusion/fleet/status", new JSONObject(), null);
@@ -306,7 +308,6 @@ public final class FusionFleetTest {
 
         // ---- the answer hook: signed delegate.answer, once per ask.
         System.out.println("answers");
-        rejects("UNSUPPORTED_PARAMETER", () -> FusionActions.callHook("delegate.answer", new JSONObject().put("taskId", first).put("x", 1)));
         rejects("DELEGATE_OPTION_INVALID", () -> FusionActions.callHook("delegate.answer", new JSONObject().put("taskId", first).put("askId", q1).put("optionId", "always")));
         rejects("DELEGATE_ASK_INVALID", () -> FusionActions.callHook("delegate.answer", new JSONObject().put("taskId", first).put("askId", "q-1").put("optionId", "yes")));
         rejects("DELEGATE_ID_INVALID", () -> FusionActions.callHook("delegate.answer", new JSONObject().put("taskId", "nope").put("askId", q1).put("optionId", "yes")));
@@ -316,7 +317,9 @@ public final class FusionFleetTest {
         rejects("REMOTE_NODE_UNREACHABLE", () -> FusionActions.callHook("delegate.answer", new JSONObject().put("taskId", first).put("askId", q1).put("optionId", "yes")));
         check(row(store, first).has("ask"), "a machine that is away: a clear error, and the ask stays");
         mini.offline = false;
-        JSONObject answered = FusionActions.callHook("delegate.answer", new JSONObject().put("taskId", first).put("askId", q1).put("optionId", "yes"));
+        // FM-1 may carry its own keys along (its feed task id, the source): the hook reads the three it needs.
+        JSONObject answered = FusionActions.callHook("delegate.answer", new JSONObject().put("taskId", first).put("askId", q1).put("optionId", "yes")
+                .put("source", "delegate").put("id", "dlg-1"));
         check(answered.getBoolean("answered") && answered.getString("decision").equals("allowed") && !answered.getBoolean("duplicate")
                 && mini.lastAnswer.toString().equals(new JSONObject().put("taskId", first).put("askId", q1).put("optionId", "yes").toString()),
                 "the answer goes to the machine as a signed delegate.answer");

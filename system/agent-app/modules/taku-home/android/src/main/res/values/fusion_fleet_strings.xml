@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Fusion FM-6B: the Mac Agent fleet widget. -->
+<resources>
+  <string name="fusion_fleet_title">Mac Agent fleet</string>
+  <string name="fusion_fleet_description">Your Macs at a glance: who is online, what is running, what waits for you.</string>
+  <plurals name="fusion_fleet_needs">
+    <item quantity="one">%d waits for you</item>
+    <item quantity="other">%d wait for you</item>
+  </plurals>
+  <string name="fusion_fleet_running">running</string>
+  <string name="fusion_fleet_phone">This phone</string>
+  <string name="fusion_fleet_offline">Offline</string>
+  <string name="fusion_fleet_latest">Just finished · %1$s</string>
+  <string name="fusion_fleet_just_now">just now</string>
+  <plurals name="fusion_fleet_minutes_ago">
+    <item quantity="one">%d min ago</item>
+    <item quantity="other">%d min ago</item>
+  </plurals>
+  <plurals name="fusion_fleet_hours_ago">
+    <item quantity="one">%d h ago</item>
+    <item quantity="other">%d h ago</item>
+  </plurals>
+  <string name="fusion_fleet_row_description">%1$s, %2$s, %3$d running</string>
+  <string name="fusion_fleet_online">online</string>
+  <string name="fusion_fleet_open">Open the run strip on the -1 page</string>
+</resources>

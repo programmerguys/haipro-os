@@ -1480,6 +1480,8 @@ final class RemoteDelegateManager {
                 .put("expiresAt", "permission".equals(kind) ? now + timeout + ASK_GRACE_MS : 0L);
         String detail = ProactiveEventSources.clip(oneLine(data.optString("detail")), MAX_ASK_DETAIL, false);
         if (!detail.isEmpty()) ask.put("detail", detail);
+        // The machine's own clock when it asked: only for measuring how long a question takes to reach the phone.
+        if (data.optLong("askedAt") > 0) ask.put("sentAt", data.optLong("askedAt"));
         return ask;
     }
 

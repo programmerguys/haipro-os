@@ -1,12 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-<!-- Fusion FM-0 stub: the Mac Agent fleet widget (FM-6B owns it). The component is disabled in the manifest. -->
+<!-- Fusion FM-6B: the Mac Agent fleet widget (4×2 by default, 2×2 at the smallest). No periodic update: it is
+     redrawn when the fleet changes (FleetPart). The component stays disabled until a Mac is configured. -->
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
-    android:minWidth="250dp"
+    android:minWidth="110dp"
     android:minHeight="110dp"
+    android:minResizeWidth="110dp"
+    android:minResizeHeight="110dp"
     android:targetCellWidth="4"
     android:targetCellHeight="2"
+    android:maxResizeHeight="420dp"
     android:updatePeriodMillis="0"
     android:resizeMode="horizontal|vertical"
     android:widgetCategory="home_screen"
+    android:description="@string/fusion_fleet_description"
+    android:previewLayout="@layout/fusion_fleet_widget"
     android:initialLayout="@layout/fusion_fleet_widget" />

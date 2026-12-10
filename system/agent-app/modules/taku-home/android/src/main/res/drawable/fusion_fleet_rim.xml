@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Fusion FM-6B: the dark card's 1 dp rim (white 6 %), drawn over the card; tinted transparent in light. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+  <stroke android:width="1dp" android:color="#FFFFFFFF" />
+  <corners android:radius="24dp" />
+</shape>
