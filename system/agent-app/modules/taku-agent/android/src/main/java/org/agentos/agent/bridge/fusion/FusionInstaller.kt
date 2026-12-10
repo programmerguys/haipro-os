@@ -3,7 +3,6 @@ package org.agentos.agent.bridge.fusion
 
 import android.app.Application
 import android.content.res.Configuration
-import android.os.FileObserver
 import android.util.Log
 import com.haipro.live.policy.Builtins
 import com.haipro.live.policy.ParamsView
@@ -34,7 +33,8 @@ object FusionInstaller : LiveOsHost.Installer {
   const val WAIT = "fusion.feed.wait"
   const val APPEARANCE = "fusion.appearance"
   val CALLS = listOf(READ, WAIT, APPEARANCE)
-  private const val HOST = "org.agentos.agent.home.fusion.core.FusionHost"
+  /** Home's host, started by name (this module cannot reference Home); consumer-rules.pro keeps it under this name. */
+  const val HOST_CLASS = "org.agentos.agent.home.fusion.core.FusionHost"
 
   override fun install(application: Application) {
     val filesDir: File = application.filesDir ?: throw IllegalStateException("no files directory")
@@ -61,16 +61,16 @@ object FusionInstaller : LiveOsHost.Installer {
   }
 
   private fun startHost(application: Application) {
-    val type = try { Class.forName(HOST, true, FusionInstaller::class.java.classLoader) } catch (_: ClassNotFoundException) { return }
+    val type = try { Class.forName(HOST_CLASS, true, FusionInstaller::class.java.classLoader) } catch (_: ClassNotFoundException) { return }
     val instance = type.getField("INSTANCE").get(null)
     type.getMethod("install", Application::class.java).invoke(instance, application)
   }
 
-  /** `files/fusion/feed.json`: read, and wait for a newer one. The waiting is a FileObserver plus a monitor. */
+  /** `files/fusion/feed.json`: read, and wait for a newer one. The waiting is the shared directory observer plus a monitor. */
   class FeedFile(private val directory: File) {
     private val lock = Object()
     private var changes = 0L
-    private var observer: FileObserver? = null
+    private var observer: SharedDirectoryObserver.Handle? = null
 
     fun prepare() {
       if (!directory.isDirectory && !directory.mkdirs() && !directory.isDirectory) throw IllegalStateException("cannot create $directory")
@@ -126,15 +126,11 @@ object FusionInstaller : LiveOsHost.Installer {
 
     @Synchronized
     private fun ensureObserver() {
-      if (observer != null || !directory.isDirectory) return
-      // Without an observer (it failed to start) the wait still re-reads the file every second.
-      observer = try {
-        object : FileObserver(directory, MOVED_TO or CLOSE_WRITE) {
-          override fun onEvent(event: Int, path: String?) { if (path == FILE) changed() }
-        }.also { it.startWatching() }
-      } catch (e: RuntimeException) {
-        null
-      }
+      if (observer != null) return
+      // Through the process's one observer of this directory (Home's FusionFeedReader watches it too, and a second
+      // FileObserver would silence the first). Without one (no directory yet, or it failed to start) the wait still
+      // re-reads the file every second, and the next wait tries again.
+      observer = SharedDirectoryObserver.watch(directory) { _, path -> if (path == FILE) changed() }
     }
 
     companion object {

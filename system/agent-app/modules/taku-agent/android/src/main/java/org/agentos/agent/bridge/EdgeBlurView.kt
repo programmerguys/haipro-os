@@ -34,6 +34,14 @@ import expo.modules.kotlin.views.ExpoView
  * a 12 dp lens and a 28 dp progressive blur): a row scrolling sideways magnifies vertically, splits
  * colour slightly and softens as it runs off the screen. [EDGE_REFRACTION] is that shader verbatim.
  */
+/**
+ * A zone's sharp edge in px for the shader, or -1 (zone off) when the zone is off or has no length: the shader's ramp
+ * divides by `full − sharp`, and a zero length counts every row past the sharp edge as fully faded (the Fusion −1
+ * page's bare chat once passed 6 → 6 dp and showed only its top 6 dp). Under half a pixel there is nothing to ramp.
+ */
+internal fun edgeZone(sharp: Float, full: Float, density: Float): Float =
+  if (sharp < 0f || kotlin.math.abs(full - sharp) * density < 0.5f) -1f else sharp * density
+
 class EdgeBlurView(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
   var topSharp = -1f; var topFull = 0f
   var bottomSharp = -1f; var bottomFull = 0f
@@ -116,7 +124,7 @@ class EdgeBlurView(context: Context, appContext: AppContext) : ExpoView(context,
     fun pass(dx: Float, dy: Float, share: Float, withFade: Boolean) = RenderEffect.createRuntimeShaderEffect(RuntimeShader(SHADER).apply {
       setFloatUniform("size", width.toFloat(), height.toFloat())
       setFloatUniform("dir", dx, dy)
-      setFloatUniform("zones", if (topSharp < 0f) -1f else topSharp * d, topFull * d, if (bottomSharp < 0f) -1f else bottomSharp * d, bottomFull * d)
+      setFloatUniform("zones", edgeZone(topSharp, topFull, d), topFull * d, edgeZone(bottomSharp, bottomFull, d), bottomFull * d)
       setFloatUniform("sigmaMax", sigma * d * share)
       setFloatUniform("sigmaMin", uniformSigma * d * share)
       setFloatUniform("fade", if (withFade && fade) 1f else 0f)

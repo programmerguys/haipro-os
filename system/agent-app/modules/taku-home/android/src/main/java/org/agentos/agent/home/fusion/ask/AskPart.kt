@@ -94,7 +94,8 @@ object AskPart : FusionHost.Part {
     val session = AssistantSession.get(app)
     answer = AnswerRule(answerParams())
     scope.launch { followSession(session) }
-    // FusionHost starts its feed reader after every part installed: follow the feed from the next loop turn.
+    // From the next loop turn, after every part installed. (FusionHost.feed is one flow for the process's life, so
+    // collecting it earlier would be just as safe; the post only keeps the side-key hold out of install itself.)
     main.post { scope.launch { FusionHost.feed.collect { snapshot -> run(hold.on(SideKeyHold.Event.Key(snapshot.sidekey, now())), app) } } }
   }
 

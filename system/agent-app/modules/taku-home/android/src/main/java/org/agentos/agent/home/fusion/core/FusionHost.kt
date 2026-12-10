@@ -32,7 +32,12 @@ object FusionHost {
   @Volatile private var loadedParts: List<String> = emptyList()
   @Volatile private var reader: FusionFeedReader? = null
   @Volatile private var context: Context? = null
-  private val idle = MutableStateFlow(FusionSnapshot.EMPTY)
+  /**
+   * The feed, for the process's whole life. The reader writes into this one flow, never a flow of its own: parts
+   * install (and some subscribe at once, on `Main.immediate`) before [startFeed] creates the reader, and a getter
+   * that picked "the reader's flow, else an idle one" handed those parts the idle flow for good.
+   */
+  private val snapshots = MutableStateFlow(FusionSnapshot.EMPTY)
   /** Swappable so JVM tests (android.util.Log is a stub there) can capture the log. */
   @Volatile internal var log: (String, Throwable?) -> Unit = { message, error -> Log.w(TAG, message, error) }
   /** Swappable class lookup for JVM tests. */
@@ -40,8 +45,11 @@ object FusionHost {
     try { Class.forName(name, true, FusionHost::class.java.classLoader) } catch (_: ClassNotFoundException) { null }
   }
 
-  /** The latest snapshot (seq rule and boot re-align in [FusionFeedReader.Follower]); EMPTY until a part started it. */
-  val feed: StateFlow<FusionSnapshot> get() = reader?.snapshots ?: idle
+  /**
+   * The latest snapshot (seq rule and boot re-align in [FusionFeedReader.Follower]); EMPTY until the reader started.
+   * Always the same flow, so it is safe to collect at any time, before the reader exists included.
+   */
+  val feed: StateFlow<FusionSnapshot> = snapshots
 
   /** The `fusion.*` policy ports; built-in tables until a table is pushed. */
   val policy: FusionPolicy by lazy { FusionPolicy.live() }
@@ -79,7 +87,7 @@ object FusionHost {
   @Synchronized
   fun startFeed(directory: File) {
     if (reader != null) return
-    reader = FusionFeedReader(directory).also { it.start() }
+    reader = FusionFeedReader(directory, snapshots).also { it.start() }
   }
 
   /**
@@ -127,6 +135,7 @@ object FusionHost {
   internal fun resetForTest() {
     reader?.stop()
     reader = null
+    snapshots.value = FusionSnapshot.EMPTY
     installed = false
     loadedParts = emptyList()
     context = null

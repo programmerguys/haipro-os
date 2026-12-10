@@ -16,7 +16,8 @@ import android.view.WindowManager
  *
  * - [addOverlayView]: a Fusion card / bar / wheel window, for a legal surface × cause pair.
  * - [addLineView]: the notch line and the lit line. They are not "surfaces": the admission table governs them.
- * - [removeOverlayView]: takes either kind away (no cause needed to remove).
+ * - [addProbeView]: the notch's immersive probe, a 1 × 1 window that draws nothing.
+ * - [removeOverlayView]: takes any of them away (no cause needed to remove).
  * - [startFusionActivity]: a Fusion Activity (the ask bar's overlay, a share card), for a legal pair.
  *
  * Each checks the pair before it touches the WindowManager or the Context; an illegal pair throws and shows nothing.
@@ -62,7 +63,16 @@ object FusionSurfaces {
     wm.addView(view, params)
   }
 
-  /** Removes a window added by [addOverlayView] or [addLineView]; a view that is not attached is ignored. */
+  /**
+   * Adds the notch's immersive probe (FM-1, FusionNotchWindow): 1 × 1, alpha 0, not touchable, so nothing appears.
+   * It exists only to receive the status bar's insets, which the line window above the status bar never gets.
+   */
+  fun addProbeView(wm: WindowManager, view: View, params: WindowManager.LayoutParams) {
+    check(params.width <= 1 && params.height <= 1 && params.alpha == 0f) { "FUSION_PROBE: a probe draws nothing" }
+    wm.addView(view, params)
+  }
+
+  /** Removes a window added by [addOverlayView], [addLineView] or [addProbeView]; a view that is not attached is ignored. */
   fun removeOverlayView(wm: WindowManager, view: View) {
     if (view.isAttachedToWindow) wm.removeViewImmediate(view)
   }
