@@ -14,7 +14,7 @@ After a task fails, use **Restore to draft** to recover its text and attachments
 
 Home handoffs open editable drafts. If a handoff displaces an existing draft, the Assistant keeps the displaced text and attachments as a saved draft. The chat screen does not show saved drafts; `composer/read` lists them under `recovery` and `composer/restore` puts one back into an empty editor. See the [installed Assistant draft commands](../system/assistant/assets/skills/taku-open-access/SKILL.md#assistant-drafts).
 
-Android supplies the foreground screenshot when both `assist_structure_enabled` and `assist_screenshot_enabled` are enabled. The system assistant also checks Android's assist metadata before handing off the image. If Android marks the foreground window as protected, `capture/read` reports `no_screenshot`. `capture/accept` returns `CAPTURE_NOT_ACTIONABLE`, and no task starts.
+Android supplies the foreground screenshot when both `assist_structure_enabled` and `assist_screenshot_enabled` are enabled. Taku images turn both on for a fresh user, once; after that only the user changes them (see `image/home/README.md`). The system assistant also checks Android's assist metadata before handing off the image. If Android marks the foreground window as protected, `capture/read` reports `no_screenshot`. `capture/accept` returns `CAPTURE_NOT_ACTIONABLE`, and no task starts.
 
 ## Run the live composer regression
 
