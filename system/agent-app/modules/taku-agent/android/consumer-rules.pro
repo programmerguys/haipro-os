@@ -31,3 +31,18 @@
   <init>();
   public static ** INSTANCE;
 }
+# A collected FileObserver stops watching: AOSP's ObserverThread holds observers weakly and FileObserver.finalize()
+# calls stopWatching(). A field that only stores an observer is write-only to R8, which deletes it, and the watch dies
+# at the first GC. The Pixel 9 release round lost Home's files/fusion watch about 300 ms after start this way: R8
+# removed SharedDirectoryObserver$Entry.stop, the observer's only strong holder. Keep every field typed FileObserver
+# (LivePolicy, HotBundleRuntime, SharedDirectoryObserver's AndroidWatch) and the chain from the object down to the
+# watch. bridge/fusion/SharedDirectoryObserverKeepRulesTest.kt pins these names against the real fields.
+-keepclassmembers class * {
+  android.os.FileObserver *;
+}
+-keepclassmembers class org.agentos.agent.bridge.fusion.SharedDirectoryObserver {
+  java.util.HashMap entries;
+}
+-keepclassmembers class org.agentos.agent.bridge.fusion.SharedDirectoryObserver$Entry {
+  org.agentos.agent.bridge.fusion.SharedDirectoryObserver$Watch watch;
+}

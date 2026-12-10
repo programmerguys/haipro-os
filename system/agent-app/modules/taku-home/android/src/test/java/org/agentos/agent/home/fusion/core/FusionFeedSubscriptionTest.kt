@@ -41,11 +41,11 @@ class FusionFeedSubscriptionTest {
   @Before fun setUp() {
     FusionHost.resetForTest()
     SharedDirectoryObserver.resetForTest()
+    SharedDirectoryObserver.auditPeriodMs = 0
     SharedDirectoryObserver.starter = SharedDirectoryObserver.Starter { directory, sink ->
       starts += directory
       sinks += sink
-      val stop: () -> Unit = { sinks -= sink }
-      stop
+      SharedDirectoryObserver.Watch { sinks -= sink }
     }
     dir = Files.createTempDirectory("fusion-feed").toFile()
   }
@@ -60,8 +60,15 @@ class FusionFeedSubscriptionTest {
   private fun write(seq: Long, extra: String = "") =
     File(dir, FusionFeedReader.FILE).writeText("""{"schema":"haipro.fusion-feed/1","seq":$seq,"at":1,"boot":"b1"$extra}""")
 
+  /** The broker's way: a new file renamed over feed.json (a new inode, whatever the size and mtime). */
+  private fun renameIn(seq: Long) {
+    val tmp = File(dir, ".feed.json.tmp")
+    tmp.writeText("""{"schema":"haipro.fusion-feed/1","seq":$seq,"at":1,"boot":"b1"}""")
+    Files.move(tmp.toPath(), File(dir, FusionFeedReader.FILE).toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+  }
+
   /** What the observer thread would do after the broker renamed a new feed.json into place. */
-  private fun brokerReplacedTheFile() = sinks.forEach { it(SharedDirectoryObserver.MASK, FusionFeedReader.FILE) }
+  private fun brokerReplacedTheFile() = sinks.forEach { it(android.os.FileObserver.MOVED_TO, FusionFeedReader.FILE) }
 
   private fun eventually(what: String, check: () -> Boolean) {
     val deadline = System.nanoTime() + 5_000_000_000L
@@ -127,5 +134,51 @@ class FusionFeedSubscriptionTest {
     reader.stop()
     assertEquals(1, sinks.size)
     assertEquals(setOf(dir.canonicalPath), SharedDirectoryObserver.watched())
+  }
+
+  @Test fun everyNewerSeqReachesTheFlowOnItsOwnEvent() {
+    write(1)
+    FusionHost.startFeed(dir)
+    val seen = CopyOnWriteArrayList<Long>()
+    scope.launch { FusionHost.feed.collect { seen += it.seq } }
+    for (seq in 2L..30L) {
+      write(seq)
+      brokerReplacedTheFile()
+      assertEquals("seq $seq landed on its own event", seq, FusionHost.feed.value.seq)
+    }
+    assertEquals((1L..30L).toList(), seen.toList())
+  }
+
+  @Test fun aLostEventIsCaughtByTheNextAudit() {
+    write(1)
+    FusionHost.startFeed(dir)
+    renameIn(2)
+    // No event (a dropped watch, a full inotify queue): only the audit's rescan tick notices the new file.
+    assertEquals(1L, FusionHost.feed.value.seq)
+    SharedDirectoryObserver.audit()
+    assertEquals(2L, FusionHost.feed.value.seq)
+  }
+
+  @Test fun aRescanTickReReadsOnlyAChangedFile() {
+    write(1)
+    val reader = FusionFeedReader(dir).also { it.start() }
+    assertFalse("nothing moved since the start read", reader.readIfChanged())
+    write(2)
+    // A different size or mtime (the broker renames, so on a device the inode moves too).
+    File(dir, FusionFeedReader.FILE).setLastModified(System.currentTimeMillis() + 5_000)
+    assertTrue(reader.readIfChanged())
+    assertEquals(2L, reader.snapshots.value.seq)
+    assertFalse(reader.readIfChanged())
+    reader.stop()
+  }
+
+  @Test fun theReaderStartsBeforeTheDirectoryExistsAndFollowsItOnceMade() {
+    val late = File(dir, "late/fusion")
+    val reader = FusionFeedReader(late).also { it.start() }
+    assertTrue("the shared observer made the directory", late.isDirectory)
+    File(late, FusionFeedReader.FILE).writeText("""{"schema":"haipro.fusion-feed/1","seq":5,"at":1,"boot":"b1"}""")
+    sinks.forEach { it(android.os.FileObserver.MOVED_TO, FusionFeedReader.FILE) }
+    assertEquals(5L, reader.snapshots.value.seq)
+    reader.stop()
   }
 }
