@@ -1,0 +1,240 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.agentos.lab;
+
+import java.io.File;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.regex.Pattern;
+
+/**
+ * A tree of editable live-UI sources ({@code liveui/*}, {@link LiveUiActions}): the phone's working copy, or a
+ * kit's read-only baseline. Path keys are project-relative ({@code src/livehome/LiveHomeRoot.tsx}) and confined to
+ * {@link #ROOTS}; this class is the only place that turns one into a file.
+ *
+ * <p>A path key is refused unless every segment is a plain name ({@link #SEGMENT}: no {@code .}/{@code ..}, no
+ * hidden file, no separator or control character), it starts with one of {@link #ROOTS} and ends in one of
+ * {@link #EDITABLE_EXTENSIONS}. On disk nothing is followed: every directory from the tree root down to the file
+ * must be a real directory and the file a regular file (a symbolic link anywhere is {@code LIVE_UI_SYMLINK}), and a
+ * write lands through a fresh {@code CREATE_NEW|NOFOLLOW_LINKS} temporary file renamed over the target. Only the
+ * broker (root) writes under {@code /data/haipro/evolve}; the checks keep a confused or hostile caller of the
+ * {@code haipro} op from reaching any other file, and keep a link planted by anything else from being followed.
+ */
+final class LiveUiWorkspace {
+    static final List<String> ROOTS = List.of("src/livehome/", "src/liveapps/", "src/liveshell/");
+    static final List<String> EDITABLE_EXTENSIONS = List.of(".ts", ".tsx", ".js", ".jsx", ".json");
+    static final int MAX_FILE_BYTES = 512 * 1024;
+    static final int MAX_FILES = 2_000;
+    static final int MAX_PATH_CHARS = 240;
+    static final Pattern SEGMENT = Pattern.compile("[A-Za-z0-9_@+-][A-Za-z0-9._@+-]{0,119}");
+
+    final File dir;
+
+    LiveUiWorkspace(File dir) { this.dir = dir; }
+
+    // ------------------------------------------------------------------------------------------------ path keys
+
+    /** The path key, unchanged, when it is an editable file under {@link #ROOTS}; else {@code LIVE_UI_PATH_INVALID}. */
+    static String checkPath(String key) throws HotPatchRejected {
+        if (key == null || key.isEmpty()) throw invalid("path is required");
+        if (key.length() > MAX_PATH_CHARS) throw invalid("path is longer than " + MAX_PATH_CHARS + " characters");
+        if (key.startsWith("/")) throw invalid("path must be project-relative (src/livehome/…), not absolute: " + key);
+        String[] segments = key.split("/", -1);
+        for (String segment : segments) {
+            if (segment.equals("..") || segment.equals(".")) throw invalid("'.' and '..' are not allowed: " + key);
+            if (!SEGMENT.matcher(segment).matches()) throw invalid("'" + printable(segment) + "' is not a plain file or directory name in " + printable(key));
+        }
+        if (!underRoots(key)) throw new HotPatchRejected("LIVE_UI_PATH_OUTSIDE", key + " is outside " + String.join(", ", ROOTS));
+        if (!editable(key)) throw invalid(key + " is not one of " + String.join(" ", EDITABLE_EXTENSIONS));
+        return key;
+    }
+
+    /** A directory prefix for {@code liveui/list}: empty, or a root or a directory under one. */
+    static String checkPrefix(String prefix) throws HotPatchRejected {
+        if (prefix == null || prefix.isEmpty()) return "";
+        String trimmed = prefix.endsWith("/") ? prefix.substring(0, prefix.length() - 1) : prefix;
+        if (trimmed.isEmpty() || trimmed.startsWith("/")) throw invalid("prefix must be project-relative: " + prefix);
+        for (String segment : trimmed.split("/", -1)) {
+            if (segment.equals("..") || segment.equals(".") || !SEGMENT.matcher(segment).matches()) throw invalid("bad prefix " + printable(prefix));
+        }
+        String dirPrefix = trimmed + "/";
+        boolean ok = false;
+        for (String root : ROOTS) ok |= dirPrefix.startsWith(root) || root.startsWith(dirPrefix);
+        if (!ok) throw new HotPatchRejected("LIVE_UI_PATH_OUTSIDE", prefix + " is outside " + String.join(", ", ROOTS));
+        return dirPrefix;
+    }
+
+    static boolean underRoots(String key) {
+        for (String root : ROOTS) if (key.startsWith(root) && key.length() > root.length()) return true;
+        return false;
+    }
+
+    static boolean editable(String key) {
+        for (String ext : EDITABLE_EXTENSIONS) if (key.endsWith(ext) && key.length() > ext.length()) return true;
+        return false;
+    }
+
+    private static String printable(String text) {
+        StringBuilder out = new StringBuilder();
+        for (char c : text.toCharArray()) out.append(c < 0x20 || c == 0x7f ? String.format("\\u%04x", (int) c) : String.valueOf(c));
+        return out.toString();
+    }
+
+    private static HotPatchRejected invalid(String why) { return new HotPatchRejected("LIVE_UI_PATH_INVALID", why); }
+
+    // ------------------------------------------------------------------------------------------------ files
+
+    /** The file for a checked key; every component from {@link #dir} down must be a real directory (not a link). */
+    File file(String key) throws Exception {
+        checkPath(key);
+        Path root = dir.toPath();
+        refuseLink(root, "workspace root");
+        Path at = root;
+        String[] segments = key.split("/");
+        for (int n = 0; n < segments.length; n++) {
+            at = at.resolve(segments[n]);
+            if (Files.isSymbolicLink(at)) throw new HotPatchRejected("LIVE_UI_SYMLINK", key + ": " + root.relativize(at) + " is a symbolic link; refused");
+            if (n < segments.length - 1 && Files.exists(at, LinkOption.NOFOLLOW_LINKS) && !Files.isDirectory(at, LinkOption.NOFOLLOW_LINKS)) {
+                throw new HotPatchRejected("LIVE_UI_PATH_INVALID", key + ": " + root.relativize(at) + " is not a directory");
+            }
+        }
+        return at.toFile();
+    }
+
+    private static void refuseLink(Path path, String what) throws HotPatchRejected {
+        if (Files.isSymbolicLink(path)) throw new HotPatchRejected("LIVE_UI_SYMLINK", what + " " + path + " is a symbolic link; refused");
+    }
+
+    /** The file's bytes, or null when there is no such file. */
+    byte[] read(String key) throws Exception {
+        File file = file(key);
+        if (!Files.exists(file.toPath(), LinkOption.NOFOLLOW_LINKS)) return null;
+        if (!Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS)) throw new HotPatchRejected("LIVE_UI_PATH_INVALID", key + " is not a regular file");
+        if (Files.size(file.toPath()) > MAX_FILE_BYTES) throw new HotPatchRejected("LIVE_UI_FILE_TOO_LARGE", key);
+        return Files.readAllBytes(file.toPath());
+    }
+
+    void write(String key, byte[] data) throws Exception {
+        if (data.length > MAX_FILE_BYTES) throw new HotPatchRejected("LIVE_UI_FILE_TOO_LARGE", key + " is " + data.length + " bytes (max " + MAX_FILE_BYTES + ")");
+        File file = file(key);
+        Path target = file.toPath();
+        if (Files.exists(target, LinkOption.NOFOLLOW_LINKS) && !Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
+            throw new HotPatchRejected("LIVE_UI_PATH_INVALID", key + " is not a regular file");
+        }
+        mkdirs(target.getParent());
+        writeFile(target, data);
+    }
+
+    /** True when the file was there. */
+    boolean delete(String key) throws Exception {
+        Path target = file(key).toPath();
+        if (!Files.exists(target, LinkOption.NOFOLLOW_LINKS)) return false;
+        if (!Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) throw new HotPatchRejected("LIVE_UI_PATH_INVALID", key + " is not a regular file");
+        Files.delete(target);
+        return true;
+    }
+
+    /** Each directory below {@link #dir} up to {@code parent}, created 0700 when missing; links refused. */
+    private void mkdirs(Path parent) throws Exception {
+        Path root = dir.toPath();
+        Path at = root;
+        for (Path part : root.relativize(parent)) {
+            at = at.resolve(part.toString());
+            if (Files.isSymbolicLink(at)) throw new HotPatchRejected("LIVE_UI_SYMLINK", root.relativize(at) + " is a symbolic link; refused");
+            if (!Files.exists(at, LinkOption.NOFOLLOW_LINKS)) {
+                Files.createDirectory(at);
+                ownerOnly(at, true);
+            } else if (!Files.isDirectory(at, LinkOption.NOFOLLOW_LINKS)) {
+                throw new HotPatchRejected("LIVE_UI_PATH_INVALID", root.relativize(at) + " is not a directory");
+            }
+        }
+    }
+
+    /** A fresh temporary file (never through a link), then an atomic rename over the target. */
+    static void writeFile(Path target, byte[] data) throws IOException {
+        Path temp = target.resolveSibling("." + target.getFileName() + ".tmp-" + System.nanoTime());
+        try {
+            try (OutputStream out = Files.newOutputStream(temp, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
+                out.write(data);
+            }
+            ownerOnly(temp, false);
+            Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            Files.deleteIfExists(temp);
+        }
+    }
+
+    static void ownerOnly(Path path, boolean directory) {
+        try {
+            Files.setPosixFilePermissions(path, java.nio.file.attribute.PosixFilePermissions.fromString(directory ? "rwx------" : "rw-------"));
+        } catch (Exception unsupported) {
+            File f = path.toFile();
+            f.setReadable(false, false); f.setWritable(false, false); f.setExecutable(false, false);
+            f.setReadable(true, true); f.setWritable(true, true);
+            if (directory) f.setExecutable(true, true);
+        }
+    }
+
+    /**
+     * Every editable file under {@link #ROOTS}: key → bytes, sorted. A symbolic link anywhere in the tree is
+     * {@code LIVE_UI_SYMLINK} (nothing is followed); files that are not editable (an editor's backup) are skipped.
+     */
+    Map<String, byte[]> snapshot() throws Exception {
+        Map<String, byte[]> out = new TreeMap<>();
+        Path root = dir.toPath();
+        refuseLink(root, "workspace root");
+        for (String r : ROOTS) {
+            Path top = root;
+            for (String part : r.substring(0, r.length() - 1).split("/")) {
+                top = top.resolve(part);
+                refuseLink(top, "directory");
+            }
+            if (Files.isDirectory(top, LinkOption.NOFOLLOW_LINKS)) walk(root, top, out);
+        }
+        return out;
+    }
+
+    private void walk(Path root, Path directory, Map<String, byte[]> out) throws Exception {
+        try (DirectoryStream<Path> entries = Files.newDirectoryStream(directory)) {
+            for (Path entry : entries) {
+                BasicFileAttributes attrs = Files.readAttributes(entry, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                String key = root.relativize(entry).toString().replace(File.separatorChar, '/');
+                if (attrs.isSymbolicLink()) throw new HotPatchRejected("LIVE_UI_SYMLINK", key + " is a symbolic link; refused");
+                if (attrs.isDirectory()) { walk(root, entry, out); continue; }
+                if (!attrs.isRegularFile()) continue;
+                try { checkPath(key); } catch (HotPatchRejected notEditable) { continue; }
+                if (attrs.size() > MAX_FILE_BYTES) throw new HotPatchRejected("LIVE_UI_FILE_TOO_LARGE", key);
+                if (out.size() >= MAX_FILES) throw new HotPatchRejected("LIVE_UI_TOO_MANY_FILES", "more than " + MAX_FILES + " files");
+                out.put(key, Files.readAllBytes(entry));
+            }
+        }
+    }
+
+    /** Replaces the whole tree with {@code files}: built beside it, then swapped in by rename. */
+    static void replaceTree(File dir, Map<String, byte[]> files) throws Exception {
+        File parent = dir.getParentFile();
+        if (!parent.isDirectory() && !parent.mkdirs()) throw new IOException("cannot create " + parent);
+        File incoming = new File(parent, "." + dir.getName() + ".incoming-" + System.nanoTime());
+        File outgoing = new File(parent, "." + dir.getName() + ".old-" + System.nanoTime());
+        try {
+            Files.createDirectory(incoming.toPath());
+            ownerOnly(incoming.toPath(), true);
+            LiveUiWorkspace fresh = new LiveUiWorkspace(incoming);
+            for (Map.Entry<String, byte[]> e : files.entrySet()) fresh.write(e.getKey(), e.getValue());
+            if (Files.exists(dir.toPath(), LinkOption.NOFOLLOW_LINKS)) Files.move(dir.toPath(), outgoing.toPath(), StandardCopyOption.ATOMIC_MOVE);
+            Files.move(incoming.toPath(), dir.toPath(), StandardCopyOption.ATOMIC_MOVE);
+        } finally {
+            EvolveKit.deleteTree(incoming);
+            EvolveKit.deleteTree(outgoing);
+        }
+    }
+}

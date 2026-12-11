@@ -17,6 +17,7 @@ Rules (the owner's 2026-12-10 decision, no permission rings, reliability through
 | State cells | nothing: state survives every other lane | `liveOsCall("state.*")` | trial-period write fencing | B1 |
 | Broker turns | the broker process, turns keep running | — | journal cursor | B2 |
 | On-phone hot patch | TakuAgent JS modules (overlay) | `hotpatch/apply` | `HotBundleWatchdog` | B3 |
+| On-phone self-evolve from source | live desktop / system apps / control center `.tsx` (overlay) | `liveui/apply` → esbuild on the phone → `hotpatch/apply` | `HotBundleWatchdog` | [liveui](liveui.md) |
 | Evolve ledger | everything above, as one commit | `evolve/commit`, `undo`, `clean` | ledger + rescue tile | B4 |
 
 ## Seams (PR A0)
