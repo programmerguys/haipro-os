@@ -203,7 +203,7 @@ class QuickSwitchboard(
     block()
   } catch (denied: SecurityException) {
     WriteOutcome.Denied(null, reasonOf(denied))
-  } catch (failed: RuntimeException) {
+  } catch (failed: Exception) {
     WriteOutcome.Unsupported(reasonOf(failed))
   } catch (failed: LinkageError) {
     WriteOutcome.Unsupported(reasonOf(failed))
@@ -211,7 +211,7 @@ class QuickSwitchboard(
 
   private inline fun <T> read(field: String, degraded: MutableList<String>, block: () -> T): T? = try {
     block()
-  } catch (failed: RuntimeException) {
+  } catch (failed: Exception) {
     degraded += "$field:${reasonOf(failed)}"; null
   } catch (failed: LinkageError) {
     degraded += "$field:${reasonOf(failed)}"; null

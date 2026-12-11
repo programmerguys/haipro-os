@@ -141,7 +141,7 @@ class AndroidQuickPlatform(context: Context) : QuickPlatform {
       traits.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true &&
         traits.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
     }
-  } catch (_: RuntimeException) {
+  } catch (_: Exception) {
     null
   }
 

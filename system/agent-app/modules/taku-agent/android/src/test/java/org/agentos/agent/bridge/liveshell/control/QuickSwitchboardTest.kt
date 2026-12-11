@@ -7,6 +7,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class QuickSwitchboardTest {
+  /** Stands in for CameraAccessException / Settings.SettingNotFoundException: AndroidException extends java.lang.Exception. */
+  private class FakeCheckedException : Exception("checked")
+
   /** A platform whose switches settle only when [settle] says so, and whose fields can be made to throw. */
   private class FakePlatform : QuickPlatform {
     val switches = mutableMapOf(
@@ -17,6 +20,8 @@ class QuickSwitchboardTest {
     /** Keys whose writes apply at once; the rest wait for [settle]. */
     val immediate = mutableSetOf(QuickKey.FLASHLIGHT, QuickKey.DND)
     val throwing = mutableSetOf<String>()
+    /** Fields that throw a checked exception (AndroidException-style), not a RuntimeException. */
+    val throwingChecked = mutableSetOf<String>()
     val outcomes = mutableMapOf<QuickKey, WriteOutcome>()
     var brightness = 0.5
     var volumes = mutableMapOf(VolumeStream.MEDIA to 0.3, VolumeStream.RING to 0.7)
@@ -24,7 +29,10 @@ class QuickSwitchboardTest {
 
     fun settle(key: QuickKey) { requested[key]?.let { switches[key] = it } }
 
-    private fun check(field: String) { if (field in throwing) throw SecurityException("no") }
+    private fun check(field: String) {
+      if (field in throwing) throw SecurityException("no")
+      if (field in throwingChecked) throw FakeCheckedException()
+    }
 
     override fun readSwitch(key: QuickKey): Boolean { check(key.wire); return switches.getValue(key) }
     override fun writeSwitch(key: QuickKey, on: Boolean): WriteOutcome {
@@ -139,6 +147,18 @@ class QuickSwitchboardTest {
     val result = board.setBrightness(0.9)
     assertEquals(ToggleResult.UNSUPPORTED, result.status)
     assertEquals("IllegalStateException", result.reason)
+  }
+
+  @Test fun `a checked exception on read or write degrades instead of escaping`() {
+    platform.throwingChecked += listOf("wifi", "brightness")
+    val state = board.snapshot()
+    assertNull(state.switches[QuickKey.WIFI])
+    assertNull(state.brightness)
+    assertEquals(listOf("wifi:FakeCheckedException", "brightness:FakeCheckedException"), state.degraded)
+    platform.writeBrightness = { throw FakeCheckedException() }
+    val result = board.setBrightness(0.4)
+    assertEquals(ToggleResult.UNSUPPORTED, result.status)
+    assertEquals("FakeCheckedException", result.reason)
   }
 
   @Test fun `brightness and volume are clamped to 0-1`() {
