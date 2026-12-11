@@ -50,6 +50,19 @@ The family read exceptions remain `taku.control`: `requests/list`, `requests/rea
 `skills/credentials/status`. `readSystemAi` also remains a control read. Existing
 secret-request restrictions still apply even to third-party root grants.
 
+Any other well-formed `family/action` method on `$D` that `$D` does not answer itself goes to
+the broker as it is, with `--arg` as its flat body (no `op` or `action` keys). This covers
+`workitems/*`, `ota/*` and the other HaiPro families, and also `liveui/*`, `evolve/*`,
+`hotpatch/*`, `policy/*`, `shell/*`, `fusion/*` and any family added later. The broker
+refuses an action it does not know (`HAIPRO_ACTION_INVALID`). The families an owner can
+grant to an app with `taku.root` are `workitems`, `heartbeat`, `remote`, `delegate`,
+`assets`, `brief`, `daily`, `ota`, `ambient`, `inkboard`, `pulse`, `goals`, `projects`,
+`artifacts`, `github`, `sessions` and `screen`, plus `files/read`. Every other forwarded
+family answers only root, system or shell callers and trusted platform components. Other
+apps get `PERMISSION_DENIED` with `reason:"TRUSTED_CALLER_ONLY"`. `rollback/raise` is not
+exposed to anyone (`reason:"NOT_EXPOSED"`). See the `haipro-live-os` skill for copy-paste
+`liveui/*` calls.
+
 Home follows the same boundary. On `$A`, `taku.control` covers only `assistant/get`,
 `system/open`, `assistant/hint`, `assistant/expand`, `assistant/collapse`,
 `assistant/dismiss`, `assistant/close-input`, `assistant/open-conversation` and

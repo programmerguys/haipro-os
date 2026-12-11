@@ -5,7 +5,9 @@ the app in place, usually in well under a second; no computer is involved. If th
 frame within 3 s (a syntax error, a crash) the app rolls back by itself and the build is quarantined. If it runs but
 looks wrong, undo it (below).
 
-All calls go through the `haipro` native op: `{"op": "haipro", "action": "hotpatch/…", …}`.
+Each action is a `content call` on `content://org.agentos.assistant.open-access`, with the action as the method and its
+flat JSON body as `--arg` (for example `content call --uri content://org.agentos.assistant.open-access --method
+hotpatch/status`). See "How to call" in [../SKILL.md](../SKILL.md).
 
 ## The loop
 

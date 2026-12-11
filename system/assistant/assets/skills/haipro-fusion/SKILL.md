@@ -12,7 +12,9 @@ surfaces the user calls up themselves (side key, text menu, share sheet, wheel).
 
 Everything the user sees there, the Agent can read and do through the same data:
 
-- `fusion/status` (`haipro` native op, `taku_phone.native` with `op: "haipro"`): the one snapshot
+- `fusion/status` (a broker action, called as `content call --uri content://org.agentos.assistant.open-access
+  --method fusion/status --arg '{"afterSeq":0}'`; every `fusion/*` action below is called the same way, with its flat
+  fields as the JSON body and no `op`/`action` keys): the one snapshot
   `haipro.fusion-feed/1` that every surface draws from. `{afterSeq, waitMs ≤ 25000}` long-polls for a newer one.
   A snapshot with only `schema`, `seq`, `at` and `boot` means no Fusion group is installed yet.
 - `content://org.agentos.agent.home-assistant`, methods `fusion/state` and `fusion/act`: what Home shows right now

@@ -2,6 +2,7 @@ package org.agentos.assistant;
 
 import java.util.Set;
 import java.util.function.Predicate;
+import java.util.regex.Pattern;
 
 /** Scope selection happens before parsing or dispatch and before clearing Binder identity. */
 public final class AgentOpenAccessPolicy {
@@ -21,7 +22,63 @@ public final class AgentOpenAccessPolicy {
             "skills/read", "skills/community/catalog", "skills/community/detail",
             "skills/community/check-update", "skills/credentials/status");
 
+    /**
+     * Families this provider answers itself (or through the RPC/system-AI bridges). A method in one of them is never
+     * forwarded to the broker, so a typo stays {@code UNKNOWN_METHOD} instead of reaching another component.
+     */
+    private static final Set<String> LOCAL_FAMILIES = Set.of(
+            "composer", "capture", "accounts", "requests", "dining", "workspaces", "panels", "events", "card-view",
+            "matter", "reply", "skills", "plugin", "config", "mcpServerStatus", "account", "reactions", "thread", "jev");
+    /** Single local methods inside an otherwise forwarded family. */
+    private static final Set<String> LOCAL_METHODS = Set.of("sessions/removals");
+    /**
+     * HaiPro families an owner may grant to a third-party app ({@code taku.root}); they were reviewed one by one when
+     * they were opened here. Every other forwarded family is for the on-device Agent itself: see {@link #trustedCallerOnly}.
+     */
+    private static final Set<String> GRANTABLE_HAIPRO_FAMILIES = Set.of(
+            "workitems", "heartbeat", "remote", "delegate", "assets", "brief", "daily", "ota", "ambient", "inkboard",
+            "pulse", "goals", "projects", "artifacts", "github", "sessions", "screen");
+    private static final Set<String> GRANTABLE_HAIPRO_METHODS = Set.of("files/read");
+    /**
+     * Broker actions no open-access caller may reach, Agent included. {@code rollback/raise} lifts an anti-downgrade
+     * floor for good (no action lowers it), so one wrong index would lock a component out of every older build;
+     * the Mac's deploy tools raise it through the root client instead.
+     */
+    public static final Set<String> NOT_EXPOSED = Set.of("rollback/raise");
+    /**
+     * Forwarded actions that carry a whole source file or module (a liveui file is up to 512 KB): they get a larger
+     * request budget than the gateway's 48 000 characters. The broker still enforces its own per-file limits.
+     */
+    public static final Set<String> SOURCE_WRITES = Set.of("liveui/write", "hotpatch/apply", "evolve/commit", "policy/put");
+    /** {@code family/action[/sub…]}: lower-case segments, the same shape the broker's action names have. */
+    private static final Pattern ACTION = Pattern.compile("[a-z][a-z0-9-]{0,39}(/[a-z][a-z0-9-]{0,39}){1,4}");
+
     private AgentOpenAccessPolicy() {}
+
+    private static String family(String method) {
+        int slash = method.indexOf('/');
+        return slash < 0 ? method : method.substring(0, slash);
+    }
+
+    /**
+     * Whether {@code method} goes to the broker's {@code haipro} op as it is. Any well-formed {@code family/action} that
+     * this provider does not answer itself does, so a new broker family (liveui/*, evolve/*, …) needs no change here;
+     * the broker refuses an action it does not know ({@code HAIPRO_ACTION_INVALID}) and checks every argument.
+     */
+    public static boolean forwardsToHaipro(String method) {
+        return method != null && ACTION.matcher(method).matches() && !LOCAL_METHODS.contains(method)
+                && !LOCAL_FAMILIES.contains(family(method)) && !NOT_EXPOSED.contains(method);
+    }
+
+    /**
+     * A forwarded action outside the reviewed families: the on-device Agent (root, system, shell) and trusted
+     * platform components only. An owner's {@code taku.root} grant to an ordinary app does not reach it, because
+     * these families rewrite the running system (UI code, policy tables, system APKs).
+     */
+    public static boolean trustedCallerOnly(String method) {
+        return forwardsToHaipro(method) && !GRANTABLE_HAIPRO_FAMILIES.contains(family(method))
+                && !GRANTABLE_HAIPRO_METHODS.contains(method);
+    }
 
     public static String requiredScope(String method) {
         // Draft/option writes can alter a later GUI submission; protect those as well as submit.
@@ -59,11 +116,29 @@ public final class AgentOpenAccessPolicy {
                 // HaiPro: runtime engine switch (agy vs local T3 Engine).
                 || method.startsWith("engine/");
         return ROOT_METHODS.contains(method) || sensitiveFamily && !CONTROL_READS.contains(method)
+                || NOT_EXPOSED.contains(method) || trustedCallerOnly(method)
                 ? "taku.root" : "taku.control";
     }
 
     public static String denial(String method, Predicate<String> allowed) {
+        return denial(method, allowed, false);
+    }
+
+    /**
+     * {@link #denial(String, Predicate)} with the caller's standing: {@code trustedCaller} is root/system/shell or a
+     * trusted platform component ({@code AppPermissionCatalog.isTrustedSubject} for {@code taku.root}).
+     */
+    public static String denial(String method, Predicate<String> allowed, boolean trustedCaller) {
+        if (NOT_EXPOSED.contains(method)) return "PERMISSION_DENIED";
+        if (trustedCallerOnly(method) && !trustedCaller) return "PERMISSION_DENIED";
         return allowed.test(requiredScope(method)) ? null : "PERMISSION_DENIED";
+    }
+
+    /** {@link #denialReason(String, String)}, plus the two refusals no grant can lift. */
+    public static String denialReason(String method, boolean trustedCaller, String by, String mode) {
+        if (NOT_EXPOSED.contains(method)) return "NOT_EXPOSED";
+        if (trustedCallerOnly(method) && !trustedCaller) return "TRUSTED_CALLER_ONLY";
+        return denialReason(by, mode);
     }
 
     /**

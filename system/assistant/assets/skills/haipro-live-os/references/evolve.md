@@ -2,8 +2,9 @@
 
 The evolve ledger: one history over every live lane (policy tables, TakuAgent UI modules, SystemUI / Launcher3
 APKs, rule bundles). Every change you make through it can be undone in one step, and the phone can always go back
-to clean. All actions go through `taku_phone.native` with `op: "haipro"` and a flat body:
-`{"op": "haipro", "action": "evolve/undo"}`.
+to clean. Each action is a `content call` on the open-access provider, with the action as the method and its flat
+fields as `--arg` (see "How to call" in [../SKILL.md](../SKILL.md)):
+`content call --uri content://org.agentos.assistant.open-access --method evolve/undo --arg '{"n":1}'`.
 
 ## What the owner says → what you call
 

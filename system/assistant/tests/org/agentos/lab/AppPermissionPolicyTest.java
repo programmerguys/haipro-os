@@ -49,7 +49,7 @@ public final class AppPermissionPolicyTest {
                 try { return store.check(app, scope).getBoolean("allowed"); }
                 catch (Exception failure) { throw new AssertionError(failure); }
             })), "control-only caller must receive PERMISSION_DENIED: " + method);
-            check(AgentOpenAccessPolicy.denial(method, scope -> true) == null,
+            check(AgentOpenAccessPolicy.denial(method, scope -> true, true) == null,
                     "explicit root/local-agent access remains available: " + method);
         }
         for (String method : new String[]{"readSystemAi", "requests/list", "requests/read", "accounts/read",

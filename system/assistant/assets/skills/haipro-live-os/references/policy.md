@@ -6,7 +6,8 @@ same kernel the hosts run, numbers it, hands it to the process that owns its por
 process's receipt, then keeps it (truth + the last 16 versions). A host tries a new table for `trial.ms` (default
 3 s) and rolls itself back on a fault; `pin` keeps a table even then.
 
-Call through `taku_phone.native` with `op: "haipro"`, `action`, and the flat fields below.
+Call each action with `content call --uri content://org.agentos.assistant.open-access --method <action> --arg
+'<flat fields below as JSON>'` (for example `--method policy/status`). See "How to call" in [../SKILL.md](../SKILL.md).
 
 ## Actions
 

@@ -78,15 +78,19 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             }
         } else {
             JSONObject[] verdict = new JSONObject[1];
+            // Families that rewrite the running system (liveui/*, evolve/*, …) answer only the on-device Agent and
+            // trusted platform components; an owner's grant to an ordinary app does not reach them.
+            boolean trusted = AgentOpenAccessPolicy.trustedCallerOnly(method)
+                    && AppPermissionCatalog.isTrustedSubject(ctx, caller, "taku.root");
             String denied = AgentOpenAccessPolicy.denial(method, scope -> {
                 verdict[0] = AppPermissionProvider.checkLocal(ctx, caller, scope);
                 return verdict[0].optBoolean("allowed", false);
-            });
+            }, trusted);
             if (denied != null) {
                 // The refused app learns which scope it needs and why it lacks it, so it can guide the owner.
                 JSONObject refusal = error(denied);
                 try {
-                    refusal.put("scope", AgentOpenAccessPolicy.requiredScope(method)).put("reason", AgentOpenAccessPolicy.denialReason(
+                    refusal.put("scope", AgentOpenAccessPolicy.requiredScope(method)).put("reason", AgentOpenAccessPolicy.denialReason(method, trusted,
                             verdict[0] == null ? "" : verdict[0].optString("by"), verdict[0] == null ? "" : verdict[0].optString("mode")));
                 } catch (Exception impossible) { throw new IllegalStateException(impossible); }
                 out.putString("result", refusal.toString());
@@ -141,7 +145,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                 return transport(out, new JSONObject().put("ok", true).put("result", result), caller);
             }
             int maxArg = method.equals("artifacts/publish") || method.equals("artifacts/mark")
-                    ? 2_600_000 : AgentGatewayProtocol.MAX_REQUEST;
+                    ? 2_600_000 : AgentOpenAccessPolicy.SOURCE_WRITES.contains(method) ? 600_000 : AgentGatewayProtocol.MAX_REQUEST;
             if (arg != null && arg.length() > maxArg) throw new IOException("INVALID_ARGUMENT");
             JSONObject input = arg == null || arg.isEmpty() ? new JSONObject() : new JSONObject(arg);
             if (diningCallback) return transport(out, DiningPollAccess.brokerCallback(context, input), caller);
@@ -152,13 +156,9 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                 if (input.has("op") || input.has("action")) throw new IOException("UNSUPPORTED_PARAMETER");
                 result = NativeClient.exchange(new JSONObject(input.toString()).put("op", "proactiveEvents").put("action", method.substring(7)));
             }
-            else if (method.startsWith("workitems/") || method.startsWith("heartbeat/") || method.startsWith("remote/")
-                    || method.startsWith("delegate/") || method.startsWith("assets/") || method.startsWith("brief/")
-                    || method.startsWith("daily/")
-                    || method.startsWith("ota/") || method.startsWith("ambient/") || method.startsWith("inkboard/")
-                    || method.startsWith("pulse/") || method.startsWith("goals/") || method.startsWith("projects/")
-                    || method.startsWith("artifacts/") || method.equals("files/read") || method.startsWith("github/")
-                    || AgentOpenAccessPolicy.HAIPRO_SESSION_METHODS.contains(method) || method.startsWith("screen/")) {
+            else if (AgentOpenAccessPolicy.forwardsToHaipro(method)) {
+                // Every other family/action is the broker's `haipro` op (workitems/*, ota/*, liveui/*, evolve/*, a family
+                // added tomorrow): the broker knows its own actions and checks their arguments.
                 if (input.has("op") || input.has("action")) throw new IOException("UNSUPPORTED_PARAMETER");
                 // The GitHub token may come as the credential descriptor instead of the argument; either way it goes only to the broker.
                 if (method.equals("github/token/set")) input.put("token", AssistantAccounts.secret(input, "token", extras));
