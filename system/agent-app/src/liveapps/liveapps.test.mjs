@@ -186,7 +186,9 @@ test('files mock serves the same policy and hides secrets in its own sample tree
 test('the system tools contract is read-only and the native bridge validates slot ids', async () => {
   const contract = sources['SysAppsBridge.ts'];
   const iface = contract.slice(contract.indexOf('export interface SysAppsNative'), contract.indexOf('export const LIST_MAX_ENTRIES'));
-  assert.doesNotMatch(iface, /\b(write|delete|remove|rename|move|copy|open|share|exec|read(File)?)\w*\s*\(/i);
+  // `openSettings` is the one allowed "open": a fixed table of Settings screens, never a path or an intent.
+  const methods = iface.replace(/\bopenSettings\?\(screen: string\)/, '');
+  assert.doesNotMatch(methods, /\b(write|delete|remove|rename|move|copy|open|share|exec|read(File)?)\w*\??\s*\(/i);
   const seen = [];
   const bridge = createSysAppsBridge({
     listDir: async () => '[]', getSlots: async () => JSON.stringify([{id: 'home', state: 'live', bundle: 'abc'}, {id: 'x', state: 'weird'}, {label: 'no id'}]),

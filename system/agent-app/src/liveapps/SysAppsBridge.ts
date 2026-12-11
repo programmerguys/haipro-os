@@ -28,8 +28,23 @@ export interface SysAppsBridge {
   requestGoldenFallback(slot: string, reason: string): Promise<SysResult>;
   /** Fresher currency rates if the host has them; null → the calculator's offline reference table. */
   getRates(): Promise<Record<string, number> | null>;
+  /** Read-only device facts; null when the host has none (mock, older APK). */
+  getSystemInfo(): Promise<SystemInfo | null>;
+  /** The next alarm the system knows of (epoch ms), or null. */
+  getNextAlarm(): Promise<number | null>;
+  /** Opens one of a fixed set of Settings screens (never an arbitrary intent). */
+  openSettings(screen: SettingsScreen): Promise<SysResult>;
   reportReady(): void;
 }
+
+export interface SystemInfo {
+  model: string; manufacturer: string; android: string; sdk: number;
+  battery: number | null; charging: boolean; storageFree: number | null; storageTotal: number | null;
+}
+
+/** SETTINGS_SCREENS in SysAppsBridgeModule.kt. */
+export const SETTINGS_SCREENS = ['main', 'wifi', 'bluetooth', 'display', 'sound', 'battery', 'apps', 'storage', 'date', 'notifications', 'about'] as const;
+export type SettingsScreen = typeof SETTINGS_SCREENS[number];
 
 export interface SysAppsNative {
   listDir(root: string, path: string): Promise<string>;
@@ -37,6 +52,10 @@ export interface SysAppsNative {
   requestGoldenFallback(slot: string, reason: string): Promise<string>;
   getRates(): Promise<string | null>;
   reportReady(): void;
+  /** Absent on APKs older than the system tools host (LiveSysAppActivity). */
+  getSystemInfo?(): Promise<string>;
+  getNextAlarm?(): Promise<string>;
+  openSettings?(screen: string): string;
 }
 
 export const LIST_MAX_ENTRIES = 500;
@@ -78,6 +97,25 @@ export function parseSlots(raw: unknown): LiveSlot[] {
   }));
 }
 
+const short = (value: unknown, max = 40) => typeof value === 'string' ? value.slice(0, max) : '';
+const maybeNum = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+
+export function parseSystemInfo(raw: unknown): SystemInfo | null {
+  const value = parseJson(raw);
+  if (!isRecord(value)) return null;
+  const battery = maybeNum(value.battery);
+  return {
+    model: short(value.model), manufacturer: short(value.manufacturer), android: short(value.android, 16), sdk: num(value.sdk),
+    battery: battery !== null && battery <= 100 ? battery : null, charging: value.charging === true,
+    storageFree: maybeNum(value.storageFree), storageTotal: maybeNum(value.storageTotal),
+  };
+}
+
+export function parseNextAlarm(raw: unknown): number | null {
+  const value = parseJson(raw);
+  return isRecord(value) ? maybeNum(value.at) : null;
+}
+
 function parseResult(raw: unknown): SysResult {
   const value = parseJson(raw);
   if (isRecord(value) && value.ok === true) return {ok: true};
@@ -117,6 +155,19 @@ export function createSysAppsBridge(nativeModule: SysAppsNative | null | undefin
         const raw = parseJson(await native.getRates());
         return isRecord(raw) ? normalizeRates(raw) : null;
       } catch { return null; }
+    },
+    async getSystemInfo() {
+      if (typeof native.getSystemInfo !== 'function') return null;
+      try { return parseSystemInfo(await native.getSystemInfo()); } catch { return null; }
+    },
+    async getNextAlarm() {
+      if (typeof native.getNextAlarm !== 'function') return null;
+      try { return parseNextAlarm(await native.getNextAlarm()); } catch { return null; }
+    },
+    async openSettings(screen) {
+      if (!(SETTINGS_SCREENS as readonly unknown[]).includes(screen)) return {ok: false, error: 'SCREEN_UNKNOWN'};
+      if (typeof native.openSettings !== 'function') return {ok: false, error: 'UNSUPPORTED'};
+      try { return parseResult(native.openSettings(screen)); } catch { return {ok: false, error: 'NATIVE_ERROR'}; }
     },
     reportReady() { try { native.reportReady(); } catch { /* host watchdog decides */ } },
   };
@@ -167,6 +218,12 @@ export function createMockSysAppsBridge(tree: MockTree = SAMPLE_TREE, slots: Liv
       return {ok: true};
     },
     async getRates() { return null; },
+    async getSystemInfo() { calls.push('getSystemInfo'); return null; },
+    async getNextAlarm() { calls.push('getNextAlarm'); return null; },
+    async openSettings(screen) {
+      calls.push(`openSettings:${String(screen)}`);
+      return (SETTINGS_SCREENS as readonly unknown[]).includes(screen) ? {ok: true} : {ok: false, error: 'SCREEN_UNKNOWN'};
+    },
     reportReady() { calls.push('reportReady'); },
   };
 }

@@ -22,6 +22,7 @@ Design source: Figma “Taku Mobile OS”, frames 0, 0-0 … 0-5 and 4-1.
 | New-card generation and headless runtime | `feed/FeedGeneration.kt` |
 | JS bridge for `TakuFeedCard` | `TakuHomeModule.kt` |
 | Live desktop (opt-in `files/live_home_surface`): `HomeBridge` module, switch + breaker, host of the React `LiveHomeRoot` on the main desktop page | `livehome/*.kt`, `../../src/livehome/` |
+| Live shell hosts beyond the desktop (same opt-in): pull down from just under the status bar on a desktop page → React control center (`livehome/LiveTopPull.kt`, `HomeActivity.dispatchTouchEvent`); `TakuHomeBridge.openLiveApp(tool)` / `openControlCenter()`. The hosts themselves (control center overlay launcher, lock canvas, system tools `liveapp://clock\|calc\|files\|settings`, 1.5 s first-frame watchdogs, per-surface breakers, adb entries) live in taku-agent | `../taku-agent/android/src/main/java/org/agentos/agent/bridge/livehosts/`, `…/liveshell/overlay/LiveControlCenterLauncher.kt` |
 | React Native card renderer (`taku-feed-1` catalog) | `../../src/feed/` |
 | Dynamic native Panel pages and shared GenUI root | `panels/PanelPageUi.kt`, `../../src/panels/PanelRoot.tsx` |
 | Design system: tokens, theme, components | `design/` (see `design/README.md`) |

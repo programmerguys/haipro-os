@@ -74,6 +74,17 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
   private val gestures = HomeGesturePolicy()
   private var gesturePointer = -1
   /**
+   * Live shell (files/live_home_surface): a pull down from just under the status bar on a desktop page opens the live
+   * control center (LiveControlCenterLauncher). Read on resume; with the switch off the pull never tracks.
+   */
+  private var liveControlCenter = false
+  private var onDesktopPage = true
+  private val topPull by lazy {
+    val density = resources.displayMetrics.density
+    org.agentos.agent.home.livehome.LiveTopPull(org.agentos.agent.home.livehome.LiveTopPull.DISTANCE_DP * density)
+  }
+  private var topPullBand = 0f
+  /**
    * Plain desktop browsing (nothing Back would close, no AI input, no onboarding takeover): the
    * left/right back gesture is excluded over the full edge height, so an edge swipe always moves
    * the pages instead of sometimes going Back. As the home activity, Home is exempt from
@@ -234,6 +245,7 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
       val assistantState by controller.assistant.state.collectAsStateWithLifecycle()
       val browsing = !controller.backTargetOpen && assistantState.entry == org.agentos.agent.home.assistant.EntryMode.None
       LaunchedEffect(browsing) { setSideEdgesOwned(browsing) }
+      LaunchedEffect(pager) { snapshotFlow { pager.currentPage }.collect { onDesktopPage = it >= PAGE_HOME } }
       TakuTheme { HomeScreen(controller, backdrop, pager, feedList, homeScroll, gestures) }
     }
   }
@@ -249,17 +261,33 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
         gestures.down(event.x, event.y, HomeGesturePolicy.Region(view.width, view.height,
           insets.left, insets.top, insets.right, insets.bottom), ViewConfiguration.get(this).scaledTouchSlop.toFloat(),
           sideEdgesOwned = sideEdgesOwned)
+        if (liveControlCenter) {
+          val statusBar = ViewCompat.getRootWindowInsets(view)?.getInsets(WindowInsetsCompat.Type.statusBars())?.top ?: 0
+          topPullBand = statusBar + org.agentos.agent.home.livehome.LiveTopPull.BAND_DP * resources.displayMetrics.density
+        }
+        livePullDown(event.x, event.y)
       }
       MotionEvent.ACTION_MOVE -> {
         val index = event.findPointerIndex(gesturePointer)
-        if (index >= 0) gestures.move(event.getX(index), event.getY(index))
+        if (index >= 0) {
+          gestures.move(event.getX(index), event.getY(index))
+          if (liveControlCenter && topPull.move(event.getX(index), event.getY(index)))
+            org.agentos.agent.bridge.liveshell.overlay.LiveControlCenterLauncher.open(this, "home-pull")
+        }
       }
-      MotionEvent.ACTION_UP -> gestures.end(false)
-      MotionEvent.ACTION_CANCEL -> gestures.end(true)
+      MotionEvent.ACTION_UP -> { gestures.end(false); if (liveControlCenter) topPull.stop() }
+      MotionEvent.ACTION_CANCEL -> { gestures.end(true); if (liveControlCenter) topPull.stop() }
+      MotionEvent.ACTION_POINTER_DOWN -> if (liveControlCenter) topPull.stop()
       // Keep the original start/owner on pointer handoff; never reclassify an edge gesture.
       MotionEvent.ACTION_POINTER_UP -> if (event.getPointerId(event.actionIndex) == gesturePointer) gesturePointer = -1
     }
     return super.dispatchTouchEvent(event)
+  }
+
+  /** Arms the live control center pull for this gesture only on a plain desktop page with the switch on. */
+  private fun livePullDown(x: Float, y: Float) {
+    if (!liveControlCenter) return
+    topPull.down(x, y, topPullBand, enabled = sideEdgesOwned && onDesktopPage)
   }
 
   override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -355,6 +383,7 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
   override fun onResume() {
     super.onResume()
     pool.host?.onHostResume(this, this)
+    liveControlCenter = org.agentos.agent.bridge.livehosts.LiveSurfaceGate(filesDir, org.agentos.agent.bridge.livehosts.LiveSurfaceGate.CONTROL_CENTER).optedIn
     org.agentos.agent.home.onboarding.OnboardingRepository.get(this).setForeground(true)
     // Invalidation is only a hint; a resume reads the revision again.
     PanelDirectory.get(this).refresh()

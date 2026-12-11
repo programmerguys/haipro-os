@@ -125,6 +125,7 @@ class LiveHomeHost private constructor(
       val decision = runCatching { switch.begin() }.getOrElse { LiveHomeSwitch.Decision(LiveHomeSwitch.Mode.NATIVE, "error") }
       Log.i(TAG, "mode=${decision.mode} reason=${decision.reason}")
       if (decision.mode != LiveHomeSwitch.Mode.LIVE) return null
+      LiveHomeRuntime.registerGoldenCloser()
       val props = Bundle().apply {
         // The desktop's own clear area, in dp: the status bar above, the AI entry strip below.
         putDouble("topInset", topInset.value.toDouble())

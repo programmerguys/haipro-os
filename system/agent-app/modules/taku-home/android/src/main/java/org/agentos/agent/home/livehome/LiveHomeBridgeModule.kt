@@ -32,6 +32,10 @@ import org.json.JSONObject
  * - `getLayout()` → string | null, `saveLayout(json)` → `{ok, error?}`: `files/live_home_layout.json`.
  * - `requestNativeFallback(reason)`: trip the breaker and switch Home to the golden desktop now.
  * - `reportReady()`: the first frame is up (the breaker's arm/commit).
+ * - `openLiveApp(tool)` → `{ok, error?}`: one of Taku's live system tools (`clock` | `calc` | `files` | `settings`, the
+ *   same as `liveapp://<tool>`; bridge/livehosts/sysapps/LiveSysAppActivity.kt). Unknown tools are refused.
+ * - `openControlCenter()` → `{ok}`: the live control center overlay (LiveControlCenterLauncher; a no-op unless the
+ *   live switch allows it).
  * - event `onPackagesChanged` `{packageName, change}` after the catalog took the install/removal/update.
  */
 class LiveHomeBridgeModule : Module() {
@@ -102,6 +106,16 @@ class LiveHomeBridgeModule : Module() {
     }
 
     Function("reportReady") { LiveHomeRuntime.ready(context) }
+
+    Function("openLiveApp") { tool: String? ->
+      if (!org.agentos.agent.bridge.livehosts.sysapps.SysAppRoute.known(tool)) return@Function error("TOOL_UNKNOWN")
+      if (org.agentos.agent.bridge.livehosts.sysapps.LiveSysApps.open(context, tool!!)) ok() else error("LAUNCH_FAILED")
+    }
+
+    Function("openControlCenter") {
+      org.agentos.agent.bridge.liveshell.overlay.LiveControlCenterLauncher.open(context, "home-bridge")
+      ok()
+    }
 
     OnStartObserving(EVENT_PACKAGES_CHANGED) { watchPackages(context) }
     OnStopObserving(EVENT_PACKAGES_CHANGED) { unwatchPackages(context) }

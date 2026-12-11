@@ -36,6 +36,11 @@ export function LiveControlCenter({bridges}: {bridges: LiveShellBridges}) {
   const lease = useMemo(() => createRegionLease(bridges.overlay), [bridges.overlay]);
 
   useEffect(() => bridges.sys.onQuickStateChanged(setState), [bridges.sys]);
+  // First frame on screen: the native host's 1.5 s watchdog (LiveControlCenterLauncher.kt) stands down.
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => { bridges.overlay.reportReady(); });
+    return () => cancelAnimationFrame(frame);
+  }, [bridges.overlay]);
   useEffect(() => bridges.notif.onChanged(() => setShade(bridges.notif.listActive())), [bridges.notif]);
   useEffect(() => {
     const errorUtils = (globalThis as {ErrorUtils?: ErrorUtilsLike}).ErrorUtils;

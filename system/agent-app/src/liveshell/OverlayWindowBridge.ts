@@ -36,6 +36,8 @@ export type OverlayNative = {
   renew?: (leaseMs: number | null) => unknown;
   clearRegions?: () => unknown;
   reportFault?: (reason: string | null) => unknown;
+  /** Absent on APKs older than the on-demand control center host (LiveControlCenterLauncher.kt). */
+  reportReady?: () => unknown;
   status?: () => unknown;
   addListener?: (event: string, listener: (payload: unknown) => void) => Subscription;
 };
@@ -48,6 +50,8 @@ export type OverlayWindow = {
   renew(leaseMs?: number): OverlayAnswer;
   clearRegions(): boolean;
   reportFault(reason: string): boolean;
+  /** The hosted root drew its first frame: native's 1.5 s first-frame watchdog stands down. */
+  reportReady(): boolean;
   status(): OverlayStatus;
   /** Native released every claim (`leaseExpired`, `fault:*`, `hidden`, …). */
   onTouchReleased(listener: (reason: string) => void): () => void;
@@ -169,6 +173,11 @@ export function createOverlayWindow(native: OverlayNative | null | undefined): O
       if (!report) return false;
       try { return report(String(reason).slice(0, 64)) === true; } catch { return false; }
     },
+    reportReady() {
+      const ready = bound('reportReady');
+      if (!ready) return false;
+      try { return ready() === true; } catch { return false; }
+    },
     status() {
       const status = bound('status');
       if (!status) return {...EMPTY_OVERLAY_STATUS};
@@ -286,7 +295,7 @@ export function installOverlayFaultGuard(overlay: OverlayWindow, errorUtils: Err
 
 /** An in-memory overlay for tests and the gallery; it applies the same lease rules as native with an injected clock. */
 export function createMockOverlayWindow(clock: () => number = Date.now): OverlayWindow & {
-  claimed(): TouchRegion[]; faults: string[]; releases: string[];
+  claimed(): TouchRegion[]; faults: string[]; releases: string[]; readies: number[];
 } {
   let regions: TouchRegion[] = [];
   let deadline = 0;
@@ -294,6 +303,7 @@ export function createMockOverlayWindow(clock: () => number = Date.now): Overlay
   const listeners = new Set<(reason: string) => void>();
   const faults: string[] = [];
   const releases: string[] = [];
+  const readies: number[] = [];
   const release = (reason: string) => {
     const had = regions.length > 0;
     regions = [];
@@ -307,7 +317,7 @@ export function createMockOverlayWindow(clock: () => number = Date.now): Overlay
     leaseRemainingMs: Math.max(0, deadline - clock()), fidelity: 'mock', regionApi: true,
   });
   return {
-    faults, releases,
+    faults, releases, readies,
     claimed: () => { expire(); return [...regions]; },
     available: () => true,
     show: async () => { shown = true; return status(); },
@@ -331,6 +341,7 @@ export function createMockOverlayWindow(clock: () => number = Date.now): Overlay
     },
     clearRegions: () => { release('cleared'); return true; },
     reportFault: reason => { faults.push(reason); release(`fault:js:${reason}`); return true; },
+    reportReady: () => { readies.push(clock()); return true; },
     status,
     onTouchReleased(listener) {
       listeners.add(listener);

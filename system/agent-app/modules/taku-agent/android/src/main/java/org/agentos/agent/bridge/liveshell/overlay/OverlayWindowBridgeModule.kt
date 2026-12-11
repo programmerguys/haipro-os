@@ -32,8 +32,14 @@ class OverlayWindowBridgeModule : Module() {
     Function("clearRegions") { LiveOverlay.host(context()).controller.clear(); true }
     /** JS reports its own failure (an error boundary, the global handler): native releases at once. */
     Function("reportFault") { reason: String? ->
-      LiveOverlay.host(context()).controller.fault("js:${reason.orEmpty().take(64)}"); true
+      val why = "js:${reason.orEmpty().take(64)}"
+      LiveOverlay.host(context()).controller.fault(why)
+      // An on-demand control center goes away entirely (and trips its breaker), not just pass-through.
+      LiveControlCenterLauncher.onFault(why)
+      true
     }
+    /** The hosted root drew its first frame (LiveControlCenterLauncher's 1.5 s watchdog). */
+    Function("reportReady") { LiveControlCenterLauncher.ready(); true }
     Function("status") { LiveOverlay.host(context()).status() }
 
     OnStartObserving(EVENT_RELEASED) {
@@ -46,6 +52,7 @@ class OverlayWindowBridgeModule : Module() {
     OnStopObserving(EVENT_RELEASED) { dropListener() }
     OnDestroy {
       LiveOverlay.existing()?.controller?.fault("reactDestroyed")
+      LiveControlCenterLauncher.onFault("reactDestroyed")
       dropListener()
     }
   }
