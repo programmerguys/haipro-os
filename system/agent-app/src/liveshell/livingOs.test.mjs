@@ -126,6 +126,21 @@ test('HomeBridge.setStatusBarStyle accepts only light/dark and degrades on old A
 const flight = {title: 'NH968 · Gate 112', value: '42m', tone: 'live', progress: 1.4,
   rows: [{label: 'Boarding', value: '13:20'}, {label: 'Seat', value: '32A'}, {label: ''}, 7]};
 
+test('the island band sits below the status bar, where its taps are its own', () => {
+  // Pixel 9: a capsule drawn inside the status bar window (0..173 px) was covered by its icons and lost every tap.
+  const launcher = readFileSync(new URL('../../modules/taku-agent/android/src/main/java/org/agentos/agent/bridge/liveshell/island/LiveIslandLauncher.kt', import.meta.url), 'utf8');
+  assert.match(launcher, /OverlayWindowHost\([^)]*avoidStatusBar = true\)/, 'the island band avoids the status bar');
+  const host = readFileSync(new URL('../../modules/taku-agent/android/src/main/java/org/agentos/agent/bridge/liveshell/overlay/OverlayWindowHost.kt', import.meta.url), 'utf8');
+  assert.match(host, /gate\.admit\(event\.actionMasked, event\.x, event\.y\)/, 'the touch guard reads window-local coordinates');
+  assert.doesNotMatch(host, /accepts\(event\.rawX/, 'never screen coordinates: the band does not start at y = 0');
+  const placement = readFileSync(new URL('../../modules/taku-agent/android/src/main/java/org/agentos/agent/bridge/liveshell/overlay/BandPlacement.kt', import.meta.url), 'utf8');
+  assert.doesNotMatch(placement.split('val WINDOW_TYPES')[1].split('\n')[0], /SYSTEM_ERROR|STATUS_BAR/, 'no type layered over the shade or keyguard');
+  // Every claim is band-relative: the capsule's gap below the status bar, the expanded band from its top edge.
+  const content = decodeIslandContent(flight);
+  assert.equal(regionsFor('compact', content, 412)[0].y, island.top);
+  assert.ok(island.top > 0);
+});
+
 test('island content is decoded defensively', () => {
   const content = decodeIslandContent(flight);
   assert.equal(content.title, 'NH968 · Gate 112');
