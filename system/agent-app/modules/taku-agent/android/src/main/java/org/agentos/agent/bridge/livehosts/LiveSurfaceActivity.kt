@@ -6,8 +6,8 @@ import android.os.Looper
 import android.util.Log
 import android.view.ViewGroup
 import android.widget.FrameLayout
-import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
 import com.facebook.react.ReactApplication
 import com.facebook.react.ReactHost
@@ -29,8 +29,14 @@ import java.lang.ref.WeakReference
  *
  * The Activity is its own window: it never overlays another app's touches, and finishing it is always a full
  * recovery. Main thread throughout; JS signals arrive through [LiveSurfaces].
+ *
+ * It must be an [AppCompatActivity] (and so wear an AppCompat theme, `Theme.Taku.LiveSurface.Translucent` in the
+ * module manifest): the shared React host hands it to Expo's `AppContext.onHostResume` / `onHostDestroy`, which
+ * `check(activity is AppCompatActivity)` and would otherwise throw on the main thread and take the whole app
+ * process down with it (main@1aaddebb on the Pixel 9). A host lifecycle call that throws anyway is caught here and
+ * trips this surface's breaker instead.
  */
-abstract class LiveSurfaceActivity : ComponentActivity(), DefaultHardwareBackBtnHandler {
+abstract class LiveSurfaceActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
   /** The AppRegistry root (index.ts). */
   protected abstract val component: String
   /** The gate's surface name ([LiveSurfaceGate.LOCK_CANVAS], …). */
@@ -108,11 +114,19 @@ abstract class LiveSurfaceActivity : ComponentActivity(), DefaultHardwareBackBtn
 
   override fun onResume() {
     super.onResume()
-    if (!fellBack) host?.onHostResume(this, this)
+    val react = host ?: return
+    if (fellBack) return
+    try {
+      react.onHostResume(this, this)
+    } catch (e: RuntimeException) {
+      // A host that rejects this Activity must cost one surface, never the process (Home lives in it too).
+      Log.e(TAG, "$component: onHostResume threw", e)
+      fail("host-resume")
+    }
   }
 
   override fun onPause() {
-    host?.onHostPause(this)
+    hostCall("onHostPause") { it.onHostPause(this) }
     super.onPause()
   }
 
@@ -122,7 +136,7 @@ abstract class LiveSurfaceActivity : ComponentActivity(), DefaultHardwareBackBtn
     // Closed before the first frame without crashing (the user left, the screen went off): not a strike.
     if (armed && !ready) runCatching { gate.disarm() }
     stopSurface()
-    host?.onHostDestroy(this)
+    hostCall("onHostDestroy") { it.onHostDestroy(this) }
     host = null
     super.onDestroy()
   }
@@ -158,6 +172,12 @@ abstract class LiveSurfaceActivity : ComponentActivity(), DefaultHardwareBackBtn
     main.removeCallbacks(watchdog)
     stopSurface()
     onNative(reason)
+  }
+
+  /** A host lifecycle call on the way out: a throw is logged, never rethrown (the Activity is going anyway). */
+  private inline fun hostCall(what: String, call: (ReactHost) -> Unit) {
+    val react = host ?: return
+    try { call(react) } catch (e: RuntimeException) { Log.w(TAG, "$component: $what threw", e) }
   }
 
   private fun stopSurface() {

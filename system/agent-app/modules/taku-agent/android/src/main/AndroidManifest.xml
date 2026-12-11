@@ -81,7 +81,8 @@
     <!-- Live shell native hosts (bridge/livehosts/, liveshell/overlay/LiveControlCenterLauncher.kt). All of them do
          nothing but hand over to the stock UI unless files/live_home_surface exists.
          Both Activities are translucent: until React paints (or when the gate forwards to the stock UI) what shows is
-         whatever was underneath (the lock screen, the desktop), never a blank window.
+         whatever was underneath (the lock screen, the desktop), never a blank window. Their themes must stay AppCompat
+         (res/values/taku_live_surface_theme.xml): LiveSurfaceActivity is an AppCompatActivity, as Expo's host requires.
          Lock canvas: information only over the keyguard (which stays locked); never the unlock, a call or the emergency
          dialer (LiveLockCanvasActivity). Started in-process, or by adb / DUMP holders:
          am start -a org.agentos.agent.action.SHOW_LIVE_LOCK_CANVAS -p <package>. -->
@@ -95,7 +96,7 @@
       android:launchMode="singleTask"
       android:excludeFromRecents="true"
       android:noHistory="true"
-      android:theme="@android:style/Theme.Translucent.NoTitleBar.Fullscreen"
+      android:theme="@style/Theme.Taku.LiveSurface.Translucent.Fullscreen"
       android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|layoutDirection|locale">
       <intent-filter>
         <action android:name="org.agentos.agent.action.SHOW_LIVE_LOCK_CANVAS" />
@@ -109,7 +110,7 @@
       android:label="@string/taku_live_sys_apps"
       android:taskAffinity="org.agentos.agent.livesysapps"
       android:launchMode="singleTop"
-      android:theme="@android:style/Theme.Translucent.NoTitleBar"
+      android:theme="@style/Theme.Taku.LiveSurface.Translucent"
       android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|layoutDirection|locale">
       <intent-filter>
         <action android:name="android.intent.action.VIEW" />
