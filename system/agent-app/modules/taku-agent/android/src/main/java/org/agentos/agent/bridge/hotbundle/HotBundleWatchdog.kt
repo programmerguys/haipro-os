@@ -10,7 +10,7 @@ fun interface HotBundleScheduler {
 }
 
 /**
- * The commit deadline for a TRIAL launch (3000 ms by default) plus the early-death window timer.
+ * The commit deadline for a TRIAL launch ([HotBundleSlotManager.COMMIT_TIMEOUT_MS], 1500 ms) plus the early-death window timer.
  * Armed only once an Activity is actually showing the bundle: a headless JS start renders no frame, so
  * holding it to a first-frame deadline would quarantine good builds.
  */

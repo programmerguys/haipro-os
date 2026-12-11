@@ -11,7 +11,7 @@ import java.util.concurrent.Executor
 interface HotBundleReactHostActivity
 
 /**
- * Which resumed Activities actually show this process's React root. The watchdog's 3 s first-frame
+ * Which resumed Activities actually show this process's React root. The watchdog's 1.5 s first-frame
  * deadline is only meaningful while one of them is in front of the user: a purely native page
  * (ServiceSetupActivity, MenuReviewActivity, …) renders no JS frame, and neither does a backgrounded app,
  * so arming (or staying armed) there would quarantine a healthy build. Activities are tracked by identity

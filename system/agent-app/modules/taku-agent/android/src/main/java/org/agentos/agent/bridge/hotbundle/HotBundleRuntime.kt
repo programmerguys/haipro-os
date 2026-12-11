@@ -3,6 +3,7 @@ package org.agentos.agent.bridge.hotbundle
 import android.app.Activity
 import android.app.Application
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.os.FileObserver
@@ -18,6 +19,7 @@ import com.facebook.react.bridge.ReactContext
 import com.facebook.react.common.build.ReactBuildConfig
 import java.io.File
 import java.lang.ref.WeakReference
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -97,6 +99,15 @@ object HotBundleRuntime {
   /** The runtime behind [emitter] is gone; clears the slot only if nobody newer took it meanwhile. */
   fun releaseQuiesceEmitter(emitter: QuiesceEmitter?): Boolean = emitter != null && quiesceEmitter.compareAndSet(emitter, null)
   private var watchdog: HotBundleWatchdog? = null
+  /** Anti-brick escape hatch (volume up + down held 3 s, or the adb broadcast); see [escapeToGoldenShell]. */
+  private var escapeHatch: EscapeHatchController? = null
+  @Volatile private var appContext: Context? = null
+  /**
+   * Host hook: told (with the trigger) after the escape hatch forced the golden shell, so a host can drop
+   * its own React-driven state. The runtime itself already reloaded React onto the APK bundle and brought
+   * this app's native Home to the front.
+   */
+  val escapeListeners = CopyOnWriteArrayList<(String) -> Unit>()
   private var reactHost: WeakReference<ReactHost>? = null
   private val main by lazy { Handler(Looper.getMainLooper()) }
   private val timers by lazy { Handler(HandlerThread("hot-bundle-watchdog").apply { start() }.looper) }
@@ -122,6 +133,8 @@ object HotBundleRuntime {
       if (e is VirtualMachineError) throw e
       Log.w(TAG, "Live-OS off: ${e.message}")
     }
+    // Before the hot-bundle manager: the hatch must work even when hot bundles are off or failed to start.
+    installEscapeHatch(application)
     if (manager != null) return
     // Opt-in only (files/five_shell_pool); off, nothing is created and no controller is set.
     try { org.agentos.agent.bridge.shells.FiveShells.install(application) } catch (e: Exception) { Log.w(TAG, "five shells off: ${e.message}") }
@@ -192,7 +205,79 @@ object HotBundleRuntime {
       fsVerity = verity,
       log = { Log.i(TAG, it) },
       splitSupported = { splitLoaderInstalled },
+      // APK upgraded / reinstalled since the slots were written: they are reset to the APK bundle.
+      apkFingerprint = ApkFingerprint.current(context),
     )
+  }
+
+  // ------------------------------------------------------------------------------- escape hatch
+
+  private fun installEscapeHatch(application: Application) {
+    if (escapeHatch != null) return
+    appContext = application.applicationContext
+    val onTimers = HotBundleScheduler { delay, task ->
+      val runnable = Runnable { runCatching { task.run() }.onFailure { Log.w(TAG, "escape-hatch task failed", it) } }
+      timers.postDelayed(runnable, delay)
+      Cancellable { timers.removeCallbacks(runnable) }
+    }
+    val hatch = EscapeHatchController(onTimers,
+      onEscape = { trigger -> control.execute { escapeToGoldenShell(trigger) } },
+      onUnlock = { trigger -> control.execute { unlockGoldenShell(trigger) } })
+    escapeHatch = hatch
+    application.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
+      override fun onActivityResumed(activity: Activity) {
+        try { EscapeKeyWindowCallback.attach(activity, hatch) } catch (e: Exception) { Log.w(TAG, "escape keys off for ${activity.javaClass.simpleName}: ${e.message}") }
+      }
+      override fun onActivityPaused(activity: Activity) = hatch.reset()
+      override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
+      override fun onActivityStarted(activity: Activity) {}
+      override fun onActivityStopped(activity: Activity) {}
+      override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+      override fun onActivityDestroyed(activity: Activity) {}
+    })
+    Log.i(TAG, "escape hatch on (volume up + down ${EscapeHatchController.HOLD_MS} ms, ${EscapeHatchController.ACTION_ESCAPE_TO_GOLDEN_SHELL})")
+  }
+
+  /** [EscapeHatchReceiver]: the process may have been started just for this broadcast. */
+  fun onEscapeBroadcast(context: Context, action: String?) {
+    if (appContext == null) appContext = context.applicationContext
+    val hatch = escapeHatch
+    val handled = if (hatch != null) hatch.onBroadcast(action) else when (action) {
+      EscapeHatchController.ACTION_ESCAPE_TO_GOLDEN_SHELL -> { control.execute { escapeToGoldenShell(EscapeHatchController.TRIGGER_BROADCAST) }; true }
+      EscapeHatchController.ACTION_UNLOCK_GOLDEN_SHELL -> { control.execute { unlockGoldenShell(EscapeHatchController.TRIGGER_BROADCAST) }; true }
+      else -> false
+    }
+    if (!handled) Log.w(TAG, "escape receiver ignored action $action")
+  }
+
+  /**
+   * Control thread: golden lock + slots cleared (persisted first, so a crash right after still launches the
+   * APK bundle), React reloaded onto the APK bundle if it ran a slot, host listeners told, native Home shown.
+   */
+  private fun escapeToGoldenShell(trigger: String) {
+    val current = manager
+    val event = current?.let {
+      try { it.escapeToGolden(trigger) } catch (e: Exception) { Log.e(TAG, "escape hatch could not persist the golden lock", e); null }
+    }
+    Log.w(TAG, "escape hatch ($trigger): golden shell locked; was ${plan?.slot?.id ?: "-"}(${plan?.buildId})")
+    if (current != null && plan != null && plan?.slot != Slot.BUILTIN) {
+      onRollback(event ?: RollbackEvent(plan!!.slot, plan?.buildId, Slot.BUILTIN, "escape:$trigger"))
+    }
+    for (listener in escapeListeners) runCatching { listener(trigger) }.onFailure { Log.w(TAG, "escape listener failed", it) }
+    appContext?.let { context ->
+      main.post {
+        try {
+          val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).setPackage(context.packageName)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+          if (home.resolveActivity(context.packageManager) != null) context.startActivity(home)
+        } catch (e: Exception) { Log.w(TAG, "escape hatch: native Home not started: ${e.message}") }
+      }
+    }
+  }
+
+  private fun unlockGoldenShell(trigger: String) {
+    val unlocked = try { manager?.clearGoldenLock(trigger) } catch (e: Exception) { Log.w(TAG, "golden unlock failed", e); null }
+    Log.i(TAG, "golden shell unlock ($trigger): ${unlocked ?: "hot bundles off"}")
   }
 
   private fun leftForeground(activity: Activity) {

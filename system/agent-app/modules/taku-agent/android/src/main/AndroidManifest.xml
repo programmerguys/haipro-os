@@ -51,6 +51,15 @@
       android:noHistory="false"
       android:theme="@android:style/Theme.Translucent.NoTitleBar"
       android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|layoutDirection|locale" />
+    <!-- Anti-brick escape hatch (hotbundle/EscapeHatchAndroid.kt): adb / root only (DUMP), names the package:
+         am broadcast -a org.agentos.agent.ACTION_ESCAPE_TO_GOLDEN_SHELL -p <package>. -->
+    <receiver android:name="org.agentos.agent.bridge.hotbundle.EscapeHatchReceiver" android:exported="true"
+      android:permission="android.permission.DUMP">
+      <intent-filter>
+        <action android:name="org.agentos.agent.ACTION_ESCAPE_TO_GOLDEN_SHELL" />
+        <action android:name="org.agentos.agent.ACTION_UNLOCK_GOLDEN_SHELL" />
+      </intent-filter>
+    </receiver>
     <!-- TakuSurfaceBroker: hands Home's -1 page a SurfacePackage of the hot core's MinusOneFeed
          surface (modules/taku-home/surface-broker.contract.json). App-internal only. -->
     <service android:name="org.agentos.agent.bridge.surface.TakuSurfaceBrokerService" android:exported="false" />

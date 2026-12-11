@@ -59,12 +59,22 @@ sealed class CommitResult {
  * slot_b/{index.android.bundle, manifest.json}
  * active_slot.json      state, atomic temp+fsync+rename
  * quarantine.list       build ids that must never run again
+ * archive/              small JSON records of slots reset by an APK upgrade (newest [ARCHIVE_KEEP])
  * disabled              operator kill switch: always launch the APK bundle
  * auto_cut              opt-in: hot-cut a staged inbox push without waiting for a restart
  * .lock                 cross-process lock
  * ```
  * Every mutation runs under an in-process lock plus an exclusive file lock, re-reads the state from
  * disk and writes it back atomically, so concurrent callers and other processes never lose an update.
+ *
+ * Anti-brick fuses on top of the A/B protocol (Live-OS hardening):
+ * - APK upgrade: every transaction first compares the state's [ApkFingerprint] with the running APK's;
+ *   on a change the slots are deleted and the state reset to the APK bundle (rollback floor and
+ *   quarantine kept; nothing outside [root] touched), so old hot JS never overrides a newer APK.
+ * - Crash fuse: [FAULT_LIMIT] hot-slot faults (crash, first-frame timeout, death before commit) within
+ *   [FAULT_WINDOW_MS] set [GoldenLock]: the APK bundle runs until a build signed above every index seen
+ *   so far is staged, [clearGoldenLock] is called, or the APK changes.
+ * - Escape hatch: [escapeToGolden] quarantines the active build, deletes the slots and sets the lock.
  * Pure JVM: Android specifics (fs-verity, timers, ReactHost) are injected by HotBundleRuntime.
  */
 class HotBundleSlotManager(
@@ -83,6 +93,8 @@ class HotBundleSlotManager(
   private val splitSupported: () -> Boolean = { true },
   /** `File.renameTo`; tests inject a failing rename to exercise [installSlot]'s recovery. */
   private val rename: (File, File) -> Boolean = { from, to -> from.renameTo(to) },
+  /** The running APK's [ApkFingerprint]; null skips the upgrade check (tests, unknown package info). */
+  private val apkFingerprint: String? = null,
 ) {
   /** One in-process lock per directory: JVM file locks are per-process and throw if taken twice. */
   private val lock = LOCKS.computeIfAbsent(root.absoluteFile.normalize().path) { ReentrantLock() }
@@ -170,7 +182,8 @@ class HotBundleSlotManager(
     val incoming = File(root, "$INCOMING_PREFIX${System.nanoTime()}")
     return try {
       val manifest = verifier.verifyEnvelope(envelope)
-      state().let { snapshot -> admit(snapshot, manifest) } // early refusal before copying anything
+      // Early refusal before copying anything; through mutate so an APK upgrade is reconciled first.
+      mutate { it to it }.let { snapshot -> admit(snapshot, manifest) }
       sweepIncoming()
       if (!incoming.mkdirs()) throw IOException("cannot create ${incoming.path}")
       fill(manifest, incoming)
@@ -193,7 +206,10 @@ class HotBundleSlotManager(
           val target = stageTarget(state)
           installSlot(target, incoming)
           val record = SlotRecord(manifest.buildId, manifest.rollbackIndex, manifest.sha256, manifest.size, hostAbi, digest, false, manifest.drill, layerVerity)
-          state.copy(slots = state.slots + (target to record), pending = target, lastEvent = "staged:${target.id}:${manifest.buildId}") to
+          // Admitted while locked = signed above every index seen at lock time: that lifts the fuse.
+          state.goldenLock?.let { log("golden shell unlocked by ${manifest.buildId} (index ${manifest.rollbackIndex} > ${it.indexAtLock})") }
+          state.copy(slots = state.slots + (target to record), pending = target, lastEvent = "staged:${target.id}:${manifest.buildId}",
+            goldenLock = null, faults = if (state.goldenLock != null) emptyList() else state.faults) to
             StageResult.Staged(target, manifest, digest ?: layerVerity[HotBundleManifest.APP_FILE])
         } catch (e: HotBundleRejected) {
           state to StageResult.Rejected(e.code, e.message ?: e.code)
@@ -243,6 +259,11 @@ class HotBundleSlotManager(
   private fun admit(state: HotBundleState, manifest: HotBundleManifest) {
     if (state.status == SlotStatus.TRIAL) throw HotBundleRejected("TRIAL_IN_PROGRESS", "${state.active.id} is still on trial")
     verifier.checkAdmission(manifest, state.rollbackFloor, quarantine.read())
+    state.goldenLock?.let { lock ->
+      if (manifest.rollbackIndex <= lock.indexAtLock) {
+        throw HotBundleRejected("GOLDEN_LOCKED", "golden shell locked (${lock.reason}); needs a build above rollback index ${lock.indexAtLock} or an explicit unlock")
+      }
+    }
     if (manifest.buildId == state.record(state.active)?.buildId) throw HotBundleRejected("SAME_BUILD", manifest.buildId)
   }
 
@@ -330,6 +351,11 @@ class HotBundleSlotManager(
         val previous = state.launch
         if (previous != null && previous.trial && previous.armed && !previous.committed && state.status == SlotStatus.TRIAL && state.active == previous.slot) {
           state = rollback(state, "trial-died-uncommitted", valid = valid).also { events += it.second.reason }.first
+          state = withFault(state, "trial-died-uncommitted")
+        }
+        // Crash fuse / escape hatch: the golden APK bundle, no slot promoted, nothing recorded to commit.
+        state.goldenLock?.let { lock ->
+          return@mutate state.copy(launch = null) to LaunchPlan.builtin(now, (listOf("golden-locked:${lock.reason}") + events).joinToString(","))
         }
         // A split build this process cannot load stays pending for a process that can.
         if (promotePending) state.pending?.takeIf { canSplit || !isSplit(it) }?.let { candidate ->
@@ -408,7 +434,8 @@ class HotBundleSlotManager(
     if (state.status != SlotStatus.TRIAL || launch == null || launch.at != launchAt || launch.buildId != buildId) {
       return@mutate state to null
     }
-    rollback(state, "watchdog-timeout")
+    val (next, event) = rollback(state, "watchdog-timeout")
+    escalate(state, next, event, "watchdog-timeout")
   }
 
   /**
@@ -419,10 +446,35 @@ class HotBundleSlotManager(
     val launch = state.launch ?: return@mutate state to null
     if (launch.slot == Slot.BUILTIN || launch.crashed || launch.survived) return@mutate state to null
     if (clock() - launch.at > EARLY_DEATH_WINDOW_MS) return@mutate state to null
-    if (state.status == SlotStatus.TRIAL) return@mutate rollback(state, "trial-crash")
     val streak = state.crashStreak + 1
-    if (streak >= CRASH_STREAK_LIMIT) return@mutate rollback(state, "early-death-x$streak")
-    state.copy(crashStreak = streak, launch = launch.copy(crashed = true), lastEvent = "early-death:${launch.buildId}:$streak") to null
+    val (next, event) = when {
+      state.status == SlotStatus.TRIAL -> rollback(state, "trial-crash")
+      streak >= CRASH_STREAK_LIMIT -> rollback(state, "early-death-x$streak")
+      else -> state.copy(crashStreak = streak, launch = launch.copy(crashed = true), lastEvent = "early-death:${launch.buildId}:$streak") to null
+    }
+    escalate(state, next, event, "crash")
+  }
+
+  /**
+   * Escape hatch (volume keys held, debug broadcast): quarantines the active build, deletes every slot and
+   * sets [GoldenLock], so this and every later launch runs the APK bundle. Always returns the event the
+   * runtime reloads on (to = BUILTIN), even when the APK bundle was already active.
+   */
+  fun escapeToGolden(trigger: String): RollbackEvent = mutate { state ->
+    val bad = state.active
+    val badBuild = state.record(bad)?.buildId
+    if (badBuild != null) quarantine.add(badBuild)
+    val locked = lockGolden(state, "escape:$trigger")
+    deleteSlotDirs()
+    log("escape hatch ($trigger): ${bad.id}($badBuild) -> builtin, slots cleared")
+    locked.copy(slots = emptyMap()) to RollbackEvent(bad, badBuild, Slot.BUILTIN, "escape:$trigger")
+  }
+
+  /** Explicit unlock of the golden-shell fuse; false when it was not set. Slots stay as they are. */
+  fun clearGoldenLock(reason: String): Boolean = mutate { state ->
+    val lock = state.goldenLock ?: return@mutate state to false
+    log("golden shell unlocked ($reason); was ${lock.reason}")
+    state.copy(goldenLock = null, faults = emptyList(), lastEvent = "golden-unlock:$reason") to true
   }
 
   /** An Activity is showing the bundle of the launch at [launchAt]; from now on its death counts. */
@@ -501,6 +553,73 @@ class HotBundleSlotManager(
     return next to RollbackEvent(bad, badBuild, target, reason)
   }
 
+  /** Records one hot-slot fault at now; [FAULT_LIMIT] within [FAULT_WINDOW_MS] trips the golden lock. */
+  private fun withFault(state: HotBundleState, what: String): HotBundleState {
+    if (state.goldenLock != null) return state
+    val now = clock()
+    // A time in the future (clock moved back) cannot be ordered: drop it rather than lock on it.
+    val recent = state.faults.filter { it <= now && now - it < FAULT_WINDOW_MS } + now
+    val next = state.copy(faults = recent.takeLast(FAULT_LIMIT))
+    return if (recent.size >= FAULT_LIMIT) lockGolden(next, "crash-loop:$what") else next
+  }
+
+  /** [withFault] after a crash/timeout transition; a fuse that trips turns the outcome into "to BUILTIN". */
+  private fun escalate(before: HotBundleState, next: HotBundleState, event: RollbackEvent?, what: String): Pair<HotBundleState, RollbackEvent?> {
+    val faulted = withFault(next, what)
+    val lock = faulted.goldenLock
+    if (lock == null || next.goldenLock != null) return faulted to event
+    return faulted to RollbackEvent(before.active, before.record(before.active)?.buildId, Slot.BUILTIN, lock.reason)
+  }
+
+  private fun lockGolden(state: HotBundleState, reason: String): HotBundleState {
+    val index = maxOf(state.rollbackFloor, state.slots.values.maxOfOrNull { it.rollbackIndex } ?: 0L)
+    log("golden shell locked ($reason): the APK bundle runs until a build above rollback index $index, an unlock or an APK upgrade")
+    return state.copy(
+      active = Slot.BUILTIN, status = SlotStatus.COMMITTED, lastGood = Slot.BUILTIN, pending = null, launch = null,
+      crashStreak = 0, faults = emptyList(), goldenLock = GoldenLock(reason, clock(), index), lastEvent = "golden-lock:$reason",
+    )
+  }
+
+  /**
+   * First step of every transaction: slots written under another APK (or before fingerprints existed)
+   * are deleted and the state reset to the APK bundle. Only `slot_*` directories under [root] go; the
+   * rollback floor, the quarantine and everything outside [root] (user data, `minus_one_surface`) stay.
+   */
+  private fun reconcileApk(state: HotBundleState): HotBundleState {
+    val current = apkFingerprint ?: return state
+    if (state.apkFingerprint == current) return state
+    val slotDirs = slotDirectories()
+    if (state.slots.isEmpty() && state.active == Slot.BUILTIN && state.pending == null && state.goldenLock == null && slotDirs.isEmpty()) {
+      return state.copy(apkFingerprint = current) // first stamp: nothing was written under another APK
+    }
+    try {
+      val dir = File(root, ARCHIVE_DIR)
+      dir.mkdirs()
+      val record = JSONObject().put("at", clock()).put("from", state.apkFingerprint ?: JSONObject.NULL).put("to", current).put("state", state.toJson())
+      AtomicFile(File(dir, "apk-reset-${clock()}.json")).write(record.toString(2).toByteArray(Charsets.UTF_8))
+      dir.listFiles()?.filter { it.name.startsWith("apk-reset-") }?.sortedBy { it.name }?.dropLast(ARCHIVE_KEEP)?.forEach { it.delete() }
+    } catch (e: Exception) {
+      log("apk-reset archive not written: ${e.message}")
+    }
+    deleteSlotDirs()
+    log("APK changed (${state.apkFingerprint ?: "unknown"} -> $current): cleared hot slots ${state.slots.keys.joinToString(",") { it.id }.ifEmpty { "-" }}" +
+      " (active ${state.record(state.active)?.buildId ?: state.active.id}); JS back to the APK bundle; user data kept")
+    return state.copy(
+      active = Slot.BUILTIN, status = SlotStatus.COMMITTED, lastGood = Slot.BUILTIN, pending = null, slots = emptyMap(),
+      launch = null, crashStreak = 0, faults = emptyList(), goldenLock = null, apkFingerprint = current,
+      lastEvent = "apk-changed:reset-to-builtin",
+    )
+  }
+
+  private fun slotDirectories(): List<File> = root.listFiles()?.filter { f ->
+    listOf(Slot.A, Slot.B).any { f.name == it.dirName || f.name == "${it.dirName}.old" }
+  } ?: emptyList()
+
+  private fun deleteSlotDirs() {
+    slotDirectories().forEach { it.deleteRecursively() }
+    AtomicFile.fsyncDirectory(root)
+  }
+
   private fun isSplit(slot: Slot): Boolean = slot.dirName?.let { File(File(root, it), HotBundleManifest.APP_FILE).isFile } ?: false
 
   /**
@@ -557,7 +676,7 @@ class HotBundleSlotManager(
       raf.channel.lock().use {
         stateFile.sweepTemps()
         val before = loadState()
-        val (after, result) = block(before)
+        val (after, result) = block(reconcileApk(before))
         if (after != before) stateFile.write(after.copy(seq = before.seq + 1).toJson().toString(2).toByteArray(Charsets.UTF_8))
         result
       }
@@ -576,9 +695,15 @@ class HotBundleSlotManager(
     const val MANIFEST_FILE = "manifest.json"
     const val LOCK_FILE = ".lock"
     private const val INCOMING_PREFIX = ".incoming-"
-    const val COMMIT_TIMEOUT_MS = 3_000L
+    /** First-frame deadline of a TRIAL launch (device cuts commit in 0.2–0.55 s, see HotCutTimeline). */
+    const val COMMIT_TIMEOUT_MS = 1_500L
     const val EARLY_DEATH_WINDOW_MS = 30_000L
     const val CRASH_STREAK_LIMIT = 2
+    /** Crash fuse: [FAULT_LIMIT] hot-slot faults within this sliding window set the golden lock. */
+    const val FAULT_WINDOW_MS = 10_000L
+    const val FAULT_LIMIT = 2
+    const val ARCHIVE_DIR = "archive"
+    const val ARCHIVE_KEEP = 8
     /** [resolveForLaunch] phase: every slot verification of the launch is done (state not yet written). */
     const val PHASE_VERIFIED = "verified"
   }

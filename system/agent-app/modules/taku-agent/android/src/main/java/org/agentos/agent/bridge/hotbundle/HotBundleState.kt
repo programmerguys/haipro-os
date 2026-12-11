@@ -94,6 +94,25 @@ data class LaunchRecord(
 }
 
 /**
+ * The crash fuse / escape hatch latch: while set, every launch runs the APK's own (golden) bundle and no
+ * hot slot is promoted. Lifted only by a newly signed build above [indexAtLock] (see
+ * HotBundleSlotManager.admit), an explicit unlock, or an APK upgrade (which resets the slots anyway).
+ */
+data class GoldenLock(
+  /** `crash-loop:<last fault>` or `escape:<trigger>`. */
+  val reason: String,
+  val at: Long,
+  /** Highest rollback index this phone had seen (floor and every slot) when the lock was set. */
+  val indexAtLock: Long,
+) {
+  fun toJson(): JSONObject = JSONObject().put("reason", reason).put("at", at).put("indexAtLock", indexAtLock)
+
+  companion object {
+    fun fromJson(json: JSONObject) = GoldenLock(json.getString("reason"), json.getLong("at"), json.optLong("indexAtLock"))
+  }
+}
+
+/**
  * `active_slot.json`. Invariants the manager keeps: while COMMITTED, `lastGood == active`; while
  * TRIAL, `lastGood` is the committed slot to fall back to; `pending` is never the active slot.
  */
@@ -110,6 +129,15 @@ data class HotBundleState(
   /** Consecutive early deaths (crash within the early-death window) of the active build. */
   val crashStreak: Int = 0,
   val lastEvent: String? = null,
+  /**
+   * Fingerprint of the installed APK the slots were written under (see [ApkFingerprint]). Null in a state
+   * written before fingerprints existed. Any other APK means the slots may override newer APK JS.
+   */
+  val apkFingerprint: String? = null,
+  /** Times of the latest hot-slot faults (crash, watchdog timeout, death before commit), oldest first. */
+  val faults: List<Long> = emptyList(),
+  /** Set: the golden (APK) bundle is forced until a newer signed build, an unlock or an APK upgrade. */
+  val goldenLock: GoldenLock? = null,
 ) {
   fun record(slot: Slot): SlotRecord? = if (slot == Slot.BUILTIN) null else slots[slot]
 
@@ -122,6 +150,9 @@ data class HotBundleState(
       .put("rollbackFloor", rollbackFloor).put("slots", slotJson)
       .put("launch", launch?.toJson() ?: JSONObject.NULL).put("crashStreak", crashStreak)
       .put("lastEvent", lastEvent ?: JSONObject.NULL)
+      .put("apkFingerprint", apkFingerprint ?: JSONObject.NULL)
+      .put("faults", JSONArray(faults))
+      .put("goldenLock", goldenLock?.toJson() ?: JSONObject.NULL)
   }
 
   companion object {
@@ -144,6 +175,9 @@ data class HotBundleState(
         launch = json.optJSONObject("launch")?.let(LaunchRecord::fromJson),
         crashStreak = json.optInt("crashStreak"),
         lastEvent = json.optString("lastEvent").takeIf { !json.isNull("lastEvent") && it.isNotEmpty() },
+        apkFingerprint = json.optString("apkFingerprint").takeIf { !json.isNull("apkFingerprint") && it.isNotEmpty() },
+        faults = json.optJSONArray("faults")?.let { a -> (0 until a.length()).map { a.getLong(it) } } ?: emptyList(),
+        goldenLock = json.optJSONObject("goldenLock")?.let(GoldenLock::fromJson),
       )
       if (state.pending == Slot.BUILTIN || state.pending == state.active) throw IOException("pending")
       if (state.active != Slot.BUILTIN && state.active !in slots) throw IOException("active slot has no record")
