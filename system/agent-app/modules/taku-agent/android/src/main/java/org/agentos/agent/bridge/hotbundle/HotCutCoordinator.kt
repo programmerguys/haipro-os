@@ -115,7 +115,7 @@ class HotCutTimeline(val buildId: String?, val triggerAt: Long) {
  * 4. [SurfaceLazyInvalidationRegistry.beginCut]: off-screen surfaces are marked dirty and detached,
  *    only the foreground one(s) will remount;
  * 5. [HotBundleSlotManager.resolveForLaunch] promotes `pending` to TRIAL exactly as a cold start would,
- *    so the 3 s watchdog, quarantine and rollback apply unchanged (gate G3);
+ *    so the 1.5 s watchdog, quarantine and rollback apply unchanged (gate G3);
  * 6. [reload] reloads the one ReactHost in place (red line 1: no second host, no shadow warm-up).
  */
 class HotCutCoordinator(

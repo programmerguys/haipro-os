@@ -147,9 +147,9 @@ class HotBundleSlotManagerTest {
     assertEquals("TRIAL_IN_PROGRESS", m.stageCode(signer.envelope("v2", bytes, 2), bytes))
   }
 
-  // -------------------------------------------------------------------------------- 3 s watchdog
+  // ------------------------------------------------------------------------------ 1.5 s watchdog
 
-  @Test fun watchdogRollsBackAndQuarantinesAfter3sWithoutCommit() {
+  @Test fun watchdogRollsBackAndQuarantinesAfterTheDeadlineWithoutCommit() {
     val m = manager()
     m.ship("good", 1)
     m.stageOk("bad", 2)
@@ -157,7 +157,7 @@ class HotBundleSlotManagerTest {
     val trial = m.resolveForLaunch()
     assertEquals(Slot.B, trial.slot)
     watchdog(m).arm(trial)
-    time.advance(2_999)
+    time.advance(HotBundleSlotManager.COMMIT_TIMEOUT_MS - 1)
     assertTrue(rollbacks.isEmpty())
     assertEquals(SlotStatus.TRIAL, m.state().status)
     time.advance(1)
@@ -183,7 +183,7 @@ class HotBundleSlotManagerTest {
     val plan = m.resolveForLaunch()
     val dog = watchdog(m)
     dog.arm(plan)
-    time.advance(2_500)
+    time.advance(HotBundleSlotManager.COMMIT_TIMEOUT_MS - 100)
     assertTrue(dog.commitReady(plan) is CommitResult.Committed)
     time.advance(10_000)
     assertTrue(rollbacks.isEmpty())
@@ -292,13 +292,15 @@ class HotBundleSlotManagerTest {
     val m = manager()
     m.ship("v1", 1)
     m.ship("v2", 2) // A=v1 committed, B=v2 committed+active
+    // Deaths spaced past the crash fuse's 10 s window (two inside it lock the golden shell at once, see
+    // HotBundleLiveHardeningTest): the per-build breaker decides.
     // v2 dies early twice → the other committed slot (A) takes over.
     time.advance(1_000); m.recordCrash()
-    time.advance(10); m.resolveForLaunch(); time.advance(1_000)
+    time.advance(10); m.resolveForLaunch(); time.advance(11_000)
     assertEquals(Slot.A, m.recordCrash()!!.to)
     // v1 now dies early twice → nothing good is left but the APK.
-    time.advance(10); m.resolveForLaunch(); time.advance(1_000); m.recordCrash()
-    time.advance(10); m.resolveForLaunch(); time.advance(1_000)
+    time.advance(10); m.resolveForLaunch(); time.advance(11_000); m.recordCrash()
+    time.advance(10); m.resolveForLaunch(); time.advance(11_000)
     assertEquals(RollbackEvent(Slot.A, "v1", Slot.BUILTIN, "early-death-x2"), m.recordCrash())
     time.advance(10)
     val plan = m.resolveForLaunch()
