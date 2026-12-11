@@ -15,7 +15,7 @@ The user stays in the app they were in throughout.
 
 ## Agent parity
 
-- `fusion/entry/oneshot` (`haipro` native op): `{kind: "translate" | "explain", text ≤ 8000, prompt?, requestId?}`
+- `fusion/entry/oneshot` (broker action; `content call --uri content://org.agentos.assistant.open-access --method <action> --arg '<json>'`): `{kind: "translate" | "explain", text ≤ 8000, prompt?, requestId?}`
   → `{kind, requestId, result, chars}`. One model call that belongs to no conversation and keeps nothing.
   `{kind: "cancel", requestId}` ends a running call (`ENTRY_CANCELLED` for its caller). At most two run at once
   (`ENTRY_BUSY`); `ENTRY_MODEL_UNAVAILABLE`, `ENTRY_ONESHOT_TIMEOUT`, `ENTRY_ONESHOT_FAILED` otherwise.

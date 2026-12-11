@@ -35,6 +35,7 @@ compile_jvm "$perm_out" "$cp:$ANDROID_JAR" \
  system/assistant/src/org/agentos/assistant/AgentOpenAccessPolicy.java \
  system/assistant/src/org/agentos/assistant/AgentActionPolicy.java \
  system/assistant/tests/org/agentos/lab/AppPermissionPolicyTest.java \
+ system/assistant/tests/org/agentos/lab/OpenAccessHaiproForwardTest.java \
  system/assistant/tests/org/agentos/lab/AgentInvokeScopeTest.java \
  system/assistant/tests/org/agentos/assistant/AgentActionPolicyTest.java \
  system/assistant/tests/org/agentos/lab/NotebookSourceReviewTest.java \
@@ -42,6 +43,7 @@ compile_jvm "$perm_out" "$cp:$ANDROID_JAR" \
  system/assistant/tests/org/agentos/lab/SystemAiTest.java
 "$JDK/bin/java" -cp "$perm_out:$cp:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.SystemAiTest | tee "$out/result.txt"
 "$JDK/bin/java" -cp "$perm_out:$cp:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.AppPermissionPolicyTest
+"$JDK/bin/java" -cp "$perm_out:$cp:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.OpenAccessHaiproForwardTest
 "$JDK/bin/java" -cp "$perm_out:$cp:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.AgentInvokeScopeTest
 "$JDK/bin/java" -cp "$perm_out:$cp:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.AgentActionPolicyTest
 "$JDK/bin/java" -cp "$perm_out:$cp:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.NotebookSourceReviewTest

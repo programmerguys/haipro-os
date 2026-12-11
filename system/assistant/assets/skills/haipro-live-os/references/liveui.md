@@ -10,7 +10,31 @@ build by itself. If it runs but looks wrong, revert.
 Prefer this family over `hotpatch/*` for anything under those three folders: you work on the real `.tsx` source, not
 on minified output. Everything else (the -1 page, the chat) is still `hotpatch/*`.
 
-All calls go through the `haipro` native op: `{"op": "haipro", "action": "liveui/…", …}`.
+Each action is a `content call` on `content://org.agentos.assistant.open-access`, with the action as the method and its
+flat JSON body as `--arg`. See "How to call" in [../SKILL.md](../SKILL.md) for the answer shape.
+
+## Copy-paste: one full round
+
+```sh
+D=content://org.agentos.assistant.open-access
+hp() { if [ "$#" -ge 2 ]; then content call --uri "$D" --method "$1" --arg "$2"; else content call --uri "$D" --method "$1"; fi; }
+
+hp liveui/status                                              # result.ready must be true
+hp liveui/list '{"prefix":"src/livehome"}'                    # result.files: [{path, size, state}]
+hp liveui/read '{"path":"src/livehome/liveHomeTheme.ts"}'     # result.content, result.sha256
+
+# Write: put the whole new file in a JSON body (content as a JSON string, \n for newlines, \" for quotes),
+# with expectSha256 from the read. Write the body with your file tool, then pass the file:
+#   req.json = {"path":"src/livehome/liveHomeTheme.ts","content":"…whole new file…","expectSha256":"<sha256 from read>"}
+hp liveui/write "$(cat req.json)"                             # result.sha256, result.state = modified
+
+hp liveui/apply '{"dryRun":true}'                             # compile + check imports only
+hp liveui/apply '{"note":"暖橙玻璃底板"}'                       # result.outcome = committed → live now
+hp liveui/revert '{"paths":["src/livehome/liveHomeTheme.ts"]}' # undo this file (applies by itself)
+hp liveui/revert                                              # undo every file back to the base
+```
+
+A `liveui/read` answer over 256 KB comes as `resultUri`; read it with `content read --uri <resultUri>`.
 
 ## The loop
 

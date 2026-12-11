@@ -42,7 +42,7 @@ The wheel makes no sound and no vibration.
     centerX, centerY, arcReach}`: where each key is, for a replayed gesture to aim at.
   - `action: "recommend"`, `app`, `title`, `text` (at least one; text ≤ 700 code points) → `{item, default, phase,
     elapsedMs, waitMs}`: one recommendation asked now and judged by the hold's own rule.
-- `fusion/wheel/recommend` (`haipro` native op):
+- `fusion/wheel/recommend` (broker action; `content call --uri content://org.agentos.assistant.open-access --method <action> --arg '<json>'`):
   `{layout, candidates: [item…], default, app?, title?, text?, waitMs?}` → `{item, confidence}` or
   `{item: null, reason}` with `reason` `timeout`, `unavailable`, `busy`, `unsure` or `failed`. Only the app name,
   the window title and at most 700 code points of page text; never a picture. `FUSION_ARGUMENT_INVALID` for

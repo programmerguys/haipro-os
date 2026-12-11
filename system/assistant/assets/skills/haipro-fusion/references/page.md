@@ -17,8 +17,8 @@ The page only shows. It has no badge, no unread count and no sound; it never ope
 
 ## Agent parity
 
-Everything on the page is the same data you can read and the same calls you can make (`haipro` native op,
-`taku_phone.native` with `op: "haipro"`):
+Everything on the page is the same data you can read and the same calls you can make (broker actions, called as
+`content call --uri content://org.agentos.assistant.open-access --method <action> --arg '<json>'`):
 
 | The page shows | Read it with | Act on it with |
 | --- | --- | --- |

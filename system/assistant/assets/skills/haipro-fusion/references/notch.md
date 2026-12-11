@@ -8,7 +8,7 @@ vibrates, plays a sound or takes focus.
 Everything below uses the same data the notch draws from: the snapshot `fusion/status` (`tasks`, `counts`,
 `budget`) and Home's provider.
 
-## Broker actions (`haipro` op, `taku_phone.native` with `op: "haipro"`)
+## Broker actions (`content call --uri content://org.agentos.assistant.open-access --method <action> --arg '<json>'`)
 
 | Action | Arguments | Answer |
 | --- | --- | --- |

@@ -2,8 +2,8 @@
 
 What the user keeps from the text menu (收藏) and the share card lives in the broker's Fusion saved store. Notebook
 keeps only screenshots and cannot be written from outside, so the store stands beside it; the list merges both.
-Every call is a `haipro` native op (`taku_phone.native`, `op: "haipro"`, `action: "fusion/saved/…"`), the same
-call the bar and the card make.
+Every call is the broker action the bar and the card make, called as `content call --uri
+content://org.agentos.assistant.open-access --method fusion/saved/… --arg '<json>'`.
 
 ## Kinds
 

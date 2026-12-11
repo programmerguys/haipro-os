@@ -5,9 +5,43 @@ description: Live-OS on the HaiPro phone - change system behaviour while it runs
 
 # HaiPro Live-OS
 
-Change the phone's own behaviour while it runs, through the `haipro` native op (`taku_phone.native` with
-`op: "haipro"`). Every lane rolls itself back when the change breaks something it can detect (a crash, no first
-frame within 3 s, a probe that fails). It cannot detect "works but looks wrong": for that, undo.
+Change the phone's own behaviour while it runs. Every lane rolls itself back when the change breaks something it can
+detect (a crash, no first frame within 3 s, a probe that fails). It cannot detect "works but looks wrong": for that,
+undo.
+
+## How to call
+
+Every action in this skill (`liveui/*`, `evolve/*`, `hotpatch/*`, `policy/*`, `shell/*`) is one `content call` on the
+Assistant's open-access provider, run in your shell on the phone. There is no separate tool for it. The method is the
+action name, and `--arg` is the flat JSON body of the action. Do not put `op` or `action` in the body; those keys are
+refused with `UNSUPPORTED_PARAMETER`.
+
+```sh
+D=content://org.agentos.assistant.open-access
+hp() {  # hp <family/action> ['<json body>']
+    if [ "$#" -ge 2 ]; then content call --uri "$D" --method "$1" --arg "$2"; else content call --uri "$D" --method "$1"; fi
+}
+hp evolve/status
+hp evolve/undo
+hp evolve/undo '{"n":3}'
+```
+
+The answer is printed as `Result: Bundle[{result=<json>}]`:
+
+- `{"ok":true,"result":{…}}`: success. `result` is the action's answer described in its reference.
+- `{"ok":false,"code":"…"}`: failure. `code` is one of the action's error codes (`LIVE_UI_WRITE_CONFLICT`, …), or a
+  provider-level code such as `INVALID_ARGUMENT` (the body is not JSON) or `PERMISSION_DENIED`.
+- `{"ok":true,"resultUri":"content://…/result/<token>"}`: the answer was over 256 KB. Run
+  `content read --uri <resultUri>` once, within 30 s, from the same shell.
+
+For a body that holds file contents, do not quote it by hand. Write the JSON to a file with your file tool and pass
+it with `--arg "$(cat req.json)"` (see [references/liveui.md](references/liveui.md)). One shell argument holds at most
+about 128 KB; for a larger file, split it into smaller modules.
+
+These families answer only the phone's own Agent (root, system or shell) and trusted platform components. An
+ordinary app gets `PERMISSION_DENIED` with `reason: TRUSTED_CALLER_ONLY`, even if the owner has granted it
+`taku.root`. If a method answers `UNKNOWN_METHOD`, the Assistant on this phone predates generic forwarding.
+Say so and stop.
 
 Until a family's PR is installed on the phone, its actions answer `LIVE_FAMILY_UNAVAILABLE`. Say so plainly and
 stop; do not retry.
