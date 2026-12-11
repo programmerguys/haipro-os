@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {LIVE_DATA_SCHEMA, MAX_VALUE_CHARS, createLiveDataStore, decodeLiveSnapshot, refuseWrite} from './liveDataStore.ts';
-import {contrast, isDark, island, safeArea, space, surface, text, themeFor} from './designTokens.ts';
-import {AUTO_COLLAPSE_MS, createIslandClaim, decodeIslandContent, nextMode, regionsFor} from './islandModel.ts';
+import {contrast, isDark, island, islandSurface, safeArea, space, surface, text, themeFor} from './designTokens.ts';
+import {AUTO_COLLAPSE_MS, capsuleWidth, createIslandClaim, decodeIslandContent, nextMode, regionsFor} from './islandModel.ts';
 import {createMockOverlayWindow, createRegionLease} from './OverlayWindowBridge.ts';
 import {createHomeBridge, createMockHomeBridge} from '../livehome/homeBridgeContract.ts';
 
@@ -244,7 +244,25 @@ test('the island root reports its first frame and guards faults', () => {
   assert.match(root, /window\.reportReady\(\)/);
   assert.match(root, /installOverlayFaultGuard\(window/);
   assert.match(root, /reportFault\(`render:/);
+  assert.doesNotMatch(root, /react-native-reanimated|expo-router/, 'Hermes-safe built-in Animated only');
+  assert.doesNotMatch(root, /useNativeDriver:\s*false/, 'every animation runs on the native driver');
   const entry = readFileSync(new URL('../../index.ts', import.meta.url), 'utf8');
   assert.match(entry, /AppRegistry\.registerComponent\('LiveIsland', \(\) => LiveIslandRoot\)/);
   for (const gone of ['TakuFeedCard', 'TakuPanel', 'registerHeadlessTask']) assert.ok(!entry.includes(gone), `${gone} is gone`);
+});
+
+test('the island obsidian surfaces meet high-contrast readability and measured compact regions stay centred and clamped', () => {
+  assert.ok(contrast(text.onDark.primary, islandSurface.compactBg) >= 15);
+  assert.ok(contrast(text.onDark.primary, islandSurface.expandedBg) >= 15);
+  assert.ok(island.top + island.expanded.maxHeight <= island.band, 'expanded card fits inside the native band');
+  const content = decodeIslandContent(flight);
+  const est = capsuleWidth(content);
+  assert.ok(est >= island.compact.minWidth && est <= island.compact.maxWidth);
+  const [measured] = regionsFor('compact', content, 412, {width: 214, height: 38});
+  assert.deepEqual(measured, {id: 'capsule', x: 99, y: island.top, w: 214, h: 38});
+  const [clampedHigh] = regionsFor('compact', content, 412, {width: 999, height: 38});
+  assert.equal(clampedHigh.w, island.compact.maxWidth);
+  const [clampedLow] = regionsFor('compact', content, 412, {width: 40, height: 20});
+  assert.equal(clampedLow.w, island.compact.minWidth);
+  assert.equal(clampedLow.h, island.compact.height);
 });
