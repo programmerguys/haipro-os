@@ -1,6 +1,11 @@
 {
   "platforms": ["android"],
   "android": {
-    "modules": ["org.agentos.agent.bridge.TakuAgentModule"]
+    "modules": [
+      "org.agentos.agent.bridge.TakuAgentModule",
+      "org.agentos.agent.bridge.liveshell.control.SystemControlBridgeModule",
+      "org.agentos.agent.bridge.liveshell.notif.NotificationBridgeModule",
+      "org.agentos.agent.bridge.liveshell.overlay.OverlayWindowBridgeModule"
+    ]
   }
 }

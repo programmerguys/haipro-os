@@ -1,0 +1,169 @@
+/**
+ * The live shell's control center and notification shade (Wave 2B skeleton; the visual design comes later).
+ * Registered as `LiveControlCenter` (index.ts) and hosted by native's full-screen overlay window
+ * (modules/taku-agent liveshell/overlay/OverlayWindowHost.kt), which passes every touch through to the app beneath
+ * except inside the rectangle this root claims: the panel's own frame, measured on layout and kept alive by a
+ * renewing lease. Any render error or uncaught JS error releases the claim before anything else happens.
+ */
+import React, {Component, useCallback, useEffect, useMemo, useState, type ReactNode} from 'react';
+import {Pressable, ScrollView, StyleSheet, Text, View, type LayoutChangeEvent} from 'react-native';
+import {useLocales} from 'expo-localization';
+import {languageFor} from '../i18n';
+import {colors, layout} from '../theme';
+import {useHotBundleFirstFrame} from '../native/hotBundle';
+import {notif, overlay, sys} from './liveShellNative';
+import type {NotificationBridge} from './NotificationBridge';
+import {createRegionLease, installOverlayFaultGuard, type ErrorUtilsLike, type OverlayWindow} from './OverlayWindowBridge';
+import type {SystemControl, ToggleResult, VolumeStream} from './SystemControlBridge';
+import {controlCopy, followUp, percent, quickTiles, step, visibleNotifications} from './controlCenterModel';
+
+export type LiveShellBridges = {sys: SystemControl; notif: NotificationBridge; overlay: OverlayWindow};
+
+/** A render error releases the overlay's touch claim and draws nothing (the window is pass-through again). */
+class OverlayErrorBoundary extends Component<{overlay: OverlayWindow; children: ReactNode}, {failed: boolean}> {
+  state = {failed: false};
+  static getDerivedStateFromError() { return {failed: true}; }
+  componentDidCatch(error: unknown) {
+    this.props.overlay.reportFault(`render:${error instanceof Error ? error.name : typeof error}`);
+  }
+  render() { return this.state.failed ? null : this.props.children; }
+}
+
+export function LiveControlCenter({bridges}: {bridges: LiveShellBridges}) {
+  const copy = controlCopy(languageFor(useLocales()[0]?.languageTag));
+  const [state, setState] = useState(() => bridges.sys.getQuickState());
+  const [shade, setShade] = useState(() => bridges.notif.listActive());
+  const lease = useMemo(() => createRegionLease(bridges.overlay), [bridges.overlay]);
+
+  useEffect(() => bridges.sys.onQuickStateChanged(setState), [bridges.sys]);
+  useEffect(() => bridges.notif.onChanged(() => setShade(bridges.notif.listActive())), [bridges.notif]);
+  useEffect(() => {
+    const errorUtils = (globalThis as {ErrorUtils?: ErrorUtilsLike}).ErrorUtils;
+    const undo = installOverlayFaultGuard(bridges.overlay, errorUtils);
+    return () => { undo(); lease.dispose(); };
+  }, [bridges.overlay, lease]);
+
+  const onPanelLayout = useCallback((event: LayoutChangeEvent) => {
+    const {x, y, width, height} = event.nativeEvent.layout;
+    lease.claim([{id: 'panel', x, y, w: width, h: height}]);
+  }, [lease]);
+
+  const leaveFor = useCallback((result: ToggleResult) => {
+    const next = followUp(result);
+    if (next.kind === 'settings' && bridges.sys.openSettings(next.action)) void bridges.overlay.hide();
+  }, [bridges]);
+  const setLevel = useCallback((target: 'brightness' | VolumeStream, value: number | null) => {
+    if (value === null) return;
+    leaveFor(target === 'brightness' ? bridges.sys.setBrightness(value) : bridges.sys.setVolume(target, value));
+    setState(bridges.sys.getQuickState());
+  }, [bridges.sys, leaveFor]);
+
+  const rows = visibleNotifications(shade.notifications);
+  const levels: {id: 'brightness' | VolumeStream; label: string; value: number | null}[] = [
+    {id: 'brightness', label: copy.brightness, value: state.brightness},
+    {id: 'media', label: copy.media, value: state.volume.media},
+    {id: 'ring', label: copy.ring, value: state.volume.ring},
+  ];
+
+  return (
+    <View style={styles.root} pointerEvents="box-none">
+      <View style={styles.panel} onLayout={onPanelLayout}>
+        <View style={styles.header}>
+          <Text style={styles.meta}>
+            {copy.battery} {percent(state.battery?.level ?? null, copy)}{state.battery?.charging ? ` · ${copy.charging}` : ''}
+          </Text>
+          <Pressable accessibilityRole="button" onPress={() => { void bridges.overlay.hide(); }} hitSlop={8}>
+            <Text style={styles.link}>{copy.close}</Text>
+          </Pressable>
+        </View>
+        <View style={styles.tiles}>
+          {quickTiles(state, copy).map(tile => (
+            <Pressable
+              key={tile.key}
+              accessibilityRole="switch"
+              accessibilityState={{checked: tile.on === true, disabled: tile.on === null && !tile.pending, busy: tile.pending}}
+              style={[styles.tile, tile.on ? styles.tileOn : null]}
+              onPress={() => { leaveFor(bridges.sys.toggle(tile.key)); setState(bridges.sys.getQuickState()); }}>
+              <Text style={styles.tileLabel}>{tile.label}</Text>
+              <Text style={styles.meta}>{tile.status}</Text>
+            </Pressable>
+          ))}
+        </View>
+        {levels.map(level => (
+          <View key={level.id} style={styles.level}>
+            <Text style={styles.body}>{level.label}</Text>
+            <View style={styles.stepper}>
+              <Pressable accessibilityLabel={`${copy.lower} ${level.label}`} style={styles.stepButton} onPress={() => setLevel(level.id, step(level.value, -0.1))}>
+                <Text style={styles.body}>−</Text>
+              </Pressable>
+              <Text style={styles.meta}>{percent(level.value, copy)}</Text>
+              <Pressable accessibilityLabel={`${copy.raise} ${level.label}`} style={styles.stepButton} onPress={() => setLevel(level.id, step(level.value, 0.1))}>
+                <Text style={styles.body}>+</Text>
+              </Pressable>
+            </View>
+          </View>
+        ))}
+        <Text style={[styles.body, styles.section]}>{copy.notifications}</Text>
+        {shade.available && !shade.permissionGranted ? (
+          <Pressable accessibilityRole="button" onPress={() => { if (bridges.notif.openPermissionSettings()) void bridges.overlay.hide(); }}>
+            <Text style={styles.link}>{copy.allowAccess}</Text>
+          </Pressable>
+        ) : rows.length === 0 ? (
+          <Text style={styles.meta}>{copy.noNotifications}</Text>
+        ) : (
+          <ScrollView style={styles.list}>
+            {rows.map(n => (
+              <View key={n.key} style={styles.notification}>
+                <Pressable style={styles.notificationBody} disabled={!n.openable}
+                  onPress={() => { if (bridges.notif.open(n.key).ok) void bridges.overlay.hide(); }}>
+                  <Text style={styles.meta} numberOfLines={1}>{n.appLabel ?? n.packageName}</Text>
+                  {n.title ? <Text style={styles.body} numberOfLines={1}>{n.title}</Text> : null}
+                  {n.text ? <Text style={styles.meta} numberOfLines={2}>{n.text}</Text> : null}
+                </Pressable>
+                {n.clearable ? (
+                  <Pressable accessibilityLabel={copy.dismiss} hitSlop={8} onPress={() => { bridges.notif.dismiss(n.key); }}>
+                    <Text style={styles.meta}>×</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            ))}
+          </ScrollView>
+        )}
+      </View>
+    </View>
+  );
+}
+
+const BRIDGES: LiveShellBridges = {sys, notif, overlay};
+
+export default function LiveControlCenterRoot() {
+  useHotBundleFirstFrame();
+  return (
+    <OverlayErrorBoundary overlay={overlay}>
+      <LiveControlCenter bridges={BRIDGES} />
+    </OverlayErrorBoundary>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: {flex: 1, backgroundColor: 'transparent'},
+  panel: {
+    marginTop: 32, marginHorizontal: layout.gutter, padding: layout.gutter, gap: layout.gap,
+    borderRadius: layout.radius, backgroundColor: colors.surface, maxHeight: '85%',
+  },
+  header: {flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center'},
+  tiles: {flexDirection: 'row', flexWrap: 'wrap', gap: 8},
+  tile: {minWidth: 96, minHeight: layout.touch, padding: 8, borderRadius: layout.buttonRadius, backgroundColor: colors.control},
+  tileOn: {backgroundColor: colors.sage},
+  tileLabel: {color: colors.ink, fontSize: 14},
+  level: {flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center'},
+  stepper: {flexDirection: 'row', alignItems: 'center', gap: 8},
+  stepButton: {minWidth: layout.touch, minHeight: layout.touch, alignItems: 'center', justifyContent: 'center'},
+  section: {marginTop: 4},
+  list: {maxHeight: 320},
+  notification: {flexDirection: 'row', alignItems: 'flex-start', gap: 8, paddingVertical: 6, borderTopWidth: StyleSheet.hairlineWidth, borderColor: colors.border},
+  notificationBody: {flex: 1},
+  body: {color: colors.ink, fontSize: 15},
+  meta: {color: colors.secondary, fontSize: 13},
+  link: {color: colors.brand, fontSize: 15},
+});
