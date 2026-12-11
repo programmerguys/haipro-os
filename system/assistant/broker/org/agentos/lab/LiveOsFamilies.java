@@ -23,8 +23,9 @@ import org.json.JSONObject;
  *   <li>{@code evolve/*} → {@code EvolveActions} (PR B4, the evolve ledger)</li>
  *   <li>{@code fusion/*} → {@code FusionActions} (Fusion FM-0, docs/fusion/README.md: phone Fusion Mode; its own
  *       groups load by name the same way, see {@link FusionActions})</li>
- *   <li>{@code liveui/*} → {@code LiveUiActions} (on-device self-evolve: edit the live desktop / system apps from
- *       TypeScript source, compiled on the phone and shipped through {@code hotpatch/*})</li>
+ *   <li>{@code liveui/*} → {@code LiveUiActions} (on-device self-evolve: edit any screen of TakuAgent from its
+ *       TypeScript source under {@code src/}, compiled on the phone and shipped through {@code hotpatch/*}, with a
+ *       personal version history: undo, checkout, tag, export)</li>
  * </ul>
  *
  * <p>A family class is package-private, has a {@code (File haiproDirectory)} constructor and implements
@@ -68,7 +69,7 @@ final class LiveOsFamilies {
             "hotpatch/apply", "hotpatch/reset",
             // On-device self-evolve from source (LiveUiActions), on top of §4.3
             "liveui/status", "liveui/kit/install", "liveui/list", "liveui/read", "liveui/write", "liveui/apply",
-            "liveui/revert",
+            "liveui/revert", "liveui/history", "liveui/undo", "liveui/checkout", "liveui/tag", "liveui/export",
             // §4.5 evolve ledger (B4)
             "evolve/status", "evolve/log", "evolve/show", "evolve/commit", "evolve/undo", "evolve/checkout",
             "evolve/clean", "evolve/diff",

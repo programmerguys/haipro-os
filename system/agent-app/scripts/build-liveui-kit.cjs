@@ -13,15 +13,18 @@
  *                            sha256, size}, files:[{path, sha256, size}], resolve:{"<bare specifier>": "<path key>"},
  *                            generatedAtMs}
  * KIT_DIR/bin/esbuild       the pinned @esbuild/android-arm64 binary (downloaded and checked when --esbuild is absent)
- * KIT_DIR/src/…             the editable first-party sources under ROOTS, as the base was built from them
+ * KIT_DIR/src/…             the editable first-party sources under ROOTS (the whole src/ tree: every screen the base
+ *                            bundles), as the base was built from them
  *
  * The phone resolves an import the way Metro did for this base: a relative specifier by the file rules below
  * (exact, then per source extension `.android.ext`, `.native.ext`, `.ext`, then `/index` the same way), a bare one
  * by `resolve`. Before anything is written, every import of every editable file is resolved with those rules and
  * checked against the dependencies Metro recorded for that module in the base (app.modules.json): a resolver that
  * would pick another file than Metro did fails the build. An import Metro dropped (a type-only import) is fine.
- * The editable files must be exactly the base's modules under ROOTS, so the kit cannot be built from a checkout
- * that drifted from the base.
+ * The kit holds exactly the base's editable modules under ROOTS: one the checkout lacks is drift and fails the build
+ * (the checkout is not the base's source); a source file the base does not bundle (a web-only screen, a dev probe,
+ * dead code) is left out and listed as `notInBase`, because nothing on the phone could import it. The phone may
+ * still create such a file (LiveUiActions: a new module).
  */
 const crypto = require('crypto');
 const fs = require('fs');
@@ -32,14 +35,15 @@ const {zipFiles} = require('./build-evolve-kit.cjs');
 
 const KIT_SCHEMA = 'haipro.liveui-kit/1';
 const APP_ROOT = path.resolve(__dirname, '..');
-const ROOTS = ['src/livehome/', 'src/liveapps/', 'src/liveshell/'];
+/** The whole first-party source tree (LiveUiWorkspace.ROOTS; until 2026-12 only src/livehome/, src/liveapps/, src/liveshell/). */
+const ROOTS = ['src/'];
 /** Editable on the phone (LiveUiWorkspace.EDITABLE_EXTENSIONS). */
 const EDITABLE_EXTENSIONS = ['.ts', '.tsx', '.js', '.jsx', '.json'];
 /** Metro's sourceExts for this app (expo/metro-config), in resolution order; LiveUiCompiler.SOURCE_EXTENSIONS. */
 const SOURCE_EXTENSIONS = ['ts', 'tsx', 'mjs', 'js', 'jsx', 'json', 'cjs'];
 const PLATFORM = 'android';
 /** What esbuild emits, so the phone and every check here agree (LiveUiCompiler.ARGS). */
-const COMPILE = {format: 'cjs', jsx: 'automatic', target: 'es2020', platform: 'neutral'};
+const COMPILE = {format: 'cjs', jsx: 'automatic', target: 'es2020', platform: 'neutral', supported: {'dynamic-import': false}};
 /** Always imported by compiled JSX. */
 const IMPLICIT_SPECIFIERS = ['react/jsx-runtime'];
 /** The only esbuild the phone runs (LiveUiCompiler.ESBUILD_SHA256 pins the same binary). */
@@ -50,7 +54,9 @@ const ESBUILD = {
   integrity: 'sha512-LSQa7eDahypv/VO6WKohZGPSJDq5OVOo3UoFR1E4t4Gj1W7zEQMUhI+lo81H+DtB+kP+tDgBp+M4oNCwp6kffg==',
   sha256: 'f6e7738194929b8c5dff60ca43d9f6749a13ca66b04c4471301f4c29b010e058',
 };
-const EXCLUDED_SEGMENTS = new Set(['shots', '__tests__', '__fixtures__', '__mocks__']);
+/** Never app source (LiveUiWorkspace.EXCLUDED_SEGMENTS / TEST_FILE). */
+const EXCLUDED_SEGMENTS = new Set(['node_modules', 'android', 'ios', '__tests__', '__mocks__', '__fixtures__', 'shots']);
+const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$/;
 const MAX_FILE_BYTES = 512 * 1024;
 
 class LiveUiKitError extends Error {
@@ -68,7 +74,7 @@ const toPosix = (p) => p.split(path.sep).join('/');
 function isEditable(rel) {
   if (!ROOTS.some((root) => rel.startsWith(root))) return false;
   if (!EDITABLE_EXTENSIONS.includes(path.posix.extname(rel))) return false;
-  if (/\.test\.[cm]?[jt]sx?$/.test(rel)) return false;
+  if (TEST_FILE.test(rel)) return false;
   return !rel.split('/').some((segment) => EXCLUDED_SEGMENTS.has(segment) || segment.startsWith('.'));
 }
 
@@ -80,7 +86,7 @@ function collectSources(appRoot) {
       const full = path.join(dir, entry.name);
       const rel = toPosix(path.relative(appRoot, full));
       if (entry.isSymbolicLink()) throw new LiveUiKitError('LIVE_UI_KIT_SOURCE', `${rel} is a symbolic link`);
-      if (entry.isDirectory()) walk(full);
+      if (entry.isDirectory()) { if (!EXCLUDED_SEGMENTS.has(entry.name)) walk(full); }
       else if (entry.isFile() && isEditable(rel)) {
         const data = fs.readFileSync(full);
         if (data.length > MAX_FILE_BYTES) throw new LiveUiKitError('LIVE_UI_KIT_SOURCE', `${rel} is over ${MAX_FILE_BYTES} bytes`);
@@ -269,7 +275,7 @@ function packageOf(key) {
  */
 function checkAgainstMetro(sources, base, resolveMap) {
   const editable = new Set(sources.map((s) => s.path));
-  const exists = (key) => (ROOTS.some((r) => key.startsWith(r)) ? editable.has(key) : base.keys.has(key));
+  const exists = (key) => (isEditable(key) ? editable.has(key) : base.keys.has(key));
   let imports = 0;
   const elided = [];
   const problems = [];
@@ -356,14 +362,13 @@ async function loadEsbuild(file, {cacheDir = path.join(os.homedir(), '.cache', '
 function buildKit({baseDir, buildId, appRoot = APP_ROOT, esbuild, pin = ESBUILD, generatedAtMs = Date.now()}) {
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(buildId || '')) throw new LiveUiKitError('LIVE_UI_KIT_ARG', `bad --build-id ${buildId}`);
   const base = readBase(baseDir);
-  const sources = collectSources(appRoot);
+  const all = collectSources(appRoot);
+  const sources = all.filter((s) => base.keys.has(s.path));
+  const notInBase = all.filter((s) => !base.keys.has(s.path)).map((s) => s.path);
   const editable = new Set(sources.map((s) => s.path));
-  const inBase = [...base.keys].filter((k) => ROOTS.some((r) => k.startsWith(r))).sort();
-  const missing = inBase.filter((k) => !editable.has(k) && isEditable(k));
-  const extra = sources.map((s) => s.path).filter((k) => !base.keys.has(k) && !k.endsWith('.json'));
-  if (missing.length || extra.length) {
-    throw new LiveUiKitError('LIVE_UI_KIT_DRIFT', `the checkout is not the source of base ${buildId}: ` +
-      [missing.length ? `missing ${missing.join(', ')}` : '', extra.length ? `not in the base ${extra.join(', ')}` : ''].filter(Boolean).join('; '));
+  const missing = [...base.keys].filter((k) => isEditable(k) && !editable.has(k)).sort();
+  if (missing.length) {
+    throw new LiveUiKitError('LIVE_UI_KIT_DRIFT', `the checkout is not the source of base ${buildId}: missing ${missing.join(', ')}`);
   }
   const resolve = buildResolveMap(appRoot, base);
   const check = checkAgainstMetro(sources, base, resolve.map);
@@ -380,7 +385,7 @@ function buildKit({baseDir, buildId, appRoot = APP_ROOT, esbuild, pin = ESBUILD,
   const files = [['liveui-kit.json', Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`)], ['bin/esbuild', esbuild],
     ...sources.map((s) => [s.path, s.data])];
   return {files, summary: {baseBuildId: buildId, files: sources.length, resolve: Object.keys(resolve.map).length,
-    unresolvedBare: resolve.unresolved, imports: check.imports, elided: check.elided.length, esbuild: manifest.esbuild}};
+    unresolvedBare: resolve.unresolved, imports: check.imports, elided: check.elided.length, notInBase, esbuild: manifest.esbuild}};
 }
 
 function writeKit(outDir, files) {

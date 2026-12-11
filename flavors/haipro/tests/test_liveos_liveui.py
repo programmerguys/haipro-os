@@ -173,12 +173,46 @@ class EditCommandsTest(unittest.TestCase):
         self.assertEqual(reverts[0]["paths"], ["src/livehome/LiveHomeRoot.tsx"])
         self.assertNotIn("paths", reverts[1], "no paths = revert everything")
 
+    def test_history_undo_checkout_tag_export(self):
+        fork = {"schema": "haipro.liveui-fork/1", "revId": "r2", "files": [{"path": "src/livehome/liveHomeTheme.ts", "content": "x"}]}
+        phone = Phone({
+            "liveui/history": {"head": "r2", "revisions": []},
+            "liveui/undo": {"outcome": "committed", "head": "r1"},
+            "liveui/checkout": {"outcome": "committed", "head": "r2"},
+            "liveui/tag": lambda r: {"tag": r["name"], "revId": r.get("revId", "r2")},
+            "liveui/export": fork,
+            "liveui/apply": {"outcome": "committed", "revId": "r3"},
+        })
+        serial = ["--serial", "192.168.1.10:5555"]
+        self.assertEqual(run(["apply", "--summary", "极简黑金", *serial], phone)["revId"], "r3")
+        self.assertEqual(run(["history", "--limit", "5", *serial], phone)["head"], "r2")
+        self.assertEqual(run(["undo", "--steps", "2", *serial], phone)["head"], "r1")
+        self.assertEqual(run(["checkout", "极简黑金", "--rebase", *serial], phone)["head"], "r2")
+        self.assertEqual(run(["tag", "noir-clock", "--rev", "r1", *serial], phone)["revId"], "r1")
+        run(["tag", "noir-clock", "--delete", *serial], phone)
+        out = pathlib.Path(tempfile.mkdtemp()) / "fork.json"
+        summary = run(["export", "r2", "--out", str(out), *serial], phone)
+        self.assertEqual((summary["revId"], summary["files"]), ("r2", 1))
+        self.assertEqual(json.loads(out.read_text(encoding="utf-8"))["schema"], "haipro.liveui-fork/1")
+        run(["export", "--no-content", *serial], phone)
+        by = {}
+        for r in phone.requests:
+            by.setdefault(r["action"], []).append(r)
+        self.assertEqual(by["liveui/apply"][0]["summary"], "极简黑金")
+        self.assertEqual(by["liveui/history"][0]["limit"], 5)
+        self.assertEqual(by["liveui/undo"][0]["steps"], 2)
+        self.assertEqual((by["liveui/checkout"][0]["revId"], by["liveui/checkout"][0]["rebase"]), ("极简黑金", True))
+        tag = by["liveui/tag"][0]
+        self.assertEqual((tag["name"], tag["revId"], tag["delete"]), ("noir-clock", "r1", False))
+        self.assertTrue(by["liveui/tag"][1]["delete"])
+        self.assertEqual(by["liveui/export"][1]["content"], False)
+
     def test_broker_refusal_keeps_its_code(self):
-        phone = Phone({"liveui/write": "LIVE_UI_PATH_OUTSIDE"})
+        phone = Phone({"liveui/write": "LIVE_UI_PATH_OUTSIDE"})  # e.g. modules/… (outside src/)
         src = pathlib.Path(tempfile.mkdtemp()) / "x.ts"
         src.write_text("x", encoding="utf-8")
         with self.assertRaises(hotpatch.BrokerError) as caught:
-            run(["write", "src/minusone/Feed.tsx", str(src), "--serial", "192.168.1.10:5555"], phone)
+            run(["write", "modules/taku-agent/index.ts", str(src), "--serial", "192.168.1.10:5555"], phone)
         self.assertEqual(caught.exception.code, "LIVE_UI_PATH_OUTSIDE")
 
 

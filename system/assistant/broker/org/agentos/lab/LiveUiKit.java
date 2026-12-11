@@ -61,7 +61,11 @@ final class LiveUiKit {
         esbuildVersion = esbuild.optString("version");
         esbuildSha256 = esbuild.optString("sha256");
         JSONArray roots = manifest.optJSONArray("roots");
-        if (roots == null || !LiveUiWorkspace.ROOTS.equals(toList(roots))) throw invalid("roots must be " + LiveUiWorkspace.ROOTS);
+        if (roots == null || !LiveUiWorkspace.ROOTS.equals(toList(roots))) {
+            // A kit from before the whole of src/ became editable names the three live folders: build it again.
+            throw invalid("the kit covers " + (roots == null ? "no roots" : toList(roots)) + " but this broker edits " + LiveUiWorkspace.ROOTS
+                    + "; deploy again (haipro live liveui deploy --serial …)");
+        }
         Map<String, String> fileMap = new TreeMap<>();
         JSONArray list = manifest.optJSONArray("files");
         if (list == null) throw invalid("no files");

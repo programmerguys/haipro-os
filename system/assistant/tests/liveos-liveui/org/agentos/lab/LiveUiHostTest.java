@@ -66,6 +66,8 @@ public final class LiveUiHostTest {
         kitInstall();
         familySeam();
         endToEnd();
+        LiveUiHistoryHostTest.run(esbuild, esbuildSha);
+        realSource();
         realBase();
         for (String t : TIMINGS) System.out.println("  " + t);
         System.out.println("liveos-liveui host test: " + checks + " checks passed");
@@ -75,7 +77,8 @@ public final class LiveUiHostTest {
 
     static void paths() throws Exception {
         for (String ok : new String[] {"src/livehome/LiveHomeRoot.tsx", "src/liveapps/calcEngine.ts", "src/liveshell/a/b/c.json",
-                "src/livehome/x.android.tsx", "src/liveapps/@x/y-z_1+2.js"}) {
+                "src/livehome/x.android.tsx", "src/liveapps/@x/y-z_1+2.js", "src/components/AgentChatScreen.tsx", "src/minusone/Feed.tsx",
+                "src/theme/tokens.ts", "src/hooks/useAgentController.ts", "src/i18n/index.ts", "src/App.tsx", "src/testing.ts", "src/latest.ts"}) {
             eq(ok, LiveUiWorkspace.checkPath(ok), "accepted " + ok);
         }
         String[][] refused = {
@@ -92,15 +95,36 @@ public final class LiveUiHostTest {
                 {"src/livehome/run.sh", "LIVE_UI_PATH_INVALID"},
                 {"src/livehome/", "LIVE_UI_PATH_INVALID"},
                 {"", "LIVE_UI_PATH_INVALID"},
-                {"src/minusone/Feed.tsx", "LIVE_UI_PATH_OUTSIDE"},
-                {"src/livehomeX/a.ts", "LIVE_UI_PATH_OUTSIDE"},
                 {"index.ts", "LIVE_UI_PATH_OUTSIDE"},
+                {"srcX/a.ts", "LIVE_UI_PATH_OUTSIDE"},
+                {"modules/taku-agent/index.ts", "LIVE_UI_PATH_OUTSIDE"},
+                {"scripts/build.cjs", "LIVE_UI_PATH_OUTSIDE"},
+                {"src", "LIVE_UI_PATH_OUTSIDE"},
+                {"../assistant/design-system/tokens.json", "LIVE_UI_PATH_INVALID"},
+                {"src/livehome/a.test.ts", "LIVE_UI_PATH_EXCLUDED"},
+                {"src/feed/feed.test.tsx", "LIVE_UI_PATH_EXCLUDED"},
+                {"src/a.spec.js", "LIVE_UI_PATH_EXCLUDED"},
+                {"src/hooks/__tests__/x.ts", "LIVE_UI_PATH_EXCLUDED"},
+                {"src/__mocks__/x.ts", "LIVE_UI_PATH_EXCLUDED"},
+                {"src/node_modules/react/index.js", "LIVE_UI_PATH_EXCLUDED"},
+                {"src/native/android/Bridge.ts", "LIVE_UI_PATH_EXCLUDED"},
+                {"src/ios/x.ts", "LIVE_UI_PATH_EXCLUDED"},
+                {"src/livehome/shots/LiveHomeShot.tsx", "LIVE_UI_PATH_EXCLUDED"},
+                {"src/feed/feed.test.mjs", "LIVE_UI_PATH_INVALID"},
+                {"src/theme/fonts/x.ttf", "LIVE_UI_PATH_INVALID"},
+                {"src/a\u2028b.ts", "LIVE_UI_PATH_INVALID"},
+                {"src/a\u007fb.ts", "LIVE_UI_PATH_INVALID"},
                 {"src/livehome/" + "a".repeat(240) + ".ts", "LIVE_UI_PATH_INVALID"},
         };
         for (String[] r : refused) rejects(r[1], () -> LiveUiWorkspace.checkPath(r[0]));
         eq("src/livehome/", LiveUiWorkspace.checkPrefix("src/livehome"), "prefix");
-        eq("src/", LiveUiWorkspace.checkPrefix("src/"), "a parent of the roots lists them all");
-        rejects("LIVE_UI_PATH_OUTSIDE", () -> LiveUiWorkspace.checkPrefix("src/minusone"));
+        eq("src/", LiveUiWorkspace.checkPrefix("src/"), "the root");
+        eq("src/minusone/", LiveUiWorkspace.checkPrefix("src/minusone"), "any folder of src/");
+        rejects("LIVE_UI_PATH_OUTSIDE", () -> LiveUiWorkspace.checkPrefix("modules"));
+        rejects("LIVE_UI_PATH_EXCLUDED", () -> LiveUiWorkspace.checkPrefix("src/hooks/__tests__"));
+        check(LiveUiWorkspace.isSourceKey("src/components/AgentChatScreen.tsx") && !LiveUiWorkspace.isSourceKey("src/app?ctx=f5d9")
+                && !LiveUiWorkspace.isSourceKey("node_modules/react/index.js") && !LiveUiWorkspace.isSourceKey("src/x.test.ts")
+                && !LiveUiWorkspace.isSourceKey("src/theme/fonts/a.ttf"), "isSourceKey: what checkPath accepts, no exception");
         rejects("LIVE_UI_PATH_INVALID", () -> LiveUiWorkspace.checkPrefix("src/livehome/../../"));
     }
 
@@ -142,9 +166,29 @@ public final class LiveUiHostTest {
         eq("root-only", read(victim), "victim intact");
         // Size cap.
         rejects("LIVE_UI_FILE_TOO_LARGE", () -> ws.write("src/livehome/big.ts", new byte[LiveUiWorkspace.MAX_FILE_BYTES + 1]));
-        // Non-editable files in the tree are ignored by the snapshot, not refused.
+        // Non-editable files in the tree are ignored by the snapshot, not refused; excluded folders are not walked.
         Files.write(new File(root, "src/livehome/notes.md").toPath(), utf8("x"));
+        Files.write(new File(root, "src/livehome/a.test.ts").toPath(), utf8("x"));
+        new File(root, "src/node_modules/x").mkdirs();
+        Files.write(new File(root, "src/node_modules/x/index.js").toPath(), utf8("x"));
+        Files.createSymbolicLink(new File(root, "src/node_modules/x/link.js").toPath(), victim.toPath());
         eq(Set.of("src/livehome/ok.ts"), ws.snapshot().keySet(), "snapshot lists editable files only");
+        // Any folder of src/ is in reach now, and a link anywhere in it is still refused.
+        ws.write("src/components/AgentChatScreen.tsx", utf8("export const s = 1;\n"));
+        ws.write("src/minusone/deep/a/b/c.ts", utf8("export const c = 1;\n"));
+        eq(Set.of("src/livehome/ok.ts", "src/components/AgentChatScreen.tsx", "src/minusone/deep/a/b/c.ts"), ws.snapshot().keySet(), "the whole src/ tree");
+        Files.createSymbolicLink(new File(root, "src/theme").toPath(), victimDir.toPath());
+        rejects("LIVE_UI_SYMLINK", () -> ws.write("src/theme/secret.ts", utf8("pwned")));
+        rejects("LIVE_UI_SYMLINK", ws::snapshot);
+        Files.delete(new File(root, "src/theme").toPath());
+        File srcDir = new File(root, "src");
+        File movedSrc = new File(root, "src-real");
+        Files.move(srcDir.toPath(), movedSrc.toPath());
+        Files.createSymbolicLink(srcDir.toPath(), victimDir.toPath());
+        rejects("LIVE_UI_SYMLINK", () -> ws.write("src/x.ts", utf8("pwned")));
+        rejects("LIVE_UI_SYMLINK", ws::snapshot);
+        eq("root-only", read(victim), "victim intact after every attempt");
+        check(!new File(victimDir, "x.ts").exists(), "nothing created behind a linked src/");
     }
 
     // ------------------------------------------------------------------------------------------ resolver
@@ -195,6 +239,14 @@ public final class LiveUiHostTest {
         check(linked.definition.endsWith("}," + ((1L << 30) + 9) + ",[7," + ((1L << 30) + 5) + "]);"), "ids and deps " + linked.definition);
         check(linked.definition.indexOf('\n') < 0, "one line");
         rejects("LIVE_UI_IMPORT_UNRESOLVED", () -> LiveUiCompiler.moduleSource("src/livehome/X.tsx", "require(\"./ghost\");", Map.of(), present::contains));
+        // A module that declares Metro's `global` itself gets a factory whose parameter has another name.
+        String own = LiveUiCompiler.moduleSource("src/model/genuiCompose.ts", "\"use strict\";\nconst global = globalThis;\nfunction f() { const global = 1; return global; }\n"
+                + "module.exports = {g: global, f};\n", Map.of(), present::contains);
+        MicroLinker.Source ownHeader = MicroLinker.parse(own);
+        check(ownHeader.factory.startsWith("function(_$$_SHADOWED_global,require,") && ownHeader.depMapName().equals("_$$_DEPS"), "global renamed: " + ownHeader.factory);
+        check(LiveUiCompiler.moduleSource("src/a.ts", "function f() { const global = 1; return global; }\n", Map.of(), present::contains)
+                .contains("// @factory " + LiveUiCompiler.FACTORY + "\n"), "a nested `global` keeps Metro's factory");
+        LiveUiHermesHostTest.ir(own, false); // the app's hermesc takes it (it refuses `const global` beside a `global` parameter)
         rejects("HOTPATCH_MODULE_UNBALANCED", () -> LiveUiCompiler.moduleSource("src/livehome/X.tsx", "var a = (1;", Map.of(), present::contains));
     }
 
@@ -279,9 +331,18 @@ public final class LiveUiHostTest {
         e = kitEntries(BASE, sources, fake, fakeSha); e.put("../../evil.ts", utf8("x"));
         Map<String, byte[]> slip = e;
         rejects("LIVE_UI_PATH_INVALID", () -> LiveUiKit.install(writeZip(slip), kits, pins));
-        e = kitEntries(BASE, sources, fake, fakeSha); e.put("src/minusone/Feed.tsx", utf8("x"));
+        e = kitEntries(BASE, sources, fake, fakeSha); e.put("modules/taku-agent/index.ts", utf8("x"));
         Map<String, byte[]> outside = e;
         rejects("LIVE_UI_PATH_OUTSIDE", () -> LiveUiKit.install(writeZip(outside), kits, pins));
+        e = kitEntries(BASE, sources, fake, fakeSha); e.put("src/hooks/__tests__/x.ts", utf8("x"));
+        Map<String, byte[]> test = e;
+        rejects("LIVE_UI_PATH_EXCLUDED", () -> LiveUiKit.install(writeZip(test), kits, pins));
+        // A kit built for the three live folders only (before the whole of src/) is refused with what to do.
+        e = kitEntries(BASE, sources, fake, fakeSha); e.put(LiveUiKit.MANIFEST, utf8(new JSONObject(new String(e.get(LiveUiKit.MANIFEST), StandardCharsets.UTF_8))
+                .put("roots", new JSONArray(List.of("src/livehome/", "src/liveapps/", "src/liveshell/"))).toString()));
+        Map<String, byte[]> legacy = e;
+        try { LiveUiKit.install(writeZip(legacy), kits, pins); throw new AssertionError("legacy kit installed"); }
+        catch (HotPatchRejected r) { eq("LIVE_UI_KIT_INVALID", r.code, "legacy roots"); check(r.getMessage().contains("deploy again"), "says to deploy again: " + r.getMessage()); checks++; }
         byte[] other = utf8("#!/bin/sh\necho owned\n");
         rejects("LIVE_UI_ESBUILD_UNPINNED", () -> LiveUiKit.install(writeZip(kitEntries(BASE, sources, other, HotPatchSigner.sha256Hex(other))), kits, pins));
         rejects("LIVE_UI_ESBUILD_UNPINNED", () -> LiveUiKit.install(writeZip(kitEntries(BASE, sources, other, fakeSha)), kits, pins));
@@ -302,7 +363,8 @@ public final class LiveUiHostTest {
 
     static void familySeam() throws Exception {
         eq("LiveUiActions", LiveOsFamilies.FAMILIES.get("liveui/"), "family class");
-        for (String a : List.of("liveui/status", "liveui/kit/install", "liveui/list", "liveui/read", "liveui/write", "liveui/apply", "liveui/revert")) {
+        for (String a : List.of("liveui/status", "liveui/kit/install", "liveui/list", "liveui/read", "liveui/write", "liveui/apply", "liveui/revert",
+                "liveui/history", "liveui/undo", "liveui/checkout", "liveui/tag", "liveui/export")) {
             check(LiveOsFamilies.owns(a), "owned: " + a);
             eq("liveui/", LiveOsFamilies.prefixOf(a), "prefix of " + a);
         }
@@ -339,6 +401,9 @@ public final class LiveUiHostTest {
     static final String CARD = "import {View, Text} from 'react-native';\nimport type {Tone} from './theme';\nimport {tone} from './theme';\n\n"
             + "export function Card({title}: {title: string}) {\n  const t: Tone = tone;\n"
             + "  return <View style={{backgroundColor: t.plate}}><Text style={{color: t.ink}}>{title}</Text></View>;\n}\n\nexport default Card;\n";
+    static final String FEED = "import React from 'react';\nimport {View} from 'react-native';\n\n"
+            + "export function Feed({children}: {children?: React.ReactNode}) {\n  return <View style={{backgroundColor: '#1B1B1B'}}>{children}</View>;\n}\n";
+    static final String NODEPS = "export const x = 1;\n";
     static final String PANEL = "import React from 'react';\nimport Card from '../livehome/Card';\nimport {Feed} from '../minusone/Feed';\n\n"
             + "export const Panel = () => React.createElement(Feed, null, <Card title=\"控制中心\" />);\n";
 
@@ -366,8 +431,12 @@ public final class LiveUiHostTest {
         final OnDeviceHotPatchService service;
         final HotPatchHostTest.FakeTakuAgent taku;
         final LiveUiActions liveui;
+        /** When set, the hot patcher answers {@code rejected} without shipping (the app refused to stage). */
+        volatile boolean rejectApply;
 
-        Rig() throws Exception {
+        Rig() throws Exception { this(LiveUiHistory.DEFAULT_MAX_UNTAGGED); }
+
+        Rig(int maxUntaggedVersions) throws Exception {
             root = Files.createTempDirectory("liveui-e2e").toFile();
             app = HotPatchHostTest.fakeApp();
             trust = new File(root, "system_ext/etc/haipro/hot-bundle-trust.json");
@@ -388,10 +457,14 @@ public final class LiveUiHostTest {
             LiveUiActions.Config lc = new LiveUiActions.Config();
             lc.root = new File(config.evolveRoot, "liveui");
             lc.esbuildPins = Set.of(esbuildSha);
+            lc.maxUntaggedVersions = maxUntaggedVersions;
+            long[] now = {1_796_840_000_000L};
+            lc.clock = () -> now[0] += 60_000;
             lc.hotPatch = new LiveUiActions.HotPatch() {
                 public JSONObject status(String caller) throws Exception { return service.status(); }
                 public JSONObject moduleGet(String key, String caller) throws Exception { return service.moduleGet(new JSONObject().put("key", key)); }
                 public JSONObject apply(JSONObject spec, String caller) throws Exception {
+                    if (rejectApply) return new JSONObject().put("outcome", "rejected").put("code", "TEST_REJECTED");
                     return service.apply(spec.optJSONArray("modules"), spec.optJSONArray("remove"), spec.optString("note"), spec.optLong("waitMs", -1),
                             caller == null ? null : "agent:" + caller);
                 }
@@ -452,13 +525,15 @@ public final class LiveUiHostTest {
             sources.put("src/livehome/theme.ts", THEME);
             sources.put("src/livehome/Card.tsx", CARD);
             sources.put("src/liveshell/Panel.tsx", PANEL);
+            sources.put("src/minusone/Feed.tsx", FEED);
+            sources.put("src/nodeps.ts", NODEPS);
             byte[] compiler = Files.readAllBytes(esbuild.toPath());
             JSONObject installed = rig.call("liveui/kit/install", new JSONObject().put("path", writeZip(kitEntries(BASE, sources, compiler, esbuildSha)).getPath()));
             check(installed.getBoolean("workspaceReset"), "workspace created from the baseline");
             JSONObject s1 = rig.call("liveui/status", new JSONObject());
             check(s1.getBoolean("ready"), "ready after deploy " + s1);
             check(s1.getJSONObject("workspace").getBoolean("clean"), "clean workspace");
-            eq(3, rig.call("liveui/list", new JSONObject()).getJSONArray("files").length(), "three editable files");
+            eq(5, rig.call("liveui/list", new JSONObject()).getJSONArray("files").length(), "five editable files (the whole src/ of the fixture base)");
             eq(1, rig.call("liveui/list", new JSONObject().put("prefix", "src/liveshell")).getJSONArray("files").length(), "prefix filter");
             eq(CARD, rig.call("liveui/read", new JSONObject().put("path", "src/livehome/Card.tsx")).getString("content"), "read");
             eq("noop", rig.apply().getString("outcome"), "nothing to apply on a clean workspace");
@@ -543,7 +618,8 @@ public final class LiveUiHostTest {
             // 8. Guard rails through the action API.
             rejects("LIVE_UI_PATH_INVALID", () -> rig.write("src/livehome/../../../../system_ext/etc/haipro/hot-bundle-trust.json", "{}"));
             rejects("LIVE_UI_PATH_INVALID", () -> rig.write("/data/haipro/evolve/keys/x.ts", "x"));
-            rejects("LIVE_UI_PATH_OUTSIDE", () -> rig.write("src/minusone/Feed.tsx", "x"));
+            rejects("LIVE_UI_PATH_OUTSIDE", () -> rig.write("modules/taku-agent/index.ts", "x"));
+            rejects("LIVE_UI_PATH_EXCLUDED", () -> rig.write("src/livehome/Card.test.tsx", "x"));
             rejects("LIVE_UI_BASELINE_FILE", () -> rig.call("liveui/write", new JSONObject().put("path", "src/livehome/Card.tsx").put("delete", true)));
             rejects("LIVE_UI_WRITE_CONFLICT", () -> rig.call("liveui/write", new JSONObject().put("path", "src/livehome/Card.tsx").put("content", "x").put("expectSha256", "0".repeat(64))));
             rejects("LIVE_UI_ARG_INVALID", () -> rig.call("liveui/write", new JSONObject().put("path", "src/livehome/Card.tsx")));
@@ -595,6 +671,86 @@ public final class LiveUiHostTest {
 
     static List<String> sorted(List<String> in) { List<String> out = new ArrayList<>(in); java.util.Collections.sort(out); return out; }
 
+    // ------------------------------------------------------------------------------------------ real source
+
+    /** esbuild's {@code __copyProps} loop is gone, or (locals renamed: {@code to2}) its body is a per-key arrow. */
+    static boolean copyPropsSafe(String body) {
+        int at = body.indexOf("for (let key of __getOwnPropNames");
+        if (at < 0) return true;
+        return java.util.regex.Pattern.compile("^for \\(let key of __getOwnPropNames\\(from\\)\\)\\s*\\{ \\(\\(key\\) => \\{").matcher(body.substring(at)).find();
+    }
+
+    /** Every key → "node_modules/<key>": for compiling real sources without a kit (packages exist, per {@code exists}). */
+    static final class AnyPackage extends java.util.AbstractMap<String, String> {
+        @Override public String get(Object key) { return "node_modules/" + key; }
+        @Override public Set<Map.Entry<String, String>> entrySet() { return Set.of(); }
+    }
+
+    /**
+     * The real TakuAgent source tree of this checkout (system/agent-app/src: the -1 page, chat, components, screens,
+     * hooks, theme, live desktop, control center, system apps): every editable file compiles with the real esbuild,
+     * every relative import resolves to a file of the tree, the Hermes lowering leaves no closure on a loop binding
+     * (LiveUiHermes and the app's own hermesc, which also has to accept every module with the app's flags), and each
+     * module keeps its exports. No base build or device needed.
+     */
+    static void realSource() throws Exception {
+        File app = new File("system/agent-app");
+        Map<String, byte[]> tree = new LiveUiWorkspace(app).snapshot();
+        List<String> keys = new ArrayList<>(tree.keySet());
+        check(keys.size() >= 300, "the whole src/ tree is editable: " + keys.size() + " files");
+        for (String must : List.of("src/components/AgentChatScreen.tsx", "src/livehome/LiveHomeRoot.tsx", "src/liveshell/LiveControlCenterRoot.tsx",
+                "src/i18n/index.ts")) check(tree.containsKey(must), "in reach: " + must);
+        check(keys.stream().anyMatch(k -> k.startsWith("src/minusone/")) && keys.stream().anyMatch(k -> k.startsWith("src/liveapps/"))
+                && keys.stream().anyMatch(k -> k.startsWith("src/theme/")) && keys.stream().anyMatch(k -> k.startsWith("src/hooks/"))
+                && keys.stream().anyMatch(k -> k.startsWith("src/screens/")) && keys.stream().anyMatch(k -> k.startsWith("src/fusion/")), "every folder");
+        check(keys.stream().noneMatch(k -> k.contains(".test.") || k.contains("/shots/")), "no tests or screenshot harnesses");
+        Set<String> present = tree.keySet();
+        // Packages and files outside src/ (../assistant tokens, assets) are taken as present; source files must exist.
+        LiveUiCompiler.Exists exists = key -> LiveUiWorkspace.isSourceKey(key) ? present.contains(key) : true;
+        File scratch = Files.createTempDirectory("liveui-real-src").toFile();
+        LiveUiCompiler.Result result = LiveUiCompiler.compile(esbuild, app, keys, new AnyPackage(), exists, scratch);
+        check(result.ok(), "the real src/ compiles for the phone: " + result.problemsJson());
+        eq(keys.size(), result.modules.size(), "every file compiled");
+        int rewritten = 0;
+        for (Map.Entry<String, String> m : result.modules.entrySet()) {
+            MicroLinker.Source header = MicroLinker.parse(m.getValue());
+            eq(m.getKey(), header.key, "module key");
+            String body = m.getValue().substring(m.getValue().indexOf('\n', m.getValue().indexOf("// @deps")) + 1);
+            check(copyPropsSafe(body), m.getKey() + ": esbuild's __copyProps loop is rewritten or gets a scope per key");
+            if (body.contains(LiveUiHermes.COPY_PROPS_LOOP_HERMES)) rewritten++;
+            check(LiveUiHermes.loopCaptures(body).isEmpty(), m.getKey() + ": no closure on a loop binding");
+        }
+        // The app's hermesc on every module (one process each, a few seconds in all): no per-iteration capture left,
+        // the app's own flags take it, and esbuild's export list is unchanged.
+        long h0 = System.nanoTime();
+        List<String> oracle = keys;
+        for (String k : oracle) {
+            String source = result.modules.get(k);
+            String body = source.substring(source.indexOf('\n', source.indexOf("// @deps")) + 1);
+            eq(Set.of(), LiveUiHermesHostTest.ownCaptures(source), k + ": hermesc finds no closure on a per-iteration binding");
+            LiveUiHermesHostTest.ir(source, false);
+            String raw = esbuildRawTo(app, k, scratch);
+            eq(exportNames(raw), exportNames(body), k + ": same exports");
+        }
+        TIMINGS.add("real src/: " + keys.size() + " files compiled in " + result.totalMicros / 1000.0 + " ms (esbuild " + result.esbuildMicros / 1000.0
+                + " ms), __copyProps rewritten in " + rewritten + ", hermesc oracle on " + oracle.size() + " modules (" + (System.nanoTime() - h0) / 1_000_000 + " ms)");
+        EvolveKit.deleteTree(scratch);
+    }
+
+    /** esbuild's plain output for one file of {@code work}, written under {@code scratch} (never into the checkout). */
+    static String esbuildRawTo(File work, String key, File scratch) throws Exception {
+        File out = new File(scratch, "raw-" + System.nanoTime());
+        List<String> command = new ArrayList<>(List.of(esbuild.getAbsolutePath(), key, "--outdir=" + out.getAbsolutePath(), "--outbase=."));
+        command.addAll(LiveUiCompiler.ARGS);
+        LiveUiCompiler.Run run = LiveUiCompiler.run(command, work);
+        if (run.exit != 0) throw new AssertionError("esbuild: " + run.output);
+        try {
+            return new String(Files.readAllBytes(new File(out, key.replaceAll("\\.[a-z]+$", ".js")).toPath()), StandardCharsets.UTF_8);
+        } finally {
+            EvolveKit.deleteTree(out);
+        }
+    }
+
     // ------------------------------------------------------------------------------------------ real base
 
     /** The names esbuild's {@code __export(x_exports, {…})} lists. */
@@ -622,7 +778,7 @@ public final class LiveUiHostTest {
         for (int n = 0; n < files.length(); n++) keys.add(files.getJSONObject(n).getString("path"));
         EvolveKit kit = EvolveKit.open(new File(evolveKit));
         Set<String> workspace = Set.copyOf(keys);
-        LiveUiCompiler.Exists exists = key -> LiveUiWorkspace.underRoots(key) ? workspace.contains(key) : kit.table.has(key);
+        LiveUiCompiler.Exists exists = key -> LiveUiWorkspace.isSourceKey(key) ? workspace.contains(key) : kit.table.has(key);
         File scratch = Files.createTempDirectory("liveui-real").toFile();
         LiveUiCompiler.Result result = LiveUiCompiler.compile(esbuild, new File(liveKit), keys, bare, exists, scratch);
         check(result.ok(), "real base compiles: " + result.problemsJson());
@@ -631,9 +787,9 @@ public final class LiveUiHostTest {
         int rewritten = 0;
         for (Map.Entry<String, String> m : result.modules.entrySet()) {
             String body = m.getValue().substring(m.getValue().indexOf('\n', m.getValue().indexOf("// @deps")) + 1);
-            check(!body.contains("for (let key of __getOwnPropNames"), m.getKey() + ": esbuild's __copyProps loop is gone");
+            check(copyPropsSafe(body), m.getKey() + ": esbuild's __copyProps loop is rewritten or gets a scope per key");
             if (body.contains(LiveUiHermes.COPY_PROPS_LOOP_HERMES)) rewritten++;
-            eq(Set.of(), LiveUiHermesHostTest.loopCaptures(body), m.getKey() + ": hermesc finds no closure on a per-iteration binding");
+            eq(Set.of(), LiveUiHermesHostTest.ownCaptures(m.getValue()), m.getKey() + ": hermesc finds no closure on a per-iteration binding");
             String raw = LiveUiHermesHostTest.esbuildRaw(esbuild, new File(liveKit), m.getKey());
             eq(LiveUiHermes.lowerHelpers(raw).replace(LiveUiHermes.COPY_PROPS_LOOP_HERMES, LiveUiHermes.COPY_PROPS_LOOP), raw,
                     m.getKey() + ": the rewrite touches only the helper");
@@ -642,7 +798,8 @@ public final class LiveUiHostTest {
         }
         TIMINGS.add("real base: __copyProps rewritten in " + rewritten + "/" + keys.size() + " modules, hermesc oracle clean ("
                 + (System.nanoTime() - h0) / 1_000_000 + " ms)");
-        check(result.totalMicros < 200_000, "real base compiles in under 200 ms: " + result.totalMicros / 1000.0 + " ms");
+        // Every editable file of the whole src/ at once (an apply compiles only the changed ones): a few ms per file.
+        check(result.totalMicros < 5_000L * keys.size(), "real base compiles in under 5 ms per file: " + result.totalMicros / 1000.0 + " ms for " + keys.size());
         long l0 = System.nanoTime();
         OverlaySet set = new OverlaySet(kit.baseBuildId);
         StringBuilder overlay = new StringBuilder();

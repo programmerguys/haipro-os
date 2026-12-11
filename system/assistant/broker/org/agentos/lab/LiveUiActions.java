@@ -17,13 +17,17 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.LongSupplier;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * The {@code liveui/*} family of the {@code haipro} op: the phone changes its own live desktop and system apps
- * ({@code src/livehome}, {@code src/liveapps}, {@code src/liveshell}) from TypeScript source and hot-cuts them in,
- * with no computer. Loaded by {@link LiveOsFamilies}.
+ * The {@code liveui/*} family of the {@code haipro} op: the phone changes its own UI from TypeScript source and
+ * hot-cuts it in, with no computer. Every hot-reloadable screen is in reach: the whole React Native tree under
+ * {@code src/} (the live desktop {@code src/livehome}, the system apps {@code src/liveapps}, the control center
+ * {@code src/liveshell}, the -1 page and chat, components, screens, hooks, theme, …; {@link LiveUiWorkspace}). Each
+ * version that goes live is kept on the owner's personal branch ({@link LiveUiHistory}): undo, checkout, tag,
+ * export. Loaded by {@link LiveOsFamilies}.
  *
  * <table>
  *   <tr><td>{@code liveui/status}</td><td>— (kit, workspace changes, hot patcher readiness)</td></tr>
@@ -31,8 +35,13 @@ import org.json.JSONObject;
  *   <tr><td>{@code liveui/list}</td><td>{@code prefix?}, {@code changed?}</td></tr>
  *   <tr><td>{@code liveui/read}</td><td>{@code path}, {@code baseline?}</td></tr>
  *   <tr><td>{@code liveui/write}</td><td>{@code path}, {@code content} | {@code delete: true}, {@code expectSha256?}</td></tr>
- *   <tr><td>{@code liveui/apply}</td><td>{@code waitMs?}, {@code note?}, {@code dryRun?}, {@code force?}</td></tr>
+ *   <tr><td>{@code liveui/apply}</td><td>{@code summary?} (alias {@code note}), {@code waitMs?}, {@code dryRun?}, {@code force?}</td></tr>
  *   <tr><td>{@code liveui/revert}</td><td>{@code paths?} (default: every file), {@code waitMs?}</td></tr>
+ *   <tr><td>{@code liveui/history}</td><td>{@code limit?}</td></tr>
+ *   <tr><td>{@code liveui/undo}</td><td>{@code steps?} (1), {@code waitMs?}</td></tr>
+ *   <tr><td>{@code liveui/checkout}</td><td>{@code revId} | {@code tag} ({@code "factory"}: the factory UI), {@code rebase?}, {@code waitMs?}</td></tr>
+ *   <tr><td>{@code liveui/tag}</td><td>{@code name}, {@code revId?} (default: the current version), {@code delete?}</td></tr>
+ *   <tr><td>{@code liveui/export}</td><td>{@code revId?} | {@code tag?} (default: the current version), {@code content?} (true)</td></tr>
  * </table>
  *
  * <p>Layering: this class owns only the source side. {@code liveui/apply} compiles every workspace file that
@@ -41,12 +50,21 @@ import org.json.JSONObject;
  * one hot patcher, one lock and one rollback index): it links them against the base, signs with the device key
  * (created by {@code hotpatch/enable}, 0600, added to {@code hot-bundle-trust.json} beside the keys already there),
  * takes the next rollback index above the app's {@code rollbackFloor} and both slots, delivers to {@code hot_inbox}
- * and waits for the app's verdict. A file put back to its baseline leaves the overlay ({@code remove}); when nothing
- * is left the app goes back to its base build. Paths are confined by {@link LiveUiWorkspace}.
+ * and waits for the app's verdict. A file put back to its baseline leaves the overlay ({@code remove}) when this
+ * family put it there ({@code applied}); a module another lane ({@code hotpatch/apply}) put in the overlay is left
+ * alone, except by a full {@code liveui/revert} or a return to the factory version, which clear every source module.
+ * When nothing is left the app goes back to its base build. Paths are confined by {@link LiveUiWorkspace}.
+ *
+ * <p>History: a {@code liveui/apply} or {@code liveui/revert} that goes live ({@code committed}, or {@code pending}
+ * for an app that takes it on its next start) records a version: the files that differ from the baseline, with a
+ * {@code summary}. {@code undo} and {@code checkout} write a recorded version back into the workspace and apply it
+ * (no new version; the head moves); if it does not go live, the workspace is put back as it was. Edits that were never
+ * applied are kept as a {@code draft} version before the workspace is replaced, so nothing typed is lost.
  *
  * <p>Storage, all root 0700 under {@code <evolveRoot>/liveui/}: {@code kits/<baseBuildId>/} (baseline + esbuild),
  * {@code workspace/} (the editable copy), {@code state.json} (kit, and what each file was when last applied),
- * {@code archive/} (a workspace a new kit replaced), {@code tmp/} (compiler scratch).
+ * {@code history/} (the personal branch, {@link LiveUiHistory}), {@code archive/} (a workspace a new kit replaced),
+ * {@code tmp/} (compiler scratch).
  */
 final class LiveUiActions implements LiveOsFamilies.Family {
     static final String STATE_SCHEMA = "haipro.liveui-state/1";
@@ -64,7 +82,12 @@ final class LiveUiActions implements LiveOsFamilies.Family {
         File root = new File("/data/haipro/evolve/liveui");
         Set<String> esbuildPins = LiveUiCompiler.defaultPins();
         HotPatch hotPatch = viaFamilies();
+        int maxUntaggedVersions = LiveUiHistory.DEFAULT_MAX_UNTAGGED;
+        LongSupplier clock = System::currentTimeMillis;
     }
+
+    /** What an {@link #apply} that goes live adds to the history. */
+    enum Record { NONE, APPLY, REVERT }
 
     static HotPatch viaFamilies() {
         return new HotPatch() {
@@ -83,6 +106,7 @@ final class LiveUiActions implements LiveOsFamilies.Family {
     private boolean loaded;
     /** key → {src: sha256 of the file applied, module: sha256 of the module source sent}. */
     private final Map<String, JSONObject> applied = new TreeMap<>();
+    private final LiveUiHistory history;
 
     LiveUiActions(File haiproDirectory) {
         this(defaultConfig());
@@ -90,6 +114,7 @@ final class LiveUiActions implements LiveOsFamilies.Family {
 
     LiveUiActions(Config config) {
         this.config = config;
+        this.history = new LiveUiHistory(new File(config.root, "history"), config.maxUntaggedVersions);
     }
 
     static Config defaultConfig() {
@@ -113,9 +138,16 @@ final class LiveUiActions implements LiveOsFamilies.Family {
             case "liveui/read": return read(args.optString("path", ""), args.optBoolean("baseline", false));
             case "liveui/write": return write(args);
             case "liveui/apply":
-                return apply(args.optLong("waitMs", DEFAULT_WAIT_MS), args.optString("note", ""), args.optBoolean("dryRun", false),
-                        args.optBoolean("force", false), caller, null);
+                return apply(args.optLong("waitMs", DEFAULT_WAIT_MS), args.optString("summary", args.optString("note", "")), args.optBoolean("dryRun", false),
+                        args.optBoolean("force", false), caller, null, Record.APPLY, false);
             case "liveui/revert": return revert(args.optJSONArray("paths"), args.optLong("waitMs", DEFAULT_WAIT_MS), caller);
+            case "liveui/history": return history(args.optInt("limit", 50));
+            case "liveui/undo": return undo(args.optInt("steps", 1), args.optLong("waitMs", DEFAULT_WAIT_MS), caller);
+            case "liveui/checkout":
+                return checkout(args.optString("revId", args.optString("tag", "")), args.optBoolean("rebase", false), args.optLong("waitMs", DEFAULT_WAIT_MS), caller);
+            case "liveui/tag":
+                return tag(args.optString("name", args.optString("tag", "")), args.optString("revId", ""), args.optBoolean("delete", false));
+            case "liveui/export": return export(args.optString("revId", args.optString("tag", "")), args.optBoolean("content", true));
             default: throw new IllegalArgumentException("HAIPRO_ACTION_INVALID");
         }
     }
@@ -155,6 +187,7 @@ final class LiveUiActions implements LiveOsFamilies.Family {
                 if (hpBase == null) problems.add("HOTPATCH_NO_KIT: install the evolve kit of the running base");
                 else if (kit != null && !hpBase.equals(kit.baseBuildId)) problems.add("LIVE_UI_KIT_BASE_MISMATCH: live-UI kit " + kit.baseBuildId + ", evolve kit " + hpBase);
             }
+            out.put("history", historyBrief());
             out.put("ready", problems.isEmpty()).put("problems", new JSONArray(problems)).put("roots", new JSONArray(LiveUiWorkspace.ROOTS));
             return out;
         } finally {
@@ -177,12 +210,27 @@ final class LiveUiActions implements LiveOsFamilies.Family {
                     .put("esbuild", installed.esbuildVersion).put("installMs", (System.nanoTime() - t0) / 1_000_000.0);
             String archived = null;
             boolean reset = false;
+            List<String> filled = new ArrayList<>();
             if (!installed.baseBuildId.equals(previous) || !Files.isDirectory(workspaceDir().toPath(), LinkOption.NOFOLLOW_LINKS)) {
                 archived = archiveIfChanged(previous);
                 LiveUiWorkspace.replaceTree(workspaceDir(), installed.baselineFiles());
                 applied.clear();
                 reset = true;
+                // The new base is the factory state; versions of the old base stay listed (checkout with rebase).
+                history.setHead(null);
+            } else {
+                // Same base, a kit that covers more (the whole of src/ after the three live folders): every baseline
+                // file the workspace lacks is added, so imports of it resolve; edits are kept.
+                LiveUiWorkspace ws = workspace();
+                Map<String, byte[]> have = ws.snapshot();
+                LiveUiWorkspace base = installed.baseline();
+                for (String key : installed.files.keySet()) {
+                    if (have.containsKey(key)) continue;
+                    ws.write(key, base.read(key));
+                    filled.add(key);
+                }
             }
+            out.put("filled", filled.size());
             for (File other : listOrEmpty(kitsDir())) {
                 if (!other.getName().equals(installed.baseBuildId)) EvolveKit.deleteTree(other);
             }
@@ -282,7 +330,8 @@ final class LiveUiActions implements LiveOsFamilies.Family {
                     reverted.add(key);
                 }
             }
-            return apply(waitMs, "revert", false, false, caller, reverted);
+            String summary = paths == null ? "revert: back to the factory UI" : "revert " + brief(reverted);
+            return apply(waitMs, summary, false, false, caller, reverted, Record.REVERT, paths == null);
         } finally {
             lock.unlock();
         }
@@ -290,9 +339,12 @@ final class LiveUiActions implements LiveOsFamilies.Family {
 
     /**
      * Compiles what changed and ships it. {@code reverted} is set when called by {@link #revert} (reported back).
-     * A refused or rolled-back build changes nothing here: the workspace keeps the edit so it can be fixed.
+     * A refused or rolled-back build changes nothing here: the workspace keeps the edit so it can be fixed. A build
+     * that goes live is recorded as a version ({@code record}, see the class comment). {@code claimAll}: every source
+     * module in the overlay that is not an edit leaves it, not only the ones this family shipped (back to factory).
      */
-    JSONObject apply(long waitMs, String note, boolean dryRun, boolean force, String caller, List<String> reverted) throws Exception {
+    JSONObject apply(long waitMs, String note, boolean dryRun, boolean force, String caller, List<String> reverted, Record record,
+                     boolean claimAll) throws Exception {
         long t0 = System.nanoTime();
         lock.lock();
         try {
@@ -317,19 +369,21 @@ final class LiveUiActions implements LiveOsFamilies.Family {
                 if (!sha.equals(k.files.get(e.getKey()))) changed.put(e.getKey(), sha);
             }
             List<String> remove = new ArrayList<>();
-            for (String key : inOverlay) if (!changed.containsKey(key)) remove.add(key);
+            for (String key : inOverlay) if (!changed.containsKey(key) && (claimAll || applied.containsKey(key))) remove.add(key);
             List<String> send = new ArrayList<>();
             for (Map.Entry<String, String> e : changed.entrySet()) {
                 String key = e.getKey();
                 if (force || dryRun || !inOverlay.contains(key) || !upToDate(key, e.getValue(), caller)) send.add(key);
             }
             Set<String> tableKeys = linkTableKeys(k);
-            LiveUiCompiler.Exists exists = key -> LiveUiWorkspace.underRoots(key) ? files.containsKey(key) : tableKeys.contains(key);
+            LiveUiCompiler.Exists exists = key -> LiveUiWorkspace.isSourceKey(key) ? files.containsKey(key) : tableKeys.contains(key);
             JSONObject out = new JSONObject().put("baseBuildId", k.baseBuildId).put("changed", new JSONArray(changed.keySet()));
             if (reverted != null) out.put("reverted", new JSONArray(reverted));
             if (send.isEmpty() && remove.isEmpty()) {
-                return out.put("outcome", "noop").put("modules", new JSONArray()).put("removed", new JSONArray())
-                        .put("totalMs", ms(System.nanoTime() - t0));
+                out.put("outcome", "noop").put("modules", new JSONArray()).put("removed", new JSONArray());
+                // Already live (e.g. edits applied before this broker kept a history): record them once.
+                if (!dryRun) remember(record, note, k, files, changed, null, "noop", out);
+                return out.put("totalMs", ms(System.nanoTime() - t0));
             }
             LiveUiCompiler.Result compiled = LiveUiCompiler.compile(k.esbuild(), ws.dir, send, k.resolve, exists, new File(config.root, "tmp"));
             out.put("compileMs", compiled.totalMicros / 1000.0).put("esbuildMs", compiled.esbuildMicros / 1000.0);
@@ -344,7 +398,7 @@ final class LiveUiActions implements LiveOsFamilies.Family {
             }
             JSONArray modules = new JSONArray();
             for (Map.Entry<String, String> m : compiled.modules.entrySet()) modules.put(new JSONObject().put("key", m.getKey()).put("source", m.getValue()));
-            JSONObject request = new JSONObject().put("waitMs", waitMs).put("note", note == null || note.isEmpty() ? "liveui" : "liveui: " + note);
+            JSONObject request = new JSONObject().put("waitMs", waitMs).put("note", note == null || note.isEmpty() ? "liveui" : "liveui: " + clip(note, 200));
             if (modules.length() > 0) request.put("modules", modules);
             if (!remove.isEmpty()) request.put("remove", new JSONArray(remove));
             JSONObject shipped = config.hotPatch.apply(request, caller);
@@ -355,6 +409,7 @@ final class LiveUiActions implements LiveOsFamilies.Family {
                     applied.put(m.getKey(), new JSONObject().put("src", changed.get(m.getKey())).put("module", HotPatchSigner.sha256Hex(m.getValue().getBytes(StandardCharsets.UTF_8))));
                 }
                 save();
+                remember(record, note, k, files, changed, shipped.optString("buildId", null), outcome, out);
             }
             for (Iterator<String> it = shipped.keys(); it.hasNext(); ) {
                 String name = it.next();
@@ -380,6 +435,241 @@ final class LiveUiActions implements LiveOsFamilies.Family {
         } finally {
             lock.unlock();
         }
+    }
+
+    // ---------------------------------------------------------------------------------------------- history
+
+    /**
+     * Records the workspace's difference from the baseline ({@code changed}: key → sha256, contents in {@code files})
+     * as a version, unless it is the head already. Puts {@code revId}/{@code parentRevId}/{@code recorded} in {@code out}.
+     */
+    private void remember(Record record, String summary, LiveUiKit k, Map<String, byte[]> files, Map<String, String> changed, String buildId,
+                          String outcome, JSONObject out) throws Exception {
+        if (record == Record.NONE) return;
+        try {
+            String head = history.head();
+            if (changed.equals(history.headTree())) {
+                out.put("revId", head == null ? JSONObject.NULL : head).put("recorded", false);
+                return;
+            }
+            Map<String, byte[]> contents = new TreeMap<>();
+            for (String key : changed.keySet()) contents.put(key, files.get(key));
+            String text = summary == null || summary.trim().isEmpty() || summary.equals("revert")
+                    ? (record == Record.REVERT ? "revert" : "edit " + brief(LiveUiHistory.diff(history.headTree(), changed))) : summary;
+            LiveUiHistory.Rev rev = history.record(record == Record.REVERT ? "revert" : "apply", text, k.baseBuildId, buildId, outcome, contents, true,
+                    config.clock.getAsLong());
+            out.put("revId", rev.revId).put("parentRevId", rev.parentRevId == null ? JSONObject.NULL : rev.parentRevId).put("summary", rev.summary)
+                    .put("recorded", true);
+        } catch (Exception unrecorded) {
+            // The build is live either way: say the version was not kept instead of failing a call that changed the app.
+            out.put("recorded", false).put("historyError", (unrecorded instanceof HotPatchRejected ? ((HotPatchRejected) unrecorded).code + ": " : "")
+                    + unrecorded.getMessage());
+        }
+    }
+
+    JSONObject history(int limit) throws Exception {
+        lock.lock();
+        try {
+            load();
+            LiveUiKit k = requireKit();
+            String head = history.head();
+            List<LiveUiHistory.Rev> revs = history.revs();
+            JSONArray list = new JSONArray();
+            for (int n = revs.size() - 1, shown = 0; n >= 0 && shown < Math.max(1, limit); n--, shown++) list.put(revJson(revs.get(n), head, k));
+            Map<String, String> now = shas(changedFiles(k, workspace().snapshot()));
+            List<String> uncommitted = LiveUiHistory.diff(history.headTree(), now);
+            JSONObject tags = new JSONObject();
+            for (Map.Entry<String, String> e : history.tags().entrySet()) tags.put(e.getKey(), e.getValue());
+            return new JSONObject().put("head", head == null ? LiveUiHistory.FACTORY : head)
+                    .put("factory", new JSONObject().put("baseBuildId", k.baseBuildId).put("files", k.files.size()).put("isCurrent", head == null))
+                    .put("revisions", list).put("total", revs.size()).put("tags", tags)
+                    .put("workspace", new JSONObject().put("matchesHead", uncommitted.isEmpty()).put("unapplied", new JSONArray(uncommitted)))
+                    .put("limits", new JSONObject().put("maxUntagged", history.maxUntagged).put("taggedKeptForever", true));
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    JSONObject undo(int steps, long waitMs, String caller) throws Exception {
+        if (steps < 1 || steps > 1000) throw new HotPatchRejected("LIVE_UI_ARG_INVALID", "steps must be 1…1000");
+        lock.lock();
+        try {
+            load();
+            requireKit();
+            String head = history.head();
+            if (head == null) throw new HotPatchRejected("LIVE_UI_HISTORY_AT_FACTORY", "this is already the factory UI; nothing to undo (liveui/history lists versions to checkout)");
+            LiveUiHistory.Rev target = history.get(head);
+            for (int n = 0; n < steps && target != null; n++) target = target.parentRevId == null ? null : history.get(target.parentRevId);
+            return switchTo(target, false, waitMs, caller, "undo");
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    JSONObject checkout(String ref, boolean rebase, long waitMs, String caller) throws Exception {
+        lock.lock();
+        try {
+            load();
+            requireKit();
+            return switchTo(history.resolve(ref), rebase, waitMs, caller, "checkout");
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Writes {@code target} (null: the factory state) into the workspace and applies it; the head moves when it goes
+     * live, else the workspace is put back. Unapplied edits are kept first as a draft version.
+     */
+    private JSONObject switchTo(LiveUiHistory.Rev target, boolean rebase, long waitMs, String caller, String verb) throws Exception {
+        LiveUiKit k = requireKit();
+        if (target != null && !target.baseBuildId.equals(k.baseBuildId) && !rebase) {
+            throw new HotPatchRejected("LIVE_UI_HISTORY_OTHER_BASE", target.revId + " was made on base " + target.baseBuildId + " and this phone runs "
+                    + k.baseBuildId + "; pass rebase: true to write its files over the new base (changes the new base made to those files are lost)");
+        }
+        String from = history.head();
+        Map<String, byte[]> before = workspace().snapshot();
+        Map<String, byte[]> current = changedFiles(k, before);
+        Object draft = JSONObject.NULL;
+        if (!shas(current).equals(history.headTree())) {
+            draft = history.record("draft", "unapplied edits put aside by " + verb, k.baseBuildId, null, "unapplied", current, false,
+                    config.clock.getAsLong()).revId;
+        }
+        Map<String, byte[]> wanted = new TreeMap<>(k.baselineFiles());
+        wanted.putAll(history.contents(target));
+        String to = target == null ? LiveUiHistory.FACTORY : target.revId;
+        LiveUiWorkspace.replaceTree(workspaceDir(), wanted);
+        JSONObject out;
+        try {
+            out = apply(waitMs, verb + " → " + to + (target == null ? "" : " (" + clip(target.summary, 120) + ")"), false, false, caller, null,
+                    Record.NONE, target == null || target.tree.isEmpty());
+        } catch (Exception refused) {
+            LiveUiWorkspace.replaceTree(workspaceDir(), before);
+            throw refused;
+        }
+        String outcome = out.optString("outcome");
+        boolean live = outcome.equals("committed") || outcome.equals("pending") || outcome.equals("noop");
+        if (live) {
+            history.setHead(target == null ? null : target.revId);
+        } else {
+            LiveUiWorkspace.replaceTree(workspaceDir(), before);
+            out.put("restored", true).put("hint", "the version did not go live (" + outcome + "); the workspace and the app are as they were. "
+                    + (out.has("hint") ? out.getString("hint") : ""));
+        }
+        out.put("from", from == null ? LiveUiHistory.FACTORY : from).put("to", to).put("head", live ? to : (from == null ? LiveUiHistory.FACTORY : from))
+                .put("draft", draft);
+        if (target != null) out.put("summary", target.summary).put("tags", new JSONArray(history.tagsOf(target.revId)));
+        return out;
+    }
+
+    JSONObject tag(String name, String ref, boolean delete) throws Exception {
+        lock.lock();
+        try {
+            load();
+            requireKit();
+            if (delete) {
+                String was = history.untag(name);
+                if (was == null) throw new HotPatchRejected("LIVE_UI_HISTORY_UNKNOWN", "no tag '" + name + "'");
+                return new JSONObject().put("tag", name).put("deleted", true).put("revId", was);
+            }
+            LiveUiHistory.checkTag(name);
+            LiveUiHistory.Rev rev;
+            if (ref.isEmpty()) {
+                String head = history.head();
+                if (head == null) throw new HotPatchRejected("LIVE_UI_HISTORY_EMPTY", "the factory UI is current and needs no tag (checkout \"factory\"); apply a change first");
+                rev = history.get(head);
+            } else {
+                rev = history.resolve(ref);
+                if (rev == null) throw new HotPatchRejected("LIVE_UI_TAG_INVALID", "the factory UI needs no tag: checkout \"factory\"");
+            }
+            String movedFrom = history.tag(name, rev.revId);
+            return new JSONObject().put("tag", name).put("revId", rev.revId).put("summary", rev.summary)
+                    .put("movedFrom", movedFrom == null || movedFrom.equals(rev.revId) ? JSONObject.NULL : movedFrom)
+                    .put("tags", new JSONArray(history.tagsOf(rev.revId)));
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** The personal branch as one portable manifest: base, the version's lineage and its files (with content). */
+    JSONObject export(String ref, boolean withContent) throws Exception {
+        lock.lock();
+        try {
+            load();
+            LiveUiKit k = requireKit();
+            LiveUiHistory.Rev rev = ref.isEmpty() ? (history.head() == null ? null : history.get(history.head())) : history.resolve(ref);
+            JSONArray lineage = new JSONArray();
+            List<LiveUiHistory.Rev> chain = new ArrayList<>();
+            for (LiveUiHistory.Rev at = rev; at != null && chain.size() < 1000; at = at.parentRevId == null ? null : history.get(at.parentRevId)) chain.add(at);
+            for (int n = chain.size() - 1; n >= 0; n--) {
+                LiveUiHistory.Rev r = chain.get(n);
+                lineage.put(new JSONObject().put("revId", r.revId).put("summary", r.summary).put("createdAtMs", r.createdAtMs).put("kind", r.kind)
+                        .put("tags", new JSONArray(history.tagsOf(r.revId))));
+            }
+            JSONArray files = new JSONArray();
+            long bytes = 0;
+            Map<String, byte[]> contents = history.contents(rev);
+            for (Map.Entry<String, byte[]> e : contents.entrySet()) {
+                String baseSha = k.files.get(e.getKey());
+                JSONObject f = new JSONObject().put("path", e.getKey()).put("state", baseSha == null ? "new" : "modified")
+                        .put("sha256", HotPatchSigner.sha256Hex(e.getValue())).put("size", e.getValue().length)
+                        .put("baselineSha256", baseSha == null ? JSONObject.NULL : baseSha);
+                if (withContent) f.put("content", utf8(e.getKey(), e.getValue()));
+                bytes += e.getValue().length;
+                files.put(f);
+            }
+            return new JSONObject().put("schema", "haipro.liveui-fork/1").put("baseBuildId", rev == null ? k.baseBuildId : rev.baseBuildId)
+                    .put("revId", rev == null ? LiveUiHistory.FACTORY : rev.revId).put("summary", rev == null ? "factory UI" : rev.summary)
+                    .put("tags", new JSONArray(rev == null ? List.of() : history.tagsOf(rev.revId))).put("isCurrent", java.util.Objects.equals(history.head(), rev == null ? null : rev.revId))
+                    .put("exportedAtMs", config.clock.getAsLong()).put("lineage", lineage).put("files", files).put("bytes", bytes)
+                    .put("roots", new JSONArray(LiveUiWorkspace.ROOTS));
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private JSONObject historyBrief() throws Exception { // JSONException is checked on Android
+        try {
+            String head = history.head();
+            return new JSONObject().put("head", head == null ? LiveUiHistory.FACTORY : head).put("revisions", history.revs().size()).put("tags", history.tags().size());
+        } catch (Exception unreadable) {
+            return new JSONObject().put("error", String.valueOf(unreadable.getMessage()));
+        }
+    }
+
+    private JSONObject revJson(LiveUiHistory.Rev r, String head, LiveUiKit k) throws Exception {
+        return new JSONObject().put("revId", r.revId).put("parentRevId", r.parentRevId == null ? LiveUiHistory.FACTORY : r.parentRevId)
+                .put("createdAtMs", r.createdAtMs).put("kind", r.kind).put("summary", r.summary).put("tags", new JSONArray(history.tagsOf(r.revId)))
+                .put("isCurrent", r.revId.equals(head)).put("changedFiles", new JSONArray(r.changedFiles)).put("files", new JSONArray(r.tree.keySet()))
+                .put("buildId", r.buildId == null ? JSONObject.NULL : r.buildId).put("outcome", r.outcome == null ? JSONObject.NULL : r.outcome)
+                .put("baseBuildId", r.baseBuildId).put("sameBase", r.baseBuildId.equals(k.baseBuildId));
+    }
+
+    /** The files of a snapshot that differ from the kit's baseline: key → bytes. */
+    private static Map<String, byte[]> changedFiles(LiveUiKit k, Map<String, byte[]> snapshot) throws Exception {
+        Map<String, byte[]> out = new TreeMap<>();
+        for (Map.Entry<String, byte[]> e : snapshot.entrySet()) {
+            if (!HotPatchSigner.sha256Hex(e.getValue()).equals(k.files.get(e.getKey()))) out.put(e.getKey(), e.getValue());
+        }
+        return out;
+    }
+
+    private static Map<String, String> shas(Map<String, byte[]> files) throws Exception {
+        Map<String, String> out = new TreeMap<>();
+        for (Map.Entry<String, byte[]> e : files.entrySet()) out.put(e.getKey(), HotPatchSigner.sha256Hex(e.getValue()));
+        return out;
+    }
+
+    /** "a.tsx, b.ts (+3)": file names for a summary. */
+    private static String brief(List<String> keys) {
+        if (keys.isEmpty()) return "(no files)";
+        List<String> names = new ArrayList<>();
+        for (int n = 0; n < Math.min(3, keys.size()); n++) names.add(keys.get(n).substring(keys.get(n).lastIndexOf('/') + 1));
+        return String.join(", ", names) + (keys.size() > 3 ? " (+" + (keys.size() - 3) + ")" : "");
+    }
+
+    private static String clip(String text, int max) {
+        return text == null || text.length() <= max ? (text == null ? "" : text) : text.substring(0, max) + "…";
     }
 
     // ---------------------------------------------------------------------------------------------- helpers
@@ -418,12 +708,12 @@ final class LiveUiActions implements LiveOsFamilies.Family {
         }
     }
 
-    /** Overlay modules of the hot patcher under the live-UI roots. */
+    /** Overlay modules of the hot patcher that are editable sources ({@link LiveUiWorkspace#isSourceKey}). */
     private static List<String> liveKeys(JSONObject hotpatchStatus) throws Exception {
         List<String> out = new ArrayList<>();
         JSONObject overlay = hotpatchStatus.optJSONObject("overlay");
         JSONArray keys = overlay == null ? null : overlay.optJSONArray("keys");
-        if (keys != null) for (int n = 0; n < keys.length(); n++) if (LiveUiWorkspace.underRoots(keys.getString(n))) out.add(keys.getString(n));
+        if (keys != null) for (int n = 0; n < keys.length(); n++) if (LiveUiWorkspace.isSourceKey(keys.getString(n))) out.add(keys.getString(n));
         return out;
     }
 
