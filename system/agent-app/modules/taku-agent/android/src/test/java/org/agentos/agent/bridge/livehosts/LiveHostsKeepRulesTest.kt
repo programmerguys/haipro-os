@@ -83,6 +83,7 @@ class LiveHostsKeepRulesTest {
     assertEquals(setOf(
       LiveControlCenterLauncher.ACTION_OPEN, LiveControlCenterLauncher.ACTION_CLOSE, LiveControlCenterLauncher.ACTION_TOGGLE,
       LiveLockCanvasActivity.ACTION_SHOW, LiveHostsReceiver.ACTION_SET_LOCK_STATUS, LiveHostsReceiver.ACTION_OPEN_SYS_APP,
+      org.agentos.agent.bridge.liveshell.island.LiveIslandLauncher.ACTION_SHOW, org.agentos.agent.bridge.liveshell.island.LiveIslandLauncher.ACTION_HIDE,
     ), actions)
     val body = keepBody(receiver.name)!!
     assertTrue(body.contains("public void onReceive(android.content.Context, android.content.Intent);"))

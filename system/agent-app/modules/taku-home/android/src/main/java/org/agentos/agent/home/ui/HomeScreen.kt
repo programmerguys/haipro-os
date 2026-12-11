@@ -3,8 +3,6 @@ package org.agentos.agent.home.ui
 import org.agentos.agent.home.design.*
 import android.os.Build
 import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
@@ -17,10 +15,6 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import org.agentos.agent.home.ui.assistant.AssistantLayer
-import org.agentos.agent.home.panels.PanelNavigation
-import org.agentos.agent.home.panels.PanelPage
-import org.agentos.agent.home.panels.PanelsUpdateRequiredPage
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.runtime.Composable
@@ -41,11 +35,9 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.asComposeRenderEffect
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
-import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -74,21 +66,20 @@ import org.agentos.agent.home.onboarding.OnboardingRules
 import org.agentos.agent.home.onboarding.OnboardingStep
 import org.agentos.agent.home.ui.onboarding.OnboardingLayer
 
-/** The feed: the leftmost page. */
-const val PAGE_FEED = 0
+/** The -1 page (the conversation): the leftmost page. */
+const val PAGE_MINUS_ONE = 0
 /** Home page 0 (widgets + apps): the page shown after unlock. Home page n is pager page PAGE_HOME + n. */
 const val PAGE_HOME = 1
 
 /**
- * Home: wallpaper + pager (feed | home pages…) recorded into one scene layer that the status-bar
+ * Home: wallpaper + pager (-1 | home pages…) recorded into one scene layer that the status-bar
  * edge, the bottom glass and the long-press scrim sample.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: PagerState, feedList: LazyListState, homeScroll: ScrollState, gestures: HomeGesturePolicy) {
+internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: PagerState, homeScroll: ScrollState, gestures: HomeGesturePolicy) {
   val density = LocalDensity.current
   val gestureBoundary = rememberHomeGestureBoundary(gestures, pager, controller)
-  val state by controller.repo.state.collectAsStateWithLifecycle()
   val onboarding by controller.onboarding.state.collectAsStateWithLifecycle()
   // Ignoring visibility: the expanded Dynamic Island hides the status bar without moving the page.
   val statusInset = with(density) { WindowInsets.statusBarsIgnoringVisibility.getTop(this).toDp() }
@@ -99,8 +90,6 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
   // -1 page does not take it: it runs edge to edge and the entry fades out over it (below).
   val bottomInset = 150.dp + navInset
   val scene = rememberGraphicsLayer()
-  val menuOpen = controller.menu != null
-  val scrim by animateFloatAsState(if (menuOpen) 1f else 0f, tween(220), label = "scrim")
   // Opt-in embedded -1 page (MinusOneSurfaceFlag): one host per Home screen, and its SurfaceView in
   // a layer outside the pager, so paging any distance away and back keeps the hot core's surface
   // attached instead of losing or rebuilding it. Off by default.
@@ -129,24 +118,20 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
   LiveHomeLifecycle(liveHome)
 
   LaunchedEffect(pager) {
-    snapshotFlow { pager.currentPage == PAGE_FEED && !pager.isScrollInProgress }.collect { controller.feedOnScreen = it }
-  }
-  LaunchedEffect(Unit) { controller.repo.ensureLoaded() }
-  LaunchedEffect(pager) {
     snapshotFlow { pager.currentPage }.collect {
       val page = controller.homePageAt(it)
       if (page != null && controller.drag.item != null) controller.drag.enter(page) else controller.drag.page = page
     }
   }
-  // While dragging an icon: resting at a side edge turns the page (never onto the feed, over the
-  // panel pages; past the last home page onto the empty one), and near the top or bottom a long page scrolls.
+  // While dragging an icon: resting at a side edge turns the page (never onto the -1 page; past the
+  // last home page onto the empty one), and near the top or bottom a long page scrolls.
   val dragging = controller.drag.item != null
   var wasDragging by remember { mutableStateOf(false) }
   LaunchedEffect(dragging, controller.displayPages.size) {
     if (!dragging && wasDragging) {
       // Ending a drag cancels its edge-paging animation, possibly between page boundaries.
       // Snap the visible home page even when it remains in range; a cancelled drop may also
-      // remove the temporary last app page. Neither case should leave an offset or a panel.
+      // remove the temporary last app page. Neither case should leave an offset.
       val lastHome = controller.pagerPage(controller.displayPages.lastIndex)
       pager.scrollToPage(pager.currentPage.coerceIn(PAGE_HOME, lastHome))
     }
@@ -194,9 +179,8 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
     }
   }
 
-  // Onboarding (never a Feed item). Its first steps take over Home: nothing but the wallpaper, the
-  // empty Home and the card is composed. "You’re all set" (Figma 1341:782) puts the card over the
-  // real Feed, pinned to the Feed page; the AI entry shows its usual hint once to introduce it.
+  // Onboarding. Its first steps take over Home: nothing but the wallpaper, the empty Home and the card
+  // is composed. "You’re all set" (Figma 1341:782) puts the card over the -1 page, pinned there; the AI entry shows its usual hint once to introduce it.
   val takeover = OnboardingRules.takesOverHome(onboarding.step)
   val workspaceSidebarAvailable = !takeover && controller.workspaceScreens.isNotEmpty()
   var workspaceSidebarExpanded by remember(workspaceSidebarAvailable) { mutableStateOf(false) }
@@ -209,12 +193,12 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
   // Live-OS state cell home/pager (HomePageMemory.kt): back on the page Home was on after a restart.
   RememberHomePage(controller, pager, enabled = !allSet)
   // Continue composes the pager for the first time, still at its initial Home page. Ask for the
-  // Feed in the apply phase, before that first layout, so Home never flashes before the Feed.
-  SideEffect { if (allSet && pager.currentPage != PAGE_FEED) pager.requestScrollToPage(PAGE_FEED) }
+  // -1 page in the apply phase, before that first layout, so Home never flashes before it.
+  SideEffect { if (allSet && pager.currentPage != PAGE_MINUS_ONE) pager.requestScrollToPage(PAGE_MINUS_ONE) }
   LaunchedEffect(allSet) {
     if (!allSet) return@LaunchedEffect
     runCatching { controller.assistant.setHint(true) }
-    snapshotFlow { pager.currentPage }.collect { if (it != PAGE_FEED) pager.scrollToPage(PAGE_FEED) }
+    snapshotFlow { pager.currentPage }.collect { if (it != PAGE_MINUS_ONE) pager.scrollToPage(PAGE_MINUS_ONE) }
   }
 
   run {
@@ -233,8 +217,6 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
               renderEffect = when {
                 workspaceBlurRadius > 0f && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
                   BlurEffect(workspaceBlurRadius, workspaceBlurRadius)
-                scrim > 0f && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
-                  Shaders.gaussian(4.dp.toPx() * scrim).asComposeRenderEffect()
                 else -> null
               }
             },
@@ -255,7 +237,7 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
             // The embedded -1 surface stays attached for the whole Home screen, under the pager: a
             // SurfaceView inside the -1 page would be detached once the pager drops that page (two
             // pages away) and lose its SurfacePackage for good. See MinusOneSurfaceLayer.
-            if (minusOne != null) MinusOneSurfaceLayer(minusOne, pager, PAGE_FEED)
+            if (minusOne != null) MinusOneSurfaceLayer(minusOne, pager, PAGE_MINUS_ONE)
             // While dragging, every page stays composed: the lifted icon's gesture lives on its source
             // page, which would otherwise leave composition two pages away and cancel the drag.
             HorizontalPager(
@@ -265,38 +247,20 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
               key = { controller.pageKey(it) },
               modifier = Modifier.fillMaxSize().nestedScroll(gestureBoundary),
             ) { page ->
-              // Each page is clipped to its own bounds: feed cards (React surfaces, glows) must not
-              // leave a sliver on the neighbouring page once the pager settles (#30 N4).
+              // Each page is clipped to its own bounds: React surfaces and glows must not leave a sliver
+              // on the neighbouring page once the pager settles (#30 N4).
               Box(Modifier.fillMaxSize().clipToBounds()) {
-                val panelId = controller.panelAt(page)
                 when {
-                  page == PAGE_FEED && minusOne != null -> MinusOneSurfaceShell(minusOne, pager, PAGE_FEED, backdrop, topInset)
-                  page == PAGE_FEED -> FeedPage(state, controller, backdrop, feedList, topInset, bottomInset)
+                  page == PAGE_MINUS_ONE && minusOne != null -> MinusOneSurfaceShell(minusOne, pager, PAGE_MINUS_ONE, backdrop, topInset)
+                  page == PAGE_MINUS_ONE -> AskTakuPage(backdrop, topInset, bottomInset) { controller.askTakuTapped(); controller.openTextInput() }
                   page == PAGE_HOME && liveHome != null -> LiveHomePage(liveHome) {
-                    HomePage(controller, 0, state, backdrop, homeScroll, topInset - 1.dp + if (controller.editingHome) 48.dp else 0.dp, bottomInset)
+                    HomePage(controller, 0, backdrop, homeScroll, topInset - 1.dp + if (controller.editingHome) 48.dp else 0.dp, bottomInset)
                   }
-                  page == PAGE_HOME -> HomePage(controller, 0, state, backdrop, homeScroll, topInset - 1.dp + if (controller.editingHome) 48.dp else 0.dp, bottomInset)
-                  panelId != null -> PanelPage(
-                    panelId = panelId,
-                    title = controller.panelTitle(panelId),
-                    pool = controller.pool,
-                    mounted = kotlin.math.abs(page - pager.currentPage) <= 1,
-                    top = topInset,
-                    bottom = bottomInset,
-                  )
-                  page == controller.updateRequiredPage -> PanelsUpdateRequiredPage(topInset, bottomInset)
-                  else -> HomePage(controller, controller.homePageAt(page) ?: 0, state, backdrop, rememberScrollState(), topInset - 1.dp + if (controller.editingHome) 48.dp else 0.dp, bottomInset)
+                  page == PAGE_HOME -> HomePage(controller, 0, backdrop, homeScroll, topInset - 1.dp + if (controller.editingHome) 48.dp else 0.dp, bottomInset)
+                  else -> HomePage(controller, controller.homePageAt(page) ?: 0, backdrop, rememberScrollState(), topInset - 1.dp + if (controller.editingHome) 48.dp else 0.dp, bottomInset)
                 }
               }
             }
-            // The desktop's navigation state is a projection of what the pager shows right now.
-            val navigation = PanelNavigation.Snapshot(
-              available = controller.availablePanelIds,
-              visible = controller.mountedPanelIds(pager.currentPage),
-              selectedPanelId = controller.selectedPanelId,
-            )
-            LaunchedEffect(navigation) { PanelNavigation.publish(navigation) }
-            DustOverlay(controller)
           }
           TopEdgeBlur(scene, statusInset + 28.dp)
           if (controller.editingHome) {
@@ -304,8 +268,8 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
           } else {
             // On the embedded -1 page the conversation owns the bottom edge: the entry fades out as the
             // page comes in and stops taking touches once the page is mostly shown. Without the
-            // embedded page (native Feed) it stays exactly as it is on every page.
-            val entryProgress = { if (minusOne == null) 0f else MinusOneMotion.progress(pager.currentPage, pager.currentPageOffsetFraction, PAGE_FEED) }
+            // embedded page (the native Ask Taku page) it stays exactly as it is on every page.
+            val entryProgress = { if (minusOne == null) 0f else MinusOneMotion.progress(pager.currentPage, pager.currentPageOffsetFraction, PAGE_MINUS_ONE) }
             val entryInteractive by remember(minusOne) { derivedStateOf { MinusOneMotion.entryInteractive(entryProgress()) } }
             AssistantEntry(scene, controller, pager.pageCount, pager.currentPage, navInset, gestures,
               visibility = { MinusOneMotion.entryAlpha(entryProgress()) }, interactive = entryInteractive)
@@ -323,9 +287,6 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
         LauncherRemoval(controller, backdrop)
         LauncherWorkspaceFailure(controller, backdrop)
         LauncherWorkspaceTakeover(controller, backdrop)
-        controller.menu?.let { target ->
-          CardMenu(target, controller, scrim, controller.screenHeight, with(density) { topInset.toPx() })
-        }
         // A power-key overlay above Home presents the same session; one composer at a time (BUG-0047).
         val overlayHosts by controller.assistant.overlayHosts.collectAsStateWithLifecycle()
         if (overlayHosts == 0) AssistantLayer(scene, controller)
@@ -338,7 +299,7 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
 
 /**
  * Progressive blur under the status bar: σ 6 dp at the top edge easing to sharp
- * 28 dp below the status bar, so feed content scrolling under the system icons frosts.
+ * 28 dp below the status bar, so content scrolling under the system icons frosts.
  * (Product request; the Figma frames leave this edge unblurred.)
  */
 @Composable
@@ -354,14 +315,5 @@ private fun TopEdgeBlur(scene: GraphicsLayer, height: Dp) {
     strip.clip = true
     strip.record(IntSize(size.width.toInt(), size.height.toInt())) { drawLayer(scene) }
     drawLayer(strip)
-  }
-}
-
-@Composable
-private fun DustOverlay(controller: HomeController) {
-  val runs = controller.dusts
-  if (runs.isEmpty()) return
-  Canvas(Modifier.fillMaxSize()) {
-    drawIntoCanvas { canvas -> for (run in runs) run.dissolve.draw(canvas.nativeCanvas, run.progress.value) }
   }
 }

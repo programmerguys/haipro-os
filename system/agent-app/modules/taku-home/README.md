@@ -1,5 +1,9 @@
 # Taku Home (`modules/taku-home`)
 
+> **Living OS (2026-12-12).** The prefab Feed page, its React card renderer and the Panel pages are removed;
+> the feed provider stays as a data source mirrored onto the live data bus (`feed.cards`). Feed-page and Panel
+> sections below describe the removed UI and are kept for history; see CONTRACT.md's banner.
+
 Native Kotlin + Jetpack Compose home screen inside the `org.agentos.agent` app, so the
 same process hosts the React Native runtime that renders AI-generated card bodies.
 Design source: Figma “Taku Mobile OS”, frames 0, 0-0 … 0-5 and 4-1.
@@ -7,24 +11,22 @@ Design source: Figma “Taku Mobile OS”, frames 0, 0-0 … 0-5 and 4-1.
 | Piece | File |
 |---|---|
 | HOME activity, ReactHost lifecycle, unlock → home page 0 | `HomeActivity.kt` |
-| Pager (feed \| home pages), drag page turns and scrolling, scene layer, status-bar edge blur | `ui/HomeScreen.kt` |
+| Pager (-1 \| home pages), drag page turns and scrolling, scene layer, status-bar edge blur | `ui/HomeScreen.kt` |
 | Home pages (page 0 with widgets), fixed icon grid with sliding icons, layout menu | `ui/LauncherPages.kt`, `ui/Widgets.kt`, `ui/AppIcons.kt` |
 | Icon drag-and-drop, icon menu, folders | `ui/AppDrag.kt`, `ui/LauncherOverlays.kt` |
 | Installed apps, home pages (model, storage), widget data | `apps/AppCatalog.kt`, `apps/HomePages.kt`, `apps/HomeLayoutRepository.kt`, `apps/HomeWidgets.kt` |
 | Agent access to apps/layout/widgets | `apps/HomeLayoutProvider.kt` |
-| Feed: header, pinned row, infinite list, card surface | `ui/FeedPage.kt`, `ui/PinnedRow.kt` |
-| Long-press menu (0-3) / pinned card menu | `ui/CardMenu.kt` |
 | Dust removal (0-4) | `ui/DustDissolve.kt` |
 | Bottom glass assistant entry (0-0 / 0-1) | `ui/AssistantEntry.kt` |
 | AGSL: progressive blur, edge refraction, bottom glass | `ui/effects/Shaders.kt` |
 | Card model, sources, repository, intents | `feed/*.kt` |
 | Agent access | `feed/HomeFeedProvider.kt` |
-| New-card generation and headless runtime | `feed/FeedGeneration.kt` |
-| JS bridge for `TakuFeedCard` | `TakuHomeModule.kt` |
+| The feed on the live data bus (`feed.cards`) | `feed/FeedBusMirror.kt` |
+| JS bridge for the chat (voice effect view, bundled SVG assets, AI setup) | `TakuHomeModule.kt` |
+| Status bar icon style over the live desktop (`TakuHomeBridge.setStatusBarStyle`) | `livehome/LiveStatusBar.kt` |
+| The -1 page when the embedded chat is off: one Ask Taku invitation | `ui/AskTakuPage.kt` |
 | Live desktop (opt-in `files/live_home_surface`): `HomeBridge` module, switch + breaker, host of the React `LiveHomeRoot` on the main desktop page | `livehome/*.kt`, `../../src/livehome/` |
 | Live shell hosts beyond the desktop (same opt-in): pull down from just under the status bar on a desktop page → React control center (`livehome/LiveTopPull.kt`, `HomeActivity.dispatchTouchEvent`); `TakuHomeBridge.openLiveApp(tool)` / `openControlCenter()`. The hosts themselves (control center overlay launcher, lock canvas, system tools `liveapp://clock\|calc\|files\|settings`, 1.5 s first-frame watchdogs, per-surface breakers, adb entries) live in taku-agent | `../taku-agent/android/src/main/java/org/agentos/agent/bridge/livehosts/`, `…/liveshell/overlay/LiveControlCenterLauncher.kt` |
-| React Native card renderer (`taku-feed-1` catalog) | `../../src/feed/` |
-| Dynamic native Panel pages and shared GenUI root | `panels/PanelPageUi.kt`, `../../src/panels/PanelRoot.tsx` |
 | Design system: tokens, theme, components | `design/` (see `design/README.md`) |
 | Card/bridge contract | `CONTRACT.md` |
 | Host description / real JSON file caller | `scripts/generate-feed-card.mjs` |
@@ -33,7 +35,7 @@ Design source: Figma “Taku Mobile OS”, frames 0, 0-0 … 0-5 and 4-1.
 
 ## Pages
 
-`[feed] ↔ [home 0] [home 1] … ↔ [pinned Panels in native directory order]`. Unlock
+`[-1: the conversation] ↔ [home 0] [home 1] …` (Living OS, 2026-12-12: no Feed page, no Panel pages). Unlock
 and the Home button show home page 0. Page dots show every page. There is no empty app page in reserve: one appears only
 while an icon is dragged past the last app page, and an app page other than 0 disappears once empty.
 

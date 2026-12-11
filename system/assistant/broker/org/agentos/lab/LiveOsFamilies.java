@@ -26,6 +26,8 @@ import org.json.JSONObject;
  *   <li>{@code liveui/*} → {@code LiveUiActions} (on-device self-evolve: edit any screen of TakuAgent from its
  *       TypeScript source under {@code src/}, compiled on the phone and shipped through {@code hotpatch/*}, with a
  *       personal version history: undo, checkout, tag, export)</li>
+ *   <li>{@code livedata/*} → {@code LiveDataActions} (the Living OS live data bus: the values live surfaces show,
+ *       delivered to TakuAgent's {@code files/live_data/bus.json})</li>
  * </ul>
  *
  * <p>A family class is package-private, has a {@code (File haiproDirectory)} constructor and implements
@@ -52,7 +54,7 @@ final class LiveOsFamilies {
     static final Map<String, String> FAMILIES = Map.of(
             "policy/", "LivePolicyActions", "shell/", "ShellLaneActions", "state/", "StateActions",
             "hotpatch/", "HotPatchActions", "evolve/", "EvolveActions", "fusion/", "FusionActions",
-            "liveui/", "LiveUiActions");
+            "liveui/", "LiveUiActions", "livedata/", "LiveDataActions");
 
     /**
      * Every Live-OS action, written once here (spec §1.6, §2.8, §4.3, §4.5; Fusion contract §3.1 for {@code fusion/*})
@@ -70,6 +72,8 @@ final class LiveOsFamilies {
             // On-device self-evolve from source (LiveUiActions), on top of §4.3
             "liveui/status", "liveui/kit/install", "liveui/list", "liveui/read", "liveui/write", "liveui/apply",
             "liveui/revert", "liveui/history", "liveui/undo", "liveui/checkout", "liveui/tag", "liveui/export",
+            // The Living OS live data bus (LiveDataActions): a live surface's numbers, without touching its code
+            "livedata/set", "livedata/get", "livedata/list", "livedata/clear", "livedata/status",
             // §4.5 evolve ledger (B4)
             "evolve/status", "evolve/log", "evolve/show", "evolve/commit", "evolve/undo", "evolve/checkout",
             "evolve/clean", "evolve/diff",

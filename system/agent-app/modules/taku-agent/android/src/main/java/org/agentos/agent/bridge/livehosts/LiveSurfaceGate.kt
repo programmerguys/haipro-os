@@ -150,6 +150,8 @@ class LiveSurfaceGate(
     const val CONTROL_CENTER = "control_center"
     const val LOCK_CANVAS = "lock_canvas"
     const val SYS_APPS = "sys_apps"
+    /** The resident live island along the top edge (liveshell/island/LiveIslandLauncher.kt). */
+    const val ISLAND = "island"
     const val HOME = "home"
 
     private fun exists(file: File): Boolean = try { file.exists() } catch (_: SecurityException) { false }

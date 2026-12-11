@@ -1,3 +1,5 @@
+> **Superseded (2026-12-12, Living OS):** the Panel pages, the JS Panel client and the chat's pin/edit flow were removed. Kept for history.
+
 # Unified Panel rebuild specification
 
 Status: implementation delivered; acceptance in progress. This document records the delivered Panel contract, boundaries after the switch, and required acceptance checks. The 17 checks in section 10 have not all been signed off; section 12 lists observed evidence and uncovered scope. Until all section 10 checks pass, do not describe this feature as accepted, released, or included in an official image.
@@ -421,7 +423,7 @@ Main code and Interface entries:
 
 - [Authoritative catalog](../system/assistant/src/org/agentos/assistant/PanelRegistry.kt), [MatterRuntime](../system/assistant/src/org/agentos/assistant/MatterRuntime.kt), [shared card state](../system/assistant/src/org/agentos/assistant/CardViewStateStore.kt), and [persistence](../system/assistant/src/org/agentos/assistant/MatterStore.kt).
 - [Public provider](../system/assistant/src/org/agentos/assistant/AgentOpenAccessProvider.java), [GUI gateway](../system/assistant/src/org/agentos/assistant/AgentGatewayProvider.kt), [preinstalled commands](../system/assistant/assets/skills/taku-open-access/SKILL.md).
-- [Launcher root](../system/agent-app/src/panels/PanelRoot.tsx), [shared GenUI](../system/agent-app/src/components/GenUiCard.tsx), [lease coordination](../system/agent-app/src/panels/matterDemand.ts), [launcher catalog](../system/agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/panels/PanelDirectory.kt), and [native launcher contract](../system/agent-app/modules/taku-home/CONTRACT.md).
+- Launcher root `src/panels/PanelRoot.tsx` and launcher catalog `panels/PanelDirectory.kt` (both removed in the Living OS change, 2026-12-12), [shared GenUI](../system/agent-app/src/components/GenUiCard.tsx), [lease coordination](../system/agent-app/src/model/matterDemand.ts), and [native launcher contract](../system/agent-app/modules/taku-home/CONTRACT.md).
 - [Device acceptance CLI](../scripts/test-panels-device.py), [ordinary-UID probe](../system/assistant/tests/panels-device/org/agentos/panelsprobe/PanelsProbe.java), [APK input validation](../image/agent_ui.py), and [asset lock](../image/runtime-assets.lock.json).
 
 Verification boundaries:

@@ -21,6 +21,10 @@ import {appKey, home, type HomeApp, type HomeBridge} from './HomeBridge';
 import {PAGE, arrange, glyphRoles, normalizeLayout, sameArrangement, ungroup, type LiveHomeLayout, type Rect, type Slot} from './liveHomeGrid';
 import {DesktopGrid, FolderSheet, LauncherMenu, type MenuAction, type PressedIcon} from './LiveHomeParts';
 import {copy} from './liveHomeTheme';
+import {themeFor} from '../liveshell/designTokens';
+
+/** The stock desktop sits on a light wallpaper (liveHomeTheme.ts): dark status bar icons. */
+const DESKTOP_THEME = themeFor('warm');
 
 /** Initial props of the `LiveHomeRoot` surface (LiveHomeHost.create), in dp. */
 export interface LiveHomeProps {
@@ -118,6 +122,9 @@ export function LiveHomeDesktop({topInset = 65, bottomInset = 150, bridge, langu
     const frame = requestAnimationFrame(() => bridge.reportReady());
     return () => cancelAnimationFrame(frame);
   }, [bridge, loaded, drawn]);
+  // The status bar icons follow this desktop's background (the stock desktop is light: dark icons). A rewrite with
+  // a black desktop passes `themeFor('black').statusBar` here (src/liveshell/designTokens.ts).
+  useEffect(() => { void bridge.setStatusBarStyle(DESKTOP_THEME.statusBar); }, [bridge]);
 
   // Leaving Home closes what is open, as a Home press does on the stock desktop.
   useEffect(() => {

@@ -15,7 +15,7 @@ class MinusOneBottomEdgeTest {
   private val shell = File("src/main/java/org/agentos/agent/home/minusone/MinusOneSurfaceShell.kt").readText()
 
   @Test fun theSurfaceRunsToTheBottomEdge() {
-    assertTrue(homeScreen.contains("page == PAGE_FEED && minusOne != null -> MinusOneSurfaceShell(minusOne, pager, PAGE_FEED, backdrop, topInset)"))
+    assertTrue(homeScreen.contains("page == PAGE_MINUS_ONE && minusOne != null -> MinusOneSurfaceShell(minusOne, pager, PAGE_MINUS_ONE, backdrop, topInset)"))
     assertTrue(shell.contains("fun MinusOneSurfaceShell(host: MinusOneShellHost, pager: PagerState, feedPage: Int, backdrop: Backdrop?, topInset: Dp)"))
     assertFalse("the SurfaceView must not stop short of the AI entry strip", shell.contains("padding(bottom = bottomInset)"))
     assertTrue(Regex("""AndroidView\(\s*factory = \{ host\.surfaceView[^\n]*\n(?:\s*//[^\n]*\n)*\s*modifier = Modifier\.fillMaxSize\(\)\.graphicsLayer \{""").containsMatchIn(shell))
@@ -23,11 +23,11 @@ class MinusOneBottomEdgeTest {
 
   @Test fun desktopPagesKeepTheirAiEntryStrip() {
     assertTrue(homeScreen.contains("val bottomInset = 150.dp + navInset"))
-    assertTrue(homeScreen.contains("page == PAGE_FEED -> FeedPage(state, controller, backdrop, feedList, topInset, bottomInset)"))
+    assertTrue(homeScreen.contains("page == PAGE_MINUS_ONE -> AskTakuPage(backdrop, topInset, bottomInset)"))
   }
 
   @Test fun theAiEntryFadesWithTheMinusOnePageAndLetsGoOfTouches() {
-    assertTrue(homeScreen.contains("val entryProgress = { if (minusOne == null) 0f else MinusOneMotion.progress(pager.currentPage, pager.currentPageOffsetFraction, PAGE_FEED) }"))
+    assertTrue(homeScreen.contains("val entryProgress = { if (minusOne == null) 0f else MinusOneMotion.progress(pager.currentPage, pager.currentPageOffsetFraction, PAGE_MINUS_ONE) }"))
     assertTrue(homeScreen.contains("visibility = { MinusOneMotion.entryAlpha(entryProgress()) }, interactive = entryInteractive)"))
     // Editing Home keeps its own page dots, untouched.
     assertTrue(homeScreen.contains("if (controller.editingHome) {\n            PageDots(pager.pageCount, pager.currentPage,"))

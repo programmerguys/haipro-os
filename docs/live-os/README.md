@@ -8,6 +8,21 @@ Rules (the owner's 2026-12-10 decision, no permission rings, reliability through
 [`HOT_RELOAD_EXECUTION_CONTRACT.md` §6](../HOT_RELOAD_EXECUTION_CONTRACT.md#6-live-os-扩展). Per-PR status
 (merge SHA, QA record, raw device data) lives in [`status/`](status/README.md).
 
+## Living OS (2026-12-12)
+
+The prefab Feed page, the Panel pages and the tabbed -1 page are removed. Every system surface (main desktop, lock
+canvas, the island under the cutout, the control center, the four system tools, the -1 chat page) is React code under
+`src/` that the Agent rewrites with `liveui/*`. Three primitives back it, all in `system/agent-app/src/liveshell/`:
+
+- **Live data bus**: `liveDataStore.ts` + `useLiveData.ts` (JS), `TakuLiveData` (modules/taku-agent
+  `liveshell/data/`), broker family `livedata/*` (`LiveDataActions.java`). Fast-changing values move without a
+  compile; Home mirrors the feed provider's cards onto `feed.cards`.
+- **Design guardrail**: `designTokens.ts` (surfaces, text, type ladder, 8 pt grid, radii, safe area, `themeFor`)
+  and `TakuHomeBridge.setStatusBarStyle('light' | 'dark')` so a dark live desktop keeps readable status icons.
+- **Live island**: `LiveIslandRoot.tsx` (`LiveIsland` root, content from the `island` topic) in its own 240 dp
+  pass-through band window (`liveshell/island/LiveIslandLauncher.kt`), gated by `files/live_home_surface` with a
+  1.5 s first-frame watchdog and its own breaker.
+
 ## Lanes
 
 | Lane | Unit swapped | Write entry | Who rolls back | PRs |
@@ -18,6 +33,7 @@ Rules (the owner's 2026-12-10 decision, no permission rings, reliability through
 | Broker turns | the broker process, turns keep running | — | journal cursor | B2 |
 | On-phone hot patch | TakuAgent JS modules (overlay) | `hotpatch/apply` | `HotBundleWatchdog` | B3 |
 | On-phone self-evolve from source | every TakuAgent screen's `.ts`/`.tsx` under `src/` (overlay), with a personal version history | `liveui/apply` → esbuild on the phone → `hotpatch/apply` | `HotBundleWatchdog`, `liveui/undo` | [liveui](liveui.md) |
+| Live data bus | nothing: the values live surfaces show (`haipro.live-data/1` topics) | `livedata/set` → `files/live_data/bus.json`; in-app `liveData.set` | ttl expiry; `livedata/clear` | Living OS |
 | Evolve ledger | everything above, as one commit | `evolve/commit`, `undo`, `clean` | ledger + rescue tile | B4 |
 
 ## Seams (PR A0)

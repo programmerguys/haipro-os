@@ -22,7 +22,7 @@
   - 与团队对齐 draft PR #103（`vela/release-signing`）及 #106（`TAKU_RELEASE_HARDENED`）的合并/关闭顺序，避免重复维护两套签名脚本或加固开关。
 
 - [ ] **A2. 重编并刷新 `TakuAgent.apk` pin（切下次正式 ROM 前必做）**
-  - **原因**：PR #137 修改了 [HomeAssistantProvider.kt](../../system/agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/assistant/HomeAssistantProvider.kt)、[HomeFeedProvider.kt](../../system/agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/feed/HomeFeedProvider.kt)、[PanelNavigationProvider.kt](../../system/agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/panels/PanelNavigationProvider.kt) 和 [session.ts](../../system/agent-app/src/model/session.ts)，而 [image/runtime-assets.lock.json](../../image/runtime-assets.lock.json) 目前仍锁定旧版 `0.5.19`（`versionCode=31`）。
+  - **原因**：PR #137 修改了 [HomeAssistantProvider.kt](../../system/agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/assistant/HomeAssistantProvider.kt)、[HomeFeedProvider.kt](../../system/agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/feed/HomeFeedProvider.kt)、`PanelNavigationProvider.kt`（Living OS 已移除） 和 [session.ts](../../system/agent-app/src/model/session.ts)，而 [image/runtime-assets.lock.json](../../image/runtime-assets.lock.json) 目前仍锁定旧版 `0.5.19`（`versionCode=31`）。
   - **动作**：合入后按发版流程重编并发布 `TakuAgent.apk`，更新 `image/runtime-assets.lock.json` 中的 `sha256`、`bytes`、`versionCode`、`url` 和 `sourceInputs`。
   - **验收**：`scripts/pixel9-image.py` 的 `validate_inputs` 校验通过，新 APK 含 fail-closed 与 `/data/local/agentos/runtime/composer-attachments/` 解析逻辑。
 

@@ -5,7 +5,6 @@ import org.agentos.agent.bridge.shells.FiveShellSurfacePool
 import org.agentos.agent.bridge.shells.OsShell
 import org.agentos.agent.home.assistant.AudioIoShim
 import org.agentos.agent.home.assistant.VoiceLiveShell
-import org.agentos.agent.home.ui.CardHotCutMembership
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -86,35 +85,5 @@ class VoiceLiveShellTest {
     live.onQuarantined()
     assertEquals(listOf("start", "stop", "call bar"), port.log)
     assertNull(live.reactHost)
-  }
-}
-
-/** Taku Home's card pool in the lazy invalidation: off-screen cards are stopped at a cut, not restarted. */
-class CardHotCutMembershipTest {
-  private val registry = SurfaceLazyInvalidationRegistry()
-  private val pool = FiveShellSurfacePool(registry, { null })
-  private val stopped = ArrayList<String>()
-  private val cards = CardHotCutMembership(pool) { stopped += it }
-
-  @Test fun offscreenCardsAreDetachedAndShownCardsAreRemountedByTheReload() {
-    cards.created("c1"); cards.created("c2"); cards.created("TakuPanel:p")
-    cards.hidden("c2"); cards.hidden("TakuPanel:p")
-    val cut = registry.beginCut()
-    assertEquals(listOf("card:c1"), cut.remount)
-    for (id in cut.dirty) pool.detach(id)
-    assertEquals(listOf("c2", "TakuPanel:p"), stopped)
-    registry.completeCut(cut)
-    assertFalse(cards.shown("c1"))
-    // A card the pool still holds (detach did not reach it) is rebuilt when shown.
-    assertTrue(cards.shown("c2"))
-    cards.stopped("TakuPanel:p")
-    assertTrue(registry.snapshot().none { it.id == "card:TakuPanel:p" })
-  }
-
-  @Test fun closeLeavesThePool() {
-    cards.close()
-    registry.register("card:x", false)
-    pool.detach("card:x")
-    assertTrue(stopped.isEmpty())
   }
 }

@@ -32,20 +32,15 @@ type AgentNativeModule = {
   addListener(event: 'onSessionEventBatch', listener: (event: NativeSessionBatch) => void): {remove(): void};
   addListener(event: 'onMatterEventBatch', listener: (event: NativeMatterBatch) => void): {remove(): void};
   addListener(event: 'onOpenConversation', listener: () => void): {remove(): void};
-  addListener(event: 'onOpenThread', listener: (event: {threadId: string; generation: string; panelTarget?: PanelTarget | string; errorCode?: string}) => void): {remove(): void};
+  addListener(event: 'onOpenThread', listener: (event: {threadId: string; generation: string; errorCode?: string}) => void): {remove(): void};
   addListener(event: 'onDraft', listener: () => void): {remove(): void};
   addListener(event: 'onSecretSubmit', listener: (event: {fieldId?: string}) => void): {remove(): void};
   addListener(event: 'onImeInsets', listener: (event: ImeGeometry) => void): {remove(): void};
   addListener(event: 'onConversationVisibility', listener: (event: {visible?: boolean}) => void): {remove(): void};
-  openPanelConversation(panelId: string): Promise<void>;
-  launchPanelTarget(refresh: boolean): Promise<string>;
-  consumePanelLaunch(launchId: string): Promise<void>;
-  isPanelLaunchConsumed(launchId: string): boolean;
   conversationVisible(): boolean;
 };
 
 /** Where a desktop Continue came from. Only navigation context: the send still asks the gateway. */
-export interface PanelTarget {panelId: string; sourceVersion: number; originThreadId: string; launchId: string}
 export interface MenuAppInfo {title: string; coverUri?: string}
 
 const nativeModule = requireOptionalNativeModule<AgentNativeModule>('TakuAgent');
@@ -65,7 +60,7 @@ export type AgentAction =
   | 'workspaces/addRequirement' | 'workspaces/executionStatus'
   | 'capture/read' | 'capture/accept' | 'capture/dismiss' | 'capture/request' | 'capture/openConversation' | 'manageAssistant'
   | 'accounts/agyRead' | 'accounts/agyRefresh' | 'accounts/agySignIn' | 'accounts/agyCancel' | 'accounts/agyCode' | 'accounts/agyUse'
-  | 'decide' | 'generateUi' | 'panels' | 'cardView'
+  | 'decide' | 'generateUi' | 'cardView'
   | 'mainReply' | 'readMatter' | 'subscribeMatter' | 'unsubscribeMatter' | 'dispatchMatter' | 'analyzeCameraFrame'
   | 'audioCapabilities' | 'audioCommand'
   | 'readSystemAi' | 'setSystemAi' | 'bindSystemAiModel' | 'restoreSystemAi' | 'pluginManager'
@@ -186,12 +181,12 @@ export const showKeyboard = () => nativeModule?.showKeyboard() ?? Promise.resolv
 export const collapseToIsland = (threadId: string) => requireAgentNative().collapseToIsland(threadId);
 export const onOpenConversation = (listener: () => void): {remove(): void} =>
   nativeModule?.addListener('onOpenConversation', listener) ?? {remove() {}};
-export const onOpenThread = (listener: (threadId: string, target: PanelTarget | null, problem?: AgentGatewayError) => void) =>
+export const onOpenThread = (listener: (threadId: string, problem?: AgentGatewayError) => void) =>
   requireAgentNative().addListener('onOpenThread', event => {
     if (typeof event.threadId !== 'string' || !event.threadId) return;
     if (!requireAgentNative().isLaunchCurrent(event.generation)) return;
-    const problem = event.errorCode ? new AgentGatewayError(`Panel target unavailable (${event.errorCode})`, event.errorCode) : undefined;
-    listener(event.threadId, parsePanelTarget(event.panelTarget), problem);
+    const problem = event.errorCode ? new AgentGatewayError(`Conversation unavailable (${event.errorCode})`, event.errorCode) : undefined;
+    listener(event.threadId, problem);
   });
 
 export const selectConversation = (threadId: string | null) => requireAgentNative().selectConversation(threadId);
@@ -232,40 +227,6 @@ export interface HandoffReport {
 export const setHandoffCandidate = (report: HandoffReport) =>
   nativeModule?.setHandoffCandidate(report.threadId, report.turnId, report.taskId, report.knownTurnIds, report.sending);
 
-/** Opens the panel's original conversation with its native target extras. It never sends a task. */
-export async function openPanelConversation(panelId: string): Promise<void> {
-  await requireAgentNative().openPanelConversation(panelId);
-}
-
-/** Commits consumption before a continuation's pending receipt can be removed. */
-export const consumePanelLaunch = (launchId: string): Promise<void> => requireAgentNative().consumePanelLaunch(launchId);
-export const isPanelLaunchConsumed = (launchId: string): boolean => requireAgentNative().isPanelLaunchConsumed(launchId);
-
-/**
- * The Panel this conversation was opened for, or null when the route names no Panel. Navigation
- * context only.
- *
- * It waits until the native launch route has been read and its Panel validated, following the
- * route if a newer intent replaces the one this process started with. A Panel that exists but
- * cannot be read or continued rejects with its native code, so a caller can never mistake it for
- * an ordinary conversation. Call it once during bootstrap and keep the promise: a later route
- * arrives through [onOpenThread], not through a second read of this one.
- */
-export async function launchPanelTarget(refresh = false): Promise<PanelTarget | null> {
-  if (!nativeModule) return null;
-  let raw: string;
-  try {
-    raw = await nativeModule.launchPanelTarget(refresh);
-  } catch (error) {
-    const code = typeof record(error).code === 'string' && record(error).code ? String(record(error).code) : 'SOURCE_UNAVAILABLE';
-    throw new AgentGatewayError(`Panel target unavailable (${code})`, code);
-  }
-  if (!raw) return null;
-  const target = parsePanelTarget(raw);
-  if (!target) throw new AgentGatewayError('Panel target is malformed', 'PANEL_TARGET_INVALID');
-  return isPanelLaunchConsumed(target.launchId) ? null : target;
-}
-
 /**
  * Whether the conversation Activity is started, as the native host reports it. The chat stays
  * mounted in the shared React runtime while the desktop is in front, and only a stopped Activity
@@ -286,17 +247,6 @@ export function watchConversationVisible(listener: (visible: boolean) => void): 
   return {remove() { subscription.remove(); }};
 }
 
-function parsePanelTarget(raw: unknown): PanelTarget | null {
-  if (!raw) return null;
-  try {
-    const value = record(typeof raw === 'string' ? JSON.parse(raw) : raw);
-    return typeof value.panelId === 'string' && value.panelId
-      && typeof value.originThreadId === 'string' && value.originThreadId
-      && Number.isSafeInteger(value.sourceVersion) && Number(value.sourceVersion) >= 0
-      && typeof value.launchId === 'string' && value.launchId
-      ? {panelId: value.panelId, originThreadId: value.originThreadId, sourceVersion: Number(value.sourceVersion), launchId: value.launchId} : null;
-  } catch { return null; }
-}
 
 /** Ask-Taku text handed over by Taku Home; returned once, then cleared natively. Absent off-device. */
 export const launchDraft = (): string => nativeModule?.launchDraft() ?? '';

@@ -5,7 +5,7 @@ import {agentState, chatPlace} from './agentState';
 /**
  * The React side of the restore contract (spec §3.4): each hook is one write point plus its restore point, so the
  * screens only add a call. See src/state/restoreContract.ts for the cells and the order. No Expo Router import here:
- * the -1 page renders the chat without a navigator (src/minusone/MinusOneFeedRoot.test.mjs); the route cell lives in
+ * the -1 page renders the chat without a navigator (src/minusone/MinusOneChatRoot.test.mjs); the route cell lives in
  * useRouteMemory.ts, used by the root layout only.
  */
 

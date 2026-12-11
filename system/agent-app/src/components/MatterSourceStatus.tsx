@@ -2,8 +2,8 @@ import React, {useState} from 'react';
 import {Pressable, StyleSheet, View} from 'react-native';
 import type {Language} from '../i18n';
 import {sourceNotice} from '../model/sourceNotice';
-import {spacing} from '../feed/feedTokens';
-import {FeedStatus, FeedText} from '../feed/feedVisual';
+import {spacing} from '../ui/tokens';
+import {KitStatus, KitText} from '../ui/visual';
 
 type Json = Record<string, unknown>;
 const record = (value: unknown): Json => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Json : {};
@@ -23,11 +23,11 @@ export function MatterSourceStatus({meta, language}: {meta: Json; language: Lang
     .filter((entry): entry is {id: string; notice: NonNullable<ReturnType<typeof sourceNotice>>} => entry.notice !== null);
   if (!notices.length) return null;
   return <View style={styles.sources}>
-    {notices.map(({id, notice}) => <FeedStatus key={id} state={notice.alert ? 'error' : 'info'} text={notice.message}>
-      {open ? <FeedText text={notice.details} variant="body-sm" tone="muted" selectable/> : null}
-    </FeedStatus>)}
+    {notices.map(({id, notice}) => <KitStatus key={id} state={notice.alert ? 'error' : 'info'} text={notice.message}>
+      {open ? <KitText text={notice.details} variant="body-sm" tone="muted" selectable/> : null}
+    </KitStatus>)}
     <Pressable accessibilityRole="button" accessibilityState={{expanded: open}} onPress={() => setOpen(!open)} hitSlop={8} style={styles.toggle}>
-      <FeedText text={open ? zh ? '收起详情' : 'Hide details' : zh ? '详情' : 'Details'} variant="body-sm" tone="muted"/>
+      <KitText text={open ? zh ? '收起详情' : 'Hide details' : zh ? '详情' : 'Details'} variant="body-sm" tone="muted"/>
     </Pressable>
   </View>;
 }

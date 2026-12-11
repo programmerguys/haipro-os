@@ -132,7 +132,7 @@ feed feed/retract '{"id":"rec.docs.feed-example"}'
 | `ui` | `catalog:"taku-feed-1"`; `spec.root` names a node in `spec.elements`; `state` holds initial interaction state |
 | `actions` | Action IDs map to `label` and `intent`; interactions reference declared IDs through `dispatch` |
 
-[feedCatalog.ts](../system/agent-app/src/feed/feedCatalog.ts) defines supported body components and properties. Use its layout, text, image, and interaction components with color/type tokens. Adapt to the host width; half-width card bodies are square. Image references support `https://` or existing `asset:feed/…` resources bundled in the APK. Remote SVGs use a restricted static subset. Native pins have separate remote-image display limitations.
+`feedCatalog.ts` (removed in the Living OS change, 2026-12-12: Home no longer renders card bodies; published cards reach live surfaces as the `feed.cards` live data topic) defined supported body components and properties. Use its layout, text, image, and interaction components with color/type tokens. Adapt to the host width; half-width card bodies are square. Image references support `https://` or existing `asset:feed/…` resources bundled in the APK. Remote SVGs use a restricted static subset. Native pins have separate remote-image display limitations.
 
 `feed/publish` validates the envelope and root node. Rendering performs full body validation and falls back to `summary` on failure. Before publishing, run the same validator. Install project dependencies in `system/agent-app` first and use Node 22.18+ or 24.
 

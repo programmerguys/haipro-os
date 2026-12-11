@@ -48,7 +48,14 @@ export interface HomeBridge {
   openLiveApp(tool: string): Promise<HomeResult>;
   /** Pulls down the live control center (the host ignores it unless the live switch allows it). */
   openControlCenter(): Promise<HomeResult>;
+  /**
+   * The status bar icons over the live desktop: `'light'` (light icons, for a dark desktop) or `'dark'` (dark icons,
+   * the native default). src/liveshell/designTokens.ts `themeFor(bg).statusBar` picks the readable one.
+   */
+  setStatusBarStyle(style: StatusBarStyle): Promise<HomeResult>;
 }
+
+export type StatusBarStyle = 'light' | 'dark';
 
 /** What `requireOptionalNativeModule('TakuHomeBridge')` exposes (see LiveHomeBridgeModule.kt). */
 export interface HomeBridgeNative {
@@ -64,6 +71,8 @@ export interface HomeBridgeNative {
   /** Absent on APKs older than the live system tools host. */
   openLiveApp?(tool: string): string;
   openControlCenter?(): string;
+  /** Absent on APKs older than the Living OS primitives. */
+  setStatusBarStyle?(style: string): string;
 }
 
 export const LIVE_APP_TOOLS = ['clock', 'calc', 'files', 'settings'] as const;
@@ -198,6 +207,11 @@ export function createHomeBridge(nativeModule: HomeBridgeNative | null | undefin
       if (typeof native.openControlCenter !== 'function') return {ok: false, error: 'UNSUPPORTED'};
       return guarded(async () => native.openControlCenter!());
     },
+    async setStatusBarStyle(style) {
+      if (style !== 'light' && style !== 'dark') return {ok: false, error: 'STYLE_UNKNOWN'};
+      if (typeof native.setStatusBarStyle !== 'function') return {ok: false, error: 'UNSUPPORTED'};
+      return guarded(async () => native.setStatusBarStyle!(style));
+    },
   };
 }
 
@@ -247,6 +261,10 @@ export function createMockHomeBridge(apps: readonly HomeApp[] = SAMPLE_APPS): Mo
       return tool ? {ok: true} : {ok: false, error: 'TOOL_UNKNOWN'};
     },
     async openControlCenter() { calls.push('openControlCenter'); return {ok: true}; },
+    async setStatusBarStyle(style) {
+      if (style !== 'light' && style !== 'dark') return {ok: false, error: 'STYLE_UNKNOWN'};
+      calls.push(`setStatusBarStyle:${style}`); return {ok: true};
+    },
     onPackagesChanged(listener) {
       listeners.add(listener);
       return {remove() { listeners.delete(listener); }};

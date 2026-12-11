@@ -20,7 +20,7 @@ import {turnError, turnErrorKey} from '../model/turnError';
 import {taskMessage} from '../model/taskMessage';
 import {FIRST_RESPONSE_TIMEOUT_MS, type OptimisticSubmission} from '../model/optimisticChat';
 import {WorkingDots} from '../chat/WorkingDots';
-import {gatewayLoad, onImeInsets, showKeyboard, type PanelTarget} from '../native/agent';
+import {gatewayLoad, onImeInsets, showKeyboard} from '../native/agent';
 import {useChatBackdrop} from '../chat/useChatBackdrop';
 import {useChatHost} from '../chat/ChatHostContext';
 import {attachmentAction} from '../chat/chatHost';
@@ -28,9 +28,6 @@ import {chatEdgeZones} from '../chat/chatEdgeZones';
 import {AUDIO_SETTINGS_ROUTE} from '../model/audioSettings';
 import {BotBackdropTint} from '../chat/BotBackdropLayer';
 import {ReplyMenu, type ReplyMenuTarget} from './ReplyMenu';
-import {cardPanelActions, pinCardToPanels} from '../hooks/useGenUi';
-import {cardId} from '../model/genuiStore';
-import {presentationRequest} from '../model/genui';
 import {QuoteChip, SentQuote} from '../chat/QuoteViews';
 import {EdgeBlur} from '../native/EdgeBlur';
 import {ChatIcon} from '../chat/ChatIcon';
@@ -60,7 +57,6 @@ import {JumpHighlightRow, OutboundDispatchesSheet, OutboundPaperplaneButton} fro
 import {BotInfoGlyph, BotSettingsSheet} from '../chat/BotSettingsSheet';
 import {avatarLanguage, avatarLineText, takuFace} from '../chat/avatarExpression';
 import {takuBotState} from '../chat/takuBotState';
-import {PanelContextChip, PanelEditPrompt, usePanelTitle} from '../chat/PanelEditing';
 import {TOP_STRIP_HEIGHT, TopTaskStrip, useClock} from '../chat/TopTaskStrip';
 import {TaskRunSheet} from '../chat/TaskRunSheet';
 import {MessageTimeSeparator, TimeRevealProvider, TimeRevealRow, useTimeReveal} from '../chat/MessageTimeSeparator';
@@ -138,9 +134,6 @@ export interface AgentChatScreenProps {
   quote?: ComposerQuote | null;
   onQuote?: (quote: ComposerQuote) => void;
   onClearQuote?: () => void;
-  /** The panel the next send edits (Edit with Taku, Figma 4-1), and removing it from the composer. */
-  panelTarget?: PanelTarget | null;
-  onDetachPanel?: () => void;
   /** Open with the sidebar showing (the Panels page's menu button returns here). */
   initialSidebar?: boolean;
   /** Where `@` suggestions come from; the native plugin manager (as Plugin Market) by default. */
@@ -575,7 +568,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     });
     return () => {show.remove(); hide.remove(); lifecycle.remove();};
   }, [nativeIme, hostIme]);
-  // An outside open (island card, Feed, Panel) shows that conversation, and dismisses any open navigation overlay.
+  // An outside open (island card, notification) shows that conversation, and dismisses any open navigation overlay.
   const externalOpens = props.externalOpens ?? 0;
   const [openedLayer, setLayer] = useState<Layer | null>(() => props.initialSidebar || restoredPanels.sidebar ? {kind: 'sidebar', opens: externalOpens} : null);
   const layer = openedLayer?.opens === externalOpens ? openedLayer : null;
@@ -584,7 +577,6 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   // An outside open dismisses the sidebar at once; the conversation is back in place.
   useEffect(() => { if (!layer) drawer.setValue(0); }, [layer, drawer]);
   useChatBackdrop(ownsWindow);
-  // Taku Home lists panels; opening one hands off to the desktop.
   const [composerHeight, setComposerHeight] = useState(40);
   const [mirrorTarget, setMirrorTarget] = useState<MirrorTarget | null>(null);
   const [composerBox, setComposerBox] = useState(64);
@@ -733,9 +725,6 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const live = useLiveTalk(props.draftSessionId, props.loading, props.onSelectThread, {requestCamera: requestCameraPermission});
   const pendingSubmission = props.pendingSubmission?.threadId === props.draftSessionId ? props.pendingSubmission : null;
   const viewKey = `${props.conversationKey ?? sessionId}/${host.viewScope}`;
-  // Entering Panel editing follows the latest turn, so Taku's question and its suggestions show above
-  // the composer even in a conversation whose reading position was restored (issue #52 item 5).
-  const panelLaunch = props.panelTarget?.launchId ?? '';
   const workspaces = useMemo(() => props.workspaces.filter(w => w.threadId === sessionId), [props.workspaces, sessionId]);
   const blocks = props.session?.blocks || [];
   // TAKU's face in the title row: what the open turn is doing, as one of Taku Bot's expressions and a first-person line.
@@ -757,7 +746,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   let chatWindow = windowState;
   if (chatWindow.viewKey !== viewKey || (!chatWindow.window && visibleBlocks.length > 0)) {
     const position: ScrollPosition | undefined = chatWindow.viewKey === viewKey ? chatWindow.position
-      : panelLaunch ? {mode: 'bottom'} : chatPositions.get(viewKey) ?? chatHotCut.restorePosition(viewKey) ?? undefined;
+      : chatPositions.get(viewKey) ?? chatHotCut.restorePosition(viewKey) ?? undefined;
     // Rows that first arrive with a message just sent (a new conversation) follow the pinned turn instead.
     const sending = chatWindow.viewKey === viewKey && scrollState.mode === 'pinned';
     const window = visibleBlocks.length === 0 ? null : sending ? initialWindow(visibleBlocks, visibleBlocks.length)
@@ -779,7 +768,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const placement = useMemo(() => placeDelegations(rows, ownDelegations, olderRows || !historyComplete),
     [rows, ownDelegations, olderRows, historyComplete]);
   const computerOf = useCallback((delegation: Delegation) => cardComputer(delegation, remoteTasks.roster), [remoteTasks.roster]);
-  const reopenBrowsing = !panelLaunch && chatWindow.position?.mode === 'anchor';
+  const reopenBrowsing = chatWindow.position?.mode === 'anchor';
   const hidden = chatWindow.settle;
   const loadOlder = () => {
     if (loadingOlder.current) return;
@@ -828,13 +817,11 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     return () => clearTimeout(timer);
   }, [hidden, viewKey, chatWindow.position, reveal]);
   useEffect(() => {
-    if (panelLaunch) chatPositions.set(viewKey, {mode: 'bottom'});
     loadingOlder.current = false;
     scrollIntent.current = createScrollIntent();
     dispatchScroll({type: 'reset', browsing: reopenBrowsing});
-    if (panelLaunch) requestAnimationFrame(() => { if (scrollStateRef.current.mode === 'following') scrollToEnd(false); });
     // reopenBrowsing is fixed once per conversation opening.
-  }, [viewKey, panelLaunch, reopenBrowsing, dispatchScroll, scrollToEnd]);
+  }, [viewKey, reopenBrowsing, dispatchScroll]);
   // A runtime turn error stays in the conversation's state until the next turn starts, so a
   // refresh reads it again; dismissing hides that error for that turn only. A later failure,
   // even with the same text, is a new turn and shows again (BUG-0056).
@@ -874,7 +861,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const newConversation = props.session?.knownEmpty || (!props.session && !props.loading && !error && !props.draftSessionId);
   // The 2-1 greeting opens the conversation, unless it is still loading or its history is unknown.
   // Issue #32 C2: the greeting is the empty state of a new conversation, not a line above messages.
-  const greeting = visibleBlocks.length === 0 && !!newConversation && !props.panelTarget;
+  const greeting = visibleBlocks.length === 0 && !!newConversation;
   // The Task row belongs to TAKU's own page only. Tasks have no cards in the conversation: one at work
   // (or waiting on the user) is a capsule in the row, a finished one is in the drawer's list.
   const onMainPage = isMainChat && !live.active;
@@ -1033,7 +1020,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     else if (mainThread) props.onSelectThread(mainThread.id);
   };
   // BUG-0062: a Task opened from TAKU's own page (its pinned capsule) leads back to TAKU from
-  // its title row; one opened from the Task list, or from outside the chat (island, Feed, a Panel),
+  // its title row; one opened from the Task list, or from outside the chat (island, a notification),
   // keeps the menu, one tap back to that list. The mark names the Task and the outside open it
   // came after, so any other way in clears it.
   const [openedFromTaku, setOpenedFromTaku] = useState<{id: string; opens: number} | null>(null);
@@ -1280,14 +1267,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const openReplyMenu = (block: ChatMessageBlock, view: ViewHandle) => {
     if (block.role === 'user') { openItemMenu({id: block.id, text: block.text, kind: 'message'}, view); return; }
     const card = block.parts.find(part => part.card && !part.superseded)?.card;
-    // Pin to Panels: a panel reply's card that is not pinned yet (cardPanelActions), offered only here.
-    const id = card && sessionId ? cardId(sessionId, presentationRequest(card).key) : '';
-    const pinnable = id ? cardPanelActions(id)?.pinned === false : false;
-    openItemMenu({id: block.id, text: block.text, kind: card ? 'card' : 'reply', ...(pinnable ? {pinCardId: id} : {})}, view);
-  };
-  const pinToPanels = (id: string) => {
-    void pinCardToPanels(id).then(() => { if (Platform.OS === 'android') ToastAndroid.show(ct('pinned'), ToastAndroid.SHORT); },
-      () => { if (Platform.OS === 'android') ToastAndroid.show(ct('panelActionFailed'), ToastAndroid.SHORT); });
+    openItemMenu({id: block.id, text: block.text, kind: card ? 'card' : 'reply'}, view);
   };
   const quoteItem = (target: ReplyMenuTarget) => {
     // Quote ids are the item's own id in the runtime's id alphabet.
@@ -1298,9 +1278,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const closeReplyMenu = useCallback(() => setReplyMenu(null), []);
   useLayoutEffect(() => { chatBack.current = {listOpen: Boolean(layer), openList: openSidebar, leave: props.onClose}; });
   // Figma 1-2 / 1-3: with an `@` open or a plugin attached, the composer stacks its entry row over its actions.
-  const panelTarget = props.panelTarget ?? null;
-  const panelTitle = usePanelTitle(panelTarget?.panelId);
-  const composerExpanded = !dictating && (!!mention || props.plugins.length > 0 || !!panelTarget || !!props.quote);
+  const composerExpanded = !dictating && (!!mention || props.plugins.length > 0 || !!props.quote);
   // A message that wraps stacks the composer too (Figma 1-5 1754:2606): its text full width on top,
   // the actions below, one 32 dp rounded rectangle growing upward over the conversation.
   const composerStacked = composerExpanded || (stackedAt !== null && !dictating && props.draft.trim() !== '');
@@ -1308,12 +1286,6 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   // the "+" menu, which takes the backdrop while it is open.
   const composerGlass = stackFrame && composerFrame ? {x: stackFrame.x + composerFrame.x, y: stackFrame.y + composerFrame.y,
     width: composerFrame.width, height: composerFrame.height, radius: !composerStacked && multilineComposer ? 24 : 32, sigma: chatBlur.glassSigma} : null;
-  // A suggestion starts the request in the composer; the user still sends it.
-  const suggestEdit = (text: string) => {
-    props.onDraftChange(text);
-    placeCaret(text, text.length);
-    input.current?.focus();
-  };
   const plusButton = <Pressable testID="composer-tools" accessibilityRole="button" accessibilityLabel={ct('attachMenu')}
     accessibilityState={{expanded: attachMenu === props.draftSessionId, disabled: props.busy || props.loading}}
     disabled={props.busy || props.loading} onPress={() => setAttachMenu(attachMenu === props.draftSessionId ? null : props.draftSessionId)}
@@ -1415,8 +1387,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   }, []);
   const hasFooter = Boolean(
     props.workspaceError || workspaces.length || proposals.length || props.session?.questions.length ||
-    props.session?.nativeOnlyRequests || taskFailure ||
-    (panelTarget && !running && !props.session?.queued && !pendingSubmission) || pendingSubmission,
+    props.session?.nativeOnlyRequests || taskFailure || pendingSubmission,
   );
   return <DocumentPreviewProvider language={language} defaultNodeId={activeProject?.defaultNodeId} defaultCwd={activeProject?.defaultCwd} defaultPaths={activeProject?.paths} controllerRef={documentPreviewRef}>
     <KeyboardAvoidingView style={styles.flex} behavior="padding" enabled={!nativeIme && keyboardVisible}
@@ -1556,7 +1527,6 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       {!!props.session?.nativeOnlyRequests && <View style={styles.question}><Label role="label">{t('needsYou')}</Label><Pressable accessibilityRole="button" onPress={() => openRequests()} style={styles.answerButton}><Label role="meta">{language === 'zh' ? '查看待处理请求' : 'Review pending requests'}</Label></Pressable></View>}
       {taskFailure && <FailedTaskCard key={taskFailure.taskId} failure={taskFailure} language={language} busy={props.busy || props.loading} draftReady={draftReady} onRestore={props.onRestoreFailedTask}
         afresh={isMainChat && sessionId && onStartMainAfresh ? {label: ct('continueAfresh'), hint: ct('continueAfreshHint'), run: () => onStartMainAfresh(taskFailure.prompt, taskFailure.taskId)} : undefined}/>}
-      {panelTarget && !running && !props.session?.queued && !pendingSubmission && <PanelEditPrompt language={language} onSuggest={suggestEdit}/>}
       {pendingSubmission && <PendingSubmissionCard key={`${pendingSubmission.threadId}/${pendingSubmission.requestId}`} text={pendingSubmission.text} language={language}
         checking={props.busy} compact={visibleBlocks.some(block => block.id === `optimistic/${pendingSubmission.requestId}/user`)} onRetry={props.onRetrySubmission} onContinue={props.onContinueWithoutResending}/>}
       </View> : undefined}/>
@@ -1642,8 +1612,6 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     <View style={[styles.composer, composerStacked ? styles.composerExpanded : multilineComposer && !dictating && styles.composerMultiline]}
       onLayout={event => setComposerFrame(event.nativeEvent.layout)}>
       <ComposerGlassRim multiline={!composerStacked && multilineComposer && !dictating}/>
-      {composerExpanded && panelTarget && <PanelContextChip title={panelTitle} language={language} disabled={props.busy || props.loading}
-        onRemove={props.onDetachPanel}/>}
       {composerExpanded && props.quote && <QuoteChip quote={props.quote} language={language} disabled={props.busy || props.loading}
         onRemove={() => props.onClearQuote?.()}/>}
       <View style={composerStacked ? styles.composerEntry : [styles.composerRow, {alignItems: multilineComposer && !dictating ? 'flex-end' : 'center'}]}>
@@ -1688,7 +1656,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
           </Pressable>}
     </LiveVisionCallSheet>
     {replyMenu?.threadId === props.draftSessionId && <ReplyMenu target={replyMenu} language={language} top={contentTop} bottom={composerTop} screenWidth={dimensions.width}
-      renderMarkdown={props.renderMarkdown} onClose={closeReplyMenu} onQuote={quoteItem} onPin={pinToPanels}/>}
+      renderMarkdown={props.renderMarkdown} onClose={closeReplyMenu} onQuote={quoteItem}/>}
     </Animated.View>
     </View>
     {/* A row opens its run sheet in the list's place; closing the run (or Back) returns to the sheet. */}
@@ -1738,7 +1706,6 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
           togglePinProject: project => { void projectsStore().setPinned(project.id, !project.pinned).catch(() => {}); },
           archiveProject: project => { void projectsStore().archive(project.id).catch(() => {}); },
           openSettings: () => { setLayer(null); host.navigate('/system-ai'); },
-          openPanels: () => { setLayer(null); host.navigate('/panels'); },
           openPlugins: () => { setLayer(null); host.navigate('/plugin-market'); },
           openScreens: () => { setLayer(null); host.navigate('/workspaces'); },
           openConnect: () => { setLayer(null); host.navigate('/connect'); },

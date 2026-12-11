@@ -98,20 +98,16 @@ the conversation slides right (280 ms; 220 ms back), and its chevron, Back, or c
 it slides it out again. Its title row has Settings (left) and the chevron (right). Taku Bot, the
 main conversation, sits on top and opens it; its badge shows the main conversation working (the
 nine-dot loader) or holding a reply the user has not read (orange chat badge), a 24 dp disc inside a 4 dp ring drawn outside it (32 dp overall, 6 dp past the face's corner, as in Figma); its eyes look down at the work while
-it works and up otherwise, with no badge when idle. The badge comes from the Task list, read when the sidebar opens; while the sidebar is open on a Task's page TAKU's own status is followed as well (`chat/takuBotState.ts`), so the working badge clears as TAKU's turn ends and the list read that follows brings its unread badge, without reopening the sidebar. Panels and Plugins follow, then Tasks with its own New task button and every
+it works and up otherwise, with no badge when idle. The badge comes from the Task list, read when the sidebar opens; while the sidebar is open on a Task's page TAKU's own status is followed as well (`chat/takuBotState.ts`), so the working badge clears as TAKU's turn ends and the list read that follows brings its unread badge, without reopening the sidebar. Plugins follow, then Tasks with its own New task button and every
 Task: the title the model wrote from its first request (the first request itself until then), the
 time of its latest activity (clock today, weekday this week, then the date) or its live status, the
 user's latest message, and an orange dot while a reply is unread. The search field along the
 bottom filters Tasks by title, first and latest message. Titles, latest messages and read marks
 come from the broker (`listThreads`, `markThreadRead`; agents use `manageAssistant threads/list`
 and `thread/markRead`). If tapped during a send, New task opens after that action finishes.
-Panels opens Taku Home (2-5) over the chat on the same blurred window: tabs
-All / Panels / Tasks ("See all" opens the section's tab), search, the real Panels directory, the
-Tasks and the settings and tools (new task, chat/task view, settings, plugin market,
-advanced controls). The Panels section pages the whole native directory and offers open, rename,
-move and Unpin; an empty directory says to pin a panel from a chat. Opening a row brings the
-desktop forward and selects that panel through the same `panels/open` operation as Agents, so the
-list and the desktop show the same IDs and order. Panels render only on the desktop;
+The prefab Panels entry is gone (Living OS, 2026-12-12): the chat keeps no Panel list, pin action or
+panel-edit context; what the owner wants to keep on screen is a live surface an Agent writes (`liveui/*`),
+fed by the live data bus (`src/liveshell/liveDataStore.ts`).
 Back from Taku Home returns to the chat. The chat and Taku Home lists blur and
 fade under the status bar and title row and along the bottom edge. Collapse (top right) hands the thread to the
 home Dynamic Island (`assistant/resume`). Leaving the chat by Home, Back or Recents while a turn
@@ -276,8 +272,8 @@ writes edits back and submits the current text. Gallery data remains labelled
 local preview data; these interactions do not prove a connected business service.
 
 Chat GenUI and Home Feed use the same typography, values, surfaces, headers,
-buttons and control drawing in [`src/feed/feedVisual.tsx`](src/feed/feedVisual.tsx),
-with named tokens from [`src/feed/feedTokens.ts`](src/feed/feedTokens.ts).
+buttons and control drawing in [`src/ui/visual.tsx`](src/ui/visual.tsx),
+with named tokens from [`src/ui/tokens.ts`](src/ui/tokens.ts).
 The Chat catalog is `taku-chat-feed-1`. It accepts named presentation options
 and rejects raw colors, gradients, arbitrary typography, padding and radii.
 Selected and disabled controls, unset inputs, loading, review and media errors

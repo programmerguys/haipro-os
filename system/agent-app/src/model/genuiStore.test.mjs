@@ -36,43 +36,15 @@ test('primary data and terminal updates preserve the supplied view, adapter and 
   assert.equal(applyLayout(id, first.id, uiSignature(final.card.request), getCard(id).view, true), false);
 });
 
-test('native pin, card view and business content merge on their own revisions', () => {
+test('native card view and business content merge on their own revisions', () => {
   const ui = request('independent-revisions'), id = ensureCard('revisions-thread', matter(ui, 'source'));
   assert.equal(applyMatterSnapshot(snapshot(id, 3, ui, {
-    pin: {canPin: true, panelId: null, source: {kind: 'matter', matterId: id}, listRevision: 4},
     cardView: cardView(id, 2, cardState(ui, {fields: {notes: {draft: 'Native draft'}}}).ui),
   })), true);
-  assert.equal(getCard(id).pin.panelId, null);
-  assert.equal(getCard(id).pin.canPin, true);
   assert.equal(getCard(id).uiRevision, 2);
   assert.equal(getCard(id).nativeRevision, 3);
   assert.equal(getCard(id).snapshot.ui.fields.notes.draft, 'Native draft');
 
-  // A directory-only change keeps the business revision and must still be visible.
-  assert.equal(applyMatterSnapshot(snapshot(id, 3, ui, {
-    pin: {canPin: true, panelId: 'panel-1', source: {kind: 'matter', matterId: id}, listRevision: 5},
-    cardView: cardView(id, 2, cardState(ui, {fields: {notes: {draft: 'Native draft'}}}).ui),
-  })), true);
-  assert.equal(getCard(id).pin.panelId, 'panel-1');
-  assert.equal(getCard(id).pin.listRevision, 5);
-  assert.equal(getCard(id).nativeRevision, 3);
-
-  // A pre-pin read arriving after the commit event cannot undo the pin.
-  applyMatterSnapshot(snapshot(id, 3, ui, {
-    pin: {canPin: true, panelId: null, source: {kind: 'matter', matterId: id}, listRevision: 4},
-  }));
-  assert.equal(getCard(id).pin.panelId, 'panel-1');
-  assert.equal(getCard(id).pin.listRevision, 5);
-
-  // Unpin is likewise monotonic; a late old pin event cannot resurrect its page.
-  applyMatterSnapshot(snapshot(id, 3, ui, {
-    pin: {canPin: true, panelId: null, source: {kind: 'matter', matterId: id}, listRevision: 6},
-  }));
-  applyMatterSnapshot(snapshot(id, 3, ui, {
-    pin: {canPin: true, panelId: 'panel-1', source: {kind: 'matter', matterId: id}, listRevision: 5},
-  }));
-  assert.equal(getCard(id).pin.panelId, null);
-  assert.equal(getCard(id).pin.listRevision, 6);
 
   // A UI-only change at the same business revision still updates the shared input.
   assert.equal(applyMatterSnapshot(snapshot(id, 3, ui, {cardView: cardView(id, 7, cardState(ui, {fields: {notes: {draft: 'Agent draft'}}}).ui)})), true);

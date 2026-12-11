@@ -4,7 +4,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import {MIN_ZONE, chatEdgeZones} from './chatEdgeZones.ts';
-import {BODY_TOP, bodyTop, estimateHeaderBottom, pageTop} from '../fusion/page/pageLayout.ts';
 
 const HERE = import.meta.dirname;
 
@@ -16,20 +15,21 @@ function ramp(y, sharp, full) {
 }
 const faded = (zones, y) => Math.max(ramp(y, zones.topSharp, zones.topFull), ramp(y, zones.bottomSharp, zones.bottomFull));
 
-// The Pixel 9's −1 page: 412 × 923 dp, status bar 24 dp, navigation bar 24 dp; the strip shows two rows.
-const screen = 923, statusBar = 24, navigation = 24;
-const bodyStart = bodyTop(estimateHeaderBottom(pageTop(statusBar), 2));
+// The Pixel 9: 412 × 923 dp, status bar 24 dp, navigation bar 24 dp. A bare-chrome host (its own header above,
+// 190 dp here) gives the chat the rest of the screen, its first row 6 dp under the host's top edge.
+const screen = 923, statusBar = 24, navigation = 24, BODY_TOP = 6;
+const bodyStart = 190;
 const hostHeight = screen - bodyStart;
 const composerTop = hostHeight - (navigation + 16) - 64;
 const bareChat = {contentTop: BODY_TOP, stripShown: false, bareChrome: true, insetTop: statusBar + 12, composerTop, hostBottom: hostHeight};
 
-test('the bare −1 chat (the Fusion page\'s Chat tab) leaves its whole list readable', () => {
+test('a bare-chrome chat leaves its whole list readable', () => {
   const zones = chatEdgeZones(bareChat);
   assert.ok(zones.topSharp - zones.topFull >= MIN_ZONE, `a top zone with length: ${JSON.stringify(zones)}`);
-  assert.deepEqual([zones.topSharp, zones.topFull], [BODY_TOP, 0], 'fades into the chat rectangle\'s own top edge, the gap under the tabs');
+  assert.deepEqual([zones.topSharp, zones.topFull], [BODY_TOP, 0], 'fades into the chat rectangle\'s own top edge');
   // Every row from the first message down to the composer is sharp and opaque: the Pixel 9 showed only the top 6 dp.
   for (let y = BODY_TOP; y <= composerTop; y += 1) assert.equal(faded(zones, y), 0, `row ${y} dp of ${hostHeight}`);
-  assert.ok(hostHeight - BODY_TOP > 400, `the list has the page under the tabs: ${hostHeight} dp`);
+  assert.ok(hostHeight - BODY_TOP > 400, `the list has the page under the host header: ${hostHeight} dp`);
 });
 
 test('the full chat keeps its zones: the status bar above the title row, the Task row under it', () => {

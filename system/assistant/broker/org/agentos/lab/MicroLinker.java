@@ -23,7 +23,7 @@ import org.json.JSONException;
  *
  * <p>Module source format (one file per first-party module in the kit, or written by the Agent):
  * <pre>
- * // @module src/minusone/MinusOneFeedRoot.tsx
+ * // @module src/minusone/MinusOneChatRoot.tsx
  * // @factory function(g,r,i,a,m,e,d)          optional; Metro's minifier renames unused parameters (_r, _e, _d)
  * // @deps ["node_modules/react/index.js",…]   optional; the base's dependency order, kept so ids stay put
  * …body: production JS where a dependency is written r("path key") (call) or d["path key"] (bare map entry)…

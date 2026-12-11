@@ -2,12 +2,11 @@ import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {AppState} from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {useLocales} from 'expo-localization';
-import {getPanel} from '../panels/client';
-import {callAgent, closeAgent, consumePanelLaunch, isPanelLaunchConsumed, launchPanelTarget, launchThreadId, newRequestId, onOpenThread, selectConversation, setHandoffCandidate, subscribeSession, watchConversationVisible, AgentGatewayError, type PanelTarget} from '../native/agent';
+import {callAgent, closeAgent, launchThreadId, newRequestId, onOpenThread, selectConversation, setHandoffCandidate, subscribeSession, watchConversationVisible, AgentGatewayError} from '../native/agent';
 import {bindAgentSurface, type AgentSurface} from './agentSurface';
 import {handoffCandidate, sendInFlight} from '../model/islandHandoff';
 import {onComposerAttachment, pickComposerAttachment, type ComposerPickerKind} from '../native/composerPicker';
-import {continuedSessionRoot, projectSession, projectThreads, projectWorkspaces, record, string, type Json, type SessionView, type ThreadSummary, type WorkspaceView} from '../model/session';
+import {projectSession, projectThreads, projectWorkspaces, record, string, type Json, type SessionView, type ThreadSummary, type WorkspaceView} from '../model/session';
 import {cachedConversationRows, createRecentConversations, rememberConversation} from './recentConversations';
 import {isAcceptedReceipt, isNotSentReceipt, pendingKey, preserveAndReleaseUnconfirmed, unconfirmedArchivePrefix, type PendingSubmission} from './submission';
 import {ComposerDraft, isDraftRevisionConflict, parseComposerSnapshot, type ComposerQuote, type ComposerSnapshot, type ComposerSubmission} from './composerDraft';
@@ -32,15 +31,13 @@ async function readMainThread(): Promise<string | null | undefined> {
     return undefined;
   }
 }
-/** A continue publishes one new task: optimistic correlation treats it as a fresh message. */
 type ChatSubmission = {threadId: string; requestId: string; text: string; action: 'sendMessage' | 'steer'; expectedTurnId?: string};
 const asChatSubmission = (pending: PendingSubmission): ChatSubmission => ({
   threadId: pending.threadId, requestId: pending.requestId, text: pending.text,
-  action: pending.action === 'continue' ? 'sendMessage' : pending.action, expectedTurnId: pending.expectedTurnId});
+  action: pending.action, expectedTurnId: pending.expectedTurnId});
 const submissionTarget = (pending: ComposerSubmission) => ({
   action: pending.action,
   ...(pending.expectedTurnId ? {expectedTurnId: pending.expectedTurnId} : {}),
-  ...(pending.action === 'continue' ? {panelId: pending.panel?.panelId, expectedSourceVersion: pending.panel?.expectedSourceVersion} : {}),
 });
 const unconfirmedArchiveKey = (threadId: string, requestId: string) => `${unconfirmedArchivePrefix(threadId)}${requestId}`;
 
@@ -60,19 +57,6 @@ const lookupPending = (pending: ComposerSubmission) => callAgent('composer/recei
   ...(pending.attachmentIds ? {} : {text: pending.text, ...submissionTarget(pending)}),
 });
 
-/**
- * The Panel's current source version once its last update has settled; an edit bound to an older
- * version would be refused as stale. Waits up to ~10 s for an update still being applied.
- */
-async function settledSourceVersion(panelId: string): Promise<number> {
-  for (let attempt = 0; attempt < 20; attempt++) {
-    const detail = await getPanel(panelId);
-    if (detail.updateReceipt?.outcome !== 'pending') return detail.panel.sourceVersion;
-    await new Promise(resolve => setTimeout(resolve, 500));
-  }
-  throw new AgentGatewayError('The last Panel change is still being applied', 'PANEL_UPDATE_PENDING');
-}
-
 /** Shared across the controller's lifetimes, so a remount still opens recent conversations at once. */
 const recentConversations = createRecentConversations();
 
@@ -84,7 +68,7 @@ export interface AgentControllerOptions {
 export function useAgentController({surface = 'conversation'}: AgentControllerOptions = {}) {
   // The native singletons this controller may touch; bound once, as the surface never changes.
   const [host] = useState(() => bindAgentSurface(surface, {selectConversation, closeAgent, setHandoffCandidate, launchThreadId,
-    launchPanelTarget, onOpenThread, watchConversationVisible, appState: AppState}));
+    onOpenThread, watchConversationVisible, appState: AppState}));
   const [session, setSession] = useState<SessionView | null>(null);
   const [threads, setThreads] = useState<ThreadSummary[]>([]);
   const [workspaces, setWorkspaces] = useState<WorkspaceView[]>([]);
@@ -107,7 +91,7 @@ export function useAgentController({surface = 'conversation'}: AgentControllerOp
   const [workspaceError, setWorkspaceError] = useState('');
   const [refreshRevision, setRefreshRevision] = useState(0);
   const [visible, setVisible] = useState(false);
-  // Counts conversations opened from outside the chat (island, Feed, Panels), the current one
+  // Counts conversations opened from outside the chat (island, notifications), the current one
   // included, so the screen can leave Taku Home for the conversation it was asked to show.
   const [externalOpens, setExternalOpens] = useState(0);
   const locale = useLocales()[0]?.languageCode;
@@ -124,15 +108,6 @@ export function useAgentController({surface = 'conversation'}: AgentControllerOp
   const pendingOpen = useRef<string | null>(null);
   const pendingTaskCreation = useRef<(() => void) | null>(null);
   const launchFailure = useRef<unknown>(null);
-  /** Navigation context only: the panel whose original conversation this send continues. */
-  const panelTarget = useRef<PanelTarget | null>(null);
-  // The chat shows the attached panel (Figma 4-1); the ref stays the source the send path reads.
-  const [attachedPanel, setAttachedPanel] = useState<PanelTarget | null>(null);
-  const assignPanelTarget = useCallback((target: PanelTarget | null) => { panelTarget.current = target; setAttachedPanel(target); }, []);
-  // Launches this screen has already continued: editing stays on that Panel, each further edit bound
-  // to its current source version, until the user removes the chip or leaves the conversation.
-  const continuedLaunches = useRef(new Set<string>());
-  const [continuedLaunch, setContinuedLaunch] = useState('');
   const draftReady = useRef(false);
   // The screen's copy of draftReady, and whether the last restore failed rather than still running.
   const [draftAvailable, setDraftAvailable] = useState(false);
@@ -196,12 +171,7 @@ export function useAgentController({surface = 'conversation'}: AgentControllerOp
       TASK_FAILURE_CHANGED: ['The task has changed. Refresh before restoring its request.', '任务状态已变化，请刷新后再恢复原请求。'],
       DRAFT_NOT_EMPTY: ['Your newer draft has been kept. Save or clear it before restoring this request.', '已保留你正在编辑的新草稿，请先保存或清空，再恢复原请求。'],
       NO_FAILED_PROMPT: ['The original request is unavailable. Its failure record is still shown.', '原请求内容暂不可用，失败记录仍会保留显示。'],
-      SOURCE_THREAD_NOT_FOUND: ['The panel\u2019s original conversation is unavailable. Open the panel from its list to check its source.', '该面板的原对话已不可用，请从面板列表检查其来源。'],
-      SOURCE_CHANGED: ['The panel source changed before this request was sent. Open the panel again for its current source.', '发送前面板来源已变化，请重新打开面板以使用当前来源。'],
-      SOURCE_UNAVAILABLE: ['The panel source is unavailable right now. Your text is kept.', '面板来源暂时不可用，内容已保留。'],
-      PANEL_NOT_FOUND: ['This panel no longer exists. Reopen it from the Panels list.', '该面板已不存在，请从面板列表重新打开。'],
-      PANEL_CONTRACT_MISMATCH: ['Update the Assistant to continue editing this panel.', '请更新 Assistant 后继续修改此面板。'],
-      VERSION_CONFLICT: ['The panel changed on another surface. Review it before sending again.', '面板在另一个界面已变化，请核对后再发送。'],
+      VERSION_CONFLICT: ['This changed on another surface. Review it before sending again.', '内容在另一个界面已变化，请核对后再发送。'],
       IDEMPOTENCY_CONFLICT: ['A different request already used this request ID. Start a new message.', '另一个请求已使用此请求 ID，请重新发送。'],
       ATTACHMENT_TOO_LARGE: ['Attachments must be at most 20 MB. Larger files were not added.', '附件不能超过 20 MB，过大的文件未添加。'],
       ATTACHMENT_LIMIT: ['A message can carry up to 8 attachments. The rest were not added.', '每条消息最多 8 个附件，其余未添加。'],
@@ -210,7 +180,6 @@ export function useAgentController({surface = 'conversation'}: AgentControllerOp
       ATTACHMENT_UNAVAILABLE: ['That attachment is no longer available. Add it again.', '该附件已不可用，请重新添加。'],
       PLUGIN_UNAVAILABLE: ['That plugin is not installed and enabled. Check it in Plugin Market.', '该插件未安装或未启用，请在插件市场中检查。'],
       PLUGIN_LIMIT: ['A message can use up to 4 plugins.', '每条消息最多使用 4 个插件。'],
-      PANEL_UPDATE_PENDING: ['The last Panel change is still being applied. Send again in a moment.', '上一次面板修改仍在应用中，请稍后再发送。'],
       ATTACHMENT_ACCESS_DENIED: ['Taku could not get access to that file. Choose it again.', 'Taku 无法访问该文件，请重新选择。'],
       PICKER_UNAVAILABLE: ['The attachment picker could not open. Please try again.', '无法打开附件选择器，请重试。'],
       PICKER_BUSY: ['An attachment picker is already open.', '附件选择器已经打开。'],
@@ -292,8 +261,7 @@ export function useAgentController({surface = 'conversation'}: AgentControllerOp
 
   const select = useCallback(async (id: string, preserveConversationKey = false) => {
     if (!mounted.current) return;
-    if (panelTarget.current && panelTarget.current.originThreadId !== id) assignPanelTarget(null);
-    if (Boolean(id) && id === selectedRef.current && sessionRef.current?.id === id && draftReady.current && !draftFailed.current && !panelTarget.current) {
+    if (Boolean(id) && id === selectedRef.current && sessionRef.current?.id === id && draftReady.current && !draftFailed.current) {
       setError('');
       setRefreshRevision(value => value + 1);
       return;
@@ -340,7 +308,6 @@ export function useAgentController({surface = 'conversation'}: AgentControllerOp
           if (pending.attachmentIds && (isAcceptedReceipt(pending, receipt) || isNotSentReceipt(pending, receipt)))
             await callAgent('composer/settle', {threadId: id, requestId: pending.requestId});
           if (isAcceptedReceipt(pending, receipt)) {
-            if (pending.panel?.launchId) await consumePanelLaunch(pending.panel.launchId);
             if (pending.attachmentIds) { await slot.restore(); await remove(); }
             else await slot.retireAccepted(pending, remove);
             return [restored, null] as const;
@@ -385,7 +352,7 @@ export function useAgentController({surface = 'conversation'}: AgentControllerOp
       },
       settled: () => setRestoring(false),
     });
-  }, [assignPanelTarget, composer, host, showDraft, syncNativeSelection, updateOptimistic]);
+  }, [composer, host, showDraft, syncNativeSelection, updateOptimistic]);
 
   /**
    * Records TAKU's own thread. '' is recorded too (as NO_PRIMARY_THREAD): it says TAKU was started
@@ -473,7 +440,7 @@ export function useAgentController({surface = 'conversation'}: AgentControllerOp
   useEffect(() => {
     mounted.current = true;
     const visibility = host.watchVisible(setVisible);
-    const openListener = host.onOpenThread((id, target, problem) => {
+    const openListener = host.onOpenThread((id, problem) => {
       setExternalOpens(count => count + 1);
       if (problem) {
         launchFailure.current = problem;
@@ -482,8 +449,7 @@ export function useAgentController({surface = 'conversation'}: AgentControllerOp
       }
       launchFailure.current = null;
       const sameLoadedThread = Boolean(id) && id === selectedRef.current && sessionRef.current?.id === id && draftReady.current && !draftFailed.current;
-      assignPanelTarget(target);
-      if (sameLoadedThread && !target) {
+      if (sameLoadedThread) {
         setError('');
         setRefreshRevision(value => value + 1);
         return;
@@ -494,10 +460,7 @@ export function useAgentController({surface = 'conversation'}: AgentControllerOp
     const initialGeneration = generation.current;
     void (async () => {
       try {
-        const target = await host.launchPanelTarget();
-        if (!mounted.current || generation.current !== initialGeneration) return;
-        assignPanelTarget(target);
-        const explicitRoute = panelTarget.current?.originThreadId || host.launchThreadId();
+        const explicitRoute = host.launchThreadId();
         const [recordedPrimary, legacySelected, sharedPrimary] = await Promise.all([
           AsyncStorage.getItem(PRIMARY_THREAD),
           AsyncStorage.getItem(SELECTED),
@@ -565,7 +528,7 @@ export function useAgentController({surface = 'conversation'}: AgentControllerOp
       visibility.remove(); openListener.remove();
     };
     // Locale changes do not recreate the session or discard a draft.
-  }, [assignPanelTarget, host, loadThreads, persistPrimaryThread, select]);
+  }, [host, loadThreads, persistPrimaryThread, select]);
 
   useEffect(() => {
     if (!selected || !visible) return;
@@ -837,7 +800,7 @@ export function useAgentController({surface = 'conversation'}: AgentControllerOp
       } catch (failure) {
         const receipt = await lookupPending(pending);
         // The gateway answered with a refusal and holds no reservation: whatever the reason
-        // (busy, a stale draft or panel, an unavailable model), the request was not sent. A
+        // (busy, a stale draft, an unavailable model), the request was not sent. A
         // transport failure proves nothing, since the submission may still be reserved after the
         // lookup; it stays unconfirmed, and retrying resubmits it under the same request ID.
         if (receipt.state === 'missing' && failure instanceof AgentGatewayError && /^[A-Z][A-Z_]{2,80}$/.test(failure.code)
@@ -868,20 +831,6 @@ export function useAgentController({surface = 'conversation'}: AgentControllerOp
       throw new RequestNotSubmitted('Request was not submitted', string(receipt.code));
     }
     if (!isAcceptedReceipt(pending, receipt)) throw new AgentGatewayError('Unknown delivery', 'UNKNOWN_DELIVERY');
-    if (pending.action === 'continue') {
-      const continuation = string(receipt.taskId);
-      if (isCurrent() && continuation && sessionRef.current?.taskFailure && sessionRef.current.taskId !== continuation) {
-        sidebandRef.current = continuedSessionRoot(sidebandRef.current, continuation);
-        taskRef.current = record(sidebandRef.current.task);
-        const next = retainSessionBlocks(projectSession(sessionRootForDisplay(streamRef.current.state, sidebandRef.current)), sessionRef.current);
-        sessionRef.current = next;
-        setSession(next);
-      }
-      const launchId = pending.panel!.launchId;
-      await consumePanelLaunch(launchId);
-      continuedLaunches.current.add(launchId);
-      setContinuedLaunch(launchId);
-    }
     updateOptimistic(requests => requests.map(request => request.requestId === pending.requestId
       ? reconcileOptimisticSubmission(acceptOptimisticReceipt(request, receipt), sessionRef.current) : request));
     const slot = composer(id);
@@ -917,14 +866,9 @@ export function useAgentController({surface = 'conversation'}: AgentControllerOp
     if (!existingPending && optimisticRef.current.some(request => request.threadId === id && !request.userBlockId
       && !request.nonDeliverable && !['failed', 'stopped'].includes(request.state) && !carriedByRunningTurn(request)))
       throw new AgentGatewayError('Previous message is awaiting its native record', 'QUEUED');
-    if (panelTarget.current && isPanelLaunchConsumed(panelTarget.current.launchId) && !continuedLaunches.current.has(panelTarget.current.launchId))
-      assignPanelTarget(null);
-    const target = panelTarget.current;
-    const continuing = !!target && !!id && target.originThreadId === id && !existingPending;
     let pending: ComposerSubmission = existingPending || {threadId: id, text, requestId: newRequestId(),
-      action: continuing ? 'continue' : current?.activeTurnId ? 'steer' : 'sendMessage',
-      ...(continuing && target ? {panel: {panelId: target.panelId, expectedSourceVersion: target.sourceVersion, launchId: target.launchId}} : {}),
-      ...(!continuing && current?.activeTurnId ? {expectedTurnId: current.activeTurnId} : {})};
+      action: current?.activeTurnId ? 'steer' : 'sendMessage',
+      ...(current?.activeTurnId ? {expectedTurnId: current.activeTurnId} : {})};
     const requestId = pending.requestId;
     // The quote the composer shows now is the one this send carries (its id is fixed after the flush).
     const draftQuote = composer(id).snapshot?.quote;
@@ -952,9 +896,6 @@ export function useAgentController({surface = 'conversation'}: AgentControllerOp
         pending.attachmentIds = sentDraft.attachments.map(item => item.id);
         pending.pluginIds = sentDraft.plugins.map(item => item.id);
         if (sentDraft.quote) pending.quoteId = sentDraft.quote.id;
-        // A further edit of a Panel this screen already updated binds to the Panel's current version.
-        if (pending.panel && continuedLaunches.current.has(pending.panel.launchId))
-          pending.panel = {...pending.panel, expectedSourceVersion: await settledSourceVersion(pending.panel.panelId)};
       }
       const existing = await AsyncStorage.getItem(pendingKey(id));
       if (existing) {
@@ -986,7 +927,7 @@ export function useAgentController({surface = 'conversation'}: AgentControllerOp
           error: message(problem), errorCode: undefined, errorKey: 'replyFailed', ...(placement === 'pendingCard' ? {deliveryUnconfirmed: true} : {})}, sessionRef.current) : request));
       throw placement === 'pendingCard' ? new DeliveryUnconfirmed(problem) : problem;
     }
-  }, [assignPanelTarget, composer, create, deliver, message, pendingSubmission, showDraft, updateOptimistic]);
+  }, [composer, create, deliver, message, pendingSubmission, showDraft, updateOptimistic]);
 
   const send = useCallback(() => draftBlocked() ? Promise.resolve() : run(() => submit(draftRef.current.trim())), [draftBlocked, run, submit]);
 
@@ -1114,11 +1055,9 @@ export function useAgentController({surface = 'conversation'}: AgentControllerOp
     const ticket = generation.current;
     if (launchFailure.current) {
       try {
-        const target = await host.launchPanelTarget(true);
         if (!mounted.current || generation.current !== ticket) return;
-        assignPanelTarget(target);
         launchFailure.current = null;
-        const id = target?.originThreadId || host.launchThreadId() || selectedRef.current;
+        const id = host.launchThreadId() || selectedRef.current;
         await select(id);
         if (pendingOpen.current === id) pendingOpen.current = null;
       } catch (problem) {
@@ -1130,29 +1069,27 @@ export function useAgentController({surface = 'conversation'}: AgentControllerOp
     if (!mounted.current || generation.current !== ticket) return;
     void loadThreads().catch(() => {});
     await select(selectedRef.current);
-  }), [assignPanelTarget, host, loadThreads, run, select]);
+  }), [host, loadThreads, run, select]);
 
   const createTaskThread = useCallback(() => {
     const openTask = () => {
       void run(async () => {
-        assignPanelTarget(null);
         launchFailure.current = null;
         await create(undefined, true);
       });
     };
     if (actionRunning.current) pendingTaskCreation.current = openTask;
     else openTask();
-  }, [assignPanelTarget, create, run]);
+  }, [create, run]);
 
   const selectMainChat = useCallback(() => {
     if (actionRunning.current) return;
     // TAKU's own thread, or the empty conversation while it has none. A Task is never promoted.
     const target = primaryThreadRef.current;
     host.selectConversation(target || null);
-    assignPanelTarget(null);
     launchFailure.current = null;
     void select(target).catch(e => { if (selectedRef.current === target) setError(message(e)); });
-  }, [assignPanelTarget, host, message, select]);
+  }, [host, message, select]);
 
   /**
    * TAKU continues in a new conversation: the way out when its own thread can no longer answer
@@ -1177,14 +1114,13 @@ export function useAgentController({surface = 'conversation'}: AgentControllerOp
       }
       persistPrimaryThread('');
       host.selectConversation(null);
-      assignPanelTarget(null);
       launchFailure.current = null;
       pendingOpen.current = '';
       await select('');
       if (!restoreAttachments && carry.trim() && freshEmpty && selectedRef.current === '' &&
           fresh.snapshot?.revision === freshRevision && !fresh.text.trim()) await saveDraft('', carry);
     });
-  }, [assignPanelTarget, composer, host, persistPrimaryThread, run, saveDraft, select]);
+  }, [composer, host, persistPrimaryThread, run, saveDraft, select]);
 
   return {
     session, cachedBlocks: cachedConversationRows(recentConversations, {selected, session, loading: loading || restoring, failed: Boolean(readError || selectionError || error)}),
@@ -1203,16 +1139,6 @@ export function useAgentController({surface = 'conversation'}: AgentControllerOp
     quote: draftSnapshot?.quote ?? null,
     onPickAttachment: pickAttachment,
     onRemoveAttachment: removeAttachment,
-    /** The panel the next send edits (Edit with Taku), when it belongs to the open conversation. */
-    panelTarget: attachedPanel && attachedPanel.originThreadId === selected
-      && (continuedLaunch === attachedPanel.launchId || !isPanelLaunchConsumed(attachedPanel.launchId)) ? attachedPanel : null,
-    /** Removing the panel chip: the launch is spent, so later sends are ordinary messages. */
-    onDetachPanel: () => {
-      const target = panelTarget.current;
-      if (!target) return;
-      assignPanelTarget(null);
-      void consumePanelLaunch(target.launchId).catch(() => {});
-    },
     onAddPlugin: (pluginId: string) => { void addPlugin(pluginId); },
     onRemovePlugin: (pluginId: string) => { void removePlugin(pluginId); },
     onQuote: (quote: ComposerQuote) => { void setQuote(quote); },
@@ -1223,7 +1149,6 @@ export function useAgentController({surface = 'conversation'}: AgentControllerOp
     onSelectThread: (id: string) => {
       if (actionRunning.current) return;
       host.selectConversation(id);
-      assignPanelTarget(null);
       launchFailure.current = null;
       void select(id).catch(e => { if (selectedRef.current === id) setError(message(e)); });
     },

@@ -160,9 +160,5 @@
       android:authorities="org.agentos.agent.home-onboarding"
       android:exported="true" />
     <!-- Agent access to the desktop's own navigation state (read-only; it never launches it). -->
-    <provider
-      android:name="org.agentos.agent.home.panels.PanelNavigationProvider"
-      android:authorities="org.agentos.agent.panel-navigation"
-      android:exported="true" />
   </application>
 </manifest>

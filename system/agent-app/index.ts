@@ -1,13 +1,11 @@
-import {AppRegistry, Platform} from 'react-native';
+import {AppRegistry} from 'react-native';
 import 'expo-router/entry';
-import FeedCardRoot from './src/feed/FeedCardRoot';
-import PanelRoot from './src/panels/PanelRoot';
-import MinusOneFeedRoot from './src/minusone/MinusOneFeedRoot';
+import MinusOneChatRoot from './src/minusone/MinusOneChatRoot';
 import LiveHomeRoot from './src/livehome/LiveHomeRoot';
 import LiveLockCanvasRoot from './src/liveapps/LiveLockCanvasRoot';
 import LiveSysAppsRoot from './src/liveapps/LiveSysAppsRoot';
 import LiveControlCenterRoot from './src/liveshell/LiveControlCenterRoot';
-import {feedGenerationTask} from './src/feed/feedGenerationTask';
+import LiveIslandRoot from './src/liveshell/LiveIslandRoot';
 import {installHotCut} from './src/native/hotCutInstall';
 
 // Dev-only Fast Refresh latency probe (M1.2) + immediate update-done refresh flush (Fable 5.2 PR-4).
@@ -21,11 +19,12 @@ if (__DEV__) {
 // L2 hot cut (M1.3): animation barrier participant + Animated tracking; a no-op unless hot bundles are on.
 installHotCut();
 
-// Taku Home hosts one React surface per feed card and per panel page (modules/taku-home/CONTRACT.md).
-AppRegistry.registerComponent('TakuFeedCard', () => FeedCardRoot);
-AppRegistry.registerComponent('TakuPanel', () => PanelRoot);
-// The embedded -1 page (opt-in on Home); served by TakuSurfaceBroker on this same React host.
-AppRegistry.registerComponent('MinusOneFeed', () => MinusOneFeedRoot);
+// Living OS: no prefab Feed cards or Panel pages. The conversation (the app's router root and the -1 page) plus the
+// live shell, every surface of which an Agent rewrites through liveui/* and feeds through the live data bus.
+//
+// The embedded -1 page (opt-in on Home); served by TakuSurfaceBroker on this same React host. The registered name
+// stays `MinusOneFeed`: it is the native surface contract (modules/taku-home/surface-broker.contract.json).
+AppRegistry.registerComponent('MinusOneFeed', () => MinusOneChatRoot);
 // The live main desktop (opt-in on Home, files/live_home_surface); Home's native desktop is its fallback.
 AppRegistry.registerComponent('LiveHomeRoot', () => LiveHomeRoot);
 // Live lock-screen information canvas (never the unlock itself: Keyguard, calls and emergency stay native)
@@ -35,6 +34,5 @@ AppRegistry.registerComponent('LiveLockCanvasRoot', () => LiveLockCanvasRoot);
 AppRegistry.registerComponent('LiveSysAppsRoot', () => LiveSysAppsRoot);
 // The live shell's control center / notification shade (Wave 2B), hosted by native's touch-pass-through overlay window.
 AppRegistry.registerComponent('LiveControlCenter', () => LiveControlCenterRoot);
-if (Platform.OS === 'android') {
-  AppRegistry.registerHeadlessTask('TakuFeedGeneration', () => feedGenerationTask);
-}
+// The resident live island under the camera cutout, in its own pass-through band window (LiveIslandLauncher.kt).
+AppRegistry.registerComponent('LiveIsland', () => LiveIslandRoot);

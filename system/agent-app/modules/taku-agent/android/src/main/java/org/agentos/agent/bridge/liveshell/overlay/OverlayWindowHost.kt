@@ -39,8 +39,17 @@ import java.lang.reflect.Proxy
  * draws at 0.8 so Android 12+'s untrusted-touch occlusion never swallows touches meant for the app beneath.
  *
  * Main thread for everything except [controller], which JS drives from its own thread.
+ *
+ * [heightDp] null is the full-screen window (control center). A number makes it a band of that height along the top
+ * edge (the live island, LiveIslandLauncher.kt): less of the screen is ever covered, and with [releaseOnOutside] a
+ * touch outside the band (`ACTION_OUTSIDE`) releases every claim, so an expanded island hands touches back by itself.
  */
-class OverlayWindowHost(context: Context) {
+class OverlayWindowHost(
+  context: Context,
+  private val heightDp: Int? = null,
+  private val windowTitle: String = "TakuLiveShellOverlay",
+  private val releaseOnOutside: Boolean = false,
+) {
   private val context = context.applicationContext
   private val main = Handler(Looper.getMainLooper())
   private val windows = this.context.getSystemService(WindowManager::class.java)
@@ -84,7 +93,7 @@ class OverlayWindowHost(context: Context) {
   fun show(component: String, props: Bundle): Map<String, Any?> {
     if (frame != null) return status()
     val host = (context as? ReactApplication)?.reactHost ?: return status("noReactHost")
-    val root = GuardFrame(context, controller)
+    val root = GuardFrame(context, controller, releaseOnOutside)
     var created: ReactSurface? = null
     try {
       created = host.createSurface(context, component, props).also { it.start() }
@@ -182,20 +191,25 @@ class OverlayWindowHost(context: Context) {
 
   private fun screen(): TouchableRegionController.Screen {
     val bounds = windows.maximumWindowMetrics.bounds
-    return TouchableRegionController.Screen(bounds.width(), bounds.height(), context.resources.displayMetrics.density)
+    val density = context.resources.displayMetrics.density
+    val height = heightPx(density)?.coerceAtMost(bounds.height()) ?: bounds.height()
+    return TouchableRegionController.Screen(bounds.width(), height, density)
   }
+
+  private fun heightPx(density: Float): Int? = heightDp?.let { (it * density).toInt().coerceAtLeast(1) }
 
   private fun params(type: Int) = WindowManager.LayoutParams(
     WindowManager.LayoutParams.MATCH_PARENT,
-    WindowManager.LayoutParams.MATCH_PARENT,
+    heightPx(context.resources.displayMetrics.density) ?: WindowManager.LayoutParams.MATCH_PARENT,
     type,
     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
       WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-      WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+      WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
+      (if (releaseOnOutside) WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH else 0),
     PixelFormat.TRANSLUCENT,
   ).apply {
     gravity = Gravity.TOP or Gravity.START
-    title = "TakuLiveShellOverlay"
+    title = windowTitle
     layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
     if (Build.VERSION.SDK_INT >= 30) fitInsetsTypes = 0
     trusted = trust(this)
@@ -214,10 +228,21 @@ class OverlayWindowHost(context: Context) {
 
   /** Layer 3: a gesture that starts outside a live claim never reaches React; a throw while dispatching releases. */
   @SuppressLint("ViewConstructor")
-  internal class GuardFrame(context: Context, private val controller: TouchableRegionController) : FrameLayout(context) {
+  internal class GuardFrame(
+    context: Context,
+    private val controller: TouchableRegionController,
+    private val releaseOnOutside: Boolean = false,
+  ) : FrameLayout(context) {
     private var tracking = false
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+      // A touch outside the window: the island folds (JS hears `outside` on onTouchReleased) and the touch itself
+      // already went to the app beneath. This cannot tell compact from expanded, so a compact island claims its
+      // capsule straight back on `outside` (islandModel.ts createIslandClaim).
+      if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
+        if (releaseOnOutside) controller.clear(REASON_OUTSIDE)
+        return false
+      }
       if (event.actionMasked == MotionEvent.ACTION_DOWN) tracking = controller.accepts(event.rawX, event.rawY)
       if (!tracking) return false
       val handled = dispatchSafely(event)
@@ -235,8 +260,9 @@ class OverlayWindowHost(context: Context) {
     }
   }
 
-  private companion object {
+  internal companion object {
     const val TAG = "TakuLiveOverlay"
+    const val REASON_OUTSIDE = "outside"
     /** Deprecated for ordinary apps; the app holds INTERNAL_SYSTEM_WINDOW, which still allows it. */
     @Suppress("DEPRECATION") const val TYPE_SYSTEM_ALERT = WindowManager.LayoutParams.TYPE_SYSTEM_ALERT
   }

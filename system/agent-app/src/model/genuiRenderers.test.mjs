@@ -75,7 +75,7 @@ registerHooks({
 const {Field, ChoiceGroup, Counter, ControlledText} = await import('../components/genuiInputs.tsx');
 const {TimeDisplay, Metric, Collection, CardLanguage} = await import('../components/genuiWidgets.tsx');
 const {ProgressiveImage} = await import('../components/genuiAssembly.tsx');
-const {FeedValue} = await import('../feed/feedVisual.tsx');
+const {KitValue} = await import('../ui/visual.tsx');
 
 function mount(Component, props, field = {draft: null}, language = 'en') {
   const host = {field, bound: new Map(), writes: [], slots: new Map(), path: '', index: 0, tree: [], effects: [], assembly: undefined, data: undefined,
@@ -257,7 +257,7 @@ test('metric disclosure keeps expansion in the existing bound state', () => {
 });
 
 test('shared value drawing preserves complete content and selection', () => {
-  const host = mount(FeedValue, {text: '￥0.00 / false', selectable: true});
+  const host = mount(KitValue, {text: '￥0.00 / false', selectable: true});
   assert.equal(host.text(), '￥0.00 / false');
   assert.ok(host.findAll(props => props.selectable === true).length > 0);
 });

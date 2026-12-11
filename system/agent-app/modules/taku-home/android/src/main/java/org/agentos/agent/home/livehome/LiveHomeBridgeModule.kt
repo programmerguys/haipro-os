@@ -36,6 +36,8 @@ import org.json.JSONObject
  *   same as `liveapp://<tool>`; bridge/livehosts/sysapps/LiveSysAppActivity.kt). Unknown tools are refused.
  * - `openControlCenter()` → `{ok}`: the live control center overlay (LiveControlCenterLauncher; a no-op unless the
  *   live switch allows it).
+ * - `setStatusBarStyle(style)` → `{ok, error?}`: `light` (light icons, for a dark live desktop) or `dark` (dark
+ *   icons, Home's native default); LiveStatusBar.kt.
  * - event `onPackagesChanged` `{packageName, change}` after the catalog took the install/removal/update.
  */
 class LiveHomeBridgeModule : Module() {
@@ -115,6 +117,10 @@ class LiveHomeBridgeModule : Module() {
     Function("openControlCenter") {
       org.agentos.agent.bridge.liveshell.overlay.LiveControlCenterLauncher.open(context, "home-bridge")
       ok()
+    }
+
+    Function("setStatusBarStyle") { style: String? ->
+      if (LiveStatusBar.request(style)) ok() else error("STYLE_UNKNOWN")
     }
 
     OnStartObserving(EVENT_PACKAGES_CHANGED) { watchPackages(context) }

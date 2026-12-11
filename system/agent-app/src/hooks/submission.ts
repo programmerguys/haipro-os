@@ -2,9 +2,7 @@ export type PendingSubmission = {
   threadId: string;
   requestId: string;
   text: string;
-  action: 'sendMessage' | 'steer' | 'continue';
-  /** The panel this send updates. Native revalidates the source at the actual send. */
-  panel?: {panelId: string; expectedSourceVersion: number; launchId: string};
+  action: 'sendMessage' | 'steer';
   expectedTurnId?: string;
   startedAt?: number;
   baselineBlockIds?: string[];
@@ -34,7 +32,6 @@ export async function preserveAndReleaseUnconfirmed(stored: string, storage: {
 export function isAcceptedReceipt(pending: PendingSubmission, value: Record<string, unknown>): boolean {
   const expected = pending.action === 'steer' ? 'accepted' : 'queued';
   if (value.threadId !== pending.threadId || value.requestId !== pending.requestId || value.state !== expected) return false;
-  if (pending.action === 'continue' && value.panelId !== pending.panel?.panelId) return false;
   const result = value.result;
   const queuedAfterTurn = pending.action === 'steer' && result !== null && typeof result === 'object'
     && !Array.isArray(result) && (result as Record<string, unknown>).queuedAfterTurn === true;

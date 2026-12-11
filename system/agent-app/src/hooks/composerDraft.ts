@@ -64,15 +64,14 @@ export function parseComposerSnapshot(value: unknown, threadId: string): Compose
 
 function parsePending(value: unknown, threadId: string): ComposerSubmission {
   const item = record(value);
-  const {requestId, text, revision, action, attachmentIds, pluginIds, quoteId, expectedTurnId, panelId, expectedSourceVersion} = item;
+  const {requestId, text, revision, action, attachmentIds, pluginIds, quoteId, expectedTurnId} = item;
   if (item.threadId !== threadId || typeof requestId !== 'string' || typeof text !== 'string' || typeof revision !== 'string' ||
-      (action !== 'sendMessage' && action !== 'steer' && action !== 'continue') || !Array.isArray(attachmentIds) ||
+      (action !== 'sendMessage' && action !== 'steer') || !Array.isArray(attachmentIds) ||
       !attachmentIds.every(id => typeof id === 'string')) throw new AgentGatewayError('Invalid composer request');
   const pending: ComposerSubmission = {threadId, requestId, text, action, draftRevision: revision, attachmentIds};
   if (Array.isArray(pluginIds) && pluginIds.every(id => typeof id === 'string')) pending.pluginIds = pluginIds;
   if (typeof quoteId === 'string') pending.quoteId = quoteId;
   if (typeof expectedTurnId === 'string') pending.expectedTurnId = expectedTurnId;
-  if (typeof panelId === 'string' && typeof expectedSourceVersion === 'number') pending.panel = {panelId, expectedSourceVersion, launchId: ''};
   return pending;
 }
 

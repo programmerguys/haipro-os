@@ -71,7 +71,6 @@ export type ChatSidebarActions = {
   /** A Bot row's swipe, once confirmed: archives it (it leaves the list; its conversation stays). */
   archiveProject?: (project: ProjectSummary) => void;
   openSettings: () => void;
-  openPanels: () => void;
   openPlugins: () => void;
   openScreens: () => void;
   openConnect?: () => void;
@@ -260,7 +259,6 @@ export function ChatSidebar({language, threads, threadId, primaryThreadId = '', 
         </View>
       </Pressable>}
       <View>
-        <NavRow icon="panels" label={t('panels')} testID="sidebar-panels" onPress={actions.openPanels}/>
         <NavRow icon="plugins" label={t('attachPlugins')} testID="sidebar-plugins" onPress={actions.openPlugins}/>
         <NavRow icon="screens" label={t('screens')} testID="sidebar-screens" onPress={actions.openScreens}/>
         {actions.openConnect && <NavRow icon="connect" label={t('connect')} testID="sidebar-connect" onPress={actions.openConnect}/>}

@@ -4,14 +4,13 @@ import {JSONUIProvider, Renderer, createStandardActionHandlers, createStateStore
 import {Icon} from '../components/Icon';
 import {registry} from '../components/genuiRegistry';
 import {CardLanguage} from '../components/genuiWidgets';
-import {FeedButton, FeedStatus, FeedSurface, FeedText, FeedTextInput} from '../feed/feedVisual';
-import {content, main, radii, spacing, surface} from '../feed/feedTokens';
-import {setFeedAssetBase} from '../feed/assets';
+import {KitButton, KitStatus, KitSurface, KitText, KitTextInput} from '../ui/visual';
+import {content, main, radii, spacing, surface} from '../ui/tokens';
+import {setKitAssetBase} from '../ui/assets';
 import {catalog} from '../model/genuiCatalog';
 import {assemblySpec} from '../model/genuiAssembly';
 import {UI_KINDS, compositionCandidates, type UiRequest} from '../model/genui';
 import {componentExamples, type GalleryCategory, type GalleryExample} from './examples';
-import {FEED_ASSETS, FeedGallery} from './FeedGallery';
 
 type Scope = 'all' | 'jev' | 'current';
 const categories: {id: GalleryCategory; title: string; description: string}[] = [
@@ -41,7 +40,7 @@ function candidateTypes(assetBase: string): Set<string> {
 }
 
 function ErrorNotice({message}: {message: string}) {
-  return <FeedStatus state="error" text={message}/>;
+  return <KitStatus state="error" text={message}/>;
 }
 
 class PreviewBoundary extends Component<{children: ReactNode}, {error: string | null}> {
@@ -95,13 +94,13 @@ function PreviewSession({example, reset}: {example: GalleryExample; reset: () =>
       </PreviewBoundary>
     </View>
     {actionError ? <ErrorNotice message={actionError}/> : null}
-    {feedback ? <View style={styles.hint}><FeedStatus state="info" text={feedback}/></View> : null}
-    {example.interactionHint ? <View style={styles.hint}><FeedText variant="body-sm" tone="tertiary" text={example.interactionHint}/></View> : null}
+    {feedback ? <View style={styles.hint}><KitStatus state="info" text={feedback}/></View> : null}
+    {example.interactionHint ? <View style={styles.hint}><KitText variant="body-sm" tone="tertiary" text={example.interactionHint}/></View> : null}
     <View style={styles.cardTools}>
-      {(['spec', 'state'] as const).map(tab => <FeedButton key={tab}
+      {(['spec', 'state'] as const).map(tab => <KitButton key={tab}
         label={`${tab === 'spec' ? 'Example JSON' : 'Live state'} for ${example.name}`}
         size="md" selected={inspect === tab} onPress={() => setInspect(inspect === tab ? null : tab)}/>) }
-      <FeedButton label={`Reset ${example.name}`} size="md" onPress={reset}/>
+      <KitButton label={`Reset ${example.name}`} size="md" onPress={reset}/>
     </View>
     {inspect ? <ScrollView nestedScrollEnabled style={styles.inspector} contentContainerStyle={styles.inspectorContent}
       accessibilityLabel={`${example.name} ${inspect === 'spec' ? 'example JSON' : 'live state'}`}>
@@ -114,17 +113,17 @@ function PreviewCard({example, membership}: {example: GalleryExample; membership
   const [revision, setRevision] = useState(0);
   const reset = React.useCallback(() => setRevision(value => value + 1), []);
   return <View testID={`gallery-${example.name}`}>
-    <FeedSurface kind="card">
+    <KitSurface kind="card">
       <View style={styles.cardHeading}>
         <View style={styles.cardTitleRow}>
-          <FeedText accessibilityRole="header" text={example.name} variant="body-lg-medium" flex={1}/>
-          <FeedText text={membership} variant="body-sm" tone="tertiary"/>
+          <KitText accessibilityRole="header" text={example.name} variant="body-lg-medium" flex={1}/>
+          <KitText text={membership} variant="body-sm" tone="tertiary"/>
         </View>
-        <FeedText text={example.description} tone="tertiary"/>
-        <FeedText text="Controlled local fixture" variant="body-sm" tone="tertiary"/>
+        <KitText text={example.description} tone="tertiary"/>
+        <KitText text="Controlled local fixture" variant="body-sm" tone="tertiary"/>
       </View>
       <PreviewSession key={revision} example={example} reset={reset}/>
-    </FeedSurface>
+    </KitSurface>
   </View>;
 }
 
@@ -136,7 +135,8 @@ export default function ComponentGallery({assetBase}: {assetBase: string}) {
   const [query, setQuery] = useState('');
   const [contentWidth, setContentWidth] = useState(0);
   const examples = useMemo(() => {
-    setFeedAssetBase(new URL(FEED_ASSETS, assetBase).href);
+    // The bundled card assets (asset:feed/…), served by scripts/prepare-feed-assets.cjs for the web gallery.
+    setKitAssetBase(new URL('/feed-assets', assetBase).href);
     return componentExamples(assetBase);
   }, [assetBase]);
   const scopes = useMemo(() => {
@@ -154,69 +154,68 @@ export default function ComponentGallery({assetBase}: {assetBase: string}) {
   const categoryControls = <View style={[styles.categoryControls, !desktop && styles.categoryControlsMobile]}>
     {[{id: 'all' as const, title: 'All categories'}, ...categories].map(item => {
       const count = item.id === 'all' ? searched.length : searched.filter(example => example.category === item.id).length;
-      return <FeedButton key={item.id} label={`${item.title}, ${count} components`} size="md"
+      return <KitButton key={item.id} label={`${item.title}, ${count} components`} size="md"
         selected={category === item.id} onPress={() => setCategory(item.id)}/>;
     })}
   </View>;
 
   return <View style={styles.root}>
     {desktop ? <View style={styles.sidebar}>
-      <View style={styles.brand}><Icon name="tako" size={32} color={content[900]}/><FeedText text="taku" variant="heading-xl"/></View>
+      <View style={styles.brand}><Icon name="tako" size={32} color={content[900]}/><KitText text="taku" variant="heading-xl"/></View>
       <View style={styles.sidebarIntro}>
-        <FeedText text="COMPONENT LIBRARY" variant="body-sm" tone="tertiary"/>
-        <FeedText text="Interactive component gallery" tone="tertiary"/>
+        <KitText text="COMPONENT LIBRARY" variant="body-sm" tone="tertiary"/>
+        <KitText text="Interactive component gallery" tone="tertiary"/>
       </View>
       {categoryControls}
       <View style={styles.sidebarFoot}>
-        <FeedText text="Local fixtures" variant="body-sm"/>
-        <FeedText text="Real components · Independent state · Local examples" variant="body-sm" tone="tertiary"/>
+        <KitText text="Local fixtures" variant="body-sm"/>
+        <KitText text="Real components · Independent state · Local examples" variant="body-sm" tone="tertiary"/>
       </View>
     </View> : null}
     <ScrollView style={styles.mainScroll} contentContainerStyle={[styles.mainContent, compact && styles.mainContentCompact]} keyboardShouldPersistTaps="handled">
       <View style={styles.content} onLayout={event => setContentWidth(event.nativeEvent.layout.width)}>
         <View style={styles.topline}>
-          <View style={styles.breadcrumb}>{!desktop ? <Icon name="tako" size={24} color={content[900]}/> : null}<FeedText text="TAKU / DESIGN SYSTEM" variant="body-sm" tone="tertiary"/></View>
-          <FeedText text="CONTROLLED LOCAL FIXTURES" variant="body-sm" tone="tertiary"/>
+          <View style={styles.breadcrumb}>{!desktop ? <Icon name="tako" size={24} color={content[900]}/> : null}<KitText text="TAKU / DESIGN SYSTEM" variant="body-sm" tone="tertiary"/></View>
+          <KitText text="CONTROLLED LOCAL FIXTURES" variant="body-sm" tone="tertiary"/>
         </View>
         <View style={styles.hero}>
-          <FeedText accessibilityRole="header" text="Component gallery." variant="heading-2xl"/>
-          <FeedText text="Component catalog and interactive previews" variant="body-xl-medium" tone="tertiary"/>
-          <FeedText text="Controlled local examples show real components and default styles. Search names, operate controls, or expand JSON to inspect independent state. Examples do not create real tasks or claim media success." tone="tertiary"/>
+          <KitText accessibilityRole="header" text="Component gallery." variant="heading-2xl"/>
+          <KitText text="Component catalog and interactive previews" variant="body-xl-medium" tone="tertiary"/>
+          <KitText text="Controlled local examples show real components and default styles. Search names, operate controls, or expand JSON to inspect independent state. Examples do not create real tasks or claim media success." tone="tertiary"/>
         </View>
         <View style={styles.scopeRow}>
-          {(['all', 'jev', 'current'] as const).map(value => <FeedButton key={value}
+          {(['all', 'jev', 'current'] as const).map(value => <KitButton key={value}
             label={`${scopeLabels[value]}, ${scopes[value].size} components`} size="md" selected={scope === value} onPress={() => setScope(value)}/>)}
         </View>
-        <View style={styles.scopeDescription}><FeedText variant="body-sm" tone="tertiary" text={scope === 'all'
+        <View style={styles.scopeDescription}><KitText variant="body-sm" tone="tertiary" text={scope === 'all'
           ? 'Every component in the complete catalog uses the same real registry.'
           : scope === 'jev' ? 'Union of candidates for generic V2 data roles; each composition selects content from actual data.'
             : 'Primary replies supply component views directly and can use the full catalog; facts and controls bind to the same reply data.'}/></View>
         <View style={styles.searchRow}>
-          <View style={styles.searchBox}><FeedTextInput label="Search components" mode="search" placeholder="Search component names or descriptions" value={query} onChangeText={setQuery}/></View>
-          {!!query && <FeedButton label="Clear search" size="md" onPress={() => setQuery('')}/>}
-          <FeedText text={`${visible.length} / ${scopes[scope].size} components`} variant="body-sm" tone="tertiary"/>
+          <View style={styles.searchBox}><KitTextInput label="Search components" mode="search" placeholder="Search component names or descriptions" value={query} onChangeText={setQuery}/></View>
+          {!!query && <KitButton label="Clear search" size="md" onPress={() => setQuery('')}/>}
+          <KitText text={`${visible.length} / ${scopes[scope].size} components`} variant="body-sm" tone="tertiary"/>
         </View>
         {!desktop ? categoryControls : null}
         {missing.length ? <ErrorNotice message={`Missing gallery examples: ${missing.join(', ')}`}/> : null}
         {visible.length === 0 ? <View style={styles.empty}>
-          <FeedText text="No components found" variant="body-xl-medium"/>
-          <FeedText text="Try another name, category, or candidate scope." tone="tertiary"/>
-          <FeedButton label="Clear search & category" onPress={() => { setQuery(''); setCategory('all'); }}/>
+          <KitText text="No components found" variant="body-xl-medium"/>
+          <KitText text="Try another name, category, or candidate scope." tone="tertiary"/>
+          <KitButton label="Clear search & category" onPress={() => { setQuery(''); setCategory('all'); }}/>
         </View> : categories.map(section => {
           const entries = visible.filter(example => example.category === section.id);
           if (!entries.length) return null;
           return <View key={section.id} style={styles.section}>
             <View style={styles.sectionHeader}>
-              <View style={styles.sectionTitleRow}><FeedText accessibilityRole="header" text={section.title} variant="body-xl-medium"/><FeedText text={String(entries.length).padStart(2, '0')} variant="body-sm" tone="tertiary"/></View>
-              <FeedText text={section.description} tone="tertiary"/>
+              <View style={styles.sectionTitleRow}><KitText accessibilityRole="header" text={section.title} variant="body-xl-medium"/><KitText text={String(entries.length).padStart(2, '0')} variant="body-sm" tone="tertiary"/></View>
+              <KitText text={section.description} tone="tertiary"/>
             </View>
             <View style={styles.grid}>{entries.map(example => <View key={example.name} style={{width: cardWidth ?? '100%', minWidth: 0}}>
               <PreviewCard example={example} membership={scopes.current.has(example.name) ? 'Current · Jev' : scopes.jev.has(example.name) ? 'Jev' : 'Catalog'}/>
             </View>)}</View>
           </View>;
         })}
-        <FeedGallery assetBase={assetBase}/>
-        <View style={styles.footer}><FeedText text="Taku · Built with json-render" variant="body-sm" tone="tertiary"/><FeedText text="Each preview has independent state. Reset restores its initial example." variant="body-sm" tone="tertiary"/></View>
+        <View style={styles.footer}><KitText text="Taku · Built with json-render" variant="body-sm" tone="tertiary"/><KitText text="Each preview has independent state. Reset restores its initial example." variant="body-sm" tone="tertiary"/></View>
       </View>
     </ScrollView>
   </View>;

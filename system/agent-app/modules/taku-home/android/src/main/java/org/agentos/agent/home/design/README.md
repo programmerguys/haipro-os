@@ -1,7 +1,7 @@
 # Taku design system (native)
 
 Shared by every native Compose screen of TakuOS home. Card bodies and other AI-generated UI
-use the React Native `taku-feed-1` catalog (`system/agent-app/src/feed/feedTokens.ts`), which
+use the React Native `taku-feed-1` catalog (`system/agent-app/src/ui/tokens.ts`), which
 maps the same Figma variables.
 
 ## Rules

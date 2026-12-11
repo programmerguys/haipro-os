@@ -174,16 +174,6 @@ const label = (v: unknown): string => { const s = string(v).trim(); return s ===
 /** A timestamp as milliseconds: Codex times are Unix seconds, the broker's activity times milliseconds. */
 const millis = (v: unknown): number => typeof v !== 'number' || !Number.isFinite(v) || v <= 0 ? 0 : v < 100_000_000_000 ? v * 1000 : v;
 
-/**
- * The session root right after Continue was accepted: the continuation (a new, published, queued
- * task) replaces the failed task, so the next projection shows the conversation running and no
- * failure card, before the next readSession confirms it.
- */
-export function continuedSessionRoot(root: Json, continuationTaskId: string): Json {
-  return {...root, task: {id: continuationTaskId, state: 'queued', published: true, turnStarted: false},
-    request: {prompt: ''}, runtime: {}};
-}
-
 /** Restore is a local draft operation. A newer draft must never be overwritten. */
 export function failedTaskDraft(failure: TaskFailure, currentDraft: string): string | null {
   if (!failure.prompt.trim()) return null;

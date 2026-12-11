@@ -645,7 +645,8 @@ public final class HotPatchHostTest {
 
     static void microBench() throws Exception {
         EvolveKit kit = EvolveKit.open(System.getenv("HAIPRO_REAL_KIT") != null ? new File(System.getenv("HAIPRO_REAL_KIT")) : fx("kit"));
-        String key = kit.moduleSource("src/minusone/MinusOneFeedRoot.tsx") != null ? "src/minusone/MinusOneFeedRoot.tsx" : "src/minusone/Feed.tsx";
+        String key = kit.moduleSource("src/minusone/MinusOneChatRoot.tsx") != null ? "src/minusone/MinusOneChatRoot.tsx"
+                : kit.moduleSource("src/minusone/MinusOneFeedRoot.tsx") != null ? "src/minusone/MinusOneFeedRoot.tsx" : "src/minusone/Feed.tsx";
         String source = kit.moduleSource(key);
         HotPatchSigner signer = testSigner();
         long[] link = new long[400], sign = new long[400];

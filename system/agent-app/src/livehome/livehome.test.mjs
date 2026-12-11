@@ -182,7 +182,7 @@ test('the grid, the icon plate and the label are the stock sizes', () => {
   // Home hands the page the insets its own desktop page uses, and starts that page's grid 1 dp higher.
   assert.match(screen, /val topInset = max\(statusInset, 52\.dp\) \+ 13\.dp/);
   assert.match(screen, /val bottomInset = 150\.dp \+ navInset/);
-  assert.match(screen, /HomePage\(controller, 0, state, backdrop, homeScroll, topInset - 1\.dp \+/);
+  assert.match(screen, /HomePage\(controller, 0, backdrop, homeScroll, topInset - 1\.dp \+/);
   assert.deepEqual(PAGE, {gridLift: 1, statusPad: 13, entryStrip: 150});
   // A folder's miniatures, drawn for an 83 dp frame.
   assert.match(icons, /val k = plate \/ 83\.dp\n {2}val mini = 25\.5\.dp \* k/);

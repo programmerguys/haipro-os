@@ -3,7 +3,7 @@
  * embedded -1 page (`minusOne`) share one React host and one JS runtime, so they also share every
  * native singleton the controller touches. Only the conversation Activity may own them:
  *
- * - the native selection / launch route (selectConversation, launchThreadId, launchPanelTarget,
+ * - the native selection / launch route (selectConversation, launchThreadId,
  *   onOpenThread): opening a thread from the -1 page must not move the Activity's route;
  * - the island hand-off (setHandoffCandidate): one global slot, written by the Activity on leave;
  * - closing the Activity (closeAgent);
@@ -15,7 +15,7 @@
  *
  * Pure: the native calls are passed in, so node tests drive it.
  */
-import type {HandoffReport, PanelTarget} from '../native/agent';
+import type {HandoffReport} from '../native/agent';
 
 export type AgentSurface = 'conversation' | 'minusOne';
 
@@ -26,8 +26,7 @@ export interface AgentSurfaceNative {
   closeAgent(): Promise<unknown>;
   setHandoffCandidate(report: HandoffReport): unknown;
   launchThreadId(): string;
-  launchPanelTarget(refresh?: boolean): Promise<PanelTarget | null>;
-  onOpenThread(listener: (threadId: string, target: PanelTarget | null, problem?: Error) => void): Subscription;
+  onOpenThread(listener: (threadId: string, problem?: Error) => void): Subscription;
   watchConversationVisible(listener: (visible: boolean) => void): Subscription;
   appState: {
     currentState: string | null | undefined;
@@ -41,7 +40,6 @@ export interface AgentSurfaceBindings {
   closeAgent(): Promise<void>;
   setHandoffCandidate(report: HandoffReport): void;
   launchThreadId(): string;
-  launchPanelTarget(refresh?: boolean): Promise<PanelTarget | null>;
   onOpenThread: AgentSurfaceNative['onOpenThread'];
   /** Whether the user can see this surface's conversation now; reported at once, then on every change. */
   watchVisible(listener: (visible: boolean) => void): Subscription;
@@ -59,7 +57,6 @@ export function bindAgentSurface(surface: AgentSurface, native: AgentSurfaceNati
       closeAgent: async () => {},
       setHandoffCandidate() {},
       launchThreadId: () => '',
-      launchPanelTarget: async () => null,
       onOpenThread: () => none,
       // AppState follows the React Activity, not Taku Home, so it says nothing about the -1 page.
       // The conversation Activity in front covers Home: the page is out of sight until it stops.
@@ -73,7 +70,6 @@ export function bindAgentSurface(surface: AgentSurface, native: AgentSurfaceNati
     closeAgent: async () => { await native.closeAgent(); },
     setHandoffCandidate: report => { native.setHandoffCandidate(report); },
     launchThreadId: () => native.launchThreadId(),
-    launchPanelTarget: refresh => native.launchPanelTarget(refresh),
     onOpenThread: listener => native.onOpenThread(listener),
     watchVisible: listener => {
       let appActive = native.appState.currentState === 'active', started = false, last: boolean | undefined;

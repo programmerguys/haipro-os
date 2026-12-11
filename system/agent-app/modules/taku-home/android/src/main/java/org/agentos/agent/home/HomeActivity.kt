@@ -15,7 +15,6 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.DisposableEffect
@@ -35,37 +34,26 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.facebook.react.modules.core.DefaultHardwareBackBtnHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.agentos.agent.home.apps.HomePanelAnchor
-import org.agentos.agent.home.panels.PanelDirectory
-import org.agentos.agent.home.panels.PanelNavigation
-import org.agentos.agent.home.feed.FeedRepository
+import org.agentos.agent.home.feed.FeedBusMirror
 import org.agentos.agent.home.design.Backdrop
 import org.agentos.agent.home.design.TakuTheme
 import org.agentos.agent.home.ui.HomeController
 import org.agentos.agent.home.ui.HomeScreen
 import org.agentos.agent.home.ui.PAGE_HOME
-import org.agentos.agent.home.ui.ReactCardPool
 import org.agentos.agent.home.ui.HomeGesturePolicy
 import android.view.View
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 /**
- * The TakuOS home (HOME intent). Native Compose shell; feed card bodies are React Native
- * surfaces from the app's shared ReactHost. After unlock (or the Home button) home page 0
- * (widgets + apps) is shown; the feed is the page to its left, further home pages to its right.
+ * The TakuOS home (HOME intent). Native Compose shell; its live surfaces (the -1 chat, the live desktop) are React
+ * Native surfaces from the app's shared ReactHost. After unlock (or the Home button) home page 0 (widgets + apps) is
+ * shown; the -1 page (the conversation) is the page to its left, further home pages to its right.
  */
 class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
-  private lateinit var pool: ReactCardPool
+  private val reactHost get() = (application as? com.facebook.react.ReactApplication)?.reactHost
   private var homeSignal by mutableIntStateOf(0)
-  /**
-   * `OPEN_PANEL`: the Panel to select once the directory holds it, with a counter so asking
-   * twice still scrolls. The registry validated the id before starting us; the desktop checks
-   * its own projection and stops at `PANEL_NOT_FOUND` rather than inventing a page.
-   */
-  private var panelRequest by mutableStateOf<Pair<String, Int>?>(null)
   /** A Fusion part's "go to the -1 page" (FusionSeams.homeIntent, FM-6B), with a counter so asking twice still scrolls. */
   private var fusionMinusOne by mutableStateOf<Pair<org.agentos.agent.home.fusion.core.FusionSeams.HomeRequest.MinusOne, Int>?>(null)
-  private var openAttempt = 0
   private var resetOnResume = false
   /** The pending home reset comes from resuming after screen-off, not from a Home press. */
   private var resetAfterScreenOff = false
@@ -123,28 +111,24 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
     )
     super.onCreate(savedInstanceState)
     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) window.isNavigationBarContrastEnforced = false
-    pool = ReactCardPool(this)
     ContextCompat.registerReceiver(this, screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED)
-    val repo = FeedRepository.get(this)
+    // The feed is data only now: its cards reach live surfaces as the `feed.cards` topic of the live data bus.
+    FeedBusMirror.start(applicationContext)
     // Fusion seam (FM-0): an intent a Fusion part takes (a widget opening the -1 page) skips the usual routing.
-    if (!requestFusion(intent)) {
-      requestPanel(intent)
-      if (savedInstanceState == null) requestAssistant(intent)
-    }
+    if (!requestFusion(intent) && savedInstanceState == null) requestAssistant(intent)
     HomeRole.claim(this)
     window.decorView.addOnLayoutChangeListener(edgeExclusion)
     setContent {
       val scope = rememberCoroutineScope()
-      val controller = remember { HomeController(applicationContext, repo, pool, scope) }
+      val controller = remember { HomeController(applicationContext, scope) }
       DisposableEffect(controller) { onDispose { controller.dispose() } }
       LaunchedEffect(controller) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { controller.watchWorkspaceScreens() }
       }
-      // "You’re all set" opens straight on the Feed (also after a restart at that step).
+      // "You’re all set" opens straight on the -1 page (also after a restart at that step).
       val pager = rememberPagerState(
-        initialPage = if (controller.onboarding.state.value.step == org.agentos.agent.home.onboarding.OnboardingStep.ALL_SET) org.agentos.agent.home.ui.PAGE_FEED else PAGE_HOME,
+        initialPage = if (controller.onboarding.state.value.step == org.agentos.agent.home.onboarding.OnboardingStep.ALL_SET) org.agentos.agent.home.ui.PAGE_MINUS_ONE else PAGE_HOME,
       ) { controller.pageCount }
-      val feedList = rememberLazyListState()
       val homeScroll = rememberScrollState()
       val metrics = resources.displayMetrics
       val backdrop by produceState<Backdrop?>(null) {
@@ -154,7 +138,7 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
       }
       LaunchedEffect(homeSignal) {
         if (homeSignal == 0) return@LaunchedEffect
-        controller.closeMenu(); controller.editingPins = false; controller.assistantExpanded = false
+        controller.assistantExpanded = false
         // Home: close the AI input; a running task stays in the camera pill.
         controller.assistant.closeEntry()
         // A handed-off reply waiting for unlock, or opened since the screen went dark, stays.
@@ -166,87 +150,25 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
         controller.drag.menu = null; controller.openFolderId = null
         controller.dismissWorkspaceTakeover()
         controller.setHomeEditing(false)
-        // "You’re all set" keeps Home on the Feed until onboarding is done.
-        val home = if (controller.onboarding.state.value.step == org.agentos.agent.home.onboarding.OnboardingStep.ALL_SET) org.agentos.agent.home.ui.PAGE_FEED else PAGE_HOME
+        // "You’re all set" keeps Home on the -1 page until onboarding is done.
+        val home = if (controller.onboarding.state.value.step == org.agentos.agent.home.onboarding.OnboardingStep.ALL_SET) org.agentos.agent.home.ui.PAGE_MINUS_ONE else PAGE_HOME
         if (pager.currentPage != home) pager.animateScrollToPage(home) else homeScroll.animateScrollTo(0)
       }
       // Fusion seam (FM-0): a part asked for the -1 page. Home drives its own pager there, closing what a Home press
       // closes, then hands the request (tab, strip) to the page through FusionHost.minusOneArrivals.
       LaunchedEffect(fusionMinusOne) {
         val (request, _) = fusionMinusOne ?: return@LaunchedEffect
-        controller.closeMenu(); controller.drag.menu = null; controller.openFolderId = null; controller.editingPins = false
+        controller.drag.menu = null; controller.openFolderId = null
         controller.dismissWorkspaceTakeover()
-        if (pager.currentPage != org.agentos.agent.home.ui.PAGE_FEED) pager.animateScrollToPage(org.agentos.agent.home.ui.PAGE_FEED)
+        if (pager.currentPage != org.agentos.agent.home.ui.PAGE_MINUS_ONE) pager.animateScrollToPage(org.agentos.agent.home.ui.PAGE_MINUS_ONE)
         fusionMinusOne = null
         org.agentos.agent.home.fusion.core.FusionHost.arrivedMinusOne(request)
-      }
-      LaunchedEffect(panelRequest, controller.panelsLoaded, controller.directoryReads) {
-        val request = panelRequest ?: return@LaunchedEffect
-        if (!controller.panelsLoaded) return@LaunchedEffect
-        controller.closeMenu(); controller.drag.menu = null; controller.openFolderId = null; controller.editingPins = false
-        controller.dismissWorkspaceTakeover()
-        val page = controller.panelPage(request.first)
-        if (page != null) {
-          pager.animateScrollToPage(page)
-          panelRequest = null
-          return@LaunchedEffect
-        }
-        if (openAttempt++ > 0 || controller.panelsUpdateRequired) {
-          Log.w(TAG, "PANEL_NOT_FOUND: ${request.first} is not in the current directory")
-          panelRequest = null
-          return@LaunchedEffect
-        }
-        // The id was valid when navigation was accepted; our projection may just be behind.
-        controller.refreshPanels()
-      }
-      // Selection is an ID: a directory change re-anchors the pager on the same Panel, or on a
-      // surviving neighbour when it is gone. Nothing is reported until the pager settles on it.
-      val selection = remember { PanelPagerTracker() }
-      LaunchedEffect(Unit) {
-        snapshotFlow { pager.settledPage to controller.directoryRevision }
-          .collect { (page, revision) ->
-            if (selection.revision < 0) { selection.revision = revision; selection.order = controller.panelIds }
-            if (revision != selection.revision) {
-              val previous = selection.order
-              val next = controller.panelIds
-              selection.order = next
-              selection.revision = revision
-              var settled = true
-              var selected: String? = null
-              when (val target = HomePanelAnchor.afterDirectoryChange(selection.anchorPanelId, previous, next)) {
-                HomePanelAnchor.Target.Stay ->
-                  if (page >= controller.pageCount) { settled = false; pager.scrollToPage((controller.pageCount - 1).coerceAtLeast(0)) }
-                HomePanelAnchor.Target.Home -> { settled = false; pager.scrollToPage(PAGE_HOME) }
-                is HomePanelAnchor.Target.Panel -> {
-                  val targetPage = controller.panelPage(target.panelId)
-                  when {
-                    targetPage == null -> { settled = false; pager.scrollToPage(PAGE_HOME) }
-                    targetPage == page -> selected = target.panelId
-                    else -> { settled = false; pager.scrollToPage(targetPage) }
-                  }
-                }
-              }
-              selection.settled = settled
-              if (settled) {
-                selection.page = page
-                selection.anchorPanelId = selected ?: controller.panelAt(page)
-                controller.selectPanel(selection.anchorPanelId)
-              } else controller.selectPanel(null)
-              return@collect
-            }
-            if (!selection.settled || page != selection.page) {
-              selection.settled = true
-              selection.page = page
-              selection.anchorPanelId = controller.panelAt(page)
-              controller.selectPanel(selection.anchorPanelId)
-            }
-          }
       }
       val assistantState by controller.assistant.state.collectAsStateWithLifecycle()
       val browsing = !controller.backTargetOpen && assistantState.entry == org.agentos.agent.home.assistant.EntryMode.None
       LaunchedEffect(browsing) { setSideEdgesOwned(browsing) }
       LaunchedEffect(pager) { snapshotFlow { pager.currentPage }.collect { onDesktopPage = it >= PAGE_HOME } }
-      TakuTheme { HomeScreen(controller, backdrop, pager, feedList, homeScroll, gestures) }
+      TakuTheme { HomeScreen(controller, backdrop, pager, homeScroll, gestures) }
     }
   }
 
@@ -307,7 +229,7 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
       return
     }
     val assistantEntry = requestAssistant(intent)
-    if (!requestPanel(intent) && !assistantEntry && intent.hasCategory(Intent.CATEGORY_HOME)) { resetAfterScreenOff = false; homeSignal++ }
+    if (!assistantEntry && intent.hasCategory(Intent.CATEGORY_HOME)) { resetAfterScreenOff = false; homeSignal++ }
   }
 
   /**
@@ -348,25 +270,9 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
     return false
   }
 
-  private fun requestPanel(intent: Intent?): Boolean {
-    if (intent == null) return false
-    val opens = intent.action == PanelNavigation.ACTION_OPEN_PANEL || intent.hasExtra(PanelNavigation.EXTRA_PANEL_ID)
-    val id = intent.getStringExtra(PanelNavigation.EXTRA_PANEL_ID)?.trim()
-    intent.removeExtra(PanelNavigation.EXTRA_PANEL_ID)
-    if (intent.action == PanelNavigation.ACTION_OPEN_PANEL) intent.action = null
-    if (!opens || id.isNullOrBlank()) return false
-    openAttempt = 0
-    panelRequest = id to ((panelRequest?.second ?: 0) + 1)
-    return true
-  }
-
   override fun onStart() {
     super.onStart()
-    // STARTED, not RESUMED: the translucent chat pauses the desktop but still shows it, so the
-    // mounted Panel pages keep their readers while both activities are visible.
-    PanelNavigation.setForeground(true)
     org.agentos.agent.home.widgets.HomeWidgetHost.get(this).start()
-    PanelDirectory.get(this).start()
     // The entry is on screen: a hold should only wait for the microphone, not the Engine connection.
     org.agentos.agent.home.assistant.AssistantSession.get(this).prewarmVoice()
   }
@@ -375,25 +281,25 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
     session.releaseVoicePrewarm()
     if (session.gesture.source == "desktop")
       session.onVoiceSurfaceStopped(session.gesture.id, isChangingConfigurations)
-    PanelNavigation.setForeground(false)
     org.agentos.agent.home.widgets.HomeWidgetHost.get(this).stop()
     super.onStop()
   }
 
   override fun onResume() {
     super.onResume()
-    pool.host?.onHostResume(this, this)
+    reactHost?.onHostResume(this, this)
+    org.agentos.agent.home.livehome.LiveStatusBar.attach(this)
     liveControlCenter = org.agentos.agent.bridge.livehosts.LiveSurfaceGate(filesDir, org.agentos.agent.bridge.livehosts.LiveSurfaceGate.CONTROL_CENTER).optedIn
     org.agentos.agent.home.onboarding.OnboardingRepository.get(this).setForeground(true)
-    // Invalidation is only a hint; a resume reads the revision again.
-    PanelDirectory.get(this).refresh()
+    // The resident live island (a no-op unless files/live_home_surface opts the live shell in).
+    org.agentos.agent.bridge.liveshell.island.LiveIslandLauncher.ensure(this, "home")
     // Start can run behind the keyguard, where voice is refused; resuming after unlock renews it.
     org.agentos.agent.home.assistant.AssistantSession.get(this).prewarmVoice()
     if (resetOnResume) { resetOnResume = false; resetAfterScreenOff = true; homeSignal++ }
   }
 
   override fun onPause() {
-    pool.host?.onHostPause(this)
+    reactHost?.onHostPause(this)
     org.agentos.agent.home.onboarding.OnboardingRepository.get(this).setForeground(false)
     super.onPause()
   }
@@ -401,27 +307,15 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
   override fun onDestroy() {
     window.decorView.removeOnLayoutChangeListener(edgeExclusion)
     unregisterReceiver(screenOff)
-    panelRequest = null
-    PanelNavigation.publish(PanelNavigation.Snapshot())
-    pool.destroy()
-    pool.host?.onHostDestroy(this)
+    reactHost?.onHostDestroy(this)
     super.onDestroy()
   }
 
   /** React Native asks us to perform the default back action: the home stays put. */
   override fun invokeDefaultOnBackPressed() {}
 
-  /** Pager bookkeeping for the selected Panel; plain fields, touched only by the pager observer. */
-  private class PanelPagerTracker {
-    var anchorPanelId: String? = null
-    var revision = -1
-    var order: List<String> = emptyList()
-    var page = -1
-    var settled = true
-  }
-
   private companion object {
-    const val TAG = "TakuHomePanels"
+    const val TAG = "TakuHome"
     const val RETURN_FROM_WORKSPACE = "org.agentos.agent.home.extra.RETURN_FROM_WORKSPACE"
   }
 }

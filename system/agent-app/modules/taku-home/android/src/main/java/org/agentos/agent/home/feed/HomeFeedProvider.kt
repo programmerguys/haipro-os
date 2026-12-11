@@ -33,11 +33,6 @@ class HomeFeedProvider : ContentProvider() {
     val identity = Binder.clearCallingIdentity()
     try {
       val ctx = context ?: throw FeedException("UNAVAILABLE", "provider not attached")
-      if (method == "feed/generate") {
-        val result = FeedGeneration.generate(ctx, arg)
-        out.putString("result", JSONObject().put("ok", true).put("result", result).toString())
-        return out
-      }
       val p = if (arg.isNullOrBlank()) JSONObject() else JSONObject(arg)
       val repo = FeedRepository.get(ctx)
       val result: Any = when (method) {
