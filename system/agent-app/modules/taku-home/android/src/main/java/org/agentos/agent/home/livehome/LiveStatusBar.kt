@@ -37,20 +37,33 @@ object LiveStatusBar {
   fun request(style: String?): Boolean {
     if (lightIcons(style) == null) return false
     requested = style
-    main.post { home?.get()?.let(::apply) }
+    post { home?.get()?.let(::apply) }
     return true
   }
 
-  /** Back to the native desktop's dark icons (the live desktop fell back to the golden page). */
+  /** The style the live root last asked for; null is the native desktop's default (dark icons). */
+  val style: String? get() = requested
+
+  /**
+   * Back to the native desktop's dark icons. Every path that leaves the golden desktop on screen calls it
+   * (LiveHomeHost.fallBack / create → null, LiveHomeRuntime.fallback / the golden closer): otherwise [attach] would
+   * re-apply a dark live desktop's light icons to the light native page on the next resume.
+   */
   fun reset() {
+    if (requested == null) return
     requested = null
-    main.post { home?.get()?.let { WindowCompat.getInsetsController(it.window, it.window.decorView).isAppearanceLightStatusBars = true } }
+    post { home?.get()?.let { WindowCompat.getInsetsController(it.window, it.window.decorView).isAppearanceLightStatusBars = true } }
   }
 
   /** HomeActivity's window, on resume (main thread). */
   fun attach(activity: Activity) {
     home = WeakReference(activity)
     if (requested != null) apply(activity)
+  }
+
+  /** No main Looper in JVM tests: the recorded [style] is what they check. */
+  private fun post(block: () -> Unit) {
+    try { main.post(block) } catch (_: RuntimeException) { }
   }
 
   private fun apply(activity: Activity) {

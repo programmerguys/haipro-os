@@ -61,3 +61,28 @@ export function followUp(result: ToggleResult): {kind: 'none'} | {kind: 'setting
 /** The shade's rows: group summaries carry no content of their own, so they are left out. */
 export const visibleNotifications = (list: readonly LiveNotification[], max = 20): LiveNotification[] =>
   list.filter(n => !n.groupSummary && (n.title || n.text)).slice(0, max);
+
+/** Space kept between the status bar and the panel (dp). */
+export const PANEL_GAP = 16;
+/** The panel's top before the status bar height is known: clear of a tall (cutout) status bar. */
+export const PANEL_MIN_TOP = 48;
+
+/**
+ * The panel's top edge (dp) for a status bar of [statusBarDp] (RN's `StatusBar.currentHeight`). The overlay window
+ * lays out under the status bar, and SystemUI's status bar window sits above it and takes every touch on its own
+ * strip (173 px on the reference phone): a panel starting inside that strip has a Close link nobody can press.
+ */
+export function panelTop(statusBarDp: number | null | undefined): number {
+  const bar = typeof statusBarDp === 'number' && Number.isFinite(statusBarDp) && statusBarDp > 0 ? statusBarDp : 0;
+  return Math.max(PANEL_MIN_TOP, Math.ceil(bar + PANEL_GAP));
+}
+
+/**
+ * What the open control center claims (dp): the whole window, like the system shade, so a tap beside the panel
+ * closes it instead of reaching the app beneath. The lease still releases everything if JS stalls or faults.
+ * Nothing until the window size is known.
+ */
+export function controlCenterRegions(width: number, height: number): {id: string; x: number; y: number; w: number; h: number}[] {
+  if (!(width > 0) || !(height > 0)) return [];
+  return [{id: 'scrim', x: 0, y: 0, w: width, h: height}];
+}

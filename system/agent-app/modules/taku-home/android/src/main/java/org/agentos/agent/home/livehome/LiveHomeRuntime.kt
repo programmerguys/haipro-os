@@ -39,7 +39,13 @@ object LiveHomeRuntime {
    * The system tools' golden fallback (bridge/livehosts/LiveSlots.kt) already tripped this breaker (same file, same
    * shape); tell a running desktop to go native now instead of at its next mount.
    */
-  private val goldenCloser: (String) -> Unit = { reason -> _signals.tryEmit(Signal.Fallback(reason)) }
+  private val goldenCloser: (String) -> Unit = { reason -> closeFromGolden(reason) }
+
+  internal fun closeFromGolden(reason: String) {
+    // Also when no desktop is listening right now: the next resume must not re-apply the live desktop's icons.
+    LiveStatusBar.reset()
+    _signals.tryEmit(Signal.Fallback(reason))
+  }
 
   fun registerGoldenCloser() {
     org.agentos.agent.bridge.livehosts.LiveSlots.registerCloser(org.agentos.agent.bridge.livehosts.LiveSurfaceGate.HOME, goldenCloser)

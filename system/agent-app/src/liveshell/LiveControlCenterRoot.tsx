@@ -2,11 +2,12 @@
  * The live shell's control center and notification shade (Wave 2B skeleton; the visual design comes later).
  * Registered as `LiveControlCenter` (index.ts) and hosted by native's full-screen overlay window
  * (modules/taku-agent liveshell/overlay/OverlayWindowHost.kt), which passes every touch through to the app beneath
- * except inside the rectangle this root claims: the panel's own frame, measured on layout and kept alive by a
- * renewing lease. Any render error or uncaught JS error releases the claim before anything else happens.
+ * except inside what this root claims: while open, the whole window (a tap beside the panel closes it, like the
+ * system shade), kept alive by a renewing lease. The panel starts below the status bar, whose own window takes every
+ * touch on its strip. Any render error or uncaught JS error releases the claim before anything else happens.
  */
 import React, {Component, useCallback, useEffect, useMemo, useState, type ReactNode} from 'react';
-import {Pressable, ScrollView, StyleSheet, Text, View, type LayoutChangeEvent} from 'react-native';
+import {Pressable, ScrollView, StatusBar, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
 import {useLocales} from 'expo-localization';
 import {languageFor} from '../i18n';
 import {colors, layout} from '../theme';
@@ -15,7 +16,7 @@ import {notif, overlay, sys} from './liveShellNative';
 import type {NotificationBridge} from './NotificationBridge';
 import {createRegionLease, installOverlayFaultGuard, type ErrorUtilsLike, type OverlayWindow} from './OverlayWindowBridge';
 import type {SystemControl, ToggleResult, VolumeStream} from './SystemControlBridge';
-import {controlCopy, followUp, percent, quickTiles, step, visibleNotifications} from './controlCenterModel';
+import {controlCenterRegions, controlCopy, followUp, panelTop, percent, quickTiles, step, visibleNotifications} from './controlCenterModel';
 
 export type LiveShellBridges = {sys: SystemControl; notif: NotificationBridge; overlay: OverlayWindow};
 
@@ -48,10 +49,10 @@ export function LiveControlCenter({bridges}: {bridges: LiveShellBridges}) {
     return () => { undo(); lease.dispose(); };
   }, [bridges.overlay, lease]);
 
-  const onPanelLayout = useCallback((event: LayoutChangeEvent) => {
-    const {x, y, width, height} = event.nativeEvent.layout;
-    lease.claim([{id: 'panel', x, y, w: width, h: height}]);
-  }, [lease]);
+  const {width, height} = useWindowDimensions();
+  useEffect(() => { lease.claim(controlCenterRegions(width, height)); }, [lease, width, height]);
+  const close = useCallback(() => { void bridges.overlay.hide(); }, [bridges.overlay]);
+  const top = panelTop(StatusBar.currentHeight);
 
   const leaveFor = useCallback((result: ToggleResult) => {
     const next = followUp(result);
@@ -72,12 +73,13 @@ export function LiveControlCenter({bridges}: {bridges: LiveShellBridges}) {
 
   return (
     <View style={styles.root} pointerEvents="box-none">
-      <View style={styles.panel} onLayout={onPanelLayout}>
+      <Pressable accessibilityLabel={copy.close} style={StyleSheet.absoluteFill} onPress={close}/>
+      <View style={[styles.panel, {marginTop: top}]}>
         <View style={styles.header}>
           <Text style={styles.meta}>
             {copy.battery} {percent(state.battery?.level ?? null, copy)}{state.battery?.charging ? ` · ${copy.charging}` : ''}
           </Text>
-          <Pressable accessibilityRole="button" onPress={() => { void bridges.overlay.hide(); }} hitSlop={8}>
+          <Pressable accessibilityRole="button" onPress={close} hitSlop={12} style={styles.close}>
             <Text style={styles.link}>{copy.close}</Text>
           </Pressable>
         </View>
@@ -153,10 +155,11 @@ export default function LiveControlCenterRoot() {
 const styles = StyleSheet.create({
   root: {flex: 1, backgroundColor: 'transparent'},
   panel: {
-    marginTop: 32, marginHorizontal: layout.gutter, padding: layout.gutter, gap: layout.gap,
+    marginHorizontal: layout.gutter, padding: layout.gutter, gap: layout.gap,
     borderRadius: layout.radius, backgroundColor: colors.surface, maxHeight: '85%',
   },
   header: {flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center'},
+  close: {minHeight: layout.touch, minWidth: layout.touch, alignItems: 'flex-end', justifyContent: 'center'},
   tiles: {flexDirection: 'row', flexWrap: 'wrap', gap: 8},
   tile: {minWidth: 96, minHeight: layout.touch, padding: 8, borderRadius: layout.buttonRadius, backgroundColor: colors.control},
   tileOn: {backgroundColor: colors.sage},

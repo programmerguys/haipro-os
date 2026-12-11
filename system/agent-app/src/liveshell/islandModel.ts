@@ -12,6 +12,7 @@
  * No topic, or an empty title: nothing is drawn and nothing is claimed (the resident window is fully pass-through).
  */
 import {island} from './designTokens.ts';
+import type {OverlayAnswer, RegionLease} from './OverlayWindowBridge.ts';
 
 export const ISLAND_TOPIC = 'island';
 /** The expanded card folds back on its own after this long without a touch. */
@@ -68,4 +69,51 @@ export function regionsFor(mode: IslandMode, content: IslandContent | null, scre
   if (mode === 'expanded') return [{id: 'band', x: 0, y: 0, w: screenWidth, h: island.band}];
   const w = Math.min(capsuleWidth(content), screenWidth);
   return [{id: 'capsule', x: Math.round((screenWidth - w) / 2), y: island.top, w, h: island.compact.height}];
+}
+
+/**
+ * Native releases that the island takes back by itself. `outside` is a tap anywhere outside the band (native
+ * `ACTION_OUTSIDE`, which cannot tell compact from expanded); `leaseExpired` is a stall that recovered. Faults and
+ * hides stay released: native tripped a breaker or removed the window.
+ */
+export const RECLAIM_ON = new Set(['outside', 'leaseExpired']);
+
+export type IslandClaim = {
+  /** The mode changed (or its content or the width did): claim what that mode needs. */
+  follow(mode: IslandMode, regions: readonly Region[]): OverlayAnswer;
+  /**
+   * Native let go of every claim. Expanded: fold (the caller re-renders compact and [follow] claims the capsule).
+   * Compact: claim the capsule again at once, so a tap on the app beneath never leaves the capsule dead.
+   */
+  released(reason: string): void;
+  dispose(): void;
+};
+
+/**
+ * The island's touch claim over a [RegionLease]. Without it a compact island lost its capsule for good on an
+ * outside tap: the release folded nothing (already compact), so no state changed and nothing claimed again.
+ */
+export function createIslandClaim(lease: RegionLease, fold: () => void): IslandClaim {
+  let mode: IslandMode = 'hidden';
+  let wanted: Region[] = [];
+  let disposed = false;
+  return {
+    follow(next, regions) {
+      mode = disposed ? 'hidden' : next;
+      wanted = disposed ? [] : [...regions];
+      return lease.claim(wanted);
+    },
+    released(reason) {
+      if (disposed) return;
+      if (mode === 'expanded') { fold(); return; }
+      if (mode === 'compact' && wanted.length > 0 && RECLAIM_ON.has(reason)) lease.claim(wanted);
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      mode = 'hidden';
+      wanted = [];
+      lease.dispose();
+    },
+  };
 }

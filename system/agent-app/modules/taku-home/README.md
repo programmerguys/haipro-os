@@ -11,13 +11,11 @@ Design source: Figma “Taku Mobile OS”, frames 0, 0-0 … 0-5 and 4-1.
 | Piece | File |
 |---|---|
 | HOME activity, ReactHost lifecycle, unlock → home page 0 | `HomeActivity.kt` |
-| Pager (feed \| home pages), drag page turns and scrolling, scene layer, status-bar edge blur | `ui/HomeScreen.kt` |
+| Pager (-1 \| home pages), drag page turns and scrolling, scene layer, status-bar edge blur | `ui/HomeScreen.kt` |
 | Home pages (page 0 with widgets), fixed icon grid with sliding icons, layout menu | `ui/LauncherPages.kt`, `ui/Widgets.kt`, `ui/AppIcons.kt` |
 | Icon drag-and-drop, icon menu, folders | `ui/AppDrag.kt`, `ui/LauncherOverlays.kt` |
 | Installed apps, home pages (model, storage), widget data | `apps/AppCatalog.kt`, `apps/HomePages.kt`, `apps/HomeLayoutRepository.kt`, `apps/HomeWidgets.kt` |
 | Agent access to apps/layout/widgets | `apps/HomeLayoutProvider.kt` |
-| Feed: header, pinned row, infinite list, card surface | `ui/FeedPage.kt`, `ui/PinnedRow.kt` |
-| Long-press menu (0-3) / pinned card menu | `ui/CardMenu.kt` |
 | Dust removal (0-4) | `ui/DustDissolve.kt` |
 | Bottom glass assistant entry (0-0 / 0-1) | `ui/AssistantEntry.kt` |
 | AGSL: progressive blur, edge refraction, bottom glass | `ui/effects/Shaders.kt` |

@@ -296,6 +296,8 @@ export function installOverlayFaultGuard(overlay: OverlayWindow, errorUtils: Err
 /** An in-memory overlay for tests and the gallery; it applies the same lease rules as native with an injected clock. */
 export function createMockOverlayWindow(clock: () => number = Date.now): OverlayWindow & {
   claimed(): TouchRegion[]; faults: string[]; releases: string[]; readies: number[];
+  /** A release native makes on its own (`outside` for a tap outside the window). */
+  nativeRelease(reason: string): void;
 } {
   let regions: TouchRegion[] = [];
   let deadline = 0;
@@ -318,6 +320,7 @@ export function createMockOverlayWindow(clock: () => number = Date.now): Overlay
   });
   return {
     faults, releases, readies,
+    nativeRelease: reason => release(reason),
     claimed: () => { expire(); return [...regions]; },
     available: () => true,
     show: async () => { shown = true; return status(); },

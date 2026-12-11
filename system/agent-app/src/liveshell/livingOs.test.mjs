@@ -3,7 +3,8 @@ import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {LIVE_DATA_SCHEMA, MAX_VALUE_CHARS, createLiveDataStore, decodeLiveSnapshot, refuseWrite} from './liveDataStore.ts';
 import {contrast, isDark, island, safeArea, space, surface, text, themeFor} from './designTokens.ts';
-import {AUTO_COLLAPSE_MS, decodeIslandContent, nextMode, regionsFor} from './islandModel.ts';
+import {AUTO_COLLAPSE_MS, createIslandClaim, decodeIslandContent, nextMode, regionsFor} from './islandModel.ts';
+import {createMockOverlayWindow, createRegionLease} from './OverlayWindowBridge.ts';
 import {createHomeBridge, createMockHomeBridge} from '../livehome/homeBridgeContract.ts';
 
 const doc = topics => ({schema: LIVE_DATA_SCHEMA, topics});
@@ -153,6 +154,73 @@ test('every way out of the expanded card folds it; losing content hides everythi
   assert.equal(nextMode('expanded', 'content', false), 'hidden');
   assert.equal(nextMode('hidden', 'content', true), 'compact');
   assert.ok(AUTO_COLLAPSE_MS > 0 && AUTO_COLLAPSE_MS <= 10_000);
+});
+
+function islandHarness() {
+  let now = 0;
+  const overlay = createMockOverlayWindow(() => now);
+  const live = new Map();
+  let next = 1;
+  const timers = {
+    setInterval: (fn, ms) => { const id = next++; live.set(id, fn); return id; },
+    clearInterval: id => { live.delete(id); },
+  };
+  const content = decodeIslandContent(flight);
+  // What LiveIslandRoot does: React state `expanded`, the claim follows the mode, releases go to the claim.
+  const state = {expanded: false};
+  const claim = createIslandClaim(createRegionLease(overlay, {leaseMs: 3000, timers}), () => { state.expanded = false; render(); });
+  const mode = () => (state.expanded ? 'expanded' : 'compact');
+  function render() { claim.follow(mode(), regionsFor(mode(), content, 412)); }
+  overlay.onTouchReleased(reason => claim.released(reason));
+  render();
+  return {
+    overlay, state, claim,
+    tap() { state.expanded = nextMode(mode(), 'tap', true) === 'expanded'; render(); },
+    advance(ms) { now += ms; for (const fn of [...live.values()]) fn(); },
+    ids: () => overlay.claimed().map(r => r.id),
+  };
+}
+
+test('a compact island keeps its capsule through any number of outside taps', () => {
+  const h = islandHarness();
+  assert.deepEqual(h.ids(), ['capsule']);
+  for (let i = 0; i < 5; i++) {
+    h.overlay.nativeRelease('outside');
+    assert.deepEqual(h.ids(), ['capsule'], `capsule claimed again after outside tap ${i + 1}`);
+  }
+  // Back-to-back taps inside one renew interval used to exhaust the lease's single retry and stop it for good.
+  h.overlay.nativeRelease('outside');
+  h.overlay.nativeRelease('outside');
+  for (let i = 0; i < 5; i++) h.advance(1000);
+  assert.deepEqual(h.ids(), ['capsule'], 'still renewed long after');
+  h.tap();
+  assert.equal(h.state.expanded, true, 'and it still opens on a tap');
+  assert.deepEqual(h.ids(), ['band']);
+});
+
+test('an outside tap folds an expanded island at once, back to a tappable capsule', () => {
+  const h = islandHarness();
+  h.tap();
+  assert.deepEqual(h.ids(), ['band']);
+  h.overlay.nativeRelease('outside');
+  assert.equal(h.state.expanded, false);
+  assert.deepEqual(h.ids(), ['capsule']);
+  h.tap();
+  assert.deepEqual(h.ids(), ['band'], 'tappable again');
+});
+
+test('faults and hides stay released, and a disposed island claims nothing', () => {
+  const h = islandHarness();
+  h.overlay.reportFault('boom');
+  assert.deepEqual(h.ids(), []);
+  const g = islandHarness();
+  g.overlay.nativeRelease('hidden');
+  assert.deepEqual(g.ids(), []);
+  const d = islandHarness();
+  d.claim.dispose();
+  d.claim.released('outside');
+  d.claim.follow('compact', [{id: 'capsule', x: 0, y: 0, w: 10, h: 10}]);
+  assert.deepEqual(d.ids(), []);
 });
 
 test('the island root reports its first frame and guards faults', () => {

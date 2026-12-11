@@ -237,7 +237,8 @@ class OverlayWindowHost(
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
       // A touch outside the window: the island folds (JS hears `outside` on onTouchReleased) and the touch itself
-      // already went to the app beneath.
+      // already went to the app beneath. This cannot tell compact from expanded, so a compact island claims its
+      // capsule straight back on `outside` (islandModel.ts createIslandClaim).
       if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
         if (releaseOnOutside) controller.clear(REASON_OUTSIDE)
         return false

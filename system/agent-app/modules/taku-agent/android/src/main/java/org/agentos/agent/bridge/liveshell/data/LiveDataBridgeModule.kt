@@ -46,6 +46,7 @@ class LiveDataBridgeModule : Module() {
 class LiveData private constructor(filesDir: File) {
   private val directory = File(filesDir, LiveDataBus.DIRECTORY)
   private val bus = LiveDataBus()
+  private val localFile = LocalTopicsFile(directory)
   private val listeners = java.util.concurrent.CopyOnWriteArrayList<(String) -> Unit>()
   private var watch: SharedDirectoryObserver.Handle? = null
   private var signature: List<Any?>? = null
@@ -93,10 +94,7 @@ class LiveData private constructor(filesDir: File) {
 
   private fun persistLocal() {
     try {
-      directory.mkdirs()
-      val tmp = File(directory, ".${LiveDataBus.LOCAL_FILE}.tmp")
-      tmp.writeText(bus.localJson())
-      if (!tmp.renameTo(File(directory, LiveDataBus.LOCAL_FILE))) tmp.delete()
+      localFile.write(bus::localJson)
     } catch (e: IOException) {
       Log.w(TAG, "cannot persist local topics", e)
     }
@@ -111,5 +109,27 @@ class LiveData private constructor(filesDir: File) {
       instance ?: LiveData(context.applicationContext.filesDir).also { instance = it }
 
     fun existing(): LiveData? = instance
+  }
+}
+
+/**
+ * `local.json`, written through one lock. Writers arrive on different threads (FeedBusMirror's, the JS thread's
+ * `set`); without the lock two of them share `.local.json.tmp` and can rename a torn or older document over a newer
+ * one. [content] is read inside the lock, so whichever write renames last carries the newest topics.
+ */
+internal class LocalTopicsFile(private val directory: File) {
+  private val lock = Any()
+
+  @Throws(IOException::class)
+  fun write(content: () -> String) {
+    synchronized(lock) {
+      directory.mkdirs()
+      val tmp = File(directory, ".${LiveDataBus.LOCAL_FILE}.tmp")
+      tmp.writeText(content())
+      if (!tmp.renameTo(File(directory, LiveDataBus.LOCAL_FILE))) {
+        tmp.delete()
+        throw IOException("cannot rename ${tmp.name}")
+      }
+    }
   }
 }

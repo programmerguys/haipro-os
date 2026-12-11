@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
-import {controlCopy, followUp, percent, quickTiles, step, visibleNotifications} from './controlCenterModel.ts';
+import {PANEL_GAP, PANEL_MIN_TOP, controlCenterRegions, controlCopy, followUp, panelTop, percent, quickTiles, step, visibleNotifications} from './controlCenterModel.ts';
 import {createMockSystemControl, EMPTY_QUICK_STATE} from './SystemControlBridge.ts';
 
 const en = controlCopy('en');
@@ -52,4 +52,22 @@ test('the root claims only its panel, through a lease, behind an error boundary 
   // The full-screen root never takes touches itself: only the claimed panel does.
   assert.match(root, /style=\{styles\.root\} pointerEvents="box-none"/);
   assert.doesNotMatch(root, /expo-router/);
+});
+
+test('the panel starts below the status bar strip, whose window takes every touch on it', () => {
+  // 173 px on a 2.625 density phone: the Close link must sit wholly below it.
+  const bar = 173 / 2.625;
+  assert.ok(panelTop(bar) >= bar + PANEL_GAP);
+  assert.equal(panelTop(24), PANEL_MIN_TOP, 'a short bar keeps the minimum');
+  for (const unknown of [null, undefined, NaN, -1, 0]) assert.equal(panelTop(unknown), PANEL_MIN_TOP);
+});
+
+test('the open control center claims its whole window so a tap beside the panel closes it', () => {
+  assert.deepEqual(controlCenterRegions(412, 915), [{id: 'scrim', x: 0, y: 0, w: 412, h: 915}]);
+  assert.deepEqual(controlCenterRegions(0, 915), []);
+  const root = readFileSync(new URL('./LiveControlCenterRoot.tsx', import.meta.url), 'utf8');
+  assert.match(root, /<Pressable accessibilityLabel=\{copy\.close\} style=\{StyleSheet\.absoluteFill\} onPress=\{close\}\/>/);
+  assert.match(root, /panelTop\(StatusBar\.currentHeight\)/);
+  // The scrim comes first, so the panel draws (and takes touches) above it.
+  assert.ok(root.indexOf('StyleSheet.absoluteFill} onPress={close}') < root.indexOf('styles.panel, {marginTop: top}'));
 });

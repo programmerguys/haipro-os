@@ -100,6 +100,8 @@ class LiveHomeHost private constructor(
   private fun fallBack() {
     if (!live) return
     live = false
+    // The golden native desktop is light: its dark status bar icons come back with it, whichever path got here.
+    LiveStatusBar.reset()
     main.removeCallbacks(watchdog)
     // Compose drops the AndroidView in this frame; stop the React tree once it is off screen.
     main.post { stopSurface() }
@@ -119,7 +121,11 @@ class LiveHomeHost private constructor(
      * A host when the live desktop is switched on and the breaker allows it; null otherwise, and then
      * nothing here runs. Arms the breaker (see [LiveHomeSwitch.begin]).
      */
-    fun create(activity: Activity, topInset: Dp, bottomInset: Dp): LiveHomeHost? {
+    fun create(activity: Activity, topInset: Dp, bottomInset: Dp): LiveHomeHost? =
+      createLive(activity, topInset, bottomInset).also { if (it == null) LiveStatusBar.reset() }
+
+    /** Null keeps the native desktop; [create] then resets the status bar a previous live desktop may have set. */
+    private fun createLive(activity: Activity, topInset: Dp, bottomInset: Dp): LiveHomeHost? {
       val switch = LiveHomeRuntime.switch(activity)
       if (!switch.optedIn) return null
       val decision = runCatching { switch.begin() }.getOrElse { LiveHomeSwitch.Decision(LiveHomeSwitch.Mode.NATIVE, "error") }

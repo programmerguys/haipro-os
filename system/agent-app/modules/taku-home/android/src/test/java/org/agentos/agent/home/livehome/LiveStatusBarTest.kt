@@ -22,4 +22,29 @@ class LiveStatusBarTest {
     assertTrue("Home attaches its window on resume", activity.contains("LiveStatusBar.attach(this)"))
     assertTrue("Home keeps the resident island up", activity.contains("LiveIslandLauncher.ensure(this, \"home\")"))
   }
+
+  @Test fun resetForgetsTheLiveDesktopsStyle() {
+    assertTrue(LiveStatusBar.request("light"))
+    assertEquals("light", LiveStatusBar.style)
+    LiveStatusBar.reset()
+    assertNull(LiveStatusBar.style)
+    LiveStatusBar.reset()
+    assertNull("idempotent", LiveStatusBar.style)
+  }
+
+  @Test fun theGoldenCloserResetsTheIconsEvenWithNoDesktopListening() {
+    assertTrue(LiveStatusBar.request("light"))
+    LiveHomeRuntime.closeFromGolden("golden:test")
+    assertNull(LiveStatusBar.style)
+  }
+
+  @Test fun everyHostPathBackToTheNativeDesktopResetsTheIcons() {
+    val host = File("src/main/java/org/agentos/agent/home/livehome/LiveHomeHost.kt").readText()
+    val fallBack = host.substring(host.indexOf("private fun fallBack()"), host.indexOf("private fun stopSurface()"))
+    assertTrue("fallBack (watchdog, native failure, JS and golden signals) resets", fallBack.contains("LiveStatusBar.reset()"))
+    assertTrue("a null host (switch off, breaker tripped) resets",
+      host.contains("createLive(activity, topInset, bottomInset).also { if (it == null) LiveStatusBar.reset() }"))
+    val runtime = File("src/main/java/org/agentos/agent/home/livehome/LiveHomeRuntime.kt").readText()
+    assertTrue(runtime.contains("private val goldenCloser: (String) -> Unit = { reason -> closeFromGolden(reason) }"))
+  }
 }

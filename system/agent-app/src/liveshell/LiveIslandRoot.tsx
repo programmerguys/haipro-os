@@ -7,7 +7,8 @@
  *   touches this code for a new flight or a new countdown; it rewrites this file (`liveui/write`) only to change how
  *   the island looks.
  * - Touch: compact claims only the capsule; expanded claims the band. A tap outside the band (native `outside`), any
- *   native release, or [AUTO_COLLAPSE_MS] without a touch folds it and hands the touches back.
+ *   native release, or [AUTO_COLLAPSE_MS] without a touch folds it and hands the touches back. A compact capsule
+ *   released by an outside tap claims itself again at once (islandModel.ts createIslandClaim).
  * - Safety: the first frame reports ready (the launcher's 1.5 s watchdog); a render error or an uncaught JS error
  *   reports a fault, and native removes the window and trips the island's breaker.
  */
@@ -15,7 +16,7 @@ import React, {Component, useCallback, useEffect, useMemo, useRef, useState, typ
 import {Pressable, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
 import {useHotBundleFirstFrame} from '../native/hotBundle';
 import {accent, island, radius, spacing, surface, text, type} from './designTokens';
-import {AUTO_COLLAPSE_MS, ISLAND_TOPIC, decodeIslandContent, nextMode, regionsFor, type IslandMode, type IslandTone} from './islandModel';
+import {AUTO_COLLAPSE_MS, ISLAND_TOPIC, createIslandClaim, decodeIslandContent, nextMode, regionsFor, type IslandMode, type IslandTone} from './islandModel';
 import {islandWindow} from './liveShellNative';
 import {createRegionLease, installOverlayFaultGuard, type ErrorUtilsLike, type OverlayWindow} from './OverlayWindowBridge';
 import {useLiveData} from './useLiveData';
@@ -40,7 +41,7 @@ export function LiveIsland({window}: {window: OverlayWindow}) {
   // Only whether the card is open is state; hidden vs compact follows the content.
   const [expanded, setExpanded] = useState(false);
   const mode: IslandMode = !content ? 'hidden' : expanded ? 'expanded' : 'compact';
-  const lease = useMemo(() => createRegionLease(window), [window]);
+  const claim = useMemo(() => createIslandClaim(createRegionLease(window), () => setExpanded(false)), [window]);
   const collapseTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const has = !!content;
 
@@ -51,12 +52,12 @@ export function LiveIsland({window}: {window: OverlayWindow}) {
   }, [window]);
   useEffect(() => {
     const undo = installOverlayFaultGuard(window, (globalThis as {ErrorUtils?: ErrorUtilsLike}).ErrorUtils);
-    return () => { undo(); lease.dispose(); };
-  }, [window, lease]);
-  // Native let go (outside tap, lease expiry, fault): fold.
-  useEffect(() => window.onTouchReleased(() => setExpanded(false)), [window]);
+    return () => { undo(); claim.dispose(); };
+  }, [window, claim]);
+  // Native let go (outside tap, lease expiry, fault): expanded folds; compact takes its capsule straight back.
+  useEffect(() => window.onTouchReleased(reason => claim.released(reason)), [window, claim]);
   // The claim always follows the mode.
-  useEffect(() => { lease.claim(regionsFor(mode, content, width)); }, [lease, mode, content, width]);
+  useEffect(() => { claim.follow(mode, regionsFor(mode, content, width)); }, [claim, mode, content, width]);
   useEffect(() => {
     if (collapseTimer.current) clearTimeout(collapseTimer.current);
     collapseTimer.current = mode === 'expanded' ? setTimeout(() => setExpanded(nextMode('expanded', 'timeout', has) === 'expanded'), AUTO_COLLAPSE_MS) : null;
