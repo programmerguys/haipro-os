@@ -4,6 +4,8 @@ import FeedCardRoot from './src/feed/FeedCardRoot';
 import PanelRoot from './src/panels/PanelRoot';
 import MinusOneFeedRoot from './src/minusone/MinusOneFeedRoot';
 import LiveHomeRoot from './src/livehome/LiveHomeRoot';
+import LiveLockCanvasRoot from './src/liveapps/LiveLockCanvasRoot';
+import LiveSysAppsRoot from './src/liveapps/LiveSysAppsRoot';
 import {feedGenerationTask} from './src/feed/feedGenerationTask';
 import {installHotCut} from './src/native/hotCutInstall';
 
@@ -25,6 +27,11 @@ AppRegistry.registerComponent('TakuPanel', () => PanelRoot);
 AppRegistry.registerComponent('MinusOneFeed', () => MinusOneFeedRoot);
 // The live main desktop (opt-in on Home, files/live_home_surface); Home's native desktop is its fallback.
 AppRegistry.registerComponent('LiveHomeRoot', () => LiveHomeRoot);
+// Live lock-screen information canvas (never the unlock itself: Keyguard, calls and emergency stay native)
+// and Taku's own system tools (clock / calc / read-only files / live settings). Both fall back to mocks
+// until an APK ships their host modules (TakuLockCanvas, TakuSysApps).
+AppRegistry.registerComponent('LiveLockCanvasRoot', () => LiveLockCanvasRoot);
+AppRegistry.registerComponent('LiveSysAppsRoot', () => LiveSysAppsRoot);
 if (Platform.OS === 'android') {
   AppRegistry.registerHeadlessTask('TakuFeedGeneration', () => feedGenerationTask);
 }
