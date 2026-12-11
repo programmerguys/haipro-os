@@ -46,6 +46,7 @@ class OverlayWindowHost(context: Context) {
   private val windows = this.context.getSystemService(WindowManager::class.java)
   private val hook: InsetsRegionHook? by lazy { InsetsRegionHook.resolve() }
   private val releaseListeners = java.util.concurrent.CopyOnWriteArrayList<(String) -> Unit>()
+  private val hiddenListeners = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
 
   val controller = TouchableRegionController(
     clock = SystemClock::uptimeMillis,
@@ -75,6 +76,9 @@ class OverlayWindowHost(context: Context) {
 
   fun addReleaseListener(listener: (String) -> Unit) { releaseListeners += listener }
   fun removeReleaseListener(listener: (String) -> Unit) { releaseListeners -= listener }
+  /** Called after the window was removed, by any path (LiveControlCenterLauncher ends its session on it). */
+  fun addHiddenListener(listener: () -> Unit) { hiddenListeners += listener }
+  fun removeHiddenListener(listener: () -> Unit) { hiddenListeners -= listener }
 
   /** Adds the window with [component] in it (pass-through until React claims). Main thread. */
   fun show(component: String, props: Bundle): Map<String, Any?> {
@@ -130,6 +134,7 @@ class OverlayWindowHost(context: Context) {
     params = null
     surface = null
     hookToken = null
+    if (root != null) hiddenListeners.forEach { runCatching { it() } }
     return status()
   }
 

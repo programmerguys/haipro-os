@@ -78,6 +78,57 @@
       android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
       <intent-filter><action android:name="android.service.notification.NotificationListenerService" /></intent-filter>
     </service>
+    <!-- Live shell native hosts (bridge/livehosts/, liveshell/overlay/LiveControlCenterLauncher.kt). All of them do
+         nothing but hand over to the stock UI unless files/live_home_surface exists.
+         Both Activities are translucent: until React paints (or when the gate forwards to the stock UI) what shows is
+         whatever was underneath (the lock screen, the desktop), never a blank window.
+         Lock canvas: information only over the keyguard (which stays locked); never the unlock, a call or the emergency
+         dialer (LiveLockCanvasActivity). Started in-process, or by adb / DUMP holders:
+         am start -a org.agentos.agent.action.SHOW_LIVE_LOCK_CANVAS -p <package>. -->
+    <activity android:name="org.agentos.agent.bridge.livehosts.lock.LiveLockCanvasActivity"
+      android:exported="true"
+      android:permission="android.permission.DUMP"
+      android:label="@string/taku_live_lock_canvas"
+      android:showWhenLocked="true"
+      android:turnScreenOn="true"
+      android:taskAffinity="org.agentos.agent.livelockcanvas"
+      android:launchMode="singleTask"
+      android:excludeFromRecents="true"
+      android:noHistory="true"
+      android:theme="@android:style/Theme.Translucent.NoTitleBar.Fullscreen"
+      android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|layoutDirection|locale">
+      <intent-filter>
+        <action android:name="org.agentos.agent.action.SHOW_LIVE_LOCK_CANVAS" />
+        <category android:name="android.intent.category.DEFAULT" />
+      </intent-filter>
+    </activity>
+    <!-- Taku's own system tools as one live surface: liveapp://clock | calc | files | settings. Read-only; without the
+         live switch it forwards to the stock clock / calculator / files / Settings. -->
+    <activity android:name="org.agentos.agent.bridge.livehosts.sysapps.LiveSysAppActivity"
+      android:exported="true"
+      android:label="@string/taku_live_sys_apps"
+      android:taskAffinity="org.agentos.agent.livesysapps"
+      android:launchMode="singleTop"
+      android:theme="@android:style/Theme.Translucent.NoTitleBar"
+      android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|layoutDirection|locale">
+      <intent-filter>
+        <action android:name="android.intent.action.VIEW" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <data android:scheme="liveapp" />
+      </intent-filter>
+    </activity>
+    <!-- Automation entries for the three hosts, adb / DUMP holders only (LiveHostsReceiver). -->
+    <receiver android:name="org.agentos.agent.bridge.liveshell.overlay.LiveHostsReceiver" android:exported="true"
+      android:permission="android.permission.DUMP">
+      <intent-filter>
+        <action android:name="org.agentos.agent.action.OPEN_LIVE_CONTROL_CENTER" />
+        <action android:name="org.agentos.agent.action.CLOSE_LIVE_CONTROL_CENTER" />
+        <action android:name="org.agentos.agent.action.TOGGLE_LIVE_CONTROL_CENTER" />
+        <action android:name="org.agentos.agent.action.SHOW_LIVE_LOCK_CANVAS" />
+        <action android:name="org.agentos.agent.action.SET_LIVE_LOCK_STATUS" />
+        <action android:name="org.agentos.agent.action.OPEN_LIVE_SYS_APP" />
+      </intent-filter>
+    </receiver>
     <provider
       android:name="androidx.core.content.FileProvider"
       android:authorities="${applicationId}.taku.documentprovider"

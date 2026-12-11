@@ -1,3 +1,5 @@
 <resources>
   <string name="taku_live_shell_notifications">Taku 活体壳通知</string>
+  <string name="taku_live_sys_apps">Taku 系统工具</string>
+  <string name="taku_live_lock_canvas">Taku 锁屏画布</string>
 </resources>

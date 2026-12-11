@@ -5,7 +5,9 @@
       "org.agentos.agent.bridge.TakuAgentModule",
       "org.agentos.agent.bridge.liveshell.control.SystemControlBridgeModule",
       "org.agentos.agent.bridge.liveshell.notif.NotificationBridgeModule",
-      "org.agentos.agent.bridge.liveshell.overlay.OverlayWindowBridgeModule"
+      "org.agentos.agent.bridge.liveshell.overlay.OverlayWindowBridgeModule",
+      "org.agentos.agent.bridge.livehosts.lock.LockCanvasBridgeModule",
+      "org.agentos.agent.bridge.livehosts.sysapps.SysAppsBridgeModule"
     ]
   }
 }

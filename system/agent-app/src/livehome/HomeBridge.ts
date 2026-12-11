@@ -7,6 +7,7 @@ import {requireOptionalNativeModule} from 'expo';
 import {createHomeBridge, type HomeBridgeNative} from './homeBridgeContract';
 
 export type {HomeApp, HomeBridge, HomeResult, PackageChange, PackagesChangedEvent, Subscription} from './homeBridgeContract';
-export {appKey, createHomeBridge, createMockHomeBridge} from './homeBridgeContract';
+export type {LiveAppTool} from './homeBridgeContract';
+export {LIVE_APP_TOOLS, appKey, createHomeBridge, createMockHomeBridge, parseLiveAppTool} from './homeBridgeContract';
 
 export const home = createHomeBridge(requireOptionalNativeModule<HomeBridgeNative>('TakuHomeBridge'));

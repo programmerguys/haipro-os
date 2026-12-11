@@ -86,3 +86,29 @@
 -keep class org.agentos.agent.bridge.liveshell.overlay.TouchableRegionController {
   *;
 }
+# Live shell native hosts (bridge/livehosts/, liveshell/overlay/LiveControlCenterLauncher.kt). Expo builds TakuLockCanvas
+# and TakuSysApps from expo-module.config.json by class name; the two Activities and the automation receiver are named
+# only in the module manifest. Renamed or stripped in a minified release, the lock canvas and system tools would bind
+# to their in-memory mocks, `liveapp://` and the adb entries would resolve to nothing, and the hosts' first-frame
+# watchdogs could never hear `reportReady`. livehosts/LiveHostsKeepRulesTest.kt pins these names against the real
+# classes, the manifest and expo-module.config.json.
+-keep class org.agentos.agent.bridge.livehosts.lock.LockCanvasBridgeModule {
+  public <init>();
+}
+-keep class org.agentos.agent.bridge.livehosts.sysapps.SysAppsBridgeModule {
+  public <init>();
+}
+-keep class org.agentos.agent.bridge.livehosts.lock.LiveLockCanvasActivity {
+  public <init>();
+}
+-keep class org.agentos.agent.bridge.livehosts.sysapps.LiveSysAppActivity {
+  public <init>();
+}
+-keep class org.agentos.agent.bridge.liveshell.overlay.LiveHostsReceiver {
+  public <init>();
+  public void onReceive(android.content.Context, android.content.Intent);
+}
+-keep class org.agentos.agent.bridge.liveshell.overlay.LiveControlCenterLauncher {
+  public static ** INSTANCE;
+  public void open(android.content.Context, java.lang.String);
+}

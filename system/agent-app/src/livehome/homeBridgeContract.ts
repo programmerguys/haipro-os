@@ -41,6 +41,13 @@ export interface HomeBridge {
   /** The first frame is on screen (arms down the native breaker). */
   reportReady(): void;
   onPackagesChanged(listener: (event: PackagesChangedEvent) => void): Subscription;
+  /**
+   * Opens one of Taku's live system tools: `'clock' | 'calc' | 'files' | 'settings'` or the same as
+   * `liveapp://<tool>`. Without the live switch the host opens the stock tool instead.
+   */
+  openLiveApp(tool: string): Promise<HomeResult>;
+  /** Pulls down the live control center (the host ignores it unless the live switch allows it). */
+  openControlCenter(): Promise<HomeResult>;
 }
 
 /** What `requireOptionalNativeModule('TakuHomeBridge')` exposes (see LiveHomeBridgeModule.kt). */
@@ -54,6 +61,20 @@ export interface HomeBridgeNative {
   requestNativeFallback(reason: string): void;
   reportReady(): void;
   addListener(event: 'onPackagesChanged', listener: (event: unknown) => void): Subscription;
+  /** Absent on APKs older than the live system tools host. */
+  openLiveApp?(tool: string): string;
+  openControlCenter?(): string;
+}
+
+export const LIVE_APP_TOOLS = ['clock', 'calc', 'files', 'settings'] as const;
+export type LiveAppTool = typeof LIVE_APP_TOOLS[number];
+
+/** `'calc'` or `'liveapp://calc'` → `'calc'`; anything else → null (never "the clock by default" here). */
+export function parseLiveAppTool(raw: unknown): LiveAppTool | null {
+  if (typeof raw !== 'string') return null;
+  const match = /^(?:liveapp:(?:\/\/)?)?([a-z]+)\/?$/i.exec(raw.trim());
+  const tool = match?.[1]?.toLowerCase();
+  return (LIVE_APP_TOOLS as readonly string[]).includes(tool ?? '') ? tool as LiveAppTool : null;
 }
 
 export const LAYOUT_MAX_BYTES = 256 * 1024;
@@ -167,6 +188,16 @@ export function createHomeBridge(nativeModule: HomeBridgeNative | null | undefin
         });
       } catch { return {remove() {}}; }
     },
+    async openLiveApp(raw) {
+      const tool = parseLiveAppTool(raw);
+      if (!tool) return {ok: false, error: 'TOOL_UNKNOWN'};
+      if (typeof native.openLiveApp !== 'function') return {ok: false, error: 'UNSUPPORTED'};
+      return guarded(async () => native.openLiveApp!(tool));
+    },
+    async openControlCenter() {
+      if (typeof native.openControlCenter !== 'function') return {ok: false, error: 'UNSUPPORTED'};
+      return guarded(async () => native.openControlCenter!());
+    },
   };
 }
 
@@ -210,6 +241,12 @@ export function createMockHomeBridge(apps: readonly HomeApp[] = SAMPLE_APPS): Mo
     },
     requestNativeFallback(reason) { calls.push(`requestNativeFallback:${reason}`); },
     reportReady() { calls.push('reportReady'); },
+    async openLiveApp(raw) {
+      const tool = parseLiveAppTool(raw);
+      calls.push(`openLiveApp:${tool ?? String(raw)}`);
+      return tool ? {ok: true} : {ok: false, error: 'TOOL_UNKNOWN'};
+    },
+    async openControlCenter() { calls.push('openControlCenter'); return {ok: true}; },
     onPackagesChanged(listener) {
       listeners.add(listener);
       return {remove() { listeners.delete(listener); }};
