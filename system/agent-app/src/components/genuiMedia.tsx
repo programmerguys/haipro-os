@@ -7,11 +7,11 @@ import * as MediaLibrary from 'expo-media-library';
 import Svg, {Defs, FeColorMatrix, Filter, Image as SvgImage, Line, Rect} from 'react-native-svg';
 import type {Language} from '../i18n';
 import type {UiConfig} from '../model/genui';
-import {accent, main, spacing} from '../feed/feedTokens';
+import {accent, main, spacing} from '../ui/tokens';
 import {analyzeCameraPhoto} from '../model/genuiCameraAnalysis';
 import {applyCameraConfig, leasePlayback, ownVideoSurface, photoColorMatrix, reloadPlayback, seekPlayback, togglePlayback, updateCamera, useMediaStore} from '../model/genuiMediaStore';
 import {ProgressiveImage} from './genuiAssembly';
-import {FeedButton, FeedImage, FeedInset, FeedMediaFrame, FeedPlaceholder, FeedSlider, FeedStatus, FeedText} from '../feed/feedVisual';
+import {KitButton, KitImage, KitInset, KitMediaFrame, KitPlaceholder, KitSlider, KitStatus, KitText} from '../ui/visual';
 
 export type MediaContentProps = {mediaType: 'image' | 'audio' | 'video' | 'camera'; image?: string; url?: string; language: Language; title?: string; config?: UiConfig};
 const sourceUrl = (value?: string) => value && /^(https?:\/\/|file:\/\/|content:\/\/|data:image\/)/.test(value) ? value : '';
@@ -20,23 +20,23 @@ function PlaybackContent({mediaType, url, image, language, title}: MediaContentP
   const source = sourceUrl(url), poster = sourceUrl(image), id = useId(), zh = language === 'zh';
   const entry = useMediaStore(s => s.playback[source]);
   useEffect(() => source ? leasePlayback(source, id, mediaType === 'video') : undefined, [source, id, mediaType]);
-  if (!source) return <FeedText variant="body-sm" tone="secondary" text={zh ? '尚未提供可播放的媒体来源。' : 'No playable media source was supplied.'}/>;
+  if (!source) return <KitText variant="body-sm" tone="secondary" text={zh ? '尚未提供可播放的媒体来源。' : 'No playable media source was supplied.'}/>;
   const seconds = Math.max(0, Math.floor(entry?.currentTime ?? 0)), duration = Math.max(0, Math.floor(entry?.duration ?? 0));
   const time = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
   const total = duration ? `${Math.floor(duration / 60)}:${String(duration % 60).padStart(2, '0')}` : '—';
   return <View style={styles.content}>
     {mediaType === 'video' && entry?.player && (entry.surfaceOwner === id ?
-      <FeedMediaFrame kind="video"><VideoView player={entry.player} style={StyleSheet.absoluteFill} contentFit="contain" surfaceType="textureView" nativeControls={false} accessibilityLabel={title}/></FeedMediaFrame> :
+      <KitMediaFrame kind="video"><VideoView player={entry.player} style={StyleSheet.absoluteFill} contentFit="contain" surfaceType="textureView" nativeControls={false} accessibilityLabel={title}/></KitMediaFrame> :
       <View style={styles.content}>{!!poster && <ProgressiveImage src={poster} height={190} fit="contain" label={title}/>}
-        <FeedText variant="body-sm" tone="secondary" text={zh ? '此来源在另一个视图中显示；播放位置与控制已共享。' : 'This source is displayed in another view; playback position and controls are shared.'}/>
-        <FeedButton label={zh ? '在这里显示视频' : 'Show video here'} onPress={() => ownVideoSurface(source, id)}/></View>)}
+        <KitText variant="body-sm" tone="secondary" text={zh ? '此来源在另一个视图中显示；播放位置与控制已共享。' : 'This source is displayed in another view; playback position and controls are shared.'}/>
+        <KitButton label={zh ? '在这里显示视频' : 'Show video here'} onPress={() => ownVideoSurface(source, id)}/></View>)}
     {mediaType === 'audio' && !!poster && <ProgressiveImage src={poster} height={190} fit="contain" label={title}/>}
-    <View style={styles.row}><FeedButton variant="primary" label={entry?.playing ? zh ? '暂停' : 'Pause' : zh ? '播放' : 'Play'} disabled={!entry?.player || entry.status === 'error'} onPress={() => togglePlayback(source)}/>
-      <FeedText variant="body-sm" tone="secondary" text={[time, " / ", total].join('')}/></View>
-    <FeedSlider label={zh ? '播放位置' : 'Playback position'} min={0} max={duration || 1} value={Math.min(seconds, duration)} disabled={!duration || entry?.status === 'error'} onComplete={value => seekPlayback(source, value)}/>
-    {entry?.status === 'loading' && <FeedPlaceholder kind="media"/>}
-    {!!entry?.error && <FeedStatus state="error" text={entry.error}>
-      <FeedButton label={zh ? '重新加载' : 'Reload source'} onPress={() => reloadPlayback(source)}/></FeedStatus>}
+    <View style={styles.row}><KitButton variant="primary" label={entry?.playing ? zh ? '暂停' : 'Pause' : zh ? '播放' : 'Play'} disabled={!entry?.player || entry.status === 'error'} onPress={() => togglePlayback(source)}/>
+      <KitText variant="body-sm" tone="secondary" text={[time, " / ", total].join('')}/></View>
+    <KitSlider label={zh ? '播放位置' : 'Playback position'} min={0} max={duration || 1} value={Math.min(seconds, duration)} disabled={!duration || entry?.status === 'error'} onComplete={value => seekPlayback(source, value)}/>
+    {entry?.status === 'loading' && <KitPlaceholder kind="media"/>}
+    {!!entry?.error && <KitStatus state="error" text={entry.error}>
+      <KitButton label={zh ? '重新加载' : 'Reload source'} onPress={() => reloadPlayback(source)}/></KitStatus>}
   </View>;
 }
 
@@ -118,28 +118,28 @@ function CameraContent({language, image, title, config}: MediaContentProps) {
   const frame = session.analysis?.frame;
   return <View style={styles.content}>
     {!photo && <>
-      {permission?.granted && session.owner === id && session.active ? <FeedMediaFrame kind="camera">
+      {permission?.granted && session.owner === id && session.active ? <KitMediaFrame kind="camera">
         <CameraView ref={camera} style={StyleSheet.absoluteFill} facing={session.facing} mute
           onCameraReady={() => updateCamera({ready: true})}
           onMountError={event => updateCamera({ready: false, error: event.message})}/>
         {session.grid && <ThirdsGuide/>}
-      </FeedMediaFrame> : <FeedText variant="body-sm" tone="secondary" text={zh ? '点击打开相机，授权后显示真实预览。' : 'Open the camera to authorize and show a live preview.'}/>}
+      </KitMediaFrame> : <KitText variant="body-sm" tone="secondary" text={zh ? '点击打开相机，授权后显示真实预览。' : 'Open the camera to authorize and show a live preview.'}/>}
       <View style={styles.row}>
-        <FeedButton variant={session.owner !== id ? 'primary' : 'secondary'} label={zh ? '打开相机' : 'Open camera'} disabled={locked} onPress={() => void openCamera()}/>
+        <KitButton variant={session.owner !== id ? 'primary' : 'secondary'} label={zh ? '打开相机' : 'Open camera'} disabled={locked} onPress={() => void openCamera()}/>
         {session.owner === id && permission?.granted && <>
-          <FeedButton variant="primary" label={zh ? '拍照' : 'Capture'} disabled={!session.ready || locked} onPress={() => void capture()}/>
-          <FeedButton label={zh ? '翻转' : 'Flip camera'} disabled={locked} onPress={() => updateCamera({facing: session.facing === 'back' ? 'front' : 'back', ready: false})}/>
-          <FeedButton label={zh ? '关闭相机' : 'Close camera'} disabled={locked} onPress={() => updateCamera({owner: null, ready: false})}/>
+          <KitButton variant="primary" label={zh ? '拍照' : 'Capture'} disabled={!session.ready || locked} onPress={() => void capture()}/>
+          <KitButton label={zh ? '翻转' : 'Flip camera'} disabled={locked} onPress={() => updateCamera({facing: session.facing === 'back' ? 'front' : 'back', ready: false})}/>
+          <KitButton label={zh ? '关闭相机' : 'Close camera'} disabled={locked} onPress={() => updateCamera({owner: null, ready: false})}/>
         </>}
-        {permission && !permission.granted && !permission.canAskAgain && <FeedButton label={zh ? '系统设置' : 'System settings'} onPress={() => void Linking.openSettings()}/>}
+        {permission && !permission.granted && !permission.canAskAgain && <KitButton label={zh ? '系统设置' : 'System settings'} onPress={() => void Linking.openSettings()}/>}
       </View>
     </>}
     {photo && <>
       <View style={[styles.content, session.compare && styles.comparison]}>
-        {session.compare && <View style={styles.photoColumn}><FeedText variant="body-sm" tone="secondary" text={zh ? '原图' : 'Original'}/>
-          <FeedImage src={photo.uri} aspectRatio={photo.width / photo.height} fit="contain" radius={12} label={zh ? '原始照片' : 'Original photograph'}/></View>}
-        <View style={styles.photoColumn}><FeedText variant="body-sm" tone="secondary" text={zh ? '处理后' : 'Processed'}/>
-          <FeedMediaFrame kind="image" aspectRatio={photo.width / photo.height}>
+        {session.compare && <View style={styles.photoColumn}><KitText variant="body-sm" tone="secondary" text={zh ? '原图' : 'Original'}/>
+          <KitImage src={photo.uri} aspectRatio={photo.width / photo.height} fit="contain" radius={12} label={zh ? '原始照片' : 'Original photograph'}/></View>}
+        <View style={styles.photoColumn}><KitText variant="body-sm" tone="secondary" text={zh ? '处理后' : 'Processed'}/>
+          <KitMediaFrame kind="image" aspectRatio={photo.width / photo.height}>
             <Svg ref={processed} width="100%" height="100%" viewBox={`0 0 ${photo.width} ${photo.height}`} accessibilityLabel={title ?? (zh ? '处理后的照片' : 'Processed photograph')}>
               <Defs><Filter id={filterId} x="0%" y="0%" width="100%" height="100%"><FeColorMatrix type="matrix" values={photoColorMatrix(session.filter, session.intensity)}/></Filter></Defs>
               <SvgImage href={{uri: photo.uri}} width={photo.width} height={photo.height} filter={`url(#${filterId})`} onLoad={() => setReadyUri(photo.uri)}/>
@@ -148,33 +148,33 @@ function CameraContent({language, image, title, config}: MediaContentProps) {
               {frame && <Rect x={frame.x} y={frame.y} width={frame.width} height={frame.height} stroke={accent.green} strokeWidth={0.005} fill="none"/>}
               {session.grid && <><Line x1={1 / 3} y1={0} x2={1 / 3} y2={1} stroke={main.surface} strokeOpacity={0.6} strokeWidth={0.002}/><Line x1={2 / 3} y1={0} x2={2 / 3} y2={1} stroke={main.surface} strokeOpacity={0.6} strokeWidth={0.002}/><Line x1={0} y1={1 / 3} x2={1} y2={1 / 3} stroke={main.surface} strokeOpacity={0.6} strokeWidth={0.002}/><Line x1={0} y1={2 / 3} x2={1} y2={2 / 3} stroke={main.surface} strokeOpacity={0.6} strokeWidth={0.002}/></>}
             </Svg></View>}
-          </FeedMediaFrame>
+          </KitMediaFrame>
         </View>
       </View>
-      <FeedInset><View style={styles.options}>
-        <FeedButton label={zh ? '暖色' : 'Warm'} selected={session.filter === 'warm'} disabled={locked} onPress={() => updateCamera({filter: 'warm', saved: ''})}/>
-        <FeedButton label={zh ? '黑白' : 'Black & white'} selected={session.filter === 'mono'} disabled={locked} onPress={() => updateCamera({filter: 'mono', saved: ''})}/>
-        <FeedButton label={zh ? '对比原图' : 'Compare original'} selected={session.compare} onPress={() => updateCamera({compare: !session.compare})}/>
-      </View></FeedInset>
-      <FeedText variant="body-sm" tone="secondary" text={[zh ? '强度' : 'Intensity', " · ", Math.round(session.intensity * 100), "%"].join('')}/>
-      <FeedSlider label={zh ? '滤镜强度' : 'Filter intensity'} min={0} max={1} step={0.01} value={session.intensity} disabled={locked} onChange={intensity => updateCamera({intensity, saved: ''})}/>
+      <KitInset><View style={styles.options}>
+        <KitButton label={zh ? '暖色' : 'Warm'} selected={session.filter === 'warm'} disabled={locked} onPress={() => updateCamera({filter: 'warm', saved: ''})}/>
+        <KitButton label={zh ? '黑白' : 'Black & white'} selected={session.filter === 'mono'} disabled={locked} onPress={() => updateCamera({filter: 'mono', saved: ''})}/>
+        <KitButton label={zh ? '对比原图' : 'Compare original'} selected={session.compare} onPress={() => updateCamera({compare: !session.compare})}/>
+      </View></KitInset>
+      <KitText variant="body-sm" tone="secondary" text={[zh ? '强度' : 'Intensity', " · ", Math.round(session.intensity * 100), "%"].join('')}/>
+      <KitSlider label={zh ? '滤镜强度' : 'Filter intensity'} min={0} max={1} step={0.01} value={session.intensity} disabled={locked} onChange={intensity => updateCamera({intensity, saved: ''})}/>
       <View style={styles.row}>
-        <FeedButton label={zh ? '重新拍摄' : 'Retake'} disabled={locked} onPress={() => void openCamera()}/>
-        <FeedButton variant="primary" label={zh ? '保存处理结果' : 'Save processed photo'} disabled={locked || !imageReady} onPress={() => void save()}/>
-        <FeedButton label={session.analyzing ? zh ? '正在分析…' : 'Analyzing…' : zh ? '分析这张照片的构图' : 'Analyze this photo'} disabled={locked} onPress={() => void analyzeCameraPhoto(language)}/>
+        <KitButton label={zh ? '重新拍摄' : 'Retake'} disabled={locked} onPress={() => void openCamera()}/>
+        <KitButton variant="primary" label={zh ? '保存处理结果' : 'Save processed photo'} disabled={locked || !imageReady} onPress={() => void save()}/>
+        <KitButton label={session.analyzing ? zh ? '正在分析…' : 'Analyzing…' : zh ? '分析这张照片的构图' : 'Analyze this photo'} disabled={locked} onPress={() => void analyzeCameraPhoto(language)}/>
       </View>
-      {!!session.saved && <FeedStatus state="info" text={zh ? '处理后的照片已保存到相册。' : 'The processed photograph was saved to Photos.'}/>}
-      {session.analysis && <FeedStatus state="info" text={session.analysis.text}>
-        <FeedText variant="body-sm" tone="secondary" text={[photo.provided ? zh ? '来源：提供的图片 · ' : 'Source: supplied image · ' : zh ? '来源：本次拍摄的静态照片 · ' : 'Source: this captured still · ', session.analysis.model].join('')}/>
-        {frame && <FeedText variant="body-sm" tone="secondary" text={[frame.label, ' · ', zh ? '模型识别置信度' : 'Model confidence', ' ', Math.round(frame.confidence * 100), '% · ', zh ? '不是实时对齐检测' : 'Still-image observation; no live alignment'].join('')}/>}</FeedStatus>}
-      {!!session.analysisError && <FeedStatus state="error" text={session.analysisError}/>}
+      {!!session.saved && <KitStatus state="info" text={zh ? '处理后的照片已保存到相册。' : 'The processed photograph was saved to Photos.'}/>}
+      {session.analysis && <KitStatus state="info" text={session.analysis.text}>
+        <KitText variant="body-sm" tone="secondary" text={[photo.provided ? zh ? '来源：提供的图片 · ' : 'Source: supplied image · ' : zh ? '来源：本次拍摄的静态照片 · ' : 'Source: this captured still · ', session.analysis.model].join('')}/>
+        {frame && <KitText variant="body-sm" tone="secondary" text={[frame.label, ' · ', zh ? '模型识别置信度' : 'Model confidence', ' ', Math.round(frame.confidence * 100), '% · ', zh ? '不是实时对齐检测' : 'Still-image observation; no live alignment'].join('')}/>}</KitStatus>}
+      {!!session.analysisError && <KitStatus state="error" text={session.analysisError}/>}
     </>}
-      {!!session.analysisPrompt && <FeedText variant="body-sm" tone="secondary" text={[zh ? '当前构图目标：' : 'Current composition goal: ', session.analysisPrompt, !photo ? zh ? ' · 拍摄或选择提供的图片后分析' : ' · Capture or select a supplied image to analyze' : ''].join('')}/>}
-    <FeedButton label={zh ? '三分构图参考线' : 'Rule-of-thirds guide'} selected={session.grid} onPress={() => updateCamera({grid: !session.grid})}/>
-    {session.grid && <FeedText variant="body-sm" tone="secondary" text={zh ? '参考线是静态构图辅助，不表示检测到人物或已对齐。' : 'These static composition guides do not indicate a detected subject or alignment.'}/>}
-    {!!reference && <FeedInset><View style={styles.notice}><FeedText variant="body-sm" tone="secondary" text={zh ? '提供的参考图' : 'Supplied reference image'}/><FeedImage src={reference} height={190} fit="contain"/>
-      <FeedButton label={zh ? '使用这张图片' : 'Use this image'} disabled={locked} onPress={() => void loadReference()}/></View></FeedInset>}
-    {!!session.error && <FeedStatus state="error" text={session.error}/>}
+      {!!session.analysisPrompt && <KitText variant="body-sm" tone="secondary" text={[zh ? '当前构图目标：' : 'Current composition goal: ', session.analysisPrompt, !photo ? zh ? ' · 拍摄或选择提供的图片后分析' : ' · Capture or select a supplied image to analyze' : ''].join('')}/>}
+    <KitButton label={zh ? '三分构图参考线' : 'Rule-of-thirds guide'} selected={session.grid} onPress={() => updateCamera({grid: !session.grid})}/>
+    {session.grid && <KitText variant="body-sm" tone="secondary" text={zh ? '参考线是静态构图辅助，不表示检测到人物或已对齐。' : 'These static composition guides do not indicate a detected subject or alignment.'}/>}
+    {!!reference && <KitInset><View style={styles.notice}><KitText variant="body-sm" tone="secondary" text={zh ? '提供的参考图' : 'Supplied reference image'}/><KitImage src={reference} height={190} fit="contain"/>
+      <KitButton label={zh ? '使用这张图片' : 'Use this image'} disabled={locked} onPress={() => void loadReference()}/></View></KitInset>}
+    {!!session.error && <KitStatus state="error" text={session.error}/>}
   </View>;
 }
 function ThirdsGuide() {
@@ -186,9 +186,9 @@ function ThirdsGuide() {
 function ImageContent({image, url, title, language}: MediaContentProps) {
   const source = sourceUrl(image) || sourceUrl(url), [failedSource, setFailedSource] = useState<string | null>(null);
   const error = failedSource === source;
-  return source ? <View style={styles.content}>{error ? <FeedStatus state="error" text={language === 'zh' ? '图片暂时无法加载。' : 'The image could not be loaded.'}/> :
+  return source ? <View style={styles.content}>{error ? <KitStatus state="error" text={language === 'zh' ? '图片暂时无法加载。' : 'The image could not be loaded.'}/> :
     <ProgressiveImage src={source} height={190} fit="contain" label={title} onError={() => setFailedSource(source)}/>}</View>
-    : <FeedText variant="body-sm" tone="secondary" text={language === 'zh' ? '尚未提供图片来源。' : 'No image source was supplied.'}/>;
+    : <KitText variant="body-sm" tone="secondary" text={language === 'zh' ? '尚未提供图片来源。' : 'No image source was supplied.'}/>;
 }
 export function MediaContent(props: MediaContentProps) {
   if (props.mediaType === 'camera') return <CameraContent {...props}/>;

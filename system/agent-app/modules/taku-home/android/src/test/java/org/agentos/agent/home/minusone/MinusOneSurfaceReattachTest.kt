@@ -120,7 +120,7 @@ class MinusOneSurfaceReattachTest {
 
   /** Red line: the SurfaceView must never be composed inside a pager page. */
   @Test fun surfaceViewLivesOutsideThePager() {
-    val layerCall = "if (minusOne != null) MinusOneSurfaceLayer(minusOne, pager, PAGE_FEED)"
+    val layerCall = "if (minusOne != null) MinusOneSurfaceLayer(minusOne, pager, PAGE_MINUS_ONE)"
     assertEquals(1, Regex(Regex.escape(layerCall)).findAll(homeScreen).count())
     val pagerStart = homeScreen.indexOf("HorizontalPager(")
     assertTrue("the layer is composed under (before) the pager, so the pager keeps the touches", homeScreen.indexOf(layerCall) in 0 until pagerStart)

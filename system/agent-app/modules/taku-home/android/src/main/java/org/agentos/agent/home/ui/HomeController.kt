@@ -24,10 +24,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.agentos.agent.home.R
-import org.agentos.agent.home.feed.FeedActions
 import org.agentos.agent.home.feed.FeedException
-import org.agentos.agent.home.feed.FeedOrigin
-import org.agentos.agent.home.feed.FeedRepository
 import org.agentos.agent.home.assistant.AgentGateway
 import org.agentos.agent.home.assistant.AssistantSession
 import org.agentos.agent.home.assistant.EntryMode
@@ -42,9 +39,6 @@ import org.agentos.agent.home.apps.HomeWebApps
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
-
-/** A card's long-press menu; [fromPin] when opened by tapping a pinned pill. */
-data class MenuTarget(val cardId: String, val fromPin: Boolean)
 
 internal data class HomeWorkspaceScreen(
   val threadId: String,
@@ -64,38 +58,25 @@ internal data class HomeWorkspaceTakeover(val screen: HomeWorkspaceScreen, val a
 
 private enum class WorkspaceRelease { Closing, Closed }
 
+/** UI state of the home shell: pages, drag, folders, widgets and the assistant entry. */
 @Stable
-class DustRun(val dissolve: DustDissolve) {
-  val progress = Animatable(0f)
-}
-
-/**
- * UI state of the home shell that is not feed data: menu, pin editing, assistant entry,
- * card layers (for the lifted copy and the dust snapshot) and running dissolves.
- * Feed mutations always go through [FeedRepository], shared with Agents.
- */
-@Stable
-class HomeController(val context: Context, val repo: FeedRepository, val pool: ReactCardPool, private val scope: CoroutineScope) {
-  var menu by mutableStateOf<MenuTarget?>(null)
-    private set
-  var editingPins by mutableStateOf(false)
+class HomeController(val context: Context, private val scope: CoroutineScope) {
   var assistantExpanded: Boolean
     get() = assistant.state.value.hintExpanded
     set(value) { assistant.setHint(value) }
-  var feedOnScreen by mutableStateOf(false)
   /** First-run onboarding; while it shows, Home renders only the onboarding layer. */
   val onboarding = org.agentos.agent.home.onboarding.OnboardingRepository.get(context)
 
   /**
-   * A tap on a Feed card during "You’re all set" is the same as "I’ll explore": onboarding
-   * completes and the card leaves. The tap itself still reaches the card.
+   * A tap on the -1 page's Ask Taku card during "You’re all set" is the same as "I’ll explore":
+   * onboarding completes. The tap itself still opens the composer.
    */
-  fun feedCardTapped() {
+  fun askTakuTapped() {
     if (onboarding.state.value.step != org.agentos.agent.home.onboarding.OnboardingStep.ALL_SET) return
     scope.launch(kotlinx.coroutines.Dispatchers.IO) {
       // WRONG_STEP: the card's own button or an Agent got there first. Never take Home down.
       try { onboarding.perform(org.agentos.agent.home.onboarding.OnboardingAction.EXPLORE) }
-      catch (e: Exception) { Log.w(TAG, "explore from Feed failed", e) }
+      catch (e: Exception) { Log.w(TAG, "explore from the -1 page failed", e) }
     }
   }
   var screenHeight = 0f
@@ -281,59 +262,21 @@ class HomeController(val context: Context, val repo: FeedRepository, val pool: R
   val displayPages: List<List<Slot>> get() =
     if (homeLayout.mode == HomeMode.SCROLL) listOf(HomePages.flatten(homeLayout.pages)) else homeLayout.pages
 
-  /** The one native Panel directory, projected for the desktop; the cache itself is disposable. */
-  private val directory = org.agentos.agent.home.panels.PanelDirectory.get(context)
-  var panelEntries by mutableStateOf<List<org.agentos.agent.home.panels.PanelDirectory.Entry>>(emptyList())
-    private set
-  /** True once the directory answered at least once, so an open request can be judged. */
-  var panelsLoaded by mutableStateOf(false)
-    private set
-  /** Bumped when a read completes, so an open request can retry or conclude. */
-  var directoryReads by mutableIntStateOf(0)
-    private set
-  var panelsUpdateRequired by mutableStateOf(false)
-    private set
-  /** Bumped whenever the panel page sequence changes; the pager re-anchors on it. */
-  var directoryRevision by mutableIntStateOf(0)
-    private set
-  val panelIds: List<String> get() = panelEntries.map { it.panelId }
-  /** The panel ids the desktop may show; a foreign contract shows no panels at all. */
-  val availablePanelIds: List<String> get() = if (panelsUpdateRequired) emptyList() else panelIds
-  private val panelSlots: Int get() = if (panelsUpdateRequired) 1 else panelEntries.size
-  /** The Panel the pager last settled on; null on the feed, a home page or the update notice. */
-  var selectedPanelId by mutableStateOf<String?>(null)
-    private set
-
   /**
-   * Pager pages: the feed, all displayed home pages, then panels. While dragging, an empty
-   * destination is inserted after the home pages and before panels.
+   * Pager pages: the -1 page, then all displayed home pages. While dragging, an empty
+   * destination is inserted after the home pages.
    */
-  private val pagerOrder get() = HomePagerOrder(displayPages.size, panelSlots, drag.item != null && homeLayout.mode == HomeMode.PAGES)
+  private val pagerOrder get() = HomePagerOrder(displayPages.size, drag.item != null && homeLayout.mode == HomeMode.PAGES)
   val pageCount: Int get() = pagerOrder.pageCount
-  /** The home page shown at pager [page], or null on the feed, the panel pages and the notice. */
+  /** The home page shown at pager [page], or null on the -1 page. */
   fun homePageAt(page: Int): Int? = pagerOrder.homeAt(page)
   /** The pager page of home page [homePage]. */
   fun pagerPage(homePage: Int): Int = pagerOrder.homePage(homePage)
-  fun panelAt(page: Int): String? =
-    if (panelsUpdateRequired) null else pagerOrder.panelAt(page)?.let(availablePanelIds::getOrNull)
-  /** The page of [panelId], or null when the directory does not hold it now. */
-  fun panelPage(panelId: String): Int? = availablePanelIds.indexOf(panelId).takeIf { it >= 0 }?.let(pagerOrder::panelPage)
-  val updateRequiredPage: Int? get() = if (panelsUpdateRequired) pagerOrder.panelPage(0) else null
-  /** The page's stable key: a Panel page is its `panelId`, so a moved page keeps its identity. */
+  /** The page's stable key. */
   fun pageKey(page: Int): String = when {
-    page == PAGE_FEED -> "feed"
-    else -> homePageAt(page)?.let { "home:$it" }
-      ?: panelAt(page)?.let { "panel:$it" }
-      ?: if (page == updateRequiredPage) "panels:update" else "page:$page"
+    page == PAGE_MINUS_ONE -> "minus-one"
+    else -> homePageAt(page)?.let { "home:$it" } ?: "page:$page"
   }
-  fun panelTitle(panelId: String): String = panelEntries.firstOrNull { it.panelId == panelId }?.title ?: ""
-  /** The mounted Panel roots around pager [page]: the page itself and one page either side. */
-  fun mountedPanelIds(page: Int): List<String> =
-    listOfNotNull(pagerOrder.panelAt(page - 1), pagerOrder.panelAt(page), pagerOrder.panelAt(page + 1))
-      .mapNotNull(availablePanelIds::getOrNull).distinct()
-
-  fun selectPanel(panelId: String?) { selectedPanelId = panelId }
-  fun refreshPanels() { directory.refresh() }
   var editingHome by mutableStateOf(HomeEditSession.state.value)
     private set
   var removingApp by mutableStateOf<String?>(null)
@@ -368,47 +311,16 @@ class HomeController(val context: Context, val repo: FeedRepository, val pool: R
    * Home takes the side edges from the back gesture for paging when Back has nothing to close.
    */
   val backTargetOpen: Boolean
-    get() = menu != null || homeMenu != null || drag.menu != null || openFolderId != null || editingHome || editingPins ||
+    get() = homeMenu != null || drag.menu != null || openFolderId != null || editingHome ||
       removingApp != null || showingHiddenApps || showingWidgetPicker || resizingWidget != null ||
       workspaceLaunchFailure != null || workspaceTakeover != null
   private val catalog = org.agentos.agent.home.apps.AppCatalog.get(context)
   private val layout = org.agentos.agent.home.apps.HomeLayoutRepository.get(context)
 
-  /**
-   * Whether a removal should animate. Agent removals call it from a provider thread, but
-   * [layers], [bounds] and [feedOnScreen] are main-thread state, so it reads them there.
-   */
-  private val animator: (String) -> Boolean = { id ->
-    runCatching {
-      org.agentos.agent.home.MainThread.call(ANIMATOR_TIMEOUT_MS, { java.util.concurrent.TimeoutException() }) {
-        feedOnScreen && layers.containsKey(id) && bounds[id]?.let { it.bottom > 0 && it.top < screenHeight } == true
-      }
-    }.getOrDefault(false)
-  }
-
-  private val layers = HashMap<String, GraphicsLayer>()
-  private val bounds = HashMap<String, Rect>()
-  val dusts = mutableStateListOf<DustRun>()
-
   init {
-    repo.animator = animator
-    scope.launch { repo.leaves.collect { dissolve(it.cardId) } }
     // The pages follow installs and uninstalls.
     scope.launch { catalog.apps.collect { list -> layout.sync(list); widgetHost.seedDefaults() } }
     scope.launch { layout.layout.collect { homeLayout = it } }
-    // The panel pages are the native directory, so insertion, reorder and removal reach the pager.
-    scope.launch {
-      directory.state.collect { next ->
-        val ids = next.ids
-        val required = next.updateRequired
-        val moved = ids != panelIds || required != panelsUpdateRequired
-        panelEntries = next.entries
-        panelsUpdateRequired = required
-        panelsLoaded = true
-        directoryReads = next.read.toInt()
-        if (moved) directoryRevision++
-      }
-    }
     scope.launch { HomeEditSession.state.collect {
       editingHome = it
       drag.menu = null; homeMenu = null
@@ -419,48 +331,8 @@ class HomeController(val context: Context, val repo: FeedRepository, val pool: R
     drag.gapLimit = { page, base -> if (homeLayout.mode == HomeMode.PAGES) minOf(base.size, HomePages.capacity(page) - 1) else base.size }
   }
 
-  /** Detaches from the process-wide [FeedRepository] so it does not keep this screen alive. */
-  fun dispose() {
-    if (repo.animator === animator) repo.animator = null
-  }
-
-  fun register(cardId: String, layer: GraphicsLayer) { layers[cardId] = layer }
-  fun unregister(cardId: String, layer: GraphicsLayer) { if (layers[cardId] === layer) { layers.remove(cardId); bounds.remove(cardId) } }
-  fun place(cardId: String, rect: Rect) { bounds[cardId] = rect }
-  fun layer(cardId: String): GraphicsLayer? = layers[cardId]
-  fun bounds(cardId: String): Rect? = bounds[cardId]
-
-  fun openMenu(cardId: String, fromPin: Boolean = false) {
-    editingPins = false
-    assistantExpanded = false
-    menu = MenuTarget(cardId, fromPin)
-  }
-
-  fun closeMenu() { menu = null }
-
-  fun remove(cardId: String) {
-    closeMenu()
-    guard { repo.remove(cardId, FeedOrigin.GUI) }
-  }
-
-  fun pinToTop(cardId: String) {
-    closeMenu()
-    guard { repo.pin(cardId, FeedOrigin.GUI, 0) }
-  }
-
-  fun unpin(cardId: String) {
-    closeMenu()
-    guard { repo.unpin(cardId, FeedOrigin.GUI) }
-  }
-
-  fun askTaku(cardId: String) {
-    closeMenu()
-    scope.launch { guard { FeedActions.askAbout(context, cardId, FeedOrigin.GUI) } }
-  }
-
-  fun pinAction(cardId: String, actionId: String) {
-    scope.launch { guard { FeedActions.dispatch(context, cardId, actionId, org.json.JSONObject(), FeedOrigin.GUI) } }
-  }
+  /** Nothing process-wide to detach any more; kept for HomeActivity's dispose effect. */
+  fun dispose() {}
 
   // ---- AI entry ----------------------------------------------------------------------
 
@@ -598,7 +470,7 @@ class HomeController(val context: Context, val repo: FeedRepository, val pool: R
   fun appInfo(key: String) { drag.menu = null; catalog.openAppInfo(key) }
   fun uninstall(key: String) { drag.menu = null; catalog.app(key)?.let { catalog.uninstall(it.packageName) } }
 
-  /** The feed avatar: Taku AI settings (the assistant), else the system settings. */
+  /** The profile avatar: Taku AI settings (the assistant), else the system settings. */
   fun openProfile() {
     val ai = android.content.Intent("org.agentos.action.AI_SETTINGS")
     if (ai.resolveActivity(context.packageManager) != null) startSafely(ai, "Settings could not be opened")
@@ -611,38 +483,12 @@ class HomeController(val context: Context, val repo: FeedRepository, val pool: R
 
   private fun notice(text: String) = android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_SHORT).show()
 
-  /** The widget block on page 0 (root coordinates): its long-press is not the layout menu (issue #32 H4). */
-
-
-  private fun dissolve(cardId: String) {
-    val layer = layers[cardId]
-    val rect = bounds[cardId]
-    if (layer == null || rect == null) { repo.commitLeave(cardId); return }
-    scope.launch {
-      try {
-        val bitmap = layer.toImageBitmap().asAndroidBitmap()
-        val run = DustRun(DustDissolve(bitmap, rect, context.resources.displayMetrics.density))
-        dusts += run
-        repo.commitLeave(cardId)
-        pool.drop(cardId)
-        run.progress.animateTo(1f, tween(DUST_MS, easing = LinearEasing))
-        dusts -= run
-      } catch (e: Exception) {
-        Log.e(TAG, "dissolve failed for $cardId", e)
-        repo.commitLeave(cardId)
-      }
-    }
-  }
-
   private inline fun guard(block: () -> Unit) {
     try { block() } catch (e: FeedException) { Log.w(TAG, "${e.code}: ${e.message}") }
   }
 
   private companion object {
     const val ORIGIN = "gui"
-    /** Main-thread wait for an Agent removal; on timeout the card is removed without dust. */
-    const val ANIMATOR_TIMEOUT_MS = 500L
     const val TAG = "TakuHome"
-    const val DUST_MS = 1100
   }
 }

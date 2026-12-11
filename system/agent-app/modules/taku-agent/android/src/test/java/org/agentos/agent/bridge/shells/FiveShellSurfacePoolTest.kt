@@ -245,7 +245,7 @@ class FiveShellSurfacePoolTest {
     val forbidden = listOf("ReactHostImpl(", "DefaultReactHost", "getDefaultReactHost", "ReactNativeHost(", "ReactInstanceManager", "TakuReactHost(", "react-refresh")
     val shells = File("src/main/java/org/agentos/agent/bridge/shells").listFiles { f -> f.extension == "kt" }!!.toList()
     val home = File("../../taku-home/android/src/main/java/org/agentos/agent/home")
-    val files = shells + listOf(File(home, "assistant/VoiceLiveShell.kt"), File(home, "ui/CardHotCutMembership.kt"), File(home, "ui/ReactCardPool.kt"))
+    val files = shells + listOf(File(home, "assistant/VoiceLiveShell.kt"))
     assertTrue(shells.size >= 6)
     for (file in files) {
       assertTrue(file.path, file.isFile)

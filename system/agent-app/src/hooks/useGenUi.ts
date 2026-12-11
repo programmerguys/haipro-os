@@ -10,9 +10,8 @@ import {compileGenerated, composeWithJev, parseUiView} from '../model/genuiCompo
 import {generationPrompt, templateSpec, uiSignature, type CardPresentation, type UiMetrics, type UiRequest, type UiView} from '../model/genui';
 import {record, type Json} from '../model/session';
 import {applyLayout, applyMatterSnapshot, applyPresentation, canSyncMatter, commandValues, ensureCard, getCard, genUiStore, rendererStore, updateCard} from '../model/genuiStore';
-import {flushCardView, scheduleCardViewSync} from '../panels/cardViewSync';
-import {getPanel, openPanel, pinPanel, unpinPanel} from '../panels/client';
-import {openMatterSurface} from '../panels/matterDemand';
+import {flushCardView, scheduleCardViewSync} from '../model/cardViewSync';
+import {openMatterSurface} from '../model/matterDemand';
 
 const layoutKey = (signature: string) => `taku.genui.layout.v3.${CATALOG_VERSION}.${signature}`;
 let obsoleteLayoutsPruned = false;
@@ -53,8 +52,8 @@ export function noteJevSetupOpened(): void {
 
 const hydrations = new Map<string, Promise<void>>();
 /**
- * A finished reply's saved state (edits, pin capability) can lag the reply itself: the native
- * record appears once the reply is projected (e.g. after a pending panel update). Its content is
+ * A finished reply's saved state (edits) can lag the reply itself: the native
+ * record appears once the reply is projected. Its content is
  * already complete and shown, so a failed load is retried quietly instead of reported.
  */
 const QUIET_HYDRATION_DELAYS = [1000, 3000, 8000, 20000];
@@ -137,46 +136,7 @@ async function resolveLayout(request: UiRequest, onProgress?: (view: UiView) => 
   return fallback;
 }
 
-/**
- * What the long-press menu may offer for a card: `pin` only for a reply the agent made a panel
- * (`mode:"panel"`, requested by the user or suited to one) that native says can be pinned;
- * `pinned` (Open panel, Unpin) for one already on Panels. Null otherwise: no pin action at all.
- */
-export function cardPanelActions(id: string): {pinned: boolean} | null {
-  const card = getCard(id);
-  if (!card?.hydrated || !card.pin) return null;
-  if (card.pin.panelId) return {pinned: true};
-  return card.request.mode === 'panel' && card.pin.canPin && card.pin.source ? {pinned: false} : null;
-}
-
-/** Only a committed native receipt reports Pinned; a failure leaves the previous capability. */
-export async function pinCardToPanels(id: string) {
-  const pin = getCard(id).pin;
-  if (!pin?.canPin || !pin.source) throw new Error('REPLY_INCOMPLETE');
-  const receipt = await pinPanel(pin.source);
-  updateCard(id, current => ({...current, pin: current.pin && receipt.listRevision >= current.pin.listRevision
-    ? {...current.pin, panelId: receipt.panel.panelId, listRevision: receipt.listRevision} : current.pin}));
-  return receipt.panel;
-}
-
-export async function unpinCard(id: string) {
-  const pin = getCard(id).pin;
-  if (!pin?.panelId) throw new Error('PANEL_NOT_FOUND');
-  const current = await getPanel(pin.panelId);
-  const receipt = await unpinPanel(pin.panelId, current.listRevision);
-  updateCard(id, current => ({...current, pin: current.pin && receipt.listRevision >= current.pin.listRevision
-    ? {...current.pin, panelId: null, listRevision: receipt.listRevision} : current.pin}));
-  await refresh(id);
-  return receipt;
-}
-
-export async function openPinnedCard(id: string) {
-  const pin = getCard(id).pin;
-  if (!pin?.panelId) throw new Error('PANEL_NOT_FOUND');
-  await openPanel(pin.panelId);
-}
-
-/** Native matter snapshots are the whole hydration: content, card view and pin capability together. */
+/** Native matter snapshots are the whole hydration: content and card view together. */
 async function hydrate(id: string): Promise<void> {
   if (getCard(id).hydrated) return;
   const existing = hydrations.get(id);
@@ -301,7 +261,7 @@ export function useGenUiCard(threadId: string, presentation: CardPresentation, a
     /** The layout fell back to the template because Jev is not set up; the card offers its setup page. */
     jevSetupNeeded: !primary && needsJevSetup(card.layoutFallback),
     submission: card.submissions[card.lastActionId],
-    meta: record(card.snapshot.meta), commands: record(card.snapshot.commands), pin: card.pin, review: card.review,
+    meta: record(card.snapshot.meta), commands: record(card.snapshot.commands), review: card.review,
     async retry() {
       if (!getCard(id).hydrated) await hydrate(id);
       updateCard(id, current => current.syncError ? {...current, syncError: ''} : current);
@@ -313,9 +273,6 @@ export function useGenUiCard(threadId: string, presentation: CardPresentation, a
       await flushCardView(id);
       await refresh(id);
     },
-    pinToPanels: () => pinCardToPanels(id),
-    unpin: () => unpinCard(id),
-    openPinned: () => openPinnedCard(id),
     dispatch: (actionId: string) => dispatchCard(id, actionId),
   };
 }

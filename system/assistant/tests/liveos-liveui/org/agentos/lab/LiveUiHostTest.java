@@ -699,10 +699,11 @@ public final class LiveUiHostTest {
         List<String> keys = new ArrayList<>(tree.keySet());
         check(keys.size() >= 300, "the whole src/ tree is editable: " + keys.size() + " files");
         for (String must : List.of("src/components/AgentChatScreen.tsx", "src/livehome/LiveHomeRoot.tsx", "src/liveshell/LiveControlCenterRoot.tsx",
+                "src/liveshell/LiveIslandRoot.tsx", "src/liveshell/designTokens.ts", "src/liveshell/liveDataStore.ts",
                 "src/i18n/index.ts")) check(tree.containsKey(must), "in reach: " + must);
         check(keys.stream().anyMatch(k -> k.startsWith("src/minusone/")) && keys.stream().anyMatch(k -> k.startsWith("src/liveapps/"))
                 && keys.stream().anyMatch(k -> k.startsWith("src/theme/")) && keys.stream().anyMatch(k -> k.startsWith("src/hooks/"))
-                && keys.stream().anyMatch(k -> k.startsWith("src/screens/")) && keys.stream().anyMatch(k -> k.startsWith("src/fusion/")), "every folder");
+                && keys.stream().anyMatch(k -> k.startsWith("src/screens/")) && keys.stream().anyMatch(k -> k.startsWith("src/liveshell/")), "every folder");
         check(keys.stream().noneMatch(k -> k.contains(".test.") || k.contains("/shots/")), "no tests or screenshot harnesses");
         Set<String> present = tree.keySet();
         // Packages and files outside src/ (../assistant tokens, assets) are taken as present; source files must exist.

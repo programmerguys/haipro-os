@@ -90,7 +90,7 @@ export function ProjectShot({language, theme}: {language: SampleLanguage; theme:
   const sidebar = (testID: string, create = false) => <View testID={testID} style={[styles.phone, {height: 720}]}>
     <ChatSidebar language={language} threads={[]} threadId="main" primaryThreadId="main" isMainChat now={NOW} insets={{top: 0, bottom: 0}} imeBottom={0}
       projects={{list: projects, computers: roster, initialCreate: create}}
-      actions={{openMainChat: noop, openProject: noop, createProject: async () => projects[0], openSettings: noop, openPanels: noop, openPlugins: noop, openScreens: noop, close: noop}}/>
+      actions={{openMainChat: noop, openProject: noop, createProject: async () => projects[0], openSettings: noop, openPlugins: noop, openScreens: noop, close: noop}}/>
   </View>;
   const conversation = (testID: string, sheet: boolean, sheetView: TaskRunView = view) => <View testID={testID} style={[styles.phone, {height: PHONE.height}]}>
     <View style={styles.titleRow}><Text style={[chatType.bodyXlMedium(), styles.primary]}>TAKU</Text></View>

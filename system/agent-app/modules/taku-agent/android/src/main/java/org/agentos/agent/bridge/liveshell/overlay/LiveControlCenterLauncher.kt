@@ -14,6 +14,7 @@ import org.agentos.agent.bridge.livehosts.lock.LiveLockCanvas
 import org.agentos.agent.bridge.livehosts.lock.LiveLockCanvasActivity
 import org.agentos.agent.bridge.livehosts.sysapps.LiveSysApps
 import org.agentos.agent.bridge.livehosts.sysapps.SysAppRoute
+import org.agentos.agent.bridge.liveshell.island.LiveIslandLauncher
 
 /**
  * Opens and closes the live control center (`LiveControlCenter` in [OverlayWindowHost]'s touch-pass-through window)
@@ -149,6 +150,7 @@ object LiveControlCenterLauncher {
  * am broadcast -a org.agentos.agent.action.SHOW_LIVE_LOCK_CANVAS -p <package>
  * am broadcast -a org.agentos.agent.action.SET_LIVE_LOCK_STATUS -p <package> --es status '{"agent":"working",…}'
  * am broadcast -a org.agentos.agent.action.OPEN_LIVE_SYS_APP -p <package> --es tool calc
+ * am broadcast -a org.agentos.agent.action.SHOW_LIVE_ISLAND -p <package>                  # also HIDE_
  * ```
  *
  * Starting an Activity from a broadcast is subject to background-activity-start rules; `am start` with the same
@@ -162,6 +164,8 @@ class LiveHostsReceiver : BroadcastReceiver() {
       LiveControlCenterLauncher.ACTION_TOGGLE -> LiveControlCenterLauncher.toggle(context, "broadcast")
       LiveLockCanvasActivity.ACTION_SHOW -> LiveLockCanvas.show(context)
       ACTION_SET_LOCK_STATUS -> LiveLockCanvas.store(context).publishStatus(intent.getStringExtra(EXTRA_STATUS))
+      LiveIslandLauncher.ACTION_SHOW -> LiveIslandLauncher.ensure(context, "broadcast")
+      LiveIslandLauncher.ACTION_HIDE -> LiveIslandLauncher.hide("broadcast")
       ACTION_OPEN_SYS_APP -> {
         val tool = intent.getStringExtra(EXTRA_TOOL)
         if (SysAppRoute.known(tool)) LiveSysApps.open(context, tool!!)

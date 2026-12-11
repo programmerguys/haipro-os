@@ -16,16 +16,40 @@ Everything under `src/` that is `.ts`, `.tsx`, `.js`, `.jsx` or `.json`:
 | Folder | What it is |
 | --- | --- |
 | `src/livehome/` | the home screen (desktop): `LiveHomeRoot.tsx`, `liveHomeTheme.ts`, icons, dock, wallpaper |
-| `src/liveshell/` | control center and floating notifications: `LiveControlCenterRoot.tsx`, quick switches |
+| `src/liveshell/` | the live shell and its primitives: the island (`LiveIslandRoot.tsx`, `islandModel.ts`), the control center (`LiveControlCenterRoot.tsx`), **`designTokens.ts`** (the design guardrail), **`liveDataStore.ts` / `useLiveData.ts`** (the live data bus) |
 | `src/liveapps/` | lock-screen canvas (`LiveLockCanvasRoot.tsx`) and the four system tools: clock, calculator, files, settings |
-| `src/components/` | the -1 page Taku Bot chat (`AgentChatScreen.tsx`) and every shared component |
-| `src/minusone/`, `src/fusion/` | the -1 feed and Fusion Mode pages |
-| `src/screens/`, `src/chat/`, `src/feed/`, `src/markdown/`, `src/panels/`, `src/settings/`, … | every other screen and view |
-| `src/theme/`, `src/i18n/`, `src/hooks/`, `src/model/`, `src/state/` | colours, fonts, copy, behaviour shared by all of them |
+| `src/minusone/`, `src/components/` | the -1 page (`MinusOneChatRoot.tsx`: the Taku Bot chat, nothing else) and every shared component (`AgentChatScreen.tsx`) |
+| `src/screens/`, `src/chat/`, `src/markdown/`, `src/settings/`, … | every other screen and view |
+| `src/ui/`, `src/theme/`, `src/i18n/`, `src/hooks/`, `src/model/`, `src/state/` | the chat card kit, colours, fonts, copy, behaviour shared by all of them |
+
+There is no `src/feed/`, `src/panels/` or `src/fusion/` page any more: the prefab Feed cards, the Panel pages and
+the tabbed -1 page were removed. Anything those showed is now a live surface you write here, fed by the live data
+bus ([livedata.md](livedata.md)); the feed's cards themselves (Taku Memory reminders, dining reservations) arrive on
+the bus as the `feed.cards` topic.
 
 `liveui/list` with a `prefix` shows what is there. Not editable: tests (`*.test.*`, `__tests__/`), screenshot harnesses
 (`shots/`), native code (`android/`, `ios/`, `modules/`), packages (`node_modules/`), and anything outside `src/`
 (native Kotlin needs a full build on the Mac).
+
+## The Living OS primitives (use them in every surface you write)
+
+```tsx
+import {useLiveData} from '../liveshell/useLiveData';
+import {themeFor, type, space, radius, safeArea} from '../liveshell/designTokens';
+import {home} from '../livehome/HomeBridge';
+
+const theme = themeFor('black');                       // background, text colours, statusBar: 'light'
+useEffect(() => { void home.setStatusBarStyle(theme.statusBar); }, []);   // desktop only: keep the clock visible
+const flight = useLiveData('trip.flight', {code: '', gate: '—', boardsAt: 0});   // re-renders only on this topic
+```
+
+- **Design tokens** (`designTokens.ts`): three surfaces (`black`, `warm`, `glass`), `text.onDark` / `text.onLight`,
+  the type ladder (`caption` … `display`), the 8 pt grid (`space(n)`, `spacing`), `radius`, `touch` (48) and
+  `safeArea` (16 side, 48 top, 150 bottom on the desktop). Stay inside them unless the owner asks for something else.
+- **Data** never goes into the code: a value that will change is a bus topic, so the next update is a `livedata/set`
+  instead of another `liveui/apply`.
+- **The island** (`LiveIslandRoot.tsx`) shows the `island` topic as a compact capsule (tap: a small card with up to
+  four rows). It only appears with the live shell on (`files/live_home_surface`). Usually you never edit its code.
 
 ## Copy-paste: one full round
 

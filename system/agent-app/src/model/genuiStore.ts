@@ -5,7 +5,7 @@ import {cardState, parseUiRequest, presentationRequest, presentationSourceId, sa
 import {list, record, type Json} from './session.ts';
 import {parseMainReply, parseUiView} from './genuiCompose.ts';
 import {CATALOG_VERSION} from './genuiCatalog.ts';
-import {parseCardView, parsePinCapability, type CardChange, type CardView, type PinCapability} from './panel.ts';
+import {parseCardView, type CardChange, type CardView} from './cardView.ts';
 
 export interface CardSubmission {requestId: string; fingerprint: string; phase: 'sending' | 'accepted' | 'unknown'; receipt?: Json}
 export const canSyncMatter = (presentation: CardPresentation): boolean => presentation.kind === 'matter' || presentation.reply.lifecycle.phase === 'completed';
@@ -36,7 +36,6 @@ export interface GenUiCardState {
   /** Latest canonical native /ui, including values hidden by pending local edits. */
   acknowledgedUi: Json;
   review: Json[];
-  pin: PinCapability | null;
   syncError: string;
   submissions: Record<string, CardSubmission>;
   lastActionId: string;
@@ -73,7 +72,7 @@ export function ensureCard(threadId: string, presentation: CardPresentation): st
     snapshot: {...state, meta: {}, commands: {}, ...(primary ? {assembly: primary.assembly} : {})},
     view: primary?.view ?? immediateView(request), hydrated: false, hydrationError: '', hydrationEdits: {}, editSequence: 0, editTokens: {},
     layoutResolved: !!primary, layoutError: '', layoutFallback: '', nativeRevision: 0, uiRevision: 0, baseUiRevision: 0,
-    acknowledgedUi: {}, review: [], pin: null, syncError: '', submissions: {}, lastActionId: '',
+    acknowledgedUi: {}, review: [], syncError: '', submissions: {}, lastActionId: '',
   }}}));
   return id;
 }
@@ -208,7 +207,7 @@ export function parseMatterPresentation(raw: unknown, threadId: string): CardPre
 }
 
 /**
- * One native snapshot carries three independently versioned projections. A UI-only or directory-only
+ * One native snapshot carries two independently versioned projections. A UI-only
  * change must not be discarded because the business revision did not move.
  */
 export function applyMatterSnapshot(value: unknown): boolean {
@@ -219,13 +218,6 @@ export function applyMatterSnapshot(value: unknown): boolean {
   const id = snapshot.matterId;
   if (!getCard(id)) return false;
 
-  const pin = parsePinCapability(snapshot.pin);
-  if (pin) updateCard(id, card => {
-    // Lease events and explicit reads may finish out of order. Directory state has
-    // its own revision even when the business/card-view revisions are unchanged.
-    if (card.pin && pin.listRevision < card.pin.listRevision) return card;
-    return JSON.stringify(pin) === JSON.stringify(card.pin) ? card : {...card, pin};
-  });
   const cardView = parseCardView(snapshot.cardView, id);
   if (cardView) mergeCardView(id, cardView);
 

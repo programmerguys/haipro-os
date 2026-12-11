@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {projectSession, projectThreads, projectWorkspaces, failedTaskDraft, itemStatus, continuedSessionRoot, sentImageId} from './session.ts';
+import {projectSession, projectThreads, projectWorkspaces, failedTaskDraft, itemStatus, sentImageId} from './session.ts';
 import {retainSessionBlocks} from './sessionStream.ts';
 
 // Run with the project's tsx test runner (or Node 22.18+ type stripping).
@@ -394,16 +394,11 @@ test('stream reconciliation discards a stale menu App identity after failure and
   }
 });
 
-test('Continue hides the failure card at once and a running turn never shows it', () => {
+test('a running or newer turn never shows the failure card', () => {
   const failedTurn = {id: 'turn-1', status: 'failed', items: [{id: 'u', type: 'userMessage', content: [{type: 'text', text: 'Original request'}]}]};
   const failed = {thread: {id: 't', turns: [failedTurn]}, native: {ready: true},
     task: {id: '123', state: 'failed', published: true, message: 'Request failed'}, request: {prompt: 'Original request'}, runtime: {turnId: 'turn-1', turnStarted: true}};
   assert.equal(projectSession(failed).taskFailure.taskId, '123');
-  // Tapping Continue: the accepted continuation replaces the failed task immediately.
-  const continued = projectSession(continuedSessionRoot(failed, '124'));
-  assert.equal(continued.taskFailure, null);
-  assert.equal(continued.running, true);
-  assert.equal(continued.taskId, '124');
   // Field case: the stale receipt still reports the old failed task while the new turn runs.
   const working = {...failed, thread: {id: 't', turns: [failedTurn, {id: 'turn-2', status: 'inProgress', items: []}]}, native: {ready: true, activeTurnId: 'turn-2'}};
   assert.equal(projectSession(working).taskFailure, null);

@@ -172,7 +172,7 @@ internal class ReactEmbeddedSurfaceFactory(private val context: Context) : Embed
     val viewHost = SurfaceControlViewHost(displayContext, display, hostInput)
     var surface: ReactSurface? = null
     try {
-      // navigationBarBottom: the chat's bottom safe-area inset (MinusOneFeedRoot). A change of it
+      // navigationBarBottom: the chat's bottom safe-area inset (MinusOneChatRoot). A change of it
       // rebuilds the surface (MinusOneSurfaceProvider.updateViewport), so it never goes stale.
       val props = Bundle().apply {
         putInt("densityDpi", viewport.densityDpi)

@@ -1,6 +1,6 @@
 ---
 name: taku-open-access
-description: Use Android commands to inspect and operate Taku OS conversations, drafts, accounts, approvals, skills, plugins, Notebook, Memory, Audio, Surf browser, workspaces, Panels, Feed, widgets, automatic Camera Menu Scan and the Dynamic Island. Also use it whenever the user asks to react to, like or put an emoji on their chat message (a reaction badge on the bubble, such as "add a 🎉 reaction" or "给这条消息点个赞") — reactions/set does that, so never just type the emoji or refuse.
+description: Use Android commands to inspect and operate Taku OS conversations, drafts, accounts, approvals, skills, plugins, Notebook, Memory, Audio, Surf browser, workspaces, Panels (data only), Feed (data only), widgets, automatic Camera Menu Scan and the Dynamic Island. Also use it whenever the user asks to react to, like or put an emoji on their chat message (a reaction badge on the bubble, such as "add a 🎉 reaction" or "给这条消息点个赞") — reactions/set does that, so never just type the emoji or refuse.
 ---
 
 # TakuOS open access
@@ -755,14 +755,13 @@ moves to **You’re all set** (`all_set`). Every AI connection page also offers 
 restores Home without requiring AI or showing a misleading connected/all-set screen. It does not
 clear the name, accounts or keys; an already started sign-in may still complete. Configure AI
 later from Taku AI settings, or explicitly reset onboarding to replay it. During `intro`, `name` and
-`connect_ai` Home composes only the wallpaper, the empty-Home message and the card (no Feed, home
+`connect_ai` Home composes only the wallpaper, the empty-Home message and the card (no -1 page, home
 pages, status bar or AI entry; assistant intents are ignored). During `all_set` Home shows the
-real Feed (its usual cards, or the Ask Taku invitation when empty) pinned to the Feed page, with
-the card on top. The AI entry shows its usual hint on arrival (`assistant/get` `hintExpanded:true`,
-folding back after 4 s as always). The entry and Feed cards work. **I’ll explore**, or tapping
-any Feed card or the Ask Taku invitation (the tap still reaches the card), completes onboarding;
-for Agents both are `onboarding/explore`. The card is
-not a Feed item and is not the SystemUI island, so `feed/list` never contains it.
+-1 page (the chat, or the Ask Taku invitation when the embedded chat is off) with the card on top.
+The AI entry shows its usual hint on arrival (`assistant/get` `hintExpanded:true`, folding back after
+4 s as always). **I’ll explore**, or tapping the Ask Taku invitation (the tap still opens the
+composer), completes onboarding; for Agents both are `onboarding/explore`. The card is not a Feed
+item and is not the SystemUI island, so `feed/list` never contains it.
 
 Progress is per Android user in `Settings.Secure` `taku_onboarding_step`
 (`intro`, `name`, `connect_ai`, `all_set`, `completed`, `dismissed`; missing or unknown means `intro`). A factory reset
@@ -883,6 +882,11 @@ A development device that must skip onboarding without AI can run
 directly, without the provider's checks.
 
 ## Home feed
+
+**Living OS: Home no longer draws a Feed page.** The provider below still stores, orders and expires cards for
+every publisher (Taku Memory, dining, `feed/publish`), and Home mirrors them onto the live data bus as the
+`feed.cards` topic. To show them, write a live surface that reads that topic (haipro-live-os skill,
+`references/livedata.md`); the -1 page is the conversation only. `feed/generate` is gone (`UNKNOWN_METHOD`).
 
 ```sh
 taku_call "$A" assistant/open '{"mode":"text"}'
@@ -1067,6 +1071,10 @@ settings put secure assist_touch_gesture_enabled 1
 Taku defaults to gesture mode, using the standard navigation-bar overlay. Quickstep's double tap is built into the ROM. Read `assistant/get` after system assist; `cmd voiceinteraction show` can time out despite opening. Older keyboard links targeting `org.agentos.assistant` redirect to the same Taku AI settings. Legacy `PanelActivity` notifications keep `task_id`; expired tasks open unavailable details. The older bottom-corner swipe is off by default. The platform patch provides hardware voice-key routing.
 
 ## Panels
+
+**Living OS: Panels have no Home pages and no chat pin action any more.** The Assistant still answers these
+calls for existing data, and `panels/open` no longer has a page to scroll to. For anything the owner wants to keep
+on screen, write a live surface instead (haipro-live-os skill: `liveui/*` + `livedata/*`).
 
 ```sh
 taku_call "$D" panels/describe '{}'

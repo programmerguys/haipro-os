@@ -1,5 +1,5 @@
 import type {Spec} from '@json-render/core';
-import {spacing, TEXT_VARIANTS} from '../feed/feedTokens';
+import {spacing, TEXT_VARIANTS} from '../ui/tokens';
 
 export type GalleryCategory = 'widgets' | 'layout' | 'text' | 'inputs' | 'lists' | 'feedback';
 

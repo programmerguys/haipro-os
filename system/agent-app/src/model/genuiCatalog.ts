@@ -1,8 +1,8 @@
 import {schema} from '@json-render/react-native/schema';
 import {defineCatalog} from '@json-render/core';
 import {z} from 'zod';
-import {TEXT_VARIANTS} from '../feed/feedTokens.ts';
-import {ICONS} from '../feed/feedCatalog.ts';
+import {TEXT_VARIANTS} from '../ui/tokens.ts';
+import {ICONS} from '../ui/icons.ts';
 import {validUiValue} from './genui.ts';
 
 export const CATALOG_VERSION = 'taku-chat-feed-1';

@@ -2,7 +2,6 @@ import React, {useEffect, useState} from 'react';
 import {ActivityIndicator, Platform, StyleSheet, Text, View} from 'react-native';
 import {Redirect} from 'expo-router';
 import ComponentGallery from '../gallery/ComponentGallery';
-import {FeedShot} from '../gallery/FeedGallery';
 import {AppPermissionsScreen} from '../components/AppPermissionsScreen';
 import {isPermissionMode} from '../model/appPermissions';
 import {createFixturePermissionsRepository, FIXTURE_NOW} from '../model/appPermissionsFixture';
@@ -27,8 +26,6 @@ export default function ComponentsPage() {
   if (fontError) return <View style={styles.loading}><Text style={typography('body', true)}>Component fonts failed to load: {fontError.message}</Text></View>;
   if (!fonts || !assetBase) return <View style={styles.loading}><ActivityIndicator color={colors.ink}/><Text style={typography('body', true)}>Loading component catalog…</Text></View>;
   const params = new URLSearchParams(window.location.search);
-  const feedShot = params.get('feed');
-  if (feedShot) return <FeedShot assetBase={assetBase} cardId={feedShot}/>;
   const permissions = params.get('permissions');
   if (permissions !== null) return <PermissionsShot mode={permissions}/>;
   // `?proactive=panel|empty|error|<source>|chat` (`&sample=zh` for Chinese sample content): Proactivity on its sample bus.

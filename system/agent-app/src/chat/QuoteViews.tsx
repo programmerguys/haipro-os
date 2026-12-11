@@ -56,7 +56,7 @@ const styles = themedStyles(() => StyleSheet.create({
   chip: {flexDirection: 'row', alignItems: 'center', gap: 8, borderRadius: 16, backgroundColor: chatColors.fillControl, paddingLeft: 10, paddingRight: 8, paddingVertical: 8},
   bar: {alignSelf: 'stretch', width: 2, borderRadius: 1, backgroundColor: chatColors.textTertiary},
   chipText: {flex: 1, color: chatColors.textTertiary},
-  // The panel chip's close disc (PanelEditing.tsx).
+  // The chip's close disc.
   remove: {width: 18, height: 18, borderRadius: 9, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.48)'},
   sent: {alignSelf: 'flex-end', maxWidth: '85%', marginTop: 6, borderRadius: 12, backgroundColor: chatColors.fillControl, paddingHorizontal: 12, paddingVertical: 8},
   sentText: {color: chatColors.textTertiary},

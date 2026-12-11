@@ -132,7 +132,7 @@ feed feed/retract '{"id":"rec.docs.feed-example"}'
 | `ui` | `catalog:"taku-feed-1"`，`spec.root` 指向 `spec.elements` 中的节点；`state` 保存初始交互状态 |
 | `actions` | 动作 ID 对应 `label` 和 `intent`；交互通过 `dispatch` 引用已声明 ID |
 
-正文可用组件及属性以 [feedCatalog.ts](../system/agent-app/src/feed/feedCatalog.ts) 为准。使用目录内的布局、文字、图片和交互组件及颜色/字号令牌，宽度适配宿主，半宽卡片主体为正方形。图片引用支持 `https://` 或 APK 中实际存在的 `asset:feed/…`，远程 SVG 受静态子集约束。原生 Pin 对远程图片的显示能力有独立限制。
+正文可用组件及属性曾以 `feedCatalog.ts` 为准（Living OS 2026-12-12 已移除：Home 不再渲染卡片正文，已发布卡片以实时数据总线 `feed.cards` 主题供活体界面读取）。使用目录内的布局、文字、图片和交互组件及颜色/字号令牌，宽度适配宿主，半宽卡片主体为正方形。图片引用支持 `https://` 或 APK 中实际存在的 `asset:feed/…`，远程 SVG 受静态子集约束。原生 Pin 对远程图片的显示能力有独立限制。
 
 `feed/publish` 校验外层和根节点，完整主体校验在渲染端进行，失败时显示 `summary`。发布前可使用同一个校验器，先在 `system/agent-app` 安装项目依赖，使用 Node 22.18+ 或 24。
 

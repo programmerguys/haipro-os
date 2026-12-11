@@ -1,5 +1,13 @@
 # Taku Home feed contract (`taku.feed-card/1`)
 
+> **Living OS (2026-12-12): the feed is data only.** Home no longer draws a Feed page, the `TakuFeedCard` and
+> `TakuPanel` React roots, the `taku-feed-1` renderer (`src/feed/`), Panel pages and `feed/generate` (with its
+> `TakuFeedGeneration` headless task) are gone. The provider (`content://org.agentos.agent.home-feed`), the card
+> schema, storage, pins, removal, events and intents below are unchanged for publishers (Taku Memory, dining,
+> Agents), and `feed/FeedBusMirror.kt` projects the held cards onto the live data bus topic `feed.cards`
+> (`haipro.live-data/1`, modules/taku-agent `liveshell/data/`), where any live surface an Agent writes can show
+> them. The -1 page (`MinusOneFeed`) is the conversation only. Sections on rendering below are historical.
+
 The feed is one pipeline with replaceable sources:
 
 ```text
@@ -108,54 +116,20 @@ The developer web gallery may still serve bundled assets from its configured loc
 The native `source.icon` and `pin.icon.src` metadata retain their separate envelope rules;
 these card-body rules do not add network-image rendering to native pin pills.
 
-## React Native side
-
-* Root component registered with `AppRegistry`: **`TakuFeedCard`**, initial props `{cardId: string}`.
-* The root renders the card body on a **transparent** background; the native shell draws the glass
-  surface and padding. Width is the surface's inner width (356dp full, 158dp half; control: 372dp).
-* The root wraps content in a `View` with `onLayout` and reports its height via `reportCardHeight`.
-* json-render action **`dispatch`** `{actionId: string, select?: string[]}` → `TakuHome.dispatchAction(cardId, actionId, valuesJson)`
-  where values is an object of `{statePath: value}` for each `select` path.
-
 ## Native module `TakuHome`
 
-| Member | Kind | Notes |
-|---|---|---|
-| `getCard(cardId)` | sync → `string \| null` | FeedCard JSON. |
-| `readAssetText(path)` | sync → `string \| null` | UTF-8 text of an APK asset under `feed/` (SVG). |
-| `reportCardHeight(cardId, heightDp)` | sync | Native sizes the surface to this height. |
-| `dispatchAction(cardId, actionId, valuesJson)` | async → `string` | `{"ok":true,"result":{…}}` or `{"ok":false,"code","message"}`. |
-| `onCardChanged` | event `{cardId}` | Re-read with `getCard`. |
-| `beginFeedGeneration(attemptId)` | sync → `boolean` | Internal headless-task claim for the exact active ReactContext. |
-| `completeFeedGeneration(attemptId, receiptJson)` | sync → `boolean` | Internal one-shot preparation receipt; never publishes. |
-| `panelNavigation()` | sync → `string` | Raw `{available: string[], visible: string[], selectedPanelId: string \| null}`. Never throws; before the first projection, with HomeActivity stopped or with a foreign Assistant contract it is `{"available":[],"visible":[],"selectedPanelId":null}`. |
-| `onPanelsChanged` | event `{listRevision}` | A committed Panel directory change, cross-process included. An invalidation token: reread every page, never infer a delta. |
-| `onPanelNavigation` | event `{available,visible,selectedPanelId}` | Emitted on every settled selection or mounted-page change. |
-
-`openPanel` is gone. Opening a panel uses the Assistant operation
-`callAgent('panels', {operation:'open', args:{panelId}})`.
-
-## Panel pages
-
-Desktop panel pages are not feed cards. Compose mounts the RN root **`TakuPanel`** with props
-`{panelId}` only; the root resolves the matter through the Assistant (`panels/get` +
-`readMatter`) and renders the same `GenUiCard` the chat renders. Compose owns the page title,
-order, pager keys (`panelId`) and lifecycle; it mounts the selected page plus at most one page
-either side. A page that is mounted but not selected holds no matter subscription: the shared
-coordinator in `src/panels/matterDemand.ts` subscribes only when
-`visible.includes(panelId) && selectedPanelId === panelId`, under two leases of at most 32
-matters. Continue calls `TakuAgent.openPanelConversation(panelId)` and sends nothing itself.
-`content://org.agentos.agent.panel-navigation` (method `navigation`) projects the same pager
-state for shell callers; unknown methods answer `{ok:false,code:"UNKNOWN_METHOD",message}`.
-
-Long-pressing the desktop card opens the Unpin menu. Normal input, selection and action taps keep their existing behavior. The menu uses the shared card's native Unpin operation and displays its errors. A root runs one read at a time and coalesces invalidations received during that read into the latest pending read. Starting directory observation is idempotent. The initial directory replay is retained: it can include a commit that arrived while the root was starting, and the root coalesces it with its initial read.
+What remains for the chat: the `VoiceEffectExpoView` view, `readAssetText(path)` (sync → `string | null`, UTF-8
+text of an APK asset under `feed/`, SVG only; chat cards draw `asset:feed/…` icons) and `openAiSetup(service)`.
+The card, generation and Panel members (`getCard`, `reportCardHeight`, `dispatchAction`, `onCardChanged`,
+`beginFeedGeneration`, `completeFeedGeneration`, `panelNavigation`, `onPanelsChanged`, `onPanelNavigation`) and the
+`content://org.agentos.agent.panel-navigation` provider were removed with the Feed and Panel pages.
 
 ## Agent access
 
 `content call --uri content://org.agentos.agent.home-feed --method <method> --arg '<json>'`
 returns `Bundle[{result=<json>}]` with `ok`. Methods: `feed/list`, `feed/get`, `feed/remove`,
 `feed/restore`, `feed/pin`, `feed/unpin`, `feed/reorder-pins`, `feed/action`, `feed/ask-taku`,
-`feed/publish`, `feed/retract`, `feed/load-more`, `feed/reset`, `feed/generate`.
+`feed/publish`, `feed/retract`, `feed/load-more`, `feed/reset` (`feed/generate` was removed: `UNKNOWN_METHOD`).
 See `README.md` for parameters and errors.
 
 Dismissals have no count-based eviction limit: removing later cards cannot reveal
@@ -456,32 +430,4 @@ off the main thread.
 
 ## React Native notes
 
-Implementation: `src/feed/` (`feedCatalog.ts` = `taku-feed-1`, `feedRegistry.tsx` renderers,
-`FeedCardRoot.tsx` = `TakuFeedCard`, `native.ts` = `TakuHome` wrapper). `validateFeedSpec(spec, state, actionIds)`
-is the full check (json-render structure + every element's prop schema + events + dispatched actionIds);
-`npm test` runs it over `sample-feed.json`, and the root renders the card `summary` instead of a rejected
-or crashing spec (never a blank card).
-
-* **Components**: Column, Row, Spacer, Text, Value, Icon, AppHeader, CornerTag, Inset, MessageQuote, Button,
-  IconButton, Tags, Segmented, ProductImage, Image, Avatar, Checklist, ProgressBar, ArcGauge, MapRoute,
-  OptionRow, MediaStack, SlideToAct, Pager, Dots. Descriptions and the generation prompt live in the catalog
-  (`feedCatalog.prompt()`). Colors and type are tokens only (`tone`, `variant`, `fill`).
-* **Events**: Button/IconButton/OptionRow/MediaStack `press`, SlideToAct `complete` (after a confirm haptic;
-  the thumb resets when `dispatchAction` settles), Segmented/Checklist/Pager `change`. Every binding must be
-  `{"action":"dispatch","params":{"actionId","select?"}}` under the element field `on`, for example
-  `"on":{"press":{"action":"dispatch","params":{"actionId":"open"}}}`. Elements may only use `type`, `props`,
-  `children`, `visible`, `on` and `repeat`; any other field (such as `events`, which json-render ignores) and a
-  Button or IconButton without `on.press` are rejected (`INVALID_SPEC` for `feed/generate`; the summary at render).
-  While a dispatch is pending the button shows a spinner;
-  a `{"ok":false}` result is shown under the body as text.
-* **Per-page actions**: a Pager cannot change an actionId, so a card with per-page actions renders one button row
-  per page with `"visible": {"$state":"/ui/page","eq":<i>}` (see `slack-uiux`), and also selects `/ui/page`.
-* **State paths** used by the sample: `/ui/page` (Pager + Dots), `/ui/size` (Segmented), `/ui/done` (Checklist).
-* **Sizes**: a `half` body renders square (`aspectRatio: 1`, so 158×158) and its root Column should use
-  `flex: 1`; `control` bodies are 56dp tall inside the 4dp padded 64dp track.
-* **Glass**: React Native cannot blur what is behind it. Sub-surfaces that are blurred in the design
-  (Uber option row, Instagram front post, slide thumb) use their flat translucent token (`surface/800`, `surface/900`).
-* **Pin glyphs** used by the sample: `sun`, `moon`, `car`, `lock`, `list` (`PixelGlyphs.kt` must define them).
-* **Ask Taku handoff**. The Feed creates a conversation and saves the prompt as its editable draft.
-  The Feed opens `org.agentos.agent/.MainActivity` with the saved `threadId` after the commit.
-  A successful action returns the `threadId`, `draft`, and `eventCursor`. The handoff never submits a request.
+Removed with the Feed page (Living OS). Card bodies are no longer rendered; see the banner at the top.

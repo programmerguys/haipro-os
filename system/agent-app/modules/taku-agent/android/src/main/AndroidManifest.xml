@@ -117,7 +117,7 @@
         <data android:scheme="liveapp" />
       </intent-filter>
     </activity>
-    <!-- Automation entries for the three hosts, adb / DUMP holders only (LiveHostsReceiver). -->
+    <!-- Automation entries for the live hosts and the island, adb / DUMP holders only (LiveHostsReceiver). -->
     <receiver android:name="org.agentos.agent.bridge.liveshell.overlay.LiveHostsReceiver" android:exported="true"
       android:permission="android.permission.DUMP">
       <intent-filter>
@@ -127,6 +127,8 @@
         <action android:name="org.agentos.agent.action.SHOW_LIVE_LOCK_CANVAS" />
         <action android:name="org.agentos.agent.action.SET_LIVE_LOCK_STATUS" />
         <action android:name="org.agentos.agent.action.OPEN_LIVE_SYS_APP" />
+        <action android:name="org.agentos.agent.action.SHOW_LIVE_ISLAND" />
+        <action android:name="org.agentos.agent.action.HIDE_LIVE_ISLAND" />
       </intent-filter>
     </receiver>
     <provider

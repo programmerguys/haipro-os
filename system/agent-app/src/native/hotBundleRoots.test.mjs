@@ -34,12 +34,12 @@ function assertReportsFirstFrame(label, text) {
 
 test('every AppRegistry root reports its first frame to the hot-bundle watchdog', () => {
   const roots = registeredRoots();
-  assert.deepEqual(roots.map(r => r.name).sort(), ['LiveControlCenter', 'LiveHomeRoot', 'LiveLockCanvasRoot', 'LiveSysAppsRoot', 'MinusOneFeed', 'TakuFeedCard', 'TakuPanel']);
+  assert.deepEqual(roots.map(r => r.name).sort(), ['LiveControlCenter', 'LiveHomeRoot', 'LiveIsland', 'LiveLockCanvasRoot', 'LiveSysAppsRoot', 'MinusOneFeed']);
   for (const {name, path} of roots) assertReportsFirstFrame(`${name} (${path})`, source(path));
 });
 
 test('the -1 page root reports its first frame (regression)', () => {
-  assertReportsFirstFrame('MinusOneFeedRoot', source('src/minusone/MinusOneFeedRoot'));
+  assertReportsFirstFrame('MinusOneChatRoot', source('src/minusone/MinusOneChatRoot'));
 });
 
 test('the expo-router app root reports its first frame', () => {

@@ -112,3 +112,19 @@
   public static ** INSTANCE;
   public void open(android.content.Context, java.lang.String);
 }
+# Living OS primitives (bridge/liveshell/island/, bridge/liveshell/data/). Expo builds TakuLiveIsland and TakuLiveData
+# from expo-module.config.json by class name, and taku-home starts the resident island through LiveIslandLauncher.
+# Renamed or stripped, the island (src/liveshell/LiveIslandRoot.tsx, the `LiveIsland` root) would never get a window
+# or hear its first frame, and every live surface would read an empty data bus. liveshell/LiveShellKeepRulesTest.kt
+# pins these names against the real classes and expo-module.config.json.
+-keep class org.agentos.agent.bridge.liveshell.island.LiveIslandBridgeModule {
+  public <init>();
+}
+-keep class org.agentos.agent.bridge.liveshell.data.LiveDataBridgeModule {
+  public <init>();
+}
+-keep class org.agentos.agent.bridge.liveshell.island.LiveIslandLauncher {
+  public static ** INSTANCE;
+  public void ensure(android.content.Context, java.lang.String);
+  public void hide(java.lang.String);
+}

@@ -11,7 +11,7 @@ import java.io.File
 class LiveHomeHostWiringTest {
   private val homeScreen = File("src/main/java/org/agentos/agent/home/ui/HomeScreen.kt").readText()
   private val host = File("src/main/java/org/agentos/agent/home/livehome/LiveHomeHost.kt").readText()
-  private val pagerBody = homeScreen.substring(homeScreen.indexOf("HorizontalPager("), homeScreen.indexOf("// The desktop's navigation state"))
+  private val pagerBody = homeScreen.substring(homeScreen.indexOf("HorizontalPager("), homeScreen.indexOf("TopEdgeBlur(scene"))
 
   @Test fun theMainDesktopPageIsLiveOnlyWithAHostAndKeepsTheNativePageAsItsFallback() {
     val live = Regex("""page == PAGE_HOME && liveHome != null -> LiveHomePage\(liveHome\) \{\s*HomePage\(controller, 0,""")
@@ -29,7 +29,7 @@ class LiveHomeHostWiringTest {
 
   @Test fun theMinusOneSurfaceLayerStaysOutsideThePager() {
     // PR #168: the -1 SurfaceView must never ride inside a pager page.
-    val layer = homeScreen.indexOf("if (minusOne != null) MinusOneSurfaceLayer(minusOne, pager, PAGE_FEED)")
+    val layer = homeScreen.indexOf("if (minusOne != null) MinusOneSurfaceLayer(minusOne, pager, PAGE_MINUS_ONE)")
     assertTrue(layer > 0)
     assertTrue(layer < homeScreen.indexOf("HorizontalPager("))
     assertFalse(pagerBody.contains("MinusOneSurfaceLayer"))

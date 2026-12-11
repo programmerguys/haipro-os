@@ -28,14 +28,8 @@ const mocks = new Map([
   ['../native/agent', mock(`export const callAgent = (...args) => runtime.callAgent(...args);
     export const newRequestId = () => 'request-' + ++runtime.sequence;
     export const launchThreadId = () => runtime.threadId;
-    export const launchPanelTarget = async () => runtime.target && !runtime.consumed.has(runtime.target.launchId) ? {...runtime.target} : null;
-    export const isPanelLaunchConsumed = id => runtime.consumed.has(id);
-    export const consumePanelLaunch = async id => {
-      if (runtime.failConsumption) throw new Error('disk full');
-      runtime.consumed.add(id); runtime.events.push(['consume', id]);
-    };
     export const onOpenThread = listener => {runtime.openListeners.add(listener); return {remove() {runtime.openListeners.delete(listener);}};};
-    export const selectConversation = id => {runtime.selections.push(id || null); runtime.target = null; runtime.threadId = id || '';};
+    export const selectConversation = id => {runtime.selections.push(id || null); runtime.threadId = id || '';};
     export const setHandoffCandidate = report => {runtime.handoffs.push(report.threadId || null); runtime.sending = report.sending;};
     export const subscribeSession = () => ({remove() {}});
     export const watchConversationVisible = listener => {
@@ -54,17 +48,15 @@ registerHooks({resolve(specifier, context, nextResolve) {
 }});
 const {useAgentController} = await import('./useAgentController.ts');
 
-const target = {panelId: 'panel-a', sourceVersion: 3, originThreadId: 'thread-a', launchId: 'launch-a'};
 const pendingKey = id => `taku.agent.pending.v1.${id}`;
 const draftKey = id => `taku.agent.draft.v1.${id}`;
-const accepted = (args, panelId) => ({threadId: panelId === 'panel-b' ? 'thread-b' : 'thread-a',
-  requestId: args.requestId, state: 'queued', ...(panelId ? {panelId} : {})});
+const accepted = args => ({threadId: 'thread-a', requestId: args.requestId, state: 'queued'});
 const deferred = () => {let resolve; const promise = new Promise(yes => {resolve = yes;}); return {promise, resolve};};
 
 function reset(t) {
-  Object.assign(runtime, {sequence: 0, storage: new Map(), drafts: new Map(), receipts: new Map(), consumed: new Set(),
-    events: [], calls: [], lookups: [], completed: [], handoffs: [], selections: [], closes: 0, conversationStarted: true, visibilityListeners: new Set(), openListeners: new Set(), attachmentListeners: new Set(), target: {...target}, threadId: 'thread-a',
-    failConsumption: false, mounts: [], receipt: async (args, panelId) => accepted(args, panelId)});
+  Object.assign(runtime, {sequence: 0, storage: new Map(), drafts: new Map(), receipts: new Map(),
+    events: [], calls: [], lookups: [], completed: [], handoffs: [], selections: [], closes: 0, conversationStarted: true, visibilityListeners: new Set(), openListeners: new Set(), attachmentListeners: new Set(), threadId: 'thread-a',
+    mounts: [], receipt: async args => accepted(args)});
   runtime.callAgent = async (action, params = {}) => {
     const threadId = params.threadId;
     const snapshot = () => runtime.drafts.get(threadId) || {threadId, revision: '', text: '', attachments: []};
@@ -82,11 +74,6 @@ function reset(t) {
       runtime.drafts.set(threadId, next);
       return next;
     }
-    if (action === 'panels' && params.operation === 'get') {
-      const panel = {panelId: params.args.panelId, originThreadId: 'thread-a', matterId: 'thread-a/card', sourceVersion: runtime.panelVersion ?? 3,
-        metadataRevision: 1, title: 'Plan', position: 0};
-      return {panel, sourceState: {state: 'current'}, updateReceipt: runtime.panelUpdate ?? null, capabilities: {canOpen: true, canContinue: true, canUnpin: true}, listRevision: 1};
-    }
     if (action === 'composer/plugin/add' || action === 'composer/plugin/remove') {
       const current = snapshot();
       assert.equal(params.expectedRevision, current.revision);
@@ -100,7 +87,7 @@ function reset(t) {
       const args = {...params, text: snapshot().text};
       assert.equal(params.revision, snapshot().revision);
       runtime.calls.push(args);
-      const receipt = await runtime.receipt(args, args.panelId);
+      const receipt = await runtime.receipt(args);
       runtime.receipts.set(args.requestId, receipt);
       if (receipt.state === 'queued') {
         runtime.completed.push({...args, threadId: receipt.threadId});
@@ -110,7 +97,7 @@ function reset(t) {
     }
     if (action === 'composer/receipt') {
       runtime.lookups.push(params);
-      if (params.action) return runtime.receipt(params, params.panelId);
+      if (params.action) return runtime.receipt(params);
       return runtime.receipts.get(params.requestId) || {threadId, requestId: params.requestId, state: 'missing'};
     }
     if (action === 'composer/settle') return runtime.receipts.get(params.requestId) || {threadId, requestId: params.requestId, state: 'missing'};
@@ -190,44 +177,8 @@ async function send(host, text) {
   host.result.onSend();
   await flush(host);
 }
-function open(next) {
-  runtime.target = {...next}; runtime.threadId = next.originThreadId;
-  for (const listener of runtime.openListeners) listener(next.originThreadId, {...next});
-}
-
-test('an accepted continuation consumes the restored launch before retiring its pending receipt', async t => {
-  reset(t);
-  const first = mount(); await flush(first);
-  await send(first, 'Update the panel');
-  assert.equal(runtime.calls[0].action, 'continue');
-  assert.equal(runtime.consumed.has('launch-a'), true);
-  assert.ok(runtime.events.findIndex(event => event[0] === 'consume') < runtime.events.findIndex(event => event[0] === 'remove'));
-  assert.equal(runtime.storage.has(pendingKey('thread-a')), false);
-  first.unmount();
-  const restored = mount(); await flush(restored);
-  await send(restored, 'An ordinary follow-up');
-  assert.equal(runtime.calls.at(-1).action, 'sendMessage');
-});
-
-test('a reconciled accepted pending continuation consumes its original launch after restart', async t => {
-  reset(t);
-  runtime.target.sourceVersion = 4;
-  const pending = {threadId: 'thread-a', requestId: 'interrupted-request', text: 'Update before restart', action: 'continue',
-    panel: {panelId: 'panel-a', expectedSourceVersion: 3, launchId: 'launch-a'}, baselineBlockIds: [], baselineTurnIds: []};
-  runtime.storage.set(pendingKey('thread-a'), JSON.stringify(pending));
-  runtime.storage.set(draftKey('thread-a'), pending.text);
-  const restored = mount(); await flush(restored);
-  assert.equal(runtime.calls.length, 0);
-  assert.equal(runtime.lookups[0].requestId, pending.requestId);
-  assert.equal(runtime.lookups[0].expectedSourceVersion, 3);
-  assert.equal(runtime.consumed.has('launch-a'), true);
-  assert.equal(runtime.storage.has(pendingKey('thread-a')), false);
-  await send(restored, 'A later ordinary turn');
-  assert.equal(runtime.calls.at(-1).action, 'sendMessage');
-});
-
 test('a send in flight names its conversation for the island handoff, and an idle one clears it', async t => {
-  reset(t); runtime.target = null;
+  reset(t);
   const gate = deferred(); runtime.receipt = () => gate.promise;
   const host = mount(); await flush(host);
   assert.equal(runtime.handoffs.at(-1), null);
@@ -255,7 +206,7 @@ test('New task creates a separate conversation without changing TAKU', async t =
 });
 
 test('New task during a send opens once the send ends instead of being dropped', async t => {
-  reset(t); runtime.target = null;
+  reset(t);
   const gate = deferred(); runtime.receipt = () => gate.promise;
   const host = mount(); await flush(host);
   assert.equal(host.result.onDraftChange('Plan the trip'), true); await flush(host);
@@ -269,136 +220,20 @@ test('New task during a send opens once the send ends instead of being dropped',
 });
 
 test('every outside open is counted, reopening the selected conversation included', async t => {
-  reset(t); runtime.target = null;
+  reset(t);
   const host = mount(); await flush(host);
   assert.equal(host.result.draftSessionId, 'thread-a');
   assert.equal(host.result.externalOpens, 0);
   // The island card reopens the conversation that is already selected: no thread change to watch.
   runtime.threadId = 'thread-a';
-  for (const listener of runtime.openListeners) listener('thread-a', null);
+  for (const listener of runtime.openListeners) listener('thread-a');
   await flush(host);
   assert.equal(host.result.draftSessionId, 'thread-a');
   assert.equal(host.result.externalOpens, 1);
-  // A refused Panel route still asks the chat to come forward and show its error.
-  for (const listener of runtime.openListeners) listener('thread-a', null, new Error('Panel target unavailable'));
+  // A refused route still asks the chat to come forward and show its error.
+  for (const listener of runtime.openListeners) listener('thread-a', new Error('Conversation unavailable'));
   await flush(host);
   assert.equal(host.result.externalOpens, 2);
-});
-
-test('a deliberate same-panel reopen remains a fresh continuation after acceptance', async t => {
-  reset(t);
-  const host = mount(); await flush(host);
-  await send(host, 'First panel edit');
-  open({...target, launchId: 'launch-reopened'}); await flush(host);
-  await send(host, 'Second panel edit');
-  assert.deepEqual(runtime.calls.map(call => call.action), ['continue', 'continue']);
-  assert.deepEqual([...runtime.consumed], ['launch-a', 'launch-reopened']);
-});
-
-for (const next of [{...target, launchId: 'launch-same-panel'},
-  {panelId: 'panel-b', sourceVersion: 0, originThreadId: 'thread-b', launchId: 'launch-other-panel'}]) {
-  test(`an old acceptance preserves newer navigation ${next.launchId}`, async t => {
-    reset(t);
-    const gate = deferred(); runtime.receipt = () => gate.promise;
-    const host = mount(); await flush(host);
-    await send(host, 'The older panel edit');
-    const sent = runtime.calls[0];
-    assert.equal(JSON.parse(runtime.storage.get(pendingKey('thread-a'))).panel.launchId, 'launch-a');
-    open(next); await flush(host);
-    gate.resolve(accepted(sent, 'panel-a')); await flush(host);
-    assert.deepEqual([...runtime.consumed], ['launch-a']);
-    runtime.receipt = async (args, panelId) => accepted(args, panelId);
-    await send(host, 'Edit the newly selected panel');
-    assert.equal(runtime.calls.at(-1).action, 'continue');
-    assert.equal(runtime.calls.at(-1).panelId, next.panelId);
-    assert.equal(runtime.consumed.has(next.launchId), true);
-  });
-}
-
-for (const state of ['notSent', 'deliveryUnknown']) {
-  test(`${state} retains the continuation target through controller restoration`, async t => {
-    reset(t);
-    runtime.receipt = async (args, panelId) => ({...accepted(args, panelId), state, code: 'SOURCE_CHANGED'});
-    const first = mount(); await flush(first);
-    await send(first, 'Keep this panel edit');
-    assert.equal(runtime.consumed.size, 0);
-    // Not sent: the text is back in the composer. Unknown: it stays in its message and pending card, not also in the composer.
-    assert.equal(first.result.draft, state === 'notSent' ? 'Keep this panel edit' : '');
-    if (state !== 'notSent') assert.equal(first.result.pendingSubmission?.text, 'Keep this panel edit');
-    assert.equal(runtime.storage.has(pendingKey('thread-a')), state !== 'notSent');
-    first.unmount();
-    if (state === 'deliveryUnknown') {
-      const request = runtime.calls[0];
-      runtime.receipts.set(request.requestId, accepted(request, request.panelId));
-    }
-    runtime.receipt = async (args, panelId) => accepted(args, panelId);
-    const restored = mount(); await flush(restored);
-    if (state === 'notSent') await send(restored, 'Retry the panel edit');
-    assert.equal(runtime.calls.at(-1).action, 'continue');
-    assert.equal(runtime.consumed.has('launch-a'), true);
-  });
-}
-
-test('a thrown continuation request preserves the target and original pending identity', async t => {
-  reset(t);
-  runtime.receipt = async () => {throw new Error('gateway unavailable');};
-  const host = mount(); await flush(host);
-  await send(host, 'Keep after failure');
-  assert.equal(runtime.consumed.size, 0);
-  assert.equal(host.result.draft, '', 'the unconfirmed message is not also left in the composer');
-  assert.equal(host.result.pendingSubmission?.text, 'Keep after failure');
-  const stored = JSON.parse(runtime.storage.get(pendingKey('thread-a')));
-  assert.equal(stored.panel.launchId, 'launch-a');
-  assert.equal(runtime.calls.every(call => call.requestId === stored.requestId), true);
-});
-
-test('failed durable consumption keeps pending evidence for the accepted receipt', async t => {
-  reset(t); runtime.failConsumption = true;
-  const host = mount(); await flush(host);
-  await send(host, 'Keep until consumption commits');
-  assert.equal(runtime.consumed.size, 0);
-  assert.equal(runtime.storage.has(pendingKey('thread-a')), true);
-  runtime.failConsumption = false;
-  host.result.onRetrySubmission(); await flush(host);
-  assert.equal(runtime.consumed.has('launch-a'), true);
-  assert.equal(runtime.storage.has(pendingKey('thread-a')), false);
-});
-
-test('a controller that read its target before an older controller consumed it sends an ordinary turn', async t => {
-  reset(t);
-  const remounted = mount(); await flush(remounted);
-  runtime.consumed.add('launch-a');
-  await send(remounted, 'Send after the older controller retired its receipt');
-  assert.equal(runtime.calls.at(-1).action, 'sendMessage');
-});
-
-test('reconciling an old saved receipt preserves a newer same-panel launch after restart', async t => {
-  reset(t);
-  runtime.target = {...target, launchId: 'launch-new'};
-  const pending = {threadId: 'thread-a', requestId: 'old-request', text: 'An earlier edit', action: 'continue',
-    panel: {panelId: 'panel-a', expectedSourceVersion: 3, launchId: 'launch-a'}, baselineBlockIds: [], baselineTurnIds: []};
-  runtime.storage.set(pendingKey('thread-a'), JSON.stringify(pending));
-  const restored = mount(); await flush(restored);
-  assert.deepEqual([...runtime.consumed], ['launch-a']);
-  await send(restored, 'The explicitly reopened panel edit');
-  assert.equal(runtime.calls.at(-1).action, 'continue');
-  assert.equal(runtime.consumed.has('launch-new'), true);
-});
-
-test('a crash after consumption but before pending cleanup reconciles the same receipt', async t => {
-  reset(t);
-  runtime.consumed.add('launch-a');
-  const pending = {threadId: 'thread-a', requestId: 'accepted-before-crash', text: 'Already accepted', action: 'continue',
-    panel: {panelId: 'panel-a', expectedSourceVersion: 3, launchId: 'launch-a'}, baselineBlockIds: [], baselineTurnIds: []};
-  runtime.storage.set(pendingKey('thread-a'), JSON.stringify(pending));
-  runtime.storage.set(draftKey('thread-a'), pending.text);
-  const restored = mount(); await flush(restored);
-  assert.equal(runtime.calls.length, 0);
-  assert.equal(runtime.lookups[0].requestId, pending.requestId);
-  assert.equal(restored.result.draft, '');
-  assert.equal(runtime.storage.has(pendingKey('thread-a')), false);
-  await send(restored, 'An ordinary message after cleanup');
-  assert.equal(runtime.calls.at(-1).action, 'sendMessage');
 });
 
 test('an unresolved legacy draft stays out of the composer until its receipt confirms failure', async t => {
@@ -522,27 +357,27 @@ test('an attachment event for another conversation does not reload the selected 
 });
 
 test('a refusal before reservation reports not sent whatever its code and keeps the draft', async t => {
-  reset(t); runtime.target = null;
+  reset(t);
   const {AgentGatewayError} = await import('../native/agent');
   runtime.receipt = async () => {throw new AgentGatewayError('Busy', 'BUSY');};
   const host = mount(); await flush(host);
   await send(host, 'Send while busy');
   assert.equal(runtime.storage.has(pendingKey('thread-a')), false);
   assert.equal(host.result.draft, 'Send while busy');
-  runtime.receipt = async (args, panelId) => accepted(args, panelId);
+  runtime.receipt = async args => accepted(args);
   await send(host, 'Send while busy');
   assert.equal(runtime.completed.length, 1);
   assert.notEqual(runtime.calls[0].requestId, runtime.calls[1].requestId);
 });
 
 test('a transport failure before reservation stays unconfirmed and retry resubmits the same request', async t => {
-  reset(t); runtime.target = null;
+  reset(t);
   const {AgentGatewayError} = await import('../native/agent');
   runtime.receipt = async () => {throw new AgentGatewayError('Timed out', 'GATEWAY_UNAVAILABLE');};
   const host = mount(); await flush(host);
   await send(host, 'Send over a flaky link');
   const stored = JSON.parse(runtime.storage.get(pendingKey('thread-a')));
-  runtime.receipt = async (args, panelId) => accepted(args, panelId);
+  runtime.receipt = async args => accepted(args);
   host.result.onRetrySubmission(); await flush(host);
   assert.deepEqual(runtime.calls.map(call => call.requestId), [stored.requestId, stored.requestId]);
   assert.equal(runtime.completed.length, 1);
@@ -554,7 +389,7 @@ const {chatPresentation} = await import('../model/chatPresentation.ts');
 const errorRows = host => chatPresentation([], host.result.optimisticSubmissions).filter(block => block.responseError || block.responseErrorKey);
 
 test('an unconfirmed send is reported once, by its pending card: no banner and no error under the message', async t => {
-  reset(t); runtime.target = null;
+  reset(t);
   const {AgentGatewayError} = await import('../native/agent');
   runtime.receipt = async () => {throw new AgentGatewayError('Binder died', 'GATEWAY_UNAVAILABLE');};
   const host = mount(); await flush(host);
@@ -568,7 +403,7 @@ test('an unconfirmed send is reported once, by its pending card: no banner and n
 });
 
 test('a pending send found at restart shows only its card, not also a banner', async t => {
-  reset(t); runtime.target = null;
+  reset(t);
   const {AgentGatewayError} = await import('../native/agent');
   runtime.storage.set(pendingKey('thread-a'), JSON.stringify({threadId: 'thread-a', requestId: 'request-old', text: 'Before the update', action: 'sendMessage', attachmentIds: []}));
   const gateway = runtime.callAgent;
@@ -583,7 +418,7 @@ test('a pending send found at restart shows only its card, not also a banner', a
 });
 
 test('when the gateway comes back after an Assistant restart, the pending send is checked again by itself', async t => {
-  reset(t); runtime.target = null;
+  reset(t);
   t.mock.timers.enable({apis: ['setTimeout']});
   const {AgentGatewayError} = await import('../native/agent');
   let down = true;
@@ -608,7 +443,7 @@ test('when the gateway comes back after an Assistant restart, the pending send i
 });
 
 test('a send the Assistant never finished publishing before it restarted comes back as a draft, said once', async t => {
-  reset(t); runtime.target = null;
+  reset(t);
   runtime.receipt = async args => ({threadId: 'thread-a', requestId: args.requestId, state: 'notSent', code: 'DELIVERY_INTERRUPTED'});
   const host = mount(); await flush(host);
   await send(host, 'Lost in the restart');
@@ -619,10 +454,10 @@ test('a send the Assistant never finished publishing before it restarted comes b
 });
 
 const primaryKey = 'taku.agent.primaryThread.v1';
-/** The chat opened by itself (no Panel, no island route), with a gateway that can create a thread. */
+/** The chat opened by itself (no island route), with a gateway that can create a thread. */
 function plainChat(t) {
   reset(t);
-  runtime.target = null; runtime.threadId = '';
+  runtime.threadId = '';
   const gateway = runtime.callAgent;
   runtime.callAgent = async (action, params = {}) => {
     if (action === 'createThread') return {thread: {id: 'thread-new'}};
@@ -757,7 +592,7 @@ test('while TAKU has no thread, a Task stays a Task and going back opens the emp
 });
 
 test('plugins attached with @ live in the native draft and ride with the submission', async t => {
-  reset(t); runtime.target = null;
+  reset(t);
   const host = mount(); await flush(host);
   assert.equal(host.result.onDraftChange('Design a launch card'), true); await flush(host);
   host.result.onAddPlugin('figma'); await flush(host);
@@ -772,7 +607,7 @@ test('plugins attached with @ live in the native draft and ride with the submiss
 });
 
 test('a message without plugins sends no plugin ids', async t => {
-  reset(t); runtime.target = null;
+  reset(t);
   const host = mount(); await flush(host);
   await send(host, 'Plain request');
   assert.equal(runtime.calls.length, 1);
@@ -780,40 +615,9 @@ test('a message without plugins sends no plugin ids', async t => {
   assert.deepEqual(host.result.plugins, []);
 });
 
-test('a further edit after an accepted continuation keeps updating the same Panel at its new version', async t => {
-  reset(t);
-  const host = mount(); await flush(host);
-  await send(host, 'Set Count to 2');
-  assert.equal(runtime.calls[0].action, 'continue');
-  assert.equal(runtime.calls[0].expectedSourceVersion, 3);
-  assert.equal(host.result.panelTarget?.panelId, 'panel-a');
-  runtime.panelVersion = 4;
-  await send(host, 'Now set Count to 3');
-  assert.equal(runtime.calls[1].action, 'continue');
-  assert.equal(runtime.calls[1].panelId, 'panel-a');
-  assert.equal(runtime.calls[1].expectedSourceVersion, 4);
-  host.result.onDetachPanel(); await flush(host);
-  await send(host, 'An ordinary message');
-  assert.equal(runtime.calls[2].action, 'sendMessage');
-  assert.equal(host.result.panelTarget, null);
-});
-
-test('a further Panel edit waits for the previous update and refuses while it is still applying', async t => {
-  reset(t);
-  const host = mount(); await flush(host);
-  await send(host, 'Set Count to 2');
-  runtime.panelUpdate = {outcome: 'pending'};
-  const realTimeout = globalThis.setTimeout;
-  globalThis.setTimeout = (fn, _ms, ...rest) => realTimeout(fn, 0, ...rest);
-  t.after(() => { globalThis.setTimeout = realTimeout; });
-  await send(host, 'Now set Count to 3');
-  assert.equal(runtime.calls.length, 1);
-  assert.equal(host.result.draft, 'Now set Count to 3');
-});
-
 /** The conversation is mid-turn (agy or T3 is running tools): readSession reports its active turn. */
 function midTurn(t) {
-  reset(t); runtime.target = null;
+  reset(t);
   const gateway = runtime.callAgent;
   runtime.callAgent = async (action, params = {}) => {
     if (action === 'readSession') return {native: {ready: true, activeTurnId: 'turn-running'}, historyComplete: true,
@@ -883,8 +687,8 @@ test('a follow-up the runtime refused comes back to the composer, said once', as
   assert.notEqual(host.result.error, '');
 });
 
-test('reopening the already-loaded thread without a panel target refreshes silently without clearing session or draft', async t => {
-  reset(t); runtime.target = null;
+test('reopening the already-loaded thread refreshes silently without clearing session or draft', async t => {
+  reset(t);
   const host = mount(); await flush(host);
   assert.equal(host.result.onDraftChange('Unfinished reply'), true);
   await flush(host);
@@ -906,7 +710,7 @@ test('reopening the already-loaded thread without a panel target refreshes silen
   };
 
   // Native onOpenThread fires again for the same thread (e.g. returning from a sub-page or island tap).
-  for (const listener of runtime.openListeners) listener('thread-a', null);
+  for (const listener of runtime.openListeners) listener('thread-a');
   host.Render();
   assert.equal(host.result.externalOpens, 1, 'outside open is still counted');
   assert.equal(host.result.session?.id, 'thread-a', 'session stays mounted during silent refresh');
@@ -925,7 +729,7 @@ test('reopening the already-loaded thread without a panel target refreshes silen
 });
 
 test('re-selecting the already-loaded thread via onSelectThread also refreshes silently without clearing session or draft', async t => {
-  reset(t); runtime.target = null;
+  reset(t);
   const host = mount(); await flush(host);
   assert.equal(host.result.onDraftChange('Keep my draft'), true);
   await flush(host);
@@ -957,16 +761,14 @@ test('re-selecting the already-loaded thread via onSelectThread also refreshes s
 // Taku Home's -1 page runs a second controller on the same React host (src/hooks/agentSurface.ts).
 test('the -1 page controller opens TAKU and never takes the conversation Activity\'s route, hand-off or window', async t => {
   reset(t);
-  // The Activity was launched for a Panel in thread-a; TAKU's own conversation is thread-b.
+  // The Activity was launched for thread-a; TAKU's own conversation is thread-b.
   runtime.storage.set(primaryKey, 'thread-b');
   const page = mount({surface: 'minusOne'}); await flush(page);
   assert.equal(page.result.draftSessionId, 'thread-b', 'the launch route belongs to the Activity');
   assert.equal(page.result.isMainChat, true);
-  assert.equal(page.result.panelTarget, null);
   assert.equal(runtime.openListeners.size, 0, 'outside opens go to the Activity only');
   await send(page, 'Plan my day');
   assert.deepEqual([runtime.calls.at(-1).threadId, runtime.calls.at(-1).text], ['thread-b', 'Plan my day']);
-  assert.equal(runtime.consumed.size, 0, 'the Activity\'s Panel launch is not spent');
   page.result.onSelectThread('thread-a'); await flush(page);
   assert.equal(page.result.draftSessionId, 'thread-a');
   page.result.onClose(); await flush(page);
@@ -996,7 +798,7 @@ test('a draft changed in the conversation Activity is what the -1 page edits whe
   reset(t);
   runtime.storage.set(primaryKey, 'thread-b');
   runtime.conversationStarted = false; // Home in front: the -1 page is on screen
-  runtime.target = null; runtime.threadId = ''; // no launch route: the Activity opens TAKU's conversation too
+  runtime.threadId = ''; // no launch route: the Activity opens TAKU's conversation too
   const page = mount({surface: 'minusOne'}); await flush(page);
   const activity = mount(); await flush(activity);
   assert.deepEqual([page.result.visible, activity.result.visible], [true, false]);

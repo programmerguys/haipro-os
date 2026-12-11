@@ -7,6 +7,9 @@ import java.io.File
 import java.lang.reflect.Modifier
 import javax.xml.parsers.DocumentBuilderFactory
 import org.agentos.agent.bridge.liveshell.control.SystemControlBridgeModule
+import org.agentos.agent.bridge.liveshell.data.LiveDataBridgeModule
+import org.agentos.agent.bridge.liveshell.island.LiveIslandBridgeModule
+import org.agentos.agent.bridge.liveshell.island.LiveIslandLauncher
 import org.agentos.agent.bridge.liveshell.notif.LiveNotificationListenerService
 import org.agentos.agent.bridge.liveshell.notif.NotificationBridgeModule
 import org.agentos.agent.bridge.liveshell.overlay.InsetsRegionHook
@@ -36,7 +39,8 @@ class LiveShellKeepRulesTest {
   private fun keepBody(className: String): String? =
     Regex("""-keep class ${Regex.escape(className)}\s*\{([^}]*)\}""").find(rules)?.groupValues?.get(1)
 
-  private val modules = listOf(SystemControlBridgeModule::class.java, NotificationBridgeModule::class.java, OverlayWindowBridgeModule::class.java)
+  private val modules = listOf(SystemControlBridgeModule::class.java, NotificationBridgeModule::class.java, OverlayWindowBridgeModule::class.java,
+    LiveIslandBridgeModule::class.java, LiveDataBridgeModule::class.java)
 
   @Test fun everyBridgeModuleIsKeptWithItsConstructor() {
     for (module in modules) {
@@ -97,6 +101,16 @@ class LiveShellKeepRulesTest {
       assertNotNull("consumer-rules.pro keeps ${kept.name}", body)
       assertEquals("*;", body!!.trim())
     }
+  }
+
+  @Test fun theIslandLauncherEntriesTakuHomeCallsAreKept() {
+    val launcher = LiveIslandLauncher::class.java
+    launcher.getMethod("ensure", android.content.Context::class.java, String::class.java)
+    launcher.getMethod("hide", String::class.java)
+    val body = keepBody(launcher.name)
+    assertNotNull("consumer-rules.pro keeps ${launcher.name}", body)
+    for (member in listOf("public static ** INSTANCE;", "public void ensure(android.content.Context, java.lang.String);", "public void hide(java.lang.String);"))
+      assertTrue(member, body!!.contains(member))
   }
 
   @Test fun withoutTheHiddenInsetsApiTheHookIsAbsentNotBroken() {

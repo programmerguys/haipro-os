@@ -13,7 +13,7 @@
     "pregallery": "npm run prepare:feed-assets",
     "gallery": "expo start --web --localhost --port 8083",
     "typecheck": "tsc --noEmit",
-    "test": "node --test src/model/*.test.mjs src/feed/*.test.mjs src/hooks/*.test.mjs src/theme/*.test.mjs src/native/*.test.mjs src/markdown/*.test.mjs src/documents/*.test.mjs src/plugins/*.test.mjs src/chat/*.test.mjs src/panels/*.test.mjs src/genui/*.test.mjs src/minusone/*.test.mjs src/fusion/*.test.mjs src/livehome/*.test.mjs src/liveapps/*.test.mjs src/liveshell/*.test.mjs plugins/*.test.js scripts/*.test.cjs scripts/*.test.mjs",
+    "test": "node --test src/model/*.test.mjs src/ui/*.test.mjs src/hooks/*.test.mjs src/theme/*.test.mjs src/native/*.test.mjs src/markdown/*.test.mjs src/documents/*.test.mjs src/plugins/*.test.mjs src/chat/*.test.mjs src/genui/*.test.mjs src/minusone/*.test.mjs src/livehome/*.test.mjs src/liveapps/*.test.mjs src/liveshell/*.test.mjs src/fusion/*.test.mjs plugins/*.test.js scripts/*.test.cjs scripts/*.test.mjs",
     "prebuild:android": "npm run patch:markdown && expo prebuild --platform android",
     "build:android": "bash scripts/build-android.sh",
     "lint": "eslint . --max-warnings 0",

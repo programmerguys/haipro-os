@@ -68,7 +68,6 @@ import org.agentos.agent.home.apps.HomeLayout
 import org.agentos.agent.home.apps.HomeMode
 import org.agentos.agent.home.apps.HomeGrid
 import org.agentos.agent.home.apps.Slot
-import org.agentos.agent.home.feed.FeedState
 import kotlin.math.roundToInt
 
 /** Column metrics of the 4-1 grid: 16 dp margins and gaps, four 83 dp cells on a 412 dp screen. */
@@ -86,7 +85,7 @@ private val LABEL_BLOCK = 20.dp
  * Long-press empty space for the layout menu (pages / one scrolling page).
  */
 @Composable
-fun HomePage(controller: HomeController, page: Int, feed: FeedState, backdrop: Backdrop?, scroll: ScrollState, topInset: Dp, bottomInset: Dp) {
+fun HomePage(controller: HomeController, page: Int, backdrop: Backdrop?, scroll: ScrollState, topInset: Dp, bottomInset: Dp) {
   val context = controller.context
   val catalog = remember { AppCatalog.get(context) }
   val apps by catalog.apps.collectAsStateWithLifecycle()

@@ -5,7 +5,6 @@
  * messages. Quote puts the item in the composer as what the next message replies to; Copy puts its
  * text on the clipboard; Select shows the same text selectable, all selected, with the system
  * handles and toolbar. The item can be a message, a Taku reply, a task card or a generated card.
- * A reply whose card can become a Panel ends the menu with Pin to Panels, the only place to pin one.
  */
 import React, {useEffect, useState, type ReactNode} from 'react';
 import {Animated, BackHandler, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, ToastAndroid} from 'react-native';
@@ -22,8 +21,6 @@ export type ReplyMenuTarget = {
   kind: ComposerQuote['kind'];
   /** A task's or card's name, shown over its text and kept with the quote. */
   title?: string;
-  /** The reply's card when it can be pinned to Panels and is not pinned yet. */
-  pinCardId?: string;
 };
 
 type Props = {
@@ -35,7 +32,6 @@ type Props = {
   screenWidth: number;
   renderMarkdown?: (text: string, active: boolean, itemId: string) => ReactNode;
   onQuote: (target: ReplyMenuTarget) => void;
-  onPin: (cardId: string) => void;
   onClose: () => void;
 };
 
@@ -43,7 +39,7 @@ const PAD = 12, GAP = 8, MENU_WIDTH = 182;
 /** GlassMenu: 8 dp padding, 40 dp rows, 4 dp apart. */
 const menuHeight = (rows: number) => 16 + rows * 40 + (rows - 1) * 4;
 
-export function ReplyMenu({target, language, top, bottom, screenWidth, renderMarkdown, onQuote, onPin, onClose}: Props) {
+export function ReplyMenu({target, language, top, bottom, screenWidth, renderMarkdown, onQuote, onClose}: Props) {
   const t = chatText(language);
   const [selecting, setSelecting] = useState(false);
   const [selection, setSelection] = useState({start: 0, end: target.text.length});
@@ -65,8 +61,7 @@ export function ReplyMenu({target, language, top, bottom, screenWidth, renderMar
       {key: 'done', label: t('done'), icon: 'close', onPress: onClose}]
     : [{key: 'quote', label: t('quote'), icon: 'quote', onPress: () => { onClose(); onQuote(target); }},
       {key: 'copy', label: t('copy'), icon: 'copy', onPress: () => copy(target.text)},
-      {key: 'select', label: t('select'), icon: 'selectText', onPress: () => setSelecting(true)},
-      ...(target.pinCardId ? [{key: 'pin', label: t('pinToPanels'), icon: 'panels' as const, onPress: () => { onClose(); onPin(target.pinCardId!); }}] : [])];
+      {key: 'select', label: t('select'), icon: 'selectText', onPress: () => setSelecting(true)}];
   const menu = menuHeight(items.length);
 
   // The item keeps its place inside the free band, with room for the menu; a long one scrolls inside.

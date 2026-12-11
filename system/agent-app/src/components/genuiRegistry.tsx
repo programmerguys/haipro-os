@@ -3,8 +3,8 @@ import {Modal as NativeModal, ScrollView, StyleSheet, View, type ViewStyle} from
 import {SafeAreaView} from 'react-native-safe-area-context';
 import {defineRegistry} from '@json-render/react-native';
 import {catalog} from '../model/genuiCatalog';
-import {radii, spacing} from '../feed/feedTokens';
-import {FeedButton, FeedCornerTag, FeedDivider, FeedHeader, FeedIcon, FeedInset, FeedItem, FeedPlaceholder, FeedPressable, FeedProgress, FeedSpinner, FeedStatus, FeedSurface, FeedTags, FeedText, FeedValue} from '../feed/feedVisual';
+import {radii, spacing} from '../ui/tokens';
+import {KitButton, KitCornerTag, KitDivider, KitHeader, KitIcon, KitInset, KitItem, KitPlaceholder, KitPressable, KitProgress, KitSpinner, KitStatus, KitSurface, KitTags, KitText, KitValue} from '../ui/visual';
 import {Collection, MediaSurface, Metric, Overlay, Progress, RouteView, TimeDisplay, safeUrl} from './genuiWidgets';
 import {ChoiceGroup, ControlledCheckbox, ControlledSwitch, ControlledText, Counter, Field, RangeEditor} from './genuiInputs';
 import {AssemblyRegion, CardBodyRegions, ProgressiveImage, useRegionSkeleton} from './genuiAssembly';
@@ -12,7 +12,7 @@ import {AssistantBubble} from '../chat/ChatSurfaces';
 import {isReplyProse} from '../chat/replyProse';
 import {AgentMarkdown} from '../native/Markdown';
 import {useChatAppearance} from '../chat/chatTheme';
-import type {Tone} from '../feed/feedTokens';
+import type {Tone} from '../ui/tokens';
 
 const align = {start: 'flex-start', center: 'center', end: 'flex-end', stretch: 'stretch'} as const;
 const justify = {start: 'flex-start', center: 'center', end: 'flex-end', between: 'space-between'} as const;
@@ -36,50 +36,50 @@ const {registry: drawingRegistry} = defineRegistry(catalog, {components: {
     const chatReply = useContext(ChatReplySurface), tone = useReplyTone();
     const titleWaiting = useRegionSkeleton('title', props.title), subtitleWaiting = useRegionSkeleton('subtitle', props.subtitle);
     if (chatReply) return <AssistantBubble>
-      {props.title ? <FeedText text={props.title} variant="body-lg-medium" tone={tone} links/> : titleWaiting ? <FeedPlaceholder kind="text"/> : null}
-      {props.subtitle ? <FeedText text={props.subtitle} variant="body-lg" tone={tone} links/> : subtitleWaiting ? <FeedPlaceholder kind="text"/> : null}
+      {props.title ? <KitText text={props.title} variant="body-lg-medium" tone={tone} links/> : titleWaiting ? <KitPlaceholder kind="text"/> : null}
+      {props.subtitle ? <KitText text={props.subtitle} variant="body-lg" tone={tone} links/> : subtitleWaiting ? <KitPlaceholder kind="text"/> : null}
       <CardBodyRegions>{children}</CardBodyRegions>
     </AssistantBubble>;
-    return <FeedSurface kind="card"><View style={styles.cardBody}>
-      {props.title ? <FeedHeader title={props.title}/> : titleWaiting ? <FeedPlaceholder kind="text"/> : null}
-      {props.subtitle ? <FeedText text={props.subtitle} variant="body-sm" tone="secondary"/> : subtitleWaiting ? <FeedPlaceholder kind="text"/> : null}
+    return <KitSurface kind="card"><View style={styles.cardBody}>
+      {props.title ? <KitHeader title={props.title}/> : titleWaiting ? <KitPlaceholder kind="text"/> : null}
+      {props.subtitle ? <KitText text={props.subtitle} variant="body-sm" tone="secondary"/> : subtitleWaiting ? <KitPlaceholder kind="text"/> : null}
       <CardBodyRegions>{children}</CardBodyRegions>
-    </View></FeedSurface>;
+    </View></KitSurface>;
   },
   Column: ({props, children}) => <View style={boxStyle(props, false)}>{children}</View>,
   Row: ({props, children}) => <View style={boxStyle(props, true)}>{children}</View>,
   Spacer: ({props}) => <View style={props.flex != null ? {flex: props.flex} : {width: props.size ?? 8, height: props.size ?? 8}}/>,
   ScrollContainer: ({props, children}) => <ScrollView horizontal={props.horizontal} showsHorizontalScrollIndicator={props.showsIndicator} showsVerticalScrollIndicator={props.showsIndicator}>{children}</ScrollView>,
   SafeArea: ({children}) => <SafeAreaView>{children}</SafeAreaView>,
-  Pressable: ({props, children, emit}) => <FeedPressable {...props} label={props.label ?? ''} onPress={() => emit('press')} onLongPress={() => emit('longPress')}>{children}</FeedPressable>,
+  Pressable: ({props, children, emit}) => <KitPressable {...props} label={props.label ?? ''} onPress={() => emit('press')} onLongPress={() => emit('longPress')}>{children}</KitPressable>,
   Text: ({props}) => {
     const chatReply = useContext(ChatReplySurface), tone = useReplyTone();
     // A text-only reply is drawn as a chat bubble; its prose is Markdown, rendered exactly as the
     // chat renders every other reply (it showed **, # and table pipes as typed). Its other lines keep
     // their style but still open their web links (#131 F03: `[label](url)` showed as typed).
     if (chatReply && isReplyProse(props)) return <AgentMarkdown text={props.text} active={false}/>;
-    return <FeedText {...props} {...(chatReply ? {variant: props.variant ?? 'body-lg', tone, links: true} as const : {})}/>;
+    return <KitText {...props} {...(chatReply ? {variant: props.variant ?? 'body-lg', tone, links: true} as const : {})}/>;
   },
-  Value: ({props}) => <FeedValue {...props}/>,
-  AppHeader: ({props}) => <FeedHeader {...props}/>,
-  Inset: ({props, children}) => <FeedInset {...props}>{children}</FeedInset>,
-  Tags: ({props}) => <FeedTags {...props}/>,
-  CornerTag: ({props}) => <FeedCornerTag {...props}/>,
-  Button: ({props, emit}) => <FeedButton {...props} onPress={() => emit('press')}/>,
-  ItemRow: ({props, emit}) => <FeedItem label={props.title} onPress={() => emit('press')}
-    leading={props.leading ? <FeedText text={props.leading} variant="body-md-medium"/> : undefined}
-    trailing={<View style={styles.trailing}>{props.trailing && <FeedText text={props.trailing} variant="body-sm" tone="secondary"/>}{props.showChevron && <FeedIcon name="chevron_right" tone="secondary"/>}</View>}>
-    <View style={styles.itemBody}><FeedText text={props.title} variant="body-md-medium" lines={2}/>{props.subtitle && <FeedText text={props.subtitle} variant="body-sm" tone="secondary"/>}</View>
-  </FeedItem>,
+  Value: ({props}) => <KitValue {...props}/>,
+  AppHeader: ({props}) => <KitHeader {...props}/>,
+  Inset: ({props, children}) => <KitInset {...props}>{children}</KitInset>,
+  Tags: ({props}) => <KitTags {...props}/>,
+  CornerTag: ({props}) => <KitCornerTag {...props}/>,
+  Button: ({props, emit}) => <KitButton {...props} onPress={() => emit('press')}/>,
+  ItemRow: ({props, emit}) => <KitItem label={props.title} onPress={() => emit('press')}
+    leading={props.leading ? <KitText text={props.leading} variant="body-md-medium"/> : undefined}
+    trailing={<View style={styles.trailing}>{props.trailing && <KitText text={props.trailing} variant="body-sm" tone="secondary"/>}{props.showChevron && <KitIcon name="chevron_right" tone="secondary"/>}</View>}>
+    <View style={styles.itemBody}><KitText text={props.title} variant="body-md-medium" lines={2}/>{props.subtitle && <KitText text={props.subtitle} variant="body-sm" tone="secondary"/>}</View>
+  </KitItem>,
   Image: ({props}) => {
     const src = safeUrl(props.src);
     return src ? <ProgressiveImage src={src} label={props.alt} width={dimension(props.width)} height={dimension(props.height)} aspectRatio={props.aspectRatio} radius={props.radius} fit={props.fit}/> : null;
   },
   Avatar: ({props}) => {
     const size = {sm: 28, md: 40, lg: 56}[props.size ?? 'md'], src = safeUrl(props.src);
-    return <View style={{width: size, height: size}}><FeedInset radius={radii.full}><View style={[styles.avatar, {width: size, height: size}]}>
-      {src ? <ProgressiveImage src={src} width={size} height={size} radius={radii.full}/> : <FeedText text={props.initials ?? ''} variant="body-sm"/>}
-    </View></FeedInset></View>;
+    return <View style={{width: size, height: size}}><KitInset radius={radii.full}><View style={[styles.avatar, {width: size, height: size}]}>
+      {src ? <ProgressiveImage src={src} width={size} height={size} radius={radii.full}/> : <KitText text={props.initials ?? ''} variant="body-sm"/>}
+    </View></KitInset></View>;
   },
   Counter: ({props, bindings}) => <Counter {...props} binding={bindings?.value}/>,
   Slider: ({props, bindings, emit}) => <RangeEditor {...props} binding={bindings?.value} emit={emit}/>,
@@ -87,12 +87,12 @@ const {registry: drawingRegistry} = defineRegistry(catalog, {components: {
   Switch: ({props, bindings, emit}) => <ControlledSwitch {...props} binding={bindings?.checked} emit={emit}/>,
   Checkbox: ({props, bindings, emit}) => <ControlledCheckbox {...props} binding={bindings?.checked} emit={emit}/>,
   TextInput: ({props, bindings, emit}) => <ControlledText {...props} binding={bindings?.value} emit={emit}/>,
-  Divider: ({props}) => <FeedDivider {...props}/>,
-  Spinner: ({props}) => <FeedSpinner {...props}/>,
-  ProgressBar: ({props}) => <FeedProgress {...props}/>,
-  Status: ({props}) => <FeedStatus {...props}/>,
+  Divider: ({props}) => <KitDivider {...props}/>,
+  Spinner: ({props}) => <KitSpinner {...props}/>,
+  ProgressBar: ({props}) => <KitProgress {...props}/>,
+  Status: ({props}) => <KitStatus {...props}/>,
   Modal: ({props, children, emit}) => <NativeModal visible={props.visible} animationType={props.animationType ?? 'slide'} transparent onRequestClose={() => emit('close')}>
-    <SafeAreaView edges={['bottom', 'left', 'right']} style={styles.modalOverlay}><View style={styles.modalContent}><FeedSurface kind="sheet"><View style={styles.cardBody}>{props.title && <FeedHeader title={props.title}/>}{children}</View></FeedSurface></View></SafeAreaView>
+    <SafeAreaView edges={['bottom', 'left', 'right']} style={styles.modalOverlay}><View style={styles.modalContent}><KitSurface kind="sheet"><View style={styles.cardBody}>{props.title && <KitHeader title={props.title}/>}{children}</View></KitSurface></View></SafeAreaView>
   </NativeModal>,
   Metric: ({props, children, bindings}) => <Metric {...props} binding={bindings?.expanded}>{children}</Metric>,
   TimeDisplay: ({props}) => <TimeDisplay {...props}/>,

@@ -48,6 +48,8 @@ object LiveHomeRuntime {
   /** Trips the breaker before telling the host, so the golden desktop also survives a restart. */
   fun fallback(context: Context, reason: String) {
     switch(context).trip("js:$reason")
+    // The golden native desktop is light: its dark icons come back with it.
+    LiveStatusBar.reset()
     _signals.tryEmit(Signal.Fallback(reason))
   }
 }

@@ -176,10 +176,10 @@ test('the whole real src/ is editable from the kit: every screen, no tests', () 
   const sources = kit.collectSources(path.resolve(__dirname, '..'));
   assert.ok(sources.length >= 300, `found ${sources.length} editable files`);
   assert.ok(sources.every((s) => s.path.startsWith('src/')));
-  for (const must of ['src/components/AgentChatScreen.tsx', 'src/livehome/LiveHomeRoot.tsx', 'src/liveshell/LiveControlCenterRoot.tsx', 'src/i18n/index.ts']) {
+  for (const must of ['src/components/AgentChatScreen.tsx', 'src/livehome/LiveHomeRoot.tsx', 'src/liveshell/LiveControlCenterRoot.tsx', 'src/liveshell/LiveIslandRoot.tsx', 'src/liveshell/designTokens.ts', 'src/liveshell/liveDataStore.ts', 'src/i18n/index.ts']) {
     assert.ok(sources.some((s) => s.path === must), must);
   }
-  for (const dir of ['minusone', 'liveapps', 'theme', 'hooks', 'screens', 'components', 'fusion', 'chat']) {
+  for (const dir of ['minusone', 'liveapps', 'liveshell', 'theme', 'hooks', 'screens', 'components', 'ui', 'chat']) {
     assert.ok(sources.some((s) => s.path.startsWith(`src/${dir}/`)), dir);
   }
   assert.ok(!sources.some((s) => /\.test\.|\/shots\/|\/__tests__\//.test(s.path)));
