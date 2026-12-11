@@ -1,6 +1,6 @@
 ---
 name: haipro-live-os
-description: Live-OS on the HaiPro phone - change system behaviour while it runs and undo it in one step. Use for policy/* (系统策略表热下发, 键盘焦点策略), shell/* (SystemUI / Launcher3 温切), hotpatch/* (在手机上直接改界面模块并热更), liveui/* (在手机上改桌面/系统应用的 TSX 源码, 本机编译签名热切), evolve/* (进化账本 - 提交, 撤销刚才的改动, 回到干净状态), 热重载, 热改系统, 改坏了撤销.
+description: Live-OS on the HaiPro phone - change system behaviour while it runs and undo it in one step. Use for policy/* (系统策略表热下发, 键盘焦点策略), shell/* (SystemUI / Launcher3 温切), hotpatch/* (在手机上直接改界面模块并热更), liveui/* (在手机上直接改任何界面的 TSX 源码 - 桌面, 控制中心, 锁屏与系统工具, 负一屏聊天页, 全套系统 UI - 本机编译签名热切; 个人分支版本管理 - 撤回上一版, 收藏, 切回历史版本, 导出), evolve/* (进化账本 - 提交, 撤销刚才的改动, 回到干净状态), 热重载, 热改系统, 改坏了撤销, 换回昨天那套.
 ---
 
 # HaiPro Live-OS
@@ -48,7 +48,10 @@ stop; do not retry.
 
 ## Undo first
 
-- "撤销刚才的改动" / "undo that" → `evolve/undo`.
+- A change you made with `liveui/*` (any screen's source) and the owner says "改歪了 / 撤回上一版 / undo that" →
+  `liveui/undo`. "切回昨晚那套极简黑金" → `liveui/checkout` with that tag (`liveui/history` lists versions and tags).
+  "恢复出厂界面" → `liveui/revert`. See [references/liveui.md](references/liveui.md).
+- Any other change (or you do not know which lane made it) → `evolve/undo`.
 - "全部恢复" / "back to clean" → `evolve/clean`.
 
 ## Families
@@ -60,5 +63,5 @@ Each family documents its actions, fields and error codes in its own reference, 
 | `policy/*` | [references/policy.md](references/policy.md) | policy tables in the agent, SystemUI, Launcher3 and system_server, applied in milliseconds |
 | `shell/*` | [references/shell.md](references/shell.md) | a SystemUI or Launcher3 APK, swapped with one process restart |
 | `hotpatch/*` | [references/hotpatch.md](references/hotpatch.md) | TakuAgent UI modules, linked and signed on the phone |
-| `liveui/*` | [references/liveui.md](references/liveui.md) | the live desktop, system apps and control center from their TypeScript source, compiled, signed and hot-cut on the phone |
+| `liveui/*` | [references/liveui.md](references/liveui.md) | any screen of the phone's UI from its TypeScript source (`src/`: desktop, control center, lock canvas and system tools, the -1 page and chat, every component), compiled, signed and hot-cut on the phone; every version kept on the owner's personal branch (undo, checkout, tag, export) |
 | `evolve/*` | [references/evolve.md](references/evolve.md) | the ledger over all of the above: commit, log, undo, checkout, clean |

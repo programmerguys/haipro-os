@@ -53,8 +53,15 @@ final class LiveUiHermesHostTest {
         File dir = Files.createTempDirectory("liveui-hermes").toFile();
         try {
             File file = new File(dir, "m.js");
-            Files.write(file.toPath(), ("(function(global,require,_$$_IMPORT_DEFAULT,_$$_IMPORT_ALL,module,exports,_$$_DEPS){\n" + js
-                    + "\n});\n").getBytes(StandardCharsets.UTF_8));
+            // A whole module source ("// @module …") runs in its own factory; a bare body in Metro's.
+            String factory = "function(global,require,_$$_IMPORT_DEFAULT,_$$_IMPORT_ALL,module,exports,_$$_DEPS)";
+            String body = js;
+            if (js.startsWith("// @module ")) {
+                MicroLinker.Source source = MicroLinker.parse(js);
+                factory = source.factory;
+                body = source.body;
+            }
+            Files.write(file.toPath(), ("(" + factory + "{\n" + body + "\n});\n").getBytes(StandardCharsets.UTF_8));
             List<String> command = new ArrayList<>(List.of(hermesc().getAbsolutePath(), "-dump-ir", "-O0"));
             if (blockScoping) command.add("-Xes6-block-scoping");
             command.add(file.getAbsolutePath());
@@ -145,6 +152,7 @@ final class LiveUiHermesHostTest {
         try {
             exports(esbuild, work);
             loops(esbuild, work);
+            lowering(esbuild, work);
         } finally {
             EvolveKit.deleteTree(work);
         }
@@ -226,7 +234,20 @@ final class LiveUiHermesHostTest {
 
     private static String jsString(String s) { return org.json.JSONObject.quote(s); }
 
-    /** Loops that capture (refused) and loops that do not (shipped): the scan and hermesc agree on each. */
+    /**
+     * hermesc's captures minus the lowering's own carriers ({@code __liveUiIter$n}): the per-iteration arrow writes
+     * them where it is called, before the loop moves on, which the IR oracle cannot tell from a capture.
+     */
+    static Set<String> ownCaptures(String js) throws Exception {
+        Set<String> out = new TreeSet<>(loopCaptures(js));
+        out.removeIf(name -> name.startsWith("__liveUiIter"));
+        return out;
+    }
+
+    /**
+     * Loops that capture and loops that do not: the scan and hermesc agree on esbuild's output; a capturing loop is
+     * lowered ({@link LiveUiHermes#lowerLoops}) and ships, and hermesc then finds nothing left.
+     */
     static void loops(File esbuild, File work) throws Exception {
         String[][] cases = {
             // {source, captured names (comma separated), what}
@@ -259,13 +280,79 @@ final class LiveUiHermesHostTest {
             Set<String> present = Set.of(key, "node_modules/react/jsx-runtime.js");
             LiveUiCompiler.Result result = LiveUiCompiler.compile(esbuild, work, List.of(key), Map.of("react/jsx-runtime", "node_modules/react/jsx-runtime.js"),
                     present::contains, new File(work, "scratch"));
-            if (expected.isEmpty()) {
-                check(result.ok(), c[2] + " compiles: " + result.problems);
-            } else {
-                check(!result.ok() && result.problems.get(0).code.equals("LIVE_UI_HERMES_LOOP_CAPTURE")
-                        && result.problems.get(0).message.contains("'" + expected.iterator().next() + "'")
-                        && result.problems.get(0).message.contains("forEach"), c[2] + " refused with the name and the fix: " + result.problems);
-            }
+            check(result.ok(), c[2] + " compiles: " + result.problems);
+            String module = result.modules.get(key);
+            String shipped = module.substring(module.indexOf("\n", module.indexOf("// @deps")) + 1);
+            LiveUiHostTest.eq(Set.of(), ownCaptures(shipped), "hermesc: nothing captured once lowered, " + c[2]);
+            LiveUiHostTest.eq(expected.isEmpty() ? 0 : 1, result.loopsLowered, "loops lowered, " + c[2]);
+        }
+    }
+
+    /**
+     * Lowered loops mean on the phone what they mean in the source: each case runs in Node twice, esbuild's raw output
+     * with the language's scoping (the reference) and the shipped module with Hermes' (let/const function-wide), and
+     * both must give the same answer; the raw output with Hermes' scoping shows the bug where the case says so. The
+     * shipped module also passes the app's hermesc with its own flags. Loops that cannot be lowered are refused.
+     */
+    static void lowering(File esbuild, File work) throws Exception {
+        String[][] cases = {
+            // {source, "bug" when the raw output misbehaves under Hermes' scoping, what}
+            {"export const probe = () => { const fs = []; for (const x of [1, 2, 3]) fs.push(() => x); return fs.map((f) => f()); };", "bug", "for-of"},
+            {"export const probe = () => { const fs = []; for (let i = 0; i < 3; i++) fs.push(() => i); return fs.map((f) => f()); };", "bug", "counter"},
+            {"export const probe = () => { const fs = []; const r = (() => { for (const x of [1, 2, 3, 4, 5, 6]) { if (x === 2) continue; if (x === 5) break; fs.push(() => x * 10); } return 'done'; })();\n"
+                + "  const g = () => { for (const x of [1, 2, 3]) { const y = x * 2; function h() { return y; } fs.push(h); if (y === 4) return 'early:' + y; } return 'late'; };\n"
+                + "  const v = () => { for (const x of [1]) { fs.push(() => x); return; } return 'never'; };\n"
+                + "  return [r, g(), v() === undefined, fs.map((f) => f())]; };", "bug", "break, continue, return value, bare return"},
+            {"export const probe = () => { const fs = []; for (const x of [1, 2, 3, 4]) { switch (x) { case 1: continue; case 2: break; default: fs.push(() => x); } fs.push(() => -x); } return fs.map((f) => f()); };", "bug", "switch: continue is the loop's, break the switch's"},
+            {"export const probe = () => { const fs = []; outer: for (const a of [1, 2]) { for (const b of [1, 2, 3]) { if (b === 2) continue outer; fs.push(() => a * 10 + b); } } return fs.map((f) => f()); };", "bug", "continue to the outer label"},
+            {"export const probe = () => { const fs = []; let n = 0; while (n < 3) { const v = n++; fs.push(() => v); } let i = 0; do { const w = i; i++; if (w === 1) continue; fs.push(() => w * 100); } while (i < 4); return fs.map((f) => f()); };", "bug", "while and do-while"},
+            {"export const probe = async () => { const fs = []; for (const x of [1, 2, 3]) { await null; if (x === 3) break; fs.push(() => x); } return fs.map((f) => f()); };", "bug", "await in the body"},
+            {"class A { v = 7; run(..._: number[]) { const fs: (() => number)[] = []; for (const x of [1, 2]) fs.push(() => this.v + x + arguments.length); return fs.map((f) => f()); } }\n"
+                + "export const probe = () => new A().run(5, 6, 7);", "bug", "this and arguments"},
+            {"export const probe = () => { const fs = []; for (const [k, v] of Object.entries({a: 1, b: 2})) fs.push(() => k + v); return fs.map((f) => f()); };", "bug", "destructured head"},
+            {"export const to = 'to-value';\nexport const other = 'other-value';\nexport const probe = () => [to, other];", "bug", "module with its own `to`: renamed __copyProps"},
+            {"export const probe = () => { let sum = 0; for (let i = 0; i < 4; i++) { if (i === 1) i++; sum += [1, 2, 3].find((n) => n > i) ?? 0; } return sum; };", "", "counter moved by the body, closure runs at once"},
+            {"export const probe = () => { const fs = []; for (let i = 0; i < 5; i++) { if (i === 1) i++; fs.push(() => i); if (i === 3) continue; i += 0; } return fs.map((f) => f()); };", "bug", "counter moved by the body, closure kept"},
+            {"export const probe = async () => { const fs = []; for (let i = 0; i < 6; i++) { await null; if (i === 2) { i = 4; continue; } fs.push(() => i); if (i > 4) break; } return fs.map((f) => f()); };", "bug", "counter moved across an await"},
+        };
+        int n = 0;
+        for (String[] c : cases) {
+            String key = "src/liveshell/lower" + (n++) + ".tsx";
+            write(work, key, c[0] + "\n");
+            String raw = esbuildRaw(esbuild, work, key);
+            LiveUiCompiler.Result result = LiveUiCompiler.compile(esbuild, work, List.of(key), Map.of(), Set.of(key)::contains, new File(work, "scratch"));
+            check(result.ok(), c[2] + " compiles: " + result.problems);
+            String module = result.modules.get(key);
+            String shipped = module.substring(module.indexOf("\n", module.indexOf("// @deps")) + 1);
+            LiveUiHostTest.eq(Set.of(), ownCaptures(shipped), "hermesc: nothing captured, " + c[2]);
+            ir(shipped, false); // the app's hermesc (no block scoping) takes it
+            String probe = "const hermesScoped = (src) => src.replace(/\\b(let|const) /g, 'var ');\n"
+                    + "const load = (src) => { const module = {exports: {}}; new Function('global', 'require', '_$$_IMPORT_DEFAULT', '_$$_IMPORT_ALL', 'module',"
+                    + " 'exports', '_$$_DEPS', src)({}, () => ({}), null, null, module, module.exports, []); return module.exports; };\n"
+                    + "const run = async (src) => { const e = load(src); const values = {}; for (const k of Object.keys(e)) if (typeof e[k] !== 'function') values[k] = e[k];"
+                    + " return JSON.stringify([typeof e.probe === 'function' ? await e.probe() : 'probe is ' + typeof e.probe, values]); };\n"
+                    + "(async () => { process.stdout.write(JSON.stringify({reference: await run(@RAW@), shipped: await run(hermesScoped(@SHIPPED@)),"
+                    + " rawOnHermes: await run(hermesScoped(@RAW@))})); })();\n";
+            File script = new File(work, "lower-probe.js");
+            Files.write(script.toPath(), probe.replace("@RAW@", jsString(raw)).replace("@SHIPPED@", jsString(shipped)).getBytes(StandardCharsets.UTF_8));
+            LiveUiCompiler.Run node = LiveUiCompiler.run(List.of("node", script.getAbsolutePath()), work);
+            check(node.exit == 0, "node probe, " + c[2] + ": " + node.output);
+            org.json.JSONObject seen = new org.json.JSONObject(node.output);
+            LiveUiHostTest.eq(seen.getString("reference"), seen.getString("shipped"), "same answer on the phone's Hermes as in the source, " + c[2]);
+            if (c[1].equals("bug")) check(!seen.getString("reference").equals(seen.getString("rawOnHermes")), "the raw output shows the bug, " + c[2] + ": " + seen);
+        }
+        // Loops that cannot be lowered stay refused, with why.
+        String[][] refused = {
+            {"export function* gen() { for (const x of [1]) yield () => x; }", "yields"},
+            {"export const f = (xs: number[]) => { const fs = []; for (const x of xs) { var y = x; fs.push(() => x + y); } return fs; };", "var"},
+            {"export const f = (xs: number[]) => { const fs = []; L: { for (const x of xs) { if (x > 1) break L; fs.push(() => x); } } return fs; };", "label 'L'"},
+        };
+        for (String[] r : refused) {
+            String key = "src/liveshell/refused" + (n++) + ".ts";
+            write(work, key, r[0] + "\n");
+            LiveUiCompiler.Result result = LiveUiCompiler.compile(esbuild, work, List.of(key), Map.of(), Set.of(key)::contains, new File(work, "scratch"));
+            check(!result.ok() && result.problems.get(0).code.equals("LIVE_UI_HERMES_LOOP_CAPTURE") && result.problems.get(0).message.contains(r[1])
+                    && result.problems.get(0).message.contains("forEach"), "refused (" + r[1] + "): " + result.problems);
         }
     }
 }

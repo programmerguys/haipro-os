@@ -59,36 +59,36 @@ function fixture({extraBaseDeps = {}, files = {}} = {}) {
   return {root, app, base};
 }
 
-test('editable files: roots, extensions, no tests, shots or hidden files', () => {
-  assert.equal(kit.isEditable('src/livehome/LiveHomeRoot.tsx'), true);
-  assert.equal(kit.isEditable('src/liveapps/data.json'), true);
-  assert.equal(kit.isEditable('src/livehome/livehome.test.mjs'), false);
-  assert.equal(kit.isEditable('src/livehome/a.test.ts'), false);
-  assert.equal(kit.isEditable('src/livehome/shots/LiveHomeShot.tsx'), false);
-  assert.equal(kit.isEditable('src/livehome/.x.ts'), false);
-  assert.equal(kit.isEditable('src/minusone/Feed.tsx'), false);
-  assert.equal(kit.isEditable('src/livehome/readme.md'), false);
+test('editable files: all of src/, source extensions, no tests, native folders, shots or hidden files', () => {
+  assert.deepEqual(kit.ROOTS, ['src/']);
+  for (const ok of ['src/livehome/LiveHomeRoot.tsx', 'src/liveapps/data.json', 'src/minusone/Feed.tsx', 'src/components/AgentChatScreen.tsx',
+    'src/theme/tokens.ts', 'src/hooks/useAgentController.ts', 'src/App.tsx']) assert.equal(kit.isEditable(ok), true, ok);
+  for (const no of ['src/livehome/livehome.test.mjs', 'src/livehome/a.test.ts', 'src/a.spec.tsx', 'src/livehome/shots/LiveHomeShot.tsx',
+    'src/livehome/.x.ts', 'src/livehome/readme.md', 'src/hooks/__tests__/a.ts', 'src/node_modules/x/index.js', 'src/native/android/x.ts',
+    'src/ios/x.ts', 'index.ts', 'modules/taku-agent/index.ts', 'src/theme/fonts/a.ttf']) assert.equal(kit.isEditable(no), false, no);
 });
 
 test('kit: sources, resolve map checked against Metro, pinned esbuild, manifest', () => {
   const {app, base} = fixture();
   const {files, summary} = kit.buildKit({baseDir: base, buildId: 'live-test', appRoot: app, esbuild: FAKE_ESBUILD, pin: PIN, generatedAtMs: 1});
   const names = files.map(([n]) => n);
-  assert.deepEqual(names, ['liveui-kit.json', 'bin/esbuild', 'src/livehome/Root.tsx', 'src/livehome/theme.ts', 'src/liveshell/model.ts',
-    'src/liveshell/theme.android.ts', 'src/liveshell/theme.ts']);
+  assert.deepEqual(names, ['liveui-kit.json', 'bin/esbuild', 'src/i18n/index.ts', 'src/livehome/Root.tsx', 'src/livehome/theme.ts',
+    'src/liveshell/model.ts', 'src/liveshell/theme.android.ts', 'src/liveshell/theme.ts']);
   const manifest = JSON.parse(files[0][1].toString('utf8'));
   assert.equal(manifest.schema, 'haipro.liveui-kit/1');
   assert.equal(manifest.baseBuildId, 'live-test');
   assert.deepEqual(manifest.roots, kit.ROOTS);
   assert.equal(manifest.esbuild.sha256, PIN.sha256);
   assert.equal(manifest.files[0].sha256, sha256(files[2][1]));
+  assert.deepEqual(manifest.compile, kit.COMPILE);
   assert.deepEqual(manifest.resolve, {
     pkg: 'node_modules/pkg/cjs/index.js', // only ever require()d: Metro's `require` condition
     'pkg/sub': 'node_modules/pkg/rn/sub.js', // the react-native condition
     'react-native': 'node_modules/react-native/index.js',
     'react/jsx-runtime': 'node_modules/react/jsx-runtime.js',
   });
-  assert.equal(summary.files, 5);
+  assert.equal(summary.files, 6);
+  assert.deepEqual(summary.notInBase, []);
   assert.equal(summary.imports, 6, 'value imports checked (the type-only one is skipped)');
   assert.equal(summary.elided, 0);
   // The phone sees only require() calls, so one specifier has one key. A package Metro bundles twice (its `import`
@@ -105,10 +105,11 @@ test('a resolver that disagrees with Metro fails the build', () => {
     (e) => e.code === 'LIVE_UI_KIT_RESOLVE' && /theme\.android\.ts here but Metro bundled src\/liveshell\/theme\.ts/.test(e.message));
 });
 
-test('a checkout that drifted from the base is refused', () => {
-  const {app, base} = fixture({files: {'src/livehome/New.tsx': 'export const n = 1;\n'}});
-  assert.throws(() => kit.buildKit({baseDir: base, buildId: 'live-test', appRoot: app, esbuild: FAKE_ESBUILD, pin: PIN}),
-    (e) => e.code === 'LIVE_UI_KIT_DRIFT' && /New\.tsx/.test(e.message));
+test('a source the base does not bundle is left out; a base module the checkout lacks is drift', () => {
+  const {app, base} = fixture({files: {'src/livehome/New.tsx': 'export const n = 1;\n', 'src/screens/Web.web.tsx': 'export const w = 1;\n'}});
+  const {files, summary} = kit.buildKit({baseDir: base, buildId: 'live-test', appRoot: app, esbuild: FAKE_ESBUILD, pin: PIN});
+  assert.deepEqual(summary.notInBase, ['src/livehome/New.tsx', 'src/screens/Web.web.tsx']);
+  assert.ok(!files.some(([n]) => n === 'src/livehome/New.tsx' || n === 'src/screens/Web.web.tsx'), 'not in the kit');
   const gone = fixture();
   fs.rmSync(path.join(gone.app, 'src/livehome/theme.ts'));
   assert.throws(() => kit.buildKit({baseDir: gone.base, buildId: 'live-test', appRoot: gone.app, esbuild: FAKE_ESBUILD, pin: PIN}),
@@ -166,13 +167,20 @@ test('the Java side pins the same esbuild, roots and extensions', () => {
   assert.match(compiler, new RegExp(`SOURCE_EXTENSIONS = List\\.of\\(${kit.SOURCE_EXTENSIONS.map((e) => `"${e}"`).join(', ')}\\)`));
   assert.match(compiler, new RegExp(`--target=${kit.COMPILE.target}`));
   assert.match(compiler, new RegExp(`--jsx=${kit.COMPILE.jsx}`));
+  assert.match(compiler, new RegExp(`--supported:dynamic-import=${kit.COMPILE.supported['dynamic-import']}`));
   assert.match(workspace, new RegExp(`ROOTS = List\\.of\\(${kit.ROOTS.map((r) => `"${r}"`).join(', ')}\\)`));
   assert.match(workspace, new RegExp(`EDITABLE_EXTENSIONS = List\\.of\\(${kit.EDITABLE_EXTENSIONS.map((e) => `"\\${e}"`).join(', ')}\\)`));
 });
 
-test('the real live UI is fully editable from the kit (every root file is a base module or test-only)', () => {
+test('the whole real src/ is editable from the kit: every screen, no tests', () => {
   const sources = kit.collectSources(path.resolve(__dirname, '..'));
-  assert.ok(sources.length >= 20, `found ${sources.length} editable files`);
-  assert.ok(sources.every((s) => kit.ROOTS.some((r) => s.path.startsWith(r))));
-  assert.ok(!sources.some((s) => /\.test\.|\/shots\//.test(s.path)));
+  assert.ok(sources.length >= 300, `found ${sources.length} editable files`);
+  assert.ok(sources.every((s) => s.path.startsWith('src/')));
+  for (const must of ['src/components/AgentChatScreen.tsx', 'src/livehome/LiveHomeRoot.tsx', 'src/liveshell/LiveControlCenterRoot.tsx', 'src/i18n/index.ts']) {
+    assert.ok(sources.some((s) => s.path === must), must);
+  }
+  for (const dir of ['minusone', 'liveapps', 'theme', 'hooks', 'screens', 'components', 'fusion', 'chat']) {
+    assert.ok(sources.some((s) => s.path.startsWith(`src/${dir}/`)), dir);
+  }
+  assert.ok(!sources.some((s) => /\.test\.|\/shots\/|\/__tests__\//.test(s.path)));
 });

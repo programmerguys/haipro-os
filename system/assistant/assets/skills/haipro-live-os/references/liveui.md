@@ -1,17 +1,31 @@
-# liveui/* — change the live desktop and system apps from source, on the phone
+# liveui/* — change any screen from its source, on the phone, with a personal version history
 
-The phone keeps its own copy of the TypeScript source of the live desktop (`src/livehome/`), the system apps
-(`src/liveapps/`: calculator, clock, files, settings, lock canvas) and the control center (`src/liveshell/`). Edit
-those files and apply: the broker compiles them on the phone (esbuild, ~20–50 ms), links them against the running
-base, signs the build with the phone's own key and hot-cuts the app in place (about a third of a second). No
+The phone keeps its own copy of the TypeScript source of its whole UI (TakuAgent's `src/`) and every version the
+owner ever had. Edit a file and apply: the broker compiles it on the phone (esbuild, ~20–50 ms), links it against the
+running base, signs the build with the phone's own key and hot-cuts the app in place (about a third of a second). No
 computer is involved. If the new code does not reach its first frame within 3 s the app goes back to the previous
-build by itself. If it runs but looks wrong, revert.
-
-Prefer this family over `hotpatch/*` for anything under those three folders: you work on the real `.tsx` source, not
-on minified output. Everything else (the -1 page, the chat) is still `hotpatch/*`.
+build by itself. If it runs but looks wrong, `liveui/undo`.
 
 Each action is a `content call` on `content://org.agentos.assistant.open-access`, with the action as the method and its
 flat JSON body as `--arg`. See "How to call" in [../SKILL.md](../SKILL.md) for the answer shape.
+
+## What you can change
+
+Everything under `src/` that is `.ts`, `.tsx`, `.js`, `.jsx` or `.json`:
+
+| Folder | What it is |
+| --- | --- |
+| `src/livehome/` | the home screen (desktop): `LiveHomeRoot.tsx`, `liveHomeTheme.ts`, icons, dock, wallpaper |
+| `src/liveshell/` | control center and floating notifications: `LiveControlCenterRoot.tsx`, quick switches |
+| `src/liveapps/` | lock-screen canvas (`LiveLockCanvasRoot.tsx`) and the four system tools: clock, calculator, files, settings |
+| `src/components/` | the -1 page Taku Bot chat (`AgentChatScreen.tsx`) and every shared component |
+| `src/minusone/`, `src/fusion/` | the -1 feed and Fusion Mode pages |
+| `src/screens/`, `src/chat/`, `src/feed/`, `src/markdown/`, `src/panels/`, `src/settings/`, … | every other screen and view |
+| `src/theme/`, `src/i18n/`, `src/hooks/`, `src/model/`, `src/state/` | colours, fonts, copy, behaviour shared by all of them |
+
+`liveui/list` with a `prefix` shows what is there. Not editable: tests (`*.test.*`, `__tests__/`), screenshot harnesses
+(`shots/`), native code (`android/`, `ios/`, `modules/`), packages (`node_modules/`), and anything outside `src/`
+(native Kotlin needs a full build on the Mac).
 
 ## Copy-paste: one full round
 
@@ -29,79 +43,128 @@ hp liveui/read '{"path":"src/livehome/liveHomeTheme.ts"}'     # result.content, 
 hp liveui/write "$(cat req.json)"                             # result.sha256, result.state = modified
 
 hp liveui/apply '{"dryRun":true}'                             # compile + check imports only
-hp liveui/apply '{"note":"暖橙玻璃底板"}'                       # result.outcome = committed → live now
-hp liveui/revert '{"paths":["src/livehome/liveHomeTheme.ts"]}' # undo this file (applies by itself)
-hp liveui/revert                                              # undo every file back to the base
+hp liveui/apply '{"summary":"桌面换成暖橙玻璃底板"}'             # result.outcome = committed, result.revId = "r7" → live now
+
+hp liveui/undo                                                # 改歪了: back to the version before (r6), live at once
+hp liveui/history                                             # every version: revId, summary, tags, isCurrent
+hp liveui/checkout '{"revId":"r7"}'                           # forward again (redo), or any older version
+hp liveui/tag '{"name":"暖橙玻璃"}'                             # bookmark the current version
+hp liveui/checkout '{"tag":"极简黑金"}'                         # "切回昨晚那套极简黑金风"
+hp liveui/export                                              # the whole personal branch as one JSON manifest
+hp liveui/revert                                              # back to the factory UI (recorded: undo brings it back)
 ```
 
-A `liveui/read` answer over 256 KB comes as `resultUri`; read it with `content read --uri <resultUri>`.
+An answer over 256 KB comes as `resultUri`; read it with `content read --uri <resultUri>`.
+
+## Always write a summary
+
+Every `liveui/apply` that goes live is kept as a version with its `summary`. That summary is all the owner (and you,
+next week) will see in `liveui/history` when they say "切回上周那个蓝色的时钟". Write what the owner would call it,
+in their language, naming the screen and the look: `"锁屏时钟换成极简黑金，秒针去掉"`, `"聊天页气泡改圆角 18、发送键变橙"`.
+Not `"edit"`, not a file name. Without one the broker writes `edit <file names>`.
+
+When the owner likes a version, offer to `liveui/tag` it with a name they choose. Tagged versions are kept forever;
+untagged ones are dropped after the newest 30.
 
 ## The loop
 
 1. `liveui/status` → `ready` must be true. If not, `problems` says what is missing (tell the owner; the setup is
    `haipro live liveui deploy --serial <phone>` on the Mac, once per base build).
-2. Find the file: `liveui/list` (`prefix: "src/livehome"`) → `files: [{path, size, state}]`.
+2. Find the file: `liveui/list` (`prefix: "src/components"`) → `files: [{path, size, state}]`.
 3. Read it: `liveui/read` with `path` → `{content, sha256, state}`.
 4. Write the whole new file back: `liveui/write` with `path`, `content` (and `expectSha256` from the read, so a
-   concurrent change is not overwritten). Several files may be written before one apply. A new file in one of the
-   three folders is fine (import it from an existing one).
-5. `liveui/apply` → read `outcome`:
-   - `committed`: live now. `firstFrameMs` is delivery → first frame; `compileMs`, `commitMs`, `totalMs` too.
+   concurrent change is not overwritten). Several files may be written before one apply. A new file anywhere under
+   `src/` is fine (import it from an existing one).
+5. `liveui/apply` with a `summary` → read `outcome`:
+   - `committed`: live now, kept as version `revId`. `firstFrameMs` is delivery → first frame; `compileMs`,
+     `commitMs`, `totalMs` too.
    - `compile_failed`: nothing was shipped. `errors: [{code, file, line, column, message}]`; fix and apply again.
    - `rolled_back`: the app could not start the build and went back by itself (`rolledBack: true`). The workspace
-     still holds your edit: fix it, or `liveui/revert`. Applying the same broken bytes again is refused
+     still holds your edit: fix it, or `liveui/undo`. Applying the same broken bytes again is refused
      (`HOTPATCH_QUARANTINED`).
-   - `pending`: the app was not running or the screen is off; it takes the build on its next start.
+   - `pending`: the app was not running or the screen is off; it takes the build on its next start (kept as a version).
    - `rejected`: the app refused to stage it (`code`); nothing changed.
    - `noop`: nothing differs from what is already live.
-6. To undo: `liveui/revert` with `paths: [...]` (those files back to the base), or with no `paths` (every file back
-   to the base: the app returns to its original build in place). Revert applies by itself.
+6. To go back: `liveui/undo` (one version back; `steps` for more), `liveui/checkout` (any version or tag, newer ones
+   too), `liveui/revert` (factory UI, or `paths` for some files). All of them apply by themselves.
 
-`liveui/apply` with `dryRun: true` compiles and checks imports without shipping anything.
+## Versions (the owner's personal branch)
+
+- A version (`r1`, `r2`, …) is the whole state of the UI: every file that differs from the factory UI. `head` is the
+  version that is live; `"factory"` means the original UI.
+- `liveui/undo` goes to the version the current one was made on. At the first version it goes to the factory UI;
+  at the factory UI it answers `LIVE_UI_HISTORY_AT_FACTORY`.
+- `liveui/checkout` jumps to any version by `revId` or `tag` (also forward again, after an undo), or to `"factory"`.
+- Edits you wrote but never applied are not lost when you undo or check out: they are kept as a `draft` version
+  (`draft` in the answer) that you can check out later.
+- If a version does not go live (the app refuses it, or it crashes and rolls back), undo/checkout put the workspace
+  back as it was (`restored: true`) and the head stays.
+- A new base build (system update) starts at its factory UI. Versions made on the old base are still listed
+  (`sameBase: false`); `liveui/checkout` with `rebase: true` writes their files over the new base (changes the
+  update made to those same files are lost; check the screen afterwards).
+- `liveui/export` returns `{schema: "haipro.liveui-fork/1", baseBuildId, revId, summary, tags, lineage, files: [{path,
+  state: modified|new, sha256, baselineSha256, size, content}]}`: the owner's whole look as one file, for a new phone
+  or to share. `content: false` leaves the file contents out.
 
 ## What the source may do
 
 - Any TypeScript / TSX that esbuild understands (types are stripped, not checked: keep them right anyway).
 - Import another file next to it (`./x`, `../livehome/y`), any first-party module the app already has
   (`../i18n`, `../native/hotBundle`, `../theme`), or a package the app already bundles (`react`, `react-native`,
-  `react-native-svg`, `expo-haptics`, …). A package the app does not bundle is `LIVE_UI_IMPORT_UNRESOLVED`: that
-  needs a full build on the Mac.
-- No closure inside a loop that reads a `let`/`const` of that loop (`for (const item of items) rows.push(() =>
-  pick(item))`): the phone's Hermes keeps one binding for the whole loop, so every such closure would see the last
-  item. It is refused as `LIVE_UI_HERMES_LOOP_CAPTURE`, even when the callback runs at once (`.find(x => x === item)`).
-  Write the loop as `items.forEach((item) => …)` / `.map(…)`, or pass the value in as a parameter.
-- Only `.ts`, `.tsx`, `.js`, `.jsx`, `.json` under `src/livehome/`, `src/liveapps/`, `src/liveshell/`. Anything
-  else (`..`, absolute paths, other folders, hidden files, symbolic links) is refused.
+  `react-native-svg`, `expo-haptics`, `expo-router`, …), also with `await import('…')`. A package the app does not
+  bundle is `LIVE_UI_IMPORT_UNRESOLVED`: that needs a full build on the Mac.
+- Loops with closures are fine (`for (const item of items) rows.push(() => pick(item))`): the compiler gives each
+  iteration its own scope for the phone's Hermes. It refuses only a loop it cannot rewrite safely
+  (`LIVE_UI_HERMES_LOOP_CAPTURE`): a `break`/`continue` to a label outside the loop, `yield` inside the loop, or a
+  `var` declared inside it. Write that loop as `items.forEach((item) => …)` / `.map(…)` instead.
 
 ## Actions
 
 | Action | Input | Output |
 | --- | --- | --- |
-| `liveui/status` | — | `{ready, problems, kit:{baseBuildId, files, esbuild}, workspace:{modified, new, clean}, hotpatch:{enabled, kitBaseBuildId, overlay, rollbackIndex, last}, roots}` |
+| `liveui/status` | — | `{ready, problems, kit:{baseBuildId, files, esbuild}, workspace:{modified, new, clean}, hotpatch:{…}, history:{head, revisions, tags}, roots}` |
 | `liveui/list` | `prefix?`, `changed?` | `{files:[{path, size, state: same\|modified\|new}], baseBuildId}` |
 | `liveui/read` | `path`, `baseline?` (the original) | `{path, content, sha256, size, state}` |
 | `liveui/write` | `path`, `content` \| `delete: true` (new files only), `expectSha256?` | `{path, sha256, size, state}` |
-| `liveui/apply` | `waitMs?` (5000), `note?`, `dryRun?`, `force?` (recompile all changed files) | `{outcome, modules, removed, changed, compileMs, esbuildMs, buildId, rollbackIndex, overlayBytes, commitMs?, firstFrameMs?, rolledBack, errors?, code?, hint?}` |
-| `liveui/revert` | `paths?`, `waitMs?` | as apply, plus `reverted` |
-| `liveui/kit/install` | `path` (a liveui-kit.zip on the phone; the Mac's deploy does this) | `{baseBuildId, files, workspaceReset, archived}` |
+| `liveui/apply` | `summary` (what changed, for the history), `waitMs?` (5000), `dryRun?`, `force?` (recompile all changed files) | `{outcome, revId, parentRevId, recorded, modules, removed, changed, compileMs, buildId, rollbackIndex, firstFrameMs?, rolledBack, errors?, code?, hint?}` |
+| `liveui/history` | `limit?` (50) | `{head, factory:{baseBuildId, isCurrent}, revisions:[{revId, parentRevId, createdAtMs, kind: apply\|revert\|draft, summary, tags, isCurrent, changedFiles, files, buildId, sameBase}], tags:{name: revId}, workspace:{matchesHead, unapplied}}` (newest first) |
+| `liveui/undo` | `steps?` (1), `waitMs?` | as apply, plus `from`, `to`, `head`, `draft`, `restored?` |
+| `liveui/checkout` | `revId` (`"r12"` or `"factory"`) or `tag`, `rebase?`, `waitMs?` | as undo, plus `summary`, `tags` |
+| `liveui/tag` | `name`, `revId?` (default: the current version), `delete?` | `{tag, revId, summary, movedFrom, tags}` |
+| `liveui/export` | `revId?` / `tag?` (default: the current version), `content?` (true) | the fork manifest above |
+| `liveui/revert` | `paths?` (default: every file → factory UI), `waitMs?` | as apply, plus `reverted` (recorded as a `revert` version) |
+| `liveui/kit/install` | `path` (a liveui-kit.zip on the phone; the Mac's deploy does this) | `{baseBuildId, files, workspaceReset, archived, filled}` |
 
 ## Error codes
 
 | Code | Meaning |
 | --- | --- |
 | `LIVE_UI_NO_KIT` | not set up on this phone yet: `haipro live liveui deploy --serial …` on the Mac |
+| `LIVE_UI_KIT_INVALID` | the kit is damaged, or older than this broker (made for three folders, not all of `src/`): deploy again |
 | `LIVE_UI_KIT_BASE_MISMATCH` | the app runs another base than the kits were made for: deploy again |
 | `HOTPATCH_NOT_ENABLED`, `HOTPATCH_NO_KIT` | the hot patcher underneath is not set up: deploy again |
-| `LIVE_UI_PATH_INVALID`, `LIVE_UI_PATH_OUTSIDE` | the path is not a plain file under the three folders |
-| `LIVE_UI_SYMLINK` | a symbolic link was found in the workspace; nothing was read or written through it |
+| `LIVE_UI_PATH_INVALID`, `LIVE_UI_PATH_OUTSIDE` | the path is not a plain source file under `src/` |
+| `LIVE_UI_PATH_EXCLUDED` | a test, screenshot harness, native or package folder: not app source |
+| `LIVE_UI_SYMLINK` | a symbolic link was found in the workspace or the history; nothing was read or written through it |
 | `LIVE_UI_BASELINE_FILE` | a base file cannot be deleted; revert it instead |
 | `LIVE_UI_WRITE_CONFLICT` | the file changed since your read; read again |
 | `LIVE_UI_FILE_TOO_LARGE`, `LIVE_UI_NOT_TEXT` | over 512 KB / not UTF-8 |
-| `LIVE_UI_HERMES_LOOP_CAPTURE` | a function made in a loop reads that loop's `let`/`const`; use `.forEach`/`.map` (see above) |
+| `LIVE_UI_HERMES_LOOP_CAPTURE` | a loop the compiler cannot give a scope per iteration (see above); use `.forEach`/`.map` |
+| `LIVE_UI_HISTORY_AT_FACTORY` | undo at the factory UI: nothing older |
+| `LIVE_UI_HISTORY_EMPTY` | tag with nothing applied yet |
+| `LIVE_UI_HISTORY_UNKNOWN` | no such version or tag (`liveui/history` lists them; untagged versions beyond the newest 30 are gone) |
+| `LIVE_UI_HISTORY_OTHER_BASE` | that version was made on another base build: pass `rebase: true` to use it anyway |
+| `LIVE_UI_HISTORY_DAMAGED` | a stored version failed its checksum; it is not used |
+| `LIVE_UI_TAG_INVALID` | empty, too long (64), looks like a version id (`r3`, `factory`), or has invisible characters |
 | `HOTPATCH_QUARANTINED` | these exact bytes crashed the app before; change them |
 | `HOTPATCH_DEP_UNKNOWN` | a module still imports a new file you reverted or deleted; revert the importer too |
 | `HOTPATCH_INBOX_BUSY`, `LIVE_UI_BUSY` | another push is waiting in the app's inbox / being shipped; retry in a few seconds |
 
+`liveui/apply` answers `recorded: false` with `historyError` when the build went live but the version could not be
+kept; tell the owner, the UI itself is fine.
+
 Every apply goes through the hot patcher, so `evolve/undo`, `evolve/clean` and the Quick Settings tile **撤销改动**
 undo it as well (the ledger records it as `external`); after such an undo, `liveui/status` shows the workspace still
-holding your edit until you revert it.
+holding your edit and `liveui/history` still names the version as current until you undo or check out with
+`liveui/*`. Prefer `liveui/undo` for changes made here. A module another lane put in the overlay (`hotpatch/apply`) is
+left alone by apply, undo and checkout; `liveui/revert` with no paths (the factory UI) clears it too.

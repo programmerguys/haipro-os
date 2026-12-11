@@ -23,8 +23,8 @@ import org.json.JSONObject;
  * Turns edited live-UI sources ({@code .tsx}/{@code .ts}/…) into evolve-kit module sources on the phone
  * ({@code liveui/apply}, {@link LiveUiActions}): one run of the pinned esbuild over the changed files (TypeScript and
  * JSX stripped, CommonJS out), then made safe for the app's Hermes ({@link LiveUiHermes}: it has no block scoping, so
- * esbuild's {@code __copyProps} helper is rewritten and a closure capturing a loop's {@code let}/{@code const} is
- * refused), then each output's {@code require("<specifier>")} resolved the way Metro resolved it
+ * esbuild's {@code __copyProps} helper is rewritten and a loop whose {@code let}/{@code const} a closure captures
+ * gets a scope per iteration, the Babel way; the few loops that cannot be lowered are refused), then each output's {@code require("<specifier>")} resolved the way Metro resolved it
  * for the base and rewritten into the dependency form {@link MicroLinker} links:
  * <pre>
  * // @module src/livehome/LiveHomeRoot.tsx
@@ -51,8 +51,12 @@ final class LiveUiCompiler {
     static final String REQUIRE = "require";
     static final String DEP_MAP = "_$$_DEPS";
     static final String FACTORY = "function(global," + REQUIRE + ",_$$_IMPORT_DEFAULT,_$$_IMPORT_ALL,module,exports," + DEP_MAP + ")";
-    /** The esbuild flags; build-liveui-kit.cjs COMPILE records the same in the kit. */
-    static final List<String> ARGS = List.of("--format=cjs", "--platform=neutral", "--target=es2020", "--jsx=automatic",
+    /**
+     * The esbuild flags; build-liveui-kit.cjs COMPILE records the same in the kit. {@code dynamic-import=false}: an
+     * {@code import('x')} (src/native/voice.ts) becomes {@code Promise.resolve().then(() => require('x'))}, which the
+     * dependency rewrite resolves; Hermes cannot parse {@code import()} at all.
+     */
+    static final List<String> ARGS = List.of("--format=cjs", "--platform=neutral", "--target=es2020", "--supported:dynamic-import=false", "--jsx=automatic",
             "--loader:.js=jsx", "--tsconfig-raw={}", "--log-level=error", "--log-limit=50", "--color=false");
     static final long TIMEOUT_MS = 30_000;
     private static final char LINE_SEPARATOR = (char) 0x2028;
@@ -89,6 +93,8 @@ final class LiveUiCompiler {
         final List<Problem> problems = new ArrayList<>();
         long esbuildMicros;
         long totalMicros;
+        /** Loops given a scope per iteration ({@link LiveUiHermes#lowerLoops}). */
+        int loopsLowered;
 
         boolean ok() { return problems.isEmpty(); }
 
@@ -140,10 +146,12 @@ final class LiveUiCompiler {
                     result.problems.add(new Problem("LIVE_UI_COMPILE_FAILED", key, 0, 0, "esbuild wrote no output for it"));
                     continue;
                 }
-                String code = LiveUiHermes.lowerHelpers(new String(Files.readAllBytes(js.toPath()), StandardCharsets.UTF_8));
+                LiveUiHermes.Lowered lowered = LiveUiHermes.lowerLoops(LiveUiHermes.lowerHelpers(new String(Files.readAllBytes(js.toPath()), StandardCharsets.UTF_8)));
+                String code = lowered.code;
+                result.loopsLowered += lowered.loops;
                 List<LiveUiHermes.Capture> captures = LiveUiHermes.loopCaptures(code);
                 if (!captures.isEmpty()) {
-                    result.problems.add(new Problem("LIVE_UI_HERMES_LOOP_CAPTURE", key, 0, 0, loopCaptureMessage(captures)));
+                    result.problems.add(new Problem("LIVE_UI_HERMES_LOOP_CAPTURE", key, 0, 0, loopCaptureMessage(captures, lowered.refused)));
                     continue;
                 }
                 try {
@@ -159,14 +167,16 @@ final class LiveUiCompiler {
         }
     }
 
-    /** What a {@code LIVE_UI_HERMES_LOOP_CAPTURE} says: the names, and how to write the loop instead. */
-    static String loopCaptureMessage(List<LiveUiHermes.Capture> captures) {
+    /** What a {@code LIVE_UI_HERMES_LOOP_CAPTURE} says: the names, why the loop could not be lowered, and the fix. */
+    static String loopCaptureMessage(List<LiveUiHermes.Capture> captures, String whyNotLowered) {
         List<String> names = new ArrayList<>();
         for (LiveUiHermes.Capture c : captures) names.add("'" + c.name + "'");
         LiveUiHermes.Capture first = captures.get(0);
         return "a function made inside a loop reads " + String.join(", ", names) + ", declared with let/const in that loop"
                 + " (compiled line " + first.loopLine + "); the phone's Hermes keeps one binding for the whole loop, not one per"
-                + " iteration, so the function would see the last iteration's value. Write the loop as a callback"
+                + " iteration, so the function would see the last iteration's value"
+                + (whyNotLowered == null ? "" : ", and the loop cannot be given a scope per iteration automatically because " + whyNotLowered)
+                + ". Write the loop as a callback"
                 + " (items.forEach((item) => …), .map, .filter) or pass the value in as a parameter";
     }
 
@@ -193,7 +203,25 @@ final class LiveUiCompiler {
         // of the source, so every one here is a line end the rewrite made.
         String body = rewrite.run(compiled).replace(LINE_SEPARATOR, '\n');
         while (body.endsWith("\n")) body = body.substring(0, body.length() - 1);
-        return "// @module " + key + "\n// @factory " + FACTORY + "\n// @deps " + new JSONArray(deps) + "\n" + body + "\n";
+        return "// @module " + key + "\n// @factory " + factoryFor(compiled) + "\n// @deps " + new JSONArray(deps) + "\n" + body + "\n";
+    }
+
+    /** Parameters of {@link #FACTORY} a module may declare itself at its top level (esbuild renames the CommonJS ones). */
+    static final List<String> SHADOWABLE = List.of("global", "_$$_IMPORT_DEFAULT", "_$$_IMPORT_ALL");
+
+    /**
+     * {@link #FACTORY}, with a parameter the module declares itself ({@code const global = globalThis;} in
+     * src/model/genuiCompose.ts) renamed: Hermes refuses to redeclare a parameter with {@code const}/{@code let},
+     * and the module's own declaration shadows the parameter everywhere in it anyway, so nothing reads the parameter.
+     * (Metro's Babel turns that {@code const} into a {@code var}, which may redeclare it.)
+     */
+    static String factoryFor(String compiled) {
+        Set<String> own = LiveUiHermes.topLevelNames(compiled);
+        String factory = FACTORY;
+        for (String p : SHADOWABLE) {
+            if (own.contains(p)) factory = factory.replace("(" + p + ",", "(_$$_SHADOWED_" + p.replace("_$$_", "") + ",").replace("," + p + ",", ",_$$_SHADOWED_" + p.replace("_$$_", "") + ",");
+        }
+        return factory;
     }
 
     /** A specifier imported by {@code importer} → path key, or null (Metro's rules for this base; see the class comment). */

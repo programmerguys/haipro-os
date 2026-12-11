@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """`haipro live liveui` — the Mac side of on-device self-evolve from source (broker `liveui/*`).
 
-The phone edits, compiles (pinned esbuild), links, signs and hot-cuts its own live desktop and system apps
-(``src/livehome``, ``src/liveapps``, ``src/liveshell``); the Mac is needed once per base, to deploy the kits. Every
-command prints one JSON object.
+The phone edits, compiles (pinned esbuild), links, signs and hot-cuts its own UI from the TypeScript source of every
+screen (the whole ``src/`` tree: live desktop, control center, system apps, the -1 page and chat, components, theme,
+…), and keeps each version that went live on the owner's personal branch (history, undo, checkout, tag, export); the
+Mac is needed once per base, to deploy the kits. Every command prints one JSON object.
 
     haipro live liveui deploy --serial S [--base BUILD_DIR --build-id ID] [--esbuild FILE] [--allow-usb]
     haipro live liveui kit build --base BUILD_DIR --build-id ID [--out DIR] [--zip FILE] [--esbuild FILE]
@@ -11,8 +12,13 @@ command prints one JSON object.
     haipro live liveui list [--prefix P] [--changed] --serial S
     haipro live liveui read PATH [--baseline] [--out FILE] --serial S
     haipro live liveui write PATH FILE --serial S          # FILE '-' reads stdin
-    haipro live liveui apply [--wait-ms N] [--note T] [--dry-run] [--force] --serial S
+    haipro live liveui apply [--summary T] [--wait-ms N] [--dry-run] [--force] --serial S
     haipro live liveui revert [PATH ...] [--wait-ms N] --serial S
+    haipro live liveui history [--limit N] --serial S
+    haipro live liveui undo [--steps N] [--wait-ms N] --serial S
+    haipro live liveui checkout REV_OR_TAG [--rebase] [--wait-ms N] --serial S   # 'factory': the original UI
+    haipro live liveui tag NAME [--rev REV] [--delete] --serial S
+    haipro live liveui export [REV_OR_TAG] [--no-content] [--out FILE] --serial S
 
 ``deploy`` is the one-shot setup for a phone: it checks the running broker has ``liveui/*``, builds the evolve kit
 (link table, ``build-evolve-kit.cjs``) and the live-UI kit (sources + pinned ``@esbuild/android-arm64``,
@@ -184,12 +190,29 @@ def _parser() -> argparse.ArgumentParser:
     wr.add_argument("file", help="local file with the new content, or - for stdin")
     ap = device(sub.add_parser("apply"))
     ap.add_argument("--wait-ms", type=int, default=DEFAULT_WAIT_MS)
-    ap.add_argument("--note", default="")
+    ap.add_argument("--summary", "--note", dest="summary", default="", help="what this version changes (kept in liveui/history)")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--force", action="store_true")
     rv = device(sub.add_parser("revert"))
     rv.add_argument("paths", nargs="*")
     rv.add_argument("--wait-ms", type=int, default=DEFAULT_WAIT_MS)
+    hs = device(sub.add_parser("history"))
+    hs.add_argument("--limit", type=int, default=50)
+    ud = device(sub.add_parser("undo"))
+    ud.add_argument("--steps", type=int, default=1)
+    ud.add_argument("--wait-ms", type=int, default=DEFAULT_WAIT_MS)
+    co = device(sub.add_parser("checkout"))
+    co.add_argument("ref", help="a version id (r12), a tag, or 'factory'")
+    co.add_argument("--rebase", action="store_true", help="a version made on another base: write its files over this one")
+    co.add_argument("--wait-ms", type=int, default=DEFAULT_WAIT_MS)
+    tg = device(sub.add_parser("tag"))
+    tg.add_argument("name")
+    tg.add_argument("--rev", default="", help="default: the current version")
+    tg.add_argument("--delete", action="store_true")
+    ex = device(sub.add_parser("export"))
+    ex.add_argument("ref", nargs="?", default="", help="default: the current version")
+    ex.add_argument("--no-content", action="store_true")
+    ex.add_argument("--out", help="write the fork manifest here instead of printing it")
     return parser
 
 
@@ -223,13 +246,30 @@ def run(argv: Sequence[str], *, runner: Runner = subprocess.run, connect: hotpat
         content = (stdin or sys.stdin).read() if args.file == "-" else pathlib.Path(args.file).read_text(encoding="utf-8")
         return call("liveui/write", {"path": args.path, "content": content})
     if args.command == "apply":
-        spec = {"waitMs": args.wait_ms, "note": args.note, "dryRun": args.dry_run, "force": args.force}
+        spec = {"waitMs": args.wait_ms, "summary": args.summary, "note": args.summary, "dryRun": args.dry_run, "force": args.force}
         return call("liveui/apply", spec, timeout=args.wait_ms / 1000.0 + 60)
     if args.command == "revert":
         spec: Dict[str, Any] = {"waitMs": args.wait_ms}
         if args.paths:
             spec["paths"] = list(args.paths)
         return call("liveui/revert", spec, timeout=args.wait_ms / 1000.0 + 60)
+    if args.command == "history":
+        return call("liveui/history", {"limit": args.limit})
+    if args.command == "undo":
+        return call("liveui/undo", {"steps": args.steps, "waitMs": args.wait_ms}, timeout=args.wait_ms / 1000.0 + 60)
+    if args.command == "checkout":
+        return call("liveui/checkout", {"revId": args.ref, "rebase": args.rebase, "waitMs": args.wait_ms}, timeout=args.wait_ms / 1000.0 + 60)
+    if args.command == "tag":
+        spec = {"name": args.name, "delete": args.delete}
+        if args.rev:
+            spec["revId"] = args.rev
+        return call("liveui/tag", spec)
+    if args.command == "export":
+        result = call("liveui/export", {"revId": args.ref, "content": not args.no_content}, timeout=120.0)
+        if args.out:
+            pathlib.Path(args.out).write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            return {"out": args.out, "revId": result.get("revId"), "files": len(result.get("files", []))}
+        return result
     raise UsageError(f"unknown command {args.command}")
 
 

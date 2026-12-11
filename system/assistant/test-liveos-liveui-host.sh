@@ -1,9 +1,11 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
-# On-device self-evolve host test (liveui/*): LiveUiWorkspace, LiveUiKit, LiveUiCompiler and LiveUiActions on top of
+# On-device self-evolve host test (liveui/*): LiveUiWorkspace, LiveUiKit, LiveUiCompiler, LiveUiHistory (the personal
+# branch: undo/checkout/tag/export) and LiveUiActions on top of
 # the B3 hot patcher (OnDeviceHotPatchService + the simulated TakuAgent of HotPatchHostTest), with the real esbuild
 # of the version the phone runs (host build, fetched from npm and checked against its published sha512); plus the
-# JavaScript kit builder (build-liveui-kit.test.cjs) and the host CLI (test_liveos_liveui.py).
+# JavaScript kit builder (build-liveui-kit.test.cjs) and the host CLI (test_liveos_liveui.py). The real src/ tree of
+# this checkout is compiled for the phone every run (LiveUiHostTest.realSource).
 #
 #   bash system/assistant/test-liveos-liveui-host.sh
 #   HAIPRO_ESBUILD_HOST=/path/to/esbuild bash …                      # use this esbuild 0.25.10 (no download)
@@ -78,11 +80,12 @@ stubs=system/assistant/tests/liveos-hotpatch
 "$JDK/bin/javac" --release 17 -Xlint:all -Werror -cp "$task_json" -d "$task_out/classes" \
  $lab/LiveOsFamilies.java $lab/HotPatchActions.java $lab/HotPatchRejected.java $lab/HotPatchSigner.java $lab/MicroLinker.java \
  $lab/OverlaySet.java $lab/EvolveKit.java $lab/HotInboxDelivery.java $lab/OnDeviceHotPatchService.java \
- $lab/LiveUiWorkspace.java $lab/LiveUiKit.java $lab/LiveUiHermes.java $lab/LiveUiCompiler.java $lab/LiveUiActions.java \
+ $lab/LiveUiWorkspace.java $lab/LiveUiKit.java $lab/LiveUiHermes.java $lab/LiveUiCompiler.java $lab/LiveUiHistory.java $lab/LiveUiActions.java \
  $stubs/android/system/*.java $stubs/android/os/*.java \
  $stubs/org/agentos/lab/HotPatchHostTest.java \
  system/assistant/tests/liveos-liveui/org/agentos/lab/LiveUiHostTest.java \
- system/assistant/tests/liveos-liveui/org/agentos/lab/LiveUiHermesHostTest.java
+ system/assistant/tests/liveos-liveui/org/agentos/lab/LiveUiHermesHostTest.java \
+ system/assistant/tests/liveos-liveui/org/agentos/lab/LiveUiHistoryHostTest.java
 "$JDK/bin/java" -Dliveui.esbuild="$esbuild" -Dliveui.hermesc="$hermesc" -cp "$task_out/classes:$task_json" org.agentos.lab.LiveUiHostTest
 node --test system/agent-app/scripts/build-liveui-kit.test.cjs
 python3 -B -m unittest flavors/haipro/tests/test_liveos_liveui.py

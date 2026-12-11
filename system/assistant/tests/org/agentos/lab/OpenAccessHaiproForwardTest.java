@@ -27,7 +27,8 @@ public final class OpenAccessHaiproForwardTest {
 
     private static void forwardsEveryLiveFamilyAndTomorrowsOne() {
         for (String m : new String[]{"liveui/status", "liveui/list", "liveui/read", "liveui/write", "liveui/apply",
-                "liveui/revert", "liveui/kit/install", "evolve/undo", "evolve/clean", "evolve/status", "hotpatch/status",
+                "liveui/revert", "liveui/kit/install", "liveui/history", "liveui/undo", "liveui/checkout", "liveui/tag",
+                "liveui/export", "evolve/undo", "evolve/clean", "evolve/status", "hotpatch/status",
                 "hotpatch/apply", "policy/put", "shell/cut", "state/get", "fusion/status", "fusion/task/list",
                 "engine/status", "bundles/status", "rollback/get", "projects/trigger-event", "foo/bar", "foo/bar-baz/qux2"})
             check(AgentOpenAccessPolicy.forwardsToHaipro(m), "forwards to haipro: " + m);
@@ -62,7 +63,8 @@ public final class OpenAccessHaiproForwardTest {
     }
 
     private static void liveFamiliesAnswerTrustedCallersOnly() {
-        for (String m : new String[]{"liveui/status", "liveui/apply", "liveui/write", "evolve/undo", "hotpatch/status",
+        for (String m : new String[]{"liveui/status", "liveui/apply", "liveui/write", "liveui/undo", "liveui/checkout",
+                "liveui/tag", "liveui/export", "liveui/history", "evolve/undo", "hotpatch/status",
                 "policy/put", "shell/cut", "fusion/status", "engine/set", "foo/bar"}) {
             check(AgentOpenAccessPolicy.trustedCallerOnly(m), "trusted callers only: " + m);
             check("taku.root".equals(AgentOpenAccessPolicy.requiredScope(m)), "needs root scope: " + m);
