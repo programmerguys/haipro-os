@@ -10,8 +10,9 @@ import org.agentos.agent.bridge.livehosts.LiveSurfaceGate
 import org.agentos.agent.bridge.liveshell.overlay.OverlayWindowHost
 
 /**
- * The resident live island: `LiveIsland` (src/liveshell/LiveIslandRoot.tsx) in its own touch-pass-through band along
- * the top edge, over the status bar's cutout. It reuses the control center's window machinery ([OverlayWindowHost] and
+ * The resident live island: `LiveIsland` (src/liveshell/LiveIslandRoot.tsx) in its own touch-pass-through band just
+ * below the status bar (`avoidStatusBar`: the status bar window is layered above this one, so a capsule inside its
+ * frame is drawn under its icons and every tap on it goes to SystemUI; overlay/BandPlacement.kt). It reuses the control center's window machinery ([OverlayWindowHost] and
  * its [org.agentos.agent.bridge.liveshell.overlay.TouchableRegionController] red line) in a second, smaller window.
  *
  * Never stuck, never in the way:
@@ -45,7 +46,7 @@ object LiveIslandLauncher {
 
   /** The island's one window; it outlives module instances (a hot cut recreates modules, not the window). */
   @Synchronized fun host(context: Context): OverlayWindowHost =
-    window ?: OverlayWindowHost(context.applicationContext, BAND_DP, "TakuLiveIsland", releaseOnOutside = true).also { window = it }
+    window ?: OverlayWindowHost(context.applicationContext, BAND_DP, "TakuLiveIsland", releaseOnOutside = true, avoidStatusBar = true).also { window = it }
 
   fun existing(): OverlayWindowHost? = window
 

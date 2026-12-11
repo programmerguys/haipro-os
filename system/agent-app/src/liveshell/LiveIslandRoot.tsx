@@ -1,7 +1,9 @@
 /**
- * The resident live island (Living OS): a compact capsule under the camera cutout that grows into a small card on a
- * tap. Registered as `LiveIsland` (index.ts) and hosted by native's island band window (modules/taku-agent
- * liveshell/island/LiveIslandLauncher.kt): 240 dp along the top edge, pass-through except for what this root claims.
+ * The resident live island (Living OS): a compact capsule just below the status bar that grows into a small card on
+ * a tap. Registered as `LiveIsland` (index.ts) and hosted by native's island band window (modules/taku-agent
+ * liveshell/island/LiveIslandLauncher.kt): 240 dp, starting at the status bar's bottom edge (the status bar window is
+ * layered above the band and would cover and swallow taps on anything inside it; overlay/BandPlacement.kt), and
+ * pass-through except for what this root claims. Everything here is in band coordinates.
  *
  * - Content: the live data bus topic `island` (islandModel.ts). An Agent moves it with `livedata/set` and never
  *   touches this code for a new flight or a new countdown; it rewrites this file (`liveui/write`) only to change how

@@ -60,8 +60,8 @@ export function capsuleWidth(content: IslandContent): number {
 }
 
 /**
- * The rectangles the island claims in its band (dp, band coordinates). Hidden: none. Compact: just the capsule,
- * centred under the cutout. Expanded: the whole band, so a tap beside the card folds it (a tap below the band
+ * The rectangles the island claims in its band (dp, band coordinates: y = 0 is the status bar's bottom edge).
+ * Hidden: none. Compact: just the capsule, centred. Expanded: the whole band, so a tap beside the card folds it (a tap below the band
  * reaches the app and folds it too, natively: `outside`).
  */
 export function regionsFor(mode: IslandMode, content: IslandContent | null, screenWidth: number): Region[] {

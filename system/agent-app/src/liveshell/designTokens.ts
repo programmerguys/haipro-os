@@ -60,7 +60,10 @@ export const safeArea = {
   bottom: 150,
 } as const;
 
-/** The island capsule's geometry (src/liveshell/LiveIslandRoot.tsx; the band is 240 dp, LiveIslandLauncher.kt). */
+/**
+ * The island capsule's geometry in band coordinates (src/liveshell/LiveIslandRoot.tsx; the band is 240 dp,
+ * LiveIslandLauncher.kt, and native starts it at the status bar's bottom edge, so `top` is the gap below the status bar).
+ */
 export const island = {
   top: 6,
   compact: {height: 36, minWidth: 120, maxWidth: 260},

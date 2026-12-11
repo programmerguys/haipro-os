@@ -21,7 +21,9 @@ canvas, the island under the cutout, the control center, the four system tools, 
   and `TakuHomeBridge.setStatusBarStyle('light' | 'dark')` so a dark live desktop keeps readable status icons.
 - **Live island**: `LiveIslandRoot.tsx` (`LiveIsland` root, content from the `island` topic) in its own 240 dp
   pass-through band window (`liveshell/island/LiveIslandLauncher.kt`), gated by `files/live_home_surface` with a
-  1.5 s first-frame watchdog and its own breaker.
+  1.5 s first-frame watchdog and its own breaker. The band starts at the status bar's bottom edge
+  (`overlay/BandPlacement.kt`): SystemUI's status bar window is layered above it and would cover, and take every tap
+  on, a capsule inside its frame.
 
 ## Lanes
 
