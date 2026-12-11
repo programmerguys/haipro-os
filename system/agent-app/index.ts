@@ -3,6 +3,7 @@ import 'expo-router/entry';
 import FeedCardRoot from './src/feed/FeedCardRoot';
 import PanelRoot from './src/panels/PanelRoot';
 import MinusOneFeedRoot from './src/minusone/MinusOneFeedRoot';
+import LiveControlCenterRoot from './src/liveshell/LiveControlCenterRoot';
 import {feedGenerationTask} from './src/feed/feedGenerationTask';
 import {installHotCut} from './src/native/hotCutInstall';
 
@@ -22,6 +23,8 @@ AppRegistry.registerComponent('TakuFeedCard', () => FeedCardRoot);
 AppRegistry.registerComponent('TakuPanel', () => PanelRoot);
 // The embedded -1 page (opt-in on Home); served by TakuSurfaceBroker on this same React host.
 AppRegistry.registerComponent('MinusOneFeed', () => MinusOneFeedRoot);
+// The live shell's control center / notification shade (Wave 2B), hosted by native's touch-pass-through overlay window.
+AppRegistry.registerComponent('LiveControlCenter', () => LiveControlCenterRoot);
 if (Platform.OS === 'android') {
   AppRegistry.registerHeadlessTask('TakuFeedGeneration', () => feedGenerationTask);
 }

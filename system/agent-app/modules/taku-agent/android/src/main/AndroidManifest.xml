@@ -1,4 +1,12 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <!-- Live shell quick settings (liveshell/control/AndroidQuickPlatform.kt). Normal, runtime or app-op permissions
+       only: nothing here needs a privapp-permissions allowlist entry. A write the platform still refuses answers
+       `needsUser` with the Settings screen instead. -->
+  <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+  <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+  <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+  <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+  <uses-permission android:name="android.permission.WRITE_SETTINGS" />
   <queries>
     <intent>
       <action android:name="org.agentos.generated.menu.OPEN" />
@@ -63,6 +71,13 @@
     <!-- TakuSurfaceBroker: hands Home's -1 page a SurfacePackage of the hot core's MinusOneFeed
          surface (modules/taku-home/surface-broker.contract.json). App-internal only. -->
     <service android:name="org.agentos.agent.bridge.surface.TakuSurfaceBrokerService" android:exported="false" />
+    <!-- Live shell notification shade (liveshell/notif/): inert until notification access is granted in Settings or
+         with `cmd notification allow_listener org.agentos.agent/org.agentos.agent.bridge.liveshell.notif.LiveNotificationListenerService`. -->
+    <service android:name="org.agentos.agent.bridge.liveshell.notif.LiveNotificationListenerService"
+      android:exported="true" android:label="@string/taku_live_shell_notifications"
+      android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+      <intent-filter><action android:name="android.service.notification.NotificationListenerService" /></intent-filter>
+    </service>
     <provider
       android:name="androidx.core.content.FileProvider"
       android:authorities="${applicationId}.taku.documentprovider"

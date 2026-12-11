@@ -58,3 +58,31 @@
 -keep class org.agentos.agent.bridge.hotbundle.EscapeHatchController {
   *;
 }
+# Live shell Wave 2B (bridge/liveshell/). Expo instantiates its modules by the class names in expo-module.config.json
+# (ExpoModulesPackageList, by reflection), the notification listener is named only in the module manifest, and the
+# overlay's InsetsRegionHook hands the framework a java.lang.reflect.Proxy whose handler matches the hidden
+# listener's method by name. Renamed or stripped, the control center loses its bridges, notification access binds
+# to nothing, and the overlay could not turn touchable at all. liveshell/LiveShellKeepRulesTest.kt pins these names
+# against the real classes, the manifest and expo-module.config.json.
+-keep class org.agentos.agent.bridge.liveshell.control.SystemControlBridgeModule {
+  public <init>();
+}
+-keep class org.agentos.agent.bridge.liveshell.notif.NotificationBridgeModule {
+  public <init>();
+}
+-keep class org.agentos.agent.bridge.liveshell.overlay.OverlayWindowBridgeModule {
+  public <init>();
+}
+-keep class org.agentos.agent.bridge.liveshell.notif.LiveNotificationListenerService {
+  public <init>();
+  public void onListenerConnected();
+  public void onListenerDisconnected();
+  public void onNotificationPosted(android.service.notification.StatusBarNotification);
+  public void onNotificationRemoved(android.service.notification.StatusBarNotification);
+}
+-keep class org.agentos.agent.bridge.liveshell.overlay.InsetsRegionHook {
+  *;
+}
+-keep class org.agentos.agent.bridge.liveshell.overlay.TouchableRegionController {
+  *;
+}
