@@ -88,16 +88,16 @@ public final class LiveOsFamiliesTest {
     static void contract() {
         check(LiveOsFamilies.FAMILIES.equals(Map.of("policy/", "LivePolicyActions", "shell/", "ShellLaneActions",
                 "state/", "StateActions", "hotpatch/", "HotPatchActions", "evolve/", "EvolveActions",
-                "fusion/", "FusionActions")), "the six families (Fusion FM-0 added fusion/)");
+                "fusion/", "FusionActions", "liveui/", "LiveUiActions")), "the seven families (Fusion FM-0 added fusion/, on-device self-evolve liveui/)");
         for (String action : LiveOsFamilies.ACTIONS) {
             check(LiveOsFamilies.prefixOf(action) != null, "every Live-OS action has a family: " + action);
             check(LiveOsFamilies.owns(action), "owned: " + action);
             check(action.matches("[a-z]+(/[a-z]+)+"), "flat action grammar: " + action);
         }
-        for (String prefix : List.of("policy/", "shell/", "hotpatch/", "evolve/", "fusion/"))
+        for (String prefix : List.of("policy/", "shell/", "hotpatch/", "evolve/", "fusion/", "liveui/"))
             check(LiveOsFamilies.ACTIONS.stream().anyMatch(a -> a.startsWith(prefix)), "family has actions: " + prefix);
         check(LiveOsFamilies.ACTIONS.stream().noneMatch(a -> a.startsWith("state/")), "state/* has no broker actions yet");
-        check(LiveOsFamilies.ACTIONS.size() == 29 + 35, "29 actions from spec §1.6, §2.8, §4.3, §4.5 and 35 from the Fusion contract §3.1: "
+        check(LiveOsFamilies.ACTIONS.size() == 29 + 35 + 7, "29 actions from spec §1.6, §2.8, §4.3, §4.5, 35 from the Fusion contract §3.1 and 7 liveui/*: "
                 + LiveOsFamilies.ACTIONS.size());
         check(LiveOsFamilies.ACTIONS.containsAll(Set.of("policy/put", "policy/revert", "shell/cut", "hotpatch/apply",
                 "hotpatch/kit/install", "hotpatch/module/get", "evolve/undo", "evolve/clean")), "the write entries");
