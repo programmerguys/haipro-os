@@ -56,10 +56,12 @@ public final class LiveUiHostTest {
         if (bin.isEmpty() || !new File(bin).canExecute()) throw new AssertionError("-Dliveui.esbuild=<host esbuild 0.25.10> is required");
         esbuild = new File(bin);
         esbuildSha = HotPatchSigner.sha256Hex(Files.readAllBytes(esbuild.toPath()));
+        LiveUiHermesHostTest.hermesc();
         paths();
         symlinks();
         resolver();
         moduleSource();
+        LiveUiHermesHostTest.run(esbuild);
         errorParsing();
         kitInstall();
         familySeam();
@@ -595,6 +597,14 @@ public final class LiveUiHostTest {
 
     // ------------------------------------------------------------------------------------------ real base
 
+    /** The names esbuild's {@code __export(x_exports, {…})} lists. */
+    static List<String> exportNames(String js) {
+        List<String> out = new ArrayList<>();
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("__export\\(\\w+, \\{\\n([^}]*)\\n\\}\\);").matcher(js);
+        if (m.find()) for (String line : m.group(1).split("\n")) out.add(line.trim().replaceAll(":.*$", ""));
+        return out;
+    }
+
     /** Every editable file of a real base, compiled with the real esbuild and linked as one overlay set. */
     static void realBase() throws Exception {
         String liveKit = System.getenv("HAIPRO_REAL_LIVEUI_KIT");
@@ -617,6 +627,22 @@ public final class LiveUiHostTest {
         LiveUiCompiler.Result result = LiveUiCompiler.compile(esbuild, new File(liveKit), keys, bare, exists, scratch);
         check(result.ok(), "real base compiles: " + result.problemsJson());
         eq(keys.size(), result.modules.size(), "every editable file compiled");
+        long h0 = System.nanoTime();
+        int rewritten = 0;
+        for (Map.Entry<String, String> m : result.modules.entrySet()) {
+            String body = m.getValue().substring(m.getValue().indexOf('\n', m.getValue().indexOf("// @deps")) + 1);
+            check(!body.contains("for (let key of __getOwnPropNames"), m.getKey() + ": esbuild's __copyProps loop is gone");
+            if (body.contains(LiveUiHermes.COPY_PROPS_LOOP_HERMES)) rewritten++;
+            eq(Set.of(), LiveUiHermesHostTest.loopCaptures(body), m.getKey() + ": hermesc finds no closure on a per-iteration binding");
+            String raw = LiveUiHermesHostTest.esbuildRaw(esbuild, new File(liveKit), m.getKey());
+            eq(LiveUiHermes.lowerHelpers(raw).replace(LiveUiHermes.COPY_PROPS_LOOP_HERMES, LiveUiHermes.COPY_PROPS_LOOP), raw,
+                    m.getKey() + ": the rewrite touches only the helper");
+            check(!raw.contains("__export(") || !exportNames(raw).isEmpty(), m.getKey() + ": export list read");
+            eq(exportNames(raw), exportNames(body), m.getKey() + ": same exports");
+        }
+        TIMINGS.add("real base: __copyProps rewritten in " + rewritten + "/" + keys.size() + " modules, hermesc oracle clean ("
+                + (System.nanoTime() - h0) / 1_000_000 + " ms)");
+        check(result.totalMicros < 200_000, "real base compiles in under 200 ms: " + result.totalMicros / 1000.0 + " ms");
         long l0 = System.nanoTime();
         OverlaySet set = new OverlaySet(kit.baseBuildId);
         StringBuilder overlay = new StringBuilder();

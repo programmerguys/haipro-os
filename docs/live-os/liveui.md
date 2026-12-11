@@ -11,6 +11,7 @@ liveui/write  src/livehome/LiveHomeRoot.tsx            workspace  /data/haipro/e
 liveui/apply
   ├─ diff workspace vs kit baseline (SHA-256)          only changed files; files back at baseline leave the overlay
   ├─ esbuild (pinned @esbuild/android-arm64 0.25.10)   one process, all changed files: TS/JSX → CommonJS, es2020
+  ├─ LiveUiHermes                                      __copyProps loop → forEach; loop-captured let/const refused
   ├─ LiveUiCompiler.moduleSource                       require("<specifier>") → Metro path key → require(_$$_DEPS[i])
   └─ hotpatch/apply (OnDeviceHotPatchService, B3)      MicroLinker → OverlaySet → Ed25519 sign → hot_inbox → verdict
 ```
@@ -32,6 +33,19 @@ delivery or rollback is new code.
   and link against the real 1,961-entry link table (4.6 ms); base `vendor.js` + `app.js` + the on-device overlay
   compile with `hermesc -O`; and Metro's own `require.js` runtime in Node gives identical exports (128 exports,
   9 modules) for Metro-only, esbuild-deps-under-Metro-consumers, the reverse, and all-esbuild.
+- Scoping: the app's Hermes compiles `let`/`const` without ES6 block scoping (`hermesc -Xes6-block-scoping` is off;
+  the RN Babel preset lowers block scoping for Metro builds, esbuild cannot). A loop's `let`/`const` is then one slot
+  of its function instead of one binding per iteration, so a closure made in the loop sees the last iteration. Node
+  has block scoping, so the Node check above could not show it; the first Pixel 9 apply (2026-12-11, f2319dbd) did:
+  esbuild's `__copyProps` helper (`for (let key of …)` with `get: () => from[key]`) behind every module's exports
+  made every export of the overlay module read its last one (`tone` read `type`). `LiveUiHermes` rewrites that
+  helper loop into a `forEach` (each key is a callback parameter) and refuses any remaining closure that reads a
+  loop-scoped binding (`LIVE_UI_HERMES_LOOP_CAPTURE`, which also catches a helper the rewrite no longer matches).
+  The host test checks both against the app's own `hermesc -dump-ir` (a block scope created inside a CFG cycle and
+  read from another function), not against Node: the raw helper is caught, the shipped module is clean and its
+  exports are each their own under Hermes scoping, the on-device scan agrees with hermesc on 14 loop fixtures, and
+  on the real base all 27 modules have the helper rewritten, are clean for hermesc, keep their exports and compile
+  in 50 ms (esbuild 17 ms; the scan itself is about 5 ms for all 27 on the host).
 
 ## Security model
 

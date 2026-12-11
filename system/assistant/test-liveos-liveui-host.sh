@@ -7,8 +7,9 @@
 #
 #   bash system/assistant/test-liveos-liveui-host.sh
 #   HAIPRO_ESBUILD_HOST=/path/to/esbuild bash …                      # use this esbuild 0.25.10 (no download)
+#   HAIPRO_HERMESC=/path/to/hermesc bash …                           # default: system/agent-app/node_modules/hermes-compiler
 #   HAIPRO_REAL_LIVEUI_KIT=DIR HAIPRO_REAL_EVOLVE_KIT=DIR bash …     # also compile + link a real base's live UI
-# Needs a JDK 17+, node and python3.
+# Needs a JDK 17+, node, python3 and system/agent-app/node_modules (typescript, hermes-compiler).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 JDK="${JAVA_HOME:-}"
@@ -62,6 +63,14 @@ print(out)
 PY
 )
 fi
+# The app's hermesc (hermes-compiler, what the base build compiles with): the Hermes checks read its IR, because the
+# app's Hermes has no ES6 block scoping and Node does (LiveUiHermes).
+hermesc="${HAIPRO_HERMESC:-}"
+if [ -z "$hermesc" ]; then
+  case "$(uname -s)" in Darwin) hermes_dir=osx-bin ;; *) hermes_dir=linux64-bin ;; esac
+  hermesc="system/agent-app/node_modules/hermes-compiler/hermesc/$hermes_dir/hermesc"
+fi
+[ -x "$hermesc" ] || { echo "No hermesc at $hermesc: run npm ci in system/agent-app or set HAIPRO_HERMESC." >&2; exit 1; }
 rm -rf "$task_out/classes"
 mkdir -p "$task_out/classes"
 lab=system/assistant/broker/org/agentos/lab
@@ -69,10 +78,11 @@ stubs=system/assistant/tests/liveos-hotpatch
 "$JDK/bin/javac" --release 17 -Xlint:all -Werror -cp "$task_json" -d "$task_out/classes" \
  $lab/LiveOsFamilies.java $lab/HotPatchActions.java $lab/HotPatchRejected.java $lab/HotPatchSigner.java $lab/MicroLinker.java \
  $lab/OverlaySet.java $lab/EvolveKit.java $lab/HotInboxDelivery.java $lab/OnDeviceHotPatchService.java \
- $lab/LiveUiWorkspace.java $lab/LiveUiKit.java $lab/LiveUiCompiler.java $lab/LiveUiActions.java \
+ $lab/LiveUiWorkspace.java $lab/LiveUiKit.java $lab/LiveUiHermes.java $lab/LiveUiCompiler.java $lab/LiveUiActions.java \
  $stubs/android/system/*.java $stubs/android/os/*.java \
  $stubs/org/agentos/lab/HotPatchHostTest.java \
- system/assistant/tests/liveos-liveui/org/agentos/lab/LiveUiHostTest.java
-"$JDK/bin/java" -Dliveui.esbuild="$esbuild" -cp "$task_out/classes:$task_json" org.agentos.lab.LiveUiHostTest
+ system/assistant/tests/liveos-liveui/org/agentos/lab/LiveUiHostTest.java \
+ system/assistant/tests/liveos-liveui/org/agentos/lab/LiveUiHermesHostTest.java
+"$JDK/bin/java" -Dliveui.esbuild="$esbuild" -Dliveui.hermesc="$hermesc" -cp "$task_out/classes:$task_json" org.agentos.lab.LiveUiHostTest
 node --test system/agent-app/scripts/build-liveui-kit.test.cjs
 python3 -B -m unittest flavors/haipro/tests/test_liveos_liveui.py

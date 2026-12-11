@@ -42,6 +42,10 @@ All calls go through the `haipro` native op: `{"op": "haipro", "action": "liveui
   (`../i18n`, `../native/hotBundle`, `../theme`), or a package the app already bundles (`react`, `react-native`,
   `react-native-svg`, `expo-haptics`, …). A package the app does not bundle is `LIVE_UI_IMPORT_UNRESOLVED`: that
   needs a full build on the Mac.
+- No closure inside a loop that reads a `let`/`const` of that loop (`for (const item of items) rows.push(() =>
+  pick(item))`): the phone's Hermes keeps one binding for the whole loop, so every such closure would see the last
+  item. It is refused as `LIVE_UI_HERMES_LOOP_CAPTURE`, even when the callback runs at once (`.find(x => x === item)`).
+  Write the loop as `items.forEach((item) => …)` / `.map(…)`, or pass the value in as a parameter.
 - Only `.ts`, `.tsx`, `.js`, `.jsx`, `.json` under `src/livehome/`, `src/liveapps/`, `src/liveshell/`. Anything
   else (`..`, absolute paths, other folders, hidden files, symbolic links) is refused.
 
@@ -69,6 +73,7 @@ All calls go through the `haipro` native op: `{"op": "haipro", "action": "liveui
 | `LIVE_UI_BASELINE_FILE` | a base file cannot be deleted; revert it instead |
 | `LIVE_UI_WRITE_CONFLICT` | the file changed since your read; read again |
 | `LIVE_UI_FILE_TOO_LARGE`, `LIVE_UI_NOT_TEXT` | over 512 KB / not UTF-8 |
+| `LIVE_UI_HERMES_LOOP_CAPTURE` | a function made in a loop reads that loop's `let`/`const`; use `.forEach`/`.map` (see above) |
 | `HOTPATCH_QUARANTINED` | these exact bytes crashed the app before; change them |
 | `HOTPATCH_DEP_UNKNOWN` | a module still imports a new file you reverted or deleted; revert the importer too |
 | `HOTPATCH_INBOX_BUSY`, `LIVE_UI_BUSY` | another push is waiting in the app's inbox / being shipped; retry in a few seconds |
