@@ -55,6 +55,9 @@ import org.agentos.agent.home.minusone.MinusOneShellHost
 import org.agentos.agent.home.minusone.MinusOneSurfaceFlag
 import org.agentos.agent.home.minusone.MinusOneSurfaceLayer
 import org.agentos.agent.home.minusone.MinusOneSurfaceShell
+import org.agentos.agent.home.livehome.LiveHomeHost
+import org.agentos.agent.home.livehome.LiveHomeLifecycle
+import org.agentos.agent.home.livehome.LiveHomePage
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -118,6 +121,12 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
     lifecycleOwner.lifecycle.addObserver(observer)
     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
   }
+
+  // Opt-in live desktop (files/live_home_surface, LiveHomeSwitch): the main desktop page renders the
+  // React LiveHomeRoot instead of the native page, which stays the golden fallback. Off by default,
+  // and off while the breaker is tripped; null then, and Home is exactly the native desktop.
+  val liveHome = remember { (context as? android.app.Activity)?.let { LiveHomeHost.create(it, topInset, bottomInset) } }
+  LiveHomeLifecycle(liveHome)
 
   LaunchedEffect(pager) {
     snapshotFlow { pager.currentPage == PAGE_FEED && !pager.isScrollInProgress }.collect { controller.feedOnScreen = it }
@@ -263,6 +272,9 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
                 when {
                   page == PAGE_FEED && minusOne != null -> MinusOneSurfaceShell(minusOne, pager, PAGE_FEED, backdrop, topInset)
                   page == PAGE_FEED -> FeedPage(state, controller, backdrop, feedList, topInset, bottomInset)
+                  page == PAGE_HOME && liveHome != null -> LiveHomePage(liveHome) {
+                    HomePage(controller, 0, state, backdrop, homeScroll, topInset - 1.dp + if (controller.editingHome) 48.dp else 0.dp, bottomInset)
+                  }
                   page == PAGE_HOME -> HomePage(controller, 0, state, backdrop, homeScroll, topInset - 1.dp + if (controller.editingHome) 48.dp else 0.dp, bottomInset)
                   panelId != null -> PanelPage(
                     panelId = panelId,
