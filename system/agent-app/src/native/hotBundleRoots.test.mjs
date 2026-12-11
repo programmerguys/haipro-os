@@ -34,7 +34,7 @@ function assertReportsFirstFrame(label, text) {
 
 test('every AppRegistry root reports its first frame to the hot-bundle watchdog', () => {
   const roots = registeredRoots();
-  assert.deepEqual(roots.map(r => r.name).sort(), ['LiveControlCenter', 'MinusOneFeed', 'TakuFeedCard', 'TakuPanel']);
+  assert.deepEqual(roots.map(r => r.name).sort(), ['LiveControlCenter', 'LiveHomeRoot', 'LiveLockCanvasRoot', 'LiveSysAppsRoot', 'MinusOneFeed', 'TakuFeedCard', 'TakuPanel']);
   for (const {name, path} of roots) assertReportsFirstFrame(`${name} (${path})`, source(path));
 });
 

@@ -1,0 +1,43 @@
+package org.agentos.agent.home.livehome
+
+import android.content.Context
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import java.io.File
+
+/**
+ * The process-wide meeting point of the `TakuHomeBridge` module (called from JavaScript) and the live
+ * desktop's host on Home's screen. Both live in the app process; the module never holds the Activity.
+ */
+object LiveHomeRuntime {
+  sealed interface Signal {
+    /** `LiveHomeRoot` drew its first frame. */
+    data object Ready : Signal
+    /** JavaScript asked for the golden desktop (button, error boundary). */
+    data class Fallback(val reason: String) : Signal
+  }
+
+  private val _signals = MutableSharedFlow<Signal>(extraBufferCapacity = 8, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+  val signals: SharedFlow<Signal> = _signals.asSharedFlow()
+
+  @Volatile private var switch: LiveHomeSwitch? = null
+
+  fun switch(context: Context): LiveHomeSwitch = switch ?: synchronized(this) {
+    switch ?: LiveHomeSwitch(context.applicationContext.filesDir).also { switch = it }
+  }
+
+  fun layout(context: Context): LiveHomeLayoutStore = LiveHomeLayoutStore(File(context.applicationContext.filesDir, LiveHomeLayoutStore.FILE))
+
+  fun ready(context: Context) {
+    switch(context).ready()
+    _signals.tryEmit(Signal.Ready)
+  }
+
+  /** Trips the breaker before telling the host, so the golden desktop also survives a restart. */
+  fun fallback(context: Context, reason: String) {
+    switch(context).trip("js:$reason")
+    _signals.tryEmit(Signal.Fallback(reason))
+  }
+}
