@@ -2,28 +2,25 @@
  * `LiveHomeRoot`: the React main desktop page Taku Home hosts when the live desktop is switched on
  * (`files/live_home_surface`, LiveHomeHost.kt), on the stable `home` contract (./HomeBridge).
  *
- * One page, two desktops that share a masthead (clock, `2D / 3D / Native` capsule, search) and a
- * floating dock: the 2D grid (./LiveHomeGrid2D) and the 3D deck (./LiveHomeOrbit3D). The capsule
- * switches between them in one move and the choice is kept in the layout document, so a restart or a
- * hot cut comes back to the same desktop, the same dock, and the same card on the deck.
+ * As shipped it is the stock desktop over again: the same four-column grid of the same plates and
+ * labels on Home's wallpaper, the same long-press menus, and nothing of its own added round them.
+ * What is live about it is where it runs: this folder is in the hot bundle, so when the user asks an
+ * agent to change the desktop, the agent edits this code and a hot cut shows it.
  *
  * Safety: Home keeps its native desktop on top until `home.reportReady()` (the first frame that shows
- * the apps), the capsule's Native button hands the page back to the native desktop at once, and a
- * render error does the same instead of taking down the React runtime the -1 page, feed cards and
- * panels share.
+ * the apps with their icons drawn); a long press on empty space offers the way back to the native
+ * desktop; and a render error goes back by itself instead of taking down the React runtime the -1
+ * page, feed cards and panels share.
  */
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {Animated, Keyboard, StyleSheet, View, useWindowDimensions, type LayoutChangeEvent} from 'react-native';
-import {useCalendars, useLocales} from 'expo-localization';
+import {AppState, Platform, StyleSheet, ToastAndroid, View, type LayoutChangeEvent} from 'react-native';
+import {useLocales} from 'expo-localization';
 import {languageFor, type Language} from '../i18n';
 import {useHotBundleFirstFrame} from '../native/hotBundle';
 import {appKey, home, type HomeApp, type HomeBridge} from './HomeBridge';
-import {DOCK_MAX, arrange, dockApps, emptyLayout, normalizeLayout, toggleDock, withOrder, type Anchor, type Bounds, type LiveHomeLayout} from './liveHomeGrid';
-import {GridDesktop} from './LiveHomeGrid2D';
-import {buildIndex, createSorter, searchApps} from './liveHomeIndex';
-import {OrbitDesktop} from './LiveHomeOrbit3D';
-import {AppMenu, ControlCapsule, DOCK_HEIGHT, Dock, Masthead, SearchField, useToast, type MenuTarget, type Mode} from './LiveHomeParts';
-import {copy, motion} from './liveHomeTheme';
+import {PAGE, arrange, glyphRoles, normalizeLayout, sameArrangement, ungroup, type LiveHomeLayout, type Rect, type Slot} from './liveHomeGrid';
+import {DesktopGrid, FolderSheet, LauncherMenu, type MenuAction, type PressedIcon} from './LiveHomeParts';
+import {copy} from './liveHomeTheme';
 
 /** Initial props of the `LiveHomeRoot` surface (LiveHomeHost.create), in dp. */
 export interface LiveHomeProps {
@@ -31,239 +28,184 @@ export interface LiveHomeProps {
   bottomInset?: number;
 }
 
-/** The dock floats this far above Home's AI entry strip, dp. */
-const DOCK_LIFT = 12;
-/** The deck keeps this much more air above the dock than the grid does, dp. */
-const DECK_GAP = 10;
-/** The focused card is written to the layout document this long after the deck last came to rest, ms. */
-const FOCUS_SAVE_MS = 900;
-
 /** How often, and how long apart, an empty app list is asked for again. */
 const EMPTY_RETRIES = 3;
 const EMPTY_RETRY_MS = 2000;
+/** The longest the first frame waits for the icons to draw before it shows the page as it is, ms. */
+const ICON_WAIT_MS = 500;
 
-const wallClock = () => new Date();
+type ViewRef = React.ComponentRef<typeof View>;
 
-/** The same apps in the same order, with the same names and icons. */
-const sameApps = (a: readonly HomeApp[], b: readonly HomeApp[]): boolean =>
-  a.length === b.length && a.every((app, i) => appKey(app) === appKey(b[i]) && app.label === b[i].label && app.iconUri === b[i].iconUri);
+/** The desktop on screen: the apps Home lists, where each one sits, and which are drawn as glyphs. */
+interface Desk {apps: HomeApp[]; slots: Slot[]; glyphs: Map<string, string>}
+
+/** An open long-press menu: an app's, a folder's, or the page's own (a long press on empty space). */
+type Menu =
+  | {kind: 'app'; app: HomeApp; anchor: Rect; lit: Rect}
+  | {kind: 'folder'; id: string; anchor: Rect; lit: Rect}
+  | {kind: 'page'; anchor: Rect};
+
+const shown = (app: HomeApp): string => `${appKey(app)}\t${app.label}\t${app.iconUri ?? ''}`;
+/** What the slots look like: the same string means nothing on screen would change. */
+const picture = (slots: readonly Slot[]): string =>
+  slots.map(slot => (slot.kind === 'app' ? shown(slot.app) : `${slot.key}\t${slot.name}\t${slot.apps.map(shown).join('\t')}`)).join('\n');
+
+/** A short system toast, like the stock desktop's own notices. */
+function notice(message: string): void {
+  if (Platform.OS === 'android') ToastAndroid.show(message, ToastAndroid.SHORT);
+}
 
 export default function LiveHomeRoot(props: LiveHomeProps) {
   useHotBundleFirstFrame();
   const language = languageFor(useLocales()[0]?.languageTag);
-  const hour24 = useCalendars()[0]?.uses24hourClock ?? true;
   return <LiveHomeBoundary bridge={home}>
-    <LiveHomeDesktop {...props} bridge={home} language={language} hour24={hour24}/>
+    <LiveHomeDesktop {...props} bridge={home} language={language}/>
   </LiveHomeBoundary>;
 }
 
-export function LiveHomeDesktop({topInset = 65, bottomInset = 150, bridge, language, hour24 = true, now = wallClock}: LiveHomeProps & {
-  bridge: HomeBridge; language: Language; hour24?: boolean;
-  /** The clock's source; a fixed one in the gallery and in screenshots. */
-  now?: () => Date;
-}) {
+export function LiveHomeDesktop({topInset = 65, bottomInset = 150, bridge, language}: LiveHomeProps & {bridge: HomeBridge; language: Language}) {
   const text = copy[language];
-  const windowSize = useWindowDimensions();
   const [size, setSize] = useState<{width: number; height: number} | null>(null);
-  const width = size?.width ?? windowSize.width, height = size?.height ?? windowSize.height;
-  const sorter = useMemo(() => createSorter(), []);
-
-  const [apps, setApps] = useState<HomeApp[] | null>(null);
-  const [layout, setLayout] = useState<LiveHomeLayout>(emptyLayout);
+  const [desk, setDesk] = useState<Desk | null>(null);
   const saved = useRef<LiveHomeLayout | null>(null);
-  const [mode, setMode] = useState<Mode>('2d');
-  /** While the switch animates, the desktop being left stays mounted under the one arriving. */
-  const [leaving, setLeaving] = useState<Mode | null>(null);
-  const [mix] = useState(() => new Animated.Value(0));
-  const [query, setQuery] = useState('');
-  const [menu, setMenu] = useState<MenuTarget | null>(null);
+  const [drawn, setDrawn] = useState(false);
+  const [menu, setMenu] = useState<Menu | null>(null);
+  const [openFolder, setOpenFolder] = useState<string | null>(null);
   const [systemApps, setSystemApps] = useState<ReadonlySet<string>>(() => new Set());
-  const [headHeight, setHeadHeight] = useState(0);
-  const origin = useRef({x: 0, y: 0});
-  const rootRef = useRef<React.ComponentRef<typeof View>>(null);
-  const [toast, showToast] = useToast(bottomInset + DOCK_LIFT + DOCK_HEIGHT + 14);
-
-  // Listened to, the switch keeps its JavaScript copy current, so a re-render mid-switch commits where it really is.
-  useEffect(() => {
-    const id = mix.addListener(() => {});
-    return () => mix.removeListener(id);
-  }, [mix]);
-
-  /** Keeps a layout change on screen and in `files/live_home_layout.json`. */
-  const save = useCallback((next: LiveHomeLayout) => {
-    saved.current = next;
-    setLayout(next);
-    void bridge.saveLayout(next);
-  }, [bridge]);
+  const rootRef = useRef<ViewRef>(null);
 
   const load = useCallback(async () => {
     const first = saved.current === null;
-    const [list, stored] = await Promise.all([bridge.listApps(), first ? bridge.getLayout() : Promise.resolve(saved.current)]);
-    // A change made while the list was loading wins over what was read from disk.
-    const current = normalizeLayout(saved.current ?? stored);
-    const arranged = arrange(list, current);
-    const next = withOrder(current, arranged);
-    saved.current = next;
-    setLayout(next);
-    // The same apps again (an update that changed nothing shown) keep the same list, so nothing re-lays out or re-centres.
-    setApps(current => (current && sameApps(current, arranged) ? current : arranged));
-    if (first) {
-      // The desktop the user left: shown from the first frame, not switched to after it. The zero-length
-      // animation puts the switch on the native driver now, where everything that follows it already is.
-      const at = next.mode === '3d' ? 1 : 0;
-      mix.setValue(at);
-      Animated.timing(mix, {toValue: at, duration: 0, useNativeDriver: true}).start();
-      setMode(next.mode);
-    }
-    if (next.order.join('\n') !== current.order.join('\n')) void bridge.saveLayout(next);
-    return arranged.length;
-  }, [bridge, mix]);
-
-  // The first frame that shows the apps tells Home to lift its native cover (and settles the breaker).
-  // Not the first render: an empty desktop would flash a bare wallpaper where the native one was. The
-  // desktop is drawn once the apps are in and the header has been measured, so that is what "loaded" means.
-  const loaded = apps !== null && headHeight > 0;
-  useEffect(() => {
-    if (!loaded) return;
-    const frame = requestAnimationFrame(() => bridge.reportReady());
-    return () => cancelAnimationFrame(frame);
-  }, [bridge, loaded]);
+    const [apps, stored] = await Promise.all([bridge.listApps(), first ? bridge.getLayout() : Promise.resolve(null)]);
+    // A change made while the list was loading (an ungrouped folder) wins over what was read from disk.
+    const before = saved.current ?? normalizeLayout(stored);
+    const arranged = arrange(apps, before);
+    saved.current = arranged.layout;
+    // The bridge answers [] when it fails or Home is still listing: the desktop on screen stays as it is.
+    if (apps.length === 0) return 0;
+    // The same picture again (an update that changed nothing shown) keeps the same slots, so nothing re-lays out.
+    setDesk(current => (current && picture(current.slots) === picture(arranged.slots) ? current : {apps, slots: arranged.slots, glyphs: glyphRoles(apps)}));
+    if (!sameArrangement(arranged.layout, before)) void bridge.saveLayout(arranged.layout);
+    return apps.length;
+  }, [bridge]);
 
   useEffect(() => {
     let alive = true;
     let retry: ReturnType<typeof setTimeout> | null = null;
-    // The bridge answers [] / null on failure, so this settles; a throw still shows the (empty) desktop.
     // An empty answer is asked again a few times: right after boot Home's catalog can still be listing.
+    // Until there are apps Home's native desktop stays on top, and its watchdog decides if they never come.
     const start = (triesLeft: number) => {
       load().then(count => {
         if (alive && count === 0 && triesLeft > 0) retry = setTimeout(() => start(triesLeft - 1), EMPTY_RETRY_MS);
-      }).catch(() => setApps(current => current ?? []));
+      }).catch(() => {});
     };
     start(EMPTY_RETRIES);
     const subscription = bridge.onPackagesChanged(() => { void load().catch(() => {}); });
     return () => { alive = false; if (retry) clearTimeout(retry); subscription.remove(); };
   }, [bridge, load]);
 
-  const switchMode = useCallback((next: Mode) => {
-    if (next === mode) return;
-    Keyboard.dismiss();
-    setMenu(null);
-    setLeaving(mode);
-    setMode(next);
-    if (saved.current) save({...saved.current, mode: next});
-    Animated.spring(mix, {toValue: next === '3d' ? 1 : 0, ...motion.mode, overshootClamping: true, useNativeDriver: true})
-      .start(({finished}) => { if (finished) setLeaving(null); });
-  }, [mode, mix, save]);
+  // The first frame that shows the apps, icons drawn, tells Home to lift its native cover (and settles
+  // the breaker). Not the first render: bare plates would flash where the native desktop was.
+  const loaded = desk !== null && size !== null;
+  const onDrawn = useCallback(() => setDrawn(true), []);
+  useEffect(() => {
+    if (!loaded || drawn) return;
+    const timer = setTimeout(() => setDrawn(true), ICON_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [loaded, drawn]);
+  useEffect(() => {
+    if (!loaded || !drawn) return;
+    const frame = requestAnimationFrame(() => bridge.reportReady());
+    return () => cancelAnimationFrame(frame);
+  }, [bridge, loaded, drawn]);
 
-  const launch = useCallback(async (app: HomeApp) => {
-    Keyboard.dismiss();
-    const result = await bridge.launchApp(app.packageName, app.activityName);
-    if (result.ok) setQuery('');
-    else showToast(text.failed(app.label));
-  }, [bridge, showToast, text]);
-
-  /** Menus are placed in this page's coordinates; anchors arrive in the window's. */
-  const openMenu = useCallback((target: MenuTarget) => {
-    Keyboard.dismiss();
-    const {x, y} = origin.current;
-    const local = (rect: Anchor): Anchor => ({...rect, x: rect.x - x, y: rect.y - y});
-    setMenu({app: target.app, anchor: local(target.anchor), icon: target.icon && local(target.icon)});
+  // Leaving Home closes what is open, as a Home press does on the stock desktop.
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', state => {
+      if (state !== 'active') { setMenu(null); setOpenFolder(null); }
+    });
+    return () => subscription.remove();
   }, []);
 
-  const menuInfo = useCallback(async () => {
-    const app = menu?.app;
+  const launch = useCallback(async (app: HomeApp) => {
+    const result = await bridge.launchApp(app.packageName, app.activityName);
+    if (!result.ok) notice(text.openFailed(app.label));
+  }, [bridge, text]);
+
+  /** Icons report where they are in the window; menus are placed in this page's own coordinates. */
+  const inPage = useCallback((then: (toPage: (rect: Rect) => Rect) => void) => {
+    rootRef.current?.measureInWindow((x, y) => then(rect => ({...rect, x: rect.x - x, y: rect.y - y})));
+  }, []);
+  const openAppMenu = useCallback((app: HomeApp, at: PressedIcon) => {
+    inPage(toPage => setMenu({kind: 'app', app, anchor: toPage(at.cell), lit: toPage(at.plate)}));
+  }, [inPage]);
+  const openFolderMenu = useCallback((id: string, at: PressedIcon) => {
+    inPage(toPage => setMenu({kind: 'folder', id, anchor: toPage(at.cell), lit: toPage(at.plate)}));
+  }, [inPage]);
+  const openPageMenu = useCallback((at: {x: number; y: number}) => setMenu({kind: 'page', anchor: {x: at.x, y: at.y, width: 0, height: 0}}), []);
+
+  const appInfo = useCallback(async (app: HomeApp) => {
     setMenu(null);
-    if (!app) return;
     const result = await bridge.openAppInfo(app.packageName);
-    if (!result.ok) showToast(text.infoFailed(app.label));
-  }, [bridge, menu, showToast, text]);
+    if (!result.ok) notice(text.openFailed(text.appInfo));
+  }, [bridge, text]);
 
-  const menuDock = useCallback(() => {
-    const app = menu?.app;
+  const uninstall = useCallback(async (app: HomeApp) => {
     setMenu(null);
-    if (app && apps && saved.current) save(toggleDock(saved.current, apps, app));
-  }, [apps, menu, save]);
-
-  const menuUninstall = useCallback(async () => {
-    const app = menu?.app;
-    setMenu(null);
-    if (!app) return;
-    // Native asks the system to confirm; a system app is refused before that, and the menu remembers it.
+    // Home asks the system to confirm. A system app is refused before that, and its menu stops offering it.
     const result = await bridge.requestUninstall(app.packageName);
     if (result.ok) return;
     if (result.error === 'SYSTEM_APP') {
       setSystemApps(current => new Set(current).add(app.packageName));
-      showToast(text.systemApp(app.label));
-    } else showToast(text.uninstallFailed(app.label));
-  }, [bridge, menu, showToast, text]);
+      notice(text.systemApp(app.label));
+    } else notice(text.uninstallFailed(app.label));
+  }, [bridge, text]);
 
-  // The deck's resting card goes into the layout document a moment after it settles, not on every card passed.
-  const focusTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => () => { if (focusTimer.current) clearTimeout(focusTimer.current); }, []);
-  const rememberFocus = useCallback((app: HomeApp) => {
-    if (focusTimer.current) clearTimeout(focusTimer.current);
-    focusTimer.current = setTimeout(() => {
-      const current = saved.current;
-      if (current && current.focus !== appKey(app)) save({...current, focus: appKey(app)});
-    }, FOCUS_SAVE_MS);
-  }, [save]);
+  const ungroupFolder = useCallback((id: string) => {
+    setMenu(null);
+    const current = saved.current;
+    if (!current || !desk) return;
+    const arranged = arrange(desk.apps, ungroup(current, id));
+    saved.current = arranged.layout;
+    setDesk({...desk, slots: arranged.slots});
+    void bridge.saveLayout(arranged.layout);
+  }, [bridge, desk]);
 
   const onLayout = useCallback((event: LayoutChangeEvent) => {
-    const {width: w, height: h} = event.nativeEvent.layout;
-    setSize(current => (current && current.width === w && current.height === h ? current : {width: w, height: h}));
-    rootRef.current?.measureInWindow((x, y) => { origin.current = {x, y}; });
+    const {width, height} = event.nativeEvent.layout;
+    setSize(current => (current && current.width === width && current.height === height ? current : {width, height}));
   }, []);
 
-  const all = useMemo(() => apps ?? [], [apps]);
-  // A menu does not outlive its app (uninstalled from the system dialog, or by something else).
-  const menuApp = menu && all.some(app => appKey(app) === appKey(menu.app)) ? menu : null;
-  const shown = useMemo(() => searchApps(all, query, sorter), [all, query, sorter]);
-  const index = useMemo(() => buildIndex(shown, sorter), [shown, sorter]);
-  const dock = useMemo(() => dockApps(all, layout), [all, layout]);
-  const emptyText = query.trim() ? text.noMatch(query.trim()) : text.empty;
-  const contentTop = topInset + headHeight;
-  // Menus keep clear of the masthead above and Home's AI entry strip below.
-  const bounds = useMemo<Bounds>(() => ({width, height, top: contentTop, bottom: height - bottomInset}), [width, height, contentTop, bottomInset]);
-  const dockBottom = bottomInset + DOCK_LIFT;
-  // Both desktops live in the band between the header and the dock (or Home's AI entry strip, with an empty dock).
-  const contentBottom = dock.length > 0 ? dockBottom + DOCK_HEIGHT + 4 : bottomInset;
-  const show2d = mode === '2d' || leaving === '2d', show3d = mode === '3d' || leaving === '3d';
-
-  // The switch in one value: the grid tips back and fades as the ring unfolds out of its focus, and the reverse.
-  const gridStyle = useMemo(() => ({
-    opacity: mix.interpolate({inputRange: [0, 0.6], outputRange: [1, 0], extrapolate: 'clamp'}),
-    // Perspective, then the turn, then the size: the order Android reads back exactly (see OrbitCard).
-    transform: [{perspective: 900}, {rotateX: mix.interpolate({inputRange: [0, 1], outputRange: ['0deg', '12deg'], extrapolate: 'clamp'})},
-      {scale: mix.interpolate({inputRange: [0, 1], outputRange: [1, 0.9], extrapolate: 'clamp'})}],
-  }), [mix]);
-  const deckStyle = useMemo(() => ({opacity: mix.interpolate({inputRange: [0.2, 0.85], outputRange: [0, 1], extrapolate: 'clamp'})}), [mix]);
+  // A menu does not outlive what it belongs to (uninstalled from the system dialog, or by something else).
+  const liveMenu = useMemo(() => {
+    if (!menu || !desk) return null;
+    if (menu.kind === 'app') return desk.apps.some(app => appKey(app) === appKey(menu.app)) ? menu : null;
+    if (menu.kind === 'folder') return desk.slots.some(slot => slot.kind === 'folder' && slot.id === menu.id) ? menu : null;
+    return menu;
+  }, [menu, desk]);
+  const actions = useMemo<MenuAction[]>(() => {
+    if (!liveMenu) return [];
+    if (liveMenu.kind === 'folder') return [{key: 'ungroup', title: text.ungroup, glyph: 'remove', destructive: true, run: () => ungroupFolder(liveMenu.id)}];
+    // The one thing here the stock menu does not have: the way back to it, kept out of sight until asked for.
+    if (liveMenu.kind === 'page') return [{key: 'native', title: text.useNative, glyph: 'layout', run: () => { setMenu(null); bridge.requestNativeFallback('user_button'); }}];
+    const app = liveMenu.app;
+    const info: MenuAction = {key: 'info', title: text.appInfo, glyph: 'info', run: () => { void appInfo(app); }};
+    return systemApps.has(app.packageName) ? [info] : [info, {key: 'uninstall', title: text.uninstall, glyph: 'remove', destructive: true, run: () => { void uninstall(app); }}];
+  }, [liveMenu, text, systemApps, bridge, appInfo, uninstall, ungroupFolder]);
+  const folder = useMemo(() => {
+    const slot = openFolder && desk ? desk.slots.find(item => item.kind === 'folder' && item.id === openFolder) : null;
+    return slot && slot.kind === 'folder' ? slot : null;
+  }, [openFolder, desk]);
+  // The status and navigation bar heights, read back from the insets Home hands the page.
+  const bars = useMemo(() => ({top: topInset - PAGE.statusPad, bottom: bottomInset - PAGE.entryStrip}), [topInset, bottomInset]);
 
   return <View ref={rootRef} collapsable={false} style={styles.root} onLayout={onLayout}>
-    {loaded ? <>
-      {show2d ? <Animated.View style={[styles.layer, {top: contentTop, bottom: contentBottom}, gridStyle]} pointerEvents={mode === '2d' ? 'auto' : 'none'}>
-        <GridDesktop apps={shown} width={width} height={height - contentTop - contentBottom} emptyText={emptyText} onLaunch={launch} onMenu={openMenu}/>
-      </Animated.View> : null}
-      {show3d ? <Animated.View style={[styles.layer, {top: contentTop, bottom: contentBottom + DECK_GAP}, deckStyle]} pointerEvents={mode === '3d' ? 'auto' : 'none'}>
-        <OrbitDesktop apps={index.apps} initials={index.initials} sections={index.sections} width={width} height={height - contentTop - contentBottom - DECK_GAP}
-          focusKey={layout.focus} active={mode === '3d'} mix={mix}
-          text={text} emptyText={emptyText} onLaunch={launch} onMenu={openMenu} onFocus={rememberFocus}/>
-      </Animated.View> : null}
-    </> : null}
-    <View style={[styles.head, {paddingTop: topInset}]} pointerEvents="box-none" onLayout={event => setHeadHeight(event.nativeEvent.layout.height - topInset)}>
-      <Masthead language={language} hour24={hour24} now={now} width={width}>
-        <ControlCapsule mode={mode} mix={mix} onMode={switchMode} onNative={() => bridge.requestNativeFallback('user_button')} text={text}/>
-      </Masthead>
-      <View style={styles.search}>
-        <SearchField value={query} onChange={setQuery} placeholder={text.search(all.length)} clearLabel={text.clear}/>
-      </View>
-    </View>
-    <View style={[styles.dock, {bottom: dockBottom}]} pointerEvents="box-none">
-      <Dock apps={dock} onLaunch={launch} onMenu={openMenu} text={text}/>
-    </View>
-    {toast}
-    {menuApp ? <AppMenu key={appKey(menuApp.app)} target={menuApp} bounds={bounds} text={text}
-      state={{inDock: dock.some(app => appKey(app) === appKey(menuApp.app)), dockFull: dock.length >= DOCK_MAX, system: systemApps.has(menuApp.app.packageName)}}
-      onInfo={() => { void menuInfo(); }} onDock={menuDock} onUninstall={() => { void menuUninstall(); }} onClose={() => setMenu(null)}/> : null}
+    {desk && size ? <DesktopGrid slots={desk.slots} glyphs={desk.glyphs} width={size.width} height={size.height} top={topInset - PAGE.gridLift} bottom={bottomInset}
+      onLaunch={launch} onAppMenu={openAppMenu} onOpenFolder={setOpenFolder} onFolderMenu={openFolderMenu} onPageMenu={openPageMenu} onDrawn={onDrawn}/> : null}
+    {desk && size && folder ? <FolderSheet key={folder.id} name={folder.name} apps={folder.apps} glyphs={desk.glyphs} pageWidth={size.width}
+      title={text.folder(folder.name)} closeLabel={text.close} onLaunch={launch} onAppMenu={openAppMenu} onClose={() => setOpenFolder(null)}/> : null}
+    {liveMenu && size ? <LauncherMenu anchor={liveMenu.anchor} lit={liveMenu.kind === 'page' ? undefined : liveMenu.lit} actions={actions}
+      page={size} bars={bars} closeLabel={text.close} onClose={() => setMenu(null)}/> : null}
   </View>;
 }
 
@@ -287,8 +229,4 @@ class LiveHomeBoundary extends React.Component<{bridge: HomeBridge; children: Re
 const styles = StyleSheet.create({
   // See-through: Home draws the wallpaper behind the pager.
   root: {flex: 1, backgroundColor: 'transparent'},
-  layer: {position: 'absolute', left: 0, right: 0, bottom: 0},
-  head: {position: 'absolute', left: 0, right: 0, top: 0, paddingHorizontal: 20, paddingBottom: 6},
-  search: {marginTop: 14},
-  dock: {position: 'absolute', left: 0, right: 0, alignItems: 'center'},
 });
