@@ -66,9 +66,25 @@ export const safeArea = {
  */
 export const island = {
   top: 6,
-  compact: {height: 36, minWidth: 120, maxWidth: 260},
-  expanded: {maxHeight: 220, side: 12},
+  compact: {height: 38, minWidth: 132, maxWidth: 284},
+  expanded: {maxHeight: 220, side: 14},
   band: 240,
+} as const;
+
+/**
+ * Flagship obsidian material tokens for the floating live island: deep obsidian surfaces with an inner specular
+ * hairline rim and layered elevation shadows that read cleanly over both light and pure-black desktops.
+ */
+export const islandSurface = {
+  compactBg: '#0A0A0D',
+  expandedBg: '#0D0D11',
+  rim: 'rgba(255,255,255,0.14)',
+  specularTop: 'rgba(255,255,255,0.12)',
+  divider: 'rgba(255,255,255,0.10)',
+  track: 'rgba(255,255,255,0.11)',
+  handle: 'rgba(255,255,255,0.20)',
+  shadowCompact: '0px 8px 22px 0px rgba(0,0,0,0.44), 0px 2px 6px 0px rgba(0,0,0,0.28)',
+  shadowExpanded: '0px 16px 36px 0px rgba(0,0,0,0.54), 0px 4px 12px 0px rgba(0,0,0,0.32)',
 } as const;
 
 export type LiveTheme = {

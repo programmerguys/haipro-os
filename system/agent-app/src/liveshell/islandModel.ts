@@ -55,20 +55,35 @@ export function nextMode(mode: IslandMode, event: 'tap' | 'outside' | 'released'
 
 /** The compact capsule's width for its text (dp): an estimate, so the claim is known before layout. */
 export function capsuleWidth(content: IslandContent): number {
-  const chars = content.title.length + (content.value ? content.value.length + 2 : 0);
-  return Math.round(Math.min(island.compact.maxWidth, Math.max(island.compact.minWidth, 28 + chars * 7.5)));
+  const titleChars = content.title.length;
+  const valueChars = content.value ? content.value.length : 0;
+  // Horizontal padding (28) + beacon (14) + gap (8) + title (~7.4/char) + optional divider & value (19 + ~7.8/char).
+  const estimated = 50 + titleChars * 7.4 + (valueChars > 0 ? 19 + valueChars * 7.8 : 0);
+  return Math.round(Math.min(island.compact.maxWidth, Math.max(island.compact.minWidth, estimated)));
 }
 
 /**
  * The rectangles the island claims in its band (dp, band coordinates: y = 0 is the status bar's bottom edge).
- * Hidden: none. Compact: just the capsule, centred. Expanded: the whole band, so a tap beside the card folds it (a tap below the band
- * reaches the app and folds it too, natively: `outside`).
+ * Hidden: none. Compact: just the capsule, centred (using measuredWidth when layout has reported it, else the estimate).
+ * Expanded: the whole band, so a tap beside the card folds it (a tap below the band reaches the app and folds it too,
+ * natively: `outside`).
  */
-export function regionsFor(mode: IslandMode, content: IslandContent | null, screenWidth: number): Region[] {
+export function regionsFor(
+  mode: IslandMode,
+  content: IslandContent | null,
+  screenWidth: number,
+  measuredCapsule?: {width: number; height?: number} | null,
+): Region[] {
   if (mode === 'hidden' || !content || !(screenWidth > 0)) return [];
   if (mode === 'expanded') return [{id: 'band', x: 0, y: 0, w: screenWidth, h: island.band}];
-  const w = Math.min(capsuleWidth(content), screenWidth);
-  return [{id: 'capsule', x: Math.round((screenWidth - w) / 2), y: island.top, w, h: island.compact.height}];
+  const rawWidth = measuredCapsule && Number.isFinite(measuredCapsule.width) && measuredCapsule.width > 0
+    ? Math.round(Math.min(island.compact.maxWidth, Math.max(island.compact.minWidth, measuredCapsule.width)))
+    : capsuleWidth(content);
+  const w = Math.min(rawWidth, screenWidth);
+  const rawHeight = measuredCapsule?.height && Number.isFinite(measuredCapsule.height) && measuredCapsule.height > 0
+    ? Math.round(Math.min(island.band - island.top, Math.max(island.compact.height, measuredCapsule.height)))
+    : island.compact.height;
+  return [{id: 'capsule', x: Math.floor((screenWidth - w) / 2), y: island.top, w, h: rawHeight}];
 }
 
 /**
