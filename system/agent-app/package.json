@@ -13,7 +13,7 @@
     "pregallery": "npm run prepare:feed-assets",
     "gallery": "expo start --web --localhost --port 8083",
     "typecheck": "tsc --noEmit",
-    "test": "node --test src/model/*.test.mjs src/feed/*.test.mjs src/hooks/*.test.mjs src/theme/*.test.mjs src/native/*.test.mjs src/markdown/*.test.mjs src/documents/*.test.mjs src/plugins/*.test.mjs src/chat/*.test.mjs src/panels/*.test.mjs src/genui/*.test.mjs src/minusone/*.test.mjs src/fusion/*.test.mjs src/livehome/*.test.mjs src/liveapps/*.test.mjs src/liveshell/*.test.mjs plugins/*.test.js scripts/*.test.cjs",
+    "test": "node --test src/model/*.test.mjs src/feed/*.test.mjs src/hooks/*.test.mjs src/theme/*.test.mjs src/native/*.test.mjs src/markdown/*.test.mjs src/documents/*.test.mjs src/plugins/*.test.mjs src/chat/*.test.mjs src/panels/*.test.mjs src/genui/*.test.mjs src/minusone/*.test.mjs src/fusion/*.test.mjs src/livehome/*.test.mjs src/liveapps/*.test.mjs src/liveshell/*.test.mjs plugins/*.test.js scripts/*.test.cjs scripts/*.test.mjs",
     "prebuild:android": "npm run patch:markdown && expo prebuild --platform android",
     "build:android": "bash scripts/build-android.sh",
     "lint": "eslint . --max-warnings 0",
@@ -22,7 +22,8 @@
     "postinstall": "npm run patch:markdown && npm run prepare:feed-assets",
     "doctor": "env npm_config_loglevel=notice expo-doctor",
     "audit:deps": "node scripts/audit-dependencies.cjs && npm audit signatures && npm run patch:markdown && npm run prepare:feed-assets && npm run check:audit-boundary",
-    "check:audit-boundary": "node scripts/check-android-audit-boundary.cjs"
+    "check:audit-boundary": "node scripts/check-android-audit-boundary.cjs",
+    "hotpush": "node scripts/live-hotpush.mjs"
   },
   "dependencies": {
     "@expo/metro-runtime": "~58.0.17",
