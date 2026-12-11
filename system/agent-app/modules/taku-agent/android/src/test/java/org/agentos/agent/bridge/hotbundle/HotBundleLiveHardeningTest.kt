@@ -251,8 +251,132 @@ class HotBundleLiveHardeningTest {
     assertEquals(Slot.BUILTIN, m.escapeToGolden("broadcast").to)
   }
 
+  // ------------------------------------------------------------------------------ races (Gate G2)
+
+  @Test fun aHotCutPromotedBeforeTheEscapeIsRefusedAfterIt() {
+    val m = manager()
+    m.ship("v1", 1)
+    m.stageOk("v2", 2)
+    time.advance(10)
+    val cut = m.resolveForLaunch(promotePending = true, armed = true)
+    assertEquals("v2", cut.buildId)
+    assertTrue(m.isCurrentLaunch(cut))
+    m.escapeToGolden("keys") // lands between the cut's promotion and its reload
+    assertFalse(m.isCurrentLaunch(cut))
+    var adopted = false
+    assertFalse(PlanTransitions().adoptCut(m, cut) { adopted = true })
+    assertFalse("a cut superseded by the escape must not adopt the deleted slot", adopted)
+  }
+
+  @Test fun aRollbackPlanIsNoLongerCurrentOnceTheGoldenLockIsSet() {
+    val m = manager()
+    m.ship("v1", 1)
+    time.advance(10)
+    val running = m.resolveForLaunch()
+    assertTrue(m.isCurrentLaunch(running))
+    m.escapeToGolden("broadcast")
+    assertFalse(m.isCurrentLaunch(running))
+    time.advance(10)
+    val after = m.resolveForLaunch(promotePending = false)
+    assertEquals(Slot.BUILTIN, after.slot)
+  }
+
+  /**
+   * Escape (control thread) against a hot cut adopting its promoted slot (io thread), many interleavings:
+   * either the cut is refused, or it adopted first and the escape saw that plan (and reloads it away).
+   * Never: the cut adopted a slot the escape had already deleted without seeing it.
+   */
+  @Test fun escapeAndHotCutNeverLeaveADeletedSlotAdopted() {
+    repeat(RACE_ROUNDS) { round ->
+      val dir = File(tmp.root, "cut-$round/hot_slots")
+      val m = HotBundleSlotManager(dir, HotBundleVerifier(signer.trust), { time.now }, apkFingerprint = APK_1)
+      m.ship("v1", 1)
+      m.stageOk("v2", 2)
+      time.advance(10)
+      val builtin = LaunchPlan.builtin(time.now, "test")
+      val cut = m.resolveForLaunch(promotePending = true, armed = true)
+      val gate = PlanTransitions()
+      var runtimePlan: LaunchPlan = builtin
+      var seenByEscape: LaunchPlan? = null
+      var adopted = false
+      race(
+        { gate.atomically { m.escapeToGolden("keys"); seenByEscape = runtimePlan } },
+        { adopted = gate.adoptCut(m, cut) { runtimePlan = cut } },
+      )
+      if (adopted) assertEquals("round $round: the escape must see the adopted cut", cut, seenByEscape)
+      else assertEquals("round $round", builtin, runtimePlan)
+      assertTrue(m.state().slots.isEmpty())
+      assertNotNull(m.state().goldenLock)
+    }
+  }
+
+  /**
+   * Escape against a watchdog rollback resolving its fallback plan (timer thread): a slot plan written by
+   * the rollback is always one the escape saw (and reloads away), never one written after the escape.
+   */
+  @Test fun escapeAndWatchdogRollbackNeverLeaveADeletedSlotPlanned() {
+    repeat(RACE_ROUNDS) { round ->
+      val dir = File(tmp.root, "dog-$round/hot_slots")
+      val m = HotBundleSlotManager(dir, HotBundleVerifier(signer.trust), { time.now }, apkFingerprint = APK_1)
+      m.ship("v1", 1)
+      m.stageOk("v2", 2)
+      time.advance(10)
+      val trial = m.resolveForLaunch()
+      assertEquals(Slot.A, m.onCommitTimeout(trial.launchAt, trial.buildId)!!.to) // first fault: back to v1
+      val gate = PlanTransitions()
+      var runtimePlan: LaunchPlan = trial
+      var seenByEscape: LaunchPlan? = null
+      race(
+        { gate.atomically { m.escapeToGolden("keys"); seenByEscape = runtimePlan } },
+        { gate.atomically { runtimePlan = m.resolveForLaunch(promotePending = false) } },
+      )
+      val planned = runtimePlan
+      if (planned.slot != Slot.BUILTIN) assertEquals("round $round: the escape must see the slot plan", planned, seenByEscape)
+      assertTrue(m.state().slots.isEmpty())
+    }
+  }
+
+  /** Escape, a crash record and a first-frame timeout from three threads: always one consistent golden state. */
+  @Test fun concurrentFaultsAndEscapeSettleOnTheGoldenLock() {
+    repeat(RACE_ROUNDS) { round ->
+      val dir = File(tmp.root, "fault-$round/hot_slots")
+      val m = HotBundleSlotManager(dir, HotBundleVerifier(signer.trust), { time.now }, apkFingerprint = APK_1)
+      m.ship("v1", 1)
+      m.stageOk("v2", 2)
+      time.advance(10)
+      val trial = m.resolveForLaunch()
+      race(
+        { m.escapeToGolden("keys") },
+        { m.recordCrash() },
+        { m.onCommitTimeout(trial.launchAt, trial.buildId) },
+      )
+      val state = HotBundleState.fromJson(m.state().toJson())
+      assertEquals("round $round", Slot.BUILTIN, state.active)
+      assertNull(state.pending)
+      assertNull(state.launch)
+      assertTrue(state.slots.isEmpty())
+      assertTrue(dir.listFiles()!!.none { it.name.startsWith("slot_") })
+      assertTrue(state.goldenLock!!.reason, state.goldenLock!!.reason.startsWith("escape:"))
+      assertTrue("v2" in m.quarantined())
+    }
+  }
+
+  /** Starts every block on its own thread at once and waits for all; a failure in any block fails the test. */
+  private fun race(vararg blocks: () -> Unit) {
+    val start = java.util.concurrent.CountDownLatch(1)
+    val errors = java.util.concurrent.ConcurrentLinkedQueue<Throwable>()
+    val threads = blocks.map { block ->
+      Thread { start.await(); try { block() } catch (e: Throwable) { errors += e } }.apply { start() }
+    }
+    start.countDown()
+    threads.forEach { it.join(10_000) }
+    assertTrue("threads still running", threads.none { it.isAlive })
+    errors.firstOrNull()?.let { throw AssertionError("race block failed", it) }
+  }
+
   companion object {
     const val APK_1 = "vc=1;lut=100;len=1000"
     const val APK_2 = "vc=2;lut=200;len=1200"
+    private const val RACE_ROUNDS = 40
   }
 }

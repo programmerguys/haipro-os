@@ -428,6 +428,15 @@ class HotBundleSlotManager(
     next to CommitResult.Committed(state.active, record.buildId, floor)
   }
 
+  /**
+   * [plan] is still what the state says runs now: same launch record, same slot, no golden lock. A hot cut
+   * checks this (under the runtime's transition lock) before it adopts its plan, so an escape or rollback
+   * that landed between its promotion and its reload wins instead of a deleted slot being loaded.
+   */
+  fun isCurrentLaunch(plan: LaunchPlan): Boolean = state().let { s ->
+    s.goldenLock == null && s.active == plan.slot && s.launch?.at == plan.launchAt
+  }
+
   /** The watchdog deadline passed for the launch at [launchAt]; rolls back unless it committed meanwhile. */
   fun onCommitTimeout(launchAt: Long, buildId: String?): RollbackEvent? = mutate { state ->
     val launch = state.launch

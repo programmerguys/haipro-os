@@ -57,6 +57,9 @@ internal class EscapeKeyWindowCallback(
  */
 class EscapeHatchReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
-    HotBundleRuntime.onEscapeBroadcast(context, intent.action)
+    // Finished from the control thread once the outcome is on disk: a process started only for this
+    // broadcast stays alive until then.
+    val pending = goAsync()
+    HotBundleRuntime.onEscapeBroadcast(context, intent.action) { pending.finish() }
   }
 }

@@ -10,8 +10,7 @@ import org.junit.Test
 class EscapeHatchControllerTest {
   private val time = ManualScheduler()
   private val escapes = ArrayList<String>()
-  private val unlocks = ArrayList<String>()
-  private val hatch = EscapeHatchController(time, { escapes += it }, { unlocks += it })
+  private val hatch = EscapeHatchController(time, { escapes += it })
 
   private fun press(vararg keys: Int) = keys.forEach { hatch.onKey(it, pressed = true) }
   private fun release(vararg keys: Int) = keys.forEach { hatch.onKey(it, pressed = false) }
@@ -77,13 +76,9 @@ class EscapeHatchControllerTest {
     assertTrue(escapes.isEmpty())
   }
 
-  @Test fun theDebugBroadcastsEscapeAndUnlock() {
-    assertTrue(hatch.onBroadcast(EscapeHatchController.ACTION_ESCAPE_TO_GOLDEN_SHELL))
-    assertTrue(hatch.onBroadcast(EscapeHatchController.ACTION_UNLOCK_GOLDEN_SHELL))
-    assertFalse(hatch.onBroadcast("android.intent.action.BOOT_COMPLETED"))
-    assertFalse(hatch.onBroadcast(null))
-    assertEquals(listOf("broadcast"), escapes)
-    assertEquals(listOf("broadcast"), unlocks)
+  @Test fun theBroadcastActionNamesAreStable() {
+    // adb runbooks and the manifest receiver (EscapeHatchKeepRulesTest) use these exact strings.
     assertEquals("org.agentos.agent.ACTION_ESCAPE_TO_GOLDEN_SHELL", EscapeHatchController.ACTION_ESCAPE_TO_GOLDEN_SHELL)
+    assertEquals("org.agentos.agent.ACTION_UNLOCK_GOLDEN_SHELL", EscapeHatchController.ACTION_UNLOCK_GOLDEN_SHELL)
   }
 }

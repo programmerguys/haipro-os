@@ -46,3 +46,15 @@
 -keepclassmembers class org.agentos.agent.bridge.fusion.SharedDirectoryObserver$Entry {
   org.agentos.agent.bridge.fusion.SharedDirectoryObserver$Watch watch;
 }
+# Anti-brick escape hatch (bridge/hotbundle/EscapeHatchAndroid.kt). The receiver is named only in the module
+# manifest (aapt2's manifest rules keep it today; this keeps it if those rules ever miss a merged library
+# receiver), and the controller is the volume-key state machine the window wrapper feeds. Both are on the
+# recovery path that must work when everything else is broken, so neither may be renamed or stripped.
+# hotbundle/EscapeHatchKeepRulesTest.kt pins these names against the real classes and the manifest.
+-keep class org.agentos.agent.bridge.hotbundle.EscapeHatchReceiver {
+  public <init>();
+  public void onReceive(android.content.Context, android.content.Intent);
+}
+-keep class org.agentos.agent.bridge.hotbundle.EscapeHatchController {
+  *;
+}

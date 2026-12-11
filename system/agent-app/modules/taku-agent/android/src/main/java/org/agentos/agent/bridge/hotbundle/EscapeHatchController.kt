@@ -6,16 +6,15 @@ package org.agentos.agent.bridge.hotbundle
  * Triggers:
  * - Volume up + volume down both held for [holdMs] (3 s). Key repeats are ignored; releasing either key,
  *   a cancelled key or the window losing focus ([reset]) aborts the hold. One hold fires at most once.
- * - [ACTION_ESCAPE_TO_GOLDEN_SHELL] (adb / root debug broadcast, see [EscapeHatchReceiver]).
+ * The adb / root broadcasts [ACTION_ESCAPE_TO_GOLDEN_SHELL] and [ACTION_UNLOCK_GOLDEN_SHELL] reach the
+ * runtime through [EscapeHatchReceiver]; their names live here with the key trigger's.
  *
  * [onEscape] runs outside this object's lock with the trigger name (`keys` / `broadcast`); the runtime
  * then sets the golden lock, clears the hot slots and reloads React onto the APK's own bundle.
- * [onUnlock] handles [ACTION_UNLOCK_GOLDEN_SHELL].
  */
 class EscapeHatchController(
   private val scheduler: HotBundleScheduler,
   private val onEscape: (String) -> Unit,
-  private val onUnlock: (String) -> Unit = {},
   private val holdMs: Long = HOLD_MS,
 ) {
   private val down = HashSet<Int>()
@@ -52,13 +51,6 @@ class EscapeHatchController(
     down.clear()
     firedThisHold = false
     cancelLocked()
-  }
-
-  /** Handles the debug broadcasts; false for any other action. */
-  fun onBroadcast(action: String?): Boolean = when (action) {
-    ACTION_ESCAPE_TO_GOLDEN_SHELL -> { onEscape(TRIGGER_BROADCAST); true }
-    ACTION_UNLOCK_GOLDEN_SHELL -> { onUnlock(TRIGGER_BROADCAST); true }
-    else -> false
   }
 
   private fun fire(mine: Long) {

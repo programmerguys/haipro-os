@@ -100,7 +100,7 @@ object HotBundleRuntime {
   fun releaseQuiesceEmitter(emitter: QuiesceEmitter?): Boolean = emitter != null && quiesceEmitter.compareAndSet(emitter, null)
   private var watchdog: HotBundleWatchdog? = null
   /** Anti-brick escape hatch (volume up + down held 3 s, or the adb broadcast); see [escapeToGoldenShell]. */
-  private var escapeHatch: EscapeHatchController? = null
+  @Volatile private var escapeHatch: EscapeHatchController? = null
   @Volatile private var appContext: Context? = null
   /**
    * Host hook: told (with the trigger) after the escape hatch forced the golden shell, so a host can drop
@@ -118,6 +118,8 @@ object HotBundleRuntime {
   private val reloadWatch = guarded("hot-bundle-reload-watch")
   private val armer = HotBundleArmer(control, { plan }, { reactForeground.foreground }, { watchdog?.arm(it) }, { watchdog?.disarm() })
   private val commitGate = HotBundleCommitGate(control, ::commitNow)
+  /** Escape, rollback and hot-cut plan changes run under this runtime's monitor (see [PlanTransitions]). */
+  private val transitions = PlanTransitions(this)
   private val reloadGuard = HotBundleReloadGuard(::startReload, ::fallbackToBuiltin) { message, error -> Log.e(TAG, message, error) }
 
   /** A single-thread executor whose task failures are logged instead of killing the process. */
@@ -220,9 +222,7 @@ object HotBundleRuntime {
       timers.postDelayed(runnable, delay)
       Cancellable { timers.removeCallbacks(runnable) }
     }
-    val hatch = EscapeHatchController(onTimers,
-      onEscape = { trigger -> control.execute { escapeToGoldenShell(trigger) } },
-      onUnlock = { trigger -> control.execute { unlockGoldenShell(trigger) } })
+    val hatch = EscapeHatchController(onTimers, onEscape = { trigger -> control.execute { escapeToGoldenShell(trigger) } })
     escapeHatch = hatch
     application.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
       override fun onActivityResumed(activity: Activity) {
@@ -238,16 +238,24 @@ object HotBundleRuntime {
     Log.i(TAG, "escape hatch on (volume up + down ${EscapeHatchController.HOLD_MS} ms, ${EscapeHatchController.ACTION_ESCAPE_TO_GOLDEN_SHELL})")
   }
 
-  /** [EscapeHatchReceiver]: the process may have been started just for this broadcast. */
-  fun onEscapeBroadcast(context: Context, action: String?) {
+  /**
+   * [EscapeHatchReceiver]: the process may have been started just for this broadcast. [done] (the
+   * receiver's `PendingResult.finish`) runs only after the control thread persisted the outcome, so a
+   * process started for the broadcast is not reclaimed before the golden lock is on disk.
+   */
+  fun onEscapeBroadcast(context: Context, action: String?, done: () -> Unit = {}) {
     if (appContext == null) appContext = context.applicationContext
-    val hatch = escapeHatch
-    val handled = if (hatch != null) hatch.onBroadcast(action) else when (action) {
-      EscapeHatchController.ACTION_ESCAPE_TO_GOLDEN_SHELL -> { control.execute { escapeToGoldenShell(EscapeHatchController.TRIGGER_BROADCAST) }; true }
-      EscapeHatchController.ACTION_UNLOCK_GOLDEN_SHELL -> { control.execute { unlockGoldenShell(EscapeHatchController.TRIGGER_BROADCAST) }; true }
-      else -> false
+    val task: ((String) -> Unit)? = when (action) {
+      EscapeHatchController.ACTION_ESCAPE_TO_GOLDEN_SHELL -> ::escapeToGoldenShell
+      EscapeHatchController.ACTION_UNLOCK_GOLDEN_SHELL -> ::unlockGoldenShell
+      else -> null
     }
-    if (!handled) Log.w(TAG, "escape receiver ignored action $action")
+    if (task == null) {
+      Log.w(TAG, "escape receiver ignored action $action")
+      done()
+      return
+    }
+    control.execute { try { task(EscapeHatchController.TRIGGER_BROADCAST) } finally { done() } }
   }
 
   /**
@@ -256,12 +264,22 @@ object HotBundleRuntime {
    */
   private fun escapeToGoldenShell(trigger: String) {
     val current = manager
-    val event = current?.let {
-      try { it.escapeToGolden(trigger) } catch (e: Exception) { Log.e(TAG, "escape hatch could not persist the golden lock", e); null }
+    // The lock and the read of the running plan are one step against a hot cut or rollback adopting a
+    // slot: one that adopted before is seen here and reloaded away; one after is refused by the lock.
+    val (running, event) = transitions.atomically {
+      val persisted = current?.let {
+        try { it.escapeToGolden(trigger) } catch (e: Exception) { Log.e(TAG, "escape hatch could not persist the golden lock", e); null }
+      }
+      plan to persisted
     }
-    Log.w(TAG, "escape hatch ($trigger): golden shell locked; was ${plan?.slot?.id ?: "-"}(${plan?.buildId})")
-    if (current != null && plan != null && plan?.slot != Slot.BUILTIN) {
-      onRollback(event ?: RollbackEvent(plan!!.slot, plan?.buildId, Slot.BUILTIN, "escape:$trigger"))
+    Log.w(TAG, "escape hatch ($trigger): golden shell ${when { current == null -> "n/a (hot bundles off)"; event != null -> "locked"; else -> "lock NOT persisted" }}; was ${running?.slot?.id ?: "-"}(${running?.buildId})")
+    if (running != null && running.slot != Slot.BUILTIN) {
+      if (event != null) {
+        onRollback(event)
+      } else if (fallbackToBuiltin()) {
+        // No lock on disk: resolving again would hand back the same slot, so the APK bundle is forced in memory.
+        reloadGuard.reload("hot-bundle escape ($trigger): lock not persisted")
+      }
     }
     for (listener in escapeListeners) runCatching { listener(trigger) }.onFailure { Log.w(TAG, "escape listener failed", it) }
     appContext?.let { context ->
@@ -402,9 +420,14 @@ object HotBundleRuntime {
   fun snapshotStore(): HotCutStateSnapshot? = snapshot
 
   private fun reloadForCut(next: LaunchPlan) {
-    plan = next
-    delivered = null
-    commitGate.reset()
+    val current = manager ?: return
+    val adopted = transitions.adoptCut(current, next) {
+      plan = next
+      delivered = null
+      commitGate.reset()
+    }
+    // The coordinator drops the cut's bookkeeping on this throw; the escape / rollback that won owns the reload.
+    if (!adopted) throw IllegalStateException("hot cut superseded: ${next.buildId} is no longer the launch (escape or rollback)")
     watchdog?.disarm()
     maybeArm()
     reloadGuard.reload("hot-bundle hot cut: ${next.buildId}")
@@ -477,9 +500,11 @@ object HotBundleRuntime {
     // Same single ReactHost, reloaded: its delegate asks bundleFile() again and gets the fallback.
     // Nothing is delivered until the reload's loader reports it: a commit for the rolled-back build
     // arriving meanwhile must not settle the fallback.
-    delivered = null
-    plan = current.resolveForLaunch(promotePending = false)
-    commitGate.reset()
+    transitions.atomically {
+      delivered = null
+      plan = current.resolveForLaunch(promotePending = false)
+      commitGate.reset()
+    }
     maybeArm()
     reloadGuard.reload("hot-bundle rollback: ${event.reason}")
   }
