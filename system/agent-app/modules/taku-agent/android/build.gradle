@@ -24,6 +24,8 @@ android {
 
 dependencies {
   implementation 'androidx.activity:activity:1.13.0'
+  // LiveSurfaceActivity: Expo's AppContext.onHostResume requires an AppCompatActivity (react-native pins 1.7.0).
+  implementation 'androidx.appcompat:appcompat:1.7.0'
   implementation 'androidx.core:core:1.17.0'
   // The route resolution suspends on the app context's background scope.
   implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2'

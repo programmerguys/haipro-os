@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The live surface Activities (bridge/livehosts/LiveSurfaceActivity.kt). They are AppCompatActivity, because Expo's
+     AppContext.onHostResume requires one, so their theme must be an AppCompat theme (AppCompatActivity.onCreate throws
+     "You need to use a Theme.AppCompat theme" otherwise). Translucent, no title, no dim: until React paints, or when
+     the gate hands over to the stock UI, what shows is whatever was underneath (the lock screen, the desktop). -->
+<resources>
+  <style name="Theme.Taku.LiveSurface.Translucent" parent="Theme.AppCompat.NoActionBar">
+    <item name="windowActionBar">false</item>
+    <item name="windowNoTitle">true</item>
+    <item name="android:windowIsTranslucent">true</item>
+    <item name="android:windowBackground">@android:color/transparent</item>
+    <item name="android:colorBackgroundCacheHint">@null</item>
+    <item name="android:windowContentOverlay">@null</item>
+    <item name="android:backgroundDimEnabled">false</item>
+    <item name="android:windowAnimationStyle">@android:style/Animation.Translucent</item>
+    <item name="android:statusBarColor">@android:color/transparent</item>
+    <item name="android:navigationBarColor">@android:color/transparent</item>
+  </style>
+
+  <!-- The lock canvas (was Theme.Translucent.NoTitleBar.Fullscreen). -->
+  <style name="Theme.Taku.LiveSurface.Translucent.Fullscreen">
+    <item name="android:windowFullscreen">true</item>
+  </style>
+</resources>
