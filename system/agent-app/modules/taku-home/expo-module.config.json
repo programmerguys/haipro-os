@@ -2,6 +2,6 @@
   "platforms": ["android"],
   "coreFeatures": ["compose"],
   "android": {
-    "modules": ["org.agentos.agent.home.TakuHomeModule", "org.agentos.agent.home.TakuVoiceModule"]
+    "modules": ["org.agentos.agent.home.TakuHomeModule", "org.agentos.agent.home.TakuVoiceModule", "org.agentos.agent.home.livehome.LiveHomeBridgeModule"]
   }
 }

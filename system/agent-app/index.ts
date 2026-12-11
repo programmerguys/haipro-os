@@ -3,6 +3,7 @@ import 'expo-router/entry';
 import FeedCardRoot from './src/feed/FeedCardRoot';
 import PanelRoot from './src/panels/PanelRoot';
 import MinusOneFeedRoot from './src/minusone/MinusOneFeedRoot';
+import LiveHomeRoot from './src/livehome/LiveHomeRoot';
 import {feedGenerationTask} from './src/feed/feedGenerationTask';
 import {installHotCut} from './src/native/hotCutInstall';
 
@@ -22,6 +23,8 @@ AppRegistry.registerComponent('TakuFeedCard', () => FeedCardRoot);
 AppRegistry.registerComponent('TakuPanel', () => PanelRoot);
 // The embedded -1 page (opt-in on Home); served by TakuSurfaceBroker on this same React host.
 AppRegistry.registerComponent('MinusOneFeed', () => MinusOneFeedRoot);
+// The live main desktop (opt-in on Home, files/live_home_surface); Home's native desktop is its fallback.
+AppRegistry.registerComponent('LiveHomeRoot', () => LiveHomeRoot);
 if (Platform.OS === 'android') {
   AppRegistry.registerHeadlessTask('TakuFeedGeneration', () => feedGenerationTask);
 }
