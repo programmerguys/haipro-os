@@ -9,7 +9,38 @@ import static org.agentos.lab.LiveCapabilityStore.*;
 
 /** The history of declarations does not contain the source objects, the draft, or real task effects. */
 final class LiveCapabilityHistory {
+    static final int MAX_HISTORY = 512;
     private final LiveCapabilityStore store;
+
+    /** Blob roots for the active graph, pending work and every undo/diff target. Digests in
+     * untrusted source text are never treated as paths. */
+    static Set<String> references(JSONObject root) throws Exception {
+        Set<String> live = new HashSet<>();
+        for (String field : new String[]{"active", "bindings"}) {
+            JSONObject rows = root.getJSONObject(field);
+            for (var keys = rows.keys(); keys.hasNext();) {
+                JSONObject row = rows.getJSONObject(keys.next());
+                for (String key : new String[]{"revId", "parent", "previous", "targetRev", "definitionRev"}) {
+                    String rev = row.optString(key);
+                    if (EvolveObjects.isId(rev)) live.add(rev);
+                }
+            }
+        }
+        JSONArray retired = root.optJSONArray("retiredGroups");
+        for (int i = 0; retired != null && i < retired.length(); i++) {
+            String id = retired.getJSONObject(i).optString("revId");
+            if (EvolveObjects.isId(id)) live.add(id);
+        }
+        JSONArray history = root.getJSONArray("history");
+        for (int i = 0; i < history.length(); i++) {
+            JSONObject row = history.getJSONObject(i);
+            for (String key : new String[]{"previous", "revId"}) {
+                String rev = row.getString(key);
+                if (EvolveObjects.isId(rev)) live.add(rev);
+            }
+        }
+        return live;
+    }
 
     LiveCapabilityHistory(LiveCapabilityStore store) { this.store=store; }
 
@@ -18,7 +49,7 @@ final class LiveCapabilityHistory {
                 .put("seq",next.getLong("seq")+1).put("previous",previous).put("revId",rev);
         JSONArray history=next.getJSONArray("history");
         history.put(action);
-        if (history.length()>512) history.remove(0);
+        if (history.length()>MAX_HISTORY) history.remove(0);
         return action;
     }
 
@@ -61,6 +92,11 @@ final class LiveCapabilityHistory {
     }
 
     JSONObject query(String method, JSONObject args) throws Exception {
+        // Keep reads of a root and its referenced immutable objects on one side of collection.
+        synchronized (store) { return queryLocked(method, args); }
+    }
+
+    private JSONObject queryLocked(String method, JSONObject args) throws Exception {
         LiveCapabilityActions.only(args,"capId","fromRev","toRev","scope");
         require("type".equals(args.optString("scope","type")),"UNSUPPORTED_SCOPE");
         String cap=key(args,"capId");

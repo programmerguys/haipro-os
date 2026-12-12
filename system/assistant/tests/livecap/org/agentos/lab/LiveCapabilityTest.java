@@ -32,7 +32,13 @@ public final class LiveCapabilityTest {
         user.set(0);
         check(!api.control("livecap/status", null, "otherThread").getBoolean("ok"), "no project leak");
         AtomicInteger writes = new AtomicInteger();
-        Change set = draft -> {writes.incrementAndGet(); draft.getJSONObject("active").put("demo","v1");return new JSONObject();};
+        Change set = draft -> {
+            writes.incrementAndGet();
+            JSONObject item = new JSONObject().put("enabled", true).put("definition", CapabilityRegistryTest.def("demo", "elapsed"));
+            item.put("revId", store.blobs.putJson(item));
+            draft.getJSONObject("active").put("demo", item);
+            return new JSONObject();
+        };
         JSONObject req = new JSONObject().put("requestId","r1").put("expectedRootRev","r0");
         JSONObject first = store.commit("apply",req,set);
         String op=first.getString("operationId");
@@ -62,7 +68,9 @@ public final class LiveCapabilityTest {
                 tmp->{ tmp.getJSONObject("active").put("shouldNeverBeWritten",true);throw new Refusal("BAD_CHANGE"); }));
         check(EvolveObjects.canonical(store.snapshot()).equals(EvolveObjects.canonical(before)), "no half write");
         Files.writeString(new File(root,"current.json").toPath(),before.put("seq",111).toString());
-        fails("STORE_DAMAGED",()->new LiveCapabilityStore(root).snapshot());
+        JSONObject recovery = new LiveCapabilityStore(root).snapshot();
+        check(recovery.getBoolean("readOnly") && recovery.getString("rootRev").equals(first.getString("rootRev")),
+                "corruption falls back to the prior, verified read-only root");
         System.out.println("LiveCapabilityTest: owner, CAS, receipt replay x100, conflicts, restart and corruption passed");
     }
 }
