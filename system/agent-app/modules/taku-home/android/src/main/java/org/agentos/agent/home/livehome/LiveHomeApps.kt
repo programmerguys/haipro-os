@@ -23,7 +23,8 @@ data class LiveHomeApp(
  * The pure half of the Home bridge: which [AppCatalog][org.agentos.agent.home.apps.AppCatalog] entries
  * JavaScript sees and how a `(packageName, activityName?)` request maps back to one of them. The live
  * desktop lists exactly what the native desktop lists ([LauncherPresentation.listed]), so this package's
- * own activities never appear and can never be launched through the bridge.
+ * own activities never appear and can never be launched through the bridge, except Live Lab
+ * ([LauncherPresentation.ownListed]), which both desktops list.
  */
 object LiveHomeApps {
   /** The fully qualified activity class of a catalog key (`pkg/.Main` or `pkg/com.other.Main`). */
@@ -38,7 +39,7 @@ object LiveHomeApps {
 
   /** Apps the live desktop may show, in the catalog's (label-collated) order. */
   fun visible(apps: List<LaunchableApp>, homePackage: String): List<LaunchableApp> =
-    apps.filter { LauncherPresentation.listed(it.packageName, homePackage) && activityName(it.key, it.packageName).isNotEmpty() }
+    apps.filter { activityName(it.key, it.packageName).let { cls -> cls.isNotEmpty() && LauncherPresentation.listed(it.packageName, homePackage, cls) } }
 
   fun project(
     apps: List<LaunchableApp>,

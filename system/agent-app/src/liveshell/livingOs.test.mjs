@@ -1,10 +1,8 @@
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {existsSync, readFileSync} from 'node:fs';
 import test from 'node:test';
 import {LIVE_DATA_SCHEMA, MAX_VALUE_CHARS, createLiveDataStore, decodeLiveSnapshot, refuseWrite} from './liveDataStore.ts';
-import {contrast, isDark, island, islandSurface, safeArea, space, surface, text, themeFor} from './designTokens.ts';
-import {AUTO_COLLAPSE_MS, capsuleWidth, createIslandClaim, decodeIslandContent, nextMode, regionsFor} from './islandModel.ts';
-import {createMockOverlayWindow, createRegionLease} from './OverlayWindowBridge.ts';
+import {contrast, isDark, safeArea, space, surface, text, themeFor} from './designTokens.ts';
 import {createHomeBridge, createMockHomeBridge} from '../livehome/homeBridgeContract.ts';
 
 const doc = topics => ({schema: LIVE_DATA_SCHEMA, topics});
@@ -100,12 +98,10 @@ test('the text tokens meet WCAG contrast on their surfaces', () => {
   assert.ok(contrast('#1F1F1F', surface.warm) >= 7, 'primary on warm white');
 });
 
-test('the grid, the safe area and the island geometry are fixed numbers', () => {
+test('the grid and the safe area are fixed numbers', () => {
   assert.equal(space(1), 8);
   assert.equal(space(2.5), 20);
   assert.ok(safeArea.top >= 24 && safeArea.side === 16);
-  const launcher = readFileSync(new URL('../../modules/taku-agent/android/src/main/java/org/agentos/agent/bridge/liveshell/island/LiveIslandLauncher.kt', import.meta.url), 'utf8');
-  assert.match(launcher, new RegExp(`const val BAND_DP = ${island.band}\\b`), 'the band height matches the native window');
 });
 
 test('HomeBridge.setStatusBarStyle accepts only light/dark and degrades on old APKs', async () => {
@@ -121,148 +117,24 @@ test('HomeBridge.setStatusBarStyle accepts only light/dark and degrades on old A
   assert.deepEqual(seen, ['light']);
 });
 
-// ---- ③ live island ---------------------------------------------------------------------------------------------
+// ---- ③ the island is SystemUI's, not ours ----------------------------------------------------------------------
 
-const flight = {title: 'NH968 · Gate 112', value: '42m', tone: 'live', progress: 1.4,
-  rows: [{label: 'Boarding', value: '13:20'}, {label: 'Seat', value: '32A'}, {label: ''}, 7]};
-
-test('the island band sits below the status bar, where its taps are its own', () => {
-  // Pixel 9: a capsule drawn inside the status bar window (0..173 px) was covered by its icons and lost every tap.
-  const launcher = readFileSync(new URL('../../modules/taku-agent/android/src/main/java/org/agentos/agent/bridge/liveshell/island/LiveIslandLauncher.kt', import.meta.url), 'utf8');
-  assert.match(launcher, /OverlayWindowHost\([^)]*avoidStatusBar = true\)/, 'the island band avoids the status bar');
-  const host = readFileSync(new URL('../../modules/taku-agent/android/src/main/java/org/agentos/agent/bridge/liveshell/overlay/OverlayWindowHost.kt', import.meta.url), 'utf8');
-  assert.match(host, /gate\.admit\(event\.actionMasked, event\.x, event\.y\)/, 'the touch guard reads window-local coordinates');
-  assert.doesNotMatch(host, /accepts\(event\.rawX/, 'never screen coordinates: the band does not start at y = 0');
-  const placement = readFileSync(new URL('../../modules/taku-agent/android/src/main/java/org/agentos/agent/bridge/liveshell/overlay/BandPlacement.kt', import.meta.url), 'utf8');
-  assert.doesNotMatch(placement.split('val WINDOW_TYPES')[1].split('\n')[0], /SYSTEM_ERROR|STATUS_BAR/, 'no type layered over the shade or keyguard');
-  // Every claim is band-relative: the capsule's gap below the status bar, the expanded band from its top edge.
-  const content = decodeIslandContent(flight);
-  assert.equal(regionsFor('compact', content, 412)[0].y, island.top);
-  assert.ok(island.top > 0);
-});
-
-test('island content is decoded defensively', () => {
-  const content = decodeIslandContent(flight);
-  assert.equal(content.title, 'NH968 · Gate 112');
-  assert.equal(content.progress, 1, 'clamped');
-  assert.deepEqual(content.rows.map(r => r.label), ['Boarding', 'Seat']);
-  assert.equal(decodeIslandContent({title: '   '}), null);
-  assert.equal(decodeIslandContent(null), null);
-  assert.equal(decodeIslandContent({title: 'x', tone: 'neon'}).tone, 'neutral');
-});
-
-test('the island claims nothing without content, only its pill when compact, the band when expanded', () => {
-  const content = decodeIslandContent(flight);
-  assert.deepEqual(regionsFor('hidden', content, 412), []);
-  assert.deepEqual(regionsFor('compact', null, 412), []);
-  const [pill] = regionsFor('compact', content, 412);
-  assert.equal(pill.id, 'capsule');
-  assert.ok(pill.w <= island.compact.maxWidth && pill.h === island.compact.height);
-  assert.equal(Math.round(pill.x + pill.w / 2), 206, 'centred under the cutout');
-  assert.deepEqual(regionsFor('expanded', content, 412), [{id: 'band', x: 0, y: 0, w: 412, h: island.band}]);
-});
-
-test('every way out of the expanded card folds it; losing content hides everything', () => {
-  assert.equal(nextMode('compact', 'tap', true), 'expanded');
-  assert.equal(nextMode('expanded', 'tap', true), 'compact');
-  for (const event of ['outside', 'released', 'timeout']) assert.equal(nextMode('expanded', event, true), 'compact');
-  assert.equal(nextMode('expanded', 'content', false), 'hidden');
-  assert.equal(nextMode('hidden', 'content', true), 'compact');
-  assert.ok(AUTO_COLLAPSE_MS > 0 && AUTO_COLLAPSE_MS <= 10_000);
-});
-
-function islandHarness() {
-  let now = 0;
-  const overlay = createMockOverlayWindow(() => now);
-  const live = new Map();
-  let next = 1;
-  const timers = {
-    setInterval: (fn, ms) => { const id = next++; live.set(id, fn); return id; },
-    clearInterval: id => { live.delete(id); },
-  };
-  const content = decodeIslandContent(flight);
-  // What LiveIslandRoot does: React state `expanded`, the claim follows the mode, releases go to the claim.
-  const state = {expanded: false};
-  const claim = createIslandClaim(createRegionLease(overlay, {leaseMs: 3000, timers}), () => { state.expanded = false; render(); });
-  const mode = () => (state.expanded ? 'expanded' : 'compact');
-  function render() { claim.follow(mode(), regionsFor(mode(), content, 412)); }
-  overlay.onTouchReleased(reason => claim.released(reason));
-  render();
-  return {
-    overlay, state, claim,
-    tap() { state.expanded = nextMode(mode(), 'tap', true) === 'expanded'; render(); },
-    advance(ms) { now += ms; for (const fn of [...live.values()]) fn(); },
-    ids: () => overlay.claimed().map(r => r.id),
-  };
-}
-
-test('a compact island keeps its capsule through any number of outside taps', () => {
-  const h = islandHarness();
-  assert.deepEqual(h.ids(), ['capsule']);
-  for (let i = 0; i < 5; i++) {
-    h.overlay.nativeRelease('outside');
-    assert.deepEqual(h.ids(), ['capsule'], `capsule claimed again after outside tap ${i + 1}`);
-  }
-  // Back-to-back taps inside one renew interval used to exhaust the lease's single retry and stop it for good.
-  h.overlay.nativeRelease('outside');
-  h.overlay.nativeRelease('outside');
-  for (let i = 0; i < 5; i++) h.advance(1000);
-  assert.deepEqual(h.ids(), ['capsule'], 'still renewed long after');
-  h.tap();
-  assert.equal(h.state.expanded, true, 'and it still opens on a tap');
-  assert.deepEqual(h.ids(), ['band']);
-});
-
-test('an outside tap folds an expanded island at once, back to a tappable capsule', () => {
-  const h = islandHarness();
-  h.tap();
-  assert.deepEqual(h.ids(), ['band']);
-  h.overlay.nativeRelease('outside');
-  assert.equal(h.state.expanded, false);
-  assert.deepEqual(h.ids(), ['capsule']);
-  h.tap();
-  assert.deepEqual(h.ids(), ['band'], 'tappable again');
-});
-
-test('faults and hides stay released, and a disposed island claims nothing', () => {
-  const h = islandHarness();
-  h.overlay.reportFault('boom');
-  assert.deepEqual(h.ids(), []);
-  const g = islandHarness();
-  g.overlay.nativeRelease('hidden');
-  assert.deepEqual(g.ids(), []);
-  const d = islandHarness();
-  d.claim.dispose();
-  d.claim.released('outside');
-  d.claim.follow('compact', [{id: 'capsule', x: 0, y: 0, w: 10, h: 10}]);
-  assert.deepEqual(d.ids(), []);
-});
-
-test('the island root reports its first frame and guards faults', () => {
-  const root = readFileSync(new URL('./LiveIslandRoot.tsx', import.meta.url), 'utf8');
-  assert.match(root, /useHotBundleFirstFrame\(\);/);
-  assert.match(root, /window\.reportReady\(\)/);
-  assert.match(root, /installOverlayFaultGuard\(window/);
-  assert.match(root, /reportFault\(`render:/);
-  assert.doesNotMatch(root, /react-native-reanimated|expo-router/, 'Hermes-safe built-in Animated only');
-  assert.doesNotMatch(root, /useNativeDriver:\s*false/, 'every animation runs on the native driver');
+// The camera-cutout island is SystemUI's (system/island, `taku.island.v2` notifications). The RN band-window island
+// that #192–#194 floated under the status bar is gone; nothing may bring a second island presenter back.
+test('no React Native island: no root, no native module, no band window', () => {
   const entry = readFileSync(new URL('../../index.ts', import.meta.url), 'utf8');
-  assert.match(entry, /AppRegistry\.registerComponent\('LiveIsland', \(\) => LiveIslandRoot\)/);
+  assert.doesNotMatch(entry, /LiveIsland/, 'index.ts registers no LiveIsland root');
   for (const gone of ['TakuFeedCard', 'TakuPanel', 'registerHeadlessTask']) assert.ok(!entry.includes(gone), `${gone} is gone`);
-});
-
-test('the island obsidian surfaces meet high-contrast readability and measured compact regions stay centred and clamped', () => {
-  assert.ok(contrast(text.onDark.primary, islandSurface.compactBg) >= 15);
-  assert.ok(contrast(text.onDark.primary, islandSurface.expandedBg) >= 15);
-  assert.ok(island.top + island.expanded.maxHeight <= island.band, 'expanded card fits inside the native band');
-  const content = decodeIslandContent(flight);
-  const est = capsuleWidth(content);
-  assert.ok(est >= island.compact.minWidth && est <= island.compact.maxWidth);
-  const [measured] = regionsFor('compact', content, 412, {width: 214, height: 38});
-  assert.deepEqual(measured, {id: 'capsule', x: 99, y: island.top, w: 214, h: 38});
-  const [clampedHigh] = regionsFor('compact', content, 412, {width: 999, height: 38});
-  assert.equal(clampedHigh.w, island.compact.maxWidth);
-  const [clampedLow] = regionsFor('compact', content, 412, {width: 40, height: 20});
-  assert.equal(clampedLow.w, island.compact.minWidth);
-  assert.equal(clampedLow.h, island.compact.height);
+  for (const gone of ['./LiveIslandRoot.tsx', './islandModel.ts']) assert.ok(!existsSync(new URL(gone, import.meta.url)), `${gone} is gone`);
+  const native = readFileSync(new URL('./liveShellNative.ts', import.meta.url), 'utf8');
+  assert.doesNotMatch(native, /TakuLiveIsland/);
+  const config = readFileSync(new URL('../../modules/taku-agent/expo-module.config.json', import.meta.url), 'utf8');
+  assert.doesNotMatch(config, /LiveIsland/);
+  const bridge = new URL('../../modules/taku-agent/android/src/main/java/org/agentos/agent/bridge/liveshell/', import.meta.url);
+  assert.ok(!existsSync(new URL('island/', bridge)), 'liveshell/island/ is gone');
+  assert.ok(!existsSync(new URL('overlay/BandPlacement.kt', bridge)), 'BandPlacement.kt is gone');
+  const host = readFileSync(new URL('overlay/OverlayWindowHost.kt', bridge), 'utf8');
+  assert.doesNotMatch(host, /avoidStatusBar|heightDp|BandPlacement/, 'the overlay is the full-screen control center window only');
+  const home = readFileSync(new URL('../../modules/taku-home/android/src/main/java/org/agentos/agent/home/HomeActivity.kt', import.meta.url), 'utf8');
+  assert.doesNotMatch(home, /LiveIslandLauncher/, 'Home starts no resident island');
 });

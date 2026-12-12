@@ -40,8 +40,26 @@ class LauncherPresentationTest {
     for (pkg in listOf("org.agentos.assistant", "org.agentos.memory", "com.android.chrome"))
       assertTrue(pkg, LauncherPresentation.listed(pkg, "org.agentos.agent"))
     val catalog = File("src/main/java/org/agentos/agent/home/apps/AppCatalog.kt").readText()
-    assertTrue(catalog.contains("LauncherPresentation.listed(it.componentName.packageName, context.packageName)"))
+    assertTrue(catalog.contains("LauncherPresentation.listed(it.componentName.packageName, context.packageName, it.componentName.className)"))
     assertFalse(catalog.contains("endsWith(\".MainActivity\")"))
+  }
+
+  @Test fun liveLabIsTheOneOwnIconHomeListsAndItStaysOutOfTheFolder() {
+    val home = "org.agentos.agent"
+    val lab = "org.agentos.agent.bridge.livelab.LiveLabActivity"
+    assertTrue(LauncherPresentation.listed(home, home, lab))
+    for (hidden in listOf(null, "org.agentos.agent.MainActivity", "org.agentos.agent.home.HomeActivity"))
+      assertFalse("$hidden stays hidden", LauncherPresentation.listed(home, home, hidden))
+    // The same class name in another package is just that package's activity.
+    assertTrue(LauncherPresentation.listed("org.example", home, lab))
+    val apps = listOf(app("org.agentos.assistant"), app("org.agentos.memory"),
+      LaunchableApp("$home/$lab", home, "Live Lab", false, false, -1, null))
+    val grid = LauncherPresentation.grid(apps)
+    assertTrue("Live Lab is a standalone slot", grid.contains(Slot.App("$home/$lab")))
+    assertFalse(grid.filterIsInstance<Slot.Folder>().single().apps.contains("$home/$lab"))
+    // The real manifest that ships the icon: taku-agent's LiveLabActivity with MAIN/LAUNCHER and the label "Live Lab".
+    val manifest = File("../../taku-agent/android/src/main/AndroidManifest.xml").readText()
+    assertTrue(Regex("android:name=\"${Regex.escape(lab)}\"[^>]*android:label=\"Live Lab\"").containsMatchIn(manifest))
   }
 
   @Test fun homeActivityKeepsItsHomeEntryAndOnlyItDeclaresHome() {

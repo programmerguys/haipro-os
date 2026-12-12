@@ -32,18 +32,34 @@ object LauncherPresentation {
     packageIcons[packageName] ?: resolvedRole?.takeIf { it in coreRoles }
 
   /**
-   * Whether a launcher activity gets a Home slot. This package lists none of its own: Home itself
-   * is the desktop, and the conversation (MainActivity) is reached from the -1 page, the island,
-   * notifications, deep links, Fusion and the system assistant, never from a standalone icon.
-   * MainActivity keeps its MAIN/LAUNCHER filter so getLaunchIntentForPackage, `monkey -c LAUNCHER`
-   * (hot-bundle drills) and the lockscreen open-app default still resolve it; saved pages drop
-   * the old key through [HomePages.reconcile].
+   * This package's launcher activities that do get a Home slot: Live Lab (taku-agent
+   * livelab/LiveLabActivity.kt), the on-phone test bench, whose whole point is one tap from Home.
    */
-  fun listed(packageName: String, homePackage: String): Boolean = packageName != homePackage
+  val ownListed = setOf("org.agentos.agent.bridge.livelab.LiveLabActivity")
+
+  /**
+   * Whether a launcher activity gets a Home slot. This package lists none of its own except
+   * [ownListed]: Home itself is the desktop, and the conversation (MainActivity) is reached from
+   * the -1 page, the island, notifications, deep links, Fusion and the system assistant, never from
+   * a standalone icon. MainActivity keeps its MAIN/LAUNCHER filter so getLaunchIntentForPackage,
+   * `monkey -c LAUNCHER` (hot-bundle drills) and the lockscreen open-app default still resolve it;
+   * saved pages drop the old key through [HomePages.reconcile]. [className] is the activity's
+   * fully qualified class (null: judged by package only, so this package is hidden).
+   */
+  fun listed(packageName: String, homePackage: String, className: String? = null): Boolean =
+    packageName != homePackage || className in ownListed
+
+  /** The activity class of a catalog key (`pkg/.Main` or `pkg/com.other.Main`). */
+  private fun className(key: String): String? {
+    val pkg = key.substringBefore('/')
+    val cls = key.substringAfter('/', "").ifEmpty { return null }
+    return if (cls.startsWith('.')) pkg + cls else cls
+  }
 
   /** Keep every installed activity discoverable, grouping only our shipped Taku apps. */
   fun grid(apps: List<LaunchableApp>, folderName: String = "Taku"): List<Slot> {
-    val taku = apps.filter { it.packageName in takuIcons }.map { it.key }
+    // Live Lab stays a standalone icon: a test bench is useful only one tap away.
+    val taku = apps.filter { it.packageName in takuIcons && className(it.key) !in ownListed }.map { it.key }
     val grouped = if (taku.size >= 2) taku.toSet() else emptySet()
     val priority = listOf("phone", "browser", "message", "camera")
     val ordered = apps.sortedBy { priority.indexOf(it.iconAsset).let { i -> if (i < 0) priority.size else i } }

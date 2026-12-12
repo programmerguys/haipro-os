@@ -291,8 +291,6 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
     org.agentos.agent.home.livehome.LiveStatusBar.attach(this)
     liveControlCenter = org.agentos.agent.bridge.livehosts.LiveSurfaceGate(filesDir, org.agentos.agent.bridge.livehosts.LiveSurfaceGate.CONTROL_CENTER).optedIn
     org.agentos.agent.home.onboarding.OnboardingRepository.get(this).setForeground(true)
-    // The resident live island (a no-op unless files/live_home_surface opts the live shell in).
-    org.agentos.agent.bridge.liveshell.island.LiveIslandLauncher.ensure(this, "home")
     // Start can run behind the keyguard, where voice is refused; resuming after unlock renews it.
     org.agentos.agent.home.assistant.AssistantSession.get(this).prewarmVoice()
     if (resetOnResume) { resetOnResume = false; resetAfterScreenOff = true; homeSignal++ }

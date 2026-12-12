@@ -5,7 +5,6 @@ import LiveHomeRoot from './src/livehome/LiveHomeRoot';
 import LiveLockCanvasRoot from './src/liveapps/LiveLockCanvasRoot';
 import LiveSysAppsRoot from './src/liveapps/LiveSysAppsRoot';
 import LiveControlCenterRoot from './src/liveshell/LiveControlCenterRoot';
-import LiveIslandRoot from './src/liveshell/LiveIslandRoot';
 import {installHotCut} from './src/native/hotCutInstall';
 
 // Dev-only Fast Refresh latency probe (M1.2) + immediate update-done refresh flush (Fable 5.2 PR-4).
@@ -34,5 +33,3 @@ AppRegistry.registerComponent('LiveLockCanvasRoot', () => LiveLockCanvasRoot);
 AppRegistry.registerComponent('LiveSysAppsRoot', () => LiveSysAppsRoot);
 // The live shell's control center / notification shade (Wave 2B), hosted by native's touch-pass-through overlay window.
 AppRegistry.registerComponent('LiveControlCenter', () => LiveControlCenterRoot);
-// The resident live island under the camera cutout, in its own pass-through band window (LiveIslandLauncher.kt).
-AppRegistry.registerComponent('LiveIsland', () => LiveIslandRoot);

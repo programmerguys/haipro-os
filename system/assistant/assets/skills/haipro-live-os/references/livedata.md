@@ -47,7 +47,6 @@ Reserved topics the system itself reads or writes:
 
 | Topic | Who | Shape |
 | --- | --- | --- |
-| `island` | read by the island (`src/liveshell/islandModel.ts`) | `{title, value?, tone?: neutral\|live\|warn\|alert\|info, progress?: 0..1, rows?: [{label, value}] (≤ 4)}`; no topic or no title: the island is hidden |
 | `feed.cards` | written by Home (FeedBusMirror.kt) from the feed provider (Taku Memory reminders, dining, `feed/publish`) | `{pins: [card], cards: [card]}`, card `{id, app, summary, label, detail, value, createdAt}`, at most 12 |
 
 ## Reading a topic in a surface

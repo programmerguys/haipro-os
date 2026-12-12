@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Live Lab adaptive icon foreground: a mint flask with a spark, inside the 66 dp safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+  android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+  <path android:fillColor="#FF8BF0BA"
+    android:pathData="M45,30h18v5h-2.5v13l14.5,24.2c2,3.4 -0.4,7.8 -4.4,7.8H37.4c-4,0 -6.4,-4.4 -4.4,-7.8L47.5,48V35H45V30zM53,35v14.6L45,63h18l-8,-13.4V35z" />
+  <path android:fillColor="#FF8BF0BA" android:pathData="M70,30m-4,0a4,4 0,1 1,8 0a4,4 0,1 1,-8 0" />
+</vector>
