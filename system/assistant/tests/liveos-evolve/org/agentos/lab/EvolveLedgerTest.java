@@ -134,6 +134,10 @@ public final class EvolveLedgerTest {
         guardBinaryAndShellLane();
         apkCertificates();
         policyAndOverlayAdapters();
+        overlayReceiptsAndRecovery();
+        pendingOverlayClean();
+        interruptedWriteIsNotRetried();
+        policyAckMustMatch();
         builtinPolicyIsClean();
         rulesAdapter();
         liveBindingThroughFamilies();
@@ -748,6 +752,37 @@ public final class EvolveLedgerTest {
         final List<String> calls = new ArrayList<>();
         String hostState = "applied";
         String hotpatchOutcome = "committed";
+        long index;
+        String effectiveId = "base-9", offeredId, verdict;
+        boolean busy, resetReceipt;
+        final Map<String,String> candidate = new LinkedHashMap<>();
+        String hostDigest, receiptState;
+        Long hostSeq;
+        long seq = 1;
+
+        String digest(String id) {
+            JSONObject table = tables.getOrDefault(id, builtins.get(id));
+            return table == null ? "builtin" : EvolveObjects.sha256(EvolveObjects.canonical(table));
+        }
+
+        JSONObject host(String id) throws Exception {
+            String actual = hostDigest == null ? digest(id) : hostDigest;
+            return new JSONObject().put("state", receiptState == null ? hostState : receiptState)
+                    .put("seq", hostSeq == null ? (tables.containsKey(id) ? seq : 0L) : hostSeq)
+                    .put("digest", actual).put("inSync", actual.equals(digest(id)))
+                    .put("lastOffer", resetReceipt ? new JSONObject().put("atMs", System.currentTimeMillis()).put("seq", 0)
+                            .put("result", "reset") : null);
+        }
+
+        void finish(String outcome) {
+            verdict = outcome;
+            if ("committed".equals(outcome)) {
+                modules.clear();
+                modules.putAll(candidate);
+                effectiveId = offeredId;
+                index++;
+            }
+        }
         boolean policyAbsent;
         public JSONObject call(String action, JSONObject spec) throws Exception {
             calls.add(action);
@@ -760,8 +795,8 @@ public final class EvolveLedgerTest {
                     ids.addAll(tables.keySet());
                     for (String id : ids) {
                         String digest = EvolveObjects.sha256(EvolveObjects.canonical(tables.containsKey(id) ? tables.get(id) : builtins.get(id)));
-                        rows.put(new JSONObject().put("id", id).put("digest", digest).put("hosts",
-                                new JSONObject().put("agent", new JSONObject().put("state", hostState).put("digest", digest))));
+                        rows.put(new JSONObject().put("id", id).put("digest", digest).put("seq", tables.containsKey(id) ? seq : 0)
+                                .put("hosts", new JSONObject().put("agent", host(id))));
                     }
                     return new JSONObject().put("tables", rows);
                 }
@@ -769,11 +804,19 @@ public final class EvolveLedgerTest {
                     String id = spec.getString("id");
                     boolean onBus = tables.containsKey(id);
                     JSONObject t = onBus ? tables.get(id) : builtins.get(id);
-                    return new JSONObject().put("id", id).put("source", onBus ? "bus" : "builtin")
+                    return new JSONObject().put("id", id).put("source", onBus ? "bus" : "builtin").put("seq", onBus ? seq : 0)
                             .put("digest", EvolveObjects.sha256(EvolveObjects.canonical(t)))
                             .put("table", new JSONObject(t.toString()).put("bus", new JSONObject().put("seq", 7)));
                 }
                 case "policy/status": {
+                    if (spec.has("id")) {
+                        String id = spec.getString("id");
+                        JSONObject r = new JSONObject().put("id", id).put("host", "agent")
+                                .put("builtinDigest", builtins.containsKey(id) ? EvolveObjects.sha256(EvolveObjects.canonical(builtins.get(id))) : "builtin")
+                                .put("hosts", new JSONObject().put("agent", host(id)))
+                                .put("truth", tables.containsKey(id) ? new JSONObject().put("seq", seq).put("digest", digest(id)) : JSONObject.NULL);
+                        return new JSONObject().put("tables", new JSONArray().put(r));
+                    }
                     statusReads++;
                     JSONArray rows = new JSONArray();
                     for (Map.Entry<String, JSONObject> b : builtins.entrySet()) {
@@ -786,26 +829,195 @@ public final class EvolveLedgerTest {
                     if (!table.has("schema")) throw new IllegalArgumentException("POLICY_SCHEMA_UNSUPPORTED");
                     tables.put(table.getString("id"), table);
                     String digest = EvolveObjects.sha256(EvolveObjects.canonical(table));
-                    return new JSONObject().put("seq", 1).put("digest", digest).put("hosts", new JSONObject().put("agent", new JSONObject().put("state", hostState)));
+                    return new JSONObject().put("id", table.getString("id")).put("seq", seq).put("digest", digest)
+                            .put("hosts", new JSONObject().put("agent", new JSONObject().put("state", hostState)));
                 }
-                case "policy/reset": tables.remove(spec.getString("id")); return new JSONObject();
-                case "hotpatch/status": return new JSONObject().put("kit", new JSONObject().put("baseBuildId", "base-9"))
-                        .put("overlay", new JSONObject().put("keys", new JSONArray(modules.keySet())));
-                case "hotpatch/module/get": return new JSONObject().put("key", spec.getString("key")).put("source", modules.get(spec.getString("key"))).put("origin", "overlay");
+                case "policy/reset": {
+                    String id = spec.getString("id");
+                    tables.remove(id);
+                    return new JSONObject().put("id", id).put("hosts", new JSONObject().put("agent",
+                            new JSONObject().put("state", "applied".equals(hostState) ? "reset" : hostState)));
+                }
+                case "hotpatch/status": {
+                    if (busy) return new JSONObject().put("busy", true);
+                    JSONObject out = new JSONObject().put("kit", new JSONObject().put("baseBuildId", "base-9"))
+                            .put("overlay", new JSONObject().put("keys", new JSONArray(candidate.keySet())));
+                    if (spec.optBoolean("effectiveSnapshot")) {
+                        out.put("effective", new JSONObject().put("available", true).put("baseBuildId", "base-9")
+                                .put("buildId", effectiveId).put("rollbackIndex", index).put("modules", new JSONObject(modules)));
+                    }
+                    if ("pending".equals(verdict)) out.put("pendingBuildId", offeredId);
+                    if (offeredId != null && offeredId.equals(spec.optString("receiptBuildId")))
+                        out.put("receipt", new JSONObject().put("buildId", offeredId).put("outcome", verdict));
+                    return out;
+                }
+                case "hotpatch/module/get": throw new AssertionError("candidate reads must not reach the ledger");
+                case "hotpatch/reset":
                 case "hotpatch/apply": {
-                    if (!"committed".equals(hotpatchOutcome)) return new JSONObject().put("outcome", hotpatchOutcome);
-                    JSONArray put = spec.getJSONArray("modules");
-                    for (int i = 0; i < put.length(); i++) modules.put(put.getJSONObject(i).getString("key"), put.getJSONObject(i).getString("source"));
-                    JSONArray remove = spec.optJSONArray("remove");
-                    for (int i = 0; remove != null && i < remove.length(); i++) modules.remove(remove.getString(i));
-                    return new JSONObject().put("outcome", "committed").put("buildId", "ev-1").put("commitMs", 230);
+                    check(effectiveId.equals(spec.getString("expectedEffectiveBuildId")) && index == spec.getLong("expectedRollbackIndex"), "CAS against effective");
+                    offeredId = "ev-" + (index + 1);
+                    JSONObject response = new JSONObject().put("buildId", offeredId).put("rollbackIndex", index + 1);
+                    candidate.clear();
+                    if (action.equals("hotpatch/apply")) {
+                        candidate.putAll(modules);
+                        JSONArray put = spec.getJSONArray("modules");
+                        for (int i = 0; i < put.length(); i++) candidate.put(put.getJSONObject(i).getString("key"), put.getJSONObject(i).getString("source"));
+                        JSONArray remove = spec.optJSONArray("remove");
+                        for (int i = 0; remove != null && i < remove.length(); i++) candidate.remove(remove.getString(i));
+                    }
+                    finish(hotpatchOutcome);
+                    if (hotpatchOutcome != null) response.put("outcome", hotpatchOutcome);
+                    if ("committed".equals(hotpatchOutcome)) response.put("commitMs", 230);
+                    return response;
                 }
-                case "hotpatch/reset": modules.clear(); return new JSONObject().put("outcome", "committed");
                 case "bundles/reload": return reload == null ? new JSONObject().put("changed", true).put("revision", 2) : reload;
                 default: throw new IllegalArgumentException("HAIPRO_ACTION_INVALID");
             }
         }
         JSONObject reload;
+    }
+
+    static World withOverlay(String name, FakeFamilies f) throws Exception {
+        World w = new World(name);
+        w.lanes.put(EvolveLane.OVERLAY, new EvolveLane.OverlayLane(w.actions.ledger.objects, f));
+        w.start();
+        return w;
+    }
+
+    static JSONObject shellChange(World w) throws Exception {
+        File apk = new File(w.dir, "SystemUI.apk");
+        Files.write(apk.toPath(), new byte[] {3, 2, 1});
+        return new JSONObject().put("lane", "shell").put("unit", "systemui").put("path", apk.getPath());
+    }
+
+    static void overlayReceiptsAndRecovery() throws Exception {
+        for (String bad : new String[] {"rejected", "dropped", null, "unexpected"}) {
+            FakeFamilies f = new FakeFamilies();
+            World w = withOverlay("reject", f);
+            String good = w.actions.ledger.head();
+            f.hotpatchOutcome = bad;
+            JSONObject r = w.commit("refused", change("overlay", "src/a.ts", "__d(1)"));
+            check("reverted".equals(r.optString("outcome")), "overlay " + bad + " was not applied: " + r);
+            check(good.equals(w.actions.ledger.refOrNull("good")), "rejected overlay never good");
+            check(w.head().getJSONObject("state").getJSONObject("overlay").getJSONObject("modules").length() == 0,
+                    "a rejected candidate is not an active module");
+        }
+        for (String outcome : new String[] {"committed", "rejected", "rolled_back"}) {
+            FakeFamilies f = new FakeFamilies();
+            World w = withOverlay("pending", f);
+            String original = w.actions.ledger.head();
+            f.hotpatchOutcome = "pending";
+            JSONObject r = w.commit("late", change("policy", "p.one", table("p.one", 2)),
+                    change("overlay", "src/a.ts", "__d(1)"), shellChange(w));
+            String operation = r.getString("operationId");
+            check("pending".equals(r.optString("outcome")) && !r.has("commit"), "pending not reported committed");
+            check(original.equals(w.actions.ledger.head()) && w.shell.unit("systemui") == null, "cursor paused before shell");
+            check(w.actions.ledger.pending() && w.policy.unit("p.one") != null, "persisted previous apply");
+            check(w.lanes.get("overlay").current().getJSONObject("modules").length() == 0, "pending not read as current");
+            rejects("EVOLVE_PENDING", () -> w.commit("conflict", change("rules", "a", new JSONObject())));
+            f.busy = true;
+            w.start();
+            check(w.call("evolve/status", new JSONObject()).getJSONObject("pending").getString("operationId").equals(operation),
+                    "busy on boot keeps pending");
+            check(original.equals(w.actions.ledger.head()), "boot must not auto-adopt the partial state");
+            f.busy = false;
+            w.start();
+            check(original.equals(w.actions.ledger.head()), "unresolved reboot still pending");
+            f.finish(outcome);
+            w.actions.recoverPending();
+            check(!w.actions.ledger.pending() && w.head().getString("operationId").equals(operation), "one final verdict");
+            check(java.util.Collections.frequency(f.calls, "hotpatch/apply") == 1, "pending payload never sent twice");
+            check(w.calls.stream().filter(c -> c.equals("apply:policy:1")).count() == 1, "earlier lane never replayed");
+            boolean ok = "committed".equals(outcome);
+            check(ok == (w.policy.unit("p.one") != null), "policy compensated on late rollback");
+            check(ok == (w.shell.unit("systemui") != null), "shell only cut after commit");
+            check((ok ? "committed" : "reverted").equals(w.head().getString("outcome")), "late outcome " + outcome);
+            check(ok == w.actions.ledger.head().equals(w.actions.ledger.refOrNull("good")), "only terminal success advances good");
+            String finalHead = w.actions.ledger.head();
+            w.start();
+            check(w.actions.ledger.head().equals(finalHead), "no duplicate final commit on restart");
+            if (ok) {
+                f.hotpatchOutcome = "rejected";
+                JSONObject failedReset = w.call("evolve/clean", new JSONObject());
+                check("partial".equals(failedReset.getString("outcome")), "refused reset is partial");
+                check(w.head().getJSONObject("state").getJSONObject("overlay").getJSONObject("modules").has("src/a.ts"),
+                        "rejected reset doesn't erase committed overlay");
+            }
+        }
+    }
+
+    static void pendingOverlayClean() throws Exception {
+        FakeFamilies f = new FakeFamilies();
+        World w = withOverlay("pending-clean", f);
+        f.hotpatchOutcome = "pending";
+        w.commit("interrupted", change("rules", "triggers", new JSONObject().put("x", true)),
+                change("overlay", "src/a.ts", "__d(1)"), shellChange(w));
+        File marker = new File(w.dir, "shell/" + EvolveActions.CLEAN_MARKER);
+        marker.getParentFile().mkdirs();
+        Files.write(marker.toPath(), new byte[0]);
+        w.start();
+        check(w.actions.ledger.intent().optBoolean("cleanRequested"), "rescue blocks old continuation");
+        f.hotpatchOutcome = "committed";
+        f.finish("committed");
+        w.start();
+        check(!w.actions.ledger.pending() && f.modules.isEmpty(), "late overlay removed by rescue");
+        check(w.calls.stream().noneMatch(c -> c.startsWith("apply:shell:")), "no original shell step after rescue");
+        check(w.rules.unit("triggers.json") == null && "clean".equals(w.head().getString("kind")), "prior lane restored");
+    }
+
+    static void interruptedWriteIsNotRetried() throws Exception {
+        World w = new World("started");
+        JSONObject from = w.head().getJSONObject("state"), to = EvolveLedger.normalize(from);
+        to.getJSONObject("policy").put("p.one", w.actions.ledger.objects.putJson(table("p.one", 4)));
+        JSONObject tx = new JSONObject().put("parent", w.actions.ledger.head()).put("operationId", "lost-response")
+                .put("from", from).put("to", to).put("mode", "ATOMIC").put("waitMs", 50)
+                .put("kind", "commit").put("actor", "test").put("message", "crash between write and reply")
+                .put("health", new JSONObject().put("policy", new JSONObject().put("status", "started")));
+        w.actions.ledger.lock.lock();
+        try { w.actions.ledger.checkpoint(tx); } finally { w.actions.ledger.lock.unlock(); }
+        w.start();
+        check(w.calls.isEmpty() && "partial".equals(w.head().getString("outcome")), "unknown result never repeated or promoted");
+        String settled = w.actions.ledger.head();
+        w.actions.ledger.lock.lock();
+        try { w.actions.ledger.checkpoint(tx); } finally { w.actions.ledger.lock.unlock(); }
+        w.start();
+        check(!w.actions.ledger.pending() && w.calls.isEmpty() && settled.equals(w.actions.ledger.head()),
+                "crash after append does not duplicate the commit");
+    }
+
+    static void policyAckMustMatch() throws Exception {
+        FakeFamilies f = new FakeFamilies();
+        World w = new World("policy-ack");
+        f.builtins.put("p.one", table("p.one", 1));
+        w.lanes.put("policy", new EvolveLane.PolicyLane(w.actions.ledger.objects, f));
+        w.start();
+        String original = w.actions.ledger.head();
+        f.hostState = "delivered";
+        f.receiptState = "committed";
+        f.hostSeq = 0L;
+        JSONObject r = w.commit("pending policy", change("policy", "p.one", table("p.one", 2)), shellChange(w));
+        check("pending".equals(r.getString("outcome")), "delivery alone isn't a policy ACK");
+        w.start();
+        check(w.actions.ledger.pending() && original.equals(w.actions.ledger.head()), "stale seq cannot advance HEAD");
+        f.hostSeq = 1L;
+        f.hostDigest = "different";
+        w.actions.recoverPending();
+        check(w.actions.ledger.pending() && w.shell.unit("systemui") == null, "mismatched digest cannot resume");
+        f.hostDigest = null;
+        w.actions.recoverPending();
+        check(!w.actions.ledger.pending() && w.shell.unit("systemui") != null, "matching ACK unlocks next step");
+        check(java.util.Collections.frequency(f.calls, "policy/put") == 1, "no policy resubmit");
+        f.hostSeq = 1L;
+        f.hostDigest = f.digest("p.one");
+        r = w.call("evolve/clean", new JSONObject());
+        check("pending".equals(r.getString("outcome")), "reset delivery is not an ACK");
+        f.hostSeq = 0L;
+        f.hostDigest = null;
+        w.actions.recoverPending();
+        check(w.actions.ledger.pending(), "an old reset receipt is not an ACK");
+        f.resetReceipt = true;
+        w.actions.recoverPending();
+        check(!w.actions.ledger.pending() && w.head().getString("kind").equals("clean"), "host reports current reset");
     }
 
     static void policyAndOverlayAdapters() throws Exception {
@@ -827,8 +1039,8 @@ public final class EvolveLedgerTest {
         fam.hostState = "reverted";
         o = policy.apply(new JSONObject().put("p.one", blob), 100);
         check(o.status == EvolveLane.Outcome.Status.REVERTED, "host reverted → reverted");
-        check(policy.current().getString("p.one").equals(blob), "host fell back to a digest the lane learned");
         fam.hostState = "applied";
+        check(policy.current().getString("p.one").equals(blob), "the confirmed host digest maps back to its blob");
         fam.policyAbsent = true;
         try { policy.current(); throw new AssertionError("expected unavailable"); }
         catch (EvolveLane.Unavailable expected) { check(true, "policy unavailable"); }

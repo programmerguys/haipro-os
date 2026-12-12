@@ -5,6 +5,8 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.channels.FileChannel;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Iterator;
@@ -58,6 +60,51 @@ final class EvolveLedger {
     File headFile() { return new File(root, "HEAD"); }
     File refFile(String name) { return new File(new File(root, "refs"), name); }
     File journalFile() { return new File(root, "journal.ndjson"); }
+
+    /** A durable single-writer continuation, independent of the best-effort diagnostic journal. */
+    private File intentFile() { return new File(root, "pending.json"); }
+
+    boolean pending() { return intentFile().exists(); }
+
+    void checkpoint(JSONObject intent) throws Exception {
+        if (!lock.isHeldByCurrentThread()) throw new IllegalStateException("EVOLVE_LOCK_NOT_HELD");
+        JSONObject record = new JSONObject().put("schema", "haipro.evolve-pending/1")
+                .put("payload", intent).put("sha256", EvolveObjects.sha256(EvolveObjects.canonical(intent)));
+        EvolveObjects.writeAtomic(intentFile(), record.toString().getBytes(StandardCharsets.UTF_8));
+        syncRoot();
+    }
+
+    JSONObject intent() throws Exception {
+        if (!pending()) return null;
+        JSONObject record = new JSONObject(new String(Files.readAllBytes(intentFile().toPath()), StandardCharsets.UTF_8));
+        JSONObject tx = record.getJSONObject("payload");
+        if (!"haipro.evolve-pending/1".equals(record.optString("schema"))
+                || !EvolveObjects.sha256(EvolveObjects.canonical(tx)).equals(record.optString("sha256")))
+            throw new IOException("EVOLVE_PENDING_CORRUPT");
+        return tx;
+    }
+
+    void clearIntent() throws IOException {
+        if (!lock.isHeldByCurrentThread()) throw new IllegalStateException("EVOLVE_LOCK_NOT_HELD");
+        if (!pending()) return;
+        syncRoot(); // persist the new HEAD before discarding its recovery record
+        if (Files.deleteIfExists(intentFile().toPath())) syncRoot();
+    }
+
+    private void syncRoot() throws IOException {
+        // Android's file stream APIs can reject directory descriptors. Keep the SDK-free host build.
+        try {
+            Class<?> os = Class.forName("android.system.Os"), flags = Class.forName("android.system.OsConstants");
+            int mode = flags.getField("O_RDONLY").getInt(null) | flags.getField("O_DIRECTORY").getInt(null);
+            Object fd = os.getMethod("open", String.class, int.class, int.class).invoke(null, root.getPath(), mode, 0);
+            try { os.getMethod("fsync", java.io.FileDescriptor.class).invoke(null, fd); }
+            finally { os.getMethod("close", java.io.FileDescriptor.class).invoke(null, fd); }
+        } catch (ClassNotFoundException host) {
+            try (FileChannel channel = FileChannel.open(root.toPath(), StandardOpenOption.READ)) { channel.force(true); }
+        } catch (ReflectiveOperationException error) {
+            throw new IOException("EVOLVE_STORE_UNWRITABLE:directory fsync", error);
+        }
+    }
 
     boolean readOnly() { return readOnly != null; }
     String readOnlyReason() { return readOnly; }

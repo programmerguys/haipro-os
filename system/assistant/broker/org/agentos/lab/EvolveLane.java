@@ -62,6 +62,11 @@ interface EvolveLane {
     /** Drives the device to {@code desiredState} (ledger form) and waits up to {@code waitMs} for the lane's verdict. */
     Outcome apply(JSONObject desiredState, long waitMs) throws Exception;
 
+    /** Resolve only the original in-flight write. Never dispatch a second copy as a poll. */
+    default Outcome settle(JSONObject desired, JSONObject receipt) throws Exception {
+        return Outcome.failed("EVOLVE_UNCONFIRMED:" + id(), receipt);
+    }
+
     /**
      * True when {@code value} is this lane's built-in content for {@code unit}, i.e. the same as null. Ledgers written
      * before the policy lane reported built-in tables as null hold such values; comparing through this keeps them from
@@ -84,8 +89,8 @@ interface EvolveLane {
 
     /** A lane's verdict on one {@link #apply}. */
     final class Outcome {
-        /** APPLIED: the device runs the desired state. REVERTED: the lane's self-healing put it back. FAILED: refused or broke. */
-        enum Status { APPLIED, REVERTED, FAILED }
+        /** PENDING reserves the mutation until matching receipts arrive. APPLIED requires a positive verdict. */
+        enum Status { APPLIED, REVERTED, FAILED, PENDING }
         final Status status;
         final String code;
         final JSONObject detail;
@@ -95,6 +100,7 @@ interface EvolveLane {
         static Outcome applied(JSONObject detail) { return new Outcome(Status.APPLIED, null, detail); }
         static Outcome reverted(String code, JSONObject detail) { return new Outcome(Status.REVERTED, code, detail); }
         static Outcome failed(String code, JSONObject detail) { return new Outcome(Status.FAILED, code, detail); }
+        static Outcome pending(String code, JSONObject detail) { return new Outcome(Status.PENDING, code, detail); }
         boolean ok() { return status == Status.APPLIED; }
         JSONObject json() throws Exception {
             JSONObject out = new JSONObject(detail.toString()).put("status", status.name().toLowerCase(java.util.Locale.ROOT));
@@ -105,6 +111,7 @@ interface EvolveLane {
 
     /** The lane's family or tool is not on this device. */
     final class Unavailable extends Exception {
+        private static final long serialVersionUID = 1L;
         final String lane;
         Unavailable(String lane, String why) { super(UNAVAILABLE + ":" + lane + (why == null ? "" : " (" + why + ")")); this.lane = lane; }
     }
@@ -253,21 +260,47 @@ interface EvolveLane {
 
         public String id() { return POLICY; }
 
-        public JSONObject current() throws Exception {
+        public JSONObject current() throws Exception { return read(false); }
+
+        private JSONObject read(boolean truthOnly) throws Exception {
             JSONObject listed = broker.call("policy/list", new JSONObject());
             JSONArray tables = listed.optJSONArray("tables");
             JSONObject out = new JSONObject();
-            if (tables == null) return out;
+            if (tables == null) throw new IllegalStateException("EVOLVE_POLICY_UNCONFIRMED");
             for (int i = 0; i < tables.length(); i++) {
                 JSONObject row = tables.optJSONObject(i);
                 if (row == null || !row.has("id")) continue;
                 String id = row.getString("id");
                 if (!validUnit(POLICY, id)) continue;
-                String fallback = hostFallback(row);
-                if (fallback != null) { out.put(id, fallback.isEmpty() ? JSONObject.NULL : fallback); continue; }
-                JSONObject got = broker.call("policy/get", new JSONObject().put("id", id));
+                long seq = row.optLong("seq", -1);
+                JSONObject query = new JSONObject().put("id", id);
+                if (!truthOnly) {
+                    JSONObject hosts = row.optJSONObject("hosts");
+                    if (hosts == null || hosts.length() != 1) throw new IllegalStateException("EVOLVE_POLICY_UNCONFIRMED:" + id);
+                    JSONObject host = hosts.getJSONObject(hosts.keys().next());
+                    String state = host.optString("state");
+                    if ("none".equals(state) && seq == 0) { out.put(id, JSONObject.NULL); continue; }
+                    if (!active(host, seq) || !host.optBoolean("inSync")) {
+                        // Bus truth can name a pending or quarantined table. Do not adopt it on a delivery timeout.
+                        JSONObject status = status(id);
+                        JSONObject h = status.getJSONObject("hosts").getJSONObject(status.getString("host"));
+                        String digest = h.optString("digest", "");
+                        if (digest.isEmpty() || !active(h, h.optLong("seq", -1)))
+                            throw new IllegalStateException("EVOLVE_POLICY_UNCONFIRMED:" + id);
+                        if (digest.equals(status.optString("builtinDigest"))) { out.put(id, JSONObject.NULL); continue; }
+                        String cached;
+                        synchronized (digests) { cached = digests.get(digest); }
+                        if (cached != null) { out.put(id, cached); continue; }
+                        JSONObject prior = broker.call("policy/get", query.put("seq", h.getLong("seq")));
+                        if (!digest.equals(prior.optString("digest"))) throw new IllegalStateException("EVOLVE_POLICY_DRIFT:" + id);
+                        out.put(id, objects.putJson(strip(prior.getJSONObject("table"))));
+                        continue;
+                    }
+                }
+                JSONObject got = broker.call("policy/get", query);
                 JSONObject table = got.optJSONObject("table");
-                if (table == null) continue;
+                if (table == null || seq < 0 || got.optLong("seq", -1) != seq || !row.getString("digest").equals(got.optString("digest")))
+                    throw new IllegalStateException("EVOLVE_POLICY_DRIFT:" + id);
                 String blob = objects.putJson(strip(table));
                 String digest = got.optString("digest", row.optString("digest", ""));
                 if ("builtin".equals(got.optString("source")) || isBuiltinDigest(id, digest)) {
@@ -302,20 +335,15 @@ interface EvolveLane {
             return digest.equals(builtinDigests.get(id));
         }
 
-        /** "" = a host is on its built-in table; a blob or {@code host:<digest>} = a host runs that instead; null = all fine. */
-        private String hostFallback(JSONObject row) {
-            JSONObject hosts = row.optJSONObject("hosts");
-            if (hosts == null) return null;
-            for (Iterator<String> it = hosts.keys(); it.hasNext(); ) {
-                JSONObject host = hosts.optJSONObject(it.next());
-                if (host == null || !HOST_FELL_BACK.contains(host.optString("state"))) continue;
-                String digest = host.optString("digest", "");
-                if (digest.isEmpty() || "builtin".equals(host.optString("state"))) return "";
-                String blob;
-                synchronized (digests) { blob = digests.get(digest); }
-                return blob != null ? blob : "host:" + digest;
-            }
-            return null;
+        private static boolean active(JSONObject host, long seq) {
+            return seq >= 0 && seq == host.optLong("seq", -1) && !host.optBoolean("pending")
+                    && Set.of("applied", "committed", "trial", "builtin", "reset").contains(host.optString("state"));
+        }
+
+        private JSONObject status(String id) throws Exception {
+            JSONArray rows = broker.call("policy/status", new JSONObject().put("id", id)).getJSONArray("tables");
+            for (int i = 0; i < rows.length(); i++) if (id.equals(rows.getJSONObject(i).optString("id"))) return rows.getJSONObject(i);
+            throw new IllegalStateException("EVOLVE_POLICY_UNCONFIRMED:" + id);
         }
 
         private void remember(String digest, String blob) {
@@ -332,52 +360,97 @@ interface EvolveLane {
         }
 
         public Outcome apply(JSONObject desired, long waitMs) throws Exception {
-            JSONObject have = current();
-            JSONObject detail = new JSONObject();
-            JSONArray put = new JSONArray(), reset = new JSONArray(), kept = new JSONArray();
+            // Compensation must reset a *written* bus table even if its host never activated it.
+            JSONObject have = read(true);
+            JSONArray put = new JSONArray(), reset = new JSONArray(), receipts = new JSONArray();
+            JSONObject detail = new JSONObject().put("put", put).put("reset", reset).put("receipts", receipts);
             long started = System.nanoTime();
             for (String id : unitNames(have, desired)) {
                 String want = value(desired, id);
-                if (builtin(id, want)) want = null; // an old ledger's copy of the built-in table: reset, never pin it on the bus
+                if (builtin(id, want)) want = null;
                 if (java.util.Objects.equals(want, value(have, id))) continue;
                 try {
+                    JSONObject answer;
+                    JSONObject expected = new JSONObject().put("id", id);
                     if (want == null) {
-                        broker.call("policy/reset", new JSONObject().put("id", id));
+                        expected.put("resetAt", System.currentTimeMillis());
+                        answer = broker.call("policy/reset", new JSONObject().put("id", id));
                         reset.put(id);
-                        continue;
+                    } else {
+                        if (!EvolveObjects.isId(want)) return Outcome.failed("EVOLVE_POLICY_UNRESTORABLE:" + id, detail);
+                        answer = broker.call("policy/put", new JSONObject().put("table", objects.getJson(want)).put("note", "evolve"));
+                        String digest = answer.optString("digest", "");
+                        long seq = answer.optLong("seq", 0);
+                        if (digest.isEmpty() || seq <= 0 || !id.equals(answer.optString("id")))
+                            return Outcome.failed("EVOLVE_POLICY_UNCORRELATED:" + id, detail);
+                        remember(digest, want);
+                        put.put(id);
+                        expected.put("seq", seq).put("digest", digest);
                     }
-                    if (!EvolveObjects.isId(want)) { kept.put(id); continue; }
-                    JSONObject answer = broker.call("policy/put", new JSONObject().put("table", objects.getJson(want)).put("note", "evolve"));
-                    if (answer.optString("digest", "").length() > 0) remember(answer.getString("digest"), want);
-                    put.put(id);
-                    String fell = fellBack(answer);
-                    if (fell != null) {
-                        return Outcome.reverted("EVOLVE_POLICY_REVERTED:" + id, detail.put("put", put).put("reset", reset).put("host", fell));
-                    }
+                    JSONObject hosts = answer.optJSONObject("hosts");
+                    if (!id.equals(answer.optString("id")) || hosts == null || hosts.length() != 1)
+                        return Outcome.failed("EVOLVE_POLICY_UNCORRELATED:" + id, detail);
+                    String name = hosts.keys().next();
+                    JSONObject host = hosts.getJSONObject(name);
+                    String state = host.optString("state", "");
+                    if (HOST_FELL_BACK.contains(state) && !"builtin".equals(state))
+                        return Outcome.reverted("EVOLVE_POLICY_REVERTED:" + id, detail.put("host", name));
+                    if ("failed".equals(state) || state.isEmpty()) return Outcome.failed("EVOLVE_POLICY_FAILED:" + id, detail);
+                    receipts.put(expected.put("host", name).put("state", state));
                 } catch (Unavailable gone) {
                     throw gone;
                 } catch (Exception refused) {
-                    return Outcome.failed(codeOf(refused, "EVOLVE_POLICY_FAILED") , detail.put("unit", id).put("put", put).put("reset", reset));
+                    return Outcome.failed(codeOf(refused, "EVOLVE_POLICY_FAILED"), detail.put("unit", id));
                 }
             }
-            return Outcome.applied(detail.put("put", put).put("reset", reset).put("kept", kept).put("micros", (System.nanoTime() - started) / 1000));
+            detail.put("micros", (System.nanoTime() - started) / 1000);
+            return settle(desired, detail);
         }
 
-        private static String fellBack(JSONObject answer) {
-            JSONObject hosts = answer.optJSONObject("hosts");
-            if (hosts == null) return null;
-            for (Iterator<String> it = hosts.keys(); it.hasNext(); ) {
-                String name = it.next();
-                JSONObject host = hosts.optJSONObject(name);
-                if (host != null && HOST_FELL_BACK.contains(host.optString("state")) && !"builtin".equals(host.optString("state"))) return name;
+        /** Verify actual live host slots. Delivery and the bus's own truth are never an activation ACK. */
+        public Outcome settle(JSONObject desired, JSONObject detail) throws Exception {
+            JSONArray expected = detail.getJSONArray("receipts");
+            String pending = null;
+            for (int i = 0; i < expected.length(); i++) {
+                JSONObject receipt = expected.getJSONObject(i);
+                String id = receipt.getString("id"), name = receipt.getString("host");
+                JSONObject row, host;
+                try {
+                    row = status(id);
+                    host = row.getJSONObject("hosts").getJSONObject(name);
+                } catch (Exception notYet) { pending = id; continue; }
+                JSONObject truth = row.optJSONObject("truth");
+                boolean reset = receipt.has("resetAt");
+                long seq = reset ? 0 : receipt.getLong("seq");
+                String digest = reset ? row.optString("builtinDigest", "") : receipt.getString("digest");
+                if (reset ? truth != null : (truth == null || truth.optLong("seq", -1) != seq || !digest.equals(truth.optString("digest"))))
+                    return Outcome.failed("EVOLVE_POLICY_SUPERSEDED:" + id, detail.put("uncorrelated", true));
+                String state = host.optString("state");
+                JSONObject offer = host.optJSONObject("lastOffer");
+                if (offer != null && offer.optLong("seq", -1) == seq && HOST_FELL_BACK.contains(offer.optString("result")))
+                    return Outcome.reverted("EVOLVE_POLICY_REVERTED:" + id, detail.put("host", name));
+                if (HOST_FELL_BACK.contains(state) && !"builtin".equals(state))
+                    return Outcome.reverted("EVOLVE_POLICY_REVERTED:" + id, detail.put("host", name));
+                if (host.optLong("seq", -1) > seq && !reset) return Outcome.failed("EVOLVE_POLICY_SUPERSEDED:" + id, detail.put("uncorrelated", true));
+                if (!active(host, seq) || digest.isEmpty() || !digest.equals(host.optString("digest"))) {
+                    pending = id;
+                    continue;
+                }
+                if (reset && !"reset".equals(receipt.optString("state"))
+                        && (offer == null || !"reset".equals(offer.optString("result"))
+                        || offer.optLong("atMs", 0) < receipt.getLong("resetAt") - 1)) {
+                    pending = id;
+                    continue;
+                }
+                receipt.put("active", state);
             }
-            return null;
+            return pending == null ? Outcome.applied(detail) : Outcome.pending("EVOLVE_POLICY_PENDING:" + pending, detail);
         }
     }
 
     // ------------------------------------------------------------------ overlay (B3)
 
-    /** TakuAgent modules over {@code hotpatch/status|module/get|apply|reset}. Blob = the module source (UTF-8). */
+    /** TakuAgent modules over {@code hotpatch/status|apply|reset}, using one locked effective snapshot. Blob = the module source (UTF-8). */
     final class OverlayLane implements EvolveLane {
         final EvolveObjects objects;
         final Broker broker;
@@ -386,58 +459,111 @@ interface EvolveLane {
 
         public String id() { return OVERLAY; }
 
-        public JSONObject current() throws Exception {
-            JSONObject status = broker.call("hotpatch/status", new JSONObject());
-            JSONObject kit = status.optJSONObject("kit");
-            JSONObject overlay = status.optJSONObject("overlay");
-            JSONObject modules = new JSONObject();
-            JSONArray keys = overlay == null ? null : overlay.optJSONArray("keys");
-            if (keys != null) {
-                for (int i = 0; i < keys.length(); i++) {
-                    String key = keys.optString(i, "");
-                    if (!validUnit(OVERLAY, key)) continue;
-                    JSONObject module = broker.call("hotpatch/module/get", new JSONObject().put("key", key));
-                    if (!"overlay".equals(module.optString("origin")) || !module.has("source")) continue;
-                    modules.put(key, objects.put(module.getString("source").getBytes(StandardCharsets.UTF_8)));
-                }
+        private JSONObject status(String build) throws Exception {
+            JSONObject request = new JSONObject().put("effectiveSnapshot", true);
+            if (build != null) request.put("receiptBuildId", build);
+            return broker.call("hotpatch/status", request);
+        }
+
+        private static JSONObject effective(JSONObject status) {
+            JSONObject e = status.optJSONObject("effective");
+            if (status.optBoolean("busy") || e == null || !e.optBoolean("available") || e.optJSONObject("modules") == null)
+                throw new IllegalStateException("EVOLVE_OVERLAY_UNCONFIRMED");
+            return e;
+        }
+
+        private JSONObject state(JSONObject effective) throws Exception {
+            JSONObject source = effective.getJSONObject("modules"), modules = new JSONObject();
+            for (Iterator<String> it = source.keys(); it.hasNext();) {
+                String key = it.next();
+                if (!validUnit(OVERLAY, key) || !(source.opt(key) instanceof String))
+                    throw new IllegalStateException("EVOLVE_OVERLAY_INVALID_SNAPSHOT");
+                modules.put(key, objects.put(source.getString(key).getBytes(StandardCharsets.UTF_8)));
             }
-            String base = kit == null ? null : kit.optString("baseBuildId", "");
-            return new JSONObject().put("baseBuildId", base == null || base.isEmpty() ? JSONObject.NULL : base).put("modules", modules);
+            return new JSONObject().put("baseBuildId", effective.opt("baseBuildId")).put("modules", modules);
+        }
+
+        public JSONObject current() throws Exception { return state(effective(status(null))); }
+
+        /** A staging verdict cannot promote a candidate: require the slot and the module snapshot to agree. */
+        public Outcome settle(JSONObject desired, JSONObject receipt) throws Exception {
+            String build = receipt.optString("buildId");
+            if (build.isEmpty() || receipt.isNull("buildId") || receipt.optLong("rollbackIndex", -1) < 0)
+                return Outcome.failed("EVOLVE_OVERLAY_UNCORRELATED", receipt);
+            JSONObject status = status(build);
+            JSONObject named = status.optJSONObject("receipt");
+            if (named != null && build.equals(named.optString("buildId"))) {
+                String observed = named.optString("outcome", "");
+                receipt.put("outcome", observed);
+                if ("rolled_back".equals(observed)) return Outcome.reverted("EVOLVE_OVERLAY_ROLLED_BACK", receipt);
+                if ("rejected".equals(observed) || "dropped".equals(observed)) return Outcome.failed("EVOLVE_OVERLAY_REJECTED", receipt);
+            }
+            JSONObject e;
+            try { e = effective(status); }
+            catch (IllegalStateException busy) { return Outcome.pending("EVOLVE_OVERLAY_PENDING", receipt); }
+            long index = receipt.getLong("rollbackIndex");
+            if (build.equals(e.optString("buildId")) && e.optLong("rollbackIndex", -1) == index) {
+                if (receipt.has("baseBuildId") && !receipt.getString("baseBuildId").equals(e.optString("baseBuildId")))
+                    return Outcome.failed("EVOLVE_OVERLAY_DIVERGED", receipt.put("uncorrelated", true));
+                if (!differing(OVERLAY, state(e), desired).isEmpty()) return Outcome.failed("EVOLVE_OVERLAY_DIVERGED", receipt.put("uncorrelated", true));
+                return Outcome.applied(receipt.put("outcome", "committed"));
+            }
+            if (e.optLong("rollbackIndex", -1) >= index || ("committed".equals(receipt.optString("outcome"))
+                    && !build.equals(status.optString("pendingBuildId"))))
+                return Outcome.reverted("EVOLVE_OVERLAY_SUPERSEDED", receipt.put("uncorrelated", true));
+            return Outcome.pending("EVOLVE_OVERLAY_PENDING", receipt);
         }
 
         public Outcome apply(JSONObject desired, long waitMs) throws Exception {
-            JSONObject have = current();
+            JSONObject status = status(null);
+            JSONObject e = effective(status);
+            JSONObject have = state(e);
             JSONObject want = units(OVERLAY, desired), had = units(OVERLAY, have);
             if (differing(OVERLAY, have, desired).isEmpty()) return Outcome.applied(new JSONObject().put("noop", true));
+            if (!status.isNull("pendingBuildId")) return Outcome.failed("EVOLVE_OVERLAY_BUSY", new JSONObject());
+            JSONObject request = new JSONObject().put("waitMs", waitMs).put("expectedRollbackIndex", e.getLong("rollbackIndex"));
+            if (!e.isNull("buildId")) request.put("expectedEffectiveBuildId", e.getString("buildId"));
+            if (differing(OVERLAY, emptyState(OVERLAY), desired).isEmpty()) {
+                return ship("hotpatch/reset", request, desired, e);
+            }
+            String wantBase = desired.optString("baseBuildId", ""), haveBase = have.optString("baseBuildId", "");
+            if (!wantBase.isEmpty() && !"null".equals(wantBase) && !wantBase.equals(haveBase)) {
+                return Outcome.failed("EVOLVE_OVERLAY_BASE_MISMATCH:" + wantBase + "!=" + haveBase, new JSONObject());
+            }
+            JSONArray modules = new JSONArray(), remove = new JSONArray();
+            for (String key : unitNames(had, want)) {
+                String w = value(want, key), h = value(had, key);
+                if (java.util.Objects.equals(w, h)) continue;
+                if (w == null) remove.put(key);
+                else if (EvolveObjects.isId(w)) modules.put(new JSONObject().put("key", key).put("source", objects.getText(w)));
+                else return Outcome.failed("EVOLVE_OVERLAY_INVALID_MODULE", new JSONObject());
+            }
+            request.put("modules", modules).put("note", "evolve");
+            if (remove.length() > 0) request.put("remove", remove);
+            return ship("hotpatch/apply", request, desired, e);
+        }
+
+        private Outcome ship(String action, JSONObject request, JSONObject desired, JSONObject previous) throws Exception {
             JSONObject answer;
-            if (want.length() == 0) {
-                answer = broker.call("hotpatch/reset", new JSONObject().put("waitMs", waitMs));
-            } else {
-                String wantBase = desired.optString("baseBuildId", "");
-                String haveBase = have.optString("baseBuildId", "");
-                if (!wantBase.isEmpty() && !"null".equals(wantBase) && !haveBase.isEmpty() && !"null".equals(haveBase) && !wantBase.equals(haveBase)) {
-                    return Outcome.failed("EVOLVE_OVERLAY_BASE_MISMATCH:" + wantBase + "!=" + haveBase, new JSONObject());
-                }
-                JSONArray modules = new JSONArray(), remove = new JSONArray();
-                for (String key : unitNames(had, want)) {
-                    String w = value(want, key), h = value(had, key);
-                    if (java.util.Objects.equals(w, h)) continue;
-                    if (w == null) remove.put(key);
-                    else if (EvolveObjects.isId(w)) modules.put(new JSONObject().put("key", key).put("source", objects.getText(w)));
-                }
-                JSONObject request = new JSONObject().put("modules", modules).put("note", "evolve").put("waitMs", waitMs);
-                if (remove.length() > 0) request.put("remove", remove);
-                try { answer = broker.call("hotpatch/apply", request); }
-                catch (Unavailable gone) { throw gone; }
-                catch (Exception refused) { return Outcome.failed(codeOf(refused, "EVOLVE_OVERLAY_FAILED"), new JSONObject()); }
+            try { answer = broker.call(action, request); }
+            catch (Unavailable gone) { throw gone; }
+            catch (Exception refused) {
+                String code = codeOf(refused, "EVOLVE_OVERLAY_FAILED");
+                return Outcome.failed(code, new JSONObject().put("uncorrelated", code.startsWith("HOTPATCH_REV_CONFLICT")));
             }
             JSONObject detail = new JSONObject();
+            if (!previous.isNull("baseBuildId")) detail.put("baseBuildId", previous.getString("baseBuildId"));
             for (String field : new String[] {"buildId", "rollbackIndex", "outcome", "commitMs", "deliverMs", "linkMicros", "signMicros"}) {
                 if (answer.has(field)) detail.put(field, answer.get(field));
             }
-            String outcome = answer.optString("outcome", "committed");
+            String outcome = answer.optString("outcome", "");
             if ("rolled_back".equals(outcome)) return Outcome.reverted("EVOLVE_OVERLAY_ROLLED_BACK", detail);
-            return Outcome.applied(detail);
+            if ("rejected".equals(outcome) || "dropped".equals(outcome)) return Outcome.failed("EVOLVE_OVERLAY_REJECTED", detail);
+            if (!"committed".equals(outcome) && !"pending".equals(outcome)) return Outcome.failed("EVOLVE_OVERLAY_UNKNOWN", detail);
+            if ("pending".equals(outcome) && !answer.isNull("buildId") && answer.optLong("rollbackIndex", -1) >= 0)
+                return Outcome.pending("EVOLVE_OVERLAY_PENDING", detail);
+            try { return settle(desired, detail); }
+            catch (Exception unreadable) { return Outcome.pending("EVOLVE_OVERLAY_PENDING", detail); }
         }
     }
 

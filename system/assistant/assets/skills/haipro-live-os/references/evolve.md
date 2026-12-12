@@ -52,7 +52,13 @@ or no such bundle. `path` (an absolute file on the phone) works for every lane a
 
 ### Outcomes
 
-- `committed`: every lane runs the new state.
+- `committed`: the changed lanes confirmed activation. This does not prove a specific view rendered or responded.
+- `pending`: a lane has no matching activation receipt yet. No later lane is started and no candidate becomes HEAD.
+  Check `evolve/status` for `pending.operationId` and `pending.health`. The broker rechecks on boot and in the
+  background. When the operation leaves pending, look up its `operationId` in `evolve/log` and inspect that commit
+  with `evolve/show`. Do not issue the same change a second time. A requested clean supersedes the continuation.
+  A pending clean can return `EVOLVE_CLEAN_PENDING` until the in-flight write has a verdict. While pending,
+  `evolve/status.state` is the last checked-in state and `inSync` is false.
 - `reverted` (commit only): a lane rolled itself back (its watchdog, or a refusal), so every lane that had already
   applied was put back too, newest first. The device is where it was before; the attempt is in the log with
   `outcome: "reverted"` and `code` naming the lane. Tell the owner what failed; do not retry blindly.
@@ -90,6 +96,8 @@ If the change broke the chat itself, the owner cannot ask you. The phone has thr
 | --- | --- |
 | `LIVE_FAMILY_UNAVAILABLE` | the ledger is not installed on this phone. Say so and stop. |
 | `EVOLVE_LANE_UNAVAILABLE:<lane>` | a commit needs a lane this phone does not have yet (its PR is not installed, or no shell guard). Nothing was changed. |
+| `EVOLVE_PENDING` | An earlier mutation is awaiting a verdict. Query status and log before changing anything further. |
+| `EVOLVE_PENDING_CORRUPT` / `EVOLVE_PENDING_STALE` | The saved operation is damaged or refers to a different HEAD. No replay. Use explicit clean only to request recovery. |
 | `EVOLVE_NOTHING_TO_UNDO` | already at the first state |
 | `EVOLVE_LEDGER_READONLY:<reason>` | the ledger's files are damaged; history is read-only. `evolve/clean` still works (it then writes no commit). Moving `/data/haipro/evolve` aside and restarting the broker starts a fresh ledger. |
 | `EVOLVE_LEDGER_STARTING` | the broker is still opening the ledger; try again in a few seconds |
@@ -105,6 +113,7 @@ Lane codes pass through in `code` and `health`: `POLICY_*` from the policy bus, 
 ## Storage
 
 `/data/haipro/evolve/`: `HEAD`, `refs/clean` (the genesis commit), `refs/good` (newest all-committed commit),
+`pending.json` (checksummed in-flight intent and lane cursor when present),
 `objects/` (content-addressed by SHA-256: tables, module sources, bundles, APKs, commits), `journal.ndjson`,
 `inbox/` + `outbox/` (adb). Every commit carries the full state, so checkout never replays history. Stored APKs are
 never collected yet; each shell commit adds its APK's size.

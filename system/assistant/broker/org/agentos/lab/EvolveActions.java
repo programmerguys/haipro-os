@@ -13,6 +13,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
@@ -134,6 +135,9 @@ final class EvolveActions implements LiveOsFamilies.Family {
         Thread inbox = new Thread(() -> poll(this::serveInbox), "haipro-evolve-inbox");
         inbox.setDaemon(true);
         inbox.start();
+        Thread recovery = new Thread(() -> poll(this::recoverPending), "haipro-evolve-recovery");
+        recovery.setDaemon(true);
+        recovery.start();
         poll(this::serveTile);
     }
 
@@ -148,28 +152,50 @@ final class EvolveActions implements LiveOsFamilies.Family {
 
     /** Opens the ledger, honours the boot guard's clean marker, reconciles. Never throws. */
     void boot() {
+        ledger.lock.lock();
         try {
             ledger.open(this::genesisState);
             if (ledger.readOnly()) System.err.println("HaiPro evolve ledger read-only: " + ledger.readOnlyReason());
-        } finally {
-            opened.countDown();
-        }
-        File marker = shellRoot == null ? null : new File(shellRoot, CLEAN_MARKER);
-        if (marker != null && marker.exists()) {
-            try {
+            File marker = shellRoot == null ? null : new File(shellRoot, CLEAN_MARKER);
+            if (marker != null && marker.exists()) {
+                // Rescue wins over resuming a pre-crash operation. A pending clean is already checkpointed.
                 JSONObject done = clean("boot-guard", "three boots did not finish: back to clean");
                 ledger.journal(new JSONObject().put("op", "boot-clean").put("result", done));
                 marker.delete();
-            } catch (Exception failed) {
-                System.err.println("HaiPro evolve boot clean: " + failed);
-            }
-        }
-        try {
-            ledger.lock.lock();
-            try { reconciler.reconcile("boot"); } finally { ledger.lock.unlock(); }
+            } else recoverPending();
+            reconciler.reconcile("boot");
         } catch (Exception failed) {
-            System.err.println("HaiPro evolve boot reconcile: " + failed);
+            System.err.println("HaiPro evolve boot recovery: " + failed);
+        } finally {
+            ledger.lock.unlock();
+            opened.countDown();
         }
+    }
+
+    /** Called by a background poller, and by host tests without a background thread. */
+    void recoverPending() throws Exception {
+        if (ledger.readOnly() || !ledger.pending() || !ledger.lock.tryLock()) return;
+        try {
+            JSONObject tx = ledger.intent();
+            if (tx == null) return;
+            if (tx.optBoolean("cleanRequested")) {
+                clean(tx.getString("cleanActor"), "finish the requested clean");
+                return;
+            }
+            if (!ledger.head().equals(tx.getString("parent"))) {
+                // Crash after HEAD was published and before the intent was removed.
+                if (!tx.getString("operationId").equals(ledger.headCommit().optString("operationId")))
+                    throw new IllegalStateException("EVOLVE_PENDING_STALE");
+                ledger.clearIntent();
+                return;
+            }
+            drive(tx);
+        } finally { ledger.lock.unlock(); }
+    }
+
+    private void resolveBeforeWrite() throws Exception {
+        recoverPending();
+        if (ledger.pending()) throw new IllegalStateException("EVOLVE_PENDING");
     }
 
     /** The clean state: every table built in, no overlay, every shell golden; rule bundles as they are at birth. */
@@ -240,10 +266,16 @@ final class EvolveActions implements LiveOsFamilies.Family {
         if (ledger.readOnly()) out.put("readonlyReason", ledger.readOnlyReason());
         out.put("clean", nullable(ledger.refOrNull("clean"))).put("good", nullable(ledger.refOrNull("good")));
         if (ledger.head() == null) return out.put("head", JSONObject.NULL);
+        JSONObject tx = ledger.intent();
+        if (tx != null) {
+            out.put("pending", new JSONObject().put("operationId", tx.getString("operationId"))
+                    .put("kind", tx.getString("kind")).put("health", tx.optJSONObject("health"))
+                    .put("cleanRequested", tx.optBoolean("cleanRequested")));
+        }
         JSONObject head = ledger.headCommit();
         JSONObject report = reconciler.compare(head.getJSONObject("state"));
         out.put("head", head.getString("id")).put("seq", head.optLong("seq")).put("message", head.optString("message"))
-                .put("inSync", report.getBoolean("inSync")).put("lanes", report.getJSONObject("lanes"))
+                .put("inSync", tx == null && report.getBoolean("inSync")).put("lanes", report.getJSONObject("lanes"))
                 .put("state", summary(head.getJSONObject("state")));
         return out;
     }
@@ -274,6 +306,7 @@ final class EvolveActions implements LiveOsFamilies.Family {
             for (int i = 0; changes != null && i < changes.length(); i++) touched.add(changes.getJSONObject(i).optString("lane"));
             JSONObject row = new JSONObject().put("id", commit.getString("id")).put("seq", commit.optLong("seq"))
                     .put("atMs", commit.optLong("atMs")).put("actor", commit.optString("actor")).put("kind", commit.optString("kind"))
+                    .put("operationId", commit.opt("operationId"))
                     .put("message", commit.optString("message")).put("outcome", commit.optString("outcome"))
                     .put("changes", changes == null ? 0 : changes.length()).put("lanes", new JSONArray(touched));
             rows.put(row);
@@ -340,6 +373,7 @@ final class EvolveActions implements LiveOsFamilies.Family {
         ledger.lock.lock();
         try {
             requireWritable();
+            resolveBeforeWrite();
             reconciler.reconcile("pre-commit");
             JSONObject from = ledger.headCommit().getJSONObject("state");
             JSONObject to = EvolveLedger.normalize(from);
@@ -360,6 +394,7 @@ final class EvolveActions implements LiveOsFamilies.Family {
         ledger.lock.lock();
         try {
             requireWritable();
+            resolveBeforeWrite();
             reconciler.reconcile("pre-undo");
             String target = ledger.undoTarget(n);
             JSONObject from = ledger.headCommit().getJSONObject("state");
@@ -376,6 +411,7 @@ final class EvolveActions implements LiveOsFamilies.Family {
         ledger.lock.lock();
         try {
             requireWritable();
+            resolveBeforeWrite();
             reconciler.reconcile("pre-checkout");
             String target = ledger.resolve(ref);
             JSONObject to = ledger.commit(target);
@@ -394,11 +430,43 @@ final class EvolveActions implements LiveOsFamilies.Family {
     JSONObject clean(String actor, String message) throws Exception {
         ledger.lock.lock();
         try {
-            if (ledger.readOnly()) return cleanWithoutHistory();
-            reconciler.reconcile("pre-clean");
+            if (ledger.readOnly()) {
+                ledger.clearIntent();
+                return cleanWithoutHistory();
+            }
+            JSONObject old;
+            try { old = ledger.intent(); }
+            catch (Exception corrupt) {
+                // An explicit rescue may discard a damaged continuation, but no other writer may.
+                ledger.journal(new JSONObject().put("op", "clean-corrupt-pending"));
+                old = null;
+                ledger.clearIntent();
+            }
+            if (old != null) {
+                // A late answer can only allow a clean. It cannot authorize running later lanes of the old plan.
+                if (!old.optBoolean("cleanRequested")) ledger.checkpoint(old.put("cleanRequested", true).put("cleanActor", actor));
+                JSONObject health = old.getJSONObject("health");
+                for (String id : EvolveLane.ORDER) {
+                    JSONObject row = health.optJSONObject(id);
+                    if (row == null) continue;
+                    boolean back = row.has("compensation");
+                    if (back) row = row.getJSONObject("compensation");
+                    if (!"pending".equals(row.optString("status"))) continue;
+                    EvolveLane lane = lanes.get(id);
+                    JSONObject desired = old.getJSONObject(back ? "from" : "to").getJSONObject(id);
+                    if (lane != null && lane.settle(desired, row).status == EvolveLane.Outcome.Status.PENDING)
+                        return new JSONObject().put("outcome", "pending").put("code", "EVOLVE_CLEAN_PENDING")
+                                .put("operationId", old.getString("operationId")).put("head", ledger.head());
+                }
+            } else reconciler.reconcile("pre-clean");
             String target = ledger.refOrNull("clean");
             JSONObject from = ledger.headCommit().getJSONObject("state");
+            if (old != null) from = reconciler.compare(from).getJSONObject("actual");
             JSONObject to = ledger.commit(target).getJSONObject("state");
+            if (old != null && EvolveLedger.sameState(from, to)) {
+                ledger.clearIntent();
+                reconciler.reconcile("clean");
+            }
             return transition("clean", actor, message, from, to, target, EvolveMaterializer.Mode.BEST_EFFORT, DEFAULT_WAIT_MS);
         } finally {
             ledger.lock.unlock();
@@ -422,38 +490,53 @@ final class EvolveActions implements LiveOsFamilies.Family {
 
     private JSONObject transition(String kind, String actor, String message, JSONObject from, JSONObject to, String target,
                                   EvolveMaterializer.Mode mode, long waitMs) throws Exception {
-        long started = System.nanoTime();
         if (EvolveLedger.sameState(from, to)) {
             ledger.journal(new JSONObject().put("op", kind).put("actor", actor).put("outcome", "noop"));
             return new JSONObject().put("noop", true).put("outcome", "noop").put("head", ledger.head());
         }
+        JSONObject tx = new JSONObject().put("operationId", UUID.randomUUID().toString()).put("parent", ledger.head())
+                .put("kind", kind).put("actor", actor).put("message", message).put("from", from).put("to", to)
+                .put("target", target).put("mode", mode.name()).put("waitMs", waitMs);
+        return drive(tx);
+    }
+
+    private JSONObject drive(JSONObject tx) throws Exception {
+        long started = System.nanoTime();
+        String kind = tx.getString("kind"), actor = tx.getString("actor"), operation = tx.getString("operationId");
+        JSONObject from = tx.getJSONObject("from"), to = tx.getJSONObject("to");
+        EvolveMaterializer.Mode mode = EvolveMaterializer.Mode.valueOf(tx.getString("mode"));
         EvolveMaterializer.Result result;
         try {
-            result = materializer.materialize(from, to, mode, waitMs);
+            result = materializer.materialize(from, to, mode, tx.getLong("waitMs"), tx.optJSONObject("health"),
+                    health -> ledger.checkpoint(tx.put("health", health)));
         } catch (IllegalStateException refused) {
             ledger.journal(new JSONObject().put("op", kind).put("actor", actor).put("outcome", "refused").put("code", refused.getMessage()));
             throw refused;
         }
+        if ("pending".equals(result.outcome))
+            return result.json().put("operationId", operation).put("head", ledger.head());
         if ("failed".equals(result.outcome) && EvolveLedger.sameState(result.state, from)) {
+            ledger.clearIntent();
             ledger.journal(new JSONObject().put("op", kind).put("actor", actor).put("outcome", "failed").put("result", result.json()));
             throw new IllegalStateException(result.code != null ? result.code
                     : !result.unavailable.isEmpty() ? EvolveLane.UNAVAILABLE + ":" + String.join(",", result.unavailable) : "EVOLVE_APPLY_FAILED");
         }
-        JSONObject fields = new JSONObject().put("kind", kind).put("actor", actor).put("message", message)
-                .put("state", result.state).put("outcome", result.outcome).put("health", result.health);
-        if (target != null) fields.put("target", target);
+        JSONObject fields = new JSONObject().put("kind", kind).put("actor", actor).put("message", tx.getString("message"))
+                .put("operationId", operation).put("state", result.state).put("outcome", result.outcome).put("health", result.health);
+        if (tx.has("target")) fields.put("target", tx.getString("target"));
         if (!"committed".equals(result.outcome)) {
             fields.put("attempted", EvolveLedger.normalize(to));
             if (result.code != null) fields.put("code", result.code);
         }
         JSONObject commit = ledger.append(fields);
+        ledger.clearIntent();
         JSONObject adopted = null;
         try { adopted = reconciler.reconcile("post-" + kind); }
         catch (Exception unreadable) { System.err.println("HaiPro evolve reconcile: " + unreadable); }
         long micros = (System.nanoTime() - started) / 1000;
         ledger.journal(new JSONObject().put("op", kind).put("actor", actor).put("commit", commit.getString("id"))
                 .put("outcome", result.outcome).put("micros", micros).put("lanes", new JSONArray(result.changed)));
-        JSONObject out = result.json().put("commit", commit.getString("id")).put("seq", commit.getLong("seq"))
+        JSONObject out = result.json().put("commit", commit.getString("id")).put("seq", commit.getLong("seq")).put("operationId", operation)
                 .put("changes", commit.getJSONArray("changes")).put("micros", micros).put("head", ledger.head());
         if (adopted != null) out.put("reconciled", new JSONObject().put("commit", adopted.getString("id")).put("actor", adopted.getString("actor")));
         return out;
@@ -528,6 +611,7 @@ final class EvolveActions implements LiveOsFamilies.Family {
 
     /** One pass over the tile's and adb's inboxes. Never throws. */
     void pollOnce() {
+        try { recoverPending(); } catch (Exception failed) { System.err.println("HaiPro evolve recovery: " + failed); }
         try { serveTile(); } catch (Exception failed) { System.err.println("HaiPro evolve rescue: " + failed); }
         try { serveInbox(); } catch (Exception failed) { System.err.println("HaiPro evolve inbox: " + failed); }
     }

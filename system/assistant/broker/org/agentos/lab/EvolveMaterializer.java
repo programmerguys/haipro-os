@@ -2,8 +2,6 @@
 package org.agentos.lab;
 
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.json.JSONArray;
@@ -54,99 +52,143 @@ final class EvolveMaterializer {
 
     EvolveMaterializer(Map<String, EvolveLane> lanes) { this.lanes = lanes; }
 
+    interface Checkpoint { void save(JSONObject health) throws Exception; }
+
     Result materialize(JSONObject from, JSONObject to, Mode mode, long waitMs) throws Exception {
+        return materialize(from, to, mode, waitMs, null, health -> {});
+    }
+
+    /**
+     * The persisted health map is the cursor. A started step with no returned receipt after a crash is never
+     * re-issued. Pending steps are resolved by their own receipt only. Completed steps are not replayed.
+     */
+    Result materialize(JSONObject from, JSONObject to, Mode mode, long waitMs, JSONObject cursor, Checkpoint checkpoint) throws Exception {
         long started = System.nanoTime();
         Result result = new Result();
         result.state = EvolveLedger.normalize(from);
-        List<String> changing = new ArrayList<>();
-        for (String lane : EvolveLane.ORDER) {
-            if (!EvolveLane.differing(lane, from.optJSONObject(lane), to.optJSONObject(lane)).isEmpty()) changing.add(lane);
+        for (String id : EvolveLane.ORDER) {
+            if (!EvolveLane.differing(id, from.optJSONObject(id), to.optJSONObject(id)).isEmpty()) result.changed.add(id);
         }
-        result.changed.addAll(changing);
-        // Pre-flight: who is there? (A family class absent, or the guard not installed.)
-        Map<String, EvolveLane> ready = new LinkedHashMap<>();
-        for (String id : changing) {
-            EvolveLane lane = lanes.get(id);
-            if (lane == null) { result.unavailable.add(id); continue; }
-            try {
-                lane.current();
-                ready.put(id, lane);
-            } catch (Exception gone) {
-                if (EvolveLane.isUnavailable(gone)) result.unavailable.add(id);
-                else {
-                    if (mode == Mode.ATOMIC) {
-                        result.micros = micros(started);
-                        throw new IllegalStateException("EVOLVE_LANE_FAILED:" + id + ":" + EvolveLane.codeOf(gone, "CURRENT"));
+        if (cursor == null) {
+            for (String id : result.changed) {
+                EvolveLane lane = lanes.get(id);
+                try {
+                    if (lane == null) throw new EvolveLane.Unavailable(id, "absent");
+                    lane.current();
+                } catch (Exception gone) {
+                    if (EvolveLane.isUnavailable(gone)) {
+                        result.health.put(id, new JSONObject().put("status", "unavailable"));
+                        result.unavailable.add(id);
+                    } else {
+                        if (mode == Mode.ATOMIC)
+                            throw new IllegalStateException("EVOLVE_LANE_FAILED:" + id + ":" + EvolveLane.codeOf(gone, "CURRENT"));
+                        result.health.put(id, new JSONObject().put("status", "failed").put("code", EvolveLane.codeOf(gone, "EVOLVE_LANE_CURRENT")));
                     }
-                    result.health.put(id, new JSONObject().put("status", "failed").put("code", EvolveLane.codeOf(gone, "EVOLVE_LANE_CURRENT")));
                 }
             }
+            if (mode == Mode.ATOMIC && !result.unavailable.isEmpty())
+                throw new IllegalStateException(EvolveLane.UNAVAILABLE + ":" + String.join(",", result.unavailable));
+        } else {
+            for (String id : result.changed) {
+                JSONObject saved = cursor.optJSONObject(id);
+                if (saved == null) continue;
+                result.health.put(id, saved);
+                if ("unavailable".equals(saved.optString("status"))) result.unavailable.add(id);
+            }
         }
-        if (mode == Mode.ATOMIC && !result.unavailable.isEmpty()) {
-            throw new IllegalStateException(EvolveLane.UNAVAILABLE + ":" + String.join(",", result.unavailable));
-        }
-        for (String id : result.unavailable) result.health.put(id, new JSONObject().put("status", "unavailable"));
 
-        List<String> applied = new ArrayList<>();
-        String failedLane = null;
-        for (Map.Entry<String, EvolveLane> entry : ready.entrySet()) {
-            String id = entry.getKey();
-            EvolveLane.Outcome outcome = apply(entry.getValue(), to.optJSONObject(id), waitMs);
-            result.health.put(id, outcome.json());
-            if (outcome.ok()) {
-                applied.add(id);
+        int applied = 0;
+        for (String id : result.changed) {
+            JSONObject step = runStep(result, id, from, to, waitMs, false, checkpoint);
+            String status = step.getString("status");
+            if ("pending".equals(status)) return pending(result, step, started);
+            if ("applied".equals(status)) {
+                applied++;
                 result.state.put(id, laneState(id, to));
                 continue;
             }
-            if (result.code == null) result.code = outcome.code;
-            if (mode == Mode.ATOMIC) { failedLane = id; break; }
-            result.state.put(id, actualOr(entry.getValue(), from.optJSONObject(id), id));
-        }
-
-        if (mode == Mode.BEST_EFFORT) {
-            int wanted = changing.size();
-            if (applied.size() == wanted) result.outcome = "committed";
-            else result.outcome = applied.isEmpty() ? "failed" : "partial";
-            result.micros = micros(started);
-            return result;
-        }
-        if (failedLane == null) {
-            result.outcome = "committed";
-            result.micros = micros(started);
-            return result;
-        }
-        // Compensation, LIFO: the failing lane first, then every applied lane newest first.
-        List<String> unwind = new ArrayList<>(applied);
-        Collections.reverse(unwind);
-        unwind.add(0, failedLane);
-        boolean clean = true;
-        for (String id : unwind) {
-            EvolveLane lane = ready.get(id);
-            EvolveLane.Outcome back = apply(lane, from.optJSONObject(id), waitMs);
-            result.health.getJSONObject(id).put("compensation", back.json());
-            if (back.ok()) {
-                result.state.put(id, laneState(id, from));
-            } else {
-                clean = false;
-                result.state.put(id, actualOr(lane, to.optJSONObject(id), id));
+            if (result.code == null && step.has("code")) result.code = step.getString("code");
+            if (mode == Mode.BEST_EFFORT) {
+                result.state.put(id, actualOr(lanes.get(id), from.optJSONObject(id), id));
+                continue;
             }
+            // LIFO, including the lane that may have made a partial write.
+            boolean restored = true;
+            for (int i = applied; i >= 0; i--) {
+                String undo = result.changed.get(i);
+                JSONObject back = runStep(result, undo, to, from, waitMs, true, checkpoint);
+                if ("pending".equals(back.getString("status"))) return pending(result, back, started);
+                if ("applied".equals(back.getString("status"))) result.state.put(undo, laneState(undo, from));
+                else {
+                    restored = false;
+                    result.state.put(undo, actualOr(lanes.get(undo), from.optJSONObject(undo), undo));
+                }
+            }
+            result.outcome = restored ? "reverted" : "partial";
+            result.micros = micros(started);
+            return result;
         }
-        result.outcome = clean ? "reverted" : "partial";
+        result.outcome = applied == result.changed.size() ? "committed" : applied == 0 ? "failed" : "partial";
         result.micros = micros(started);
         return result;
     }
 
-    private static EvolveLane.Outcome apply(EvolveLane lane, JSONObject desired, long waitMs) {
-        try {
-            return lane.apply(desired == null ? EvolveLane.emptyState(lane.id()) : desired, waitMs);
-        } catch (Exception error) {
+    private static Result pending(Result result, JSONObject step, long started) {
+        result.outcome = "pending";
+        result.code = step.optString("code", "EVOLVE_PENDING");
+        result.micros = micros(started);
+        return result;
+    }
+
+    private JSONObject runStep(Result result, String id, JSONObject from, JSONObject to, long waitMs, boolean undo,
+                               Checkpoint checkpoint) throws Exception {
+        JSONObject parent = undo ? result.health.getJSONObject(id) : result.health;
+        String key = undo ? "compensation" : id;
+        JSONObject saved = parent.optJSONObject(key);
+        String status = saved == null ? "new" : saved.getString("status");
+        EvolveLane lane = lanes.get(id);
+        EvolveLane.Outcome answer;
+        if ("pending".equals(status)) {
+            JSONObject receipt = new JSONObject(saved.toString());
+            receipt.remove("status");
+            receipt.remove("code");
+            try { answer = lane.settle(laneState(id, to), receipt); }
+            catch (Exception unreadable) { return saved; }
+            if (answer.status == EvolveLane.Outcome.Status.PENDING) return saved;
+        } else if ("started".equals(status)) {
+            // We lost the response between apply and the next checkpoint. Never issue that action again.
+            answer = EvolveLane.Outcome.failed("EVOLVE_UNCONFIRMED:" + id, new JSONObject().put("uncorrelated", true));
+        } else if (saved != null) {
+            return saved;
+        } else {
+            parent.put(key, new JSONObject().put("status", "started"));
+            checkpoint.save(result.health);
             try {
-                return EvolveLane.Outcome.failed(EvolveLane.isUnavailable(error) ? EvolveLane.UNAVAILABLE + ":" + lane.id()
-                        : EvolveLane.codeOf(error, "EVOLVE_LANE_ERROR:" + lane.id()), new JSONObject());
-            } catch (Exception impossible) {
-                throw new IllegalStateException(impossible);
+                if (undo && parent.optBoolean("uncorrelated")) {
+                    answer = EvolveLane.Outcome.failed("EVOLVE_UNCONFIRMED:" + id, new JSONObject());
+                } else {
+                    JSONObject expected = laneState(id, from), desired = laneState(id, to);
+                    // A late receipt must not overwrite unrelated work that arrived while we waited.
+                    JSONObject actual = lane.current();
+                    boolean conflict = false;
+                    for (String unit : EvolveLane.differing(id, expected, actual)) {
+                        if (!undo || EvolveLane.differing(id, desired, actual).contains(unit)) {
+                            conflict = true;
+                            break;
+                        }
+                    }
+                    if (conflict) answer = EvolveLane.Outcome.failed("EVOLVE_LANE_CHANGED:" + id, new JSONObject().put("uncorrelated", true));
+                    else answer = lane.apply(desired, waitMs);
+                }
+            } catch (Exception error) {
+                answer = EvolveLane.Outcome.failed(EvolveLane.isUnavailable(error) ? EvolveLane.UNAVAILABLE + ":" + id
+                        : EvolveLane.codeOf(error, "EVOLVE_LANE_ERROR:" + id), new JSONObject());
             }
         }
+        JSONObject row = answer.json();
+        parent.put(key, row);
+        checkpoint.save(result.health);
+        return row;
     }
 
     private static JSONObject laneState(String id, JSONObject state) throws Exception {

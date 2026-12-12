@@ -51,7 +51,10 @@ final class EvolveReconciler {
             catch (Exception unreadable) {
                 boolean gone = EvolveLane.isUnavailable(unreadable);
                 row.put("available", !gone);
-                if (!gone) row.put("error", EvolveLane.codeOf(unreadable, "EVOLVE_LANE_CURRENT"));
+                if (!gone) {
+                    inSync = false;
+                    row.put("error", EvolveLane.codeOf(unreadable, "EVOLVE_LANE_CURRENT"));
+                }
                 continue;
             }
             row.put("available", true);
@@ -71,7 +74,7 @@ final class EvolveReconciler {
      * ledger lock. Returns the new commit, or null when HEAD already matches (or the ledger is read-only).
      */
     JSONObject reconcile(String trigger) throws Exception {
-        if (ledger.readOnly()) return null;
+        if (ledger.readOnly() || ledger.pending()) return null;
         JSONObject head = ledger.headCommit();
         JSONObject headState = head.getJSONObject("state");
         JSONObject report = compare(headState);
