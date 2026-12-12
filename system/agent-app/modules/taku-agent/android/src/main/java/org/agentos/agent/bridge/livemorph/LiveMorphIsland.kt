@@ -21,7 +21,7 @@ import org.json.JSONObject
  * Used by [LiveMorphReceiver] (the broker's `livemorph` signal) and by Live Lab's one-tap Proactive demos when the
  * broker cannot be reached. [expand] blocks on a binder: call it off the main thread.
  */
-class LiveMorphIsland(context: Context, preview: Boolean = false) {
+class LiveMorphIsland @JvmOverloads constructor(context: Context, preview: Boolean = false) {
   private val tag = if (preview) "livemorph:preview" else LiveMorphIslandPayloads.TAG
   private val context = context.applicationContext
   private val manager = this.context.getSystemService(NotificationManager::class.java)

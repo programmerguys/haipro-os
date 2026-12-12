@@ -87,7 +87,7 @@ delivery or rollback is new code.
 | Tampered kit | every source is listed with SHA-256 and size in `liveui-kit.json`; unlisted, missing, mismatched or zip-slip entries are refused and the installed kit is left as it was |
 | Private key in Git | none exists: `hotpatch/enable` creates the Ed25519 key on the phone (`/data/haipro/evolve/keys`, 0600) and appends its public key to `/system_ext/etc/haipro/hot-bundle-trust.json`, keeping every key and field already there |
 | Rollback / replay | rollback index = max(hot patcher's last, app `rollbackFloor`, slot a, slot b) + 1; bytes that crashed the app are quarantined by SHA-256 |
-| Broken UI | `HotBundleWatchdog` rolls back without a first frame in 3 s; `liveui/revert`, `evolve/undo`, the rescue tile |
+| Broken UI | `HotBundleWatchdog` rolls back without a first frame in 1.5 s; `liveui/revert`, `evolve/undo`, the rescue tile |
 
 Storage under `/data/haipro/evolve/liveui/` is root-only (0700 directories, 0600 files, esbuild 0700).
 

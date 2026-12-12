@@ -1,0 +1,11 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title":"LiveOS ownership-free input for a root mutation",
+  "type":"object",
+  "required":["requestId","expectedRootRev"],
+  "properties":{
+    "requestId":{"type":"string","pattern":"^[a-zA-Z0-9][a-zA-Z0-9:_.-]{0,127}$"},
+    "expectedRootRev":{"type":"string","minLength":1},
+    "op":false,"action":false,"callerUid":false,"androidUserId":false,"callerConversationId":false
+  }
+}

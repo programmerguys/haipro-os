@@ -1,0 +1,19 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "LiveOS activation and target evidence",
+  "type": "object",
+  "required": ["schema", "operationId", "requestId", "activation", "desired", "effective", "lastHealthy", "targets", "acceptance"],
+  "properties": {
+    "schema": {"const":"haipro.live-receipt/1"},
+    "requestId": {"type":"string", "pattern":"^[a-zA-Z0-9][a-zA-Z0-9:_.-]{0,127}$"},
+    "operationId": {"type":"string", "minLength":1},
+    "activation": {"enum":["pending","committed","rejected","rolled_back","partial","unknown"]},
+    "desired": {"type":["string","null"]},
+    "effective": {"type":["string","null"]},
+    "lastHealthy": {"type":["string","null"]},
+    "targets": {"type":"array","items":{"type":"object","required":["surfaceId","mountEpoch","renderRev","evidence"],"properties":{
+      "surfaceId":{"type":"string","minLength":1},"mountEpoch":{"type":"integer","minimum":1},"renderRev":{"type":"integer","minimum":0},
+      "evidence":{"enum":["stored","bound","drawn","frame_callback","actionReady","error","present"]}}}},
+    "acceptance":{"enum":["not_applicable","pending","passed","failed"]}
+  }
+}

@@ -1,6 +1,6 @@
 /**
  * First-frame heartbeat for the native hot-bundle safety belt (modules/taku-agent hotbundle/): a bundle
- * running on TRIAL is rolled back unless JS reports a committed first frame within 3 s. Pure logic, no
+ * running on TRIAL is rolled back unless JS reports a committed first frame within 1.5 s. Pure logic, no
  * React or Expo import, so node tests can drive it.
  */
 export type HotBundleNative = {hotBundleCommitReady?: () => string};

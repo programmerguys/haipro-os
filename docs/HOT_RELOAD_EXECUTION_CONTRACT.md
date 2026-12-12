@@ -13,7 +13,7 @@
 | --- | --- | --- | --- |
 | G1 | **单一事实源** | 目标、DoD、指标口径和状态只记在本文件里。PR 描述只引用里程碑编号，不能另起一套定义。 | PR 改了状态表；DoD 措辞与本文一致 |
 | G2 | **微里程碑单 PR + 独立 QA** | 一个微里程碑对应一个 PR，作者不能自己合并。必须有一位不是作者的 QA（人或独立 Agent）按 DoD 逐条复核，并在 PR 里留下复核记录。 | PR 里有 QA 复核评论；作者没有自己合并 |
-| G3 | **先装安全带** | 任何会改变 JS 或原生加载路径的改动，都要在 M1.1 的 A/B 槽 + 3 s Watchdog + 毒包熔断已经合入**之后**再做。安全带默认对新功能生效，不留绕过开关（`hot_slots/disabled` 这类运维熔断开关除外，它只能退回 APK 内置包）。 | 依赖 M1.1 已合入；新路径经过 `HotBundleSlotManager` |
+| G3 | **先装安全带** | 任何会改变 JS 或原生加载路径的改动，都要在 M1.1 的 A/B 槽 + 1.5 s Watchdog + 毒包熔断已经合入**之后**再做。安全带默认对新功能生效，不留绕过开关（`hot_slots/disabled` 这类运维熔断开关除外，它只能退回 APK 内置包）。 | 依赖 M1.1 已合入；新路径经过 `HotBundleSlotManager` |
 | G4 | **真机双口径 Benchmark + 毒包演练** | 性能结论只认 Pixel 9 真机数据。同时报 **Commit 口径**和 **Photon 口径**（定义见 §4.1），给出 p50/p95，样本数 ≥ 20。涉及加载路径的里程碑必须做毒包演练（§4.3），全部自动回滚才算过。模拟器和 JVM 测试只能说明逻辑正确，不能当性能证据。 | PR 附原始数据文件与采集命令；有毒包演练日志 |
 | G5 | **离线自保 + 断点续传** | 没有网络、下载中断、断电或进程被杀的时候，设备要始终能用 `last_good` 或 APK 内置包启动。任何下载都必须能断点续传，只认已验签的完整包。 | 故障注入测试覆盖断网、截断和断电；真机拔网演练 |
 
@@ -47,9 +47,9 @@ M1.3 的自查结果：热切只调用同一个 host 的 `reload()`（`HotCutCoo
 
 | 里程碑 | 范围 | DoD（全部满足才算完成） | 目标指标 |
 | --- | --- | --- | --- |
-| **M1.1** 执行契约 + 安全带 | 本文件；`baseline/pre-hot-reload-v2` tag；TakuAgent 原生层的 A/B 双槽（`HotBundleSlotManager`）、Ed25519 + SHA-256 + `rollback_index` + `min_abi` 验签（`HotBundleVerifier`）、fs-verity 封存、3 s Watchdog + 毒包熔断（`HotBundleWatchdog`）、JS 首帧心跳、root-only 演练 inbox、签名工具 `hot-bundle-publish.py` | ① tag 已推到 origin；② 没有信任密钥时，每次启动都 100% 使用 APK 内置包（零破坏）；③ 单测覆盖：A↔B 切换、验签失败拒收、`rollback_index` 降级拒收、3 s 超时回滚 + 拉黑、30 s 窗口内连崩 2 次熔断、双槽都坏时退回黄金包、断电原子性、并发不丢更新；④ Gradle 与 JS 全量测试全绿；⑤ 独立 QA 复核 | 启动解析开销：fs-verity 已封存时 ≤ 5 ms，未封存时对 10 MB bundle 全量 SHA-256 ≤ 60 ms；Watchdog 判定 = 3000 ms ± 1 帧 |
+| **M1.1** 执行契约 + 安全带 | 本文件；`baseline/pre-hot-reload-v2` tag；TakuAgent 原生层的 A/B 双槽（`HotBundleSlotManager`）、Ed25519 + SHA-256 + `rollback_index` + `min_abi` 验签（`HotBundleVerifier`）、fs-verity 封存、1.5 s Watchdog + 毒包熔断（`HotBundleWatchdog`）、JS 首帧心跳、root-only 演练 inbox、签名工具 `hot-bundle-publish.py` | ① tag 已推到 origin；② 没有信任密钥时，每次启动都 100% 使用 APK 内置包（零破坏）；③ 单测覆盖：A↔B 切换、验签失败拒收、`rollback_index` 降级拒收、1.5 s 超时回滚 + 拉黑、30 s 窗口内连崩 2 次熔断、双槽都坏时退回黄金包、断电原子性、并发不丢更新；④ Gradle 与 JS 全量测试全绿；⑤ 独立 QA 复核 | 启动解析开销：fs-verity 已封存时 ≤ 5 ms，未封存时对 10 MB bundle 全量 SHA-256 ≤ 60 ms；Watchdog 判定 = 3000 ms ± 1 帧 |
 | **M1.2** 开发态无线 HMR 极速化 | Debug 包前台持有 `WIFI_MODE_FULL_LOW_LATENCY` WifiLock（`DevWifiLowLatencyController`，`WAKE_LOCK` 只在 debug manifest 声明）；开发态默认启用 Expo 58 内置 `Noxcturnal` 原生 Oxc 工作器（`scripts/metro-transform-mode.cjs` + `app.config.js`，保留原 SWC 自定义 `babelTransformerPath` 为 `HAIPRO_FAST_TRANSFORM=swc` 显式回退，生产 100% 原版 Babel）；Metro HMR 自适应防抖（`scripts/metro-hmr-debounce.cjs`：单文件保存 0 ms 立即刷出，突发多文件变更 8 ms 合批）；开发态 `update-done` 立即刷新（`src/native/hmrFastRefresh.ts`，消除 `require.js` 30 ms 等待）；App 内 HMR 测速探针（`src/native/hmrProbe.ts`） | ① Release 包零持锁、零 WifiManager 调用，Debug 包锁随前台 Activity acquire/release，缺权限或 `WifiManager == null` 时降级不崩溃（Kotlin 单测）；② 仅开发态启用快轨（默认 Expo 58 `Noxcturnal`，显式 `HAIPRO_FAST_TRANSFORM=swc` 切回 SWC），生产/CI 100% 走原版 Babel，`HAIPRO_FAST_TRANSFORM=0` / `HAIPRO_NOXCTURNAL=0` 一键纯 Babel；显式要求快轨却缺依赖时启动即报错；③ 经 Expo transform worker 全流程，依赖集合与 React Refresh 注册一致；④ 自适应防抖只改 Metro 真实存在的调用点，并做版本与源码形态校验，不写无效配置字段；⑤ 本地单文件转译微基准与 Mac 端写盘→HMR update 测速入库（§4.4）；⑥ 真机按 §4.4 采集 HMR Commit/Frame（n ≥ 20，p50/p95），开/关低延迟锁各一组；⑦ 独立 QA 复核 | 单文件转译（典型业务 `.tsx`）≥ 3×；Mac 写盘→HMR update p50 ≤ 50 ms（典型业务文件）；真机开锁后 HMR Frame 的 p95−p50 抖动比关锁时下降 |
-| **M1.3** L2 生产态单 VM 拆包热更 | 2 层静态拆包（`scripts/split-bundle.cjs` + `scripts/build-split-hbc.cjs`：同一 Metro 图序列化两次，`vendor.hbc` = prelude/polyfills/`node_modules`，`app.hbc` = 一方模块 + `__r`；模块 ID = 位置无关路径键的 FNV-1a，按层分段）；HPD1 差分（`flavors/haipro/ota/hpdiff.py` / `HotBundleDelta.kt`）+ `hermesc -base-bytecode` 双编译择小；签名清单 v2 `haipro.hot-bundle/2`（`hot-bundle-publish.py sign-split` / `verify-split`）；端侧 `HotBundlePrewarmer`（还原 → SHA-256 + Ed25519 → fs-verity → 页缓存预热）、`HotBundleSplitLoader`、`HotCutCoordinator` + `HotCutAnimationBarrier` + `SurfaceLazyInvalidationRegistry` + `HotCutStateSnapshot`；JS `src/native/hotCut.ts` | ① 未设 `HAIPRO_SPLIT_LAYER` 时 APK 包的序列化方式（Metro 顺序模块 ID、Expo serializer）不变，没有信任密钥时端侧零行为变化（不装 loader、不建快照文件、JS 不改 `Animated`）；② 两层链接检查通过（每个模块 ID 唯一且落在本层分段，每个依赖和 `__r` 目标恰好由一层定义），相同 JS 编译出相同 `.hbc`；③ 补丁与每层文件的 SHA-256 都在签名 payload 里，补丁绑定 base 与结果摘要；损坏补丁、摘要不符、缺 base、布局混用一律拒收且不留残留；未变的 vendor 以 `reuse` 硬链接（保持 fs-verity 封印）；④ 还原、验签、封存、预热全部在后台完成，热切只从 COMMITTED + pending 起跳，经动画屏障（无动画静跳 / 有动画 `stop`·`cancelAnimation` 后等 2 帧 / 有手势或无应答推迟）后走 M1.1 的 `resolveForLaunch` → TRIAL → 3 s Watchdog，同一 ReactHost `reload()`；⑤ 离屏 Surface 只打脏标记，唤醒时按需重建；⑥ 状态快照按键细粒度读写，单值 ≤ 16 KB，超限拒收，崩溃撕裂的尾记录丢弃；⑦ Kotlin / JS / Python 单测与本地差分基准入库（§4.5）；⑧ 真机按 §4.1 采集热切 Commit/Photon（n ≥ 20，p50/p95）、拆包加载顺序与预热收益；⑨ 独立 QA 复核 | 单行改动补丁 ≤ 16 KB；无动画热切 Commit p50 ≤ 400 ms、Photon p50 ≤ 500 ms（同 M2.1）；屏障静跳 ≤ 2 ms、强清 ≤ 2 帧；快照恢复 ≤ 2 ms |
+| **M1.3** L2 生产态单 VM 拆包热更 | 2 层静态拆包（`scripts/split-bundle.cjs` + `scripts/build-split-hbc.cjs`：同一 Metro 图序列化两次，`vendor.hbc` = prelude/polyfills/`node_modules`，`app.hbc` = 一方模块 + `__r`；模块 ID = 位置无关路径键的 FNV-1a，按层分段）；HPD1 差分（`flavors/haipro/ota/hpdiff.py` / `HotBundleDelta.kt`）+ `hermesc -base-bytecode` 双编译择小；签名清单 v2 `haipro.hot-bundle/2`（`hot-bundle-publish.py sign-split` / `verify-split`）；端侧 `HotBundlePrewarmer`（还原 → SHA-256 + Ed25519 → fs-verity → 页缓存预热）、`HotBundleSplitLoader`、`HotCutCoordinator` + `HotCutAnimationBarrier` + `SurfaceLazyInvalidationRegistry` + `HotCutStateSnapshot`；JS `src/native/hotCut.ts` | ① 未设 `HAIPRO_SPLIT_LAYER` 时 APK 包的序列化方式（Metro 顺序模块 ID、Expo serializer）不变，没有信任密钥时端侧零行为变化（不装 loader、不建快照文件、JS 不改 `Animated`）；② 两层链接检查通过（每个模块 ID 唯一且落在本层分段，每个依赖和 `__r` 目标恰好由一层定义），相同 JS 编译出相同 `.hbc`；③ 补丁与每层文件的 SHA-256 都在签名 payload 里，补丁绑定 base 与结果摘要；损坏补丁、摘要不符、缺 base、布局混用一律拒收且不留残留；未变的 vendor 以 `reuse` 硬链接（保持 fs-verity 封印）；④ 还原、验签、封存、预热全部在后台完成，热切只从 COMMITTED + pending 起跳，经动画屏障（无动画静跳 / 有动画 `stop`·`cancelAnimation` 后等 2 帧 / 有手势或无应答推迟）后走 M1.1 的 `resolveForLaunch` → TRIAL → 1.5 s Watchdog，同一 ReactHost `reload()`；⑤ 离屏 Surface 只打脏标记，唤醒时按需重建；⑥ 状态快照按键细粒度读写，单值 ≤ 16 KB，超限拒收，崩溃撕裂的尾记录丢弃；⑦ Kotlin / JS / Python 单测与本地差分基准入库（§4.5）；⑧ 真机按 §4.1 采集热切 Commit/Photon（n ≥ 20，p50/p95）、拆包加载顺序与预热收益；⑨ 独立 QA 复核 | 单行改动补丁 ≤ 16 KB；无动画热切 Commit p50 ≤ 400 ms、Photon p50 ≤ 500 ms（同 M2.1）；屏障静跳 ≤ 2 ms、强清 ≤ 2 帧；快照恢复 ≤ 2 ms |
 | **M1.4** 真机毒包演练 + 基线 | 4 类毒包：`withhold-commit`、`crash-early`、篡改字节、降级重放；采集冷启动 Commit/Photon 基线 | ① 4 类毒包在 Pixel 9 上都自动回到 `last_good` 或黄金包，坏 build 进入 `quarantine.list`；② 不出现启动死循环；③ 基线数据（n ≥ 20，p50/p95）入库 | 回滚后首帧（Photon）≤ 3 s + 一次冷 reload |
 | **M1.5** 离线自保 + 断点续传 | HTTP Range 续传，下载暂存区原子提交，断网和断电恢复 | ① 下载在任意字节处中断都能续传，完成后验签结果一致；② 断网时启动 100% 使用 `last_good`；③ 故障注入覆盖截断、重复、乱序和断电 | 续传额外开销 ≤ 1 个 RTT |
 | **M1.6** 签名发布链路 | `ota/apply` 新增 `jsBundle` 组件，Mac 端 `ota-publish` / `ota-serve` 产出 hot-bundle 清单；trust.json 随 APK 资产或 `/system_ext` 下发；`rollbackFloor` 移到 JS 写不到的位置（broker 托管） | ① Mac 发布 → 手机拉取 → stage → 冷启动 TRIAL → commit 全链路在真机跑通；② 远程推送永远不能降级；③ trust 只从只读位置加载（有测试证明）；④ floor 被篡改后仍会拒收旧包 | 发布到 stage 完成 ≤ 1 个 poll 周期 + 下载时间 |
@@ -58,7 +58,7 @@ M1.3 的自查结果：热切只调用同一个 host 的 `reload()`（`HotCutCoo
 
 | 里程碑 | 范围 | DoD | 目标指标 |
 | --- | --- | --- | --- |
-| **M2.1** 单 Host 原地 reload | 已 commit 的新包不用重启进程，直接调用同一 `TakuReactHost.reload()` 生效；切包前对动画执行 `cancelAnimation` 并清理 `UIRuntime`（红线 3） | ① 全程只有一个 ReactHost（有测试证明）；② 动画中切包不崩溃，也没有残留 worklet；③ reload 后 3 s 内没收到 commit 照样回滚 | 温重载 Commit p50 ≤ 400 ms / p95 ≤ 800 ms；Photon p50 ≤ 500 ms |
+| **M2.1** 单 Host 原地 reload | 已 commit 的新包不用重启进程，直接调用同一 `TakuReactHost.reload()` 生效；切包前对动画执行 `cancelAnimation` 并清理 `UIRuntime`（红线 3） | ① 全程只有一个 ReactHost（有测试证明）；② 动画中切包不崩溃，也没有残留 worklet；③ reload 后 1.5 s 内没收到 commit 照样回滚 | 温重载 Commit p50 ≤ 400 ms / p95 ≤ 800 ms；Photon p50 ≤ 500 ms |
 | **M2.2** 会话状态保持 | reload 前后保留导航栈、草稿和滚动位置（快照 + 恢复） | ① 正在输入的草稿、当前会话、面板路由在 reload 后保持不变；② 快照损坏时安全丢弃，不阻塞启动 | 恢复开销 ≤ 50 ms |
 | **M2.3** HBC 预编译 + 页缓存预热 | 发布时预编译 `.hbc`，stage 后用 `posix_fadvise(WILLNEED)` 或顺序读预热（不用 `mlock`，不用 memfd，红线 4、7） | ① 加载的是 fs-verity 封存过的磁盘文件；② 预热失败不影响正确性 | 冷 reload 中 bundle 加载段 p50 降低 ≥ 30%（对比 M1.4 基线） |
 
@@ -87,7 +87,7 @@ M1.3 的自查结果：热切只调用同一个 host 的 `reload()`（`HotCutCoo
 
 ```
             stage(验签+SHA+floor+abi)             冷启动
- COMMITTED ─────────────────────────► pending ─────────► TRIAL ──commitReady()≤3000ms──► COMMITTED (floor↑)
+ COMMITTED ─────────────────────────► pending ─────────► TRIAL ──commitReady()≤1500ms──► COMMITTED (floor↑)
      ▲                                                     │
      │        超时 / TRIAL 内崩溃 / 上次 TRIAL 已上屏未 commit 就死亡
      └──────── 回滚：last_good → 另一个曾 commit 的槽 → APK 黄金包，坏 build_id 写入 quarantine.list
@@ -96,7 +96,7 @@ M1.3 的自查结果：热切只调用同一个 host 的 `reload()`（`HotCutCoo
 
 - 目录：`/data/user/0/org.agentos.agent/files/hot_slots/{slot_a,slot_b}/{index.android.bundle,manifest.json}`、`active_slot.json`（temp + fsync + rename + 目录 fsync）、`quarantine.list`、`disabled`（运维熔断）、`.lock`（跨进程锁）。
 - 信任锚只从只读位置加载：APK 资产 `hot-bundle/trust.json`，或 `/system_ext/etc/haipro/hot-bundle-trust.json`、`/product/etc/haipro/hot-bundle-trust.json`。没有信任锚时功能完全不生效，连目录都不会创建。
-- Watchdog 只在承载 React 的 Activity（`ReactActivity` / `DefaultHardwareBackBtnHandler`，或实现 `HotBundleReactHostActivity` 标记）真正显示该包时才开始计时；纯原生页面（如 `ServiceSetupActivity`、`MenuReviewActivity`）和 headless JS 不产生 JS 首帧，不计入。最后一个 React Activity 暂停/停止/销毁时取消计时，回到前台重新给满 3000 ms。arm / disarm / commit 走独立的轻量线程，不排在收件箱拷贝或热切后面，过期代际（`launchAt`）的 arm 直接丢弃。
+- Watchdog 只在承载 React 的 Activity（`ReactActivity` / `DefaultHardwareBackBtnHandler`，或实现 `HotBundleReactHostActivity` 标记）真正显示该包时才开始计时；纯原生页面（如 `ServiceSetupActivity`、`MenuReviewActivity`）和 headless JS 不产生 JS 首帧，不计入。最后一个 React Activity 暂停/停止/销毁时取消计时，回到前台重新给满 1500 ms。arm / disarm / commit 走独立的轻量线程，不排在收件箱拷贝或热切后面，过期代际（`launchAt`）的 arm 直接丢弃。
 - `hotBundleCommitReady()` 只接受 TRIAL、且 React Native 确实加载了的那次启动；React Activity 还没 resume 时先挂起，等其首帧后再提交；状态落盘（fsync）不在 JS 线程上执行。
 - `reload()` 的 Task 出错（回滚或热切）时，本进程改用 APK 黄金包再 reload 一次；仍失败则打 error 日志，不会静默白屏。
 - `manifest.json` 读取前先查大小（≤ 64 KB），读取本身有上限，并拒绝符号链接（文件与所在目录，包括 `hot_inbox/`）；启动解析路径上任何 `Throwable` 都降级到 APK 包。`minAbi` / `rollbackIndex` / 各 size 只接受范围内的 JSON 整数，不做截断。
@@ -109,7 +109,7 @@ M1.3 的自查结果：热切只调用同一个 host 的 `reload()`（`HotCutCoo
 2. 信任：`hot-bundle-publish.py trust --signing-key <密钥>` 输出 trust.json（只含公钥），再放进只读位置。
 3. 投递：`hot-bundle-publish.py drill-commands --out-dir <dir> --serial <serial>` 打印 adb root 命令。包会被放进 root-only 的 `files/hot_inbox/`，第一次冷启动时 stage，第二次冷启动进入 TRIAL。
 4. 观察：`adb logcat -s HotBundle`，`active_slot.json`、`quarantine.list`、`hot_inbox/last_result.json`；在 JS 里调用 `TakuAgent.hotBundleStatus()`。
-5. 期望：`withhold-commit` 在 3000 ms 时回滚，回滚后同一个 ReactHost 执行 `reload()`，加载 `last_good`，该 build 进入 quarantine；`crash-early` 在 commit 1.5 s 后崩溃，连续两次后熔断。
+5. 期望：`withhold-commit` 在 1500 ms 时回滚，回滚后同一个 ReactHost 执行 `reload()`，加载 `last_good`，该 build 进入 quarantine；`crash-early` 在 commit 1.5 s 后崩溃，连续两次后熔断。
 
 ### 4.4 开发态 HMR 口径与测速（M1.2）
 
@@ -205,7 +205,7 @@ block scoping 必须保留：随包的 `hermesc` 默认关闭 `-Xes6-block-scopi
 
 1. **不设权限环。** 不分「只认发行钥」「Agent 不可改」「只在开发态开放」，也没有审批弹窗。手机上的 Agent、本地进化总线、adb 三个入口对所有热车道权限相同。
 2. **签名只用来标记完整性和来源。** 手机用本机生成的设备钥自签，签完即受信。
-3. **可靠性只靠自愈。** 3 秒看门狗自动回滚、黄金保底壳、`evolve/` 一键撤销。
+3. **可靠性只靠自愈。** 1.5 秒看门狗自动回滚、黄金保底壳、`evolve/` 一键撤销。
 4. **只保留回滚成立的两个物理条件，它们不是权限：** 结构校验（解析失败的表不生效，旧表继续用）；自愈内核（`PolicyHost` 与内置表、`HotBundleSlotManager` / `HotBundleWatchdog` 与 APK 内置包、`guard.sh` 与黄金副本、OTA 看门狗、账本 `refs/clean`、原生救援磁贴）不在任何热车道的寻址范围里，改它走 APK / ROM 慢车道。
 
 已接受的后果写一次，不做成闸门：网页或消息里的提示注入可以经 Agent 直达输入焦点策略和系统界面代码；回滚能撤销「改坏了」，撤销不了已经发出去的东西。四个写入口都是单点（`LivePolicyBus.put`、`OnDeviceHotPatchService.apply`、`guard.sh cut`、`EvolveLedger.commit`），以后要加闸只改这四处。
@@ -220,3 +220,10 @@ block scoping 必须保留：随包的 `hermesc` 默认关闭 `-Xes6-block-scopi
 ## 7. Fusion 扩展
 
 手机版 Fusion Mode（刘海任务三态、侧键就地问答、就地写回、选中文字与分享、负一屏四标签、轮盘与 Mac Agent 军团）沿用本契约的流水线与五道质量闸门，自己的契约、接缝、Token 与每张 PR 的状态都在 [`docs/fusion/`](fusion/README.md)。接缝（FM-0）在 Live-OS 接缝上再挂一层：`haipro` op 的第六个动作族 `fusion/*`（`FusionActions` 按名字加载各组）、`LiveOsHost` 的 `FusionInstaller`、Home 的 `FusionHost` / `FusionSeams`、十个 `fusion.*` 策略口与两格状态，主机侧 `haipro fusion TOOL`；之后的 Fusion PR 只新增文件或只改归自己独占的文件。
+
+
+## 8. 下一代 LiveOS 的实施与验收
+
+基线为 #196。沿用 G1–G5 和第 2 节全部约束。[实施方案](live-os/next-generation.md) 第 5 节定义 N1 至 N8 的交付，按第 7 节的设备分组、样本和反例验收。状态见 [N1](live-os/status/N1.md)，不以主机结果替代 Pixel 9 数据。#180 已将前台 TRIAL 的提交时限改为 1500 ms，保留 30 s 早夭观察，增加 10 s 两次故障锁定内置包。早期设备记录保留原实验时限。
+
+能力写入按用户域、请求 ID、命令摘要和预期根去重。收到候选、有效版本、目标画面与操作成功分别回读。普通主题与场景共享权威数据，不允许失败后残留半条场景。撤销定义不能重做历史外部动作。

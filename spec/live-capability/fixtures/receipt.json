@@ -1,0 +1,17 @@
+{
+  "schema": "haipro.live-receipt/1",
+  "operationId": "op-17",
+  "requestId": "req-17",
+  "route": "genui",
+  "activation": "committed",
+  "desired": "r18",
+  "effective": "r18",
+  "lastHealthy": "r17",
+  "targets": [
+    {"surfaceId": "task/detail", "mountEpoch": 9, "renderRev": 34,
+     "expected": "r18", "visibility": "visible", "evidence": "frame_callback",
+     "presented": null, "interactive": "unverified"}
+  ],
+  "acceptance": "pending",
+  "reason": "TARGET_UNVERIFIED"
+}

@@ -14,12 +14,14 @@ native island (`system/island`), which shows ongoing `taku.island.v2` notificati
 Fusion, dining) post; never draw a second island in a live surface.
 
 Change the phone's own behaviour while it runs. Every lane rolls itself back when the change breaks something it can
-detect (a crash, no first frame within 3 s, a probe that fails). It cannot detect "works but looks wrong": for that,
+detect (a crash, no first frame within 1.5 s, a probe that fails). It cannot detect "works but looks wrong": for that,
 undo.
+
+For editable object capabilities, check [livecap](references/livecap.md) first. Only use operations reported available.
 
 ## How to call
 
-Every action in this skill (`livemorph/*`, `livedata/*`, `liveui/*`, `evolve/*`, `hotpatch/*`, `policy/*`, `shell/*`) is one `content call` on the
+Every action in this skill (`livecap/*`, `livemorph/*`, `livedata/*`, `liveui/*`, `evolve/*`, `hotpatch/*`, `policy/*`, `shell/*`) is one `content call` on the
 Assistant's open-access provider, run in your shell on the phone. There is no separate tool for it. The method is the
 action name, and `--arg` is the flat JSON body of the action. Do not put `op` or `action` in the body; those keys are
 refused with `UNSUPPORTED_PARAMETER`.

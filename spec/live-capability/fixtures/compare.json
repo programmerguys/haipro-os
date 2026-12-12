@@ -1,0 +1,15 @@
+{
+  "schema": "haipro.live-capability/1",
+  "capId": "task.compare",
+  "abi": 1,
+  "targets": {"type": "task", "arity": 2, "distinctRuns": true},
+  "requires": ["task.terminal.v1", "task.result.v1", "task.region.v1"],
+  "dependsOn": [],
+  "writeSet": ["task.region.compare", "group.completion"],
+  "steps": [
+    {"id": "wait", "kind": "allTerminal", "inputs": ["left", "right"]},
+    {"id": "diff", "kind": "compareClaims", "after": ["wait"], "coverage": "full"},
+    {"id": "view", "kind": "project", "after": ["diff"], "show": "differences", "equal": "oneLine"}
+  ],
+  "notify": {"memberDone": "defer", "needs": "inherit", "failed": "inherit", "groupDone": "once"}
+}
