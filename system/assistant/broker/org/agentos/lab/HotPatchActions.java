@@ -10,7 +10,7 @@ import org.json.JSONObject;
  * broker start never waits on disk here.
  *
  * <table>
- *   <tr><td>{@code hotpatch/status}</td><td>—</td></tr>
+ *   <tr><td>{@code hotpatch/status}</td><td>{@code effectiveSnapshot?, receiptBuildId?}</td></tr>
  *   <tr><td>{@code hotpatch/enable}</td><td>— (device key, trust file entry, {@code hot_slots/auto_cut})</td></tr>
  *   <tr><td>{@code hotpatch/kit/install}</td><td>{@code path} (an evolve-kit.zip on the phone)</td></tr>
  *   <tr><td>{@code hotpatch/module/get}</td><td>{@code key}, or {@code query}/{@code limit} to list module keys</td></tr>
@@ -51,7 +51,7 @@ final class HotPatchActions implements LiveOsFamilies.Family {
         String actor = callerConversationId == null || callerConversationId.isEmpty() ? null : "agent:" + callerConversationId;
         switch (action) {
             case "hotpatch/status":
-                return service.status();
+                return service.status(args);
             case "hotpatch/enable":
                 return service.enable();
             case "hotpatch/kit/install":
@@ -60,9 +60,9 @@ final class HotPatchActions implements LiveOsFamilies.Family {
                 return service.moduleGet(args);
             case "hotpatch/apply":
                 return service.apply(args.optJSONArray("modules"), args.optJSONArray("remove"), args.optString("note", ""),
-                        args.optLong("waitMs", -1), actor);
+                        args.optLong("waitMs", -1), actor, args);
             case "hotpatch/reset":
-                return service.reset(args.optLong("waitMs", -1), actor);
+                return service.reset(args.optLong("waitMs", -1), actor, args);
             default:
                 throw new IllegalArgumentException("HAIPRO_ACTION_INVALID");
         }

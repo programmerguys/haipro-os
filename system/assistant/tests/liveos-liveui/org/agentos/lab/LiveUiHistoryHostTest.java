@@ -82,7 +82,61 @@ final class LiveUiHistoryHostTest {
 
     static void run(File esbuild, String esbuildSha) throws Exception {
         lifecycle(esbuild, esbuildSha);
+        effectiveHistory(esbuild, esbuildSha);
         limits(esbuild, esbuildSha);
+    }
+
+    /** Receipt lookup is independent of personal HEAD, and never overwrites an unapplied edit. */
+    static void effectiveHistory(File esbuild, String esbuildSha) throws Exception {
+        LiveUiHostTest.Rig rig = new LiveUiHostTest.Rig();
+        try {
+            deploy(rig, esbuild, esbuildSha);
+            eq("factory", history(rig).getString("effectiveRev"), "initial committed base");
+            String key = "src/livehome/theme.ts";
+            rig.write(key, ORANGE);
+            eq("committed", apply(rig, "orange").getString("outcome"), "effective r1");
+            String oldSlot = rig.taku.active;
+            rig.taku.paused.set(true);
+            rig.write(key, GOLD);
+            JSONObject next = rig.call("liveui/apply", new JSONObject().put("waitMs", 0));
+            eq("pending", next.getString("outcome"), "pending r2");
+            JSONObject waiting = history(rig);
+            eq("r2", waiting.getString("head"), "intent head");
+            eq("r2", waiting.getString("pendingRev"), "pending revision");
+            eq("r1", waiting.getString("effectiveRev"), "r1 remains authoritative");
+            eq(next.getString("buildId"), waiting.getString("pendingBuildId"), "pending receipt correlated");
+            rig.write(key, LiveUiHostTest.THEME);
+            rejects("HOTPATCH_PENDING", () -> apply(rig, "blocked"));
+            rejects("HOTPATCH_PENDING", () -> rig.call("liveui/revert", new JSONObject()));
+            rig.taku.paused.set(false);
+            long until = System.currentTimeMillis() + 3000;
+            JSONObject confirmed;
+            do {
+                Thread.sleep(5);
+                confirmed = rig.call("liveui/status", new JSONObject()).getJSONObject("history");
+            } while (!confirmed.isNull("pendingRev") && System.currentTimeMillis() < until);
+            eq("r2", confirmed.getString("effectiveRev"), "late commit promoted the correct revision");
+            check(confirmed.isNull("pendingRev"), "no pending after commit");
+            eq(LiveUiHostTest.THEME, content(rig, key), "late commit preserved newer draft");
+            // A late watchdog fault restores the older slot. Retain the r2 workspace and HEAD.
+            Files.writeString(new File(rig.taku.slots(), "quarantine.list").toPath(), next.getString("buildId") + "\n");
+            rig.taku.active = oldSlot;
+            rig.taku.writeState("COMMITTED");
+            LiveUiActions reopened = new LiveUiActions(LiveUiHostTest.rigConfig(rig));
+            JSONObject rolled = reopened.control("liveui/history", new JSONObject(), null);
+            eq("r1", rolled.getString("effectiveRev"), "late rollback recognized after reopen");
+            eq("r2", rolled.getString("head"), "rollback does not rewrite source history");
+            eq(LiveUiHostTest.THEME, content(rig, key), "late rollback preserved newer draft");
+            JSONObject restore = rig.call("liveui/checkout", new JSONObject().put("revId", "r1"));
+            check(List.of("noop", "committed").contains(restore.getString("outcome")), "checkout restored effective r1");
+            eq("r1", history(rig).getString("effectiveRev"), "reused version recognized");
+            rig.call("liveui/checkout", new JSONObject().put("revId", "factory"));
+            eq("factory", history(rig).getString("effectiveRev"), "factory checkout recognized");
+            JSONObject back = rig.call("liveui/checkout", new JSONObject().put("revId", "r1"));
+            check(!back.getString("buildId").equals(waiting.getString("effectiveBuildId")), "checkout shipped a distinct build");
+            JSONObject reopenedAgain = new LiveUiActions(LiveUiHostTest.rigConfig(rig)).control("liveui/history", new JSONObject(), null);
+            eq("r1", reopenedAgain.getString("effectiveRev"), "checkout deployment mapping persisted");
+        } finally { rig.close(); }
     }
 
     static void lifecycle(File esbuild, String esbuildSha) throws Exception {

@@ -468,7 +468,7 @@ public final class LiveUiHostTest {
                 public JSONObject apply(JSONObject spec, String caller) throws Exception {
                     if (rejectApply) return new JSONObject().put("outcome", "rejected").put("code", "TEST_REJECTED");
                     return service.apply(spec.optJSONArray("modules"), spec.optJSONArray("remove"), spec.optString("note"), spec.optLong("waitMs", -1),
-                            caller == null ? null : "agent:" + caller);
+                            caller == null ? null : "agent:" + caller, spec);
                 }
             };
             liveui = new LiveUiActions(lc);

@@ -3,7 +3,7 @@
 The phone keeps its own copy of the TypeScript source of its whole UI (TakuAgent's `src/`) and every version the
 owner ever had. Edit a file and apply: the broker compiles it on the phone (esbuild, ~20–50 ms), links it against the
 running base, signs the build with the phone's own key and hot-cuts the app in place (about a third of a second). No
-computer is involved. If the new code does not reach its first frame within 3 s the app goes back to the previous
+computer is involved. If the new code does not reach its first commit within the 1.5 s trial deadline the app goes back to the previous
 build by itself. If it runs but looks wrong, `liveui/undo`.
 
 Each action is a `content call` on `content://org.agentos.assistant.open-access`, with the action as the method and its
@@ -148,19 +148,28 @@ untagged ones are dropped after the newest 30.
    concurrent change is not overwritten). Several files may be written before one apply. A new file anywhere under
    `src/` is fine (import it from an existing one).
 5. `liveui/apply` with a `summary` → read `outcome`:
-   - `committed`: live now, kept as version `revId`. `firstFrameMs` is delivery → first frame; `compileMs`,
-     `commitMs`, `totalMs` too.
+   - `committed`: the app slot committed. Verify the target separately. `firstFrameMs` is an estimate derived
+     from commit timing (`firstFrameSource: "derived_commit_proxy"`). `compileMs`, `commitMs`, and `totalMs` are
+     independent timing fields.
    - `compile_failed`: nothing was shipped. `errors: [{code, file, line, column, message}]`; fix and apply again.
    - `rolled_back`: the app could not start the build and went back by itself (`rolledBack: true`). The workspace
      still holds your edit: fix it, or `liveui/undo`. Applying the same broken bytes again is refused
      (`HOTPATCH_QUARANTINED`).
-   - `pending`: the app was not running or the screen is off; it takes the build on its next start (kept as a version).
+   - `pending`: delivery is awaiting a verdict. Poll `liveui/status` and keep editing your draft if needed.
    - `rejected`: the app refused to stage it (`code`); nothing changed.
    - `noop`: nothing differs from what is already live.
 6. To go back: `liveui/undo` (one version back; `steps` for more), `liveui/checkout` (any version or tag, newer ones
    too), `liveui/revert` (factory UI, or `paths` for some files). All of them apply by themselves.
 
 ## Versions (the owner's personal branch)
+
+`liveui/history` and the `history` object in `liveui/status` separate the editing `head` from
+`effectiveRev` / `effectiveBuildId` (confirmed app slot) and `pendingRev` / `pendingBuildId` (awaiting a verdict).
+The head and each version's `isCurrent` refer to the source branch. Each revision's `outcome` describes
+its original shipment. Use the effective fields after a rollback or checkout. A null revision means no known
+mapping, for example a foreign build or pruned revision. `factory` identifies a known factory build.
+Late verdicts never replace the workspace. `HOTPATCH_PENDING` blocks apply until the previous build settles.
+For `HOTPATCH_REV_CONFLICT` re-read before applying. For `HOTPATCH_EFFECTIVE_UNKNOWN` check kit and slot.
 
 - A version (`r1`, `r2`, …) is the whole state of the UI: every file that differs from the factory UI. `head` is the
   version that is live; `"factory"` means the original UI.

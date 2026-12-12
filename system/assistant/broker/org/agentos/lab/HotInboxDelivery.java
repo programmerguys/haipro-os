@@ -126,8 +126,8 @@ final class HotInboxDelivery {
      */
     Result deliver(byte[] overlayOrNull, File appLayer, byte[] manifest, long waitMs) throws Exception {
         long t0 = System.nanoTime();
-        long wall0 = System.currentTimeMillis();
         String buildId = buildIdOf(manifest);
+        String manifestSha = HotPatchSigner.sha256Hex(manifest);
         Owner app = appOwner();
         File inbox = inbox();
         if (Files.isSymbolicLink(inbox.toPath())) throw new HotPatchRejected("HOTPATCH_INBOX_INVALID", "hot_inbox is a symbolic link");
@@ -142,12 +142,12 @@ final class HotInboxDelivery {
             clearPrevious(dir, owner);
             if (overlayOrNull != null) place(dir, OVERLAY, overlayOrNull, owner);
             else place(dir, APP_LAYER, trigger, owner);
-            place(dir, MARKER, HotPatchSigner.sha256Hex(manifest).getBytes(StandardCharsets.US_ASCII), owner);
+            place(dir, MARKER, manifestSha.getBytes(StandardCharsets.US_ASCII), owner);
             place(dir, MANIFEST, manifest, owner);
         }
         long deliverMicros = (System.nanoTime() - t0) / 1000;
         if (waitMs <= 0) return new Result(buildId, deliverMicros, "pending", "delivered", 0, null);
-        return observe(buildId, app, wall0, t0 + waitMs * 1_000_000L, deliverMicros);
+        return observe(buildId, app, manifestSha, t0 + waitMs * 1_000_000L, deliverMicros);
     }
 
     /**
@@ -183,7 +183,7 @@ final class HotInboxDelivery {
         }
     }
 
-    private Result observe(String buildId, Owner app, long wall0, long deadline, long deliverMicros) {
+    private Result observe(String buildId, Owner app, String manifestSha, long deadline, long deliverMicros) {
         File manifest = new File(inbox(), MANIFEST);
         String phase = "delivered";
         while (true) {
@@ -192,18 +192,18 @@ final class HotInboxDelivery {
                 if (state.quarantined.contains(buildId)) return finish(buildId, deliverMicros, "rolled_back", "quarantined", 0, null);
                 JSONObject active = state.activeRecord();
                 if (active != null && buildId.equals(active.optString("buildId"))) {
-                    if ("COMMITTED".equals(state.status)) return finish(buildId, deliverMicros, "committed", "committed", System.nanoTime(), null);
+                    if ("COMMITTED".equals(state.status) && active.optBoolean("committed")) return finish(buildId, deliverMicros, "committed", "committed", System.nanoTime(), null);
                     phase = "trial";
                 } else if ("delivered".equals(phase) && state.holds(buildId)) {
                     phase = "staged";
                 }
             }
             if ("delivered".equals(phase) && !Files.exists(manifest.toPath(), LinkOption.NOFOLLOW_LINKS)) {
-                JSONObject last = lastResult(app, wall0);
+                JSONObject last = resultFor(app, buildId, manifestSha);
                 if (last != null && "rejected".equals(last.optString("result"))) {
                     return finish(buildId, deliverMicros, "rejected", "staging", 0, last.optString("code", "REJECTED"));
                 }
-                if (last != null && buildId.equals(last.optString("buildId"))) phase = "staged";
+                if (last != null && "staged".equals(last.optString("result"))) phase = "staged";
             }
             if (System.nanoTime() >= deadline) return new Result(buildId, deliverMicros, "pending", phase, 0, null);
             try { Thread.sleep(POLL_MS); } catch (InterruptedException stop) { Thread.currentThread().interrupt(); return new Result(buildId, deliverMicros, "pending", phase, 0, null); }
@@ -218,12 +218,22 @@ final class HotInboxDelivery {
         return new Result(buildId, deliverMicros, outcome, phase, at, code);
     }
 
-    /** {@code last_result.json} written since {@code wall0} (one second of mtime slack), or null. */
-    private JSONObject lastResult(Owner app, long wall0) {
-        File file = new File(inbox(), "last_result.json");
+    /** Poll and restart use the same correlation rule. A recent mtime is not a receipt. Rejected
+     * manifests may be unparseable, so the app echoes the SHA-256 of the raw envelope instead. */
+    JSONObject resultFor(String buildId, String manifestSha) {
+        try { return resultFor(appOwner(), buildId, manifestSha); }
+        catch (Exception unavailable) { return null; }
+    }
+
+    private JSONObject resultFor(Owner app, String buildId, String manifestSha) {
         try {
-            if (Files.getLastModifiedTime(file.toPath(), LinkOption.NOFOLLOW_LINKS).toMillis() < wall0 - 1000) return null;
-            return new JSONObject(new String(fs.readOwned(file, app, MAX_STATE_BYTES), StandardCharsets.UTF_8));
+            File file = new File(inbox(), "last_result.json");
+            JSONObject last = new JSONObject(new String(fs.readOwned(file, app, MAX_STATE_BYTES), StandardCharsets.UTF_8));
+            String id = last.optString("buildId", "");
+            String digest = last.optString("manifestSha256", "");
+            if (!id.isEmpty() && !buildId.equals(id)) return null;
+            if (!digest.isEmpty()) return digest.equals(manifestSha) ? last : null;
+            return buildId.equals(id) ? last : null;
         } catch (Exception absentOrPartial) {
             return null;
         }
@@ -315,6 +325,8 @@ final class HotInboxDelivery {
         File slots = slots();
         try {
             JSONObject json = new JSONObject(new String(fs.readOwned(new File(slots, "active_slot.json"), app, MAX_STATE_BYTES), StandardCharsets.UTF_8));
+            if (!"haipro.hot-slots/1".equals(json.optString("schema"))
+                    || !Set.of("COMMITTED", "TRIAL").contains(json.optString("status"))) return null;
             Set<String> bans = new LinkedHashSet<>();
             File q = new File(slots, "quarantine.list");
             if (Files.exists(q.toPath(), LinkOption.NOFOLLOW_LINKS)) {
@@ -337,9 +349,12 @@ final class HotInboxDelivery {
         final String lineage;
         final File appLayer;
         final String buildId;
+        final long rollbackIndex;
+        final String overlaySha;
 
-        BaseSlot(String slot, String lineage, File appLayer, String buildId) {
+        BaseSlot(String slot, String lineage, File appLayer, String buildId, long rollbackIndex, String overlaySha) {
             this.slot = slot; this.lineage = lineage; this.appLayer = appLayer; this.buildId = buildId;
+            this.rollbackIndex = rollbackIndex; this.overlaySha = overlaySha;
         }
     }
 
@@ -353,6 +368,24 @@ final class HotInboxDelivery {
         try { app = appOwner(); } catch (Exception e) { return null; }
         AppState state = appState(app);
         String[] order = state == null ? new String[] {"a", "b"} : state.slotOrder();
+        return readBase(app, order, vendorSha, appSha);
+    }
+
+    /** Only the exact slot named by active_slot.json may identify the committed overlay. */
+    BaseSlot committedBase(AppState state, String vendorSha, String appSha) {
+        if (state == null) return null;
+        String slot = "TRIAL".equals(state.status) ? state.json.optString("lastGood") : state.active;
+        if (!"a".equals(slot) && !"b".equals(slot)) return null;
+        JSONObject record = state.record(slot);
+        if (record == null || !record.optBoolean("committed")) return null;
+        try {
+            BaseSlot base = readBase(appOwner(), new String[]{slot}, vendorSha, appSha);
+            return base != null && base.buildId.equals(record.optString("buildId")) && !state.quarantined.contains(base.buildId)
+                    && base.rollbackIndex == record.optLong("rollbackIndex", -1) ? base : null;
+        } catch (Exception absent) { return null; }
+    }
+
+    private BaseSlot readBase(Owner app, String[] order, String vendorSha, String appSha) {
         for (String slot : order) {
             File dir = new File(slots(), "slot_" + slot);
             try {
@@ -360,19 +393,21 @@ final class HotInboxDelivery {
                 JSONObject payload = new JSONObject(new JSONObject(new String(raw, StandardCharsets.UTF_8)).getString("payload"));
                 String layout = payload.optString("layout");
                 if (!HotPatchSigner.LAYOUT_SPLIT.equals(layout) && !HotPatchSigner.LAYOUT_OVERLAY.equals(layout)) continue;
-                String vendor = null, appLayer = null;
+                String vendor = null, appLayer = null, overlaySha = null;
                 JSONArray layers = payload.getJSONArray("layers");
                 for (int k = 0; k < layers.length(); k++) {
                     JSONObject layer = layers.getJSONObject(k);
                     if ("vendor.hbc".equals(layer.optString("file"))) vendor = layer.optString("sha256");
                     if (APP_LAYER.equals(layer.optString("file"))) appLayer = layer.optString("sha256");
+                    if (OVERLAY.equals(layer.optString("file"))) overlaySha = layer.getString("sha256");
                 }
                 if (!vendorSha.equals(vendor) || !appSha.equals(appLayer)) continue;
                 File appFile = new File(dir, APP_LAYER);
                 if (!Files.isRegularFile(appFile.toPath(), LinkOption.NOFOLLOW_LINKS)) continue;
                 String buildId = payload.getString("buildId");
                 String lineage = HotPatchSigner.LAYOUT_OVERLAY.equals(layout) ? payload.getString("baseBuildId") : buildId;
-                return new BaseSlot(slot, lineage, appFile, buildId);
+                if (HotPatchSigner.LAYOUT_OVERLAY.equals(layout) != (overlaySha != null)) continue;
+                return new BaseSlot(slot, lineage, appFile, buildId, payload.getLong("rollbackIndex"), overlaySha);
             } catch (Exception unreadable) {
                 // absent, half-written, foreign or not the app's: try the other slot
             }

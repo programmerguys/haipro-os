@@ -302,7 +302,8 @@ final class HotPatchSigner {
         try {
             try (FileChannel ch = FileChannel.open(temp.toPath(), java.util.Set.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE),
                     PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))) {
-                ch.write(ByteBuffer.wrap(data));
+                ByteBuffer bytes = ByteBuffer.wrap(data);
+                while (bytes.hasRemaining()) ch.write(bytes);
                 ch.force(true);
             } catch (UnsupportedOperationException noPosix) {
                 Files.write(temp.toPath(), new byte[0], StandardOpenOption.CREATE_NEW);
@@ -319,7 +320,8 @@ final class HotPatchSigner {
         File temp = new File(target.getParentFile(), target.getName() + ".tmp-" + System.nanoTime());
         try {
             try (FileChannel ch = FileChannel.open(temp.toPath(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
-                ch.write(ByteBuffer.wrap(data));
+                ByteBuffer bytes = ByteBuffer.wrap(data);
+                while (bytes.hasRemaining()) ch.write(bytes);
                 ch.force(true);
             }
             Files.move(temp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);

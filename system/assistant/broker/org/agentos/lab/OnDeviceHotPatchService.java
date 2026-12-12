@@ -23,7 +23,7 @@ import org.json.JSONObject;
  * edit it, then {@code hotpatch/apply} links it ({@link MicroLinker}), folds it into the cumulative
  * {@link OverlaySet}, signs a v3 overlay manifest with the device key ({@link HotPatchSigner}) and drops both
  * into TakuAgent's inbox ({@link HotInboxDelivery}). No process is started and no computer is involved; the
- * app's watchdog rolls back anything that does not reach its first frame within 3 s.
+ * app's watchdog rolls back anything that misses the trial deadline.
  *
  * <p>State lives in {@code <evolveRoot>/work/hotpatch/state.json}: the installed kit, the last rollback index,
  * the committed overlay set and at most one pending one (a build the app has not committed yet). A rolled-back or
@@ -60,6 +60,10 @@ final class OnDeviceHotPatchService {
     private boolean loaded;
     private long rollbackIndex;
     private OverlaySet committed;
+    /** The two committed source sets let a later watchdog rollback recover the previous slot after restart. */
+    private OverlaySet previous;
+    private HotInboxDelivery.BaseSlot effectiveBase;
+    private final java.util.LinkedHashMap<String, JSONObject> receipts = new java.util.LinkedHashMap<>();
     private OverlaySet pendingSet;
     private String pendingBuildId;
     private JSONObject last;
@@ -77,12 +81,35 @@ final class OnDeviceHotPatchService {
 
     // ---------------------------------------------------------------------------------------------- actions
 
-    JSONObject status() throws Exception {
-        if (!lock.tryLock(50, TimeUnit.MILLISECONDS)) return new JSONObject(snapshot.toString()).put("busy", true);
+    JSONObject status() throws Exception { return status(new JSONObject()); }
+
+    JSONObject status(JSONObject args) throws Exception {
+        if (!lock.tryLock(50, TimeUnit.MILLISECONDS)) {
+            JSONObject busy = new JSONObject(snapshot.toString());
+            busy.remove("effective");
+            return busy.put("busy", true);
+        }
         try {
             load();
             reconcile();
-            return publish();
+            JSONObject result = publish();
+            JSONObject effective = result.getJSONObject("effective");
+            if (args.optBoolean("effectiveSnapshot") && effective.optBoolean("available")) {
+                JSONObject modules = new JSONObject();
+                if (committed != null) {
+                    for (String key : committed.keys()) {
+                        String source = committed.get(key).source;
+                        if (source == null) throw new HotPatchRejected("HOTPATCH_STATE_INVALID", "missing source for " + key);
+                        modules.put(key, source);
+                    }
+                }
+                effective.put("modules", modules);
+            }
+            if (args.has("receiptBuildId")) {
+                JSONObject receipt = receipts.get(args.getString("receiptBuildId"));
+                result.put("receipt", receipt == null ? JSONObject.NULL : new JSONObject(receipt.toString()));
+            }
+            return result;
         } finally {
             lock.unlock();
         }
@@ -108,6 +135,8 @@ final class OnDeviceHotPatchService {
         lock.lock();
         try {
             load();
+            reconcile();
+            requireSettled(new JSONObject(), false);
             EvolveKit installed = EvolveKit.install(new File(path), kitsDir(), staged -> {
                 if (delivery.findBase(staged.vendor.sha256, staged.app.sha256) == null) {
                     throw new HotPatchRejected("HOTPATCH_KIT_BASE_MISMATCH", "no TakuAgent slot holds base " + staged.baseBuildId
@@ -115,8 +144,9 @@ final class OnDeviceHotPatchService {
                 }
             });
             kit = installed;
+            effectiveBase = null;
             if (committed != null && !committed.baseBuildId.equals(kit.baseBuildId)) committed = null;
-            if (pendingSet != null && !pendingSet.baseBuildId.equals(kit.baseBuildId)) { pendingSet = null; pendingBuildId = null; }
+            if (previous != null && !previous.baseBuildId.equals(kit.baseBuildId)) previous = null;
             save();
             publish();
             return new JSONObject().put("baseBuildId", kit.baseBuildId).put("modules", kit.modules).put("linkTable", kit.table.size());
@@ -131,6 +161,7 @@ final class OnDeviceHotPatchService {
         try {
             load();
             EvolveKit k = requireKit();
+            reconcile();
             String key = spec.optString("key", "");
             OverlaySet current = currentSet();
             if (key.isEmpty()) {
@@ -160,6 +191,10 @@ final class OnDeviceHotPatchService {
     }
 
     JSONObject apply(JSONArray modules, JSONArray remove, String note, long waitMs, String actor) throws Exception {
+        return apply(modules, remove, note, waitMs, actor, new JSONObject());
+    }
+
+    JSONObject apply(JSONArray modules, JSONArray remove, String note, long waitMs, String actor, JSONObject guards) throws Exception {
         long t0 = System.nanoTime();
         if ((modules == null || modules.length() == 0) && (remove == null || remove.length() == 0)) {
             throw new HotPatchRejected("HOTPATCH_ARG_INVALID", "modules or remove is required");
@@ -170,7 +205,10 @@ final class OnDeviceHotPatchService {
             HotPatchSigner s = requireSigner();
             EvolveKit k = requireKit();
             reconcile();
+            requireSettled(guards, false);
             HotInboxDelivery.BaseSlot base = requireBase(k);
+            checkExpected(guards);
+            if (effectiveBase == null) throw new HotPatchRejected("HOTPATCH_EFFECTIVE_UNKNOWN", "cannot determine the active base and overlay; check hotpatch/status or reset explicitly");
             OverlaySet candidate = currentSet().copy();
             long linkStart = System.nanoTime();
             if (remove != null) for (int n = 0; n < remove.length(); n++) {
@@ -198,6 +236,10 @@ final class OnDeviceHotPatchService {
     }
 
     JSONObject reset(long waitMs, String actor) throws Exception {
+        return reset(waitMs, actor, new JSONObject());
+    }
+
+    JSONObject reset(long waitMs, String actor, JSONObject guards) throws Exception {
         long t0 = System.nanoTime();
         lock.lock();
         try {
@@ -205,7 +247,9 @@ final class OnDeviceHotPatchService {
             HotPatchSigner s = requireSigner();
             EvolveKit k = requireKit();
             reconcile();
+            requireSettled(guards, true);
             HotInboxDelivery.BaseSlot base = requireBase(k);
+            checkExpected(guards);
             return ship(s, k, base, new OverlaySet(k.baseBuildId), null, 0, "reset", waitMs, actor, t0, "reset");
         } finally {
             lock.unlock();
@@ -278,65 +322,180 @@ final class OnDeviceHotPatchService {
             quarantine.shipped(buildId, k.baseBuildId, overlaySha);
             saveQuarantine();
         }
+        // Persist the exact candidate before the manifest becomes visible. A restart can then identify
+        // a successful staging even if the broker died before observe() returned.
+        JSONObject out = new JSONObject().put("buildId", buildId).put("baseBuildId", base.lineage).put("rollbackIndex", ri)
+                .put("overlayBytes", overlay == null ? 0 : overlay.length).put("modules", new JSONArray(candidate.keys()))
+                .put("linkMicros", linkMicros).put("signMicros", signMicros)
+                .put("manifestSha256", HotPatchSigner.sha256Hex(manifest))
+                .put("outcome", "pending").put("phase", "preparing");
+        if (overlay != null && overlay.length > COMPACT_SUGGESTED_BYTES) out.put("compactSuggested", true);
+        JSONObject priorLast = last;
+        last = new JSONObject(out.toString()).put("kind", kind).put("atMs", System.currentTimeMillis())
+                .put("note", note == null ? "" : note).put("actor", actor == null ? JSONObject.NULL : actor);
+        pendingSet = candidate;
+        pendingBuildId = buildId;
+        track(last);
+        try {
+            save();
+        } catch (Exception failed) {
+            pendingSet = null;
+            pendingBuildId = null;
+            receipts.remove(buildId);
+            last = priorLast;
+            throw failed;
+        }
         HotInboxDelivery.Result result;
         try {
             result = delivery.deliver(overlay, overlay == null ? base.appLayer : null, manifest, wait);
         } catch (Exception failed) {
+            // deliver throws only before the manifest rename. After that point observe reports a verdict.
+            settle("rejected", "delivery", "HOTPATCH_DELIVERY_FAILED");
             save();
             throw failed;
         }
-        switch (result.outcome) {
-            case "committed":
-                committed = candidate;
-                pendingSet = null;
-                pendingBuildId = null;
-                break;
-            case "pending":
-                pendingSet = candidate;
-                pendingBuildId = buildId;
-                break;
-            default: // rolled_back, rejected: the candidate never becomes anyone's base
-                pendingSet = null;
-                pendingBuildId = null;
-                // Only the watchdog's verdict is poison; a staging refusal (signature, floor, same build) is not about the bytes.
-                if ("rolled_back".equals(result.outcome) && quarantine.ban(buildId)) saveQuarantine();
+        last.put("deliverMs", result.deliverMicros / 1000.0).put("phase", result.phase);
+        if (result.committedAtNanos > 0) last.put("commitMs", (result.committedAtNanos - t0) / 1_000_000.0);
+        if ("rejected".equals(result.outcome) || "rolled_back".equals(result.outcome)) {
+            settle(result.outcome, result.phase, result.code);
+        } else if ("committed".equals(result.outcome)) {
+            // The slot may already have rolled back between the poll and this point.
+            reconcile();
+            if (pendingBuildId != null) last.remove("commitMs");
         }
-        JSONObject out = new JSONObject().put("buildId", buildId).put("baseBuildId", base.lineage).put("rollbackIndex", ri)
-                .put("overlayBytes", overlay == null ? 0 : overlay.length).put("modules", new JSONArray(candidate.keys()))
-                .put("linkMicros", linkMicros).put("signMicros", signMicros).put("deliverMs", result.deliverMicros / 1000.0)
-                .put("outcome", result.outcome).put("phase", result.phase);
-        if (result.committedAtNanos > 0) out.put("commitMs", (result.committedAtNanos - t0) / 1_000_000.0);
-        if (result.code != null) out.put("code", result.code);
-        if (overlay != null && overlay.length > COMPACT_SUGGESTED_BYTES) out.put("compactSuggested", true);
-        last = new JSONObject(out.toString()).put("kind", kind).put("atMs", System.currentTimeMillis())
-                .put("note", note == null ? "" : note).put("actor", actor == null ? JSONObject.NULL : actor);
+        for (String key : List.of("deliverMs", "commitMs", "outcome", "phase", "code")) {
+            if (last.has(key)) out.put(key, last.get(key));
+        }
         save();
         journal(last);
         publish();
         return out;
     }
 
-    /** A pending build the app has since committed, rolled back or dropped. */
-    private void reconcile() throws Exception {
-        HotInboxDelivery.AppState app = delivery.appState();
-        if (app == null) return;
-        // Any build of ours the watchdog has rolled back since (pending or not): its overlay bytes are poison from now on.
-        boolean banned = false;
-        for (String id : app.quarantined) banned |= quarantine.ban(id);
-        if (banned) saveQuarantine();
-        if (pendingBuildId == null) return;
-        JSONObject active = app.activeRecord();
-        boolean waiting = delivery.inboxWaiting();
-        String outcome = null;
-        if (app.quarantined.contains(pendingBuildId)) outcome = "rolled_back";
-        else if (active != null && pendingBuildId.equals(active.optString("buildId")) && "COMMITTED".equals(app.status)) outcome = "committed";
-        else if (!waiting && !app.holds(pendingBuildId) && !"TRIAL".equals(app.status)) outcome = "dropped";
-        if (outcome == null) return;
-        if (outcome.equals("committed")) committed = pendingSet;
-        if (last != null && pendingBuildId.equals(last.optString("buildId"))) last.put("outcome", outcome).put("reconciled", true);
+    /** One durable verdict per shipment. The app may quarantine a previously committed build much later. */
+    private void track(JSONObject shipment) throws Exception {
+        String id = shipment.getString("buildId");
+        JSONObject receipt = new JSONObject().put("buildId", id).put("outcome", shipment.getString("outcome"))
+                .put("rollbackIndex", shipment.optLong("rollbackIndex")).put("baseBuildId", shipment.optString("baseBuildId"));
+        receipts.put(id, receipt);
+        while (receipts.size() > Quarantine.MAX_SHIPPED) receipts.remove(receipts.keySet().iterator().next());
+    }
+
+    private void settle(String outcome, String phase, String code) throws Exception {
+        String id = pendingBuildId;
+        if (id == null) return;
+        if ("committed".equals(outcome)) {
+            previous = committed;
+            committed = pendingSet;
+        }
+        if ("rolled_back".equals(outcome) && quarantine.ban(id)) saveQuarantine();
+        if (last != null && id.equals(last.optString("buildId"))) {
+            last.put("outcome", outcome).put("phase", phase);
+            if (code != null) last.put("code", code);
+        }
+        JSONObject receipt = receipts.get(id);
+        if (receipt != null) {
+            receipt.put("outcome", outcome);
+            if (code != null) receipt.put("code", code);
+        }
         pendingSet = null;
         pendingBuildId = null;
-        try { save(); } catch (Exception e) { System.err.println("hotpatch: state not saved: " + e); }
+    }
+
+    private void checkExpected(JSONObject guards) throws Exception {
+        if (!guards.has("expectedEffectiveBuildId") && !guards.has("expectedRollbackIndex")) return;
+        if (effectiveBase == null
+                || guards.has("expectedEffectiveBuildId") && !effectiveBase.buildId.equals(guards.getString("expectedEffectiveBuildId"))
+                || guards.has("expectedRollbackIndex") && effectiveBase.rollbackIndex != guards.getLong("expectedRollbackIndex")) {
+            throw new HotPatchRejected("HOTPATCH_REV_CONFLICT", "the committed build changed; re-read hotpatch/status");
+        }
+    }
+
+    private void requireSettled(JSONObject args, boolean reset) throws Exception {
+        if (pendingBuildId == null) return;
+        if (reset && pendingBuildId.equals(args.optString("supersedePendingBuildId"))) {
+            checkExpected(args);
+            HotInboxDelivery.AppState state = delivery.appState();
+            if (state != null && "COMMITTED".equals(state.status) && !delivery.inboxWaiting() && !state.holds(pendingBuildId)) {
+                settle("dropped", "superseded", null);
+                save();
+                return;
+            }
+        }
+        throw new HotPatchRejected("HOTPATCH_PENDING", "waiting for " + pendingBuildId + "; check hotpatch/status before retrying");
+    }
+
+    private JSONObject effectiveStatus() throws Exception {
+        JSONObject out = new JSONObject().put("baseBuildId", kit == null ? JSONObject.NULL : kit.baseBuildId);
+        if (kit == null && committed == null && pendingSet == null) {
+            return out.put("available", true).put("buildId", JSONObject.NULL).put("rollbackIndex", 0);
+        }
+        if (effectiveBase == null) return out.put("available", false).put("reason", "HOTPATCH_EFFECTIVE_UNKNOWN");
+        return out.put("available", true).put("buildId", effectiveBase.buildId).put("rollbackIndex", effectiveBase.rollbackIndex)
+                .put("overlaySha256", effectiveBase.overlaySha == null ? JSONObject.NULL : effectiveBase.overlaySha);
+    }
+
+    private static boolean matches(OverlaySet set, HotInboxDelivery.BaseSlot base) throws Exception {
+        return base.overlaySha == null ? set == null || set.isEmpty()
+                : set != null && !set.isEmpty() && base.overlaySha.equals(HotPatchSigner.sha256Hex(set.render()));
+    }
+
+    /** Reconcile against one slot-state snapshot. Only a matching committed slot may advance effective. */
+    private void reconcile() throws Exception {
+        HotInboxDelivery.AppState app = delivery.appState();
+        HotInboxDelivery.BaseSlot before = effectiveBase;
+        effectiveBase = null;
+        if (app == null) return;
+        boolean dirty = false, banned = false;
+        for (String id : app.quarantined) {
+            banned |= quarantine.ban(id);
+            JSONObject receipt = receipts.get(id);
+            if (receipt != null && !"rolled_back".equals(receipt.optString("outcome"))) {
+                receipt.put("outcome", "rolled_back");
+                dirty = true;
+                if (last != null && id.equals(last.optString("buildId"))) {
+                    last.put("outcome", "rolled_back").put("phase", "quarantined").put("reconciled", true);
+                }
+            }
+        }
+        if (banned) saveQuarantine();
+        HotInboxDelivery.BaseSlot base = kit == null ? null : delivery.committedBase(app, kit.vendor.sha256, kit.app.sha256);
+        if (pendingBuildId != null) {
+            String id = pendingBuildId;
+            if (app.quarantined.contains(id)) {
+                settle("rolled_back", "quarantined", null);
+            } else if (base != null && "COMMITTED".equals(app.status) && id.equals(base.buildId)
+                    && base.rollbackIndex == rollbackIndex && matches(pendingSet, base)) {
+                settle("committed", "committed", null);
+            } else if (!delivery.inboxWaiting() && !app.holds(id)) {
+                JSONObject latest = delivery.resultFor(id, last == null ? "" : last.optString("manifestSha256"));
+                if (latest != null && "rejected".equals(latest.optString("result"))) {
+                    settle("rejected", "staging", latest.optString("code", "REJECTED"));
+                } else if ("COMMITTED".equals(app.status) && app.rollbackFloor > rollbackIndex) {
+                    settle("dropped", "superseded", null);
+                }
+                // Legacy unkeyed refusals or an inbox consumed just before the app wrote its receipt
+                // cannot establish rejection. Leave the intent pending until evidence arrives.
+            }
+            if (pendingBuildId == null) {
+                if (last != null) last.put("reconciled", true);
+                dirty = true;
+            }
+        }
+        if (base != null) {
+            boolean unchanged = before != null && before.buildId.equals(base.buildId) && before.rollbackIndex == base.rollbackIndex
+                    && java.util.Objects.equals(before.overlaySha, base.overlaySha);
+            if (unchanged || matches(committed, base)) {
+                effectiveBase = base;
+            } else if (base.overlaySha == null || matches(previous, base)) {
+                OverlaySet recovered = base.overlaySha == null ? new OverlaySet(kit.baseBuildId) : previous;
+                previous = committed;
+                committed = recovered;
+                effectiveBase = base;
+                dirty = true;
+            }
+        }
+        if (dirty) save();
     }
 
     // ---------------------------------------------------------------------------------------------- trust
@@ -457,12 +616,19 @@ final class OnDeviceHotPatchService {
                 try { kit = EvolveKit.open(dir); } catch (HotPatchRejected gone) { System.err.println("hotpatch: kit " + kitId + " unusable: " + gone.getMessage()); }
             }
             if (json.optJSONObject("committed") != null) committed = OverlaySet.fromJson(json.getJSONObject("committed"));
+            if (json.optJSONObject("previous") != null) previous = OverlaySet.fromJson(json.getJSONObject("previous"));
+            JSONArray saved = json.optJSONArray("receipts");
+            for (int i = 0; saved != null && i < saved.length(); i++) {
+                JSONObject entry = saved.getJSONObject(i);
+                receipts.put(entry.getString("buildId"), entry);
+            }
             JSONObject pending = json.optJSONObject("pending");
             if (pending != null) {
                 pendingBuildId = pending.getString("buildId");
                 pendingSet = OverlaySet.fromJson(pending.getJSONObject("overlay"));
             }
             last = json.optJSONObject("last");
+            if (last != null && last.has("buildId") && !receipts.containsKey(last.getString("buildId"))) track(last);
         }
         quarantine = Quarantine.load(new File(workDir(), Quarantine.FILE));
         signer = HotPatchSigner.loadOrCreate(keysDir(), false);
@@ -475,6 +641,8 @@ final class OnDeviceHotPatchService {
         JSONObject json = new JSONObject().put("schema", STATE_SCHEMA).put("rollbackIndex", rollbackIndex)
                 .put("kit", kit == null ? "" : kit.baseBuildId)
                 .put("committed", committed == null ? JSONObject.NULL : committed.toJson())
+                .put("previous", previous == null ? JSONObject.NULL : previous.toJson())
+                .put("receipts", new JSONArray(receipts.values()))
                 .put("pending", pendingBuildId == null ? JSONObject.NULL : new JSONObject().put("buildId", pendingBuildId).put("overlay", pendingSet.toJson()))
                 .put("last", last == null ? JSONObject.NULL : last);
         HotPatchSigner.writeAtomic(new File(dir, "state.json"), json.toString().getBytes(StandardCharsets.UTF_8));
@@ -513,6 +681,8 @@ final class OnDeviceHotPatchService {
                         .put("bytes", current.isEmpty() ? 0 : current.render().length).put("pending", pendingBuildId != null))
                 .put("rollbackIndex", rollbackIndex)
                 .put("quarantined", quarantine == null ? 0 : quarantine.size())
+                .put("effective", effectiveStatus())
+                .put("pendingBuildId", pendingBuildId)
                 .put("last", last == null ? JSONObject.NULL : last);
         snapshot = status;
         return new JSONObject(status.toString());

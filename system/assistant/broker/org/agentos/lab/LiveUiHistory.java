@@ -108,6 +108,8 @@ final class LiveUiHistory {
     /** Oldest first. */
     private final List<Rev> revs = new ArrayList<>();
     private final Map<String, String> tags = new TreeMap<>();
+    /** A checkout or reapply can create a new build without creating a new revision. */
+    private final LinkedHashMap<String, String> revisionsByBuild = new LinkedHashMap<>();
     private String head;
     private long nextSeq = 1;
     private boolean loaded;
@@ -211,11 +213,30 @@ final class LiveUiHistory {
         return rev;
     }
 
-    void setHead(String revId) throws Exception {
+    void setHead(String revId) throws Exception { setHead(revId, null); }
+
+    void setHead(String revId, String buildId) throws Exception {
         load();
         if (revId != null && get(revId) == null) throw new HotPatchRejected("LIVE_UI_HISTORY_UNKNOWN", revId);
         head = revId;
+        bindBuild(buildId, revId);
         save();
+    }
+
+    /** Only a known deployment is evidence for the effective revision. Never infer it from the workspace. */
+    String revisionForBuild(String buildId) throws Exception {
+        load();
+        if (buildId == null || buildId.isEmpty()) return null;
+        String id = revisionsByBuild.get(buildId);
+        if (id != null) return FACTORY.equals(id) || get(id) != null ? id : null;
+        for (Rev rev : revs) if (buildId.equals(rev.buildId)) return rev.revId;
+        return null;
+    }
+
+    private void bindBuild(String buildId, String revId) {
+        if (buildId == null || buildId.isEmpty()) return;
+        revisionsByBuild.put(buildId, revId == null ? FACTORY : revId);
+        while (revisionsByBuild.size() > 64) revisionsByBuild.remove(revisionsByBuild.keySet().iterator().next());
     }
 
     /** Puts {@code name} on {@code revId} (moving it from another rev); answers the rev it was on before, or null. */
@@ -382,6 +403,12 @@ final class LiveUiHistory {
             if (head != null && !ids.contains(head)) head = null;
             nextSeq = Math.max(1, json.optLong("nextSeq", 1));
             for (Rev r : revs) nextSeq = Math.max(nextSeq, Long.parseLong(r.revId.substring(1)) + 1);
+            JSONArray deployments = json.optJSONArray("deployments");
+            for (int i = 0; deployments != null && i < deployments.length(); i++) {
+                JSONObject d = deployments.getJSONObject(i);
+                String rev = d.getString("revId");
+                if (FACTORY.equals(rev) || ids.contains(rev)) bindBuild(d.getString("buildId"), rev);
+            }
             JSONObject t = json.optJSONObject("tags");
             if (t != null) for (Iterator<String> it = t.keys(); it.hasNext(); ) {
                 String name = it.next();
@@ -392,6 +419,7 @@ final class LiveUiHistory {
             // Keep the damaged index for a human; versions are lost, the workspace and the live app are not.
             revs.clear();
             tags.clear();
+            revisionsByBuild.clear();
             head = null;
             nextSeq = 1;
             File aside = new File(dir, "index.json.damaged-" + System.currentTimeMillis());
@@ -406,8 +434,12 @@ final class LiveUiHistory {
         for (Rev r : revs) list.put(r.toJson());
         JSONObject t = new JSONObject();
         for (Map.Entry<String, String> e : tags.entrySet()) t.put(e.getKey(), e.getValue());
+        JSONArray deployments = new JSONArray();
+        for (Map.Entry<String, String> e : revisionsByBuild.entrySet()) {
+            deployments.put(new JSONObject().put("buildId", e.getKey()).put("revId", e.getValue()));
+        }
         JSONObject json = new JSONObject().put("schema", SCHEMA).put("head", head == null ? JSONObject.NULL : head).put("nextSeq", nextSeq)
-                .put("tags", t).put("revs", list);
+                .put("tags", t).put("revs", list).put("deployments", deployments);
         File index = indexFile();
         if (Files.isSymbolicLink(index.toPath())) throw new HotPatchRejected("LIVE_UI_SYMLINK", index + " is a symbolic link; refused");
         HotPatchSigner.writeAtomic(index, json.toString().getBytes(StandardCharsets.UTF_8));

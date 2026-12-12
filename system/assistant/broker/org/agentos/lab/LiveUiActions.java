@@ -106,6 +106,9 @@ final class LiveUiActions implements LiveOsFamilies.Family {
     private boolean loaded;
     /** key → {src: sha256 of the file applied, module: sha256 of the module source sent}. */
     private final Map<String, JSONObject> applied = new TreeMap<>();
+    /** Keep the ownership map of the prior effective deployment while its replacement may roll back. */
+    private final Map<String, JSONObject> priorApplied = new TreeMap<>();
+    private String priorBuildId;
     private final LiveUiHistory history;
 
     LiveUiActions(File haiproDirectory) {
@@ -141,7 +144,7 @@ final class LiveUiActions implements LiveOsFamilies.Family {
                 return apply(args.optLong("waitMs", DEFAULT_WAIT_MS), args.optString("summary", args.optString("note", "")), args.optBoolean("dryRun", false),
                         args.optBoolean("force", false), caller, null, Record.APPLY, false);
             case "liveui/revert": return revert(args.optJSONArray("paths"), args.optLong("waitMs", DEFAULT_WAIT_MS), caller);
-            case "liveui/history": return history(args.optInt("limit", 50));
+            case "liveui/history": return history(args.optInt("limit", 50), caller);
             case "liveui/undo": return undo(args.optInt("steps", 1), args.optLong("waitMs", DEFAULT_WAIT_MS), caller);
             case "liveui/checkout":
                 return checkout(args.optString("revId", args.optString("tag", "")), args.optBoolean("rebase", false), args.optLong("waitMs", DEFAULT_WAIT_MS), caller);
@@ -183,11 +186,15 @@ final class LiveUiActions implements LiveOsFamilies.Family {
                 out.put("hotpatch", new JSONObject().put("enabled", hp.optBoolean("enabled")).put("kitBaseBuildId", hpBase == null ? JSONObject.NULL : hpBase)
                         .put("overlay", new JSONArray(liveKeys(hp))).put("rollbackIndex", hp.optLong("rollbackIndex"))
                         .put("last", hp.has("last") ? hp.get("last") : JSONObject.NULL));
+                if (hp.optBoolean("busy")) problems.add("LIVE_UI_BUSY: hotpatch is busy");
+                if (!hp.isNull("pendingBuildId")) problems.add("HOTPATCH_PENDING: " + hp.optString("pendingBuildId"));
+                JSONObject effective = hp.optJSONObject("effective");
+                if (effective != null && !effective.optBoolean("available")) problems.add("HOTPATCH_EFFECTIVE_UNKNOWN: cannot confirm the current slot");
                 if (!hp.optBoolean("enabled")) problems.add("HOTPATCH_NOT_ENABLED: run hotpatch/enable once");
                 if (hpBase == null) problems.add("HOTPATCH_NO_KIT: install the evolve kit of the running base");
                 else if (kit != null && !hpBase.equals(kit.baseBuildId)) problems.add("LIVE_UI_KIT_BASE_MISMATCH: live-UI kit " + kit.baseBuildId + ", evolve kit " + hpBase);
             }
-            out.put("history", historyBrief());
+            out.put("history", historyBrief(hp));
             out.put("ready", problems.isEmpty()).put("problems", new JSONArray(problems)).put("roots", new JSONArray(LiveUiWorkspace.ROOTS));
             return out;
         } finally {
@@ -215,6 +222,8 @@ final class LiveUiActions implements LiveOsFamilies.Family {
                 archived = archiveIfChanged(previous);
                 LiveUiWorkspace.replaceTree(workspaceDir(), installed.baselineFiles());
                 applied.clear();
+                priorApplied.clear();
+                priorBuildId = null;
                 reset = true;
                 // The new base is the factory state; versions of the old base stay listed (checkout with rebase).
                 history.setHead(null);
@@ -315,6 +324,7 @@ final class LiveUiActions implements LiveOsFamilies.Family {
         try {
             load();
             LiveUiKit k = requireKit();
+            requireIdle(config.hotPatch.status(caller));
             List<String> reverted = new ArrayList<>();
             if (paths == null) {
                 Changes changes = changes(k);
@@ -352,13 +362,23 @@ final class LiveUiActions implements LiveOsFamilies.Family {
             LiveUiKit k = requireKit();
             JSONObject hp = config.hotPatch.status(caller);
             // A busy hot patcher answers with its last snapshot, which may predate this broker's first status.
-            if (hp.optBoolean("busy")) throw new HotPatchRejected("LIVE_UI_BUSY", "the hot patcher is shipping another build; retry in a few seconds");
+            requireIdle(hp);
             if (!hp.optBoolean("enabled")) throw new HotPatchRejected("HOTPATCH_NOT_ENABLED", "run hotpatch/enable once (device key + trust)");
             JSONObject hpKit = hp.optJSONObject("kit");
             String hpBase = hpKit == null ? null : hpKit.optString("baseBuildId", null);
             if (hpBase == null) throw new HotPatchRejected("HOTPATCH_NO_KIT", "install the evolve kit of base " + k.baseBuildId + " (haipro live liveui deploy)");
             if (!hpBase.equals(k.baseBuildId)) {
                 throw new HotPatchRejected("LIVE_UI_KIT_BASE_MISMATCH", "live-UI kit is for " + k.baseBuildId + " but the evolve kit is for " + hpBase + "; deploy both for the running base");
+            }
+            JSONObject effective = hp.optJSONObject("effective");
+            if (effective == null || !effective.optBoolean("available") || effective.isNull("buildId")
+                    || !k.baseBuildId.equals(effective.optString("baseBuildId"))) {
+                throw new HotPatchRejected("HOTPATCH_EFFECTIVE_UNKNOWN", "cannot confirm the current slot");
+            }
+            String effectiveBuildId = effective.getString("buildId");
+            if (effectiveBuildId.equals(priorBuildId)) {
+                applied.clear();
+                applied.putAll(priorApplied);
             }
             Set<String> inOverlay = new TreeSet<>(liveKeys(hp));
             LiveUiWorkspace ws = workspace();
@@ -369,7 +389,10 @@ final class LiveUiActions implements LiveOsFamilies.Family {
                 if (!sha.equals(k.files.get(e.getKey()))) changed.put(e.getKey(), sha);
             }
             List<String> remove = new ArrayList<>();
-            for (String key : inOverlay) if (!changed.containsKey(key) && (claimAll || applied.containsKey(key))) remove.add(key);
+            for (String key : inOverlay) {
+                JSONObject owned = applied.get(key);
+                if (!changed.containsKey(key) && (claimAll || (owned != null && upToDate(key, owned.optString("src"), caller)))) remove.add(key);
+            }
             List<String> send = new ArrayList<>();
             for (Map.Entry<String, String> e : changed.entrySet()) {
                 String key = e.getKey();
@@ -399,11 +422,15 @@ final class LiveUiActions implements LiveOsFamilies.Family {
             JSONArray modules = new JSONArray();
             for (Map.Entry<String, String> m : compiled.modules.entrySet()) modules.put(new JSONObject().put("key", m.getKey()).put("source", m.getValue()));
             JSONObject request = new JSONObject().put("waitMs", waitMs).put("note", note == null || note.isEmpty() ? "liveui" : "liveui: " + clip(note, 200));
+            request.put("expectedEffectiveBuildId", effectiveBuildId).put("expectedRollbackIndex", effective.getLong("rollbackIndex"));
             if (modules.length() > 0) request.put("modules", modules);
             if (!remove.isEmpty()) request.put("remove", new JSONArray(remove));
             JSONObject shipped = config.hotPatch.apply(request, caller);
             String outcome = shipped.optString("outcome");
             if (outcome.equals("committed") || outcome.equals("pending")) {
+                priorBuildId = effectiveBuildId;
+                priorApplied.clear();
+                priorApplied.putAll(applied);
                 for (String key : remove) applied.remove(key);
                 for (Map.Entry<String, String> m : compiled.modules.entrySet()) {
                     applied.put(m.getKey(), new JSONObject().put("src", changed.get(m.getKey())).put("module", HotPatchSigner.sha256Hex(m.getValue().getBytes(StandardCharsets.UTF_8))));
@@ -417,8 +444,9 @@ final class LiveUiActions implements LiveOsFamilies.Family {
             }
             out.put("modules", new JSONArray(send)).put("removed", new JSONArray(remove)).put("overlayModules", shipped.optJSONArray("modules"));
             if (shipped.has("commitMs")) {
-                // The app commits a build on its first frame: delivery → COMMITTED is the cut plus that frame.
+                // Legacy derived timing includes verification and observation, never a measured display frame.
                 double before = shipped.optLong("linkMicros") / 1000.0 + shipped.optLong("signMicros") / 1000.0 + shipped.optDouble("deliverMs", 0);
+                out.put("firstFrameSource", "derived_commit_proxy");
                 out.put("firstFrameMs", Math.max(0, Math.round((shipped.getDouble("commitMs") - before) * 10) / 10.0));
             }
             out.put("rolledBack", outcome.equals("rolled_back"));
@@ -426,7 +454,7 @@ final class LiveUiActions implements LiveOsFamilies.Family {
                 out.put("hint", "the app did not reach its first frame with this build and went back to the previous one by itself; "
                         + "the workspace still holds the edit: fix it and apply again, or liveui/revert.");
             } else if (outcome.equals("pending")) {
-                out.put("hint", "the app was not running (or the screen is off); it takes the build on its next start. liveui/status shows the outcome later.");
+                out.put("hint", "the app has not confirmed this build. Check liveui/status before applying another edit.");
             } else if (outcome.equals("rejected")) {
                 out.put("hint", "the app refused to stage the build (" + shipped.optString("code") + "); nothing changed.");
             }
@@ -449,6 +477,7 @@ final class LiveUiActions implements LiveOsFamilies.Family {
         try {
             String head = history.head();
             if (changed.equals(history.headTree())) {
+                if (buildId != null) history.setHead(head, buildId);
                 out.put("revId", head == null ? JSONObject.NULL : head).put("recorded", false);
                 return;
             }
@@ -467,7 +496,7 @@ final class LiveUiActions implements LiveOsFamilies.Family {
         }
     }
 
-    JSONObject history(int limit) throws Exception {
+    JSONObject history(int limit, String caller) throws Exception {
         lock.lock();
         try {
             load();
@@ -480,7 +509,9 @@ final class LiveUiActions implements LiveOsFamilies.Family {
             List<String> uncommitted = LiveUiHistory.diff(history.headTree(), now);
             JSONObject tags = new JSONObject();
             for (Map.Entry<String, String> e : history.tags().entrySet()) tags.put(e.getKey(), e.getValue());
-            return new JSONObject().put("head", head == null ? LiveUiHistory.FACTORY : head)
+            JSONObject hp = null;
+            try { hp = config.hotPatch.status(caller); } catch (Exception unavailable) { /* editing history still readable */ }
+            return versionState(new JSONObject(), hp).put("head", head == null ? LiveUiHistory.FACTORY : head)
                     .put("factory", new JSONObject().put("baseBuildId", k.baseBuildId).put("files", k.files.size()).put("isCurrent", head == null))
                     .put("revisions", list).put("total", revs.size()).put("tags", tags)
                     .put("workspace", new JSONObject().put("matchesHead", uncommitted.isEmpty()).put("unapplied", new JSONArray(uncommitted)))
@@ -550,7 +581,7 @@ final class LiveUiActions implements LiveOsFamilies.Family {
         String outcome = out.optString("outcome");
         boolean live = outcome.equals("committed") || outcome.equals("pending") || outcome.equals("noop");
         if (live) {
-            history.setHead(target == null ? null : target.revId);
+            history.setHead(target == null ? null : target.revId, out.optString("buildId", null));
         } else {
             LiveUiWorkspace.replaceTree(workspaceDir(), before);
             out.put("restored", true).put("hint", "the version did not go live (" + outcome + "); the workspace and the app are as they were. "
@@ -628,10 +659,42 @@ final class LiveUiActions implements LiveOsFamilies.Family {
         }
     }
 
-    private JSONObject historyBrief() throws Exception { // JSONException is checked on Android
+    private static void requireIdle(JSONObject hp) throws Exception {
+        if (hp.optBoolean("busy")) throw new HotPatchRejected("LIVE_UI_BUSY", "the hot patcher is shipping another build");
+        if (!hp.isNull("pendingBuildId")) throw new HotPatchRejected("HOTPATCH_PENDING",
+                "waiting for " + hp.getString("pendingBuildId") + "; your draft can still be edited");
+    }
+
+    /** The personal HEAD is an editing choice. Only the app's confirmed slot can establish effectiveRev.
+     * A foreign overlay or a pruned deployment has no known revision. No workspace write occurs here. */
+    private JSONObject versionState(JSONObject out, JSONObject hp) throws Exception {
+        String effectiveBuild = null, pendingBuild = null, effectiveRev = null, pendingRev = null;
+        if (kit != null && hp != null && !hp.optBoolean("busy")) {
+            JSONObject base = hp.optJSONObject("kit");
+            JSONObject current = hp.optJSONObject("effective");
+            if (base != null && kit.baseBuildId.equals(base.optString("baseBuildId"))) {
+                if (current != null && current.optBoolean("available") && !current.isNull("buildId")
+                        && kit.baseBuildId.equals(current.optString("baseBuildId"))) {
+                    effectiveBuild = current.getString("buildId");
+                    effectiveRev = history.revisionForBuild(effectiveBuild);
+                    if (effectiveRev == null && current.has("overlaySha256") && current.isNull("overlaySha256")) effectiveRev = LiveUiHistory.FACTORY;
+                }
+                if (!hp.isNull("pendingBuildId")) {
+                    pendingBuild = hp.getString("pendingBuildId");
+                    pendingRev = history.revisionForBuild(pendingBuild);
+                }
+            }
+        }
+        return out.put("effectiveRev", effectiveRev == null ? JSONObject.NULL : effectiveRev)
+                .put("pendingRev", pendingRev == null ? JSONObject.NULL : pendingRev)
+                .put("effectiveBuildId", effectiveBuild == null ? JSONObject.NULL : effectiveBuild)
+                .put("pendingBuildId", pendingBuild == null ? JSONObject.NULL : pendingBuild);
+    }
+
+    private JSONObject historyBrief(JSONObject hp) throws Exception { // JSONException is checked on Android
         try {
             String head = history.head();
-            return new JSONObject().put("head", head == null ? LiveUiHistory.FACTORY : head).put("revisions", history.revs().size()).put("tags", history.tags().size());
+            return versionState(new JSONObject(), hp).put("head", head == null ? LiveUiHistory.FACTORY : head).put("revisions", history.revs().size()).put("tags", history.tags().size());
         } catch (Exception unreadable) {
             return new JSONObject().put("error", String.valueOf(unreadable.getMessage()));
         }
@@ -795,6 +858,12 @@ final class LiveUiActions implements LiveOsFamilies.Family {
                 JSONObject json = new JSONObject(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
                 if (!STATE_SCHEMA.equals(json.optString("schema"))) throw new IOException("schema " + json.optString("schema"));
                 kitId = json.optString("kit", "");
+                priorBuildId = json.isNull("priorBuildId") ? null : json.getString("priorBuildId");
+                JSONObject prior = json.optJSONObject("priorApplied");
+                if (prior != null) for (Iterator<String> it = prior.keys(); it.hasNext(); ) {
+                    String key = it.next();
+                    priorApplied.put(key, prior.getJSONObject(key));
+                }
                 JSONObject a = json.optJSONObject("applied");
                 if (a != null) for (Iterator<String> it = a.keys(); it.hasNext(); ) {
                     String key = it.next();
@@ -804,6 +873,8 @@ final class LiveUiActions implements LiveOsFamilies.Family {
                 // Only an optimisation is lost: every changed file is sent again on the next apply.
                 System.err.println("liveui: " + file + " unreadable (" + unreadable + "); starting fresh");
                 applied.clear();
+                priorApplied.clear();
+                priorBuildId = null;
             }
         }
         if (kitId != null && !kitId.isEmpty()) {
@@ -820,7 +891,10 @@ final class LiveUiActions implements LiveOsFamilies.Family {
         ensureRoot();
         JSONObject a = new JSONObject();
         for (Map.Entry<String, JSONObject> e : applied.entrySet()) a.put(e.getKey(), e.getValue());
-        JSONObject json = new JSONObject().put("schema", STATE_SCHEMA).put("kit", kit == null ? "" : kit.baseBuildId).put("applied", a);
+        JSONObject prior = new JSONObject();
+        for (Map.Entry<String, JSONObject> e : priorApplied.entrySet()) prior.put(e.getKey(), e.getValue());
+        JSONObject json = new JSONObject().put("schema", STATE_SCHEMA).put("kit", kit == null ? "" : kit.baseBuildId).put("applied", a)
+                .put("priorBuildId", priorBuildId).put("priorApplied", prior);
         HotPatchSigner.writeAtomic(stateFile(), json.toString().getBytes(StandardCharsets.UTF_8));
         LiveUiWorkspace.ownerOnly(stateFile().toPath(), false);
     }

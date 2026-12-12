@@ -62,6 +62,7 @@ public final class HotPatchHostTest {
         deviceKeyFile();
         deliveryProtocol();
         endToEnd();
+        receiptRecovery();
         familySeam();
         realBase();
         microBench();
@@ -446,6 +447,7 @@ public final class HotPatchHostTest {
                 writeState("COMMITTED");
                 last = new JSONObject().put("result", "staged").put("buildId", buildId);
             }
+            last.put("manifestSha256", HotPatchSigner.sha256Hex(manifest));
             for (String n : HotInboxDelivery.LAYER_NAMES) new File(inbox, n).delete();
             manifestFile.delete();
             HotPatchSigner.writeAtomic(new File(inbox, "last_result.json"), last.toString().getBytes(StandardCharsets.UTF_8));
@@ -602,6 +604,104 @@ public final class HotPatchHostTest {
         OnDeviceHotPatchService.Config c = new OnDeviceHotPatchService.Config();
         c.evolveRoot = root; c.appData = base.appData; c.trustFile = base.trustFile; c.fs = base.fs; c.epochSeconds = base.epochSeconds;
         return c;
+    }
+
+    /** N1. Use the app's raw records to drive missing, late, mismatched and out-of-order verdicts
+     * without relying on a race with the host thread scheduler. */
+    static void receiptRecovery() throws Exception {
+        File root = Files.createTempDirectory("hotpatch-receipts").toFile();
+        OnDeviceHotPatchService.Config config = new OnDeviceHotPatchService.Config();
+        config.evolveRoot = new File(root, "evolve");
+        config.appData = fakeApp();
+        config.trustFile = new File(root, "trust.json");
+        final AtomicBoolean stopAtPublication = new AtomicBoolean();
+        config.fs = new HotInboxDelivery.NioFs() {
+            @Override public void rename(File from, File to) throws Exception {
+                super.rename(from, to);
+                if (to.getName().equals("manifest.json") && stopAtPublication.getAndSet(false)) throw new AssertionError("test process death");
+            }
+        };
+        FakeTakuAgent app = new FakeTakuAgent(config.appData, config.trustFile);
+        HotPatchActions family = new HotPatchActions(config);
+        OnDeviceHotPatchService service = family.service();
+        JSONObject request = new JSONObject().put("effectiveSnapshot", true);
+        JSONObject empty = family.control("hotpatch/status", request, null).getJSONObject("effective");
+        check(empty.getBoolean("available") && empty.getJSONObject("modules").length() == 0, "no kit and no overlay is the empty state");
+        service.enable();
+        service.installKit(fx("kit.zip").getPath());
+        JSONObject first = service.status(request).getJSONObject("effective");
+        eq("hp-fixture-base", first.getString("buildId"), "base committed on the phone");
+        eq(1L, first.getLong("rollbackIndex"), "index from the app");
+        rejects("HOTPATCH_REV_CONFLICT", () -> family.control("hotpatch/reset",
+                new JSONObject().put("expectedEffectiveBuildId", "other"), null));
+        JSONArray edit = modules(read(fx("edits/feed-color.module.js")));
+        rejects("HOTPATCH_REV_CONFLICT", () -> family.control("hotpatch/apply",
+                new JSONObject().put("expectedRollbackIndex", 99).put("modules", edit), null));
+
+        File inbox = new File(config.appData, "files/hot_inbox");
+        File manifest = new File(inbox, "manifest.json");
+        File result = new File(inbox, "last_result.json");
+        stopAtPublication.set(true);
+        try {
+            service.apply(edit, null, "crash", 0, null);
+            throw new AssertionError("expected hook");
+        } catch (AssertionError death) {
+            eq("test process death", death.getMessage(), "crash between publication and observe");
+        }
+        String id = HotInboxDelivery.buildIdOf(bytes(manifest));
+        request.put("receiptBuildId", id);
+        OnDeviceHotPatchService restarted = new OnDeviceHotPatchService(config);
+        JSONObject candidate = restarted.status(request);
+        eq(id, candidate.getString("pendingBuildId"), "prepared build survived restart");
+        eq("pending", candidate.getJSONObject("receipt").getString("outcome"), "pending is not committed");
+        eq(0, candidate.getJSONObject("effective").getJSONObject("modules").length(), "pending source absent from effective");
+        rejects("HOTPATCH_PENDING", () -> restarted.apply(edit, null, "another", 0, null));
+        app.stage(inbox, manifest);
+        JSONObject committed = restarted.status(request);
+        eq("committed", committed.getJSONObject("receipt").getString("outcome"), "late valid commit");
+        eq(id, committed.getJSONObject("effective").getString("buildId"), "observed the exact build");
+        eq(edit.getJSONObject(0).getString("source"), committed.getJSONObject("effective").getJSONObject("modules")
+                .getString("src/minusone/Feed.tsx"), "committed module content");
+        check(!restarted.status().getJSONObject("effective").has("modules"), "ordinary status never includes module source");
+        JSONObject oldSlot = app.records.get(app.active);
+        String oldActive = app.active;
+        JSONObject reset = restarted.reset(0, null);
+        JSONObject resetRequest = new JSONObject().put("effectiveSnapshot", true).put("receiptBuildId", reset.getString("buildId"));
+        // The app removed the manifest, but hasn't published this build's staging receipt yet.
+        Files.delete(manifest.toPath());
+        JSONObject rejection = new JSONObject().put("result", "rejected").put("code", "TEST_REJECT");
+        for (JSONObject stale : List.of(rejection, new JSONObject(rejection.toString()).put("buildId", id),
+                new JSONObject(rejection.toString()).put("buildId", reset.getString("buildId")).put("manifestSha256", "wrong"),
+                new JSONObject(rejection.toString()).put("manifestSha256", "wrong"))) {
+            Files.writeString(result.toPath(), stale.toString());
+            JSONObject observed = restarted.status(resetRequest);
+            eq("pending", observed.getJSONObject("receipt").getString("outcome"), "unrelated refusal ignored");
+            eq(id, observed.getJSONObject("effective").getString("buildId"), "unconfirmed reset did not promote the empty set");
+        }
+        Files.writeString(result.toPath(), rejection.put("manifestSha256", reset.getString("manifestSha256")).toString());
+        JSONObject refused = restarted.status(resetRequest);
+        eq("rejected", refused.getJSONObject("receipt").getString("outcome"), "matched refusal via digest");
+        eq("TEST_REJECT", refused.getJSONObject("receipt").getString("code"), "correlated refusal code");
+        check(refused.isNull("pendingBuildId"), "rejected build cleared");
+        eq("committed", restarted.status(request).getJSONObject("receipt").getString("outcome"), "prior receipt retained");
+
+        JSONObject newer = restarted.apply(modules(read(fx("edits/badge-new.module.js"))), null, "second", 0, null);
+        app.stage(inbox, manifest);
+        eq(2, restarted.status(request).getJSONObject("effective").getJSONObject("modules").length(), "new module promoted");
+        // A process failure well after commit restores the previous, nonempty slot.
+        Files.writeString(new File(app.slots(), "quarantine.list").toPath(), newer.getString("buildId") + "\n");
+        app.active = oldActive;
+        app.writeState("COMMITTED");
+        OnDeviceHotPatchService recovered = new OnDeviceHotPatchService(config);
+        JSONObject late = recovered.status(new JSONObject().put("effectiveSnapshot", true).put("receiptBuildId", newer.getString("buildId")));
+        eq("rolled_back", late.getJSONObject("receipt").getString("outcome"), "post-commit quarantine changes persisted verdict");
+        eq(1, late.getJSONObject("effective").getJSONObject("modules").length(), "previous overlay source recovered");
+        eq(id, late.getJSONObject("effective").getString("buildId"), "previous build recovered");
+        eq(oldSlot.getLong("rollbackIndex"), late.getJSONObject("effective").getLong("rollbackIndex"), "prior slot index, not the higher floor");
+        oldSlot.put("buildId", "different");
+        app.writeState("COMMITTED");
+        JSONObject unknown = recovered.status(request).getJSONObject("effective");
+        check(!unknown.getBoolean("available") && !unknown.has("modules"), "slot/manifest mismatch is unknown, never empty");
     }
 
     static void familySeam() throws Exception {
