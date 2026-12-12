@@ -167,6 +167,8 @@ public final class LiveMorphActionsHostTest {
         check(call(family, "livemorph/trigger", new JSONObject().put("scene", "focus").put("title", "25 分钟深度专注")
                 .put("context", new JSONObject().put("minutes", 25))).getBoolean("triggered"), "cleared cooldowns: the same scene can start again at once");
         check("LIVE_MORPH_BAD_TOPICS".equals(call(family, "livemorph/clear", new JSONObject().put("topics", new JSONArray().put("Bad Topic"))).getString("code")), "bad extra topic");
+        check(call(family, "livemorph/clear", new JSONObject()).getBoolean("cleared"), "a rejected clear left the re-triggered scene active; a valid clear ends it");
+        check(call(family, "livemorph/status", new JSONObject()).isNull("active"), "no active scene after the valid clear");
         check(!call(family, "livemorph/clear", new JSONObject()).getBoolean("cleared"), "clearing twice: nothing was active");
 
         // ---- an active scene ends with its ttl
