@@ -126,6 +126,23 @@ final class LiveCapabilityStore {
         return copy(receipt);
     }
 
+    /** A damaged optional extension must never block recovery of the original system. */
+    synchronized void rescue() throws Exception {
+        try {
+            JSONObject current = read();
+            if (current.getJSONObject("active").length()==0 && current.getJSONObject("bindings").length()==0) return;
+            JSONObject req = new JSONObject().put("requestId","rescue-"+UUID.randomUUID()).put("expectedRootRev", current.get("rootRev"));
+            commit("rescue",req,next->{
+                next.put("active",new JSONObject()).put("bindings",new JSONObject());
+                return new JSONObject().put("clean",true);
+            });
+        } catch (Refusal bad) {
+            if (!"STORE_DAMAGED".equals(bad.getMessage()) && !"BASE_INCOMPATIBLE".equals(bad.getMessage())) throw bad;
+            Files.move(head.toPath(), new File(directory,"damaged-"+UUID.randomUUID()+".json").toPath());
+            state=null;
+        }
+    }
+
     private void save(JSONObject draft) throws Exception {
         draft.put("checksum", checksum(draft));
         byte[] data = draft.toString().getBytes(StandardCharsets.UTF_8);

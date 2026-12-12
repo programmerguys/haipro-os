@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.agentos.lab;
 
-import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -161,7 +160,7 @@ final class LiveCapabilityDefinitions {
         return store.commit(op,args,next->{
             JSONObject active=next.getJSONObject("active");
             JSONObject old=active.optJSONObject(id);
-            if(!install) require(old!=null,"CAPABILITY_NOT_FOUND");
+            if(!install && !op.equals("undo")) require(old!=null,"CAPABILITY_NOT_FOUND");
             JSONObject item;
             if(install) {
                 require(plan.getString("expectedRootRev").equals(next.getString("rootRev")) &&
@@ -169,14 +168,24 @@ final class LiveCapabilityDefinitions {
                 item=new JSONObject().put("definition",plan.getJSONObject("definition")).put("enabled",true);
             } else if(op.equals("disable") || op.equals("enable")) {
                 item=copy(old).put("enabled",op.equals("enable"));
+            } else if(op.equals("undo")) {
+                item=new LiveCapabilityHistory(store).restore(next,id,args.optString("targetRev",""));
             } else {
                 throw new Refusal("LIVE_CAP_NOT_READY");
             }
-            String rev=store.blobs.putJson(item);
-            item.put("revId",rev);
-            active.put(id,item);
+            String before=old==null?"absent":old.getString("revId");
+            String rev="absent";
+            if(item==null) active.remove(id);
+            else {
+                item.remove("revId");
+                if(!op.equals("undo")) item.put("parent",before);
+                rev=store.blobs.putJson(item);
+                item.put("revId",rev);
+                active.put(id,item);
+            }
             checkGraph(active);
-            return new JSONObject().put("capId",id).put("revId",rev).put("enabled",item.getBoolean("enabled"));
+            LiveCapabilityHistory.entry(next,id,op,before,rev);
+            return new JSONObject().put("capId",id).put("revId",rev).put("enabled",item!=null && item.getBoolean("enabled"));
         });
     }
 }

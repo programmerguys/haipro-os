@@ -430,6 +430,7 @@ final class EvolveActions implements LiveOsFamilies.Family {
     JSONObject clean(String actor, String message) throws Exception {
         ledger.lock.lock();
         try {
+            LiveOsFamilies.cleanCapabilities();
             if (ledger.readOnly()) {
                 ledger.clearIntent();
                 return cleanWithoutHistory();

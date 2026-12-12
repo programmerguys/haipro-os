@@ -10,13 +10,13 @@ import org.json.JSONObject;
 import static org.agentos.lab.LiveCapabilityStore.*;
 
 /** Owner runtime. The transport, not caller JSON, has already checked the caller. */
-final class LiveCapabilityActions implements LiveOsFamilies.Family {
+final class LiveCapabilityActions implements LiveOsFamilies.Family, LiveOsFamilies.Rescue {
     private final LiveCapabilityStore store;
     private final IntSupplier foreground;
     private final LiveCapabilityDefinitions definitions;
     private final LiveCapabilitySources sources;
     private static final Set<String> INSTALLED = Set.of("describe", "status", "receipt",
-            "list", "get", "resolve", "state", "snapshot", "changes", "plan", "preview", "apply", "disable", "enable", "inspect");
+            "list", "get", "resolve", "state", "snapshot", "changes", "plan", "preview", "apply", "disable", "enable", "inspect", "undo", "history", "diff", "export", "import-preview");
 
     LiveCapabilityActions(File haipro) {
         this(new LiveCapabilityStore(new File(haipro, "livecap/0")), () -> {
@@ -33,6 +33,10 @@ final class LiveCapabilityActions implements LiveOsFamilies.Family {
         this.sources = sources;
         definitions = new LiveCapabilityDefinitions(store, System::currentTimeMillis);
         this.foreground = foreground;
+    }
+
+    @Override public void cleanCapabilities() throws Exception {
+        store.rescue();
     }
 
     private void owner() throws Refusal { require(foreground.getAsInt() == 0, "USER_UNAVAILABLE"); }
@@ -117,6 +121,16 @@ final class LiveCapabilityActions implements LiveOsFamilies.Family {
             return receipt;
         }
         switch(method) {
+            case "history": case "diff": case "export": return new LiveCapabilityHistory(store).query(method,args);
+            case "import-preview": {
+                only(args,"definition");
+                JSONObject def=args.getJSONObject("definition");
+                LiveCapabilityDefinitions.validate(def);
+                JSONObject trial=store.snapshot().getJSONObject("active");
+                trial.put(def.getString("capId"),new JSONObject().put("enabled",true).put("definition",def));
+                LiveCapabilityDefinitions.checkGraph(trial);
+                return new JSONObject().put("compatible",true).put("installed",false).put("capId",def.getString("capId"));
+            }
             case "plan": return definitions.plan(args);
             case "preview": {
                 only(args,"planId","planDigest","targets");
@@ -126,7 +140,7 @@ final class LiveCapabilityActions implements LiveOsFamilies.Family {
                 require(current.getString("rootRev").equals(plan.getString("expectedRootRev")),"PLAN_STALE");
                 return plan.put("previous",current.getJSONObject("active").opt(id)).put("effectCount",0);
             }
-            case "apply": case "disable": case "enable": return definitions.mutate(method,args);
+            case "apply": case "disable": case "enable": case "undo": return definitions.mutate(method,args);
             default: throw new Refusal("LIVE_CAP_NOT_READY");
         }
     }

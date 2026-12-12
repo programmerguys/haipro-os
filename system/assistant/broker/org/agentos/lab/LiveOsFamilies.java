@@ -53,6 +53,20 @@ final class LiveOsFamilies {
         JSONObject control(String action, JSONObject spec, String callerConversationId) throws Exception;
     }
 
+    interface Rescue {
+        void cleanCapabilities() throws Exception;
+    }
+
+    static void cleanCapabilities() throws Exception {
+        Family service;
+        synchronized (LiveOsFamilies.class) {
+            if (directory == null || !new File(directory, "livecap/0/current.json").exists()) return;
+            service = family("livecap/");
+        }
+        if (!(service instanceof Rescue)) throw new IllegalStateException("LIVE_CAP_RESCUE_UNAVAILABLE");
+        ((Rescue) service).cleanCapabilities();
+    }
+
     /** Prefix → class name in this package. */
     static final Map<String, String> FAMILIES = Map.of(
             "policy/", "LivePolicyActions", "shell/", "ShellLaneActions", "state/", "StateActions",
