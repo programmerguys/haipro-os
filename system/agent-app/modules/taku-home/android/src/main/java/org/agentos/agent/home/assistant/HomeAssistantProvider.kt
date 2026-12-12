@@ -45,11 +45,11 @@ class HomeAssistantProvider : ContentProvider() {
     val identity = Binder.clearCallingIdentity()
     try {
       val ctx = context ?: throw AssistantException("UNAVAILABLE", "provider not attached")
-      if (method == "livecap/targets") {
-        if (parsed == null || parsed.length() != 0 || (extras != null && !extras.isEmpty)) {
-          throw AssistantException("INVALID_ARGUMENT", "livecap/targets takes no arguments")
-        }
-        val evidence = org.agentos.agent.bridge.genui.GenUiSurfaces.targetEvidence()
+      if (method == "livecap/targets" || method == "livecap/runtime") {
+        requireEmptyDiagnosticArgs(method, arg, extras != null && !extras.isEmpty)
+        val evidence = if (method == "livecap/runtime") {
+          org.agentos.agent.bridge.hotbundle.HotBundleRuntime.runtimeEvidence()
+        } else org.agentos.agent.bridge.genui.GenUiSurfaces.targetEvidence()
         out.putString("result", JSONObject().put("ok", true).put("result", evidence).toString())
         return out
       }
@@ -227,13 +227,20 @@ class HomeAssistantProvider : ContentProvider() {
   }
 }
 
+// Android's JSONObject parser accepts trailing tokens. Diagnostics have no parameter surface.
+internal fun requireEmptyDiagnosticArgs(method: String, arg: String?, hasExtras: Boolean) {
+  if (hasExtras || (!arg.isNullOrBlank() && !Regex("""\s*\{\s*\}\s*""").matches(arg))) {
+    throw AssistantException("INVALID_ARGUMENT", "$method takes no arguments")
+  }
+}
+
 internal fun allowsHomeAssistantCall(
   method: String,
   systemGesture: () -> Boolean,
   permitted: () -> Boolean,
   trusted: () -> Boolean = { false },
 ): Boolean = when (method) {
-  "livecap/targets" -> trusted() && permitted()
+  "livecap/targets", "livecap/runtime" -> trusted() && permitted()
   "gesture/event" -> systemGesture() || permitted()
   else -> permitted()
 }

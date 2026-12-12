@@ -5,6 +5,8 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.RandomAccessFile
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.security.MessageDigest
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
@@ -28,6 +30,11 @@ data class LaunchPlan(
   val layers: List<String> = emptyList(),
 ) {
   val split: Boolean get() = layers.isNotEmpty()
+  internal val layout: String get() = when (layers.size) {
+    0 -> HotBundleManifest.LAYOUT_SINGLE
+    3 -> HotBundleManifest.LAYOUT_OVERLAY
+    else -> HotBundleManifest.LAYOUT_SPLIT
+  }
 
   companion object {
     fun builtin(at: Long, reason: String) = LaunchPlan(Slot.BUILTIN, null, null, false, at, null, reason)
@@ -109,6 +116,8 @@ class HotBundleSlotManager(
   private val quarantine = QuarantineList(AtomicFile(File(root, QUARANTINE_FILE)))
 
   val enabled: Boolean get() = verifier.hasTrust && !File(root, DISABLED_FILE).exists()
+  internal val autoCutAllowed: Boolean get() = enabled && Files.isDirectory(root.toPath(), NOFOLLOW_LINKS) &&
+    Files.isRegularFile(root.toPath().resolve(AUTO_CUT_FILE), NOFOLLOW_LINKS)
 
   // ---------------------------------------------------------------------------------------- staging
 
@@ -523,6 +532,33 @@ class HotBundleSlotManager(
     return if (split.last().isFile) split.filter { it.isFile } else listOf(File(dir, HotBundleManifest.BUNDLE_FILE)).filter { it.isFile }
   }
 
+  /** A narrow view of the same runtime as statusJson. Never resolve a launch or run loadState's
+   * recovery writes from a provider read. A prior commit of the same build is not this launch. */
+  internal fun runtimeEvidence(plan: LaunchPlan?, delivered: LaunchPlan?): JSONObject {
+    val active = enabled
+    val out = JSONObject().put("schema", RUNTIME_SCHEMA).put("state", "loaded")
+      .put("enabled", active).put("trustedKeys", org.json.JSONArray(verifier.trustedKeyIds.sorted()))
+      .put("hostAbi", hostAbi).put("autoCut", active && autoCutAllowed)
+    if (plan == null) return out.put("plan", JSONObject.NULL)
+    val handedOff = plan.sameLaunch(delivered)
+    val committed = if (handedOff && plan.slot != Slot.BUILTIN) launchCommit(plan) else null
+    return out.put("plan", JSONObject().put("buildId", plan.buildId ?: JSONObject.NULL)
+      .put("layout", plan.layout).put("launchAt", plan.launchAt).put("delivered", handedOff)
+      .put("committed", committed ?: JSONObject.NULL))
+  }
+
+  private fun launchCommit(plan: LaunchPlan): Boolean? {
+    val bytes = lock.withLock { stateFile.read() } ?: return null
+    val state = HotBundleState.fromJson(JSONObject(String(bytes, Charsets.UTF_8)))
+    val launch = state.launch ?: return null
+    val record = state.record(state.active) ?: return null
+    if (state.active != plan.slot || launch.slot != plan.slot || launch.at != plan.launchAt ||
+      launch.buildId != plan.buildId || record.buildId != plan.buildId || launch.crashed ||
+      state.goldenLock != null || launch.committed != record.committed ||
+      launch.committed != (state.status == SlotStatus.COMMITTED)) return null
+    return launch.committed
+  }
+
   fun statusJson(plan: LaunchPlan?): JSONObject = JSONObject()
     .put("enabled", enabled)
     .put("trustedKeys", org.json.JSONArray(verifier.trustedKeyIds.toList()))
@@ -531,7 +567,7 @@ class HotBundleSlotManager(
     .put("quarantine", quarantine.toJson())
     .put("plan", plan?.let {
       JSONObject().put("slot", it.slot.id).put("buildId", it.buildId ?: JSONObject.NULL).put("trial", it.trial)
-        .put("layout", when (it.layers.size) { 0 -> HotBundleManifest.LAYOUT_SINGLE; 3 -> HotBundleManifest.LAYOUT_OVERLAY; else -> HotBundleManifest.LAYOUT_SPLIT })
+        .put("layout", it.layout)
         .put("launchAt", it.launchAt).put("drill", it.drill ?: JSONObject.NULL).put("reason", it.reason)
     } ?: JSONObject.NULL)
 
@@ -699,6 +735,7 @@ class HotBundleSlotManager(
     private val LOCKS = java.util.concurrent.ConcurrentHashMap<String, ReentrantLock>()
     private val STAGING_LOCKS = java.util.concurrent.ConcurrentHashMap<String, ReentrantLock>()
     const val STAGING_LOCK_FILE = ".staging.lock"
+    internal const val RUNTIME_SCHEMA = "haipro.live-runtime/1"
     const val STATE_FILE = "active_slot.json"
     const val QUARANTINE_FILE = "quarantine.list"
     const val DISABLED_FILE = "disabled"

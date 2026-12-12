@@ -3,10 +3,13 @@ package org.agentos.agent.home
 import org.agentos.agent.home.assistant.SystemAssistantEntry
 import org.agentos.agent.home.assistant.SystemAssistantEntry.Route
 import org.agentos.agent.home.assistant.allowsHomeAssistantCall
+import org.agentos.agent.home.assistant.AssistantException
 import org.agentos.agent.home.assistant.menuHoldCanOpen
+import org.agentos.agent.home.assistant.requireEmptyDiagnosticArgs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class SystemAssistantRouteTest {
@@ -19,10 +22,20 @@ class SystemAssistantRouteTest {
   }
 
   @Test fun targetDiagnosticsRequireTrustedIdentityAndCannotUseTheGestureException() {
-    assertFalse(allowsHomeAssistantCall("livecap/targets", { true }, { true }))
-    assertFalse(allowsHomeAssistantCall("livecap/targets", { true }, { false }, { true }))
-    assertFalse(allowsHomeAssistantCall("livecap/targets", { false }, { true }, { false }))
-    assertTrue(allowsHomeAssistantCall("livecap/targets", { false }, { true }, { true }))
+    for (method in listOf("livecap/targets", "livecap/runtime")) {
+      assertFalse(allowsHomeAssistantCall(method, { true }, { true }))
+      assertFalse(allowsHomeAssistantCall(method, { true }, { false }, { true }))
+      assertFalse(allowsHomeAssistantCall(method, { false }, { true }, { false }))
+      assertTrue(allowsHomeAssistantCall(method, { false }, { true }, { true }))
+    }
+  }
+
+  @Test fun runtimeDiagnosticsRejectExtrasAndTrailingArguments() {
+    for (arg in listOf(null, "", "{}", " { \t }\n")) requireEmptyDiagnosticArgs("livecap/runtime", arg, false)
+    for ((arg, extras) in listOf("{}" to true, "[]" to false, "{} {}" to false, """{"id":null}""" to false)) {
+      val error = assertThrows(AssistantException::class.java) { requireEmptyDiagnosticArgs("livecap/runtime", arg, extras) }
+      assertEquals("INVALID_ARGUMENT", error.code)
+    }
   }
 
   @Test fun menuHoldDoesNotRequireInvocationAuthorization() {

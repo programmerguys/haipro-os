@@ -29,6 +29,28 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONObject
 
+/** No raw diagnostics, paths or exception messages cross the provider boundary. */
+internal fun readRuntimeEvidence(
+  manager: HotBundleSlotManager?,
+  plan: LaunchPlan?,
+  delivered: LaunchPlan?,
+  hasCoordinator: Boolean = false,
+  hasTrigger: Boolean = false,
+  watchingInbox: Boolean = false,
+  unchanged: () -> Boolean,
+): JSONObject {
+  fun absent(state: String) = JSONObject().put("schema", HotBundleSlotManager.RUNTIME_SCHEMA)
+    .put("state", state).put("enabled", JSONObject.NULL).put("autoCut", JSONObject.NULL)
+    .put("autoCutReady", JSONObject.NULL)
+    .put("trustedKeys", JSONObject.NULL).put("hostAbi", JSONObject.NULL).put("plan", JSONObject.NULL)
+  if (manager == null) return absent("uninitialized")
+  return try {
+    val result = manager.runtimeEvidence(plan, delivered)
+    result.put("autoCutReady", result.getBoolean("autoCut") && hasCoordinator && hasTrigger && watchingInbox)
+    if (unchanged()) result else absent("unknown")
+  } catch (_: Exception) { absent("unknown") }
+}
+
 /**
  * Process-wide glue between [HotBundleSlotManager] and the app: trust anchors, the JS bundle hook used
  * by [HotBundlePackage], Activity-driven watchdog arming, crash recording, the root-only drill inbox and
@@ -58,14 +80,15 @@ object HotBundleRuntime {
   /** Whether [HotBundleSplitLoader] owns the host's loader; split slots are unlaunchable otherwise. */
   @Volatile private var splitLoaderInstalled = false
   private var prewarmer: HotBundlePrewarmer? = null
-  private var coordinator: HotCutCoordinator? = null
+  @Volatile private var coordinator: HotCutCoordinator? = null
   /** W2 PR-2: inbox pushes stage without a restart; the observer must stay strongly reachable. */
-  private var inboxObserver: FileObserver? = null
+  @Volatile private var inboxObserver: FileObserver? = null
+  @Volatile private var inboxWatchLost = false
   private var inboxDebouncer: HotInboxDebouncer? = null
   /** A push refused only because a TRIAL was running; retried when that TRIAL commits. */
   @Volatile private var inboxParked = false
   private var parkedDelay = INBOX_PARKED_RETRY_MS / 2
-  private var autoCut: HotCutAutoTrigger? = null
+  @Volatile private var autoCut: HotCutAutoTrigger? = null
   @Volatile private var snapshot: HotCutStateSnapshot? = null
   /** Off-screen surface bookkeeping for cuts; the surface owner registers its surfaces here. */
   val surfaces = SurfaceLazyInvalidationRegistry()
@@ -210,7 +233,7 @@ object HotBundleRuntime {
         Cancellable { timers.removeCallbacks(runnable) }
       }
       val cutter = coordinator!!
-      autoCut = HotCutAutoTrigger(onIo, allowed = { autoCutAllowed(created) }, cut = { cutter.hotCut() }, log = { Log.i(TAG, it) })
+      autoCut = HotCutAutoTrigger(onIo, allowed = { created.autoCutAllowed }, cut = { cutter.hotCut() }, log = { Log.i(TAG, it) })
       watchInbox(application, onIo)
     }
     application.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
@@ -434,10 +457,21 @@ object HotBundleRuntime {
     }
   }
 
+  fun runtimeEvidence(): JSONObject {
+    val current = manager
+    val selected = plan
+    val handedOff = delivered
+    val watcher = inboxObserver
+    val lost = inboxWatchLost
+    return readRuntimeEvidence(current, selected, handedOff, coordinator != null, autoCut != null, watcher != null && !lost) {
+      current === manager && selected === plan && handedOff === delivered && watcher === inboxObserver && lost == inboxWatchLost
+    }
+  }
+
   fun statusJson(): String = manager?.statusJson(plan)?.apply {
     put("splitLoader", splitLoaderInstalled)
     put("inboxWatcher", inboxObserver != null)
-    manager?.let { put("autoCut", autoCutAllowed(it)) }
+    manager?.let { put("autoCut", it.autoCutAllowed) }
     autoCut?.let { a -> put("autoCutAttempts", a.attempts); a.lastOutcome?.let { put("autoCutLast", it.toString()) } }
     prewarmer?.lastReport?.let { r ->
       put("prewarm", JSONObject().put("stageMs", r.stageMs).put("warmMs", r.warmMs).put("warmedBytes", r.warmedBytes)
@@ -565,10 +599,6 @@ object HotBundleRuntime {
     reloadGuard.reload("hot-bundle rollback: ${event.reason}")
   }
 
-  /** Explicit opt-in for automatic hot cuts after an inbox push: `files/hot_slots/auto_cut` exists. */
-  private fun autoCutAllowed(current: HotBundleSlotManager): Boolean =
-    current.enabled && File(current.root, HotBundleSlotManager.AUTO_CUT_FILE).exists()
-
   /**
    * Watches `files/hot_inbox` (W2 PR-2): a settled push is staged right away on the io thread instead of
    * at the next cold start. Created by the app so it owns the directory; a linked inbox is never watched.
@@ -590,6 +620,7 @@ object HotBundleRuntime {
     val observer = object : FileObserver(inbox.path, mask) {
       override fun onEvent(event: Int, path: String?) {
         if (event and (DELETE_SELF or MOVE_SELF) != 0) {
+          if (inboxObserver === this) inboxWatchLost = true
           // The inbox went away (rm -rf by root): watch the recreated one shortly.
           main.postDelayed({ synchronized(this@HotBundleRuntime) { stopWatching(); watchInbox(context, scheduler) } }, INBOX_REWATCH_MS)
           return
@@ -599,6 +630,7 @@ object HotBundleRuntime {
     }
     observer.startWatching()
     inboxObserver = observer
+    inboxWatchLost = false
     Log.i(TAG, "inbox watcher on")
   }
 
