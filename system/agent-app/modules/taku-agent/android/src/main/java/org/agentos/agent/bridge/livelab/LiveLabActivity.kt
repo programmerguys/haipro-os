@@ -65,6 +65,10 @@ class LiveLabActivity : Activity() {
   private var state: LiveLabIslandPayloads.State? = null
   private val logLines = ArrayDeque<String>()
 
+  private val capabilityObserver = object : android.database.ContentObserver(main) {
+    override fun onChange(selfChange: Boolean) = reloadCapabilities()
+  }
+  private val screenshots by lazy { LiveScreenshotLab(this) }
   private lateinit var capabilityStatus: TextView
   private lateinit var islandStatus: TextView
   private lateinit var busStatus: TextView
@@ -95,11 +99,15 @@ class LiveLabActivity : Activity() {
 
   override fun onResume() {
     super.onResume()
+    runCatching {
+      contentResolver.registerContentObserver(Uri.parse("content://org.agentos.assistant.agent-gateway/livecap"), false, capabilityObserver)
+    }
     LiveData.get(this).listen(busListener)
     refreshAll()
   }
 
   override fun onPause() {
+    runCatching { contentResolver.unregisterContentObserver(capabilityObserver) }
     LiveData.existing()?.unlisten(busListener)
     super.onPause()
   }
@@ -472,8 +480,10 @@ class LiveLabActivity : Activity() {
 
   private fun reloadCapabilities() {
     work {
+      var revision: String? = null
       val label = runCatching {
         val status = LiveCapGateway.call(this, "status")
+        revision = status.getString("rootRev")
         val entries = status.getJSONObject("active")
         val names = entries.keys().asSequence().sorted().joinToString(" · ") {
           val enabled = entries.getJSONObject(it).getBoolean("enabled")
@@ -482,7 +492,12 @@ class LiveLabActivity : Activity() {
         "Broker · #${status.getLong("seq")} · ${entries.length()} 项能力" +
           "\n${status.getString("rootRev")}" + if (names.isEmpty()) "" else "\n$names"
       }.getOrElse { "无法读取 Broker · ${it.message?.take(80) ?: "UNAVAILABLE"}" }
-      main.post { if (!isFinishing && !isDestroyed) capabilityStatus.text = label }
+      main.post {
+        if (!isFinishing && !isDestroyed) {
+          capabilityStatus.text = label
+          revision?.let(screenshots::changed)
+        }
+      }
     }
   }
 
@@ -517,6 +532,7 @@ class LiveLabActivity : Activity() {
     column.addView(text("Live Lab", 28f, FG, bold = true))
     column.addView(text("活体测试台 · 不连电脑，一键弹出原版挖孔灵动岛和各个活体界面", 13f, FG_DIM).apply { setPadding(0, dp(4), 0, dp(12)) })
 
+    column.addView(screenshots.view())
     capabilityStatus = status()
     column.addView(section("LiveOS · 对象能力", capabilityStatus, listOf(
       "刷新生效版本" to ::reloadCapabilities

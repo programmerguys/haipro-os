@@ -183,6 +183,7 @@ final class LiveCapabilityDefinitions {
                 item.put("revId",rev);
                 active.put(id,item);
             }
+            if (item==null || !item.getBoolean("enabled")) LiveCapabilityGroups.deactivate(next,id);
             checkGraph(active);
             LiveCapabilityHistory.entry(next,id,op,before,rev);
             return new JSONObject().put("capId",id).put("revId",rev).put("enabled",item!=null && item.getBoolean("enabled"));

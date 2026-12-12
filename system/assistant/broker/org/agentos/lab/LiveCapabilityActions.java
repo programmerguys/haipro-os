@@ -15,13 +15,15 @@ final class LiveCapabilityActions implements LiveOsFamilies.Family, LiveOsFamili
     private final IntSupplier foreground;
     private final LiveCapabilityDefinitions definitions;
     private final LiveCapabilitySources sources;
+    private final LiveCapabilityGroups groups;
     private static final Set<String> INSTALLED = Set.of("describe", "status", "receipt",
-            "list", "get", "resolve", "state", "snapshot", "changes", "plan", "preview", "apply", "disable", "enable", "inspect", "undo", "history", "diff", "export", "import-preview");
+            "list", "get", "resolve", "state", "snapshot", "changes", "plan", "preview", "apply", "disable", "enable", "inspect", "undo", "history", "diff", "export", "import-preview", "invoke", "group/get", "group/retry", "group/stop");
 
     LiveCapabilityActions(File haipro) {
         this(new LiveCapabilityStore(new File(haipro, "livecap/0")), () -> {
             try { return PhoneSurf.currentUser(); } catch (Exception unavailable) { return -1; }
         }, LiveCapabilitySources.device(haipro));
+        groups.start(foreground);
     }
 
     LiveCapabilityActions(LiveCapabilityStore store, IntSupplier foreground) {
@@ -31,12 +33,18 @@ final class LiveCapabilityActions implements LiveOsFamilies.Family, LiveOsFamili
     LiveCapabilityActions(LiveCapabilityStore store, IntSupplier foreground, LiveCapabilitySources sources) {
         this.store = store;
         this.sources = sources;
+        groups = new LiveCapabilityGroups(store,sources,System::currentTimeMillis);
         definitions = new LiveCapabilityDefinitions(store, System::currentTimeMillis);
         this.foreground = foreground;
     }
 
+    // Local Fusion projection, never an implicit read of the raw task sources.
+    public JSONObject groupProjection() throws Exception { return groups.projection(); }
+    void refreshGroups() throws Exception { groups.refresh(); }
+
     @Override public void cleanCapabilities() throws Exception {
         store.rescue();
+        groups.wake();
     }
 
     private void owner() throws Refusal { require(foreground.getAsInt() == 0, "USER_UNAVAILABLE"); }
@@ -85,8 +93,48 @@ final class LiveCapabilityActions implements LiveOsFamilies.Family, LiveOsFamili
             JSONObject current = store.snapshot();
             JSONObject status = new JSONObject().put("schema", current.getString("schema")).put("rootRev", current.getString("rootRev"))
                     .put("seq", current.getLong("seq")).put("count", current.getJSONObject("active").length());
+            if (current.optBoolean("readOnly")) return status.put("readOnly",true)
+                    .put("recoveryReason",current.opt("recoveryReason")).put("active",current.getJSONObject("active"));
             if (method.equals("changes") && current.getLong("seq") == args.optLong("seq",-1)) return status.put("unchanged",true);
             return status.put("active",current.getJSONObject("active"));
+        }
+        if(method.equals("group/get")) return groups.get(args);
+        if(method.equals("group/stop") || method.equals("group/retry")) return groups.change(method,args);
+        if("instance".equals(args.opt("scope"))) {
+            if(method.equals("plan"))return groups.plan(args);
+            if(method.equals("apply") || method.equals("undo"))return groups.change(method,args);
+        }
+        if(method.equals("preview") && args.optString("planId","").startsWith("instance-")) return groups.preview(args);
+        if ("screenshot".equals(args.opt("type"))) {
+            if(method.equals("list")) return LiveScreenshotActions.list(args);
+            if(method.equals("resolve") || method.equals("get")) return LiveScreenshotActions.resolve(args);
+        }
+        if (method.equals("invoke")) {
+            only(args,"capId","revId","targets","requestId","expectedRootRev");
+            String name=key(args,"capId");
+            JSONObject state=store.snapshot();
+            require(!state.optBoolean("readOnly"),"STORE_READ_ONLY");
+            if(args.has("requestId")){
+                JSONObject duplicate=store.replay(method,args);
+                if(duplicate!=null)return duplicate;
+            }
+            JSONObject active=state.getJSONObject("active").optJSONObject(name);
+            require(active!=null && active.getBoolean("enabled"),"CAPABILITY_NOT_FOUND");
+            require(active.getString("revId").equals(args.opt("revId")),"STALE_TARGET");
+            JSONObject def=active.getJSONObject("definition");
+            JSONArray targets=args.getJSONArray("targets");
+            require(targets.length()==LiveCapabilityDefinitions.arity(def),"INVALID_TARGETS");
+            JSONObject target=targets.getJSONObject(0);
+            if("screenshot".equals(LiveCapabilityDefinitions.type(def))) {
+                only(target,"objectRef","sourceRev");
+                JSONObject draft=LiveScreenshotActions.cite(new JSONObject().put("objectRef",target.get("objectRef"))
+                        .put("expectedSourceRev",target.get("sourceRev")));
+                require(state.getString("rootRev").equals(store.snapshot().get("rootRev")),"STALE_TARGET");
+                return draft;
+            }
+            if(targets.length()==2) return groups.bind(args,def);
+            JSONObject selected=LiveCapabilitySources.resolve(sources.list(),target);
+            return new JSONObject().put("task",selected).put("show",LiveCapabilityDefinitions.show(def));
         }
         if (method.equals("list")) {
             only(args,"type","limit","offset");
@@ -140,7 +188,11 @@ final class LiveCapabilityActions implements LiveOsFamilies.Family, LiveOsFamili
                 require(current.getString("rootRev").equals(plan.getString("expectedRootRev")),"PLAN_STALE");
                 return plan.put("previous",current.getJSONObject("active").opt(id)).put("effectCount",0);
             }
-            case "apply": case "disable": case "enable": case "undo": return definitions.mutate(method,args);
+            case "apply": case "disable": case "enable": case "undo": {
+                JSONObject result=definitions.mutate(method,args);
+                groups.wake();
+                return result;
+            }
             default: throw new Refusal("LIVE_CAP_NOT_READY");
         }
     }

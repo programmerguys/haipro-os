@@ -15,7 +15,7 @@ classes="$(mktemp -d "$PWD/out/livecap-host/classes.XXXXXXXX")"
 lab=system/assistant/broker/org/agentos/lab
 tests=system/assistant/tests/livecap/org/agentos/lab
 "$jdk/bin/javac" --release 17 -Xlint:all -Werror -cp "$jar" -d "$classes" \
-  "$lab"/{LiveOsFamilies,EvolveObjects}.java "$lab"/LiveCap*.java "$tests"/*.java
+  "$lab"/{LiveOsFamilies,EvolveObjects}.java "$lab"/LiveCap*.java "$lab"/LiveScreenshotActions.java "$tests"/*.java
 for file in "$tests"/*Test.java; do
   testname="$(basename "$file" .java)"
   "$jdk/bin/java" -Djava.io.tmpdir="$PWD/out/livecap-host" -cp "$classes:$jar" "org.agentos.lab.$testname"
