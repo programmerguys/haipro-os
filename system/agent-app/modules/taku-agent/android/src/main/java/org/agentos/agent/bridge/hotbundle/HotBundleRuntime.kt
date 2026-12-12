@@ -258,7 +258,13 @@ object HotBundleRuntime {
   private fun createManager(context: Context): HotBundleSlotManager {
     val anchors = ArrayList<TrustAnchors>()
     try {
-      context.assets.open(TRUST_ASSET).use { anchors += TrustAnchors.parse(it.readBytes().toString(Charsets.UTF_8)) }
+      val trust = context.assets.open(TRUST_ASSET).use { it.readBytes().toString(Charsets.UTF_8) }
+      val fixed = TrustAnchors.parse(trust)
+      if (fixed.size > 0) anchors += fixed
+      if (JSONObject(trust).has("deviceSigner") && !File(context.filesDir, "hot_slots/disabled").exists()) {
+        val device = DeviceSignerTrust.fromInstalledApk(context)
+        if (device != null) anchors += device else Log.w(TAG, "device signer unavailable for this launch")
+      }
     } catch (_: java.io.FileNotFoundException) {
     } catch (e: Exception) { Log.w(TAG, "APK trust ignored: ${e.message}") }
     for (path in SYSTEM_TRUST) {
