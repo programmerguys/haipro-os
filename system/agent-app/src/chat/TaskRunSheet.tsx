@@ -18,7 +18,8 @@
  *
  * It holds no run state: the host passes the record (hooks/taskRunFeed) and the two writes.
  */
-import React, {useEffect, useState} from 'react';
+import React, {useEffect, useRef, useState} from 'react';
+import {anchorAt, taskContinuity, type TaskCarry} from './taskContinuity';
 import {Animated, Easing, Pressable, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
 import {RoundButton} from './ChatOverlays';
 import {chatColors, chatMetrics, chatType, themedStyles} from './chatTheme';
@@ -67,10 +68,12 @@ export interface TaskRunSheetProps {
   /** Opens with these blocks expanded (the gallery). */
   initialExpanded?: readonly string[];
   initialDraft?: string;
+  carry?: TaskCarry;
+  hostFocused?: boolean;
 }
 
 export function TaskRunSheet({task, view, language, now: fixedNow, hostHeight, bottomInset, loading = false, failed = false, canSteer = true,
-  onSteer, onStop, onClose, initialExpanded = [], initialDraft = ''}: TaskRunSheetProps) {
+  onSteer, onStop, onClose, initialExpanded = [], initialDraft = '', carry, hostFocused = true}: TaskRunSheetProps) {
   const t = projectsTextFor(language), zh = language === 'zh';
   const motion = useMotionAllowed();
   const height = Math.round(hostHeight * SHEET_SHARE);
@@ -78,14 +81,47 @@ export function TaskRunSheet({task, view, language, now: fixedNow, hostHeight, b
   useEffect(() => {
     Animated.timing(rise, {toValue: 0, duration: motion ? 280 : 0, easing: Easing.bezier(0.22, 1, 0.36, 1), useNativeDriver: true}).start();
   }, [rise, motion]);
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set(initialExpanded));
-  const [draft, setDraft] = useState(initialDraft);
+  const [continuity] = useState(() => taskContinuity(carry));
+  const input = useRef<React.ComponentRef<typeof TextInput>>(null);
+  const scroller = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const rows = useRef(new Map<string, number>());
+  const pendingAnchor = useRef(continuity.saved);
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set(continuity.saved?.expanded ?? initialExpanded));
+  const [draft, setDraft] = useState(continuity.draft || initialDraft);
   const [sending, setSending] = useState(false);
-  const [notice, setNotice] = useState('');
+  const [notice, setNotice] = useState(continuity.saved?.pending
+    ? (zh ? '上次操作的结果待核实，未重复提交。' : 'Check the previous operation. It was not repeated.') : '');
   const [stopping, setStopping] = useState(false);
   const open = stripOpen(task);
   const now = useClock(open, fixedNow);
   const live = liveBlockId(view, open);
+  useEffect(() => continuity.mount(), [continuity]);
+  useEffect(() => {
+    if (!hostFocused) continuity.blur();
+  }, [hostFocused, continuity]);
+  useEffect(() => { continuity.patch({expanded: [...expanded]}); }, [continuity, expanded]);
+  useEffect(() => {
+    const prior = continuity.saved;
+    if (!prior?.focused || !hostFocused || !open || !canSteer) return;
+    const length = continuity.draft.length;
+    const frame = requestAnimationFrame(() => {
+      input.current?.focus();
+      input.current?.setSelection(Math.min(prior.selStart, length), Math.min(prior.selEnd, length));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [continuity, hostFocused, open, canSteer]);
+  const rememberRow = (id: string, y: number) => {
+    rows.current.set(id, y);
+    const prior = pendingAnchor.current;
+    if (prior?.anchor && prior.anchor === id) {
+      pendingAnchor.current = null;
+      scroller.current?.scrollTo({y: y + prior.offset, animated: false});
+    }
+  };
+  const typed = (value: string) => {
+    setDraft(value);
+    continuity.updateDraft(value);
+  };
   const toggle = (id: string) => setExpanded(previous => {
     const next = new Set(previous);
     if (next.has(id)) next.delete(id); else next.add(id);
@@ -93,28 +129,33 @@ export function TaskRunSheet({task, view, language, now: fixedNow, hostHeight, b
   });
   const send = async () => {
     const text = draft.trim();
-    if (!text || sending) return;
+    if (!text || sending || !continuity.command('steer')) return;
     setSending(true);
     setNotice('');
     setDraft('');
     try {
       await onSteer(text);
+      continuity.updateDraft('');
     } catch (problem) {
       const code = (problem as {code?: unknown})?.code;
-      setDraft(text);
+      typed(draft);
       setNotice(code === 'DELEGATE_BUSY' ? t.steerBusy : code === 'STEER_UNSUPPORTED' ? t.steerUnsupported : t.steerFailed);
     } finally {
+      continuity.finish();
       setSending(false);
     }
   };
   const stop = async () => {
-    if (!onStop || stopping) return;
+    if (!onStop || stopping || !continuity.command('stop')) return;
     setStopping(true);
-    try { await onStop(); } catch { /* The status read shows whether it stopped. */ } finally { setStopping(false); }
+    try { await onStop(); } catch { /* The status read shows whether it stopped. */ } finally { continuity.finish(); setStopping(false); }
   };
   const model = friendlyModel(task.model ?? '');
   const who = [task.device?.label ?? t.thisPhone, model].filter(Boolean).join(' · ');
-  return <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
+  return <View style={StyleSheet.absoluteFill} pointerEvents="box-none"
+    onTouchStart={() => continuity.hold('gesture', true)}
+    onTouchEnd={e => { if (!e.nativeEvent.touches.length) continuity.hold('gesture', false); }}
+    onTouchCancel={() => continuity.hold('gesture', false)}>
     <Pressable testID="task-sheet-scrim" accessibilityLabel={t.close} onPress={onClose} style={[StyleSheet.absoluteFill, styles.scrim]}/>
     <Animated.View testID="task-sheet" accessibilityViewIsModal
       style={[styles.sheet, {height, transform: [{translateY: rise.interpolate({inputRange: [0, 1], outputRange: [0, height]})}]}]}>
@@ -134,11 +175,23 @@ export function TaskRunSheet({task, view, language, now: fixedNow, hostHeight, b
         </View>
         <RoundButton icon="close" iconSize={16} size={36} label={t.close} testID="task-sheet-close" onPress={onClose}/>
       </View>
-      <ScrollView testID="task-sheet-blocks" style={styles.grow} contentContainerStyle={styles.blocks} keyboardShouldPersistTaps="handled">
+      <ScrollView ref={scroller} testID="task-sheet-blocks"
+        scrollEventThrottle={100}
+        onScrollBeginDrag={() => { pendingAnchor.current = null; }}
+        onContentSizeChange={() => {
+          const prior = pendingAnchor.current;
+          if (prior && !loading && !view.blocks.some(block => block.id === prior.anchor)) {
+            pendingAnchor.current = null;
+            scroller.current?.scrollTo({y: prior.y, animated: false});
+          }
+        }}
+        onScroll={event => {
+          if (pendingAnchor.current === null) continuity.patch(anchorAt(rows.current, event.nativeEvent.contentOffset.y));
+        }} style={styles.grow} contentContainerStyle={styles.blocks} keyboardShouldPersistTaps="handled">
         <PromptBlock text={view.prompt} t={t} language={language}/>
         {view.blocks.map(block => block.kind === 'steer'
-          ? <SteerBlockView key={block.id} block={block} t={t}/>
-          : <WorkBlockView key={block.id} block={block} t={t} live={block.id === live} expanded={block.id === live || expanded.has(block.id)}
+          ? <SteerBlockView key={block.id} block={block} t={t} onPosition={rememberRow}/>
+          : <WorkBlockView key={block.id} block={block} t={t} onPosition={rememberRow} live={block.id === live} expanded={block.id === live || expanded.has(block.id)}
             onToggle={() => toggle(block.id)}/>)}
         {open && !failed && !view.blocks.length && <WaitingBlock text={loading ? t.loadingRun : t.waitingOutput} zh={zh}/>}
         {!open && loading && !view.blocks.length && <Text style={[chatType.bodyMd(zh), styles.tertiary, styles.note]}>{t.loadingRun}</Text>}
@@ -148,7 +201,13 @@ export function TaskRunSheet({task, view, language, now: fixedNow, hostHeight, b
       <View style={[styles.bar, {paddingBottom: Math.max(12, bottomInset + 12)}]}>
         {!!notice && <Text testID="task-sheet-notice" accessibilityLiveRegion="polite" style={[chatType.bodySm(zh), styles.notice]}>{notice}</Text>}
         <View style={styles.barRow}>
-          <TextInput testID="task-steer-input" value={draft} onChangeText={setDraft} editable={canSteer && !sending}
+          <TextInput ref={input} testID="task-steer-input" value={draft} onChangeText={typed} editable={canSteer && !sending}
+            onFocus={() => { continuity.hold('editor', true); continuity.patch({focused: true}); }}
+            onBlur={() => { continuity.hold('editor', false); continuity.patch({focused: false}); }}
+            onSelectionChange={event => {
+              const {start, end} = event.nativeEvent.selection;
+              continuity.patch({selStart: start, selEnd: end});
+            }}
             placeholder={t.steerPlaceholder} placeholderTextColor={chatColors.placeholder} accessibilityLabel={t.steerPlaceholder}
             returnKeyType="send" onSubmitEditing={() => { void send(); }} blurOnSubmit={false}
             style={[chatType.bodyMd(containsChinese(draft) || zh), styles.primary, styles.input]}/>
@@ -210,12 +269,12 @@ export function WaitingBlock({text, zh}: {text: string; zh: boolean}) {
 }
 
 /** One step of the run: a compact line, open to its full output on a tap; the live one open with a pulsing cursor. */
-export function WorkBlockView({block, t, live, expanded, onToggle}: {block: WorkBlock; t: ProjectsText; live: boolean; expanded: boolean; onToggle: () => void}) {
+export function WorkBlockView({block, t, live, expanded, onToggle, onPosition}: {onPosition?: (id: string, y: number) => void; block: WorkBlock; t: ProjectsText; live: boolean; expanded: boolean; onToggle: () => void}) {
   const failed = block.status === 'failed';
   const ink = failed ? chatColors.statusFailed : block.kind === 'result' ? chatColors.textSecondary : chatColors.textTertiary;
   const hasDetail = !!block.detail.trim() && block.detail.trim() !== block.title.trim();
   const title = block.title || kindLabel(block.kind, t);
-  return <View testID={`run-block-${block.id}`} style={[styles.block, block.kind === 'result' && styles.resultBlock, live && styles.liveBlock]}>
+  return <View onLayout={event => onPosition?.(block.id, event.nativeEvent.layout.y)} testID={`run-block-${block.id}`} style={[styles.block, block.kind === 'result' && styles.resultBlock, live && styles.liveBlock]}>
     <Pressable testID={`run-block-toggle-${block.id}`} accessibilityRole="button" accessibilityState={{expanded}} disabled={live || !hasDetail}
       accessibilityLabel={`${kindLabel(block.kind, t)}: ${title}${hasDetail ? `, ${expanded ? t.showLess : t.showMore}` : ''}`}
       onPress={onToggle} style={styles.blockHead}>
@@ -231,9 +290,9 @@ export function WorkBlockView({block, t, live, expanded, onToggle}: {block: Work
 }
 
 /** An instruction added halfway: across the record, with the work it caused flowing on below. */
-export function SteerBlockView({block, t}: {block: SteerBlock; t: ProjectsText}) {
+export function SteerBlockView({block, t, onPosition}: {onPosition?: (id: string, y: number) => void; block: SteerBlock; t: ProjectsText}) {
   const time = clockTime(block.atMs);
-  return <View testID={`steer-block-${block.id}`} style={styles.steer}>
+  return <View onLayout={event => onPosition?.(block.id, event.nativeEvent.layout.y)} testID={`steer-block-${block.id}`} style={styles.steer}>
     <View style={styles.steerHead}>
       <Text style={[chatType.bodySmMedium(true), styles.steerLabel]}>{t.steerLabel}</Text>
       {!!time && <Text style={[chatType.bodySm(), styles.placeholder]}>{time}</Text>}

@@ -132,6 +132,9 @@ class HotCutCoordinator(
   private val listener: () -> HotCutListener? = { null },
   /** A React Activity is in front: the TRIAL launch is recorded armed in the promotion's own transaction. */
   private val foreground: () -> Boolean = { false },
+  /** Recheck after JS acknowledged and the state snapshot flushed. No slot may be touched if input resumed. */
+  private val inputReady: () -> Boolean = { true },
+  private val abandon: () -> Unit = {},
 ) {
   sealed class Outcome {
     data class Started(val plan: LaunchPlan, val barrier: HotCutAnimationBarrier.Result, val cut: SurfaceLazyInvalidationRegistry.CutPlan) : Outcome()
@@ -157,18 +160,28 @@ class HotCutCoordinator(
       log("hot-cut postponed: ${gate.reason}")
       return Outcome.Postponed(gate.reason, gate)
     }
-    try { snapshot?.flush() } catch (e: Exception) { log("snapshot flush failed: ${e.message}") }
+    try { snapshot?.flush() } catch (e: Exception) {
+      log("snapshot flush failed: ${e.message}")
+      abandon()
+      return Outcome.Postponed("snapshot-unavailable", gate)
+    }
+    if (!runCatching { inputReady() }.getOrDefault(false)) {
+      abandon()
+      return Outcome.Postponed("BUSY_INPUT", gate)
+    }
     val cut = surfaces.beginCut()
     t.mark(HotCutTimeline.PREPARED, clock())
     val plan = try {
       manager.resolveForLaunch(promotePending = true, armed = foreground()) { phase -> t.mark(phase, clock()) }
     } catch (e: Exception) {
+      abandon()
       surfaces.abortCut(cut) // nothing was promoted or reloaded: the surfaces are still current
       throw e
     }
     t.mark(HotCutTimeline.STATE, clock())
     if (plan.slot != pending || !plan.trial) {
       // The pending build did not verify any more (dropped, not quarantined); nothing was reloaded.
+      abandon()
       surfaces.abortCut(cut)
       tellListener { it.onCutAborted(cut) }
       log("hot-cut abandoned: pending ${pending.id} did not promote (${plan.reason})")

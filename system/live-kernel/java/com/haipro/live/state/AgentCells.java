@@ -65,6 +65,7 @@ public final class AgentCells {
         new Entry("session.current", "session/current", "js", AGENT, true, 1, 1, 512, 0, "session", true),
         new Entry("nav.route", "nav/route", "js", AGENT, true, 1, 1, 10240, DAY, "route", true),
         new Entry("panel.open", "panel/<host>", "js", AGENT, true, 1, 1, 1024, 10 * MINUTE, "panel", true),
+        new Entry("task.panel", "task-panel/<host>", "js", AGENT, true, 1, 1, 8192, 10 * MINUTE, "panel", true),
         new Entry("draft", "draft/<session>", "js", HOT_CUT, false, 0, 0, 16384, 0, "composer", true),
         new Entry("scroll", "scroll/<view>", "js", HOT_CUT, false, 0, 0, 16384, 7 * DAY, "composer", true),
         new Entry("composer.attachments", "composer/<session>/attachments", "js", AGENT, true, 1, 1, 2048, DAY, "composer", true),

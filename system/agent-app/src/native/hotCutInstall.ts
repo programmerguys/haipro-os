@@ -16,7 +16,7 @@ export const hotCut = createHotCutParticipant(native, {prepare: () => { voiceHot
 /** Fine-grained hot-cut state (draft / scroll / current session); no-ops while hot bundles are off. */
 export const hotCutState = createStateSnapshot(native);
 
-function hotBundlesEnabled(): boolean {
+export function hotBundlesEnabled(): boolean {
   try { return native?.hotCutEnabled?.() === true; } catch { return false; }
 }
 

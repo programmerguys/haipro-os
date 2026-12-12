@@ -13,6 +13,8 @@ import android.os.Looper
 import android.security.FileIntegrityManager
 import android.util.Log
 import android.view.Choreographer
+import android.view.inputmethod.BaseInputConnection
+import android.widget.EditText
 import com.facebook.react.ReactHost
 import com.facebook.react.ReactInstanceEventListener
 import com.facebook.react.bridge.ReactContext
@@ -20,6 +22,7 @@ import com.facebook.react.common.build.ReactBuildConfig
 import java.io.File
 import java.lang.ref.WeakReference
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -97,7 +100,11 @@ object HotBundleRuntime {
   fun listenQuiesce(emitter: QuiesceEmitter) = quiesceEmitter.set(emitter)
 
   /** The runtime behind [emitter] is gone; clears the slot only if nobody newer took it meanwhile. */
-  fun releaseQuiesceEmitter(emitter: QuiesceEmitter?): Boolean = emitter != null && quiesceEmitter.compareAndSet(emitter, null)
+  fun releaseQuiesceEmitter(emitter: QuiesceEmitter?): Boolean {
+    if (emitter == null) return false
+    busyEmitter.compareAndSet(emitter, null)
+    return quiesceEmitter.compareAndSet(emitter, null)
+  }
   private var watchdog: HotBundleWatchdog? = null
   /** Anti-brick escape hatch (volume up + down held 3 s, or the adb broadcast); see [escapeToGoldenShell]. */
   @Volatile private var escapeHatch: EscapeHatchController? = null
@@ -118,6 +125,41 @@ object HotBundleRuntime {
   private val reloadWatch = guarded("hot-bundle-reload-watch")
   private val armer = HotBundleArmer(control, { plan }, { reactForeground.foreground }, { watchdog?.arm(it) }, { watchdog?.disarm() })
   private val commitGate = HotBundleCommitGate(control, ::commitNow)
+  // Home depends on the bridge. Register its process-wide shim without reversing that dependency.
+  @Volatile var endVoiceArm: (() -> Unit)? = null
+  private val settlement = CutSettlement { endVoiceArm?.invoke() }
+  private val busyEmitter = AtomicReference<QuiesceEmitter?>(null)
+  private var foregroundActivity: WeakReference<Activity>? = null
+
+  fun moduleLaunch(): LaunchPlan? = delivered
+
+  fun inputBusy(owner: QuiesceEmitter?, active: Boolean): Boolean {
+    if (owner == null || owner !== quiesceEmitter.get()) return false
+    if (active) busyEmitter.set(owner) else busyEmitter.compareAndSet(owner, null)
+    return true
+  }
+
+  /** Called on the cut I/O executor. Never block the main or JS thread on an IME inspection. */
+  private fun inputReady(): Boolean {
+    val owner = quiesceEmitter.get() ?: return false
+    if (owner === busyEmitter.get()) return false
+    val checked = CountDownLatch(1)
+    var clear = false
+    if (!main.post {
+        try {
+          val focus = foregroundActivity?.get()?.currentFocus
+          clear = when {
+            focus == null -> true
+            focus is EditText -> focus.text?.let {
+              BaseInputConnection.getComposingSpanStart(it) < 0 && BaseInputConnection.getComposingSpanEnd(it) < 0
+            } ?: false
+            else -> !focus.onCheckIsTextEditor()
+          }
+        } catch (e: RuntimeException) { Log.w(TAG, "input inspection failed", e) }
+        finally { checked.countDown() }
+      }) return false
+    return checked.await(100, TimeUnit.MILLISECONDS) && clear && owner === quiesceEmitter.get() && owner !== busyEmitter.get()
+  }
   /** Escape, rollback and hot-cut plan changes run under this runtime's monitor (see [PlanTransitions]). */
   private val transitions = PlanTransitions(this)
   private val reloadGuard = HotBundleReloadGuard(::startReload, ::fallbackToBuiltin) { message, error -> Log.e(TAG, message, error) }
@@ -160,7 +202,8 @@ object HotBundleRuntime {
       }
       coordinator = HotCutCoordinator(created, barrier, surfaces, snapshot, object : SurfaceController {
         override fun detach(id: String) { surfaceController?.detach(id) }
-      }, ::reloadForCut, log = { Log.i(TAG, it) }, listener = { cutListener }, foreground = { reactForeground.foreground })
+      }, ::reloadForCut, log = { Log.i(TAG, it) }, listener = { cutListener }, foreground = { reactForeground.foreground },
+        inputReady = ::inputReady, abandon = { endVoiceArm?.invoke() })
       val onIo = HotBundleScheduler { delay, task ->
         val runnable = Runnable { io.execute { runCatching { task.run() }.onFailure { Log.w(TAG, "hot-bundle io task failed", it) } } }
         timers.postDelayed(runnable, delay)
@@ -174,6 +217,7 @@ object HotBundleRuntime {
       override fun onActivityResumed(activity: Activity) {
         // Only a React host counts: a native page (setup, menu review) shows no JS frame to wait for.
         if (!reactForeground.onResumed(activity)) return
+        foregroundActivity = WeakReference(activity)
         maybeArm()
         // A first-frame report JS sent before this Activity resumed is replayed after its first frame.
         Choreographer.getInstance().postFrameCallback { if (reactForeground.foreground) commitGate.onForeground(plan) }
@@ -299,6 +343,7 @@ object HotBundleRuntime {
   }
 
   private fun leftForeground(activity: Activity) {
+    if (foregroundActivity?.get() === activity) foregroundActivity = null
     if (reactForeground.onLeft(activity)) armer.background()
   }
 
@@ -350,30 +395,40 @@ object HotBundleRuntime {
    * src/native/hotBundle.ts). Only admits the report (see [HotBundleCommitGate]); the state fsync runs on
    * the control thread so it never delays the frames right after the first one.
    */
-  fun commitReady(): String {
+  fun commitReady(moduleLaunch: LaunchPlan? = delivered): String {
     if (manager == null || watchdog == null) return JSONObject().put("result", "off").toString()
     val current = plan
+    if (current != null && !current.sameLaunch(moduleLaunch)) return JSONObject().put("result", "undelivered").toString()
     val result = commitGate.request(current, delivered, reactForeground.foreground)
+    if (current != null && !current.trial && current.sameLaunch(delivered)) settlement.finish(current, null)
     when (result) {
       HotBundleCommitGate.WITHHELD -> Log.w(TAG, "drill withhold-commit: ignoring the first-frame commit of ${current?.buildId}")
       HotBundleCommitGate.DEFERRED -> Log.i(TAG, "first frame of ${current?.buildId} reported before a React Activity resumed; held")
       HotBundleCommitGate.UNDELIVERED -> Log.w(TAG, "first frame reported for ${current?.buildId}, which React Native did not load")
     }
-    return JSONObject().put("result", result).put("buildId", current?.buildId ?: JSONObject.NULL).toString()
+    return JSONObject().put("result", result).put("buildId", current?.buildId ?: JSONObject.NULL)
+      .put("launchAt", current?.launchAt ?: JSONObject.NULL).put("nativeSettlement", true).toString()
   }
 
   /** Control thread: settles the TRIAL of [current] unless a newer launch replaced it meanwhile. */
   private fun commitNow(current: LaunchPlan) {
     val dog = watchdog ?: return
-    if (plan?.launchAt != current.launchAt) return
+    if (current !== plan || !current.sameLaunch(delivered)) return
     val result = dog.commitReady(current)
     Log.i(TAG, "first-frame commit of ${current.buildId}: $result")
+    if (current !== plan || result !is CommitResult.Committed) return
+    settlement.finish(current, result)
     // A push that arrived during this TRIAL was parked in the inbox: stage it now.
-    if (inboxParked && result is CommitResult.Committed) inboxDebouncer?.retry(0)
     coordinator?.let { cut ->
-      cut.onCommitReady()
-      main.post { Choreographer.getInstance().postFrameCallback { cut.onFirstFrame() } }
+      val timeline = cut.timeline
+      if (timeline != null && timeline.buildId == current.buildId && current === plan) {
+        cut.onCommitReady()
+        main.post { Choreographer.getInstance().postFrameCallback {
+          if (current === plan && cut.timeline === timeline) cut.onFirstFrame()
+        } }
+      }
     }
+    if (inboxParked) inboxDebouncer?.retry(0)
     if (current.drill == "crash-early") {
       main.postDelayed({ throw IllegalStateException("hot-bundle drill crash-early (${current.buildId})") }, CRASH_EARLY_DELAY_MS)
     }
@@ -423,6 +478,7 @@ object HotBundleRuntime {
     val current = manager ?: return
     val adopted = transitions.adoptCut(current, next) {
       plan = next
+      settlement.expect(next)
       delivered = null
       commitGate.reset()
     }
@@ -464,7 +520,7 @@ object HotBundleRuntime {
   private fun fallbackToBuiltin(): Boolean {
     synchronized(this) {
       if (plan?.slot == Slot.BUILTIN) return false
-      plan = LaunchPlan.builtin(System.currentTimeMillis(), "reload-failed")
+      plan = LaunchPlan.builtin(System.currentTimeMillis(), "reload-failed").also(settlement::expect)
       delivered = null
       commitGate.reset()
     }
@@ -502,7 +558,7 @@ object HotBundleRuntime {
     // arriving meanwhile must not settle the fallback.
     transitions.atomically {
       delivered = null
-      plan = current.resolveForLaunch(promotePending = false)
+      plan = current.resolveForLaunch(promotePending = false).also(settlement::expect)
       commitGate.reset()
     }
     maybeArm()

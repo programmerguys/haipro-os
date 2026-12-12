@@ -39,7 +39,10 @@ import {failureOf, insertDictation, type DraftSelection} from '../chat/dictation
 import {useReplySpeechState, useVoiceChatFocus} from '../chat/useVoiceChatFocus';
 import {openVoiceSettings, stopReplySpeech} from '../native/voice';
 import {openAiSetup} from '../native/aiSetup';
-import {chatHotCut} from '../native/hotCutInstall';
+import {chatHotCut, hotCut, hotCutState, hotBundlesEnabled} from '../native/hotCutInstall';
+import {restoredTask, taskPlaceId} from '../chat/taskContinuity';
+import {stateCells} from '../state/agentState';
+import {CELLS, keys as stateKeys} from '../state/restoreContract';
 import {useAttachmentMemory, useComposerFocusMemory, usePanelMemory, useRestoredPanels} from '../state/useChatStateCells';
 import {DictationBar} from './DictationBar';
 import {ChatSidebar} from '../chat/ChatSidebar';
@@ -896,11 +899,17 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const stripShown = !bareChrome && stripList.length > 0;
   // A capsule pulls the Task's run up from the bottom; the conversation stays. The sheet belongs to the conversation it
   // was opened in, and its live status replaces the capsule's once read.
-  const [openRun, setOpenRun] = useState<{task: StripTask; threadId: string} | null>(null);
-  const runTask = openRun?.threadId === props.draftSessionId ? openRun.task : null;
+  const [restoreRun] = useState(() => hotBundlesEnabled() ? stateCells.read(stateKeys.taskPanel(host.viewScope), CELLS.taskPanel).value : null);
+  // undefined waits for the scoped list, null records an explicit close.
+  const [openRun, setOpenRun] = useState<{task: StripTask; threadId: string} | null | undefined>(undefined);
+  const runTask = openRun === undefined ? restoredTask(restoreRun, props.draftSessionId, allTaskList)
+    : openRun?.threadId === props.draftSessionId ? openRun.task : null;
   const run = useTaskRun(runTask, language);
   const sheetTask = runTask ? {...(allTaskList.find(task => task.id === runTask.id) ?? runTask), status: run.snapshot.status} : null;
-  const closeRun = useCallback(() => setOpenRun(null), [setOpenRun]);
+  const closeRun = useCallback(() => {
+    if (hotBundlesEnabled()) stateCells.clear(stateKeys.taskPanel(host.viewScope), CELLS.taskPanel);
+    setOpenRun(null);
+  }, [host.viewScope]);
   const openDelegation = (delegation: Delegation) => {
     Keyboard.dismiss();
     setOpenRun({task: {...stripFromDelegation(delegation, remoteTasks.roster), prompt: delegation.prompt ?? ''}, threadId: props.draftSessionId});
@@ -1681,7 +1690,9 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       onSetPinned={pinned => projectsStore().setPinned(activeProject.id, pinned)}
       onOpenTask={task => { Keyboard.dismiss(); setOpenRun({task, threadId: props.draftSessionId}); }}
       onClose={closeBotSettings}/>}
-    {sheetTask && <TaskRunSheet task={sheetTask} view={run.snapshot.view} language={language} hostHeight={hostHeight}
+    {sheetTask && <TaskRunSheet task={sheetTask} key={taskPlaceId(props.draftSessionId, sheetTask)} hostFocused={isFocused}
+      carry={{host: host.viewScope, identity: taskPlaceId(props.draftSessionId, sheetTask), cells: stateCells,
+        mirror: hotCutState, guard: hotCut, enabled: hotBundlesEnabled() && !!props.draftSessionId}} view={run.snapshot.view} language={language} hostHeight={hostHeight}
       bottomInset={keyboardVisible ? space.bottom : insets.bottom} loading={run.snapshot.loading} failed={run.snapshot.failed} canSteer={run.snapshot.canSteer}
       onSteer={text => run.feed ? run.feed.steer(text) : Promise.reject(Object.assign(new Error('STEER_UNSUPPORTED'), {code: 'STEER_UNSUPPORTED'}))}
       onStop={sheetTask.taskId || sheetTask.threadId ? () => run.feed?.stop() ?? Promise.resolve() : undefined} onClose={closeRun}/>}

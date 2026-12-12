@@ -95,7 +95,7 @@ class HotBundleCommitGate(private val executor: Executor, private val commit: (L
     val current = plan?.takeIf { it.slot != Slot.BUILTIN } ?: return BUILTIN
     if (!current.trial) return NOT_TRIAL
     // Never commit a build React Native did not load (e.g. a plan resolved but the loader fell back).
-    if (delivered?.launchAt != current.launchAt) return UNDELIVERED
+    if (!current.sameLaunch(delivered)) return UNDELIVERED
     if (current.drill == "withhold-commit") return WITHHELD
     if (!foreground) {
       deferred = current
@@ -111,7 +111,7 @@ class HotBundleCommitGate(private val executor: Executor, private val commit: (L
   fun onForeground(plan: LaunchPlan?): Boolean {
     val waiting = deferred ?: return false
     deferred = null
-    if (plan == null || plan.launchAt != waiting.launchAt || plan.slot != waiting.slot) return false
+    if (!waiting.sameLaunch(plan)) return false
     executor.execute { commit(waiting) }
     return true
   }
@@ -157,5 +157,25 @@ class HotBundleReloadGuard(
         if (second != null) log("APK-bundle fallback reload failed too; React stays down until the next launch", second)
       }
     }
+  }
+}
+
+/** Launch timestamps alone are insufficient: two different builds can be launched within one clock tick. */
+internal fun LaunchPlan.sameLaunch(other: LaunchPlan?): Boolean =
+  other != null && launchAt == other.launchAt && slot == other.slot && buildId == other.buildId
+
+/** Release a native hold once, on the actual commit or the first delivered frame of its fallback. */
+internal class CutSettlement(private val settle: () -> Unit) {
+  private var target: LaunchPlan? = null
+
+  @Synchronized fun expect(plan: LaunchPlan) { target = plan }
+
+  @Synchronized fun finish(current: LaunchPlan, result: CommitResult?): Boolean {
+    if (!current.sameLaunch(target)) return false
+    if (current.trial && (result !is CommitResult.Committed || result.buildId != current.buildId || result.slot != current.slot)) return false
+    if (result is CommitResult.Ignored) return false
+    target = null
+    settle()
+    return true
   }
 }

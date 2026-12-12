@@ -36,7 +36,11 @@ export type AudioIoShimStatus = {
  */
 export function settlesAfterCommit(response: string | null | undefined): boolean {
   let result: unknown;
-  try { result = JSON.parse(response ?? '')?.result; } catch { return false; }
+  try {
+    const receipt = JSON.parse(response ?? '');
+    if (receipt?.nativeSettlement === true) return false; // generation-checked native callback owns the arm
+    result = receipt?.result;
+  } catch { return false; }
   return result === 'Committed' || result === 'AlreadyCommitted' || result === 'builtin' || result === 'off';
 }
 

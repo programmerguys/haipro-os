@@ -102,9 +102,10 @@ test('only answers that rule out a rollback reload settle the hold', () => {
     assert.equal(settlesAfterCommit(JSON.stringify({result})), true, result);
   }
   // A withheld (drill), undelivered or ignored commit leaves the 3 s watchdog running: stay armed.
-  for (const result of ['withheld', 'undelivered', 'Ignored']) {
+  for (const result of ['scheduled', 'not-trial', 'deferred', 'withheld', 'undelivered', 'Ignored']) {
     assert.equal(settlesAfterCommit(JSON.stringify({result})), false, result);
   }
+  assert.equal(settlesAfterCommit(JSON.stringify({result: 'builtin', nativeSettlement: true})), false);
   for (const response of [undefined, null, '', 'not json', '{}']) assert.equal(settlesAfterCommit(response), false);
 });
 

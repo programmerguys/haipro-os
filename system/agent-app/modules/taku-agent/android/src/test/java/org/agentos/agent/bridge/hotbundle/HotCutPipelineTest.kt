@@ -285,6 +285,20 @@ class HotCutCoordinatorTest {
     assertEquals("typing…", HotCutStateSnapshot(File(tmp.root, "state.kv")).getString("draft/s"))
   }
 
+  @Test fun lateNativeInputPostponesBeforePromotionAndReleasesTheVoiceArm() {
+    stage("c1", 1); commitCurrent("c1"); stage("c2", 2)
+    var abandoned = 0
+    val guarded = HotCutCoordinator(manager, barrier, surfaces, snapshot, null, { reloads += it },
+      inputReady = { false }, abandon = { abandoned++ })
+    val before = manager.state()
+    val result = guarded.hotCut()
+    assertTrue(result is HotCutCoordinator.Outcome.Postponed && result.reason == "BUSY_INPUT")
+    assertEquals(before, manager.state())
+    assertEquals(1, abandoned)
+    assertTrue(reloads.isEmpty())
+    assertTrue(!surfaces.isDirty("chat"))
+  }
+
   @Test fun animatingCutWaitsForTheDrainFirst() {
     stage("c1", 1); commitCurrent("c1"); stage("c2", 2)
     val order = ArrayList<String>()

@@ -399,6 +399,11 @@ internal object VoiceHotCut {
     run = { task -> if (Looper.myLooper() == Looper.getMainLooper()) task() else main.post(task) },
     log = { Log.i("AudioIoShim", it) },
   )
+  init {
+    // The cut is durable only after the native slot transaction. A watchdog rollback keeps the arm
+    // through teardown until the matching fallback reports its own first frame.
+    org.agentos.agent.bridge.hotbundle.HotBundleRuntime.endVoiceArm = shim::settle
+  }
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
   private var visionGuard: Job? = null
 

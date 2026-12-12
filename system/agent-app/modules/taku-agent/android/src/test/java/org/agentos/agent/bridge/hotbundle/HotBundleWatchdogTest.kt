@@ -54,4 +54,35 @@ class HotBundleWatchdogTest {
     time.advance(1)
     assertEquals(true, manager.state().launch!!.survived)
   }
+
+  @Test fun staleHeartbeatCannotCommitAnotherTrialOrDisarmTheWatchdog() {
+    val trial = trialPlan()
+    dog.arm(trial)
+    assertTrue(dog.commitReady(trial.copy(launchAt = trial.launchAt - 1)) is CommitResult.Ignored)
+    assertTrue(dog.commitReady(trial.copy(buildId = "other")) is CommitResult.Ignored)
+    assertEquals(SlotStatus.TRIAL, manager.state().status)
+    time.advance(HotBundleSlotManager.COMMIT_TIMEOUT_MS)
+    assertEquals(1, rollbacks.size)
+  }
+
+  @Test fun nativeSettlementHoldsAcrossRollbackAndNeverEndsTheArmForASupersededGeneration() {
+    val trial = trialPlan()
+    var releases = 0
+    val settlement = CutSettlement { releases++ }
+    settlement.expect(trial)
+    assertTrue(!settlement.finish(trial, CommitResult.Ignored("not-current")))
+    assertTrue(!settlement.finish(trial, CommitResult.AlreadyCommitted))
+    val committed = CommitResult.Committed(trial.slot, trial.buildId!!, 1)
+    assertTrue(!settlement.finish(trial.copy(launchAt = trial.launchAt - 1), committed))
+    val fallback = LaunchPlan.builtin(trial.launchAt + 1, "rollback")
+    settlement.expect(fallback)
+    assertTrue(!settlement.finish(trial, committed))
+    assertEquals(0, releases)
+    assertTrue(settlement.finish(fallback, null))
+    assertTrue(!settlement.finish(fallback, null))
+    assertEquals(1, releases)
+    settlement.expect(trial)
+    assertTrue(settlement.finish(trial, committed))
+    assertEquals(2, releases)
+  }
 }

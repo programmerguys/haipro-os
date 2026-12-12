@@ -218,3 +218,25 @@ test('an Animated start() that throws is untracked at once', () => {
   p.onQuiesce(1);
   assert.deepEqual(fake.answers, [{token: 1, cancelled: 0, frames: 0, busy: false}]);
 });
+
+test('presses freeze their region, editing and a command only defer the runtime', () => {
+  const log = [], calls = [];
+  const guard = createHotCutParticipant({hotCutInputBusy: busy => log.push(busy), hotCutQuiesced: (...args) => calls.push(args)});
+  const off = guard.subscribeSafety(() => log.push(guard.canSwap('region') ? 'free' : 'held'));
+  const edit = guard.beginGesture('editor'), command = guard.beginGesture('command');
+  assert.equal(guard.canSwap('region'), true);
+  assert.equal(guard.canSwap('editor'), false);
+  const a = guard.beginGesture(), b = guard.beginGesture();
+  a(); a();
+  assert.equal(guard.canSwap('region'), false);
+  b();
+  assert.equal(guard.canSwap('region'), true);
+  edit();
+  guard.onQuiesce(10);
+  assert.deepEqual(calls[0], [10, 0, 0, true]);
+  off(); command();
+  assert.equal(guard.canSwap('runtime'), true);
+  assert.equal(log.at(-1), false);
+  guard.onQuiesce(11);
+  assert.deepEqual(calls[1], [11, 0, 0, false]);
+});

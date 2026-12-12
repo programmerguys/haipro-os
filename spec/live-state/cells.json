@@ -57,6 +57,22 @@
       "restore": "after the route: the chat host opens them again on mount"
     },
     {
+      "type": "task.panel",
+      "key": "task-panel/<host>",
+      "writer": "js",
+      "file": "live_state/agent.kv",
+      "envelope": true,
+      "version": 1,
+      "minRead": 1,
+      "maxBytes": 8192,
+      "ttlMs": 600000,
+      "stage": "panel",
+      "compare": true,
+      "content": "Scoped run identity, expanded blocks, anchor, selection, focus, command status and separate steer draft timestamp",
+      "write": "Task sheet mount, edit, scroll and explicit close",
+      "restore": "Only if exactly one row still matches the active conversation, source, task and start time"
+    },
+    {
       "type": "draft",
       "key": "draft/<session>",
       "writer": "js",

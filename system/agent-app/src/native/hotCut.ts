@@ -21,6 +21,7 @@
 
 export type HotCutNative = {
   hotCutListen?: () => boolean;
+  hotCutInputBusy?: (active: boolean) => boolean;
   hotCutQuiesced?: (token: number, cancelled: number, frames: number, busy: boolean) => boolean;
   hotCutStatePut?: (key: string, value: string) => boolean;
   hotCutStateGet?: (key: string) => string | null | undefined;
@@ -55,7 +56,13 @@ export function createHotCutParticipant(native: HotCutNative | null | undefined,
   const now = options.now ?? (() => Date.now());
   const {prepare, abort} = options;
   const animations = new Set<{cancel: () => void}>();
-  let gestures = 0;
+  const holds = {gesture: 0, editor: 0, command: 0};
+  const listeners = new Set<() => void>();
+  const busy = () => holds.gesture + holds.editor + holds.command > 0;
+  const notifySafety = () => {
+    try { native?.hotCutInputBusy?.(busy()); } catch { /* older APK: the JS barrier still checks the holds */ }
+    for (const fn of listeners) { try { fn(); } catch { /* independent regions */ } }
+  };
 
   function answer(token: number, cancelled: number, frames: number, busy: boolean) {
     let accepted: boolean | undefined;
@@ -74,24 +81,32 @@ export function createHotCutParticipant(native: HotCutNative | null | undefined,
       return () => { animations.delete(handle); };
     },
     /** Marks a gesture in flight until the returned function is called. */
-    beginGesture(): () => void {
-      gestures += 1;
+    beginGesture(kind: keyof typeof holds = 'gesture'): () => void {
+      holds[kind]++;
+      notifySafety();
       let ended = false;
       return () => {
         if (ended) return;
         ended = true;
-        gestures -= 1;
+        holds[kind]--;
+        notifySafety();
       };
     },
     get activeAnimations() { return animations.size; },
-    get activeGestures() { return gestures; },
+    get activeGestures() { return holds.gesture; },
+    /** Never shift a pressed target. Unrelated regions may still update while text is composed. */
+    canSwap(target: 'region' | 'editor' | 'runtime') { return target === 'region' ? holds.gesture === 0 : !busy(); },
+    subscribeSafety(fn: () => void) {
+      listeners.add(fn);
+      return () => { listeners.delete(fn); };
+    },
     /**
      * [deadline] is native's wall-clock refusal time (`System.currentTimeMillis`, same clock as
      * `Date.now()`); past it the barrier has already given up, so nothing is cancelled.
      */
     onQuiesce(token: number, deadline?: number) {
       if (typeof deadline === 'number' && Number.isFinite(deadline) && now() > deadline) return answer(token, 0, 0, true);
-      if (gestures > 0) return answer(token, 0, 0, true);
+      if (busy()) return answer(token, 0, 0, true);
       if (animations.size === 0) {
         ready(token);
         return answer(token, 0, 0, false);
@@ -109,9 +124,9 @@ export function createHotCutParticipant(native: HotCutNative | null | undefined,
         // Red line 3 holds until the answer: a gesture or an animation that started during the drain
         // makes this moment unsafe after all. Those new animations are left running; native postpones,
         // and nothing was armed for a reload that will not come (prepare runs only when it is clear).
-        const busy = gestures > 0 || animations.size > 0;
-        if (!busy) ready(token);
-        answer(token, cancelled, frames, busy);
+        const blocked = busy() || animations.size > 0 || (typeof deadline === 'number' && now() > deadline);
+        if (!blocked) ready(token);
+        answer(token, cancelled, frames, blocked);
       };
       requestFrame(tick);
     },

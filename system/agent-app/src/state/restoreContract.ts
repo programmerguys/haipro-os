@@ -78,6 +78,23 @@ function decodeFusionPage(payload: unknown): FusionPageCell | null {
   return {tab: tab as FusionPageCell['tab'], stripOpen: v?.stripOpen === true};
 }
 
+export type TaskPanelCell = {
+  identity: string; open: boolean; expanded: string[]; focused: boolean; selStart: number; selEnd: number;
+  anchor: string; offset: number; y: number; draftAt: number; pending: 'steer' | 'stop' | '';
+};
+
+function decodeTaskPanel(payload: unknown): TaskPanelCell | null {
+  const v = record(payload);
+  if (!v || !nonEmpty(v.identity, 1024) || typeof v.open !== 'boolean') return null;
+  const a = count(v.selStart) ?? 0, b = count(v.selEnd) ?? 0;
+  const pixels = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0;
+  return {identity: v.identity, open: v.open,
+    expanded: (strings(v.expanded) ?? []).filter(id => nonEmpty(id, 256)).slice(-32),
+    focused: v.focused === true, selStart: Math.min(a, b), selEnd: Math.max(a, b),
+    anchor: nonEmpty(v.anchor, 256) ? v.anchor : '', offset: pixels(v.offset), y: pixels(v.y),
+    draftAt: count(v.draftAt) ?? 0, pending: v.pending === 'steer' || v.pending === 'stop' ? v.pending : ''};
+}
+
 /** The JS cells of spec/live-state/cells.json, keyed by type. */
 export const CELLS = {
   session: {type: 'session.current', version: 1, minRead: 1, maxBytes: 512, ttlMs: 0,
@@ -88,6 +105,8 @@ export const CELLS = {
   panel: {type: 'panel.open', version: 1, minRead: 1, maxBytes: 1024, ttlMs: 10 * MINUTE,
     decode: (p: unknown) => { const open = strings(record(p)?.open); return open ? {open} : null; },
     encode: (v: PanelCell) => ({open: [...v.open]})} satisfies CellSpec<PanelCell>,
+  taskPanel: {type: 'task.panel', version: 1, minRead: 1, maxBytes: 8192, ttlMs: 10 * MINUTE,
+    decode: decodeTaskPanel, encode: (v: TaskPanelCell) => decodeTaskPanel(v)} satisfies CellSpec<TaskPanelCell>,
   attachments: {type: 'composer.attachments', version: 1, minRead: 1, maxBytes: 2048, ttlMs: DAY,
     decode: (p: unknown) => { const ids = strings(record(p)?.ids); return ids ? {ids: ids.slice(0, ATTACHMENTS_MAX)} : null; },
     encode: (v: AttachmentsCell) => ({ids: v.ids.slice(0, ATTACHMENTS_MAX)})} satisfies CellSpec<AttachmentsCell>,
@@ -107,6 +126,7 @@ export const keys = {
   session: 'session/current',
   route: 'nav/route',
   panel: (host: string) => `panel/${host}`,
+  taskPanel: (host: string) => `task-panel/${host}`,
   attachments: (sessionId: string) => `composer/${sessionId}/attachments`,
   focus: (sessionId: string) => `composer/${sessionId}/focus`,
   stream: (sessionId: string) => `stream/${sessionId}`,
@@ -129,7 +149,7 @@ export type RestorePlan = {
 
 type Clocks = {now?: () => number; perfNow?: () => number};
 
-const FAILED = <T>(): CellRead<T> => ({outcome: 'failed', value: null});
+const FAILED = <T,>(): CellRead<T> => ({outcome: 'failed', value: null});
 
 /**
  * Reads every cell once, in [RESTORE_ORDER]. `stages` (tests) can replace a stage's reader to inject a failure.

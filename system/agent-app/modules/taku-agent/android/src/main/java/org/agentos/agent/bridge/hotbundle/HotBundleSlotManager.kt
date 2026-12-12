@@ -413,7 +413,10 @@ class HotBundleSlotManager(
   }
 
   /** The JS first frame committed: TRIAL → COMMITTED and the rollback floor moves up. */
-  fun commitReady(buildId: String?): CommitResult = mutate { state ->
+  fun commitReady(buildId: String?, expected: LaunchPlan? = null): CommitResult = mutate { state ->
+    // Check ownership in the same transaction as promotion. A late heartbeat cannot settle a later trial.
+    if (expected != null && (state.launch?.at != expected.launchAt || state.active != expected.slot ||
+        state.launch?.buildId != expected.buildId)) return@mutate state to CommitResult.Ignored("launch-mismatch")
     if (state.status != SlotStatus.TRIAL) return@mutate state to CommitResult.AlreadyCommitted
     val record = state.record(state.active) ?: return@mutate state to CommitResult.Ignored("no-record")
     if (buildId != null && buildId != record.buildId) return@mutate state to CommitResult.Ignored("build-mismatch")

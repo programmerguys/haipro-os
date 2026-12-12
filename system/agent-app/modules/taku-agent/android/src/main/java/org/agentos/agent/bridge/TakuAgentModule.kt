@@ -80,6 +80,7 @@ class TakuAgentModule : Module() {
   /** Written from the intent callbacks and the route read; read by JS on its own thread. */
   @Volatile private var latestThreadId: String? = null
   /** This module instance's hot-cut quiesce emitter (see HotBundleRuntime.releaseQuiesceEmitter). */
+  @Volatile private var myLaunch: org.agentos.agent.bridge.hotbundle.LaunchPlan? = null
   @Volatile private var myQuiesceEmitter: HotBundleRuntime.QuiesceEmitter? = null
   private val mainHandler = Handler(Looper.getMainLooper())
   private val composerPicker by lazy {
@@ -490,7 +491,8 @@ class TakuAgentModule : Module() {
       }
     }
     /** JS first frame committed: settles a TRIAL hot bundle (see hotbundle/HotBundleWatchdog). */
-    Function("hotBundleCommitReady") { HotBundleRuntime.commitReady() }
+    Function("hotBundleCommitReady") { HotBundleRuntime.commitReady(myLaunch ?: HotBundleRuntime.moduleLaunch()) }
+    Function("hotCutInputBusy") { active: Boolean -> HotBundleRuntime.inputBusy(myQuiesceEmitter, active) }
     /** Hot-slot state, quarantine and this process's launch plan as JSON (drill / diagnostics). */
     Function("hotBundleStatus") { HotBundleRuntime.statusJson() }
     /** L2 hot cut (M1.3): quiesce animations, promote the prewarmed pending build, reload in place. Async. */
@@ -499,6 +501,7 @@ class TakuAgentModule : Module() {
     Function("hotCutEnabled") { HotBundleRuntime.hotCutEnabled() }
     /** src/native/hotCut.ts subscribed to `onHotCutQuiesce`: it is now the barrier's JS participant. */
     Function("hotCutListen") {
+      if (myLaunch == null) myLaunch = HotBundleRuntime.moduleLaunch()
       val emitter = myQuiesceEmitter ?: HotBundleRuntime.QuiesceEmitter { token, deadline ->
         sendEvent("onHotCutQuiesce", mapOf("token" to token.toDouble(), "deadline" to deadline.toDouble()))
       }.also { myQuiesceEmitter = it }

@@ -44,7 +44,7 @@ class HotBundleWatchdog(
   /** The JS first frame for [plan] committed; stops the deadline once the manager accepted it. */
   @Synchronized
   fun commitReady(plan: LaunchPlan): CommitResult {
-    val result = manager.commitReady(plan.buildId)
+    val result = manager.commitReady(plan.buildId, plan)
     if (result !is CommitResult.Ignored) {
       commitDeadline?.cancel()
       commitDeadline = null

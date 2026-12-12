@@ -1,0 +1,46 @@
+{
+  "type": "task.panel",
+  "version": 1,
+  "cases": [
+    {
+      "name": "active with pending command",
+      "payload": {
+        "identity": "t",
+        "open": true,
+        "expanded": [
+          "b"
+        ],
+        "focused": false,
+        "selStart": 1,
+        "selEnd": 3,
+        "anchor": "b",
+        "offset": 0.25,
+        "y": 17,
+        "draftAt": 46,
+        "pending": "steer"
+      },
+      "latest": {
+        "identity": "t",
+        "open": true,
+        "expanded": [
+          "b"
+        ],
+        "focused": false,
+        "selStart": 1,
+        "selEnd": 3,
+        "anchor": "b",
+        "offset": 0.25,
+        "y": 17,
+        "draftAt": 46,
+        "pending": "steer"
+      }
+    },
+    {
+      "name": "missing identity",
+      "payload": {
+        "open": true
+      },
+      "latest": null
+    }
+  ]
+}
