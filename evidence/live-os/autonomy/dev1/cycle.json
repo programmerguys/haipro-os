@@ -1,0 +1,39 @@
+{
+  "scripted": true,
+  "blindTrial": false,
+  "factory": {
+    "buildId": "factory-c3fc607f843dec760fad68e151eb95182c785f61cfd3170f",
+    "layout": "split-hbc",
+    "launchAt": 1797118399430,
+    "delivered": true,
+    "committed": true
+  },
+  "files": 349,
+  "completedAt": "2026-12-12T23:33:57.603011+00:00",
+  "hotCut": {
+    "buildId": "hp-2-985b07",
+    "layout": "split-hbc-overlay",
+    "launchAt": 1797118408462,
+    "delivered": true,
+    "committed": true
+  },
+  "overlayBytes": 6684,
+  "pidStableAcrossCuts": true,
+  "processRestart": {
+    "buildId": "hp-2-985b07",
+    "layout": "split-hbc-overlay",
+    "launchAt": 1797118419618,
+    "delivered": true,
+    "committed": true
+  },
+  "undo": {
+    "buildId": "hp-3-base",
+    "layout": "split-hbc",
+    "launchAt": 1797118430318,
+    "delivered": true,
+    "committed": true
+  },
+  "draftPreserved": true,
+  "originalSourceRestored": true,
+  "tasks": 0
+}

@@ -1,0 +1,34 @@
+{
+  "ui": {
+    "enabled": true,
+    "signerPresent": true,
+    "effective": {
+      "baseBuildId": "factory-c3fc607f843dec760fad68e151eb95182c785f61cfd3170f",
+      "available": true,
+      "buildId": "hp-3-base",
+      "rollbackIndex": 3,
+      "overlaySha256": null
+    },
+    "uiReady": true,
+    "problems": [],
+    "trustInstalled": true,
+    "autoCut": true,
+    "providerCodes": []
+  },
+  "host": {
+    "schema": "haipro.live-runtime/1",
+    "state": "loaded",
+    "enabled": true,
+    "hostAbi": 1,
+    "autoCut": true,
+    "plan": {
+      "buildId": "hp-3-base",
+      "layout": "split-hbc",
+      "launchAt": 1797118612764,
+      "delivered": true,
+      "committed": true
+    },
+    "autoCutReady": true
+  },
+  "keyLoaded": true
+}

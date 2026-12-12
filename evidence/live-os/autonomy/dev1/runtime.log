@@ -1,0 +1,13 @@
+12-13 07:33:10.053  2757  2757 I HotBundle: inbox watcher on
+12-13 07:33:10.069  2757  2757 I HotBundle: split loader installed
+12-13 07:33:19.367  2757  2782 I HotBundle: fs-verity unavailable for factory-c3fc607f843dec760fad68e151eb95182c785f61cfd3170f; launches re-hash the bundle
+12-13 07:33:19.375  2757  2782 I HotBundle: inbox: {"result":"staged","slot":"a","buildId":"factory-c3fc607f843dec760fad68e151eb95182c785f61cfd3170f","fsVerity":false,"layout":"split-hbc","stageMs":16,"warmMs":1,
+12-13 07:33:19.626  2757  2874 I HotBundle: first-frame commit of factory-c3fc607f843dec760fad68e151eb95182c785f61cfd3170f: Committed(slot=A, buildId=factory-c3fc607f843dec760fad68e151eb95182c785f61cfd3170f, roll
+12-13 07:33:28.403  2757  2782 I HotBundle: fs-verity unavailable for hp-2-985b07; launches re-hash the bundle
+12-13 07:33:28.410  2757  2782 I HotBundle: inbox: {"result":"staged","slot":"b","buildId":"hp-2-985b07","fsVerity":false,"layout":"split-hbc-overlay","stageMs":22,"warmMs":0,"warmedBytes":6728069,"baseBuildId":"
+12-13 07:33:28.637  2757  2874 I HotBundle: first-frame commit of hp-2-985b07: Committed(slot=B, buildId=hp-2-985b07, rollbackFloor=2)
+12-13 07:33:39.579  3118  3118 I HotBundle: inbox watcher on
+12-13 07:33:39.598  3118  3118 I HotBundle: split loader installed
+12-13 07:33:50.245  3118  3143 I HotBundle: fs-verity unavailable for hp-3-base; launches re-hash the bundle
+12-13 07:33:50.251  3118  3143 I HotBundle: inbox: {"result":"staged","slot":"a","buildId":"hp-3-base","fsVerity":false,"layout":"split-hbc","stageMs":16,"warmMs":1,"warmedBytes":6721385,"manifestSha256":"ada18d7
+12-13 07:33:50.509  3118  3161 I HotBundle: first-frame commit of hp-3-base: Committed(slot=A, buildId=hp-3-base, rollbackFloor=3)

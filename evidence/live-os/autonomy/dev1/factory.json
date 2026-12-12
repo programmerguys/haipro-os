@@ -1,0 +1,12 @@
+{
+  "scripted": true,
+  "blindTrial": false,
+  "factory": {
+    "buildId": "factory-c3fc607f843dec760fad68e151eb95182c785f61cfd3170f",
+    "layout": "split-hbc",
+    "launchAt": 1797118399430,
+    "delivered": true,
+    "committed": true
+  },
+  "files": 349
+}
