@@ -6,7 +6,6 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
-import java.security.MessageDigest;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
@@ -469,44 +468,8 @@ final class LiveMorphActions implements LiveOsFamilies.Family {
         }
     }
 
-    /** JSON text with every object's keys sorted, so the same content always hashes the same. */
-    static String canonical(Object value) throws JSONException {
-        if (value instanceof JSONObject) {
-            JSONObject object = (JSONObject) value;
-            StringBuilder out = new StringBuilder("{");
-            boolean first = true;
-            TreeSet<String> keys = new TreeSet<>();
-            for (Iterator<String> it = object.keys(); it.hasNext(); ) keys.add(it.next());
-            for (String key : keys) {
-                if (!first) out.append(',');
-                first = false;
-                out.append(JSONObject.quote(key)).append(':').append(canonical(object.get(key)));
-            }
-            return out.append('}').toString();
-        }
-        if (value instanceof JSONArray) {
-            JSONArray array = (JSONArray) value;
-            StringBuilder out = new StringBuilder("[");
-            for (int n = 0; n < array.length(); n++) {
-                if (n > 0) out.append(',');
-                out.append(canonical(array.get(n)));
-            }
-            return out.append(']').toString();
-        }
-        String text = new JSONArray().put(value).toString();
-        return text.substring(1, text.length() - 1);
-    }
-
-    static String sha256(String text) {
-        try {
-            byte[] digest = MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8));
-            StringBuilder out = new StringBuilder();
-            for (byte b : digest) out.append(String.format("%02x", b & 0xff));
-            return out.toString();
-        } catch (java.security.NoSuchAlgorithmException impossible) {
-            throw new IllegalStateException(impossible);
-        }
-    }
+    static String canonical(Object value) throws JSONException { return LiveDataActions.canonical(value); }
+    static String sha256(String text) { return LiveDataActions.sha256(text); }
 
     static String clip(String text, int max) {
         if (text == null) return "";

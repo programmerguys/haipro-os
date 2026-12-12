@@ -67,6 +67,7 @@ public final class LiveMorphActionsHostTest {
     public static void main(String[] args) throws Exception {
         registration();
         transactionTests();
+        oldBrokerUpgrade();
         File root = Files.createTempDirectory("livemorph").toFile();
         ZoneId zone = ZoneId.of("Asia/Tokyo");
         long[] now = {ZonedDateTime.of(2026, 12, 12, 6, 0, 0, 0, zone).toInstant().toEpochMilli()};
@@ -225,6 +226,27 @@ public final class LiveMorphActionsHostTest {
                 .equals("{\"a\":[{\"y\":\"x\",\"z\":true}],\"b\":1}"), "canonical sorts keys at every depth");
 
         System.out.println("liveos-livemorph host test: " + checks + " checks passed");
+    }
+
+    static void oldBrokerUpgrade() throws Exception {
+        File root = Files.createTempDirectory("old-bus").toFile();
+        File file = new File(root, "bus.json");
+        JSONObject scene = new JSONObject().put("scene", "flight").put("title", "Demo").put("hash", "0d8296c0f38cbcb9");
+        JSONObject topics = new JSONObject().put("other", new JSONObject().put("value", 1))
+                .put("morph.scene", new JSONObject().put("at", 1000).put("value", scene).put("ttlMs", 50))
+                .put("morph.context", new JSONObject().put("at", 1012).put("value", new JSONObject().put("gate", "112").put("from", "HND")).put("ttlMs", 50));
+        JSONObject doc = new JSONObject().put("schema", LiveDataActions.SCHEMA).put("seq", 4).put("topics", topics);
+        Files.write(file.toPath(), doc.toString().getBytes(StandardCharsets.UTF_8));
+        LiveDataActions restored = new LiveDataActions(root, new Sink(), () -> 1012L);
+        check(restored.sceneState(1012L).getJSONObject("active").getJSONObject("context").getString("gate").equals("112"), "old pair with different timestamps survives");
+        check(restored.sceneState(1051L).isNull("active") && restored.snapshot().getJSONObject("topics").length() == 1, "both expire at earlier timestamp");
+        topics.getJSONObject("morph.context").getJSONObject("value").put("gate", "999");
+        Files.write(file.toPath(), doc.toString().getBytes(StandardCharsets.UTF_8));
+        LiveDataActions wrong = new LiveDataActions(root, new Sink(), () -> 1012L);
+        check(wrong.sceneState(1012L).isNull("active") && wrong.snapshot().getJSONObject("topics").length() == 1, "wrong hash discards only pair");
+        topics.remove("morph.scene");
+        Files.write(file.toPath(), doc.toString().getBytes(StandardCharsets.UTF_8));
+        check(new LiveDataActions(root, new Sink(), () -> 1012L).snapshot().getJSONObject("topics").length() == 1, "no orphan");
     }
 
     static void transactionTests() throws Exception {

@@ -4,6 +4,8 @@ package org.agentos.lab;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.security.MessageDigest;
+import java.util.TreeSet;
 import java.nio.charset.StandardCharsets;
 import java.nio.channels.FileChannel;
 import java.nio.file.StandardOpenOption;
@@ -154,8 +156,8 @@ final class LiveDataActions implements LiveOsFamilies.Family {
                 .put("op", island ? "show" : "clear");
         JSONObject value = copy(scene).put("sceneId", stamp.getString("sceneId")).put("generation", seq + 1)
                 .put("islandRequested", island);
-        next.put(SCENE, entry(value, now, ttl, "livemorph"));
-        next.put(CONTEXT, entry(copy(context), now, ttl, "livemorph"));
+        next.put(SCENE, entry(value, now, ttl, "livemorph").put("sceneId", stamp.getString("sceneId")).put("generation", seq + 1));
+        next.put(CONTEXT, entry(copy(context), now, ttl, "livemorph").put("sceneId", stamp.getString("sceneId")).put("generation", seq + 1));
         for (Iterator<String> it = data.keys(); it.hasNext();) {
             String topic = it.next();
             if (managed(topic) || !TOPIC.matcher(topic).matches()) return refused("BAD_TOPIC", topic);
@@ -304,10 +306,77 @@ final class LiveDataActions implements LiveOsFamilies.Family {
                 JSONObject item = saved.optJSONObject(name);
                 if (TOPIC.matcher(name).matches() && item != null && !item.isNull("value")) topics.put(name, item);
             }
+            checkRestoredScene();
             sanitizePair(topics);
         } catch (IOException | JSONException e) {
             topics.clear();
             morph = null;
+        }
+    }
+
+    /** The two pre-transaction writes had separate timestamps. Only join them if the old content hash agrees. */
+    private void checkRestoredScene() throws JSONException {
+        JSONObject a = topics.get(SCENE), b = topics.get(CONTEXT);
+        if (a == null && b == null) return;
+        JSONObject scene = a == null ? null : a.optJSONObject("value");
+        JSONObject context = b == null ? null : b.optJSONObject("value");
+        if (scene != null && context != null && a.optLong("ttlMs") == b.optLong("ttlMs")) {
+            if (morph != null) {
+                if (owned(scene, morph) && owned(a, morph) && owned(b, morph) && a.optLong("at") == b.optLong("at")) return;
+            } else if (!scene.has("sceneId") && !scene.has("generation") && !a.has("sceneId") && !b.has("sceneId")
+                    && !a.has("generation") && !b.has("generation")) {
+                String expected = sha256(scene.optString("scene") + "\n" + scene.optString("title") + "\n" + canonical(context)).substring(0, 16);
+                if (expected.equals(scene.optString("hash"))) {
+                    long start = Math.min(a.optLong("at"), b.optLong("at"));
+                    a.put("at", start);
+                    b.put("at", start);
+                    return;
+                }
+            }
+        }
+        // No usable pair. Do not let any tagged metadata make this look like a committed show.
+        discardOwned(topics, morph);
+        topics.remove(SCENE);
+        topics.remove(CONTEXT);
+        morph = null;
+    }
+
+    /** JSON text with every object's keys sorted, so the same content always hashes the same. */
+    static String canonical(Object value) throws JSONException {
+        if (value instanceof JSONObject) {
+            JSONObject object = (JSONObject) value;
+            StringBuilder out = new StringBuilder("{");
+            boolean first = true;
+            TreeSet<String> keys = new TreeSet<>();
+            for (Iterator<String> it = object.keys(); it.hasNext(); ) keys.add(it.next());
+            for (String key : keys) {
+                if (!first) out.append(',');
+                first = false;
+                out.append(JSONObject.quote(key)).append(':').append(canonical(object.get(key)));
+            }
+            return out.append('}').toString();
+        }
+        if (value instanceof JSONArray) {
+            JSONArray array = (JSONArray) value;
+            StringBuilder out = new StringBuilder("[");
+            for (int n = 0; n < array.length(); n++) {
+                if (n > 0) out.append(',');
+                out.append(canonical(array.get(n)));
+            }
+            return out.append(']').toString();
+        }
+        String text = new JSONArray().put(value).toString();
+        return text.substring(1, text.length() - 1);
+    }
+
+    static String sha256(String text) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8));
+            StringBuilder out = new StringBuilder();
+            for (byte b : digest) out.append(String.format("%02x", b & 0xff));
+            return out.toString();
+        } catch (java.security.NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException(impossible);
         }
     }
 

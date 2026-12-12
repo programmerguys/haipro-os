@@ -1,5 +1,7 @@
 package org.agentos.agent.bridge.liveshell.data
 
+import java.security.MessageDigest
+import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -40,13 +42,19 @@ class LiveDataBus(private val clock: () -> Long = System::currentTimeMillis) {
     val boot = doc.optString("boot")
     if (seq < 0 || (boot == brokerBoot && seq <= brokerSeq)) return false
     val raw = doc.optJSONObject("topics") ?: return false
-    val next = entries(raw, "broker")
-    val scene = next[SCENE]
-    val context = next[CONTEXT]
-    if (scene != null || context != null) {
-      if (scene == null || context == null || scene.value !is JSONObject || context.value !is JSONObject ||
-        scene.at != context.at || scene.ttlMs != context.ttlMs) return false
-      // Never resurrect a local demo when the broker's scene ends.
+    val next = entries(raw, "broker").toMutableMap()
+    if (!validScene(doc)) {
+      // An older broker publishes its two writes separately. Never suppress unrelated topics.
+      // A bad *versioned* transaction is refused as a whole, retaining the last complete view.
+      if (doc.optJSONObject("morph") != null || hasSceneIdentity(raw)) return false
+      next.remove(SCENE)
+      next.remove(CONTEXT)
+    } else if (raw.has(SCENE)) {
+      val scene = next[SCENE] ?: return false
+      val context = next[CONTEXT] ?: return false
+      val start = minOf(scene.at, context.at)
+      next[SCENE] = scene.copy(at = start)
+      next[CONTEXT] = context.copy(at = start)
       demo = emptyMap()
     }
     managed = next.keys.filterTo(mutableSetOf()) { it.startsWith("morph.") || raw.optJSONObject(it)?.has("sceneId") == true }
@@ -157,6 +165,43 @@ class LiveDataBus(private val clock: () -> Long = System::currentTimeMillis) {
     if (text.isNullOrBlank()) null else try { JSONObject(text) } catch (_: JSONException) { null }
 
   companion object {
+    private fun hasSceneIdentity(raw: JSONObject): Boolean {
+      val a = raw.optJSONObject(SCENE)
+      return listOf(a, a?.optJSONObject("value"), raw.optJSONObject(CONTEXT)).any {
+        it != null && (it.has("sceneId") || it.has("generation"))
+      }
+    }
+
+    /** Legacy digest used before ownership tags. Sort JSON keys at every depth as the broker did. */
+    private fun canonical(v: Any): String = when (v) {
+      is JSONObject -> v.keys().asSequence().sorted().joinToString(",", "{", "}") { JSONObject.quote(it) + ":" + canonical(v.get(it)) }
+      is JSONArray -> (0 until v.length()).joinToString(",", "[", "]") { canonical(v.get(it)) }
+      else -> JSONArray().put(v).toString().let { it.substring(1, it.length - 1) }
+    }
+
+    internal fun validScene(doc: JSONObject): Boolean {
+      val topics = doc.optJSONObject("topics") ?: return false
+      val stamp = doc.optJSONObject("morph")
+      if (!topics.has(SCENE) && !topics.has(CONTEXT)) return stamp == null || stamp.optString("op") == "clear"
+      val a = topics.optJSONObject(SCENE) ?: return false
+      val b = topics.optJSONObject(CONTEXT) ?: return false
+      val scene = a.optJSONObject("value") ?: return false
+      val context = b.optJSONObject("value") ?: return false
+      if (a.optLong("ttlMs") != b.optLong("ttlMs")) return false
+      if (stamp == null) {
+        if (hasSceneIdentity(topics)) return false
+        val original = scene.optString("scene") + "\n" + scene.optString("title") + "\n" + canonical(context)
+        val hashed = MessageDigest.getInstance("SHA-256").digest(original.toByteArray(Charsets.UTF_8))
+        val fingerprint = hashed.take(8).joinToString("") { "%02x".format(it.toInt() and 255) }
+        return fingerprint == scene.optString("hash")
+      }
+      val id = stamp.optString("sceneId")
+      val generation = stamp.optLong("generation")
+      val op = if (scene.optBoolean("islandRequested", true)) "show" else "clear"
+      return id.isNotEmpty() && generation > 0L && a.optLong("at") == b.optLong("at") && op == stamp.optString("op") &&
+        listOf(scene, a, b).all { it.optString("sceneId") == id && it.optLong("generation") == generation }
+    }
+
     const val SCENE = "morph.scene"
     const val CONTEXT = "morph.context"
     const val SCHEMA = "haipro.live-data/1"

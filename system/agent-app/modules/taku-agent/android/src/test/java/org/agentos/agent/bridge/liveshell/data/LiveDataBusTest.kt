@@ -71,7 +71,8 @@ class LiveDataBusTest {
     val document = JSONObject()
     for (i in 0 until 62) document.put("b$i", JSONObject().put("value", i))
     val entry = JSONObject().put("value", JSONObject()).put("at", now)
-    document.put("morph.scene", entry).put("morph.context", entry)
+    val scene = JSONObject().put("scene", "focus").put("title", "Demo").put("hash", "893891a7540bc630")
+    document.put("morph.scene", JSONObject().put("value", scene).put("at", now)).put("morph.context", entry)
     assertTrue(bus.offerBroker(brokerDoc(1, topics = document.toString())))
     assertEquals(64, topics().length())
     assertEquals("SCENE_TOPIC_MANAGED", bus.set("morph.scene", "{}"))
@@ -88,10 +89,9 @@ class LiveDataBusTest {
     assertNull(bus.preview(demo, 1000))
     assertFalse(bus.localJson().contains("morph."))
     assertEquals("livelab", topics().getJSONObject("morph.scene").getString("source"))
-    val valid = """{"morph.scene":{"value":{},"at":1000},"morph.context":{"value":{},"at":1000}}"""
+    val valid = """{"morph.scene":{"value":{"scene":"focus","title":"Demo","hash":"893891a7540bc630"},"at":1000},"morph.context":{"value":{},"at":1000}}"""
     assertTrue(bus.offerBroker(brokerDoc(1, topics = valid)))
     assertEquals("TOPIC_IN_USE", bus.preview(demo, 1000))
-    assertFalse(bus.offerBroker(brokerDoc(2, topics = """{"morph.scene":{"value":{},"at":1000}}""")))
     assertEquals("broker", topics().getJSONObject("morph.scene").getString("source"))
     assertTrue(bus.offerBroker(brokerDoc(2, topics = "{}")))
     assertEquals(0, topics().length())
@@ -102,5 +102,35 @@ class LiveDataBusTest {
     now += 2
     assertNull(bus.set("next", "1"))
     assertEquals(1, topics().length())
+  }
+
+  @Test fun legacyTwoWriteDeliveryKeepsOtherTopicsAndMatchesTheOriginalDigest() {
+    val a = """{"value":{"scene":"flight","title":"Demo","hash":"0d8296c0f38cbcb9"},"at":1000,"ttlMs":50}"""
+    val incomplete = """{"x":{"value":1},"morph.scene":$a}"""
+    val good = """{"x":{"value":2},"morph.scene":$a,"morph.context":{"value":{"gate":"112","from":"HND"},"at":1012,"ttlMs":50}}"""
+    assertTrue(bus.offerBroker(brokerDoc(1, topics = incomplete)))
+    assertEquals(setOf("x"), topics().keys().asSequence().toSet())
+    assertTrue(bus.offerBroker(brokerDoc(2, topics = good.replace("112", "999"))))
+    assertEquals(setOf("x"), topics().keys().asSequence().toSet())
+    assertTrue(bus.offerBroker(brokerDoc(3, topics = good)))
+    assertEquals(3, topics().length())
+    now = 1051
+    assertEquals(setOf("x"), topics().keys().asSequence().toSet())
+  }
+
+  @Test fun taggedTransactionsAreNeverAcceptedAsLegacyPairs() {
+    val pair = """{"morph.scene":{"sceneId":"s","generation":4,"at":1,"value":{"sceneId":"s","generation":4}},
+      "morph.context":{"sceneId":"s","generation":4,"at":1,"value":{}}}"""
+    fun versioned(seq: Long, topics: String): String = JSONObject(brokerDoc(seq, topics = topics))
+      .put("morph", JSONObject().put("op", "show").put("sceneId", "s").put("generation", 4)).toString()
+    assertTrue(bus.offerBroker(versioned(4, pair)))
+    val wrong = JSONObject(pair)
+    wrong.getJSONObject("morph.context").put("generation", 3)
+    assertFalse(bus.offerBroker(versioned(5, wrong.toString())))
+    wrong.remove("morph.context")
+    assertFalse(bus.offerBroker(versioned(5, wrong.toString())))
+    assertFalse(bus.offerBroker(versioned(5, "{}")))
+    assertFalse(bus.offerBroker(brokerDoc(5, topics = pair)))
+    assertEquals(2, topics().length())
   }
 }

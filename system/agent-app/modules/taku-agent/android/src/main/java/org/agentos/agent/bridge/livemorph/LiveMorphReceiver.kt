@@ -13,10 +13,15 @@ import org.json.JSONObject
 /** A delayed signal is valid only for the matching, unexpired transition in the delivered bus document. */
 internal object LiveMorphSignalGate {
   fun matches(op: String, signal: JSONObject, bus: JSONObject, now: Long): Boolean {
-    if (bus.optString("schema") != LiveDataBus.SCHEMA) return false
+    if (bus.optString("schema") != LiveDataBus.SCHEMA || !LiveDataBus.validScene(bus)) return false
     val stamp = bus.optJSONObject("morph")
     // Pre-generation brokers publish neither the stamp nor the request fields.
-    if (stamp == null) return !signal.has("generation") && !signal.has("sceneId")
+    if (stamp == null) {
+      if (signal.has("generation") || signal.has("sceneId")) return false
+      val scene = bus.optJSONObject("topics")?.optJSONObject(LiveDataBus.SCENE)?.optJSONObject("value")
+      return if (op == "clear") scene == null else scene != null && scene.optLong("until") > now &&
+        scene.optString("hash") == signal.optString("hash") && scene.optLong("at") == signal.optLong("at")
+    }
     val id = stamp.optString("sceneId")
     val generation = stamp.optLong("generation")
     if (id.isEmpty() || generation < 1 || stamp.optString("op") != op ||
