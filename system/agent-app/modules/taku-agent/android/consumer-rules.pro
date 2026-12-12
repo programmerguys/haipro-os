@@ -131,3 +131,19 @@
 -keep class org.agentos.agent.bridge.livelab.LiveLabIslandPayloads {
   public static ** INSTANCE;
 }
+-keep class org.agentos.agent.bridge.livelab.LiveLabMorph {
+  public static ** INSTANCE;
+}
+
+# Proactive scenes (bridge/livemorph/): the broker's `am broadcast -n org.agentos.agent/…LiveMorphReceiver` names the
+# receiver class, and the manifest is the only other reference. Renamed, livemorph/trigger {island:true} would reach
+# nothing. livelab/LiveLabKeepRulesTest.kt pins these against the real classes and the manifest.
+-keep class org.agentos.agent.bridge.livemorph.LiveMorphReceiver {
+  public <init>();
+}
+-keep class org.agentos.agent.bridge.livemorph.LiveMorphIsland {
+  public <init>(android.content.Context);
+}
+-keep class org.agentos.agent.bridge.livemorph.LiveMorphIslandPayloads {
+  public static ** INSTANCE;
+}

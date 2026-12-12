@@ -15,7 +15,8 @@ Everything under `src/` that is `.ts`, `.tsx`, `.js`, `.jsx` or `.json`:
 
 | Folder | What it is |
 | --- | --- |
-| `src/livehome/` | the home screen (desktop): `LiveHomeRoot.tsx`, `liveHomeTheme.ts`, icons, dock, wallpaper |
+| `src/livehome/` | the home screen (desktop): `LiveHomeRoot.tsx`, `liveHomeTheme.ts`, icons, wallpaper |
+| `src/livehome/subpages/` | **live subpages**: whole boards beside the owner's icon page, one swipe away (`registry.ts`, empty as shipped). The place for any lasting board (see below) |
 | `src/liveshell/` | the live shell and its primitives: the control center (`LiveControlCenterRoot.tsx`), **`designTokens.ts`** (the design guardrail), **`liveDataStore.ts` / `useLiveData.ts`** (the live data bus) |
 | `src/liveapps/` | lock-screen canvas (`LiveLockCanvasRoot.tsx`) and the four system tools: clock, calculator, files, settings |
 | `src/minusone/`, `src/components/` | the -1 page (`MinusOneChatRoot.tsx`: the Taku Bot chat, nothing else) and every shared component (`AgentChatScreen.tsx`) |
@@ -50,6 +51,53 @@ const flight = useLiveData('trip.flight', {code: '', gate: '—', boardsAt: 0});
   instead of another `liveui/apply`.
 - **The island** around the camera cutout is SystemUI's native Dynamic Island (`system/island`, `taku.island.v2`
   ongoing notifications), not code under `src/`. Never draw a second island in a live surface.
+
+## Live subpages (动态活体副屏): boards beside the desktop, the icons untouched
+
+The owner's desktop is their stock icon pages; keep them as they are. **A lasting board (a flight, a focus session, a
+morning brief, a trip) is a new subpage**, not a rewrite of `LiveHomeRoot.tsx`. Rewrite the desktop itself only when
+the owner asks for the desktop to change.
+
+1. Write a new file in `src/livehome/subpages/` (default export, props `LiveSubpageProps` from `./subpageModel`:
+   `width`, `height`, `topInset`, `bottomInset`, `language`, `active`), reading the bus with `useLiveData`:
+
+   ```tsx
+   import React from 'react';
+   import {Text, View} from 'react-native';
+   import {useLiveData} from '../../liveshell/useLiveData';
+   import {themeFor, type, space} from '../../liveshell/designTokens';
+   import type {LiveSubpageProps} from './subpageModel';
+
+   export default function FlightBoard({topInset, bottomInset}: LiveSubpageProps) {
+     const flight = useLiveData('trip.flight', {code: '—', gate: '—', boardsAt: 0});
+     const theme = themeFor('black');
+     return <View style={{flex: 1, paddingTop: topInset, paddingBottom: bottomInset, paddingHorizontal: space(2), backgroundColor: theme.background}}>
+       <Text style={[type.display, {color: theme.text}]}>{flight.code}</Text>
+       <Text style={[type.title, {color: theme.text}]}>登机口 {flight.gate}</Text>
+     </View>;
+   }
+   ```
+
+2. Register it in `src/livehome/subpages/registry.ts`:
+
+   ```ts
+   import type {LiveSubpage} from './subpageModel';
+   import FlightBoard from './FlightBoard';
+
+   export const liveSubpages: readonly LiveSubpage[] = [
+     {id: 'flight', title: '航班', placement: 'after', component: FlightBoard},
+   ];
+   ```
+
+   `placement: 'after'` puts the board right of the icons (swipe left to reach it), `'before'` left of them. `id` is a
+   short lowercase slug (`[a-z][a-z0-9-]{0,39}`), at most 4 boards per side; a bad entry is skipped, never fatal.
+3. `liveui/apply` (both files go live in one build) and `liveui/tag`.
+
+Each board runs inside its own error boundary: if it throws, only that page becomes a small "出错了" card; the icon page
+keeps working. To remove a board: delete its entry from `registry.ts` **and** its file (`liveui/write` with
+`delete: true`), then apply. Deleting the file while the registry still imports it is refused
+(`HOTPATCH_DEP_UNKNOWN`), nothing changes. `liveui/undo`, `liveui/checkout` and `liveui/revert` add and remove the
+new file together with the registry, so going back is always one step.
 
 ## Copy-paste: one full round
 

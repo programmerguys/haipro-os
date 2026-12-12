@@ -131,6 +131,14 @@
         <category android:name="android.intent.category.LAUNCHER" />
       </intent-filter>
     </activity>
+    <!-- Proactive scenes on SystemUI's camera-cutout island (livemorph/LiveMorphReceiver.kt): the broker's livemorph/*
+         signal (am broadcast from root), DUMP holders only; it only posts or cancels this package's own island activity. -->
+    <receiver android:name="org.agentos.agent.bridge.livemorph.LiveMorphReceiver" android:exported="true"
+      android:permission="android.permission.DUMP">
+      <intent-filter>
+        <action android:name="org.agentos.agent.livemorph.ISLAND" />
+      </intent-filter>
+    </receiver>
     <!-- Automation entries for the live hosts, adb / DUMP holders only (LiveHostsReceiver). -->
     <receiver android:name="org.agentos.agent.bridge.liveshell.overlay.LiveHostsReceiver" android:exported="true"
       android:permission="android.permission.DUMP">

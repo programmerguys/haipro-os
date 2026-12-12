@@ -28,6 +28,8 @@ import org.json.JSONObject;
  *       personal version history: undo, checkout, tag, export)</li>
  *   <li>{@code livedata/*} → {@code LiveDataActions} (the Living OS live data bus: the values live surfaces show,
  *       delivered to TakuAgent's {@code files/live_data/bus.json})</li>
+ *   <li>{@code livemorph/*} → {@code LiveMorphActions} (Proactive context triggers: a scene becomes {@code morph.*}
+ *       live data, SystemUI's camera-cutout island and, when asked, an ambient signal to the on-device Agent)</li>
  * </ul>
  *
  * <p>A family class is package-private, has a {@code (File haiproDirectory)} constructor and implements
@@ -54,7 +56,7 @@ final class LiveOsFamilies {
     static final Map<String, String> FAMILIES = Map.of(
             "policy/", "LivePolicyActions", "shell/", "ShellLaneActions", "state/", "StateActions",
             "hotpatch/", "HotPatchActions", "evolve/", "EvolveActions", "fusion/", "FusionActions",
-            "liveui/", "LiveUiActions", "livedata/", "LiveDataActions");
+            "liveui/", "LiveUiActions", "livedata/", "LiveDataActions", "livemorph/", "LiveMorphActions");
 
     /**
      * Every Live-OS action, written once here (spec §1.6, §2.8, §4.3, §4.5; Fusion contract §3.1 for {@code fusion/*})
@@ -74,6 +76,8 @@ final class LiveOsFamilies {
             "liveui/revert", "liveui/history", "liveui/undo", "liveui/checkout", "liveui/tag", "liveui/export",
             // The Living OS live data bus (LiveDataActions): a live surface's numbers, without touching its code
             "livedata/set", "livedata/get", "livedata/list", "livedata/clear", "livedata/status",
+            // Proactive context triggers (LiveMorphActions): a scene → morph.* live data + SystemUI's island + an Agent signal
+            "livemorph/trigger", "livemorph/status", "livemorph/schedule", "livemorph/clear",
             // §4.5 evolve ledger (B4)
             "evolve/status", "evolve/log", "evolve/show", "evolve/commit", "evolve/undo", "evolve/checkout",
             "evolve/clean", "evolve/diff",

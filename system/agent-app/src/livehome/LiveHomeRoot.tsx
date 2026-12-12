@@ -7,6 +7,9 @@
  * What is live about it is where it runs: this folder is in the hot bundle, so when the user asks an
  * agent to change the desktop, the agent edits this code and a hot cut shows it.
  *
+ * Subpages: an agent can add whole boards beside the icon page (./subpages/), reached with one swipe; the icon page
+ * itself stays exactly the stock one, and each board fails on its own (LiveSubpagePager's SubpageBoundary).
+ *
  * Safety: Home keeps its native desktop on top until `home.reportReady()` (the first frame that shows
  * the apps with their icons drawn); a long press on empty space offers the way back to the native
  * desktop; and a render error goes back by itself instead of taking down the React runtime the -1
@@ -22,9 +25,18 @@ import {PAGE, arrange, glyphRoles, normalizeLayout, sameArrangement, ungroup, ty
 import {DesktopGrid, FolderSheet, LauncherMenu, type MenuAction, type PressedIcon} from './LiveHomeParts';
 import {copy} from './liveHomeTheme';
 import {themeFor} from '../liveshell/designTokens';
+import {liveSubpages} from './subpages/registry';
+import {arrangeSubpages, desktopOnly} from './subpages/subpageModel';
+import {LiveSubpagePager} from './subpages/LiveSubpagePager';
 
 /** The stock desktop sits on a light wallpaper (liveHomeTheme.ts): dark status bar icons. */
 const DESKTOP_THEME = themeFor('warm');
+
+/**
+ * The live subpages an agent registered beside the icon page (./subpages/registry.ts). Empty as shipped: then the
+ * desktop renders alone, the very tree it always was, and nothing of the pager exists.
+ */
+const SUBPAGES = arrangeSubpages(liveSubpages);
 
 /** Initial props of the `LiveHomeRoot` surface (LiveHomeHost.create), in dp. */
 export interface LiveHomeProps {
@@ -62,8 +74,9 @@ function notice(message: string): void {
 export default function LiveHomeRoot(props: LiveHomeProps) {
   useHotBundleFirstFrame();
   const language = languageFor(useLocales()[0]?.languageTag);
+  const desktop = <LiveHomeDesktop {...props} bridge={home} language={language}/>;
   return <LiveHomeBoundary bridge={home}>
-    <LiveHomeDesktop {...props} bridge={home} language={language}/>
+    {desktopOnly(SUBPAGES) ? desktop : <LiveSubpagePager order={SUBPAGES} desktop={desktop} {...props} language={language}/>}
   </LiveHomeBoundary>;
 }
 
