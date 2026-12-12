@@ -16,6 +16,7 @@ const mocks = new Map([
     export const Fragment = 'Fragment';
     export const createElement = (type, props, ...children) => ({type, props: {...props, ...(children.length ? {children: children.length === 1 ? children[0] : children} : {})}});
     export const memo = component => component;
+    export const useEffectEvent = callback => callback;
     export const useEffect = () => {}, useRef = value => ({current: value}), useMemo = build => build(), useCallback = fn => fn;
     export const useReducer = (_reducer, initial) => [initial, () => {}];
     export const useState = initial => {

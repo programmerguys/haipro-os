@@ -1,11 +1,11 @@
-import React, {useEffect, useState} from 'react';
+import React, {useEffect, useEffectEvent, useState} from 'react';
 import {BackHandler, Pressable, ScrollView, StyleSheet, Text, View} from 'react-native';
 import type {StripTask} from '../model/projects';
 import {RoundButton} from './ChatOverlays';
 import {chatColors, chatMetrics, chatType, themedStyles} from './chatTheme';
 import {statusWord} from './TopTaskStrip';
 import {
-  bindPair, changeSelection, displaySettings, editCapId, initialOptions, initialSelection, prepareEdit, previewField, scopedRuns, writeEdit,
+  bindPair, changeSelection, displaySettings, editCapId, initialOptions, initialSelection, prepareEdit, previewField, reconcileEditor, scopedRuns, writeEdit,
   type EditClient, type EditOptions, type LiveRun, type Plan, type Registry, type TaskDefinition,
 } from './liveEditModel';
 
@@ -125,6 +125,15 @@ export function LiveEditSheet({tasks, initialTask, activeThreadId, language, onC
     : choices.display === applied.display);
 
   useEffect(() => life.mount(), [life]);
+  const onRemoteChange = useEffectEvent((previous: Registry, registry: Registry) => {
+    if (busy || status?.rootRev !== previous.rootRev) return;
+    const {updated, conflict} = reconcileEditor(previous, registry, choices);
+    setData(old => old ? {...old, registry} : old);
+    setChoices(updated);
+    setPlan(null);
+    setProblem(conflict || plan ? t.stale : '');
+    setMessage('');
+  });
   // The agent may edit this type while the sheet is open. A preview on the old root
   // cannot be applied. Preserve unsaved choices and show the current authoritative state.
   useEffect(() => {
@@ -137,10 +146,7 @@ export function LiveEditSheet({tasks, initialTask, activeThreadId, language, onC
       try {
         const registry = await client<Registry>('status');
         if (!mounted || ticket !== seq || registry.rootRev === status.rootRev) return;
-        setData(previous => previous ? {...previous, registry} : previous);
-        setPlan(null);
-        setProblem(t.stale);
-        setMessage('');
+        onRemoteChange(status, registry);
       } catch {
         if (mounted && ticket === seq) { setPlan(null); setProblem(t.unavailable); }
       }

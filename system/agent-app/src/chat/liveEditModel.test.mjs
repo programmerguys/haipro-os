@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {readFileSync} from 'node:fs';
-import {bindPair, changeSelection, displaySettings, editDefinition, initialOptions, initialSelection, prepareEdit, previewField, scopedRuns, writeEdit} from './liveEditModel.ts';
+import {bindPair, changeSelection, displaySettings, editDefinition, initialOptions, initialSelection, prepareEdit, previewField, reconcileEditor, scopedRuns, writeEdit} from './liveEditModel.ts';
 
 const a = {source: 'phone', threadId: 'a', brokerTaskId: '11', objectRef: 'oa', runRef: 'ra'};
 const b = {source: 'phone', threadId: 'b', brokerTaskId: '12', objectRef: 'ob', runRef: 'rb'};
@@ -72,4 +72,24 @@ test('a preview uses actual progress and elapsed time and preserves unavailable 
   assert.equal(previewField({...running, state: 'done', updatedAt: 9000}, 'elapsed', 71000), '00:08');
   assert.equal(previewField({...running, progress: {done: 3, total: 1}}, 'progress', 10000), null);
   assert.equal(previewField(a, 'elapsed', 10000), null);
+});
+
+test('a remote undo follows saved choices, protects drafts on both tabs and ignores unrelated writes', () => {
+  const state = (rootRev, display, defer) => ({rootRev, active: {
+    'task.detail': {revId: display, enabled: true, definition: editDefinition({...initialOptions, display})},
+    'task.compare': {revId: String(defer), enabled: true, definition: editDefinition({...initialOptions, kind: 'compare', defer})},
+  }});
+  const compact = state('r24', 'compact', false);
+  const reverted = state('r25', 'progress', false);
+  const clean = displaySettings(compact, 'detail');
+  assert.deepEqual(reconcileEditor(compact, reverted, clean),
+    {updated: displaySettings(reverted, 'detail'), conflict: false});
+  const draft = {...clean, display: 'elapsed'};
+  assert.deepEqual(reconcileEditor(compact, reverted, draft), {updated: draft, conflict: true});
+  assert.deepEqual(reconcileEditor(compact, {...compact, rootRev: 'other'}, draft), {updated: draft, conflict: false});
+  const pair = {...clean, show: 'all'};
+  assert.deepEqual(reconcileEditor(compact, state('r26', 'progress', true), pair),
+    {updated: {...pair, display: 'progress'}, conflict: true});
+  assert.deepEqual(reconcileEditor(compact, reverted, {...clean, display: 'progress'}),
+    {updated: displaySettings(reverted, 'detail'), conflict: false});
 });

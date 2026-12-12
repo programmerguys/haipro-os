@@ -51,6 +51,26 @@ export function displaySettings(registry: Registry, kind: EditOptions['kind']): 
     show: pair?.steps.at(-1)?.show === 'all' ? 'all' : 'differences', defer: pair?.notify?.memberDone === 'defer'};
 }
 
+/** Follow a remote write on clean tabs. Never merge another writer's reminder setting into a
+ * comparison the user is still editing, even when a different tab is currently visible. */
+export function reconcileEditor(previous: Registry, next: Registry, choices: EditOptions) {
+  const before = displaySettings(previous, choices.kind);
+  const after = displaySettings(next, choices.kind);
+  const detailDirty = choices.display !== before.display;
+  const pairDirty = choices.show !== before.show || choices.defer !== before.defer;
+  const updated = {
+    ...after,
+    display: detailDirty ? choices.display : after.display,
+    show: pairDirty ? choices.show : after.show,
+    defer: pairDirty ? choices.defer : after.defer,
+  };
+  const changed = (kind: EditOptions['kind']) =>
+    previous.active[editCapId(kind)]?.revId !== next.active[editCapId(kind)]?.revId;
+  const conflict = (detailDirty && changed('detail') && updated.display !== after.display) ||
+    (pairDirty && changed('compare') && (updated.show !== after.show || updated.defer !== after.defer));
+  return {updated, conflict};
+}
+
 /** Compose an executable declaration. No trigger, side effect or task content is stored in the type. */
 export function editDefinition(settings: EditOptions): TaskDefinition {
   const common = {schema: 'haipro.live-capability/1' as const, capId: editCapId(settings.kind), abi: 1 as const};
