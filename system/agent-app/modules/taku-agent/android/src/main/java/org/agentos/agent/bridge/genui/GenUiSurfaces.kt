@@ -14,6 +14,8 @@ import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.viewevent.EventDispatcher
 import expo.modules.kotlin.views.ExpoView
 import java.util.Base64
+import java.security.MessageDigest
+import org.json.JSONArray
 import org.agentos.agent.bridge.hotbundle.TrustAnchors
 import org.json.JSONObject
 
@@ -47,6 +49,100 @@ object GenUiSurfaces {
   private class Writer(val owner: Any, val token: String, val bindingId: String, val mountEpoch: Long) {
     var renderRev = -1L
     var generation = -1L
+    var proof: Evidence? = null
+  }
+
+  // No JS receipt setter. Only native view events carrying the installed lease and binding can update this record.
+  // The short, in-memory history lets a reader see a click even when it navigates away or immediately redraws.
+  private val history = ArrayDeque<Evidence>()
+  private val taskSurface = Regex("livecap/task/[0-9]{1,16}")
+  private val taskBinding = Regex("t-[0-9a-f]{64}(:[0-9a-f]{64})?")
+  private fun digest(value: String): String {
+    val bytes = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
+    val digits = "0123456789abcdef"
+    return buildString(64) {
+      for (b in bytes) {
+        append(digits[(b.toInt() ushr 4) and 15])
+        append(digits[b.toInt() and 15])
+      }
+    }
+  }
+
+  private data class Evidence(
+    val surfaceId: String, val bindingId: String, val mountEpoch: Long, val renderRev: Long, val viewToken: Any?,
+    val boundAtNs: Long, val drawnAtNs: Long? = null, val actionAtNs: Long? = null,
+    val actionSha256: String? = null, val actionCount: Long = 0,
+  ) {
+    fun json(): JSONObject {
+      val phase = when {
+        viewToken == null -> "unbound"
+        actionAtNs != null -> "action"
+        drawnAtNs != null -> "drawn"
+        else -> "bound"
+      }
+      // Only stable machine-generated ids may be exposed verbatim, even to a trusted reader.
+      return JSONObject().put("surfaceId", if (taskSurface.matches(surfaceId)) surfaceId else "sha256:" + digest(surfaceId))
+        .put("bindingId", if (taskBinding.matches(bindingId)) bindingId else "sha256:" + digest(bindingId))
+        .put("mountEpoch", mountEpoch).put("renderRev", renderRev)
+        .put("active", viewToken != null).put("unbound", viewToken == null).put("phase", phase)
+        .put("boundAtNs", boundAtNs).put("drawnAtNs", drawnAtNs ?: JSONObject.NULL)
+        .put("actionAtNs", actionAtNs ?: JSONObject.NULL).put("actionCount", actionCount)
+        .put("actionSha256", actionSha256 ?: JSONObject.NULL).put("present", JSONObject.NULL)
+    }
+  }
+
+  /** Registry lock only. Never take a store lock while an evidence reader holds the registry lock. */
+  private fun retire(w: Writer) {
+    val proof = w.proof ?: return
+    if (history.size >= 32) history.removeFirst()
+    history.addLast(proof.copy(viewToken = null))
+    w.proof = null
+  }
+
+  private fun activeWriter(t: Target): Writer? = leases[t.surfaceId]?.takeIf {
+    it.token == t.leaseId && it.bindingId == t.bindingId && it.mountEpoch == t.mountEpoch &&
+      it.renderRev == t.renderRev && it.generation >= 0
+  }
+
+  @Synchronized internal fun bound(t: Target, token: Any, ns: Long): Boolean {
+    val w = activeWriter(t) ?: return false
+    if (w.proof?.viewToken === token) return true
+    retire(w)
+    w.proof = Evidence(t.surfaceId, t.bindingId, t.mountEpoch, t.renderRev, token, ns)
+    return true
+  }
+
+  @Synchronized internal fun drawn(t: Target, token: Any, ns: Long): Boolean {
+    val w = activeWriter(t) ?: return false
+    val proof = w.proof?.takeIf { it.viewToken === token && ns >= it.boundAtNs } ?: return false
+    if (proof.drawnAtNs == null) w.proof = proof.copy(drawnAtNs = ns)
+    return true
+  }
+
+  internal fun actionDispatched(t: Target, token: Any, action: GenUiAction, ns: Long): Boolean {
+    // Never retain the payload, arguments, node name or any visible content.
+    val sha = digest(action.event + "|" + action.action + "|" + action.nodeId)
+    return synchronized(this) {
+      val w = activeWriter(t) ?: return@synchronized false
+      val proof = w.proof ?: return@synchronized false
+      val drawn = proof.drawnAtNs ?: return@synchronized false
+      if (proof.viewToken !== token || ns < (proof.actionAtNs ?: drawn)) return@synchronized false
+      w.proof = proof.copy(actionAtNs = ns, actionSha256 = sha, actionCount = proof.actionCount + 1)
+      true
+    }
+  }
+
+  @Synchronized internal fun detached(t: Target, token: Any) {
+    val w = activeWriter(t) ?: return
+    if (w.proof?.viewToken === token) retire(w)
+  }
+
+  /** Read-only diagnostics. A native draw is neither presentation nor a successful business operation. */
+  fun targetEvidence(): JSONObject {
+    val rows = synchronized(this) { leases.values.mapNotNull { it.proof }.sortedByDescending { it.boundAtNs } + history.reversed() }
+    val array = JSONArray()
+    for (row in rows) array.put(row.json())
+    return JSONObject().put("schema", "haipro.live-targets/1").put("clock", "elapsedRealtimeNanos").put("targets", array)
   }
 
   internal data class Target(val surfaceId: String, val leaseId: String, val bindingId: String, val mountEpoch: Long, val renderRev: Long) {
@@ -84,8 +180,11 @@ object GenUiSurfaces {
       if (bytes.size > GenUiLimits.MAX_FRAME_BYTES) return error("TOO_LARGE", store.snapshot.revision)
       return try {
         val result = store.commit(bytes, GenUiFrameVerifier.IN_PROCESS, monotonic = true)
-        w.renderRev = renderRev.toLong()
-        w.generation = result.generation
+        synchronized(this) {
+          retire(w)
+          w.renderRev = renderRev.toLong()
+          w.generation = result.generation
+        }
         claim(id, store, GenUiOrigin.JS)
         GenUiDirectResult.accepted(result).toJson()
       } catch (e: GenUiAstRejected) {
@@ -104,7 +203,10 @@ object GenUiSurfaces {
     val store = peek(id) ?: return error("STALE_TARGET", 0)
     synchronized(store) {
       val w = writer(id, store, token)?.takeIf { it.owner === owner } ?: return error("STALE_TARGET", store.snapshot.revision)
-      w.generation = -1 // do not reopen older renderRev numbers on a retained lease
+      synchronized(this) {
+        retire(w)
+        w.generation = -1 // do not reopen older renderRev numbers on a retained lease
+      }
       store.reset()
       synchronized(this) {
         owners.remove(id)
@@ -250,6 +352,7 @@ class GenUiSurfaceView(context: Context, appContext: AppContext) : ExpoView(cont
   private var renderer: GenUiNativeRenderer<android.view.View>? = null
   private var listener: GenUiAstStore.Listener? = null
   private var postToken: Any? = null
+  private var proofTarget: GenUiSurfaces.Target? = null
 
   var writerLease: String? = null
     set(value) {
@@ -285,7 +388,9 @@ class GenUiSurfaceView(context: Context, appContext: AppContext) : ExpoView(cont
     val lease = writerLease
     if (managed && lease == null) return
     val target = try { GenUiSurfaces.store(id) } catch (e: IllegalArgumentException) { return }
+    val token = Any()
     val adapter = AndroidGenUiViewAdapter(context, content) { action ->
+      if (postToken !== token) return@AndroidGenUiViewAdapter
       val payload = mapOf("nodeId" to action.nodeId, "event" to action.event, "action" to action.action,
         "params" to GenUiAstCodec.toJsonValue(action.params).toString())
       if (managed) {
@@ -293,12 +398,13 @@ class GenUiSurfaceView(context: Context, appContext: AppContext) : ExpoView(cont
         val stamp = GenUiSurfaces.target(id, target, lease!!, generation) ?: return@AndroidGenUiViewAdapter
         if (!isAttachedToWindow || !isShown || drawnGeneration != generation ||
           (activeTouch != null && activeTouch != generation)) return@AndroidGenUiViewAdapter
+        if (stamp != proofTarget) return@AndroidGenUiViewAdapter
         onAction(payload + stamp.event())
+        GenUiSurfaces.actionDispatched(stamp, token, action, SystemClock.elapsedRealtimeNanos())
       } else onAction(payload)
     }
     val view = GenUiNativeRenderer(adapter, target.probe)
     // Every runnable of this binding carries `token`, so unbind() can drop the ones not yet run.
-    val token = Any()
     store = target
     renderer = view
     postToken = token
@@ -326,6 +432,8 @@ class GenUiSurfaceView(context: Context, appContext: AppContext) : ExpoView(cont
           if (view.generation == target.generation && target.snapshot.rootId != null) unbind()
           return@post
         }
+        if (!GenUiSurfaces.bound(stamp, token, SystemClock.elapsedRealtimeNanos())) return@post
+        proofTarget = stamp
         boundGeneration = view.generation
         onReceipt(stamp.event() + ("phase" to "bound"))
         invalidate()
@@ -340,6 +448,7 @@ class GenUiSurfaceView(context: Context, appContext: AppContext) : ExpoView(cont
     if (generation != boundGeneration || generation == drawnGeneration || !isShown || windowVisibility != VISIBLE ||
       content.childCount == 0 || !content.getGlobalVisibleRect(visibleArea)) return
     val stamp = GenUiSurfaces.target(surfaceId ?: return, store ?: return, lease, generation) ?: return
+    if (stamp != proofTarget || !GenUiSurfaces.drawn(stamp, postToken ?: return, SystemClock.elapsedRealtimeNanos())) return
     drawnGeneration = generation
     // Drawing a nonempty target is still not SurfaceFlinger presentation or a successful action.
     onReceipt(stamp.event() + ("phase" to "drawn"))
@@ -373,6 +482,9 @@ class GenUiSurfaceView(context: Context, appContext: AppContext) : ExpoView(cont
   }
 
   private fun unbind() {
+    val proof = proofTarget
+    if (proof != null) postToken?.let { GenUiSurfaces.detached(proof, it) }
+    proofTarget = null
     listener?.let { store?.removeListener(it) }
     postToken?.let(main::removeCallbacksAndMessages)
     postToken = null

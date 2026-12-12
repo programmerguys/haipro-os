@@ -18,6 +18,13 @@ class SystemAssistantRouteTest {
     assertTrue(allowsHomeAssistantCall("assistant/get", { false }, { true }))
   }
 
+  @Test fun targetDiagnosticsRequireTrustedIdentityAndCannotUseTheGestureException() {
+    assertFalse(allowsHomeAssistantCall("livecap/targets", { true }, { true }))
+    assertFalse(allowsHomeAssistantCall("livecap/targets", { true }, { false }, { true }))
+    assertFalse(allowsHomeAssistantCall("livecap/targets", { false }, { true }, { false }))
+    assertTrue(allowsHomeAssistantCall("livecap/targets", { false }, { true }, { true }))
+  }
+
   @Test fun menuHoldDoesNotRequireInvocationAuthorization() {
     assertTrue(menuHoldCanOpen(held = true, locked = false))
     assertFalse(menuHoldCanOpen(held = false, locked = false))

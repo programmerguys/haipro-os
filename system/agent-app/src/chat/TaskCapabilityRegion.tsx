@@ -23,6 +23,7 @@ export function TaskCapabilityRegion({task, language}: {task: StripTask; languag
     const selector = selectorFor({origin, taskId, threadId});
     if (!selector) return;
     let closed = false, request = 0;
+    let current: Projection | undefined;
     const refresh = async () => {
       const token = ++request;
       let hasDefinition = false;
@@ -38,21 +39,29 @@ export function TaskCapabilityRegion({task, language}: {task: StripTask; languag
           if (show !== 'elapsed' && show !== 'progress' && show !== 'compact') throw new Error('UNSUPPORTED_PROJECTION');
           const object = await liveCap<RunTarget>('resolve', {type: 'task', selector});
           if (closed || token !== request) return;
-          setSample({model: {capId, revId, show, object}, stamp: stamp(), now: Date.now()});
-        } else setSample(null);
+          current = {capId, revId, show, object};
+          setSample({model: current, stamp: stamp(), now: Date.now()});
+        } else { current = undefined; setSample(null); }
         setNotice('');
       } catch (e) {
         if (closed || token !== request) return;
+        current = undefined;
         setSample(null);
         setNotice(hasDefinition ? (e instanceof Error ? e.message : 'SOURCE_UNAVAILABLE') : '');
       }
     };
     const release = watchLiveCapabilities(refresh);
     const active = AppState.addEventListener('change', state => { if (state === 'active') void refresh(); });
+    const tick = setInterval(() => {
+      if (!closed && AppState.currentState === 'active' && current?.show === 'elapsed' &&
+          (current.object.state === 'running' || current.object.state === 'needs')) {
+        setSample({model: current, stamp: stamp(), now: Date.now()});
+      }
+    }, 1000);
     const audit = setInterval(() => { if (AppState.currentState === 'active') void refresh(); }, 10_000);
     void refresh();
-    return () => { closed = true; clearInterval(audit); release(); active.remove(); };
-  }, [origin, taskId, threadId, task.status, task.endedAtMs, stamp]);
+    return () => { closed = true; clearInterval(tick); clearInterval(audit); release(); active.remove(); };
+  }, [origin, taskId, threadId, task.status, task.endedAtMs, stamp, language]);
   const frame = useSafeRegion(sample);
   const tree = useMemo(() => frame ? regionTree(frame.model, frame.now, zh) : null, [frame, zh]);
   const inspect = async ({object, revId, capId}: Projection) => {
@@ -66,7 +75,12 @@ export function TaskCapabilityRegion({task, language}: {task: StripTask; languag
     {frame && tree && <GenUiSurface surfaceId={'livecap/task/' + mount} tree={tree}
       managed={{mountEpoch: mount, bindingId: frame.model.object.objectRef, renderRev: frame.stamp}}
       style={{width: '100%', height: frame.model.show === 'compact' ? 56 : 106}}
-      onReceipt={r => { if (r.phase === 'error') setNotice(r.code ?? 'UNSUPPORTED_HOST'); }}
+      onReceipt={r => {
+        if (r.phase === 'error') setNotice(r.code ?? 'UNSUPPORTED_HOST');
+        if (r.phase === 'drawn' || r.phase === 'actionReady') {
+          console.info('[LiveOS] target', JSON.stringify({...r, revId: frame.model.revId, presented: null}));
+        }
+      }}
       onAction={event => { if (event.action === 'task.inspect') void inspect(frame.model); }}/>}
     {!!notice && <Text accessibilityLiveRegion="polite" style={[chatType.bodySm(zh), {color: chatColors.textSecondary}]}>{notice}</Text>}
   </>;

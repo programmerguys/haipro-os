@@ -33,6 +33,7 @@ class HomeAssistantProvider : ContentProvider() {
     val allowed = appCtx != null && allowsHomeAssistantCall(method,
       systemGesture = { TakuCallerAccess.canDeliverSystemGesture(appCtx, callerUid, Binder.getCallingPid(), callingPackage) },
       permitted = { TakuCallerAccess.isAllowed(appCtx, callerUid, scope) },
+      trusted = { TakuCallerAccess.isTrusted(appCtx, callerUid) },
     )
     if (!allowed) {
       out.putString("result", JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "Assistant access denied by App Permission Center").toString())
@@ -44,6 +45,14 @@ class HomeAssistantProvider : ContentProvider() {
     val identity = Binder.clearCallingIdentity()
     try {
       val ctx = context ?: throw AssistantException("UNAVAILABLE", "provider not attached")
+      if (method == "livecap/targets") {
+        if (parsed == null || parsed.length() != 0 || (extras != null && !extras.isEmpty)) {
+          throw AssistantException("INVALID_ARGUMENT", "livecap/targets takes no arguments")
+        }
+        val evidence = org.agentos.agent.bridge.genui.GenUiSurfaces.targetEvidence()
+        out.putString("result", JSONObject().put("ok", true).put("result", evidence).toString())
+        return out
+      }
       val p = parsed ?: JSONObject(arg)
       val onUiThread = Looper.myLooper() == Looper.getMainLooper()
       val writesDraft = method == "assistant/draft" || method == "assistant/release"
@@ -218,5 +227,13 @@ class HomeAssistantProvider : ContentProvider() {
   }
 }
 
-internal fun allowsHomeAssistantCall(method: String, systemGesture: () -> Boolean, permitted: () -> Boolean): Boolean =
-  method == "gesture/event" && systemGesture() || permitted()
+internal fun allowsHomeAssistantCall(
+  method: String,
+  systemGesture: () -> Boolean,
+  permitted: () -> Boolean,
+  trusted: () -> Boolean = { false },
+): Boolean = when (method) {
+  "livecap/targets" -> trusted() && permitted()
+  "gesture/event" -> systemGesture() || permitted()
+  else -> permitted()
+}
