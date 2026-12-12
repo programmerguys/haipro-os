@@ -25,7 +25,13 @@ def device(serial, avd):
         request = json.dumps(args, separators=(",", ":"))
         output = adb("shell", "content call --uri content://org.agentos.assistant.open-access --method livecap/" +
                      shlex.quote(method) + " --arg " + shlex.quote(request))
+        check("result=" in output, "Open Access returned no result. Check package installation and broker readiness.")
         status = json.loads(output.split("result=", 1)[1].removesuffix("}]"))
+        if status.get("ok") and "resultUri" in status:
+            uri = status["resultUri"]
+            check(re.fullmatch(r"content://org\.agentos\.assistant\.open-access/result/[0-9a-f-]{36}", uri),
+                  "unexpected result provider")
+            status = json.loads(adb("shell", "content read --uri " + shlex.quote(uri)))
         check(status.get("ok") and "result" in status, status.get("code", "provider call failed"))
         result = status["result"]
         if expect:
