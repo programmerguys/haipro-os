@@ -109,7 +109,8 @@ def build_parser() -> argparse.ArgumentParser:
     lint.add_argument("files", nargs="+")
     lint.add_argument("--port", help="port spec; default spec/live-policy/ports/<port.id>.json")
     replay = sub.add_parser("replay", help="replay a trace through the recorded table and a candidate")
-    replay.add_argument("--trace", required=True, help="haipro.policy-trace/1 JSON or a .ring file")
+    replay.add_argument("--trace", required=True, help="haipro.decision-trace/1 JSON, haipro.policy-trace/1 JSON or a .ring file")
+    replay.add_argument("--trace-id", help="only replay this decision trace record")
     replay.add_argument("--recorded", required=True, help="the table active when the trace was recorded")
     replay.add_argument("--candidate", required=True)
     replay.add_argument("--port", help="port spec; default from the recorded table's port.id")
@@ -144,7 +145,8 @@ def kernel_args(ns: argparse.Namespace, root: pathlib.Path) -> List[str]:
         return ["lint", *(["--port", _abs(ns.port)] if ns.port else ["--spec", spec]), *map(_abs, ns.files)]
     if ns.command == "replay":
         return ["replay", "--port", _port_for(ns.recorded, ns.port, root), "--trace", _abs(ns.trace),
-                "--recorded", _abs(ns.recorded), "--candidate", _abs(ns.candidate)]
+                "--recorded", _abs(ns.recorded), "--candidate", _abs(ns.candidate),
+                *(["--trace-id", ns.trace_id] if ns.trace_id else [])]
     if ns.command == "diff":
         return ["diff", *(["--port", _abs(ns.port)] if ns.port else ["--spec", spec]), _abs(ns.a), _abs(ns.b)]
     return ["gen-builtins", "--spec", spec, "--out", str(root / BUILTINS_JAVA), *(["--check"] if ns.check else [])]

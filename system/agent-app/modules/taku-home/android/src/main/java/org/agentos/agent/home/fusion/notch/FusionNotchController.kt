@@ -12,7 +12,11 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.haipro.live.policy.DecisionTable
+import com.haipro.live.policy.ParamsView
+import com.haipro.live.policy.PolicySlot
 import com.haipro.live.state.AgentCells
+import org.agentos.agent.bridge.liveos.policy.LivePolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -48,6 +52,12 @@ internal class FusionNotchController(private val context: Context) {
   @Volatile var state = NotchState()
     private set
   private var started = false
+  private data class Sample(val fingerprint: Fingerprint, val traceId: String)
+  private data class Fingerprint(val turn: String?, val revision: Long, val digest: String, val row: Int,
+                                 val deferred: Boolean, val inputs: Map<String, Any>)
+  @Volatile private var samples: Map<String, Sample> = emptyMap()
+  @Volatile private var admissionSeq = -1L
+  @Volatile private var paramsSeq = -1L
   private var ticking = false
   private var lastCell: Map<String, Any>? = null
   private var hintShown: Presentation.Hint? = null
@@ -115,31 +125,55 @@ internal class FusionNotchController(private val context: Context) {
   fun dispatch(event: NotchEvent) {
     if (Looper.myLooper() != Looper.getMainLooper()) { main.post { dispatch(event) }; return }
     val context = notchContext.snapshot(startWall)
-    val params = params()
-    val admit = admitter()
+    // Each event and its render see immutable tables, even if another thread publishes mid-reduce.
+    val policy = FusionHost.policy
+    val decisions = runCatching { policy.slot(FusionPolicy.NOTCH_ADMISSION).current() }.getOrNull()
+    val parameters = runCatching { policy.slot(FusionPolicy.NOTCH_PARAMS).current() }.getOrNull()
+    val table = decisions?.let { DecisionTable(PolicySlot.fixed(it)) }
+    val params = parameters?.let { NotchParams.from(ParamsView(PolicySlot.fixed(it))) } ?: NotchParams.DEFAULT
+    val observed = mutableMapOf<String, Sample>()
+    fun evaluate(inputs: Map<String, Any>, origin: String, member: FusionSnapshot.Task? = null, defer: Boolean = false): String {
+      val match = table?.decideWithTrace(inputs) ?: return "none"
+      // A 250 ms tick advances age even when nothing visible changed. Keep the exact original age
+      // of each transition, and take a new sample when a time threshold changes the winning row.
+      val key = if (member == null) "/$origin" else "task/${member.id}"
+      val fingerprint = Fingerprint(member?.turnId, match.table.seq, match.table.digest, match.row, defer, inputs - "ageMs")
+      val previous = samples[key]
+      if (previous != null && previous.fingerprint == fingerprint) observed[key] = previous
+      else {
+        val traceId = runCatching { LivePolicy.recordDecision(match, inputs, origin, context.nowElapsed, defer) }.getOrNull()
+        if (traceId != null) observed[key] = Sample(fingerprint, traceId)
+      }
+      return match.out
+    }
     val previous = state
     val (next, effects) = try {
-      FusionNotchReducer.reduce(previous, event, context, admit, params)
+      FusionNotchReducer.reduce(previous, event, context, { evaluate(it, "retention") }, params) {
+          member, inputs, defer -> evaluate(inputs, "admission", member, defer)
+      }
     } catch (failed: RuntimeException) {
       Log.w(TAG, "Fusion notch reducer failed; keeping the last state", failed)
       return
     }
+    admissionSeq = decisions?.seq ?: -1L
+    paramsSeq = parameters?.seq ?: -1L
     state = next
-    effects.forEach(::runEffect)
-    render(next, context, params, admit)
+    effects.forEach { runEffect(it, params) }
+    render(next, context, params) { evaluate(it, "immersive") }
+    samples = observed
     persist(next, context)
     scheduleTicks(next, context)
     watchIsland(next)
   }
 
-  private fun params(): NotchParams =
-    runCatching { NotchParams.from(FusionHost.policy.params(FusionPolicy.NOTCH_PARAMS)) }.getOrDefault(NotchParams.DEFAULT)
-
-  private fun admitter(): (Map<String, Any>) -> String = { inputs ->
-    runCatching { FusionHost.policy.decide(FusionPolicy.NOTCH_ADMISSION, inputs) }.getOrDefault("none")
+  /** A compatibility query, explicitly marked synthetic in the trace. */
+  fun revealDecision(inputs: Map<String, Any>): String {
+    val match = DecisionTable(FusionHost.policy.slot(FusionPolicy.NOTCH_ADMISSION)).decideWithTrace(inputs)
+    runCatching { LivePolicy.recordDecision(match, inputs, "reveal", SystemClock.elapsedRealtime(), false) }
+    return match.out
   }
 
-  private fun runEffect(effect: Effect) {
+  private fun runEffect(effect: Effect, params: NotchParams = NotchParams.DEFAULT) {
     when (effect) {
       is Effect.PostNeeds -> island.postNeeds(effect.task, copy)
       is Effect.PostLitCapsule -> {
@@ -152,7 +186,7 @@ internal class FusionNotchController(private val context: Context) {
       Effect.CollapseCard -> Unit // the activity is cancelled with it (CancelIsland), which closes the card
       is Effect.CancelIsland -> island.cancel(effect.taskId)
       is Effect.ReportShown -> broker("notch/shown", JSONObject().put("taskId", effect.taskId).put("kind", effect.kind)
-        .put("hourLimit", params().hourLimit))
+        .put("hourLimit", params.hourLimit))
       is Effect.Answer -> broker("task/answer", JSONObject().put("taskId", effect.taskId).put("askId", effect.askId).put("optionId", effect.optionId))
       is Effect.Schedule -> {
         main.removeCallbacks(deadline)
@@ -271,11 +305,13 @@ internal class FusionNotchController(private val context: Context) {
   fun describe(): JSONObject {
     val s = state
     val nowElapsed = SystemClock.elapsedRealtime()
+    val decisionIds = JSONObject()
+    for ((key, sample) in samples) if (key.startsWith("task/")) decisionIds.put(key.removePrefix("task/"), sample.traceId)
     val out = JSONObject().put("installed", true).put("presentation", NotchMemory.name(s.presentation))
       .put("fidelity", window.fidelity).put("lineWindow", window.lineAttached).put("hintWindow", window.hintAttached)
       .put("queue", org.json.JSONArray(s.queue)).put("lit", org.json.JSONArray(s.litOnce)).put("seq", s.snapshot.seq)
-      .put("admissionSeq", runCatching { FusionHost.policy.slot(FusionPolicy.NOTCH_ADMISSION).current().seq }.getOrDefault(-1L))
-      .put("paramsSeq", runCatching { FusionHost.policy.slot(FusionPolicy.NOTCH_PARAMS).current().seq }.getOrDefault(-1L))
+      .put("admissionSeq", admissionSeq).put("paramsSeq", paramsSeq).put("decisionIds", decisionIds)
+      .put("groupAcks", org.json.JSONArray(s.snapshot.tasks.orEmpty().mapNotNull { it.group(System.currentTimeMillis())?.receipt() }))
     when (val p = s.presentation) {
       is Presentation.Line -> out.put("solid", p.solid).put("progress", p.progress?.toDouble() ?: JSONObject.NULL)
       is Presentation.Lit -> out.put("taskId", p.taskId).put("remainingMs", (p.untilElapsed - nowElapsed).coerceAtLeast(0))

@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
+import com.haipro.live.policy.DecisionTable;
+import com.haipro.live.policy.MiniJson;
+import com.haipro.live.policy.PolicyRejected;
 import com.haipro.live.policy.FsmMachine;
 import com.haipro.live.policy.PolicyReplay;
 import com.haipro.live.policy.PolicySlot;
@@ -23,6 +26,38 @@ public final class ReplayTest {
     }
 
     public static void main(String[] args) {
+        Check.test("decision records replay only typed inputs against the recorded digest", () -> {
+            String id = PolicyReplay.Decisions.NOTCH;
+            PortSpec dp = PortSpec.parse(Check.read("ports/" + id + ".json"));
+            PolicyTable actual = Check.table(dp, Check.read("tables/" + id + ".json"));
+            var history = Map.of(actual.digest, actual);
+            byte[] bytes = Check.read("../live-capability/fixtures/notch-decision.json");
+            var records = PolicyReplay.Decisions.read(bytes, dp);
+            var replay = PolicyReplay.Decisions.replay(records, history, actual, null);
+            Check.eq(true, replay.get("consistent"), "every captured row and output match");
+            Check.eq(-1L, replay.get("firstDivergence"), "no divergence on unchanged policy");
+            var fallback = Check.table(dp, Check.utf8("{\"schema\":\"haipro.policy/1\",\"kind\":\"decision\",\"id\":\"" + id
+                    + "\",\"port\":{\"id\":\"" + id + "\",\"abi\":1},\"decision\":{\"rows\":[],\"default\":\"none\"}}"));
+            Check.eq(-1, new DecisionTable(PolicySlot.fixed(fallback)).decideWithTrace(Map.of()).row, "default = -1");
+            var changed = PolicyReplay.Decisions.replay(records, history, fallback, "0000000000000001-2");
+            Check.eq(1L, changed.get("steps"), "one chosen decision");
+            Check.eq(0L, changed.get("firstDivergence"), "one changed output");
+            try {
+                PolicyReplay.Decisions.replay(records, Map.of(fallback.digest, fallback), actual, null);
+                throw new AssertionError("substituted another table");
+            } catch (PolicyRejected expected) { Check.eq("TRACE_INCOMPLETE", expected.code, "missing digest"); }
+            records.set(0, new java.util.LinkedHashMap<>(records.get(0)));
+            records.get(0).put("row", 1L);
+            Check.eq(false, PolicyReplay.Decisions.replay(records, history, actual, null).get("consistent"), "wrong original row");
+            records.get(0).put("message", "sensitive-field");
+            try {
+                PolicyReplay.Decisions.read(MiniJson.canonical(PolicyReplay.Decisions.document(dp, records)), dp);
+                throw new AssertionError("accepted hidden data");
+            } catch (PolicyRejected expected) {
+                Check.eq("TRACE_INCOMPLETE", expected.code, "no raw fields");
+                Check.ok(!expected.detail.contains("sensitive-field"), "private data absent from failure");
+            }
+        });
         PortSpec port = Check.imePort();
         PolicyTable oldT = Check.oldTable(port), newT = Check.newTable(port);
         Check.test("old table reproduces the trace and flashes; new table keeps focus", () -> {

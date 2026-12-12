@@ -1,7 +1,7 @@
 {
   "schema": "taku.recents-patch/1",
   "upstreamCommit": "818f72b74e6f914cbca2b465776d6d20f960ee87",
-  "patchSha256": "e0a36eefa4943ec2cf58f544ab0e9ed89dcdee8d55d2158c4b0b8903258f84d3",
+  "patchSha256": "5f14330849bbe7f854e0cd4833b70f7ab54a93c84d7ea7b3a58a55e947bad0f8",
   "files": [
     {
       "path": "quickstep/AndroidManifest.xml",
@@ -106,7 +106,7 @@
     {
       "path": "quickstep/src/com/haipro/live/policy/DecisionTable.java",
       "beforeSha256": null,
-      "afterSha256": "56373f943fcfd4dafb98ff27cc3d3569e8b27865b5d207f89972364a5ff49f79"
+      "afterSha256": "f15187912c8c3817097609c573ad87b29cfcffead40c4fb1c0add779a2d5d709"
     },
     {
       "path": "quickstep/src/com/haipro/live/policy/FsmMachine.java",

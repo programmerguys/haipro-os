@@ -1,0 +1,158 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "required": [
+    "schema",
+    "id",
+    "host",
+    "abi",
+    "records"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "haipro.decision-trace/1"
+    },
+    "id": {
+      "const": "fusion.notch.admission"
+    },
+    "host": {
+      "const": "agent"
+    },
+    "abi": {
+      "const": 1
+    },
+    "records": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "required": [
+          "traceId",
+          "elapsedMs",
+          "origin",
+          "tableSeq",
+          "digest",
+          "inputs",
+          "row",
+          "out",
+          "deferDone"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "traceId": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{16}-[0-9]{1,19}$"
+          },
+          "elapsedMs": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "origin": {
+            "enum": [
+              "admission",
+              "retention",
+              "immersive",
+              "reveal"
+            ]
+          },
+          "tableSeq": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "digest": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "inputs": {
+            "type": "object",
+            "required": [
+              "kind",
+              "inChat",
+              "ageMs",
+              "outsideChat",
+              "ack",
+              "tracked",
+              "short",
+              "budgetLeft",
+              "locked",
+              "immersive",
+              "cardOpen",
+              "hidden"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "enum": [
+                  "running",
+                  "done",
+                  "failed",
+                  "stopped",
+                  "needs"
+                ]
+              },
+              "inChat": {
+                "type": "boolean"
+              },
+              "ageMs": {
+                "type": "integer"
+              },
+              "outsideChat": {
+                "type": "boolean"
+              },
+              "ack": {
+                "type": "boolean"
+              },
+              "tracked": {
+                "type": "boolean"
+              },
+              "short": {
+                "type": "boolean"
+              },
+              "budgetLeft": {
+                "type": "integer"
+              },
+              "locked": {
+                "type": "boolean"
+              },
+              "immersive": {
+                "type": "boolean"
+              },
+              "cardOpen": {
+                "type": "boolean"
+              },
+              "hidden": {
+                "type": "boolean"
+              }
+            }
+          },
+          "row": {
+            "type": "integer",
+            "minimum": -1,
+            "maximum": 255
+          },
+          "out": {
+            "enum": [
+              "none",
+              "line",
+              "lit",
+              "hint",
+              "needs",
+              "needsQuiet",
+              "flash"
+            ]
+          },
+          "deferDone": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "total": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 64
+    }
+  }
+}

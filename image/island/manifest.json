@@ -3,7 +3,7 @@
   "repository": "frameworks/base",
   "revision": "7f6de40b6429462d47ba9ba351b99943269c8067",
   "patch": "systemui-probe.patch",
-  "patchSha256": "08fcc89e71a22f316a8dbea57f1ed9f0accde3a274b689926fc1360fbbafe91e",
+  "patchSha256": "6025c85dbfb153f87506a31d19c7f87c39f390db2e77999f4a47923695d6a6ac",
   "files": [
     {
       "path": "packages/SystemUI/AndroidManifest.xml",
@@ -327,7 +327,7 @@
     {
       "path": "packages/SystemUI/src/com/haipro/live/policy/DecisionTable.java",
       "beforeSha256": null,
-      "afterSha256": "56373f943fcfd4dafb98ff27cc3d3569e8b27865b5d207f89972364a5ff49f79",
+      "afterSha256": "f15187912c8c3817097609c573ad87b29cfcffead40c4fb1c0add779a2d5d709",
       "source": "system/live-kernel/java/com/haipro/live/policy/DecisionTable.java"
     },
     {

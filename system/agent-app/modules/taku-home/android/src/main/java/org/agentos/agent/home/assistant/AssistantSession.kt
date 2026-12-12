@@ -322,7 +322,7 @@ class AssistantSession private constructor(private val context: Context, private
           IslandHandoff.Outcome.DROP -> flow.update { if (it.handoff == handoff) it.copy(handoff = null) else it }
           IslandHandoff.Outcome.REVEAL -> {
             // Fusion seam (FM-0): FM-1 may keep a finished turn quiet (the notch line lights instead of a card).
-            val quiet = FusionSeams.reveal?.onReveal(handoff.threadId, s.needsUser, s.error != null) == FusionSeams.Reveal.Quiet
+            val quiet = FusionSeams.reveal?.onReveal(handoff.threadId, handoff.taskId, handoff.turnId, s.needsUser, s.error != null) == FusionSeams.Reveal.Quiet
             flow.update { current ->
               if (current.handoff != handoff) current
               else if (quiet) current.copy(handoff = null)

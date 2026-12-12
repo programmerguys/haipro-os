@@ -1,0 +1,80 @@
+{
+  "schema": "haipro.decision-trace/1",
+  "id": "fusion.notch.admission",
+  "host": "agent",
+  "abi": 1,
+  "records": [
+    {
+      "traceId": "0000000000000001-1",
+      "elapsedMs": 5,
+      "origin": "admission",
+      "tableSeq": 0,
+      "digest": "915f24c3618edde217ae7ed181044b5f704dc4bdeeec0cb63d3503191408ac30",
+      "inputs": {
+        "kind": "done",
+        "inChat": false,
+        "ageMs": 20000,
+        "outsideChat": false,
+        "ack": false,
+        "tracked": false,
+        "short": false,
+        "budgetLeft": 2,
+        "locked": false,
+        "immersive": false,
+        "cardOpen": false,
+        "hidden": false
+      },
+      "row": 14,
+      "out": "lit",
+      "deferDone": true
+    },
+    {
+      "traceId": "0000000000000001-2",
+      "elapsedMs": 10,
+      "origin": "admission",
+      "tableSeq": 0,
+      "digest": "915f24c3618edde217ae7ed181044b5f704dc4bdeeec0cb63d3503191408ac30",
+      "inputs": {
+        "kind": "needs",
+        "inChat": false,
+        "ageMs": 20000,
+        "outsideChat": false,
+        "ack": false,
+        "tracked": false,
+        "short": false,
+        "budgetLeft": 2,
+        "locked": false,
+        "immersive": false,
+        "cardOpen": false,
+        "hidden": false
+      },
+      "row": 5,
+      "out": "needs",
+      "deferDone": false
+    },
+    {
+      "traceId": "0000000000000001-3",
+      "elapsedMs": 15,
+      "origin": "reveal",
+      "tableSeq": 0,
+      "digest": "915f24c3618edde217ae7ed181044b5f704dc4bdeeec0cb63d3503191408ac30",
+      "inputs": {
+        "kind": "failed",
+        "inChat": false,
+        "ageMs": 20000,
+        "outsideChat": false,
+        "ack": false,
+        "tracked": false,
+        "short": false,
+        "budgetLeft": 2,
+        "locked": false,
+        "immersive": false,
+        "cardOpen": false,
+        "hidden": false
+      },
+      "row": 10,
+      "out": "lit",
+      "deferDone": false
+    }
+  ]
+}

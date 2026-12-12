@@ -18,16 +18,44 @@ public final class DecisionTable {
         this.slot = slot;
     }
 
+    /** An immutable explanation of exactly one evaluation. The fallback is row -1. */
+    public static final class Match {
+        public final PolicyTable table;
+        public final int row;
+        public final String out;
+
+        private Match(PolicyTable table, int row) {
+            this.table = table;
+            this.row = row;
+            this.out = output(table.decision, row);
+        }
+    }
+
     public String decide(Map<String, Object> inputs) {
         PolicyTable.Decision d = slot.current().decision;
+        return output(d, match(d, inputs));
+    }
+
+    /** Same evaluator as decide, including row precedence. The slot is read exactly once. */
+    public Match decideWithTrace(Map<String, Object> inputs) {
+        PolicyTable pinned = slot.current();
+        return new Match(pinned, match(pinned.decision, inputs));
+    }
+
+    private static String output(PolicyTable.Decision d, int index) {
+        return index < 0 ? d.fallback : d.rows[index].out;
+    }
+
+    private static int match(PolicyTable.Decision d, Map<String, Object> inputs) {
         rows:
-        for (PolicyTable.Row row : d.rows) {
+        for (int i = 0; i < d.rows.length; i++) {
+            PolicyTable.Row row = d.rows[i];
             for (PolicyTable.Cond c : row.conds) {
                 if (!holds(c, inputs == null ? null : inputs.get(c.input))) continue rows;
             }
-            return row.out;
+            return i;
         }
-        return d.fallback;
+        return -1;
     }
 
     private static boolean holds(PolicyTable.Cond c, Object v) {

@@ -161,8 +161,14 @@ public final class PolicyCli {
         PortSpec port = PortSpec.parse(Files.readAllBytes(Paths.get(opts.get("port"))));
         PolicyTable recorded = PolicyParser.parse(Files.readAllBytes(Paths.get(opts.get("recorded"))), port);
         PolicyTable candidate = PolicyParser.parse(Files.readAllBytes(Paths.get(opts.get("candidate"))), port);
-        PolicyReplay.Report r = PolicyReplay.run(Files.readAllBytes(Paths.get(opts.get("trace"))), port, recorded, candidate);
-        out.println(r.toJson());
+        byte[] bytes = Files.readAllBytes(Paths.get(opts.get("trace")));
+        if ("decision".equals(port.kind)) {
+            out.println(MiniJson.write(PolicyReplay.Decisions.replay(PolicyReplay.Decisions.read(bytes, port),
+                    Map.of(recorded.digest, recorded), candidate, opts.get("trace-id")), 2));
+        } else {
+            if (opts.containsKey("trace-id")) throw new IOException("--trace-id only applies to a decision");
+            out.println(PolicyReplay.run(bytes, port, recorded, candidate).toJson());
+        }
         return 0;
     }
 

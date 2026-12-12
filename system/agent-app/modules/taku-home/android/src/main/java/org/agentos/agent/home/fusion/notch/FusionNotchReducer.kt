@@ -156,6 +156,7 @@ object FusionNotchReducer {
     context: NotchContextSnapshot,
     admit: (Map<String, Any>) -> String,
     params: NotchParams,
+    decideTask: ((FusionSnapshot.Task, Map<String, Any>, Boolean) -> String)? = null,
   ): Pair<NotchState, List<Effect>> {
     val effects = ArrayList<Effect>()
     val now = context.nowElapsed
@@ -272,7 +273,13 @@ object FusionNotchReducer {
       if (open) seenOpen += task.id
       val ownCard = (presentation as? Presentation.Needs)?.taskId == task.id
       val inputs = admissionInputs(task, context, ourCard && !ownCard, budgetLeft, params)
-      val out = admit(inputs)
+      val deferDone = task.state == FusionSnapshot.State.Done && task.group(context.nowWall) != null
+      val out = decideTask?.invoke(task, inputs, deferDone) ?: admit(inputs)
+      if (deferDone) {
+        // Never enqueue a member result for a second display at unlock or after the group lease expires.
+        settled += task.id
+        continue
+      }
       when (task.state) {
         FusionSnapshot.State.Running -> if (out == "line") {
           lineCount++

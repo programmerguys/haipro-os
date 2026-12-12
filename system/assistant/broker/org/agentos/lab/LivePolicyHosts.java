@@ -6,6 +6,7 @@ import com.haipro.live.policy.ParamsView;
 import com.haipro.live.policy.PolicyHost;
 import com.haipro.live.policy.PolicyParser;
 import com.haipro.live.policy.PolicyRejected;
+import com.haipro.live.policy.PolicyReplay;
 import com.haipro.live.policy.PolicySlot;
 import com.haipro.live.policy.PolicyTable;
 import com.haipro.live.policy.PolicyTrace;
@@ -644,7 +645,8 @@ final class LivePolicyHosts {
                 if (h == null) throw new IOException(TRACE_UNAVAILABLE + ": " + refusal[0].detail);
                 byte[] b;
                 try {
-                    b = ops.readNoFollow(h.path() + "/" + PolicyHost.TRACE_DIR + tableId + ".ring", MAX_TRACE_BYTES);
+                    String suffix = PolicyReplay.Decisions.NOTCH.equals(tableId) ? ".decisions.json" : ".ring";
+                    b = ops.readNoFollow(h.path() + "/" + PolicyHost.TRACE_DIR + tableId + suffix, MAX_TRACE_BYTES);
                 } catch (IOException e) {
                     throw new IOException(TRACE_UNAVAILABLE + ": " + e.getMessage());
                 }

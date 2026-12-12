@@ -177,6 +177,7 @@ def build_parser() -> argparse.ArgumentParser:
     replay.add_argument("--id", required=True)
     replay.add_argument("--table", required=True)
     replay.add_argument("--host", default="agent")
+    replay.add_argument("--trace-id", help="only replay this decision trace record")
     return parser
 
 
@@ -201,7 +202,10 @@ def request_for(ns: argparse.Namespace) -> dict:
         return {"action": "policy/reset", "id": ns.id}
     if ns.command == "trace":
         return {"action": "policy/trace", "id": ns.id, "host": ns.host, "limit": ns.limit}
-    return {"action": "policy/replay", "id": ns.id, "host": ns.host, "table": read_table(ns.table)}
+    request = {"action": "policy/replay", "id": ns.id, "host": ns.host, "table": read_table(ns.table)}
+    if ns.trace_id:
+        request["traceId"] = ns.trace_id
+    return request
 
 
 def main(argv: Sequence[str], runner: Runner = subprocess.run, env: Optional[dict] = None,

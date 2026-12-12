@@ -4,7 +4,7 @@ package org.agentos.agent.home.fusion.notch
 import android.content.Context
 import org.agentos.agent.home.fusion.core.FusionHost
 import org.agentos.agent.home.fusion.core.FusionNotch
-import org.agentos.agent.home.fusion.core.FusionPolicy
+import org.agentos.agent.home.fusion.core.FusionSnapshot
 import org.agentos.agent.home.fusion.core.FusionSeams
 import org.agentos.agent.home.fusion.core.FusionSurfaces
 import org.json.JSONObject
@@ -31,9 +31,22 @@ object NotchPart : FusionHost.Part {
       override fun hint(text: String, cause: FusionSurfaces.Cause, plain: Boolean, permission: Boolean) = running.hint(text, cause, plain, permission)
       override fun state(): JSONObject = running.describe()
     }
-    FusionSeams.reveal = FusionSeams.RevealGate { _, needsUser, failed -> reveal(needsUser, failed) { FusionHost.policy.decide(FusionPolicy.NOTCH_ADMISSION, it) } }
+    FusionSeams.reveal = FusionSeams.RevealGate { threadId, taskId, turnId, needsUser, failed ->
+      revealFor(running.state.snapshot, threadId, taskId, turnId, System.currentTimeMillis(), needsUser, failed, running::revealDecision)
+    }
     FusionSeams.installAgent("notch", NotchAgentPort(running))
     running.start()
+  }
+
+  /** Never interpret a suppressed island as permission to open the legacy reply card. */
+  fun revealFor(snapshot: FusionSnapshot, threadId: String, taskId: String?, turnId: String?, nowWall: Long,
+                needsUser: Boolean, failed: Boolean, admit: (Map<String, Any>) -> String): FusionSeams.Reveal {
+    if (!needsUser && !failed && taskId != null && turnId != null) {
+      val member = snapshot.tasks?.singleOrNull { it.id == taskId && it.threadId == threadId && it.turnId == turnId }
+      if (member != null && member.state in setOf(FusionSnapshot.State.Running, FusionSnapshot.State.Done)
+          && member.group(nowWall) != null) return FusionSeams.Reveal.Quiet
+    }
+    return reveal(needsUser, failed, admit)
   }
 
   /**

@@ -204,8 +204,8 @@ final class LivePolicyActions implements LiveOsFamilies.Family {
                 break;
             }
             case "policy/replay":
-                only(in, "id", "host", "table");
-                out = bus.replay(text(in, "id", true), text(in, "host", true), table(in));
+                only(in, "id", "host", "table", "traceId");
+                out = bus.replay(text(in, "id", true), text(in, "host", true), table(in), text(in, "traceId", false));
                 break;
             default:
                 throw new IllegalArgumentException("HAIPRO_ACTION_INVALID");

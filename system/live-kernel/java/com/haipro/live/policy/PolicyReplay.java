@@ -105,6 +105,139 @@ public final class PolicyReplay {
         }
     }
 
+    /**
+     * Replay a bounded slice of typed decisions. The host never sends messages, task identifiers or free-form
+     * text. Validate the allowlist again before returning a trace from a host-owned file. Table history is keyed
+     * by exact digest; never substitute the latest table when an old one is missing.
+     */
+    public static final class Decisions {
+        public static final String SCHEMA = "haipro.decision-trace/1";
+        public static final String INCOMPLETE = "TRACE_INCOMPLETE";
+        public static final String NOTCH = "fusion.notch.admission";
+        public static final int CAPACITY = 64;
+        private static final List<String> ORIGINS = List.of("admission", "retention", "immersive", "reveal");
+        private static final List<String> KINDS = List.of("running", "needs", "done", "failed", "stopped");
+        private Decisions() {}
+
+        /** A pure record with only ABI inputs. Callers append it to the host's bounded buffer. */
+        public static Map<String, Object> record(DecisionTable.Match hit, Map<String, Object> inputs, String origin,
+                                                  String traceId, long elapsedMs, boolean deferred) {
+            Map<String, Object> r = new LinkedHashMap<>();
+            r.put("traceId", traceId);
+            r.put("elapsedMs", elapsedMs);
+            r.put("origin", origin);
+            r.put("tableSeq", hit.table.seq);
+            r.put("digest", hit.table.digest);
+            r.put("inputs", new LinkedHashMap<>(inputs));
+            r.put("row", (long) hit.row);
+            r.put("out", hit.out);
+            r.put("deferDone", deferred);
+            return r;
+        }
+
+        public static Map<String, Object> document(PortSpec port, List<?> records) {
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("schema", SCHEMA);
+            out.put("id", port.id);
+            out.put("host", port.host);
+            out.put("abi", (long) port.abi);
+            out.put("records", records);
+            return out;
+        }
+
+        private static void require(boolean ok) throws PolicyRejected {
+            if (!ok) throw new PolicyRejected(INCOMPLETE, "missing or invalid decision trace, field or table version");
+        }
+
+        public static List<Map<String, Object>> read(byte[] raw, PortSpec port) throws PolicyRejected {
+            try {
+                require(NOTCH.equals(port.id) && "decision".equals(port.kind));
+                Map<String, Object> trace = PolicyParser.obj(MiniJson.parse(raw, 128 * 1024), "$");
+                require(SCHEMA.equals(trace.get("schema")) && port.id.equals(trace.get("id"))
+                        && port.host.equals(trace.get("host")) && Long.valueOf(port.abi).equals(trace.get("abi")));
+                List<Object> rows = PolicyParser.list(trace.get("records"), "records");
+                require(rows.size() <= CAPACITY && !rows.isEmpty());
+                List<Map<String, Object>> records = new ArrayList<>();
+                java.util.Set<String> seen = new java.util.HashSet<>();
+                for (Object value : rows) {
+                    Map<String, Object> row = PolicyParser.obj(value, "record");
+                    PolicyParser.only(row, "record", "traceId", "elapsedMs", "origin", "tableSeq", "digest", "inputs", "row", "out", "deferDone");
+                    String key = PolicyParser.str(row, "traceId", "record");
+                    require(key.matches("[0-9a-f]{16}-[0-9]{1,19}") && seen.add(key));
+                    require(PolicyParser.integer(row, "elapsedMs", "record") >= 0);
+                    require(PolicyParser.integer(row, "tableSeq", "record") >= 0);
+                    require(PolicyParser.str(row, "digest", "record").matches("[0-9a-f]{64}"));
+                    long index = PolicyParser.integer(row, "row", "record");
+                    require(index >= -1 && index < PortSpec.MAX_RULES);
+                    require(ORIGINS.contains(PolicyParser.str(row, "origin", "record")));
+                    require(port.outputs.contains(PolicyParser.str(row, "out", "record")));
+                    Map<String, Object> inputs = PolicyParser.obj(row.get("inputs"), "inputs");
+                    require(inputs.keySet().equals(port.inputs.keySet()));
+                    require(KINDS.contains(PolicyParser.str(inputs, "kind", "inputs")));
+                    for (Map.Entry<String, Byte> e : port.inputs.entrySet()) {
+                        Object v = inputs.get(e.getKey());
+                        if (e.getKey().equals("kind")) continue;
+                        require(e.getValue() == PortSpec.T_BOOL ? v instanceof Boolean
+                                : e.getValue() == PortSpec.T_INT && v instanceof Long);
+                    }
+                    require(!PolicyParser.bool(row, "deferDone", "record") || "done".equals(inputs.get("kind")));
+                    records.add(row);
+                }
+                return records;
+            } catch (PolicyRejected invalid) {
+                // Do not include text or unknown keys from a damaged file in the response.
+                throw new PolicyRejected(INCOMPLETE, "no valid records for " + port.id);
+            }
+        }
+
+        public static Map<String, Object> replay(List<Map<String, Object>> records, Map<String, PolicyTable> history,
+                                                  PolicyTable candidate, String traceId) throws PolicyRejected {
+            require(candidate.decision != null && NOTCH.equals(candidate.id));
+            List<Object> differences = new ArrayList<>(), mismatches = new ArrayList<>(), steps = new ArrayList<>();
+            DecisionTable next = new DecisionTable(PolicySlot.fixed(candidate));
+            int first = -1;
+            for (Map<String, Object> record : records) {
+                String key = PolicyParser.str(record, "traceId", "record");
+                if (traceId != null && !key.equals(traceId)) continue;
+                String digest = PolicyParser.str(record, "digest", "record");
+                PolicyTable table = history.get(digest);
+                require(table != null && digest.equals(table.digest) && candidate.id.equals(table.id));
+                Map<String, Object> inputs = PolicyParser.obj(record.get("inputs"), "inputs");
+                DecisionTable.Match before = new DecisionTable(PolicySlot.fixed(table)).decideWithTrace(inputs);
+                DecisionTable.Match after = next.decideWithTrace(inputs);
+                if (before.row != PolicyParser.integer(record, "row", "record") || !before.out.equals(record.get("out")))
+                    mismatches.add(key);
+                Map<String, Object> step = new LinkedHashMap<>();
+                step.put("traceId", key);
+                step.put("origin", record.get("origin"));
+                step.put("digest", digest);
+                step.put("tableSeq", record.get("tableSeq"));
+                step.put("recorded", before.out);
+                step.put("recordedRow", (long) before.row);
+                step.put("candidate", after.out);
+                step.put("candidateRow", (long) after.row);
+                step.put("deferDone", record.get("deferDone"));
+                if (!before.out.equals(after.out)) {
+                    if (first < 0) first = steps.size();
+                    differences.add(step);
+                }
+                steps.add(step);
+            }
+            require(!steps.isEmpty());
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("schema", "haipro.decision-replay/1");
+            out.put("port", candidate.id);
+            out.put("candidate", candidate.digest);
+            out.put("steps", (long) steps.size());
+            out.put("consistent", mismatches.isEmpty());
+            out.put("firstDivergence", (long) first);
+            out.put("mismatches", mismatches);
+            out.put("diverged", differences);
+            out.put("records", steps);
+            return out;
+        }
+    }
+
     private static final class Input {
         final int event;
         final long arg, tNanos;

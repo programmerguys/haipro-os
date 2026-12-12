@@ -31,6 +31,13 @@ data class FusionSnapshot(
   data class Option(val id: String, val label: String, val primary: Boolean)
   data class Needs(val askId: String, val text: String, val options: List<Option>, val answerable: Boolean)
 
+  /** A lease applies only to one exact run. Invalid optional metadata must fall back to normal delivery. */
+  data class GroupDisposition(val groupId: String, val taskId: String, val threadId: String, val turnId: String,
+                              val generation: Long, val expiresAtMs: Long) {
+    fun receipt(): JSONObject = JSONObject().put("groupId", groupId).put("taskId", taskId).put("threadId", threadId)
+      .put("turnId", turnId).put("generation", generation).put("expiresAtMs", expiresAtMs)
+  }
+
   data class Task(
     val id: String,
     val source: String,
@@ -46,7 +53,13 @@ data class FusionSnapshot(
     val ack: Boolean,
     val tracked: Boolean,
     val hidden: Boolean,
-  )
+    val turnId: String? = null,
+    val groupDisposition: GroupDisposition? = null,
+  ) {
+    fun group(nowWall: Long): GroupDisposition? = groupDisposition?.takeIf {
+      it.taskId == id && it.threadId == threadId && it.turnId == turnId && it.generation > 0 && it.expiresAtMs > nowWall
+    }
+  }
 
   data class Counts(val running: Int, val needs: Int, val done: Int)
   data class Budget(val hourLimit: Int, val hourUsed: Int, val dayGrown: Int, val daySilenced: Int)
@@ -149,7 +162,17 @@ data class FusionSnapshot(
       return Task(text(t.opt("id"), 128).also { need(it.isNotEmpty()) }, source, state, text(t.opt("title"), 240),
         Origin(text(origin.opt("node"), 128), text(origin.opt("nodeLabel"), 128), text(origin.opt("agent"), 64)),
         thread, whole(t.opt("startedAt")), whole(t.opt("updatedAt")), progress, needs, result,
-        bool(t.opt("ack")), bool(t.opt("tracked")), bool(t.opt("hidden")))
+        bool(t.opt("ack")), bool(t.opt("tracked")), bool(t.opt("hidden")),
+        (t.opt("turnId") as? String)?.takeIf { it.isNotBlank() && it.length <= 128 }, disposition(t.optJSONObject("groupDisposition")))
+    }
+
+    private fun disposition(o: JSONObject?): GroupDisposition? {
+      if (o == null || o.opt("deferDone") != true) return null
+      return try {
+        fun key(name: String) = text(o.opt(name), 128).also { need(it.isNotBlank()) }
+        GroupDisposition(key("groupId"), key("taskId"), key("threadId"), key("turnId"),
+          whole(o.opt("generation")), whole(o.opt("expiresAtMs")))
+      } catch (_: Invalid) { null }
     }
 
     private fun need(condition: Boolean) { if (!condition) throw Invalid() }

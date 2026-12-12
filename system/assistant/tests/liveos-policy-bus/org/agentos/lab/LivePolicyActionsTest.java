@@ -40,6 +40,38 @@ public final class LivePolicyActionsTest {
     static JSONObject o(String json) { return new JSONObject(json); }
 
     public static void main(String[] args) throws Exception {
+        test("decision trace + replay use the named table and have no side effects", () -> {
+            try (Rig r = new Rig("notch-decisions", true, true)) {
+                LivePolicyActions a = new LivePolicyActions(r.bus, false);
+                a.recoverNow();
+                String id = "fusion.notch.admission";
+                JSONObject read = new JSONObject().put("id", id).put("host", "agent");
+                eq("TRACE_INCOMPLETE", refusal(a, "policy/trace", read), "no trace yet");
+                Path path = r.agentDir.resolve(".trace/" + id + ".decisions.json");
+                Files.createDirectories(path.getParent());
+                byte[] fixture = Files.readAllBytes(SPEC.resolve("../live-capability/fixtures/notch-decision.json"));
+                Files.write(path, fixture);
+                JSONObject trace = call(a, "policy/trace", new JSONObject(read.toString()).put("limit", 1));
+                eq(3, trace.getInt("total"), "total retained");
+                eq(1, trace.getJSONArray("records").length(), "limit");
+                eq("reveal", trace.getJSONArray("records").getJSONObject(0).getString("origin"), "synthetic source");
+                JSONObject table = new JSONObject(text(Files.readAllBytes(SPEC.resolve("tables/" + id + ".json"))));
+                JSONObject request = new JSONObject(read.toString()).put("table", table).put("traceId", "0000000000000001-1");
+                JSONObject same = call(a, "policy/replay", request);
+                check(same.getBoolean("consistent") && same.getInt("steps") == 1, "single decision replay");
+                eq(-1, same.getInt("firstDivergence"), "same output");
+                table.getJSONObject("decision").put("rows", new JSONArray());
+                JSONObject diff = call(a, "policy/replay", request);
+                eq(0, diff.getInt("firstDivergence"), "changes under candidate");
+                check(!Files.exists(r.root.resolve("tables/" + id + ".json")) && java.util.Arrays.equals(fixture, Files.readAllBytes(path)), "replay only reads");
+                eq("TRACE_INCOMPLETE", refusal(a, "policy/replay", request.put("traceId", "expired")), "overwritten record");
+                request.remove("traceId");
+                JSONObject stale = new JSONObject(text(fixture));
+                stale.getJSONArray("records").getJSONObject(0).put("digest", "0".repeat(64));
+                Files.write(path, utf8(stale.toString()));
+                eq("TRACE_INCOMPLETE", refusal(a, "policy/replay", request), "never fall back to newest table");
+            }
+        });
         test("the family loads by name through LiveOsFamilies and serves policy/* (production constructor)", () -> {
             Path haipro = fresh("family").resolve("haipro");
             Files.createDirectories(haipro);

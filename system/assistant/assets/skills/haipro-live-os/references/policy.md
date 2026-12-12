@@ -55,3 +55,18 @@ The refusal message starts with a stable code: the kernel's table codes (`POLICY
 hold), `POLICY_BUS_FAILED` (a broker fault: report it). A refused call changed nothing.
 
 From the Mac: `scripts/haipro live policybus put|status|list|revert|reset|trace|replay` (`--via inbox` for `put`).
+
+## Explain one actual task decision
+
+Read the active Home state and then the newest typed decisions on the same port.
+
+```sh
+content call --uri content://org.agentos.agent.home-assistant --method fusion/state
+content call --uri content://org.agentos.assistant.open-access --method policy/trace --arg '{"id":"fusion.notch.admission","host":"agent","limit":16}'
+```
+
+Match `notch.decisionIds[taskId]` from Home to a `records[].traceId`. The disk snapshot is coalesced off the UI thread (about 500 ms), so a just-made decision can appear slightly later. The last 64 sampled records carry typed inputs, original table sequence and digest, matched row (zero-based, -1 for the default), output, and `deferDone` for a group that suppresses a successful member result. The only recorded decision port at present is `fusion.notch.admission`. Origin `admission` evaluates a task. `retention`, `immersive`, and `reveal` are compatibility probes and must not be presented as evidence that a notification was shown.
+
+Use `policy/replay` with `id`, `host`, a candidate `table`, and optional `traceId` to compare rows and outputs without applying anything. The phone resolves historical tables by digest. `consistent:false` means the old table did not reproduce the record. `TRACE_INCOMPLETE` means no usable record or matching table was available. Neither result supports a claim about why a notification appeared. Replay does not send notifications or consume the budget. It compares the same inputs even after a divergence.
+
+From a host, use `scripts/haipro live policybus replay --id fusion.notch.admission --host agent --table candidate.json --trace-id ID`. For an exported decision slice, use `scripts/haipro live policy replay --trace trace.json --recorded original.json --candidate candidate.json --trace-id ID`. The local command has a single recorded table, so narrow mixed-version traces to one record. FSM calls keep their original arguments.

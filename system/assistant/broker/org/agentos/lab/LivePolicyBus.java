@@ -907,6 +907,13 @@ final class LivePolicyBus {
     Map<String, Object> trace(String id, String hostId, int limit) throws Exception {
         PortSpec p = port(id);
         LivePolicyHosts.HostTransport h = host(hostId);
+        if (!h.id().equals(p.host)) throw new Failure(LivePolicyHosts.TRACE_UNAVAILABLE, "not the port host");
+        if ("decision".equals(p.kind)) {
+            List<Map<String, Object>> events = decisionTrace(p, h);
+            Map<String, Object> answer = PolicyReplay.Decisions.document(p, events.subList(Math.max(0, events.size() - limit), events.size()));
+            answer.put("total", (long) events.size());
+            return answer;
+        }
         byte[] ring = readTrace(h, id);
         List<PolicyTrace.Record> records;
         try {
@@ -962,12 +969,40 @@ final class LivePolicyBus {
      * {@code policy/replay}: the host's ring through the table it was recorded with (the one its receipt names:
      * built-in, truth or a history entry with that digest) and through the candidate.
      */
-    @SuppressWarnings("unchecked")
     Map<String, Object> replay(String id, String hostId, byte[] candidateRaw) throws Exception {
+        return replay(id, hostId, candidateRaw, null);
+    }
+
+    private static List<Map<String, Object>> decisionTrace(PortSpec p, LivePolicyHosts.HostTransport h) {
+        if (!PolicyReplay.Decisions.NOTCH.equals(p.id))
+            throw new Failure(LivePolicyHosts.TRACE_UNAVAILABLE, "this decision port has no input recorder");
+        try { return PolicyReplay.Decisions.read(h.trace(p.id), p); }
+        catch (Exception missing) { throw new Failure(PolicyReplay.Decisions.INCOMPLETE, "no complete trace for " + p.id); }
+    }
+
+    @SuppressWarnings("unchecked")
+    Map<String, Object> replay(String id, String hostId, byte[] candidateRaw, String traceId) throws Exception {
         PortSpec p = port(id);
         LivePolicyHosts.HostTransport h = host(hostId);
         PolicyTable candidate = parse(candidateRaw);
         if (!candidate.id.equals(id)) throw new Failure(PolicyRejected.ID_MISMATCH, "candidate is for " + candidate.id);
+        if (!h.id().equals(p.host)) throw new Failure(LivePolicyHosts.TRACE_UNAVAILABLE, "not the port host");
+        if ("decision".equals(p.kind)) {
+            List<Map<String, Object>> events = decisionTrace(p, h);
+            Map<String, PolicyTable> versions = new LinkedHashMap<>();
+            for (Map<String, Object> event : events) {
+                if (traceId != null && !traceId.equals(event.get("traceId"))) continue;
+                String digest = (String) event.get("digest");
+                if (versions.containsKey(digest)) continue;
+                PolicyTable recorded = recordedTable(id, p, digest);
+                if (!digest.equals(recorded.digest))
+                    throw new Failure(PolicyReplay.Decisions.INCOMPLETE, "recorded table is no longer available");
+                versions.put(digest, recorded);
+            }
+            try { return PolicyReplay.Decisions.replay(events, versions, candidate, traceId); }
+            catch (PolicyRejected invalid) { throw Failure.of(invalid); }
+        }
+        if (traceId != null) throw new Failure(PolicyRejected.ARG_INVALID, "traceId requires a decision table");
         byte[] ring = readTrace(h, id);
         Map<String, Object> receipt = safeStatus(h, id);
         String activeDigest = null;

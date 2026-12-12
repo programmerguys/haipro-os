@@ -1473,10 +1473,10 @@ index 0000000..666917e
 +}
 diff --git a/quickstep/src/com/haipro/live/policy/DecisionTable.java b/quickstep/src/com/haipro/live/policy/DecisionTable.java
 new file mode 100644
-index 0000000..099f9c2
+index 0000000..f0ce65c
 --- /dev/null
 +++ b/quickstep/src/com/haipro/live/policy/DecisionTable.java
-@@ -0,0 +1,59 @@
+@@ -0,0 +1,87 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package com.haipro.live.policy;
 +
@@ -1497,16 +1497,44 @@ index 0000000..099f9c2
 +        this.slot = slot;
 +    }
 +
++    /** An immutable explanation of exactly one evaluation. The fallback is row -1. */
++    public static final class Match {
++        public final PolicyTable table;
++        public final int row;
++        public final String out;
++
++        private Match(PolicyTable table, int row) {
++            this.table = table;
++            this.row = row;
++            this.out = output(table.decision, row);
++        }
++    }
++
 +    public String decide(Map<String, Object> inputs) {
 +        PolicyTable.Decision d = slot.current().decision;
++        return output(d, match(d, inputs));
++    }
++
++    /** Same evaluator as decide, including row precedence. The slot is read exactly once. */
++    public Match decideWithTrace(Map<String, Object> inputs) {
++        PolicyTable pinned = slot.current();
++        return new Match(pinned, match(pinned.decision, inputs));
++    }
++
++    private static String output(PolicyTable.Decision d, int index) {
++        return index < 0 ? d.fallback : d.rows[index].out;
++    }
++
++    private static int match(PolicyTable.Decision d, Map<String, Object> inputs) {
 +        rows:
-+        for (PolicyTable.Row row : d.rows) {
++        for (int i = 0; i < d.rows.length; i++) {
++            PolicyTable.Row row = d.rows[i];
 +            for (PolicyTable.Cond c : row.conds) {
 +                if (!holds(c, inputs == null ? null : inputs.get(c.input))) continue rows;
 +            }
-+            return row.out;
++            return i;
 +        }
-+        return d.fallback;
++        return -1;
 +    }
 +
 +    private static boolean holds(PolicyTable.Cond c, Object v) {

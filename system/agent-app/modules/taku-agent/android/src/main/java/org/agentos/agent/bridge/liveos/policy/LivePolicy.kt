@@ -8,6 +8,9 @@ import android.os.FileObserver
 import android.os.Process
 import android.util.Log
 import com.haipro.live.policy.Builtins
+import com.haipro.live.policy.DecisionTable
+import com.haipro.live.policy.MiniJson
+import com.haipro.live.policy.PolicyReplay
 import com.haipro.live.policy.PolicyHost
 import com.haipro.live.policy.PolicyRejected
 import com.haipro.live.policy.PolicySlot
@@ -88,6 +91,38 @@ object LivePolicy {
     val h = host ?: return null
     val id = slot.port().id
     return if (h.slot(id) === slot) h.trace(id) else null
+  }
+
+  private val decisions = ArrayDeque<Map<String, Any>>()
+  private val session by lazy { java.util.UUID.randomUUID().toString().replace("-", "").take(16) }
+  private var nextDecision = 0L
+  private var flushScheduled = false
+
+  /**
+   * Capture a scalar-only admission record. Encoding, schema validation and I/O run off the dispatch thread.
+   * No task or conversation identifiers cross this boundary. The broker independently validates the file.
+   */
+  fun recordDecision(match: DecisionTable.Match, inputs: Map<String, Any>, origin: String,
+                     elapsed: Long, deferred: Boolean): String? {
+    val dir = directory ?: return null
+    if (match.table.id != PolicyReplay.Decisions.NOTCH) return null
+    synchronized(decisions) {
+      val traceId = "$session-${++nextDecision}"
+      val event = PolicyReplay.Decisions.record(match, inputs, origin, traceId, elapsed, deferred)
+      if (decisions.size == PolicyReplay.Decisions.CAPACITY) decisions.removeFirst()
+      decisions.addLast(event)
+      if (!flushScheduled) {
+        flushScheduled = true
+        dir.schedule(500) {
+          val batch = synchronized(decisions) { flushScheduled = false; decisions.toList() }
+          val port = match.table.port()
+          val bytes = MiniJson.canonical(PolicyReplay.Decisions.document(port, batch))
+          PolicyReplay.Decisions.read(bytes, port)
+          dir.writeAtomic(".trace/${port.id}.decisions.json", bytes)
+        }
+      }
+      return traceId
+    }
   }
 
   private fun registerBuiltins(h: PolicyHost) {

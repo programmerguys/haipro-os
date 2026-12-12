@@ -8,7 +8,7 @@ import java.util.List;
 import java.util.function.Supplier;
 
 /**
- * DoD ①: the 22 event-sequence tests of {@code ImeFocusProxyTest.kt} (a1b4bdd1), transliterated line by line onto
+ * DoD ①: the 28 event-sequence tests of {@code ImeFocusProxyTest.kt} through #177, transliterated line by line onto
  * FsmMachine + the built-in table from {@link Builtins}. Same names, same calls, same intermediate assertions, same
  * logs, same end states. The two source-text tests of that file ({@code homeScreenFeedsActivityLifecycleToTheShell},
  * {@code shellReReadsWindowFocusOnAttach}) check Kotlin call sites, not the policy, and stay in A2.
@@ -29,6 +29,14 @@ public final class ImeFocusEquivalenceTest {
         proxy.onRemoteImeRequest(true);
         proxy.onImeInsets(true);
         log.clear();
+    }
+
+    /** #177 expands an embedded-focus claim into three existing port events. */
+    static void request(ImeModel proxy, boolean show, boolean embeddedWindowFocused) {
+        boolean claim = show && embeddedWindowFocused && "IDLE".equals(proxy.state());
+        if (claim) proxy.onHostWindowFocus(true);
+        proxy.onRemoteImeRequest(show);
+        if (claim && !"IDLE".equals(proxy.state())) proxy.onHostWindowFocus(false);
     }
 
     static List<String> l(String... s) { return Arrays.asList(s); }
@@ -237,12 +245,70 @@ public final class ImeFocusEquivalenceTest {
             proxy.onImeInsets(false);
             Check.ok(log.isEmpty(), "log empty: " + log);
         });
-        Check.test("22 sequences transliterated", () -> Check.eq(22, sequences, "sequence count"));
-        Check.test("ImeFocusProxyTest.kt still has 24 tests (22 sequences + 2 source checks)", () -> {
+        seq("requestFromAFocusedEmbeddedWindowIsGrantedAfterHomeWindowLostFocus", (proxy, log) -> {
+            proxy.onShellVisible(true);
+            proxy.onHostWindowFocus(false);
+            request(proxy, true, true);
+            Check.eq("REQUESTED", proxy.state(), "state");
+            Check.eq(l("grant"), log, "log");
+            proxy.onImeInsets(true);
+            Check.eq("SHOWN", proxy.state(), "state");
+            Check.eq(l("grant", "report=true"), log, "log");
+            Check.ok(!log.contains("report=false"), "never told provider the keyboard is off");
+        });
+        seq("focusReturningToHomeAfterAnEmbeddedWindowClaimClosesTheKeyboard", (proxy, log) -> {
+            proxy.onShellVisible(true);
+            proxy.onHostWindowFocus(false);
+            request(proxy, true, true);
+            proxy.onImeInsets(true);
+            log.clear();
+            proxy.onHostWindowFocus(true);
+            Check.eq("IDLE", proxy.state(), "state");
+            Check.eq(l("revoke", "hide", "report=false"), log, "log");
+        });
+        seq("restatedVisibleInsetsSettleAGrantAndAreInertOtherwise", (proxy, log) -> {
+            proxy.onImeInsets(true);
+            Check.eq("IDLE", proxy.state(), "state");
+            Check.ok(log.isEmpty(), "empty");
+            proxy.onShellVisible(true);
+            proxy.onHostWindowFocus(false);
+            request(proxy, true, true);
+            proxy.onImeInsets(true);
+            proxy.onImeInsets(true);
+            Check.eq("SHOWN", proxy.state(), "state");
+            Check.eq(l("grant", "report=true"), log, "log");
+        });
+        seq("embeddedWindowFocusDoesNotOverrideAnOffScreenPageOrAPausedHome", (proxy, log) -> {
+            proxy.onHostWindowFocus(false);
+            request(proxy, true, true);
+            Check.eq("IDLE", proxy.state(), "offscreen");
+            Check.eq(l("report=false"), log, "log");
+            log.clear();
+            proxy.onShellVisible(true);
+            proxy.onHostActive(false);
+            request(proxy, true, true);
+            Check.eq("IDLE", proxy.state(), "paused");
+            Check.eq(l("report=false"), log, "log");
+        });
+        seq("requestWithoutAnyWindowFocusIsStillRefused", (proxy, log) -> {
+            proxy.onShellVisible(true);
+            proxy.onHostWindowFocus(false);
+            request(proxy, true, false);
+            Check.eq("IDLE", proxy.state(), "state");
+            Check.eq(l("report=false"), log, "log");
+        });
+        seq("releaseFromAFocusedEmbeddedWindowStillRevokes", (proxy, log) -> {
+            shown(proxy, log);
+            request(proxy, false, true);
+            Check.eq("IDLE", proxy.state(), "state");
+            Check.eq(l("revoke", "hide", "report=false"), log, "log");
+        });
+        Check.test("28 sequences transliterated", () -> Check.eq(28, sequences, "sequence count"));
+        Check.test("ImeFocusProxyTest.kt still has 30 tests (28 sequences + 2 source checks)", () -> {
             java.nio.file.Path kt = Check.spec().resolve("../../system/agent-app/modules/taku-home/android/src/test/java/org/agentos/agent/home/minusone/ImeFocusProxyTest.kt");
             String src = new String(java.nio.file.Files.readAllBytes(kt), java.nio.charset.StandardCharsets.UTF_8);
             int n = src.split("@Test fun ", -1).length - 1;
-            Check.eq(24, n, "@Test count in ImeFocusProxyTest.kt");
+            Check.eq(30, n, "@Test count in ImeFocusProxyTest.kt");
             java.util.Set<String> kotlin = new java.util.TreeSet<>();
             java.util.regex.Matcher m = java.util.regex.Pattern.compile("@Test fun (\\w+)").matcher(src);
             while (m.find()) kotlin.add(m.group(1));

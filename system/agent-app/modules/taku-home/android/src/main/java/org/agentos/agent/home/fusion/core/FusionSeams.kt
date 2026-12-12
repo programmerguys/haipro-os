@@ -34,7 +34,7 @@ private val FUSION_PART_NAME = Regex("[a-z][a-z0-9-]{0,31}")
 object FusionSeams {
   enum class Reveal { Card, Quiet }
 
-  fun interface RevealGate { fun onReveal(threadId: String, needsUser: Boolean, failed: Boolean): Reveal }
+  fun interface RevealGate { fun onReveal(threadId: String, taskId: String?, turnId: String?, needsUser: Boolean, failed: Boolean): Reveal }
 
   fun interface AssistSink { fun onAssist(invocationId: String?, state: VoiceInteractionSession.AssistState) }
 
