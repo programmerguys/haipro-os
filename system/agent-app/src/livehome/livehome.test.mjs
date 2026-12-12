@@ -419,7 +419,7 @@ test('LiveHomeRoot: registered, reports both first frames once the apps and thei
   // A render error hands the page back at once.
   assert.match(root, /static getDerivedStateFromError\(\)/);
   assert.match(root, /this\.props\.bridge\.requestNativeFallback\('render-error'\)/);
-  assert.match(root, /return <LiveHomeBoundary bridge=\{home\}>\n {4}<LiveHomeDesktop /);
+  assert.match(root, /const desktop = <LiveHomeDesktop \{\.\.\.props\} bridge=\{home\} language=\{language\}\/>;\n {2}return <LiveHomeBoundary bridge=\{home\}>\n {4}\{desktopOnly\(SUBPAGES\) \? desktop : /);
   // The root stays see-through: Home's wallpaper is behind the pager.
   assert.match(root, /root: \{flex: 1, backgroundColor: 'transparent'\}/);
 });
@@ -440,7 +440,8 @@ test('every bridge call is wired: list, layout, package changes, launch, app inf
 });
 
 test('the page adds nothing to the stock desktop: no header, clock, search, dock, mode switch or edge fade', () => {
-  assert.deepEqual(readdirSync(here).sort(), ['HomeBridge.ts', 'LiveHomeParts.tsx', 'LiveHomeRoot.tsx', 'homeBridgeContract.ts', 'liveHomeGrid.ts', 'liveHomeTheme.ts', 'livehome.test.mjs', 'shots']);
+  // subpages/ holds the boards an agent adds beside the icon page (empty registry as shipped: subpages.test.mjs).
+  assert.deepEqual(readdirSync(here).sort(), ['HomeBridge.ts', 'LiveHomeParts.tsx', 'LiveHomeRoot.tsx', 'homeBridgeContract.ts', 'liveHomeGrid.ts', 'liveHomeTheme.ts', 'livehome.test.mjs', 'shots', 'subpages', 'subpages.test.mjs']);
   for (const file of PAGE_FILES) {
     const source = read(file);
     assert.doesNotMatch(source, /Orbit|Masthead|ControlCapsule|SearchField|TextInput|EdgeBlur|PanResponder|useClock|clockText/, `${file}: nothing but the desktop`);

@@ -25,7 +25,16 @@ canvas, the control center, the four system tools, the -1 chat page) is React co
   only float below the status bar, never around the camera. `livingOs.test.mjs` keeps it out.
 - **Live Lab** (`org.agentos.agent.livelab.LiveLabActivity`, launcher label "Live Lab"): an on-phone test bench that
   posts real `taku.island.v2` activities to SystemUI's island, opens every live host, writes test data to the bus and
-  shows (and can revert) the live-surface opt-ins, with no computer or adb.
+  shows (and can revert) the live-surface opt-ins, with no computer or adb. Its section ⑤ plays a whole Proactive
+  scene in one tap (NH968 departure, 25-minute focus) and clears it in one tap.
+- **Live subpages** (`src/livehome/subpages/`): boards an agent adds beside the stock icon page, one swipe away
+  (`registry.ts`, empty as shipped, so the desktop is the stock one; each board in its own error boundary). They take
+  over what the retired Panel pages did, as ordinary hot-cut source: new files and the registry edit go live in one
+  `liveui/apply`, and `liveui/undo` / `revert` take them away again.
+- **Proactive scenes** (`livemorph/*`, `LiveMorphActions.java`): a scene (flight, focus, morning, evening, custom)
+  becomes `morph.*` live data, SystemUI's camera-cutout island (an `am broadcast` to TakuAgent's DUMP-guarded
+  `LiveMorphReceiver`, which posts a `taku.island.v2` activity) and, when asked, a `livemorph` ambient event; repeats
+  inside the cooldown are throttled; morning/evening rules are off until the owner turns them on.
 
 ## Lanes
 
@@ -38,6 +47,7 @@ canvas, the control center, the four system tools, the -1 chat page) is React co
 | On-phone hot patch | TakuAgent JS modules (overlay) | `hotpatch/apply` | `HotBundleWatchdog` | B3 |
 | On-phone self-evolve from source | every TakuAgent screen's `.ts`/`.tsx` under `src/` (overlay), with a personal version history | `liveui/apply` → esbuild on the phone → `hotpatch/apply` | `HotBundleWatchdog`, `liveui/undo` | [liveui](liveui.md) |
 | Live data bus | nothing: the values live surfaces show (`haipro.live-data/1` topics) | `livedata/set` → `files/live_data/bus.json`; in-app `liveData.set` | ttl expiry; `livedata/clear` | Living OS |
+| Proactive scenes | nothing: `morph.*` topics + one SystemUI island activity | `livemorph/trigger` → `livedata/set` + `LiveMorphReceiver` | ttl expiry; `livemorph/clear` | Living OS |
 | Evolve ledger | everything above, as one commit | `evolve/commit`, `undo`, `clean` | ledger + rescue tile | B4 |
 
 ## Seams (PR A0)

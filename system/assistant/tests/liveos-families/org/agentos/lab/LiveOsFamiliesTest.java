@@ -88,17 +88,17 @@ public final class LiveOsFamiliesTest {
     static void contract() {
         check(LiveOsFamilies.FAMILIES.equals(Map.of("policy/", "LivePolicyActions", "shell/", "ShellLaneActions",
                 "state/", "StateActions", "hotpatch/", "HotPatchActions", "evolve/", "EvolveActions",
-                "fusion/", "FusionActions", "liveui/", "LiveUiActions", "livedata/", "LiveDataActions")),
-                "the eight families (Fusion FM-0 added fusion/, on-device self-evolve liveui/, the live data bus livedata/)");
+                "fusion/", "FusionActions", "liveui/", "LiveUiActions", "livedata/", "LiveDataActions", "livemorph/", "LiveMorphActions")),
+                "the nine families (Fusion FM-0 added fusion/, on-device self-evolve liveui/, the live data bus livedata/, Proactive triggers livemorph/)");
         for (String action : LiveOsFamilies.ACTIONS) {
             check(LiveOsFamilies.prefixOf(action) != null, "every Live-OS action has a family: " + action);
             check(LiveOsFamilies.owns(action), "owned: " + action);
             check(action.matches("[a-z]+(/[a-z]+)+"), "flat action grammar: " + action);
         }
-        for (String prefix : List.of("policy/", "shell/", "hotpatch/", "evolve/", "fusion/", "liveui/", "livedata/"))
+        for (String prefix : List.of("policy/", "shell/", "hotpatch/", "evolve/", "fusion/", "liveui/", "livedata/", "livemorph/"))
             check(LiveOsFamilies.ACTIONS.stream().anyMatch(a -> a.startsWith(prefix)), "family has actions: " + prefix);
         check(LiveOsFamilies.ACTIONS.stream().noneMatch(a -> a.startsWith("state/")), "state/* has no broker actions yet");
-        check(LiveOsFamilies.ACTIONS.size() == 29 + 35 + 12 + 5, "29 actions from spec §1.6, §2.8, §4.3, §4.5, 35 from the Fusion contract §3.1, 12 liveui/* and 5 livedata/*: "
+        check(LiveOsFamilies.ACTIONS.size() == 29 + 35 + 12 + 5 + 4, "29 actions from spec §1.6, §2.8, §4.3, §4.5, 35 from the Fusion contract §3.1, 12 liveui/*, 5 livedata/* and 4 livemorph/*: "
                 + LiveOsFamilies.ACTIONS.size());
         check(LiveOsFamilies.ACTIONS.containsAll(Set.of("policy/put", "policy/revert", "shell/cut", "hotpatch/apply",
                 "hotpatch/kit/install", "hotpatch/module/get", "evolve/undo", "evolve/clean")), "the write entries");

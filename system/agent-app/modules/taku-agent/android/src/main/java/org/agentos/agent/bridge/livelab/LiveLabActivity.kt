@@ -3,6 +3,7 @@ package org.agentos.agent.bridge.livelab
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.net.Uri
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
@@ -33,6 +34,7 @@ import org.agentos.agent.bridge.livehosts.lock.LiveLockCanvas
 import org.agentos.agent.bridge.livehosts.sysapps.LiveSysApps
 import org.agentos.agent.bridge.liveshell.data.LiveData
 import org.agentos.agent.bridge.liveshell.overlay.LiveControlCenterLauncher
+import org.agentos.agent.bridge.livemorph.LiveMorphIsland
 import org.json.JSONObject
 
 /**
@@ -49,6 +51,9 @@ import org.json.JSONObject
  * 4. **Switches and slots**: `files/live_home_surface`, `files/minus_one_surface`, each [LiveSlots] state and the hot
  *    bundle (liveui) slot; turns the master switch on or off, and the golden fallback of every slot (back to the
  *    native shell until the switch is touched again).
+ * 5. **Proactive & live subpages** ([LiveLabMorph]): one tap plays a whole Proactive scene (the NH968 departure, a
+ *    25-minute focus session): the scene's live data, `livemorph/trigger` on the broker (or, where the broker refuses an
+ *    app caller, the same scene on the phone alone) and SystemUI's island ([LiveMorphIsland]); one tap ends it.
  *
  * Plain Views on purpose: no React, so the bench keeps working when the live shell it tests is broken.
  * The island's card buttons come back here ([onNewIntent]); they only move Live Lab's own test activity.
@@ -63,9 +68,12 @@ class LiveLabActivity : Activity() {
   private lateinit var islandStatus: TextView
   private lateinit var busStatus: TextView
   private lateinit var switchStatus: TextView
+  private lateinit var morphStatus: TextView
+  /** How the last Proactive demo ran: through the broker, or on the phone alone (and why). */
+  private var morphPath = "还没有触发过"
   private lateinit var logView: TextView
 
-  private val busListener: (String) -> Unit = { main.post { if (!isFinishing) renderBus() } }
+  private val busListener: (String) -> Unit = { main.post { if (!isFinishing) { renderBus(); renderMorph() } } }
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -288,6 +296,113 @@ class LiveLabActivity : Activity() {
     }
   }
 
+  // ---- ⑤ Proactive & live subpages ------------------------------------------------------------------------------
+
+  private fun proactive(demo: LiveLabMorph.Demo) {
+    val now = System.currentTimeMillis()
+    // 1. The scene's own data, what a live subpage reads (app bus, expires with the scene).
+    val pushed = LiveData.get(this).set(demo.dataTopic, demo.data.toString(), demo.ttlMs)
+    log(if (pushed == null) "✓ Proactive「${demo.name}」：已推送 ${demo.dataTopic}" else "✗ 推送 ${demo.dataTopic}：$pushed")
+    // 2. livemorph/trigger on the broker (binder: off the main thread); 3. the phone alone when it refuses.
+    work {
+      val envelope = broker("livemorph/trigger", demo.trigger)
+      val refused = LiveLabMorph.refusal(envelope)
+      main.post {
+        if (isFinishing) return@post
+        if (refused == null) {
+          val answer = envelope.optJSONObject("result") ?: JSONObject()
+          val island = answer.optJSONObject("island")
+          morphPath = "broker livemorph/trigger" + if (answer.optBoolean("throttled")) "（冷却中，未重复唤醒）" else ""
+          log("✓ livemorph/trigger：broker 已写 morph.scene / morph.context" +
+            (if (answer.optBoolean("throttled")) "；同一场景冷却中，未重复唤醒" else "") +
+            (island?.let { "；挖孔灵动岛信号 ${if (it.optBoolean("sent")) "已发" else "未发（${it.optString("error")}）"}" } ?: ""))
+        } else {
+          morphPath = "本机兜底（broker：$refused）"
+          log("… livemorph/trigger 被 broker 拒绝（$refused），改为本机演示同一场景")
+          playLocally(demo, now)
+        }
+        renderMorph()
+        refreshIsland(delayMs = 600)
+      }
+    }
+  }
+
+  /** The same scene with no broker: morph.* on the app bus and the island posted in-process. */
+  private fun playLocally(demo: LiveLabMorph.Demo, now: Long) {
+    val bus = LiveData.get(this)
+    val codes = LiveLabMorph.localTopics(demo, now).map { (topic, value) -> bus.set(topic, value.toString(), demo.ttlMs) }
+    log(if (codes.all { it == null }) "✓ 本机：已写 morph.scene / morph.context" else "✗ 本机 morph.*：${codes.filterNotNull()}")
+    val morph = LiveLabMorph.morph(demo, now) ?: return log("✗ 本机：场景无法转成灵动岛活动")
+    val island = LiveMorphIsland(this)
+    val refused = island.post(morph, now)
+    if (refused != null) {
+      log("✗ 本机挖孔灵动岛：$refused" + if (refused == "notifications_disabled") "（在系统设置里允许 Taku Agent 的通知）" else "")
+      if (refused == "notifications_disabled") askForNotifications()
+      return
+    }
+    log("✓ 本机：已发 taku.island.v2（${demo.name}）")
+    work { island.expand() }
+  }
+
+  private fun endScene() {
+    val bus = LiveData.get(this)
+    val topics = JSONObject(bus.snapshot()).optJSONObject("topics")
+    val ours = LiveLabMorph.CLEAR_TOPICS.filter { topics?.optJSONObject(it)?.optString("source") == "app" }
+    for (topic in ours) bus.set(topic, null, 0)
+    LiveMorphIsland(this).cancel()
+    log("✓ 清场：本机 ${if (ours.isEmpty()) "没有场景 topic" else ours.joinToString("、")} 已清，挖孔灵动岛已收起")
+    work {
+      val envelope = broker("livemorph/clear", LiveLabMorph.clearArgs())
+      val refused = LiveLabMorph.refusal(envelope)
+      main.post {
+        if (isFinishing) return@post
+        log(if (refused == null) "✓ livemorph/clear：broker 已清 morph.* 并通知收起灵动岛" else "… livemorph/clear 被 broker 拒绝（$refused），本机已清场")
+        morphPath = "已结束"
+        renderMorph()
+        refreshIsland(delayMs = 400)
+      }
+    }
+  }
+
+  private fun morphBrokerStatus() = work {
+    val envelope = broker("livemorph/status", JSONObject().put("limit", 5))
+    val refused = LiveLabMorph.refusal(envelope)
+    main.post {
+      if (isFinishing) return@post
+      if (refused != null) return@post log("livemorph/status：broker 拒绝（$refused）")
+      val answer = envelope.optJSONObject("result") ?: JSONObject()
+      val recent = answer.optJSONArray("recent")
+      val lines = (0 until (recent?.length() ?: 0)).map { recent!!.getJSONObject(it) }
+        .joinToString("；") { "${time(it.optLong("at"))} ${it.optString("scene")} ${it.optString("outcome")}" }
+      log("livemorph/status：活跃 ${answer.optJSONObject("active")?.optString("title") ?: "无"} · 最近 ${lines.ifEmpty { "无" }}")
+    }
+  }
+
+  private fun renderMorph() {
+    if (!::morphStatus.isInitialized) return
+    val snapshot = runCatching { JSONObject(LiveData.get(this).snapshot()) }.getOrNull()
+    val now = System.currentTimeMillis()
+    val flight = snapshot?.optJSONObject("topics")?.optJSONObject(LiveLabMorph.TOPIC_FLIGHT) != null
+    val focus = snapshot?.optJSONObject("topics")?.optJSONObject(LiveLabMorph.TOPIC_FOCUS) != null
+    morphStatus.text = listOf(
+      LiveLabMorph.describeScene(snapshot, now),
+      "场景数据：${LiveLabMorph.TOPIC_FLIGHT} ${if (flight) "有" else "无"} · ${LiveLabMorph.TOPIC_FOCUS} ${if (focus) "有" else "无"}",
+      "挖孔灵动岛（场景）：${if (LiveMorphIsland(this).key() != null) "已发布" else "无"}",
+      "触发路径：$morphPath",
+      "活体副屏：Agent 在 src/livehome/subpages/ 新建页面并注册后，主桌面左右一滑即可进入",
+    ).joinToString("\n")
+  }
+
+  /** A forwarded `haipro` action through Taku's open-access provider; the envelope, or `{ok:false, code}`. Blocking. */
+  private fun broker(method: String, args: JSONObject): JSONObject = try {
+    contentResolver.call(Uri.parse(OPEN_ACCESS), method, args.toString(), null)?.getString("result")?.let(::JSONObject)
+      ?: JSONObject().put("ok", false).put("code", "no_reply")
+  } catch (e: IllegalArgumentException) {
+    JSONObject().put("ok", false).put("code", "no_provider")
+  } catch (e: Exception) {
+    JSONObject().put("ok", false).put("code", e.javaClass.simpleName)
+  }
+
   // ---- ④ switches, slots, revert ---------------------------------------------------------------------------------
 
   private fun masterOn() {
@@ -351,6 +466,7 @@ class LiveLabActivity : Activity() {
     refreshIsland()
     renderBus()
     renderSwitches()
+    renderMorph()
   }
 
   private fun askForNotifications() {
@@ -411,6 +527,14 @@ class LiveLabActivity : Activity() {
       "关闭活体总开关" to ::masterOff,
       "刷新" to ::renderSwitches,
     ), danger = 0))
+
+    morphStatus = status()
+    column.addView(section("⑤ Proactive & 活体副屏一键实测", morphStatus, listOf(
+      "模拟 Proactive：东京 NH968 出发场景" to { proactive(LiveLabMorph.flight(System.currentTimeMillis())) },
+      "模拟 Proactive：25 分钟深度专注模式" to { proactive(LiveLabMorph.focus(System.currentTimeMillis())) },
+      "结束场景并一键清场" to ::endScene,
+      "刷新场景状态" to { renderMorph(); morphBrokerStatus() },
+    ), accent = ACCENT, danger = 2))
 
     logView = text("", 12f, FG_DIM).apply { typeface = Typeface.MONOSPACE; setTextIsSelectable(true) }
     column.addView(section("日志", logView, emptyList()))
@@ -490,6 +614,7 @@ class LiveLabActivity : Activity() {
     const val TOPIC_PING = "livelab.ping"
     const val TOPIC_FLIGHT = "livelab.flight"
     const val TEST_TTL_MS = 30 * 60_000L
+    const val OPEN_ACCESS = "content://org.agentos.assistant.open-access"
     private const val REQUEST_NOTIFICATIONS = 7301
     private const val MAX_LOG = 60
     private const val BG = 0xFF0B0B0E.toInt()

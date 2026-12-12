@@ -66,6 +66,7 @@ public final class LiveUiHostTest {
         kitInstall();
         familySeam();
         endToEnd();
+        subpages();
         LiveUiHistoryHostTest.run(esbuild, esbuildSha);
         realSource();
         realBase();
@@ -416,7 +417,8 @@ public final class LiveUiHostTest {
         table.getJSONObject("ids").put("node_modules/react/jsx-runtime.js", 1015469986L);
         // The baseline files are modules of the base (build-liveui-kit.cjs refuses a kit where they are not).
         table.getJSONObject("ids").put("src/livehome/theme.ts", (1L << 30) + 101).put("src/livehome/Card.tsx", (1L << 30) + 102)
-                .put("src/liveshell/Panel.tsx", (1L << 30) + 103);
+                .put("src/liveshell/Panel.tsx", (1L << 30) + 103).put("src/livehome/subpages/registry.ts", (1L << 30) + 104)
+                .put("src/livehome/subpages/subpageModel.ts", (1L << 30) + 105);
         entries.put("linktable.json", utf8(table.toString()));
         File[] modules = new File(dir, "modules").listFiles();
         java.util.Arrays.sort(modules);
@@ -646,6 +648,113 @@ public final class LiveUiHostTest {
             // A broker restart keeps the kit and the applied state.
             JSONObject reopened = new LiveUiActions(rigConfig(rig)).control("liveui/status", new JSONObject(), null);
             eq("hp-other-base", reopened.getJSONObject("kit").getString("baseBuildId"), "kit survives a restart");
+        } finally {
+            rig.close();
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------ live subpages
+
+    /** The factory registry (src/livehome/subpages/registry.ts) and the model it names, as the base ships them. */
+    static final String SUBPAGE_MODEL = "import type {ComponentType} from 'react';\n"
+            + "export interface LiveSubpage {id: string; title: string; placement: 'before' | 'after'; component: ComponentType<{active: boolean}>}\n"
+            + "export const SUBPAGE_ID = /^[a-z][a-z0-9-]{0,39}$/;\n";
+    static final String REGISTRY = "import type {LiveSubpage} from './subpageModel';\n\nexport const liveSubpages: readonly LiveSubpage[] = [];\n";
+    /** A board an agent writes from scratch: a brand-new file, with a loop whose binding a closure captures (Hermes lowering). */
+    static final String FLIGHT_BOARD = "import React from 'react';\nimport {Pressable, Text, View} from 'react-native';\n\n"
+            + "export default function FlightBoard({active}: {active: boolean}) {\n"
+            + "  const rows: React.ReactNode[] = [];\n"
+            + "  for (let i = 0; i < 3; i++) rows.push(<Pressable key={i} onPress={() => console.log('row', i)}><Text>{`NH968 · ${i}`}</Text></Pressable>);\n"
+            + "  return <View style={{flex: 1, opacity: active ? 1 : 0.6}}>{rows}</View>;\n}\n";
+    static final String REGISTRY_WITH_BOARD = "import type {LiveSubpage} from './subpageModel';\nimport FlightBoard from './FlightBoard';\n\n"
+            + "export const liveSubpages: readonly LiveSubpage[] = [\n  {id: 'flight', title: '航班', placement: 'after', component: FlightBoard},\n];\n";
+
+    /**
+     * The live subpages flow end to end (src/livehome/subpages/): a brand-new .tsx file and the registry edit that
+     * names it go live in one apply, both modules pass the app's hermesc, and undo, checkout (redo), delete and revert
+     * take the new file away (off disk and out of the overlay) or bring it back, cleanly.
+     */
+    static void subpages() throws Exception {
+        Rig rig = new Rig();
+        try {
+            rig.service.enable();
+            rig.service.installKit(evolveKitZip().getPath());
+            Map<String, String> sources = new TreeMap<>(LiveUiHistoryHostTest.sources());
+            sources.put("src/livehome/subpages/registry.ts", REGISTRY);
+            sources.put("src/livehome/subpages/subpageModel.ts", SUBPAGE_MODEL);
+            rig.call("liveui/kit/install", new JSONObject().put("path",
+                    writeZip(kitEntries(BASE, sources, Files.readAllBytes(esbuild.toPath()), esbuildSha)).getPath()));
+            check(rig.call("liveui/status", new JSONObject()).getBoolean("ready"), "ready");
+            File board = new File(rig.root, "evolve/liveui/workspace/src/livehome/subpages/FlightBoard.tsx");
+            String boardKey = "src/livehome/subpages/FlightBoard.tsx";
+            String registryKey = "src/livehome/subpages/registry.ts";
+
+            // 1. A new file in the folder, and the registry naming it.
+            check(!board.exists(), "no board in the factory workspace");
+            JSONObject created = rig.write(boardKey, FLIGHT_BOARD);
+            eq("new", created.getString("state"), "a file the base does not have is new");
+            check(board.isFile(), "written to the workspace");
+            eq("modified", rig.write(registryKey, REGISTRY_WITH_BOARD).getString("state"), "registry edited");
+            eq(3, rig.call("liveui/list", new JSONObject().put("prefix", "src/livehome/subpages")).getJSONArray("files").length(), "the folder lists the new file");
+            eq("checked", rig.call("liveui/apply", new JSONObject().put("dryRun", true)).getString("outcome"), "dry run compiles both");
+
+            // 2. One apply: both compiled, linked, committed.
+            JSONObject a1 = rig.call("liveui/apply", new JSONObject().put("waitMs", 5000).put("summary", "航班副屏"));
+            eq("committed", a1.getString("outcome"), "apply " + a1);
+            eq(List.of(boardKey, registryKey), toList(a1.getJSONArray("modules")), "the new file and the registry, nothing else");
+            eq(List.of(boardKey, registryKey), sorted(rig.overlayKeys()), "both in the overlay");
+            String boardModule = rig.service.moduleGet(new JSONObject().put("key", boardKey)).getString("source");
+            String registryModule = rig.service.moduleGet(new JSONObject().put("key", registryKey)).getString("source");
+            check(boardModule.startsWith("// @module " + boardKey + "\n") && registryModule.contains(boardKey), "registry depends on the new module " + registryModule);
+            // 3. The app's own hermesc takes both, with no closure left on a per-iteration binding.
+            for (String module : List.of(boardModule, registryModule)) {
+                LiveUiHermesHostTest.ir(module, false);
+                eq(Set.of(), LiveUiHermesHostTest.ownCaptures(module), "hermesc: no closure on a per-iteration binding");
+            }
+            eq("r1", a1.getString("revId"), "recorded as a version");
+
+            // 4. undo: the new file leaves the disk and the overlay, the registry is the factory one again.
+            JSONObject u1 = rig.call("liveui/undo", new JSONObject().put("waitMs", 5000));
+            eq("committed", u1.getString("outcome"), "undo " + u1);
+            eq("factory", u1.getString("head"), "back to the factory UI");
+            check(!board.exists(), "undo deleted the new file from the workspace");
+            eq(REGISTRY, rig.call("liveui/read", new JSONObject().put("path", registryKey)).getString("content"), "registry back to the factory one");
+            eq(List.of(), rig.overlayKeys(), "overlay empty after undo");
+            check(rig.call("liveui/status", new JSONObject()).getJSONObject("workspace").getBoolean("clean"), "clean after undo");
+
+            // 5. checkout r1 (redo): the file comes back, byte for byte, and goes live again.
+            JSONObject c1 = rig.call("liveui/checkout", new JSONObject().put("revId", "r1").put("waitMs", 5000));
+            eq("committed", c1.getString("outcome"), "checkout " + c1);
+            eq(FLIGHT_BOARD, read(board), "redo restored the new file");
+            eq(List.of(boardKey, registryKey), sorted(rig.overlayKeys()), "both live again");
+
+            // 6. Deleting the board while the registry still imports it ships nothing.
+            rig.call("liveui/write", new JSONObject().put("path", boardKey).put("delete", true));
+            check(!board.exists(), "deleted from the workspace");
+            // The live registry still names it: the overlay closure check refuses before anything is signed.
+            long indexBefore = rig.service.status().getLong("rollbackIndex");
+            rejects("HOTPATCH_DEP_UNKNOWN", rig::apply);
+            eq(indexBefore, rig.service.status().getLong("rollbackIndex"), "nothing signed");
+            eq(List.of(boardKey, registryKey), sorted(rig.overlayKeys()), "the overlay is what was live");
+            // Removing the entry too: one apply takes both away.
+            rig.write(registryKey, REGISTRY);
+            JSONObject removed = rig.apply();
+            eq("committed", removed.getString("outcome"), "remove the board " + removed);
+            eq(List.of(boardKey, registryKey), sorted(toList(removed.getJSONArray("removed"))), "both leave the overlay");
+            eq(List.of(), rig.overlayKeys(), "overlay empty");
+
+            // 7. revert (all) after a redo also deletes the new file.
+            rig.call("liveui/checkout", new JSONObject().put("revId", "r1").put("waitMs", 5000));
+            check(board.isFile(), "back once more");
+            JSONObject r1 = rig.call("liveui/revert", new JSONObject().put("waitMs", 5000));
+            eq("committed", r1.getString("outcome"), "revert " + r1);
+            check(toList(r1.getJSONArray("reverted")).containsAll(List.of(boardKey, registryKey)), "both reverted");
+            check(!board.exists(), "revert deleted the new file");
+            eq(List.of(), rig.overlayKeys(), "overlay empty after revert");
+            // 8. A new file can be reverted on its own too (revert {paths}), which deletes it.
+            rig.write(boardKey, FLIGHT_BOARD);
+            JSONObject rp = rig.call("liveui/revert", new JSONObject().put("paths", new JSONArray(List.of(boardKey))).put("waitMs", 5000));
+            check(!board.exists() && toList(rp.getJSONArray("reverted")).equals(List.of(boardKey)), "revert {paths} deletes a new file " + rp);
         } finally {
             rig.close();
         }
