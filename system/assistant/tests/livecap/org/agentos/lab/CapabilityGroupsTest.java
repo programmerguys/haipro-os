@@ -96,6 +96,19 @@ public final class CapabilityGroupsTest {
         check(!w.group().has("decision") && w.group().getJSONArray("members").getJSONObject(1).getString("title").isEmpty(),"deleted source redacted");
         World eq=new World();eq.finish(1,claim(12,"today"));eq.finish(0,claim(12,"today"));
         check(eq.group().getString("decision").equals("equal"),"same explicit claim");
+        JSONObject ok=eq.service.groupProjection().getJSONArray("groups").getJSONObject(0);
+        check(eq.group().getString("summary").equals(ok.get("summary")),"verified decision reaches Fusion");
+        Files.writeString(new File(eq.dir,"1001/result.txt").toPath(),claim(13,"today"));
+        JSONObject changed=eq.call("group/get",new JSONObject()).getJSONArray("groups").getJSONObject(0);
+        check(!changed.has("decision") && !changed.has("coverage") && !changed.has("leftDigest")
+                && !changed.getBoolean("deferDone") && !ok.get("summary").equals(changed.get("summary")),
+                "replaced result withdraws index conclusion and member deferral");
+        check(eq.service.groupProjection().getJSONArray("groups").length()==0,
+                "withdraw stale Fusion announcement and member routing");
+        Files.writeString(new File(eq.dir,"1001/result.txt").toPath(),claim(12,"today"));
+        check(eq.service.groupProjection().getJSONArray("groups").length()==1,"unchanged originals readable again");
+        Files.delete(new File(eq.dir,"1000/result.txt").toPath());
+        check(eq.service.groupProjection().getJSONArray("groups").length()==0,"missing original suppresses projection");
         World missing=new World();missing.rows.getJSONObject(1).put("state","failed");missing.service.refreshGroups();
         check(missing.group().getString("phase").equals("partial"),"failed member");
         check(!missing.group().getBoolean("deferDone"),"failure releases the other member");

@@ -155,6 +155,14 @@ final class LiveCapabilityGroups {
         return receipt;
     }
 
+    // A Fusion refresh already owns the feed lock. Validate pinned physical runs without asking
+    // Fusion for the task list again. Fusion separately checks the row identities before use.
+    private void verifyResult(JSONObject group,int index,JSONObject member) throws Exception {
+        if(!group.has("leftDigest") && !group.has("rightDigest") && !"finished".equals(group.opt("phase")))return;
+        String expected=group.optString(index==0?"leftDigest":"rightDigest","");
+        require(!expected.isEmpty() && expected.equals(EvolveObjects.sha256(sources.fullText(member))),"SOURCE_CHANGED");
+    }
+
     /** Called only by Fusion. Exclude titles, result text and evidence from this projection. */
     JSONObject projection() throws Exception {
         JSONObject all=store.snapshot().getJSONObject("bindings");
@@ -162,11 +170,17 @@ final class LiveCapabilityGroups {
         for(var keys=all.keys();keys.hasNext();) {
             JSONObject g=all.getJSONObject(keys.next());
             if(g.optBoolean("detached") || g.optString("phase").equals("stopped"))continue;
+            try {
+                for(int i=0;i<2;i++) verifyResult(g,i,g.getJSONArray("members").getJSONObject(i));
+            } catch(Refusal changed) {
+                // Do not issue a stale announcement or silence either original task.
+                continue;
+            }
             for(int i=0;i<2;i++){
                 JSONObject member=g.getJSONArray("members").getJSONObject(i);
                 member.remove("title");member.remove("carrierTaskId");member.remove("runRef");member.remove("objectRef");
             }
-            g.remove("evidence");g.remove("previousShow");
+            for(String field:List.of("leftDigest","rightDigest","evidence","previousShow"))g.remove(field);
             result.put(g);
         }
         return new JSONObject().put("groups",result);
@@ -186,10 +200,7 @@ final class LiveCapabilityGroups {
             try{
                 JSONObject current=LiveCapabilitySources.resolve(rows,new JSONObject()
                         .put("objectRef",target.get("objectRef")).put("runRef",target.get("runRef")));
-                if(detail && g.has("decision") && g.has("leftDigest")) {
-                    String hash=EvolveObjects.sha256(sources.fullText(current));
-                    require(hash.equals(g.opt(i==0?"leftDigest":"rightDigest")),"SOURCE_CHANGED");
-                }
+                verifyResult(g,i,current);
             }catch(Refusal absent){
                 target.put("title","").put("state","unavailable");
                 unavailable=true;
@@ -199,7 +210,8 @@ final class LiveCapabilityGroups {
         if(unavailable){
             for(int i=0;i<2;i++)members.getJSONObject(i).put("title","");
             g.put("summary","原始来源暂不可核验").put("reason","SOURCE_UNAVAILABLE");
-            g.remove("leftDigest");g.remove("rightDigest");g.remove("decision");
+            g.put("deferDone",false);
+            for(String field:List.of("leftDigest","rightDigest","decision","coverage","basis"))g.remove(field);
         }
         return g;
     }
