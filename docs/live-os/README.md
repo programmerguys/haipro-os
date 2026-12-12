@@ -8,6 +8,9 @@ Rules (the owner's 2026-12-10 decision, no permission rings, reliability through
 [`HOT_RELOAD_EXECUTION_CONTRACT.md` §6](../HOT_RELOAD_EXECUTION_CONTRACT.md#6-live-os-扩展). Per-PR status
 (merge SHA, QA record, raw device data) lives in [`status/`](status/README.md).
 
+The [next-generation architecture and eight-PR implementation plan (中文)](next-generation.md)
+is a proposal against #196. Its new actions and acceptance targets are pending implementation.
+
 ## Living OS (2026-12-12)
 
 The prefab Feed page, the Panel pages and the tabbed -1 page are removed. Every system surface (main desktop, lock
