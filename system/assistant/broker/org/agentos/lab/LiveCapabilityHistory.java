@@ -74,21 +74,27 @@ final class LiveCapabilityHistory {
         return value.put("revId",rev);
     }
 
+    private JSONObject retainedVersion(JSONArray history, String cap, String target) throws Exception {
+        require(history.length()>0,"HISTORY_EMPTY");
+        for(int i=0;i<history.length();i++) {
+            JSONObject row = history.getJSONObject(i);
+            if (target.equals(row.getString("previous")) || target.equals(row.getString("revId"))) return version(cap,target);
+        }
+        throw new Refusal("UNKNOWN_REVISION");
+    }
+
     JSONObject restore(JSONObject next,String cap, String requested) throws Exception {
         JSONArray history=entries(next,cap);
+        // Explicit restores still run through commit's root CAS and the candidate graph check.
+        // Earlier versions of clean emptied active without appending a history transition.
+        if (!requested.isEmpty()) return retainedVersion(history, cap, requested);
         require(history.length()>0,"HISTORY_EMPTY");
         JSONObject latest=history.getJSONObject(0);
+        require(latest.getLong("seq") > lastRescueSeq(next), "HISTORY_EMPTY");
         JSONObject active=next.getJSONObject("active").optJSONObject(cap);
         String current=active==null?"absent":active.getString("revId");
         require(current.equals(latest.getString("revId")),"REV_CONFLICT");
-        String target=requested.isEmpty()?latest.getString("previous"):requested;
-        Set<String> known=new HashSet<>();
-        for(int i=0;i<history.length();i++) {
-            known.add(history.getJSONObject(i).getString("previous"));
-            known.add(history.getJSONObject(i).getString("revId"));
-        }
-        require(known.contains(target),"UNKNOWN_REVISION");
-        return version(cap,target);
+        return version(cap, latest.getString("previous"));
     }
 
     JSONObject query(String method, JSONObject args) throws Exception {
@@ -110,7 +116,7 @@ final class LiveCapabilityHistory {
             return out.put("definition",active.getJSONObject("definition")).put("abi",1);
         }
         String left=key(args,"fromRev"),right=key(args,"toRev");
-        JSONObject a=restore(root,cap,left),b=restore(root,cap,right);
+        JSONObject a=retainedVersion(rows,cap,left),b=retainedVersion(rows,cap,right);
         return out.put("from",a==null?JSONObject.NULL:a).put("to",b==null?JSONObject.NULL:b);
     }
 }

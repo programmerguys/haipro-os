@@ -72,7 +72,36 @@ public final class LiveOsFamiliesTest {
         presentFamilyGetsTheCallerAndACleanSpec();
         wrongShapesAndRetry();
         idempotentInstallAndConcurrentFirstUse();
+        interruptedCleanReentersRescue();
         System.out.println("LiveOsFamiliesTest: " + checks + " checks passed");
+    }
+
+    static final class RescueProbe implements LiveOsFamilies.Family, LiveOsFamilies.Rescue {
+        static int rescues;
+        RescueProbe(File directory) {}
+        public JSONObject control(String action, JSONObject spec, String caller) { return new JSONObject(); }
+        public void cleanCapabilities() { rescues++; }
+    }
+
+    static void interruptedCleanReentersRescue() throws Exception {
+        LiveOsFamilies.resetForTest();
+        LiveOsFamilies.resolver = name -> {
+            if (name.equals("LiveCapabilityActions")) return RescueProbe.class;
+            throw new ClassNotFoundException(name);
+        };
+        File dir = tempDir();
+        LiveOsFamilies.install(dir);
+        LiveOsFamilies.cleanCapabilities();
+        check(RescueProbe.rescues == 0, "untouched store is left alone");
+        File store = new File(dir, "livecap/0");
+        Files.createDirectories(store.toPath());
+        File marker = new File(store, "clean.pending");
+        Files.createFile(marker.toPath());
+        LiveOsFamilies.cleanCapabilities();
+        check(RescueProbe.rescues == 1, "resume when damaged current was moved aside");
+        Files.move(marker.toPath(), new File(store, "previous.json").toPath());
+        LiveOsFamilies.cleanCapabilities();
+        check(RescueProbe.rescues == 2, "can clear fallback after loss of current");
     }
 
     static HaiproControl control() throws Exception {

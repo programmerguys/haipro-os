@@ -311,8 +311,21 @@ final class LiveCapabilityStore {
         }
     }
 
+    /** Older roots recorded clean only in receipts. Each commit appends exactly one receipt
+     * and advances seq once. Persist the recovered boundary before the next receipt eviction. */
+    static long lastRescueSeq(JSONObject root) throws Exception {
+        if (root.has("lastRescueSeq")) return root.getLong("lastRescueSeq");
+        JSONArray receipts = root.getJSONArray("receipts");
+        for (int i = receipts.length() - 1; i >= 0; i--) {
+            if ("rescue".equals(receipts.getJSONObject(i).opt("method")))
+                return root.getLong("seq") - (receipts.length() - 1 - i);
+        }
+        return 0;
+    }
+
     private static JSONObject advance(String method, JSONObject args, JSONObject before, JSONObject draft, JSONObject detail) throws Exception {
         long seq = before.getLong("seq") + 1;
+        draft.put("lastRescueSeq", "rescue".equals(method) ? seq : lastRescueSeq(before));
         String root = "r" + seq + "-" + UUID.randomUUID();
         JSONObject receipt = new JSONObject().put("schema", RECEIPT).put("operationId", "op-" + UUID.randomUUID())
                 .put("requestId", args.getString("requestId")).put("intentHash", digest(method, args))
@@ -358,6 +371,13 @@ final class LiveCapabilityStore {
         next.remove("readOnly");
         next.remove("recoveryReason");
         next.remove("retiredGroups");
+        // Mark the boundary even for a declaration already absent at rescue. An earlier
+        // removal must not become an implicit restore after cleaning the phone.
+        JSONObject active = before.getJSONObject("active");
+        for (var names = active.keys(); names.hasNext();) {
+            String cap = names.next();
+            LiveCapabilityHistory.entry(next, cap, "rescue", active.getJSONObject(cap).getString("revId"), "absent");
+        }
         next.put("active", new JSONObject()).put("bindings", new JSONObject());
         JSONObject args = new JSONObject().put("requestId", "rescue-" + UUID.randomUUID()).put("expectedRootRev", before.get("rootRev"));
         advance("rescue", args, before, next, new JSONObject().put("clean", true));

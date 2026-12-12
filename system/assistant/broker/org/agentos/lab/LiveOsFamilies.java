@@ -60,7 +60,11 @@ final class LiveOsFamilies {
     static void cleanCapabilities() throws Exception {
         Family service;
         synchronized (LiveOsFamilies.class) {
-            if (directory == null || !new File(directory, "livecap/0/current.json").exists()) return;
+            if (directory == null) return;
+            // Rescue can be interrupted after it quarantines current.json and before its replacement.
+            File store = new File(directory, "livecap/0");
+            if (!new File(store, "current.json").exists() && !new File(store, "previous.json").exists()
+                    && !new File(store, "clean.pending").exists()) return;
             service = family("livecap/");
         }
         if (!(service instanceof Rescue)) throw new IllegalStateException("LIVE_CAP_RESCUE_UNAVAILABLE");
