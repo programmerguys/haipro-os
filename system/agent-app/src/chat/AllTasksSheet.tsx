@@ -15,6 +15,7 @@ import {TakuBotAvatar} from './TakuBotAvatar';
 import {DeviceBadge} from './TaskGlyphs';
 import {StatusMark, statusWord, useClock} from './TopTaskStrip';
 import {clockTime} from './TaskRunSheet';
+import {LiveEditSheet} from './LiveEditSheet';
 import {useMotionAllowed} from './useMotionAllowed';
 import {containsChinese} from '../theme';
 import {ArtifactInfoSection} from '../documents/ArtifactInfoSection';
@@ -27,7 +28,7 @@ type Language = 'en' | 'zh';
 /** The sheet's share of the host's height: a list, lighter than the run sheet's 85 %. */
 export const ALL_TASKS_SHARE = 0.72;
 
-export function AllTasksSheet({tasks, artifacts, loadArtifacts, onOpenArtifact, language, now: fixedNow, hostHeight, bottomInset, personalAgent = false, onOpenAiSettings, onOpenVoiceSettings, onOpenConnect, onOpen, onClose}: {
+export function AllTasksSheet({tasks, artifacts, loadArtifacts, onOpenArtifact, language, now: fixedNow, hostHeight, bottomInset, personalAgent = false, onOpenAiSettings, onOpenVoiceSettings, onOpenConnect, onGroups, onGroupCreated, activeThreadId, onOpen, onClose}: {
   tasks: readonly StripTask[];
   artifacts?: readonly ArtifactSummary[];
   loadArtifacts?: () => Promise<readonly ArtifactSummary[]>;
@@ -40,11 +41,15 @@ export function AllTasksSheet({tasks, artifacts, loadArtifacts, onOpenArtifact, 
   onOpenAiSettings?: () => void;
   onOpenVoiceSettings?: () => void;
   onOpenConnect?: () => void;
+  onGroupCreated?: (id: string) => void;
+  onGroups?: () => void;
+  activeThreadId?: string;
   onOpen: (task: StripTask) => void;
   onClose: () => void;
 }) {
   const t = projectsTextFor(language), zh = language === 'zh';
   const motion = useMotionAllowed();
+  const [editing, setEditing] = useState(false);
   const height = Math.round(hostHeight * ALL_TASKS_SHARE);
   const [rise] = useState(() => new Animated.Value(motion ? 1 : 0));
   useEffect(() => {
@@ -73,6 +78,12 @@ export function AllTasksSheet({tasks, artifacts, loadArtifacts, onOpenArtifact, 
         <RoundButton icon="close" iconSize={16} size={36} label={t.close} testID="all-tasks-close" onPress={onClose}/>
       </View>
       <ScrollView testID="all-tasks-list" style={styles.grow} contentContainerStyle={[styles.rows, {paddingBottom: bottomInset + 16}]}>
+        {fixedNow === undefined && <Pressable testID="all-tasks-live-edit" accessibilityRole="button"
+          accessibilityLabel={zh ? '修改这里' : 'Edit here'} onPress={() => setEditing(true)}
+          style={({pressed}) => [styles.quickRow, styles.openRow, styles.editRow, pressed && styles.pressed]}>
+          <Text style={[chatType.bodyMdMedium(zh), styles.primary, styles.grow]}>{zh ? '修改这里' : 'Edit here'}</Text>
+          <Text style={[chatType.bodyMd(), styles.tertiary]}>›</Text>
+        </Pressable>}
         {showShortcuts && <View testID="all-tasks-personal-header" style={styles.quickCard}>
           {onOpenAiSettings && <Pressable testID="all-tasks-open-ai-settings" accessibilityRole="button"
             accessibilityLabel={t.takuAiSettings} onPress={onOpenAiSettings}
@@ -121,6 +132,8 @@ export function AllTasksSheet({tasks, artifacts, loadArtifacts, onOpenArtifact, 
         {!list.length && <Text testID="all-tasks-empty" style={[chatType.bodyMd(zh), styles.tertiary, styles.empty]}>{t.noTasks}</Text>}
       </ScrollView>
     </Animated.View>
+    {editing && <LiveEditSheet tasks={tasks} activeThreadId={activeThreadId} language={language} onClose={() => setEditing(false)}
+      onGroupCreated={onGroupCreated} onGroups={onGroups}/>}
   </View>;
 }
 
@@ -176,6 +189,7 @@ const styles = themedStyles(() => StyleSheet.create({
   artifactsWrap: {marginBottom: 14},
   sectionHead: {flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 8, paddingTop: 4, paddingBottom: 4},
   row: {flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 10, paddingHorizontal: 8, borderRadius: 12},
+  editRow: {borderRadius: 16, marginBottom: 8},
   openRow: {backgroundColor: chatColors.fillControl},
   mark: {width: 14, alignItems: 'center', justifyContent: 'center'},
   metaLine: {flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2},

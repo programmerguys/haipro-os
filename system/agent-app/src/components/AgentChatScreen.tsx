@@ -62,6 +62,8 @@ import {avatarLanguage, avatarLineText, takuFace} from '../chat/avatarExpression
 import {takuBotState} from '../chat/takuBotState';
 import {TOP_STRIP_HEIGHT, TopTaskStrip, useClock} from '../chat/TopTaskStrip';
 import {TaskRunSheet} from '../chat/TaskRunSheet';
+import {LiveEditSheet} from '../chat/LiveEditSheet';
+import {TaskGroupSheet} from '../chat/TaskGroupSheet';
 import {MessageTimeSeparator, TimeRevealProvider, TimeRevealRow, useTimeReveal} from '../chat/MessageTimeSeparator';
 import {rowTimes, timeSeparators} from '../chat/chatTimestamp';
 import {projectsStore, useProjects, useProjectTasks} from '../hooks/useProjects';
@@ -901,6 +903,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   // was opened in, and its live status replaces the capsule's once read.
   const [restoreRun] = useState(() => hotBundlesEnabled() ? stateCells.read(stateKeys.taskPanel(host.viewScope), CELLS.taskPanel).value : null);
   // undefined waits for the scoped list, null records an explicit close.
+  const [liveSheet, setLiveSheet] = useState<{kind: 'edit' | 'groups'; threadId: string; target?: string} | null>(null);
+  const openGroup = (target?: string) => setLiveSheet({kind: 'groups', threadId: props.draftSessionId, target});
   const [openRun, setOpenRun] = useState<{task: StripTask; threadId: string} | null | undefined>(undefined);
   const runTask = openRun === undefined ? restoredTask(restoreRun, props.draftSessionId, allTaskList)
     : openRun?.threadId === props.draftSessionId ? openRun.task : null;
@@ -909,7 +913,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const closeRun = useCallback(() => {
     if (hotBundlesEnabled()) stateCells.clear(stateKeys.taskPanel(host.viewScope), CELLS.taskPanel);
     setOpenRun(null);
-  }, [host.viewScope]);
+  }, [host.viewScope, setOpenRun]);
   const openDelegation = (delegation: Delegation) => {
     Keyboard.dismiss();
     setOpenRun({task: {...stripFromDelegation(delegation, remoteTasks.roster), prompt: delegation.prompt ?? ''}, threadId: props.draftSessionId});
@@ -1670,6 +1674,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     </View>
     {/* A row opens its run sheet in the list's place; closing the run (or Back) returns to the sheet. */}
     {allTasksOpen && !sheetTask && <AllTasksSheet tasks={allTaskList} language={language} hostHeight={hostHeight}
+      activeThreadId={props.draftSessionId} onGroups={() => openGroup()} onGroupCreated={id => openGroup(id)}
       bottomInset={keyboardVisible ? space.bottom : insets.bottom} personalAgent={isMainChat}
       loadArtifacts={isMainChat ? loadMainArtifacts : undefined}
       onOpenArtifact={isMainChat ? openInfoArtifact : undefined}
@@ -1691,11 +1696,18 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       onOpenTask={task => { Keyboard.dismiss(); setOpenRun({task, threadId: props.draftSessionId}); }}
       onClose={closeBotSettings}/>}
     {sheetTask && <TaskRunSheet task={sheetTask} key={taskPlaceId(props.draftSessionId, sheetTask)} hostFocused={isFocused}
+      onEdit={() => setLiveSheet({kind: 'edit', threadId: props.draftSessionId, target: sheetTask.id})}
       carry={{host: host.viewScope, identity: taskPlaceId(props.draftSessionId, sheetTask), cells: stateCells,
         mirror: hotCutState, guard: hotCut, enabled: hotBundlesEnabled() && !!props.draftSessionId}} view={run.snapshot.view} language={language} hostHeight={hostHeight}
       bottomInset={keyboardVisible ? space.bottom : insets.bottom} loading={run.snapshot.loading} failed={run.snapshot.failed} canSteer={run.snapshot.canSteer}
       onSteer={text => run.feed ? run.feed.steer(text) : Promise.reject(Object.assign(new Error('STEER_UNSUPPORTED'), {code: 'STEER_UNSUPPORTED'}))}
       onStop={sheetTask.taskId || sheetTask.threadId ? () => run.feed?.stop() ?? Promise.resolve() : undefined} onClose={closeRun}/>}
+    {liveSheet?.threadId === props.draftSessionId && liveSheet?.kind === 'edit' && sheetTask && sheetTask.id === liveSheet.target &&
+      <LiveEditSheet tasks={allTaskList} language={language} activeThreadId={props.draftSessionId} initialTask={sheetTask}
+        onClose={() => setLiveSheet(null)} onGroupCreated={id => openGroup(id)} onGroups={() => openGroup()}/>}
+    {liveSheet?.threadId === props.draftSessionId && liveSheet?.kind === 'groups' &&
+      <TaskGroupSheet tasks={allTaskList} language={language} activeThreadId={props.draftSessionId} initialId={liveSheet.target}
+        onClose={() => setLiveSheet(null)} onOpenTask={task => { setLiveSheet(null); setOpenRun({task, threadId: props.draftSessionId}); }}/>}
     {layer?.kind === 'sidebar' && <Animated.View style={[StyleSheet.absoluteFill, {transform: [{translateX: drawer.interpolate({inputRange: [0, 1], outputRange: [-dimensions.width, 0]})}]}]}>
       {/* The original sidebar (title row, Taku Bot, Panels and Plugins, search) with the Projects in the Tasks' place. */}
       <ChatSidebar language={language} threads={props.threads} threadId={sessionId} primaryThreadId={resolvedPrimaryId} isMainChat={isMainChat}

@@ -19,6 +19,7 @@
  * It holds no run state: the host passes the record (hooks/taskRunFeed) and the two writes.
  */
 import React, {useEffect, useRef, useState} from 'react';
+import {TaskCapabilityRegion} from './TaskCapabilityRegion';
 import {anchorAt, taskContinuity, type TaskCarry} from './taskContinuity';
 import {Animated, Easing, Pressable, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
 import {RoundButton} from './ChatOverlays';
@@ -64,6 +65,7 @@ export interface TaskRunSheetProps {
   /** Sends a steer; rejects with `code` when it was not taken (the text then goes back into the box). */
   onSteer: (text: string) => Promise<void>;
   onStop?: () => Promise<void>;
+  onEdit?: () => void;
   onClose: () => void;
   /** Opens with these blocks expanded (the gallery). */
   initialExpanded?: readonly string[];
@@ -73,7 +75,7 @@ export interface TaskRunSheetProps {
 }
 
 export function TaskRunSheet({task, view, language, now: fixedNow, hostHeight, bottomInset, loading = false, failed = false, canSteer = true,
-  onSteer, onStop, onClose, initialExpanded = [], initialDraft = '', carry, hostFocused = true}: TaskRunSheetProps) {
+  onSteer, onStop, onClose, onEdit, initialExpanded = [], initialDraft = '', carry, hostFocused = true}: TaskRunSheetProps) {
   const t = projectsTextFor(language), zh = language === 'zh';
   const motion = useMotionAllowed();
   const height = Math.round(hostHeight * SHEET_SHARE);
@@ -173,6 +175,10 @@ export function TaskRunSheet({task, view, language, now: fixedNow, hostHeight, b
               {`${statusWord(task.status, language)} ${shortDuration(stripDuration(task, now), language)}`}</Text>
           </View>
         </View>
+        {onEdit && <Pressable testID="task-edit-here" accessibilityRole="button" onPress={onEdit}
+          style={{minHeight: 44, justifyContent: 'center', paddingHorizontal: 8}}>
+          <Text style={[chatType.bodySmMedium(zh), styles.secondary]}>{zh ? '修改这里' : 'Edit here'}</Text>
+        </Pressable>}
         <RoundButton icon="close" iconSize={16} size={36} label={t.close} testID="task-sheet-close" onPress={onClose}/>
       </View>
       <ScrollView ref={scroller} testID="task-sheet-blocks"
@@ -189,6 +195,7 @@ export function TaskRunSheet({task, view, language, now: fixedNow, hostHeight, b
           if (pendingAnchor.current === null) continuity.patch(anchorAt(rows.current, event.nativeEvent.contentOffset.y));
         }} style={styles.grow} contentContainerStyle={styles.blocks} keyboardShouldPersistTaps="handled">
         <PromptBlock text={view.prompt} t={t} language={language}/>
+        {carry && hostFocused && <TaskCapabilityRegion key={carry.identity} task={task} language={language}/>}
         {view.blocks.map(block => block.kind === 'steer'
           ? <SteerBlockView key={block.id} block={block} t={t} onPosition={rememberRow}/>
           : <WorkBlockView key={block.id} block={block} t={t} onPosition={rememberRow} live={block.id === live} expanded={block.id === live || expanded.has(block.id)}
