@@ -28,6 +28,7 @@
  * of those is text, never a link. Kept in step with MicroLinker.java by the golden vectors in
  * flavors/haipro/tests/fixtures/liveos-hotpatch/.
  */
+const {Buffer} = require('node:buffer');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');

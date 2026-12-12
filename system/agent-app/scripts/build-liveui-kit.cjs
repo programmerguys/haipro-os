@@ -26,6 +26,7 @@
  * dead code) is left out and listed as `notInBase`, because nothing on the phone could import it. The phone may
  * still create such a file (LiveUiActions: a new module).
  */
+const {Buffer} = require('node:buffer');
 const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
