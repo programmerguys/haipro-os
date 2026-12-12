@@ -72,6 +72,24 @@ fusion.notch.admission`). By default:
 Pushing a table with no rows and default `none` turns all of this off. A conversation the user left then opens its
 card again, as before Fusion.
 
+## Grouped task results
+
+For a LiveOS comparison, `fusion/task/list` may include a phone task's `turnId` and `groupDisposition`
+(`groupId, generation, expiresAtMs, taskId, threadId, turnId, deferDone`). A valid lease defers only that
+member's ordinary success on the island and legacy reply card. A question or failure keeps its normal path.
+Existing task records and low-priority status notifications remain available.
+
+Use `content call --uri content://org.agentos.agent.home-assistant --method fusion/state --arg '{}'`.
+`notch.groupAcks` must contain both exact, unexpired members at the current generation. A missing, old, stale
+or unavailable reply gives no assurance that individual success alerts are deferred. An ACK confirms the host
+read the policy. It cannot prove that a summary was actually displayed.
+
+The group result appears in the feed as a `workspace` item named `live-group:<groupId>`. Edits retain this ID
+to avoid new result alerts. Its full-view action opens the first member's conversation. Group details remain
+available through `livecap/group/get` with `groupId`. If a source is missing, for example when the host has
+dropped the original member from its recent list, report that the group alert could not be verified.
+`notch.decisionIds` can be correlated with `policy/trace` for sampled admission decisions.
+
 ## Rules
 
 - Never answer a needs card for the user unless they said what to answer, and never `reset` the ledger on your own.

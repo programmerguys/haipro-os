@@ -54,6 +54,9 @@ final class FusionTaskActions implements FusionActions.Group {
     private boolean signalled = true, closed, keepPolling;
     private long probeSequence;
     private volatile FusionFeed feed;
+    private LiveGroupAlerts.Projection groups;
+
+    void groupSource(LiveGroupAlerts.Projection source) { groups = source; }
     private Thread worker;
     /** One answer at a time, so a replayed button cannot answer an ask twice between check and record. */
     private final Object answering = new Object();
@@ -156,7 +159,13 @@ final class FusionTaskActions implements FusionActions.Group {
     }
 
     private JSONArray refreshLocked() throws Exception {
+        JSONObject projection = null;
+        if (groups != null) {
+            try { projection = groups.read(); }
+            catch (Exception | LinkageError unavailable) { /* keep native task delivery */ }
+        }
         long now = clock.getAsLong();
+        Set<String> groupMembers = LiveGroupAlerts.memberIds(projection);
         List<JSONObject> rows = new ArrayList<>();
         Map<String, String> owner = new LinkedHashMap<>();
         for (FusionTaskSources.Source source : sources) {
@@ -172,6 +181,7 @@ final class FusionTaskActions implements FusionActions.Group {
             for (FusionTasks.Raw raw : read) {
                 if (owner.containsKey(raw.id)) continue;
                 owner.put(raw.id, source.name());
+                if ("task".equals(raw.source) && groupMembers.contains(raw.id)) raw.turnId = source.turnId(raw.id, raw.threadId);
                 rows.add(row(raw, now));
             }
         }
@@ -185,6 +195,14 @@ final class FusionTaskActions implements FusionActions.Group {
             probing = !probes.isEmpty();
         }
         JSONArray ordered = FusionTasks.order(rows);
+        if (groups != null) {
+            try {
+                ordered = LiveGroupAlerts.merge(ordered, projection, ledger, now);
+            } catch (Exception | LinkageError unavailable) {
+                // A missing group service cannot suppress any native task.
+            }
+            LiveGroupAlerts.published(ordered);
+        }
         JSONObject nextCounts = FusionTasks.counts(ordered);
         boolean open = false;
         for (int i = 0; i < ordered.length(); i++) open |= FusionTasks.open(ordered.getJSONObject(i).optString("state"));

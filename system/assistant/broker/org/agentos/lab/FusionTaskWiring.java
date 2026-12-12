@@ -21,7 +21,21 @@ final class FusionTaskWiring {
         };
     }
 
+    /** The signed Home provider reports only the leases it successfully read back. */
+    private static org.json.JSONArray homeGroupAcks() throws Exception {
+        if (PhoneAppCatalog.currentUser() != 0) return null;
+        String answer = TaskBroker.command("/system/bin/timeout", "3", "/system/bin/content", "call",
+                "--user", "0", "--uri", "content://org.agentos.agent.home-assistant",
+                "--method", "fusion/state", "--arg", "{}").trim();
+        String prefix = "Result: Bundle[{result=";
+        if (!answer.startsWith(prefix) || !answer.endsWith("}]") || PhoneAppCatalog.currentUser() != 0) return null;
+        org.json.JSONObject reply = new org.json.JSONObject(answer.substring(prefix.length(), answer.length() - 2));
+        return reply.optBoolean("ok") ? reply.getJSONObject("result").getJSONObject("notch").optJSONArray("groupAcks") : null;
+    }
+
     static void install(FusionTaskActions actions) {
+        LiveGroupAlerts.install(actions::wake, FusionTaskWiring::homeGroupAcks);
+        actions.groupSource(LiveGroupAlerts::projection);
         java.io.File workspace = new java.io.File("/data/user/0/org.agentos.assistant/files/background-screen-tasks.json");
         actions.addSource(new FusionTaskSources.PhoneTasks(TaskBroker.TASKS, NativeBridge::pendingPhoneQuestions,
                 NativeBridge::respond, input -> ProactiveEvents.shared().control(input), () -> FusionTaskSources.workspaceTasks(workspace)));

@@ -110,6 +110,21 @@
           }
         },
         "threadId": { "type": ["string", "null"], "maxLength": 128 },
+        "turnId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "groupDisposition": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["groupId", "generation", "expiresAtMs", "deferDone", "taskId", "threadId", "turnId"],
+          "properties": {
+            "groupId": { "type": "string", "minLength": 1, "maxLength": 100 },
+            "generation": { "type": "integer", "minimum": 1 },
+            "expiresAtMs": { "type": "integer", "minimum": 1 },
+            "deferDone": { "const": true },
+            "taskId": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "threadId": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "turnId": { "type": "string", "minLength": 1, "maxLength": 128 }
+          }
+        },
         "startedAt": { "type": "integer", "minimum": 0 },
         "updatedAt": { "type": "integer", "minimum": 0 },
         "progress": {

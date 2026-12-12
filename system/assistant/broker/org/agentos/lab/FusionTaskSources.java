@@ -39,6 +39,8 @@ final class FusionTaskSources {
         }
         /** Whether [taskId] is one of this source's (for answer routing). */
         default boolean owns(String taskId) { return false; }
+        /** Resolve just the two group members. No guess from a title, latest message or UI identifier. */
+        default String turnId(String taskId, String threadId) { return null; }
     }
 
     /** {@code NativeBridge.pendingPhoneQuestions()}: {@code {requests: [{key, method, params: {threadId, arguments}}]}}. */
@@ -180,6 +182,17 @@ final class FusionTaskSources {
                 System.err.println("HaiPro Fusion: phone questions unavailable: " + unavailable);
             }
             return out;
+        }
+
+        @Override public String turnId(String taskId, String threadId) {
+            if (!owns(taskId) || threadId == null || threadId.isEmpty() || threadId.length() > 128) return null;
+            File directory = new File(tasks, taskId);
+            File file = new File(directory, "runtime-info.json");
+            if (Files.isSymbolicLink(directory.toPath()) || Files.isSymbolicLink(file.toPath())) return null;
+            JSONObject runtime = json(file);
+            if (runtime == null || !taskId.equals(runtime.opt("taskId")) || !threadId.equals(runtime.opt("threadId"))) return null;
+            Object turn = runtime.opt("turnId");
+            return turn instanceof String s && !s.isBlank() && s.length() <= 128 ? s : null;
         }
 
         private Cached record(File directory, String name) {

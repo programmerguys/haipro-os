@@ -37,6 +37,7 @@ final class FusionTasks {
         String id, source, state, title = "";
         String node = "phone", nodeLabel = "", agent = "Taku";
         String threadId;
+        String turnId;
         long startedAt, updatedAt;
         int progressDone = -1, progressTotal = -1;
         /** The schema's needs object (askId text options answerable), or null. */
@@ -120,6 +121,7 @@ final class FusionTasks {
                 ? new JSONObject().put("text", codePoints(raw.result, RESULT_CODEPOINTS)) : JSONObject.NULL;
         long started = Math.max(0, raw.startedAt);
         return new JSONObject().put("id", cut(raw.id, 128)).put("source", raw.source).put("state", raw.state)
+                .put("turnId", raw.turnId)
                 .put("title", cut(firstLine(raw.title), TITLE_CHARS)).put("origin", origin)
                 .put("threadId", raw.threadId == null || raw.threadId.isEmpty() ? JSONObject.NULL : cut(raw.threadId, 128))
                 .put("startedAt", started).put("updatedAt", Math.max(started, raw.updatedAt))

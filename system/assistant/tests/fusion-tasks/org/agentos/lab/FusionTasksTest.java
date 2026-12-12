@@ -66,11 +66,72 @@ public final class FusionTasksTest {
         String snapshotOut = args.length > 0 ? args[0] : null;
         mappingTable();
         phoneTasks();
+        groupAlerts(snapshotOut);
         delegates();
         ledger();
         actions(snapshotOut);
         answerOnce();
         System.out.println("FusionTasksTest: " + checks + " checks passed");
+    }
+
+    private static JSONObject declarativeGroup(String id, String phase, long until, String turn) throws Exception {
+        JSONArray members = new JSONArray();
+        for (int i = 1; i <= 2; i++) {
+            members.put(new JSONObject().put("brokerTaskId", Long.toString(NOW - i))
+                    .put("threadId", "th-" + i).put("turnId", i == 1 ? "turn-1" : turn));
+        }
+        return new JSONObject().put("groups", new JSONArray().put(new JSONObject().put("groupId", id)
+                .put("generation", 2).put("phase", phase).put("expiresAtMs", until).put("deferDone", true)
+                .put("createdAtMs", NOW - 5_000).put("finishedAtMs", NOW).put("members", members).put("summary", "one difference")));
+    }
+
+    static void groupAlerts(String snapshotOut) throws Exception {
+        File root = tempDir();
+        String a = Long.toString(NOW - 1), b = Long.toString(NOW - 2);
+        for (int i = 1; i <= 2; i++) {
+            File dir = task(root, NOW - i, new JSONObject().put("conversationId", "th-" + i),
+                    new JSONObject().put("state", i == 1 ? "running" : "completed").put("updatedAt", NOW), true, i == 1 ? null : "completed");
+            write(new File(dir, "runtime-info.json"), new JSONObject().put("threadId", "th-" + i)
+                    .put("turnId", "turn-" + i).put("taskId", Long.toString(NOW - i)).toString());
+        }
+        FusionTaskActions actions = new FusionTaskActions(new FusionLedger(FusionLedger.memory(), () -> NOW, ZONE), () -> NOW);
+        actions.addSource(new FusionTaskSources.PhoneTasks(root, null, null, null));
+        JSONArray initial = actions.refresh();
+        check(initial.length() == 2 && !byId(initial, a).has("turnId"), "no runtime metadata fetched before grouping");
+        actions.groupSource(() -> declarativeGroup("g1", "waiting", NOW + 1000, "turn-2"));
+        JSONArray pending = actions.refresh();
+        check("turn-1".equals(byId(pending, a).getString("turnId")), "authoritative phone turn for grouping");
+        JSONObject left = byId(pending, a).getJSONObject("groupDisposition");
+        JSONObject right = byId(pending, b).getJSONObject("groupDisposition");
+        JSONArray acknowledgements = new JSONArray().put(left).put(right);
+        check(LiveGroupAlerts.matches(pending, acknowledgements, "g1", 2, NOW), "same two bindings and generation confirmed");
+        check(!LiveGroupAlerts.matches(pending, new JSONArray().put(left).put(left), "g1", 2, NOW), "one ACK cannot impersonate two");
+        check(!LiveGroupAlerts.matches(pending, acknowledgements, "g1", 1, NOW), "no cross-generation ACK");
+        check(!LiveGroupAlerts.matches(pending, acknowledgements, "g1", 2, NOW + 1000), "expired ACK");
+        check(!byId(pending, b).getBoolean("hidden") && !byId(pending, a).getBoolean("hidden"), "membership does not hide an open question");
+        actions.groupSource(() -> declarativeGroup("g1", "waiting", NOW + 1000, "other"));
+        check(!byId(actions.refresh(), a).has("groupDisposition"), "stale turn leaves both members alone");
+        actions.groupSource(() -> declarativeGroup("g1", "waiting", NOW, "turn-2"));
+        check(!byId(actions.refresh(), a).has("groupDisposition"), "expired lease leaves both members alone");
+        actions.groupSource(() -> { throw new java.io.IOException("gone"); });
+        check(actions.refresh().toString().equals(initial.toString()), "unavailable capability service keeps native feed");
+        actions.groupSource(() -> declarativeGroup("g1", "stopped", NOW + 1000, "turn-2"));
+        check(!byId(actions.refresh(), a).has("groupDisposition"), "stopping the group removes overrides");
+        actions.groupSource(() -> declarativeGroup("g1", "partial", NOW + 1000, "turn-2"));
+        JSONArray partial = actions.refresh();
+        check(byId(partial, "live-group:g1").getString("title").contains("部分"), "partial result identified");
+        actions.groupSource(() -> declarativeGroup("g1", "finished", NOW + 1000, "turn-2"));
+        JSONArray done = actions.refresh();
+        JSONObject summary = byId(done, "live-group:g1");
+        check(done.length() == 3 && summary.getJSONObject("result").getString("text").contains("one difference"),
+                "one reusable group result row");
+        check(summary.getString("threadId").equals("th-1") && "workspace".equals(summary.getString("source")), "old-client-compatible source and deep link");
+        check(done.toString().equals(actions.refresh().toString()), "same group does not generate another alert");
+        if (snapshotOut != null) {
+            JSONObject snap = new JSONObject().put("schema", "haipro.fusion-feed/1").put("seq", 1).put("at", NOW)
+                    .put("boot", "g1").put("tasks", done).put("counts", FusionTasks.counts(done));
+            write(new File(snapshotOut + ".group"), snap.toString());
+        }
     }
 
     // ------------------------------------------------------------------ §1.3 table, row by row

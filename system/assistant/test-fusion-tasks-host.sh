@@ -34,7 +34,7 @@ rm -rf "$task_out"
 mkdir -p "$task_out/android" "$task_out/classes"
 lab=system/assistant/broker/org/agentos/lab
 sources=("$lab"/FusionActions.java "$lab"/FusionFeed.java "$lab"/LiveOsFamilies.java "$lab"/LivePolicyHosts.java "$lab"/BroadcastNotifier.java
-  "$lab"/FusionTasks.java "$lab"/FusionLedger.java "$lab"/FusionTaskSources.java "$lab"/FusionTaskActions.java)
+  "$lab"/FusionTasks.java "$lab"/LiveGroupAlerts.java "$lab"/FusionLedger.java "$lab"/FusionTaskSources.java "$lab"/FusionTaskActions.java)
 kernel_sources=()
 while IFS= read -r f; do kernel_sources+=("$f"); done < <(find system/live-kernel/java -name '*.java' | LC_ALL=C sort)
 
@@ -56,10 +56,11 @@ python3 -B - "$task_out/snapshot.json" <<'PY'
 import pathlib, sys
 sys.path.insert(0, str(pathlib.Path('flavors/haipro/fusion/cli').resolve()))
 import feed
-problems = feed.snapshot_problems(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))
-if problems:
-    raise SystemExit('snapshot does not match the schema: ' + '; '.join(problems[:5]))
-print('  ok   snapshot matches haipro.fusion-feed/1')
+for name in (sys.argv[1], sys.argv[1] + '.group'):
+    problems = feed.snapshot_problems(pathlib.Path(name).read_text(encoding='utf-8'))
+    if problems:
+        raise SystemExit('snapshot does not match the schema: ' + '; '.join(problems[:5]))
+    print('  ok   snapshot matches haipro.fusion-feed/1')
 PY
 
 echo '== Assistant: one notification per task (FusionTaskNoticesText)'
