@@ -71,6 +71,7 @@ object HotBundleRuntime {
   /** How long a reload Task is watched for a fault; a slower reload is logged, not treated as failed. */
   private const val RELOAD_WATCH_MS = 60_000L
 
+  private val trustStartup = DelegatedTrustStartup()
   @Volatile private var manager: HotBundleSlotManager? = null
   @Volatile private var plan: LaunchPlan? = null
   /** The plan React Native actually loaded (single-file seam or split loader); commits need it. */
@@ -202,12 +203,63 @@ object HotBundleRuntime {
     }
     // Before the hot-bundle manager: the hatch must work even when hot bundles are off or failed to start.
     installEscapeHatch(application)
-    if (manager != null) return
+    if (trustStartup.started) return
     // Opt-in only (files/five_shell_pool); off, nothing is created and no controller is set.
     try { org.agentos.agent.bridge.shells.FiveShells.install(application) } catch (e: Exception) { Log.w(TAG, "five shells off: ${e.message}") }
     // The -1 page's broker windows (SurfaceControlViewHost) are rebuilt around each reload, never restarted in place.
     reloadParticipants.add(minusOneReloads)
-    val created = try { createManager(application) } catch (e: Exception) {
+    application.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
+      override fun onActivityResumed(activity: Activity) {
+        // Only a React host counts: a native page (setup, menu review) shows no JS frame to wait for.
+        if (!reactForeground.onResumed(activity)) return
+        foregroundActivity = WeakReference(activity)
+        maybeArm()
+        // A first-frame report JS sent before this Activity resumed is replayed after its first frame.
+        Choreographer.getInstance().postFrameCallback { if (reactForeground.foreground) commitGate.onForeground(plan) }
+      }
+      override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
+      override fun onActivityStarted(activity: Activity) {}
+      override fun onActivityPaused(activity: Activity) = leftForeground(activity)
+      override fun onActivityStopped(activity: Activity) = leftForeground(activity)
+      override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+      override fun onActivityDestroyed(activity: Activity) = leftForeground(activity)
+    })
+    val anchors = ArrayList<TrustAnchors>()
+    var delegated = false
+    try {
+      val trust = application.assets.open(TRUST_ASSET).use { it.readBytes().toString(Charsets.UTF_8) }
+      val fixed = TrustAnchors.parse(trust)
+      if (fixed.size > 0) anchors += fixed
+      // DeviceSignerTrust.resolve requires an empty APK key list. System keys below
+      // are independent and cannot replace the delegated key on a broker outage.
+      delegated = fixed.size == 0 && JSONObject(trust).optJSONObject("deviceSigner") != null
+    } catch (_: java.io.FileNotFoundException) {
+    } catch (e: Exception) { Log.w(TAG, "APK trust ignored: ${e.message}") }
+    for (path in SYSTEM_TRUST) {
+      val file = File(path)
+      if (!file.isFile) continue
+      try { anchors += TrustAnchors.parse(file.readText()) } catch (e: Exception) { Log.w(TAG, "$path ignored: ${e.message}") }
+    }
+    trustStartup.start(
+      fixed = TrustAnchors.merge(*anchors.toTypedArray()), delegated = delegated,
+      disabled = { File(application.filesDir, "hot_slots/disabled").exists() },
+      read = { DeviceSignerTrust.fromInstalledApk(application) },
+      install = { installManager(application, it) },
+    )
+  }
+
+  /** Freeze trust only when the one host actually needs JS. Home can construct a
+   * ReactHost well before the broker starts, without asking it to load a bundle. */
+  @Synchronized
+  private fun planForLoad(useDeveloperSupport: Boolean): LaunchPlan? {
+    trustStartup.beforeLoad(!useDeveloperSupport && !ReactBuildConfig.DEBUG &&
+      manager == null && plan == null && delivered == null)
+    if (useDeveloperSupport) return null
+    return manager?.let { currentPlan(it) }
+  }
+
+  private fun installManager(application: Application, anchors: TrustAnchors) {
+    val created = try { createManager(application, anchors) } catch (e: Exception) {
       Log.w(TAG, "hot bundles off: ${e.message}")
       return
     }
@@ -236,47 +288,15 @@ object HotBundleRuntime {
       autoCut = HotCutAutoTrigger(onIo, allowed = { created.autoCutAllowed }, cut = { cutter.hotCut() }, log = { Log.i(TAG, it) })
       watchInbox(application, onIo)
     }
-    application.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
-      override fun onActivityResumed(activity: Activity) {
-        // Only a React host counts: a native page (setup, menu review) shows no JS frame to wait for.
-        if (!reactForeground.onResumed(activity)) return
-        foregroundActivity = WeakReference(activity)
-        maybeArm()
-        // A first-frame report JS sent before this Activity resumed is replayed after its first frame.
-        Choreographer.getInstance().postFrameCallback { if (reactForeground.foreground) commitGate.onForeground(plan) }
-      }
-      override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
-      override fun onActivityStarted(activity: Activity) {}
-      override fun onActivityPaused(activity: Activity) = leftForeground(activity)
-      override fun onActivityStopped(activity: Activity) = leftForeground(activity)
-      override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
-      override fun onActivityDestroyed(activity: Activity) = leftForeground(activity)
-    })
     if (created.enabled) io.execute { drainInbox(application) }
   }
 
-  private fun createManager(context: Context): HotBundleSlotManager {
-    val anchors = ArrayList<TrustAnchors>()
-    try {
-      val trust = context.assets.open(TRUST_ASSET).use { it.readBytes().toString(Charsets.UTF_8) }
-      val fixed = TrustAnchors.parse(trust)
-      if (fixed.size > 0) anchors += fixed
-      if (JSONObject(trust).has("deviceSigner") && !File(context.filesDir, "hot_slots/disabled").exists()) {
-        val device = DeviceSignerTrust.fromInstalledApk(context)
-        if (device != null) anchors += device else Log.w(TAG, "device signer unavailable for this launch")
-      }
-    } catch (_: java.io.FileNotFoundException) {
-    } catch (e: Exception) { Log.w(TAG, "APK trust ignored: ${e.message}") }
-    for (path in SYSTEM_TRUST) {
-      val file = File(path)
-      if (!file.isFile) continue
-      try { anchors += TrustAnchors.parse(file.readText()) } catch (e: Exception) { Log.w(TAG, "$path ignored: ${e.message}") }
-    }
+  private fun createManager(context: Context, anchors: TrustAnchors): HotBundleSlotManager {
     // No trust = feature off: skip even the reflective API lookup.
-    val verity: FsVerity = if (anchors.isNotEmpty() && Build.VERSION.SDK_INT >= 35) AndroidFsVerity(context) else FsVerity.Unsupported
+    val verity: FsVerity = if (anchors.size > 0 && Build.VERSION.SDK_INT >= 35) AndroidFsVerity(context) else FsVerity.Unsupported
     return HotBundleSlotManager(
       root = File(context.filesDir, "hot_slots"),
-      verifier = HotBundleVerifier(TrustAnchors.merge(*anchors.toTypedArray())),
+      verifier = HotBundleVerifier(anchors),
       fsVerity = verity,
       log = { Log.i(TAG, it) },
       splitSupported = { splitLoaderInstalled },
@@ -336,6 +356,7 @@ object HotBundleRuntime {
    * APK bundle), React reloaded onto the APK bundle if it ran a slot, host listeners told, native Home shown.
    */
   private fun escapeToGoldenShell(trigger: String) {
+    sealForRescue()
     val current = manager
     // The lock and the read of the running plan are one step against a hot cut or rollback adopting a
     // slot: one that adopted before is seen here and reloaded away; one after is refused by the lock.
@@ -366,7 +387,11 @@ object HotBundleRuntime {
     }
   }
 
+  @Synchronized
+  private fun sealForRescue() = trustStartup.beforeLoad(mayRetry = false)
+
   private fun unlockGoldenShell(trigger: String) {
+    sealForRescue()
     val unlocked = try { manager?.clearGoldenLock(trigger) } catch (e: Exception) { Log.w(TAG, "golden unlock failed", e); null }
     Log.i(TAG, "golden shell unlock ($trigger): ${unlocked ?: "hot bundles off"}")
   }
@@ -378,9 +403,7 @@ object HotBundleRuntime {
 
   /** [HotBundlePackage]'s `getJSBundleFile`: a slot file path, or null for the APK bundle. */
   fun bundleFile(useDeveloperSupport: Boolean): String? {
-    if (useDeveloperSupport) return null
-    val current = manager ?: return null
-    val resolved = currentPlan(current)
+    val resolved = planForLoad(useDeveloperSupport) ?: return null
     delivered = resolved.takeIf { it.bundlePath != null || it.slot == Slot.BUILTIN }
     return resolved.bundlePath
   }
@@ -400,11 +423,10 @@ object HotBundleRuntime {
 
   fun onReactHost(context: Context, host: ReactHost) {
     reactHost = WeakReference(host)
-    val current = manager ?: return
-    // Release builds with hot bundles on: one dynamic loader for cold start, hot cut and rollback.
-    // Debug builds load from Metro (and DevLauncher owns this loader slot); no trust = nothing to load.
-    if (!current.enabled || ReactBuildConfig.DEBUG) return
-    val loader = HotBundleSplitLoader(context.assets, { currentPlan(current) }, { delivered = it }, mark = { coordinator?.mark(it) })
+    // A pending delegated signer has no manager yet. Let this same loader ask for its
+    // plan at loadScript time. Debug builds and ordinary no-trust builds keep Expo's loader.
+    if (!trustStartup.loaderEligible(ReactBuildConfig.DEBUG) { manager?.enabled == true }) return
+    val loader = HotBundleSplitLoader(context.assets, { planForLoad(false) }, { delivered = it }, mark = { coordinator?.mark(it) })
     splitLoaderInstalled = HotBundleSplitLoader.install(host, loader) { Log.w(TAG, it) }
     // Hot-cut timeline marks inside ReactHost.reload: the old context is about to be destroyed, and the
     // new bundle has been evaluated (a JS-queue task queued after the bundle scripts runs after them).

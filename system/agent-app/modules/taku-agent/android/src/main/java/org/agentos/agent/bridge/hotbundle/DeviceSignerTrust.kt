@@ -41,7 +41,7 @@ internal object DeviceSignerTrust {
   }
 
   /** Never do provider or package-manager IPC on the application main thread or the inbox worker.
-   * No callback may mutate the manager after timeout. One invocation per process on opted-in builds. */
+   * No callback may mutate the manager after timeout. At most two attempts before loading on opted-in builds. */
   internal fun bounded(timeoutMs: Long, load: () -> TrustAnchors?): TrustAnchors? {
     val work = FutureTask { load() }
     Thread(work, "liveos-device-trust").apply { isDaemon = true; start() }
