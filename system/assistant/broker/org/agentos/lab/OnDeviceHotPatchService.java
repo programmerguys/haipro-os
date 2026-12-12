@@ -119,12 +119,16 @@ final class OnDeviceHotPatchService {
         lock.lock();
         try {
             load();
+            requireNotDisabled();
             signer = HotPatchSigner.loadOrCreate(keysDir(), true);
             boolean changed = mergeTrust();
             boolean autoCutCreated = delivery.ensureAutoCut();
-            publish();
+            JSONObject state = publish();
+            if (!state.getBoolean("enabled")) throw new HotPatchRejected(
+                    state.getString("activationProblem"), "incomplete hot patch configuration");
             return new JSONObject().put("keyId", signer.keyId()).put("trustInstalled", true).put("trustFile", config.trustFile.getPath())
-                    .put("autoCut", true).put("autoCutCreated", autoCutCreated).put("appRestartNeeded", changed);
+                    .put("autoCut", true).put("autoCutCreated", autoCutCreated).put("appRestartNeeded", changed || autoCutCreated)
+                    .put("runtimeConfirmed", false);
         } finally {
             lock.unlock();
         }
@@ -403,6 +407,9 @@ final class OnDeviceHotPatchService {
     }
 
     private void checkExpected(JSONObject guards) throws Exception {
+        // installKit uses this same lock. Recheck the exact compiler input before linking or signing.
+        if (guards.has("expectedLinkDigest") && !requireKit().linkDigest().equals(guards.opt("expectedLinkDigest")))
+            throw new HotPatchRejected("HOTPATCH_REV_CONFLICT", "link table changed since preview");
         if (!guards.has("expectedEffectiveBuildId") && !guards.has("expectedRollbackIndex")) return;
         if (effectiveBase == null
                 || guards.has("expectedEffectiveBuildId") && !effectiveBase.buildId.equals(guards.getString("expectedEffectiveBuildId"))
@@ -500,24 +507,32 @@ final class OnDeviceHotPatchService {
 
     // ---------------------------------------------------------------------------------------------- trust
 
+    private JSONObject trustDocument() throws HotPatchRejected {
+        File file = config.trustFile;
+        if (Files.isSymbolicLink(file.toPath())) throw new HotPatchRejected("HOTPATCH_TRUST_INVALID", "trust file is a symbolic link");
+        if (Files.notExists(file.toPath())) return null;
+        if (!file.isFile()) throw new HotPatchRejected("HOTPATCH_TRUST_INVALID", "expected regular trust file");
+        try {
+            return new JSONObject(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
+        } catch (IOException unreadable) {
+            throw new HotPatchRejected("HOTPATCH_TRUST_UNAVAILABLE", "cannot read trust file");
+        } catch (org.json.JSONException malformed) {
+            throw new HotPatchRejected("HOTPATCH_TRUST_MALFORMED", "invalid trust document");
+        }
+    }
+
+    private void requireTrust() throws HotPatchRejected {
+        JSONObject doc = trustDocument();
+        if (doc == null || !signer.trustedBy(doc))
+            throw new HotPatchRejected("HOTPATCH_TRUST_MISSING", "device key missing from the configured trust file");
+    }
+
     /** Adds this device key to the system trust file, keeping every key already there. True when it changed. */
     private boolean mergeTrust() throws Exception {
         File file = config.trustFile;
-        if (Files.isSymbolicLink(file.toPath())) throw new HotPatchRejected("HOTPATCH_TRUST_INVALID", file + " is a symbolic link");
-        JSONObject doc;
-        if (file.isFile()) {
-            try {
-                doc = new JSONObject(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
-            } catch (Exception malformed) {
-                throw new HotPatchRejected("HOTPATCH_TRUST_MALFORMED", file + " is not JSON; left untouched");
-            }
-            if (!HotPatchSigner.TRUST_SCHEMA.equals(doc.optString("schema")) || doc.optJSONArray("keys") == null) {
-                throw new HotPatchRejected("HOTPATCH_TRUST_MALFORMED", file + " is not a " + HotPatchSigner.TRUST_SCHEMA + " document; left untouched");
-            }
-        } else {
-            doc = new JSONObject().put("schema", HotPatchSigner.TRUST_SCHEMA).put("keys", new JSONArray());
-        }
-        if (HotPatchSigner.keyIds(doc).contains(signer.keyId())) return false;
+        JSONObject doc = trustDocument();
+        if (doc == null) doc = new JSONObject().put("schema", HotPatchSigner.TRUST_SCHEMA).put("keys", new JSONArray());
+        else if (signer.trustedBy(doc)) return false;
         JSONArray keys = doc.getJSONArray("keys");
         keys.put(new JSONObject(signer.trustEntry()));
         StringBuilder text = new StringBuilder("{\n  \"schema\": ").append(HotPatchSigner.PyJson.quote(HotPatchSigner.TRUST_SCHEMA)).append(",\n  \"keys\": [");
@@ -578,9 +593,17 @@ final class OnDeviceHotPatchService {
 
     // ---------------------------------------------------------------------------------------------- state
 
+    private void requireNotDisabled() throws HotPatchRejected {
+        if (delivery.disabled()) throw new HotPatchRejected("HOTPATCH_DISABLED", "host recovery switch is active");
+    }
+
     private HotPatchSigner requireSigner() throws Exception {
+        requireNotDisabled();
         if (signer == null) signer = HotPatchSigner.loadOrCreate(keysDir(), false);
         if (signer == null) throw new HotPatchRejected("HOTPATCH_NOT_ENABLED", "run hotpatch/enable once (creates the device key and trusts it)");
+        requireTrust();
+        if (!delivery.autoCutConfigured())
+            throw new HotPatchRejected("HOTPATCH_AUTO_CUT_MISSING", "host has not opted in");
         return signer;
     }
 
@@ -673,8 +696,22 @@ final class OnDeviceHotPatchService {
 
     private JSONObject publish() throws Exception {
         OverlaySet current = kit == null ? null : currentSet();
+        // Creating the signing key is only the first step of enable(). Trust installation or
+        // auto-cut setup may have failed, or an owner might have subsequently opted out.
+        String problem = null;
+        if (signer == null) problem = "HOTPATCH_NOT_ENABLED";
+        else try { requireTrust(); } catch (HotPatchRejected e) { problem = e.code; }
+        boolean trusted = problem == null;
+        boolean disabled = delivery.disabled();
+        boolean autoCut = !disabled && delivery.autoCutConfigured();
+        if (disabled) problem = "HOTPATCH_DISABLED";
+        else if (trusted && !autoCut) problem = "HOTPATCH_AUTO_CUT_MISSING";
         JSONObject status = new JSONObject()
-                .put("enabled", signer != null)
+                .put("enabled", trusted && autoCut)
+                .put("signerPresent", signer != null)
+                .put("trustInstalled", trusted)
+                .put("autoCut", autoCut)
+                .put("activationProblem", problem == null ? JSONObject.NULL : problem)
                 .put("key", signer == null ? JSONObject.NULL : new JSONObject().put("keyId", signer.keyId()))
                 .put("kit", kit == null ? JSONObject.NULL : new JSONObject().put("baseBuildId", kit.baseBuildId).put("modules", kit.modules))
                 .put("overlay", current == null ? JSONObject.NULL : new JSONObject().put("keys", new JSONArray(current.keys()))

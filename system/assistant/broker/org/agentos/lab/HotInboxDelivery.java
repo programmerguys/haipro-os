@@ -239,6 +239,16 @@ final class HotInboxDelivery {
         }
     }
 
+    boolean disabled() {
+        return Files.exists(new File(slots(), "disabled").toPath(), LinkOption.NOFOLLOW_LINKS);
+    }
+
+    /** Configuration only. The host process can still be using an earlier trust snapshot. */
+    boolean autoCutConfigured() {
+        return Files.isDirectory(slots().toPath(), LinkOption.NOFOLLOW_LINKS)
+                && Files.isRegularFile(new File(slots(), AUTO_CUT).toPath(), LinkOption.NOFOLLOW_LINKS);
+    }
+
     /** Creates {@code hot_slots/auto_cut} (the app's explicit opt-in to cut right after staging). */
     boolean ensureAutoCut() throws Exception {
         Owner app = appOwner();
@@ -248,13 +258,17 @@ final class HotInboxDelivery {
         Owner owner = fs.owner(slots);
         try (Pinned dir = fs.pin(slots)) {
             File flag = dir.file(AUTO_CUT);
-            if (Files.exists(flag.toPath(), LinkOption.NOFOLLOW_LINKS)) return false;
-            try {
-                fs.create(flag, new byte[0], owner, 0600);
-            } catch (FileAlreadyExistsException raced) {
-                return false;
+            if (!Files.exists(flag.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+                try {
+                    fs.create(flag, new byte[0], owner, 0600);
+                    return true;
+                } catch (FileAlreadyExistsException raced) {
+                    // Validate the winner as well as a pre-existing flag.
+                }
             }
-            return true;
+            if (!Files.isRegularFile(flag.toPath(), LinkOption.NOFOLLOW_LINKS))
+                throw new HotPatchRejected("HOTPATCH_INBOX_INVALID", "invalid auto_cut marker");
+            return false;
         }
     }
 

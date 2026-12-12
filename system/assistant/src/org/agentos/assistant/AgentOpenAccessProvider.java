@@ -253,6 +253,8 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             // caller as they are; any other message is masked so no internal detail leaks.
             String code = failure instanceof SQLiteException ? "STORAGE_ERROR"
                     : failure instanceof org.json.JSONException ? "INVALID_ARGUMENT"
+                    : (method.startsWith("hotpatch/") || method.startsWith("liveui/")) && failure instanceof NativeClient.Failure nativeError
+                    ? org.agentos.lab.ErrorCodes.publicCode(nativeError.getCode(), "SOURCE_UNAVAILABLE")
                     : org.agentos.lab.ErrorCodes.publicCode(failure.getMessage(), "SOURCE_UNAVAILABLE");
             out.putString("result", error(code).toString());
             return out;

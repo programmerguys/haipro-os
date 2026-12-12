@@ -405,6 +405,9 @@ final class NativeBridge {
    Throwable cause=failure;
    while(cause.getCause()!=null)cause=cause.getCause();
    if(cause instanceof SteerNotSubmitted)error.put("code","STEER_NOT_SUBMITTED");
+   // The method-specific exception carries a stable code separately from its private diagnostic.
+   if ("haipro".equals(input.optString("op")) && cause instanceof HotPatchRejected issue)
+       error.put("code", issue.code);
    if("systemAi".equals(input.optString("op")) && cause instanceof ImeReplyError ai
            && "rate_limited".equals(ai.code))error.put("code",ai.code);
    s.getOutputStream().write(error.toString().getBytes(StandardCharsets.UTF_8));

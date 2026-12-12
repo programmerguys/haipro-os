@@ -61,6 +61,13 @@ final class EvolveKit {
         this.table = table;
     }
 
+    /** Link identity includes the actual resolver map. buildId can be reused on kit installation. */
+    String linkDigest() throws Exception {
+        String input = HotPatchSigner.PyJson.compact(java.util.List.of(
+                "haipro.link-input/1", baseBuildId, hostAbi, vendor.sha256, vendor.size, app.sha256, app.size, table.ids));
+        return HotPatchSigner.sha256Hex(input.getBytes(StandardCharsets.UTF_8));
+    }
+
     private static HotPatchSigner.LayerRef layer(JSONObject json) throws org.json.JSONException {
         return new HotPatchSigner.LayerRef(json.getString("sha256"), json.getLong("size"));
     }

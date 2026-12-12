@@ -455,14 +455,27 @@ final class HotPatchSigner {
         }
     }
 
-    /** Hex of the trust entries already in a trust document (diagnostics). */
-    static List<String> keyIds(org.json.JSONObject trust) {
-        List<String> ids = new ArrayList<>();
-        org.json.JSONArray keys = trust.optJSONArray("keys");
-        if (keys != null) for (int k = 0; k < keys.length(); k++) {
-            org.json.JSONObject entry = keys.optJSONObject(k);
-            if (entry != null) ids.add(entry.optString("keyId"));
+    /** Match the host's TrustAnchors.parse validation of the whole document. An ID alone
+     * does not prove that the matching public key can be used, even for our own signer. */
+    boolean trustedBy(org.json.JSONObject trust) throws HotPatchRejected {
+        try {
+            if (!TRUST_SCHEMA.equals(trust.optString("schema"))) throw new IllegalArgumentException();
+            org.json.JSONArray keys = trust.getJSONArray("keys");
+            boolean found = false;
+            for (int i = 0; i < keys.length(); i++) {
+                org.json.JSONObject entry = keys.getJSONObject(i);
+                byte[] der = Base64.getDecoder().decode(entry.getString("spki"));
+                String id = keyIdOf(der);
+                if (!id.equals(entry.optString("keyId", id))) throw new IllegalArgumentException();
+                KeyFactory.getInstance("Ed25519").generatePublic(new X509EncodedKeySpec(der));
+                if (id.equals(keyId)) {
+                    if (!Arrays.equals(der, spki)) throw new IllegalArgumentException();
+                    found = true;
+                }
+            }
+            return found;
+        } catch (Exception malformed) {
+            throw new HotPatchRejected("HOTPATCH_TRUST_MALFORMED", "invalid trust document or public key");
         }
-        return ids;
     }
 }

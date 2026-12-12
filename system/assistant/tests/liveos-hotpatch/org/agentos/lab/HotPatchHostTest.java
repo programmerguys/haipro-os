@@ -61,6 +61,7 @@ public final class HotPatchHostTest {
         keyDerivationMatchesJca();
         deviceKeyFile();
         deliveryProtocol();
+        incompleteActivation();
         endToEnd();
         receiptRecovery();
         familySeam();
@@ -465,6 +466,75 @@ public final class HotPatchHostTest {
         return list;
     }
 
+    static void incompleteActivation() throws Exception {
+        File dir = Files.createTempDirectory("hotpatch-activation").toFile();
+        OnDeviceHotPatchService.Config config = new OnDeviceHotPatchService.Config();
+        config.evolveRoot = new File(dir, "evolve");
+        config.appData = fakeApp();
+        config.fs = new RecordingFs();
+        File trust = config.trustFile = new File(dir, "trust.json");
+        Files.writeString(trust.toPath(), "not json");
+        OnDeviceHotPatchService service = new OnDeviceHotPatchService(config);
+        rejects("HOTPATCH_TRUST_MALFORMED", service::enable);
+        check(!service.status().getBoolean("enabled"), "creation of a signer alone cannot enable a failed installation");
+        OnDeviceHotPatchService restarted = new OnDeviceHotPatchService(config);
+        JSONObject failed = restarted.status();
+        check(!failed.getBoolean("enabled") && failed.getBoolean("signerPresent")
+                && !failed.getBoolean("trustInstalled") && !failed.getBoolean("autoCut"), "incomplete across restart");
+        eq("HOTPATCH_TRUST_MALFORMED", failed.getString("activationProblem"), "failure visible to agent");
+        eq("not json", read(trust), "query does not repair trust");
+        Files.delete(trust.toPath());
+        eq("HOTPATCH_TRUST_MISSING", restarted.status().getString("activationProblem"), "missing trust");
+        rejects("HOTPATCH_TRUST_MISSING", () -> restarted.reset(100, null));
+
+        File flag = new File(config.appData, "files/hot_slots/auto_cut");
+        Files.createDirectories(flag.toPath());
+        rejects("HOTPATCH_INBOX_INVALID", restarted::enable);
+        JSONObject partial = restarted.status();
+        check(partial.getBoolean("trustInstalled") && !partial.getBoolean("autoCut")
+                && !partial.getBoolean("enabled"), "directory is not an opt-in flag");
+        Files.delete(flag.toPath());
+        Files.createSymbolicLink(flag.toPath(), trust.toPath());
+        rejects("HOTPATCH_INBOX_INVALID", restarted::enable);
+        check(!restarted.status().getBoolean("enabled"), "symbolic link is not opt-in");
+        Files.delete(flag.toPath());
+        JSONObject repair = restarted.enable();
+        check(repair.getBoolean("appRestartNeeded") && !repair.getBoolean("runtimeConfirmed"),
+                "repair after trust-only setup cannot assume the running host has loaded it");
+        check(restarted.status().getBoolean("enabled"), "repaired configuration");
+        Files.delete(flag.toPath());
+        eq("HOTPATCH_AUTO_CUT_MISSING", restarted.status().getString("activationProblem"), "opt-out observed without restart");
+        check(!flag.exists(), "status must not re-enable auto cut");
+        rejects("HOTPATCH_AUTO_CUT_MISSING", () -> restarted.reset(100, null));
+        restarted.enable();
+        File disabled = new File(flag.getParentFile(), "disabled");
+        Files.createFile(disabled.toPath());
+        JSONObject blocked = restarted.status();
+        check(!blocked.getBoolean("enabled") && !blocked.getBoolean("autoCut"), "rescue overrides auto cut");
+        eq("HOTPATCH_DISABLED", blocked.getString("activationProblem"), "report rescue");
+        rejects("HOTPATCH_DISABLED", restarted::enable);
+        rejects("HOTPATCH_DISABLED", () -> restarted.reset(100, null));
+        rejects("HOTPATCH_DISABLED", () -> restarted.apply(modules(read(fx("edits/feed-color.module.js"))), null, "", 100, null));
+        check(disabled.exists() && flag.exists(), "commands preserve the rescue switch");
+        Files.delete(disabled.toPath());
+        restarted.enable();
+        JSONObject keys = new JSONObject(read(trust));
+        JSONObject device = keys.getJSONArray("keys").getJSONObject(0);
+        String saved = device.getString("spki");
+        device.put("spki", "AA==");
+        Files.writeString(trust.toPath(), keys.toString());
+        check(!restarted.status().getBoolean("enabled"), "matching identifier cannot stand in for a usable key");
+        rejects("HOTPATCH_TRUST_MALFORMED", restarted::enable);
+        device.put("spki", saved);
+        device.remove("keyId");
+        Files.writeString(trust.toPath(), keys.toString());
+        check(restarted.status().getBoolean("enabled"), "derive absent id just like Android");
+        check(!restarted.enable().getBoolean("appRestartNeeded"), "no duplicate public key for missing id");
+        Files.writeString(trust.toPath(), "{\"schema\":\"haipro.hot-bundle-trust/1\",\"keys\":[]}");
+        check(!restarted.status().getBoolean("enabled"), "removed trust observed");
+        rejects("HOTPATCH_TRUST_MISSING", () -> restarted.apply(modules(read(fx("edits/feed-color.module.js"))), null, "", 100, null));
+    }
+
     static void endToEnd() throws Exception {
         File root = Files.createTempDirectory("hotpatch-e2e").toFile();
         File app = fakeApp();
@@ -505,8 +575,24 @@ public final class HotPatchHostTest {
             check(service.moduleGet(new JSONObject().put("query", "minusone")).getJSONArray("modules").toString().contains("Feed.tsx"), "module list");
             rejects("HOTPATCH_MODULE_UNKNOWN", () -> service.moduleGet(new JSONObject().put("key", "src/none.ts")));
 
+            // Same base ID and HBC, different linker map between compilation and handoff.
+            File alternate = Files.createTempDirectory("other-link-").toFile();
+            Files.copy(fx("kit/kit.json").toPath(), new File(alternate, "kit.json").toPath());
+            JSONObject remapped = new JSONObject(read(fx("kit/linktable.json")));
+            remapped.getJSONObject("ids").put("src/new-lookup.ts", 81111);
+            Files.writeString(new File(alternate, "linktable.json").toPath(), remapped.toString());
+            String oldLink = EvolveKit.open(alternate).linkDigest();
+            String currentLink = EvolveKit.open(fx("kit")).linkDigest();
+            check(!oldLink.equals(currentLink), "same base, different link identity");
+            JSONObject protectedApply = new JSONObject().put("expectedLinkDigest", oldLink);
+            long beforeIndex = service.status().getLong("rollbackIndex");
+            rejects("HOTPATCH_REV_CONFLICT", () -> service.apply(modules(read(fx("edits/feed-color.module.js"))),
+                    null, "stale", 100, null, protectedApply));
+            eq(beforeIndex, service.status().getLong("rollbackIndex"), "no signing/delivery on linker race");
+            protectedApply.put("expectedLinkDigest", currentLink);
+
             // 1. single-module edit → committed.
-            JSONObject a1 = service.apply(modules(got.getString("source").replace("'#1B1B1B'", "'#FF5A1F'")), null, "orange", 5000, "agent:t1");
+            JSONObject a1 = service.apply(modules(got.getString("source").replace("'#1B1B1B'", "'#FF5A1F'")), null, "orange", 5000, "agent:t1", protectedApply);
             eq("committed", a1.getString("outcome"), "apply 1 outcome " + a1);
             check(a1.has("commitMs") && a1.getLong("linkMicros") >= 0 && a1.getLong("signMicros") > 0, "timings reported " + a1);
             eq("hp-fixture-base", a1.getString("baseBuildId"), "overlay names the base lineage");

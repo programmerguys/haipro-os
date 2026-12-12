@@ -9,6 +9,24 @@ Each action is a `content call` on `content://org.agentos.assistant.open-access`
 flat JSON body as `--arg` (for example `content call --uri content://org.agentos.assistant.open-access --method
 hotpatch/status`). See "How to call" in [../SKILL.md](../SKILL.md).
 
+## Before editing
+
+Read `hotpatch/status` and `liveui/status` first. `signerPresent` reports local signing material,
+`trustInstalled` checks the corresponding public key and the whole configured trust file, and
+`autoCut` checks the regular auto-cut marker and the host recovery switch. `enabled` requires all three. A failed enable may
+leave a local signer. A clean restart or a successful enable alone cannot prove that the running
+app has loaded those keys. The broker checks its own configured trust path, normally
+`/system_ext/etc/haipro/hot-bundle-trust.json`. The app may also load APK or product anchors.
+An enable response advises a restart when trust or the marker changed. A false `appRestartNeeded`
+only means this call changed neither. `runtimeConfirmed:false` means that host startup still
+requires independent verification. A busy response may be stale. Re-read it before planning a write.
+
+`activationProblem` is null for a complete configuration. A missing kit, a different base, an
+unconfirmed build, an unloaded host, or a missing provider can still prevent a cut. Verify the
+host's active key ID and slot independently. With no installed kit, the empty effective overlay
+has a null build ID. It cannot serve as a split base. Never replace a missing system trust file
+with an unverified key, disable verification or erase a working slot to force a test.
+
 ## The loop
 
 1. Find the module: `hotpatch/module/get` with `query` (a substring of the path) → `{modules: [path keys]}`.
@@ -95,7 +113,10 @@ build never becomes the base of the next one.
 | `HOTPATCH_NEW_VENDOR_MODULE` | a `node_modules/…` module the base lacks | needs a full build on the Mac |
 | `HOTPATCH_REMOVE_UNKNOWN` | `remove` names a module that is not changed | check `hotpatch/status` |
 | `HOTPATCH_INBOX_BUSY` | another push is waiting in the app's inbox | retry in a few seconds |
-| `HOTPATCH_TRUST_MALFORMED`, `HOTPATCH_TRUST_WRITE_FAILED` | the system trust file cannot be merged | report it; nothing was changed |
+| `HOTPATCH_TRUST_MISSING`, `HOTPATCH_TRUST_INVALID`, `HOTPATCH_TRUST_UNAVAILABLE` | signing material exists but the configured trust file does not contain a usable device key, is invalid or cannot be read | preserve existing keys and report the missing configuration |
+| `HOTPATCH_DISABLED` | host recovery switch active | keep the switch intact. Enable, apply and reset are unavailable |
+| `HOTPATCH_AUTO_CUT_MISSING` | no regular auto-cut marker | automatic activation unavailable. Check the owner’s opt-in before changing it |
+| `HOTPATCH_TRUST_MALFORMED`, `HOTPATCH_TRUST_WRITE_FAILED` | the system trust file cannot be merged | report it and read back status. A device key may already exist |
 | `HOTPATCH_APP_MISSING` | TakuAgent's data directory is not there | report it |
 
 ## From the Mac
