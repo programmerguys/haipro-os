@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Live Lab launcher icon (before API 26): a mint flask on a black disc. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+  android:width="48dp" android:height="48dp" android:viewportWidth="48" android:viewportHeight="48">
+  <path android:fillColor="#FF0B0B0E" android:pathData="M24,24m-24,0a24,24 0,1 1,48 0a24,24 0,1 1,-48 0" />
+  <path android:fillColor="#FF8BF0BA"
+    android:pathData="M19,10h10v3h-1.5v7.4l8.2,13.6c1.2,2 -0.2,4.5 -2.6,4.5H14.9c-2.3,0 -3.8,-2.5 -2.6,-4.5L20.5,20.4V13H19V10zM23.5,13v8.2L19,28.5h10l-4.5,-7.3V13z" />
+  <path android:fillColor="#FF8BF0BA" android:pathData="M32,9m-2.5,0a2.5,2.5 0,1 1,5 0a2.5,2.5 0,1 1,-5 0" />
+</vector>

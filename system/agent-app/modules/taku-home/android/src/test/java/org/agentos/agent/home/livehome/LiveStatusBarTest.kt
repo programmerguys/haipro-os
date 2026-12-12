@@ -20,7 +20,8 @@ class LiveStatusBarTest {
     assertTrue(runtime.contains("LiveStatusBar.reset()"))
     val activity = File("src/main/java/org/agentos/agent/home/HomeActivity.kt").readText()
     assertTrue("Home attaches its window on resume", activity.contains("LiveStatusBar.attach(this)"))
-    assertTrue("Home keeps the resident island up", activity.contains("LiveIslandLauncher.ensure(this, \"home\")"))
+    // The camera-cutout island is SystemUI's (system/island); Home starts no React Native island of its own.
+    assertTrue("Home starts no RN island", !activity.contains("LiveIslandLauncher"))
   }
 
   @Test fun resetForgetsTheLiveDesktopsStyle() {

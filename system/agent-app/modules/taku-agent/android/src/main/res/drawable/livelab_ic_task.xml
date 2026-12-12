@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Live Lab island glyph: a flask (a test in progress). Tinted by SystemUI. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+  android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+  <path android:fillColor="#FFFFFFFF"
+    android:pathData="M9,2h6v2h-1v4.6l5.4,9.2C20.2,19.2 19.2,21 17.5,21h-11C4.8,21 3.8,19.2 4.6,17.8L10,8.6V4H9V2zM12,4v5.1L9.2,14h5.6L12,9.1V4z" />
+</vector>

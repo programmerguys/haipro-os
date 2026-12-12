@@ -10,7 +10,6 @@
       "org.agentos.agent.bridge.liveshell.overlay.OverlayWindowBridgeModule",
       "org.agentos.agent.bridge.livehosts.lock.LockCanvasBridgeModule",
       "org.agentos.agent.bridge.livehosts.sysapps.SysAppsBridgeModule",
-      "org.agentos.agent.bridge.liveshell.island.LiveIslandBridgeModule",
       "org.agentos.agent.bridge.liveshell.data.LiveDataBridgeModule"
     ]
   }

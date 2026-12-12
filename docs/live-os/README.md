@@ -11,7 +11,7 @@ Rules (the owner's 2026-12-10 decision, no permission rings, reliability through
 ## Living OS (2026-12-12)
 
 The prefab Feed page, the Panel pages and the tabbed -1 page are removed. Every system surface (main desktop, lock
-canvas, the island under the cutout, the control center, the four system tools, the -1 chat page) is React code under
+canvas, the control center, the four system tools, the -1 chat page) is React code under
 `src/` that the Agent rewrites with `liveui/*`. Three primitives back it, all in `system/agent-app/src/liveshell/`:
 
 - **Live data bus**: `liveDataStore.ts` + `useLiveData.ts` (JS), `TakuLiveData` (modules/taku-agent
@@ -19,11 +19,13 @@ canvas, the island under the cutout, the control center, the four system tools, 
   compile; Home mirrors the feed provider's cards onto `feed.cards`.
 - **Design guardrail**: `designTokens.ts` (surfaces, text, type ladder, 8 pt grid, radii, safe area, `themeFor`)
   and `TakuHomeBridge.setStatusBarStyle('light' | 'dark')` so a dark live desktop keeps readable status icons.
-- **Live island**: `LiveIslandRoot.tsx` (`LiveIsland` root, content from the `island` topic) in its own 240 dp
-  pass-through band window (`liveshell/island/LiveIslandLauncher.kt`), gated by `files/live_home_surface` with a
-  1.5 s first-frame watchdog and its own breaker. The band starts at the status bar's bottom edge
-  (`overlay/BandPlacement.kt`): SystemUI's status bar window is layered above it and would cover, and take every tap
-  on, a capsule inside its frame.
+- **Island**: the camera-cutout Dynamic Island stays SystemUI's (`system/island`, `taku.island.v2` ongoing
+  notifications; developer guide `docs/dynamic-island-developer.md`). The React Native band-window island of
+  #192–#194 was removed: SystemUI's status bar window is layered above any app window, so a second island could
+  only float below the status bar, never around the camera. `livingOs.test.mjs` keeps it out.
+- **Live Lab** (`org.agentos.agent.livelab.LiveLabActivity`, launcher label "Live Lab"): an on-phone test bench that
+  posts real `taku.island.v2` activities to SystemUI's island, opens every live host, writes test data to the bus and
+  shows (and can revert) the live-surface opt-ins, with no computer or adb.
 
 ## Lanes
 

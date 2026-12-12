@@ -15,11 +15,11 @@ export type StatusBarStyle = 'light' | 'dark';
 
 /** The three surfaces a live surface is built from. */
 export const surface = {
-  /** OLED black: the live desktop, the lock canvas, the island capsule. */
+  /** OLED black: the live desktop, the lock canvas. */
   black: '#000000',
   /** Warm white paper: cards and sheets on light screens. */
   warm: '#F7F5F0',
-  /** Frosted grey glass over a wallpaper or over black: chips, controls, the expanded island. */
+  /** Frosted grey glass over a wallpaper or over black: chips, controls. */
   glass: 'rgba(44,44,46,0.72)',
 } as const satisfies Record<SurfaceName, string>;
 
@@ -58,33 +58,6 @@ export const safeArea = {
   top: 48,
   /** Clear of the gesture bar and the AI entry strip Home draws over its desktop pages. */
   bottom: 150,
-} as const;
-
-/**
- * The island capsule's geometry in band coordinates (src/liveshell/LiveIslandRoot.tsx; the band is 240 dp,
- * LiveIslandLauncher.kt, and native starts it at the status bar's bottom edge, so `top` is the gap below the status bar).
- */
-export const island = {
-  top: 6,
-  compact: {height: 38, minWidth: 132, maxWidth: 284},
-  expanded: {maxHeight: 220, side: 14},
-  band: 240,
-} as const;
-
-/**
- * Flagship obsidian material tokens for the floating live island: deep obsidian surfaces with an inner specular
- * hairline rim and layered elevation shadows that read cleanly over both light and pure-black desktops.
- */
-export const islandSurface = {
-  compactBg: '#0A0A0D',
-  expandedBg: '#0D0D11',
-  rim: 'rgba(255,255,255,0.14)',
-  specularTop: 'rgba(255,255,255,0.12)',
-  divider: 'rgba(255,255,255,0.10)',
-  track: 'rgba(255,255,255,0.11)',
-  handle: 'rgba(255,255,255,0.20)',
-  shadowCompact: '0px 8px 22px 0px rgba(0,0,0,0.44), 0px 2px 6px 0px rgba(0,0,0,0.28)',
-  shadowExpanded: '0px 16px 36px 0px rgba(0,0,0,0.54), 0px 4px 12px 0px rgba(0,0,0,0.32)',
 } as const;
 
 export type LiveTheme = {

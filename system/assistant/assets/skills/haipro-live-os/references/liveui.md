@@ -16,7 +16,7 @@ Everything under `src/` that is `.ts`, `.tsx`, `.js`, `.jsx` or `.json`:
 | Folder | What it is |
 | --- | --- |
 | `src/livehome/` | the home screen (desktop): `LiveHomeRoot.tsx`, `liveHomeTheme.ts`, icons, dock, wallpaper |
-| `src/liveshell/` | the live shell and its primitives: the island (`LiveIslandRoot.tsx`, `islandModel.ts`), the control center (`LiveControlCenterRoot.tsx`), **`designTokens.ts`** (the design guardrail), **`liveDataStore.ts` / `useLiveData.ts`** (the live data bus) |
+| `src/liveshell/` | the live shell and its primitives: the control center (`LiveControlCenterRoot.tsx`), **`designTokens.ts`** (the design guardrail), **`liveDataStore.ts` / `useLiveData.ts`** (the live data bus) |
 | `src/liveapps/` | lock-screen canvas (`LiveLockCanvasRoot.tsx`) and the four system tools: clock, calculator, files, settings |
 | `src/minusone/`, `src/components/` | the -1 page (`MinusOneChatRoot.tsx`: the Taku Bot chat, nothing else) and every shared component (`AgentChatScreen.tsx`) |
 | `src/screens/`, `src/chat/`, `src/markdown/`, `src/settings/`, … | every other screen and view |
@@ -48,8 +48,8 @@ const flight = useLiveData('trip.flight', {code: '', gate: '—', boardsAt: 0});
   `safeArea` (16 side, 48 top, 150 bottom on the desktop). Stay inside them unless the owner asks for something else.
 - **Data** never goes into the code: a value that will change is a bus topic, so the next update is a `livedata/set`
   instead of another `liveui/apply`.
-- **The island** (`LiveIslandRoot.tsx`) shows the `island` topic as a compact capsule (tap: a small card with up to
-  four rows). It only appears with the live shell on (`files/live_home_surface`). Usually you never edit its code.
+- **The island** around the camera cutout is SystemUI's native Dynamic Island (`system/island`, `taku.island.v2`
+  ongoing notifications), not code under `src/`. Never draw a second island in a live surface.
 
 ## Copy-paste: one full round
 
