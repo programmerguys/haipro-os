@@ -96,6 +96,8 @@ M1.3 的自查结果：热切只调用同一个 host 的 `reload()`（`HotCutCoo
 
 - 目录：`/data/user/0/org.agentos.agent/files/hot_slots/{slot_a,slot_b}/{index.android.bundle,manifest.json}`、`active_slot.json`（temp + fsync + rename + 目录 fsync）、`quarantine.list`、`disabled`（运维熔断）、`.lock`（跨进程锁）。
 - 信任锚只从只读位置加载：APK 资产 `hot-bundle/trust.json`，或 `/system_ext/etc/haipro/hot-bundle-trust.json`、`/product/etc/haipro/hot-bundle-trust.json`。没有信任锚时功能完全不生效，连目录都不会创建。
+- **仅限启用了离线基线的开发构建**。APK 的同一个只读 `hot-bundle/trust.json` 可显式固定系统 Assistant 的现行签名证书 DER 摘要、唯一 authority 和同 APK 基线 ID，委托它提供本机 Ed25519 签发公钥。此路径还须校验 Android 平台签名、固定包名、系统 UID、签名权限、主用户前台与解锁状态、APK 内基线和单一返回公钥。委托缺失、超时或任一不符时不接受设备公钥。调用者、收件箱、应用可写目录或网络不能设置锚。设备私钥只在 Broker 私有目录生成和使用。普通构建的静态锚和禁用规则不变。
+- 首次准备只处理受信安装包内的通用资产。基线必须经过已有签名验证、槽位准入、TRIAL、首帧提交和隔离机制，不得从测试入口写活动槽。保留健康槽、救援开关、用户源码、任务和历史。设备端 `liveui/bootstrap` 的 ready 还要求真实宿主对同一版本、提交和自动切换就绪的回读。它只表示源码更新环境可用，不证明模型能接题或用户界面已生效。
 - Watchdog 只在承载 React 的 Activity（`ReactActivity` / `DefaultHardwareBackBtnHandler`，或实现 `HotBundleReactHostActivity` 标记）真正显示该包时才开始计时；纯原生页面（如 `ServiceSetupActivity`、`MenuReviewActivity`）和 headless JS 不产生 JS 首帧，不计入。最后一个 React Activity 暂停/停止/销毁时取消计时，回到前台重新给满 1500 ms。arm / disarm / commit 走独立的轻量线程，不排在收件箱拷贝或热切后面，过期代际（`launchAt`）的 arm 直接丢弃。
 - `hotBundleCommitReady()` 只接受 TRIAL、且 React Native 确实加载了的那次启动；React Activity 还没 resume 时先挂起，等其首帧后再提交；状态落盘（fsync）不在 JS 线程上执行。
 - `reload()` 的 Task 出错（回滚或热切）时，本进程改用 APK 黄金包再 reload 一次；仍失败则打 error 日志，不会静默白屏。
