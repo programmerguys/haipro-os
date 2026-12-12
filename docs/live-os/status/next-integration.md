@@ -1,6 +1,6 @@
 # 下一代 LiveOS 开发验收记录
 
-2026-12-13 · 基线 [#196](https://github.com/programmerguys/haipro-os/pull/196) · `b61e3f26` → `integration/live-next`。应用与 Broker 源码停在 `3e7e1b97`，后续提交仅整理说明和证据。本轮产物供开发验证，尚未提交 GitHub、合入主线或通过发布门禁。
+2026-12-13 · 基线 [#196](https://github.com/programmerguys/haipro-os/pull/196) · `b61e3f26` → `integration/live-next`。应用与 Broker 源码停在 `ccdda45c`，后续提交仅整理说明和证据。本轮产物供开发验证，尚未提交 GitHub、合入主线或通过发布门禁。
 
 ## 已打通的路径
 
@@ -21,10 +21,10 @@
 
 ## 复验结果
 
-- App 类型检查、ESLint 通过。重新构建生产拆包，1,590 个 vendor 模块和 352 个应用模块，链接冲突为零。以该产物运行 Node 套件，1,336 项通过，零跳过。未指定外部 Mac overlay 样本。
+- App 类型检查、ESLint 通过。重新构建生产拆包，1,590 个 vendor 模块和 352 个应用模块，链接冲突为零。以该产物运行 Node 套件，1,337 项通过，零跳过。最后一次编辑器修复从上一版拆包生成真实增量，2 个模块、38,574 字节 Hermes 补丁，模块 ID、依赖和定义逐字节回链通过。没有在手机上激活该补丁。
 - Android 单元测试通过 1,243 项，Home 699 项、Agent Bridge 544 项。开发签名的三个 APK 通过 apksigner 检查。模拟器安装文件与本地四份文件的 SHA-256 一致。
 - `test-livecap-host.sh` 通过六组。任务组合测试先复现替换原文后仍显示旧结论，修复后列表、详情和新生成的 Fusion 投影一致。历史和恢复测试先复现清理后 diff 冲突、救援中断后无法重试，修复后回归通过。主机夹具不计入设备验收。
-- 隔离 AOSP API 37、ARM64、host GPU、关闭音频。真实安装应用，手动启动 Broker。能力生命周期 17 → 21，重复提交未重复执行，撤销后所有原有活动项一致。Live Lab 启用截图引用后 Agent 读回 22，Agent 撤销后 UI 自动更新到 23，选择器和诊断面板一致。未发送截图。
+- 隔离 AOSP API 37、ARM64、host GPU、关闭音频。真实安装应用，手动启动 Broker。能力生命周期 17 → 21，重复提交未重复执行，撤销后所有原有活动项一致。Live Lab 启用截图引用后 Agent 读回 22，Agent 撤销后 UI 自动更新到 23，选择器和诊断面板一致。未发送截图。最后的任务编辑器修复在同一 AVD 验证进度 → 紧凑 → 进度，序号 25 → 27。预览没有写入，撤销后按钮和读回状态自动一致。
 - 初次在空数据总线写入 63 个主题后，再提交需要两项的场景，失败前后序号均为 63。释放一项后两项同时发布，最终 64 个主题，清理后为 0。最终构建复跑拒绝前后序号均为 191，成功代次 193。序号包含历史清理操作。
 - 空白 AVD 未登录模型，预检找到 0 个组合、0 个有来源的截图。没有创建虚构输入。完整 Taku SystemUI 和系统运行服务未随 AOSP 提供。灵动岛、提醒次数和真实任务数据均未在这个环境签收。
 
@@ -61,11 +61,12 @@ bash system/live-kernel/test.sh
 )
 ```
 
-以下仅适用于已装匹配的 Assistant、Agent、Notebook、运行对应 Broker、无个人内容的隔离测试 AVD。场景测试要求空总线，截图开关测试要求空 Notebook。验证真实来源时改用有合格测试数据的 AVD，按 [N8](N8.md) 的参数指定目标。
+以下仅适用于已装匹配的 Assistant、Agent、Notebook、运行对应 Broker、无个人内容的隔离测试 AVD。编辑器测试要求无任务的测试账号和 Android 36 SDK，编译并临时安装自测组件，结束后移除该组件。场景测试要求空总线，截图开关测试要求空 Notebook。验证真实来源时改用有合格测试数据的 AVD，按 [N8](N8.md) 的参数指定目标。
 
 ```sh
 D=flavors/haipro/liveos/acceptance
 python3 -B "$D/capabilities.py" --serial emulator-5662 --avd LiveNext_N1
+python3 -B "$D/edit-here.py" --serial emulator-5662 --avd LiveNext_N1 --out out/editor-proof
 python3 -B "$D/owner-parity.py" --serial emulator-5662 --avd LiveNext_N1 --out out/next-proof
 python3 -B "$D/scene-transaction.py" --serial emulator-5662 --avd LiveNext_N1
 python3 -B "$D/source-evidence.py" --serial emulator-5662 --avd LiveNext_N1
