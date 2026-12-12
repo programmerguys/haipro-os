@@ -45,6 +45,7 @@ const mocks = new Map([
   `)],
   ['react-native-svg', moduleUrl(`export default 'Svg'; export const Path = 'Path', Circle = 'Circle', Rect = 'Rect';`)],
   ['../native/EdgeBlur', stub(['EdgeBlur'])],
+  ['./TaskCapabilityRegion', stub(['TaskCapabilityRegion'])],
   ['./ChatSurfaces', stub(['GlassRim'])],
   ['./AvatarBubble', moduleUrl(`export const AVATAR_BUBBLE_HEIGHT = 28; export const AvatarLineCapsule = 'AvatarLineCapsule';`)],
   ['./TaskStrip', moduleUrl(`export const taskStatusLabel = (status) => ({text: status, color: '#000'});`)],

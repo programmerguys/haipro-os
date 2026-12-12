@@ -1,4 +1,4 @@
-import {callAgent} from './agent';
+import {callAgent, onLiveCapChanged} from './agent';
 
 type Reply = {ok: boolean; code?: string};
 const changed = new Set<() => void>();
@@ -6,7 +6,8 @@ const writes = new Set(['apply', 'disable', 'enable', 'undo', 'invoke', 'group/r
 
 export function watchLiveCapabilities(refresh: () => void) {
   changed.add(refresh);
-  return () => {changed.delete(refresh);};
+  const observer = onLiveCapChanged(refresh);
+  return () => {changed.delete(refresh); observer?.remove();};
 }
 
 /** No synthetic fallback. A mutation retry must reuse the original request id and expected root. */

@@ -43,6 +43,7 @@ const mocks = new Map([
   ['react-native-svg', moduleUrl(`export default 'Svg'; export const Path = 'Path', Circle = 'Circle', Rect = 'Rect', Defs = 'Defs', LinearGradient = 'LinearGradient', Stop = 'Stop';`)],
   ['./ChatSurfaces', stub(['GlassRim'])],
   ['./ChatOverlays', stub(['RoundButton'])],
+  ['./TaskCapabilityRegion', stub(['TaskCapabilityRegion'])],
   ['./DelegationCard', stub(['PulseDot', 'OutcomeGlyph'])],
   ['./ChromeIcon', stub(['ChromeIcon'])],
   ['./useMotionAllowed', moduleUrl(`export const useMotionAllowed = () => false;`)],

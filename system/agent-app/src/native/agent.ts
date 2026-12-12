@@ -29,6 +29,7 @@ type AgentNativeModule = {
   readMenuApp(packageName: string): Promise<MenuAppInfo | null>;
   openMenuApp(packageName: string): Promise<boolean>;
   openFileWithSystem?(path: string, mimeType: string): Promise<boolean>;
+  addListener(event: 'onLiveCapChanged', listener: () => void): {remove(): void};
   addListener(event: 'onSessionEventBatch', listener: (event: NativeSessionBatch) => void): {remove(): void};
   addListener(event: 'onMatterEventBatch', listener: (event: NativeMatterBatch) => void): {remove(): void};
   addListener(event: 'onOpenConversation', listener: () => void): {remove(): void};
@@ -328,3 +329,5 @@ export interface AudioCommand {
 export const audioCapabilities = () => callAgent<Record<string, unknown>>('audioCapabilities');
 export const audioCommand = (params: AudioCommand) =>
   callAgent<{receipt?: Record<string, unknown>; source?: Record<string, unknown>}>('audioCommand', {...params});
+
+export const onLiveCapChanged = (refresh: () => void) => nativeModule?.addListener('onLiveCapChanged', refresh);

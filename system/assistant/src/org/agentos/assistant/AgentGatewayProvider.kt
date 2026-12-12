@@ -166,6 +166,10 @@ class AgentGatewayProvider : ContentProvider() {
                     AssistantAccounts.credentialText(extras)))
                 else -> execute(method, request, callerUid)
             }
+            if (method == "livecap" && result.optBoolean("ok") && result.has("operationId") &&
+              request.optString("operation") != "receipt") {
+                runCatching { context!!.contentResolver.notifyChange(Uri.parse("content://org.agentos.assistant.agent-gateway/livecap"), null, 0) }
+            }
             val envelope = JSONObject().put("ok", true).put("result", result)
             val bytes = envelope.toString().toByteArray(StandardCharsets.UTF_8)
             if (bytes.size > MAX_RESULT_BYTES) return error(output, "RESPONSE_TOO_LARGE")

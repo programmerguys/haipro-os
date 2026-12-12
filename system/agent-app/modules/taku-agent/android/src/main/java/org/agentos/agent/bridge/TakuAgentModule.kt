@@ -77,6 +77,16 @@ class TakuAgentModule : Module() {
   }
 
   private val authority = "org.agentos.assistant.agent-gateway"
+  private var capResolver: ContentResolver? = null
+  private val capObserver by lazy {
+    object : android.database.ContentObserver(mainHandler) {
+      override fun onChange(selfChange: Boolean) { runCatching { sendEvent("onLiveCapChanged", emptyMap<String, String>()) } }
+    }
+  }
+  private fun detachCapObserver() {
+    capResolver?.let { runCatching { it.unregisterContentObserver(capObserver) } }
+    capResolver = null
+  }
   /** Written from the intent callbacks and the route read; read by JS on its own thread. */
   @Volatile private var latestThreadId: String? = null
   /** This module instance's hot-cut quiesce emitter (see HotBundleRuntime.releaseQuiesceEmitter). */
@@ -467,7 +477,7 @@ class TakuAgentModule : Module() {
 
   override fun definition() = ModuleDefinition {
     Name("TakuAgent")
-    Events("onOpenConversation", "onOpenThread", "onDraft", "onImeInsets", "onSessionEventBatch", "onMatterEventBatch", "onConversationVisibility", "onSecretSubmit", "onComposerAttachment", "onChatAppearance", "onHotCutQuiesce")
+    Events("onOpenConversation", "onOpenThread", "onDraft", "onImeInsets", "onSessionEventBatch", "onMatterEventBatch", "onConversationVisibility", "onSecretSubmit", "onComposerAttachment", "onChatAppearance", "onHotCutQuiesce", "onLiveCapChanged")
     OnCreate {
       SecretFields.onSubmit = { fieldId -> sendEvent("onSecretSubmit", mapOf("fieldId" to fieldId)) }
       val application = appContext.reactContext?.applicationContext as? Application
@@ -569,6 +579,15 @@ class TakuAgentModule : Module() {
         JSONObject().put("ok", false).put("code", e.message).toString()
       }
     }
+    OnStartObserving("onLiveCapChanged") {
+      val resolver = appContext.reactContext?.contentResolver ?: return@OnStartObserving
+      detachCapObserver()
+      runCatching {
+        resolver.registerContentObserver(Uri.parse("content://$authority/livecap"), false, capObserver)
+        capResolver = resolver
+      }
+    }
+    OnStopObserving("onLiveCapChanged") { detachCapObserver() }
     OnStartObserving("onChatAppearance") {
       val context = appContext.reactContext?.applicationContext ?: return@OnStartObserving
       appearanceObserver?.let { context.contentResolver.unregisterContentObserver(it) }
@@ -597,6 +616,7 @@ class TakuAgentModule : Module() {
       if (backdrop?.activity?.isDestroyed == true) releaseBackdrop(backdrop)
     } }
     OnDestroy {
+      detachCapObserver()
       GenUiSurfaces.releaseAll(genUiOwner)
       // The JS runtime this module served is gone (reload or teardown). Clear only our own emitter: the
       // next runtime's module may already have subscribed during host.reload(), and wiping its emitter

@@ -163,6 +163,11 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                 // The GitHub token may come as the credential descriptor instead of the argument; either way it goes only to the broker.
                 if (method.equals("github/token/set")) input.put("token", AssistantAccounts.secret(input, "token", extras));
                 result = NativeClient.exchange(new JSONObject(input.toString()).put("op", "haipro").put("action", method));
+                if (method.startsWith("livecap/") && !method.equals("livecap/receipt") &&
+                        result.optBoolean("ok") && result.has("operationId")) {
+                    try { ctx.getContentResolver().notifyChange(Uri.parse("content://org.agentos.assistant.agent-gateway/livecap"), null, 0); }
+                    catch (RuntimeException ignored) { /* A lost invalidation never fails an accepted write. */ }
+                }
             }
             else if (method.startsWith("card-view/")) result = PanelRegistry.get(getContext()).cardView(method.substring(10), input);
             else if (method.equals("matter/read")) {
