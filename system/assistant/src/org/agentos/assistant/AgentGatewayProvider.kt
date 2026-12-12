@@ -129,7 +129,7 @@ class AgentGatewayProvider : ContentProvider() {
         if (method.startsWith("composer/") || method.startsWith("workspaces/") || method.startsWith("capture/") ||
             method.startsWith("accounts/") || method.startsWith("requests/") || method.startsWith("live/") ||
             // Event bindings can start an agent turn and their log holds other apps' content: owner only, as on open access.
-            method in setOf("getWorkspaces", "openWorkspace", "assistCapture", "assistInvocation", "readTaskDetail", "manageSystemAi", "manageAssistant", "diningPoll", "events", "screens", "delegates", "projects", "fusion", "livecap", "artifacts/publish", "artifacts/mark", "artifacts/list", "artifacts/read", "files/read",
+            method in setOf("getWorkspaces", "openWorkspace", "assistCapture", "assistInvocation", "readTaskDetail", "manageSystemAi", "manageAssistant", "diningPoll", "events", "screens", "delegates", "projects", "fusion", "livecap", "liveosDeviceTrust", "artifacts/publish", "artifacts/mark", "artifacts/list", "artifacts/read", "files/read",
                 "remote/nodes",
                 "github/status", "github/config", "github/token/set", "github/token/clear")) {
             ComposerState.userError(context!!, callerUid)?.let { return error(Bundle(), it) }
@@ -144,6 +144,11 @@ class AgentGatewayProvider : ContentProvider() {
         val callerPid = Binder.getCallingPid()
         val identity = Binder.clearCallingIdentity()
         try {
+            if (method == "liveosDeviceTrust") {
+                val key = LiveBaseGateway.request(context!!, true, arg, extras)
+                output.putString("result", JSONObject().put("ok", true).put("result", key).toString())
+                return output
+            }
             if (method == "assistCapture" || method == "assistInvocation") {
                 if (arg == null || arg.length > 4096) throw IOException("INVALID_ARGUMENT")
                 val result = if (method == "assistCapture") AssistantCaptureBackend.receive(context!!, JSONObject(arg), extras)
@@ -181,7 +186,8 @@ class AgentGatewayProvider : ContentProvider() {
         } catch (conflict: ComposerState.RevisionConflict) {
             error(output, "DRAFT_REVISION_CONFLICT", conflict.revision)
         } catch (failure: Exception) {
-            error(output, org.agentos.lab.ErrorCodes.publicCode(failure.message, "RUNTIME_UNAVAILABLE"))
+            val code = if (method == "liveosDeviceTrust" && failure is NativeClient.Failure) failure.code else failure.message
+            error(output, org.agentos.lab.ErrorCodes.publicCode(code, "RUNTIME_UNAVAILABLE"))
         } finally {
             Binder.restoreCallingIdentity(identity)
             calls.release()

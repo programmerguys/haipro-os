@@ -366,6 +366,7 @@ final class NativeBridge {
    // First-party event producers: only the Assistant's signature-checked event-source provider (UID 1000) or root names a producer.
    case "proactiveEventSource":if(uid!=0&&uid!=1000)throw new SecurityException("PERMISSION_DENIED");answer=ProactiveEvents.shared().produce(input);break;
    // HaiPro work items, heartbeat and remote nodes: the Agent and ADB (root/system/shell) only.
+   case "liveBase":answer=LiveOsFamilies.installedBase(uid,input);break;
    case "haipro":if(uid!=0&&uid!=1000&&uid!=2000)throw new SecurityException("PERMISSION_DENIED");answer=HaiproControl.shared().control(input);break;
    case "systemAi":answer=SystemAi.control(input);break;
    case "byok":answer=byok.control(input);break;
@@ -406,7 +407,7 @@ final class NativeBridge {
    while(cause.getCause()!=null)cause=cause.getCause();
    if(cause instanceof SteerNotSubmitted)error.put("code","STEER_NOT_SUBMITTED");
    // The method-specific exception carries a stable code separately from its private diagnostic.
-   if ("haipro".equals(input.optString("op")) && cause instanceof HotPatchRejected issue)
+   if (("haipro".equals(input.optString("op")) || "liveBase".equals(input.optString("op"))) && cause instanceof HotPatchRejected issue)
        error.put("code", issue.code);
    if("systemAi".equals(input.optString("op")) && cause instanceof ImeReplyError ai
            && "rate_limited".equals(ai.code))error.put("code",ai.code);

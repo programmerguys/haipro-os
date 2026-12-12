@@ -65,6 +65,7 @@ public final class LiveUiHostTest {
         errorParsing();
         kitInstall();
         familySeam();
+        LiveBaseProvisionTest.run();
         checkedApply();
         checkedImportResolution();
         endToEnd();

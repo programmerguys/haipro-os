@@ -53,6 +53,20 @@ final class LiveOsFamilies {
         JSONObject control(String action, JSONObject spec, String callerConversationId) throws Exception;
     }
 
+    // Kept off the public haipro action registry. Only NativeBridge's system-UID branch
+    // accepts this identity, derived directly by Assistant from the Android package manager.
+    interface InstalledBase {
+        JSONObject installedBase(File apk, String mode, JSONObject runtime) throws Exception;
+    }
+
+    static JSONObject installedBase(int uid, JSONObject request) throws Exception {
+        if (uid != 1000) throw new SecurityException("PERMISSION_DENIED");
+        Family family = installedFamily("liveui/");
+        if (!(family instanceof InstalledBase)) throw new IllegalStateException(UNAVAILABLE);
+        return ((InstalledBase) family).installedBase(new File(request.getString("apk")),
+                request.getString("mode"), request.optJSONObject("runtime"));
+    }
+
     interface Rescue {
         void cleanCapabilities() throws Exception;
     }

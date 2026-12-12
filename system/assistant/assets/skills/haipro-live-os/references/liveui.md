@@ -9,6 +9,44 @@ build by itself. If it runs but looks wrong, `liveui/undo`.
 Each action is a `content call` on `content://org.agentos.assistant.open-access`, with the action as the method and its
 flat JSON body as `--arg`. See "How to call" in [../SKILL.md](../SKILL.md) for the answer shape.
 
+## Prepare the installed base
+
+Read the current state before an edit. On an unlocked owner device with a LiveOS-enabled development
+APK, the APK already carries the matched split, original sources, link data and compiler. If the owner
+has requested a live edit and the source tools are missing, run **one** `liveui/bootstrap` from the
+trusted device shell while the normal React host is in front. This changes the running bundle and
+enables automatic cuts for this first installation. No editor, model call or computer push is needed.
+Do not bootstrap for a read-only request or to remove an owner's deliberate opt-out.
+
+```sh
+D=content://org.agentos.assistant.open-access
+content call --uri "$D" --method liveui/status --arg '{}'
+content call --uri "$D" --method liveui/bootstrap --arg '{}'
+content call --uri content://org.agentos.agent.home-assistant --method livecap/runtime --arg '{}'
+```
+
+The only input is an empty object. The system determines the actual signed package. Do not supply a path,
+key or manifest. The installed package pins the identity of the Assistant provider. Only the public
+half of the device key crosses that boundary. Signing, A/B admission, watchdog and quarantine still apply.
+A restart of the Broker can require the same command to confirm the host's existing enrollment again.
+
+- Check the outer `ok` first. Wait for `ready:true` and `outcome:committed` or `existing`, then re-read
+  `liveui/status`. Match `effectiveBuildId` to a delivered, committed `plan` and require `autoCutReady` on
+  [the host](livecap-targets.md). `baseBuildId` identifies the factory lineage. The active build can
+  already include an owner's edits. Repeating bootstrap must leave those changes and the rollback index intact.
+- For `pending`, `ready:false` or a timeout, inspect both statuses. Keep the host visible and retry
+  bootstrap after the matching commit if the kits are still absent. Never continue after a rollback,
+  `rejected` or quarantine. For `HOTPATCH_DISABLED` or `HOTPATCH_AUTO_CUT_MISSING` respect the owner's choice.
+- For `LIVE_BASE_HOST_NOT_STARTED` or `LIVE_BASE_HOST_UNAVAILABLE`, wait for the ordinary app to be ready.
+  For `LIVE_BASE_HOST_UNTRUSTED`, check the running host and Broker versions. Keep the built-in fallback.
+  For `LIVE_BASE_BUSY` or `HOTPATCH_INBOX_BUSY`, wait for the existing publisher and inspect again.
+- `LIVE_BASE_MISSING` or an unsupported action can indicate an older host requiring the legacy signed deployment.
+  For `LIVE_BASE_INVALID`, `LIVE_BASE_MISMATCH`, `LIVE_BASE_CONFLICT`, `LIVE_BASE_STATE_UNKNOWN`,
+  `LIVE_BASE_IO` or a changed package, stop the edit and report the mismatch. Never erase slots or
+  working files, bypass verification, sign a user-provided base or overwrite an existing publisher.
+- This checks that code can be edited. Model access, the user's intended feature, target rendering and
+  successful interaction still require separate checks.
+
 ## What you can change
 
 Everything under `src/` that is `.ts`, `.tsx`, `.js`, `.jsx` or `.json`:
@@ -241,10 +279,10 @@ For `HOTPATCH_REV_CONFLICT` re-read before applying. For `HOTPATCH_EFFECTIVE_UNK
 
 | Code | Meaning |
 | --- | --- |
-| `LIVE_UI_NO_KIT` | not set up on this phone yet: `haipro live liveui deploy --serial …` on the Mac |
+| `LIVE_UI_NO_KIT` | use the installed base when available, otherwise deployment requires a matching signed base and both tools |
 | `LIVE_UI_KIT_INVALID` | the kit is damaged, or older than this broker (made for three folders, not all of `src/`): deploy again |
 | `LIVE_UI_KIT_BASE_MISMATCH` | the app runs another base than the kits were made for: deploy again |
-| `HOTPATCH_NOT_ENABLED`, `HOTPATCH_NO_KIT` | the hot patcher underneath is not set up: deploy again |
+| `HOTPATCH_NOT_ENABLED`, `HOTPATCH_NO_KIT` | inspect host and configuration first, see the installed base section |
 | `LIVE_UI_PATH_INVALID`, `LIVE_UI_PATH_OUTSIDE` | the path is not a plain source file under `src/` |
 | `LIVE_UI_PATH_EXCLUDED` | a test, screenshot harness, native or package folder: not app source |
 | `LIVE_UI_SYMLINK` | a symbolic link was found in the workspace or the history; nothing was read or written through it |

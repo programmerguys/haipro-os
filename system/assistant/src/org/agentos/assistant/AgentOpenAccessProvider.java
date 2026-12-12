@@ -102,7 +102,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
         boolean agent = caller == 0 || caller == android.os.Process.SYSTEM_UID || caller == android.os.Process.SHELL_UID;
         boolean composer = method.startsWith("composer/") && !AgentGatewayProtocol.COMPOSER_IMPORT.equals(method);
         Context context = getContext();
-        if (composer || method.startsWith("livecap/") || method.startsWith("capture/") || method.startsWith("accounts/") || method.startsWith("requests/") ||
+        if (composer || method.equals("liveui/bootstrap") || method.startsWith("livecap/") || method.startsWith("capture/") || method.startsWith("accounts/") || method.startsWith("requests/") ||
                 method.equals("readTaskDetail") || SYSTEM_AI.contains(method) || TURN_CONTROL.contains(method) ||
                 method.equals("manageAssistant") || method.equals("sessions/removals") || diningPoll && !diningCallback) {
             String code = ComposerState.userError(context, caller);
@@ -114,6 +114,10 @@ public final class AgentOpenAccessProvider extends ContentProvider {
         long identity = Binder.clearCallingIdentity();
         JSONObject envelope;
         try {
+            if (method.equals("liveui/bootstrap")) {
+                JSONObject result = LiveBaseGateway.request(context, false, arg, extras);
+                return transport(out, new JSONObject().put("ok", true).put("result", result), caller);
+            }
             if (composer) {
                 JSONObject input = AgentGatewayProtocol.request(method, arg);
                 JSONObject result;

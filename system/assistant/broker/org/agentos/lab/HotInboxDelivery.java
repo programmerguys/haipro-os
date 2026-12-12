@@ -12,8 +12,10 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.Set;
+import java.util.UUID;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -150,6 +152,157 @@ final class HotInboxDelivery {
         return observe(buildId, app, manifestSha, t0 + waitMs * 1_000_000L, deliverMicros);
     }
 
+    /** Factory writes have no right to supersede another delivery. A private hard link proves
+     * that an interrupted publication left this exact inode. The digest additionally checks its
+     * contents. Never trust a path or replay an old manifest supplied by the inbox. */
+    Result deliverFactory(File vendor, File appLayer, byte[] manifest, long waitMs) throws Exception {
+        long t0 = System.nanoTime();
+        String buildId = buildIdOf(manifest), digest = HotPatchSigner.sha256Hex(manifest);
+        JSONObject envelope = new JSONObject(new String(manifest, StandardCharsets.UTF_8));
+        JSONObject payload = new JSONObject(envelope.getString("payload"));
+        long index = payload.getLong("rollbackIndex");
+        JSONArray layers = payload.getJSONArray("layers");
+        String vendorHash = layers.getJSONObject(0).getString("sha256"), appHash = layers.getJSONObject(1).getString("sha256");
+        // A retry may sign again at another createdAt. Bind the stable intent to the device
+        // key, build, rollback index and actual packaged layers, never just the build name.
+        String transaction = String.join("\n", buildId, Long.toString(index), envelope.getJSONObject("signature").getString("keyId"),
+                vendorHash, appHash);
+        String prefix = ".factory-" + HotPatchSigner.sha256Hex(transaction.getBytes(StandardCharsets.UTF_8)) + "-";
+        Owner app = appOwner();
+        File inbox = inbox();
+        if (!Files.exists(inbox.toPath(), LinkOption.NOFOLLOW_LINKS)) fs.mkdir(inbox, app, 0700);
+        Owner owner = fs.owner(inbox);
+        if (owner.uid != app.uid) throw new HotPatchRejected("HOTPATCH_INBOX_INVALID", "unexpected inbox owner");
+        try (Pinned dir = fs.pin(inbox)) {
+            checkFactoryState(app, buildId, index);
+            checkFactoryInbox(dir, prefix);
+            File marker = dir.file(MARKER);
+            if (present(marker)) {
+                // Only an exact staging refusal permits another attempt after consumption.
+                boolean hasVendor = present(dir.file("vendor.hbc")), hasApp = present(dir.file(APP_LAYER));
+                if (!hasVendor || !hasApp) {
+                    String prior = new String(fs.readOwned(marker, owner, 64), StandardCharsets.US_ASCII);
+                    JSONObject last = resultFor(app, buildId, prior);
+                    if (hasApp || hasVendor || last == null || !prior.equals(last.opt("manifestSha256"))
+                            || !"rejected".equals(last.opt("result"))) throw factoryBusy();
+                }
+            }
+            factoryFile(dir, owner, prefix, "vendor.hbc", factoryLayer(vendor, vendorHash), payload);
+            factoryFile(dir, owner, prefix, APP_LAYER, factoryLayer(appLayer, appHash), payload);
+            factoryFile(dir, owner, prefix, MARKER, digest.getBytes(StandardCharsets.US_ASCII), payload);
+            factoryFile(dir, owner, prefix, MANIFEST, manifest, payload);
+            // link(2) emits CREATE, which the existing Android watcher does not subscribe to.
+            // A private CLOSE_WRITE wakes it even if all earlier events have already drained.
+            File wake = dir.file(".factory-wake-" + UUID.randomUUID());
+            try {
+                fs.create(wake, new byte[0], owner, 0600);
+                Files.deleteIfExists(wake.toPath());
+            } catch (Exception ignored) { /* committed to inbox; the receipt decides */ }
+            for (String name : new String[]{"vendor.hbc", APP_LAYER}) {
+                try { Files.deleteIfExists(dir.file(prefix + name).toPath()); }
+                catch (IOException ignored) { /* cleanup cannot reverse publication */ }
+            }
+        }
+        Result result = observe(buildId, app, digest, t0 + waitMs * 1_000_000L, (System.nanoTime() - t0) / 1000);
+        // Keep the marker twin for a late rejection after a timeout.
+        if (!"pending".equals(result.outcome)) {
+            try (Pinned dir = fs.pin(inbox)) {
+                Files.deleteIfExists(dir.file(prefix + MARKER).toPath());
+            } catch (Exception ignored) { /* best-effort housekeeping */ }
+        }
+        return result;
+    }
+
+    private static byte[] factoryLayer(File path, String sha) throws Exception {
+        byte[] data = Files.readAllBytes(path.toPath());
+        if (!sha.equals(HotPatchSigner.sha256Hex(data))) throw new HotPatchRejected("LIVE_BASE_CONFLICT", "factory layer changed");
+        return data;
+    }
+
+    private static boolean present(File file) { return Files.exists(file.toPath(), LinkOption.NOFOLLOW_LINKS); }
+
+    private static HotPatchRejected factoryBusy() {
+        return new HotPatchRejected("HOTPATCH_INBOX_BUSY", "inbox has a different or incomplete publication");
+    }
+
+    private void checkFactoryState(Owner app, String id, long index) throws Exception {
+        AppState state = appState(app);
+        if (state == null || disabled()) throw new HotPatchRejected("LIVE_BASE_STATE_UNKNOWN", "no confirmed host state");
+        if (state.quarantined.contains(id)) throw new HotPatchRejected("HOTPATCH_QUARANTINED", "factory build failed its trial");
+        if (!"builtin".equals(state.active) || !"COMMITTED".equals(state.status) || !state.json.isNull("pending")
+                || !state.json.isNull("goldenLock") || state.record("a") != null || state.record("b") != null
+                || state.maxRollbackIndex() >= index)
+            throw new HotPatchRejected("LIVE_BASE_CONFLICT", "factory base cannot replace existing work");
+    }
+
+    private static void checkFactoryInbox(Pinned dir, String prefix) throws Exception {
+        if (present(dir.file(MANIFEST))) throw factoryBusy();
+        try (var parts = Files.newDirectoryStream(dir.file(".").toPath(), "*.part")) {
+            if (parts.iterator().hasNext()) throw factoryBusy();
+        }
+        if (present(dir.file(MARKER))) checkTwin(dir, prefix, MARKER);
+        for (String name : LAYER_NAMES) {
+            if (!present(dir.file(name))) continue;
+            if (!"vendor.hbc".equals(name) && !APP_LAYER.equals(name)) throw factoryBusy();
+            checkTwin(dir, prefix, name);
+        }
+    }
+
+    private static void checkTwin(Pinned dir, String prefix, String name) throws Exception {
+        File dst = dir.file(name), twin = dir.file(prefix + name);
+        if (!Files.isRegularFile(dst.toPath(), LinkOption.NOFOLLOW_LINKS)
+                || !Files.isRegularFile(twin.toPath(), LinkOption.NOFOLLOW_LINKS)
+                || !Files.isSameFile(dst.toPath(), twin.toPath())) throw factoryBusy();
+    }
+
+    private void factoryFile(Pinned dir, Owner owner, String prefix, String name, byte[] data, JSONObject payload) throws Exception {
+        File dst = dir.file(name), twin = dir.file(prefix + name);
+        boolean publish = MANIFEST.equals(name);
+        boolean linked = present(dst);
+        if (linked) {
+            if (publish) throw factoryBusy();
+            checkTwin(dir, prefix, name);
+        }
+        try {
+            if (!publish && present(twin)) {
+                if (!Files.isRegularFile(twin.toPath(), LinkOption.NOFOLLOW_LINKS)) throw factoryBusy();
+                byte[] prior;
+                try { prior = fs.readOwned(twin, owner, data.length); }
+                catch (Exception unowned) { throw factoryBusy(); }
+                if (Arrays.equals(prior, data)) {
+                    if (!linked) Files.createLink(dst.toPath(), twin.toPath());
+                    return;
+                }
+                if (!MARKER.equals(name) || !new String(prior, StandardCharsets.US_ASCII).matches("[a-f0-9]{64}"))
+                    throw factoryBusy();
+                // A freshly signed retry has a new digest. Only retire our own old marker.
+                checkFactoryInbox(dir, prefix);
+                if (linked) { checkTwin(dir, prefix, name); Files.delete(dst.toPath()); }
+                Files.delete(twin.toPath());
+            }
+            File tmp = dir.file(".factory-" + UUID.randomUUID() + "-" + name + ".tmp");
+            boolean collision = false;
+            try {
+                try { fs.create(tmp, data, owner, 0600); }
+                catch (FileAlreadyExistsException other) { collision = true; throw other; }
+                if (!publish) Files.createLink(twin.toPath(), tmp.toPath());
+                checkFactoryInbox(dir, prefix);
+                if (publish) {
+                    for (String entry : new String[]{"vendor.hbc", APP_LAYER, MARKER}) checkTwin(dir, prefix, entry);
+                    checkFactoryState(owner, payload.getString("buildId"), payload.getLong("rollbackIndex"));
+                }
+                Files.createLink(dst.toPath(), tmp.toPath()); // atomic refusal on EEXIST, never replace
+            } finally {
+                if (!collision) {
+                    try { Files.deleteIfExists(tmp.toPath()); }
+                    catch (IOException ignored) { /* an orphaned private temp cannot trigger the app */ }
+                }
+            }
+        } catch (FileAlreadyExistsException otherWriter) {
+            throw factoryBusy();
+        }
+    }
+
     /**
      * A previous atomic delivery the app never consumed (it was not running) is superseded. Anything else in the
      * inbox (an adb push still arriving) is someone else's: refuse rather than mix two builds.
@@ -189,10 +342,10 @@ final class HotInboxDelivery {
         while (true) {
             AppState state = appState(app);
             if (state != null) {
-                if (state.quarantined.contains(buildId)) return finish(buildId, deliverMicros, "rolled_back", "quarantined", 0, null);
+                if (state.quarantined.contains(buildId)) return finish(buildId, manifestSha, app, deliverMicros, "rolled_back", "quarantined", 0, null);
                 JSONObject active = state.activeRecord();
                 if (active != null && buildId.equals(active.optString("buildId"))) {
-                    if ("COMMITTED".equals(state.status) && active.optBoolean("committed")) return finish(buildId, deliverMicros, "committed", "committed", System.nanoTime(), null);
+                    if ("COMMITTED".equals(state.status) && active.optBoolean("committed")) return finish(buildId, manifestSha, app, deliverMicros, "committed", "committed", System.nanoTime(), null);
                     phase = "trial";
                 } else if ("delivered".equals(phase) && state.holds(buildId)) {
                     phase = "staged";
@@ -201,7 +354,7 @@ final class HotInboxDelivery {
             if ("delivered".equals(phase) && !Files.exists(manifest.toPath(), LinkOption.NOFOLLOW_LINKS)) {
                 JSONObject last = resultFor(app, buildId, manifestSha);
                 if (last != null && "rejected".equals(last.optString("result"))) {
-                    return finish(buildId, deliverMicros, "rejected", "staging", 0, last.optString("code", "REJECTED"));
+                    return finish(buildId, manifestSha, app, deliverMicros, "rejected", "staging", 0, last.optString("code", "REJECTED"));
                 }
                 if (last != null && "staged".equals(last.optString("result"))) phase = "staged";
             }
@@ -210,11 +363,13 @@ final class HotInboxDelivery {
         }
     }
 
-    private Result finish(String buildId, long deliverMicros, String outcome, String phase, long at, String code) {
-        File inbox = inbox();
-        if (!Files.exists(new File(inbox, MANIFEST).toPath(), LinkOption.NOFOLLOW_LINKS)) {
-            try { Files.deleteIfExists(new File(inbox, MARKER).toPath()); } catch (IOException ignored) { }
-        }
+    private Result finish(String buildId, String digest, Owner app, long deliverMicros, String outcome, String phase, long at, String code) {
+        try (Pinned dir = fs.pin(inbox())) {
+            File marker = dir.file(MARKER);
+            if (!present(dir.file(MANIFEST)) && present(marker)
+                    && Arrays.equals(fs.readOwned(marker, app, 64), digest.getBytes(StandardCharsets.US_ASCII)))
+                Files.deleteIfExists(marker.toPath());
+        } catch (Exception ignored) { /* another publisher or no marker */ }
         return new Result(buildId, deliverMicros, outcome, phase, at, code);
     }
 

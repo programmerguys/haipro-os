@@ -66,7 +66,7 @@ import org.json.JSONObject;
  * {@code history/} (the personal branch, {@link LiveUiHistory}), {@code archive/} (a workspace a new kit replaced),
  * {@code tmp/} (compiler scratch).
  */
-final class LiveUiActions implements LiveOsFamilies.Family {
+final class LiveUiActions implements LiveOsFamilies.Family, LiveOsFamilies.InstalledBase {
     static final String STATE_SCHEMA = "haipro.liveui-state/1";
     private static final String APPLY_PLAN_SCHEMA = "haipro.liveui-plan/1";
     private static final Set<String> APPLY_FIELDS = Set.of("waitMs", "summary", "note", "dryRun", "force", "expectedPlanDigest");
@@ -132,6 +132,72 @@ final class LiveUiActions implements LiveOsFamilies.Family {
     File workspaceDir() { return new File(config.root, "workspace"); }
     File stateFile() { return new File(config.root, "state.json"); }
 
+    @Override public JSONObject installedBase(File apk, String mode, JSONObject runtime) throws Exception {
+        LiveOsFamilies.Family backend = LiveOsFamilies.installedFamily("hotpatch/");
+        if (!(backend instanceof HotPatchActions))
+            throw new HotPatchRejected("LIVE_BASE_UNAVAILABLE", "hotpatch service missing");
+        OnDeviceHotPatchService service = ((HotPatchActions) backend).service();
+        if ("trust".equals(mode)) return service.deviceTrust(LiveBaseArchive.readBaseId(apk));
+        if (!"bootstrap".equals(mode) || runtime == null)
+            throw new HotPatchRejected("LIVE_BASE_INVALID", "unsupported operation");
+        if (!lock.tryLock()) throw new HotPatchRejected("LIVE_BASE_BUSY", "editing in progress");
+        try {
+            load();
+            ensureRoot();
+            if (kitError != null || (kit == null && stateFile().exists()))
+                throw new HotPatchRejected("LIVE_BASE_CONFLICT", "existing state must be preserved");
+            try (LiveBaseArchive base = LiveBaseArchive.open(apk, new File(config.root, "base-check"))) {
+                if (kit != null && !base.baseBuildId.equals(kit.baseBuildId))
+                    throw new HotPatchRejected("LIVE_BASE_CONFLICT", "existing edits belong to another base");
+                File intent = new File(config.root, "factory.pending");
+                if (kit == null && (intent.exists() || workspaceDir().exists()) && !sameIntent(intent, base.archiveDigest))
+                    throw new HotPatchRejected("LIVE_BASE_CONFLICT", "unowned working tree");
+                return service.bootstrap(apk, runtime, base.baseBuildId, base.vendor, base.app, base.evolve,
+                        base.vendorSha, base.appSha, base.linkDigest, () -> installFactorySource(base, intent));
+            }
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private static boolean sameIntent(File file, String digest) throws Exception {
+        return Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS) && file.length() == 64
+                && digest.equals(new String(Files.readAllBytes(file.toPath()), StandardCharsets.US_ASCII));
+    }
+
+    /** The only resumable unpublished tree is our exact, still-unedited factory copy.
+     * Never run the ordinary kit replacement/archiving path on a user's workspace. */
+    void installFactorySource(LiveBaseArchive base, File intent) throws Exception {
+        File work = workspaceDir();
+        if (kit == null) {
+            if (!intent.exists()) HotPatchSigner.writeAtomic(intent, base.archiveDigest.getBytes(StandardCharsets.US_ASCII));
+            if (!sameIntent(intent, base.archiveDigest)) throw new HotPatchRejected("LIVE_BASE_CONFLICT", "different source intent");
+            LiveUiKit installed = LiveUiKit.install(base.liveui, kitsDir(), config.esbuildPins);
+            if (!Files.exists(work.toPath(), LinkOption.NOFOLLOW_LINKS))
+                LiveUiWorkspace.replaceTree(work, installed.baselineFiles());
+            if (!Files.isDirectory(work.toPath(), LinkOption.NOFOLLOW_LINKS)
+                    || !shas(new LiveUiWorkspace(work).snapshot()).equals(installed.files))
+                throw new HotPatchRejected("LIVE_BASE_CONFLICT", "do not overwrite local changes");
+            saveWithKit(installed.baseBuildId);
+        }
+        JSONObject disk = new JSONObject(new String(Files.readAllBytes(stateFile().toPath()), StandardCharsets.UTF_8));
+        if (!STATE_SCHEMA.equals(disk.optString("schema")) || !base.baseBuildId.equals(disk.optString("kit"))
+                || !Files.isDirectory(work.toPath(), LinkOption.NOFOLLOW_LINKS))
+            throw new HotPatchRejected("LIVE_BASE_STATE_UNKNOWN", "cannot confirm workspace and source kit");
+        File sourceRoot = new File(kitsDir(), base.baseBuildId);
+        File manifest = new File(sourceRoot, LiveUiKit.MANIFEST);
+        if (!Files.isRegularFile(manifest.toPath(), LinkOption.NOFOLLOW_LINKS) || manifest.length() > 2 * 1024 * 1024
+                || !base.sourceManifestSha.equals(HotPatchSigner.sha256Hex(Files.readAllBytes(manifest.toPath()))))
+            throw new HotPatchRejected("LIVE_BASE_MISMATCH", "source manifest differs from authenticated package");
+        LiveUiKit verified = LiveUiKit.open(sourceRoot, config.esbuildPins);
+        if (!base.baseBuildId.equals(verified.baseBuildId))
+            throw new HotPatchRejected("LIVE_BASE_MISMATCH", "source base differs from authenticated package");
+        verified.baselineFiles();
+        new LiveUiWorkspace(work).snapshot();
+        kit = verified;
+        if (sameIntent(intent, base.archiveDigest)) Files.deleteIfExists(intent.toPath());
+    }
+
     @Override
     public JSONObject control(String action, JSONObject spec, String callerConversationId) throws Exception {
         JSONObject args = spec == null ? new JSONObject() : spec;
@@ -168,7 +234,7 @@ final class LiveUiActions implements LiveOsFamilies.Family {
             List<String> problems = new ArrayList<>();
             if (kit == null) {
                 out.put("kit", JSONObject.NULL);
-                problems.add(kitError != null ? kitError : "LIVE_UI_NO_KIT: install a live-UI kit (haipro live liveui deploy --serial …)");
+                problems.add(kitError != null ? kitError : "LIVE_UI_NO_KIT: check liveui/bootstrap support, or provision matching kits for a legacy host");
             } else {
                 out.put("kit", new JSONObject().put("baseBuildId", kit.baseBuildId).put("files", kit.files.size())
                         .put("esbuild", new JSONObject().put("version", kit.esbuildVersion).put("sha256", kit.esbuildSha256)));
@@ -979,12 +1045,16 @@ final class LiveUiActions implements LiveOsFamilies.Family {
     }
 
     private void save() throws Exception {
+        saveWithKit(kit == null ? "" : kit.baseBuildId);
+    }
+
+    private void saveWithKit(String id) throws Exception {
         ensureRoot();
         JSONObject a = new JSONObject();
         for (Map.Entry<String, JSONObject> e : applied.entrySet()) a.put(e.getKey(), e.getValue());
         JSONObject prior = new JSONObject();
         for (Map.Entry<String, JSONObject> e : priorApplied.entrySet()) prior.put(e.getKey(), e.getValue());
-        JSONObject json = new JSONObject().put("schema", STATE_SCHEMA).put("kit", kit == null ? "" : kit.baseBuildId).put("applied", a)
+        JSONObject json = new JSONObject().put("schema", STATE_SCHEMA).put("kit", id).put("applied", a)
                 .put("priorBuildId", priorBuildId).put("priorApplied", prior);
         HotPatchSigner.writeAtomic(stateFile(), json.toString().getBytes(StandardCharsets.UTF_8));
         LiveUiWorkspace.ownerOnly(stateFile().toPath(), false);

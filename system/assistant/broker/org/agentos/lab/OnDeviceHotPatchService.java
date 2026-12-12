@@ -115,13 +115,136 @@ final class OnDeviceHotPatchService {
         }
     }
 
+    // Only the Assistant's system-UID gateway can call this on behalf of the signed owner UI.
+    // Never expose signing operations or key paths to that client. The device key is generated
+    // in the Broker's private directory. Merely reading its public half cannot activate a base.
+    JSONObject deviceTrust(String baseId) throws Exception {
+        if (!lock.tryLock(200, TimeUnit.MILLISECONDS)) throw new HotPatchRejected("LIVE_BASE_BUSY", "retry later");
+        try {
+            requireNotDisabled();
+            signer = HotPatchSigner.loadOrCreate(keysDir(), true);
+            JSONObject trust = new JSONObject().put("schema", HotPatchSigner.TRUST_SCHEMA)
+                    .put("keys", new JSONArray().put(new JSONObject(signer.trustEntry())));
+            return new JSONObject().put("baseBuildId", baseId).put("trust", trust);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    // Process-local attestation that the installed, platform-signed host has actually loaded
+    // this public key. Never read a second trust file from a writable directory.
+    private File delegatedApk;
+    private String delegatedKey;
+    private long delegatedLength;
+    private long delegatedModified;
+
+    private boolean delegated() {
+        return delegatedApk != null && signer != null && signer.keyId().equals(delegatedKey)
+                && delegatedApk.isFile() && delegatedLength == delegatedApk.length()
+                && delegatedModified == delegatedApk.lastModified();
+    }
+
+    interface InstallSource { void install() throws Exception; }
+
+    /** Call with the liveui lock held. The regular kit/apply paths serialize under these same locks. */
+    JSONObject bootstrap(File apk, JSONObject runtime, String id, File vendor, File app, File evolve,
+                         String vendorSha, String appSha, String linkDigest, InstallSource installSource) throws Exception {
+        if (!lock.tryLock()) throw new HotPatchRejected("LIVE_BASE_BUSY", "another update is in progress");
+        try {
+            load();
+            requireNotDisabled();
+            requireSettled(new JSONObject(), false);
+            if (kit != null && !id.equals(kit.baseBuildId))
+                throw new HotPatchRejected("LIVE_BASE_CONFLICT", "keep installed kit");
+            if (signer == null) signer = HotPatchSigner.loadOrCreate(keysDir(), false);
+            JSONArray trusted = runtime.optJSONArray("trustedKeys");
+            boolean found = false;
+            if (signer != null && trusted != null) {
+                for (int i = 0; i < trusted.length(); i++) found |= signer.keyId().equals(trusted.opt(i));
+            }
+            if (!found || !runtime.optBoolean("enabled") || runtime.optInt("hostAbi") != 1)
+                throw new HotPatchRejected("LIVE_BASE_HOST_UNTRUSTED", "host has not loaded the local signer");
+            JSONObject plan = runtime.optJSONObject("plan");
+            if (plan == null || !plan.optBoolean("delivered"))
+                throw new HotPatchRejected("LIVE_BASE_HOST_NOT_STARTED", "open the host and try again");
+            HotInboxDelivery.AppState state = delivery.appState();
+            if (state == null || !state.json.isNull("goldenLock"))
+                throw new HotPatchRejected("LIVE_BASE_STATE_UNKNOWN", "cannot confirm a safe launch");
+            if (state.quarantined.contains(id))
+                throw new HotPatchRejected("HOTPATCH_QUARANTINED", "factory build failed its trial");
+            if (!state.json.isNull("pending") || !"COMMITTED".equals(state.status) || delivery.inboxWaiting())
+                return new JSONObject().put("baseBuildId", id).put("outcome", "pending").put("ready", false);
+
+            HotInboxDelivery.BaseSlot active = delivery.committedBase(state, vendorSha, appSha);
+            boolean initializing = active == null;
+            if (initializing) {
+                if (!"builtin".equals(state.active) || !plan.isNull("buildId")
+                        || state.record("a") != null || state.record("b") != null || kit != null || committed != null)
+                    throw new HotPatchRejected("LIVE_BASE_CONFLICT", "existing slot or kit must be preserved");
+            } else if (!id.equals(active.buildId) || active.overlaySha != null) {
+                if (kit == null || !id.equals(kit.baseBuildId) || !active.buildId.equals(plan.opt("buildId"))
+                        || !plan.optBoolean("committed"))
+                    throw new HotPatchRejected("LIVE_BASE_CONFLICT", "existing hot update must be preserved");
+            } else if (!active.buildId.equals(plan.opt("buildId")) || !plan.optBoolean("committed")) {
+                return new JSONObject().put("baseBuildId", id).put("outcome", "pending").put("ready", false);
+            }
+            if (!apk.isFile()) throw new HotPatchRejected("LIVE_BASE_HOST_CHANGED", "installed package changed");
+            if (kit != null && !kit.linkDigest().equals(linkDigest))
+                throw new HotPatchRejected("LIVE_BASE_MISMATCH", "another link table is installed");
+
+            if (initializing) {
+                long index = Math.addExact(Math.max(rollbackIndex, state.maxRollbackIndex()), 1L);
+                byte[] manifest = signer.signFactoryManifest(id,
+                        new HotPatchSigner.LayerRef(vendorSha, vendor.length()), new HotPatchSigner.LayerRef(appSha, app.length()),
+                        index, config.epochSeconds.getAsLong());
+                delivery.ensureAutoCut();
+                requireNotDisabled();
+                HotInboxDelivery.Result result = delivery.deliverFactory(vendor, app, manifest, 10_000);
+                JSONObject out = new JSONObject().put("baseBuildId", id).put("outcome", result.outcome)
+                        .put("phase", result.phase).put("code", result.code).put("ready", false);
+                if (!"committed".equals(result.outcome)) return out;
+                state = delivery.appState();
+                active = delivery.committedBase(state, vendorSha, appSha);
+                if (active == null || !id.equals(active.buildId) || active.rollbackIndex != index
+                        || !"COMMITTED".equals(state.status))
+                    throw new HotPatchRejected("LIVE_BASE_STATE_UNKNOWN", "cannot confirm exact factory commit");
+            }
+            // A kill after commitment can resume here. Never advance an editor before the host.
+            if (kit == null) {
+                try {
+                    installKit(evolve.getPath());
+                } catch (Exception failed) {
+                    kit = null;
+                    throw failed;
+                }
+            }
+            if (!linkDigest.equals(EvolveKit.open(new File(kitsDir(), id)).linkDigest()))
+                throw new HotPatchRejected("LIVE_BASE_MISMATCH", "link table differs from authenticated package");
+            installSource.install();
+            requireNotDisabled();
+            delegatedApk = apk;
+            delegatedKey = signer.keyId();
+            delegatedLength = apk.length();
+            delegatedModified = apk.lastModified();
+            reconcile();
+            JSONObject status = publish();
+            boolean ready = status.getBoolean("enabled") && effectiveBase != null
+                    && effectiveBase.buildId.equals(active.buildId);
+            return new JSONObject().put("baseBuildId", id).put("effectiveBuildId", active.buildId)
+                    .put("outcome", initializing ? "committed" : "existing")
+                    .put("ready", ready).put("keyId", signer.keyId()).put("rollbackIndex", active.rollbackIndex);
+        } finally {
+            lock.unlock();
+        }
+    }
+
     JSONObject enable() throws Exception {
         lock.lock();
         try {
             load();
             requireNotDisabled();
             signer = HotPatchSigner.loadOrCreate(keysDir(), true);
-            boolean changed = mergeTrust();
+            boolean changed = !delegated() && mergeTrust();
             boolean autoCutCreated = delivery.ensureAutoCut();
             JSONObject state = publish();
             if (!state.getBoolean("enabled")) throw new HotPatchRejected(
@@ -522,6 +645,7 @@ final class OnDeviceHotPatchService {
     }
 
     private void requireTrust() throws HotPatchRejected {
+        if (delegated()) return;
         JSONObject doc = trustDocument();
         if (doc == null || !signer.trustedBy(doc))
             throw new HotPatchRejected("HOTPATCH_TRUST_MISSING", "device key missing from the configured trust file");
@@ -710,6 +834,7 @@ final class OnDeviceHotPatchService {
                 .put("enabled", trusted && autoCut)
                 .put("signerPresent", signer != null)
                 .put("trustInstalled", trusted)
+                .put("trustSource", delegated() ? "signed-host" : "system")
                 .put("autoCut", autoCut)
                 .put("activationProblem", problem == null ? JSONObject.NULL : problem)
                 .put("key", signer == null ? JSONObject.NULL : new JSONObject().put("keyId", signer.keyId()))

@@ -17,7 +17,12 @@ Change the phone's own behaviour while it runs. Every lane rolls itself back whe
 detect (a crash, no first frame within 1.5 s, a probe that fails). It cannot detect "works but looks wrong": for that,
 undo.
 
-For editable object capabilities, check [livecap](references/livecap.md) first. Only use operations reported available.
+For an existing action on a known object, check [livecap](references/livecap.md). When the request
+calls for new behavior, inspect the real target and write the required code. Do not redirect the owner
+to a configuration editor. Read `liveui/status` and [check the installed base](references/liveui.md#prepare-the-installed-base)
+before changing source. On a provisioned development host the Agent can run `liveui/bootstrap` once
+to prepare the phone's own compiler and versioned source. Preview, bind the checked plan on apply,
+then verify the actual feature from its usual entry point. A commit alone cannot establish success.
 
 ## How to call
 

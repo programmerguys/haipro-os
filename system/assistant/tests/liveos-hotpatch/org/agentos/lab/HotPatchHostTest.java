@@ -61,6 +61,7 @@ public final class HotPatchHostTest {
         keyDerivationMatchesJca();
         deviceKeyFile();
         deliveryProtocol();
+        factoryProtocol();
         incompleteActivation();
         endToEnd();
         receiptRecovery();
@@ -353,6 +354,106 @@ public final class HotPatchHostTest {
         Files.createSymbolicLink(linkedInbox.toPath(), inbox.toPath());
         rejects("HOTPATCH_INBOX_INVALID", () -> new HotInboxDelivery(linkedInbox.getParentFile().getParentFile(), fs).deliver(overlay, manifest, 0));
         rejects("HOTPATCH_APP_MISSING", () -> new HotInboxDelivery(new File(app, "nope"), fs).deliver(overlay, manifest, 0));
+    }
+
+    private static final class Factory {
+        final File app = fakeApp(), inbox = new File(app, "files/hot_inbox");
+        final File vendor = fx("base/vendor.hbc"), layer = fx("base/app.hbc");
+        final String id = "factory-" + "e".repeat(48);
+        final HotPatchSigner signer = HotPatchSigner.loadOrCreate(Files.createTempDirectory("fixture-key").toFile(), true);
+        final File state = new File(app, "files/hot_slots/active_slot.json");
+        Factory() throws Exception {
+            Files.createDirectories(state.getParentFile().toPath());
+            Files.writeString(state.toPath(), new JSONObject().put("schema", "haipro.hot-slots/1").put("active", "builtin")
+                    .put("status", "COMMITTED").put("rollbackFloor", 0).put("slots", new JSONObject()).toString());
+        }
+        File at(String file) { return new File(inbox, file); }
+        HotPatchSigner.LayerRef ref(File file) throws Exception {
+            return new HotPatchSigner.LayerRef(HotPatchSigner.sha256Hex(bytes(file)), file.length());
+        }
+        byte[] signed(long createdAt) throws Exception { return signer.signFactoryManifest(id, ref(vendor), ref(layer), 1, createdAt); }
+        HotInboxDelivery.Result send(HotInboxDelivery.Fs fs, long createdAt) throws Exception {
+            return new HotInboxDelivery(app, fs).deliverFactory(vendor, layer, signed(createdAt), 0);
+        }
+        void interruptBefore(String next) throws Exception {
+            HotInboxDelivery.NioFs fs = new HotInboxDelivery.NioFs() {
+                @Override public void create(File file, byte[] data, HotInboxDelivery.Owner owner, int mode) throws Exception {
+                    super.create(file, data, owner, mode);
+                    if (file.getName().endsWith(next + ".tmp")) throw new java.io.IOException("injected stop");
+                }
+            };
+            try { send(fs, 100); throw new AssertionError("missed injection " + next); }
+            catch (java.io.IOException injected) { eq("injected stop", injected.getMessage(), "fault point"); }
+            check(!at("manifest.json").exists(), "no trigger on partial transfer");
+        }
+    }
+
+    static void factoryProtocol() throws Exception {
+        RecordingFs fs = new RecordingFs();
+        for (String name : List.of("manifest.json.part", ".atomic.part", ".atomic", "app.hbc.part", "vendor.hbc", "app.hbc",
+                "overlay.hbc", "third-party.part")) {
+            Factory f = new Factory();
+            Files.writeString(f.at(name).toPath(), "in flight");
+            rejects("HOTPATCH_INBOX_BUSY", () -> f.send(fs, 100));
+            eq("in flight", read(f.at(name)), "unrelated publisher preserved " + name);
+            eq(1, f.inbox.list().length, "no writes before checking the entire inbox");
+        }
+        for (String next : List.of("vendor.hbc", "app.hbc", ".atomic", "manifest.json")) {
+            Factory f = new Factory();
+            f.interruptBefore(next);
+            eq("pending", f.send(fs, 101).outcome, "restart resumes interrupted " + next);
+            check(Arrays.equals(bytes(f.vendor), bytes(f.at("vendor.hbc"))) && Arrays.equals(bytes(f.layer), bytes(f.at("app.hbc"))),
+                    "exact factory layers");
+            check(Arrays.equals(f.signed(101), bytes(f.at("manifest.json"))), "new signature only");
+            eq(HotPatchSigner.sha256Hex(f.signed(101)), read(f.at(".atomic")), "new atomic marker");
+            rejects("HOTPATCH_INBOX_BUSY", () -> f.send(fs, 102));
+            check(Arrays.equals(f.signed(101), bytes(f.at("manifest.json"))), "no replay before consumption");
+        }
+        Factory replaced = new Factory();
+        replaced.interruptBefore("app.hbc");
+        Files.delete(replaced.at("vendor.hbc").toPath());
+        Files.copy(replaced.vendor.toPath(), replaced.at("vendor.hbc").toPath());
+        rejects("HOTPATCH_INBOX_BUSY", () -> replaced.send(fs, 102));
+        check(!replaced.at("app.hbc").exists(), "an identical layer from a different writer is not ours");
+        Factory modified = new Factory();
+        modified.interruptBefore(".atomic");
+        Files.writeString(modified.at("app.hbc").toPath(), "other");
+        rejects("HOTPATCH_INBOX_BUSY", () -> modified.send(fs, 103));
+        eq("other", read(modified.at("app.hbc")), "partial ownership alone never authorizes modified bytes");
+        Factory raced = new Factory();
+        rejects("HOTPATCH_INBOX_BUSY", () -> raced.send(new HotInboxDelivery.NioFs() {
+            @Override void adopted(File file, HotInboxDelivery.Owner owner, int mode) throws Exception {
+                if (file.getName().endsWith("manifest.json.tmp")) Files.writeString(raced.at("manifest.json").toPath(), "other");
+            }
+        }, 105));
+        eq("other", read(raced.at("manifest.json")), "a concurrently placed manifest is never replaced");
+        Factory quarantined = new Factory();
+        rejects("HOTPATCH_QUARANTINED", () -> quarantined.send(new HotInboxDelivery.NioFs() {
+            @Override void adopted(File file, HotInboxDelivery.Owner owner, int mode) throws Exception {
+                if (file.getName().endsWith("manifest.json.tmp"))
+                    Files.writeString(new File(quarantined.state.getParentFile(), "quarantine.list").toPath(), quarantined.id);
+            }
+        }, 105));
+        check(!quarantined.at("manifest.json").exists(), "new quarantine blocks the final publish");
+        Factory linked = new Factory();
+        Files.createSymbolicLink(linked.at("manifest.json.part").toPath(), linked.vendor.toPath().toAbsolutePath());
+        rejects("HOTPATCH_INBOX_BUSY", () -> linked.send(fs, 106));
+        check(Files.isSymbolicLink(linked.at("manifest.json.part").toPath()), "leave linked partial alone");
+        Factory rejected = new Factory();
+        rejected.send(fs, 105);
+        for (String name : List.of("manifest.json", "vendor.hbc", "app.hbc")) Files.delete(rejected.at(name).toPath());
+        rejects("HOTPATCH_INBOX_BUSY", () -> rejected.send(fs, 106));
+        Files.writeString(rejected.at("last_result.json").toPath(), new JSONObject().put("result", "rejected")
+                .put("manifestSha256", "0".repeat(64)).toString());
+        rejects("HOTPATCH_INBOX_BUSY", () -> rejected.send(fs, 106));
+        Files.writeString(rejected.at("last_result.json").toPath(), new JSONObject().put("result", "rejected")
+                .put("manifestSha256", HotPatchSigner.sha256Hex(rejected.signed(105))).toString());
+        eq("pending", rejected.send(fs, 106).outcome, "a late exact rejection permits a newly signed attempt");
+        check(Arrays.equals(rejected.signed(106), bytes(rejected.at("manifest.json"))), "only use the new envelope");
+        Factory committed = new Factory();
+        Files.writeString(committed.state.toPath(), new JSONObject(read(committed.state)).put("rollbackFloor", 1).toString());
+        rejects("LIVE_BASE_CONFLICT", () -> committed.send(fs, 106));
+        eq(0, committed.inbox.list().length, "cannot replay the index of a completed build");
     }
 
     // ------------------------------------------------------------------------------------------ end to end

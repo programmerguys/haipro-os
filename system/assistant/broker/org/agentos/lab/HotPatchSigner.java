@@ -212,6 +212,21 @@ final class HotPatchSigner {
         return PyJson.compact(p);
     }
 
+    /** A factory split is a complete signed v2 payload. No reuse of an existing slot is implied. */
+    byte[] signFactoryManifest(String buildId, LayerRef vendor, LayerRef app, long rollbackIndex, long createdAt) throws Exception {
+        checkIds(buildId, rollbackIndex);
+        if (vendor.size + app.size > MAX_LAYER_BYTES) throw new HotPatchRejected("HOTPATCH_OVERLAY_TOO_LARGE", "total size");
+        Map<String, Object> p = new TreeMap<>();
+        p.put("schema", PAYLOAD_SCHEMA_V2);
+        p.put("buildId", buildId);
+        p.put("rollbackIndex", rollbackIndex);
+        p.put("minAbi", 1L);
+        p.put("createdAt", createdAt);
+        p.put("layout", LAYOUT_SPLIT);
+        p.put("layers", List.of(layer("vendor.hbc", vendor.sha256, vendor.size), layer("app.hbc", app.sha256, app.size)));
+        return envelope(PyJson.compact(p));
+    }
+
     private static void checkIds(String buildId, long rollbackIndex) throws HotPatchRejected {
         if (buildId == null || !BUILD_ID.matcher(buildId).matches()) throw new HotPatchRejected("HOTPATCH_BUILD_ID_INVALID", String.valueOf(buildId));
         if (rollbackIndex < 0) throw new HotPatchRejected("HOTPATCH_INDEX_INVALID", String.valueOf(rollbackIndex));
