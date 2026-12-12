@@ -101,6 +101,16 @@ public final class AgentGatewayProtocolTest {
         rejectsWithCode("INVALID_ARGUMENT", () -> AgentGatewayProtocol.request("mainReply", new JSONObject(protectedRead.toString()).put("action", "write").toString()));
     }
     public static void main(String[] args) throws Exception {
+        for (String op : AgentGatewayProtocol.LIVE_CAP_OPERATIONS) {
+            JSONObject argsForCap = new JSONObject().put("operation", op).put("args", new JSONObject());
+            AgentGatewayProtocol.request("livecap", argsForCap.toString());
+            JSONObject wire = AgentGatewayProtocol.liveCapExchange(op, argsForCap.getJSONObject("args"));
+            check(wire.getString("op").equals("haipro") && wire.getString("action").equals("livecap/" + op));
+        }
+        rejects(() -> AgentGatewayProtocol.liveCapExchange("policy/put", new JSONObject()));
+        for (String reserved : new String[]{"op","action","callerUid","androidUserId","callerConversationId","callerThreadId","callerSessionId"})
+            rejects(() -> AgentGatewayProtocol.liveCapExchange("plan", new JSONObject().put(reserved, "forged")));
+
         // BUG-0063: TAKU's conversation is one shared record; "" (no thread yet) is a value, not a missing ID.
         check(AgentGatewayProtocol.request("readMainThread", "{}").length() == 0);
         check(AgentGatewayProtocol.request("setMainThread", "{\"threadId\":\"\"}").getString("threadId").isEmpty());

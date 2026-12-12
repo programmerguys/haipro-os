@@ -13,16 +13,25 @@ import static org.agentos.lab.LiveCapabilityStore.*;
 final class LiveCapabilityActions implements LiveOsFamilies.Family {
     private final LiveCapabilityStore store;
     private final IntSupplier foreground;
-    private static final Set<String> INSTALLED = Set.of("describe", "status", "receipt");
+    private final LiveCapabilityDefinitions definitions;
+    private final LiveCapabilitySources sources;
+    private static final Set<String> INSTALLED = Set.of("describe", "status", "receipt",
+            "list", "get", "resolve", "state", "snapshot", "changes", "plan", "preview", "apply", "disable", "enable", "inspect");
 
     LiveCapabilityActions(File haipro) {
         this(new LiveCapabilityStore(new File(haipro, "livecap/0")), () -> {
             try { return PhoneSurf.currentUser(); } catch (Exception unavailable) { return -1; }
-        });
+        }, LiveCapabilitySources.device(haipro));
     }
 
     LiveCapabilityActions(LiveCapabilityStore store, IntSupplier foreground) {
+        this(store, foreground, new LiveCapabilitySources(store.directory, JSONArray::new));
+    }
+
+    LiveCapabilityActions(LiveCapabilityStore store, IntSupplier foreground, LiveCapabilitySources sources) {
         this.store = store;
+        this.sources = sources;
+        definitions = new LiveCapabilityDefinitions(store, System::currentTimeMillis);
         this.foreground = foreground;
     }
 
@@ -67,11 +76,37 @@ final class LiveCapabilityActions implements LiveOsFamilies.Family {
             return new JSONObject().put("schema", "haipro.live-capability/1").put("abi", 1)
                     .put("operations", ops).put("receiptRetention", MAX_RECEIPTS);
         }
-        if (method.equals("status")) {
-            only(args);
+        if (method.equals("status") || method.equals("snapshot") || method.equals("changes")) {
+            only(args, "seq", "boot");
             JSONObject current = store.snapshot();
-            return new JSONObject().put("schema", current.getString("schema")).put("rootRev", current.getString("rootRev"))
+            JSONObject status = new JSONObject().put("schema", current.getString("schema")).put("rootRev", current.getString("rootRev"))
                     .put("seq", current.getLong("seq")).put("count", current.getJSONObject("active").length());
+            if (method.equals("changes") && current.getLong("seq") == args.optLong("seq",-1)) return status.put("unchanged",true);
+            return status.put("active",current.getJSONObject("active"));
+        }
+        if (method.equals("list")) {
+            only(args,"type","limit","offset");
+            require("task".equals(args.optString("type","task")), "UNSUPPORTED_TARGET");
+            JSONArray rows=sources.list(), page=new JSONArray();
+            int start=args.optInt("offset",0),limit=args.optInt("limit",20);
+            require(start>=0 && limit>=1 && limit<=50,"INVALID_PAGE");
+            for(int i=start;i<rows.length() && page.length()<limit;i++) page.put(rows.get(i));
+            return new JSONObject().put("items",page).put("offset",start)
+                    .put("hasMore",start+page.length()<rows.length()).put("source","fusion-recent");
+        }
+        if(method.equals("resolve") || method.equals("get")) {
+            only(args,"type","selector","objectRef");
+            require("task".equals(args.optString("type","task")), "UNSUPPORTED_TARGET");
+            JSONObject selector=args.has("selector")?args.getJSONObject("selector"):
+                    new JSONObject().put("objectRef",key(args,"objectRef"));
+            return LiveCapabilitySources.resolve(sources.list(),selector);
+        }
+        if(method.equals("inspect") || method.equals("state")) {
+            only(args,"capId");
+            JSONObject current = store.snapshot();
+            JSONObject entry=current.getJSONObject("active").optJSONObject(key(args,"capId"));
+            require(entry!=null,"CAPABILITY_NOT_FOUND");
+            return entry.put("rootRev",current.getString("rootRev"));
         }
         if (method.equals("receipt")) {
             only(args, "operationId", "requestId");
@@ -81,6 +116,18 @@ final class LiveCapabilityActions implements LiveOsFamilies.Family {
             require(receipt != null, "RECEIPT_NOT_FOUND");
             return receipt;
         }
-        throw new Refusal("LIVE_CAP_NOT_READY");
+        switch(method) {
+            case "plan": return definitions.plan(args);
+            case "preview": {
+                only(args,"planId","planDigest","targets");
+                JSONObject plan=definitions.preview(args);
+                String id=plan.getJSONObject("definition").getString("capId");
+                JSONObject current=store.snapshot();
+                require(current.getString("rootRev").equals(plan.getString("expectedRootRev")),"PLAN_STALE");
+                return plan.put("previous",current.getJSONObject("active").opt(id)).put("effectCount",0);
+            }
+            case "apply": case "disable": case "enable": return definitions.mutate(method,args);
+            default: throw new Refusal("LIVE_CAP_NOT_READY");
+        }
     }
 }

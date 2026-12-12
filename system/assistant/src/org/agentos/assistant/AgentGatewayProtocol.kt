@@ -59,7 +59,7 @@ internal class AgentGatewayProtocol private constructor() {
             "artifacts/publish", "artifacts/mark", "artifacts/list", "artifacts/read", "files/read",
             "remote/nodes",
             "github/status", "github/config", "github/token/set", "github/token/clear",
-            "fusion",
+            "fusion", "livecap",
             COMPOSER_READ, COMPOSER_WRITE, COMPOSER_IMPORT, COMPOSER_MOVE, COMPOSER_RECEIPT, COMPOSER_ATTACH,
             COMPOSER_REMOVE, COMPOSER_PLUGIN_ADD, COMPOSER_PLUGIN_REMOVE, COMPOSER_QUOTE_SET, COMPOSER_QUOTE_CLEAR, COMPOSER_OPTIONS_READ, COMPOSER_OPTIONS_WRITE, COMPOSER_SUBMIT, COMPOSER_SETTLE, COMPOSER_RELEASE,
             COMPOSER_HANDOFF, COMPOSER_RESTORE, COMPOSER_RESTORE_TASK, COMPOSER_CREATE_THREAD, COMPOSER_PRESERVE_DRAFT,
@@ -111,6 +111,23 @@ internal class AgentGatewayProtocol private constructor() {
             "saved/add", "saved/list", "saved/get", "saved/delete", "saved/read", "entry/oneshot",
             "rules/get", "rules/set", "rules/recent", "apps/list",
             "wheel/recommend", "fleet/status", "fleet/handoff")
+
+        // Explicit on both sides. A new broker write does not become an app operation automatically.
+        @JvmField val LIVE_CAP_OPERATIONS: Set<String> = java.util.Set.of(
+            "describe", "status", "receipt", "resolve", "list", "get",
+            "plan", "apply", "invoke", "state", "snapshot", "changes",
+            "inspect", "preview", "history", "diff", "disable", "enable",
+            "undo", "export", "import-preview", "group/get", "group/retry", "group/stop")
+
+        @JvmStatic
+        @Throws(Exception::class)
+        fun liveCapExchange(operation: String, args: JSONObject): JSONObject {
+            if (operation !in LIVE_CAP_OPERATIONS) throw IOException("UNSUPPORTED_LIVECAP_OPERATION")
+            for (key in arrayOf("op", "action", "callerUid", "androidUserId", "callerConversationId", "callerSessionId", "callerThreadId")) {
+                if (args.has(key)) throw IOException("UNSUPPORTED_PARAMETER")
+            }
+            return JSONObject(args.toString()).put("op", "haipro").put("action", "livecap/$operation")
+        }
 
         /** The task-service control call one `fusion` operation becomes: `{...args, op: "haipro", action: "fusion/<operation>"}`. */
         @JvmStatic
@@ -608,7 +625,7 @@ internal class AgentGatewayProtocol private constructor() {
                 "pluginManager" -> java.util.Set.of("operation", "argument", "name", "arguments")
                 "decide" -> java.util.Set.of("state", "questions")
                 "generateUi" -> java.util.Set.of("requestId", "instructions", "prompt", "catalogVersion")
-                "panels", "cardView", "events", "screens", "delegates", "fusion" -> java.util.Set.of("operation", "args")
+                "panels", "cardView", "events", "screens", "delegates", "fusion", "livecap" -> java.util.Set.of("operation", "args")
                 "setSystemAi" -> java.util.Set.of("enabled")
                 "bindSystemAiModel" -> java.util.Set.of("scene", "model")
                 "restoreSystemAi" -> java.util.Set.of("undo")
@@ -675,6 +692,9 @@ internal class AgentGatewayProtocol private constructor() {
                 val operation = text(input, "operation", 16)
                 if (operation !in DELEGATE_OPERATIONS) throw IOException("UNSUPPORTED_DELEGATE_OPERATION")
                 delegateExchange(operation, input.getJSONObject("args"))
+            }
+            if (action == "livecap") {
+                liveCapExchange(text(input, "operation", 32), input.getJSONObject("args"))
             }
             if (action == "fusion") {
                 // As for `delegates`: the gateway names the native operation; the task service validates `args`.

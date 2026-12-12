@@ -65,6 +65,7 @@ class LiveLabActivity : Activity() {
   private var state: LiveLabIslandPayloads.State? = null
   private val logLines = ArrayDeque<String>()
 
+  private lateinit var capabilityStatus: TextView
   private lateinit var islandStatus: TextView
   private lateinit var busStatus: TextView
   private lateinit var switchStatus: TextView
@@ -469,7 +470,24 @@ class LiveLabActivity : Activity() {
 
   // ---- common ----------------------------------------------------------------------------------------------------
 
+  private fun reloadCapabilities() {
+    work {
+      val label = runCatching {
+        val status = LiveCapGateway.call(this, "status")
+        val entries = status.getJSONObject("active")
+        val names = entries.keys().asSequence().sorted().joinToString(" · ") {
+          val enabled = entries.getJSONObject(it).getBoolean("enabled")
+          if (enabled) it else "$it（停用）"
+        }
+        "Broker · #${status.getLong("seq")} · ${entries.length()} 项能力" +
+          "\n${status.getString("rootRev")}" + if (names.isEmpty()) "" else "\n$names"
+      }.getOrElse { "无法读取 Broker · ${it.message?.take(80) ?: "UNAVAILABLE"}" }
+      main.post { if (!isFinishing && !isDestroyed) capabilityStatus.text = label }
+    }
+  }
+
   private fun refreshAll() {
+    reloadCapabilities()
     refreshIsland()
     renderBus()
     renderSwitches()
@@ -499,6 +517,10 @@ class LiveLabActivity : Activity() {
     column.addView(text("Live Lab", 28f, FG, bold = true))
     column.addView(text("活体测试台 · 不连电脑，一键弹出原版挖孔灵动岛和各个活体界面", 13f, FG_DIM).apply { setPadding(0, dp(4), 0, dp(12)) })
 
+    capabilityStatus = status()
+    column.addView(section("LiveOS · 对象能力", capabilityStatus, listOf(
+      "刷新生效版本" to ::reloadCapabilities
+    )))
     islandStatus = status()
     column.addView(section("① 原版摄像头挖孔灵动岛（SystemUI）", islandStatus, listOf(
       "弹出 · 任务进行中" to { pop(LiveLabIslandPayloads.Scene.TASK) },

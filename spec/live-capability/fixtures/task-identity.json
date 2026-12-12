@@ -1,0 +1,11 @@
+{
+  "rows": [
+    {"id":"10","threadId":"shared","source":"task","state":"running"},
+    {"id":"11","threadId":"shared","source":"task","state":"running"}
+  ],
+  "runtime": [
+    {"taskId":"10","threadId":"shared","turnId":"sameTurn"},
+    {"taskId":"11","threadId":"shared","turnId":"sameTurn","carrierTaskId":"10"}
+  ],
+  "expected":{"threadLookup":"OBJECT_AMBIGUOUS","comparison":"SAME_RUN"}
+}

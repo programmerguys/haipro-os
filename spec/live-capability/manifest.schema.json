@@ -1,0 +1,36 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "A portable, declarative LiveOS object capability",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "abi", "capId", "targets", "steps"],
+  "properties": {
+    "schema": {"const":"haipro.live-capability/1"},
+    "abi": {"const":1},
+    "capId": {"$ref":"#/definitions/name"},
+    "targets": {
+      "type":"object","required":["type","arity"],"additionalProperties":false,
+      "properties":{"type":{"enum":["task","screenshot"]},"arity":{"enum":[1,2]},"distinctRuns":{"type":"boolean"}}
+    },
+    "requires":{"$ref":"#/definitions/keys"},
+    "dependsOn":{"$ref":"#/definitions/keys"},
+    "writeSet":{"$ref":"#/definitions/keys"},
+    "steps":{"type":"array","minItems":1,"maxItems":3,"items":{
+      "type":"object","required":["id","kind"],"additionalProperties":false,
+      "properties":{
+        "id":{"type":"string","pattern":"^[a-zA-Z0-9][a-zA-Z0-9:_.-]{0,127}$"},
+        "kind":{"enum":["allTerminal","compareClaims","project"]},
+        "show":{"enum":["all","differences","progress","elapsed","compact","citation"]},
+        "after":{"type":"array","minItems":1,"maxItems":1,"items":{"type":"string"}},
+        "coverage":{"const":"full"},"equal":{"const":"oneLine"},"inputs":{"const":["left","right"]}
+      }
+    }},
+    "notify":{"type":"object","additionalProperties":false,
+      "required":["memberDone","needs","failed","groupDone"],
+      "properties":{"memberDone":{"enum":["inherit","defer"]},"needs":{"const":"inherit"},"failed":{"const":"inherit"},"groupDone":{"const":"once"}}}
+  },
+  "definitions": {
+    "name":{"type":"string","pattern":"^[a-z][a-z0-9.-]{0,63}$"},
+    "keys":{"type":"array","uniqueItems":true,"maxItems":16,"items":{"$ref":"#/definitions/name"}}
+  }
+}
