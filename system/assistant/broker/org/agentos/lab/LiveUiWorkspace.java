@@ -3,7 +3,8 @@ package org.agentos.lab;
 
 import java.io.File;
 import java.io.IOException;
-import java.io.OutputStream;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -50,7 +51,13 @@ final class LiveUiWorkspace {
 
     final File dir;
 
-    LiveUiWorkspace(File dir) { this.dir = dir; }
+    private final boolean durable;
+
+    LiveUiWorkspace(File dir) { this(dir, true); }
+    private LiveUiWorkspace(File dir, boolean durable) { this.dir = dir; this.durable = durable; }
+
+    /** Never a published root. Its owner either deletes the scratch tree or seals it as one unit. */
+    static LiveUiWorkspace scratch(File dir) { return new LiveUiWorkspace(dir, false); }
 
     // ------------------------------------------------------------------------------------------------ path keys
 
@@ -160,7 +167,7 @@ final class LiveUiWorkspace {
             throw new HotPatchRejected("LIVE_UI_PATH_INVALID", key + " is not a regular file");
         }
         mkdirs(target.getParent());
-        writeFile(target, data);
+        writeFile(target, data, durable, durable);
     }
 
     /** True when the file was there. */
@@ -169,6 +176,7 @@ final class LiveUiWorkspace {
         if (!Files.exists(target, LinkOption.NOFOLLOW_LINKS)) return false;
         if (!Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) throw new HotPatchRejected("LIVE_UI_PATH_INVALID", key + " is not a regular file");
         Files.delete(target);
+        if (durable) HotPatchSigner.syncDirectory(target.getParent());
         return true;
     }
 
@@ -182,6 +190,7 @@ final class LiveUiWorkspace {
             if (!Files.exists(at, LinkOption.NOFOLLOW_LINKS)) {
                 Files.createDirectory(at);
                 ownerOnly(at, true);
+                if (durable) HotPatchSigner.syncDirectory(at.getParent());
             } else if (!Files.isDirectory(at, LinkOption.NOFOLLOW_LINKS)) {
                 throw new HotPatchRejected("LIVE_UI_PATH_INVALID", root.relativize(at) + " is not a directory");
             }
@@ -190,13 +199,20 @@ final class LiveUiWorkspace {
 
     /** A fresh temporary file (never through a link), then an atomic rename over the target. */
     static void writeFile(Path target, byte[] data) throws IOException {
+        writeFile(target, data, true, true);
+    }
+
+    static void writeFile(Path target, byte[] data, boolean sealFile, boolean sealParent) throws IOException {
         Path temp = target.resolveSibling("." + target.getFileName() + ".tmp-" + System.nanoTime());
         try {
-            try (OutputStream out = Files.newOutputStream(temp, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
-                out.write(data);
+            try (FileChannel out = FileChannel.open(temp, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
+                ownerOnly(temp, false);
+                ByteBuffer bytes = ByteBuffer.wrap(data);
+                while (bytes.hasRemaining()) out.write(bytes);
+                if (sealFile) out.force(true);
             }
-            ownerOnly(temp, false);
             Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            if (sealParent) HotPatchSigner.syncDirectory(target.getParent());
         } finally {
             Files.deleteIfExists(temp);
         }
@@ -255,19 +271,21 @@ final class LiveUiWorkspace {
     /** Replaces the whole tree with {@code files}: built beside it, then swapped in by rename. */
     static void replaceTree(File dir, Map<String, byte[]> files) throws Exception {
         File parent = dir.getParentFile();
-        if (!parent.isDirectory() && !parent.mkdirs()) throw new IOException("cannot create " + parent);
+        HotPatchSigner.ensureDirectory(parent.toPath());
         File incoming = new File(parent, "." + dir.getName() + ".incoming-" + System.nanoTime());
-        File outgoing = new File(parent, "." + dir.getName() + ".old-" + System.nanoTime());
         try {
             Files.createDirectory(incoming.toPath());
             ownerOnly(incoming.toPath(), true);
-            LiveUiWorkspace fresh = new LiveUiWorkspace(incoming);
+            LiveUiWorkspace fresh = scratch(incoming);
             for (Map.Entry<String, byte[]> e : files.entrySet()) fresh.write(e.getKey(), e.getValue());
-            if (Files.exists(dir.toPath(), LinkOption.NOFOLLOW_LINKS)) Files.move(dir.toPath(), outgoing.toPath(), StandardCopyOption.ATOMIC_MOVE);
-            Files.move(incoming.toPath(), dir.toPath(), StandardCopyOption.ATOMIC_MOVE);
+            EvolveKit.publishTree(incoming, dir, true, target -> {
+                // An interrupted swap can leave a verified new tree beside a parked old one.
+                // Validate its readability before discarding that backup.
+                new LiveUiWorkspace(target).snapshot();
+                return null;
+            });
         } finally {
             EvolveKit.deleteTree(incoming);
-            EvolveKit.deleteTree(outgoing);
         }
     }
 }

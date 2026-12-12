@@ -8,6 +8,8 @@ import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -97,7 +99,7 @@ final class HotPatchSigner {
         if (Files.isSymbolicLink(dir.toPath()) || Files.isSymbolicLink(keyFile.toPath())) throw new HotPatchRejected("HOTPATCH_KEY_INVALID", "key path is a symbolic link");
         if (!keyFile.isFile()) {
             if (!create) return null;
-            if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("cannot create " + dir);
+            ensureDirectory(dir.toPath());
             ownerOnly(dir, true);
             byte[][] pair = generate();
             writeSecret(keyFile, pair[0]);
@@ -311,6 +313,27 @@ final class HotPatchSigner {
         }
     }
 
+    /** A rename is not durable until the directory holding the new name is durable. */
+    static void syncDirectory(Path directory) throws IOException {
+        try (FileChannel ch = FileChannel.open(directory, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
+            ch.force(true);
+        }
+    }
+
+    /** Make newly created ancestors reachable before relying on their children. */
+    static void ensureDirectory(Path directory) throws IOException {
+        if (Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) return;
+        Path parent = directory.toAbsolutePath().getParent();
+        if (parent == null || Files.exists(directory, LinkOption.NOFOLLOW_LINKS))
+            throw new IOException("not a directory: " + directory);
+        ensureDirectory(parent);
+        try { Files.createDirectory(directory); }
+        catch (java.nio.file.FileAlreadyExistsException race) {
+            if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) throw race;
+        }
+        syncDirectory(parent);
+    }
+
     /** Created 0600 before a single byte is written; then renamed into place. */
     private static void writeSecret(File target, byte[] data) throws IOException {
         File temp = new File(target.getParentFile(), target.getName() + ".tmp-" + System.nanoTime());
@@ -323,9 +346,14 @@ final class HotPatchSigner {
             } catch (UnsupportedOperationException noPosix) {
                 Files.write(temp.toPath(), new byte[0], StandardOpenOption.CREATE_NEW);
                 ownerOnly(temp, false);
-                Files.write(temp.toPath(), data, StandardOpenOption.TRUNCATE_EXISTING);
+                try (FileChannel ch = FileChannel.open(temp.toPath(), StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
+                    ByteBuffer bytes = ByteBuffer.wrap(data);
+                    while (bytes.hasRemaining()) ch.write(bytes);
+                    ch.force(true);
+                }
             }
             Files.move(temp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE);
+            syncDirectory(target.getAbsoluteFile().getParentFile().toPath());
         } finally {
             Files.deleteIfExists(temp.toPath());
         }
@@ -334,12 +362,13 @@ final class HotPatchSigner {
     static void writeAtomic(File target, byte[] data) throws IOException {
         File temp = new File(target.getParentFile(), target.getName() + ".tmp-" + System.nanoTime());
         try {
-            try (FileChannel ch = FileChannel.open(temp.toPath(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+            try (FileChannel ch = FileChannel.open(temp.toPath(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
                 ByteBuffer bytes = ByteBuffer.wrap(data);
                 while (bytes.hasRemaining()) ch.write(bytes);
                 ch.force(true);
             }
             Files.move(temp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            syncDirectory(target.getAbsoluteFile().getParentFile().toPath());
         } finally {
             Files.deleteIfExists(temp.toPath());
         }

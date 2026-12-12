@@ -94,6 +94,7 @@ final class LiveUiKit {
 
     /** An installed kit; refuses a damaged one and an esbuild that is not pinned. */
     static LiveUiKit open(File dir, Set<String> esbuildPins) throws Exception {
+        EvolveKit.recoverTree(dir);
         File manifest = new File(dir, MANIFEST);
         if (!manifest.isFile()) throw invalid(manifest + " is missing");
         LiveUiKit kit;
@@ -114,9 +115,19 @@ final class LiveUiKit {
 
     /** Unpacks {@code zip} into {@code kitsRoot/<baseBuildId>} (replacing an older copy) after checking every byte. */
     static LiveUiKit install(File zip, File kitsRoot, Set<String> esbuildPins) throws Exception {
+        return unpack(zip, kitsRoot, esbuildPins, true);
+    }
+
+    /** Verify inside a private temporary root. No directory here may become the installed kit. */
+    static LiveUiKit inspect(File zip, File kitsRoot, Set<String> esbuildPins) throws Exception {
+        return unpack(zip, kitsRoot, esbuildPins, false);
+    }
+
+    private static LiveUiKit unpack(File zip, File kitsRoot, Set<String> esbuildPins, boolean durable) throws Exception {
         if (Files.isSymbolicLink(zip.toPath()) || !zip.isFile()) throw new HotPatchRejected("LIVE_UI_ARG_INVALID", zip + " is not a regular file");
         if (zip.length() > MAX_ZIP_BYTES) throw invalid("zip larger than " + MAX_ZIP_BYTES + " bytes");
-        if (!kitsRoot.isDirectory() && !kitsRoot.mkdirs()) throw new IOException("cannot create " + kitsRoot);
+        if (durable) HotPatchSigner.ensureDirectory(kitsRoot.toPath());
+        else Files.createDirectories(kitsRoot.toPath());
         LiveUiWorkspace.ownerOnly(kitsRoot.toPath(), true);
         Map<String, byte[]> entries = new LinkedHashMap<>();
         long total = 0;
@@ -161,11 +172,10 @@ final class LiveUiKit {
         }
         if (!listed.isEmpty()) throw invalid("missing " + listed);
         File incoming = new File(kitsRoot, ".incoming-" + System.nanoTime());
-        File old = new File(kitsRoot, ".old-" + System.nanoTime());
         try {
             Files.createDirectory(incoming.toPath());
             LiveUiWorkspace.ownerOnly(incoming.toPath(), true);
-            LiveUiWorkspace tree = new LiveUiWorkspace(incoming);
+            LiveUiWorkspace tree = LiveUiWorkspace.scratch(incoming);
             for (Map.Entry<String, byte[]> e : entries.entrySet()) {
                 if (e.getKey().equals(MANIFEST) || e.getKey().equals(ESBUILD)) continue;
                 tree.write(e.getKey(), e.getValue());
@@ -173,23 +183,17 @@ final class LiveUiKit {
             File bin = new File(incoming, "bin");
             Files.createDirectory(bin.toPath());
             LiveUiWorkspace.ownerOnly(bin.toPath(), true);
-            LiveUiWorkspace.writeFile(new File(incoming, ESBUILD).toPath(), esbuild);
+            LiveUiWorkspace.writeFile(new File(incoming, ESBUILD).toPath(), esbuild, false, false);
             try {
                 Files.setPosixFilePermissions(new File(incoming, ESBUILD).toPath(), java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
             } catch (Exception unsupported) {
                 new File(incoming, ESBUILD).setExecutable(true, true);
             }
-            LiveUiWorkspace.writeFile(new File(incoming, MANIFEST).toPath(), manifestBytes);
+            LiveUiWorkspace.writeFile(new File(incoming, MANIFEST).toPath(), manifestBytes, false, false);
             File target = new File(kitsRoot, described.baseBuildId);
-            if (Files.exists(target.toPath(), LinkOption.NOFOLLOW_LINKS) && !target.renameTo(old)) throw new IOException("cannot move the previous kit aside");
-            if (!incoming.renameTo(target)) {
-                old.renameTo(target);
-                throw new IOException("cannot move the kit into place");
-            }
-            return open(target, esbuildPins);
+            return EvolveKit.publishTree(incoming, target, durable, placed -> open(placed, esbuildPins));
         } finally {
             EvolveKit.deleteTree(incoming);
-            EvolveKit.deleteTree(old);
         }
     }
 

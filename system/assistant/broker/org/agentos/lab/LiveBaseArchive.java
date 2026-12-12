@@ -237,7 +237,7 @@ final class LiveBaseArchive implements AutoCloseable {
     private EvolveKit checkedLinks() throws Exception {
         checkDirectory(evolve, 20_000);
         checkDirectory(liveui, LiveUiWorkspace.MAX_FILES + 2);
-        EvolveKit kit = EvolveKit.install(evolve, new File(scratch, "links"), staged -> {
+        EvolveKit kit = EvolveKit.inspect(evolve, new File(scratch, "links"), staged -> {
             match(baseBuildId.equals(staged.baseBuildId) && staged.hostAbi == 1, "evolve kit base");
             match(staged.vendor.sha256.equals(vendorSha) && staged.vendor.size == vendor.length()
                     && staged.app.sha256.equals(appSha) && staged.app.size == app.length(), "evolve kit layers");
@@ -262,7 +262,7 @@ final class LiveBaseArchive implements AutoCloseable {
     }
 
     private LiveUiKit checkedSources(EvolveKit kit) throws Exception {
-        LiveUiKit ui = LiveUiKit.install(liveui, new File(scratch, "sources"), LiveUiCompiler.defaultPins());
+        LiveUiKit ui = LiveUiKit.inspect(liveui, new File(scratch, "sources"), LiveUiCompiler.defaultPins());
         match(baseBuildId.equals(ui.baseBuildId) && !ui.files.isEmpty(), "live UI base");
         for (String key : ui.files.keySet()) {
             Long id = kit.table.id(key);

@@ -147,5 +147,19 @@ final class LiveBaseProvisionTest {
         eq("new local draft", Files.readString(workspaceSource), "failed validation retained user source");
         eq(saved, read(first.stateFile()), "failed validation retained published state");
         check(!root.resolve("archive").toFile().exists(), "factory path never archives existing edits");
+
+        // A power loss can leave zero-length extractor files with a durable, different owner draft.
+        // Only the matching installed signed base may supply new immutable tool bytes.
+        Files.write(manifest, new byte[0]);
+        JSONObject repair = new JSONObject();
+        reloaded.repairSource(base, repair);
+        check(!repair.getBoolean("workspaceReplaced") && !repair.getBoolean("workspaceMatchesHead"), "draft not adopted");
+        eq(base.sourceManifestSha, HotPatchSigner.sha256Hex(Files.readAllBytes(manifest)), "authenticated metadata restored");
+        eq("new local draft", Files.readString(workspaceSource), "repair retained local draft");
+        eq(saved, read(first.stateFile()), "repair preserved source head metadata");
+        Files.writeString(first.stateFile().toPath(), new JSONObject(saved).put("kit", "unrelated").toString());
+        rejects("LIVE_BASE_MISMATCH", () -> reloaded.repairSource(base, new JSONObject()));
+        eq("new local draft", Files.readString(workspaceSource), "refused repair kept local draft");
+        Files.writeString(first.stateFile().toPath(), saved);
     }
 }

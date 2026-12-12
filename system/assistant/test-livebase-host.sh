@@ -27,6 +27,7 @@ work="$(mktemp -d "$PWD/out/livebase-host/run.XXXXXXXX")"
 lab=system/assistant/broker/org/agentos/lab
 test=system/assistant/tests/livebase/org/agentos/lab
 "$JDK/bin/javac" --release 17 -encoding UTF-8 -Xlint:all -Werror -cp "$json" -d "$work" \
-    "$lab"/{EvolveKit,HotPatchRejected,HotPatchSigner,MicroLinker,LiveUiCompiler,LiveUiHermes,LiveUiKit,LiveUiWorkspace,LiveBaseArchive}.java \
-    "$test"/LiveBaseArchiveTest.java
+    "$lab"/{EvolveKit,HotPatchRejected,HotPatchSigner,MicroLinker,LiveUiCompiler,LiveUiHermes,LiveUiKit,LiveUiWorkspace,LiveUiHistory,LiveBaseArchive}.java \
+    "$test"/{LiveBaseArchiveTest,LiveTreePublicationTest}.java
 "$JDK/bin/java" -Djava.io.tmpdir="$work" -cp "$work:$json" org.agentos.lab.LiveBaseArchiveTest "$@"
+"$JDK/bin/java" -Djava.io.tmpdir="$work" -cp "$work:$json" org.agentos.lab.LiveTreePublicationTest "$@"

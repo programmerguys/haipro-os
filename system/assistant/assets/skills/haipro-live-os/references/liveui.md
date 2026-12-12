@@ -47,6 +47,26 @@ A restart of the Broker can require the same command to confirm the host's exist
 - This checks that code can be edited. Model access, the user's intended feature, target rendering and
   successful interaction still require separate checks.
 
+### Repair after interrupted storage
+
+For a broken installed kit, first check the current host with `livecap/runtime` and the Broker with
+`hotpatch/status`. If this host is running a previously committed build from its own offline base and
+the user requested recovery, the owner Agent may re-verify both packages and repair the immutable
+compiler and linker copies using the installed signed APK. No key, path or source is accepted.
+
+```sh
+content call --uri content://org.agentos.assistant.open-access --method liveui/repair-kits --arg '{}'
+```
+
+This cannot initialize a blank phone, switch slots or replace the editable tree. A different base,
+an unverified host, an unknown overlay or an inconsistent journal blocks recovery. Read `ready`,
+`effectiveBuildId` and `repair`. `historyObjects` counts only missing or empty objects recovered from
+the exact SHA-256 of the same path at the current revision. `workspaceReplaced` is false. A false
+`workspaceMatchesHead` means uncommitted or damaged source still needs review. Do not use `apply`
+on it. Inspect and export recoverable versions first. Only an explicit restoration request should
+check out the known good revision. Existing uncommitted files are preserved in a draft. Nonempty
+damaged objects must be inspected separately. Never guess content for an unmatched digest.
+
 ## What you can change
 
 Everything under `src/` that is `.ts`, `.tsx`, `.js`, `.jsx` or `.json`:

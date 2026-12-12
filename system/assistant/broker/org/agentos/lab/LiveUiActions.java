@@ -138,26 +138,62 @@ final class LiveUiActions implements LiveOsFamilies.Family, LiveOsFamilies.Insta
             throw new HotPatchRejected("LIVE_BASE_UNAVAILABLE", "hotpatch service missing");
         OnDeviceHotPatchService service = ((HotPatchActions) backend).service();
         if ("trust".equals(mode)) return service.deviceTrust(LiveBaseArchive.readBaseId(apk));
-        if (!"bootstrap".equals(mode) || runtime == null)
+        boolean repair = "repair".equals(mode);
+        if ((!repair && !"bootstrap".equals(mode)) || runtime == null)
             throw new HotPatchRejected("LIVE_BASE_INVALID", "unsupported operation");
         if (!lock.tryLock()) throw new HotPatchRejected("LIVE_BASE_BUSY", "editing in progress");
         try {
             load();
             ensureRoot();
-            if (kitError != null || (kit == null && stateFile().exists()))
+            if (!repair && (kitError != null || (kit == null && stateFile().exists())))
                 throw new HotPatchRejected("LIVE_BASE_CONFLICT", "existing state must be preserved");
             try (LiveBaseArchive base = LiveBaseArchive.open(apk, new File(config.root, "base-check"))) {
                 if (kit != null && !base.baseBuildId.equals(kit.baseBuildId))
                     throw new HotPatchRejected("LIVE_BASE_CONFLICT", "existing edits belong to another base");
                 File intent = new File(config.root, "factory.pending");
-                if (kit == null && (intent.exists() || workspaceDir().exists()) && !sameIntent(intent, base.archiveDigest))
+                if (!repair && kit == null && (intent.exists() || workspaceDir().exists())
+                        && !sameIntent(intent, base.archiveDigest))
                     throw new HotPatchRejected("LIVE_BASE_CONFLICT", "unowned working tree");
-                return service.bootstrap(apk, runtime, base.baseBuildId, base.vendor, base.app, base.evolve,
-                        base.vendorSha, base.appSha, base.linkDigest, () -> installFactorySource(base, intent));
+                if (repair) verifyRepairState(base.baseBuildId);
+                JSONObject recovered = new JSONObject();
+                JSONObject result = service.bootstrap(apk, runtime, base.baseBuildId, base.vendor, base.app, base.evolve,
+                        base.vendorSha, base.appSha, base.linkDigest, repair, () -> {
+                            if (repair) repairSource(base, recovered);
+                            else installFactorySource(base, intent);
+                        });
+                if (repair && recovered.length() > 0) result.put("repair", recovered);
+                return result;
             }
         } finally {
             lock.unlock();
         }
+    }
+
+    private void verifyRepairState(String baseId) throws Exception {
+        if (!Files.isRegularFile(stateFile().toPath(), LinkOption.NOFOLLOW_LINKS)
+                || !Files.isDirectory(workspaceDir().toPath(), LinkOption.NOFOLLOW_LINKS))
+            throw new HotPatchRejected("LIVE_BASE_CONFLICT", "no source state or workspace");
+        JSONObject previous = new JSONObject(new String(Files.readAllBytes(stateFile().toPath()), StandardCharsets.UTF_8));
+        if (!STATE_SCHEMA.equals(previous.opt("schema")) || !baseId.equals(previous.opt("kit")))
+            throw new HotPatchRejected("LIVE_BASE_MISMATCH", "persisted workspace belongs to a different base");
+    }
+
+    /** Repair only content-addressed data, never infer the intention behind a mutable draft.
+     * In particular, a legitimate empty file is indistinguishable from one lost on power-off. */
+    void repairSource(LiveBaseArchive base, JSONObject result) throws Exception {
+        verifyRepairState(base.baseBuildId);
+        Map<String, byte[]> edits = new LiveUiWorkspace(workspaceDir()).snapshot();
+        LiveUiKit fresh = LiveUiKit.install(base.liveui, kitsDir(), config.esbuildPins);
+        fresh.baselineFiles();
+        if (!fresh.baseBuildId.equals(base.baseBuildId)
+                || !base.sourceManifestSha.equals(HotPatchSigner.sha256Hex(
+                        Files.readAllBytes(new File(fresh.dir, LiveUiKit.MANIFEST).toPath()))))
+            throw new HotPatchRejected("LIVE_BASE_MISMATCH", "unexpected source metadata");
+        int count = history.recoverVerifiedHead(base.baseBuildId, edits);
+        kit = fresh;
+        kitError = null;
+        result.put("historyObjects", count).put("workspaceReplaced", false)
+                .put("workspaceMatchesHead", shas(changedFiles(fresh, edits)).equals(history.headTree()));
     }
 
     private static boolean sameIntent(File file, String digest) throws Exception {
@@ -314,10 +350,10 @@ final class LiveUiActions implements LiveOsFamilies.Family, LiveOsFamilies.Insta
                 }
             }
             out.put("filled", filled.size());
+            save(); // Delete prior kits only after the new durable state references this one.
             for (File other : listOrEmpty(kitsDir())) {
                 if (!other.getName().equals(installed.baseBuildId)) EvolveKit.deleteTree(other);
             }
-            save();
             return out.put("workspaceReset", reset).put("archived", archived == null ? JSONObject.NULL : archived);
         } finally {
             lock.unlock();
@@ -463,7 +499,7 @@ final class LiveUiActions implements LiveOsFamilies.Family, LiveOsFamilies.Insta
                                                   LiveUiCompiler.Exists exists) throws Exception {
         File input = Files.createTempDirectory(config.root.toPath(), ".checked-").toFile();
         try {
-            LiveUiWorkspace tree = new LiveUiWorkspace(input);
+            LiveUiWorkspace tree = LiveUiWorkspace.scratch(input);
             for (String key : keys) tree.write(key, files.get(key));
             return LiveUiCompiler.compile(k.esbuild(), input, keys, k.resolve, exists, new File(config.root, "tmp"));
         } finally {
@@ -972,7 +1008,7 @@ final class LiveUiActions implements LiveOsFamilies.Family, LiveOsFamilies.Insta
         }
         if (!changed) return null;
         File archive = new File(config.root, "archive");
-        if (!archive.isDirectory() && !archive.mkdirs()) throw new IOException("cannot create " + archive);
+        HotPatchSigner.ensureDirectory(archive.toPath());
         LiveUiWorkspace.ownerOnly(archive.toPath(), true);
         String name = (previousBase == null ? "unknown" : previousBase) + "-" + System.currentTimeMillis();
         Files.move(dir.toPath(), new File(archive, name).toPath());
@@ -990,7 +1026,7 @@ final class LiveUiActions implements LiveOsFamilies.Family, LiveOsFamilies.Insta
     private void ensureRoot() throws IOException {
         File root = config.root;
         if (Files.isSymbolicLink(root.toPath())) throw new IOException(root + " is a symbolic link");
-        if (!root.isDirectory() && !root.mkdirs()) throw new IOException("cannot create " + root);
+        HotPatchSigner.ensureDirectory(root.toPath());
         LiveUiWorkspace.ownerOnly(root.toPath(), true);
     }
 
@@ -1008,6 +1044,12 @@ final class LiveUiActions implements LiveOsFamilies.Family, LiveOsFamilies.Insta
     private void load() {
         if (loaded) return;
         loaded = true;
+        try {
+            if (EvolveKit.recoverTree(workspaceDir())) new LiveUiWorkspace(workspaceDir()).snapshot();
+        } catch (Exception damaged) {
+            kitError = "LIVE_UI_KIT_INVALID: cannot recover prior workspace";
+            return;
+        }
         String kitId = null;
         File file = stateFile();
         if (file.isFile()) {

@@ -148,7 +148,7 @@ final class OnDeviceHotPatchService {
 
     /** Call with the liveui lock held. The regular kit/apply paths serialize under these same locks. */
     JSONObject bootstrap(File apk, JSONObject runtime, String id, File vendor, File app, File evolve,
-                         String vendorSha, String appSha, String linkDigest, InstallSource installSource) throws Exception {
+                         String vendorSha, String appSha, String linkDigest, boolean repair, InstallSource installSource) throws Exception {
         if (!lock.tryLock()) throw new HotPatchRejected("LIVE_BASE_BUSY", "another update is in progress");
         try {
             load();
@@ -177,7 +177,14 @@ final class OnDeviceHotPatchService {
 
             HotInboxDelivery.BaseSlot active = delivery.committedBase(state, vendorSha, appSha);
             boolean initializing = active == null;
-            if (initializing) {
+            if (repair) {
+                File record = new File(workDir(), "state.json");
+                if (initializing || !Files.isRegularFile(record.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                        || !id.equals(new JSONObject(new String(Files.readAllBytes(record.toPath()), StandardCharsets.UTF_8)).opt("kit"))
+                        || !active.buildId.equals(plan.opt("buildId")) || !plan.optBoolean("committed")
+                        || !matches(committed, active))
+                    throw new HotPatchRejected("LIVE_BASE_MISMATCH", "repair requires the exact, running, committed lineage");
+            } else if (initializing) {
                 if (!"builtin".equals(state.active) || !plan.isNull("buildId")
                         || state.record("a") != null || state.record("b") != null || kit != null || committed != null)
                     throw new HotPatchRejected("LIVE_BASE_CONFLICT", "existing slot or kit must be preserved");
@@ -210,7 +217,7 @@ final class OnDeviceHotPatchService {
                     throw new HotPatchRejected("LIVE_BASE_STATE_UNKNOWN", "cannot confirm exact factory commit");
             }
             // A kill after commitment can resume here. Never advance an editor before the host.
-            if (kit == null) {
+            if (kit == null || repair) {
                 try {
                     installKit(evolve.getPath());
                 } catch (Exception failed) {
@@ -784,7 +791,7 @@ final class OnDeviceHotPatchService {
 
     private void save() throws Exception {
         File dir = workDir();
-        if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("cannot create " + dir);
+        HotPatchSigner.ensureDirectory(dir.toPath());
         JSONObject json = new JSONObject().put("schema", STATE_SCHEMA).put("rollbackIndex", rollbackIndex)
                 .put("kit", kit == null ? "" : kit.baseBuildId)
                 .put("committed", committed == null ? JSONObject.NULL : committed.toJson())
@@ -798,7 +805,7 @@ final class OnDeviceHotPatchService {
     private void saveQuarantine() {
         try {
             File dir = workDir();
-            if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("cannot create " + dir);
+            HotPatchSigner.ensureDirectory(dir.toPath());
             HotPatchSigner.writeAtomic(new File(dir, Quarantine.FILE), quarantine.toJson().toString().getBytes(StandardCharsets.UTF_8));
         } catch (Exception e) {
             System.err.println("hotpatch: quarantine not saved: " + e);

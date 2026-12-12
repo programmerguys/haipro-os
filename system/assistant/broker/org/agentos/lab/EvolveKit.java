@@ -5,8 +5,13 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.regex.Pattern;
@@ -75,6 +80,7 @@ final class EvolveKit {
     /** Loads an unpacked kit directory. */
     static EvolveKit open(File dir) throws HotPatchRejected {
         try {
+            recoverTree(dir);
             JSONObject kit = new JSONObject(read(new File(dir, "kit.json")));
             JSONObject links = new JSONObject(read(new File(dir, "linktable.json")));
             if (!LINKTABLE_SCHEMA.equals(links.optString("schema"))) throw invalid("linktable.json schema");
@@ -113,9 +119,19 @@ final class EvolveKit {
      * {@code baseCheck} accepted its {@code base}. Entry names are allow-listed (no traversal, no links).
      */
     static EvolveKit install(File zip, File kitsRoot, BaseCheck baseCheck) throws Exception {
+        return unpack(zip, kitsRoot, baseCheck, true);
+    }
+
+    /** Private, short-lived inspection by LiveBaseArchive. Never used for a published kit. */
+    static EvolveKit inspect(File zip, File kitsRoot, BaseCheck baseCheck) throws Exception {
+        return unpack(zip, kitsRoot, baseCheck, false);
+    }
+
+    private static EvolveKit unpack(File zip, File kitsRoot, BaseCheck baseCheck, boolean durable) throws Exception {
         if (zip == null || !zip.isFile() || Files.isSymbolicLink(zip.toPath())) throw new HotPatchRejected("HOTPATCH_ARG_INVALID", "path must be an evolve-kit.zip file");
         if (zip.length() > MAX_ZIP_BYTES) throw invalid("zip larger than " + MAX_ZIP_BYTES + " bytes");
-        if (!kitsRoot.isDirectory() && !kitsRoot.mkdirs()) throw new IOException("cannot create " + kitsRoot);
+        if (durable) HotPatchSigner.ensureDirectory(kitsRoot.toPath());
+        else Files.createDirectories(kitsRoot.toPath());
         File incoming = new File(kitsRoot, ".incoming-" + System.nanoTime());
         try {
             if (!incoming.mkdirs() || !new File(incoming, "modules").mkdirs()) throw new IOException("cannot create " + incoming);
@@ -138,22 +154,92 @@ final class EvolveKit {
                     if (total > MAX_ZIP_BYTES) throw invalid("uncompressed size larger than " + MAX_ZIP_BYTES + " bytes");
                     File out = new File(incoming, name);
                     if (out.exists()) throw invalid("duplicate entry " + name);
-                    Files.write(out.toPath(), data);
+                    Files.write(out.toPath(), data, StandardOpenOption.CREATE_NEW, LinkOption.NOFOLLOW_LINKS);
                 }
             }
             EvolveKit staged = open(incoming);
             baseCheck.accept(staged);
             File target = new File(kitsRoot, staged.baseBuildId);
-            File old = new File(kitsRoot, ".old-" + System.nanoTime());
-            if (target.exists() && !target.renameTo(old)) throw new IOException("cannot move the previous kit aside");
-            if (!incoming.renameTo(target)) {
-                old.renameTo(target);
-                throw new IOException("cannot move the kit into place");
-            }
-            deleteTree(old);
-            return open(target);
+            return publishTree(incoming, target, durable, EvolveKit::open);
         } finally {
             deleteTree(incoming);
+        }
+    }
+
+    /** Seal only a complete verified tree, content first and each directory once, bottom up.
+     * All callers write into a new, private staging directory owned by the Broker. */
+    private static void seal(Path dir) throws IOException {
+        try (var children = Files.newDirectoryStream(dir)) {
+            for (Path child : children) {
+                if (Files.isDirectory(child, LinkOption.NOFOLLOW_LINKS)) {
+                    seal(child);
+                } else {
+                    if (!Files.isRegularFile(child, LinkOption.NOFOLLOW_LINKS)) throw new IOException("unsafe staged entry");
+                    try (FileChannel file = FileChannel.open(child, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
+                        file.force(true);
+                    }
+                }
+            }
+        }
+        HotPatchSigner.syncDirectory(dir);
+    }
+
+    private static Path backup(Path target) {
+        return target.resolveSibling("." + target.getFileName() + ".previous");
+    }
+
+    /** An interrupted two-rename swap can leave the old directory parked. Restore it before
+     * opening the kit or workspace. Never replace an existing tree or follow a parked symlink. */
+    static synchronized boolean recoverTree(File directory) throws IOException {
+        Path target = directory.toPath();
+        Path old = backup(target);
+        if (Files.exists(target, LinkOption.NOFOLLOW_LINKS) || !Files.exists(old, LinkOption.NOFOLLOW_LINKS)) return false;
+        if (!Files.isDirectory(old, LinkOption.NOFOLLOW_LINKS)) throw new IOException("unsafe previous tree");
+        Files.move(old, target, StandardCopyOption.ATOMIC_MOVE);
+        HotPatchSigner.syncDirectory(target.toAbsolutePath().getParent());
+        return true;
+    }
+
+    interface Verify<T> { T read(File target) throws Exception; }
+
+    /** Caller holds its lane lock. Keep the previous tree intact until the replacement and its
+     * directory entry are durable and it can be reopened. Never delete a failed rollback. */
+    static <T> T publishTree(File incoming, File directory, boolean durable, Verify<T> verify) throws Exception {
+        Path target = directory.toPath(), old = backup(target), stage = incoming.toPath();
+        Path parent = target.toAbsolutePath().getParent();
+        if (!Files.isDirectory(stage, LinkOption.NOFOLLOW_LINKS)) throw new IOException("unsafe staged tree");
+        if (durable) seal(stage);
+        synchronized (EvolveKit.class) {
+            if (durable) recoverTree(directory);
+            boolean hadPrevious = Files.exists(target, LinkOption.NOFOLLOW_LINKS);
+            if (hadPrevious && !Files.isDirectory(target, LinkOption.NOFOLLOW_LINKS))
+                throw new IOException("unsafe destination tree");
+            if (Files.exists(old, LinkOption.NOFOLLOW_LINKS)) {
+                if (!hadPrevious || !Files.isDirectory(old, LinkOption.NOFOLLOW_LINKS))
+                    throw new IOException("unsafe previous tree");
+                // Interrupted after publishing a complete, durable tree. Validate before cleanup.
+                verify.read(directory);
+                deleteTree(old.toFile());
+            }
+            if (hadPrevious) Files.move(target, old, StandardCopyOption.ATOMIC_MOVE);
+            boolean swapped = false;
+            T result;
+            try {
+                if (durable && hadPrevious) HotPatchSigner.syncDirectory(parent);
+                Files.move(stage, target, StandardCopyOption.ATOMIC_MOVE);
+                swapped = true;
+                if (durable) HotPatchSigner.syncDirectory(parent);
+                result = verify.read(directory);
+            } catch (Exception failure) {
+                try {
+                    if (swapped) Files.move(target, stage, StandardCopyOption.ATOMIC_MOVE);
+                    if (hadPrevious) Files.move(old, target, StandardCopyOption.ATOMIC_MOVE);
+                    if (durable) HotPatchSigner.syncDirectory(parent);
+                } catch (Exception restore) { failure.addSuppressed(restore); }
+                throw failure;
+            }
+            if (hadPrevious) deleteTree(old.toFile());
+            return result;
         }
     }
 

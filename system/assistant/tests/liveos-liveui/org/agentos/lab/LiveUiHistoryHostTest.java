@@ -81,9 +81,72 @@ final class LiveUiHistoryHostTest {
     }
 
     static void run(File esbuild, String esbuildSha) throws Exception {
+        recoverVerifiedHead();
         lifecycle(esbuild, esbuildSha);
         effectiveHistory(esbuild, esbuildSha);
         limits(esbuild, esbuildSha);
+    }
+
+    static void recoverVerifiedHead() throws Exception {
+        File dir = Files.createTempDirectory("liveui-verified-head").toFile();
+        LiveUiHistory h = new LiveUiHistory(dir, 5);
+        String base = LiveUiHostTest.BASE, theme = "src/livehome/theme.ts", extra = "src/model/Local.ts";
+        byte[] gold = LiveUiHostTest.utf8(GOLD), orange = LiveUiHostTest.utf8(ORANGE);
+        byte[] raw = LiveUiHostTest.utf8("export const label = '原文';\r\n");
+        Map<String, byte[]> files = Map.of(theme, gold, extra, raw, "src/Empty.ts", new byte[0]);
+        eq(0, h.recoverVerifiedHead(base, files), "factory has nothing to recover");
+        check(!h.indexFile().exists(), "repair does not create an index");
+        LiveUiHistory.Rev old = h.record("apply", "old", base, "build1", "committed", Map.of(theme, orange), true, 1);
+        LiveUiHistory.Rev current = h.record("apply", "current", base, "build2", "committed", files, true, 2);
+        h.tag("keep", current.revId);
+        h.setHead(current.revId, "reapplied");
+        var index = h.indexFile().toPath();
+        var objects = h.objectsDir().toPath();
+        var a = objects.resolve(current.tree.get(theme));
+        var b = objects.resolve(current.tree.get(extra));
+        var previous = objects.resolve(old.tree.get(theme));
+        String bytes = Files.readString(index);
+        Files.delete(a);
+        Files.write(b, new byte[0]);
+        Files.delete(previous);
+        LiveUiHistory reboot = new LiveUiHistory(dir, 5);
+        rejects("LIVE_UI_HISTORY_DAMAGED", () -> reboot.contents(current));
+        eq(0, reboot.recoverVerifiedHead(null, files), "unknown base stays untouched");
+        eq(0, reboot.recoverVerifiedHead("other-base", files), "wrong base stays untouched");
+        eq(0, reboot.recoverVerifiedHead(base, Map.of(theme, orange, "src/other.ts", raw)), "no guessing from drafts or another path");
+        eq(0, reboot.recoverVerifiedHead(base, Map.of()), "missing workspace files stay missing");
+        check(Files.notExists(a) && Files.size(b) == 0 && Files.notExists(previous), "unverified bytes not restored");
+        eq(2, new LiveUiHistory(dir, 5).recoverVerifiedHead(base, files), "cold start repairs missing and truncated objects");
+        eq(0, reboot.recoverVerifiedHead(base, files), "idempotent even with an intentionally empty object");
+        check(Files.notExists(previous), "never repairs an unrelated revision");
+        check(same(files, reboot.contents(current)), "restores original bytes without newline or Unicode normalization");
+        eq(current.revId, reboot.head(), "head preserved");
+        eq(current.revId, reboot.revisionForBuild("reapplied"), "deployment retained");
+        eq(old.revId, reboot.resolve("keep").parentRevId, "tag and parent retained");
+        eq(bytes, Files.readString(index), "index is byte-identical");
+        Files.write(a, orange);
+        eq(0, reboot.recoverVerifiedHead(base, files), "nonempty damaged object is evidence");
+        check(java.util.Arrays.equals(orange, Files.readAllBytes(a)), "nonempty damage preserved");
+        rejects("LIVE_UI_HISTORY_DAMAGED", () -> reboot.contents(current));
+        Files.delete(a);
+        var outside = Files.createTempFile("liveui-unrelated", ".txt");
+        Files.createSymbolicLink(a, outside);
+        rejects("LIVE_UI_SYMLINK", () -> reboot.recoverVerifiedHead(base, files));
+        check(Files.isSymbolicLink(a) && Files.size(outside) == 0, "linked object and destination untouched");
+        var backup = objects.resolveSibling("backup");
+        Files.move(objects, backup);
+        Files.createSymbolicLink(objects, backup);
+        rejects("LIVE_UI_SYMLINK", () -> reboot.recoverVerifiedHead(base, files));
+        Files.delete(objects);
+        eq(3, reboot.recoverVerifiedHead(base, files), "can recreate a missing objects directory");
+        eq(bytes, Files.readString(index), "object repair still does not rewrite the index");
+        Files.writeString(index, "{not json");
+        try {
+            new LiveUiHistory(dir, 5).recoverVerifiedHead(base, files);
+            throw new AssertionError("malformed index must not supply a revision");
+        } catch (org.json.JSONException expected) {
+            eq("{not json", Files.readString(index), "recovery never quarantines or rewrites the index");
+        }
     }
 
     /** Receipt lookup is independent of personal HEAD, and never overwrites an unapplied edit. */

@@ -183,6 +183,65 @@ final class LiveUiHistory {
         return data;
     }
 
+    /** Heal only missing or truncated objects of the persisted head. Read its index without load(),
+     * which can quarantine a broken index. Never move the head or reconstruct a revision from drafts. */
+    int recoverVerifiedHead(String baseBuildId, Map<String, byte[]> workspace) throws Exception {
+        if (baseBuildId == null || !HotPatchSigner.BUILD_ID.matcher(baseBuildId).matches() || workspace == null) return 0;
+        Path objects = checkedObjectsDir(false).toPath();
+        Path index = indexFile().toPath();
+        if (Files.isSymbolicLink(index)) throw new HotPatchRejected("LIVE_UI_SYMLINK", "history index is a symbolic link");
+        if (!Files.isRegularFile(index, LinkOption.NOFOLLOW_LINKS)) return 0;
+        JSONObject json;
+        try (java.io.InputStream input = Files.newInputStream(index, LinkOption.NOFOLLOW_LINKS)) {
+            json = new JSONObject(new String(input.readAllBytes(), StandardCharsets.UTF_8));
+        }
+        if (!SCHEMA.equals(json.opt("schema")) || json.isNull("head")) return 0;
+        String id = json.getString("head");
+        if (loaded && !id.equals(head)) return 0;
+        JSONArray list = json.getJSONArray("revs");
+        Rev current = null;
+        for (int n = 0; n < list.length(); n++) {
+            JSONObject entry = list.getJSONObject(n);
+            if (!id.equals(entry.opt("revId"))) continue;
+            if (current != null) throw new HotPatchRejected("LIVE_UI_HISTORY_DAMAGED", "ambiguous head");
+            current = Rev.fromJson(entry);
+        }
+        if (current == null || !baseBuildId.equals(current.baseBuildId)) return 0;
+        Map<String, byte[]> repair = new TreeMap<>();
+        for (Map.Entry<String, String> entry : current.tree.entrySet()) {
+            String sha = entry.getValue();
+            Path target = objects.resolve(sha);
+            boolean missing = Files.notExists(target, LinkOption.NOFOLLOW_LINKS);
+            if (!missing) {
+                var attr = Files.readAttributes(target, java.nio.file.attribute.BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                if (attr.isSymbolicLink()) throw new HotPatchRejected("LIVE_UI_SYMLINK", "linked history object");
+                if (!attr.isRegularFile()) throw new HotPatchRejected("LIVE_UI_HISTORY_DAMAGED", "invalid history object");
+                if (attr.size() != 0) continue;
+            }
+            byte[] data = workspace.get(entry.getKey());
+            if (data == null || data.length > LiveUiWorkspace.MAX_FILE_BYTES || (!missing && data.length == 0)) continue;
+            byte[] copy = data.clone();
+            if (sha.equals(HotPatchSigner.sha256Hex(copy))) repair.put(sha, copy);
+        }
+        if (repair.isEmpty()) return 0;
+        Path safe = checkedObjectsDir(true).toPath();
+        int restored = 0;
+        try {
+            for (Map.Entry<String, byte[]> entry : repair.entrySet()) {
+                Path target = safe.resolve(entry.getKey());
+                if (!Files.notExists(target, LinkOption.NOFOLLOW_LINKS)) {
+                    var attr = Files.readAttributes(target, java.nio.file.attribute.BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                    if (!attr.isRegularFile() || attr.size() != 0) continue;
+                }
+                LiveUiWorkspace.writeFile(target, entry.getValue(), true, false);
+                restored++;
+            }
+        } finally {
+            if (restored > 0) HotPatchSigner.syncDirectory(safe);
+        }
+        return restored;
+    }
+
     // ------------------------------------------------------------------------------------------------ writing
 
     /**
@@ -205,11 +264,12 @@ final class LiveUiHistory {
             String key = LiveUiWorkspace.checkPath(e.getKey());
             rev.tree.put(key, writeObject(e.getValue()));
         }
+        // The index must never outlive the names of the immutable objects it references.
+        if (!rev.tree.isEmpty()) HotPatchSigner.syncDirectory(objectsDir().toPath());
         rev.changedFiles.addAll(diff(headTree(), rev.tree));
         revs.add(rev);
         if (moveHead) head = rev.revId;
-        prune();
-        save();
+        savePruned();
         return rev;
     }
 
@@ -254,8 +314,7 @@ final class LiveUiHistory {
         load();
         String before = tags.remove(name);
         if (before != null) {
-            prune();
-            save();
+            savePruned();
         }
         return before;
     }
@@ -302,7 +361,7 @@ final class LiveUiHistory {
             if (live(drop, sizes) <= MAX_OBJECT_BYTES) break;
             drop.add(candidate.revId);
         }
-        if (drop.isEmpty()) { collectGarbage(); return; }
+        if (drop.isEmpty()) return;
         Map<String, String> parentOf = new LinkedHashMap<>();
         for (Rev r : revs) parentOf.put(r.revId, r.parentRevId);
         List<Rev> kept = new ArrayList<>();
@@ -316,7 +375,25 @@ final class LiveUiHistory {
         }
         revs.clear();
         revs.addAll(kept);
-        collectGarbage();
+    }
+
+    private void savePruned() throws Exception {
+        try {
+            prune();
+            save();
+        } catch (Exception failed) {
+            // The on-disk index remains authoritative even if the failure was a directory fsync.
+            revs.clear();
+            tags.clear();
+            revisionsByBuild.clear();
+            head = null;
+            nextSeq = 1;
+            loaded = false;
+            throw failed;
+        }
+        // A failed GC may leak space, never erase a file the durable index still references.
+        try { collectGarbage(); }
+        catch (IOException skipped) { System.err.println("liveui: history object cleanup deferred"); }
     }
 
     private long live(Set<String> drop, Map<String, Long> sizes) {
@@ -359,8 +436,11 @@ final class LiveUiHistory {
         String sha = HotPatchSigner.sha256Hex(data);
         Path target = new File(checkedObjectsDir(true), sha).toPath();
         if (Files.isSymbolicLink(target)) throw new HotPatchRejected("LIVE_UI_SYMLINK", "object " + sha.substring(0, 12) + " is a symbolic link; refused");
-        if (Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS) && HotPatchSigner.sha256Hex(Files.readAllBytes(target)).equals(sha)) return sha;
-        LiveUiWorkspace.writeFile(target, data);
+        if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+            readObject(sha); // Never silently overwrite damaged historical bytes.
+            return sha;
+        }
+        LiveUiWorkspace.writeFile(target, data, true, false);
         return sha;
     }
 
@@ -373,7 +453,7 @@ final class LiveUiHistory {
                 throw new HotPatchRejected("LIVE_UI_HISTORY_DAMAGED", f + " is not a directory");
             }
             if (create && !Files.exists(f.toPath(), LinkOption.NOFOLLOW_LINKS)) {
-                Files.createDirectories(f.toPath());
+                HotPatchSigner.ensureDirectory(f.toPath());
                 LiveUiWorkspace.ownerOnly(f.toPath(), true);
             }
         }
@@ -423,7 +503,8 @@ final class LiveUiHistory {
             head = null;
             nextSeq = 1;
             File aside = new File(dir, "index.json.damaged-" + System.currentTimeMillis());
-            try { Files.move(index.toPath(), aside.toPath(), StandardCopyOption.ATOMIC_MOVE); } catch (IOException ignored) { }
+            Files.move(index.toPath(), aside.toPath(), StandardCopyOption.ATOMIC_MOVE);
+            HotPatchSigner.syncDirectory(dir.toPath());
             System.err.println("liveui: history " + index + " unreadable (" + unreadable + "); kept as " + aside.getName() + ", starting fresh");
         }
     }
