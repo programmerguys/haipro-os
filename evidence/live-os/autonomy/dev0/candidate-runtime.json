@@ -1,0 +1,41 @@
+{
+  "runtime": {
+    "schema": "haipro.live-runtime/1",
+    "state": "loaded",
+    "enabled": false,
+    "trustedKeys": [],
+    "hostAbi": 1,
+    "autoCut": false,
+    "plan": {
+      "buildId": null,
+      "layout": "single",
+      "launchAt": 1797116950327,
+      "delivered": true,
+      "committed": null
+    },
+    "autoCutReady": false
+  },
+  "malformedApplyRejected": 5,
+  "enable": "HOTPATCH_TRUST_WRITE_FAILED",
+  "wrongBaseInstall": "HOTPATCH_KIT_BASE_MISMATCH",
+  "unchanged": true,
+  "after": {
+    "enabled": false,
+    "signerPresent": true,
+    "effective": {
+      "baseBuildId": null,
+      "available": true,
+      "buildId": null,
+      "rollbackIndex": 0
+    },
+    "uiReady": false,
+    "problems": [
+      "LIVE_UI_NO_KIT",
+      "HOTPATCH_TRUST_MISSING",
+      "HOTPATCH_NO_KIT"
+    ],
+    "trustInstalled": false,
+    "autoCut": false,
+    "providerCodes": []
+  }
+}

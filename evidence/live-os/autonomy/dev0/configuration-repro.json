@@ -1,0 +1,94 @@
+{
+  "scope": "owner AVD only, no real model execution",
+  "baseline": {
+    "before": {
+      "enabled": false,
+      "signerPresent": false,
+      "effective": {
+        "baseBuildId": null,
+        "available": true,
+        "buildId": null,
+        "rollbackIndex": 0
+      },
+      "uiReady": false,
+      "problems": [
+        "LIVE_UI_NO_KIT",
+        "HOTPATCH_NOT_ENABLED",
+        "HOTPATCH_NO_KIT"
+      ],
+      "trustInstalled": null,
+      "autoCut": null,
+      "providerCodes": []
+    },
+    "enable": {
+      "ok": "False",
+      "code": "SOURCE_UNAVAILABLE",
+      "message": "SOURCE_UNAVAILABLE"
+    },
+    "after": {
+      "enabled": true,
+      "signerPresent": true,
+      "effective": {
+        "baseBuildId": null,
+        "available": true,
+        "buildId": null,
+        "rollbackIndex": 0
+      },
+      "uiReady": false,
+      "problems": [
+        "LIVE_UI_NO_KIT",
+        "HOTPATCH_NO_KIT"
+      ],
+      "trustInstalled": null,
+      "autoCut": null,
+      "providerCodes": []
+    }
+  },
+  "withTrustCheck": {
+    "before": {
+      "enabled": false,
+      "signerPresent": true,
+      "effective": {
+        "baseBuildId": null,
+        "available": true,
+        "buildId": null,
+        "rollbackIndex": 0
+      },
+      "uiReady": false,
+      "problems": [
+        "LIVE_UI_NO_KIT",
+        "HOTPATCH_TRUST_MISSING",
+        "HOTPATCH_NO_KIT"
+      ],
+      "trustInstalled": false,
+      "autoCut": false,
+      "providerCodes": []
+    },
+    "enable": {
+      "ok": "False",
+      "code": "HOTPATCH_TRUST_WRITE_FAILED",
+      "message": "HOTPATCH_TRUST_WRITE_FAILED"
+    },
+    "after": {
+      "enabled": false,
+      "signerPresent": true,
+      "effective": {
+        "baseBuildId": null,
+        "available": true,
+        "buildId": null,
+        "rollbackIndex": 0
+      },
+      "uiReady": false,
+      "problems": [
+        "LIVE_UI_NO_KIT",
+        "HOTPATCH_TRUST_MISSING",
+        "HOTPATCH_NO_KIT"
+      ],
+      "trustInstalled": false,
+      "autoCut": false,
+      "providerCodes": []
+    },
+    "schema": "haipro.liveui-plan/1",
+    "checkedResponse": "LIVE_UI_ARG_INVALID"
+  }
+}

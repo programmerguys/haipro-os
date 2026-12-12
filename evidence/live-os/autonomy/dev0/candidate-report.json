@@ -1,0 +1,25 @@
+{
+  "preflightOnly": true,
+  "accountChecked": false,
+  "promptSubmitted": false,
+  "activeBrokerVerified": false,
+  "splitAndKitsPinned": false,
+  "eligibleForBlindTrial": false,
+  "configurationChecksSatisfied": false,
+  "problems": [
+    "MODEL_RUNTIME_MISSING",
+    "SIGNER_TRUST_UNCONFIRMED",
+    "BROKER_AUTO_CUT_OFF",
+    "HOTPATCH_INACTIVE",
+    "SOURCE_WORKSPACE_NOT_READY",
+    "WORKSPACE_NOT_CLEAN_OR_UNKNOWN",
+    "HOST_SIGNER_UNCONFIRMED",
+    "HOST_AUTO_CUT_UNCONFIRMED",
+    "KIT_BASE_UNCONFIRMED",
+    "ACTIVE_BUILD_UNCONFIRMED",
+    "SPLIT_BASE_UNCONFIRMED",
+    "HOST_COMMIT_UNCONFIRMED"
+  ],
+  "engine": "agy",
+  "artifactsSha256": "036c7f613d85676b7f0a87dcdc062328bd588c510984eaa5a445a2081de5d63b"
+}

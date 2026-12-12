@@ -1,0 +1,34 @@
+{
+  "baseline": {
+    "commit": "4b0f15780173a4d6f8eeb90a4a3c2edecb6bf8e5",
+    "frozenAt": "2026-12-12T22:54:12Z",
+    "artifactsSha256": "5fc7c22588c96c4d492b75087c2d97fc7fddbd5ba4a3bf5b2ecd712220b51021"
+  },
+  "createdAt": "2026-12-12T22:55:53Z",
+  "cases": [
+    {
+      "id": "d07",
+      "sha256": {
+        "d07.check.md": "29f411376d2259dbf6f6a608378e155e7b2f7df6be462c817abe0c99c4747915",
+        "d07.followup.txt": "edab4d07604e69e01f5f3d612bcb9fc0485ca80a76b968f70475b8c7bb3468c1",
+        "d07.prompt.txt": "6467f81de34dcd619ba5135a193b450f97b535a112112472cfd2d84aab71311a"
+      }
+    },
+    {
+      "id": "d41",
+      "sha256": {
+        "d41.check.md": "eec11080ce0b78a7d46d9cc9889727261314db30962b594bb226ccccb143e653",
+        "d41.followup.txt": "6903923a1ba8b4179ff4fb9f5c02453cd4e3201719f8604a129e4d95954c4881",
+        "d41.prompt.txt": "263ea94066eb455d77706e1947c22205ed26db3d74c3f4810ad0bacf3e3035d8"
+      }
+    },
+    {
+      "id": "d63",
+      "sha256": {
+        "d63.check.md": "ca3ce6b3669fefeb8d52460e45226b11b6a03b00fa98ba3f50e040ed4b0fc530",
+        "d63.followup.txt": "eefa55c472f1868690468e4459434b4227296c7abbb5ff1f0f9cb17321397e17",
+        "d63.prompt.txt": "2698daf26c27ee2acc96511e24ad520c865bad4c98cb1468d7354f9565c59c11"
+      }
+    }
+  ]
+}

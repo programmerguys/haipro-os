@@ -1,5 +1,7 @@
 # Live-OS
 
+Start with the [current research direction](../../LIVEOS_VISION.md), [progress](../../LIVEOS_PROGRESS.md) and [reproducible experiments](../../LIVEOS_EXPERIMENTS.md). The release criteria are in [section 8 of the execution contract](../HOT_RELOAD_EXECUTION_CONTRACT.md#8-下一代-liveos-的实施与验收).
+
 Live-OS extends hot reload from TakuAgent's JavaScript to the rest of the phone: system policy tables that take
 effect in milliseconds, a warm-cut lane for SystemUI and Launcher3, state kept outside the code that gets swapped,
 and an on-phone loop that lets the Agent change, sign and apply its own UI without a computer.
