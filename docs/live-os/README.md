@@ -9,7 +9,8 @@ Rules (the owner's 2026-12-10 decision, no permission rings, reliability through
 (merge SHA, QA record, raw device data) lives in [`status/`](status/README.md).
 
 The [next-generation architecture and eight-PR implementation plan (中文)](next-generation.md)
-is a proposal against #196. Its new actions and acceptance targets are pending implementation.
+documents the proposed scope against #196. See [integration results](status/next-integration.md) for
+the tested subset, current device limits and pending release gates. Use the [installed command reference](../../system/assistant/assets/skills/haipro-live-os/references/livecap.md) for request formats.
 
 ## Living OS (2026-12-12)
 

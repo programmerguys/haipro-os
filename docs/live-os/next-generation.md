@@ -2,6 +2,8 @@
 
 **方案评审稿 · 2026-12-13 · HaiPro OS · [main @ b61e3f26](https://github.com/programmerguys/haipro-os/tree/b61e3f261cf3de9624f645f20dc2f0ebc39edacd) · [#196](https://github.com/programmerguys/haipro-os/pull/196)**
 
+> 这是 #196 时的原始设计。开发验证见[集成记录](status/next-integration.md)。第 6 节展示拟议协议，实际命令与字段以[预装说明](../../system/assistant/assets/skills/haipro-live-os/references/livecap.md)为准。
+>
 > 下一版只验证一个核心承诺。用户能给正在运行的一类对象增加行为，修改立即可见，工作继续，单独撤销后事实仍在。以两项真实 Agent 任务为主路径，再用一张已有来源的截图验证复用。
 
 文中 PR1–PR8 是实施顺序的逻辑编号，不占用 GitHub 号码。`livecap/*`、新字段、文件名、里程碑和耗时均为提案。当前可用命令单独列在第 8 节。本稿不变更现行[热重载执行契约](../HOT_RELOAD_EXECUTION_CONTRACT.md)与[项目工程约定](../../AGENTS.md)。实施时 PR1 按 G1 将获采纳的指标和范围写入执行契约，后续 PR 引用同一条目，状态与证据按 [LiveOS 既有约定](status/README.md)逐项登记。
