@@ -30,6 +30,8 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
         data object MuteChanged : Work
         /** The provider refused a resumption handle before setup completed; reconnect fresh with history. */
         data class ResumeRejected(val generation: Long) : Work
+        /** The provider connection closed or broke; the worker reconnects (transient) or ends the call with the reason. */
+        data class Dropped(val generation: Long, val failure: GeminiLiveProtocol.Failure) : Work
     }
     private data class InputTurn(val id: String, val text: StringBuilder = StringBuilder(), var final: Boolean = false,
         var captureEnded: Boolean = false)
@@ -42,6 +44,8 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
     private val muted = AtomicBoolean(request.muted)
     private val generation = AtomicLong()
     private val failure = AtomicReference<String?>()
+    /** Credential-free explanation that accompanies the terminal code (close code/reason, HTTP status, exception). */
+    private val failureDetail = AtomicReference<String?>()
     private val incomingBytes = AtomicInteger()
     private val work = ArrayBlockingQueue<Work>(128)
     private val calls = ConcurrentHashMap<String, ToolCall>()
@@ -90,6 +94,17 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
     /** The current connection's setup carried a handle (written before connect, read by the socket listener). */
     @Volatile private var resumedConnection = false
     private val frames = GeminiLiveProtocol.FrameGate({ SystemClock.elapsedRealtime() })
+    /** Monotonic times of recent unplanned drops; more than [MAX_DROPS] within [DROP_WINDOW_MS] ends the call. */
+    private val drops = ArrayDeque<Long>()
+    private var retryAt = 0L
+    /** The call reached `setupComplete` at least once (a later drop is a reconnect, not a failed dial). */
+    private var everReady = false
+    private var setupSentAt = 0L
+    /** Bytes of the newest still frame and when it was queued: the upload backlog bound makes room for it. */
+    private var frameBytes = 0
+    private var frameAt = 0L
+    private var framesSent = 0L
+    private var framesBackpressured = 0L
     private var historyChars = request.history.sumOf { it.text.length }
     private val speaking get() = io.speaking
 
@@ -153,10 +168,11 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
                 sink.live(LiveAudioEvent.Mic(true))
             } else openConnection()
             while(!stopped.get()) {
-                failure.get()?.let { throw AudioFailure(it, "Live Talk did not complete") }
+                failure.get()?.let { throw AudioFailure(it, failureDetail.get() ?: "Live Talk did not complete") }
                 val item = work.poll(10, TimeUnit.MILLISECONDS)
                 if(item != null) handle(item)
                 if(stopped.get()) break
+                if(!connected && retryAt != 0L && SystemClock.elapsedRealtime() >= retryAt) { retryAt = 0L; openConnection() }
                 if(!connected && connectDeadline != 0L && SystemClock.elapsedRealtime() >= connectDeadline)
                     throw AudioFailure("CONNECT_TIMEOUT", "Live Talk did not become ready")
                 if(connected && !muted.get() && connectionGeneration == generation.get()) {
@@ -168,8 +184,10 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
         } catch(_: InterruptedException) {
             if(!stopped.get()) sink.failed("CAPTURE_FAILED")
         } catch(error: Exception) {
-            Log.w("AudioLive", "provider=gemini-live failure=${(error as? AudioFailure)?.code ?: "AUDIO_UNAVAILABLE"} detail=${if(error is AudioFailure) error.message else error.javaClass.simpleName}")
-            if(!stopped.get()) sink.failed((error as? AudioFailure)?.code ?: "AUDIO_UNAVAILABLE")
+            val code = (error as? AudioFailure)?.code ?: "AUDIO_UNAVAILABLE"
+            val detail = GeminiLiveProtocol.redact(if(error is AudioFailure) error.message.orEmpty() else error.javaClass.simpleName)
+            Log.w("AudioLive", "provider=gemini-live failure=$code detail=$detail ready=$everReady")
+            if(!stopped.get()) sink.failed(code, detail)
         } finally {
             stopped.set(true)
             connected = false
@@ -180,7 +198,7 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
             work.clear(); io.clear(); calls.clear(); history.clear()
             client.dispatcher.executorService.shutdown()
             client.connectionPool.evictAll()
-            Log.i("AudioLive", "released monotonicMs=${SystemClock.elapsedRealtime()} capturedFrames=${io.capturedFrames} uploadedFrames=${io.uploadedFrames} playbackFrames=${io.playbackFrames} restored=$restored")
+            Log.i("AudioLive", "released monotonicMs=${SystemClock.elapsedRealtime()} capturedFrames=${io.capturedFrames} uploadedFrames=${io.uploadedFrames} gatedFrames=${io.gatedFrames} bargeIns=${io.bargeIns} paddedFrames=${io.paddedFrames} playbackFrames=${io.playbackFrames} videoFrames=$framesSent videoBackpressured=$framesBackpressured restored=$restored")
             if(finishing.get()) sink.completed()
             sink.released(restored)
         }
@@ -194,7 +212,13 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
         connectDeadline = SystemClock.elapsedRealtime() + 20000
         val operation = EngineConfig.Control(JSONObject().put("op", "liveCredential"))
         credential = operation
-        val key = try { operation.use { it.execute().getString("key") } } finally { credential = null }
+        val key = try { operation.use { it.execute().getString("key") } }
+            catch(error: AudioFailure) { throw error }
+            catch(error: Exception) {
+                // The Broker's audio configuration socket is down or refused this process.
+                throw AudioFailure("CONFIG_UNAVAILABLE", "Taku's configuration service did not answer (${error.javaClass.simpleName})")
+            }
+            finally { credential = null }
         if(stopped.get() || current != generation.get()) return
         resumedConnection = resumptionHandle != null
         val request = Request.Builder()
@@ -208,22 +232,20 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
             override fun onMessage(webSocket: WebSocket, text: String) = receive(current, text)
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) = receive(current, bytes.utf8())
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                if(!stopped.get() && current == generation.get())
-                    failure.compareAndSet(null, if(response?.code == 401 || response?.code == 403) "PROVIDER_AUTH_FAILED" else "NETWORK_FAILED")
+                if(!stopped.get() && current == generation.get()) dropped(current, GeminiLiveProtocol.transportFailure(response?.code, t))
             }
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                 webSocket.close(code, null)
-                if(!stopped.get() && current == generation.get() && resumedConnection && !connected && code != 1007) {
-                    // An expired or unknown resumption handle: start a fresh session that replays history.
-                    offer(Work.ResumeRejected(current))
-                    return
-                }
-                if(!stopped.get() && current == generation.get()) {
-                    val invalidKey = code == 1007 && reason.startsWith("API key not valid", ignoreCase = true)
-                    failure.compareAndSet(null, if(invalidKey) "PROVIDER_AUTH_FAILED" else "NETWORK_FAILED")
-                }
+                if(!stopped.get() && current == generation.get()) dropped(current, GeminiLiveProtocol.closeFailure(code, reason))
             }
         })
+    }
+
+    private fun dropped(current: Long, reason: GeminiLiveProtocol.Failure) {
+        if(!work.offer(Work.Dropped(current, reason))) {
+            failureDetail.compareAndSet(null, reason.detail)
+            failure.compareAndSet(null, reason.code)
+        }
     }
 
     private fun receive(current: Long, text: String) {
@@ -242,8 +264,11 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
         when(item) {
             is Work.Open -> if(item.generation == generation.get()) {
                 socket = item.socket
+                setupSentAt = SystemClock.elapsedRealtime()
                 send(JSONObject().put("setup", GeminiLiveProtocol.setup(instructions, resumptionHandle)))
+                Log.i("AudioLive", "setupSent monotonicMs=$setupSentAt model=${GeminiLiveProtocol.MODEL} resumed=$resumedConnection history=${history.size}")
             }
+            is Work.Dropped -> if(item.generation == generation.get()) providerDropped(item.failure)
             is Work.Message -> {
                 incomingBytes.addAndGet(-item.json.length)
                 if(item.generation == generation.get()) handleMessage(JSONObject(item.json))
@@ -257,7 +282,7 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
                 openConnection()
             }
             Work.MuteChanged -> {
-                connected = false; connectDeadline = 0; resuming = false; reconnectAt = 0
+                connected = false; connectDeadline = 0; resuming = false; reconnectAt = 0; retryAt = 0
                 socket?.cancel(); socket = null
                 io.stopPlayback("interrupted", output)
                 if(!io.release()) throw AudioFailure("RESTORE_FAILED", "Live audio route could not be restored")
@@ -271,11 +296,47 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
         }
     }
 
+    /**
+     * The provider connection ended without being asked to. A transient cause (network blip, provider restart, a
+     * close without `goAway`) reconnects at once — resuming the server session when a handle exists, else replaying
+     * history — up to [MAX_DROPS] times per [DROP_WINDOW_MS]; anything else ends the call with the provider's reason.
+     */
+    private fun providerDropped(reason: GeminiLiveProtocol.Failure) {
+        val now = SystemClock.elapsedRealtime()
+        Log.w("AudioLive", "providerClosed monotonicMs=$now code=${reason.code} detail=${reason.detail} ready=$connected everReady=$everReady resumed=$resumedConnection transient=${reason.transient}")
+        val handleRefused = resumedConnection && !connected &&
+            reason.code !in setOf("PROVIDER_AUTH_FAILED", "PROVIDER_QUOTA_EXCEEDED", "PROVIDER_MODEL_UNAVAILABLE", "PROVIDER_REGION_UNSUPPORTED")
+        if(handleRefused) {
+            // An expired or unknown resumption handle: start a fresh session that replays history.
+            handle(Work.ResumeRejected(connectionGeneration))
+            return
+        }
+        while(drops.isNotEmpty() && now - drops.peekFirst() > DROP_WINDOW_MS) drops.removeFirst()
+        if(!reason.transient || drops.size >= MAX_DROPS) throw AudioFailure(reason.code, reason.detail)
+        drops.addLast(now)
+        val wasReady = connected
+        io.stopPlayback("interrupted", output)
+        output = null; responseInputId = null; calls.clear()
+        if(input?.final == false) input = null
+        io.setSpeech(false)
+        connected = false; reconnectAt = 0L
+        generation.incrementAndGet()
+        socket?.cancel(); socket = null
+        // A dropped live call keeps its microphone route; the owner sees no gap beyond the reconnect itself.
+        if(wasReady || everReady) resuming = true
+        connectDeadline = 0L
+        retryAt = now + RETRY_BACKOFF_MS * drops.size
+        Log.i("AudioLive", "reconnect monotonicMs=$now reason=${reason.code} attempt=${drops.size} resumable=${resumptionHandle != null}")
+    }
+
     private fun send(value: JSONObject): Boolean {
         val current = connectionGeneration
         if(stopped.get() || current != generation.get()) return false
         val ws = socket ?: throw AudioFailure("NETWORK_FAILED", "Live Talk is not connected")
-        if(ws.queueSize() > 48000 && current == generation.get()) throw AudioFailure("QUEUE_BACKLOG", "Live microphone uploads are backlogged")
+        // A still frame in flight is allowed for; beyond it the microphone upload is genuinely behind.
+        val allowance = if(SystemClock.elapsedRealtime() - frameAt < FRAME_ALLOWANCE_MS) frameBytes else 0
+        if(ws.queueSize() > UPLOAD_BACKLOG_BYTES + allowance && current == generation.get())
+            throw AudioFailure("QUEUE_BACKLOG", "Live microphone uploads are backlogged (${ws.queueSize()} bytes waiting)")
         val accepted = ws.send(value.toString())
         if(!accepted && !stopped.get() && current == generation.get()) throw AudioFailure("NETWORK_FAILED", "Live Talk could not send input")
         return accepted
@@ -284,7 +345,10 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
     private fun handleMessage(message: JSONObject) {
         if(message.has("error")) {
             if(resumedConnection && !connected) { offer(Work.ResumeRejected(connectionGeneration)); return }
-            throw AudioFailure("PROVIDER_REJECTED", "Live provider rejected the session")
+            val error = message.optJSONObject("error")
+            val words = listOfNotNull(error?.optString("status")?.takeIf(String::isNotBlank), error?.optString("message")?.takeIf(String::isNotBlank))
+            throw AudioFailure("PROVIDER_REJECTED", "Live provider rejected the session" +
+                words.joinToString(": ").let { if(it.isBlank()) "" else " (${GeminiLiveProtocol.redact(it)})" })
         }
         GeminiLiveProtocol.resumptionHandle(message)?.let { resumptionHandle = it }
         message.optJSONObject("goAway")?.let { notice ->
@@ -298,12 +362,13 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
         }
         if(message.has("setupComplete")) {
             if(connected) return
+            Log.i("AudioLive", "setupComplete monotonicMs=${SystemClock.elapsedRealtime()} latencyMs=${SystemClock.elapsedRealtime() - setupSentAt} resumed=$resumedConnection")
             // A resumed session already holds the conversation; a fresh one is seeded once with the history.
             if(!resumedConnection) GeminiLiveProtocol.initialHistory(history)?.let(::send)
             synchronized(frames) { frames.reset() }
             if(!io.active) io.start()
             if(!captureAllowed()) return
-            connected = true; connectDeadline = 0
+            connected = true; connectDeadline = 0; everReady = true
             io.resumeClock()
             if(!announced) { announced = true; sink.ready() }
             if(resuming) resuming = false else sink.live(LiveAudioEvent.Mic(false))
@@ -312,6 +377,7 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
         val content = message.optJSONObject("serverContent")
         if(content != null) {
             if(content.optBoolean("interrupted")) {
+                Log.i("AudioLive", "bargeIn monotonicMs=${SystemClock.elapsedRealtime()} source=provider")
                 io.stopPlayback("interrupted", output)
                 io.resetVoice()
                 io.setSpeech(true)
@@ -336,7 +402,7 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
             }
             val parts = content.optJSONObject("modelTurn")?.optJSONArray("parts")
             val transcript = content.optJSONObject("outputTranscription")
-            if(transcript != null) {
+            if(transcript != null && transcript.optString("text").isNotEmpty()) {
                 val turn = output ?: newOutput()
                 if(!turn.interrupted) {
                     appendText(turn.text, transcript.optString("text"))
@@ -384,6 +450,7 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
             }
         }
         if(content?.optBoolean("turnComplete") == true) {
+            Log.i("AudioLive", "turnComplete monotonicMs=${SystemClock.elapsedRealtime()} responseId=${output?.id} outputChars=${output?.text?.length ?: 0} inputChars=${input?.text?.length ?: 0} interrupted=${output?.interrupted ?: false}")
             output?.complete = true
             if(input?.final == true && input?.id == responseInputId) input = null
             output = null; responseInputId = null
@@ -414,7 +481,14 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
                 emit(LiveAudioEvent.TaskResult(command.offerId, sent))
             }
             is LiveAudioCommand.ToolResult -> calls[command.callId]?.let { sendToolResult(it, JSONObject(command.result)) }
-            is LiveAudioCommand.VideoFrame -> send(GeminiLiveProtocol.videoFrame(command))
+            is LiveAudioCommand.VideoFrame -> {
+                // Frames are best effort: while the link is still flushing earlier input, skip this one.
+                val waiting = socket?.queueSize() ?: 0L
+                if(waiting > FRAME_QUEUE_LIMIT_BYTES) { framesBackpressured++; return }
+                frameBytes = command.data.length + 128; frameAt = SystemClock.elapsedRealtime()
+                if(send(GeminiLiveProtocol.videoFrame(command)) && ++framesSent == 1L)
+                    Log.i("AudioLive", "firstFrame monotonicMs=$frameAt source=${command.source} base64Bytes=${command.data.length}")
+            }
             is LiveAudioCommand.Mute -> Unit
         }
     }
@@ -489,5 +563,12 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
 
     private companion object {
         const val RECONNECT_MARGIN_MS = 2_000L
+        const val MAX_DROPS = 3
+        const val DROP_WINDOW_MS = 60_000L
+        const val RETRY_BACKOFF_MS = 400L
+        /** About one second of base64 PCM JSON. */
+        const val UPLOAD_BACKLOG_BYTES = 48_000L
+        const val FRAME_QUEUE_LIMIT_BYTES = 16_000L
+        const val FRAME_ALLOWANCE_MS = 3_000L
     }
 }

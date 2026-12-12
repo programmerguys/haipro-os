@@ -14,6 +14,7 @@ internal object LiveTalkSetup {
   const val GEMINI = "gemini"
   private const val FAL_GROK = "fal-grok"
   private val MISSING_KEY = setOf("PROVIDER_NOT_CONFIGURED", "PROVIDER_REMOVED")
+  private const val AUTH_FAILED = "PROVIDER_AUTH_FAILED"
   private const val AUDIO = "content://org.agentos.audio.open-access"
 
   /** Only a missing key can be fixed by a setup page; other failures never need a settings read. */
@@ -25,6 +26,8 @@ internal object LiveTalkSetup {
    * request itself was refused it is null, and the answer comes from Taku Audio's [settings] read.
    */
   fun service(code: String, provider: String?, settings: JSONObject?): String? {
+    // A key the provider refused is fixed on the same page as a missing one, once the provider is known.
+    if (code == AUTH_FAILED && provider != null) return when (provider) { FAL_GROK -> FAL; GEMINI_LIVE -> GEMINI; else -> null }
     if (!missingKey(code)) return null
     if (provider != null) return when (provider) {
       FAL_GROK -> FAL

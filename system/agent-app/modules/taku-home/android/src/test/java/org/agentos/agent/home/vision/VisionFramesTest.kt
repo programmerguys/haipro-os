@@ -24,6 +24,38 @@ class VisionFramesTest {
     assertNull(VisionFrames.cameraSize(emptyList()))
   }
 
+  @Test fun preview_runs_at_60fps_when_the_lens_offers_it_else_the_best_fallback() {
+    // Pixel 9 back lens: a fixed 60 wins over the variable 15–60.
+    val pixel = listOf(15 to 15, 24 to 24, 15 to 30, 24 to 30, 30 to 30, 15 to 60, 60 to 60)
+    assertEquals(60 to 60, VisionFrames.previewFpsRange(pixel))
+    assertEquals(30 to 60, VisionFrames.previewFpsRange(listOf(15 to 60, 30 to 60, 30 to 30)))
+    assertEquals(30 to 30, VisionFrames.previewFpsRange(listOf(15 to 30, 30 to 30, 24 to 24)))
+    assertEquals(15 to 30, VisionFrames.previewFpsRange(listOf(15 to 30, 15 to 24)))
+    // Only high-speed ranges: the lowest still works.
+    assertEquals(120 to 120, VisionFrames.previewFpsRange(listOf(240 to 240, 120 to 120)))
+    assertNull(VisionFrames.previewFpsRange(emptyList()))
+  }
+
+  @Test fun preview_stream_is_the_largest_1080p_bounded_size_matching_the_analysis_aspect() {
+    val sizes = listOf(4080 to 3072, 1920 to 1440, 1920 to 1080, 1440 to 1080, 1280 to 720, 640 to 480)
+    assertEquals(1440 to 1080, VisionFrames.previewSize(sizes, 640 to 480))
+    assertEquals(1920 to 1080, VisionFrames.previewSize(sizes, 16 to 9))
+    assertEquals(1920 to 1080, VisionFrames.previewSize(sizes))
+    assertEquals(640 to 480, VisionFrames.previewSize(listOf(4000 to 3000, 640 to 480), 1 to 1))
+    assertEquals(4000 to 3000, VisionFrames.previewSize(listOf(4000 to 3000, 8000 to 6000)))
+    assertNull(VisionFrames.previewSize(emptyList()))
+  }
+
+  @Test fun preview_is_centre_cropped_never_stretched() {
+    // A 1440×1080 stream shown upright (1080×1440) in a 1080×2424 portrait view fills the height and crops the sides.
+    val (sx, sy) = VisionFrames.centerCrop(1080, 2424, 1440, 1080)
+    assertEquals(1f, sy, 0.001f)
+    assertEquals(2424f / 1440f * 1080f / 1080f, sx, 0.001f)
+    // The displayed content keeps the camera's 3:4 aspect.
+    assertEquals(1080f / 1440f, (1080 * sx) / (2424 * sy), 0.001f)
+    assertEquals(1f to 1f, VisionFrames.centerCrop(0, 100, 1440, 1080))
+  }
+
   @Test fun quality_steps_down_to_a_floor_then_gives_up() {
     assertEquals(50, VisionFrames.lowerQuality(65))
     assertEquals(VisionFrames.MIN_QUALITY, VisionFrames.lowerQuality(40))

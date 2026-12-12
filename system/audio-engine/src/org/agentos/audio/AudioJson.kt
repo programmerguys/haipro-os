@@ -11,6 +11,7 @@ fun AudioEvent.json(): JSONObject = JSONObject().put("protocol","taku/0.1").put(
         .put("textKind",textKind).put("direction",direction).put("reason",reason).put("completion",completion).put("restored",restored).put("chunkIndex",chunkIndex).put("playbackState",playbackState)
         .put("frames",frames).put("sampleRate",sampleRate).put("nonSilent",nonSilent)
         .apply{if(type=="Level")put("level",level.toDouble())}
+        .apply{if(detail.isNotEmpty())put("detail",detail)}
         .apply{live?.let{put("live",it.json())}}
         .putDictation(dictation,profileId,language,drainDeadlineMonotonicMs))
 
