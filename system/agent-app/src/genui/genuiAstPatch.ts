@@ -9,7 +9,7 @@ import {
   type GenUiFrame, type GenUiNode, type GenUiTree,
 } from './genuiAstProtocol.ts';
 import {compileFrame, type CompiledFrame} from './genuiAstCompiler.ts';
-import type {EncodeOptions} from './genuiAstCodec.ts';
+import {encodeFrame, type EncodeOptions} from './genuiAstCodec.ts';
 import {toBase64} from './genuiBytes.ts';
 
 export interface AppliedTree {tree: GenUiTree; revision: number}
@@ -169,7 +169,7 @@ export interface GenUiCommitResult {
 
 export interface GenUiAstBridge {
   /** Diffs `next` against what the surface shows and commits the patch; null when the native module is absent. */
-  render(next: GenUiTree): GenUiCommitResult | null;
+  render(next: GenUiTree, advanceOnNoop?: boolean): GenUiCommitResult | null;
   /** Forgets the shown tree (and clears the native surface), so the next render sends a snapshot. */
   reset(): void;
   readonly revision: number;
@@ -212,12 +212,18 @@ export function createGenUiAstBridge(native: GenUiNative | null | undefined, sur
   };
   return {
     get revision() { return revision; },
-    render(next) {
+    render(next, advanceOnNoop = false) {
       const useBinary = binary();
       if (!useBinary && !native?.genuiAstCommit) return null;
       const encoding = encodeOptions();
-      const compiled = compileFrame(shown, revision, next, encoding);
-      if (!compiled) return {ok: true, revision, bytes: 0, snapshot: false};
+      let compiled = compileFrame(shown, revision, next, encoding);
+      if (!compiled) {
+        if (!advanceOnNoop) return {ok: true, revision, bytes: 0, snapshot: false};
+        // A new object version may project to the same pixels. Retire old action tokens without
+        // replacing any Views. A lost base follows the usual single full-snapshot retry below.
+        const frame = {base: revision, target: revision + 1, ops: []};
+        compiled = {frame, snapshot: false, bytes: encodeFrame(frame, encoding)};
+      }
       let result = send(compiled, useBinary);
       // The native surface lost its tree (recreated view, process restart): resync with one snapshot.
       if (!result.ok && result.code === 'STALE_BASE' && !compiled.snapshot) {

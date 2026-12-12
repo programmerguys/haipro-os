@@ -1,6 +1,9 @@
 package org.agentos.agent.bridge.genui
 
 import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Rect
+import android.view.MotionEvent
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
@@ -37,12 +40,91 @@ object GenUiSurfaces {
   private val stores = LinkedHashMap<String, GenUiAstStore>()
   private val owners = HashMap<String, GenUiOrigin>()
 
+  // A reserved namespace prevents an unleased JS producer (including an old runtime being torn
+  // down) from replacing or resetting a managed surface. The lane guard alone only separates JS
+  // from direct ingress, not two producers on the same lane.
+  private val leases = HashMap<String, Writer>()
+  private class Writer(val owner: Any, val token: String, val bindingId: String, val mountEpoch: Long) {
+    var renderRev = -1L
+    var generation = -1L
+  }
+
+  internal data class Target(val surfaceId: String, val leaseId: String, val bindingId: String, val mountEpoch: Long, val renderRev: Long) {
+    fun event(): Map<String, Any> = mapOf(
+      "surfaceId" to surfaceId, "leaseId" to leaseId, "bindingId" to bindingId,
+      "mountEpoch" to mountEpoch.toDouble(), "renderRev" to renderRev.toDouble(),
+    )
+  }
+
+  internal fun managed(surfaceId: String): Boolean = surfaceId.startsWith("livecap/")
+  private fun counter(value: Double): Boolean = value in 0.0..9007199254740991.0 && value == value.toLong().toDouble()
+
+  @Synchronized internal fun acquire(owner: Any, surfaceId: String, bindingId: String, epoch: Double): String {
+    if (!managed(surfaceId) || !SURFACE_ID.matches(surfaceId) || bindingId.isBlank() || bindingId.length > 256 || !counter(epoch)) {
+      return error("BAD_TARGET", 0)
+    }
+    if (leases.containsKey(surfaceId)) return error("LEASE_BUSY", 0)
+    val store = try { store(surfaceId) } catch (_: IllegalArgumentException) { return error("SURFACE_LIMIT", 0) }
+    val writer = Writer(owner, java.util.UUID.randomUUID().toString(), bindingId, epoch.toLong())
+    leases[surfaceId] = writer
+    return JSONObject().put("ok", true).put("leaseId", writer.token).put("revision", store.snapshot.revision).toString()
+  }
+
+  @Synchronized private fun writer(surfaceId: String, store: GenUiAstStore, token: String): Writer? =
+    leases[surfaceId]?.takeIf { it.token == token && stores[surfaceId] === store }
+
+  // Lock ordering: a store's monitor precedes registry access. Never wait for this monitor while
+  // holding the registry. Native view callbacks also take this monitor to pair a generation with
+  // its exact immutable binding rather than whichever revision mounted most recently.
+  internal fun managedCommit(owner: Any, id: String, token: String, renderRev: Double, bytes: ByteArray): String {
+    val store = peek(id) ?: return error("STALE_TARGET", 0)
+    synchronized(store) {
+      val w = writer(id, store, token)?.takeIf { it.owner === owner } ?: return error("STALE_TARGET", store.snapshot.revision)
+      if (!counter(renderRev) || renderRev.toLong() <= w.renderRev) return error("STALE_TARGET", store.snapshot.revision)
+      if (bytes.size > GenUiLimits.MAX_FRAME_BYTES) return error("TOO_LARGE", store.snapshot.revision)
+      return try {
+        val result = store.commit(bytes, GenUiFrameVerifier.IN_PROCESS, monotonic = true)
+        w.renderRev = renderRev.toLong()
+        w.generation = result.generation
+        claim(id, store, GenUiOrigin.JS)
+        GenUiDirectResult.accepted(result).toJson()
+      } catch (e: GenUiAstRejected) {
+        error(e.code, store.snapshot.revision)
+      }
+    }
+  }
+
+  internal fun target(id: String, store: GenUiAstStore, token: String, generation: Long): Target? = synchronized(store) {
+    val w = writer(id, store, token) ?: return@synchronized null
+    if (generation < 0 || w.generation != generation || store.generation != generation || store.snapshot.rootId == null) null
+    else Target(id, token, w.bindingId, w.mountEpoch, w.renderRev)
+  }
+
+  internal fun managedReset(owner: Any, id: String, token: String, release: Boolean): String {
+    val store = peek(id) ?: return error("STALE_TARGET", 0)
+    synchronized(store) {
+      val w = writer(id, store, token)?.takeIf { it.owner === owner } ?: return error("STALE_TARGET", store.snapshot.revision)
+      w.generation = -1 // do not reopen older renderRev numbers on a retained lease
+      store.reset()
+      synchronized(this) {
+        owners.remove(id)
+        if (release) leases.remove(id)
+      }
+      return JSONObject().put("ok", true).toString()
+    }
+  }
+
+  internal fun releaseAll(owner: Any) {
+    val owned = synchronized(this) { leases.filterValues { it.owner === owner }.mapValues { it.value.token } }
+    for ((id, token) in owned) managedReset(owner, id, token, release = true)
+  }
+
   /** Store for [surfaceId]; at capacity the oldest store no mounted view listens to is dropped first. */
   @Synchronized fun store(surfaceId: String): GenUiAstStore {
     require(SURFACE_ID.matches(surfaceId)) { "bad surface id" }
     stores[surfaceId]?.let { return it }
     if (stores.size >= MAX_SURFACES) {
-      val idle = stores.entries.firstOrNull { !it.value.hasListeners }?.key
+      val idle = stores.entries.firstOrNull { !it.value.hasListeners && it.key !in leases }?.key
       require(idle != null) { "too many mounted surfaces" }
       stores.remove(idle)
       owners.remove(idle)
@@ -65,6 +147,7 @@ object GenUiSurfaces {
 
   /** JS lane, legacy entry: `{ok, revision, commitUs, decodeUs, applyUs, changes}` or `{ok:false, code, revision}`; never throws. */
   fun commit(surfaceId: String, frameBase64: String): String {
+    if (managed(surfaceId)) return error("LEASE_REQUIRED", 0)
     val store = try { store(surfaceId) } catch (e: IllegalArgumentException) { return error("BAD_SURFACE", 0) }
     // Refuse before decoding: base64 of a maximal frame is 4·⌈256 KiB / 3⌉ chars.
     if (frameBase64.length > MAX_FRAME_BASE64) return error("TOO_LARGE", store.snapshot.revision)
@@ -78,6 +161,7 @@ object GenUiSurfaces {
    * accepted ([GenUiFrameVerifier.IN_PROCESS]); a trailer or signature that is present is still checked.
    */
   fun commitBytes(surfaceId: String, frame: ByteArray): String {
+    if (managed(surfaceId)) return error("LEASE_REQUIRED", 0)
     val store = try { store(surfaceId) } catch (e: IllegalArgumentException) { return error("BAD_SURFACE", 0) }
     return commitOn(surfaceId, store, frame, GenUiOrigin.JS, GenUiFrameVerifier.IN_PROCESS).toJson()
   }
@@ -89,6 +173,7 @@ object GenUiSurfaces {
    * external frame is never accepted on integrity alone. Never throws.
    */
   fun commitDirectBytes(surfaceId: String, frameBytes: ByteArray, trustAnchors: TrustAnchors): GenUiDirectResult {
+    if (managed(surfaceId)) return GenUiDirectResult.refused("LEASE_REQUIRED", 0)
     val store = try { store(surfaceId) } catch (e: IllegalArgumentException) { return GenUiDirectResult.refused("BAD_SURFACE", 0) }
     if (trustAnchors.size == 0) return GenUiDirectResult.refused("NO_TRUST_ANCHORS", store.snapshot.revision).also { store.probe.recordRejected(it.code!!) }
     return commitOn(surfaceId, store, frameBytes, GenUiOrigin.DIRECT, GenUiFrameVerifier.signed(trustAnchors))
@@ -112,6 +197,7 @@ object GenUiSurfaces {
 
   /** Drops the tree and releases the writer lane, so either lane may claim the surface again. */
   @Synchronized fun reset(surfaceId: String): String {
+    if (managed(surfaceId)) return error("LEASE_REQUIRED", 0)
     stores[surfaceId]?.reset()
     owners.remove(surfaceId)
     return JSONObject().put("ok", true).toString()
@@ -152,12 +238,25 @@ class GenUiSurfaceView(context: Context, appContext: AppContext) : ExpoView(cont
   override val shouldUseAndroidLayout: Boolean = true
 
   private val onAction by EventDispatcher()
+  private val onReceipt by EventDispatcher()
+  private val visibleArea = Rect()
+  private var drawnGeneration = -1L
+  private var boundGeneration = -1L
+  private var activeTouch: Long? = null
+  private var touchSerial = 0L
   private val main = Handler(Looper.getMainLooper())
   private val content = FrameLayout(context)
   private var store: GenUiAstStore? = null
   private var renderer: GenUiNativeRenderer<android.view.View>? = null
   private var listener: GenUiAstStore.Listener? = null
   private var postToken: Any? = null
+
+  var writerLease: String? = null
+    set(value) {
+      if (field == value) return
+      field = value
+      if (isAttachedToWindow) { unbind(); bind() }
+    }
 
   var surfaceId: String? = null
     set(value) {
@@ -182,9 +281,20 @@ class GenUiSurfaceView(context: Context, appContext: AppContext) : ExpoView(cont
 
   private fun bind() {
     val id = surfaceId ?: return
+    val managed = GenUiSurfaces.managed(id)
+    val lease = writerLease
+    if (managed && lease == null) return
     val target = try { GenUiSurfaces.store(id) } catch (e: IllegalArgumentException) { return }
     val adapter = AndroidGenUiViewAdapter(context, content) { action ->
-      onAction(mapOf("nodeId" to action.nodeId, "event" to action.event, "action" to action.action, "params" to GenUiAstCodec.toJsonValue(action.params).toString()))
+      val payload = mapOf("nodeId" to action.nodeId, "event" to action.event, "action" to action.action,
+        "params" to GenUiAstCodec.toJsonValue(action.params).toString())
+      if (managed) {
+        val generation = renderer?.generation ?: return@AndroidGenUiViewAdapter
+        val stamp = GenUiSurfaces.target(id, target, lease!!, generation) ?: return@AndroidGenUiViewAdapter
+        if (!isAttachedToWindow || !isShown || drawnGeneration != generation ||
+          (activeTouch != null && activeTouch != generation)) return@AndroidGenUiViewAdapter
+        onAction(payload + stamp.event())
+      } else onAction(payload)
     }
     val view = GenUiNativeRenderer(adapter, target.probe)
     // Every runnable of this binding carries `token`, so unbind() can drop the ones not yet run.
@@ -194,7 +304,60 @@ class GenUiSurfaceView(context: Context, appContext: AppContext) : ExpoView(cont
     postToken = token
     // Subscribe and read the start state atomically; events then reach the UI thread in generation
     // order and the renderer drops anything not newer than what it shows.
-    listener = view.attach(target) { task -> post(token) { if (renderer === view) task.run() } }
+    listener = view.attach(target) { task ->
+      post(token) {
+        if (renderer !== view) return@post
+        if (!managed) { task.run(); return@post }
+        try {
+          task.run()
+        } catch (_: RuntimeException) {
+          // Keep the failure local to this region. Never acknowledge a half-applied view tree.
+          val stamp = GenUiSurfaces.target(id, target, lease!!, view.generation)
+          content.removeAllViews()
+          unbind()
+          if (stamp != null) onReceipt(stamp.event() + mapOf("phase" to "error", "code" to "MOUNT_FAILED"))
+          return@post
+        }
+        if (view.generation == boundGeneration) return@post
+        val stamp = GenUiSurfaces.target(id, target, lease!!, view.generation)
+        if (stamp == null) {
+          // This event may precede a newer frame in the UI queue. Never let an old view render
+          // a different lease's contents, even if React hasn't detached that view yet.
+          if (view.generation == target.generation && target.snapshot.rootId != null) unbind()
+          return@post
+        }
+        boundGeneration = view.generation
+        onReceipt(stamp.event() + ("phase" to "bound"))
+        invalidate()
+      }
+    }
+  }
+
+  override fun dispatchDraw(canvas: Canvas) {
+    super.dispatchDraw(canvas)
+    val lease = writerLease ?: return
+    val generation = renderer?.generation ?: return
+    if (generation != boundGeneration || generation == drawnGeneration || !isShown || windowVisibility != VISIBLE ||
+      content.childCount == 0 || !content.getGlobalVisibleRect(visibleArea)) return
+    val stamp = GenUiSurfaces.target(surfaceId ?: return, store ?: return, lease, generation) ?: return
+    drawnGeneration = generation
+    // Drawing a nonempty target is still not SurfaceFlinger presentation or a successful action.
+    onReceipt(stamp.event() + ("phase" to "drawn"))
+  }
+
+  override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+    if (writerLease == null) return super.dispatchTouchEvent(event)
+    if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+      touchSerial++
+      activeTouch = drawnGeneration
+    }
+    val handled = super.dispatchTouchEvent(event)
+    if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+      // Android can post performClick instead of invoking it synchronously.
+      val serial = touchSerial
+      main.post { if (serial == touchSerial) activeTouch = null }
+    }
+    return handled
   }
 
   /**
@@ -217,5 +380,9 @@ class GenUiSurfaceView(context: Context, appContext: AppContext) : ExpoView(cont
     store = null
     renderer = null
     content.removeAllViews()
+    boundGeneration = -1
+    drawnGeneration = -1
+    activeTouch = null
+    touchSerial++
   }
 }

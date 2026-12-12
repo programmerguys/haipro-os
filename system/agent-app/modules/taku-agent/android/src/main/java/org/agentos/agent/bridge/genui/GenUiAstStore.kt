@@ -109,7 +109,7 @@ class GenUiAstStore(
    * ([GenUiSurfaces.commitDirectBytes], signature required), so trust is a property of the source, not
    * of the surface.
    */
-  fun commit(bytes: ByteArray, policy: GenUiFrameVerifier = verifier): GenUiCommit = synchronized(lock) {
+  fun commit(bytes: ByteArray, policy: GenUiFrameVerifier = verifier, monotonic: Boolean = false): GenUiCommit = synchronized(lock) {
     val start = clock()
     val decoded = try {
       GenUiAstCodec.decode(bytes).also { policy.verify(bytes, it) }
@@ -119,6 +119,11 @@ class GenUiAstStore(
     }
     val decodedAt = clock()
     val result = try {
+      // Legacy snapshots can intentionally rewind. Managed surfaces may only move forward, even
+      // on a SET_ROOT resync whose base is ignored by the generic patch engine.
+      if (monotonic && decoded.frame.target <= snapshot.revision) {
+        throw GenUiAstRejected("BAD_REVISION", "managed target must advance")
+      }
       GenUiPatchEngine.apply(snapshot, decoded.frame)
     } catch (e: GenUiAstRejected) {
       probe.recordRejected(e.code)

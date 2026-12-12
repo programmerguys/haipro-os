@@ -54,6 +54,8 @@ internal data class PanelTarget(val panelId: String, val sourceVersion: Long, va
 
 /** No execution or credentials live in this client; the system gateway owns all decisions. */
 class TakuAgentModule : Module() {
+  private val genUiOwner = Any()
+
   companion object {
 
     /**
@@ -534,6 +536,18 @@ class TakuAgentModule : Module() {
      * may omit the SHA-256 trailer (see [GenUiSurfaces.commitBytes]); the JS bridge prefers this entry.
      */
     Function("genuiAstCommitBytes") { surfaceId: String, frame: ByteArray -> GenUiSurfaces.commitBytes(surfaceId, frame) }
+    Function("genuiAstAcquire") { surfaceId: String, bindingId: String, mountEpoch: Double ->
+      GenUiSurfaces.acquire(genUiOwner, surfaceId, bindingId, mountEpoch)
+    }
+    Function("genuiAstManagedCommitBytes") { surfaceId: String, lease: String, renderRev: Double, frame: ByteArray ->
+      GenUiSurfaces.managedCommit(genUiOwner, surfaceId, lease, renderRev, frame)
+    }
+    Function("genuiAstManagedReset") { surfaceId: String, lease: String ->
+      GenUiSurfaces.managedReset(genUiOwner, surfaceId, lease, release = false)
+    }
+    Function("genuiAstRelease") { surfaceId: String, lease: String ->
+      GenUiSurfaces.managedReset(genUiOwner, surfaceId, lease, release = true)
+    }
     Function("genuiAstReset") { surfaceId: String -> GenUiSurfaces.reset(surfaceId) }
     Function("genuiAstStats") { surfaceId: String -> GenUiSurfaces.stats(surfaceId) }
     /** The chat background, `dark` (default) or `light`; see [ChatAppearance]. */
@@ -580,6 +594,7 @@ class TakuAgentModule : Module() {
       if (backdrop?.activity?.isDestroyed == true) releaseBackdrop(backdrop)
     } }
     OnDestroy {
+      GenUiSurfaces.releaseAll(genUiOwner)
       // The JS runtime this module served is gone (reload or teardown). Clear only our own emitter: the
       // next runtime's module may already have subscribed during host.reload(), and wiping its emitter
       // would leave every later cut refused with no-js-participant.
@@ -796,7 +811,8 @@ class TakuAgentModule : Module() {
     }.runOnQueue(Queues.MAIN)
 
     View(GenUiSurfaceView::class) {
-      Events("onAction")
+      Events("onAction", "onReceipt")
+      Prop("writerLease") { view: GenUiSurfaceView, value: String? -> view.writerLease = value }
       Prop("surfaceId") { view: GenUiSurfaceView, value: String -> view.surfaceId = value }
     }
 
