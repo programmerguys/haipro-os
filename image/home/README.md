@@ -15,6 +15,17 @@ is readable by Agents as well as system components.
   `assistant` and `voice_interaction_service` at user startup and on setting changes.
   Role reconciliation handles app upgrades; app boot/unlock/MY_PACKAGE_REPLACED repair
   is additional protection, with `goAsync()` covering completion and a bounded timeout.
+* Screen context defaults on for the Taku assistant. Android 17 keeps one
+  `READ_SCREEN_CONTEXT` app op, which defaults to ignore, and VIMS mirrors it into
+  `assist_structure_enabled` and `assist_screenshot_enabled`. A fresh user would
+  start with both at 0. VIMS decides once per user (`taku_assist_context_default`
+  in Settings.Secure). If neither key was ever written and the device is not
+  upgrading, the op is allowed once, when Taku holds the ASSISTANT role. Anything
+  else is kept. The grant is never repeated, because AppOps stores an OFF set in
+  Android Settings exactly like a never-touched op. Either key written to 0
+  (Taku settings, the agent, adb) also turns the op off, so the mirror cannot
+  write 1 back over it. Nothing turns it on again except the user. Sensitive-app
+  and `FLAG_SECURE` capture rules are unchanged.
 * PackageManager resolves an implicit MAIN/HOME directly to Taku before consulting
   a stale preference or producing a resolver. This closes the asynchronous role
   repair window, even when the app process is not running. It respects the candidate

@@ -7,7 +7,7 @@
       "path": "frameworks/base",
       "revision": "7f6de40b6429462d47ba9ba351b99943269c8067",
       "patch": "framework-home.patch",
-      "patchSha256": "a64617ea8ee92b1edcafed97597a404f73b40e0fb71a127fbb64d48f1d0c2cd7",
+      "patchSha256": "4f21c9dd1663fa01d4e2e1a41cdef4027c6f63eda11f830aaf507337c7f0c876",
       "files": [
         {
           "path": "services/core/java/com/android/server/pm/ResolveIntentHelper.java",
@@ -20,9 +20,14 @@
           "afterSha256": "bc4d6351dc7a3ebf1ad595e915d4f819565acdd7904c7a89055b07184170ee8f"
         },
         {
+          "path": "services/voiceinteraction/java/com/android/server/voiceinteraction/TakuAssistContextPolicy.java",
+          "beforeSha256": null,
+          "afterSha256": "acaec06f6b64df5ba6c5e79c07f1430e23da290e89db96e728a468744a3f3c22"
+        },
+        {
           "path": "services/voiceinteraction/java/com/android/server/voiceinteraction/VoiceInteractionManagerService.java",
           "beforeSha256": "bbad0d96800ece495cae6ab2648c757cb283fff33c5edd99eb9936e01b5879b1",
-          "afterSha256": "c9fba441d782b93a095b1709b62beca29d3fc1cdedf08337bb0da58cc98f86c0"
+          "afterSha256": "ef207c07c2a66074e5d421654d3a05bd750608b94983cbb3491b6486dc036b05"
         },
         {
           "path": "services/core/java/com/android/server/policy/PhoneWindowManager.java",
