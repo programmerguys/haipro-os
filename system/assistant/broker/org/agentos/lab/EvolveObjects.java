@@ -42,6 +42,7 @@ final class EvolveObjects {
 
     /** A store failure with a stable code in its message ({@code CODE:detail}). */
     static final class StoreException extends IOException {
+        private static final long serialVersionUID = 1L;
         final String code;
         StoreException(String code, String detail) { super(code + ":" + detail); this.code = code; }
     }

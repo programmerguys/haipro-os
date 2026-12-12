@@ -100,4 +100,22 @@ class LiveMorphIslandPayloadsTest {
   }
 
   private fun JSONObject.keySet(): Set<String> = keys().asSequence().toSet()
+
+  @Test fun delayedSignalsCannotReplaceOrClearANewerScene() {
+    val stamp = JSONObject().put("sceneId", "s").put("generation", 5).put("op", "show")
+    val scene = JSONObject(stamp.toString()).put("until", now + 1)
+    val topics = JSONObject().put("morph.scene", JSONObject().put("value", scene))
+      .put("morph.context", JSONObject().put("value", JSONObject()))
+    val bus = JSONObject().put("schema", "haipro.live-data/1").put("topics", topics).put("morph", stamp)
+    assertTrue(LiveMorphSignalGate.matches("show", stamp, bus, now))
+    assertFalse(LiveMorphSignalGate.matches("show", stamp, bus, now + 1))
+    assertFalse(LiveMorphSignalGate.matches("clear", stamp, bus, now))
+    assertFalse(LiveMorphSignalGate.matches("clear", JSONObject(), bus, now))
+    val tombstone = JSONObject().put("sceneId", "s").put("generation", 6).put("op", "clear")
+    bus.put("morph", tombstone).put("topics", JSONObject())
+    assertFalse(LiveMorphSignalGate.matches("show", stamp, bus, now))
+    assertFalse(LiveMorphSignalGate.matches("clear", stamp, bus, now))
+    assertTrue(LiveMorphSignalGate.matches("clear", tombstone, bus, now))
+    assertNull(LiveMorphIslandPayloads.parse(JSONObject().put("scene", "flight").put("until", now - 1).toString(), now))
+  }
 }

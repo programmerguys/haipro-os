@@ -4,42 +4,83 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.util.Log
+import java.io.File
+import java.util.concurrent.Executors
+import org.agentos.agent.bridge.liveshell.data.LiveData
+import org.agentos.agent.bridge.liveshell.data.LiveDataBus
+import org.json.JSONObject
+
+/** A delayed signal is valid only for the matching, unexpired transition in the delivered bus document. */
+internal object LiveMorphSignalGate {
+  fun matches(op: String, signal: JSONObject, bus: JSONObject, now: Long): Boolean {
+    if (bus.optString("schema") != LiveDataBus.SCHEMA) return false
+    val stamp = bus.optJSONObject("morph")
+    // Pre-generation brokers publish neither the stamp nor the request fields.
+    if (stamp == null) return !signal.has("generation") && !signal.has("sceneId")
+    val id = stamp.optString("sceneId")
+    val generation = stamp.optLong("generation")
+    if (id.isEmpty() || generation < 1 || stamp.optString("op") != op ||
+      signal.optString("sceneId") != id || signal.optLong("generation") != generation) return false
+    if (op == "clear") return true
+    val topics = bus.optJSONObject("topics") ?: return false
+    val active = topics.optJSONObject(LiveDataBus.SCENE)?.optJSONObject("value") ?: return false
+    return op == "show" && active.optLong("until") > now && active.optString("sceneId") == id &&
+      active.optLong("generation") == generation && topics.optJSONObject(LiveDataBus.CONTEXT)?.optJSONObject("value") != null
+  }
+}
 
 /**
- * The broker's `livemorph` island signal (LiveMorphSignals.java: `am broadcast --async -a ACTION -n
- * org.agentos.agent/…LiveMorphReceiver --es op show|clear --es morph <json>`): shows a Proactive scene on SystemUI's
- * camera-cutout island ([LiveMorphIsland]) or takes it down.
- *
- * Exported only behind `android.permission.DUMP` (AndroidManifest.xml): root, shell and the platform hold it, an
- * ordinary app cannot send this. It only ever posts or cancels this package's own island activity, with every field
- * bounded by [LiveMorphIslandPayloads]; anything else in the intent is ignored.
+ * DUMP-guarded broadcast. Re-read the atomically renamed file under the serial worker so a late
+ * clear cannot erase a newer scene. The receipt confirms local notification handling, never presentation.
  */
 class LiveMorphReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
     if (intent.action != ACTION) return
-    val island = LiveMorphIsland(context)
-    when (intent.getStringExtra(EXTRA_OP)) {
-      OP_CLEAR -> island.cancel()
-      OP_SHOW -> {
-        val now = System.currentTimeMillis()
-        val morph = LiveMorphIslandPayloads.parse(intent.getStringExtra(EXTRA_MORPH), now)
-        if (morph == null) {
-          Log.w(TAG, "livemorph: ignored a scene that is not one this island shows")
-          return
-        }
-        val refused = island.post(morph, now)
-        if (refused != null) {
-          Log.w(TAG, "livemorph: island not posted: $refused")
-          return
-        }
-        // SystemUI hears the notification asynchronously: expanding the card waits for it, off the main thread.
-        val pending = goAsync()
-        Thread({
-          try { island.expand() } catch (e: Exception) { Log.w(TAG, "livemorph: expand failed: ${e.javaClass.simpleName}") } finally { pending.finish() }
-        }, "livemorph-island").start()
+    val op = intent.getStringExtra(EXTRA_OP) ?: return
+    if (op != OP_SHOW && op != OP_CLEAR) return
+    val raw = intent.getStringExtra(EXTRA_MORPH) ?: return
+    if (raw.length > LiveMorphIslandPayloads.MAX_JSON_CHARS) return
+    val pending = goAsync()
+    val app = context.applicationContext
+    worker.execute {
+      try {
+        apply(app, op, JSONObject(raw))
+      } catch (e: Exception) {
+        Log.w(TAG, "livemorph: signal unavailable: ${e.javaClass.simpleName}")
+      } finally {
+        pending.finish()
       }
-      else -> Log.w(TAG, "livemorph: unknown op")
     }
+  }
+
+  private fun apply(context: Context, op: String, signal: JSONObject) {
+    val directory = File(context.filesDir, LiveDataBus.DIRECTORY)
+    val source = File(directory, LiveDataBus.BROKER_FILE)
+    if (!source.isFile || source.length() > (1L shl 20)) return
+    val bus = JSONObject(source.readText())
+    val now = System.currentTimeMillis()
+    if (!LiveMorphSignalGate.matches(op, signal, bus, now)) return
+    val stamp = bus.optJSONObject("morph")
+    val island = LiveMorphIsland(context)
+    val outcome = if (op == OP_CLEAR) {
+      if (island.cancel()) "cleared" else "cancel_failed"
+    } else {
+      val data = if (stamp == null) signal else {
+        val topics = bus.getJSONObject("topics")
+        topics.getJSONObject(LiveDataBus.SCENE).getJSONObject("value")
+          .put("context", topics.getJSONObject(LiveDataBus.CONTEXT).getJSONObject("value"))
+      }
+      val morph = LiveMorphIslandPayloads.parse(data.toString(), now) ?: return
+      LiveData.get(context).preview(emptyMap(), 0)
+      LiveMorphIsland(context, preview = true).cancel()
+      island.post(morph, now) ?: "posted"
+    }
+    if (stamp != null) {
+      val tmp = File(directory, ".island-receipt.tmp")
+      tmp.writeText(stamp.put("result", outcome).put("at", now).toString())
+      if (!tmp.renameTo(File(directory, "island-receipt.json"))) Log.w(TAG, "could not acknowledge island signal")
+    }
+    if (outcome == "posted") island.expand()
   }
 
   companion object {
@@ -49,5 +90,6 @@ class LiveMorphReceiver : BroadcastReceiver() {
     const val OP_SHOW = "show"
     const val OP_CLEAR = "clear"
     private const val TAG = "LiveMorph"
+    private val worker = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "livemorph-island") }
   }
 }

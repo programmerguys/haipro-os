@@ -27,7 +27,9 @@ public final class LiveMorphActionsHostTest {
 
     static final class Sink implements LiveDataActions.Sink {
         final List<JSONObject> delivered = new ArrayList<>();
+        boolean ready = true;
         @Override public boolean deliver(byte[] utf8) {
+            if (!ready) return false;
             delivered.add(new JSONObject(new String(utf8, StandardCharsets.UTF_8)));
             return true;
         }
@@ -40,6 +42,8 @@ public final class LiveMorphActionsHostTest {
         final List<JSONObject> wakes = new ArrayList<>();
         boolean failIsland;
         boolean throwWake;
+        JSONObject ack;
+        @Override public JSONObject receipt() { return ack; }
         @Override public boolean island(String op, JSONObject morph) {
             island.add(op);
             morphs.add(morph);
@@ -62,12 +66,13 @@ public final class LiveMorphActionsHostTest {
 
     public static void main(String[] args) throws Exception {
         registration();
+        transactionTests();
         File root = Files.createTempDirectory("livemorph").toFile();
         ZoneId zone = ZoneId.of("Asia/Tokyo");
         long[] now = {ZonedDateTime.of(2026, 12, 12, 6, 0, 0, 0, zone).toInstant().toEpochMilli()};
         Sink sink = new Sink();
         LiveDataActions data = new LiveDataActions(new File(root, "livedata"), sink, () -> now[0]);
-        LiveMorphActions.Bus bus = (action, a) -> data.control(action, a, null);
+        LiveMorphActions.Bus bus = () -> data;
         Signals signals = new Signals();
         LiveMorphActions family = new LiveMorphActions(new File(root, "livemorph"), bus, signals, () -> now[0], zone, 60_000);
 
@@ -95,6 +100,7 @@ public final class LiveMorphActionsHostTest {
                 .put("context", flight().toString()).put("island", true));
         check(t1.getBoolean("ok") && t1.getBoolean("triggered") && !t1.getBoolean("throttled"), "trigger: " + t1);
         check(t1.getBoolean("delivered"), "delivered to the app's bus");
+        check(sink.delivered.size() == 1, "no partial scene delivery");
         JSONObject topics = sink.topics();
         JSONObject scene = topics.getJSONObject("morph.scene");
         check(scene.getJSONObject("value").getString("scene").equals("flight") && scene.getJSONObject("value").getString("title").equals("东京 NH968 出发"), "morph.scene");
@@ -158,7 +164,8 @@ public final class LiveMorphActionsHostTest {
         check(sawThrottle, "throttled triggers are in the history");
 
         // ---- clear: morph.* and the scene's own topics, island down, cooldowns forgotten
-        call(data, "livedata/set", new JSONObject().put("topic", "focus.session").put("value", new JSONObject().put("minutes", 25)));
+        call(family, "livemorph/trigger", new JSONObject().put("scene", "focus")
+                .put("data", new JSONObject().put("focus.session", new JSONObject().put("minutes", 25))));
         JSONObject c1 = call(family, "livemorph/clear", new JSONObject().put("topics", new JSONArray().put("focus.session")));
         check(c1.getBoolean("ok") && c1.getBoolean("cleared"), "clear: " + c1);
         check(!sink.topics().has("morph.scene") && !sink.topics().has("morph.context") && !sink.topics().has("focus.session"), "topics gone from the bus");
@@ -209,8 +216,8 @@ public final class LiveMorphActionsHostTest {
         check(s2.getJSONObject("active").getString("title").equals("晚间复盘") && s2.getJSONArray("recent").length() > 0, "survives a restart: " + s2);
         check(call(reopened, "livemorph/trigger", new JSONObject().put("scene", "evening").put("title", "晚间复盘")).getBoolean("throttled"), "cooldowns survive a restart");
         Files.write(new File(root, "livemorph/state.json").toPath(), "{damaged".getBytes(StandardCharsets.UTF_8));
-        check(call(new LiveMorphActions(new File(root, "livemorph"), bus, signals, () -> now[0], zone, 60_000), "livemorph/status", new JSONObject()).isNull("active"),
-                "damaged state starts clean");
+        check(call(new LiveMorphActions(new File(root, "livemorph"), bus, signals, () -> now[0], zone, 60_000), "livemorph/status", new JSONObject())
+                .getJSONObject("active").getString("title").equals("晚间复盘"), "bus wins over damaged auxiliary history");
         check("UNKNOWN_ACTION".equals(family.control("livemorph/nope", new JSONObject(), null).getString("code")), "unknown action");
 
         // ---- canonical JSON
@@ -218,6 +225,79 @@ public final class LiveMorphActionsHostTest {
                 .equals("{\"a\":[{\"y\":\"x\",\"z\":true}],\"b\":1}"), "canonical sorts keys at every depth");
 
         System.out.println("liveos-livemorph host test: " + checks + " checks passed");
+    }
+
+    static void transactionTests() throws Exception {
+        for (int initial : new int[] {0, 62, 63, 64}) {
+            File root = Files.createTempDirectory("scene-tx").toFile();
+            File dir = new File(root, "data");
+            Sink sink = new Sink();
+            Signals signals = new Signals();
+            long[] now = {1_000_000L};
+            LiveDataActions data = new LiveDataActions(dir, sink, () -> now[0]);
+            LiveMorphActions family = new LiveMorphActions(new File(root, "morph"), () -> data, signals, () -> now[0], ZoneId.of("UTC"), 1_000);
+            for (int i = 0; i < initial; i++) call(data, "livedata/set", new JSONObject().put("topic", "t" + i).put("value", i));
+            sink.delivered.clear();
+            JSONObject spec = new JSONObject().put("scene", "flight").put("context", flight()).put("wakeAgent", true);
+            JSONObject result = call(family, "livemorph/trigger", spec);
+            boolean fits = initial <= 62;
+            check(result.getBoolean("ok") == fits, "capacity " + initial + ": " + result);
+            check(sink.delivered.size() == (fits ? 1 : 0), "one or zero deliveries");
+            check(signals.island.size() == (fits ? 1 : 0) && signals.wakes.size() == (fits ? 1 : 0), "signals follow durable write");
+            check(data.snapshot().getLong("seq") == initial + (fits ? 1 : 0), "advance once on success only");
+            LiveDataActions reopened = new LiveDataActions(dir, new Sink(), () -> now[0]);
+            JSONObject disk = reopened.snapshot().getJSONObject("topics");
+            check(disk.has("morph.scene") == fits && disk.has("morph.context") == fits, "no persisted orphan");
+            if (!fits) {
+                check(result.getString("code").equals("LIVE_MORPH_DATA_FAILED")
+                        && result.getJSONObject("livedata").getString("code").equals("TOO_MANY_TOPICS"), "capacity failure");
+                continue;
+            }
+            check(sink.topics().has("morph.scene") && sink.topics().has("morph.context"), "first delivery contains both");
+            JSONObject first = result.getJSONObject("active");
+            JSONObject old = new JSONObject().put("sceneId", first.getString("sceneId")).put("generation", first.getLong("generation"));
+            JSONObject next = call(family, "livemorph/trigger", spec.put("force", true));
+            check(next.getBoolean("ok") && sink.delivered.size() == 2, "replace pair even at full capacity");
+            check(!first.getString("sceneId").equals(next.getString("sceneId")), "force re-trigger creates a new identity");
+            check(call(family, "livemorph/clear", old).getString("code").equals("LIVE_MORPH_STALE"), "late clear refused");
+            check(sink.delivered.size() == 2 && signals.island.size() == 2, "late clear has no effect");
+            JSONObject expected = new JSONObject().put("sceneId", next.getString("sceneId")).put("generation", next.getLong("generation"));
+            signals.ack = new JSONObject(old.toString()).put("result", "posted").put("op", "show");
+            check(!call(family, "livemorph/status", new JSONObject()).getJSONObject("island").getBoolean("received"), "stale ack ignored");
+            signals.ack = new JSONObject(expected.toString()).put("result", "posted").put("op", "show");
+            JSONObject ack = call(family, "livemorph/status", new JSONObject()).getJSONObject("island");
+            check(ack.getBoolean("received") && ack.isNull("presented"), "post ack not a display proof");
+            // Fail persistence for a replacement and a clear. No write is observable in memory or after restart.
+            File blocker = new File(dir, ".bus.json.tmp");
+            check(blocker.mkdir(), "block staging");
+            check(!call(family, "livemorph/trigger", new JSONObject().put("scene", "focus")).getBoolean("ok"), "failed replacement");
+            check(!call(family, "livemorph/clear", expected).getBoolean("ok"), "failed clear");
+            check(sink.delivered.size() == 2 && signals.island.size() == 2, "no delivery after failed write");
+            check(call(family, "livemorph/status", new JSONObject()).getJSONObject("active").getString("sceneId")
+                    .equals(next.getString("sceneId")), "active unchanged");
+            check(new LiveDataActions(dir, new Sink(), () -> now[0]).snapshot().getLong("seq") == initial + 2, "durable sequence unchanged");
+            check(blocker.delete(), "unblock staging");
+            sink.ready = false;
+            JSONObject clear = call(family, "livemorph/clear", expected);
+            check(clear.getBoolean("ok") && clear.getBoolean("deliveryPending") && !clear.getJSONObject("island").getBoolean("sent"), "clear waits for delivery");
+            Sink retry = new Sink();
+            LiveDataActions restart = new LiveDataActions(dir, retry, () -> now[0]);
+            LiveMorphActions resumed = new LiveMorphActions(new File(root, "morph"), () -> restart, signals, () -> now[0], ZoneId.of("UTC"), 1_000);
+            resumed.tick();
+            check(retry.delivered.size() == 1 && retry.topics().length() == initial, "replay clear, including empty document");
+            check(signals.island.equals(List.of("show", "show", "clear")), "retry only the final signal");
+            check(call(resumed, "livemorph/status", new JSONObject()).isNull("active"), "cleared scene never resurrects");
+            if (initial == 0) {
+                JSONObject added = call(resumed, "livemorph/trigger", new JSONObject().put("scene", "custom")
+                        .put("data", new JSONObject().put("extra", 1).put("other", 2)));
+                call(restart, "livedata/set", new JSONObject().put("topic", "extra").put("value", 3));
+                JSONObject cleared = call(resumed, "livemorph/clear", new JSONObject().put("sceneId", added.getString("sceneId"))
+                        .put("generation", added.getLong("generation")).put("topics", new JSONArray().put("extra")));
+                check(cleared.getJSONArray("skippedTopics").length() == 1 && retry.topics().getJSONObject("extra").getInt("value") == 3
+                        && !retry.topics().has("other"), "clear cannot delete another writer's value");
+                check(!call(restart, "livedata/set", new JSONObject().put("topic", "morph.scene").put("value", 1)).getBoolean("ok"), "pair is managed");
+            }
+        }
     }
 
     static JSONObject call(LiveDataActions family, String action, JSONObject args) throws Exception {

@@ -593,10 +593,13 @@ object HotBundleRuntime {
       return InboxOutcome.NOT_READY
     }
     val warm = prewarmer ?: return InboxOutcome.EMPTY
+    var manifestSha256: String? = null
     val report = warm.runNow {
       try {
         // Bounded, link-refusing read: an oversized or linked manifest is a rejection, never an OOM.
         val envelopeBytes = BoundedFiles.readManifest(envelope)
+        // A rejected manifest may have no usable buildId. Bind the verdict to the bytes we actually staged.
+        manifestSha256 = sha256Hex(envelopeBytes)
         if (split) manager!!.stageSplit(envelopeBytes, inbox) else {
           BoundedFiles.rejectSymlink(bundle)
           bundle.inputStream().use { manager!!.stage(envelopeBytes, it) }
@@ -617,6 +620,7 @@ object HotBundleRuntime {
         .apply { result.manifest.baseBuildId?.let { put("baseBuildId", it) } }
       is StageResult.Rejected -> JSONObject().put("result", "rejected").put("code", result.code).put("detail", result.detail)
     }
+    manifestSha256?.let { json.put("manifestSha256", it) }
     envelope.delete()
     bundle.delete()
     layerFiles.forEach { it.delete() }

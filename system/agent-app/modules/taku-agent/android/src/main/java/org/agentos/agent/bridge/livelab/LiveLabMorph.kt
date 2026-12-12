@@ -8,8 +8,8 @@ import org.json.JSONObject
  * Live Lab's one-tap Proactive demos (section ⑤): the two scenes, as the `livemorph/trigger` arguments an agent would
  * send, the scene's own live data, and what to clear afterwards. Pure: no Android type, so the JVM tests pin them.
  *
- * Each demo first pushes its scene data to the app's live data bus (`trip.flight`, `focus.session`: what a live
- * subpage reads), then asks the broker for `livemorph/trigger` through Taku's open-access provider. Where the broker
+ * Each demo supplies the scene and its data (`trip.flight`, `focus.session`) to the same `livemorph/trigger`
+ * transaction through Taku's open-access provider. Where the broker
  * refuses an app caller (forwarded Living-OS families answer only root, system, shell and trusted platform
  * components: `TRUSTED_CALLER_ONLY`), Live Lab plays the same scene on the phone alone: `morph.*` on the app's bus
  * ([localTopics]) and the island posted in-process ([morph]), and says which path it took.

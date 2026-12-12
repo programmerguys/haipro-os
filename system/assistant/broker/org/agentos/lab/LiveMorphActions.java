@@ -35,7 +35,7 @@ import org.json.JSONTokener;
  *   <li>{@code livemorph/trigger {scene, title?, context?, island?=true, wakeAgent?=false, ttlMs?, origin?, force?}}:
  *       <ol>
  *         <li>writes {@code morph.scene} ({@code {scene, title, hash, at, until, origin}}) and {@code morph.context} (the
- *             context object) through {@code livedata/set} ({@link LiveDataActions}: one atomic bus document, on screen
+ *             context object) in a single transaction ({@link LiveDataActions}: one atomic bus document, on screen
  *             in about a second, nothing compiled);</li>
  *         <li>{@code island}: asks TakuAgent to post the scene as a {@code taku.island.v2} activity, SystemUI's island
  *             ({@link Signals#island}; on the phone an {@code am broadcast} to a receiver guarded by
@@ -77,15 +77,16 @@ final class LiveMorphActions implements LiveOsFamilies.Family {
     static final int MAX_EXTRA_TOPICS = 16;
     static final Pattern CLOCK = Pattern.compile("([01][0-9]|2[0-3]):[0-5][0-9]");
 
-    /** The live data bus ({@code livedata/*}); on the phone {@link LiveOsFamilies#dispatch}. */
-    interface Bus {
-        JSONObject call(String action, JSONObject args) throws Exception;
-    }
+    /** Resolve outside the family constructor; no public batch entry point. */
+    interface Bus { LiveDataActions get() throws Exception; }
 
     /** What leaves the broker; a recorder in host tests. */
     interface Signals {
         /** {@code op} {@code show} (with the morph) or {@code clear}. True when Android took the request. */
         boolean island(String op, JSONObject morph) throws Exception;
+
+        /** App acknowledgment of an asynchronous broadcast. Never evidence of a visible frame. */
+        default JSONObject receipt() throws Exception { return null; }
 
         /** Hands one standard ambient event to the hub; answers its decision. */
         JSONObject wake(JSONObject event) throws Exception;
@@ -98,14 +99,14 @@ final class LiveMorphActions implements LiveOsFamilies.Family {
     private final ZoneId zone;
     final long cooldownMs;
 
-    private JSONObject active;
+    private long lastSent = -1;
     private JSONObject schedule = defaultSchedule();
     private final List<JSONObject> recent = new ArrayList<>();
     /** hash → when it last fired. */
     private final Map<String, Long> fired = new LinkedHashMap<>();
 
     LiveMorphActions(File haiproDirectory) throws Exception {
-        this(new File(haiproDirectory, "livemorph"), (action, args) -> LiveOsFamilies.dispatch(action, args, null), defaultSignals(),
+        this(new File(haiproDirectory, "livemorph"), () -> (LiveDataActions) LiveOsFamilies.installedFamily("livedata/"), defaultSignals(),
                 System::currentTimeMillis, ZoneId.systemDefault(), DEFAULT_COOLDOWN_MS);
         Thread ticker = new Thread(this::tickLoop, "haipro-livemorph-schedule");
         ticker.setDaemon(true);
@@ -133,7 +134,6 @@ final class LiveMorphActions implements LiveOsFamilies.Family {
     @Override
     public synchronized JSONObject control(String action, JSONObject spec, String callerConversationId) throws Exception {
         JSONObject args = spec == null ? new JSONObject() : spec.optJSONObject("args") != null ? spec.optJSONObject("args") : spec;
-        expire();
         switch (action) {
             case "livemorph/trigger": return trigger(args);
             case "livemorph/status": return status(args.optInt("limit", 10));
@@ -170,36 +170,35 @@ final class LiveMorphActions implements LiveOsFamilies.Family {
         } else return refused("LIVE_MORPH_BAD_CONTEXT", "context must be a JSON object");
         String canonicalContext = canonical(context);
         if (canonicalContext.length() > MAX_CONTEXT_CHARS) return refused("LIVE_MORPH_CONTEXT_TOO_LARGE", "at most " + MAX_CONTEXT_CHARS + " characters of JSON");
+        JSONObject data = args.has("data") ? args.optJSONObject("data") : new JSONObject();
+        if (data == null || data.length() > MAX_EXTRA_TOPICS)
+            return refused("LIVE_MORPH_BAD_TOPICS", "data must be an object with at most " + MAX_EXTRA_TOPICS + " values");
         boolean island = args.optBoolean("island", true);
         boolean wake = args.optBoolean("wakeAgent", false);
         boolean force = args.optBoolean("force", false);
         long ttl = Math.max(MIN_TTL_MS, Math.min(MAX_TTL_MS, args.optLong("ttlMs", DEFAULT_TTL_MS)));
-        String hash = sha256(scene + "\n" + title + "\n" + canonicalContext).substring(0, 16);
+        String hash = sha256(scene + "\n" + title + "\n" + canonicalContext + (data.length() == 0 ? "" : "\n" + canonical(data))).substring(0, 16);
         long now = clock.getAsLong();
-
+        LiveDataActions store = bus.get();
+        Object previous = store.active(now);
+        JSONObject prior = previous instanceof JSONObject ? (JSONObject) previous : null;
         Long last = fired.get(hash);
+        if (prior != null && hash.equals(prior.optString("hash"))) last = prior.optLong("at");
         if (!force && last != null && now - last < cooldownMs) {
             remember(new JSONObject().put("at", now).put("scene", scene).put("title", title).put("hash", hash).put("origin", origin)
                     .put("outcome", "throttled"));
-            save();
             return new JSONObject().put("ok", true).put("triggered", false).put("throttled", true).put("scene", scene).put("hash", hash)
-                    .put("retryInMs", cooldownMs - (now - last)).put("active", active == null ? JSONObject.NULL : active)
+                    .put("retryInMs", cooldownMs - (now - last)).put("active", previous).put("historySaved", saveHistory())
                     .put("hint", "the same scene and context fired " + (now - last) / 1000 + " s ago; nothing was written or signalled again");
         }
 
         JSONObject sceneValue = new JSONObject().put("scene", scene).put("title", title).put("hash", hash).put("at", now)
                 .put("until", now + ttl).put("origin", origin);
-        JSONObject wroteScene = bus.call("livedata/set", topicArgs(TOPIC_SCENE, sceneValue, ttl));
-        if (!wroteScene.optBoolean("ok")) return dataFailed(wroteScene);
-        JSONObject wroteContext = bus.call("livedata/set", topicArgs(TOPIC_CONTEXT, context, ttl));
-        if (!wroteContext.optBoolean("ok")) return dataFailed(wroteContext);
-
-        JSONObject islandOut = new JSONObject().put("requested", island).put("sent", false);
-        if (island) {
-            JSONObject morph = new JSONObject().put("scene", scene).put("title", title).put("hash", hash).put("at", now)
-                    .put("until", now + ttl).put("context", context);
-            send(islandOut, () -> signals.island("show", morph));
-        }
+        JSONObject wrote = store.putScene(sceneValue, context, data, island, now, ttl);
+        if (!wrote.optBoolean("ok")) return dataFailed(wrote);
+        JSONObject active = wrote.getJSONObject("active");
+        JSONObject islandOut = signal(wrote, island || (prior != null && prior.optBoolean("islandRequested", true)));
+        active.put("island", island && islandOut.optBoolean("sent"));
         JSONObject wakeOut = new JSONObject().put("requested", wake).put("sent", false);
         if (wake) {
             try {
@@ -210,7 +209,6 @@ final class LiveMorphActions implements LiveOsFamilies.Family {
             }
         }
 
-        active = new JSONObject(sceneValue.toString()).put("context", context).put("island", islandOut.getBoolean("sent"));
         fired.remove(hash);
         fired.put(hash, now);
         for (Iterator<Map.Entry<String, Long>> it = fired.entrySet().iterator(); it.hasNext(); ) {
@@ -219,14 +217,11 @@ final class LiveMorphActions implements LiveOsFamilies.Family {
         }
         remember(new JSONObject().put("at", now).put("scene", scene).put("title", title).put("hash", hash).put("origin", origin)
                 .put("outcome", "triggered").put("island", islandOut.getBoolean("sent")).put("wake", wakeOut.getBoolean("sent")));
-        save();
         return new JSONObject().put("ok", true).put("triggered", true).put("throttled", false).put("scene", scene).put("hash", hash)
-                .put("active", active).put("delivered", wroteContext.optBoolean("delivered", false))
-                .put("topics", new JSONArray(List.of(TOPIC_SCENE, TOPIC_CONTEXT))).put("island", islandOut).put("wake", wakeOut);
-    }
-
-    private static JSONObject topicArgs(String topic, Object value, long ttl) throws JSONException {
-        return new JSONObject().put("topic", topic).put("value", value).put("ttlMs", ttl).put("source", SOURCE);
+                .put("active", active).put("delivered", wrote.getBoolean("delivered")).put("deliveryPending", wrote.getBoolean("deliveryPending"))
+                .put("seq", wrote.getLong("seq")).put("sceneId", active.getString("sceneId")).put("generation", active.getLong("generation"))
+                .put("topics", new JSONArray(List.of(TOPIC_SCENE, TOPIC_CONTEXT))).put("historySaved", saveHistory())
+                .put("island", islandOut).put("wake", wakeOut);
     }
 
     private static JSONObject dataFailed(JSONObject answer) throws JSONException {
@@ -248,8 +243,9 @@ final class LiveMorphActions implements LiveOsFamilies.Family {
     // ------------------------------------------------------------------------------------------------ clear
 
     private JSONObject clear(JSONObject args) throws Exception {
-        List<String> topics = new ArrayList<>(List.of(TOPIC_SCENE, TOPIC_CONTEXT));
+        List<String> topics = new ArrayList<>();
         JSONArray extra = args.optJSONArray("topics");
+        if (args.has("topics") && extra == null) return refused("LIVE_MORPH_BAD_TOPICS", "topics must be an array");
         if (extra != null) {
             if (extra.length() > MAX_EXTRA_TOPICS) return refused("LIVE_MORPH_BAD_TOPICS", "at most " + MAX_EXTRA_TOPICS + " extra topics");
             for (int n = 0; n < extra.length(); n++) {
@@ -258,23 +254,47 @@ final class LiveMorphActions implements LiveOsFamilies.Family {
                 if (!topics.contains(topic)) topics.add(topic);
             }
         }
-        JSONArray cleared = new JSONArray();
-        JSONArray failed = new JSONArray();
-        for (String topic : topics) {
-            JSONObject answer = bus.call("livedata/clear", new JSONObject().put("topic", topic));
-            (answer.optBoolean("ok") ? cleared : failed).put(topic);
-        }
-        boolean had = active != null;
-        String hash = had ? active.optString("hash") : "";
-        JSONObject islandOut = new JSONObject().put("requested", true).put("sent", false);
-        send(islandOut, () -> signals.island("clear", new JSONObject().put("hash", hash)));
-        active = null;
-        fired.clear();
+        String expected = args.has("sceneId") ? args.optString("sceneId", "") : null;
+        if ((expected == null) != !args.has("generation")) return refused("LIVE_MORPH_STALE", "pass sceneId and generation together");
         long now = clock.getAsLong();
-        remember(new JSONObject().put("at", now).put("hash", hash).put("outcome", "cleared").put("island", islandOut.getBoolean("sent")));
-        save();
-        return new JSONObject().put("ok", failed.length() == 0).put("cleared", had).put("topics", cleared).put("failedTopics", failed)
-                .put("island", islandOut);
+        JSONObject answer = bus.get().clearScene(expected, args.optLong("generation", -1), topics, now);
+        if (!answer.optBoolean("ok")) return "LIVE_MORPH_STALE".equals(answer.optString("code")) ? answer : dataFailed(answer);
+        boolean cleared = answer.getBoolean("cleared");
+        JSONObject islandOut = signal(answer, cleared);
+        fired.clear();
+        remember(new JSONObject().put("at", now).put("outcome", "cleared").put("island", islandOut.getBoolean("sent")));
+        return answer.put("island", islandOut).put("historySaved", saveHistory());
+    }
+
+    /** Only send the latest durable generation after delivery of the pair or tombstone. */
+    private JSONObject signal(JSONObject state, boolean request) throws JSONException {
+        JSONObject stamp = state.optJSONObject("morph");
+        JSONObject out = new JSONObject().put("requested", request).put("sent", false);
+        if (!request || stamp == null) return out;
+        if (!state.optBoolean("delivered")) return out.put("error", "DELIVERY_PENDING");
+        JSONObject active = state.optJSONObject("active");
+        JSONObject payload = active == null ? new JSONObject() : new JSONObject(active.toString());
+        payload.put("sceneId", stamp.getString("sceneId")).put("generation", stamp.getLong("generation"));
+        send(out, () -> signals.island(stamp.getString("op"), payload));
+        if (out.optBoolean("sent")) lastSent = stamp.getLong("generation");
+        return out;
+    }
+
+    private JSONObject acknowledgment(JSONObject stamp) throws JSONException {
+        JSONObject out = new JSONObject().put("sent", false).put("received", false).put("presented", JSONObject.NULL);
+        if (stamp == null) return out;
+        out.put("sent", lastSent == stamp.getLong("generation"));
+        try {
+            JSONObject ack = signals.receipt();
+            if (ack != null && stamp.getString("sceneId").equals(ack.optString("sceneId"))
+                    && stamp.getLong("generation") == ack.optLong("generation")
+                    && stamp.getString("op").equals(ack.optString("op"))) {
+                out.put("sent", true).put("received", true).put("result", clip(ack.optString("result"), 64));
+            }
+        } catch (Exception failed) {
+            out.put("error", "RECEIPT_UNAVAILABLE");
+        }
+        return out;
     }
 
     private interface Send { boolean run() throws Exception; }
@@ -295,7 +315,13 @@ final class LiveMorphActions implements LiveOsFamilies.Family {
         int n = Math.max(1, Math.min(MAX_RECENT, limit));
         JSONArray latest = new JSONArray();
         for (int i = recent.size() - 1; i >= 0 && latest.length() < n; i--) latest.put(recent.get(i));
+        JSONObject view = bus.get().sceneState(clock.getAsLong());
+        if (!view.optBoolean("ok")) return dataFailed(view);
+        JSONObject ack = acknowledgment(view.optJSONObject("morph"));
+        JSONObject active = view.optJSONObject("active");
+        if (active != null) active.put("island", active.optBoolean("islandRequested", true) && ack.optBoolean("sent"));
         return new JSONObject().put("ok", true).put("schema", SCHEMA).put("active", active == null ? JSONObject.NULL : active)
+                .put("island", ack).put("deliveryPending", view.getBoolean("deliveryPending")).put("seq", view.getLong("seq"))
                 .put("schedule", schedule).put("recent", latest).put("cooldownMs", cooldownMs).put("scenes", new JSONArray(SCENES))
                 .put("zone", zone.getId());
     }
@@ -341,7 +367,9 @@ final class LiveMorphActions implements LiveOsFamilies.Family {
      * was off at 07:30 does not brief the morning at 23:00). Answers the trigger results, one per rule that fired.
      */
     synchronized List<JSONObject> tick() throws Exception {
-        expire();
+        JSONObject view = bus.get().sceneState(clock.getAsLong());
+        JSONObject stamp = view.optJSONObject("morph");
+        if (stamp != null && !acknowledgment(stamp).optBoolean("received")) signal(view, true);
         List<JSONObject> out = new ArrayList<>();
         ZonedDateTime now = Instant.ofEpochMilli(clock.getAsLong()).atZone(zone);
         LocalDate today = now.toLocalDate();
@@ -375,11 +403,6 @@ final class LiveMorphActions implements LiveOsFamilies.Family {
 
     // ------------------------------------------------------------------------------------------------ state
 
-    /** An active scene past its {@code until} is over (its live data expired with the same ttl). */
-    private void expire() {
-        if (active != null && clock.getAsLong() >= active.optLong("until", Long.MAX_VALUE)) active = null;
-    }
-
     private void remember(JSONObject entry) {
         recent.add(entry);
         while (recent.size() > MAX_RECENT) recent.remove(0);
@@ -389,7 +412,6 @@ final class LiveMorphActions implements LiveOsFamilies.Family {
         try {
             if (!stateFile.isFile()) return;
             JSONObject doc = new JSONObject(new String(Files.readAllBytes(stateFile.toPath()), StandardCharsets.UTF_8));
-            active = doc.optJSONObject("active");
             JSONObject saved = doc.optJSONObject("schedule");
             if (saved != null) {
                 for (String rule : List.of("morning", "evening", "events")) {
@@ -411,17 +433,22 @@ final class LiveMorphActions implements LiveOsFamilies.Family {
                 fired.put(key, f.optLong(key));
             }
         } catch (IOException | JSONException damaged) {
-            active = null;
             schedule = defaultSchedule();
             recent.clear();
             fired.clear();
         }
     }
 
+    /** This optional journal must not turn an already committed scene into an apparent failure. */
+    private boolean saveHistory() {
+        try { save(); return true; }
+        catch (IOException | JSONException failed) { return false; }
+    }
+
     private void save() throws IOException, JSONException {
         JSONObject f = new JSONObject();
         for (Map.Entry<String, Long> e : fired.entrySet()) f.put(e.getKey(), e.getValue());
-        JSONObject doc = new JSONObject().put("schema", SCHEMA).put("active", active == null ? JSONObject.NULL : active).put("schedule", schedule)
+        JSONObject doc = new JSONObject().put("schema", SCHEMA).put("schedule", schedule)
                 .put("recent", new JSONArray(recent)).put("fired", f);
         File dir = stateFile.getParentFile();
         if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("cannot create " + dir);

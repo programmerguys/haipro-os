@@ -10,11 +10,12 @@ import java.util.concurrent.ConcurrentHashMap;
 import org.json.JSONObject;
 
 /**
- * The Live-OS seam in the {@code haipro} op (docs/live-os/README.md): six action families, each served by a
+ * The Live-OS seam in the {@code haipro} op (docs/live-os/README.md): action families, each served by a
  * class a later PR adds to this package. {@link HaiproControl} knows only this class, so adding a family never
  * touches it, the host-test compile lists or {@code build.sh} again.
  *
  * <ul>
+ *   <li>{@code livecap/*} → {@code LiveCapabilityActions} (scoped object capabilities)</li>
  *   <li>{@code policy/*} → {@code LivePolicyActions} (PR A3, Live Policy Bus)</li>
  *   <li>{@code shell/*} → {@code ShellLaneActions} (PR B4, the phone entry to the shell warm-cut lane)</li>
  *   <li>{@code state/*} → {@code StateActions} (reserved: no broker actions yet; the app reaches StateCells
@@ -56,13 +57,19 @@ final class LiveOsFamilies {
     static final Map<String, String> FAMILIES = Map.of(
             "policy/", "LivePolicyActions", "shell/", "ShellLaneActions", "state/", "StateActions",
             "hotpatch/", "HotPatchActions", "evolve/", "EvolveActions", "fusion/", "FusionActions",
-            "liveui/", "LiveUiActions", "livedata/", "LiveDataActions", "livemorph/", "LiveMorphActions");
+            "liveui/", "LiveUiActions", "livedata/", "LiveDataActions", "livemorph/", "LiveMorphActions",
+            "livecap/", "LiveCapabilityActions");
 
     /**
      * Every Live-OS action, written once here (spec §1.6, §2.8, §4.3, §4.5; Fusion contract §3.1 for {@code fusion/*})
      * so no later PR edits a shared list.
      */
     static final Set<String> ACTIONS = Set.of(
+            // Frozen across N1–N8. describe lists only installed operations.
+            "livecap/describe", "livecap/status", "livecap/receipt", "livecap/resolve", "livecap/list", "livecap/get",
+            "livecap/plan", "livecap/apply", "livecap/invoke", "livecap/state", "livecap/snapshot", "livecap/changes",
+            "livecap/inspect", "livecap/preview", "livecap/history", "livecap/diff", "livecap/disable", "livecap/enable",
+            "livecap/undo", "livecap/export", "livecap/import-preview", "livecap/group/get", "livecap/group/retry", "livecap/group/stop",
             // §1.6 Live Policy Bus (A3)
             "policy/ports", "policy/list", "policy/get", "policy/lint", "policy/put", "policy/revert",
             "policy/reset", "policy/status", "policy/trace", "policy/replay",
@@ -143,6 +150,12 @@ final class LiveOsFamilies {
             synchronized (LiveOsFamilies.class) { family = family(prefix); }
         }
         return family.control(action, spec, caller);
+    }
+
+    /** Internal use by collaborating families. Do not call out to the service while holding the registry lock. */
+    static synchronized Family installedFamily(String prefix) throws Exception {
+        if (!FAMILIES.containsKey(prefix)) throw new IllegalArgumentException("HAIPRO_ACTION_INVALID");
+        return family(prefix);
     }
 
     /** Loaded families' prefixes (diagnostics and tests). */

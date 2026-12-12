@@ -138,3 +138,38 @@ test('no React Native island: no root, no native module, no band window', () => 
   const home = readFileSync(new URL('../../modules/taku-home/android/src/main/java/org/agentos/agent/home/HomeActivity.kt', import.meta.url), 'utf8');
   assert.doesNotMatch(home, /LiveIslandLauncher/, 'Home starts no resident island');
 });
+
+test('the native merge owns managed topics, generations and metadata changes', () => {
+  let emit;
+  const base = {value: 1, at: 0, source: 'broker'};
+  const initial = {...doc({x: base, y: base}), viewSeq: 3};
+  const store = createLiveDataStore({
+    snapshot: () => initial,
+    addListener: (_, fn) => { emit = fn; return {remove() {}}; },
+  }, () => 10);
+  assert.equal(store.set('morph.scene', {scene: 'fake'}).code, 'SCENE_TOPIC_MANAGED');
+  const x = store.entry('x');
+  let count = 0;
+  store.subscribe('y', () => count++);
+  emit({json: JSON.stringify({...doc({x: base, y: {...base, source: 'app'}}), viewSeq: 4})});
+  assert.equal(count, 1);
+  assert.equal(x, store.entry('x'));
+  emit({json: JSON.stringify(initial)});
+  emit({json: '{bad'});
+  assert.equal(store.entry('y').source, 'app');
+  store.dispose();
+});
+
+test('local memory store respects capacity and wakes a subscribed surface at TTL', async () => {
+  const store = createLiveDataStore(null);
+  try {
+    assert.equal(store.set('expiring', 1, {ttlMs: 20}).ok, true);
+    let expired = false;
+    store.subscribe('expiring', () => { expired = true; });
+    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.ok(expired);
+    for (let i = 0; i < 64; i++) assert.ok(store.set('topic' + i, i).ok);
+    assert.equal(store.set('overflow', 1).code, 'TOO_MANY_TOPICS');
+    assert.ok(store.set('topic0', 1).ok);
+  } finally { store.dispose(); }
+});

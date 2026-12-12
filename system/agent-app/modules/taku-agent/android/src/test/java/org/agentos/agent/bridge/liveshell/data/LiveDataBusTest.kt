@@ -65,4 +65,42 @@ class LiveDataBusTest {
     assertEquals("TOO_MANY_TOPICS", bus.set("one-more", "1"))
     assertNull("an existing topic can still be rewritten", bus.set("t0", "9"))
   }
+
+  @Test fun fullBrokerSnapshotCannotBeTruncatedOrShadowedByLocalData() {
+    for (i in 0 until LiveDataBus.MAX_TOPICS) assertNull(bus.set("l$i", "$i"))
+    val document = JSONObject()
+    for (i in 0 until 62) document.put("b$i", JSONObject().put("value", i))
+    val entry = JSONObject().put("value", JSONObject()).put("at", now)
+    document.put("morph.scene", entry).put("morph.context", entry)
+    assertTrue(bus.offerBroker(brokerDoc(1, topics = document.toString())))
+    assertEquals(64, topics().length())
+    assertEquals("SCENE_TOPIC_MANAGED", bus.set("morph.scene", "{}"))
+    assertTrue(topics().has("morph.scene") && topics().has("morph.context"))
+    assertEquals(64, JSONObject(bus.localJson()).getJSONObject("topics").length())
+    assertTrue(bus.offerBroker(brokerDoc(2, topics = "{}")))
+    assertEquals(64, topics().length())
+    assertTrue(topics().has("l0"))
+    assertFalse(topics().has("morph.scene"))
+  }
+
+  @Test fun previewCannotOverwriteOrResurrectAfterBrokerScene() {
+    val demo = mapOf("morph.scene" to JSONObject(), "morph.context" to JSONObject())
+    assertNull(bus.preview(demo, 1000))
+    assertFalse(bus.localJson().contains("morph."))
+    assertEquals("livelab", topics().getJSONObject("morph.scene").getString("source"))
+    val valid = """{"morph.scene":{"value":{},"at":1000},"morph.context":{"value":{},"at":1000}}"""
+    assertTrue(bus.offerBroker(brokerDoc(1, topics = valid)))
+    assertEquals("TOPIC_IN_USE", bus.preview(demo, 1000))
+    assertFalse(bus.offerBroker(brokerDoc(2, topics = """{"morph.scene":{"value":{},"at":1000}}""")))
+    assertEquals("broker", topics().getJSONObject("morph.scene").getString("source"))
+    assertTrue(bus.offerBroker(brokerDoc(2, topics = "{}")))
+    assertEquals(0, topics().length())
+  }
+
+  @Test fun expiredLocalDataFreesCapacity() {
+    for (i in 0 until LiveDataBus.MAX_TOPICS) assertNull(bus.set("k$i", "$i", 1))
+    now += 2
+    assertNull(bus.set("next", "1"))
+    assertEquals(1, topics().length())
+  }
 }

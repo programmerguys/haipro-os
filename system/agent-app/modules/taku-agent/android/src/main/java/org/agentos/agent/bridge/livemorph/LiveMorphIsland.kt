@@ -21,7 +21,8 @@ import org.json.JSONObject
  * Used by [LiveMorphReceiver] (the broker's `livemorph` signal) and by Live Lab's one-tap Proactive demos when the
  * broker cannot be reached. [expand] blocks on a binder: call it off the main thread.
  */
-class LiveMorphIsland(context: Context) {
+class LiveMorphIsland(context: Context, preview: Boolean = false) {
+  private val tag = if (preview) "livemorph:preview" else LiveMorphIslandPayloads.TAG
   private val context = context.applicationContext
   private val manager = this.context.getSystemService(NotificationManager::class.java)
 
@@ -46,6 +47,7 @@ class LiveMorphIsland(context: Context) {
       .setContentTitle(LiveMorphIslandPayloads.title(morph, now))
       .setContentText(LiveMorphIslandPayloads.text(morph, now))
       .setOngoing(true)
+      .setTimeoutAfter((morph.until - now).coerceAtLeast(1L))
       .setOnlyAlertOnce(true)
       .setCategory(Notification.CATEGORY_STATUS)
       .setContentIntent(open)
@@ -55,20 +57,18 @@ class LiveMorphIsland(context: Context) {
         putBundle(EXTRA_ACTIONS, actions)
       })
     return try {
-      manager.notify(LiveMorphIslandPayloads.TAG, LiveMorphIslandPayloads.ID, builder.build())
+      manager.notify(tag, LiveMorphIslandPayloads.ID, builder.build())
       null
     } catch (e: RuntimeException) {
       "notify_failed:${e.javaClass.simpleName}"
     }
   }
 
-  fun cancel() {
-    runCatching { manager.cancel(LiveMorphIslandPayloads.TAG, LiveMorphIslandPayloads.ID) }
-  }
+  fun cancel(): Boolean = runCatching { manager.cancel(tag, LiveMorphIslandPayloads.ID) }.isSuccess
 
   /** The posted activity's key, or null when no scene is up. */
   fun key(): String? = runCatching {
-    manager.activeNotifications.firstOrNull { it.tag == LiveMorphIslandPayloads.TAG && it.id == LiveMorphIslandPayloads.ID }?.key
+    manager.activeNotifications.firstOrNull { it.tag == tag && it.id == LiveMorphIslandPayloads.ID }?.key
   }.getOrNull()
 
   /** Asks SystemUI to expand the card, retrying while the notification lands. Blocking: off the main thread. */

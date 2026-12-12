@@ -300,12 +300,9 @@ class LiveLabActivity : Activity() {
 
   private fun proactive(demo: LiveLabMorph.Demo) {
     val now = System.currentTimeMillis()
-    // 1. The scene's own data, what a live subpage reads (app bus, expires with the scene).
-    val pushed = LiveData.get(this).set(demo.dataTopic, demo.data.toString(), demo.ttlMs)
-    log(if (pushed == null) "✓ Proactive「${demo.name}」：已推送 ${demo.dataTopic}" else "✗ 推送 ${demo.dataTopic}：$pushed")
-    // 2. livemorph/trigger on the broker (binder: off the main thread); 3. the phone alone when it refuses.
     work {
-      val envelope = broker("livemorph/trigger", demo.trigger)
+      val request = JSONObject(demo.trigger.toString()).put("data", JSONObject().put(demo.dataTopic, demo.data))
+      val envelope = broker("livemorph/trigger", request)
       val refused = LiveLabMorph.refusal(envelope)
       main.post {
         if (isFinishing) return@post
@@ -316,10 +313,13 @@ class LiveLabActivity : Activity() {
           log("✓ livemorph/trigger：broker 已写 morph.scene / morph.context" +
             (if (answer.optBoolean("throttled")) "；同一场景冷却中，未重复唤醒" else "") +
             (island?.let { "；挖孔灵动岛信号 ${if (it.optBoolean("sent")) "已发" else "未发（${it.optString("error")}）"}" } ?: ""))
-        } else {
+        } else if (refused.contains("TRUSTED_CALLER_ONLY") || refused == "no_provider" || refused == "LIVE_FAMILY_UNAVAILABLE") {
           morphPath = "本机兜底（broker：$refused）"
           log("… livemorph/trigger 被 broker 拒绝（$refused），改为本机演示同一场景")
           playLocally(demo, now)
+        } else {
+          morphPath = "未应用（broker：$refused）"
+          log("✗ livemorph/trigger：$refused")
         }
         renderMorph()
         refreshIsland(delayMs = 600)
@@ -330,10 +330,12 @@ class LiveLabActivity : Activity() {
   /** The same scene with no broker: morph.* on the app bus and the island posted in-process. */
   private fun playLocally(demo: LiveLabMorph.Demo, now: Long) {
     val bus = LiveData.get(this)
-    val codes = LiveLabMorph.localTopics(demo, now).map { (topic, value) -> bus.set(topic, value.toString(), demo.ttlMs) }
-    log(if (codes.all { it == null }) "✓ 本机：已写 morph.scene / morph.context" else "✗ 本机 morph.*：${codes.filterNotNull()}")
+    val values = LiveLabMorph.localTopics(demo, now) + (demo.dataTopic to demo.data)
+    val code = bus.preview(values, demo.ttlMs)
+    if (code != null) return log("✗ 本机演示未应用：$code")
+    log("✓ 本机演示：已临时显示 morph.scene / morph.context")
     val morph = LiveLabMorph.morph(demo, now) ?: return log("✗ 本机：场景无法转成灵动岛活动")
-    val island = LiveMorphIsland(this)
+    val island = LiveMorphIsland(this, preview = true)
     val refused = island.post(morph, now)
     if (refused != null) {
       log("✗ 本机挖孔灵动岛：$refused" + if (refused == "notifications_disabled") "（在系统设置里允许 Taku Agent 的通知）" else "")
@@ -346,18 +348,23 @@ class LiveLabActivity : Activity() {
 
   private fun endScene() {
     val bus = LiveData.get(this)
-    val topics = JSONObject(bus.snapshot()).optJSONObject("topics")
-    val ours = LiveLabMorph.CLEAR_TOPICS.filter { topics?.optJSONObject(it)?.optString("source") == "app" }
-    for (topic in ours) bus.set(topic, null, 0)
-    LiveMorphIsland(this).cancel()
-    log("✓ 清场：本机 ${if (ours.isEmpty()) "没有场景 topic" else ours.joinToString("、")} 已清，挖孔灵动岛已收起")
+    bus.preview(emptyMap(), 0)
+    LiveMorphIsland(this, preview = true).cancel()
+    val active = JSONObject(bus.snapshot()).optJSONObject("topics")?.optJSONObject(LiveLabMorph.TOPIC_SCENE)?.optJSONObject("value")
+    if (active == null || active.optString("origin") != LiveLabMorph.ORIGIN || !active.has("sceneId") || !active.has("generation")) {
+      morphPath = "本机演示已结束"
+      log("已清理本机演示。其他场景保持不变。")
+      renderMorph()
+      refreshIsland(delayMs = 400)
+      return
+    }
+    val args = LiveLabMorph.clearArgs().put("sceneId", active.getString("sceneId")).put("generation", active.getLong("generation"))
     work {
-      val envelope = broker("livemorph/clear", LiveLabMorph.clearArgs())
-      val refused = LiveLabMorph.refusal(envelope)
+      val refused = LiveLabMorph.refusal(broker("livemorph/clear", args))
       main.post {
         if (isFinishing) return@post
-        log(if (refused == null) "✓ livemorph/clear：broker 已清 morph.* 并通知收起灵动岛" else "… livemorph/clear 被 broker 拒绝（$refused），本机已清场")
-        morphPath = "已结束"
+        morphPath = if (refused == null) "已结束" else "broker 未清场（$refused）"
+        log(morphPath)
         renderMorph()
         refreshIsland(delayMs = 400)
       }
@@ -387,7 +394,7 @@ class LiveLabActivity : Activity() {
     morphStatus.text = listOf(
       LiveLabMorph.describeScene(snapshot, now),
       "场景数据：${LiveLabMorph.TOPIC_FLIGHT} ${if (flight) "有" else "无"} · ${LiveLabMorph.TOPIC_FOCUS} ${if (focus) "有" else "无"}",
-      "挖孔灵动岛（场景）：${if (LiveMorphIsland(this).key() != null) "已发布" else "无"}",
+      "挖孔灵动岛（场景）：${if (LiveMorphIsland(this).key() != null || LiveMorphIsland(this, preview = true).key() != null) "已发布" else "无"}",
       "触发路径：$morphPath",
       "活体副屏：Agent 在 src/livehome/subpages/ 新建页面并注册后，主桌面左右一滑即可进入",
     ).joinToString("\n")

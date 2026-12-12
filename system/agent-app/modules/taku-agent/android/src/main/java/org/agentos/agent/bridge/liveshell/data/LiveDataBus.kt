@@ -14,8 +14,8 @@ import org.json.JSONTokener
  * - the broker (`haipro` op `livedata/…`, LiveDataActions.java) replaces `files/live_data/bus.json` by rename;
  * - the app itself ([set] from JS or a native producer), kept in `files/live_data/local.json`.
  *
- * A local value wins over the broker's for the same topic only when it was written later. Pure (no Android type),
- * so the JVM tests drive it.
+ * Broker topics reserve capacity; a newer local value may override ordinary keys. Managed morphs and
+ * scene-owned values stay together, including at the 64-topic limit. Live Lab previews are process-local.
  */
 class LiveDataBus(private val clock: () -> Long = System::currentTimeMillis) {
   data class Entry(val value: Any, val at: Long, val ttlMs: Long, val source: String) {
@@ -27,6 +27,9 @@ class LiveDataBus(private val clock: () -> Long = System::currentTimeMillis) {
   private var brokerSeq = -1L
   private var brokerBoot = ""
   private val local = LinkedHashMap<String, Entry>()
+  private var demo: Map<String, Entry> = emptyMap()
+  private var managed: Set<String> = emptySet()
+  private var viewSeq = 0L
 
   /** Offers the broker's file text; true when it changed the view (a larger `seq`, or a new `boot`). */
   @Synchronized
@@ -36,7 +39,19 @@ class LiveDataBus(private val clock: () -> Long = System::currentTimeMillis) {
     val seq = doc.optLong("seq", -1)
     val boot = doc.optString("boot")
     if (seq < 0 || (boot == brokerBoot && seq <= brokerSeq)) return false
-    broker = entries(doc.optJSONObject("topics"), "broker")
+    val raw = doc.optJSONObject("topics") ?: return false
+    val next = entries(raw, "broker")
+    val scene = next[SCENE]
+    val context = next[CONTEXT]
+    if (scene != null || context != null) {
+      if (scene == null || context == null || scene.value !is JSONObject || context.value !is JSONObject ||
+        scene.at != context.at || scene.ttlMs != context.ttlMs) return false
+      // Never resurrect a local demo when the broker's scene ends.
+      demo = emptyMap()
+    }
+    managed = next.keys.filterTo(mutableSetOf()) { it.startsWith("morph.") || raw.optJSONObject(it)?.has("sceneId") == true }
+    broker = next
+    viewSeq++
     brokerSeq = seq
     brokerBoot = boot
     return true
@@ -47,7 +62,8 @@ class LiveDataBus(private val clock: () -> Long = System::currentTimeMillis) {
   fun restoreLocal(text: String?) {
     val doc = parseObject(text) ?: return
     local.clear()
-    local.putAll(entries(doc.optJSONObject("topics"), "app"))
+    local.putAll(entries(doc.optJSONObject("topics"), "app").filterKeys { !it.startsWith("morph.") })
+    viewSeq++
   }
 
   /**
@@ -57,25 +73,62 @@ class LiveDataBus(private val clock: () -> Long = System::currentTimeMillis) {
   @Synchronized
   fun set(topic: String, valueJson: String?, ttlMs: Long = 0): String? {
     if (!TOPIC.matches(topic)) return "BAD_TOPIC"
-    if (valueJson == null || valueJson.trim() == "null") { local.remove(topic); return null }
+    if (topic.startsWith("morph.")) return "SCENE_TOPIC_MANAGED"
+    val now = clock()
+    if (valueJson == null || valueJson.trim() == "null") { local.remove(topic); viewSeq++; return null }
+    if (topic in managed && broker[topic]?.live(now) == true) return "SCENE_TOPIC_MANAGED"
     if (valueJson.length > MAX_VALUE_CHARS) return "VALUE_TOO_LARGE"
     val value = try { JSONTokener(valueJson).nextValue() } catch (_: JSONException) { return "BAD_VALUE" }
-    if (value == null || value == JSONObject.NULL) { local.remove(topic); return null }
-    if (!local.containsKey(topic) && local.size >= MAX_TOPICS) return "TOO_MANY_TOPICS"
-    local[topic] = Entry(value, clock(), ttlMs.coerceIn(0, MAX_TTL_MS), "app")
+    if (value == null || value == JSONObject.NULL) { local.remove(topic); viewSeq++; return null }
+    local.entries.removeAll { !it.value.live(now) }
+    if (topic !in local && local.size >= MAX_TOPICS) return "TOO_MANY_TOPICS"
+    val visible = merged(now)
+    if (topic !in visible && visible.size >= MAX_TOPICS) return "TOO_MANY_TOPICS"
+    local[topic] = Entry(value, now, ttlMs.coerceIn(0, MAX_TTL_MS), "app")
+    viewSeq++
     return null
   }
 
-  /** The merged, unexpired view: `{schema, at, topics: {name: {value, at, ttlMs, source}}}`. */
+  /** Keep the preview together. Ordinary set() can never impersonate a broker scene. */
+  @Synchronized
+  fun preview(values: Map<String, JSONObject>, ttlMs: Long): String? {
+    val now = clock()
+    if (values.isEmpty()) {
+      demo = emptyMap()
+      viewSeq++
+      return null
+    }
+    if (SCENE !in values || CONTEXT !in values || values.keys.any { !TOPIC.matches(it) }) return "BAD_TOPIC"
+    if (values.values.any { it.toString().length > MAX_VALUE_CHARS }) return "VALUE_TOO_LARGE"
+    if (values.keys.any { broker[it]?.live(now) == true || local[it]?.live(now) == true }) return "TOPIC_IN_USE"
+    if (merged(now, includeDemo = false).size + values.size > MAX_TOPICS) return "TOO_MANY_TOPICS"
+    demo = values.mapValues { Entry(it.value, now, ttlMs.coerceIn(1, MAX_TTL_MS), "livelab") }
+    viewSeq++
+    return null
+  }
+
+  private fun merged(now: Long, includeDemo: Boolean = true): Map<String, Entry> {
+    val out = LinkedHashMap<String, Entry>()
+    for ((name, entry) in broker) if (entry.live(now)) out[name] = entry
+    for ((name, entry) in local.toSortedMap()) {
+      if (!entry.live(now)) continue
+      val other = out[name]
+      if (other == null) {
+        if (out.size < MAX_TOPICS) out[name] = entry
+      } else if (name !in managed && other.at <= entry.at) out[name] = entry
+    }
+    if (includeDemo && demo.isNotEmpty() && out.size + demo.size <= MAX_TOPICS &&
+      demo.all { it.value.live(now) && it.key !in out }) out.putAll(demo)
+    return out
+  }
+
+  /** The merge order and capacity are resolved before serialization to any bridge. */
   @Synchronized
   fun snapshot(): JSONObject {
     val now = clock()
-    val merged = LinkedHashMap<String, Entry>()
-    for ((name, entry) in broker) if (entry.live(now)) merged[name] = entry
-    for ((name, entry) in local) if (entry.live(now) && (merged[name]?.at ?: Long.MIN_VALUE) <= entry.at) merged[name] = entry
     val topics = JSONObject()
-    for ((name, entry) in merged) topics.put(name, entry.toJson())
-    return JSONObject().put("schema", SCHEMA).put("at", now).put("topics", topics)
+    for ((name, entry) in merged(now)) topics.put(name, entry.toJson())
+    return JSONObject().put("schema", SCHEMA).put("at", now).put("viewSeq", viewSeq).put("topics", topics)
   }
 
   /** The app's own topics, for local.json. */
@@ -104,6 +157,8 @@ class LiveDataBus(private val clock: () -> Long = System::currentTimeMillis) {
     if (text.isNullOrBlank()) null else try { JSONObject(text) } catch (_: JSONException) { null }
 
   companion object {
+    const val SCENE = "morph.scene"
+    const val CONTEXT = "morph.context"
     const val SCHEMA = "haipro.live-data/1"
     const val DIRECTORY = "live_data"
     const val BROKER_FILE = "bus.json"

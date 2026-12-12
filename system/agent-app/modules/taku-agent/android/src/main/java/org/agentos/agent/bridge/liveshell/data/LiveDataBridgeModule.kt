@@ -7,6 +7,7 @@ import expo.modules.kotlin.modules.ModuleDefinition
 import java.io.File
 import java.io.IOException
 import org.agentos.agent.bridge.fusion.SharedDirectoryObserver
+import org.json.JSONObject
 
 /**
  * `TakuLiveData`: the live data bus ([LiveDataBus]) for every live surface in the shared React runtime.
@@ -62,23 +63,41 @@ class LiveData private constructor(filesDir: File) {
     }
   }
 
-  fun snapshot(): String = bus.snapshot().toString()
+  @Synchronized fun snapshot(): String = bus.snapshot().toString()
 
-  fun set(topic: String, valueJson: String?, ttlMs: Long): String? {
-    val code = bus.set(topic, valueJson, ttlMs)
-    if (code == null) {
-      persistLocal()
-      publish()
-    }
+  @Synchronized
+  fun preview(values: Map<String, JSONObject>, ttlMs: Long): String? {
+    readBroker()
+    val code = bus.preview(values, ttlMs)
+    if (code == null) publish()
     return code
+  }
+
+  @Synchronized
+  fun set(topic: String, valueJson: String?, ttlMs: Long): String? {
+    val before = bus.localJson()
+    val code = bus.set(topic, valueJson, ttlMs)
+    if (code != null) return code
+    try {
+      localFile.write(bus::localJson)
+    } catch (e: IOException) {
+      bus.restoreLocal(before)
+      Log.w(TAG, "cannot persist local topics", e)
+      return "LIVE_DATA_STORE_FAILED"
+    }
+    publish()
+    return null
   }
 
   fun listen(listener: (String) -> Unit) { if (listener !in listeners) listeners += listener }
   fun unlisten(listener: (String) -> Unit) { listeners -= listener }
 
+  @Synchronized
   private fun readBroker() {
-    signature = stat()
-    if (bus.offerBroker(read(LiveDataBus.BROKER_FILE))) publish()
+    val observed = stat()
+    val text = read(LiveDataBus.BROKER_FILE) ?: return
+    if (bus.offerBroker(text)) publish()
+    signature = observed
   }
 
   private fun publish() {
@@ -91,14 +110,6 @@ class LiveData private constructor(filesDir: File) {
   private fun read(name: String): String? = try {
     File(directory, name).takeIf { it.isFile && it.length() <= MAX_FILE_BYTES }?.readText()
   } catch (e: IOException) { null } catch (e: SecurityException) { null }
-
-  private fun persistLocal() {
-    try {
-      localFile.write(bus::localJson)
-    } catch (e: IOException) {
-      Log.w(TAG, "cannot persist local topics", e)
-    }
-  }
 
   companion object {
     private const val TAG = "TakuLiveData"
@@ -125,7 +136,9 @@ internal class LocalTopicsFile(private val directory: File) {
     synchronized(lock) {
       directory.mkdirs()
       val tmp = File(directory, ".${LiveDataBus.LOCAL_FILE}.tmp")
-      tmp.writeText(content())
+      val bytes = content().toByteArray(Charsets.UTF_8)
+      if (bytes.size > (1 shl 20)) throw IOException("local snapshot exceeds 1 MiB")
+      tmp.writeBytes(bytes)
       if (!tmp.renameTo(File(directory, LiveDataBus.LOCAL_FILE))) {
         tmp.delete()
         throw IOException("cannot rename ${tmp.name}")

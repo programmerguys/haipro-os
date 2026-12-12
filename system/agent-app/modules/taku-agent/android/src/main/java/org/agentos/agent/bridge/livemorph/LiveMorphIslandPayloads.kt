@@ -36,7 +36,8 @@ object LiveMorphIslandPayloads {
     val doc = runCatching { JSONObject(json) }.getOrNull() ?: return null
     val scene = doc.optString("scene")
     if (scene !in SCENES) return null
-    val until = doc.optLong("until", 0L).takeIf { it > now } ?: (now + DEFAULT_TIMEOUT_S * 1000L)
+    val until = doc.optLong("until", now + DEFAULT_TIMEOUT_S * 1000L)
+    if (until <= now) return null
     return Morph(
       scene = scene,
       title = clip(doc.optString("title").trim().ifEmpty { defaultTitle(scene) }, 80),

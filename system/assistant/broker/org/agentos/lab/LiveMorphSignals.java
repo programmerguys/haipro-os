@@ -41,6 +41,12 @@ final class LiveMorphSignals implements LiveMorphActions.Signals {
     }
 
     @Override
+    public JSONObject receipt() throws Exception {
+        byte[] raw = LivePolicyHosts.platform().readNoFollow(LiveDataActions.DELIVERY_DIR + "/island-receipt.json", 1024);
+        return raw == null || raw.length > 1024 ? null : new JSONObject(new String(raw, java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    @Override
     public JSONObject wake(JSONObject event) throws Exception {
         return HaiproControl.shared().control(new JSONObject().put("action", "ambient/ingest").put("event", event));
     }

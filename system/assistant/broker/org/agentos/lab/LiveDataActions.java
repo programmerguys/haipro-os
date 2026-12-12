@@ -2,11 +2,16 @@
 package org.agentos.lab;
 
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.channels.FileChannel;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.Iterator;
+import java.util.List;
+import org.json.JSONArray;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
@@ -53,7 +58,10 @@ final class LiveDataActions implements LiveOsFamilies.Family {
     private final Sink sink;
     private final LongSupplier clock;
     private final String boot = Long.toHexString(ThreadLocalRandom.current().nextLong() | Long.MIN_VALUE);
-    private final Map<String, JSONObject> topics = new LinkedHashMap<>();
+    static final String SCENE = "morph.scene", CONTEXT = "morph.context";
+    private Map<String, JSONObject> topics = new LinkedHashMap<>();
+    /** Last intended island transition, including a tombstone after clear. Same atomic file as the pair. */
+    private JSONObject morph;
     private long seq;
     private boolean pending;
     private String lastError = "";
@@ -67,7 +75,7 @@ final class LiveDataActions implements LiveOsFamilies.Family {
         this.sink = sink;
         this.clock = clock;
         restore();
-        pending = !topics.isEmpty();
+        pending = stateFile.isFile(); // an empty snapshot can be a clear not delivered before the restart
     }
 
     /** LiveDataDelivery (the Live Policy Bus file transport) by name, so host tests compile without it. */
@@ -79,102 +87,207 @@ final class LiveDataActions implements LiveOsFamilies.Family {
     @Override
     public synchronized JSONObject control(String action, JSONObject spec, String callerConversationId) throws Exception {
         JSONObject args = spec == null ? new JSONObject() : spec.optJSONObject("args") != null ? spec.optJSONObject("args") : spec;
-        dropExpired();
+        long now = clock.getAsLong();
         switch (action) {
-            case "livedata/set": return set(args);
-            case "livedata/get": return get(args.optString("topic", ""));
-            case "livedata/list": return list();
-            case "livedata/clear": return clear(args.optString("topic", ""));
-            case "livedata/status": flush(); return status();
+            case "livedata/set": return set(args, now);
+            case "livedata/clear": return clear(args.optString("topic", ""), now);
+            case "livedata/get": case "livedata/list": case "livedata/status": {
+                JSONObject synced = sync(now);
+                if (!synced.getBoolean("ok")) return synced;
+                if (action.equals("livedata/get")) {
+                    String topic = args.optString("topic", "");
+                    if (!TOPIC.matcher(topic).matches()) return refused("BAD_TOPIC", "topic must match " + TOPIC.pattern());
+                    return new JSONObject().put("ok", true).put("topic", topic)
+                            .put("entry", topics.containsKey(topic) ? copy(topics.get(topic)) : JSONObject.NULL);
+                }
+                if (action.equals("livedata/list")) return synced.put("count", topics.size()).put("topics", copy(new JSONObject(topics)));
+                return synced;
+            }
             default: return refused("UNKNOWN_ACTION", action);
         }
     }
 
-    private JSONObject set(JSONObject args) throws Exception {
+    private static JSONObject copy(JSONObject obj) throws JSONException { return new JSONObject(obj.toString()); }
+
+    private static boolean managed(String topic) { return SCENE.equals(topic) || CONTEXT.equals(topic); }
+
+    private static JSONObject entry(Object value, long now, long ttl, String source) throws JSONException {
+        return new JSONObject().put("value", value).put("at", now).put("ttlMs", ttl).put("source", source);
+    }
+
+    private JSONObject set(JSONObject args, long now) throws Exception {
         String topic = args.optString("topic", "");
         if (!TOPIC.matcher(topic).matches()) return refused("BAD_TOPIC", "topic must match " + TOPIC.pattern());
-        if (!args.has("value") || args.isNull("value")) {
-            topics.remove(topic);
-            return changed(topic, null);
-        }
+        if (managed(topic)) return refused("SCENE_TOPIC_MANAGED", "use livemorph/trigger or livemorph/clear");
+        if (!args.has("value") || args.isNull("value")) return clear(topic, now);
         Object value = args.get("value");
         if (value instanceof String && args.optBoolean("json", false)) {
             try { value = new JSONTokener((String) value).nextValue(); } catch (JSONException e) { return refused("BAD_VALUE", "value is not JSON"); }
+            if (value == null || value == JSONObject.NULL) return clear(topic, now);
         }
         if (jsonLength(value) > MAX_VALUE_CHARS) return refused("VALUE_TOO_LARGE", "at most " + MAX_VALUE_CHARS + " characters of JSON");
-        if (!topics.containsKey(topic) && topics.size() >= MAX_TOPICS) return refused("TOO_MANY_TOPICS", "at most " + MAX_TOPICS + " topics");
         long ttl = Math.max(0, Math.min(MAX_TTL_MS, args.optLong("ttlMs", 0)));
         String source = args.optString("source", "agent").replaceAll("[^A-Za-z0-9_.:-]", "");
         if (source.isEmpty()) source = "agent";
-        JSONObject entry = new JSONObject().put("value", value).put("at", clock.getAsLong()).put("ttlMs", ttl)
-                .put("source", source.substring(0, Math.min(32, source.length())));
-        topics.remove(topic);
-        topics.put(topic, entry);
-        return changed(topic, entry);
+        JSONObject item = copy(entry(value, now, ttl, source.substring(0, Math.min(32, source.length()))));
+        Map<String, JSONObject> next = live(now);
+        next.put(topic, item); // an independent write releases any prior scene ownership
+        return commit(next, null, now).put("topic", topic).put("entry", copy(item));
     }
 
-    private JSONObject get(String topic) throws JSONException {
-        if (!TOPIC.matcher(topic).matches()) return refused("BAD_TOPIC", "topic must match " + TOPIC.pattern());
-        JSONObject entry = topics.get(topic);
-        return new JSONObject().put("ok", true).put("topic", topic).put("entry", entry == null ? JSONObject.NULL : entry);
-    }
-
-    private JSONObject list() throws JSONException {
-        JSONObject out = new JSONObject();
-        for (Map.Entry<String, JSONObject> e : topics.entrySet()) out.put(e.getKey(), e.getValue());
-        return new JSONObject().put("ok", true).put("topics", out).put("count", topics.size());
-    }
-
-    private JSONObject clear(String topic) throws Exception {
-        if (topic.isEmpty()) {
-            topics.clear();
-            return changed("*", null);
+    private JSONObject clear(String topic, long now) throws Exception {
+        if (managed(topic)) return refused("SCENE_TOPIC_MANAGED", "use livemorph/clear");
+        Map<String, JSONObject> next = live(now);
+        if (topic.isEmpty()) next.clear();
+        else {
+            if (!TOPIC.matcher(topic).matches()) return refused("BAD_TOPIC", "topic must match " + TOPIC.pattern());
+            next.remove(topic);
         }
-        if (!TOPIC.matcher(topic).matches()) return refused("BAD_TOPIC", "topic must match " + TOPIC.pattern());
-        topics.remove(topic);
-        return changed(topic, null);
+        return commit(next, null, now).put("topic", topic.isEmpty() ? "*" : topic).put("entry", JSONObject.NULL);
     }
 
-    private JSONObject changed(String topic, JSONObject entry) throws Exception {
-        seq++;
-        persist();
-        pending = true;
-        flush();
-        return new JSONObject().put("ok", true).put("topic", topic).put("entry", entry == null ? JSONObject.NULL : entry)
-                .put("seq", seq).put("delivered", !pending).put("error", lastError.isEmpty() ? JSONObject.NULL : lastError);
+    /** Internal API. Production calls use the same installed family and lock as ordinary livedata writers. */
+    synchronized JSONObject putScene(JSONObject scene, JSONObject context, JSONObject data, boolean island, long now, long ttl) throws Exception {
+        Map<String, JSONObject> next = live(now);
+        discardOwned(next, morph);
+        JSONObject stamp = new JSONObject().put("sceneId", boot + "-" + (seq + 1)).put("generation", seq + 1)
+                .put("op", island ? "show" : "clear");
+        JSONObject value = copy(scene).put("sceneId", stamp.getString("sceneId")).put("generation", seq + 1)
+                .put("islandRequested", island);
+        next.put(SCENE, entry(value, now, ttl, "livemorph"));
+        next.put(CONTEXT, entry(copy(context), now, ttl, "livemorph"));
+        for (Iterator<String> it = data.keys(); it.hasNext();) {
+            String topic = it.next();
+            if (managed(topic) || !TOPIC.matcher(topic).matches()) return refused("BAD_TOPIC", topic);
+            if (data.isNull(topic)) return refused("BAD_VALUE", topic);
+            Object extra = data.get(topic);
+            if (jsonLength(extra) > MAX_VALUE_CHARS) return refused("VALUE_TOO_LARGE", topic);
+            next.put(topic, copy(entry(extra, now, ttl, "livemorph"))
+                    .put("sceneId", stamp.getString("sceneId")).put("generation", seq + 1));
+        }
+        JSONObject result = commit(next, stamp, now);
+        if (result.optBoolean("ok")) result.put("active", active(now));
+        return result;
+    }
+
+    private static boolean owned(JSONObject item, JSONObject stamp) {
+        return item != null && stamp != null && item.optString("sceneId").equals(stamp.optString("sceneId"))
+                && item.optLong("generation", -1) == stamp.optLong("generation", -2);
+    }
+
+    private static void discardOwned(Map<String, JSONObject> next, JSONObject stamp) {
+        if (stamp != null) next.entrySet().removeIf(e -> owned(e.getValue(), stamp));
+    }
+
+    synchronized JSONObject clearScene(String expectedId, long expectedGeneration, List<String> extras, long now) throws Exception {
+        Map<String, JSONObject> next = live(now);
+        JSONObject scene = next.get(SCENE);
+        if (expectedId != null && (scene == null || morph == null || !expectedId.equals(morph.optString("sceneId"))
+                || expectedGeneration != morph.optLong("generation", -1))) {
+            return refused("LIVE_MORPH_STALE", "the active scene has changed");
+        }
+        JSONArray cleared = new JSONArray(), skipped = new JSONArray();
+        for (String name : extras) if (!managed(name) && next.containsKey(name) && !owned(next.get(name), morph)) skipped.put(name);
+        if (scene != null) {
+            for (String key : next.keySet()) if (managed(key) || owned(next.get(key), morph)) cleared.put(key);
+            next.remove(SCENE);
+            next.remove(CONTEXT);
+            discardOwned(next, morph);
+        }
+        JSONObject answer = scene != null || next.size() != topics.size() ? commit(next, null, now) : sync(now);
+        if (!answer.optBoolean("ok")) return answer;
+        return answer.put("cleared", scene != null).put("topics", cleared).put("skippedTopics", skipped)
+                .put("failedTopics", new JSONArray());
+    }
+
+    /** Rebuild active from the one durable snapshot. No reads of livemorph/state.json for these values. */
+    synchronized JSONObject sceneState(long now) throws Exception {
+        JSONObject answer = sync(now);
+        if (!answer.optBoolean("ok")) return answer;
+        return answer.put("active", active(now));
+    }
+
+    /** Read-only preflight. Do not publish expired values separately from a following scene transaction. */
+    synchronized Object active(long now) throws JSONException {
+        Map<String, JSONObject> current = live(now);
+        if (!current.containsKey(SCENE)) return JSONObject.NULL;
+        return copy(current.get(SCENE).getJSONObject("value")).put("context", copy(current.get(CONTEXT).getJSONObject("value")));
     }
 
     private JSONObject status() throws JSONException {
         return new JSONObject().put("ok", true).put("schema", SCHEMA).put("seq", seq).put("boot", boot)
-                .put("topics", topics.size()).put("delivered", !pending).put("error", lastError.isEmpty() ? JSONObject.NULL : lastError);
+                .put("topics", topics.size()).put("delivered", !pending).put("deliveryPending", pending)
+                .put("morph", morph == null ? JSONObject.NULL : copy(morph))
+                .put("error", lastError.isEmpty() ? JSONObject.NULL : lastError);
     }
 
-    /** The document the app reads. */
-    JSONObject snapshot() throws JSONException {
-        JSONObject out = new JSONObject();
-        for (Map.Entry<String, JSONObject> e : topics.entrySet()) out.put(e.getKey(), e.getValue());
-        return new JSONObject().put("schema", SCHEMA).put("seq", seq).put("boot", boot).put("at", clock.getAsLong()).put("topics", out);
+    private Map<String, JSONObject> live(long now) {
+        Map<String, JSONObject> next = new LinkedHashMap<>();
+        for (Map.Entry<String, JSONObject> e : topics.entrySet()) {
+            JSONObject item = e.getValue();
+            long ttl = item.optLong("ttlMs");
+            if (ttl <= 0 || now < item.optLong("at") + ttl) next.put(e.getKey(), item);
+        }
+        sanitizePair(next);
+        return next;
     }
 
-    private void flush() {
-        if (!pending) return;
+    /** Older versions could die between writes. A partial or mismatched pair must never become active. */
+    private static void sanitizePair(Map<String, JSONObject> next) {
+        JSONObject a = next.get(SCENE), b = next.get(CONTEXT);
+        if (a == null && b == null) return;
+        if (a == null || b == null || a.optJSONObject("value") == null || b.optJSONObject("value") == null
+                || a.optLong("ttlMs") != b.optLong("ttlMs") || a.optLong("at") != b.optLong("at")) {
+            next.remove(SCENE);
+            next.remove(CONTEXT);
+        }
+    }
+
+    private JSONObject sync(long now) throws Exception {
+        Map<String, JSONObject> next = live(now);
+        if (next.size() != topics.size()) return commit(next, null, now);
+        if (pending) flush(document(topics, morph, seq, now).toString().getBytes(StandardCharsets.UTF_8));
+        return status();
+    }
+
+    private JSONObject document(Map<String, JSONObject> entries, JSONObject transition, long revision, long now) throws JSONException {
+        return new JSONObject().put("schema", SCHEMA).put("seq", revision).put("boot", boot).put("at", now)
+                .put("morph", transition == null ? JSONObject.NULL : transition).put("topics", new JSONObject(entries));
+    }
+
+    synchronized JSONObject snapshot() throws JSONException { return copy(document(topics, morph, seq, clock.getAsLong())); }
+
+    private JSONObject commit(Map<String, JSONObject> next, JSONObject transition, long now) throws JSONException {
+        if (next.size() > MAX_TOPICS) return refused("TOO_MANY_TOPICS", "at most " + MAX_TOPICS + " topics");
+        if (transition == null) {
+            transition = morph;
+            if (topics.containsKey(SCENE) && !next.containsKey(SCENE)) {
+                transition = new JSONObject().put("sceneId", morph == null ? boot + "-legacy" : morph.optString("sceneId"))
+                        .put("generation", seq + 1).put("op", "clear");
+            }
+        }
+        byte[] bytes = document(next, transition, seq + 1, now).toString().getBytes(StandardCharsets.UTF_8);
+        if (bytes.length > 1024 * 1024) return refused("DOCUMENT_TOO_LARGE", "live bus exceeds 1 MiB");
         try {
-            if (sink.deliver(snapshot().toString().getBytes(StandardCharsets.UTF_8))) { pending = false; lastError = ""; }
+            persist(bytes);
+        } catch (IOException e) {
+            return refused("LIVE_DATA_STORE_FAILED", "could not persist the live data snapshot");
+        }
+        topics = next;
+        morph = transition;
+        seq++;
+        pending = true;
+        flush(bytes);
+        return status();
+    }
+
+    private void flush(byte[] bytes) {
+        try {
+            if (sink.deliver(bytes)) { pending = false; lastError = ""; }
             else lastError = "DELIVERY_PENDING";
         } catch (Exception e) {
             lastError = "DELIVERY_FAILED: " + e.getClass().getSimpleName();
         }
-    }
-
-    private void dropExpired() throws JSONException {
-        long now = clock.getAsLong();
-        boolean dropped = false;
-        for (Iterator<Map.Entry<String, JSONObject>> it = topics.entrySet().iterator(); it.hasNext(); ) {
-            JSONObject entry = it.next().getValue();
-            long ttl = entry.optLong("ttlMs", 0);
-            if (ttl > 0 && now >= entry.optLong("at", 0) + ttl) { it.remove(); dropped = true; }
-        }
-        if (dropped) { seq++; pending = true; try { persist(); } catch (IOException | JSONException ignored) { /* retried on the next write */ } }
     }
 
     private void restore() {
@@ -182,25 +295,37 @@ final class LiveDataActions implements LiveOsFamilies.Family {
             if (!stateFile.isFile()) return;
             JSONObject doc = new JSONObject(new String(Files.readAllBytes(stateFile.toPath()), StandardCharsets.UTF_8));
             seq = Math.max(0, doc.optLong("seq", 0));
+            morph = doc.optJSONObject("morph");
             JSONObject saved = doc.optJSONObject("topics");
             if (saved == null) return;
-            for (Iterator<String> names = saved.keys(); names.hasNext(); ) {
+            for (Iterator<String> names = saved.keys(); names.hasNext();) {
                 String name = names.next();
                 if (topics.size() >= MAX_TOPICS) break;
-                JSONObject entry = saved.optJSONObject(name);
-                if (TOPIC.matcher(name).matches() && entry != null && entry.has("value")) topics.put(name, entry);
+                JSONObject item = saved.optJSONObject(name);
+                if (TOPIC.matcher(name).matches() && item != null && !item.isNull("value")) topics.put(name, item);
             }
+            sanitizePair(topics);
         } catch (IOException | JSONException e) {
             topics.clear();
+            morph = null;
         }
     }
 
-    private void persist() throws IOException, JSONException {
+    private void persist(byte[] bytes) throws IOException {
         File dir = stateFile.getParentFile();
         if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("cannot create " + dir);
         File tmp = new File(dir, ".bus.json.tmp");
-        Files.write(tmp.toPath(), snapshot().toString().getBytes(StandardCharsets.UTF_8));
+        try (FileOutputStream out = new FileOutputStream(tmp)) {
+            out.write(bytes);
+            out.getFD().sync();
+        }
         Files.move(tmp.toPath(), stateFile.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        // Rename is the commit point. As in LivePolicyHosts, sync the directory where the filesystem supports it.
+        try (FileChannel channel = FileChannel.open(dir.toPath(), StandardOpenOption.READ)) {
+            channel.force(true);
+        } catch (IOException | UnsupportedOperationException unsupported) {
+            // The renamed document must still be reflected in memory.
+        }
     }
 
     /** JSON text length of [value]; Android's org.json has no valueToString, so it goes through an array. */

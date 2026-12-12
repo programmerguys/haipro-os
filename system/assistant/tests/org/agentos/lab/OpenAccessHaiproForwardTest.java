@@ -26,7 +26,7 @@ public final class OpenAccessHaiproForwardTest {
     }
 
     private static void forwardsEveryLiveFamilyAndTomorrowsOne() {
-        for (String m : new String[]{"liveui/status", "liveui/list", "liveui/read", "liveui/write", "liveui/apply",
+        for (String m : new String[]{"livecap/status", "livecap/apply", "livecap/group/get", "liveui/status", "liveui/list", "liveui/read", "liveui/write", "liveui/apply",
                 "liveui/revert", "liveui/kit/install", "liveui/history", "liveui/undo", "liveui/checkout", "liveui/tag",
                 "liveui/export", "evolve/undo", "evolve/clean", "evolve/status", "hotpatch/status",
                 "hotpatch/apply", "policy/put", "shell/cut", "state/get", "fusion/status", "fusion/task/list",

@@ -34,8 +34,10 @@ hp livedata/status                                      # {seq, topics, delivere
 | `livedata/clear` | optional `topic` (none: all) | `{seq, delivered}` |
 | `livedata/status` | — | `{schema, seq, boot, topics, delivered, error}` |
 
-`entry` is `{value, at, ttlMs, source}`. `delivered: false` means TakuAgent has not run yet (its `files/live_data/`
-does not exist); the next call delivers again.
+`entry` is `{value, at, ttlMs, source}`, plus `sceneId, generation` on scene-owned values. `deliveryPending: true`
+means the change is durable and delivery still needs retry. Check `livedata/status` to retry, even for an empty bus.
+A new `livedata/set` on a scene-owned extra releases its ownership. Use `livemorph/trigger` for atomic updates.
+The broker manages `morph.scene` together with `morph.context`. Single-key edits to this pair return `SCENE_TOPIC_MANAGED`.
 
 ## Topic names and limits
 
@@ -58,9 +60,10 @@ liveData.set('focus.session', {startedAt: Date.now(), minutes: 25}, {ttlMs: 25 *
 ```
 
 Only components that read a topic re-render when it moves. An in-app write and a broker write for the same topic:
-the later one wins.
+the later one wins for ordinary names. The merged view reserves capacity for all broker keys and fills
+remaining slots deterministically with unexpired local entries. The app cannot shadow managed scene values.
 
 ## Error codes
 
-`BAD_TOPIC`, `BAD_VALUE` (`json: true` and not JSON), `VALUE_TOO_LARGE`, `TOO_MANY_TOPICS`,
+`LIVE_DATA_STORE_FAILED` (no write), `DOCUMENT_TOO_LARGE` (bus >1 MiB), `BAD_TOPIC`, `BAD_VALUE` (`json: true` and not JSON), `VALUE_TOO_LARGE`, `TOO_MANY_TOPICS`,
 `LIVE_FAMILY_UNAVAILABLE` (the broker on this phone predates the bus: say so and stop).
