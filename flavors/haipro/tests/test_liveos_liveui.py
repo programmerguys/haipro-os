@@ -149,6 +149,30 @@ class DeployTest(unittest.TestCase):
 
 
 class EditCommandsTest(unittest.TestCase):
+    def test_checked_apply_and_legacy_broker(self):
+        digest = "a1" * 32
+        serial = ["--serial", "192.168.1.10:5555"]
+        def apply(request):
+            return {"outcome": "checked", "planDigest": digest} if request["dryRun"] else {"outcome": "committed"}
+
+        phone = Phone({"liveui/status": {"applyPlanSchema": "haipro.liveui-plan/1"}, "liveui/apply": apply})
+        plan = run(["apply", "--dry-run", "--force", *serial], phone)
+        guarded = ["apply", "--expected-plan-digest", plan["planDigest"], "--force", *serial]
+        self.assertEqual(run(guarded, phone)["outcome"], "committed")
+        self.assertEqual(phone.actions(), ["liveui/apply", "liveui/status", "liveui/apply"])
+        self.assertNotIn("expectedPlanDigest", phone.requests[0])
+        self.assertEqual(phone.requests[-1]["expectedPlanDigest"], digest)
+        self.assertTrue(phone.requests[-1]["force"])
+        self.assertFalse(phone.requests[-1]["dryRun"])
+        legacy = Phone({"liveui/status": {"ready": True}})
+        with self.assertRaisesRegex(ValueError, "LIVE_UI_PLAN_UNSUPPORTED"):
+            run(guarded, legacy)
+        self.assertEqual(legacy.actions(), ["liveui/status"])
+        for bad in ("", digest.upper(), "1" * 63):
+            with self.assertRaisesRegex(ValueError, "64 lowercase"):
+                run(["apply", "--expected-plan-digest", bad, *serial], legacy)
+        self.assertEqual(legacy.actions(), ["liveui/status"])
+
     def test_write_apply_revert_read(self):
         phone = Phone({
             "liveui/write": lambda r: {"path": r["path"], "size": len(r["content"])},

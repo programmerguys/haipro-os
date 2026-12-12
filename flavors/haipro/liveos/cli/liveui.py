@@ -12,7 +12,7 @@ Mac is needed once per base, to deploy the kits. Every command prints one JSON o
     haipro live liveui list [--prefix P] [--changed] --serial S
     haipro live liveui read PATH [--baseline] [--out FILE] --serial S
     haipro live liveui write PATH FILE --serial S          # FILE '-' reads stdin
-    haipro live liveui apply [--summary T] [--wait-ms N] [--dry-run] [--force] --serial S
+    haipro live liveui apply [--summary T] [--wait-ms N] [--dry-run | --expected-plan-digest SHA] [--force] --serial S
     haipro live liveui revert [PATH ...] [--wait-ms N] --serial S
     haipro live liveui history [--limit N] --serial S
     haipro live liveui undo [--steps N] [--wait-ms N] --serial S
@@ -191,7 +191,9 @@ def _parser() -> argparse.ArgumentParser:
     ap = device(sub.add_parser("apply"))
     ap.add_argument("--wait-ms", type=int, default=DEFAULT_WAIT_MS)
     ap.add_argument("--summary", "--note", dest="summary", default="", help="what this version changes (kept in liveui/history)")
-    ap.add_argument("--dry-run", action="store_true")
+    preview = ap.add_mutually_exclusive_group()
+    preview.add_argument("--dry-run", action="store_true")
+    preview.add_argument("--expected-plan-digest", help="require the exact workspace and build reviewed with --dry-run")
     ap.add_argument("--force", action="store_true")
     rv = device(sub.add_parser("revert"))
     rv.add_argument("paths", nargs="*")
@@ -247,6 +249,13 @@ def run(argv: Sequence[str], *, runner: Runner = subprocess.run, connect: hotpat
         return call("liveui/write", {"path": args.path, "content": content})
     if args.command == "apply":
         spec = {"waitMs": args.wait_ms, "summary": args.summary, "note": args.summary, "dryRun": args.dry_run, "force": args.force}
+        if args.expected_plan_digest is not None:
+            if not re.fullmatch(r"[0-9a-f]{64}", args.expected_plan_digest):
+                raise ValueError("--expected-plan-digest requires 64 lowercase hex digits from --dry-run")
+            # Legacy brokers silently ignore unknown fields. Never let a guarded request turn into an ordinary apply.
+            if call("liveui/status").get("applyPlanSchema") != "haipro.liveui-plan/1":
+                raise ValueError("LIVE_UI_PLAN_UNSUPPORTED: this broker cannot verify the preview")
+            spec["expectedPlanDigest"] = args.expected_plan_digest
         return call("liveui/apply", spec, timeout=args.wait_ms / 1000.0 + 60)
     if args.command == "revert":
         spec: Dict[str, Any] = {"waitMs": args.wait_ms}

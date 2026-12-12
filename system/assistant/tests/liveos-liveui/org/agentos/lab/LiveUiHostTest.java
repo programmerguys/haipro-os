@@ -65,6 +65,8 @@ public final class LiveUiHostTest {
         errorParsing();
         kitInstall();
         familySeam();
+        checkedApply();
+        checkedImportResolution();
         endToEnd();
         subpages();
         LiveUiHistoryHostTest.run(esbuild, esbuildSha);
@@ -435,6 +437,7 @@ public final class LiveUiHostTest {
         final LiveUiActions liveui;
         /** When set, the hot patcher answers {@code rejected} without shipping (the app refused to stage). */
         volatile boolean rejectApply;
+        Action beforeShip;
 
         Rig() throws Exception { this(LiveUiHistory.DEFAULT_MAX_UNTAGGED); }
 
@@ -467,6 +470,7 @@ public final class LiveUiHostTest {
                 public JSONObject moduleGet(String key, String caller) throws Exception { return service.moduleGet(new JSONObject().put("key", key)); }
                 public JSONObject apply(JSONObject spec, String caller) throws Exception {
                     if (rejectApply) return new JSONObject().put("outcome", "rejected").put("code", "TEST_REJECTED");
+                    if (beforeShip != null) beforeShip.run();
                     return service.apply(spec.optJSONArray("modules"), spec.optJSONArray("remove"), spec.optString("note"), spec.optLong("waitMs", -1),
                             caller == null ? null : "agent:" + caller, spec);
                 }
@@ -499,6 +503,125 @@ public final class LiveUiHostTest {
         }
 
         void close() { taku.running.set(false); }
+    }
+
+    /** An edit made between two calls must never ride along with a checked build. */
+    static void checkedApply() throws Exception {
+        Rig rig = new Rig();
+        try {
+            LiveUiHistoryHostTest.deploy(rig, esbuild, esbuildSha);
+            String theme = "src/livehome/theme.ts", panel = "src/liveshell/Panel.tsx";
+            String key = "expectedPlanDigest";
+            JSONObject dry = new JSONObject().put("dryRun", true);
+            eq("haipro.liveui-plan/1", rig.call("liveui/status", new JSONObject()).getString("applyPlanSchema"), "guard discovery");
+            JSONObject clean = rig.call("liveui/apply", dry);
+            eq("noop", clean.getString("outcome"), "explicit clean preview");
+            JSONObject cleanGuard = new JSONObject().put(key, clean.getString("planDigest"));
+            eq("noop", rig.call("liveui/apply", cleanGuard).getString("outcome"), "guarded clean apply");
+            rig.write(theme, LiveUiHistoryHostTest.ORANGE);
+            long unsubmitted = rig.appMaxIndex();
+            for (String flag : List.of("dryRun", "force")) {
+                for (Object bad : List.of(1, 0, JSONObject.NULL, "true", "false", new JSONArray(), new JSONObject())) {
+                    rejects("LIVE_UI_ARG_INVALID", () -> rig.call("liveui/apply", new JSONObject().put(flag, bad)));
+                }
+            }
+            for (String typo : List.of("dry_run", "dryrun", "expectedPlanDigst", "planDigest", "Force")) {
+                rejects("LIVE_UI_ARG_INVALID", () -> rig.call("liveui/apply", new JSONObject().put(typo, true)));
+            }
+            eq(unsubmitted, rig.appMaxIndex(), "a malformed apply must not ship");
+            eq("factory", LiveUiHistoryHostTest.history(rig).getString("head"), "ignored preview flags must not move history");
+            eq(List.of(), rig.overlayKeys(), "invalid arguments leave the active overlay unchanged");
+            eq(LiveUiHistoryHostTest.ORANGE, LiveUiHistoryHostTest.content(rig, theme), "the draft is preserved");
+            rejects("LIVE_UI_PLAN_STALE", () -> rig.call("liveui/apply", cleanGuard));
+            JSONObject preview = rig.call("liveui/apply", dry);
+            String digest = preview.getString("planDigest");
+            check(digest.matches("[0-9a-f]{64}"), "opaque SHA-256");
+            eq(digest, rig.call("liveui/apply", dry).getString("planDigest"), "same state, same preview");
+            JSONObject guarded = new JSONObject().put(key, digest);
+            for (Object invalid : List.of(JSONObject.NULL, true, 42, "", "b".repeat(63), "A".repeat(64))) {
+                rejects("LIVE_UI_ARG_INVALID", () -> rig.call("liveui/apply", new JSONObject().put(key, invalid)));
+            }
+            rejects("LIVE_UI_ARG_INVALID", () -> rig.call("liveui/apply", new JSONObject().put(key, digest).put("dryRun", true)));
+            rejects("LIVE_UI_PLAN_STALE", () -> rig.call("liveui/apply", new JSONObject().put(key, digest).put("force", true)));
+            rejects("LIVE_UI_PLAN_STALE", () -> rig.liveui.control("liveui/apply", guarded, "other"));
+            rig.liveui.control("liveui/write", new JSONObject().put("path", panel).put("content", PANEL + "// second writer\n"), "other");
+            long before = rig.appMaxIndex();
+            rejects("LIVE_UI_PLAN_STALE", () -> rig.call("liveui/apply", guarded));
+            eq(List.of(theme, panel), toList(rig.call("liveui/apply", dry).getJSONArray("plannedModules")), "preview exposes pre-existing drafts");
+            eq(PANEL + "// second writer\n", LiveUiHistoryHostTest.content(rig, panel), "unrelated draft retained");
+            rig.write(panel, PANEL);
+            rig.write(theme, LiveUiHistoryHostTest.GOLD);
+            rejects("LIVE_UI_PLAN_STALE", () -> rig.call("liveui/apply", guarded));
+            rig.write(theme, LiveUiHistoryHostTest.ORANGE);
+            String added = "src/model/Extra.ts";
+            rig.write(added, "export const n = 1;\n");
+            rejects("LIVE_UI_PLAN_STALE", () -> rig.call("liveui/apply", guarded));
+            JSONObject withNew = new JSONObject().put(key, rig.call("liveui/apply", dry).getString("planDigest"));
+            rig.call("liveui/write", new JSONObject().put("path", added).put("delete", true));
+            rejects("LIVE_UI_PLAN_STALE", () -> rig.call("liveui/apply", withNew));
+            rig.write(panel, "export const broken = ;");
+            rejects("LIVE_UI_PLAN_STALE", () -> rig.call("liveui/apply", guarded));
+            JSONObject failed = rig.call("liveui/apply", dry);
+            check(failed.getString("outcome").equals("compile_failed") && !failed.has("planDigest"), "failed compile gives no digest");
+            rig.write(panel, PANEL);
+            eq(before, rig.appMaxIndex(), "no shipping on a changed workspace");
+            eq("factory", LiveUiHistoryHostTest.history(rig).getString("head"), "no history move on rejection");
+            eq("committed", rig.call("liveui/apply", guarded.put("summary", "Reviewed theme")).getString("outcome"), "exact planned snapshot");
+            rejects("LIVE_UI_PLAN_STALE", () -> rig.call("liveui/apply", guarded));
+            JSONObject live = rig.call("liveui/apply", dry);
+            eq(List.of(theme), toList(live.getJSONArray("modules")), "dry run checks every changed file");
+            eq(List.of(), toList(live.getJSONArray("plannedModules")), "already applied modules will not be resent");
+            eq("noop", rig.call("liveui/apply", new JSONObject().put(key, live.getString("planDigest"))).getString("outcome"), "guarded incremental no-op");
+
+            rig.write(theme, THEME);
+            JSONObject remove = rig.call("liveui/apply", dry);
+            eq(List.of(theme), toList(remove.getJSONArray("removed")), "removal is previewed");
+            eq("committed", rig.call("liveui/apply", new JSONObject().put(key, remove.getString("planDigest"))).getString("outcome"), "removal-only plan");
+            rig.write(theme, LiveUiHistoryHostTest.GOLD);
+            JSONObject oldSlot = new JSONObject().put(key, rig.call("liveui/apply", dry).getString("planDigest"));
+            eq("committed", rig.service.reset(5000, null).getString("outcome"), "foreign slot change");
+            rejects("LIVE_UI_PLAN_STALE", () -> rig.call("liveui/apply", oldSlot));
+            JSONObject newSlot = new JSONObject().put(key, rig.call("liveui/apply", dry).getString("planDigest"));
+            rig.beforeShip = () -> rig.service.reset(5000, null);
+            rejects("HOTPATCH_REV_CONFLICT", () -> rig.call("liveui/apply", newSlot));
+            eq(List.of(), rig.overlayKeys(), "hot patcher refused the racing candidate");
+            check(new File(rig.root, "evolve/liveui").list((dir, name) -> name.startsWith(".checked-")).length == 0, "snapshot scratch released");
+        } finally {
+            rig.close();
+        }
+    }
+
+    static void checkedImportResolution() throws Exception {
+        Rig rig = new Rig();
+        try {
+            LiveUiHistoryHostTest.deploy(rig, esbuild, esbuildSha);
+            String card = "src/livehome/Card.tsx", platform = "src/livehome/theme.android.ts";
+            rig.write(card, CARD + "// edited card\n");
+            eq("committed", rig.apply().getString("outcome"), "original importer shipped");
+            JSONObject dry = new JSONObject().put("dryRun", true);
+            rig.write(platform, LiveUiHistoryHostTest.GOLD);
+            JSONObject p = rig.call("liveui/apply", dry);
+            eq(List.of(card, platform), toList(p.getJSONArray("plannedModules")), "new platform file redirects an unchanged importer");
+            JSONObject first = rig.call("liveui/apply", new JSONObject().put("expectedPlanDigest", p.getString("planDigest")));
+            eq(toList(p.getJSONArray("plannedModules")), toList(first.getJSONArray("modules")), "planned modules match delivery");
+            check(rig.service.moduleGet(new JSONObject().put("key", card)).getString("source").contains(platform), "platform import is effective");
+            rig.call("liveui/write", new JSONObject().put("path", platform).put("delete", true));
+            JSONObject back = rig.call("liveui/apply", dry);
+            eq(List.of(card), toList(back.getJSONArray("plannedModules")), "fallback importer relinked");
+            eq(List.of(platform), toList(back.getJSONArray("removed")), "platform module leaves overlay");
+            eq("committed", rig.call("liveui/apply", new JSONObject().put("expectedPlanDigest", back.getString("planDigest"))).getString("outcome"), "fallback ships together");
+            check(rig.service.moduleGet(new JSONObject().put("key", card)).getString("source").contains("src/livehome/theme.ts"), "base import restored");
+            JSONObject old = rig.call("liveui/apply", dry);
+            String foreign = "// @module " + card + "\n// @factory function(g,r,i,a,m,e,_d)\ne.x=42\n";
+            eq("committed", rig.service.apply(HotPatchHostTest.modules(foreign), null, "foreign writer", 5000, null).getString("outcome"), "foreign owner");
+            long afterForeign = rig.appMaxIndex();
+            rejects("LIVE_UI_OVERLAY_CONFLICT", () -> rig.call("liveui/apply", new JSONObject().put("expectedPlanDigest", old.getString("planDigest"))));
+            rejects("LIVE_UI_OVERLAY_CONFLICT", () -> rig.call("liveui/apply", new JSONObject().put("dryRun", true).put("force", true)));
+            eq(afterForeign, rig.appMaxIndex(), "a forced preview cannot claim another lane's module");
+            eq(foreign, rig.service.moduleGet(new JSONObject().put("key", card)).getString("source"), "foreign edit retained");
+        } finally {
+            rig.close();
+        }
     }
 
     static void endToEnd() throws Exception {

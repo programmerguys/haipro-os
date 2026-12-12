@@ -105,7 +105,7 @@ new file together with the registry, so going back is always one step.
 D=content://org.agentos.assistant.open-access
 hp() { if [ "$#" -ge 2 ]; then content call --uri "$D" --method "$1" --arg "$2"; else content call --uri "$D" --method "$1"; fi; }
 
-hp liveui/status                                              # result.ready must be true
+hp liveui/status                                              # require ready and applyPlanSchema = haipro.liveui-plan/1
 hp liveui/list '{"prefix":"src/livehome"}'                    # result.files: [{path, size, state}]
 hp liveui/read '{"path":"src/livehome/liveHomeTheme.ts"}'     # result.content, result.sha256
 
@@ -114,8 +114,9 @@ hp liveui/read '{"path":"src/livehome/liveHomeTheme.ts"}'     # result.content, 
 #   req.json = {"path":"src/livehome/liveHomeTheme.ts","content":"…whole new file…","expectSha256":"<sha256 from read>"}
 hp liveui/write "$(cat req.json)"                             # result.sha256, result.state = modified
 
-hp liveui/apply '{"dryRun":true}'                             # compile + check imports only
-hp liveui/apply '{"summary":"桌面换成暖橙玻璃底板"}'             # result.outcome = committed, result.revId = "r7" → live now
+hp liveui/apply '{"dryRun":true}'                             # inspect changed, plannedModules, removed and planDigest
+# Replace <digest> with the 64 lowercase hex digits from this successful dry run, in the same caller context.
+hp liveui/apply '{"summary":"桌面换成暖橙玻璃底板","expectedPlanDigest":"<digest>"}'
 
 hp liveui/undo                                                # 改歪了: back to the version before (r6), live at once
 hp liveui/history                                             # every version: revId, summary, tags, isCurrent
@@ -147,7 +148,7 @@ untagged ones are dropped after the newest 30.
 4. Write the whole new file back: `liveui/write` with `path`, `content` (and `expectSha256` from the read, so a
    concurrent change is not overwritten). Several files may be written before one apply. A new file anywhere under
    `src/` is fine (import it from an existing one).
-5. `liveui/apply` with a `summary` → read `outcome`:
+5. Preview and apply the reviewed workspace as described below. Send a `summary` and read `outcome`:
    - `committed`: the app slot committed. Verify the target separately. `firstFrameMs` is an estimate derived
      from commit timing (`firstFrameSource: "derived_commit_proxy"`). `compileMs`, `commitMs`, and `totalMs` are
      independent timing fields.
@@ -160,6 +161,26 @@ untagged ones are dropped after the newest 30.
    - `noop`: nothing differs from what is already live.
 6. To go back: `liveui/undo` (one version back; `steps` for more), `liveui/checkout` (any version or tag, newer ones
    too), `liveui/revert` (factory UI, or `paths` for some files). All of them apply by themselves.
+
+## Bind publication to a preview
+
+Require `liveui/status.applyPlanSchema = haipro.liveui-plan/1` before relying on this option. Older brokers may ignore
+unknown fields. An apply without `expectedPlanDigest` keeps the old behavior and may also publish concurrent edits.
+
+- Call `liveui/apply {"dryRun":true}`. Only `checked` and `noop` return a `planDigest`. No signing, delivery or history
+  move occurs. This checks compilation and imports. Linking, runtime health and actual screen output still need verification.
+- Review **all** workspace differences from the baseline in `changed`, including existing drafts. `modules` lists files
+  compiled for syntax checking. `plannedModules` lists the incremental replacements and `removed` the overlay removals.
+  If either set contains unrelated edits, do not ship. Leave those edits intact. If both are empty, no cut is needed.
+- On the same broker, send `{"expectedPlanDigest":"<digest>","summary":"…"}` to `liveui/apply`. If preview used
+  `force:true`, repeat that flag. The broker checks the full source snapshot, compiler and kits, history head,
+  effective build and rollback index, resolved module digests, planned replacements and removals, and the supplied
+  conversation context. Both preview and checked apply re-resolve every edited module, including unchanged importers
+  that may now refer to newly added or removed platform files.
+  The digest is a state check. It grants no rights and does not reserve the workspace or identify a shell user.
+- For `LIVE_UI_PLAN_STALE` or `HOTPATCH_REV_CONFLICT`, inspect the latest files and effective version and preview
+  again. Never retry by dropping the guard. After a lost reply, read status and history before considering a retry.
+  The digest provides no request deduplication.
 
 ## Versions (the owner's personal branch)
 
@@ -203,11 +224,11 @@ For `HOTPATCH_REV_CONFLICT` re-read before applying. For `HOTPATCH_EFFECTIVE_UNK
 
 | Action | Input | Output |
 | --- | --- | --- |
-| `liveui/status` | — | `{ready, problems, kit:{baseBuildId, files, esbuild}, workspace:{modified, new, clean}, hotpatch:{…}, history:{head, revisions, tags}, roots}` |
+| `liveui/status` | — | `{ready, problems, applyPlanSchema, kit:{baseBuildId, files, esbuild}, workspace:{modified, new, clean}, hotpatch:{…}, history:{head, revisions, tags}, roots}` |
 | `liveui/list` | `prefix?`, `changed?` | `{files:[{path, size, state: same\|modified\|new}], baseBuildId}` |
 | `liveui/read` | `path`, `baseline?` (the original) | `{path, content, sha256, size, state}` |
 | `liveui/write` | `path`, `content` \| `delete: true` (new files only), `expectSha256?` | `{path, sha256, size, state}` |
-| `liveui/apply` | `summary` (what changed, for the history), `waitMs?` (5000), `dryRun?`, `force?` (recompile all changed files) | `{outcome, revId, parentRevId, recorded, modules, removed, changed, compileMs, buildId, rollbackIndex, firstFrameMs?, rolledBack, errors?, code?, hint?}` |
+| `liveui/apply` | `summary`, `waitMs?` (5000), `dryRun?`, `expectedPlanDigest?`, `force?` (recompile all changed files) | `{outcome, planDigest?, plannedModules?, revId, parentRevId, recorded, modules, removed, changed, compileMs, buildId, rollbackIndex, firstFrameMs?, rolledBack, errors?, code?, hint?}` |
 | `liveui/history` | `limit?` (50) | `{head, factory:{baseBuildId, isCurrent}, revisions:[{revId, parentRevId, createdAtMs, kind: apply\|revert\|draft, summary, tags, isCurrent, changedFiles, files, buildId, sameBase}], tags:{name: revId}, workspace:{matchesHead, unapplied}}` (newest first) |
 | `liveui/undo` | `steps?` (1), `waitMs?` | as apply, plus `from`, `to`, `head`, `draft`, `restored?` |
 | `liveui/checkout` | `revId` (`"r12"` or `"factory"`) or `tag`, `rebase?`, `waitMs?` | as undo, plus `summary`, `tags` |
@@ -229,6 +250,9 @@ For `HOTPATCH_REV_CONFLICT` re-read before applying. For `HOTPATCH_EFFECTIVE_UNK
 | `LIVE_UI_SYMLINK` | a symbolic link was found in the workspace or the history; nothing was read or written through it |
 | `LIVE_UI_BASELINE_FILE` | a base file cannot be deleted; revert it instead |
 | `LIVE_UI_WRITE_CONFLICT` | the file changed since your read; read again |
+| `LIVE_UI_PLAN_STALE` | the checked plan changed. No build was shipped. Review all changes before previewing again |
+| `LIVE_UI_ARG_INVALID` | apply accepts only `summary`, `note`, `waitMs`, `dryRun`, `force`, `expectedPlanDigest`. Both flags must be JSON booleans. An expected digest requires 64 lowercase hex digits and cannot accompany a dry run |
+| `LIVE_UI_OVERLAY_CONFLICT` | another writer may own the active overlay entry. Inspect the effective module and draft. Do not force an unguarded retry |
 | `LIVE_UI_FILE_TOO_LARGE`, `LIVE_UI_NOT_TEXT` | over 512 KB / not UTF-8 |
 | `LIVE_UI_HERMES_LOOP_CAPTURE` | a loop the compiler cannot give a scope per iteration (see above); use `.forEach`/`.map` |
 | `LIVE_UI_HISTORY_AT_FACTORY` | undo at the factory UI: nothing older |
