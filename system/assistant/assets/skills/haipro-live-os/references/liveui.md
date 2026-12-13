@@ -46,6 +46,17 @@ or `LIVE_AUTHOR_REPAIR_NOT_CONFIRMED`. A generated acceptance check is a predict
 observable behavior separately. Timing samples in private task records include nested model and
 compiler times. Do not add them to the overall turn time or infer display latency from them.
 
+With `localAuthor.typeCheckEnabled=true`, a pinned local checker compares the current and proposed
+TS/TSX source in memory before activation. New unknown names or members (TS2304, TS2339 and
+TS2551) stop the proposal and may be repaired within the original edit. It checks one file at
+a time with no project imports. It cannot establish runtime correctness or check every imported
+type. `LIVE_AUTHOR_TYPE_UNAVAILABLE` and `LIVE_AUTHOR_TYPE_TIMEOUT` prevent this proposal from
+being published. Check the file identity and the active build before retrying.
+
+`LIVE_AUTHOR_UNREFERENCED_MODULE` means a new source module lacks a compiled dependency
+path from a changed, installed module. Connect it to an existing entry and preview the entire
+proposal again. A static dependency does not guarantee the runtime will use it.
+
 On `LIVE_AUTHOR_BUSY`,
 wait for the active turn. On `LIVE_AUTHOR_NOT_ADMITTED`, inspect the current permission and
 ask for a new authorized request. After cancellation, timeout or an unconfirmed publication,

@@ -69,6 +69,7 @@ public final class LiveUiHostTest {
         LiveAuthorRepairTest.run();
         LiveAuthorFocusTest.run(esbuild, esbuildSha);
         LiveAuthorSubstitutionTest.run();
+        LiveAuthorTypesTest.run();
         LiveBaseProvisionTest.run();
         LiveUiSourceTest.run(esbuild, esbuildSha);
         LiveAuthorTransactionTest.run(esbuild, esbuildSha);

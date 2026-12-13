@@ -165,6 +165,7 @@ final class LiveAuthorSession {
                             .put("targetEvidence", receipt.opt("targetEvidence")));
                     return report(receipt);
                 }
+                if (receipt.optBoolean("privateRejection")) event.put("privateRejection", true);
                 lastRejected = edits;
                 rejectedEdits.addAll(proposedEdits);
                 proposedEdits.clear();
@@ -239,6 +240,12 @@ final class LiveAuthorSession {
         if (first == null) return feedback + shortText(receipt.optString("errors"), 500);
         String code = first.optString("code");
         if (code.matches("[A-Z0-9_]{2,80}")) event.put("compilerCode", code);
+        if ("LIVE_AUTHOR_UNREFERENCED_MODULE".equals(code)) {
+            return "No original entry imports your new code. Nothing shipped. Keep the private module. "
+                    + "Read the existing entry and import and use the module there in this proposal, or stop. "
+                    + shortText(first.optString("file"), 240);
+        }
+        if ("LIVE_UI_TYPE_ERROR".equals(code)) event.put("diagnostic", first.optInt("diagnostic"));
         String path = first.optString("file");
         int line = first.optInt("line");
         feedback += shortText(first.toString(), 550);

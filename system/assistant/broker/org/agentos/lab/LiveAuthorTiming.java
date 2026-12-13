@@ -10,7 +10,7 @@ import org.json.JSONObject;
  * receives these counters. The non-overlapping stage totals exclude orchestration and journal I/O.
  * Runner and publication receipts are nested observations, never extra elapsed time or frames. */
 final class LiveAuthorTiming {
-    enum Stage { MODEL_SETUP, LOCATE, PREPARE, MODEL_REQUEST, TOOL, BEFORE_CONTROL, REPAIR_PREVIEW, PUBLISH, HOST_CHECK, SOURCE_CHECK, AFTER_CONTROL }
+    enum Stage { MODEL_SETUP, LOCATE, PREPARE, MODEL_REQUEST, TOOL, BEFORE_CONTROL, REPAIR_PREVIEW, TYPE_CHECK, PUBLISH, HOST_CHECK, SOURCE_CHECK, AFTER_CONTROL }
     interface Operation<T> { T run() throws Exception; }
 
     private final LongSupplier clock;

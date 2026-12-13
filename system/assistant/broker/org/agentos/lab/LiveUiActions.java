@@ -8,6 +8,7 @@ import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Arrays;
@@ -486,12 +487,45 @@ final class LiveUiActions implements LiveOsFamilies.Family, LiveOsFamilies.Insta
         final String stamp;
         final Map<String, String> edits;
         final Map<String, byte[]> originals = new TreeMap<>();
+        final Set<String> unreferenced = new TreeSet<>();
 
         AuthorDraft(String stamp, Map<String, String> proposal) throws HotPatchRejected {
             if (proposal.isEmpty() || proposal.size() > 8)
                 throw new HotPatchRejected("LIVE_UI_ARG_INVALID", "empty or large proposal");
             this.stamp = stamp;
             edits = Map.copyOf(proposal);
+        }
+
+        /** Every path from the installed graph to a new key has to cross a recompiled
+         * baseline module. Unchanged base bytecode has fixed dependency IDs and cannot
+         * discover new files by name. Walk all changed sources, including earlier overlays
+         * which will be omitted from this delivery if their compiled hashes still match.
+         * This establishes static attachment, not whether a runtime branch will execute. */
+        void checkDependencies(LiveUiKit kit, EvolveKit link, Map<String, String> modules) throws HotPatchRejected {
+            for (String key : edits.keySet()) {
+                if (!kit.files.containsKey(key) && modules.containsKey(key)) unreferenced.add(key);
+            }
+            if (unreferenced.isEmpty()) return;
+            Set<String> reached = new HashSet<>();
+            ArrayDeque<String> queue = new ArrayDeque<>();
+            for (String key : modules.keySet()) {
+                if (kit.files.containsKey(key) && link.table.has(key)) {
+                    reached.add(key);
+                    queue.add(key);
+                }
+            }
+            while (!queue.isEmpty() && !unreferenced.isEmpty()) {
+                // The compiler emits resolved @deps after type erasure, platform selection
+                // and lowering literal dynamic imports. Source text matches are not edges.
+                MicroLinker.Source source = MicroLinker.parse(modules.get(queue.removeFirst()));
+                if (source.deps == null) continue;
+                for (String dependency : source.deps) {
+                    if (modules.containsKey(dependency) && reached.add(dependency)) {
+                        unreferenced.remove(dependency);
+                        queue.addLast(dependency);
+                    }
+                }
+            }
         }
 
         void overlay(Map<String, byte[]> files, HotInboxDelivery.AuthorFence fence) throws Exception {
@@ -517,6 +551,23 @@ final class LiveUiActions implements LiveOsFamilies.Family, LiveOsFamilies.Insta
         return previewAuthor(caller, new AuthorDraft(stamp, proposal), new HotInboxDelivery.AuthorFence(cancelled));
     }
 
+    /** Bound to exactly the same snapshot that yielded the digest. A later read of the
+     * workspace, even between two identical stamps, could see another writer's transient edit. */
+    record AuthorPreview(JSONObject receipt, Map<String, String> originals) {}
+
+    AuthorPreview previewAuthorSources(String caller, String stamp, Map<String, String> proposal,
+                                       java.util.function.BooleanSupplier cancelled) throws Exception {
+        AuthorDraft draft = new AuthorDraft(stamp, proposal);
+        JSONObject receipt = previewAuthor(caller, draft, new HotInboxDelivery.AuthorFence(cancelled));
+        if (!"checked".equals(receipt.opt("outcome"))) return new AuthorPreview(receipt, Map.of());
+        Map<String, String> originals = new TreeMap<>();
+        for (var row : draft.originals.entrySet()) {
+            byte[] bytes = row.getValue();
+            originals.put(row.getKey(), bytes == null ? "" : utf8(row.getKey(), bytes));
+        }
+        return new AuthorPreview(receipt, Map.copyOf(originals));
+    }
+
     private JSONObject previewAuthor(String caller, AuthorDraft draft, HotInboxDelivery.AuthorFence fence) throws Exception {
         fence.check();
         JSONObject checked = apply(DEFAULT_WAIT_MS, "", true, false, caller, null, Record.NONE, false, null, fence, draft);
@@ -530,6 +581,20 @@ final class LiveUiActions implements LiveOsFamilies.Family, LiveOsFamilies.Insta
         if (touched.isEmpty()) throw new HotPatchRejected("LIVE_AUTHOR_NO_CHANGE", "nothing to apply");
         if (!draft.edits.keySet().containsAll(touched))
             throw new HotPatchRejected("LIVE_AUTHOR_SCOPE_CHANGED", "preview would replace another module");
+        draft.unreferenced.retainAll(touched);
+        if (!draft.unreferenced.isEmpty()) {
+            JSONArray errors = new JSONArray();
+            for (String key : draft.unreferenced) {
+                errors.put(new LiveUiCompiler.Problem("LIVE_AUTHOR_UNREFERENCED_MODULE", key, 0, 0,
+                        "No compiled dependency path from an installed module. Read an existing entry and import and use "
+                        + key + " from it in this proposal, or stop.").toJson());
+            }
+            checked.remove("planDigest");
+            checked.remove("plannedModules");
+            checked.remove("removed");
+            return checked.put("outcome", "compile_failed").put("errors", errors)
+                    .put("hint", "Nothing shipped. Connect the new module to existing behavior before publishing.");
+        }
         return checked;
     }
 
@@ -818,6 +883,7 @@ final class LiveUiActions implements LiveOsFamilies.Family, LiveOsFamilies.Insta
                         .put("hint", "nothing was shipped; the app still runs what it ran. Fix the file(s) and apply again, or liveui/revert.");
             }
             if (workspace != null) {
+                if (draft != null) draft.checkDependencies(k, link, compiled.modules);
                 Map<String, String> resolved = new TreeMap<>();
                 for (String key : compile) {
                     String hash = HotPatchSigner.sha256Hex(compiled.modules.get(key).getBytes(StandardCharsets.UTF_8));

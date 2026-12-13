@@ -288,18 +288,21 @@ final class LiveAuthorTurn {
             }
             if (timings.getJSONObject("stagesMs").has("PUBLISH") != (previews > 0 || apply != null))
                 return Delivery.UNKNOWN;
-            int rejected = 0;
+            int rejected = 0, privateRejected = 0;
             for (int i = 0; i < steps.length(); i++) {
                 JSONObject step = steps.getJSONObject(i);
                 if (!"publish".equals(step.getString("tool")) || "repeated".equals(step.opt("state"))) continue;
                 if (result != null) return Delivery.UNKNOWN;
-                if ("compile_failed".equals(step.opt("state"))) rejected++;
-                else result = step;
+                if ("compile_failed".equals(step.opt("state"))) {
+                    if (step.optBoolean("privateRejection")) privateRejected++;
+                    else rejected++;
+                } else result = step;
             }
             if (previews != rejected) return Delivery.UNKNOWN;
             if (apply == null) {
                 if (result != null || trace.has("committedBuildId")) return Delivery.UNKNOWN;
-                return previews == 0 ? Delivery.NOT_SENT : Delivery.FAILED_PREVIEW;
+                if (privateRejected > 0 && !timings.getJSONObject("stagesMs").has("REPAIR_PREVIEW")) return Delivery.UNKNOWN;
+                return previews == 0 && privateRejected == 0 ? Delivery.NOT_SENT : Delivery.FAILED_PREVIEW;
             }
             if (!(apply.opt("deliverMs") instanceof Number elapsed) || !(elapsed.doubleValue() >= 0))
                 return Delivery.UNKNOWN;
@@ -335,6 +338,7 @@ final class LiveAuthorTurn {
             case "LIVE_AUTHOR_DRAFT_EXISTS" -> "已有未发布的修改，已暂停处理。";
             case "LIVE_AUTHOR_NOT_ADMITTED", "LOCAL_AUTHOR_REVOKED" -> "本次修改的授权已失效。";
             case "LIVE_AUTHOR_TIMEOUT" -> "本次修改超时。";
+            case "LIVE_AUTHOR_TYPE_UNAVAILABLE", "LIVE_AUTHOR_TYPE_TIMEOUT" -> "本地类型检查未完成。";
             case "LIVE_AUTHOR_BUSY", "HOTPATCH_INBOX_BUSY" -> "另一项修改仍在处理中。";
             case "LIVE_AUTHOR_UNCONFIRMED", "LIVE_AUTHOR_PENDING", "LIVE_AUTHOR_ROLLED_BACK",
                     "LIVE_AUTHOR_REJECTED", "LIVE_AUTHOR_HOST_UNCONFIRMED", "LIVE_AUTHOR_BASE_UNCONFIRMED" -> "";

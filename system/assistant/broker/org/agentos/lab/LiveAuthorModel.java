@@ -25,6 +25,9 @@ final class LiveAuthorModel implements Closeable {
     static final File ROOT = new File("/data/liveos-author");
     private static final File EXEC = new File(ROOT, "runner");
     private static final File MODEL = new File(ROOT, "model.gguf");
+    private static final File CHECKER = new File(ROOT, "checker");
+    static final boolean CHECK_TYPES = "1".equals(System.getProperty("haipro.liveui.checkTypes"));
+    static final String CHECKER_SHA = "e8f1f44aada90a92547d3cc6ed6a1481f9b9deb1efc6add625d682e20c4d6917";
     private static final String RUNNER_SHA = System.getProperty("haipro.liveui.runnerSha256", "");
     // Never execute a caller-selected binary. Built with the two pinned CPU configurations.
     private static final java.util.Set<String> APPROVED_RUNNERS = java.util.Set.of(
@@ -50,7 +53,8 @@ final class LiveAuthorModel implements Closeable {
 
     static JSONObject status(boolean enabled) throws Exception {
         return new JSONObject().put("enabled", enabled).put("verified", verified)
-                .put("model", NAME).put("modelSha256", MODEL_SHA).put("runnerSha256", RUNNER_SHA);
+                .put("model", NAME).put("modelSha256", MODEL_SHA).put("runnerSha256", RUNNER_SHA)
+                .put("typeCheckEnabled", CHECK_TYPES).put("typeCheckSha256", CHECK_TYPES ? CHECKER_SHA : JSONObject.NULL);
     }
 
     private static boolean validDir() throws Exception {
@@ -78,6 +82,12 @@ final class LiveAuthorModel implements Closeable {
         StringBuilder actual = new StringBuilder(64);
         for (byte b : digest.digest()) actual.append(Integer.toHexString(0x100 | (b & 255)).substring(1));
         if (!sha.contentEquals(actual)) throw new IOException("LIVE_AUTHOR_HASH_MISMATCH");
+    }
+
+    File typeChecker() throws Exception {
+        if (!CHECK_TYPES || !available() || !CHECKER.canExecute()) throw new IOException("LIVE_AUTHOR_TYPE_UNAVAILABLE");
+        verify(CHECKER, CHECKER_SHA);
+        return CHECKER;
     }
 
     LiveAuthorModel(BooleanSupplier stop) throws Exception {

@@ -177,21 +177,47 @@ final class LiveAuthor implements LiveAuthorSession.Port {
         return timing.time(TOOL, () -> live.control("liveui/" + action, args, thread));
     }
 
+    private JSONObject inspectTypes(Map<String, String> files, Map<String,String> originals) throws Exception {
+        if (!files.keySet().equals(originals.keySet())) throw new IOException("LIVE_UI_PLAN_STALE");
+        File worker = engine.typeChecker();
+        return LiveAuthorTypes.inspect(files, originals::get,
+                (path, old, next) -> LiveAuthorTypes.invoke(worker, this::check, path, old, next));
+    }
+
     @Override public JSONObject preview(Map<String, String> files) throws Exception {
         check();
         prepare();
         phase("preview");
         previewDigest = null;
-        JSONObject result = timing.time(REPAIR_PREVIEW, () -> live.previewAuthor(thread, stamp, files,
+        var inspected = timing.time(REPAIR_PREVIEW, () -> live.previewAuthorSources(thread, stamp, files,
                 () -> cancelled.getAsBoolean() || !LiveAuthorTurn.mayWork(thread)));
+        JSONObject result = inspected.receipt();
         check();
-        if ("checked".equals(result.opt("outcome"))) previewDigest = result.getString("planDigest");
+        if ("checked".equals(result.opt("outcome"))) {
+            if (LiveAuthorModel.CHECK_TYPES) {
+                phase("typechecking");
+                JSONObject checked = timing.time(TYPE_CHECK, () -> inspectTypes(files, inspected.originals()));
+                check();
+                record.put("typeCheckedFiles", checked.getInt("typeCheckedFiles"));
+                if ("compile_failed".equals(checked.opt("outcome"))) return checked;
+            }
+            previewDigest = result.getString("planDigest");
+        }
         return result;
     }
 
     @Override public JSONObject publish(Map<String, String> files, String expect) throws Exception {
         check();
         prepare();
+        // Check syntax first: semantic diagnostics are meaningful only for a parseable
+        // candidate. The subsequent publication must reproduce this same plan digest.
+        if (LiveAuthorModel.CHECK_TYPES && previewDigest == null) {
+            JSONObject checked = preview(files);
+            if (!"checked".equals(checked.opt("outcome"))) {
+                if ("compile_failed".equals(checked.opt("outcome"))) checked.put("privateRejection", true);
+                return checked;
+            }
+        }
         boolean checkText = !expect.isBlank() && files.values().stream().anyMatch(text -> text.contains(expect));
         Boolean prior = checkText ? timing.time(BEFORE_CONTROL, () -> LiveAuthorWindow.observe(expect)) : null;
         phase("checking");

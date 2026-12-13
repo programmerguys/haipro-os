@@ -36,7 +36,8 @@ final class LiveAuthorRepair {
     final String path, operation, prompt;
 
     static LiveAuthorRepair bind(String request, JSONObject error, String draft, Change change) {
-        if (change == null || draft == null || !"LIVE_UI_SYNTAX_ERROR".equals(error.opt("code"))) return null;
+        if (change == null || draft == null || !("LIVE_UI_SYNTAX_ERROR".equals(error.opt("code"))
+                || "LIVE_UI_TYPE_ERROR".equals(error.opt("code")))) return null;
         int at = change.offset(), line = error.optInt("line");
         if (line < 1 || at < 0 || !draft.startsWith(change.replacement(), at)) return null;
         int start = 1, end = 1, lines = 1;
@@ -60,7 +61,8 @@ final class LiveAuthorRepair {
         String prefix = prior(draft, left, 10, 1600);
         String suffix = following(draft, right, 7, 1350);
         String original = change.original();
-        boolean partial = (path.endsWith(".tsx") || path.endsWith(".jsx"))
+        boolean partial = "LIVE_UI_SYNTAX_ERROR".equals(error.opt("code"))
+                && (path.endsWith(".tsx") || path.endsWith(".jsx"))
                 && COMPONENT.matcher(original).matches()
                 && change.replacement().startsWith(original) && change.replacement().contains(">")
                 && !suffix.isBlank() && Character.isWhitespace(suffix.charAt(0));

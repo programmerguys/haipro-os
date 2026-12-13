@@ -70,6 +70,13 @@ final class LiveAuthorTransactionTest {
             two.put(BADGE_FILE, BADGE);
             two.put(CARD_FILE, CARD_WITH_BADGE);
             String approved = privatePreview(rig, active, two, gold, before, secondRev);
+            LiveUiActions.AuthorPreview bound = rig.liveui.previewAuthorSources(CALLER, active, two, () -> false);
+            eq(approved, bound.receipt().getString("planDigest"), "type reference and compile refer to one proposal");
+            String sourceBefore = content(rig, CARD_FILE);
+            rig.write(CARD_FILE, sourceBefore + "// another editor\n");
+            eq(Map.of(BADGE_FILE, "", CARD_FILE, sourceBefore), bound.originals(), "no recapture of a transient edit");
+            rig.write(CARD_FILE, sourceBefore);
+            eq(active, rig.liveui.authorStamp(CALLER), "even a write-and-restore cannot race the semantic baseline");
             for (int cancelAt : List.of(1, 2, 3)) {
                 AtomicInteger polls = new AtomicInteger();
                 try {
@@ -156,7 +163,82 @@ final class LiveAuthorTransactionTest {
         } finally {
             rig.close();
         }
+        dependencyBoundary(esbuild, esbuildSha);
         deliveryBoundary(esbuild, esbuildSha);
+    }
+
+    private static void detached(JSONObject result, String... paths) throws Exception {
+        eq("compile_failed", result.getString("outcome"), "detached code cannot pass private preview");
+        check(!result.has("planDigest") && !result.has("buildId") && !result.has("revId")
+                && !result.has("checkedPlanDigest"), "no approval or receipt for unattached modules");
+        var errors = result.getJSONArray("errors");
+        eq(paths.length, errors.length(), "each detached proposal file is reported");
+        for (int i = 0; i < paths.length; i++) {
+            JSONObject error = errors.getJSONObject(i);
+            eq("LIVE_AUTHOR_UNREFERENCED_MODULE", error.getString("code"), "structured reachability diagnostic");
+            eq(paths[i], error.getString("file"), "detached path");
+        }
+    }
+
+    private static void dependencyBoundary(File esbuild, String esbuildSha) throws Exception {
+        Rig rig = new Rig();
+        try {
+            LiveUiHistoryHostTest.deploy(rig, esbuild, esbuildSha);
+            String stamp = rig.liveui.authorStamp(CALLER);
+            long index = rig.appMaxIndex();
+            Map<String, String> unchanged = durableState(rig);
+            String left = "src/livehome/left.ts", right = "src/livehome/right.ts";
+            String fromLeft = "export {other} from './right'; export const n = 4;";
+            String fromRight = "import {n} from './left'; export const other = () => n;";
+            String entry = CARD + "export const later = () => import('./left');";
+            String platform = "src/livehome/theme.android.ts";
+            rig.beforeShip = () -> { throw new AssertionError("unattached source reached signing"); };
+            try {
+                detached(rig.liveui.previewAuthor(CALLER, stamp, Map.of(BADGE_FILE, BADGE), () -> false), BADGE_FILE);
+                detached(publish(rig, stamp, Map.of(BADGE_FILE, BADGE)), BADGE_FILE);
+                detached(publish(rig, stamp, Map.of(THEME_FILE, ORANGE, BADGE_FILE, BADGE)), BADGE_FILE);
+                detached(publish(rig, stamp, Map.of(CARD_FILE, CARD + "export const note = './Badge'; // import './Badge'\n",
+                        BADGE_FILE, BADGE)), BADGE_FILE);
+                detached(publish(rig, stamp, Map.of(CARD_FILE, "import type {Badge} from './Badge';\n" + CARD,
+                        BADGE_FILE, BADGE)), BADGE_FILE);
+                detached(publish(rig, stamp, Map.of(left, fromLeft, right, fromRight)), left, right);
+                detached(publish(rig, stamp, Map.of(CARD_FILE, entry, left, fromLeft, right, fromRight,
+                        BADGE_FILE, BADGE)), BADGE_FILE);
+                // Metro keeps the old factory dependency id until its consumer is explicitly recompiled.
+                detached(publish(rig, stamp, Map.of(platform, ORANGE)), platform);
+                eq(unchanged, durableState(rig), "all unattached proposals remain private");
+                eq(index, rig.appMaxIndex(), "no unreferenced delivery");
+                eq(0, rig.taku.seen, "no host receipt");
+            } finally {
+                rig.beforeShip = null;
+            }
+
+            // A literal dynamic import, a re-export and a cycle remain valid together.
+            JSONObject chain = publish(rig, stamp, Map.of(CARD_FILE, entry, left, fromLeft, right, fromRight));
+            String parent = committed(rig, chain, "factory");
+            eq(3, chain.getJSONArray("modules").length(), "transitive dependency graph delivered");
+            // The entry and re-export are already in the active overlay. They must still
+            // anchor this edit even though their hashes do not require another delivery.
+            String nested = "src/livehome/nested.ts";
+            JSONObject child = publish(rig, rig.liveui.authorStamp(CALLER), Map.of(
+                    right, fromRight + "export {value} from './nested';", nested, "export const value = 12;"));
+            parent = committed(rig, child, parent);
+            eq(List.of(nested, right), toList(child.getJSONArray("modules")), "unchanged importers anchor a new leaf");
+            JSONObject variant = publish(rig, rig.liveui.authorStamp(CALLER), Map.of(CARD_FILE, entry, platform, GOLD));
+            committed(rig, variant, parent);
+            eq(List.of(CARD_FILE, platform), toList(variant.getJSONArray("modules")), "explicit platform resolution");
+            check(rig.service.moduleGet(new JSONObject().put("key", CARD_FILE)).getString("source").contains(platform),
+                    "Android-specific module is an actual dependency");
+
+            // Explicit authoring tools remain usable to install modules ahead of their consumers.
+            rig.write(BADGE_FILE, BADGE);
+            eq("committed", rig.apply().getString("outcome"), "ordinary apply still permits a staged library");
+            detached(publish(rig, rig.liveui.authorStamp(CALLER), Map.of(
+                    BADGE_FILE, BADGE + "export {x} from './orphan';", "src/livehome/orphan.ts", "export const x = 1;")),
+                    BADGE_FILE, "src/livehome/orphan.ts");
+        } finally {
+            rig.close();
+        }
     }
 
     // Comparing bytes alone misses a preview that writes the real file then restores it.
