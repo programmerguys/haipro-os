@@ -1,0 +1,33 @@
+{
+  "draftSha256": "ce7d898426a051209613f36276b7b6340e300eda981319955fd160385c75ff98",
+  "replayedInitialFailure": true,
+  "initialCheck": {
+    "tool": "publish",
+    "step": 8,
+    "inputTokens": 2534,
+    "outputTokens": 11,
+    "cachedTokens": 2346,
+    "inferenceMs": 4305,
+    "privateRejection": true,
+    "compilerCode": "LIVE_UI_TYPE_ERROR",
+    "diagnostic": 2339,
+    "path": "src/components/AgentChatScreen.tsx",
+    "problemLine": 1299,
+    "repairOperation": "rewrite",
+    "state": "compile_failed"
+  },
+  "currentPhase": "publish",
+  "hostPlan": {
+    "buildId": "hp-4-base",
+    "layout": "split-hbc",
+    "launchAt": 1797129335844,
+    "delivered": true,
+    "committed": true
+  },
+  "effectiveRev": "factory",
+  "pendingRev": null,
+  "workspace": {
+    "matchesHead": true,
+    "unapplied": []
+  }
+}

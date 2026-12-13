@@ -1,0 +1,153 @@
+{
+  "developmentCase": true,
+  "blindTrial": false,
+  "input": "刚才的 Fix spaces 按钮能用了，但它把制表符也合并了。请继续改同一个按钮。只在草稿有文字且存在连续两个或更多普通半角空格时显示，只合并这些普通空格。不要让制表符触发按钮，也不要改掉制表符、换行或其他字符。原来的输入和发送行为保持不变。请直接修改并验证。",
+  "runtime": "liveos-local",
+  "queue": "isolated-owner-avd",
+  "totalInferenceMs": 26654,
+  "trace": {
+    "schema": "haipro.live-author/1",
+    "model": "Qwen3-4B-Instruct-2507-Q4_K_M",
+    "steps": [
+      {
+        "tool": "search",
+        "step": 1,
+        "inputTokens": 619,
+        "outputTokens": 10,
+        "cachedTokens": 0,
+        "inferenceMs": 6316,
+        "matches": 1,
+        "state": "ok"
+      },
+      {
+        "tool": "read",
+        "step": 2,
+        "inputTokens": 792,
+        "outputTokens": 23,
+        "cachedTokens": 629,
+        "inferenceMs": 3191,
+        "path": "src/components/AgentChatScreen.tsx",
+        "sourceSha256": "03e93903c5dee5511e1d57a545bcfc5cab905888830e193ed83850550e49c0cb",
+        "startLine": 1338,
+        "state": "ok"
+      },
+      {
+        "tool": "edit",
+        "step": 3,
+        "inputTokens": 1561,
+        "outputTokens": 68,
+        "cachedTokens": 815,
+        "inferenceMs": 14035,
+        "path": "src/components/AgentChatScreen.tsx",
+        "draftSha256": "5cf0995909ed0213f0b8088b32eb1d13e74a04852d51e64bda90da886eed9769",
+        "state": "ok"
+      },
+      {
+        "tool": "publish",
+        "step": 4,
+        "inputTokens": 1775,
+        "outputTokens": 10,
+        "cachedTokens": 1629,
+        "inferenceMs": 3112,
+        "priorVisible": false,
+        "nowVisible": false,
+        "expectSha256": "e47718291a25eba1f820bc65be9bfa65a3745785605ac05f53ca08171f0b99f4",
+        "state": "committed",
+        "buildId": "hp-7-6ff19b",
+        "revId": "r4",
+        "checkedPlanDigest": "82f88378df0022e097fd19219b5e0f70b7b202bad09bb613a60692cbc3d353a0",
+        "verified": true,
+        "modules": [
+          "src/components/AgentChatScreen.tsx"
+        ],
+        "recorded": true,
+        "targetEvidence": false
+      }
+    ],
+    "phase": "finished",
+    "timings": {
+      "elapsedMs": 43373.838854,
+      "stagesMs": {
+        "MODEL_SETUP": 1947.950667,
+        "LOCATE": 1035.485334,
+        "PREPARE": 1032.720084,
+        "MODEL_REQUEST": 29648.303515,
+        "TOOL": 26.865043,
+        "BEFORE_CONTROL": 1415.833084,
+        "PUBLISH": 670.930209,
+        "HOST_CHECK": 2019.165918,
+        "SOURCE_CHECK": 0.921,
+        "AFTER_CONTROL": 5453.201169
+      },
+      "calls": [
+        {
+          "stage": "MODEL_REQUEST",
+          "returned": true,
+          "startMs": 2987.386918,
+          "durationMs": 9241.281546,
+          "runner": {
+            "elapsed_ms": 6316,
+            "prefill_ms": 5694,
+            "decode_ms": 622
+          }
+        },
+        {
+          "stage": "MODEL_REQUEST",
+          "returned": true,
+          "startMs": 13290.594714,
+          "durationMs": 3193.839669,
+          "runner": {
+            "elapsed_ms": 3191,
+            "prefill_ms": 1766,
+            "decode_ms": 1425
+          }
+        },
+        {
+          "stage": "MODEL_REQUEST",
+          "returned": true,
+          "startMs": 16487.953674,
+          "durationMs": 14063.783757,
+          "runner": {
+            "elapsed_ms": 14035,
+            "prefill_ms": 8710,
+            "decode_ms": 5325
+          }
+        },
+        {
+          "stage": "MODEL_REQUEST",
+          "returned": true,
+          "startMs": 30556.873514,
+          "durationMs": 3149.398543,
+          "runner": {
+            "elapsed_ms": 3112,
+            "prefill_ms": 2357,
+            "decode_ms": 755
+          }
+        },
+        {
+          "stage": "PUBLISH",
+          "returned": true,
+          "startMs": 35125.614141,
+          "durationMs": 670.930209,
+          "preview": {
+            "totalMs": 152.5,
+            "compileMs": 123.908,
+            "esbuildMs": 103.465
+          },
+          "apply": {
+            "totalMs": 511.5,
+            "compileMs": 122.563,
+            "esbuildMs": 102.458,
+            "linkMicros": 4079,
+            "signMicros": 365,
+            "deliverMs": 15.937,
+            "commitMs": 352.731958
+          }
+        }
+      ]
+    },
+    "visibleSourceMatches": 7,
+    "beforeBuildId": "hp-6-89b951",
+    "committedBuildId": "hp-7-6ff19b"
+  }
+}

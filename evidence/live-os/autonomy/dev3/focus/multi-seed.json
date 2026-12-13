@@ -1,0 +1,29 @@
+{
+  "knownRegression": true,
+  "blindTrial": false,
+  "mode": "seed",
+  "result": "seeded_only",
+  "checks": [
+    {
+      "stage": "empty-before-seed",
+      "inputSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "actionExpected": false,
+      "input": [
+        488,
+        1397
+      ],
+      "focused": true,
+      "action": null,
+      "visibleControls": [
+        "composer-tools",
+        "voice-input",
+        "live-talk-start"
+      ]
+    }
+  ],
+  "build": "hp-8-8b12f3",
+  "transcriptTailDigest": "f3edd4935392f4a8eea0e2685ceddb900eb1c90195d16b2a82ab5baeaf000593",
+  "screens": {
+    "empty-before-seed": "5842e50c23b1693be20b4e2f5d5bddbb9ba30a275fff46275238eedd47122df5"
+  }
+}

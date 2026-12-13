@@ -1,0 +1,180 @@
+{
+  "partialOnly": true,
+  "developmentCase": true,
+  "formalBlindTrial": false,
+  "reason": "AVD ended before publication evidence. Test outcome unknown until cold-state verification.",
+  "trace": {
+    "schema": "haipro.live-author/1",
+    "model": "Qwen3-4B-Instruct-2507-Q4_K_M",
+    "steps": [
+      {
+        "tool": "search",
+        "step": 1,
+        "inputTokens": 627,
+        "outputTokens": 14,
+        "cachedTokens": 0,
+        "inferenceMs": 12093,
+        "matches": 0,
+        "state": "ok"
+      },
+      {
+        "tool": "files",
+        "step": 2,
+        "inputTokens": 814,
+        "outputTokens": 10,
+        "cachedTokens": 641,
+        "inferenceMs": 4139,
+        "state": "ok"
+      },
+      {
+        "tool": "files",
+        "step": 3,
+        "inputTokens": 992,
+        "outputTokens": 10,
+        "cachedTokens": 824,
+        "inferenceMs": 4553,
+        "state": "ok"
+      },
+      {
+        "tool": "read",
+        "step": 4,
+        "inputTokens": 1170,
+        "outputTokens": 23,
+        "cachedTokens": 1002,
+        "inferenceMs": 6785,
+        "path": "src/components/AgentChatScreen.tsx",
+        "sourceSha256": "10cc16fe6df2e5fc8da480e3b88bdd4ecd9d9ac25535f3602830eb59d5f8226d",
+        "startLine": 1289,
+        "state": "ok"
+      },
+      {
+        "tool": "read",
+        "step": 5,
+        "inputTokens": 1791,
+        "outputTokens": 23,
+        "cachedTokens": 1193,
+        "inferenceMs": 18983,
+        "path": "src/components/AgentChatScreen.tsx",
+        "sourceSha256": "10cc16fe6df2e5fc8da480e3b88bdd4ecd9d9ac25535f3602830eb59d5f8226d",
+        "startLine": 1295,
+        "state": "ok"
+      },
+      {
+        "tool": "read",
+        "step": 6,
+        "inputTokens": 2330,
+        "outputTokens": 23,
+        "cachedTokens": 1814,
+        "inferenceMs": 12833,
+        "path": "src/components/AgentChatScreen.tsx",
+        "sourceSha256": "10cc16fe6df2e5fc8da480e3b88bdd4ecd9d9ac25535f3602830eb59d5f8226d",
+        "startLine": 1326,
+        "state": "ok"
+      },
+      {
+        "tool": "edit",
+        "step": 7,
+        "inputTokens": 1972,
+        "outputTokens": 374,
+        "cachedTokens": 625,
+        "inferenceMs": 101527,
+        "path": "src/components/AgentChatScreen.tsx",
+        "decision": true,
+        "draftSha256": "ce7d898426a051209613f36276b7b6340e300eda981319955fd160385c75ff98",
+        "state": "ok"
+      }
+    ],
+    "phase": "edit",
+    "timings": {
+      "elapsedMs": 169888.017873,
+      "stagesMs": {
+        "MODEL_SETUP": 2478.043501,
+        "LOCATE": 1372.091668,
+        "PREPARE": 1044.682751,
+        "MODEL_REQUEST": 164873.248661,
+        "TOOL": 77.041542
+      },
+      "calls": [
+        {
+          "stage": "MODEL_REQUEST",
+          "returned": true,
+          "startMs": 3857.656919,
+          "durationMs": 15916.493882,
+          "runner": {
+            "elapsed_ms": 12093,
+            "prefill_ms": 10886,
+            "decode_ms": 1206
+          }
+        },
+        {
+          "stage": "MODEL_REQUEST",
+          "returned": true,
+          "startMs": 20860.853427,
+          "durationMs": 4172.40046,
+          "runner": {
+            "elapsed_ms": 4139,
+            "prefill_ms": 3211,
+            "decode_ms": 928
+          }
+        },
+        {
+          "stage": "MODEL_REQUEST",
+          "returned": true,
+          "startMs": 25055.502762,
+          "durationMs": 4566.594377,
+          "runner": {
+            "elapsed_ms": 4553,
+            "prefill_ms": 3263,
+            "decode_ms": 1289
+          }
+        },
+        {
+          "stage": "MODEL_REQUEST",
+          "returned": true,
+          "startMs": 29645.018223,
+          "durationMs": 6817.704586,
+          "runner": {
+            "elapsed_ms": 6785,
+            "prefill_ms": 4219,
+            "decode_ms": 2565
+          }
+        },
+        {
+          "stage": "MODEL_REQUEST",
+          "returned": true,
+          "startMs": 36471.860559,
+          "durationMs": 18998.871593,
+          "runner": {
+            "elapsed_ms": 18983,
+            "prefill_ms": 15045,
+            "decode_ms": 3938
+          }
+        },
+        {
+          "stage": "MODEL_REQUEST",
+          "returned": true,
+          "startMs": 55476.480318,
+          "durationMs": 12859.67484,
+          "runner": {
+            "elapsed_ms": 12833,
+            "prefill_ms": 10325,
+            "decode_ms": 2507
+          }
+        },
+        {
+          "stage": "MODEL_REQUEST",
+          "returned": true,
+          "startMs": 68341.7547,
+          "durationMs": 101541.508923,
+          "runner": {
+            "elapsed_ms": 101527,
+            "prefill_ms": 23419,
+            "decode_ms": 78107
+          }
+        }
+      ]
+    },
+    "visibleSourceMatches": 6,
+    "beforeBuildId": "hp-4-base"
+  }
+}

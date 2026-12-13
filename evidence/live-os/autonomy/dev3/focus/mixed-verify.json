@@ -1,0 +1,84 @@
+{
+  "knownRegression": true,
+  "blindTrial": false,
+  "mode": "resume",
+  "result": "observed",
+  "checks": [
+    {
+      "stage": "multiline",
+      "inputSha256": "eebc01afea46706ef9d7142d5c7a7ec5c128807a81b6a2a50d8aaa84e4b5f6d4",
+      "actionExpected": true,
+      "input": [
+        390,
+        1397
+      ],
+      "focused": true,
+      "action": [
+        699,
+        1398
+      ],
+      "visibleControls": [
+        "composer-tools",
+        "voice-input",
+        "send-message"
+      ]
+    },
+    {
+      "stage": "multiline-after",
+      "inputSha256": "184419bb870e71efb5d279c726f0100db5a2d06ddd2c2ba670f6f17f1cbd9830",
+      "actionExpected": false,
+      "input": [
+        488,
+        1397
+      ],
+      "focused": true,
+      "action": null,
+      "visibleControls": [
+        "composer-tools",
+        "voice-input",
+        "send-message"
+      ]
+    },
+    {
+      "stage": "retained",
+      "inputSha256": "184419bb870e71efb5d279c726f0100db5a2d06ddd2c2ba670f6f17f1cbd9830",
+      "actionExpected": false,
+      "input": [
+        488,
+        1397
+      ],
+      "focused": true,
+      "action": null,
+      "visibleControls": [
+        "composer-tools",
+        "voice-input",
+        "send-message"
+      ]
+    },
+    {
+      "stage": "remove-synthetic-after",
+      "inputSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "actionExpected": false,
+      "input": [
+        488,
+        1397
+      ],
+      "focused": true,
+      "action": null,
+      "visibleControls": [
+        "composer-tools",
+        "voice-input",
+        "live-talk-start"
+      ]
+    }
+  ],
+  "build": "hp-8-8b12f3",
+  "transcriptTailDigest": "f3edd4935392f4a8eea0e2685ceddb900eb1c90195d16b2a82ab5baeaf000593",
+  "screens": {
+    "multiline": "3cd5a850b8acf06ecacc193b059088f542f0bef080edaeba5de36d2394553794",
+    "multiline-after": "495a8b6965677425820fd550ad546d9ee1437839ccc73e3ee7db6e947e45cb27",
+    "retained": "dbd02c4184813336076cfd8eeef20107c589d70c0055a4a3c54bdf2abe0b179a",
+    "remove-synthetic-after": "24ffcc89a54face8110428e83f21fd0b80c249e34dea71174f7d573bd51405e3"
+  },
+  "scope": "editor, matched action, composer source, latest local message and receipts"
+}

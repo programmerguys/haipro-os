@@ -1,0 +1,95 @@
+{
+  "developmentOnly": true,
+  "officialQualifyingTrial": false,
+  "observations": [
+    {
+      "stage": "q1-before",
+      "observation": "Before tapping the original plus control",
+      "text": "",
+      "focused": false,
+      "screenSha256": "80c8300d780d5eba003cee00573d8e3422b9d7c1a311c048c245adeecd13ba2b"
+    },
+    {
+      "stage": "q1-tap",
+      "observation": "Blank editor received a marker, but focus did not return",
+      "text": "[ ] ",
+      "focused": false,
+      "screenSha256": "da06f134b662c718b83ad7201c61973118b8bf2afffb5572fe7d768d8c069706"
+    },
+    {
+      "stage": "q1-typed",
+      "observation": "Direct typing milk was lost",
+      "text": "[ ] ",
+      "focused": false,
+      "screenSha256": "76b73ff4d54dcd9f3b533a41896b1bd816dfddfd0eac66d843648495c96a74bf"
+    },
+    {
+      "stage": "q1-mid",
+      "observation": "Moved one position left from the end",
+      "text": "AB",
+      "focused": true,
+      "screenSha256": "6d0fbca41158e201f4dfd7e0cd9225c193948764aef60c9a31b3a20775e65773"
+    },
+    {
+      "stage": "q1-mid-result",
+      "observation": "Tap followed by x should have produced A[ ] xB",
+      "text": "AB[ x] AB",
+      "focused": true,
+      "screenSha256": "fe43ecc69931269e06a983ff1a3b9140491f2524525f6f451cb92d50b008414b"
+    },
+    {
+      "stage": "q1-select",
+      "observation": "Selected tea with three Shift+Left strokes; inspected screenshot",
+      "text": "buy tea now",
+      "focused": true,
+      "screenSha256": "d1c66583bcd1a202532d93be52c6c227ef8c0181cc598d862a90c4a4b8e0015e"
+    },
+    {
+      "stage": "q1-selection-result",
+      "observation": "Replaced selection and typed milk, observed wrong text",
+      "text": "buy tea nmilkuy tea now",
+      "focused": true,
+      "screenSha256": "5ff1e17b5bf0e568e5889f38373c3ffafaa9ff2213f1dfe355870ea228a58784"
+    },
+    {
+      "stage": "q1f-selected",
+      "observation": "Selected tea for the revised rule",
+      "text": "buy tea now",
+      "focused": true,
+      "screenSha256": "67ac2e8dbbeaf75d5a1cda379d501b24cf14ef55d3b326c036eafe4cf7917c1a"
+    },
+    {
+      "stage": "q1f-tap",
+      "observation": "Expected buy [ ] tea now",
+      "text": "buy tea now[ ] buy tea now",
+      "focused": true,
+      "screenSha256": "54655f59cb4e78022b14821c4cb07763fe9ed3ffad563cb609bf1cec6b72319a"
+    },
+    {
+      "stage": "q1-undo",
+      "observation": "Undo restored factory code and retained current data",
+      "text": "buy tea now[ ] buy tea now",
+      "focused": true,
+      "screenSha256": "d1816fd26d5faef4af48594364c5e605e1def611cb1b8ef52bb2473817676bbc"
+    },
+    {
+      "stage": "q2-start",
+      "observation": "Ordinary chat after load",
+      "text": "",
+      "focused": false,
+      "screenSha256": "084f3cece5a32c13acc46c0bf78cb387b9791830215df61f0d6bcc1eb5182c5c"
+    },
+    {
+      "stage": "q2-value",
+      "observation": "No Total $2.00 label appeared",
+      "text": "$2",
+      "focused": true,
+      "screenSha256": "72995c494703e5dbc07aca5996744629c9d176e4779e00e89c76a6569515c812"
+    }
+  ],
+  "unverified": [
+    "Q1 remaining selection and repeated press conditions after first failure",
+    "Q2 multiple amounts, invalid-line and refund interaction after missing output",
+    "real-device frame and audio continuity"
+  ]
+}

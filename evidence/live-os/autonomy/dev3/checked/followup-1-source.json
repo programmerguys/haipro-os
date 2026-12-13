@@ -1,0 +1,18 @@
+{
+  "beforeSha256": "03e93903c5dee5511e1d57a545bcfc5cab905888830e193ed83850550e49c0cb",
+  "afterSha256": "5cf0995909ed0213f0b8088b32eb1d13e74a04852d51e64bda90da886eed9769",
+  "deviceDiff": [
+    "--- \n",
+    "+++ \n",
+    "@@ -1344 +1344 @@\n",
+    "-{props.draft && props.draft.trim() !== '' && props.draft.split('\\n').some(line => line.trim() !== '' && line.match(/\\s{2,}/)) ? <Pressable style={{paddingHorizontal: 8, paddingVertical: 4, backgroundColor: '#f0f0f0', borderRadius: 6, alignItems: 'center'}} onPress={() => {const fixed = props.draft.split('\\n').map(line => line.replace(/\\s{2,}/g, ' ')).join('\\n'); props.onDraftChange(fixed);}}><Text style={{fontSize: 12, color: '#000'}}>Fix spaces</Text></Pressable> : null}\n",
+    "+{props.draft && props.draft.trim() !== '' && props.draft.split('\\n').some(line => line.trim() !== '' && line.match(/\\s{2,}/)) ? <Pressable style={{paddingHorizontal: 8, paddingVertical: 4, backgroundColor: '#f0f0f0', borderRadius: 6, alignItems: 'center'}} onPress={() => {const fixed = props.draft.split('\\n').map(line => line.replace(/\\s{2,}\\s*/g, ' ').replace(/\\t/g, '\\t').replace(/\\n/g, '\\n')).join('\\n'); props.onDraftChange(fixed);}}><Text style={{fontSize: 12, color: '#000'}}>Fix spaces</Text></Pressable> : null}\n"
+  ],
+  "plan": {
+    "buildId": "hp-7-6ff19b",
+    "layout": "split-hbc-overlay",
+    "launchAt": 1797126626829,
+    "delivered": true,
+    "committed": true
+  }
+}

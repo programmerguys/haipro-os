@@ -1,0 +1,30 @@
+{
+  "knownRegression": true,
+  "blindTrial": false,
+  "cases": [
+    "multi",
+    "mixed",
+    "tabonly",
+    "basic"
+  ],
+  "checks": [
+    {
+      "case": "multi",
+      "stage": "empty",
+      "inputSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "editor": [
+        488,
+        1397
+      ],
+      "focused": true,
+      "action": null,
+      "primary": "live-talk-start",
+      "png": "00-empty.png",
+      "pngSha256": "afa29f69d675c873faee525304d1dc304c06f423d4c094c4365879f6168e2e6b"
+    }
+  ],
+  "result": "unverified",
+  "build": "hp-8-8b12f3",
+  "case": "multi",
+  "error": "clipped control or overlap with another action"
+}

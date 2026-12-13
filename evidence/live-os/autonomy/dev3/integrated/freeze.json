@@ -1,0 +1,36 @@
+{
+  "frozenAt": "2026-12-13T02:10:51.418903+00:00",
+  "source": "bdb8cfb5483ea3d11948ba0e6eda5ed335aa398a",
+  "artifactsSha256": "d80ecb5e4c54ca04037e3438c9105e15a25a9cb1d37ae7a7b6d0c69632d85957",
+  "apkMetadata": {
+    "schema": "haipro.liveos-base/1",
+    "baseBuildId": "factory-11049c682e9ee911cd498b2f543941253d14338b6c544545",
+    "hostAbi": 1,
+    "files": {
+      "vendor.hbc": {
+        "size": 4048089,
+        "sha256": "0b6c39919f0301a46f8452b625098c29aa8530aa0ba5b71b5385ddae3aaea657"
+      },
+      "app.hbc": {
+        "size": 2681499,
+        "sha256": "5ecc4b6335f1aaf14e7366fdf64f99c7666344cd9dcb808003aaf2ce4c9f40d7"
+      },
+      "evolve.zip": {
+        "size": 747263,
+        "sha256": "11afd388872f5fd6a92f9746215d7fd76d9da2a29076a56d0e800273cf90efcf"
+      },
+      "liveui.zip": {
+        "size": 5166733,
+        "sha256": "9b78e676d0bde4495ff0acb1879071943f55360f4d5192408548a041b8564fab"
+      }
+    }
+  },
+  "androidFingerprint": "Android/sdk_phone64_arm64/emu64a:17/CE2A.260420.051.A3/16571990:userdebug/test-keys",
+  "inference": [
+    "7218bb9ce3f46110f192286c08e44a6d07ee973b46d6c47e52cd99b61cb80aa7  runner",
+    "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597  model.gguf"
+  ],
+  "developmentOnly": true,
+  "eligibleForBlindTrial": false,
+  "limits": "Stock AOSP and local development runtime. No full-ROM or on-device split and extension attestation."
+}

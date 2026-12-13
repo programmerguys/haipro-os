@@ -1,0 +1,1 @@
+{"scope":"offline-project-typecheck","compiler":"6.0.3","candidateFiles":1,"clean":false,"errorCount":1,"diagnostics":[{"code":"TS2339","file":"src/components/AgentChatScreen.tsx","line":1299,"column":31}]}

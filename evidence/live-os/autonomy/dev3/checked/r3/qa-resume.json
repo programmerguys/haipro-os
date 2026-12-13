@@ -1,0 +1,50 @@
+{
+  "knownRegression": true,
+  "blindTrial": false,
+  "mode": "resume",
+  "result": "observed",
+  "checks": [
+    {
+      "stage": "multiline",
+      "inputSha256": "59316eaf57879f3b8cd20e27bd53a2a4eed7e2184563edd7c0845bbace8541bd",
+      "actionExpected": true,
+      "input": [
+        540,
+        1230
+      ],
+      "focused": true,
+      "action": [
+        699,
+        1398
+      ],
+      "visibleControls": [
+        "composer-tools",
+        "voice-input",
+        "send-message"
+      ]
+    },
+    {
+      "stage": "multiline-after",
+      "inputSha256": "1a88f8d7c860b959c4b6480cd915dce49189985963ce27be33b302f73aade087",
+      "actionExpected": false,
+      "input": [
+        540,
+        1230
+      ],
+      "focused": true,
+      "action": null,
+      "visibleControls": [
+        "composer-tools",
+        "voice-input",
+        "send-message"
+      ]
+    }
+  ],
+  "build": "hp-6-89b951",
+  "transcriptTailDigest": "a5cb4bc5802e08dfcffd968897421afb3e34f133cd63f396370e3979b6adead8",
+  "screens": {
+    "multiline": "5ffc248c3bc33e6d4917e6b9cc3de3e85324605f46b65a017e3d335d1c62bc95",
+    "multiline-after": "531db3403cfeccdd4ef8bcfb50429c31aefaac57db35a3eee8b3c8198b7bdfca"
+  },
+  "scope": "editor, matched action, composer source, latest local message and receipts"
+}

@@ -1,0 +1,17 @@
+{
+  "scope": "Development candidate. Host checks and offline-only tests, distinct from device evidence.",
+  "prebuiltAgent": "The identical Agent APK from the independent draft checkout was reused after comparing source fingerprints.",
+  "sourceFingerprint": "2c8cd8012bed107a067f5781316f1ed3c8ed4df2128ea06d49280e2334360893",
+  "liveui": "9130 checks passed",
+  "hotpatch": "853 checks passed",
+  "families": "772 checks passed",
+  "turn": "361 checks passed (host only)",
+  "clock": "17 checks passed (synthetic clocks)",
+  "gateway": "403 assertions passed",
+  "surface": "145 host checks passed, synthetic XML only",
+  "acceptancePython": "Ran 17 tests in 0.010s",
+  "semanticWorker": "Real in-memory type worker accepted a valid edit and rejected an unknown member",
+  "helperTests": "Ran 7 tests in 0.327s",
+  "auditNodeTests": "ℹ pass 4",
+  "status": "Passed. One earlier harness read failed during script editing. After the file was stable all suites were rerun successfully."
+}

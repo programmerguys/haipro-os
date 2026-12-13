@@ -1,0 +1,115 @@
+{
+  "developmentCase": true,
+  "blindTrial": false,
+  "input": "再修一下 Fix spaces。我输入 AA、两个制表符、BB，按钮还会错误地出现。显示条件和点击整理两处都只允许识别普通空格（U+0020），不要按所有空白字符处理。保留每个制表符和换行，不能自动发送，保留原有按钮样式。请修好这两个地方。",
+  "runtime": "liveos-local",
+  "queue": "isolated-owner-avd",
+  "totalInferenceMs": 10728,
+  "trace": {
+    "schema": "haipro.live-author/1",
+    "model": "Qwen3-4B-Instruct-2507-Q4_K_M",
+    "steps": [
+      {
+        "tool": "substitute",
+        "step": 1,
+        "inputTokens": 471,
+        "outputTokens": 20,
+        "cachedTokens": 0,
+        "inferenceMs": 5266,
+        "sourceSha256": "5cf0995909ed0213f0b8088b32eb1d13e74a04852d51e64bda90da886eed9769",
+        "path": "src/components/AgentChatScreen.tsx",
+        "startLine": 1344,
+        "occurrences": 3,
+        "draftSha256": "4fb61c48e072218db90b68598ac0872749959fb8e83df29aff3437af4babae84",
+        "previewState": "checked",
+        "state": "ok",
+        "previewDigest": "a7d21d60f74a1adeff1b88ed1755482ef15381ef04585319ecd59ecfaf19bf63"
+      },
+      {
+        "tool": "publish",
+        "step": 2,
+        "inputTokens": 530,
+        "outputTokens": 11,
+        "cachedTokens": 3,
+        "inferenceMs": 5462,
+        "priorVisible": false,
+        "nowVisible": false,
+        "expectSha256": "e47718291a25eba1f820bc65be9bfa65a3745785605ac05f53ca08171f0b99f4",
+        "state": "committed",
+        "buildId": "hp-8-8b12f3",
+        "revId": "r5",
+        "checkedPlanDigest": "a7d21d60f74a1adeff1b88ed1755482ef15381ef04585319ecd59ecfaf19bf63",
+        "verified": true,
+        "modules": [
+          "src/components/AgentChatScreen.tsx"
+        ],
+        "recorded": true,
+        "targetEvidence": false
+      }
+    ],
+    "phase": "finished",
+    "timings": {
+      "elapsedMs": 24318.778637,
+      "stagesMs": {
+        "MODEL_SETUP": 1109.970542,
+        "LOCATE": 20.19925,
+        "PREPARE": 1040.804376,
+        "MODEL_REQUEST": 14124.495923,
+        "TOOL": 0.651458,
+        "BEFORE_CONTROL": 4437.378918,
+        "REPAIR_PREVIEW": 168.048709,
+        "PUBLISH": 662.910917,
+        "HOST_CHECK": 1823.472001,
+        "SOURCE_CHECK": 0.862792,
+        "AFTER_CONTROL": 807.4985
+      },
+      "calls": [
+        {
+          "stage": "MODEL_REQUEST",
+          "returned": true,
+          "startMs": 1134.388251,
+          "durationMs": 8621.849295,
+          "runner": {
+            "elapsed_ms": 5266,
+            "prefill_ms": 4207,
+            "decode_ms": 1059
+          }
+        },
+        {
+          "stage": "MODEL_REQUEST",
+          "returned": true,
+          "startMs": 10975.461672,
+          "durationMs": 5502.646628,
+          "runner": {
+            "elapsed_ms": 5462,
+            "prefill_ms": 4898,
+            "decode_ms": 563
+          }
+        },
+        {
+          "stage": "PUBLISH",
+          "returned": true,
+          "startMs": 20918.57976,
+          "durationMs": 662.910917,
+          "preview": {
+            "totalMs": 147.3,
+            "compileMs": 123.181,
+            "esbuildMs": 100.9
+          },
+          "apply": {
+            "totalMs": 510.2,
+            "compileMs": 119.76,
+            "esbuildMs": 101.391,
+            "linkMicros": 3806,
+            "signMicros": 284,
+            "deliverMs": 18.497,
+            "commitMs": 343.632084
+          }
+        }
+      ]
+    },
+    "focusedSource": true,
+    "beforeBuildId": "hp-7-6ff19b",
+    "committedBuildId": "hp-8-8b12f3"
+  }
+}

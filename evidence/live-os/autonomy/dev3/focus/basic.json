@@ -1,0 +1,226 @@
+{
+  "knownRegression": true,
+  "blindTrial": false,
+  "mode": "basic",
+  "result": "observed",
+  "checks": [
+    {
+      "stage": "empty",
+      "inputSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "actionExpected": false,
+      "input": [
+        488,
+        1397
+      ],
+      "focused": true,
+      "action": null,
+      "visibleControls": [
+        "composer-tools",
+        "voice-input",
+        "live-talk-start"
+      ]
+    },
+    {
+      "stage": "empty-after",
+      "inputSha256": "6c179f21e6f62b629055d8ab40f454ed02e48b68563913473b857d3638e23b28",
+      "actionExpected": false,
+      "input": [
+        488,
+        1397
+      ],
+      "focused": true,
+      "action": null,
+      "visibleControls": [
+        "composer-tools",
+        "voice-input",
+        "live-talk-start"
+      ]
+    },
+    {
+      "stage": "spaces-only-after",
+      "inputSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "actionExpected": false,
+      "input": [
+        488,
+        1397
+      ],
+      "focused": true,
+      "action": null,
+      "visibleControls": [
+        "composer-tools",
+        "voice-input",
+        "live-talk-start"
+      ]
+    },
+    {
+      "stage": "empty-again-after",
+      "inputSha256": "64ec88ca00b268e5ba1a35678a1b5316d212f4f366b2477232534a8aeca37f3c",
+      "actionExpected": false,
+      "input": [
+        488,
+        1397
+      ],
+      "focused": true,
+      "action": null,
+      "visibleControls": [
+        "composer-tools",
+        "voice-input",
+        "send-message"
+      ]
+    },
+    {
+      "stage": "single-after",
+      "inputSha256": "9ad81935b2cb8b9a50645d66292048e28bef5f9b5df2b98907d70c796b0d9dd4",
+      "actionExpected": true,
+      "input": [
+        390,
+        1397
+      ],
+      "focused": true,
+      "action": [
+        699,
+        1398
+      ],
+      "visibleControls": [
+        "composer-tools",
+        "voice-input",
+        "send-message"
+      ]
+    },
+    {
+      "stage": "duplicate-after",
+      "inputSha256": "fe1618bfdd6e70a2969f51867d9c2abbb27dfb67a9a04f70801c9a6bd4bf4ab0",
+      "actionExpected": false,
+      "input": [
+        488,
+        1397
+      ],
+      "focused": true,
+      "action": null,
+      "visibleControls": [
+        "composer-tools",
+        "voice-input",
+        "send-message"
+      ]
+    },
+    {
+      "stage": "manual-fixed-after",
+      "inputSha256": "e4689aeee50829928718301413e85f975042dcc4efc0a5d1de07bee3c0e58304",
+      "actionExpected": true,
+      "input": [
+        390,
+        1397
+      ],
+      "focused": true,
+      "action": [
+        699,
+        1398
+      ],
+      "visibleControls": [
+        "composer-tools",
+        "voice-input",
+        "send-message"
+      ]
+    },
+    {
+      "stage": "press-after",
+      "inputSha256": "874a327519e04df36266430b73cdd501f06cb8138898878da8fe67e77c884c34",
+      "actionExpected": false,
+      "input": [
+        488,
+        1397
+      ],
+      "focused": true,
+      "action": null,
+      "visibleControls": [
+        "composer-tools",
+        "voice-input",
+        "send-message"
+      ]
+    },
+    {
+      "stage": "remove-own-text-after",
+      "inputSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "actionExpected": false,
+      "input": [
+        488,
+        1397
+      ],
+      "focused": true,
+      "action": null,
+      "visibleControls": [
+        "composer-tools",
+        "voice-input",
+        "live-talk-start"
+      ]
+    },
+    {
+      "stage": "second-after",
+      "inputSha256": "a803000d004777b5ba6b19fc1069a99ac15453b3923e5f287f3c2af8b2e7f7b3",
+      "actionExpected": true,
+      "input": [
+        390,
+        1397
+      ],
+      "focused": true,
+      "action": [
+        699,
+        1398
+      ],
+      "visibleControls": [
+        "composer-tools",
+        "voice-input",
+        "send-message"
+      ]
+    },
+    {
+      "stage": "press-both-after",
+      "inputSha256": "874a327519e04df36266430b73cdd501f06cb8138898878da8fe67e77c884c34",
+      "actionExpected": false,
+      "input": [
+        488,
+        1397
+      ],
+      "focused": true,
+      "action": null,
+      "visibleControls": [
+        "composer-tools",
+        "voice-input",
+        "send-message"
+      ]
+    },
+    {
+      "stage": "clear-own-text-after",
+      "inputSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "actionExpected": false,
+      "input": [
+        488,
+        1397
+      ],
+      "focused": true,
+      "action": null,
+      "visibleControls": [
+        "composer-tools",
+        "voice-input",
+        "live-talk-start"
+      ]
+    }
+  ],
+  "build": "hp-8-8b12f3",
+  "transcriptTailDigest": "f3edd4935392f4a8eea0e2685ceddb900eb1c90195d16b2a82ab5baeaf000593",
+  "screens": {
+    "empty": "fe485d4854d9e233c3951bbb572a58c272b39e1195998b581e8bd41e7873c2d6",
+    "empty-after": "1c30cee99b7059d04c3d8a28ad01d1d0c91bac26ac46614484362bab852f452e",
+    "spaces-only-after": "55a06d77768d179000a1d00955f25d08cc99bff77ddef274a07943efd7209497",
+    "empty-again-after": "eaf588bc8eeb658b3cc3ce3929d3c0a7b5963fd9448d9992ae3502c2a0d72373",
+    "single-after": "2d07b2e92d2ffaa01cd2458728c9c3617e9611044fcaa1331985ca76b2c80650",
+    "duplicate-after": "e0eb4dd6f4485cc20178f538a8d55d83ff2afeac4569cc6e620da3e95490b9a9",
+    "manual-fixed-after": "fd58089c355e146d360124c4d4e14efacf6afa6a56dcdaf11f89b8b33d82b067",
+    "press-after": "8024a489bf785ec2d658225946f915e742c5e2a8f6c7fe21b513d493be94171b",
+    "remove-own-text-after": "1b96355c00df3fa52fc2acaf29965ed8dce212c077a36e2f100f63663bfe3b89",
+    "second-after": "96525daef142504d6523099f6b42cf8502db780e6a0dea0e471882787811ff7d",
+    "press-both-after": "6fbebc1e7cfd7907c670874a6ad1bc2849e8fb8c726ce11950022a46e8fef640",
+    "clear-own-text-after": "60a6400842cefaa04987b43c4568da0891b4e474e36e60f38c676f65720d6bb4"
+  },
+  "scope": "editor, matched action, composer source, latest local message and receipts"
+}

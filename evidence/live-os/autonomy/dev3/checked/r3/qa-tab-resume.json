@@ -1,0 +1,36 @@
+{
+  "knownRegression": true,
+  "blindTrial": false,
+  "mode": "resume",
+  "result": "not_verified",
+  "checks": [
+    {
+      "stage": "multiline",
+      "inputSha256": "eebc01afea46706ef9d7142d5c7a7ec5c128807a81b6a2a50d8aaa84e4b5f6d4",
+      "actionExpected": true,
+      "input": [
+        390,
+        1397
+      ],
+      "focused": true,
+      "action": [
+        699,
+        1398
+      ],
+      "visibleControls": [
+        "composer-tools",
+        "voice-input",
+        "send-message"
+      ]
+    }
+  ],
+  "build": "hp-6-89b951",
+  "transcriptTailDigest": "a5cb4bc5802e08dfcffd968897421afb3e34f133cd63f396370e3979b6adead8",
+  "screens": {
+    "multiline": "171ff9f45382ad3c99bbb370cfc9b8b69adcbce1da862b8540536a29606fc728"
+  },
+  "error": "unexpected draft or unsaved input",
+  "match": false,
+  "observedTestText": "AA BB CC",
+  "expectedTestText": "AA\t\tBB CC"
+}

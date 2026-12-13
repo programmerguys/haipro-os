@@ -1,0 +1,20 @@
+{
+  "baselineSha256": "45bbd6125c08935d34a9659ef87dc2b0b1a01dfb01f3766c108bc349d40ec7ec",
+  "activeSha256": "4fb61c48e072218db90b68598ac0872749959fb8e83df29aff3437af4babae84",
+  "path": "src/components/AgentChatScreen.tsx",
+  "insertOnly": true,
+  "deviceDiff": [
+    "--- \n",
+    "+++ \n",
+    "@@ -1343,0 +1344 @@\n",
+    "+{props.draft && props.draft.trim() !== '' && props.draft.split('\\n').some(line => line.trim() !== '' && line.match(/\\x20{2,}/)) ? <Pressable style={{paddingHorizontal: 8, paddingVertical: 4, backgroundColor: '#f0f0f0', borderRadius: 6, alignItems: 'center'}} onPress={() => {const fixed = props.draft.split('\\n').map(line => line.replace(/\\x20{2,}\\x20*/g, ' ').replace(/\\t/g, '\\t').replace(/\\n/g, '\\n')).join('\\n'); props.onDraftChange(fixed);}}><Text style={{fontSize: 12, color: '#000'}}>Fix spaces</Text></Pressable> : null}\n"
+  ],
+  "revision": "r5",
+  "runtime": {
+    "buildId": "hp-8-8b12f3",
+    "layout": "split-hbc-overlay",
+    "launchAt": 1797127611431,
+    "delivered": true,
+    "committed": true
+  }
+}

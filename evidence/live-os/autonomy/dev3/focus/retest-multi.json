@@ -1,0 +1,56 @@
+{
+  "knownRegression": true,
+  "blindTrial": false,
+  "cases": [
+    "multi"
+  ],
+  "checks": [
+    {
+      "case": "multi",
+      "stage": "multi",
+      "inputSha256": "59316eaf57879f3b8cd20e27bd53a2a4eed7e2184563edd7c0845bbace8541bd",
+      "editor": [
+        106,
+        1230
+      ],
+      "focused": true,
+      "action": [
+        699,
+        1398
+      ],
+      "primary": "send-message",
+      "png": "00-multi.png",
+      "pngSha256": "cea00a2a42e664f01029c6896cfbadea3e934f2e0e3e499cdd50306af1cae222"
+    },
+    {
+      "case": "multi",
+      "stage": "multi-pressed",
+      "inputSha256": "1a88f8d7c860b959c4b6480cd915dce49189985963ce27be33b302f73aade087",
+      "editor": [
+        106,
+        1230
+      ],
+      "focused": true,
+      "action": null,
+      "primary": "send-message",
+      "png": "01-multi-pressed.png",
+      "pngSha256": "aeecb1d4541224ee02253b8f44dfdb61bc93fd9ca1e1e8bbf46bb76b1c26b7a2"
+    },
+    {
+      "case": "multi",
+      "stage": "clear-synthetic",
+      "inputSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "editor": null,
+      "focused": true,
+      "action": null,
+      "primary": "live-talk-start",
+      "png": "02-clear-synthetic.png",
+      "pngSha256": "ad8bded96bf4245ca7b92b2efb6fbfb46c6ce3db3c79aca323a40912612c239d"
+    }
+  ],
+  "result": "observed",
+  "case": "multi",
+  "build": "hp-8-8b12f3",
+  "continuation": true,
+  "unchangedTailAndReceipts": "6a2901d28993e147c67c2f7a37f9519b390fb498760d55f1a628cf29839dcb46"
+}

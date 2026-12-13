@@ -1,0 +1,13 @@
+{
+  "knownRegression": true,
+  "blindTrial": false,
+  "mode": "resume",
+  "result": "not_verified",
+  "checks": [],
+  "build": "hp-7-6ff19b",
+  "transcriptTailDigest": "43a6c0202e0944ed991bd0de17ad7890159f6633ee1728261c98abe203832050",
+  "screens": {
+    "tabs-alone-failed": "bef5a075987af10e0aa4b698b8e4c07acff55e7e6229e26ddbede0fe7d6e0b1f"
+  },
+  "error": "wrong number of Fix spaces actions"
+}

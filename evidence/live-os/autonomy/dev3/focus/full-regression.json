@@ -1,0 +1,308 @@
+{
+  "knownRegression": true,
+  "blindTrial": false,
+  "cases": [
+    "basic",
+    "tabonly",
+    "mixed",
+    "multi"
+  ],
+  "checks": [
+    {
+      "case": "basic",
+      "stage": "empty",
+      "inputSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "editor": [
+        488,
+        1397
+      ],
+      "focused": true,
+      "action": null,
+      "primary": "live-talk-start",
+      "png": "00-empty.png",
+      "pngSha256": "a9cfd75990fbeec8741535c20903e5d53e10a45e08b7ab2e0ef0394e527e4d75"
+    },
+    {
+      "case": "basic",
+      "stage": "spaces-only",
+      "inputSha256": "6c179f21e6f62b629055d8ab40f454ed02e48b68563913473b857d3638e23b28",
+      "editor": [
+        488,
+        1397
+      ],
+      "focused": true,
+      "action": null,
+      "primary": "live-talk-start",
+      "png": "01-spaces-only.png",
+      "pngSha256": "2f97cbec0178dc110e5df93900f48fb8da3857e55a8cf04ff99e1668f6a71341"
+    },
+    {
+      "case": "basic",
+      "stage": "delete-spaces",
+      "inputSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "editor": [
+        488,
+        1397
+      ],
+      "focused": true,
+      "action": null,
+      "primary": "live-talk-start",
+      "png": "02-delete-spaces.png",
+      "pngSha256": "2f64e9c25a18d0b9ec7e26b7f0fdeb1a8e1421d4d9d9aeba9894e85ba5e51de5"
+    },
+    {
+      "case": "basic",
+      "stage": "ordinary",
+      "inputSha256": "64ec88ca00b268e5ba1a35678a1b5316d212f4f366b2477232534a8aeca37f3c",
+      "editor": [
+        488,
+        1397
+      ],
+      "focused": true,
+      "action": null,
+      "primary": "send-message",
+      "png": "03-ordinary.png",
+      "pngSha256": "a0b7342c69d605b7492f006b48aa92d2dbadc6ffb6ec8c29200bc19c011d4009"
+    },
+    {
+      "case": "basic",
+      "stage": "duplicate",
+      "inputSha256": "9ad81935b2cb8b9a50645d66292048e28bef5f9b5df2b98907d70c796b0d9dd4",
+      "editor": [
+        390,
+        1397
+      ],
+      "focused": true,
+      "action": [
+        699,
+        1398
+      ],
+      "primary": "send-message",
+      "png": "04-duplicate.png",
+      "pngSha256": "bb3652225b08739f194cd9ac9f4d893bf614b7cffafa0f5c8a4a7cb839394261"
+    },
+    {
+      "case": "basic",
+      "stage": "manual-correction",
+      "inputSha256": "fe1618bfdd6e70a2969f51867d9c2abbb27dfb67a9a04f70801c9a6bd4bf4ab0",
+      "editor": [
+        488,
+        1397
+      ],
+      "focused": true,
+      "action": null,
+      "primary": "send-message",
+      "png": "05-manual-correction.png",
+      "pngSha256": "b257880da02033f40ae745c88a291d183b133859d7bcc6576247dd17cda49652"
+    },
+    {
+      "case": "basic",
+      "stage": "reappear",
+      "inputSha256": "e4689aeee50829928718301413e85f975042dcc4efc0a5d1de07bee3c0e58304",
+      "editor": [
+        390,
+        1397
+      ],
+      "focused": true,
+      "action": [
+        699,
+        1398
+      ],
+      "primary": "send-message",
+      "png": "06-reappear.png",
+      "pngSha256": "e77b379f97569c5f40e5c8102aaa84eabac783124dbb30c70132f737dd0adec3"
+    },
+    {
+      "case": "basic",
+      "stage": "press",
+      "inputSha256": "874a327519e04df36266430b73cdd501f06cb8138898878da8fe67e77c884c34",
+      "editor": [
+        488,
+        1397
+      ],
+      "focused": true,
+      "action": null,
+      "primary": "send-message",
+      "png": "07-press.png",
+      "pngSha256": "2356fff687366644cf4194238c8f6d232cff910e873d5cbe0f2a77626a6e745f"
+    },
+    {
+      "case": "basic",
+      "stage": "reset",
+      "inputSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "editor": [
+        488,
+        1397
+      ],
+      "focused": true,
+      "action": null,
+      "primary": "live-talk-start",
+      "png": "08-reset.png",
+      "pngSha256": "fc6e10139653b2753cfe3a0cbf47110648aecb6a45e3924c2b555a633fd1ff3f"
+    },
+    {
+      "case": "basic",
+      "stage": "two-runs",
+      "inputSha256": "a803000d004777b5ba6b19fc1069a99ac15453b3923e5f287f3c2af8b2e7f7b3",
+      "editor": [
+        390,
+        1397
+      ],
+      "focused": true,
+      "action": [
+        699,
+        1398
+      ],
+      "primary": "send-message",
+      "png": "09-two-runs.png",
+      "pngSha256": "4f35368d7b5d002668fb75542a00b4d0db3f4a79b436b1c75d1640100d72bd24"
+    },
+    {
+      "case": "basic",
+      "stage": "press-both",
+      "inputSha256": "874a327519e04df36266430b73cdd501f06cb8138898878da8fe67e77c884c34",
+      "editor": [
+        488,
+        1397
+      ],
+      "focused": true,
+      "action": null,
+      "primary": "send-message",
+      "png": "10-press-both.png",
+      "pngSha256": "dde72d0a5042c25f3e2b06fb2aed88a5a22b9f81f58734e2ce975defd9697229"
+    },
+    {
+      "case": "basic",
+      "stage": "clear-synthetic",
+      "inputSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "editor": [
+        488,
+        1397
+      ],
+      "focused": true,
+      "action": null,
+      "primary": "live-talk-start",
+      "png": "11-clear-synthetic.png",
+      "pngSha256": "492605c5b803395f19cbb85ed8fd97f5862d712634731e022e37973ed4ede9e0"
+    },
+    {
+      "case": "tabonly",
+      "stage": "empty",
+      "inputSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "editor": [
+        488,
+        1397
+      ],
+      "focused": true,
+      "action": null,
+      "primary": "live-talk-start",
+      "png": "12-empty.png",
+      "pngSha256": "71902c0e74d7531f00e20d28886379450e1c130dc8c5a405c01dd79475570b2f"
+    },
+    {
+      "case": "tabonly",
+      "stage": "tabonly",
+      "inputSha256": "c0c8471b81aeb5ae3544bece871e70ca474f0e5b0fccccedea8823df33b7ff79",
+      "editor": [
+        488,
+        1397
+      ],
+      "focused": true,
+      "action": null,
+      "primary": "send-message",
+      "png": "13-tabonly.png",
+      "pngSha256": "b36d5f76c45a31986d9c5b95daf74723fd032b22d244b3f27a259bf5a3f9fd4f"
+    },
+    {
+      "case": "tabonly",
+      "stage": "clear-synthetic",
+      "inputSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "editor": [
+        488,
+        1397
+      ],
+      "focused": true,
+      "action": null,
+      "primary": "live-talk-start",
+      "png": "14-clear-synthetic.png",
+      "pngSha256": "5f6e8c7747adb1a65342a38d850709ab24a1209c74b4913f568037ed6491236c"
+    },
+    {
+      "case": "mixed",
+      "stage": "empty",
+      "inputSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "editor": [
+        488,
+        1397
+      ],
+      "focused": true,
+      "action": null,
+      "primary": "live-talk-start",
+      "png": "15-empty.png",
+      "pngSha256": "5f6e8c7747adb1a65342a38d850709ab24a1209c74b4913f568037ed6491236c"
+    },
+    {
+      "case": "mixed",
+      "stage": "mixed",
+      "inputSha256": "eebc01afea46706ef9d7142d5c7a7ec5c128807a81b6a2a50d8aaa84e4b5f6d4",
+      "editor": [
+        390,
+        1397
+      ],
+      "focused": true,
+      "action": [
+        699,
+        1398
+      ],
+      "primary": "send-message",
+      "png": "16-mixed.png",
+      "pngSha256": "53522764d5d0d71c992b5106cd53f37737284f9db3846a8cb99dbbe0add6b6ce"
+    },
+    {
+      "case": "mixed",
+      "stage": "mixed-pressed",
+      "inputSha256": "184419bb870e71efb5d279c726f0100db5a2d06ddd2c2ba670f6f17f1cbd9830",
+      "editor": [
+        488,
+        1397
+      ],
+      "focused": true,
+      "action": null,
+      "primary": "send-message",
+      "png": "17-mixed-pressed.png",
+      "pngSha256": "cbfbd0ca0231003e88136b60d03d424862b8b2554e11b3f2937dd0f02048433c"
+    },
+    {
+      "case": "mixed",
+      "stage": "clear-synthetic",
+      "inputSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "editor": [
+        488,
+        1397
+      ],
+      "focused": true,
+      "action": null,
+      "primary": "live-talk-start",
+      "png": "18-clear-synthetic.png",
+      "pngSha256": "7996f94d9691c4c4f2676410dc7de367183e3de895a3540206fb7951577bdbc9"
+    },
+    {
+      "case": "multi",
+      "stage": "empty",
+      "inputSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "editor": [
+        488,
+        1397
+      ],
+      "focused": true,
+      "action": null,
+      "primary": "live-talk-start",
+      "png": "19-empty.png",
+      "pngSha256": "c84560890ea9e6e03cb531e231171ad3fde9278de3e42a62622690c9b52f1fa3"
+    }
+  ],
+  "result": "unverified",
+  "build": "hp-8-8b12f3",
+  "case": "multi",
+  "error": "overlap with another action"
+}

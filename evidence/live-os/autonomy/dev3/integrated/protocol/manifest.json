@@ -1,0 +1,13 @@
+{
+  "created_at_utc": "2026-12-13T02:12:37Z",
+  "candidate_frozen_at_utc": "2026-12-13T02:10:51Z",
+  "candidate_manifest_sha256": "009ec02d92aab7566062adeb02266ba88f9a0004099b689069f87a4916afeb6b",
+  "files_sha256": {
+    "01-first.txt": "91c690f453443869e608354e4b363552cb252e172131406304daf8cead6ff91b",
+    "01-followup.txt": "805bc8a586c9ca7cf5ee339d19263dab013a11e8d089e428c2fe003e4931e2c9",
+    "01-acceptance.txt": "f3f85072849f4a31703ab42879f01446498ee2c3b664cdcce593c815ae9aec3a",
+    "02-first.txt": "04cd545b2fe4eb4a71d4fdd391e189f5194a6c06274db0a43e98978ddb37294d",
+    "02-followup.txt": "f07775de0030e43714d90acdf508931252467217d143e9fd79b640c9f65eacb6",
+    "02-acceptance.txt": "3f0605dade850d6f946bb4b323bd026ebd8b19b983cc759e1f32ef2ef75dbe53"
+  }
+}

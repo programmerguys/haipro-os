@@ -1,0 +1,48 @@
+{
+  "scope": "post-run Android audit with standalone checker, external harness, no change to the tested agent",
+  "detectorSha256": "e8f1f44aada90a92547d3cc6ed6a1481f9b9deb1efc6add625d682e20c4d6917",
+  "results": [
+    {
+      "case": "q1",
+      "input": "unchanged",
+      "sha256": "10cc16fe6df2e5fc8da480e3b88bdd4ecd9d9ac25535f3602830eb59d5f8226d",
+      "checkerWithAdbMs": 170.773209,
+      "findings": []
+    },
+    {
+      "case": "q1",
+      "input": "generated",
+      "sha256": "ce7d898426a051209613f36276b7b6340e300eda981319955fd160385c75ff98",
+      "checkerWithAdbMs": 161.500667,
+      "findings": [
+        {
+          "code": 2339,
+          "line": 1299,
+          "column": 31,
+          "member": "caret"
+        }
+      ]
+    },
+    {
+      "case": "q1-followup",
+      "input": "unchanged",
+      "sha256": "10cc16fe6df2e5fc8da480e3b88bdd4ecd9d9ac25535f3602830eb59d5f8226d",
+      "checkerWithAdbMs": 282.309708,
+      "findings": []
+    },
+    {
+      "case": "q1-followup",
+      "input": "generated",
+      "sha256": "33e5e3e23dd55d6a0ca292a661b30f601c8cc48b195d795a6bb4d1b4f45e6d1e",
+      "checkerWithAdbMs": 273.105042,
+      "findings": [
+        {
+          "code": 2339,
+          "line": 1299,
+          "column": 31,
+          "member": "caret"
+        }
+      ]
+    }
+  ]
+}

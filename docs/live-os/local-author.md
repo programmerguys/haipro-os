@@ -12,6 +12,16 @@
 - 仅在前台 Agent 界面，从真实控件中提取少量静态标识候选，在已准备的源码中匹配位置。跳过歧义、动态或不匹配的标识。匹配用于导航。仍要读源码、核对编辑前的唯一片段并通过预演。模型拿不到界面层级、其他对话或输入框文本作为导航提示。会话内的后续改写可参考上一次提交的文件路径，重启后不保留此提示。
 - 先后匹配真实宿主的 `delivered`、`committed` 和源码。`targetEvidence` 只说明前后对照在当前界面新观察到匹配的控件文字或无障碍描述。检测不到时返回未知或未证实。动作效果、状态保存、跨进程恢复需要独立证据。
 
+## 预演、修改和撤回
+
+启动方式应用于单用户离线实验。Agent 仍从普通输入框接到请求。若明确提到先前生成且唯一匹配的界面文字，Broker 可向模型提供已部署的完整单行片段。仅应用模型指定的字面替换，替换范围局限在该片段内。没有唯一命中时仍能搜索、读取和编写任意新逻辑。每一次都重新读取完整文件并复核摘要。代码片段或编译信息不能自行授予写权限。
+
+私有预演将候选叠加到既有源码快照。编译在临时目录进行，未确认的版本不写回编辑树、不签发。解析新增模块在编译后的依赖关系。缺少已安装模块到新增模块的依赖路径时，返回 `LIVE_AUTHOR_UNREFERENCED_MODULE`，要求连接到现有入口。静态依赖仍可能对应从未运行的分支。
+
+本轮开发包还支持[端内单文件类型检查](../../flavors/haipro/liveos/typecheck/README.md)。示例启用了 `-Dhaipro.liveui.checkTypes=1`，此时需将下表中的检查器放在同一个私有目录。它分别分析预演快照中的原文件和候选文件，阻止新引入的 TS2304、TS2339、TS2551。输入是数据，文件系统是内存映射。未配置该参数的旧实验不会获得此项保护。`typeCheckEnabled` 和 `typeCheckSha256` 仅反映声明的配置与期望摘要，任务记录里的实际检查、结果与有效版本才是执行证据。
+
+出现可定位的错误时，仅允许重写上次的修改或放弃。若模型截断了既有控件，保留原标签和处理器，修复范围限定在新增的兄弟节点。修复稿再次试编译。确认发布时用相同的工作区和计划摘要重验。发生撤权、版本冲突或不确定的投递回执时，检查 `liveui/history`、`liveui/status` 和 `livecap/runtime` 后再决定下一步。草稿和已发送消息不随代码回滚。
+
 ## 准备一次新的实验
 
 先按[安装基线](installed-base.md)和[推理程序说明](../../flavors/haipro/liveos/inference/README.md)构建。安装对应的 TakuAgent、AgentOSAssistant 和 TakuNotebook 开发 APK。勿替换带有用户数据或既有热槽的宿主。先核对测试实例的名称和序列号，所有命令都指向这一实例。不要把下列设备目录复制回 Git。
@@ -21,6 +31,7 @@
 | [模型权重](https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/blob/a06e946bb6b655725eafa393f4a9745d460374c9/Qwen3-4B-Instruct-2507-Q4_K_M.gguf) | 2,497,281,120 字节，SHA-256 `3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597` |
 | ARMv8.2-A 版本 | SHA-256 `7218bb9ce3f46110f192286c08e44a6d07ee973b46d6c47e52cd99b61cb80aa7`，CPU 具备 dotprod、FP16 |
 | 通用 ARM64 版本 | SHA-256 `201e35b09531db38aa2bcfeb876037f7691c366433201e761d514ce4642740b3` |
+| 类型检查器 | `/data/liveos-author/checker`，0500，SHA-256 `e8f1f44aada90a92547d3cc6ed6a1481f9b9deb1efc6add625d682e20c4d6917`，随包保留许可和声明 |
 | 程序和模型 | `/data/liveos-author` 由 root 独占，0700。内部 `runner` 为 0500，`model.gguf` 为 0400，常规文件，无链接。以对应的经核验摘要启动。构建不匹配时停下核实构建工具与源材料 |
 
 权重单独取得并校验，不随源码或交付包分发。部署前在主机计算文件摘要，部署后再从模拟器回读核对。实验不使用外部模型账号、镜像中的令牌或代理。禁用测试实例的数据和 Wi-Fi，禁用其虚拟以太网，检查不存在对外默认路由。保留主机、用户设备和其他模拟器的设置。
@@ -30,8 +41,8 @@ Stock AOSP 没有 Taku 的共享任务目录规则。仅当 `ro.hardware=ranchu`
 将本次未压缩、对齐的 Broker JAR 放在新的只读路径。示例沿用本次实验的名字。先核对 AVD 和摘要，随后仅在该 AVD 的 root shell 中运行以下前台服务。
 
 ```sh
-CLASSPATH=/data/local/tmp/live-base-author7.jar app_process \
-  -Dhaipro.liveui.localAuthor=1 \
+CLASSPATH=/data/local/tmp/live-base-final3.jar app_process \
+  -Dhaipro.liveui.localAuthor=1 -Dhaipro.liveui.checkTypes=1 \
   -Dhaipro.liveui.runnerSha256=7218bb9ce3f46110f192286c08e44a6d07ee973b46d6c47e52cd99b61cb80aa7 \
   /system/bin --nice-name=live-factory-broker org.agentos.lab.TaskBroker
 ```
@@ -47,8 +58,8 @@ shasum -a 256 system/agent-app/out/liveos/TakuAgent.apk \
   system/assistant/out/AgentOSAssistant.apk system/assistant/out/task-broker.jar \
   system/notebook/out/TakuNotebook.apk > artifacts.sha256
 python3 -B flavors/haipro/liveos/acceptance/autonomy.py --local-author \
-  --serial emulator-5684 --avd LiveAuthor_D2 \
-  --broker-jar /data/local/tmp/live-base-author7.jar --artifacts artifacts.sha256
+  --serial emulator-5694 --avd LiveOS_Joined \
+  --broker-jar /data/local/tmp/live-base-final3.jar --artifacts artifacts.sha256
 ```
 
-预检只读。它核对磁盘文件、活动 Broker 进程映射、两个推理文件、工具状态和当前修订。压缩 DEX 的匿名映射不予签收。冷启动后的 `runtimeReportedVerified=false` 表示当前进程还未在建立推理会话时通过文件检查。`configurationChecksSatisfied=true` 不能证明自主创造。仅提交新的自然语言请求，保留原始失败记录。使用任务的实际 runtime、编译与加载回执、源码差异、操作前后画面和权威数据分别判定。不要留存或上传任务目录、用户内容、签名材料或模型私有输入。停止实验时退出这一台模拟器，保留测试数据。
+预检只读。另行检查 checker 文件及运行记录，预检不会替代这一步。它核对磁盘文件、活动 Broker 进程映射、两个推理文件、工具状态和当前修订。压缩 DEX 的匿名映射不予签收。冷启动后的 `runtimeReportedVerified=false` 表示当前进程还未在建立推理会话时通过文件检查。`configurationChecksSatisfied=true` 不能证明自主创造。仅提交新的自然语言请求，保留原始失败记录。使用任务的实际 runtime、编译与加载回执、源码差异、操作前后画面和权威数据分别判定。不要留存或上传任务目录、用户内容、签名材料或模型私有输入。停止实验时退出这一台模拟器，保留测试数据。

@@ -1,0 +1,22 @@
+{
+  "userAction": "QA requested undo of one revision",
+  "before": {
+    "buildId": "hp-2-34d3fa",
+    "layout": "split-hbc-overlay",
+    "launchAt": 1797128866705,
+    "delivered": true,
+    "committed": true
+  },
+  "after": {
+    "buildId": "hp-3-base",
+    "layout": "split-hbc",
+    "launchAt": 1797129155689,
+    "delivered": true,
+    "committed": true
+  },
+  "samePid": true,
+  "draftRetained": true,
+  "draftHash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "sameDraftRevision": true,
+  "noExtraReceipt": true
+}

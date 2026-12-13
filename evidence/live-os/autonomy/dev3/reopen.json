@@ -1,0 +1,15 @@
+{
+  "manualBrokerStart": true,
+  "testModel": "offline AOSP API 37 emulator",
+  "priorBuild": "hp-5-b80272",
+  "newPlan": {
+    "buildId": "hp-5-b80272",
+    "layout": "split-hbc-overlay",
+    "launchAt": 1797125344865,
+    "delivered": true,
+    "committed": true
+  },
+  "draftAfterSha256": "79fd02df9e70cc51b83deaf70a49546b02b2f5f57d85f851aa5bb468cf5b9b1f",
+  "sourceRevision": "r2",
+  "newBootUptimeSeconds": 381
+}

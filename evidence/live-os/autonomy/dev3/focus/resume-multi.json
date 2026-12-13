@@ -1,0 +1,73 @@
+{
+  "knownRegression": true,
+  "blindTrial": false,
+  "cases": [
+    "multi"
+  ],
+  "checks": [
+    {
+      "case": "multi",
+      "stage": "multi",
+      "inputSha256": "59316eaf57879f3b8cd20e27bd53a2a4eed7e2184563edd7c0845bbace8541bd",
+      "editor": [
+        106,
+        2005
+      ],
+      "focused": false,
+      "action": [
+        699,
+        2173
+      ],
+      "primary": "send-message",
+      "png": "00-multi.png",
+      "pngSha256": "1c3433f563b3473717c1cb11778c253f3466666f48c8891d4cfeb6b3f2fba8ff"
+    },
+    {
+      "case": "multi",
+      "stage": "multi-pressed",
+      "inputSha256": "1a88f8d7c860b959c4b6480cd915dce49189985963ce27be33b302f73aade087",
+      "editor": [
+        106,
+        2005
+      ],
+      "focused": false,
+      "action": null,
+      "primary": "send-message",
+      "png": "01-multi-pressed.png",
+      "pngSha256": "1203075405391bfe06eac8c07b2427bed33b00e6c2609e5c580a1b7c7ad1641c"
+    },
+    {
+      "case": "multi",
+      "stage": "clear-synthetic-focus",
+      "inputSha256": "1a88f8d7c860b959c4b6480cd915dce49189985963ce27be33b302f73aade087",
+      "editor": [
+        106,
+        1230
+      ],
+      "focused": true,
+      "action": null,
+      "primary": "send-message",
+      "png": "02-clear-synthetic-focus.png",
+      "pngSha256": "f406d6fe6c3fc0bfe99f9a0fb735fdf742061769e26fe09823b8a5c1b4cf7d15"
+    },
+    {
+      "case": "multi",
+      "stage": "clear-synthetic",
+      "inputSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "editor": [
+        488,
+        1397
+      ],
+      "focused": true,
+      "action": null,
+      "primary": "live-talk-start",
+      "png": "03-clear-synthetic.png",
+      "pngSha256": "1cf0a88dc3f6e3a2925d0b6be607d7417764469cb0fc7da72e8512e534fd7ad4"
+    }
+  ],
+  "result": "observed",
+  "case": "multi",
+  "build": "hp-8-8b12f3",
+  "continuation": true,
+  "unchangedTailAndReceipts": "6a2901d28993e147c67c2f7a37f9519b390fb498760d55f1a628cf29839dcb46"
+}

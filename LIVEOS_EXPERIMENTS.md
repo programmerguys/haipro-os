@@ -191,3 +191,63 @@ do
 done
 python3 -B -m unittest flavors/haipro/tests/test_liveos_autonomy.py
 ```
+
+<a id="dev3"></a>
+## 2026-12-13 · Dev3 · 修改如何从源码走到真实交互
+
+验收依据见[执行契约第 8 节](docs/HOT_RELOAD_EXECUTION_CONTRACT.md#8-下一代-liveos-的实施与验收)。以下均为本地开发实测。使用无真实账户、无声、无外部默认路由的独立 Android 17 AOSP 模拟器。手动准备开发包、设备内模型、Broker 与采证工具。测试人员通过普通主聊天的 `composer/submit` 输入中文，模型在 Android 内决定源码与工具操作。外部脚本负责发题、观测、合成输入与受信的测试撤销，没有代写设备答案。没有把原来的封存题转为公开回归。没有在 Pixel 9 上运行此实验后端。
+
+### 1. 改写能力的实际边界
+
+上轮 [Dev2 失败样本](evidence/live-os/autonomy/dev2/repair/retry.json)在第 8 步编译失败后继续搜索至步数耗尽。用相同量化模型、片段和协议在本机重放，失败稿的完整文件摘要与设备当时的 `2e5cde79…` 一致。旧修改只选中开始标签的一部分，却生成了整个控件，导致后续原有属性落在外面。拒绝增加专用组件或替用户写答案。对比三种方向后采用限定区域修复。
+
+| 路径 | 观察与取舍 |
+|---|---|
+| 增加模型检索步数 | 已经读到目标。继续检索并没有带来正确的作用域。 |
+| 根据错误行任意重写其邻近代码 | 编译器经常指向未修改的第一个后继符号，存在吞掉用户原始逻辑的风险。 |
+| 保留原始选区、生成片段和上下文 | 一般修复限定在上一次修改区域。若前缀指向被切断的 JSX 开始标签，保留原标签并只允许插入独立兄弟。再次失败也不能扩大修改范围。 |
+
+[第一次定点改写](evidence/live-os/autonomy/dev3/splice/declined.json)中，模型生成了新片段，随后主动放弃，原版仍然有效。增加私有预演后，设备在同一已知题中完成 [10 步真实操作](evidence/live-os/autonomy/dev3/checked/turn.json)。首稿再次触发同一错误，修复稿经过设备内编译并返回预演摘要。模型明确提交后，Broker 核对同一工作区、计划摘要和热槽，签发后再比对运行版本和源码。已确认 [r3 相对原始文件仅新增一行](evidence/live-os/autonomy/dev3/checked/source.json)。交互测试有独立的主体和记录，不能把模型自述或无障碍匹配当成验收。
+
+### 2. 追问的实际效果
+
+最初点击能整理多处空格、保留换行和未发送草稿。反例是在输入中混入两个制表符，模型使用过宽的匹配条件。[实际错误](evidence/live-os/autonomy/dev3/checked/r3/qa-tab-resume.json)把两个制表符合成一个普通空格。第一次追问只修改了回调的一部分，[r4 的按钮仍会误出现](evidence/live-os/autonomy/dev3/checked/r4/qa-tabonly-resume.json)。第二次追问原来耗尽了重复调用预算。
+
+改进后，对近期变更中唯一、完整且与已部署版本一致的具名控件，直接定位用户提到的标签。模型只看已确认片段，仍可选择扩大搜索或放弃。模型自行决定替换的字面量，宿主没有预写本题的标签、字符或答案。应用时重新比较完整文件摘要与偏移，经私有预演再提交。存在同名标签、动态表达式、外部草稿或不一致状态时按普通路径查找。
+
+| 同一追问、同一设备和 r4 起点 | 步数 | 模型累计推理 | Broker 回合计时 | 结果 |
+|---|---:|---:|---:|---|
+| [原路径](evidence/live-os/autonomy/dev3/checked/followup-2.json) | 13 | 449.030 秒 | 457.319 秒 | 重复调用，未交付 |
+| [具名控件路径](evidence/live-os/autonomy/dev3/focus/turn.json) | 2 | 10.728 秒 | 24.319 秒 | r5 交付，三处替换 |
+
+原样重问是已知回归。原路径失败且存在并行构建，两次没有同等完成效果，禁止相除作为加速倍数。新回合中模型请求往返共 14.124 秒，包含模型内部耗时。试编译 168 毫秒，最终发布阶段约 663 毫秒。以上阶段使用单调时钟，不包括外部排队和实际点击。模型自身报告 `targetEvidence=false`，因此另行检查了 [源码](evidence/live-os/autonomy/dev3/focus/source.json)、[12 个单行观察点](evidence/live-os/autonomy/dev3/focus/basic.json)、[仅制表符](evidence/live-os/autonomy/dev3/focus/tabonly-verify.json)、[混合字符](evidence/live-os/autonomy/dev3/focus/mixed-verify.json)和[换行](evidence/live-os/autonomy/dev3/focus/multi-verify.json)。验证输入焦点、原生读回、真实点按、聊天尾部与回执均未发生非预期改变。未试按语音或发送按钮。
+
+外部复验脚本最初在多行场景将后方聊天气泡当作叠在按钮上的动作，拒绝点击。保留[此次拒绝](evidence/live-os/autonomy/dev3/focus/full-regression.json)及[继续测试](evidence/live-os/autonomy/dev3/focus/resume-multi.json)。键盘展开时出现同类问题，[第二次拒绝](evidence/live-os/autonomy/dev3/focus/retest.json)后通过同父绘制顺序、消息分支身份与控件边界进行校验，[续测通过](evidence/live-os/autonomy/dev3/focus/retest-multi.json)。两次续测均从已写入的相同合成草稿开始。不能据此声称最终 CLI 的所有子项在单次运行中全绿。脚本与测试在仓库 QA 目录，不进入安装包。
+
+### 3. 草稿的真实归属
+
+此前在 GUI 键入 A 后通过 Agent 清空，重启时 A 再次出现。渲染层把没有版本的旧镜像当成最新值，并用新读回的 revision 写入，底层无法识别过期。现在只有未确认的实际输入才会创建镜像，基线版本、文本、唯一编辑 ID 和入口同时绑定。用户主动清空也是一次输入。发送占位不会导致回写。丢失确认时先比对内容，冲突时保持原生权威值，未提交内容进入已有恢复机制。相同文本经过修改再恢复也不能替代原版本判断。恢复专用 `requireNoPending` 从同一个原生锁内检查是否有待发任务。
+
+[专项 AVD](evidence/live-os/autonomy/dev3-draft/avd.json)对照 11 个状态、8 次界面采证和 4 次应用进程重启。外部清空、替换、旧修订拒绝和受保护写入都符合预期。这里使用了独立分支配套的 Assistant 和 Broker，后续组合版本的 Agent APK 与它逐字节一致。跨页面并发、真实发送保留的竞态仅在主机模拟了时序。超限稿件由内存与热切保护保留，未写入持久存储前仍不抗断电。
+
+### 4. 冻结后的两道独立开发诊断
+
+[候选冻结](evidence/live-os/autonomy/dev3/integrated/freeze.json)早于[独立出题清单](evidence/live-os/autonomy/dev3/integrated/protocol/manifest.json)。两道题在不同的空白 AVD 上运行相同的四包，实际运行身份与预检见[第一台](evidence/live-os/autonomy/dev3/integrated/preflight.json)和[第二台](evidence/live-os/autonomy/dev3/integrated/preflight-second.json)。两台均未达到完整系统盲测放行条件。每题的追问在首问回合之后才提供给设备。以下只报告已经操作的部分。
+
+- [加号改写](evidence/live-os/autonomy/dev3/integrated/q1.json)。手机生成并提交了改动。点按空白输入框旁的加号，待办标记出现，但直接输入未能继续。草稿 AB 中间点按并键入 x 后得到 `AB[ x] AB`。选区替换也失败。[追问](evidence/live-os/autonomy/dev3/integrated/q1-followup.json)后，选中 tea 点按会重复整句。模型访问了不存在的属性。已[撤销两个修订](evidence/live-os/autonomy/dev3/integrated/q1-undo.json)，保留当时的非空草稿。判失败。
+- [金额合计](evidence/live-os/autonomy/dev3/integrated/q2.json)。模型生成并提交新模块，未接入现有入口。输入 `$2` 后未观察到应有的合计。[退款追问](evidence/live-os/autonomy/dev3/integrated/q2-followup.json)未交付，已[撤销第一次修改](evidence/live-os/autonomy/dev3/integrated/q2-undo.json)。判失败。此项撤销时草稿为空。
+
+[交互记录与截图摘要](evidence/live-os/autonomy/dev3/integrated/interactions.json)列出已测和未测范围。其余步骤未验证。独立题已公开，后续都是已知回归。两项都不能算作正式轮次。
+
+### 5. 修复必须经得起反例
+
+外部 TypeScript 6.0.3 审计在内存中按原始文件与差异重建源码，校验两端摘要后发现[首版](evidence/live-os/autonomy/dev3/integrated/q1-types.json)和[追问版](evidence/live-os/autonomy/dev3/integrated/q1-followup-types.json)都有 TS2339。随后[在 Android 上独立复验](evidence/live-os/autonomy/dev3/integrated/post-run-typecheck.json)，基线不报错，两份生成版本都命中同一属性。这一步是回放，不能充当模型自行发现问题。
+
+后续使用固定 SHA 的 ARM64 检查器与内存文件系统。原始源码取自生成预演摘要时的同一快照。只比较新出现的 TS2304、TS2339 和 TS2551。已存在错误、跨文件类型、any 和抑制指令仍可能影响判断。另用编译后的真实依赖图检查新模块是否接入已有入口。静态可达不能保证画面或业务结果正确。
+
+一次[中断样本](evidence/live-os/autonomy/dev3/typed/interrupted.json)只记录到第七步。停止另一台测试模拟器时，共享的虚拟网络服务终止，两个模拟器意外退出。重启后旧任务终止，代码仍为基线。保留中断样本，不计作拦截。最后一次[开发包](evidence/live-os/autonomy/dev3/release/artifacts.sha256)重新运行两个已知反例。
+
+- [第一题复测](evidence/live-os/autonomy/dev3/release/known-one.json)生成与原失败版本同摘要的修改。这次在发布前，Android 单文件检查用时约 177 毫秒，发现第 1299 行的问题。第二份修复稿也因类型错误被拒。回合终止，原版仍运行。[真实失败提示](evidence/live-os/autonomy/dev3/release/visible-error.json)同时出现在顶部和任务卡片。
+- [第二题复测](evidence/live-os/autonomy/dev3/release/known-two.json)在第 14 步返回 `LIVE_AUTHOR_UNREFERENCED_MODULE`，未接入的新增模块没有发布。模型仍未在预算内完成交互。
+
+两项复测证明可拒绝这些错误，未实现对应功能。下一轮重点是将类型和可用回调提早提供给模型，令设备自己执行输入、选区、显示与副作用的验证。正式性能仍需同一真实设备、同效果、相同起点和终点的提交、目标像素及可交互证据。旧 Pixel 9 记录只见[N7 组件基准](docs/live-os/status/next-integration.md#pixel-9-无声测量)。
