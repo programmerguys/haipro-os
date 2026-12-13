@@ -30,7 +30,9 @@ It does not verify rendered pixels, a gesture, interaction or persistence. Test 
 
 A request has at most 16 model actions, 8 changed files and 12 edits. After six consecutive
 navigation calls with source in view and no edit, the model must propose a change or abstain.
-A proposal still requires an explicit publish action by the model and a checked preview. On `LIVE_AUTHOR_BUSY`,
+A proposal still requires an explicit publish action by the model and a checked preview.
+A failed preview keeps the draft private. When available, compiler locations and the current
+affected excerpt are returned to the model. An unchanged failed proposal cannot be published. On `LIVE_AUTHOR_BUSY`,
 wait for the active turn. On `LIVE_AUTHOR_NOT_ADMITTED`, inspect the current permission and
 ask for a new authorized request. After cancellation, timeout or an unconfirmed publication,
 read history, status and runtime before retrying. A committed version can outlive a cancelled

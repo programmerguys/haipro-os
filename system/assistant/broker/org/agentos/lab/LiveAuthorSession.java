@@ -32,6 +32,9 @@ final class LiveAuthorSession {
     private final ArrayList<String> windows = new ArrayList<>();
     private int edits;
     private int browsing;
+    private final java.util.Set<String> rejectedEdits = new java.util.HashSet<>();
+    private final java.util.Set<String> proposedEdits = new java.util.HashSet<>();
+    private int lastRejected = -1;
 
     LiveAuthorSession(Port port) { this.port = port; }
 
@@ -48,7 +51,7 @@ final class LiveAuthorSession {
                 prompt = LiveAuthorLanguage.decide(header, windows);
                 browsing = 0;
             }
-            String grammar = LiveAuthorLanguage.grammar(!observed.isEmpty(), !drafts.isEmpty(), decide);
+            String grammar = LiveAuthorLanguage.grammar(!observed.isEmpty(), !drafts.isEmpty() && edits != lastRejected, decide);
             JSONObject sample;
             try {
                 sample = port.predict(LiveAuthorLanguage.next(prompt), grammar);
@@ -74,7 +77,10 @@ final class LiveAuthorSession {
             else browsing = 0;
             String result;
             int seen = attempts.merge(raw, 1, Integer::sum);
-            if (seen > 3) throw new IOException("LIVE_AUTHOR_REPEATED_CALL");
+            if (seen > ("publish".equals(tool) ? 4 : 3)) {
+                port.step(event.put("state", "repeated"));
+                throw new IOException("LIVE_AUTHOR_REPEATED_CALL");
+            }
             if ("stop".equals(tool)) {
                 port.step(event.put("state","stopped"));
                 return "没有发布修改。模型报告的限制为「" + shortText(command.optString("reason"), 220) + "」。";
@@ -91,12 +97,21 @@ final class LiveAuthorSession {
                             .put("targetEvidence", receipt.opt("targetEvidence")));
                     return report(receipt);
                 }
-                result = "Compilation rejected; nothing shipped. Read the draft and fix it. " +
-                        shortText(receipt.optString("errors"), 700);
+                lastRejected = edits;
+                rejectedEdits.addAll(proposedEdits);
+                proposedEdits.clear();
+                result = diagnose(receipt, event);
                 event.put("state", "compile_failed");
+                // The current proposal is authoritative. Drop the superseded source and
+                // failed tool sequence so the model cannot confuse them with this draft.
+                prompt = header;
             } else {
                 try {
+                    boolean mutation = "edit".equals(tool) || "create".equals(tool);
+                    if (mutation && rejectedEdits.contains(raw))
+                        throw new HotPatchRejected("LIVE_AUTHOR_REPEATED_EDIT", "repair the current proposal");
                     result = action(tool, command, event);
+                    if (mutation) proposedEdits.add(raw);
                     event.put("state", "ok");
                 } catch (HotPatchRejected invalid) {
                     result = invalid.code + ". Nothing published. Read exact source and correct the call.";
@@ -111,6 +126,27 @@ final class LiveAuthorSession {
             prompt += latest;
         }
         throw new IOException("LIVE_AUTHOR_STEP_LIMIT");
+    }
+
+    private String diagnose(JSONObject receipt, JSONObject event) throws Exception {
+        JSONArray errors = receipt.optJSONArray("errors");
+        JSONObject first = errors == null ? null : errors.optJSONObject(0);
+        String feedback = "Compilation rejected. Nothing shipped. Fix the current draft, do not insert the feature again. ";
+        if (first == null) return feedback + shortText(receipt.optString("errors"), 500);
+        String code = first.optString("code");
+        if (code.matches("[A-Z0-9_]{2,80}")) event.put("compilerCode", code);
+        String path = first.optString("file");
+        int line = first.optInt("line");
+        feedback += shortText(first.toString(), 550);
+        if (!drafts.containsKey(path) || line < 1 || line > 99999) return feedback + "\nRead the current draft to locate the fault.";
+        event.put("path", path).put("problemLine", line);
+        JSONObject read = new JSONObject().put("path", path).put("line", line);
+        try {
+            return feedback + "\nThe failed source currently in your draft:\n" + action("read", read, new JSONObject())
+                    + "\nUse a short edit to correct this error or stop if the cause is unclear.";
+        } catch (HotPatchRejected badLocation) {
+            return feedback + "\nRead the affected draft again.";
+        }
     }
 
     private String report(JSONObject receipt) throws Exception {
@@ -174,7 +210,7 @@ final class LiveAuthorSession {
                 }
             }
             event.put("sourceSha256", hash).put("startLine", start);
-            if (duplicate) return "Already read this window. Edit a unique short substring or try a different location.";
+            if (duplicate && drafts.isEmpty()) return "Already read this window. Edit a unique short substring or try a different location.";
             String scope = reads.size() >= 3 ? "\nSeveral windows read in this file. For unrelated code, search other files." : "";
             return path + " (from line " + start + ")\n" + content
                     + "\nCopy a short unique substring for before. Do not retype an entire line." + scope;

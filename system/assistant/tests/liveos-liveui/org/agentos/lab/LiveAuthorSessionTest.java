@@ -35,6 +35,11 @@ final class LiveAuthorSessionTest {
             check(text.endsWith("<|im_start|>assistant\n"), "correct generation marker");
             if (overflow && events.size() == 1 && retries++ == 0) throw new IOException("LIVE_AUTHOR_CONTEXT_LIMIT");
             if (events.isEmpty()) check(!grammar.contains("publish"), "no publish before a draft");
+            if (!events.isEmpty() && "compile_failed".equals(events.get(events.size()-1).opt("state"))) {
+                check(!grammar.contains("publish"), "cannot publish unchanged failed draft");
+                check(text.contains("LIVE_UI_COMPILE_FAILED")
+                        && text.contains(OLD.replace("before", "invalid")), "model sees failing draft and compiler location");
+            }
             if (text.contains("End of source.") && !decision) {
                 check(text.contains(OLD) && text.contains("request"), "source and owner request retained");
                 check(!grammar.contains("read") && !grammar.contains("search") && grammar.contains("edit")
@@ -54,7 +59,8 @@ final class LiveAuthorSessionTest {
         @Override public JSONObject publish(Map<String,String> edits, String text) throws Exception {
             publications++;
             if (broken && publications == 1) return new JSONObject().put("outcome", "compile_failed")
-                    .put("errors", new JSONArray().put("bad code"));
+                    .put("errors", new JSONArray().put(new JSONObject().put("code", "LIVE_UI_COMPILE_FAILED")
+                        .put("file", PATH).put("line", 1).put("message", "bad code")));
             applied = edits;
             return new JSONObject().put("outcome", "committed").put("verified", confirmed)
                     .put("recorded", true).put("revId", "r1").put("buildId", "demo");
@@ -80,6 +86,13 @@ final class LiveAuthorSessionTest {
         check(result.contains("r1") && result.contains("尚未"), "unverified visual result remains qualified");
         check(e.events.stream().noneMatch(v -> v.toString().contains(OLD)), "no source in public receipt");
 
+        Environment replay = new Environment();
+        replay.broken = true;
+        replay.run(read(), edit("before", "invalid"), publish(), edit("before", "invalid"),
+                edit("invalid", "after"), publish());
+        eq("LIVE_AUTHOR_REPEATED_EDIT", replay.events.get(3).getString("state"), "do not stack rejected insertions");
+        eq(1, replay.events.get(2).getInt("problemLine"), "bounded compiler location");
+        eq(OLD.replace("before","after"), replay.applied.get(PATH), "repaired proposal");
         Environment partial = new Environment();
         partial.file = OLD + "\n" + "// omitted\n".repeat(45) + "const unseen = 'elsewhere';";
         partial.run(read(), edit("before", "after"), edit("elsewhere", "blind"),
