@@ -46,7 +46,7 @@ grep -q "android:targetSdkVersion=\"$ASSISTANT_TARGET_SDK\"" out/generated/Andro
 "$TOOLS/aapt2" link -o out/resources.apk -I "$ANDROID_JAR" --manifest out/generated/AndroidManifest.xml --java out/generated -A assets -A out/reply-assets out/resources.zip
 compile_jvm out/classes "$ANDROID_JAR:$AUDIO_CP" out/generated/org/agentos/assistant/R.java \
  src/org/agentos/assistant/*.java src/org/agentos/assistant/*.kt broker/org/agentos/lab/UiCardRequest.kt \
- broker/org/agentos/lab/ComposerInput.java broker/org/agentos/lab/ErrorCodes.java broker/org/agentos/lab/SensitiveAppPolicy.java broker/org/agentos/lab/OneTimeCodeFilter.java \
+ broker/org/agentos/lab/ComposerInput.java broker/org/agentos/lab/RuntimeQueueRoot.java broker/org/agentos/lab/ErrorCodes.java broker/org/agentos/lab/SensitiveAppPolicy.java broker/org/agentos/lab/OneTimeCodeFilter.java \
  ../../tooling/app-kit/apk-shell/src/org/agentos/runtime/AppApiClient.java \
  ../surfaces/contract/org/agentos/surfaces/*.java ../surfaces/wire/org/agentos/surfaces/*.java ../surfaces/client/org/agentos/surfaces/client/*.java
 "$JDK/bin/jar" --create --file out/classes.jar -C out/classes .
@@ -67,4 +67,8 @@ compile_jvm out/broker-classes "$ANDROID_JAR" broker/org/agentos/lab/*.java brok
 # javac resolves java.* from JDK 17: fail on platform members ART lacks (e.g. Redirect.DISCARD).
 python3 scripts/check-android-api.py "$ANDROID_JAR" out/broker-classes.jar
 JAVA_HOME="$JDK" "$TOOLS/d8" --min-api 36 --lib "$ANDROID_JAR" --output out/broker-dex out/broker-classes.jar "$KOTLIN_LIB/kotlin-stdlib.jar"
-"$JDK/bin/jar" --create --file out/task-broker.jar -C out/broker-dex classes.dex -C assets licenses/Kotlin-LICENSE.txt -C assets licenses/Kotlin-NOTICE.txt
+# Keep the DEX mmap-able. A compressed DEX is extracted into anonymous memory by ART,
+# which loses the device/inode binding needed to verify the running Broker.
+"$JDK/bin/jar" --create --no-compress --file out/broker-unaligned.jar -C out/broker-dex classes.dex -C assets licenses/Kotlin-LICENSE.txt -C assets licenses/Kotlin-NOTICE.txt
+"$TOOLS/zipalign" -f 4 out/broker-unaligned.jar out/task-broker.jar
+"$TOOLS/zipalign" -c 4 out/task-broker.jar

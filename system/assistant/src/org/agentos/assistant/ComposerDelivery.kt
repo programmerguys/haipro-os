@@ -61,7 +61,8 @@ internal object ComposerDelivery {
             input.getString("threadId"), input.getString("expectedRevision"), ComposerQuote.resolve(input.opt("quote")))
 
     @JvmStatic
-    fun call(context: Context, method: String, input: JSONObject): JSONObject {
+    @JvmOverloads
+    fun call(context: Context, method: String, input: JSONObject, ownerSubmission: Boolean = false): JSONObject {
         val prefs = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE)
         val runtime = MatterRuntime.get(context)
         val id = input.getString("requestId")
@@ -75,9 +76,18 @@ internal object ComposerDelivery {
             // waits briefly for it instead of forfeiting the screenshot; outside every composer lock.
             if (existing == null && pollSendIntent.isEmpty() && invocationId != null)
                 AssistantInvocationCapture.awaitReceived(invocationId, CAPTURE_HANDOFF_WAIT_MS)
+            var ownerText = false
+            var authorGrant: LocalAuthorOrigin.Grant? = null
             val reserve = { options: ComposerOptions.SubmissionOptions? ->
                 ComposerState.reserveSubmission(prefs, input) { target, output ->
                     checkNotNull(options).apply(prefs, target, output)
+                    // Capture under the same composer monitor as the full permission snapshot.
+                    // A permission change between reservation and publication invalidates this grant.
+                    ownerText = ownerSubmission && input.optString("action") == "sendMessage" &&
+                        invocationId == null && pollSendIntent.isEmpty() && output.opt("permissionMode") == "full" &&
+                        !output.optBoolean("includeScreenshot") && output.getJSONArray("attachments").length() == 0 &&
+                        (input.optJSONArray("pluginIds")?.length() ?: 0) == 0 && input.optString("quoteId").isEmpty()
+                    if (ownerText) authorGrant = LocalAuthorOrigin.capture(target)
                     if (pollSendIntent.isEmpty()) {
                         AssistantInvocationCapture.reserve(context, id, output, invocationId,
                             input.optBoolean("includeInvocationScreenshot", true))
@@ -99,7 +109,10 @@ internal object ComposerDelivery {
             val receipt = when (request.getString("action")) {
                 "continue" -> runtime.panels.continueComposer(request)
                 "steer" -> steer(context, services, request)
-                else -> services.submit(request)
+                // Only a fresh, direct owner submission can reach the optional local author.
+                // The transport supplies this bit after checking Binder identity, never the client.
+                // A reservation replay above cannot promote a previously untrusted request.
+                else -> services.submit(request, ownerText, authorGrant)
             }
             finish(context, prefs, request, receipt)
             return receipt

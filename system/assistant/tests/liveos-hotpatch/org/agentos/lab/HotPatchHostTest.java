@@ -52,6 +52,10 @@ public final class HotPatchHostTest {
 
     public static void main(String[] args) throws Exception {
         if (!FIXTURES.isDirectory()) throw new AssertionError("run from the repository root");
+        if (args.length == 3 && "halt-author".equals(args[0])) {
+            interruptAuthor(new File(args[1]), args[2]);
+            throw new AssertionError("missed author halt " + args[2]);
+        }
         goldenLink();
         rejections();
         pathHashAndCollision();
@@ -65,6 +69,7 @@ public final class HotPatchHostTest {
         incompleteActivation();
         endToEnd();
         receiptRecovery();
+        authorRestart();
         familySeam();
         realBase();
         microBench();
@@ -301,6 +306,101 @@ public final class HotPatchHostTest {
         File app = Files.createTempDirectory("hotpatch-app").toFile();
         new File(app, "files/hot_inbox").mkdirs();
         return app;
+    }
+
+    private static OnDeviceHotPatchService.Config authorConfig(File root) {
+        var config = new OnDeviceHotPatchService.Config();
+        config.evolveRoot = new File(root, "evolve");
+        config.appData = new File(root, "app");
+        config.trustFile = new File(root, "trust.json");
+        config.fs = new HotInboxDelivery.NioFs();
+        return config;
+    }
+
+    /** Terminate a separate JVM to ensure neither delivery nor caller finally blocks run. */
+    private static void interruptAuthor(File root, String fault) throws Exception {
+        var config = authorConfig(root);
+        File inbox = new File(config.appData, "files/hot_inbox");
+        config.fs = new HotInboxDelivery.NioFs() {
+            @Override public void create(File f, byte[] data, HotInboxDelivery.Owner owner, int mode) throws Exception {
+                if (f.getName().startsWith(".author-") && f.getName().endsWith("-" + fault)) Runtime.getRuntime().halt(73);
+                super.create(f, data, owner, mode);
+            }
+        };
+        var fence = new HotInboxDelivery.AuthorFence(() -> {
+            if ("linked".equals(fault) && new File(inbox, ".atomic").exists()) Runtime.getRuntime().halt(73);
+            return false;
+        });
+        new OnDeviceHotPatchService(config).applyAuthor(new JSONObject().put("waitMs", 0)
+                .put("modules", modules(read(fx("edits/feed-color.module.js")))), "test-author", fence);
+    }
+
+    private static void authorRestart() throws Exception {
+        for (String phase : List.of("overlay.hbc", ".atomic", "layer-only", "linked", "foreign", "modified",
+                "legacy", "other-part", "manifest.json", "wake")) {
+            File root = Files.createTempDirectory("author-restart").toFile();
+            var config = authorConfig(root);
+            File inbox = new File(config.appData, "files/hot_inbox");
+            Files.createDirectories(inbox.toPath());
+            new FakeTakuAgent(config.appData, config.trustFile);
+            var first = new OnDeviceHotPatchService(config);
+            first.enable();
+            first.installKit(fx("kit.zip").getPath());
+            String haltAt = List.of("overlay.hbc", ".atomic", "manifest.json", "wake").contains(phase) ? phase : "linked";
+            Process child = new ProcessBuilder(new File(System.getProperty("java.home"), "bin/java").getPath(),
+                    "-cp", System.getProperty("java.class.path"), HotPatchHostTest.class.getName(), "halt-author",
+                    root.getPath(), haltAt).inheritIO().start();
+            try {
+                check(child.waitFor(20, java.util.concurrent.TimeUnit.SECONDS), "author process exited");
+                eq(73, child.exitValue(), "fault point " + phase);
+            } finally { child.destroyForcibly(); }
+            JSONObject state = new JSONObject(read(new File(first.workDir(), "state.json")));
+            String id = state.getJSONObject("pending").getString("buildId");
+            JSONObject query = new JSONObject().put("receiptBuildId", id);
+            File marker = new File(inbox, ".atomic"), layer = new File(inbox, "overlay.hbc");
+            if ("layer-only".equals(phase)) Files.delete(marker.toPath()); // only the first hard link survives
+            if ("modified".equals(phase)) Files.writeString(layer.toPath(), "changed bytes on the same inode");
+            if ("other-part".equals(phase)) Files.writeString(inbox.toPath().resolve("external.part"), "in flight");
+            if ("legacy".equals(phase)) {
+                state.getJSONObject("pending").remove("authorStagingV1");
+                Files.writeString(new File(first.workDir(), "state.json").toPath(), state.toString());
+            }
+            if ("foreign".equals(phase)) {
+                byte[] identical = bytes(marker);
+                Files.delete(marker.toPath());
+                Files.write(marker.toPath(), identical);
+            }
+            if ("wake".equals(phase)) {
+                // Android removes the envelope and layers before persisting its receipt.
+                Files.delete(new File(inbox, "manifest.json").toPath());
+                Files.delete(layer.toPath());
+            }
+            var restarted = new OnDeviceHotPatchService(config);
+            JSONObject status = restarted.status(query);
+            if (List.of("linked", "layer-only", ".atomic", "overlay.hbc").contains(phase)) {
+                check(status.isNull("pendingBuildId"), "unpublished author intent recovered after " + phase);
+                eq("rejected", status.getJSONObject("receipt").getString("outcome"), "unpublished is not committed");
+                eq("HOTPATCH_NOT_PUBLISHED", status.getJSONObject("receipt").getString("code"), "interrupted before publish");
+                eq("hp-fixture-base", status.getJSONObject("effective").getString("buildId"), "effective remains old");
+                check(!layer.exists() && !marker.exists(), "no stranded public layer or marker");
+                check(inbox.listFiles((dir, name) -> name.startsWith(".author-")).length == 0, "private staging retired");
+                check(new OnDeviceHotPatchService(config).status(query).isNull("pendingBuildId"), "durable recovery");
+            } else {
+                eq(id, status.getString("pendingBuildId"), "cannot rule out delivery or foreign writer " + phase);
+                eq("pending", status.getJSONObject("receipt").getString("outcome"), "no false refusal");
+                check(marker.exists() && ("wake".equals(phase) || layer.exists()), "do not clear uncertain files");
+                if ("modified".equals(phase)) eq("changed bytes on the same inode", read(layer), "tampered payload preserved");
+                if ("other-part".equals(phase)) eq("in flight", read(new File(inbox, "external.part")), "foreign part preserved");
+            }
+            check(!new File(inbox, "manifest.json").exists(), "never republish");
+            if ("linked".equals(phase)) {
+                JSONObject retry = restarted.applyAuthor(new JSONObject().put("waitMs", 0)
+                        .put("modules", modules(read(fx("edits/feed-color.module.js")))), "explicit-new-request",
+                        new HotInboxDelivery.AuthorFence(() -> false));
+                check(!id.equals(retry.getString("buildId")) && retry.getLong("rollbackIndex") > state.getLong("rollbackIndex"),
+                        "explicit new attempt receives fresh build identity and index");
+            }
+        }
     }
 
     static void deliveryProtocol() throws Exception {

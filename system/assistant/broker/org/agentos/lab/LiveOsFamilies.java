@@ -112,6 +112,7 @@ final class LiveOsFamilies {
             "hotpatch/apply", "hotpatch/reset",
             // On-device self-evolve from source (LiveUiActions), on top of §4.3
             "liveui/status", "liveui/kit/install", "liveui/list", "liveui/read", "liveui/write", "liveui/apply",
+            "liveui/search", "liveui/slice", "liveui/edit",
             "liveui/revert", "liveui/history", "liveui/undo", "liveui/checkout", "liveui/tag", "liveui/export",
             // The Living OS live data bus (LiveDataActions): a live surface's numbers, without touching its code
             "livedata/set", "livedata/get", "livedata/list", "livedata/clear", "livedata/status",

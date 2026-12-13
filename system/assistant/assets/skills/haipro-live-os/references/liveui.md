@@ -9,6 +9,35 @@ build by itself. If it runs but looks wrong, `liveui/undo`.
 Each action is a `content call` on `content://org.agentos.assistant.open-access`, with the action as the method and its
 flat JSON body as `--arg`. See "How to call" in [../SKILL.md](../SKILL.md) for the answer shape.
 
+## Local inference on an isolated development emulator
+
+Only an unlocked owner can use `liveui/*`. In an explicitly provisioned, offline emulator
+`liveui/status` can also report `localAuthor`. This is a development override for a host without
+an installed agy runtime. The configured engine may still say `agy`. Check the actual task runtime
+`liveos-local`. Never send unrelated chat to this emulator. The override treats eligible text
+turns as code requests. It is absent by default and unavailable on a physical phone.
+
+Use the ordinary chat composer. Use a fresh, trusted owner text submission in full permission
+mode, with no attachments, queued steering or screenshot. Do not forge tasks or transfer keys.
+`enabled` indicates registration and `verified` indicates the last runner and model file check,
+not a successful edit. `busy` and `last.phase` describe work in progress. For navigation the local runtime may
+match visible controls in the foreground Agent UI to unique static identifiers in the installed
+source. It passes only the matching identifiers and source locations to the model, never the
+view hierarchy or editor contents. A source location alone cannot verify a behavior.
+Look for a committed
+history entry and matching runtime as below. A match can be a control label or accessibility description.
+It does not verify rendered pixels, a gesture, interaction or persistence. Test these separately.
+
+A request has at most 16 model actions, 8 changed files and 12 edits. After six consecutive
+navigation calls with source in view and no edit, the model must propose a change or abstain.
+A proposal still requires an explicit publish action by the model and a checked preview. On `LIVE_AUTHOR_BUSY`,
+wait for the active turn. On `LIVE_AUTHOR_NOT_ADMITTED`, inspect the current permission and
+ask for a new authorized request. After cancellation, timeout or an unconfirmed publication,
+read history, status and runtime before retrying. A committed version can outlive a cancelled
+request. Never overwrite unrelated drafts or automatically undo another edit. On
+`LIVE_AUTHOR_FILE_UNSAFE` or `LIVE_AUTHOR_HASH_MISMATCH`, stop and verify the development
+image. Never substitute another binary or relax the file checks.
+
 ## Prepare the installed base
 
 Read the current state before an edit. On an unlocked owner device with a LiveOS-enabled development
@@ -199,13 +228,12 @@ untagged ones are dropped after the newest 30.
 
 ## The loop
 
-1. `liveui/status` → `ready` must be true. If not, `problems` says what is missing (tell the owner; the setup is
-   `haipro live liveui deploy --serial <phone>` on the Mac, once per base build).
-2. Find the file: `liveui/list` (`prefix: "src/components"`) → `files: [{path, size, state}]`.
-3. Read it: `liveui/read` with `path` → `{content, sha256, state}`.
-4. Write the whole new file back: `liveui/write` with `path`, `content` (and `expectSha256` from the read, so a
-   concurrent change is not overwritten). Several files may be written before one apply. A new file anywhere under
-   `src/` is fine (import it from an existing one).
+1. Check `liveui/status`. Follow [installed base preparation](#prepare-the-installed-base) if necessary.
+2. Locate the actual source with `liveui/search` or list the directory with `liveui/list`.
+3. Read the region with `liveui/slice`. Keep the returned full-file SHA-256. Use `liveui/read` when you need the whole file.
+4. Use [literal edits](#small-context-edits) to change existing files. Create a module with `liveui/write`, passing
+   `expectSha256:"absent"`, and import it from an existing file. For a full rewrite use the SHA from step 3.
+   Multiple files may be prepared before a single apply. If an edit fails, inspect all existing drafts.
 5. Preview and apply the reviewed workspace as described below. Send a `summary` and read `outcome`:
    - `committed`: the app slot committed. Verify the target separately. `firstFrameMs` is an estimate derived
      from commit timing (`firstFrameSource: "derived_commit_proxy"`). `compileMs`, `commitMs`, and `totalMs` are
@@ -219,6 +247,36 @@ untagged ones are dropped after the newest 30.
    - `noop`: nothing differs from what is already live.
 6. To go back: `liveui/undo` (one version back; `steps` for more), `liveui/checkout` (any version or tag, newer ones
    too), `liveui/revert` (factory UI, or `paths` for some files). All of them apply by themselves.
+
+## Small context edits
+
+Use the same trusted owner shell as above. These calls operate on the current editable workspace, which can
+differ from both the running code and the factory source. Read the current draft before writing. For example,
+locate a symbol, then read around its actual line. Substitute the path, line number, digest and unique source
+text from your observations.
+
+```sh
+D=content://org.agentos.assistant.open-access
+content call --uri "$D" --method liveui/search --arg '{"query":"QuickStarts","prefix":"src/chat","limit":4}'
+content call --uri "$D" --method liveui/slice --arg '{"path":"src/chat/ChatSurfaces.tsx","start":24,"count":13,"maxBytes":2048}'
+content call --uri "$D" --method liveui/edit --arg '{"path":"<existing file>","expectSha256":"<64 lowercase hex digits>","edits":[{"before":"<unique original text>","after":"<new text>"}]}'
+```
+
+- `search` is case-sensitive, literal and single-line. Use a nonempty query up to 128 UTF-8 bytes and an
+  optional directory prefix. Results are ordered by path and line. Each matching line appears once.
+  `clipped:true` denotes a snippet around the first match. `truncated:true` means more matches were omitted.
+  Narrow the query or prefix for missing results. `limit` defaults to 8 and accepts 1–40.
+- `slice` counts physical lines from 1, retaining their terminators. An empty file has zero lines and may
+  be read at start 1. `start` defaults to 1. `count` defaults to 40 and accepts 1–200. While truncated,
+  pass back both `nextStart` as `start` and `nextOffset` as `offset` (UTF-16 units within that line).
+  Restart if the full-file `sha256` changed. Both reads accept `maxBytes` from 512 to 8192, default 4096.
+  The budget applies to UTF-8 source text, excluding paths, other fields and JSON escaping.
+- `edit` requires 1–32 pairs against a single original file and its SHA-256. Every `before` must be nonempty,
+  unique and disjoint from all other matches. An empty `after` removes the matched text. Combined replacement
+  inputs are limited to 32 KiB UTF-8, within the provider's 48,000-character JSON limit. The resulting file
+  must fit the 512 KiB source limit. Validation is atomic per file. No edit can reference the output of
+  another edit in the same batch. The resulting SHA-256 identifies the saved draft, `applied:false`.
+  Only apply once you have reviewed the entire change set and checked the preview digest.
 
 ## Bind publication to a preview
 
@@ -284,6 +342,9 @@ For `HOTPATCH_REV_CONFLICT` re-read before applying. For `HOTPATCH_EFFECTIVE_UNK
 | --- | --- | --- |
 | `liveui/status` | — | `{ready, problems, applyPlanSchema, kit:{baseBuildId, files, esbuild}, workspace:{modified, new, clean}, hotpatch:{…}, history:{head, revisions, tags}, roots}` |
 | `liveui/list` | `prefix?`, `changed?` | `{files:[{path, size, state: same\|modified\|new}], baseBuildId}` |
+| `liveui/search` | `query`, `prefix?`, `limit?`, `maxBytes?` | `{matches:[{path,line,text,clipped?}],truncated}` |
+| `liveui/slice` | `path`, `start?`, `count?`, `maxBytes?`, `offset?` | `{path,sha256,start,totalLines,content,truncated,nextStart?,nextOffset?}` |
+| `liveui/edit` | `path`, `expectSha256`, `edits:[{before,after}]` | `{path,sha256,size,state,applied:false}` |
 | `liveui/read` | `path`, `baseline?` (the original) | `{path, content, sha256, size, state}` |
 | `liveui/write` | `path`, `content` \| `delete: true` (new files only), `expectSha256?` | `{path, sha256, size, state}` |
 | `liveui/apply` | `summary`, `waitMs?` (5000), `dryRun?`, `expectedPlanDigest?`, `force?` (recompile all changed files) | `{outcome, planDigest?, plannedModules?, revId, parentRevId, recorded, modules, removed, changed, compileMs, buildId, rollbackIndex, firstFrameMs?, rolledBack, errors?, code?, hint?}` |
@@ -307,9 +368,11 @@ For `HOTPATCH_REV_CONFLICT` re-read before applying. For `HOTPATCH_EFFECTIVE_UNK
 | `LIVE_UI_PATH_EXCLUDED` | a test, screenshot harness, native or package folder: not app source |
 | `LIVE_UI_SYMLINK` | a symbolic link was found in the workspace or the history; nothing was read or written through it |
 | `LIVE_UI_BASELINE_FILE` | a base file cannot be deleted; revert it instead |
+| `LIVE_UI_SEARCH_TOO_WIDE` | over 16 MiB of source scanned, use a narrower directory prefix |
+| `LIVE_UI_MATCH_MISSING`, `LIVE_UI_MATCH_AMBIGUOUS`, `LIVE_UI_EDITS_OVERLAP` | no batch was written. Reread the region and choose unique non-overlapping original fragments |
 | `LIVE_UI_WRITE_CONFLICT` | the file changed since your read; read again |
 | `LIVE_UI_PLAN_STALE` | the checked plan changed. No build was shipped. Review all changes before previewing again |
-| `LIVE_UI_ARG_INVALID` | apply accepts only `summary`, `note`, `waitMs`, `dryRun`, `force`, `expectedPlanDigest`. Both flags must be JSON booleans. An expected digest requires 64 lowercase hex digits and cannot accompany a dry run |
+| `LIVE_UI_ARG_INVALID` | invalid argument, range, Unicode or unsupported field. Apply accepts only `summary`, `note`, `waitMs`, `dryRun`, `force`, `expectedPlanDigest`. Both flags must be JSON booleans. An expected digest requires 64 lowercase hex digits and cannot accompany a dry run |
 | `LIVE_UI_OVERLAY_CONFLICT` | another writer may own the active overlay entry. Inspect the effective module and draft. Do not force an unguarded retry |
 | `LIVE_UI_FILE_TOO_LARGE`, `LIVE_UI_NOT_TEXT` | over 512 KB / not UTF-8 |
 | `LIVE_UI_HERMES_LOOP_CAPTURE` | a loop the compiler cannot give a scope per iteration (see above); use `.forEach`/`.map` |

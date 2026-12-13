@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.agentos.lab;
+
+import java.io.File;
+import java.io.IOException;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BooleanSupplier;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/** Explicit, local-only AVD development engine. The normal composer owns the turn and its history. */
+final class LiveAuthor implements LiveAuthorSession.Port {
+    private static final ReentrantLock LANE = new ReentrantLock();
+    private static volatile String last = "{}";
+    private static final Map<String, String> RECENT = new ConcurrentHashMap<>();
+    private final File directory;
+    private final String thread;
+    private final BooleanSupplier cancelled;
+    private final LiveUiActions live;
+    private final LiveAuthorModel engine;
+    private final JSONObject record;
+    private final JSONArray steps = new JSONArray();
+    private String stamp;
+
+    static boolean enabled() {
+        if (!LiveAuthorModel.available()) return false;
+        LiveUiActions.localAuthorStatus = () -> {
+            try {
+                return LiveAuthorModel.status(LiveAuthorTurn.installed()).put("busy", LANE.isLocked()).put("last", new JSONObject(last));
+            } catch (Exception e) { return new JSONObject(); }
+        };
+        return true;
+    }
+
+    static String run(File directory, JSONObject request, String thread, String turnId, BooleanSupplier cancelled) throws Exception {
+        if (!LANE.tryLock()) throw new IOException("LIVE_AUTHOR_BUSY");
+        try {
+            if (cancelled.getAsBoolean() || !LiveAuthorTurn.mayWork(thread))
+                throw new IOException("LIVE_AUTHOR_NOT_ADMITTED");
+            try (LiveAuthorModel model = new LiveAuthorModel(cancelled)) {
+                LiveAuthor agent = new LiveAuthor(directory, thread, turnId, cancelled, model);
+                agent.phase("thinking");
+                try {
+                    String answer = new LiveAuthorSession(agent).execute(request.getString("prompt"), RECENT.getOrDefault(thread,""));
+                    agent.phase("finished");
+                    return answer;
+                } catch (Exception failure) {
+                    String code = failure instanceof HotPatchRejected r ? r.code : failure.getMessage();
+                    if (code == null || !code.matches("[A-Z0-9_]{2,90}")) code = "LIVE_AUTHOR_FAILED";
+                    agent.record.put("code", code);
+                    agent.phase("failed");
+                    throw new IOException(code);
+                }
+            }
+        } finally {
+            LANE.unlock();
+        }
+    }
+
+    private LiveAuthor(File directory, String thread, String turnId, BooleanSupplier cancelled, LiveAuthorModel model) throws Exception {
+        this.directory = directory;
+        this.thread = thread;
+        this.cancelled = cancelled;
+        this.live = (LiveUiActions)LiveOsFamilies.installedFamily("liveui/");
+        this.engine = model;
+        this.record = new JSONObject().put("schema", "haipro.live-author/1")
+                .put("taskId", directory.getName()).put("turnId", turnId).put("model", LiveAuthorModel.NAME)
+                .put("steps", steps);
+    }
+
+    private void phase(String name) throws Exception {
+        record.put("phase", name);
+        TaskBroker.write(new File(directory, "live-author.json"), record.toString());
+        // Public diagnostics never expose another thread's paths, task ids or source hashes.
+        JSONObject summary = new JSONObject().put("phase", name).put("steps", steps.length());
+        if (record.has("code")) summary.put("code", record.getString("code"));
+        last = summary.toString();
+    }
+
+    private void check() throws IOException {
+        engine.check();
+        if (!LiveAuthorTurn.mayWork(thread)) throw new IOException("LIVE_AUTHOR_NOT_ADMITTED");
+    }
+
+    private JSONObject content(String authority, String method) throws Exception {
+        String raw = BoundedCommand.run(directory, 45_000, "/system/bin/content", "call",
+                "--uri", "content://org.agentos." + authority, "--method", method, "--arg", "{}").trim();
+        int start = raw.indexOf("result=");
+        if (start < 0 || !raw.endsWith("}]")) throw new IOException("LIVE_AUTHOR_NO_PROVIDER");
+        JSONObject data = new JSONObject(raw.substring(start + 7, raw.length() - 2));
+        if (!data.optBoolean("ok")) throw new IOException(data.optString("code", "LIVE_AUTHOR_PROVIDER_FAILED"));
+        return data.getJSONObject("result");
+    }
+
+    private boolean loaded(String id) throws Exception {
+        JSONObject host = content("agent.home-assistant", "livecap/runtime");
+        JSONObject plan = host.optJSONObject("plan");
+        return plan != null && host.optBoolean("autoCutReady") && plan.optBoolean("delivered")
+                && plan.optBoolean("committed") && !id.isEmpty() && id.equals(plan.opt("buildId"));
+    }
+
+    private void prepare() throws Exception {
+        if (stamp != null) return;
+        JSONObject status = live.status(thread);
+        if (!status.optBoolean("ready")) {
+            String fault = status.optJSONObject("hotpatch") == null ? "" :
+                    status.getJSONObject("hotpatch").optString("activationProblem");
+            if ("HOTPATCH_DISABLED".equals(fault) || "HOTPATCH_AUTO_CUT_MISSING".equals(fault))
+                throw new IOException(fault);
+            phase("bootstrap");
+            check();
+            JSONObject result = content("assistant.open-access", "liveui/bootstrap");
+            record.put("bootstrap", result.optString("outcome"));
+            if (!result.optBoolean("ready")) throw new IOException("LIVE_AUTHOR_BASE_UNCONFIRMED");
+            check();
+            status = live.status(thread);
+        }
+        String current = status.getJSONObject("history").optString("effectiveBuildId", "");
+        if (!status.optBoolean("ready") || !loaded(current)) throw new IOException("LIVE_AUTHOR_HOST_UNCONFIRMED");
+        record.put("beforeBuildId", current);
+        stamp = live.authorStamp(thread);
+    }
+
+    @Override public java.util.List<String> controls() throws Exception {
+        check();
+        try {
+            var hints = live.authorControls(LiveAuthorWindow.controlIds());
+            record.put("visibleSourceMatches", hints.size());
+            return hints;
+        } catch (Exception unavailable) {
+            // Optional navigation. Never bootstrap or change the UI to locate a control.
+            return java.util.List.of();
+        } finally { check(); }
+    }
+
+    @Override public void step(JSONObject item) throws Exception {
+        steps.put(item);
+        phase(item.optString("tool"));
+    }
+
+    @Override public JSONObject predict(String prompt, String grammar) throws Exception {
+        check();
+        return engine.predict(prompt, grammar, 1600);
+    }
+
+    @Override public JSONObject tool(String action, JSONObject args) throws Exception {
+        check();
+        if (!java.util.Set.of("list", "search", "read", "slice").contains(action))
+            throw new IOException("LIVE_AUTHOR_TOOL_INVALID");
+        prepare();
+        return live.control("liveui/" + action, args, thread);
+    }
+
+    @Override public JSONObject publish(Map<String, String> files, String expect) throws Exception {
+        check();
+        prepare();
+        boolean checkText = !expect.isBlank() && files.values().stream().anyMatch(text -> text.contains(expect));
+        Boolean prior = checkText ? LiveAuthorWindow.observe(expect) : null;
+        phase("checking");
+        check();
+        JSONObject receipt = live.publishAuthor(thread, stamp, files, "Local author: " + String.join(", ", files.keySet()),
+                () -> cancelled.getAsBoolean() || !LiveAuthorTurn.mayWork(thread));
+        if (!"committed".equals(receipt.opt("outcome"))) return receipt;
+        String build = receipt.getString("buildId");
+        record.put("committedBuildId", build);
+        phase("verifying");
+        check();
+        boolean verified = loaded(build);
+        for (Map.Entry<String,String> f : files.entrySet()) {
+            verified &= f.getValue().equals(live.read(f.getKey(), false).getString("content"));
+        }
+        Boolean present = verified && checkText ? LiveAuthorWindow.observe(expect) : null;
+        boolean visible = Boolean.FALSE.equals(prior) && Boolean.TRUE.equals(present);
+        receipt.put("priorVisible", prior == null ? JSONObject.NULL : prior)
+                .put("nowVisible", present == null ? JSONObject.NULL : present);
+        if (checkText) receipt.put("expectSha256",
+                HotPatchSigner.sha256Hex(expect.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        if (verified) verified = loaded(build);
+        if (verified) {
+            if (RECENT.size() >= 32) RECENT.clear();
+            RECENT.put(thread, String.join(", ", files.keySet()));
+        }
+        return receipt.put("verified", verified).put("targetEvidence", verified && visible);
+    }
+}

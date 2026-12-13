@@ -63,7 +63,7 @@ public final class OpenAccessHaiproForwardTest {
     }
 
     private static void liveFamiliesAnswerTrustedCallersOnly() {
-        for (String m : new String[]{"liveui/status", "liveui/apply", "liveui/write", "liveui/undo", "liveui/checkout",
+        for (String m : new String[]{"liveui/status", "liveui/search", "liveui/slice", "liveui/edit", "liveui/apply", "liveui/write", "liveui/undo", "liveui/checkout",
                 "liveui/tag", "liveui/export", "liveui/history", "evolve/undo", "hotpatch/status",
                 "policy/put", "shell/cut", "fusion/status", "engine/set", "foo/bar"}) {
             check(AgentOpenAccessPolicy.trustedCallerOnly(m), "trusted callers only: " + m);

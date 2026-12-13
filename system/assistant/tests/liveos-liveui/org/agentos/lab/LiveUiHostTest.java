@@ -65,7 +65,10 @@ public final class LiveUiHostTest {
         errorParsing();
         kitInstall();
         familySeam();
+        LiveAuthorSessionTest.run();
         LiveBaseProvisionTest.run();
+        LiveUiSourceTest.run(esbuild, esbuildSha);
+        LiveAuthorTransactionTest.run(esbuild, esbuildSha);
         checkedApply();
         checkedImportResolution();
         endToEnd();
@@ -368,7 +371,8 @@ public final class LiveUiHostTest {
     static void familySeam() throws Exception {
         eq("LiveUiActions", LiveOsFamilies.FAMILIES.get("liveui/"), "family class");
         for (String a : List.of("liveui/status", "liveui/kit/install", "liveui/list", "liveui/read", "liveui/write", "liveui/apply", "liveui/revert",
-                "liveui/history", "liveui/undo", "liveui/checkout", "liveui/tag", "liveui/export")) {
+                "liveui/history", "liveui/undo", "liveui/checkout", "liveui/tag", "liveui/export",
+                "liveui/search", "liveui/slice", "liveui/edit")) {
             check(LiveOsFamilies.owns(a), "owned: " + a);
             eq("liveui/", LiveOsFamilies.prefixOf(a), "prefix of " + a);
         }
@@ -474,6 +478,10 @@ public final class LiveUiHostTest {
                     if (beforeShip != null) beforeShip.run();
                     return service.apply(spec.optJSONArray("modules"), spec.optJSONArray("remove"), spec.optString("note"), spec.optLong("waitMs", -1),
                             caller == null ? null : "agent:" + caller, spec);
+                }
+                public JSONObject applyAuthor(JSONObject spec, String caller, HotInboxDelivery.AuthorFence fence) throws Exception {
+                    if (beforeShip != null) beforeShip.run();
+                    return service.applyAuthor(spec, caller, fence);
                 }
             };
             liveui = new LiveUiActions(lc);

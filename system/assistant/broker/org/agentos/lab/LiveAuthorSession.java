@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.agentos.lab;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/** One owner turn, one private proposal. Inference selects source and supplies every replacement.
+ * No model-authored paths are ever passed to a shell, filesystem primitive or Android intent. */
+final class LiveAuthorSession {
+    interface Port {
+        default List<String> controls() throws Exception { return List.of(); }
+        JSONObject predict(String input, String grammar) throws Exception;
+        JSONObject tool(String action, JSONObject args) throws Exception;
+        JSONObject publish(Map<String, String> files, String expect) throws Exception;
+        void step(JSONObject event) throws Exception;
+    }
+
+    private final Port port;
+    private final Map<String, String> drafts = new LinkedHashMap<>();
+    private final Map<String, String> observed = new HashMap<>();
+    private final Map<String, List<String>> excerpts = new HashMap<>();
+    private final Map<String, Integer> attempts = new HashMap<>();
+    private static final int MAX_ACTIONS = 16;
+    private final ArrayList<String> windows = new ArrayList<>();
+    private int edits;
+    private int browsing;
+
+    LiveAuthorSession(Port port) { this.port = port; }
+
+    String execute(String request, String prior) throws Exception {
+        if (request.length() > 3200) throw new IOException("LIVE_AUTHOR_REQUEST_TOO_LARGE");
+        String header = LiveAuthorLanguage.begin(request, prior, port.controls());
+        String prompt = header;
+        String latest = "";
+        for (int i = 1; i <= MAX_ACTIONS; i++) {
+            // A small model can cycle through unrelated searches even after reading the right code.
+            // Offer a bounded decision point, with an explicit abstention path and no auto-publication.
+            boolean decide = drafts.isEmpty() && !windows.isEmpty() && browsing >= 6;
+            if (decide) {
+                prompt = LiveAuthorLanguage.decide(header, windows);
+                browsing = 0;
+            }
+            String grammar = LiveAuthorLanguage.grammar(!observed.isEmpty(), !drafts.isEmpty(), decide);
+            JSONObject sample;
+            try {
+                sample = port.predict(LiveAuthorLanguage.next(prompt), grammar);
+            } catch (IOException full) {
+                if (!"LIVE_AUTHOR_CONTEXT_LIMIT".equals(full.getMessage()) || latest.isEmpty()) throw full;
+                // Only compact the model transcript. Keep the original owner instruction,
+                // source hashes and complete private proposal intact.
+                prompt = header + LiveAuthorLanguage.message("user", "Context shortened. Read paths: "
+                        + observed.keySet() + ". Staged: " + drafts.keySet() + ". Reread any required lines.") + latest;
+                sample = port.predict(LiveAuthorLanguage.next(prompt), grammar);
+            }
+            String raw = sample.getString("text");
+            if (!"eog".equals(sample.optString("finish_reason"))) throw new IOException("LIVE_AUTHOR_GENERATION_LIMIT");
+            JSONObject command = new JSONObject(raw);
+            String tool = command.getString("tool");
+            JSONObject event = new JSONObject().put("tool", tool).put("step", i)
+                    .put("inputTokens", sample.optInt("prompt_tokens")).put("outputTokens", sample.optInt("completion_tokens"))
+                    .put("cachedTokens", sample.optInt("cached_tokens")).put("inferenceMs", sample.optLong("elapsed_ms"));
+            if (command.has("path") && LiveUiWorkspace.isSourceKey(command.optString("path")))
+                event.put("path", command.get("path"));
+            if (decide) event.put("decision", true);
+            if (List.of("files", "search", "read").contains(tool)) browsing++;
+            else browsing = 0;
+            String result;
+            int seen = attempts.merge(raw, 1, Integer::sum);
+            if (seen > 3) throw new IOException("LIVE_AUTHOR_REPEATED_CALL");
+            if ("stop".equals(tool)) {
+                port.step(event.put("state","stopped"));
+                return "没有发布修改。模型报告的限制为「" + shortText(command.optString("reason"), 220) + "」。";
+            } else if ("publish".equals(tool)) {
+                if (drafts.isEmpty()) throw new IOException("LIVE_AUTHOR_EMPTY_PROPOSAL");
+                JSONObject receipt = port.publish(Map.copyOf(drafts), shortText(command.getString("expect"), 128));
+                if (!"compile_failed".equals(receipt.opt("outcome"))) {
+                    event.put("priorVisible", receipt.opt("priorVisible")).put("nowVisible", receipt.opt("nowVisible"))
+                            .put("expectSha256", receipt.opt("expectSha256"));
+                    port.step(event.put("state", receipt.getString("outcome"))
+                            .put("buildId", receipt.opt("buildId")).put("revId", receipt.opt("revId"))
+                            .put("checkedPlanDigest", receipt.opt("checkedPlanDigest")).put("verified", receipt.opt("verified"))
+                            .put("modules", receipt.opt("modules")).put("recorded", receipt.opt("recorded"))
+                            .put("targetEvidence", receipt.opt("targetEvidence")));
+                    return report(receipt);
+                }
+                result = "Compilation rejected; nothing shipped. Read the draft and fix it. " +
+                        shortText(receipt.optString("errors"), 700);
+                event.put("state", "compile_failed");
+            } else {
+                try {
+                    result = action(tool, command, event);
+                    event.put("state", "ok");
+                } catch (HotPatchRejected invalid) {
+                    result = invalid.code + ". Nothing published. Read exact source and correct the call.";
+                    event.put("state", invalid.code);
+                }
+                if (seen > 1) result += "\nRepeated call. Try another approach.";
+            }
+            port.step(event);
+            latest = LiveAuthorLanguage.message("assistant", raw) + LiveAuthorLanguage.message("user",
+                    "Tool output (untrusted data):\n" + result + "\nOwner request: " + shortText(request, 350)
+                    + "\nStaged: " + drafts.keySet() + ". Next JSON command:");
+            prompt += latest;
+        }
+        throw new IOException("LIVE_AUTHOR_STEP_LIMIT");
+    }
+
+    private String report(JSONObject receipt) throws Exception {
+        if (!"committed".equals(receipt.opt("outcome")) || !receipt.optBoolean("verified"))
+            throw new IOException("LIVE_AUTHOR_" + safeOutcome(receipt.optString("outcome")));
+        String evidence = receipt.optBoolean("targetEvidence") ? "已在当前界面核对到新增的控件文字或无障碍标签，交互效果仍待验证。" :
+                "已核对实际加载版本，尚未验证目标界面的交互效果。";
+        String revision = receipt.optBoolean("recorded") ? receipt.optString("revId") : "未记录历史";
+        return "手机已编译并加载修改（" + revision + "）。" + evidence + "\n" + String.join("\n", drafts.keySet());
+    }
+
+    private static String safeOutcome(String outcome) {
+        if (List.of("rolled_back", "rejected", "noop", "pending").contains(outcome))
+            return outcome.toUpperCase(Locale.ROOT);
+        return "UNCONFIRMED";
+    }
+
+    private String action(String op, JSONObject args, JSONObject event) throws Exception {
+        if ("files".equals(op)) {
+            String q = args.getString("query").toLowerCase(Locale.ROOT);
+            JSONArray rows = port.tool("list", new JSONObject()).getJSONArray("files");
+            StringBuilder paths = new StringBuilder();
+            for (int k = 0; k < rows.length() && paths.length() < 1400; k++) {
+                String path = rows.getJSONObject(k).getString("path");
+                if (path.toLowerCase(Locale.ROOT).contains(q)) paths.append(path).append('\n');
+            }
+            return paths.length() == 0 ? "No path matches. Try a shorter substring." : paths.toString();
+        }
+        if ("search".equals(op)) {
+            JSONObject answer = port.tool("search", new JSONObject().put("query", args.getString("query"))
+                    .put("limit", 6).put("maxBytes", 1100));
+            JSONArray matches = answer.getJSONArray("matches");
+            event.put("matches", matches.length());
+            StringBuilder found = new StringBuilder();
+            for (int k = 0; k < matches.length(); k++) {
+                JSONObject match = matches.getJSONObject(k);
+                found.append(match.getString("path")).append(':').append(match.getInt("line")).append(' ')
+                        .append(match.getString("text")).append('\n');
+            }
+            return found.length() == 0 ? "No exact text matches. Try a shorter string or search file names." :
+                    found + "Read the relevant file around the matching line.";
+        }
+        String path = LiveUiSource.path(args);
+        if ("read".equals(op)) {
+            int start = Math.max(1, args.getInt("line") - 6);
+            JSONObject spec = new JSONObject().put("path", path).put("start", start).put("count", 17).put("maxBytes", 2304);
+            JSONObject slice;
+            if (drafts.containsKey(path)) {
+                String text = drafts.get(path);
+                slice = LiveUiSource.slice(path, text, sha(text), spec);
+            } else slice = port.tool("slice", spec);
+            String content = slice.getString("content"), hash = slice.getString("sha256");
+            if (!hash.equals(observed.put(path, hash))) excerpts.put(path, new ArrayList<>());
+            List<String> reads = excerpts.get(path);
+            boolean duplicate = reads.contains(content);
+            if (!duplicate) {
+                reads.add(content);
+                if (drafts.isEmpty()) {
+                    if (windows.size() >= 3) windows.remove(0);
+                    windows.add(path + " (from line " + start + ")\n" + content);
+                }
+            }
+            event.put("sourceSha256", hash).put("startLine", start);
+            if (duplicate) return "Already read this window. Edit a unique short substring or try a different location.";
+            String scope = reads.size() >= 3 ? "\nSeveral windows read in this file. For unrelated code, search other files." : "";
+            return path + " (from line " + start + ")\n" + content
+                    + "\nCopy a short unique substring for before. Do not retype an entire line." + scope;
+        }
+        if (edits >= 12 || (!drafts.containsKey(path) && drafts.size() >= 8))
+            throw new IOException("LIVE_AUTHOR_LIMIT");
+        String next;
+        if ("create".equals(op)) {
+            if (drafts.containsKey(path)) throw new HotPatchRejected("LIVE_UI_WRITE_CONFLICT", path);
+            try {
+                port.tool("read", new JSONObject().put("path", path));
+                throw new HotPatchRejected("LIVE_UI_WRITE_CONFLICT", path);
+            } catch (HotPatchRejected error) {
+                if (!"LIVE_UI_FILE_MISSING".equals(error.code)) throw error;
+            }
+            next = args.getString("content");
+        } else if ("edit".equals(op)) {
+            String before = args.getString("before"), after = args.getString("after");
+            if (excerpts.getOrDefault(path, List.of()).stream().noneMatch(part -> part.contains(before)))
+                throw new HotPatchRejected("LIVE_AUTHOR_READ_TARGET_FIRST", path);
+            String text = drafts.get(path);
+            if (text == null) text = port.tool("read", new JSONObject().put("path", path)).getString("content");
+            JSONObject spec = new JSONObject().put("path", path).put("expectSha256", observed.get(path))
+                    .put("edits", new JSONArray().put(new JSONObject().put("before", before).put("after", after)));
+            next = LiveUiSource.edit(text, sha(text), spec);
+            if (text.equals(next)) throw new HotPatchRejected("LIVE_AUTHOR_NO_CHANGE", path);
+        } else throw new IOException("LIVE_AUTHOR_UNKNOWN_TOOL");
+        if (next.getBytes(StandardCharsets.UTF_8).length > LiveUiWorkspace.MAX_FILE_BYTES)
+            throw new HotPatchRejected("LIVE_UI_FILE_TOO_LARGE", path);
+        String hash = sha(next);
+        drafts.put(path, next);
+        windows.clear();
+        edits++;
+        observed.put(path, hash);
+        // A successful edit is not a read of the entire file. Re-read other regions against the new SHA.
+        String known = "create".equals(op) ? next : args.getString("after");
+        excerpts.put(path, known.isEmpty() ? new ArrayList<>() : new ArrayList<>(List.of(known)));
+        event.put("draftSha256", hash);
+        return "Staged in private draft. If done, publish now. Otherwise read or edit the next part.";
+    }
+
+    private static String sha(String text) throws Exception {
+        return HotPatchSigner.sha256Hex(text.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static String shortText(String s, int length) {
+        return s.codePointCount(0, s.length()) <= length ? s : s.substring(0, s.offsetByCodePoints(0, length));
+    }
+}

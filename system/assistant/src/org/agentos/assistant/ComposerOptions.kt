@@ -358,6 +358,12 @@ internal object ComposerOptions {
         if (modelChanged && Field.SERVICE_TIER !in patch && currentTier != null && model?.supportsTier(currentTier) != true) {
             patch[Field.SERVICE_TIER] = null
         }
+        if (Field.PERMISSION in patch &&
+            next(prefs, thread, Field.PERMISSION, patch) != resolved(prefs, thread, Field.PERMISSION)) {
+            LocalAuthorOrigin.revoke(thread) { target ->
+                prefs.getString(Field.PERMISSION.storageKey(target), null).isNullOrEmpty()
+            }
+        }
         val previous = patch.keys.associateWith { prefs.getString(it.storageKey(thread), null) }
         val editor = prefs.edit()
         for ((field, value) in patch) editor.putString(field.storageKey(thread), value)

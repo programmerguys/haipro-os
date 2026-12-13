@@ -46,16 +46,19 @@ internal class PanelNativeServices(private val context: Context) {
      * after another (agy and the T3 Engine, [queuesFollowUps]) it is published at once and waits its turn
      * there; the user's message is never refused as busy or held until the turn ends.
      */
-    fun checkSubmit(thread: String, followUp: Boolean) {
+    fun checkSubmit(thread: String, followUp: Boolean) { submissionState(thread, followUp) }
+
+    private fun submissionState(thread: String, followUp: Boolean): JSONObject {
         if (threadState(thread) == "thread-unavailable") throw IOException("SOURCE_THREAD_NOT_FOUND")
         val state = NativeClient.state(thread)
-        if (followUp && queuesFollowUps(state)) return
+        if (followUp && queuesFollowUps(state)) return state
         if (!state.optBoolean("ready") || state.optString("activeTurnId").isNotEmpty()) throw IOException("THREAD_BUSY")
         val priorId = preferences().getString("task-$thread", "")!!
         if (priorId.matches(Regex("[0-9]+"))) {
             val prior = File(TaskRuntime.TASKS, priorId)
             if (File(prior, "ready").isFile && !File(prior, "done").isFile) throw IOException("THREAD_QUEUED")
         }
+        return state
     }
     /**
      * The checks before a steer's queue-after-turn fallback. A runtime that queues follow-ups answers at
@@ -73,9 +76,23 @@ internal class PanelNativeServices(private val context: Context) {
     }
     fun checkScreenshot(input: JSONObject) = AssistantInvocationCapture.check(context, input)
     fun appendScreenshot(input: JSONObject, content: JSONArray) = AssistantInvocationCapture.append(context, input, content)
-    fun submit(input: JSONObject): JSONObject = submissions.submit(input.getString("requestId"), input.getString("threadId"), input.getString("text"),
-        { checkSubmit(input.getString("threadId")); checkScreenshot(input) }, { before -> publish(input, before) })
-    fun publish(input: JSONObject, before: TaskRequests.BeforePublish): String {
+    @JvmOverloads
+    fun submit(input: JSONObject, ownerText: Boolean = false, authorGrant: LocalAuthorOrigin.Grant? = null): JSONObject {
+        var selected: LocalAuthorOrigin.Grant? = null
+        return submissions.submit(input.getString("requestId"), input.getString("threadId"), input.getString("text"), {
+            val state = submissionState(input.getString("threadId"), false)
+            checkScreenshot(input)
+            // The broker names the intended engine in the existing preflight, before ready.
+            // A T3 or Codex conversation must never be claimed just because a local model exists.
+            if (ownerText && state.opt("localAuthorTarget") == true) {
+                selected = authorGrant ?: throw IOException("RUNTIME_UNAVAILABLE")
+            }
+        }, { before -> publish(input, before, selected) })
+    }
+
+    fun publish(input: JSONObject, before: TaskRequests.BeforePublish): String = publish(input, before, null)
+
+    private fun publish(input: JSONObject, before: TaskRequests.BeforePublish, authorGrant: LocalAuthorOrigin.Grant?): String {
         val thread = input.getString("threadId")
         val prefs = preferences()
         val options = input.optJSONObject("options")?.let { JSONObject(it.toString()) } ?: JSONObject().also {
@@ -90,6 +107,7 @@ internal class PanelNativeServices(private val context: Context) {
         try {
             return TaskRequests.submit(input.getString("text"), options.optString("invocationForeground", "Taku Agent"), image, thread, options) { task ->
                 before.persist(task)
+                authorGrant?.attest(File(TaskRuntime.TASKS, task))
                 if (!prefs.edit().putString("task-$thread", task).commit()) throw IOException("RECEIPT_SAVE_FAILED")
             }
         } finally { image?.recycle() }
@@ -110,5 +128,63 @@ internal class PanelNativeServices(private val context: Context) {
                     .put("selectedPanelId", it.opt("selectedPanelId") ?: JSONObject.NULL)
             }
         } catch (_: Exception) { unavailable }
+    }
+}
+
+/** A per-process, per-policy attestation over private request bytes. The signing key never
+ * enters the task. Neither a reservation replay nor a later permission grant can revive it. */
+internal object LocalAuthorOrigin {
+    private val grants get() = File(TaskRuntime.ROOT, "local-author-policy")
+    private val epoch get() = File(TaskRuntime.ROOT, "local-author.epoch")
+
+    class Grant(private val secret: ByteArray, private val version: ByteArray) {
+        fun attest(directory: File) {
+            // Any failure aborts publication before ready, so no unsigned local text can be routed.
+            val request = File(directory, "request.json")
+            if (!request.isFile || request.length() !in 1L..128_000L || java.nio.file.Files.isSymbolicLink(request.toPath()))
+                throw IOException("RUNTIME_UNAVAILABLE")
+            val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+            mac.init(javax.crypto.spec.SecretKeySpec(secret, "HmacSHA256"))
+            mac.update(version)
+            val proof = java.util.Base64.getEncoder().encodeToString(mac.doFinal(request.readBytes()))
+            TaskRequests.write(File(directory, "local-author.origin"), proof)
+        }
+    }
+
+    /** Called only under the composer monitor, immediately after resolving a new full-mode send. */
+    fun capture(thread: String): Grant? {
+        return try {
+            if (!AgentGatewayProtocol.isUuid(thread) || !epoch.isFile || epoch.length() != 36L ||
+                java.nio.file.Files.isSymbolicLink(epoch.toPath())) return null
+            val key = epoch.readBytes()
+            if (key.size != 36) return null
+            val dir = grants
+            if (!dir.isDirectory && !dir.mkdir() || java.nio.file.Files.isSymbolicLink(dir.toPath())) return null
+            val policy = File(dir, thread)
+            if (java.nio.file.Files.isSymbolicLink(policy.toPath())) return null
+            if (!policy.exists()) TaskRequests.write(policy, java.util.UUID.randomUUID().toString())
+            if (!policy.isFile || policy.length() != 36L) return null
+            val token = policy.readBytes()
+            if (token.size == 36) Grant(key, token) else null
+        } catch (_: Exception) { null }
+    }
+
+    /** Remove only affected authorizations before an effective permission change. A later
+     * explicit full-mode submission creates a fresh one, even after a full → ask → full ABA. */
+    fun revoke(thread: String?, inherits: (String) -> Boolean) {
+        if (!epoch.isFile) return
+        val dir = grants
+        if (!dir.exists()) return
+        if (java.nio.file.Files.isSymbolicLink(dir.toPath())) throw IOException("COMPOSER_OPTIONS_WRITE_FAILED")
+        val names = when {
+            thread == null -> dir.list()?.filter { AgentGatewayProtocol.isUuid(it) && inherits(it) }
+                ?: throw IOException("COMPOSER_OPTIONS_WRITE_FAILED")
+            AgentGatewayProtocol.isUuid(thread) -> listOf(thread)
+            else -> emptyList()
+        }
+        for (name in names) {
+            val policy = File(dir, name)
+            if (policy.exists() && !policy.delete()) throw IOException("COMPOSER_OPTIONS_WRITE_FAILED")
+        }
     }
 }

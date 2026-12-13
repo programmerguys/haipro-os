@@ -66,6 +66,8 @@ final class OnDeviceHotPatchService {
     private final java.util.LinkedHashMap<String, JSONObject> receipts = new java.util.LinkedHashMap<>();
     private OverlaySet pendingSet;
     private String pendingBuildId;
+    /** Only populated on restart. Never infer non-publication from phase or missing app files. */
+    private String interruptedAuthor;
     private JSONObject last;
     private Quarantine quarantine;
     private volatile JSONObject snapshot = new JSONObject();
@@ -329,12 +331,44 @@ final class OnDeviceHotPatchService {
     }
 
     JSONObject apply(JSONArray modules, JSONArray remove, String note, long waitMs, String actor, JSONObject guards) throws Exception {
+        return apply(modules, remove, note, waitMs, actor, guards, null);
+    }
+
+    /** Direct in-process call only. Do not accept an author privilege flag from hotpatch/apply.
+     * Release the writer while the app loads, then reconcile this exact receipt, never 'last'. */
+    JSONObject applyAuthor(JSONObject spec, String caller, HotInboxDelivery.AuthorFence fence) throws Exception {
+        long start = System.nanoTime();
+        long wait = Math.max(0, Math.min(MAX_WAIT_MS, spec.optLong("waitMs", DEFAULT_WAIT_MS)));
+        JSONObject out = apply(spec.optJSONArray("modules"), spec.optJSONArray("remove"), spec.optString("note"),
+                0, caller == null || caller.isEmpty() ? null : "agent:" + caller, spec, java.util.Objects.requireNonNull(fence));
+        if (wait == 0 || !"pending".equals(out.opt("outcome"))) return out;
+        String id = out.getString("buildId");
+        HotInboxDelivery.Result observed = delivery.awaitAuthor(id, out.getString("manifestSha256"), start + wait * 1_000_000L);
+        JSONObject current = status(new JSONObject().put("receiptBuildId", id));
+        JSONObject receipt = current.optJSONObject("receipt");
+        if (receipt == null || !id.equals(receipt.opt("buildId"))
+                || receipt.optLong("rollbackIndex") != out.getLong("rollbackIndex")) return out;
+        String outcome = receipt.getString("outcome");
+        if ("committed".equals(outcome)) {
+            JSONObject effective = current.optJSONObject("effective");
+            if (effective == null || !effective.optBoolean("available") || !id.equals(effective.opt("buildId"))
+                    || effective.optLong("rollbackIndex") != out.getLong("rollbackIndex")) return out;
+            if (observed.committedAtNanos > 0) out.put("commitMs", (observed.committedAtNanos - start) / 1_000_000.0);
+        }
+        if (receipt.has("code")) out.put("code", receipt.get("code"));
+        return out.put("outcome", outcome).put("phase", observed.outcome.equals(outcome) ? observed.phase : "reconciled");
+    }
+
+    private JSONObject apply(JSONArray modules, JSONArray remove, String note, long waitMs, String actor, JSONObject guards,
+                             HotInboxDelivery.AuthorFence fence) throws Exception {
         long t0 = System.nanoTime();
         if ((modules == null || modules.length() == 0) && (remove == null || remove.length() == 0)) {
             throw new HotPatchRejected("HOTPATCH_ARG_INVALID", "modules or remove is required");
         }
-        lock.lock();
+        if (fence == null) lock.lock();
+        else if (!lock.tryLock(50, TimeUnit.MILLISECONDS)) throw new HotPatchRejected("LIVE_UI_BUSY", "patcher busy");
         try {
+            if (fence != null) fence.check();
             load();
             HotPatchSigner s = requireSigner();
             EvolveKit k = requireKit();
@@ -363,7 +397,7 @@ final class OnDeviceHotPatchService {
                             + banned.optString("buildId") + "; change the modules before applying again");
                 }
             }
-            return ship(s, k, base, candidate, overlay, linkMicros, note, waitMs, actor, t0, candidate.isEmpty() ? "apply-to-base" : "apply");
+            return ship(s, k, base, candidate, overlay, linkMicros, note, waitMs, actor, t0, candidate.isEmpty() ? "apply-to-base" : "apply", fence);
         } finally {
             lock.unlock();
         }
@@ -384,7 +418,7 @@ final class OnDeviceHotPatchService {
             requireSettled(guards, true);
             HotInboxDelivery.BaseSlot base = requireBase(k);
             checkExpected(guards);
-            return ship(s, k, base, new OverlaySet(k.baseBuildId), null, 0, "reset", waitMs, actor, t0, "reset");
+            return ship(s, k, base, new OverlaySet(k.baseBuildId), null, 0, "reset", waitMs, actor, t0, "reset", null);
         } finally {
             lock.unlock();
         }
@@ -435,10 +469,12 @@ final class OnDeviceHotPatchService {
     }
 
     private JSONObject ship(HotPatchSigner s, EvolveKit k, HotInboxDelivery.BaseSlot base, OverlaySet candidate, byte[] overlay,
-                            long linkMicros, String note, long waitMs, String actor, long t0, String kind) throws Exception {
+                            long linkMicros, String note, long waitMs, String actor, long t0, String kind,
+                            HotInboxDelivery.AuthorFence fence) throws Exception {
         long wait = waitMs < 0 ? DEFAULT_WAIT_MS : Math.min(waitMs, MAX_WAIT_MS);
         HotInboxDelivery.AppState app = delivery.appState();
         long ri = Math.max(rollbackIndex, app == null ? 0 : app.maxRollbackIndex()) + 1;
+        if (fence != null) fence.check();
         long signStart = System.nanoTime();
         String buildId;
         byte[] manifest;
@@ -471,7 +507,9 @@ final class OnDeviceHotPatchService {
         pendingBuildId = buildId;
         track(last);
         try {
-            save();
+            // A second durable write removes this one-shot proof before the first signed
+            // envelope byte can reach the app. Legacy and non-author deliveries have no proof.
+            save(fence == null ? null : fence.attempt);
         } catch (Exception failed) {
             pendingSet = null;
             pendingBuildId = null;
@@ -481,10 +519,15 @@ final class OnDeviceHotPatchService {
         }
         HotInboxDelivery.Result result;
         try {
-            result = delivery.deliver(overlay, overlay == null ? base.appLayer : null, manifest, wait);
+            result = delivery.deliver(overlay, overlay == null ? base.appLayer : null, manifest, wait, fence, this::save);
         } catch (Exception failed) {
-            // deliver throws only before the manifest rename. After that point observe reports a verdict.
-            settle("rejected", "delivery", "HOTPATCH_DELIVERY_FAILED");
+            if (fence != null && fence.published()) throw failed; // only a host verdict may settle it
+            // Delivery failures before the manifest is published are definitive. Keep the
+            // operator-visible cancellation distinct from an I/O fault.
+            String code = "HOTPATCH_DELIVERY_FAILED";
+            if (fence != null && failed instanceof IOException && "LIVE_AUTHOR_CANCELLED".equals(failed.getMessage()))
+                code = "LIVE_AUTHOR_CANCELLED";
+            settle("rejected", "delivery", code);
             save();
             throw failed;
         }
@@ -534,6 +577,7 @@ final class OnDeviceHotPatchService {
         }
         pendingSet = null;
         pendingBuildId = null;
+        interruptedAuthor = null;
     }
 
     private void checkExpected(JSONObject guards) throws Exception {
@@ -577,6 +621,19 @@ final class OnDeviceHotPatchService {
                 : set != null && !set.isEmpty() && base.overlaySha.equals(HotPatchSigner.sha256Hex(set.render()));
     }
 
+    private boolean withdrawInterruptedAuthor(String id) throws Exception {
+        JSONObject receipt = receipts.get(id);
+        if (interruptedAuthor == null || last == null || receipt == null || kit == null
+                || !id.equals(last.opt("buildId")) || !"preparing".equals(last.opt("phase"))
+                || !"pending".equals(last.opt("outcome")) || !"pending".equals(receipt.opt("outcome"))
+                || last.optLong("rollbackIndex", -1) != rollbackIndex
+                || receipt.optLong("rollbackIndex", -1) != rollbackIndex) return false;
+        boolean reset = pendingSet.isEmpty();
+        return delivery.withdrawUnpublished(interruptedAuthor, last.optString("manifestSha256", ""),
+                reset ? HotInboxDelivery.APP_LAYER : HotInboxDelivery.OVERLAY,
+                reset ? kit.app.sha256 : HotPatchSigner.sha256Hex(pendingSet.render()));
+    }
+
     /** Reconcile against one slot-state snapshot. Only a matching committed slot may advance effective. */
     private void reconcile() throws Exception {
         HotInboxDelivery.AppState app = delivery.appState();
@@ -610,6 +667,9 @@ final class OnDeviceHotPatchService {
                     settle("rejected", "staging", latest.optString("code", "REJECTED"));
                 } else if ("COMMITTED".equals(app.status) && app.rollbackFloor > rollbackIndex) {
                     settle("dropped", "superseded", null);
+                } else if (latest == null && base != null && "COMMITTED".equals(app.status)
+                        && app.maxRollbackIndex() < rollbackIndex && withdrawInterruptedAuthor(id)) {
+                    settle("rejected", "interrupted", "HOTPATCH_NOT_PUBLISHED");
                 }
                 // Legacy unkeyed refusals or an inbox consumed just before the app wrote its receipt
                 // cannot establish rejection. Leave the intent pending until evidence arrives.
@@ -780,6 +840,7 @@ final class OnDeviceHotPatchService {
             if (pending != null) {
                 pendingBuildId = pending.getString("buildId");
                 pendingSet = OverlaySet.fromJson(pending.getJSONObject("overlay"));
+                if (pending.opt("authorStagingV1") instanceof String) interruptedAuthor = pending.getString("authorStagingV1");
             }
             last = json.optJSONObject("last");
             if (last != null && last.has("buildId") && !receipts.containsKey(last.getString("buildId"))) track(last);
@@ -789,7 +850,9 @@ final class OnDeviceHotPatchService {
         loaded = true;
     }
 
-    private void save() throws Exception {
+    private void save() throws Exception { save(interruptedAuthor); }
+
+    private void save(String staging) throws Exception {
         File dir = workDir();
         HotPatchSigner.ensureDirectory(dir.toPath());
         JSONObject json = new JSONObject().put("schema", STATE_SCHEMA).put("rollbackIndex", rollbackIndex)
@@ -797,7 +860,8 @@ final class OnDeviceHotPatchService {
                 .put("committed", committed == null ? JSONObject.NULL : committed.toJson())
                 .put("previous", previous == null ? JSONObject.NULL : previous.toJson())
                 .put("receipts", new JSONArray(receipts.values()))
-                .put("pending", pendingBuildId == null ? JSONObject.NULL : new JSONObject().put("buildId", pendingBuildId).put("overlay", pendingSet.toJson()))
+                .put("pending", pendingBuildId == null ? JSONObject.NULL : new JSONObject().put("buildId", pendingBuildId)
+                        .put("overlay", pendingSet.toJson()).put("authorStagingV1", staging))
                 .put("last", last == null ? JSONObject.NULL : last);
         HotPatchSigner.writeAtomic(new File(dir, "state.json"), json.toString().getBytes(StandardCharsets.UTF_8));
     }

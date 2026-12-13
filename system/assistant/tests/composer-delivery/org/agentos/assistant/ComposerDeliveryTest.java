@@ -14,6 +14,7 @@ public final class ComposerDeliveryTest {
     public static void main(String[] args) throws Exception {
         Path files = Files.createTempDirectory("composer-steer");
         try {
+            testAuthorOrigin(files);
             for (boolean active : new boolean[]{true, false}) testSteer(files, active, false);
             testSteer(files, true, true);
             for (String route : new String[]{"codex", "agy", "agy-ended", "agy-behind", "t3", "ended", "codex-race"}) testSteerMode(files, route);
@@ -25,6 +26,114 @@ public final class ComposerDeliveryTest {
             }
         }
         System.out.println("PASS ComposerDeliveryTest");
+    }
+
+    private static void permission(Context context, String thread, String mode) throws Exception {
+        ComposerOptions.call(context, AgentGatewayProtocol.COMPOSER_OPTIONS_WRITE, new JSONObject()
+                .put("threadId", thread).put("options", new JSONObject().put("permissionMode", mode)));
+    }
+
+    private static void testAuthorOrigin(Path files) throws Exception {
+        Path root = TaskRuntime.ROOT.toPath(), task = Files.createDirectories(root.resolve("tasks/123"));
+        Path epoch = root.resolve("local-author.epoch"), origin = task.resolve("local-author.origin");
+        String key = UUID.randomUUID().toString();
+        AtomicReference<JSONObject> engineState = new AtomicReference<>();
+        // The test TaskRequests calls beforePublish("123") instead of writing a task.
+        try {
+            NativeClient.transport = request -> {
+                if ("state".equals(request.getString("op"))) return engineState.get();
+                return switch (request.getString("method")) {
+                    case "model/list" -> new JSONObject().put("data", new JSONArray().put(new JSONObject().put("model", "group/current")));
+                    case "thread/read" -> new JSONObject().put("thread", new JSONObject().put("id", request.getJSONObject("params").getString("threadId")));
+                    default -> throw new AssertionError("unexpected transport method");
+                };
+            };
+            for (String route : new String[]{"disabled", "thirdParty", "t3", "codex", "boundAgy", "attachment", "plugin", "noKey", "proofFailure", "owner"}) {
+                boolean otherEngine = java.util.Set.of("t3", "codex", "boundAgy").contains(route);
+                engineState.set(new JSONObject().put("ready", true).put("runtime", otherEngine ? route : "agy")
+                        .put("localAuthorTarget", !otherEngine && !route.equals("disabled")));
+                if (route.equals("noKey")) Files.deleteIfExists(epoch);
+                else if (!route.equals("disabled")) Files.writeString(epoch, key);
+                Context ctx = new Context(files.toFile());
+                SharedPreferences prefs = ctx.getSharedPreferences("agent-settings", Context.MODE_PRIVATE);
+                check(prefs.edit().putString("modelConnectionMode", "agy_acp").commit(), "owner connection");
+                String thread = UUID.randomUUID().toString();
+                String revision = ComposerState.write(prefs, thread, "", "example").getString("revision");
+                JSONObject input = new JSONObject().put("action","sendMessage").put("threadId", thread)
+                        .put("requestId", UUID.randomUUID().toString()).put("revision", revision)
+                        .put("attachmentIds", new JSONArray());
+                if (route.equals("plugin")) {
+                    String changed = ComposerState.addPlugin(prefs, thread, revision, new JSONObject()
+                            .put("id", "p.one").put("name", "One").put("tools", new JSONArray())).getString("revision");
+                    input.put("revision", changed).put("pluginIds", new JSONArray().put("p.one"));
+                }
+                if (route.equals("attachment")) {
+                    String file = UUID.randomUUID().toString();
+                    String changed = ComposerState.addAttachment(prefs, thread, revision, new JSONObject()
+                            .put("path", "/fixture/" + file).put("name", "notes.txt")
+                            .put("mime", "text/plain").put("size", 9)).getString("revision");
+                    input.put("revision", changed).put("attachmentIds", new JSONArray().put(file));
+                }
+                Files.deleteIfExists(task.resolve("ready"));
+                Files.writeString(task.resolve("request.json"), new JSONObject().put("id", "123")
+                        .put("conversationId", thread).put("composerRequestId", input.getString("requestId"))
+                        .put("prompt", "example").toString());
+                if ("proofFailure".equals(route)) TaskRequests.beforeWrite = (file, ignored) -> {
+                    if (origin.equals(file.toPath())) throw new IllegalStateException("proof storage unavailable");
+                };
+                JSONObject receipt;
+                try {
+                    receipt = ComposerDelivery.call(ctx, AgentGatewayProtocol.COMPOSER_SUBMIT, input, !route.equals("thirdParty"));
+                } finally { TaskRequests.beforeWrite = null; }
+                if ("noKey".equals(route) || "proofFailure".equals(route)) {
+                    String expected = "noKey".equals(route) ? "notSent" : "deliveryUnknown";
+                    check(expected.equals(receipt.getString("state")) && !Files.exists(origin)
+                            && !Files.exists(task.resolve("ready")), "never publish unsigned local text " + route);
+                    continue;
+                }
+                Files.writeString(task.resolve("ready"), "1");
+                check("queued".equals(receipt.getString("state")), "published " + route);
+                check(!receipt.toString().contains(key) && !TaskRequests.publishedOptions.toString().contains(key), "no key disclosure");
+                check(Files.exists(origin) == route.equals("owner"), "origin for " + route);
+                Path policy = root.resolve("local-author-policy").resolve(thread);
+                if (!route.equals("owner")) {
+                    if (!otherEngine) check(!Files.exists(policy), "no grant on " + route);
+                    Files.writeString(epoch, key);
+                    engineState.set(new JSONObject().put("ready", true).put("localAuthorTarget", true));
+                    JSONObject retry = ComposerDelivery.call(ctx, AgentGatewayProtocol.COMPOSER_SUBMIT, input, true);
+                    check("queued".equals(retry.getString("state")) && !Files.exists(origin),
+                            "even an owner retry cannot grant an old " + route + " request");
+                    continue;
+                }
+                String version = Files.readString(policy);
+                var mac = javax.crypto.Mac.getInstance("HmacSHA256");
+                mac.init(new javax.crypto.spec.SecretKeySpec(key.getBytes(java.nio.charset.StandardCharsets.UTF_8), "HmacSHA256"));
+                mac.update(Files.readAllBytes(policy));
+                String expected = java.util.Base64.getEncoder().encodeToString(mac.doFinal(Files.readAllBytes(task.resolve("request.json"))));
+                check(expected.equals(Files.readString(origin)), "MAC over permission version and exact task payload");
+                permission(ctx, thread, "full");
+                check(version.equals(Files.readString(policy)), "no-op effective permission preserves live turn");
+                String other = UUID.randomUUID().toString();
+                check(LocalAuthorOrigin.INSTANCE.capture(other) != null, "second independent grant");
+                Path otherFile = policy.resolveSibling(other);
+                String otherVersion = Files.readString(otherFile);
+                permission(ctx, thread, "readOnly");
+                check(!Files.exists(policy) && otherVersion.equals(Files.readString(otherFile)), "revoke just the changed thread");
+                permission(ctx, thread, "full");
+                check(!Files.exists(policy), "restoring full cannot renew a queued authorization");
+                check(LocalAuthorOrigin.INSTANCE.capture(thread) != null && !version.equals(Files.readString(policy)),
+                        "a new send receives a fresh permission version");
+                LocalAuthorOrigin.INSTANCE.revoke(null, target -> !thread.equals(target));
+                check(Files.exists(policy) && !Files.exists(otherFile), "global change affects inherited permissions only");
+                Files.deleteIfExists(policy);
+            }
+        } finally {
+            Files.deleteIfExists(origin);
+            Files.deleteIfExists(epoch);
+            Files.deleteIfExists(task.resolve("request.json"));
+            Files.deleteIfExists(task.resolve("ready"));
+            Files.deleteIfExists(task);
+        }
     }
 
     /**

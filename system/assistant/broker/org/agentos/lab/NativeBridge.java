@@ -101,6 +101,10 @@ final class NativeBridge {
   if(thread==null||thread.isEmpty())return false;
   return agySessions.agy(thread)||T3EngineManager.routedToT3(thread)||!T3EngineManager.chatActiveTurn(thread).isEmpty();
  }
+ // Optional owner-attested on-device turn. This does not change the conversation's owning runtime.
+ static volatile java.util.function.Predicate<String> localAuthorRunning = thread -> false;
+ static volatile java.util.function.Predicate<String> localAuthorTarget = thread -> false;
+ static volatile java.util.function.Consumer<String> localAuthorRevoke = thread -> {};
  static JSONObject routeAgy(String op,JSONObject input)throws Exception{
   switch(op){
    case "rpc":{
@@ -133,15 +137,18 @@ final class NativeBridge {
     String thread=input.optString("threadId");
     if(!queuesFollowUps(thread))return null;
     JSONObject r=state(thread).put("ready",true).put("followUps","queue");
-    if(agySessions.agy(thread))r.put("runtime",AgyAcpSessions.AGY);
+    boolean local=localAuthorRunning.test(thread);
+    if(local)r.put("runtime","liveos-local");
+    else if(agySessions.agy(thread))r.put("runtime",AgyAcpSessions.AGY);
     else r.put("runtime",T3EngineBackend.RUNTIME);
     // A T3 turn streams into the projection, not through this bridge's turn bookkeeping: report it here,
     // so a steer (queued, above) and a stop (TaskRequests.interrupt) name the turn that really runs.
     String t3Turn=T3EngineManager.chatActiveTurn(thread);
     if(!t3Turn.isEmpty())r.put("activeTurnId",t3Turn);
+    else if(!local && localAuthorTarget.test(thread))r.put("localAuthorTarget",true);
     // How a user's steer reaches the running turn: "boundary" (agy yields at its next safe tool boundary and
     // runs the steer next in the same session) or "queue" (T3: after the turn ends; nothing is interrupted).
-    r.put("steer",agySessions.agy(thread)&&!T3EngineManager.routedToT3(thread)&&t3Turn.isEmpty()?"boundary":"queue");
+    r.put("steer",!local&&agySessions.agy(thread)&&!T3EngineManager.routedToT3(thread)&&t3Turn.isEmpty()?"boundary":"queue");
     return r;
    }
    case "respond":case "reject":{
@@ -274,6 +281,7 @@ final class NativeBridge {
  } }
  static void setPhonePermission(String thread,String mode){ try (CleanupWork.Held held3 = lock()) {
   String previous = phonePermissions.put(thread,mode);
+  if (!mode.equals(previous) && !"full".equals(mode)) localAuthorRevoke.accept(thread);
   if (!mode.equals(previous) && (mode.equals("readOnly") || mode.equals("ask"))) swipeGrants.remove(thread);
  } }
  static final Map<String,List<JSONObject>> audio=new HashMap<>();

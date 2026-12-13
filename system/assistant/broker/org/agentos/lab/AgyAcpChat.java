@@ -233,7 +233,7 @@ final class AgyAcpChat {
             if (task.isEmpty()) return true;
             if (!task.matches("[A-Za-z0-9._-]{1,128}")) return false;
             File dir = new File(TaskBroker.TASKS, task);
-            if (!new File(dir, "ready").exists() || new File(dir, "done").exists()) return false;
+            if (!new File(dir, "ready").exists() || new File(dir, "done").exists() || LiveAuthorTurn.bound(dir)) return false;
             return "running".equals(new JSONObject(TaskBroker.read(new File(dir, "state.json"))).optString("state"));
         } catch (Exception unreadable) {
             return false;
@@ -269,6 +269,8 @@ final class AgyAcpChat {
 
     /** The running turn of [thread] without starting anything (empty when none or no runtime yet). */
     private static String activeTurnIfAny(String thread) {
+        String local = LiveAuthorTurn.activeTurn(thread);
+        if (!local.isEmpty()) return local;
         AgyAcpRuntime r;
         synchronized (AgyAcpChat.class) { r = runtime; }
         return r == null ? "" : r.activeTurn(thread);
@@ -279,6 +281,7 @@ final class AgyAcpChat {
 
     /** Stops [thread]'s running turn (the user took its screen over or paused it); empty [turn] means any. */
     static void interrupt(String thread, String turn) {
+        if (LiveAuthorTurn.cancel(thread, turn)) return;
         AgyAcpRuntime r;
         synchronized (AgyAcpChat.class) { r = runtime; }
         if (r != null) r.cancel(thread, turn);
@@ -369,7 +372,7 @@ final class AgyAcpChat {
             try { request = new JSONObject(TaskBroker.read(new File(dir, "request.json"))); }
             catch (Exception unreadable) { break; }
             if (!thread.equals(request.optString("conversationId"))) continue;
-            if (!steerOf.equals(request.optString("steerOf")) || new File(dir, "cancel").exists()) break;
+            if (!steerOf.equals(request.optString("steerOf")) || new File(dir, "cancel").exists() || LiveAuthorTurn.bound(dir)) break;
             out.add(dir);
         }
         return out;
@@ -423,12 +426,13 @@ final class AgyAcpChat {
 
     /** NativeBridge refused this turn at its start (screen taken over, session closed): stop it. */
     static void refused(String thread, String turn) {
+        if (LiveAuthorTurn.cancel(thread, turn)) return;
         AgyAcpRuntime r;
         synchronized (AgyAcpChat.class) { r = runtime; }
         if (r != null) r.cancel(thread, turn);
     }
 
-    static boolean anyRunning() { AgyAcpRuntime r; synchronized (AgyAcpChat.class) { r = runtime; } return r != null && r.anyRunning(); }
+    static boolean anyRunning() { if (LiveAuthorTurn.anyRunning()) return true; AgyAcpRuntime r; synchronized (AgyAcpChat.class) { r = runtime; } return r != null && r.anyRunning(); }
 
     static JSONObject probe() throws Exception { return runtime().probe(); }
 
@@ -560,7 +564,7 @@ final class AgyAcpChat {
         switch (method) {
             case "turn/interrupt": {
                 String turn = params.optString("turnId");
-                if (!runtime().cancel(thread, turn)) throw new IOException("no active turn to interrupt");
+                if (!LiveAuthorTurn.cancel(thread, turn) && !runtime().cancel(thread, turn)) throw new IOException("no active turn to interrupt");
                 AgentViews.interruptReply(thread, turn);
                 return new JSONObject();
             }
@@ -637,6 +641,11 @@ final class AgyAcpChat {
      * and those pumps are not thread-safe to run from a second thread.
      */
     static void run(File directory, JSONObject request, boolean pumpBroker) throws Exception {
+        if (new File(directory, "done").exists()) return;
+        if (LiveAuthorTurn.bound(directory)) {
+            LiveAuthorTurn.executeBound(directory, request);
+            return;
+        }
         String thread = request.getString("conversationId");
         AgyAcpRuntime.Adopted adopted = ADOPTED.get(request.optString("id"));
         if (adopted != null) { finishAdopted(directory, request, adopted, pumpBroker); return; }
@@ -875,6 +884,7 @@ final class AgyAcpChat {
 
     /** The removal store reached [thread] (archive or delete): stop it, close its session and tools, and mark it. */
     static void removed(String thread, String target) throws Exception {
+        LiveAuthorTurn.cancel(thread, "");
         AgyAcpRuntime r;
         synchronized (AgyAcpChat.class) { r = runtime; }
         if (r != null) { r.cancel(thread, ""); r.release(thread); }
@@ -884,6 +894,7 @@ final class AgyAcpChat {
 
     /** Cancellation step of a removal: [thread]'s running agy turn, if any, is asked to stop. */
     static void cancelTurn(String thread) {
+        LiveAuthorTurn.cancel(thread, "");
         AgyAcpRuntime r;
         synchronized (AgyAcpChat.class) { r = runtime; }
         if (r != null) r.cancel(thread, "");

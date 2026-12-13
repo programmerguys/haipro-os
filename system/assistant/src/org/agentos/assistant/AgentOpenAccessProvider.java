@@ -102,7 +102,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
         boolean agent = caller == 0 || caller == android.os.Process.SYSTEM_UID || caller == android.os.Process.SHELL_UID;
         boolean composer = method.startsWith("composer/") && !AgentGatewayProtocol.COMPOSER_IMPORT.equals(method);
         Context context = getContext();
-        if (composer || method.equals("liveui/bootstrap") || method.equals("liveui/repair-kits") || method.startsWith("livecap/") || method.startsWith("capture/") || method.startsWith("accounts/") || method.startsWith("requests/") ||
+        if (composer || method.startsWith("liveui/") || method.startsWith("livecap/") || method.startsWith("capture/") || method.startsWith("accounts/") || method.startsWith("requests/") ||
                 method.equals("readTaskDetail") || SYSTEM_AI.contains(method) || TURN_CONTROL.contains(method) ||
                 method.equals("manageAssistant") || method.equals("sessions/removals") || diningPoll && !diningCallback) {
             String code = ComposerState.userError(context, caller);
@@ -132,7 +132,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                     case AgentGatewayProtocol.COMPOSER_RECEIPT:
                     case AgentGatewayProtocol.COMPOSER_SUBMIT:
                     case AgentGatewayProtocol.COMPOSER_SETTLE:
-                    case AgentGatewayProtocol.COMPOSER_RELEASE: result = ComposerDelivery.call(context, method, input); break;
+                    case AgentGatewayProtocol.COMPOSER_RELEASE: result = ComposerDelivery.call(context, method, input, agent); break;
                     case AgentGatewayProtocol.COMPOSER_ATTACH: result = ComposerAttachments.attach(context, input, extras, caller, callerPid); break;
                     case AgentGatewayProtocol.COMPOSER_REMOVE: result = ComposerState.removeAttachment(prefs, thread, input.getString("expectedRevision"), input.getString("attachmentId")); break;
                     case AgentGatewayProtocol.COMPOSER_PLUGIN_ADD: result = ComposerDelivery.addPlugin(context, input); break;

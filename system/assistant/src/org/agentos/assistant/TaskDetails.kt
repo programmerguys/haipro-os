@@ -10,7 +10,7 @@ import org.json.JSONObject
 internal object TaskDetails {
     private val taskIdPattern = Regex("[0-9]{1,20}")
     private const val maxRecordBytes = 256 * 1024
-    private val sharedTasks = File("/data/local/agentos/runtime/tasks")
+    private val sharedTasks = TaskRuntime.TASKS
 
     @JvmStatic
     fun validTaskId(value: String?): Boolean = value != null && taskIdPattern.matches(value)

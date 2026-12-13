@@ -13,7 +13,11 @@ final class MatterRuntime {
     private MatterRuntime(Context context) { services = new PanelNativeServices(context); }
     static MatterRuntime get(Context context) { return new MatterRuntime(context); }
     MatterRuntime getPanels() { return this; }
-    JSONObject composerReceipt(JSONObject request) { throw new AssertionError(request); }
+    JSONObject composerReceipt(JSONObject request) throws Exception {
+        if (!"sendMessage".equals(request.optString("action"))) throw new AssertionError(request);
+        return services.getSubmissions().lookup(request.getString("requestId"), request.getString("threadId"),
+                request.getString("text"), null, null, request.has("options"));
+    }
     JSONObject continueComposer(JSONObject request) { throw new AssertionError(request); }
 }
 

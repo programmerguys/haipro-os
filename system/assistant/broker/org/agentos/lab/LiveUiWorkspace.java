@@ -235,35 +235,46 @@ final class LiveUiWorkspace {
      * {@link #EXCLUDED_SEGMENTS} directories are skipped.
      */
     Map<String, byte[]> snapshot() throws Exception {
+        return collect("", true);
+    }
+
+    /** Ordered editable keys only. A search reads one matched directory's files one at a time. */
+    Set<String> paths(String prefix) throws Exception {
+        return collect(checkPrefix(prefix), false).keySet();
+    }
+
+    private Map<String, byte[]> collect(String prefix, boolean contents) throws Exception {
         Map<String, byte[]> out = new TreeMap<>();
         Path root = dir.toPath();
         refuseLink(root, "workspace root");
         for (String r : ROOTS) {
+            if (!prefix.startsWith(r) && !r.startsWith(prefix)) continue;
+            if (prefix.startsWith(r)) r = prefix;
             Path top = root;
             for (String part : r.substring(0, r.length() - 1).split("/")) {
                 top = top.resolve(part);
                 refuseLink(top, "directory");
             }
-            if (Files.isDirectory(top, LinkOption.NOFOLLOW_LINKS)) walk(root, top, out);
+            if (Files.isDirectory(top, LinkOption.NOFOLLOW_LINKS)) walk(root, top, out, contents);
         }
         return out;
     }
 
-    private void walk(Path root, Path directory, Map<String, byte[]> out) throws Exception {
+    private void walk(Path root, Path directory, Map<String, byte[]> out, boolean contents) throws Exception {
         try (DirectoryStream<Path> entries = Files.newDirectoryStream(directory)) {
             for (Path entry : entries) {
                 BasicFileAttributes attrs = Files.readAttributes(entry, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
                 String key = root.relativize(entry).toString().replace(File.separatorChar, '/');
                 if (attrs.isSymbolicLink()) throw new HotPatchRejected("LIVE_UI_SYMLINK", key + " is a symbolic link; refused");
                 if (attrs.isDirectory()) {
-                    if (!EXCLUDED_SEGMENTS.contains(entry.getFileName().toString())) walk(root, entry, out);
+                    if (!EXCLUDED_SEGMENTS.contains(entry.getFileName().toString())) walk(root, entry, out, contents);
                     continue;
                 }
                 if (!attrs.isRegularFile()) continue;
                 try { checkPath(key); } catch (HotPatchRejected notEditable) { continue; }
                 if (attrs.size() > MAX_FILE_BYTES) throw new HotPatchRejected("LIVE_UI_FILE_TOO_LARGE", key);
                 if (out.size() >= MAX_FILES) throw new HotPatchRejected("LIVE_UI_TOO_MANY_FILES", "more than " + MAX_FILES + " files");
-                out.put(key, Files.readAllBytes(entry));
+                out.put(key, contents ? Files.readAllBytes(entry) : null);
             }
         }
     }

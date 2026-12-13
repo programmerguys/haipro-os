@@ -12,10 +12,13 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -106,6 +109,22 @@ final class HotInboxDelivery {
         this.fs = fs;
     }
 
+    /** Created by the broker for a single local author operation. Never serialized. A successful
+     * manifest publication is the point beyond which cancellation cannot undo or repeat it. */
+    static final class AuthorFence {
+        private final BooleanSupplier cancelled;
+        final String attempt = UUID.randomUUID().toString();
+        private boolean published;
+        AuthorFence(BooleanSupplier cancelled) { this.cancelled = java.util.Objects.requireNonNull(cancelled); }
+        void check() throws IOException {
+            if (published || Thread.currentThread().isInterrupted() || cancelled.getAsBoolean())
+                throw new IOException("LIVE_AUTHOR_CANCELLED");
+        }
+        boolean published() { return published; }
+    }
+
+    interface Seal { void beforeEnvelope() throws Exception; }
+
     File files() { return new File(appData, "files"); }
     File inbox() { return new File(files(), INBOX); }
     File slots() { return new File(files(), SLOTS); }
@@ -127,6 +146,10 @@ final class HotInboxDelivery {
      * no layer file.
      */
     Result deliver(byte[] overlayOrNull, File appLayer, byte[] manifest, long waitMs) throws Exception {
+        return deliver(overlayOrNull, appLayer, manifest, waitMs, null, null);
+    }
+
+    Result deliver(byte[] overlayOrNull, File appLayer, byte[] manifest, long waitMs, AuthorFence fence, Seal seal) throws Exception {
         long t0 = System.nanoTime();
         String buildId = buildIdOf(manifest);
         String manifestSha = HotPatchSigner.sha256Hex(manifest);
@@ -141,15 +164,143 @@ final class HotInboxDelivery {
             trigger = fs.readOwned(appLayer, app, MAX_LAYER_BYTES);
         }
         try (Pinned dir = fs.pin(inbox)) {
-            clearPrevious(dir, owner);
-            if (overlayOrNull != null) place(dir, OVERLAY, overlayOrNull, owner);
-            else place(dir, APP_LAYER, trigger, owner);
-            place(dir, MARKER, manifestSha.getBytes(StandardCharsets.US_ASCII), owner);
-            place(dir, MANIFEST, manifest, owner);
+            String layer = overlayOrNull != null ? OVERLAY : APP_LAYER;
+            byte[] data = overlayOrNull != null ? overlayOrNull : trigger;
+            byte[] marker = manifestSha.getBytes(StandardCharsets.US_ASCII);
+            if (fence == null) {
+                clearPrevious(dir, owner);
+                place(dir, layer, data, owner);
+                place(dir, MARKER, marker, owner);
+                place(dir, MANIFEST, manifest, owner);
+            } else {
+                // An author may not displace even an earlier atomic delivery. Stage privately
+                // until the turn has been rechecked following all potentially slow fsyncs.
+                placeAuthor(dir, owner, layer, data, marker, manifest, fence, seal);
+            }
         }
         long deliverMicros = (System.nanoTime() - t0) / 1000;
         if (waitMs <= 0) return new Result(buildId, deliverMicros, "pending", "delivered", 0, null);
         return observe(buildId, app, manifestSha, t0 + waitMs * 1_000_000L, deliverMicros);
+    }
+
+    private void placeAuthor(Pinned dir, Owner owner, String layer, byte[] data, byte[] marker,
+                             byte[] manifest, AuthorFence fence, Seal seal) throws Exception {
+        String prefix = ".author-" + fence.attempt + "-";
+        File part = dir.file(prefix + MANIFEST);
+        File body = dir.file(prefix + layer);
+        File mark = dir.file(prefix + MARKER);
+        try {
+            fs.create(body, data, owner, 0600);
+            fs.create(mark, marker, owner, 0600);
+            if (present(dir.file(MANIFEST))) throw factoryBusy();
+            for (String name : LAYER_NAMES) if (present(dir.file(name))) throw factoryBusy();
+            try (var parts = Files.newDirectoryStream(dir.file(".").toPath(), "*.part")) {
+                if (parts.iterator().hasNext()) throw factoryBusy();
+            }
+            // App state can commit just before it unlinks the old manifest. Only retire
+            // a leftover marker whose digest the app already acknowledged as consumed.
+            File stale = dir.file(MARKER);
+            if (present(stale)) {
+                if (!Files.isRegularFile(stale.toPath(), LinkOption.NOFOLLOW_LINKS)) throw factoryBusy();
+                String old = new String(fs.readOwned(stale, owner, 64), StandardCharsets.US_ASCII);
+                JSONObject last = new JSONObject(new String(fs.readOwned(dir.file("last_result.json"), owner, MAX_STATE_BYTES),
+                        StandardCharsets.UTF_8));
+                if (!old.matches("[a-f0-9]{64}") || !old.equals(last.opt("manifestSha256")) || present(dir.file(MANIFEST)))
+                    throw factoryBusy();
+                Files.delete(stale.toPath());
+            }
+            Files.createLink(dir.file(layer).toPath(), body.toPath());
+            Files.createLink(dir.file(MARKER).toPath(), mark.toPath());
+            checkTwin(dir, prefix, layer);
+            checkTwin(dir, prefix, MARKER);
+            if (disabled()) throw new HotPatchRejected("HOTPATCH_DISABLED", "host recovery switch is active");
+            if (!autoCutConfigured()) throw new HotPatchRejected("HOTPATCH_AUTO_CUT_MISSING", "auto-cut no longer available");
+            fence.check();
+            // Even the private name is in an app-owned directory. Revoke the durable proof
+            // of non-publication before placing ANY signed envelope there.
+            seal.beforeEnvelope();
+            fs.create(part, manifest, owner, 0600);
+            checkTwin(dir, prefix, layer);
+            checkTwin(dir, prefix, MARKER);
+            if (disabled()) throw new HotPatchRejected("HOTPATCH_DISABLED", "host recovery switch is active");
+            if (!autoCutConfigured()) throw new HotPatchRejected("HOTPATCH_AUTO_CUT_MISSING", "auto-cut no longer available");
+            fence.check();
+            Files.createLink(dir.file(MANIFEST).toPath(), part.toPath());
+            fence.published = true;
+            // The watcher listens for CLOSE_WRITE, not CREATE from link(2).
+            File wake = dir.file(prefix + "wake");
+            try { fs.create(wake, new byte[0], owner, 0600); Files.deleteIfExists(wake.toPath()); }
+            catch (Exception ignored) { /* the receipt, not this notification, decides */ }
+        } catch (FileAlreadyExistsException occupied) {
+            throw factoryBusy();
+        } finally {
+            if (!fence.published()) {
+                for (String name : new String[]{layer, MARKER}) {
+                    try {
+                        checkTwin(dir, prefix, name);
+                        Files.deleteIfExists(dir.file(name).toPath());
+                    } catch (Exception untouched) { /* absent or a different writer */ }
+                }
+            }
+            for (File tmp : new File[]{part, mark, body}) {
+                try { Files.deleteIfExists(tmp.toPath()); } catch (IOException ignored) { /* never a trigger */ }
+            }
+        }
+    }
+
+    /** Called only with an unsealed attempt read from the broker's private state at restart.
+     * Validate both names and both digests before touching anything. Never replay a delivery. */
+    boolean withdrawUnpublished(String attempt, String manifestSha, String layer, String layerSha) {
+        try {
+            if (!UUID.fromString(attempt).toString().equals(attempt) || !manifestSha.matches("[a-f0-9]{64}")) return false;
+            String prefix = ".author-" + attempt + "-";
+            Owner app = appOwner();
+            File inbox = inbox();
+            if (Files.notExists(inbox.toPath(), LinkOption.NOFOLLOW_LINKS)) return true;
+            if (fs.owner(inbox).uid != app.uid) return false;
+            try (Pinned dir = fs.pin(inbox)) {
+                if (!Files.notExists(dir.file(MANIFEST).toPath(), LinkOption.NOFOLLOW_LINKS)
+                        || !Files.notExists(dir.file(prefix + MANIFEST).toPath(), LinkOption.NOFOLLOW_LINKS)) return false;
+                for (String name : LAYER_NAMES) {
+                    if (!name.equals(layer) && !Files.notExists(dir.file(name).toPath(), LinkOption.NOFOLLOW_LINKS)) return false;
+                }
+                try (var parts = Files.newDirectoryStream(dir.file(".").toPath(), "*.part")) {
+                    if (parts.iterator().hasNext()) return false;
+                }
+                var verified = new LinkedHashMap<String, Object>();
+                for (String name : new String[]{MARKER, layer}) {
+                    File twin = dir.file(prefix + name);
+                    if (!Files.notExists(dir.file(name).toPath(), LinkOption.NOFOLLOW_LINKS)) checkTwin(dir, prefix, name);
+                    if (Files.notExists(twin.toPath(), LinkOption.NOFOLLOW_LINKS)) continue;
+                    BasicFileAttributes identity = Files.readAttributes(twin.toPath(), BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                    if (!identity.isRegularFile() || identity.fileKey() == null) return false;
+                    boolean marker = MARKER.equals(name);
+                    byte[] data = fs.readOwned(twin, app, marker ? 64 : MAX_LAYER_BYTES);
+                    if (marker ? !Arrays.equals(data, manifestSha.getBytes(StandardCharsets.US_ASCII))
+                            : !HotPatchSigner.sha256Hex(data).equals(layerSha)) return false;
+                    verified.put(name, identity.fileKey());
+                }
+                for (String name : verified.keySet()) {
+                    File twin = dir.file(prefix + name);
+                    if (!Files.notExists(dir.file(MANIFEST).toPath(), LinkOption.NOFOLLOW_LINKS)) return false;
+                    if (!verified.get(name).equals(Files.readAttributes(twin.toPath(), BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS).fileKey()))
+                        return false;
+                    if (!Files.notExists(dir.file(name).toPath(), LinkOption.NOFOLLOW_LINKS)) {
+                        checkTwin(dir, prefix, name);
+                        Files.delete(dir.file(name).toPath());
+                    }
+                    Files.delete(twin.toPath());
+                }
+                HotPatchSigner.syncDirectory(dir.file(".").toPath());
+                return Files.notExists(dir.file(MANIFEST).toPath(), LinkOption.NOFOLLOW_LINKS)
+                        && Files.notExists(dir.file(MARKER).toPath(), LinkOption.NOFOLLOW_LINKS)
+                        && Files.notExists(dir.file(layer).toPath(), LinkOption.NOFOLLOW_LINKS);
+            }
+        } catch (Exception uncertain) { return false; }
+    }
+
+    Result awaitAuthor(String id, String digest, long deadline) throws Exception {
+        return observe(id, appOwner(), digest, deadline, 0);
     }
 
     /** Factory writes have no right to supersede another delivery. A private hard link proves

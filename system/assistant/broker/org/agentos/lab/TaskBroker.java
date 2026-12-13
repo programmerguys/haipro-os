@@ -16,7 +16,7 @@ import java.util.concurrent.*;
 public final class TaskBroker {
     static FileOutputStream guard;
     static java.nio.channels.FileLock guardLock;
-    static final File ROOT = new File("/data/local/agentos/runtime"),
+    static final File ROOT = RuntimeQueueRoot.select(),
             TASKS = new File(ROOT, "tasks");
     /** The live tasks of {@link #TASKS}; finished ones cost the scan nothing after they are first seen. */
     static final TaskQueueIndex QUEUE = new TaskQueueIndex(TASKS);
@@ -263,7 +263,7 @@ public final class TaskBroker {
         if (guardLock == null) return;
         // Before the recursive chown/restorecon below and the first scan: both walk every task directory.
         TaskRetention retention = startRetention();
-        if (Process.myUid() == Process.ROOT_UID) {
+        if (Process.myUid() == Process.ROOT_UID && RuntimeQueueRoot.production(ROOT)) {
             command("/system/bin/chown", "system:system", ROOT.getParent());
             command("/system/bin/chown", "-R", "system:system", ROOT.getPath());
             command("/system/bin/restorecon", "-R", ROOT.getPath());
@@ -278,6 +278,7 @@ public final class TaskBroker {
         HaiproControl.install(new File(ROOT, "haipro"));
         // T3-owned conversations (engine switch `t3`): their chat side, asked first by the routing points.
         T3EngineManager.chat = T3EngineChat.HOOK;
+        LiveAuthorTurn.install(LiveAuthor::enabled, LiveAuthor::run);
         // Switch at t3: bring the local T3 server up in the background (never delays the broker or touches agy).
         T3EngineManager.warmUpInBackground();
         // `sessions/*` is the single chat's conversation desk: these conversations stay out of sight and out of reach.
@@ -316,29 +317,55 @@ public final class TaskBroker {
                             || new File(dir, "done").exists()) continue;
                     // Already on its lane: that lane stays busy, so its later turns wait without a re-read.
                     if (AGY_LANES.running(dir.getName()) || T3_LANES.running(dir.getName())) continue;
-                    JSONObject t3 = T3EngineChat.turn(dir);
-                    if (t3 != null) {
-                        // The main chat switched to T3 while its agy turn still runs: wait for that turn, never run both.
-                        if (AGY_LANES.busy(t3.getString("conversationId"))) continue;
-                        t3Scan.offer(t3.getString("conversationId"), dir.getName(), t3.has("eventWake"), () -> runT3(dir, t3));
-                        continue;
-                    }
-                    JSONObject agy = agyTurn(dir);
-                    if (agy != null) {
-                        String thread = agy.getString("conversationId");
-                        // ...and the other way round: switched back to agy while its T3 turn still runs.
-                        if (T3_LANES.busy(thread) || T3EngineChat.busy(thread)) continue;
-                        // Started early: the memory and device reads overlap the agent's session setup.
-                        if (scan.offer(thread, dir.getName(), agy.has("eventWake"), () -> runAgy(dir, agy)))
-                            TurnPrefetch.turn(agy.optString("prompt"));
-                        continue;
-                    }
-                    if (waitsForT3(dir)) continue;
-                    runOrFail(dir, () -> run(dir));
+                    dispatch(dir, scan, t3Scan);
                 }
             }
             CodexAppServer.tick();
             WAKE.await(IDLE_SCAN_MS);
+        }
+    }
+
+    /** Decide before querying any model backend or starting its prefetch. A claimed local
+     * task stays local even on a fresh broker with local authoring disabled. */
+    static void dispatch(File dir, ConversationLanes.Scan scan, ConversationLanes.Scan t3Scan) throws Exception {
+        if (LiveAuthorTurn.bound(dir)) {
+            JSONObject local;
+            try { local = new JSONObject(read(new File(dir, "request.json"))); }
+            catch (Exception invalid) { quarantine(dir); return; }
+            String thread = local.optString("conversationId");
+            if (!T3_LANES.busy(thread) && !T3EngineChat.busy(thread))
+                scan.offer(thread, dir.getName(), false, () -> runLocal(dir, local));
+            return;
+        }
+        JSONObject t3 = T3EngineChat.turn(dir);
+        if (t3 != null) {
+            // The main chat switched to T3 while its agy turn still runs: wait for that turn, never run both.
+            if (AGY_LANES.busy(t3.getString("conversationId"))) return;
+            t3Scan.offer(t3.getString("conversationId"), dir.getName(), t3.has("eventWake"), () -> runT3(dir, t3));
+            return;
+        }
+        JSONObject agy = agyTurn(dir);
+        if (agy != null) {
+            String thread = agy.getString("conversationId");
+            // ...and the other way round: switched back to agy while its T3 turn still runs.
+            if (T3_LANES.busy(thread) || T3EngineChat.busy(thread)) return;
+            // Started early: the memory and device reads overlap the agent's session setup.
+            if (scan.offer(thread, dir.getName(), agy.has("eventWake"), () -> runAgy(dir, agy)))
+                TurnPrefetch.turn(agy.optString("prompt"));
+            return;
+        }
+        if (waitsForT3(dir)) return;
+        runOrFail(dir, () -> run(dir));
+    }
+
+    private static void runLocal(File dir, JSONObject request) {
+        try {
+            runOrFail(dir, () -> {
+                LiveAuthorTurn.executeBound(dir, request);
+                notifyUser(request.getString("id"));
+            });
+        } catch (Exception lost) {
+            System.err.println("local turn not recorded: " + lost.getClass().getSimpleName());
         }
     }
 
@@ -472,7 +499,7 @@ public final class TaskBroker {
                     quarantine(directory);
                     continue;
                 }
-                if ("agent_control".equals(request.optString("kind")))
+                if ("agent_control".equals(request.optString("kind")) && !LiveAuthorTurn.bound(directory))
                     CodexAppServer.control(directory, request);
             }
         } finally {
@@ -487,6 +514,11 @@ public final class TaskBroker {
 
     static void run(File dir) throws Exception {
         JSONObject r = new JSONObject(read(new File(dir, "request.json")));
+        if (LiveAuthorTurn.bound(dir)) {
+            LiveAuthorTurn.executeBound(dir, r);
+            notifyUser(r.getString("id"));
+            return;
+        }
         if ("agent_control".equals(r.optString("kind"))) {
             CodexAppServer.control(dir, r);
             return;
