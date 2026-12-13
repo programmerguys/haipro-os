@@ -191,9 +191,9 @@ export function useAgentController({surface = 'conversation'}: AgentControllerOp
 
   const composer = useCallback((id: string) => {
     let slot = drafts.get(id);
-    if (!slot) { slot = new ComposerDraft(id); drafts.set(id, slot); }
+    if (!slot) { slot = new ComposerDraft(id, host.surface, stateHandles.drafts()); drafts.set(id, slot); }
     return slot;
-  }, [drafts]);
+  }, [drafts, host.surface]);
 
   const showDraft = useCallback((text: string) => {
     draftRef.current = text;

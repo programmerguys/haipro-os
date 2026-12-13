@@ -26,7 +26,7 @@ const mocks = new Map([
     removeItem: async key => {runtime.events.push(['remove', key]); runtime.storage.delete(key);},
   };`)],
   ['../native/agent', mock(`export const callAgent = (...args) => runtime.callAgent(...args);
-    export const newRequestId = () => 'request-' + ++runtime.sequence;
+    export const newRequestId = () => runtime.editId?.() ?? 'request-' + ++runtime.sequence;
     export const launchThreadId = () => runtime.threadId;
     export const onOpenThread = listener => {runtime.openListeners.add(listener); return {remove() {runtime.openListeners.delete(listener);}};};
     export const selectConversation = id => {runtime.selections.push(id || null); runtime.threadId = id || '';};
@@ -869,4 +869,330 @@ test('a refresh never overwrites text typed on this surface that is still being 
   gate.resolve(); await flush(page);
   assert.equal(runtime.drafts.get('thread-b').text, 'abc');
   assert.equal(page.result.draft, 'abc');
+});
+
+const {createStateSnapshot} = await import('../native/hotCut.ts');
+const {createChatHotCutKeeper} = await import('../chat/chatHotCutKeeper.ts');
+const {stateHandles} = await import('../state/stateHandles.ts');
+const {ComposerDraft} = await import('./composerDraft.ts');
+const {AgentGatewayError} = await import('../native/agent');
+
+function checkpoints(t) {
+  reset(t);
+  let counter = 0;
+  runtime.editId = () => '24c24fc5-ed02-4442-bf50-' + String(++counter).padStart(12, '0');
+  const store = new Map();
+  const snapshot = createStateSnapshot({
+    hotCutStateGet: k => store.get(k) ?? null,
+    hotCutStatePut: (k, v) => { store.set(k, v); return true; },
+    hotCutStateRemove: k => store.delete(k),
+  });
+  function reload() {
+    const keeper = createChatHotCutKeeper(snapshot, {enabled: true});
+    stateHandles.installDrafts(keeper);
+    return keeper;
+  }
+  t.after(() => { stateHandles.installDrafts(null); delete runtime.editId; });
+  return {reload, store, snapshot};
+}
+
+test('an acknowledged GUI draft cannot overwrite a later external clear or replacement on restart', async t => {
+  const {reload, store, snapshot} = checkpoints(t);
+  reload();
+  let host = mount(); await flush(host);
+  assert.equal(host.result.onDraftChange('prior'), true);
+  await flush(host);
+  host.unmount();
+  assert.equal(store.size, 0, 'confirmed edit retired');
+  snapshot.saveDraft('thread-a', 'stale text from an earlier release');
+  for (const text of ['', 'external text']) {
+    const current = runtime.drafts.get('thread-a');
+    const external = await runtime.callAgent('composer/write', {threadId: 'thread-a', revision: current.revision, text});
+    reload();
+    host = mount(); await flush(host);
+    assert.equal(host.result.draft, text);
+    assert.equal(host.result.draftRevision, external.revision, 'no third write from the renderer');
+    host.unmount();
+  }
+});
+
+test('a cut before writeback can replay an unfinished edit or a real delete using its exact base', async t => {
+  const {reload, store} = checkpoints(t);
+  const call = runtime.callAgent;
+  const writes = [];
+  runtime.callAgent = async (action, params) => {
+    if (action === 'composer/write') {
+      assert.equal(params.revision, runtime.drafts.get('thread-a')?.revision ?? '');
+      writes.push(params.text);
+    }
+    return call(action, params);
+  };
+  let slot = new ComposerDraft('thread-a', 'minusOne', reload());
+  await slot.restore();
+  for (const text of ['未完成 🌙  ', '']) {
+    slot.setText(text);
+    assert.equal(store.size, 1, 'checkpoint precedes async flush');
+    const keeper = reload();
+    slot = new ComposerDraft('thread-a', 'conversation', keeper);
+    const other = new ComposerDraft('thread-a', 'minusOne', keeper);
+    await Promise.all([slot.restore(), other.restore()]);
+    assert.deepEqual([slot.text, other.text], [text, text]);
+    assert.equal(store.size, 0);
+  }
+  assert.deepEqual(writes, ['未完成 🌙  ', '']);
+  assert.equal(runtime.calls.length, 0, 'never send on recovery');
+});
+
+test('a delayed acknowledgement rebases a newer pending edit without clearing it', async t => {
+  const {reload, store} = checkpoints(t);
+  const slot = new ComposerDraft('thread-a', 'conversation', reload());
+  await slot.restore();
+  const call = runtime.callAgent;
+  const first = deferred(), unblock = deferred();
+  runtime.callAgent = async (action, params) => {
+    if (action !== 'composer/write') return call(action, params);
+    if (params.text === 'A') { first.resolve(); await unblock.promise; return call(action, params); }
+    throw new AgentGatewayError('runtime gone');
+  };
+  slot.setText('A');
+  const saving = slot.flush();
+  await first.promise;
+  slot.setText('AB');
+  unblock.resolve();
+  await assert.rejects(saving, /runtime gone/);
+  assert.equal(store.size, 1);
+  assert.equal(runtime.drafts.get('thread-a').text, 'A');
+  runtime.callAgent = call;
+  const reopened = new ComposerDraft('thread-a', 'minusOne', reload());
+  await reopened.restore();
+  assert.equal(reopened.text, 'AB');
+  assert.equal(store.size, 0);
+});
+
+test('recovery loses a CAS race to an external writer and preserves the pending text separately', async t => {
+  const {reload, store} = checkpoints(t);
+  const slot = new ComposerDraft('thread-a', 'conversation', reload());
+  await slot.restore();
+  slot.setText('unsaved');
+  const call = runtime.callAgent;
+  let attempts = 0;
+  runtime.callAgent = async (action, params) => {
+    if (action === 'composer/write') {
+      attempts++;
+      await call(action, {...params, text: 'authoritative'});
+      throw new AgentGatewayError('changed', 'DRAFT_REVISION_CONFLICT');
+    }
+    return call(action, params);
+  };
+  const newer = new ComposerDraft('thread-a', 'minusOne', reload());
+  await newer.restore();
+  assert.equal(newer.text, 'authoritative');
+  assert.deepEqual(newer.snapshot.recovery.map(e => e.text), ['unsaved']);
+  assert.equal(attempts, 1);
+  assert.equal(store.size, 0);
+});
+
+test('newer cleared, changed or pending values are never overwritten by a stale checkpoint', async t => {
+  const {reload, store} = checkpoints(t);
+  const base = {threadId: 'thread-a', text: 'other', revision: 'r2', attachments: []};
+  for (const current of [{...base, text: ''}, base, {...base, revision: 'r1', pendingReceipts: [
+    {threadId: 'thread-a', requestId: 'sending', action: 'sendMessage', revision: 'r1', attachmentIds: [], text: 'other'},
+  ]}]) {
+    runtime.drafts.set('thread-a', {...base, revision: 'r1'});
+    const original = new ComposerDraft('thread-a', 'conversation', reload());
+    await original.restore();
+    original.setText('local');
+    runtime.drafts.set('thread-a', current);
+    const reopened = new ComposerDraft('thread-a', 'minusOne', reload());
+    await reopened.restore();
+    assert.equal(reopened.text, current.text);
+    assert.equal(reopened.snapshot.revision, current.revision);
+    assert.deepEqual(reopened.snapshot.recovery.map(e => e.text), ['local']);
+    assert.equal(store.size, 0);
+  }
+});
+
+test('two pending surfaces on one base restore the last edit and keep the earlier one for recovery', async t => {
+  const {reload, store} = checkpoints(t);
+  for (const latest of ['conversation', 'minusOne']) {
+    const keeper = reload();
+    runtime.drafts.set('thread-a', {threadId: 'thread-a', revision: 'current', text: 'initial', attachments: []});
+    const earlier = new ComposerDraft('thread-a', latest === 'conversation' ? 'minusOne' : 'conversation', keeper);
+    const later = new ComposerDraft('thread-a', latest, keeper);
+    await Promise.all([earlier.restore(), later.restore()]);
+    earlier.setText('first');
+    later.setText('last');
+    assert.equal(store.size, 2);
+    const recovered = new ComposerDraft('thread-a', 'conversation', reload());
+    await recovered.restore();
+    assert.equal(recovered.text, 'last');
+    assert.deepEqual(recovered.snapshot.recovery.map(e => e.text), ['first']);
+    assert.equal(store.size, 0);
+  }
+});
+
+test('typing during deferred conflict preservation cannot adopt the other writer’s revision after a cut', async t => {
+  const {reload} = checkpoints(t);
+  const from = {threadId: 'thread-a', revision: 'r0', text: '', attachments: []};
+  runtime.drafts.set('thread-a', from);
+  const writer = new ComposerDraft('thread-a', 'conversation', reload());
+  await writer.restore();
+  const call = runtime.callAgent;
+  const archiving = deferred(), unblock = deferred();
+  const attempts = [];
+  runtime.callAgent = async (action, params) => {
+    if (action === 'composer/write') {
+      attempts.push(params.revision);
+      if (params.revision === 'r0') {
+        runtime.drafts.set('thread-a', {...from, text: 'B', revision: 'r1'});
+        throw new AgentGatewayError('changed', 'DRAFT_REVISION_CONFLICT');
+      }
+    }
+    if (action === 'composer/preserveDraft' && params.text === 'A') {
+      archiving.resolve();
+      await unblock.promise;
+    }
+    return call(action, params);
+  };
+  writer.setText('A');
+  const first = assert.rejects(writer.flush(), e => e.code === 'DRAFT_REVISION_CONFLICT');
+  await archiving.promise;
+  writer.setText('AB');
+  const restored = new ComposerDraft('thread-a', 'minusOne', reload());
+  try {
+    await restored.restore();
+    assert.equal(restored.text, 'B');
+    assert.equal(restored.snapshot.revision, 'r1');
+    assert.deepEqual(restored.snapshot.recovery.map(e => e.text), ['AB']);
+  } finally {
+    unblock.resolve();
+    await first;
+  }
+  assert.deepEqual(attempts, ['r0'], 'stale input never gains r1');
+  assert.equal(runtime.drafts.get('thread-a').text, 'B');
+});
+
+test('a failed oversized save survives controller remount until the exact edit is durably acknowledged', async t => {
+  const {snapshot} = checkpoints(t);
+  let holds = 0;
+  const keeper = createChatHotCutKeeper(snapshot,
+    {enabled: true, holdUnsaved() { holds++; return () => { holds--; }; }});
+  runtime.drafts.set('thread-a', {threadId: 'thread-a', revision: 'r0', text: 'original', attachments: []});
+  const slot = new ComposerDraft('thread-a', 'minusOne', keeper);
+  await slot.restore();
+  const call = runtime.callAgent;
+  const attempted = [], large = '星'.repeat(8600);
+  let blocked = true;
+  runtime.callAgent = async (action, params) => {
+    if (action === 'composer/write') {
+      attempted.push([params.revision, params.text === large]);
+      if (blocked) throw new AgentGatewayError('interrupted');
+    }
+    return call(action, params);
+  };
+  slot.setText(large);
+  await assert.rejects(slot.flush(), /interrupted/);
+  assert.equal(holds, 1);
+  const remount = new ComposerDraft('thread-a', 'conversation', keeper);
+  await assert.rejects(remount.restore(), /interrupted/);
+  assert.equal(holds, 1);
+  blocked = false;
+  await Promise.all([remount.restore(), new ComposerDraft('thread-a', 'minusOne', keeper).restore()]);
+  assert.equal(remount.text, large);
+  assert.equal(runtime.drafts.get('thread-a').text, large);
+  assert.deepEqual(attempted, Array(3).fill(['r0', true]), 'a single retry per failed attempt');
+  assert.equal(holds, 0);
+  assert.equal(runtime.calls.length, 0);
+});
+
+test('ABA cannot write the same text back after another surface sends and clears it', async t => {
+  const {reload, store} = checkpoints(t);
+  const keeper = reload();
+  const a = new ComposerDraft('thread-a', 'minusOne', keeper);
+  const b = new ComposerDraft('thread-a', 'conversation', keeper);
+  await Promise.all([a.restore(), b.restore()]);
+  const call = runtime.callAgent, attempts = [];
+  runtime.callAgent = async (action, params) => {
+    if (action === 'composer/write') {
+      attempts.push(params.revision);
+      if (params.revision !== (runtime.drafts.get(params.threadId)?.revision ?? ''))
+        throw new AgentGatewayError('conflict', 'DRAFT_REVISION_CONFLICT');
+    }
+    return call(action, params);
+  };
+  a.setText('x');
+  b.setText('x');
+  const saved = await b.flush();
+  await call('composer/submit', {threadId: 'thread-a', revision: saved.revision, requestId: 'sent'});
+  const empty = runtime.drafts.get('thread-a');
+  assert.equal(empty.text, '');
+  await assert.rejects(a.flush(), e => e.code === 'DRAFT_REVISION_CONFLICT');
+  assert.deepEqual(attempts, ['', '']);
+  assert.equal(runtime.drafts.get('thread-a').text, '');
+  assert.equal(runtime.drafts.get('thread-a').revision, empty.revision);
+  assert.equal(store.size, 0);
+  assert.equal(runtime.calls.length, 1);
+});
+
+test('edits during a local attachment mutation rebase onto its confirmed revision and keep attachments', async t => {
+  const {reload} = checkpoints(t);
+  const writer = new ComposerDraft('thread-a', 'conversation', reload());
+  await writer.restore();
+  const picker = deferred(), selection = deferred();
+  const attachment = {id: 'file-1', name: 'first', mime: 'text/plain', size: 10};
+  const picking = writer.mutate(async before => {
+    picker.resolve();
+    await selection.promise;
+    const after = {...before, revision: 'attached', attachments: [attachment]};
+    runtime.drafts.set('thread-a', after);
+    return after;
+  });
+  await picker.promise;
+  writer.setText('caption');
+  selection.resolve();
+  await picking;
+  const reopened = new ComposerDraft('thread-a', 'minusOne', reload());
+  await reopened.restore();
+  assert.equal(reopened.text, 'caption');
+  assert.deepEqual(reopened.snapshot.attachments, [attachment]);
+});
+
+test('a just-reserved pending send atomically rejects a recovery write even without a revision change', async t => {
+  const {reload, store} = checkpoints(t);
+  const initial = {threadId: 'thread-a', revision: 'shared', text: 'sending', attachments: []};
+  runtime.drafts.set('thread-a', initial);
+  const slot = new ComposerDraft('thread-a', 'conversation', reload());
+  await slot.restore();
+  slot.setText('new pending edit');
+  const pending = {threadId: 'thread-a', requestId: 'locked', action: 'sendMessage',
+    revision: initial.revision, attachmentIds: [], text: initial.text};
+  const call = runtime.callAgent;
+  let attempts = 0;
+  runtime.callAgent = async (action, params) => {
+    if (action === 'composer/write') {
+      attempts++;
+      runtime.drafts.set('thread-a', {...initial, pendingReceipts: [pending]});
+      if (params.requireNoPending === true) throw new AgentGatewayError('reserved', 'DRAFT_REVISION_CONFLICT');
+    }
+    return call(action, params);
+  };
+  const reopened = new ComposerDraft('thread-a', 'minusOne', reload());
+  await reopened.restore();
+  assert.equal(attempts, 1);
+  assert.equal(reopened.text, initial.text);
+  assert.equal(reopened.snapshot.revision, initial.revision);
+  assert.equal(reopened.snapshot.pending?.requestId, pending.requestId);
+  assert.deepEqual(reopened.snapshot.recovery.map(e => e.text), ['new pending edit']);
+  assert.equal(runtime.calls.length, 0);
+  assert.equal(store.size, 0);
+  runtime.callAgent = async (action, params) => {
+    if (action === 'composer/write') assert.equal('requireNoPending' in params, false, 'normal writes stay compatible');
+    return call(action, params);
+  };
+  runtime.drafts.set('thread-a', initial);
+  const ordinary = new ComposerDraft('thread-a', 'conversation', reload());
+  await ordinary.restore();
+  ordinary.setText('normal');
+  await ordinary.flush();
+  assert.equal(ordinary.snapshot.text, 'normal');
 });

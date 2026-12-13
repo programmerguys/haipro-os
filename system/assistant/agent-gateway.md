@@ -21,7 +21,7 @@ Responses over 256 KiB return `{ok:true,resultUri:"content://org.agentos.assista
 | `subscribeSession` | `{threadId,brokerEpoch?:string,afterSeq?:number}` | `{subscriptionId,streamUri}`; read-only UID-bound JSONL pipe |
 | `unsubscribeSession` | `{subscriptionId}` | `{closed:true}`; closes only this view subscription |
 | `composer/read` | `{threadId}` | `{threadId,revision,text,attachments,plugins,recovery,pendingReceipts}`; `plugins` is `[{id,name}]` in draft order, `[]` when none |
-| `composer/write` | `{threadId,revision,text}` | Draft snapshot after a revision-checked text replacement |
+| `composer/write` | `{threadId,revision,text,requireNoPending?}` | Draft snapshot after a revision-checked text replacement |
 | `composer/import` | `{threadId,text}` | Current draft snapshot after importing legacy text, with retries deduplicated by conversation and exact text |
 | `composer/move` | `{threadId:"",revision,targetThreadId}` | Target draft snapshot after moving the new-conversation draft |
 | `composer/attach` | `{threadId,expectedRevision,name,mime,uri?,menuContext?}` plus optional `extras.attachment` read-only FD | Draft snapshot with one imported attachment. Send either the FD or a granted `content:` URI. Menu Scan images may include the scan object described below. |
@@ -213,6 +213,8 @@ Composer commands require unlocked Android user 0. Other users receive `USER_UNA
 Pass `threadId:""` explicitly for the single new-conversation draft. For a real thread, use its lowercase UUID. Draft text can be empty and is stored as supplied, up to 16000 characters. A revision is an opaque string of at most 128 characters. The initial revision is `""` and a change returns a new revision. A write of identical text keeps the current revision.
 
 Write and move compare the supplied revision with the source slot. A mismatch leaves both drafts intact and returns `{ok:false,code:"DRAFT_REVISION_CONFLICT",message:"DRAFT_REVISION_CONFLICT",revision:"CURRENT_REVISION"}`. Invalid fields return `INVALID_ARGUMENT`, and a request over 48000 characters returns `REQUEST_TOO_LARGE`. A failed disk write returns `DRAFT_SAVE_FAILED`.
+
+For automatic draft recovery, pass `requireNoPending:true` to `composer/write`. The revision and the absence of a pending submission for that conversation are checked under the same lock as the write. Even if the revision matches, a pending request returns `DRAFT_REVISION_CONFLICT` with the current revision and leaves the draft and receipt intact. Read the draft again before reconciling. Omitting the flag or passing `false` preserves normal typing during delivery. The field accepts only a JSON boolean.
 
 Import ignores empty text. It loads legacy text into an empty editor. If the editor already contains different content, import adds the legacy text to the recovery list. If the current text matches, import leaves the editor as it is. Repeating the same import for the same conversation returns the current snapshot without adding a duplicate.
 

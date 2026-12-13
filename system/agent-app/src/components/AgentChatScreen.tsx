@@ -838,15 +838,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   // instead of looking tappable and ignoring the tap.
   const refreshing = props.busy || props.loading;
   const draftReady = props.draftReady ?? true;
-  // Hot cut: mirror the composer text into the native snapshot, and once the new runtime has restored a
-  // conversation's draft, bring back the newest text typed before the reload (src/chat/chatHotCutKeeper.ts).
-  const {draftSessionId: keptSessionId, draft: keptDraft, onDraftChange: applyKeptDraft} = props;
-  useEffect(() => {
-    if (!chatHotCut.enabled || !draftReady || !keptSessionId) return;
-    if (chatHotCut.reconciled(keptSessionId)) { chatHotCut.draftChanged(keptSessionId, keptDraft); return; }
-    const kept = chatHotCut.reconcile(keptSessionId, keptDraft);
-    if (kept !== null) applyKeptDraft(kept);
-  }, [draftReady, keptSessionId, keptDraft, applyKeptDraft]);
+  // The composer tracks real edits and acknowledgements independently of the text rendered here.
+  const {draftSessionId: keptSessionId, draft: keptDraft} = props;
   // Live-OS state cells: composer focus and caret, pending attachment refs (src/state/useChatStateCells.ts).
   const focusMemory = useComposerFocusMemory(keptSessionId, draftReady, keptDraft, input, keyboardVisible);
   useAttachmentMemory(keptSessionId, props.attachments);

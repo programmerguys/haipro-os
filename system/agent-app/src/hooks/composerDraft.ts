@@ -1,5 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {AgentGatewayError, callAgent, newRequestId} from '../native/agent';
+import type {ChatHotCutKeeper, PendingDraft} from '../chat/chatHotCutKeeper';
+import type {AgentSurface} from './agentSurface';
 import {record} from '../model/session';
 import {pendingKey, retireAcceptedSubmission, unconfirmedArchivePrefix, type PendingSubmission} from './submission';
 
@@ -18,11 +20,11 @@ export type ComposerSnapshot = {
   recovery: ComposerRecovery[]; pending?: ComposerSubmission;
 };
 export type ComposerSubmission = PendingSubmission & {draftRevision?: string; attachmentIds?: string[]; pluginIds?: string[]; quoteId?: string};
-type Edit = {text: string; baseText: string; recoveryId?: string};
+type Edit = {text: string; baseText: string; baseRevision: string; recoveryId?: string};
 
 type ComposerParams = {
   'composer/read': {threadId: string};
-  'composer/write': {threadId: string; revision: string; text: string};
+  'composer/write': {threadId: string; revision: string; text: string; requireNoPending?: boolean};
   'composer/import': {threadId: string; text: string};
   'composer/move': {threadId: string; revision: string; targetThreadId: string};
   'composer/preserveDraft': {threadId: string; recoveryId: string; text: string};
@@ -110,7 +112,13 @@ export class ComposerDraft {
   private saving?: Promise<ComposerSnapshot>;
 
   private readonly threadId: string;
-  constructor(threadId: string) { this.threadId = threadId; }
+  private readonly surface: AgentSurface;
+  private readonly keeper: ChatHotCutKeeper | null;
+  constructor(threadId: string, surface: AgentSurface, keeper: ChatHotCutKeeper | null) {
+    this.threadId = threadId;
+    this.surface = surface;
+    this.keeper = threadId && keeper?.enabled ? keeper : null;
+  }
 
   get text() { return this.edit?.text ?? this.saved?.text ?? ''; }
   get snapshot() { return this.saved; }
@@ -147,6 +155,29 @@ export class ComposerDraft {
 
   private read() { return composerCall('composer/read', {threadId: this.threadId}); }
 
+  /** A hot cut may have stopped a save before the write, or just lost its reply.
+   * Only the captured base authorizes replay. A newer revision, even with empty text,
+   * belongs to the other writer. Never turn a recovered draft into a submission. */
+  private async recoverEdit(edit: PendingDraft, superseded: boolean): Promise<void> {
+    let current = await this.read();
+    if (current.text === edit.text) return;
+    if (!superseded && current.revision === edit.revision && !current.pending) {
+      try {
+        const saved = await composerCall('composer/write', {threadId: this.threadId, revision: edit.revision, text: edit.text, requireNoPending: true});
+        if (saved.text !== edit.text) throw new AgentGatewayError('Unconfirmed draft save', 'DRAFT_SAVE_FAILED');
+        return;
+      } catch (problem) {
+        if (!isDraftRevisionConflict(problem)) throw problem;
+        current = await this.read();
+      }
+    }
+    if (edit.text && current.text !== edit.text && current.pending?.text !== edit.text.trim()) {
+      const saved = await composerCall('composer/preserveDraft', {threadId: this.threadId, recoveryId: edit.id, text: edit.text});
+      if (!saved.recovery.some(item => item.id === edit.id && item.text === edit.text))
+        throw new AgentGatewayError('Unconfirmed draft recovery', 'DRAFT_SAVE_FAILED');
+    }
+  }
+
   restore(): Promise<{saveError?: unknown}> {
     return this.enqueue(async () => {
       const key = legacyDraftKey(this.threadId);
@@ -176,6 +207,7 @@ export class ComposerDraft {
             await AsyncStorage.removeItem(name);
         }
       }
+      if (this.keeper) await this.keeper.reconcile(this.threadId, (edit, superseded) => this.recoverEdit(edit, superseded));
       this.saved = await this.read();
       const sourceChanged = legacy !== null && !awaitingLegacyReceipt && await AsyncStorage.getItem(key) !== legacy;
       if (legacy !== null && !awaitingLegacyReceipt && !sourceChanged) await AsyncStorage.removeItem(key);
@@ -206,13 +238,34 @@ export class ComposerDraft {
   }
 
   setText(text: string): void {
-    this.edit = {text, baseText: this.edit?.baseText ?? this.saved?.text ?? ''};
+    // The snapshot may already reflect another writer while a conflict is being
+    // archived. New keystrokes still descend from the text the user was editing.
+    this.edit = {text, baseText: this.edit?.baseText ?? this.saved?.text ?? '',
+      baseRevision: this.edit?.baseRevision ?? this.saved?.revision ?? ''};
+    this.checkpoint(this.edit, false);
+  }
+
+  private checkpoint(edit: Edit, rebase: boolean) {
+    if (!this.keeper || !this.saved) return;
+    edit.recoveryId ??= newRequestId();
+    this.keeper.checkpoint(this.threadId, this.surface, {text: edit.text, revision: edit.baseRevision, id: edit.recoveryId}, rebase);
+  }
+
+  private retire(edit: Edit) {
+    if (edit.recoveryId) this.keeper?.acknowledge(this.threadId, this.surface, edit.recoveryId);
+    if (this.edit === edit) this.edit = undefined;
   }
 
   private acceptWrite(snapshot: ComposerSnapshot, edit?: Edit): void {
+    const previous = this.saved;
     this.saved = snapshot;
-    if (this.edit === edit) this.edit = undefined;
-    else if (this.edit) this.edit.baseText = snapshot.text;
+    if (edit) this.retire(edit);
+    if (this.edit && this.edit.baseRevision === previous?.revision && this.edit.baseText === previous.text) {
+      // A successful local mutation (including attachment changes) advances both together.
+      this.edit.baseText = snapshot.text;
+      this.edit.baseRevision = snapshot.revision;
+      this.checkpoint(this.edit, true);
+    }
   }
 
   flush(): Promise<ComposerSnapshot> {
@@ -227,19 +280,27 @@ export class ComposerDraft {
   }
 
   private async writeEdits(): Promise<ComposerSnapshot> {
+    try { return await this.persistEdits(); }
+    catch (problem) {
+      if (this.edit?.recoveryId) this.keeper?.failed(this.threadId, this.surface, this.edit.recoveryId);
+      throw problem;
+    }
+  }
+
+  private async persistEdits(): Promise<ComposerSnapshot> {
     if (!this.saved) throw new AgentGatewayError('Draft is unavailable', 'DRAFT_RESTORE_UNAVAILABLE');
     let refreshed = false;
     while (this.edit) {
       const edit = this.edit;
-      if (edit.text === this.saved.text) { this.edit = undefined; break; }
-      if (edit.baseText !== this.saved.text) {
+      if (edit.text === this.saved.text) { this.retire(edit); break; }
+      if (edit.baseRevision !== this.saved.revision || edit.baseText !== this.saved.text) {
         edit.recoveryId ??= newRequestId();
         this.saved = await composerCall('composer/preserveDraft', {threadId: this.threadId, recoveryId: edit.recoveryId, text: edit.text});
-        if (this.edit === edit) this.edit = undefined;
+        this.retire(edit);
         throw new AgentGatewayError('Composer edit saved for recovery', 'DRAFT_REVISION_CONFLICT');
       }
       try {
-        this.acceptWrite(await composerCall('composer/write', {threadId: this.threadId, revision: this.saved.revision, text: edit.text}), edit);
+        this.acceptWrite(await composerCall('composer/write', {threadId: this.threadId, revision: edit.baseRevision, text: edit.text}), edit);
       } catch (problem) {
         if (!isDraftRevisionConflict(problem) || refreshed) throw problem;
         this.saved = await this.read();

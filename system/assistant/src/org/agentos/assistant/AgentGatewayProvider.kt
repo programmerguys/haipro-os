@@ -296,7 +296,7 @@ class AgentGatewayProvider : ContentProvider() {
             "subscribeSession" -> return subscribe(input, callerUid)
             "unsubscribeSession" -> return unsubscribe(input.getString("subscriptionId"), callerUid)
             AgentGatewayProtocol.COMPOSER_READ -> return ComposerState.read(preferences(), thread)
-            AgentGatewayProtocol.COMPOSER_WRITE -> return ComposerState.write(preferences(), thread, input.getString("revision"), input.getString("text"))
+            AgentGatewayProtocol.COMPOSER_WRITE -> return ComposerState.write(preferences(), input)
             AgentGatewayProtocol.COMPOSER_IMPORT -> return ComposerState.importLegacy(preferences(), thread, input.getString("text"))
             AgentGatewayProtocol.COMPOSER_MOVE -> return ComposerDelivery.move(context!!, input)
             AgentGatewayProtocol.COMPOSER_RECEIPT, AgentGatewayProtocol.COMPOSER_SUBMIT,

@@ -20,74 +20,79 @@ function runtime(native, now = () => 0) {
   return createChatHotCutKeeper(createStateSnapshot(native), {enabled: true, now});
 }
 
-test('a draft typed right before the hot cut comes back in the new runtime', () => {
+const idA = 'af14094a-fa60-40dc-a9f4-047695ae786a';
+const idB = 'c0400088-3850-4034-b803-4352935e4be4';
+const edit = (text, id = idA, revision = 'r1') => ({id, revision, text});
+
+test('the latest unacknowledged edit recovers once across both surfaces', async () => {
   const native = fakeNativeStore();
   const before = runtime(native);
-  assert.equal(before.reconcile('s1', ''), null, 'nothing kept yet');
-  before.draftChanged('s1', 'hel');
-  before.draftChanged('s1', 'hello wor');
-  // Reload: the composer's async store only had "hel" when the runtime went away.
+  await before.reconcile('s1', assert.fail);
+  before.checkpoint('s1', 'conversation', edit('hel'));
+  before.checkpoint('s1', 'conversation', edit('hello wor', idB));
+  before.acknowledge('s1', 'conversation', idA);
+  before.checkpoint('s1', 'conversation', edit('late', idA), true);
+  await before.reconcile('s1', assert.fail);
+  const after = runtime(native), recovered = [];
+  await Promise.all([after.reconcile('s1', e => recovered.push(e)), after.reconcile('s1', assert.fail)]);
+  assert.deepEqual(recovered, [edit('hello wor', idB)]);
+  assert.equal(native.store.size, 0);
+});
+
+test('rendered text and stale pre-revision mirrors cannot become writes', async () => {
+  const native = fakeNativeStore();
+  createStateSnapshot(native).saveDraft('s1', 'already cleared elsewhere');
+  native.store.set('draft/pending-v2/conversation/s1', 'malformed');
+  const before = runtime(native);
+  await before.reconcile('s1', assert.fail);
+  before.checkpoint('', 'conversation', edit('no session'));
+  assert.equal(native.writes.length, 1);
+});
+
+test('the pending delete stays distinct from a missing draft until acknowledged', async () => {
+  const native = fakeNativeStore();
+  const a = runtime(native);
+  for (const text of ['n', '你好', '你好 a', '你好', '你', '']) a.checkpoint('s1', 'minusOne', edit(text));
+  const next = runtime(native), saved = [];
+  await next.reconcile('s1', e => saved.push(e));
+  assert.deepEqual(saved, [edit('')]);
+  next.checkpoint('s1', 'minusOne', edit('', idB));
+  next.acknowledge('s1', 'minusOne', idB);
+  assert.equal(native.store.size, 0);
+  await runtime(native).reconcile('s1', assert.fail);
+});
+
+test('an oversized checkpoint removes the stale short edit', async () => {
+  const native = fakeNativeStore(), a = runtime(native);
+  a.checkpoint('s1', 'conversation', edit('short'));
+  a.checkpoint('s1', 'conversation', edit('y'.repeat(MAX_VALUE_BYTES + 1), idB));
+  assert.equal(native.store.size, 0);
+  await runtime(native).reconcile('s1', assert.fail);
+});
+
+test('sessions and the two entry points keep independent pending operations', async () => {
+  const native = fakeNativeStore(), a = runtime(native);
+  a.checkpoint('s1', 'conversation', edit('one'));
+  a.checkpoint('s1', 'minusOne', edit('two', idB));
+  a.checkpoint('s2', 'conversation', edit('three'));
+  const after = runtime(native), saved = [];
+  await after.reconcile('s2', e => saved.push(e.text));
+  await after.reconcile('s1', e => saved.push(e.text));
+  assert.deepEqual(saved, ['three', 'one', 'two']);
+});
+
+test('a failed recovery retries, without deleting an edit that arrived during acknowledgement', async () => {
+  const native = fakeNativeStore();
+  runtime(native).checkpoint('s1', 'conversation', edit('one'));
   const after = runtime(native);
-  assert.equal(after.reconcile('s1', 'hel'), 'hello wor');
-  assert.equal(after.reconcile('s1', 'hel'), null, 'once per conversation per runtime');
-});
-
-test('nothing is mirrored before the conversation draft is restored, so the restore blank never erases it', () => {
-  const native = fakeNativeStore();
-  runtime(native).reconcile('s1', '') ;
-  const first = runtime(native);
-  first.draftChanged('s1', 'x'); // not reconciled in this runtime yet: ignored
-  assert.equal(native.writes.length, 0);
-  first.reconcile('s1', '');
-  first.draftChanged('s1', 'draft');
-  const second = runtime(native);
-  second.draftChanged('s1', ''); // the composer shows '' while restoring
-  assert.equal(second.reconcile('s1', ''), 'draft');
-});
-
-test('the same draft as restored needs no change, and clearing the draft clears the key', () => {
-  const native = fakeNativeStore();
-  const a = runtime(native);
-  a.reconcile('s1', '');
-  a.draftChanged('s1', 'same');
-  assert.equal(runtime(native).reconcile('s1', 'same'), null);
-  a.draftChanged('s1', '');
-  assert.equal(native.store.has('draft/s1'), false);
-  assert.equal(runtime(native).reconcile('s1', 'old text'), null);
-});
-
-test('backspacing char by char to empty leaves nothing for the next runtime to resurrect (-1 composer)', () => {
-  const native = fakeNativeStore();
-  const a = runtime(native);
-  a.reconcile('s1', '');
-  for (const text of ['n', '你', '你好', '你好 a', '你好 ab']) a.draftChanged('s1', text);
-  for (const text of ['你好 a', '你好 ', '你好', '你', '']) a.draftChanged('s1', text);
-  assert.equal(native.store.has('draft/s1'), false, 'the empty draft removes the key');
-  // A second surface on the same runtime (the conversation Activity) restores the emptied draft: still nothing.
-  a.draftChanged('s1', '');
-  assert.equal(native.store.has('draft/s1'), false);
-  // Reload, then re-entry with the composer's own store already empty: no older text comes back.
-  assert.equal(runtime(native).reconcile('s1', ''), null);
-});
-
-test('a draft over 16 KB is not written and removes the older one (never resurrect a shorter draft)', () => {
-  const native = fakeNativeStore();
-  const a = runtime(native);
-  a.reconcile('s1', '');
-  a.draftChanged('s1', 'short');
-  a.draftChanged('s1', 'y'.repeat(MAX_VALUE_BYTES + 1));
-  assert.equal(native.store.has('draft/s1'), false);
-  assert.equal(runtime(native).reconcile('s1', 'y'.repeat(10)), null);
-});
-
-test('drafts of different conversations are kept apart', () => {
-  const native = fakeNativeStore();
-  const a = runtime(native);
-  a.reconcile('s1', ''); a.reconcile('s2', '');
-  a.draftChanged('s1', 'one'); a.draftChanged('s2', 'two');
-  const b = runtime(native);
-  assert.equal(b.reconcile('s2', ''), 'two');
-  assert.equal(b.reconcile('s1', ''), 'one');
+  await assert.rejects(after.reconcile('s1', async () => { throw new Error('unavailable'); }), /unavailable/);
+  await after.reconcile('s1', async current => {
+    assert.equal(current.text, 'one');
+    after.checkpoint('s1', 'conversation', edit('two', idB));
+  });
+  const saved = [];
+  await runtime(native).reconcile('s1', e => saved.push(e.text));
+  assert.deepEqual(saved, ['two']);
 });
 
 test('the reading position is throttled while scrolling, forced at scroll end, and read back after the cut', () => {
@@ -117,17 +122,17 @@ test('malformed or foreign positions are ignored', () => {
   assert.equal(runtime(native).restorePosition('v'), null);
 });
 
-test('everything is inert while hot bundles are off', () => {
+test('everything is inert while hot bundles are off', async () => {
   const native = fakeNativeStore();
   const off = createChatHotCutKeeper(createStateSnapshot(native), {enabled: false});
-  assert.equal(off.reconcile('s1', ''), null);
-  off.draftChanged('s1', 'x');
+  await off.reconcile('s1', assert.fail);
+  off.checkpoint('s1', 'conversation', edit('x'));
   off.rememberPosition('v', {mode: 'bottom'}, true);
   assert.equal(off.restorePosition('v'), null);
   assert.equal(native.writes.length, 0);
   // And with no native store at all (an older APK under a newer bundle).
   const none = createChatHotCutKeeper(createStateSnapshot(null), {enabled: true});
-  assert.equal(none.reconcile('s1', ''), null);
+  await none.reconcile('s1', assert.fail);
 });
 
 /** The StateCells keeper as the chat sees it (src/state/restoreContract.ts), recording calls. */
@@ -185,4 +190,45 @@ test('place: a focus intent comes back once, only if the input was focused, clam
   assert.equal(place.takeFocusIntent('s1', 10), null, 'once');
   assert.equal(place.takeFocusIntent('s2', 10), null, 'blurred: no refocus');
   assert.equal(place.takeFocusIntent('', 10), null);
+});
+
+test('if the snapshot cannot fit, the cut waits for the matching save acknowledgement', () => {
+  const native = fakeNativeStore();
+  let holds = 0;
+  const keeper = createChatHotCutKeeper(createStateSnapshot(native),
+    {enabled: true, holdUnsaved() { holds++; return () => { holds--; }; }});
+  const large = '你'.repeat(8000);
+  keeper.checkpoint('thread', 'conversation', edit(large));
+  keeper.checkpoint('thread', 'conversation', edit(large + '!', idB));
+  assert.equal(holds, 1);
+  keeper.acknowledge('thread', 'conversation', idA);
+  assert.equal(holds, 1);
+  keeper.acknowledge('thread', 'conversation', idB);
+  assert.equal(holds, 0);
+  keeper.checkpoint('thread', 'minusOne', edit(large));
+  keeper.checkpoint('thread', 'minusOne', edit('back to normal', idB));
+  assert.equal(holds, 0);
+});
+
+test('a live oversized edit outranks stale storage when an older save completes late', async () => {
+  const native = fakeNativeStore();
+  native.hotCutStateRemove = () => false; // disk still holds A
+  let holds = 0;
+  const keeper = createChatHotCutKeeper(createStateSnapshot(native), {
+    enabled: true, holdUnsaved() { holds++; return () => { holds--; }; },
+  });
+  await keeper.reconcile('thread', assert.fail);
+  keeper.checkpoint('thread', 'conversation', edit('small', idA));
+  const large = edit('大'.repeat(7000), idB);
+  keeper.checkpoint('thread', 'conversation', large);
+  keeper.failed('thread', 'conversation', idB);
+  keeper.checkpoint('thread', 'conversation', edit('late', idA, 'r2'), true);
+  keeper.acknowledge('thread', 'conversation', idA);
+  assert.equal(holds, 1);
+  let recovered = null;
+  await keeper.reconcile('thread', async value => { recovered = value; });
+  assert.equal(recovered?.id, idB);
+  assert.equal(recovered?.revision, large.revision);
+  assert.equal(recovered?.text.length, large.text.length);
+  assert.equal(holds, 0);
 });

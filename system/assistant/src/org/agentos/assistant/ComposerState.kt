@@ -34,7 +34,19 @@ internal object ComposerState {
 
     @JvmStatic
     @Throws(IOException::class)
-    fun write(prefs: SharedPreferences, thread: String, expected: String, text: String): JSONObject = synchronized(monitor) {
+    fun write(prefs: SharedPreferences, input: JSONObject): JSONObject =
+        write(prefs, input.getString("threadId"), input.getString("revision"), input.getString("text"),
+            input.opt("requireNoPending") == true)
+
+    @JvmStatic
+    @JvmOverloads
+    @Throws(IOException::class)
+    fun write(prefs: SharedPreferences, thread: String, expected: String, text: String,
+              requireNoPending: Boolean = false): JSONObject = synchronized(monitor) {
+        // Reservation and writing use the same lock. Reserving a send keeps its draft revision.
+        // Check before checkRevision, which may migrate a legacy draft in place.
+        if (requireNoPending && prefs.contains(pendingKey(thread)))
+            throw RevisionConflict(ComposerPreferences.draftRevision(prefs, thread))
         checkRevision(prefs, thread, expected)
         if (text != ComposerPreferences.draftText(prefs, thread)) {
             val editor = prefs.edit()

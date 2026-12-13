@@ -415,6 +415,10 @@ internal class AgentGatewayProtocol private constructor() {
             val size = when (action) {
                 COMPOSER_READ -> 1
                 COMPOSER_IMPORT -> 2
+                COMPOSER_WRITE -> if (input.has("requireNoPending")) {
+                    if (input.opt("requireNoPending") !is Boolean) throw IOException("INVALID_ARGUMENT")
+                    4
+                } else 3
                 else -> 3
             }
             if (input.length() != size) throw IOException("INVALID_ARGUMENT")

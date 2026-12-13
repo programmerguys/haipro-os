@@ -2,6 +2,7 @@ import {Animated} from 'react-native';
 import {requireOptionalNativeModule} from 'expo';
 import {createHotCutParticipant, createStateSnapshot, instrumentAnimated, type HotCutNative} from './hotCut';
 import {createVoiceHotCut, type VoiceHotCutNative} from './voiceHotCut';
+import {stateHandles} from '../state/stateHandles';
 import {createChatHotCutKeeper} from '../chat/chatHotCutKeeper';
 
 type Native = HotCutNative & {hotCutEnabled?: () => boolean};
@@ -21,7 +22,8 @@ export function hotBundlesEnabled(): boolean {
 }
 
 /** The chat's draft and reading position across a hot cut; inert while hot bundles are off. */
-export const chatHotCut = createChatHotCutKeeper(hotCutState, {enabled: hotBundlesEnabled()});
+export const chatHotCut = createChatHotCutKeeper(hotCutState, {enabled: hotBundlesEnabled(), holdUnsaved: () => hotCut.beginGesture('editor')});
+stateHandles.installDrafts(chatHotCut);
 
 /**
  * Called once from index.ts. Does nothing unless hot bundles are on (a trusted key is installed), so the

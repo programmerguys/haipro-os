@@ -13,6 +13,7 @@ public final class ComposerStateTest {
     public static void main(String[] args) throws Exception {
         protocol();
         sharedRevision();
+        guardedRecovery();
         importRecovery();
         moveAndDiskFailure();
         settlementPreservesLaterEdits();
@@ -50,6 +51,52 @@ public final class ComposerStateTest {
                 .put("threadId", THREAD).put("revision", "").put("targetThreadId", TARGET).toString()));
         rejects("INVALID_ARGUMENT", () -> AgentGatewayProtocol.request("composer/move", new JSONObject()
                 .put("threadId", "").put("revision", "").put("targetThreadId", "").toString()));
+    }
+
+    private static JSONObject writeInput(String revision, String text, Object guard) throws Exception {
+        return AgentGatewayProtocol.request("composer/write", new JSONObject().put("threadId", THREAD)
+                .put("revision", revision).put("text", text).put("requireNoPending", guard).toString());
+    }
+
+    private static void guardedRecovery() throws Exception {
+        for (Object invalid : new Object[]{JSONObject.NULL, "true", "false", 0, 1, new JSONArray(), new JSONObject()})
+            rejects("INVALID_ARGUMENT", () -> writeInput("", "restore", invalid));
+        rejects("INVALID_ARGUMENT", () -> AgentGatewayProtocol.request("composer/write",
+                writeInput("", "restore", true).put("extra", false).toString()));
+        rejects("INVALID_ARGUMENT", () -> AgentGatewayProtocol.request("composer/read",
+                new JSONObject().put("threadId", THREAD).put("requireNoPending", true).toString()));
+        MemoryPreferences prefs = new MemoryPreferences();
+        JSONObject current = ComposerState.write(prefs, writeInput("", "to send", true));
+        String revision = current.getString("revision");
+        check(!revision.isEmpty() && current.getJSONArray("pendingReceipts").length() == 0,
+                "guarded write succeeds with no in-flight request");
+        conflict(revision, () -> ComposerState.write(prefs, writeInput("", "stale", true)));
+
+        // Reproduce the interleaving exactly: read a clean slot, reserve a send under the
+        // same revision, then let a delayed recovery attempt overwrite the draft.
+        JSONObject delayed = writeInput(revision, "old hot-cut draft", true);
+        JSONObject submission = new JSONObject().put("threadId", THREAD).put("action", "sendMessage")
+                .put("revision", revision).put("requestId", "00000000-0000-4000-8000-000000000051")
+                .put("attachmentIds", new JSONArray());
+        JSONObject frozen = STORE.reserveSubmission(prefs, submission, (thread, options) -> kotlin.Unit.INSTANCE).getFirst();
+        check(revision.equals(ComposerState.read(prefs, THREAD).getString("revision")),
+                "a reservation does not advance revision");
+        var before = prefs.getAll();
+        conflict(revision, () -> ComposerState.write(prefs, delayed));
+        conflict(revision, () -> ComposerState.write(prefs, writeInput(revision, "to send", true)));
+        check(before.equals(prefs.getAll()), "guarded conflict changes neither draft nor receipt");
+        check(ComposerState.write(prefs, TARGET, "", "other", true).getString("text").equals("other"),
+                "pending marker is local to the original thread");
+        JSONObject edited = ComposerState.write(prefs, writeInput(revision, "new typing", false));
+        check(edited.getString("text").equals("new typing") && edited.getJSONArray("pendingReceipts").length() == 1,
+                "explicit false allows normal edits during delivery");
+        String latest = edited.getString("revision");
+        JSONObject next = ComposerState.write(prefs, writeInput(latest, "newer typing", null));
+        check(next.getString("text").equals("newer typing") && next.getJSONArray("pendingReceipts").length() == 1,
+                "missing guard retains original behavior");
+        STORE.finishSubmission(prefs, frozen, true);
+        check(ComposerState.write(prefs, writeInput(next.getString("revision"), "restored", true))
+                .getString("text").equals("restored"), "guarded writes resume after settlement");
     }
 
     private static void sharedRevision() throws Exception {
@@ -559,6 +606,9 @@ public final class ComposerStateTest {
                 .put("options", new JSONObject().put("attachments", new JSONArray().put(legacyPhoto)));
         pending.edit().putString("composer-request-" + pendingId, previous.toString())
                 .putString("composer." + THREAD + ".pendingRequest", pendingId).apply();
+        var unmigrated = pending.getAll();
+        conflict("", () -> ComposerState.write(pending, writeInput("", "restore", true)));
+        check(unmigrated.equals(pending.getAll()), "guard runs before legacy menu migration");
         JSONObject released = STORE.releaseSubmission(pending, THREAD, pendingId);
         check(released.getJSONArray("recovery").length() == 0 && released.getString("text").equals(prompt)
                 && released.getJSONArray("pendingReceipts").length() == 0, "first release after upgrade keeps one migrated draft");

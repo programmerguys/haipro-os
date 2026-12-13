@@ -469,6 +469,12 @@ taku_call "$D" manageSystemAi '{"operation":"setComposerScreenshots","enabled":t
 
 Use a lowercase conversation UUID or `threadId:""` for the new-chat slot. Locked user 0 returns `USER_LOCKED` and other users return `USER_UNAVAILABLE`. Drafts return `{threadId,revision,text,attachments,plugins,recovery,pendingReceipts}`; attachments carry `{id,name,mime,size}` and plugins `{id,name}`. Write uses the current revision (initial `""`), preserves up to 16,000 characters, clears on empty input, and leaves the revision unchanged for identical text. `DRAFT_REVISION_CONFLICT` returns the current revision; re-read then reconcile. Other errors: `INVALID_ARGUMENT`, `REQUEST_TOO_LARGE` (>48,000 characters), `DRAFT_SAVE_FAILED`.
 
+Use `requireNoPending:true` for automatic recovery of a saved draft. A send can reserve the draft without changing its revision. With this flag, a pending send in the same conversation returns `DRAFT_REVISION_CONFLICT` with the current revision, even for identical text. The draft and receipt remain intact. Re-read `composer/read` and reconcile pending receipts before retrying. Omit the flag or pass `false` for ordinary typing. Non-boolean values return `INVALID_ARGUMENT`.
+
+```sh
+taku_call "$D" composer/write '{"threadId":"THREAD_UUID","revision":"SAVED_REVISION","text":"Recovered draft","requireNoPending":true}'
+```
+
 `composer/attach` takes `{threadId,expectedRevision,name,mime}` and a read-only FD in `extras["attachment"]`; shell clients can add `uri` after granting the assistant read access to the `content:` URI. The shell command cannot carry an FD. Limit is eight files and 20,000,000 bytes each. Errors: `ATTACHMENT_LIMIT`, `ATTACHMENT_TOO_LARGE`, `ATTACHMENT_UNAVAILABLE`, `ATTACHMENT_ACCESS_DENIED`.
 
 For a scanned menu image, include optional `menuContext`, for example `{"menuText":"Soup 12","dishes":[{"name":"Soup","printedPrice":"12","bounds":[0.1,0.2,0.8,0.3]}]}`. Bounds are fractions of the original photo in left, top, right, bottom order. The gateway requires an image MIME type, a JSON object with a string `menuText` and an array `dishes`, and at most 16,000 serialized characters (`INVALID_ARGUMENT`). Write the user's words to the draft and submit the photo's attachment ID. The model receives the scan as untrusted context. The editor shows the photo and the user's words. Restoring a failed task recovers the photo and its scan together.

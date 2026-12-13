@@ -3,12 +3,9 @@
  * and the reading position per view, each as one small key in the native HotCutStateSnapshot (≤ 16 KB
  * per value; see src/native/hotCut.ts). Pure logic, no React import, so node tests drive it.
  *
- * Draft. The composer's own draft store saves asynchronously, so the last keystrokes before a reload
- * could be lost. Every change is mirrored here (one ~100-byte append, synchronous). When the new runtime
- * has restored a conversation's draft, [reconcile] returns the mirrored text once if it differs: it is
- * by construction the newest text typed on this device. Before a conversation's draft is ready nothing
- * is mirrored (the composer shows '' while it restores, which must not erase the mirror). An empty draft
- * removes the key; one over the limit removes it too (never resurrect an older, shorter draft).
+ * Draft. Only a real pending edit is checkpointed synchronously, before the async write. A
+ * renderer can show an empty placeholder or stale text without owning a write. The previous
+ * draft/<thread> mirror has no base revision and is never replayed. Pending clear is a record too.
  *
  * Position. The in-memory position cache dies with the runtime; the last position per view is written
  * here at most every [scrollIntervalMs] while scrolling, and always at scroll end, then read back when
@@ -16,16 +13,31 @@
  *
  * Every call is a no-op while `enabled` is false (hot bundles off: no native store).
  */
+import type {AgentSurface} from '../hooks/agentSurface';
 import type {ScrollPosition} from './chatWindow';
 
 export type ChatHotCutState = {
   saveDraft: (sessionId: string, text: string) => boolean;
   restoreDraft: (sessionId: string) => string | null;
+  draftSavedAt: (sessionId: string) => number | null;
   savePosition: (surfaceId: string, position: unknown) => boolean;
   restorePosition: (surfaceId: string) => unknown;
 };
 
-type Options = {enabled: boolean; now?: () => number; scrollIntervalMs?: number};
+export type PendingDraft = {id: string; revision: string; text: string};
+const draftKey = (thread: string, surface: AgentSurface) => `pending-v2/${surface}/${thread}`;
+
+function pendingDraft(value: string | null): PendingDraft | null {
+  if (!value) return null;
+  try {
+    const edit = JSON.parse(value);
+    if (typeof edit?.id !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(edit.id) ||
+      typeof edit.revision !== 'string' || typeof edit.text !== 'string' || edit.text.length > 16000) return null;
+    return {id: edit.id, revision: edit.revision, text: edit.text};
+  } catch { return null; }
+}
+
+type Options = {enabled: boolean; now?: () => number; scrollIntervalMs?: number; holdUnsaved?: () => () => void};
 
 export const SCROLL_INTERVAL_MS = 250;
 
@@ -45,33 +57,85 @@ export function createChatHotCutKeeper(state: ChatHotCutState | null | undefined
   const enabled = options.enabled && !!state;
   const now = options.now ?? (() => Date.now());
   const interval = options.scrollIntervalMs ?? SCROLL_INTERVAL_MS;
-  const reconciled = new Set<string>();
-  const lastDraft = new Map<string, string>();
+  // One startup reconciliation per conversation, shared by the Activity and the -1 page.
+  const restored = new Set<string>();
+  const restoring = new Map<string, Promise<void>>();
+  type Unmirrored = {edit: PendingDraft; at: number; retry: boolean; release: () => void};
+  const unsaved = new Map<string, Unmirrored>();
+  let sequence = 0;
   const lastWrite = new Map<string, number>();
   const lastPosition = new Map<string, string>();
 
   return {
     get enabled() { return enabled; },
-    /**
-     * The conversation's own draft is ready (restored as `restored`). Returns the text to put in the
-     * composer instead, once per conversation per runtime, or null to keep what is there.
-     */
-    reconcile(sessionId: string, restored: string): string | null {
-      if (!enabled || !sessionId || reconciled.has(sessionId)) return null;
-      reconciled.add(sessionId);
-      const kept = state!.restoreDraft(sessionId);
-      lastDraft.set(sessionId, restored);
-      if (kept === null || kept === restored) return null;
-      return kept;
+    /** Neither surface may replay the other's in-flight writes from this runtime. */
+    reconcile(session: string, recover: (edit: PendingDraft, superseded: boolean) => Promise<void>): Promise<void> {
+      if (!enabled || !session) return Promise.resolve();
+      const existing = restoring.get(session);
+      if (existing) return existing;
+      const ready = Promise.resolve().then(async () => {
+        const pending: {edit: PendingDraft; at: number; acknowledge: () => void}[] = [];
+        for (const surface of ['conversation', 'minusOne'] as const) {
+          const key = draftKey(session, surface);
+          const held = unsaved.get(key);
+          if (held?.retry) {
+            // Nothing went to disk. Keep the edit and its guard across a controller
+            // remount until this exact save or conflict archive is acknowledged.
+            pending.push({edit: held.edit, at: held.at, acknowledge() {
+              if (unsaved.get(key) !== held) return;
+              held.release();
+              unsaved.delete(key);
+            }});
+          } else if (!held && !restored.has(session)) {
+            const raw = state!.restoreDraft(key);
+            const edit = pendingDraft(raw);
+            const at = edit && state!.draftSavedAt(key);
+            if (edit && at !== null) pending.push({edit, at, acknowledge() {
+              if (state!.restoreDraft(key) === raw) state!.saveDraft(key, '');
+            }});
+          }
+        }
+        // On the same base, archive the older edit first. A cut between the two
+        // operations still leaves the newer checkpoint for the next runtime.
+        pending.sort((a, b) => a.at - b.at);
+        for (const [index, {edit, acknowledge}] of pending.entries()) {
+          await recover(edit, pending[index + 1]?.edit.revision === edit.revision);
+          acknowledge();
+        }
+        restored.add(session);
+      }).finally(() => { restoring.delete(session); });
+      restoring.set(session, ready);
+      return ready;
     },
-    /** The composer text changed; mirrored only after [reconcile] ran for this conversation. */
-    draftChanged(sessionId: string, text: string) {
-      if (!enabled || !sessionId || !reconciled.has(sessionId) || lastDraft.get(sessionId) === text) return;
-      lastDraft.set(sessionId, text);
-      state!.saveDraft(sessionId, text);
+    /** A later edit (including one from a remounted controller) owns its own acknowledgement. */
+    checkpoint(session: string, surface: AgentSurface, edit: PendingDraft, rebase = false) {
+      if (!enabled || !session) return;
+      const key = draftKey(session, surface);
+      const hold = unsaved.get(key);
+      // Failed removal can leave an older record on disk. Its owner cannot
+      // replace or release a newer, unmirrored edit held in this runtime.
+      if (rebase && (hold?.edit.id ?? pendingDraft(state!.restoreDraft(key))?.id) !== edit.id) return;
+      if (state!.saveDraft(key, JSON.stringify(edit))) {
+        hold?.release();
+        unsaved.delete(key);
+      } else {
+        // Oversize or failed mirrors must never leave an older prefix eligible for replay.
+        state!.saveDraft(key, '');
+        unsaved.set(key, {edit, at: ++sequence, retry: false, release: hold?.release ?? options.holdUnsaved?.() ?? (() => {})});
+      }
     },
-    /** Whether [reconcile] already ran for the conversation (so changes are mirrored). */
-    reconciled: (sessionId: string) => reconciled.has(sessionId),
+    failed(session: string, surface: AgentSurface, id: string) {
+      const hold = unsaved.get(draftKey(session, surface));
+      if (hold?.edit.id === id) hold.retry = true;
+    },
+    acknowledge(session: string, surface: AgentSurface, id: string) {
+      if (!enabled || !session) return;
+      const key = draftKey(session, surface);
+      const hold = unsaved.get(key);
+      if (hold && hold.edit.id !== id) return;
+      if (hold) { hold.release(); unsaved.delete(key); }
+      if (pendingDraft(state!.restoreDraft(key))?.id === id) state!.saveDraft(key, '');
+    },
     /** Scrolled to `position`; `force` at scroll end. */
     rememberPosition(viewKey: string, position: ScrollPosition, force = false) {
       if (!enabled || !viewKey) return;

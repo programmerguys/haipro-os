@@ -125,7 +125,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                 String thread = input.optString("threadId");
                 switch (method) {
                     case AgentGatewayProtocol.COMPOSER_READ: result = ComposerState.read(prefs, thread); break;
-                    case AgentGatewayProtocol.COMPOSER_WRITE: result = ComposerState.write(prefs, thread, input.getString("revision"), input.getString("text")); break;
+                    case AgentGatewayProtocol.COMPOSER_WRITE: result = ComposerState.write(prefs, input); break;
                     case AgentGatewayProtocol.COMPOSER_MOVE: result = ComposerDelivery.move(context, input); break;
                     case AgentGatewayProtocol.COMPOSER_CREATE_THREAD: result = (JSONObject) AgentGatewayProtocol.clean(ComposerDelivery.createThread(), 0); break;
                     case AgentGatewayProtocol.COMPOSER_PRESERVE_DRAFT: result = ComposerState.preserveDraft(prefs, thread, input.getString("recoveryId"), input.getString("text")); break;

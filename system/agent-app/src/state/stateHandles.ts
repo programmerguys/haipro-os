@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import type {ChatPlaceKeeper} from '../chat/chatHotCutKeeper';
+import type {ChatPlaceKeeper, ChatHotCutKeeper} from '../chat/chatHotCutKeeper';
 import type {AgentStateKeeper} from './restoreContract';
 
 /**
@@ -8,6 +8,7 @@ import type {AgentStateKeeper} from './restoreContract';
  * natives. agentState.ts installs the handles when it is evaluated, which is before any screen renders (the chat
  * screen and the root layout import it statically); until then, and in tests, both are null and callers no-op.
  */
+let drafts: ChatHotCutKeeper | null = null;
 const handles: {place: ChatPlaceKeeper | null; keeper: AgentStateKeeper | null} = {place: null, keeper: null};
 
 export const stateHandles = {
@@ -15,6 +16,8 @@ export const stateHandles = {
     handles.place = place;
     handles.keeper = keeper;
   },
+  installDrafts(chat: ChatHotCutKeeper | null): void { drafts = chat; },
+  drafts: (): ChatHotCutKeeper | null => drafts,
   place: (): ChatPlaceKeeper | null => handles.place,
   keeper: (): AgentStateKeeper | null => handles.keeper,
 };
