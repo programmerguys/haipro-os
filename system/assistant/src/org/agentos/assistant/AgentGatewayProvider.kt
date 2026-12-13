@@ -492,11 +492,14 @@ class AgentGatewayProvider : ContentProvider() {
             result.put("request", JSONObject().put("prompt", LegacyMenuFrame.userText(raw.optString("prompt")))
                 .put("hasAttachments", (raw.optJSONArray("attachments")?.length() ?: 0) > 0))
             if (runtime.isFile) {
-                val raw = readObject(runtime)
+                val info = readObject(runtime)
                 val visible = JSONObject()
-                for (key in arrayOf("turnStarted", "turnId", "threadId", "conversationId")) if (raw.has(key)) visible.put(key, raw.get(key))
+                for (key in arrayOf("turnStarted", "turnId", "threadId", "conversationId")) if (info.has(key)) visible.put(key, info.get(key))
                 result.put("runtime", visible)
-                if (result.has("task")) result.getJSONObject("task").put("turnStarted", raw.optBoolean("turnStarted"))
+                result.optJSONObject("task")?.let { view ->
+                    view.put("turnStarted", info.optBoolean("turnStarted"))
+                    if (raw.opt("id") == taskId) TaskDetails.projectLocalFailure(view, info, taskId, threadId)
+                }
             }
         }
         return result

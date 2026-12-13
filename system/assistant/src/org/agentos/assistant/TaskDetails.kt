@@ -44,6 +44,28 @@ internal object TaskDetails {
             .put("message", state.optString("message"))
     }
 
+    /** Only the signed UI's session snapshot uses this projection. Keep readTaskDetail,
+     * notifications, persisted messages and ordinary providers unchanged. */
+    @JvmStatic
+    fun projectLocalFailure(view: JSONObject, runtime: JSONObject, taskId: String, threadId: String) {
+        if (runtime.opt("runtime") != "liveos-local" || runtime.opt("turnStarted") != true ||
+            view.opt("state") != "failed" || view.has("messageCode") || view.opt("id") != taskId ||
+            runtime.opt("taskId") != taskId || runtime.opt("threadId") != threadId ||
+            runtime.opt("conversationId") != threadId || !validTaskId(taskId) || !AgentGatewayProtocol.isUuid(threadId)) return
+        val code = view.opt("message") as? String ?: return
+        if (!code.matches(Regex("[A-Z][A-Z0-9_]{1,95}"))) return
+        val turnId = runtime.opt("turnId") as? String ?: return
+        if (!AgentGatewayProtocol.isUuid(turnId)) return
+        // A missing, stale or malformed notice cannot establish whether the edit took effect.
+        view.put("message", "本次修改未完成。无法确认这次修改是否生效，请先检查当前版本。")
+        val notice = runtime.optJSONObject("localFailure") ?: return
+        if (notice.opt("taskId") != taskId || notice.opt("threadId") != threadId ||
+            notice.opt("turnId") != turnId || notice.opt("code") != code) return
+        val text = notice.opt("message") as? String ?: return
+        if (text.length !in 1..160 || text.any { it.isISOControl() }) return
+        view.put("errorCode", code).put("message", text)
+    }
+
     private fun taskDirectory(filesDir: File, taskId: String): File {
         if (!validTaskId(taskId)) throw IOException("INVALID_TASK_ID")
         val local = File(filesDir, "runtime/tasks/$taskId")

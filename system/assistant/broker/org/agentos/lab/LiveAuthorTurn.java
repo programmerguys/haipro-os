@@ -255,6 +255,103 @@ final class LiveAuthorTurn {
         return code != null && code.matches("[A-Z][A-Z0-9_]{1,95}") ? code : "LOCAL_AUTHOR_FAILED";
     }
 
+    private enum Delivery { NOT_SENT, FAILED_PREVIEW, PENDING, COMMITTED, ROLLED_BACK, UNKNOWN }
+
+    /** A failure code says why a turn stopped, never whether the proposal left the broker.
+     * Match the terminal private journal to this turn. A throw during publish can be after
+     * the handoff, so only a complete sequence of preview-only attempts proves no send. */
+    private static Delivery delivery(File directory, String turn) {
+        try {
+            var file = new File(directory, "live-author.json").toPath();
+            if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) return Delivery.UNKNOWN;
+            byte[] bytes;
+            try (var stream = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+                bytes = stream.readNBytes(65_537);
+            }
+            if (bytes.length > 65_536) return Delivery.UNKNOWN;
+            JSONObject trace = new JSONObject(new String(bytes, StandardCharsets.UTF_8));
+            if (!"haipro.live-author/1".equals(trace.opt("schema")) || !directory.getName().equals(trace.opt("taskId"))
+                    || !turn.equals(trace.opt("turnId")) || !Set.of("failed", "finished").contains(trace.getString("phase")))
+                return Delivery.UNKNOWN;
+            JSONObject timings = trace.getJSONObject("timings");
+            JSONArray calls = timings.getJSONArray("calls"), steps = trace.getJSONArray("steps");
+            int previews = 0;
+            JSONObject apply = null, result = null;
+            for (int i = 0; i < calls.length(); i++) {
+                JSONObject call = calls.getJSONObject(i);
+                if ("MODEL_REQUEST".equals(call.opt("stage"))) continue;
+                if (!"PUBLISH".equals(call.opt("stage")) || !Boolean.TRUE.equals(call.opt("returned")) || apply != null)
+                    return Delivery.UNKNOWN;
+                if (call.has("apply")) apply = call.getJSONObject("apply");
+                else if (call.optJSONObject("preview") != null) previews++;
+                else return Delivery.UNKNOWN;
+            }
+            if (timings.getJSONObject("stagesMs").has("PUBLISH") != (previews > 0 || apply != null))
+                return Delivery.UNKNOWN;
+            int rejected = 0;
+            for (int i = 0; i < steps.length(); i++) {
+                JSONObject step = steps.getJSONObject(i);
+                if (!"publish".equals(step.getString("tool")) || "repeated".equals(step.opt("state"))) continue;
+                if (result != null) return Delivery.UNKNOWN;
+                if ("compile_failed".equals(step.opt("state"))) rejected++;
+                else result = step;
+            }
+            if (previews != rejected) return Delivery.UNKNOWN;
+            if (apply == null) {
+                if (result != null || trace.has("committedBuildId")) return Delivery.UNKNOWN;
+                return previews == 0 ? Delivery.NOT_SENT : Delivery.FAILED_PREVIEW;
+            }
+            if (!(apply.opt("deliverMs") instanceof Number elapsed) || !(elapsed.doubleValue() >= 0))
+                return Delivery.UNKNOWN;
+            if (trace.has("committedBuildId")) {
+                String id = trace.getString("committedBuildId");
+                if (id.isBlank() || result != null && (!"committed".equals(result.opt("state"))
+                        || !id.equals(result.opt("buildId")))) return Delivery.UNKNOWN;
+                return Delivery.COMMITTED;
+            }
+            if (result == null || result.optString("buildId", "").isBlank()) return Delivery.UNKNOWN;
+            return switch (result.getString("state")) {
+                case "pending" -> Delivery.PENDING;
+                case "rolled_back" -> Delivery.ROLLED_BACK;
+                default -> Delivery.UNKNOWN;
+            };
+        } catch (Exception unreadable) { return Delivery.UNKNOWN; }
+    }
+
+    /** The ordinary chat banner renders error.message verbatim. Only fixed copy crosses
+     * that boundary. The original machine code remains available in state.json. */
+    private static JSONObject turnError(String code, Delivery delivery) throws Exception {
+        String reason = switch (code) {
+            case "LIVE_AUTHOR_CANCELLED" -> "已停止。";
+            case "LIVE_AUTHOR_STEP_LIMIT", "LIVE_AUTHOR_LIMIT" -> "本次修改已达步骤上限。";
+            case "LIVE_AUTHOR_CONTEXT_LIMIT", "LIVE_AUTHOR_REQUEST_TOO_LARGE" -> "要处理的内容太长。";
+            case "LIVE_AUTHOR_GENERATION_LIMIT", "LIVE_AUTHOR_INFERENCE_FAILED", "LIVE_AUTHOR_PROCESS_EXIT",
+                    "LIVE_AUTHOR_BAD_RESPONSE" -> "代码生成未完成。";
+            case "LIVE_AUTHOR_REPEATED_CALL", "LIVE_AUTHOR_REPEATED_EDIT" -> "重复操作未能解决问题，已停止。";
+            case "LIVE_AUTHOR_INVALID_REPAIR", "LIVE_AUTHOR_UNCHANGED_REPAIR", "LIVE_AUTHOR_DUPLICATE_ANCHOR",
+                    "LIVE_AUTHOR_REPAIR_NOT_CONFIRMED" -> "代码修复未完成。";
+            case "LIVE_UI_PLAN_STALE", "LIVE_UI_WRITE_CONFLICT", "LIVE_UI_OVERLAY_CONFLICT",
+                    "HOTPATCH_REV_CONFLICT" -> "版本发生冲突。";
+            case "LIVE_AUTHOR_DRAFT_EXISTS" -> "已有未发布的修改，已暂停处理。";
+            case "LIVE_AUTHOR_NOT_ADMITTED", "LOCAL_AUTHOR_REVOKED" -> "本次修改的授权已失效。";
+            case "LIVE_AUTHOR_TIMEOUT" -> "本次修改超时。";
+            case "LIVE_AUTHOR_BUSY", "HOTPATCH_INBOX_BUSY" -> "另一项修改仍在处理中。";
+            case "LIVE_AUTHOR_UNCONFIRMED", "LIVE_AUTHOR_PENDING", "LIVE_AUTHOR_ROLLED_BACK",
+                    "LIVE_AUTHOR_REJECTED", "LIVE_AUTHOR_HOST_UNCONFIRMED", "LIVE_AUTHOR_BASE_UNCONFIRMED" -> "";
+            default -> null;
+        };
+        String notice = switch (delivery) {
+            case NOT_SENT -> "这次修改尚未发布。";
+            case FAILED_PREVIEW -> "修改未通过编译，没有发布。";
+            case PENDING -> "修改已发出，尚未确认生效。请先检查当前版本。";
+            case COMMITTED -> "系统已接收新版，请检查当前版本和实际效果。";
+            case ROLLED_BACK -> "系统已撤回这次修改，请检查当前版本。";
+            case UNKNOWN -> "无法确认这次修改是否生效，请先检查当前版本。";
+        };
+        return new JSONObject().put("code", reason == null ? "LOCAL_AUTHOR_FAILED" : code)
+                .put("message", (reason == null ? "本次修改未完成。" : reason) + notice);
+    }
+
     /** This runs on the existing per-conversation lane. A turn is never retried as an agy request. */
     static void run(File directory, JSONObject request, String thread) throws Exception {
         if (new File(directory, "done").exists()) return;
@@ -269,13 +366,14 @@ final class LiveAuthorTurn {
         BooleanSupplier cancelled = () -> active.stopped() || ACTIVE.get(thread) != active;
         String status = "failed";
         String detail = "LOCAL_AUTHOR_FAILED";
-        boolean started = false;
+        boolean started = false, entered = false;
+        JSONObject runtime = new JSONObject();
         try {
             // Claim exactly once before any model or conversation side effect. A crash or
             // another scan cannot convert a partially completed task back into a fresh turn.
             Files.createFile(new File(directory, "local-author.claim").toPath());
             if (!MessageDigest.isEqual(permission, version(thread))) throw new IOException("LOCAL_AUTHOR_REVOKED");
-            TaskBroker.write(new File(directory, "runtime-info.json"), new JSONObject().put("taskId", id)
+            TaskBroker.write(new File(directory, "runtime-info.json"), runtime.put("taskId", id)
                     .put("threadId", thread).put("conversationId", thread).put("turnId", turn)
                     .put("runtime", RUNTIME).put("model", LiveAuthorModel.NAME).put("modelSha256", LiveAuthorModel.MODEL_SHA)
                     .put("turnStarted", true).put("screenshotAttached", false).toString());
@@ -287,6 +385,7 @@ final class LiveAuthorTurn {
                     .put("status", "inProgress").put("items", new JSONArray().put(user))));
             if (!mayWork(thread)) active.cancel(turn);
             if (!cancelled.getAsBoolean()) {
+                entered = true;
                 String text = runner.run(directory, request, thread, turn, cancelled);
                 if (text == null || text.isBlank()) throw new IOException("LOCAL_AUTHOR_EMPTY_REPLY");
                 if (!mayWork(thread)) active.cancel(turn);
@@ -311,7 +410,20 @@ final class LiveAuthorTurn {
                 active.finish();
                 if (started) {
                     JSONObject done = new JSONObject().put("id", turn).put("status", status).put("items", new JSONArray());
-                    if ("failed".equals(status)) done.put("error", new JSONObject().put("message", detail));
+                    if ("failed".equals(status) || "interrupted".equals(status)) {
+                        String code = "interrupted".equals(status) ? "LIVE_AUTHOR_CANCELLED" : detail;
+                        JSONObject notice = turnError(code, entered ? delivery(directory, turn) : Delivery.NOT_SENT);
+                        done.put("error", notice);
+                        // Keep state.json's machine message intact. The UI may resume after the
+                        // native event was evicted, so persist the exact same fixed notice.
+                        if ("failed".equals(status)) {
+                            try {
+                                runtime.put("localFailure", new JSONObject(notice.toString())
+                                        .put("taskId", id).put("threadId", thread).put("turnId", turn));
+                                TaskBroker.write(new File(directory, "runtime-info.json"), runtime.toString());
+                            } catch (Exception unavailable) { /* the task must still settle */ }
+                        }
+                    }
                     emit(thread, turn, "turn/completed", new JSONObject().put("turn", done));
                 }
             } finally {

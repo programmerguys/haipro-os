@@ -15,6 +15,7 @@ public final class TaskDetailsTest {
         Path request = task.resolve("request.json");
         Path state = task.resolve("state.json");
         try {
+            localFailureProjection(id, thread);
             JSONObject original = new JSONObject().put("id", id).put("conversationId", thread);
             JSONObject receipt = new JSONObject().put("id", id).put("state", "needs_user")
                     .put("prompt", "Collect the order").put("message", "Choose a shop")
@@ -51,6 +52,49 @@ public final class TaskDetailsTest {
         } finally {
             try (var entries = Files.walk(root)) {
                 for (Path entry : entries.sorted(Comparator.reverseOrder()).toList()) Files.delete(entry);
+            }
+        }
+    }
+
+    private static void localFailureProjection(String taskId, String thread) throws Exception {
+        String turn = "aab9a2bb-f343-4e20-a232-f30cdaeff631";
+        String message = "修改已发出，尚未确认生效。请先检查当前版本。";
+        String code = "LIVE_AUTHOR_PENDING";
+        JSONObject state = new JSONObject().put("state", "failed").put("id", taskId).put("message", code);
+        JSONObject notice = new JSONObject().put("taskId", taskId).put("threadId", thread)
+                .put("turnId", turn).put("code", code).put("message", message);
+        JSONObject runtime = new JSONObject().put("runtime", "liveos-local").put("taskId", taskId)
+                .put("threadId", thread).put("conversationId", thread).put("turnId", turn)
+                .put("turnStarted", true).put("localFailure", notice);
+        for (String variant : new String[]{"local", "provider", "otherTask", "otherThread", "code",
+                "otherTurn", "damaged", "missing", "running", "knownMessage"}) {
+            JSONObject view = new JSONObject(state.toString()), info = new JSONObject(runtime.toString());
+            switch (variant) {
+                case "provider" -> info.put("runtime", "agy");
+                case "otherTask" -> info.put("taskId", "999");
+                case "otherThread" -> info.put("conversationId", turn);
+                case "code" -> info.getJSONObject("localFailure").put("code", "LIVE_AUTHOR_STEP_LIMIT");
+                case "otherTurn" -> info.getJSONObject("localFailure").put("turnId", thread);
+                case "damaged" -> info.getJSONObject("localFailure").put("message", "private\nmodel");
+                case "missing" -> info.remove("localFailure");
+                case "running" -> view.put("state", "running");
+                case "knownMessage" -> view.put("messageCode", "OTHER_PROVIDER");
+            }
+            TaskDetails.projectLocalFailure(view, info, taskId, thread);
+            String shown = view.getString("message");
+            switch (variant) {
+                case "local" -> {
+                    if (!message.equals(shown) || !code.equals(view.getString("errorCode")))
+                        throw new AssertionError("matched notice lost");
+                }
+                case "missing", "damaged", "code", "otherTurn" -> {
+                    if (!shown.contains("无法确认") || shown.contains("private") || shown.contains("已发出"))
+                        throw new AssertionError("stale notice projected: " + variant);
+                }
+                default -> {
+                    if (!code.equals(shown) || view.has("errorCode"))
+                        throw new AssertionError("unrelated message changed: " + variant);
+                }
             }
         }
     }

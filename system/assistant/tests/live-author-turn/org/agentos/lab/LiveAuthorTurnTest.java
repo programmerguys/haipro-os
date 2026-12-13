@@ -67,6 +67,90 @@ public final class LiveAuthorTurnTest {
         check(AgentViews.events.get(0).getString("method").equals("turn/started"), "turn started");
         check(AgentViews.events.get(AgentViews.events.size()-1).getString("method").equals("turn/completed"), "turn ended");
     }
+    private static JSONObject terminalError() throws Exception {
+        return AgentViews.events.get(AgentViews.events.size()-1).getJSONObject("params").getJSONObject("turn")
+                .getJSONObject("error");
+    }
+
+    private static String notice(String scenario, String code, boolean cancel) throws Exception {
+        begin((dir, req, thread, turn, stop) -> {
+            JSONArray calls = new JSONArray(), steps = new JSONArray();
+            JSONObject stages = new JSONObject();
+            JSONObject trace = new JSONObject().put("schema", "haipro.live-author/1").put("turnId", turn)
+                    .put("taskId", dir.getName()).put("phase", "failed").put("steps", steps).put("code", code)
+                    .put("timings", new JSONObject().put("calls", calls).put("stagesMs", stages));
+            steps.put(new JSONObject().put("tool", "edit").put("state", "ok").put("path", "private-path"));
+            calls.put(new JSONObject().put("stage", "MODEL_REQUEST").put("returned", true));
+            if (!"unsent".equals(scenario)) {
+                JSONObject call = new JSONObject().put("stage", "PUBLISH").put("returned", true)
+                        .put("preview", new JSONObject().put("compileMs", 2));
+                JSONObject step = new JSONObject().put("tool", "publish").put("state", "compile_failed")
+                        .put("diagnostic", "private-compiler-output");
+                calls.put(call);
+                stages.put("PUBLISH", 10);
+                steps.put(step);
+                switch (scenario) {
+                    case "pending", "rolled_back", "committed" -> {
+                        call.put("apply", new JSONObject().put("deliverMs", 1));
+                        step.put("state", scenario).put("buildId", "private-build-id");
+                        if (scenario.equals("committed")) trace.put("committedBuildId", "private-build-id");
+                    }
+                    case "preview" -> { }
+                    case "retryThrew" -> calls.put(new JSONObject().put("stage", "PUBLISH").put("returned", false));
+                    case "wrongTurn" -> trace.put("turnId", UUID.randomUUID().toString());
+                    case "wrongTask" -> trace.put("taskId", "0");
+                    case "partial" -> trace.put("phase", "checking");
+                    case "truncated" -> trace.remove("timings");
+                    case "conflict" -> trace.put("committedBuildId", "private-conflict");
+                    case "unexpected" -> step.put("state", "pending");
+                    default -> throw new AssertionError(scenario);
+                }
+            }
+            TaskBroker.write(new File(dir, "live-author.json"), trace.toString());
+            if (cancel) LiveAuthorTurn.cancel(thread, turn);
+            throw new IOException(code);
+        });
+        JSONObject error = terminalError();
+        String message = error.getString("message");
+        check(!error.toString().contains("private-") && !message.contains(code), "no raw diagnostic on banner");
+        check(error.getString("code").equals(cancel ? "LIVE_AUTHOR_CANCELLED" : code), "typed event code");
+        JSONObject state = new JSONObject(TaskBroker.read(new File(TASK, "state.json")));
+        JSONObject runtime = new JSONObject(TaskBroker.read(new File(TASK, "runtime-info.json")));
+        if (cancel) {
+            check(state.getString("state").equals("cancelled") && message.startsWith("已停止"), "cancelled");
+            check(!runtime.has("localFailure"), "cancelled task has no failed card");
+        } else {
+            check(code.equals(state.getString("message")), "preserve machine-readable task error");
+            JSONObject notice = runtime.getJSONObject("localFailure");
+            check(notice.getString("turnId").equals(runtime.getString("turnId"))
+                    && THREAD.equals(notice.getString("threadId")) && TASK.getName().equals(notice.getString("taskId")),
+                    "notice bound to the runtime task and turn");
+            check(notice.getString("message").equals(message) && notice.getString("code").equals(code)
+                    && !notice.toString().contains("private-"), "same sanitized notice for chat and card");
+        }
+        return message;
+    }
+
+    private static void noticeTests() throws Exception {
+        String code = "LIVE_AUTHOR_STEP_LIMIT";
+        String unsent = notice("unsent", code, false);
+        check(unsent.contains("步骤上限") && unsent.contains("尚未发布"), "before publish");
+        check(notice("preview", code, false).contains("未通过编译"), "rejected preview");
+        check(notice("pending", code, false).contains("已发出"), "same failure with a pending receipt");
+        check(notice("pending", "LIVE_AUTHOR_PENDING", true).contains("尚未确认"), "cancel after handoff");
+        check(notice("committed", "LIVE_AUTHOR_UNCONFIRMED", true).contains("已接收新版"), "cancel after commit");
+        check(notice("rolled_back", "LIVE_AUTHOR_ROLLED_BACK", false).contains("已撤回"), "receipt proves rollback");
+        for (String type : List.of("retryThrew", "wrongTurn", "wrongTask", "partial", "truncated", "conflict", "unexpected"))
+            check(notice(type, code, false).contains("无法确认"), "no inference from incomplete evidence: " + type);
+        check(notice("unsent", "LIVE_AUTHOR_GENERATION_LIMIT", false).contains("生成未完成"), "generation");
+        check(notice("unsent", "LIVE_AUTHOR_CONTEXT_LIMIT", false).contains("太长"), "context");
+        check(notice("unsent", "LIVE_AUTHOR_REPEATED_CALL", false).contains("重复"), "repeated tool");
+        check(notice("retryThrew", "LIVE_UI_PLAN_STALE", false).contains("版本发生冲突"), "stale plan");
+        begin((dir, req, thread, turn, stop) -> { throw new IOException("PRIVATE_SENSITIVE"); });
+        check(!terminalError().toString().contains("PRIVATE_SENSITIVE")
+                && terminalError().getString("message").contains("无法确认"), "unknown exception is private");
+    }
+
     private static void dispatch() throws Exception {
         TaskBroker.dispatch(TASK, TaskBroker.AGY_LANES.scan(), TaskBroker.T3_LANES.scan());
         long limit = System.nanoTime() + 5_000_000_000L;
@@ -284,6 +368,7 @@ public final class LiveAuthorTurnTest {
         begin((dir, req, thread, turn, stop) -> { throw new IOException("private data"); });
         check(TaskBroker.read(new File(TASK, "done")).equals("failed"), "failure terminal");
         check(!AgentViews.events.toString().contains("private data"), "no raw exception");
+        noticeTests();
         dispatchTests();
         System.out.println("LiveAuthorTurnTest: " + checks + " checks passed (host only)");
     }
