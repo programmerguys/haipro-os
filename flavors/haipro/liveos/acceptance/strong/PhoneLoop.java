@@ -127,6 +127,27 @@ final class PhoneLoop {
         send(replies,new JSONObject().put("jsonrpc","2.0").put("method","session/update")
              .put("params",new JSONObject().put("sessionId",session).put("update",u)));
     }
+    // A malformed tool frame is never chat Markdown. In particular a TSX patch can
+    // contain thousands of characters between pairs of logical-OR operators.
+    static JSONObject decode(String text) {
+        text=text.trim();
+        if(text.startsWith("```json") && text.endsWith("```") && text.length()>=10)
+            text=text.substring(7,text.length()-3).trim();
+        if(!text.startsWith("{") || !text.endsWith("}") || text.indexOf(0)>=0)return null;
+        try {
+            org.json.JSONTokener tok=new org.json.JSONTokener(text);
+            Object parsed=tok.nextValue();
+            if(parsed instanceof JSONObject j && tok.nextClean()==0)return j;
+        } catch(org.json.JSONException ignored) { }
+        return null;
+    }
+
+    static String displayText(JSONObject command) {
+        if(command!=null && command.length()==1 && command.opt("answer") instanceof String answer
+                && !answer.isBlank())return answer;
+        return "工具回复格式有误，本条未执行。请检查当前版本后再试。";
+    }
+
     private void inbound(JSONObject x)throws Exception {
         if(promptId==null){send(replies,x);return;}
         if("session/update".equals(x.opt("method"))){
@@ -147,17 +168,7 @@ final class PhoneLoop {
         String text=message.toString().trim();
         message.setLength(0);
         String stop=x.optJSONObject("result")!=null?x.getJSONObject("result").optString("stopReason"):"";
-        JSONObject command=null;
-        if(!cancelled && "end_turn".equals(stop)){
-            if(text.startsWith("```json") && text.endsWith("```"))text=text.substring(7,text.length()-3).trim();
-            if(text.startsWith("{") && text.endsWith("}")){
-                try {
-                    org.json.JSONTokener tok=new org.json.JSONTokener(text);
-                    Object parsed=tok.nextValue();
-                    if(parsed instanceof JSONObject j && tok.nextClean()==0)command=j;
-                }catch(org.json.JSONException ignored){}
-            }
-        }
+        JSONObject command=!cancelled && "end_turn".equals(stop) ? decode(text) : null;
         if(command!=null && ACTIONS.contains(command.optString("action")) && !command.has("answer")){
             if(++calls>36)throw new IOException("LAB_COMMAND_LIMIT");
             String action=command.getString("action");
@@ -200,8 +211,8 @@ final class PhoneLoop {
                 return;
             }
         }
-        if(command!=null && command.opt("answer") instanceof String answer) text=answer;
-        if(!cancelled&&!text.isBlank())update(new JSONObject().put("sessionUpdate","agent_message_chunk").put("content",block(text)));
+        if(!cancelled && !stopped && "end_turn".equals(stop))
+            update(new JSONObject().put("sessionUpdate","agent_message_chunk").put("content",block(displayText(command))));
         x.put("id",promptId);promptId=null;
         send(replies,x);
     }

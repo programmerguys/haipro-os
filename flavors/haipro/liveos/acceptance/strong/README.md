@@ -29,3 +29,18 @@ python3 -I -B flavors/haipro/liveos/acceptance/strong/agy_session.py \
 6. 恢复原主聊天绑定，`touch "$RUN/stop"` 并等进程退出。确认仅本次的转发和 Broker 已停止，按部署记录和哈希清理临时测试 JAR、恢复开发 APK 和检查器。只保留去除会话 ID、授权和账户内容的证据。
 
 [本次实验与证据](../../../../../evidence/live-os/autonomy/agy-hour/README.md)
+
+## 测试适配层的文本边界
+
+只有单独的非空 `answer` 可以成为测试会话的聊天正文。工具请求多出括号、拼接对象或夹带回复时，拒绝执行并返回短提示。不要把模型写的整段 TSX 当作 Markdown 显示。源码里的逻辑或运算符可能触发聊天渲染器的遮罩绘制。
+
+构建普通 Broker 并运行过 `system/assistant/test-agy-acp-host.sh` 后，可从仓库根目录执行离线检查。输出目录仅存放测试类。
+
+```sh
+source scripts/android-env.sh
+lab=flavors/haipro/liveos/acceptance/strong
+dest=$(mktemp -d "$PWD/out/phone-loop-test.XXXXXX")
+cp="out/ime-replies-host/json-20240303.jar:system/assistant/out/broker-classes.jar:$ANDROID_JAR"
+"$JDK/bin/javac" -encoding UTF-8 -cp "$cp" -d "$dest" "$lab"/{AndroidAcp,PhoneLoop,PhoneLoopTest}.java
+"$JDK/bin/java" -cp "$dest:$cp" org.agentos.lab.PhoneLoopTest
+```
