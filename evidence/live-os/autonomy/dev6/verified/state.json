@@ -1,0 +1,24 @@
+{
+  "scope": "final preflight, isolated development AVD",
+  "plan": {
+    "buildId": "hp-3-base",
+    "layout": "split-hbc",
+    "launchAt": 1797134840848,
+    "delivered": true,
+    "committed": true
+  },
+  "head": "factory",
+  "effectiveRev": "factory",
+  "workspace": {
+    "matchesHead": true,
+    "unapplied": []
+  },
+  "busy": false,
+  "emptySyntheticDraft": true,
+  "pendingReceipt": false,
+  "typeChecker": "0c3319e30b83f29ee07eac329822674f77ae8eadd51ea44d76a70201585ada2b",
+  "probeApk": "9d39fa54f1bbf37d3651afabcc62270f384d5072b527bafa08aff46328606540",
+  "autoCut": true,
+  "ready": true,
+  "trustInstalled": true
+}

@@ -33,10 +33,15 @@ final class LiveAuthorRepair {
     private final Change change;
     private final String draft;
     private final String lineEnding;
+    private final String examples;
     final boolean callback;
     final String path, operation, prompt;
 
     static LiveAuthorRepair bind(String request, JSONObject error, String draft, Change change) {
+        return bind(request, error, draft, change, null);
+    }
+
+    static LiveAuthorRepair bind(String request, JSONObject error, String draft, Change change, LiveAuthorRepair prior) {
         if (change == null || draft == null || !("LIVE_UI_SYNTAX_ERROR".equals(error.opt("code"))
                 || "LIVE_UI_TYPE_ERROR".equals(error.opt("code")))) return null;
         int at = change.offset(), line = error.optInt("line");
@@ -50,8 +55,17 @@ final class LiveAuthorRepair {
         }
         if (line < start - 1 || line > end + 6 || line > lines) return null;
         if (change.original().length() > 2600 || change.replacement().length() > 3600) return null;
+        if (prior != null && prior.callback) {
+            // A syntax error has no trustworthy new AST. Carry over only the exact
+            // body splice and its unchanged surroundings. Publication still requires
+            // a fresh parse and exact callbackSpan verification on the next draft.
+            if (!prior.path.equals(error.optString("file")) || !prior.revised(change.replacement()).equals(change)
+                    || !prior.splice(change.replacement()).equals(draft)
+                    || !change.replacement().startsWith("{") || !change.replacement().endsWith("}")) return null;
+            return new LiveAuthorRepair(request, error, draft, change, true, prior.examples);
+        }
         Change body = callback(error, draft, change);
-        return new LiveAuthorRepair(request, error, draft, body == null ? change : body, body != null);
+        return new LiveAuthorRepair(request, error, draft, body == null ? change : body, body != null, "");
     }
 
     // Narrow only when the parser found a single callback inside the generated change
@@ -73,7 +87,7 @@ final class LiveAuthorRepair {
                 draft.substring(start,end),original.context(),false);
     }
 
-    private LiveAuthorRepair(String request, JSONObject error, String draft, Change change, boolean callback) {
+    private LiveAuthorRepair(String request, JSONObject error, String draft, Change change, boolean callback, String priorExamples) {
         this.callback = callback;
         this.path = error.optString("file");
         this.draft = draft;
@@ -99,8 +113,15 @@ final class LiveAuthorRepair {
         String region = partial ? ">>>HERE<<<" + original : ">>>START<<<" + original + ">>>END<<<";
         String diagnostic = "Compiler line " + error.optInt("line") + ", column " + error.optInt("column")
                 + ": " + head(error.optString("message"), 280);
-        if (typed) diagnostic += uses(draft, error.optJSONArray("contextLines"), left, right);
+        String current = typed ? uses(draft, error.optJSONArray("contextLines"), left, right) : "";
+        examples = current.isEmpty() ? priorExamples : current;
+        diagnostic += examples;
         if (callback) {
+            // The reported column alone is meaningless if the generated draft
+            // is missing. Label it explicitly so it cannot be mistaken for a
+            // working example or the current contents of the user interface.
+            String rejected = head(change.replacement(), 1800);
+            diagnostic = "Rejected function body (contains errors, do not repeat):\n" + rejected + "\n" + diagnostic;
             prompt = LiveAuthorLanguage.callbackRepair(request, prefix, suffix, diagnostic, original);
             return;
         }
@@ -131,14 +152,14 @@ final class LiveAuthorRepair {
         int last = -1;
         for (var entry : lines.entrySet()) {
             String line = entry.getValue();
-            if (line.isEmpty()) continue;
+            if (line.isEmpty()) return "";
             String label = last+1 == entry.getKey() ? "" : "\nAt line " + entry.getKey() + ":";
-            if (examples.length() + label.length() + line.length() + 1 > 1600) continue;
+            if (examples.length() + label.length() + line.length() + 1 > 1600) return "";
             examples.append(label).append('\n').append(line);
             last = entry.getKey();
         }
-        return examples.length() == 0 ? "" : "\nRead-only examples from unchanged source. Local names may belong to other blocks. "
-                + "Reuse existing state and callbacks only where they are in scope. Avoid shadowing them." + examples;
+        return examples.length() == 0 ? "" : "\nIndependent examples from other handlers (read only). Each example defines its own locals. "
+                + "Reuse the outer bindings directly. Adapt the computation to the request." + examples;
     }
 
     String corrected(JSONObject cmd) throws Exception {

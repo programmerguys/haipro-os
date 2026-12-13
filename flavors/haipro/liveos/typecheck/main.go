@@ -50,6 +50,7 @@ type finding struct {
 	Member     string   `json:"member,omitempty"`
 }
 type result struct {
+	ProbeReady       bool      `json:"probeReady,omitempty"`
 	CallbackVerified bool      `json:"callbackVerified,omitempty"`
 	OK               bool      `json:"ok"`
 	Errors           []finding `json:"errors"`
@@ -256,11 +257,15 @@ func usageLines(c *checker.Checker, source *ast.SourceFile, pos int, before stri
 	if len(hidden) == 0 && len(calls) == 0 {
 		return nil
 	}
-	// Do not suggest code that writes to a shadowed binding or consumes
-	// another handler's event parameter. Limit neighboring examples to simple
-	// call statements in the very same block.
+	// A whole row must be one existing statement, never a component declaration
+	// or an expression-bodied function wrapped in unrelated source.
 	lineAt := func(at int) int { line, _ := scanner.GetECMALineAndUTF16CharacterOfPosition(source, at); return line }
+	rowCost := map[int]int{}
 	safe := func(n *ast.Node) bool {
+		if !ast.IsExpressionStatement(n) && !ast.IsReturnStatement(n) &&
+			!(ast.IsVariableStatement(n) && ast.GetContainingFunction(n) != owner) {
+			return false
+		}
 		from := start(n)
 		if n.End()-from > 360 || (n.End() > lo && from <= hi) {
 			return false
@@ -274,38 +279,67 @@ func usageLines(c *checker.Checker, source *ast.SourceFile, pos int, before stri
 		for stop < len(text) && stop-begin <= 360 && text[stop] != '\n' && text[stop] != '\r' {
 			stop++
 		}
-		if stop-begin > 360 {
+		// Java counts the terminating CRLF in its 360 UTF-16 unit limit.
+		if stop-begin > 358 {
 			return false
 		}
 		// Rows go to the model whole. Do not smuggle a second statement along
 		// with an approved call or capture source from a sibling on the same line.
 		leading := strings.TrimSpace(text[begin:from])
 		trailing := strings.TrimSpace(text[n.End():stop])
-		if strings.Contains(leading, ";") || (ast.IsStatement(n) && leading != "") ||
-			(trailing != "" && trailing != ";") {
+		if leading != "" || (trailing != "" && trailing != ";") {
 			return false
 		}
 		chunk := text[begin:stop]
 		if strings.ContainsAny(chunk, "`'\"\r\n\u2028\u2029") || strings.Contains(chunk, "//") || strings.Contains(chunk, "/*") {
 			return false
 		}
+		// Bytes conservatively bound UTF-16 units. Reserve room for the
+		// broker's line label and separator even for adjacent rows.
+		rowCost[lineAt(from)+1] = len(chunk) + 24
+		return true
+	}
+
+	// A sibling handler can use bindings invisible to the target (including
+	// destructured locals and block shadows). Compare symbols, not spellings.
+	// At most one adjacent local const may supply the call's private input.
+	visible := func(name string) *ast.Symbol {
+		if handler == owner {
+			return c.ResolveName(name, token, ast.SymbolFlagsValue, false)
+		}
+		// The failed body will be replaced. Its declarations disappear, but
+		// parameters, including destructured parameters, remain in scope.
+		if sym := c.ResolveName(name, handler, ast.SymbolFlagsValue, false); sym != nil {
+			for _, decl := range sym.Declarations {
+				if ast.IsParameterDeclaration(ast.GetRootDeclaration(decl)) && ast.GetContainingFunction(decl) == handler {
+					return sym
+				}
+			}
+		}
+		return c.ResolveName(name, handler.Parent, ast.SymbolFlagsValue, false)
+	}
+	closed := func(stmt *ast.Node, local *ast.Symbol) bool {
+		if !safe(stmt) {
+			return false
+		}
 		var unsafe ast.Visitor
 		unsafe = func(q *ast.Node) bool {
-			if q != n && ast.IsFunctionLike(q) {
+			if ast.IsFunctionLike(q) || ast.IsBindingElement(q) || q.Kind == ast.KindThisKeyword || q.Kind == ast.KindSuperKeyword {
 				return true
 			}
-			if ast.IsIdentifier(q) {
-				if symbol := c.GetSymbolAtLocation(q); symbol != nil {
-					for _, decl := range symbol.Declarations {
-						if ast.IsParameterDeclaration(decl) && ast.GetContainingFunction(decl) != owner {
-							return true
-						}
-					}
+			if ast.IsVariableDeclaration(q) {
+				if !ast.IsVarConst(q) || !ast.IsIdentifier(q.Name()) || q.AsVariableDeclaration().Initializer == nil ||
+					visible(q.Name().Text()) != nil {
+					return true
 				}
+			}
+			if ast.IsIdentifier(q) && !ast.IsIdentifierName(q) && !(ast.IsVariableDeclaration(q.Parent) && q.Parent.Name() == q) {
+				sym := c.ResolveName(q.Text(), q, ast.SymbolFlagsValue, false)
+				return sym == nil || (sym != local && sym != visible(q.Text()))
 			}
 			return q.ForEachChild(unsafe)
 		}
-		return !unsafe(n)
+		return !unsafe(stmt)
 	}
 	statement := func(n *ast.Node) *ast.Node {
 		for n.Parent != nil && !ast.IsStatement(n) && !ast.IsFunctionLike(n) {
@@ -316,8 +350,61 @@ func usageLines(c *checker.Checker, source *ast.SourceFile, pos int, before stri
 		}
 		return n
 	}
-	targets := map[int]*ast.Node{}
-	var hits [3][]int
+	// Collect dependencies and follow-up effects atomically, in source order.
+	example := func(stmt *ast.Node, call bool) []int {
+		if !safe(stmt) {
+			return nil
+		}
+		line := lineAt(start(stmt))
+		rows := []int{line + 1}
+		if !call || !ast.IsBlock(stmt.Parent) {
+			if closed(stmt, nil) {
+				return rows
+			}
+			return nil
+		}
+		siblings := stmt.Parent.AsBlock().Statements.Nodes
+		i := sort.Search(len(siblings), func(i int) bool { return siblings[i].Pos() >= stmt.Pos() })
+		if i == len(siblings) || siblings[i] != stmt {
+			return nil
+		}
+		adjacent := func(a, b *ast.Node) bool {
+			return lineAt(start(a))+1 == lineAt(start(b)) && strings.TrimSpace(text[a.End():start(b)]) == ""
+		}
+		var local *ast.Symbol
+		if !closed(stmt, nil) {
+			if i == 0 {
+				return nil
+			}
+			prev := siblings[i-1]
+			if !ast.IsVariableStatement(prev) || !adjacent(prev, stmt) || !closed(prev, nil) {
+				return nil
+			}
+			decls := prev.AsVariableStatement().DeclarationList.AsVariableDeclarationList().Declarations.Nodes
+			if len(decls) != 1 {
+				return nil
+			}
+			local = c.GetSymbolAtLocation(decls[0].Name())
+			if local == nil || !closed(stmt, local) {
+				return nil
+			}
+			rows = []int{line, line + 1}
+		}
+		for j := i + 1; j < len(siblings) && j <= i+3; j++ {
+			next := siblings[j]
+			if !ast.IsExpressionStatement(next) || !ast.IsCallExpression(next.Expression()) ||
+				!adjacent(siblings[j-1], next) || !closed(next, local) {
+				break
+			}
+			rows = append(rows, line+1+j-i)
+		}
+		return rows
+	}
+	type site struct {
+		at   int
+		rows []int
+	}
+	var hits [2][]site
 	var scan ast.Visitor
 	scan = func(n *ast.Node) bool {
 		if n.End() < pos-24000 || n.Pos() > pos+24000 || (n == handler && handler != owner) {
@@ -336,19 +423,16 @@ func usageLines(c *checker.Checker, source *ast.SourceFile, pos int, before stri
 					group = 0
 				}
 			}
-		} else if ast.IsIdentifier(n) && len(hidden) > 0 && hidden[c.GetSymbolAtLocation(n)] {
+		} else if ast.IsIdentifier(n) && len(hidden) > 0 && !ast.IsDeclarationName(n) && hidden[c.GetSymbolAtLocation(n)] {
 			group = 1
-			if ast.IsDeclarationName(n) {
-				group = 2
-			}
 		}
 		if group >= 0 {
 			at := start(n)
 			stmt := statement(n)
-			if stmt != nil && safe(stmt) {
-				hits[group] = append(hits[group], at)
-				if group == 0 && ast.IsExpressionStatement(stmt) && stmt.Expression() == n && ast.IsBlock(stmt.Parent) {
-					targets[at] = stmt
+			if stmt != nil {
+				call := group == 0 && ast.IsExpressionStatement(stmt) && stmt.Expression() == n
+				if rows := example(stmt, call); len(rows) > 0 {
+					hits[group] = append(hits[group], site{at, rows})
 				}
 			}
 		}
@@ -361,49 +445,33 @@ func usageLines(c *checker.Checker, source *ast.SourceFile, pos int, before stri
 		}
 		return at - pos
 	}
-	var lines, anchors []int
+	var lines []int
+	budget := 1600
 	seen := map[int]bool{}
 	for _, group := range hits {
-		sort.SliceStable(group, func(i, j int) bool { return distance(group[i]) < distance(group[j]) })
+		sort.SliceStable(group, func(i, j int) bool { return distance(group[i].at) < distance(group[j].at) })
 		added := 0
-		for _, at := range group {
-			line, _ := scanner.GetECMALineAndUTF16CharacterOfPosition(source, at)
-			if seen[line] {
+		for _, hit := range group {
+			cost := 0
+			for _, row := range hit.rows {
+				if !seen[row] {
+					cost += rowCost[row]
+				}
+			}
+			if seen[lineAt(hit.at)+1] || len(lines)+len(hit.rows) > 10 || cost > budget {
 				continue
 			}
-			seen[line] = true
-			lines = append(lines, line+1)
-			if targets[at] != nil {
-				anchors = append(anchors, at)
+			budget -= cost
+			for _, row := range hit.rows {
+				if !seen[row] {
+					lines = append(lines, row)
+					seen[row] = true
+				}
 			}
 			added++
 			if added == 2 {
 				break
 			}
-		}
-	}
-	for _, at := range anchors {
-		stmt := targets[at]
-		siblings := stmt.Parent.AsBlock().Statements.Nodes
-		for i, node := range siblings {
-			if node != stmt {
-				continue
-			}
-			for j := i + 1; j < len(siblings) && j <= i+3 && len(lines) < 10; j++ {
-				next := siblings[j]
-				if !ast.IsExpressionStatement(next) || !ast.IsCallExpression(next.Expression()) || !safe(next) {
-					break
-				}
-				line := lineAt(start(next))
-				if line != lineAt(at)+j-i || strings.TrimSpace(text[siblings[j-1].End():start(next)]) != "" {
-					break
-				}
-				if !seen[line] {
-					lines = append(lines, line+1)
-					seen[line] = true
-				}
-			}
-			break
 		}
 	}
 	return lines
@@ -431,7 +499,7 @@ func callbackBody(source *ast.SourceFile, pos int) []int {
 
 // Require the entire new splice to coincide with one parsed block. Converting
 // only at rune boundaries prevents a span from bisecting a UTF-16 pair.
-func verifyCallback(source *ast.SourceFile, raw string) bool {
+func verifyCallback(source *ast.SourceFile, raw string, ready *bool) bool {
 	a, b, ok := strings.Cut(raw, ":")
 	if !ok {
 		return false
@@ -468,6 +536,13 @@ func verifyCallback(source *ast.SourceFile, raw string) bool {
 			return false
 		}
 		if ast.IsArrowFunction(n) && n.Body() != nil && ast.IsBlock(n.Body()) && n.Body().End() == hi && scanner.GetTokenPosOfNode(n.Body(), source, false) == lo {
+			// A bare-body fixture cannot model a caller, event parameters or a promise.
+			var ambient ast.Visitor
+			ambient = func(q *ast.Node) bool {
+				return q.Kind == ast.KindThisKeyword || q.Kind == ast.KindSuperKeyword || q.Kind == ast.KindMetaProperty ||
+					(ast.IsIdentifier(q) && q.Text() == "arguments") || q.ForEachChild(ambient)
+			}
+			*ready = !ast.IsAsyncFunction(n) && len(n.Parameters()) == 0 && !ambient(n.Body())
 			return true
 		}
 		return n.ForEachChild(find)
@@ -586,7 +661,7 @@ func callbackHooks(c *checker.Checker, source *ast.SourceFile, report func(strin
 	source.ForEachChild(scan)
 }
 
-func inspect(filename, text, span string, visit func(identity, finding, func(string) ([]string, []int, []int))) bool {
+func inspect(filename, text, span string, ready *bool, visit func(identity, finding, func(string) ([]string, []int, []int))) bool {
 	// Do not give the user-supplied path to the compiler. Source directives
 	// cannot reach files outside this read-only map, even with absolute paths.
 	cfg := `{"compilerOptions":{"noResolve":true,"types":[],"noEmit":true,"skipLibCheck":true,"strict":true,"module":"esnext","jsx":"preserve","target":"es2022","lib":["es2022"]},"files":["` + filename + `"]}`
@@ -605,7 +680,7 @@ func inspect(filename, text, span string, visit func(identity, finding, func(str
 	if source == nil || len(prog.GetSyntacticDiagnostics(ctx, source)) != 0 {
 		return false
 	}
-	if span != "" && !verifyCallback(source, span) {
+	if span != "" && !verifyCallback(source, span, ready) {
 		return false
 	}
 	diagnostics := prog.GetSemanticDiagnostics(ctx, source)
@@ -653,11 +728,11 @@ func check(r io.Reader) (answer result) {
 	}
 	file := "input" + path.Ext(fields["path"])
 	counts := map[identity]int{}
-	if !inspect(file, fields["before"], "", func(k identity, _ finding, _ func(string) ([]string, []int, []int)) { counts[k]++ }) {
+	if !inspect(file, fields["before"], "", nil, func(k identity, _ finding, _ func(string) ([]string, []int, []int)) { counts[k]++ }) {
 		return bad
 	}
 	out := result{OK: true, Errors: []finding{}}
-	if !inspect(file, fields["after"], fields["callbackSpan"], func(k identity, f finding, hints func(string) ([]string, []int, []int)) {
+	if !inspect(file, fields["after"], fields["callbackSpan"], &out.ProbeReady, func(k identity, f finding, hints func(string) ([]string, []int, []int)) {
 		if counts[k] > 0 {
 			counts[k]--
 			return

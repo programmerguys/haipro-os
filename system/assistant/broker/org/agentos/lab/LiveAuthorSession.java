@@ -26,6 +26,8 @@ final class LiveAuthorSession {
             return preview(files);
         }
         JSONObject publish(Map<String, String> files, String expect) throws Exception;
+        default boolean testsCallbacks() { return false; }
+        default JSONObject exercise(byte[] input) throws Exception { throw new IOException("LIVE_AUTHOR_PROBE_UNAVAILABLE"); }
         void step(JSONObject event) throws Exception;
     }
 
@@ -44,6 +46,8 @@ final class LiveAuthorSession {
     private final Map<String, LiveAuthorRepair.Change> changes = new HashMap<>();
     private LiveAuthorRepair repair;
     private boolean confirmRepair;
+    private record Trial(String body, String review, String planDigest) {}
+    private Trial trial;
 
     LiveAuthorSession(Port port) { this.port = port; }
 
@@ -67,6 +71,8 @@ final class LiveAuthorSession {
             } else if (repair != null) {
                 prompt = repair.prompt;
                 grammar = LiveAuthorLanguage.repairGrammar(repair.operation, repair.callback);
+            } else if (trial != null) {
+                grammar = LiveAuthorLanguage.exerciseGrammar();
             } else if (confirmRepair) {
                 grammar = LiveAuthorLanguage.verifyGrammar();
             } else {
@@ -106,6 +112,13 @@ final class LiveAuthorSession {
                 if (focus != null || repair != null || confirmRepair)
                     return "这次修改没有发布。我还没能确认修复后的代码符合你的要求，当前版本继续运行。";
                 return "没有发布修改。模型报告的限制为「" + shortText(command.optString("reason"), 220) + "」。";
+            } else if (trial != null) {
+                if (!exercise(command, event))
+                    return "这次修改没有通过隔离交互测试，当前版本继续运行。";
+                prompt = LiveAuthorLanguage.review(request, trial.review()
+                        + "\nThe isolated synchronous test passed on synthetic inputs. The actual UI is unverified.");
+                trial = null;
+                continue;
             } else if (focus != null || repair != null) {
                 if (edits >= 12) throw new IOException("LIVE_AUTHOR_LIMIT");
                 String path, review;
@@ -141,7 +154,7 @@ final class LiveAuthorSession {
                     // attributable to the same changed region, or the turn ends privately.
                     LiveAuthorRepair previous = repair;
                     repair = null;
-                    diagnose(checked, event, request);
+                    diagnose(checked, event, request, previous);
                     port.step(event.put("state", "compile_failed"));
                     if (repair == null || !path.equals(repair.path)
                             || (previous != null && !repair.preservesScope(previous)))
@@ -155,7 +168,13 @@ final class LiveAuthorSession {
                 repair = null;
                 confirmRepair = true;
                 port.step(event.put("state", "ok").put("previewDigest", digest));
-                prompt = LiveAuthorLanguage.review(request, review);
+                if (boundary != null && port.testsCallbacks()) {
+                    String body = drafts.get(path).substring(boundary.start(), boundary.end());
+                    trial = new Trial(body, review, digest);
+                    prompt = LiveAuthorLanguage.exercise(request, body);
+                } else {
+                    prompt = LiveAuthorLanguage.review(request, review);
+                }
                 continue;
             } else if ("publish".equals(tool)) {
                 if (drafts.isEmpty()) throw new IOException("LIVE_AUTHOR_EMPTY_PROPOSAL");
@@ -176,7 +195,7 @@ final class LiveAuthorSession {
                 lastRejected = edits;
                 rejectedEdits.addAll(proposedEdits);
                 proposedEdits.clear();
-                result = diagnose(receipt, event, request);
+                result = diagnose(receipt, event, request, null);
                 event.put("state", "compile_failed");
                 if (repair == null && changes.values().stream().anyMatch(LiveAuthorRepair.Change::insertionOnly)) {
                     // Lost the location after a protected insertion. Never open unrestricted
@@ -211,6 +230,32 @@ final class LiveAuthorSession {
         throw new IOException("LIVE_AUTHOR_STEP_LIMIT");
     }
 
+    // The model writes only the fixture and assertion. Extract the body from the
+    // AST-verified preview and keep the original confirmation step after this test.
+    private boolean exercise(JSONObject command, JSONObject event) throws Exception {
+        if (!"exercise".equals(command.opt("tool")) || command.length() != 3
+                || !(command.opt("setup") instanceof String setup) || setup.isBlank()
+                || !(command.opt("check") instanceof String assertion) || assertion.isBlank()
+                || !StandardCharsets.UTF_8.newEncoder().canEncode(setup)
+                || !StandardCharsets.UTF_8.newEncoder().canEncode(assertion))
+            throw new IOException("LIVE_AUTHOR_INVALID_TEST");
+        String wire = "LIVEOS-CALLBACK/1\n" + new JSONObject().put("setup",setup)
+                .put("body",trial.body()).put("check",assertion);
+        byte[] input = wire.getBytes(StandardCharsets.UTF_8);
+        if (input.length > 65536) throw new IOException("LIVE_AUTHOR_LIMIT");
+        String digest = sha(wire);
+        JSONObject receipt = port.exercise(input);
+        String result = receipt.optString("status");
+        if (!digest.equals(receipt.opt("sha256")) || receipt.length() != 4
+                || !(receipt.opt("pid") instanceof Integer pid) || pid <= 0
+                || !(receipt.opt("isolatedUid") instanceof Integer uid) || uid < 90000 || uid >= 100000
+                || !List.of("passed","failed","exception","timeout").contains(result))
+            throw new IOException("LIVE_AUTHOR_PROBE_UNCONFIRMED");
+        port.step(event.put("state",result).put("probeSha256",digest).put("bodySha256",sha(trial.body()))
+                .put("previewDigest",trial.planDigest()).put("isolatedUid",uid).put("pid",pid));
+        return "passed".equals(result);
+    }
+
     /** A direct follow-up may touch only the exact fragment shown. Never treat an
      * occurrence in another control as part of the same replacement. */
     private String substitute(LiveAuthorFocus focus, JSONObject command, JSONObject event) throws Exception {
@@ -240,7 +285,7 @@ final class LiveAuthorSession {
         return replacement;
     }
 
-    private String diagnose(JSONObject receipt, JSONObject event, String request) throws Exception {
+    private String diagnose(JSONObject receipt, JSONObject event, String request, LiveAuthorRepair prior) throws Exception {
         JSONArray errors = receipt.optJSONArray("errors");
         JSONObject first = errors == null ? null : errors.optJSONObject(0);
         String feedback = "Compilation rejected. Nothing shipped. Fix the current draft, do not insert the feature again. ";
@@ -258,7 +303,7 @@ final class LiveAuthorSession {
         feedback += shortText(first.toString(), 550);
         if (!drafts.containsKey(path) || line < 1 || line > 99999) return feedback + "\nRead the current draft to locate the fault.";
         event.put("path", path).put("problemLine", line);
-        repair = LiveAuthorRepair.bind(request, first, drafts.get(path), changes.get(path));
+        repair = LiveAuthorRepair.bind(request, first, drafts.get(path), changes.get(path), prior);
         if (repair != null) {
             event.put("repairOperation", repair.operation);
             return feedback;

@@ -16,7 +16,7 @@ python3 "$tool/build.py" --out out/typecheck/arm64
 (cd out/typecheck/arm64 && shasum -a 256 -c SHA256SUMS)
 ```
 
-With a populated Go module cache, add `--archive /path/to/typescript-go.tar.gz --offline` to build without downloading anything. The archived source SHA-256 is `580bcd627ab04188180fc732d336c9d8c839b3607a54d9c55cb856cd3fae0098`. Both targets use `-mod=readonly` with the upstream `go.sum`, `-trimpath`, `-buildvcs=false` and `CGO_ENABLED=0`. For the Android target, `GOOS=android GOARCH=arm64 GOARM64=v8.0` produces a PIE with interpreter `/system/bin/linker64`. The pinned Android SHA-256 is `ca095e0da3ee13902099e8686b26d1601b0540537b9cfbebec2cf687b7e969bb`. Keep the entire output directory together when distributing, including the upstream Apache-2.0 license, NOTICE, Go and module notices, build manifest and checksums. The generic `tsgo` CLI is not required.
+With a populated Go module cache, add `--archive /path/to/typescript-go.tar.gz --offline` to build without downloading anything. The archived source SHA-256 is `580bcd627ab04188180fc732d336c9d8c839b3607a54d9c55cb856cd3fae0098`. Both targets use `-mod=readonly` with the upstream `go.sum`, `-trimpath`, `-buildvcs=false` and `CGO_ENABLED=0`. For the Android target, `GOOS=android GOARCH=arm64 GOARM64=v8.0` produces a PIE with interpreter `/system/bin/linker64`. The pinned Android SHA-256 is `0c3319e30b83f29ee07eac329822674f77ae8eadd51ea44d76a70201585ada2b`. Keep the entire output directory together when distributing, including the upstream Apache-2.0 license, NOTICE, Go and module notices, build manifest and checksums. The generic `tsgo` CLI is not required.
 
 ## One request per process
 
@@ -54,9 +54,16 @@ behaves correctly, and do not grant new edit permissions.
 The first new error may include `callback`. Missing-property errors can also include `usageLines`.
 `usageLines` is a list of up to ten one-based line numbers in the proposed file, never text.
 `callback` is an optional pair of zero-based UTF-16 offsets into the proposed file.
-Sites are selected from existing uses of the same receiver and locally shadowed bindings.
+Sites are selected from uses of the same receiver or of an outer binding hidden by the rejected change.
 Only lines confirmed unchanged on both sides of the edit are eligible for private context.
-A site can mention a local from a different lexical block. Treat it as an example only.
+The checker omits outer variable initializers. An example relying on a different local
+binding is dropped unless its declaration is a single adjacent const with dependencies
+that resolve in the target scope. Code from separate blocks is still illustrative.
 An existing callback can be narrowed to its body if its wrapper is unchanged. The revised
 block must be rechecked against the exact span before publication. Structural checks
 cannot verify how the user interface behaves.
+
+When a verified block is a synchronous parameterless arrow and does not reference
+`this`, `super`, `arguments` or a meta-property, `probeReady` is true. Otherwise
+the field is absent. This narrower flag allows the isolated body test to attempt
+an invocation. Syntax that requires transpilation can still fail at runtime.

@@ -169,6 +169,18 @@ final class LiveAuthor implements LiveAuthorSession.Port {
         return timing.time(MODEL_REQUEST, () -> engine.predict(prompt, grammar, 1600));
     }
 
+    @Override public boolean testsCallbacks() { return LiveAuthorProbe.configured(); }
+
+    @Override public JSONObject exercise(byte[] input) throws Exception {
+        check();
+        if (previewDigest == null) throw new IOException("LIVE_AUTHOR_REPAIR_NOT_CONFIRMED");
+        phase("exercising");
+        record.put("probeApkSha256", LiveAuthorProbe.SHA);
+        try {
+            return timing.time(CALLBACK_TEST, () -> LiveAuthorProbe.run(directory, input));
+        } finally { check(); }
+    }
+
     @Override public JSONObject tool(String action, JSONObject args) throws Exception {
         check();
         if (!java.util.Set.of("list", "search", "read", "slice").contains(action))
@@ -183,9 +195,13 @@ final class LiveAuthor implements LiveAuthorSession.Port {
                 || !(span.path().endsWith(".ts") || span.path().endsWith(".tsx"))))
             throw new IOException("LIVE_AUTHOR_INVALID_REPAIR");
         File worker = engine.typeChecker();
-        return LiveAuthorTypes.inspect(files, originals::get,
-                (path, old, next) -> LiveAuthorTypes.invoke(worker, this::check, path, old, next,
-                        span != null && span.path().equals(path) ? span : null));
+        return LiveAuthorTypes.inspect(files, originals::get, (path, old, next) -> {
+            boolean scoped = span != null && span.path().equals(path);
+            JSONObject checked = LiveAuthorTypes.invoke(worker, this::check, path, old, next, scoped ? span : null);
+            if (scoped && testsCallbacks() && !Boolean.TRUE.equals(checked.opt("probeReady")))
+                throw new IOException("LIVE_AUTHOR_PROBE_UNSUPPORTED");
+            return checked;
+        });
     }
 
     @Override public JSONObject preview(Map<String, String> files) throws Exception {

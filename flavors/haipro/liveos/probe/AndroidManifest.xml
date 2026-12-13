@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.agentos.liveprobe" android:versionCode="1" android:versionName="1">
+    <uses-sdk android:minSdkVersion="36" android:targetSdkVersion="36" />
+    <application android:label="LiveOS isolated probe" android:allowBackup="false"
+        android:usesCleartextTraffic="false" android:extractNativeLibs="true">
+        <provider android:name=".ProbeProvider" android:authorities="org.agentos.liveprobe"
+            android:exported="true" android:grantUriPermissions="false"
+            android:permission="android.permission.DUMP" />
+        <service android:name=".ProbeService" android:exported="false"
+            android:isolatedProcess="true" android:process=":probe" />
+    </application>
+</manifest>

@@ -320,3 +320,29 @@ JS
 [真实离线回合](evidence/live-os/autonomy/dev5/guard/turn.json)先出现 TS2339，随后手机重新生成的修改稿与此前引发崩溃的文件具有相同的完整 SHA-256，发布前被 90001 拒绝。模型再次尝试时发生语法错误，任务以 `LIVE_AUTHOR_INVALID_REPAIR` 结束。[设备状态](evidence/live-os/autonomy/dev5/guard/state.json)仍是同一次启动的 `hp-3-base`，未发布错误版本，无待处理构建或回执。只验证了空白合成会话。需求本身仍未通过。
 
 设备记录的本次回合为 119.006 秒，模型推理合计 113.294 秒，两次类型检查合计约 348 毫秒。只代表这一轮失败回合的时间分布，未测到成功呈现或交互可用时间，不能推导加速比。下一步先验证手机能否在隔离副本中执行修改后的事件，并依据实际状态差异定位错误。避免把真实用户会话作为首次触发的测试环境。
+
+<a id="dev6-isolation"></a>
+## Dev6 · 在手机的独立进程里试运行新回调
+
+### 为什么要在发布前执行代码
+
+Dev5 的 [崩溃记录](evidence/live-os/autonomy/dev5/checked/rollback.json)说明，提交首帧时有些代码一次都没运行。单文件静态检查能排除确定的错误，不能覆盖运行时异常。复用已登录的界面直接触发会产生真实副作用，在有系统权限的 Broker 里运行任意代码也不合适。采用了设备端一次性 Android 隔离服务，载入从宿主 APK 核对过摘要的 Hermes 及 JSI 库。无需建立第二个 ReactHost，不进入现有加载路径，不操作真实草稿、进程或账号。
+
+- [构建及复验](flavors/haipro/liveos/probe/README.md)只面向离线 ARM64 AOSP 开发模拟器。模型生成测试输入与断言，不能在测试命令里提交替代实现。Broker 按编译器已核实的 UTF-16 范围截取候选函数体，以标准输入投递。回执核对探针 APK、输入摘要、隔离 UID 和进程号。私有任务记录还关联函数体摘要与预演计划摘要。
+- 同步函数体调用前后，断言必须依次为假、真。另建全新运行时，用同一输入和断言测试空函数，前后都应为假。这个对照可以排除一部分由断言自身修改状态造成的假阳性。它不能保证断言的完整性或验证真实闭包。测试通过仍需模型确认发布，执行前继续核对原计划。
+- 当前只覆盖已由编译器限缩到同步、无参箭头函数体的修复。异步、事件参数、依赖调用者状态等情况拒绝认证。直接通过的首稿和其他修改没有这层检查。真实挂载、布局、焦点、系统副作用和进程恢复仍须另证。
+
+### 反例和验证
+
+1. 最初的隔离 APK 只带原生库，缺少 FBJNI 工作线程的 Java 初始化。最简单的算术就会导致隔离服务无法执行或崩溃。补齐对应版本的线程初始化、固定库及头文件摘要后，重新验证。另一次在 Broker 传输测试中发现 Android 安装目录含包名中的点，原路径校验误拒绝。改成精确限定包名及安装后缀，再对真实 APK 取摘要。
+2. [隔离服务的 18 项实测](evidence/live-os/autonomy/dev6/probe.json)覆盖真假值、编码、全局隔离、原生桥缺失、空函数对照、抛错、死循环及下一次恢复。已核对已读回执不能再取。[修正安装路径后的传输实测](evidence/live-os/autonomy/dev6/next/transport.json)通过同一设备的实际 `LiveAuthorProbe.run` 得到成功、失败和异常三个结果。使用辅助测试 DEX，输入为合成数据，未向运行中的用户进程加载测试类。
+3. 独立复核发现旧提示允许另一回调的局部变量及初始化代码进入示例，还发现模型自写断言可能有副作用、缺少类型检查时可能绕过测试、异步和带参数的回调无法按无参方式验证。已修正诊断示例的绑定范围、加入空函数对照、配套配置检查和编译器参数检查。仅在原文件、同一位置、两侧源码完全一致时，跨诊断保留之前核验的只读示例。解析失败可在同一个函数体内继续修复，不能扩大修改范围。
+4. 最终构建的主机检查通过 25 组检查器测试、9,602 项 LiveUI、853 项热槽、772 项接口族和 17 项时钟检查。Android API 缺失 0 项。独立评审发现的问题均按其范围保留在此处。没有正式 PR 评审结论。
+
+### 已知题回归和历史对照
+
+- [第一次主聊天请求](evidence/live-os/autonomy/dev6/first/turn.json)共 162.47 秒。首稿和三份修复稿均出现未知属性，任务因再次给出相同修复而结束。设备保持工厂版本。修正上下文后，[第二次回合](evidence/live-os/autonomy/dev6/next/turn.json)共 150.29 秒。首稿仍有属性错误，接着三次修复都在第 1298 行遇到语法错误，最终也未发布。这两次都没有进入测试步骤，无法用它们证明完整链路或加速比。
+- 为了验证模型会不会自己发现一个真实缺陷，复用 Dev3 已公开的[有缺陷回调](evidence/live-os/autonomy/dev3/checked/source.json)和[修复回调](evidence/live-os/autonomy/dev3/focus/source.json)。两者都由手机生成。用 TypeScript 语法树只提取两个按钮的函数体，测试生成时只给模型看原请求、追问和修复后的函数体。较早的错误实现只在执行相同断言时出现。电脑没有编写断言或替模型给出预期结果。
+- [首轮对照](evidence/live-os/autonomy/dev6/next/paired.json)中模型放弃。可能是因为请求还包含可见性和样式，单个函数体无法验证这些内容。随后明确区分函数的直接状态变化与需单独验证的界面要求，保留放弃路径。用辅助测试 DEX 暂时替换提示构建类，[同一输入的重放](evidence/live-os/autonomy/dev6/next/narrowed-test.json)中，手机生成的一份测试让修复稿通过、缺陷稿失败。这个对照只说明测试区分了这两份代码。
+- 随后用[最终构建](evidence/live-os/autonomy/dev6/verified/artifacts.sha256)复验。辅助 DEX 只含 `ProbeReplayTest`，没有替换模型或协议类。[最终回放](evidence/live-os/autonomy/dev6/verified/paired.json)与上轮输入、测试文本及两份送测数据的 SHA-256 一致，仍然区分了错误和修复版本。测试生成耗时分别为 6.886 秒和 7.193 秒，不能当作用户等待时间。归档只保留测试文本的摘要，没有保存完整模型输出。两个运行实例的 PID 与隔离 UID 都不同。另以[传输测试](evidence/live-os/autonomy/dev6/verified/transport.json)验证最终 Broker 的三个回执。没有在最终包上重新运行完整自然语言编辑回合。
+- 重装开发助手后，宿主尚未启动时[预检未通过](evidence/live-os/autonomy/dev6/verified/before-bootstrap.json)。在原隔离会话启动聊天宿主并执行 `liveui/bootstrap`，返回 `existing`，[复检](evidence/live-os/autonomy/dev6/verified/preflight.json)确认配置匹配，[工作区](evidence/live-os/autonomy/dev6/verified/state.json)处于工厂版本。辅助测试进程运行过模型，不表示新启动的常驻 Broker 已执行推理。最终预检的 `runtimeReportedVerified` 仍为假。未操作 Pixel 9，未进行正式盲测。

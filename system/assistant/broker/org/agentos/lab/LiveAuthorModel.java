@@ -27,7 +27,7 @@ final class LiveAuthorModel implements Closeable {
     private static final File MODEL = new File(ROOT, "model.gguf");
     private static final File CHECKER = new File(ROOT, "checker");
     static final boolean CHECK_TYPES = "1".equals(System.getProperty("haipro.liveui.checkTypes"));
-    static final String CHECKER_SHA = "ca095e0da3ee13902099e8686b26d1601b0540537b9cfbebec2cf687b7e969bb";
+    static final String CHECKER_SHA = "0c3319e30b83f29ee07eac329822674f77ae8eadd51ea44d76a70201585ada2b";
     private static final String RUNNER_SHA = System.getProperty("haipro.liveui.runnerSha256", "");
     // Never execute a caller-selected binary. Built with the two pinned CPU configurations.
     private static final java.util.Set<String> APPROVED_RUNNERS = java.util.Set.of(
@@ -54,6 +54,8 @@ final class LiveAuthorModel implements Closeable {
     static JSONObject status(boolean enabled) throws Exception {
         return new JSONObject().put("enabled", enabled).put("verified", verified)
                 .put("model", NAME).put("modelSha256", MODEL_SHA).put("runnerSha256", RUNNER_SHA)
+                .put("callbackTestConfigured", LiveAuthorProbe.configured())
+                .put("callbackProbeSha256", LiveAuthorProbe.SHA.matches("[0-9a-f]{64}") ? LiveAuthorProbe.SHA : JSONObject.NULL)
                 .put("typeCheckEnabled", CHECK_TYPES).put("typeCheckSha256", CHECK_TYPES ? CHECKER_SHA : JSONObject.NULL);
     }
 
@@ -94,6 +96,8 @@ final class LiveAuthorModel implements Closeable {
         this.stop = stop;
         verified = false;
         if (!available()) throw new IOException("LIVE_AUTHOR_UNAVAILABLE");
+        if (LiveAuthorProbe.configured() && (!CHECK_TYPES || !LiveAuthorProbe.SHA.matches("[a-f0-9]{64}")))
+            throw new IOException("LIVE_AUTHOR_PROBE_CONFIGURATION");
         verify(EXEC, RUNNER_SHA);
         verify(MODEL, MODEL_SHA);
         verified = true;

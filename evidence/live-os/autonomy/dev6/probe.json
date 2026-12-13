@@ -1,0 +1,133 @@
+{
+  "scope": "offline AVD synthetic Hermes regression",
+  "apkSha256": "9d39fa54f1bbf37d3651afabcc62270f384d5072b527bafa08aff46328606540",
+  "secondReadRejected": true,
+  "cases": [
+    {
+      "case": "strict true",
+      "status": "passed",
+      "isolatedUid": 99019,
+      "pid": 3658,
+      "sha256": "2c618bb38a2ec0006b4d77bbc1cb1dc8eab1b94876bc1f43b19deb3d14df4c25"
+    },
+    {
+      "case": "strict false",
+      "status": "failed",
+      "isolatedUid": 99020,
+      "pid": 3708,
+      "sha256": "fcbcf165908dd18a9e49f7ff27810176db8e9f63b4352213741664245224f8aa"
+    },
+    {
+      "case": "truthy value",
+      "status": "failed",
+      "isolatedUid": 99021,
+      "pid": 3748,
+      "sha256": "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b"
+    },
+    {
+      "case": "thrown error",
+      "status": "exception",
+      "isolatedUid": 99022,
+      "pid": 3788,
+      "sha256": "9969beb05ac0c95858b64484a47d81353f9929473b43989658534082ed77aaf3"
+    },
+    {
+      "case": "UTF-8",
+      "status": "passed",
+      "isolatedUid": 99023,
+      "pid": 3827,
+      "sha256": "77665fcdf76a0fefce021f93f4691e1e9d908aeabf0313e198d63d8225588d35"
+    },
+    {
+      "case": "invalid UTF-8",
+      "status": "invalid",
+      "isolatedUid": -1,
+      "pid": -1,
+      "sha256": null
+    },
+    {
+      "case": "write global",
+      "status": "passed",
+      "isolatedUid": 99024,
+      "pid": 3890,
+      "sha256": "b2695ad757ab57c2edc02e801e6cf9a0967d74a51ab5debabbe1e5fb575ec2a3"
+    },
+    {
+      "case": "fresh global",
+      "status": "passed",
+      "isolatedUid": 99025,
+      "pid": 3929,
+      "sha256": "562a04338ebaa3fccee0c1a7a677ff60cf83c972dd395e33f6ff8772bf1a2a8b"
+    },
+    {
+      "case": "no host APIs",
+      "status": "passed",
+      "isolatedUid": 99026,
+      "pid": 3970,
+      "sha256": "5d813c9b348b7fb8ba56d7a4ebe76abcb6025d8d980630a211cf66357a2a2ffc"
+    },
+    {
+      "case": "callback state",
+      "status": "passed",
+      "isolatedUid": 99027,
+      "pid": 4011,
+      "sha256": "0f0a1b43050565d03c1ba6f095b48fe6fa4ac21c423e3886096a3637e77c24f2"
+    },
+    {
+      "case": "callback mismatch",
+      "status": "failed",
+      "isolatedUid": 99028,
+      "pid": 4052,
+      "sha256": "3533fff106d2ee67186365fa507ffd7d35585730e1beca303c375d097bb6ee38"
+    },
+    {
+      "case": "callback exception",
+      "status": "exception",
+      "isolatedUid": 99029,
+      "pid": 4092,
+      "sha256": "65ebc7ebf0db702e9517e85f79b14b8bf311d9daea42073c0379d6e54175e09f"
+    },
+    {
+      "case": "callback vacuous assertion",
+      "status": "failed",
+      "isolatedUid": 99030,
+      "pid": 4131,
+      "sha256": "8be6fadd0ba1281c5a2807f3a683fdb827353328344cdf5462282cb0aed4714a"
+    },
+    {
+      "case": "check changes state",
+      "status": "failed",
+      "isolatedUid": 99031,
+      "pid": 4171,
+      "sha256": "3183482ea928a20c3bb485cdd2e64be04bb38ad843cbd15493ca7e335d457ede"
+    },
+    {
+      "case": "fresh control",
+      "status": "passed",
+      "isolatedUid": 99032,
+      "pid": 4212,
+      "sha256": "0eb486c2435f2af1f03fa6210b8e3ba38b426b7a0436b0eb32bfd06faaec2c8b"
+    },
+    {
+      "case": "asynchronous result refused",
+      "status": "failed",
+      "isolatedUid": 99033,
+      "pid": 4253,
+      "sha256": "5445179bed4a29e1b823e64fa44136db5e43cd24b94259b08fb8b0fb85014b0d"
+    },
+    {
+      "case": "deadline",
+      "status": "timeout",
+      "isolatedUid": 99034,
+      "pid": 4292,
+      "sha256": "dd6fd499a6e4b561d738acf6fafb5ad37174a49ffaa95aeac17486fcb9271293"
+    },
+    {
+      "case": "recovery",
+      "status": "passed",
+      "isolatedUid": 99035,
+      "pid": 4332,
+      "sha256": "b5bea41b6c623f7c09f1bf24dcae58ebab3c0cdd90ad966bc43a45b44867e12b"
+    }
+  ]
+}

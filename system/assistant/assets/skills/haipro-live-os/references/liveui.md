@@ -54,6 +54,28 @@ hooks inside JSX event handlers. Use bindings from the enclosing component. Indi
 custom hooks can escape this check. Exercise the changed interaction before claiming success.
 The first new member error can point to existing callback usage. These examples are read-only.
 A scoped callback repair must match exactly one newly parsed arrow body or it is refused.
+When `localAuthor.callbackTestConfigured` is true on an offline test AVD, an AST-scoped callback
+repair must pass the isolated Hermes test before publication can be confirmed. The agent supplies
+synthetic global bindings and a boolean check. The phone supplies the exact proposed body.
+The assertion must change from false to true and stay false around an empty callback in a fresh
+runtime. Exceptions, timeouts, missing proof or a changed APK prevent confirmation.
+`callbackProbeSha256` identifies the expected APK. This mode covers synchronous plain JavaScript
+body repairs with no parameters only. With this mode active,
+`LIVE_AUTHOR_PROBE_CONFIGURATION` means a missing type check or an invalid configured digest.
+`LIVE_AUTHOR_PROBE_UNSUPPORTED` rejects async callbacks, parameter lists and ambient caller state.
+`LIVE_AUTHOR_PROBE_UNAVAILABLE` or `LIVE_AUTHOR_PROBE_UNCONFIRMED` means the worker or its
+receipt could not be verified. Ordinary edits and direct initial publications do not get this check.
+A passing fixture gives no proof of real UI bindings, rendering or external effects.
+
+On that AVD only, root/system/shell can run a separate synthetic diagnostic without modifying
+any workspace. Supply a fresh 32-hex ID and use `content write --uri content://org.agentos.liveprobe/run/ID`
+with at most 65536 UTF-8 bytes on stdin, then `content read --uri content://org.agentos.liveprobe/result/ID`
+once from the same UID. Send JS returning a final strict boolean, or `LIVEOS-CALLBACK/1`,
+a newline and a JSON object with string fields `setup`, `body` and `check`. Never include
+user data. The result contains `sha256`, `isolatedUid`, `pid` and `status` (`passed`, `failed`,
+`exception`, `timeout`, `invalid` or `unavailable`). Missing proof is a failure. The isolated
+worker has a 1500 ms deadline. Unread results expire after 30 s.
+
 The checker inspects one file at
 a time with no project imports. It cannot establish runtime correctness or check every imported
 type. `LIVE_AUTHOR_TYPE_UNAVAILABLE` and `LIVE_AUTHOR_TYPE_TIMEOUT` prevent this proposal from

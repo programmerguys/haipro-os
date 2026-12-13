@@ -98,7 +98,9 @@ class SemanticCheck(unittest.TestCase):
             '  const deep = () => () => p.publish(111);',
             '  const tip = "🌅";',
             '  const handler = () => { return 0; };',
-            '  const following = () => p.publish(222);',
+            '  const following = () => {',
+            '    p.publish(222);',
+            '  };',
             '  return handler;',
             '}']
         before = '\r\n'.join(source)
@@ -107,8 +109,8 @@ class SemanticCheck(unittest.TestCase):
         self.assertTrue(result['ok'])
         lines = result['errors'][0]['usageLines']
         # The following call has moved down three lines in the candidate.
-        self.assertEqual(set(lines[:2]), {6, 17})
-        self.assertEqual(set(lines[2:]), {4, 7})
+        self.assertEqual(set(lines[:2]), {6, 18})
+        self.assertEqual(lines[2:], [7])  # Never repeat the outer initializer.
         self.assertNotIn('publish(777)', json.dumps(result))
 
     def test_usage_lines_require_preexisting_evidence(self):
@@ -124,13 +126,14 @@ class SemanticCheck(unittest.TestCase):
     def test_usage_lines_ignore_old_errors_and_limit_calls(self):
         source = ['interface Store { add():void; }', 'function show(p:Store){',
                   '  const oldError = p.unknown;']
-        source.extend(f'  const ref{i} = () => p.add();' for i in range(8))
+        for i in range(8):
+            source.extend([f'  const ref{i} = () => {{','    p.add();','  };'])
         source.extend(['  const run = () => { return 0; };', '}'])
         before = '\n'.join(source)
         after = before.replace('return 0;', 'p.add(); return p.invalid;')
         result = self.request(before, after)
         self.assertEqual(len(result['errors']), 1)
-        self.assertEqual(result['errors'][0]['usageLines'], [11, 10])
+        self.assertEqual(result['errors'][0]['usageLines'], [26, 23])
 
     def test_self_referential_local_cannot_shadow_an_outer_binding(self):
         base = 'const value = { n: 1 }; function inner(){ const x = value.n; return x }'
@@ -150,6 +153,16 @@ class SemanticCheck(unittest.TestCase):
         self.assertEqual(end-start,len(body.encode('utf-16-le'))//2)
         self.assertNotIn('callback', self.request(after=prefix+'x.callMissing()}')['errors'][0])
 
+    def test_probe_only_accepts_plain_zero_argument_body(self):
+        for head,body in [('async ()', '{}'), ('(event: unknown)', '{}'), ('({x}: {x:number})','{}'),
+                          ('()', '{void this}'), ('()', '{void arguments}')]:
+            prefix = 'function owner(){return '+head+' => '
+            start = len(prefix)
+            response = self.invoke(json.dumps(dict(path='src/Scope.ts',before='',after=prefix+body+'}',
+                callbackSpan=f"{start}:{start+len(body)}")).encode())
+            self.assertTrue(response['callbackVerified'])
+            self.assertNotIn('probeReady',response)
+
     def test_exact_callback_span(self):
         prefix = 'declare const Row:any; const name="🧭"; const panel = <Row act={() => '
         suffix = '} />'
@@ -159,7 +172,7 @@ class SemanticCheck(unittest.TestCase):
         def run(fragment, span=None):
             return self.invoke(json.dumps(dict(path='src/Pane.tsx', before='',
                 after=prefix+fragment+suffix, callbackSpan=f"{start}:{start+size(fragment)}" if span is None else span)).encode())
-        self.assertEqual(run(body), {'ok':True,'errors':[],'callbackVerified':True})
+        self.assertEqual(run(body), {'ok':True,'errors':[],'callbackVerified':True,'probeReady':True})
         for block in ('{ const y=y; }','{unknownSymbol();}'):
             result = run(block)
             self.assertTrue(result['callbackVerified'])
@@ -174,7 +187,7 @@ class SemanticCheck(unittest.TestCase):
         self.assertEqual(self.invoke(payload),bad)
 
     def test_calls_only_in_same_block_without_foreign_arguments(self):
-        source = ['interface Ops { emit(v:number):void; }', 'function main(op:Ops){',
+        source = ['interface Ops { emit(v:number):void; }', 'function main(op:Ops, refresh:()=>void, notify:()=>void, signal:()=>void, ignored:()=>void){',
                   '  const tracker = { value:1 };', '  const apply = () => {',
                   '    op.emit(3);', '    refresh();', '    notify();', '    signal();', '    ignored();', '  };',
                   '  const click = (event:number) => {', '    tracker.value = event;',
@@ -182,11 +195,91 @@ class SemanticCheck(unittest.TestCase):
         before = '\n'.join(source)
         after = before.replace('return 0;', 'const tracker=op.unknown; op.emit(tracker);')
         err = self.request(before,after)['errors'][0]
-        self.assertEqual(set(err['usageLines']),{3,5,6,7,8})
+        self.assertEqual(err['usageLines'],[5,6,7,8])
         for stop in ('    refresh(); tracker.value = event;', '    tracker.value = event; refresh();', '    // ignored', '    notify("secret");', '    refresh(); // trailing', '', '    tracker.value=4;'):
             modified = before.replace('    refresh();',stop)
             err = self.request(modified,modified.replace('return 0;', 'const tracker=op.unknown; op.emit(tracker);'))['errors'][0]
-            self.assertEqual(set(err['usageLines']),{3,5})
+            self.assertEqual(err['usageLines'],[5])
+
+    def test_examples_require_the_same_lexical_environment(self):
+        rows = [
+            'interface Ops { value:number; emit(n:number):void; }',
+            'function outer(op:Ops, follow:(n:number)=>void){',
+            '  const state = {value: 0};',
+            '  const previous = () => {',
+            '    const next = op.value + state.value;',
+            '    op.emit(next);',
+            '    follow(next);',
+            '  };',
+            '  const sibling = () => {',
+            '    const {value:foreign} = op;',
+            '    const n = state.value + foreign;',
+            '    op.emit(foreign);',
+            '  };',
+            '  const another = () => op.emit(3);',
+            '  const read = () => {',
+            '    const value = state.value + op.value;',
+            '  };',
+            '  const run = () => { return 0; };',
+            '}']
+        def check(lines):
+            before = '\n'.join(lines)
+            after = before.replace('return 0;', 'const state=op.missing; op.emit(state);')
+            return self.request(before,after)['errors'][0].get('usageLines',[])
+        self.assertEqual(check(rows),[5,6,7,16])
+        for rejected in [
+                '    const next = foreign;',
+                '    const next = "quoted";',
+                '    const next = op.value; // comment',
+                '    const next = op.value; follow(1);',
+                '    const {value:next} = op;',
+                '    let next = op.value;',
+                '    const next = op.value;\n',
+                '    const next = next;',
+                '    const prior = op.value;\n    const next = prior;']:
+            with self.subTest(rejected=rejected):
+                changed = rows.copy()
+                changed[4] = rejected
+                self.assertEqual(check(changed),[16 + rejected.count('\n')])
+        for collision in ['next:number', '{next}:{next:number}']:
+            changed = rows.copy()
+            changed[-2] = changed[-2].replace('()', '(' + collision + ')')
+            self.assertEqual(check(changed),[16])
+
+    def test_examples_exclude_ambiguous_bindings_and_shorthand(self):
+        rows = ['interface Ops { emit(x:unknown):void; }',
+                'function outer(op:Ops, value:number, finish:()=>void){',
+                '  const safe = () => {',
+                '    op.emit({value});',
+                '    finish();',
+                '  };',
+                '  const bad = () => {',
+                '    const value = 3;',
+                '    op.emit({value});',
+                '  };',
+                '  const run = () => { return 0; };',
+                '}']
+        before = '\n'.join(rows)
+        after = before.replace('return 0;', 'op.emit(op.missing);')
+        self.assertEqual(self.request(before,after)['errors'][0]['usageLines'],[4,5])
+
+    def test_example_budget_never_detaches_an_initializer(self):
+        rows = ['interface Ops {emit(n:number):void;}',
+                'function outer(op:Ops, follow:(n:number)=>void){']
+        for i in range(2):
+            rows.extend([f'  const ref{i} = () => {{',
+                         ' ' * 299 + 'const tmp = 3;',
+                         ' ' * 299 + 'op.emit(tmp);',
+                         ' ' * 299 + 'follow(tmp);',
+                         '  };'])
+        rows.extend(['  const run = () => { return 0; };', '}'])
+        before = '\r\n'.join(rows)
+        after = before.replace('return 0;', 'op.emit(op.missing);')
+        self.assertEqual(self.request(before,after)['errors'][0]['usageLines'],[9,10,11])
+        for replacement in (' ' * 359, '/* note */', ' // note'):
+            edited = before.replace(' ' * 299 + 'const tmp',replacement + 'const tmp')
+            self.assertNotIn('usageLines',self.request(edited,edited.replace(
+                'return 0;', 'op.emit(op.missing);'))['errors'][0])
 
     def test_callback_hook_binding_and_actual_location(self):
         for decl, call, site in [

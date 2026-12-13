@@ -1,0 +1,29 @@
+{
+  "preflightOnly": true,
+  "accountChecked": false,
+  "promptSubmitted": false,
+  "activeBrokerVerified": true,
+  "splitAndKitsPinned": false,
+  "eligibleForBlindTrial": false,
+  "configurationChecksSatisfied": false,
+  "problems": [
+    "SIGNER_TRUST_UNCONFIRMED",
+    "HOTPATCH_INACTIVE",
+    "SOURCE_WORKSPACE_NOT_READY",
+    "HOST_STATUS_UNAVAILABLE",
+    "HOST_SIGNER_UNCONFIRMED",
+    "HOST_AUTO_CUT_UNCONFIRMED",
+    "ACTIVE_BUILD_UNCONFIRMED",
+    "SPLIT_BASE_UNCONFIRMED",
+    "HOST_COMMIT_UNCONFIRMED",
+    "WORKSPACE_REVISION_UNCONFIRMED"
+  ],
+  "localAuthorFilesVerified": true,
+  "runtimeReportedVerified": false,
+  "activeBrokerEvidence": "matched",
+  "workspaceModified": false,
+  "workspaceRevision": null,
+  "workspaceDraft": false,
+  "engine": "agy",
+  "artifactsSha256": "db0288374c879154fb08e98fdf95c447546ed9b682f6138ce76f35bd49c8538a"
+}

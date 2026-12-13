@@ -4,6 +4,12 @@
 
 ## 最新增量
 
+[Dev6 隔离交互实验](LIVEOS_EXPERIMENTS.md#dev6-isolation)在离线 AOSP 模拟器上，让手机模型自己为已有的函数体生成测试。相同断言能[区分历史错误与修复版本](evidence/live-os/autonomy/dev6/verified/paired.json)。它只核对合成状态变化。两次自然语言改写复杂交互仍在编译阶段失败，未发布，也未能证明自主创造、测试和投递的全流程。
+
+优先解决模型在诊断后重复生成错误代码的问题。保留第一次失败的可复验上下文、衡量是否有新信息，再决定下一次修复的范围。同步无参回调之外还需验证事件参数、首次提交和真实 UI 行为。
+
+## Dev5 回顾
+
 [Dev5 设备回归](LIVEOS_EXPERIMENTS.md#dev5-callback)让模型看到原函数体和真实调用示例，编译器限定修复范围。设备曾发布一份点击后崩溃的版本，经[人工撤销](evidence/live-os/autonomy/dev5/checked/rollback.json)恢复。加入事件内 Hook 诊断和 TS2552 后，[相同错误稿在发布前被拦截](evidence/live-os/autonomy/dev5/guard/turn.json)，[原版本继续运行](evidence/live-os/autonomy/dev5/guard/state.json)。随后修复发生语法错误，光标和选区要求仍未通过。
 
 下一轮应先在隔离副本中触发修改的事件，核对状态变化与原有工作，再决定是否转入用户会话。真实设备、三轮独立盲测和同效果端到端性能仍须验收。

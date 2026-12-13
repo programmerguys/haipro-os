@@ -22,6 +22,14 @@
 
 出现可定位的错误时，仅允许重写上次的修改或放弃。若模型截断了既有控件，保留原标签和处理器，修复范围限定在新增的兄弟节点。修复稿再次试编译。确认发布时用相同的工作区和计划摘要重验。当错误位于回调且外层结构未变时，可把修复限定到该函数体内。检查器只返回同文件用法的行号和回调范围，Broker 再从已核对的源码中提取只读示例。修复结果必须通过独立的语法树范围核验。协议细节见[类型检查器说明](../../flavors/haipro/liveos/typecheck/README.md)。发生撤权、版本冲突或不确定的投递回执时，检查 `liveui/history`、`liveui/status` 和 `livecap/runtime` 后再决定下一步。草稿和已发送消息不随代码回滚。
 
+## 在隔离进程中测试回调
+
+[可选的设备端测试程序](../../flavors/haipro/liveos/probe/README.md)仅供无账号、离线的 ARM64 AOSP 模拟器。先按说明安装，再给下方 Broker 增加 `-Dhaipro.liveui.probeSha256=<已安装 LiveProbe.apk 的 SHA-256>`，并保留 `-Dhaipro.liveui.checkTypes=1`。`liveui/status` 返回 `localAuthor.callbackTestConfigured`、`callbackProbeSha256`。两者只描述配置。
+
+在此模式中，经过语法树核对的同步无参箭头函数体修复稿须先通过隔离测试。手机模型提供合成输入及断言，Broker 直接截取已核验的函数体。Hermes 分开执行准备、断言、调用和再次断言。还会新建纯 JS 运行时，用空函数复核相同的断言不会自行变成真。只认摘要匹配的隔离进程回执。通过后仍需明确发布并核对原计划。缺少证据时保留当前版本。
+
+普通首稿、函数体范围外的改动没有此项覆盖。真实控件、真实闭包、用户数据和系统服务均不在合成环境中。异步或带参数的回调暂不支持，包含 TS 或 JSX 语法的函数体可能无法直接运行。用户入口仍须另行验收。
+
 ## 准备一次新的实验
 
 先按[安装基线](installed-base.md)和[推理程序说明](../../flavors/haipro/liveos/inference/README.md)构建。安装对应的 TakuAgent、AgentOSAssistant 和 TakuNotebook 开发 APK。勿替换带有用户数据或既有热槽的宿主。先核对测试实例的名称和序列号，所有命令都指向这一实例。不要把下列设备目录复制回 Git。
@@ -31,7 +39,7 @@
 | [模型权重](https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/blob/a06e946bb6b655725eafa393f4a9745d460374c9/Qwen3-4B-Instruct-2507-Q4_K_M.gguf) | 2,497,281,120 字节，SHA-256 `3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597` |
 | ARMv8.2-A 版本 | SHA-256 `7218bb9ce3f46110f192286c08e44a6d07ee973b46d6c47e52cd99b61cb80aa7`，CPU 具备 dotprod、FP16 |
 | 通用 ARM64 版本 | SHA-256 `201e35b09531db38aa2bcfeb876037f7691c366433201e761d514ce4642740b3` |
-| 类型检查器 | `/data/liveos-author/checker`，0500，SHA-256 `ca095e0da3ee13902099e8686b26d1601b0540537b9cfbebec2cf687b7e969bb`，随包保留许可和声明 |
+| 类型检查器 | `/data/liveos-author/checker`，0500，SHA-256 `0c3319e30b83f29ee07eac329822674f77ae8eadd51ea44d76a70201585ada2b`，随包保留许可和声明 |
 | 程序和模型 | `/data/liveos-author` 由 root 独占，0700。内部 `runner` 为 0500，`model.gguf` 为 0400，常规文件，无链接。以对应的经核验摘要启动。构建不匹配时停下核实构建工具与源材料 |
 
 权重单独取得并校验，不随源码或交付包分发。部署前在主机计算文件摘要，部署后再从模拟器回读核对。实验不使用外部模型账号、镜像中的令牌或代理。禁用测试实例的数据和 Wi-Fi，禁用其虚拟以太网，检查不存在对外默认路由。保留主机、用户设备和其他模拟器的设置。

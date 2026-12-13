@@ -1,0 +1,26 @@
+{
+    "scope": "paired archived bodies, on-device generated test only",
+    "runtime": "Qwen3-4B-Instruct-2507-Q4_K_M",
+    "inputSha256": "45b5dc0c9d5fd1cf379c9d779f29152b16234f207d8c50eccfe8abc370877591",
+    "apkSha256": "9d39fa54f1bbf37d3651afabcc62270f384d5072b527bafa08aff46328606540",
+    "inferenceMs": 6886,
+    "testSha256": "198a59815b2221d3ee27734fe8454878bcbc5e428ba40bb7e8c7c0d99b1a92e1",
+    "cases": [
+        {
+            "status": "passed",
+            "isolatedUid": 99042,
+            "pid": 19919,
+            "sha256": "e96b92d4cd10ebad4e31020aa280d6557bebec5e73ec08e6161f3849be079b62",
+            "version": "current",
+            "bodySha256": "1d46ffd2558f69cf1c0b97eb997df59f5c3d5aa33c6d5b0604ab8b76f3d4c801"
+        },
+        {
+            "status": "failed",
+            "isolatedUid": 99043,
+            "pid": 19969,
+            "sha256": "93029046110f65e28ca152ced6973d8e509190ec35a0b38d737667332ae6650b",
+            "version": "earlier",
+            "bodySha256": "8375b78e3cf70588f4ed44445ce7cc4bb38e3f45d9ee8b104c9b8b92db23ac21"
+        }
+    ]
+}
