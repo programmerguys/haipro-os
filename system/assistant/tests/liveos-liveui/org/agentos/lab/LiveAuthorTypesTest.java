@@ -17,6 +17,7 @@ final class LiveAuthorTypesTest {
     static void run() throws Exception {
         Map<String,String> edit = Map.of(KEY, WRONG);
         JSONObject issue = new JSONObject().put("code",2339).put("line",2).put("column",38).put("member","unknownField");
+        issue.put("available", new JSONArray().put("title").put("title").put("bad hint").put("__reserved").put("unknownField"));
         JSONObject withError = new JSONObject().put("ok",true).put("errors",new JSONArray().put(issue));
         JSONObject failure = LiveAuthorTypes.inspect(edit, path -> SOURCE, (path, before, after) -> {
             eq(KEY,path,"pinned source path");
@@ -27,6 +28,7 @@ final class LiveAuthorTypesTest {
         eq("compile_failed",failure.getString("outcome"),"type refusal");
         JSONObject problem = failure.getJSONArray("errors").getJSONObject(0);
         eq("LIVE_UI_TYPE_ERROR",problem.getString("code"),"typed feedback");
+        check(problem.getString("message").endsWith("include title"), "unique validated feedback");
         eq(KEY,problem.getString("file"),"worker never supplies the file");
         check(!failure.toString().contains("type Datum"),"source not exposed");
         var where = new LiveAuthorRepair.Change(SOURCE.indexOf("title;"),"title","unknownField","",false);

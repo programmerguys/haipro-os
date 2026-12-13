@@ -1,0 +1,10 @@
+{
+  "scope": "offline host replay, no device claim",
+  "fileDigest": "ce7d898426a051209613f36276b7b6340e300eda981319955fd160385c75ff98",
+  "buildDigest": "054579aa58327f80d0653759693ac283a67baf2bdaf4cca2fb14f4e1e7d821b4",
+  "finding": 2339,
+  "line": 1299,
+  "column": 31,
+  "suggestedCount": 12,
+  "rejectedMemberExcluded": true
+}

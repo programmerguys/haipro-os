@@ -2,6 +2,10 @@
 
 当前工作分支 `feat/liveos-autonomy`，起点为 `integration/live-next@4b0f1578`。[验收状态以执行契约为准](docs/HOT_RELOAD_EXECUTION_CONTRACT.md#8-下一代-liveos-的实施与验收)。以下为工作导航，合并及独立 QA 以各 PR 状态页为准。
 
+## 最新增量
+
+[类型提示主机复核](evidence/live-os/autonomy/dev4/type-hints.json)已验证。下一项是在新冻结版本上实测模型是否能根据真实成员修正错误。当前已交付的 Dev3 对应 `8236130c`，不含这项增量。
+
 ## Dev3 交付位置
 
 [实验记录](LIVEOS_EXPERIMENTS.md#dev3)和[本地运行方法](docs/live-os/local-author.md)对应本地开发分支。此次改进使用日常主聊天入口，未增加 Edit 面板。既有开发入口仍在历史分支代码中。

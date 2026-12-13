@@ -251,3 +251,7 @@ python3 -B -m unittest flavors/haipro/tests/test_liveos_autonomy.py
 - [第二题复测](evidence/live-os/autonomy/dev3/release/known-two.json)在第 14 步返回 `LIVE_AUTHOR_UNREFERENCED_MODULE`，未接入的新增模块没有发布。模型仍未在预算内完成交互。
 
 两项复测证明可拒绝这些错误，未实现对应功能。下一轮重点是将类型和可用回调提早提供给模型，令设备自己执行输入、选区、显示与副作用的验证。正式性能仍需同一真实设备、同效果、相同起点和终点的提交、目标像素及可交互证据。旧 Pixel 9 记录只见[N7 组件基准](docs/live-os/status/next-integration.md#pixel-9-无声测量)。
+
+## 2026-12-13 · Dev4 类型提示实验
+
+Dev3 已发布到本地归档的检查器可以拦下未知属性。后续增量让 TypeScript 检查器在同一文件中解析接收者类型，最多给第一次新增错误返回 12 个可访问的属性名，供当前私有修复提示使用。对照原始文件和候选摘要，[主机回放](evidence/live-os/autonomy/dev4/type-hints.json)仍在第 1299 行报告 TS2339，并给出 12 个候选，排除了被拒的成员。8 组检查器测试、Java 反馈过滤测试和 Android 构建通过。两次 Android 检查器构建逐字节一致。未验证新提示能否在设备内修复交互，不计为盲测或 Dev3 的设备结果。Dev3 归档保持原摘要，两个版本的 Broker 与检查器不可混用。

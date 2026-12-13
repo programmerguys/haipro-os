@@ -42,6 +42,15 @@ final class LiveAuthorTypes {
             String member = error.optString("member", "");
             if (!member.matches("[A-Za-z_$][A-Za-z_0-9$]{0,95}")) member = "";
             String message = "TS" + code + (code == 2304 ? " cannot resolve name " : " unknown property ") + member;
+            JSONArray hints = error.optJSONArray("available");
+            if (hints != null) {
+                var safe = new java.util.LinkedHashSet<String>();
+                for (int i = 0; i < Math.min(hints.length(), 12); i++) {
+                    if (hints.opt(i) instanceof String name && name.matches("[A-Za-z_$][A-Za-z0-9_$]{0,47}")
+                            && !name.startsWith("__") && !name.equals(member)) safe.add(name);
+                }
+                if (!safe.isEmpty()) message += ". Accessible members declared here include " + String.join(", ", safe);
+            }
             JSONObject problem = new JSONObject().put("code","LIVE_UI_TYPE_ERROR").put("file",path)
                     .put("line",line).put("column",column).put("message",message).put("diagnostic",code);
             return new JSONObject().put("outcome","compile_failed").put("typeCheckedFiles",checked)

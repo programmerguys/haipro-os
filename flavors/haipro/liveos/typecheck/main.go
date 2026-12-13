@@ -18,6 +18,8 @@ import (
 	"testing/fstest"
 	"unicode/utf8"
 
+	"github.com/microsoft/typescript-go/internal/ast"
+	"github.com/microsoft/typescript-go/internal/astnav"
 	"github.com/microsoft/typescript-go/internal/bundled"
 	"github.com/microsoft/typescript-go/internal/compiler"
 	"github.com/microsoft/typescript-go/internal/core"
@@ -35,10 +37,11 @@ const (
 var identifier = regexp.MustCompile(`^[a-zA-Z_$][a-zA-Z0-9_$]{0,95}$`)
 
 type finding struct {
-	Code   int32  `json:"code"`
-	Line   int    `json:"line"`
-	Column int    `json:"column"`
-	Member string `json:"member,omitempty"`
+	Available []string `json:"available,omitempty"`
+	Code      int32    `json:"code"`
+	Line      int      `json:"line"`
+	Column    int      `json:"column"`
+	Member    string   `json:"member,omitempty"`
 }
 type result struct {
 	OK     bool      `json:"ok"`
@@ -110,7 +113,10 @@ func inspect(filename, text string, visit func(identity, finding)) bool {
 	if source == nil || len(prog.GetSyntacticDiagnostics(ctx, source)) != 0 {
 		return false
 	}
-	for _, d := range prog.GetSemanticDiagnostics(ctx, source) {
+	diagnostics := prog.GetSemanticDiagnostics(ctx, source)
+	checker, release := prog.GetTypeCheckerForFile(ctx, source)
+	defer release()
+	for _, d := range diagnostics {
 		if d.File() != source || (d.Code() != 2304 && d.Code() != 2339 && d.Code() != 2551) {
 			continue
 		}
@@ -119,6 +125,34 @@ func inspect(filename, text string, visit func(identity, finding)) bool {
 		name := source.Text()[d.Pos():d.End()]
 		if identifier.MatchString(name) {
 			f.Member = name
+		}
+		if d.Code() != 2304 {
+			node := astnav.GetTokenAtPosition(source, d.Pos())
+			if node != nil && node.Parent != nil && ast.IsPropertyAccessExpression(node.Parent) && node.Parent.Name() == node {
+				access := node.Parent
+				typ := checker.GetTypeAtLocation(access.AsPropertyAccessExpression().Expression)
+				if access.AsPropertyAccessExpression().QuestionDotToken != nil {
+					typ = checker.GetNonNullableType(typ)
+				}
+				for _, prop := range checker.GetPropertiesOfType(typ) {
+					local := false
+					for _, decl := range prop.Declarations {
+						if ast.GetSourceFileOfNode(decl) == source {
+							local = true
+							break
+						}
+					}
+					if !local {
+						continue
+					}
+					if len(f.Available) >= 12 {
+						break
+					}
+					if len(prop.Name) <= 48 && identifier.MatchString(prop.Name) && !strings.HasPrefix(prop.Name, "__") && checker.IsValidPropertyAccessForCompletions(access, typ, prop) {
+						f.Available = append(f.Available, prop.Name)
+					}
+				}
+			}
 		}
 		args, _ := json.Marshal(d.MessageArgs())
 		visit(identity{d.Code(), name, string(args)}, f)
@@ -149,6 +183,10 @@ func check(r io.Reader) (answer result) {
 			return
 		}
 		if len(out.Errors) < maxFindings {
+			// Bound the response. Only the first new error feeds the repair prompt.
+			if len(out.Errors) != 0 {
+				f.Available = nil
+			}
 			out.Errors = append(out.Errors, f)
 		} else {
 			out.OK = false

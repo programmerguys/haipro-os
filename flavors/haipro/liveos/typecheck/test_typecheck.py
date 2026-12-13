@@ -20,7 +20,7 @@ class SemanticCheck(unittest.TestCase):
             response = json.loads(proc.stdout)
             self.assertEqual(set(response), {'ok', 'errors'})
             for item in response['errors']:
-                self.assertLessEqual(set(item), {'code', 'line', 'column', 'member'})
+                self.assertLessEqual(set(item), {'code', 'line', 'column', 'member', 'available'})
                 self.assertIn(item['code'], [2304, 2339, 2551])
                 self.assertGreater(item['line'], 0)
                 self.assertGreater(item['column'], 0)
@@ -38,9 +38,19 @@ class SemanticCheck(unittest.TestCase):
                 with self.subTest(kind=kind, name=name):
                     response = self.request(before, before.replace('a.caption', 'a.' + name))
                     self.assertEqual(response, {'ok': True, 'errors': [
-                        {'code': code, 'member': name, 'line': 2, 'column': 46}]})
+                        {'code': code, 'member': name, 'available': ['caption'], 'line': 2, 'column': 46}]})
             self.assertEqual(self.request(before, before.replace('a.caption', 'a.caption.trim()')),
                              {'ok': True, 'errors': []})
+
+    def test_member_hints(self):
+        src = 'type P={ready:boolean; onOpen():void; "not a name":number}; declare const x:P|undefined; x?.missing'
+        err = self.request(after=src)['errors'][0]
+        self.assertEqual(set(err['available']), {'ready', 'onOpen'})
+        self.assertNotIn('available', self.request(after='let a=""; a.notThere')['errors'][0])
+        text = 'interface P {' + ''.join(f'field{i}:string;' for i in range(48)) + '}; declare const p:P; p.invalid; p.again'
+        items = self.request(after=text)['errors']
+        self.assertEqual(len(items[0]['available']), 12)
+        self.assertNotIn('available',items[1])
 
     def test_jsx_identifier(self):
         base = 'interface P {title:string}\nfunction C(p:P){return <span>{p.title}</span>}'

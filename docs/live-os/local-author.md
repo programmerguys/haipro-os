@@ -31,7 +31,7 @@
 | [模型权重](https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/blob/a06e946bb6b655725eafa393f4a9745d460374c9/Qwen3-4B-Instruct-2507-Q4_K_M.gguf) | 2,497,281,120 字节，SHA-256 `3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597` |
 | ARMv8.2-A 版本 | SHA-256 `7218bb9ce3f46110f192286c08e44a6d07ee973b46d6c47e52cd99b61cb80aa7`，CPU 具备 dotprod、FP16 |
 | 通用 ARM64 版本 | SHA-256 `201e35b09531db38aa2bcfeb876037f7691c366433201e761d514ce4642740b3` |
-| 类型检查器 | `/data/liveos-author/checker`，0500，SHA-256 `e8f1f44aada90a92547d3cc6ed6a1481f9b9deb1efc6add625d682e20c4d6917`，随包保留许可和声明 |
+| 类型检查器 | `/data/liveos-author/checker`，0500，SHA-256 `054579aa58327f80d0653759693ac283a67baf2bdaf4cca2fb14f4e1e7d821b4`，随包保留许可和声明 |
 | 程序和模型 | `/data/liveos-author` 由 root 独占，0700。内部 `runner` 为 0500，`model.gguf` 为 0400，常规文件，无链接。以对应的经核验摘要启动。构建不匹配时停下核实构建工具与源材料 |
 
 权重单独取得并校验，不随源码或交付包分发。部署前在主机计算文件摘要，部署后再从模拟器回读核对。实验不使用外部模型账号、镜像中的令牌或代理。禁用测试实例的数据和 Wi-Fi，禁用其虚拟以太网，检查不存在对外默认路由。保留主机、用户设备和其他模拟器的设置。
