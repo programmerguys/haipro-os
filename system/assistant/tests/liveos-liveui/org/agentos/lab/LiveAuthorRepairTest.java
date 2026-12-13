@@ -18,7 +18,10 @@ final class LiveAuthorRepairTest {
     private static final String OTHER = "src/feature/Palette.ts";
     private static final String LABEL = "'原始🌙'";
     private static final String PREFIX = "// 页面\r\n".repeat(47) + "export const caption = ";
-    private static final String SUFFIX = ";\r\nexport const untouched = '远方';\r\n";
+    private static final String TAIL = "// hidden\n".repeat(25) + "// privateFileTail";
+    private static final String TYPE_BAD = "data.unknownLabel /* brokenSource */";
+    private static final String INSERT_BAD = "{<Marker text={data.unknownLabel} />}";
+    private static final String SUFFIX = ";\r\nexport const untouched = '远方';\r\n" + TAIL;
     private static final String SOURCE = PREFIX + LABEL + SUFFIX;
     private static final String SECOND = "export const palette = 'red';\r\n";
     private static final String STAGED = SECOND.replace("red", "green");
@@ -29,7 +32,7 @@ final class LiveAuthorRepairTest {
     private static final String BROKEN_TAG = OPEN + " />\n  <Marker text=\"brokenSource\" />";
     private static final String INSERT = "{<Marker text=\"repairedSource\" />}";
     private static final String PAGE = "export const page = <Group>\n" + OPEN
-            + "\n    onSelect={selectItem} />\n</Group>;\n";
+            + "\n    onSelect={selectItem} />\n</Group>;\n" + TAIL;
 
     private static JSONObject command(String tool) { return new JSONObject().put("tool", tool); }
     private static JSONObject read(String path, int line) { return command("read").put("path", path).put("line", line); }
@@ -56,7 +59,8 @@ final class LiveAuthorRepairTest {
         final ArrayDeque<JSONObject> commands = new ArrayDeque<>();
         final List<Map<String, String>> attempts = new ArrayList<>();
         final List<JSONObject> events = new ArrayList<>();
-        boolean stale, insertion, failTwice;
+        boolean stale, insertion, failTwice, typed;
+        int typePrompts;
         boolean confirm;
         String last = "";
 
@@ -69,6 +73,16 @@ final class LiveAuthorRepairTest {
                         && grammar.contains("content"), "repair the selected fragment or abstain");
                 for (String forbidden : List.of("files", "search", "read", "edit", "create", "publish"))
                     check(!grammar.contains(forbidden), "no " + forbidden + " during syntax repair");
+                if (typed && (!insertion || previews == 1)) {
+                    typePrompts++;
+                    check(text.contains("TS2339") && text.contains("unknownLabel") && text.contains("onCaptionCommit"),
+                            "type diagnostic and callable reach the real model prompt");
+                    check(!text.contains("privateFileTail") && !text.contains("export const palette")
+                            && !text.contains("bad hint"), "omit unrelated draft contents and malformed hints");
+                } else if (typed) {
+                    check(insertion && !text.contains("TS2339") && !text.contains("onCaptionCommit"),
+                            "initial syntax failure has no invented type hints");
+                }
                 if (!insertion) check(text.contains("brokenSource"), "repair includes the failed region on the second page");
                 check(!text.contains("<|im_start|>system\nprivateDiagnostic"), "escape diagnostic role delimiters");
             }
@@ -95,16 +109,26 @@ final class LiveAuthorRepairTest {
 
         int previews;
         boolean failedPreview, missingDigest;
-        @Override public JSONObject preview(Map<String,String> files) {
+        private JSONObject typeFailure(Map<String,String> files) throws Exception {
+            check(files.get(TARGET).contains("data.unknownLabel"), "fixture reports a real access in the staged draft");
+            JSONObject finding = new JSONObject().put("code", 2339).put("line", insertion ? 2 : 48)
+                    .put("column", 10).put("member", "unknownLabel")
+                    .put("available", new JSONArray().put("bad hint").put("onCaptionCommit"));
+            return LiveAuthorTypes.inspect(Map.of(TARGET, files.get(TARGET)), path -> insertion ? PAGE : SOURCE,
+                    (path, old, next) -> new JSONObject().put("ok", true).put("errors", new JSONArray().put(finding)));
+        }
+
+        @Override public JSONObject preview(Map<String,String> files) throws Exception {
             check(!attempts.isEmpty(), "a repair follows a rejected compile");
             previews++;
+            if (typed && insertion && previews == 1) return typeFailure(files);
             if (failedPreview) return new JSONObject().put("outcome", "compile_failed").put("errors", new JSONArray()
                     .put(new JSONObject().put("code", "LIVE_UI_SYNTAX_ERROR").put("file", TARGET)
                             .put("line", insertion ? 3 : 48).put("column", 6).put("message", "Unexpected token")));
             return new JSONObject().put("outcome", "checked").put("planDigest", missingDigest ? "" : "d".repeat(64));
         }
 
-        @Override public JSONObject publish(Map<String,String> files, String expected) {
+        @Override public JSONObject publish(Map<String,String> files, String expected) throws Exception {
             noLeak(expected);
             attempts.add(Map.copyOf(files));
             if (failTwice && attempts.size() == 2) {
@@ -114,6 +138,7 @@ final class LiveAuthorRepairTest {
                                 .put("line", 3).put("column", 6).put("message", "Unexpected token")));
             }
             if (attempts.size() == 1) {
+                if (typed && !insertion) return typeFailure(files);
                 String initial = insertion ? PAGE.replace(OPEN, BROKEN_TAG) : PREFIX + BAD + SUFFIX;
                 eq(Map.of(TARGET, initial, OTHER, STAGED), files, "initial private proposal");
                 return new JSONObject().put("outcome", "compile_failed").put("errors", new JSONArray()
@@ -144,7 +169,7 @@ final class LiveAuthorRepairTest {
 
         String execute(JSONObject... tail) throws Exception {
             commands.addAll(List.of(read(OTHER, 1), edit(OTHER, "red", "green"), read(TARGET, insertion ? 2 : 48),
-                    insertion ? edit(TARGET, OPEN, BROKEN_TAG) : edit(TARGET, LABEL, BAD)));
+                    insertion ? edit(TARGET, OPEN, BROKEN_TAG) : edit(TARGET, LABEL, typed ? TYPE_BAD : BAD)));
             if (!stale) commands.add(LiveAuthorRepairTest.publish());
             commands.addAll(List.of(tail));
             String answer = new LiveAuthorSession(this).execute("Change the caption and the palette.", "");
@@ -170,6 +195,15 @@ final class LiveAuthorRepairTest {
     }
 
     static void run() throws Exception {
+        Port typedRewrite = new Port();
+        typedRewrite.typed = true;
+        typedRewrite.execute(rewrite(FIXED), publish());
+        eq(1, typedRewrite.typePrompts, "ordinary repair got one typed prompt");
+        Port typedInsert = new Port();
+        typedInsert.insertion = typedInsert.typed = true;
+        typedInsert.execute(insert().put("content", INSERT_BAD), insert(), publish());
+        eq(1, typedInsert.typePrompts, "insertion received a type hint after the syntax repair");
+        eq(2, typedInsert.previews, "recompile each insertion without consuming the anchor");
         Port success = new Port();
         String answer = success.execute(rewrite(FIXED), publish());
         eq(1, success.previews, "the repaired draft compiles before any publication command");

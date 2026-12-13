@@ -76,7 +76,7 @@ final class LiveAuthorRepair {
         String diagnostic = "Compiler line " + error.optInt("line") + ", column " + error.optInt("column")
                 + ": " + head(error.optString("message"), 280);
         prompt = LiveAuthorLanguage.repair(request, path, operation, available, change.context(),
-                prefix + region + suffix, change.replacement(), diagnostic);
+                prefix + region + suffix, change.replacement(), diagnostic, "LIVE_UI_TYPE_ERROR".equals(error.opt("code")));
     }
 
     String corrected(JSONObject cmd) throws Exception {

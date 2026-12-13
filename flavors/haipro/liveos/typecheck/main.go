@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"runtime"
 	"runtime/debug"
+	"sort"
 	"strings"
 	"testing/fstest"
 	"unicode/utf8"
@@ -21,6 +22,7 @@ import (
 	"github.com/microsoft/typescript-go/internal/ast"
 	"github.com/microsoft/typescript-go/internal/astnav"
 	"github.com/microsoft/typescript-go/internal/bundled"
+	"github.com/microsoft/typescript-go/internal/checker"
 	"github.com/microsoft/typescript-go/internal/compiler"
 	"github.com/microsoft/typescript-go/internal/core"
 	"github.com/microsoft/typescript-go/internal/scanner"
@@ -92,9 +94,88 @@ type identity struct {
 	symbol, arguments string
 }
 
-// Diagnostic identity is independent of offsets. A pre-existing diagnostic
-// covers one occurrence only. Never return its message or type arguments.
-func inspect(filename, text string, visit func(identity, finding)) bool {
+// Prefer bindings used on the same receiver nearby, then offer both operations
+// and state. Identifiers with the same spelling in nested scopes are not evidence.
+func memberHints(c *checker.Checker, source *ast.SourceFile, pos int) []string {
+	token := astnav.GetTokenAtPosition(source, pos)
+	if token == nil || token.Parent == nil || !ast.IsPropertyAccessExpression(token.Parent) || token.Parent.Name() != token {
+		return nil
+	}
+	access := token.Parent
+	receiver := access.AsPropertyAccessExpression().Expression
+	typ := c.GetTypeAtLocation(receiver)
+	if access.AsPropertyAccessExpression().QuestionDotToken != nil {
+		typ = c.GetNonNullableType(typ)
+	}
+
+	proximity := make(map[string]int)
+	if ast.IsIdentifier(receiver) {
+		if binding := c.GetSymbolAtLocation(receiver); binding != nil {
+			var scan func(*ast.Node) bool
+			scan = func(n *ast.Node) bool {
+				if n.End() < pos-4096 || n.Pos() > pos+4096 {
+					return false
+				}
+				if n != access && ast.IsPropertyAccessExpression(n) {
+					other := n.AsPropertyAccessExpression().Expression
+					if ast.IsIdentifier(other) && c.GetSymbolAtLocation(other) == binding {
+						name := n.Name().Text()
+						dist := n.Name().Pos() - pos
+						if dist < 0 {
+							dist = -dist
+						}
+						if prev, ok := proximity[name]; !ok || dist < prev {
+							proximity[name] = dist
+						}
+					}
+				}
+				return n.ForEachChild(scan)
+			}
+			source.ForEachChild(scan)
+		}
+	}
+	var near, methods, fields []string
+	for _, prop := range c.GetPropertiesOfType(typ) {
+		if len(prop.Name) > 48 || !identifier.MatchString(prop.Name) || strings.HasPrefix(prop.Name, "__") {
+			continue
+		}
+		local := false
+		for _, decl := range prop.Declarations {
+			if ast.GetSourceFileOfNode(decl) == source {
+				local = true
+				break
+			}
+		}
+		if !local || !c.IsValidPropertyAccessForCompletions(access, typ, prop) {
+			continue
+		}
+		if _, seen := proximity[prop.Name]; seen {
+			near = append(near, prop.Name)
+		} else if len(c.GetSignaturesOfType(c.GetNonNullableType(c.GetTypeOfSymbolAtLocation(prop, access)), checker.SignatureKindCall)) > 0 {
+			if len(methods) < 12 {
+				methods = append(methods, prop.Name)
+			}
+		} else if len(fields) < 12 {
+			fields = append(fields, prop.Name)
+		}
+		if len(near) == len(proximity) && len(methods) >= 12 && len(fields) >= 12 {
+			break
+		}
+	}
+	sort.SliceStable(near, func(i, j int) bool { return proximity[near[i]] < proximity[near[j]] })
+	var names []string
+	for i := 0; len(names) < 12 && (i < len(near) || i < len(methods) || i < len(fields)); i++ {
+		for _, group := range [][]string{near, methods, fields} {
+			if i < len(group) && len(names) < 12 {
+				names = append(names, group[i])
+			}
+		}
+	}
+	return names
+}
+
+// Match diagnostics independent of offsets. One old finding can cancel at most one new finding.
+func inspect(filename, text string, visit func(identity, finding, func() []string)) bool {
 	// Do not give the user-supplied path to the compiler. Source directives
 	// cannot reach files outside this read-only map, even with absolute paths.
 	cfg := `{"compilerOptions":{"noResolve":true,"types":[],"noEmit":true,"skipLibCheck":true,"strict":true,"module":"esnext","jsx":"preserve","target":"es2022","lib":["es2022"]},"files":["` + filename + `"]}`
@@ -126,36 +207,8 @@ func inspect(filename, text string, visit func(identity, finding)) bool {
 		if identifier.MatchString(name) {
 			f.Member = name
 		}
-		if d.Code() != 2304 {
-			node := astnav.GetTokenAtPosition(source, d.Pos())
-			if node != nil && node.Parent != nil && ast.IsPropertyAccessExpression(node.Parent) && node.Parent.Name() == node {
-				access := node.Parent
-				typ := checker.GetTypeAtLocation(access.AsPropertyAccessExpression().Expression)
-				if access.AsPropertyAccessExpression().QuestionDotToken != nil {
-					typ = checker.GetNonNullableType(typ)
-				}
-				for _, prop := range checker.GetPropertiesOfType(typ) {
-					local := false
-					for _, decl := range prop.Declarations {
-						if ast.GetSourceFileOfNode(decl) == source {
-							local = true
-							break
-						}
-					}
-					if !local {
-						continue
-					}
-					if len(f.Available) >= 12 {
-						break
-					}
-					if len(prop.Name) <= 48 && identifier.MatchString(prop.Name) && !strings.HasPrefix(prop.Name, "__") && checker.IsValidPropertyAccessForCompletions(access, typ, prop) {
-						f.Available = append(f.Available, prop.Name)
-					}
-				}
-			}
-		}
 		args, _ := json.Marshal(d.MessageArgs())
-		visit(identity{d.Code(), name, string(args)}, f)
+		visit(identity{d.Code(), name, string(args)}, f, func() []string { return memberHints(checker, source, d.Pos()) })
 	}
 	return true
 }
@@ -173,19 +226,19 @@ func check(r io.Reader) (answer result) {
 	}
 	file := "input" + path.Ext(fields["path"])
 	counts := map[identity]int{}
-	if !inspect(file, fields["before"], func(k identity, _ finding) { counts[k]++ }) {
+	if !inspect(file, fields["before"], func(k identity, _ finding, _ func() []string) { counts[k]++ }) {
 		return bad
 	}
 	out := result{OK: true, Errors: []finding{}}
-	if !inspect(file, fields["after"], func(k identity, f finding) {
+	if !inspect(file, fields["after"], func(k identity, f finding, hints func() []string) {
 		if counts[k] > 0 {
 			counts[k]--
 			return
 		}
 		if len(out.Errors) < maxFindings {
 			// Bound the response. Only the first new error feeds the repair prompt.
-			if len(out.Errors) != 0 {
-				f.Available = nil
+			if len(out.Errors) == 0 && f.Code != 2304 {
+				f.Available = hints()
 			}
 			out.Errors = append(out.Errors, f)
 		} else {

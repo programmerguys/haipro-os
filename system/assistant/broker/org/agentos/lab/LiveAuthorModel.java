@@ -27,7 +27,7 @@ final class LiveAuthorModel implements Closeable {
     private static final File MODEL = new File(ROOT, "model.gguf");
     private static final File CHECKER = new File(ROOT, "checker");
     static final boolean CHECK_TYPES = "1".equals(System.getProperty("haipro.liveui.checkTypes"));
-    static final String CHECKER_SHA = "054579aa58327f80d0653759693ac283a67baf2bdaf4cca2fb14f4e1e7d821b4";
+    static final String CHECKER_SHA = "5f47a6d7ae2e69582df504f78156c56395421cada38b737a7ba2112008d1284e";
     private static final String RUNNER_SHA = System.getProperty("haipro.liveui.runnerSha256", "");
     // Never execute a caller-selected binary. Built with the two pinned CPU configurations.
     private static final java.util.Set<String> APPROVED_RUNNERS = java.util.Set.of(

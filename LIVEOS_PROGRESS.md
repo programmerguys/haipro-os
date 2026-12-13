@@ -4,7 +4,7 @@
 
 ## 最新增量
 
-[类型提示主机复核](evidence/live-os/autonomy/dev4/type-hints.json)已验证。下一项是在新冻结版本上实测模型是否能根据真实成员修正错误。当前已交付的 Dev3 对应 `8236130c`，不含这项增量。
+[两轮 Android 回归](LIVEOS_EXPERIMENTS.md#dev4-hints)都保住了当前版本。排序后，[类型检查器](evidence/live-os/autonomy/dev4/android-worker-replay.json)能找到原先遗漏的合法回调，但两次由模型生成的修复稿摘要完全相同，均未通过。下一项要给出真实局部状态及回调的用法，并验证模型能否自行完成光标和选区操作。Dev3 本地归档仍对应 `8236130c`，不含此增量。
 
 ## Dev3 交付位置
 

@@ -49,7 +49,13 @@ final class LiveAuthorTypes {
                     if (hints.opt(i) instanceof String name && name.matches("[A-Za-z_$][A-Za-z0-9_$]{0,47}")
                             && !name.startsWith("__") && !name.equals(member)) safe.add(name);
                 }
-                if (!safe.isEmpty()) message += ". Accessible members declared here include " + String.join(", ", safe);
+                boolean first = true;
+                for (String candidate : safe) {
+                    String separator = first ? ". Accessible members declared here include " : ", ";
+                    if (message.length() + separator.length() + candidate.length() > 280) continue;
+                    message += separator + candidate;
+                    first = false;
+                }
             }
             JSONObject problem = new JSONObject().put("code","LIVE_UI_TYPE_ERROR").put("file",path)
                     .put("line",line).put("column",column).put("message",message).put("diagnostic",code);

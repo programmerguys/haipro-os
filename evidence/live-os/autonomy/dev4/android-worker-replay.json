@@ -1,0 +1,26 @@
+{
+  "kind": "Independent offline Android checker replay after model test input was frozen",
+  "candidateSha256": "ce7d898426a051209613f36276b7b6340e300eda981319955fd160385c75ff98",
+  "results": {
+    "checker.v1": {
+      "workerSha256": "054579aa58327f80d0653759693ac283a67baf2bdaf4cca2fb14f4e1e7d821b4",
+      "count": 12,
+      "containsEstablishedCallback": false,
+      "invalidExcluded": true
+    },
+    "checker": {
+      "workerSha256": "cf22b70d21b5edf6cfe59a2680741a066d56b8556164b76dc6a188414110b99d",
+      "count": 12,
+      "containsEstablishedCallback": true,
+      "invalidExcluded": true
+    },
+    "checker.final": {
+      "workerSha256": "5f47a6d7ae2e69582df504f78156c56395421cada38b737a7ba2112008d1284e",
+      "count": 12,
+      "containsEstablishedCallback": true,
+      "invalidExcluded": true,
+      "keptStateAfter32Methods": true
+    }
+  },
+  "countsOnly": true
+}

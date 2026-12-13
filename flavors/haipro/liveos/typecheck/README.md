@@ -16,7 +16,7 @@ python3 "$tool/build.py" --out out/typecheck/arm64
 (cd out/typecheck/arm64 && shasum -a 256 -c SHA256SUMS)
 ```
 
-With a populated Go module cache, add `--archive /path/to/typescript-go.tar.gz --offline` to build without downloading anything. The archived source SHA-256 is `580bcd627ab04188180fc732d336c9d8c839b3607a54d9c55cb856cd3fae0098`. Both targets use `-mod=readonly` with the upstream `go.sum`, `-trimpath`, `-buildvcs=false` and `CGO_ENABLED=0`. For the Android target, `GOOS=android GOARCH=arm64 GOARM64=v8.0` produces a PIE with interpreter `/system/bin/linker64`. The pinned Android SHA-256 is `054579aa58327f80d0653759693ac283a67baf2bdaf4cca2fb14f4e1e7d821b4`. Keep the entire output directory together when distributing, including the upstream Apache-2.0 license, NOTICE, Go and module notices, build manifest and checksums. The generic `tsgo` CLI is not required.
+With a populated Go module cache, add `--archive /path/to/typescript-go.tar.gz --offline` to build without downloading anything. The archived source SHA-256 is `580bcd627ab04188180fc732d336c9d8c839b3607a54d9c55cb856cd3fae0098`. Both targets use `-mod=readonly` with the upstream `go.sum`, `-trimpath`, `-buildvcs=false` and `CGO_ENABLED=0`. For the Android target, `GOOS=android GOARCH=arm64 GOARM64=v8.0` produces a PIE with interpreter `/system/bin/linker64`. The pinned Android SHA-256 is `5f47a6d7ae2e69582df504f78156c56395421cada38b737a7ba2112008d1284e`. Keep the entire output directory together when distributing, including the upstream Apache-2.0 license, NOTICE, Go and module notices, build manifest and checksums. The generic `tsgo` CLI is not required.
 
 ## One request per process
 
@@ -38,7 +38,13 @@ printf '%s' '{"path":"src/example.ts","before":"const p = {x: 1}","after":"const
 
 This is an in-memory compiler boundary, not an OS sandbox. The worker exposes no host filesystem, process launch, plugin or network operation to the input. The caller still needs a low-privilege process, no credentials, cleared environment, a bounded output reader, a hard timeout and cancellation that reaps the process. Discard stderr. Go's 192 MiB memory target is a soft limit. Host tests exercise diagnostic behavior only and provide no evidence of device performance.
 
-The first new invalid property access can include up to 12 locally declared members in `available`.
-The compiler checks their accessibility at the use site. The repair prompt receives validated
-ASCII identifiers only. These hints do not identify the intended behavior or grant access to
-new code. Keep member names out of public logs.
+If the first newly detected error is a member access, the optional `available` list
+contains up to 12 identifiers declared in the same file. The checker verifies accessibility,
+handles optional access, and alternates between three sources of suggestions. It prioritizes
+members referenced near the failing use on the same binding, callable members, and other
+visible fields. A shadowing local with the same spelling is a different binding. Nearby
+references are hints, not a guarantee of intent.
+
+Only complete validated names that fit the repair message are passed to the model.
+Member hints are private to the current turn. They do not establish that a proposed edit
+behaves correctly, and do not grant new edit permissions.

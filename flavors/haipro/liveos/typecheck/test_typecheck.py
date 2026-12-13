@@ -52,6 +52,28 @@ class SemanticCheck(unittest.TestCase):
         self.assertEqual(len(items[0]['available']), 12)
         self.assertNotIn('available',items[1])
 
+    def test_wide_receivers_use_semantics_not_declaration_order(self):
+        members = ''.join(f'field{i}: string;' for i in range(60))
+        src = ('interface Options {' + members + 'action?: () => void; discard(): void; }\n'
+               'function show(data: Options) {\n'
+               '  function inner(data: Options) { return data.field44 }\n'
+               '  const previous = data.field58; return data.unknown; }')
+        err = self.request(after=src)['errors'][0]
+        self.assertEqual(err['code'], 2339)
+        self.assertIn('action', err['available'])
+        self.assertIn('discard', err['available'])
+        self.assertIn('field58', err['available'])
+        self.assertNotIn('field44', err['available'])
+        self.assertEqual(len(err['available']), 12)
+        self.assertEqual(self.request(after=src)['errors'][0], err)
+
+    def test_extra_methods_cannot_consume_the_state_slots(self):
+        methods = ''.join(f'act{i}():void;' for i in range(32))
+        text = f'interface P {{{methods}done:boolean}} declare const x:P; x.missing'
+        names = self.request(after=text)['errors'][0]['available']
+        self.assertIn('done', names)
+        self.assertEqual(len(names), 12)
+
     def test_jsx_identifier(self):
         base = 'interface P {title:string}\nfunction C(p:P){return <span>{p.title}</span>}'
         changed = base.replace('p.title', 'p.title + unknownBinding')
