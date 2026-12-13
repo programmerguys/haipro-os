@@ -160,8 +160,40 @@ final class PhoneNativeTools {
   tools.put(ProactiveEvents.definition());
   tools.put(AudioBridge.definition());
   tools.put(PhoneSurf.definition());
+  tools.put(liveUiDefinition());
   appendFusionTools(tools);
   return new JSONArray().put(new JSONObject().put("type","namespace").put("name","taku_phone").put("description","Authorized user's Android phone primitives. Actions use the server-assigned per-thread execution screen; the model cannot select another thread's screen. With explicit user intent, prepare_foreground_draft may address a verified conversation on the main screen and notebook_open may open a saved Notebook item or its original post there.").put("tools",tools));
+ }
+ private static JSONObject liveUiDefinition() throws Exception {
+  JSONObject edit = new JSONObject().put("type","object").put("additionalProperties",false)
+      .put("properties",new JSONObject().put("before",new JSONObject().put("type","string").put("minLength",1))
+          .put("after",new JSONObject().put("type","string")))
+      .put("required",new JSONArray().put("before").put("after"));
+  JSONObject test = new JSONObject().put("type","object").put("additionalProperties",false)
+      .put("description","Optional isolated test for one edit whose after is the complete body of a synchronous zero-argument arrow. Use synthetic inputs only. Unavailable isolation fails the request.")
+      .put("properties",new JSONObject().put("setup",new JSONObject().put("type","string"))
+          .put("check",new JSONObject().put("type","string")))
+      .put("required",new JSONArray().put("setup").put("check"));
+  JSONObject file = new JSONObject().put("type","object").put("additionalProperties",false)
+      .put("required",new JSONArray().put("path").put("expectSha256"))
+      .put("properties",new JSONObject().put("path",new JSONObject().put("type","string"))
+          .put("expectSha256",new JSONObject().put("type","string").put("pattern","^(absent|[a-f0-9]{64})$"))
+          .put("edits",new JSONObject().put("type","array").put("minItems",1).put("items",edit))
+          .put("content",new JSONObject().put("type","string")).put("test",test));
+  JSONObject args = new JSONObject().put("action",new JSONObject().put("type","string")
+          .put("enum",new JSONArray().put("status").put("search").put("slice").put("preview").put("publish").put("discard")))
+      .put("query",new JSONObject().put("type","string")).put("path",new JSONObject().put("type","string"))
+      .put("start",new JSONObject().put("type","integer").put("minimum",1))
+      .put("count",new JSONObject().put("type","integer").put("minimum",1))
+      .put("files",new JSONObject().put("type","array").put("minItems",1).put("maxItems",8).put("items",file))
+      .put("proposalId",new JSONObject().put("type","string"))
+      .put("expectedPlanDigest",new JSONObject().put("type","string").put("pattern","^[a-f0-9]{64}$"))
+      .put("summary",string(240));
+  return tool("live_ui","Edit and privately compile LiveOS source changes only when the owner requests it. No user data. "
+      +"Use status, search(query), slice(path,start,count), then preview(files). Each file needs path and expectSha256 "
+      +"with exact literal edits, or absent with content for new source. Preview alone only compiles unless test is supplied. "
+      +"After checking the preview, explicitly publish(proposalId,expectedPlanDigest,summary) in this turn or discard(proposalId). "
+      +"Verify real behavior separately.",args,"action");
  }
  // ---- Fusion seam (FM-0, docs/fusion/README.md) ----
  // A fusion group may publish tools of its own (fusion/tools/list) and serve them (fusion/tools/call). Both go
@@ -296,6 +328,7 @@ final class PhoneNativeTools {
     args.remove("after");args.remove("mode");
    }
   }
+  if(name.equals("live_ui"))return failure("LIVE_UI_TURN_REQUIRED");
   if(fusionTool(name)){JSONObject served=fusionCall(p,name,args);if(served!=null)return served;}
   if(name.equals("surf")){
    try{return PhoneSurf.execute(PhoneSurf.prepare(p),false);}

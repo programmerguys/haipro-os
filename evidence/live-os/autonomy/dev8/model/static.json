@@ -1,0 +1,140 @@
+{
+  "scope": "Static parse and types, no generated code executed; only original callback receives full project check",
+  "checkerSha256": "6ce060ac59a9d8ecc048b0ebd5b528d5e76be2497b55f2a4d973bac32d155047",
+  "models": [
+    {
+      "model": "Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+      "sha256": "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597",
+      "cases": [
+        {
+          "before": "10cc16fe6df2e5fc8da480e3b88bdd4ecd9d9ac25535f3602830eb59d5f8226d",
+          "after": "6b833587d53b4485c2b37b129c89cba765a7e77b6575bca0562641bc1536fd04",
+          "checker": {
+            "effectCalls": [
+              "props.onDraftChange",
+              "placeCaret"
+            ],
+            "probeReady": true,
+            "callbackVerified": true,
+            "ok": true,
+            "errors": []
+          },
+          "project": {
+            "scope": "offline-project-typecheck",
+            "compiler": "6.0.3",
+            "candidateFiles": 1,
+            "clean": true,
+            "errorCount": 0,
+            "diagnostics": []
+          }
+        },
+        {
+          "before": "24940b6e106f6689ddc8292b30088d7db1da8f5b2c6320964abb1743b558884f",
+          "after": "16e2391fc64a8057c095e55b7ebd5e3b35253a1a6dbc4d9195a0bfe356130217",
+          "checker": {
+            "effectCalls": [
+              "tray.clear",
+              "tray.save"
+            ],
+            "probeReady": true,
+            "callbackVerified": true,
+            "ok": true,
+            "errors": []
+          }
+        }
+      ]
+    },
+    {
+      "model": "Qwen3.5-4B-Q4_K_M.gguf",
+      "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
+      "cases": [
+        {
+          "before": "10cc16fe6df2e5fc8da480e3b88bdd4ecd9d9ac25535f3602830eb59d5f8226d",
+          "after": "5a93edcf4e320728d688b3a32521e96ecfac234f0f917a6f4782db336ee1d745",
+          "checker": {
+            "probeReady": true,
+            "callbackVerified": true,
+            "ok": true,
+            "errors": [
+              {
+                "callback": [
+                  91118,
+                  91457
+                ],
+                "usageLines": [
+                  1241,
+                  1242,
+                  1243,
+                  1244,
+                  1245,
+                  1226,
+                  1227,
+                  1228
+                ],
+                "available": [
+                  "draft",
+                  "onRemoveAttachment",
+                  "threads",
+                  "onDraftChange",
+                  "onAddPlugin",
+                  "workspaces",
+                  "loading",
+                  "onClearQuote",
+                  "draftReady",
+                  "busy",
+                  "onRetrySubmission",
+                  "error"
+                ],
+                "code": 2339,
+                "line": 1301,
+                "column": 23,
+                "member": "caretNow"
+              },
+              {
+                "code": 2339,
+                "line": 1302,
+                "column": 21,
+                "member": "caretNow"
+              }
+            ]
+          },
+          "project": {
+            "scope": "offline-project-typecheck",
+            "compiler": "6.0.3",
+            "candidateFiles": 1,
+            "clean": false,
+            "errorCount": 3,
+            "diagnostics": [
+              {
+                "code": "TS2339",
+                "file": "src/components/AgentChatScreen.tsx",
+                "line": 1301,
+                "column": 23
+              },
+              {
+                "code": "TS2339",
+                "file": "src/components/AgentChatScreen.tsx",
+                "line": 1302,
+                "column": 21
+              },
+              {
+                "code": "TS2345",
+                "file": "src/components/AgentChatScreen.tsx",
+                "line": 1305,
+                "column": 23
+              }
+            ]
+          }
+        },
+        {
+          "before": "24940b6e106f6689ddc8292b30088d7db1da8f5b2c6320964abb1743b558884f",
+          "after": "2935c7b1fa6ae57bf038de5ca03ca0b2883ad1522faab4868ff4f632edc4109a",
+          "checker": {
+            "ok": false,
+            "errors": []
+          }
+        }
+      ]
+    }
+  ]
+}

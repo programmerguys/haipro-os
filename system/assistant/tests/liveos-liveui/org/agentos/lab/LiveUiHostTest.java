@@ -73,6 +73,7 @@ public final class LiveUiHostTest {
         LiveBaseProvisionTest.run();
         LiveUiSourceTest.run(esbuild, esbuildSha);
         LiveAuthorTransactionTest.run(esbuild, esbuildSha);
+        LiveUiPhoneToolTest.run(esbuild, esbuildSha);
         checkedApply();
         checkedImportResolution();
         endToEnd();

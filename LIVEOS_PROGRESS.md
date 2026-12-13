@@ -4,6 +4,12 @@
 
 ## 最新增量
 
+[Dev8](LIVEOS_EXPERIMENTS.md#dev8-agent) 把私有预演接入日常 Agent 已有的手机工具通道。可按当前会话授权查阅源码、预演多文件修改、测试适用的回调、丢弃或明确发布。见[工具说明和复验步骤](docs/live-os/phone-proposals.md)。设备上已确认[工具注册和拒绝无回合调用](evidence/live-os/autonomy/dev8/pinned/schema.json)，以及[在关闭本地模型时核验测试、拒绝替换原断言](evidence/live-os/autonomy/dev8/pinned/android-proposal.json)。
+
+此次 Android 运行走测试驱动，未调用日常聊天模型或发布候选。下一步优先验证已授权的真实主聊天回合能否自主选中工具，完成预演、发布、真实操作与撤销。生产默认仅编译，单文件诊断与隔离回调仍需已配置的开发模拟器。两种本地模型的主机对照不足以支持更换默认模型。
+
+## Dev7 回顾
+
 [Dev7](LIVEOS_EXPERIMENTS.md#dev7-bodies) 在隔离设备的主聊天中从首次编译失败走到了模型自写测试。修复稿通过语法、类型和回调范围检查。首轮出现[合成环境错误](evidence/live-os/autonomy/dev7/reproduced.json)，第二轮通过准备检查，断言失败。两次都没有发布。
 
 [同一输入的独立诊断](evidence/live-os/autonomy/dev7/observed/isolated.json)显示替换文本正确、光标位置错误，模型写的预期文本也错了。下一项优先区分测试样本错误和业务代码错误，验证跨多个输入的保持条件与交互结果，再核对真实入口。最终包已验证[记录器拒绝篡改](evidence/live-os/autonomy/dev7/verified/observer.json)。未验证正式盲测或端到端提速。

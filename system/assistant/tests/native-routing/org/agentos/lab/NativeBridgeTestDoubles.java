@@ -11,6 +11,19 @@ import java.util.function.BiConsumer;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+final class LiveUiPhoneTool {
+    static volatile String discarded;
+    static volatile java.util.function.BooleanSupplier last;
+    static final AtomicInteger count = new AtomicInteger();
+    static JSONObject call(String thread,String turn,JSONObject args,java.util.function.BooleanSupplier cancelled) throws Exception {
+        if(NativeBridge.lockHeld())throw new IllegalStateException("UI work cannot hold the bridge lock");
+        count.incrementAndGet();
+        last = cancelled;
+        return new JSONObject().put("thread",thread).put("turn",turn).put("action",args.getString("action"));
+    }
+    static void discardTurn(String thread,String turn) { discarded=thread+"/"+turn; }
+}
+
 /** Host-only endpoints. NativeBridge and its confirmation validation are production sources. */
 final class PhoneNativeTools {
     @FunctionalInterface interface Dispatch { JSONObject run() throws Exception; }

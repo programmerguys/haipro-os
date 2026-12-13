@@ -24,10 +24,18 @@ before changing source. On a provisioned development host the Agent can run `liv
 to prepare the phone's own compiler and versioned source. Preview, bind the checked plan on apply,
 then verify the actual feature from its usual entry point. A commit alone cannot establish success.
 
+## Editing source in the current chat
+
+When available, prefer the [native `taku_phone.live_ui` tool](references/liveui.md#turn-bound-proposals)
+for source changes explicitly requested by the owner. Inspect with `status`, `search` and `slice`,
+then privately compile your edits with `preview`. Check the changed scope and test coverage.
+Publish only the approved digest from that turn. Do not use the shell to work around a
+refusal, failed test, concurrent edit or cancelled turn.
+
 ## How to call
 
 Every action in this skill (`livecap/*`, `livemorph/*`, `livedata/*`, `liveui/*`, `evolve/*`, `hotpatch/*`, `policy/*`, `shell/*`) is one `content call` on the
-Assistant's open-access provider, run in your shell on the phone. There is no separate tool for it. The method is the
+Assistant's open-access provider, run in your shell on the phone. For this shell interface the method is the
 action name, and `--arg` is the flat JSON body of the action. Do not put `op` or `action` in the body; those keys are
 refused with `UNSUPPORTED_PARAMETER`.
 

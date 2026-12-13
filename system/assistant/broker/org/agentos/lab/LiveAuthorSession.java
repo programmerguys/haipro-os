@@ -327,6 +327,10 @@ final class LiveAuthorSession {
         if (input.length > 65536) throw new IOException("LIVE_AUTHOR_LIMIT");
         String digest = sha(wire);
         JSONObject receipt = port.exercise(input);
+        return verifyProbeReceipt(digest,receipt);
+    }
+
+    static JSONObject verifyProbeReceipt(String digest, JSONObject receipt) throws IOException {
         String result = receipt.optString("status");
         if (!digest.equals(receipt.opt("sha256")) || receipt.length() != 4
                 || !(receipt.opt("pid") instanceof Integer pid) || pid <= 0

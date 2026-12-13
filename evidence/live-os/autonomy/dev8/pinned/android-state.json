@@ -1,0 +1,19 @@
+{
+  "scope": "dedicated offline AVD, auxiliary test dex, local model route disabled",
+  "build": {
+    "buildId": "hp-3-base",
+    "layout": "split-hbc",
+    "launchAt": 1797138157799,
+    "delivered": true,
+    "committed": true
+  },
+  "head": "factory",
+  "effectiveRev": "factory",
+  "draftEmpty": true,
+  "pendingReceipts": 0,
+  "workspace": {
+    "matchesHead": true,
+    "unapplied": []
+  },
+  "localChatEnabled": false
+}

@@ -80,11 +80,12 @@ stubs=system/assistant/tests/liveos-hotpatch
 "$JDK/bin/javac" --release 17 -Xlint:all -Werror -cp "$task_json" -d "$task_out/classes" \
  $lab/LiveOsFamilies.java $lab/HotPatchActions.java $lab/HotPatchRejected.java $lab/HotPatchSigner.java $lab/MicroLinker.java \
  $lab/OverlaySet.java $lab/EvolveKit.java $lab/HotInboxDelivery.java $lab/OnDeviceHotPatchService.java \
- $lab/LiveBaseArchive.java $lab/LiveUiWorkspace.java $lab/LiveUiKit.java $lab/LiveUiHermes.java $lab/LiveUiCompiler.java $lab/LiveUiHistory.java $lab/LiveUiSource.java $lab/LiveUiActions.java $lab/LiveAuthorSession.java $lab/LiveAuthorLanguage.java $lab/LiveAuthorRepair.java $lab/LiveAuthorExamples.java $lab/LiveAuthorObservers.java $lab/LiveAuthorFocus.java $lab/LiveAuthorTypes.java \
+ $lab/LiveBaseArchive.java $lab/LiveUiWorkspace.java $lab/LiveUiKit.java $lab/LiveUiHermes.java $lab/LiveUiCompiler.java $lab/LiveUiHistory.java $lab/LiveUiSource.java $lab/LiveUiActions.java $lab/LiveUiPhoneTool.java $lab/LiveAuthorSession.java $lab/LiveAuthorLanguage.java $lab/LiveAuthorRepair.java $lab/LiveAuthorExamples.java $lab/LiveAuthorObservers.java $lab/LiveAuthorFocus.java $lab/LiveAuthorTypes.java \
  $stubs/android/system/*.java $stubs/android/os/*.java \
  $stubs/org/agentos/lab/HotPatchHostTest.java \
  system/assistant/tests/liveos-liveui/org/agentos/lab/LiveBaseProvisionTest.java \
 system/assistant/tests/liveos-liveui/org/agentos/lab/LiveAuthorTransactionTest.java \
+ system/assistant/tests/liveos-liveui/org/agentos/lab/LiveUiPhoneToolTest.java \
  system/assistant/tests/liveos-liveui/org/agentos/lab/LiveAuthorSessionTest.java \
  system/assistant/tests/liveos-liveui/org/agentos/lab/LiveAuthorRepairTest.java \
  system/assistant/tests/liveos-liveui/org/agentos/lab/LiveAuthorFocusTest.java \

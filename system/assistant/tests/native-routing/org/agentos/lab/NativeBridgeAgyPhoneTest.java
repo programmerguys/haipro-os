@@ -24,6 +24,8 @@ public final class NativeBridgeAgyPhoneTest {
 
     /** What agy's MCP adapter gives NativeBridge: one transport per call. */
     static final class Sink implements NativeBridge.Replies {
+        volatile boolean valid=true;
+        @Override public boolean stillValid(){return valid;}
         final CompletableFuture<JSONObject> answer = new CompletableFuture<>();
         final List<String> events = new CopyOnWriteArrayList<>();
         public void nativeReply(Object id, JSONObject result) { events.add("reply"); answer.complete(result); }
@@ -61,6 +63,41 @@ public final class NativeBridgeAgyPhoneTest {
         NativeBridge.agySessions = new AgyAcpSessions(new File(dir, "sessions.json"));
         for (String t : new String[]{A, B}) NativeBridge.agySessions.registerAgy(t);
         DedicatedScreens screens = DedicatedScreensOnDevice.shared();
+
+        started(A, "ui-1");
+        JSONObject preview = new JSONObject().put("action","preview");
+        NativeBridge.setPhonePermission(A,"readOnly");
+        check(!call(A,"ui-1","live_ui",new JSONObject().put("action","status")).get().getBoolean("success"),
+                "even live UI status requires write permission");
+        NativeBridge.setPhonePermission(A,"ask");
+        Sink gated = call(A,"ui-1","live_ui",preview);
+        check(!gated.answer.isDone() && LiveUiPhoneTool.count.get()==0,"live UI needs ask-mode approval");
+        NativeBridge.respond(onlyKey(A),new JSONObject().put("decision","accept"));
+        JSONObject receipt = new JSONObject(gated.get().getString("text"));
+        check(A.equals(receipt.getString("thread")) && "ui-1".equals(receipt.getString("turn")),
+                "UI call receives the original MCP ticket");
+        NativeBridge.setPhonePermission(A,"full");
+        check(!call(A,"ui-1","live_ui",new JSONObject().put("action","status").put("threadId",B)).get().getBoolean("success")
+                && LiveUiPhoneTool.count.get()==1,"model cannot select another thread");
+        check(!call(A,"ui-1","live_ui",new JSONObject().put("action","publish").put("turnId","ui-2")).get().getBoolean("success")
+                && LiveUiPhoneTool.count.get()==1,"model cannot select another turn");
+        check(!call(A,"ui-1","unregistered__live_ui",preview).get().getBoolean("success")
+                && LiveUiPhoneTool.count.get()==1,"foreign alias cannot borrow the built-in");
+        Sink revoked = call(A,"ui-1","live_ui",preview);
+        check(revoked.get().getBoolean("success") && !LiveUiPhoneTool.last.getAsBoolean(),"UI fence is active");
+        revoked.valid=false;
+        check(LiveUiPhoneTool.last.getAsBoolean(),"MCP grant revocation reaches the UI fence");
+        check(call(A,"ui-1","live_ui",preview).get().getBoolean("success"),"fresh MCP call in same turn");
+        var fence=LiveUiPhoneTool.last;
+        NativeBridge.setPhonePermission(A,"readOnly");
+        check(fence.getAsBoolean(),"permission downgrade cancels admitted UI work");
+        NativeBridge.setPhonePermission(A,"full");
+        check(fence.getAsBoolean(),"permission restoration never reopens an old fence");
+        check(call(A,"ui-1","live_ui",preview).get().getBoolean("success"),"new UI request after permission restoration");
+        fence=LiveUiPhoneTool.last;
+        completed(A,"ui-1","completed");
+        check(fence.getAsBoolean() && (A+"/ui-1").equals(LiveUiPhoneTool.discarded),"turn end discards UI proposals");
+        check(!call(A,"ui-1","live_ui",preview).get().getBoolean("success"),"late UI operation denied");
 
         // ---- the same screen lifecycle as a Codex turn ----
         started(A, "a-1");

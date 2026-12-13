@@ -72,12 +72,16 @@ final class LiveAuthorModel implements Closeable {
     }
 
     private void verify(File f, String sha) throws Exception {
+        verify(f,sha,this::poll);
+    }
+
+    private static void verify(File f, String sha, LiveAuthorTypes.Guard guard) throws Exception {
         if (!validDir() || !valid(f)) throw new IOException("LIVE_AUTHOR_FILE_UNSAFE");
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
         byte[] buf = new byte[256 * 1024];
         try (InputStream in = Files.newInputStream(f.toPath(), LinkOption.NOFOLLOW_LINKS)) {
             for (int n; (n = in.read(buf)) != -1;) {
-                poll();
+                guard.check();
                 digest.update(buf, 0, n);
             }
         }
@@ -87,8 +91,18 @@ final class LiveAuthorModel implements Closeable {
     }
 
     File typeChecker() throws Exception {
-        if (!CHECK_TYPES || !available() || !CHECKER.canExecute()) throw new IOException("LIVE_AUTHOR_TYPE_UNAVAILABLE");
-        verify(CHECKER, CHECKER_SHA);
+        if (!available()) throw new IOException("LIVE_AUTHOR_TYPE_UNAVAILABLE");
+        return verifiedChecker(this::poll);
+    }
+
+    /** The native authoring tool can use the pinned checker without installing
+     * any LLM or switching the user's current model or account. */
+    static File verifiedChecker(LiveAuthorTypes.Guard guard) throws Exception {
+        guard.check();
+        if (!CHECK_TYPES || android.os.Process.myUid() != 0 || !CHECKER.canExecute()
+                || !"1".equals(TaskBroker.command("/system/bin/getprop", "ro.kernel.qemu").trim()))
+            throw new IOException("LIVE_AUTHOR_TYPE_UNAVAILABLE");
+        verify(CHECKER, CHECKER_SHA,guard);
         return CHECKER;
     }
 

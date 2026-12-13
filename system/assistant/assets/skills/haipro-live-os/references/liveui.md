@@ -9,6 +9,48 @@ build by itself. If it runs but looks wrong, `liveui/undo`.
 Each action is a `content call` on `content://org.agentos.assistant.open-access`, with the action as the method and its
 flat JSON body as `--arg`. See "How to call" in [../SKILL.md](../SKILL.md) for the answer shape.
 
+## Turn-bound proposals
+
+When offered, `taku_phone.live_ui` is an alternative native tool for a live, authorized phone
+conversation. The runtime provides the caller and turn. Never supply their IDs. All calls
+respect the session's write policy, including reads. Use the existing `liveui/bootstrap`
+on a provisioned host if the installed base still needs initialization.
+
+- `{"action":"status"}` returns readiness, current history and which extra checks are configured.
+- `{"action":"search","query":"literal"}` finds a case-sensitive string. Inspect a window with
+  `{"action":"slice","path":"src/Screen.tsx","start":1,"count":30}`. Use the SHA of the full file.
+- `preview` takes `files` with one to eight distinct paths. An existing file needs `path`,
+  `expectSha256` and an `edits` array of unique disjoint literal `before` and `after` pairs.
+  A new module needs `path`, `expectSha256` set to `absent` and the full text in `content`.
+  Connect it to an installed entry in the same proposal. A new preview replaces the old one,
+  even if the new one fails. No files are staged in the owner's workspace by a preview.
+- Optional `test` on a file requires the isolated development checks, one literal edit, and a
+  complete replacement block including braces as `after` for a synchronous parameterless
+  TS/TSX arrow. Give `setup` (plain JS setting synthetic inputs on `globalThis`) and `check`
+  (pure JS Boolean expression). The isolated VM installs available call recorders, for example
+  `observed.emit[0]` is the first argument of the latest recorded `emit` call. Provide the
+  receiver data in setup. Use no private data. Only the supplied blocks are tested.
+- `checked` gives a private `proposalId`, a `planDigest`, scope and `checks`. `compile_only`
+  means no semantic or interaction test. Read the file and test counts even on `verified`.
+  `compile_failed` or `test_failed` gives no publishable proposal. When setup has passed but
+  the body failed, the same turn must preserve the original literal anchor, setup, assertion
+  and recorded call paths for another preview on that version of the file. Removing or changing
+  the test returns `LIVE_UI_TEST_CHANGED`. Fix the implementation or stop. An invalid setup
+  can be corrected before any body has run.
+- `publish` takes the returned `proposalId`, `expectedPlanDigest` copied from `planDigest`,
+  and a brief `summary` (1–240 characters). Publication consumes the proposal, even on failure.
+  Recheck the effective revision and actual behavior. Never repeat an uncertain delivery.
+  `discard` takes only the `proposalId` and drops the proposal without changing the workspace.
+  Both actions also need the `action` field.
+- Handles are in memory only and expire after 10 minutes or at turn end. A new preview,
+  loss of authorization or broker restart invalidates them. On `LIVE_UI_PROPOSAL_EXPIRED` or
+  `LIVE_UI_PLAN_STALE` inspect current state again. Preserve other edits on `LIVE_AUTHOR_DRAFT_EXISTS`
+  and `LIVE_UI_WRITE_CONFLICT`. `LIVE_UI_TEST_UNAVAILABLE` means the requested isolated test
+  cannot run. `LIVE_UI_CANCELLED` means authority ended. Do not claim success on any of these.
+
+This tool does not change `content call` methods, their caller policy or their request formats.
+The regular shell remains available for history and undo. Do not share proposal handles across sessions.
+
 ## Local inference on an isolated development emulator
 
 Only an unlocked owner can use `liveui/*`. In an explicitly provisioned, offline emulator

@@ -1,0 +1,51 @@
+{
+  "scope": "offline Android proposal engine only",
+  "sameWorkspaceAndBuild": true,
+  "modelCalled": false,
+  "published": false,
+  "originalSha256": "10cc16fe6df2e5fc8da480e3b88bdd4ecd9d9ac25535f3602830eb59d5f8226d",
+  "cases": [
+    {
+      "case": "TYPE_ERROR",
+      "outcome": "compile_failed",
+      "diagnostic": 2304
+    },
+    {
+      "case": "INITIAL",
+      "outcome": "test_failed",
+      "tests": [
+        {
+          "path": "src/components/AgentChatScreen.tsx",
+          "observedCalls": 2,
+          "bodySha256": "f23923294ba8891a100f2f9c1f21e035b1f931e3651afe8d95814acc0e6f947d",
+          "fixtureSha256": "5711eebd6475e4d6e565f72f24b6cd68bb9f0f42562ea9211a39ae1f69ab412d",
+          "fixtureState": "passed",
+          "status": "failed",
+          "probeSha256": "b89b4cae7812b025cf1a554673b20ddfc83f50b6502798cd5eab1b7c8a44c7e5"
+        }
+      ]
+    },
+    {
+      "case": "INDEPENDENT",
+      "outcome": "checked",
+      "checks": {
+        "outcome": "verified",
+        "typeCheckedFiles": 1,
+        "tests": [
+          {
+            "path": "src/components/AgentChatScreen.tsx",
+            "observedCalls": 2,
+            "bodySha256": "f23923294ba8891a100f2f9c1f21e035b1f931e3651afe8d95814acc0e6f947d",
+            "fixtureSha256": "4e69cd2a1d1ef13e7bc253b2a711168ef5760fc6370c39f11e520ec9e1ff696e",
+            "fixtureState": "passed",
+            "status": "passed",
+            "probeSha256": "9d1915e7cb7603f551e64ed6ed0cec7ec32049fd6ca481ca5f5c72119da8dea5"
+          }
+        ]
+      },
+      "digest": "0068d516d9f2056692dd2281ff63c6adf2fced8ccad3dba73d83deae59c2cc40",
+      "crossTurnRejected": true,
+      "discarded": true
+    }
+  ]
+}

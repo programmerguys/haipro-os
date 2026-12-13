@@ -214,6 +214,7 @@ final class NativeBridge {
  static void cancelRemovedSession(String thread)throws Exception {
   Set<Thread> stopped=new LinkedHashSet<>();Exception first=null;
   try(CleanupWork.Held held=lock()){
+   revokeLiveUi(thread,"");
    Set<String> turns=new LinkedHashSet<>();JSONObject current=state.get(thread);
    if(current!=null)turns.add(current.optString("activeTurnId"));
    for(JSONObject request:requests.values()){
@@ -224,7 +225,7 @@ final class NativeBridge {
    phonePolicyChanges.keySet().removeIf(owner->owner.startsWith(thread+"\n"));
    if(turns.isEmpty())turns.add("");
    for(String turn:turns)try{stopPhoneTurn(thread,turn);}catch(Exception error){if(first==null)first=error;else first.addSuppressed(error);}
-   for(Thread worker:stopped)worker.interrupt();
+   for(Thread worker:stopped)interruptPhoneWorker(worker);
   }
   for(Thread worker:stopped)try{
    worker.join(CleanupWork.timeout());
@@ -254,6 +255,42 @@ final class NativeBridge {
  static final Map<String,JSONObject> state=new LinkedHashMap<>();
  static final Map<String,String> phonePermissions=new HashMap<>();
  static final Map<String,Set<Thread>> phoneWorkers=new HashMap<>();
+ // Mutate only under stateLock. The author fence must not re-enter it while holding the workspace lock.
+ private static final Map<String,java.util.concurrent.atomic.AtomicBoolean> liveUiTurns=new HashMap<>();
+ // The cancellation flag is checked up to the inbox handoff. An asynchronous
+ // interrupt after handoff must not tear a file write in the version ledger.
+ private static final Set<Thread> liveUiWorkers=new HashSet<>();
+ private static void interruptPhoneWorker(Thread worker){
+  if(!liveUiWorkers.contains(worker))worker.interrupt();
+ }
+ private static void revokeLiveUi(String thread,String turn){
+  boolean revoked=false;
+  for(var it=liveUiTurns.entrySet().iterator();it.hasNext();){
+   var entry=it.next();
+   if(turn.isEmpty()?entry.getKey().startsWith(thread+"\n"):entry.getKey().equals(thread+"\n"+turn)){
+    entry.getValue().set(true);
+    it.remove();
+    revoked=true;
+   }
+  }
+  if(revoked)LiveUiPhoneTool.discardTurn(thread,turn);
+ }
+ private static PhoneNativeTools.Dispatch bindLiveUi(Replies server,JSONObject params,String owner){
+  String thread=params.optString("threadId"),turn=params.optString("turnId");
+  JSONObject args=params.optJSONObject("arguments");
+  if(!Set.of("live_ui","taku_phone.live_ui","taku_phone/live_ui","taku_phone__live_ui").contains(params.optString("tool"))
+      ||thread.indexOf('\n')>=0||turn.indexOf('\n')>=0||args==null||args.has("threadId")||args.has("turnId")
+      ||args.has("thread")||args.has("turn"))
+   return ()->PhoneNativeTools.failure("LIVE_UI_ARG_INVALID");
+  String snapshot=args.toString();
+  var stopped=liveUiTurns.computeIfAbsent(owner,k->new java.util.concurrent.atomic.AtomicBoolean());
+  return ()->{
+   Thread worker=Thread.currentThread();
+   BooleanSupplier cancelled=()->stopped.get()||worker.isInterrupted()||!server.stillValid();
+   if(cancelled.getAsBoolean())return PhoneNativeTools.failure("TURN_NOT_ACTIVE");
+   return PhoneNativeTools.text(LiveUiPhoneTool.call(thread,turn,new JSONObject(snapshot),cancelled).toString());
+  };
+ }
  static final Map<String,List<CompletableFuture<String>>> phonePolicyChanges=new HashMap<>();
  private static final Map<JSONObject,PhoneSurf.Prepared> surfCalls=new WeakHashMap<>();
  // Issued under the bridge lock with the permission check. MOVE only reads the grant.
@@ -267,6 +304,7 @@ final class NativeBridge {
   if (turn.isEmpty() || current != null && turn.equals(current.optString("activeTurnId"))) swipeGrants.remove(thread);
  }
  private static void markPhoneTurnStopped(String thread, String turn) throws JSONException {
+  revokeLiveUi(thread,turn);
   revokeTurnSwipe(thread, turn);
   state.computeIfAbsent(thread, key -> new JSONObject()).put("phoneStoppedTurnId", turn);
  }
@@ -275,13 +313,14 @@ final class NativeBridge {
   JSONObject current=state.get(thread);String turn=current==null?"":current.optString("activeTurnId");
   if(turn.isEmpty()||turn.equals(current.optString("phoneStoppedTurnId")))return null;
   swipeGrants.remove(thread);
+  revokeLiveUi(thread,turn);
   CompletableFuture<String> notice=new CompletableFuture<>();
   phonePolicyChanges.computeIfAbsent(thread+"\n"+turn,k->new ArrayList<>()).add(notice);
   return notice;
  } }
  static void setPhonePermission(String thread,String mode){ try (CleanupWork.Held held3 = lock()) {
   String previous = phonePermissions.put(thread,mode);
-  if (!mode.equals(previous) && !"full".equals(mode)) localAuthorRevoke.accept(thread);
+  if (!mode.equals(previous) && !"full".equals(mode)) { revokeLiveUi(thread,"");localAuthorRevoke.accept(thread); }
   if (!mode.equals(previous) && (mode.equals("readOnly") || mode.equals("ask"))) swipeGrants.remove(thread);
  } }
  static final Map<String,List<JSONObject>> audio=new HashMap<>();
@@ -575,7 +614,10 @@ final class NativeBridge {
   TurnStep.observe(s,method,p);
   if (method.equals("turn/started")) {
    String turn = p.getJSONObject("turn").getString("id");
-   if (!turn.equals(s.optString("activeTurnId"))) swipeGrants.remove(thread);
+   if (!turn.equals(s.optString("activeTurnId"))) {
+    revokeLiveUi(thread,"");
+    swipeGrants.remove(thread);
+   }
    PhoneGestures.startTurn(thread, turn);
    s.put("activeTurnId", turn);
    phonePolicyChanges.keySet().removeIf(owner -> owner.startsWith(thread + "\n") && !owner.equals(thread + "\n" + turn));
@@ -713,6 +755,12 @@ final class NativeBridge {
    executePhone(server,id,params);return;
   } }
  private static String phoneApprovalReason(String tool,JSONObject args){
+  if(matchesTool(tool,"live_ui"))return switch(args==null ? "" : args.optString("action")){
+   case "publish" -> "Apply the checked LiveOS change to the running phone interface?";
+   case "preview" -> "Compile and check this LiveOS proposal privately without applying it?";
+   case "discard" -> "Discard this private LiveOS proposal?";
+   default -> "Allow this agent to inspect LiveOS interface source and version state?";
+  };
   if(matchesTool(tool,"events"))return "Allow publishing this conversation event to other conversations that subscribed to it?";
   if(matchesTool(tool,"surf"))return "Allow Surf action "+(args==null?"":args.optString("action"))+" with the displayed arguments on this exact screen allocation?";
   if(matchesTool(tool,"prepare_foreground_draft"))return "Allow preparing a draft in the current conversation input field without sending it?";
@@ -751,8 +799,13 @@ final class NativeBridge {
   List<CompletableFuture<String>> changes=phonePolicyChanges.containsKey(owner)?new ArrayList<>(phonePolicyChanges.get(owner)):List.of();
   PhoneSurf.Prepared surf=surfCalls.remove(params);
   boolean surfTool=matchesTool(params.optString("tool"),"surf");
-  boolean turnBound = surfTool || PhoneNativeTools.observedAction(params);
-  PhoneNativeTools.Dispatch dispatch=PhoneNativeTools.bindForDispatch(params,approved);
+  boolean liveUi=matchesTool(params.optString("tool"),"live_ui");
+  boolean turnBound = liveUi || surfTool || PhoneNativeTools.observedAction(params);
+  String mode=phonePermissions.getOrDefault(params.optString("threadId"),"full");
+  PhoneNativeTools.Dispatch dispatch=liveUi
+    ? ("full".equals(mode)||(approved&&"ask".equals(mode))
+        ? bindLiveUi(server,params,owner) : ()->PhoneNativeTools.failure("PERMISSION_DENIED"))
+    : PhoneNativeTools.bindForDispatch(params,approved);
   Thread worker=new Thread(()->{
    boolean answered=false;
    try{
@@ -774,13 +827,15 @@ final class NativeBridge {
    }catch(Exception error){if(!answered && !Thread.currentThread().isInterrupted() && !(error instanceof InterruptedException))try{
      try(CleanupWork.Held held=lock()){if(!turnBound||phoneTurnActive(params)){answered=true;server.nativeReply(id,surfTool?PhoneSurf.failure(error):PhoneNativeTools.failure(publicError(error)));}}
     }catch(Exception ignored){}
-   }finally{if(!answered)server.abandoned(id);try (CleanupWork.Held held24 = lock()){Set<Thread> workers=phoneWorkers.get(owner);if(workers!=null){workers.remove(Thread.currentThread());if(workers.isEmpty())phoneWorkers.remove(owner);}}}
+   }finally{if(!answered)server.abandoned(id);try (CleanupWork.Held held24 = lock()){liveUiWorkers.remove(Thread.currentThread());Set<Thread> workers=phoneWorkers.get(owner);if(workers!=null){workers.remove(Thread.currentThread());if(workers.isEmpty())phoneWorkers.remove(owner);}}}
   },"phone-native-tool");
+  if(liveUi)liveUiWorkers.add(worker);
   phoneWorkers.computeIfAbsent(owner,k->new HashSet<>()).add(worker);worker.start();
  } }
  static void cancelPhoneWorkers(String thread,String turn){ try (CleanupWork.Held held16 = lock()) {
+  revokeLiveUi(thread,turn);
   revokeTurnSwipe(thread,turn);
-  for(Map.Entry<String,Set<Thread>> entry:phoneWorkers.entrySet())if(entry.getKey().equals(thread+"\n"+turn) || (turn.isEmpty()&&entry.getKey().startsWith(thread+"\n")))for(Thread worker:entry.getValue())worker.interrupt();
+  for(Map.Entry<String,Set<Thread>> entry:phoneWorkers.entrySet())if(entry.getKey().equals(thread+"\n"+turn) || (turn.isEmpty()&&entry.getKey().startsWith(thread+"\n")))for(Thread worker:entry.getValue())interruptPhoneWorker(worker);
   PhoneSurf.turnEnded(thread,turn);
  } }
  static void stopPhoneTurn(String thread,String turn)throws Exception{ try (CleanupWork.Held held18 = lock()) {
@@ -836,7 +891,7 @@ final class NativeBridge {
   // Only Codex conversations' admission tickets go: an agy hand-back ticket in flight stays.
   swipeGrants.keySet().removeIf(thread->!agy.test(thread));
   AgentViews.runtimeClosed(agy);admissions.clear(agy);
-  for(String thread:new ArrayList<>(state.keySet()))if(!agy.test(thread))PhoneSurf.turnEnded(thread,"");
+  for(String thread:new ArrayList<>(state.keySet()))if(!agy.test(thread)){revokeLiveUi(thread,"");PhoneSurf.turnEnded(thread,"");}
   surfCalls.keySet().removeIf(call->!agy.test(call.optString("threadId")));
   if(AgyAcpChat.anyRunning()){for(String thread:new ArrayList<>(state.keySet()))if(!agy.test(thread))try{PhoneGestures.cancelThreadChecked(thread);}catch(Exception ignored){}}
   else PhoneGestures.cancelAll();
@@ -844,7 +899,7 @@ final class NativeBridge {
   DedicatedScreensOnDevice.shared().codexGone(agy);
   for(Iterator<Map.Entry<String,Set<Thread>>> it=phoneWorkers.entrySet().iterator();it.hasNext();){
    Map.Entry<String,Set<Thread>> entry=it.next();if(agy.test(ownerThread(entry.getKey())))continue;
-   for(Thread worker:entry.getValue())worker.interrupt();it.remove();
+   for(Thread worker:entry.getValue())interruptPhoneWorker(worker);it.remove();
   }
   phonePolicyChanges.keySet().removeIf(owner->!agy.test(ownerThread(owner)));PhoneNativeTools.clearBookingTurns();
   requests.values().removeIf(q->!AgyAcpSessions.AGY.equals(q.optString("runtime"))&&!agy.test(q.optJSONObject("params")==null?"":q.optJSONObject("params").optString("threadId")));

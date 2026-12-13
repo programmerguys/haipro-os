@@ -276,6 +276,7 @@ public final class TaskBroker {
         // recoverInterrupted, so a turn the restart ends as failed still reaches `subagent` bindings.
         ProactiveEvents.install(new File(ROOT, "events"), TASKS, TaskBroker::notifyUser);
         HaiproControl.install(new File(ROOT, "haipro"));
+        LiveUiPhoneTool.checks = new LiveUiPhoneChecks();
         // T3-owned conversations (engine switch `t3`): their chat side, asked first by the routing points.
         T3EngineManager.chat = T3EngineChat.HOOK;
         LiveAuthorTurn.install(LiveAuthor::enabled, LiveAuthor::run);

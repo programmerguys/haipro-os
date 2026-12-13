@@ -1,0 +1,91 @@
+{
+  "scope": "offline host only; two quality prompts then one 1-token cache control; no execution",
+  "runnerSha256": "971d2b01504f547a05b6d30f4b155e4d8dc6c37aee352359cbd30e6e33382ee9",
+  "baseSha256": "6b1af337e08fa5b7c288b2f95955185086e440f98596d2c1840a087a0ea3da73",
+  "models": [
+    {
+      "model": "Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+      "bytes": 2497281120,
+      "processExit": 0,
+      "hostProcessMs": 18089,
+      "requestSha256": "0e5e7a83eedb89de467073a783964db66988316a70b79d24c5c1ee00b9bfe694",
+      "results": [
+        {
+          "cached_tokens": 0,
+          "completion_tokens": 142,
+          "decode_ms": 4691,
+          "elapsed_ms": 7599,
+          "finish_reason": "eog",
+          "ok": true,
+          "prefill_ms": 2907,
+          "prompt_tokens": 406,
+          "text": "{  \n  const marker = \"[ ] \";  \n  let newText = props.draft;  \n  const caret = caretNow;  \n  const range = selection.current?.threadId === props.draftSessionId ? selection.current.range : null;  \n\n  if (range) {  \n    newText = newText.substring(0, range.start) + marker + newText.substring(range.start);  \n    newText = newText.substring(0, range.end) + newText.substring(range.end);  \n  } else {  \n    newText = newText.substring(0, caret) + marker + newText.substring(caret);  \n  }  \n\n  props.onDraftChange(newText);  \n  placeCaret(newText, caret);  \n}"
+        },
+        {
+          "cached_tokens": 56,
+          "completion_tokens": 237,
+          "decode_ms": 7690,
+          "elapsed_ms": 8746,
+          "finish_reason": "eog",
+          "ok": true,
+          "prefill_ms": 1055,
+          "prompt_tokens": 204,
+          "text": "{  \n  if (readings == null || readings.length === 0) {  \n    tray.clear();  \n    return;  \n  }  \n\n  const valid = readings.filter(v => v != null && !isNaN(v) && !isFinite(v) && v !== Infinity && v !== -Infinity);  \n\n  if (valid.length < 3) {  \n    tray.clear();  \n    return;  \n  }  \n\n  const filtered = valid.filter(v => v >= 0);  \n\n  if (filtered.length < 3) {  \n    tray.clear();  \n    return;  \n  }  \n\n  const lastFive = filtered.slice(-5);  \n\n  if (lastFive.length === 0) {  \n    tray.clear();  \n    return;  \n  }  \n\n  const sorted = [...lastFive].sort((a, b) => a - b);  \n\n  const mid = sorted.length % 2 === 0  \n    ? (sorted[sorted.length / 2 - 1] + sorted[sorted.length / 2]) / 2  \n    : sorted[Math.floor(sorted.length / 2)];  \n\n  tray.save(mid);  \n}"
+        },
+        {
+          "cached_tokens": 203,
+          "completion_tokens": 1,
+          "decode_ms": 6,
+          "elapsed_ms": 27,
+          "finish_reason": "length",
+          "ok": true,
+          "prefill_ms": 21,
+          "prompt_tokens": 204,
+          "text": "{"
+        }
+      ]
+    },
+    {
+      "model": "Qwen3.5-4B-Q4_K_M.gguf",
+      "bytes": 2740937888,
+      "processExit": 0,
+      "hostProcessMs": 17291,
+      "requestSha256": "c687b0ab0fc22ee313176279e5241838956c4b2c93c38d3d282f900f068d255e",
+      "results": [
+        {
+          "cached_tokens": 0,
+          "completion_tokens": 102,
+          "decode_ms": 4122,
+          "elapsed_ms": 7262,
+          "finish_reason": "eog",
+          "ok": true,
+          "prefill_ms": 3139,
+          "prompt_tokens": 402,
+          "text": "{\n  const marker = \"[ ] \";\n  const markerLen = marker.length;\n  const text = props.draft;\n  const start = props.caretNow.start;\n  const end = props.caretNow.end;\n  const newText = text.slice(0, start) + marker + text.slice(end);\n  props.onDraftChange(newText);\n  placeCaret(newText, { start: start + markerLen, end: start + markerLen });\n}"
+        },
+        {
+          "cached_tokens": 0,
+          "completion_tokens": 107,
+          "decode_ms": 4733,
+          "elapsed_ms": 6480,
+          "finish_reason": "eog",
+          "ok": true,
+          "prefill_ms": 1747,
+          "prompt_tokens": 203,
+          "text": "{\n  \"body\": \"const valid = readings.filter(r => r !== null && r !== NaN && !isFinite(r)); if (valid.length < 3) { tray.clear(); return; } const sorted = [...valid].sort((a, b) => a - b); const mid = Math.floor(valid.length / 2); const median = valid.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid]; tray.save(median);\"\n}"
+        },
+        {
+          "cached_tokens": 0,
+          "completion_tokens": 1,
+          "decode_ms": 11,
+          "elapsed_ms": 1688,
+          "finish_reason": "length",
+          "ok": true,
+          "prefill_ms": 1676,
+          "prompt_tokens": 203,
+          "text": "{"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+    "scope": "offline Android tool schema and unbound-call rejection",
+    "registeredOnce": true,
+    "actions": [
+        "status",
+        "search",
+        "slice",
+        "preview",
+        "publish",
+        "discard"
+    ],
+    "testSupported": true,
+    "unboundRefused": true
+}

@@ -1,0 +1,44 @@
+[
+  {
+    "model": "Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+    "staticOnly": true,
+    "version": "6.0.3",
+    "diagnostics": [
+      {
+        "code": "TS18047",
+        "position": 431
+      },
+      {
+        "code": "TS18047",
+        "position": 677
+      },
+      {
+        "code": "TS18047",
+        "position": 681
+      },
+      {
+        "code": "TS2531",
+        "position": 735
+      },
+      {
+        "code": "TS2531",
+        "position": 767
+      },
+      {
+        "code": "TS2345",
+        "position": 860
+      }
+    ]
+  },
+  {
+    "model": "Qwen3.5-4B-Q4_K_M.gguf",
+    "staticOnly": true,
+    "version": "6.0.3",
+    "diagnostics": [
+      {
+        "code": "TS1005",
+        "position": 119
+      }
+    ]
+  }
+]

@@ -1,0 +1,105 @@
+{
+  "scope": "synthetic prefix reuse only, fixed output X, not a quality benchmark",
+  "models": [
+    {
+      "model": "Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+      "requestsSha256": "4866194f13e1017b21b312abc317f06f40ebb8df8e9186af3fccc32f307fdb2f",
+      "results": {
+        "initial": {
+          "cached_tokens": 0,
+          "completion_tokens": 1,
+          "decode_ms": 31,
+          "elapsed_ms": 1557,
+          "finish_reason": "eog",
+          "ok": true,
+          "prefill_ms": 1526,
+          "prompt_tokens": 209,
+          "text": "X"
+        },
+        "append": {
+          "cached_tokens": 210,
+          "completion_tokens": 1,
+          "decode_ms": 31,
+          "elapsed_ms": 145,
+          "finish_reason": "eog",
+          "ok": true,
+          "prefill_ms": 113,
+          "prompt_tokens": 223,
+          "text": "X"
+        },
+        "repeat": {
+          "cached_tokens": 222,
+          "completion_tokens": 1,
+          "decode_ms": 30,
+          "elapsed_ms": 49,
+          "finish_reason": "eog",
+          "ok": true,
+          "prefill_ms": 18,
+          "prompt_tokens": 223,
+          "text": "X"
+        },
+        "fork": {
+          "cached_tokens": 209,
+          "completion_tokens": 1,
+          "decode_ms": 31,
+          "elapsed_ms": 157,
+          "finish_reason": "eog",
+          "ok": true,
+          "prefill_ms": 126,
+          "prompt_tokens": 223,
+          "text": "X"
+        }
+      }
+    },
+    {
+      "model": "Qwen3.5-4B-Q4_K_M.gguf",
+      "requestsSha256": "dd95e71a3465141e630d11a8aaf402ee6bda06c7858123c8f13f479c6be9ad6f",
+      "results": {
+        "initial": {
+          "cached_tokens": 0,
+          "completion_tokens": 1,
+          "decode_ms": 44,
+          "elapsed_ms": 1689,
+          "finish_reason": "eog",
+          "ok": true,
+          "prefill_ms": 1645,
+          "prompt_tokens": 213,
+          "text": "X"
+        },
+        "append": {
+          "cached_tokens": 214,
+          "completion_tokens": 1,
+          "decode_ms": 47,
+          "elapsed_ms": 202,
+          "finish_reason": "eog",
+          "ok": true,
+          "prefill_ms": 154,
+          "prompt_tokens": 231,
+          "text": "X"
+        },
+        "repeat": {
+          "cached_tokens": 0,
+          "completion_tokens": 1,
+          "decode_ms": 43,
+          "elapsed_ms": 1908,
+          "finish_reason": "eog",
+          "ok": true,
+          "prefill_ms": 1865,
+          "prompt_tokens": 231,
+          "text": "X"
+        },
+        "fork": {
+          "cached_tokens": 0,
+          "completion_tokens": 1,
+          "decode_ms": 43,
+          "elapsed_ms": 1921,
+          "finish_reason": "eog",
+          "ok": true,
+          "prefill_ms": 1878,
+          "prompt_tokens": 231,
+          "text": "X"
+        }
+      }
+    }
+  ]
+}

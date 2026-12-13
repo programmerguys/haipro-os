@@ -622,9 +622,11 @@ final class LiveUiActions implements LiveOsFamilies.Family, LiveOsFamilies.Insta
                     fence.check();
                     String path = edit.getKey();
                     byte[] previous = draft.originals.get(path);
+                    // Capture before writing. A failure after rename (e.g. during sync)
+                    // still needs its original bytes restored.
+                    old.put(path, previous);
                     write(new JSONObject().put("path", path).put("content", edit.getValue())
                             .put("expectSha256", previous == null ? "absent" : HotPatchSigner.sha256Hex(previous)));
-                    old.put(path, previous);
                 }
                 fence.check();
                 JSONObject result = apply(10000, note, false, false, caller, null, Record.APPLY, false,
@@ -636,16 +638,46 @@ final class LiveUiActions implements LiveOsFamilies.Family, LiveOsFamilies.Insta
                 }
                 return result.put("checkedPlanDigest", checked.get("planDigest")).put("previewTiming", preview);
             } finally {
-                if (!fence.published()) {
-                    for (Map.Entry<String, byte[]> file : old.entrySet()) {
-                        if (file.getValue() == null) ws.delete(file.getKey());
-                        else ws.write(file.getKey(), file.getValue());
-                    }
-                }
+                if (!fence.published() && !old.isEmpty()) restoreAuthor(ws,old);
             }
         } finally { lock.unlock(); }
     }
 
+
+    /** Keep the caller's workspace lock until rollback completes. Cancellation
+     * may interrupt the caller repeatedly. FileChannel closes on interrupt, so
+     * perform only the bounded file restoration on a separate, unregistered thread.
+     * It must not call back into the broker or acquire the caller's lock. */
+    private static void restoreAuthor(LiveUiWorkspace ws, Map<String,byte[]> old) throws Exception {
+        var restore = new java.util.concurrent.FutureTask<Void>(() -> {
+            Exception first = null;
+            for (var file : old.entrySet()) {
+                try {
+                    if (file.getValue() == null) ws.delete(file.getKey());
+                    else ws.write(file.getKey(),file.getValue());
+                } catch (Exception failure) {
+                    if (first == null) first = failure;
+                    else first.addSuppressed(failure);
+                }
+            }
+            if (first != null) throw first;
+            return null;
+        });
+        new Thread(restore,"liveui-restore").start();
+        boolean interrupted = false;
+        try {
+            for (;;) {
+                try { restore.get(); return; }
+                catch (InterruptedException cancel) { interrupted = true; }
+                catch (java.util.concurrent.ExecutionException failed) {
+                    if (failed.getCause() instanceof Exception cause) throw cause;
+                    throw failed;
+                }
+            }
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
+        }
+    }
 
     /** Same lock as kit replacement, direct writes and checked builds. Editing never applies. */
     private JSONObject sourceOperation(String action, JSONObject args) throws Exception {

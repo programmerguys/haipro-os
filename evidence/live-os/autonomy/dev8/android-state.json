@@ -1,0 +1,19 @@
+{
+  "scope": "dedicated offline emulator, synthetic QA driver",
+  "build": {
+    "buildId": "hp-3-base",
+    "layout": "split-hbc",
+    "launchAt": 1797137847884,
+    "delivered": true,
+    "committed": true
+  },
+  "head": "factory",
+  "effectiveRev": "factory",
+  "draftEmpty": true,
+  "pendingReceipts": 0,
+  "workspace": {
+    "matchesHead": true,
+    "unapplied": []
+  },
+  "localChatEnabled": false
+}
