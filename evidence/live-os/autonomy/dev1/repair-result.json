@@ -1,0 +1,22 @@
+{
+  "baseBuildId": "factory-c3fc607f843dec760fad68e151eb95182c785f61cfd3170f",
+  "effectiveBuildId": "hp-2-fa77ad",
+  "outcome": "existing",
+  "ready": true,
+  "rollbackIndex": 2,
+  "repair": {
+    "historyObjects": 1,
+    "workspaceReplaced": false,
+    "workspaceMatchesHead": false
+  },
+  "unchangedBeforeCheckout": true,
+  "draftShaBefore": "07783b71357230a07638a871ea2f47e04bca373614283036ddfeea56afbcb141",
+  "draftShaAfter": "07783b71357230a07638a871ea2f47e04bca373614283036ddfeea56afbcb141",
+  "head": "r1",
+  "checkedOut": "r1",
+  "unpublishedStatePreservedAsDraft": "r2",
+  "recoveredModifiedFiles": [
+    "src/chat/ChatSurfaces.tsx"
+  ],
+  "runningBuildUnchanged": true
+}

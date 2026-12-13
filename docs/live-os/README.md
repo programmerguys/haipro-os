@@ -14,6 +14,8 @@ The [next-generation architecture and eight-PR implementation plan (中文)](nex
 documents the proposed scope against #196. See [integration results](status/next-integration.md) for
 the tested subset, current device limits and pending release gates. Use the [installed command reference](../../system/assistant/assets/skills/haipro-live-os/references/livecap.md) for request formats.
 
+For an ARM64 development build with offline source tools, see [installed base and on-device bootstrap](installed-base.md).
+
 ## Living OS (2026-12-12)
 
 The prefab Feed page, the Panel pages and the tabbed -1 page are removed. Every system surface (main desktop, lock

@@ -1,0 +1,30 @@
+{
+  "counts": {
+    "kits": {
+      "files": 354,
+      "zeroBytes": 0
+    },
+    "liveui/kits": {
+      "files": 351,
+      "zeroBytes": 0
+    },
+    "liveui/workspace": {
+      "files": 349,
+      "zeroBytes": 0
+    },
+    "liveui/history/objects": {
+      "files": 1,
+      "zeroBytes": 0
+    }
+  },
+  "before": {
+    "schema": "haipro.live-runtime/1",
+    "state": "loaded",
+    "enabled": false,
+    "hostAbi": 1,
+    "autoCut": false,
+    "plan": null,
+    "autoCutReady": false
+  },
+  "signerLoaded": false
+}

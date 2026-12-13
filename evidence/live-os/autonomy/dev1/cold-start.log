@@ -1,0 +1,6 @@
+12-13 08:00:27.157  1927  1927 I HotBundle: split loader installed
+12-13 08:00:42.397  1927  2426 I HotBundle: inbox watcher on
+12-13 08:00:42.410  1927  2426 I HotBundle: JS from b build=hp-2-92c9d2 trial=false layout=split (committed:b:hp-2-92c9d2)
+12-13 08:00:56.292  1927  2438 I HotBundle: fs-verity unavailable for hp-3-base; launches re-hash the bundle
+12-13 08:00:56.395  1927  2426 I HotBundle: JS from a build=hp-3-base trial=true layout=split (trial:a:hp-3-base)
+12-13 08:00:56.535  1927  2424 I HotBundle: first-frame commit of hp-3-base: Committed(slot=A, buildId=hp-3-base, rollbackFloor=3)

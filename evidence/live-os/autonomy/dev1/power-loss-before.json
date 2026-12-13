@@ -1,0 +1,36 @@
+{
+  "source": "abf526d4 + initial early host retry",
+  "kind": "emulator stop before dirty writes settled, then full restart, before durable write fix",
+  "counts": {
+    "kits": {
+      "files": 354,
+      "zeroBytes": 354
+    },
+    "liveui/kits": {
+      "files": 351,
+      "zeroBytes": 351
+    },
+    "liveui/workspace": {
+      "files": 349,
+      "zeroBytes": 348
+    },
+    "liveui/history/objects": {
+      "files": 1,
+      "zeroBytes": 1
+    }
+  },
+  "activeHost": {
+    "buildId": "hp-2-fa77ad",
+    "layout": "split-hbc-overlay",
+    "launchAt": 1797118987767,
+    "delivered": true,
+    "committed": true
+  },
+  "effective": {
+    "baseBuildId": null,
+    "available": false,
+    "reason": "HOTPATCH_EFFECTIVE_UNKNOWN"
+  },
+  "workspaceHead": "r1",
+  "changedSourceMatchesState": true
+}

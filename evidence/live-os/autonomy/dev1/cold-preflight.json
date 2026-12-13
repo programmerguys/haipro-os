@@ -1,0 +1,14 @@
+{
+  "preflightOnly": true,
+  "accountChecked": false,
+  "promptSubmitted": false,
+  "activeBrokerVerified": false,
+  "splitAndKitsPinned": false,
+  "eligibleForBlindTrial": false,
+  "configurationChecksSatisfied": false,
+  "problems": [
+    "MODEL_RUNTIME_MISSING"
+  ],
+  "engine": "agy",
+  "artifactsSha256": "b75c59df55502db5a4e303f388bce8baaebabed4c3722b4336c7d6cffc2b70b2"
+}
