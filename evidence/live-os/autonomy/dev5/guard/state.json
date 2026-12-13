@@ -1,0 +1,27 @@
+{
+  "beforePlan": {
+    "buildId": "hp-3-base",
+    "launchAt": 1797133098203
+  },
+  "afterPlan": {
+    "buildId": "hp-3-base",
+    "layout": "split-hbc",
+    "launchAt": 1797133098203,
+    "delivered": true,
+    "committed": true
+  },
+  "sameRequest": true,
+  "rejectedSha256": "f714e9d9064004c262465f3427130fa9b10cd29bc9983c8a833c56ff0d66abe6",
+  "matchesCrashedCandidate": true,
+  "head": "factory",
+  "effective": "factory",
+  "workspace": {
+    "matchesHead": true,
+    "unapplied": []
+  },
+  "pendingBuild": false,
+  "emptySyntheticDraft": true,
+  "pendingReceipt": false,
+  "authorIdle": true,
+  "disconnected": true
+}

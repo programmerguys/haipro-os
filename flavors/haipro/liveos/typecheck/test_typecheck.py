@@ -18,10 +18,19 @@ class SemanticCheck(unittest.TestCase):
             self.assertEqual(proc.returncode, 0)
             self.assertEqual(proc.stderr, b'')
             response = json.loads(proc.stdout)
-            self.assertEqual(set(response), {'ok', 'errors'})
+            if 'callbackVerified' in response:
+                self.assertIs(response['callbackVerified'], True)
+                self.assertIn('callbackSpan', json.loads(payload))
+            else:
+                self.assertEqual(set(response), {'ok', 'errors'})
             for item in response['errors']:
-                self.assertLessEqual(set(item), {'code', 'line', 'column', 'member', 'available'})
-                self.assertIn(item['code'], [2304, 2339, 2551])
+                self.assertLessEqual(set(item), {'code', 'line', 'column', 'member', 'available', 'usageLines', 'callback'})
+                if 'usageLines' in item:
+                    lines = item['usageLines']
+                    self.assertTrue(all(type(n) is int and n > 0 for n in lines))
+                    self.assertEqual(len(set(lines)), len(lines))
+                    self.assertTrue(1 <= len(lines) <= 10)
+                self.assertIn(item['code'], [2304, 2339, 2551, 2552, 2448, 7022, 90001])
                 self.assertGreater(item['line'], 0)
                 self.assertGreater(item['column'], 0)
                 if 'member' in item:
@@ -73,6 +82,154 @@ class SemanticCheck(unittest.TestCase):
         names = self.request(after=text)['errors'][0]['available']
         self.assertIn('done', names)
         self.assertEqual(len(names), 12)
+
+    def test_usage_lines_follow_the_binding_and_exclude_the_new_body(self):
+        source = [
+            'interface Job { publish(n:number):void; cancel():void }',
+            'function unrelated(p:Job) { p.publish(555); }',
+            'function render(p: Job) {',
+            '  const holder = { current: 4 };',
+            '  const previous = () => {',
+            '    p.publish(777);',
+            '    return holder.current;',
+            '  };',
+            '  const wrong = (p:Job) => p.publish(0);',
+            '  const another = () => p.cancel();',
+            '  const deep = () => () => p.publish(111);',
+            '  const tip = "🌅";',
+            '  const handler = () => { return 0; };',
+            '  const following = () => p.publish(222);',
+            '  return handler;',
+            '}']
+        before = '\r\n'.join(source)
+        after = before.replace('return 0;', '\r\n    const holder = p.missing;\r\n    p.publish(holder);\r\n  ')
+        result = self.request(before, after)
+        self.assertTrue(result['ok'])
+        lines = result['errors'][0]['usageLines']
+        # The following call has moved down three lines in the candidate.
+        self.assertEqual(set(lines[:2]), {6, 17})
+        self.assertEqual(set(lines[2:]), {4, 7})
+        self.assertNotIn('publish(777)', json.dumps(result))
+
+    def test_usage_lines_require_preexisting_evidence(self):
+        before = ('type Store={save():void};\n'
+                  'function screen(m:Store){\n'
+                  '  const other = (m:Store) => m.save();\n'
+                  '  const action = () => { return 0; };\n'
+                  '  return action;\n}')
+        after = before.replace('return 0;', 'm.save(); return m.invalid;')
+        self.assertNotIn('usageLines', self.request(before, after)['errors'][0])
+        self.assertNotIn('usageLines', self.request('', after)['errors'][0])
+
+    def test_usage_lines_ignore_old_errors_and_limit_calls(self):
+        source = ['interface Store { add():void; }', 'function show(p:Store){',
+                  '  const oldError = p.unknown;']
+        source.extend(f'  const ref{i} = () => p.add();' for i in range(8))
+        source.extend(['  const run = () => { return 0; };', '}'])
+        before = '\n'.join(source)
+        after = before.replace('return 0;', 'p.add(); return p.invalid;')
+        result = self.request(before, after)
+        self.assertEqual(len(result['errors']), 1)
+        self.assertEqual(result['errors'][0]['usageLines'], [11, 10])
+
+    def test_self_referential_local_cannot_shadow_an_outer_binding(self):
+        base = 'const value = { n: 1 }; function inner(){ const x = value.n; return x }'
+        bad = base.replace('const x = value.n', 'const value = value.n; const x = value')
+        issues = self.request(base, bad)['errors']
+        self.assertEqual({e['code'] for e in issues}, {2448, 7022})
+        self.assertTrue(all('usageLines' not in e for e in issues))
+        self.assertEqual(self.request(bad, bad+'  ')['errors'], [])
+        self.assertEqual(self.request(base, base.replace('value.n', 'value.n + 1'))['errors'], [])
+
+    def test_arrow_body_offsets_are_utf16_and_exclude_surroundings(self):
+        prefix = 'type T={open():void}; const note="🌌"; function view(x:T){ return () => '
+        body = '{const id="🖋"; x.callMissing(id)}'
+        error = self.request(after=prefix+body+'}')['errors'][0]
+        start, end = error['callback']
+        self.assertEqual(start,len(prefix.encode('utf-16-le'))//2)
+        self.assertEqual(end-start,len(body.encode('utf-16-le'))//2)
+        self.assertNotIn('callback', self.request(after=prefix+'x.callMissing()}')['errors'][0])
+
+    def test_exact_callback_span(self):
+        prefix = 'declare const Row:any; const name="🧭"; const panel = <Row act={() => '
+        suffix = '} />'
+        body = '{const marker="🌍"; return marker}'
+        size = lambda text: len(text.encode("utf-16-le")) // 2
+        start = size(prefix)
+        def run(fragment, span=None):
+            return self.invoke(json.dumps(dict(path='src/Pane.tsx', before='',
+                after=prefix+fragment+suffix, callbackSpan=f"{start}:{start+size(fragment)}" if span is None else span)).encode())
+        self.assertEqual(run(body), {'ok':True,'errors':[],'callbackVerified':True})
+        for block in ('{ const y=y; }','{unknownSymbol();}'):
+            result = run(block)
+            self.assertTrue(result['callbackVerified'])
+            self.assertEqual(result['errors'][0]['callback'], [start, start + size(block)])
+        bad = {'ok':False,'errors':[]}
+        for span in ('', '1:3', '01:02', f'{start}:{start}', f'+{start}:{start+size(body)}',
+                     '0:524289', '0:1:2', '-1:2', '2:x', 3, [], True, f'{start}:{start+len(body)}'):
+            self.assertEqual(run(body,span), bad)
+        for fragment in ('{} } extra={() => {}', '{ invalid + }', '({a:4})', ' {return 1;}'):
+            self.assertEqual(run(fragment), bad)
+        payload = b'{"path":"z.ts","before":"","after":"","callbackSpan":"1:2","callbackSpan":"1:2"}'
+        self.assertEqual(self.invoke(payload),bad)
+
+    def test_calls_only_in_same_block_without_foreign_arguments(self):
+        source = ['interface Ops { emit(v:number):void; }', 'function main(op:Ops){',
+                  '  const tracker = { value:1 };', '  const apply = () => {',
+                  '    op.emit(3);', '    refresh();', '    notify();', '    signal();', '    ignored();', '  };',
+                  '  const click = (event:number) => {', '    tracker.value = event;',
+                  '    op.emit(event);', '  };', '  const run = () => { return 0; };', '}']
+        before = '\n'.join(source)
+        after = before.replace('return 0;', 'const tracker=op.unknown; op.emit(tracker);')
+        err = self.request(before,after)['errors'][0]
+        self.assertEqual(set(err['usageLines']),{3,5,6,7,8})
+        for stop in ('    refresh(); tracker.value = event;', '    tracker.value = event; refresh();', '    // ignored', '    notify("secret");', '    refresh(); // trailing', '', '    tracker.value=4;'):
+            modified = before.replace('    refresh();',stop)
+            err = self.request(modified,modified.replace('return 0;', 'const tracker=op.unknown; op.emit(tracker);'))['errors'][0]
+            self.assertEqual(set(err['usageLines']),{3,5})
+
+    def test_callback_hook_binding_and_actual_location(self):
+        for decl, call, site in [
+                ("import {useMemo} from 'react'", "useMemo()", "useMemo"),
+                ("import {useMemo as cached} from 'react'", "cached()", "cached"),
+                ("import * as Rx from 'react'", "Rx.useMemo()", "useMemo"),
+                ("import R from 'react'", "R.useMemo()", "useMemo"),
+                ("import * as R from 'react'", "R['useMemo']()", "'useMemo'")]:
+            with self.subTest(decl=decl, call=call):
+                prefix = decl + "; declare const Box:any;\r\n"
+                row = 'const item=<Box onAction={() => { void "🚲"; '+call+'; }} />'
+                found = self.request(after=prefix+row)['errors'][0]
+                self.assertEqual((found['code'],found['member'],found['line']), (90001,'useMemo',2))
+                self.assertEqual(found['column'],len(row[:row.index(site)].encode("utf-16-le"))//2+1)
+                self.assertIn('callback',found)
+                self.assertEqual(self.request(prefix+row, prefix+'\n'+row)['errors'], [])
+
+    def test_callback_hook_bound_handlers_and_non_hooks(self):
+        base = "import R,{useRef as get} from 'react'; declare const Box:any;\n"
+        for handler in ('function handle(){get()}', 'const handle=()=>R.useRef()', 'const handle=function(){get()}',
+                        'const handle=R.useCallback(()=>{(get as any)(1)},[])'):
+            code = base + handler + '; const panel=<Box onChange={handle}/>;'
+            self.assertEqual(self.request(after=code)['errors'][0]['code'],90001)
+        for code in [
+                base + 'function View(){const value=get(); return <Box onChange={()=>value}/>}',
+                base + 'const item=<Box onChange={(get:()=>void)=>get()}/>',
+                base + 'const item=<Box onChange={()=>{const R={useRef() {}}; R.useRef()}}/>',
+                base + 'const item=<Box onChange={()=>R.createElement()}/>',
+                base + 'const item=<Box onChange={()=>"R.useRef()"}/>',
+                base + 'const item=<Box value={R.useRef()}/>',
+                base + 'const item=<Box component={()=>{get();return null}}/>',
+                "import {useMemo} from 'other'; declare const Box:any; const x=<Box onTap={()=>useMemo()}/>"]:
+            self.assertNotIn(90001,[err['code'] for err in self.request(after=code)['errors']])
+
+    def test_unknown_name_with_suggestion(self):
+        base = 'function calculateTotal(){return 1;}\ncalculateTotal();'
+        errors = self.request(base,base.replace('\ncalculateTotal()', '\ncalculateTotl()'))['errors']
+        self.assertEqual(errors,[{'code':2552,'line':2,'column':1,'member':'calculateTotl'}])
+
+    def test_typo_repair_stays_in_callback(self):
+        row = 'declare const Box:any; const b=<Box onPress={()=>{const title=1;void titl}}/>;'
+        err = self.request(after=row)['errors'][0]
+        self.assertEqual((err['code'],err['callback']),(2552,[row.index('{const'),row.index('}}')+1]))
 
     def test_jsx_identifier(self):
         base = 'interface P {title:string}\nfunction C(p:P){return <span>{p.title}</span>}'

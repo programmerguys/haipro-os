@@ -21,6 +21,10 @@ final class LiveAuthorSession {
         JSONObject predict(String input, String grammar) throws Exception;
         JSONObject tool(String action, JSONObject args) throws Exception;
         JSONObject preview(Map<String, String> files) throws Exception;
+        default JSONObject preview(Map<String, String> files, LiveAuthorTypes.Span span) throws Exception {
+            if (span != null) throw new IOException("LIVE_AUTHOR_INVALID_REPAIR");
+            return preview(files);
+        }
         JSONObject publish(Map<String, String> files, String expect) throws Exception;
         void step(JSONObject event) throws Exception;
     }
@@ -62,7 +66,7 @@ final class LiveAuthorSession {
                 grammar = LiveAuthorLanguage.focusGrammar();
             } else if (repair != null) {
                 prompt = repair.prompt;
-                grammar = LiveAuthorLanguage.repairGrammar(repair.operation);
+                grammar = LiveAuthorLanguage.repairGrammar(repair.operation, repair.callback);
             } else if (confirmRepair) {
                 grammar = LiveAuthorLanguage.verifyGrammar();
             } else {
@@ -105,6 +109,7 @@ final class LiveAuthorSession {
             } else if (focus != null || repair != null) {
                 if (edits >= 12) throw new IOException("LIVE_AUTHOR_LIMIT");
                 String path, review;
+                LiveAuthorTypes.Span boundary = null;
                 if (focus != null) {
                     if ("explore".equals(tool) && command.length() == 1) {
                         port.step(event.put("state", "fallback"));
@@ -119,14 +124,15 @@ final class LiveAuthorSession {
                     focus = null;
                 } else {
                     String replacement = repair.corrected(command);
+                    boundary = repair.requiredSpan(replacement);
                     String next = repair.splice(replacement);
                     path = repair.path;
                     stage(path, next, replacement, event);
                     changes.put(path, repair.revised(replacement));
                     event.put("path", path).put("repair", true);
-                    review = raw;
+                    review = repair.review(raw);
                 }
-                JSONObject checked = port.preview(Map.copyOf(drafts));
+                JSONObject checked = port.preview(Map.copyOf(drafts), boundary);
                 String outcome = checked.optString("outcome");
                 event.put("previewState", outcome);
                 if ("compile_failed".equals(outcome)) {
@@ -138,10 +144,11 @@ final class LiveAuthorSession {
                     diagnose(checked, event, request);
                     port.step(event.put("state", "compile_failed"));
                     if (repair == null || !path.equals(repair.path)
-                            || (previous != null && !previous.operation.equals(repair.operation)))
+                            || (previous != null && !repair.preservesScope(previous)))
                         throw new IOException("LIVE_AUTHOR_INVALID_REPAIR");
                     continue;
                 }
+                if (boundary != null) event.put("callbackVerified", true);
                 String digest = checked.optString("planDigest");
                 if (!"checked".equals(outcome) || !digest.matches("[0-9a-f]{64}"))
                     throw new IOException("LIVE_AUTHOR_REPAIR_NOT_CONFIRMED");

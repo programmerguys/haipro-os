@@ -1,0 +1,30 @@
+{
+  "scope": "offline Android compiler process only, no generated code executed",
+  "workerSha256": "b7973bd335b859048147719aa6d21482024a214a0b727332b5fa62f5bcb297d5",
+  "sourceSha256": "10cc16fe6df2e5fc8da480e3b88bdd4ecd9d9ac25535f3602830eb59d5f8226d",
+  "candidateSha256": "ce7d898426a051209613f36276b7b6340e300eda981319955fd160385c75ff98",
+  "issue": 2339,
+  "line": 1299,
+  "usageLines": [
+    1242,
+    1227,
+    1324,
+    1153,
+    1138,
+    1243,
+    1244,
+    1245,
+    1228
+  ],
+  "referenceRowsPreexisting": true,
+  "callbackSpan": [
+    91118,
+    91543
+  ],
+  "syntheticBlockAccepted": true,
+  "extraHandlerRefused": true,
+  "newLocalDiagnostics": [
+    7022,
+    2448
+  ]
+}

@@ -4,7 +4,13 @@
 
 ## 最新增量
 
-[两轮 Android 回归](LIVEOS_EXPERIMENTS.md#dev4-hints)都保住了当前版本。排序后，[类型检查器](evidence/live-os/autonomy/dev4/android-worker-replay.json)能找到原先遗漏的合法回调，但两次由模型生成的修复稿摘要完全相同，均未通过。下一项要给出真实局部状态及回调的用法，并验证模型能否自行完成光标和选区操作。Dev3 本地归档仍对应 `8236130c`，不含此增量。
+[Dev5 设备回归](LIVEOS_EXPERIMENTS.md#dev5-callback)让模型看到原函数体和真实调用示例，编译器限定修复范围。设备曾发布一份点击后崩溃的版本，经[人工撤销](evidence/live-os/autonomy/dev5/checked/rollback.json)恢复。加入事件内 Hook 诊断和 TS2552 后，[相同错误稿在发布前被拦截](evidence/live-os/autonomy/dev5/guard/turn.json)，[原版本继续运行](evidence/live-os/autonomy/dev5/guard/state.json)。随后修复发生语法错误，光标和选区要求仍未通过。
+
+下一轮应先在隔离副本中触发修改的事件，核对状态变化与原有工作，再决定是否转入用户会话。真实设备、三轮独立盲测和同效果端到端性能仍须验收。
+
+## Dev4 回顾
+
+[两轮 Android 回归](LIVEOS_EXPERIMENTS.md#dev4-hints)都保住了当前版本。排序后，[类型检查器](evidence/live-os/autonomy/dev4/android-worker-replay.json)能找到原先遗漏的合法回调，但两次由模型生成的修复稿摘要完全相同，均未通过。这促成了 Dev5 对真实调用示例和函数体的分析。Dev3 本地归档仍对应 `8236130c`，不含此增量。
 
 ## Dev3 交付位置
 

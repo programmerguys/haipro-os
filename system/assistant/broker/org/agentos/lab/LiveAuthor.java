@@ -177,14 +177,23 @@ final class LiveAuthor implements LiveAuthorSession.Port {
         return timing.time(TOOL, () -> live.control("liveui/" + action, args, thread));
     }
 
-    private JSONObject inspectTypes(Map<String, String> files, Map<String,String> originals) throws Exception {
+    private JSONObject inspectTypes(Map<String, String> files, Map<String,String> originals, LiveAuthorTypes.Span span) throws Exception {
         if (!files.keySet().equals(originals.keySet())) throw new IOException("LIVE_UI_PLAN_STALE");
+        if (span != null && (!files.containsKey(span.path()) || files.get(span.path()).equals(originals.get(span.path()))
+                || !(span.path().endsWith(".ts") || span.path().endsWith(".tsx"))))
+            throw new IOException("LIVE_AUTHOR_INVALID_REPAIR");
         File worker = engine.typeChecker();
         return LiveAuthorTypes.inspect(files, originals::get,
-                (path, old, next) -> LiveAuthorTypes.invoke(worker, this::check, path, old, next));
+                (path, old, next) -> LiveAuthorTypes.invoke(worker, this::check, path, old, next,
+                        span != null && span.path().equals(path) ? span : null));
     }
 
     @Override public JSONObject preview(Map<String, String> files) throws Exception {
+        return preview(files, null);
+    }
+
+    @Override public JSONObject preview(Map<String, String> files, LiveAuthorTypes.Span span) throws Exception {
+        if (span != null && !LiveAuthorModel.CHECK_TYPES) throw new IOException("LIVE_AUTHOR_INVALID_REPAIR");
         check();
         prepare();
         phase("preview");
@@ -196,7 +205,7 @@ final class LiveAuthor implements LiveAuthorSession.Port {
         if ("checked".equals(result.opt("outcome"))) {
             if (LiveAuthorModel.CHECK_TYPES) {
                 phase("typechecking");
-                JSONObject checked = timing.time(TYPE_CHECK, () -> inspectTypes(files, inspected.originals()));
+                JSONObject checked = timing.time(TYPE_CHECK, () -> inspectTypes(files, inspected.originals(), span));
                 check();
                 record.put("typeCheckedFiles", checked.getInt("typeCheckedFiles"));
                 if ("compile_failed".equals(checked.opt("outcome"))) return checked;

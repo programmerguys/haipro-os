@@ -1,0 +1,56 @@
+{
+  "scope": "isolated offline AOSP ARM64 checker replay only",
+  "path": "src/components/AgentChatScreen.tsx",
+  "baseline": "10cc16fe6df2e5fc8da480e3b88bdd4ecd9d9ac25535f3602830eb59d5f8226d",
+  "effective": "f714e9d9064004c262465f3427130fa9b10cd29bc9983c8a833c56ff0d66abe6",
+  "before": {
+    "sha256": "1adee0df39ee010cab063cd82e42f72f4a9a69a47b08954b4b29231749233875",
+    "reply": {
+      "ok": true,
+      "errors": []
+    }
+  },
+  "after": {
+    "sha256": "ca095e0da3ee13902099e8686b26d1601b0540537b9cfbebec2cf687b7e969bb",
+    "reply": {
+      "ok": true,
+      "errors": [
+        {
+          "callback": [
+            91118,
+            91529
+          ],
+          "code": 90001,
+          "line": 1297,
+          "column": 78,
+          "member": "useRef"
+        },
+        {
+          "code": 2552,
+          "line": 1297,
+          "column": 244,
+          "member": "text"
+        },
+        {
+          "code": 2552,
+          "line": 1297,
+          "column": 262,
+          "member": "text"
+        },
+        {
+          "code": 2552,
+          "line": 1297,
+          "column": 292,
+          "member": "text"
+        },
+        {
+          "code": 2552,
+          "line": 1297,
+          "column": 330,
+          "member": "text"
+        }
+      ]
+    }
+  },
+  "hostResultMatchesAndroid": true
+}

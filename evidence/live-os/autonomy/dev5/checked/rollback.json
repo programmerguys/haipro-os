@@ -1,0 +1,41 @@
+{
+  "environment": "isolated AOSP test emulator",
+  "firstCommitLog": "11:29:27.601",
+  "commitToCrashMs": 31735,
+  "crashLog": "11:29:59.336",
+  "error": "React JavascriptException: Invalid hook call",
+  "original": {
+    "buildId": "hp-2-94831e",
+    "layout": "split-hbc-overlay",
+    "launchAt": 1797132567399,
+    "delivered": true,
+    "committed": true
+  },
+  "relaunch": {
+    "buildId": "hp-2-94831e",
+    "layout": "split-hbc-overlay",
+    "launchAt": 1797132628692,
+    "delivered": true,
+    "committed": true
+  },
+  "autoRollbackObserved": false,
+  "recovery": "Trusted QA invoked liveui/undo once",
+  "restored": {
+    "buildId": "hp-3-base",
+    "layout": "split-hbc",
+    "launchAt": 1797132666467,
+    "delivered": true,
+    "committed": true
+  },
+  "restoredRevision": "factory",
+  "unchangedEmptyDraft": true,
+  "noPendingReceipt": true,
+  "source": "logcat -v threadtime, selected HotBundle and AndroidRuntime lines",
+  "logExcerpt": [
+    "12-13 11:29:27.601  7667  7712 I HotBundle: first-frame commit of hp-2-94831e: Committed(slot=B, buildId=hp-2-94831e, rollbackFloor=2)",
+    "12-13 11:29:27.620  7667  7667 I HotBundle: hot-cut build=hp-2-94831e trigger=706912 barrierMs=61 reloadMs=67 commitMs=263 frameMs=281 | quiesce=61 prepare=0 verify=4 state=2 issue=0 stop=7 destroyCreate=16 eval=64 render=109 frame=18",
+    "12-13 11:29:59.336  7667 11378 E AndroidRuntime: FATAL EXCEPTION: mqt_v_native",
+    "12-13 11:29:59.336  7667 11378 E AndroidRuntime: Process: org.agentos.agent, PID: 7667",
+    "12-13 11:29:59.336  7667 11378 E AndroidRuntime: com.facebook.react.common.JavascriptException: Error: Invalid hook call. Hooks can only be called inside of the body of a function component. This could happen for one of the following reasons:"
+  ]
+}

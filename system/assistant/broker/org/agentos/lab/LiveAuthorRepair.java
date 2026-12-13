@@ -33,6 +33,7 @@ final class LiveAuthorRepair {
     private final Change change;
     private final String draft;
     private final String lineEnding;
+    final boolean callback;
     final String path, operation, prompt;
 
     static LiveAuthorRepair bind(String request, JSONObject error, String draft, Change change) {
@@ -49,17 +50,40 @@ final class LiveAuthorRepair {
         }
         if (line < start - 1 || line > end + 6 || line > lines) return null;
         if (change.original().length() > 2600 || change.replacement().length() > 3600) return null;
-        return new LiveAuthorRepair(request, error, draft, change);
+        Change body = callback(error, draft, change);
+        return new LiveAuthorRepair(request, error, draft, body == null ? change : body, body != null);
     }
 
-    private LiveAuthorRepair(String request, JSONObject error, String draft, Change change) {
+    // Narrow only when the parser found a single callback inside the generated change
+    // and the original selection has exactly the same wrapper on both sides.
+    private static Change callback(JSONObject error, String draft, Change original) {
+        if (original.insertionOnly() || !"LIVE_UI_TYPE_ERROR".equals(error.opt("code"))) return null;
+        var span = error.optJSONArray("callback");
+        if (span == null || span.length() != 2 || !(span.opt(0) instanceof Integer start)
+                || !(span.opt(1) instanceof Integer end) || start < original.offset()
+                || end > original.offset()+original.replacement().length() || end <= start
+                || draft.charAt(start)!='{' || draft.charAt(end-1)!='}') return null;
+        String prefix = draft.substring(original.offset(),start);
+        String suffix = draft.substring(end,original.offset()+original.replacement().length());
+        String before = original.original();
+        if (!draft.substring(Math.max(0,start-64), start).stripTrailing().endsWith("=>")
+                || !before.startsWith(prefix) || !before.endsWith(suffix)
+                || before.length() <= prefix.length()+suffix.length()) return null;
+        return new Change(start,before.substring(prefix.length(),before.length()-suffix.length()),
+                draft.substring(start,end),original.context(),false);
+    }
+
+    private LiveAuthorRepair(String request, JSONObject error, String draft, Change change, boolean callback) {
+        this.callback = callback;
         this.path = error.optString("file");
         this.draft = draft;
         this.change = change;
         int left = change.offset(), right = left + change.replacement().length();
         lineEnding = draft.contains("\r\n") ? "\r\n" : "\n";
-        String prefix = prior(draft, left, 10, 1600);
-        String suffix = following(draft, right, 7, 1350);
+        String prefix = callback ? prior(draft, left, 2, 560) : prior(draft, left, 10, 1600);
+        boolean typed = "LIVE_UI_TYPE_ERROR".equals(error.opt("code"));
+        String suffix = callback ? following(draft, right, 4, 400) : typed
+                ? following(draft, right, 15, 1900) : following(draft, right, 7, 1350);
         String original = change.original();
         boolean partial = "LIVE_UI_SYNTAX_ERROR".equals(error.opt("code"))
                 && (path.endsWith(".tsx") || path.endsWith(".jsx"))
@@ -75,8 +99,46 @@ final class LiveAuthorRepair {
         String region = partial ? ">>>HERE<<<" + original : ">>>START<<<" + original + ">>>END<<<";
         String diagnostic = "Compiler line " + error.optInt("line") + ", column " + error.optInt("column")
                 + ": " + head(error.optString("message"), 280);
+        if (typed) diagnostic += uses(draft, error.optJSONArray("contextLines"), left, right);
+        if (callback) {
+            prompt = LiveAuthorLanguage.callbackRepair(request, prefix, suffix, diagnostic, original);
+            return;
+        }
         prompt = LiveAuthorLanguage.repair(request, path, operation, available, change.context(),
-                prefix + region + suffix, change.replacement(), diagnostic, "LIVE_UI_TYPE_ERROR".equals(error.opt("code")));
+                prefix + region + suffix, change.replacement(), diagnostic, typed);
+    }
+
+    /** Read-only examples do not grant additional edit ranges. Never cut a source line
+     * in half. All examples are passed through the same chat delimiter escaping as code. */
+    private static String uses(String source, org.json.JSONArray locations, int left, int right) {
+        if (locations == null || locations.length() > 10) return "";
+        var lines = new java.util.TreeMap<Integer,String>();
+        for (int i=0; i<locations.length(); i++) {
+            if (locations.opt(i) instanceof Integer n && n>0) lines.put(n,"");
+        }
+        Matcher breaks = BREAK.matcher(source);
+        int index = 1, from = 0;
+        while (from < source.length()) {
+            int to = breaks.find() ? breaks.end() : source.length();
+            if (lines.containsKey(index) && (to <= left || from >= right) && to-from <= 360) {
+                String text = source.substring(from,to).stripTrailing();
+                if (!text.stripLeading().startsWith("//") && !text.isBlank()) lines.put(index,text);
+            }
+            index++;
+            from = to;
+        }
+        StringBuilder examples = new StringBuilder();
+        int last = -1;
+        for (var entry : lines.entrySet()) {
+            String line = entry.getValue();
+            if (line.isEmpty()) continue;
+            String label = last+1 == entry.getKey() ? "" : "\nAt line " + entry.getKey() + ":";
+            if (examples.length() + label.length() + line.length() + 1 > 1600) continue;
+            examples.append(label).append('\n').append(line);
+            last = entry.getKey();
+        }
+        return examples.length() == 0 ? "" : "\nRead-only examples from unchanged source. Local names may belong to other blocks. "
+                + "Reuse existing state and callbacks only where they are in scope. Avoid shadowing them." + examples;
     }
 
     String corrected(JSONObject cmd) throws Exception {
@@ -88,6 +150,8 @@ final class LiveAuthorRepair {
             throw new IOException("LIVE_AUTHOR_INVALID_REPAIR");
         if (content.getBytes(StandardCharsets.UTF_8).length > 32 * 1024)
             throw new IOException("LIVE_AUTHOR_LIMIT");
+        if (callback && !(content.startsWith("{") && content.endsWith("}")))
+            throw new IOException("LIVE_AUTHOR_INVALID_REPAIR");
         String next = content;
         if ("insertBefore".equals(operation)) {
             if (!content.startsWith("{") || !content.endsWith("}"))
@@ -100,6 +164,20 @@ final class LiveAuthorRepair {
         if (next.equals(change.replacement()) || next.equals(change.original()))
             throw new IOException("LIVE_AUTHOR_UNCHANGED_REPAIR");
         return next;
+    }
+
+    String review(String command) {
+        if (!callback) return command;
+        return "Original callback body (read only):\n" + change.original()
+                + "\nPreserve original effects unless the owner requested a change.\nProposed patch:\n" + command;
+    }
+
+    LiveAuthorTypes.Span requiredSpan(String replacement) {
+        return callback ? new LiveAuthorTypes.Span(path, change.offset(), change.offset() + replacement.length()) : null;
+    }
+
+    boolean preservesScope(LiveAuthorRepair prior) {
+        return operation.equals(prior.operation) && (!prior.callback || callback);
     }
 
     String splice(String replacement) {

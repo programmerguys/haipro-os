@@ -266,3 +266,57 @@ Dev3 已发布到本地归档的检查器可以拦下未知属性。后续增量
 [第二次设备运行](evidence/live-os/autonomy/dev4/ranked-list.json)与第一次的首稿、修复稿完整 SHA-256 分别一致。两次都先在第 1299 行、再在第 1297 行报 TS2339，未发布，工厂版本继续运行，检查时没有残留草稿或待发送请求。两次回合分别为 168.7 秒与 162.4 秒，不能以两次失败推导提速。
 
 [Android 检查器的单独回放](evidence/live-os/autonomy/dev4/android-worker-replay.json)证明排序后能将原来遗漏的真实回调提供给修复路径。另一个反例是在 32 个方法后声明状态字段，修正候选分组溢出后该字段仍能入选。最后一版的检查器已在同一模拟器单独验证，并在主机运行 10 组测试。完整主机测试使用上一个排序版本，9,320 项 LiveUI 检查通过，最新分组修正之后仅重建了配套 Android 程序，没有把完整回合复测算在最后一个构建上。需要继续验证实际状态的读写方式、作用域内的局部变量与回调签名能否帮助模型正确处理交互。
+
+<a id="dev5-callback"></a>
+## Dev5 · 用调用现场修复错误回调
+
+对照 [Dev4 的两次失败](#dev4-hints)，属性名称能说明哪些字段存在，却没有说明周围组件如何组合状态读取、写入和焦点恢复。继续加长名称表会挤占实际代码的上下文。扩大整文件替换范围又可能损伤已有的行为。这里选择由设备上的 TypeScript 编译器找出相同符号的既有用法，用于小范围修复。
+
+1. 检查器在首个新增属性错误处查找同一接收者上的真实方法调用、被局部变量遮蔽的外部声明和已有读取。只返回候选文件中的行号。优先给出旧的同块调用链，排除不同绑定、修改区和其他事件处理器的参数。Broker 只会选用与预演前一致的整行，限制行数与字符预算。示例是只读信息。
+2. 如果编译器能够确定含错的箭头函数体，而且修改前后保留了同一段外层源码，修复就限定在这个函数体。两侧源码、回调签名、其他控件和文件不接受来自该指令的写入。新稿必须重新解析并由检查器证明替换区域与一个完整的回调块逐字对应。模型声明成功或只看首尾大括号都不能替代这项确认。
+3. 主机重放还发现模型会把外部对象绑定到一个同名新变量，在初始化时读取自己。新增 TS2448 和 TS7022 诊断。后续修复即使换了错误类型也须维持原回调边界。检查器按单文件作业，对于导入类型、任意类型和运行时行为仍有盲区。静态通过无法判定业务行为。
+4. [首次设备对照](evidence/live-os/autonomy/dev5/usage-repair.json)使用原来的中文请求。首稿摘要和 Dev4 一样，设备在发布前捕获 TS2339。新修复稿通过了私有编译和回调边界核验，但模型在最终复核阶段选择停止。原版继续运行，交互不能算通过。随后补入修改前的原始回调行为，供修复及确认两步对照。
+
+### 独立验证
+
+- [当时的检查器回放](evidence/live-os/autonomy/dev5/checked/worker.json)在无账号、禁网的 ARM64 AOSP 模拟器内进行，复用原始题目生成的错误源码。检查器找到了 9 个已有使用点，另以含非 BMP 字符的合成源码核对 UTF-16 坐标，正常回调块通过，夹带另一个事件处理器的替换被拒绝。检查器不执行输入代码。
+- 新构建的 17 组 Go 检查器回归和 9,329 项 LiveUI 主机检查通过。其中覆盖同名绑定、连续调用、CRLF、非法坐标、额外属性、错误类型切换、原函数体保留和实际编译器调用。热槽主机测试 853 项、接口族测试 772 项通过。测试只证明其实际覆盖范围。
+- 沿用 [本地构建和运行文档](docs/live-os/local-author.md)，使用当前 Broker 和检查器的配套摘要。仅使用专用 AVD，没有修改 Pixel 9、常规运行模式或生产系统。没有新增业务按钮、规则配置页或特定需求的宿主实现。这是已知题回归，正式盲测仍须重新冻结出题。
+
+### 首帧提交后的失败
+
+[第二次设备对照](evidence/live-os/autonomy/dev5/checked/turn.json)中，模型同意发布。加号的新回调在点击时才执行 `useRef`，还引用了作用域外的 `text`。[项目类型检查](evidence/live-os/autonomy/dev5/checked/project-types.json)事后报告 4 处 TS2552。当时的单文件检查器遗漏了这种带建议名称的诊断。项目类型检查也没有识别违反 Hook 调用规则的行为。
+
+在空白测试会话点按原加号，应用因 `Invalid hook call` 崩溃。[设备日志和恢复证据](evidence/live-os/autonomy/dev5/checked/rollback.json)显示同一进程于 11:29:27.601 提交首帧，于 11:29:59.336 崩溃。间隔 31.735 秒，不能当作点击耗时。重新启动仍加载原错误版本。受信 QA 调用一次 `liveui/undo` 后确认已回到 `factory`，空草稿版本一致，无待处理提交。此次没有观察到自动回滚。[热槽代码](system/agent-app/modules/taku-agent/android/src/main/java/org/agentos/agent/bridge/hotbundle/HotBundleSlotManager.kt)按启动后 30 秒内和连续两次早退处理已提交版本。本次仅一次且已过窗口，不能据此断定早退保护失效，也不能把延迟崩溃算成已保护。未扩大自动回滚条件。
+
+### 用原事故代码验证新检查器
+
+检查器现在同时识别 TS2552 与内部诊断 90001。后者解析导入绑定，优先报告 JSX 事件处理器中直接调用 React Hook 的位置。覆盖命名导入、别名、命名空间、类型断言、局部处理函数及 React `useCallback` 的内联函数。独立复核发现普通渲染属性会误报、类型断言可能漏报，以及首次 TS2552 未提供函数体范围，已修复并加入回归。当前限定 `on[A-Z]` 事件名，不能覆盖任意间接调用、跨模块封装和自定义 Hook。
+
+[同一份输入的新旧版对照](evidence/live-os/autonomy/dev5/guard/standalone.json)使用两份文件的 SHA-256 验证恢复结果。旧 Android 检查器返回空列表，新版在相同输入检出 1 处 90001 和 4 处 TS2552，行列与主机回放完全相同。新版从离线归档构建的 Android 二进制与独立构建逐字节相同。21 组检查器测试、9,333 项 LiveUI、853 项热槽、772 项接口族主机检查通过。Android 接口检查缺失 0 项。
+
+在仓库根目录用新构建的主机检查器复验。`HAIPRO_TYPECHECK_WORKER` 取[构建说明](flavors/haipro/liveos/typecheck/README.md)中的主机可执行文件。命令只向检查器传输字符串，不执行事故代码。
+
+```bash
+node <<'JS'
+const fs = require('node:fs')
+const assert = require('node:assert/strict')
+const { execFileSync } = require('node:child_process')
+const { restore } = require('./flavors/haipro/liveos/acceptance/check-candidate-types.cjs')
+const dir = './evidence/live-os/autonomy/dev5'
+const [row] = require(dir + '/checked/turn.json').files
+assert.equal(row.path, 'src/components/AgentChatScreen.tsx')
+const before = fs.readFileSync('system/agent-app/' + row.path, 'utf8')
+const input = JSON.stringify({ path: row.path, before, after: restore(before, row) })
+const actual = JSON.parse(execFileSync(process.env.HAIPRO_TYPECHECK_WORKER, [], {input}))
+assert.deepEqual(actual, require(dir + '/guard/standalone.json').after.reply)
+JS
+```
+
+### 在主聊天重跑同一请求
+
+[最终版本预检](evidence/live-os/autonomy/dev5/guard/preflight.json)核对了隔离环境、Broker 和配套文件。预检不能证明交互完成，也不具备正式盲测资格。
+
+[真实离线回合](evidence/live-os/autonomy/dev5/guard/turn.json)先出现 TS2339，随后手机重新生成的修改稿与此前引发崩溃的文件具有相同的完整 SHA-256，发布前被 90001 拒绝。模型再次尝试时发生语法错误，任务以 `LIVE_AUTHOR_INVALID_REPAIR` 结束。[设备状态](evidence/live-os/autonomy/dev5/guard/state.json)仍是同一次启动的 `hp-3-base`，未发布错误版本，无待处理构建或回执。只验证了空白合成会话。需求本身仍未通过。
+
+设备记录的本次回合为 119.006 秒，模型推理合计 113.294 秒，两次类型检查合计约 348 毫秒。只代表这一轮失败回合的时间分布，未测到成功呈现或交互可用时间，不能推导加速比。下一步先验证手机能否在隔离副本中执行修改后的事件，并依据实际状态差异定位错误。避免把真实用户会话作为首次触发的测试环境。

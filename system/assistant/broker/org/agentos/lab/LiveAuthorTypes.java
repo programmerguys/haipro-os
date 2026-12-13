@@ -15,8 +15,9 @@ import org.json.JSONObject;
  * file system. No candidate content or caller-controlled path is ever put on argv. */
 final class LiveAuthorTypes {
     private LiveAuthorTypes() {}
-    private static final Set<Integer> DIAGNOSTICS = Set.of(2304, 2339, 2551);
+    private static final Set<Integer> DIAGNOSTICS = Set.of(2304, 2339, 2551, 2552, 2448, 7022, 90001);
     private static final int LIMIT = 32768;
+    record Span(String path, int start, int end) {}
     interface Original { String read(String path) throws Exception; }
     interface Exchange { JSONObject compare(String path, String before, String after) throws Exception; }
     interface Guard { void check() throws Exception; }
@@ -41,7 +42,12 @@ final class LiveAuthorTypes {
                 throw invalid();
             String member = error.optString("member", "");
             if (!member.matches("[A-Za-z_$][A-Za-z_0-9$]{0,95}")) member = "";
-            String message = "TS" + code + (code == 2304 ? " cannot resolve name " : " unknown property ") + member;
+            String message = (code == 90001 ? "LIVE_UI_HOOK_IN_HANDLER" : "TS" + code) + switch (code) {
+                case 90001 -> " React hooks cannot run in event handlers. Reuse an existing outer binding instead of calling ";
+                case 2304, 2552 -> " cannot resolve name ";
+                case 2448, 7022 -> " local used before initialization. Avoid shadowing outer bindings. Rename the new local ";
+                default -> " unknown property ";
+            } + member;
             JSONArray hints = error.optJSONArray("available");
             if (hints != null) {
                 var safe = new java.util.LinkedHashSet<String>();
@@ -59,16 +65,65 @@ final class LiveAuthorTypes {
             }
             JSONObject problem = new JSONObject().put("code","LIVE_UI_TYPE_ERROR").put("file",path)
                     .put("line",line).put("column",column).put("message",message).put("diagnostic",code);
+            JSONArray callback = error.optJSONArray("callback");
+            if (callback != null && callback.length() == 2 && callback.opt(0) instanceof Integer start
+                    && callback.opt(1) instanceof Integer end && start >= 0 && end <= after.length() && start < end
+                    && after.charAt(start) == '{' && after.charAt(end-1) == '}')
+                problem.put("callback", new JSONArray().put(start).put(end));
+            JSONArray locations = contextLines(before, after, error.optJSONArray("usageLines"));
+            if (locations.length() != 0) problem.put("contextLines", locations);
             return new JSONObject().put("outcome","compile_failed").put("typeCheckedFiles",checked)
                     .put("errors",new JSONArray().put(problem));
         }
         return new JSONObject().put("outcome","no_new_local_errors").put("typeCheckedFiles",checked);
     }
 
+    /** A worker can suggest positions, never source text. Admit only whole lines in the
+     * unchanged prefix/suffix of this same before/after pair. No public receipt gets code. */
+    private static JSONArray contextLines(String before, String after, JSONArray sites) {
+        JSONArray out = new JSONArray();
+        if (sites == null || sites.length() == 0 || sites.length() > 10) return out;
+        int left = 0, right = after.length(), end = before.length();
+        while (left < right && left < end && before.charAt(left) == after.charAt(left)) left++;
+        while (right > left && end > left && before.charAt(end-1) == after.charAt(right-1)) {
+            right--;
+            end--;
+        }
+        java.util.Set<Integer> candidates = new java.util.TreeSet<>();
+        for (int i = 0; i < sites.length(); i++) {
+            if (!(sites.opt(i) instanceof Integer line) || line < 1 || line > after.length() + 1) continue;
+            candidates.add(line);
+        }
+        if (candidates.isEmpty()) return out;
+        int line = 1, start = 0;
+        var breaks = java.util.regex.Pattern.compile("\\r\\n|[\\r\\n\\u2028\\u2029]").matcher(after);
+        var valid = new java.util.HashSet<Integer>();
+        while (start < after.length()) {
+            int until = breaks.find() ? breaks.end() : after.length();
+            if ((until <= left || start >= right) && candidates.contains(line)) valid.add(line);
+            line++;
+            start = until;
+        }
+        // Retain compiler relevance order. Never pull in adjacent statements from other scopes.
+        for (int i = 0; i < sites.length(); i++) {
+            if (sites.opt(i) instanceof Integer n && valid.remove(n)) out.put(n);
+        }
+        return out;
+    }
+
     static JSONObject invoke(File worker, Guard guard, String path, String before, String after) throws Exception {
+        return invoke(worker, guard, path, before, after, null);
+    }
+
+    static JSONObject invoke(File worker, Guard guard, String path, String before, String after, Span span) throws Exception {
         guard.check();
-        byte[] data = new JSONObject().put("path", path).put("before", before).put("after", after)
-                .toString().getBytes(StandardCharsets.UTF_8);
+        JSONObject request = new JSONObject().put("path", path).put("before", before).put("after", after);
+        if (span != null) {
+            if (!span.path().equals(path) || span.start() < 0 || span.end() > after.length() || span.start() >= span.end())
+                throw invalid();
+            request.put("callbackSpan", span.start() + ":" + span.end());
+        }
+        byte[] data = request.toString().getBytes(StandardCharsets.UTF_8);
         if (data.length > 7 * 1024 * 1024) throw invalid();
         ProcessBuilder builder = new ProcessBuilder(worker.getAbsolutePath())
                 .directory(worker.getParentFile()).redirectError(new File("/dev/null"));
@@ -96,7 +151,12 @@ final class LiveAuthorTypes {
             }
             guard.check();
             if (process.exitValue() != 0) throw invalid();
-            try { return reply.get(1000, TimeUnit.MILLISECONDS); }
+            try {
+                JSONObject result = reply.get(1000, TimeUnit.MILLISECONDS);
+                if (span != null && !Boolean.TRUE.equals(result.opt("callbackVerified")))
+                    throw new IOException("LIVE_AUTHOR_INVALID_REPAIR");
+                return result;
+            }
             catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException invalidReply) { throw invalid(); }
         } finally {
             if (process.isAlive()) process.destroyForcibly();

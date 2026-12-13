@@ -47,8 +47,14 @@ observable behavior separately. Timing samples in private task records include n
 compiler times. Do not add them to the overall turn time or infer display latency from them.
 
 With `localAuthor.typeCheckEnabled=true`, a pinned local checker compares the current and proposed
-TS/TSX source in memory before activation. New unknown names or members (TS2304, TS2339 and
-TS2551) stop the proposal and may be repaired within the original edit. It checks one file at
+TS/TSX source in memory before activation. New unknown names or members (TS2304, TS2339,
+TS2551, TS2552), use before declaration (TS2448) and self-referential initializers (TS7022) block publication.
+LiveOS diagnostic 90001 (`LIVE_UI_HOOK_IN_HANDLER`) also blocks direct calls to imported React
+hooks inside JSX event handlers. Use bindings from the enclosing component. Indirect calls and
+custom hooks can escape this check. Exercise the changed interaction before claiming success.
+The first new member error can point to existing callback usage. These examples are read-only.
+A scoped callback repair must match exactly one newly parsed arrow body or it is refused.
+The checker inspects one file at
 a time with no project imports. It cannot establish runtime correctness or check every imported
 type. `LIVE_AUTHOR_TYPE_UNAVAILABLE` and `LIVE_AUTHOR_TYPE_TIMEOUT` prevent this proposal from
 being published. Check the file identity and the active build before retrying.
