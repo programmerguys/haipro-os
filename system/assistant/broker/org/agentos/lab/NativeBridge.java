@@ -256,7 +256,7 @@ final class NativeBridge {
  static final Map<String,String> phonePermissions=new HashMap<>();
  static final Map<String,Set<Thread>> phoneWorkers=new HashMap<>();
  // Mutate only under stateLock. The author fence must not re-enter it while holding the workspace lock.
- private static final Map<String,java.util.concurrent.atomic.AtomicBoolean> liveUiTurns=new HashMap<>();
+ private static final Map<String,LiveUiTurn> liveUiTurns=new HashMap<>();
  // The cancellation flag is checked up to the inbox handoff. An asynchronous
  // interrupt after handoff must not tear a file write in the version ledger.
  private static final Set<Thread> liveUiWorkers=new HashSet<>();
@@ -268,7 +268,7 @@ final class NativeBridge {
   for(var it=liveUiTurns.entrySet().iterator();it.hasNext();){
    var entry=it.next();
    if(turn.isEmpty()?entry.getKey().startsWith(thread+"\n"):entry.getKey().equals(thread+"\n"+turn)){
-    entry.getValue().set(true);
+    entry.getValue().stopped=true;
     it.remove();
     revoked=true;
    }
@@ -283,12 +283,14 @@ final class NativeBridge {
       ||args.has("thread")||args.has("turn"))
    return ()->PhoneNativeTools.failure("LIVE_UI_ARG_INVALID");
   String snapshot=args.toString();
-  var stopped=liveUiTurns.computeIfAbsent(owner,k->new java.util.concurrent.atomic.AtomicBoolean());
+  LiveUiTurn ui=liveUiTurns.computeIfAbsent(owner,k->new LiveUiTurn());
   return ()->{
    Thread worker=Thread.currentThread();
-   BooleanSupplier cancelled=()->stopped.get()||worker.isInterrupted()||!server.stillValid();
+   BooleanSupplier cancelled=()->ui.stopped||worker.isInterrupted()||!server.stillValid();
    if(cancelled.getAsBoolean())return PhoneNativeTools.failure("TURN_NOT_ACTIVE");
-   return PhoneNativeTools.text(LiveUiPhoneTool.call(thread,turn,new JSONObject(snapshot),cancelled).toString());
+   JSONObject input=new JSONObject(snapshot);
+   JSONObject result=LiveUiPhoneTool.call(thread,turn,input,cancelled);
+   return PhoneNativeTools.text(ui.annotate(input.getString("action"),result).toString());
   };
  }
  static final Map<String,List<CompletableFuture<String>>> phonePolicyChanges=new HashMap<>();

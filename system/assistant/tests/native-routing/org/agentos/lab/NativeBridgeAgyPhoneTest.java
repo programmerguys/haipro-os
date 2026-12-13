@@ -76,6 +76,12 @@ public final class NativeBridgeAgyPhoneTest {
         JSONObject receipt = new JSONObject(gated.get().getString("text"));
         check(A.equals(receipt.getString("thread")) && "ui-1".equals(receipt.getString("turn")),
                 "UI call receives the original MCP ticket");
+        String defaults = HarnessCatalog.asset("assets/skills/haipro-live-os/references/design.md").trim();
+        String review = HarnessCatalog.asset("assets/skills/haipro-live-os/references/design-review.md").trim();
+        check(defaults.equals(receipt.getString("designDefaults")) && review.equals(receipt.getString("designReview")),
+                "a direct checked preview supplies design and review before publishing");
+        check("compile_only".equals(receipt.getJSONObject("checks").getString("outcome"))
+                && "opaque".equals(receipt.getString("planDigest")), "advice does not upgrade verification");
         NativeBridge.setPhonePermission(A,"full");
         check(!call(A,"ui-1","live_ui",new JSONObject().put("action","status").put("threadId",B)).get().getBoolean("success")
                 && LiveUiPhoneTool.count.get()==1,"model cannot select another thread");
@@ -98,6 +104,30 @@ public final class NativeBridgeAgyPhoneTest {
         completed(A,"ui-1","completed");
         check(fence.getAsBoolean() && (A+"/ui-1").equals(LiveUiPhoneTool.discarded),"turn end discards UI proposals");
         check(!call(A,"ui-1","live_ui",preview).get().getBoolean("success"),"late UI operation denied");
+
+        for (String first : new String[]{"status","search","slice"}) {
+            String id="design-"+first;
+            started(A,id);
+            JSONObject firstRead = new JSONObject().put("action",first);
+            JSONObject info = new JSONObject(call(A,id,"live_ui",firstRead).get().getString("text"));
+            check(defaults.equals(info.getString("designDefaults")) && !info.has("designReview"), "first "+first);
+            JSONObject repeat = new JSONObject(call(A,id,"live_ui",firstRead).get().getString("text"));
+            check(!repeat.has("designDefaults"),"once per turn");
+            JSONObject checked = new JSONObject(call(A,id,"live_ui",preview).get().getString("text"));
+            check(review.equals(checked.getString("designReview")) && !checked.has("designDefaults"),"review after read");
+            completed(A,id,"completed");
+        }
+        LiveUiTurn visual = new LiveUiTurn();
+        for (String action : new String[]{"history","undo","discard","publish","preview"}) {
+            check(visual.annotate(action,new JSONObject()).length()==0,"no extra output for "+action);
+        }
+        HarnessCatalog.unavailable=true;
+        try {
+            check(visual.annotate("slice",new JSONObject()).length()==0,"missing assets do not block source access");
+        } finally { HarnessCatalog.unavailable=false; }
+        check(defaults.equals(visual.annotate("slice",new JSONObject()).getString("designDefaults")),"retry on recovery");
+        visual.stopped=true;
+        check(!visual.annotate("preview",new JSONObject().put("outcome","checked")).has("designReview"),"revoked turn");
 
         // ---- the same screen lifecycle as a Codex turn ----
         started(A, "a-1");

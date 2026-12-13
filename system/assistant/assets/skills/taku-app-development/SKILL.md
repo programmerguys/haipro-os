@@ -3,6 +3,10 @@ name: taku-app-development
 description: Build, install or modify apps on Taku Android. Use when the user wants an app made, e.g. 帮我做一个记分 App、轻量原生 App、装到桌面的小 App、做个计时器 APK、做个小工具、开发安卓应用, or "build me a tally app" - a native lightweight APK compiled, signed and installed on the phone in seconds by /system_ext/etc/taku/app-kit/build-native.sh, a React light app, or an ordering app from a scanned or attached menu photo. Choose the route from the actual device tools and the requested experience. Every tool or app the user will keep using, including a small timer, tracker or a former sidebar HTML tool, is a native APK built here.
 ---
 
+For new or modified interfaces, follow the shared [Taku design defaults](../haipro-live-os/references/design.md)
+and [visual review](../haipro-live-os/references/design-review.md) when present. Use the target app's native
+resources and navigation. Honor the user's choices. Desktop-specific layouts belong on the desktop.
+
 Use the current Taku conversation and existing execution tools. Inspect the Harness environment and actual paths before choosing a route. Do not start another model process.
 
 Before starting app development, mark the current active turn as an app-build workflow using

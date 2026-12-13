@@ -19,7 +19,10 @@ final class LiveUiPhoneTool {
         if(NativeBridge.lockHeld())throw new IllegalStateException("UI work cannot hold the bridge lock");
         count.incrementAndGet();
         last = cancelled;
-        return new JSONObject().put("thread",thread).put("turn",turn).put("action",args.getString("action"));
+        JSONObject result = new JSONObject().put("thread",thread).put("turn",turn).put("action",args.getString("action"));
+        if ("preview".equals(args.getString("action"))) result.put("outcome","checked")
+                .put("planDigest","opaque").put("checks",new JSONObject().put("outcome","compile_only"));
+        return result;
     }
     static void discardTurn(String thread,String turn) { discarded=thread+"/"+turn; }
 }
@@ -79,6 +82,12 @@ final class PhoneGestures {
 final class WorkspaceExecutionRuntime {static void initialize() {}}
 final class GeminiDecisions { JSONObject control(JSONObject input) { return new JSONObject(); } }
 final class HarnessCatalog {
+    static volatile boolean unavailable;
+    static String asset(String path) throws IOException {
+        if (unavailable) throw new IOException("older APK");
+        if (NativeBridge.lockHeld()) throw new AssertionError("design reference read under bridge lock");
+        return java.nio.file.Files.readString(java.nio.file.Path.of("system/assistant",path));
+    }
     static File apk() { return new File("unused-host-test.apk"); }
     static JSONObject replyContract() { return new JSONObject(); }
 }

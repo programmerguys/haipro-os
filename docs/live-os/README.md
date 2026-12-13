@@ -18,6 +18,8 @@ For an ARM64 development build with offline source tools, see [installed base an
 
 ## Living OS (2026-12-12)
 
+See [Feed and Panel generation and verification](feed-panels.md) for the shared visual defaults, independent surface behavior and state continuity checks.
+
 The prefab Feed page, the Panel pages and the tabbed -1 page are removed. Every system surface (main desktop, lock
 canvas, the control center, the four system tools, the -1 chat page) is React code under
 `src/` that the Agent rewrites with `liveui/*`. Three primitives back it, all in `system/agent-app/src/liveshell/`:

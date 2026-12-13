@@ -1,5 +1,8 @@
 # livemorph/* — Proactive scenes: one call puts a scene on the bus and on the camera-cutout island
 
+For an authorized change that needs a new visible surface, apply [Taku design defaults](design.md)
+and [review the actual UI](design-review.md). A scene trigger alone does not authorize new code.
+
 A scene the owner is in (a flight to catch, a focus session, the morning, the evening) becomes, in one call:
 
 1. **Live data** every live surface reads: `morph.scene` (`{scene, title, hash, at, until, origin}`) and

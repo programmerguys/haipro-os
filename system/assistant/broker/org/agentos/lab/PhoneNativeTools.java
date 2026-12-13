@@ -192,7 +192,8 @@ final class PhoneNativeTools {
       .put("expectedPlanDigest",new JSONObject().put("type","string").put("pattern","^[a-f0-9]{64}$"))
       .put("summary",string(240));
   return tool("live_ui","Edit and privately compile LiveOS source changes only when the owner requests it. No user data. "
-      +"Use status, search(query), slice(path,start,count), then preview(files). Each file needs path and expectSha256 "
+      +"Start with status, search(query) or slice(path,start,count). Use designDefaults for visible work unless the owner directs otherwise. "
+      +"Before publishing preview(files), review designReview separately from automated checks. Each file needs path and expectSha256 "
       +"with exact literal edits, or absent with content for new source. Preview alone only compiles unless test is supplied. "
       +"After checking the preview, explicitly publish(proposalId,expectedPlanDigest,summary) in this turn or discard(proposalId). "
       +"To undo only the latest change at the owner's request, first call history, confirm the intended head, "

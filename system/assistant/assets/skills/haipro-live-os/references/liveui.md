@@ -9,12 +9,24 @@ build by itself. If it runs but looks wrong, `liveui/undo`.
 Each action is a `content call` on `content://org.agentos.assistant.open-access`, with the action as the method and its
 flat JSON body as `--arg`. See "How to call" in [../SKILL.md](../SKILL.md) for the answer shape.
 
+## Designing an interface
+
+Use the [design defaults](design.md) when creating or editing a visual surface. Keep the owner's
+style choices. Read [visual review](design-review.md) to check layout, interactions and real state.
+These references also apply when editing via the shell. Never use a Feed layout as a universal form.
+
 ## Turn-bound proposals
 
 When offered, `taku_phone.live_ui` is an alternative native tool for a live, authorized phone
 conversation. The runtime provides the caller and turn. Never supply their IDs. All calls
 respect the session's write policy, including reads. Use the existing `liveui/bootstrap`
 on a provisioned host if the installed base still needs initialization.
+
+The first successful `status`, `search` or `slice` of a native turn supplies `designDefaults` once.
+A checked `preview` includes `designReview` and supplies the defaults too if inspection was skipped.
+These are advisory visual references from the Assistant APK, separate from `checks`. If absent
+on an older or mismatched installation, consult the linked files. They are not arguments, tests or
+authorization. No change to `content call` schemas.
 
 - `{"action":"status"}` returns readiness, current history and which extra checks are configured.
 - `{"action":"search","query":"literal"}` finds a case-sensitive string. Inspect a window with

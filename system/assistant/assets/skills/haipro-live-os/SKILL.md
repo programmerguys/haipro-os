@@ -1,15 +1,25 @@
 ---
 name: haipro-live-os
-description: Live-OS on the HaiPro phone - the whole system UI is live React code the Agent writes (no prefab Feed or Panel) plus a live data bus; change system behaviour while it runs and undo it in one step. Use for 出行/专注/会议/生活模式 (活体副屏 src/livehome/subpages - 主桌面左右一滑的看板, 不动原版图标; 重塑主桌面, 锁屏, 控制中心), livemorph/* (Proactive 场景触发: 航班/专注/早晚间, 秒级推 morph.* 数据 + 原版摄像头挖孔灵动岛, 定时规则, 一键清场), livedata/* (实时数据总线: 航班, 倒计时, 专注, 日程, 天气 秒级刷新), policy/* (系统策略表热下发, 键盘焦点策略), shell/* (SystemUI / Launcher3 温切), hotpatch/* (在手机上直接改界面模块并热更), liveui/* (在手机上直接改任何界面的 TSX 源码 - 桌面, 控制中心, 锁屏与系统工具, 负一屏聊天页, 全套系统 UI - 本机编译签名热切; 个人分支版本管理 - 撤回上一版, 收藏, 切回历史版本, 导出), evolve/* (进化账本 - 提交, 撤销刚才的改动, 回到干净状态), 热重载, 热改系统, 改坏了撤销, 换回昨天那套.
+description: Live-OS on the HaiPro phone - Taku default visual design for live surfaces (设计规范, Feed, Panel, 组件与界面风格). The whole system UI is live React code the Agent writes (no prefab Feed or Panel) plus a live data bus; change system behaviour while it runs and undo it in one step. Use for 出行/专注/会议/生活模式 (活体副屏 src/livehome/subpages - 主桌面左右一滑的看板, 不动原版图标; 重塑主桌面, 锁屏, 控制中心), livemorph/* (Proactive 场景触发: 航班/专注/早晚间, 秒级推 morph.* 数据 + 原版摄像头挖孔灵动岛, 定时规则, 一键清场), livedata/* (实时数据总线: 航班, 倒计时, 专注, 日程, 天气 秒级刷新), policy/* (系统策略表热下发, 键盘焦点策略), shell/* (SystemUI / Launcher3 温切), hotpatch/* (在手机上直接改界面模块并热更), liveui/* (在手机上直接改任何界面的 TSX 源码 - 桌面, 控制中心, 锁屏与系统工具, 负一屏聊天页, 全套系统 UI - 本机编译签名热切; 个人分支版本管理 - 撤回上一版, 收藏, 切回历史版本, 导出), evolve/* (进化账本 - 提交, 撤销刚才的改动, 回到干净状态), 热重载, 热改系统, 改坏了撤销, 换回昨天那套.
 ---
 
 # HaiPro Live-OS
 
-**The Living OS: there is no prefab Feed and no Panel any more.** Every live surface (the main desktop, the lock
+## Default appearance for live surfaces
+
+For every visible change use the [Taku design defaults](references/design.md) before writing the UI.
+Honor the owner's chosen style and the existing surface. Use the [visual review](references/design-review.md)
+before delivery and check the actual render afterwards. This includes new desktop pages, Feed, Panels,
+lock screen, system tools and user-authorized proactive changes. Feed surfaces what is relevant now. A pinned Panel keeps a workspace available. They may have
+different code, views and gestures over a shared object. See the [continuity checks](references/design-review.md).
+These defaults supply no business data,
+component schema, permission or reason to change an interface the owner did not ask to change.
+
+**The Living OS supports Feed and Panels through hot-reloadable source.** Every live surface (the main desktop, the lock
 canvas, the pull-down control center, the four system tools and the -1 chat page)
-is React code under `src/` that you write and hot-cut with `liveui/*`, and every number those surfaces show comes from
-the live data bus (`livedata/*`). Code changes rarely; data changes every second. Never reach for a card template:
-write the surface, then feed it. The Dynamic Island around the camera cutout is not one of them: it is SystemUI's
+is React code under `src/` that you write and hot-cut with `liveui/*`. Read current facts from the authoritative
+native API, durable state or the live data bus (`livedata/*`). Use code for new UI and behavior. Do not inject
+a generic card layout as data. The Dynamic Island around the camera cutout is not one of them: it is SystemUI's
 native island (`system/island`), which shows ongoing `taku.island.v2` notifications that apps (Taku's conversation,
 Fusion, dining) post; never draw a second island in a live surface.
 
