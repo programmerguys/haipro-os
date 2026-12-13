@@ -9,6 +9,7 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import static org.agentos.lab.LiveAuthorTiming.Stage.*;
 
 /** Explicit, local-only AVD development engine. The normal composer owns the turn and its history. */
 final class LiveAuthor implements LiveAuthorSession.Port {
@@ -21,8 +22,9 @@ final class LiveAuthor implements LiveAuthorSession.Port {
     private final LiveUiActions live;
     private final LiveAuthorModel engine;
     private final JSONObject record;
-    private final JSONArray steps = new JSONArray();
+    private final LiveAuthorTiming timing;
     private String stamp;
+    private String previewDigest;
 
     static boolean enabled() {
         if (!LiveAuthorModel.available()) return false;
@@ -37,44 +39,53 @@ final class LiveAuthor implements LiveAuthorSession.Port {
     static String run(File directory, JSONObject request, String thread, String turnId, BooleanSupplier cancelled) throws Exception {
         if (!LANE.tryLock()) throw new IOException("LIVE_AUTHOR_BUSY");
         try {
-            if (cancelled.getAsBoolean() || !LiveAuthorTurn.mayWork(thread))
-                throw new IOException("LIVE_AUTHOR_NOT_ADMITTED");
-            try (LiveAuthorModel model = new LiveAuthorModel(cancelled)) {
-                LiveAuthor agent = new LiveAuthor(directory, thread, turnId, cancelled, model);
-                agent.phase("thinking");
-                try {
-                    String answer = new LiveAuthorSession(agent).execute(request.getString("prompt"), RECENT.getOrDefault(thread,""));
-                    agent.phase("finished");
-                    return answer;
-                } catch (Exception failure) {
-                    String code = failure instanceof HotPatchRejected r ? r.code : failure.getMessage();
-                    if (code == null || !code.matches("[A-Z0-9_]{2,90}")) code = "LIVE_AUTHOR_FAILED";
-                    agent.record.put("code", code);
-                    agent.phase("failed");
-                    throw new IOException(code);
+            LiveAuthorTiming timing = new LiveAuthorTiming(System::nanoTime);
+            JSONObject record = new JSONObject().put("schema", "haipro.live-author/1")
+                    .put("taskId", directory.getName()).put("turnId", turnId).put("model", LiveAuthorModel.NAME)
+                    .put("steps", new JSONArray());
+            try {
+                if (cancelled.getAsBoolean() || !LiveAuthorTurn.mayWork(thread))
+                    throw new IOException("LIVE_AUTHOR_NOT_ADMITTED");
+                String answer;
+                try (LiveAuthorModel model = timing.time(MODEL_SETUP, () -> new LiveAuthorModel(cancelled))) {
+                    LiveAuthor agent = new LiveAuthor(directory, thread, cancelled, model, record, timing);
+                    agent.phase("thinking");
+                    answer = new LiveAuthorSession(agent).execute(request.getString("prompt"), RECENT.getOrDefault(thread,""));
                 }
+                writePhase(directory, record, timing, "finished");
+                return answer;
+            } catch (Exception failure) {
+                String code = failure instanceof HotPatchRejected r ? r.code : failure.getMessage();
+                if (code == null || !code.matches("[A-Z0-9_]{2,90}")) code = "LIVE_AUTHOR_FAILED";
+                record.put("code", code);
+                if (cancelled.getAsBoolean() || failure instanceof InterruptedException || "LIVE_AUTHOR_CANCELLED".equals(code))
+                    record.put("cancelled", true);
+                writePhase(directory, record, timing, "failed");
+                throw new IOException(code);
             }
         } finally {
             LANE.unlock();
         }
     }
 
-    private LiveAuthor(File directory, String thread, String turnId, BooleanSupplier cancelled, LiveAuthorModel model) throws Exception {
+    private LiveAuthor(File directory, String thread, BooleanSupplier cancelled, LiveAuthorModel model,
+                       JSONObject record, LiveAuthorTiming timing) throws Exception {
         this.directory = directory;
         this.thread = thread;
         this.cancelled = cancelled;
         this.live = (LiveUiActions)LiveOsFamilies.installedFamily("liveui/");
         this.engine = model;
-        this.record = new JSONObject().put("schema", "haipro.live-author/1")
-                .put("taskId", directory.getName()).put("turnId", turnId).put("model", LiveAuthorModel.NAME)
-                .put("steps", steps);
+        this.record = record;
+        this.timing = timing;
     }
 
-    private void phase(String name) throws Exception {
-        record.put("phase", name);
+    private void phase(String name) throws Exception { writePhase(directory, record, timing, name); }
+
+    private static void writePhase(File directory, JSONObject record, LiveAuthorTiming timing, String name) throws Exception {
+        record.put("phase", name).put("timings", timing.snapshot());
         TaskBroker.write(new File(directory, "live-author.json"), record.toString());
         // Public diagnostics never expose another thread's paths, task ids or source hashes.
-        JSONObject summary = new JSONObject().put("phase", name).put("steps", steps.length());
+        JSONObject summary = new JSONObject().put("phase", name).put("steps", record.getJSONArray("steps").length());
         if (record.has("code")) summary.put("code", record.getString("code"));
         last = summary.toString();
     }
@@ -103,6 +114,10 @@ final class LiveAuthor implements LiveAuthorSession.Port {
 
     private void prepare() throws Exception {
         if (stamp != null) return;
+        stamp = timing.time(PREPARE, this::prepareBase);
+    }
+
+    private String prepareBase() throws Exception {
         JSONObject status = live.status(thread);
         if (!status.optBoolean("ready")) {
             String fault = status.optJSONObject("hotpatch") == null ? "" :
@@ -120,13 +135,13 @@ final class LiveAuthor implements LiveAuthorSession.Port {
         String current = status.getJSONObject("history").optString("effectiveBuildId", "");
         if (!status.optBoolean("ready") || !loaded(current)) throw new IOException("LIVE_AUTHOR_HOST_UNCONFIRMED");
         record.put("beforeBuildId", current);
-        stamp = live.authorStamp(thread);
+        return live.authorStamp(thread);
     }
 
     @Override public java.util.List<String> controls() throws Exception {
         check();
         try {
-            var hints = live.authorControls(LiveAuthorWindow.controlIds());
+            var hints = timing.time(LOCATE, () -> live.authorControls(LiveAuthorWindow.controlIds()));
             record.put("visibleSourceMatches", hints.size());
             return hints;
         } catch (Exception unavailable) {
@@ -136,13 +151,13 @@ final class LiveAuthor implements LiveAuthorSession.Port {
     }
 
     @Override public void step(JSONObject item) throws Exception {
-        steps.put(item);
+        record.getJSONArray("steps").put(item);
         phase(item.optString("tool"));
     }
 
     @Override public JSONObject predict(String prompt, String grammar) throws Exception {
         check();
-        return engine.predict(prompt, grammar, 1600);
+        return timing.time(MODEL_REQUEST, () -> engine.predict(prompt, grammar, 1600));
     }
 
     @Override public JSONObject tool(String action, JSONObject args) throws Exception {
@@ -150,34 +165,47 @@ final class LiveAuthor implements LiveAuthorSession.Port {
         if (!java.util.Set.of("list", "search", "read", "slice").contains(action))
             throw new IOException("LIVE_AUTHOR_TOOL_INVALID");
         prepare();
-        return live.control("liveui/" + action, args, thread);
+        return timing.time(TOOL, () -> live.control("liveui/" + action, args, thread));
+    }
+
+    @Override public JSONObject preview(Map<String, String> files) throws Exception {
+        check();
+        prepare();
+        phase("preview");
+        previewDigest = null;
+        JSONObject result = timing.time(REPAIR_PREVIEW, () -> live.previewAuthor(thread, stamp, files,
+                () -> cancelled.getAsBoolean() || !LiveAuthorTurn.mayWork(thread)));
+        check();
+        if ("checked".equals(result.opt("outcome"))) previewDigest = result.getString("planDigest");
+        return result;
     }
 
     @Override public JSONObject publish(Map<String, String> files, String expect) throws Exception {
         check();
         prepare();
         boolean checkText = !expect.isBlank() && files.values().stream().anyMatch(text -> text.contains(expect));
-        Boolean prior = checkText ? LiveAuthorWindow.observe(expect) : null;
+        Boolean prior = checkText ? timing.time(BEFORE_CONTROL, () -> LiveAuthorWindow.observe(expect)) : null;
         phase("checking");
         check();
-        JSONObject receipt = live.publishAuthor(thread, stamp, files, "Local author: " + String.join(", ", files.keySet()),
-                () -> cancelled.getAsBoolean() || !LiveAuthorTurn.mayWork(thread));
+        JSONObject receipt = timing.time(PUBLISH, () -> live.publishAuthor(thread, stamp, files,
+                "Local author: " + String.join(", ", files.keySet()),
+                () -> cancelled.getAsBoolean() || !LiveAuthorTurn.mayWork(thread), previewDigest));
         if (!"committed".equals(receipt.opt("outcome"))) return receipt;
         String build = receipt.getString("buildId");
         record.put("committedBuildId", build);
         phase("verifying");
         check();
-        boolean verified = loaded(build);
+        boolean verified = timing.time(HOST_CHECK, () -> loaded(build));
         for (Map.Entry<String,String> f : files.entrySet()) {
-            verified &= f.getValue().equals(live.read(f.getKey(), false).getString("content"));
+            verified &= timing.time(SOURCE_CHECK, () -> f.getValue().equals(live.read(f.getKey(), false).getString("content")));
         }
-        Boolean present = verified && checkText ? LiveAuthorWindow.observe(expect) : null;
+        Boolean present = verified && checkText ? timing.time(AFTER_CONTROL, () -> LiveAuthorWindow.observe(expect)) : null;
         boolean visible = Boolean.FALSE.equals(prior) && Boolean.TRUE.equals(present);
         receipt.put("priorVisible", prior == null ? JSONObject.NULL : prior)
                 .put("nowVisible", present == null ? JSONObject.NULL : present);
         if (checkText) receipt.put("expectSha256",
                 HotPatchSigner.sha256Hex(expect.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
-        if (verified) verified = loaded(build);
+        if (verified) verified = timing.time(HOST_CHECK, () -> loaded(build));
         if (verified) {
             if (RECENT.size() >= 32) RECENT.clear();
             RECENT.put(thread, String.join(", ", files.keySet()));

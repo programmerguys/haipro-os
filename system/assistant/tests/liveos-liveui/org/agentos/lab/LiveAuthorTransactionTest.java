@@ -4,6 +4,8 @@ package org.agentos.lab;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -67,6 +69,7 @@ final class LiveAuthorTransactionTest {
             Map<String,String> two = new LinkedHashMap<>();
             two.put(BADGE_FILE, BADGE);
             two.put(CARD_FILE, CARD_WITH_BADGE);
+            String approved = privatePreview(rig, active, two, gold, before, secondRev);
             for (int cancelAt : List.of(1, 2, 3)) {
                 AtomicInteger polls = new AtomicInteger();
                 try {
@@ -105,7 +108,9 @@ final class LiveAuthorTransactionTest {
             check(revoked.get(), "reached patcher boundary");
             assertUnchanged(rig, gold, before, secondRev, "late cancellation");
 
-            JSONObject group = publish(rig, active, two);
+            JSONObject group = rig.liveui.publishAuthor(CALLER, active, two, "approved two-file edit", () -> false, approved);
+            eq(approved, group.getString("checkedPlanDigest"), "publication reproduces the independent preview");
+            rejects("LIVE_UI_PLAN_STALE", () -> rig.liveui.previewAuthor(CALLER, active, two, () -> false));
             String thirdRev = committed(rig, group, secondRev);
             eq(List.of(BADGE_FILE, CARD_FILE), toList(group.getJSONArray("modules")), "only proposed changes shipped");
             eq(before + 1, rig.appMaxIndex(), "two related modules committed in a single build");
@@ -118,6 +123,8 @@ final class LiveAuthorTransactionTest {
             String thirdStamp = rig.liveui.authorStamp(CALLER);
             Map<String, byte[]> pair = workspace(rig);
             long pairIndex = rig.appMaxIndex();
+            rejects("LIVE_AUTHOR_SCOPE_CHANGED", () -> rig.liveui.previewAuthor(CALLER, thirdStamp,
+                    Map.of("src/livehome/theme.android.ts", ORANGE), () -> false));
             rejects("LIVE_AUTHOR_SCOPE_CHANGED", () -> publish(rig, thirdStamp,
                     Map.of("src/livehome/theme.android.ts", ORANGE)));
             assertUnchanged(rig, pair, pairIndex, thirdRev, "implicit dependency expansion");
@@ -130,6 +137,7 @@ final class LiveAuthorTransactionTest {
                 rig.write(path, old + "// owner draft\n");
                 Map<String, byte[]> draft = workspace(rig);
                 rejects("LIVE_AUTHOR_DRAFT_EXISTS", () -> rig.liveui.authorStamp(CALLER));
+                rejects("LIVE_AUTHOR_DRAFT_EXISTS", () -> rig.liveui.previewAuthor(CALLER, stamp, two, () -> false));
                 rejects("LIVE_AUTHOR_DRAFT_EXISTS", () -> publish(rig, stamp, Map.of(CARD_FILE, CARD)));
                 assertUnchanged(rig, draft, pairIndex, thirdRev, "existing owner draft " + path);
                 rig.write(path, old);
@@ -138,6 +146,7 @@ final class LiveAuthorTransactionTest {
             String beforeReset = rig.liveui.authorStamp(CALLER);
             eq("committed", rig.service.reset(5000, null).getString("outcome"), "external slot advanced");
             long resetIndex = rig.appMaxIndex();
+            rejects("LIVE_UI_PLAN_STALE", () -> rig.liveui.previewAuthor(CALLER, beforeReset, two, () -> false));
             rejects("LIVE_UI_PLAN_STALE", () -> publish(rig, beforeReset, Map.of(THEME_FILE, ORANGE)));
             assertUnchanged(rig, pair, resetIndex, thirdRev, "changed slot");
             // A fresh author sees no workspace edits against HEAD, yet the displayed version
@@ -148,6 +157,72 @@ final class LiveAuthorTransactionTest {
             rig.close();
         }
         deliveryBoundary(esbuild, esbuildSha);
+    }
+
+    // Comparing bytes alone misses a preview that writes the real file then restores it.
+    // Include inode, modification time and directory membership as well as all source/history bytes.
+    private static Map<String, String> durableState(Rig rig) throws Exception {
+        Path base = rig.liveui.workspaceDir().getParentFile().toPath();
+        Map<String, String> snapshot = new java.util.TreeMap<>();
+        for (String name : List.of("workspace", "history", "state.json")) {
+            try (var paths = Files.walk(base.resolve(name))) {
+                for (Path file : paths.toList()) {
+                    BasicFileAttributes attrs = Files.readAttributes(file, BasicFileAttributes.class);
+                    String bytes = attrs.isDirectory() ? "dir" : HotPatchSigner.sha256Hex(Files.readAllBytes(file));
+                    snapshot.put(base.relativize(file).toString(), attrs.fileKey() + ":" + attrs.lastModifiedTime() + ":" + bytes);
+                }
+            }
+        }
+        return snapshot;
+    }
+
+    private static String privatePreview(Rig rig, String stamp, Map<String, String> proposal, Map<String, byte[]> original,
+                                         long index, String head) throws Exception {
+        Map<String, String> before = durableState(rig);
+        int seen = rig.taku.seen;
+        rig.beforeShip = () -> { throw new AssertionError("private preview reached signing or delivery"); };
+        try {
+            JSONObject plan = rig.liveui.previewAuthor(CALLER, stamp, proposal, () -> false);
+            eq("checked", plan.getString("outcome"), "private preview compiled both dependent files");
+            eq(List.of(BADGE_FILE, CARD_FILE), toList(plan.getJSONArray("plannedModules")), "private preview scope");
+            String digest = plan.getString("planDigest");
+            check(digest.matches("[0-9a-f]{64}") && !plan.has("buildId") && !plan.has("revId"),
+                    "plan digest without delivery or history");
+            eq(stamp, rig.liveui.authorStamp(CALLER), "preview did not change current source identity");
+            eq(digest, rig.liveui.previewAuthor(CALLER, stamp, proposal, () -> false).getString("planDigest"),
+                    "same author inputs reproduce the same plan");
+            eq(before, durableState(rig), "no real file was replaced during a successful preview");
+            Map<String, String> broken = Map.of(CARD_FILE, "export const card = ;", BADGE_FILE, BADGE);
+            JSONObject failed = rig.liveui.previewAuthor(CALLER, stamp, broken, () -> false);
+            eq("compile_failed", failed.getString("outcome"), "private preview returns compiler diagnostics");
+            check(failed.getJSONArray("errors").length() > 0 && !failed.has("planDigest") && !failed.has("buildId"),
+                    "failure offers no publishable plan");
+            eq("compile_failed", publish(rig, stamp, broken).getString("outcome"), "invalid publish also dry runs first");
+            eq(before, durableState(rig), "failed preview and failed publication never wrote a real source");
+            rejects("LIVE_UI_PLAN_STALE", () -> rig.liveui.previewAuthor("other", stamp, proposal, () -> false));
+            String otherStamp = rig.liveui.authorStamp("other");
+            String otherPlan = rig.liveui.previewAuthor("other", otherStamp, proposal, () -> false).getString("planDigest");
+            check(!digest.equals(otherPlan), "preview is caller-scoped");
+            rejects("LIVE_UI_PLAN_STALE", () -> rig.liveui.publishAuthor("other", otherStamp, proposal,
+                    "foreign plan", () -> false, digest));
+            rejects("LIVE_UI_PLAN_STALE", () -> rig.liveui.publishAuthor(CALLER, stamp, Map.of(THEME_FILE, ORANGE),
+                    "different valid proposal", () -> false, digest));
+            rejects("LIVE_UI_PLAN_STALE", () -> rig.liveui.publishAuthor(CALLER, stamp, proposal,
+                    "wrong digest", () -> false, "0".repeat(64)));
+            AtomicInteger polls = new AtomicInteger();
+            try {
+                rig.liveui.previewAuthor(CALLER, stamp, proposal, () -> polls.incrementAndGet() > 2);
+                throw new AssertionError("cancelled preview accepted");
+            } catch (IOException cancelled) {
+                eq("LIVE_AUTHOR_CANCELLED", cancelled.getMessage(), "cancelled while applying private overlay");
+            }
+            eq(before, durableState(rig), "stale plans or cancelled previews cannot touch the owner tree or history");
+            eq(seen, rig.taku.seen, "test host received no private draft");
+            assertUnchanged(rig, original, index, head, "private author preview");
+            return digest;
+        } finally {
+            rig.beforeShip = null;
+        }
     }
 
     private static void deliveryBoundary(File esbuild, String esbuildSha) throws Exception {

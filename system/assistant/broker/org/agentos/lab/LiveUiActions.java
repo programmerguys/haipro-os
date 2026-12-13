@@ -429,56 +429,114 @@ final class LiveUiActions implements LiveOsFamilies.Family, LiveOsFamilies.Insta
             LiveUiKit k = requireKit();
             JSONObject hp = config.hotPatch.status(caller);
             requireIdle(hp);
-            JSONObject live = hp.getJSONObject("effective");
-            if (!hp.optBoolean("enabled") || !live.optBoolean("available") || live.isNull("buildId")
-                    || !k.baseBuildId.equals(live.opt("baseBuildId")))
-                throw new HotPatchRejected("LIVE_AUTHOR_NOT_READY", "no confirmed base");
-            String revision = confirmedAuthorHead(hp);
-            Map<String, byte[]> files = workspace().snapshot();
-            if (!files.keySet().containsAll(k.files.keySet()) || !shas(changedFiles(k, files)).equals(history.headTree()))
-                throw new HotPatchRejected("LIVE_AUTHOR_DRAFT_EXISTS", "preserve unpublished changes");
-            return HotPatchSigner.sha256Hex(HotPatchSigner.PyJson.compact(List.of(
-                    caller == null ? "" : caller, k.baseBuildId, k.esbuildSha256, k.files, k.resolve,
-                    linkKit(k).linkDigest(), shas(files), revision, live.getString("buildId"),
-                    live.getLong("rollbackIndex"))).getBytes(StandardCharsets.UTF_8));
+            return authorStamp(caller, k, hp, workspace().snapshot());
         } finally { lock.unlock(); }
     }
 
-    /** Publish the private proposal with the same compiler, signature, slot and history as
-     * liveui/apply. Before publication, undo only writes made by this attempt. Never replay
-     * an uncertain publication. The broker can restart with a recoverable unpublished draft. */
+    private String authorStamp(String caller, LiveUiKit k, JSONObject hp, Map<String, byte[]> files) throws Exception {
+        JSONObject live = hp.getJSONObject("effective");
+        if (!hp.optBoolean("enabled") || !live.optBoolean("available") || live.isNull("buildId")
+                || !k.baseBuildId.equals(live.opt("baseBuildId")))
+            throw new HotPatchRejected("LIVE_AUTHOR_NOT_READY", "no confirmed base");
+        String revision = confirmedAuthorHead(hp);
+        if (!files.keySet().containsAll(k.files.keySet()) || !shas(changedFiles(k, files)).equals(history.headTree()))
+            throw new HotPatchRejected("LIVE_AUTHOR_DRAFT_EXISTS", "preserve unpublished changes");
+        return HotPatchSigner.sha256Hex(HotPatchSigner.PyJson.compact(List.of(
+                caller == null ? "" : caller, k.baseBuildId, k.esbuildSha256, k.files, k.resolve,
+                linkKit(k).linkDigest(), shas(files), revision, live.getString("buildId"),
+                live.getLong("rollbackIndex"))).getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** Only used by the private dry run. Each invocation owns a stable copy of the proposal
+     * and captures the exact original bytes for compare-and-swap on a subsequent publication. */
+    private static final class AuthorDraft {
+        final String stamp;
+        final Map<String, String> edits;
+        final Map<String, byte[]> originals = new TreeMap<>();
+
+        AuthorDraft(String stamp, Map<String, String> proposal) throws HotPatchRejected {
+            if (proposal.isEmpty() || proposal.size() > 8)
+                throw new HotPatchRejected("LIVE_UI_ARG_INVALID", "empty or large proposal");
+            this.stamp = stamp;
+            edits = Map.copyOf(proposal);
+        }
+
+        void overlay(Map<String, byte[]> files, HotInboxDelivery.AuthorFence fence) throws Exception {
+            for (Map.Entry<String, String> edit : edits.entrySet()) {
+                fence.check();
+                String path = LiveUiWorkspace.checkPath(edit.getKey());
+                if (!StandardCharsets.UTF_8.newEncoder().canEncode(edit.getValue()))
+                    throw new HotPatchRejected("LIVE_UI_ARG_INVALID", "invalid source encoding");
+                byte[] data = edit.getValue().getBytes(StandardCharsets.UTF_8);
+                if (data.length > LiveUiWorkspace.MAX_FILE_BYTES)
+                    throw new HotPatchRejected("LIVE_UI_FILE_TOO_LARGE", path);
+                originals.put(path, files.put(path, data));
+                if (files.size() > LiveUiWorkspace.MAX_FILES)
+                    throw new HotPatchRejected("LIVE_UI_TOO_MANY_FILES", "proposal exceeds the workspace limit");
+            }
+        }
+    }
+
+    /** Compile the in-memory overlay via the checked compiler's scratch tree. The live source
+     * tree, ownership, history and signer remain untouched. Never expose this as a public tool. */
+    JSONObject previewAuthor(String caller, String stamp, Map<String, String> proposal,
+                             java.util.function.BooleanSupplier cancelled) throws Exception {
+        return previewAuthor(caller, new AuthorDraft(stamp, proposal), new HotInboxDelivery.AuthorFence(cancelled));
+    }
+
+    private JSONObject previewAuthor(String caller, AuthorDraft draft, HotInboxDelivery.AuthorFence fence) throws Exception {
+        fence.check();
+        JSONObject checked = apply(DEFAULT_WAIT_MS, "", true, false, caller, null, Record.NONE, false, null, fence, draft);
+        fence.check();
+        if (!"checked".equals(checked.opt("outcome"))) return checked;
+        Set<String> touched = new HashSet<>();
+        for (String field : List.of("plannedModules", "removed")) {
+            JSONArray keys = checked.getJSONArray(field);
+            for (int i = 0; i < keys.length(); i++) touched.add(keys.getString(i));
+        }
+        if (touched.isEmpty()) throw new HotPatchRejected("LIVE_AUTHOR_NO_CHANGE", "nothing to apply");
+        if (!draft.edits.keySet().containsAll(touched))
+            throw new HotPatchRejected("LIVE_AUTHOR_SCOPE_CHANGED", "preview would replace another module");
+        return checked;
+    }
+
     JSONObject publishAuthor(String caller, String stamp, Map<String, String> proposal, String note,
                              java.util.function.BooleanSupplier cancelled) throws Exception {
+        return publishAuthor(caller, stamp, proposal, note, cancelled, null);
+    }
+
+    /** A prior plan digest can narrow this request but never skips validation or dry run.
+     * Undo only our own writes before a handoff. Never replay an uncertain publication. */
+    JSONObject publishAuthor(String caller, String stamp, Map<String, String> proposal, String note,
+                             java.util.function.BooleanSupplier cancelled, String expectedDigest) throws Exception {
         lock.lock();
         try {
-            if (!authorStamp(caller).equals(stamp))
-                throw new HotPatchRejected("LIVE_UI_PLAN_STALE", "workspace or host changed during inference");
-            if (proposal.isEmpty() || proposal.size() > 8) throw new HotPatchRejected("LIVE_UI_ARG_INVALID", "empty or large proposal");
+            HotInboxDelivery.AuthorFence fence = new HotInboxDelivery.AuthorFence(cancelled);
+            AuthorDraft draft = new AuthorDraft(stamp, proposal);
+            JSONObject checked = previewAuthor(caller, draft, fence);
+            if (expectedDigest != null && !expectedDigest.equals(checked.opt("planDigest")))
+                throw new HotPatchRejected("LIVE_UI_PLAN_STALE", "author proposal no longer matches its checked preview");
+            if (!"checked".equals(checked.opt("outcome"))) return checked;
             Map<String, byte[]> old = new TreeMap<>();
             LiveUiWorkspace ws = workspace();
-            HotInboxDelivery.AuthorFence fence = new HotInboxDelivery.AuthorFence(cancelled);
             try {
-                for (Map.Entry<String, String> edit : proposal.entrySet()) {
+                for (Map.Entry<String, String> edit : draft.edits.entrySet()) {
                     fence.check();
-                    String path = LiveUiWorkspace.checkPath(edit.getKey());
-                    byte[] previous = ws.read(path);
+                    String path = edit.getKey();
+                    byte[] previous = draft.originals.get(path);
                     write(new JSONObject().put("path", path).put("content", edit.getValue())
                             .put("expectSha256", previous == null ? "absent" : HotPatchSigner.sha256Hex(previous)));
                     old.put(path, previous);
                 }
-                JSONObject checked = apply(DEFAULT_WAIT_MS, "", true, false, caller, null, Record.APPLY, false, null, fence);
-                if (!"checked".equals(checked.opt("outcome"))) return checked;
-                Set<String> touched = new HashSet<>();
-                for (String field : List.of("plannedModules", "removed")) {
-                    JSONArray keys = checked.getJSONArray(field);
-                    for (int i = 0; i < keys.length(); i++) touched.add(keys.getString(i));
-                }
-                if (touched.isEmpty()) throw new HotPatchRejected("LIVE_AUTHOR_NO_CHANGE", "nothing to apply");
-                if (!proposal.keySet().containsAll(touched))
-                    throw new HotPatchRejected("LIVE_AUTHOR_SCOPE_CHANGED", "preview would replace another module");
                 fence.check();
-                JSONObject result = apply(10000, note, false, false, caller, null, Record.APPLY, false, checked.getString("planDigest"), fence);
-                return result.put("checkedPlanDigest", checked.get("planDigest"));
+                JSONObject result = apply(10000, note, false, false, caller, null, Record.APPLY, false,
+                        checked.getString("planDigest"), fence, null);
+                // Private author receipt only. The two compiler runs are independent.
+                JSONObject preview = new JSONObject();
+                for (String key : List.of("totalMs", "compileMs", "esbuildMs")) {
+                    if (checked.opt(key) instanceof Number value) preview.put(key, value);
+                }
+                return result.put("checkedPlanDigest", checked.get("planDigest")).put("previewTiming", preview);
             } finally {
                 if (!fence.published()) {
                     for (Map.Entry<String, byte[]> file : old.entrySet()) {
@@ -647,11 +705,12 @@ final class LiveUiActions implements LiveOsFamilies.Family, LiveOsFamilies.Insta
      */
     private JSONObject apply(long waitMs, String note, boolean dryRun, boolean force, String caller, List<String> reverted, Record record,
                              boolean claimAll, String expected) throws Exception {
-        return apply(waitMs, note, dryRun, force, caller, reverted, record, claimAll, expected, null);
+        return apply(waitMs, note, dryRun, force, caller, reverted, record, claimAll, expected, null, null);
     }
 
     private JSONObject apply(long waitMs, String note, boolean dryRun, boolean force, String caller, List<String> reverted, Record record,
-                             boolean claimAll, String expected, HotInboxDelivery.AuthorFence fence) throws Exception {
+                             boolean claimAll, String expected, HotInboxDelivery.AuthorFence fence, AuthorDraft draft) throws Exception {
+        if (draft != null && (!dryRun || fence == null)) throw new IllegalArgumentException("author drafts are private previews");
         long t0 = System.nanoTime();
         lock.lock();
         try {
@@ -674,14 +733,23 @@ final class LiveUiActions implements LiveOsFamilies.Family, LiveOsFamilies.Insta
                 throw new HotPatchRejected("HOTPATCH_EFFECTIVE_UNKNOWN", "cannot confirm the current slot");
             }
             String effectiveBuildId = effective.getString("buildId");
-            if (fence != null) confirmedAuthorHead(hp);
-            if (effectiveBuildId.equals(priorBuildId)) {
-                applied.clear();
-                applied.putAll(priorApplied);
-            }
+            if (fence != null) fence.check();
             Set<String> inOverlay = new TreeSet<>(liveKeys(hp));
             LiveUiWorkspace ws = workspace();
             Map<String, byte[]> files = ws.snapshot();
+            if (draft != null) {
+                if (!authorStamp(caller, k, hp, files).equals(draft.stamp))
+                    throw new HotPatchRejected("LIVE_UI_PLAN_STALE", "workspace or host changed during inference");
+                draft.overlay(files, fence);
+            } else if (fence != null) confirmedAuthorHead(hp);
+            Map<String, JSONObject> ownership = applied;
+            if (effectiveBuildId.equals(priorBuildId)) {
+                if (dryRun) ownership = priorApplied;
+                else {
+                    applied.clear();
+                    applied.putAll(priorApplied);
+                }
+            }
             Map<String, String> workspace = dryRun || expected != null ? new TreeMap<>() : null;
             Map<String, String> changed = new TreeMap<>();
             for (Map.Entry<String, byte[]> e : files.entrySet()) {
@@ -691,13 +759,13 @@ final class LiveUiActions implements LiveOsFamilies.Family, LiveOsFamilies.Insta
             }
             List<String> remove = new ArrayList<>();
             for (String key : inOverlay) {
-                JSONObject owned = applied.get(key);
-                if (!changed.containsKey(key) && (claimAll || (owned != null && upToDate(key, owned.optString("src"), caller)))) remove.add(key);
+                JSONObject owned = ownership.get(key);
+                if (!changed.containsKey(key) && (claimAll || (owned != null && upToDate(key, owned.optString("src"), caller, owned)))) remove.add(key);
             }
             List<String> send = new ArrayList<>();
             if (workspace == null) for (Map.Entry<String, String> e : changed.entrySet()) {
                 String key = e.getKey();
-                if (force || !inOverlay.contains(key) || !upToDate(key, e.getValue(), caller)) send.add(key);
+                if (force || !inOverlay.contains(key) || !upToDate(key, e.getValue(), caller, ownership.get(key))) send.add(key);
             }
             EvolveKit link = linkKit(k);
             LiveUiCompiler.Exists exists = key -> LiveUiWorkspace.isSourceKey(key) ? files.containsKey(key) : link.table.has(key);
@@ -722,8 +790,8 @@ final class LiveUiActions implements LiveOsFamilies.Family, LiveOsFamilies.Insta
                     String hash = HotPatchSigner.sha256Hex(compiled.modules.get(key).getBytes(StandardCharsets.UTF_8));
                     resolved.put(key, hash);
                     if (inOverlay.contains(key)) {
-                        JSONObject owned = applied.get(key);
-                        if (owned == null || !upToDate(key, owned.optString("src"), caller)) {
+                        JSONObject owned = ownership.get(key);
+                        if (owned == null || !upToDate(key, owned.optString("src"), caller, owned)) {
                             throw new HotPatchRejected("LIVE_UI_OVERLAY_CONFLICT", "cannot verify ownership of " + key + " in the current overlay");
                         }
                         if (!force && hash.equals(owned.optString("module")) && changed.get(key).equals(owned.optString("src"))) {
@@ -1092,8 +1160,7 @@ final class LiveUiActions implements LiveOsFamilies.Family, LiveOsFamilies.Insta
     }
 
     /** Was this file applied as it is now, and does the hot patcher still hold exactly that module? */
-    private boolean upToDate(String key, String fileSha, String caller) {
-        JSONObject a = applied.get(key);
+    private boolean upToDate(String key, String fileSha, String caller, JSONObject a) {
         if (a == null || !fileSha.equals(a.optString("src"))) return false;
         try {
             JSONObject got = config.hotPatch.moduleGet(key, caller);

@@ -19,6 +19,7 @@ final class LiveAuthorSession {
         default List<String> controls() throws Exception { return List.of(); }
         JSONObject predict(String input, String grammar) throws Exception;
         JSONObject tool(String action, JSONObject args) throws Exception;
+        JSONObject preview(Map<String, String> files) throws Exception;
         JSONObject publish(Map<String, String> files, String expect) throws Exception;
         void step(JSONObject event) throws Exception;
     }
@@ -35,6 +36,9 @@ final class LiveAuthorSession {
     private final java.util.Set<String> rejectedEdits = new java.util.HashSet<>();
     private final java.util.Set<String> proposedEdits = new java.util.HashSet<>();
     private int lastRejected = -1;
+    private final Map<String, LiveAuthorRepair.Change> changes = new HashMap<>();
+    private LiveAuthorRepair repair;
+    private boolean confirmRepair;
 
     LiveAuthorSession(Port port) { this.port = port; }
 
@@ -51,12 +55,20 @@ final class LiveAuthorSession {
                 prompt = LiveAuthorLanguage.decide(header, windows);
                 browsing = 0;
             }
-            String grammar = LiveAuthorLanguage.grammar(!observed.isEmpty(), !drafts.isEmpty() && edits != lastRejected, decide);
+            String grammar;
+            if (repair != null) {
+                prompt = repair.prompt;
+                grammar = LiveAuthorLanguage.repairGrammar(repair.operation);
+            } else if (confirmRepair) {
+                grammar = LiveAuthorLanguage.verifyGrammar();
+            } else {
+                grammar = LiveAuthorLanguage.grammar(!observed.isEmpty(), !drafts.isEmpty() && edits != lastRejected, decide);
+            }
             JSONObject sample;
             try {
                 sample = port.predict(LiveAuthorLanguage.next(prompt), grammar);
             } catch (IOException full) {
-                if (!"LIVE_AUTHOR_CONTEXT_LIMIT".equals(full.getMessage()) || latest.isEmpty()) throw full;
+                if (repair != null || confirmRepair || !"LIVE_AUTHOR_CONTEXT_LIMIT".equals(full.getMessage()) || latest.isEmpty()) throw full;
                 // Only compact the model transcript. Keep the original owner instruction,
                 // source hashes and complete private proposal intact.
                 prompt = header + LiveAuthorLanguage.message("user", "Context shortened. Read paths: "
@@ -83,9 +95,44 @@ final class LiveAuthorSession {
             }
             if ("stop".equals(tool)) {
                 port.step(event.put("state","stopped"));
+                if (repair != null || confirmRepair)
+                    return "这次修改没有发布。我还没能确认修复后的代码符合你的要求，当前版本继续运行。";
                 return "没有发布修改。模型报告的限制为「" + shortText(command.optString("reason"), 220) + "」。";
+            } else if (repair != null) {
+                if (edits >= 12) throw new IOException("LIVE_AUTHOR_LIMIT");
+                String replacement = repair.corrected(command);
+                String next = repair.splice(replacement);
+                String path = repair.path;
+                stage(path, next, replacement, event);
+                changes.put(path, repair.revised(replacement));
+                event.put("path", path).put("repair", true);
+                JSONObject checked = port.preview(Map.copyOf(drafts));
+                String outcome = checked.optString("outcome");
+                event.put("previewState", outcome);
+                if ("compile_failed".equals(outcome)) {
+                    lastRejected = edits;
+                    // No broad fallback after a failed repair. The next attempt must be
+                    // attributable to the same changed region, or the turn ends privately.
+                    LiveAuthorRepair previous = repair;
+                    repair = null;
+                    diagnose(checked, event, request);
+                    port.step(event.put("state", "compile_failed"));
+                    if (repair == null || !path.equals(repair.path) || !previous.operation.equals(repair.operation))
+                        throw new IOException("LIVE_AUTHOR_INVALID_REPAIR");
+                    continue;
+                }
+                String digest = checked.optString("planDigest");
+                if (!"checked".equals(outcome) || !digest.matches("[0-9a-f]{64}"))
+                    throw new IOException("LIVE_AUTHOR_REPAIR_NOT_CONFIRMED");
+                repair = null;
+                confirmRepair = true;
+                port.step(event.put("state", "ok").put("previewDigest", digest));
+                prompt = LiveAuthorLanguage.review(request, raw);
+                continue;
             } else if ("publish".equals(tool)) {
                 if (drafts.isEmpty()) throw new IOException("LIVE_AUTHOR_EMPTY_PROPOSAL");
+                if (lastRejected == edits) throw new IOException("LIVE_AUTHOR_UNCHANGED_REPAIR");
+                confirmRepair = false;
                 JSONObject receipt = port.publish(Map.copyOf(drafts), shortText(command.getString("expect"), 128));
                 if (!"compile_failed".equals(receipt.opt("outcome"))) {
                     event.put("priorVisible", receipt.opt("priorVisible")).put("nowVisible", receipt.opt("nowVisible"))
@@ -100,12 +147,19 @@ final class LiveAuthorSession {
                 lastRejected = edits;
                 rejectedEdits.addAll(proposedEdits);
                 proposedEdits.clear();
-                result = diagnose(receipt, event);
+                result = diagnose(receipt, event, request);
                 event.put("state", "compile_failed");
+                if (repair == null && changes.values().stream().anyMatch(LiveAuthorRepair.Change::insertionOnly)) {
+                    // Lost the location after a protected insertion. Never open unrestricted
+                    // editing on a partial tag that now belongs to the original source again.
+                    port.step(event);
+                    throw new IOException("LIVE_AUTHOR_INVALID_REPAIR");
+                }
                 // The current proposal is authoritative. Drop the superseded source and
                 // failed tool sequence so the model cannot confuse them with this draft.
                 prompt = header;
             } else {
+                if (confirmRepair) throw new IOException("LIVE_AUTHOR_REPAIR_NOT_CONFIRMED");
                 try {
                     boolean mutation = "edit".equals(tool) || "create".equals(tool);
                     if (mutation && rejectedEdits.contains(raw))
@@ -128,7 +182,7 @@ final class LiveAuthorSession {
         throw new IOException("LIVE_AUTHOR_STEP_LIMIT");
     }
 
-    private String diagnose(JSONObject receipt, JSONObject event) throws Exception {
+    private String diagnose(JSONObject receipt, JSONObject event, String request) throws Exception {
         JSONArray errors = receipt.optJSONArray("errors");
         JSONObject first = errors == null ? null : errors.optJSONObject(0);
         String feedback = "Compilation rejected. Nothing shipped. Fix the current draft, do not insert the feature again. ";
@@ -140,6 +194,11 @@ final class LiveAuthorSession {
         feedback += shortText(first.toString(), 550);
         if (!drafts.containsKey(path) || line < 1 || line > 99999) return feedback + "\nRead the current draft to locate the fault.";
         event.put("path", path).put("problemLine", line);
+        repair = LiveAuthorRepair.bind(request, first, drafts.get(path), changes.get(path));
+        if (repair != null) {
+            event.put("repairOperation", repair.operation);
+            return feedback;
+        }
         JSONObject read = new JSONObject().put("path", path).put("line", line);
         try {
             return feedback + "\nThe failed source currently in your draft:\n" + action("read", read, new JSONObject())
@@ -218,6 +277,7 @@ final class LiveAuthorSession {
         if (edits >= 12 || (!drafts.containsKey(path) && drafts.size() >= 8))
             throw new IOException("LIVE_AUTHOR_LIMIT");
         String next;
+        LiveAuthorRepair.Change change;
         if ("create".equals(op)) {
             if (drafts.containsKey(path)) throw new HotPatchRejected("LIVE_UI_WRITE_CONFLICT", path);
             try {
@@ -227,6 +287,7 @@ final class LiveAuthorSession {
                 if (!"LIVE_UI_FILE_MISSING".equals(error.code)) throw error;
             }
             next = args.getString("content");
+            change = new LiveAuthorRepair.Change(0, "", next, "", false);
         } else if ("edit".equals(op)) {
             String before = args.getString("before"), after = args.getString("after");
             if (excerpts.getOrDefault(path, List.of()).stream().noneMatch(part -> part.contains(before)))
@@ -237,7 +298,14 @@ final class LiveAuthorSession {
                     .put("edits", new JSONArray().put(new JSONObject().put("before", before).put("after", after)));
             next = LiveUiSource.edit(text, sha(text), spec);
             if (text.equals(next)) throw new HotPatchRejected("LIVE_AUTHOR_NO_CHANGE", path);
+            change = LiveAuthorRepair.Change.capture(text.indexOf(before), before, after, excerpts.get(path));
         } else throw new IOException("LIVE_AUTHOR_UNKNOWN_TOOL");
+        stage(path, next, change.replacement(), event);
+        changes.put(path, change);
+        return "Staged in private draft. If done, publish now. Otherwise read or edit the next part.";
+    }
+
+    private void stage(String path, String next, String known, JSONObject event) throws Exception {
         if (next.getBytes(StandardCharsets.UTF_8).length > LiveUiWorkspace.MAX_FILE_BYTES)
             throw new HotPatchRejected("LIVE_UI_FILE_TOO_LARGE", path);
         String hash = sha(next);
@@ -246,10 +314,8 @@ final class LiveAuthorSession {
         edits++;
         observed.put(path, hash);
         // A successful edit is not a read of the entire file. Re-read other regions against the new SHA.
-        String known = "create".equals(op) ? next : args.getString("after");
         excerpts.put(path, known.isEmpty() ? new ArrayList<>() : new ArrayList<>(List.of(known)));
         event.put("draftSha256", hash);
-        return "Staged in private draft. If done, publish now. Otherwise read or edit the next part.";
     }
 
     private static String sha(String text) throws Exception {

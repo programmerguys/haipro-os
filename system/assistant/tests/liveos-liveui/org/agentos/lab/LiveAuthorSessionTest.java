@@ -56,6 +56,8 @@ final class LiveAuthorSessionTest {
             return new JSONObject().put("content", file).put("sha256", hash);
         }
 
+        @Override public JSONObject preview(Map<String,String> files) { throw new AssertionError("unexpected repair"); }
+
         @Override public JSONObject publish(Map<String,String> edits, String text) throws Exception {
             publications++;
             if (broken && publications == 1) return new JSONObject().put("outcome", "compile_failed")

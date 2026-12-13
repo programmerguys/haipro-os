@@ -24,15 +24,24 @@ not a successful edit. `busy` and `last.phase` describe work in progress. For na
 match visible controls in the foreground Agent UI to unique static identifiers in the installed
 source. It passes only the matching identifiers and source locations to the model, never the
 view hierarchy or editor contents. A source location alone cannot verify a behavior.
-Look for a committed
-history entry and matching runtime as below. A match can be a control label or accessibility description.
+Look for a committed history entry and matching runtime as below. A match can be a control label or accessibility description.
 It does not verify rendered pixels, a gesture, interaction or persistence. Test these separately.
 
 A request has at most 16 model actions, 8 changed files and 12 edits. After six consecutive
 navigation calls with source in view and no edit, the model must propose a change or abstain.
 A proposal still requires an explicit publish action by the model and a checked preview.
-A failed preview keeps the draft private. When available, compiler locations and the current
-affected excerpt are returned to the model. An unchanged failed proposal cannot be published. On `LIVE_AUTHOR_BUSY`,
+A compile failure keeps the proposal private. On a syntax error close to a known edit the model can
+replace only its previous change or stop. If the edit split an opening tag, the existing element is
+kept intact and the model may insert a sibling in front of it. The runtime recompiles a repaired
+candidate privately against the checked source snapshot. This does not write the live workspace,
+issue a signature or change versions. Only an explicit publish command can recheck that digest
+and apply a repair. A stale digest or changed workspace invalidates the request. No publication takes place on
+`LIVE_AUTHOR_INVALID_REPAIR`, `LIVE_AUTHOR_DUPLICATE_ANCHOR`, `LIVE_AUTHOR_UNCHANGED_REPAIR`
+or `LIVE_AUTHOR_REPAIR_NOT_CONFIRMED`. A generated acceptance check is a prediction. Verify the
+observable behavior separately. Timing samples in private task records include nested model and
+compiler times. Do not add them to the overall turn time or infer display latency from them.
+
+On `LIVE_AUTHOR_BUSY`,
 wait for the active turn. On `LIVE_AUTHOR_NOT_ADMITTED`, inspect the current permission and
 ask for a new authorized request. After cancellation, timeout or an unconfirmed publication,
 read history, status and runtime before retrying. A committed version can outlive a cancelled
