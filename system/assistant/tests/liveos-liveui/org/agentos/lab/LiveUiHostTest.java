@@ -67,6 +67,8 @@ public final class LiveUiHostTest {
         familySeam();
         LiveAuthorSessionTest.run();
         LiveAuthorRepairTest.run();
+        LiveAuthorFocusTest.run(esbuild, esbuildSha);
+        LiveAuthorSubstitutionTest.run();
         LiveBaseProvisionTest.run();
         LiveUiSourceTest.run(esbuild, esbuildSha);
         LiveAuthorTransactionTest.run(esbuild, esbuildSha);

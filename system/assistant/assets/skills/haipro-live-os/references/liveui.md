@@ -27,7 +27,12 @@ view hierarchy or editor contents. A source location alone cannot verify a behav
 Look for a committed history entry and matching runtime as below. A match can be a control label or accessibility description.
 It does not verify rendered pixels, a gesture, interaction or persistence. Test these separately.
 
-A request has at most 16 model actions, 8 changed files and 12 edits. After six consecutive
+A request has at most 16 model actions, 8 changed files and 12 edits.
+For a named control in a previously changed source file the device can identify one complete
+JSX line. Ambiguous, dynamic, stale or unmatched controls use ordinary discovery. The model
+can decline or explore more broadly. A direct substitution affects the indicated fragment only.
+It requires a fresh full-file hash check, a private preview, an explicit publish and revalidation.
+A preview digest does not prove the requested behavior. After six consecutive
 navigation calls with source in view and no edit, the model must propose a change or abstain.
 A proposal still requires an explicit publish action by the model and a checked preview.
 A compile failure keeps the proposal private. On a syntax error close to a known edit the model can

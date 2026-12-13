@@ -16,6 +16,7 @@ import org.json.JSONObject;
  * No model-authored paths are ever passed to a shell, filesystem primitive or Android intent. */
 final class LiveAuthorSession {
     interface Port {
+        default LiveAuthorFocus focus(String request) throws Exception { return null; }
         default List<String> controls() throws Exception { return List.of(); }
         JSONObject predict(String input, String grammar) throws Exception;
         JSONObject tool(String action, JSONObject args) throws Exception;
@@ -44,8 +45,9 @@ final class LiveAuthorSession {
 
     String execute(String request, String prior) throws Exception {
         if (request.length() > 3200) throw new IOException("LIVE_AUTHOR_REQUEST_TOO_LARGE");
-        String header = LiveAuthorLanguage.begin(request, prior, port.controls());
-        String prompt = header;
+        LiveAuthorFocus focus = port.focus(request);
+        String header = focus == null ? LiveAuthorLanguage.begin(request, prior, port.controls()) : "";
+        String prompt = focus == null ? header : LiveAuthorLanguage.focus(request, focus.content());
         String latest = "";
         for (int i = 1; i <= MAX_ACTIONS; i++) {
             // A small model can cycle through unrelated searches even after reading the right code.
@@ -56,7 +58,9 @@ final class LiveAuthorSession {
                 browsing = 0;
             }
             String grammar;
-            if (repair != null) {
+            if (focus != null) {
+                grammar = LiveAuthorLanguage.focusGrammar();
+            } else if (repair != null) {
                 prompt = repair.prompt;
                 grammar = LiveAuthorLanguage.repairGrammar(repair.operation);
             } else if (confirmRepair) {
@@ -95,17 +99,33 @@ final class LiveAuthorSession {
             }
             if ("stop".equals(tool)) {
                 port.step(event.put("state","stopped"));
-                if (repair != null || confirmRepair)
+                if (focus != null || repair != null || confirmRepair)
                     return "这次修改没有发布。我还没能确认修复后的代码符合你的要求，当前版本继续运行。";
                 return "没有发布修改。模型报告的限制为「" + shortText(command.optString("reason"), 220) + "」。";
-            } else if (repair != null) {
+            } else if (focus != null || repair != null) {
                 if (edits >= 12) throw new IOException("LIVE_AUTHOR_LIMIT");
-                String replacement = repair.corrected(command);
-                String next = repair.splice(replacement);
-                String path = repair.path;
-                stage(path, next, replacement, event);
-                changes.put(path, repair.revised(replacement));
-                event.put("path", path).put("repair", true);
+                String path, review;
+                if (focus != null) {
+                    if ("explore".equals(tool) && command.length() == 1) {
+                        port.step(event.put("state", "fallback"));
+                        focus = null;
+                        header = LiveAuthorLanguage.begin(request, prior, port.controls());
+                        prompt = header;
+                        continue;
+                    }
+                    path = focus.path();
+                    String replacement = substitute(focus, command, event);
+                    review = "Original:\n" + focus.content() + "\nProposed:\n" + replacement;
+                    focus = null;
+                } else {
+                    String replacement = repair.corrected(command);
+                    String next = repair.splice(replacement);
+                    path = repair.path;
+                    stage(path, next, replacement, event);
+                    changes.put(path, repair.revised(replacement));
+                    event.put("path", path).put("repair", true);
+                    review = raw;
+                }
                 JSONObject checked = port.preview(Map.copyOf(drafts));
                 String outcome = checked.optString("outcome");
                 event.put("previewState", outcome);
@@ -117,7 +137,8 @@ final class LiveAuthorSession {
                     repair = null;
                     diagnose(checked, event, request);
                     port.step(event.put("state", "compile_failed"));
-                    if (repair == null || !path.equals(repair.path) || !previous.operation.equals(repair.operation))
+                    if (repair == null || !path.equals(repair.path)
+                            || (previous != null && !previous.operation.equals(repair.operation)))
                         throw new IOException("LIVE_AUTHOR_INVALID_REPAIR");
                     continue;
                 }
@@ -127,7 +148,7 @@ final class LiveAuthorSession {
                 repair = null;
                 confirmRepair = true;
                 port.step(event.put("state", "ok").put("previewDigest", digest));
-                prompt = LiveAuthorLanguage.review(request, raw);
+                prompt = LiveAuthorLanguage.review(request, review);
                 continue;
             } else if ("publish".equals(tool)) {
                 if (drafts.isEmpty()) throw new IOException("LIVE_AUTHOR_EMPTY_PROPOSAL");
@@ -180,6 +201,35 @@ final class LiveAuthorSession {
             prompt += latest;
         }
         throw new IOException("LIVE_AUTHOR_STEP_LIMIT");
+    }
+
+    /** A direct follow-up may touch only the exact fragment shown. Never treat an
+     * occurrence in another control as part of the same replacement. */
+    private String substitute(LiveAuthorFocus focus, JSONObject command, JSONObject event) throws Exception {
+        if (!"substitute".equals(command.opt("tool")) || command.length() != 3
+                || !(command.opt("before") instanceof String before) || before.isBlank()
+                || !(command.opt("after") instanceof String after) || before.equals(after)
+                || before.length() > 1024 || after.length() > 4096
+                || !StandardCharsets.UTF_8.newEncoder().canEncode(before)
+                || !StandardCharsets.UTF_8.newEncoder().canEncode(after))
+            throw new IOException("LIVE_AUTHOR_INVALID_REPAIR");
+        String path = LiveUiWorkspace.checkPath(focus.path());
+        String row = focus.content();
+        int count = 0;
+        for (int index = row.indexOf(before); index >= 0; index = row.indexOf(before, index + before.length()))
+            if (++count > 16) throw new IOException("LIVE_AUTHOR_LIMIT");
+        if (count == 0) throw new IOException("LIVE_AUTHOR_READ_TARGET_FIRST");
+        String src = port.tool("read", new JSONObject().put("path", path)).getString("content");
+        if (!sha(src).equals(focus.hash()) || !src.startsWith(row, focus.offset()))
+            throw new IOException("LIVE_UI_WRITE_CONFLICT");
+        String replacement = row.replace(before, after);
+        String next = src.substring(0, focus.offset()) + replacement + src.substring(focus.offset() + row.length());
+        if (!StandardCharsets.UTF_8.newEncoder().canEncode(next)) throw new IOException("LIVE_AUTHOR_INVALID_REPAIR");
+        event.put("sourceSha256", focus.hash()).put("path", path).put("startLine", focus.line())
+                .put("occurrences", count);
+        stage(path, next, replacement, event);
+        changes.put(path, new LiveAuthorRepair.Change(focus.offset(), row, replacement, "", false));
+        return replacement;
     }
 
     private String diagnose(JSONObject receipt, JSONObject event, String request) throws Exception {

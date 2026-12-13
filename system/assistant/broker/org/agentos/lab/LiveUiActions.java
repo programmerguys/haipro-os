@@ -409,6 +409,39 @@ final class LiveUiActions implements LiveOsFamilies.Family, LiveOsFamilies.Insta
         } finally { lock.unlock(); }
     }
 
+    /** Cheap negative path for follow-ups. Never load or restore missing state for a hint.
+     * Only a unique hit warrants checking the entire owner workspace for pending edits. */
+    LiveAuthorFocus authorFocus(String caller, String request) throws Exception {
+        if (request == null || request.isBlank() || request.length() > 3200 || !lock.tryLock()) return null;
+        try {
+            if (!loaded || kit == null || kitError != null || history.head() == null) return null;
+            Map<String, String> tree = history.headTree();
+            LiveUiWorkspace ws = workspace();
+            LiveAuthorFocus hit = LiveAuthorFocus.find(ws, kit, tree, request);
+            if (hit == null) return null;
+            // Validation is separate from the bounded label scan. Hash one file at a time
+            // so large workspaces do not need a second full in-memory copy.
+            Map<String, String> expected = new TreeMap<>(kit.files);
+            expected.putAll(tree);
+            if (!ws.paths("").equals(expected.keySet())) return null;
+            for (Map.Entry<String, String> entry : expected.entrySet()) {
+                byte[] data = ws.read(entry.getKey());
+                if (data == null || !entry.getValue().equals(HotPatchSigner.sha256Hex(data))) return null;
+            }
+            JSONObject hp = config.hotPatch.status(caller);
+            requireIdle(hp);
+            if (!hp.optBoolean("enabled")) return null;
+            confirmedAuthorHead(hp);
+            String active = hp.getJSONObject("effective").getString("buildId");
+            Map<String, JSONObject> owners = active.equals(priorBuildId) ? priorApplied : applied;
+            return upToDate(hit.path(), hit.hash(), caller, owners.get(hit.path())) ? hit : null;
+        } catch (HotPatchRejected | IOException unavailable) {
+            return null;
+        } finally {
+            lock.unlock();
+        }
+    }
+
     /** A late rollback, external reset or unrecorded overlay leaves the editing HEAD alone.
      * Never infer that HEAD was accepted just because the workspace still matches it. */
     private String confirmedAuthorHead(JSONObject hp) throws Exception {

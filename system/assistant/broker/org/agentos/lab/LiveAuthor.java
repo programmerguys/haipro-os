@@ -138,6 +138,15 @@ final class LiveAuthor implements LiveAuthorSession.Port {
         return live.authorStamp(thread);
     }
 
+    @Override public LiveAuthorFocus focus(String request) throws Exception {
+        check();
+        try {
+            LiveAuthorFocus found = timing.time(LOCATE, () -> live.authorFocus(thread, request));
+            if (found != null) record.put("focusedSource", true);
+            return found;
+        } finally { check(); }
+    }
+
     @Override public java.util.List<String> controls() throws Exception {
         check();
         try {
