@@ -29,7 +29,7 @@ then verify the actual feature from its usual entry point. A commit alone cannot
 When available, prefer the [native `taku_phone.live_ui` tool](references/liveui.md#turn-bound-proposals)
 for source changes explicitly requested by the owner. Inspect with `status`, `search` and `slice`,
 then privately compile your edits with `preview`. Check the changed scope and test coverage.
-Publish only the approved digest from that turn. Do not use the shell to work around a
+Publish only the approved digest from that turn. For an explicit undo, read `history` and use the current revision and build as preconditions for `undo`. Do not use the shell to work around a
 refusal, failed test, concurrent edit or cancelled turn.
 
 ## How to call

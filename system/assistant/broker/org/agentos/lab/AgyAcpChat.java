@@ -38,6 +38,23 @@ final class AgyAcpChat {
 
     private static AgyAcpRuntime runtime;
     private static AgyMcpServer mcp;
+    /** Optional transport provided only by a separate short-lived QA dex. No network
+     * endpoint, model selection or authentication override belongs to the installed app. */
+    interface LabAcp extends AgyAcpRuntime.Launcher {
+        boolean permits(String thread);
+        boolean admit(String thread, JSONObject request);
+    }
+    private static volatile LabAcp labAcp;
+
+    static synchronized void installLabAcp(LabAcp lab) {
+        if (runtime != null || mcp != null || labAcp != null || lab == null
+                || !"1".equals(System.getProperty("haipro.liveui.labAcp"))
+                || !"ranchu".equals(android.os.Build.HARDWARE) || android.os.Process.myUid()!=0
+                || AgyGemini.installed() || "1".equals(System.getProperty("haipro.liveui.localAuthor")))
+            throw new IllegalStateException("AGY_LAB_DISABLED");
+        labAcp = lab;
+    }
+
     static final String RUNTIME_LABEL = "Antigravity CLI (agy acp)";
 
     static final AgyAcpRuntime.Host HOST = new AgyAcpRuntime.Host() {
@@ -53,6 +70,7 @@ final class AgyAcpChat {
             return NativeBridge.agyPermission(thread, turn, request);
         }
         @Override public JSONArray mcpServers(String thread, Object connection) throws Exception {
+            if (labAcp != null && !labAcp.permits(thread)) throw new IOException("AGY_LAB_DISABLED");
             return new JSONArray().put(mcp().grant(thread, connection));
         }
         @Override public void connectionEnded(Object connection) { mcp().revokeOwner(connection); }
@@ -89,10 +107,18 @@ final class AgyAcpChat {
 
     /** The phone tools agy sessions call: the same schema and executor path as Codex's dynamic tools. */
     static final AgyMcpServer.Backend PHONE_TOOLS = new AgyMcpServer.Backend() {
-        @Override public JSONArray tools() throws Exception { return AgyMcpServer.mcpTools(PhoneNativeTools.definitions()); }
+        @Override public JSONArray tools() throws Exception {
+            JSONArray all = AgyMcpServer.mcpTools(PhoneNativeTools.definitions());
+            if (labAcp == null) return all;
+            JSONArray allowed = new JSONArray();
+            for (int i = 0; i < all.length(); i++)
+                if ("live_ui".equals(all.getJSONObject(i).opt("name"))) allowed.put(all.getJSONObject(i));
+            return allowed;
+        }
         // Bound on arrival (on the connection's reader thread) to the one turn it may act for: the live
         // turn of the grant's own agent process that already sent its prompt.
         @Override public AgyMcpServer.Binding bind(String thread, Object owner) {
+            if (labAcp != null && !labAcp.permits(thread)) return null;
             AgyAcpRuntime.Ticket ticket = runtime().bind(thread, owner);
             return ticket == null ? null : new Bound(ticket);
         }
@@ -114,7 +140,9 @@ final class AgyAcpChat {
                     catch (Exception impossible) { answer.completeExceptionally(impossible); }
                 }
                 // Re-checked by NativeBridge before a card is shown and right before the action runs.
-                @Override public boolean stillValid() { return ticket.live() && granted.getAsBoolean(); }
+                @Override public boolean stillValid() {
+                    return ticket.live() && granted.getAsBoolean() && (labAcp == null || labAcp.permits(thread));
+                }
             };
             // However the call ends (its connection dropped, its grant was revoked, its turn ended), a
             // card still shown for it is withdrawn with it.
@@ -188,6 +216,7 @@ final class AgyAcpChat {
      */
     static void reattachOrReap() {
         AgyMcpServer.clearStaleEndpoint(MCP_ENDPOINT);
+        if (labAcp != null) return; // never adopt or reap production children in a lab process
         Set<Integer> keep = new HashSet<>();
         try {
             TurnChildren found = children();
@@ -254,7 +283,8 @@ final class AgyAcpChat {
     static synchronized AgyAcpRuntime runtime() {
         if (runtime == null) {
             // Detached children (journal + cursor) so a broker restart keeps running turns; pipes when that is not possible.
-            runtime = new AgyAcpRuntime(children(), AgyGemini.binary(), NativeBridge.agySessions, HOST, System.getenv());
+            runtime = new AgyAcpRuntime(labAcp == null ? children() : labAcp,
+                    AgyGemini.binary(), NativeBridge.agySessions, HOST, System.getenv());
             runtime.autoApproveAsk = AgyAcpPolicy.AUTO_APPROVE_ASK;
             // The ~240 MB agent is retired once idle; the next turn restarts it and resumes with session/load.
             reaper = Executors.newSingleThreadScheduledExecutor(r -> { Thread t = new Thread(r, "agy-acp-idle"); t.setDaemon(true); return t; });
@@ -401,6 +431,7 @@ final class AgyAcpChat {
      * its start or could not start.
      */
     static CompletableFuture<JSONObject> startTurn(String thread, String turnId, JSONArray input, String wantedModel) throws Exception {
+        if (labAcp != null) throw new IOException("AGY_LAB_DISABLED");
         AgyAcpRuntime agy = runtime();
         String permission;
         try (CleanupWork.Held held = NativeBridge.lock()) { permission = NativeBridge.phonePermissions.getOrDefault(thread, "full"); }
@@ -434,7 +465,10 @@ final class AgyAcpChat {
 
     static boolean anyRunning() { if (LiveAuthorTurn.anyRunning()) return true; AgyAcpRuntime r; synchronized (AgyAcpChat.class) { r = runtime; } return r != null && r.anyRunning(); }
 
-    static JSONObject probe() throws Exception { return runtime().probe(); }
+    static JSONObject probe() throws Exception {
+        if (labAcp != null) throw new IOException("AGY_LAB_DISABLED");
+        return runtime().probe();
+    }
 
     /** Restarts the agent when no turn uses it, so it re-reads its profile (after a sign-in). */
     static void restartIdle() { AgyAcpRuntime r = runtime(); if (!r.anyRunning()) r.close(); }
@@ -653,7 +687,11 @@ final class AgyAcpChat {
         // a turn of its own, which would apply the message twice. Its carrier's reply is in the conversation.
         if (!carrierOf(directory).isEmpty()) { end(directory, request, "failed", RESTARTED_TASK); return; }
         if (new File(directory, "cancel").exists()) { end(directory, request, "cancelled", "Cancelled before execution."); return; }
-        if (!AgyGemini.installed()) { end(directory, request, "failed", "The Antigravity CLI (agy) is not installed on this phone."); return; }
+        if (labAcp != null) {
+            if (!labAcp.admit(thread,request)) { end(directory,request,"failed","AGY_LAB_DISABLED"); return; }
+        } else if (!AgyGemini.installed()) {
+            end(directory, request, "failed", "The Antigravity CLI (agy) is not installed on this phone."); return;
+        }
         if (SessionRemovalRuntime.pending(thread) || !NativeBridge.agySessions.removal(thread).isEmpty()) {
             end(directory, request, "failed", "This conversation was archived or deleted.");
             return;
@@ -666,13 +704,20 @@ final class AgyAcpChat {
         ensureView(thread);
         // The native turn input, exactly as a Codex turn gets it (attachments validated the same way).
         JSONArray input;
-        try { input = input(directory, request, thread); }
+        // Only the synthetic composer's bare text may cross the lab transport.
+        // Do not collect skill hints, attachments, memory or other context.
+        try { input = labAcp == null ? input(directory, request, thread) : ComposerInput.text(request.getString("prompt")); }
         catch (IOException invalid) { end(directory, request, "failed", "An attachment could not be read. Remove it and send again."); return; }
         // Live steers sent while the turn this one continues was still yielding ride in this same turn, in order.
         List<File> followers = steerFollowers(TaskBroker.TASKS, request.getString("id"), thread, request.optString("steerOf"));
+        if (labAcp != null && (input.length()!=1 || !"text".equals(input.optJSONObject(0).opt("type"))
+                || !request.getString("prompt").equals(input.getJSONObject(0).opt("text")))) {
+            end(directory,request,"failed","AGY_LAB_TEXT_ONLY"); return;
+        }
         JSONArray carrier = input;
         List<JSONArray> extraUsers = new ArrayList<>();
         List<JSONObject> followerRequests = new ArrayList<>();
+        if (labAcp != null && !followers.isEmpty()) { end(directory,request,"failed","AGY_LAB_DISABLED"); return; }
         if (!followers.isEmpty()) {
             input = new JSONArray(carrier.toString());
             for (File dir : followers) {
@@ -708,7 +753,7 @@ final class AgyAcpChat {
         try { HarnessContext.turnStarted(thread, turnId, request.getString("id")); }
         catch (Exception auditUnavailable) { HarnessContext.auditIncomplete = true; }
         AgyAcpRuntime.TurnRequest turn = new AgyAcpRuntime.TurnRequest(thread, turnId, AgyAcpPrompt.blocks(input, false, AgyAcpPrompt.DISK), carrier,
-                model, effort, permission, composer(thread, request, input));
+                model, effort, permission, labAcp == null ? composer(thread, request, input) : null);
         turn.taskId = request.getString("id");
         turn.extraUserContents.addAll(extraUsers);
         // Each folded continuation's task follows this turn: running now, and ended with it below.

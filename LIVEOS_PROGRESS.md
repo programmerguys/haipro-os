@@ -1,8 +1,12 @@
 # LiveOS 研发进度
 
-当前工作分支 `feat/liveos-autonomy`，起点为 `integration/live-next@4b0f1578`。[验收状态以执行契约为准](docs/HOT_RELOAD_EXECUTION_CONTRACT.md#8-下一代-liveos-的实施与验收)。以下为工作导航，合并及独立 QA 以各 PR 状态页为准。
+本轮工作分支 `feat/liveos-agy-hour` 从 `feat/liveos-autonomy@ba44da31` 分出，原起点为 `integration/live-next@4b0f1578`。[验收状态以执行契约为准](docs/HOT_RELOAD_EXECUTION_CONTRACT.md#8-下一代-liveos-的实施与验收)。以下为工作导航，合并及独立 QA 以各 PR 状态页为准。
 
 ## 最新增量
+
+[主聊天与 agy 实验](evidence/live-os/autonomy/agy-hour/README.md)在隔离模拟器中跑通两次代码变更、界面操作和撤销。第二次跨切换保留输入，键盘展开时遇到约 37 秒的输入保护等待。当前还依赖 Mac 已登录的 agy、独立测试适配层和外部界面核验。下一次应在获准的 Pixel 9 复验原生 agy 工具调用和输入连续性，保留组合输入保护。未更改 G4 验收结论。
+
+## Dev8 回顾
 
 [Dev8](LIVEOS_EXPERIMENTS.md#dev8-agent) 把私有预演接入日常 Agent 已有的手机工具通道。可按当前会话授权查阅源码、预演多文件修改、测试适用的回调、丢弃或明确发布。见[工具说明和复验步骤](docs/live-os/phone-proposals.md)。设备上已确认[工具注册和拒绝无回合调用](evidence/live-os/autonomy/dev8/pinned/schema.json)，以及[在关闭本地模型时核验测试、拒绝替换原断言](evidence/live-os/autonomy/dev8/pinned/android-proposal.json)。
 

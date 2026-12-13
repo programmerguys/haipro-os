@@ -1,0 +1,18 @@
+{
+  "plan": {
+    "buildId": "hp-4-ac69bb",
+    "layout": "split-hbc-overlay",
+    "launchAt": 1797142985642,
+    "delivered": true,
+    "committed": true
+  },
+  "effectiveRev": "r2",
+  "head": "r2",
+  "pendingBuildId": null,
+  "workspace": {
+    "matchesHead": true,
+    "unapplied": []
+  },
+  "localAuthor": false,
+  "screen": "main"
+}

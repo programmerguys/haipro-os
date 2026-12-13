@@ -77,6 +77,17 @@ final class LiveUiPhoneTool {
                             .put("typeCheckConfigured",policy != null && policy.types())
                             .put("isolatedTestConfigured",policy != null && policy.isolated());
                 }
+                case "history" -> {
+                    only(args,"action");
+                    return live.phoneHistory(thread);
+                }
+                case "undo" -> {
+                    only(args,"action","expectedRev","expectedBuildId");
+                    String revision = text(args,"expectedRev"), build = text(args,"expectedBuildId");
+                    if (!LiveUiHistory.REV_ID.matcher(revision).matches() || !HotPatchSigner.BUILD_ID.matcher(build).matches())
+                        throw invalid();
+                    return live.undoAuthor(thread,revision,build,cancelled);
+                }
                 case "search", "slice" -> {
                     if ("search".equals(action)) only(args,"action","query");
                     else only(args,"action","path","start","count");

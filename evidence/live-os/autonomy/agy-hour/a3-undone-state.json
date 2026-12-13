@@ -1,0 +1,18 @@
+{
+  "plan": {
+    "buildId": "hp-5-base",
+    "layout": "split-hbc",
+    "launchAt": 1797143401829,
+    "delivered": true,
+    "committed": true
+  },
+  "effectiveRev": "factory",
+  "head": "factory",
+  "pendingBuildId": null,
+  "workspace": {
+    "matchesHead": true,
+    "unapplied": []
+  },
+  "localAuthor": false,
+  "screen": "main"
+}

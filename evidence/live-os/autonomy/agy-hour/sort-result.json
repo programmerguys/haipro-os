@@ -1,0 +1,16 @@
+{
+  "before": "pear, lime, pear, apple",
+  "afterHotCut": "pear, lime, pear, apple",
+  "afterPress": "apple, lime, pear",
+  "focusedAfterHotCut": "true",
+  "plan": {
+    "buildId": "hp-6-6e992e",
+    "layout": "split-hbc-overlay",
+    "launchAt": 1797143650991,
+    "delivered": true,
+    "committed": true
+  },
+  "pid": "14193",
+  "threadUnchanged": true,
+  "noAttachMenu": true
+}

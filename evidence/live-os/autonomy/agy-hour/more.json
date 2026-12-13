@@ -1,0 +1,7 @@
+{
+  "editableAfterAction": true,
+  "draft": "Order *****6789, qty 12 98765",
+  "pressedAgain": "Order *****6789, qty 12 *8765",
+  "noAttachMenu": true,
+  "emptyPress": "retained empty and focused, menu absent"
+}

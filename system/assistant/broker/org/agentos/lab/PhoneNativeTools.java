@@ -181,11 +181,13 @@ final class PhoneNativeTools {
           .put("edits",new JSONObject().put("type","array").put("minItems",1).put("items",edit))
           .put("content",new JSONObject().put("type","string")).put("test",test));
   JSONObject args = new JSONObject().put("action",new JSONObject().put("type","string")
-          .put("enum",new JSONArray().put("status").put("search").put("slice").put("preview").put("publish").put("discard")))
+          .put("enum",new JSONArray().put("status").put("search").put("slice").put("preview").put("publish").put("discard").put("history").put("undo")))
       .put("query",new JSONObject().put("type","string")).put("path",new JSONObject().put("type","string"))
       .put("start",new JSONObject().put("type","integer").put("minimum",1))
       .put("count",new JSONObject().put("type","integer").put("minimum",1))
       .put("files",new JSONObject().put("type","array").put("minItems",1).put("maxItems",8).put("items",file))
+      .put("expectedRev",new JSONObject().put("type","string").put("pattern","^r[1-9][0-9]{0,9}$"))
+      .put("expectedBuildId",new JSONObject().put("type","string").put("pattern","^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$"))
       .put("proposalId",new JSONObject().put("type","string"))
       .put("expectedPlanDigest",new JSONObject().put("type","string").put("pattern","^[a-f0-9]{64}$"))
       .put("summary",string(240));
@@ -193,7 +195,8 @@ final class PhoneNativeTools {
       +"Use status, search(query), slice(path,start,count), then preview(files). Each file needs path and expectSha256 "
       +"with exact literal edits, or absent with content for new source. Preview alone only compiles unless test is supplied. "
       +"After checking the preview, explicitly publish(proposalId,expectedPlanDigest,summary) in this turn or discard(proposalId). "
-      +"Verify real behavior separately.",args,"action");
+      +"To undo only the latest change at the owner's request, first call history, confirm the intended head, "
+      +"then undo(expectedRev=effectiveRev,expectedBuildId=effectiveBuildId). Re-read history and verify real behavior.",args,"action");
  }
  // ---- Fusion seam (FM-0, docs/fusion/README.md) ----
  // A fusion group may publish tools of its own (fusion/tools/list) and serve them (fusion/tools/call). Both go

@@ -1,0 +1,18 @@
+{
+  "restoredPreviousMain": true,
+  "syntheticDraftRetained": true,
+  "provider": "phone",
+  "localAuthor": false,
+  "finalPlan": {
+    "buildId": "hp-7-base",
+    "layout": "split-hbc",
+    "launchAt": 1797143720278,
+    "delivered": true,
+    "committed": true
+  },
+  "assistantRestored": "22ac0bdcab69e3888f54181cd06a0202a61c73bd70e46354808256bbaee6e51e",
+  "checkerRestored": "e9175708ef9cb5faf9bf8a1138bd13cc5b12cbf736273b0ddcd0a92b95cb1827",
+  "removedTestJars": 6,
+  "activeLabForward": false,
+  "brokerStopped": true
+}

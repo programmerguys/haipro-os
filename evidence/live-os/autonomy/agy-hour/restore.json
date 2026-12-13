@@ -1,0 +1,27 @@
+{
+  "buildId": "hp-5-base",
+  "effective": "factory",
+  "changed": [],
+  "baseline": "10cc16fe6df2e5fc8da480e3b88bdd4ecd9d9ac25535f3602830eb59d5f8226d",
+  "restored": "10cc16fe6df2e5fc8da480e3b88bdd4ecd9d9ac25535f3602830eb59d5f8226d",
+  "chatTurns": 3,
+  "before": "Order 123456789, qty 12",
+  "after": "Order 123456789, qty 12",
+  "control": "composer-tools",
+  "tap": [
+    126,
+    1397
+  ],
+  "attachMenuVisible": true,
+  "labels": [
+    "Camera",
+    "Camera",
+    "Photos",
+    "Photos",
+    "Files",
+    "Files",
+    "Plugins",
+    "Plugins"
+  ],
+  "threadUnchanged": true
+}

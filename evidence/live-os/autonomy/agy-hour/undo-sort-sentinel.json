@@ -1,0 +1,19 @@
+{
+  "text": "Keep draft 731590",
+  "observedMs": 1797143718324,
+  "plan": {
+    "buildId": "hp-6-6e992e",
+    "layout": "split-hbc-overlay",
+    "launchAt": 1797143650991,
+    "delivered": true,
+    "committed": true
+  },
+  "before": {
+    "buildId": "hp-6-6e992e",
+    "layout": "split-hbc-overlay",
+    "launchAt": 1797143650991,
+    "delivered": true,
+    "committed": true
+  },
+  "pid": "14193"
+}

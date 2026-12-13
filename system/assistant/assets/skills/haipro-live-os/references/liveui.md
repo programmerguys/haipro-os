@@ -48,6 +48,14 @@ on a provisioned host if the installed base still needs initialization.
   and `LIVE_UI_WRITE_CONFLICT`. `LIVE_UI_TEST_UNAVAILABLE` means the requested isolated test
   cannot run. `LIVE_UI_CANCELLED` means authority ended. Do not claim success on any of these.
 
+Use `history` to read current versions, the results of recent changes and pending work.
+For an explicit request to undo the latest change, read `history` first. Require no pending
+work, a clean workspace, and a current non-factory revision. Then call `undo` with
+`expectedRev` from `effectiveRev` and `expectedBuildId` from `effectiveBuildId`. The
+version row's historical build ID may differ. Confirm `committed` and check the actual
+parent through a fresh `history` plus the original interface. The operation keeps history
+and user data. Never retry an unconfirmed undo without re-reading the current state.
+
 This tool does not change `content call` methods, their caller policy or their request formats.
 The regular shell remains available for history and undo. Do not share proposal handles across sessions.
 

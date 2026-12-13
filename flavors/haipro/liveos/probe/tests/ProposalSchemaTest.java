@@ -24,7 +24,9 @@ public final class ProposalSchemaTest {
         if (props.has("threadId") || props.has("turnId") || props.has("callerConversationId"))
             throw new AssertionError("caller fields");
         JSONArray operations = props.getJSONObject("action").getJSONArray("enum");
-        if (operations.length()!=6 || !props.getJSONObject("files").getJSONObject("items")
+        if (operations.length()!=8 || !operations.toString().contains("\"history\"")
+                || !operations.toString().contains("\"undo\"") || !props.has("expectedRev") || !props.has("expectedBuildId")
+                || !props.getJSONObject("files").getJSONObject("items")
                 .getJSONObject("properties").has("test")) throw new AssertionError("incomplete schema");
         JSONObject response = PhoneNativeTools.execute(new JSONObject().put("tool","live_ui")
                 .put("arguments",new JSONObject().put("action","status")));

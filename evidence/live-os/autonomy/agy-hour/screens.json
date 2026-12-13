@@ -1,0 +1,16 @@
+{
+  "a3-first-send.png": "fc6dcd776806d276eabd2da10ad41c1f68ad40d83ad623a336a293da08d3f470",
+  "a3-retry-send.png": "f346f51a898a1f5f455a4086828b792e4e8d2ba49a50749068e3fd7cd75a33ca",
+  "raw.png": "ae0431b1b07fc7a6711e2268a4a421acb9252368f0e2b069ab783d620c967ead",
+  "masked.png": "be992a76e96a5b2686434e8c2acd4f08ba4ae47da410612986ee6451e1f20058",
+  "edited.png": "7baf2cea655b9bf2ef75507a4dd5a341331b68d7e7b8e51d9d80b38cd6d70d10",
+  "restored.png": "64284ab30ee9e0c635d8318562bf86015bafd90b937b9671543138b2f9ffa4f9",
+  "sort-send.png": "9cee9be093151b5037b16c3136732c4e9bdd9219d6303e94a1ae0df2e06fd755",
+  "sort-sentinel.png": "ab9f06bb24c207e48c621048bf1ca39c0abf76823819848e2596a8f8267d01dd",
+  "sort-live.png": "160ad92a78513d6ae0a1a6f323973e35eb53ada2a22754706d746e2d27fd90fd",
+  "sorted.png": "1451af7bcf8561d11d6e11eb0890d4bb34d40fdcee37f76703813785eaf67234",
+  "undo-sort-send.png": "a59deb07089493d2a52586c7661b6fbb9b11efb634a4e2eae2f89825f20b3682",
+  "undo-sort-sentinel.png": "e8bb25444f8eeed110b3b30391b3db6c00ec9c13cd90c508883289fdaae89fec",
+  "undo-preserved.png": "57805170ef53f3b2186c52adfde3cd5d222f97edef10640d1b3bfd767e12d3a5",
+  "undo-menu.png": "4313661bc37eeaca904cf0f5ccac187533b9f9ec1a2b2a394b86104aa2b8ae62"
+}

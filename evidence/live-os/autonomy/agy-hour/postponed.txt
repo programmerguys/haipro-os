@@ -1,0 +1,22 @@
+12-13 14:33:33.374 14193 14218 I HotBundle: auto hot cut: Postponed(reason=BUSY_INPUT, barrier=Drained(cancelled=17, frames=2, elapsedMs=63.314167)); retrying in 100 ms
+12-13 14:33:33.475 14193 14218 I HotBundle: auto hot cut: Postponed(reason=BUSY_INPUT, barrier=Skipped(elapsedMs=0.305417)); retrying in 200 ms
+12-13 14:33:33.676 14193 14218 I HotBundle: auto hot cut: Postponed(reason=BUSY_INPUT, barrier=Skipped(elapsedMs=0.295458)); retrying in 400 ms
+12-13 14:33:34.078 14193 14218 I HotBundle: auto hot cut: Postponed(reason=BUSY_INPUT, barrier=Skipped(elapsedMs=0.40975)); retrying in 800 ms
+12-13 14:33:34.942 14193 14218 I HotBundle: auto hot cut: Postponed(reason=BUSY_INPUT, barrier=Drained(cancelled=1, frames=2, elapsedMs=61.110375)); retrying in 1600 ms
+12-13 14:33:36.546 14193 14218 I HotBundle: auto hot cut: Postponed(reason=BUSY_INPUT, barrier=Skipped(elapsedMs=0.417333)); retrying in 2000 ms
+12-13 14:33:38.550 14193 14218 I HotBundle: auto hot cut: Postponed(reason=BUSY_INPUT, barrier=Skipped(elapsedMs=0.39)); retrying in 2000 ms
+12-13 14:33:40.555 14193 14218 I HotBundle: auto hot cut: Postponed(reason=BUSY_INPUT, barrier=Skipped(elapsedMs=0.356959)); retrying in 2000 ms
+12-13 14:33:42.558 14193 14218 I HotBundle: auto hot cut: Postponed(reason=BUSY_INPUT, barrier=Skipped(elapsedMs=0.382875)); retrying in 2000 ms
+12-13 14:33:44.625 14193 14218 I HotBundle: auto hot cut: Postponed(reason=BUSY_INPUT, barrier=Drained(cancelled=5, frames=2, elapsedMs=64.259125)); retrying in 2000 ms
+12-13 14:33:46.629 14193 14218 I HotBundle: auto hot cut: Postponed(reason=BUSY_INPUT, barrier=Skipped(elapsedMs=0.426583)); retrying in 2000 ms
+12-13 14:33:48.692 14193 14218 I HotBundle: auto hot cut: Postponed(reason=BUSY_INPUT, barrier=Drained(cancelled=7, frames=2, elapsedMs=59.375333)); retrying in 2000 ms
+12-13 14:33:50.759 14193 14218 I HotBundle: auto hot cut: Postponed(reason=BUSY_INPUT, barrier=Drained(cancelled=1, frames=2, elapsedMs=65.539917)); retrying in 2000 ms
+12-13 14:33:52.828 14193 14218 I HotBundle: auto hot cut: Postponed(reason=BUSY_INPUT, barrier=Drained(cancelled=14, frames=2, elapsedMs=63.465)); retrying in 2000 ms
+12-13 14:33:54.830 14193 14218 I HotBundle: auto hot cut: Postponed(reason=BUSY_INPUT, barrier=Skipped(elapsedMs=0.451333)); retrying in 2000 ms
+12-13 14:33:56.893 14193 14218 I HotBundle: auto hot cut: Postponed(reason=BUSY_INPUT, barrier=Drained(cancelled=2, frames=2, elapsedMs=58.949542)); retrying in 2000 ms
+12-13 14:33:58.898 14193 14218 I HotBundle: auto hot cut: Postponed(reason=BUSY_INPUT, barrier=Skipped(elapsedMs=0.284417)); retrying in 2000 ms
+12-13 14:34:00.902 14193 14218 I HotBundle: auto hot cut: Postponed(reason=BUSY_INPUT, barrier=Skipped(elapsedMs=0.503125)); retrying in 2000 ms
+12-13 14:34:02.908 14193 14218 I HotBundle: auto hot cut: Postponed(reason=BUSY_INPUT, barrier=Skipped(elapsedMs=0.336375)); retrying in 2000 ms
+12-13 14:34:04.975 14193 14218 I HotBundle: auto hot cut: Postponed(reason=BUSY_INPUT, barrier=Drained(cancelled=1, frames=2, elapsedMs=61.296208)); retrying in 2000 ms
+12-13 14:34:06.978 14193 14218 I HotBundle: auto hot cut: Postponed(reason=BUSY_INPUT, barrier=Skipped(elapsedMs=0.301125)); retrying in 2000 ms
+12-13 14:34:08.983 14193 14218 I HotBundle: auto hot cut: Postponed(reason=BUSY_INPUT, barrier=Skipped(elapsedMs=0.445042)); retrying in 2000 ms

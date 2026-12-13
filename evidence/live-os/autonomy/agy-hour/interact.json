@@ -1,0 +1,13 @@
+{
+  "buildId": "hp-4-ac69bb",
+  "before": "Order 123456789, qty 12",
+  "after": "Order *****6789, qty 12",
+  "fieldFocused": "true",
+  "actualGuiMatchesProvider": true,
+  "threadUnchanged": true,
+  "control": "composer-tools",
+  "tap": [
+    126,
+    1397
+  ]
+}

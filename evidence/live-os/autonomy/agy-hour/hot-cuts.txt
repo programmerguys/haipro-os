@@ -1,0 +1,18 @@
+12-13 14:21:54.416 11042 11086 I HotBundle: JS from a build=hp-3-base trial=false layout=split (committed:a:hp-3-base)
+12-13 14:23:05.648 11042 11067 I HotBundle: hot-cut started build=hp-4-ac69bb barrier=Drained(cancelled=17, frames=2, elapsedMs=55.38) remount=0 dirty=0
+12-13 14:23:05.670 11042 11086 I HotBundle: JS from b build=hp-4-ac69bb trial=true layout=split (trial:b:hp-4-ac69bb)
+12-13 14:23:05.844 11042 11085 I HotBundle: first-frame commit of hp-4-ac69bb: Committed(slot=B, buildId=hp-4-ac69bb, rollbackFloor=4)
+12-13 14:23:05.863 11042 11042 I HotBundle: hot-cut build=hp-4-ac69bb trigger=1947158 barrierMs=55 reloadMs=61 commitMs=257 frameMs=276 | quiesce=55 prepare=0 verify=4 state=2 issue=0 stop=7 destroyCreate=16 eval=56 render=117 frame=19
+12-13 14:29:32.071 14193 14238 I HotBundle: JS from b build=hp-4-ac69bb trial=false layout=split (committed:b:hp-4-ac69bb)
+12-13 14:30:01.835 14193 14218 I HotBundle: hot-cut started build=hp-5-base barrier=Drained(cancelled=19, frames=2, elapsedMs=69.977875) remount=0 dirty=0
+12-13 14:30:01.860 14193 14238 I HotBundle: JS from a build=hp-5-base trial=true layout=split (trial:a:hp-5-base)
+12-13 14:30:01.989 14193 14237 I HotBundle: first-frame commit of hp-5-base: Committed(slot=A, buildId=hp-5-base, rollbackFloor=5)
+12-13 14:30:02.014 14193 14193 I HotBundle: hot-cut build=hp-5-base trigger=2363329 barrierMs=70 reloadMs=77 commitMs=231 frameMs=256 | quiesce=70 prepare=1 verify=4 state=2 issue=0 stop=8 destroyCreate=18 eval=54 render=74 frame=25
+12-13 14:34:10.997 14193 14218 I HotBundle: hot-cut started build=hp-6-6e992e barrier=Skipped(elapsedMs=0.282584) remount=0 dirty=0
+12-13 14:34:11.030 14193 14238 I HotBundle: JS from b build=hp-6-6e992e trial=true layout=split (trial:b:hp-6-6e992e)
+12-13 14:34:11.210 14193 14237 I HotBundle: first-frame commit of hp-6-6e992e: Committed(slot=B, buildId=hp-6-6e992e, rollbackFloor=6)
+12-13 14:34:11.224 14193 14193 I HotBundle: hot-cut build=hp-6-6e992e trigger=2612558 barrierMs=1 reloadMs=10 commitMs=223 frameMs=237 | quiesce=1 prepare=3 verify=5 state=1 issue=0 stop=15 destroyCreate=18 eval=62 render=118 frame=14
+12-13 14:35:20.284 14193 14218 I HotBundle: hot-cut started build=hp-7-base barrier=Drained(cancelled=19, frames=2, elapsedMs=69.521208) remount=0 dirty=0
+12-13 14:35:20.315 14193 14238 I HotBundle: JS from a build=hp-7-base trial=true layout=split (trial:a:hp-7-base)
+12-13 14:35:20.443 14193 14237 I HotBundle: first-frame commit of hp-7-base: Committed(slot=A, buildId=hp-7-base, rollbackFloor=7)
+12-13 14:35:20.459 14193 14193 I HotBundle: hot-cut build=hp-7-base trigger=2681777 barrierMs=70 reloadMs=78 commitMs=237 frameMs=253 | quiesce=70 prepare=2 verify=4 state=2 issue=0 stop=8 destroyCreate=23 eval=57 render=71 frame=16

@@ -1,0 +1,29 @@
+{
+  "before": "Keep draft 731590",
+  "afterHotCut": "Keep draft 731590",
+  "afterPress": "Keep draft 731590",
+  "focusedAfterHotCut": "false",
+  "plan": {
+    "buildId": "hp-7-base",
+    "layout": "split-hbc",
+    "launchAt": 1797143720278,
+    "delivered": true,
+    "committed": true
+  },
+  "pid": "14193",
+  "threadUnchanged": true,
+  "menu": [
+    "Camera",
+    "Photos",
+    "Files",
+    "Plugins"
+  ],
+  "changed": [],
+  "baseline": "10cc16fe6df2e5fc8da480e3b88bdd4ecd9d9ac25535f3602830eb59d5f8226d",
+  "head": "factory",
+  "pending": null,
+  "workspace": {
+    "matchesHead": true,
+    "unapplied": []
+  }
+}

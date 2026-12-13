@@ -1,0 +1,25 @@
+{
+  "files": [
+    {
+      "path": "src/components/AgentChatScreen.tsx",
+      "baseline": "10cc16fe6df2e5fc8da480e3b88bdd4ecd9d9ac25535f3602830eb59d5f8226d",
+      "effective": "b9de7ba4de65772b535bba9c21b722aad78321307613578e12e7bf6666af8dd8",
+      "againstFactory": [
+        "--- \n",
+        "+++ \n",
+        "@@ -1297 +1297 @@\n",
+        "-    disabled={props.busy || props.loading} onPress={() => setAttachMenu(attachMenu === props.draftSessionId ? null : props.draftSessionId)}\n",
+        "+    disabled={props.busy || props.loading} onPress={() => { const draft = props.draft || ''; const masked = draft.replace(/\\d+/g, digits => digits.length > 4 ? '*'.repeat(digits.length - 4) + digits.slice(-4) : digits); setAttachMenu(null); if (masked !== draft) { props.onDraftChange(masked); } }}\n"
+      ]
+    }
+  ],
+  "plan": {
+    "buildId": "hp-4-ac69bb",
+    "layout": "split-hbc-overlay",
+    "launchAt": 1797142985642,
+    "delivered": true,
+    "committed": true
+  },
+  "effectiveRev": "r2",
+  "published": true
+}

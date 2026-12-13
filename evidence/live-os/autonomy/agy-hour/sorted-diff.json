@@ -1,0 +1,25 @@
+{
+  "files": [
+    {
+      "path": "src/components/AgentChatScreen.tsx",
+      "baseline": "10cc16fe6df2e5fc8da480e3b88bdd4ecd9d9ac25535f3602830eb59d5f8226d",
+      "effective": "29d5348dacd53cc67b737c985b2ec709ca02f6a7d5759b6cf97cbbd13724c26e",
+      "againstFactory": [
+        "--- \n",
+        "+++ \n",
+        "@@ -1297 +1297 @@\n",
+        "-    disabled={props.busy || props.loading} onPress={() => setAttachMenu(attachMenu === props.draftSessionId ? null : props.draftSessionId)}\n",
+        "+    disabled={props.busy || props.loading} onPress={() => { const draft = props.draft || ''; const seen = new Set(); const next = draft.split(',').map(part => part.trim().replace(/\\s+/g, ' ')).filter(word => { const key = word.toLowerCase(); if (!word || seen.has(key)) return false; seen.add(key); return true; }).sort((a, b) => { const al = a.toLowerCase(); const bl = b.toLowerCase(); return al < bl ? -1 : al > bl ? 1 : a < b ? -1 : a > b ? 1 : 0; }).join(', '); setAttachMenu(null); if (next !== draft) { props.onDraftChange(next); } }}\n"
+      ]
+    }
+  ],
+  "plan": {
+    "buildId": "hp-6-6e992e",
+    "layout": "split-hbc-overlay",
+    "launchAt": 1797143650991,
+    "delivered": true,
+    "committed": true
+  },
+  "effectiveRev": "r3",
+  "published": true
+}

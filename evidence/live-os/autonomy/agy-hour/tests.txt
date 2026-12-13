@@ -1,0 +1,58 @@
+Host regression excerpts. Expanded runs use factory APK / kit inputs. Standard reruns use default fixtures.
+
+tests
+bash system/assistant/test-liveos-liveui-host.sh
+Real in-memory type worker accepted a valid edit and rejected a missing member and extra handler
+LiveBaseProvisionTest: source recovery and integrity passed for factory-11049c682e9ee911cd498b2f543941253d14338b6c544545
+liveos-liveui host test: 11253 checks passed
+OK
+bash system/assistant/test-liveos-hotpatch-host.sh
+liveos-hotpatch host test: 853 checks passed
+real base: 352 modules round-tripped, link table 1942 ids, 97 ms
+OK
+bash system/assistant/test-agy-acp-host.sh
+AgyAcpRuntimeTest: 223 checks passed (fake ACP agent; no device, no network)
+AgyAcpSessionsTest: 82 checks passed
+AgyAcpPhase2Test: 91 checks passed (MCP grants, composer, live turn, idle retirement, release; fake agent)
+AgyMcpServerTest: 78 checks passed (loopback MCP, per-session tokens, relay process)
+AgyMcpRelayTest: 39 checks passed (endpoint discovery, retry, graceful MCP errors, orphan reaper)
+AgyAcpPromptTest: 39 checks passed
+AgyAcpSteerTest: 40 checks passed (fake ACP agent; no device, no network)
+ApkPathTest: 14 checks passed
+ModelConnectionTest: 24 checks passed
+AgyAcpChatCatalogTest: 123 checks passed (whole broker compiled)
+AgyOneShotTest: 8 checks passed
+bash system/assistant/test-native-routing-host.sh
+NativeBridgeRoutingTest: 148 checks passed (test doubles; no device actions)
+NativeBridgeFamilyRoutingTest: 54 checks passed (production routing and durable coordinator)
+NativeBridgeAgyRoutingTest: 59 checks passed (production routing; agy lane recorded)
+NativeBridgeAgyPhoneTest: 60 checks passed (agy MCP calls on the shared phone path, screens, restart, removal)
+CodexAgyListTest: 11 checks passed (production CodexAppServer; Codex unavailable)
+NativeBridgeObservedActionTest: 3 cases, 36 host checks passed
+
+final-tests
+bash system/assistant/test-liveos-liveui-host.sh
+liveos-liveui host test: 7193 checks passed
+OK
+bash system/assistant/test-liveos-hotpatch-host.sh
+liveos-hotpatch host test: 500 checks passed
+OK
+bash system/assistant/test-agy-acp-host.sh
+AgyAcpRuntimeTest: 223 checks passed (fake ACP agent; no device, no network)
+AgyAcpSessionsTest: 82 checks passed
+AgyAcpPhase2Test: 91 checks passed (MCP grants, composer, live turn, idle retirement, release; fake agent)
+AgyMcpServerTest: 78 checks passed (loopback MCP, per-session tokens, relay process)
+AgyMcpRelayTest: 39 checks passed (endpoint discovery, retry, graceful MCP errors, orphan reaper)
+AgyAcpPromptTest: 39 checks passed
+AgyAcpSteerTest: 40 checks passed (fake ACP agent; no device, no network)
+ApkPathTest: 14 checks passed
+ModelConnectionTest: 24 checks passed
+AgyAcpChatCatalogTest: 123 checks passed (whole broker compiled)
+AgyOneShotTest: 8 checks passed
+bash system/assistant/test-native-routing-host.sh
+NativeBridgeRoutingTest: 148 checks passed (test doubles; no device actions)
+NativeBridgeFamilyRoutingTest: 54 checks passed (production routing and durable coordinator)
+NativeBridgeAgyRoutingTest: 59 checks passed (production routing; agy lane recorded)
+NativeBridgeAgyPhoneTest: 60 checks passed (agy MCP calls on the shared phone path, screens, restart, removal)
+CodexAgyListTest: 11 checks passed (production CodexAppServer; Codex unavailable)
+NativeBridgeObservedActionTest: 3 cases, 36 host checks passed

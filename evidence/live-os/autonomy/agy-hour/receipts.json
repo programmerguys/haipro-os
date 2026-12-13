@@ -1,0 +1,378 @@
+[
+  {
+    "atMs": 1797142536330,
+    "event": "broker",
+    "jar": "029fe7bb9eeb6c0c42c20eb1e418260efd4774143dc42335b2cbe6470e5baba3",
+    "auxiliary": "ae2332ed0472827b10ca87d0dc13950c63b2694fe8c5aa684b034947433be634",
+    "until": 1797143950
+  },
+  {
+    "atMs": 1797142536333,
+    "event": "ready",
+    "engine": "agy-acp",
+    "relay": "adb-forward",
+    "deadline": 1797143950
+  },
+  {
+    "atMs": 1797142582462,
+    "event": "from_agent",
+    "method": "session/new",
+    "ok": true,
+    "model": "gemini-4-neon-high"
+  },
+  {
+    "atMs": 1797142583415,
+    "event": "request",
+    "digest": "137df8d5c946767366258a4844ae609e55bb852300797aaeda66c6bd2f881236",
+    "sequence": 1
+  },
+  {
+    "atMs": 1797142588997,
+    "event": "device_tool",
+    "action": "slice",
+    "ok": true,
+    "commandSha256": "c37d3481fe328849ab78261fb26ec2154205595083e638a613d64b33f931b21e",
+    "path": "src/components/AgentChatScreen.tsx",
+    "line": 1280,
+    "sha256": "10cc16fe6df2e5fc8da480e3b88bdd4ecd9d9ac25535f3602830eb59d5f8226d"
+  },
+  {
+    "atMs": 1797142595952,
+    "event": "device_tool",
+    "action": "search",
+    "ok": true,
+    "commandSha256": "7157df6d9e7510d9df280b5197610f4b11692c27879991f2640f14bfc1423826"
+  },
+  {
+    "atMs": 1797142598430,
+    "event": "device_tool",
+    "action": "search",
+    "ok": true,
+    "commandSha256": "9359757f9a2e07833a8f1e70525bc04e38551e12e99163856f3707852e56bb4b"
+  },
+  {
+    "atMs": 1797142602687,
+    "event": "device_tool",
+    "action": "slice",
+    "ok": true,
+    "commandSha256": "ac8b6933fe2ffea2954ce81585fb8e7380b3f509eb5032348029647ba4f4709a",
+    "path": "src/components/AgentChatScreen.tsx",
+    "line": 148,
+    "sha256": "10cc16fe6df2e5fc8da480e3b88bdd4ecd9d9ac25535f3602830eb59d5f8226d"
+  },
+  {
+    "atMs": 1797142622559,
+    "event": "device_tool",
+    "action": "search",
+    "ok": true,
+    "commandSha256": "5eaad2874f998038e3ed4a559a3c3c613feedcaeba3076566d00d2824f8ab86f"
+  },
+  {
+    "atMs": 1797142673996,
+    "event": "device_tool",
+    "action": "preview",
+    "ok": true,
+    "commandSha256": "d544ed79a646ee48949052774c0cf42a0a393a4e595caf2d48fd01d1a6d0e4fa",
+    "outcome": "test_failed",
+    "tests": [
+      {
+        "path": "src/components/AgentChatScreen.tsx",
+        "observedCalls": 1,
+        "bodySha256": "2975b570ab98b09598ccb88dc8930bf18a157f96fc52503357ae6af91a7ff45e",
+        "fixtureSha256": "74d786b75b29b4c9f3f8f7fe4c5d4b55547edce5d86f2a8b1ee610871867aca3",
+        "fixtureState": "passed",
+        "status": "exception",
+        "probeSha256": "ea3da38555cc74aa4c611c592062cfcc2f7d8bfbc4315cabc218959a7552c56f"
+      }
+    ]
+  },
+  {
+    "atMs": 1797142693747,
+    "event": "device_tool",
+    "action": "preview",
+    "ok": false,
+    "commandSha256": "9eaf1190895ac7df0e0735c3b9e88dc53cbfad4f41c77e07c925505e7d7f96bc",
+    "reason": "LIVE_UI_TEST_CHANGED"
+  },
+  {
+    "atMs": 1797142733630,
+    "event": "device_tool",
+    "action": "preview",
+    "ok": true,
+    "commandSha256": "2cdf57c27ced66e9a20fce8947e3b590cfe791efe6e87a4a56b7161e836086d2",
+    "outcome": "test_failed",
+    "tests": [
+      {
+        "path": "src/components/AgentChatScreen.tsx",
+        "observedCalls": 1,
+        "bodySha256": "3d669469094f42cfabb2b929c22d01845f57bca12eec88a80d553db8138b8595",
+        "fixtureSha256": "74d786b75b29b4c9f3f8f7fe4c5d4b55547edce5d86f2a8b1ee610871867aca3",
+        "fixtureState": "passed",
+        "status": "exception",
+        "probeSha256": "cdb532e70e5c4ca7838c363fb08c85ed912e4a660ae2cc35b1fda5b878eb415d"
+      }
+    ]
+  },
+  {
+    "atMs": 1797142789899,
+    "event": "device_tool",
+    "action": "preview",
+    "ok": true,
+    "commandSha256": "7e25afba8cc9bff9be45b1c186004ed709777093b8012a3c2fabe051df1e841c",
+    "outcome": "test_failed",
+    "tests": [
+      {
+        "path": "src/components/AgentChatScreen.tsx",
+        "observedCalls": 1,
+        "bodySha256": "6cc8da32ab275bd2a505b9f2b446ea7a9548d794b895fb8c9a68e3d23fb28737",
+        "fixtureSha256": "74d786b75b29b4c9f3f8f7fe4c5d4b55547edce5d86f2a8b1ee610871867aca3",
+        "fixtureState": "passed",
+        "status": "exception",
+        "probeSha256": "ba502ebf4a73508c663ba4f7b7216c8b2ddcf818874d8ec2195ac5764e1eb3fe"
+      }
+    ]
+  },
+  {
+    "atMs": 1797142835839,
+    "event": "device_tool",
+    "action": "preview",
+    "ok": true,
+    "commandSha256": "5d61d0bbcb9b6efcb3846a1cf0c8a65379092a2f6240400dac9e177d49a08a0c",
+    "outcome": "test_failed",
+    "tests": [
+      {
+        "path": "src/components/AgentChatScreen.tsx",
+        "observedCalls": 1,
+        "bodySha256": "475f074ec277b1032c73b3a840492dc4cf768299c6754728dadfc23e9340f4dd",
+        "fixtureSha256": "74d786b75b29b4c9f3f8f7fe4c5d4b55547edce5d86f2a8b1ee610871867aca3",
+        "fixtureState": "passed",
+        "status": "failed",
+        "probeSha256": "8afb13bbb23f9203861a3ea6f85ba227075f6ef7b47378ff1eed8f8edaa3df28"
+      }
+    ]
+  },
+  {
+    "atMs": 1797142925705,
+    "event": "request",
+    "digest": "8a97998090d8aa16202f0fea72d3d6a3efad247d4c8aebd0644a50b138164542",
+    "sequence": 2
+  },
+  {
+    "atMs": 1797142943652,
+    "event": "device_tool",
+    "action": "slice",
+    "ok": true,
+    "commandSha256": "b66b1c7b4a8a9f6c50abbd439eec81f145b8948c1c0dcef28d7da97d7b1bd8c8",
+    "path": "src/components/AgentChatScreen.tsx",
+    "line": 1290,
+    "sha256": "10cc16fe6df2e5fc8da480e3b88bdd4ecd9d9ac25535f3602830eb59d5f8226d"
+  },
+  {
+    "atMs": 1797142976986,
+    "event": "device_tool",
+    "action": "preview",
+    "ok": true,
+    "commandSha256": "565dbdb1292d82950f8c9c41212daf1020bcdd2f3fcff17600714e1299c3559d",
+    "outcome": "checked",
+    "planDigest": "5d38a19589dd8b850b52ad352719c371308961c0d8b3852930189a07e1d2f69b",
+    "checks": {
+      "outcome": "verified",
+      "typeCheckedFiles": 1,
+      "tests": [
+        {
+          "path": "src/components/AgentChatScreen.tsx",
+          "observedCalls": 1,
+          "bodySha256": "6a08fa3117f8a49e25e76e7e4528c166c1e29aa060a70251d9dc831e02d21ab4",
+          "fixtureSha256": "375981d72cb170cfb2c218f3ed2cacfcd52131a2bf9c60b94ad359145594eab0",
+          "fixtureState": "passed",
+          "status": "passed",
+          "probeSha256": "a0667beaeb5ce9199515250bdc213b109b706a94a53334ea1ba43b1604fd3610"
+        }
+      ]
+    }
+  },
+  {
+    "atMs": 1797142985859,
+    "event": "device_tool",
+    "action": "publish",
+    "ok": true,
+    "commandSha256": "bcaad91fa3f1fcc36d7184ea5596cb2340195466a8789725169acf9f2ac5efe7",
+    "outcome": "committed",
+    "checkedPlanDigest": "5d38a19589dd8b850b52ad352719c371308961c0d8b3852930189a07e1d2f69b",
+    "revId": "r2",
+    "buildId": "hp-4-ac69bb"
+  },
+  {
+    "atMs": 1797142990529,
+    "event": "device_tool",
+    "action": "history",
+    "ok": true,
+    "commandSha256": "cb3554e0dca6c47312bd9ba0653e9cec31ad3fd05e70dd6ce31a0b8764835b20",
+    "head": "r2",
+    "effectiveRev": "r2",
+    "effectiveBuildId": "hp-4-ac69bb",
+    "pendingBuildId": null
+  },
+  {
+    "atMs": 1797143389091,
+    "event": "request",
+    "digest": "e1bda3e54b85d75791fa80c1c0018c12a59ec4edd3f0363ac14cf205cdfc64db",
+    "sequence": 3
+  },
+  {
+    "atMs": 1797143395507,
+    "event": "device_tool",
+    "action": "history",
+    "ok": true,
+    "commandSha256": "cb3554e0dca6c47312bd9ba0653e9cec31ad3fd05e70dd6ce31a0b8764835b20",
+    "head": "r2",
+    "effectiveRev": "r2",
+    "effectiveBuildId": "hp-4-ac69bb",
+    "pendingBuildId": null
+  },
+  {
+    "atMs": 1797143402011,
+    "event": "device_tool",
+    "action": "undo",
+    "ok": true,
+    "commandSha256": "057b9cba7014e4fa90c8c2d2764f0334f9ae482718bbe58f2c8685591faf7d97",
+    "outcome": "committed",
+    "buildId": "hp-5-base",
+    "head": "factory",
+    "effectiveRev": "factory",
+    "effectiveBuildId": "hp-5-base",
+    "from": "r2",
+    "to": "factory",
+    "pendingBuildId": null
+  },
+  {
+    "atMs": 1797143406455,
+    "event": "device_tool",
+    "action": "history",
+    "ok": true,
+    "commandSha256": "cb3554e0dca6c47312bd9ba0653e9cec31ad3fd05e70dd6ce31a0b8764835b20",
+    "head": "factory",
+    "effectiveRev": "factory",
+    "effectiveBuildId": "hp-5-base",
+    "pendingBuildId": null
+  },
+  {
+    "atMs": 1797143556542,
+    "event": "request",
+    "digest": "5309fcae97369133359a0829f05175b2b3e11ad6867b0a60aa1a013d89906e80",
+    "sequence": 4
+  },
+  {
+    "atMs": 1797143564901,
+    "event": "device_tool",
+    "action": "slice",
+    "ok": true,
+    "commandSha256": "dd515c2820cd9bb09c1b83b406a4789a5a05c2aaf09477088daf469151370b2b",
+    "path": "src/components/AgentChatScreen.tsx",
+    "line": 1290,
+    "sha256": "10cc16fe6df2e5fc8da480e3b88bdd4ecd9d9ac25535f3602830eb59d5f8226d"
+  },
+  {
+    "atMs": 1797143603979,
+    "event": "device_tool",
+    "action": "preview",
+    "ok": true,
+    "commandSha256": "1cc65508e7e45ef3c460921ef343a5a3ed1df89e533446c2850f1d72e9baed0f",
+    "outcome": "checked",
+    "planDigest": "04034ff53a265a8807b85600d05b72a6bb17f5092441d023c3355cd99cd11063",
+    "checks": {
+      "outcome": "verified",
+      "typeCheckedFiles": 1,
+      "tests": [
+        {
+          "path": "src/components/AgentChatScreen.tsx",
+          "observedCalls": 1,
+          "bodySha256": "66a36360381d310a19545465d89dcf7627b5cce2d0c39c92d3496c1a0ceb47c4",
+          "fixtureSha256": "a1aadc1a5273ae4b5651c2147716e1548cf82e5809fb17145e63097921cd9808",
+          "fixtureState": "passed",
+          "status": "passed",
+          "probeSha256": "9bd177f22aa962d3b9af85371bd817f77734d5a25b1cbc66ff1ccc155122d7f9"
+        }
+      ]
+    }
+  },
+  {
+    "atMs": 1797143623251,
+    "event": "device_tool",
+    "action": "publish",
+    "ok": true,
+    "commandSha256": "34e2a6fbd2fbb2c4fbee2b9acbe20645b3ed97469a354ebf201bc611327515fb",
+    "outcome": "pending",
+    "checkedPlanDigest": "04034ff53a265a8807b85600d05b72a6bb17f5092441d023c3355cd99cd11063",
+    "revId": "r3",
+    "buildId": "hp-6-6e992e"
+  },
+  {
+    "atMs": 1797143628261,
+    "event": "device_tool",
+    "action": "history",
+    "ok": true,
+    "commandSha256": "cb3554e0dca6c47312bd9ba0653e9cec31ad3fd05e70dd6ce31a0b8764835b20",
+    "head": "r3",
+    "effectiveRev": "factory",
+    "effectiveBuildId": "hp-5-base",
+    "pendingBuildId": "hp-6-6e992e"
+  },
+  {
+    "atMs": 1797143631766,
+    "event": "device_tool",
+    "action": "status",
+    "ok": true,
+    "commandSha256": "c725469e2b09851166cc6c037cb8c4b5d743e9c17da53d43066e6750dd6ec0b5",
+    "ready": false
+  },
+  {
+    "atMs": 1797143711791,
+    "event": "request",
+    "digest": "1c5b8b83a139488a455b2aa4c6118ff664321d813c756b530a3b28d190e54708",
+    "sequence": 5
+  },
+  {
+    "atMs": 1797143715020,
+    "event": "device_tool",
+    "action": "history",
+    "ok": true,
+    "commandSha256": "cb3554e0dca6c47312bd9ba0653e9cec31ad3fd05e70dd6ce31a0b8764835b20",
+    "head": "r3",
+    "effectiveRev": "r3",
+    "effectiveBuildId": "hp-6-6e992e",
+    "pendingBuildId": null
+  },
+  {
+    "atMs": 1797143720454,
+    "event": "device_tool",
+    "action": "undo",
+    "ok": true,
+    "commandSha256": "f2c388008dee8474395c2bf15ff5599f25c7d3c5d1981c138269e5de0e22b4a1",
+    "outcome": "committed",
+    "buildId": "hp-7-base",
+    "head": "factory",
+    "effectiveRev": "factory",
+    "effectiveBuildId": "hp-7-base",
+    "from": "r3",
+    "to": "factory",
+    "pendingBuildId": null
+  },
+  {
+    "atMs": 1797143725433,
+    "event": "device_tool",
+    "action": "history",
+    "ok": true,
+    "commandSha256": "cb3554e0dca6c47312bd9ba0653e9cec31ad3fd05e70dd6ce31a0b8764835b20",
+    "head": "factory",
+    "effectiveRev": "factory",
+    "effectiveBuildId": "hp-7-base",
+    "pendingBuildId": null
+  },
+  {
+    "atMs": 1797143770093,
+    "event": "closed",
+    "ownedForwards": 1,
+    "prompts": 5
+  }
+]

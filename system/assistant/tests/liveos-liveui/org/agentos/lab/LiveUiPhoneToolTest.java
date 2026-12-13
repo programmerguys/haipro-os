@@ -168,10 +168,99 @@ final class LiveUiPhoneToolTest {
             eq("factory",undo.getString("head"),"ordinary undo can reverse the phone tool operation");
             check(same(original,workspace(rig)),"undo restores prior sources and removes only the addition");
             rejects(EXPIRED,() -> call(rig,publish(approved)));
+            guardedUndo(rig,original);
         } finally {
             LiveUiPhoneTool.discardTurn(THREAD,"");
             rig.close();
         }
+    }
+
+    private static JSONObject undo(JSONObject version) throws Exception {
+        return action("undo").put("expectedRev",version.getString("effectiveRev"))
+                .put("expectedBuildId",version.getString("effectiveBuildId"));
+    }
+
+    private static void guardedUndo(Rig rig, Map<String,byte[]> original) throws Exception {
+        JSONObject baseline = call(rig,action("history"));
+        eq("factory",baseline.getString("head"),"history exposes current factory");
+        check(baseline.isNull("parentRevId"),"factory has no parent");
+        rejects("LIVE_UI_ARG_INVALID",() -> call(rig,action("history").put("threadId","other")));
+        rejects("LIVE_UI_ARG_INVALID",() -> call(rig,action("undo")));
+        rejects("LIVE_UI_ARG_INVALID",() -> call(rig,undo(baseline)));
+        call(rig,publish(checked(rig)));
+        JSONObject first = call(rig,action("history"));
+        eq("factory",first.getString("parentRevId"),"history reports the real parent");
+        String parent = first.getString("head");
+        eq(parent,first.getString("effectiveRev"),"confirmed revision");
+        JSONObject addition = new JSONObject().put("path",BADGE_PATH).put("expectSha256","absent").put("content",BADGE);
+        call(rig,publish(call(rig,preview(change(CARD_PATH,CARD,CARD_WITH_BADGE),addition))));
+        JSONObject second = call(rig,action("history"));
+        eq(parent,second.getString("parentRevId"),"one-step target");
+        eq(3,second.getInt("total"),"ordinary undo retained the original history");
+        JSONObject row = second.getJSONArray("revisions").getJSONObject(0);
+        check(row.getBoolean("isCurrent") && row.has("summary") && row.has("changedFiles")
+                && !row.has("files") && !row.has("tree") && !row.has("content"),"history does not export source");
+        rejects("LIVE_UI_ARG_INVALID",() -> call(rig,undo(second).put("steps",2)));
+        rejects("LIVE_UI_ARG_INVALID",() -> call(rig,undo(second).put("expectedBuildId","")));
+        rejects("LIVE_UI_PLAN_STALE",() -> call(rig,undo(first)));
+        rejects("LIVE_UI_PLAN_STALE",() -> call(rig,undo(second).put("expectedRev",parent)));
+        rejects("LIVE_UI_PLAN_STALE",() -> call(rig,undo(second).put("expectedBuildId",first.getString("effectiveBuildId"))));
+        rig.write(THEME_PATH,GOLD);
+        check(!call(rig,action("history")).getJSONObject("workspace").getBoolean("matchesHead"),"draft visible");
+        rejects("LIVE_AUTHOR_DRAFT_EXISTS",() -> call(rig,undo(second)));
+        eq(GOLD,content(rig,THEME_PATH),"undo never captures another writer's draft");
+        rig.write(THEME_PATH,ORANGE);
+        Map<String,byte[]> before = workspace(rig);
+        long floor = rig.appMaxIndex();
+        AtomicBoolean revoke = new AtomicBoolean();
+        rig.beforeShip = () -> revoke.set(true);
+        try {
+            rejects("LIVE_UI_CANCELLED",() -> LiveUiPhoneTool.call(rig.liveui,THREAD,TURN,undo(second),() -> {
+                if (revoke.get()) Thread.currentThread().interrupt();
+                return revoke.get();
+            }));
+            check(revoke.get() && Thread.currentThread().isInterrupted(),"undo cancellation reaches the delivery fence");
+        } finally {
+            Thread.interrupted();
+            rig.beforeShip = null;
+        }
+        check(same(before,workspace(rig)),"undo cancellation restores both a modified and a deleted file");
+        eq(floor,rig.appMaxIndex(),"cancelled undo cannot ship");
+        eq(second.getString("head"),call(rig,action("history")).getString("head"),"cancelled undo preserves HEAD");
+        // Simulate a damaged module ownership record. Another module in this
+        // same undo is still ours. Never deliver a partial removal as success.
+        var config = rigConfig(rig);
+        var actual = config.hotPatch;
+        config.hotPatch = new LiveUiActions.HotPatch() {
+            @Override public JSONObject status(String caller) throws Exception { return actual.status(caller); }
+            @Override public JSONObject moduleGet(String key,String caller) throws Exception {
+                return key.equals(BADGE_PATH) ? new JSONObject().put("origin","unknown") : actual.moduleGet(key,caller);
+            }
+            @Override public JSONObject apply(JSONObject spec,String caller) {
+                throw new AssertionError("unfenced delivery");
+            }
+        };
+        var conflicted = new LiveUiActions(config);
+        rejects("LIVE_UI_OVERLAY_CONFLICT",() -> LiveUiPhoneTool.call(conflicted,THREAD,TURN,undo(second),() -> false));
+        check(same(before,workspace(rig)),"a partial undo restores the original workspace");
+        eq(floor,rig.appMaxIndex(),"incomplete ownership cannot ship");
+        JSONObject reverted = call(rig,undo(second));
+        eq("committed",reverted.getString("outcome"),"undo commit");
+        eq(second.getString("head"),reverted.getString("from"),"source revision");
+        eq(parent,reverted.getString("to"),"target revision");
+        eq(parent,reverted.getString("effectiveRev"),"app confirmed parent");
+        eq(reverted.getString("buildId"),reverted.getString("effectiveBuildId"),"app confirmed build");
+        check(reverted.isNull("pendingBuildId") && reverted.isNull("draft"),"nothing pending");
+        eq(ORANGE,content(rig,THEME_PATH),"previous independent edit retained");
+        eq(CARD,content(rig,CARD_PATH),"parent source restored");
+        check(!workspace(rig).containsKey(BADGE_PATH),"new module gone");
+        rejects("LIVE_UI_PLAN_STALE",() -> call(rig,undo(second)));
+        // Same revision as the first receipt but an entirely different deployment.
+        rejects("LIVE_UI_PLAN_STALE",() -> call(rig,undo(first)));
+        JSONObject factory = call(rig,undo(call(rig,action("history"))));
+        eq("factory",factory.getString("effectiveRev"),"undo to factory");
+        check(same(original,workspace(rig)),"factory restored");
+        eq(3,call(rig,action("history")).getInt("total"),"history preserved after both undos");
     }
 
     private static void race(Rig rig, JSONObject approved) throws Exception {

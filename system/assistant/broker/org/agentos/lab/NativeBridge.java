@@ -759,6 +759,7 @@ final class NativeBridge {
    case "publish" -> "Apply the checked LiveOS change to the running phone interface?";
    case "preview" -> "Compile and check this LiveOS proposal privately without applying it?";
    case "discard" -> "Discard this private LiveOS proposal?";
+   case "undo" -> "Undo the latest LiveOS interface change and restore the previous version?";
    default -> "Allow this agent to inspect LiveOS interface source and version state?";
   };
   if(matchesTool(tool,"events"))return "Allow publishing this conversation event to other conversations that subscribed to it?";

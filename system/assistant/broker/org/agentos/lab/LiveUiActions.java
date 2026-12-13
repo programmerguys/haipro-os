@@ -1053,6 +1053,107 @@ final class LiveUiActions implements LiveOsFamilies.Family, LiveOsFamilies.Insta
         }
     }
 
+    /** Return deployment identity and short history without exporting any source. */
+    JSONObject phoneHistory(String caller) throws Exception {
+        lock.lock();
+        try {
+            JSONObject out = history(10, caller);
+            LiveUiHistory.Rev head = history.head() == null ? null : history.get(history.head());
+            out.put("parentRevId", head == null ? JSONObject.NULL :
+                    head.parentRevId == null ? LiveUiHistory.FACTORY : head.parentRevId);
+            out.remove("factory");
+            out.remove("limits");
+            out.remove("tags");
+            JSONArray rows = out.getJSONArray("revisions");
+            for (int i = 0; i < rows.length(); i++) {
+                JSONObject row = rows.getJSONObject(i);
+                row.remove("files");
+                row.remove("tags");
+                row.remove("baseBuildId");
+            }
+            return out;
+        } finally { lock.unlock(); }
+    }
+
+    /** A native tool undo can only move from the confirmed head to its direct parent.
+     * The shell checkout path deliberately accepts drafts and arbitrary versions. */
+    JSONObject undoAuthor(String caller, String expectedRev, String expectedBuildId,
+                          java.util.function.BooleanSupplier cancelled) throws Exception {
+        lock.lock();
+        try {
+            HotInboxDelivery.AuthorFence fence = new HotInboxDelivery.AuthorFence(cancelled);
+            fence.check();
+            load();
+            LiveUiKit k = requireKit();
+            JSONObject hp = config.hotPatch.status(caller);
+            requireIdle(hp);
+            LiveUiWorkspace ws = workspace();
+            Map<String, byte[]> before = ws.snapshot();
+            authorStamp(caller, k, hp, before);
+            if (!expectedRev.equals(history.head()) ||
+                    !expectedBuildId.equals(hp.getJSONObject("effective").opt("buildId")))
+                throw new HotPatchRejected("LIVE_UI_PLAN_STALE", "re-read the current version before undo");
+            LiveUiHistory.Rev from = history.get(expectedRev);
+            if (from == null || !k.baseBuildId.equals(from.baseBuildId))
+                throw new HotPatchRejected("LIVE_UI_HISTORY_OTHER_BASE", expectedRev);
+            LiveUiHistory.Rev target = from.parentRevId == null ? null : history.resolve(from.parentRevId);
+            if (target != null && !k.baseBuildId.equals(target.baseBuildId))
+                throw new HotPatchRejected("LIVE_UI_HISTORY_OTHER_BASE", target.revId);
+            String to = target == null ? LiveUiHistory.FACTORY : target.revId;
+            Map<String, String> wanted = target == null ? Map.of() : target.tree;
+            Map<String, byte[]> old = new TreeMap<>();
+            boolean restore = false;
+            try {
+                for (String key : LiveUiHistory.diff(from.tree, wanted)) {
+                    fence.check();
+                    byte[] data = null;
+                    if (wanted.containsKey(key)) data = history.readObject(wanted.get(key));
+                    else if (k.files.containsKey(key)) {
+                        data = k.baseline().read(key);
+                        if (data == null || !k.files.get(key).equals(HotPatchSigner.sha256Hex(data)))
+                            throw new HotPatchRejected("LIVE_UI_KIT_INVALID", "baseline damaged: " + key);
+                    }
+                    old.put(key, before.get(key));
+                    if (data == null) ws.delete(key);
+                    else ws.write(key, data);
+                }
+                // Reuse checked compilation to bind the complete workspace, linker
+                // and deployment. Do not claim other writers' overlay modules.
+                JSONObject plan = apply(0, "", true, false, caller, null, Record.NONE, false, null, fence, null);
+                if (!"checked".equals(plan.opt("outcome")))
+                    throw new HotPatchRejected("LIVE_UI_PLAN_STALE", "cannot compile the parent version");
+                // A missing ownership proof normally leaves a foreign module alone.
+                // If that was a member of this revision, partial undo is unsafe.
+                JSONArray removed = plan.getJSONArray("removed");
+                Set<String> planned = new HashSet<>();
+                for (int i = 0; i < removed.length(); i++) planned.add(removed.getString(i));
+                for (String key : old.keySet()) if (!wanted.containsKey(key) && !planned.contains(key))
+                    throw new HotPatchRejected("LIVE_UI_OVERLAY_CONFLICT", "cannot confirm removal of " + key);
+                JSONObject current = config.hotPatch.status(caller);
+                requireIdle(current);
+                if (!expectedBuildId.equals(current.getJSONObject("effective").opt("buildId")))
+                    throw new HotPatchRejected("LIVE_UI_PLAN_STALE", "deployment changed while undoing");
+                fence.check();
+                JSONObject out = apply(10000, "undo → " + to, false, false, caller, null,
+                        Record.NONE, false, plan.getString("planDigest"), fence, null);
+                String outcome = out.getString("outcome");
+                boolean live = outcome.equals("committed") || outcome.equals("pending");
+                if (live) {
+                    history.setHead(target == null ? null : target.revId, out.getString("buildId"));
+                } else {
+                    restore = true;
+                }
+                out.put("from", expectedRev).put("to", to).put("head", live ? to : expectedRev)
+                        .put("draft", JSONObject.NULL).put("restored", restore);
+                JSONObject after = null;
+                try { after = config.hotPatch.status(caller); } catch (Exception unavailable) { /* re-read history */ }
+                return versionState(out, after);
+            } finally {
+                if ((restore || !fence.published()) && !old.isEmpty()) restoreAuthor(ws, old);
+            }
+        } finally { lock.unlock(); }
+    }
+
     JSONObject undo(int steps, long waitMs, String caller) throws Exception {
         if (steps < 1 || steps > 1000) throw new HotPatchRejected("LIVE_UI_ARG_INVALID", "steps must be 1…1000");
         lock.lock();
