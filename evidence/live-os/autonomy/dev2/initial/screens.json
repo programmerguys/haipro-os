@@ -1,0 +1,32 @@
+{
+  "chat-before": {
+    "messageInput": "Message TAKU...",
+    "bounds": "[179,2120][797,2225]",
+    "pngSha256": "38cb4003d34e2178fe089fa75143ab4160b5ec80c08608d00b04182066196334"
+  },
+  "chat-result": {
+    "messageInput": "Ask this phone",
+    "bounds": "[179,2120][797,2225]",
+    "pngSha256": "67d78ee390e7e05b22e58c2eca4697176915da56dc44854fd046913e06aeeb10"
+  },
+  "dynamic-result": {
+    "messageInput": "Ask this phone Sunday",
+    "bounds": "[179,2120][797,2225]",
+    "pngSha256": "6e1eba730c4b53fd59932bcdc57219927c28e404a7b4bf49d8a73c18fff29b8b"
+  },
+  "typing": {
+    "messageInput": "draft427",
+    "bounds": "[179,1345][797,1450]",
+    "pngSha256": "6c0cacd4bf68bf5046a357e14cfecfaa1deed98af14d182224e1983f0e12dd42"
+  },
+  "reopened-with-draft": {
+    "messageInput": "draft427",
+    "bounds": "[179,1345][797,1450]",
+    "pngSha256": "feb8fc12599204d6c1925fddeb0b0941d396c06eee1e30cdd2b90dbaf9acfdf1"
+  },
+  "reopened-clear": {
+    "messageInput": "Ask this phone Sunday",
+    "bounds": "[179,2120][797,2225]",
+    "pngSha256": "9d90bc9c016a2c11505c9df1ec429911a0cd0933d8a121b0c070dfb23a1b662e"
+  }
+}

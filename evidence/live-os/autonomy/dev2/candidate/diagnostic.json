@@ -1,0 +1,196 @@
+{
+  "developmentCase": true,
+  "blindTrial": false,
+  "input": "我经常复制英文问题到主聊天输入框里，单词之间有时会多出好几个空格。希望草稿里有文字，而且出现连续两个或更多普通空格时，旁边就显示一个小按钮「Fix spaces」。点一下，把每处连续的普通空格都缩成一个，保留换行和其他内容，整理后的草稿留在输入框里，不要自动发送。没有多余空格时按钮就隐藏，原来的加号、语音和发送照常使用。",
+  "runtime": "liveos-local",
+  "trace": {
+    "schema": "haipro.live-author/1",
+    "model": "Qwen3-4B-Instruct-2507-Q4_K_M",
+    "steps": [
+      {
+        "tool": "files",
+        "step": 1,
+        "inputTokens": 435,
+        "outputTokens": 9,
+        "cachedTokens": 0,
+        "inferenceMs": 4227,
+        "state": "ok"
+      },
+      {
+        "tool": "files",
+        "step": 2,
+        "inputTokens": 591,
+        "outputTokens": 10,
+        "cachedTokens": 444,
+        "inferenceMs": 1982,
+        "state": "ok"
+      },
+      {
+        "tool": "read",
+        "step": 3,
+        "inputTokens": 742,
+        "outputTokens": 18,
+        "cachedTokens": 601,
+        "inferenceMs": 2585,
+        "path": "src/hooks/composerDraft.ts",
+        "sourceSha256": "3ee6435ee1f0611ba6da08944e06018846de06a1f0c23e5980d0c68387aa0784",
+        "state": "ok"
+      },
+      {
+        "tool": "read",
+        "step": 4,
+        "inputTokens": 1226,
+        "outputTokens": 19,
+        "cachedTokens": 760,
+        "inferenceMs": 6055,
+        "path": "src/hooks/composerDraft.ts",
+        "sourceSha256": "3ee6435ee1f0611ba6da08944e06018846de06a1f0c23e5980d0c68387aa0784",
+        "state": "ok"
+      },
+      {
+        "tool": "read",
+        "step": 5,
+        "inputTokens": 1668,
+        "outputTokens": 19,
+        "cachedTokens": 1245,
+        "inferenceMs": 6842,
+        "path": "src/hooks/composerDraft.ts",
+        "sourceSha256": "3ee6435ee1f0611ba6da08944e06018846de06a1f0c23e5980d0c68387aa0784",
+        "state": "ok"
+      },
+      {
+        "tool": "read",
+        "step": 6,
+        "inputTokens": 2029,
+        "outputTokens": 19,
+        "cachedTokens": 1687,
+        "inferenceMs": 5910,
+        "path": "src/hooks/composerDraft.ts",
+        "sourceSha256": "3ee6435ee1f0611ba6da08944e06018846de06a1f0c23e5980d0c68387aa0784",
+        "state": "ok"
+      },
+      {
+        "tool": "read",
+        "step": 7,
+        "inputTokens": 2443,
+        "outputTokens": 19,
+        "cachedTokens": 2048,
+        "inferenceMs": 7080,
+        "path": "src/hooks/composerDraft.ts",
+        "sourceSha256": "3ee6435ee1f0611ba6da08944e06018846de06a1f0c23e5980d0c68387aa0784",
+        "state": "ok"
+      },
+      {
+        "tool": "read",
+        "step": 8,
+        "inputTokens": 2870,
+        "outputTokens": 19,
+        "cachedTokens": 2462,
+        "inferenceMs": 8175,
+        "path": "src/hooks/composerDraft.ts",
+        "sourceSha256": "3ee6435ee1f0611ba6da08944e06018846de06a1f0c23e5980d0c68387aa0784",
+        "state": "ok"
+      },
+      {
+        "tool": "read",
+        "step": 9,
+        "inputTokens": 3343,
+        "outputTokens": 19,
+        "cachedTokens": 2889,
+        "inferenceMs": 9404,
+        "path": "src/hooks/composerDraft.ts",
+        "sourceSha256": "3ee6435ee1f0611ba6da08944e06018846de06a1f0c23e5980d0c68387aa0784",
+        "state": "ok"
+      },
+      {
+        "tool": "read",
+        "step": 10,
+        "inputTokens": 3761,
+        "outputTokens": 19,
+        "cachedTokens": 3362,
+        "inferenceMs": 9196,
+        "path": "src/hooks/composerDraft.ts",
+        "sourceSha256": "3ee6435ee1f0611ba6da08944e06018846de06a1f0c23e5980d0c68387aa0784",
+        "state": "ok"
+      },
+      {
+        "tool": "read",
+        "step": 11,
+        "inputTokens": 4172,
+        "outputTokens": 19,
+        "cachedTokens": 3780,
+        "inferenceMs": 9183,
+        "path": "src/hooks/composerDraft.ts",
+        "sourceSha256": "3ee6435ee1f0611ba6da08944e06018846de06a1f0c23e5980d0c68387aa0784",
+        "state": "ok"
+      },
+      {
+        "tool": "read",
+        "step": 12,
+        "inputTokens": 4550,
+        "outputTokens": 20,
+        "cachedTokens": 4191,
+        "inferenceMs": 8936,
+        "path": "src/hooks/composerDraft.ts",
+        "sourceSha256": "3ee6435ee1f0611ba6da08944e06018846de06a1f0c23e5980d0c68387aa0784",
+        "state": "ok"
+      },
+      {
+        "tool": "read",
+        "step": 13,
+        "inputTokens": 4867,
+        "outputTokens": 20,
+        "cachedTokens": 4570,
+        "inferenceMs": 10139,
+        "path": "src/hooks/composerDraft.ts",
+        "sourceSha256": "3ee6435ee1f0611ba6da08944e06018846de06a1f0c23e5980d0c68387aa0784",
+        "state": "ok"
+      },
+      {
+        "tool": "read",
+        "step": 14,
+        "inputTokens": 5187,
+        "outputTokens": 20,
+        "cachedTokens": 4887,
+        "inferenceMs": 11050,
+        "path": "src/hooks/composerDraft.ts",
+        "sourceSha256": "3ee6435ee1f0611ba6da08944e06018846de06a1f0c23e5980d0c68387aa0784",
+        "state": "ok"
+      },
+      {
+        "tool": "read",
+        "step": 15,
+        "inputTokens": 5528,
+        "outputTokens": 20,
+        "cachedTokens": 5207,
+        "inferenceMs": 9680,
+        "path": "src/hooks/composerDraft.ts",
+        "sourceSha256": "3ee6435ee1f0611ba6da08944e06018846de06a1f0c23e5980d0c68387aa0784",
+        "state": "ok"
+      },
+      {
+        "tool": "read",
+        "step": 16,
+        "inputTokens": 5857,
+        "outputTokens": 20,
+        "cachedTokens": 5548,
+        "inferenceMs": 13363,
+        "path": "src/hooks/composerDraft.ts",
+        "sourceSha256": "3ee6435ee1f0611ba6da08944e06018846de06a1f0c23e5980d0c68387aa0784",
+        "state": "ok"
+      }
+    ],
+    "phase": "failed",
+    "beforeBuildId": "hp-3-b80272",
+    "code": "LIVE_AUTHOR_STEP_LIMIT"
+  },
+  "afterBuildId": "hp-3-b80272",
+  "workspace": {
+    "modified": [
+      "src/chat/chatText.ts"
+    ],
+    "new": [],
+    "clean": false
+  },
+  "totalInferenceMs": 123807
+}

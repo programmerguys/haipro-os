@@ -1,0 +1,22 @@
+{
+  "method": "Read factory and effective source on emulator. Reconstruct r1 and verify all three full-file hashes against the saved read and edit operations.",
+  "path": "src/chat/chatText.ts",
+  "line": 17,
+  "versions": [
+    {
+      "version": "factory",
+      "sha256": "92ae3605271b92731d32c301898fd9a8e1eb3661cd81f38fa53ce30b10a75943",
+      "expression": "messageTaku: 'Message TAKU...'"
+    },
+    {
+      "version": "r1",
+      "sha256": "0993d8618c1a558ee4b47046e95075806df13fd3dc06ddff22e601dd5d7848d2",
+      "expression": "messageTaku: 'Ask this phone'"
+    },
+    {
+      "version": "r2",
+      "sha256": "feb00b103160d971249dae8a7c88c8903c44e523cbe1bc6116318c9945a94733",
+      "expression": "messageTaku: 'Ask this phone ' + new Date().toLocaleDateString('en-US', { weekday: 'long' })"
+    }
+  ]
+}

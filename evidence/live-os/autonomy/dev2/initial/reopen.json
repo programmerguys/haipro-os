@@ -1,0 +1,18 @@
+{
+  "prior": {
+    "buildId": "hp-3-b80272",
+    "layout": "split-hbc-overlay",
+    "launchAt": 1797122086308,
+    "delivered": true,
+    "committed": true
+  },
+  "reopened": {
+    "buildId": "hp-3-b80272",
+    "layout": "split-hbc-overlay",
+    "launchAt": 1797122261433,
+    "delivered": true,
+    "committed": true
+  },
+  "pidChanged": true,
+  "draftRetained": true
+}

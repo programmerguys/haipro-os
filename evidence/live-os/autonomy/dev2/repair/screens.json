@@ -1,0 +1,34 @@
+{
+  "r2-draft": {
+    "messageInput": "keep705",
+    "focused": true,
+    "hint": "Ask this phone Sunday",
+    "bounds": "[179,1345][797,1450]",
+    "pngSha256": "f20a419eff90fb5e4961b2deaeb3da59e3b5fa97e69c97b646fcc8d225d14c61"
+  },
+  "r1-draft": {
+    "messageInput": "keep705",
+    "focused": true,
+    "hint": "Ask this phone",
+    "bounds": "[179,1345][797,1450]",
+    "pngSha256": "9dce4930a72c68d45b0471be76fc12d3d724e489947e507cfd0443845ca1028c"
+  },
+  "r2-staged": {
+    "messageInput": "keep705z",
+    "focused": true,
+    "hint": "Ask this phone",
+    "bounds": "[179,1345][797,1450]",
+    "pngSha256": "93508f941dbea50165be25b464303edaf42a87600b1f5080ed31c314877faad5"
+  },
+  "r2-after-space": {
+    "messageInput": "keep705z ",
+    "focused": true,
+    "hint": "Ask this phone Sunday",
+    "bounds": "[179,1345][797,1450]",
+    "pngSha256": "d449155d50099f2779d3ce7264b2a25165131496e3960a53cee84fd4533a827c"
+  },
+  "guarded-r2": {
+    "observation": "STEP_LIMIT remained on screen after rejection. The weekday was still present.",
+    "pngSha256": "7bea98719d316484166c8dfac4f827f94d0d0e07f83de9920bc81091b56b57ed"
+  }
+}

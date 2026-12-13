@@ -1,0 +1,197 @@
+{
+  "developmentCase": true,
+  "blindTrial": false,
+  "input": "我经常复制英文问题到主聊天输入框里，单词之间有时会多出好几个空格。希望草稿里有文字，而且出现连续两个或更多普通空格时，旁边就显示一个小按钮「Fix spaces」。点一下，把每处连续的普通空格都缩成一个，保留换行和其他内容，整理后的草稿留在输入框里，不要自动发送。没有多余空格时按钮就隐藏，原来的加号、语音和发送照常使用。",
+  "runtime": "liveos-local",
+  "trace": {
+    "schema": "haipro.live-author/1",
+    "model": "Qwen3-4B-Instruct-2507-Q4_K_M",
+    "steps": [
+      {
+        "tool": "search",
+        "step": 1,
+        "inputTokens": 472,
+        "outputTokens": 12,
+        "cachedTokens": 0,
+        "inferenceMs": 4565,
+        "matches": 0,
+        "state": "ok"
+      },
+      {
+        "tool": "files",
+        "step": 2,
+        "inputTokens": 632,
+        "outputTokens": 10,
+        "cachedTokens": 484,
+        "inferenceMs": 2091,
+        "state": "ok"
+      },
+      {
+        "tool": "files",
+        "step": 3,
+        "inputTokens": 785,
+        "outputTokens": 9,
+        "cachedTokens": 642,
+        "inferenceMs": 2086,
+        "state": "ok"
+      },
+      {
+        "tool": "read",
+        "step": 4,
+        "inputTokens": 937,
+        "outputTokens": 21,
+        "cachedTokens": 794,
+        "inferenceMs": 2852,
+        "path": "src/components/genuiInputs.tsx",
+        "sourceSha256": "2fb8a2b69ed938da01648cb76b4df17f6b12767c94d24ea264acb2ae870d9706",
+        "startLine": 4,
+        "state": "ok"
+      },
+      {
+        "tool": "read",
+        "step": 5,
+        "inputTokens": 1380,
+        "outputTokens": 21,
+        "cachedTokens": 958,
+        "inferenceMs": 7085,
+        "path": "src/components/genuiInputs.tsx",
+        "sourceSha256": "2fb8a2b69ed938da01648cb76b4df17f6b12767c94d24ea264acb2ae870d9706",
+        "startLine": 24,
+        "state": "ok"
+      },
+      {
+        "tool": "read",
+        "step": 6,
+        "inputTokens": 2009,
+        "outputTokens": 21,
+        "cachedTokens": 1401,
+        "inferenceMs": 10245,
+        "path": "src/components/genuiInputs.tsx",
+        "sourceSha256": "2fb8a2b69ed938da01648cb76b4df17f6b12767c94d24ea264acb2ae870d9706",
+        "startLine": 44,
+        "state": "ok"
+      },
+      {
+        "tool": "search",
+        "step": 7,
+        "inputTokens": 2580,
+        "outputTokens": 10,
+        "cachedTokens": 2030,
+        "inferenceMs": 10063,
+        "matches": 6,
+        "state": "ok"
+      },
+      {
+        "tool": "read",
+        "step": 8,
+        "inputTokens": 2914,
+        "outputTokens": 21,
+        "cachedTokens": 2590,
+        "inferenceMs": 7518,
+        "path": "src/components/genuiInputs.tsx",
+        "sourceSha256": "2fb8a2b69ed938da01648cb76b4df17f6b12767c94d24ea264acb2ae870d9706",
+        "startLine": 42,
+        "state": "ok"
+      },
+      {
+        "tool": "read",
+        "step": 9,
+        "inputTokens": 3497,
+        "outputTokens": 21,
+        "cachedTokens": 2935,
+        "inferenceMs": 13353,
+        "path": "src/components/genuiInputs.tsx",
+        "sourceSha256": "2fb8a2b69ed938da01648cb76b4df17f6b12767c94d24ea264acb2ae870d9706",
+        "startLine": 73,
+        "state": "ok"
+      },
+      {
+        "tool": "search",
+        "step": 10,
+        "inputTokens": 4194,
+        "outputTokens": 10,
+        "cachedTokens": 3518,
+        "inferenceMs": 14967,
+        "matches": 0,
+        "state": "ok"
+      },
+      {
+        "tool": "files",
+        "step": 11,
+        "inputTokens": 4352,
+        "outputTokens": 10,
+        "cachedTokens": 4204,
+        "inferenceMs": 4744,
+        "state": "ok"
+      },
+      {
+        "tool": "files",
+        "step": 12,
+        "inputTokens": 4505,
+        "outputTokens": 12,
+        "cachedTokens": 4362,
+        "inferenceMs": 4697,
+        "state": "ok"
+      },
+      {
+        "tool": "read",
+        "step": 13,
+        "inputTokens": 4660,
+        "outputTokens": 21,
+        "cachedTokens": 4517,
+        "inferenceMs": 5872,
+        "path": "src/components/genuiInputs.tsx",
+        "sourceSha256": "2fb8a2b69ed938da01648cb76b4df17f6b12767c94d24ea264acb2ae870d9706",
+        "startLine": 73,
+        "state": "ok"
+      },
+      {
+        "tool": "search",
+        "step": 14,
+        "inputTokens": 4838,
+        "outputTokens": 11,
+        "cachedTokens": 4681,
+        "inferenceMs": 5946,
+        "matches": 4,
+        "state": "ok"
+      },
+      {
+        "tool": "read",
+        "step": 15,
+        "inputTokens": 5123,
+        "outputTokens": 21,
+        "cachedTokens": 4849,
+        "inferenceMs": 9045,
+        "path": "src/components/genuiInputs.tsx",
+        "sourceSha256": "2fb8a2b69ed938da01648cb76b4df17f6b12767c94d24ea264acb2ae870d9706",
+        "startLine": 73,
+        "state": "ok"
+      },
+      {
+        "tool": "read",
+        "step": 16,
+        "inputTokens": 5301,
+        "outputTokens": 21,
+        "cachedTokens": 5144,
+        "inferenceMs": 7541,
+        "path": "src/components/genuiInputs.tsx",
+        "sourceSha256": "2fb8a2b69ed938da01648cb76b4df17f6b12767c94d24ea264acb2ae870d9706",
+        "startLine": 42,
+        "state": "ok"
+      }
+    ],
+    "phase": "failed",
+    "visibleSourceMatches": 0,
+    "beforeBuildId": "hp-3-b80272",
+    "code": "LIVE_AUTHOR_STEP_LIMIT"
+  },
+  "afterBuildId": "hp-3-b80272",
+  "workspace": {
+    "modified": [
+      "src/chat/chatText.ts"
+    ],
+    "new": [],
+    "clean": false
+  },
+  "totalInferenceMs": 112670
+}

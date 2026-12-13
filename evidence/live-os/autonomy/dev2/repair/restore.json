@@ -1,0 +1,128 @@
+{
+  "operation": "liveui/checkout",
+  "operator": "trusted test harness",
+  "targetRevision": "r2",
+  "firstResponse": "pending",
+  "deliveryMs": 2.438,
+  "requestAtMs": 1797124538622,
+  "activeWhileStaged": "hp-4-90dc98",
+  "observedPostponements": [
+    {
+      "time": "09:15:38.725",
+      "reason": "BUSY_INPUT"
+    },
+    {
+      "time": "09:15:38.829",
+      "reason": "BUSY_INPUT"
+    },
+    {
+      "time": "09:15:39.031",
+      "reason": "BUSY_INPUT"
+    },
+    {
+      "time": "09:15:39.434",
+      "reason": "BUSY_INPUT"
+    },
+    {
+      "time": "09:15:40.239",
+      "reason": "BUSY_INPUT"
+    },
+    {
+      "time": "09:15:41.845",
+      "reason": "BUSY_INPUT"
+    },
+    {
+      "time": "09:15:43.851",
+      "reason": "BUSY_INPUT"
+    },
+    {
+      "time": "09:15:45.851",
+      "reason": "BUSY_INPUT"
+    },
+    {
+      "time": "09:15:47.857",
+      "reason": "BUSY_INPUT"
+    },
+    {
+      "time": "09:15:49.865",
+      "reason": "BUSY_INPUT"
+    },
+    {
+      "time": "09:15:51.871",
+      "reason": "BUSY_INPUT"
+    },
+    {
+      "time": "09:15:53.879",
+      "reason": "BUSY_INPUT"
+    },
+    {
+      "time": "09:15:55.888",
+      "reason": "BUSY_INPUT"
+    },
+    {
+      "time": "09:15:57.955",
+      "reason": "BUSY_INPUT"
+    },
+    {
+      "time": "09:15:59.959",
+      "reason": "BUSY_INPUT"
+    },
+    {
+      "time": "09:16:01.964",
+      "reason": "BUSY_INPUT"
+    },
+    {
+      "time": "09:16:03.971",
+      "reason": "BUSY_INPUT"
+    },
+    {
+      "time": "09:16:05.976",
+      "reason": "BUSY_INPUT"
+    },
+    {
+      "time": "09:16:07.982",
+      "reason": "BUSY_INPUT"
+    },
+    {
+      "time": "09:16:09.988",
+      "reason": "BUSY_INPUT"
+    },
+    {
+      "time": "09:16:11.993",
+      "reason": "BUSY_INPUT"
+    },
+    {
+      "time": "09:16:14.000",
+      "reason": "BUSY_INPUT"
+    },
+    {
+      "time": "09:16:16.075",
+      "reason": "BUSY_INPUT"
+    },
+    {
+      "time": "09:16:18.081",
+      "reason": "BUSY_INPUT"
+    },
+    {
+      "time": "09:16:20.089",
+      "reason": "BUSY_INPUT"
+    },
+    {
+      "time": "09:16:22.099",
+      "reason": "BUSY_INPUT"
+    }
+  ],
+  "keyAfterStaging": "KEYCODE_SPACE",
+  "reissued": false,
+  "final": {
+    "buildId": "hp-5-b80272",
+    "layout": "split-hbc-overlay",
+    "launchAt": 1797124584109,
+    "delivered": true,
+    "committed": true
+  },
+  "pidUnchanged": true,
+  "restoredSourceSha256": "feb00b103160d971249dae8a7c88c8903c44e523cbe1bc6116318c9945a94733",
+  "draftAfterSha256": "79fd02df9e70cc51b83deaf70a49546b02b2f5f57d85f851aa5bb468cf5b9b1f",
+  "brokerRecordedToLaunchMs": 45487
+}

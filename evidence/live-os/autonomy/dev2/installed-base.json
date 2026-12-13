@@ -1,0 +1,50 @@
+{
+  "apk": "d5ba0e91e698987f97b2d7893d4bb0df2e4832cf5a628dbb2ffac6bb8dfde1c9",
+  "metadata": {
+    "schema": "haipro.liveos-base/1",
+    "baseBuildId": "factory-c3fc607f843dec760fad68e151eb95182c785f61cfd3170f",
+    "hostAbi": 1,
+    "files": {
+      "vendor.hbc": {
+        "size": 4048089,
+        "sha256": "0b6c39919f0301a46f8452b625098c29aa8530aa0ba5b71b5385ddae3aaea657"
+      },
+      "app.hbc": {
+        "size": 2673296,
+        "sha256": "31ffac9b7a3affc324df602184af316171ccf7bdaac10a47aee35b298fea48fe"
+      },
+      "evolve.zip": {
+        "size": 746297,
+        "sha256": "669bbdc6d90a886d676e97d88f2362e7638936fea323aa6d50d34d845770beef"
+      },
+      "liveui.zip": {
+        "size": 5164895,
+        "sha256": "9c8a640979d49aac5fbffe4d323094616e7c785976b6846c63fcfdc8db3ac9a7"
+      }
+    }
+  },
+  "assets": {
+    "evolve.zip": {
+      "sha256": "669bbdc6d90a886d676e97d88f2362e7638936fea323aa6d50d34d845770beef",
+      "bytes": 746297,
+      "additionalLocalFilesOutsideArchive": 0,
+      "matchingHostFiles": 354
+    },
+    "liveui.zip": {
+      "sha256": "9c8a640979d49aac5fbffe4d323094616e7c785976b6846c63fcfdc8db3ac9a7",
+      "bytes": 5164895,
+      "additionalLocalFilesOutsideArchive": 2443,
+      "matchingHostFiles": 351
+    },
+    "app.hbc": {
+      "sha256": "31ffac9b7a3affc324df602184af316171ccf7bdaac10a47aee35b298fea48fe",
+      "bytes": 2673296,
+      "rebuiltByteIdentical": true
+    },
+    "vendor.hbc": {
+      "sha256": "0b6c39919f0301a46f8452b625098c29aa8530aa0ba5b71b5385ddae3aaea657",
+      "bytes": 4048089,
+      "rebuiltByteIdentical": true
+    }
+  }
+}

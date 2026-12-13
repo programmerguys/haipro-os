@@ -22,7 +22,7 @@ Broker 的配置文件可能与 APK 或系统其他分区所提供的信任不�
 
 ### 复验
 
-在仓库根目录、已启动的无个人数据专用 AVD 中运行。`autonomy.py` 只读，要求指定主用户、模拟器、暂存 Broker 路径与文件摘要。下面对应 Dev0，使用其他构建需要重新冻结。退出码 2 表示配置检查未通过，0 也仅表示所列配置条件满足，不能作为盲测放行。脚本不会证明正在运行的进程就是所列 JAR，也不会证明工具包与活动层内容都已冻结。没有这些独立证明不得签收。
+在仓库根目录、已启动的无个人数据专用 AVD 中运行。`autonomy.py` 只读，要求指定主用户、模拟器、暂存 Broker 路径与文件摘要。下面对应 Dev0，使用其他构建需要重新冻结。退出码 2 表示配置检查未通过，0 也仅表示所列配置条件满足，不能作为盲测放行。Dev0 的默认调用不会证明正在运行的进程就是所列 JAR，也不会证明工具包与活动层内容都已冻结。Dev2 的 `--local-author` 可额外核对运行中的 JAR 映射。没有这些独立证明不得签收。
 
 ```sh
 python3 -B -m unittest flavors/haipro/tests/test_liveos_autonomy.py
@@ -114,3 +114,80 @@ python3 -B flavors/haipro/liveos/acceptance/autonomy.py \
 - [最终配置检查](evidence/live-os/autonomy/dev1/cold-preflight.json)只列出 `MODEL_RUNTIME_MISSING`。该脚本未认证活动 Broker 进程和完整冻结内容，没有检查模型账户。测试环境没有真实 agy 客户端，尚未运行自主盲测。
 - 最终宿主的 Android 单元测试为 1,260 项，无跳过。APK 封装校验 6 项，离线资产校验 117 项，目录发布与恢复 379 项，热签发 JVM 检查 421 项，匹配双 kit 的源码 JVM 检查 6,963 项。测试夹具、模拟器和实际手机各自计数，不混合计算性能或成功率。
 - 复测以 AOSP 硬件 GPU 模拟器为限。单次测试不能证明所有断电时点都可恢复。正式 ROM 开机接管、Pixel 9 实测、G2 和其余门禁仍然独立。新产物只作为开发候选，不覆盖普通 APK 或现用测试手机。
+
+## 2026-12-13 · Dev2 · 用户只说一句话，手机能否自己写入新逻辑
+
+复现环境见[本地改写运行时](docs/live-os/local-author.md)。本节所有运行均为开发诊断，未打开先前封存的独立题。未使用 Pixel 9、个人账号、外部消息或真实用户数据。测试实例是无声、无个人数据、禁网的 AOSP 模拟器。主机准备通用开发包、模型与工具，提交自然语言请求并独立观察。TaskBroker 在 Android 内启动本地推理进程，执行源码操作、编译、签名和热加载。模拟器使用开发签名和临时启动的 Broker，不能证明完整 ROM 自动运行。
+
+### 为什么改推理和源码接口
+
+模拟器原有 agy 后端不可用。放入用户凭证会扩大数据边界，编排固定脚本又无法检验生成能力。选择公开权重的本地模型，运行时没有监听端口。对每个请求独立核验已固定的可执行文件和模型。模型可以写入任意合规的源码片段。命令语法限制的是可调用的工具和参数。大型 TSX 文件超过单个 shell 参数的尺寸。加入字面量搜索、按行和字节限制读取、带 SHA 的唯一匹配替换，避免整文件在设备外往返。
+
+### 初版的两次真实对话
+
+1. 通过普通主聊天输入中文请求，在屏幕点击发送。模型自行搜索英文旧文字，找到 `src/chat/chatText.ts`。三个替换提案没有匹配已读内容，第四次才写入成功。[第一轮记录](evidence/live-os/autonomy/dev2/first.json)对应 r1。独立界面检查显示 `Ask this phone`。
+2. 通过相同会话的 `composer/submit` 追问，让空白输入框增加当天英文星期。模型自行读取、编辑并提交。[第二轮记录](evidence/live-os/autonomy/dev2/followup.json)对应 r2。独立核对[源码与哈希](evidence/live-os/autonomy/dev2/source.json)，新逻辑在模块求值时读取设备日期，真实画面显示 `Ask this phone Sunday`。未验证跨午夜自动刷新。两轮都没有使用 Edit 面板，也没有让开发机投递稿件。
+3. 输入 `draft427` 后占位文字消失。[结束应用进程并重新打开](evidence/live-os/autonomy/dev2/initial/reopen.json)，进程与启动标识改变，草稿保留，运行版本仍是同一热槽。删掉这份测试草稿后星期再次出现。本轮没有验证热切瞬间正在输入的手势、设备整机重启或音频连续性。
+
+两次模型累计推理分别为 48,194 ms 和 17,690 ms，未含启动、摘要校验、其他工具调用和交互验证。第二轮[发布回执](evidence/live-os/autonomy/dev2/initial/r2-publication.json)的链接 1,035 µs、签名 141 µs、投递 4.068 ms，仅用于定位路径，不计入真机速度结论。两轮 `targetEvidence=false`。保留失败标志和独立人工核对的差异。
+
+初版包的实际文件与[清单](evidence/live-os/autonomy/dev2/initial/artifacts.sha256)一致，但[预检](evidence/live-os/autonomy/dev2/initial/preflight.json)无法证明运行中 Broker 的 JAR 身份。ART 解压压缩 DEX 后，映射来自匿名内存。新构建保留四字节对齐的未压缩 DEX，用两次 PID、文件系统设备号和 inode 匹配运行映射。更换 Assistant 与 Broker 后过早启动主聊天，第一次 `LIVE_BASE_HOST_UNTRUSTED`。等新 Broker 能应答后，重启测试应用并再次确认已有授权，返回 `existing`，r2 未丢失。这是手动恢复。Dev1 的冷启动只覆盖首次加载 JS 前 Broker 能恢复的情形。
+
+### 从失败定位模型的能力边界
+
+在[新的四包清单](evidence/live-os/autonomy/dev2/candidate/artifacts.sha256)及[配置核对](evidence/live-os/autonomy/dev2/candidate/preflight.json)完成后，独立 QA 给出一道开发诊断题。主聊天中，含文字且存在连续普通空格的草稿才显示整理动作。点按后应压缩连续空格、保留换行、不发送，原有输入与发送逻辑正常。后续调试使用相同原文，均为已知题回归。未给模型路径、示例代码、验收脚本或本题专属实现。
+
+| 开发构建 | 观察 | 后续改变 |
+|---|---|---|
+| [初次诊断](evidence/live-os/autonomy/dev2/candidate/diagnostic.json) | 16 步内有 14 次读取同一个草稿存储文件，累计推理 123,807 ms，无改写 | 从真实控件标识交叉定位源码 |
+| [等待窗口空闲](evidence/live-os/autonomy/dev2/grounded/retry.json) | 测试 XML 可识别 6 项。运行中系统报告 `could not get idle state`，模型收到 0 个位置，累计推理 112,670 ms，无改写 | 在独立短进程中读取当前窗口，仅确认主用户、前台包、当前窗口与限定角色 |
+| [即时观察](evidence/live-os/autonomy/dev2/window/retry.json) | 7 个源码位置，第 4 步读到正确输入框，第 5 步读到相邻交互，仍循环检索，累计推理 85,597 ms，无改写 | 未产生草稿且有已读源码时，连续 6 步仅查找后重新呈现最近的有限源码，要求提出编辑或说明不能修改的理由。编译和发布仍须另行通过 |
+| [要求编辑或放弃](evidence/live-os/autonomy/dev2/decision/retry.json) | 在 6 步后生成一份修改，3 次编译失败，重复同一指令后中止。已记录各步推理合计 132,675 ms，未计最后触发重复限制的采样 | 返回失败位置附近的真实草稿，拒绝重复叠加同一条失败修改，拒绝原样重新发布 |
+| [带编译现场修复](evidence/live-os/autonomy/dev2/repair/retry.json) | 在第 7 步提交编辑，第 8 步收到第 1360 行语法错误。重新查找后仍未能在 16 步内修正，累计推理 120,685 ms | 现有模型能定位和尝试写代码。下一步要验证它能否在保留相关上下文的情况下只修复失败片段，并对照真实行为验证效果 |
+
+各项均未把整理动作交付到应用。上表的时间为样本内推理之和，模型输出量、失败阶段与冷启动状态不同，不能相除作为速度提升。最终[请求前](evidence/live-os/autonomy/dev2/repair/preflight.json)和[请求后](evidence/live-os/autonomy/dev2/repair/after.json)都核对到运行中的 Broker 和同一 r2，没有遗留源码草稿。已核对[安装包内四份资产](evidence/live-os/autonomy/dev2/installed-base.json)与本地相应文件。该记录不证明设备内解包目录和系统上所有扩展已冻结。
+
+### 反例 · 同一进程、相同文字和热切时机
+
+用受信测试脚本调用版本历史，区别于模型自己决定撤销。仅操作上述专用 AVD，输入未发送的测试文字。界面和权威草稿两条路径分别读取。
+
+1. r2 下输入框聚焦，保持草稿 `keep705`，发出[撤销](evidence/live-os/autonomy/dev2/repair/undo.json)。宿主在同一个 PID 回到 r1。源文件摘要与最初模型产出的 r1 完全一致，输入框仍聚焦，草稿逐字匹配，占位提示不再带星期。
+2. 没有重新点击输入框，直接输入 `z`，草稿变为 `keep705z`。发出一次 [checkout r2](evidence/live-os/autonomy/dev2/repair/restore.json)，调用先返回 `pending`。这时编辑历史指向 r2，运行版本仍是 r1。抓到 26 条 `BUSY_INPUT` 延期记录。输入空格后，宿主在原 PID 自动确认 r2，无第二次投递，草稿保留末尾空格，焦点仍在。[四次控件回读及截图摘要](evidence/live-os/autonomy/dev2/repair/screens.json)可核对占位提示和实际输入。
+3. 回执投递 2.438 ms，Broker 记录时间到宿主新启动计划时间相差 45,487 ms。这里包含测试主动等待和输入保护，没有逐帧采集。这既不是同一口径的端到端计时，也不证明用户每次要等 45 秒。未直接读取输入法的 composing span，不能单凭忙碌标志确定是哪一层输入保护生效。没有验证活动候选词在热切过程中原样保留。
+
+### 能够独立复验的安全边界
+
+独立 Agent 的本地预审发现了排队换引擎、读过一处就能改写整份文件、源文件总量先读后限、工作区和版本发布之间被强杀等反例。以下复验与 PR 评审分开。
+
+- [入队与路由](system/assistant/tests/live-author-turn/org/agentos/lab/LiveAuthorTurnTest.java)覆盖 170 项。普通对话的权限不得升级为改写权限。绑定本地的任务在重新授权、装入 agy、切换 T3、Broker 重启后不能被另一个后端接收。计数替身的外部后端和预取调用均为零。正控验证普通后端仍能收到自己的请求。
+- [提案测试](system/assistant/tests/liveos-liveui/org/agentos/lab/LiveAuthorSessionTest.java)覆盖失败后改草稿、重复检索和放弃修改。已读片段之外的源码不会因一次写入而自动获得授权。测试脚本里的模型响应为协议桩。使用从安装包重新提取的两个工具包，最终 LiveUI 主机测试 7,352 项通过，其中实际编译了 349 个文件。即时观察再分别用主机 XML 和真实 AVD 对照，模型对新增无障碍描述的匹配也只能算控件线索。
+- [热槽测试](system/assistant/tests/liveos-hotpatch/org/agentos/lab/HotPatchHostTest.java)以单独 JVM 在写入、建立硬链接和交给宿主等位置主动 halt。只能在有私有持久化证据证明签名清单仍未发布、文件符合预期时恢复。遇到替换、陌生文件、已封存待交付或缺回执时保留待决。全量真实工具包测试 853 项通过，352 个模块逐字节还原。初次复验混用旧的 `out/next-logs/split-base/app.js` 与本次新工具包，在 `liveEditModel.ts` 失败。按同一 checkout 重新拆包，保留原始的严格匹配要求。
+- 仍有中断窗口。首次 `liveui/bootstrap` 一旦进入系统调用，取消无法撤回已启动的基础准备。提交工作区之后、历史确认之前硬退出，可能留下未发布草稿并使下次改写收到 `LIVE_AUTHOR_DRAFT_EXISTS`。签名清单可能已经交付时，不能凭未找到文件推断没有发布。不能自动清除或重投不确定版本。仍需在隔离环境复验整个上层流程、确认归属并恢复。
+- 执行程序和权重经独立 SHA-256 校验，主机使用实际 GGUF 运行 16 个请求及一个无效语法文件测试。模型的自由生成仍会出错。初次要求输出特定数字时曾出现答案错误和重复，语法约束不能替代语义和行为检查。
+
+### 主机复验命令
+
+按[基线文档](docs/live-os/installed-base.md)构建安装包。以下读取该 APK 的工具包和同一 checkout 的重建拆包，不读用户数据。输出选择一个不存在的临时目录。
+
+```sh
+set -e
+root=$(mktemp -d)
+export HAIPRO_REAL_BASE_APK="$PWD/system/agent-app/out/liveos/TakuAgent.apk"
+node system/agent-app/scripts/build-split-hbc.cjs --out "$root/split"
+export HAIPRO_REAL_BASE="$root/split"
+export HAIPRO_REAL_APP_JS="$root/split/app.js"
+for kind in liveui evolve
+do
+  unzip -p "$HAIPRO_REAL_BASE_APK" "assets/liveos-base/$kind.zip" > "$root/$kind.zip"
+  unzip -q "$root/$kind.zip" -d "$root/$kind"
+done
+export HAIPRO_REAL_LIVEUI_KIT="$root/liveui"
+export HAIPRO_REAL_EVOLVE_KIT="$root/evolve"
+export HAIPRO_REAL_KIT="$root/evolve"
+bash system/assistant/test-livebase-host.sh "$HAIPRO_REAL_BASE_APK"
+for test in liveos-hotpatch liveos-liveui live-author-turn agent-gateway native-routing system-ai broker-notify liveos-families liveauthor-surface
+do
+  bash "system/assistant/test-$test-host.sh"
+done
+python3 -B -m unittest flavors/haipro/tests/test_liveos_autonomy.py
+```
