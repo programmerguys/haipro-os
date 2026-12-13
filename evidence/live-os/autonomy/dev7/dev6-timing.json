@@ -1,0 +1,22 @@
+[
+  {
+    "source": "evidence/live-os/autonomy/dev6/first/turn.json",
+    "wallMs": 162466.264202,
+    "count": 12,
+    "oldSumMs": 143618,
+    "runnerSumMs": 155431,
+    "prefillMs": 64532,
+    "decodeMs": 90892,
+    "omittedMs": 11813
+  },
+  {
+    "source": "evidence/live-os/autonomy/dev6/next/turn.json",
+    "wallMs": 150289.987821,
+    "count": 12,
+    "oldSumMs": 130656,
+    "runnerSumMs": 144375,
+    "prefillMs": 70812,
+    "decodeMs": 73558,
+    "omittedMs": 13719
+  }
+]

@@ -18,13 +18,37 @@ class SemanticCheck(unittest.TestCase):
             self.assertEqual(proc.returncode, 0)
             self.assertEqual(proc.stderr, b'')
             response = json.loads(proc.stdout)
+            if 'effectCalls' in response:
+                self.assertTrue(response['probeReady'] and response['callbackVerified'])
+                self.assertEqual(response['errors'], [])
+                paths = response['effectCalls']
+                self.assertTrue(1 <= len(paths) <= 8)
+                self.assertEqual(len(paths), len(set(paths)))
+                for item in paths:
+                    self.assertTrue(1 <= len(item.split('.')) <= 4)
+                    for segment in item.split('.'):
+                        self.assertRegex(segment, r'^[a-zA-Z_$][a-zA-Z0-9_$]{0,47}$')
+                        self.assertFalse(segment.startswith('__'))
+                        self.assertNotIn(segment, ('constructor', 'prototype', 'globalThis', 'eval'))
             if 'callbackVerified' in response:
                 self.assertIs(response['callbackVerified'], True)
                 self.assertIn('callbackSpan', json.loads(payload))
             else:
                 self.assertEqual(set(response), {'ok', 'errors'})
             for item in response['errors']:
-                self.assertLessEqual(set(item), {'code', 'line', 'column', 'member', 'available', 'usageLines', 'callback'})
+                self.assertLessEqual(set(item), {'code', 'line', 'column', 'member', 'available', 'usageLines', 'callback', 'readBindings'})
+                if 'readBindings' in item:
+                    self.assertIs(item, response['errors'][0])
+                    self.assertTrue(1 <= len(item['readBindings']) <= 2)
+                    for binding in item['readBindings']:
+                        self.assertEqual(set(binding), {'line', 'name', 'members'})
+                        self.assertIn(binding['line'], item['usageLines'])
+                        self.assertIsInstance(binding['members'], list)
+                        self.assertLessEqual(len(binding['members']), 8)
+                        self.assertEqual(len(set(binding['members'])), len(binding['members']))
+                        for name in [binding['name'], *binding['members']]:
+                            self.assertRegex(name, r'^[A-Za-z_$][A-Za-z0-9_$]{0,47}$')
+                            self.assertFalse(name.startswith('__'))
                 if 'usageLines' in item:
                     lines = item['usageLines']
                     self.assertTrue(all(type(n) is int and n > 0 for n in lines))
@@ -113,6 +137,99 @@ class SemanticCheck(unittest.TestCase):
         self.assertEqual(lines[2:], [7])  # Never repeat the outer initializer.
         self.assertNotIn('publish(777)', json.dumps(result))
 
+    def read_error(self, lines):
+        before = '\r\n'.join(['function view(bus:{notify(n:any):void}, holder:any) {',
+                              '  const ref = holder;',
+                              '  const sibling = () => {', *lines, '  };',
+                              '  const change = () => { return 0; };', '}'])
+        after = before.replace('return 0;', 'const ref = bus.absent; bus.notify(ref);')
+        return self.request(before, after)['errors'][0]
+
+    def test_read_members_follow_only_local_accesses(self):
+        issue = self.read_error([
+            '    const sample = ref.active ? ref.item : null;',
+            '    sample?.left; sample.left; sample.right;',
+            '    { const sample = ref; sample.notMine; }',
+            '    const foreign = () => sample.nested;',
+            '    function another(){ sample.notHere; }',
+            '    sample.method(); sample["indexed"];',
+            '    // sample.ignored',
+            '    /* sample.note */ "sample.text"; `sample.name`;',
+            '    sample.write = true; delete sample.deleted; sample.count++;',
+            '    if (sample) { bus.notify(sample.next); }',
+        ])
+        self.assertEqual(issue['readBindings'],[
+            {'line':4, 'name':'sample', 'members':['left', 'right', 'next']}])
+
+    def test_read_members_omit_calls_and_obey_identifier_limits(self):
+        for initializer in ['ref.make()', 'new ref.factory()', 'ref.current || ref.get()']:
+            issue = self.read_error(['    const input = '+initializer+';', '    input.value;'])
+            self.assertIn(4, issue['usageLines'])
+            self.assertNotIn('readBindings', issue)
+        self.assertNotIn('readBindings', self.read_error(['    const '+('a'*49)+' = ref.current;']))
+        issue = self.read_error(['    const input = ref.current;',
+                                 '    input.__internal; input.' + 'x'*49 + ';',
+                                 '    ' + ' '.join(f'input.value{i};' for i in range(12))])
+        self.assertEqual(issue['readBindings'][0]['members'], [f'value{i}' for i in range(8)])
+        issue = self.read_error(['    const input = ref.current;', ' ' * 4096 + 'input.distant;'])
+        self.assertEqual(issue['readBindings'][0]['members'], [])
+
+    def test_example_rejects_nested_mutations_and_sequences(self):
+        for expr in ('(ref.count++, ref.item)', 'ref.arr[ref.index++]', 'ref.arr[--ref.index]',
+                     '(delete ref.item) ? null : ref.item', 'ref.item ?? (ref.item = holder.fallback)',
+                     '(ref.a, ref.item)', 'ref.item ??= holder.fallback', 'ref.count += 1',
+                     'ref.flag &&= holder.ok', 'ref.count--', '++ref.count', 'ref.make(ref.count++)'):
+            for example in ([f'    const value = {expr};', '    void value.safe;'],
+                            [f'    const value = {expr};', '    bus.notify(value.safe);'],
+                            [f'    bus.notify({expr});']):
+                with self.subTest(example=example):
+                    issue = self.read_error(example)
+                    self.assertNotIn('readBindings', issue)
+                    self.assertNotIn('usageLines', issue)
+        clean = self.read_error(['    const value = !ref.empty ? ref.item : null;',
+                                 '    bus.notify(value?.safe);'])
+        self.assertEqual(clean['usageLines'], [4,5])
+        chain = self.read_error(['    bus.notify(1);', '    ref.done(ref.index++);'])
+        self.assertNotIn('usageLines', chain)
+        uses = self.read_error(['    const value = ref.item;', '    ref.count += value.later;',
+                                '    void value.separate;'])
+        self.assertEqual(uses['readBindings'][0]['members'], ['separate'])
+
+    def test_read_members_ignore_wrapped_method_calls(self):
+        issue = self.read_error(['    const value = ref.current;',
+                                 '    void (value.execute)(); void (value.action as any)();',
+                                 '    void (value.task!)?.(); void ((value.work satisfies any))();',
+                                 '    new (value.factory as any)(); (value.tag)`x`;',
+                                 '    bus.notify((value.field as any));'])
+        self.assertEqual(issue['readBindings'], [{'line':4, 'name':'value', 'members':['field']}])
+
+    def test_read_members_exclude_call_chain_local(self):
+        issue = self.read_error(['    const payload = ref.item;',
+                                 '    bus.notify(payload.tag);',
+                                 '    const independent = ref.item;',
+                                 '    void independent.hint;'])
+        self.assertEqual(issue['usageLines'], [4,5,6])
+        self.assertEqual(issue['readBindings'], [{'line':6,'name':'independent','members':['hint']}])
+
+    def test_read_members_only_for_admitted_rows(self):
+        issue = self.read_error(['    const first = ref.current;', '    first.far;',
+                                 '    const second = ref.current;', '    second.close;',
+                                 '    const last = ref.current;'])
+        self.assertEqual(issue['usageLines'], [8,6])
+        self.assertEqual(issue['readBindings'], [
+            {'line':8,'name':'last','members':[]},
+            {'line':6,'name':'second','members':['close']},
+        ])
+
+    def test_read_members_exclude_changed_uses(self):
+        before = ('function view(bus: {}, holder:any) {\n  const ref = holder;\n'
+                  '  const previous = () => {\n    const item = ref.current;\n'
+                  '    item.original;\n    item.before;\n  };\n'
+                  '  const edit = () => { return 0; };\n}')
+        after = before.replace('item.before;', 'item.proposed;').replace('return 0;', 'const ref = bus.absent;')
+        issue = self.request(before, after)['errors'][0]
+        self.assertEqual(issue['readBindings'],[{'line':4,'name':'item','members':['original']}])
+
     def test_usage_lines_require_preexisting_evidence(self):
         before = ('type Store={save():void};\n'
                   'function screen(m:Store){\n'
@@ -162,6 +279,53 @@ class SemanticCheck(unittest.TestCase):
                 callbackSpan=f"{start}:{start+len(body)}")).encode())
             self.assertTrue(response['callbackVerified'])
             self.assertNotIn('probeReady',response)
+
+    def callback(self, prefix, body, *, suffix='}', head='()', span=True):
+        begin = prefix + 'return ' + head + ' => '
+        size = lambda s: len(s.encode('utf-16-le')) // 2
+        request = dict(path='src/Scope.ts',before='',after=begin+body+suffix)
+        if span:
+            request['callbackSpan'] = f'{size(begin)}:{size(begin+body)}'
+        return self.invoke(json.dumps(request).encode())
+
+    def test_spies_only_for_outer_effect_calls(self):
+        prefix = ('interface Gate {open(n:number):void; close?():void; read():number;}'
+                  'function run(g:Gate, setLevel:(n:number)=>void, cond:boolean) {'
+                  'const ping=()=>{}; function refresh(){}; const emoji="🚲";')
+        body = ('{if (cond) g.open(g.read()); else { g.close?.(); } const n=g.read(); '
+                'setLevel(n); g.open(2); ping(); refresh(); void g.read(); return g.read();}')
+        response = self.callback(prefix, body)
+        self.assertEqual(response['effectCalls'], ['g.open','g.close','setLevel','ping','refresh'])
+        self.assertNotIn('effectCalls', self.callback(prefix, body, span=False))
+        for head in ('async ()', '(source: string)'):
+            self.assertNotIn('effectCalls', self.callback(prefix, body, head=head))
+        self.assertNotIn('effectCalls', self.callback(prefix, '{g.open(1); g.absent();}'))
+
+    def test_spies_reject_dynamic_global_and_shadowed_calls(self):
+        prefix = ("import {run} from 'external'; declare const observer:()=>void;"
+                  "function stage(notify:()=>void, deck:{pop():void}, other:()=>void, "
+                  "names:string[], secret:any, key:'pop'){const alias=Object.keys;")
+        body = ("{const local=()=>{}; local(); function emit(){} emit(); "
+                "{ const notify=()=>{}; notify(); } const nested=()=>{other()}; "
+                "deck[key](); deck['pop'](); run(); observer(); JSON.parse('0'); "
+                "names.pop(); names.join(); alias({}); secret.jump(); "
+                "notify.call(null); notify();}")
+        self.assertEqual(self.callback(prefix,body)['effectCalls'], ['notify'])
+
+    def test_spies_ignore_locally_typed_imports_and_global_aliases(self):
+        prefix = ("import {external} from 'other'; function fn(){"
+                  "const alias:()=>void=external; const names:(obj:any)=>string[]=Object.keys; "
+                  "const channel:{emit():void}=external; const send={emit(){}};")
+        body = "{alias(); names({}); channel.emit(); send.emit();}"
+        self.assertEqual(self.callback(prefix,body)['effectCalls'], ['send.emit'])
+
+    def test_spies_limit_depth_and_count(self):
+        prefix = ('function view(panel:{a:{b:{c():void; d:{e():void}}}; '
+                  '__proto__():void; prototype():void; constructor():void},'
+                  + ','.join(f'x{i}:()=>void' for i in range(12)) + '){')
+        body = ('{panel.a.b.c(); panel.a.b.d.e(); panel.__proto__(); panel.prototype(); '
+                'panel.constructor(); ' + ''.join(f'x{i}();' for i in range(12)) + '}')
+        self.assertEqual(self.callback(prefix,body)['effectCalls'], ['panel.a.b.c',*[f'x{i}' for i in range(7)]])
 
     def test_exact_callback_span(self):
         prefix = 'declare const Row:any; const name="🧭"; const panel = <Row act={() => '

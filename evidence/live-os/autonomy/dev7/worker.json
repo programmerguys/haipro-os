@@ -1,0 +1,102 @@
+{
+  "scope": "Standalone checker replay on offline AVD",
+  "sourceSha256": "10cc16fe6df2e5fc8da480e3b88bdd4ecd9d9ac25535f3602830eb59d5f8226d",
+  "rejectedSha256": "ce7d898426a051209613f36276b7b6340e300eda981319955fd160385c75ff98",
+  "hostMatchesAndroid": true,
+  "before": {
+    "sha256": "0c3319e30b83f29ee07eac329822674f77ae8eadd51ea44d76a70201585ada2b",
+    "reply": {
+      "ok": true,
+      "errors": [
+        {
+          "callback": [
+            91118,
+            91543
+          ],
+          "usageLines": [
+            1241,
+            1242,
+            1243,
+            1244,
+            1245,
+            1226,
+            1227,
+            1228,
+            1324
+          ],
+          "available": [
+            "draft",
+            "onRemoveAttachment",
+            "threads",
+            "onDraftChange",
+            "onAddPlugin",
+            "workspaces",
+            "loading",
+            "onClearQuote",
+            "draftReady",
+            "busy",
+            "onRetrySubmission",
+            "error"
+          ],
+          "code": 2339,
+          "line": 1299,
+          "column": 31,
+          "member": "caret"
+        }
+      ]
+    }
+  },
+  "after": {
+    "sha256": "cd9f5bf870d1822f520926f108768395ea391b979627bdad9c758eb73b2d9697",
+    "reply": {
+      "ok": true,
+      "errors": [
+        {
+          "readBindings": [
+            {
+              "line": 1324,
+              "name": "range",
+              "members": [
+                "start",
+                "end"
+              ]
+            }
+          ],
+          "callback": [
+            91118,
+            91543
+          ],
+          "usageLines": [
+            1241,
+            1242,
+            1243,
+            1244,
+            1245,
+            1226,
+            1227,
+            1228,
+            1324
+          ],
+          "available": [
+            "draft",
+            "onRemoveAttachment",
+            "threads",
+            "onDraftChange",
+            "onAddPlugin",
+            "workspaces",
+            "loading",
+            "onClearQuote",
+            "draftReady",
+            "busy",
+            "onRetrySubmission",
+            "error"
+          ],
+          "code": 2339,
+          "line": 1299,
+          "column": 31,
+          "member": "caret"
+        }
+      ]
+    }
+  }
+}

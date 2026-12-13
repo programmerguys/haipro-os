@@ -1,0 +1,18 @@
+{
+  "preflightOnly": true,
+  "accountChecked": false,
+  "promptSubmitted": false,
+  "activeBrokerVerified": true,
+  "splitAndKitsPinned": false,
+  "eligibleForBlindTrial": false,
+  "configurationChecksSatisfied": true,
+  "problems": [],
+  "localAuthorFilesVerified": true,
+  "runtimeReportedVerified": false,
+  "activeBrokerEvidence": "matched",
+  "workspaceModified": false,
+  "workspaceRevision": "factory",
+  "workspaceDraft": false,
+  "engine": "agy",
+  "artifactsSha256": "8634b28a00e8de11b00e4042c1b03cd0800900318e4f8a9e4b4ee2536bcef7a4"
+}

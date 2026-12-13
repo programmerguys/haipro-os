@@ -53,12 +53,25 @@ LiveOS diagnostic 90001 (`LIVE_UI_HOOK_IN_HANDLER`) also blocks direct calls to 
 hooks inside JSX event handlers. Use bindings from the enclosing component. Indirect calls and
 custom hooks can escape this check. Exercise the changed interaction before claiming success.
 The first new member error can point to existing callback usage. These examples are read-only.
+The checker can report field names observed on the same local binding. The author can use
+these as hints while generating a raw block or abstaining. No source from an example is
+automatically applied. The same compiler, scope, test and confirmation rules apply.
+Private step records include the compiler location and diagnostic fingerprint, and the
+size, line count and digest of the submitted repair. Failed attempts also consume time.
 A scoped callback repair must match exactly one newly parsed arrow body or it is refused.
 When `localAuthor.callbackTestConfigured` is true on an offline test AVD, an AST-scoped callback
 repair must pass the isolated Hermes test before publication can be confirmed. The agent supplies
 synthetic global bindings and a boolean check. The phone supplies the exact proposed body.
+For verified calls whose returned values are unused, the compiler can suggest recorder
+paths on the actual receivers. The isolated VM records the latest arguments on
+`observed.<method>`. When recorders are present, another fresh process must first
+evaluate the setup and establish a false initial assertion. `invalid_fixture` refuses
+the test before the candidate is called. No fixture function reaches the real UI.
 The assertion must change from false to true and stay false around an empty callback in a fresh
-runtime. Exceptions, timeouts, missing proof or a changed APK prevent confirmation.
+runtime. After an assertion failure or exception the model may revise the same body once.
+The device rechecks the block and replays the identical fixture and assertion. It records
+the same fixture digest for both executions and requires explicit publication after success.
+A timeout, failed retry, missing proof or changed APK prevents confirmation.
 `callbackProbeSha256` identifies the expected APK. This mode covers synchronous plain JavaScript
 body repairs with no parameters only. With this mode active,
 `LIVE_AUTHOR_PROBE_CONFIGURATION` means a missing type check or an invalid configured digest.

@@ -1,0 +1,55 @@
+{
+    "scope": "synthetic isolated recorder regression",
+    "apkSha256": "9d39fa54f1bbf37d3651afabcc62270f384d5072b527bafa08aff46328606540",
+    "cases": [
+        {
+            "status": "passed",
+            "isolatedUid": 99012,
+            "pid": 19740,
+            "sha256": "466c9b1ff6bc49a13cf7db4547b9bc299085b43e469fcb552e7925d920298afa",
+            "case": "preflight"
+        },
+        {
+            "status": "failed",
+            "isolatedUid": 99013,
+            "pid": 19822,
+            "sha256": "07c3fe0a0416c5469d4b7226082d353fdb5f67cad9219d46ae973252320259f2",
+            "case": "wrongResult"
+        },
+        {
+            "status": "passed",
+            "isolatedUid": 99014,
+            "pid": 19938,
+            "sha256": "341a973fef660d4c3dee55ee23a19bbb96261bd0fcea952eb69b9e11cbe72033",
+            "case": "success"
+        },
+        {
+            "status": "exception",
+            "isolatedUid": 99015,
+            "pid": 19989,
+            "sha256": "795d1a6c806d37b715edc1a67c250b42e02399eaad8d71690d99c08c4272096c",
+            "case": "replaceGlobal"
+        },
+        {
+            "status": "exception",
+            "isolatedUid": 99016,
+            "pid": 20063,
+            "sha256": "e03f7d89a6fc7ba99ac3f336116d361df1896df545e880220f4d78cc9542a5d5",
+            "case": "replaceSlot"
+        },
+        {
+            "status": "exception",
+            "isolatedUid": 99017,
+            "pid": 20151,
+            "sha256": "d8d866f2f2dfffa6f6c60d76903b1a01b4539b194510bdbd878ecd27849a296c",
+            "case": "replaceValue"
+        },
+        {
+            "status": "passed",
+            "isolatedUid": 99018,
+            "pid": 20199,
+            "sha256": "341a973fef660d4c3dee55ee23a19bbb96261bd0fcea952eb69b9e11cbe72033",
+            "case": "recovery"
+        }
+    ]
+}

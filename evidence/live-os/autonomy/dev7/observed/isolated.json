@@ -1,0 +1,44 @@
+{
+  "scope": "Archived synthetic input, original test and independent diagnostics. No change to publication decision.",
+  "setup": "globalThis.props = {draft: \"Hello world\", draftSessionId: \"session123\"}; globalThis.caretNow = 6; globalThis.selection = {current: {threadId: \"session123\", range: {start: 3, end: 7}}};\n;globalThis.observed=Object.create(null);\nif(!Object.prototype.hasOwnProperty.call(globalThis,'props'))throw Error();\nglobalThis.observed.onDraftChange=[];\nglobalThis.props.onDraftChange=(...args)=>{globalThis.observed.onDraftChange=args;};\nglobalThis.observed.placeCaret=[];\nglobalThis.placeCaret=(...args)=>{globalThis.observed.placeCaret=args;};\n",
+  "check": "observed.onDraftChange[0] === '[ ] Hello world'",
+  "body": "{  \n  const marker = \"[ ] \";  \n  let newText = props.draft;  \n  const caret = caretNow;  \n  const range = selection.current?.threadId === props.draftSessionId ? selection.current.range : null;  \n\n  if (range) {  \n    newText = newText.substring(0, range.start) + marker + newText.substring(range.end);  \n  } else {  \n    newText = newText.substring(0, caret) + marker + newText.substring(caret);  \n  }  \n\n  props.onDraftChange(newText);  \n  placeCaret(newText, caret + marker.length);  \n}",
+  "bodySha256": "f23923294ba8891a100f2f9c1f21e035b1f931e3651afe8d95814acc0e6f947d",
+  "fixtureSha256": "c9e678c6c4a9ceb7bdf432b688470e7677beafe4e8999e63a84b2f41e3790e56",
+  "probeSha256": "29f619727542a9504b7db4d121e09c34af6cfc560520fd0b06e2b0c53ddeda32",
+  "exact": {
+    "status": "failed",
+    "isolatedUid": 99008,
+    "pid": 19083,
+    "sha256": "29f619727542a9504b7db4d121e09c34af6cfc560520fd0b06e2b0c53ddeda32"
+  },
+  "independentDiagnostics": {
+    "selectedTextReplaced": {
+      "assertion": "observed.onDraftChange[0] === 'Hel[ ] orld'",
+      "receipt": {
+        "status": "passed",
+        "isolatedUid": 99009,
+        "pid": 19127,
+        "sha256": "f0d849e28d00766ac93a0174e58f7309cea3b3c26c7f575e2d597de8a09e106b"
+      }
+    },
+    "desiredCaret": {
+      "assertion": "observed.placeCaret[1] === 7",
+      "receipt": {
+        "status": "failed",
+        "isolatedUid": 99010,
+        "pid": 19172,
+        "sha256": "0785eba704e89cac41721cd6d23108dc9f09e7865fcaf4f6a94c95f80715a5bb"
+      }
+    },
+    "actualCaret": {
+      "assertion": "observed.placeCaret[1] === 10",
+      "receipt": {
+        "status": "passed",
+        "isolatedUid": 99011,
+        "pid": 19215,
+        "sha256": "bd98a492058dd8b25263042f7ab741959b9f6b25ee3d6370c01b6455094219cf"
+      }
+    }
+  }
+}

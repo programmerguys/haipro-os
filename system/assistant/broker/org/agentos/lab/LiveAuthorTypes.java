@@ -71,7 +71,11 @@ final class LiveAuthorTypes {
                     && after.charAt(start) == '{' && after.charAt(end-1) == '}')
                 problem.put("callback", new JSONArray().put(start).put(end));
             JSONArray locations = contextLines(before, after, error.optJSONArray("usageLines"));
-            if (locations.length() != 0) problem.put("contextLines", locations);
+            if (locations.length() != 0) {
+                problem.put("contextLines", locations);
+                JSONArray bindings = error.optJSONArray("readBindings");
+                if (bindings != null && bindings.length() <= 2) problem.put("readBindings",bindings);
+            }
             return new JSONObject().put("outcome","compile_failed").put("typeCheckedFiles",checked)
                     .put("errors",new JSONArray().put(problem));
         }

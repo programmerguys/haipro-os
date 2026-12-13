@@ -22,6 +22,18 @@
 
 出现可定位的错误时，仅允许重写上次的修改或放弃。若模型截断了既有控件，保留原标签和处理器，修复范围限定在新增的兄弟节点。修复稿再次试编译。确认发布时用相同的工作区和计划摘要重验。当错误位于回调且外层结构未变时，可把修复限定到该函数体内。检查器只返回同文件用法的行号和回调范围，Broker 再从已核对的源码中提取只读示例。修复结果必须通过独立的语法树范围核验。协议细节见[类型检查器说明](../../flavors/haipro/liveos/typecheck/README.md)。发生撤权、版本冲突或不确定的投递回执时，检查 `liveui/history`、`liveui/status` 和 `livecap/runtime` 后再决定下一步。草稿和已发送消息不随代码回滚。
 
+## 生成和修复回调
+
+仅在首次语法树检查已识别箭头函数体时，模型可以直接返回一个 JavaScript 块或 `SKIP`。这样可以保留真实的换行、引号和正则转义。普通编辑、测试和发布仍使用结构化命令。已有声明、后续读取的成员和消费计算结果的调用均只作提示，不授予新的编辑范围。提示来自当前源码的符号绑定和未变化的整行，不含场景实现。
+
+当检查器确认函数体内直接调用外层函数，且不消费其返回值时，可给出 `effectCalls`。测试模型负责准备合成输入、原有父对象和预期结果，隔离环境在已确认的对象路径上安装记录器。`observed.<末段名>` 初始为空数组，调用后保存最近一次的实参。路径冲突、原型字段和无法核验的回执按失败处理。没有识别到路径时仍可由模型自行提供纯 JavaScript 测试。
+
+有记录器时，系统在另一个隔离进程里预先运行准备代码并核对初始断言严格为假。出现 `invalid_fixture` 后不触发候选函数，也不让模型据此改动它。预检不能判断样本的数值是否合法，也不能证明人类需求与模型预期一致。
+
+若通过预检后隔离测试的断言不成立或回调抛错，模型可在同一范围再修复一次。设备不接受模型替换测试，重新核验新代码后直接重放同一组准备代码和断言。两次记录中的 `fixtureSha256` 必须一致，`probeSha256` 绑定当次完整输入，`bodySha256` 绑定当次函数体。超时、二次失败、范围变化和证据不符均停止发布。
+
+排查时，在私有任务记录中对比 `diagnosticKind`、`diagnosticSha256`、`problemLine`、`problemColumn` 与函数体的行数、字节数和摘要。历史回合中被提前拒绝的重复生成可能不在 `steps` 中。以 `timings.calls` 中的 `runner.elapsed_ms` 汇总推理耗时，另报 `timings.elapsedMs` 整体时长，自动重放不增加模型调用。
+
 ## 在隔离进程中测试回调
 
 [可选的设备端测试程序](../../flavors/haipro/liveos/probe/README.md)仅供无账号、离线的 ARM64 AOSP 模拟器。先按说明安装，再给下方 Broker 增加 `-Dhaipro.liveui.probeSha256=<已安装 LiveProbe.apk 的 SHA-256>`，并保留 `-Dhaipro.liveui.checkTypes=1`。`liveui/status` 返回 `localAuthor.callbackTestConfigured`、`callbackProbeSha256`。两者只描述配置。
@@ -39,7 +51,7 @@
 | [模型权重](https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/blob/a06e946bb6b655725eafa393f4a9745d460374c9/Qwen3-4B-Instruct-2507-Q4_K_M.gguf) | 2,497,281,120 字节，SHA-256 `3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597` |
 | ARMv8.2-A 版本 | SHA-256 `7218bb9ce3f46110f192286c08e44a6d07ee973b46d6c47e52cd99b61cb80aa7`，CPU 具备 dotprod、FP16 |
 | 通用 ARM64 版本 | SHA-256 `201e35b09531db38aa2bcfeb876037f7691c366433201e761d514ce4642740b3` |
-| 类型检查器 | `/data/liveos-author/checker`，0500，SHA-256 `0c3319e30b83f29ee07eac329822674f77ae8eadd51ea44d76a70201585ada2b`，随包保留许可和声明 |
+| 类型检查器 | `/data/liveos-author/checker`，0500，SHA-256 `b3eefab7c41698f54e3a37550febc6e2aad2c9e15990ec05b7ad57dad25010a7`，随包保留许可和声明 |
 | 程序和模型 | `/data/liveos-author` 由 root 独占，0700。内部 `runner` 为 0500，`model.gguf` 为 0400，常规文件，无链接。以对应的经核验摘要启动。构建不匹配时停下核实构建工具与源材料 |
 
 权重单独取得并校验，不随源码或交付包分发。部署前在主机计算文件摘要，部署后再从模拟器回读核对。实验不使用外部模型账号、镜像中的令牌或代理。禁用测试实例的数据和 Wi-Fi，禁用其虚拟以太网，检查不存在对外默认路由。保留主机、用户设备和其他模拟器的设置。

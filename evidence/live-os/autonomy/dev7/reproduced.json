@@ -1,0 +1,41 @@
+{
+  "scope": "known development case regenerated on Android from archived first-draft diagnostics, no publication",
+  "body": "{  \n  const marker = \"[ ] \";  \n  let newText = props.draft;  \n  const caret = caretNow;  \n  const range = selection.current?.threadId === props.draftSessionId ? selection.current.range : null;  \n\n  if (range) {  \n    newText = newText.substring(0, range.start) + marker + newText.substring(range.end);  \n  } else {  \n    newText = newText.substring(0, caret) + marker + newText.substring(caret);  \n  }  \n\n  props.onDraftChange(newText);  \n  placeCaret(newText, caret + marker.length);  \n}",
+  "setup": "globalThis.props={draft:'\\n\\n',draftSessionId:'session123'},globalThis.caretNow=10,globalThis.selection={current:{threadId:'session123',range:{start:5,end:7}}},globalThis.onDraftChange=globalThis.onDraftChange||function(e){globalThis.result=e;},globalThis.placeCaret=globalThis.placeCaret||function(e,c){globalThis.caretPosition=c;globalThis.newText=e;},globalThis.result='',globalThis.caretPosition=0,globalThis.newText='';",
+  "check": "globalThis.newText==='\\n\\n[ ] \\n\\n' && globalThis.caretPosition===15",
+  "bodySha256": "f23923294ba8891a100f2f9c1f21e035b1f931e3651afe8d95814acc0e6f947d",
+  "fixtureSha256": "169f7d86d1a63186ff40c6bf4e56005da78c33f43fdafbf85b717a575c2d2795",
+  "probeSha256": "c1e10efe0964c826fc14f5e9c91f3c025651477fa0e2742f9d203e5bcc4dccd8",
+  "exact": {
+    "status": "exception",
+    "isolatedUid": 99001,
+    "pid": 10416,
+    "sha256": "c1e10efe0964c826fc14f5e9c91f3c025651477fa0e2742f9d203e5bcc4dccd8"
+  },
+  "separateDiagnostics": {
+    "checkBeforeBody": {
+      "status": "passed",
+      "isolatedUid": 99002,
+      "pid": 10459,
+      "sha256": "1f33e176af6fe447b749754a0246c7b59a62110d7b8f40cd10e844913bef3123"
+    },
+    "functionOnReceiver": {
+      "status": "failed",
+      "isolatedUid": 99003,
+      "pid": 10502,
+      "sha256": "2521137680b6e9ba81b420ae3ca8fbac336a8310e7b728075832e971d5261b3e"
+    },
+    "functionOnGlobal": {
+      "status": "passed",
+      "isolatedUid": 99004,
+      "pid": 10545,
+      "sha256": "0103a5c313b7e2b682754348c3d5b206ca529cd47c62b0719cb445983d9496a9"
+    },
+    "rangeInBounds": {
+      "status": "failed",
+      "isolatedUid": 99005,
+      "pid": 10590,
+      "sha256": "ee552ef21bb3156e90910087dd2f451c6ab612ee5ece7bd5468731f8978d1048"
+    }
+  }
+}

@@ -16,7 +16,7 @@ python3 "$tool/build.py" --out out/typecheck/arm64
 (cd out/typecheck/arm64 && shasum -a 256 -c SHA256SUMS)
 ```
 
-With a populated Go module cache, add `--archive /path/to/typescript-go.tar.gz --offline` to build without downloading anything. The archived source SHA-256 is `580bcd627ab04188180fc732d336c9d8c839b3607a54d9c55cb856cd3fae0098`. Both targets use `-mod=readonly` with the upstream `go.sum`, `-trimpath`, `-buildvcs=false` and `CGO_ENABLED=0`. For the Android target, `GOOS=android GOARCH=arm64 GOARM64=v8.0` produces a PIE with interpreter `/system/bin/linker64`. The pinned Android SHA-256 is `0c3319e30b83f29ee07eac329822674f77ae8eadd51ea44d76a70201585ada2b`. Keep the entire output directory together when distributing, including the upstream Apache-2.0 license, NOTICE, Go and module notices, build manifest and checksums. The generic `tsgo` CLI is not required.
+With a populated Go module cache, add `--archive /path/to/typescript-go.tar.gz --offline` to build without downloading anything. The archived source SHA-256 is `580bcd627ab04188180fc732d336c9d8c839b3607a54d9c55cb856cd3fae0098`. Both targets use `-mod=readonly` with the upstream `go.sum`, `-trimpath`, `-buildvcs=false` and `CGO_ENABLED=0`. For the Android target, `GOOS=android GOARCH=arm64 GOARM64=v8.0` produces a PIE with interpreter `/system/bin/linker64`. The pinned Android SHA-256 is `b3eefab7c41698f54e3a37550febc6e2aad2c9e15990ec05b7ad57dad25010a7`. Keep the entire output directory together when distributing, including the upstream Apache-2.0 license, NOTICE, Go and module notices, build manifest and checksums. The generic `tsgo` CLI is not required.
 
 ## One request per process
 
@@ -59,6 +59,11 @@ Only lines confirmed unchanged on both sides of the edit are eligible for privat
 The checker omits outer variable initializers. An example relying on a different local
 binding is dropped unless its declaration is a single adjacent const with dependencies
 that resolve in the target scope. Code from separate blocks is still illustrative.
+The first error can also carry `readBindings`. Each item refers to one selected, unchanged
+line and gives the name of an example's local and up to eight member names read from that
+same compiler symbol in the next 4096 bytes of its block. The checker omits writes,
+nested functions, explicit method invocations and edited regions. These names do not
+establish the type or exhaust all possible fields. No source or runtime values are returned.
 An existing callback can be narrowed to its body if its wrapper is unchanged. The revised
 block must be rechecked against the exact span before publication. Structural checks
 cannot verify how the user interface behaves.
@@ -67,3 +72,9 @@ When a verified block is a synchronous parameterless arrow and does not referenc
 `this`, `super`, `arguments` or a meta-property, `probeReady` is true. Otherwise
 the field is absent. This narrower flag allows the isolated body test to attempt
 an invocation. Syntax that requires transpilation can still fail at runtime.
+
+An error-free verified callback can also have `effectCalls`. These are up to eight
+static dotted paths called as direct statements. The checker requires local, resolvable
+call signatures and outer lexical bindings. It skips dynamic targets, nested functions,
+built-ins, imports and calls whose results are used. The list is for isolated test
+instrumentation only. It does not grant access to the actual functions.

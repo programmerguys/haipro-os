@@ -189,7 +189,7 @@ final class LiveAuthor implements LiveAuthorSession.Port {
         return timing.time(TOOL, () -> live.control("liveui/" + action, args, thread));
     }
 
-    private JSONObject inspectTypes(Map<String, String> files, Map<String,String> originals, LiveAuthorTypes.Span span) throws Exception {
+    private JSONObject inspectTypes(Map<String, String> files, Map<String,String> originals, LiveAuthorTypes.Span span, JSONObject preview) throws Exception {
         if (!files.keySet().equals(originals.keySet())) throw new IOException("LIVE_UI_PLAN_STALE");
         if (span != null && (!files.containsKey(span.path()) || files.get(span.path()).equals(originals.get(span.path()))
                 || !(span.path().endsWith(".ts") || span.path().endsWith(".tsx"))))
@@ -200,6 +200,8 @@ final class LiveAuthor implements LiveAuthorSession.Port {
             JSONObject checked = LiveAuthorTypes.invoke(worker, this::check, path, old, next, scoped ? span : null);
             if (scoped && testsCallbacks() && !Boolean.TRUE.equals(checked.opt("probeReady")))
                 throw new IOException("LIVE_AUTHOR_PROBE_UNSUPPORTED");
+            if (scoped && testsCallbacks() && checked.has("effectCalls"))
+                preview.put("effectCalls", checked.getJSONArray("effectCalls"));
             return checked;
         });
     }
@@ -221,7 +223,7 @@ final class LiveAuthor implements LiveAuthorSession.Port {
         if ("checked".equals(result.opt("outcome"))) {
             if (LiveAuthorModel.CHECK_TYPES) {
                 phase("typechecking");
-                JSONObject checked = timing.time(TYPE_CHECK, () -> inspectTypes(files, inspected.originals(), span));
+                JSONObject checked = timing.time(TYPE_CHECK, () -> inspectTypes(files, inspected.originals(), span, result));
                 check();
                 record.put("typeCheckedFiles", checked.getInt("typeCheckedFiles"));
                 if ("compile_failed".equals(checked.opt("outcome"))) return checked;

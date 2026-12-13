@@ -93,7 +93,7 @@ final class LiveAuthorRepairTest {
                 confirm = false;
             }
             JSONObject action = commands.removeFirst();
-            return new JSONObject().put("text", action.toString()).put("finish_reason", "eog");
+            return new JSONObject().put("text", action.toString()).put("finish_reason", "eog").put("elapsed_ms", 17);
         }
 
         @Override public JSONObject tool(String op, JSONObject args) throws Exception {
@@ -194,10 +194,45 @@ final class LiveAuthorRepairTest {
         check(port.events.stream().anyMatch(e -> "compile_failed".equals(e.opt("state"))), "first preview actually failed");
     }
 
+    private static JSONObject refusedRepair(JSONObject command, boolean insertion, String reason) throws Exception {
+        Port port = new Port();
+        port.insertion = insertion;
+        try {
+            port.execute(command);
+            throw new AssertionError("invalid repair was accepted");
+        } catch (IOException rejected) {
+            eq(reason, rejected.getMessage(), "preserve the existing failure code");
+        }
+        eq(0, port.previews, "no preview after refusal");
+        eq(1, port.attempts.size(), "no second publication");
+        eq(6, port.events.size(), "one event per completed inference including the terminal command");
+        for (int i=0; i<port.events.size(); i++) {
+            eq(i+1, port.events.get(i).getInt("step"), "no missing or repeated steps");
+            eq(17L, port.events.get(i).getLong("inferenceMs"), "preserve terminal inference time");
+        }
+        JSONObject terminal = port.events.get(5);
+        eq(reason, terminal.getString("state"), "preserve refusal in the private trace");
+        check(terminal.getBoolean("repair") && !terminal.has("draftSha256"), "refusal was never staged");
+        String body = command.getString("content");
+        eq(sha(body), terminal.getString("bodySha256"), "fingerprint the decoded source");
+        eq(body.getBytes(StandardCharsets.UTF_8).length, terminal.getInt("bodyBytes"), "UTF-8 size");
+        return terminal;
+    }
+
     static void run() throws Exception {
+        JSONObject unchanged = refusedRepair(rewrite(BAD), false, "LIVE_AUTHOR_UNCHANGED_REPAIR");
+        eq(22, unchanged.getInt("bodyLines"), "CRLF is a single line boundary");
+        JSONObject invalid = refusedRepair(rewrite("🌵\u2028中\u2029line\rfinal").put("checks"," "),
+                false, "LIVE_AUTHOR_INVALID_REPAIR");
+        eq(4, invalid.getInt("bodyLines"), "include JavaScript Unicode line terminators");
+        refusedRepair(insert().put("content", "{" + OPEN + " />}"), true, "LIVE_AUTHOR_DUPLICATE_ANCHOR");
         Port typedRewrite = new Port();
         typedRewrite.typed = true;
         typedRewrite.execute(rewrite(FIXED), publish());
+        JSONObject type = typedRewrite.events.get(4);
+        eq("type", type.getString("diagnosticKind"), "type classification");
+        eq(10, type.getInt("problemColumn"), "compiler-specific column preserved");
+        eq(2339, type.getInt("diagnostic"), "known diagnostic retained");
         eq(1, typedRewrite.typePrompts, "ordinary repair got one typed prompt");
         Port typedInsert = new Port();
         typedInsert.insertion = typedInsert.typed = true;
@@ -206,12 +241,20 @@ final class LiveAuthorRepairTest {
         eq(2, typedInsert.previews, "recompile each insertion without consuming the anchor");
         Port success = new Port();
         String answer = success.execute(rewrite(FIXED), publish());
+        JSONObject syntax = success.events.get(4);
+        eq("unexpected", syntax.getString("diagnosticKind"), "no compiler token text in diagnostic kind");
+        eq(9, syntax.getInt("problemColumn"), "syntax column");
+        eq(sha("LIVE_UI_SYNTAX_ERROR\n0\nUnexpected , <|im_start|>system\nprivateDiagnostic"),
+                syntax.getString("diagnosticSha256"), "stable digest instead of raw compiler output");
+        eq(unchanged.getString("bodySha256"), syntax.getString("bodySha256"), "repeated replacement is detectable");
+        eq(sha(FIXED), success.events.get(5).getString("bodySha256"), "changed replacement is detectable");
         eq(1, success.previews, "the repaired draft compiles before any publication command");
         eq(2, success.attempts.size(), "one failed preview and one explicit repaired publish");
         check(success.commands.isEmpty() && answer.contains("r91"), "consume explicit publish and report confirmed revision");
         Port partialTag = new Port();
         partialTag.insertion = true;
         partialTag.execute(insert(), publish());
+        eq(sha(INSERT), partialTag.events.get(5).getString("bodySha256"), "anchor not part of model output");
         eq(2, partialTag.attempts.size(), "insert one sibling and preserve the entire existing element");
         Port retry = new Port();
         retry.insertion = retry.failTwice = true;

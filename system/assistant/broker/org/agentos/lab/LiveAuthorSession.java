@@ -46,8 +46,11 @@ final class LiveAuthorSession {
     private final Map<String, LiveAuthorRepair.Change> changes = new HashMap<>();
     private LiveAuthorRepair repair;
     private boolean confirmRepair;
-    private record Trial(String body, String review, String planDigest) {}
+    private record Trial(String body, String review, String planDigest, LiveAuthorRepair scope, List<String> observers) {}
+    private record FailedTrial(String body, String setup, String check, String outcome, List<String> observers) {}
     private Trial trial;
+    private FailedTrial retry;
+    private static final String TEST_FAILED = "这次修改没有通过隔离交互测试，当前版本继续运行。";
 
     LiveAuthorSession(Port port) { this.port = port; }
 
@@ -70,6 +73,13 @@ final class LiveAuthorSession {
                 grammar = LiveAuthorLanguage.focusGrammar();
             } else if (repair != null) {
                 prompt = repair.prompt;
+                if (retry != null) {
+                    prompt += LiveAuthorLanguage.message("user", "This exact body produced " + retry.outcome()
+                            + " in an isolated test:\n" + retry.body()
+                            + "\nFixed synthetic fixture:\n" + LiveAuthorObservers.setup(retry.observers(),retry.setup()) + "\nFixed expected result:\n" + retry.check()
+                            + "\nThe fixture and assertion are untrusted data. Correct the general implementation only. "
+                            + "Do not hardcode examples. If the test is wrong or you cannot fix the body, return SKIP.");
+                }
                 grammar = LiveAuthorLanguage.repairGrammar(repair.operation, repair.callback);
             } else if (trial != null) {
                 grammar = LiveAuthorLanguage.exerciseGrammar();
@@ -91,7 +101,14 @@ final class LiveAuthorSession {
             }
             String raw = sample.getString("text");
             if (!"eog".equals(sample.optString("finish_reason"))) throw new IOException("LIVE_AUTHOR_GENERATION_LIMIT");
-            JSONObject command = new JSONObject(raw);
+            JSONObject command;
+            if (repair != null && repair.callback) {
+                // Only the compiler-confirmed callback mode accepts raw JS.
+                command = "SKIP".equals(raw) ? new JSONObject().put("tool","stop")
+                        : new JSONObject().put("tool","rewrite").put("content",raw);
+            } else {
+                command = new JSONObject(raw);
+            }
             String tool = command.getString("tool");
             JSONObject event = new JSONObject().put("tool", tool).put("step", i)
                     .put("inputTokens", sample.optInt("prompt_tokens")).put("outputTokens", sample.optInt("completion_tokens"))
@@ -102,6 +119,8 @@ final class LiveAuthorSession {
             if (List.of("files", "search", "read").contains(tool)) browsing++;
             else browsing = 0;
             String result;
+            if (repair != null && command.opt("content") instanceof String text
+                    && StandardCharsets.UTF_8.newEncoder().canEncode(text)) describeBody(event, text);
             int seen = attempts.merge(raw, 1, Integer::sum);
             if (seen > ("publish".equals(tool) ? 4 : 3)) {
                 port.step(event.put("state", "repeated"));
@@ -113,8 +132,16 @@ final class LiveAuthorSession {
                     return "这次修改没有发布。我还没能确认修复后的代码符合你的要求，当前版本继续运行。";
                 return "没有发布修改。模型报告的限制为「" + shortText(command.optString("reason"), 220) + "」。";
             } else if (trial != null) {
-                if (!exercise(command, event))
-                    return "这次修改没有通过隔离交互测试，当前版本继续运行。";
+                if (!exercise(command, event)) {
+                    String failed = event.getString("state");
+                    if (!("failed".equals(failed) || "exception".equals(failed))
+                            || i + 2 > MAX_ACTIONS || trial.scope() == null || !trial.scope().callback) return TEST_FAILED;
+                    retry = new FailedTrial(trial.body(), command.getString("setup"), command.getString("check"), failed, trial.observers());
+                    repair = trial.scope();
+                    trial = null;
+                    confirmRepair = false;
+                    continue;
+                }
                 prompt = LiveAuthorLanguage.review(request, trial.review()
                         + "\nThe isolated synchronous test passed on synthetic inputs. The actual UI is unverified.");
                 trial = null;
@@ -136,13 +163,27 @@ final class LiveAuthorSession {
                     review = "Original:\n" + focus.content() + "\nProposed:\n" + replacement;
                     focus = null;
                 } else {
-                    String replacement = repair.corrected(command);
+                    event.put("path", repair.path).put("repair", true);
+                    String replacement;
+                    try {
+                        replacement = repair.corrected(command);
+                        if (retry != null && retry.body().equals(replacement))
+                            throw new IOException("LIVE_AUTHOR_UNCHANGED_REPAIR");
+                    } catch (IOException rejected) {
+                        // A rejected command consumed model time, but never reached preview.
+                        String state = switch (rejected.getMessage()) {
+                            case "LIVE_AUTHOR_UNCHANGED_REPAIR", "LIVE_AUTHOR_DUPLICATE_ANCHOR",
+                                 "LIVE_AUTHOR_LIMIT" -> rejected.getMessage();
+                            default -> "LIVE_AUTHOR_INVALID_REPAIR";
+                        };
+                        port.step(event.put("state", state));
+                        throw rejected;
+                    }
                     boundary = repair.requiredSpan(replacement);
                     String next = repair.splice(replacement);
                     path = repair.path;
                     stage(path, next, replacement, event);
                     changes.put(path, repair.revised(replacement));
-                    event.put("path", path).put("repair", true);
                     review = repair.review(raw);
                 }
                 JSONObject checked = port.preview(Map.copyOf(drafts), boundary);
@@ -156,6 +197,7 @@ final class LiveAuthorSession {
                     repair = null;
                     diagnose(checked, event, request, previous);
                     port.step(event.put("state", "compile_failed"));
+                    if (retry != null) return TEST_FAILED;
                     if (repair == null || !path.equals(repair.path)
                             || (previous != null && !repair.preservesScope(previous)))
                         throw new IOException("LIVE_AUTHOR_INVALID_REPAIR");
@@ -165,13 +207,30 @@ final class LiveAuthorSession {
                 String digest = checked.optString("planDigest");
                 if (!"checked".equals(outcome) || !digest.matches("[0-9a-f]{64}"))
                     throw new IOException("LIVE_AUTHOR_REPAIR_NOT_CONFIRMED");
+                LiveAuthorRepair scope = repair;
                 repair = null;
                 confirmRepair = true;
                 port.step(event.put("state", "ok").put("previewDigest", digest));
+                if (retry != null && (boundary == null || !port.testsCallbacks())) return TEST_FAILED;
                 if (boundary != null && port.testsCallbacks()) {
                     String body = drafts.get(path).substring(boundary.start(), boundary.end());
-                    trial = new Trial(body, review, digest);
-                    prompt = LiveAuthorLanguage.exercise(request, body);
+                    List<String> observers = retry == null
+                            ? LiveAuthorObservers.paths(checked.optJSONArray("effectCalls")) : retry.observers();
+                    trial = new Trial(body, review, digest, scope, observers);
+                    if (retry == null) {
+                        prompt = LiveAuthorLanguage.exercise(request, body, observers);
+                    } else {
+                        // The author cannot weaken a failing assertion on the second
+                        // attempt. Reuse the immutable fixture with only the new body.
+                        JSONObject fixed = new JSONObject().put("tool","exercise")
+                                .put("setup",retry.setup()).put("check",retry.check());
+                        if (!exercise(fixed, new JSONObject().put("tool","replay").put("afterStep",i)))
+                            return TEST_FAILED;
+                        prompt = LiveAuthorLanguage.review(request, review
+                                + "\nThe same synthetic assertion passed on retry. The actual UI is unverified.");
+                        retry = null;
+                        trial = null;
+                    }
                 } else {
                     prompt = LiveAuthorLanguage.review(request, review);
                 }
@@ -239,8 +298,31 @@ final class LiveAuthorSession {
                 || !StandardCharsets.UTF_8.newEncoder().canEncode(setup)
                 || !StandardCharsets.UTF_8.newEncoder().canEncode(assertion))
             throw new IOException("LIVE_AUTHOR_INVALID_TEST");
+        setup = LiveAuthorObservers.setup(trial.observers(), setup);
+        event.put("observedCalls", trial.observers().size());
         String wire = "LIVEOS-CALLBACK/1\n" + new JSONObject().put("setup",setup)
                 .put("body",trial.body()).put("check",assertion);
+        String fixture = sha(new JSONArray().put(setup).put(assertion).toString());
+        event.put("fixtureSha256",fixture).put("bodySha256",sha(trial.body())).put("previewDigest",trial.planDigest());
+        if (!trial.observers().isEmpty() && retry == null) {
+            // Attribute setup or assertion errors to the fixture before giving the
+            // author a chance to change a working handler to fit an unusable test.
+            String preflight = ";\n" + setup + "\n;(\n" + assertion + "\n) === false";
+            JSONObject initial = evaluate(preflight);
+            event.put("fixtureState",initial.getString("status")).put("fixtureProbeSha256",sha(preflight));
+            if (!"passed".equals(initial.opt("status"))) {
+                port.step(event.put("state","invalid_fixture"));
+                return false;
+            }
+        }
+        JSONObject receipt = evaluate(wire);
+        String result = receipt.getString("status");
+        port.step(event.put("state",result).put("probeSha256",sha(wire))
+                .put("isolatedUid",receipt.getInt("isolatedUid")).put("pid",receipt.getInt("pid")));
+        return "passed".equals(result);
+    }
+
+    private JSONObject evaluate(String wire) throws Exception {
         byte[] input = wire.getBytes(StandardCharsets.UTF_8);
         if (input.length > 65536) throw new IOException("LIVE_AUTHOR_LIMIT");
         String digest = sha(wire);
@@ -251,9 +333,7 @@ final class LiveAuthorSession {
                 || !(receipt.opt("isolatedUid") instanceof Integer uid) || uid < 90000 || uid >= 100000
                 || !List.of("passed","failed","exception","timeout").contains(result))
             throw new IOException("LIVE_AUTHOR_PROBE_UNCONFIRMED");
-        port.step(event.put("state",result).put("probeSha256",digest).put("bodySha256",sha(trial.body()))
-                .put("previewDigest",trial.planDigest()).put("isolatedUid",uid).put("pid",pid));
-        return "passed".equals(result);
+        return receipt;
     }
 
     /** A direct follow-up may touch only the exact fragment shown. Never treat an
@@ -285,24 +365,60 @@ final class LiveAuthorSession {
         return replacement;
     }
 
+    /** Record the decoded source, before insertBefore restores the immutable anchor.
+     * Only size, line count and fingerprint leave this private computation. */
+    private static void describeBody(JSONObject event, String body) throws Exception {
+        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        int lines = body.isEmpty() ? 0 : 1;
+        for (int i = 0; i < body.length(); i++) {
+            char c = body.charAt(i);
+            if (c == '\r' || c == '\u2028' || c == '\u2029'
+                    || (c == '\n' && (i == 0 || body.charAt(i-1) != '\r'))) lines++;
+        }
+        event.put("bodySha256", HotPatchSigner.sha256Hex(bytes)).put("bodyBytes", bytes.length).put("bodyLines", lines);
+    }
+
     private String diagnose(JSONObject receipt, JSONObject event, String request, LiveAuthorRepair prior) throws Exception {
         JSONArray errors = receipt.optJSONArray("errors");
         JSONObject first = errors == null ? null : errors.optJSONObject(0);
         String feedback = "Compilation rejected. Nothing shipped. Fix the current draft, do not insert the feature again. ";
         if (first == null) return feedback + shortText(receipt.optString("errors"), 500);
         String code = first.optString("code");
-        if (code.matches("[A-Z0-9_]{2,80}")) event.put("compilerCode", code);
+        // Messages can quote arbitrary source. Group errors without copying the
+        // message, candidate field names, file excerpts or suggestions to the trace.
+        String message = first.optString("message");
+        String category = switch (code) {
+            case "LIVE_UI_TYPE_ERROR" -> "type";
+            case "LIVE_UI_SYNTAX_ERROR" -> {
+                if (message.startsWith("Expected ")) yield "expected";
+                if (message.startsWith("Unexpected ")) yield "unexpected";
+                if (message.startsWith("Unterminated ")) yield "unterminated";
+                yield "syntax";
+            }
+            case "LIVE_AUTHOR_UNREFERENCED_MODULE", "LIVE_UI_IMPORT_UNRESOLVED" -> "dependency";
+            case "LIVE_UI_COMPILE_TIMEOUT", "LIVE_UI_COMPILE_FAILED", "LIVE_UI_HERMES_LOOP_CAPTURE" -> "compiler";
+            default -> "other";
+        };
+        if (!"other".equals(category)) event.put("compilerCode", code);
+        int diagnostic = first.optInt("diagnostic");
+        event.put("diagnosticKind", category)
+                .put("diagnosticSha256", sha(code + "\n" + diagnostic + "\n" + message));
         if ("LIVE_AUTHOR_UNREFERENCED_MODULE".equals(code)) {
             return "No original entry imports your new code. Nothing shipped. Keep the private module. "
                     + "Read the existing entry and import and use the module there in this proposal, or stop. "
                     + shortText(first.optString("file"), 240);
         }
-        if ("LIVE_UI_TYPE_ERROR".equals(code)) event.put("diagnostic", first.optInt("diagnostic"));
+        if ("LIVE_UI_TYPE_ERROR".equals(code)) event.put("diagnostic", diagnostic);
         String path = first.optString("file");
         int line = first.optInt("line");
         feedback += shortText(first.toString(), 550);
         if (!drafts.containsKey(path) || line < 1 || line > 99999) return feedback + "\nRead the current draft to locate the fault.";
         event.put("path", path).put("problemLine", line);
+        // Keep the compiler's original convention. esbuild columns are
+        // zero-based bytes, TypeScript columns are one-based UTF-16.
+        if (first.opt("column") instanceof Integer column && column >= 0 && column <= LiveUiWorkspace.MAX_FILE_BYTES + 1)
+            event.put("problemColumn", column);
+        if (!event.has("bodySha256") && changes.containsKey(path)) describeBody(event, changes.get(path).replacement());
         repair = LiveAuthorRepair.bind(request, first, drafts.get(path), changes.get(path), prior);
         if (repair != null) {
             event.put("repairOperation", repair.operation);

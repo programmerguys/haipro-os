@@ -40,16 +40,24 @@ const (
 
 var identifier = regexp.MustCompile(`^[a-zA-Z_$][a-zA-Z0-9_$]{0,95}$`)
 
+type readBinding struct {
+	Line    int      `json:"line"`
+	Name    string   `json:"name"`
+	Members []string `json:"members"`
+}
+
 type finding struct {
-	Callback   []int    `json:"callback,omitempty"`
-	UsageLines []int    `json:"usageLines,omitempty"`
-	Available  []string `json:"available,omitempty"`
-	Code       int32    `json:"code"`
-	Line       int      `json:"line"`
-	Column     int      `json:"column"`
-	Member     string   `json:"member,omitempty"`
+	ReadBindings []readBinding `json:"readBindings,omitempty"`
+	Callback     []int         `json:"callback,omitempty"`
+	UsageLines   []int         `json:"usageLines,omitempty"`
+	Available    []string      `json:"available,omitempty"`
+	Code         int32         `json:"code"`
+	Line         int           `json:"line"`
+	Column       int           `json:"column"`
+	Member       string        `json:"member,omitempty"`
 }
 type result struct {
+	EffectCalls      []string  `json:"effectCalls,omitempty"`
 	ProbeReady       bool      `json:"probeReady,omitempty"`
 	CallbackVerified bool      `json:"callbackVerified,omitempty"`
 	OK               bool      `json:"ok"`
@@ -109,6 +117,10 @@ type identity struct {
 	symbol, arguments string
 }
 
+func hintName(s string) bool {
+	return len(s) <= 48 && identifier.MatchString(s) && !strings.HasPrefix(s, "__")
+}
+
 // Prefer bindings used on the same receiver nearby, then offer both operations
 // and state. Identifiers with the same spelling in nested scopes are not evidence.
 func memberHints(c *checker.Checker, source *ast.SourceFile, pos int) []string {
@@ -151,7 +163,7 @@ func memberHints(c *checker.Checker, source *ast.SourceFile, pos int) []string {
 	}
 	var near, methods, fields []string
 	for _, prop := range c.GetPropertiesOfType(typ) {
-		if len(prop.Name) > 48 || !identifier.MatchString(prop.Name) || strings.HasPrefix(prop.Name, "__") {
+		if !hintName(prop.Name) {
 			continue
 		}
 		local := false
@@ -189,10 +201,85 @@ func memberHints(c *checker.Checker, source *ast.SourceFile, pos int) []string {
 	return names
 }
 
-// Return navigation coordinates only. A common unchanged prefix/suffix is
+// Explicit writes, sequence expressions and suspended computations can hide
+// inside an otherwise harmless-looking initializer, index or call argument.
+// Plain calls remain eligible as effect examples, never as local reads.
+func unsafeExample(n *ast.Node) bool {
+	if ast.IsBinaryExpression(n) {
+		op := n.AsBinaryExpression().OperatorToken.Kind
+		return op == ast.KindCommaToken || ast.IsAssignmentOperator(op)
+	}
+	return ast.IsDeleteExpression(n) || ast.IsPostfixUnaryExpression(n) ||
+		(ast.IsPrefixUnaryExpression(n) && ast.IsPostfixUnaryOperator(n.AsPrefixUnaryExpression().Operator)) ||
+		ast.IsAwaitExpression(n) || ast.IsYieldExpression(n)
+}
+
+func invokedMember(n *ast.Node) bool {
+	for ast.IsOuterExpression(n.Parent, ast.OEKAll) && n.Parent.Expression() == n {
+		n = n.Parent
+	}
+	return (ast.IsCallOrNewExpression(n.Parent) && n.Parent.Expression() == n) ||
+		(ast.IsTaggedTemplateExpression(n.Parent) && n.Parent.AsTaggedTemplateExpression().Tag == n)
+}
+
+// A selected local read can reveal its result shape through other uses even
+// when an imported receiver has type any. Return names only, never source.
+func localRead(c *checker.Checker, source *ast.SourceFile, stmt *ast.Node, line, lo, hi int) *readBinding {
+	if !ast.IsVariableStatement(stmt) || !ast.IsBlock(stmt.Parent) {
+		return nil
+	}
+	decls := stmt.AsVariableStatement().DeclarationList.AsVariableDeclarationList().Declarations.Nodes
+	if len(decls) != 1 || !ast.IsVarConst(decls[0]) || !ast.IsIdentifier(decls[0].Name()) {
+		return nil
+	}
+	decl := decls[0]
+	var invokes ast.Visitor
+	invokes = func(n *ast.Node) bool {
+		return unsafeExample(n) || ast.IsCallLikeExpression(n) || n.ForEachChild(invokes)
+	}
+	name := decl.Name().Text()
+	init := decl.AsVariableDeclaration().Initializer
+	if !hintName(name) || init == nil || invokes(init) {
+		return nil
+	}
+	binding := c.GetSymbolAtLocation(decl.Name())
+	if binding == nil || len(binding.Declarations) != 1 || binding.Declarations[0] != decl {
+		return nil
+	}
+	read := &readBinding{Line: line, Name: name, Members: []string{}}
+	seen := map[string]bool{}
+	limit := stmt.End() + 4096
+	var scan ast.Visitor
+	scan = func(n *ast.Node) bool {
+		if n.End() <= stmt.End() || n.Pos() >= limit || unsafeExample(n) || ast.IsFunctionLike(n) ||
+			ast.IsClassLike(n) || ast.IsTypeNode(n) || ast.IsTemplateExpression(n) {
+			return false
+		}
+		if n.End() <= limit && ast.IsPropertyAccessExpression(n) && ast.IsIdentifier(n.Name()) &&
+			!ast.IsAssignmentTarget(n) && !invokedMember(n) {
+			obj := n.AsPropertyAccessExpression().Expression
+			if ast.IsIdentifier(obj) && obj.Text() == name && c.GetSymbolAtLocation(obj) == binding &&
+				(n.End() <= lo || scanner.GetTokenPosOfNode(obj, source, false) > hi) {
+				member := n.Name().Text()
+				if hintName(member) && !seen[member] {
+					seen[member] = true
+					read.Members = append(read.Members, member)
+					if len(read.Members) == 8 {
+						return true
+					}
+				}
+			}
+		}
+		return n.ForEachChild(scan)
+	}
+	stmt.Parent.ForEachChild(scan)
+	return read
+}
+
+// Return navigation coordinates and bounded identifiers. A common unchanged prefix/suffix is
 // intentionally conservative for multiple edits. Never suggest the edited
 // handler as an example of how to implement itself.
-func usageLines(c *checker.Checker, source *ast.SourceFile, pos int, before string) []int {
+func (f *finding) usageLines(c *checker.Checker, source *ast.SourceFile, pos int, before string) []int {
 	token := astnav.GetTokenAtPosition(source, pos)
 	if token == nil || token.Parent == nil || !ast.IsPropertyAccessExpression(token.Parent) || token.Parent.Name() != token {
 		return nil
@@ -324,7 +411,8 @@ func usageLines(c *checker.Checker, source *ast.SourceFile, pos int, before stri
 		}
 		var unsafe ast.Visitor
 		unsafe = func(q *ast.Node) bool {
-			if ast.IsFunctionLike(q) || ast.IsBindingElement(q) || q.Kind == ast.KindThisKeyword || q.Kind == ast.KindSuperKeyword {
+			if unsafeExample(q) || ast.IsFunctionLike(q) || ast.IsBindingElement(q) ||
+				q.Kind == ast.KindThisKeyword || q.Kind == ast.KindSuperKeyword {
 				return true
 			}
 			if ast.IsVariableDeclaration(q) {
@@ -390,10 +478,20 @@ func usageLines(c *checker.Checker, source *ast.SourceFile, pos int, before stri
 			}
 			rows = []int{line, line + 1}
 		}
+		var mutates ast.Visitor
+		mutates = func(n *ast.Node) bool { return unsafeExample(n) || n.ForEachChild(mutates) }
 		for j := i + 1; j < len(siblings) && j <= i+3; j++ {
 			next := siblings[j]
 			if !ast.IsExpressionStatement(next) || !ast.IsCallExpression(next.Expression()) ||
-				!adjacent(siblings[j-1], next) || !closed(next, local) {
+				!adjacent(siblings[j-1], next) || !safe(next) {
+				break
+			}
+			// Never detach an apparently safe prefix of a selected call chain
+			// from an explicit mutation in the next call's arguments.
+			if mutates(next) {
+				return nil
+			}
+			if !closed(next, local) {
 				break
 			}
 			rows = append(rows, line+1+j-i)
@@ -403,6 +501,7 @@ func usageLines(c *checker.Checker, source *ast.SourceFile, pos int, before stri
 	type site struct {
 		at   int
 		rows []int
+		stmt *ast.Node
 	}
 	var hits [2][]site
 	var scan ast.Visitor
@@ -432,7 +531,7 @@ func usageLines(c *checker.Checker, source *ast.SourceFile, pos int, before stri
 			if stmt != nil {
 				call := group == 0 && ast.IsExpressionStatement(stmt) && stmt.Expression() == n
 				if rows := example(stmt, call); len(rows) > 0 {
-					hits[group] = append(hits[group], site{at, rows})
+					hits[group] = append(hits[group], site{at, rows, stmt})
 				}
 			}
 		}
@@ -448,7 +547,7 @@ func usageLines(c *checker.Checker, source *ast.SourceFile, pos int, before stri
 	var lines []int
 	budget := 1600
 	seen := map[int]bool{}
-	for _, group := range hits {
+	for kind, group := range hits {
 		sort.SliceStable(group, func(i, j int) bool { return distance(group[i].at) < distance(group[j].at) })
 		added := 0
 		for _, hit := range group {
@@ -462,6 +561,12 @@ func usageLines(c *checker.Checker, source *ast.SourceFile, pos int, before stri
 				continue
 			}
 			budget -= cost
+			// Only independent state reads, never the input of a call chain.
+			if kind == 1 {
+				if read := localRead(c, source, hit.stmt, hit.rows[0], lo, hi); read != nil {
+					f.ReadBindings = append(f.ReadBindings, *read)
+				}
+			}
 			for _, row := range hit.rows {
 				if !seen[row] {
 					lines = append(lines, row)
@@ -497,9 +602,91 @@ func callbackBody(source *ast.SourceFile, pos int) []int {
 	return []int{offset, offset + len(utf16.Encode([]rune(source.Text()[start:end])))}
 }
 
+// Suggest fixture spies for statements whose return value is discarded.
+// Never treat an imported, ambient, dynamic or callback-local name as a spy.
+func effectPath(c *checker.Checker, source *ast.SourceFile, callback, call *ast.Node) string {
+	valid := func(s string) bool {
+		return hintName(s) && s != "constructor" && s != "prototype" && s != "globalThis" && s != "eval"
+	}
+	target := call.AsCallExpression().Expression
+	var path [4]string
+	i := len(path) - 1
+	root := target
+	for ast.IsPropertyAccessExpression(root) {
+		if i == 0 || !ast.IsIdentifier(root.Name()) || !valid(root.Name().Text()) {
+			return ""
+		}
+		// Require declarations in this file for every segment, including
+		// intermediate members. This rules out standard-library prototypes.
+		sym := c.GetSymbolAtLocation(root.Name())
+		if sym == nil || len(sym.Declarations) != 1 || ast.GetSourceFileOfNode(sym.Declarations[0]) != source {
+			return ""
+		}
+		path[i] = root.Name().Text()
+		i--
+		root = root.AsPropertyAccessExpression().Expression
+	}
+	if !ast.IsIdentifier(root) || !valid(root.Text()) {
+		return ""
+	}
+	symbol := c.GetSymbolAtLocation(root)
+	if symbol == nil || len(symbol.Declarations) != 1 {
+		return ""
+	}
+	decl := ast.GetRootDeclaration(symbol.Declarations[0])
+	if !(ast.IsParameterDeclaration(decl) || ast.IsFunctionDeclaration(decl) || ast.IsVariableDeclaration(decl)) {
+		return ""
+	}
+	// A local type annotation can mask a global or imported implementation.
+	// Only trust direct local definitions, not aliases or factory return values.
+	if ast.IsVariableDeclaration(decl) {
+		init := decl.AsVariableDeclaration().Initializer
+		if !ast.IsVarConst(decl) || !ast.IsIdentifier(decl.Name()) || init == nil {
+			return ""
+		}
+		init = ast.SkipOuterExpressions(init, ast.OEKAll)
+		if !ast.IsFunctionExpressionOrArrowFunction(init) && !ast.IsObjectLiteralExpression(init) {
+			return ""
+		}
+	}
+	owner := ast.GetContainingFunction(decl)
+	if owner == nil || ast.FindAncestor(callback.Parent, func(n *ast.Node) bool { return n == owner }) == nil {
+		return ""
+	}
+	typ := c.GetNonNullableType(c.GetTypeAtLocation(target))
+	signatures := c.GetSignaturesOfType(typ, checker.SignatureKindCall)
+	if len(signatures) != 1 || signatures[0].Declaration() == nil || ast.GetSourceFileOfNode(signatures[0].Declaration()) != source {
+		return ""
+	}
+	path[i] = root.Text()
+	return strings.Join(path[i:], ".")
+}
+
+func effectCalls(c *checker.Checker, source *ast.SourceFile, fn *ast.Node) []string {
+	var paths []string
+	seen := map[string]bool{}
+	var visit ast.Visitor
+	visit = func(n *ast.Node) bool {
+		if ast.IsFunctionLike(n) || ast.IsClassLike(n) || ast.IsTypeNode(n) {
+			return false
+		}
+		if ast.IsExpressionStatement(n) && ast.IsCallExpression(n.Expression()) {
+			path := effectPath(c, source, fn, n.Expression())
+			if path != "" && !seen[path] {
+				seen[path] = true
+				paths = append(paths, path)
+			}
+			return len(paths) == 8
+		}
+		return n.ForEachChild(visit)
+	}
+	fn.Body().ForEachChild(visit)
+	return paths
+}
+
 // Require the entire new splice to coincide with one parsed block. Converting
 // only at rune boundaries prevents a span from bisecting a UTF-16 pair.
-func verifyCallback(source *ast.SourceFile, raw string, ready *bool) bool {
+func verifyCallback(source *ast.SourceFile, raw string, c *checker.Checker, out *result) bool {
 	a, b, ok := strings.Cut(raw, ":")
 	if !ok {
 		return false
@@ -542,7 +729,10 @@ func verifyCallback(source *ast.SourceFile, raw string, ready *bool) bool {
 				return q.Kind == ast.KindThisKeyword || q.Kind == ast.KindSuperKeyword || q.Kind == ast.KindMetaProperty ||
 					(ast.IsIdentifier(q) && q.Text() == "arguments") || q.ForEachChild(ambient)
 			}
-			*ready = !ast.IsAsyncFunction(n) && len(n.Parameters()) == 0 && !ambient(n.Body())
+			out.ProbeReady = !ast.IsAsyncFunction(n) && len(n.Parameters()) == 0 && !ambient(n.Body())
+			if out.ProbeReady {
+				out.EffectCalls = effectCalls(c, source, n)
+			}
 			return true
 		}
 		return n.ForEachChild(find)
@@ -661,7 +851,9 @@ func callbackHooks(c *checker.Checker, source *ast.SourceFile, report func(strin
 	source.ForEachChild(scan)
 }
 
-func inspect(filename, text, span string, ready *bool, visit func(identity, finding, func(string) ([]string, []int, []int))) bool {
+type addHints func(string, *finding)
+
+func inspect(filename, text, span string, out *result, visit func(identity, finding, addHints)) bool {
 	// Do not give the user-supplied path to the compiler. Source directives
 	// cannot reach files outside this read-only map, even with absolute paths.
 	cfg := `{"compilerOptions":{"noResolve":true,"types":[],"noEmit":true,"skipLibCheck":true,"strict":true,"module":"esnext","jsx":"preserve","target":"es2022","lib":["es2022"]},"files":["` + filename + `"]}`
@@ -680,17 +872,17 @@ func inspect(filename, text, span string, ready *bool, visit func(identity, find
 	if source == nil || len(prog.GetSyntacticDiagnostics(ctx, source)) != 0 {
 		return false
 	}
-	if span != "" && !verifyCallback(source, span, ready) {
-		return false
-	}
 	diagnostics := prog.GetSemanticDiagnostics(ctx, source)
 	checker, release := prog.GetTypeCheckerForFile(ctx, source)
 	defer release()
+	if span != "" && !verifyCallback(source, span, checker, out) {
+		return false
+	}
 	if filename == "input.tsx" {
 		callbackHooks(checker, source, func(name string, pos int) {
 			line, col := scanner.GetECMALineAndUTF16CharacterOfPosition(source, pos)
 			f := finding{Code: hookInCallback, Line: line + 1, Column: int(col) + 1, Member: name}
-			visit(identity{hookInCallback, name, ""}, f, func(string) ([]string, []int, []int) { return nil, nil, callbackBody(source, pos) })
+			visit(identity{hookInCallback, name, ""}, f, func(_ string, target *finding) { target.Callback = callbackBody(source, pos) })
 		})
 	}
 	for _, d := range diagnostics {
@@ -704,12 +896,12 @@ func inspect(filename, text, span string, ready *bool, visit func(identity, find
 			f.Member = name
 		}
 		args, _ := json.Marshal(d.MessageArgs())
-		visit(identity{d.Code(), name, string(args)}, f, func(before string) ([]string, []int, []int) {
-			body := callbackBody(source, d.Pos())
-			if d.Code() != 2339 && d.Code() != 2551 {
-				return nil, nil, body
+		visit(identity{d.Code(), name, string(args)}, f, func(before string, target *finding) {
+			target.Callback = callbackBody(source, d.Pos())
+			if d.Code() == 2339 || d.Code() == 2551 {
+				target.Available = memberHints(checker, source, d.Pos())
+				target.UsageLines = target.usageLines(checker, source, d.Pos(), before)
 			}
-			return memberHints(checker, source, d.Pos()), usageLines(checker, source, d.Pos(), before), body
 		})
 	}
 	return true
@@ -728,11 +920,11 @@ func check(r io.Reader) (answer result) {
 	}
 	file := "input" + path.Ext(fields["path"])
 	counts := map[identity]int{}
-	if !inspect(file, fields["before"], "", nil, func(k identity, _ finding, _ func(string) ([]string, []int, []int)) { counts[k]++ }) {
+	if !inspect(file, fields["before"], "", nil, func(k identity, _ finding, _ addHints) { counts[k]++ }) {
 		return bad
 	}
 	out := result{OK: true, Errors: []finding{}}
-	if !inspect(file, fields["after"], fields["callbackSpan"], &out.ProbeReady, func(k identity, f finding, hints func(string) ([]string, []int, []int)) {
+	if !inspect(file, fields["after"], fields["callbackSpan"], &out, func(k identity, f finding, hints addHints) {
 		if counts[k] > 0 {
 			counts[k]--
 			return
@@ -740,7 +932,7 @@ func check(r io.Reader) (answer result) {
 		if len(out.Errors) < maxFindings {
 			// Bound the response. Only the first new error feeds the repair prompt.
 			if len(out.Errors) == 0 {
-				f.Available, f.UsageLines, f.Callback = hints(fields["before"])
+				hints(fields["before"], &f)
 			}
 			out.Errors = append(out.Errors, f)
 		} else {
@@ -750,6 +942,9 @@ func check(r io.Reader) (answer result) {
 		return bad
 	}
 	out.CallbackVerified = fields["callbackSpan"] != ""
+	if len(out.Errors) != 0 {
+		out.EffectCalls = nil
+	}
 	return out
 }
 

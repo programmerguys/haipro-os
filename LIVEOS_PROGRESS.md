@@ -4,6 +4,12 @@
 
 ## 最新增量
 
+[Dev7](LIVEOS_EXPERIMENTS.md#dev7-bodies) 在隔离设备的主聊天中从首次编译失败走到了模型自写测试。修复稿通过语法、类型和回调范围检查。首轮出现[合成环境错误](evidence/live-os/autonomy/dev7/reproduced.json)，第二轮通过准备检查，断言失败。两次都没有发布。
+
+[同一输入的独立诊断](evidence/live-os/autonomy/dev7/observed/isolated.json)显示替换文本正确、光标位置错误，模型写的预期文本也错了。下一项优先区分测试样本错误和业务代码错误，验证跨多个输入的保持条件与交互结果，再核对真实入口。最终包已验证[记录器拒绝篡改](evidence/live-os/autonomy/dev7/verified/observer.json)。未验证正式盲测或端到端提速。
+
+## Dev6 回顾
+
 [Dev6 隔离交互实验](LIVEOS_EXPERIMENTS.md#dev6-isolation)在离线 AOSP 模拟器上，让手机模型自己为已有的函数体生成测试。相同断言能[区分历史错误与修复版本](evidence/live-os/autonomy/dev6/verified/paired.json)。它只核对合成状态变化。两次自然语言改写复杂交互仍在编译阶段失败，未发布，也未能证明自主创造、测试和投递的全流程。
 
 优先解决模型在诊断后重复生成错误代码的问题。保留第一次失败的可复验上下文、衡量是否有新信息，再决定下一次修复的范围。同步无参回调之外还需验证事件参数、首次提交和真实 UI 行为。

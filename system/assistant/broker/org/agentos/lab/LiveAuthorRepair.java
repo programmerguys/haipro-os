@@ -33,7 +33,8 @@ final class LiveAuthorRepair {
     private final Change change;
     private final String draft;
     private final String lineEnding;
-    private final String examples;
+    private record Examples(String source, String guide) {}
+    private final Examples examples;
     final boolean callback;
     final String path, operation, prompt;
 
@@ -65,7 +66,7 @@ final class LiveAuthorRepair {
             return new LiveAuthorRepair(request, error, draft, change, true, prior.examples);
         }
         Change body = callback(error, draft, change);
-        return new LiveAuthorRepair(request, error, draft, body == null ? change : body, body != null, "");
+        return new LiveAuthorRepair(request, error, draft, body == null ? change : body, body != null, null);
     }
 
     // Narrow only when the parser found a single callback inside the generated change
@@ -87,7 +88,7 @@ final class LiveAuthorRepair {
                 draft.substring(start,end),original.context(),false);
     }
 
-    private LiveAuthorRepair(String request, JSONObject error, String draft, Change change, boolean callback, String priorExamples) {
+    private LiveAuthorRepair(String request, JSONObject error, String draft, Change change, boolean callback, Examples priorExamples) {
         this.callback = callback;
         this.path = error.optString("file");
         this.draft = draft;
@@ -113,9 +114,15 @@ final class LiveAuthorRepair {
         String region = partial ? ">>>HERE<<<" + original : ">>>START<<<" + original + ">>>END<<<";
         String diagnostic = "Compiler line " + error.optInt("line") + ", column " + error.optInt("column")
                 + ": " + head(error.optString("message"), 280);
-        String current = typed ? uses(draft, error.optJSONArray("contextLines"), left, right) : "";
-        examples = current.isEmpty() ? priorExamples : current;
-        diagnostic += examples;
+        Examples current = typed ? uses(draft, error.optJSONArray("contextLines"), error.optJSONArray("readBindings"), left, right) : null;
+        examples = current == null ? priorExamples : current;
+        if (examples != null) diagnostic += examples.source();
+        if (callback && examples != null && !examples.guide().isEmpty()) {
+            String retry = priorExamples == null ? "" : "Rejected draft:\n" + head(change.replacement(), 1400)
+                    + "\nCompiler: " + head(error.optString("message"), 240) + "\n";
+            prompt = LiveAuthorLanguage.guidedBody(request, original, examples.guide(), retry);
+            return;
+        }
         if (callback) {
             // The reported column alone is meaningless if the generated draft
             // is missing. Label it explicitly so it cannot be mistaken for a
@@ -131,8 +138,8 @@ final class LiveAuthorRepair {
 
     /** Read-only examples do not grant additional edit ranges. Never cut a source line
      * in half. All examples are passed through the same chat delimiter escaping as code. */
-    private static String uses(String source, org.json.JSONArray locations, int left, int right) {
-        if (locations == null || locations.length() > 10) return "";
+    private static Examples uses(String source, org.json.JSONArray locations, org.json.JSONArray bindings, int left, int right) {
+        if (locations == null || locations.length() > 10) return null;
         var lines = new java.util.TreeMap<Integer,String>();
         for (int i=0; i<locations.length(); i++) {
             if (locations.opt(i) instanceof Integer n && n>0) lines.put(n,"");
@@ -152,19 +159,20 @@ final class LiveAuthorRepair {
         int last = -1;
         for (var entry : lines.entrySet()) {
             String line = entry.getValue();
-            if (line.isEmpty()) return "";
+            if (line.isEmpty()) return null;
             String label = last+1 == entry.getKey() ? "" : "\nAt line " + entry.getKey() + ":";
-            if (examples.length() + label.length() + line.length() + 1 > 1600) return "";
+            if (examples.length() + label.length() + line.length() + 1 > 1600) return null;
             examples.append(label).append('\n').append(line);
             last = entry.getKey();
         }
-        return examples.length() == 0 ? "" : "\nIndependent examples from other handlers (read only). Each example defines its own locals. "
-                + "Reuse the outer bindings directly. Adapt the computation to the request." + examples;
+        return examples.length() == 0 ? null : new Examples("\nIndependent examples from other handlers (read only). Each example defines its own locals. "
+                + "Reuse the outer bindings directly. Adapt the computation to the request." + examples,
+                LiveAuthorExamples.project(lines, locations, bindings));
     }
 
     String corrected(JSONObject cmd) throws Exception {
-        if (!operation.equals(cmd.opt("tool")) || cmd.length() != 3
-                || !(cmd.opt("checks") instanceof String checks) || checks.isBlank()
+        if (!operation.equals(cmd.opt("tool")) || cmd.length() != (callback ? 2 : 3)
+                || (!callback && (!(cmd.opt("checks") instanceof String checks) || checks.isBlank()))
                 || !(cmd.opt("content") instanceof String content) || content.isBlank()
                 || !StandardCharsets.UTF_8.newEncoder().canEncode(content)
                 || content.contains(">>>HERE<<<") || content.contains(">>>START<<<") || content.contains(">>>END<<<"))

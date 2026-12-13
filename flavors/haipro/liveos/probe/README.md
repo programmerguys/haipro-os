@@ -36,6 +36,11 @@ The underlying one-shot command, limits and status values are documented in the 
 
 ## Additional Android regressions
 
+`tests/ProbeObserverTest.java` runs the Broker's actual recorder against synthetic callbacks,
+including attempts to replace the recorder and its argument array. It checks only the last
+call to each tracked function. Nested argument objects are still references. A positive
+result does not establish that the real UI behaved correctly or emitted only one event.
+
 `tests/ProbeTransportTest.java` calls the real Broker exchange three times with synthetic data. `tests/ProbeReplayTest.java` invokes the installed model with the same test-generation grammar used by the author, then compares archived function bodies using exactly one generated test. The latter does not invoke the composer, edit source, or deploy a version. Only previously published development evidence is used. `tests/prepare-replay.cjs` extracts the original blocks by AST and does not generate any test or expected result.
 
 To reproduce from the repository root, build `system/assistant` first. Use the same isolated emulator, the same signed probe APK, and the matching Broker JAR and local model. Stop other inference on that emulator first. Read `BROKER` as the absolute on-device path of the verified, uncompressed JAR. `APK` is the local probe file and `RUNNER_SHA` is the installed runner digest from the local author guide.
@@ -68,7 +73,7 @@ adb -s "$SERIAL" push "$D/driver.jar" "$TEST"
 adb -s "$SERIAL" shell chmod 444 "$TEST"
 test "$(adb -s "$SERIAL" shell sha256sum "$TEST" | cut -d' ' -f1)" = "$(shasum -a256 "$D/driver.jar" | cut -d' ' -f1)"
 node "$P/tests/prepare-replay.cjs" >"$D/pair.json"
-for NAME in ProbeTransportTest ProbeReplayTest; do
+for NAME in ProbeTransportTest ProbeObserverTest ProbeReplayTest; do
   adb -s "$SERIAL" shell -T "CLASSPATH=$TEST:$BROKER app_process -Dhaipro.liveui.localAuthor=1 -Dhaipro.liveui.checkTypes=1 -Dhaipro.liveui.probeSha256=$SHA -Dhaipro.liveui.runnerSha256=$RUNNER_SHA /system/bin org.agentos.lab.$NAME" <"$D/pair.json"
 done
 ```

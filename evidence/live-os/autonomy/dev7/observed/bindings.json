@@ -1,0 +1,16 @@
+{
+  "scope": "on-device checker, identical unpublished repair before the failed test",
+  "after": "467048dc8d35c6f0618c1018a5da560b6bfcaec691f29aabade33a5e92e2120e",
+  "span": "91118:91606",
+  "worker": "b3eefab7c41698f54e3a37550febc6e2aad2c9e15990ec05b7ad57dad25010a7",
+  "response": {
+    "effectCalls": [
+      "props.onDraftChange",
+      "placeCaret"
+    ],
+    "probeReady": true,
+    "callbackVerified": true,
+    "ok": true,
+    "errors": []
+  }
+}
