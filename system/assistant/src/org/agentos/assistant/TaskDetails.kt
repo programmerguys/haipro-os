@@ -42,6 +42,7 @@ internal object TaskDetails {
             .put("state", state.optString("state"))
             .put("prompt", request.optString("displayPrompt", state.optString("prompt")))
             .put("message", state.optString("message"))
+            .also { detail -> LiveAgyContext.receipt(request)?.let { detail.put(LiveAgyContext.RECEIPT, it) } }
     }
 
     private fun taskDirectory(filesDir: File, taskId: String): File {

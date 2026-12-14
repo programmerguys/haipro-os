@@ -39,7 +39,7 @@ test('every AppRegistry root reports its first frame to the hot-bundle watchdog'
 });
 
 test('the -1 page root reports its first frame (regression)', () => {
-  assertReportsFirstFrame('MinusOneChatRoot', source('src/minusone/MinusOneChatRoot'));
+  assertReportsFirstFrame('MinusOneFeedRoot', source('src/minusone/MinusOneFeedRoot'));
 });
 
 test('the expo-router app root reports its first frame', () => {

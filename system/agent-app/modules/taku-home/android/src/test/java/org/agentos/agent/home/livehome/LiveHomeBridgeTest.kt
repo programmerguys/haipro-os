@@ -19,13 +19,15 @@ class LiveHomeBridgeTest {
     app("com.android.chrome/com.google.android.apps.chrome.Main", "Chrome"),
     app("com.example.notes/.Main", "Notes"),
     app("com.example.notes/.QuickNote", "Quick note"),
+    app("$home/.bridge.livelab.LiveLabActivity", "Live Lab"),
+    app("$home/.home.HomeActivity", "Home"),
     app("broken.entry", "No activity"),
   )
 
-  @Test fun listsTheNativeDesktopsAppsAndNeverThisPackage() {
+  @Test fun listsLiveLabWithoutAddingAgentOrHome() {
     val listed = LiveHomeApps.project(catalog, home, installTime = { 42L }, iconUri = { "file:///icons/${it.key}" })
-    assertEquals(listOf("Chrome", "Notes", "Quick note"), listed.map { it.label })
-    assertTrue(listed.none { it.packageName == home })
+    assertEquals(listOf("Chrome", "Notes", "Quick note", "Live Lab"), listed.map { it.label })
+    assertEquals("$home.bridge.livelab.LiveLabActivity", listed.single { it.packageName == home }.activityName)
     val chrome = listed.first()
     assertEquals("com.android.chrome", chrome.packageName)
     assertEquals("com.google.android.apps.chrome.Main", chrome.activityName)
@@ -43,9 +45,13 @@ class LiveHomeBridgeTest {
     assertTrue(json.getJSONObject(1).isNull("iconUri"))
   }
 
-  @Test fun resolvesOnlyListedActivitiesAndRefusesThisPackage() {
+  @Test fun neverLaunchesLiveLabForAnAgentOrPackageOnlyRequest() {
     assertNull(LiveHomeApps.resolve(catalog, home, home))
-    assertNull(LiveHomeApps.resolve(catalog, home, home, "org.agentos.agent.MainActivity"))
+    assertNull(LiveHomeApps.resolve(catalog, home, home, " "))
+    assertNull(LiveHomeApps.resolve(catalog, home, home, "$home.MainActivity"))
+    assertNull(LiveHomeApps.resolve(catalog, home, home, ".MainActivity"))
+    assertEquals("$home/.bridge.livelab.LiveLabActivity", LiveHomeApps.resolve(catalog, home, home, "$home.bridge.livelab.LiveLabActivity")?.key)
+    assertNull(LiveHomeApps.resolve(catalog, home, home, "$home.home.HomeActivity"))
     assertNull(LiveHomeApps.resolve(catalog, home, "com.unknown"))
     assertNull(LiveHomeApps.resolve(catalog, home, ""))
     assertEquals("com.example.notes/.Main", LiveHomeApps.resolve(catalog, home, "com.example.notes")?.key)

@@ -429,7 +429,7 @@ class LiveLabActivity : Activity() {
   private fun renderSwitches() {
     val lines = mutableListOf<String>()
     lines += "$LIVE_HOME_FLAG：${flagText(LIVE_HOME_FLAG)}"
-    lines += "$MINUS_ONE_FLAG：${flagText(MINUS_ONE_FLAG)}"
+    lines += "Feed 独立开关（也随实时桌面启用） $MINUS_ONE_FLAG：${flagText(MINUS_ONE_FLAG)}"
     val hot = runCatching { JSONObject(HotBundleRuntime.statusJson()) }.getOrNull()
     val plan = hot?.optJSONObject("plan")
     val bundle = plan?.optString("buildId")?.takeIf { it.isNotEmpty() && it != "null" }?.take(12)

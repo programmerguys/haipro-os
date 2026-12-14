@@ -1,6 +1,7 @@
 package org.agentos.agent.home.ui
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.util.Log
 import androidx.compose.animation.core.Animatable
@@ -36,6 +37,7 @@ import org.agentos.agent.home.apps.Slot
 import org.agentos.agent.home.apps.HomePagerOrder
 import org.agentos.agent.home.apps.HomeEditSession
 import org.agentos.agent.home.apps.HomeWebApps
+import org.agentos.agent.home.onboarding.OnboardingRules
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
@@ -67,18 +69,6 @@ class HomeController(val context: Context, private val scope: CoroutineScope) {
   /** First-run onboarding; while it shows, Home renders only the onboarding layer. */
   val onboarding = org.agentos.agent.home.onboarding.OnboardingRepository.get(context)
 
-  /**
-   * A tap on the -1 page's Ask Taku card during "You’re all set" is the same as "I’ll explore":
-   * onboarding completes. The tap itself still opens the composer.
-   */
-  fun askTakuTapped() {
-    if (onboarding.state.value.step != org.agentos.agent.home.onboarding.OnboardingStep.ALL_SET) return
-    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-      // WRONG_STEP: the card's own button or an Agent got there first. Never take Home down.
-      try { onboarding.perform(org.agentos.agent.home.onboarding.OnboardingAction.EXPLORE) }
-      catch (e: Exception) { Log.w(TAG, "explore from the -1 page failed", e) }
-    }
-  }
   var screenHeight = 0f
   var screenWidth = 0f
   private val workspaceGateway = AgentGateway(context.contentResolver)
@@ -341,6 +331,16 @@ class HomeController(val context: Context, private val scope: CoroutineScope) {
   /** Arc under a held finger (1-1 / 1-1-2). */
   val holdZone get() = assistant.state.value.holdZone
 
+  /** Open the system conversation directly. The existing task owns thread and draft restoration. */
+  fun openAgent() {
+    if (!assistant.canOpenText || OnboardingRules.takesOverHome(onboarding.state.value.step)) return
+    assistantExpanded = false
+    startSafely(
+      Intent(Intent.ACTION_MAIN).setClassName(context.packageName, "org.agentos.agent.MainActivity"),
+      context.getString(R.string.home_web_app_open_failed, "Taku"),
+    )
+  }
+
   /** Double tap on the entry: the text field (1-2 → 1-3). */
   fun openTextInput() {
     assistantExpanded = false
@@ -377,19 +377,24 @@ class HomeController(val context: Context, private val scope: CoroutineScope) {
 
   // ---- Launcher pages ---------------------------------------------------------------
 
+  /** Record recent use only after the launcher accepts this exact request. */
+  fun openApp(key: String, bounds: Rect): Boolean {
+    if (workspaceTakeover != null) return false
+    val screen = workspaceForApp(key)
+    if (screen == null) {
+      val source = android.graphics.Rect(bounds.left.toInt(), bounds.top.toInt(), bounds.right.toInt(), bounds.bottom.toInt())
+      return catalog.launch(key, source)
+    }
+    if (workspaceOpen?.isActive == true) return false
+    val label = catalog.app(key)?.label?.takeIf { it.isNotBlank() } ?: key.substringBefore('/')
+    workspaceTakeover = HomeWorkspaceTakeover(screen, label)
+    return true
+  }
+
   fun openSlot(slot: org.agentos.agent.home.apps.Slot, bounds: Rect) {
     if (workspaceTakeover != null) return
     when (slot) {
-      is Slot.App -> {
-        val screen = workspaceForApp(slot.key)
-        if (screen == null) {
-          catalog.launch(slot.key, android.graphics.Rect(bounds.left.toInt(), bounds.top.toInt(), bounds.right.toInt(), bounds.bottom.toInt()))
-        } else if (workspaceOpen?.isActive != true) {
-          val label = catalog.app(slot.key)?.label?.takeIf { it.isNotBlank() }
-            ?: slot.key.substringBefore('/')
-          workspaceTakeover = HomeWorkspaceTakeover(screen, label)
-        }
-      }
+      is Slot.App -> openApp(slot.key, bounds)
       is Slot.WebApp -> callSurf("webapps/open", slot, R.string.home_web_app_open_failed)
       is org.agentos.agent.home.apps.Slot.Folder -> openFolderId = slot.id
       is Slot.Widget -> Unit

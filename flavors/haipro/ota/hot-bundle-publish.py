@@ -423,10 +423,10 @@ def drill_commands(args):
         "# below cover builds without the watcher and the drills; opt in to automatic hot cuts with",
         f"#   {adb} shell 'touch /data/user/0/{PACKAGE}/files/hot_slots/auto_cut'",
         f"{adb} shell am force-stop {PACKAGE}   # cold start 1 stages the inbox into the inactive slot",
-        f"{adb} shell monkey -p {PACKAGE} -c android.intent.category.LAUNCHER 1",
+        f"{adb} shell am start -W -a android.intent.action.MAIN -n {PACKAGE}/.MainActivity",
         f"{adb} shell cat {inbox}/last_result.json",
         f"{adb} shell am force-stop {PACKAGE}   # cold start 2 runs the staged build on TRIAL",
-        f"{adb} shell monkey -p {PACKAGE} -c android.intent.category.LAUNCHER 1",
+        f"{adb} shell am start -W -a android.intent.action.MAIN -n {PACKAGE}/.MainActivity",
         f"{adb} logcat -d -s HotBundle",
         f"{adb} shell cat /data/user/0/{PACKAGE}/files/hot_slots/active_slot.json /data/user/0/{PACKAGE}/files/hot_slots/quarantine.list",
     ]

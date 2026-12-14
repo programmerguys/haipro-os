@@ -93,6 +93,16 @@ class TakuAgentModule : Module() {
   @Volatile private var chatActivity: android.app.Activity? = null
   /** Follows `taku_chat_appearance` while JS listens for `onChatAppearance`. */
   private var appearanceObserver: android.database.ContentObserver? = null
+  @Volatile private var detachOrder: (() -> Unit)? = null
+  private val orderChanged = Runnable {
+    if (detachOrder != null) sendEvent("onThreadOrderChanged", emptyMap<String, Any>())
+  }
+
+  private fun stopOrderObserver() {
+    detachOrder?.invoke()
+    detachOrder = null
+    mainHandler.removeCallbacks(orderChanged)
+  }
   private val backdropLifecycle = object : android.app.Application.ActivityLifecycleCallbacks {
     override fun onActivityResumed(activity: android.app.Activity) {
       if (activity.javaClass.name != CONVERSATION) return
@@ -439,7 +449,7 @@ class TakuAgentModule : Module() {
   }
 
   private fun callGateway(resolver: ContentResolver, action: String, params: String, extras: Bundle?): String {
-    val response = resolver.call(Uri.parse("content://$authority"), action, params, extras)
+    val response = GatewayTransport.call(resolver, Uri.parse("content://$authority"), action, params, extras)
       ?: throw IOException("Taku Agent gateway is unavailable")
     val envelope = response.getString("result") ?: throw IOException("Invalid gateway response")
     val resultUri = JSONObject(envelope).optString("resultUri")
@@ -448,7 +458,7 @@ class TakuAgentModule : Module() {
     require(uri.scheme == "content" && uri.authority == authority && uri.path?.startsWith("/result/") == true) {
       "Invalid gateway result URI"
     }
-    val stream = resolver.openInputStream(uri) ?: throw IOException("Gateway result expired")
+    val stream = GatewayTransport.open(resolver, uri) ?: throw IOException("Gateway result expired")
     return stream.use { input ->
       val output = ByteArrayOutputStream()
       val buffer = ByteArray(8192)
@@ -464,7 +474,7 @@ class TakuAgentModule : Module() {
 
   override fun definition() = ModuleDefinition {
     Name("TakuAgent")
-    Events("onOpenConversation", "onOpenThread", "onDraft", "onImeInsets", "onSessionEventBatch", "onMatterEventBatch", "onConversationVisibility", "onSecretSubmit", "onComposerAttachment", "onChatAppearance", "onHotCutQuiesce")
+    Events("onOpenConversation", "onOpenThread", "onDraft", "onImeInsets", "onSessionEventBatch", "onMatterEventBatch", "onConversationVisibility", "onSecretSubmit", "onComposerAttachment", "onChatAppearance", "onHotCutQuiesce", "onThreadOrderChanged")
     OnCreate {
       SecretFields.onSubmit = { fieldId -> sendEvent("onSecretSubmit", mapOf("fieldId" to fieldId)) }
       val application = appContext.reactContext?.applicationContext as? Application
@@ -505,9 +515,17 @@ class TakuAgentModule : Module() {
     }
     /** JS answer to `onHotCutQuiesce`: animations cancelled, frames drained, gesture in flight. */
     Function("hotCutQuiesced") { token: Double, cancelled: Int, frames: Int, busy: Boolean ->
-      HotBundleRuntime.hotCutQuiesced(token.toLong(), cancelled, frames, busy)
+      val held = org.agentos.agent.bridge.surface.SurfaceInput.busy()
+      val accepted = HotBundleRuntime.hotCutQuiesced(token.toLong(), cancelled, frames, busy || held)
+      // Returning false also disarms a prepared JS handoff if a touch arrived in that gap.
+      accepted && !held
     }
     /** Fine-grained hot-cut state (HotCutStateSnapshot): one small value per key; no-ops while off. */
+    // Process-local, short-lived and bounded. No user content goes into a persistent snapshot.
+    Function("surfaceHandoffPut") { value: String ->
+      org.agentos.agent.bridge.surface.SurfaceHandoff.active.put(value)
+    }
+    Function("surfaceHandoffGet") { org.agentos.agent.bridge.surface.SurfaceHandoff.active.get() }
     Function("hotCutStatePut") { key: String, value: String ->
       val store = HotBundleRuntime.snapshotStore() ?: return@Function false
       store.putString(key, value)
@@ -552,6 +570,15 @@ class TakuAgentModule : Module() {
         JSONObject().put("ok", false).put("code", e.message).toString()
       }
     }
+    Function("supportsOrderSignals") { true }
+    OnStartObserving("onThreadOrderChanged") {
+      stopOrderObserver()
+      detachOrder = org.agentos.agent.bridge.systemcode.SystemPrograms.watchThreadOrder {
+        mainHandler.removeCallbacks(orderChanged)
+        mainHandler.post(orderChanged)
+      }
+    }
+    OnStopObserving("onThreadOrderChanged") { stopOrderObserver() }
     OnStartObserving("onChatAppearance") {
       val context = appContext.reactContext?.applicationContext ?: return@OnStartObserving
       appearanceObserver?.let { context.contentResolver.unregisterContentObserver(it) }
@@ -580,6 +607,7 @@ class TakuAgentModule : Module() {
       if (backdrop?.activity?.isDestroyed == true) releaseBackdrop(backdrop)
     } }
     OnDestroy {
+      stopOrderObserver()
       // The JS runtime this module served is gone (reload or teardown). Clear only our own emitter: the
       // next runtime's module may already have subscribed during host.reload(), and wiping its emitter
       // would leave every later cut refused with no-js-participant.
@@ -794,6 +822,12 @@ class TakuAgentModule : Module() {
       android.util.Log.d("TakuBackdrop", "enabled=$enabled host=${appContext.currentActivity?.javaClass?.simpleName} chat=${chatActivity?.javaClass?.simpleName}")
       applyBackdrop(if (enabled) Backdrop(sigmaDp, Color.parseColor(tint), Color.parseColor(fallback)) else null)
     }.runOnQueue(Queues.MAIN)
+
+    Function("regionHost") { true }
+    View(org.agentos.agent.bridge.regions.RegionProgramView::class) {
+      Events("onRegionHeight")
+      Prop("target") { view: org.agentos.agent.bridge.regions.RegionProgramView, target: String -> view.target = target }
+    }
 
     View(GenUiSurfaceView::class) {
       Events("onAction")

@@ -1,5 +1,6 @@
 package org.agentos.agent.bridge.shells
 
+import org.agentos.agent.bridge.livehosts.LiveSurfaceGate
 import android.app.Application
 import android.content.Context
 import android.os.Handler
@@ -19,7 +20,7 @@ import org.agentos.agent.bridge.hotbundle.HotBundleRuntime
  * ```
  *
  * and restart the app; delete a file to switch back. The -1 page keeps its existing `minus_one_surface`
- * flag; with the pool on it also joins the pool. `adb shell run-as org.agentos.agent ls files` reads the
+ * flag and follows the live desktop. Its owner still checks the desktop breaker before mounting. `adb shell run-as org.agentos.agent ls files` reads the
  * switches; `TakuAgent.hotBundleStatus().fiveShells` reads the pool's live state.
  */
 object FiveShellFlags {
@@ -27,7 +28,8 @@ object FiveShellFlags {
 
   fun poolEnabled(exists: (String) -> Boolean): Boolean = exists(POOL_FILE)
 
-  fun shellEnabled(shell: OsShell, exists: (String) -> Boolean): Boolean = poolEnabled(exists) && exists(shell.flagFile)
+  fun shellEnabled(shell: OsShell, exists: (String) -> Boolean): Boolean =
+    poolEnabled(exists) && (exists(shell.flagFile) || shell == OsShell.MINUS_ONE && exists(LiveSurfaceGate.MASTER_FLAG))
 
   fun files(context: Context): (String) -> Boolean = { name -> runCatching { File(context.filesDir, name).exists() }.getOrDefault(false) }
 

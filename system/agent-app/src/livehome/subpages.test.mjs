@@ -41,13 +41,13 @@ test('with no subpage LiveHomeRoot renders the very desktop element it always di
 
 // ---- Page order ----------------------------------------------------------------------------------------------------
 
-test('before pages sit left of the icons, after pages right of them, each side in registry order', () => {
+test('Feed owns the left edge and all existing boards survive to the right in stable order', () => {
   const arranged = arrangeSubpages([page('flight', 'after'), page('brief', 'before'), page('focus', 'after'), page('weather', 'before')]);
-  assert.deepEqual(order(arranged.pages), ['brief', 'weather', 'DESKTOP', 'flight', 'focus']);
-  assert.equal(arranged.desktopIndex, 2);
+  assert.deepEqual(order(arranged.pages), ['DESKTOP', 'brief', 'weather', 'flight', 'focus']);
+  assert.equal(arranged.desktopIndex, 0);
   assert.ok(!desktopOnly(arranged));
   assert.deepEqual(arranged.skipped, []);
-  assert.deepEqual(arranged.pages.map(pageKey), ['subpage:brief', 'subpage:weather', 'desktop', 'subpage:flight', 'subpage:focus']);
+  assert.deepEqual(arranged.pages.map(pageKey), ['desktop', 'subpage:brief', 'subpage:weather', 'subpage:flight', 'subpage:focus']);
   // One after-page only: the pager opens on the desktop at index 0 and the board is one swipe left.
   const one = arrangeSubpages([page('flight', 'after')]);
   assert.deepEqual(order(one.pages), ['DESKTOP', 'flight']);
@@ -59,7 +59,7 @@ test('a bad registry entry is skipped, never thrown: a typo must not cost the us
     page('Flight', 'after'), page('flight', 'after'), page('flight', 'before'), page('x', 'left'),
     {id: 'nocomp', title: 'n', placement: 'after'}, null, page('ok', 'before'),
   ]);
-  assert.deepEqual(order(arranged.pages), ['ok', 'DESKTOP', 'flight']);
+  assert.deepEqual(order(arranged.pages), ['DESKTOP', 'ok', 'flight']);
   assert.deepEqual(arranged.skipped.map(s => `${s.id}:${s.reason}`), [
     'Flight:bad id', 'flight:duplicate id', 'x:placement must be before or after', 'nocomp:no component', 'null:not an entry',
   ]);
@@ -68,7 +68,7 @@ test('a bad registry entry is skipped, never thrown: a typo must not cost the us
   assert.deepEqual(order(arrangeSubpages([page('memo', 'after', {$$typeof: Symbol.for('react.memo'), type: Board})]).pages), ['DESKTOP', 'memo']);
 });
 
-test('at most MAX_PER_SIDE pages on each side; ids are short lowercase slugs', () => {
+test('at most MAX_PER_SIDE pages per placement group; ids are short lowercase slugs', () => {
   const many = Array.from({length: MAX_PER_SIDE + 2}, (_, i) => page(`p${i}`, 'after'));
   const arranged = arrangeSubpages(many);
   assert.equal(arranged.pages.length, MAX_PER_SIDE + 1);

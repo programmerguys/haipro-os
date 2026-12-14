@@ -4,19 +4,57 @@ import com.facebook.react.bridge.ReactContext
 import expo.modules.kotlin.exception.Exceptions
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import expo.modules.kotlin.functions.Coroutine
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.agentos.agent.home.feed.FeedBusMirror
+import org.agentos.agent.home.feed.FeedException
+import org.agentos.agent.home.feed.FeedOrigin
+import org.agentos.agent.home.feed.FeedRepository
+import org.agentos.agent.home.onboarding.OnboardBridge
+import org.agentos.agent.home.ui.onboarding.LiveOnboardMount
 import org.json.JSONObject
 
-/**
- * `TakuHome`, the JavaScript bridge Home keeps for the chat: the voice effect view, the bundled SVG assets chat cards
- * draw (`asset:feed/…`), and the AI setup pages. The prefab Feed card and Panel page bridges are gone: live surfaces
- * read data from the live data bus (TakuLiveData) and are written by an Agent (`liveui/…`).
- */
+/** Home bridges. The live Feed reads feed.cards and writes through the same repository as home-feed. */
 class TakuHomeModule : Module() {
   private val context: ReactContext
     get() = appContext.reactContext as? ReactContext ?: throw Exceptions.ReactContextLost()
 
   override fun definition() = ModuleDefinition {
     Name("TakuHome")
+
+    Function("onboardSignal") { surfaceId: String, status: String ->
+      LiveOnboardMount.signal(surfaceId, status)
+    }
+    Function("onboardRead") { OnboardBridge.read(context.applicationContext) }
+    Function("onboardSave") { expectedRevision: Int, json: String ->
+      OnboardBridge.save(context.applicationContext, expectedRevision, json)
+    }
+    AsyncFunction("onboardEnter") Coroutine { expectedRevision: Int ->
+      val app = context.applicationContext
+      withContext(Dispatchers.IO) { OnboardBridge.enter(app, expectedRevision) }
+    }
+
+    // A surface may edit membership, never dispatch publisher-supplied code, URIs or actions.
+    AsyncFunction("feedAction") Coroutine { op: String, id: String ->
+      val app = context.applicationContext
+      withContext(Dispatchers.IO) {
+        try {
+          val repo = FeedRepository.get(app)
+          when (op) {
+            "pin" -> repo.pin(id, FeedOrigin.GUI)
+            "unpin" -> repo.unpin(id, FeedOrigin.GUI)
+            "remove" -> repo.remove(id, FeedOrigin.GUI)
+            "restore" -> repo.restore(id, FeedOrigin.GUI)
+            "retry" -> { FeedBusMirror.start(app); repo.loadMore() }
+            else -> return@withContext "INVALID_ACTION"
+          }
+          null
+        } catch (e: FeedException) {
+          e.code
+        }
+      }
+    }
 
     View(VoiceEffectExpoView::class) {
       Prop("kind") { view: VoiceEffectExpoView, value: String -> view.effect.kind = value }

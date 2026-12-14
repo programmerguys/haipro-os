@@ -88,7 +88,9 @@ final class AgyAcpPrompt {
                             + item.optString("path") + "; read them before acting."));
                     break;
                 case "skillHint":
-                    blocks.put(text("This request looks like it asks for an app to build and install. Before choosing how, read the Taku skill \""
+                    String intro = "taku-app-development".equals(item.optString("name"))
+                            ? "This request looks like it asks for an app to build and install. " : "";
+                    blocks.put(text(intro + "Before choosing how, read the Taku skill \""
                             + item.optString("name") + "\" at " + item.optString("path")
                             + " and follow its route guidance. If the user wants something else, ignore this note."));
                     break;

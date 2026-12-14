@@ -9,6 +9,7 @@ import android.os.SystemClock
 import android.os.UserManager
 import android.provider.Settings
 import android.util.Log
+import java.io.File
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -57,6 +58,11 @@ class OnboardingRepository private constructor(context: Context) {
   // A failed background read or write is logged; it must never take Home down.
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e -> Log.w(TAG, "onboarding update failed", e) })
   private val lock = Any()
+  private val liveUser = app.getSystemService(UserManager::class.java)?.isSystemUser == true
+  private val liveFile by lazy { File(app.noBackupFilesDir, "live-onboard.json") }
+  private val liveStore by lazy { OnboardStore(liveFile) }
+  @Volatile private var liveStarted = liveUser && liveFile.exists()
+  @Volatile private var liveUnavailable = false
   private val island = OnboardingIsland(app)
 
   @Volatile private var ai = AiAccess.UNKNOWN
@@ -118,13 +124,12 @@ class OnboardingRepository private constructor(context: Context) {
   }
 
   /**
-   * While onboarding is pending, re-reads the authoritative sources, then publishes. Completed
-   * costs nothing, and "all set" needs no account read (its card does not depend on AI). [full]
-   * (Agents' [describe]) reads every source once, whatever the step.
+   * Every pending step may exit through the live surface, so keep the account current for all
+   * of them. [full] (Agents' [describe]) reads every source once, whatever the step.
    */
   fun refresh(full: Boolean = false): State {
     val stored = stored()
-    val pending = !OnboardingRules.isTerminal(stored) && stored != OnboardingStep.ALL_SET
+    val pending = !OnboardingRules.isTerminal(stored)
     if (full || pending) readGemini()
     if (full || stored == OnboardingStep.CONNECT_AI) {
       val fal = readFal()
@@ -230,15 +235,48 @@ class OnboardingRepository private constructor(context: Context) {
   /** Exit immediately without calling the broker, changing credentials or waiting for a key save. */
   fun dismiss(): State = synchronized(lock) {
     write(OnboardingRules.dismiss(stored()))
+    stopOnboarding()
+  }
+
+  private fun stopOnboarding(): State {
     poll?.cancel()
     signInWatch?.cancel()
     island.clear()
-    publish()
+    return publish()
+  }
+
+  /** Only for a failed native mount. No Settings write, no draft mutation, no account refresh. */
+  fun hideForSession() {
+    synchronized(lock) {
+      liveUnavailable = true
+      mutable.value = snapshotOf(mutable.value.facts.copy(liveUnavailable = true))
+    }
+  }
+
+  internal fun liveRead(): JSONObject = synchronized(lock) {
+    liveStore.read().response(facts())
+  }
+
+  internal fun liveSave(expectedRevision: Int, answers: JSONObject): JSONObject = synchronized(lock) {
+    val current = facts()
+    liveStore.save(expectedRevision, answers, current).response(current)
+  }
+
+  /** The live surface may resume before the first account poll, including a saved ALL_SET. */
+  internal fun liveEnter(expectedRevision: Int): JSONObject {
+    if (ai == AiAccess.UNKNOWN) readGemini()
+    return synchronized(lock) {
+      val saved = liveStore.enter(expectedRevision, facts(), ::write)
+      saved.response(stopOnboarding().facts)
+    }
   }
 
   /** Start over without clearing accounts or Memory. Test mode keeps the intro visible. */
   fun reset(): State = synchronized(lock) {
-    write(OnboardingStep.INTRO)
+    if (liveUser) liveStore.reset(::write)
+    else write(OnboardingStep.INTRO)
+    liveUnavailable = false
+    liveStarted = liveUser
     refresh().also { if (foreground) setForeground(true) }
   }
 
@@ -322,12 +360,20 @@ class OnboardingRepository private constructor(context: Context) {
     return snapshotOf(facts).also { mutable.value = it }
   }
 
-  private fun snapshotOf(facts: OnboardingFacts) =
-    State(facts, OnboardingRules.decide(facts), userName.takeIf { OnboardingRules.isNameSet(it) }, services,
+  private fun snapshotOf(facts: OnboardingFacts): State {
+    val decision = OnboardingRules.decide(facts)
+    if (liveUser && decision is OnboardingDecision.Show) liveStarted = true
+    return State(facts, decision, userName.takeIf { OnboardingRules.isNameSet(it) }, services,
       signIn.takeIf { services.gemini == Connection.CONNECTING })
+  }
 
-  private fun facts() = OnboardingFacts(stored(), phoneReady(), ai, nameSet(),
-    Settings.Secure.getString(resolver, OnboardingRules.TEST_SETTING) == "1")
+  private fun facts(): OnboardingFacts {
+    val step = stored()
+    return OnboardingFacts(step, phoneReady(), ai, nameSet(),
+      Settings.Secure.getString(resolver, OnboardingRules.TEST_SETTING) == "1",
+      liveInProgress = liveStarted || (liveUser && OnboardingRules.takesOverHome(step)),
+      liveUnavailable = liveUnavailable)
+  }
 
   private fun nameSet(): Boolean? = if (nameKnown) OnboardingRules.isNameSet(userName) else null
 

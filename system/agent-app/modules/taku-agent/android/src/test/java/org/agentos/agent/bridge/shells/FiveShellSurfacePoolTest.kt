@@ -265,5 +265,9 @@ class FiveShellSurfacePoolTest {
     assertFalse(FiveShellFlags.shellEnabled(OsShell.LOCKSCREEN) { it == OsShell.LOCKSCREEN.flagFile })
     // The -1 page keeps its own existing switch.
     assertEquals("minus_one_surface", OsShell.MINUS_ONE.flagFile)
+    val desktop = setOf(FiveShellFlags.POOL_FILE, "live_home_surface")
+    assertTrue(FiveShellFlags.shellEnabled(OsShell.MINUS_ONE, desktop::contains))
+    assertFalse(FiveShellFlags.shellEnabled(OsShell.MINUS_ONE) { it == "live_home_surface" })
+    assertFalse(FiveShellFlags.shellEnabled(OsShell.EDGE_SIDEBAR, desktop::contains))
   }
 }

@@ -37,7 +37,16 @@ import kotlin.math.max
  * keeps the pill.
  */
 internal class IslandCapsuleView(context: Context, private val tap: () -> Unit,
-    private val longPress: () -> Unit, private val next: () -> Unit, private val hide: () -> Unit) : View(context) {
+    private val longPress: () -> Unit, private val next: () -> Unit, private val hide: () -> Unit,
+    private val settled: () -> Unit = {}) : View(context) {
+    var touching = false
+        private set
+    private fun finishTouch() {
+        if (touching) {
+            touching = false
+            settled()
+        }
+    }
     private val density = resources.displayMetrics.density
     /** Pixels per design dp: the density, scaled down when the status bar is shorter than 32 dp. */
     var unit = density
@@ -423,6 +432,7 @@ internal class IslandCapsuleView(context: Context, private val tap: () -> Unit,
     }
 
     override fun onDetachedFromWindow() {
+        finishTouch()
         animation?.cancel()
         animation = null
         lockAnimation?.cancel()
@@ -437,22 +447,24 @@ internal class IslandCapsuleView(context: Context, private val tap: () -> Unit,
 
     override fun onVisibilityChanged(changedView: View, visibility: Int) {
         super.onVisibilityChanged(changedView, visibility)
-        if (visibility != VISIBLE) { animation?.cancel(); animation = null; stopIconAnimations() }
+        if (visibility != VISIBLE) { finishTouch(); animation?.cancel(); animation = null; stopIconAnimations() }
         else item?.let { bind(it, second) }
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (!interactive) return false
-        if (event.actionMasked == MotionEvent.ACTION_DOWN) { downX = event.x; downY = event.y; vertical = false }
+        if (!interactive) { finishTouch(); return false }
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) { downX = event.x; downY = event.y; vertical = false; touching = true }
         if (event.actionMasked == MotionEvent.ACTION_MOVE && abs(event.y - downY) > abs(event.x - downX) && abs(event.y - downY) > ViewConfiguration.get(context).scaledTouchSlop) {
             vertical = true
             val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
             gestures.onTouchEvent(cancel)
             cancel.recycle()
+            finishTouch()
             parent.requestDisallowInterceptTouchEvent(false)
         }
         if (vertical) return false
         gestures.onTouchEvent(event)
+        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) finishTouch()
         return true
     }
 

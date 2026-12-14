@@ -1,6 +1,29 @@
-const { withAndroidManifest, withAndroidStyles, withDangerousMod, withMainActivity } = require('@expo/config-plugins');
+const { withAndroidManifest, withAndroidStyles, withDangerousMod, withMainActivity, withMainApplication } = require('@expo/config-plugins');
 const fs = require('node:fs/promises');
 const path = require('node:path');
+
+// Full conversations are a system surface. Keep explicit intents and deep links, and let
+// package-only callers (including older lock screens) resolve the conversation before Live Lab.
+function configureSystemConversation(app) {
+  const activity = app?.activity?.find(({ $ }) =>
+    $['android:name'] === '.MainActivity' || $['android:name'] === 'org.agentos.agent.MainActivity');
+  if (!activity) throw new Error('Taku: expected the system conversation MainActivity.');
+  activity.$['android:excludeFromRecents'] = 'true';
+  const main = 'android.intent.action.MAIN';
+  const launcher = 'android.intent.category.LAUNCHER';
+  const info = 'android.intent.category.INFO';
+  let registered = false;
+  for (const filter of activity['intent-filter'] ?? []) {
+    if (!filter.action?.some(({ $ }) => $['android:name'] === main)) continue;
+    for (const category of filter.category ?? []) {
+      const name = category.$['android:name'];
+      if (name === launcher) category.$['android:name'] = info;
+      if (name === launcher || name === info) registered = true;
+    }
+  }
+  if (!registered) throw new Error('Taku: expected a MAIN entry for the system conversation.');
+  return app;
+}
 
 function configureTranslucentThemes(styles) {
   // The launch and runtime themes must both keep the previous Activity available for blur.
@@ -80,7 +103,29 @@ function configurePickerState(contents) {
   return contents;
 }
 
+// Android also creates the Application in a bound isolated process. The evaluator
+// must never boot Expo, initialize an RN host, or call the normal app lifecycle.
+function configureIsolatedRuntime(contents) {
+  const guard = 'if (android.os.Build.VERSION.SDK_INT >= 28 && android.os.Process.isIsolated()) return';
+  contents = contents.split(`\n    ${guard}`).join('');
+  for (const anchor of ['super.onCreate()', 'super.onConfigurationChanged(newConfig)']) {
+    const target = `    ${anchor}`;
+    if (!contents.includes(target) || contents.indexOf(target) !== contents.lastIndexOf(target)) {
+      throw new Error('Taku isolated runtime: expected a unique Application lifecycle hook.');
+    }
+    // Always move the guard to the first line after super, even when another mod
+    // regenerated the Android font block in between during an incremental build.
+    contents = contents.replace(target, `${target}\n    ${guard}`);
+  }
+  return contents;
+}
+
 module.exports = function withTakuAgent(config) {
+  config = withMainApplication(config, (result) => {
+    if (result.modResults.language !== 'kt') throw new Error('Taku regions require a Kotlin Application.');
+    result.modResults.contents = configureIsolatedRuntime(result.modResults.contents);
+    return result;
+  });
   config = withMainActivity(config, (result) => {
     if (result.modResults.language !== 'kt') throw new Error('Taku drafts require the Kotlin Expo activity template.');
     result.modResults.contents = configureConversationActivity(result.modResults.contents);
@@ -109,10 +154,9 @@ module.exports = function withTakuAgent(config) {
       manifest.queries[0].package.push({ $: { 'android:name': 'org.agentos.assistant' } });
     }
     const app = manifest.application?.[0];
-    if (app) {
-      app.$['android:allowBackup'] = 'false';
-      app.$['android:usesCleartextTraffic'] = 'false';
-    }
+    configureSystemConversation(app);
+    app.$['android:allowBackup'] = 'false';
+    app.$['android:usesCleartextTraffic'] = 'false';
     return result;
   });
   return withAndroidStyles(config, (result) => {
@@ -121,4 +165,4 @@ module.exports = function withTakuAgent(config) {
   });
 };
 
-module.exports._test = { configureTranslucentThemes, configureConversationActivity };
+module.exports._test = { configureTranslucentThemes, configureConversationActivity, configureSystemConversation, configureIsolatedRuntime };

@@ -1,6 +1,51 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { configureTranslucentThemes, configureConversationActivity } = require('./withTakuAgent')._test;
+const { configureTranslucentThemes, configureConversationActivity, configureSystemConversation, configureIsolatedRuntime } = require('./withTakuAgent')._test;
+
+test('isolated region services skip the React lifecycle, including after font regeneration', () => {
+  const source = `  override fun onCreate() {
+    super.onCreate()
+    loadReactNative(this)
+    ApplicationLifecycleDispatcher.onApplicationCreate(this)
+  }
+  override fun onConfigurationChanged(newConfig: Configuration) {
+    super.onConfigurationChanged(newConfig)
+    ApplicationLifecycleDispatcher.onConfigurationChanged(this, newConfig)
+  }`;
+  const generated = configureIsolatedRuntime(source);
+  assert.equal(configureIsolatedRuntime(generated), generated);
+  const fonts = generated.replace('super.onCreate()', 'super.onCreate()\n    ReactFontManager.setup()');
+  const again = configureIsolatedRuntime(fonts);
+  assert.equal(again.match(/Process\.isIsolated/g).length, 2);
+  assert.ok(again.indexOf('Process.isIsolated') < again.indexOf('ReactFontManager'));
+  assert.ok(again.lastIndexOf('Process.isIsolated') < again.indexOf('ApplicationLifecycleDispatcher.onConfigurationChanged'));
+  assert.throws(() => configureIsolatedRuntime(source.replace('super.onCreate()', '')), /unique Application/);
+});
+
+test('the system conversation has no launcher or Recents tile and retains package and deep-link access', () => {
+  const named = (name) => ({ $: { 'android:name': name } });
+  const main = () => ({
+    action: [named('android.intent.action.MAIN')],
+    category: [named('android.intent.category.LAUNCHER')],
+  });
+  const deepLink = { action: [named('android.intent.action.VIEW')],
+    category: [named('android.intent.category.DEFAULT'), named('android.intent.category.BROWSABLE')],
+    data: [{ $: { 'android:scheme': 'taku-agent' } }] };
+  for (const name of ['.MainActivity', 'org.agentos.agent.MainActivity']) {
+    const lab = { ...named('.bridge.livelab.LiveLabActivity'), 'intent-filter': [main()] };
+    const chat = { ...named(name), 'intent-filter': [main(), structuredClone(deepLink)] };
+    const app = { activity: [lab, chat] };
+    configureSystemConversation(app);
+    configureSystemConversation(app);
+    assert.equal(chat.$['android:excludeFromRecents'], 'true');
+    assert.deepEqual(chat['intent-filter'], [
+      { ...main(), category: [named('android.intent.category.INFO')] }, deepLink,
+    ]);
+    assert.deepEqual(lab['intent-filter'], [main()]);
+  }
+  assert.throws(() => configureSystemConversation({ activity: [] }), /MainActivity/);
+  assert.throws(() => configureSystemConversation({ activity: [named('.MainActivity')] }), /MAIN entry/);
+});
 
 test('makes the manifest launch theme translucent while preserving the native splash handoff', () => {
   const styles = { resources: { style: [

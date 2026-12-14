@@ -52,6 +52,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/PhoneConfirmation.java \
  system/assistant/broker/org/agentos/lab/PhoneAskUser.java \
  system/assistant/tests/native-routing/org/agentos/lab/NativeBridgeTestDoubles.java \
+ system/assistant/tests/native-routing/org/agentos/lab/NativeBridgeHostWake.java \
  system/assistant/tests/native-routing/org/agentos/lab/NativeBridgeHostServer.java \
  system/assistant/tests/native-routing/org/agentos/lab/AgentViewsTestDouble.java \
  system/assistant/tests/native-routing/org/agentos/lab/NativeBridgeRoutingTest.java \

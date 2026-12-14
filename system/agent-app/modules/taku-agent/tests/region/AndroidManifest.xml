@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.agentos.regiontest">
+    <uses-sdk android:minSdkVersion="36" android:targetSdkVersion="36" />
+    <application android:allowBackup="false" android:testOnly="true" android:hardwareAccelerated="true"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <activity android:name=".RegionProbe" android:exported="true" android:excludeFromRecents="true"
+            android:windowSoftInputMode="stateAlwaysHidden" />
+    </application>
+</manifest>

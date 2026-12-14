@@ -15,6 +15,7 @@ object LiveHomeRuntime {
   sealed interface Signal {
     /** `LiveHomeRoot` drew its first frame. */
     data object Ready : Signal
+    data class CalendarHeight(val dp: Int) : Signal
     /** JavaScript asked for the golden desktop (button, error boundary). */
     data class Fallback(val reason: String) : Signal
   }
@@ -29,6 +30,10 @@ object LiveHomeRuntime {
   }
 
   fun layout(context: Context): LiveHomeLayoutStore = LiveHomeLayoutStore(File(context.applicationContext.filesDir, LiveHomeLayoutStore.FILE))
+
+  fun calendarHeight(height: Int) {
+    if (height > 0) _signals.tryEmit(Signal.CalendarHeight(height.coerceIn(72, 680)))
+  }
 
   fun ready(context: Context) {
     switch(context).ready()

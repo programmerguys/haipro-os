@@ -20,6 +20,7 @@
     "ON_IME_REQUEST": 3
   },
   "clientPayloads": {
+    "ON_SURFACE": "long sessionId, int hasPackage, then the package if present. With no package, an optional trailing int suspended=1 asks Home to show native Feed while the session waits for remount. A missing trailing int still means creation failed.",
     "ON_IME_REQUEST": "int show (1 = a field gained focus, 0 = lost it), then int embeddedWindowFocused (1 = the embedded window holds window focus). The second int was appended within version 2: a reader treats it as 0 when absent, and a reader that ignores it still works."
   },
   "errors": {

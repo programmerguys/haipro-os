@@ -40,6 +40,14 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
+# scripts/haipro launches this file directly from ota/, outside the liveos
+# package. Keep the dependency local to this checkout, even from another cwd.
+sys.path.insert(0, str(ROOT / "flavors" / "haipro"))
+try:
+    from liveos.shell import verify_consumers
+finally:
+    sys.path.pop(0)
+
 AGENT_APP_DIR = ROOT / "system" / "agent-app"
 AGENT_PACKAGE = "org.agentos.agent"
 HOT_INBOX_DIR = f"/data/user/0/{AGENT_PACKAGE}/files/hot_inbox"
@@ -54,6 +62,7 @@ TRACK_SHELL_WARM = "shell_warm_cut"
 TRACK_L2_HBC = "l2_hbc_hot"
 TRACK_L1_GENUI = "l1_genui_ast"
 TRACK_APEX_ROM = "apex_rom_staged"
+TRACK_MANUAL = "manual_release_required"
 TRACK_NON_RUNTIME = "non_runtime"
 
 EXECUTION_ORDER: Tuple[str, ...] = (
@@ -122,43 +131,52 @@ TRACK_METADATA: Dict[str, Dict[str, Any]] = {
         "requires_reboot": True,
         "blocks_hot_push": True,
     },
+    TRACK_MANUAL: {
+        "id": TRACK_MANUAL,
+        "name": "No complete deployment route",
+        "estimated_ms": None,
+        "estimated_label": "Manual release required",
+        "requires_reboot": False,
+        "blocks_hot_push": True,
+    },
 }
 
 # Live-OS shell warm-cut lane (spec §2.2 units.json, §2.7): source prefix -> shell unit. The lane's own
 # flavors/haipro/liveos/shell/units.json (PR A4) is authoritative when present; this is the fallback.
-SHELL_UNIT_SOURCES: Tuple[Tuple[str, str], ...] = (
-    ("system/island/", "systemui"),
-    ("system/lockscreen/", "systemui"),
-    ("image/island/", "systemui"),
-    ("image/lockscreen/", "systemui"),
-    ("image/recents/", "launcher"),
-    ("image/launcher/", "launcher"),
+SHELL_UNIT_SOURCES: Tuple[Tuple[str, str], ...] = tuple(
+    (prefix, unit) for unit, sources in verify_consumers.SHELLS.items() for prefix in sources
 )
 SHELL_UNITS_FILE = "flavors/haipro/liveos/shell/units.json"
 LIVEOS_CLI_DIR = "flavors/haipro/liveos/cli"
 FUSION_CLI_DIR = "flavors/haipro/fusion/cli"
-# system/island/src/org/agentos/island is also compiled into taku-home (its build.gradle srcDirs).
-SHELL_ALSO_PRIV_APP_PREFIXES = ("system/island/src/org/agentos/island/",)
-# The Live-OS kernel is pure Java compiled into both TakuAgent and task-broker.jar (spec §0.5: APK lane).
-LIVE_KERNEL_SOURCES = "system/live-kernel/java/"
+# The Live-OS Java sources may be compiled into multiple independent processes.
+LIVE_KERNEL_SOURCES = verify_consumers.KERNEL
 LIVE_KERNEL_DIR = "system/live-kernel/"
 LIVE_TOOL_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 
 DEFAULT_METRO_PORT = 8081
 DEFAULT_HMR_DEBOUNCE_MS = 8
 
-# High-risk low-level / native / ROM / APEX prefixes (100% blocked from blind hot push)
+# Match the Android and gs-6.1 checkouts as well as the exported partition
+# trees. A file can be an extensionless executable, a config, or a blob.
+PLATFORM_ROOTS = frozenset({
+    "android", "apex", "arch", "art", "bionic", "boot", "bootable", "bootloader", "build",
+    "dalvik", "device", "drivers", "external", "firmware", "framework", "frameworks", "hal",
+    "hardware", "images", "init", "init_boot", "install", "kernel", "libcore", "libnativehelper",
+    "lineage", "lineage-sdk", "manifest", "meta", "odm", "odm_dlkm", "ota", "packages",
+    "prebuilts", "prebuilt_images", "product", "pvmfw", "radio", "recovery", "root",
+    "sepolicy", "services", "system_dlkm", "system_ext", "system_other", "toolchain", "tools",
+    "trusty", "vendor", "vendor_boot", "vendor_dlkm", "vendor_kernel_boot",
+})
 APEX_ROM_PREFIXES = (
-    "framework/",
-    "frameworks/",
-    "services/",
-    "sepolicy/",
+    "common/gki/",
+    "private/devices/",
+    "private/google-modules/",
+    "system/core/",
+    "system/hardware/",
+    "system/update_engine/",
     "system/sepolicy/",
-    "apex/",
     "image/",
-    "device/",
-    "kernel/",
-    "init/",
     # Non-hot-reloadable system/ ROM & HAL modules (anything in system/ other than agent-app & assistant)
     "system/camera-pipeline/",
     "system/audio-engine/",
@@ -177,7 +195,13 @@ APEX_ROM_PREFIXES = (
     "system/plugins/",
     "system/ai/",
 )
-APEX_ROM_EXTENSIONS = {".c", ".cpp", ".cc", ".h", ".hpp", ".bp", ".mk", ".te"}
+APEX_ROM_EXTENSIONS = {
+    ".c", ".cpp", ".cc", ".cxx", ".h", ".hpp", ".s", ".bp", ".mk", ".te", ".cil",
+    ".rc", ".dtb", ".dtbo", ".dts", ".dtsi", ".efi", ".img", ".ko", ".hal",
+    ".apex", ".capex", ".apk", ".so", ".elf", ".art", ".oat", ".odex", ".vdex",
+    ".jar", ".dex",
+}
+PACKAGED_NATIVE = re.compile(r"\.(?:ko|img)\.(?:gz|lz4|xz|zst)$|\.so(?:\.\d+)+$", re.IGNORECASE)
 APEX_ROM_BASENAMES = {
     "Android.bp",
     "Android.mk",
@@ -189,17 +213,23 @@ APEX_ROM_BASENAMES = {
     "vndservice_contexts",
     "apex_manifest.json",
     "apex_manifest.pb",
+    "fstab", "vmlinux", "vmlinuz", "Image", "Image.gz", "Image.lz4", "payload.bin",
+    "Kconfig", "Kbuild", "defconfig", "modules.load", "modules.dep", "modules.alias",
 }
 APEX_ROM_BUILD_SCRIPTS = {
-    "scripts/build-android.sh",
-    "scripts/pixel9-image.py",
-    "scripts/pixel9-ota.py",
+    "flavors/haipro/apply-flavor.py",
+    "flavors/haipro/flavor.json",
+    "flavors/haipro/ota-manifest.template.json",
+    "scripts/android-env.sh",
+    "scripts/kotlin-env.sh",
+    "scripts/compile-jvm.sh",
+    "scripts/prepare-image-assets.py",
     "scripts/publish-rom-release.py",
+    "scripts/release-inventory.py",
     "scripts/make-release-keys.py",
     "scripts/aosp-test-keys.py",
-    "scripts/image_build_config.py",
-    "scripts/image_runtime_snapshot.py",
 }
+ROM_SCRIPT_PREFIXES = ("scripts/build-", "scripts/pixel9-", "scripts/image_", "scripts/ota_")
 # Directories where native/build/runtime code must be blocked rather than silently ignored
 HIGH_RISK_INFRA_PREFIXES = (
     "adapters/",
@@ -207,7 +237,7 @@ HIGH_RISK_INFRA_PREFIXES = (
     "core/",
     "flavors/haipro/apps/",
 )
-HIGH_RISK_INFRA_EXTENSIONS = {".c", ".cpp", ".cc", ".h", ".hpp", ".bp", ".mk", ".java", ".kt", ".sh", ".aidl"}
+HIGH_RISK_INFRA_EXTENSIONS = {".java", ".kt", ".sh", ".aidl", ".rs"}
 
 NON_RUNTIME_PREFIXES = (
     "docs/",
@@ -246,7 +276,6 @@ TEST_FILE_RE = re.compile(
     r"tests/|__tests__/|src/test/|src/androidTest/"
     r"|[^/]+\.(test|spec)\.(ts|tsx|js|jsx|mjs|cjs|py)$"
     r"|[^/]+_test\.go$"
-    r"|[^/]+Test\.(kt|java)$"
     r")"
 )
 
@@ -254,6 +283,13 @@ DAEMON_HOTCUT_PREFIXES = (
     "flavors/haipro/hotcut/",
     "flavors/haipro/connect/",
     "system/assistant/broker/",
+)
+# Also compiled into the standalone Assistant APK by system/assistant/build.sh.
+# The coverage command independently compares this list with the compile_jvm inputs.
+ASSISTANT_BROKER_SOURCES = frozenset(
+    "system/assistant/broker/org/agentos/lab/" + name
+    for name in ("UiCardRequest.kt", "ComposerInput.java", "ErrorCodes.java",
+                 "SensitiveAppPolicy.java", "OneTimeCodeFilter.java")
 )
 
 L2_JS_PREFIXES = (
@@ -418,9 +454,9 @@ def collect_git_changes(
 
 
 def classify_path(path: str) -> str:
-    """Classify a single repository-relative path into one of the 6 hot-reload tracks or non_runtime."""
+    """Classify a repository-relative path, including blocked and non-runtime changes."""
     p = normalize_repo_path(path)
-    if not p:
+    if not p or p == ".":
         return TRACK_NON_RUNTIME
 
     pure = pathlib.PurePosixPath(p)
@@ -428,30 +464,58 @@ def classify_path(path: str) -> str:
     suffix = pure.suffix.lower()
 
     # 1. High-risk low-level APEX / ROM / sepolicy / C/C++ / AOSP build files (ALWAYS highest priority!)
-    if suffix in APEX_ROM_EXTENSIONS or name in APEX_ROM_BASENAMES:
+    if (suffix in APEX_ROM_EXTENSIONS or name in APEX_ROM_BASENAMES
+            or PACKAGED_NATIVE.search(name) or name.startswith("fstab.")
+            or name.endswith("_defconfig") or ".modules.load" in name):
         return TRACK_APEX_ROM
-    if p in APEX_ROM_BUILD_SCRIPTS:
+    if (p in APEX_ROM_BUILD_SCRIPTS or p.startswith(ROM_SCRIPT_PREFIXES)
+            or (p.startswith("flavors/haipro/liveos/shell/") and suffix == ".sh")):
         return TRACK_APEX_ROM
+    if (pure.is_absolute() or ".." in pure.parts
+            or pure.parts[0].lower() in PLATFORM_ROOTS or p.startswith("SYSTEM/")
+            or {"sepolicy", "apex", "firmware"} & set(pure.parts[:-1])):
+        return TRACK_APEX_ROM
+    # These are independent products, even when paths sit below a shell or APK root.
+    if verify_consumers.image_consumers(p):
+        return TRACK_APEX_ROM
+    if verify_consumers.manual_consumers(p):
+        return TRACK_MANUAL
     # 1b. Live-OS shell warm-cut lane (SystemUI / Launcher3 sources and patches). Whether it can run is decided
     # per plan (a shell build backend must exist); without one the plan blocks exactly like the ROM track.
+    if p.startswith(LIVE_KERNEL_SOURCES) and suffix in (".java", ".kt"):
+        return TRACK_PRIV_APP
     if shell_unit_for(p) is not None:
         return TRACK_SHELL_WARM
-    if any(p.startswith(prefix) for prefix in APEX_ROM_PREFIXES):
-        return TRACK_APEX_ROM
-    if "/sepolicy/" in f"/{p}" or "/apex/" in f"/{p}":
+    if p.startswith(APEX_ROM_PREFIXES):
         return TRACK_APEX_ROM
     if any(p.startswith(prefix) for prefix in HIGH_RISK_INFRA_PREFIXES) and (
         suffix in HIGH_RISK_INFRA_EXTENSIONS or name in ("AndroidManifest.xml", "build.sh")
     ):
         return TRACK_APEX_ROM
 
+    # aapt2 links the whole Assistant assets tree, including Markdown skills.
+    # The Kotlin notices are also bundled into the separately signed broker.
+    if p.startswith("system/assistant/assets/licenses/"):
+        return TRACK_APEX_ROM
+    if p.startswith("system/assistant/assets/"):
+        return TRACK_PRIV_APP
+    # Gradle packages the main source set even when a resource's path contains
+    # "tests", a fixture-like basename or a Markdown file.
+    if p.startswith("system/agent-app/modules/") and "/android/src/main/" in p:
+        return TRACK_PRIV_APP
     # 2. Non-runtime docs, tests, metadata
     if p in NON_RUNTIME_ROOT_FILES or suffix == ".md":
         return TRACK_NON_RUNTIME
     if any(p.startswith(prefix) for prefix in NON_RUNTIME_PREFIXES):
         return TRACK_NON_RUNTIME
+    # Java/Kotlin source sets define test membership. A production class such
+    # as the broker's OtaSelfTest is invoked on the device during upgrades.
     if TEST_FILE_RE.search(p):
         return TRACK_NON_RUNTIME
+    # Android.bp packages native executables, licenses and prebuilt inputs from
+    # these adapters. Their entry points can have no extension (e.g. codex).
+    if p.startswith(("adapters/codex-runtime/", "adapters/network-client/")):
+        return TRACK_APEX_ROM
 
     # 3. L1 GenUI AST / Schema / template JSON or FlatBuffers (.fbs)
     if suffix == ".fbs":
@@ -492,10 +556,7 @@ def classify_path(path: str) -> str:
     ):
         return TRACK_L2_HBC
 
-    # 7b. Live-OS kernel: runtime sources ride the APK lane (and the broker jar, see classify_path_tracks);
-    # its host test scripts and fixtures are not runtime.
-    if p.startswith(LIVE_KERNEL_SOURCES) and suffix in (".java", ".kt"):
-        return TRACK_PRIV_APP
+    # 7b. Live-OS kernel host test scripts and fixtures are not runtime.
     if p.startswith(LIVE_KERNEL_DIR):
         return TRACK_NON_RUNTIME
 
@@ -509,12 +570,8 @@ def classify_path(path: str) -> str:
 
 
 def shell_unit_for(path: str) -> Optional[str]:
-    """The shell unit (systemui / launcher) whose sources contain this path, or None."""
-    p = normalize_repo_path(path)
-    for prefix, unit in SHELL_UNIT_SOURCES:
-        if p.startswith(prefix):
-            return unit
-    return None
+    """First shell for primary classification only. Planning must include all consumers."""
+    return next(iter(verify_consumers.shell_units_for(normalize_repo_path(path))), None)
 
 
 def _shell_units(repo_root: pathlib.Path) -> List[Tuple[str, str]]:
@@ -538,10 +595,16 @@ def classify_path_tracks(path: str) -> List[str]:
     primary = classify_path(path)
     p = normalize_repo_path(path)
     tracks = [primary]
-    if primary == TRACK_PRIV_APP and p.startswith(LIVE_KERNEL_SOURCES):
-        tracks.append(TRACK_BG_DAEMON)  # compiled into task-broker.jar too
-    if primary == TRACK_SHELL_WARM and p.startswith(SHELL_ALSO_PRIV_APP_PREFIXES):
+    if primary == TRACK_BG_DAEMON and p in ASSISTANT_BROKER_SOURCES:
         tracks.append(TRACK_PRIV_APP)
+    if primary in (TRACK_PRIV_APP, TRACK_SHELL_WARM):
+        hosts = verify_consumers.consumers_for(p)
+        if "agent" in hosts and TRACK_PRIV_APP not in tracks:
+            tracks.append(TRACK_PRIV_APP)
+        if "broker" in hosts:
+            tracks.append(TRACK_BG_DAEMON)
+        if verify_consumers.shell_units_for(p) and TRACK_SHELL_WARM not in tracks:
+            tracks.append(TRACK_SHELL_WARM)
     return tracks
 
 
@@ -625,6 +688,21 @@ def _resolve_out_dir(repo_root: pathlib.Path, out_dir: str) -> pathlib.Path:
     return p.resolve() if p.is_absolute() else (repo_root / p).resolve()
 
 
+def _affected_shells(files: Sequence[str], repo_root: pathlib.Path) -> List[str]:
+    pairs = _shell_units(repo_root)
+    units = set()
+    for path in files:
+        p = normalize_repo_path(path)
+        declared = {unit for prefix, unit in pairs if p.startswith(prefix)}
+        compiled = verify_consumers.shell_units_for(p)
+        # units.json may remap a single shell. A shared source also enters
+        # generated patches outside the directory containing that source.
+        units.update(declared or compiled)
+        if len(compiled) > 1:
+            units.update(compiled)
+    return sorted(units)
+
+
 def _shell_warm_commands(
     files: List[str],
     *,
@@ -635,17 +713,11 @@ def _shell_warm_commands(
     advisory: bool,
 ) -> List[Dict[str, Any]]:
     """`haipro live shell build` + `cut` per touched unit (spec §2.7). Advisory when no backend can build."""
-    pairs = _shell_units(repo_root)
-    units: List[str] = []
-    for f in files:
-        p = normalize_repo_path(f)
-        unit = next((u for prefix, u in pairs if p.startswith(prefix)), None) or shell_unit_for(p)
-        if unit and unit not in units:
-            units.append(unit)
+    units = _affected_shells(files, repo_root)
     abs_out = _resolve_out_dir(repo_root, out_dir) / "shell"
     serial = ["--serial", device] if device else []
     cmds: List[Dict[str, Any]] = []
-    for unit in sorted(units):
+    for unit in units:
         unit_out = abs_out / unit
         build = {
             "track": TRACK_SHELL_WARM,
@@ -1061,7 +1133,10 @@ def _build_track_commands(
 
     if track == TRACK_PRIV_APP:
         touches_assistant = any(f.startswith("system/assistant/") for f in files)
-        touches_agent = any(f.startswith(("system/agent-app/", "app/")) for f in files) or not touches_assistant
+        touches_agent = any(
+            f.startswith(("system/agent-app/", "app/")) or "agent" in verify_consumers.consumers_for(f)
+            for f in files
+        )
         components: List[str] = []
         cmds = []
         if use_adb or device:
@@ -1255,12 +1330,40 @@ def plan_hot_ship(
             "commands": [],
         }
 
+    # Staging only an APK would leave cached broker data stale. The standalone
+    # Suite APKs and CapCut JAR also have no handler in this command. Never send
+    # the other half of a mixed change, even if a shell backend is available.
+    if TRACK_MANUAL in track_files:
+        affected = {
+            path: list(verify_consumers.manual_consumers(normalize_repo_path(path)))
+            for path in track_files[TRACK_MANUAL]
+        }
+        owners = sorted({owner for group in affected.values() for owner in group})
+        return {
+            "schema": "haipro.hot-ship-plan/1", "mode": "ship", "base_ref": base_ref,
+            "decision": "block_incomplete_release", "blocked": True,
+            "requires_reboot": TRACK_APEX_ROM in raw_tracks, "raw_tracks": raw_tracks,
+            "execution_tracks": [], "tracks_detail": [TRACK_METADATA[TRACK_MANUAL]],
+            "upgrades": [], "blocked_consumers": affected,
+            "warnings": ["BLOCKED: No coordinated deployment for " + ", ".join(owners)
+                         + ". No part of this change will be pushed."],
+            "estimated_ms": {"min": None, "max": None, "label": "Manual release required"},
+            "shell_backend": None, "track_files": track_files, "non_runtime_files": non_runtime_files,
+            "changes": classified_changes, "commands": [],
+        }
+
     # The shell warm-cut lane needs a build backend; without one it blocks like the ROM track (exit code 3).
     shell_backend_name: Optional[str] = None
     shell_unavailable = False
+    shell_errors: List[str] = []
     if TRACK_SHELL_WARM in track_files:
         shell_backend_name = (shell_backend or detect_shell_backend)(repo_root)
-        shell_unavailable = shell_backend_name is None
+        # Check every required patch before the first broker or APK can ship.
+        # A stale generated shell must never silently lose a shared update.
+        if shell_backend_name == "tree" and TRACK_APEX_ROM not in track_files:
+            units = _affected_shells(track_files[TRACK_SHELL_WARM], repo_root)
+            shell_errors = verify_consumers.preflight(repo_root, units)
+        shell_unavailable = not shell_backend_name or bool(shell_errors)
 
     # Safety Gate 1: APEX / ROM / sepolicy / framework / native C++ / build files block blind hot push
     if TRACK_APEX_ROM in track_files or shell_unavailable:
@@ -1274,7 +1377,9 @@ def plan_hot_ship(
                 + (" ..." if len(apex_paths) > 5 else "")
                 + "). Hot push aborted; route to Staged APEX / full ROM OTA with reboot."
             )
-        if shell_unavailable:
+        if shell_errors:
+            warnings.append("BLOCKED: SHELL_SOURCE_MISMATCH: " + " | ".join(shell_errors))
+        elif shell_unavailable:
             shell_paths = track_files[TRACK_SHELL_WARM]
             warnings.append(
                 "BLOCKED: SHELL_WARM_CUT_UNAVAILABLE: SystemUI / Launcher3 paths touched ("
@@ -1293,6 +1398,7 @@ def plan_hot_ship(
                     "reason": (
                         "Blocked and routed to Staged APEX / ROM because low-level/native/build files changed."
                         if TRACK_APEX_ROM in track_files
+                        else "Blocked because the shell sources and generated patches differ." if shell_errors
                         else "Blocked and routed to Staged APEX / ROM because no shell build backend is available."
                     ),
                 }
@@ -1360,6 +1466,10 @@ def plan_hot_ship(
                 deleted_files=deleted_files,
             )
         )
+    if not blocked and TRACK_SHELL_WARM in execution_tracks:
+        # A late shell build failure must not leave an already-pushed broker,
+        # APK or first shell on the new version. Preserve order within each set.
+        commands.sort(key=lambda c: not c["step"].startswith("shell_build_"))
     if (
         not blocked
         and TRACK_BG_DAEMON in execution_tracks
@@ -1705,6 +1815,8 @@ def render_ship_human(plan: Dict[str, Any], dry_run: bool) -> str:
             meta = TRACK_METADATA[track]
             files = plan["track_files"].get(track, [])
             lines.append(f"  {idx}. {meta['name']} [{track}] ({meta['estimated_label']}) - {len(files)} file(s)")
+    elif plan["blocked"]:
+        lines.append("No commands will run for this change.")
     else:
         lines.append("No runtime changes to ship.")
     if plan["commands"]:

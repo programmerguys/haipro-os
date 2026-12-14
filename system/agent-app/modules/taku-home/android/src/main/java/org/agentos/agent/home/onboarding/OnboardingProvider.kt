@@ -40,6 +40,11 @@ class OnboardingProvider : ContentProvider() {
     val identity = Binder.clearCallingIdentity()
     try {
       val ctx = context ?: throw OnboardingException("UNAVAILABLE", "provider not attached")
+      // Each live method returns the same JSON as the RN bridge. Never attach account details.
+      if (method.startsWith("onboarding/live-")) {
+        out.putString("result", OnboardBridge.provider(ctx, callerUid, method, arg))
+        return out
+      }
       // Credentials stay with trusted callers: a device code is never shown, a key never saved.
       fun credentials() {
         if (!trusted) throw OnboardingException("PERMISSION_DENIED", "only Agents and system components can sign in or save keys")

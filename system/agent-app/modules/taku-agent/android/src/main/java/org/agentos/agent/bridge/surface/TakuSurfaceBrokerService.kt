@@ -4,6 +4,7 @@ import org.agentos.agent.bridge.shells.FiveShells
 import org.agentos.agent.bridge.shells.OsShell
 
 import android.annotation.SuppressLint
+import android.app.LocaleManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -28,7 +29,15 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.window.InputTransferToken
 import com.facebook.react.ReactApplication
+import com.facebook.react.uimanager.util.ReactFindViewUtil
 import com.facebook.react.interfaces.fabric.ReactSurface
+import java.util.UUID
+import org.agentos.agent.bridge.regions.RegionVisibility
+
+/** Stable for one attach and all its remounts. Neither the Binder handle nor a user ID enters JS. */
+private class SessionHost(val input: InputTransferToken, display: Int) {
+  val motionSession = "$display-${UUID.randomUUID()}"
+}
 
 /**
  * Binder front of [MinusOneSurfaceProvider]: the hot core's `TakuSurfaceBroker`.
@@ -86,7 +95,7 @@ class TakuSurfaceBrokerService : Service() {
           val displayId = data.readInt()
           val viewport = data.readViewport()
           val version = data.readInt()
-          main.post { provider.attach(clientFor(caller), hostToken, displayId, viewport, version) }
+          main.post { provider.attach(clientFor(caller), SessionHost(hostToken, displayId), displayId, viewport, version) }
         }
         SurfaceBrokerWire.UPDATE_VIEWPORT -> {
           val viewport = data.readViewport()
@@ -126,6 +135,13 @@ class TakuSurfaceBrokerService : Service() {
       (surfacePackage as SurfaceControlViewHost.SurfacePackage).writeToParcel(this, 0)
     }
 
+    // v2 optional extension for an intentionally suspended surface. Older clients reconnect.
+    override fun onSuspended(sessionId: Long) = send(SurfaceBrokerWire.ON_SURFACE) {
+      writeLong(sessionId)
+      writeInt(0)
+      writeInt(1)
+    }
+
     override fun onError(code: Int) = send(SurfaceBrokerWire.ON_ERROR) { writeInt(code) }
 
     // The second int was appended to ON_IME_REQUEST (surface-broker.contract.json clientPayloads); a Home
@@ -146,7 +162,7 @@ class TakuSurfaceBrokerService : Service() {
       try {
         data.writeInterfaceToken(SurfaceBrokerWire.CLIENT_DESCRIPTOR)
         data.body()
-        binder.transact(code, data, null, IBinder.FLAG_ONEWAY)
+        check(binder.transact(code, data, null, IBinder.FLAG_ONEWAY))
       } finally {
         data.recycle()
       }
@@ -157,8 +173,7 @@ class TakuSurfaceBrokerService : Service() {
 }
 
 /**
- * Builds `MinusOneFeed` on the application's one ReactHost (the same host as the feed cards and
- * panels) and wraps it in a SurfaceControlViewHost. It never constructs a ReactHost.
+ * Builds `MinusOneFeed` on the application's one ReactHost (shared with the independent Agent Activity) and wraps it in a SurfaceControlViewHost. It never constructs a ReactHost.
  */
 internal class ReactEmbeddedSurfaceFactory(private val context: Context) : EmbeddedSurfaceFactory {
   override fun create(displayId: Int, hostToken: Any?, viewport: Viewport, onImeRequest: (show: Boolean, windowFocused: Boolean) -> Unit): EmbeddedSurface? {
@@ -167,14 +182,19 @@ internal class ReactEmbeddedSurfaceFactory(private val context: Context) : Embed
     val display = context.getSystemService(DisplayManager::class.java)?.getDisplay(displayId)
       ?: throw IllegalStateException("display $displayId is gone")
     val displayContext = context.createDisplayContext(display)
-    val hostInput = hostToken as InputTransferToken
+    val sessionHost = hostToken as SessionHost
+    val hostInput = sessionHost.input
     val windows = displayContext.getSystemService(WindowManager::class.java)
     val viewHost = SurfaceControlViewHost(displayContext, display, hostInput)
     var surface: ReactSurface? = null
     try {
-      // navigationBarBottom: the chat's bottom safe-area inset (MinusOneChatRoot). A change of it
+      // navigationBarBottom: optional inset for older clients. A change of it
       // rebuilds the surface (MinusOneSurfaceProvider.updateViewport), so it never goes stale.
       val props = Bundle().apply {
+        // A service can keep the system locale even when Home has an app-specific override.
+        val preferred = context.getSystemService(LocaleManager::class.java)?.applicationLocales?.get(0)
+        putString("homeLocale", (preferred ?: context.resources.configuration.locales[0]).toLanguageTag())
+        putString("motionSession", sessionHost.motionSession)
         putInt("densityDpi", viewport.densityDpi)
         putDouble("navigationBarBottom", viewport.navigationBarDp)
       }
@@ -194,7 +214,9 @@ internal class ReactEmbeddedSurfaceFactory(private val context: Context) : Embed
       viewHost.setView(root, viewport.widthPx, viewport.heightPx)
       val pkg = viewHost.surfacePackage ?: throw IllegalStateException("no surface package")
       embeddedInput = pkg.inputTransferToken
-      return ReactEmbeddedSurface(viewHost, surface, root, pkg, onImeRequest)
+      return ReactEmbeddedSurface(viewHost, surface, root, pkg, onImeRequest) {
+        host.createSurface(displayContext, SurfaceBrokerWire.COMPONENT, Bundle(props))
+      }
     } catch (e: Exception) {
       Log.w("TakuSurfaceBroker", "cannot build ${SurfaceBrokerWire.COMPONENT}", e)
       runCatching { surface?.stop() }
@@ -206,11 +228,114 @@ internal class ReactEmbeddedSurfaceFactory(private val context: Context) : Embed
 
 private class ReactEmbeddedSurface(
   private val viewHost: SurfaceControlViewHost,
-  private val surface: ReactSurface,
-  private val root: View,
+  private var surface: ReactSurface,
+  private val root: TouchHandoffFrame,
   override val surfacePackage: SurfaceControlViewHost.SurfacePackage,
   onImeRequest: (show: Boolean, windowFocused: Boolean) -> Unit,
+  private val freshSurface: () -> ReactSurface,
 ) : EmbeddedSurface {
+  private val motion = SurfaceMotion(root)
+  init {
+    root.obscured = motion::obscured
+    RegionVisibility.embedded(root, surfacePackage.inputTransferToken)
+  }
+  // Leave the last compositor buffer in place until Fabric has mounted the new content.
+  // No bitmap or retained draw layer. Input on the retired tree is disabled immediately.
+  private val hold = ViewTreeObserver.OnPreDrawListener { false }
+  private var held = false
+
+  private fun unhold() {
+    if (held && root.viewTreeObserver.isAlive) root.viewTreeObserver.removeOnPreDrawListener(hold)
+    held = false
+  }
+
+  override fun restartInWindow(): Boolean {
+    if (!stopped || !held || !root.isShown || !root.isAttachedToWindow) return false
+    val next = freshSurface()
+    try {
+      next.start()
+      val view = checkNotNull(next.view)
+      (view.parent as? ViewGroup)?.removeView(view)
+      root.removeAllViews()
+      root.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+      surface = next
+      stopped = false
+      return true
+    } catch (failure: Exception) {
+      runCatching { next.stop() }
+      throw failure
+    }
+  }
+
+  override fun prepareHandoff(previous: EmbeddedSurface) {
+    if (previous is ReactEmbeddedSurface) motion.prepareFrom(previous.motion)
+  }
+
+  override fun packageSent() = motion.packageSent()
+
+  private var pendingFrame: ViewTreeObserver.OnPreDrawListener? = null
+
+  private val main = Handler(Looper.getMainLooper())
+  private var timeout: Runnable? = null
+
+  private fun watchVisibleFrame() {
+    timeout?.let {
+      main.removeCallbacks(it)
+      if (root.visibility == View.VISIBLE) main.postDelayed(it, 3000L)
+    }
+  }
+
+  override fun whenReady(result: (Boolean) -> Unit) {
+    // Scoped to this window. A previous chat bundle used the same registration name but lacks
+    // the Feed root. Leave native Feed visible for such bundles and while the surface is dormant.
+    val candidate = surface
+    // Switch from the unconditional stop barrier to the readiness predicate synchronously.
+    // Removing a veto inside onPreDraw would still veto that traversal, allowing input too soon.
+    val retained = held
+    unhold()
+    val listener = object : ViewTreeObserver.OnPreDrawListener {
+      override fun onPreDraw(): Boolean {
+        val feed = ReactFindViewUtil.findView(root, "taku-live-feed")
+        if (feed == null || !feed.isShown || feed.width <= 0 || feed.height <= 0) return !retained
+        root.viewTreeObserver.removeOnPreDrawListener(this)
+        pendingFrame = null
+        motion.beforeFirstDraw()
+        // A frame commit is a buffer submission, not evidence of physical presentation.
+        // Keep input retired and the timeout armed until this exact candidate has drawn.
+        val committed = Runnable {
+          main.post {
+            if (!stopped && candidate === surface && timeout != null) {
+              cancelFrame()
+              if (retained) {
+                root.resumeInput(motion::obscured)
+                Log.i("TakuSurfaceBroker", "same-window Feed committed")
+              }
+              result(true)
+            }
+          }
+        }
+        if (retained && root.isHardwareAccelerated) root.viewTreeObserver.registerFrameCommitCallback(committed)
+        else root.postOnAnimation(committed)
+        return true
+      }
+    }
+    timeout = Runnable {
+      cancelFrame()
+      if (!stopped) result(false)
+    }
+    watchVisibleFrame()
+    pendingFrame = listener
+    root.viewTreeObserver.addOnPreDrawListener(listener)
+    root.invalidate()
+  }
+
+  private fun cancelFrame() {
+    timeout?.let { main.removeCallbacks(it) }
+    timeout = null
+    pendingFrame?.let { root.viewTreeObserver.removeOnPreDrawListener(it) }
+    pendingFrame = null
+  }
+
   private var textFocused = false
   private val focusListener = ViewTreeObserver.OnGlobalFocusChangeListener { _, now ->
     val editing = now != null && now.onCheckIsTextEditor()
@@ -221,14 +346,25 @@ private class ReactEmbeddedSurface(
 
   init { root.viewTreeObserver.addOnGlobalFocusChangeListener(focusListener) }
 
-  override fun resize(widthPx: Int, heightPx: Int) = viewHost.relayout(widthPx, heightPx)
+  override fun resize(widthPx: Int, heightPx: Int) {
+    motion.invalidate()
+    viewHost.relayout(widthPx, heightPx)
+  }
 
-  override fun setImeInset(bottomPx: Int) = root.setPadding(0, 0, 0, bottomPx)
+  override fun setImeInset(bottomPx: Int) {
+    motion.invalidate()
+    root.setPadding(0, 0, 0, bottomPx)
+  }
 
   override fun setDormant(dormant: Boolean) {
+    if (dormant) {
+      root.cancelInput()
+      motion.invalidate()
+    }
     // INVISIBLE skips the embedded window's draw traversal: no buffers while off-screen. The JS
     // runtime keeps running; pausing JS work for off-screen surfaces is a later milestone.
     root.visibility = if (dormant) View.INVISIBLE else View.VISIBLE
+    watchVisibleFrame()
   }
 
   override fun clearInputFocus() = EmbeddedFieldRelease.release(object : EmbeddedFieldRelease.Window {
@@ -254,10 +390,22 @@ private class ReactEmbeddedSurface(
     // runtime; Fabric keeps the mounted views, so the window still shows the last frame.
     if (stopped) return
     stopped = true
+    cancelFrame()
+    root.retire()
+    if (!held && root.isShown) {
+      root.viewTreeObserver.addOnPreDrawListener(hold)
+      held = true
+    }
+    motion.freeze()
     surface.stop()
   }
 
   override fun release() {
+    RegionVisibility.embedded(root, null)
+    cancelFrame()
+    unhold()
+    root.retire()
+    motion.release()
     runCatching { root.viewTreeObserver.removeOnGlobalFocusChangeListener(focusListener) }
     if (!stopped) { stopped = true; runCatching { surface.stop() } }
     runCatching { surfacePackage.release() }
@@ -272,12 +420,59 @@ private class TouchHandoffFrame(
   private val policy: TouchHandoffPolicy,
   private val transfer: () -> Boolean,
 ) : FrameLayout(context) {
+  private val input = SurfaceInput()
+  var obscured: ((Float, Float) -> Boolean)? = null
+  private var suppressed = false
+  private var retired = false
+  fun cancelInput() {
+    input.release()
+    policy.end()
+  }
+
+  fun resumeInput(check: (Float, Float) -> Boolean) {
+    suppressed = false
+    obscured = check
+    retired = false
+  }
+
+  fun retire() {
+    retired = true
+    obscured = null
+    cancelInput()
+  }
+
+  override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+    if (retired) return false
+    val action = event.actionMasked
+    if (action == MotionEvent.ACTION_DOWN) {
+      cancelInput()
+      suppressed = obscured?.invoke(event.x, event.y) == true
+      if (!suppressed) input.down()
+    }
+    if (suppressed) {
+      if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_UP) suppressed = false
+      return true
+    }
+    val handled = super.dispatchTouchEvent(event)
+    if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_UP ||
+      (action == MotionEvent.ACTION_DOWN && !handled)) cancelInput()
+    return handled
+  }
+
+  override fun onDetachedFromWindow() {
+    cancelInput()
+    super.onDetachedFromWindow()
+  }
+
   override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
     when (event.actionMasked) {
       MotionEvent.ACTION_DOWN -> policy.down(event.x, event.y)
       MotionEvent.ACTION_MOVE -> if (policy.decision == TouchHandoffPolicy.Decision.UNDECIDED &&
         policy.move(event.x, event.y) == TouchHandoffPolicy.Decision.HOST) {
-        if (runCatching { transfer() }.getOrDefault(false)) return true
+        if (runCatching { transfer() }.getOrDefault(false)) {
+          cancelInput()
+          return true
+        }
         policy.transferRefused()
       }
       MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> policy.end()

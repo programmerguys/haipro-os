@@ -1,11 +1,14 @@
 package org.agentos.agent.bridge.liveshell.data
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicInteger
 import org.agentos.agent.bridge.fusion.SharedDirectoryObserver
 
 /**
@@ -45,24 +48,48 @@ class LiveDataBridgeModule : Module() {
 /** The process's one bus; it outlives module instances (a hot cut recreates modules). */
 class LiveData private constructor(filesDir: File) {
   private val directory = File(filesDir, LiveDataBus.DIRECTORY)
-  private val bus = LiveDataBus()
+  internal val bus = LiveDataBus()
   private val localFile = LocalTopicsFile(directory)
   private val listeners = java.util.concurrent.CopyOnWriteArrayList<(String) -> Unit>()
+  private val deliveries = AtomicInteger()
   private var watch: SharedDirectoryObserver.Handle? = null
   private var signature: List<Any?>? = null
+  private val timer by lazy { Handler(Looper.getMainLooper()) }
+  private val expiry = Runnable { if (!bus.expireResolution()) scheduleExpiry() }
+
+  private fun scheduleExpiry() {
+    timer.removeCallbacks(expiry)
+    bus.expiryDelay()?.let { timer.postDelayed(expiry, it) }
+  }
 
   init {
+    bus.onExpiryChanged = { timer.post { scheduleExpiry() } }
+    bus.onResolutionChanged = {
+      // Keep JS subscribers up to date when a selected value expires without another write.
+      // Never persist a projection or report it as a writer event.
+      timer.post { scheduleExpiry() }
+      publish()
+    }
     runCatching { bus.restoreLocal(read(LiveDataBus.LOCAL_FILE)) }
     readBroker()
     watch = SharedDirectoryObserver.watch(directory) { _, path ->
       when (path) {
         LiveDataBus.BROKER_FILE -> readBroker()
-        null -> if (stat() != signature) readBroker()
+        null -> {
+          if (stat() != signature) readBroker()
+          bus.expireResolution() // Also catch a wall-clock jump or a sleeping Handler.
+        }
       }
     }
   }
 
   fun snapshot(): String = bus.snapshot().toString()
+
+  /** Durable mirrors preserve the original timestamp across service and activity restarts. */
+  fun mirror(topic: String, valueJson: String): String? = bus.mirror(topic, valueJson) {
+    persistLocal()
+    publish()
+  }
 
   fun set(topic: String, valueJson: String?, ttlMs: Long): String? {
     val code = bus.set(topic, valueJson, ttlMs)
@@ -82,8 +109,15 @@ class LiveData private constructor(filesDir: File) {
   }
 
   private fun publish() {
-    val json = snapshot()
-    listeners.forEach { runCatching { it(json) } }
+    // A broker clear can race a projection delivery. Drain in order so a delayed snapshot cannot
+    // become the last event after a newer one. No owner lock spans a JS callback.
+    if (listeners.isEmpty() || deliveries.getAndIncrement() != 0) return
+    var pending = 1
+    do {
+      val json = snapshot()
+      listeners.forEach { runCatching { it(json) } }
+      pending = deliveries.addAndGet(-pending)
+    } while (pending != 0)
   }
 
   private fun stat(): List<Any?> = File(directory, LiveDataBus.BROKER_FILE).let { listOf(it.lastModified(), it.length()) }

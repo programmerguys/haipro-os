@@ -41,6 +41,8 @@ export const TAKU_PACKAGES: readonly string[] = [
   'org.agentos.agent', 'org.agentos.assistant', 'org.agentos.surfacedemo', 'org.agentos.surfaces',
   'org.agentos.memory', 'org.agentos.proactivity', 'com.tencent.wetype',
 ];
+// Live Lab keeps its own slot. The system conversation has no icon.
+const HOME_PACKAGE = 'org.agentos.agent';
 /** `LauncherPresentation.TAKU_FOLDER_ID` and the folder's stock name. */
 export const TAKU_FOLDER = {id: 'builtin-taku', name: 'Taku'} as const;
 /** Where `LauncherPresentation.grid` puts the Taku folder: the ninth slot, or the end of a shorter desktop. */
@@ -121,7 +123,7 @@ function seed(apps: readonly HomeApp[]): Pick<LiveHomeLayout, 'order' | 'folders
     const at = CORE_ROLES.indexOf(roles.get(app.packageName) ?? '');
     return at < 0 ? CORE_ROLES.length : at;
   };
-  const taku = apps.filter(app => TAKU_PACKAGES.includes(app.packageName)).map(keyOf);
+  const taku = apps.filter(app => app.packageName !== HOME_PACKAGE && TAKU_PACKAGES.includes(app.packageName)).map(keyOf);
   const grouped = new Set(taku.length >= 2 ? taku : []);
   const order = apps.map((app, at) => ({app, at})).sort((a, b) => rank(a.app) - rank(b.app) || a.at - b.at)
     .map(entry => keyOf(entry.app)).filter(key => !grouped.has(key));
@@ -137,7 +139,10 @@ function seed(apps: readonly HomeApp[]): Pick<LiveHomeLayout, 'order' | 'folders
  * and new apps join at the end. Nothing the user has seen moves. With no apps (Home still listing, or
  * a failed call) the document is left exactly as it was.
  */
-export function arrange(apps: readonly HomeApp[], saved: LiveHomeLayout): {slots: Slot[]; layout: LiveHomeLayout} {
+export function arrange(catalog: readonly HomeApp[], saved: LiveHomeLayout): {slots: Slot[]; layout: LiveHomeLayout} {
+  // During a live upgrade the previous native catalog can still contain the conversation.
+  const apps = catalog.filter(app => app.packageName !== HOME_PACKAGE ||
+    (app.activityName !== HOME_PACKAGE + '.MainActivity' && app.activityName !== '.MainActivity'));
   if (apps.length === 0) return {slots: [], layout: saved};
   const source = saved.order.length > 0 ? saved : {...saved, ...seed(apps)};
   const byKey = new Map(apps.map(app => [keyOf(app), app]));
@@ -157,7 +162,11 @@ export function arrange(apps: readonly HomeApp[], saved: LiveHomeLayout): {slots
     }
     const id = key.slice(FOLDER_PREFIX.length);
     const folder = source.folders[id];
-    const members = (folder?.apps ?? []).map(take).filter((app): app is HomeApp => app !== null);
+    // Older live layouts automatically grouped Live Lab. Restore it like a newly listed app,
+    // without changing any folder the user created.
+    const members = (folder?.apps ?? [])
+      .filter(key => id !== TAKU_FOLDER.id || byKey.get(key)?.packageName !== HOME_PACKAGE)
+      .map(take).filter((app): app is HomeApp => app !== null);
     if (members.length === 1) slots.push({kind: 'app', key: keyOf(members[0]), app: members[0]});
     else if (members.length > 1) slots.push({kind: 'folder', key, id, name: folder.name, apps: members});
   }

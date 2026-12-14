@@ -149,6 +149,11 @@ fun LauncherHomeMenu(controller: HomeController, scene: GraphicsLayer) {
     if (!controller.editingHome) add(LauncherAction(stringResource(R.string.home_edit_screen), LauncherMenuIcons.Edit) { controller.setHomeEditing(true) })
     add(LauncherAction("Add widget", LauncherMenuIcons.Add) { controller.closeHomeMenu(); controller.showingWidgetPicker = true })
     add(LauncherAction(stringResource(R.string.home_hidden_apps), LauncherMenuIcons.Add) { controller.closeHomeMenu(); controller.showingHiddenApps = true })
+    add(LauncherAction(stringResource(R.string.home_single_surface), LauncherMenuIcons.Layout) {
+      controller.closeHomeMenu()
+      controller.setHomeEditing(false)
+      org.agentos.agent.home.single.SingleHomeStore.get(controller.context).update { it.copy(single = true) }
+    })
     val scrolling = controller.homeLayout.mode == HomeMode.SCROLL
     add(LauncherAction(stringResource(if (scrolling) R.string.home_pages else R.string.home_scroll), LauncherMenuIcons.Layout) { controller.setHomeMode(if (scrolling) HomeMode.PAGES else HomeMode.SCROLL) })
   }

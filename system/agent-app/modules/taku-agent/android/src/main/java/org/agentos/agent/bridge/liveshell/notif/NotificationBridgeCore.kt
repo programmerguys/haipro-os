@@ -1,5 +1,7 @@
 package org.agentos.agent.bridge.liveshell.notif
 
+import org.agentos.agent.bridge.systemcode.PreparedProjection
+
 /**
  * The live shell's notification shade, without Android (Wave 2B; src/liveshell/NotificationBridge.ts is the JS side).
  *
@@ -67,6 +69,12 @@ class NotificationBridgeCore(private val access: NotificationAccess, val maxReco
   private val records = LinkedHashMap<String, NotifRecord>()
   private var port: ListenerPort? = null
   private val listeners = ArrayList<() -> Unit>()
+  // Input epochs and visible versions differ: publishing a permutation must not run the program again.
+  private val inputListeners = ArrayList<() -> Unit>()
+  private var epoch = 0L
+  private var defaultSnapshot: List<NotifRecord>? = null
+  private var ranked: List<NotifRecord>? = null
+  private var customOrderVisible = false
 
   /** Version bumps on every change JS can see; listeners fire outside the lock. */
   @Volatile var version: Long = 0
@@ -75,52 +83,185 @@ class NotificationBridgeCore(private val access: NotificationAccess, val maxReco
   val connected: Boolean @Synchronized get() = port != null
 
   fun attach(port: ListenerPort, active: List<NotifRecord>) {
+    if (!granted()) return
     synchronized(this) {
+      val sameListener = this.port === port
       this.port = port
       records.clear()
       active.forEach { records[it.key] = it }
       trim()
-      version++
+      invalidateOrder(carryOrder = sameListener)
     }
-    notifyListeners()
+    notifyInputs()
   }
 
   fun detach(port: ListenerPort) {
     synchronized(this) {
       if (this.port !== port) return
       this.port = null
-      // Content stays only as long as the grant does; a disconnected listener may come back with the same grant.
-      version++
+      records.clear()
+      invalidateOrder()
     }
-    notifyListeners()
+    notifyInputs()
   }
 
-  fun posted(record: NotifRecord) {
+  fun posted(record: NotifRecord, source: ListenerPort? = null) {
     synchronized(this) {
+      if (source != null && source !== port) return
       records.remove(record.key)
       records[record.key] = record
       trim()
-      version++
+      invalidateOrder(carryOrder = true)
     }
-    notifyListeners()
+    notifyInputs()
   }
 
-  fun removed(key: String) {
-    val changed = synchronized(this) { (records.remove(key) != null).also { if (it) version++ } }
-    if (changed) notifyListeners()
-  }
-
-  /** `{permissionGranted, connected, notifications}`; newest first, ongoing ones ahead of the rest. */
-  fun listActive(): Map<String, Any?> {
-    val granted = granted()
+  fun removed(key: String, source: ListenerPort? = null) {
     synchronized(this) {
-      if (!granted) {
-        if (records.isNotEmpty()) { records.clear(); version++ }
-        return mapOf("permissionGranted" to false, "connected" to (port != null), "notifications" to emptyList<Any>())
-      }
-      val ordered = records.values.sortedWith(compareByDescending<NotifRecord> { it.ongoing }.thenByDescending { it.postTime })
-      return mapOf("permissionGranted" to true, "connected" to (port != null), "notifications" to ordered.map { it.toMap() })
+      if (source != null && source !== port) return
+      if (records.remove(key) == null) return
+      invalidateOrder(carryOrder = true)
     }
+    notifyInputs()
+  }
+
+  /** `{permissionGranted, connected, notifications}`; default is ongoing first, then newest first. */
+  fun listActive(): Map<String, Any?> {
+    if (!granted()) {
+      return mapOf("permissionGranted" to false, "connected" to false, "notifications" to emptyList<Any>())
+    }
+    val (connected, ordered) = synchronized(this) { (port != null) to currentOrder() }
+    return mapOf("permissionGranted" to true, "connected" to connected, "notifications" to ordered.map { it.toMap() })
+  }
+
+  internal data class OrderFact(val time: Long, val ongoing: Boolean, val clearable: Boolean, val category: String?)
+
+  /** Capture always uses the default order. No keys, app names, actions or notification text cross this boundary. */
+  internal fun captureOrder(): Pair<Long, List<OrderFact>> {
+    check(granted()) { NOTIF_PERMISSION }
+    val (generation, base) = synchronized(this) {
+      check(port != null) { NOTIF_DISCONNECTED }
+      epoch to defaultOrder()
+    }
+    return generation to base.map { OrderFact(it.postTime, it.ongoing, it.clearable, it.category?.takeIf(CATEGORIES::contains)) }
+  }
+
+  /** Return the order the owner will actually expose, so the program receipt matches listActive. */
+  internal fun projectOrder(generation: Long, ids: List<Int>): List<Int> {
+    val base = synchronized(this) {
+      check(port != null && generation == epoch && records.size == ids.size) { "INPUT_CHANGED" }
+      defaultOrder()
+    }
+    return preserveShadePage(base, ids)
+  }
+
+  /** Read the same snapshot as listActive. Keep the key-to-ID mapping private to the service. */
+  internal fun readOrder(generation: Long): List<Int>? {
+    if (!granted()) return null
+    val (base, actual) = synchronized(this) {
+      if (port == null || generation != epoch) return null
+      defaultOrder() to currentOrder()
+    }
+    val ids = base.indices.associateBy { base[it].key }
+    return actual.map { ids.getValue(it.key) }
+  }
+
+  /** Only [accept] runs in the final critical section. It must be a nonblocking compare-and-swap. */
+  internal fun publishOrder(generation: Long, order: List<Int>?, accept: () -> Boolean): Boolean =
+    prepareOrder(generation, order)?.commit(accept) ?: false
+
+  internal fun prepareOrder(generation: Long, order: List<Int>?): PreparedProjection? {
+    val (base, previous) = synchronized(this) {
+      if (port == null || generation != epoch) return null
+      defaultOrder() to ranked
+    }
+    val next = order?.let { ids ->
+      if (ids.size != base.size || ids.toSet() != base.indices.toSet()) return null
+      preserveShadePage(base, ids).map(base::get)
+    }
+    // A grant lookup may enter Binder. Never make it while holding a service monitor.
+    if (!granted()) return null
+    return Ranking(generation, previous, next, (previous ?: base) != (next ?: base), next != null && next != base)
+  }
+
+  private inner class Ranking(
+    val generation: Long? = null,
+    val previous: List<NotifRecord>? = null,
+    val next: List<NotifRecord>? = null,
+    val different: Boolean = false,
+    val custom: Boolean = false,
+  ) : PreparedProjection {
+    override val monitor: Any get() = this@NotificationBridgeCore
+    private var changed = false
+
+    override fun validLocked() = generation == null || (port != null && epoch == generation && previous === ranked)
+
+    override fun installLocked() {
+      if (generation == null) {
+        epoch++ // A delayed response from the discarded program must not reinstall its order.
+        changed = customOrderVisible
+      } else changed = different
+      ranked = next
+      customOrderVisible = custom
+      if (changed) version++
+    }
+
+    override fun notifyChanged() {
+      if (changed) notifyListeners()
+    }
+  }
+
+  internal fun prepareOrderReset(): PreparedProjection = Ranking()
+  internal fun resetOrder() { prepareOrderReset().commit { true } }
+
+  internal fun listenOrderInputs(changed: () -> Unit): () -> Unit {
+    synchronized(inputListeners) { inputListeners += changed }
+    return { synchronized(inputListeners) { inputListeners.remove(changed) } }
+  }
+
+  /** Called under the core lock. The immutable snapshot is reused only within one source generation. */
+  private fun defaultOrder() = defaultSnapshot ?: records.values
+    .sortedWith(compareByDescending<NotifRecord> { it.ongoing }.thenByDescending { it.postTime })
+    .also { defaultSnapshot = it }
+
+  private fun currentOrder() = ranked ?: defaultOrder()
+
+  // Match controlCenterModel.visibleNotifications. Reorder within each side of its cutoff while
+  // preserving the requested positions of summaries and empty rows, which do not count toward it.
+  private fun preserveShadePage(base: List<NotifRecord>, proposed: List<Int>): List<Int> {
+    if (base.size <= SHADE_LIMIT) return proposed
+    fun visible(id: Int) = base[id].let { !it.groupSummary && (!it.title.isNullOrEmpty() || !it.text.isNullOrEmpty()) }
+    val page = base.indices.asSequence().filter(::visible).take(SHADE_LIMIT + 1).toList()
+    if (page.size <= SHADE_LIMIT) return proposed
+    val pinned = page.take(SHADE_LIMIT).toSet()
+    val (front, rest) = proposed.filter(::visible).partition { it in pinned }
+    val rows = (front + rest).iterator()
+    return proposed.map { if (visible(it)) rows.next() else it }
+  }
+
+  private fun invalidateOrder(carryOrder: Boolean = false) {
+    val previous = if (carryOrder) ranked else null
+    defaultSnapshot = null
+    // An evaluation may take several frames. Keep the relative order of surviving identities
+    // and leave new arrivals in their default positions. All content comes from the new snapshot.
+    ranked = previous?.let { old ->
+      val base = defaultOrder()
+      val indices = base.indices.associateBy { base[it].key }
+      val survivors = old.mapNotNull { indices[it.key] }
+      val occupied = survivors.toSet()
+      val remaining = survivors.iterator()
+      val proposed = base.indices.map { if (it in occupied) remaining.next() else it }
+      preserveShadePage(base, proposed).map(base::get)
+    }
+    customOrderVisible = ranked != null && ranked != defaultSnapshot
+    epoch++
+    version++
+  }
+
+  private fun notifyInputs() {
+    notifyListeners()
+    val copy = synchronized(inputListeners) { inputListeners.toList() }
+    copy.forEach { runCatching { it() } }
   }
 
   fun open(key: String?): NotifAnswer = act(key) { port, record ->
@@ -162,7 +303,18 @@ class NotificationBridgeCore(private val access: NotificationAccess, val maxReco
     }
   }
 
-  private fun granted(): Boolean = try { access.permissionGranted() } catch (_: RuntimeException) { false }
+  private fun granted(): Boolean {
+    if (try { access.permissionGranted() } catch (_: RuntimeException) { false }) return true
+    // Losing the grant can precede the framework's disconnect callback.
+    synchronized(this) {
+      if (port == null && records.isEmpty()) return false
+      records.clear()
+      port = null
+      invalidateOrder()
+    }
+    notifyInputs()
+    return false
+  }
 
   /** Oldest out first; the cap keeps a notification storm from growing the snapshot without bound. */
   private fun trim() {
@@ -175,6 +327,11 @@ class NotificationBridgeCore(private val access: NotificationAccess, val maxReco
   }
 
   companion object {
+    private const val SHADE_LIMIT = 20
+    // Notification.category is app-supplied, so never pass arbitrary strings to a program.
+    private val CATEGORIES = setOf("alarm", "call", "email", "err", "event", "location_sharing", "msg",
+      "missed_call", "navigation", "progress", "promo", "recommendation", "reminder", "service", "social",
+      "status", "stopwatch", "sys", "transport", "voicemail", "workout")
     const val MAX_RECORDS = 200
     const val MAX_REPLY_CHARS = 4_000
     const val NOTIF_PERMISSION = "NOTIF_PERMISSION"

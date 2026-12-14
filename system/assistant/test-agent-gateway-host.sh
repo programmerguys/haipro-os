@@ -10,6 +10,11 @@ rm -rf "$task_out/classes"
 mkdir -p "$task_out/classes"
 compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/src/org/agentos/assistant/AgentGatewayProtocol.kt \
+ system/assistant/src/org/agentos/assistant/LiveProgramClient.kt \
+ system/assistant/src/org/agentos/assistant/LiveAgyContext.kt \
+ system/assistant/src/org/agentos/assistant/ThreadOrder.kt \
+ system/assistant/tests/agent-gateway/org/agentos/assistant/LiveAgyContextTest.kt \
+ system/assistant/tests/agent-gateway/org/agentos/assistant/ThreadDirectoryTest.kt \
  system/assistant/src/org/agentos/assistant/LegacyMenuFrame.kt \
  system/assistant/src/org/agentos/assistant/ComposerDelivery.kt \
  system/assistant/src/org/agentos/assistant/PanelNativeServices.kt \
@@ -50,6 +55,9 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.SceneRoutesTest
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.DiningPollSendHostTest
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.MainThreadReportTest
+"$JDK/bin/java" -cp "$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.ThreadOrderTest
+"$JDK/bin/java" -cp "$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.ThreadDirectoryTest
+"$JDK/bin/java" -cp "$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.LiveAgyContextTest
 
 # Run the actual ComposerOptions coordinator with a controllable broker transport.
 # Keep these stubs separate so the other gateway tests still compile NativeClient.
@@ -73,3 +81,12 @@ mkdir -p "$delivery_classes"
  system/assistant/tests/matter-runtime/android/os/UserManager.java \
  system/assistant/tests/composer-delivery/org/agentos/assistant/ComposerDeliveryTest.java
 "$JDK/bin/java" -cp "$delivery_classes:$connection_classes:$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.ComposerDeliveryTest
+
+# The normal gateway build above uses the SDK. Substitute only Binder and package-manager
+# doubles for the transport checks, never in production or in unrelated gateway host tests.
+peer=system/assistant/tests/live-program-client
+compile_jvm "$task_out/agy-platform" "$task_json" "$peer"/android/{content,content/pm,net,os}/*.kt
+peer_cp="$task_out/agy-platform:$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar"
+JAVACMD="$JDK/bin/java" "$KOTLINC" -jvm-target 17 -no-stdlib -no-reflect -Xfriend-paths="$task_out/classes" \
+    -classpath "$peer_cp" -d "$task_out/agy-tests" "$peer/AgyContextTransportTest.kt"
+"$JDK/bin/java" -cp "$task_out/agy-tests:$peer_cp" org.agentos.assistant.AgyContextTransportTestKt

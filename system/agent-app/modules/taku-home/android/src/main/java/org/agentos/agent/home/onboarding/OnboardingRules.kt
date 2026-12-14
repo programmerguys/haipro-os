@@ -9,7 +9,7 @@ enum class OnboardingStep(val id: String) {
   INTRO("intro"),
   NAME("name"),
   CONNECT_AI("connect_ai"),
-  /** "You’re all set": Home shows the Feed and the expanded AI entry under the card (Figma 1341:782). */
+  /** Agent progress marker. Like the other pending steps this stays inside the live surface. */
   ALL_SET("all_set"),
   COMPLETED("completed"),
   /** User chose to use Home now and configure AI later; never resumes automatically. */
@@ -63,6 +63,10 @@ data class OnboardingFacts(
   val nameSet: Boolean?,
   /** Explicit local replay; retains real accounts and never bypasses Continue validation. */
   val testMode: Boolean = false,
+  /** A pending live run must survive a change in account status until the owner leaves it. */
+  val liveInProgress: Boolean = false,
+  /** A failed host yields Home without settling this user's onboarding. */
+  val liveUnavailable: Boolean = false,
 )
 
 sealed interface OnboardingDecision {
@@ -97,23 +101,23 @@ object OnboardingRules {
   const val HIDDEN_AI = "ai_available"
   const val HIDDEN_AI_UNKNOWN = "ai_unknown"
   const val HIDDEN_PHONE = "phone_not_ready"
+  const val HIDDEN_LIVE = "live_unavailable"
 
   /**
-   * Shown only when all three are confirmed: onboarding is not completed, AI is confirmed
-   * unavailable, and the phone is ready. Anything uncertain keeps it hidden, so an existing user
-   * never sees it while the broker is still starting.
-   *
-   * A user who has reached the AI step is mid-setup: the card stays there, through sign-in and
-   * verification, until they tap Continue (which needs available AI), so Fal can still be added
-   * after Gemini.
+   * A fresh run waits for the account check. Once shown or restored, the live surface stays
+   * available through account changes. Terminal choices and an unavailable host always win.
    */
   fun decide(facts: OnboardingFacts): OnboardingDecision = when {
     facts.stored == OnboardingStep.COMPLETED -> OnboardingDecision.Hidden(HIDDEN_COMPLETED)
     facts.stored == OnboardingStep.DISMISSED -> OnboardingDecision.Hidden(HIDDEN_DISMISSED)
+    facts.liveUnavailable -> OnboardingDecision.Hidden(HIDDEN_LIVE)
     facts.stored == OnboardingStep.CONNECT_AI || facts.stored == OnboardingStep.ALL_SET ->
       if (facts.phoneReady) OnboardingDecision.Show(facts.stored) else OnboardingDecision.Hidden(HIDDEN_PHONE)
     facts.testMode -> if (facts.phoneReady)
       OnboardingDecision.Show(facts.stored ?: OnboardingStep.INTRO)
+      else OnboardingDecision.Hidden(HIDDEN_PHONE)
+    facts.liveInProgress -> if (facts.phoneReady)
+      OnboardingDecision.Show(resolve(facts.stored ?: OnboardingStep.INTRO, facts.nameSet))
       else OnboardingDecision.Hidden(HIDDEN_PHONE)
     facts.ai == AiAccess.AVAILABLE -> OnboardingDecision.Hidden(HIDDEN_AI)
     facts.ai == AiAccess.UNKNOWN -> OnboardingDecision.Hidden(HIDDEN_AI_UNKNOWN)
@@ -121,19 +125,17 @@ object OnboardingRules {
     else -> OnboardingDecision.Show(resolve(facts.stored ?: OnboardingStep.INTRO, facts.nameSet))
   }
 
-  /**
-   * Confirmed available AI completes onboarding for good when the user has not reached the AI
-   * step (existing users, or AI set up elsewhere); there it waits for Continue.
-   */
+  /** Recognize existing users without interrupting a live run or settling a failed mount. */
   fun shouldComplete(facts: OnboardingFacts): Boolean =
-    !facts.testMode && !isTerminal(facts.stored) && facts.stored != OnboardingStep.CONNECT_AI &&
+    !facts.liveUnavailable && !facts.liveInProgress && !facts.testMode &&
+      !isTerminal(facts.stored) && facts.stored != OnboardingStep.CONNECT_AI &&
       facts.stored != OnboardingStep.ALL_SET && facts.ai == AiAccess.AVAILABLE
 
   /** Settled onboarding stays hidden even after AI becomes unavailable. */
   fun isTerminal(step: OnboardingStep?): Boolean = step == OnboardingStep.COMPLETED || step == OnboardingStep.DISMISSED
 
-  /** The early steps take over Home; "all set" sits over the real Home. */
-  fun takesOverHome(step: OnboardingStep?): Boolean = step != null && step != OnboardingStep.ALL_SET && !isTerminal(step)
+  /** The live surface owns all visible steps, including a previously saved ALL_SET. */
+  fun takesOverHome(step: OnboardingStep?): Boolean = step != null && !isTerminal(step)
 
   /** Local escape, including when AI is unavailable or still connecting. Repeats are harmless. */
   fun dismiss(current: OnboardingStep?): OnboardingStep = when (current) {

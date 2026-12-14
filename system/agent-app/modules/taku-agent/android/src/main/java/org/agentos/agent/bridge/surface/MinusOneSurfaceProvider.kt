@@ -4,6 +4,14 @@ package org.agentos.agent.bridge.surface
 interface EmbeddedSurface {
   /** Opaque `SurfaceControlViewHost.SurfacePackage` handed to the client. */
   val surfacePackage: Any
+  /** The package can exist before React has drawn anything. Called once, on the main thread. */
+  fun whenReady(result: (Boolean) -> Unit) = result(true)
+  /** One visible reload only. Implementations may copy geometry, never the old surface or pixels. */
+  fun prepareHandoff(previous: EmbeddedSurface) {}
+  /** Restart only the React root in an already delivered window. Never reuse a stopped ReactSurface. */
+  fun restartInWindow(): Boolean = false
+  /** Called only after sending a ready package to the current client. This is not a display receipt. */
+  fun packageSent() {}
   fun resize(widthPx: Int, heightPx: Int)
   /**
    * Bottom padding of the embedded root: the keyboard's overlap minus the navigation bar the chat
@@ -64,6 +72,7 @@ class MinusOneSurfaceProvider(
     /** Identity of the caller (its client binder). */
     val key: Any
     fun onSurface(surfacePackage: Any, sessionId: Long)
+    fun onSuspended(sessionId: Long) {}
     fun onError(code: Int)
     /**
      * A field gained ([show]) or lost focus. [windowFocused]: the embedded window already holds window
@@ -77,8 +86,13 @@ class MinusOneSurfaceProvider(
    * [stoppedForReload]: [surface] still shows its last frame but no longer runs; [remountAfterReload]
    * replaces it.
    */
-  private class Session(val id: Long, val client: Client, var surface: EmbeddedSurface?, var viewport: Viewport, var dormant: Boolean) {
+  private class Session(val id: Long, val client: Client, val displayId: Int, val hostToken: Any?,
+    var surface: EmbeddedSurface?, var viewport: Viewport, var dormant: Boolean) {
     var stoppedForReload = false
+    var generation = 0L
+    var handoff = false
+    // Retain only the last package delivered to Home while a replacement is starting.
+    var displayed: EmbeddedSurface? = null
   }
 
   private val sessions = LinkedHashMap<Any, Session>()
@@ -92,10 +106,19 @@ class MinusOneSurfaceProvider(
   /** Sessions whose surface was stopped for a reload; they get a fresh surface on [remountAfterReload]. */
   val stoppedForReloadCount: Int get() = sessions.values.count { it.stoppedForReload }
   private var lastAnyVisible = false
-  private var lastHostToken: Any? = null
-  private var lastDisplayId = 0
   fun isDormant(key: Any): Boolean? = sessions[key]?.dormant
   fun sessionId(key: Any): Long? = sessions[key]?.id
+
+  private fun create(key: Any, displayId: Int, hostToken: Any?, viewport: Viewport): EmbeddedSurface? {
+    var owner: EmbeddedSurface? = null
+    owner = factory.create(displayId, hostToken, viewport) { show, focused ->
+      val session = sessions[key]
+      if (owner != null && session != null && session.surface === owner && !session.stoppedForReload && !session.dormant) {
+        quietly { session.client.onImeRequest(show, focused) }
+      }
+    }
+    return owner
+  }
 
   fun attach(client: Client, hostToken: Any?, displayId: Int, viewport: Viewport, version: Int) {
     if (version != SurfaceBrokerWire.VERSION) return reject(client, SurfaceBrokerWire.ERR_VERSION_MISMATCH)
@@ -106,26 +129,18 @@ class MinusOneSurfaceProvider(
     while (sessions.size >= maxSessions) {
       val oldest = sessions.keys.first()
       val evicted = sessions.remove(oldest) ?: break
-      quietly { evicted.surface?.release() }
+      dispose(evicted)
       quietly { evicted.client.onError(SurfaceBrokerWire.ERR_EVICTED) }
       gone(oldest)
     }
-    lastHostToken = hostToken
-    lastDisplayId = displayId
     val surface = try {
-      factory.create(displayId, hostToken, viewport) { show, focused -> sessions[client.key]?.let { quietly { it.client.onImeRequest(show, focused) } } }
+      create(client.key, displayId, hostToken, viewport)
     } catch (e: Exception) {
       return reject(client, SurfaceBrokerWire.ERR_SURFACE_CREATE_FAILED)
     } ?: return reject(client, SurfaceBrokerWire.ERR_NO_REACT_HOST)
-    val session = Session(++nextId, client, surface, viewport, dormant = false)
+    val session = Session(++nextId, client, displayId, hostToken, surface, viewport, dormant = false)
     sessions[client.key] = session
-    try {
-      client.onSurface(surface.surfacePackage, session.id)
-    } catch (e: Exception) {
-      // The client died between attach and reply: do not keep a surface nobody can show.
-      release(client.key)
-      gone(client.key)
-    }
+    offer(session, surface)
     visibilityChanged()
   }
 
@@ -134,9 +149,10 @@ class MinusOneSurfaceProvider(
     if (!viewport.valid || viewport == session.viewport) return
     val old = session.viewport
     session.viewport = viewport
+    session.handoff = false
     val surface = session.surface ?: return
-    // The navigation bar reaches the chat as an initial prop: a new bar height (gesture ↔ buttons,
-    // rotation) gets a fresh surface built for it, so the chat's inset and the root padding never disagree.
+    // The navigation bar reaches the surface as an initial prop: a new bar height (gesture ↔ buttons,
+    // rotation) gets a fresh surface built for it, so the inset and the root padding agree.
     if (old.navBottomPx != viewport.navBottomPx) {
       if (!session.stoppedForReload) replaceSurface(key, session, surface)
       visibilityChanged()
@@ -152,6 +168,7 @@ class MinusOneSurfaceProvider(
     val dormant = !visible || progress.isNaN() || progress <= 0f
     if (dormant == session.dormant) return
     session.dormant = dormant
+    session.handoff = false
     session.surface?.let { surface -> guard(key) { surface.setDormant(dormant) } }
     visibilityChanged()
   }
@@ -170,7 +187,7 @@ class MinusOneSurfaceProvider(
   fun releaseAll() {
     val all = sessions.values.toList()
     sessions.clear()
-    all.forEach { quietly { it.surface?.release() } }
+    all.forEach(::dispose)
     visibilityChanged()
   }
 
@@ -181,10 +198,9 @@ class MinusOneSurfaceProvider(
    */
   fun suspendForCut() {
     for (session in sessions.values) {
-      val surface = session.surface ?: continue
-      session.surface = null
+      if (session.displayed != null) quietly { session.client.onSuspended(session.id) }
+      dispose(session)
       session.stoppedForReload = false
-      quietly { surface.release() }
     }
   }
 
@@ -200,23 +216,37 @@ class MinusOneSurfaceProvider(
       val surface = session.surface ?: continue
       if (session.stoppedForReload) continue
       session.stoppedForReload = true
+      session.generation++
+      session.handoff = !session.dormant && session.displayed === surface
       guard(key) { surface.stopForReload() }
     }
   }
 
   /**
-   * Main thread, once the reload settled: every session stopped by [stopForReload] gets a brand-new
-   * `MinusOneFeed` surface and window on the host's current runtime, sent to its client under the same
-   * session id (Home swaps the package), and only then is the old one released, so the page goes from
-   * the old frame to the new one without a blank in between. A surface that cannot be built is reported
-   * to its client, which reconnects with backoff. Never throws: there is nobody to catch it.
+   * Prefer a fresh ReactSurface inside the same window, preserving the last composed
+   * buffer. A sent Binder message alone does not mean Home has attached a new package.
+   * Use the ordinary reattachment path on viewport changes and non-reusable windows.
    */
   fun remountAfterReload() {
     for ((key, session) in sessions.entries.toList()) {
       if (!session.stoppedForReload) continue
       session.stoppedForReload = false
       val old = session.surface ?: continue
-      replaceSurface(key, session, old)
+      val handoff = session.handoff
+      session.handoff = false
+      if (handoff && runCatching { old.restartInWindow() }.getOrDefault(false)) {
+        val generation = session.generation
+        guard(key) {
+          old.whenReady { ready ->
+            if (sessions[key] !== session || session.surface !== old || session.generation != generation ||
+              session.stoppedForReload) return@whenReady
+            if (ready) quietly { old.packageSent() } else {
+              release(key)
+              reject(session.client, SurfaceBrokerWire.ERR_SURFACE_CREATE_FAILED)
+            }
+          }
+        }
+      } else replaceSurface(key, session, old, handoff)
     }
     visibilityChanged()
   }
@@ -226,26 +256,22 @@ class MinusOneSurfaceProvider(
    * id (Home swaps the package); only then is [old] released, so the page never blanks in between. A
    * surface that cannot be built is reported to the client, which reconnects with backoff.
    */
-  private fun replaceSurface(key: Any, session: Session, old: EmbeddedSurface) {
+  private fun replaceSurface(key: Any, session: Session, old: EmbeddedSurface, handoff: Boolean = false) {
     val fresh = try {
-      factory.create(lastDisplayId, lastHostToken, session.viewport) { show, focused -> sessions[key]?.let { quietly { it.client.onImeRequest(show, focused) } } }
+      create(key, session.displayId, session.hostToken, session.viewport)
     } catch (e: Exception) { null }
     if (fresh == null) {
       sessions.remove(key)
-      quietly { old.release() }
+      dispose(session)
       quietly { session.client.onError(SurfaceBrokerWire.ERR_SURFACE_CREATE_FAILED) }
       gone(key)
       return
     }
     session.surface = fresh
+    if (handoff) quietly { fresh.prepareHandoff(old) }
     if (session.dormant) quietly { fresh.setDormant(true) }
-    try {
-      session.client.onSurface(fresh.surfacePackage, session.id)
-    } catch (e: Exception) {
-      release(key)
-      gone(key)
-    }
-    quietly { old.release() }
+    if (session.displayed !== old) quietly { old.release() }
+    offer(session, fresh)
   }
 
   /**
@@ -259,7 +285,7 @@ class MinusOneSurfaceProvider(
     for ((key, session) in sessions.entries.toList()) {
       if (session.surface != null) continue
       val surface = try {
-        factory.create(lastDisplayId, lastHostToken, session.viewport) { show, focused -> sessions[key]?.let { quietly { it.client.onImeRequest(show, focused) } } }
+        create(key, session.displayId, session.hostToken, session.viewport)
       } catch (e: Exception) { failed = e; null }
       if (surface == null) {
         sessions.remove(key)
@@ -270,20 +296,47 @@ class MinusOneSurfaceProvider(
       }
       session.surface = surface
       if (session.dormant) quietly { surface.setDormant(true) }
-      try {
-        session.client.onSurface(surface.surfacePackage, session.id)
-      } catch (e: Exception) {
-        release(key)
-        gone(key)
-      }
+      offer(session, surface)
     }
     visibilityChanged()
     failed?.let { throw it }
   }
 
+  private fun offer(session: Session, surface: EmbeddedSurface) {
+    val key = session.client.key
+    surface.whenReady { ready ->
+      if (sessions[key] !== session || session.surface !== surface || session.stoppedForReload ||
+        session.displayed === surface) return@whenReady
+      if (!ready) {
+        release(key)
+        reject(session.client, SurfaceBrokerWire.ERR_SURFACE_CREATE_FAILED)
+        return@whenReady
+      }
+      val old = session.displayed
+      try {
+        session.client.onSurface(surface.surfacePackage, session.id)
+        session.displayed = surface
+        quietly { surface.packageSent() }
+        if (old !== surface) quietly { old?.release() }
+      } catch (_: Exception) {
+        release(key)
+        gone(key)
+      }
+    }
+  }
+
+  private fun dispose(session: Session) {
+    session.handoff = false
+    val displayed = session.displayed
+    session.displayed = null
+    if (displayed !== session.surface) quietly { displayed?.release() }
+    quietly { session.surface?.release() }
+    session.surface = null
+  }
+
   private fun release(key: Any) {
     val session = sessions.remove(key) ?: return
-    quietly { session.surface?.release() }
+    dispose(session)
     visibilityChanged()
   }
 
@@ -291,7 +344,7 @@ class MinusOneSurfaceProvider(
   fun failAll() {
     for ((key, session) in sessions.entries.toList()) {
       sessions.remove(key)
-      quietly { session.surface?.release() }
+      dispose(session)
       quietly { session.client.onError(SurfaceBrokerWire.ERR_SURFACE_CREATE_FAILED) }
       gone(key)
     }
@@ -311,7 +364,7 @@ class MinusOneSurfaceProvider(
       block()
     } catch (e: Exception) {
       val session = sessions.remove(key) ?: return
-      quietly { session.surface?.release() }
+      dispose(session)
       quietly { session.client.onError(SurfaceBrokerWire.ERR_SURFACE_CREATE_FAILED) }
       gone(key)
       visibilityChanged()

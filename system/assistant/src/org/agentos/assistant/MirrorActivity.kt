@@ -36,7 +36,18 @@ import java.io.OutputStreamWriter
 import java.io.PrintWriter
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONObject
+
+/** The host may omit the hint. Never coerce strings, fractions or out-of-range numbers. */
+internal fun mirrorFrameIntervalMs(status: JSONObject): Long {
+    val value = status.opt("mirrorIntervalMs")
+    return when (value) {
+        is Int -> value.toLong()
+        is Long -> value
+        else -> null
+    }?.takeIf { it in 80L..200L } ?: 200L
+}
 
 /** Read-only by default. Managed input is mediated by the broker's exact screen lease. */
 class MirrorActivity : Activity() {
@@ -675,7 +686,7 @@ class MirrorActivity : Activity() {
         throw LeaseGone()
     }
 
-    private fun validateHost(channel: Channel, meta: JSONObject, binding: JSONObject?) {
+    private fun validateHost(channel: Channel, meta: JSONObject, binding: JSONObject?): Long {
         val peer = channel.socket.peerCredentials
         if (meta.getInt("uid") != peer.uid || meta.getInt("pid") != peer.pid || meta.getInt("displayId") <= 0)
             throw IOException("SCREEN_HOST_IDENTITY")
@@ -692,12 +703,14 @@ class MirrorActivity : Activity() {
         if (x < 1 || y < 1 || x > 4096 || y > 4096) throw IOException("INVALID_SCREEN_SIZE")
         width = x
         height = y
+        return mirrorFrameIntervalMs(meta)
     }
 
     private fun watching(token: Int): Boolean = resumed && token == watchGeneration && connection != Connection.LEASE_GONE
 
     private fun watch(token: Int) {
         val socketName = lease?.let { "taku-mirror-${it.getString("screenKey")}" } ?: "taku-mirror"
+        val framePending = AtomicBoolean()
         while (watching(token)) {
             try {
                 var binding = verifyLease()
@@ -706,7 +719,7 @@ class MirrorActivity : Activity() {
                 Channel(socketName).use { channel ->
                     if (!watching(token)) return
                     frames = channel.socket
-                    validateHost(channel, JSONObject(String(channel.call("status"), StandardCharsets.UTF_8)), binding)
+                    var intervalMs = validateHost(channel, JSONObject(String(channel.call("status"), StandardCharsets.UTF_8)), binding)
                     main.post {
                         if (watching(token) && !isFinishing && !isDestroyed) updateConnection(Connection.WAITING_FOR_FRAME)
                     }
@@ -715,20 +728,12 @@ class MirrorActivity : Activity() {
                         if (SystemClock.elapsedRealtime() - checked > 1500) {
                             binding = verifyLease()
                             checked = SystemClock.elapsedRealtime()
-                            validateHost(channel, JSONObject(String(channel.call("status"), StandardCharsets.UTF_8)), binding)
+                            intervalMs = validateHost(channel, JSONObject(String(channel.call("status"), StandardCharsets.UTF_8)), binding)
                             owner(binding, token, checked)
                         }
-                        val jpeg = channel.call("frame")
-                        if (jpeg.isNotEmpty()) {
-                            val bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
-                            if (bitmap != null) main.post {
-                                if (watching(token) && !isFinishing && !isDestroyed) {
-                                    preview.setImageBitmap(bitmap)
-                                    if (connection != Connection.CONNECTED) updateConnection(Connection.CONNECTED)
-                                } else bitmap.recycle()
-                            }
-                        }
-                        Thread.sleep(200)
+                        // A slow UI must not queue bitmaps or stall the lease checks above.
+                        if (!framePending.get()) requestFrame(channel, token, framePending)
+                        Thread.sleep(intervalMs)
                     }
                 }
             } catch (_: LeaseGone) {
@@ -745,6 +750,27 @@ class MirrorActivity : Activity() {
             } finally {
                 if (token == watchGeneration) frames = null
             }
+        }
+    }
+
+    private fun requestFrame(channel: Channel, token: Int, pending: AtomicBoolean) {
+        val jpeg = channel.call("frame")
+        if (jpeg.isEmpty()) return
+        val bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: return
+        pending.set(true)
+        val posted = main.post {
+            try {
+                if (watching(token) && !isFinishing && !isDestroyed) {
+                    preview.setImageBitmap(bitmap)
+                    if (connection != Connection.CONNECTED) updateConnection(Connection.CONNECTED)
+                } else bitmap.recycle()
+            } finally {
+                pending.set(false)
+            }
+        }
+        if (!posted) {
+            pending.set(false)
+            bitmap.recycle()
         }
     }
 

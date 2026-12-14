@@ -15,7 +15,7 @@
 | G2 | **微里程碑单 PR + 独立 QA** | 一个微里程碑对应一个 PR，作者不能自己合并。必须有一位不是作者的 QA（人或独立 Agent）按 DoD 逐条复核，并在 PR 里留下复核记录。 | PR 里有 QA 复核评论；作者没有自己合并 |
 | G3 | **先装安全带** | 任何会改变 JS 或原生加载路径的改动，都要在 M1.1 的 A/B 槽 + 3 s Watchdog + 毒包熔断已经合入**之后**再做。安全带默认对新功能生效，不留绕过开关（`hot_slots/disabled` 这类运维熔断开关除外，它只能退回 APK 内置包）。 | 依赖 M1.1 已合入；新路径经过 `HotBundleSlotManager` |
 | G4 | **真机双口径 Benchmark + 毒包演练** | 性能结论只认 Pixel 9 真机数据。同时报 **Commit 口径**和 **Photon 口径**（定义见 §4.1），给出 p50/p95，样本数 ≥ 20。涉及加载路径的里程碑必须做毒包演练（§4.3），全部自动回滚才算过。模拟器和 JVM 测试只能说明逻辑正确，不能当性能证据。 | PR 附原始数据文件与采集命令；有毒包演练日志 |
-| G5 | **离线自保 + 断点续传** | 没有网络、下载中断、断电或进程被杀的时候，设备要始终能用 `last_good` 或 APK 内置包启动。任何下载都必须能断点续传，只认已验签的完整包。 | 故障注入测试覆盖断网、截断和断电；真机拔网演练 |
+| G5 | **离线自保 + 断点续传** | 没有网络、下载中断、断电或进程被杀的时候，设备要始终能用 `last_good` 或 APK 内置包启动。任何下载都必须能断点续传，只认已验签的完整包。 | 用截断、校验失败和断电恢复验证，按 §8 不做断网试验，AI 按正常联网使用验收 |
 
 ## 2. 七条红线禁令
 
@@ -51,7 +51,7 @@ M1.3 的自查结果：热切只调用同一个 host 的 `reload()`（`HotCutCoo
 | **M1.2** 开发态无线 HMR 极速化 | Debug 包前台持有 `WIFI_MODE_FULL_LOW_LATENCY` WifiLock（`DevWifiLowLatencyController`，`WAKE_LOCK` 只在 debug manifest 声明）；开发态默认启用 Expo 58 内置 `Noxcturnal` 原生 Oxc 工作器（`scripts/metro-transform-mode.cjs` + `app.config.js`，保留原 SWC 自定义 `babelTransformerPath` 为 `HAIPRO_FAST_TRANSFORM=swc` 显式回退，生产 100% 原版 Babel）；Metro HMR 自适应防抖（`scripts/metro-hmr-debounce.cjs`：单文件保存 0 ms 立即刷出，突发多文件变更 8 ms 合批）；开发态 `update-done` 立即刷新（`src/native/hmrFastRefresh.ts`，消除 `require.js` 30 ms 等待）；App 内 HMR 测速探针（`src/native/hmrProbe.ts`） | ① Release 包零持锁、零 WifiManager 调用，Debug 包锁随前台 Activity acquire/release，缺权限或 `WifiManager == null` 时降级不崩溃（Kotlin 单测）；② 仅开发态启用快轨（默认 Expo 58 `Noxcturnal`，显式 `HAIPRO_FAST_TRANSFORM=swc` 切回 SWC），生产/CI 100% 走原版 Babel，`HAIPRO_FAST_TRANSFORM=0` / `HAIPRO_NOXCTURNAL=0` 一键纯 Babel；显式要求快轨却缺依赖时启动即报错；③ 经 Expo transform worker 全流程，依赖集合与 React Refresh 注册一致；④ 自适应防抖只改 Metro 真实存在的调用点，并做版本与源码形态校验，不写无效配置字段；⑤ 本地单文件转译微基准与 Mac 端写盘→HMR update 测速入库（§4.4）；⑥ 真机按 §4.4 采集 HMR Commit/Frame（n ≥ 20，p50/p95），开/关低延迟锁各一组；⑦ 独立 QA 复核 | 单文件转译（典型业务 `.tsx`）≥ 3×；Mac 写盘→HMR update p50 ≤ 50 ms（典型业务文件）；真机开锁后 HMR Frame 的 p95−p50 抖动比关锁时下降 |
 | **M1.3** L2 生产态单 VM 拆包热更 | 2 层静态拆包（`scripts/split-bundle.cjs` + `scripts/build-split-hbc.cjs`：同一 Metro 图序列化两次，`vendor.hbc` = prelude/polyfills/`node_modules`，`app.hbc` = 一方模块 + `__r`；模块 ID = 位置无关路径键的 FNV-1a，按层分段）；HPD1 差分（`flavors/haipro/ota/hpdiff.py` / `HotBundleDelta.kt`）+ `hermesc -base-bytecode` 双编译择小；签名清单 v2 `haipro.hot-bundle/2`（`hot-bundle-publish.py sign-split` / `verify-split`）；端侧 `HotBundlePrewarmer`（还原 → SHA-256 + Ed25519 → fs-verity → 页缓存预热）、`HotBundleSplitLoader`、`HotCutCoordinator` + `HotCutAnimationBarrier` + `SurfaceLazyInvalidationRegistry` + `HotCutStateSnapshot`；JS `src/native/hotCut.ts` | ① 未设 `HAIPRO_SPLIT_LAYER` 时 APK 包的序列化方式（Metro 顺序模块 ID、Expo serializer）不变，没有信任密钥时端侧零行为变化（不装 loader、不建快照文件、JS 不改 `Animated`）；② 两层链接检查通过（每个模块 ID 唯一且落在本层分段，每个依赖和 `__r` 目标恰好由一层定义），相同 JS 编译出相同 `.hbc`；③ 补丁与每层文件的 SHA-256 都在签名 payload 里，补丁绑定 base 与结果摘要；损坏补丁、摘要不符、缺 base、布局混用一律拒收且不留残留；未变的 vendor 以 `reuse` 硬链接（保持 fs-verity 封印）；④ 还原、验签、封存、预热全部在后台完成，热切只从 COMMITTED + pending 起跳，经动画屏障（无动画静跳 / 有动画 `stop`·`cancelAnimation` 后等 2 帧 / 有手势或无应答推迟）后走 M1.1 的 `resolveForLaunch` → TRIAL → 3 s Watchdog，同一 ReactHost `reload()`；⑤ 离屏 Surface 只打脏标记，唤醒时按需重建；⑥ 状态快照按键细粒度读写，单值 ≤ 16 KB，超限拒收，崩溃撕裂的尾记录丢弃；⑦ Kotlin / JS / Python 单测与本地差分基准入库（§4.5）；⑧ 真机按 §4.1 采集热切 Commit/Photon（n ≥ 20，p50/p95）、拆包加载顺序与预热收益；⑨ 独立 QA 复核 | 单行改动补丁 ≤ 16 KB；无动画热切 Commit p50 ≤ 400 ms、Photon p50 ≤ 500 ms（同 M2.1）；屏障静跳 ≤ 2 ms、强清 ≤ 2 帧；快照恢复 ≤ 2 ms |
 | **M1.4** 真机毒包演练 + 基线 | 4 类毒包：`withhold-commit`、`crash-early`、篡改字节、降级重放；采集冷启动 Commit/Photon 基线 | ① 4 类毒包在 Pixel 9 上都自动回到 `last_good` 或黄金包，坏 build 进入 `quarantine.list`；② 不出现启动死循环；③ 基线数据（n ≥ 20，p50/p95）入库 | 回滚后首帧（Photon）≤ 3 s + 一次冷 reload |
-| **M1.5** 离线自保 + 断点续传 | HTTP Range 续传，下载暂存区原子提交，断网和断电恢复 | ① 下载在任意字节处中断都能续传，完成后验签结果一致；② 断网时启动 100% 使用 `last_good`；③ 故障注入覆盖截断、重复、乱序和断电 | 续传额外开销 ≤ 1 个 RTT |
+| **M1.5** 离线自保 + 断点续传 | HTTP Range 续传，下载暂存区原子提交，断网和断电恢复 | ① 下载在任意字节处中断都能续传，完成后验签结果一致；② 更新包不可用时能从 `last_good` 或内置包启动；③ 故障注入覆盖截断、重复、乱序和断电 | 续传额外开销 ≤ 1 个 RTT |
 | **M1.6** 签名发布链路 | `ota/apply` 新增 `jsBundle` 组件，Mac 端 `ota-publish` / `ota-serve` 产出 hot-bundle 清单；trust.json 随 APK 资产或 `/system_ext` 下发；`rollbackFloor` 移到 JS 写不到的位置（broker 托管） | ① Mac 发布 → 手机拉取 → stage → 冷启动 TRIAL → commit 全链路在真机跑通；② 远程推送永远不能降级；③ trust 只从只读位置加载（有测试证明）；④ floor 被篡改后仍会拒收旧包 | 发布到 stage 完成 ≤ 1 个 poll 周期 + 下载时间 |
 
 ### 阶段 2：进程内温重载
@@ -206,7 +206,7 @@ block scoping 必须保留：随包的 `hermesc` 默认关闭 `-Xes6-block-scopi
 1. **不设权限环。** 不分「只认发行钥」「Agent 不可改」「只在开发态开放」，也没有审批弹窗。手机上的 Agent、本地进化总线、adb 三个入口对所有热车道权限相同。
 2. **签名只用来标记完整性和来源。** 手机用本机生成的设备钥自签，签完即受信。
 3. **可靠性只靠自愈。** 3 秒看门狗自动回滚、黄金保底壳、`evolve/` 一键撤销。
-4. **只保留回滚成立的两个物理条件，它们不是权限：** 结构校验（解析失败的表不生效，旧表继续用）；自愈内核（`PolicyHost` 与内置表、`HotBundleSlotManager` / `HotBundleWatchdog` 与 APK 内置包、`guard.sh` 与黄金副本、OTA 看门狗、账本 `refs/clean`、原生救援磁贴）不在任何热车道的寻址范围里，改它走 APK / ROM 慢车道。
+4. **保留回滚成立的两个物理条件。** 按 §8 将下述冷路径计为待解决缺口。现阶段实施约束为 结构校验（解析失败的表不生效，旧表继续用）；自愈内核（`PolicyHost` 与内置表、`HotBundleSlotManager` / `HotBundleWatchdog` 与 APK 内置包、`guard.sh` 与黄金副本、OTA 看门狗、账本 `refs/clean`、原生救援磁贴）不在任何热车道的寻址范围里，改它走 APK / ROM 慢车道。
 
 已接受的后果写一次，不做成闸门：网页或消息里的提示注入可以经 Agent 直达输入焦点策略和系统界面代码；回滚能撤销「改坏了」，撤销不了已经发出去的东西。四个写入口都是单点（`LivePolicyBus.put`、`OnDeviceHotPatchService.apply`、`guard.sh cut`、`EvolveLedger.commit`），以后要加闸只改这四处。
 
@@ -220,3 +220,51 @@ block scoping 必须保留：随包的 `hermesc` 默认关闭 `-Xes6-block-scopi
 ## 7. Fusion 扩展
 
 手机版 Fusion Mode（刘海任务三态、侧键就地问答、就地写回、选中文字与分享、负一屏四标签、轮盘与 Mac Agent 军团）沿用本契约的流水线与五道质量闸门，自己的契约、接缝、Token 与每张 PR 的状态都在 [`docs/fusion/`](fusion/README.md)。接缝（FM-0）在 Live-OS 接缝上再挂一层：`haipro` op 的第六个动作族 `fusion/*`（`FusionActions` 按名字加载各组）、`LiveOsHost` 的 `FusionInstaller`、Home 的 `FusionHost` / `FusionSeams`、十个 `fusion.*` 策略口与两格状态，主机侧 `haipro fusion TOOL`；之后的 Fusion PR 只新增文件或只改归自己独占的文件。
+
+
+## 8. 全系统 100% 热重载
+
+**联网验收。** 按用户 2026-12-14 最新指令，agy 和模型推理可以正常联网。取消断网、拔网和离线推理测试，联网不算能力缺口。G5 继续保护已安装版本、完整性校验、原子提交、断点续传和本地救援。使用受控的无效包、截断数据或状态恢复验证这些属性，不改变设备网络。
+
+2026-12-14 用户明确将整个操作系统纳入目标。对 §6 的范围修订从本节开始生效。既有 G1–G5、七条红线、验签、鉴权、离线恢复与独立 QA 继续生效。固定的 UI 区域、可改参数和已注册端口都不能定义系统边界。
+
+### 8.1 覆盖口径
+
+分母由实际产品的启动、编译、打包、运行与依赖关系共同确定。任何仍需重装、切进程、整包替换共享宿主、重启、刷写的路径均保留缺口。外部固件、供应商实现、第三方程序以及没有源码或无法验证的部分要明确列为未证实。没有完整清单和对应运行证据时不报百分比。文件数、已知端口数、通过测试数均不能代替覆盖率。局部指替换与重绘的粒度，不能限制哪些地方有资格被修改。
+
+一个单元通过需要证明新实现确实执行、旧调用在原版本完成、新调用看见一个已验证的一致版本、进行中的工作与业务状态保留、无关依赖不被重建、故障自动退回健康版本、独立撤销不重放副作用。入口和实现身份必须能从设备核对。每个消费者独立记录。重启后能重新载入仅能证明持久性。数据刷新、表或参数、独立代码、共享宿主整包、进程切换、安装、整机启动和未知分别报告。
+
+| 必查层 | 现存边界与证据 | 要消除的依赖 |
+| --- | --- | --- |
+| 固件、引导、内核、驱动、HAL、厂商及第三方二进制 | [构建内核](../image/build-kernel.sh)、[镜像实物](../image/verify-artifacts.py)、[清单](../image/manifests/) | 外部签名、模块 ABI、启动期装载和无法举证的部分逐项保留。不可篡改的信任根照常保护 |
+| ART、APEX、Framework、system_server、Binder、窗口、输入、权限、音视频 | [系统镜像](../image/README.md)、[显示音频补丁](../image/display-audio/dedicated-display-mute.patch) | 源码补丁进入镜像，不代表运行中能切换。先分离稳定调用边界、状态所有者与可替换实现 |
+| 原生库、服务和 Agent | [热切协议](../flavors/haipro/hotcut/README.md)、[实际启动](../image/runtime/start)、[Broker](../system/assistant/broker/org/agentos/lab/TaskBroker.java) | 区分规则变化、测试 worker 与正式进程。长连接、在途任务与去重必须在真实入口实测 |
+| SystemUI、Launcher、锁屏、通知、控制中心及岛 | [壳单元](../flavors/haipro/liveos/shell/units.json)、[策略](live-os/policy.md) | 策略表和重启壳进程分别记账。共享源须核对全部消费者及版本，缺少其一不得声称生效 |
+| Home、系统工具、应用、资源与交互 | [发布程序](live-os/region-programs.md)、[原生 Home](../system/agent-app/modules/taku-home/README.md) | 任意界面、根布局和原生行为均在范围内。区域程序、整包 React 重载和原生安装分别记账 |
+| 热重载、验证和自愈基础设施本身 | §6 的实现目前依赖安装或 ROM。独立故障恢复始终可用 | 先证明有可独立工作的恢复主体、可验证的接管及掉电回退，才可更换旧主体。禁止允许在线程序同时改写当前恢复实现及最后可信副本 |
+
+### 8.2 验收与下一步
+
+- W1 全系统盘点。执行 `scripts/haipro live coverage --check --json --paths`。有目标镜像时传 `--target-files ZIP`。使用 `scripts/haipro live inventory --serial "$SERIAL" --json` 另行核实获准设备的运行清单。独立 CI 任务 `live-os-coverage` 检查源清单一致性与显式提供的证据，退出码零只证明检查项通过。对照实际目标文件和已知构建输入，定位遗漏、共享宿主、冷路径、证据缺失及不可用的发布通道。静态扫描本身不证明已热替换。
+- W2 真实系统行为。优先让原本只能重构建的行为进入可受理新代码的路径。至少在两个独立消费场景下复验版本隔离、在途工作、失效代次和回退，区分宿主首次接入与后续更新。
+- W3 跨进程和底层。跟踪每一个实际消费者的准备、切换、回执及中途故障。把无法接管的阶段留在本表，不能把未实现的接口或固定示例算作覆盖。
+- W4 终局。固定宿主后连续通过三轮独立、多领域的新需求盲测。由手机上的 agy 编程、构建、测试、发布、验证、修改和撤销，覆盖系统行为、应用、交互、跨能力、后台、Agent 和底层。测试者只出题、操作正常入口和采证。改宿主后的复测单列。性能按 G4 报告同设备同效果同起止点的 Commit、Photon 以及交互可用时间，挑战端到端提升 100 倍。任何未证实的必查层或失败项保留为缺口。
+
+### 8.3 2026-12-14 本地核验
+
+| 范围 | 已核实的事实 | 未通过或未覆盖 |
+| --- | --- | --- |
+| W1 | 本地源码与实际打包关系检查已运行，专用 Pixel 9 的运行清单已只读采集。共享内核的打包目标和漏报测试已接入独立 CI 任务 | 尚无匹配的完整目标文件包，已有 ROM 锁与当前 TakuAgent 源文件集合不一致。未知归属、未部署组件与需整组阻断的路径保留 |
+| W1 运行入口 | Pixel 9 部署脚本指向固定 framework JAR，init 声明 root 与 su 域，工程脚本声明 system 与 taku_broker 域。受测设备的 ext4 和 overlay 两层 /system_ext 均只读。增强 OtaSelfTest 后，独立临时进程已在模拟器和 Pixel 9 核对候选包的 agy 调用链与恢复接口，原服务连接和 JAR 保持不变 | 声明与实际执行身份仍需分别核实。未替换正式 JAR，未改启动验证、挂载或 SELinux。正式域对新通道的许可和早期失败独立救援仍缺实证 |
+| W2 | TakuAgent 原生服务接入相互独立的 `notifications.order` 和 `livedata.resolve`。隔离设备复验实际排序、数据决策、错误版本自动回退和撤权。Pixel 9 最终宿主上，agy 两次改写数据选择函数。新输入触发 B 版错误后自动回到 A 版，随后 agy 撤销到内置规则，五次读回 PID 均为 12365 | 两次宿主安装单列为冷路径。通知只在隔离模拟器验证，未改 Android 全局通知管理器。全局熔断退役只通过 JVM 测试。未验证任意服务或任意原生代码的热替换 |
+| W3 | 新增按请求执行的签名函数和首个消费者 `agy.skillHint`。隔离 Android 17 上用生产 ACP 输入构造代码做了 13 步验证。另用正式 TaskBroker JAR 手工启动，单条 NativeBridge 订阅跨独立客户端换码、异常回退和撤销收到连续 7 个更新。数据服务独立演练、程序冷启动恢复和撤销已分别复测 | 技能目录与主聊天身份在输入测试中由夹具提供。常规 AVD 缺 ROM 启动脚本，订阅演练只创建空会话并改名，未调用模型。尚未在 Pixel 的真实主聊天验证这条路径、在途推理和 750 ms 预算。接入仍需安装 APK 与更换 Broker JAR 并重启进程。整个 Broker、多宿主原子交接和底层代码仍待验证 |
+| W3 关联服务 | Android 17 隔离环境内，同一签名函数可同时决定 Taku 通知顺序和数据冲突来源。两服务共用一套版本与回退槽。实测预演拒收、成员互斥、A → B → 新通知触发 B 输出非法来源 → 两项恢复 A → 旧激活令牌拒绝 → 新令牌撤销。另测撤权、重开 Home 后同版恢复和原数据文件不变。损坏签名材料的隔离与健康前版选择已做 JVM 回归 | 同一 TakuAgent 进程中的两项数据决策。恢复时可能短暂使用内置规则。不证明两个进程、独立读操作或屏幕同帧切换。独立程序需先释放所有权，不能直接并组。Pixel 9 尚未授予通知监听，本次未动授权，未部署新版宿主。无真机联动、掉电、手机自主编程盲测或性能结论 |
+| W3 跨进程目录 | Pixel 9 主聊天通过设备上现有 agy 生成两版签名代码。Assistant 使用同一版本返回会话顺序，TakuAgent 改变两个测试主题的数据来源。新输入触发非法结果，自动退回 A，agy 随后撤销。12 条会话的成员和主线保留。两端核对修订、激活编号、实际排列和来源，进程 29026、29070、3454 在这次冻结后的切换期间不变。另一个冻结宿主上以同一激活编号连续两次进入、退出输入条件，两个服务都按条件变更 | 统一提交点在 TakuAgent，Assistant 于下一次目录读取消费决定。未证明既有窗口立即重排、多个代码副本分布式提交或跨屏同帧。电脑安装测试宿主、提交自然语言文本、提供测试输入和采证。设备沿用原版 Broker，专用 AVD 才验证了新目录读取协议 |
+| W3 故障隔离 | 隔离 Android 17 强停 Assistant 曾连带终止桌面。改用生命周期独立的 provider 客户端后，两次专用 AVD 实验均观察到 Assistant 退出、会话目录输入不可用、原桌面和 Broker 仍在、新消费者重新采用同一签名版本并可撤销。保留失败记录及最终复测 | 强停本身属于服务重启。本次没有强停真机服务，未涵盖每条在途消息、每个长连接或任意服务崩溃 |
+| W3 最终冻结宿主 | 修复后 Pixel 的主聊天 agy 生成一个关联函数，输入冲突发生和解除两轮，五次实际目录读取与来源判断正确。三个 PID 在本轮保持 9603、29070、3454。没有再部署代码。最后单独要求 agy 撤销，读回源码为空且回到原序 | 新宿主通过另一次安装和共享包重载接入，不能并入前一宿主的连续性或盲测。条件及测试输入由验收者给出，未证明主动推断用户活动或无人辅助完成全流程 |
+| W2 / W3 正式包动态服务 | 2026-12-14，专用 Pixel 9 上正式 Agent、Assistant 本地开发签名构建。手机主聊天的 agy 在固定宿主内创建两个签名服务，动态发布事件投递函数。选择性过滤时两端计数 2 / 1，撤销分发更新后为 3 / 2，服务 revision 不变。隔离 AVD 上故障投递未留下部分计数，坏版自动回退并被拒绝重发。 | 首次接入需更新两个 APK、重建热包和恢复桌面工作区。JS 事务只覆盖一次事件树中的本地状态。故障注入证据来自隔离模拟器。旧组件一项默认状态未挂载时为空，打开后恢复。 |
+| W3 主聊天与运行时 | agy.context 经正式主聊天提交路径改变匹配请求的上下文。ACP session/prompt 确认序列 178、179、180 读回 concise → detailed → concise。runtime.dispatch 的新代码在实际服务间投递时执行，支持独立撤销。 | 决策范围是单轮风格与授权订阅集内的事件投递。未替换 agy 可执行文件、模型、Hermes、调度宿主、签名校验器或恢复主体。由电脑驱动需求输入及取证，未做手机独立盲测、性能或全系统验收。 |
+| W3 通用方法替换 · 隔离 Android 17 | 先冻结三个类的产物及自有可调试宿主，独立分层抽题。进程内启动类 Size.getHeight 读回 9 → 12 → 9。来自 services.jar 的 RollingBuffer.getValue 变更使同一加权滤波消费者读回 92 → 约 60 → 92，撤销后仍能读到更新期间写入的 75。另测已进入 History.add 的在栈帧与同类两个方法的独立撤销。 | 仅调试应用进程内。服务类由测试应用加载，未替换 system_server 的实例。现有桌面 agy 生成源码，电脑编译、签名与控制。无发布态授权加载、跨进程一致性、自动故障回退、重启持久性或真机性能证据，不计为 W4 盲测通过。 |
+| W4 | 继续依据全量清单追踪必查层 | 恢复主体自身更新、全系统性能、故障演练和独立盲测均未验收 |
+
+本轮为本地研发，未合并、未发布。原始证据见[实验复验索引](../LIVEOS_EXPERIMENTS.md)，尚未通过全系统验收。

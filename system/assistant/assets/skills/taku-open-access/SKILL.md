@@ -5,6 +5,12 @@ description: Use Android commands to inspect and operate Taku OS conversations, 
 
 # TakuOS open access
 
+For a local visual or interactive change in the Feed or main chat, use the
+[LiveOS region instructions](../haipro-live-os/references/regions.md). Run
+`content call --uri content://org.agentos.agent.regions --method guide --arg '{}'`
+on the phone first. This separate provider supports isolated JavaScript, revision-checked changes,
+verification and per-target undo. Prefer this route when it fits the request.
+
 Run these commands on the device (from a host, enter `adb shell` first). Define these helpers once. Replace placeholder IDs and example revisions with values from the corresponding read before making a call.
 
 ```sh
@@ -740,111 +746,169 @@ ordinary cleanup behavior. A viewer launch failure cancels the hold. Public
 
 ## First-run onboarding
 
-Home shows a first-run onboarding card (Figma 1155:527, 1379:1785, 1379:2012, 1379:2239–1379:2907, 1341:782) only when **all**
-are confirmed: onboarding is not completed, AI is confirmed unavailable (the broker's Gemini view,
-`accounts/agyRead` `state`, is `needs_login` or `agy_missing`), and the phone is ready (`device_provisioned=1`, this
-user's `user_setup_complete=1`, user unlocked). Anything uncertain keeps it hidden: an agy status
-that is still `checking`, `unavailable` or unreachable, or a readiness value Home cannot read. Once a
-settled answer exists, a failed or unsettled read keeps it for up to 15 s, so a single
-busy call or a broker restart does not hide a card the user is working in; after that the status
-is unknown again. While it is pending, Home re-checks every 3 s in the foreground (backing off to
-1 min while the gateway cannot be read), so the card appears once everything is confirmed. Once the user reaches the AI step (`connect_ai`), the card stays there through
-sign-in and verification, and after Gemini connects, until **Continue** (`onboarding/finish`), which
-moves to **You’re all set** (`all_set`). Every AI connection page also offers **Set up later**
-(`onboarding/dismiss`), including while connecting or offline. It writes `dismissed` and immediately
-restores Home without requiring AI or showing a misleading connected/all-set screen. It does not
-clear the name, accounts or keys; an already started sign-in may still complete. Configure AI
-later from Taku AI settings, or explicitly reset onboarding to replay it. During `intro`, `name` and
-`connect_ai` Home composes only the wallpaper, the empty-Home message and the card (no -1 page, home
-pages, status bar or AI entry; assistant intents are ignored). During `all_set` Home shows the
--1 page (the chat, or the Ask Taku invitation when the embedded chat is off) with the card on top.
-The AI entry shows its usual hint on arrival (`assistant/get` `hintExpanded:true`, folding back after
-4 s as always). **I’ll explore**, or tapping the Ask Taku invitation (the tap still opens the
-composer), completes onboarding; for Agents both are `onboarding/explore`. The card is not a Feed
-item and is not the SystemUI island, so `feed/list` never contains it.
+Home mounts one full-screen React Native surface on the existing `LiveHomeRoot` with an
+`onboardId`. The old Compose welcome card and its page sequence have been removed.
+[LiveUI](../haipro-live-os/references/liveui.md) can replace `src/liveonboard/Onboard.tsx`
+on the phone. This program chooses the visuals, questions, navigation and answer format.
+It receives `state`, `save(next)`, `enter()`, `topInset` and `bottomInset`. Keep
+`OnboardSurface` and the root's first-frame reporting intact. Save a choice before
+advancing and call `enter()` only when the owner chooses to enter Home.
 
-Progress is per Android user in `Settings.Secure` `taku_onboarding_step`
-(`intro`, `name`, `connect_ai`, `all_set`, `completed`, `dismissed`; missing or unknown means `intro`). A factory reset
-clears it, so onboarding runs again. Before the AI step, confirmed available AI
-(agy `state:"ready"`: Gemini signed in) writes `completed`, even
-if the card was never shown (existing users). At `connect_ai` it enables Continue instead, so Fal
-can still be added; `all_set` waits for I’ll explore. Neither `completed` nor `dismissed` restarts automatically, including after reboot or OTA. Losing AI afterwards does not
-restart it. An unknown AI state never completes it. The name is Memory's `userName`
-(`content://org.agentos.memory.open-access`, unset value `我`); when it is already set, the name
-step is skipped and `connect_ai` is stored.
+While setup is visible it owns the Home window. The desktop, Feed and assistant entry
+stay unmounted, including at `all_set`. A setup answer never publishes a Feed card or
+starts a sign-in. A failed mount or render gives Home back for this process with
+`hiddenReason:"live_unavailable"`. This preserves the answers and the pending step.
+
+### Read, save and enter
+
+The live methods support Android user 0. Run these commands on the device. Read first.
+Check the installed program before changing answers. In this example an empty draft
+starts at revision 0 and the program understands `focus`. Use the actual revision and
+preserve any fields you intend to keep.
 
 ```sh
 O=content://org.agentos.agent.home-onboarding
-content call --uri $O --method onboarding/get
-# Card actions, with the GUI's validation, in order:
-content call --uri $O --method onboarding/set-up                 # intro → name ("Set up Taku")
-content call --uri $O --method onboarding/submit-name --arg '{"name":"Deki"}'   # name → connect_ai ("Continue")
-content call --uri $O --method onboarding/skip-name              # name → connect_ai ("Skip for now")
-# AI step (connect_ai only). The card walks Gemini → Fal one page at a time ("Connect AI
-# Agent", then each page's Connect / "Skip for now" / "Next"); the pages are card navigation only,
-# not stored state, and these calls work whichever page the card shows:
-content call --uri $O --method onboarding/connect --arg '{"service":"gemini"}'  # starts agy's Google sign-in (no key); result carries geminiSignIn.url
-content call --uri $O --method onboarding/submit-code --arg '{"code":"CODE_FROM_GOOGLE_PAGE"}'   # the code Google shows after sign-in
-content call --uri $O --method onboarding/cancel-sign-in
-content call --uri $O --method onboarding/connect --arg '{"service":"fal","key":"..."}'
-content call --uri $O --method onboarding/finish                 # connect_ai → all_set (last page's "Continue"; needs Gemini signed in)
-content call --uri $O --method onboarding/explore                # all_set → completed ("I’ll explore")
-content call --uri $O --method onboarding/dismiss                # connect_ai → dismissed ("Set up later"); no parameters or working AI needed
-# Gemini or Fal skipped during onboarding: the same setup page at any step, with the same
-# validation as the card. Answers {service, connection[, opened]}.
-content call --uri $O --method ai-setup/get --arg '{"service":"gemini"}'   # connection: not_connected | connecting | connected | unknown
-content call --uri $O --method ai-setup/connect --arg '{"service":"gemini"}'   # starts the Google sign-in; no key accepted
-content call --uri $O --method ai-setup/connect --arg '{"service":"fal","key":"..."}'
-content call --uri $O --method ai-setup/open --arg '{"service":"fal"}'      # shows the page over the current screen
-# Agent-only: back to intro (available AI completes it again immediately).
-content call --uri $O --method onboarding/reset
-settings get secure taku_onboarding_step
+content call --uri "$O" --method onboarding/live-read --arg '{}'
+# Only for an active run. This replaces the entire answer object.
+content call --uri "$O" --method onboarding/live-save --arg '{"expectedRevision":0,"state":{"focus":"音乐"}}'
+# Only on an explicit request to enter Home. Use the revision returned by save.
+content call --uri "$O" --method onboarding/live-enter --arg '{"expectedRevision":1}'
+content call --uri "$O" --method onboarding/live-read --arg '{}'
 ```
 
-For a local full-flow replay without deleting accounts, keys, Memory or desktop layout:
+The Bundle's `result` string for these three methods is a flat JSON object such as
+`{"ok":true,"revision":1,"state":{"focus":"音乐"},"active":true}`. There is no nested
+`result` field. `active` means Home's visibility rules allow setup. Verify actual pixels
+and interaction separately. `live-read` also works after exit with `active:false`.
+
+- `live-save` and `live-enter` require an active run and a nonnegative integer
+  `expectedRevision` matching the current draft. One successful save atomically
+  replaces the object and increments its revision. Saved answers survive JS reloads
+  and process restarts. Use a JSON object up to 32 KiB UTF-8 and 32 levels deep.
+  Keep keys, codes, account data and sign-in URLs out of this object.
+- `live-enter` keeps the saved answers and revision. It writes `completed` when the
+  repository reports AI available, or `dismissed` otherwise, including unknown status.
+  Neither outcome changes an account. The program controls when to offer entry.
+- `onboarding/reset` explicitly starts over. For user 0 it clears the draft,
+  increments the revision, writes `intro` and clears session suppression. It preserves
+  accounts, Memory and the desktop layout. Read again after reset. A previous JS
+  instance or Agent must discard its stale revision.
+
+On failure check `ok:false` and `code`. A message may be present.
+
+| Live method error | What to check |
+|---|---|
+| `REVISION_CONFLICT` | Read the latest answers and resolve the change before another save or entry. |
+| `WRONG_STEP` | The run is hidden or has ended. Inspect `onboarding/get`. |
+| `INVALID_ARGUMENT`, `UNSUPPORTED_PARAMETER` | Supply only the listed fields and a nonnegative integer revision. |
+| `INVALID_STATE`, `STATE_TOO_LARGE` | Check the JSON object, nesting and UTF-8 size. |
+| `STATE_READ_FAILED`, `STATE_WRITE_FAILED` | The existing draft could not be read or a replacement could not be committed. Preserve the last good state. |
+| `SETTINGS_WRITE_FAILED` | The system could not persist the step. Read both the draft and progress before retrying. |
+| `UNSUPPORTED_USER`, `PERMISSION_DENIED` | Check user 0 and the caller's permission. |
+| `UNAVAILABLE`, `UNKNOWN_METHOD` | Check the provider and installed version. |
+
+### Visibility and native progress
+
+`Settings.Secure` stores `taku_onboarding_step` per Android user. The pending markers
+`intro`, `name`, `connect_ai` and `all_set` all open the same live surface. They do
+not prescribe JS pages or button labels. Missing or unknown progress begins at
+`intro` when eligible. Neither `completed` nor `dismissed` restarts after reboot,
+an OTA or loss of AI access.
+
+The device must be provisioned, this user's setup wizard complete and the user
+unlocked. A fresh run waits for the broker's Gemini view (`accounts/agyRead`).
+`needs_login` and `agy_missing` mean unavailable. `ready` can settle an existing
+user's first launch without showing setup. Unknown status keeps a fresh run hidden.
+Once a live run has started or resumes from pending progress, a sign-in or a change
+in account availability leaves it open. While pending in the foreground, Home polls
+about every 3 s, backing off to 1 min on gateway failures. An unsettled read can
+retain the last settled answer for up to 15 s.
+
+```sh
+content call --uri "$O" --method onboarding/get
+settings get secure taku_onboarding_step
+# Explicit replay only. This clears the saved live answers.
+content call --uri "$O" --method onboarding/reset
+content call --uri "$O" --method onboarding/live-read --arg '{}'
+```
+
+An optional per-user switch lets a developer exercise the native actions with an
+existing name or connected AI. Only `1` enables it. Turning it off preserves a live
+run in progress. It never supplies a connection or clears credentials.
 
 ```sh
 settings put secure taku_onboarding_test_mode 1
-content call --uri content://org.agentos.agent.home-onboarding --method onboarding/reset
-# Disable replay and return to ordinary first-run rules:
+content call --uri "$O" --method onboarding/reset
+# After testing
 settings put secure taku_onboarding_test_mode 0
 ```
 
-This per-user switch defaults off; only `1` enables it (missing/other values mean off).
-`onboarding/get.testMode` reports the same value used by Home, and `testModeSetting` names it.
-In replay, existing AI does not auto-complete intro/name and an existing name does not skip
-that page. The phone must still be provisioned and unlocked. Every page shows real connection
-states; Continue still requires working AI. A service that is already connected shows its
-connected state and the way forward; to test a fresh sign-in, sign out of Gemini first.
-Replay never signs out or clears credentials.
-Completing the replay hides the card normally; call reset again for another run, or disable
-replay. On the AI step, `onboarding/dismiss` exits without working AI; repeated dismiss calls are
-harmless. On other unfinished steps it returns `WRONG_STEP`.
+### Native actions and account setup
 
-Every `onboarding/*` method returns `{ok:true,result}` with the state (`dismiss` reads local progress only so
-it never waits for an account/network refresh; service fields retain the last observed values):
-`{setting, testModeSetting, testMode, stored, visible, step, hiddenReason, phoneReady, ai, nameSet, canFinish, canDismiss, services, geminiSignIn}`, where
-`services` is `{gemini, fal}`, each `not_connected`, `connecting`, `connected` or `unknown`
-(`fal` is `null` when Taku Audio is not installed; the card then has no Fal page). `step` is the
-card being shown (`null` when hidden). `canDismiss` is true on `connect_ai`. `hiddenReason` is `completed`, `dismissed`, `ai_available`,
-`ai_unknown` or `phone_not_ready`. `ai` is `available`, `unavailable` or `unknown`. `nameSet` is `null` when
-Memory could not be read. `geminiSignIn` is `{url}` while a Gemini sign-in waits for its code
-(`services.gemini` is `connecting` and agy's sign-in phase is `pending`), and `null` otherwise,
-including when the broker's URL is not an `https` page on `accounts.google.com` itself.
-Open that page on the phone, finish Google's sign-in, then send the code Google shows with
-`onboarding/submit-code`; poll `onboarding/get` until `services.gemini` is `connected`.
+The native actions remain available to Agents. Use them for their specific effects.
+Do not replay them to simulate moving through the live UI. The optional name is
+Memory's `userName` (unset value `我`). Outside test mode a known name skips `name`.
 
-Callers: Agents and ADB (root, system, shell) and platform-signed components have full access. A
-third-party app needs App Permission Center `taku.control` (default deny); even then
-`geminiSignIn` is always `null` for it, and `onboarding/connect`, `onboarding/submit-code`,
-`onboarding/cancel-sign-in` and `ai-setup/connect` (starting or changing a sign-in, saving a key) are
-refused with `PERMISSION_DENIED`. No method ever returns a Fal key. Errors are `{ok:false,code,message}`:
+```sh
+content call --uri "$O" --method onboarding/set-up                 # intro → name or connect_ai
+content call --uri "$O" --method onboarding/submit-name --arg '{"name":"Deki"}'
+content call --uri "$O" --method onboarding/skip-name              # name → connect_ai
+# At connect_ai only. Gemini starts Google's sign-in and accepts no key.
+content call --uri "$O" --method onboarding/connect --arg '{"service":"gemini"}'
+content call --uri "$O" --method onboarding/connect --arg '{"service":"fal","key":"..."}'
+content call --uri "$O" --method onboarding/finish                 # connect_ai → all_set, requires Gemini
+content call --uri "$O" --method onboarding/explore                # all_set → completed
+content call --uri "$O" --method onboarding/dismiss                # connect_ai → dismissed, works offline
+```
+
+`dismiss` returns local progress without waiting for a broker refresh. It is idempotent
+on terminal progress and returns `WRONG_STEP` on other pending markers. A pending
+sign-in can still finish. Fal is optional.
+
+The independent account pages remain available before or after setup. Choose
+`gemini` or `fal` for `ai-setup/get` and `ai-setup/open`. The latter opens the native
+service page over the current screen. `ai-setup/connect` starts Gemini sign-in or
+saves a Fal key through Taku Audio. These calls return `{ok:true,result}` with
+`service`, `connection` and, for open, `opened`.
+
+```sh
+content call --uri "$O" --method ai-setup/get --arg '{"service":"gemini"}'
+content call --uri "$O" --method ai-setup/open --arg '{"service":"gemini"}'
+content call --uri "$O" --method ai-setup/open --arg '{"service":"fal"}'
+content call --uri "$O" --method ai-setup/connect --arg '{"service":"gemini"}'
+content call --uri "$O" --method ai-setup/connect --arg '{"service":"fal","key":"..."}'
+# For a pending Gemini sign-in, submit the code or cancel on request.
+content call --uri "$O" --method onboarding/submit-code --arg '{"code":"CODE_FROM_GOOGLE_PAGE"}'
+content call --uri "$O" --method onboarding/cancel-sign-in
+```
+
+The native `onboarding/*` calls other than the three live methods return
+`{ok:true,result}` with `setting, testModeSetting, testMode, stored, visible, step,
+hiddenReason, phoneReady, ai, nameSet, canFinish, canDismiss, services, geminiSignIn`.
+`step` is the visible progress marker or null. Hidden reasons include `completed`,
+`dismissed`, `ai_available`, `ai_unknown`, `phone_not_ready` and `live_unavailable`.
+`canFinish` and `canDismiss` describe native `connect_ai` actions. `ai` is
+`available`, `unavailable` or `unknown`. `nameSet` is null if Memory is unreadable.
+
+`services.gemini` and `services.fal` report `not_connected`, `connecting`, `connected`
+or `unknown`. Fal is null without Taku Audio. Trusted callers may receive
+`geminiSignIn.url` only while a Google sign-in is pending, and only for an HTTPS
+page on `accounts.google.com`. Complete it on the phone, submit the code and
+verify `services.gemini` through `onboarding/get`. Keep sign-in material private.
+
+Agents and ADB (root, system, shell) and platform-signed components have direct access.
+Other apps require App Permission Center `taku.control` (default deny). Even with
+that grant, `geminiSignIn` stays null and `onboarding/connect`,
+`onboarding/submit-code`, `onboarding/cancel-sign-in` and `ai-setup/connect` return
+`PERMISSION_DENIED`. The account methods never return a Fal key.
+
+Native errors return `{ok:false,code,message}`.
 
 | Code | Meaning |
 |---|---|
 | `WRONG_STEP` | The action belongs to another step (for example `submit-name` at `intro`) |
-| `ALREADY_COMPLETED` | Onboarding is completed or AI is available |
-| `AI_STATUS_UNKNOWN` | The broker has not settled whether Gemini is signed in; the card is hidden |
+| `ALREADY_COMPLETED` | The native step is hidden. Check `hiddenReason` before deciding what to do next. |
+| `AI_STATUS_UNKNOWN` | Waiting for the broker's first settled Gemini status |
 | `PHONE_NOT_READY` | Setup wizard, provisioning or unlock not finished |
 | `INVALID_NAME` | `name` missing, blank after trimming, or over 20 characters (Memory's rule) |
 | `NAME_NOT_SAVED` | Memory rejected or could not save the name; the step does not change |
@@ -859,34 +923,11 @@ refused with `PERMISSION_DENIED`. No method ever returns a Fal key. Errors are `
 | `PERMISSION_DENIED` | A third-party app without a `taku.control` grant, or one calling a credential method |
 | `UNKNOWN_METHOD` | Not one of the methods above |
 
-The `connect_ai` card walks the services one page at a time (Figma 2-0 to 2-5): a greeting with
-**Connect AI Agent**, then **Gemini** and **Fal** (no Fal page when Taku Audio is not
-installed), with a progress bar (green once a service is connected) and a back chevron (Android
-Back does the same; leaving Gemini mid-sign-in cancels it). A service that is already connected
-shows "… Connected" with the next step and is not managed there. The pages are card navigation
-only; the stored step stays `connect_ai`.
-
-**Gemini** starts agy's Google sign-in on arrival when no AI is available yet and none is running;
-otherwise **Sign in with Google** waits to be tapped. The page shows three steps: open Google's
-sign-in page (an **Open sign-in page** button and a copy button for the link), sign in with the
-Google account, and paste the code Google shows (**Submit code**). While agy starts or verifies it
-reads "Connecting…" with **Cancel sign-in**; the page turns connected by itself when agy reports it
-is signed in, and a failed sign-in says so on the page. If the user leaves Home while it is
-pending, the island shows "Signing in…" and a brief "Connected" when it lands (only while Home is
-away). **Fal** shows where to get a key, then a key field (Taku Audio `settings` `saveFalKey`). Key
-fields show the key by default; the eye masks it (presentation only, no state). While a key saves the
-field locks and Connect reads "Connecting…"; a rejected key is said under the field at once.
-**Skip for now** moves on from Fal unconnected. Gemini is required to finish; Fal is optional.
-A development device that must skip onboarding without AI can run
-`settings put secure taku_onboarding_step completed` from the shell. That writes the setting
-directly, without the provider's checks.
-
 ## Home feed
 
-**Living OS: Home no longer draws a Feed page.** The provider below still stores, orders and expires cards for
-every publisher (Taku Memory, dining, `feed/publish`), and Home mirrors them onto the live data bus as the
-`feed.cards` topic. To show them, write a live surface that reads that topic (haipro-live-os skill,
-`references/livedata.md`); the -1 page is the conversation only. `feed/generate` is gone (`UNKNOWN_METHOD`).
+Swipe right from Home to see Feed. Home stores, orders and expires cards for every publisher
+(Taku Memory, dining, `feed/publish`) and mirrors summaries on `feed.cards`. See the
+haipro-live-os skill, `references/livedata.md`. The bottom assistant entry opens the conversation.
 
 ```sh
 taku_call "$A" assistant/open '{"mode":"text"}'
@@ -905,8 +946,6 @@ taku_call "$F" feed/reorder-pins '{"ids":["ID1","ID2"]}'
 taku_call "$F" feed/action '{"id":"CARD_ID","actionId":"ACTION","values":{}}'
 taku_call "$F" feed/ask-taku '{"id":"CARD_ID"}'
 taku_call "$F" feed/publish "$(printf '{"card":%s}' "$(cat /sdcard/Download/feed-card.json)")"
-taku_call "$F" feed/generate '{"prompt":"Generate a progress card: 3 of 8 items completed, 37.5% progress. Show only these data."}'
-taku_call "$F" feed/generate "$(printf '{"card":%s}' "$(cat /sdcard/Download/feed-card.json)")"
 taku_call "$F" feed/retract '{"id":"CARD_ID"}'
 taku_call "$F" feed/reset '{}'
 ```
@@ -923,7 +962,12 @@ node system/agent-app/modules/taku-home/scripts/read-feed-events.mjs --serial "$
 
 `feed/list` returns `cards,pins,removed,eventCursor`. If loaded with no visible cards or pins, `emptyState` describes the Ask Taku invitation (`type,app,title,message,action`); null during load/error or with content. The invitation has no card ID and opens text without sending or recording. Retry load with `feed/load-more`. `feed/ask-taku` pre-fills the composer. `feed/ask-taku` and `feed/reset` require `taku.root` for ordinary third-party callers (trusted callers retain full access). Remove persists until restore, replacement or reset; reset preserves event history and UUID.
 
-`feed/generate` takes exactly one `prompt` or full `card`. Prompts use the `agent-ui.text` scene's Gemini model (else the assistant's model); imported cards make no model call. Generation stores a new card first, returns `id,replaced:false` and the model route when relevant, and executes no card actions. Repeating generates another card. Limits: 96,000 UTF-8 bytes per request, 16,000 UTF-16 units per prompt, 96 body elements. Errors include `INVALID_SPEC`, `INVALID_MODEL_OUTPUT`, `RUNTIME_UNAVAILABLE`, `RUNTIME_TIMEOUT`, `RUNTIME_LOST`, `BUSY`, `STATE_WRITE_FAILED`. Check `feed/list` after lost replies. The host can run `node system/agent-app/modules/taku-home/scripts/generate-feed-card.mjs --serial SERIAL --prompt TEXT` or `--json-file FILE`; optional `--adb PATH`.
+`feed/generate` returns `UNKNOWN_METHOD`. Use `feed/publish` with a complete card and reuse its
+`id` for updates to the same subject. Use a new ID for another subject or account. To declare a
+measurement set `pin.quantityId` to a stable public field name such as `remaining`. Only
+`[A-Za-z0-9._:-]{1,48}`, null or omission are accepted, otherwise `INVALID_CARD`. Include the
+unit in `pin.value` when possible. Use a new field name when the meaning or implicit unit changes.
+Omit the field for gates, dates and order numbers. Read back `feed/get` → `card.pin` after publishing.
 
 Read events after publication to receive choices. Finite replay ends with a checkpoint. `after` excludes a cursor (default `0`); `now` starts at the opening head; `follow=1` replays then waits. Use a quoted URI and URI-encode filter values. Up to 128 repeated `cardId` values or one literal `cardIdPrefix`, not both. Filters: `origin=gui|agent`, `op=action|publish|generate|remove|restore|pin|unpin|reorder-pins|retract|reset`. Invalid cursor, unknown/duplicate scalar fields, or URI over 16 KiB fails. Filters do not enforce ownership.
 
@@ -1048,6 +1092,10 @@ Weather `open` resolves the Pixel Weather launcher and returns `package,componen
 
 ## Assistant gestures
 
+The system assistant shares Home's package. Tap the bottom entry on Home or Feed for the full
+conversation, double-tap for quick text, or hold for voice. Use the explicit conversation component
+below to resume from a shell. The package's launcher entry is Live Lab, a development tool.
+
 ```sh
 settings get secure navigation_mode          # 2 = gesture (default), 0 = three-button
 cmd overlay list | grep navbar               # [x] marks the enabled mode
@@ -1126,7 +1174,7 @@ taku_call "$A" assistant/stop                        # interrupt the turn / canc
 taku_call "$A" assistant/expand '{"full":true}' # read the whole reply; false = ⅓ screen
 taku_call "$A" assistant/collapse                    # camera pill while working
 taku_call "$A" assistant/dismiss                     # pill if working, otherwise ends the session
-taku_call "$A" assistant/open-conversation           # continue in the full chat
+taku_call "$A" assistant/open-conversation           # expand the island's current thread
 taku_call "$A" assistant/resume '{"threadId":"ID"}'  # full chat's collapse: island shows ID, Home comes forward
 taku_call "$A" assistant/handoff '{"threadId":"ID","turnId":"TURN"}'  # leaving the chat: follow ID hidden, open its result once
 taku_call "$A" assistant/reclaim '{"threadId":"ID"}' # the chat shows ID again: cancel the reveal, hide its card

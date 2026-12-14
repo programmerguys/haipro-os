@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: Apache-2.0
 'use strict';
+const {Buffer} = require('node:buffer');
 /**
  * The live-UI kit: what the phone needs to change its live desktop and system apps from TypeScript source, with
  * no computer (broker `liveui/*`, LiveUiActions.java). It complements the evolve kit (build-evolve-kit.cjs),

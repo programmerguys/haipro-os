@@ -31,6 +31,7 @@ class TakuSurfaceBrokerClient(
     fun onConnected()
     fun onBrokerDied()
     fun onSurface(sessionId: Long, surfacePackage: SurfaceControlViewHost.SurfacePackage)
+    fun onSuspended(sessionId: Long)
     fun onError(code: Int)
     /**
      * A field in the surface gained ([show]) or lost focus. [embeddedWindowFocused]: the embedded window
@@ -147,8 +148,10 @@ class TakuSurfaceBrokerClient(
         TakuSurfaceBrokerWire.ON_SURFACE -> {
           val id = data.readLong()
           val pkg = if (data.readInt() != 0) SurfaceControlViewHost.SurfacePackage.CREATOR.createFromParcel(data) else null
+          val suspended = pkg == null && data.dataAvail() >= 4 && data.readInt() == 1
           main.post {
             if (client !== this) { pkg?.release(); return@post }
+            if (suspended) { listener.onSuspended(id); return@post }
             if (pkg == null) listener.onError(TakuSurfaceBrokerWire.ERR_SURFACE_CREATE_FAILED) else listener.onSurface(id, pkg)
           }
         }

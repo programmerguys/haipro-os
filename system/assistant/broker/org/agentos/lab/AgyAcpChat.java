@@ -645,20 +645,17 @@ final class AgyAcpChat {
         if (!carrierOf(directory).isEmpty()) { end(directory, request, "failed", RESTARTED_TASK); return; }
         if (new File(directory, "cancel").exists()) { end(directory, request, "cancelled", "Cancelled before execution."); return; }
         if (!AgyGemini.installed()) { end(directory, request, "failed", "The Antigravity CLI (agy) is not installed on this phone."); return; }
-        if (SessionRemovalRuntime.pending(thread) || !NativeBridge.agySessions.removal(thread).isEmpty()) {
-            end(directory, request, "failed", "This conversation was archived or deleted.");
-            return;
-        }
-        // Same admission as a Codex turn: not while the user holds or is closing this conversation's screen.
-        if (!DedicatedScreensOnDevice.shared().agentAdmitted(thread)) {
-            end(directory, request, "needs_user", "You are using this conversation's background screen. Give control back to Taku, then send again.");
-            return;
-        }
+        if (!admitted(directory, request, thread)) return;
         ensureView(thread);
         // The native turn input, exactly as a Codex turn gets it (attachments validated the same way).
-        JSONArray input;
-        try { input = input(directory, request, thread); }
+        PreparedInput prepared;
+        try { prepared = input(directory, request, thread, BrokerSkillHint.LIVE); }
         catch (IOException invalid) { end(directory, request, "failed", "An attachment could not be read. Remove it and send again."); return; }
+        // The advisory computation runs outside the broker lock. A cancellation, archive or user
+        // takeover during it must not start the model or consume the queued continuations.
+        if (new File(directory, "cancel").exists()) { end(directory, request, "cancelled", "Cancelled before execution."); return; }
+        if (!admitted(directory, request, thread)) return;
+        JSONArray input = prepared.content;
         // Live steers sent while the turn this one continues was still yielding ride in this same turn, in order.
         List<File> followers = steerFollowers(TaskBroker.TASKS, request.getString("id"), thread, request.optString("steerOf"));
         JSONArray carrier = input;
@@ -692,7 +689,7 @@ final class AgyAcpChat {
         String effort = pick(catalog.optJSONArray("efforts"), request.optString("effort"));
         TaskBroker.write(new File(directory, "runtime-info.json"), new JSONObject().put("taskId", request.getString("id"))
                 .put("threadId", thread).put("conversationId", thread).put("turnId", turnId).put("runtime", AgyAcpRuntime.RUNTIME)
-                .put("model", model).put("turnStarted", true)
+                .put("model", model).put("turnStarted", true).put("skillHint", prepared.hint)
                 .put("screenshotAttached", screenshot(directory, request) != null).toString());
         TaskBroker.state(directory, request, "running", "Taku is working. You can continue using your phone.");
         HarnessContext.auditIncomplete = false;
@@ -708,7 +705,8 @@ final class AgyAcpChat {
             JSONObject follower = followerRequests.get(i);
             TaskBroker.write(new File(dir, "runtime-info.json"), new JSONObject().put("taskId", follower.getString("id"))
                     .put("threadId", thread).put("conversationId", thread).put("turnId", turnId).put("runtime", AgyAcpRuntime.RUNTIME)
-                    .put("model", model).put("turnStarted", true).put("carrierTaskId", request.getString("id")).toString());
+                    .put("model", model).put("turnStarted", true).put("skillHint", prepared.hint)
+                    .put("carrierTaskId", request.getString("id")).toString());
             TaskBroker.state(dir, follower, "running", "Taku is working. You can continue using your phone.");
         }
         AtomicReference<Object> ended = new AtomicReference<>();
@@ -732,6 +730,13 @@ final class AgyAcpChat {
             worker.join(100);
         }
         Object result = ended.get();
+        // Do not add file sync to the path to the first token. An absent receipt after process
+        // loss is unknown. The carrier is authoritative for all continuations of this ACP line.
+        if ("program".equals(prepared.hint.optString("origin")) && turn.promptWritten) {
+            try {
+                confirmHintWrite(directory, turnId, prepared.hint.getString("revision"));
+            } catch (Exception unavailable) { HarnessContext.auditIncomplete = true; }
+        }
         if (HarnessContext.auditIncomplete) System.err.println("agy turn harness receipts incomplete");
         AgyAcpRuntime.Outcome outcome = result instanceof AgyAcpRuntime.Outcome ? (AgyAcpRuntime.Outcome) result
                 : new AgyAcpRuntime.Outcome("failed", "AGY_AGENT_EXITED", "", "");
@@ -745,6 +750,16 @@ final class AgyAcpChat {
     }
 
     static final String RESTARTED_TASK = "The background service restarted without confirming this turn completed. Check any actions already taken before resubmitting.";
+
+    static void confirmHintWrite(File directory, String turnId, String revision) throws Exception {
+        File file = new File(directory, "runtime-info.json");
+        JSONObject info = new JSONObject(TaskBroker.read(file));
+        JSONObject hint = info.getJSONObject("skillHint");
+        if (!turnId.equals(info.opt("turnId")) || info.has("carrierTaskId")
+                || !"program".equals(hint.opt("origin")) || !revision.equals(hint.opt("revision"))) return;
+        hint.put("promptWritten", true);
+        TaskBroker.write(file, info.toString());
+    }
 
     /**
      * A task whose turn this broker re-attached at start: it runs on its conversation's lane like any agy
@@ -813,28 +828,34 @@ final class AgyAcpChat {
         return ComposerInput.trustedScreenshot(TaskBroker.TASKS, directory, request.optString("screenshot"));
     }
 
-    /** The Codex-shaped turn input for [request]: text, panel note, plugins, screenshot, selected skills, attachments. */
-    static JSONArray input(File directory, JSONObject request, String thread) throws Exception {
+    private static boolean admitted(File directory, JSONObject request, String thread) throws Exception {
+        if (SessionRemovalRuntime.pending(thread) || !NativeBridge.agySessions.removal(thread).isEmpty()) {
+            end(directory, request, "failed", "This conversation was archived or deleted.");
+            return false;
+        }
+        if (!DedicatedScreensOnDevice.shared().agentAdmitted(thread)) {
+            end(directory, request, "needs_user", "You are using this conversation's background screen. Give control back to Taku, then send again.");
+            return false;
+        }
+        return true;
+    }
+
+    static final class PreparedInput {
+        final JSONArray content;
+        final JSONObject hint;
+        PreparedInput(JSONArray content, JSONObject hint) { this.content = content; this.hint = hint; }
+    }
+
+    /** A carrier and its folded continuations share exactly one advisory decision and version. */
+    static PreparedInput input(File directory, JSONObject request, String thread, BrokerSkillHint hints) throws Exception {
         JSONArray content = ComposerInput.text(request.getString("prompt"));
         if (request.has("panelUpdate")) ComposerInput.appendPanelContext(content, request.optString("panelContext"));
         ComposerInput.appendPlugins(content, request.optJSONArray("plugins"));
         String screenshot = screenshot(directory, request);
         if (screenshot != null) content.put(new JSONObject().put("type", "localImage").put("path", screenshot));
-        JSONArray selected = AgentSkills.selected(thread);
-        for (int i = 0; i < selected.length(); i++) {
-            JSONObject skill = selected.getJSONObject(i);
-            content.put(new JSONObject().put("type", "skill").put("name", skill.getString("name")).put("path", skill.getString("path")));
-        }
-        // Codex's skills/list never runs for agy, so the skill catalog its context carries is refreshed from
-        // the skill files here, once per turn, before the composer builds that context. agy has no native
-        // skill matching either: an unmistakable app-building request is pointed at its skill. Advisory only,
-        // so an unreadable catalog never stops the turn (HarnessContext reports a real failure itself).
-        try {
-            JSONObject hint = AgentSkills.suggested(thread, request.optString("prompt"));
-            if (hint != null) content.put(new JSONObject().put("type", "skillHint").put("name", hint.getString("name")).put("path", hint.getString("path")));
-        } catch (Exception catalogUnavailable) { /* The context's catalog keeps its last rows. */ }
+        JSONObject hint = hints.append(content, directory, thread, request);
         ComposerInput.appendAttachments(content, request.optJSONArray("attachments"));
-        return content;
+        return new PreparedInput(content, hint);
     }
 
     /**

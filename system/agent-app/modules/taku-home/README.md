@@ -1,20 +1,34 @@
 # Taku Home (`modules/taku-home`)
 
-> **Living OS (2026-12-12).** The prefab Feed page, its React card renderer and the Panel pages are removed;
-> the feed provider stays as a data source mirrored onto the live data bus (`feed.cards`). Feed-page and Panel
-> sections below describe the removed UI and are kept for history; see CONTRACT.md's banner.
+First-run setup uses the shared React Native `LiveHomeRoot` with an `onboardId`.
+[Onboard.tsx](../../src/liveonboard/Onboard.tsx) replaces the Compose welcome card
+and defines the appearance, interactions, answer format and path to Home. Edit that
+file through LiveUI. The native repository keeps the answers across JS reloads,
+checks their revision and decides when setup is visible. An explicit entry retains
+the answers and records `completed` if AI is available or `dismissed` otherwise.
+See the [on-device onboarding guide](../../../assistant/assets/skills/taku-open-access/SKILL.md#first-run-onboarding)
+for read, save, entry, reset and independent account setup commands.
 
-Native Kotlin + Jetpack Compose home screen inside the `org.agentos.agent` app, so the
-same process hosts the React Native runtime that renders AI-generated card bodies.
+After setup, Home defaults to a single native screen. Search, Ask Taku and Saved have
+stable positions. The clock opens the calendar. One foreground item can run an independently
+versioned program. Apps and user-pinned shortcuts share the installed app catalog. Read the
+[on-device Home guide](../../../assistant/assets/skills/haipro-live-os/references/home.md)
+for the commands, permission checks and mode switch.
+
+Classic mode retains the icon grid and Feed page to the left. Both modes read the same
+[Feed repository](CONTRACT.md). The page-specific entries below describe classic mode.
 Design source: Figma “Taku Mobile OS”, frames 0, 0-0 … 0-5 and 4-1.
 
 | Piece | File |
 |---|---|
-| HOME activity, ReactHost lifecycle, unlock → home page 0 | `HomeActivity.kt` |
+| Single screen, clock and dock, local program mount | `ui/SingleHome.kt`, `ui/SingleHomeDock.kt` |
+| Search, saved items, history, preferences and calendar | `ui/SingleHomeSearch.kt`, `ui/SingleHomeSheets.kt` |
+| Shared persistent references and controls | `single/HomeState.kt`, `single/SingleHomeStore.kt`, `single/HomeProvider.kt` |
+| HOME activity, mode routing and ReactHost lifecycle | `HomeActivity.kt` |
 | Pager (-1 \| home pages), drag page turns and scrolling, scene layer, status-bar edge blur | `ui/HomeScreen.kt` |
-| Home pages (page 0 with widgets), fixed icon grid with sliding icons, layout menu | `ui/LauncherPages.kt`, `ui/Widgets.kt`, `ui/AppIcons.kt` |
+| Home pages (page 0 with widgets), fixed icon grid with sliding icons, layout menu | `ui/LauncherPages.kt`, `ui/HostedWidgets.kt`, `ui/AppIcons.kt` |
 | Icon drag-and-drop, icon menu, folders | `ui/AppDrag.kt`, `ui/LauncherOverlays.kt` |
-| Installed apps, home pages (model, storage), widget data | `apps/AppCatalog.kt`, `apps/HomePages.kt`, `apps/HomeLayoutRepository.kt`, `apps/HomeWidgets.kt` |
+| Installed apps, home pages (model, storage), widget data | `apps/AppCatalog.kt`, `apps/HomePages.kt`, `apps/HomeLayoutRepository.kt`, `widgets/HomeWidgetHost.kt` |
 | Agent access to apps/layout/widgets | `apps/HomeLayoutProvider.kt` |
 | Dust removal (0-4) | `ui/DustDissolve.kt` |
 | Bottom glass assistant entry (0-0 / 0-1) | `ui/AssistantEntry.kt` |
@@ -24,21 +38,28 @@ Design source: Figma “Taku Mobile OS”, frames 0, 0-0 … 0-5 and 4-1.
 | The feed on the live data bus (`feed.cards`) | `feed/FeedBusMirror.kt` |
 | JS bridge for the chat (voice effect view, bundled SVG assets, AI setup) | `TakuHomeModule.kt` |
 | Status bar icon style over the live desktop (`TakuHomeBridge.setStatusBarStyle`) | `livehome/LiveStatusBar.kt` |
-| The -1 page when the embedded chat is off: one Ask Taku invitation | `ui/AskTakuPage.kt` |
+| Default and fallback Feed | `ui/NativeFeedPage.kt` |
+| Live Feed page, native surface host and action bridge | [MinusOneFeedRoot.tsx](../../src/minusone/MinusOneFeedRoot.tsx), `minusone/MinusOneSurfaceShell.kt`, `TakuHomeModule.kt` |
 | Live desktop (opt-in `files/live_home_surface`): `HomeBridge` module, switch + breaker, host of the React `LiveHomeRoot` on the main desktop page | `livehome/*.kt`, `../../src/livehome/` |
 | Live shell hosts beyond the desktop (same opt-in): pull down from just under the status bar on a desktop page → React control center (`livehome/LiveTopPull.kt`, `HomeActivity.dispatchTouchEvent`); `TakuHomeBridge.openLiveApp(tool)` / `openControlCenter()`. The hosts themselves (control center overlay launcher, lock canvas, system tools `liveapp://clock\|calc\|files\|settings`, 1.5 s first-frame watchdogs, per-surface breakers, adb entries) live in taku-agent | `../taku-agent/android/src/main/java/org/agentos/agent/bridge/livehosts/`, `…/liveshell/overlay/LiveControlCenterLauncher.kt` |
 | Design system: tokens, theme, components | `design/` (see `design/README.md`) |
 | Card/bridge contract | `CONTRACT.md` |
-| Host description / real JSON file caller | `scripts/generate-feed-card.mjs` |
 | Host event replay and listener | `scripts/read-feed-events.mjs` |
 | Sample data from the design | `android/src/main/assets/feed/sample-feed.json` |
 
 ## Pages
 
-`[-1: the conversation] ↔ [home 0] [home 1] …` (Living OS, 2026-12-12: no Feed page, no Panel pages). Unlock
-and the Home button show home page 0. Page dots show every page. There is no empty app page in reserve: one appears only
-while an icon is dragged past the last app page, and an app page other than 0 disappears once empty.
+`[-1: Feed] ↔ [home 0] [home 1] …`. Unlock and the Home button show home page 0.
+Back from an uncovered Feed returns to home 0. Page dots show every page. A new app page
+appears when an icon is dragged past the last page. Empty app pages after home 0 disappear.
 
+* **Feed** shows published updates, with pinned items first. On either surface, tap an item to expand or
+  collapse it. Expanded items offer Pin or Unpin and Remove. Undo restores the last item
+  removed from the page. With no updates, the page shows its empty state.
+* **System assistant** opens with a single tap on the bottom sphere on Home or Feed.
+  It restores the current conversation without creating a thread. Double-tap the sphere
+  for quick text input or hold it to talk. The Android assistant role and the island can
+  still open the same conversation. It has no app-grid icon or separate Recents tile.
 * **Home page 0** (Figma 4-1): two widget rows (clock with 12 edge ticks and staggered digits,
   next alarm with switch, weather glyph, date; sleep pixel trend, now playing), then three rows
   of four apps/folders in 83 dp columns with centred 60 dp rounded-rectangle icons
@@ -46,45 +67,23 @@ while an icon is dragged past the last app page, and an app page other than 0 di
   App-only rows have a 60 dp plate, 4 dp label gap, 16 dp label and 16 dp row gap.
   Glyph apps and folders sit on a Surface/600 glass plate with a 1 dp Surface/400 rim; folder
   miniatures are rounded the same way. On first launch every launchable app
-  (LauncherApps; phone, browser, messaging, camera first, shipped Taku apps in a folder) is laid
+  (LauncherApps; phone, browser, messaging, camera first, Live Lab outside the Taku folder) is laid
   out from page 0 on. The four core roles (phone, browser, messaging, camera) and unbranded AOSP
   utilities are drawn as #1B1B1B glyphs like the design; every other app (Google, third-party,
   Taku) fills the whole rounded rectangle with its adaptive icon (background layer edge to edge),
   deliberately unlike the frame's 48 dp circles. Adaptive foreground/background layers keep
   Android's normal viewport without a second zoom or circular mask. Non-adaptive icons fit
   their original aspect ratio; transparent areas remain over the glass.
-* **Panel pages** follow all app pages and come from the Assistant's authoritative
-  `PanelRegistry`. There are no default Kyoto, Home or Work panels. Compose hosts the
-  page and its lifecycle; the `TakuPanel` React Native root accepts only `panelId`,
-  resolves the current Matter, and uses the same GenUI and card state as chat.
-  The public `content://org.agentos.assistant.open-access` `panels/open` command opens
-  Home at that exact ID. Rename, move, unpin and continue use the same native validation
-  as the GUI. See the [Panel contract](../../../../docs/panel-rebuild-spec.md) and the
-  [preinstalled command guide](../../../assistant/assets/skills/taku-open-access/SKILL.md).
-* **Embedded -1 page (opt-in, off by default)**: with `files/minus_one_surface` present
-  (`adb shell run-as org.agentos.agent touch files/minus_one_surface`, then restart Home; API 35+),
-  the feed page becomes a thin native shell (`home/minusone/`) around the hot core's
-  `MinusOneFeed` React surface, served through `TakuSurfaceBroker`
-  ([wire contract](surface-broker.contract.json); provider in
-  `modules/taku-agent/.../bridge/surface/`). The surface arrives as a
-  `SurfaceControlViewHost.SurfacePackage` in a `SurfaceView`; the shell blurs the wallpaper
-  once at a constant 60 px and the swipe animates alpha only (`MinusOneMotion`). Off-screen,
-  the provider stops drawing the surface. A failed or dead broker shows a light placeholder
-  and reconnects with exponential backoff (`MinusOneShellSession`); reconnects that come due
-  off-screen wait until the page is shown. Keyboard focus for the embedded field goes through
-  `ImeFocusProxy`. Granting focus moves window focus from Home's window to the embedded one, so
-  Home's resulting `onWindowFocusChanged(false)` is the handoff and keeps the keyboard; leaving
-  the page, the view detaching, Home pausing (app switch, lock), the keyboard closing, the field
-  blurring, or focus returning to Home's own window take focus back and hide it. These rules
-  are a hot policy table (Live-OS A2): `ImeFocusProxy` dispatches each event into the policy
-  kernel's `FsmMachine`, and the table `home.minusone.ime-focus`
-  ([built-in](../../../../spec/live-policy/tables/home.minusone.ime-focus.json), compiled in)
-  decides. A table renamed into `files/live_policy/home.minusone.ime-focus.json` takes effect at
-  the next event without a restart (`LivePolicy`, `bridge/liveos/policy/`); receipts go to
-  `files/live_policy/.status/`. Whatever the table says, `ImeFocusInvariants` releases focus
-  when the page or Home leaves (`IME_STUCK_GRANT`) and rolls back a table that flashes the
-  keyboard (`IME_FLAP`). Device demo: `flavors/haipro/liveos/demo/ime-focus-demo.sh`;
-  status: [`docs/live-os/status/A2.md`](../../../../docs/live-os/status/A2.md). Horizontal swipes that start on the surface are handed back to the pager.
+* **Live Feed** (API 35+). Enable the page independently with `files/minus_one_surface`
+  (`adb -s "$SERIAL" shell run-as org.agentos.agent touch files/minus_one_surface`, then restart
+  Home), or enable the live desktop with `files/live_home_surface`. The inherited switch
+  follows the desktop's fallback. The explicit Feed switch works independently.
+  [MinusOneFeedRoot.tsx](../../src/minusone/MinusOneFeedRoot.tsx) owns the full page layout,
+  rendering and interactions. Update that source through the live bundle to change the page.
+  `TakuSurfaceBroker` supplies the `MinusOneFeed` root as a `SurfaceControlViewHost.SurfacePackage`
+  ([wire contract](surface-broker.contract.json)). Home reserves the bottom edge for the
+  Agent and hands horizontal swipes to its pager. Compose displays the Feed while the
+  live page is unavailable, reconnecting or covered by a Home overlay.
   Every Home → broker call is one-way. Both run in the app process today, because the one
   React host lives there; the Binder contract does not assume the same process.
 * **Further home pages**: six rows of four, the height of page 0's widgets plus its three rows.
@@ -100,13 +99,8 @@ while an icon is dragged past the last app page, and an app page other than 0 di
   an app out of an open folder to move it; a folder of one becomes the app. New installs join
   the last page; uninstalled apps leave. Long-press and release instead opens the icon menu
   (App info, Uninstall for non-system apps; Ungroup for a folder).
-* **Widget data**: clock/date/alarm from the system, music from the active media session
-  (MEDIA_CONTENT_CONTROL), weather/sleep from the `glance` of a real source's feed card
-  (`weather-now`, `sleep-last-night`). The design's sample cards never fill a widget: without a
-  real source weather shows "--" and sleep "No data". Tapping weather/sleep scrolls the feed to
-  that card (or says the source isn't connected); the clock and alarm open the clock app, play
-  without a session opens the music app, and anything that can't open says so in a toast.
-  Long-pressing a widget does nothing (the layout menu belongs to empty home space).
+* **Widget data** comes from each application's AppWidget provider. Publishing or
+  dismissing a Feed item leaves the widget layout intact.
 * **System entry**: Taku ROM assigns HOME and ASSISTANT to this app in RoleController and
   repairs the selected voice service in VoiceInteractionManager, before any Activity starts.
   `HomeRole` additionally repairs roles/bindings on boot, unlock and app update. Hardware
@@ -129,20 +123,23 @@ while an icon is dragged past the last app page, and an app page other than 0 di
 
 ## Data pipeline
 
-Memory / Agent `feed/publish` → `FeedCard` (`taku.feed-card/1`) → `FeedRepository`
-→ Compose shell + React Native body. A recommendation service becomes another
-`FeedSource` returning the same `FeedCard`s; nothing in the UI changes. Agent cards
-enter through `feed/generate` to create a new card or `feed/publish` to upsert a caller-owned ID, and are ranked with the rest.
+Memory and Agents upsert a `taku.feed-card/1` with `feed/publish`. `FeedRepository`
+owns the stored cards, order, pins, dismissals and event history. Compose reads it directly.
+`FeedBusMirror` projects summaries onto `feed.cards` for the live page, which sends user
+actions back through `TakuHome.feedAction`. The Agent can read the full data and perform the
+same operations with [the Feed provider](#agent-access). The old card-body renderer,
+dedicated Panel pages and `feed/generate` remain retired.
+
 Recommendation producers: see [Pushing proactive recommendations into the Feed](../../../../docs/feed-recommendation-api.en.md)
 ([中文](../../../../docs/feed-recommendation-api.md)).
 
 Production registers no sample source. Design cards and `SampleFeedSource` remain test
-fixtures; they never populate the live feed or its pinned row. With no published cards,
+fixtures and never populate the live feed. With no published cards,
 the UI shows its empty state. Upgrade preserves published cards and their user state.
 
 Pins, removals, and Agent cards are stored with append-only events in the companion's
-`databases/home-feed.db`. GUI and Agent use the same repository. Both publication
-paths accept any number of cards without evicting older cards. Device storage is
+`databases/home-feed.db`. GUI and Agent use the same repository. `feed/publish` has no
+card count limit and retains older cards. Device storage is
 finite. A failed durable write returns an error instead of dropping another card.
 
 The first upgrade imports `files/home-feed/state.json` once, including its retained
@@ -218,15 +215,14 @@ content call --uri $U --method feed/reset --arg '{}'
 |---|---|---|
 | `feed/list` | – | `revision`, `eventCursor`, `cards[]` (visible order), `pins[]`, `removed[]`, `loading`, `endReached`, `error`, `sources[]` |
 | `feed/get` | `id` | `card` (full FeedCard JSON), `pinned`, `removed` |
-| `feed/load-more` | – | loads the next page (what scrolling does), then `feed/list` |
-| `feed/remove` / `feed/restore` | `id` | `removed`, `changed`, `animated` (the dust animation played on screen) |
+| `feed/load-more` | – | loads the next source page, then `feed/list` |
+| `feed/remove` / `feed/restore` | `id` | `removed`, `changed`, `animated` (whether removal queued an animation) |
 | `feed/pin` | `id`, optional `index` into the `pins` shown by `feed/list` (default 0 = first); no pin limit | `pinned`, `changed`, `index` |
 | `feed/unpin` | `id` | `pinned`, `changed` |
 | `feed/reorder-pins` | `ids` = permutation of the `pins` shown by `feed/list` (stored pins that do not resolve right now, e.g. a source page not loaded yet, keep their place) | `pins` |
 | `feed/action` | `id`, `actionId`, optional `values` (state path → JSON value) | `eventCursor`, `effect` (`ask-taku`, `open-app`, `open-url`, `dismiss`, `none`), and details |
 | `feed/ask-taku` | `id` | `eventCursor`; opens the conversation with the card as an editable draft |
 | `feed/publish` | `card` (`taku.feed-card/1`; `source.id` is forced to `agent`) | `id`, `replaced` |
-| `feed/generate` | exactly one of `prompt` (description) or `card` (full parsed `taku.feed-card/1`) | fresh `id`, `replaced:false`, actual `model` for description success |
 | `feed/retract` | `id` of an Agent card | `retracted` |
 | `feed/reset` | – | clears pins, removals, and Agent cards, reloads sources, preserves event history |
 
@@ -354,7 +350,13 @@ Imported legacy lines can be larger. Use streaming parsing or a file inbox for
 those lines. See the [event stream reference](CONTRACT.md#event-stream) for all
 filters, frame fields, limits, migration fields, and errors.
 
-### Verify delivery on an isolated emulator
+### Historical generator and delivery checks
+
+<details>
+<summary>Legacy scripts for builds that still implemented feed/generate</summary>
+
+Current builds return `UNKNOWN_METHOD` for `feed/generate`. Use `feed/publish` and
+`feed/list` above to check a published item. These older tests also require the retired card renderer.
 
 After installing the built APK on the assigned isolated emulator, run the actual
 Provider and host caller checks from the repository root.
@@ -369,7 +371,7 @@ values, and exercises cursor recovery. `--gui` also changes a real card control 
 presses its button. It records evidence in `--out`. This command mutates Feed state
 on its target emulator. Supply the explicit serial of an isolated AVD.
 
-## Generate a new Feed card
+### Generate a new Feed card (legacy)
 
 From the repository root, use the host caller with an explicit device serial:
 
@@ -418,8 +420,9 @@ model unavailability returns an error and creates no placeholder card.
 
 The description route runs on Gemini through the Antigravity CLI (`agy acp`) that the
 broker runs on the phone with the user's Google subscription. It does not depend on the
-computer. Sign in to Gemini under Taku AI's Accounts page (or the Home onboarding card)
-first; the `agent-ui.text` scene follows the default Gemini model unless Taku AI binds
+computer. Sign in to Gemini under Taku AI's Accounts page or open the independent
+Gemini page with `ai-setup/open {"service":"gemini"}` on the Home onboarding provider.
+The `agent-ui.text` scene follows the default Gemini model unless Taku AI binds
 it to another Gemini model.
 
 The compact request must fit 96,000 UTF-8 bytes. Descriptions allow at most 16,000
@@ -434,12 +437,14 @@ Android callers can use `ContentResolver.call` with method `feed/generate` and o
 argument, `{"prompt":"..."}` or `{"card":{...}}`, from a worker thread. See
 [`CONTRACT.md`](CONTRACT.md#new-card-generation) for lifecycle and commit semantics.
 
+</details>
+
 ## Agent access: home pages
 
 ```sh
 L=content://org.agentos.agent.home-layout
 content call --uri $L --method apps/list --arg '{}'          # key, package, label, system, glyphIcon, iconAsset, page, index, folderId
-content call --uri $L --method apps/launch --arg '{"key":"PACKAGE/ACTIVITY"}'
+am start -a android.intent.action.MAIN -n org.agentos.agent/.MainActivity   # resume the system conversation
 content call --uri $L --method apps/info --arg '{"key":"PACKAGE/ACTIVITY"}'
 content call --uri $L --method apps/uninstall --arg '{"key":"PACKAGE/ACTIVITY"}'    # shows the system confirmation
 content call --uri $L --method layout/get --arg '{}'         # mode, capacities, and pages[].items[] in GUI order
@@ -452,7 +457,7 @@ content call --uri $L --method layout/move --arg '{"folderId":"FOLDER_ID","page"
 content call --uri $L --method layout/ungroup --arg '{"folderId":"FOLDER_ID"}'
 content call --uri $L --method layout/rename-folder --arg '{"id":"FOLDER_ID","name":"Travel"}'
 content call --uri $L --method layout/reset --arg '{}'       # every app back on page 0 in the default order
-content call --uri $L --method widgets/get --arg '{}'        # clock, date, alarm, weather, sleep, media
+content call --uri $L --method widgets/get --arg '{}'        # hosted AppWidget instances
 content call --uri $L --method widgets/media --arg '{"command":"play-pause"}'   # previous | next
 content call --uri $L --method widgets/alarms --arg '{}'
 ```
@@ -492,10 +497,8 @@ Errors: `APP_NOT_FOUND`, `NOT_ON_HOME`, `NOT_FOUND` (folder), `EMPTY_CELL` (`int
 item there), `FOLDER_FULL` (12 apps), `UNAVAILABLE` (the app list is still loading; retry),
 `SYSTEM_APP`, `LAUNCH_FAILED`, `NO_MEDIA_SESSION`, `NO_ACTIVITY`, `INVALID_ARGUMENT`
 (bad page/index, both or neither of key/folderId, a folder with `into`, folder names must be
-1–24 characters), `STATE_WRITE_FAILED`, `TIMEOUT`, `UNKNOWN_METHOD`. `widgets/get` reports
-`media.unavailable` (`NO_MEDIA_SESSION` or `MEDIA_PERMISSION_DENIED`) instead of inventing a
-track; `alarm` is null when no alarm is set; `weather`/`sleep` name the feed card and source
-they come from. The layout and mode persist in `files/home-layout/layout.json`. A version 1
+1–24 characters), `STATE_WRITE_FAILED`, `TIMEOUT`, `UNKNOWN_METHOD`. `widgets/get` lists hosted AppWidget
+instances independently of Feed. The layout and mode persist in `files/home-layout/layout.json`. A version 1
 file (the former single extra page) is migrated once. The apps are laid out over pages and the
 former extra page follows as its own page.
 
@@ -515,8 +518,10 @@ Figma 1-1 … 1-6. Native Kotlin/Compose (`assistant/`, `ui/assistant/`); state 
 `AssistantSession`, shared with Agents through `content://org.agentos.agent.home-assistant`
 (commands in the preinstalled `taku-open-access` skill).
 
-* **Full chat (2-1)**: the island's expand button opens the RN chat on the same thread; the
-  chat's collapse button calls `assistant/resume` (`AssistantSession.resume`), which expands
+* **Full chat (2-1)** opens with one tap on the bottom sphere and restores the
+  current conversation. The island's expand button opens the
+  RN chat on the island's thread. The chat's collapse button calls `assistant/resume`
+  (`AssistantSession.resume`), which expands
   the island with that thread's latest turn and brings Home forward. Leaving the chat any other
   way (Home, Back, Recents) while a turn runs calls `assistant/handoff`
   (`AssistantSession.handoff`, rules in `IslandHandoff`): the session follows the thread with
@@ -684,9 +689,6 @@ content call --uri $A --method assistant/voice-cancel
 
 * Memory publishes proactive recommendations through `feed/publish`; capture, analysis,
   notification access, a usable model connection, `nudges` and `feedCards` must be enabled.
-* Pinned pills render `asset:` raster images and pixel glyphs only; `https:` pin icons
-  fall back to a generated pixel glyph.
-* Home widgets use their application AppWidget providers independently of the feed.
 * The alarm switch reflects the next system alarm; Android offers no API to toggle another
   app's alarm, so the tile opens the clock app.
 
@@ -697,11 +699,10 @@ Only the four core roles of Figma 4-1 (phone, browser, messaging, camera, whiche
 them) and unbranded AOSP utilities (`com.android.*` settings, clock, calendar, contacts, files,
 gallery, calculator) render as black glyphs on the glass backplates; Google, third-party and Taku
 apps keep their own icons. `apps/list` reports `glyphIcon` and the local `iconAsset` (or null
-when supplied by Android). Home never lists its own package's activities: the Taku
-conversation has no standalone icon and opens from the -1 page, the island, notifications,
-deep links and Fusion entries instead (`LauncherPresentation.listed`). On first launch page 0
-lists every app with phone, browser, messaging and camera first, and the shipped Taku
-activities (when at least two are installed) in folder `builtin-taku`. After that it is an
+when supplied by Android). `LauncherPresentation.listed` exposes only Live Lab from
+Home's own package. The system conversation has `MAIN/INFO` for package resolution and
+retains its deep links. Its `MainActivity` never participates in `MAIN/LAUNCHER`. On first launch, the four core apps come first and the other shipped
+Taku activities form `builtin-taku` when at least two are installed. It is an
 ordinary folder: drag apps in or out, rename it (`layout/rename-folder`), or ungroup it.
 Reading a folder's `apps` is the Agent counterpart of opening it; use `apps/launch` with a
 member key to launch it.

@@ -6,6 +6,7 @@ import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -31,8 +32,9 @@ data class FeedState(
   val error: String? = null,
   val revision: Long = 0,
 ) {
-  /** Presentation-only invitation, shared by the GUI and Agent snapshot; never stored as a recommendation. */
+  /** Legacy feed/list hint for opening the separate assistant. Never a recommendation. */
   val emptyState: FeedWelcome? get() = if (cards.isEmpty() && pins.isEmpty() && !loading && endReached && error == null) FeedWelcome else null
+  internal fun nextExpiry(): Long? = (pins.asSequence() + cards.asSequence()).mapNotNull { it.expiresAt }.minOrNull()
 }
 
 object FeedWelcome {
@@ -48,6 +50,18 @@ object FeedWelcome {
 
 /** Removal requested while the card may be on screen; the state is already committed while the UI animates. */
 data class LeaveRequest(val cardId: String, val origin: FeedOrigin)
+
+// A publication creates a new FeedCard, even when it reuses the previous card and action IDs.
+internal fun FeedCard.isCurrent(current: FeedCard?, removed: Boolean, now: Long) =
+  this === current && !removed && !expired(now)
+
+internal class VisibleFeedAction(val card: FeedCard, val action: CardAction) {
+  fun requireCurrent(current: FeedCard?, actionId: String?, removed: Boolean, now: Long) {
+    if (!card.isCurrent(current, removed, now) || action.id != actionId || card.actions[action.id] !== action) {
+      throw FeedException("CARD_CHANGED", "This action is no longer available")
+    }
+  }
+}
 
 class FeedRepository private constructor(context: Context, private val sources: List<FeedSource>) {
   private val lock = Object()
@@ -67,6 +81,7 @@ class FeedRepository private constructor(context: Context, private val sources: 
   private var generation = 0L
   private var error: String? = null
   private var revision = 0L
+  private var expiry: Job? = null
 
   private val _state = MutableStateFlow(FeedState())
   val state: StateFlow<FeedState> = _state.asStateFlow()
@@ -101,6 +116,14 @@ class FeedRepository private constructor(context: Context, private val sources: 
   }
 
   fun card(id: String): FeedCard? = synchronized(lock) { published[id] ?: loaded[id] }
+
+  /** Only for short local edits. Do not launch an activity or suspend while holding this lock. */
+  internal fun editIfCurrent(expected: FeedCard, edit: () -> Unit): Boolean = synchronized(lock) {
+    val id = expected.id
+    if (!expected.isCurrent(published[id] ?: loaded[id], id in preferences.removed, System.currentTimeMillis())) return false
+    edit()
+    true
+  }
 
   fun isRemoved(id: String): Boolean = synchronized(lock) { id in preferences.removed }
 
@@ -213,9 +236,13 @@ class FeedRepository private constructor(context: Context, private val sources: 
   }
 
   /** Removes a card. If the shell is showing it, the card leaves with the dust animation first. */
-  fun remove(id: String, origin: FeedOrigin): JSONObject {
+  fun remove(id: String, origin: FeedOrigin): JSONObject = remove(id, origin, null)
+
+  internal fun remove(id: String, origin: FeedOrigin, expected: VisibleFeedAction?): JSONObject {
     val wasVisible: Boolean
     synchronized(lock) {
+      // A new publication may have arrived between action acceptance and dismissal.
+      expected?.requireCurrent(published[id] ?: loaded[id], expected.action.id, id in preferences.removed, System.currentTimeMillis())
       if (id in preferences.removed) return JSONObject().put("id", id).put("removed", true).put("changed", false)
       if (published[id] == null && loaded[id] == null) notFound(id)
       wasVisible = computeState().cards.any { it.id == id }
@@ -373,8 +400,13 @@ class FeedRepository private constructor(context: Context, private val sources: 
     return JSONObject().put("reset", true)
   }
 
-  internal fun acceptAction(request: FeedActionRequest, origin: FeedOrigin): AcceptedFeedAction = synchronized(lock) {
-    val card = published[request.cardId] ?: loaded[request.cardId] ?: notFound(request.cardId)
+  internal fun acceptAction(
+    request: FeedActionRequest, origin: FeedOrigin, expected: VisibleFeedAction? = null,
+  ): AcceptedFeedAction = synchronized(lock) {
+    val card = published[request.cardId] ?: loaded[request.cardId]
+    expected?.requireCurrent(card, (request as? FeedActionRequest.Declared)?.actionId,
+      request.cardId in preferences.removed, System.currentTimeMillis())
+    if (card == null) notFound(request.cardId)
     val action: CardAction
     val values: FeedSelectionValues
     when (request) {
@@ -524,9 +556,23 @@ class FeedRepository private constructor(context: Context, private val sources: 
     return FeedState(presentation.cards, presentation.pins, presentation.leaving, HashMap(heights), loading, sources.all { it.id in exhausted }, error, revision)
   }
 
-  private fun publish() {
-    synchronized(lock) { _state.value = computeState() }
+  private fun publish(clockChanged: Boolean = false) = synchronized(lock) {
+    val next = computeState()
+    if (clockChanged && _state.value != next) revision++
+    _state.value = if (next.revision == revision) next else next.copy(revision = revision)
+    // Use one timer for the visible feed. Replacing, hiding or retracting a card
+    // cancels its previous deadline. Never delete a published record on expiry.
+    expiry?.cancel()
+    expiry = next.nextExpiry()?.let { at ->
+      scope.launch {
+        delay((at - System.currentTimeMillis()).coerceAtLeast(1))
+        refreshClock()
+      }
+    }
   }
+
+  /** A wall-clock change or deep sleep can make an uptime-based delay stale. */
+  internal fun refreshClock() { publish(clockChanged = true) }
 
   companion object {
     private const val TAG = "TakuHomeFeed"

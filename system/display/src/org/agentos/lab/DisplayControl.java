@@ -101,9 +101,10 @@ public final class DisplayControl {
             if (args.length == 1 && args[0].equals("list")) { list(); System.exit(0); return; }
             if (args.length < 1 || args.length > 3) throw new IllegalArgumentException("Invalid command arguments");
             String command = args[0];
-            if (!(command.equals("id") || command.equals("status") || command.equals("capture") || command.equals("stop") || command.equals("removal-status")))
+            boolean cadence=command.equals("pace")||command.equals("unpace");
+            if (!(cadence || command.equals("id") || command.equals("status") || command.equals("capture") || command.equals("stop") || command.equals("removal-status")))
                 throw new IllegalArgumentException("Unsupported display command");
-            if (args.length == 3 && !(command.equals("capture") || command.equals("stop") || command.equals("removal-status")))
+            if (args.length == 3 && !(cadence || command.equals("capture") || command.equals("stop") || command.equals("removal-status")))
                 throw new IllegalArgumentException("Generation only applies to capture or stop");
             DisplaySlot slot = args.length >= 2 ? DisplaySlot.named(args[1]) : DisplaySlot.defaultSlot();
             String expected = args.length == 3 ? args[2] : null;
@@ -115,7 +116,12 @@ public final class DisplayControl {
                 if (command.equals("removal-status")) System.out.println(new JSONObject().put("state", expected.equals(generation) ? "current" : "replaced"));
                 else if (command.equals("id")) System.out.println(connection.identity.getInt("displayId"));
                 else if (command.equals("status")) System.out.println(connection.identity);
-                else if (command.equals("capture")) {
+                else if (cadence) {
+                    JSONObject result=connection.request(command+" "+generation);
+                    slot.validateIdentity(result,connection.identity.getInt("pid"),connection.identity.getInt("uid"));
+                    DisplaySlot.requireSameGeneration(generation, result.getString("generation"));
+                    System.out.println(result);
+                } else if (command.equals("capture")) {
                     JSONObject result = connection.request("capture " + generation);
                     slot.validateIdentity(result, connection.identity.getInt("pid"), connection.identity.getInt("uid"));
                     DisplaySlot.requireSameGeneration(generation, result.getString("generation"));

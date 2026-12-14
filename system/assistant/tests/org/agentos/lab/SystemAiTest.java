@@ -7,7 +7,47 @@ public final class SystemAiTest {
  static void check(boolean ok){checks++;if(!ok)throw new AssertionError("check "+checks);}
  static void rejects(Run run)throws Exception{boolean rejected=false;try{run.run();}catch(Exception expected){rejected=true;}check(rejected);}
  static JSONObject m(String id,boolean text,boolean image,String kind)throws Exception{return new JSONObject().put("id",id).put("name",id).put("textInput",text).put("imageInput",image).put("kind",kind);}
+ static void onboarding() throws Exception {
+  String catalog = "liveos.onboard.v1";
+  JSONObject caps = new JSONObject().put("publicImageSearch", true);
+  JSONObject event = new JSONObject().put("event", "initialize").put("capabilities", caps).put("catalogVersion", catalog);
+  JSONObject request = new JSONObject().put("instructions", "Create a screen").put("prompt", event.toString());
+  OnboardGenerator.Model noModel = (instructions, parts) -> { throw new AssertionError("unexpected model call"); };
+  OnboardGenerator.Photos noSearch = query -> { throw new AssertionError("unexpected search"); };
+  // A catalog name in the prompt or an unrelated top-level version leaves the ordinary UI path untouched.
+  check(SystemAi.onboardUi(request, noModel, noSearch, () -> {}) == null);
+  check(SystemAi.onboardUi(request.put("catalogVersion", "taku-ui-1"), noModel, noSearch, () -> {}) == null);
+  request.put("catalogVersion", catalog);
+  for (String malformed : new String[]{"[]", "{", "{} trailing"}) {
+   rejects(() -> SystemAi.onboardUi(request.put("prompt", malformed), noModel, noSearch, () -> {}));
+  }
+  String code = "export default function Onboard(props: OnboardProps) { return null; }";
+  caps.put("publicImageSearch", "true");
+  JSONObject disabled = SystemAi.onboardUi(request.put("prompt", event.toString()), (instructions, parts) -> code, noSearch, () -> {});
+  check(disabled.getString("text").equals(code) && disabled.getJSONObject("visual").getString("decision").equals("disabled"));
+  caps.put("publicImageSearch", true);
+  request.put("prompt", event.toString());
+  String plan = new JSONObject().put("query", "forest path").toString();
+  boolean[] revoked = {false};
+  int[] turns = {0};
+  rejects(() -> SystemAi.onboardUi(request, (instructions, parts) -> { turns[0]++; return plan; },
+    query -> { revoked[0] = true; return new JSONArray(); },
+    () -> { if (revoked[0]) throw new SecurityException("revoked"); }));
+  check(revoked[0] && turns[0] == 1);
+  // Inline data is bound after model completion; it can exceed both the text cap and the inline Binder threshold.
+  String jpeg = "data:image/jpeg;base64,/9j/";
+  String program = code + "\nconst a = 'livephoto:p1', b = 'livephoto:p2';\n//" + "x".repeat(6000);
+  JSONObject result = SystemAi.onboardUi(request, (instructions, parts) -> parts.length() == 1 ? plan : program,
+    query -> {
+     JSONArray photos = new JSONArray();
+     for (int i = 1; i <= 2; i++) photos.put(new JSONObject().put("id", "p" + i)
+       .put("preview", jpeg + "A".repeat(12)).put("image", jpeg + "A".repeat(129_000)));
+     return photos;
+    }, () -> {});
+  check(result.getString("text").length() > 256 * 1024 && result.getJSONObject("visual").getJSONArray("selected").length() == 2);
+ }
  public static void main(String[] args)throws Exception{
+  onboarding();
   JSONArray models=new JSONArray().put(m("gemini-4-neon",true,true,"generation")).put(m("text-only",true,false,"generation"));
   JSONObject c=AiPolicy.defaults();
   rejects(()->AiPolicy.resolve(c,"ime","image","",models));

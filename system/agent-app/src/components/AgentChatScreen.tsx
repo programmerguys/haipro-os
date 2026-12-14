@@ -19,6 +19,7 @@ import {chatPresentation, steerNote, type ChatMessageBlock, type SteerNoteKey} f
 import {turnError, turnErrorKey} from '../model/turnError';
 import {taskMessage} from '../model/taskMessage';
 import {FIRST_RESPONSE_TIMEOUT_MS, type OptimisticSubmission} from '../model/optimisticChat';
+import {ProgramRegion} from '../motion/ProgramRegion';
 import {WorkingDots} from '../chat/WorkingDots';
 import {gatewayLoad, onImeInsets, showKeyboard} from '../native/agent';
 import {useChatBackdrop} from '../chat/useChatBackdrop';
@@ -112,6 +113,7 @@ const colors = themed(() => ({...baseColors, ink: chatColors.textPrimary, second
 export interface AgentChatScreenProps {
   session: SessionView | null;
   threads: ThreadSummary[];
+  liveOrder?: import('../model/liveThreadOrder').LiveOrderReceipt;
   workspaces: WorkspaceView[];
   loading: boolean;
   busy: boolean;
@@ -1601,6 +1603,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     )}
     <View style={[styles.composerStack, {bottom: composerBottom}]}
       onLayout={event => { const {x, y, height} = event.nativeEvent.layout; setComposerBox(Math.round(height)); setStackFrame({x, y}); }}>
+    {isMainChat && !dictating && <ProgramRegion target="chat" gap={8} />}
     {!dictating && props.attachments.length > 0 && <ScrollView horizontal style={styles.attachmentStrip} keyboardShouldPersistTaps="handled">
       {props.attachments.map(item => <Pressable key={item.id} accessibilityRole="button" disabled={props.busy || props.loading}
         accessibilityLabel={`${language === 'zh' ? '移除附件' : 'Remove attachment'} ${item.name}`} onPress={() => props.onRemoveAttachment(item.id)} style={styles.attachmentChip}>
@@ -1687,7 +1690,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       onStop={sheetTask.taskId || sheetTask.threadId ? () => run.feed?.stop() ?? Promise.resolve() : undefined} onClose={closeRun}/>}
     {layer?.kind === 'sidebar' && <Animated.View style={[StyleSheet.absoluteFill, {transform: [{translateX: drawer.interpolate({inputRange: [0, 1], outputRange: [-dimensions.width, 0]})}]}]}>
       {/* The original sidebar (title row, Taku Bot, Panels and Plugins, search) with the Projects in the Tasks' place. */}
-      <ChatSidebar language={language} threads={props.threads} threadId={sessionId} primaryThreadId={resolvedPrimaryId} isMainChat={isMainChat}
+      <ChatSidebar language={language} threads={props.threads} liveOrder={props.liveOrder} threadId={sessionId} primaryThreadId={resolvedPrimaryId} isMainChat={isMainChat}
         mainState={mainBotState} mainMood={takuMood} mainLine={takuLine} taskStates={tasks.board.states} historyError={props.historyError} insets={insets}
         imeBottom={keyboardVisible ? space.bottom : insets.bottom}
         projects={{list: projectsState.projects, supported: projectsState.supported, computers: remoteTasks.roster, currentProjectId: activeProject?.id ?? '',

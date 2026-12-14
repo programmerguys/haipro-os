@@ -67,9 +67,13 @@ compile_jvm "$task_out/broker" "$task_json:$ANDROID_JAR" \
  system/ai/client/org/agentos/ai/NotebookSocialSource.java \
  tooling/app-kit/apk-shell/src/org/agentos/runtime/AppApiClient.java \
  system/assistant/tests/agy-acp/org/agentos/lab/AgyAcpChatCatalogTest.java \
+ system/assistant/tests/agy-acp/org/agentos/lab/BrokerProgramClientTest.java \
+ system/assistant/tests/agy-acp/org/agentos/lab/BrokerSkillHintTest.java \
  system/assistant/tests/agy-acp/org/agentos/lab/FakeAcpAgent.java \
  system/assistant/tests/agy-acp/org/agentos/lab/Pipe.java \
  system/assistant/tests/agy-acp/org/agentos/lab/AgyOneShotTest.java
 "$JDK/bin/java" -cp "$task_out/broker:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.AgyAcpChatCatalogTest | tee -a "$task_out/result.txt"
+"$JDK/bin/java" -cp "$task_out/broker:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.BrokerProgramClientTest | tee -a "$task_out/result.txt"
+"$JDK/bin/java" -cp "$task_out/broker:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.BrokerSkillHintTest | tee -a "$task_out/result.txt"
 # System AI's one-shot Gemini lane (memory, input method, decisions) on the same runtime class.
 "$JDK/bin/java" -cp "$task_out/broker:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.AgyOneShotTest | tee -a "$task_out/result.txt"

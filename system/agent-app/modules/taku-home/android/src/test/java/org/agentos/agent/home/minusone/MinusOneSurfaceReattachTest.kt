@@ -120,18 +120,16 @@ class MinusOneSurfaceReattachTest {
 
   /** Red line: the SurfaceView must never be composed inside a pager page. */
   @Test fun surfaceViewLivesOutsideThePager() {
-    val layerCall = "if (minusOne != null) MinusOneSurfaceLayer(minusOne, pager, PAGE_MINUS_ONE)"
+    val layerCall = "if (minusOne != null) MinusOneSurfaceLayer("
     assertEquals(1, Regex(Regex.escape(layerCall)).findAll(homeScreen).count())
     val pagerStart = homeScreen.indexOf("HorizontalPager(")
     assertTrue("the layer is composed under (before) the pager, so the pager keeps the touches", homeScreen.indexOf(layerCall) in 0 until pagerStart)
     val pageContent = homeScreen.substring(pagerStart).substringBefore("// The desktop's navigation state")
     assertFalse(pageContent.contains("MinusOneSurfaceLayer"))
     assertFalse(pageContent.contains("surfaceView"))
-    // The page itself only draws the blur and the placeholder.
-    val pageShell = shell.substringAfter("fun MinusOneSurfaceShell(")
-    assertFalse("no AndroidView in the paged shell", pageShell.contains("AndroidView("))
+    assertTrue("the page keeps its native fallback", pageContent.contains("NativeFeedPage(topInset, bottomInset)"))
     assertEquals("exactly one AndroidView hosts the SurfaceView", 1, Regex("""AndroidView\(""").findAll(shell).count())
-    assertTrue(shell.substringAfter("fun MinusOneSurfaceLayer(").substringBefore("fun MinusOneSurfaceShell(").contains("factory = { host.surfaceView"))
+    assertTrue(shell.substringAfter("fun MinusOneSurfaceLayer(").contains("factory = { host.surfaceView"))
   }
 
   /** Red line: a detached SurfaceView ends the session and drops the released package. */

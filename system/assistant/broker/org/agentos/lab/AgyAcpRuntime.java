@@ -607,6 +607,8 @@ final class AgyAcpRuntime {
         final String thread, turnId, model, effort, permissionMode;
         final JSONArray prompt, userContent;
         final Composer composer;
+        // Positive transport receipt only. It says nothing about which instructions the model followed.
+        volatile boolean promptWritten;
         /**
          * The turn's entry receipt: true once {@code turn/started} was published and the turn was not
          * refused at that point (screen ledger, removal); false when it was refused there; failed when it
@@ -881,6 +883,7 @@ final class AgyAcpRuntime {
     }
 
     private static void confirmWritten(TurnRequest request) {
+        request.promptWritten = true;
         try { request.composer.written(); } catch (Exception unavailable) { System.err.println("agy prompt receipt not confirmed: " + unavailable.getClass().getSimpleName()); }
     }
 

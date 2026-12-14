@@ -19,6 +19,10 @@ import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {AppState, Platform, StyleSheet, ToastAndroid, View, type LayoutChangeEvent} from 'react-native';
 import {useLocales} from 'expo-localization';
 import {languageFor, type Language} from '../i18n';
+import OnboardSurface, {ownsDesktop} from '../liveonboard/OnboardSurface';
+import {personalProgram} from './desktopProgram';
+import PersonalDesktop from './PersonalDesktop';
+import Today from '../minusone/Today';
 import {useHotBundleFirstFrame} from '../native/hotBundle';
 import {appKey, home, type HomeApp, type HomeBridge} from './HomeBridge';
 import {PAGE, arrange, glyphRoles, normalizeLayout, sameArrangement, ungroup, type LiveHomeLayout, type Rect, type Slot} from './liveHomeGrid';
@@ -40,6 +44,8 @@ const SUBPAGES = arrangeSubpages(liveSubpages);
 
 /** Initial props of the `LiveHomeRoot` surface (LiveHomeHost.create), in dp. */
 export interface LiveHomeProps {
+  onboardId?: string;
+  calendar?: boolean;
   topInset?: number;
   bottomInset?: number;
 }
@@ -74,10 +80,35 @@ function notice(message: string): void {
 export default function LiveHomeRoot(props: LiveHomeProps) {
   useHotBundleFirstFrame();
   const language = languageFor(useLocales()[0]?.languageTag);
+  if (props.onboardId) {
+    return <OnboardSurface surfaceId={props.onboardId} topInset={props.topInset} bottomInset={props.bottomInset} />;
+  }
+  if (props.calendar) {
+    return <LiveHomeBoundary bridge={home}><CalendarSurface language={language} /></LiveHomeBoundary>;
+  }
+  if (personalProgram && ownsDesktop(personalProgram.revision)) {
+    return <LiveHomeBoundary bridge={home}>
+      <PersonalDesktop Program={personalProgram.Program} scope={personalProgram.scope} {...props} />
+    </LiveHomeBoundary>;
+  }
   const desktop = <LiveHomeDesktop {...props} bridge={home} language={language}/>;
   return <LiveHomeBoundary bridge={home}>
     {desktopOnly(SUBPAGES) ? desktop : <LiveSubpagePager order={SUBPAGES} desktop={desktop} {...props} language={language}/>}
   </LiveHomeBoundary>;
+}
+
+// Reopen the owner's actual Today program rather than duplicating its calendar or state.
+function CalendarSurface({language}: {language: Language}) {
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => home.reportReady());
+    return () => cancelAnimationFrame(frame);
+  }, []);
+  return (
+    <View style={{paddingHorizontal: 16, flexShrink: 0}}
+      onLayout={({nativeEvent}) => home.reportCalendarHeight?.(nativeEvent.layout.height)}>
+      <Today zh={language === 'zh'} />
+    </View>
+  );
 }
 
 export function LiveHomeDesktop({topInset = 65, bottomInset = 150, bridge, language}: LiveHomeProps & {bridge: HomeBridge; language: Language}) {

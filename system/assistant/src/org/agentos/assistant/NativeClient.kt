@@ -38,13 +38,15 @@ internal object NativeClient {
         socket.send(request)
 
         val input = socket.inputStream
+        // thread/list over the file-based broker caps the complete response at 2 MiB.
+        val limit = if (request.opt("op") == "threadDirectory") 2_097_152 else 16 * 1024 * 1024
         val output = ByteArrayOutputStream()
         val buffer = ByteArray(4096)
         while (true) {
             val count = input.read(buffer)
             if (count == -1) break
             output.write(buffer, 0, count)
-            if (output.size() > 16 * 1024 * 1024) throw IOException("Native result exceeds the limit")
+            if (output.size() > limit) throw IOException("Native result exceeds the limit")
         }
         val answer = JSONObject(output.toString("UTF-8"))
         if (!answer.optBoolean("ok")) {

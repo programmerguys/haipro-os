@@ -1,7 +1,11 @@
-# liveui/* — change any screen from its source, on the phone, with a personal version history
+# liveui/* — edit React surfaces on the phone with a personal version history
 
-The phone keeps its own copy of the TypeScript source of its whole UI (TakuAgent's `src/`) and every version the
-owner ever had. Edit a file and apply: the broker compiles it on the phone (esbuild, ~20–50 ms), links it against the
+Check [Home mode](home.md) before changing desktop code. Single Home uses a native shell.
+For its focus or an existing saved tool follow [local program authoring](regions.md). A subpage,
+icon grid or negative-one React edit will not create a page there. A requested calendar edit may
+affect both modes. Check whether the active calendar actually mounts the owner's `Today.tsx`.
+
+The phone keeps the TypeScript source under TakuAgent's `src/` and the owner's version history. Edit a file and apply: the broker compiles it on the phone (esbuild, ~20–50 ms), links it against the
 running base, signs the build with the phone's own key and hot-cuts the app in place (about a third of a second). No
 computer is involved. If the new code does not reach its first frame within 3 s the app goes back to the previous
 build by itself. If it runs but looks wrong, `liveui/undo`.
@@ -9,28 +13,97 @@ build by itself. If it runs but looks wrong, `liveui/undo`.
 Each action is a `content call` on `content://org.agentos.assistant.open-access`, with the action as the method and its
 flat JSON body as `--arg`. See "How to call" in [../SKILL.md](../SKILL.md) for the answer shape.
 
+## Designing an interface
+
+Use the [design defaults](design.md) when creating or editing a visual surface. Keep the owner's
+style choices. Read [visual review](design-review.md) to check layout, interactions and real state.
+These references also apply when editing via the shell. Never use a Feed layout as a universal form.
+
+## Keep a visible region continuous
+
+Read the installed sources before editing. If the base has [motion support](motion.md), preserve its object IDs, motion
+anchors and first-frame marker. Keep the owner’s in-progress actions across edits. Check what the phone actually shows.
+
 ## What you can change
 
 Everything under `src/` that is `.ts`, `.tsx`, `.js`, `.jsx` or `.json`:
 
 | Folder | What it is |
 | --- | --- |
-| `src/livehome/` | the home screen (desktop): `LiveHomeRoot.tsx`, `liveHomeTheme.ts`, icons, wallpaper |
-| `src/livehome/subpages/` | **live subpages**: whole boards beside the owner's icon page, one swipe away (`registry.ts`, empty as shipped). The place for any lasting board (see below) |
+| `src/livehome/` | classic live desktop, icons and wallpaper. Preserve the separate calendar entry in `LiveHomeRoot.tsx` |
+| `src/liveonboard/` | First-run setup. `Onboard.tsx` owns all visible content and interactions inside the existing Home root. |
+| `src/livehome/subpages/` | classic live desktop only. Optional boards beside the icon page (`registry.ts`) |
 | `src/liveshell/` | the live shell and its primitives: the control center (`LiveControlCenterRoot.tsx`), **`designTokens.ts`** (the design guardrail), **`liveDataStore.ts` / `useLiveData.ts`** (the live data bus) |
 | `src/liveapps/` | lock-screen canvas (`LiveLockCanvasRoot.tsx`) and the four system tools: clock, calculator, files, settings |
-| `src/minusone/`, `src/components/` | the -1 page (`MinusOneChatRoot.tsx`: the Taku Bot chat, nothing else) and every shared component (`AgentChatScreen.tsx`) |
+| `src/minusone/` | classic Feed in `MinusOneFeedRoot.tsx`. Its `Today.tsx` module can also appear in single Home’s calendar. |
+| `src/components/` | shared components, including `AgentChatScreen.tsx` in the system conversation |
 | `src/screens/`, `src/chat/`, `src/markdown/`, `src/settings/`, … | every other screen and view |
 | `src/ui/`, `src/theme/`, `src/i18n/`, `src/hooks/`, `src/model/`, `src/state/` | the chat card kit, colours, fonts, copy, behaviour shared by all of them |
 
-There is no `src/feed/`, `src/panels/` or `src/fusion/` page any more: the prefab Feed cards, the Panel pages and
-the tabbed -1 page were removed. Anything those showed is now a live surface you write here, fed by the live data
-bus ([livedata.md](livedata.md)); the feed's cards themselves (Taku Memory reminders, dining reservations) arrive on
-the bus as the `feed.cards` topic.
+Classic Home → swipe right → Feed. Single-tap the bottom entry on Home or Feed for the system conversation. Keep it out of the app grid and Recents.
+Keep the Feed's wrapper (`nativeID="taku-live-feed"`, first-frame hook and error boundary) and change the
+React code inside it. The viewport already excludes Home's bottom entry. Preserve an empty state when there
+are no facts to show. The classic live desktop enables the live Feed on supported Android versions. Home also
+supports the independent `minus_one_surface` opt-in and falls back to a native Feed during startup or recovery.
+
+`useLiveData('feed.cards', null)` reads the latest repository summary (up to 12 items, pins first).
+The publisher's `ui.spec` is never executed. A surface can also use other authorized sources and actions.
+Use the provider for authoritative state and for changes shared by Home and the Agent. For example,
+`content call --uri content://org.agentos.agent.home-feed --method feed/list --arg '{}'`.
+Use `feed/get`, `feed/pin`, `feed/unpin`, `feed/remove` or `feed/restore` with `--arg '{"id":"…"}'` and a
+real id from the list. Check `ok` and reread after a change. `NOT_FOUND` calls for a refresh and
+`CARD_REMOVED` requires restoration before pinning. Removal also unpins. Restoring returns the item
+to the stream. A pin orders the Feed and can expose the item in Saved on single Home. It does not
+create a Panel or grant a program the foreground. Keep the chat controller and composer in the system conversation.
+
 
 `liveui/list` with a `prefix` shows what is there. Not editable: tests (`*.test.*`, `__tests__/`), screenshot harnesses
 (`shots/`), native code (`android/`, `ios/`, `modules/`), packages (`node_modules/`), and anything outside `src/`
 (native Kotlin needs a full build on the Mac).
+
+## First-run setup in Home
+
+On a build with the RN setup host, use `hp liveui/read '{"path":"src/liveonboard/Onboard.tsx"}'`.
+Read the current answers via
+`content call --uri content://org.agentos.agent.home-onboarding --method onboarding/live-read`.
+If `active` is false, a code update changes future runs only. Never reset the owner's setup to preview a change.
+Choose the interaction from the current task and confirmed answers. Do not assign an image, an
+interaction or a page layout to a profession. When the signed host requests a new RN screen via
+`generateUi` with `catalogVersion: "liveos.onboard.v1"`, it supplies the current event as JSON in
+`prompt` and the onboarding instructions separately. Only an explicit boolean `capabilities.publicImageSearch` set to `true` in that event permits public image search. The model can request a generic subject, inspect
+the thumbnails and pick none. Use only the supplied image references. Keep the photo credits with
+the output. If no suitable asset is available, use the actual text and controls without placeholder
+art. The generated RN code makes no network requests.
+Use `state` for previous answers. Preview locally and call `save({...state, lastAnswer: {question, answer}})`
+only on explicit confirmation, and `enter()` only when the owner chooses to use Home.
+Keep secrets, image data and search history out of the answers.
+No native page registry, widget catalog, number of questions or mandatory completion view is involved.
+
+On the isolated `LiveOS_Onboard_Agy` experiment (emulator-5576) only, the default Home and
+a Mac test worker drive this automatically. Read `onboarding/live-read` before interacting.
+No confirmed answers means initialize without a persona. A draft tap is local. Confirmation
+stores `answers` and `lastAnswer` atomically together; a revision change requests a fresh screen.
+Use the same provider with `--method onboarding/live-save --arg` and the JSON keys
+`expectedRevision`, `state` for a confirmed update, or `onboarding/live-enter` with
+`expectedRevision` on explicit exit. A stale write returns REVISION_CONFLICT. In test mode,
+`onboarding/reset` discards the test answers only; use it solely for a requested fresh run.
+On this AVD, after answers have been confirmed, choosing to generate Home submits
+`desktopRequested: true` alongside the current `state.answers` in the same revision-checked save.
+The worker generates a whole `src/livehome/GeneratedDesktop.tsx`, validates and signs it, then
+enables the RN Home host and calls `onboarding/live-enter` only after a committed cut. Without an
+answer, skipping opens the default Home. Use `content call --uri content://org.agentos.agent.home --method status --arg '{}'`
+to check the current mode. The generated program uses the classic RN host with a revision-bound
+local data store. The app drawer offers a return to native Home. The experimental workflow has
+no external query for arbitrary custom per-program data.
+The full AVD entry point and recovery steps are in system/assistant/tests/live-onboard-avd/README.md.
+The developer machine still builds and signs code. This workflow is not part of every system image.
+Keep the default component export and `OnboardProps` interface. Changes to `LiveHomeRoot.tsx`
+must preserve the `onboardId` route, the separate calendar and the desktop.
+
+Use the ordinary write, dry run, apply and undo operations below. A shared ReactHost reload can remount other
+React surfaces. Re-read the answers and check a new gesture after the cut. RN-local variables can be lost.
+Undo changes the code, not answers already saved. See the First-run onboarding section of
+`taku-open-access` for the revision checks, provisioning gate, independent account settings and errors.
 
 ## The Living OS primitives (use them in every surface you write)
 
@@ -52,11 +125,10 @@ const flight = useLiveData('trip.flight', {code: '', gate: '—', boardsAt: 0});
 - **The island** around the camera cutout is SystemUI's native Dynamic Island (`system/island`, `taku.island.v2`
   ongoing notifications), not code under `src/`. Never draw a second island in a live surface.
 
-## Live subpages (动态活体副屏): boards beside the desktop, the icons untouched
+## Live subpages (动态活体副屏) · classic live desktop only
 
-The owner's desktop is their stock icon pages; keep them as they are. **A lasting board (a flight, a focus session, a
-morning brief, a trip) is a new subpage**, not a rewrite of `LiveHomeRoot.tsx`. Rewrite the desktop itself only when
-the owner asks for the desktop to change.
+Confirm the owner is using the classic live host with icon pages and actually wants a board beside them.
+Keep the desktop itself stable unless the request explicitly includes it.
 
 1. Write a new file in `src/livehome/subpages/` (default export, props `LiveSubpageProps` from `./subpageModel`:
    `width`, `height`, `topInset`, `bottomInset`, `language`, `active`), reading the bus with `useLiveData`:
@@ -89,7 +161,7 @@ the owner asks for the desktop to change.
    ];
    ```
 
-   `placement: 'after'` puts the board right of the icons (swipe left to reach it), `'before'` left of them. `id` is a
+   `placement: 'after'` puts the board right of the icons (swipe left to reach it), `'before'` boards from older registries now lead the same list on the right. The left side belongs to Feed. `id` is a
    short lowercase slug (`[a-z][a-z0-9-]{0,39}`), at most 4 boards per side; a bad entry is skipped, never fatal.
 3. `liveui/apply` (both files go live in one build) and `liveui/tag`.
 

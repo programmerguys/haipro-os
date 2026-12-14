@@ -20,6 +20,16 @@ public final class NativeBridgeSocketTest {
         check(NativeBridge.isCallerAuthorized(1000, state, unexpected), "system");
         check(NativeBridge.isCallerAuthorized(2000, plugin, unexpected), "shell plugin RPC");
         check(!NativeBridge.isCallerAuthorized(2000, state, unexpected), "shell ordinary RPC");
+        JSONObject directory = new JSONObject().put("op", "threadDirectory");
+        check(NativeBridge.isCallerAuthorized(1000, directory, unexpected), "system directory");
+        check(NativeBridge.isCallerAuthorized(0, directory, unexpected), "root directory");
+        check(!NativeBridge.isCallerAuthorized(2000, directory, unexpected), "shell uses the authenticated provider");
+        check(!NativeBridge.isCallerAuthorized(10042, directory, policy), "plugin grants cannot read the directory");
+        NativeBridge.Call readDirectory = new NativeBridge.Call("taku/threadDirectory", new JSONObject());
+        check(NativeBridge.enqueue(readDirectory), "directory read accepted");
+        NativeBridge.tick();
+        check("host-directory".equals(readDirectory.result.get().getString("source")),
+                "directory read uses the owner's list function without starting a model");
         check(!NativeBridge.isCallerAuthorized(10042, state, unexpected), "grant still requires a plugin request");
         check(NativeBridge.isCallerAuthorized(10042, plugin, policy), "permission center grant");
         check(!NativeBridge.isCallerAuthorized(10043, plugin, policy), "permission center denial");

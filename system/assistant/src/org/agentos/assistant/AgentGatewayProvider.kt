@@ -262,7 +262,7 @@ class AgentGatewayProvider : ContentProvider() {
                 return JSONObject().put("opened", true)
             }
             "readJev" -> return AiConnections.jevStatus(context!!)
-            "listThreads" -> return AgentGatewayProtocol.clean(TaskRequests.control("thread/list", JSONObject()), 0) as JSONObject
+            "listThreads" -> return ThreadOrder.list(context!!)
             "markThreadRead" -> return TaskRequests.control("thread/activity/markRead", JSONObject().put("threadId", thread))
             "readMainThread" -> return MainThread.read(preferences())
             "setMainThread" -> return MainThread.write(preferences(), thread)
@@ -382,8 +382,16 @@ class AgentGatewayProvider : ContentProvider() {
                 if (model.isEmpty()) throw IOException("JEV_NOT_CONFIGURED")
                 return AgentGatewayProtocol.clean(JevApiClient().decide(model, input.getJSONObject("state"), input.getJSONObject("questions"), true), 0) as JSONObject
             }
-            "generateUi" -> return AgentGatewayProtocol.clean(NativeClient.exchange(JSONObject().put("op", "ui")
-                .put("instructions", input.getString("instructions")).put("prompt", input.getString("prompt"))), 0) as JSONObject
+            "generateUi" -> {
+                val request = JSONObject().put("op", "ui").put("instructions", input.getString("instructions"))
+                    .put("prompt", input.getString("prompt"))
+                // Only the signed client's explicit onboarding catalog can request a visual decision.
+                val result = if (input.opt("catalogVersion") == "liveos.onboard.v1") {
+                    // At most three 120 s turns, one 20 s search and a margin for IPC.
+                    NativeClient.exchange(request.put("catalogVersion", "liveos.onboard.v1"), 400_000)
+                } else NativeClient.exchange(request)
+                return AgentGatewayProtocol.clean(result, 0) as JSONObject
+            }
             "mainReply" -> {
                 val params = JSONObject(input.toString())
                 params.remove("action")

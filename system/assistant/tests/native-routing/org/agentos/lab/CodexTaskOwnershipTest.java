@@ -495,6 +495,8 @@ public final class CodexTaskOwnershipTest {
 }
 
 final class TaskBroker {
+    static final TaskBroker WAKE = new TaskBroker();
+    void post() {}
     static final String HISTORY_UNSYNCED = " History has not fully synchronized. Reopen the conversation to refresh.";
     static final String HARNESS_INCOMPLETE = " Some Harness receipts have not been saved; native execution results are unchanged.";
     static File ROOT=new File(System.getProperty("java.io.tmpdir"),"unused-task-broker");

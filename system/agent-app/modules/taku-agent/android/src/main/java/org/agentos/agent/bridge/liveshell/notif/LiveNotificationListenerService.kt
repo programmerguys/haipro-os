@@ -52,16 +52,22 @@ class LiveNotificationListenerService : NotificationListenerService() {
     LiveNotifications.core(this).detach(port)
   }
 
+  override fun onDestroy() {
+    byKey.clear()
+    LiveNotifications.core(this).detach(port)
+    super.onDestroy()
+  }
+
   override fun onNotificationPosted(sbn: StatusBarNotification?) {
     sbn ?: return
     byKey[sbn.key] = sbn
-    record(sbn)?.let { LiveNotifications.core(this).posted(it) }
+    record(sbn)?.let { LiveNotifications.core(this).posted(it, port) }
   }
 
   override fun onNotificationRemoved(sbn: StatusBarNotification?) {
     sbn ?: return
     byKey.remove(sbn.key)
-    LiveNotifications.core(this).removed(sbn.key)
+    LiveNotifications.core(this).removed(sbn.key, port)
   }
 
   private fun send(intent: PendingIntent, fill: Intent?): Boolean = try {

@@ -8,11 +8,27 @@ version = '0.1.0'
 
 android {
   namespace 'org.agentos.agent.bridge'
+  ndkVersion rootProject.ext.ndkVersion
+  buildFeatures { prefab = true }
+  externalNativeBuild { cmake { path file('src/main/cpp/CMakeLists.txt') } }
+  // Use the very same shared libraries already packaged by the app's RN runtime.
+  packagingOptions {
+    jniLibs {
+      excludes += ['**/libc++_shared.so', '**/libjsi.so', '**/libhermesvm.so', '**/libfbjni.so', '**/libreactnative.so']
+    }
+  }
   defaultConfig {
     versionCode 1
     versionName '0.1.0'
     // Keeps the members HotBundleSplitLoader reaches by reflection in minified app builds.
     consumerProguardFiles 'consumer-rules.pro'
+    externalNativeBuild {
+      cmake {
+        arguments '-DANDROID_STL=c++_shared', '-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON'
+        def requested = project.findProperty('reactNativeArchitectures')
+        if (requested) abiFilters.addAll(requested.toString().split(',') as List)
+      }
+    }
   }
   sourceSets {
     main {
@@ -31,6 +47,8 @@ dependencies {
   implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2'
   // Hot-bundle slots hook ExpoReactHostFactory (ReactNativeHostHandler) and reload the single ReactHost.
   implementation 'com.facebook.react:react-android'
+  implementation 'com.facebook.react:hermes-android'
+  implementation 'com.facebook.soloader:nativeloader:0.12.1'
   testImplementation 'junit:junit:4.13.2'
   // The tile parses gateway JSON; the android.jar org.json is a stub in local unit tests.
   testImplementation 'org.json:json:20250517'

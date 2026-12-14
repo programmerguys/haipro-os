@@ -15,6 +15,9 @@ final class CodexAppServer implements NativeBridge.Replies {
     volatile ReplyHook replyHook;
     volatile Object failBeforeReply,failAfterReply;
     static CodexAppServer shared() { return shared; }
+    static JSONObject listThreads() throws Exception {
+        return new JSONObject().put("data", new org.json.JSONArray()).put("source", "host-directory");
+    }
     static JSONObject liveTask(JSONObject input) { throw new AssertionError("Live task control requires the production runtime"); }
     public void nativeReply(Object id,JSONObject reply) throws Exception {
         ReplyHook hook=replyHook;if(hook!=null)hook.beforeReply(id,reply);

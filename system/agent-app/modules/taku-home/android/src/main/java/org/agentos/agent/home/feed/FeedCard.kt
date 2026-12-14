@@ -2,6 +2,7 @@ package org.agentos.agent.home.feed
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.MessageDigest
 
 /** Thrown for any contract violation; [code] is returned verbatim to Agent callers. */
 class FeedException(val code: String, message: String) : Exception(message)
@@ -23,6 +24,8 @@ data class Pin(
   val value: String?,
   val icon: PinIcon,
   val trailing: PinTrailing?,
+  /** Stable identity for a measured quantity. Omit for identifiers, dates and ordinary text. */
+  val quantityId: String? = null,
 )
 
 sealed interface Intent {
@@ -74,15 +77,40 @@ data class FeedCard(
 ) {
   fun expired(now: Long) = expiresAt != null && expiresAt <= now
 
+  // Only for visual continuity. Publisher metadata is self-reported and grants no authority.
+  // Use the full source fields, not their possibly identical truncated bus previews.
+  val publisherKey: String by lazy {
+    val source = listOf(sourceId, packageName.orEmpty(), app).joinToString("") { "${it.length}:$it" }
+    MessageDigest.getInstance("SHA-256").digest(source.toByteArray()).toHexString(0, 16)
+  }
+  val objectId: String get() = "$id:$publisherKey"
+  // Do not put raw card IDs, labels or user content in view tags or the hot-cut state file.
+  val motionKey: String by lazy {
+    MessageDigest.getInstance("SHA-256").digest(objectId.toByteArray()).toHexString(0, 16)
+  }
+
   companion object {
     const val SCHEMA = "taku.feed-card/1"
     private val ID = Regex("^[A-Za-z0-9._:-]{1,96}$")
+    private val QUANTITY_ID = Regex("[A-Za-z0-9._:-]{1,48}")
     private val DINING_RESERVATION = Regex("dining\\.reservation\\.(?:[0-9a-f]{24}|[0-9a-f]{40})")
     private val SOURCES = setOf("sample", "agent", "recommendation", "system")
     private const val MAX_BYTES = 256 * 1024
     private val GENERATION_NUMBERS = arrayOf("rank", "createdAt", "expiresAt")
 
     fun isValidId(id: String) = ID.matches(id)
+
+    /** Old publishers could put arbitrary extension data in this previously unknown field.
+     * A malformed hint must not make the entire persisted Feed unreadable on upgrade. */
+    internal fun parseStored(input: JSONObject): FeedCard {
+      val pin = input.optJSONObject("pin")
+      if (pin != null && !pin.isNull("quantityId") && !validQuantityId(pin.opt("quantityId"))) {
+        pin.remove("quantityId")
+      }
+      return parse(input, forcedSource = "agent")
+    }
+
+    private fun validQuantityId(value: Any?) = value is String && QUANTITY_ID.matches(value)
 
     /** Parses and validates; the returned card's [json] is a defensive copy. */
     fun parse(input: JSONObject, forcedSource: String? = null): FeedCard {
@@ -197,7 +225,11 @@ data class FeedCard(
         if (actionId !in actions) fail("INVALID_CARD", "pin.trailing.actionId must name an action")
         PinTrailing(it.optString("icon", "play"), actionId)
       }
-      return Pin(label, detail, value, icon, trailing)
+      val quantityId = if (o.isNull("quantityId")) null else o.opt("quantityId")
+      if (quantityId != null && !validQuantityId(quantityId)) {
+        fail("INVALID_CARD", "pin.quantityId must match ${QUANTITY_ID.pattern}")
+      }
+      return Pin(label, detail, value, icon, trailing, quantityId as? String)
     }
 
     // Decorate existing stored receipts when Home reads them, preserving remove/pin state.

@@ -2,7 +2,7 @@
 set -eu
 
 usage() {
- echo 'Usage: phone-display start|id|status [screenKey] | capture|stop [screenKey [generation]] | removal-read screenKey | removal-status|removal-stop screenKey generation | list' >&2
+ echo 'Usage: phone-display start|id|status [screenKey] | capture|stop|pace|unpace [screenKey [generation]] | removal-read screenKey | removal-status|removal-stop screenKey generation | list' >&2
  exit 2
 }
 [ "$#" -ge 1 ] || usage
@@ -10,7 +10,7 @@ action=$1
 shift
 case "$action" in
  start|id|status) [ "$#" -le 1 ] || usage;;
- capture|stop) [ "$#" -le 2 ] || usage;;
+ capture|stop|pace|unpace) [ "$#" -le 2 ] || usage;;
  removal-read) [ "$#" -eq 1 ] || usage;;
  removal-status|removal-stop) [ "$#" -eq 2 ] || usage;;
  list) [ "$#" -eq 0 ] || usage;;

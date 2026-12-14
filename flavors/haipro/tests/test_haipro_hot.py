@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 
 OTA_DIR = pathlib.Path(__file__).resolve().parents[1] / "ota"
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
@@ -298,8 +299,144 @@ class ClassifyAndSingleTrackTest(unittest.TestCase):
         self.assertEqual(plan["commands"], [])
         self.assertEqual(len(plan["non_runtime_files"]), 4)
 
+    def test_platform_inputs_and_boot_recovery_cannot_be_pushed_as_app_assets(self):
+        for path in (
+            "boot.img", "vendor_kernel_boot.img.lz4", "RADIO/modem.bin", "PVMFW/pvmfw",
+            "INIT_BOOT/RAMDISK/init", "BOOT/kernel", "VENDOR/bin/hw/vendor.camera-service",
+            "common/gki/Kconfig", "private/google-modules/display/BUILD.bazel",
+            "vendor_dlkm/lib/modules/sensor.ko", "out/lib/modules/display.ko.zst",
+            "VENDOR_DLKM/lib/modules/modules.load", "SYSTEM/bin/app_process64",
+            "hardware/interfaces/media/Codec.aidl", "vendor/google/tokay/proprietary/keymaster.xml",
+            "art/runtime/BUILD", "bionic/linker/linker.map", "frameworks/base/services/core/file.aidl",
+            "system/agent-app/modules/foo/android/lib/libnative.so", "image/island/blob.apex",
+            "system/lockscreen/fstab.tokay", "system/island/lib64/libandroid.so.1",
+            "out/com.android.art.capex", "custom/firmware/radio.bin", "out/a.dtbo",
+            "flavors/haipro/liveos/shell/guard.sh", "flavors/haipro/liveos/shell/haipro-shell-guard.rc",
+            "system/assistant/agentos-codex.rc", "scripts/ota_chain.py", "scripts/ota_release.py",
+            "scripts/build-native-protocol.py", "scripts/prepare-image-assets.py",
+            "flavors/haipro/apply-flavor.py", "flavors/haipro/ota-manifest.template.json",
+        ):
+            with self.subTest(path=path):
+                plan = haipro_hot.plan_hot_ship([haipro_hot.GitChange("M", path)])
+                self.assertTrue(plan["blocked"])
+                self.assertEqual(plan["track_files"], {haipro_hot.TRACK_APEX_ROM: [path]})
+                self.assertTrue(all(c.get("advisory") for c in plan["commands"]))
+
+    def test_java_test_suffix_alone_does_not_remove_production_code(self):
+        for path, track, step in (
+            ("system/assistant/broker/org/agentos/lab/OtaSelfTest.java",
+             haipro_hot.TRACK_BG_DAEMON, "build_broker_jar"),
+            ("system/assistant/src/org/agentos/assistant/StartupTest.java",
+             haipro_hot.TRACK_PRIV_APP, "build_priv_app_assistant_apk"),
+            ("system/agent-app/modules/taku-agent/android/src/main/java/BootTest.kt",
+             haipro_hot.TRACK_PRIV_APP, "build_priv_app_agent_apk"),
+        ):
+            with self.subTest(path=path):
+                plan = haipro_hot.plan_hot_ship([haipro_hot.GitChange("M", path)])
+                self.assertEqual(plan["execution_tracks"], [track])
+                self.assertIn(step, [c["step"] for c in plan["commands"]])
+        for path in ("system/assistant/tests/org/agentos/lab/OtaSelfTest.java",
+                     "system/agent-app/modules/m/android/src/androidTest/java/BootTest.kt"):
+            self.assertEqual(haipro_hot.classify_path(path), haipro_hot.TRACK_NON_RUNTIME)
+
+    def test_locked_kernel_device_and_target_file_roots_cover_extensionless_members(self):
+        image = REPO_ROOT / "image"
+        paths = []
+        for source in ("devices", "kernel"):
+            manifest = ET.parse(image / "manifests" / f"{source}.xml")
+            paths.extend(p.attrib["path"] + "/binary" for p in manifest.iter("project"))
+        for side in ("vendor", "framework"):
+            listing = image / "mixed-build" / "tokay" / f"{side}-item-list.txt"
+            paths.extend(line.replace("*", "binary") for line in listing.read_text().splitlines())
+        for path in paths:
+            with self.subTest(path=path):
+                self.assertEqual(haipro_hot.classify_path(path), haipro_hot.TRACK_APEX_ROM)
+
+    def test_packaged_skills_and_extensionless_rom_launcher_are_not_repository_metadata(self):
+        for path in ("system/assistant/assets/skills/tools/SKILL.md", "system/assistant/assets/emoji/reactions.tsv"):
+            plan = haipro_hot.plan_hot_ship([haipro_hot.GitChange("M", path)])
+            self.assertIn("build_priv_app_assistant_apk", [step["step"] for step in plan["commands"]])
+        for path in ("adapters/codex-runtime/codex", "adapters/codex-runtime/licenses/OpenAI-NOTICE.txt",
+                     "system/assistant/assets/licenses/Kotlin-LICENSE.txt"):
+            self.assertEqual(haipro_hot.classify_path(path), haipro_hot.TRACK_APEX_ROM)
+
+    def test_production_source_set_wins_over_fixture_names(self):
+        base = "system/agent-app/modules/taku-home/android/src/"
+        for rel in ("main/assets/tests/help.md", "main/java/tools/tests/Home.kt", "main/res/raw/test_model.json"):
+            self.assertEqual(haipro_hot.classify_path(base + rel), haipro_hot.TRACK_PRIV_APP)
+        self.assertEqual(haipro_hot.classify_path(base + "test/java/tools/Home.kt"), haipro_hot.TRACK_NON_RUNTIME)
+
+    def test_shared_broker_class_needs_both_deployments_even_on_delete(self):
+        path = "system/assistant/broker/org/agentos/lab/ComposerInput.java"
+        plan = haipro_hot.plan_hot_ship([haipro_hot.GitChange("D", path)])
+        self.assertEqual(plan["execution_tracks"], [haipro_hot.TRACK_BG_DAEMON, haipro_hot.TRACK_PRIV_APP])
+        steps = [cmd["step"] for cmd in plan["commands"]]
+        self.assertIn("build_broker_jar", steps)
+        self.assertIn("build_priv_app_assistant_apk", steps)
+        self.assertNotIn("build_priv_app_agent_apk", steps)
+
 
 class MultiTrackSafetyMergeTest(unittest.TestCase):
+    def test_unsupported_releases_stop_all_ship_commands_for_both_sides_of_rename(self):
+        for path in (
+            "flavors/haipro/apps/shared/res/values/styles.xml",
+            "flavors/haipro/apps/daily/res/values/strings.xml",
+            "tooling/capcut-draft-tool/src/capcut-20.5.0-templates.json",
+            "system/assistant/assets/native/protocol.json",
+        ):
+            for change in (f"M\0{path}\0", f"D\0{path}\0", f"R100\0{path}\0docs/old.md\0",
+                           f"R100\0docs/old.md\0{path}\0"):
+                def git_only(cmd, **kwargs):
+                    self.assertEqual(cmd[0], "git")
+                    return _completed(change + "M\0system/agent-app/index.ts\0M\0image/island/manifest.json\0")
+
+                with self.subTest(change=change), contextlib.redirect_stdout(io.StringIO()) as buf:
+                    code = haipro_hot.main(["ship", "--hot", "--json", "--no-untracked"], runner=git_only)
+                    self.assertEqual(code, 3)
+                    plan = json.loads(buf.getvalue())
+                    self.assertEqual(plan["decision"], "block_incomplete_release")
+                    self.assertEqual(plan["commands"], [])
+                    self.assertEqual(plan["execution_tracks"], [])
+                    self.assertTrue(plan["blocked_consumers"][path])
+                    self.assertNotIn("No runtime changes", haipro_hot.render_ship_human(plan, False))
+
+    def test_product_copies_and_static_overlays_never_ship_only_a_shell_or_apk(self):
+        for path in ("system/lockscreen/overlay/framework/res/values/config.xml",
+                     "system/lockscreen/overlay/systemui/AndroidManifest.xml",
+                     "system/lockscreen/media/default_lock_wallpaper.jpg",
+                     "system/assistant/res/font/space_grotesk_regular.ttf",
+                     "tooling/app-kit/menu-app/template/menu.js"):
+            with self.subTest(path=path):
+                changes = [haipro_hot.GitChange("R", "docs/retired.md", path),
+                           haipro_hot.GitChange("M", "system/agent-app/index.ts")]
+                plan = haipro_hot.plan_hot_ship(changes, shell_backend=lambda _: "tree")
+                self.assertTrue(plan["blocked"])
+                self.assertTrue(plan["requires_reboot"])
+                self.assertEqual(plan["execution_tracks"], [haipro_hot.TRACK_APEX_ROM])
+                self.assertTrue(all(step.get("advisory") for step in plan["commands"]))
+
+    def test_deleted_or_moved_boot_inputs_block_mixed_release_before_any_command(self):
+        for change in (
+            "D\0flavors/haipro/liveos/shell/guard.sh\0",
+            "R100\0flavors/haipro/liveos/shell/haipro-shell-guard.rc\0docs/old.md\0",
+            "R090\0docs/old.md\0vendor/bin/hw/camera-provider\0",
+            "C100\0firmware/modem.bin\0docs/old.dat\0",
+        ):
+            def runner(cmd, **kwargs):
+                self.assertEqual(cmd[0], "git", "blocked plan tried to execute a shipping command")
+                return _completed(change + "M\0system/agent-app/index.ts\0"
+                                  "M\0system/assistant/broker/org/agentos/lab/OtaSelfTest.java\0")
+
+            with self.subTest(change=change), contextlib.redirect_stdout(io.StringIO()) as buf:
+                rc = haipro_hot.main(["ship", "--hot", "--json", "--no-untracked"], runner=runner)
+                self.assertEqual(rc, 3)
+                plan = json.loads(buf.getvalue())
+                self.assertEqual(set(plan["raw_tracks"]), {
+                    haipro_hot.TRACK_L2_HBC, haipro_hot.TRACK_BG_DAEMON, haipro_hot.TRACK_APEX_ROM,
+                })
+                self.assertEqual(plan["execution_tracks"], [haipro_hot.TRACK_APEX_ROM])
+                self.assertTrue(all(c.get("advisory") for c in plan["commands"]))
+
     def test_kotlin_plus_js_upgrades_to_priv_app_overlay(self):
         changes = haipro_hot.parse_git_name_status(
             "M\tsystem/agent-app/modules/taku-agent/android/src/main/java/Bridge.kt\n"

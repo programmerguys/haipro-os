@@ -90,6 +90,13 @@ class MinusOneShellSession(
     pushVisibility()
   }
 
+  /** The pool dropped its window, but the broker still needs visibility to wake it on the next swipe. */
+  fun onSuspended(id: Long): Boolean {
+    if (phase != Phase.LIVE || id != sessionId) return false
+    phase = Phase.ATTACHING
+    return true
+  }
+
   fun onSurface(id: Long) {
     if (!connected) return
     sessionId = id

@@ -1,3 +1,8 @@
+# The isolated region evaluator exposes one JNI method by its fully qualified name.
+-keep class org.agentos.agent.bridge.regions.RegionProgramService {
+  public <init>();
+  native <methods>;
+}
 # Hot-bundle split loader (hotbundle/HotBundleSplitLoader.kt) reaches these private members by name
 # through reflection. R8 would otherwise rename or strip them in a minified release and the L2 split
 # loader would silently stay uninstalled (split slots unlaunchable). Keep the names exactly as

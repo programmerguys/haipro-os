@@ -1,9 +1,11 @@
-# livedata/* — the live data bus: the numbers every live surface shows
+# livedata/* — topics for subscribed surfaces
 
-A live surface (the desktop, the lock canvas, the island, the control center, a system tool) is written once with
-`liveui/*`. What it shows that changes — a flight's gate, a countdown target, a focus session, the next meeting, the
-weather, the island's line — lives on the bus, one **topic** per thing. `livedata/set` reaches every surface reading
-that topic in about a second: no compile, no hot patch, no new version on the personal branch.
+Check [Home mode](home.md) and the authoritative source. An isolated [region](regions.md)
+subscribes through [inputs.topics](region-inputs.md) and sees only the chosen topics in
+`input.facts.topics`. Updating a subscribed topic can refresh visible code without compilation.
+A bus write cannot install code or create a Home item. Home reads Feed from the original repository.
+Broker reads list broker entries. The app merges them with local values, including region actions
+on `region.<target>`. Do not overwrite those local publications.
 
 Each action is a `content call` on `content://org.agentos.assistant.open-access` (see "How to call" in
 [../SKILL.md](../SKILL.md)).
@@ -20,7 +22,6 @@ hp livedata/get '{"topic":"trip.flight"}'
 hp livedata/list
 hp livedata/set '{"topic":"island","value":null}'       # null clears one topic
 hp livedata/clear '{"topic":"trip.flight"}'             # same
-hp livedata/clear                                       # every topic (the mode is over)
 hp livedata/status                                      # {seq, topics, delivered, error}
 ```
 
@@ -34,8 +35,8 @@ hp livedata/status                                      # {seq, topics, delivere
 | `livedata/clear` | optional `topic` (none: all) | `{seq, delivered}` |
 | `livedata/status` | — | `{schema, seq, boot, topics, delivered, error}` |
 
-`entry` is `{value, at, ttlMs, source}`. `delivered: false` means TakuAgent has not run yet (its `files/live_data/`
-does not exist); the next call delivers again.
+`entry` is `{value, at, ttlMs, source}`. `delivered: false` means delivery is pending. Check
+`livedata/status` and its error. A positive delivery receipt confirms the bus file, not a rendered view.
 
 ## Topic names and limits
 
@@ -47,7 +48,12 @@ Reserved topics the system itself reads or writes:
 
 | Topic | Who | Shape |
 | --- | --- | --- |
-| `feed.cards` | written by Home (FeedBusMirror.kt) from the feed provider (Taku Memory reminders, dining, `feed/publish`) | `{pins: [card], cards: [card]}`, card `{id, app, summary, label, detail, value, createdAt}`, at most 12 |
+| `feed.cards` | written by Home (FeedBusMirror.kt) from the feed provider (Taku Memory reminders, dining, `feed/publish`) | `{pins: [card], cards: [card]}`, card `{id, app, summary, label, detail, value, createdAt, publisherKey?, motionKey?, quantityId?}`, at most 12 |
+
+For the classic React Feed use `readFeed` in `src/minusone/feedModel.ts`. Keep its `objectId` as the
+view key across layout or code changes. Provider calls use `id`. Set `pin.quantityId` on the
+original card only for measurements, never IDs or dates. Compare trends only for the same
+field and unit. These display hints cannot authorize an action.
 
 ## Reading a topic in a surface
 

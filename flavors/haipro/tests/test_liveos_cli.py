@@ -13,6 +13,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from unittest import mock
 
 HAIPRO = pathlib.Path(__file__).resolve().parents[1]
 REPO_ROOT = HAIPRO.parents[1]
@@ -168,11 +169,11 @@ class ShellWarmCutChannelTest(unittest.TestCase):
         self.assertEqual(plan["shell_backend"], "prebuilt")
         self.assertEqual(plan["execution_tracks"], [haipro_hot.TRACK_BG_DAEMON, haipro_hot.TRACK_SHELL_WARM])
         shell = [c for c in plan["commands"] if c["track"] == haipro_hot.TRACK_SHELL_WARM]
-        self.assertEqual([c["step"] for c in shell], ["shell_build_launcher", "shell_cut_launcher", "shell_build_systemui", "shell_cut_systemui"])
+        self.assertEqual([c["step"] for c in shell], ["shell_build_launcher", "shell_build_systemui", "shell_cut_launcher", "shell_cut_systemui"])
         self.assertFalse(any(c.get("advisory") for c in shell))
         self.assertIn("--backend prebuilt", " ".join(shell[0]["cmd"]))
-        self.assertEqual(shell[1]["cmd"][-2:], ["--serial", "PIXEL9USB"])
-        self.assertTrue(shell[1]["cmd"][shell[1]["cmd"].index("--apk") + 1].endswith("shell/launcher/launcher.apk"))
+        self.assertEqual(shell[2]["cmd"][-2:], ["--serial", "PIXEL9USB"])
+        self.assertTrue(shell[2]["cmd"][shell[2]["cmd"].index("--apk") + 1].endswith("shell/launcher/launcher.apk"))
         single = _plan(["image/launcher/navbar.patch"], shell_backend=lambda root: "tree")
         self.assertEqual(single["decision"], "route_shell_warm_cut")
 
@@ -226,16 +227,52 @@ class ShellWarmCutChannelTest(unittest.TestCase):
 
 
 class LiveKernelRoutingTest(unittest.TestCase):
-    def test_kernel_sources_ride_the_app_and_broker_lanes(self):
+    def test_shared_kernel_prepares_both_shells_before_any_broker_or_agent_push(self):
         path = "system/live-kernel/java/com/haipro/live/LiveKernel.java"
         self.assertEqual(haipro_hot.classify_path(path), haipro_hot.TRACK_PRIV_APP)
-        self.assertEqual(haipro_hot.classify_path_tracks(path), [haipro_hot.TRACK_PRIV_APP, haipro_hot.TRACK_BG_DAEMON])
-        plan = _plan([path], device="PIXEL9USB")
+        self.assertEqual(haipro_hot.classify_path_tracks(path), [
+            haipro_hot.TRACK_PRIV_APP, haipro_hot.TRACK_BG_DAEMON, haipro_hot.TRACK_SHELL_WARM,
+        ])
+        plan = _plan([path, "system/assistant/src/Service.java"], device="PIXEL9USB", shell_backend=lambda _: "tree")
         self.assertFalse(plan["blocked"])
-        self.assertEqual(plan["execution_tracks"], [haipro_hot.TRACK_BG_DAEMON, haipro_hot.TRACK_PRIV_APP])
+        self.assertEqual(plan["execution_tracks"], [
+            haipro_hot.TRACK_BG_DAEMON, haipro_hot.TRACK_PRIV_APP, haipro_hot.TRACK_SHELL_WARM,
+        ])
         steps = [c["step"] for c in plan["commands"]]
+        self.assertEqual(steps[:2], ["shell_build_launcher", "shell_build_systemui"])
+        self.assertEqual(steps[-2:], ["shell_cut_launcher", "shell_cut_systemui"])
         self.assertIn("build_broker_jar", steps)
         self.assertIn("push_priv_app_agent", steps)
+        self.assertIn("push_priv_app_assistant", steps)
+
+    def test_generated_patch_exclusions_and_source_languages(self):
+        root = "system/live-kernel/java/com/haipro/live/"
+        for rel in ("policy/PolicyCli.java", "policy/PolicyReplay.java", "state/AgentCells.java"):
+            with self.subTest(rel=rel):
+                plan = _plan([root + rel], shell_backend=lambda _: None)
+                self.assertFalse(plan["blocked"])
+                self.assertEqual(plan["execution_tracks"], [haipro_hot.TRACK_BG_DAEMON, haipro_hot.TRACK_PRIV_APP])
+        self.assertEqual(haipro_hot.classify_path_tracks(root + "AgentOnly.kt"), [haipro_hot.TRACK_PRIV_APP])
+
+    def test_missing_shell_backend_or_stale_generated_patch_prevents_partial_release(self):
+        path = "system/live-kernel/java/com/haipro/live/policy/PolicyHost.java"
+        plan = _plan([path], shell_backend=lambda _: None)
+        self.assertTrue(plan["blocked"])
+        self.assertTrue(all(c.get("advisory") for c in plan["commands"]))
+        with mock.patch.object(haipro_hot.verify_consumers, "preflight", return_value=["launcher: stale"]) as verify:
+            plan = _plan([path, "system/agent-app/index.ts"], shell_backend=lambda _: "tree")
+            verify.assert_called_once_with(REPO_ROOT, ["launcher", "systemui"])
+        self.assertTrue(plan["blocked"])
+        self.assertIn("SHELL_SOURCE_MISMATCH", plan["warnings"][0])
+        self.assertTrue(all(c.get("advisory") for c in plan["commands"]))
+
+    def test_shared_island_glue_matches_both_shells_even_after_rename(self):
+        path = "system/island/src/com/haipro/live/shell/ShellLivePolicy.java"
+        changes = haipro_hot.parse_git_name_status(f"R100\0{path}\0docs/retired.md\0M\0image/recents/manifest.json\0")
+        plan = haipro_hot.plan_hot_ship(changes, shell_backend=lambda _: None)
+        self.assertTrue(plan["blocked"])
+        self.assertEqual([c["step"] for c in plan["commands"] if c["step"].startswith("shell_build_")],
+                         ["shell_build_launcher", "shell_build_systemui"])
 
     def test_kernel_tests_docs_and_scripts_are_not_runtime(self):
         for path in ("system/live-kernel/README.md", "system/live-kernel/test.sh", "system/live-kernel/tests/PolicyParserTest.java",

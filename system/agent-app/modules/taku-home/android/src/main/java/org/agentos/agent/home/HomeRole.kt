@@ -1,5 +1,6 @@
 package org.agentos.agent.home
 
+import android.app.ActivityManager
 import android.app.role.RoleManager
 import android.content.BroadcastReceiver
 import android.content.ComponentName
@@ -75,6 +76,30 @@ object HomeRole {
 class HomeRoleReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
     val pending = goAsync()
+    if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) hideLegacyConversation(context)
     HomeRole.claim(context) { pending.finish() }
+  }
+
+  // An upgrade can retain a launcher task's original base intent even when the new
+  // manifest excludes future tasks. Change only its visibility, preserving the task and draft.
+  private fun hideLegacyConversation(context: Context) {
+    val conversation = ComponentName(context.packageName, "org.agentos.agent.MainActivity")
+    val tasks = try {
+      context.getSystemService(ActivityManager::class.java)?.appTasks.orEmpty()
+    } catch (error: RuntimeException) {
+      Log.w("TakuSystemEntry", "Cannot check conversation tasks on update", error)
+      return
+    }
+    for (task in tasks) {
+      try {
+        val base = task.taskInfo?.baseIntent ?: continue
+        if (base.component == conversation && base.flags and Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS == 0) {
+          task.setExcludeFromRecents(true)
+        }
+      } catch (error: RuntimeException) {
+        // A task may disappear between enumeration and the binder call.
+        Log.w("TakuSystemEntry", "Cannot update conversation task visibility", error)
+      }
+    }
   }
 }

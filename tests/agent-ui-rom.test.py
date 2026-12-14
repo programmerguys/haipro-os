@@ -52,6 +52,27 @@ class AgentUiInputContract(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'file set differs'):
             UI['validate_inputs'](self.root)
 
+    def test_shared_kernel_source_add_edit_and_removal_invalidate_the_pin(self):
+        name = 'system/live-kernel/java/com/haipro/live/LiveKernel.java'
+        self.assertEqual(UI['source_paths']([name, 'system/live-kernel/tests/ReplayTest.java']), [name])
+        path = self.root / name
+        path.parent.mkdir(parents=True)
+        path.write_text('class LiveKernel {}')
+        self.manifest['files'].append({'path': name})
+        self.save_manifest()
+        with self.assertRaisesRegex(ValueError, 'file set differs'):
+            UI['validate_inputs'](self.root)
+        self.lock['sourceInputs'][name] = UI['sha'](path.read_bytes())
+        self.save_lock()
+        UI['validate_inputs'](self.root)
+        path.write_text('class LiveKernel { int changed; }')
+        with self.assertRaisesRegex(ValueError, 'source differs'):
+            UI['validate_inputs'](self.root)
+        self.manifest['files'].pop()
+        self.save_manifest()
+        with self.assertRaisesRegex(ValueError, 'file set differs'):
+            UI['validate_inputs'](self.root)
+
     def test_shared_island_wire_is_an_apk_input(self):
         name = 'system/island/src/org/agentos/island/IslandContentProtocol.java'
         self.assertEqual(UI['source_paths']([name, 'system/island/src/com/android/systemui/IslandEngine.kt']), [name])

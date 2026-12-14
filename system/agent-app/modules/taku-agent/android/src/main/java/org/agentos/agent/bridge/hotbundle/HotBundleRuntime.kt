@@ -169,6 +169,7 @@ object HotBundleRuntime {
       val cutter = coordinator!!
       autoCut = HotCutAutoTrigger(onIo, allowed = { autoCutAllowed(created) }, cut = { cutter.hotCut() }, log = { Log.i(TAG, it) })
       watchInbox(application, onIo)
+      org.agentos.agent.bridge.systemcode.SystemPrograms.restore(application)
     }
     application.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
       override fun onActivityResumed(activity: Activity) {
@@ -209,6 +210,7 @@ object HotBundleRuntime {
       splitSupported = { splitLoaderInstalled },
       // APK upgraded / reinstalled since the slots were written: they are reset to the APK bundle.
       apkFingerprint = ApkFingerprint.current(context),
+      onGoldenLock = ::retirePrograms,
     )
   }
 
@@ -272,6 +274,9 @@ object HotBundleRuntime {
       }
       plan to persisted
     }
+    // Persist the global lock first. Include jobs restored by Android before any view mounts.
+    // Retirement also runs when persisting the manual escape fails.
+    if (event == null) retirePrograms()
     Log.w(TAG, "escape hatch ($trigger): golden shell ${when { current == null -> "n/a (hot bundles off)"; event != null -> "locked"; else -> "lock NOT persisted" }}; was ${running?.slot?.id ?: "-"}(${running?.buildId})")
     if (running != null && running.slot != Slot.BUILTIN) {
       if (event != null) {
@@ -416,6 +421,11 @@ object HotBundleRuntime {
   /** True when hot bundles are on in this process (a trusted key, not disabled); no disk access. */
   fun hotCutEnabled(): Boolean = coordinator != null
 
+  /** A regional signature never authorizes a launch during global recovery. Worker callers only. */
+  fun regionsAllowed(): Boolean = try {
+    manager?.let { it.enabled && it.state().goldenLock == null } == true
+  } catch (_: Exception) { false }
+
   /** Fine-grained snapshot store; null (and every call a no-op) while hot bundles are off. */
   fun snapshotStore(): HotCutStateSnapshot? = snapshot
 
@@ -489,6 +499,14 @@ object HotBundleRuntime {
     Thread.setDefaultUncaughtExceptionHandler { thread, error ->
       recordCrash()
       previous?.uncaughtException(thread, error)
+    }
+  }
+
+  private fun retirePrograms() {
+    try {
+      org.agentos.agent.bridge.systemcode.SystemPrograms.retire()
+    } finally {
+      org.agentos.agent.bridge.regions.RegionRuntime.retire(appContext)
     }
   }
 

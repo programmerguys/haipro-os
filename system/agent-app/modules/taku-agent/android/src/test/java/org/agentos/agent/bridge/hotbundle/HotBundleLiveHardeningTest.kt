@@ -192,6 +192,45 @@ class HotBundleLiveHardeningTest {
     assertNotNull(m.state().goldenLock)
   }
 
+  @Test fun restoredOwnerRetiresOnColdResolutionEvenWithoutAWatchdogCallback() {
+    val previous = manager()
+    firstFault(previous)
+    previous.stageOk("uncommitted", 3)
+    time.advance(10)
+    previous.resolveForLaunch(armed = true)
+    time.advance(100)
+    // The service restored before React requested a bundle in the new process.
+    var retired = 0
+    var sawGuard = false
+    lateinit var next: HotBundleSlotManager
+    next = HotBundleSlotManager(root, HotBundleVerifier(signer.trust), { time.now },
+      apkFingerprint = APK_1, onGoldenLock = {
+        retired++
+        // Reenter the manager. Holding the file lock here would break the callback.
+        sawGuard = next.resolveForLaunch(false).slot == Slot.BUILTIN && next.state().goldenLock != null
+      })
+    assertEquals(Slot.BUILTIN, next.resolveForLaunch().slot)
+    assertTrue(sawGuard)
+    assertEquals(1, retired)
+    next.resolveForLaunch()
+    assertEquals(1, retired)
+  }
+
+  @Test fun crashAndManualRecoveryNotifyOncePerPersistedTransition() {
+    var retired = 0
+    val m = HotBundleSlotManager(root, HotBundleVerifier(signer.trust), { time.now },
+      apkFingerprint = APK_1, onGoldenLock = { retired++ })
+    firstFault(m)
+    assertEquals(0, retired)
+    m.resolveForLaunch()
+    time.advance(200)
+    m.recordCrash()
+    assertEquals(1, retired)
+    assertTrue(m.clearGoldenLock("test"))
+    m.escapeToGolden("test")
+    assertEquals(2, retired)
+  }
+
   @Test fun aTrialThatDiedBeforeItsFirstFrameCountsAsAFault() {
     val m = manager()
     m.ship("good", 1)

@@ -215,6 +215,7 @@ class IslandPresenter @Inject constructor(
             // One activity: nothing to switch to, and no error toast for the gesture.
             next = { if (statusShown) lock.dismiss() else engine.command("next", null, null) },
             hide = { if (statusShown) lock.dismiss() else selected?.let { invoke("dismiss", it) } },
+            settled = { handler.post { engine.gestureFinished() } },
         )
         view.addView(capsule, FrameLayout.LayoutParams(dp(180), dp(28), Gravity.CENTER))
         // The line above the capsule (it lies on the capsule's lower edge, contract 2.6); its halo below it.
@@ -243,7 +244,9 @@ class IslandPresenter @Inject constructor(
         IslandPresentationOwnership.show(null)
     }
 
-    override fun render(activities: List<IslandStore.Entry<IslandActivity>>) {
+    override fun touching() = capsule?.touching == true
+
+    override fun render(activities: List<IslandStore.Entry<IslandActivity>>, orderOnly: Boolean) {
         items = activities
         val old = items.find { it.key == selected }
         val first = items.firstOrNull()
@@ -256,7 +259,8 @@ class IslandPresenter @Inject constructor(
         // choice holds unless the new head is alerting.
         val holding = restoring != null && old != null && old.key == explicitKey &&
             !(first != null && first.alertUntil > SystemClock.elapsedRealtime())
-        if (old == null || (overtaken && !holding)) {
+        val keep = IslandOrder.protectSelection(orderOnly, explicitKey != null && explicitKey == selected, card != null)
+        if (old == null || (overtaken && !holding && !keep)) {
             if (selected != first?.key && card != null) collapse("priority_changed")
             selected = first?.key
             explicitKey = null

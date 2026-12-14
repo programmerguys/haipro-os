@@ -16,6 +16,43 @@ class LiveDataBusTest {
 
   private fun topics(): JSONObject = bus.snapshot().getJSONObject("topics")
 
+  @Test fun coldMirrorCannotOvertakeANewerWriterWithTheSameOldFact() {
+    var writes = 0
+    val original = """{"rows":[{"a":1,"b":"x"}],"more":false}"""
+    val reordered = """{"more":false,"rows":[{"b":"x","a":1}]}"""
+    assertNull(bus.mirror("list",original) { writes++ })
+    val bytes = bus.localJson()
+    now = 3_000
+    val cold = LiveDataBus { now }
+    cold.restoreLocal(bytes)
+    cold.offerBroker(brokerDoc(1,topics = """{"list":{"at":2000,"value":42}}"""))
+    val before = cold.captureResolution().first
+    var invalidations = 0
+    cold.listenResolutionInputs { invalidations++ }
+    assertNull(cold.mirror("list",reordered) { writes++ })
+    assertEquals(1,writes)
+    assertEquals(0,invalidations)
+    assertEquals(before,cold.captureResolution().first)
+    assertEquals(bytes,cold.localJson())
+    assertEquals(42,cold.snapshot().getJSONObject("topics").getJSONObject("list").getInt("value"))
+    assertNull(cold.mirror("list",reordered.replace("false","true")) { writes++ })
+    assertEquals(2,writes)
+    assertEquals(1,invalidations)
+    assertEquals("app",cold.snapshot().getJSONObject("topics").getJSONObject("list").getString("source"))
+  }
+
+  @Test fun ordinaryHeartbeatAndChangingExpiryRemainWrites() {
+    var writes = 0
+    assertNull(bus.set("x","42",30))
+    now += 4
+    assertNull(bus.mirror("x","42") { writes++ })
+    assertEquals(1,writes)
+    assertEquals(0,topics().getJSONObject("x").getLong("ttlMs"))
+    now += 40
+    assertNull(bus.set("x","42"))
+    assertEquals(now,topics().getJSONObject("x").getLong("at"))
+  }
+
   @Test fun brokerSnapshotsOnlyMoveForwardWithinOneBoot() {
     assertTrue(bus.offerBroker(brokerDoc(2, topics = """{"trip.flight":{"value":{"gate":"112"},"at":900}}""")))
     assertFalse("an older seq is ignored", bus.offerBroker(brokerDoc(1, topics = """{"trip.flight":{"value":{"gate":"9"},"at":950}}""")))

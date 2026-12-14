@@ -2,6 +2,7 @@ package org.agentos.lab
 
 import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONTokener
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -286,7 +287,36 @@ internal class SystemAi {
 
         @JvmField val composing = Semaphore(1)
 
-        // Generated UI is untrusted JSONL that the app validates; the prompt is the app's catalog, not a privilege.
+        // The signed gateway selects the catalog separately. Text inside a prompt cannot enable search.
+        @JvmStatic
+        @Throws(Exception::class)
+        fun onboardUi(request: JSONObject, model: OnboardGenerator.Model, photos: OnboardGenerator.Photos,
+                      verify: Runnable): JSONObject? {
+            if (request.opt("catalogVersion") != "liveos.onboard.v1") return null
+            val event = try {
+                val input = JSONTokener(request.getString("prompt"))
+                val parsed = input.nextValue()
+                if (parsed !is JSONObject || input.nextClean() != '\u0000') throw IOException("ONBOARD_INVALID_INPUT")
+                parsed
+            } catch (_: org.json.JSONException) {
+                throw IOException("ONBOARD_INVALID_INPUT")
+            }
+            val allowed = event.optJSONObject("capabilities")?.opt("publicImageSearch") == true
+            // The generator recovers from a photo service IOException. A settings change must abort instead.
+            fun checkSearch() {
+                if (!allowed) throw SecurityException("ONBOARD_SEARCH_DISABLED")
+                try { verify.run() } catch (e: IOException) { throw IllegalStateException("ONBOARD_CANCELLED", e) }
+            }
+            return OnboardGenerator.generate(request.getString("instructions"), event, { instructions, parts ->
+                verify.run()
+                model.complete(instructions, parts).also { verify.run() }
+            }, { query ->
+                checkSearch()
+                try { photos.search(query) } finally { checkSearch() }
+            })
+        }
+
+        // The app must validate generated JSONL or TSX. This entry point never executes or publishes it.
         @JvmStatic
         @Throws(Exception::class)
         fun ui(p: JSONObject): JSONObject {
@@ -299,14 +329,18 @@ internal class SystemAi {
             if (!composing.tryAcquire()) throw ImeReplyError("rate_limited", "UI generation is in progress. Please wait")
             try {
                 admit("agent-ui")
-                current("agent-ui", selected.getLong("revision"))
-                val response = chat(model, instructions, JSONArray().put(JSONObject().put("type", "text").put("text", prompt)), 3000)
-                val text = completion(response)
-                current("agent-ui", selected.getLong("revision"))
+                val revision = selected.getLong("revision")
+                current("agent-ui", revision)
+                val result = onboardUi(p, { framing, parts ->
+                    AgyOneShot.complete(model, framing, parts, UI_TIMEOUT_MS)
+                }, OnboardPhotos::search) { current("agent-ui", revision) } ?: run {
+                    val response = chat(model, instructions, JSONArray().put(JSONObject().put("type", "text").put("text", prompt)), 3000)
+                    JSONObject().put("text", completion(response)).put("usage", response.optJSONObject("usage") ?: JSONObject())
+                }
+                current("agent-ui", revision)
                 record("agent-ui", model, started, "completed")
-                val usage = response.optJSONObject("usage")
-                return JSONObject().put("text", text).put("model", model).put("elapsedMs", android.os.SystemClock.elapsedRealtime() - started)
-                    .put("usage", usage ?: JSONObject())
+                if (!result.has("usage")) result.put("usage", JSONObject())
+                return result.put("model", model).put("elapsedMs", android.os.SystemClock.elapsedRealtime() - started)
             } catch (e: Exception) {
                 record("agent-ui", model, started, "failed", errorCode(e))
                 throw e

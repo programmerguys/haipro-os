@@ -1,6 +1,6 @@
 import {AppRegistry} from 'react-native';
 import 'expo-router/entry';
-import MinusOneChatRoot from './src/minusone/MinusOneChatRoot';
+import MinusOneFeedRoot from './src/minusone/MinusOneFeedRoot';
 import LiveHomeRoot from './src/livehome/LiveHomeRoot';
 import LiveLockCanvasRoot from './src/liveapps/LiveLockCanvasRoot';
 import LiveSysAppsRoot from './src/liveapps/LiveSysAppsRoot';
@@ -18,12 +18,8 @@ if (__DEV__) {
 // L2 hot cut (M1.3): animation barrier participant + Animated tracking; a no-op unless hot bundles are on.
 installHotCut();
 
-// Living OS: no prefab Feed cards or Panel pages. The conversation (the app's router root and the -1 page) plus the
-// live shell, every surface of which an Agent rewrites through liveui/* and feeds through the live data bus.
-//
-// The embedded -1 page (opt-in on Home); served by TakuSurfaceBroker on this same React host. The registered name
-// stays `MinusOneFeed`: it is the native surface contract (modules/taku-home/surface-broker.contract.json).
-AppRegistry.registerComponent('MinusOneFeed', () => MinusOneChatRoot);
+// Feed owns Home's -1 surface. The system assistant owns conversation and draft state.
+AppRegistry.registerComponent('MinusOneFeed', () => MinusOneFeedRoot);
 // The live main desktop (opt-in on Home, files/live_home_surface); Home's native desktop is its fallback.
 AppRegistry.registerComponent('LiveHomeRoot', () => LiveHomeRoot);
 // Live lock-screen information canvas (never the unlock itself: Keyguard, calls and emergency stay native)

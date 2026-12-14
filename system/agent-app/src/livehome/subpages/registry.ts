@@ -21,7 +21,7 @@
  *     {id: 'flight', title: '航班', placement: 'after', component: FlightBoard},
  *   ];
  *
- * `before` puts the page left of the icons, `after` right of them; the icon page itself never changes. Each page
+ * Use `after` for new boards. Older `before` boards lead the same list to the right of the icons. Each page
  * runs inside its own error boundary: a page that throws shows a small fallback card, the desktop keeps working.
  * To remove a board, delete its entry here and its file (`liveui/write {delete: true}`), then `liveui/apply`;
  * `liveui/undo` / `liveui/revert` take both back in one step.

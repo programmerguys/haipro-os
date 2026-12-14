@@ -318,6 +318,29 @@ const PHONE = [
   app('org.agentos.proactivity', 'Taku Proactivity'), app('org.agentos.surfaces', 'Taku Surfaces'),
 ];
 
+test('a live upgrade removes only the system conversation and keeps Live Lab and custom folders', () => {
+  const home = 'org.agentos.agent';
+  const agent = app(home, 'Agent', home + '.MainActivity');
+  const lab = app(home, 'Live Lab', home + '.bridge.livelab.LiveLabActivity');
+  const memory = app('org.agentos.memory', 'M');
+  const surfaces = app('org.agentos.surfaces', 'S');
+  const apps = [agent, lab, memory, surfaces];
+  const clean = arrange(apps, emptyLayout());
+  assert.deepEqual(labels(clean.slots), ['Live Lab', '[Taku: M, S]']);
+  const previous = arrange([memory, surfaces], emptyLayout()).layout;
+  previous.order.unshift(appKey(agent));
+  previous.folders[TAKU_FOLDER.id].apps.push(appKey(lab));
+  const upgraded = arrange(apps, previous);
+  assert.deepEqual(labels(upgraded.slots), ['[Taku: M, S]', 'Live Lab']);
+  assert.ok(sameArrangement(upgraded.layout, arrange(apps.slice(1), upgraded.layout).layout));
+  const custom = {...emptyLayout(), order: [folderKey('mine')], folders: {mine: {name: 'My apps', apps: [appKey(lab), appKey(agent), appKey(memory)]}}};
+  const restored = arrange(apps, custom);
+  assert.deepEqual(labels(restored.slots), ['[My apps: Live Lab, M]', 'S']);
+  assert.deepEqual(restored.layout.folders.mine.apps, [appKey(lab), appKey(memory)]);
+  const other = app('org.example', 'Notes', 'org.example.MainActivity');
+  assert.deepEqual(labels(arrange([app(home, 'Agent', '.MainActivity'), lab, other], emptyLayout()).slots), ['Live Lab', 'Notes']);
+});
+
 test('a first layout is the stock one: the core four, then by name, the Taku apps in one folder at the ninth slot', () => {
   const {slots, layout} = arrange(PHONE, emptyLayout());
   assert.deepEqual(labels(slots), [
@@ -439,9 +462,20 @@ test('every bridge call is wired: list, layout, package changes, launch, app inf
   assert.match(root, /const arranged = arrange\(desk\.apps, ungroup\(current, id\)\);\n {4}saved\.current = arranged\.layout;\n {4}setDesk\(\{\.\.\.desk, slots: arranged\.slots\}\);\n {4}void bridge\.saveLayout\(arranged\.layout\);/);
 });
 
+test('the base build ships no personal layout, and only an owned desktop can replace the main page', () => {
+  assert.match(read('desktopProgram.ts'), /personalProgram: HomeProgram \| null = null/);
+  assert.match(root, /personalProgram && ownsDesktop\(personalProgram\.revision\)/);
+  const selected = root.indexOf('if (personalProgram');
+  assert.ok(selected > root.indexOf('if (props.onboardId)') && selected > root.indexOf('if (props.calendar)'));
+  assert.ok(selected < root.indexOf('const desktop = <LiveHomeDesktop'));
+});
+
 test('the page adds nothing to the stock desktop: no header, clock, search, dock, mode switch or edge fade', () => {
   // subpages/ holds the boards an agent adds beside the icon page (empty registry as shipped: subpages.test.mjs).
-  assert.deepEqual(readdirSync(here).sort(), ['HomeBridge.ts', 'LiveHomeParts.tsx', 'LiveHomeRoot.tsx', 'homeBridgeContract.ts', 'liveHomeGrid.ts', 'liveHomeTheme.ts', 'livehome.test.mjs', 'shots', 'subpages', 'subpages.test.mjs']);
+  const personalHost = ['PersonalDesktop.tsx', 'desktopContract.ts', 'desktopProgram.ts', 'personalDesktop.test.mjs'];
+  assert.deepEqual(readdirSync(here).sort(), [
+    ...PAGE_FILES, ...personalHost, 'livehome.test.mjs', 'shots', 'subpages', 'subpages.test.mjs',
+  ].sort());
   for (const file of PAGE_FILES) {
     const source = read(file);
     assert.doesNotMatch(source, /Orbit|Masthead|ControlCapsule|SearchField|TextInput|EdgeBlur|PanResponder|useClock|clockText/, `${file}: nothing but the desktop`);

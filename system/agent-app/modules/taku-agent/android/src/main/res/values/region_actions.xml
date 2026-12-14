@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- A custom operation on a virtual control must never masquerade as scrolling. -->
+    <item type="id" name="region_swipe_left" />
+    <item type="id" name="region_swipe_right" />
+    <item type="id" name="region_swipe_up" />
+    <item type="id" name="region_swipe_down" />
+</resources>

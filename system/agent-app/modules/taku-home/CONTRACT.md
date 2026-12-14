@@ -1,37 +1,44 @@
 # Taku Home feed contract (`taku.feed-card/1`)
 
-> **Living OS (2026-12-12): the feed is data only.** Home no longer draws a Feed page, the `TakuFeedCard` and
-> `TakuPanel` React roots, the `taku-feed-1` renderer (`src/feed/`), Panel pages and `feed/generate` (with its
-> `TakuFeedGeneration` headless task) are gone. The provider (`content://org.agentos.agent.home-feed`), the card
-> schema, storage, pins, removal, events and intents below are unchanged for publishers (Taku Memory, dining,
-> Agents), and `feed/FeedBusMirror.kt` projects the held cards onto the live data bus topic `feed.cards`
-> (`haipro.live-data/1`, modules/taku-agent `liveshell/data/`), where any live surface an Agent writes can show
-> them. The -1 page (`MinusOneFeed`) is the conversation only. Sections on rendering below are historical.
+The default [Single Home](../../../assistant/assets/skills/haipro-live-os/references/home.md)
+reads the same feed data for Saved, search and the current item. Its optional app shortcuts
+and foreground selection do not change the classic layout or the publisher's pins.
 
-The feed is one pipeline with replaceable sources:
+In classic mode, Feed is the page to the left of the desktop. Tap the system assistant entry at the bottom of Home or Feed
+to resume the full conversation. Double-tap for quick text
+input and hold for voice. Browsing Feed leaves the conversation alone.
 
-```text
-Memory reminders (`feed/publish`) ─┐
-agent `content call … publish`     ├─► FeedCard (this contract) ─► FeedRepository ─► Compose shell + RN card body
-future recommendation source      ─┘                                   ▲
-                                          content://org.agentos.agent.home-feed (Agent)
-```
+## Surfaces and state
 
-The native shell (Kotlin + Compose, `org.agentos.agent.home`) owns the page, the
-glass card surface, ordering, paging, pinning, removal, long-press, blur and
-animation. The card **body** is AI-generatable UI and is rendered by React Native
-with `@json-render` from `ui.spec`. Pinned pills are rendered natively from `pin`.
+First-run setup owns Home until entry or a session fallback. No pending marker,
+including `all_set`, opens Feed or publishes a card. The shared `LiveHomeRoot`
+renders [Onboard.tsx](../../src/liveonboard/Onboard.tsx) with its own answers from
+[`content://org.agentos.agent.home-onboarding`](../../../assistant/assets/skills/taku-open-access/SKILL.md#first-run-onboarding).
+Resetting onboarding clears those answers and leaves Feed and pins intact.
 
-Production registers no in-process sample source. An empty Feed shows an **Ask Taku**
-invitation after loading succeeds, provided both the card list and pinned row are empty.
-The native invitation uses the shared Figma card tokens and opens the text composer;
-it is not a published FeedCard and never enters the database, event log, or pin/removal list.
-`feed/list.emptyState` exposes its text and action descriptor from the same `FeedState`
-as the GUI (otherwise `null`). Its action is `assistant/open {"mode":"text"}` on
-`content://org.agentos.agent.home-assistant`; `assistant/get` reads back `entry:"text"`.
-Loading failures keep their retry action (`feed/load-more`).
-Sample JSON remains a rendering/test fixture only. Upgrade retires source-only
-pins/removals and preserves published cards and their management state.
+`FeedRepository` owns published cards, pins, removals and events. Publishers such as
+Memory and Agents continue to use `content://org.agentos.agent.home-feed`. The
+`taku.feed-card/1` envelope below describes the stored data. Page layout and behavior
+live in the page source.
+
+* In classic mode, Compose reads the repository directly in `ui/NativeFeedPage.kt`. It is the default
+  and the fallback when the live surface cannot be displayed.
+* On API 35+, `files/minus_one_surface` enables the live page independently. An active
+  live desktop (`files/live_home_surface`) also enables it. The entire React Native
+  page, including gestures and layout, is editable in
+  [MinusOneFeedRoot.tsx](../../src/minusone/MinusOneFeedRoot.tsx), registered as `MinusOneFeed`.
+* `feed/FeedBusMirror.kt` publishes a bounded projection on the live data bus topic
+  `feed.cards`. It carries up to 12 summaries across `pins` and `cards`, pins first,
+  with `loading`, `endReached` and `error`. Text may be shortened. Use `feed/list` and
+  `feed/get` for the authoritative list and full card. The projection excludes
+  `ui.spec`, selections, action parameters and drafts.
+
+Tap a Feed item to expand its details, pin or unpin it, or remove it. Undo restores
+the last removed item using the same repository operation as `feed/restore`. Both
+surfaces and the provider share validation and storage. When no updates are available,
+the page shows an empty state. Sample
+JSON remains a test fixture. The legacy `feed/list.emptyState` descriptor can still
+offer `assistant/open {"mode":"text"}` to API clients. It is never a published item.
 
 ## FeedCard
 
@@ -60,6 +67,7 @@ pins/removals and preserves published cards and their management state.
     "label": "Jack",                     // ≤ 24 chars; may be omitted when "value" is set (weather: "23°")
     "detail": "Review mockups",          // optional ≤ 32 chars, second line
     "value": null,                       // optional display value: "23°", "8h21m", "4 min" (digits get display type)
+    "quantityId": null,                  // optional stable field ID for a quantity, e.g. "remaining"
     "icon": {"kind": "image", "src": "asset:feed/slack/avatar-jack.png", "shape": "circle"},
                                          // or {"kind": "pixel", "glyph": "car"} – see PixelGlyphs.kt
     "trailing": null                     // optional {"icon": "play", "actionId": "playPause"}
@@ -79,6 +87,22 @@ pins/removals and preserves published cards and their management state.
 }
 ```
 
+### Stable Feed identity
+
+Reuse the same card `id` for updates to one subject. Issue a fresh ID for another subject or
+account. `feed/publish` replaces the whole card, so submit its fields again on each update.
+Supply `pin.quantityId` only for a measured quantity. It must match `[A-Za-z0-9._:-]{1,48}`
+or be absent or null. Invalid identifiers return `INVALID_CARD`. Read it back with `feed/get`.
+Use a different field ID when the meaning or an implicit unit changes. Keep identifiers public
+and opaque. A gate, date, seat or order number must omit this field.
+
+The projection exposes `quantityId` when supplied and a derived `publisherKey` that scopes
+visual identity to the unshortened source fields. Renderers combine `id`, a colon and
+`publisherKey` when matching rows. Use the original `id` for repository operations.
+Publisher metadata is self-reported. It is never proof of ownership or permission.
+The same field and unit may indicate numeric direction. Without a field ID, both renderers
+only infer direction for a small set of familiar measurements under the same label.
+
 ### Intents
 
 | `intent.type` | Fields | Effect |
@@ -88,7 +112,7 @@ pins/removals and preserves published cards and their management state.
 | `open-url` | `url` (https) | Opens the URL. |
 | `share-text` | `package` (`com.whatsapp`), `text` | Opens WhatsApp's text share picker. The user chooses a recipient and sends from WhatsApp. |
 | `confirm-dining-share` | none | Home adds this action to OpenTable dining reservation cards. After sending to the original group, the user can confirm from the card or in a prompt opened by `feed/action`. |
-| `dismiss` | – | Removes the card (same path as long-press → Remove, including the dust animation). |
+| `dismiss` | – | Removes the card through the same repository operation as Remove on an expanded item. |
 | `none` | – | Accepted and recorded; used by sample cards whose real integration does not exist yet. |
 
 A card carrying a retired `panel` intent fails validation as `INVALID_CARD`; the old
@@ -99,30 +123,25 @@ Unavailable integrations must say so (`none` + a truthful prompt), never fake su
 
 ### Asset references
 
-Card-body image references accept `asset:feed/<path>` and `https://…`.
-HTTP URLs, including LAN addresses, are rejected without guessing a replacement URL.
-Bundled paths resolve to the APK asset `feed/<path>`. React Native decodes raster images;
-bundled SVG is read through `TakuHome.readAssetText`, and network SVG is fetched and rendered through `SvgAst`.
-SVG URLs use a `.svg` path suffix, optionally followed by a query or fragment.
-Remote SVG requires `image/svg+xml`, an HTTPS final response URL, a 10-second fetch deadline, and at most
-256 Ki characters (also rejects a declared Content-Length above 256 KiB). Only static
-geometry/text, gradients, masks and local fragment references are accepted; entities,
-external references, CSS, scripts, foreignObject and embedded images are rejected.
-Fetch requests redirect rejection, but React Native's XMLHttpRequest-backed fetch may follow
-HTTPS redirects before returning the final URL. Android release network policy blocks HTTP
-downgrades; do not claim that redirect rejection prevents all intermediate HTTPS requests.
-These are rendering checks; a failure uses the existing image error presentation.
-The developer web gallery may still serve bundled assets from its configured local server.
-The native `source.icon` and `pin.icon.src` metadata retain their separate envelope rules;
-these card-body rules do not add network-image rendering to native pin pills.
+`source.icon` and `pin.icon.src` retain their envelope validation. The old
+`TakuFeedCard` root and `taku-feed-1` card-body renderer are retired. The live
+page renders its own presentation from the summaries above.
 
 ## Native module `TakuHome`
 
-What remains for the chat: the `VoiceEffectExpoView` view, `readAssetText(path)` (sync → `string | null`, UTF-8
+The live page calls `feedAction(op, id)` for `pin`, `unpin`, `remove` and `restore`,
+and `feedAction("retry", "")` for a load retry. The promise resolves to `null` on
+success or a repository error code on failure. Unsupported operations return
+`INVALID_ACTION`. Membership changes use the GUI origin. This bridge never executes
+publisher-supplied intents. The corresponding provider calls are `feed/pin`,
+`feed/unpin`, `feed/remove`, `feed/restore` (each with `{"id":"…"}`) and
+`feed/load-more` (`{}`).
+
+Chat still uses the `VoiceEffectExpoView` view, `readAssetText(path)` (sync → `string | null`, UTF-8
 text of an APK asset under `feed/`, SVG only; chat cards draw `asset:feed/…` icons) and `openAiSetup(service)`.
 The card, generation and Panel members (`getCard`, `reportCardHeight`, `dispatchAction`, `onCardChanged`,
 `beginFeedGeneration`, `completeFeedGeneration`, `panelNavigation`, `onPanelsChanged`, `onPanelNavigation`) and the
-`content://org.agentos.agent.panel-navigation` provider were removed with the Feed and Panel pages.
+`content://org.agentos.agent.panel-navigation` provider were removed with the old card renderer and dedicated Panel pages.
 
 ## Agent access
 
@@ -352,7 +371,7 @@ before the in-memory state changes or notifications are published. Published car
 are separate rows. Replacing an ID preserves its insertion order. An action appends
 an event without rewriting every card or earlier event.
 
-`feed/publish` and `feed/generate` have no card count cap and do not evict older or
+`feed/publish` has no card count cap and does not evict older or
 pinned cards. Existing ID, expiry, rank, and pin rules still apply. Actual disk or
 transaction failures are explicit. There is no count or time retention cutoff for
 events. Disk usage grows with persisted cards and history. `feed/reset` clears
@@ -376,6 +395,12 @@ history. `legacyHistoryMayBeIncomplete` exposes that limitation, and
 `legacyImportedCount` reports only rows actually recovered.
 
 ## New-card generation
+
+Current builds accept `feed/publish` with `{"card":{…}}` for an upsert. Calling
+`feed/generate` returns `UNKNOWN_METHOD`.
+
+<details>
+<summary>Historical contract for builds that included TakuFeedGeneration</summary>
 
 `feed/generate` accepts exactly one own request key, `prompt` or `card`. `prompt` is a
 nonblank description; `card` is a complete parsed FeedCard object. File paths and JSON
@@ -428,6 +453,4 @@ outcome; read `feed/list` before choosing to resend. This is a create operation 
 automatic retry or deduplication across process death. Android callers must invoke it
 off the main thread.
 
-## React Native notes
-
-Removed with the Feed page (Living OS). Card bodies are no longer rendered; see the banner at the top.
+</details>

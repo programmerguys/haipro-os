@@ -83,7 +83,7 @@ class TakuConnectTileService : TileService() {
   }
 
   private fun readNodes(): String? = try {
-    val response = contentResolver.call(Uri.parse("content://$AUTHORITY"), "remote/nodes", "{}", null)
+    val response = GatewayTransport.call(contentResolver, Uri.parse("content://$AUTHORITY"), "remote/nodes", "{}", null)
     response?.getString("result")
   } catch (_: Exception) {
     null

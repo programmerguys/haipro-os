@@ -123,12 +123,18 @@ class AndroidGenUiViewAdapter(
     val horizontal = (group as? LinearLayout)?.orientation == LinearLayout.HORIZONTAL
     for (i in 0 until group.childCount) {
       val child = group.getChildAt(i)
-      val params = (child.layoutParams as? ViewGroup.MarginLayoutParams)
+      val current = child.layoutParams as? ViewGroup.MarginLayoutParams
+      val params = current
         ?: if (group is LinearLayout) LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         else FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
       val lead = if (i == 0 || group !is LinearLayout) 0 else gap
+      val fillWidth = group is LinearLayout && !horizontal
+      // setLayoutParams requests a new layout even when passed the same LayoutParams instance.
+      // Appending or reordering siblings need not mark the rest of the column for measurement.
+      if (current != null && (if (horizontal) params.marginStart else params.topMargin) == lead &&
+        (!fillWidth || params.width == ViewGroup.LayoutParams.MATCH_PARENT)) continue
       if (horizontal) params.marginStart = lead else params.topMargin = lead
-      if (group is LinearLayout && !horizontal) params.width = ViewGroup.LayoutParams.MATCH_PARENT
+      if (fillWidth) params.width = ViewGroup.LayoutParams.MATCH_PARENT
       child.layoutParams = params
     }
   }

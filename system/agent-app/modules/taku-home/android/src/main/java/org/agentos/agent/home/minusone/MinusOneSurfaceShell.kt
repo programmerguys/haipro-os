@@ -1,7 +1,6 @@
 package org.agentos.agent.home.minusone
 
 import android.content.Context
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -11,47 +10,35 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.view.WindowInsets
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.absolutePadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.graphics.BlurEffect
-import androidx.compose.ui.graphics.RenderEffect
-import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.foundation.pager.PagerState
-import org.agentos.agent.home.R
-import org.agentos.agent.home.design.Backdrop
-import org.agentos.agent.home.design.TakuSpacing
-import org.agentos.agent.home.design.TakuTheme
 import java.io.File
+import org.agentos.agent.bridge.regions.RegionVisibility
 
 /**
- * Opt-in switch for the embedded -1 page. Off (the default), the -1 page stays the native Feed and
- * nothing in this package runs. On a development build: `adb shell run-as org.agentos.agent touch
- * files/minus_one_surface`, then restart Home; delete the file to switch back.
+ * Feed can be enabled alone or with the live desktop. The desktop opt-in follows its breaker,
+ * so recovering to native Home does not silently opt back into the same broken bundle.
  */
 object MinusOneSurfaceFlag {
   const val FILE = "minus_one_surface"
-  fun enabled(context: Context): Boolean =
-    Build.VERSION.SDK_INT >= TakuSurfaceBrokerWire.MIN_SDK && runCatching { File(context.filesDir, FILE).exists() }.getOrDefault(false)
+  internal fun enabled(filesDir: File, sdk: Int, liveDesktop: Boolean): Boolean =
+    sdk >= TakuSurfaceBrokerWire.MIN_SDK && (liveDesktop || runCatching { File(filesDir, FILE).exists() }.getOrDefault(false))
 }
 
 /**
@@ -67,25 +54,23 @@ object MinusOneSurfaceFlag {
  */
 class MinusOneShellHost(context: Context) {
   val surfaceView: SurfaceView = SurfaceView(context).apply {
-    // Composited above Home's window: a SurfaceView behind the window punches a transparent hole
-    // through whatever Compose drew there, which would erase the blurred backdrop. Above the
-    // window its own alpha fades it in over the blur. It runs edge to edge: Home fades its AI entry
-    // out as this page comes in (MinusOneMotion.entryAlpha), and the chat keeps its own composer clear
-    // of the navigation bar and the keyboard (viewport navBottomPx / imeBottomPx).
+    // Above Home's wallpaper. The native AI entry and bookmark stay outside the child window.
     setCompositionOrder(1)
-    isFocusable = true
-    isFocusableInTouchMode = true
+    alpha = 0f
+    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
   }
 
-  /** Compose reads this: false shows the lightweight placeholder. */
+  /** Compose shows the native Feed until a child window is attached. */
   var live by mutableStateOf(false)
-    private set
-  var unavailable by mutableStateOf(false)
     private set
 
   private val main = Handler(Looper.getMainLooper())
   private var current: SurfaceControlViewHost.SurfacePackage? = null
   private var shellVisible = false
+  private var covered = true
+  private var progress = 0f
+  private var active = false
+  private var settled = false
 
   private val ime: ImeFocusProxy = ImeFocusProxy(object : ImeFocusProxy.Port {
     override fun grantEmbeddedFocus() { surfaceView.requestFocus() }
@@ -103,8 +88,11 @@ class MinusOneShellHost(context: Context) {
       override fun onConnected() = session.onConnected()
       override fun onBrokerDied() { dropSurface(); session.onBrokerDied() }
       override fun onSurface(sessionId: Long, surfacePackage: SurfaceControlViewHost.SurfacePackage) {
-        showSurface(surfacePackage)
-        session.onSurface(sessionId)
+        if (showSurface(surfacePackage)) session.onSurface(sessionId)
+        else session.onError(TakuSurfaceBrokerWire.ERR_SURFACE_CREATE_FAILED)
+      }
+      override fun onSuspended(sessionId: Long) {
+        if (session.onSuspended(sessionId)) dropSurface()
       }
       override fun onError(code: Int) { dropSurface(); session.onError(code) }
       override fun onImeRequest(show: Boolean, embeddedWindowFocused: Boolean) {
@@ -121,13 +109,16 @@ class MinusOneShellHost(context: Context) {
     scheduler = { delay, block -> val r = Runnable(block); main.postDelayed(r, delay); { main.removeCallbacks(r) } },
     onPhase = { phase ->
       live = phase == MinusOneShellSession.Phase.LIVE
-      unavailable = phase == MinusOneShellSession.Phase.UNAVAILABLE
-      if (phase != MinusOneShellSession.Phase.LIVE) ime.onSurfaceLost()
+      if (!live) ime.onSurfaceLost()
+      updatePresentation()
       Log.i(TAG, "phase=$phase error=${session.lastError}")
     },
   )
 
-  private val focusListener = ViewTreeObserver.OnWindowFocusChangeListener { ime.onHostWindowFocus(it) }
+  private val focusListener = ViewTreeObserver.OnWindowFocusChangeListener {
+    ime.onHostWindowFocus(it)
+    RegionVisibility.focusChanged()
+  }
   private val layoutListener = View.OnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
     if (v.isAttachedToWindow) viewport(v)?.let(session::start)
   }
@@ -177,20 +168,47 @@ class MinusOneShellHost(context: Context) {
     )
   }
 
-  /** Every swipe frame: alpha on the SurfaceView (compositor-only) and, on flips, dormancy. */
-  fun onProgress(progress: Float) {
-    val frame = MinusOneMotion.frame(progress)
+  fun onCovered(value: Boolean) {
+    if (covered == value) return
+    covered = value
+    onProgress(progress, settled)
+  }
+
+  /** The broker must wake while connecting, even while Compose still shows the native Feed. */
+  fun onProgress(progress: Float, settled: Boolean = false) {
+    this.settled = settled
+    this.progress = progress
+    updatePresentation()
+    session.onProgress(progress, visible = !covered)
+  }
+
+  private fun updatePresentation() {
+    val frame = MinusOneMotion.frame(progress, visible = live && !covered)
     surfaceView.alpha = frame.alpha
+    reportHost()
     val visible = !frame.dormant
-    if (visible != shellVisible) { shellVisible = visible; ime.onShellVisible(visible) }
-    session.onProgress(frame.progress)
+    if (visible == shellVisible) return
+    shellVisible = visible
+    ime.onShellVisible(visible)
+    surfaceView.isFocusable = visible
+    surfaceView.isFocusableInTouchMode = visible
+    surfaceView.importantForAccessibility = if (visible) View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+      else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
   }
 
   /**
    * Home's activity resumed or paused. Window focus cannot tell Home leaving apart from the
    * keyboard handoff to the embedded window, so app switches and screen lock arrive this way.
    */
-  fun onHostActive(active: Boolean) = ime.onHostActive(active)
+  fun onHostActive(active: Boolean) {
+    this.active = active
+    ime.onHostActive(active)
+    reportHost()
+  }
+
+  private fun reportHost() {
+    RegionVisibility.present(surfaceView, current?.inputTransferToken, active, live, covered, progress, settled)
+  }
 
   fun dispose() {
     ime.onSurfaceLost()
@@ -199,16 +217,26 @@ class MinusOneShellHost(context: Context) {
     surfaceView.removeOnLayoutChangeListener(layoutListener)
   }
 
-  private fun showSurface(pkg: SurfaceControlViewHost.SurfacePackage) {
+  private fun showSurface(pkg: SurfaceControlViewHost.SurfacePackage): Boolean {
     val old = current
+    try {
+      surfaceView.setChildSurfacePackage(pkg)
+    } catch (failure: RuntimeException) {
+      Log.w(TAG, "cannot attach surface package", failure)
+      runCatching { pkg.release() }
+      dropSurface()
+      return false
+    }
     current = pkg
-    runCatching { surfaceView.setChildSurfacePackage(pkg) }.onFailure { Log.w(TAG, "cannot attach surface package", it) }
+    reportHost()
     old?.let { runCatching { it.release() } }
+    return true
   }
 
   private fun dropSurface() {
     val old = current ?: return
     current = null
+    reportHost()
     runCatching { surfaceView.clearChildSurfacePackage() }
     runCatching { old.release() }
   }
@@ -227,59 +255,33 @@ class MinusOneShellHost(context: Context) {
  * (setCompositionOrder), still shows on top and its embedded window takes its own touches.
  */
 @Composable
-fun MinusOneSurfaceLayer(host: MinusOneShellHost, pager: PagerState, feedPage: Int) {
-  LaunchedEffect(host, pager) {
-    snapshotFlow { MinusOneMotion.progress(pager.currentPage, pager.currentPageOffsetFraction, feedPage) }
-      .collect { host.onProgress(it) }
+fun MinusOneSurfaceLayer(
+  host: MinusOneShellHost,
+  pager: PagerState,
+  feedPage: Int,
+  bottomInset: Dp,
+  covered: Boolean,
+  rightInset: Dp,
+) {
+  SideEffect { host.onCovered(covered) }
+  LaunchedEffect(host, pager, feedPage) {
+    snapshotFlow {
+      MinusOneMotion.progress(pager.currentPage, pager.currentPageOffsetFraction, feedPage) to
+        (!pager.isScrollInProgress && pager.settledPage == feedPage)
+    }.collect { (progress, settled) -> host.onProgress(progress, settled) }
   }
   DisposableEffect(host) { onDispose { host.onProgress(0f) } }
   val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
   AndroidView(
     factory = { host.surfaceView.also { (it.parent as? ViewGroup)?.removeView(it) } },
-    // Edge to edge, down to the screen's bottom: the chat's tint has no seam above the navigation
-    // bar, and the composer clears the bar and the keyboard itself (SurfaceViewport). Home's AI
-    // entry fades out under this page instead of reserving a strip of it (HomeScreen).
-    modifier = Modifier.fillMaxSize().graphicsLayer {
-      // Read in the draw phase: the swipe moves the layer, never recomposes or re-parents the view.
-      val offset = MinusOneMotion.offsetFraction(MinusOneMotion.progress(pager.currentPage, pager.currentPageOffsetFraction, feedPage)) * size.width
-      translationX = if (rtl) -offset else offset
-    },
+    // Alpha alone does not keep an embedded window from receiving touches. Move it a full page
+    // away when covered, even when its own width is reduced to leave room for the bookmark.
+    modifier = Modifier.fillMaxSize().padding(bottom = bottomInset)
+      .graphicsLayer {
+        val progress = MinusOneMotion.progress(pager.currentPage, pager.currentPageOffsetFraction, feedPage)
+        val offset = MinusOneMotion.offsetFraction(progress, visible = host.live && !covered) * size.width
+        translationX = if (rtl) -offset else offset
+      }
+      .absolutePadding(right = rightInset),
   )
 }
-
-/**
- * The -1 page when the embedded surface is switched on: a wallpaper blurred once at a constant
- * 60 px and a light placeholder while the broker is connecting or recovering; the hot core's
- * `MinusOneFeed` itself shows through [MinusOneSurfaceLayer]. The swipe animates alpha only; the
- * blur effect object is created once per composition and never rebuilt per frame.
- */
-@Composable
-fun MinusOneSurfaceShell(host: MinusOneShellHost, pager: PagerState, feedPage: Int, backdrop: Backdrop?, topInset: Dp) {
-  val blur = remember { constantBlur() }
-  val canvas = TakuTheme.colors.canvas
-  Box(Modifier.fillMaxSize()) {
-    Box(
-      Modifier
-        .fillMaxSize()
-        .graphicsLayer {
-          // Read in the draw phase: the swipe re-runs this block only, never composition.
-          renderEffect = blur
-          alpha = MinusOneMotion.alpha(MinusOneMotion.progress(pager.currentPage, pager.currentPageOffsetFraction, feedPage))
-        }
-        .drawBehind {
-          if (backdrop != null) drawImage(backdrop.sharp, dstSize = IntSize(size.width.toInt(), size.height.toInt())) else drawRect(canvas)
-        },
-    )
-    if (!host.live) {
-      BasicText(
-        text = stringResource(if (host.unavailable) R.string.minus_one_unavailable else R.string.minus_one_connecting),
-        style = TakuTheme.type.bodyMd.copy(color = TakuTheme.colors.textSecondary),
-        modifier = Modifier.align(Alignment.TopCenter).padding(top = topInset + TakuSpacing.lg),
-      )
-    }
-  }
-}
-
-private fun constantBlur(): RenderEffect? =
-  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) BlurEffect(MinusOneMotion.BLUR_RADIUS_PX, MinusOneMotion.BLUR_RADIUS_PX, TileMode.Clamp) else null
-

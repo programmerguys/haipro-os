@@ -8,6 +8,8 @@ import {createGatewayLoad, isGatewayRead, retryWhileBusy} from './gatewayLoad';
 export const gatewayLoad = createGatewayLoad();
 
 type AgentNativeModule = {
+  supportsOrderSignals?(): boolean;
+  addListener(event: 'onThreadOrderChanged', listener: () => void): {remove(): void};
   call(action: string, params: string): Promise<string>;
   subscribeSession(subscriptionId: string, params: string): void;
   unsubscribeSession(subscriptionId: string): void;
@@ -252,6 +254,12 @@ export function watchConversationVisible(listener: (visible: boolean) => void): 
 export const launchDraft = (): string => nativeModule?.launchDraft() ?? '';
 /** Fires when Home hands over a new draft while the app is running; consume it with launchDraft. */
 export const onDraft = (listener: () => void) => nativeModule?.addListener('onDraft', () => listener()) ?? {remove() {}};
+
+/** Older hosts keep the ordinary read-on-open path. No private facts enter the event. */
+export function onThreadOrderChanged(listener: () => void) {
+  return nativeModule?.supportsOrderSignals?.()
+    ? nativeModule.addListener('onThreadOrderChanged', listener) : {remove() {}};
+}
 
 export const onImeInsets = (listener: (geometry: ImeGeometry) => void) => requireAgentNative().addListener('onImeInsets', listener);
 

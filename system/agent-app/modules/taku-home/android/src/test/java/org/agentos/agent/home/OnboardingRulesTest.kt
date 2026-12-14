@@ -86,14 +86,14 @@ class OnboardingRulesTest {
     assertEquals(OnboardingDecision.Hidden(OnboardingRules.HIDDEN_PHONE), OnboardingRules.decide(facts(stored = OnboardingStep.CONNECT_AI, ready = false)))
   }
 
-  @Test fun allSetStaysOverTheFeedUntilExplore() {
+  @Test fun allSetStillBelongsToTheLiveSurfaceUntilExplicitEntry() {
     for (ai in AiAccess.entries) {
       val f = facts(stored = OnboardingStep.ALL_SET, ai = ai)
       assertEquals(OnboardingDecision.Show(OnboardingStep.ALL_SET), OnboardingRules.decide(f))
       assertFalse(OnboardingRules.shouldComplete(f))
     }
     assertEquals(OnboardingStep.COMPLETED, OnboardingRules.advance(OnboardingStep.ALL_SET, OnboardingAction.EXPLORE))
-    assertFalse(OnboardingRules.takesOverHome(OnboardingStep.ALL_SET))
+    assertTrue(OnboardingRules.takesOverHome(OnboardingStep.ALL_SET))
     for (step in listOf(OnboardingStep.INTRO, OnboardingStep.NAME, OnboardingStep.CONNECT_AI)) assertTrue(OnboardingRules.takesOverHome(step))
     assertFalse(OnboardingRules.takesOverHome(null))
     try {
@@ -101,6 +101,21 @@ class OnboardingRulesTest {
       fail("explore before all set")
     } catch (e: OnboardingException) {
       assertEquals("WRONG_STEP", e.code)
+    }
+  }
+
+  @Test fun aStartedRunSurvivesAuthenticationButNeverReopensSettledUsers() {
+    for (ai in AiAccess.entries) {
+      val active = facts(ai = ai).copy(liveInProgress = true)
+      assertEquals(OnboardingDecision.Show(OnboardingStep.INTRO), OnboardingRules.decide(active))
+      assertFalse(OnboardingRules.shouldComplete(active))
+      assertEquals(OnboardingDecision.Hidden(OnboardingRules.HIDDEN_PHONE), OnboardingRules.decide(active.copy(phoneReady = false)))
+      for (step in listOf(OnboardingStep.COMPLETED, OnboardingStep.DISMISSED)) {
+        assertTrue(OnboardingRules.decide(active.copy(stored = step)) is OnboardingDecision.Hidden)
+      }
+      val hidden = active.copy(liveUnavailable = true)
+      assertEquals(OnboardingDecision.Hidden("live_unavailable"), OnboardingRules.decide(hidden))
+      assertFalse(OnboardingRules.shouldComplete(hidden))
     }
   }
 

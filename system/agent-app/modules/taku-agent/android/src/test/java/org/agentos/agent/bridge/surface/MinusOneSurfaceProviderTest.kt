@@ -6,6 +6,18 @@ import org.junit.Test
 class MinusOneSurfaceProviderTest {
   private class FakeSurface(val n: Int, val timeline: MutableList<String>? = null) : EmbeddedSurface {
     val log = ArrayList<String>()
+    var waitForDraw = false
+    var draw: (() -> Unit)? = null
+    var timeout: (() -> Unit)? = null
+    var motionFrom: Any? = null
+    var sent = 0
+    var reusable = false
+    override fun restartInWindow() = reusable
+    override fun prepareHandoff(previous: EmbeddedSurface) { motionFrom = previous.surfacePackage }
+    override fun packageSent() { sent++ }
+    override fun whenReady(result: (Boolean) -> Unit) {
+      if (waitForDraw) { draw = { result(true) }; timeout = { result(false) } } else result(true)
+    }
     var throwOn: String? = null
     var ime: ((Boolean, Boolean) -> Unit)? = null
     override val surfacePackage: Any = "pkg-$n"
@@ -35,6 +47,43 @@ class MinusOneSurfaceProviderTest {
   private val gone = ArrayList<Any>()
   private val provider = MinusOneSurfaceProvider(factory, sdkInt = 36) { gone += it }
   private val viewport = Viewport(1080, 2400, 420, 0)
+
+  @Test fun missingFeedRootDropsBothWindowsAndAStaleTimeoutCannotKillAReplacement() {
+    val home = FakeClient("home")
+    provider.attach(home, "token", 0, viewport, SurfaceBrokerWire.VERSION)
+    factoryResult = { FakeSurface(built.size + 1).apply { waitForDraw = true } }
+    repeat(2) { provider.stopForReload(); provider.remountAfterReload() }
+    built[1].timeout!!()
+    assertEquals(1, provider.sessionCount)
+    built[2].timeout!!()
+    assertEquals(0, provider.sessionCount)
+    assertEquals("error ${SurfaceBrokerWire.ERR_SURFACE_CREATE_FAILED}", home.events.last())
+    built[2].draw!!()
+    assertEquals(2, home.events.size)
+    built.forEach { assertEquals(1, it.log.count { entry -> entry == "release" }) }
+  }
+
+  @Test fun onlyTheCurrentFeedCanReplaceTheLastShownFrame() {
+    val home = FakeClient("home")
+    factoryResult = { FakeSurface(built.size + 1).apply { waitForDraw = true } }
+    provider.attach(home, "token", 0, viewport, SurfaceBrokerWire.VERSION)
+    assertTrue(home.events.isEmpty())
+    built[0].draw!!()
+    assertEquals(1, home.events.size)
+    repeat(2) { provider.stopForReload(); provider.remountAfterReload() }
+    built[1].draw!!()
+    assertEquals(1, home.events.size)
+    assertFalse("release" in built[0].log)
+    built[2].draw!!()
+    assertEquals(2, home.events.size)
+    assertEquals(1, built[0].log.count { it == "release" })
+    provider.stopForReload()
+    provider.remountAfterReload()
+    provider.detach("home")
+    built[3].draw!!()
+    assertEquals(2, home.events.size)
+    built.forEach { assertEquals(1, it.log.count { entry -> entry == "release" }) }
+  }
 
   @Test fun attachServesOneSurfacePerClient() {
     val home = FakeClient("home")
@@ -271,6 +320,72 @@ class MinusOneSurfaceProviderTest {
 
   private fun reload() { provider.stopForReload(); provider.remountAfterReload() }
 
+  @Test fun onlyAVisibleDeliveredSessionMayHandOffAndOnlyTheAcceptedReplacementStartsMotion() {
+    val home = FakeClient("home")
+    provider.attach(home, "token", 0, viewport, SurfaceBrokerWire.VERSION)
+    factoryResult = { FakeSurface(built.size + 1).apply { waitForDraw = true } }
+    reload()
+    assertEquals("pkg-1", built[1].motionFrom)
+    assertEquals(0, built[1].sent)
+    reload()
+    assertNull("unshown replacement is not a source", built[2].motionFrom)
+    built[1].draw!!()
+    assertEquals(0, built[1].sent)
+    built[2].draw!!()
+    built[2].draw!!()
+    assertEquals(1, built[2].sent)
+    reload()
+    assertEquals("pkg-3", built[3].motionFrom)
+    home.throwOnSurface = true
+    built[3].draw!!()
+    assertEquals(0, built[3].sent)
+    assertEquals(0, provider.sessionCount)
+  }
+
+  @Test fun visibilityOrViewportChangesInvalidatePendingGeometry() {
+    val home = FakeClient("home")
+    provider.attach(home, "token", 0, viewport, SurfaceBrokerWire.VERSION)
+    provider.stopForReload()
+    provider.setVisibility("home", false, 0f)
+    provider.setVisibility("home", true, 1f)
+    provider.remountAfterReload()
+    assertNull(built.last().motionFrom)
+    provider.stopForReload()
+    provider.updateViewport("home", viewport.copy(heightPx = 900))
+    provider.remountAfterReload()
+    assertNull(built.last().motionFrom)
+    provider.setVisibility("home", false, 0f)
+    reload()
+    assertNull(built.last().motionFrom)
+  }
+
+  @Test fun multipleWindowsRetainTheirOwnHostAndDisplayWhenRebuilt() {
+    val pairs = mutableListOf<Pair<Int, Any?>>()
+    val provider = MinusOneSurfaceProvider(EmbeddedSurfaceFactory { display, token, _, _ ->
+      pairs += display to token
+      FakeSurface(pairs.size)
+    }, 36)
+    provider.attach(FakeClient("a"), "window-A", 0, viewport, SurfaceBrokerWire.VERSION)
+    provider.attach(FakeClient("b"), "window-B", 3, viewport, SurfaceBrokerWire.VERSION)
+    provider.stopForReload()
+    provider.remountAfterReload()
+    provider.suspendForCut()
+    provider.remountSuspended()
+    val expected = listOf(0 to "window-A", 3 to "window-B")
+    assertEquals(expected + expected + expected, pairs)
+  }
+
+  @Test fun noStaleImeCallbackCanTakeFocusFromTheReplacement() {
+    val home = FakeClient("home")
+    provider.attach(home, "token", 0, viewport, SurfaceBrokerWire.VERSION)
+    provider.stopForReload()
+    built[0].ime!!(true, false)
+    provider.remountAfterReload()
+    built[0].ime!!(true, false)
+    built[1].ime!!(true, true)
+    assertEquals(listOf("surface pkg-1 #1", "surface pkg-2 #1", "ime true focused"), home.events)
+  }
+
   @Test fun consecutiveReloadsRemountAFreshSurfaceEachTimeAndReleaseTheOldOne() {
     val home = FakeClient("home")
     provider.attach(home, "token", 0, viewport, SurfaceBrokerWire.VERSION)
@@ -419,6 +534,31 @@ class MinusOneSurfaceProviderTest {
     assertEquals(listOf("surface pkg-2 #2", "surface pkg-4 #2", "surface pkg-6 #2"), second.events)
     assertEquals(6, built.size)
     assertEquals(4, built.count { it.log.lastOrNull() == "release" })
+  }
+
+  @Test fun retainedWindowReplacesOnlyTheReactTreeAndIgnoresThePreviousReadyTimeout() {
+    val client = FakeClient("home")
+    provider.attach(client, "token", 0, viewport, SurfaceBrokerWire.VERSION)
+    val first = built.single()
+    first.reusable = true
+    first.waitForDraw = true
+    provider.stopForReload()
+    provider.remountAfterReload()
+    val obsolete = first.timeout!!
+    provider.stopForReload()
+    provider.remountAfterReload()
+    obsolete()
+    first.draw!!()
+    assertEquals(1, provider.sessionCount)
+    assertEquals(listOf("surface pkg-1 #1"), client.events)
+    assertEquals(1, built.size)
+    assertEquals(2, first.sent)
+    provider.stopForReload()
+    provider.remountAfterReload()
+    first.timeout!!()
+    assertEquals(0, provider.sessionCount)
+    assertEquals(1, first.log.count { it == "release" })
+    assertEquals("error ${SurfaceBrokerWire.ERR_SURFACE_CREATE_FAILED}", client.events.last())
   }
 }
 

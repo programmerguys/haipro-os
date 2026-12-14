@@ -73,9 +73,16 @@ internal class PanelNativeServices(private val context: Context) {
     }
     fun checkScreenshot(input: JSONObject) = AssistantInvocationCapture.check(context, input)
     fun appendScreenshot(input: JSONObject, content: JSONArray) = AssistantInvocationCapture.append(context, input, content)
-    fun submit(input: JSONObject): JSONObject = submissions.submit(input.getString("requestId"), input.getString("threadId"), input.getString("text"),
-        { checkSubmit(input.getString("threadId")); checkScreenshot(input) }, { before -> publish(input, before) })
-    fun publish(input: JSONObject, before: TaskRequests.BeforePublish): String {
+    fun submit(input: JSONObject): JSONObject {
+        // ComposerDelivery already reserved a fresh request. Never wait for the Agent under a submission lock.
+        val decision = LiveAgyContext.prepare(context, preferences(), input)
+        return submissions.submit(input.getString("requestId"), input.getString("threadId"), input.getString("text"),
+            { checkSubmit(input.getString("threadId")); checkScreenshot(input) }, { before -> publish(input, before, decision) })
+    }
+
+    fun publish(input: JSONObject, before: TaskRequests.BeforePublish): String = publish(input, before, null)
+
+    private fun publish(input: JSONObject, before: TaskRequests.BeforePublish, decision: LiveAgyContext.Decision?): String {
         val thread = input.getString("threadId")
         val prefs = preferences()
         val options = input.optJSONObject("options")?.let { JSONObject(it.toString()) } ?: JSONObject().also {
@@ -83,6 +90,7 @@ internal class PanelNativeServices(private val context: Context) {
             ComposerOptions.withSubmission(context) { options -> options.apply(prefs, thread, it) }
         }
         if (input.has("options")) options.put("composerRequestId", input.getString("requestId"))
+        decision?.apply(prefs, thread, options)
         if (input.optBoolean("requireConfirmation")) options.put("permissionMode", "ask")
         if (input.has("panelUpdate")) options.put("panelUpdate", input.getJSONObject("panelUpdate"))
         if (input.has("panelContext")) options.put("panelContext", input.getString("panelContext"))

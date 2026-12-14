@@ -5,7 +5,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MinusOneMotionTest {
-  @Test fun blurRadiusIsSixtyPixelsAtEveryProgress() {
+  @Test fun legacyWireRadiusDoesNotChangeWithProgress() {
     for (i in -20..120) {
       val p = i / 100f
       assertEquals(60f, MinusOneMotion.frame(p).blurRadiusPx, 0f)
@@ -66,14 +66,10 @@ class MinusOneMotionTest {
     assertEquals(0f, MinusOneMotion.frame(1f, visible = false).alpha, 0f)
   }
 
-  /** Red line: the shell builds its blur from the constant only; nothing derives a radius from progress. */
-  @Test fun shellSourceNeverBuildsABlurFromProgress() {
+  @Test fun theFeedUsesTheSharedWallpaperWithoutAChatBlur() {
     val source = File("src/main/java/org/agentos/agent/home/minusone/MinusOneSurfaceShell.kt").readText()
-    val blurs = Regex("""BlurEffect\(([^)]*)\)""").findAll(source).map { it.groupValues[1] }.toList()
-    assertEquals("exactly one BlurEffect construction", 1, blurs.size)
-    assertTrue(blurs.single(), blurs.single().startsWith("MinusOneMotion.BLUR_RADIUS_PX, MinusOneMotion.BLUR_RADIUS_PX"))
-    assertFalse("no shader blur in the shell", source.contains("Shaders."))
-    // The blur effect is remembered once, and the graphics layer only re-reads alpha per frame.
-    assertTrue(source.contains("val blur = remember { constantBlur() }"))
+    assertFalse(source.contains("BlurEffect("))
+    assertFalse(source.contains("Shaders."))
+    assertFalse(source.contains("BLUR_RADIUS_PX"))
   }
 }

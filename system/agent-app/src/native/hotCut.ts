@@ -55,18 +55,29 @@ export function createHotCutParticipant(native: HotCutNative | null | undefined,
   const now = options.now ?? (() => Date.now());
   const {prepare, abort} = options;
   const animations = new Set<{cancel: () => void}>();
+  const handoffs = new Set<{save: () => void; clear: () => void}>();
   let gestures = 0;
 
   function answer(token: number, cancelled: number, frames: number, busy: boolean) {
     let accepted: boolean | undefined;
     try { accepted = native?.hotCutQuiesced?.(token, cancelled, frames, busy); } catch { accepted = false; }
-    if (!busy && accepted === false) { try { abort?.(token); } catch {} }
+    if (!busy && accepted === false) {
+      for (const part of handoffs) { try { part.clear(); } catch {} }
+      try { abort?.(token); } catch {}
+    }
   }
   function ready(token: number) {
+    for (const part of handoffs) { try { part.save(); } catch {} }
     try { prepare?.(token); } catch {}
   }
 
   return {
+    /** Collect view state only once on a quiescent runtime, never on every scroll event. */
+    onHandoff(save: () => void, clear: () => void) {
+      const part = {save, clear};
+      handoffs.add(part);
+      return () => { handoffs.delete(part); };
+    },
     /** Tracks one running animation until the returned function is called (it ended on its own). */
     trackAnimation(cancel: () => void): () => void {
       const handle = {cancel};

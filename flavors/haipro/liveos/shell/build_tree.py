@@ -16,7 +16,7 @@ The source tree lives on a builder, never on this Mac (spec F6). A builder is de
      "host": "builder", "tree": "/srv/lineage", "workdir": "/srv/haipro-shell",
      "lunch": "lineage_tokay-bp4a-userdebug", "jobs": 4}
 
-Steps on the builder: put this checkout's ``image/`` and the unit's ``sources`` next to the tree, run the unit's
+Steps on the builder: stage the unit's pinned patches and their validation inputs next to the tree, run the unit's
 ``image/apply-<name>-patches.py`` for every ``image/<name>/`` source (they are idempotent: already-applied files are
 accepted by their after-hash), ``lunch``, ``m -j<jobs> <soongModule>`` under ``nice -n 10``, and copy the installed
 APK out. Output: ``OUT/<unit>.apk`` and ``OUT/build.json``.
@@ -36,7 +36,10 @@ import shlex
 import shutil
 import subprocess
 import time
+import uuid
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
+
+from . import verify_consumers
 
 SCHEMA = "haipro.shell-builder/1"
 BUILD_SCHEMA = "haipro.shell-build/1"
@@ -167,6 +170,12 @@ def _git_head(repo_root: pathlib.Path, runner: Runner) -> Optional[str]:
 def plan(repo_root: pathlib.Path, unit_name: str, unit: Mapping[str, Any], cfg: Mapping[str, Any],
          out_dir: pathlib.Path) -> List[List[str]]:
     """The host commands, in order (what --dry-run prints)."""
+    try:
+        sources = verify_consumers.shell_sources(repo_root, unit_name)
+        if tuple(unit["sources"]) != verify_consumers.SHELLS[unit_name]:
+            raise ValueError("unexpected shell source paths or patch order")
+    except verify_consumers.INPUT_ERRORS as exc:
+        raise BuildError("SHELL_INPUT_MISMATCH", str(exc)) from exc
     scripts = patch_scripts(repo_root, unit)
     out_dir = out_dir.resolve()
     if cfg["transport"] == "docker":
@@ -182,12 +191,22 @@ def plan(repo_root: pathlib.Path, unit_name: str, unit: Mapping[str, Any], cfg: 
         return [["nice", "-n", "10", *cmd]]
     host, tree, work = cfg["host"], cfg["tree"], cfg["workdir"]
     results = f"{work}/results/{unit_name}"
-    script = build_script(unit_name, unit, cfg, scripts, src=tree, taku=f"{work}/taku", results=results)
-    sync_paths = sorted({"image/", *unit.get("sources", [])})
-    rsync = ["rsync", "-a", "--delete", "--relative", *[f"./{p}" for p in sync_paths], f"{host}:{work}/taku/"]
-    remote = f"mkdir -p {shlex.quote(results)} && bash -c {shlex.quote(script)}"
+    # Keep validation independent of leftovers in another build. No rsync
+    # deletion across the shared workdir or the pinned source checkout.
+    staging = f"{work}/taku/{unit_name}-{uuid.uuid4().hex}"
+    script = build_script(unit_name, unit, cfg, scripts, src=tree, taku=staging, results=results)
+    sync_paths = set(scripts)
+    sync_paths.update(src for src in unit["sources"] if _IMAGE_SOURCE.fullmatch(src))
+    if unit_name == "systemui":
+        # Both SystemUI apply scripts hash their local inputs. Launcher3
+        # installs self-contained patches verified against source in preflight.
+        sync_paths.add("image/manifests/platform.xml")
+        sync_paths.update(sources)
+    rsync = ["rsync", "-a", "--relative", *[f"./{p}" for p in sorted(sync_paths)], f"{host}:{staging}/"]
+    remote = (f"mkdir -p {shlex.quote(results)} && bash -c {shlex.quote(script)}"
+              f" && rm -rf -- {shlex.quote(staging)}")
     return [
-        ["ssh", host, f"mkdir -p {shlex.quote(work + '/taku')}"],
+        ["ssh", host, f"mkdir -p {shlex.quote(work + '/taku')} && mkdir {shlex.quote(staging)}"],
         rsync,
         ["ssh", host, remote],
         ["scp", f"{host}:{results}/{unit_name}.apk", str(out_dir / f"{unit_name}.apk")],

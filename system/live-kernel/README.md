@@ -10,7 +10,9 @@ into `task-broker.jar` (`system/assistant/build.sh`) and into the `taku-agent` E
 | `com.haipro.live.policy` | policy kernel `haipro.policy/1`: parser, FSM / params / decision tables, `PolicyHost`, trace, replay | A1 |
 | `com.haipro.live.state` | `StateCells` externalized state store | B1 |
 
-This tree is part of the self-heal core (spec §0.5): it ships with the APK and the broker jar, never through a hot
-lane. `haipro ship --hot` routes a change here to both the Priv-App and the broker tracks.
+The kernel currently ships through the APK, broker and both shell builds, with source-specific
+exclusions. Those cold paths remain in the [system scope](../../docs/live-os/whole-system.md).
+A service policy or program can change independently of this loader. A change to the loader
+must account for all compiled consumers and preserve a separate recovery path.
 
 Design: [`docs/live-os/README.md`](../../docs/live-os/README.md).

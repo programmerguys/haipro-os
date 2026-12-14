@@ -40,6 +40,8 @@ export interface HomeBridge {
   requestNativeFallback(reason: string): void;
   /** The first frame is on screen (arms down the native breaker). */
   reportReady(): void;
+  /** Measured height of the Single Home Today surface, in dp. Optional on older hosts. */
+  reportCalendarHeight?(height: number): void;
   onPackagesChanged(listener: (event: PackagesChangedEvent) => void): Subscription;
   /**
    * Opens one of Taku's live system tools: `'clock' | 'calc' | 'files' | 'settings'` or the same as
@@ -67,6 +69,8 @@ export interface HomeBridgeNative {
   saveLayout(layoutJson: string): Promise<string>;
   requestNativeFallback(reason: string): void;
   reportReady(): void;
+  /** Measured height of the Single Home Today surface, in dp. Optional on older hosts. */
+  reportCalendarHeight?(height: number): void;
   addListener(event: 'onPackagesChanged', listener: (event: unknown) => void): Subscription;
   /** Absent on APKs older than the live system tools host. */
   openLiveApp?(tool: string): string;
@@ -188,6 +192,9 @@ export function createHomeBridge(nativeModule: HomeBridgeNative | null | undefin
     },
     reportReady() {
       try { native.reportReady(); } catch { /* the watchdog decides */ }
+    },
+    reportCalendarHeight(height) {
+      if (height > 0 && Number.isFinite(height)) native.reportCalendarHeight?.(Math.ceil(height));
     },
     onPackagesChanged(listener) {
       try {

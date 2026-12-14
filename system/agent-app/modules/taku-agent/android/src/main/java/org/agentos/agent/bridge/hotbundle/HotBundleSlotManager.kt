@@ -95,6 +95,8 @@ class HotBundleSlotManager(
   private val rename: (File, File) -> Boolean = { from, to -> from.renameTo(to) },
   /** The running APK's [ApkFingerprint]; null skips the upgrade check (tests, unknown package info). */
   private val apkFingerprint: String? = null,
+  /** Invoked after persisting a transition into recovery, outside both state locks. */
+  private val onGoldenLock: () -> Unit = {},
 ) {
   /** One in-process lock per directory: JVM file locks are per-process and throw if taken twice. */
   private val lock = LOCKS.computeIfAbsent(root.absoluteFile.normalize().path) { ReentrantLock() }
@@ -116,9 +118,24 @@ class HotBundleSlotManager(
    * Verifies a signed manifest + bundle and installs them into the inactive slot as `pending`; the
    * next cold start tries it. Never touches the active slot or the committed fallback.
    */
-  fun stage(envelope: ByteArray, bundle: InputStream): StageResult = staging(envelope) { manifest, incoming ->
+  fun stage(envelope: ByteArray, bundle: InputStream): StageResult =
+    stageChecked(envelope, bundle) { _, _ -> }
+
+  /**
+   * An owner may validate its input and executable in the private incoming directory BEFORE
+   * replacing the inactive slot. The envelope and stream have already passed admission and
+   * digest checks. In particular, rejecting C must not destroy A while B is serving requests.
+   * Readers do not take the staging lock. The callback must not publish, write or retain files.
+   */
+  internal fun stageChecked(
+    envelope: ByteArray,
+    bundle: InputStream,
+    preflight: (HotBundleManifest, File) -> Unit,
+  ): StageResult = staging(envelope) { manifest, incoming ->
     if (manifest.split) throw HotBundleRejected("LAYOUT_MISMATCH", "split manifests are staged with stageSplit")
-    copyVerified(bundle, File(incoming, HotBundleManifest.BUNDLE_FILE), manifest.files.single())
+    val file = File(incoming, HotBundleManifest.BUNDLE_FILE)
+    copyVerified(bundle, file, manifest.files.single())
+    preflight(manifest, file)
   }
 
   /**
@@ -318,6 +335,19 @@ class HotBundleSlotManager(
   // ----------------------------------------------------------------------------------------- launch
 
   /**
+   * Region programs stay pending while the isolated preflight runs. An unfinished preflight
+   * grants no launch authorization. Only cold start may discard without an expected identity.
+   * Retain the uncommitted record to preserve the greatest signed rollback index seen.
+   */
+  internal fun discardPending(expectedBuildId: String?): Boolean = mutate { state ->
+    val pending = state.pending ?: return@mutate state to false
+    if (pending == state.active || (expectedBuildId != null && state.record(pending)?.buildId != expectedBuildId)) {
+      return@mutate state to false
+    }
+    state.copy(pending = null, lastEvent = "pending-abandoned:${pending.id}") to true
+  }
+
+  /**
    * Decides which bundle this process loads, promoting a pending slot into TRIAL and handling the
    * evidence a previous process left behind. Called once per React instance creation; with
    * [promotePending] false (in-process reload after a rollback) it only re-validates and records.
@@ -445,6 +475,32 @@ class HotBundleSlotManager(
     }
     val (next, event) = rollback(state, "watchdog-timeout")
     escalate(state, next, event, "watchdog-timeout")
+  }
+
+  /**
+   * An isolated program can fail its first real operation after the first frame was accepted.
+   * Reject that exact launch atomically. A late result must never quarantine a successor,
+   * including a later reactivation of the same content. The normal crash fuse still applies.
+   */
+  internal fun rejectLaunch(plan: LaunchPlan, reason: String): RollbackEvent? = mutate { state ->
+    val launch = state.launch
+    if (plan.slot == Slot.BUILTIN || launch == null || launch.at != plan.launchAt ||
+      launch.slot != plan.slot || state.active != plan.slot || launch.buildId != plan.buildId ||
+      state.record(state.active)?.buildId != plan.buildId) return@mutate state to null
+    val (next, event) = rollback(state, reason)
+    escalate(state, next, event, reason)
+  }
+
+  /** An unavailable presentation target is not evidence against the program. Only undo
+   * an uncommitted trial still owned by this launch. A watchdog or commit that won the
+   * lock keeps its verdict, including any quarantine or golden lock. */
+  internal fun interruptTrial(plan: LaunchPlan): RollbackEvent? = mutate { state ->
+    val launch = state.launch
+    if (!plan.trial || plan.slot == Slot.BUILTIN || state.status != SlotStatus.TRIAL ||
+      launch == null || !launch.trial || launch.committed || launch.at != plan.launchAt ||
+      launch.slot != plan.slot || state.active != plan.slot || launch.buildId != plan.buildId ||
+      state.record(state.active)?.buildId != plan.buildId) return@mutate state to null
+    rollback(state, "region-interrupted", quarantineBad = false)
   }
 
   /**
@@ -679,17 +735,25 @@ class HotBundleSlotManager(
     }
   }
 
-  private fun <T> mutate(block: (HotBundleState) -> Pair<HotBundleState, T>): T = lock.withLock {
-    if (!root.isDirectory && !root.mkdirs()) throw IOException("cannot create ${root.path}")
-    RandomAccessFile(File(root, LOCK_FILE), "rw").use { raf ->
-      raf.channel.lock().use {
-        stateFile.sweepTemps()
-        val before = loadState()
-        val (after, result) = block(reconcileApk(before))
-        if (after != before) stateFile.write(after.copy(seq = before.seq + 1).toJson().toString(2).toByteArray(Charsets.UTF_8))
-        result
+  private fun <T> mutate(block: (HotBundleState) -> Pair<HotBundleState, T>): T {
+    var enteredRecovery = false
+    val result = lock.withLock {
+      if (!root.isDirectory && !root.mkdirs()) throw IOException("cannot create ${root.path}")
+      RandomAccessFile(File(root, LOCK_FILE), "rw").use { raf ->
+        raf.channel.lock().use {
+          stateFile.sweepTemps()
+          val before = loadState()
+          val (after, value) = block(reconcileApk(before))
+          if (after != before) stateFile.write(after.copy(seq = before.seq + 1).toJson().toString(2).toByteArray(Charsets.UTF_8))
+          enteredRecovery = before.goldenLock == null && after.goldenLock != null
+          value
+        }
       }
     }
+    // This covers cold launch resolution and crash reporting too. Neither path necessarily
+    // generates an onRollback callback. A subscriber must never invalidate persisted recovery.
+    if (enteredRecovery) runCatching(onGoldenLock).onFailure { log("recovery retirement failed") }
+    return result
   }
 
   companion object {

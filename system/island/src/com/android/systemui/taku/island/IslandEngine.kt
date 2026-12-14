@@ -27,7 +27,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 interface IslandPresentation {
-    fun render(activities: List<IslandStore.Entry<IslandActivity>>)
+    fun render(activities: List<IslandStore.Entry<IslandActivity>>, orderOnly: Boolean)
+    fun touching(): Boolean
     fun expand(key: String): Boolean
     fun select(key: String): Boolean
     fun next(): Boolean
@@ -56,6 +57,9 @@ class IslandEngine @Inject constructor(
     private val diagnostics = ArrayDeque<String>()
     private val prefs = context.getSharedPreferences("taku_island_lifetimes", Context.MODE_PRIVATE)
     private var presentation: IslandPresentation? = null
+    private var nativeHead: String? = null
+    private val ordering = IslandOrderClient(context, handler, { changed() }, { presentation?.touching() == true })
+    private val notifying = java.util.concurrent.atomic.AtomicBoolean()
     @Volatile var snapshot = "{}"
         private set
     /** Every key the store has extracted (including hidden and rejected); safe to read off-main. */
@@ -80,6 +84,10 @@ class IslandEngine @Inject constructor(
         IslandRuntime.engine = this
         IslandLiveState.whenLoaded { snapshot -> handler.post { restore(snapshot) } }
         policy.start { refresh() }
+        keyguard.addCallback(object : KeyguardStateController.Callback {
+            override fun onKeyguardShowingChanged() = changed()
+            override fun onUnlockedChanged() = changed()
+        })
         users.addCallback(object : UserTracker.Callback {
             override fun onUserChanged(newUser: Int, userContext: Context) {
                 presentation?.collapse("user_changed")
@@ -104,7 +112,7 @@ class IslandEngine @Inject constructor(
         // What the lock screen may show follows the lock-screen notification settings, public mode
         // and per-notification sensitivity, none of which is an island event of its own.
         lockscreenUsers.addNotificationStateChangedListener(
-            NotificationLockscreenUserManager.NotificationStateChangedListener { if (keyguard.isShowing) changed() })
+            NotificationLockscreenUserManager.NotificationStateChangedListener { changed() })
         // Coalesced: no recompute without notification-backed activities, never a second one while one
         // waits, and no render unless their exposure changed ([IslandLockScreenRefresh]).
         pipeline.addOnAfterRenderListListener {
@@ -267,6 +275,36 @@ class IslandEngine @Inject constructor(
             redaction, profileLocked)
     }
 
+    fun gestureFinished() = ordering.gestureFinished()
+
+    /** Only public, non-alerting activities belonging to the owner enter the reorderable set.
+     * This uses local state from the live notification pipeline. Keys only guard the local
+     * generation and do not appear in the remote arguments. */
+    private fun orderFrame(active: List<IslandStore.Entry<IslandActivity>>, now: Long): List<IslandOrder.Row> {
+        val unlockedOwner = policy.enabled && !keyguard.isShowing && users.userId == 0 && lockscreenUsers.currentUserId == 0
+        if (!unlockedOwner || active.size < 2) return emptyList()
+        val rows = ArrayList<IslandOrder.Row>()
+        active.forEachIndexed { position, entry ->
+            val activity = entry.data
+            if (activity.userId != 0 || activity.nativeAssistant ||
+                (activity.source != IslandActivity.SOURCE_CUSTOM && activity.source != IslandActivity.SOURCE_LIVE_UPDATE))
+                return@forEachIndexed
+            val current = pipeline.getEntry(entry.key) ?: return@forEachIndexed
+            val notification = current.sbn.notification
+            val canShare = current.sbn.userId == 0 && current.sbn.uid == activity.uid &&
+                notification.visibility == android.app.Notification.VISIBILITY_PUBLIC &&
+                lockscreenUsers.getRedactionType(current) == NotificationLockscreenUserManager.REDACTION_TYPE_NONE
+            if (IslandOrder.eligible(unlockedOwner, entry.tier, canShare,
+                    entry.alertUntil > now || activity.payload.optBoolean("alert"),
+                    store.isCurrent(entry.key, entry.revision), entry.stale(now))) {
+                rows += IslandOrder.Row(position, entry.key, entry.revision, entry.triggeredAt,
+                    notification.flags and android.app.Notification.FLAG_ONGOING_EVENT != 0,
+                    activity.expanded.has("progress"))
+            }
+        }
+        return if (rows.size >= 2) rows else emptyList()
+    }
+
     private fun visible() = if (policy.enabled) store.active(SystemClock.elapsedRealtime()) else emptyList()
 
     /** Not extracted yet: a brand-new post whose heads-up decision precedes asynchronous extraction. */
@@ -296,11 +334,17 @@ class IslandEngine @Inject constructor(
     private fun changed() {
         lockScreenGate.invalidate()
         trackedKeys = store.keys()
-        val active = visible()
-        presentation?.render(active)
+        val now = SystemClock.elapsedRealtime()
+        val active = if (policy.enabled) store.active(now) else emptyList()
+        val frame = orderFrame(active, now)
+        ordering.update(frame)
+        val ordered = IslandOrder.project(active, frame, ordering.decision(frame), now)
+        val head = active.firstOrNull()?.key
+        val orderOnly = head == nativeHead
+        nativeHead = head
+        presentation?.render(ordered, orderOnly)
         publishSnapshot()
         handler.removeCallbacks(tick)
-        val now = SystemClock.elapsedRealtime()
         if (store.alertsVersion() != savedAlertsVersion) {
             savedAlertsVersion = store.alertsVersion()
             IslandLiveState.saveAlerts(bootCount(), store.recentAlerts(now))
@@ -312,12 +356,14 @@ class IslandEngine @Inject constructor(
     }
 
     private fun publishSnapshot() {
-        val nextSnapshot = JSONObject().put("settings", policy.snapshot()).put("activities", list())
-            .put("presentation", presentation?.state() ?: JSONObject.NULL)
+        val nextSnapshot = state(IslandAccessPolicy.ALL_ACTIVITIES)
             .put("diagnostics", JSONArray(diagnostics.toList())).toString()
         if (nextSnapshot != snapshot) {
             snapshot = nextSnapshot
-            context.contentResolver.notifyChange(Uri.parse("content://com.android.systemui.island"), null)
+            if (notifying.compareAndSet(false, true)) worker.execute {
+                notifying.set(false)
+                runCatching { context.contentResolver.notifyChange(Uri.parse("content://com.android.systemui.island"), null) }
+            }
         }
     }
 
@@ -345,9 +391,16 @@ class IslandEngine @Inject constructor(
     }
 
     /** Active activities within [scope]: all of them, or only those the calling UID published. */
-    private fun list(scope: Int = IslandAccessPolicy.ALL_ACTIVITIES): JSONArray = JSONArray().apply {
-        store.active(SystemClock.elapsedRealtime())
-            .filter { IslandAccessPolicy.owns(scope, it.data.uid) }.forEach { put(item(it)) }
+    private fun list(scope: Int, receipt: JSONObject? = null): JSONArray = JSONArray().apply {
+        val now = SystemClock.elapsedRealtime()
+        val native = store.active(now)
+        val frame = if (scope == IslandAccessPolicy.ALL_ACTIVITIES) orderFrame(native, now) else emptyList()
+        val decision = ordering.decision(frame)
+        val actual = IslandOrder.project(native, frame, decision, now)
+        if (decision != null && actual !== native) receipt?.put("liveOrder",
+            JSONObject().put("revision", decision.revision()).put("activation", decision.activation())
+                .put("order", JSONArray(decision.order())).put("positions", JSONArray(frame.map { it.position() })))
+        actual.filter { IslandAccessPolicy.owns(scope, it.data.uid) }.forEach { put(item(it)) }
     }
 
     /**
@@ -358,8 +411,10 @@ class IslandEngine @Inject constructor(
     private fun scopedSettings() = JSONObject().put("enabled", policy.enabled).put("protocol", IslandPolicy.PROTOCOL_VERSION)
 
     private fun state(scope: Int): JSONObject =
-        if (scope == IslandAccessPolicy.ALL_ACTIVITIES) JSONObject().put("settings", policy.snapshot())
-            .put("activities", list()).put("presentation", presentation?.state() ?: JSONObject.NULL)
+        if (scope == IslandAccessPolicy.ALL_ACTIVITIES) JSONObject().put("settings", policy.snapshot()).apply {
+            put("activities", list(scope, this))
+            put("presentation", presentation?.state() ?: JSONObject.NULL)
+        }
         else JSONObject().put("settings", scopedSettings()).put("activities", list(scope))
 
     /** The entry [key] names when it is within [scope]; another app's activity is absent, like a missing one. */

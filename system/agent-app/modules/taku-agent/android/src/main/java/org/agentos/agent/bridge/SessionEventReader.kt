@@ -41,7 +41,7 @@ internal class SessionEventReader(
   }
 
   private fun call(action: String, value: String): JSONObject {
-    val bundle = resolver.call(Uri.parse("content://$authority"), action, value, null)
+    val bundle = GatewayTransport.call(resolver, Uri.parse("content://$authority"), action, value, null)
       ?: throw IOException("Gateway unavailable")
     val envelope = JSONObject(bundle.getString("result") ?: throw IOException("Invalid gateway response"))
     if (!envelope.optBoolean("ok")) throw IOException(envelope.optString("code", "STREAM_UNAVAILABLE"))
@@ -68,7 +68,7 @@ internal class SessionEventReader(
       require(uri.scheme == "content" && uri.authority == authority && uri.path?.startsWith("/events/") == true) {
         "Invalid session stream URI"
       }
-      val stream = resolver.openInputStream(uri) ?: throw IOException("Session lease expired")
+      val stream = GatewayTransport.open(resolver, uri) ?: throw IOException("Session lease expired")
       input = stream
       if (stopped) return
       // BufferedReader decodes UTF-8 across arbitrary pipe boundaries, including CJK/emoji.

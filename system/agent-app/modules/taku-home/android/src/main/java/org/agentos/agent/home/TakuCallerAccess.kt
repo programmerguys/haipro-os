@@ -2,9 +2,8 @@ package org.agentos.agent.home
 
 import android.content.Context
 import android.content.pm.PackageManager
-import android.net.Uri
+import org.agentos.agent.bridge.regions.RegionPublisher
 import android.os.Process
-import org.json.JSONObject
 
 /**
  * Enforces Taku App Permission Center policy on exported Home providers.
@@ -13,7 +12,6 @@ import org.json.JSONObject
  * with zero IPC; external third-party UIDs are checked against `org.agentos.assistant.permissions`.
  */
 internal object TakuCallerAccess {
-  private val GATE_URI = Uri.parse("content://org.agentos.assistant.permissions")
   private const val QUICKSTEP_PACKAGE = "com.android.launcher3"
   private const val MONITOR_INPUT = "android.permission.MONITOR_INPUT"
 
@@ -39,18 +37,6 @@ internal object TakuCallerAccess {
 
   fun isAllowed(context: Context, callerUid: Int, scope: String = "taku.control"): Boolean {
     if (isTrusted(context, callerUid)) return true
-    return try {
-      val res = context.contentResolver.call(
-        GATE_URI,
-        "check",
-        JSONObject().put("uid", callerUid).put("scope", scope).toString(),
-        null,
-      ) ?: return false
-      val raw = res.getString("result") ?: return false
-      val verdict = JSONObject(raw)
-      verdict.optBoolean("ok", false) && verdict.optBoolean("allowed", false)
-    } catch (_: Exception) {
-      false
-    }
+    return RegionPublisher.granted(context, callerUid, scope)
   }
 }

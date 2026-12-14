@@ -152,6 +152,7 @@ internal object TaskRequests {
             ?.let { request.put("invocationScreenshotSkip", it) }
         if (options.has("composerRequestId")) {
             request.put("composerRequestId", PanelProtocol.uuid(options, "composerRequestId"))
+            LiveAgyContext.receipt(options)?.let { request.put(LiveAgyContext.RECEIPT, it) }
         }
         // A live steer's continuation (ComposerDelivery): the running turn it redirects. Only these are folded
         // into, or yielded to by, that turn; background events, Bot triggers and sessions/send never carry it.

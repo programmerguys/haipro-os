@@ -13,4 +13,10 @@ parameters, errors, and any genuinely unavailable upstream data in the
 preinstalled agent documentation. Verify reads and writes against the GUI's
 source of truth on an isolated emulator for every new setting or feature.
 
+For visible LiveOS changes, read the shared [Taku design defaults](system/assistant/assets/skills/haipro-live-os/references/design.md)
+and [visual review](system/assistant/assets/skills/haipro-live-os/references/design-review.md).
+Keep the owner's chosen style and the target surface's interaction contract. Apply the guidance
+to generated code without prescribing a fixed set of layouts or business components.
+For Feed and Panel changes, also check [cross-surface continuity](docs/live-os/feed-panels.md).
+
 Existing component-specific AGENTS.md instructions continue to apply.

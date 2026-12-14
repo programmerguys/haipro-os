@@ -2,7 +2,7 @@ import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {AppState} from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {useLocales} from 'expo-localization';
-import {callAgent, closeAgent, launchThreadId, newRequestId, onOpenThread, selectConversation, setHandoffCandidate, subscribeSession, watchConversationVisible, AgentGatewayError} from '../native/agent';
+import {callAgent, closeAgent, launchThreadId, newRequestId, onOpenThread, onThreadOrderChanged, selectConversation, setHandoffCandidate, subscribeSession, watchConversationVisible, AgentGatewayError} from '../native/agent';
 import {bindAgentSurface, type AgentSurface} from './agentSurface';
 import {handoffCandidate, sendInFlight} from '../model/islandHandoff';
 import {onComposerAttachment, pickComposerAttachment, type ComposerPickerKind} from '../native/composerPicker';
@@ -17,6 +17,7 @@ import {emptySessionStream, reduceSessionBatch, retainSessionBlocks, streamCurso
 import {acceptOptimisticReceipt, beginOptimisticSubmission, reconcileOptimisticSubmission, recoverQueuedSubmission, carriedByRunningTurn, FIRST_RESPONSE_TIMEOUT_MS, type OptimisticSubmission} from '../model/optimisticChat';
 import {isMainConversation, resolveSingleChatStartup, shouldClaimPrimaryThread} from '../model/singleChat';
 import {NO_PRIMARY_THREAD, PRIMARY_THREAD} from './primaryThread';
+import {readLiveOrder, type LiveOrderReceipt} from '../model/liveThreadOrder';
 import {stateHandles} from '../state/stateHandles';
 import {streamRegressed} from '../state/restoreContract';
 
@@ -70,7 +71,7 @@ export function useAgentController({surface = 'conversation'}: AgentControllerOp
   const [host] = useState(() => bindAgentSurface(surface, {selectConversation, closeAgent, setHandoffCandidate, launchThreadId,
     onOpenThread, watchConversationVisible, appState: AppState}));
   const [session, setSession] = useState<SessionView | null>(null);
-  const [threads, setThreads] = useState<ThreadSummary[]>([]);
+  const [{threads, liveOrder}, setDirectory] = useState<{threads: ThreadSummary[]; liveOrder?: LiveOrderReceipt}>({threads: []});
   const [workspaces, setWorkspaces] = useState<WorkspaceView[]>([]);
   const [selected, setSelected] = useState('');
   const [primaryThreadId, setPrimaryThreadId] = useState('');
@@ -384,8 +385,13 @@ export function useAgentController({surface = 'conversation'}: AgentControllerOp
   const loadThreads = useCallback(async () => {
     const ticket = ++historyRevision.current;
     try {
-      const result = projectThreads(await callAgent('listThreads'));
-      if (mounted.current && historyRevision.current === ticket) { setThreads(result); setHistoryError(''); followMainThread(result); }
+      const raw = await callAgent('listThreads');
+      const result = projectThreads(raw);
+      if (mounted.current && historyRevision.current === ticket) {
+        setDirectory({threads: result, liveOrder: readLiveOrder(raw)});
+        setHistoryError('');
+        followMainThread(result);
+      }
       return result;
     } catch (problem) {
       if (mounted.current && historyRevision.current === ticket)
@@ -396,6 +402,28 @@ export function useAgentController({surface = 'conversation'}: AgentControllerOp
 
   /** Reads the conversation list again; stable, so a view may call it from an effect. */
   const refreshThreads = useCallback(() => { void loadThreads().catch(() => {}); }, [loadThreads]);
+
+  useEffect(() => {
+    if (!visible) return;
+    let disposed = false, dirty = false, reading = false;
+    // A commit may arrive while the preceding Binder answer is in flight. Invalidate that
+    // ticket and keep one trailing read. Never re-open the drawer or touch composer state.
+    const changed = async () => {
+      if (disposed) return;
+      historyRevision.current++;
+      dirty = true;
+      if (reading) return;
+      reading = true;
+      try {
+        while (!disposed && dirty) {
+          dirty = false;
+          await loadThreads().catch(() => {});
+        }
+      } finally { reading = false; }
+    };
+    const subscription = onThreadOrderChanged(() => { void changed(); });
+    return () => { disposed = true; subscription.remove(); };
+  }, [loadThreads, visible]);
 
   /**
    * The open conversation is read once the user has it on screen with no turn running: on opening
@@ -410,8 +438,9 @@ export function useAgentController({surface = 'conversation'}: AgentControllerOp
     const key = `${readThread}/${readTurn}`;
     if (readMark.current === key) return;
     readMark.current = key;
-    setThreads(rows => rows.some(row => row.id === readThread && row.unread)
-      ? rows.map(row => row.id === readThread ? {...row, unread: false} : row) : rows);
+    setDirectory(snapshot => snapshot.threads.some(row => row.id === readThread && row.unread)
+      ? {...snapshot, threads: snapshot.threads.map(row => row.id === readThread ? {...row, unread: false} : row)}
+      : snapshot);
     void callAgent('markThreadRead', {threadId: readThread}).catch(() => { if (readMark.current === key) readMark.current = ''; });
   }, [visible, readThread, readTurn]);
 
@@ -1124,7 +1153,7 @@ export function useAgentController({surface = 'conversation'}: AgentControllerOp
 
   return {
     session, cachedBlocks: cachedConversationRows(recentConversations, {selected, session, loading: loading || restoring, failed: Boolean(readError || selectionError || error)}),
-    threads, workspaces, loading: loading || restoring, busy, draftReady: draftAvailable, error: draftError || error || selectionError || readError, draft,
+    threads, liveOrder, workspaces, loading: loading || restoring, busy, draftReady: draftAvailable, error: draftError || error || selectionError || readError, draft,
     historyError, workspaceError, visible,
     primaryThreadId, isMainChat: isMainConversation(selected, primaryThreadId),
     draftSessionId: selected, pendingSubmission, conversationKey, externalOpens,

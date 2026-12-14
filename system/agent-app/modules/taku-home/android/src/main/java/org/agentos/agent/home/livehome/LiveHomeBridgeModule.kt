@@ -26,9 +26,9 @@ import org.json.JSONObject
  * answer is a JSON string so the contract stays one parser on each side.
  *
  * - `listApps()` → `[{packageName, activityName, label, iconUri, installTime}]`: the native desktop's
- *   own catalog and listing rule (this package never listed); icons as cached PNG file URIs.
+ *   own catalog and listing rule, including Live Lab; icons as cached PNG file URIs.
  * - `launchApp(pkg, activity?)`, `openAppInfo(pkg)`, `requestUninstall(pkg)` → `{ok, error?}`: only for
- *   apps the desktop lists, so the bridge cannot start arbitrary components or this app itself.
+ *   apps the desktop lists. Live Lab must be launched with its exact activity name.
  * - `getLayout()` → string | null, `saveLayout(json)` → `{ok, error?}`: `files/live_home_layout.json`.
  * - `requestNativeFallback(reason)`: trip the breaker and switch Home to the golden desktop now.
  * - `reportReady()`: the first frame is up (the breaker's arm/commit).
@@ -69,21 +69,23 @@ class LiveHomeBridgeModule : Module() {
 
     AsyncFunction("launchApp") Coroutine { packageName: String, activityName: String? ->
       val context = context
-      val app = resolve(context, packageName, activityName) ?: return@Coroutine error("APP_NOT_FOUND")
+      val apps = loadedApps(AppCatalog.get(context))
+      val app = LiveHomeApps.resolve(apps, context.packageName, packageName, activityName)
+        ?: return@Coroutine error("APP_NOT_FOUND")
       // LauncherApps.startMainActivity, exactly as the native desktop launches an icon.
       if (AppCatalog.get(context).launch(app.key)) ok() else error("LAUNCH_FAILED")
     }
 
     AsyncFunction("openAppInfo") Coroutine { packageName: String ->
       val context = context
-      val app = resolve(context, packageName, null) ?: return@Coroutine error("APP_NOT_FOUND")
+      val app = listedApp(context, packageName) ?: return@Coroutine error("APP_NOT_FOUND")
       AppCatalog.get(context).openAppInfo(app.key)
       ok()
     }
 
     AsyncFunction("requestUninstall") Coroutine { packageName: String ->
       val context = context
-      val app = resolve(context, packageName, null) ?: return@Coroutine error("APP_NOT_FOUND")
+      val app = listedApp(context, packageName) ?: return@Coroutine error("APP_NOT_FOUND")
       // The system's own confirmation dialog decides; a system app is refused by the platform itself.
       if (app.system) return@Coroutine error("SYSTEM_APP")
       AppCatalog.get(context).uninstall(app.packageName)
@@ -108,6 +110,7 @@ class LiveHomeBridgeModule : Module() {
     }
 
     Function("reportReady") { LiveHomeRuntime.ready(context) }
+    Function("reportCalendarHeight") { height: Int -> LiveHomeRuntime.calendarHeight(height) }
 
     Function("openLiveApp") { tool: String? ->
       if (!org.agentos.agent.bridge.livehosts.sysapps.SysAppRoute.known(tool)) return@Function error("TOOL_UNKNOWN")
@@ -135,8 +138,9 @@ class LiveHomeBridgeModule : Module() {
   private suspend fun loadedApps(catalog: AppCatalog): List<LaunchableApp> =
     catalog.apps.value.ifEmpty { withTimeoutOrNull(LOAD_TIMEOUT_MS) { catalog.apps.first { it.isNotEmpty() } } ?: catalog.apps.value }
 
-  private suspend fun resolve(context: Context, packageName: String, activityName: String?): LaunchableApp? =
-    LiveHomeApps.resolve(loadedApps(AppCatalog.get(context)), context.packageName, packageName, activityName)
+  /** App info and uninstall address an installed package. They never start its launcher activity. */
+  private suspend fun listedApp(context: Context, packageName: String): LaunchableApp? =
+    LiveHomeApps.visible(loadedApps(AppCatalog.get(context)), context.packageName).firstOrNull { it.packageName == packageName }
 
   private fun watchPackages(context: Context) {
     if (packages != null) return

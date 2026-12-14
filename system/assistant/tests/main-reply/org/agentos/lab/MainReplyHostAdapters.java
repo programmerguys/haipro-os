@@ -6,6 +6,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 
 final class TaskBroker {
+    static final TaskBroker WAKE = new TaskBroker();
+    void post() {}
     static final File ROOT = new File(requiredRoot());
     private static String requiredRoot() {
         String root=System.getProperty("main.reply.test.root");

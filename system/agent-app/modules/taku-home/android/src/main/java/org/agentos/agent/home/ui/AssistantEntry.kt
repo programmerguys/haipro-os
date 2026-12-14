@@ -9,21 +9,18 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import kotlinx.coroutines.withTimeoutOrNull
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -32,9 +29,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.translate
@@ -47,22 +42,25 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
-import kotlinx.coroutines.delay
+import org.agentos.agent.home.R
 import org.agentos.agent.home.ui.effects.Shaders
-import androidx.compose.foundation.background
 
 /**
  * The bottom edge and assistant entry (0-0 / 0-1): progressive blur + #E3E3E3 fade over
  * the scene, the refractive glass sphere rising 40 dp when touched with the prismatic glow
- * and "Double tap to type or hold to talk", plus the page dots.
+ * and gesture hint, plus the page dots.
  *
  * Geometry (dp, from the 412×917 frames): the 158 dp fade frame starts 118 dp above the
  * bottom (158 when expanded); the sphere ellipse is centred 126.5 dp below the frame top,
@@ -76,10 +74,6 @@ internal fun BoxScope.AssistantEntry(
   page: Int,
   navInset: Dp,
   gestures: HomeGesturePolicy,
-  /** 0..1, read in the draw phase only: the swipe to the -1 page fades the whole entry without recomposing. */
-  visibility: () -> Float = { 1f },
-  /** False hands every bottom touch to whatever is above or below (the -1 page's composer). */
-  interactive: Boolean = true,
 ) {
   val density = LocalDensity.current
   val haptics = LocalHapticFeedback.current
@@ -87,12 +81,21 @@ internal fun BoxScope.AssistantEntry(
   val entryState by controller.assistant.state.collectAsStateWithLifecycle()
   val expanded = entryState.hintExpanded
   val e by animateFloatAsState(if (expanded) 1f else 0f, spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow), label = "entry")
-  // Losing window focus mid-hold (shade, recents, another window) cancels it; it never sends.
-  val windowFocused = LocalWindowInfo.current.isWindowFocused
-  LaunchedEffect(windowFocused) { if (!windowFocused) controller.abortVoiceHold() }
-  // Handing the edge to the -1 page mid-hold cancels the hold; it never sends.
-  LaunchedEffect(interactive) { if (!interactive) controller.abortVoiceHold() }
-  val visible = lerp(118.dp, 158.dp, e)
+  // A Feed tap focuses its embedded window. Android returns focus to Home *during* the next
+  // DOWN on the entry. Restarting the detector on focus gain would drop that very tap.
+  // Focus loss (shade, recents, app switch) still cancels the gesture and aborts any recording.
+  val window = LocalWindowInfo.current
+  var focusLoss by remember { mutableIntStateOf(0) }
+  LaunchedEffect(window.isWindowFocused) {
+    if (!window.isWindowFocused) {
+      focusLoss++
+      controller.abortVoiceHold()
+    }
+  }
+  // Three-button navigation can cover 48 dp of the collapsed 70 dp entry. Raise the glass
+  // and its target together so the full tap area stays above system controls.
+  val lift = (navInset - 22.dp).coerceAtLeast(0.dp)
+  val visible = lerp(118.dp, 158.dp, e) + lift
   val region = rememberGraphicsLayer()
   val fade = TakuTheme.colors.edgeFade
   val effectKey = remember { arrayOfNulls<Any>(1) }
@@ -101,11 +104,8 @@ internal fun BoxScope.AssistantEntry(
     Modifier
       .align(Alignment.BottomCenter)
       .fillMaxWidth()
-      .height(visible)
-      .graphicsLayer { alpha = visibility() },
+      .height(visible),
   ) {
-    // Fully faded (the -1 page): skip the glass shader and the scene copy altogether.
-    if (visibility() <= 0f) return@Canvas
     val w = size.width
     val h = size.height
     val d = density.density
@@ -130,17 +130,19 @@ internal fun BoxScope.AssistantEntry(
     drawLayer(region)
   }
 
-  // Touch target: the visible part of the sphere. Tap shows the hint, double tap types (1-2),
+  // Touch target: the visible part of the sphere. Tap opens Agent, double tap types (1-2),
   // press and hold talks (1-1); while held, the finger is tracked over the Cancel / Keep talking arcs.
   var origin by remember { mutableStateOf(Offset.Zero) }
+  val openLabel = stringResource(R.string.assistant_entry_open)
+  val typeLabel = stringResource(R.string.assistant_entry_type)
+  val talkLabel = stringResource(R.string.assistant_entry_talk)
   Box(
     Modifier
       .align(Alignment.BottomCenter)
       .fillMaxWidth()
-      .height(lerp(70.dp, 110.dp, e))
+      .height(lerp(70.dp, 110.dp, e) + lift)
       .onGloballyPositioned { origin = it.positionInRoot() }
-      // Not interactive: no pointer input and no semantics at all, so the strip is not even hit-tested.
-      .then(if (!interactive) Modifier else Modifier.pointerInput(gestures) {
+      .pointerInput(gestures, focusLoss) {
         awaitEachGesture {
           val down = awaitFirstDown()
           // This is the desktop entry, not the system nav handle. Keep mandatory/system
@@ -164,6 +166,7 @@ internal fun BoxScope.AssistantEntry(
           }
           if (cancelled) return@awaitEachGesture
           if (up == null) {
+            if (!window.isWindowFocused) return@awaitEachGesture
             // No haptic here: the one vibration comes when the microphone records (VoiceHold).
             controller.startVoiceHold()
             // Only a real lift sends. When the system takes the gesture over (navigation swipe,
@@ -176,7 +179,7 @@ internal fun BoxScope.AssistantEntry(
                 if (event.changes.count { it.pressed } > 1) break
                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
                 if (!change.pressed) {
-                  released = !change.isConsumed
+                  released = !change.isConsumed && window.isWindowFocused
                   change.consume()
                   if (released) controller.moveVoiceHold(origin + change.position)
                   break
@@ -190,7 +193,8 @@ internal fun BoxScope.AssistantEntry(
           } else {
             up.consume()
             val second = withTimeoutOrNull(viewConfiguration.doubleTapTimeoutMillis) { awaitFirstDown() }
-            if (second == null) controller.assistantExpanded = !controller.assistantExpanded
+            if (!window.isWindowFocused) return@awaitEachGesture
+            if (second == null) controller.openAgent()
             else {
               if (gestures.systemStart) return@awaitEachGesture
               second.consume()
@@ -203,24 +207,26 @@ internal fun BoxScope.AssistantEntry(
         }
       }
       .semantics {
-        contentDescription = "Taku. Double tap to type or hold to talk"
-        onClick("Type to Taku") { controller.openTextInput(); true }
+        contentDescription = "Taku Agent"
+        onClick(openLabel) { controller.openAgent(); true }
+        // TalkBack reserves the double tap for the primary action.
+        customActions = listOf(CustomAccessibilityAction(typeLabel) { controller.openTextInput(); true })
         // Accessibility: long click starts listening, the next one sends what was heard.
-        onLongClick("Talk to Taku") {
+        onLongClick(talkLabel) {
           if (controller.assistant.state.value.entry == org.agentos.agent.home.assistant.EntryMode.Voice) controller.releaseVoiceHold() else controller.startVoiceHold()
           true
         }
-      }),
+      },
   )
 
   BasicText(
-    "Double tap to type or hold to talk",
-    style = type.bodyMd.copy(color = TakuTheme.colors.textPlaceholder, shadow = Shadow(TakuTheme.colors.textGlow, Offset(0f, with(density) { 2.dp.toPx() }), with(density) { 4.dp.toPx() })),
+    stringResource(R.string.assistant_entry_hint),
+    style = type.bodyMd.copy(textAlign = TextAlign.Center, color = TakuTheme.colors.textPlaceholder, shadow = Shadow(TakuTheme.colors.textGlow, Offset(0f, with(density) { 2.dp.toPx() }), with(density) { 4.dp.toPx() })),
     modifier = Modifier
       .align(Alignment.BottomCenter)
-      .offset(y = -(158.dp - 80.dp - 20.dp))
-      .graphicsLayer { alpha = e * visibility(); translationY = (1f - e) * 12.dp.toPx() },
+      .offset(y = -(158.dp - 80.dp - 20.dp + lift))
+      .graphicsLayer { alpha = e; translationY = (1f - e) * 12.dp.toPx() },
   )
 
-  PageDots(pageCount, page, Modifier.align(Alignment.BottomCenter).padding(bottom = navInset + TakuSpacing.sm).graphicsLayer { alpha = visibility() })
+  PageDots(pageCount, page, Modifier.align(Alignment.BottomCenter).padding(bottom = navInset + TakuSpacing.sm))
 }

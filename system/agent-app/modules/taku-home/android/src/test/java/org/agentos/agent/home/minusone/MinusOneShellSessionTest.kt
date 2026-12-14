@@ -48,6 +48,19 @@ class MinusOneShellSessionTest {
     session.onSurface(id)
   }
 
+  @Test fun suspendedPackageShowsNativeFeedUntilTheReplacementArrives() {
+    live(42)
+    assertFalse(session.onSuspended(41))
+    assertFalse(session.showsPlaceholder)
+    assertTrue(session.onSuspended(42))
+    assertTrue(session.showsPlaceholder)
+    session.onProgress(1f, visible = true)
+    assertEquals(false, session.pushedDormant)
+    session.onSurface(42)
+    assertFalse(session.showsPlaceholder)
+    assertTrue(scheduler.pending.isEmpty())
+  }
+
   @Test fun connectsAttachesAndGoesLive() {
     assertTrue(session.showsPlaceholder)
     session.start(viewport)

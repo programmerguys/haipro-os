@@ -1,5 +1,6 @@
 package org.agentos.agent.home
 
+import org.agentos.agent.home.apps.HomePages
 import org.agentos.agent.home.apps.LaunchableApp
 import org.agentos.agent.home.apps.LauncherPresentation
 import org.agentos.agent.home.apps.Slot
@@ -34,8 +35,7 @@ class LauncherPresentationTest {
     assertTrue(LauncherPresentation.grid(emptyList()).isEmpty())
   }
 
-  @Test fun homeListsNoStandaloneIconOfItsOwnPackage() {
-    // The conversation (MainActivity) opens from -1, the island, notifications and Fusion only.
+  @Test fun homeRequiresAnExplicitAllowedActivityForItsOwnPackage() {
     assertFalse(LauncherPresentation.listed("org.agentos.agent", "org.agentos.agent"))
     for (pkg in listOf("org.agentos.assistant", "org.agentos.memory", "com.android.chrome"))
       assertTrue(pkg, LauncherPresentation.listed(pkg, "org.agentos.agent"))
@@ -44,11 +44,12 @@ class LauncherPresentationTest {
     assertFalse(catalog.contains("endsWith(\".MainActivity\")"))
   }
 
-  @Test fun liveLabIsTheOneOwnIconHomeListsAndItStaysOutOfTheFolder() {
+  @Test fun onlyLiveLabHasALauncherIconAndStaysOutOfTheFolder() {
     val home = "org.agentos.agent"
     val lab = "org.agentos.agent.bridge.livelab.LiveLabActivity"
+    assertFalse(LauncherPresentation.listed(home, home, "org.agentos.agent.MainActivity"))
     assertTrue(LauncherPresentation.listed(home, home, lab))
-    for (hidden in listOf(null, "org.agentos.agent.MainActivity", "org.agentos.agent.home.HomeActivity"))
+    for (hidden in listOf(null, "org.agentos.agent.OtherActivity", "org.agentos.agent.home.HomeActivity"))
       assertFalse("$hidden stays hidden", LauncherPresentation.listed(home, home, hidden))
     // The same class name in another package is just that package's activity.
     assertTrue(LauncherPresentation.listed("org.example", home, lab))
@@ -56,10 +57,33 @@ class LauncherPresentationTest {
       LaunchableApp("$home/$lab", home, "Live Lab", false, false, -1, null))
     val grid = LauncherPresentation.grid(apps)
     assertTrue("Live Lab is a standalone slot", grid.contains(Slot.App("$home/$lab")))
-    assertFalse(grid.filterIsInstance<Slot.Folder>().single().apps.contains("$home/$lab"))
+    assertEquals(apps.take(2).map { it.key }, grid.filterIsInstance<Slot.Folder>().single().apps)
     // The real manifest that ships the icon: taku-agent's LiveLabActivity with MAIN/LAUNCHER and the label "Live Lab".
     val manifest = File("../../taku-agent/android/src/main/AndroidManifest.xml").readText()
     assertTrue(Regex("android:name=\"${Regex.escape(lab)}\"[^>]*android:label=\"Live Lab\"").containsMatchIn(manifest))
+  }
+
+  @Test fun upgradeDropsTheConversationFromSavedSlotsAndPreservesTheOtherItems() {
+    val lab = app("org.agentos.agent", "bridge.livelab.LiveLabActivity")
+    val notes = app("com.example.notes")
+    val memory = app("org.agentos.memory")
+    val agent = app("org.agentos.agent", "MainActivity")
+    val folder = Slot.Folder("mine", "My apps", listOf(notes.key, memory.key))
+    val expected = listOf(listOf(Slot.App(lab.key), folder))
+    val installed = listOf(notes.key, lab.key, memory.key)
+    val old = listOf(listOf(Slot.App(lab.key), Slot.App(agent.key), folder))
+    assertEquals(expected, HomePages.reconcile(old, installed))
+    val grouped = folder.copy(apps = listOf(notes.key, agent.key, memory.key))
+    assertEquals(expected, HomePages.reconcile(listOf(listOf(Slot.App(lab.key), grouped)), installed))
+    assertEquals(expected, HomePages.reconcile(expected, installed))
+  }
+
+  @Test fun systemEntryUsesAnExplicitConversationWithoutCreatingAThread() {
+    val controller = File("src/main/java/org/agentos/agent/home/ui/HomeController.kt").readText()
+    val entry = controller.substringAfter("fun openAgent() {").substringBefore("fun openTextInput()")
+    assertTrue(entry.contains("""Intent(Intent.ACTION_MAIN).setClassName(context.packageName, "org.agentos.agent.MainActivity")"""))
+    for (path in listOf("catalog.launch", "CATEGORY_LAUNCHER", "makeMainActivity", "openConversation", "putExtra"))
+      assertFalse(path, entry.contains(path))
   }
 
   @Test fun homeActivityKeepsItsHomeEntryAndOnlyItDeclaresHome() {
@@ -74,8 +98,7 @@ class LauncherPresentationTest {
       .single { "android.intent.category.HOME" in it.names("category") }
     assertEquals(listOf("android.intent.action.MAIN"), homeFilter.names("action"))
     assertEquals(setOf("android.intent.category.HOME", "android.intent.category.DEFAULT"), homeFilter.names("category").toSet())
-    // The library manifest adds no launcher icon of its own; the app's only one is MainActivity's
-    // generated MAIN/LAUNCHER filter, which Home skips through LauncherPresentation.listed.
+    // The home library adds no launcher icons of its own. Live Lab owns its filter.
     for (activity in activities) {
       val categories = activity.names("category")
       assertFalse(activity.getAttributeNS(ns, "name"), "android.intent.category.LAUNCHER" in categories)

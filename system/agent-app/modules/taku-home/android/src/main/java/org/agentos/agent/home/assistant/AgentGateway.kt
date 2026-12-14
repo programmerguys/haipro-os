@@ -1,5 +1,6 @@
 package org.agentos.agent.home.assistant
 
+import org.agentos.agent.bridge.GatewayTransport
 import android.content.ContentResolver
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -23,7 +24,7 @@ class AgentGateway(private val resolver: ContentResolver) {
   /** Returns `result` of a `{ok:true,result}` envelope; throws [GatewayException] otherwise. */
   fun call(action: String, params: JSONObject = JSONObject(), extras: Bundle? = null): JSONObject {
     val bundle = try {
-      resolver.call(uri, action, params.toString(), extras)
+      GatewayTransport.call(resolver, uri, action, params.toString(), extras)
     } catch (e: RuntimeException) {
       throw GatewayException("GATEWAY_UNAVAILABLE", e.message ?: "Taku Agent gateway is unavailable")
     } ?: throw GatewayException("GATEWAY_UNAVAILABLE", "Taku Agent gateway is unavailable")
@@ -37,7 +38,7 @@ class AgentGateway(private val resolver: ContentResolver) {
   /** Opens a session stream URI returned by `subscribeSession`. */
   fun openStream(streamUri: String) = Uri.parse(streamUri).let { u ->
     if (u.scheme != "content" || u.authority != AUTHORITY || u.path?.startsWith("/events/") != true) throw GatewayException("INVALID_STREAM", "Invalid session stream URI")
-    resolver.openInputStream(u) ?: throw GatewayException("STREAM_EXPIRED", "Session lease expired")
+    GatewayTransport.open(resolver, u) ?: throw GatewayException("STREAM_EXPIRED", "Session lease expired")
   }
 
   /** Reads one frame on a worker thread. */
@@ -46,12 +47,12 @@ class AgentGateway(private val resolver: ContentResolver) {
     if (u.scheme != "content" || u.authority != AUTHORITY || u.path?.startsWith("/preview/home/") != true) {
       throw GatewayException("INVALID_PREVIEW_URI", "Invalid workspace preview URI")
     }
-    return resolver.openInputStream(u)?.use { BitmapFactory.decodeStream(it) }
+    return GatewayTransport.open(resolver, u)?.use { BitmapFactory.decodeStream(it) }
   }
 
   private fun readResult(u: Uri): String {
     if (u.scheme != "content" || u.authority != AUTHORITY || u.path?.startsWith("/result/") != true) throw GatewayException("INVALID_RESPONSE", "Invalid gateway result URI")
-    val input = resolver.openInputStream(u) ?: throw GatewayException("RESULT_EXPIRED", "Gateway result expired")
+    val input = GatewayTransport.open(resolver, u) ?: throw GatewayException("RESULT_EXPIRED", "Gateway result expired")
     input.use {
       val out = ByteArrayOutputStream()
       val buffer = ByteArray(8192)

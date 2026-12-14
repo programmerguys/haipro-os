@@ -40,7 +40,7 @@ internal class MatterEventReader(
   }
 
   private fun call(action: String, params: String): JSONObject {
-    val result = resolver.call(Uri.parse("content://$authority"), action, params, null)
+    val result = GatewayTransport.call(resolver, Uri.parse("content://$authority"), action, params, null)
       ?: throw IOException("GATEWAY_UNAVAILABLE")
     val envelope = JSONObject(result.getString("result") ?: throw IOException("INVALID_GATEWAY_RESPONSE"))
     if (!envelope.optBoolean("ok")) throw IOException(envelope.optString("code", "STREAM_UNAVAILABLE"))
@@ -67,7 +67,7 @@ internal class MatterEventReader(
       require(uri.scheme == "content" && uri.authority == authority && uri.path?.startsWith("/matter-events/") == true) {
         "INVALID_MATTER_STREAM_URI"
       }
-      val stream = resolver.openInputStream(uri) ?: throw IOException("STREAM_EXPIRED")
+      val stream = GatewayTransport.open(resolver, uri) ?: throw IOException("STREAM_EXPIRED")
       input = stream
       if (stopped) return
       stream.bufferedReader(StandardCharsets.UTF_8).use { reader ->

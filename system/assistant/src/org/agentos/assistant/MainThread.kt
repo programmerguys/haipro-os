@@ -29,7 +29,7 @@ internal object MainThread {
 
     // Seams for host tests; production reads the task service's thread list and tells the broker's hub.
     @JvmField @Volatile var listThreadIds: Supplier<Set<String>> = Supplier {
-        val rows = TaskRequests.control("thread/list", JSONObject()).optJSONArray("data")
+        val rows = ThreadOrder.directory().optJSONArray("data")
         if (rows == null) emptySet() else (0 until rows.length()).mapNotNull { rows.optJSONObject(it)?.optString("id") }.toSet()
     }
     @JvmField @Volatile var sendToAmbient: Predicate<String> = Predicate { threadId ->

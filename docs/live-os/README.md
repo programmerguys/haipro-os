@@ -1,5 +1,12 @@
 # Live-OS
 
+Start with the [whole-system architecture](whole-system.md) and [acceptance contract §8](../HOT_RELOAD_EXECUTION_CONTRACT.md#8-全系统-100-热重载).
+Use `scripts/haipro live coverage --check --json --paths` to inspect actual source ownership.
+The single-screen desktop and isolated regions are only two consumers. Earlier proposals and
+classic launcher paths below describe the evolution of the codebase.
+
+## Original implementation
+
 Live-OS extends hot reload from TakuAgent's JavaScript to the rest of the phone: system policy tables that take
 effect in milliseconds, a warm-cut lane for SystemUI and Launcher3, state kept outside the code that gets swapped,
 and an on-phone loop that lets the Agent change, sign and apply its own UI without a computer.
@@ -8,11 +15,15 @@ Rules (the owner's 2026-12-10 decision, no permission rings, reliability through
 [`HOT_RELOAD_EXECUTION_CONTRACT.md` §6](../HOT_RELOAD_EXECUTION_CONTRACT.md#6-live-os-扩展). Per-PR status
 (merge SHA, QA record, raw device data) lives in [`status/`](status/README.md).
 
+The [next-generation architecture and eight-PR implementation plan (中文)](next-generation.md)
+is a proposal against #196. Its new actions and acceptance targets are pending implementation.
+
 ## Living OS (2026-12-12)
 
-The prefab Feed page, the Panel pages and the tabbed -1 page are removed. Every system surface (main desktop, lock
-canvas, the control center, the four system tools, the -1 chat page) is React code under
-`src/` that the Agent rewrites with `liveui/*`. Three primitives back it, all in `system/agent-app/src/liveshell/`:
+Swipe right from the first icon page to reach Feed. Tap the bottom system entry on Home or Feed
+to resume the conversation. The assistant has no launcher or Recents tile. Live Feed uses `src/minusone/MinusOneFeedRoot.tsx` and
+`feed.cards`. The Agent can change the entire page with `liveui/*`. Native Feed reads the same repository
+during startup and recovery. Additional boards stay on the other side of the desktop. Three primitives back it, all in `system/agent-app/src/liveshell/`:
 
 - **Live data bus**: `liveDataStore.ts` + `useLiveData.ts` (JS), `TakuLiveData` (modules/taku-agent
   `liveshell/data/`), broker family `livedata/*` (`LiveDataActions.java`). Fast-changing values move without a

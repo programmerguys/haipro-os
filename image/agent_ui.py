@@ -21,6 +21,7 @@ SOURCE_ROOTS = (
     'system/agent-app/', 'system/audio-engine/client/',
     'system/audio-engine/contract/', 'system/assistant/design-system/',
     'system/island/src/org/agentos/island/',
+    'system/live-kernel/java/',  # compiled by taku-agent alongside its own Android sources
 )
 ICON_INPUTS = (
     'drawable/ic_launcher_foreground.xml', 'drawable/ic_launcher_monochrome.xml',

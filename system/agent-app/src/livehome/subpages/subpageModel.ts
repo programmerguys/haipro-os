@@ -1,6 +1,6 @@
 /**
  * Live subpages (动态活体副屏): whole pages an agent adds beside the live desktop's icon page, reached by one swipe
- * left or right, without moving a single icon of the stock desktop. They are what the retired Panel was for (a
+ * left, without moving a single icon of the stock desktop. They are what the retired Panel was for (a
  * board for a flight, a focus session, a morning brief) as ordinary hot-cut React pages.
  *
  * This file is the pure half (no React Native import, so the node tests load it): what a subpage declares and how
@@ -10,7 +10,7 @@
 import type {ComponentType} from 'react';
 import type {Language} from '../../i18n';
 
-/** Where a subpage sits: left of the icon page (`before`, swipe right to reach it) or right of it (`after`). */
+/** Legacy `before` boards lead the board list. Home reserves the page to the left of the icons for Feed. */
 export type SubpagePlacement = 'before' | 'after';
 
 /** What every subpage component is given. Sizes in dp. */
@@ -48,11 +48,11 @@ export interface PageOrder {
 }
 
 export const SUBPAGE_ID = /^[a-z][a-z0-9-]{0,39}$/;
-/** At most this many subpages on each side: more is a registry mistake, not a desktop. */
+/** Keep each original placement group’s limit so upgrades retain every valid board. */
 export const MAX_PER_SIDE = 4;
 
 /**
- * The page order for a registry: every valid `before` subpage in registry order, the desktop, then every valid
+ * The page order for a registry: the desktop, every valid `before` subpage in registry order, then every valid
  * `after` subpage in registry order. A bad entry (bad id, repeated id, unknown placement, no component, over the
  * limit) is skipped, never thrown: a typo in the registry must not cost the user their desktop.
  */
@@ -76,7 +76,7 @@ export function arrangeSubpages(registry: readonly LiveSubpage[] | null | undefi
     seen.add(id);
     side.push({kind: 'subpage', subpage: entry});
   }
-  return {pages: [...before, {kind: 'desktop'}, ...after], desktopIndex: before.length, skipped};
+  return {pages: [{kind: 'desktop'}, ...before, ...after], desktopIndex: 0, skipped};
 }
 
 /** True when the registry adds nothing: the desktop renders alone, exactly as the stock one. */

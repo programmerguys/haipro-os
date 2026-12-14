@@ -57,6 +57,8 @@ class HotBundlePublishTest(unittest.TestCase):
             hot.main(["drill-commands", "--out-dir", str(self.dir), "--serial", "SER"])
         text = out.getvalue()
         self.assertIn("/data/user/0/org.agentos.agent/files/hot_inbox/manifest.json", text)
+        self.assertEqual(text.count("am start -W -a android.intent.action.MAIN -n org.agentos.agent/.MainActivity"), 2)
+        self.assertNotIn("android.intent.category.LAUNCHER", text)
         self.assertIn("adb -s SER", text)
         self.assertIn("ctx=$(ls -dZ", text)
         self.assertIn("chcon -R \"$ctx\"", text)

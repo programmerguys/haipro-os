@@ -1,0 +1,20 @@
+#!/bin/bash
+set -eu
+cd "$(dirname "$0")"
+export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
+export ANDROID_HOME="$HOME/Library/Android/sdk"
+export PATH="/opt/homebrew/bin:$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:/usr/bin:/bin:/usr/sbin:/sbin"
+export PYTHONPATH="$PWD/../../../system/assistant/tests/live-onboard-avd"
+test "$(adb -s emulator-5576 emu avd name|tr -d '\r'|head -1)" = LiveOS_Onboard_Agy
+test "$(adb -s emulator-5576 shell getprop ro.kernel.qemu |tr -d '\r')" = 1
+test "$(adb -s emulator-5576 shell settings get secure taku_onboarding_test_mode |tr -d '\r')" = 1
+apk=$(/usr/bin/python3 -B - <<'PY'
+import engine,subprocess
+try: print(engine.prepare())
+except subprocess.CalledProcessError as e:
+    print(str(e.stderr)[:560],file=__import__('sys').stderr)
+    raise SystemExit(1)
+PY
+)
+test -f "$apk"
+adb -s emulator-5576 install --no-incremental -r "$apk"

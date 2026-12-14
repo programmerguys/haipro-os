@@ -26,6 +26,9 @@
 import React, {useCallback, useEffect, useMemo, useReducer, useRef, useState} from 'react';
 import {Alert, BackHandler, FlatList, Keyboard, Platform, Pressable, StyleSheet, Text, TextInput, View} from 'react-native';
 import {EdgeBlur} from '../native/EdgeBlur';
+import {orderLinkedProjects, type LiveOrderReceipt} from '../model/liveThreadOrder';
+import {DirectoryRow, useDirectoryGesture} from './LiveDirectory';
+import {useMotionAllowed} from './useMotionAllowed';
 import {GlassRim} from './ChatSurfaces';
 import {ChromeIcon, type ChromeIconName} from './ChromeIcon';
 import {RoundButton} from './ChatOverlays';
@@ -121,7 +124,8 @@ const projectMatches = (project: ProjectSummary, query: string, thread?: TakuHom
 /** The search field: 48 dp, 16 dp above the gesture bar (or the keyboard). */
 const SEARCH_HEIGHT = 48;
 
-export function ChatSidebar({language, threads, threadId, primaryThreadId = '', isMainChat = false, mainState = 'idle', mainMood, mainLine = '', taskStates, historyError = '', remote, imported, projects, initialView = DEFAULT_VIEW, initialFilterOpen = false, now: fixedNow, insets, imeBottom, actions}: {
+export function ChatSidebar({language, threads, liveOrder, threadId, primaryThreadId = '', isMainChat = false, mainState = 'idle', mainMood, mainLine = '', taskStates, historyError = '', remote, imported, projects, initialView = DEFAULT_VIEW, initialFilterOpen = false, now: fixedNow, insets, imeBottom, actions}: {
+  liveOrder?: LiveOrderReceipt;
   language: Language; threads: readonly TakuHomeThread[]; threadId: string; primaryThreadId?: string; isMainChat?: boolean;
   /** What the main conversation is doing, shown by Taku Bot's badge. */
   mainState?: TakuBotState;
@@ -185,7 +189,8 @@ export function ChatSidebar({language, threads, threadId, primaryThreadId = '', 
   const entries = useMemo<SidebarRow[]>(() => {
     if (projectMode) {
       // Pinned first, then the most recently active (the phone's live view of a conversation counts too).
-      const ordered = sortProjects(projects?.list ?? [], project => botActivityAt(project, threadOf(project)));
+      const normal = sortProjects(projects?.list ?? [], project => botActivityAt(project, threadOf(project)));
+      const ordered = orderLinkedProjects(normal, threads, liveOrder, primaryThreadId);
       return ordered.filter(project => !searching || projectMatches(project, query, threadOf(project)))
         .map(project => ({kind: 'project', id: project.id, project}));
     }
@@ -193,10 +198,13 @@ export function ChatSidebar({language, threads, threadId, primaryThreadId = '', 
       return mergeAllEntries(chats, runs.filter(run => remoteMatches(run, query)), externals.filter(session => sessionMatches(session, query)), roster, now);
     }
     return sortEntries(filterEntries(mergeAllEntries(listThreads, runs, externals, roster, now), view), view.sort, roster, localActive);
-  }, [projectMode, projects, searching, threadOf, chats, runs, externals, query, roster, now, listThreads, view, localActive]);
+  }, [projectMode, projects, threads, liveOrder, primaryThreadId, searching, threadOf, chats, runs, externals, query, roster, now, listThreads, view, localActive]);
   // The Bot rows' swipe: one open row at most, forgotten when its Bot leaves the list.
   const swipeable = projectMode && Boolean(actions.togglePinProject && actions.archiveProject);
   const [swipe, dispatchSwipe] = useReducer(swipeReducer, SWIPE_IDLE);
+  const {shown, onScrollBeginDrag, ...gesture} = useDirectoryGesture(entries,
+    swipe.draggingId !== null || swipe.openId !== null);
+  const motion = useMotionAllowed();
   const entryIds = useMemo(() => entries.map(entry => entry.id), [entries]);
   useEffect(() => { dispatchSwipe({type: 'prune', ids: entryIds}); }, [entryIds]);
   useEffect(() => {
@@ -287,10 +295,12 @@ export function ChatSidebar({language, threads, threadId, primaryThreadId = '', 
     {/* The list blurs and fades progressively under the title row and the search field. */}
     <EdgeBlur style={StyleSheet.absoluteFill} topSharp={top + 8} topFull={0}
       bottomSharp={height > 0 ? height - bottomSpace - 24 : -1} bottomFull={height} sigma={chatBlur.edgeSigma} fade>
-      <FlatList<SidebarRow> testID={searching ? 'sidebar-search-results' : 'chat-sidebar'} data={entries} keyExtractor={entry => entry.id}
+      <FlatList<SidebarRow> testID={searching ? 'sidebar-search-results' : 'chat-sidebar'} data={shown} keyExtractor={entry => entry.id}
         removeClippedSubviews={false} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" extraData={listExtra}
         // A row being dragged sideways holds the list still; a vertical scroll closes the open row.
-        scrollEnabled={swipe.draggingId === null} onScrollBeginDrag={swipeable ? () => dispatchSwipe({type: 'scroll'}) : undefined}
+        scrollEnabled={swipe.draggingId === null} {...gesture}
+        maintainVisibleContentPosition={{minIndexForVisible: 0}}
+        onScrollBeginDrag={() => { onScrollBeginDrag(); if (swipeable) dispatchSwipe({type: 'scroll'}); }}
         // Android flashes a scrollbar when the list appears; at the sidebar's edge the top blur would
         // smear it across the chat as it slides in (a light band, then a fading line at the right edge).
         showsVerticalScrollIndicator={false}
@@ -298,7 +308,7 @@ export function ChatSidebar({language, threads, threadId, primaryThreadId = '', 
         ListHeaderComponent={header}
         ListEmptyComponent={empty}
         ListFooterComponent={footer}
-        renderItem={({item}) => item.kind === 'project'
+        renderItem={({item, index}) => <DirectoryRow index={index} animate={motion && !searching}>{item.kind === 'project'
           ? swipeable
             ? <SwipeableBotRow project={item.project} thread={threadOf(item.project)}
               taskState={item.project.conversationId ? taskStates?.[item.project.conversationId] : undefined}
@@ -323,7 +333,7 @@ export function ChatSidebar({language, threads, threadId, primaryThreadId = '', 
               ? <ExternalSessionRow session={item.session} computer={item.computer} language={language} now={now}
                 onPress={() => actions.openImported?.(item.session)}/>
               : <TaskRow thread={item.thread} language={language} current={item.id === threadId} now={now}
-                status={taskStates?.[item.id]?.status} onPress={() => actions.openThread?.(item.id)}/>}/>
+                status={taskStates?.[item.id]?.status} onPress={() => actions.openThread?.(item.id)}/>}</DirectoryRow>}/>
     </EdgeBlur>
     {filterOpen && !searching && <>
       <Pressable testID="task-filter-scrim" accessibilityLabel={taskListTextFor(language).done} onPress={() => setFilterOpen(false)} style={StyleSheet.absoluteFill}/>

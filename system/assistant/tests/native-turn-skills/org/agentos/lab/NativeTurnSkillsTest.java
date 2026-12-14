@@ -111,6 +111,14 @@ public final class NativeTurnSkillsTest {
                     zip.putNextEntry(new ZipEntry("assets/skills/" + name + "/SKILL.md"));
                     zip.write((name.equals(NAME) ? text : document(name)).getBytes(java.nio.charset.StandardCharsets.UTF_8));
                     zip.closeEntry();
+                    if (name.equals(HAIPRO_LIVE_OS)) {
+                        for (String file : List.of("regions.md", "home.md", "region-inputs.md", "region-background.md", "system-code.md")) {
+                            String ref = "assets/skills/" + name + "/references/" + file;
+                            zip.putNextEntry(new ZipEntry(ref));
+                            zip.write(Files.readAllBytes(Path.of("system/assistant", ref)));
+                            zip.closeEntry();
+                        }
+                    }
                 }
             }
         }
@@ -163,6 +171,48 @@ public final class NativeTurnSkillsTest {
             JSONArray catalog = HarnessContext.read(rig.thread).getJSONObject("current").getJSONArray("skills");
             JSONObject skill = find(catalog, name);
             check(TaskBroker.read(body).equals(document(name)), "the packaged " + name + " skill is installed before the first turn");
+            if (name.equals(HAIPRO_LIVE_OS)) {
+                String source = TaskBroker.read(body);
+                String serviceRef = "references/system-code.md";
+                String guide = TaskBroker.read(new File(body.getParentFile(), serviceRef));
+                check(source.contains(serviceRef) && guide.equals(Files.readString(
+                        Path.of("system/assistant/assets/skills", name, serviceRef))),
+                        "service authoring ships with the phone skill");
+                for (String key : List.of("org.agentos.agent.systemcode", "notifications.order", "livedata.resolve",
+                        "probe", "effective", "STALE_REVISION", "undo", "reset", "agy.skillHint",
+                        "promptWritten", "perRequest", "BROKER_BIND_FAILED", "targets", "linkable",
+                        "STALE_ACTIVATION", "OWNER_IN_USE", "OWNER_RECOVERY_REQUIRED", "INCOMPLETE_OUTPUT")) {
+                    check(guide.contains(key), "service authoring documents " + key);
+                }
+                String homeRef = "references/home.md";
+                String homeGuide = TaskBroker.read(new File(body.getParentFile(), homeRef));
+                check(source.contains(homeRef) && homeGuide.equals(Files.readString(
+                                Path.of("system/assistant/assets/skills", name, homeRef))),
+                        "the Single Home guide is installed and reachable on the first turn");
+                check(homeGuide.contains("org.agentos.agent.home") && homeGuide.contains("shortcut")
+                        && homeGuide.contains("collapse"), "the guide exposes the native desktop controls");
+                String ref = "references/regions.md";
+                String installed = TaskBroker.read(new File(body.getParentFile(), ref));
+                check(source.contains(ref) && source.indexOf(ref) < source.indexOf("liveui/apply"),
+                        "a new turn sees the local choice before whole-host edits");
+                for (String dependency : List.of("region-inputs.md", "region-background.md")) {
+                    String relative = "references/" + dependency;
+                    check(installed.contains(dependency) && TaskBroker.read(new File(body.getParentFile(), relative))
+                                    .equals(Files.readString(Path.of("system/assistant/assets/skills", name, relative))),
+                            "the signed program can discover " + dependency);
+                }
+                for (String contract : List.of("allocate", "patch", "invoke", "input.modules", "attention")) {
+                    check(installed.contains(contract), "the region author can discover " + contract);
+                }
+                check(installed.equals(Files.readString(Path.of("system/assistant/assets/skills", name, ref))),
+                        "the new region authoring reference installs with the entry skill");
+                for (String nameOrKey : List.of("org.agentos.agent.regions", "guide", "status", "read", "apply",
+                        "tests", "verify", "act", "undo", "feed.end", "chat", "base", "revision")) {
+                    check(installed.contains(nameOrKey), "region reference documents " + nameOrKey);
+                }
+                String access = Files.readString(Path.of("system/assistant/assets/skills", NAME, "SKILL.md"));
+                check(access.contains("../" + name + "/" + ref), "open-access links to the installed region guide");
+            }
             check(skill.getBoolean("enabled") && skill.getString("path").equals(body.getPath()),
                     "first native turn receives the discovered " + name + " metadata without a selected skill");
             check(rig.requests("skills/list").get(0).getJSONObject("params").getBoolean("forceReload"),

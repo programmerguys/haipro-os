@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: Apache-2.0
 'use strict';
+const {Buffer} = require('node:buffer');
 /**
  * The evolve kit (Live-OS spec §4.2): what the phone needs to change its own UI without a computer.
  *

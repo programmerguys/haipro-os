@@ -413,7 +413,9 @@ public final class AgyAcpPhase2Test {
         String a = "a1b2c3d4-0000-4000-8000-0000000001d1";
         java.util.concurrent.atomic.AtomicInteger written = new java.util.concurrent.atomic.AtomicInteger();
         Composer normal = new Composer("one") { @Override public void written() { written.incrementAndGet(); } };
-        check(runtime.prompt(turn(a, normal)).status.equals("completed"), "turn completed");
+        AgyAcpRuntime.TurnRequest delivered = turn(a, normal);
+        check(runtime.prompt(delivered).status.equals("completed"), "turn completed");
+        check(delivered.promptWritten, "turn has a receipt after transport write");
         check(written.get() == 1 && normal.undelivered == 0, "written confirmed once for a delivered prompt");
 
         // The prompt line never reaches the agent (stuck pipe): no confirmation, the context is rolled back.
@@ -432,6 +434,7 @@ public final class AgyAcpPhase2Test {
         runtime.cancel(a, blocked.turnId);
         pending.get(5, TimeUnit.SECONDS);
         check(stuckWritten.get() == 0 && stuck.undelivered == 1, "an unwritten prompt is never confirmed and is rolled back");
+        check(!blocked.promptWritten, "an unwritten turn has no transport receipt");
         runtime.close();
     }
 

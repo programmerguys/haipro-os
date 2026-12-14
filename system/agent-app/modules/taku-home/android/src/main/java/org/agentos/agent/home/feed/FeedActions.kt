@@ -19,10 +19,18 @@ import java.util.UUID
 object FeedActions {
   private const val CONVERSATION = "org.agentos.agent.MainActivity"
 
-  suspend fun dispatch(context: Context, cardId: String, actionId: String, values: JSONObject, origin: FeedOrigin): JSONObject {
+  suspend fun dispatch(context: Context, cardId: String, actionId: String, values: JSONObject, origin: FeedOrigin): JSONObject =
+    dispatch(context, cardId, actionId, values, origin, null)
+
+  internal suspend fun dispatch(context: Context, card: FeedCard, action: CardAction, values: JSONObject, origin: FeedOrigin): JSONObject =
+    dispatch(context, card.id, action.id, values, origin, VisibleFeedAction(card, action))
+
+  private suspend fun dispatch(
+    context: Context, cardId: String, actionId: String, values: JSONObject, origin: FeedOrigin, expected: VisibleFeedAction?,
+  ): JSONObject {
     val repo = FeedRepository.get(context)
     val captured = FeedSelectionValues.capture(values)
-    val accepted = repo.acceptAction(FeedActionRequest.Declared(cardId, actionId, captured), origin)
+    val accepted = repo.acceptAction(FeedActionRequest.Declared(cardId, actionId, captured), origin, expected)
     val card = accepted.card
     val action = accepted.action
     val selected = captured.json()
@@ -34,7 +42,7 @@ object FeedActions {
       is Intent.ShareText -> shareText(context, intent)
       Intent.ConfirmDiningShare -> if (origin == FeedOrigin.GUI) JSONObject().put("effect", Intent.ConfirmDiningShare.ID)
         else requestDiningShareConfirmation(context, card, accepted.cursor)
-      Intent.Dismiss -> repo.remove(cardId, origin).put("effect", "dismiss")
+      Intent.Dismiss -> repo.remove(cardId, origin, expected).put("effect", "dismiss")
       Intent.None -> JSONObject().put("effect", "none").put("note", "This card has no connected integration; nothing was executed.")
     }
     repo.recordDispatch(accepted, origin)?.let { result.put("dispatchCursor", it.toString()) }

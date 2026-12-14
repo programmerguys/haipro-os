@@ -29,7 +29,7 @@ class LiveHomeHostWiringTest {
 
   @Test fun theMinusOneSurfaceLayerStaysOutsideThePager() {
     // PR #168: the -1 SurfaceView must never ride inside a pager page.
-    val layer = homeScreen.indexOf("if (minusOne != null) MinusOneSurfaceLayer(minusOne, pager, PAGE_MINUS_ONE)")
+    val layer = homeScreen.indexOf("if (minusOne != null) MinusOneSurfaceLayer(")
     assertTrue(layer > 0)
     assertTrue(layer < homeScreen.indexOf("HorizontalPager("))
     assertFalse(pagerBody.contains("MinusOneSurfaceLayer"))

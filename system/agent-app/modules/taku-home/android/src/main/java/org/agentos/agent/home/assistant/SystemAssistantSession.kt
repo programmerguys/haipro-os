@@ -1,5 +1,6 @@
 package org.agentos.agent.home.assistant
 
+import org.agentos.agent.bridge.GatewayTransport
 import android.app.KeyguardManager
 import android.content.ComponentName
 import android.content.Context
@@ -403,7 +404,7 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
       .apply { if (foreground != null) put("foreground", foreground) }
 
   private fun gateway(method: String, payload: JSONObject, extras: Bundle? = null): JSONObject {
-    val response = ctx.contentResolver.call(Uri.parse("content://org.agentos.assistant.agent-gateway"), method, payload.toString(), extras)
+    val response = GatewayTransport.call(ctx.contentResolver, Uri.parse("content://org.agentos.assistant.agent-gateway"), method, payload.toString(), extras)
     val result = JSONObject(response?.getString("result") ?: "{}")
     if (!result.optBoolean("ok")) error(result.optString("code", "UNAVAILABLE"))
     return result.getJSONObject("result")

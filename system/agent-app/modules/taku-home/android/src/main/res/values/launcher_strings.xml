@@ -4,6 +4,10 @@
   <string name="home_remove_app">Remove App</string>
   <string name="home_remove_website">Remove Website</string>
   <string name="home_web_app_open_failed">Could not open %1$s.</string>
+  <string name="assistant_entry_open">Open Agent</string>
+  <string name="assistant_entry_type">Type to Taku</string>
+  <string name="assistant_entry_talk">Talk to Taku</string>
+  <string name="assistant_entry_hint">Tap for Agent · Double tap to type · Hold to talk</string>
   <string name="home_web_app_remove_failed">Could not remove %1$s.</string>
   <string name="home_app_info">App Info</string>
   <string name="home_edit">Edit</string>

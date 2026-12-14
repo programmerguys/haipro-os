@@ -45,6 +45,8 @@ class LiveHomeHost private constructor(
   /** Compose reads these: [live] false means the golden desktop alone. */
   var live by mutableStateOf(true)
     private set
+  var contentHeight by mutableStateOf(320)
+    private set
   var ready by mutableStateOf(false)
     private set
 
@@ -80,6 +82,9 @@ class LiveHomeHost private constructor(
 
   fun onSignal(signal: LiveHomeRuntime.Signal) {
     when (signal) {
+      is LiveHomeRuntime.Signal.CalendarHeight -> if (live && initialProps.getBoolean("calendar")) {
+        contentHeight = signal.dp
+      }
       LiveHomeRuntime.Signal.Ready -> if (live) { ready = true; main.removeCallbacks(watchdog) }
       is LiveHomeRuntime.Signal.Fallback -> { Log.i(TAG, "JS fallback: ${signal.reason}"); fallBack() }
     }
@@ -124,8 +129,11 @@ class LiveHomeHost private constructor(
     fun create(activity: Activity, topInset: Dp, bottomInset: Dp): LiveHomeHost? =
       createLive(activity, topInset, bottomInset).also { if (it == null) LiveStatusBar.reset() }
 
+    // This overlay has no system bar ownership. A native-only calendar retains Home's colours.
+    fun calendar(activity: Activity): LiveHomeHost? = createLive(activity, Dp(0f), Dp(0f), calendar = true)
+
     /** Null keeps the native desktop; [create] then resets the status bar a previous live desktop may have set. */
-    private fun createLive(activity: Activity, topInset: Dp, bottomInset: Dp): LiveHomeHost? {
+    private fun createLive(activity: Activity, topInset: Dp, bottomInset: Dp, calendar: Boolean = false): LiveHomeHost? {
       val switch = LiveHomeRuntime.switch(activity)
       if (!switch.optedIn) return null
       val decision = runCatching { switch.begin() }.getOrElse { LiveHomeSwitch.Decision(LiveHomeSwitch.Mode.NATIVE, "error") }
@@ -134,6 +142,7 @@ class LiveHomeHost private constructor(
       LiveHomeRuntime.registerGoldenCloser()
       val props = Bundle().apply {
         // The desktop's own clear area, in dp: the status bar above, the AI entry strip below.
+        if (calendar) putBoolean("calendar", true)
         putDouble("topInset", topInset.value.toDouble())
         putDouble("bottomInset", bottomInset.value.toDouble())
       }

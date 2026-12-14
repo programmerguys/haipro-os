@@ -263,7 +263,7 @@ class WorkspaceMirrorView(context: Context, appContext: AppContext) : ExpoView(c
   private fun ensureCatalogFresh(tid: String) {
     val now = SystemClock.elapsedRealtime()
     if (lastCatalogThreadId == tid && now - lastCatalogRefreshMs < CATALOG_REFRESH_MS) return
-    val response = context.contentResolver.call(
+    val response = GatewayTransport.call(context.contentResolver,
       Uri.parse("content://$AUTHORITY"),
       "getWorkspaces",
       JSONObject().put("threadId", tid).toString(),
@@ -276,7 +276,7 @@ class WorkspaceMirrorView(context: Context, appContext: AppContext) : ExpoView(c
   }
 
   private fun readPreviewBytes(uri: Uri): ByteArray {
-    val stream = context.contentResolver.openInputStream(uri) ?: throw IOException("FRAME_UNAVAILABLE")
+    val stream = GatewayTransport.open(context.contentResolver, uri) ?: throw IOException("FRAME_UNAVAILABLE")
     return stream.use { input ->
       val out = ByteArrayOutputStream()
       val buffer = ByteArray(16 * 1024)

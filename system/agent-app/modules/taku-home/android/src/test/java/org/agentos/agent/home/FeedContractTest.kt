@@ -46,6 +46,21 @@ class FeedContractTest {
     assertEquals("ask-taku", card.json.getJSONObject("actions").getJSONObject("open").getJSONObject("intent").getString("type"))
   }
 
+  @Test fun quantityIdSurvivesStorageAndMalformedLegacyHintsCannotBlockStartup() {
+    val input = minimal().apply { getJSONObject("pin").put("quantityId", "work.remaining").put("value", "2") }
+    for (published in listOf(FeedCard.parse(input), FeedCard.parseGenerated(input))) {
+      val restored = FeedCard.parseStored(JSONObject(published.json.toString()))
+      assertEquals("work.remaining", restored.pin.quantityId)
+      assertEquals(published.objectId, restored.objectId)
+      assertEquals("2", restored.pin.value)
+    }
+    for (invalid in listOf(123, JSONObject(), "", "x y", "z".repeat(49))) {
+      rejects("INVALID_CARD") { getJSONObject("pin").put("quantityId", invalid) }
+      val previous = minimal().apply { getJSONObject("pin").put("quantityId", invalid) }
+      assertNull(FeedCard.parseStored(previous).pin.quantityId)
+    }
+  }
+
   @Test fun rejectsInvalidCards() {
     rejects("INVALID_CARD") { put("id", "bad id!") }
     rejects("INVALID_CARD") { put("schema", "other") }

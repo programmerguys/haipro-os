@@ -53,6 +53,8 @@ public final class VirtualDisplayHost {
     static volatile long frameElapsedMs,frameSequence;
     static volatile boolean running=true;
     static int displayId;
+    private static volatile FrameCadence cadence;
+    private static Handler frameHandler;
     static JSONObject info;
     /** Retain the bound LocalSocket so GC does not close the FD wrapped by LocalServerSocket. */
     static LocalSocket boundSocket;
@@ -173,7 +175,13 @@ public final class VirtualDisplayHost {
     }
     static int coordinate(String value,int limit){return Math.max(0,Math.min(limit-1,Integer.parseInt(value)));}
     static JSONObject status()throws Exception {
-        return new JSONObject(info.toString()).put("frameAt",frameAt).put("frameElapsedMs",frameElapsedMs)
+        FrameCadence.State policy=cadence.status();
+        return new JSONObject(info.toString()).put("frameAt",frameAt)
+            .put("mirrorIntervalMs",policy.viewerInterval())
+            .put("cadence",new JSONObject().put("enabled",policy.enabled())
+                .put("status",policy.status()).put("viewing",policy.viewing())
+                .put("revision",policy.revision()).put("epoch",policy.epoch())
+                .put("intervalMs",policy.intervalMs())).put("frameElapsedMs",frameElapsedMs)
             .put("frameSequence",frameSequence).put("modelCapture",true).put("transport","android-local-socket")
             .put("keptAwake",screenWake!=null&&screenWake.isHeld());
     }
@@ -183,7 +191,23 @@ public final class VirtualDisplayHost {
     }
     static byte[] handle(String[] p)throws Exception {
         if (!running) throw new IOException("Screen is stopping");
-        if(p.length==1 && p[0].equals("frame")){screenUsed();return jpeg;}
+        if(p.length==1 && p[0].equals("frame")){
+            screenUsed();
+            frameHandler.post(cadence::viewed);
+            return jpeg;
+        }
+        if(p.length==2 && (p[0].equals("pace")||p[0].equals("unpace"))){
+            requireGeneration(p[1]);
+            boolean on=p[0].equals("pace");
+            CountDownLatch applied=new CountDownLatch(1);
+            frameHandler.post(()->{
+                if(running)cadence.configure(on);
+                applied.countDown();
+            });
+            if(!applied.await(1,TimeUnit.SECONDS))throw new IOException("PENDING_CHECK_STATUS");
+            requireGeneration(p[1]);
+            return status().toString().getBytes(StandardCharsets.UTF_8);
+        }
         if(p.length==1 && p[0].equals("status"))return status().toString().getBytes(StandardCharsets.UTF_8);
         // Before the broker's own open/tap/swipe/touch/typing step: one renewal path for every action.
         if(p.length<=2 && p[0].equals("wake")){
@@ -420,7 +444,10 @@ public final class VirtualDisplayHost {
         Looper.prepareMainLooper();
         Object thread=Class.forName("android.app.ActivityThread").getMethod("systemMain").invoke(null);
         Context ctx=(Context)thread.getClass().getMethod("getSystemContext").invoke(thread);
-        DisplayManager manager=(DisplayManager)ctx.getSystemService(Context.DISPLAY_SERVICE);
+        // A standalone shell-owned screen must be attributed to the shell package.
+        Context displayContext=Os.getuid()==SHELL_UID
+                ? ctx.createPackageContext("com.android.shell",0) : ctx;
+        DisplayManager manager=(DisplayManager)displayContext.getSystemService(Context.DISPLAY_SERVICE);
         Handler handler=new Handler(Looper.getMainLooper());
         ImageReader reader=ImageReader.newInstance(WIDTH,HEIGHT,ImageFormat.PRIVATE,3,
                 HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE);
@@ -458,7 +485,7 @@ public final class VirtualDisplayHost {
         FrameCoalescer frames=new FrameCoalescer(android.os.SystemClock::uptimeMillis,new FrameCoalescer.Scheduler(){
             public void postDelayed(Runnable task,long delayMs){handler.postDelayed(task,delayMs);}
             public void remove(Runnable task){handler.removeCallbacks(task);}
-        },200,()->{try{
+        },FrameCadence.DEFAULT_MS,()->{try{
             if (!running) return;
             Bitmap frame;
             long timestamp, acquired, now;
@@ -479,6 +506,10 @@ public final class VirtualDisplayHost {
         }catch(Exception e){System.err.println("frame: "+e);}});
         // Do not acquire-and-discard inside the throttle window: the last UI frame
         // may be the only remaining notification after a short drag or animation.
+        ExecutorService policyWorker=Executors.newSingleThreadExecutor();
+        frameHandler=handler;
+        cadence=new FrameCadence(SystemClock::elapsedRealtime,handler::post,policyWorker,
+                new FrameProgram(ctx),()->jpeg.length,frames::setIntervalMs);
         reader.setOnImageAvailableListener(r->frames.onFrameAvailable(),handler);
         requestFrameCheck = model -> handler.post(() -> {
             if (model.done.getCount() != 0 && modelCaptures.contains(model)
@@ -486,6 +517,8 @@ public final class VirtualDisplayHost {
                 capture(display, latest[0], pixels, model, request);
         });
         startServer(handler, () -> {
+            cadence.close();
+            policyWorker.shutdownNow();
             frames.close();
             reader.setOnImageAvailableListener(null,null);
             try {
@@ -506,6 +539,7 @@ public final class VirtualDisplayHost {
         write(new File(DIR,"display.id"),Integer.toString(displayId));
         System.out.println(info.toString());System.out.flush();
         handler.post(new Runnable(){public void run(){if(!running)return;try{
+            cadence.tick();
             releaseIdleWake();
             // Static screens need no new producer frame. If an update is queued,
             // its consumer above will export it instead of returning the old cache.

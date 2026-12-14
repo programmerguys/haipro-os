@@ -1,4 +1,9 @@
-# Taku Agent — React Native UI
+# Taku system assistant and Home
+
+Taku ships Home and its assistant together in the system image. Swipe right from the first
+desktop page for Feed. Tap the bottom entry on Home or Feed to continue the conversation,
+double-tap for quick input, or hold to talk. The assistant has no separate launcher icon or
+Recents card. Live Lab retains its own developer entry.
 
 The Agent conversation UI uses React Native and Expo. It reads the existing
 Codex sessions and sends requests through the native Taku assistant. The Android
@@ -112,8 +117,8 @@ Back from Taku Home returns to the chat. The chat and Taku Home lists blur and
 fade under the status bar and title row and along the bottom edge. Collapse (top right) hands the thread to the
 home Dynamic Island (`assistant/resume`). Leaving the chat by Home, Back or Recents while a turn
 runs hands it over silently instead (`assistant/handoff`): nothing shows while it works, and the
-island card opens with the reply, question or error once the turn has one. It opens from the island's expand button, a double tap
-on the gesture handle or the Taku icon, and swiping up on the handle leaves it like any app.
+island card opens with the reply, question or error once the turn has one. Expand the island to
+continue its thread or tap the bottom entry on Home or Feed to resume the conversation.
 Long-pressing a finished reply opens the 0-3 style menu (dimmed, lightly blurred list, the
 reply lifted on a card, Copy and Select pills); replies carry no copy button. An image the user sent stays in its message as a thumbnail that opens full screen, read back from
 the assistant by its stored file (`sent/<fileId>`, kept 90 days); once it is gone the bubble says

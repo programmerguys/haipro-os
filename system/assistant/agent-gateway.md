@@ -1,5 +1,28 @@
 # Agent UI gateway v1
 
+### Live conversation directory
+
+The gateway's `listThreads` and the authorized `manageAssistant` operation `threads/list` both
+call `ThreadOrder.list`. The native directory is read via the existing authenticated broker socket
+using the parameterless `threadDirectory` operation. Only a broker explicitly reporting an
+unsupported operation permits fallback to the older file control queue. RPC refusal, timeout,
+oversized result or malformed JSON must propagate. The directory is read-only and never starts
+a model to order a row.
+
+An applied program adds `liveOrder: {revision, activation}` to the result. These fields identify
+the code and the activation actually used for this reply. A call without the receipt returned
+the native order. Per-row IDs, content, permissions, main-thread membership and read marks are
+unchanged. Empty or oversized lists, a missing or stale main selection and an invalid permutation
+retain native order. A confirmed empty main selection is valid. The consumer may subsequently
+filter, combine or re-sort entries for its own view.
+
+Only the system Assistant supplies the anonymous row features to the system-code provider.
+The agent-facing authoring and rollback interface is documented in
+[system-code.md](assets/skills/haipro-live-os/references/system-code.md). A directory read
+does not mean an open view was invalidated. A disconnected peer must acquire a new lease.
+For streams, use the non-stable gateway client and the existing cursors. On ambiguous failures
+of writes, check their original request receipts. Never automatically repeat a user action.
+
 The new ordinary-UID APK `org.agentos.agent` uses this narrow interface to the existing system assistant. It must have the same signing certificate and declare `org.agentos.permission.AGENT_CLIENT`. The provider verifies both the signature permission and the caller's sole package name. The existing root broker socket continues to accept only root/system UID.
 
 Call `ContentResolver.call(Uri.parse("content://org.agentos.assistant.agent-gateway"), action, jsonParameters, null)` on a worker thread. Read `Bundle.getString("result")` as JSON. Normal response is `{ok:true,result:{...}}`; failure is `{ok:false,code:"...",message:"..."}`. Codes contain no broker error details or credentials.
