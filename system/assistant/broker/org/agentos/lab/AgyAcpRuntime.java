@@ -295,6 +295,11 @@ final class AgyAcpRuntime {
          * keeps no projection. A re-attached turn uses it to send exactly the missing tail of a reply.
          */
         default String projected(String thread, String turn, String item) { return null; }
+        /**
+         * Streaming Live UI ({@link LiveUiStreamParser}): where the live-UI blocks of [thread]'s turn [turn] go, as the
+         * reply streams. Null (the default) leaves the reply untouched. Asked once per turn, on its first reply text.
+         */
+        default LiveUiStreamParser.Sink liveUiStream(String thread, String turn) { return null; }
     }
 
     static final class AcpError extends IOException {
@@ -1360,6 +1365,9 @@ final class AgyAcpRuntime {
 
         /** Stage timings of this turn's first token, logged once it ends. */
         final TurnTimings timings = new TurnTimings();
+        /** Live-UI blocks in the reply ({@link Host#liveUiStream}); made on the first reply text, null when the host has none. */
+        private LiveUiStreamParser stream;
+        private boolean streamAsked;
 
         // ---- durability (detached children only) ----
         /** Journal offset from which this turn's session updates belong to it. */
@@ -1387,7 +1395,8 @@ final class AgyAcpRuntime {
 
         Turn(TurnRequest request, long deadline) { this.request = request; this.thread = request.thread; this.turnId = request.turnId; this.deadline = deadline; }
 
-        synchronized String reply() { return reply.toString(); }
+        /** The reply so far, with what the live-UI parser still holds back (finish() shows that same text). */
+        synchronized String reply() { return stream == null ? reply.toString() : reply + stream.held(); }
 
         void toolIntent(String callId, boolean mutating) {
             lastToolEvent = System.nanoTime();
@@ -1552,6 +1561,12 @@ final class AgyAcpRuntime {
             // A question registered just before this point is withdrawn; none can register after it.
             stopPermissions();
             try {
+                // What a block marker held back is shown now; the stream lane records the round.
+                if (stream != null) {
+                    stream.mute(quiet);
+                    String rest = stream.finish(outcome.status);
+                    if (!rest.isEmpty()) message(rest);
+                }
                 closeMessage();
                 closeReasoning();
                 for (JSONObject tool : tools.values()) if ("inProgress".equals(tool.optString("status"))) {
@@ -1591,6 +1606,31 @@ final class AgyAcpRuntime {
             reasoningItem = ""; currentReasoning = "";
         }
 
+        /** Reply text the chat shows: opens the message item when needed and streams [text] into it. */
+        private void message(String text) throws Exception {
+            closeReasoning();
+            if (messageItem.isEmpty()) {
+                messageItem = nextId("message");
+                emit("item/started", new JSONObject().put("item", new JSONObject().put("id", messageItem).put("type", "agentMessage").put("text", "").put("phase", JSONObject.NULL)));
+            }
+            currentMessage += text;
+            if (reply.length() < 1_000_000) reply.append(text);
+            emit("item/agentMessage/delta", new JSONObject().put("itemId", messageItem).put("delta", text));
+        }
+
+        private LiveUiStreamParser stream() {
+            if (!streamAsked) {
+                streamAsked = true;
+                try {
+                    LiveUiStreamParser.Sink sink = host.liveUiStream(thread, turnId);
+                    if (sink != null) stream = new LiveUiStreamParser(sink);
+                } catch (Exception unavailable) {
+                    System.err.println("agy live-UI stream unavailable: " + unavailable.getClass().getSimpleName());
+                }
+            }
+            return stream;
+        }
+
         /** One {@code session/update}. Runs on the connection's reader thread; dropped once the turn stopped. */
         synchronized void update(JSONObject update) throws Exception {
             delivered = true;
@@ -1602,14 +1642,14 @@ final class AgyAcpRuntime {
                     String text = content.optString("text");
                     if (text.isEmpty()) return;
                     timings.firstChunk();
-                    closeReasoning();
-                    if (messageItem.isEmpty()) {
-                        messageItem = nextId("message");
-                        emit("item/started", new JSONObject().put("item", new JSONObject().put("id", messageItem).put("type", "agentMessage").put("text", "").put("phase", JSONObject.NULL)));
+                    LiveUiStreamParser blocks = stream();
+                    if (blocks != null) {
+                        // Replay rebuilds what the chat showed without applying any block again.
+                        blocks.mute(quiet);
+                        text = blocks.feed(text);
+                        if (text.isEmpty()) return;
                     }
-                    currentMessage += text;
-                    if (reply.length() < 1_000_000) reply.append(text);
-                    emit("item/agentMessage/delta", new JSONObject().put("itemId", messageItem).put("delta", text));
+                    message(text);
                     return;
                 }
                 case "agent_thought_chunk": {

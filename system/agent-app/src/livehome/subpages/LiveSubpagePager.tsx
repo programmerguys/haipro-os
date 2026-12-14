@@ -19,17 +19,22 @@ const fallbackCopy = {
   zh: {failed: (title: string) => `「${title}」出错了`, hint: '桌面不受影响。让 Agent 修好或移除这一页即可。'},
 } as const;
 
-export function LiveSubpagePager({order, desktop, topInset = 65, bottomInset = 150, language}: {
+export function LiveSubpagePager({order, desktop, topInset = 65, bottomInset = 150, language, initialIndex, onPageChange}: {
   order: PageOrder;
   /** The stock icon page, rendered as it is. */
   desktop: React.ReactNode;
   topInset?: number;
   bottomInset?: number;
   language: Language;
+  /** The page it opens on (default: the icon page); the streaming board after a hot cut that brought it news. */
+  initialIndex?: number;
+  /** The page settled on, by its key (`desktop`, `subpage:<id>`), so the next hot cut can reopen it. */
+  onPageChange?: (key: string) => void;
 }) {
+  const opening = initialIndex !== undefined && initialIndex >= 0 && initialIndex < order.pages.length ? initialIndex : order.desktopIndex;
   const {width: windowWidth} = useWindowDimensions();
   const [size, setSize] = useState<{width: number; height: number}>({width: windowWidth, height: 0});
-  const [current, setCurrent] = useState(order.desktopIndex);
+  const [current, setCurrent] = useState(opening);
   const scroller = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const placed = useRef(false);
   const width = size.width > 0 ? size.width : windowWidth;
@@ -38,23 +43,26 @@ export function LiveSubpagePager({order, desktop, topInset = 65, bottomInset = 1
     if (order.skipped.length > 0) console.warn('LiveSubpagePager: registry entries skipped', order.skipped);
   }, [order]);
 
-  // Opens on the icon page: the first layout scrolls there without animation (contentOffset alone is not honoured
-  // by every Android ScrollView build).
+  // Opens on the icon page (or `initialIndex`): the first layout scrolls there without animation (contentOffset alone
+  // is not honoured by every Android ScrollView build).
   const onLayout = useCallback((event: {nativeEvent: {layout: {width: number; height: number}}}) => {
     const {width: w, height: h} = event.nativeEvent.layout;
     setSize(was => (was.width === w && was.height === h ? was : {width: w, height: h}));
     if (!placed.current && w > 0) {
       placed.current = true;
-      scroller.current?.scrollTo({x: order.desktopIndex * w, y: 0, animated: false});
+      scroller.current?.scrollTo({x: opening * w, y: 0, animated: false});
     }
-  }, [order.desktopIndex]);
+  }, [opening]);
 
   const onSettled = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
-    setCurrent(pageAt(event.nativeEvent.contentOffset.x, width, order.pages.length));
-  }, [width, order.pages.length]);
+    const index = pageAt(event.nativeEvent.contentOffset.x, width, order.pages.length);
+    setCurrent(index);
+    const page = order.pages[index];
+    if (page) onPageChange?.(pageKey(page));
+  }, [width, order.pages, onPageChange]);
 
   return <ScrollView ref={scroller} testID="live-home-pager" horizontal pagingEnabled showsHorizontalScrollIndicator={false}
-    style={styles.fill} contentOffset={{x: order.desktopIndex * width, y: 0}} onLayout={onLayout} onMomentumScrollEnd={onSettled}
+    style={styles.fill} contentOffset={{x: opening * width, y: 0}} onLayout={onLayout} onMomentumScrollEnd={onSettled}
     keyboardShouldPersistTaps="handled" overScrollMode="never">
     {order.pages.map((page, index) => <View key={pageKey(page)} style={{width, height: size.height || undefined}} collapsable={false}>
       {page.kind === 'desktop' ? desktop : <SubpageBoundary subpage={page.subpage} language={language}>

@@ -49,7 +49,7 @@ public final class AgentOpenAccessPolicy {
      * Forwarded actions that carry a whole source file or module (a liveui file is up to 512 KB): they get a larger
      * request budget than the gateway's 48 000 characters. The broker still enforces its own per-file limits.
      */
-    public static final Set<String> SOURCE_WRITES = Set.of("liveui/write", "hotpatch/apply", "evolve/commit", "policy/put");
+    public static final Set<String> SOURCE_WRITES = Set.of("liveui/write", "liveui/stream/apply", "hotpatch/apply", "evolve/commit", "policy/put");
     /** {@code family/action[/sub…]}: lower-case segments, the same shape the broker's action names have. */
     private static final Pattern ACTION = Pattern.compile("[a-z][a-z0-9-]{0,39}(/[a-z][a-z0-9-]{0,39}){1,4}");
 

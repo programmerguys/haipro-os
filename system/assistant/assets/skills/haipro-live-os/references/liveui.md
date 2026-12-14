@@ -99,6 +99,69 @@ keeps working. To remove a board: delete its entry from `registry.ts` **and** it
 (`HOTPATCH_DEP_UNKNOWN`), nothing changes. `liveui/undo`, `liveui/checkout` and `liveui/revert` add and remove the
 new file together with the registry, so going back is always one step.
 
+## Streaming Live UI (流式区块): a screen that grows while you are still writing
+
+When the owner should **watch a screen being built** ("边写边长出来", a brief, a trip board, a dashboard), do not write
+files with `liveui/write`: put the UI **in your reply** as live-UI blocks. The phone's broker reads your reply as it
+streams; the moment a block's end marker arrives, that block is written, compiled on the phone (~15 ms of esbuild) and
+hot-cut onto the **streaming board**, the first page right of the owner's icons, while you write the next block. The
+first block shows in seconds; every later one springs in below it, and the blocks already there glide to make room
+without a flash. The chat shows one short line per block (`▦ 界面块「hero」`), never the source.
+
+```text
+先把航班卡放上来。
+<<<LIVEUI_BLOCK id="flight" target="home" action="upsert">>>
+import React from 'react';
+import {Pressable, Text, View} from 'react-native';
+import {openApp, tokens, useLiveData, type StreamBlockProps} from '../kit';
+
+export default function Flight({width}: StreamBlockProps) {
+  const flight = useLiveData('trip.flight', {code: 'NH968', gate: '—'});
+  const theme = tokens.themeFor('black');
+  return <Pressable onPress={() => openApp('jp.co.ana.android.tabidachi')}
+    style={{width, borderRadius: tokens.radius.card, padding: tokens.space(2), backgroundColor: theme.background}}>
+    <Text style={[tokens.type.title, {color: theme.text.primary}]}>{flight.code} · 登机口 {flight.gate}</Text>
+  </Pressable>;
+}
+<<<END_LIVEUI_BLOCK>>>
+接着是天气和行程。
+<<<LIVEUI_BLOCK id="weather">>>
+…
+<<<END_LIVEUI_BLOCK>>>
+```
+
+Rules:
+
+- **Order = importance.** Stream the block that matters most first (the core visual or the main action), then add the
+  rest one block at a time. Blocks appear in the order you first stream them.
+- **One block = one whole TSX module** with an `export default` component. It receives `StreamBlockProps`
+  (`width` of the card, `language`, `active`). Import only from `react`, `react-native`, packages the app bundles,
+  and `../kit`, which gives you `useLiveData` / `liveData` (the live data bus), `openApp(packageName)` (launch a real
+  installed app), `home` (the desktop bridge), `tokens` (`src/liveshell/designTokens`), and `tone` / `homeType` /
+  `motion` (the desktop's own look). `fetch` works: blocks are not sandboxed. Do not add your own entrance animation:
+  the board springs every new block in (opacity 0→1, 14 dp up) and glides the others.
+- **Markers**, each on its own line: `<<<LIVEUI_BLOCK id="…" target="home" action="upsert">>>` … `<<<END_LIVEUI_BLOCK>>>`.
+  `id` is `[a-z][a-z0-9-]{0,39}`; `target` is `home` (the default, and for now the only board); `action` is
+  `upsert` (default). The **same id again replaces that block in place** (its slot is kept), so you can stream a quick
+  version first and a fuller one later.
+- `<<<LIVEUI_BLOCK id="weather" action="remove">>>` takes one block off; `<<<LIVEUI_BLOCK action="reset">>>` clears the
+  board (both have no body and no end marker).
+- No Markdown fence is needed inside a block (one round the whole body is accepted and removed). Never put a marker
+  inside a block's source.
+- At most 32 blocks per reply and on the board; a block's source at most ~96 K characters.
+- **A bad block costs only itself.** One that does not compile, has no default export, a bad id or no end marker is
+  skipped and logged; blocks before and after it go live, and what was already on screen stays. If the owner reports a
+  missing block, check `liveui/status` → `stream.blocks` and send the block again (same id) fixed.
+- **One version per reply.** The blocks hot-cut one by one but are recorded once, when your reply ends, as one version
+  of the personal branch (`streamed UI: flight, weather, …`). So `liveui/undo` takes the **whole streamed round** back
+  in one step, and `liveui/tag` names it like any other version.
+- The files live in `src/livehome/streamBlocks/blocks/<id>.tsx`, listed in `src/livehome/streamBlocks/registry.ts` (the
+  broker writes both; keep the `// @stream-order:` line if you ever edit the registry by hand). You can still read,
+  `liveui/write` and `liveui/apply` them like any file; the streamed protocol is just the fast way to build them.
+
+Use whole-file editing (`liveui/write` + `liveui/apply`) for everything else: a subpage, the desktop itself, the lock
+canvas, the control center, or fixing one line of an existing file.
+
 ## Copy-paste: one full round
 
 ```sh
@@ -205,6 +268,8 @@ untagged ones are dropped after the newest 30.
 | `liveui/tag` | `name`, `revId?` (default: the current version), `delete?` | `{tag, revId, summary, movedFrom, tags}` |
 | `liveui/export` | `revId?` / `tag?` (default: the current version), `content?` (true) | the fork manifest above |
 | `liveui/revert` | `paths?` (default: every file → factory UI), `waitMs?` | as apply, plus `reverted` (recorded as a `revert` version) |
+| `liveui/stream/apply` | `blocks: [{id, target?, action?: upsert\|remove\|reset, content?}]`, `waitMs?` — what the broker sends for each block of a streamed reply (you stream markers instead; see above) | `{outcome, results:[{id, action, status: applied\|removed\|reset\|failed, code?, errors?}], batch, compileMs, totalMs}` |
+| `liveui/stream/commit` | `summary?` — records the streamed round as one version (the broker does this when the reply ends) | as apply |
 | `liveui/kit/install` | `path` (a liveui-kit.zip on the phone; the Mac's deploy does this) | `{baseBuildId, files, workspaceReset, archived, filled}` |
 
 ## Error codes
@@ -230,6 +295,13 @@ untagged ones are dropped after the newest 30.
 | `LIVE_UI_TAG_INVALID` | empty, too long (64), looks like a version id (`r3`, `factory`), or has invisible characters |
 | `HOTPATCH_QUARANTINED` | these exact bytes crashed the app before; change them |
 | `HOTPATCH_DEP_UNKNOWN` | a module still imports a new file you reverted or deleted; revert the importer too |
+| `LIVE_UI_STREAM_HEADER` | a block marker with a bad `id`, `action` or `target`: that block was skipped |
+| `LIVE_UI_STREAM_UNTERMINATED` | no `<<<END_LIVEUI_BLOCK>>>` before the next block or the end of the reply |
+| `LIVE_UI_STREAM_EMPTY`, `LIVE_UI_STREAM_NO_DEFAULT` | the block has no source / no `export default` component |
+| `LIVE_UI_STREAM_TOO_LARGE`, `LIVE_UI_STREAM_LIMIT` | a block over ~96 K characters / more than 32 blocks in a reply or on the board |
+| `LIVE_UI_STREAM_ID`, `LIVE_UI_STREAM_TARGET` | `id` not `[a-z][a-z0-9-]{0,39}` / a target other than `home` |
+| `LIVE_UI_STREAM_REGISTRY` | `streamBlocks/registry.ts` lost its `// @stream-order:` line (edited by hand): `liveui/revert` it |
+| `LIVE_UI_COMPILE_FAILED` | (stream results) that block did not compile; the others went live |
 | `HOTPATCH_INBOX_BUSY`, `LIVE_UI_BUSY` | another push is waiting in the app's inbox / being shipped; retry in a few seconds |
 
 `liveui/apply` answers `recorded: false` with `historyError` when the build went live but the version could not be

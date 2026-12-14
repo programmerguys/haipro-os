@@ -67,6 +67,8 @@ public final class LiveUiHostTest {
         familySeam();
         endToEnd();
         subpages();
+        LiveUiStreamHostTest.run(esbuild, esbuildSha);
+        TIMINGS.addAll(LiveUiStreamHostTest.TIMINGS);
         LiveUiHistoryHostTest.run(esbuild, esbuildSha);
         realSource();
         realBase();
@@ -418,7 +420,7 @@ public final class LiveUiHostTest {
         // The baseline files are modules of the base (build-liveui-kit.cjs refuses a kit where they are not).
         table.getJSONObject("ids").put("src/livehome/theme.ts", (1L << 30) + 101).put("src/livehome/Card.tsx", (1L << 30) + 102)
                 .put("src/liveshell/Panel.tsx", (1L << 30) + 103).put("src/livehome/subpages/registry.ts", (1L << 30) + 104)
-                .put("src/livehome/subpages/subpageModel.ts", (1L << 30) + 105);
+                .put("src/livehome/subpages/subpageModel.ts", (1L << 30) + 105).put("src/livehome/streamBlocks/registry.ts", (1L << 30) + 106);
         entries.put("linktable.json", utf8(table.toString()));
         File[] modules = new File(dir, "modules").listFiles();
         java.util.Arrays.sort(modules);

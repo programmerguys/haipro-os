@@ -440,8 +440,9 @@ test('every bridge call is wired: list, layout, package changes, launch, app inf
 });
 
 test('the page adds nothing to the stock desktop: no header, clock, search, dock, mode switch or edge fade', () => {
-  // subpages/ holds the boards an agent adds beside the icon page (empty registry as shipped: subpages.test.mjs).
-  assert.deepEqual(readdirSync(here).sort(), ['HomeBridge.ts', 'LiveHomeParts.tsx', 'LiveHomeRoot.tsx', 'homeBridgeContract.ts', 'liveHomeGrid.ts', 'liveHomeTheme.ts', 'livehome.test.mjs', 'shots', 'subpages', 'subpages.test.mjs']);
+  // subpages/ holds the boards an agent adds beside the icon page (empty registry as shipped: subpages.test.mjs);
+  // streamBlocks/ the streaming board an agent's reply builds block by block (empty as shipped: streamBlocks.test.mjs).
+  assert.deepEqual(readdirSync(here).sort(), ['HomeBridge.ts', 'LiveHomeParts.tsx', 'LiveHomeRoot.tsx', 'homeBridgeContract.ts', 'liveHomeGrid.ts', 'liveHomeTheme.ts', 'livehome.test.mjs', 'shots', 'streamBlocks', 'streamBlocks.test.mjs', 'subpages', 'subpages.test.mjs']);
   for (const file of PAGE_FILES) {
     const source = read(file);
     assert.doesNotMatch(source, /Orbit|Masthead|ControlCapsule|SearchField|TextInput|EdgeBlur|PanResponder|useClock|clockText/, `${file}: nothing but the desktop`);

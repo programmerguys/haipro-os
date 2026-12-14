@@ -98,7 +98,7 @@ public final class LiveOsFamiliesTest {
         for (String prefix : List.of("policy/", "shell/", "hotpatch/", "evolve/", "fusion/", "liveui/", "livedata/", "livemorph/"))
             check(LiveOsFamilies.ACTIONS.stream().anyMatch(a -> a.startsWith(prefix)), "family has actions: " + prefix);
         check(LiveOsFamilies.ACTIONS.stream().noneMatch(a -> a.startsWith("state/")), "state/* has no broker actions yet");
-        check(LiveOsFamilies.ACTIONS.size() == 29 + 35 + 12 + 5 + 4, "29 actions from spec §1.6, §2.8, §4.3, §4.5, 35 from the Fusion contract §3.1, 12 liveui/*, 5 livedata/* and 4 livemorph/*: "
+        check(LiveOsFamilies.ACTIONS.size() == 29 + 35 + 14 + 5 + 4, "29 actions from spec §1.6, §2.8, §4.3, §4.5, 35 from the Fusion contract §3.1, 14 liveui/* (2 of them liveui/stream/*), 5 livedata/* and 4 livemorph/*: "
                 + LiveOsFamilies.ACTIONS.size());
         check(LiveOsFamilies.ACTIONS.containsAll(Set.of("policy/put", "policy/revert", "shell/cut", "hotpatch/apply",
                 "hotpatch/kit/install", "hotpatch/module/get", "evolve/undo", "evolve/clean")), "the write entries");

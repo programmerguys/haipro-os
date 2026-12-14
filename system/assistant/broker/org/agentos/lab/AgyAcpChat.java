@@ -57,6 +57,8 @@ final class AgyAcpChat {
         }
         @Override public void connectionEnded(Object connection) { mcp().revokeOwner(connection); }
         @Override public String projected(String thread, String turn, String item) { return projectedText(thread, turn, item); }
+        // Streaming Live UI: blocks in the reply go live one by one through liveui/stream/* (LiveUiStreamQueue).
+        @Override public LiveUiStreamParser.Sink liveUiStream(String thread, String turn) { return new LiveUiStreamQueue(LiveOsFamilies::dispatch, thread, turn); }
     };
 
     /** What the saved projection shows for one item of [turn] ("" when absent, null when there is no view). */

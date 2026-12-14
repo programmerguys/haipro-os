@@ -16,6 +16,7 @@ mkdir -p "$task_out/android-check" "$task_out/runtime" "$task_out/scratch"
 task_sources=(
  system/assistant/broker/org/agentos/lab/AgyAcpPolicy.java
  system/assistant/broker/org/agentos/lab/AgyAcpRuntime.java
+ system/assistant/broker/org/agentos/lab/LiveUiStreamParser.java
  system/assistant/broker/org/agentos/lab/AgyAcpSessions.java
  system/assistant/broker/org/agentos/lab/ModelConnectionFile.java
  system/assistant/broker/org/agentos/lab/TurnTimings.java
