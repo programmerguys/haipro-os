@@ -258,6 +258,14 @@ final class FakeAcpAgent implements AgyAcpRuntime.Agent {
                     update("another-session", text("agent_message_chunk", "FOREIGN"));
                     result(id, new JSONObject().put("stopReason", "end_turn"));
                     break;
+                case "liveui-stream":
+                    // Streaming Live UI: block markers cut at awkward places across chunks (LiveUiStreamParser).
+                    for (String piece : new String[] {"Building.\n<<", "<LIVEUI_BL", "OCK id=\"hero\">", ">>\nexport default function H",
+                            "ero() { return null; }\n<<<END_LIVE", "UI_BLOCK>>>", "\nthen <<<LIVEUI_BLOCK id=\"old\" action=\"remove\">>>\nok <"}) {
+                        update(session, text("agent_message_chunk", piece));
+                    }
+                    result(id, new JSONObject().put("stopReason", "end_turn"));
+                    break;
                 case "wait":
                     update(session, text("agent_message_chunk", "Working"));
                     break;

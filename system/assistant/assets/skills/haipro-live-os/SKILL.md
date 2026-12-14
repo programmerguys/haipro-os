@@ -1,6 +1,6 @@
 ---
 name: haipro-live-os
-description: Live-OS on the HaiPro phone - the whole system UI is live React code the Agent writes (no prefab Feed or Panel) plus a live data bus; change system behaviour while it runs and undo it in one step. Use for 出行/专注/会议/生活模式 (活体副屏 src/livehome/subpages - 主桌面左右一滑的看板, 不动原版图标; 重塑主桌面, 锁屏, 控制中心), livemorph/* (Proactive 场景触发: 航班/专注/早晚间, 秒级推 morph.* 数据 + 原版摄像头挖孔灵动岛, 定时规则, 一键清场), livedata/* (实时数据总线: 航班, 倒计时, 专注, 日程, 天气 秒级刷新), policy/* (系统策略表热下发, 键盘焦点策略), shell/* (SystemUI / Launcher3 温切), hotpatch/* (在手机上直接改界面模块并热更), liveui/* (在手机上直接改任何界面的 TSX 源码 - 桌面, 控制中心, 锁屏与系统工具, 负一屏聊天页, 全套系统 UI - 本机编译签名热切; 个人分支版本管理 - 撤回上一版, 收藏, 切回历史版本, 导出), evolve/* (进化账本 - 提交, 撤销刚才的改动, 回到干净状态), 热重载, 热改系统, 改坏了撤销, 换回昨天那套.
+description: Live-OS on the HaiPro phone - the whole system UI is live React code the Agent writes (no prefab Feed or Panel) plus a live data bus; change system behaviour while it runs and undo it in one step. Use for 出行/专注/会议/生活模式 (活体副屏 src/livehome/subpages - 主桌面左右一滑的看板, 不动原版图标; 重塑主桌面, 锁屏, 控制中心), livemorph/* (Proactive 场景触发: 航班/专注/早晚间, 秒级推 morph.* 数据 + 原版摄像头挖孔灵动岛, 定时规则, 一键清场), livedata/* (实时数据总线: 航班, 倒计时, 专注, 日程, 天气 秒级刷新), policy/* (系统策略表热下发, 键盘焦点策略), shell/* (SystemUI / Launcher3 温切), hotpatch/* (在手机上直接改界面模块并热更), liveui/* (在手机上直接改任何界面的 TSX 源码 - 桌面, 控制中心, 锁屏与系统工具, 负一屏聊天页, 全套系统 UI - 本机编译签名热切; 个人分支版本管理 - 撤回上一版, 收藏, 切回历史版本, 导出), evolve/* (进化账本 - 提交, 撤销刚才的改动, 回到干净状态), 流式区块 (实时逐块长出界面: 在回复里按顺序输出 LIVEUI_BLOCK 区块, 每块闭合即秒级热切上屏), 热重载, 热改系统, 改坏了撤销, 换回昨天那套.
 ---
 
 # HaiPro Live-OS
@@ -62,6 +62,7 @@ Decide before you touch anything:
 | --- | --- |
 | A one-off answer or a short result: "东京现在几点", "帮我算一下", "这周天气怎么样", "NH968 准点吗" | **Reply in the chat.** Nothing on the system changes. |
 | A state that lasts **more than 15 minutes** and the phone should wear it: a trip (出行: 航班, 接送, 酒店), focus (专注, 番茄钟), a meeting or presentation, sleep / workout / cooking (生活模式), or a Proactive context (a `[感知·livemorph]` event) | **The standard scene loop** below: a live subpage beside the desktop + `livemorph/trigger`, then say in one line what changed and how to go back. |
+| The owner wants to **watch a screen grow** while you build it ("边写边出来", "实时生成一个…面板", a brief or dashboard to see right now) | **Stream live-UI blocks in your reply** (below): the first block is on the phone in seconds, the rest spring in one by one. |
 | "把主桌面整个换成…", "重新设计我的桌面" (the desktop itself) | Only then edit `src/livehome/LiveHomeRoot.tsx` and its parts. |
 | A fact that moves inside a surface you already wrote: the gate changed, the next meeting, the countdown target | **Only `livedata/set`.** No code, no apply. |
 | "改歪了 / 撤回 / 换回原来那套" | Undo (below). |
@@ -85,6 +86,23 @@ The standard scene loop (出行 / 专注 / 会议 / 生活, or a Proactive conte
 When the scene ends (the flight landed, focus finished, the owner says "结束了"): remove the board (its registry entry
 and its file, then `liveui/apply`; or `liveui/undo` / `liveui/checkout` the earlier tag), then
 **`livemorph/clear`** with the scene's topics (clears `morph.*`, takes the island down). Tell the owner in one line.
+
+## Streaming Live UI (实时逐块长出界面)
+
+To build a screen the owner watches grow, write it **in your reply** as blocks, most important first:
+
+```text
+<<<LIVEUI_BLOCK id="hero" target="home" action="upsert">>>
+…one whole TSX module with `export default`; import {useLiveData, openApp, tokens} from '../kit'…
+<<<END_LIVEUI_BLOCK>>>
+```
+
+Each block goes live on the streaming board (one swipe right of the icons) the moment its end marker arrives, while
+you write the next; the board animates every new block in, so write none yourself. Same `id` again replaces a block in
+place; `action="remove"` / `action="reset"` take one / all away. A broken block is skipped alone. The whole reply is
+one version: `liveui/undo` takes all of it back. Protocol and rules: "Streaming Live UI" in
+[references/liveui.md](references/liveui.md). Whole-file `liveui/write` + `liveui/apply` stays the way to edit any
+existing file.
 
 ## Undo first
 

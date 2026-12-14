@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
 # On-device self-evolve host test (liveui/*): LiveUiWorkspace, LiveUiKit, LiveUiCompiler, LiveUiHistory (the personal
-# branch: undo/checkout/tag/export) and LiveUiActions on top of
+# branch: undo/checkout/tag/export), LiveUiActions and the streaming lane (LiveUiStreamParser/Queue, liveui/stream/*) on top of
 # the B3 hot patcher (OnDeviceHotPatchService + the simulated TakuAgent of HotPatchHostTest), with the real esbuild
 # of the version the phone runs (host build, fetched from npm and checked against its published sha512); plus the
 # JavaScript kit builder (build-liveui-kit.test.cjs) and the host CLI (test_liveos_liveui.py). The real src/ tree of
@@ -81,11 +81,13 @@ stubs=system/assistant/tests/liveos-hotpatch
  $lab/LiveOsFamilies.java $lab/HotPatchActions.java $lab/HotPatchRejected.java $lab/HotPatchSigner.java $lab/MicroLinker.java \
  $lab/OverlaySet.java $lab/EvolveKit.java $lab/HotInboxDelivery.java $lab/OnDeviceHotPatchService.java \
  $lab/LiveUiWorkspace.java $lab/LiveUiKit.java $lab/LiveUiHermes.java $lab/LiveUiCompiler.java $lab/LiveUiHistory.java $lab/LiveUiActions.java \
+ $lab/LiveUiStreamParser.java $lab/LiveUiStreamQueue.java \
  $stubs/android/system/*.java $stubs/android/os/*.java \
  $stubs/org/agentos/lab/HotPatchHostTest.java \
  system/assistant/tests/liveos-liveui/org/agentos/lab/LiveUiHostTest.java \
  system/assistant/tests/liveos-liveui/org/agentos/lab/LiveUiHermesHostTest.java \
- system/assistant/tests/liveos-liveui/org/agentos/lab/LiveUiHistoryHostTest.java
+ system/assistant/tests/liveos-liveui/org/agentos/lab/LiveUiHistoryHostTest.java \
+ system/assistant/tests/liveos-liveui/org/agentos/lab/LiveUiStreamHostTest.java
 "$JDK/bin/java" -Dliveui.esbuild="$esbuild" -Dliveui.hermesc="$hermesc" -cp "$task_out/classes:$task_json" org.agentos.lab.LiveUiHostTest
 node --test system/agent-app/scripts/build-liveui-kit.test.cjs
 python3 -B -m unittest flavors/haipro/tests/test_liveos_liveui.py

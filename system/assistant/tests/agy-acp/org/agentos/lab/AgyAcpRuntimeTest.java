@@ -76,6 +76,7 @@ public final class AgyAcpRuntimeTest {
     public static void main(String[] args) throws Exception {
         complianceLock();
         streaming();
+        liveUiStream();
         cancellation();
         permissions();
         autoApprove();
@@ -187,6 +188,35 @@ public final class AgyAcpRuntimeTest {
         check(host.completed().getString("status").equals("completed"), "turn/completed status");
         check(!runtime.running(thread), "turn no longer active");
         check(runtime.catalog().getJSONArray("models").length() == 2 && runtime.catalog().getJSONArray("efforts").length() == 3, "session catalog learned from session/new");
+        runtime.close();
+    }
+
+    // ---- streaming Live UI (route B) ---------------------------------------------------------------
+
+    /** The reply's live-UI blocks reach the host's sink as they close; the chat shows one line per block, no source. */
+    static void liveUiStream() throws Exception {
+        List<String> seen = new CopyOnWriteArrayList<>();
+        List<String> sinks = new CopyOnWriteArrayList<>();
+        Events host = new Events() {
+            @Override public LiveUiStreamParser.Sink liveUiStream(String thread, String turn) {
+                sinks.add(thread);
+                return new LiveUiStreamParser.Sink() {
+                    @Override public void opened(LiveUiStreamParser.Header h) { seen.add("open " + h.id); }
+                    @Override public void block(LiveUiStreamParser.Block b) { seen.add(b.action() + " " + b.id() + (b.source == null ? "" : " " + b.source.trim())); }
+                    @Override public void finished(String status) { seen.add("finished " + status); }
+                };
+            }
+        };
+        AgyAcpRuntime runtime = new AgyAcpRuntime(new Recorder(), AGY, new MemoryBindings(), host, Map.of());
+        String thread = "a1b2c3d4-0000-4000-8000-000000000019";
+        AgyAcpRuntime.Outcome outcome = runtime.prompt(turn(thread, "liveui-stream", "full"));
+        check("completed".equals(outcome.status), "live-UI turn completed: " + outcome.status);
+        check(sinks.equals(List.of(thread)), "the sink is asked once per turn: " + sinks);
+        check(seen.equals(List.of("open hero", "upsert hero export default function Hero() { return null; }", "remove old", "finished completed")),
+                "blocks in order, split markers rejoined: " + seen);
+        String shown = "Building.\n" + LiveUiStreamParser.marker("upsert", "hero") + "then " + LiveUiStreamParser.marker("remove", "old") + "ok <";
+        check(host.deltas().equals(shown), "the chat shows the reply without block source: " + host.deltas());
+        check(outcome.reply.equals(shown), "the saved reply is what the chat showed: " + outcome.reply);
         runtime.close();
     }
 
