@@ -76,7 +76,7 @@ public final class AgyAcpRuntimeTest {
     public static void main(String[] args) throws Exception {
         complianceLock();
         streaming();
-        liveUiStream();
+        liveUiEdits();
         cancellation();
         permissions();
         autoApprove();
@@ -191,33 +191,69 @@ public final class AgyAcpRuntimeTest {
         runtime.close();
     }
 
-    // ---- streaming Live UI (route B) ---------------------------------------------------------------
+    // ---- finished file edits → Live UI auto hot reload -------------------------------------------
 
-    /** The reply's live-UI blocks reach the host's sink as they close; the chat shows one line per block, no source. */
-    static void liveUiStream() throws Exception {
+    /** Every path agy's edit tools finished writing reaches the host's sink once, in order; reads, failures and calls in flight never. */
+    static void liveUiEdits() throws Exception {
+        String ws = "/data/haipro/evolve/liveui/workspace/";
         List<String> seen = new CopyOnWriteArrayList<>();
         List<String> sinks = new CopyOnWriteArrayList<>();
         Events host = new Events() {
-            @Override public LiveUiStreamParser.Sink liveUiStream(String thread, String turn) {
+            @Override public AgyAcpRuntime.LiveUiEdits liveUiEdits(String thread, String turn) {
                 sinks.add(thread);
-                return new LiveUiStreamParser.Sink() {
-                    @Override public void opened(LiveUiStreamParser.Header h) { seen.add("open " + h.id); }
-                    @Override public void block(LiveUiStreamParser.Block b) { seen.add(b.action() + " " + b.id() + (b.source == null ? "" : " " + b.source.trim())); }
+                return new AgyAcpRuntime.LiveUiEdits() {
+                    @Override public void edited(String path) { seen.add(path); }
                     @Override public void finished(String status) { seen.add("finished " + status); }
                 };
             }
         };
         AgyAcpRuntime runtime = new AgyAcpRuntime(new Recorder(), AGY, new MemoryBindings(), host, Map.of());
         String thread = "a1b2c3d4-0000-4000-8000-000000000019";
-        AgyAcpRuntime.Outcome outcome = runtime.prompt(turn(thread, "liveui-stream", "full"));
-        check("completed".equals(outcome.status), "live-UI turn completed: " + outcome.status);
-        check(sinks.equals(List.of(thread)), "the sink is asked once per turn: " + sinks);
-        check(seen.equals(List.of("open hero", "upsert hero export default function Hero() { return null; }", "remove old", "finished completed")),
-                "blocks in order, split markers rejoined: " + seen);
-        String shown = "Building.\n" + LiveUiStreamParser.marker("upsert", "hero") + "then " + LiveUiStreamParser.marker("remove", "old") + "ok <";
-        check(host.deltas().equals(shown), "the chat shows the reply without block source: " + host.deltas());
-        check(outcome.reply.equals(shown), "the saved reply is what the chat showed: " + outcome.reply);
+        AgyAcpRuntime.Outcome outcome = runtime.prompt(turn(thread, "liveui-edits", "full"));
+        check("completed".equals(outcome.status), "edit turn completed: " + outcome.status);
+        check(sinks.equals(List.of(thread)), "the sink is asked once per turn, when it starts: " + sinks);
+        check(seen.equals(List.of(ws + "src/livehome/LiveHomeRoot.tsx", ws + "src/livehome/Weather.tsx", ws + "src/liveshell/Panel.tsx",
+                ws + "src/liveshell/designTokens.ts", "/tmp/notes.md", "finished completed")),
+                "locations, rawInput (TargetFile, file_path, JSON string) and diff paths, each finished edit once; read/failed/in-flight never: " + seen);
+        check(outcome.reply.equals("Done.") && host.deltas().equals("Done."), "the chat text is untouched: " + host.deltas());
         runtime.close();
+
+        // A host without a sink (the default) changes nothing.
+        Events plain = new Events();
+        AgyAcpRuntime quiet = new AgyAcpRuntime(new Recorder(), AGY, new MemoryBindings(), plain, Map.of());
+        check("completed".equals(quiet.prompt(turn("a1b2c3d4-0000-4000-8000-00000000001a", "liveui-edits", "full")).status), "no sink: same turn");
+        quiet.close();
+
+        // A sink that throws never breaks the turn.
+        Events hostile = new Events() {
+            @Override public AgyAcpRuntime.LiveUiEdits liveUiEdits(String thread, String turn) {
+                return new AgyAcpRuntime.LiveUiEdits() {
+                    @Override public void edited(String path) { throw new IllegalStateException("boom"); }
+                    @Override public void finished(String status) { throw new IllegalStateException("boom"); }
+                };
+            }
+        };
+        AgyAcpRuntime sturdy = new AgyAcpRuntime(new Recorder(), AGY, new MemoryBindings(), hostile, Map.of());
+        AgyAcpRuntime.Outcome survived = sturdy.prompt(turn("a1b2c3d4-0000-4000-8000-00000000001b", "liveui-edits", "full"));
+        check("completed".equals(survived.status) && hostile.completed().getString("status").equals("completed"), "a throwing sink is logged, the turn completes");
+        sturdy.close();
+
+        // The pure helpers.
+        check(AgyAcpRuntime.editingTool("edit", "x") && AgyAcpRuntime.editingTool("delete", "") && AgyAcpRuntime.editingTool("move", null), "edit/delete/move kinds edit");
+        check(!AgyAcpRuntime.editingTool("read", "Edit file") && !AgyAcpRuntime.editingTool("execute", "write") && !AgyAcpRuntime.editingTool("search", "replace"),
+                "a read/execute/search kind never counts, whatever its title");
+        check(AgyAcpRuntime.editingTool("", "write_to_file") && AgyAcpRuntime.editingTool("other", "replace_file_content") && !AgyAcpRuntime.editingTool(null, "view_file"),
+                "no kind: the title decides");
+        java.util.Set<String> paths = new java.util.LinkedHashSet<>();
+        AgyAcpRuntime.toolPaths(new JSONObject().put("rawInput", new JSONObject().put("paths", "ignored").put("path", new JSONArray().put("/a").put(3).put("/b"))), paths);
+        AgyAcpRuntime.toolPaths(new JSONObject().put("rawInput", "{not json"), paths);
+        AgyAcpRuntime.toolPaths(new JSONObject().put("locations", new JSONArray().put(new JSONObject().put("path", "  ")).put("x")), paths);
+        check(paths.equals(new java.util.LinkedHashSet<>(List.of("/a", "/b"))), "array values, junk and blanks: " + paths);
+        java.util.Set<String> many = new java.util.LinkedHashSet<>();
+        JSONArray lots = new JSONArray();
+        for (int i = 0; i < 40; i++) lots.put(new JSONObject().put("path", "/f" + i));
+        AgyAcpRuntime.toolPaths(new JSONObject().put("locations", lots).put("rawInput", new JSONObject().put("path", "/x".repeat(600))), many);
+        check(many.size() == AgyAcpRuntime.MAX_TOOL_TARGETS, "targets per call are bounded: " + many.size());
     }
 
     // ---- cancellation -----------------------------------------------------------------------------

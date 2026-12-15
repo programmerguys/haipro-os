@@ -258,14 +258,38 @@ final class FakeAcpAgent implements AgyAcpRuntime.Agent {
                     update("another-session", text("agent_message_chunk", "FOREIGN"));
                     result(id, new JSONObject().put("stopReason", "end_turn"));
                     break;
-                case "liveui-stream":
-                    // Streaming Live UI: block markers cut at awkward places across chunks (LiveUiStreamParser).
-                    for (String piece : new String[] {"Building.\n<<", "<LIVEUI_BL", "OCK id=\"hero\">", ">>\nexport default function H",
-                            "ero() { return null; }\n<<<END_LIVE", "UI_BLOCK>>>", "\nthen <<<LIVEUI_BLOCK id=\"old\" action=\"remove\">>>\nok <"}) {
-                        update(session, text("agent_message_chunk", piece));
-                    }
+                case "liveui-edits": {
+                    // Live UI auto hot reload: agy's own file tools, the way ACP reports them (paths in the tool_call,
+                    // the status in its update), plus calls that must not count.
+                    String ws = "/data/haipro/evolve/liveui/workspace/";
+                    update(session, new JSONObject().put("sessionUpdate", "tool_call").put("toolCallId", "e1").put("title", "Edit LiveHomeRoot.tsx").put("kind", "edit")
+                            .put("status", "pending").put("locations", new JSONArray().put(new JSONObject().put("path", ws + "src/livehome/LiveHomeRoot.tsx").put("line", 3))));
+                    update(session, new JSONObject().put("sessionUpdate", "tool_call_update").put("toolCallId", "e1").put("status", "in_progress"));
+                    update(session, new JSONObject().put("sessionUpdate", "tool_call_update").put("toolCallId", "e1").put("status", "completed"));
+                    // A repeated completed reports nothing again.
+                    update(session, new JSONObject().put("sessionUpdate", "tool_call_update").put("toolCallId", "e1").put("status", "completed"));
+                    // Antigravity's write tool: no kind, the target in rawInput (TargetFile), all in one completed tool_call.
+                    update(session, new JSONObject().put("sessionUpdate", "tool_call").put("toolCallId", "e2").put("title", "write_to_file")
+                            .put("status", "completed").put("rawInput", new JSONObject().put("TargetFile", ws + "src/livehome/Weather.tsx").put("CodeContent", "x")));
+                    // rawInput.file_path, and a diff content part naming a second file.
+                    update(session, new JSONObject().put("sessionUpdate", "tool_call").put("toolCallId", "e3").put("title", "Replace in file").put("kind", "edit")
+                            .put("status", "in_progress").put("rawInput", new JSONObject().put("file_path", ws + "src/liveshell/Panel.tsx")));
+                    update(session, new JSONObject().put("sessionUpdate", "tool_call_update").put("toolCallId", "e3").put("status", "completed")
+                            .put("content", new JSONArray().put(new JSONObject().put("type", "diff").put("path", ws + "src/liveshell/designTokens.ts").put("oldText", "a").put("newText", "b"))));
+                    // A read of a workspace file, a failed edit and an edit still in flight never count.
+                    update(session, new JSONObject().put("sessionUpdate", "tool_call").put("toolCallId", "r1").put("title", "Read file").put("kind", "read")
+                            .put("status", "completed").put("rawInput", new JSONObject().put("path", ws + "src/livehome/LiveHomeRoot.tsx")));
+                    update(session, new JSONObject().put("sessionUpdate", "tool_call").put("toolCallId", "f1").put("title", "Edit x").put("kind", "edit")
+                            .put("status", "failed").put("rawInput", new JSONObject().put("path", ws + "src/livehome/Broken.tsx")));
+                    update(session, new JSONObject().put("sessionUpdate", "tool_call").put("toolCallId", "p1").put("title", "Edit y").put("kind", "edit")
+                            .put("status", "in_progress").put("rawInput", new JSONObject().put("Path", ws + "src/livehome/Later.tsx")));
+                    // rawInput as a JSON string (some agents send it so).
+                    update(session, new JSONObject().put("sessionUpdate", "tool_call").put("toolCallId", "e4").put("title", "Delete file").put("kind", "delete")
+                            .put("status", "completed").put("rawInput", new JSONObject().put("path", "/tmp/notes.md").toString()));
+                    update(session, text("agent_message_chunk", "Done."));
                     result(id, new JSONObject().put("stopReason", "end_turn"));
                     break;
+                }
                 case "wait":
                     update(session, text("agent_message_chunk", "Working"));
                     break;

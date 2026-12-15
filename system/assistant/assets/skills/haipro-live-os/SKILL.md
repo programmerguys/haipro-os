@@ -1,6 +1,6 @@
 ---
 name: haipro-live-os
-description: Live-OS on the HaiPro phone - the whole system UI is live React code the Agent writes (no prefab Feed or Panel) plus a live data bus; change system behaviour while it runs and undo it in one step. Use for 出行/专注/会议/生活模式 (活体副屏 src/livehome/subpages - 主桌面左右一滑的看板, 不动原版图标; 重塑主桌面, 锁屏, 控制中心), livemorph/* (Proactive 场景触发: 航班/专注/早晚间, 秒级推 morph.* 数据 + 原版摄像头挖孔灵动岛, 定时规则, 一键清场), livedata/* (实时数据总线: 航班, 倒计时, 专注, 日程, 天气 秒级刷新), policy/* (系统策略表热下发, 键盘焦点策略), shell/* (SystemUI / Launcher3 温切), hotpatch/* (在手机上直接改界面模块并热更), liveui/* (在手机上直接改任何界面的 TSX 源码 - 桌面, 控制中心, 锁屏与系统工具, 负一屏聊天页, 全套系统 UI - 本机编译签名热切; 个人分支版本管理 - 撤回上一版, 收藏, 切回历史版本, 导出), evolve/* (进化账本 - 提交, 撤销刚才的改动, 回到干净状态), 流式区块 (实时逐块长出界面: 在回复里按顺序输出 LIVEUI_BLOCK 区块, 每块闭合即秒级热切上屏), 热重载, 热改系统, 改坏了撤销, 换回昨天那套.
+description: Live-OS on the HaiPro phone - the whole system UI is live React code the Agent writes (no prefab Feed or Panel) plus a live data bus; change system behaviour while it runs and undo it in one step. Use for 出行/专注/会议/生活模式 (活体副屏 src/livehome/subpages - 主桌面左右一滑的看板, 不动原版图标; 重塑主桌面, 锁屏, 控制中心), livemorph/* (Proactive 场景触发 - 航班/专注/早晚间, 秒级推 morph.* 数据 + 原版摄像头挖孔灵动岛, 定时规则, 一键清场), livedata/* (实时数据总线 - 航班, 倒计时, 专注, 日程, 天气 秒级刷新), policy/* (系统策略表热下发, 键盘焦点策略), shell/* (SystemUI / Launcher3 温切), hotpatch/* (在手机上直接改界面模块并热更), liveui/* (在手机上直接改任何界面的 TSX 源码 - 桌面, 控制中心, 锁屏与系统工具, 负一屏聊天页, 全套系统 UI - 本机编译签名热切; 个人分支版本管理 - 撤回上一版, 收藏, 切回历史版本, 导出), evolve/* (进化账本 - 提交, 撤销刚才的改动, 回到干净状态), 自动热重载 (用你自己的文件编辑工具直接改 liveui 工作区里的源码, 每次保存落盘即本机秒级热切 + 平滑过渡, 想让画面一步步长出来就分 2-3 次保存), 热重载, 热改系统, 改坏了撤销, 换回昨天那套.
 ---
 
 # HaiPro Live-OS
@@ -62,7 +62,6 @@ Decide before you touch anything:
 | --- | --- |
 | A one-off answer or a short result: "东京现在几点", "帮我算一下", "这周天气怎么样", "NH968 准点吗" | **Reply in the chat.** Nothing on the system changes. |
 | A state that lasts **more than 15 minutes** and the phone should wear it: a trip (出行: 航班, 接送, 酒店), focus (专注, 番茄钟), a meeting or presentation, sleep / workout / cooking (生活模式), or a Proactive context (a `[感知·livemorph]` event) | **The standard scene loop** below: a live subpage beside the desktop + `livemorph/trigger`, then say in one line what changed and how to go back. |
-| The owner wants to **watch a screen grow** while you build it ("边写边出来", "实时生成一个…面板", a brief or dashboard to see right now) | **Stream live-UI blocks in your reply** (below): the first block is on the phone in seconds, the rest spring in one by one. |
 | "把主桌面整个换成…", "重新设计我的桌面" (the desktop itself) | Only then edit `src/livehome/LiveHomeRoot.tsx` and its parts. |
 | A fact that moves inside a surface you already wrote: the gate changed, the next meeting, the countdown target | **Only `livedata/set`.** No code, no apply. |
 | "改歪了 / 撤回 / 换回原来那套" | Undo (below). |
@@ -87,22 +86,26 @@ When the scene ends (the flight landed, focus finished, the owner says "结束�
 and its file, then `liveui/apply`; or `liveui/undo` / `liveui/checkout` the earlier tag), then
 **`livemorph/clear`** with the scene's topics (clears `morph.*`, takes the island down). Tell the owner in one line.
 
-## Streaming Live UI (实时逐块长出界面)
+## Edit with your own file tools: every save goes live (自动热重载)
 
-To build a screen the owner watches grow, write it **in your reply** as blocks, most important first:
+The phone's live-UI source tree is a plain folder: **`/data/haipro/evolve/liveui/workspace/`** (its `src/` is the
+whole UI; `liveui/status` → `workspaceDir` gives the exact path). Edit any `.tsx`/`.ts`/`.jsx`/`.js` file under its
+`src/` with your **normal file edit / write tools**, exactly as in any project. Each edit that lands on disk is
+hot-cut on the phone by itself within about a second (compile, sign, swap), and the screen glides into the new layout
+(LayoutAnimation; new elements fade in). No special tag, no protocol, no `liveui/apply` needed during your turn.
 
-```text
-<<<LIVEUI_BLOCK id="hero" target="home" action="upsert">>>
-…one whole TSX module with `export default`; import {useLiveData, openApp, tokens} from '../kit'…
-<<<END_LIVEUI_BLOCK>>>
-```
-
-Each block goes live on the streaming board (one swipe right of the icons) the moment its end marker arrives, while
-you write the next; the board animates every new block in, so write none yourself. Same `id` again replaces a block in
-place; `action="remove"` / `action="reset"` take one / all away. A broken block is skipped alone. The whole reply is
-one version: `liveui/undo` takes all of it back. Protocol and rules: "Streaming Live UI" in
-[references/liveui.md](references/liveui.md). Whole-file `liveui/write` + `liveui/apply` stays the way to edit any
-existing file.
+- **To let the owner watch a screen grow**, save it in 2–3 normal steps (e.g. the frame and headline first, then the
+  list, then the details): each save is one visible step. Do not split it into dozens of tiny saves.
+- **Two files that need each other** (a new component and the file that imports it): write either first. The
+  half-done state does not compile, so it is skipped quietly; the screen keeps what it showed and your turn goes on.
+  When the second file lands, both go live together.
+- **The whole turn is one version.** When your turn ends, everything it changed is recorded once with a summary of
+  the edited files, so one `liveui/undo` takes the whole round back. To name it the owner's way, end with an explicit
+  `liveui/apply {"summary":"…"}`, then `liveui/tag` if they like it.
+- `liveui/write` in your turn hot-cuts the same way, and `liveui/write` + `liveui/apply` keeps working exactly as
+  before. Only files under `src/` of that folder count (no tests, `node_modules`, `android`/`ios`, `shots`); a path
+  outside it, or with `..`, is ignored. Import shared helpers (`useLiveData`, `openApp`, design tokens) from
+  `src/livehome/liveKit.ts` or their own modules: those are always in the base bundle.
 
 ## Undo first
 
