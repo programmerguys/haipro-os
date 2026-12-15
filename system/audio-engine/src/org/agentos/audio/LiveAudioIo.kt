@@ -83,11 +83,25 @@ internal class LiveAudioIo(
     private var writtenFrames = 0L
     private var backlogSince = 0L
     private val captureBuffer = ByteArray(1280)
+    private val silence = ByteArray(1280)
     var speaking = false
         private set
-    private var voicedFrames = 0
-    private var quietFrames = 0
-    private var noiseRms = 100.0
+    private val gate = LiveVoiceGate()
+    /** Microphone blocks held back while the uplink carries silence during a reply, replayed ahead of a barge-in. */
+    private val preroll = ArrayDeque<ByteArray>()
+    /** Last time model audio was still queued or not yet played; the gate keeps the echo guard for its tail. */
+    private var lastAudibleAt = 0L
+    /** Playback head progress: a head that stops short of the written frames is a stalled (underrun) track. */
+    private var headFrames = -1L
+    private var headMovedAt = 0L
+    private var lastPadAt = 0L
+    private val padding = ByteArray(PAD_BYTES)
+    var gatedFrames = 0L
+        private set
+    var bargeIns = 0L
+        private set
+    var paddedFrames = 0L
+        private set
     private var lastCapture = 0L
     private var lastHealthCheck = 0L
     var capturedFrames = 0L
@@ -98,6 +112,14 @@ internal class LiveAudioIo(
         private set
     private var meterFrames = 0
     private var meterSquares = 0.0
+
+    private companion object {
+        const val START_THRESHOLD_FRAMES = 960
+        /** 100 ms of 24 kHz mono silence. */
+        const val PAD_BYTES = 4800
+        const val STALL_PAD_MS = 250L
+        const val STALL_RELEASE_MS = 1_000L
+    }
 
     private class PcmChunk(val turn: LiveOutputTurn, val bytes: ByteArray, var offset: Int = 0)
 
@@ -146,13 +168,15 @@ internal class LiveAudioIo(
             .setBufferSizeInBytes(maxOf(4800, trackMinimum)).build()
         player = track
         if(track.state != AudioTrack.STATE_INITIALIZED) throw AudioFailure("PLAYBACK_FAILED", "Live output could not initialize")
+        // Start (and restart after an underrun) as soon as 40 ms are queued instead of a full buffer.
+        runCatching { track.setStartThresholdInFrames(START_THRESHOLD_FRAMES) }
         lock.withLock {
             if(!allowed()) return
             capture.startRecording()
             if(capture.recordingState != AudioRecord.RECORDSTATE_RECORDING) throw AudioFailure("CAPTURE_FAILED", "Microphone did not start")
         }
         if(!allowed()) { stopNow(); return }
-        voicedFrames = 0; quietFrames = 0; noiseRms = 100.0
+        gate.reset(); preroll.clear(); lastAudibleAt = 0L
         resumeClock()
         Log.i("AudioLive", "captureReady monotonicMs=$lastCapture source=VOICE_COMMUNICATION rate=16000 aec=${echo?.enabled} captureBufferFrames=${capture.bufferSizeInFrames} outputBufferFrames=${track.bufferSizeInFrames} playbackBoundMs=8000 uploadBoundBytes=48000")
     }
@@ -162,7 +186,17 @@ internal class LiveAudioIo(
         lastCapture = SystemClock.elapsedRealtime(); lastHealthCheck = lastCapture
     }
 
-    fun resetVoice() { voicedFrames = 0; quietFrames = 0 }
+    fun resetVoice() = gate.resetVoice()
+
+    /** Model audio is queued, still playing, or within the speaker tail ([LiveVoiceGate.TAIL_MS]). */
+    private fun playing(now: Long): Boolean {
+        val track = player
+        // A track whose head has not moved for a while is not producing sound; never hold the microphone for it.
+        val stalled = headMovedAt != 0L && now - headMovedAt > STALL_RELEASE_MS
+        val audible = pcm.isNotEmpty() || (track != null && writtenFrames > playedFrames(track) && !stalled)
+        if(audible) lastAudibleAt = now
+        return lastAudibleAt != 0L && now - lastAudibleAt < LiveVoiceGate.TAIL_MS
+    }
 
     fun capture() {
         val capture = recorder ?: return
@@ -184,14 +218,27 @@ internal class LiveAudioIo(
             if(count < 0) throw AudioFailure("CAPTURE_FAILED", "Live microphone capture failed")
             if(count == 0) return
             capturedFrames += count / 2
-            detectSpeech(captureBuffer, count)
-            if(allowed() && listener.upload(captureBuffer, count)) uploadedFrames += count / 2
+            val mic = detectSpeech(captureBuffer, count, now)
+            if(!allowed()) return
+            if(mic) {
+                while(preroll.isNotEmpty()) {
+                    val held = preroll.removeFirst()
+                    if(listener.upload(held, held.size)) uploadedFrames += held.size / 2
+                }
+                if(listener.upload(captureBuffer, count)) uploadedFrames += count / 2
+            } else {
+                preroll.addLast(captureBuffer.copyOf(count))
+                while(preroll.size > LiveVoiceGate.PREROLL_BLOCKS) preroll.removeFirst()
+                gatedFrames += count / 2
+                if(listener.upload(silence, count)) uploadedFrames += count / 2
+            }
         }
     }
 
-    private fun detectSpeech(bytes: ByteArray, count: Int) {
+    /** Meters one block and runs the voice gate; returns whether the uplink carries this microphone block. */
+    private fun detectSpeech(bytes: ByteArray, count: Int, now: Long): Boolean {
         val frames = count / 2
-        if(frames == 0) return
+        if(frames == 0) return true
         var sum = 0.0; var crossings = 0; var previous = 0
         for(i in 0 until frames) {
             val sample = ((bytes[i * 2].toInt() and 255) or (bytes[i * 2 + 1].toInt() shl 8)).toShort().toInt()
@@ -206,15 +253,16 @@ internal class LiveAudioIo(
             if(allowed()) listener.level(level, meterFrames)
             meterFrames = 0; meterSquares = 0.0
         }
-        val crossingRate = crossings.toDouble() / frames
-        val voice = rms > maxOf(450.0, noiseRms * 3.5) && crossingRate in 0.015..0.40
-        if(voice) { voicedFrames += frames; quietFrames = 0 }
-        else {
-            voicedFrames = 0; quietFrames += frames
-            if(!speaking) noiseRms = noiseRms * 0.98 + minOf(rms, 1000.0) * 0.02
-        }
-        if(!speaking && voicedFrames >= 1920) listener.localSpeechStarted()
-        else if(speaking && quietFrames >= 9600 && listener.localSpeechMayEnd()) setSpeech(false)
+        val playing = playing(now)
+        val result = gate.process(rms, crossings.toDouble() / frames, frames, speaking, playing)
+        if(result.speechStarted) {
+            if(playing) {
+                bargeIns++
+                Log.i("AudioLive", "bargeIn monotonicMs=$now source=local rms=${rms.toInt()} echoRms=${gate.echoRms.toInt()}")
+            }
+            listener.localSpeechStarted()
+        } else if(result.speechQuiet && listener.localSpeechMayEnd()) setSpeech(false)
+        return result.uploadMic
     }
 
     fun setSpeech(active: Boolean) {
@@ -263,10 +311,23 @@ internal class LiveAudioIo(
             }
         }
         val played = playedFrames(track)
+        val now = SystemClock.elapsedRealtime()
+        if(played != headFrames) { headFrames = played; headMovedAt = now }
+        if(pcm.isEmpty() && writtenFrames > played && now - headMovedAt > STALL_PAD_MS && now - lastPadAt > STALL_PAD_MS) {
+            // After an underrun the track waits for its start threshold; the reply's last frames would never play.
+            // A little silence pushes them out (silence is not counted as a reply's frames).
+            val count = lock.withLock {
+                if(!allowed()) return
+                track.write(padding, 0, padding.size, AudioTrack.WRITE_NON_BLOCKING)
+            }
+            lastPadAt = now
+            if(count > 0) { writtenFrames += count / 2; paddedFrames += count / 2 }
+        }
         while(outputs.isNotEmpty()) {
             val turn = outputs.peekFirst()
             if(!turn.complete || turn.pendingBytes != 0 || played < turn.endFrame) break
             outputs.removeFirst()
+            if(turn.speaking) logEcho(turn.id, "stopped")
             if(!turn.interrupted) {
                 if(turn.speaking) listener.emit(LiveAudioEvent.Playback(turn.id, "stopped"))
                 else listener.emit(LiveAudioEvent.ResponseDone(turn.id, turn.inputId ?: ""))
@@ -274,19 +335,24 @@ internal class LiveAudioIo(
             }
         }
         val pending = queuedBytes + (writtenFrames - played).coerceAtLeast(0) * 2
-        val now = SystemClock.elapsedRealtime()
         if(pending > 24000 * 2 * 4) {
             if(backlogSince == 0L) backlogSince = now
             if(now - backlogSince > 5000) throw AudioFailure("QUEUE_BACKLOG", "Live playback backlog persists")
         } else backlogSince = 0
     }
 
+    private fun logEcho(responseId: String, state: String) {
+        val (average, peak) = gate.takeEcho()
+        Log.i("AudioLive", "replyEcho monotonicMs=${SystemClock.elapsedRealtime()} responseId=$responseId state=$state echoRms=${average.toInt()} echoPeakRms=${peak.toInt()} gatedFrames=$gatedFrames bargeIns=$bargeIns")
+    }
+
     /** Drops queued audio; only turns that were audibly speaking report the [state]. */
     fun stopPlayback(state: String, current: LiveOutputTurn?) {
         val track = player
         if(outputs.isNotEmpty()) Log.i("AudioLive", "playbackStop monotonicMs=${SystemClock.elapsedRealtime()} state=$state playedFrames=${track?.let { playedFrames(it) } ?: 0} queuedBytes=$queuedBytes")
+        outputs.firstOrNull { it.speaking && !it.interrupted }?.let { logEcho(it.id, state) }
         if(track != null) lock.withLock { track.pause(); track.flush() }
-        pcm.clear(); queuedBytes = 0; writtenFrames = 0; backlogSince = 0
+        pcm.clear(); queuedBytes = 0; writtenFrames = 0; backlogSince = 0; headFrames = -1L; headMovedAt = 0L
         for(turn in outputs) {
             turn.pendingBytes = 0; turn.endFrame = 0
             if(!turn.interrupted) {
@@ -298,7 +364,7 @@ internal class LiveAudioIo(
         outputs.clear()
     }
 
-    fun clear() { pcm.clear(); outputs.clear(); queuedBytes = 0 }
+    fun clear() { pcm.clear(); outputs.clear(); preroll.clear(); queuedBytes = 0 }
 
     fun release(): Boolean = lock.withLock {
         var restored = true

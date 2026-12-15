@@ -16,6 +16,7 @@ import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import Svg, {Circle, Defs, LinearGradient, RadialGradient, Rect, Stop, SvgXml} from 'react-native-svg';
 import {openVoiceSettings} from '../native/voice';
 import {chatColors, chatType} from './chatTheme';
+import {callErrorText} from './liveCallErrors';
 import {
   engineLabel,
   LIVE_PROVIDERS,
@@ -125,6 +126,7 @@ const TEXT: Record<Lang, CallSheetText> = {
 };
 
 export const callSheetText = (language: Lang): CallSheetText => TEXT[language];
+
 
 /** Formats elapsed call duration as `MM:SS` (e.g. `00:42`). */
 export function formatCallDuration(totalSeconds: number): string {
@@ -443,6 +445,7 @@ export function LiveVisionCallSheet(props: LiveVisionCallSheetProps) {
   const palette = ORB_PALETTES[phase];
   const task = taskHint(voice?.task ?? null);
   const notice = visionNotice(vision);
+  const failure = callErrorText(voice?.error, voice?.errorDetail, language);
   const cameraOn = vision.mode === 'camera';
   const screenOn = vision.mode === 'screen';
   const activeSessionId = voice?.sessionId ?? null;
@@ -709,6 +712,17 @@ export function LiveVisionCallSheet(props: LiveVisionCallSheetProps) {
               {!!voice?.output?.text && (
                 <Text numberOfLines={2} style={[chatType.bodyLg(zh), styles.captionOutput]}>
                   {voice.output.text}
+                </Text>
+              )}
+            </View>
+          )}
+
+          {!!failure && (phase === 'failed' || phase === 'disconnected') && (
+            <View testID="live-call-error" style={styles.errorCard}>
+              <Text style={[chatType.bodyMd(zh), styles.errorMessage]}>{failure.message}</Text>
+              {!!failure.detail && (
+                <Text testID="live-call-error-detail" selectable numberOfLines={3} style={[chatType.bodySm(zh), styles.errorDetail]}>
+                  {failure.detail}
                 </Text>
               )}
             </View>
@@ -989,6 +1003,25 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
     marginTop: 4,
+  },
+  errorCard: {
+    marginTop: 12,
+    marginHorizontal: 24,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    borderRadius: 16,
+    backgroundColor: 'rgba(239,68,68,0.16)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(239,68,68,0.45)',
+  },
+  errorMessage: {
+    color: '#FFFFFF',
+    textAlign: 'center',
+  },
+  errorDetail: {
+    marginTop: 6,
+    color: 'rgba(255,255,255,0.66)',
+    textAlign: 'center',
   },
   noticeWrap: {
     alignItems: 'center',

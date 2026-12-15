@@ -36,9 +36,17 @@ class LiveTalkSetupTest {
   }
 
   @Test fun otherFailuresNeedNoSetupPage() {
-    for (code in listOf("NETWORK_FAILED", "PROVIDER_AUTH_FAILED", "PERMISSION_DENIED", "CONNECT_TIMEOUT"))
+    for (code in listOf("NETWORK_FAILED", "PERMISSION_DENIED", "CONNECT_TIMEOUT", "NETWORK_TLS_FAILED", "PROVIDER_QUOTA_EXCEEDED"))
       assertNull(code, LiveTalkSetup.service(code, "fal-grok", settings("fal-grok", false)))
     assertEquals(false, LiveTalkSetup.missingKey("NETWORK_FAILED"))
     assertEquals(true, LiveTalkSetup.missingKey("PROVIDER_NOT_CONFIGURED"))
+  }
+
+  @Test fun aRefusedKeyOpensTheAcceptedProvidersKeyPage() {
+    assertEquals(LiveTalkSetup.GEMINI, LiveTalkSetup.service("PROVIDER_AUTH_FAILED", "gemini-live", null))
+    assertEquals(LiveTalkSetup.FAL, LiveTalkSetup.service("PROVIDER_AUTH_FAILED", "fal-grok", null))
+    // Before a provider is known the refusal cannot be attributed, and it never triggers a settings read.
+    assertNull(LiveTalkSetup.service("PROVIDER_AUTH_FAILED", null, settings("gemini-live", false)))
+    assertEquals(false, LiveTalkSetup.missingKey("PROVIDER_AUTH_FAILED"))
   }
 }

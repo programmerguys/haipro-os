@@ -131,5 +131,46 @@ fun main() {
     check(response.getJSONObject("response").getString("scheduling") == "WHEN_IDLE")
     check(response.getJSONObject("response").getJSONObject("result").getString("state") == "accepted")
 
+    // Setup carries no field gemini-4-live rejects (thinking budget, legacy realtime keys) and no credential.
+    check(!fresh.toString().contains("thinkingBudget") && !fresh.toString().contains("mediaChunks") && !fresh.has("key"))
+    // Every realtime input uses the explicit modality keys, never the deprecated mediaChunks.
+    val explicit = GeminiLiveProtocol.videoFrame(LiveAudioCommand.VideoFrame("camera", "image/jpeg", "AAAA"))
+    check(explicit.getJSONObject("realtimeInput").getJSONObject("video").getString("mimeType") == "image/jpeg")
+    check(!explicit.getJSONObject("realtimeInput").has("mediaChunks"))
+
+    // Close frames: the provider's reason reaches the owner, classified so the app can offer the right fix.
+    fun close(code: Int, reason: String) = GeminiLiveProtocol.closeFailure(code, reason)
+    close(1007, "API key not valid. Please pass a valid API key.").let {
+        check(it.code == "PROVIDER_AUTH_FAILED" && !it.transient && it.detail == "WebSocket 1007: API key not valid. Please pass a valid API key.") { it.toString() }
+    }
+    check(close(1008, "Quota exceeded for quota metric 'Bidi requests'").code == "PROVIDER_QUOTA_EXCEEDED")
+    check(close(1008, "models/gemini-4-live is not found for API version v1beta, or is not supported for bidiGenerateContent").code == "PROVIDER_MODEL_UNAVAILABLE")
+    check(close(1007, "User location is not supported for the API use.").code == "PROVIDER_REGION_UNSUPPORTED")
+    check(close(1008, "Request contains an invalid argument.").let { it.code == "PROVIDER_REJECTED" && !it.transient })
+    check(close(1011, "Internal error encountered.").let { it.code == "PROVIDER_UNAVAILABLE" && it.transient })
+    check(close(1000, "").let { it.code == "PROVIDER_DISCONNECTED" && it.transient && it.detail == "WebSocket 1000" })
+    check(close(1006, "").let { it.code == "NETWORK_FAILED" && it.transient })
+    // A key echoed by a provider or proxy never reaches logs or the screen.
+    // A synthetic key shape built at runtime (not a credential) so secret scanners do not flag the test.
+    val fakeKey = "AI" + "za" + "Sy" + "0".repeat(33)
+    val leaked = close(1008, "bad request for $fakeKey at ?key=secret&x=1")
+    check(!leaked.detail.contains("AIza") && !leaked.detail.contains("secret")) { leaked.detail }
+    check(GeminiLiveProtocol.redact("a\n  b " + "x".repeat(400)).let { !it.contains('\n') && it.length <= 240 })
+
+    // Handshake and transport failures name the real cause instead of a generic "Connection failed".
+    fun transport(status: Int?, error: Throwable?) = GeminiLiveProtocol.transportFailure(status, error)
+    check(transport(403, null).let { it.code == "PROVIDER_AUTH_FAILED" && it.detail == "HTTP 403" })
+    check(transport(429, null).code == "PROVIDER_QUOTA_EXCEEDED")
+    check(transport(404, null).code == "PROVIDER_MODEL_UNAVAILABLE")
+    check(transport(503, null).let { it.code == "PROVIDER_UNAVAILABLE" && it.transient })
+    check(transport(null, java.net.UnknownHostException("generativelanguage.googleapis.com")).let {
+        it.code == "NETWORK_UNREACHABLE" && !it.transient && it.detail.startsWith("DNS lookup failed") })
+    check(transport(null, java.io.IOException("wrap", javax.net.ssl.SSLHandshakeException("Chain validation failed"))).code == "NETWORK_TLS_FAILED")
+    check(transport(null, java.net.SocketTimeoutException("timeout")).let { it.code == "NETWORK_TIMEOUT" && it.transient })
+    check(transport(null, java.net.ConnectException("Failed to connect to /127.0.0.1:7890")).let { it.code == "NETWORK_UNREACHABLE" && it.detail.contains("7890") })
+    check(transport(null, java.io.EOFException()).let { it.code == "NETWORK_FAILED" && it.transient })
+    check(transport(null, null).let { it.code == "NETWORK_FAILED" && it.detail == "Connection lost" })
+
+    println("PASS GeminiLiveProtocolTest: failure classification (close codes, HTTP, DNS/TLS/timeout/proxy), key redaction")
     println("PASS GeminiLiveProtocolTest: Live 4 setup (sliding window, resumption, transcription, initial history, NON_BLOCKING tools, personal context), video frames ≤1 fps and ≤256 KB, tool calls and responses, default provider gemini-live")
 }

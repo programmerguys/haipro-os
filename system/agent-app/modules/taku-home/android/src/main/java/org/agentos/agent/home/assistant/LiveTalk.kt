@@ -45,6 +45,8 @@ internal data class LiveTalkSnapshot(
   val levels: List<Float> = emptyList(),
   val task: LiveTaskView? = null,
   val error: String? = null,
+  /** The provider's own words for [error] (WebSocket close code and reason, HTTP status, network cause); never a key. */
+  val errorDetail: String? = null,
   /** The setup target whose page fixes [error] (`fal` for fal key, `gemini` for Gemini Live key in Taku Audio), else null. */
   val setup: String? = null,
   /** What the owner shares with the provider: `off`, `camera` or `screen` (Gemini Live only). */
@@ -68,6 +70,7 @@ internal data class LiveTalkSnapshot(
     .put("input", input?.json("itemId") ?: JSONObject.NULL)
     .put("output", output?.json("responseId")?.put("source", "generated") ?: JSONObject.NULL)
     .put("levels", JSONArray(levels)).put("task", task?.json() ?: JSONObject.NULL).put("error", error ?: JSONObject.NULL)
+    .put("errorDetail", errorDetail ?: JSONObject.NULL)
     .put("setup", setup ?: JSONObject.NULL)
     .put("vision", JSONObject().put("mode", vision).put("facing", facing ?: JSONObject.NULL))
     .put("dispatched", JSONArray(dispatched.map(LiveDispatchView::json)))
@@ -153,7 +156,7 @@ internal class LiveTalk(
     if (!handoff && prior != null && prior.view.open && prior.view.threadId == threadId) {
       if (prior.view.lifecycle !in setOf("disconnected", "failed")) return
       if (prior.handoff) return
-      update(prior) { it.copy(lifecycle = "connecting", provider = null, error = null, setup = null) }
+      update(prior) { it.copy(lifecycle = "connecting", provider = null, error = null, errorDetail = null, setup = null) }
       return
     }
     close()
@@ -185,7 +188,7 @@ internal class LiveTalk(
   fun connect(sessionId: String) {
     val s = session?.takeIf { it.view.sessionId == sessionId && it.view.lifecycle == "connecting" && !it.handoff && it.client == null } ?: return
     val generation = s.view.generation + 1
-    update(s) { it.copy(generation = generation, error = null, setup = null) }
+    update(s) { it.copy(generation = generation, error = null, errorDetail = null, setup = null) }
     s.engineSequence = 0
     lateinit var client: AudioClient
     client = AudioClient(context, object : AudioClient.Listener {
@@ -214,7 +217,7 @@ internal class LiveTalk(
       }
 
       override fun failed(message: String) {
-        if (s.client === client) disconnect(s, "ENGINE_UNAVAILABLE")
+        if (s.client === client) disconnect(s, "ENGINE_UNAVAILABLE", message)
       }
     })
     s.client = client
@@ -245,7 +248,7 @@ internal class LiveTalk(
     s.handoff = false
     s.handoffText = null
     update(s) { it.copy(lifecycle = "closed", capturing = false, speech = false, playback = "stopped", input = null,
-      output = null, responseId = null, levels = emptyList(), error = null, setup = null, vision = "off", facing = null) }
+      output = null, responseId = null, levels = emptyList(), error = null, errorDetail = null, setup = null, vision = "off", facing = null) }
     writeBack(s)
   }
 
@@ -376,7 +379,7 @@ internal class LiveTalk(
     s.command = null
   }
 
-  private fun disconnect(s: Session, code: String) {
+  private fun disconnect(s: Session, code: String, detail: String? = null) {
     if (session !== s || !s.view.open) return
     release(s)
     s.handoff = false
@@ -386,6 +389,7 @@ internal class LiveTalk(
     if (text != null) recoverHandoff(text)
     val provider = s.view.provider
     update(s) { it.copy(lifecycle = if (code in CONNECTION_ERRORS) "disconnected" else "failed", error = code,
+      errorDetail = detail?.trim()?.take(MAX_ERROR_DETAIL)?.takeIf(String::isNotEmpty),
       setup = provider?.let { accepted -> LiveTalkSetup.service(code, accepted, null) }, vision = "off", facing = null,
       capturing = false, speech = false, playback = if (it.playback == "speaking") "interrupted" else it.playback,
       input = it.input?.takeIf(LiveCaption::final), levels = emptyList()) }
@@ -421,7 +425,7 @@ internal class LiveTalk(
       val code = message.optJSONObject("error")?.optString("code").orEmpty().ifBlank { "ENGINE_UNAVAILABLE" }
       when (id) {
         s.openId -> {
-          if (!ok) return disconnect(s, code)
+          if (!ok) return disconnect(s, code, message.optJSONObject("error")?.optString("message"))
           val result = message.getJSONObject("result")
           val engine = result.getString("sessionId")
           if (s.engineId != null && s.engineId != engine) return disconnect(s, "PROVIDER_PROTOCOL_ERROR")
@@ -456,7 +460,7 @@ internal class LiveTalk(
         s.connecting?.cancel()
         update(s) { it.copy(lifecycle = "active", capturing = false) }
       }
-      "Closed" -> disconnect(s, data.optString("reason").ifBlank { "ENGINE_UNAVAILABLE" })
+      "Closed" -> disconnect(s, data.optString("reason").ifBlank { "ENGINE_UNAVAILABLE" }, data.optString("detail"))
       "Level" -> if (s.view.capturing) {
         val level = data.optDouble("level", Double.NaN)
         if (level.isFinite()) update(s) { it.copy(levels = (it.levels + level.coerceIn(0.0, 1.0).toFloat()).takeLast(VoiceState.LEVEL_HISTORY)) }
@@ -839,7 +843,9 @@ internal class LiveTalk(
     private val FACINGS = setOf("front", "back")
     private const val RESPONSE_GRACE_MS = 8_000L
     private val COMMANDS = setOf("submit", "correct", "cancel")
-    private val CONNECTION_ERRORS = setOf("NETWORK_FAILED", "ENGINE_UNAVAILABLE", "QUEUE_BACKLOG", "CONNECT_TIMEOUT", "PROVIDER_DISCONNECTED", "SESSION_EXPIRED")
+    private val CONNECTION_ERRORS = setOf("NETWORK_FAILED", "NETWORK_TIMEOUT", "NETWORK_UNREACHABLE", "ENGINE_UNAVAILABLE", "QUEUE_BACKLOG",
+      "CONNECT_TIMEOUT", "PROVIDER_DISCONNECTED", "PROVIDER_UNAVAILABLE", "SESSION_EXPIRED")
+    private const val MAX_ERROR_DETAIL = 300
     private val RETRYABLE_REPLACEMENT = setOf("LIVE_TASK_STARTING", "GATEWAY_UNAVAILABLE", "RUNTIME_UNAVAILABLE")
     private val EXPLICIT_CANCEL = setOf("cancel", "cancel it", "cancel that", "cancel the task", "cancel my task", "stop the task",
       "取消", "取消任务", "取消这个任务", "取消刚才的任务", "停止任务")

@@ -17,7 +17,9 @@ data class AudioEvent(val sessionId: String, val sequence: Long, val phase: Audi
     val sampleRate: Int = 0, val nonSilent: Boolean = false, val monotonicMs: Long = 0,
     val textKind: String = "source", val direction: String = "input",
     val dictation: DictationSessionMetadata? = null, val profileId: String = "", val language: String = "",
-    val drainDeadlineMonotonicMs: Long? = null, val level: Float = 0f, val live: LiveAudioEvent? = null)
+    val drainDeadlineMonotonicMs: Long? = null, val level: Float = 0f, val live: LiveAudioEvent? = null,
+    /** `Closed` only: the provider's own words for [reason] (WebSocket close code/reason, HTTP status), never credentials. */
+    val detail: String = "")
 sealed interface LiveAudioEvent {
     data class Input(val itemId: String, val text: String, val final: Boolean) : LiveAudioEvent
     data class Output(val responseId: String, val text: String, val final: Boolean) : LiveAudioEvent
@@ -80,6 +82,8 @@ interface AudioDriver {
         fun live(event: LiveAudioEvent) {}
         fun completed()
         fun failed(code: String)
+        /** [failed] with a short, credential-free explanation (for example `WebSocket 1008: …`) for the owner. */
+        fun failed(code: String, detail: String) = failed(code)
         fun released(restored: Boolean = true)
     }
     fun start(sink: Sink)

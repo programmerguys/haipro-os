@@ -16,7 +16,7 @@ class AudioRuntime(private val clock: ()->Long = {System.nanoTime()/1_000_000},
     private data class Entry(val id: String, val owner: String, val request: AudioRequest, val requestKey: String,
         val listener: (AudioEvent) -> Unit, val driver: AudioDriver?, val dictation: DictationSessionMetadata?, var phase: AudioPhase = AudioPhase.Preparing,
         var sequence: Long = 0, var segment: Long = 0, var latest: AudioEvent? = null,
-        var released: Boolean = false, var restored: Boolean = true, var endReason: String = "", var completion: String = "unknown",
+        var released: Boolean = false, var restored: Boolean = true, var endReason: String = "", var endDetail: String = "", var completion: String = "unknown",
         var finishRequested: Boolean = false, var interrupted: Boolean = false, var nextChunk: Long = 0,
         val recentChunks: LinkedHashMap<Long,String> = linkedMapOf(),
         var drainDeadline: Long? = null, var cancelDeadline: (()->Unit)? = null)
@@ -147,6 +147,10 @@ class AudioRuntime(private val clock: ()->Long = {System.nanoTime()/1_000_000},
                     }
                 }
                 override fun failed(code: String) = synchronized(this@AudioRuntime) { terminate(entry,code,"incomplete") }
+                override fun failed(code: String, detail: String) = synchronized(this@AudioRuntime) {
+                    if(entry.endReason.isEmpty()) entry.endDetail=detail.take(300)
+                    terminate(entry,code,"incomplete")
+                }
                 override fun released(restored: Boolean) = synchronized(this@AudioRuntime) {
                     if(entry.released)return@synchronized
                     entry.released=true;entry.restored=restored
@@ -252,6 +256,7 @@ class AudioRuntime(private val clock: ()->Long = {System.nanoTime()/1_000_000},
         if(e.phase==AudioPhase.Closed)return
         e.cancelDeadline?.invoke();e.cancelDeadline=null
         e.phase=AudioPhase.Closed;if(active==e.id){active=null;previousRestoreConfirmed=e.restored}
-        emit(e,"Closed",reason=e.endReason,completion=e.completion,restored=e.restored)
+        val detail=if(e.endReason=="RESTORE_FAILED") "" else e.endDetail
+        publish(e,AudioEvent(e.id,++e.sequence,e.phase,"Closed",segment=e.segment,reason=e.endReason,completion=e.completion,restored=e.restored,detail=detail))
     }
 }

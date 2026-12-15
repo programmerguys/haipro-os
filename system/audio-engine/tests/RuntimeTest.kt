@@ -117,5 +117,17 @@ fun main() {
     segments.clear();segmenter.accept(ShortArray(3200){1000});check(segments.isEmpty());segmenter.finish();check(segments.single().pcm.size==3200)
     val overlap=CaptionOverlap();check(overlap.fresh("Hello world",false)=="Hello world");check(overlap.fresh("world again",true)=="again");check(overlap.fresh("again",false)=="again")
     val chinese=CaptionOverlap();chinese.fresh("我想喝咖啡",false);check(chinese.fresh("喝咖啡然后散步",true)=="然后散步")
+    // A provider failure keeps its own words on Closed (and only there); a second failure cannot rewrite them.
+    val liveEvents=mutableListOf<AudioEvent>()
+    val live=runtime.open("caller",AudioRequest(purpose="LIVE_TALK"),liveEvents::add)
+    val liveDriver=drivers.last()
+    liveDriver.sink.ready()
+    liveDriver.sink.failed("PROVIDER_QUOTA_EXCEEDED","WebSocket 1008: Quota exceeded")
+    liveDriver.sink.failed("NETWORK_FAILED","later")
+    check(liveEvents.none{it.type!="Closed" && it.detail.isNotEmpty()})
+    liveDriver.sink.released()
+    val closed=liveEvents.last()
+    check(closed.type=="Closed" && closed.reason=="PROVIDER_QUOTA_EXCEEDED" && closed.detail=="WebSocket 1008: Quota exceeded") { closed.toString() }
+    check(runtime.status("caller",live).detail=="WebSocket 1008: Quota exceeded")
     println("PASS: audio lifecycle, ownership, resource exclusion, cancellation, scoped revocation, restoration failures, request/chunk deduplication and bounded speech chunks")
 }

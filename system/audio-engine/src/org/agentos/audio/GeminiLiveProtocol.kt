@@ -139,6 +139,62 @@ internal object GeminiLiveProtocol {
         return Call(id, name, action, text, clean)
     }
 
+    /**
+     * Why a provider connection ended: a stable [code] the app maps to a message and a setup target, the provider's
+     * own words in [detail] (never a credential), and whether a fresh or resumed connection may fix it ([transient]).
+     */
+    data class Failure(val code: String, val detail: String, val transient: Boolean)
+
+    /** Classifies a WebSocket close frame from the provider. */
+    fun closeFailure(code: Int, reason: String): Failure {
+        val words = reason.lowercase()
+        val detail = "WebSocket $code" + redact(reason).takeIf { it.isNotBlank() }?.let { ": $it" }.orEmpty()
+        val failure = when {
+            words.contains("api key") && (words.contains("not valid") || words.contains("invalid") || words.contains("expired")) -> "PROVIDER_AUTH_FAILED"
+            words.contains("permission") || words.contains("unauthenticated") || words.contains("denied") -> "PROVIDER_AUTH_FAILED"
+            words.contains("quota") || words.contains("resource_exhausted") || words.contains("rate limit") || words.contains("exceeded") -> "PROVIDER_QUOTA_EXCEEDED"
+            (words.contains("model") || words.contains("models/")) && (words.contains("not found") || words.contains("not supported") || words.contains("unsupported")) -> "PROVIDER_MODEL_UNAVAILABLE"
+            words.contains("location") && words.contains("not supported") -> "PROVIDER_REGION_UNSUPPORTED"
+            code == 1000 || code == 1001 -> "PROVIDER_DISCONNECTED"
+            code == 1006 -> "NETWORK_FAILED"
+            code == 1011 || code == 1012 || code == 1013 || code == 1014 -> "PROVIDER_UNAVAILABLE"
+            else -> "PROVIDER_REJECTED"
+        }
+        return Failure(failure, detail, failure in TRANSIENT)
+    }
+
+    /** Classifies a failed handshake ([status] from the HTTP upgrade response, if any) or a broken transport. */
+    fun transportFailure(status: Int?, error: Throwable?): Failure {
+        val cause = generateSequence(error) { it.cause }.take(6).toList()
+        fun has(name: String) = cause.any { it.javaClass.simpleName == name || it.javaClass.name == name }
+        val described = cause.firstOrNull()?.let { "${it.javaClass.simpleName}${it.message?.let { m -> ": " + redact(m) }.orEmpty()}" }.orEmpty()
+        val (code, detail) = when {
+            status == 401 || status == 403 -> "PROVIDER_AUTH_FAILED" to "HTTP $status"
+            status == 404 -> "PROVIDER_MODEL_UNAVAILABLE" to "HTTP 404"
+            status == 429 -> "PROVIDER_QUOTA_EXCEEDED" to "HTTP 429"
+            status != null && status >= 500 -> "PROVIDER_UNAVAILABLE" to "HTTP $status"
+            status != null && status != 101 -> "PROVIDER_REJECTED" to "HTTP $status"
+            has("UnknownHostException") -> "NETWORK_UNREACHABLE" to "DNS lookup failed for generativelanguage.googleapis.com ($described)"
+            has("SSLHandshakeException") || has("SSLPeerUnverifiedException") || has("CertPathValidatorException") || has("SSLException") ->
+                "NETWORK_TLS_FAILED" to "TLS to generativelanguage.googleapis.com failed; a proxy may be intercepting it ($described)"
+            has("SocketTimeoutException") || has("InterruptedIOException") -> "NETWORK_TIMEOUT" to described
+            has("ConnectException") || has("NoRouteToHostException") || has("PortUnreachableException") -> "NETWORK_UNREACHABLE" to described
+            else -> "NETWORK_FAILED" to described.ifBlank { "Connection lost" }
+        }
+        return Failure(code, detail.take(MAX_DETAIL), code in TRANSIENT)
+    }
+
+    /** Codes a new connection (resumed when a handle exists) may fix; the rest end the call with their reason. */
+    val TRANSIENT = setOf("NETWORK_FAILED", "NETWORK_TIMEOUT", "PROVIDER_DISCONNECTED", "PROVIDER_UNAVAILABLE")
+
+    private const val MAX_DETAIL = 240
+    private val KEY = Regex("AIza[0-9A-Za-z_\\-]{20,}")
+    private val QUERY_KEY = Regex("(?i)(key=)[^&\\s]+")
+
+    /** Provider text safe for logs and the owner's screen: no API key, no key query parameter, one line, bounded. */
+    fun redact(text: String): String =
+        QUERY_KEY.replace(KEY.replace(text, "<redacted>"), "$1<redacted>").replace(Regex("\\s+"), " ").trim().take(MAX_DETAIL)
+
     /** Throws INVALID_PARAMS for a frame no provider should receive; shared with [AudioParameters]. */
     fun validateFrame(source: String, mimeType: String, data: String) {
         if (source !in FRAME_SOURCES) invalid("Frame source must be camera or screen")

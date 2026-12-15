@@ -2,6 +2,7 @@ package org.agentos.agent.home.vision
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.SurfaceTexture
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -31,9 +32,15 @@ object LiveVision {
 
   private val flow = MutableStateFlow(State())
   val state: StateFlow<State> = flow.asStateFlow()
-  private val previewFlow = MutableStateFlow<Bitmap?>(null)
-  /** Latest upright camera frame for the call sheet's native preview; null when the camera is off. */
-  val preview: StateFlow<Bitmap?> = previewFlow.asStateFlow()
+  /** The running camera's preview stream (sensor landscape) for the call sheet's centre-crop; null when off. */
+  data class Preview(val width: Int, val height: Int, val front: Boolean)
+  private val previewFlow = MutableStateFlow<Preview?>(null)
+  val preview: StateFlow<Preview?> = previewFlow.asStateFlow()
+  /** The call sheet's TextureView texture, lent to whichever camera runs; main thread. */
+  private var previewTexture: SurfaceTexture? = null
+  /** Cameras still letting go of the texture; a new camera connects to it only after they have (main thread). */
+  private var closingCameras = 0
+  private val main = android.os.Handler(android.os.Looper.getMainLooper())
 
   private var camera: CameraFrameSource? = null
   /** Bumped per screen share so a finished projection's late callbacks cannot end a newer one. */
@@ -49,9 +56,12 @@ object LiveVision {
     app = context.applicationContext
     flow.value = current.copy(mode = "camera", facing = facing, sessionId = sessionId, error = null,
       frames = if (current.sessionId == sessionId) current.frames else 0, dropped = if (current.sessionId == sessionId) current.dropped else 0)
-    val source = CameraFrameSource(context, facing, { bitmap, due -> cameraFrame(bitmap, due) }, ::cameraFailed)
+    val source = CameraFrameSource(context, facing, ::cameraFrame, ::cameraFailed) { width, height, front ->
+      previewFlow.value = Preview(width, height, front)
+    }
     camera = source
     source.start()
+    lendPreview(source)
   }
 
   /** Main thread, after the user granted MediaProjection consent. */
@@ -76,17 +86,47 @@ object LiveVision {
     flow.update { State(facing = it.facing) }
   }
 
+  /** Main thread: the call sheet's preview texture is ready; the running (or next) camera draws into it at full rate. */
+  fun attachPreview(texture: SurfaceTexture) {
+    previewTexture = texture
+    camera?.let(::lendPreview)
+  }
+
+  /** A SurfaceTexture takes one producer at a time: wait for a closing camera to disconnect first. */
+  private fun lendPreview(source: CameraFrameSource) {
+    if (closingCameras > 0) return
+    previewTexture?.let { source.setPreview(it) }
+  }
+
+  /**
+   * Main thread: the call sheet's texture is going away. [release] runs once no camera draws into it (on the
+   * camera thread, or at once when none runs), so the view frees the texture only after the camera let go.
+   */
+  fun detachPreview(texture: SurfaceTexture, release: () -> Unit) {
+    if (previewTexture !== texture) { release(); return }
+    previewTexture = null
+    camera?.setPreview(null, release) ?: release()
+  }
+
   private fun stopSources(context: Context?) {
-    camera?.stop()
+    camera?.let { closing ->
+      closingCameras++
+      closing.stop {
+        main.post {
+          closingCameras--
+          if (closingCameras == 0) camera?.let(::lendPreview)
+        }
+      }
+    }
     camera = null
     previewFlow.value = null
     if (flow.value.mode == "screen") context?.let(ScreenVisionService::stop)
   }
 
-  private fun cameraFrame(bitmap: Bitmap, due: Boolean) {
+  /** One ≤ 1 fps analysis frame (camera thread); the preview never passes through here. */
+  private fun cameraFrame(bitmap: Bitmap) {
     if (flow.value.mode != "camera") return
-    previewFlow.value = bitmap
-    if (due) send("camera", VisionJpeg.encode(bitmap, VisionFrames.CAMERA_QUALITY))
+    send("camera", VisionJpeg.encode(bitmap, VisionFrames.CAMERA_QUALITY))
   }
 
   private fun cameraFailed(code: String) {
