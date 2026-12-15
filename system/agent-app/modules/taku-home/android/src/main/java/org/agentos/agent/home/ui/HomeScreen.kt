@@ -18,9 +18,7 @@ import org.agentos.agent.home.ui.assistant.AssistantLayer
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -42,11 +40,6 @@ import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import org.agentos.agent.home.minusone.MinusOneMotion
-import org.agentos.agent.home.minusone.MinusOneShellHost
-import org.agentos.agent.home.minusone.MinusOneSurfaceFlag
-import org.agentos.agent.home.minusone.MinusOneSurfaceLayer
-import org.agentos.agent.home.minusone.MinusOneSurfaceShell
 import org.agentos.agent.home.livehome.LiveChrome
 import org.agentos.agent.home.livehome.LiveHomeHost
 import org.agentos.agent.home.livehome.LiveHomeLifecycle
@@ -58,22 +51,22 @@ import androidx.compose.ui.unit.max
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.agentos.agent.home.ui.effects.Shaders
 import org.agentos.agent.home.onboarding.OnboardingRules
 import org.agentos.agent.home.onboarding.OnboardingStep
 import org.agentos.agent.home.ui.onboarding.OnboardingLayer
 
-/** The -1 page (the conversation): the leftmost page. */
-const val PAGE_MINUS_ONE = 0
-/** Home page 0 (widgets + apps): the page shown after unlock. Home page n is pager page PAGE_HOME + n. */
-const val PAGE_HOME = 1
+/**
+ * Home page 0 (widgets + apps): the leftmost page and the one shown after unlock. Home page n is pager page
+ * PAGE_HOME + n. There is no -1 page: swiping right on page 0 stops at the edge. Taku (the conversation) is its own
+ * Activity, opened from the AI entry at the bottom, its desktop icon, Live Lab, the island, notifications, the system
+ * assistant, and a live desktop's `liveKit.openAgent()` (see [StandaloneAgent]).
+ */
+const val PAGE_HOME = 0
 
 /**
- * Home: wallpaper + pager (-1 | home pages…) recorded into one scene layer that the status-bar
+ * Home: wallpaper + pager (home pages…) recorded into one scene layer that the status-bar
  * edge, the bottom glass and the long-press scrim sample.
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -87,30 +80,10 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
   val navInset = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
   // The frames put the first content at y = 65 under a 52 dp status bar.
   val topInset = max(statusInset, 52.dp) + 13.dp
-  // Desktop pages keep clear of the AI entry strip (bottom glass, sphere, page dots). The embedded
-  // -1 page does not take it: it runs edge to edge and the entry fades out over it (below).
+  // Desktop pages keep clear of the AI entry strip (bottom glass, sphere, page dots).
   val bottomInset = 150.dp + navInset
   val scene = rememberGraphicsLayer()
-  // Opt-in embedded -1 page (MinusOneSurfaceFlag): one host per Home screen, and its SurfaceView in
-  // a layer outside the pager, so paging any distance away and back keeps the hot core's surface
-  // attached instead of losing or rebuilding it. Off by default.
   val context = LocalContext.current
-  val minusOne = remember { if (MinusOneSurfaceFlag.enabled(context)) MinusOneShellHost(context) else null }
-  DisposableEffect(minusOne) { onDispose { minusOne?.dispose() } }
-  val lifecycleOwner = LocalLifecycleOwner.current
-  DisposableEffect(minusOne, lifecycleOwner) {
-    val host = minusOne ?: return@DisposableEffect onDispose {}
-    // Replays up to the current state on add, so a resumed Home reports active right away.
-    val observer = LifecycleEventObserver { _, event ->
-      when (event) {
-        Lifecycle.Event.ON_RESUME -> host.onHostActive(true)
-        Lifecycle.Event.ON_PAUSE -> host.onHostActive(false)
-        else -> Unit
-      }
-    }
-    lifecycleOwner.lifecycle.addObserver(observer)
-    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-  }
 
   // Opt-in live desktop (files/live_home_surface, LiveHomeSwitch): the main desktop page renders the
   // React LiveHomeRoot instead of the native page, which stays the golden fallback. Off by default,
@@ -124,7 +97,7 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
       if (page != null && controller.drag.item != null) controller.drag.enter(page) else controller.drag.page = page
     }
   }
-  // While dragging an icon: resting at a side edge turns the page (never onto the -1 page; past the
+  // While dragging an icon: resting at a side edge turns the page (never left of page 0; past the
   // last home page onto the empty one), and near the top or bottom a long page scrolls.
   val dragging = controller.drag.item != null
   var wasDragging by remember { mutableStateOf(false) }
@@ -181,7 +154,7 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
   }
 
   // Onboarding. Its first steps take over Home: nothing but the wallpaper, the empty Home and the card
-  // is composed. "You’re all set" (Figma 1341:782) puts the card over the -1 page, pinned there; the AI entry shows its usual hint once to introduce it.
+  // is composed. "You’re all set" (Figma 1341:782) puts its card over the desktop; the AI entry shows its usual hint once to introduce it.
   val takeover = OnboardingRules.takesOverHome(onboarding.step)
   val workspaceSidebarAvailable = !takeover && controller.workspaceScreens.isNotEmpty()
   var workspaceSidebarExpanded by remember(workspaceSidebarAvailable) { mutableStateOf(false) }
@@ -193,13 +166,8 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
   val allSet = onboarding.step == OnboardingStep.ALL_SET
   // Live-OS state cell home/pager (HomePageMemory.kt): back on the page Home was on after a restart.
   RememberHomePage(controller, pager, enabled = !allSet)
-  // Continue composes the pager for the first time, still at its initial Home page. Ask for the
-  // -1 page in the apply phase, before that first layout, so Home never flashes before it.
-  SideEffect { if (allSet && pager.currentPage != PAGE_MINUS_ONE) pager.requestScrollToPage(PAGE_MINUS_ONE) }
   LaunchedEffect(allSet) {
-    if (!allSet) return@LaunchedEffect
-    runCatching { controller.assistant.setHint(true) }
-    snapshotFlow { pager.currentPage }.collect { if (it != PAGE_MINUS_ONE) pager.scrollToPage(PAGE_MINUS_ONE) }
+    if (allSet) runCatching { controller.assistant.setHint(true) }
   }
 
   run {
@@ -235,16 +203,12 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
             Box(Modifier.fillMaxSize().drawBehind {
               if (backdrop != null) drawImage(backdrop.sharp, dstSize = IntSize(size.width.toInt(), size.height.toInt())) else drawRect(canvas)
             })
-            // The embedded -1 surface stays attached for the whole Home screen, under the pager: a
-            // SurfaceView inside the -1 page would be detached once the pager drops that page (two
-            // pages away) and lose its SurfacePackage for good. See MinusOneSurfaceLayer.
-            if (minusOne != null) MinusOneSurfaceLayer(minusOne, pager, PAGE_MINUS_ONE)
             // While dragging, every page stays composed: the lifted icon's gesture lives on its source
             // page, which would otherwise leave composition two pages away and cancel the drag.
             HorizontalPager(
               state = pager,
               beyondViewportPageCount = if (dragging) pager.pageCount else 1,
-              userScrollEnabled = !dragging && !allSet,
+              userScrollEnabled = !dragging,
               key = { controller.pageKey(it) },
               modifier = Modifier.fillMaxSize().nestedScroll(gestureBoundary),
             ) { page ->
@@ -252,8 +216,6 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
               // on the neighbouring page once the pager settles (#30 N4).
               Box(Modifier.fillMaxSize().clipToBounds()) {
                 when {
-                  page == PAGE_MINUS_ONE && minusOne != null -> MinusOneSurfaceShell(minusOne, pager, PAGE_MINUS_ONE, backdrop, topInset)
-                  page == PAGE_MINUS_ONE -> AskTakuPage(backdrop, topInset, bottomInset) { controller.askTakuTapped(); controller.openTextInput() }
                   page == PAGE_HOME && liveHome != null -> LiveHomePage(liveHome) {
                     HomePage(controller, 0, backdrop, homeScroll, topInset - 1.dp + if (controller.editingHome) 48.dp else 0.dp, bottomInset)
                   }
@@ -267,17 +229,13 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
           if (controller.editingHome) {
             PageDots(pager.pageCount, pager.currentPage, Modifier.align(Alignment.BottomCenter).padding(bottom = navInset + TakuSpacing.sm))
           } else {
-            // On the embedded -1 page the conversation owns the bottom edge: the entry fades out as the
-            // page comes in and stops taking touches once the page is mostly shown. Without the
-            // embedded page (the native Ask Taku page) it stays exactly as it is on every page.
-            val entryProgress = { if (minusOne == null) 0f else MinusOneMotion.progress(pager.currentPage, pager.currentPageOffsetFraction, PAGE_MINUS_ONE) }
-            val entryInteractive by remember(minusOne) { derivedStateOf { MinusOneMotion.entryInteractive(entryProgress()) } }
-            // A full-screen live desktop (TakuHomeBridge.setChromeHidden) hides the strip, arc and page dots, on its own
-            // page only: paging away fades them back. Read in the draw phase, like entryProgress.
+            // The AI entry is the same on every page. A full-screen live desktop (TakuHomeBridge.setChromeHidden) hides
+            // the strip, arc and page dots, on its own page only: paging away fades them back. Read in the draw phase.
+            // Such a desktop puts its own way to Taku on screen instead: liveKit.openAgent() (StandaloneAgent).
             val chromeProgress = { if (liveHome == null) 0f else LiveChrome.hiddenProgress(liveHome.live && LiveChrome.bottomHidden, pager.currentPage, pager.currentPageOffsetFraction, PAGE_HOME) }
             val chromeInteractive by remember(liveHome) { derivedStateOf { LiveChrome.interactive(chromeProgress()) } }
             AssistantEntry(scene, controller, pager.pageCount, pager.currentPage, navInset, gestures,
-              visibility = { MinusOneMotion.entryAlpha(entryProgress()) * (1f - chromeProgress()) }, interactive = entryInteractive && chromeInteractive)
+              visibility = { 1f - chromeProgress() }, interactive = chromeInteractive)
           }
           if (controller.editingHome) HomeEditingToolbar(controller, scene, statusInset)
         }

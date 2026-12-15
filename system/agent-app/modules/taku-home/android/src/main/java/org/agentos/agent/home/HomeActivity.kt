@@ -21,12 +21,10 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.unit.IntSize
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -45,15 +43,14 @@ import android.view.View
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 /**
- * The TakuOS home (HOME intent). Native Compose shell; its live surfaces (the -1 chat, the live desktop) are React
- * Native surfaces from the app's shared ReactHost. After unlock (or the Home button) home page 0 (widgets + apps) is
- * shown; the -1 page (the conversation) is the page to its left, further home pages to its right.
+ * The TakuOS home (HOME intent). Native Compose shell; its live surface (the live desktop) is a React Native surface
+ * from the app's shared ReactHost. After unlock (or the Home button) home page 0 (widgets + apps) is shown, the
+ * leftmost page; further home pages are to its right. There is no -1 page: the conversation is the standalone Agent
+ * Activity ([org.agentos.agent.bridge.StandaloneAgent]), opened from the AI entry and everywhere else.
  */
 class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
   private val reactHost get() = (application as? com.facebook.react.ReactApplication)?.reactHost
   private var homeSignal by mutableIntStateOf(0)
-  /** A Fusion part's "go to the -1 page" (FusionSeams.homeIntent, FM-6B), with a counter so asking twice still scrolls. */
-  private var fusionMinusOne by mutableStateOf<Pair<org.agentos.agent.home.fusion.core.FusionSeams.HomeRequest.MinusOne, Int>?>(null)
   private var resetOnResume = false
   /** The pending home reset comes from resuming after screen-off, not from a Home press. */
   private var resetAfterScreenOff = false
@@ -66,7 +63,6 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
    * control center (LiveControlCenterLauncher). Read on resume; with the switch off the pull never tracks.
    */
   private var liveControlCenter = false
-  private var onDesktopPage = true
   private val topPull by lazy {
     val density = resources.displayMetrics.density
     org.agentos.agent.home.livehome.LiveTopPull(org.agentos.agent.home.livehome.LiveTopPull.DISTANCE_DP * density)
@@ -114,7 +110,7 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
     ContextCompat.registerReceiver(this, screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED)
     // The feed is data only now: its cards reach live surfaces as the `feed.cards` topic of the live data bus.
     FeedBusMirror.start(applicationContext)
-    // Fusion seam (FM-0): an intent a Fusion part takes (a widget opening the -1 page) skips the usual routing.
+    // Fusion seam (FM-0): an intent a Fusion part takes (a widget opening Taku) skips the usual routing.
     if (!requestFusion(intent) && savedInstanceState == null) requestAssistant(intent)
     HomeRole.claim(this)
     window.decorView.addOnLayoutChangeListener(edgeExclusion)
@@ -125,10 +121,7 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
       LaunchedEffect(controller) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { controller.watchWorkspaceScreens() }
       }
-      // "You’re all set" opens straight on the -1 page (also after a restart at that step).
-      val pager = rememberPagerState(
-        initialPage = if (controller.onboarding.state.value.step == org.agentos.agent.home.onboarding.OnboardingStep.ALL_SET) org.agentos.agent.home.ui.PAGE_MINUS_ONE else PAGE_HOME,
-      ) { controller.pageCount }
+      val pager = rememberPagerState(initialPage = PAGE_HOME) { controller.pageCount }
       val homeScroll = rememberScrollState()
       val metrics = resources.displayMetrics
       val backdrop by produceState<Backdrop?>(null) {
@@ -150,24 +143,11 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
         controller.drag.menu = null; controller.openFolderId = null
         controller.dismissWorkspaceTakeover()
         controller.setHomeEditing(false)
-        // "You’re all set" keeps Home on the -1 page until onboarding is done.
-        val home = if (controller.onboarding.state.value.step == org.agentos.agent.home.onboarding.OnboardingStep.ALL_SET) org.agentos.agent.home.ui.PAGE_MINUS_ONE else PAGE_HOME
-        if (pager.currentPage != home) pager.animateScrollToPage(home) else homeScroll.animateScrollTo(0)
-      }
-      // Fusion seam (FM-0): a part asked for the -1 page. Home drives its own pager there, closing what a Home press
-      // closes, then hands the request (tab, strip) to the page through FusionHost.minusOneArrivals.
-      LaunchedEffect(fusionMinusOne) {
-        val (request, _) = fusionMinusOne ?: return@LaunchedEffect
-        controller.drag.menu = null; controller.openFolderId = null
-        controller.dismissWorkspaceTakeover()
-        if (pager.currentPage != org.agentos.agent.home.ui.PAGE_MINUS_ONE) pager.animateScrollToPage(org.agentos.agent.home.ui.PAGE_MINUS_ONE)
-        fusionMinusOne = null
-        org.agentos.agent.home.fusion.core.FusionHost.arrivedMinusOne(request)
+        if (pager.currentPage != PAGE_HOME) pager.animateScrollToPage(PAGE_HOME) else homeScroll.animateScrollTo(0)
       }
       val assistantState by controller.assistant.state.collectAsStateWithLifecycle()
       val browsing = !controller.backTargetOpen && assistantState.entry == org.agentos.agent.home.assistant.EntryMode.None
       LaunchedEffect(browsing) { setSideEdgesOwned(browsing) }
-      LaunchedEffect(pager) { snapshotFlow { pager.currentPage }.collect { onDesktopPage = it >= PAGE_HOME } }
       TakuTheme { HomeScreen(controller, backdrop, pager, homeScroll, gestures) }
     }
   }
@@ -209,7 +189,7 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
   /** Arms the live control center pull for this gesture only on a plain desktop page with the switch on. */
   private fun livePullDown(x: Float, y: Float) {
     if (!liveControlCenter) return
-    topPull.down(x, y, topPullBand, enabled = sideEdgesOwned && onDesktopPage)
+    topPull.down(x, y, topPullBand, enabled = sideEdgesOwned)
   }
 
   override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -234,17 +214,16 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
 
   /**
    * Fusion seam (FM-0): asks [org.agentos.agent.home.fusion.core.FusionSeams.homeIntent] whether a part takes
-   * [intent]. True means Home does nothing else with it; a `MinusOne` request also scrolls the pager to the -1 page
-   * (not while onboarding takes over Home). Without a part, false and nothing changes.
+   * [intent]. True means Home does nothing else with it; an `OpenAgent` request also opens the standalone Agent (not
+   * behind the keyguard, nor while onboarding takes over Home). Without a part, false and nothing changes.
    */
   private fun requestFusion(intent: Intent?): Boolean {
     if (intent == null) return false
     val request = org.agentos.agent.home.fusion.core.FusionSeams.homeIntent?.invoke(intent) ?: return false
-    if (request is org.agentos.agent.home.fusion.core.FusionSeams.HomeRequest.MinusOne
+    if (request is org.agentos.agent.home.fusion.core.FusionSeams.HomeRequest.OpenAgent
+      && !getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked
       && !org.agentos.agent.home.onboarding.OnboardingRules.takesOverHome(org.agentos.agent.home.onboarding.OnboardingRepository.get(this).state.value.step)) {
-      // The pending screen-off reset would scroll straight back to the desktop on resume.
-      resetOnResume = false
-      fusionMinusOne = request to ((fusionMinusOne?.second ?: 0) + 1)
+      org.agentos.agent.bridge.StandaloneAgent.open(this, org.agentos.agent.bridge.StandaloneAgent.SOURCE_FUSION)
     }
     return true
   }

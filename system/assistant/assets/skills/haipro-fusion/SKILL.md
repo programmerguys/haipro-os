@@ -1,6 +1,6 @@
 ---
 name: haipro-fusion
-description: Fusion Mode on the HaiPro phone - read and act on what the notch line, the -1 page status strip and the in-place surfaces show. Use for fusion/* (刘海任务三态, 后台任务进度线, 等你回答的卡片, 侧键就地问答, 就地写回草稿, 选中文字与分享, 收藏, 负一屏四标签, 轮盘, Mac Agent 军团), the shared snapshot fusion/status, and the Home provider methods fusion/state and fusion/act.
+description: Fusion Mode on the HaiPro phone - read and act on what the notch line, the fleet widget and the in-place surfaces show (Home has no -1 page any more). Use for fusion/* (刘海任务三态, 后台任务进度线, 等你回答的卡片, 侧键就地问答, 就地写回草稿, 选中文字与分享, 收藏, 负一屏四标签, 轮盘, Mac Agent 军团), the shared snapshot fusion/status, and the Home provider methods fusion/state and fusion/act.
 ---
 
 # HaiPro Fusion
@@ -33,7 +33,7 @@ Each group documents its actions, fields and error codes in its own reference, w
 | `fusion/sidekey/*` | references/ask.md (FM-2) | side-key in-place ask |
 | `fusion/field/*`, `fusion/tools/*` | references/field.md (FM-3) | in-place write-back drafts; nothing is ever sent |
 | `fusion/saved/*`, `fusion/entry/*` | references/entry.md (FM-4) | text menu, share sheet, saved items |
-| `fusion/rules/*`, `fusion/apps/*` | references/page.md (FM-5) | the -1 page tabs, rules and budget page |
+| `fusion/rules/*`, `fusion/apps/*` | references/page.md (FM-5) | rules, apps and the interruption budget (the -1 page that drew them is gone; the calls remain) |
 | `fusion/wheel/*` | references/wheel.md (FM-6A) | the hold wheel |
 | `fusion/fleet/*` | references/fleet.md (FM-6B) | the Mac Agent fleet widget and Mac approvals |
 

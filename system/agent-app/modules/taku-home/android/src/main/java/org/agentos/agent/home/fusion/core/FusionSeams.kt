@@ -28,7 +28,7 @@ private val FUSION_PART_NAME = Regex("[a-z][a-z0-9-]{0,31}")
  * | [accessory] | `TextComposer`, around the 32 dp field: drawn above it, in place of the screenshot chip | FM-2 |
  * | [holdZones] | `AssistantSession.moveHold` / `releaseHold` | FM-6A |
  * | [holdOverlay] | `AssistantLayer`, after `VoiceHoldOverlay` | FM-6A |
- * | [homeIntent] | `HomeActivity.onCreate` / `onNewIntent`: a [HomeRequest] = taken | FM-5 / FM-6B |
+ * | [homeIntent] | `HomeActivity.onCreate` / `onNewIntent`: a [HomeRequest] = taken | FM-6B |
  * | [agent] | `HomeAssistantProvider` `fusion/state` (merged by part) / `fusion/act` (by `part`) | FM-1 … FM-6, one key each |
  */
 object FusionSeams {
@@ -68,12 +68,11 @@ object FusionSeams {
     data object Consumed : HomeRequest
 
     /**
-     * Home scrolls its pager to the -1 page (closing menus and folders as a Home press does), then publishes this on
-     * [FusionHost.minusOneArrivals] for the page: [tab] is the -1 page tab to open (null: leave it), [expandStrip]
-     * opens the run strip. The part should remove its extra from the intent, so a recreated Activity does not act on
-     * it again.
+     * Home opens the standalone Agent (StandaloneAgent: the conversation Activity, brought back as it was left). It
+     * replaces the old "go to the -1 page" request; there is no -1 page any more. The part should remove its extra
+     * from the intent, so a recreated Activity does not act on it again.
      */
-    data class MinusOne(val tab: String? = null, val expandStrip: Boolean = false) : HomeRequest
+    data object OpenAgent : HomeRequest
   }
 
   /** What `content://org.agentos.agent.home-assistant` `fusion/state` and `fusion/act` serve (Agent parity). */

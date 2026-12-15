@@ -1,10 +1,15 @@
 # One runtime, five shells
 
+> **2026-12-16: Shell 1 (the -1 page) is removed.** Home has no -1 page; the Agent is the standalone conversation
+> Activity (`bridge/StandaloneAgent.kt`), which needs no shell. `OsShell.MINUS_ONE`, the surface broker
+> (`bridge/surface/`), `MinusOneReloads` and the `minus_one_surface` switch are gone; four shells remain. Mentions of
+> Shell 1 below are historical.
+
 The app runs one ReactHost (red line 1 of the [hot reload execution contract](HOT_RELOAD_EXECUTION_CONTRACT.md)). This page covers the five OS touch points that show that one runtime, and what happens to each of them during a hot cut. It is the "one core, five shells" work. The contract's milestone table is updated separately once the pending PRs land, so this page does not claim a contract row.
 
 | Shell | Where | Tracks | Code |
 | --- | --- | --- | --- |
-| 1 -1 page | Home, left of the first page | `MinusOneFeed` ReactSurface served by the surface broker | `bridge/surface/MinusOneShellSurface.kt`, `MinusOneSurfaceProvider` |
+| ~~1 -1 page~~ | removed 2026-12-16 (the Agent is the standalone Activity) | — | — |
 | 2 Desktop capsule | Home desktop | L1 GenUI AST rendered natively, or an L2 ReactSurface | `bridge/shells/DesktopCapsuleShell.kt` |
 | 3 Edge sidebar | Slides in from a screen edge, over any app | ReactSurface content inside a native slide | `bridge/shells/EdgeSidebarShell.kt` |
 | 4 Power-key live shell | `VoiceInteractionService` session | Native overlay today; a ReactSurface can plug in | `home/assistant/VoiceLiveShell.kt` |
@@ -45,7 +50,6 @@ adb shell run-as org.agentos.agent touch files/shell_desktop_capsule   # Shell 2
 adb shell run-as org.agentos.agent touch files/shell_edge_sidebar      # Shell 3
 adb shell run-as org.agentos.agent touch files/shell_voice_live        # Shell 4
 adb shell run-as org.agentos.agent touch files/shell_lockscreen        # Shell 5
-adb shell run-as org.agentos.agent touch files/minus_one_surface       # Shell 1 (existing switch)
 ```
 
 Restart the app after changing a switch; delete the file to switch back. To read the switches: `adb shell run-as org.agentos.agent ls files`. To read live state: `TakuAgent.hotBundleStatus()` has a `fiveShells` object with per-shell `visible`, `stale`, `health`, `faults`, `remounts` and `lastError`, plus the registered member prefixes. The draft and position mirror only runs when hot bundles are on (a trusted key is installed).

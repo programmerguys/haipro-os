@@ -66,7 +66,7 @@ internal object DraftGeometry {
  * The draft card's own window (contract §3.4 "气泡的窗口"): `TYPE_SYSTEM_ALERT` (Home holds INTERNAL_SYSTEM_WINDOW),
  * `NOT_FOCUSABLE`, touchable, sized to the card, so the other app keeps its focus, keyboard and cursor and nothing
  * else on screen is covered [V3]. If the platform refuses that type it tries `TYPE_APPLICATION_OVERLAY`; if that is
- * refused too, [show] answers false and the draft parks (the -1 page lists it). [fidelity] reports which one held.
+ * refused too, [show] answers false and the draft parks (re-invoking shows it again). [fidelity] reports which one held.
  *
  * Every add goes through [FusionSurfaces.addOverlayView] as `DraftCard` × `UserActionResult` (red line R1).
  * Main thread only.

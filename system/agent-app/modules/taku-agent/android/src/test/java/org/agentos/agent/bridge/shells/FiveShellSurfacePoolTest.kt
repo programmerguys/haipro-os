@@ -61,9 +61,9 @@ class FiveShellSurfacePoolTest {
 
   // ------------------------------------------------------------------------------------- registration
 
-  @Test fun allFiveShellsRegisterOnTheOneHostAndVisibilityReachesTheRegistry() {
+  @Test fun everyShellRegistersOnTheOneHostAndVisibilityReachesTheRegistry() {
     registerAll()
-    assertEquals(5, pool.status().size)
+    assertEquals(OsShell.entries.size, pool.status().size)
     assertEquals(OsShell.entries.map { it.surfaceId }.toSet(), registry.snapshot().map { it.id }.toSet())
     assertEquals(listOf(OsShell.DESKTOP_CAPSULE.surfaceId), registry.snapshot().filter { it.foreground }.map { it.id })
     assertEquals(FiveShellSurfacePool.Wake.CURRENT, pool.setVisible(OsShell.EDGE_SIDEBAR, true))
@@ -142,20 +142,20 @@ class FiveShellSurfacePoolTest {
     assertEquals(1, pool.status().first { it.shell == OsShell.LOCKSCREEN }.remounts)
   }
 
-  @Test fun oneShellThrowingDuringACutLeavesTheOtherFourAndTheCoordinatorWorking() {
-    registerAll(visible = setOf(OsShell.MINUS_ONE))
+  @Test fun oneShellThrowingDuringACutLeavesTheOthersAndTheCoordinatorWorking() {
+    registerAll(visible = setOf(OsShell.DESKTOP_CAPSULE))
     shells.getValue(OsShell.EDGE_SIDEBAR).failOn += setOf("detach", "started:hidden", "remount")
     readyToCut()
     val cut = coordinator()
     assertTrue(cut.hotCut() is HotCutCoordinator.Outcome.Started)
     assertEquals(1, reloads.size)
-    for (shell in listOf(OsShell.DESKTOP_CAPSULE, OsShell.VOICE_LIVE, OsShell.LOCKSCREEN)) {
+    for (shell in listOf(OsShell.VOICE_LIVE, OsShell.LOCKSCREEN)) {
       assertEquals(listOf("detach", "started:hidden"), shells.getValue(shell).calls)
     }
     assertEquals(FiveShellSurfacePool.Health.DEGRADED, pool.health(OsShell.EDGE_SIDEBAR))
     now += 200; cut.onCommitReady(); now += 16; cut.onFirstFrame()
-    assertEquals(listOf("started:visible", "completed"), shells.getValue(OsShell.MINUS_ONE).calls)
-    assertEquals(FiveShellSurfacePool.Health.OK, pool.health(OsShell.MINUS_ONE))
+    assertEquals(listOf("started:visible", "completed"), shells.getValue(OsShell.DESKTOP_CAPSULE).calls)
+    assertEquals(FiveShellSurfacePool.Health.OK, pool.health(OsShell.DESKTOP_CAPSULE))
     // Third strike (the remount on wake) quarantines it: it leaves the registry and falls back.
     assertEquals(FiveShellSurfacePool.Wake.REMOUNT, pool.setVisible(OsShell.EDGE_SIDEBAR, true))
     assertEquals(FiveShellSurfacePool.Health.QUARANTINED, pool.health(OsShell.EDGE_SIDEBAR))
@@ -195,7 +195,7 @@ class FiveShellSurfacePoolTest {
       override fun remount() {}
     }
     asyncPool.register(stuck, visible = false)
-    asyncPool.register(FakeShell(OsShell.MINUS_ONE, theHost), visible = true)
+    asyncPool.register(FakeShell(OsShell.DESKTOP_CAPSULE, theHost), visible = true)
     readyToCut()
     barrier = HotCutAnimationBarrier({ t, _ -> barrier.onQuiesced(t, 0, 0, false); true }, 200)
     val cut = HotCutCoordinator(manager, barrier, registry, null, asyncPool, { reloads += it }, { now }, listener = { asyncPool })
@@ -209,7 +209,7 @@ class FiveShellSurfacePoolTest {
   }
 
   @Test fun anAbandonedCutTellsEveryShellAndKeepsAttachedShellsCurrent() {
-    registerAll(visible = setOf(OsShell.MINUS_ONE))
+    registerAll(visible = setOf(OsShell.DESKTOP_CAPSULE))
     readyToCut()
     val cut = coordinator()
     assertTrue(cut.hotCut() is HotCutCoordinator.Outcome.Started)
@@ -236,7 +236,8 @@ class FiveShellSurfacePoolTest {
   @Test fun statusIsReadableAsJson() {
     registerAll()
     val json = pool.statusJson()
-    assertEquals(5, json.getJSONArray("shells").length())
+    assertEquals(OsShell.entries.size, json.getJSONArray("shells").length())
+    assertEquals(4, OsShell.entries.size)
     assertEquals("OK", json.getJSONArray("shells").getJSONObject(0).getString("health"))
   }
 
@@ -263,7 +264,8 @@ class FiveShellSurfacePoolTest {
     assertFalse(FiveShellFlags.shellEnabled(OsShell.EDGE_SIDEBAR) { it in files })
     // A shell switch without the pool switch does nothing.
     assertFalse(FiveShellFlags.shellEnabled(OsShell.LOCKSCREEN) { it == OsShell.LOCKSCREEN.flagFile })
-    // The -1 page keeps its own existing switch.
-    assertEquals("minus_one_surface", OsShell.MINUS_ONE.flagFile)
+    // The -1 page and its shell are gone (the Agent is the standalone conversation Activity).
+    assertNull(OsShell.ofSurfaceId("shell:minus-one"))
+    assertTrue(OsShell.entries.none { it.flagFile == "minus_one_surface" })
   }
 }

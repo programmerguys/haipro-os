@@ -5,8 +5,7 @@ import org.junit.Test
 import java.io.File
 
 /**
- * Source pins for the dual-mode host (Compose and React need a device, so the wiring is read as text,
- * like MinusOneSurfaceReattachTest does for the -1 layer).
+ * Source pins for the dual-mode host (Compose and React need a device, so the wiring is read as text).
  */
 class LiveHomeHostWiringTest {
   private val homeScreen = File("src/main/java/org/agentos/agent/home/ui/HomeScreen.kt").readText()
@@ -25,14 +24,6 @@ class LiveHomeHostWiringTest {
     assertFalse(pagerBody.contains("LiveHomeLifecycle"))
     assertTrue(homeScreen.contains("LiveHomeLifecycle(liveHome)"))
     assertTrue(homeScreen.contains("LiveHomeHost.create(it, topInset, bottomInset)"))
-  }
-
-  @Test fun theMinusOneSurfaceLayerStaysOutsideThePager() {
-    // PR #168: the -1 SurfaceView must never ride inside a pager page.
-    val layer = homeScreen.indexOf("if (minusOne != null) MinusOneSurfaceLayer(minusOne, pager, PAGE_MINUS_ONE)")
-    assertTrue(layer > 0)
-    assertTrue(layer < homeScreen.indexOf("HorizontalPager("))
-    assertFalse(pagerBody.contains("MinusOneSurfaceLayer"))
   }
 
   @Test fun offByDefaultTheHostIsNeverCreated() {
@@ -62,6 +53,6 @@ class LiveHomeHostWiringTest {
     val module = File("src/main/java/org/agentos/agent/home/livehome/LiveHomeBridgeModule.kt").readText()
     assertTrue(module.contains("Name(\"TakuHomeBridge\")"))
     for (fn in listOf("listApps", "launchApp", "openAppInfo", "requestUninstall", "getLayout", "saveLayout")) assertTrue(fn, module.contains("AsyncFunction(\"$fn\")"))
-    for (fn in listOf("requestNativeFallback", "reportReady")) assertTrue(fn, module.contains("Function(\"$fn\")"))
+    for (fn in listOf("requestNativeFallback", "reportReady", "openAgent")) assertTrue(fn, module.contains("Function(\"$fn\")"))
   }
 }

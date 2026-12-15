@@ -28,6 +28,7 @@ import org.agentos.agent.home.feed.FeedException
 import org.agentos.agent.home.assistant.AgentGateway
 import org.agentos.agent.home.assistant.AssistantSession
 import org.agentos.agent.home.assistant.EntryMode
+import org.agentos.agent.bridge.StandaloneAgent
 import org.agentos.agent.home.ui.assistant.HoldZone
 import androidx.compose.ui.geometry.Offset
 import org.agentos.agent.home.apps.HomeMode
@@ -68,15 +69,15 @@ class HomeController(val context: Context, private val scope: CoroutineScope) {
   val onboarding = org.agentos.agent.home.onboarding.OnboardingRepository.get(context)
 
   /**
-   * A tap on the -1 page's Ask Taku card during "You’re all set" is the same as "I’ll explore":
-   * onboarding completes. The tap itself still opens the composer.
+   * Opening Taku from Home during "You’re all set" is the same as "I’ll explore": onboarding completes. The open itself
+   * still happens (the card's own buttons stay the other way out).
    */
-  fun askTakuTapped() {
+  private fun exploreFromAllSet() {
     if (onboarding.state.value.step != org.agentos.agent.home.onboarding.OnboardingStep.ALL_SET) return
     scope.launch(kotlinx.coroutines.Dispatchers.IO) {
       // WRONG_STEP: the card's own button or an Agent got there first. Never take Home down.
       try { onboarding.perform(org.agentos.agent.home.onboarding.OnboardingAction.EXPLORE) }
-      catch (e: Exception) { Log.w(TAG, "explore from the -1 page failed", e) }
+      catch (e: Exception) { Log.w(TAG, "explore from the AI entry failed", e) }
     }
   }
   var screenHeight = 0f
@@ -263,20 +264,17 @@ class HomeController(val context: Context, private val scope: CoroutineScope) {
     if (homeLayout.mode == HomeMode.SCROLL) listOf(HomePages.flatten(homeLayout.pages)) else homeLayout.pages
 
   /**
-   * Pager pages: the -1 page, then all displayed home pages. While dragging, an empty
+   * Pager pages: all displayed home pages (there is no -1 page). While dragging, an empty
    * destination is inserted after the home pages.
    */
   private val pagerOrder get() = HomePagerOrder(displayPages.size, drag.item != null && homeLayout.mode == HomeMode.PAGES)
   val pageCount: Int get() = pagerOrder.pageCount
-  /** The home page shown at pager [page], or null on the -1 page. */
+  /** The home page shown at pager [page], or null past the last one. */
   fun homePageAt(page: Int): Int? = pagerOrder.homeAt(page)
   /** The pager page of home page [homePage]. */
   fun pagerPage(homePage: Int): Int = pagerOrder.homePage(homePage)
   /** The page's stable key. */
-  fun pageKey(page: Int): String = when {
-    page == PAGE_MINUS_ONE -> "minus-one"
-    else -> homePageAt(page)?.let { "home:$it" } ?: "page:$page"
-  }
+  fun pageKey(page: Int): String = homePageAt(page)?.let { "home:$it" } ?: "page:$page"
   var editingHome by mutableStateOf(HomeEditSession.state.value)
     private set
   var removingApp by mutableStateOf<String?>(null)
@@ -340,6 +338,16 @@ class HomeController(val context: Context, private val scope: CoroutineScope) {
   val assistant = AssistantSession.get(context)
   /** Arc under a held finger (1-1 / 1-1-2). */
   val holdZone get() = assistant.state.value.holdZone
+
+  /**
+   * Tap (or a short swipe up) on the entry: Taku itself, the standalone conversation Activity, brought to the front
+   * as it was left (StandaloneAgent). Closes the hint and any composer Home had open, so the two never compete.
+   */
+  fun openStandaloneAgent(source: String = StandaloneAgent.SOURCE_ENTRY) {
+    assistantExpanded = false
+    exploreFromAllSet()
+    if (!StandaloneAgent.open(context, source)) notice(context.getString(R.string.home_agent_open_failed))
+  }
 
   /** Double tap on the entry: the text field (1-2 → 1-3). */
   fun openTextInput() {

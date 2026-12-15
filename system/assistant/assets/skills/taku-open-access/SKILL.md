@@ -755,12 +755,12 @@ moves to **You’re all set** (`all_set`). Every AI connection page also offers 
 restores Home without requiring AI or showing a misleading connected/all-set screen. It does not
 clear the name, accounts or keys; an already started sign-in may still complete. Configure AI
 later from Taku AI settings, or explicitly reset onboarding to replay it. During `intro`, `name` and
-`connect_ai` Home composes only the wallpaper, the empty-Home message and the card (no -1 page, home
-pages, status bar or AI entry; assistant intents are ignored). During `all_set` Home shows the
--1 page (the chat, or the Ask Taku invitation when the embedded chat is off) with the card on top.
+`connect_ai` Home composes only the wallpaper, the empty-Home message and the card (no home
+pages, status bar or AI entry; assistant intents are ignored). During `all_set` Home shows home
+page 0 with the card on top (Home has no -1 page; the chat is Taku, the standalone Agent app).
 The AI entry shows its usual hint on arrival (`assistant/get` `hintExpanded:true`, folding back after
-4 s as always). **I’ll explore**, or tapping the Ask Taku invitation (the tap still opens the
-composer), completes onboarding; for Agents both are `onboarding/explore`. The card is not a Feed
+4 s as always). **I’ll explore**, or opening Taku from the AI entry (the tap still opens Taku),
+completes onboarding; for Agents both are `onboarding/explore`. The card is not a Feed
 item and is not the SystemUI island, so `feed/list` never contains it.
 
 Progress is per Android user in `Settings.Secure` `taku_onboarding_step`
@@ -886,7 +886,8 @@ directly, without the provider's checks.
 **Living OS: Home no longer draws a Feed page.** The provider below still stores, orders and expires cards for
 every publisher (Taku Memory, dining, `feed/publish`), and Home mirrors them onto the live data bus as the
 `feed.cards` topic. To show them, write a live surface that reads that topic (haipro-live-os skill,
-`references/livedata.md`); the -1 page is the conversation only. `feed/generate` is gone (`UNKNOWN_METHOD`).
+`references/livedata.md`). Home has no -1 page: the conversation is Taku, the standalone Agent app (a tap or swipe up
+on Home's AI entry, its desktop icon, or a live desktop's `openAgent()`). `feed/generate` is gone (`UNKNOWN_METHOD`).
 
 ```sh
 taku_call "$A" assistant/open '{"mode":"text"}'

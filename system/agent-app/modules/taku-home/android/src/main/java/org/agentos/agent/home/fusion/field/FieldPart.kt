@@ -114,7 +114,7 @@ internal class DraftRuntime(private val context: Context, private val policy: Fu
     if (card == null) { window.hide(); return }
     val shown = window.show(card, dark(), reduced())
     if (!shown) {
-      // No window type allowed on this build: the draft waits on the -1 page instead.
+      // No window type allowed on this build: the draft parks instead.
       perform(DraftController.Effect.Park(card.draft.id, params().parkMinutes))
       state = state.copy(card = null, settled = state.settled + card.draft.id)
     }

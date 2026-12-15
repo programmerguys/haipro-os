@@ -22,19 +22,20 @@ class LiveHomeBridgeTest {
     app("broken.entry", "No activity"),
   )
 
-  @Test fun listsTheNativeDesktopsAppsAndNeverThisPackage() {
+  @Test fun listsTheNativeDesktopsAppsAndOfThisPackageOnlyTaku() {
     val listed = LiveHomeApps.project(catalog, home, installTime = { 42L }, iconUri = { "file:///icons/${it.key}" })
-    assertEquals(listOf("Chrome", "Notes", "Quick note"), listed.map { it.label })
-    assertTrue(listed.none { it.packageName == home })
-    val chrome = listed.first()
+    assertEquals(listOf("Agent", "Chrome", "Notes", "Quick note"), listed.map { it.label })
+    // The standalone Agent (no -1 page any more) is the one entry of this package, the same as on the native desktop.
+    assertEquals(listOf("org.agentos.agent.MainActivity"), listed.filter { it.packageName == home }.map { it.activityName })
+    val chrome = listed[1]
     assertEquals("com.android.chrome", chrome.packageName)
     assertEquals("com.google.android.apps.chrome.Main", chrome.activityName)
     assertEquals(42L, chrome.installTime)
-    assertEquals("com.example.notes.QuickNote", listed[2].activityName)
+    assertEquals("com.example.notes.QuickNote", listed[3].activityName)
   }
 
   @Test fun jsonCarriesTheContractFieldsAndNullForAMissingIcon() {
-    val listed = LiveHomeApps.project(catalog.take(3), home, installTime = { 7L }, iconUri = { if (it.label == "Notes") null else "file:///x.png" })
+    val listed = LiveHomeApps.project(catalog.drop(1).take(2), home, installTime = { 7L }, iconUri = { if (it.label == "Notes") null else "file:///x.png" })
     val json = JSONArray(LiveHomeApps.toJson(listed))
     assertEquals(2, json.length())
     val first = json.getJSONObject(0)
@@ -43,9 +44,9 @@ class LiveHomeBridgeTest {
     assertTrue(json.getJSONObject(1).isNull("iconUri"))
   }
 
-  @Test fun resolvesOnlyListedActivitiesAndRefusesThisPackage() {
-    assertNull(LiveHomeApps.resolve(catalog, home, home))
-    assertNull(LiveHomeApps.resolve(catalog, home, home, "org.agentos.agent.MainActivity"))
+  @Test fun resolvesOnlyListedActivitiesAndOfThisPackageOnlyTaku() {
+    assertEquals("org.agentos.agent/.MainActivity", LiveHomeApps.resolve(catalog, home, home, "org.agentos.agent.MainActivity")?.key)
+    assertNull(LiveHomeApps.resolve(catalog, home, home, "org.agentos.agent.home.HomeActivity"))
     assertNull(LiveHomeApps.resolve(catalog, home, "com.unknown"))
     assertNull(LiveHomeApps.resolve(catalog, home, ""))
     assertEquals("com.example.notes/.Main", LiveHomeApps.resolve(catalog, home, "com.example.notes")?.key)

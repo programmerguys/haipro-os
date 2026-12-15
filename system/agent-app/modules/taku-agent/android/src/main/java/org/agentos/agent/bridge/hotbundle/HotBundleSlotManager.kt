@@ -592,7 +592,7 @@ class HotBundleSlotManager(
   /**
    * First step of every transaction: slots written under another APK (or before fingerprints existed)
    * are deleted and the state reset to the APK bundle. Only `slot_*` directories under [root] go; the
-   * rollback floor, the quarantine and everything outside [root] (user data, `minus_one_surface`) stay.
+   * rollback floor, the quarantine and everything outside [root] (user data, the live switches) stay.
    */
   private fun reconcileApk(state: HotBundleState): HotBundleState {
     val current = apkFingerprint ?: return state

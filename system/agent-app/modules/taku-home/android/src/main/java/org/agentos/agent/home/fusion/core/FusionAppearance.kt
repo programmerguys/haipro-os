@@ -3,8 +3,9 @@ package org.agentos.agent.home.fusion.core
 
 /**
  * Light or dark for one Fusion surface (contract §2.1, port `fusion.appearance.params`). Surfaces drawn over other
- * apps follow the system dark mode by default; the -1 page follows the chat's own appearance setting so one page is
- * never half light, half dark. Things on the notch are black in both.
+ * apps follow the system dark mode by default; [Surface.MinusOne] followed the chat's own appearance setting on the
+ * -1 page, which is gone (the Agent is the standalone conversation Activity): it stays only because the port's
+ * `minusOne` param is part of the live kernel's builtin ABI. Things on the notch are black in both.
  */
 object FusionAppearance {
   enum class Surface { OverApp, MinusOne, Notch }

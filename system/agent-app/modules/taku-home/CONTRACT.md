@@ -6,7 +6,8 @@
 > schema, storage, pins, removal, events and intents below are unchanged for publishers (Taku Memory, dining,
 > Agents), and `feed/FeedBusMirror.kt` projects the held cards onto the live data bus topic `feed.cards`
 > (`haipro.live-data/1`, modules/taku-agent `liveshell/data/`), where any live surface an Agent writes can show
-> them. The -1 page (`MinusOneFeed`) is the conversation only. Sections on rendering below are historical.
+> them. There is no -1 page (2026-12-16): the conversation is the standalone Agent Activity. Sections on rendering
+> below are historical.
 
 The feed is one pipeline with replaceable sources:
 

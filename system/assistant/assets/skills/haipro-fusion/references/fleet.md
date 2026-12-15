@@ -2,7 +2,7 @@
 
 The owner's Macs that take delegated work show on one home-screen widget: one row per machine (online dot, name,
 the agents on it, how many runs are open there), "N 件等你" in its title when something waits for the owner, and the
-latest finished run on the last line. Tapping it opens the -1 page with the run strip expanded. A Mac can also
+latest finished run on the last line. Tapping it opens Taku, the standalone Agent app (Home has no -1 page any more). A Mac can also
 stop a run to ask the owner first (an "ask" runner): the question reaches the phone, and the owner's answer goes
 back to the Mac.
 

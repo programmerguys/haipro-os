@@ -2,6 +2,7 @@ package org.agentos.agent.bridge.hotbundle
 
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -68,10 +69,10 @@ class ReloadParticipantsTest {
   }
 
   /**
-   * The -1 page went blank after a hot cut because `ReactHost.reload` restarted its SurfaceControlViewHost
-   * surface in place. Guard the wiring that prevents it: the runtime stops the participants in the same
-   * main-thread turn as the reload call, rebuilds them once the reload Task settled (before a fallback
-   * reload can start), and registers the -1 page's providers.
+   * A surface in a window the host does not own goes blank when `ReactHost.reload` restarts it in place (the removed
+   * -1 page did). Guard the wiring that prevents it: the runtime stops the participants in the same main-thread turn
+   * as the reload call, rebuilds them once the reload Task settled (before a fallback reload can start), and
+   * registers the relay for owners outside this module (the live desktop). The -1 page's broker is gone.
    */
   @Test fun everyRuntimeReloadIsWrappedByTheParticipants() {
     val runtime = File("src/main/java/org/agentos/agent/bridge/hotbundle/HotBundleRuntime.kt").readText()
@@ -83,7 +84,8 @@ class ReloadParticipantsTest {
     val done = body.indexOf("when {")
     assertTrue("beforeReload must precede host.reload", before in 0 until reload)
     assertTrue("afterReload must be posted before done() can start a fallback reload", after in reload until done)
-    assertTrue(runtime.contains("reloadParticipants.add(minusOneReloads)"))
-    assertTrue(runtime.contains("MinusOneReloads.beforeReload()") && runtime.contains("MinusOneReloads.afterReload()"))
+    assertTrue(runtime.contains("reloadParticipants.add(ReactReloads.relay)"))
+    assertFalse(runtime.contains("MinusOneReloads"))
+    assertFalse(File("src/main/java/org/agentos/agent/bridge/surface").exists())
   }
 }

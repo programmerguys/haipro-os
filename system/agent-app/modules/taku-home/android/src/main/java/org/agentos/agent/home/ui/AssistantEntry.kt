@@ -47,7 +47,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
@@ -62,7 +64,8 @@ import androidx.compose.foundation.background
 /**
  * The bottom edge and assistant entry (0-0 / 0-1): progressive blur + #E3E3E3 fade over
  * the scene, the refractive glass sphere rising 40 dp when touched with the prismatic glow
- * and "Double tap to type or hold to talk", plus the page dots.
+ * and its hint, plus the page dots. A tap or a short swipe up opens Taku, the standalone Agent
+ * (StandaloneAgent; there is no -1 page); a double tap types and a hold talks in Home's own composer.
  *
  * Geometry (dp, from the 412×917 frames): the 158 dp fade frame starts 118 dp above the
  * bottom (158 when expanded); the sphere ellipse is centred 126.5 dp below the frame top,
@@ -76,9 +79,9 @@ internal fun BoxScope.AssistantEntry(
   page: Int,
   navInset: Dp,
   gestures: HomeGesturePolicy,
-  /** 0..1, read in the draw phase only: the swipe to the -1 page fades the whole entry without recomposing. */
+  /** 0..1, read in the draw phase only: a full-screen live desktop fades the whole entry without recomposing. */
   visibility: () -> Float = { 1f },
-  /** False hands every bottom touch to whatever is above or below (the -1 page's composer). */
+  /** False hands every bottom touch to whatever is below (a full-screen live desktop). */
   interactive: Boolean = true,
 ) {
   val density = LocalDensity.current
@@ -90,7 +93,7 @@ internal fun BoxScope.AssistantEntry(
   // Losing window focus mid-hold (shade, recents, another window) cancels it; it never sends.
   val windowFocused = LocalWindowInfo.current.isWindowFocused
   LaunchedEffect(windowFocused) { if (!windowFocused) controller.abortVoiceHold() }
-  // Handing the edge to the -1 page mid-hold cancels the hold; it never sends.
+  // Handing the edge to a full-screen live desktop mid-hold cancels the hold; it never sends.
   LaunchedEffect(interactive) { if (!interactive) controller.abortVoiceHold() }
   val visible = lerp(118.dp, 158.dp, e)
   val region = rememberGraphicsLayer()
@@ -104,7 +107,7 @@ internal fun BoxScope.AssistantEntry(
       .height(visible)
       .graphicsLayer { alpha = visibility() },
   ) {
-    // Fully faded (the -1 page): skip the glass shader and the scene copy altogether.
+    // Fully faded (a full-screen live desktop): skip the glass shader and the scene copy altogether.
     if (visibility() <= 0f) return@Canvas
     val w = size.width
     val h = size.height
@@ -130,7 +133,7 @@ internal fun BoxScope.AssistantEntry(
     drawLayer(region)
   }
 
-  // Touch target: the visible part of the sphere. Tap shows the hint, double tap types (1-2),
+  // Touch target: the visible part of the sphere. Tap (or a short swipe up) opens Taku, double tap types (1-2),
   // press and hold talks (1-1); while held, the finger is tracked over the Cancel / Keep talking arcs.
   var origin by remember { mutableStateOf(Offset.Zero) }
   Box(
@@ -149,18 +152,27 @@ internal fun BoxScope.AssistantEntry(
           // The long-press wait overlaps connecting to the Audio Engine, so "Speak now" follows the press.
           controller.prepareVoiceHold()
           var cancelled = false
+          var swipedUp = false
           val up = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
             var result: androidx.compose.ui.input.pointer.PointerInputChange? = null
             while (true) {
               val event = awaitPointerEvent()
               val change = event.changes.firstOrNull { it.id == down.id }
-              if (event.changes.count { it.pressed } > 1 || change == null || change.isConsumed ||
-                  (change.position - down.position).getDistance() > viewConfiguration.touchSlop) {
-                cancelled = true; break
+              if (event.changes.count { it.pressed } > 1 || change == null || change.isConsumed) { cancelled = true; break }
+              val moved = change.position - down.position
+              if (moved.getDistance() > viewConfiguration.touchSlop) {
+                // A short, mostly vertical pull up from the arc opens Taku; any other drag is not the entry's.
+                if (EntrySwipe.opensAgent(moved.x, moved.y)) { change.consume(); swipedUp = true } else cancelled = true
+                break
               }
               if (!change.pressed) { result = change; break }
             }
             result
+          }
+          if (swipedUp) {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            controller.openStandaloneAgent()
+            return@awaitEachGesture
           }
           if (cancelled) return@awaitEachGesture
           if (up == null) {
@@ -190,7 +202,7 @@ internal fun BoxScope.AssistantEntry(
           } else {
             up.consume()
             val second = withTimeoutOrNull(viewConfiguration.doubleTapTimeoutMillis) { awaitFirstDown() }
-            if (second == null) controller.assistantExpanded = !controller.assistantExpanded
+            if (second == null) controller.openStandaloneAgent()
             else {
               if (gestures.systemStart) return@awaitEachGesture
               second.consume()
@@ -203,8 +215,9 @@ internal fun BoxScope.AssistantEntry(
         }
       }
       .semantics {
-        contentDescription = "Taku. Double tap to type or hold to talk"
-        onClick("Type to Taku") { controller.openTextInput(); true }
+        contentDescription = "Taku. Tap to open, double tap to type or hold to talk"
+        onClick("Open Taku") { controller.openStandaloneAgent(); true }
+        customActions = listOf(CustomAccessibilityAction("Type to Taku") { controller.openTextInput(); true })
         // Accessibility: long click starts listening, the next one sends what was heard.
         onLongClick("Talk to Taku") {
           if (controller.assistant.state.value.entry == org.agentos.agent.home.assistant.EntryMode.Voice) controller.releaseVoiceHold() else controller.startVoiceHold()
@@ -214,7 +227,7 @@ internal fun BoxScope.AssistantEntry(
   )
 
   BasicText(
-    "Double tap to type or hold to talk",
+    "Tap for Taku, double tap to type, hold to talk",
     style = type.bodyMd.copy(color = TakuTheme.colors.textPlaceholder, shadow = Shadow(TakuTheme.colors.textGlow, Offset(0f, with(density) { 2.dp.toPx() }), with(density) { 4.dp.toPx() })),
     modifier = Modifier
       .align(Alignment.BottomCenter)
@@ -223,4 +236,12 @@ internal fun BoxScope.AssistantEntry(
   )
 
   PageDots(pageCount, page, Modifier.align(Alignment.BottomCenter).padding(bottom = navInset + TakuSpacing.sm).graphicsLayer { alpha = visibility() })
+}
+
+/**
+ * The entry's swipe up: past the touch slop, a drag that goes up more than sideways opens Taku. Sideways drags stay
+ * the pager's, and a pull down is nobody's. Starts in the system gesture inset never reach here (gestures.systemStart).
+ */
+internal object EntrySwipe {
+  fun opensAgent(dx: Float, dy: Float): Boolean = dy < 0f && -dy > kotlin.math.abs(dx)
 }

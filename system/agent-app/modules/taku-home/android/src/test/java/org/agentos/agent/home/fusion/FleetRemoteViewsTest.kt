@@ -186,8 +186,8 @@ class FleetRemoteViewsTest {
     for (c in "0123456789+") assertTrue("glyph $c", FleetDigits.dots(c.toString()).isNotEmpty())
   }
 
-  @Test fun theTapAsksForTheMinusOnePageWithTheStripOpen() {
-    assertEquals(FusionSeams.HomeRequest.MinusOne(tab = null, expandStrip = true), FleetIntents.OPEN)
+  @Test fun theTapOpensTheStandaloneAgent() {
+    assertEquals(FusionSeams.HomeRequest.OpenAgent, FleetIntents.OPEN)
   }
 
   @Test fun theFixtureFleetSectionsParse() {

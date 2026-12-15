@@ -8,10 +8,10 @@ import org.agentos.agent.home.HomeActivity
 import org.agentos.agent.home.fusion.core.FusionSeams
 
 /**
- * Tapping the fleet widget opens Home's -1 page with its run strip expanded (reference frame e4): never a new app,
- * never a new screen. The widget's PendingIntent starts HomeActivity with [EXTRA_OPEN_STRIP]; FleetPart's
- * [FusionSeams.homeIntent] turns that into [FusionSeams.HomeRequest.MinusOne] (expandStrip) and Home drives its own
- * pager there (FM-0 seam), then the page reads it from `FusionHost.minusOneArrivals` (FM-5).
+ * Tapping the fleet widget opens Taku, the standalone Agent (there is no -1 page with a run strip any more). The
+ * widget's PendingIntent starts HomeActivity with [EXTRA_OPEN_STRIP] (the extra keeps its name, so widgets already
+ * placed keep working); FleetPart's [FusionSeams.homeIntent] turns that into [FusionSeams.HomeRequest.OpenAgent] and
+ * Home opens StandaloneAgent (FM-0 seam).
  */
 object FleetIntents {
   const val ACTION = "org.agentos.agent.home.fusion.fleet.OPEN"
@@ -33,6 +33,6 @@ object FleetIntents {
     return OPEN
   }
 
-  /** What a widget tap asks Home for: the -1 page, its tab left as it is, the run strip open. */
-  val OPEN = FusionSeams.HomeRequest.MinusOne(tab = null, expandStrip = true)
+  /** What a widget tap asks Home for: the standalone Agent. */
+  val OPEN: FusionSeams.HomeRequest = FusionSeams.HomeRequest.OpenAgent
 }

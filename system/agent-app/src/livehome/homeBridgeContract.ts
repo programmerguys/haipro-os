@@ -60,6 +60,12 @@ export interface HomeBridge {
    * its first frame: call it on mount, in the same `useEffect` as `setStatusBarStyle`.
    */
   setChromeHidden(hidden: boolean): Promise<HomeResult>;
+  /**
+   * Opens Taku, the standalone Agent (the conversation Activity, brought back as it was left). There is no -1 page:
+   * this is how a live desktop reaches the Agent, and the way back for a full-screen desktop that hid Home's AI entry
+   * with `setChromeHidden(true)`. `UNSUPPORTED` on APKs older than the standalone Agent entry.
+   */
+  openAgent(): Promise<HomeResult>;
 }
 
 export type StatusBarStyle = 'light' | 'dark';
@@ -82,6 +88,8 @@ export interface HomeBridgeNative {
   setStatusBarStyle?(style: string): string;
   /** Absent on APKs older than the hot-cut cross-fade (LiveChrome.kt). */
   setChromeHidden?(hidden: boolean): string;
+  /** Absent on APKs older than the standalone Agent entry (StandaloneAgent.kt). */
+  openAgent?(): string;
 }
 
 export const LIVE_APP_TOOLS = ['clock', 'calc', 'files', 'settings'] as const;
@@ -226,6 +234,10 @@ export function createHomeBridge(nativeModule: HomeBridgeNative | null | undefin
       if (typeof native.setChromeHidden !== 'function') return {ok: false, error: 'UNSUPPORTED'};
       return guarded(async () => native.setChromeHidden!(hidden));
     },
+    async openAgent() {
+      if (typeof native.openAgent !== 'function') return {ok: false, error: 'UNSUPPORTED'};
+      return guarded(async () => native.openAgent!());
+    },
   };
 }
 
@@ -283,6 +295,7 @@ export function createMockHomeBridge(apps: readonly HomeApp[] = SAMPLE_APPS): Mo
       if (typeof hidden !== 'boolean') return {ok: false, error: 'BAD_ARGUMENT'};
       calls.push(`setChromeHidden:${hidden}`); return {ok: true};
     },
+    async openAgent() { calls.push('openAgent'); return {ok: true}; },
     onPackagesChanged(listener) {
       listeners.add(listener);
       return {remove() { listeners.delete(listener); }};

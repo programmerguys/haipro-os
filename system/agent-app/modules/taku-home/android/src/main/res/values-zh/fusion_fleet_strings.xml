@@ -23,5 +23,5 @@
   </plurals>
   <string name="fusion_fleet_row_description">%1$s，%2$s，%3$d 件在跑</string>
   <string name="fusion_fleet_online">在线</string>
-  <string name="fusion_fleet_open">打开负一屏的运行状态条</string>
+  <string name="fusion_fleet_open">打开 Taku</string>
 </resources>

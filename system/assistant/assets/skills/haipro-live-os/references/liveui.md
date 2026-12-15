@@ -19,12 +19,13 @@ Everything under `src/` that is `.ts`, `.tsx`, `.js`, `.jsx` or `.json`:
 | `src/livehome/subpages/` | **live subpages**: whole boards beside the owner's icon page, one swipe away (`registry.ts`, empty as shipped). The place for any lasting board (see below) |
 | `src/liveshell/` | the live shell and its primitives: the control center (`LiveControlCenterRoot.tsx`), **`designTokens.ts`** (the design guardrail), **`liveDataStore.ts` / `useLiveData.ts`** (the live data bus) |
 | `src/liveapps/` | lock-screen canvas (`LiveLockCanvasRoot.tsx`) and the four system tools: clock, calculator, files, settings |
-| `src/minusone/`, `src/components/` | the -1 page (`MinusOneChatRoot.tsx`: the Taku Bot chat, nothing else) and every shared component (`AgentChatScreen.tsx`) |
+| `src/components/`, `src/app/` | the Taku chat (`AgentChatScreen.tsx`, in the standalone Agent app whose routes are `src/app/`) and every shared component |
 | `src/screens/`, `src/chat/`, `src/markdown/`, `src/settings/`, … | every other screen and view |
 | `src/ui/`, `src/theme/`, `src/i18n/`, `src/hooks/`, `src/model/`, `src/state/` | the chat card kit, colours, fonts, copy, behaviour shared by all of them |
 
-There is no `src/feed/`, `src/panels/` or `src/fusion/` page any more: the prefab Feed cards, the Panel pages and
-the tabbed -1 page were removed. Anything those showed is now a live surface you write here, fed by the live data
+There is no `src/feed/`, `src/panels/`, `src/fusion/` page or `src/minusone/` any more: the prefab Feed cards, the
+Panel pages and the -1 page (tabbed, then chat-only) were removed. Home has no -1 page: the chat is Taku, the
+standalone Agent app, opened from Home's bottom entry (tap or swipe up), its desktop icon, Live Lab, or `openAgent()`. Anything those showed is now a live surface you write here, fed by the live data
 bus ([livedata.md](livedata.md)); the feed's cards themselves (Taku Memory reminders, dining reservations) arrive on
 the bus as the `feed.cards` topic.
 
@@ -50,6 +51,21 @@ const flight = useLiveData('trip.flight', {code: '', gate: '—', boardsAt: 0});
 - **Full screen** (an immersive desktop, e.g. a dark wallpaper feed): `home.setChromeHidden(true)` (or `setChromeHidden`
   from `liveKit`) hides Home's white bottom arc and page dots over the desktop page. Call it on mount next to
   `setStatusBarStyle`: after every hot cut, undo or fallback Home shows them again unless the new code asks again.
+- **The way to Taku** (`openAgent()` from `liveKit`, or `home.openAgent()`): opens the standalone Agent app, back as
+  the owner left it (Home or Back returns to the desktop). The white arc is the usual way in, so **a full-screen
+  desktop that hides it must put its own small entry on screen**: a light button, a corner glyph, a long-press on the
+  clock, anything that fits the design. It is also how the owner asks you to change this very screen again.
+
+  ```tsx
+  import {openAgent, setChromeHidden} from '../livehome/liveKit';
+  import {safeArea, space, themeFor, touch} from '../liveshell/designTokens';
+  const theme = themeFor('black');
+  useEffect(() => { void setChromeHidden(true); }, []);
+  <Pressable accessibilityRole="button" accessibilityLabel="Taku" onPress={() => { void openAgent(); }}
+    style={{position: 'absolute', right: safeArea.side, bottom: space(6), minWidth: touch, minHeight: touch, alignItems: 'center', justifyContent: 'center'}}>
+    <Text style={{color: theme.text.secondary}}>✦</Text>
+  </Pressable>
+  ```
 - **Keep `home.reportReady()`** when you rewrite `LiveHomeRoot.tsx`: each hot cut keeps the old frame on screen and
   cross-fades to the new one when it reports ready (2.5 s at most without it).
 - **Data** never goes into the code: a value that will change is a bus topic, so the next update is a `livedata/set`
@@ -128,7 +144,8 @@ or forced into a layout.
 - Only editable sources count (the rules in "What you can change"); anything else (a path outside the folder, `..`,
   a test file) never triggers a cut.
 - Imports that always link: `react`, `react-native`, packages the app bundles, and first-party modules such as
-  `src/livehome/liveKit.ts` (`useLiveData`, `liveData`, `openApp`, `tokens`, `home`, `armLayoutTransition`) and
+  `src/livehome/liveKit.ts` (`useLiveData`, `liveData`, `openApp`, `openAgent`, `setChromeHidden`, `tokens`, `home`,
+  `armLayoutTransition`) and
   `src/liveshell/useLiveData.ts`.
 
 ## Copy-paste: one full round

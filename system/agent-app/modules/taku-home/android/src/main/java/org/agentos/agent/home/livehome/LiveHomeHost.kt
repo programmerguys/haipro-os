@@ -38,10 +38,9 @@ import org.agentos.agent.bridge.hotbundle.ReloadParticipant
  * Owns the live desktop for one Home screen: the decision (switch + breaker), one `LiveHomeRoot`
  * React surface on the app's shared React host, and the first-frame watchdog.
  *
- * The surface is an ordinary in-process React view (not a SurfaceView carrying a SurfacePackage like
- * the -1 page's), so the pager dropping and re-adding the main desktop page only re-parents it; the
- * React tree, its state and its subscriptions keep running in between. The -1 page's
- * MinusOneSurfaceLayer stays as it is, outside the pager.
+ * The surface is an ordinary in-process React view (not a SurfaceView carrying a SurfacePackage), so
+ * the pager dropping and re-adding the main desktop page only re-parents it; the React tree, its state
+ * and its subscriptions keep running in between.
  *
  * Until JavaScript reports its first frame the native desktop stays composed on top (the React view
  * sits under it at alpha 0), so a cold React host never shows a blank page. Any fallback (JS asked,

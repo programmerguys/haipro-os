@@ -10,7 +10,7 @@ import java.io.File
 import org.agentos.agent.bridge.hotbundle.HotBundleRuntime
 
 /**
- * Opt-in switches, the same file-flag policy as `MinusOneSurfaceFlag`: everything is off by default and
+ * Opt-in switches, one file flag each: everything is off by default and
  * nothing in `bridge/shells` runs. On a development build:
  *
  * ```
@@ -18,8 +18,7 @@ import org.agentos.agent.bridge.hotbundle.HotBundleRuntime
  * adb shell run-as org.agentos.agent touch files/shell_desktop_capsule    # then each shell (OsShell.flagFile)
  * ```
  *
- * and restart the app; delete a file to switch back. The -1 page keeps its existing `minus_one_surface`
- * flag; with the pool on it also joins the pool. `adb shell run-as org.agentos.agent ls files` reads the
+ * and restart the app; delete a file to switch back. `adb shell run-as org.agentos.agent ls files` reads the
  * switches; `TakuAgent.hotBundleStatus().fiveShells` reads the pool's live state.
  */
 object FiveShellFlags {
