@@ -47,6 +47,11 @@ const flight = useLiveData('trip.flight', {code: '', gate: '—', boardsAt: 0});
 - **Design tokens** (`designTokens.ts`): three surfaces (`black`, `warm`, `glass`), `text.onDark` / `text.onLight`,
   the type ladder (`caption` … `display`), the 8 pt grid (`space(n)`, `spacing`), `radius`, `touch` (48) and
   `safeArea` (16 side, 48 top, 150 bottom on the desktop). Stay inside them unless the owner asks for something else.
+- **Full screen** (an immersive desktop, e.g. a dark wallpaper feed): `home.setChromeHidden(true)` (or `setChromeHidden`
+  from `liveKit`) hides Home's white bottom arc and page dots over the desktop page. Call it on mount next to
+  `setStatusBarStyle`: after every hot cut, undo or fallback Home shows them again unless the new code asks again.
+- **Keep `home.reportReady()`** when you rewrite `LiveHomeRoot.tsx`: each hot cut keeps the old frame on screen and
+  cross-fades to the new one when it reports ready (2.5 s at most without it).
 - **Data** never goes into the code: a value that will change is a bus topic, so the next update is a `livedata/set`
   instead of another `liveui/apply`.
 - **The island** around the camera cutout is SystemUI's native Dynamic Island (`system/island`, `taku.island.v2`

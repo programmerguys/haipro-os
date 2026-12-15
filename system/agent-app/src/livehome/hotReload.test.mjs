@@ -47,6 +47,8 @@ test('useLiveData, openApp and the design tokens stay in the base bundle (LiveHo
   assert.match(kit, /^import \* as tokens from '\.\.\/liveshell\/designTokens';$/m);
   assert.match(kit, /export function openApp\(packageName: string, activityName\?: string\): Promise<HomeResult> \{\n {2}return home\.launchApp\(packageName, activityName\);/);
   assert.match(kit, /^export \{armLayoutTransition\} from '\.\/HotReload';$/m);
+  // Full screen: a hot-cut file hides Home's bottom arc and page dots through liveKit (native: LiveChrome.kt).
+  assert.match(kit, /export function setChromeHidden\(hidden: boolean\): Promise<HomeResult> \{\n {2}return home\.setChromeHidden\(hidden\);/);
   // The pill itself reads the bus through useLiveData: the module is bundled even if liveKit's imports changed.
   assert.match(hot, /^import \{useLiveData\} from '\.\.\/liveshell\/useLiveData';$/m);
 });

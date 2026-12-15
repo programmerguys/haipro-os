@@ -53,6 +53,13 @@ export interface HomeBridge {
    * the native default). src/liveshell/designTokens.ts `themeFor(bg).statusBar` picks the readable one.
    */
   setStatusBarStyle(style: StatusBarStyle): Promise<HomeResult>;
+  /**
+   * `true` hides Home's stock bottom edge over the live desktop page: the glass arc of the AI entry strip and the page
+   * dots, for a full-screen (immersive) desktop such as a dark wallpaper feed. `false`, the default, keeps them. Home
+   * shows them again on every way back to the native desktop, and after a hot cut unless the new code asks again by
+   * its first frame: call it on mount, in the same `useEffect` as `setStatusBarStyle`.
+   */
+  setChromeHidden(hidden: boolean): Promise<HomeResult>;
 }
 
 export type StatusBarStyle = 'light' | 'dark';
@@ -73,6 +80,8 @@ export interface HomeBridgeNative {
   openControlCenter?(): string;
   /** Absent on APKs older than the Living OS primitives. */
   setStatusBarStyle?(style: string): string;
+  /** Absent on APKs older than the hot-cut cross-fade (LiveChrome.kt). */
+  setChromeHidden?(hidden: boolean): string;
 }
 
 export const LIVE_APP_TOOLS = ['clock', 'calc', 'files', 'settings'] as const;
@@ -212,6 +221,11 @@ export function createHomeBridge(nativeModule: HomeBridgeNative | null | undefin
       if (typeof native.setStatusBarStyle !== 'function') return {ok: false, error: 'UNSUPPORTED'};
       return guarded(async () => native.setStatusBarStyle!(style));
     },
+    async setChromeHidden(hidden) {
+      if (typeof hidden !== 'boolean') return {ok: false, error: 'BAD_ARGUMENT'};
+      if (typeof native.setChromeHidden !== 'function') return {ok: false, error: 'UNSUPPORTED'};
+      return guarded(async () => native.setChromeHidden!(hidden));
+    },
   };
 }
 
@@ -264,6 +278,10 @@ export function createMockHomeBridge(apps: readonly HomeApp[] = SAMPLE_APPS): Mo
     async setStatusBarStyle(style) {
       if (style !== 'light' && style !== 'dark') return {ok: false, error: 'STYLE_UNKNOWN'};
       calls.push(`setStatusBarStyle:${style}`); return {ok: true};
+    },
+    async setChromeHidden(hidden) {
+      if (typeof hidden !== 'boolean') return {ok: false, error: 'BAD_ARGUMENT'};
+      calls.push(`setChromeHidden:${hidden}`); return {ok: true};
     },
     onPackagesChanged(listener) {
       listeners.add(listener);

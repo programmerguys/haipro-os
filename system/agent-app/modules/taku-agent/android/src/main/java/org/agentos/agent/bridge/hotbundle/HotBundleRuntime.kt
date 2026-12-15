@@ -142,6 +142,9 @@ object HotBundleRuntime {
     try { org.agentos.agent.bridge.shells.FiveShells.install(application) } catch (e: Exception) { Log.w(TAG, "five shells off: ${e.message}") }
     // The -1 page's broker windows (SurfaceControlViewHost) are rebuilt around each reload, never restarted in place.
     reloadParticipants.add(minusOneReloads)
+    // Owners in other modules (Taku Home's live desktop: a still of its last frame across the cut) join via ReactReloads.
+    ReactReloads.log = { message, error -> Log.w(TAG, message, error) }
+    reloadParticipants.add(ReactReloads.relay)
     val created = try { createManager(application) } catch (e: Exception) {
       Log.w(TAG, "hot bundles off: ${e.message}")
       return

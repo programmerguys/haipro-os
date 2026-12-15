@@ -44,6 +44,7 @@ object LiveHomeRuntime {
   internal fun closeFromGolden(reason: String) {
     // Also when no desktop is listening right now: the next resume must not re-apply the live desktop's icons.
     LiveStatusBar.reset()
+    LiveChrome.reset()
     _signals.tryEmit(Signal.Fallback(reason))
   }
 
@@ -56,6 +57,7 @@ object LiveHomeRuntime {
     switch(context).trip("js:$reason")
     // The golden native desktop is light: its dark icons come back with it.
     LiveStatusBar.reset()
+    LiveChrome.reset()
     _signals.tryEmit(Signal.Fallback(reason))
   }
 }

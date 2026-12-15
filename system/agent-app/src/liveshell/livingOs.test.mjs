@@ -117,6 +117,22 @@ test('HomeBridge.setStatusBarStyle accepts only light/dark and degrades on old A
   assert.deepEqual(seen, ['light']);
 });
 
+test('HomeBridge.setChromeHidden takes a boolean, records it, and degrades on old APKs', async () => {
+  const mock = createMockHomeBridge();
+  assert.deepEqual(await mock.setChromeHidden(true), {ok: true});
+  assert.deepEqual(await mock.setChromeHidden('yes'), {ok: false, error: 'BAD_ARGUMENT'});
+  assert.deepEqual(mock.calls.filter(call => call.startsWith('setChromeHidden')), ['setChromeHidden:true']);
+  const old = createHomeBridge({});
+  assert.deepEqual(await old.setChromeHidden(false), {ok: false, error: 'UNSUPPORTED'});
+  const seen = [];
+  const current = createHomeBridge({setChromeHidden: hidden => { seen.push(hidden); return JSON.stringify({ok: true}); }});
+  assert.equal((await current.setChromeHidden(true)).ok, true);
+  assert.equal((await current.setChromeHidden(false)).ok, true);
+  assert.deepEqual(seen, [true, false]);
+  const throwing = createHomeBridge({setChromeHidden: () => { throw new Error('gone'); }});
+  assert.equal((await throwing.setChromeHidden(true)).ok, false);
+});
+
 // ---- ③ the island is SystemUI's, not ours ----------------------------------------------------------------------
 
 // The camera-cutout island is SystemUI's (system/island, `taku.island.v2` notifications). The RN band-window island

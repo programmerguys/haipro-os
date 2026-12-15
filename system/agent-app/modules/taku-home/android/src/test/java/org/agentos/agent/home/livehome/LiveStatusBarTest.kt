@@ -44,7 +44,7 @@ class LiveStatusBarTest {
     val fallBack = host.substring(host.indexOf("private fun fallBack()"), host.indexOf("private fun stopSurface()"))
     assertTrue("fallBack (watchdog, native failure, JS and golden signals) resets", fallBack.contains("LiveStatusBar.reset()"))
     assertTrue("a null host (switch off, breaker tripped) resets",
-      host.contains("createLive(activity, topInset, bottomInset).also { if (it == null) LiveStatusBar.reset() }"))
+      host.contains("createLive(activity, topInset, bottomInset).also { if (it == null) { LiveStatusBar.reset(); LiveChrome.reset() } }"))
     val runtime = File("src/main/java/org/agentos/agent/home/livehome/LiveHomeRuntime.kt").readText()
     assertTrue(runtime.contains("private val goldenCloser: (String) -> Unit = { reason -> closeFromGolden(reason) }"))
   }

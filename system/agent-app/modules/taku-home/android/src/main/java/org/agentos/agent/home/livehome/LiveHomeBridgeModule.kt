@@ -38,6 +38,10 @@ import org.json.JSONObject
  *   live switch allows it).
  * - `setStatusBarStyle(style)` → `{ok, error?}`: `light` (light icons, for a dark live desktop) or `dark` (dark
  *   icons, Home's native default); LiveStatusBar.kt.
+ * - `setChromeHidden(hidden)` → `{ok}`: true hides Home's stock bottom edge (the glass arc of the AI entry strip and
+ *   the page dots) while the live desktop page is on screen, for a full-screen live desktop; false (the default) keeps
+ *   it. Home brings it back on every way to the native desktop, and after a hot cut unless the new tree asks again
+ *   by its first frame; LiveChrome.kt.
  * - event `onPackagesChanged` `{packageName, change}` after the catalog took the install/removal/update.
  */
 class LiveHomeBridgeModule : Module() {
@@ -121,6 +125,11 @@ class LiveHomeBridgeModule : Module() {
 
     Function("setStatusBarStyle") { style: String? ->
       if (LiveStatusBar.request(style)) ok() else error("STYLE_UNKNOWN")
+    }
+
+    Function("setChromeHidden") { hidden: Boolean ->
+      LiveChrome.request(hidden)
+      ok()
     }
 
     OnStartObserving(EVENT_PACKAGES_CHANGED) { watchPackages(context) }
