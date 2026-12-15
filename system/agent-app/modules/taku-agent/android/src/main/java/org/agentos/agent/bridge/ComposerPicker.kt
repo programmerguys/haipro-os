@@ -38,7 +38,7 @@ import java.io.IOException
  * attached to the draft the system gateway holds. [onAttached] then tells React which
  * conversation's draft changed, since the promise that asked may no longer have a listener.
  *
- * Without the conversation Activity in front (Taku Home's -1 page asks), the picker is hosted by
+ * Without the conversation Activity in front, the picker is hosted by
  * [ComposerPickerHostActivity] instead: a transparent Activity in a task of its own that owns the
  * result registry for the picker, the camera and the camera permission, and finishes as soon as the
  * pick is answered, so Home stays where it was and the conversation Activity never comes forward

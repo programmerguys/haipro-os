@@ -19,6 +19,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.agentos.agent.home.apps.AppCatalog
 import org.agentos.agent.home.apps.LaunchableApp
+import org.agentos.agent.bridge.StandaloneAgent
 import org.json.JSONObject
 
 /**
@@ -42,6 +43,9 @@ import org.json.JSONObject
  *   the page dots) while the live desktop page is on screen, for a full-screen live desktop; false (the default) keeps
  *   it. Home brings it back on every way to the native desktop, and after a hot cut unless the new tree asks again
  *   by its first frame; LiveChrome.kt.
+ * - `openAgent()` → `{ok, error?}`: Taku, the standalone Agent (the conversation Activity, brought back as it was left;
+ *   StandaloneAgent). The one way a live desktop opens the Agent, and the way back for a full-screen desktop that hid
+ *   the AI entry with `setChromeHidden(true)`. `LAUNCH_FAILED` when the Activity could not be started.
  * - event `onPackagesChanged` `{packageName, change}` after the catalog took the install/removal/update.
  */
 class LiveHomeBridgeModule : Module() {
@@ -130,6 +134,10 @@ class LiveHomeBridgeModule : Module() {
     Function("setChromeHidden") { hidden: Boolean ->
       LiveChrome.request(hidden)
       ok()
+    }
+
+    Function("openAgent") {
+      if (StandaloneAgent.open(context, StandaloneAgent.SOURCE_LIVE_DESKTOP)) ok() else error("LAUNCH_FAILED")
     }
 
     OnStartObserving(EVENT_PACKAGES_CHANGED) { watchPackages(context) }

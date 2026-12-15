@@ -8,13 +8,12 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * The five OS touch points that show the one hot runtime ("one core, five shells"). Each shell is one
+ * The OS touch points that show the one hot runtime ("one core, five shells"; the fifth, Home's -1 page, was removed
+ * with the -1 page itself: the Agent is the standalone conversation Activity, which needs no shell). Each shell is one
  * entry in [SurfaceLazyInvalidationRegistry] under [surfaceId]; [flagFile] is its opt-in switch in the
  * app's files dir (see [FiveShellFlags]).
  */
 enum class OsShell(val surfaceId: String, val flagFile: String) {
-  /** Home's -1 page: a `MinusOneFeed` ReactSurface served by the surface broker. */
-  MINUS_ONE("shell:minus-one", "minus_one_surface"),
   /** The live capsule on the desktop: L1 GenUI AST natively, or an L2 ReactSurface. */
   DESKTOP_CAPSULE("shell:desktop-capsule", "shell_desktop_capsule"),
   /** The agent sidebar that slides in from a screen edge over any app. */

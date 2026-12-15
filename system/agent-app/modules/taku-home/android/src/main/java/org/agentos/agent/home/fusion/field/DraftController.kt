@@ -244,7 +244,7 @@ object DraftController {
     return s
   }
 
-  /** The card leaves and the draft parks (the -1 page shows it; Insert still works from there or on re-invocation). */
+  /** The card leaves and the draft parks (Insert still works on re-invocation). */
   private fun leave(state: State, card: Card, params: Params, effects: MutableList<Effect>): State {
     effects += Effect.Park(card.draft.id, params.parkMinutes)
     return state.copy(card = null, settled = state.settled + card.draft.id)
@@ -269,7 +269,7 @@ object DraftController {
     val elsewhere = section.foreground != null && section.foreground != d.pkg
     val gone = d.anchor?.error != null
     if (late || elsewhere || gone) {
-      // Not the moment: no pop, the draft waits on the -1 page.
+      // Not the moment: no pop, the draft parks.
       effects += Effect.Park(d.id, params.parkMinutes)
       return state.copy(settled = state.settled + d.id)
     }

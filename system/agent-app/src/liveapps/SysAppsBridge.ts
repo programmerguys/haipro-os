@@ -190,7 +190,6 @@ export const SAMPLE_TREE: MockTree = {
 
 export const SAMPLE_SLOTS: LiveSlot[] = [
   {id: 'home', label: 'Desktop', state: 'live', bundle: 'a17abddd'},
-  {id: 'minus-one', label: '-1 page', state: 'native', bundle: null},
   {id: 'lock-canvas', label: 'Lock canvas', state: 'trial', bundle: 'a17abddd'},
   {id: 'sys-apps', label: 'System tools', state: 'live', bundle: 'a17abddd'},
 ];

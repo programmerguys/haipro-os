@@ -1,7 +1,8 @@
 # policy/* — 系统策略表热下发 (Live Policy Bus)
 
-Policy tables (`haipro.policy/1`) change how the phone behaves without a new APK: the -1 page's keyboard focus
-today, SystemUI / Launcher3 / system_server ports later. The broker is the only writer. It checks a table with the
+Policy tables (`haipro.policy/1`) change how the phone behaves without a new APK: SystemUI / Launcher3 /
+system_server ports, and the builtin `home.minusone.ime-focus` table (still accepted by the kernel, but inert: Home's
+-1 page, the only host that read it, was removed). The broker is the only writer. It checks a table with the
 same kernel the hosts run, numbers it, hands it to the process that owns its port, waits up to 50 ms for that
 process's receipt, then keeps it (truth + the last 16 versions). A host tries a new table for `trial.ms` (default
 3 s) and rolls itself back on a fault; `pin` keeps a table even then.

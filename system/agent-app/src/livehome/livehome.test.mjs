@@ -442,8 +442,8 @@ test('every bridge call is wired: list, layout, package changes, launch, app inf
 test('the page adds nothing to the stock desktop: no header, clock, search, dock, mode switch or edge fade', () => {
   // subpages/ holds the boards an agent adds beside the icon page (empty registry as shipped: subpages.test.mjs).
   // HotReload.tsx/hotReloadModel.ts: the auto hot reload's pill and layout transition (hotReload.test.mjs);
-  // liveKit.ts: what a hot-cut file may import, kept in the base bundle.
-  assert.deepEqual(readdirSync(here).sort(), ['HomeBridge.ts', 'HotReload.tsx', 'LiveHomeParts.tsx', 'LiveHomeRoot.tsx', 'homeBridgeContract.ts', 'hotReload.test.mjs', 'hotReloadModel.ts', 'liveHomeGrid.ts', 'liveHomeTheme.ts', 'liveKit.ts', 'livehome.test.mjs', 'shots', 'subpages', 'subpages.test.mjs']);
+  // liveKit.ts: what a hot-cut file may import, kept in the base bundle (openAgent.test.mjs: its way to Taku).
+  assert.deepEqual(readdirSync(here).sort(), ['HomeBridge.ts', 'HotReload.tsx', 'LiveHomeParts.tsx', 'LiveHomeRoot.tsx', 'homeBridgeContract.ts', 'hotReload.test.mjs', 'hotReloadModel.ts', 'liveHomeGrid.ts', 'liveHomeTheme.ts', 'liveKit.ts', 'livehome.test.mjs', 'openAgent.test.mjs', 'shots', 'subpages', 'subpages.test.mjs']);
   for (const file of PAGE_FILES) {
     const source = read(file);
     assert.doesNotMatch(source, /Orbit|Masthead|ControlCapsule|SearchField|TextInput|EdgeBlur|PanResponder|useClock|clockText/, `${file}: nothing but the desktop`);

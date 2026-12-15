@@ -46,7 +46,7 @@
       android:noHistory="true" android:taskAffinity="">
       <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" /></intent-filter>
     </activity>
-    <!-- Hosts the composer's image / camera / file picker over Taku Home's -1 page
+    <!-- Hosts the composer's image / camera / file picker for a chat drawn outside the conversation Activity
          (ComposerPickerHostActivity). Its own task: the empty taskAffinity keeps it out of the
          conversation Activity's task, so a pick never brings that Activity over Home; excluded from and
          removed from recents; never noHistory, or the picker's result would have nobody to return to. -->
@@ -68,9 +68,6 @@
         <action android:name="org.agentos.agent.ACTION_UNLOCK_GOLDEN_SHELL" />
       </intent-filter>
     </receiver>
-    <!-- TakuSurfaceBroker: hands Home's -1 page a SurfacePackage of the hot core's MinusOneFeed
-         surface (modules/taku-home/surface-broker.contract.json). App-internal only. -->
-    <service android:name="org.agentos.agent.bridge.surface.TakuSurfaceBrokerService" android:exported="false" />
     <!-- Live shell notification shade (liveshell/notif/): inert until notification access is granted in Settings or
          with `cmd notification allow_listener org.agentos.agent/org.agentos.agent.bridge.liveshell.notif.LiveNotificationListenerService`. -->
     <service android:name="org.agentos.agent.bridge.liveshell.notif.LiveNotificationListenerService"

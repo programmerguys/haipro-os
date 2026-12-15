@@ -1,12 +1,13 @@
 ---
 name: haipro-live-os
-description: Live-OS on the HaiPro phone - the whole system UI is live React code the Agent writes (no prefab Feed or Panel) plus a live data bus; change system behaviour while it runs and undo it in one step. Use for 出行/专注/会议/生活模式 (活体副屏 src/livehome/subpages - 主桌面左右一滑的看板, 不动原版图标; 重塑主桌面, 锁屏, 控制中心), livemorph/* (Proactive 场景触发 - 航班/专注/早晚间, 秒级推 morph.* 数据 + 原版摄像头挖孔灵动岛, 定时规则, 一键清场), livedata/* (实时数据总线 - 航班, 倒计时, 专注, 日程, 天气 秒级刷新), policy/* (系统策略表热下发, 键盘焦点策略), shell/* (SystemUI / Launcher3 温切), hotpatch/* (在手机上直接改界面模块并热更), liveui/* (在手机上直接改任何界面的 TSX 源码 - 桌面, 控制中心, 锁屏与系统工具, 负一屏聊天页, 全套系统 UI - 本机编译签名热切; 个人分支版本管理 - 撤回上一版, 收藏, 切回历史版本, 导出), evolve/* (进化账本 - 提交, 撤销刚才的改动, 回到干净状态), 自动热重载 (用你自己的文件编辑工具直接改 liveui 工作区里的源码, 每次保存落盘即本机秒级热切 + 平滑过渡, 想让画面一步步长出来就分 2-3 次保存), 热重载, 热改系统, 改坏了撤销, 换回昨天那套.
+description: Live-OS on the HaiPro phone - the whole system UI is live React code the Agent writes (no prefab Feed or Panel) plus a live data bus; change system behaviour while it runs and undo it in one step. Use for 出行/专注/会议/生活模式 (活体副屏 src/livehome/subpages - 主桌面左右一滑的看板, 不动原版图标; 重塑主桌面, 锁屏, 控制中心), livemorph/* (Proactive 场景触发 - 航班/专注/早晚间, 秒级推 morph.* 数据 + 原版摄像头挖孔灵动岛, 定时规则, 一键清场), livedata/* (实时数据总线 - 航班, 倒计时, 专注, 日程, 天气 秒级刷新), policy/* (系统策略表热下发, 键盘焦点策略), shell/* (SystemUI / Launcher3 温切), hotpatch/* (在手机上直接改界面模块并热更), liveui/* (在手机上直接改任何界面的 TSX 源码 - 桌面, 控制中心, 锁屏与系统工具, Taku 独立 Agent 聊天界面, 全套系统 UI - 本机编译签名热切; 全屏活体桌面隐藏底部白弧后用 liveKit.openAgent() 挂一键呼出 Agent 的入口; 个人分支版本管理 - 撤回上一版, 收藏, 切回历史版本, 导出), evolve/* (进化账本 - 提交, 撤销刚才的改动, 回到干净状态), 自动热重载 (用你自己的文件编辑工具直接改 liveui 工作区里的源码, 每次保存落盘即本机秒级热切 + 平滑过渡, 想让画面一步步长出来就分 2-3 次保存), 热重载, 热改系统, 改坏了撤销, 换回昨天那套.
 ---
 
 # HaiPro Live-OS
 
-**The Living OS: there is no prefab Feed and no Panel any more.** Every live surface (the main desktop, the lock
-canvas, the pull-down control center, the four system tools and the -1 chat page)
+**The Living OS: there is no prefab Feed, no Panel and no -1 page any more.** Every live surface (the main desktop,
+the lock canvas, the pull-down control center, the four system tools and the Taku chat, which is the standalone Agent
+app the owner opens from Home's bottom entry, its desktop icon or a desktop's `openAgent()` button)
 is React code under `src/` that you write and hot-cut with `liveui/*`, and every number those surfaces show comes from
 the live data bus (`livedata/*`). Code changes rarely; data changes every second. Never reach for a card template:
 write the surface, then feed it. The Dynamic Island around the camera cutout is not one of them: it is SystemUI's
@@ -104,8 +105,8 @@ hot-cut on the phone by itself within about a second (compile, sign, swap), and 
   `liveui/apply {"summary":"…"}`, then `liveui/tag` if they like it.
 - `liveui/write` in your turn hot-cuts the same way, and `liveui/write` + `liveui/apply` keeps working exactly as
   before. Only files under `src/` of that folder count (no tests, `node_modules`, `android`/`ios`, `shots`); a path
-  outside it, or with `..`, is ignored. Import shared helpers (`useLiveData`, `openApp`, design tokens) from
-  `src/livehome/liveKit.ts` or their own modules: those are always in the base bundle.
+  outside it, or with `..`, is ignored. Import shared helpers (`useLiveData`, `openApp`, `openAgent`, design tokens)
+  from `src/livehome/liveKit.ts` or their own modules: those are always in the base bundle.
 
 ## Undo first
 
@@ -126,5 +127,5 @@ Each family documents its actions, fields and error codes in its own reference, 
 | `hotpatch/*` | [references/hotpatch.md](references/hotpatch.md) | TakuAgent UI modules, linked and signed on the phone |
 | `livemorph/*` | [references/livemorph.md](references/livemorph.md) | Proactive scenes: `morph.*` live data, SystemUI's camera-cutout island and an Agent signal in one call; morning/evening rules (off by default); one-call clear |
 | `livedata/*` | [references/livedata.md](references/livedata.md) | the live data bus: the values every live surface shows (flight, countdown, focus, agenda, weather, the feed's cards), updated in about a second with no compile |
-| `liveui/*` | [references/liveui.md](references/liveui.md) | any screen of the phone's UI from its TypeScript source (`src/`: desktop, control center, lock canvas and system tools, the -1 page and chat, every component), compiled, signed and hot-cut on the phone; every version kept on the owner's personal branch (undo, checkout, tag, export) |
+| `liveui/*` | [references/liveui.md](references/liveui.md) | any screen of the phone's UI from its TypeScript source (`src/`: desktop, control center, lock canvas and system tools, the Taku chat, every component), compiled, signed and hot-cut on the phone; every version kept on the owner's personal branch (undo, checkout, tag, export) |
 | `evolve/*` | [references/evolve.md](references/evolve.md) | the ledger over all of the above: commit, log, undo, checkout, clean |

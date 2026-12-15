@@ -1,5 +1,12 @@
 # Taku Home (`modules/taku-home`)
 
+> **No -1 page (2026-12-16).** Home has no -1 page any more: home page 0 is the leftmost page, and Taku (the
+> conversation Activity, `MainActivity`) is one global standalone entry, `StandaloneAgent`
+> (`../taku-agent/…/bridge/StandaloneAgent.kt`). It opens from a tap or a short swipe up on the AI entry at the bottom
+> (double tap still types and a hold still talks in Home's composer), its desktop icon, Live Lab, Fusion's fleet widget,
+> and a live desktop's `liveKit.openAgent()` (`TakuHomeBridge.openAgent`). The embedded -1 surface (`home/minusone/`,
+> `TakuSurfaceBroker`, `surface-broker.contract.json`, `files/minus_one_surface`) and the Ask Taku page are removed.
+>
 > **Living OS (2026-12-12).** The prefab Feed page, its React card renderer and the Panel pages are removed;
 > the feed provider stays as a data source mirrored onto the live data bus (`feed.cards`). Feed-page and Panel
 > sections below describe the removed UI and are kept for history; see CONTRACT.md's banner.
@@ -11,20 +18,20 @@ Design source: Figma “Taku Mobile OS”, frames 0, 0-0 … 0-5 and 4-1.
 | Piece | File |
 |---|---|
 | HOME activity, ReactHost lifecycle, unlock → home page 0 | `HomeActivity.kt` |
-| Pager (-1 \| home pages), drag page turns and scrolling, scene layer, status-bar edge blur | `ui/HomeScreen.kt` |
+| Pager (home pages only), drag page turns and scrolling, scene layer, status-bar edge blur | `ui/HomeScreen.kt` |
 | Home pages (page 0 with widgets), fixed icon grid with sliding icons, layout menu | `ui/LauncherPages.kt`, `ui/Widgets.kt`, `ui/AppIcons.kt` |
 | Icon drag-and-drop, icon menu, folders | `ui/AppDrag.kt`, `ui/LauncherOverlays.kt` |
 | Installed apps, home pages (model, storage), widget data | `apps/AppCatalog.kt`, `apps/HomePages.kt`, `apps/HomeLayoutRepository.kt`, `apps/HomeWidgets.kt` |
 | Agent access to apps/layout/widgets | `apps/HomeLayoutProvider.kt` |
 | Dust removal (0-4) | `ui/DustDissolve.kt` |
-| Bottom glass assistant entry (0-0 / 0-1) | `ui/AssistantEntry.kt` |
+| Bottom glass assistant entry (0-0 / 0-1): tap / swipe up opens Taku, double tap types, hold talks | `ui/AssistantEntry.kt` |
+| Taku, the standalone Agent (one launch for Home, Live Lab, Fusion and `openAgent()`) | `../taku-agent/android/src/main/java/org/agentos/agent/bridge/StandaloneAgent.kt` |
 | AGSL: progressive blur, edge refraction, bottom glass | `ui/effects/Shaders.kt` |
 | Card model, sources, repository, intents | `feed/*.kt` |
 | Agent access | `feed/HomeFeedProvider.kt` |
 | The feed on the live data bus (`feed.cards`) | `feed/FeedBusMirror.kt` |
 | JS bridge for the chat (voice effect view, bundled SVG assets, AI setup) | `TakuHomeModule.kt` |
 | Status bar icon style over the live desktop (`TakuHomeBridge.setStatusBarStyle`) | `livehome/LiveStatusBar.kt` |
-| The -1 page when the embedded chat is off: one Ask Taku invitation | `ui/AskTakuPage.kt` |
 | Live desktop (opt-in `files/live_home_surface`): `HomeBridge` module, switch + breaker, host of the React `LiveHomeRoot` on the main desktop page | `livehome/*.kt`, `../../src/livehome/` |
 | Live shell hosts beyond the desktop (same opt-in): pull down from just under the status bar on a desktop page → React control center (`livehome/LiveTopPull.kt`, `HomeActivity.dispatchTouchEvent`); `TakuHomeBridge.openLiveApp(tool)` / `openControlCenter()`. The hosts themselves (control center overlay launcher, lock canvas, system tools `liveapp://clock\|calc\|files\|settings`, 1.5 s first-frame watchdogs, per-surface breakers, adb entries) live in taku-agent | `../taku-agent/android/src/main/java/org/agentos/agent/bridge/livehosts/`, `…/liveshell/overlay/LiveControlCenterLauncher.kt` |
 | Design system: tokens, theme, components | `design/` (see `design/README.md`) |
@@ -35,8 +42,9 @@ Design source: Figma “Taku Mobile OS”, frames 0, 0-0 … 0-5 and 4-1.
 
 ## Pages
 
-`[-1: the conversation] ↔ [home 0] [home 1] …` (Living OS, 2026-12-12: no Feed page, no Panel pages). Unlock
-and the Home button show home page 0. Page dots show every page. There is no empty app page in reserve: one appears only
+`[home 0] [home 1] …` (Living OS, 2026-12-12: no Feed page, no Panel pages; 2026-12-16: no -1 page, swiping right
+on home page 0 stops at the edge, and the conversation is the standalone Agent). Unlock and the Home button show home
+page 0. Page dots show every page. There is no empty app page in reserve: one appears only
 while an icon is dragged past the last app page, and an app page other than 0 disappears once empty.
 
 * **Home page 0** (Figma 4-1): two widget rows (clock with 12 edge ticks and staggered digits,
@@ -61,32 +69,6 @@ while an icon is dragged past the last app page, and an app page other than 0 di
   Home at that exact ID. Rename, move, unpin and continue use the same native validation
   as the GUI. See the [Panel contract](../../../../docs/panel-rebuild-spec.md) and the
   [preinstalled command guide](../../../assistant/assets/skills/taku-open-access/SKILL.md).
-* **Embedded -1 page (opt-in, off by default)**: with `files/minus_one_surface` present
-  (`adb shell run-as org.agentos.agent touch files/minus_one_surface`, then restart Home; API 35+),
-  the feed page becomes a thin native shell (`home/minusone/`) around the hot core's
-  `MinusOneFeed` React surface, served through `TakuSurfaceBroker`
-  ([wire contract](surface-broker.contract.json); provider in
-  `modules/taku-agent/.../bridge/surface/`). The surface arrives as a
-  `SurfaceControlViewHost.SurfacePackage` in a `SurfaceView`; the shell blurs the wallpaper
-  once at a constant 60 px and the swipe animates alpha only (`MinusOneMotion`). Off-screen,
-  the provider stops drawing the surface. A failed or dead broker shows a light placeholder
-  and reconnects with exponential backoff (`MinusOneShellSession`); reconnects that come due
-  off-screen wait until the page is shown. Keyboard focus for the embedded field goes through
-  `ImeFocusProxy`. Granting focus moves window focus from Home's window to the embedded one, so
-  Home's resulting `onWindowFocusChanged(false)` is the handoff and keeps the keyboard; leaving
-  the page, the view detaching, Home pausing (app switch, lock), the keyboard closing, the field
-  blurring, or focus returning to Home's own window take focus back and hide it. These rules
-  are a hot policy table (Live-OS A2): `ImeFocusProxy` dispatches each event into the policy
-  kernel's `FsmMachine`, and the table `home.minusone.ime-focus`
-  ([built-in](../../../../spec/live-policy/tables/home.minusone.ime-focus.json), compiled in)
-  decides. A table renamed into `files/live_policy/home.minusone.ime-focus.json` takes effect at
-  the next event without a restart (`LivePolicy`, `bridge/liveos/policy/`); receipts go to
-  `files/live_policy/.status/`. Whatever the table says, `ImeFocusInvariants` releases focus
-  when the page or Home leaves (`IME_STUCK_GRANT`) and rolls back a table that flashes the
-  keyboard (`IME_FLAP`). Device demo: `flavors/haipro/liveos/demo/ime-focus-demo.sh`;
-  status: [`docs/live-os/status/A2.md`](../../../../docs/live-os/status/A2.md). Horizontal swipes that start on the surface are handed back to the pager.
-  Every Home → broker call is one-way. Both run in the app process today, because the one
-  React host lives there; the Binder contract does not assume the same process.
 * **Further home pages**: six rows of four, the height of page 0's widgets plus its three rows.
   Pages never scroll; a full page pushes its last icon to the next page.
 * **One scrolling page** (alternative): long-press empty home space → "Show all apps on one
@@ -95,8 +77,8 @@ while an icon is dragged past the last app page, and an app page other than 0 di
 * **Arranging** (iPhone-style): long-press an icon and drag. The icons slide aside to open a gap
   where the finger rests (cells are fixed, so the target never chases the animation). Resting
   over the middle of another app makes a folder (named from the apps' shared Android category),
-  over a folder joins it (a ring marks it). Resting at a side edge turns the page (not onto the
-  feed); past the last page an empty page appears. On one scrolling page the edges scroll. Drag
+  over a folder joins it (a ring marks it). Resting at a side edge turns the page (never left of
+  page 0); past the last page an empty page appears. On one scrolling page the edges scroll. Drag
   an app out of an open folder to move it; a folder of one becomes the app. New installs join
   the last page; uninstalled apps leave. Long-press and release instead opens the icon menu
   (App info, Uninstall for non-system apps; Ungroup for a folder).
@@ -697,9 +679,9 @@ Only the four core roles of Figma 4-1 (phone, browser, messaging, camera, whiche
 them) and unbranded AOSP utilities (`com.android.*` settings, clock, calendar, contacts, files,
 gallery, calculator) render as black glyphs on the glass backplates; Google, third-party and Taku
 apps keep their own icons. `apps/list` reports `glyphIcon` and the local `iconAsset` (or null
-when supplied by Android). Home never lists its own package's activities: the Taku
-conversation has no standalone icon and opens from the -1 page, the island, notifications,
-deep links and Fusion entries instead (`LauncherPresentation.listed`). On first launch page 0
+when supplied by Android). Of its own package's activities Home lists only Taku (the conversation,
+`MainActivity`: with no -1 page, its icon is one of the ways to the standalone Agent) and Live Lab, both as
+standalone icons outside the Taku folder (`LauncherPresentation.ownListed`). On first launch page 0
 lists every app with phone, browser, messaging and camera first, and the shipped Taku
 activities (when at least two are installed) in folder `builtin-taku`. After that it is an
 ordinary folder: drag apps in or out, rename it (`layout/rename-folder`), or ungroup it.

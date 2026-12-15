@@ -11,8 +11,9 @@ import androidx.activity.ComponentActivity
  *
  * - [Host.CONVERSATION]: the conversation Activity is resumed in front, so the picker opens over it
  *   (the original path, results parked in its registry across recreation).
- * - [Host.TRAMPOLINE]: anything else, in practice Taku Home's -1 page. The picker opens over Home
- *   through [ComposerPickerHostActivity], a transparent Activity in a task of its own. The
+ * - [Host.TRAMPOLINE]: anything else (a chat drawn outside the conversation Activity: Taku Home's -1 page was
+ *   the original one and is gone, so today only an Activity that is not resumed). The picker opens over whatever
+ *   is in front through [ComposerPickerHostActivity], a transparent Activity in a task of its own. The
  *   conversation Activity is never used here: launching from it while it is stopped behind Home (it
  *   may still be ReactHost's current Activity) would bring its whole task to the front over Home.
  */
@@ -90,9 +91,9 @@ internal object ComposerPickerHosting {
 }
 
 /**
- * Transparent, task-less stand-in for the conversation Activity while a composer picker opens over
- * Taku Home's -1 page: it owns the activity-result registry the system picker, camera and camera
- * permission answer to, then finishes, and its task goes with it, leaving Home exactly where it was.
+ * Transparent, task-less stand-in for the conversation Activity while a composer picker opens without it in
+ * front: it owns the activity-result registry the system picker, camera and camera permission answer to, then
+ * finishes, and its task goes with it, leaving whatever was in front exactly where it was.
  *
  * Manifest contract (pinned by ComposerPickerManifestTest): not exported, excluded from and removed
  * from recents, an empty taskAffinity so it never joins the conversation Activity's task, a

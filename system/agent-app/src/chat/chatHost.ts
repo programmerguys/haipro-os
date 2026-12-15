@@ -1,7 +1,9 @@
 /**
- * The window a conversation screen lives in. The same AgentChatScreen renders inside the conversation
- * Activity's Expo Router stack and inside Taku Home's embedded -1 page (src/minusone), which has no
- * router and shares the React host with the Activity. Everything the screen used to take from the
+ * The window a conversation screen lives in. AgentChatScreen renders inside the conversation Activity's Expo Router
+ * stack (Taku, the standalone Agent). The `minusOne` host is a chat outside that Activity, with no router, sharing
+ * the React host: Taku Home's embedded -1 page was the one such window and is removed (Home has no -1 page), so today
+ * it is only the detached default (ChatHostContext) for a screen rendered without a host. The rules below keep their
+ * -1 page wording because that is what they were written for. Everything the screen used to take from the
  * router or from "its" Activity window goes through this:
  *
  * - `focused`: owns hardware Back and the voice focus. Back on the -1 page belongs to Home, and the

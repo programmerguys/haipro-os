@@ -6,13 +6,12 @@ import java.util.concurrent.CopyOnWriteArrayList
  * An owner of React surfaces that must not be restarted in place by `ReactHost.reload`.
  *
  * The reload stops every surface still attached to the host, clears its view and starts the same
- * `ReactSurface` again on the new runtime. That is fine for a surface inside an Activity, but the -1
- * page's `MinusOneFeed` lives in a SurfaceControlViewHost window owned by the broker: restarted in place
- * it ran its JS (`Running "MinusOneFeed"`, first frame committed) and still drew nothing, while Home
- * kept the session LIVE. Such an owner stops its surfaces before the reload (they keep their last frame)
- * and builds fresh ones once the reload settled, the same path a cold start takes. Taku Home's live desktop joins
- * for another reason ([ReactReloads]): it keeps its surface restarted in place and only
- * covers it with a snapshot of the last frame until the new runtime draws.
+ * `ReactSurface` again on the new runtime. That is fine for a surface inside an Activity, but a surface in a window
+ * the host does not own (a SurfaceControlViewHost window, as the removed -1 page's broker had) restarted in place
+ * runs its JS and still draws nothing. Such an owner stops its surfaces before the reload (they keep their last
+ * frame) and builds fresh ones once the reload settled, the same path a cold start takes. Taku Home's live desktop
+ * joins for another reason ([ReactReloads]): it keeps its surface restarted in place and only covers it with a
+ * snapshot of the last frame until the new runtime draws.
  *
  * Both callbacks run on the main thread, one at a time.
  */

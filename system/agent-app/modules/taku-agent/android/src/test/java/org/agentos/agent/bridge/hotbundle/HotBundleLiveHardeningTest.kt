@@ -17,7 +17,7 @@ class HotBundleLiveHardeningTest {
   private val time = ManualScheduler()
   private val root by lazy { File(tmp.root, "files/hot_slots") }
   /** A sibling of hot_slots holding user state that no fuse may ever touch. */
-  private val minusOne by lazy { File(tmp.root, "files/minus_one_surface").apply { mkdirs(); File(this, "session.json").writeText("{\"keep\":true}") } }
+  private val userData by lazy { File(tmp.root, "files/user_data").apply { mkdirs(); File(this, "session.json").writeText("{\"keep\":true}") } }
 
   private fun manager(apk: String? = APK_1) =
     HotBundleSlotManager(root, HotBundleVerifier(signer.trust), { time.now }, apkFingerprint = apk)
@@ -63,7 +63,7 @@ class HotBundleLiveHardeningTest {
   }
 
   @Test fun anApkUpgradeClearsEverySlotAndRunsTheApkBundleButKeepsUserData() {
-    minusOne
+    userData
     val old = manager()
     old.ship("v1", 1)
     old.ship("v2", 5)
@@ -85,7 +85,7 @@ class HotBundleLiveHardeningTest {
     assertEquals("anti-rollback floor survives the reset", 5, state.rollbackFloor)
     assertEquals(setOf("bad"), upgraded.quarantined())
     assertTrue(slotDirs().isEmpty())
-    assertEquals("{\"keep\":true}", File(minusOne, "session.json").readText())
+    assertEquals("{\"keep\":true}", File(userData, "session.json").readText())
     val archive = File(root, HotBundleSlotManager.ARCHIVE_DIR).listFiles()!!.single()
     assertTrue(archive.readText().contains("\"v2\""))
     // And the next launch stays on the APK bundle without resetting again.
@@ -233,7 +233,7 @@ class HotBundleLiveHardeningTest {
   // ------------------------------------------------------------------------------ escape hatch
 
   @Test fun theEscapeHatchQuarantinesTheActiveBuildClearsTheSlotsAndLocks() {
-    minusOne
+    userData
     val m = manager()
     m.ship("v1", 1)
     m.ship("v2", 2)
@@ -246,7 +246,7 @@ class HotBundleLiveHardeningTest {
     assertEquals(2, m.state().goldenLock!!.indexAtLock)
     time.advance(10)
     assertEquals(Slot.BUILTIN, m.resolveForLaunch().slot)
-    assertEquals("{\"keep\":true}", File(minusOne, "session.json").readText())
+    assertEquals("{\"keep\":true}", File(userData, "session.json").readText())
     // Escaping again while already golden is harmless.
     assertEquals(Slot.BUILTIN, m.escapeToGolden("broadcast").to)
   }

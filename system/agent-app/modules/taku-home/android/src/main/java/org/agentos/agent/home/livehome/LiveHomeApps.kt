@@ -23,8 +23,8 @@ data class LiveHomeApp(
  * The pure half of the Home bridge: which [AppCatalog][org.agentos.agent.home.apps.AppCatalog] entries
  * JavaScript sees and how a `(packageName, activityName?)` request maps back to one of them. The live
  * desktop lists exactly what the native desktop lists ([LauncherPresentation.listed]), so this package's
- * own activities never appear and can never be launched through the bridge, except Live Lab
- * ([LauncherPresentation.ownListed]), which both desktops list.
+ * own activities never appear and can never be launched through the bridge, except Taku (the standalone Agent) and
+ * Live Lab ([LauncherPresentation.ownListed]), which both desktops list. `openAgent()` is the dedicated way to Taku.
  */
 object LiveHomeApps {
   /** The fully qualified activity class of a catalog key (`pkg/.Main` or `pkg/com.other.Main`). */
@@ -52,7 +52,7 @@ object LiveHomeApps {
 
   /**
    * The listed activity a launch/info/uninstall request names: the exact activity when given, else the
-   * package's first listed one. Null for anything not on the desktop, this package included.
+   * package's first listed one. Null for anything not on the desktop (of this package only Taku and Live Lab are).
    */
   fun resolve(apps: List<LaunchableApp>, homePackage: String, packageName: String, activity: String? = null): LaunchableApp? {
     if (packageName.isBlank()) return null

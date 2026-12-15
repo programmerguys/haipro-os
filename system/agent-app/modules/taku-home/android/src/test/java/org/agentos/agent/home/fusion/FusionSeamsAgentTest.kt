@@ -9,12 +9,13 @@ import org.agentos.agent.home.fusion.core.FusionTarget
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 
-/** The seams several parts share: per-part Agent ports, the target wire format, the -1 page request. */
+/** The seams several parts share: per-part Agent ports, the target wire format, the Home request (open the Agent). */
 class FusionSeamsAgentTest {
   @After fun tearDown() { FusionSeams.resetForTest(); FusionHost.resetForTest() }
 
@@ -72,13 +73,18 @@ class FusionSeamsAgentTest {
     assertTrue(FusionSurfaces.Cause.values().any { it.name == "UserSelectionMenu" })
   }
 
-  @Test fun theMinusOneRequestReachesThePageInOrder() {
-    assertNull(FusionHost.minusOneArrivals.value)
-    val request = FusionSeams.HomeRequest.MinusOne(tab = "chat", expandStrip = true)
-    FusionHost.arrivedMinusOne(request)
-    FusionHost.arrivedMinusOne(request)
-    assertEquals(request, FusionHost.minusOneArrivals.value!!.request)
-    assertEquals(2L, FusionHost.minusOneArrivals.value!!.sequence)
-    assertEquals(FusionSeams.HomeRequest.MinusOne(), FusionSeams.HomeRequest.MinusOne(null, false))
+  @Test fun thereIsNoMinusOneRequestAnyMoreOnlyOpenAgent() {
+    // Exhaustive without an else: a new request kind (or a returning MinusOne) fails to compile here.
+    for (request in listOf(FusionSeams.HomeRequest.Consumed, FusionSeams.HomeRequest.OpenAgent)) {
+      val label = when (request) {
+        FusionSeams.HomeRequest.Consumed -> "consumed"
+        FusionSeams.HomeRequest.OpenAgent -> "agent"
+      }
+      assertTrue(label.isNotEmpty())
+    }
+    val seams = java.io.File("src/main/java/org/agentos/agent/home/fusion/core/FusionSeams.kt").readText()
+    assertFalse(seams.contains("MinusOne"))
+    val host = java.io.File("src/main/java/org/agentos/agent/home/fusion/core/FusionHost.kt").readText()
+    assertFalse(host.contains("minusOneArrivals"))
   }
 }

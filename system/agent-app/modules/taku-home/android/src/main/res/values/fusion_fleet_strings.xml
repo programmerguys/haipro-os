@@ -27,5 +27,5 @@
   </plurals>
   <string name="fusion_fleet_row_description">%1$s, %2$s, %3$d running</string>
   <string name="fusion_fleet_online">online</string>
-  <string name="fusion_fleet_open">Open the run strip on the -1 page</string>
+  <string name="fusion_fleet_open">Open Taku</string>
 </resources>

@@ -15,7 +15,7 @@ Everything below uses the same data the notch draws from: the snapshot `fusion/s
 | `fusion/task/list` | — | `{tasks: [task…], counts: {running, needs, done}}`, the same list as the snapshot |
 | `fusion/task/get` | `taskId` | `{task, answer?}`; `answer` is `{askId, optionId, at}` once the card was answered |
 | `fusion/task/answer` | `taskId`, `askId`, `optionId` | Answers a needs card the way its button does. A phone question goes to its open card (the same path as tapping it in the chat). An event proposal: `approve` = `events/confirm`, `reject` = `events/decline`, `later` = `events/snooze` 60 min |
-| `fusion/task/hide` / `unhide` | `taskId` | Keeps the task off the notch whatever it does next. It stays in the -1 page |
+| `fusion/task/hide` / `unhide` | `taskId` | Keeps the task off the notch whatever it does next. It stays in `fusion/status` |
 | `fusion/task/open` | `taskId` | `{taskId, threadId, state}`. Opening an ended task counts as seeing it: it never lights again |
 | `fusion/task/track` | `taskId` | "Do it in the background": the line shows without the 20 s wait |
 | `fusion/task/inject` | `state` (`running needs done failed stopped`), `title`, `id` (`probe-…`, replaces that probe), `ageMs`, `threadId`, `progress {done,total}`, `needs {text, options: [label…]}`, `result`, `tracked` | A probe task (`source: "probe"`, in memory only) for tests and demos. Never inject unless the user asked for a test |

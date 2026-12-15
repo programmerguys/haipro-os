@@ -27,6 +27,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
+import org.agentos.agent.bridge.StandaloneAgent
 import org.agentos.agent.bridge.hotbundle.HotBundleRuntime
 import org.agentos.agent.bridge.livehosts.LiveSlots
 import org.agentos.agent.bridge.livehosts.LiveSurfaceGate
@@ -48,12 +49,15 @@ import org.json.JSONObject
  *    [LiveSurfaceGate], so with the master switch off it stays native, as on any phone; section 4 shows the switch.
  * 3. **Live data bus** ([LiveData]): every topic of the merged view (broker `bus.json` + the app's `local.json`) as
  *    it changes; pushes and clears Live Lab's own `livelab.*` topics (the broker's topics belong to `livedata/…`).
- * 4. **Switches and slots**: `files/live_home_surface`, `files/minus_one_surface`, each [LiveSlots] state and the hot
+ * 4. **Switches and slots**: `files/live_home_surface`, each [LiveSlots] state and the hot
  *    bundle (liveui) slot; turns the master switch on or off, and the golden fallback of every slot (back to the
  *    native shell until the switch is touched again).
  * 5. **Proactive & live subpages** ([LiveLabMorph]): one tap plays a whole Proactive scene (the NH968 departure, a
  *    25-minute focus session): the scene's live data, `livemorph/trigger` on the broker (or, where the broker refuses an
  *    app caller, the same scene on the phone alone) and SystemUI's island ([LiveMorphIsland]); one tap ends it.
+ *
+ * 0. **Taku Agent**: opens the standalone Agent (the conversation Activity, [StandaloneAgent]): with no -1 page, this
+ *    is one of its global entries, next to the desktop icon, Home's AI entry and a live desktop's `openAgent()`.
  *
  * Plain Views on purpose: no React, so the bench keeps working when the live shell it tests is broken.
  * The island's card buttons come back here ([onNewIntent]); they only move Live Lab's own test activity.
@@ -419,6 +423,11 @@ class LiveLabActivity : Activity() {
     renderSwitches()
   }
 
+  /** The standalone Agent, brought to the front as it was left (StandaloneAgent; no -1 page). */
+  private fun openAgent() {
+    log(if (StandaloneAgent.open(this, StandaloneAgent.SOURCE_LIVE_LAB)) "✓ 打开 Taku Agent" else "✗ 打开 Taku Agent 失败")
+  }
+
   private fun revertToNative() {
     val result = LiveSlots.goldenFallback(filesDir, LiveSlots.ALL, "livelab")
     log(if (result.optBoolean("ok")) "✓ 恢复原版：全部槽位 golden fallback，桌面/控制中心/锁屏/系统工具回到原生（再次开启总开关即恢复）"
@@ -429,7 +438,6 @@ class LiveLabActivity : Activity() {
   private fun renderSwitches() {
     val lines = mutableListOf<String>()
     lines += "$LIVE_HOME_FLAG：${flagText(LIVE_HOME_FLAG)}"
-    lines += "$MINUS_ONE_FLAG：${flagText(MINUS_ONE_FLAG)}"
     val hot = runCatching { JSONObject(HotBundleRuntime.statusJson()) }.getOrNull()
     val plan = hot?.optJSONObject("plan")
     val bundle = plan?.optString("buildId")?.takeIf { it.isNotEmpty() && it != "null" }?.take(12)
@@ -491,6 +499,10 @@ class LiveLabActivity : Activity() {
     }
     column.addView(text("Live Lab", 28f, FG, bold = true))
     column.addView(text("活体测试台 · 不连电脑，一键弹出原版挖孔灵动岛和各个活体界面", 13f, FG_DIM).apply { setPadding(0, dp(4), 0, dp(12)) })
+
+    column.addView(section("⓪ Taku Agent（独立呼出入口）", null, listOf(
+      "打开 Taku Agent" to ::openAgent,
+    ), accent = ACCENT))
 
     islandStatus = status()
     column.addView(section("① 原版摄像头挖孔灵动岛（SystemUI）", islandStatus, listOf(
@@ -609,7 +621,6 @@ class LiveLabActivity : Activity() {
 
   companion object {
     const val LIVE_HOME_FLAG = LiveSurfaceGate.MASTER_FLAG
-    const val MINUS_ONE_FLAG = "minus_one_surface"
     const val TEST_PREFIX = "livelab."
     const val TOPIC_PING = "livelab.ping"
     const val TOPIC_FLIGHT = "livelab.flight"

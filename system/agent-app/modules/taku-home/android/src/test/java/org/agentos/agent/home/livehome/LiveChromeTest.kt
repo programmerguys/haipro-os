@@ -52,7 +52,7 @@ class LiveChromeTest {
     assertEquals(0.75f, LiveChrome.hiddenProgress(true, home, 0.25f, home), 1e-6f)
     assertEquals("three quarters back from the next page", 0.75f, LiveChrome.hiddenProgress(true, home + 1, -0.75f, home), 1e-6f)
     assertEquals(0f, LiveChrome.hiddenProgress(true, home + 1, 0f, home), 0f)
-    assertEquals("the -1 page", 0f, LiveChrome.hiddenProgress(true, 0, 0f, home), 0f)
+    assertEquals("a page left of the live desktop", 0f, LiveChrome.hiddenProgress(true, 0, 0f, home), 0f)
     assertTrue(LiveChrome.interactive(0f))
     assertTrue(LiveChrome.interactive(0.49f))
     assertFalse("the live desktop owns the bottom edge", LiveChrome.interactive(0.5f))
@@ -85,7 +85,7 @@ class LiveChromeTest {
     assertTrue(bridge.contains("Function(\"setChromeHidden\") { hidden: Boolean ->\n      LiveChrome.request(hidden)"))
     val screen = File("src/main/java/org/agentos/agent/home/ui/HomeScreen.kt").readText()
     assertTrue(screen.contains("LiveChrome.hiddenProgress(liveHome.live && LiveChrome.bottomHidden, pager.currentPage, pager.currentPageOffsetFraction, PAGE_HOME)"))
-    assertTrue(screen.contains("visibility = { MinusOneMotion.entryAlpha(entryProgress()) * (1f - chromeProgress()) }, interactive = entryInteractive && chromeInteractive"))
+    assertTrue(screen.contains("visibility = { 1f - chromeProgress() }, interactive = chromeInteractive"))
     // The strip owns the arc, its hint and the page dots, all drawn with its visibility.
     val entry = File("src/main/java/org/agentos/agent/home/ui/AssistantEntry.kt").readText()
     assertTrue(entry.contains(".graphicsLayer { alpha = visibility() },"))

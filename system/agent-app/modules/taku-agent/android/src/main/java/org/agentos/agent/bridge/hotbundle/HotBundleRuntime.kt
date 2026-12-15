@@ -69,14 +69,10 @@ object HotBundleRuntime {
   /** Set by the surface owner (Taku Home's card pool) to detach off-screen surfaces before a cut. */
   @Volatile var surfaceController: SurfaceController? = null
   /**
-   * Surface owners rebuilt around every reload this runtime issues (hot cut, rollback, APK fallback)
-   * instead of being restarted in place: the -1 page's broker (see [ReloadParticipant]).
+   * Surface owners told around every reload this runtime issues (hot cut, rollback, APK fallback): today the owners
+   * outside this module that join through [ReactReloads] (Taku Home's live desktop). See [ReloadParticipant].
    */
   private val reloadParticipants = ReloadParticipants { message, error -> Log.w(TAG, message, error) }
-  private val minusOneReloads = object : ReloadParticipant {
-    override fun beforeReload() = org.agentos.agent.bridge.surface.MinusOneReloads.beforeReload()
-    override fun afterReload() = org.agentos.agent.bridge.surface.MinusOneReloads.afterReload()
-  }
   /** Set by the five-shell pool (bridge/shells/FiveShells): hears each cut's phases. Null by default. */
   @Volatile var cutListener: HotCutListener? = null
   /** Posts `onHotCutQuiesce {token, deadline}` to the JS runtime that owns this emitter. */
@@ -140,8 +136,6 @@ object HotBundleRuntime {
     if (manager != null) return
     // Opt-in only (files/five_shell_pool); off, nothing is created and no controller is set.
     try { org.agentos.agent.bridge.shells.FiveShells.install(application) } catch (e: Exception) { Log.w(TAG, "five shells off: ${e.message}") }
-    // The -1 page's broker windows (SurfaceControlViewHost) are rebuilt around each reload, never restarted in place.
-    reloadParticipants.add(minusOneReloads)
     // Owners in other modules (Taku Home's live desktop: a still of its last frame across the cut) join via ReactReloads.
     ReactReloads.log = { message, error -> Log.w(TAG, message, error) }
     reloadParticipants.add(ReactReloads.relay)

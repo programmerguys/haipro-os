@@ -11,7 +11,7 @@ import org.junit.Test
 class ComposerPickerRulesTest {
   @Test fun onlyAResumedConversationActivityHostsThePickerItself() {
     assertEquals(Host.CONVERSATION, ComposerPickerRules.host(conversationResumed = true))
-    // Home's -1 page: the conversation Activity is absent, or stopped behind Home.
+    // Anything else: the conversation Activity is absent, or stopped behind another window.
     assertEquals(Host.TRAMPOLINE, ComposerPickerRules.host(conversationResumed = false))
   }
 

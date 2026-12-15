@@ -18,8 +18,8 @@ import org.agentos.agent.bridge.liveos.state.AgentStateStore
 
 /**
  * Live-OS state cell `home/pager` (spec §3.4, spec/live-state/cells.json): Home comes back on the page it was on
- * after its process died or the APK was swapped, within the cell's 10-minute lifetime. -1 is the -1 page, n is home
- * page n.
+ * after its process died or the APK was swapped, within the cell's 10-minute lifetime. n is home page n. A saved -1
+ * (the -1 page, which no longer exists) or any page that is gone is not restored.
  *
  * Restored once per process, on the first composition, and only onto the page the pager started on: a page the
  * user (or onboarding) already moved to wins. Written when the pager settles. All store access is off the main
@@ -28,7 +28,6 @@ import org.agentos.agent.bridge.liveos.state.AgentStateStore
 private val restoredThisProcess = AtomicBoolean(false)
 private const val OPEN_WAIT_MS = 300L
 private const val PAGES_WAIT_MS = 1_000L
-private const val MINUS_ONE = -1
 
 @Composable
 internal fun RememberHomePage(controller: HomeController, pager: PagerState, enabled: Boolean) {
@@ -40,17 +39,17 @@ internal fun RememberHomePage(controller: HomeController, pager: PagerState, ena
         runCatching { AgentStateStore.cellsOrNull(OPEN_WAIT_MS)?.cell("home/pager", AgentCells.HOME_PAGER)?.get() }.getOrNull()
       }
       if (saved != null) {
-        val target = if (saved == MINUS_ONE) PAGE_MINUS_ONE else controller.pagerPage(saved)
+        val target = controller.pagerPage(saved)
         // Home pages load asynchronously: wait (briefly) until the target page exists and still is that home page.
-        val ready = withTimeoutOrNull(PAGES_WAIT_MS) {
-          snapshotFlow { controller.pageCount > target && (saved == MINUS_ONE || controller.homePageAt(target) == saved) }.first { it }
+        val ready = saved >= 0 && withTimeoutOrNull(PAGES_WAIT_MS) {
+          snapshotFlow { controller.pageCount > target && controller.homePageAt(target) == saved }.first { it }
         } != null
         if (ready && pager.currentPage == startPage && !pager.isScrollInProgress && target != startPage) pager.scrollToPage(target)
       }
     }
     snapshotFlow { pager.currentPage to pager.isScrollInProgress }
       .filter { !it.second }
-      .map { (page, _) -> if (page == PAGE_MINUS_ONE) MINUS_ONE else controller.homePageAt(page) }
+      .map { (page, _) -> controller.homePageAt(page) }
       .distinctUntilChanged()
       .collect { page ->
         if (page == null) return@collect

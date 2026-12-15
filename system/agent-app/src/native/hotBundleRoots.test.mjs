@@ -6,7 +6,7 @@ import {fileURLToPath} from 'node:url';
 
 // A TRIAL hot bundle is only marked COMMITTED once a React root reports its first frame
 // (useHotBundleFirstFrame -> hotBundleCommitReady). A root that forgets the hook leaves the
-// native watchdog waiting, so a surface opened alone (e.g. the -1 page) never commits its bundle.
+// native watchdog waiting, so a surface opened alone (e.g. the live desktop) never commits its bundle.
 const appDir = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 function source(relative) {
@@ -34,12 +34,13 @@ function assertReportsFirstFrame(label, text) {
 
 test('every AppRegistry root reports its first frame to the hot-bundle watchdog', () => {
   const roots = registeredRoots();
-  assert.deepEqual(roots.map(r => r.name).sort(), ['LiveControlCenter', 'LiveHomeRoot', 'LiveLockCanvasRoot', 'LiveSysAppsRoot', 'MinusOneFeed']);
+  // No `MinusOneFeed`: the -1 page is gone, the Agent is the router app (Taku, the standalone conversation Activity).
+  assert.deepEqual(roots.map(r => r.name).sort(), ['LiveControlCenter', 'LiveHomeRoot', 'LiveLockCanvasRoot', 'LiveSysAppsRoot']);
   for (const {name, path} of roots) assertReportsFirstFrame(`${name} (${path})`, source(path));
 });
 
-test('the -1 page root reports its first frame (regression)', () => {
-  assertReportsFirstFrame('MinusOneChatRoot', source('src/minusone/MinusOneChatRoot'));
+test('the -1 page root is gone with the page', () => {
+  assert.equal(existsSync(join(appDir, 'src', 'minusone')), false);
 });
 
 test('the expo-router app root reports its first frame', () => {
