@@ -45,6 +45,28 @@ class ReloadParticipantsTest {
     assertEquals(emptyList<String>(), log)
   }
 
+  @Test fun ownersOutsideTheModuleJoinThroughTheRelay() {
+    val log = ArrayList<String>()
+    val errors = ArrayList<String>()
+    ReactReloads.log = { message, _ -> errors += message }
+    val home = Recorder("home", log, throwOn = "before")
+    ReactReloads.join(home)
+    ReactReloads.join(home)
+    assertEquals(1, ReactReloads.size)
+    val runtime = ReloadParticipants()
+    runtime.add(ReactReloads.relay)
+    runtime.beforeReload(); runtime.afterReload()
+    assertEquals(listOf("home before", "home after"), log)
+    assertEquals("a throwing owner is logged, never stops the reload", listOf("reload participant failed in beforeReload"), errors)
+    ReactReloads.leave(home)
+    runtime.beforeReload()
+    assertEquals(2, log.size)
+    assertEquals(0, ReactReloads.size)
+    ReactReloads.log = { _, _ -> }
+    val source = File("src/main/java/org/agentos/agent/bridge/hotbundle/HotBundleRuntime.kt").readText()
+    assertTrue(source.contains("reloadParticipants.add(ReactReloads.relay)"))
+  }
+
   /**
    * The -1 page went blank after a hot cut because `ReactHost.reload` restarted its SurfaceControlViewHost
    * surface in place. Guard the wiring that prevents it: the runtime stops the participants in the same

@@ -47,6 +47,7 @@ import org.agentos.agent.home.minusone.MinusOneShellHost
 import org.agentos.agent.home.minusone.MinusOneSurfaceFlag
 import org.agentos.agent.home.minusone.MinusOneSurfaceLayer
 import org.agentos.agent.home.minusone.MinusOneSurfaceShell
+import org.agentos.agent.home.livehome.LiveChrome
 import org.agentos.agent.home.livehome.LiveHomeHost
 import org.agentos.agent.home.livehome.LiveHomeLifecycle
 import org.agentos.agent.home.livehome.LiveHomePage
@@ -271,8 +272,12 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
             // embedded page (the native Ask Taku page) it stays exactly as it is on every page.
             val entryProgress = { if (minusOne == null) 0f else MinusOneMotion.progress(pager.currentPage, pager.currentPageOffsetFraction, PAGE_MINUS_ONE) }
             val entryInteractive by remember(minusOne) { derivedStateOf { MinusOneMotion.entryInteractive(entryProgress()) } }
+            // A full-screen live desktop (TakuHomeBridge.setChromeHidden) hides the strip, arc and page dots, on its own
+            // page only: paging away fades them back. Read in the draw phase, like entryProgress.
+            val chromeProgress = { if (liveHome == null) 0f else LiveChrome.hiddenProgress(liveHome.live && LiveChrome.bottomHidden, pager.currentPage, pager.currentPageOffsetFraction, PAGE_HOME) }
+            val chromeInteractive by remember(liveHome) { derivedStateOf { LiveChrome.interactive(chromeProgress()) } }
             AssistantEntry(scene, controller, pager.pageCount, pager.currentPage, navInset, gestures,
-              visibility = { MinusOneMotion.entryAlpha(entryProgress()) }, interactive = entryInteractive)
+              visibility = { MinusOneMotion.entryAlpha(entryProgress()) * (1f - chromeProgress()) }, interactive = entryInteractive && chromeInteractive)
           }
           if (controller.editingHome) HomeEditingToolbar(controller, scene, statusInset)
         }

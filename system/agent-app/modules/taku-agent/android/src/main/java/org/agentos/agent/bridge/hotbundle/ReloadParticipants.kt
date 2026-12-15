@@ -10,7 +10,9 @@ import java.util.concurrent.CopyOnWriteArrayList
  * page's `MinusOneFeed` lives in a SurfaceControlViewHost window owned by the broker: restarted in place
  * it ran its JS (`Running "MinusOneFeed"`, first frame committed) and still drew nothing, while Home
  * kept the session LIVE. Such an owner stops its surfaces before the reload (they keep their last frame)
- * and builds fresh ones once the reload settled, the same path a cold start takes.
+ * and builds fresh ones once the reload settled, the same path a cold start takes. Taku Home's live desktop joins
+ * for another reason ([ReactReloads]): it keeps its surface restarted in place and only
+ * covers it with a snapshot of the last frame until the new runtime draws.
  *
  * Both callbacks run on the main thread, one at a time.
  */
@@ -19,6 +21,28 @@ interface ReloadParticipant {
   fun beforeReload()
   /** The reload Task settled (new runtime up, superseded or failed): build fresh surfaces on the host. */
   fun afterReload()
+}
+
+/**
+ * Where a surface owner outside this module joins every reload HotBundleRuntime issues (hot cut, rollback, APK
+ * fallback, escape) without depending on the hot bundle runtime itself: Taku Home's live desktop
+ * (taku-home livehome/LiveHomeHost.kt). [relay] is registered with the runtime's own participants at install.
+ */
+object ReactReloads {
+  /** Set by HotBundleRuntime at install; a throwing participant is logged and never stops the reload. */
+  @Volatile var log: (String, Throwable) -> Unit = { _, _ -> }
+  private val joined = ReloadParticipants { message, error -> log(message, error) }
+
+  val relay: ReloadParticipant = object : ReloadParticipant {
+    override fun beforeReload() = joined.beforeReload()
+    override fun afterReload() = joined.afterReload()
+  }
+
+  val size: Int get() = joined.size
+
+  fun join(participant: ReloadParticipant) = joined.add(participant)
+
+  fun leave(participant: ReloadParticipant) = joined.remove(participant)
 }
 
 /** The registered [ReloadParticipant]s; a throwing participant is logged and never stops the reload. */

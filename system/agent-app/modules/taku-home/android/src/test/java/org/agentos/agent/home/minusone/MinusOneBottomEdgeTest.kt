@@ -28,7 +28,8 @@ class MinusOneBottomEdgeTest {
 
   @Test fun theAiEntryFadesWithTheMinusOnePageAndLetsGoOfTouches() {
     assertTrue(homeScreen.contains("val entryProgress = { if (minusOne == null) 0f else MinusOneMotion.progress(pager.currentPage, pager.currentPageOffsetFraction, PAGE_MINUS_ONE) }"))
-    assertTrue(homeScreen.contains("visibility = { MinusOneMotion.entryAlpha(entryProgress()) }, interactive = entryInteractive)"))
+    // A full-screen live desktop multiplies in its own fade (LiveChrome); the -1 factor is unchanged.
+    assertTrue(homeScreen.contains("visibility = { MinusOneMotion.entryAlpha(entryProgress()) * (1f - chromeProgress()) }, interactive = entryInteractive && chromeInteractive)"))
     // Editing Home keeps its own page dots, untouched.
     assertTrue(homeScreen.contains("if (controller.editingHome) {\n            PageDots(pager.pageCount, pager.currentPage,"))
     assertTrue(entry.contains(".then(if (!interactive) Modifier else Modifier.pointerInput(gestures) {"))
