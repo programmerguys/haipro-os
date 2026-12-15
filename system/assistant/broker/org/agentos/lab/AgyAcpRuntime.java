@@ -296,10 +296,24 @@ final class AgyAcpRuntime {
          */
         default String projected(String thread, String turn, String item) { return null; }
         /**
-         * Streaming Live UI ({@link LiveUiStreamParser}): where the live-UI blocks of [thread]'s turn [turn] go, as the
-         * reply streams. Null (the default) leaves the reply untouched. Asked once per turn, on its first reply text.
+         * Live UI auto hot reload ({@link LiveUiEdits}): where [thread]'s turn [turn] reports every file agy's own
+         * edit tools finished writing. Null (the default) ignores them. Asked once per turn, when it starts (or on its
+         * first finished edit for a turn this broker re-attached).
          */
-        default LiveUiStreamParser.Sink liveUiStream(String thread, String turn) { return null; }
+        default LiveUiEdits liveUiEdits(String thread, String turn) { return null; }
+    }
+
+    /**
+     * The files agy's own file tools changed in one turn: {@code tool_call}/{@code tool_call_update} with an editing
+     * kind ({@link #editingTool}) that ended {@code completed}, each reported once with every target path the call
+     * named ({@link #toolPaths}). The host decides what a path means (LiveUiAutoApplyQueue hot-cuts the live-UI
+     * workspace's sources). Called on the connection's reader thread under the turn's monitor: an implementation only
+     * queues, never blocks, and a throw is logged and ignored (the turn never depends on it).
+     */
+    interface LiveUiEdits {
+        void edited(String path);
+        /** The turn ended with [status] (completed, interrupted, failed…): last chance to record the round. */
+        void finished(String status);
     }
 
     static final class AcpError extends IOException {
@@ -1365,9 +1379,13 @@ final class AgyAcpRuntime {
 
         /** Stage timings of this turn's first token, logged once it ends. */
         final TurnTimings timings = new TurnTimings();
-        /** Live-UI blocks in the reply ({@link Host#liveUiStream}); made on the first reply text, null when the host has none. */
-        private LiveUiStreamParser stream;
-        private boolean streamAsked;
+        /** Where finished file edits go ({@link Host#liveUiEdits}); null when the host has none. */
+        private LiveUiEdits edits;
+        private boolean editsAsked;
+        /** Target paths seen per tool call (a {@code tool_call} names them, its {@code tool_call_update} completes it). */
+        private final Map<String, Set<String>> toolTargets = new LinkedHashMap<>();
+        /** Tool calls whose finished edit was already reported (a repeated {@code completed} reports nothing again). */
+        private final Set<String> editsReported = new HashSet<>();
 
         // ---- durability (detached children only) ----
         /** Journal offset from which this turn's session updates belong to it. */
@@ -1395,8 +1413,7 @@ final class AgyAcpRuntime {
 
         Turn(TurnRequest request, long deadline) { this.request = request; this.thread = request.thread; this.turnId = request.turnId; this.deadline = deadline; }
 
-        /** The reply so far, with what the live-UI parser still holds back (finish() shows that same text). */
-        synchronized String reply() { return stream == null ? reply.toString() : reply + stream.held(); }
+        synchronized String reply() { return reply.toString(); }
 
         void toolIntent(String callId, boolean mutating) {
             lastToolEvent = System.nanoTime();
@@ -1547,7 +1564,31 @@ final class AgyAcpRuntime {
             }
         }
 
+        /** The host's edit sink for this turn, asked once ({@link Host#liveUiEdits}). */
+        private synchronized LiveUiEdits edits() {
+            if (!editsAsked) {
+                editsAsked = true;
+                try { edits = host.liveUiEdits(thread, turnId); }
+                catch (Exception unavailable) { System.err.println("agy live-UI edits unavailable: " + unavailable.getClass().getSimpleName()); }
+            }
+            return edits;
+        }
+
+        /** Every target of [call] goes to the host once the call finished as an edit; anything else is ignored. */
+        private void editFinished(String call, JSONObject tool, String status) {
+            if (!"completed".equals(status) || !editingTool(tool.optString("kind"), tool.optString("tool"))) return;
+            Set<String> targets = toolTargets.get(call);
+            if (targets == null || targets.isEmpty() || !editsReported.add(call)) return;
+            LiveUiEdits sink = edits();
+            if (sink == null) return;
+            for (String path : targets) {
+                try { sink.edited(path); }
+                catch (Exception lost) { System.err.println("agy live-UI edit not reported: " + lost.getClass().getSimpleName()); }
+            }
+        }
+
         void started() throws Exception {
+            edits(); // made now, so explicit liveui/write calls of this turn find it too
             JSONObject user = new JSONObject().put("id", turnId + "-user").put("type", "userMessage").put("content", request.userContent);
             JSONArray users = new JSONArray().put(user);
             for (int i = 0; i < request.extraUserContents.size(); i++)
@@ -1560,13 +1601,11 @@ final class AgyAcpRuntime {
             finished = true;
             // A question registered just before this point is withdrawn; none can register after it.
             stopPermissions();
+            if (edits != null) {
+                try { edits.finished(outcome.status); }
+                catch (Exception lost) { System.err.println("agy live-UI round not closed: " + lost.getClass().getSimpleName()); }
+            }
             try {
-                // What a block marker held back is shown now; the stream lane records the round.
-                if (stream != null) {
-                    stream.mute(quiet);
-                    String rest = stream.finish(outcome.status);
-                    if (!rest.isEmpty()) message(rest);
-                }
                 closeMessage();
                 closeReasoning();
                 for (JSONObject tool : tools.values()) if ("inProgress".equals(tool.optString("status"))) {
@@ -1606,31 +1645,6 @@ final class AgyAcpRuntime {
             reasoningItem = ""; currentReasoning = "";
         }
 
-        /** Reply text the chat shows: opens the message item when needed and streams [text] into it. */
-        private void message(String text) throws Exception {
-            closeReasoning();
-            if (messageItem.isEmpty()) {
-                messageItem = nextId("message");
-                emit("item/started", new JSONObject().put("item", new JSONObject().put("id", messageItem).put("type", "agentMessage").put("text", "").put("phase", JSONObject.NULL)));
-            }
-            currentMessage += text;
-            if (reply.length() < 1_000_000) reply.append(text);
-            emit("item/agentMessage/delta", new JSONObject().put("itemId", messageItem).put("delta", text));
-        }
-
-        private LiveUiStreamParser stream() {
-            if (!streamAsked) {
-                streamAsked = true;
-                try {
-                    LiveUiStreamParser.Sink sink = host.liveUiStream(thread, turnId);
-                    if (sink != null) stream = new LiveUiStreamParser(sink);
-                } catch (Exception unavailable) {
-                    System.err.println("agy live-UI stream unavailable: " + unavailable.getClass().getSimpleName());
-                }
-            }
-            return stream;
-        }
-
         /** One {@code session/update}. Runs on the connection's reader thread; dropped once the turn stopped. */
         synchronized void update(JSONObject update) throws Exception {
             delivered = true;
@@ -1642,14 +1656,14 @@ final class AgyAcpRuntime {
                     String text = content.optString("text");
                     if (text.isEmpty()) return;
                     timings.firstChunk();
-                    LiveUiStreamParser blocks = stream();
-                    if (blocks != null) {
-                        // Replay rebuilds what the chat showed without applying any block again.
-                        blocks.mute(quiet);
-                        text = blocks.feed(text);
-                        if (text.isEmpty()) return;
+                    closeReasoning();
+                    if (messageItem.isEmpty()) {
+                        messageItem = nextId("message");
+                        emit("item/started", new JSONObject().put("item", new JSONObject().put("id", messageItem).put("type", "agentMessage").put("text", "").put("phase", JSONObject.NULL)));
                     }
-                    message(text);
+                    currentMessage += text;
+                    if (reply.length() < 1_000_000) reply.append(text);
+                    emit("item/agentMessage/delta", new JSONObject().put("itemId", messageItem).put("delta", text));
                     return;
                 }
                 case "agent_thought_chunk": {
@@ -1692,6 +1706,9 @@ final class AgyAcpRuntime {
                     String status = update.optString("status");
                     boolean done = "completed".equals(status) || "failed".equals(status);
                     if (done) tool.put("status", status);
+                    Set<String> targets = toolTargets.computeIfAbsent(call, k -> new java.util.LinkedHashSet<>());
+                    toolPaths(update, targets);
+                    if (done) editFinished(call, tool, status);
                     emit(done ? "item/completed" : "item/started", new JSONObject().put("item", new JSONObject(tool.toString())));
                     return;
                 }
@@ -1735,6 +1752,69 @@ final class AgyAcpRuntime {
         }
 
         void stopPermissions() { for (CompletableFuture<String> answer : permissions) answer.complete("cancel"); }
+    }
+
+    // ---- finished file edits (Live UI auto hot reload) ---------------------------------------------
+
+    /** At most this many target paths are kept per tool call; longer paths are ignored. */
+    static final int MAX_TOOL_TARGETS = 16;
+    static final int MAX_TARGET_CHARS = 1024;
+    /** {@code rawInput} keys agy and other ACP agents name a file with (Antigravity: TargetFile; others: path…). */
+    static final List<String> TARGET_KEYS = List.of("Path", "path", "file_path", "filePath", "filepath", "TargetFile", "targetFile",
+            "target_file", "AbsolutePath", "absolutePath", "absolute_path", "file", "File", "destination", "Destination",
+            "new_path", "newPath", "old_path", "oldPath", "source", "Source");
+
+    /**
+     * True when a tool call of ACP [kind] (titled [title]) writes files: kinds {@code edit}, {@code delete} and
+     * {@code move}; with no kind (or {@code other}) a title that names a write. A wrong guess costs nothing: only a
+     * path inside the live-UI workspace's sources ever leads anywhere.
+     */
+    static boolean editingTool(String kind, String title) {
+        String k = kind == null ? "" : kind.trim().toLowerCase(java.util.Locale.ROOT);
+        if (k.equals("edit") || k.equals("delete") || k.equals("move")) return true;
+        if (!k.isEmpty() && !k.equals("other")) return false;
+        String t = title == null ? "" : title.toLowerCase(java.util.Locale.ROOT);
+        for (String word : new String[] {"write", "edit", "replace", "create", "delete", "remove", "rename", "move", "patch", "save"})
+            if (t.contains(word)) return true;
+        return false;
+    }
+
+    /**
+     * Adds every file path a {@code tool_call}/{@code tool_call_update} names to [into]: {@code locations[].path},
+     * {@code content[].path} of a {@code diff}, and the usual {@code rawInput} keys ({@link #TARGET_KEYS}; a
+     * {@code rawInput} sent as a JSON string is read too). Paths are taken verbatim (no resolving): the host checks them.
+     */
+    static void toolPaths(JSONObject update, Set<String> into) {
+        JSONArray locations = update.optJSONArray("locations");
+        if (locations != null) for (int i = 0; i < locations.length(); i++) {
+            JSONObject location = locations.optJSONObject(i);
+            if (location != null) addTarget(location.opt("path"), into);
+        }
+        JSONArray content = update.optJSONArray("content");
+        if (content != null) for (int i = 0; i < content.length(); i++) {
+            JSONObject part = content.optJSONObject(i);
+            if (part != null && "diff".equals(part.optString("type"))) addTarget(part.opt("path"), into);
+        }
+        Object raw = update.opt("rawInput");
+        if (raw instanceof String && ((String) raw).trim().startsWith("{")) {
+            try { raw = new JSONObject((String) raw); } catch (Exception notJson) { raw = null; }
+        }
+        if (raw instanceof JSONObject) {
+            JSONObject input = (JSONObject) raw;
+            for (String key : TARGET_KEYS) {
+                Object value = input.opt(key);
+                if (value instanceof JSONArray) {
+                    JSONArray many = (JSONArray) value;
+                    for (int i = 0; i < many.length(); i++) addTarget(many.opt(i), into);
+                } else addTarget(value, into);
+            }
+        }
+    }
+
+    private static void addTarget(Object value, Set<String> into) {
+        if (!(value instanceof String) || into.size() >= MAX_TOOL_TARGETS) return;
+        String path = ((String) value).trim();
+        if (!path.isEmpty() && path.length() <= MAX_TARGET_CHARS) into.add(path);
     }
 
     static final String RESTARTED = "The background service restarted before this turn finished. Check the results of any actions.";

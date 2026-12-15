@@ -74,8 +74,6 @@ final class LiveOsFamilies {
             // On-device self-evolve from source (LiveUiActions), on top of §4.3
             "liveui/status", "liveui/kit/install", "liveui/list", "liveui/read", "liveui/write", "liveui/apply",
             "liveui/revert", "liveui/history", "liveui/undo", "liveui/checkout", "liveui/tag", "liveui/export",
-            // Streaming Live UI (LiveUiStreamQueue): blocks of an agent's streamed reply, then the round as one version
-            "liveui/stream/apply", "liveui/stream/commit",
             // The Living OS live data bus (LiveDataActions): a live surface's numbers, without touching its code
             "livedata/set", "livedata/get", "livedata/list", "livedata/clear", "livedata/status",
             // Proactive context triggers (LiveMorphActions): a scene → morph.* live data + SystemUI's island + an Agent signal

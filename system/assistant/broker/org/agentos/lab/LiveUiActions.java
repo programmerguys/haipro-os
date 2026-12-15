@@ -35,16 +35,14 @@ import org.json.JSONObject;
  *   <tr><td>{@code liveui/list}</td><td>{@code prefix?}, {@code changed?}</td></tr>
  *   <tr><td>{@code liveui/read}</td><td>{@code path}, {@code baseline?}</td></tr>
  *   <tr><td>{@code liveui/write}</td><td>{@code path}, {@code content} | {@code delete: true}, {@code expectSha256?}</td></tr>
- *   <tr><td>{@code liveui/apply}</td><td>{@code summary?} (alias {@code note}), {@code waitMs?}, {@code dryRun?}, {@code force?}</td></tr>
+ *   <tr><td>{@code liveui/apply}</td><td>{@code summary?} (alias {@code note}), {@code waitMs?}, {@code dryRun?}, {@code force?},
+ *       {@code record?} (true; false ships without a version: the auto hot reload's intermediate cuts)</td></tr>
  *   <tr><td>{@code liveui/revert}</td><td>{@code paths?} (default: every file), {@code waitMs?}</td></tr>
  *   <tr><td>{@code liveui/history}</td><td>{@code limit?}</td></tr>
  *   <tr><td>{@code liveui/undo}</td><td>{@code steps?} (1), {@code waitMs?}</td></tr>
  *   <tr><td>{@code liveui/checkout}</td><td>{@code revId} | {@code tag} ({@code "factory"}: the factory UI), {@code rebase?}, {@code waitMs?}</td></tr>
  *   <tr><td>{@code liveui/tag}</td><td>{@code name}, {@code revId?} (default: the current version), {@code delete?}</td></tr>
  *   <tr><td>{@code liveui/export}</td><td>{@code revId?} | {@code tag?} (default: the current version), {@code content?} (true)</td></tr>
- *   <tr><td>{@code liveui/stream/apply}</td><td>{@code blocks: [{id, target?, action?, content?}]}, {@code turn?}, {@code waitMs?}
- *       (streaming Live UI: {@link LiveUiStreamQueue} sends each block of a reply as it closes)</td></tr>
- *   <tr><td>{@code liveui/stream/commit}</td><td>{@code summary?}, {@code turn?} (the round becomes one version)</td></tr>
  * </table>
  *
  * <p>Layering: this class owns only the source side. {@code liveui/apply} compiles every workspace file that
@@ -63,6 +61,11 @@ import org.json.JSONObject;
  * {@code summary}. {@code undo} and {@code checkout} write a recorded version back into the workspace and apply it
  * (no new version; the head moves); if it does not go live, the workspace is put back as it was. Edits that were never
  * applied are kept as a {@code draft} version before the workspace is replaced, so nothing typed is lost.
+ *
+ * <p>Auto hot reload ({@link LiveUiAutoApplyQueue}): during an agent turn, every source file that lands in the
+ * workspace (agy's own edit tools on {@link #workspaceDir}, or {@code liveui/write}) is hot-cut at once with
+ * {@code record: false}, and the turn's end records the round as one version. Outside a turn nothing changes:
+ * {@code liveui/write} then {@code liveui/apply} as before.
  *
  * <p>Storage, all root 0700 under {@code <evolveRoot>/liveui/}: {@code kits/<baseBuildId>/} (baseline + esbuild),
  * {@code workspace/} (the editable copy), {@code state.json} (kit, and what each file was when last applied),
@@ -128,6 +131,8 @@ final class LiveUiActions implements LiveOsFamilies.Family {
 
     File kitsDir() { return new File(config.root, "kits"); }
     File workspaceDir() { return new File(config.root, "workspace"); }
+    /** The phone's workspace ({@link #defaultConfig}): where agy's file tools edit live-UI sources. */
+    static File defaultWorkspaceDir() { return new File(defaultConfig().root, "workspace"); }
     File stateFile() { return new File(config.root, "state.json"); }
 
     @Override
@@ -139,10 +144,10 @@ final class LiveUiActions implements LiveOsFamilies.Family {
             case "liveui/kit/install": return installKit(args.optString("path", ""));
             case "liveui/list": return list(args.optString("prefix", ""), args.optBoolean("changed", false));
             case "liveui/read": return read(args.optString("path", ""), args.optBoolean("baseline", false));
-            case "liveui/write": return write(args);
+            case "liveui/write": return write(args, caller);
             case "liveui/apply":
                 return apply(args.optLong("waitMs", DEFAULT_WAIT_MS), args.optString("summary", args.optString("note", "")), args.optBoolean("dryRun", false),
-                        args.optBoolean("force", false), caller, null, Record.APPLY, false);
+                        args.optBoolean("force", false), caller, null, args.optBoolean("record", true) ? Record.APPLY : Record.NONE, false);
             case "liveui/revert": return revert(args.optJSONArray("paths"), args.optLong("waitMs", DEFAULT_WAIT_MS), caller);
             case "liveui/history": return history(args.optInt("limit", 50));
             case "liveui/undo": return undo(args.optInt("steps", 1), args.optLong("waitMs", DEFAULT_WAIT_MS), caller);
@@ -151,9 +156,6 @@ final class LiveUiActions implements LiveOsFamilies.Family {
             case "liveui/tag":
                 return tag(args.optString("name", args.optString("tag", "")), args.optString("revId", ""), args.optBoolean("delete", false));
             case "liveui/export": return export(args.optString("revId", args.optString("tag", "")), args.optBoolean("content", true));
-            case "liveui/stream/apply": return streamApply(args.optJSONArray("blocks"), args.optLong("waitMs", DEFAULT_WAIT_MS), caller);
-            case "liveui/stream/commit":
-                return apply(args.optLong("waitMs", DEFAULT_WAIT_MS), args.optString("summary", "streamed UI"), false, false, caller, null, Record.APPLY, false);
             default: throw new IllegalArgumentException("HAIPRO_ACTION_INVALID");
         }
     }
@@ -194,8 +196,9 @@ final class LiveUiActions implements LiveOsFamilies.Family {
                 else if (kit != null && !hpBase.equals(kit.baseBuildId)) problems.add("LIVE_UI_KIT_BASE_MISMATCH: live-UI kit " + kit.baseBuildId + ", evolve kit " + hpBase);
             }
             out.put("history", historyBrief());
-            if (kit != null) out.put("stream", streamBrief());
-            out.put("ready", problems.isEmpty()).put("problems", new JSONArray(problems)).put("roots", new JSONArray(LiveUiWorkspace.ROOTS));
+            out.put("ready", problems.isEmpty()).put("problems", new JSONArray(problems)).put("roots", new JSONArray(LiveUiWorkspace.ROOTS))
+                    // Where an agent's own file tools edit the sources (each save hot-cuts during its turn).
+                    .put("workspaceDir", workspaceDir().getPath());
             return out;
         } finally {
             lock.unlock();
@@ -283,7 +286,7 @@ final class LiveUiActions implements LiveOsFamilies.Family {
         }
     }
 
-    JSONObject write(JSONObject args) throws Exception {
+    JSONObject write(JSONObject args, String caller) throws Exception {
         String key = LiveUiWorkspace.checkPath(args.optString("path", ""));
         boolean delete = args.optBoolean("delete", false);
         Object content = args.opt("content");
@@ -304,12 +307,14 @@ final class LiveUiActions implements LiveOsFamilies.Family {
                     throw new HotPatchRejected("LIVE_UI_BASELINE_FILE", key + " is part of the base; put it back with liveui/revert instead of deleting it");
                 }
                 boolean existed = ws.delete(key);
-                return new JSONObject().put("path", key).put("deleted", existed).put("applied", false);
+                return new JSONObject().put("path", key).put("deleted", existed).put("applied", false)
+                        .put("autoApply", existed && LiveUiAutoApplyQueue.written(caller, key));
             }
             byte[] data = ((String) content).getBytes(StandardCharsets.UTF_8);
             ws.write(key, data);
+            // In an agent turn the write hot-cuts by itself (LiveUiAutoApplyQueue); else liveui/apply ships it.
             return new JSONObject().put("path", key).put("sha256", HotPatchSigner.sha256Hex(data)).put("size", data.length)
-                    .put("state", stateOf(k, key, data)).put("applied", false);
+                    .put("state", stateOf(k, key, data)).put("applied", false).put("autoApply", LiveUiAutoApplyQueue.written(caller, key));
         } finally {
             lock.unlock();
         }
@@ -442,259 +447,6 @@ final class LiveUiActions implements LiveOsFamilies.Family {
         } finally {
             lock.unlock();
         }
-    }
-
-    // ---------------------------------------------------------------------------------------------- streaming
-
-    /** The streaming board's folder (src/livehome/streamBlocks/, StreamingBlocksHost.tsx). */
-    static final String STREAM_DIR = "src/livehome/streamBlocks/";
-    static final String STREAM_REGISTRY = STREAM_DIR + "registry.ts";
-    static final String STREAM_BLOCKS = STREAM_DIR + "blocks/";
-    static final String STREAM_ORDER = "// @stream-order:";
-    /** Targets a block may name; each is a board in the app (only the live desktop's for now). */
-    static final Set<String> STREAM_TARGETS = Set.of("home");
-    static final int MAX_STREAM_BLOCKS = LiveUiStreamParser.MAX_BLOCKS_PER_TURN;
-    static final int MAX_STREAM_SOURCE_BYTES = 128 * 1024;
-
-    /** One streamed block, checked. */
-    private static final class StreamBlock {
-        final String id, target, action;
-        final byte[] source;
-        StreamBlock(String id, String target, String action, byte[] source) { this.id = id; this.target = target; this.action = action; this.source = source; }
-    }
-
-    /**
-     * Streaming Live UI ({@link LiveUiStreamParser}): puts the given blocks on the streaming board and hot-cuts them in,
-     * as one build. Each upsert is written to {@code streamBlocks/blocks/<id>.tsx} and listed in
-     * {@code streamBlocks/registry.ts} (first appearance fixes its place; an upsert of a known id replaces it in place);
-     * {@code remove} takes one out, {@code reset} all of them. No version is recorded here: {@code liveui/stream/commit}
-     * records the whole round once, so one {@code liveui/undo} takes it back.
-     *
-     * <p>A block never costs the stream: one that fails its checks is skipped; when the build does not go live
-     * (compile_failed, rolled_back, rejected) the board's files are put back exactly as they were and, for more than one
-     * block, each is tried alone, so only the bad one is left out. What was live stays live.
-     */
-    JSONObject streamApply(JSONArray blocks, long waitMs, String caller) throws Exception {
-        if (blocks == null || blocks.length() == 0) throw new HotPatchRejected("LIVE_UI_ARG_INVALID", "blocks: [{id, action, content}] is required");
-        if (blocks.length() > MAX_STREAM_BLOCKS) throw new HotPatchRejected("LIVE_UI_ARG_INVALID", "at most " + MAX_STREAM_BLOCKS + " blocks per call");
-        long t0 = System.nanoTime();
-        lock.lock();
-        try {
-            load();
-            LiveUiKit k = requireKit();
-            LiveUiWorkspace ws = workspace();
-            JSONArray results = new JSONArray();
-            List<StreamBlock> valid = new ArrayList<>();
-            for (int n = 0; n < blocks.length(); n++) {
-                JSONObject b = blocks.optJSONObject(n);
-                try {
-                    valid.add(checkBlock(b));
-                } catch (HotPatchRejected bad) {
-                    results.put(new JSONObject().put("id", b == null ? "" : b.optString("id")).put("action", b == null ? "" : b.optString("action", "upsert"))
-                            .put("status", "failed").put("code", bad.code).put("detail", bad.getMessage()));
-                }
-            }
-            JSONObject out = new JSONObject().put("baseBuildId", k.baseBuildId);
-            if (valid.isEmpty()) return out.put("outcome", "skipped").put("results", results).put("totalMs", ms(System.nanoTime() - t0));
-            Map<String, byte[]> before = streamFiles(ws);
-            JSONObject shipped = null;
-            String failure = null;
-            try {
-                stage(ws, k, valid);
-                shipped = apply(waitMs, "stream: " + streamNote(valid), false, false, caller, null, Record.NONE, false);
-                if (!goesLive(shipped)) failure = shipped.optString("outcome");
-            } catch (HotPatchRejected bad) {
-                restoreStream(ws, before);
-                if (laneLevel(bad.code)) throw bad; // busy, no kit, hot patcher off: the lane decides
-                failure = bad.code;
-                shipped = new JSONObject().put("outcome", "skipped").put("code", bad.code).put("detail", bad.getMessage());
-            }
-            if (failure == null) {
-                for (StreamBlock b : valid) results.put(streamResult(b, "applied", null, null));
-                return out.put("outcome", shipped.optString("outcome")).put("results", results).put("batch", valid.size())
-                        .put("firstFrameMs", shipped.opt("firstFrameMs")).put("compileMs", shipped.opt("compileMs"))
-                        .put("totalMs", ms(System.nanoTime() - t0));
-            }
-            restoreStream(ws, before);
-            if (valid.size() == 1) {
-                results.put(streamResult(valid.get(0), "failed", streamCode(shipped), shipped));
-                return out.put("outcome", failure).put("results", results).put("totalMs", ms(System.nanoTime() - t0));
-            }
-            // One at a time, in order: only the block(s) that break the build are left out.
-            String last = failure;
-            for (StreamBlock b : valid) {
-                Map<String, byte[]> step = streamFiles(ws);
-                JSONObject one;
-                try {
-                    stage(ws, k, List.of(b));
-                    one = apply(waitMs, "stream: " + streamNote(List.of(b)), false, false, caller, null, Record.NONE, false);
-                } catch (HotPatchRejected bad) {
-                    restoreStream(ws, step);
-                    if (laneLevel(bad.code)) throw bad;
-                    one = new JSONObject().put("outcome", "skipped").put("code", bad.code).put("detail", bad.getMessage());
-                }
-                if (goesLive(one)) { results.put(streamResult(b, "applied", null, null)); last = one.optString("outcome"); }
-                else { restoreStream(ws, step); results.put(streamResult(b, "failed", streamCode(one), one)); }
-            }
-            return out.put("outcome", last).put("results", results).put("batch", 1).put("totalMs", ms(System.nanoTime() - t0));
-        } finally {
-            lock.unlock();
-        }
-    }
-
-    /**
-     * A refusal about the lane, not the block (the hot patcher is busy, off, or has no kit for this base): no block
-     * could go live now, so the caller ({@link LiveUiStreamQueue}) hears it and waits or gives up. Any other refusal
-     * (a dependency the overlay cannot close, a board limit, …) is that block's alone.
-     */
-    static boolean laneLevel(String code) {
-        return Set.of("LIVE_UI_BUSY", "LIVE_UI_NO_KIT", "HOTPATCH_NOT_ENABLED", "HOTPATCH_NO_KIT", "LIVE_UI_KIT_BASE_MISMATCH").contains(code);
-    }
-
-    private static boolean goesLive(JSONObject shipped) {
-        String o = shipped.optString("outcome");
-        return o.equals("committed") || o.equals("pending") || o.equals("noop");
-    }
-
-    private static String streamCode(JSONObject shipped) {
-        if (shipped.has("code")) return shipped.optString("code");
-        String o = shipped.optString("outcome");
-        return o.equals("compile_failed") ? "LIVE_UI_COMPILE_FAILED" : o.equals("rolled_back") ? "LIVE_UI_ROLLED_BACK"
-                : o.equals("rejected") ? "LIVE_UI_REJECTED" : "LIVE_UI_" + o.toUpperCase(java.util.Locale.ROOT);
-    }
-
-    private static JSONObject streamResult(StreamBlock b, String status, String code, JSONObject shipped) throws Exception {
-        String s = status.equals("applied") && b.action.equals("remove") ? "removed" : status.equals("applied") && b.action.equals("reset") ? "reset" : status;
-        JSONObject r = new JSONObject().put("id", b.id).put("action", b.action).put("target", b.target).put("status", s);
-        if (code != null) r.put("code", code);
-        if (shipped != null) {
-            if (shipped.has("errors")) r.put("errors", shipped.get("errors"));
-            String detail = shipped.optString("detail", shipped.optString("hint", ""));
-            if (!detail.isEmpty()) r.put("detail", detail);
-        }
-        return r;
-    }
-
-    private static StreamBlock checkBlock(JSONObject b) throws Exception {
-        if (b == null) throw new HotPatchRejected("LIVE_UI_STREAM_BLOCK", "a block is an object {id, action, content}");
-        String action = b.optString("action", "upsert");
-        if (!action.equals("upsert") && !action.equals("remove") && !action.equals("reset")) {
-            throw new HotPatchRejected("LIVE_UI_STREAM_BLOCK", "action must be upsert, remove or reset");
-        }
-        String target = b.optString("target", "home");
-        if (!STREAM_TARGETS.contains(target)) throw new HotPatchRejected("LIVE_UI_STREAM_TARGET", "target '" + clip(target, 24) + "' is not a board; use home");
-        if (action.equals("reset")) return new StreamBlock("", target, action, null);
-        String id = LiveUiStreamParser.normalizeId(b.optString("id", ""));
-        if (!LiveUiStreamParser.ID.matcher(id).matches()) throw new HotPatchRejected("LIVE_UI_STREAM_ID", "id must match [a-z][a-z0-9-]{0,39}");
-        if (action.equals("remove")) return new StreamBlock(id, target, action, null);
-        Object content = b.opt("content");
-        if (!(content instanceof String) || ((String) content).trim().isEmpty()) {
-            throw new HotPatchRejected("LIVE_UI_STREAM_BLOCK", id + ": content (the block's whole TSX module) is required");
-        }
-        String text = (String) content;
-        byte[] source = text.getBytes(StandardCharsets.UTF_8);
-        if (source.length > MAX_STREAM_SOURCE_BYTES) throw new HotPatchRejected("LIVE_UI_STREAM_TOO_LARGE", id + " is over " + MAX_STREAM_SOURCE_BYTES + " bytes");
-        if (!java.util.regex.Pattern.compile("\\bexport\\s+default\\b").matcher(text).find()) {
-            throw new HotPatchRejected("LIVE_UI_STREAM_NO_DEFAULT", id + " has no `export default` component");
-        }
-        return new StreamBlock(id, target, action, source);
-    }
-
-    /** Writes the blocks and the registry they leave behind into the workspace (nothing is shipped here). */
-    private void stage(LiveUiWorkspace ws, LiveUiKit k, List<StreamBlock> blocks) throws Exception {
-        List<String[]> order = streamOrder(ws);
-        for (StreamBlock b : blocks) {
-            if (b.action.equals("reset")) {
-                for (String key : ws.snapshot().keySet()) if (key.startsWith(STREAM_BLOCKS)) ws.delete(key);
-                order.clear();
-                continue;
-            }
-            String key = STREAM_BLOCKS + b.id + ".tsx";
-            int at = -1;
-            for (int n = 0; n < order.size(); n++) if (order.get(n)[0].equals(b.id)) at = n;
-            if (b.action.equals("remove")) {
-                ws.delete(key);
-                if (at >= 0) order.remove(at);
-                continue;
-            }
-            if (at < 0 && order.size() >= MAX_STREAM_BLOCKS) {
-                throw new HotPatchRejected("LIVE_UI_STREAM_LIMIT", "the board holds at most " + MAX_STREAM_BLOCKS + " blocks; remove or reset first");
-            }
-            ws.write(key, b.source);
-            if (at < 0) order.add(new String[]{b.id, b.target});
-            else order.set(at, new String[]{b.id, b.target});
-        }
-        byte[] baseline = k.files.containsKey(STREAM_REGISTRY) ? k.baseline().read(STREAM_REGISTRY) : null;
-        ws.write(STREAM_REGISTRY, order.isEmpty() && baseline != null ? baseline : renderStreamRegistry(order).getBytes(StandardCharsets.UTF_8));
-    }
-
-    /** The registry's block order, read back from its {@value #STREAM_ORDER} line: [id, target] pairs. */
-    private static List<String[]> streamOrder(LiveUiWorkspace ws) throws Exception {
-        byte[] data = ws.read(STREAM_REGISTRY);
-        if (data == null) {
-            throw new HotPatchRejected("LIVE_UI_STREAM_REGISTRY", STREAM_REGISTRY + " is missing: this base has no streaming board (deploy a newer base)");
-        }
-        return parseStreamOrder(new String(data, StandardCharsets.UTF_8));
-    }
-
-    static List<String[]> parseStreamOrder(String registry) throws HotPatchRejected {
-        List<String[]> order = new ArrayList<>();
-        for (String line : registry.split("\n", -1)) {
-            if (!line.startsWith(STREAM_ORDER)) continue;
-            for (String entry : line.substring(STREAM_ORDER.length()).trim().split("\\s+")) {
-                if (entry.isEmpty()) continue;
-                int at = entry.indexOf('@');
-                String id = at < 0 ? entry : entry.substring(0, at), target = at < 0 ? "home" : entry.substring(at + 1);
-                if (!LiveUiStreamParser.ID.matcher(id).matches() || !STREAM_TARGETS.contains(target)) {
-                    throw new HotPatchRejected("LIVE_UI_STREAM_REGISTRY", STREAM_REGISTRY + " has a bad entry '" + clip(entry, 60) + "'; liveui/revert it");
-                }
-                order.add(new String[]{id, target});
-            }
-            return order;
-        }
-        throw new HotPatchRejected("LIVE_UI_STREAM_REGISTRY", STREAM_REGISTRY + " lost its " + STREAM_ORDER + " line; liveui/revert it");
-    }
-
-    /** registry.ts for this order (the empty order is the shipped file itself, see {@link #stage}). */
-    static String renderStreamRegistry(List<String[]> order) {
-        StringBuilder s = new StringBuilder();
-        s.append("/**\n")
-                .append(" * Streaming Live UI blocks (./streamModel.ts), written by the broker (liveui/stream/apply) as an agent's reply\n")
-                .append(" * streams them. Keep the `").append(STREAM_ORDER).append("` line: the broker reads the order back from it.\n")
-                .append(" */\n")
-                .append("import type {StreamBlock} from './streamModel';\n");
-        for (int n = 0; n < order.size(); n++) s.append("import Block").append(n).append(" from './blocks/").append(order.get(n)[0]).append("';\n");
-        s.append('\n').append(STREAM_ORDER);
-        for (String[] e : order) s.append(' ').append(e[0]).append('@').append(e[1]);
-        s.append('\n').append("export const streamBlocks: readonly StreamBlock[] = [");
-        if (order.isEmpty()) return s.append("];\n").toString();
-        s.append('\n');
-        for (int n = 0; n < order.size(); n++) {
-            s.append("  {id: '").append(order.get(n)[0]).append("', target: '").append(order.get(n)[1]).append("', component: Block").append(n).append("},\n");
-        }
-        return s.append("];\n").toString();
-    }
-
-    /** The streaming board's files (registry + blocks) as they are now; null for a file that is not there. */
-    private static Map<String, byte[]> streamFiles(LiveUiWorkspace ws) throws Exception {
-        Map<String, byte[]> out = new TreeMap<>();
-        for (Map.Entry<String, byte[]> e : ws.snapshot().entrySet()) if (e.getKey().startsWith(STREAM_BLOCKS)) out.put(e.getKey(), e.getValue());
-        out.put(STREAM_REGISTRY, ws.read(STREAM_REGISTRY));
-        return out;
-    }
-
-    /** Puts the board back exactly as {@code before} (blocks added since are deleted). */
-    private static void restoreStream(LiveUiWorkspace ws, Map<String, byte[]> before) throws Exception {
-        for (String key : ws.snapshot().keySet()) if (key.startsWith(STREAM_BLOCKS) && !before.containsKey(key)) ws.delete(key);
-        for (Map.Entry<String, byte[]> e : before.entrySet()) {
-            if (e.getValue() == null) ws.delete(e.getKey()); else ws.write(e.getKey(), e.getValue());
-        }
-    }
-
-    private static String streamNote(List<StreamBlock> blocks) {
-        List<String> names = new ArrayList<>();
-        for (StreamBlock b : blocks) names.add(b.action.equals("upsert") ? b.id : b.action + (b.id.isEmpty() ? "" : " " + b.id));
-        return brief(names);
     }
 
     // ---------------------------------------------------------------------------------------------- history
@@ -885,17 +637,6 @@ final class LiveUiActions implements LiveOsFamilies.Family {
                     .put("roots", new JSONArray(LiveUiWorkspace.ROOTS));
         } finally {
             lock.unlock();
-        }
-    }
-
-    /** The streaming board as it is in the workspace: its blocks in order, or why it cannot be read. */
-    private JSONObject streamBrief() throws Exception {
-        try {
-            JSONArray ids = new JSONArray();
-            for (String[] e : streamOrder(workspace())) ids.put(e[0]);
-            return new JSONObject().put("blocks", ids).put("registry", STREAM_REGISTRY);
-        } catch (Exception unreadable) {
-            return new JSONObject().put("error", String.valueOf(unreadable.getMessage()));
         }
     }
 

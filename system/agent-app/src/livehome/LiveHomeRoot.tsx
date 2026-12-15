@@ -10,9 +10,9 @@
  * Subpages: an agent can add whole boards beside the icon page (./subpages/), reached with one swipe; the icon page
  * itself stays exactly the stock one, and each board fails on its own (LiveSubpagePager's SubpageBoundary).
  *
- * Streaming Live UI: while an agent's reply streams live-UI blocks, each block that closes is hot-cut onto the streaming
- * board (./streamBlocks/), the first page right of the icons; across those cuts the desktop reopens on the board, where
- * seen blocks stay put and new ones spring in. Before the first block lands, a small breathing pill says so.
+ * Auto hot reload: every live-UI file an agent saves is hot-cut by the broker at once. Across each cut the desktop adds
+ * no frame of its own: the new runtime draws its first frame as it is, then lets layout changes glide for a moment
+ * (./HotReload.tsx useHotCutTransition), and a small pill under the status bar says while a cut is on its way.
  *
  * Safety: Home keeps its native desktop on top until `home.reportReady()` (the first frame that shows
  * the apps with their icons drawn); a long press on empty space offers the way back to the native
@@ -32,36 +32,18 @@ import {themeFor} from '../liveshell/designTokens';
 import {liveSubpages} from './subpages/registry';
 import {arrangeSubpages, desktopOnly} from './subpages/subpageModel';
 import {LiveSubpagePager} from './subpages/LiveSubpagePager';
-import type {LiveSubpageProps} from './subpages/subpageModel';
-import {streamBlocks} from './streamBlocks/registry';
-import {STREAM_PAGE_ID, arrangeStreamBlocks, openingPage, parseStatus, readMemory, withStreamBoard, writeMemory, STREAM_TOPIC} from './streamBlocks/streamModel';
-import {StreamingBlocksHost, StreamingPrelude, streamBoardTitle} from './streamBlocks/StreamingBlocksHost';
-import {hotCutState} from '../native/hotCutInstall';
-import {liveData} from '../liveshell/useLiveData';
+import {HotReloadPill, useHotCutTransition} from './HotReload';
+// In the base bundle on purpose: what a hot-cut file may import (useLiveData, openApp, tokens…) must be linkable.
+import './liveKit';
 
 /** The stock desktop sits on a light wallpaper (liveHomeTheme.ts): dark status bar icons. */
 const DESKTOP_THEME = themeFor('warm');
 
-/** The blocks streamed onto the board (./streamBlocks/registry.ts, written by the broker). Empty as shipped. */
-const STREAM = arrangeStreamBlocks(streamBlocks);
-if (STREAM.skipped.length > 0) console.warn('LiveHomeRoot: streamed blocks skipped', STREAM.skipped);
-
-function StreamBoard(props: LiveSubpageProps) {
-  return <StreamingBlocksHost {...props} blocks={STREAM.blocks}/>;
-}
-
 /**
- * The live subpages an agent registered beside the icon page (./subpages/registry.ts), with the streaming board first
- * on the right when it has blocks. Both empty as shipped: then the desktop renders alone, the very tree it always was,
- * and nothing of the pager exists.
+ * The live subpages an agent registered beside the icon page (./subpages/registry.ts). Empty as shipped: then the
+ * desktop renders alone, the very tree it always was, and nothing of the pager exists.
  */
-const SUBPAGES = arrangeSubpages(withStreamBoard(liveSubpages, STREAM.blocks.length > 0
-  ? {id: STREAM_PAGE_ID, title: streamBoardTitle('zh'), placement: 'after', component: StreamBoard} : null));
-
-/** Remembers the page the user settled on, so the next hot cut reopens it (only the board is ever reopened). */
-function rememberPage(key: string): void {
-  writeMemory(hotCutState, {...readMemory(hotCutState), page: key});
-}
+const SUBPAGES = arrangeSubpages(liveSubpages);
 
 /** Initial props of the `LiveHomeRoot` surface (LiveHomeHost.create), in dp. */
 export interface LiveHomeProps {
@@ -98,14 +80,12 @@ function notice(message: string): void {
 
 export default function LiveHomeRoot(props: LiveHomeProps) {
   useHotBundleFirstFrame();
+  useHotCutTransition();
   const language = languageFor(useLocales()[0]?.languageTag);
-  // Once per mount (= once per hot cut): reopen the streaming board while a reply is building it.
-  const [opening] = useState(() => openingPage(SUBPAGES, STREAM.blocks, readMemory(hotCutState), parseStatus(liveData.get(STREAM_TOPIC))));
   const desktop = <LiveHomeDesktop {...props} bridge={home} language={language}/>;
   return <LiveHomeBoundary bridge={home}>
-    {desktopOnly(SUBPAGES) ? desktop : <LiveSubpagePager order={SUBPAGES} desktop={desktop} {...props} language={language}
-      initialIndex={opening} onPageChange={rememberPage}/>}
-    {STREAM.blocks.length === 0 ? <StreamingPrelude topInset={props.topInset ?? 65} language={language}/> : null}
+    {desktopOnly(SUBPAGES) ? desktop : <LiveSubpagePager order={SUBPAGES} desktop={desktop} {...props} language={language}/>}
+    <HotReloadPill topInset={props.topInset ?? 65} language={language}/>
   </LiveHomeBoundary>;
 }
 

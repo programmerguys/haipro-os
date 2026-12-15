@@ -57,8 +57,14 @@ final class AgyAcpChat {
         }
         @Override public void connectionEnded(Object connection) { mcp().revokeOwner(connection); }
         @Override public String projected(String thread, String turn, String item) { return projectedText(thread, turn, item); }
-        // Streaming Live UI: blocks in the reply go live one by one through liveui/stream/* (LiveUiStreamQueue).
-        @Override public LiveUiStreamParser.Sink liveUiStream(String thread, String turn) { return new LiveUiStreamQueue(LiveOsFamilies::dispatch, thread, turn); }
+        // Live UI auto hot reload: each live-UI source agy's edit tools save is hot-cut at once (LiveUiAutoApplyQueue).
+        @Override public AgyAcpRuntime.LiveUiEdits liveUiEdits(String thread, String turn) {
+            LiveUiAutoApplyQueue queue = new LiveUiAutoApplyQueue(LiveOsFamilies::dispatch, LiveUiActions.defaultWorkspaceDir(), thread, turn);
+            return new AgyAcpRuntime.LiveUiEdits() {
+                @Override public void edited(String path) { queue.edited(path); }
+                @Override public void finished(String status) { queue.finished(status); }
+            };
+        }
     };
 
     /** What the saved projection shows for one item of [turn] ("" when absent, null when there is no view). */

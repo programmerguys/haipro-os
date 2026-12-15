@@ -31,11 +31,8 @@ test('the registry ships empty, so the live desktop is one page of icons and not
 });
 
 test('with no subpage LiveHomeRoot renders the very desktop element it always did: no pager in the tree', () => {
-  // The streaming board joins only while its registry has blocks (streamBlocks.test.mjs); empty as shipped.
-  assert.match(root, /const SUBPAGES = arrangeSubpages\(withStreamBoard\(liveSubpages, STREAM\.blocks\.length > 0\n/);
+  assert.match(root, /const SUBPAGES = arrangeSubpages\(liveSubpages\);/);
   assert.match(root, /const desktop = <LiveHomeDesktop \{\.\.\.props\} bridge=\{home\} language=\{language\}\/>;\n {2}return <LiveHomeBoundary bridge=\{home\}>\n {4}\{desktopOnly\(SUBPAGES\) \? desktop : <LiveSubpagePager order=\{SUBPAGES\} desktop=\{desktop\} /);
-  // Beside it only the streaming prelude, which renders nothing unless a reply is streaming its first block.
-  assert.match(root, /\{STREAM\.blocks\.length === 0 \? <StreamingPrelude topInset=\{props\.topInset \?\? 65\} language=\{language\}\/> : null\}\n {2}<\/LiveHomeBoundary>/);
   // The icon page's own view (grid, folder sheet, menus) is untouched by the pager.
   const view = root.slice(root.indexOf('return <View ref={rootRef}'), root.indexOf('/**\n * A render error'));
   assert.deepEqual([...view.matchAll(/<([A-Z]\w+)/g)].map(m => m[1]), ['View', 'DesktopGrid', 'FolderSheet', 'LauncherMenu']);
@@ -106,10 +103,8 @@ test('every subpage renders inside its own SubpageBoundary; a failure degrades t
 
 test('the pager opens on the icon page, pages horizontally and stays see-through over the wallpaper', () => {
   assert.match(pager, /horizontal pagingEnabled showsHorizontalScrollIndicator=\{false\}/);
-  // The icon page unless the caller names another valid page (the streaming board after a hot cut).
-  assert.match(pager, /const opening = initialIndex !== undefined && initialIndex >= 0 && initialIndex < order\.pages\.length \? initialIndex : order\.desktopIndex;/);
-  assert.match(pager, /contentOffset=\{\{x: opening \* width, y: 0\}\}/);
-  assert.match(pager, /scroller\.current\?\.scrollTo\(\{x: opening \* w, y: 0, animated: false\}\)/);
+  assert.match(pager, /contentOffset=\{\{x: order\.desktopIndex \* width, y: 0\}\}/);
+  assert.match(pager, /scroller\.current\?\.scrollTo\(\{x: order\.desktopIndex \* w, y: 0, animated: false\}\)/);
   assert.match(pager, /fill: \{flex: 1, backgroundColor: 'transparent'\}/);
   assert.match(pager, /active=\{index === current\}/);
 });
