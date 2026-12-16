@@ -23,6 +23,7 @@
     <string name="audio_reading_voice_zh_female_two">中文女声二</string>
     <string name="audio_reading_voice_zh_male_one">中文男声一</string>
     <string name="audio_reading_voice_zh_male_two">中文男声二</string>
+    <string name="audio_reading_voice_zh_en_female">中英双语女声</string>
     <string name="audio_reading_voice_en_female_one">美式英语女声一</string>
     <string name="audio_reading_voice_en_female_two">美式英语女声二</string>
     <string name="audio_reading_choose_voice">选择声音</string>

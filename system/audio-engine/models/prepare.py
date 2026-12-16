@@ -29,6 +29,15 @@ for role,entry in lock.items():
             for name in archive.namelist():
                 if name.startswith('jni/arm64-v8a/') and name.endswith('.so'):
                     target=sdk/'lib/arm64-v8a'/Path(name).name;target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(archive.read(name))
+    elif role.startswith('matcha'):
+        # The quick bilingual voice ships inside the APK; its espeak-ng-data is identical to Kokoro's.
+        voice=root/'out/assets/matcha';voice.mkdir(parents=True,exist_ok=True)
+        if role=='matcha-vocoder':shutil.copyfile(path,voice/entry['file'])
+        else:
+            with tarfile.open(path,'r:bz2') as archive:
+                for member in archive:
+                    parts=Path(member.name).parts[1:]
+                    if member.isfile() and len(parts)==1:(voice/parts[0]).write_bytes(archive.extractfile(member).read())
     else:
         directory=pack/role
         if not (directory/'tokens.txt').exists():

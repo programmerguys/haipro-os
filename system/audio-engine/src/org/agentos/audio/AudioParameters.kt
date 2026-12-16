@@ -11,6 +11,7 @@ object AudioParameters {
             "audio.capabilities" -> setOf("purpose","language","settingsScope")
             "audio.legacy.acquire" -> emptySet()
             "audio.session.open" -> setOf("purpose","language","profileId","voiceId","speed","requestKey","targetLanguage","targetPackage","output","originalAudio","outgoingProfileId","outgoingVoiceId","outgoingSpeed","interruptible","settingsScope","muted","history","instructions")
+            "audio.speech.prepare" -> setOf("language","voiceId")
             "audio.session.append" -> setOf("sessionId","index","text")
             "audio.session.finish","audio.session.close","audio.session.status" -> setOf("sessionId")
             "audio.live.mute" -> setOf("sessionId","muted")
@@ -28,6 +29,8 @@ object AudioParameters {
             if(params.has("purpose") && string(params,"purpose","") !in listOf("DICTATION","SPEAK","MEDIA_TRANSLATE","CALL_TRANSLATE","LIVE_TALK"))invalid("This purpose is not integrated yet")
             if(params.has("language") && string(params,"language","") !in listOf("zh-CN","en-US","ja-JP","ko-KR"))invalid("Select an available language")
         }
+        if(method=="audio.speech.prepare" && !VoiceCatalog.select(string(params,"language","zh-CN"),string(params,"voiceId","")).bilingual)
+            throw AudioFailure("UNSUPPORTED_VOICE","Only the bilingual voice is small enough to stay loaded")
         if(method=="audio.session.open") {
             val purpose=string(params,"purpose","DICTATION")
             if(purpose !in listOf("DICTATION","SPEAK","MEDIA_TRANSLATE","CALL_TRANSLATE","LIVE_TALK"))invalid("This purpose is not integrated yet")

@@ -11,7 +11,7 @@ export const AUDIO_READING_LANGUAGES = ['zh-CN', 'en-US'] as const;
 export const AUDIO_READING_SPEEDS = [0.75, 1.0, 1.25, 1.5] as const;
 
 export const AUDIO_READING_VOICES: Record<AudioReadingLanguage, readonly string[]> = {
-  'zh-CN': ['zh-CN-local-3', 'zh-CN-local-20', 'zh-CN-local-58', 'zh-CN-local-80'],
+  'zh-CN': ['zh-CN-local-3', 'zh-CN-local-20', 'zh-CN-local-58', 'zh-CN-local-80', 'zh-CN-local-200'],
   'en-US': ['en-US-local-0', 'en-US-local-1'],
 };
 

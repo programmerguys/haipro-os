@@ -27,6 +27,8 @@ class AudioEngineService : Service() {
     }
     private val dictationResolver by lazy { DictationResolver(this) }
     private class PendingRead(val operation: EngineConfig.Control,var failure: AudioFailure?=null)
+    /** Connections that asked for the bilingual voice to stay loaded. */
+    private val voiceHolders=mutableSetOf<IBinder>()
     private val pendingReads=mutableMapOf<IBinder,MutableSet<PendingRead>>()
     private var speechSession: String?=null
     private var config: JSONObject? = null
@@ -64,6 +66,7 @@ class AudioEngineService : Service() {
             if(!allowedConfig(uid)) {
                 runtime.revokeOwner(value.first,"POLICY_REVOKED")
                 cancelPendingReads(binder,"POLICY_REVOKED")
+                releaseVoice(binder)
             }
         }
     }
@@ -185,6 +188,16 @@ class AudioEngineService : Service() {
                     } },params.optString("requestKey"),resolved?.metadata)}catch(e: Exception){if(speechSession==null)stopForeground(STOP_FOREGROUND_REMOVE);throw e}
                     if((purpose=="SPEAK" || media || purpose=="LIVE_TALK") && runtime.status(owner,id).phase!=AudioPhase.Closed)speechSession=id
                     sessionInfo(owner,id).put("generation",id).put("phase",runtime.status(owner,id).phase.name)
+                }
+                "audio.speech.prepare" -> {
+                    if (!allowedConfig(uid,snapshot) || !allowedConfig(uid)) throw AudioFailure("POLICY_DISABLED","Audio features are paused or the configuration service is unavailable")
+                    val voice=VoiceCatalog.select(params.optString("language","zh-CN"),params.optString("voiceId"))
+                    voiceHolders.add(binder);LocalSynthesizer.hold(true)
+                    Thread({
+                        // The reply that needs the voice reports the failure.
+                        runCatching{LocalSynthesizer.prepare(this,voice)}.onFailure{android.util.Log.w("TakuAudio","Voice not loaded early: ${it.javaClass.simpleName}")}
+                    },"audio-voice-prepare").start()
+                    JSONObject()
                 }
                 "audio.session.append" -> {
                     runtime.append(owner,params.getString("sessionId"),params.getLong("index"),params.getString("text"));JSONObject()
@@ -371,8 +384,12 @@ class AudioEngineService : Service() {
     private fun send(reply: Messenger, json: JSONObject) { try {
         reply.send(Message.obtain(null,1).apply { data = Bundle().apply { putString("json",json.toString()) } })
     } catch (_: RemoteException) { main.post { disconnect(reply.binder) } } }
+    private fun releaseVoice(binder: IBinder) {
+        if(voiceHolders.remove(binder) && voiceHolders.isEmpty())LocalSynthesizer.hold(false)
+    }
     private fun disconnect(binder: IBinder) {
         pendingReads.remove(binder)?.forEach{it.operation.close()}
+        releaseVoice(binder)
         clients.remove(binder)?.let { (owner,death) -> runtime.disconnect(owner); binder.unlinkToDeath(death,0) }
     }
     override fun onDestroy() { unregisterReceiver(hostClosed);AudioCliHost.unregister(cli);cli.close();configuration.close(); runtime.revoke("SERVICE_STOPPED"); clients.keys.toList().forEach(::disconnect); super.onDestroy() }

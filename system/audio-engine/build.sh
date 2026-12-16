@@ -21,7 +21,8 @@ mkdir -p "$MODULE/out/bridge-dex"
 "$JDK/bin/jar" --create --file "$MODULE/out/audio-bridge.jar" -C "$MODULE/out/bridge-dex" classes.dex
 "$TOOLS/d8" --min-api 36 --lib "$ANDROID_JAR" --output "$MODULE/out/dex" "$MODULE/out/classes.jar" "$MODULE/out/sdk/classes.jar" "$MODULE/out/network/okhttp-4.12.0.jar" "$MODULE/out/network/okio-jvm-3.6.0.jar" "$MODULE/out/network/msgpack-core-0.9.10.jar"
 "$TOOLS/aapt2" compile --dir "$MODULE/res" -o "$MODULE/out/resources.zip"
-"$TOOLS/aapt2" link -o "$MODULE/out/unsigned.apk" -I "$ANDROID_JAR" --manifest "$MODULE/AndroidManifest.xml" -A "$MODULE/out/assets" "$MODULE/out/resources.zip"
+# Voice weights stay uncompressed: the engine maps them from the APK instead of inflating them.
+"$TOOLS/aapt2" link -0 .onnx -o "$MODULE/out/unsigned.apk" -I "$ANDROID_JAR" --manifest "$MODULE/AndroidManifest.xml" -A "$MODULE/out/assets" "$MODULE/out/resources.zip"
 python3 - "$MODULE" <<'PY'
 from pathlib import Path
 import sys,zipfile
@@ -34,4 +35,4 @@ PY
 "$TOOLS/apksigner" sign --key out/development-signing/platform.pk8 --cert out/development-signing/platform.x509.pem --out "$MODULE/out/TakuAudioEngine.apk" "$MODULE/out/aligned.apk"
 "$TOOLS/apksigner" verify "$MODULE/out/TakuAudioEngine.apk"
 python3 "$MODULE/record-build.py" finish
-echo 'Built Kotlin Audio Engine and client; model pack remains separate. No device changed.'
+echo 'Built Kotlin Audio Engine and client; the recognition/Kokoro pack remains separate. No device changed.'

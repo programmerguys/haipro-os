@@ -12,7 +12,8 @@ java_library {
 }
 
 // Re-signed with the product platform key. JNI stays stored in the APK and is
-// loaded directly; speech weights are delivered separately on system_ext.
+// loaded directly. The bilingual voice is in the APK; the other speech weights are
+// delivered separately on system_ext.
 android_app_import {
     name: "TakuAudioEngine",
     apk: "prebuilt/TakuAudioEngine.apk",

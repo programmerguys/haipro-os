@@ -1,4 +1,4 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.agentos.audio" android:versionCode="2" android:versionName="0.2.0">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.agentos.audio" android:versionCode="3" android:versionName="0.3.0">
  <uses-sdk android:minSdkVersion="36" android:targetSdkVersion="36"/>
  <permission android:name="org.agentos.audio.USE_AUDIO" android:protectionLevel="signature"/>
  <uses-permission android:name="android.permission.RECORD_AUDIO"/>

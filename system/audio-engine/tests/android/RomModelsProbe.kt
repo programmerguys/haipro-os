@@ -48,11 +48,14 @@ class RomModelsProbe : Instrumentation() {
                 check(digest.digest().joinToString("") { "%02x".format(it) } == entry.getString("sha256"))
             }
             val results = JSONArray()
-            LocalSynthesizer(models).use { synth ->
-                for ((language, text) in listOf("en-US" to "The meeting is tomorrow at three.", "zh-CN" to "明天下午三点开会。")) {
-                    check(ModelResources.ready(models, language))
+            val bilingual = VoiceCatalog.voices.single { it.bilingual }
+            for ((voice, text) in listOf(VoiceCatalog.select("en-US", "") to "The meeting is tomorrow at three.",
+                VoiceCatalog.select("zh-CN", "") to "明天下午三点开会。", bilingual to "明天下午三点开会。")) {
+                val language = voice.language
+                check(ModelResources.ready(models, language))
+                LocalSynthesizer.open(context, voice).use { synth ->
                     val chunks = mutableListOf<FloatArray>()
-                    synth.generate(text, VoiceCatalog.select(language, ""), 1f) { chunks.add(it.copyOf()); 1 }
+                    synth.generate(text, 1f) { chunks.add(it.copyOf()); 1 }
                     val samples = FloatArray(chunks.sumOf { it.size })
                     var offset = 0
                     for (chunk in chunks) { chunk.copyInto(samples, offset); offset += chunk.size }
@@ -66,7 +69,7 @@ class RomModelsProbe : Instrumentation() {
                         recognizer.finish()
                     }
                     check(words.any { it.isNotBlank() })
-                    results.put(JSONObject().put("language", language).put("frames", samples.size).put("recognized", words.joinToString(" ")))
+                    results.put(JSONObject().put("voice", voice.id).put("language", language).put("frames", samples.size).put("recognized", words.joinToString(" ")))
                 }
             }
             report.put("passed", true).put("apk", context.applicationInfo.sourceDir).put("modelRoot", models.path)

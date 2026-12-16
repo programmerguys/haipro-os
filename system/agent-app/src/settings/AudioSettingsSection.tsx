@@ -66,6 +66,7 @@ const VOICE_LABEL_KEYS: Record<string, SystemAiTextKey> = {
   'zh-CN-local-20': 'audioVoiceZhFemaleTwo',
   'zh-CN-local-58': 'audioVoiceZhMaleOne',
   'zh-CN-local-80': 'audioVoiceZhMaleTwo',
+  'zh-CN-local-200': 'audioVoiceZhEnFemale',
   'en-US-local-0': 'audioVoiceEnFemaleOne',
   'en-US-local-1': 'audioVoiceEnFemaleTwo',
 };

@@ -23,6 +23,7 @@
     <string name="audio_reading_voice_zh_female_two">Chinese female voice 2</string>
     <string name="audio_reading_voice_zh_male_one">Chinese male voice 1</string>
     <string name="audio_reading_voice_zh_male_two">Chinese male voice 2</string>
+    <string name="audio_reading_voice_zh_en_female">Chinese and English female voice</string>
     <string name="audio_reading_voice_en_female_one">US English female voice 1</string>
     <string name="audio_reading_voice_en_female_two">US English female voice 2</string>
     <string name="audio_reading_choose_voice">Choose voice</string>

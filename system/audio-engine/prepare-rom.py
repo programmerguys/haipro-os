@@ -214,7 +214,7 @@ def main():
     lock = {'schema': 'taku.audio-rom-input/1', 'package': identity[1], 'versionCode': int(identity[2]),
             'versionName': identity[3], 'sourceInputs': {name: sha(ordinary(ROOT, name)) for name in source_names(ROOT)},
             'assets': assets, 'apkEntries': contents, 'credentialsIncluded': False,
-            'models': 'Bundled read-only system_ext ASR en/zh and Kokoro; no first-boot data copy'}
+            'models': 'Bundled read-only system_ext ASR en/zh and Kokoro, bilingual Matcha voice in the APK; no first-boot data copy'}
     validate_inputs(ROOT, lock)
     lock_path.write_text(json.dumps(lock, indent=2) + '\n')
     print(f'Sealed {len(assets)} assets; {sum(x["bytes"] for x in assets)} bytes. Review rom-input-lock.json.')

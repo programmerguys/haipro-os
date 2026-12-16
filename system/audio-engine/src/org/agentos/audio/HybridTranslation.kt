@@ -9,7 +9,7 @@ import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** Local Zipformer/Kokoro; only finalized transcript text goes to the system text model. */
+/** Local Zipformer and reading voice; only finalized transcript text goes to the system text model. */
 class HybridTranslation(private val context: Context,private val request: AudioRequest,
     private val text: (String,Boolean)->Unit,private val audio: (ByteArray)->Unit,
     private val sourceText: (String,Boolean)->Unit) : StreamingTranslation {
@@ -39,7 +39,7 @@ class HybridTranslation(private val context: Context,private val request: AudioR
             }
         }
         active()
-        if(request.output=="SPEECH"){synthesizer=LocalSynthesizer(models);outputSampleRate=synthesizer!!.sampleRate}
+        if(request.output=="SPEECH"){synthesizer=LocalSynthesizer.open(context,VoiceCatalog.select(request.targetLanguage,request.voiceId));outputSampleRate=synthesizer!!.sampleRate}
         active()
         worker=Thread({
             try {
@@ -54,8 +54,7 @@ class HybridTranslation(private val context: Context,private val request: AudioR
                     active();text(translated,true)
                     val tts=synthesizer
                     if(tts!=null) {
-                        val voice=VoiceCatalog.select(request.targetLanguage,request.voiceId)
-                        tts.generate(translated,voice,request.speed) { samples ->
+                        tts.generate(translated,request.speed) { samples ->
                             if(canceled.get())0 else {
                                 try {
                                     for(offset in samples.indices step 2048) {

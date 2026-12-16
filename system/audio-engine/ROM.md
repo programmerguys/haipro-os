@@ -25,8 +25,8 @@ includes all sealed files and validates their source and content hashes. A
 rebuild that changes bytes requires a reviewed lock refresh, not a disabled
 check.
 
-`prebuilt/` is about 559 MB, including approximately 523 MB of unpacked model
-resources. The pinned Kokoro release asset is ID 677613419; its SHA-256 was
+`prebuilt/` is about 690 MB, including approximately 523 MB of unpacked model
+resources and the bilingual Matcha voice inside the APK (131 MB). The pinned Kokoro release asset is ID 677613419; its SHA-256 was
 checked against the official sherpa-onnx GitHub release asset digest as well as
 the downloaded archive. Models and upstream notices are copied with explicit
 paths. The upstream voice filename containing a space is sealed from the

@@ -12,7 +12,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
-/** Serial synthesis with AudioTrack backpressure and confirmation of consumed playback frames. */
+/** Reads with any local voice, Kokoro or Matcha: serial synthesis with AudioTrack backpressure and confirmation of consumed playback frames. */
 class KokoroDriver(private val context: Context,private val request: AudioRequest) : AudioDriver {
     private data class Chunk(val index: Long,val text: String)
     private val chunks=ArrayBlockingQueue<Chunk>(8)
@@ -32,7 +32,7 @@ class KokoroDriver(private val context: Context,private val request: AudioReques
             var acquired=false
             try {
                 val voice=VoiceCatalog.select(request.language,request.voiceId)
-                synthesizer=LocalSynthesizer(ModelResources.root(context))
+                synthesizer=LocalSynthesizer.open(context,voice)
                 if(canceled.get())return@Thread
                 if(request.interruptible)capture=BargeInCapture(context,request.language,{text,final->
                     if(!canceled.get()) {
@@ -68,7 +68,7 @@ class KokoroDriver(private val context: Context,private val request: AudioReques
                     var first=true
                     var audible=false
                     val before=written
-                    synthesizer.generate(chunk.text,voice,request.speed) { samples ->
+                    synthesizer.generate(chunk.text,request.speed) { samples ->
                         if(canceled.get() || interrupted.get())0 else {
                             // Bound conversion blocks independently of the native sentence callback size.
                             for(offset in samples.indices step 2048) {

@@ -102,6 +102,7 @@ class AudioSettingsActivity : Activity() {
         "zh-CN-local-20" -> ui.s("audio_reading_voice_zh_female_two")
         "zh-CN-local-58" -> ui.s("audio_reading_voice_zh_male_one")
         "zh-CN-local-80" -> ui.s("audio_reading_voice_zh_male_two")
+        "zh-CN-local-200" -> ui.s("audio_reading_voice_zh_en_female")
         "en-US-local-0" -> ui.s("audio_reading_voice_en_female_one")
         "en-US-local-1" -> ui.s("audio_reading_voice_en_female_two")
         else -> voice.label

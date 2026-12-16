@@ -29,7 +29,7 @@ export function validateAudioParams(method, params) {
       if(params.profileId==='fal-whisper' && (purpose!=='MEDIA_TRANSLATE'||output!=='CAPTIONS'||(params.voiceId??'')!==''))throw new TakuError('INVALID_PARAMS','Whisper supports segmented media captions only');
       if(params.profileId==='local-hybrid') {
         if(!['en-US','zh-CN'].includes(params.language??'zh-CN')||!['en-US','zh-CN'].includes(targetLanguage))throw new TakuError('INVALID_PARAMS','Local hybrid supports English/Chinese');
-        const voices={'zh-CN':['','zh-CN-local-3','zh-CN-local-20','zh-CN-local-58','zh-CN-local-80'],'en-US':['','en-US-local-0','en-US-local-1']};
+        const voices={'zh-CN':['','zh-CN-local-3','zh-CN-local-20','zh-CN-local-58','zh-CN-local-80','zh-CN-local-200'],'en-US':['','en-US-local-0','en-US-local-1']};
         if(!voices[targetLanguage].includes(params.voiceId??''))throw new TakuError('INVALID_PARAMS','Choose a voice for the output language');
       } else if((params.speed??1)!==1 || params.profileId==='fal-kotoba' && (params.voiceId??'')!=='' || !['','eve','ara','rex','sal','leo'].includes(params.voiceId??''))throw new TakuError('INVALID_PARAMS','Unsupported voice or speed for this profile');
       if(call) {
