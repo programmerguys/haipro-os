@@ -29,6 +29,7 @@ def load_contract():
         'frameworks/base': {'services/core/java/com/android/server/pm/ResolveIntentHelper.java',
                             'services/core/java/com/android/server/pm/TakuHomePolicy.java',
                             'services/core/java/com/android/server/policy/PhoneWindowManager.java',
+                            'services/voiceinteraction/java/com/android/server/voiceinteraction/TakuAssistContextPolicy.java',
                             'services/voiceinteraction/java/com/android/server/voiceinteraction/VoiceInteractionManagerService.java'},
         'packages/modules/Permission': {
             'PermissionController/role-controller/java/com/android/role/controller/behavior/HomeRoleBehavior.java',
@@ -52,9 +53,10 @@ def load_contract():
             require(not line.startswith(('GIT binary patch', 'rename ', 'old mode ', 'new mode ',
                                          'deleted file')), 'Unsupported HOME patch operation')
         require(touched == expected[repo['path']], 'HOME patch coverage differs')
-    helper = contract['repositories'][0]['files'][1]
-    require(digest(ROOT / 'home/TakuHomePolicy.java') == helper['afterSha256'],
-            'HOME resolver source differs from patch')
+    helpers = {Path(f['path']).name: f for f in contract['repositories'][0]['files']}
+    for name in ('TakuHomePolicy.java', 'TakuAssistContextPolicy.java'):
+        require(digest(ROOT / 'home' / name) == helpers[name]['afterSha256'],
+                f'{name} differs from patch')
     return contract
 
 

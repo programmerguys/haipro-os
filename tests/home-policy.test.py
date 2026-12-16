@@ -91,6 +91,37 @@ class HomePolicy(unittest.TestCase):
         subprocess.run([javac, '-d', str(classes), *map(str, sources)], check=True)
         subprocess.run([java, '-cp', str(classes), 'com.android.server.pm.HomePolicyTest'], check=True)
 
+    def test_java_assist_context_default(self):
+        """First init defaults screen context on; a user's OFF is never turned back on."""
+        self.apply()
+        java_home = Path(os.environ.get('JAVA_HOME', '/Applications/Android Studio.app/Contents/jbr/Contents/Home'))
+        javac = str(java_home / 'bin/javac') if (java_home / 'bin/javac').exists() else shutil.which('javac')
+        java = str(java_home / 'bin/java') if (java_home / 'bin/java').exists() else shutil.which('java')
+        self.assertTrue(javac and java, 'JDK required for executable assist-context policy tests')
+        classes = self.source / 'assist-classes'
+        # The applied framework copy, not image/home's: proves the patch carries this policy.
+        sources = [FIXTURE / 'AssistContextPolicyTest.java', *self.source.rglob('TakuAssistContextPolicy.java')]
+        self.assertEqual(len(sources), 2)
+        subprocess.run([javac, '-d', str(classes), *map(str, sources)], check=True)
+        subprocess.run([java, '-cp', str(classes),
+                        'com.android.server.voiceinteraction.AssistContextPolicyTest'], check=True)
+
+    def test_vims_wires_assist_context_default(self):
+        """The patched VIMS calls the policy from its mirror and its assist-key observer."""
+        self.apply()
+        vims = next(self.source.rglob('VoiceInteractionManagerService.java')).read_text()
+        for needle in ('applyTakuAssistContextDefault(userId);\n                    boolean enabled',
+                       'mTakuMirroredAssist.put(userId, enabled ? 1 : 0);',
+                       'disableTakuAssistContextIfUserChose(user.id);',
+                       'TakuAssistContextPolicy.SEEDED, userId)) return;\n'
+                       '                mContext.getSystemService(AppOpsManager.class).setUidMode('):
+            self.assertIn(needle, vims)
+        # Privacy guardrails stay out of this patch.
+        added = [line for line in (ROOT / 'image/home/framework-home.patch').read_text().splitlines()
+                 if line.startswith('+') and not line.startswith('+++')]
+        for guarded in ('isAssistBlocked', 'SensitiveAppPolicy', 'blockedPackages'):
+            self.assertFalse([line for line in added if guarded in line], guarded)
+
 
 if __name__ == '__main__':
     unittest.main()
