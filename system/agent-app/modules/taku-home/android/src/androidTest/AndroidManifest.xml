@@ -1,0 +1,16 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
+  <application>
+    <activity android:name="org.agentos.agent.home.rig.RigActivity" android:exported="true"
+      android:label="Taku Live rig" android:launchMode="singleTask" android:taskAffinity="org.agentos.agent.home.rig"
+      android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
+      android:windowSoftInputMode="adjustResize|stateHidden" android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+    <activity android:name="org.agentos.agent.home.rig.PictureActivity" android:exported="true"
+      android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+    <!-- Reached by adb only, for what an instrumented process cannot prove. See RigReceiver. -->
+    <receiver android:name="org.agentos.agent.home.rig.RigReceiver" android:exported="true"
+      android:permission="android.permission.DUMP" />
+    <!-- This APK carries the whole library, but must not become the phone's Home app. -->
+    <activity android:name="org.agentos.agent.home.HomeActivity" tools:node="remove" />
+    <receiver android:name="org.agentos.agent.home.HomeRoleReceiver" tools:node="remove" />
+  </application>
+</manifest>

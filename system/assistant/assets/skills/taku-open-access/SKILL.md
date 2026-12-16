@@ -1229,6 +1229,72 @@ thread reports `THREAD_UNAVAILABLE`.
 
 Grok Voice uses the shared fal key. Gemini Live uses the separate key managed by `saveLiveKey` and `removeLiveKey`. Removing a key ends sessions that depend on it. Provider selection takes effect on the next open, including reconnect, with no automatic fallback. The default is `fal-grok`. Settings `live.profileId` reports the selection and `live.configured` reports whether its key is readable. `live.gemini` exposes `configured`, `masked`, and `error` even when Grok is selected. Its error is null or `KEY_UNREADABLE`. Either provider can be selected before saving its key. Translation model selection is independent.
 
+### Taku Live (real-time screen and voice control)
+
+All five methods on `$A` require `taku.root`, including status. They share the
+controller and settings used by the **Taku Live** panel in the
+power-button overlay. During a session, long-pressing the power button ends it
+instead of opening the overlay, and so does locking the phone.
+This unofficial integration requires no Shizuku or separate Freefall app.
+It speaks OpenAI's Skydive protocol without an official Android SDK.
+
+The user must personally enable **Taku Live** in Android Accessibility
+settings. Each session needs the user's confirmation in the panel, or a physical
+long press of the power button after the user turned on **长按电源键直接开始**
+(`longPressStart`, off by default) on the phone. Opening the panel only brings
+it forward. IPC cannot grant access, sign in, start a session or begin audio
+capture, and neither can an assistant launch by an app or a shell command.
+These methods expose no credentials, raw screen frames or input commands and
+cannot submit prompts or issue taps, swipes or text input.
+
+Use each example independently. For mute or stop, pass the nonempty
+`sessionId` string from a fresh status read of the active session.
+
+```sh
+taku_call "$A" assistant/taku-live-open
+taku_call "$A" assistant/taku-live-get
+taku_call "$A" assistant/taku-live-configure '{"longPressStart":false}'
+taku_call "$A" assistant/taku-live-configure '{"speech":true}'
+taku_call "$A" assistant/taku-live-configure '{"speechVoice":"HONG_KONG_DUB"}'
+taku_call "$A" assistant/taku-live-set-mic '{"sessionId":"SESSION_ID","muted":true}'
+taku_call "$A" assistant/taku-live-stop '{"sessionId":"SESSION_ID"}'
+```
+
+On success, `result` contains `active`, `sessionId` (null when idle), `panelVisible`,
+`phase`, `paused`, `screenReady`, `micMuted`, `micSignal`, `marks` and `completedActions`.
+The last three fields describe nonzero mic samples, drawn marks and acknowledged
+actions. They do not prove a spoken command was understood or a task succeeded.
+A paused session reports `pauseReason`. `frontWindow` is `CLEAR`, `PROTECTED` (the shade,
+a permission or install dialog) or `UNKNOWN`. Only `CLEAR` can be shared, and Android
+Settings count as `CLEAR`. A `SYSTEM_DIALOG` pause ends by itself once the user has
+answered the dialog. After any other pause only the user can resume sharing, from the
+panel. Read back after transitions.
+
+Tasks that the user speaks in a session arrive in the chat named **Taku Live 语音任务**
+(**Taku Live voice tasks** in English).
+
+`taku-live-get` also reports the settings `longPressStart`, `longPressConsent`,
+`speech` (the session may talk when it needs to, on by default; marks are always silent) and `speechVoice`, plus
+`fishKeySaved` and `speechProblem` (why the last online reply fell back to the
+phone's own voice, or null). `taku-live-configure` writes any of the booleans
+`longPressStart` and `speech` and the string `speechVoice`, keeps what you leave
+out, and returns the same state. `speechVoice` is `PHONE` (default, never online) or one
+of Fish Audio's online voices: `STUDENT`, `HONG_KONG_DUB`, `RADIO_HOST`, `NEIGHBOUR`, `LIVELY`, `TONY_LEUNG`, `ANDY_LAU`. The Fish Audio API key cannot
+be read or written here: the user enters it in the panel's settings. Never ask
+for it in chat. Turning `longPressStart` off always works. Turning it on
+works only while `longPressConsent` is true, otherwise the call changes nothing
+and fails with `CONSENT_REQUIRED`: use `taku-live-open` and ask the user to turn it
+on in the panel's settings. Signing out, or turning it off on the phone,
+withdraws the consent. While it is on, the power button no longer opens the
+assistant overlay.
+
+Setting `muted` to `false` can resume only a user-approved microphone session on
+an unlocked device. Expect `PERMISSION_DENIED` for insufficient access,
+`INVALID_ARGUMENT` for a missing or invalid ID or boolean or an unknown setting,
+and `SESSION_CHANGED` for a stale session.
+Opening can fail with `DEVICE_LOCKED`, `VOICE_BUSY` or `UNAVAILABLE`. Resuming
+the mic can fail with `DEVICE_LOCKED` or `VOICE_UNAVAILABLE`.
+
 ### Full chat dictation and reply playback
 
 ```sh

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="assistant_taku_live_open">Taku Live</string>
+  <string name="assistant_taku_live_open_a11y">打开 Taku Live</string>
+  <string name="assistant_taku_live_ended">Taku Live 已结束。</string>
+  <string name="assistant_taku_live_starting">正在连接，连震两下后再说话</string>
+  <string name="assistant_taku_live_listening">请说</string>
+  <string name="assistant_taku_live_no_sound">已连接，但麦克风没有声音</string>
+  <string name="assistant_taku_live_protected">当前界面不能共享。请先切到其他应用。</string>
+  <string name="assistant_taku_live_locked">请先解锁手机。</string>
+  <string name="assistant_taku_live_busy">请先结束当前语音会话。</string>
+  <string name="assistant_taku_live_unavailable">暂时无法打开 Taku Live。</string>
+</resources>

@@ -13,6 +13,7 @@ CI=1 EXPO_NO_TELEMETRY=1 node node_modules/expo/bin/cli prebuild --platform andr
 printf 'sdk.dir=%s\n' "$SDK" > android/local.properties
 (cd android && ./gradlew :app:assembleRelease -PreactNativeArchitectures="${TAKU_AGENT_ARCHITECTURES:-arm64-v8a}" --console=plain)
 
+bash ../../flavors/haipro/taku-live/verify-webrtc.sh "$TOOLS" android/app/build/outputs/apk/release/app-release.apk
 mkdir -p out
 SIGNING=../../out/development-signing
 python3 ../../scripts/aosp-test-keys.py "$SIGNING"

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="assistant_taku_live_open">Taku Live</string>
+  <string name="assistant_taku_live_open_a11y">Open Taku Live</string>
+  <string name="assistant_taku_live_ended">Taku Live session ended.</string>
+  <string name="assistant_taku_live_starting">Connecting. Talk after the double buzz</string>
+  <string name="assistant_taku_live_listening">Go ahead</string>
+  <string name="assistant_taku_live_no_sound">Connected, but the microphone is silent</string>
+  <string name="assistant_taku_live_protected">This screen can\'t be shared. Open another app first.</string>
+  <string name="assistant_taku_live_locked">Unlock your phone to open Taku Live.</string>
+  <string name="assistant_taku_live_busy">Finish the current voice session first.</string>
+  <string name="assistant_taku_live_unavailable">Taku Live is unavailable right now.</string>
+</resources>

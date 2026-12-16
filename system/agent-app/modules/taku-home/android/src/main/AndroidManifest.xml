@@ -16,7 +16,13 @@
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
   <permission android:name="org.agentos.permission.BIND_ISLAND_CONTENT" android:protectionLevel="signature" />
+  <!-- The system assistant owns this mode. Only the user starts a screen session. -->
+  <uses-permission android:name="android.permission.RECORD_AUDIO" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+  <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
   <queries>
+    <intent><action android:name="android.speech.RecognitionService" /></intent>
     <package android:name="com.whatsapp" />
     <package android:name="org.lineageos.aperture" />
     <!-- Discover the native ROM island host; the app never draws an island card. -->
@@ -38,6 +44,24 @@
        widget content/clicks and assistant capture/transcripts. These exports are not
        signature-only boundaries. See docs/agent-open-access.md and the preinstalled skill. -->
   <application>
+    <!-- No launcher component or shell helper. Only the Android framework can bind;
+         enabling the service is a user choice, independent of starting a session. -->
+    <service android:name="org.agentos.agent.home.assistant.HaiProScreenService"
+      android:enabled="@bool/haipro_screen_service_supported"
+      android:label="@string/taku_live_service_label"
+      android:exported="true" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+      <intent-filter><action android:name="android.accessibilityservice.AccessibilityService" /></intent-filter>
+      <meta-data android:name="android.accessibilityservice" android:resource="@xml/haipro_screen_service" />
+    </service>
+    <activity android:name="io.github.colonelpanic8.freefall.TakuLivePanelActivity"
+      android:exported="false" android:excludeFromRecents="true"
+      android:launchMode="singleTask" android:taskAffinity="org.agentos.agent.takulive"
+      android:windowSoftInputMode="adjustResize" android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+    <service android:name="io.github.colonelpanic8.freefall.service.FreefallService"
+      android:exported="false" android:foregroundServiceType="specialUse|shortService|microphone">
+      <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+        android:value="User-started live screen assistance with a visible end-session control." />
+    </service>
     <provider
       android:name="org.agentos.agent.home.menuscan.MenuCaptureProvider"
       android:authorities="org.agentos.agent.menu-capture"

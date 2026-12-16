@@ -1,0 +1,4 @@
+<resources>
+  <string name="taku_live_service_label">Taku Live</string>
+  <string name="taku_live_service_description">After you confirm, or long-press the power button if you turned that on, the assistant shares your main screen with OpenAI and can tap, swipe, pinch, type (also into password fields), use the clipboard, open apps and Android Settings and add annotations. It can also hand tasks to the background agent on this phone. A glow around the screen indicates sharing. To stop the session, long-press the power button again, lock your device or use the notification.</string>
+</resources>

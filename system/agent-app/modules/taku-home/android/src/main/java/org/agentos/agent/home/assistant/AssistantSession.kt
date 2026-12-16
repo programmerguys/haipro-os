@@ -42,6 +42,15 @@ enum class EntryMode { None, Voice, Text }
 /** Dynamic Island: hidden, expanded (≤ ⅓ screen, 1-1/1-4), full reply, or the camera pill (1-6). */
 enum class IslandMode { Hidden, Expanded, Full, Collapsed }
 
+/** A pending hold or deferred start owns audio even before the engine reports capture. */
+internal fun assistantVoiceInUse(
+  live: LiveTalkSnapshot?,
+  gesture: VoiceGesture,
+  startPending: Boolean,
+  input: VoiceState,
+  chatBusy: Boolean,
+): Boolean = live?.open == true || gesture.held || startPending || input.listening || chatBusy
+
 data class AssistantState(
   val entry: EntryMode = EntryMode.None,
   val voiceContinuous: Boolean = false,
@@ -379,7 +388,23 @@ class AssistantSession private constructor(private val context: Context, private
 
   private fun voiceDeviceUnavailable(): Boolean = !org.agentos.agent.home.ScreenState.usable(context)
 
+  /** Checked on main, immediately before SystemTakuLive reserves the session. */
+  internal fun takuLiveVoiceBusy(): Boolean =
+    assistantVoiceInUse(live.snapshot, gesture, voiceStartPending, voice.state.value, ChatVoiceSession.audioBusy())
+
+  internal fun requireVoiceAvailable() {
+    if (SystemTakuLive.active.value) throw AssistantException("VOICE_BUSY", "Taku Live is already active")
+  }
+
+  /** Home and the composer invoke these actions directly, without the provider's exception handler. */
+  private fun voiceEntryBlocked(): Boolean {
+    if (!SystemTakuLive.active.value) return false
+    flow.update { it.copy(error = it.error ?: "VOICE_BUSY", voiceFailure = "VOICE_BUSY") }
+    return true
+  }
+
   private fun interruptVoiceForScreenOff() {
+    if (SystemTakuLive.active.value) SystemTakuLive.stop()
     ChatVoiceSession.interrupt()
     endLiveTalk()
     if (gesture.held || gesture.phase == VoiceGesture.Phase.Listening ||
@@ -419,6 +444,7 @@ class AssistantSession private constructor(private val context: Context, private
 
   fun prepareHold(id: String, source: String, startedAt: Long): Boolean {
     if (id == gesture.id) return false
+    requireVoiceAvailable()
     if (live.snapshot?.open == true) throw AssistantException("VOICE_BUSY", "Live Talk is already active")
     if (voice.state.value.listening) throw AssistantException("VOICE_BUSY", "voice is already active")
     val changed = gesture.prepare(id, source, startedAt, android.os.SystemClock.uptimeMillis())
@@ -447,7 +473,7 @@ class AssistantSession private constructor(private val context: Context, private
    * now, so the press only waits for the microphone. Never opens a session or the microphone.
    */
   fun prewarmVoice() {
-    if (live.snapshot?.open == true || voiceDeviceUnavailable()) return
+    if (SystemTakuLive.active.value || live.snapshot?.open == true || voiceDeviceUnavailable()) return
     voice.prewarm()
   }
 
@@ -455,6 +481,7 @@ class AssistantSession private constructor(private val context: Context, private
   fun releaseVoicePrewarm() = voice.releasePrewarm()
 
   fun beginDesktopHold() {
+    if (voiceEntryBlocked()) return
     if (gesture.held || gesture.phase == VoiceGesture.Phase.Listening || gesture.phase == VoiceGesture.Phase.Continuous) return
     val now = android.os.SystemClock.uptimeMillis()
     if (prepareHold(UUID.randomUUID().toString(), "desktop", now)) activateHold(gesture.id)
@@ -494,6 +521,7 @@ class AssistantSession private constructor(private val context: Context, private
   }
 
   fun keepTalking() {
+    if (voiceEntryBlocked()) return
     if (!gesture.keepTalking()) return
     val gestureId = gesture.id
     val currentEditor = editor
@@ -592,6 +620,7 @@ class AssistantSession private constructor(private val context: Context, private
 
   private fun requireLiveHost(threadId: String?, detached: Boolean = false) {
     if (voiceDeviceUnavailable()) throw AssistantException("DEVICE_LOCKED", "Wake and unlock the device before opening Live Talk")
+    requireVoiceAvailable()
     if (!LiveTalkHost.hasHost(chatVisible(threadId), detached)) throw AssistantException("HOST_REQUIRED", "Open the target chat first")
     if (!EngineVoiceInput.available(context)) throw AssistantException("VOICE_UNAVAILABLE", "The Taku Audio Engine is not installed")
   }
@@ -670,7 +699,7 @@ class AssistantSession private constructor(private val context: Context, private
   /** Opens an input (double tap: text, hold: voice); the island shows the greeting or the current turn. */
   fun open(mode: EntryMode) {
     if (mode == EntryMode.None) return closeEntry()
-    if (mode == EntryMode.Voice) { beginDesktopHold(); return }
+    if (mode == EntryMode.Voice) { requireVoiceAvailable(); beginDesktopHold(); return }
     if (mode == EntryMode.Text && !canOpenText) return
     if (mode == EntryMode.Text && flow.value.entry != EntryMode.Text) revokeVoice()
     flow.update { it.copy(entry = mode, activityId = it.activityId ?: UUID.randomUUID().toString(), hintExpanded = false, voiceFailure = null, island = if (it.island == IslandMode.Hidden || it.island == IslandMode.Collapsed) IslandMode.Expanded else it.island, error = null) }
@@ -983,7 +1012,9 @@ class AssistantSession private constructor(private val context: Context, private
   }
 
   /** Microphone in the text field (1-5); stopping joins the complete result to the draft once. */
-  fun startDictation() = startVoice(VoiceTarget.Dictation, VoiceDestination.Draft)
+  fun startDictation() {
+    if (!voiceEntryBlocked()) startVoice(VoiceTarget.Dictation, VoiceDestination.Draft)
+  }
   fun stopDictation() {
     if (voiceStartPending) { cancelPendingVoiceStart(); return }
     delivery.aim(VoiceDestination.Draft)
@@ -1013,6 +1044,7 @@ class AssistantSession private constructor(private val context: Context, private
   }
 
   private fun startVoice(target: VoiceTarget, destination: VoiceDestination) {
+    requireVoiceAvailable()
     if (live.snapshot?.open == true) throw AssistantException("VOICE_BUSY", "Live Talk is already active")
     if (voiceDeviceUnavailable())
       throw AssistantException("DEVICE_LOCKED", "Wake and unlock the device before starting voice input")
@@ -1967,7 +1999,7 @@ class AssistantSession private constructor(private val context: Context, private
     fun voiceError(code: String): String = when (code) {
       "POLICY_DISABLED", "POLICY_REVOKED", "CONSUMER_NOT_AUTHORIZED" -> "VOICE_DISABLED"
       "PERMISSION_DENIED" -> "VOICE_PERMISSION_REQUIRED"
-      "RESOURCE_BUSY", "CAPTURE_SILENCED" -> "VOICE_BUSY"
+      "VOICE_BUSY", "RESOURCE_BUSY", "CAPTURE_SILENCED" -> "VOICE_BUSY"
       "NETWORK_FAILED" -> "VOICE_NETWORK_FAILED"
       "PROVIDER_TIMEOUT", "PROCESSING_TIMEOUT" -> "VOICE_TIMEOUT"
       "PROVIDER_AUTH_FAILED" -> "VOICE_AUTH_FAILED"

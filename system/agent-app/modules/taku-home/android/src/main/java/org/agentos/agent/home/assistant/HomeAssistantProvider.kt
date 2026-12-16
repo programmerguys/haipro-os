@@ -76,6 +76,7 @@ class HomeAssistantProvider : ContentProvider() {
           }
         }
       } else onMain {
+        if (method.startsWith("assistant/taku-live-")) return@onMain SystemTakuLive.call(ctx, method, p)
         if (method.startsWith("assistant/chat-voice-") || method.startsWith("assistant/reply-")) {
           val chat = ChatVoiceSession.get(ctx)
           when (method) {
@@ -116,7 +117,7 @@ class HomeAssistantProvider : ContentProvider() {
           "assistant/hint" -> session.setHint(p.getBoolean("expanded"))
           "gesture/event" -> session.gestureEvent(p)
           "gesture/activate" -> session.activateHold(p.getString("id"))
-          "assistant/voice-continue" -> session.keepTalking()
+          "assistant/voice-continue" -> { session.requireVoiceAvailable(); session.keepTalking() }
           "assistant/live-start" -> session.startLiveTalk(
             p.optionalString("threadId").orEmpty(),
             LiveTalkHost.parseHost(p.optionalString("host")),
@@ -163,6 +164,7 @@ class HomeAssistantProvider : ContentProvider() {
             if (p.optBoolean("home", true)) ctx.startActivity(Intent().setClassName(ctx.packageName, HOME_ACTIVITY).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
           }
           "assistant/voice-start" -> {
+            session.requireVoiceAvailable()
             // Outside text entry: a press with no finger to lift; assistant/voice-finish releases and sends.
             if (session.state.value.entry != EntryMode.Text) session.open(EntryMode.Voice)
             else session.startDictation()

@@ -86,8 +86,9 @@ internal class ChatVoiceSession private constructor(private val context: Context
   fun start(threadId: String, owner: String? = null): ChatDictation {
     val visible = requireVisible(threadId)
     if (owner != null && owner != visible.owner) throw AssistantException("CHAT_NOT_VISIBLE", "Open the target conversation first")
-    if (!EngineVoiceInput.available(context)) throw AssistantException("VOICE_UNAVAILABLE", "The Taku Audio Engine is not installed")
     val home = AssistantSession.get(context)
+    home.requireVoiceAvailable()
+    if (!EngineVoiceInput.available(context)) throw AssistantException("VOICE_UNAVAILABLE", "The Taku Audio Engine is not installed")
     if (home.voiceStartPending || home.state.value.voiceContinuous || home.voice.state.value.listening)
       throw AssistantException("VOICE_BUSY", "Another voice session is active")
     if (dictationFlow.value?.voice?.listening == true)
@@ -135,8 +136,9 @@ internal class ChatVoiceSession private constructor(private val context: Context
     requireVisible(threadId)
     if (replyId.isBlank() || text.isBlank() || text.length > 12_000)
       throw AssistantException("INVALID_ARGUMENT", "Choose a reply with up to 12000 characters to read aloud")
-    if (!EngineVoiceInput.available(context)) throw AssistantException("VOICE_UNAVAILABLE", "The Taku Audio Engine is not installed")
     val home = AssistantSession.get(context)
+    home.requireVoiceAvailable()
+    if (!EngineVoiceInput.available(context)) throw AssistantException("VOICE_UNAVAILABLE", "The Taku Audio Engine is not installed")
     if (home.voiceStartPending || home.state.value.voiceContinuous || home.voice.state.value.listening || dictationFlow.value?.voice?.listening == true)
       throw AssistantException("VOICE_BUSY", "Stop the microphone before reading a reply")
     val request = ReplySpeech(threadId, replyId, "preparing")
@@ -201,6 +203,11 @@ internal class ChatVoiceSession private constructor(private val context: Context
   companion object {
     private var instance: ChatVoiceSession? = null
     fun get(context: Context): ChatVoiceSession = instance ?: ChatVoiceSession(context.applicationContext).also { instance = it }
+    /** Do not create a chat session to query it. The reader is held until its stop callback. */
+    fun audioBusy(): Boolean = instance?.run {
+      dictationFlow.value?.voice?.listening == true || pendingSpeech != null || reader != null
+    } == true
+
     fun interrupt() {
       val current = instance ?: return
       if (current.recording != null || current.speech.value != null) current.release()

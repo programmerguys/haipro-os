@@ -20,17 +20,30 @@ version = '0.1.0'
 android {
   namespace 'org.agentos.agent.home'
   defaultConfig {
+    consumerProguardFiles 'taku-live-rules.pro'
+    testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     versionCode 1
     versionName '0.1.0'
   }
   buildFeatures {
     compose true
   }
+  // The androidTest APK is an app of its own. Give it the platform rules of the real one.
+  testOptions {
+    targetSdk = rootProject.ext.targetSdkVersion
+  }
   // The shared Audio Engine's client (Binder protocol + request types), compiled from its source
   // so the app gets no second Kotlin runtime (audio-client.jar bundles one). Only this module
   // compiles it; taku-agent reaches voice through this module.
+  // Compile the HaiPro realtime component into the system assistant. It has
+  // no application plugin, launcher icon, or separately installed package.
+  def realtime = file("${projectDir}/../../../../../flavors/haipro/taku-live/src")
   sourceSets {
+    test.java.srcDirs += ["${realtime}/test/java"]
     main {
+      java.srcDirs += ["${realtime}/main/java"]
+      res.srcDirs += ["${realtime}/main/res"]
+      assets.srcDirs += ["${realtime}/main/assets"]
       java.srcDirs += ["${projectDir}/../../../../audio-engine/client", "${projectDir}/../../../../audio-engine/contract"]
       java.srcDirs += ["${projectDir}/../../../../island/src/org/agentos/island"]
     }
@@ -40,6 +53,9 @@ android {
 dependencies {
   implementation 'com.google.mlkit:text-recognition:16.0.1'
   implementation platform('androidx.compose:compose-bom:2026.09.00')
+  implementation 'org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0'
+  implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+  implementation 'io.github.webrtc-sdk:android:150.7871.10'
   implementation 'androidx.compose.ui:ui'
   implementation 'androidx.compose.foundation:foundation'
   implementation 'androidx.compose.animation:animation'
@@ -57,6 +73,8 @@ dependencies {
 
 dependencies {
   testImplementation 'junit:junit:4.13.2'
+  testImplementation 'org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2'
   // Real org.json for JVM tests (android.jar only has stubs).
   testImplementation 'org.json:json:20250517'
+  androidTestImplementation 'androidx.test:runner:1.7.0'
 }

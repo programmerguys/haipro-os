@@ -229,7 +229,7 @@ fun TakuSwitch(checked: Boolean, modifier: Modifier = Modifier, onCheckedChange:
       .padding(TakuSpacing.xs),
     contentAlignment = Alignment.CenterStart,
   ) {
-    Box(Modifier.graphicsLayer { translationX = travel.toPx() * position }.size(TakuSize.switchKnob).clip(CircleShape).background(c.surfaceIcon))
+    Box(Modifier.graphicsLayer { translationX = travel.toPx() * position }.size(TakuSize.switchKnob).clip(CircleShape).background(if (checked) c.iconOnInverse else c.surfaceIcon))
   }
 }
 

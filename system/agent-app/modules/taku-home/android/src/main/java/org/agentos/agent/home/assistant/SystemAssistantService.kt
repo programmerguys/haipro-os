@@ -31,13 +31,13 @@ class SystemAssistantService : VoiceInteractionService() {
   }
 
   override fun onShutdown() {
-    if (active === this) active = null
+    if (active === this) { SystemTakuLive.stop(); active = null }
     unbindQuestionCards()
     super.onShutdown()
   }
 
   override fun onDestroy() {
-    if (active === this) active = null
+    if (active === this) { SystemTakuLive.stop(); active = null }
     unbindQuestionCards()
     super.onDestroy()
   }

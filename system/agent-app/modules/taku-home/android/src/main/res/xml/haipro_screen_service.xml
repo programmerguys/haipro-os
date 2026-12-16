@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The manifest disables this service on Android versions without screenshot support. -->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:canPerformGestures="false"
+    android:canRetrieveWindowContent="false" />

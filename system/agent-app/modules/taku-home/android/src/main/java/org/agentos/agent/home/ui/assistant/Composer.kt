@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -250,8 +251,23 @@ fun BoxScope.TextComposer(
       // The screenshot's own preview, beside FM-2's label when it shows too: × on either leaves the screenshot out
       // (the label follows the attached screenshot, so it goes with it).
       val shot = attached
-      if (shot != null && QuickDispatch.showsScreenshot(quickDispatch, attached = true))
-        ScreenshotChip(shot.image, onRemove = { org.agentos.agent.home.assistant.SystemInvocation.detach() })
+      val showShot = QuickDispatch.showsScreenshot(quickDispatch, attached = shot != null)
+      val showTakuLive = TakuLiveEntry.visible(open, quickDispatch, dictating)
+      if (showShot || showTakuLive) {
+        // Keep the text field, dictation, send and Live Talk row at its original width. The header
+        // wraps at large font scales, with space reserved for the field above a tall keyboard.
+        val headerLimit = (maxFieldHeight - TakuSize.pill - TakuSpacing.sm).coerceAtLeast(TakuSize.control)
+        FlowRow(
+          modifier = Modifier.fillMaxWidth().heightIn(max = headerLimit).verticalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(TakuSpacing.sm),
+          verticalArrangement = Arrangement.spacedBy(TakuSpacing.sm),
+          itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
+          if (showShot && shot != null)
+            ScreenshotChip(shot.image, onRemove = { org.agentos.agent.home.assistant.SystemInvocation.detach() })
+          if (showTakuLive) TakuLiveButton(enabled = !calling && !dispatched && !state.sending, onOpened = session::closeEntry)
+        }
+      }
       Row(Modifier.fillMaxWidth().weight(1f, fill = false), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(TakuSpacing.sm)) {
         // 1-5 (node 1:4164) while capturing: one 40 dp line beside the meter and the stop button.
         Column(Modifier.weight(1f).padding(start = 4.dp).then(if (capturing) Modifier.height(TakuSize.control) else Modifier.verticalScroll(textScroll))) {

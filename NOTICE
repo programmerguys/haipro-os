@@ -78,3 +78,10 @@ SLF4J and Agora dependencies. Their original licenses, sources and redistributio
 notices are retained in system/tryon/app/third-party/ and included in the APK.
 The XMax protocol adapter retains its upstream MIT notice there. No provider
 model weights, credentials, TikTok assets or user images are included in source.
+
+HaiPro OS real-time control (flavors/haipro/taku-live) incorporates modified
+Android sources from Freefall, v0.4.2, copyright (c) 2026 Ivan Malison, MIT.
+Source: https://github.com/colonelpanic8/freefall/tree/v0.4.2/android
+See flavors/haipro/taku-live/src/main/assets/FREEFALL-LICENSE.txt.
+WebRTC SDK for Android 150.7871.10 (https://github.com/webrtc-sdk/android)
+retains its SDK license and upstream notices in the module's assets.
