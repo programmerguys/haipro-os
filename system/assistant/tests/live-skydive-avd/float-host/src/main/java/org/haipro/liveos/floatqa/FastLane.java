@@ -25,10 +25,12 @@ import org.json.JSONObject;
  * marker. Only adb shell or root may submit a split; neither a socket peer
  * nor this class can launch a tool, inject input, or load the initial bundle.
  * Positive int32be length, SHA-256 bytes, then UTF-8 source. Zero samples the clock.
- * -1, slot, turn (three int32be values) notifies JS of first model content. Events: JSONL.
+ * -1, slot, turn (three int32be values) notifies JS of first model content.
+ * -2, slot, turn, htmlLen (four int32be values), SHA-256 bytes, UTF-8 HTML loads HTML5 WebView. Events: JSONL.
  */
 final class FastLane implements Closeable {
     private static final int MAX_SPLIT = 256 * 1024;
+    private static final int MAX_HTML = 512 * 1024;
     private static final Pattern ENTRY = Pattern.compile(
         "^\\s*;globalThis\\.__liveFloat(?:Mount\\(([0-3]),function\\(React,require,exports\\)\\{|Fail\\(([0-3])\\);)");
     private final FloatApp app;
@@ -113,6 +115,30 @@ final class FastLane implements Closeable {
                     throw new IOException("TURN_SIGNAL");
                 }
                 owner.fastTurnStarted(this, slot, turn);
+                continue;
+            }
+            if (length == -2) {
+                int slot = stream.readInt();
+                int turn = stream.readInt();
+                int htmlLen = stream.readInt();
+                if (slot < 0 || slot > 3 || turn < 1 || turn > 1_000_000 ||
+                    htmlLen < 1 || htmlLen > MAX_HTML) {
+                    throw new IOException("HTML_FRAME");
+                }
+                byte[] expected = new byte[32];
+                byte[] htmlBytes = new byte[htmlLen];
+                stream.readFully(expected);
+                stream.readFully(htmlBytes);
+                String stamp = time();
+                byte[] actual = FloatApp.hash(htmlBytes);
+                if (!MessageDigest.isEqual(expected, actual)) {
+                    send("error", stamp + ",\"reason\":\"REJECTED_HTML\"");
+                    continue;
+                }
+                String sha = FloatApp.hex(actual);
+                String html = new String(htmlBytes, StandardCharsets.UTF_8);
+                send("received", stamp + ",\"kind\":\"html\",\"sha256\":" + JSONObject.quote(sha));
+                owner.fastHtml(this, slot, turn, html, sha);
                 continue;
             }
             if (length < 0 || length > MAX_SPLIT) throw new IOException("SIZE");

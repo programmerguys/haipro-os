@@ -1,0 +1,547 @@
+package org.haipro.liveos.floatqa;
+
+import android.annotation.SuppressLint;
+import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RectF;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.os.SystemClock;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.webkit.ConsoleMessage;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
+
+/**
+ * Transparent offline HTML5/Canvas WebView container sharing the exact Taku Panel Delivery
+ * chrome (24dp white shell, 56dp header with 4-dot mark, title, Pin and direct Close buttons).
+ */
+final class HtmlCardView extends FrameLayout {
+    interface Listener {
+        void onReady(double contentHeightDp);
+        void onPageLoaded(int turn, String sha256);
+        void onNext(String label);
+        boolean onPin(String metaJson);
+        boolean onUnpin();
+        void onClose();
+    }
+
+    private static final String BASE_URL = "https://livefloat.local/";
+    private static final int INK = 0xff1b1b1b;
+    private static final int BRAND = 0xffff5a1f;
+    private static final int FILL_INSET = 0x0f000000;
+    private static final int BORDER = 0x14000000;
+    private static final int TEXT_MUTED = 0xff595c60;
+
+    private final float density;
+    private final Listener listener;
+    private final String title;
+    private final FrameLayout header;
+    private final SpinnerView spinner;
+    private final ProgressRail rail;
+    private final PinCircleButton pinButton;
+    private final DrawingWebView webView;
+    private final TextView placeholder;
+    private boolean pinned;
+    private boolean destroyed;
+    private int currentTurn;
+    private String currentSha = "";
+    private boolean hasLoaded;
+
+    @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
+    HtmlCardView(Context context, String title, boolean initialPinned, Listener listener) {
+        super(context);
+        this.density = getResources().getDisplayMetrics().density;
+        this.title = title;
+        this.pinned = initialPinned;
+        this.listener = listener;
+
+        GradientDrawable shell = new GradientDrawable();
+        shell.setColor(Color.WHITE);
+        shell.setCornerRadius(dp(24));
+        shell.setStroke(Math.max(1, Math.round(density)), BORDER);
+        setBackground(shell);
+        setClipChildren(true);
+        setClipToOutline(true);
+
+        LinearLayout column = new LinearLayout(context);
+        column.setOrientation(LinearLayout.VERTICAL);
+        addView(column, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+
+        // 56dp header matching Float RN Header pixel-for-pixel.
+        header = new FrameLayout(context);
+        LinearLayout row = new LinearLayout(context);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(18), 0, dp(10), 0);
+        header.addView(row, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+
+        DotMarkView dots = new DotMarkView(context, density);
+        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(14), dp(14));
+        dotLp.setMarginEnd(dp(8));
+        row.addView(dots, dotLp);
+
+        TextView heading = new TextView(context);
+        heading.setText(title);
+        heading.setTextColor(INK);
+        heading.setTextSize(15);
+        heading.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        heading.setIncludeFontPadding(false);
+        heading.setSingleLine(true);
+        heading.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f);
+        titleLp.setMarginEnd(dp(6));
+        row.addView(heading, titleLp);
+
+        spinner = new SpinnerView(context, density);
+        LinearLayout.LayoutParams spinLp = new LinearLayout.LayoutParams(dp(18), dp(18));
+        spinLp.setMarginEnd(dp(6));
+        row.addView(spinner, spinLp);
+
+        pinButton = new PinCircleButton(context, density);
+        pinButton.setPinned(pinned);
+        pinButton.setOnClickListener(v -> togglePin());
+        LinearLayout.LayoutParams pinLp = new LinearLayout.LayoutParams(dp(42), dp(48));
+        row.addView(pinButton, pinLp);
+
+        CloseCircleButton closeButton = new CloseCircleButton(context, density);
+        closeButton.setOnClickListener(v -> listener.onClose());
+        LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(dp(42), dp(48));
+        row.addView(closeButton, closeLp);
+
+        View divider = new View(context);
+        divider.setBackgroundColor(FILL_INSET);
+        LayoutParams divLp = new LayoutParams(LayoutParams.MATCH_PARENT, Math.max(1, Math.round(density)), Gravity.BOTTOM);
+        header.addView(divider, divLp);
+
+        rail = new ProgressRail(context, density);
+        LayoutParams railLp = new LayoutParams(LayoutParams.MATCH_PARENT, dp(3), Gravity.BOTTOM);
+        railLp.setMarginStart(dp(18));
+        railLp.setMarginEnd(dp(18));
+        header.addView(rail, railLp);
+
+        column.addView(header, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(56)));
+
+        FrameLayout body = new FrameLayout(context);
+        body.setBackgroundColor(Color.TRANSPARENT);
+        column.addView(body, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f));
+
+        placeholder = new TextView(context);
+        placeholder.setText("正在生成互动界面…");
+        placeholder.setTextColor(TEXT_MUTED);
+        placeholder.setTextSize(14);
+        placeholder.setGravity(Gravity.CENTER);
+        placeholder.setIncludeFontPadding(false);
+        body.addView(placeholder, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+
+        webView = new DrawingWebView(context);
+        webView.setBackgroundColor(Color.TRANSPARENT);
+        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        webView.setVerticalScrollBarEnabled(true);
+        webView.setHorizontalScrollBarEnabled(false);
+        webView.setClickable(true);
+        webView.setFocusable(true);
+        webView.setFocusableInTouchMode(true);
+        webView.setAlpha(0f);
+
+        WebSettings settings = webView.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
+        settings.setBlockNetworkLoads(true);
+        settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
+        settings.setUseWideViewPort(true);
+        settings.setLoadWithOverviewMode(false);
+        settings.setSupportZoom(false);
+        settings.setBuiltInZoomControls(false);
+        settings.setDisplayZoomControls(false);
+        settings.setMediaPlaybackRequiresUserGesture(false);
+
+        webView.addJavascriptInterface(new Bridge(), "LiveFloat");
+        webView.setWebChromeClient(new WebChromeClient() {
+            @Override public boolean onConsoleMessage(ConsoleMessage consoleMessage) {
+                return true;
+            }
+        });
+        webView.setWebViewClient(new WebViewClient() {
+            @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                String url = request != null && request.getUrl() != null ? request.getUrl().toString() : "";
+                return !url.startsWith(BASE_URL);
+            }
+
+            @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                String url = request != null && request.getUrl() != null ? request.getUrl().toString() : "";
+                if (url.startsWith(BASE_URL) || url.startsWith("data:") || url.startsWith("blob:")) {
+                    return null;
+                }
+                return new WebResourceResponse("text/plain", "utf-8", 403, "Offline",
+                        java.util.Collections.emptyMap(), new ByteArrayInputStream(new byte[0]));
+            }
+
+            @Override public void onPageFinished(WebView view, String url) {
+                if (destroyed || !hasLoaded) return;
+                setLoading(false);
+                placeholder.setVisibility(View.GONE);
+                webView.setAlpha(1f);
+                final int finishedTurn = currentTurn;
+                final String finishedSha = currentSha;
+                view.evaluateJavascript(
+                    "(function(){var b=document.body,d=document.documentElement;" +
+                    "var h=Math.max(b?b.scrollHeight:0,d?d.scrollHeight:0);" +
+                    "return String(Math.ceil(h||0));})()",
+                    raw -> {
+                        if (destroyed) return;
+                        double heightDp = 0;
+                        if (raw != null) {
+                            String cleaned = raw.replace("\"", "").trim();
+                            try { heightDp = Double.parseDouble(cleaned); }
+                            catch (NumberFormatException ignored) {}
+                        }
+                        if (heightDp > 0) listener.onReady(heightDp);
+                        listener.onPageLoaded(finishedTurn, finishedSha);
+                    });
+            }
+        });
+
+        body.addView(webView, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+        setLoading(true);
+    }
+
+    int getHeaderHeightPx() { return header.getHeight() > 0 ? header.getHeight() : dp(56); }
+
+    int getWebViewTopPx() {
+        int[] mine = new int[2];
+        int[] child = new int[2];
+        getLocationOnScreen(mine);
+        webView.getLocationOnScreen(child);
+        return child[1] - mine[1];
+    }
+
+    int getWebViewHeightPx() { return webView.getHeight(); }
+
+    void setLoading(boolean loading) {
+        if (destroyed) return;
+        spinner.setActive(loading);
+        rail.setActive(loading);
+    }
+
+    void setPinned(boolean value) {
+        pinned = value;
+        pinButton.setPinned(value);
+    }
+
+    void loadHtml(String rawHtml, int turn, String sha256) {
+        if (destroyed || rawHtml == null) return;
+        hasLoaded = true;
+        currentTurn = turn;
+        currentSha = sha256 == null ? "" : sha256;
+        String html = ensureHtmlHead(rawHtml);
+        webView.loadDataWithBaseURL(BASE_URL, html, "text/html", "utf-8", null);
+    }
+
+    void showError(String message) {
+        if (destroyed) return;
+        setLoading(false);
+        placeholder.setText(message);
+        placeholder.setVisibility(View.VISIBLE);
+    }
+
+    void destroy() {
+        if (destroyed) return;
+        destroyed = true;
+        spinner.setActive(false);
+        rail.setActive(false);
+        try {
+            webView.stopLoading();
+            webView.removeJavascriptInterface("LiveFloat");
+            webView.loadUrl("about:blank");
+            webView.clearHistory();
+            webView.destroy();
+        } catch (RuntimeException ignored) {}
+    }
+
+    private void togglePin() {
+        if (destroyed) return;
+        if (pinned) {
+            if (listener.onUnpin()) setPinned(false);
+            return;
+        }
+        String defaultMeta = "{\"title\":" + org.json.JSONObject.quote(title) +
+                ",\"engine\":\"html\",\"texts\":[" + org.json.JSONObject.quote("HTML5 互动工具") + "]}";
+        if (listener.onPin(defaultMeta)) setPinned(true);
+    }
+
+    private static String ensureHtmlHead(String html) {
+        String lower = html.toLowerCase();
+        String inject = "";
+        if (!lower.contains("name=\"viewport\"") && !lower.contains("name='viewport'")) {
+            inject += "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no\">";
+        }
+        if (!lower.contains("<meta charset")) {
+            inject += "<meta charset=\"utf-8\">";
+        }
+        if (inject.isEmpty()) return html;
+        int headEnd = lower.indexOf("</head>");
+        if (headEnd >= 0) {
+            return html.substring(0, headEnd) + inject + html.substring(headEnd);
+        }
+        return "<!DOCTYPE html><html><head>" + inject +
+                "<style>html,body{background:transparent;margin:0;padding:0;}</style></head><body>" +
+                html + "</body></html>";
+    }
+
+    private int dp(float n) { return Math.round(n * density); }
+
+    private final class Bridge {
+        @JavascriptInterface public void ready(double heightDp) {
+            if (destroyed || !Double.isFinite(heightDp) || heightDp <= 0) return;
+            post(() -> {
+                if (!destroyed) listener.onReady(heightDp);
+            });
+        }
+
+        @JavascriptInterface public void next(String label) {
+            if (destroyed) return;
+            String clean = label == null ? "" : label.trim();
+            if (clean.isEmpty()) return;
+            post(() -> {
+                if (destroyed) return;
+                setLoading(true);
+                listener.onNext(clean.length() > 120 ? clean.substring(0, 120) : clean);
+            });
+        }
+
+        @JavascriptInterface public boolean pin(String metaJson) {
+            if (destroyed) return false;
+            String safe = (metaJson == null || metaJson.trim().isEmpty()) ? "{}" : metaJson;
+            post(() -> {
+                if (!destroyed && listener.onPin(safe)) setPinned(true);
+            });
+            return true;
+        }
+
+        @JavascriptInterface public void unpin() {
+            if (destroyed) return;
+            post(() -> {
+                if (!destroyed && listener.onUnpin()) setPinned(false);
+            });
+        }
+
+        @JavascriptInterface public void close() {
+            if (destroyed) return;
+            post(() -> {
+                if (!destroyed) listener.onClose();
+            });
+        }
+    }
+
+    /** Ensures drawing/dragging gestures inside the WebView are never intercepted by parents. */
+    private static final class DrawingWebView extends WebView {
+        DrawingWebView(Context context) { super(context); }
+
+        @Override public boolean onTouchEvent(MotionEvent event) {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE) {
+                if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+            }
+            return super.onTouchEvent(event);
+        }
+
+        @Override public boolean dispatchTouchEvent(MotionEvent ev) {
+            int action = ev.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+            }
+            return super.dispatchTouchEvent(ev);
+        }
+    }
+
+    private static final class DotMarkView extends View {
+        private final float d;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        DotMarkView(Context context, float density) {
+            super(context);
+            this.d = density;
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            float r = 2.25f * d;
+            float cx1 = 3.25f * d, cx2 = 10.75f * d;
+            float cy1 = 3.25f * d, cy2 = 10.75f * d;
+            paint.setColor(INK);
+            canvas.drawCircle(cx1, cy1, r, paint);
+            paint.setColor(BRAND);
+            canvas.drawCircle(cx2, cy1, r, paint);
+            paint.setColor(0x7a1b1b1b);
+            canvas.drawCircle(cx1, cy2, r, paint);
+            paint.setColor(INK);
+            canvas.drawCircle(cx2, cy2, r, paint);
+        }
+    }
+
+    private static final class PinCircleButton extends View {
+        private final float d;
+        private final Paint circle = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint glyph = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private boolean pinned;
+
+        PinCircleButton(Context context, float density) {
+            super(context);
+            this.d = density;
+            setClickable(true);
+            setFocusable(true);
+            setContentDescription("固定到桌面");
+        }
+
+        void setPinned(boolean value) {
+            pinned = value;
+            setContentDescription(value ? "已固定到桌面" : "固定到桌面");
+            invalidate();
+        }
+
+        @Override protected void drawableStateChanged() {
+            super.drawableStateChanged();
+            invalidate();
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            float cx = getWidth() * 0.5f, cy = getHeight() * 0.5f;
+            float r = 16 * d;
+            int state = canvas.save();
+            if (isPressed()) canvas.scale(0.94f, 0.94f, cx, cy);
+            circle.setColor(pinned ? BRAND : FILL_INSET);
+            canvas.drawCircle(cx, cy, r, circle);
+            canvas.rotate(35f, cx, cy);
+            glyph.setColor(pinned ? Color.WHITE : INK);
+            canvas.drawRoundRect(new RectF(cx - 4.5f * d, cy - 6f * d, cx + 4.5f * d, cy - 4f * d), d, d, glyph);
+            canvas.drawRoundRect(new RectF(cx - 2.75f * d, cy - 4.5f * d, cx + 2.75f * d, cy + 1f * d), 0.5f * d, 0.5f * d, glyph);
+            canvas.drawRoundRect(new RectF(cx - 0.9f * d, cy + 0.5f * d, cx + 0.9f * d, cy + 5.8f * d), 0.8f * d, 0.8f * d, glyph);
+            canvas.restoreToCount(state);
+        }
+    }
+
+    private static final class CloseCircleButton extends View {
+        private final float d;
+        private final Paint circle = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint xPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        CloseCircleButton(Context context, float density) {
+            super(context);
+            this.d = density;
+            xPaint.setColor(INK);
+            xPaint.setStrokeWidth(1.65f * d);
+            xPaint.setStrokeCap(Paint.Cap.ROUND);
+            setClickable(true);
+            setFocusable(true);
+            setContentDescription("关闭浮层");
+        }
+
+        @Override protected void drawableStateChanged() {
+            super.drawableStateChanged();
+            invalidate();
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            float cx = getWidth() * 0.5f, cy = getHeight() * 0.5f;
+            float r = 16 * d;
+            int state = canvas.save();
+            if (isPressed()) canvas.scale(0.94f, 0.94f, cx, cy);
+            circle.setColor(FILL_INSET);
+            canvas.drawCircle(cx, cy, r, circle);
+            float arm = 4.6f * d;
+            canvas.drawLine(cx - arm, cy - arm, cx + arm, cy + arm, xPaint);
+            canvas.drawLine(cx + arm, cy - arm, cx - arm, cy + arm, xPaint);
+            canvas.restoreToCount(state);
+        }
+    }
+
+    private static final class SpinnerView extends View {
+        private final float d;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private boolean active;
+        private long start;
+
+        SpinnerView(Context context, float density) {
+            super(context);
+            this.d = density;
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeWidth(2f * d);
+            setVisibility(INVISIBLE);
+        }
+
+        void setActive(boolean value) {
+            if (active == value) return;
+            active = value;
+            start = SystemClock.uptimeMillis();
+            setVisibility(value ? VISIBLE : INVISIBLE);
+            if (value) postInvalidateOnAnimation();
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            if (!active) return;
+            float cx = getWidth() * 0.5f, cy = getHeight() * 0.5f, r = 6.5f * d;
+            float angle = ((SystemClock.uptimeMillis() - start) % 900) * 0.4f;
+            paint.setColor(0x1f000000);
+            canvas.drawCircle(cx, cy, r, paint);
+            paint.setColor(BRAND);
+            canvas.drawArc(cx - r, cy - r, cx + r, cy + r, angle - 90f, 100f, false, paint);
+            postInvalidateOnAnimation();
+        }
+    }
+
+    private static final class ProgressRail extends View {
+        private final float d;
+        private final Paint track = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint bar = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private boolean active;
+        private long start;
+
+        ProgressRail(Context context, float density) {
+            super(context);
+            this.d = density;
+            track.setColor(FILL_INSET);
+            bar.setColor(BRAND);
+            setVisibility(INVISIBLE);
+        }
+
+        void setActive(boolean value) {
+            if (active == value) return;
+            active = value;
+            start = SystemClock.uptimeMillis();
+            setVisibility(value ? VISIBLE : INVISIBLE);
+            if (value) postInvalidateOnAnimation();
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            if (!active) return;
+            float w = getWidth(), h = getHeight();
+            float r = h * 0.5f;
+            canvas.drawRoundRect(0, 0, w, h, r, r, track);
+            float phase = ((SystemClock.uptimeMillis() - start) % 1200) / 1200f;
+            float seg = w * 0.36f;
+            float left = (w + seg) * phase - seg;
+            canvas.drawRoundRect(Math.max(0, left), 0, Math.min(w, left + seg), h, r, r, bar);
+            postInvalidateOnAnimation();
+        }
+    }
+}

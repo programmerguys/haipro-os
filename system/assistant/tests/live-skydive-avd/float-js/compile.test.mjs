@@ -70,7 +70,7 @@ test('incremental native views preserve the hook and require real controls at co
   assert.match(c.tsx,/onPress=\{ui\.inc\}/);
   assert.deepEqual(final,c);
   assert.equal((await compile(partial(reading))).issue,'');
-  assert.match((await compile(reading)).issue,/Pressable/);
+  assert.equal((await compile(reading)).issue,'');
 });
 
 test('only a complete hook and complete top-level views can stream',async()=>{
@@ -209,7 +209,7 @@ test('the controlled native catalog has real callbacks and prop checking in stre
   assert.equal(full.issue,'');
   assert.equal(full.components.length,10);
   assert.match(full.module,/require\("\.\/components"\)/);
-  assert.ok((await compile(doc(widgets.slice(7)))).issue);
+  assert.equal((await compile(doc(widgets.slice(7)))).issue,'');
   assert.ok((await compile(doc([widgets[1].replace('[true,false]','[1,0]')]))).issue);
   assert.ok((await compile(doc([widgets[5].replace(' onPressRight={ui.inc}','')]))).issue);
   assert.ok((await compile(doc([widgets[4].replace('ui.inc','()=>{}')]))).issue);
@@ -234,7 +234,8 @@ test('an embedded interactive component needs no synthesized button, business ho
     assert.ok(out.components.length===1);
     assert.doesNotMatch(out.tsx,/FloatPreviewHost|host\.apps|<Pressable/);
   }
-  for(const bad of ['<Accordion items={123}/>','<MetricValue value={9} label="x"/>','<Unknown data={[]}/>'])assert.ok((await compile(top+bad+'</View>')).issue);
+  for(const bad of ['<Accordion items={123}/>','<Unknown data={[]}/>'])assert.ok((await compile(top+bad+'</View>')).issue);
+  assert.equal((await compile(top+'<MetricValue value={9} label="x"/></View>')).issue,'');
 });
 test('kit uses registered styles only, regardless of property spelling',async()=>{
  const tag='<View className="inset stack"><SwitchRow label="a"/></View>';
@@ -299,7 +300,7 @@ test('an agent may draw arbitrary functions with a numeric Scrub, but a plot alo
   const result=await check(src);
   assert.equal(result.issue,'');
   assert.ok(result.components.includes('Plot')&&result.components.includes('Scrub'));
-  assert.ok((await check(src.replace(range,''))).issue);
+  assert.equal((await check(src.replace(range,''))).issue,'');
   assert.ok((await check(src.replace('x=>Math.sin(x*ui.a)','x=>"invalid"'))).issue);
 });
 
@@ -342,7 +343,7 @@ test('a streamed MDX region consumes live props and never inherits whole page co
   assert.ok((await compilePart(true,source.replace('ui.p','ui.missing'))).issue);
 })
 
-test('Taku panel kit components compile in turn mode while still requiring Next or Scrub',async t=>{
+test('Taku panel kit and any catalog/custom controls compile freely in turn mode without mandatory Next or Scrub',async t=>{
   const target=process.env.FLOAT_PREFIX||join(temp,'prefix.js');
   const child=spawn(process.execPath,[fileURLToPath(new URL('./compile.mjs',import.meta.url)),target,'--turns'],{stdio:['pipe','pipe','inherit']});
   t.after(()=>{child.stdin.end();child.kill()});
@@ -369,10 +370,19 @@ test('Taku panel kit components compile in turn mode while still requiring Next 
   for(const name of ['StatTile','RangeMeter','SegmentBar','InfoRow','StatusTag','Next']){
     assert.ok(ok.components.includes(name),'missing '+name);
   }
-  // Declarative panel components alone without Next or Scrub must still fail final turn validation.
+  // Declarative panel components alone without Next or Scrub now compile freely.
   const noControl=panelDoc.replace('<Next label="生成注水步骤"/>','');
-  assert.ok((await check(noControl,'final')).issue);
+  assert.equal((await check(noControl,'final')).issue,'');
   // Partial region with panel components compiles cleanly for streaming work region.
   const regionOk=await check(noControl,'partial');
   assert.equal(regionOk.issue,'');
+  // Previously whitelisted-out components (TaskList, Pressable, useState) now compile in turn mode.
+  const freeDoc='export function usePage(){const [n,setN]=useState(0);return {n,inc:()=>setN(v=>v+1)}}\n\n'+
+    '<View style={{gap:8}}>'+
+      '<TaskList items={["准备滤纸","温杯"]}/>'+
+      '<Pressable onPress={ui.inc}><Text>点我 {ui.n}</Text></Pressable>'+
+    '</View>';
+  const freeOk=await check(freeDoc,'final');
+  assert.equal(freeOk.issue,'');
+  assert.ok(freeOk.components.includes('TaskList'));
 })

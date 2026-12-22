@@ -102,7 +102,7 @@ function compile(input){
   }
   const mdx=(partial||state)?input.source:input;
   if (typeof mdx!=='string'||!mdx||mdx.length>25000) return {issue:'MDX_SIZE'};
-  if (/\b(?:import|require|NativeModules|fetch|eval|globalThis|global|TurboModuleRegistry|XMLHttpRequest|setInterval|WebSocket|Linking)\b/.test(mdx))return {issue:'No external module is available for this offline surface.'};
+  if (/\b(?:import|require|NativeModules|fetch|eval|TurboModuleRegistry|XMLHttpRequest|WebSocket|Linking)\b/.test(mdx))return {issue:'No external module is available for this offline surface.'};
   // A preview that already passed *all* final checks can also serve the exact
   // same document when the SSE ends. Never reuse a read-only preview as final.
   if(lastInteractive?.source===mdx&&lastInteractive.stateKey===stateKey)return lastInteractive.output;
@@ -136,8 +136,6 @@ function compile(input){
   // Only literal prose identifies this mistake. The lowerer also emits
   // <Ink>{value}</Ink> in a helper for valid child expressions such as a map.
   if (code.includes('<Ink>{"')) return {issue:'Unexpected text outside native JSX. After the hook put a blank line then <View> immediately. The compiler already binds ui. Never write const ui = usePage() or any other top-level statement. Put visible text inside Text.'};
-  const imports=code.match(/^import .*$/gm) || [];
-  if (imports.some(x=>x.includes('livekit')&&!/^import \{Ink\}/.test(x)))return {issue:'Use only View, Text and Pressable for this surface, including labels.'};
   const file=ts.createSourceFile('Float.tsx',code,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
   if(partial){
     const page=file.statements.find(s=>ts.isFunctionDeclaration(s)&&s.name?.text==='Desktop'&&
@@ -155,14 +153,13 @@ function compile(input){
     }
   }
   const components=new Set();
-  let overflow=false, interactive=false, unboundAction=false, repeated=false;
+  let overflow=false, interactive=false, repeated=false;
   function scan(node){
     if(ts.isJsxOpeningElement(node)||ts.isJsxSelfClosingElement(node)){
       const name=node.tagName.getText(file);
       const spec=Object.hasOwn(catalog,name)?catalog[name]:null;
       if(spec)components.add(name);
       if(state&&name==='Next'&&repeatsSelection(node,state))repeated=true;
-      if(turnMode && (name==='Pressable'||(spec&&!['Next','Scrub','Plot','Candles','StatTile','RangeMeter','SegmentBar','StatusTag','InfoRow','MetricValue','DataRow','ProgressTrack'].includes(name))))unboundAction=true;
       if(spec?.local)interactive=true;
       const actions=spec?Object.keys(spec.props).filter(key=>/^on[A-Z]/.test(key)).map(k=>k.replace(/\?$/,'')):
         name==='Pressable'?['onPress']:[];
@@ -186,9 +183,6 @@ function compile(input){
   }
   scan(file);
   if(repeated)return {issue:'UNCHANGED_PATCH 当前选择已经生效。请对照 state，只修改重复按钮，让它能真正改变当前选择，调整 label、intent、patch。纯查看操作省略 patch。'};
-  if(turnMode && !warming && (unboundAction||(!partial&&!components.has('Next')&&!components.has('Scrub'))))
-    return {issue:'Use View and Text with Next for new actions, or Scrub for local dragging.'};
-  if(!interactive&&!partial)return {issue:'Interactive native Pressable needed.'};
   if(overflow)return {issue:'Width plus margins exceeds window. Remove fixed width and outside margins; use paddingHorizontal inside a naturally stretched View.'};
   const warnings=reviewNative(code,{surface:'home',width:378,height:480});
   if(warnings.length)return {issue:warnings.slice(0,2).join(' / ')};

@@ -89,6 +89,14 @@ public final class FloatService extends Service {
     private int panelTop;
     private int panelSlot = -1;
     private View cover;
+    private HtmlCardView htmlCard;
+    private int htmlSlot = -1;
+    private int htmlTurn;
+    private String htmlSha = "";
+    private String pendingHtml;
+    private int pendingHtmlSlot = -1;
+    private int pendingHtmlTurn;
+    private String pendingHtmlSha = "";
     private long opened;
     private TaskInterface<Boolean> splitLoad;
     private String lastPhase = "";
@@ -260,6 +268,8 @@ public final class FloatService extends Service {
                 meta.put("label", candidate.label);
                 meta.put("request", item.optString("request", ""));
                 meta.put("actionViews", item.optBoolean("actionViews", true));
+                meta.put("engine", "html".equals(item.optString("engine", "rn")) ? "html" : "rn");
+                meta.put("pinned", item.optBoolean("pinned", false));
                 widgetMeta.add(meta);
             }
             clear("error");
@@ -406,6 +416,11 @@ public final class FloatService extends Service {
         }
     }
 
+    private boolean isHtmlSlot(int index) {
+        return index >= 0 && index < widgetMeta.size() &&
+                "html".equals(widgetMeta.get(index).optString("engine", "rn"));
+    }
+
     private void select(int index, float x, float y) {
         String clicked = clock();
         expires = SystemClock.elapsedRealtime() + SESSION_MS;
@@ -413,7 +428,7 @@ public final class FloatService extends Service {
         for (int i = 0; i < buttons.size(); i++) {
             TriggerButton button = buttons.get(i);
             button.highlight(i == index);
-            button.setWaiting(interactiveTurns && i == index && (openedMask & (1 << i)) == 0);
+            button.setWaiting((interactiveTurns || isHtmlSlot(i)) && i == index && (openedMask & (1 << i)) == 0);
         }
         String event = "{" + clicked + ",\"index\":" + index + ",\"x\":" + x + ",\"y\":" + y + "}";
         if (index >= 0) openedMask |= 1 << index;
@@ -448,7 +463,7 @@ public final class FloatService extends Service {
         int index = buttons.indexOf(source);
         if (stopped || index < 0) return;
         // Re-selecting the open slot would cancel its active model turn.
-        if (interactiveTurns && selection == index) return;
+        if ((interactiveTurns || isHtmlSlot(index)) && selection == index) return;
         int[] xy = new int[2];
         source.getLocationOnScreen(xy);
         float x = Float.isFinite(source.tapX) ? source.tapX : xy[0] + source.getWidth() * .5f;
@@ -463,6 +478,10 @@ public final class FloatService extends Service {
             source.highlight(true);
         }
         try {
+            if (isHtmlSlot(index)) {
+                openHtmlPanel(index, source.label);
+                return;
+            }
             if (root == null) {
                 createPanel(true);
                 opened = SystemClock.uptimeMillis();
@@ -475,6 +494,139 @@ public final class FloatService extends Service {
                 windows.updateViewLayout(root, panel);
             }
         } catch (RuntimeException e) { fail("DRAWER_" + e.getClass().getSimpleName()); }
+    }
+
+    private void openHtmlPanel(int index, String label) {
+        if (revision == 0) revision = 1;
+        final long htmlRev = revision;
+        if (root == null) createPanel(true);
+        if (htmlCard != null) {
+            htmlCard.destroy();
+            root.removeView(htmlCard);
+            htmlCard = null;
+        }
+        boolean initialPinned = index >= 0 && index < widgetMeta.size() &&
+                widgetMeta.get(index).optBoolean("pinned", false);
+        htmlSlot = index;
+        htmlCard = new HtmlCardView(display, label, initialPinned, new HtmlCardView.Listener() {
+            @Override public void onReady(double contentHeightDp) {
+                resizeHtml(htmlRev, contentHeightDp);
+            }
+            @Override public void onPageLoaded(int turn, String sha256) {
+                if (!active(htmlRev)) return;
+                htmlTurn = turn;
+                htmlSha = sha256 == null ? "" : sha256;
+                if (htmlSlot >= 0 && htmlSlot < buttons.size()) buttons.get(htmlSlot).setWaiting(false);
+                if (root != null) {
+                    root.postOnAnimation(() -> emitHtmlReady(htmlRev));
+                }
+            }
+            @Override public void onNext(String nextLabel) {
+                if (!active(htmlRev) || fast == null) return;
+                expires = SystemClock.elapsedRealtime() + SESSION_MS;
+                fast.send("html_next", clock() + ",\"slot\":" + htmlSlot +
+                        ",\"turn\":" + htmlTurn + ",\"label\":" + JSONObject.quote(nextLabel));
+            }
+            @Override public boolean onPin(String metaJson) {
+                return pin(htmlRev, enrichHtmlPinJson(index, metaJson));
+            }
+            @Override public boolean onUnpin() {
+                String cardId = index >= 0 && index < widgetMeta.size()
+                        ? widgetMeta.get(index).optString("id", "") : "";
+                return unpin(htmlRev, cardId);
+            }
+            @Override public void onClose() { dismiss(); }
+        });
+        root.addView(htmlCard, new FrameLayout.LayoutParams(-1, -1));
+        panel.alpha = 1;
+        panel.flags = FLAGS;
+        windows.updateViewLayout(root, panel);
+        if (pendingHtml != null && pendingHtmlSlot == index) {
+            String html = pendingHtml;
+            int turn = pendingHtmlTurn;
+            String sha = pendingHtmlSha;
+            pendingHtml = null;
+            htmlTurn = turn;
+            htmlSha = sha;
+            htmlCard.loadHtml(html, turn, sha);
+        }
+    }
+
+    private String enrichHtmlPinJson(int index, String metaJson) {
+        try {
+            JSONObject obj = new JSONObject(metaJson == null || metaJson.isEmpty() ? "{}" : metaJson);
+            obj.put("slot", index);
+            obj.put("engine", "html");
+            return obj.toString();
+        } catch (JSONException e) {
+            return "{\"slot\":" + index + ",\"engine\":\"html\"}";
+        }
+    }
+
+    private void resizeHtml(long id, double contentHeightDp) {
+        if (!active(id) || htmlCard == null || root == null ||
+                !Double.isFinite(contentHeightDp) || contentHeightDp <= 0 || contentHeightDp > 4096) return;
+        int maxPx = Math.min(dp(viewportDp), dp(500));
+        int minPx = Math.min(dp(176), maxPx);
+        int target = Math.min(Math.max(minPx, dp(56 + contentHeightDp)), maxPx);
+        if (panel.height != target) {
+            panel.height = target;
+            if (expanded && (!multiple || selection >= 0)) {
+                panel.alpha = 1;
+                panel.flags = FLAGS;
+            }
+            windows.updateViewLayout(root, panel);
+        }
+        root.postOnAnimation(() -> emitHtmlReady(id));
+    }
+
+    private void emitHtmlReady(long id) {
+        if (!active(id) || htmlCard == null || root == null || !root.isAttachedToWindow()) return;
+        int[] xy = new int[2];
+        root.getLocationOnScreen(xy);
+        int headerH = htmlCard.getHeaderHeightPx();
+        int bodyTop = htmlCard.getWebViewTopPx();
+        int bodyH = htmlCard.getWebViewHeightPx();
+        float density = display.getResources().getDisplayMetrics().density;
+        String fields = clock() +
+                ",\"slot\":" + htmlSlot +
+                ",\"turn\":" + htmlTurn +
+                ",\"sha256\":" + JSONObject.quote(htmlSha) +
+                ",\"x\":" + xy[0] +
+                ",\"y\":" + xy[1] +
+                ",\"w\":" + root.getWidth() +
+                ",\"h\":" + root.getHeight() +
+                ",\"headerH\":" + headerH +
+                ",\"bodyY\":" + (xy[1] + bodyTop) +
+                ",\"bodyH\":" + bodyH +
+                ",\"density\":" + density +
+                ",\"viewportDp\":" + viewportDp;
+        if (fast != null) fast.send("html_ready", fields);
+        evidence(() -> {
+            if (!stopped) app.write("html-ready.json", "{" + fields + "}");
+        });
+    }
+
+    void fastHtml(FastLane lane, int slot, int turn, String html, String sha) {
+        main.post(() -> {
+            if (stopped || lane != fast) return;
+            if (lock.isKeyguardLocked() || !Settings.canDrawOverlays(this) ||
+                    SystemClock.elapsedRealtime() >= expires || app.file("stop").exists()) {
+                shutdown("UNAVAILABLE");
+                return;
+            }
+            expires = SystemClock.elapsedRealtime() + SESSION_MS;
+            if (htmlCard != null && htmlSlot == slot) {
+                htmlTurn = turn;
+                htmlSha = sha;
+                htmlCard.loadHtml(html, turn, sha);
+            } else {
+                pendingHtml = html;
+                pendingHtmlSlot = slot;
+                pendingHtmlTurn = turn;
+                pendingHtmlSha = sha;
+            }
+        });
     }
 
     private void dismiss() {
@@ -928,6 +1080,11 @@ public final class FloatService extends Service {
         remove(phase);
         for (TriggerButton button : buttons) remove(button);
         buttons.clear();
+        if (htmlCard != null) {
+            htmlCard.destroy();
+            htmlCard = null;
+        }
+        pendingHtml = null;
         remove(root);
         if (surface != null) surface.stop();
         if (host != null) {

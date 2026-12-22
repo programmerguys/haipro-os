@@ -319,7 +319,7 @@ for (const name of Object.keys(catalog)) {
 const libraries={
   './components':components,
   'react':React,
-  'react-native':{View,Text:Label,Pressable:Tap,ScrollView,TextInput},
+  'react-native':{View,Text:Label,Pressable:Tap,ScrollView,TextInput,ActivityIndicator},
   '../livekit':{Ink:Label}
 };
 // Keep a single React component identity across append-only MDX versions.
@@ -539,6 +539,13 @@ const Tool=React.memo(function Tool({part,animate,afterFirst}){
 const Region=React.memo(function Region({render,data,afterFirst}){
   return <Tool part={{render,data}} animate={false} afterFirst={afterFirst}/>;
 });
+const renderIds=new WeakMap();
+let nextRenderId=1;
+function renderKey(key,fn){
+  let id=renderIds.get(fn);
+  if(!id){id=nextRenderId++;renderIds.set(fn,id);}
+  return key+':'+id;
+}
 function isFooterKey(key,footerSet){
   if(footerSet&&footerSet.length)return footerSet.includes(key);
   return key==='q'||key==='action'||key==='next';
@@ -564,14 +571,14 @@ function RegionalCard({part,shown,turnValue,failed,samples,interactiveTurns,star
       <TurnContext.Provider value={turnValue}>
         <Body shown={true}>
           {middle.map(([key,render],idx)=>
-            <Region key={key} render={render} data={data} afterFirst={idx>0}/>)}
+            <Region key={renderKey(key,render)} render={render} data={data} afterFirst={idx>0}/>)}
           {failed?<Label style={{marginHorizontal:22,marginBottom:16,fontSize:15,color:'#656569'}}>
             {samples?'剩余内容未能加载':'未能加载此工具'}
           </Label>:null}
         </Body>
         {footer.length?<View style={{flexShrink:0,paddingTop:8,paddingBottom:12,backgroundColor:TAKU.surface,
           borderTopWidth:1,borderTopColor:TAKU.separator}}>
-          {footer.map(([key,render])=><Region key={key} render={render} data={data} afterFirst={false}/>)}
+          {footer.map(([key,render])=><Region key={renderKey(key,render)} render={render} data={data} afterFirst={false}/>)}
         </View>:null}
       </TurnContext.Provider>
     </PinMetaContext.Provider>

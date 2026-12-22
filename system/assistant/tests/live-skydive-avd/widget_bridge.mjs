@@ -23,8 +23,10 @@ const HOST_PKG = 'org.haipro.liveos.floatqa';
 const MARK = Buffer.from('\n;globalThis.__liveFloatRegister(');
 const END = Buffer.from('});\n');
 const MAX_SPLIT_BYTES = 256 * 1024;
+const MAX_HTML_BYTES = 512 * 1024;
 const DEEPSEEK_URL = 'https://api.deepseek.com/chat/completions';
 const DEEPSEEK_MODEL = 'deepseek-flash';
+const HTML_ENGINE_RE = /画板|绘画|画画|涂鸦|手绘|草稿纸|白板|写字板|练字|签名|签字|你画我猜|小?游戏|贪吃蛇|俄罗斯方块|扫雷|井字棋|五子棋|2048|打砖块|弹球|飞鸟|跳一跳|记忆翻牌|连连看|迷宫|华容道|数独|物理|粒子|烟花|星空|波形|声波|引力|弹簧|单摆|抛体|折射|干涉|模拟|流体|万花筒|分形|几何动画|旋转立方|钢琴|电子琴|木琴|鼓机|架子鼓|节拍器|调音器|和弦|音频|合成器|音乐|弹奏|计时器?|秒表|倒计时|番茄钟|沙漏|定时器|木鱼|拖拽|拖动排序|连线|自由布局|自由交互|调色盘|取色器|色轮|罗盘|指南针|水平仪|转盘|大转盘|抽签|骰子|硬币|网页|canvas|draw|sketch|paint|whiteboard|doodle|sign(?:ature)?|game|tetris|snake|pong|breakout|flappy|tic.?tac.?toe|gomoku|minesweeper|sudoku|puzzle|particle|physics|pendulum|spring|gravity|fluid|fractal|kaleidoscope|wave|orbital|simulation|animation|piano|keyboard|drum|metronome|tuner|chord|beat\s*maker|sequencer|synth|music|sound|stopwatch|timer|countdown|pomodoro|drag.?and.?drop|color.?picker|wheel|spinner|dice|compass|\b3d\b|\bhtml\b|\bsvg\b/i;
 const DEFAULT_QA_ROOT = path.join(
   process.env.HOME || '',
   'haipro-os/out/live-onboard-qa/cerebras-live/warm/skydive-loop/float-qa',
@@ -100,6 +102,48 @@ function sha256(buf) {
   return crypto.createHash('sha256').update(buf).digest();
 }
 
+function stripHtmlFences(text) {
+  return String(text || '')
+    .trim()
+    .replace(/^```(?:html|htm)?\s*\n?/i, '')
+    .replace(/\n?```\s*$/i, '')
+    .trim();
+}
+
+function extractAndValidateHtml(rawText) {
+  let html = stripHtmlFences(rawText);
+  if (!html) throw new Error('Empty HTML output.');
+  const docStart = html.search(/<!doctype\s+html\b|<html\b/i);
+  if (docStart > 0) html = html.slice(docStart).trim();
+  const docEnd = html.search(/<\/html\s*>/i);
+  if (docEnd >= 0) html = html.slice(0, docEnd + html.slice(docEnd).indexOf('>') + 1).trim();
+  if (!/<(?:html|body|canvas|svg|div|main|section|script|style)\b/i.test(html)) {
+    throw new Error('Missing HTML document markup.');
+  }
+  const byteLen = Buffer.byteLength(html, 'utf8');
+  if (byteLen > MAX_HTML_BYTES) {
+    throw new Error(`HTML exceeds ${MAX_HTML_BYTES} bytes (${byteLen}).`);
+  }
+  if (/<script\b[^>]*\bsrc\s*=\s*["']?https?:\/\//i.test(html) ||
+      /<link\b[^>]*\bhref\s*=\s*["']?https?:\/\//i.test(html)) {
+    throw new Error('External CDN script/link is forbidden; inline all CSS and JS.');
+  }
+  if (!/<!doctype\s+html\b/i.test(html) && !/<html\b/i.test(html)) {
+    html = `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"><style>html,body{background:transparent;margin:0;padding:0;}</style></head><body>${html}</body></html>`;
+  }
+  return html;
+}
+
+function detectEngine(body, label, request, savedPin = null) {
+  const explicit = typeof body.engine === 'string' ? body.engine.trim().toLowerCase() : '';
+  if (explicit === 'html' || explicit === 'webview' || explicit === 'canvas') return 'html';
+  if (explicit === 'rn' || explicit === 'mdx') return 'rn';
+  if (typeof body.html === 'string' && body.html.trim()) return 'html';
+  if (savedPin?.engine === 'html' && typeof savedPin.html === 'string' && savedPin.html.trim()) return 'html';
+  if (body.case === 'short' || body.actionViews === false) return 'rn';
+  return HTML_ENGINE_RE.test(`${label} ${request}`) ? 'html' : 'rn';
+}
+
 function stripFences(text) {
   return String(text || '')
     .trim()
@@ -138,7 +182,7 @@ function parseRegions(raw, complete) {
       Object.prototype.hasOwnProperty.call(result, cur.key) ||
       cur.key === 'constructor' ||
       cur.key === 'prototype' ||
-      Object.keys(result).length >= 10
+      Object.keys(result).length >= 24
     ) {
       throw new Error('Use each distinct region name only once.');
     }
@@ -292,11 +336,12 @@ class RegionCompiler {
     const normStart = Math.round(Number.isFinite(start) ? start : 50);
     const cacheKey = `${normStart}\0${source}`;
     if (this.cache.has(cacheKey)) return this.cache.get(cacheKey);
-    if (/\b(?:usePage|useState|useEffect|useMemo|useRef)\b/.test(source)) {
-      throw new Error('No local hook allowed inside a region; bind ui.p directly.');
-    }
     await this.ensureStarted();
-    const wrapped = `export function usePage(){const [p,setP]=useState(${normStart});return {p,setP}}\n\n<View style={{paddingHorizontal:18}}>${bindRegion(source)}</View>`;
+    const hasOwnPageHook = /^\s*export\s+function\s+usePage\s*\(/.test(source);
+    const bound = bindRegion(source);
+    const wrapped = hasOwnPageHook
+      ? bound
+      : `export function usePage(){const [p,setP]=useState(${normStart});return {p,setP}}\n\n<View style={{paddingHorizontal:18}}>${bound}</View>`;
     const linePromise = new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         const idx = this.pending.findIndex((w) => w.timer === timer);
@@ -306,7 +351,7 @@ class RegionCompiler {
       this.pending.push({ resolve, reject, timer });
     });
     this.proc.stdin.write(
-      `${JSON.stringify({ source: wrapped, stream: 'partial', state: {}, region: true })}\n`,
+      `${JSON.stringify({ source: wrapped, stream: 'partial', state: {}, region: !hasOwnPageHook })}\n`,
     );
     const line = await linePromise;
     const result = JSON.parse(line);
@@ -349,11 +394,8 @@ async function compileValidatedRegions(rawText, nextTurn, mountedSrc, start, com
     finalSrc[k] = v;
   }
   const merged = { ...mountedSrc, ...finalSrc };
-  if (!Object.values(merged).some((v) => v.includes('<Scrub'))) {
-    throw new Error('Missing Scrub region.');
-  }
-  if (!Object.values(merged).some((v) => v.includes('<Next'))) {
-    throw new Error('Missing Next region.');
+  if (!Object.keys(merged).length) {
+    throw new Error('No regions produced.');
   }
   if (!Object.keys(finalMod).length && !alreadySent) {
     throw new Error('No updated regions produced.');
@@ -433,6 +475,17 @@ async function streamDeepSeekChat(apiKey, messages, onCompletePrefix, signal, ma
   };
 }
 
+function buildHtmlSystemGuide() {
+  return fs.readFileSync(path.join(HERE, 'float-js/html-widget.md'), 'utf8');
+}
+
+function buildHtmlTurnPrompt(nextTurn, clickedLabel, spec) {
+  if (nextTurn === 1) {
+    return `请为需求「${spec.label}」直接生成一个完整、离线可运行、通透极简的单文件 HTML5 互动微应用（不要 markdown 代码块，不要外部 CDN，背景透明，默认紧凑 260–380px 高，初始化后调用 window.LiveFloat?.ready(Math.ceil(document.documentElement.scrollHeight))）：\n${spec.request}`;
+  }
+  return `用户点击了交互按钮「${clickedLabel}」。请基于当前需求「${spec.label}」返回升级/切换后的完整自包含 HTML5 单文件文档（仍保持背景透明、无外部 CDN、紧凑一屏、调用 window.LiveFloat?.ready(...)）。不要输出 markdown 代码块或解释。`;
+}
+
 function buildSystemGuide(actionViews) {
   const guidePath = path.join(HERE, actionViews ? 'float-js/action-views.md' : 'float-js/short-delta.md');
   const guide = fs.readFileSync(guidePath, 'utf8');
@@ -442,7 +495,7 @@ function buildSystemGuide(actionViews) {
 function buildTurnUserPrompt(nextTurn, clickedLabel, mountedSrc, historyLabels, spec) {
   if (nextTurn === 1) {
     if (spec.actionViews) {
-      return `${spec.request}\n严格输出三行：input: 顶部透明 View 含简短实时 Text 标题数值（不用·或—分隔）和 <Scrub min={...} max={...} step={...} value={ui.p} onChange={ui.setP} />；work: 干净通透的主视觉 View（不要套任何深色/黑色/彩色整块底板，保持与白底卡片融合；默认紧凑控制在约 180-230dp（最多 2-3 个精炼信息块）让整卡一屏完整显示不裁切、禁止堆砌长段文字，不写死固定 height/maxHeight；善用 rgba(0,0,0,0.06) 12dp 浅灰内嵌块、rgba(0,0,0,0.08) 细分割线、克制单点强调色 #FF5A1F 及内置 StatTile/RangeMeter/SegmentBar/InfoRow/StatusTag 组件，也可自由用 View/Text 构图）；q: 单个 <Next label="一个操作" /> 按钮。所有动态值必须直接引用 ui.p。`;
+      return `${spec.request}\n输出命名 MDX 区域（每行 \`区域名: <JSX>\`）：无白名单限制，也不强制要求 Scrub 或 Next！如需连续调节参数可放可选的 input 行（含简短数值 Text 和 <Scrub min={...} max={...} step={...} value={ui.p} onChange={ui.setP} />）；work 行设计干净通透的主视觉 View（不要套深色/黑色/彩色整块底板，默认紧凑约 180-230dp，善用 rgba(0,0,0,0.06) 12dp 浅灰内嵌块、rgba(0,0,0,0.08) 细分割线、克制单点强调色 #FF5A1F，可自由使用 Pressable、useState、ScrollView、TextInput 以及全部内置组件如 StatTile/RangeMeter/SegmentBar/InfoRow/StatusTag/TaskList/ChoiceSet/StepControl/Accordion/CardDeck/ScoreKeeper/SwitchRow 等）；如有后续 AI 切换操作可放可选的 q 行（<Next label="一个操作" />）。`;
     }
     return spec.request.replace(/\[\[.*?\]\]/, 'ui.ohlc（已绑定）');
   }
@@ -458,7 +511,7 @@ function buildTurnUserPrompt(nextTurn, clickedLabel, mountedSrc, historyLabels, 
     asked: historyLabels.slice(1),
   };
   const extra = spec.actionViews
-    ? '只输出变动的 work 和 q 区域，不要输出 input，保持滑杆实时值 ui.p 不变；work 继续保持白底通透无整块彩底、一屏紧凑构图（180-260dp）。'
+    ? '只输出变动的 work（以及可选 q）区域，如有 input 保持不变；work 继续保持白底通透无整块彩底、一屏紧凑构图（180-260dp）。'
     : '只输出变动的区域，先回答，再给新问题。';
   return `${JSON.stringify(payload)}\n${extra}`;
 }
@@ -745,6 +798,30 @@ class DeviceLane {
     return { sha: digestHex, tree: event.tree, frame: event.frame };
   }
 
+  async pushHtml(slot, turn, html, timeoutMs = 12000, signal = null) {
+    const htmlBuf = Buffer.from(String(html), 'utf8');
+    if (htmlBuf.length < 1 || htmlBuf.length > MAX_HTML_BYTES) {
+      throw new Error(`HTML exceeds ${MAX_HTML_BYTES} bytes (${htmlBuf.length})`);
+    }
+    if (!this.alive() || !this.sock) throw new Error(this.failure || 'LANE_CLOSED');
+    const digest = sha256(htmlBuf);
+    const digestHex = digest.toString('hex');
+    const pos = this.events.length;
+    const hdr = Buffer.alloc(16);
+    hdr.writeInt32BE(-2, 0);
+    hdr.writeInt32BE(slot, 4);
+    hdr.writeInt32BE(turn, 8);
+    hdr.writeInt32BE(htmlBuf.length, 12);
+    this.sock.write(Buffer.concat([hdr, digest, htmlBuf]));
+    const { event } = await this.waitWithIndex(
+      (e) => e.type === 'html_ready' && e.slot === slot && e.turn === turn && e.sha256 === digestHex,
+      pos,
+      timeoutMs,
+      signal,
+    );
+    return { sha: digestHex, bounds: event };
+  }
+
   async close() {
     if (this.closed) return;
     this.closed = true;
@@ -761,10 +838,16 @@ class DeviceLane {
   }
 }
 
-function normalizeWidgetBody(body) {
+function normalizeWidgetBody(body, pins = []) {
   const label = String(body.label || '工具卡').replace(/\s+/g, ' ').trim().slice(0, 10) || '工具卡';
   const request = String(body.request || body.prompt || '').trim();
-  if (!request) throw new Error('Missing widget request/prompt');
+  const id = typeof body.id === 'string' && body.id.trim() ? body.id.trim().slice(0, 128) : null;
+  const source = typeof body.source === 'string' ? body.source : 'api';
+  const savedPin = id && source === 'panel-pin' ? pins.find((item) => item.id === id) : null;
+  const effectiveRequest = request || savedPin?.request || '';
+  if (!effectiveRequest && !(typeof body.html === 'string' && body.html.trim()) && !savedPin?.html) {
+    throw new Error('Missing widget request/prompt');
+  }
   const screenW = Number(body.screenWidth) > 0 ? Number(body.screenWidth) : 1080;
   const screenH = Number(body.screenHeight) > 0 ? Number(body.screenHeight) : 2424;
   let x = Number(body.x);
@@ -778,19 +861,30 @@ function normalizeWidgetBody(body) {
   const bg = /^#[0-9a-fA-F]{6}$/.test(body.bg || '') ? body.bg : '#1B1B1B';
   const fg = /^#[0-9a-fA-F]{6}$/.test(body.fg || '') ? body.fg : '#FFFFFF';
   const shape = body.shape === 'rounded' ? 'rounded' : 'pill';
+  const engine = detectEngine(body, label, effectiveRequest, savedPin);
   const isShortCase =
-    body.case === 'short' ||
-    (body.actionViews === false && /K\s*线|做空|回补价|ohlc/i.test(`${label} ${request}`));
+    engine === 'rn' &&
+    (body.case === 'short' ||
+      (body.actionViews === false && /K\s*线|做空|回补价|ohlc/i.test(`${label} ${effectiveRequest}`)));
   const start =
     typeof body.start === 'number' && Number.isFinite(body.start)
       ? Math.round(body.start)
       : isShortCase
         ? 100
         : null;
+  const initialHtml =
+    engine === 'html'
+      ? (typeof body.html === 'string' && body.html.trim()
+          ? body.html
+          : typeof savedPin?.html === 'string' && savedPin.html.trim()
+            ? savedPin.html
+            : null)
+      : null;
   return {
-    id: typeof body.id === 'string' && body.id.trim() ? body.id.trim().slice(0, 128) : null,
+    id,
     label,
-    request,
+    request: effectiveRequest || label,
+    engine,
     x,
     y,
     bg,
@@ -799,11 +893,15 @@ function normalizeWidgetBody(body) {
     start,
     actionViews: isShortCase ? false : body.actionViews !== false,
     autoOpen: body.autoOpen === true,
+    pinned: source === 'panel-pin',
+    initialHtml,
     initialRegions:
       body.initialRegions && typeof body.initialRegions === 'object' && !Array.isArray(body.initialRegions)
         ? body.initialRegions
-        : null,
-    source: typeof body.source === 'string' ? body.source : 'api',
+        : savedPin?.regions && typeof savedPin.regions === 'object' && !Array.isArray(savedPin.regions)
+          ? savedPin.regions
+          : null,
+    source,
   };
 }
 
@@ -848,17 +946,24 @@ class WidgetBridgeServer {
 
   async _handlePinEvent(session, payload) {
     const id = String(payload?.id || session.spec.id || `pin-${session.id}`).slice(0, 128);
+    const isHtml = session.spec.engine === 'html';
+    const defaultTexts = isHtml ? [session.spec.label, 'HTML5 互动工具'] : [];
+    const incomingTexts = Array.isArray(payload?.texts) && payload.texts.length ? payload.texts : defaultTexts;
     const enriched = {
       ...payload,
       id,
       sessionId: session.id,
+      engine: isHtml ? 'html' : 'rn',
       title: String(payload?.title || session.spec.label || '工具卡').slice(0, 40),
       request: String(payload?.request || session.spec.request || '').slice(0, 2000),
       actionViews: session.spec.actionViews,
-      regions: { ...session.mountedSrc },
+      texts: incomingTexts,
+      ...(isHtml
+        ? (session.htmlSource ? { html: session.htmlSource } : {})
+        : { regions: { ...session.mountedSrc } }),
       updatedAt: Date.now(),
     };
-    if (typeof enriched.p !== 'number' && typeof session.startValue === 'number') {
+    if (!isHtml && typeof enriched.p !== 'number' && typeof session.startValue === 'number') {
       enriched.p = session.startValue;
     }
     const idx = this.pins.findIndex((item) => item.id === id);
@@ -866,9 +971,15 @@ class WidgetBridgeServer {
     else this.pins.unshift(enriched);
     this.pins = this.pins.slice(0, 48);
     this._savePins();
-    this.log(`[session ${session.id}] pinned id=${id} title=${JSON.stringify(enriched.title)} regions=${JSON.stringify(Object.keys(enriched.regions))}`);
+    this.log(
+      isHtml
+        ? `[session ${session.id}] pinned id=${id} engine=html title=${JSON.stringify(enriched.title)} htmlBytes=${Buffer.byteLength(enriched.html || '', 'utf8')}`
+        : `[session ${session.id}] pinned id=${id} engine=rn title=${JSON.stringify(enriched.title)} regions=${JSON.stringify(Object.keys(enriched.regions || {}))}`,
+    );
     try {
-      const cmd = `content call --uri content://org.agentos.agent.pinned-panels --method upsert --arg ${shellQuote(JSON.stringify(enriched))}`;
+      const syncPayload = { ...enriched };
+      if (isHtml) delete syncPayload.html;
+      const cmd = `content call --uri content://org.agentos.agent.pinned-panels --method upsert --arg ${shellQuote(JSON.stringify(syncPayload))}`;
       await this.adb.run(['shell', cmd], { check: false, timeout: 10000 });
     } catch (err) {
       this.log(`[pin sync warn] ${err.message}`);
@@ -900,12 +1011,14 @@ class WidgetBridgeServer {
         ? {
             sessionId: cur.id,
             label: cur.spec.label,
+            engine: cur.spec.engine,
             source: cur.spec.source,
             state: cur.state,
             turn: cur.turn,
             revision: cur.revision,
             prefetchReady: !!cur.prefetchReady,
             pill: cur.pill,
+            htmlBounds: cur.htmlBounds || null,
             lastTimings: cur.lastTimings,
             lastError: cur.lastError,
             startedAt: cur.startedAt,
@@ -939,7 +1052,7 @@ class WidgetBridgeServer {
   }
 
   async startWidget(rawBody) {
-    const spec = normalizeWidgetBody(rawBody);
+    const spec = normalizeWidgetBody(rawBody, this.pins);
     const queued = this.launchChain.then(() => this._startWidgetUnlocked(spec));
     this.launchChain = queued.catch(() => {});
     return queued;
@@ -948,7 +1061,9 @@ class WidgetBridgeServer {
   async _startWidgetUnlocked(spec) {
     await this.stopActive();
     await this.adb.ensureReady();
-    await this.compiler.ensureStarted();
+    if (spec.engine === 'rn') {
+      await this.compiler.ensureStarted();
+    }
 
     const sessionId = crypto.randomBytes(6).toString('hex');
     const cardId = spec.id || `pin-${sessionId}`;
@@ -965,6 +1080,8 @@ class WidgetBridgeServer {
       revision: 0,
       startValue: spec.start,
       mountedSrc: {},
+      htmlSource: null,
+      htmlBounds: null,
       prefetchReady: false,
       lastTimings: null,
       lastError: null,
@@ -992,6 +1109,8 @@ class WidgetBridgeServer {
         label: spec.label,
         request: spec.request.slice(0, 1000),
         actionViews: spec.actionViews,
+        engine: spec.engine,
+        pinned: spec.pinned,
         x: spec.x,
         y: spec.y,
         bg: spec.bg,
@@ -1004,17 +1123,19 @@ class WidgetBridgeServer {
     const pill = buttons[0];
     session.pill = pill;
 
-    const modeFlag = spec.actionViews ? 'true' : 'false';
-    const shell = Buffer.concat([
-      this.compiler.header,
-      Buffer.from(`\n;globalThis.__liveFloatStart(${JSON.stringify([spec.label])},-1,null,false,true,${modeFlag});\n`),
-    ]);
-    await this.adb.publishShell(shell);
-    await lane.waitWithIndex((e) => e.type === 'tree' && e.tree?.revision === 0, 0, 10000, abort.signal);
+    if (spec.engine === 'rn') {
+      const modeFlag = spec.actionViews ? 'true' : 'false';
+      const shell = Buffer.concat([
+        this.compiler.header,
+        Buffer.from(`\n;globalThis.__liveFloatStart(${JSON.stringify([spec.label])},-1,null,false,true,${modeFlag});\n`),
+      ]);
+      await this.adb.publishShell(shell);
+      await lane.waitWithIndex((e) => e.type === 'tree' && e.tree?.revision === 0, 0, 10000, abort.signal);
+    }
 
     session.state = 'pill_ready';
     this.log(
-      `[session ${sessionId}] pill ready label=${JSON.stringify(spec.label)} pos=(${pill.x},${pill.y},${pill.w}x${pill.h}) source=${spec.source}`,
+      `[session ${sessionId}] pill ready engine=${spec.engine} label=${JSON.stringify(spec.label)} pos=(${pill.x},${pill.y},${pill.w}x${pill.h}) source=${spec.source}`,
     );
 
     if (spec.autoOpen) {
@@ -1023,7 +1144,10 @@ class WidgetBridgeServer {
       session.state = 'opening';
     }
 
-    this._runSessionLoop(session).catch((err) => {
+    const loopPromise = spec.engine === 'html'
+      ? this._runHtmlSessionLoop(session)
+      : this._runSessionLoop(session);
+    loopPromise.catch((err) => {
       if (err.message !== 'ABORTED') {
         session.lastError = err.message;
         this.log(`[session ${sessionId}] loop error: ${err.message}`);
@@ -1033,6 +1157,7 @@ class WidgetBridgeServer {
         this.lastSummary = {
           sessionId: session.id,
           label: session.spec.label,
+          engine: session.spec.engine,
           turns: session.turn,
           revision: session.revision,
           lastTimings: session.lastTimings,
@@ -1046,11 +1171,152 @@ class WidgetBridgeServer {
     return {
       ok: true,
       sessionId,
+      engine: spec.engine,
       status: session.state,
       pill,
       label: spec.label,
       model: DEEPSEEK_MODEL,
     };
+  }
+
+  async _runHtmlSessionLoop(session) {
+    const { lane, abort, spec } = session;
+    const messages = [{ role: 'system', content: buildHtmlSystemGuide() }];
+
+    const watchPinEvents = (async () => {
+      let idx = 0;
+      while (lane.alive() && !abort.signal.aborted) {
+        try {
+          const { event, index } = await lane.waitWithIndex(
+            (e) => e.type === 'pin' || e.type === 'unpin',
+            idx,
+            30 * 60 * 1000,
+            abort.signal,
+          );
+          idx = index + 1;
+          if (event.type === 'pin') await this._handlePinEvent(session, event.payload || {});
+          else if (event.type === 'unpin') this._handleUnpinEvent(session, event.id);
+        } catch {
+          break;
+        }
+      }
+    })();
+    void watchPinEvents;
+
+    // Eager Prefetch: generate the single-file offline HTML5 app right away on /widget arrival.
+    const prefetch = { html: null, timings: null, error: null, done: false };
+    const startHtmlPrefetch = async () => {
+      const t0 = performance.now();
+      if (spec.initialHtml) {
+        const html = extractAndValidateHtml(spec.initialHtml);
+        const totalMs = Math.round(performance.now() - t0);
+        messages.push({ role: 'user', content: buildHtmlTurnPrompt(1, null, spec) });
+        messages.push({ role: 'assistant', content: html });
+        prefetch.html = html;
+        prefetch.timings = {
+          turn: 1, engine: 'html', ttftMs: 0, streamMs: 0, totalMs,
+          bytes: Buffer.byteLength(html, 'utf8'), model: 'pinned-cache', attempt: 1, prefetched: true,
+        };
+        session.htmlSource = html;
+        session.prefetchReady = true;
+        this.log(`[session ${session.id}] html turn=1 pinned-cache ready in ${totalMs}ms bytes=${prefetch.timings.bytes}`);
+        return;
+      }
+
+      messages.push({ role: 'user', content: buildHtmlTurnPrompt(1, null, spec) });
+      this.log(`[session ${session.id}] html eager prefetch started (DeepSeek Flash)`);
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const gen = await streamDeepSeekChat(this.apiKey, messages, null, abort.signal, 4096);
+        try {
+          const html = extractAndValidateHtml(gen.text);
+          const totalMs = Math.round(performance.now() - t0);
+          messages.push({ role: 'assistant', content: html });
+          prefetch.html = html;
+          prefetch.timings = {
+            turn: 1, engine: 'html', ttftMs: gen.ttftMs, streamMs: gen.streamMs, totalMs,
+            bytes: Buffer.byteLength(html, 'utf8'), model: gen.reportedModel || DEEPSEEK_MODEL,
+            attempt: attempt + 1, prefetched: true,
+          };
+          session.htmlSource = html;
+          session.prefetchReady = true;
+          this.log(`[session ${session.id}] html eager prefetch ready in ${totalMs}ms ttft=${gen.ttftMs}ms bytes=${prefetch.timings.bytes}`);
+          return;
+        } catch (err) {
+          this.log(`[session ${session.id}] html prefetch repair attempt=${attempt + 1} err=${err.message}`);
+          if (attempt === 2) throw err;
+          messages.push({ role: 'assistant', content: stripHtmlFences(gen.text).slice(0, 12000) });
+          messages.push({
+            role: 'user',
+            content: `HTML 预检未通过：${err.message}。请重新输出完整单文件 HTML5（无外部 CDN、无 markdown 代码块）。`,
+          });
+        }
+      }
+    };
+
+    const prefetchTask = startHtmlPrefetch()
+      .catch((err) => { prefetch.error = err; })
+      .finally(() => { prefetch.done = true; });
+
+    await lane.waitWithIndex((e) => e.type === 'selection' && e.index === 0, 0, 30 * 60 * 1000, abort.signal);
+    const tapAt = performance.now();
+    session.turn = 1;
+    session.state = 'generating';
+    this.log(`[session ${session.id}] html slot 0 tapped (prefetchReady=${session.prefetchReady})`);
+
+    await prefetchTask;
+    if (abort.signal.aborted) return;
+    if (prefetch.error || !prefetch.html) throw prefetch.error || new Error('HTML generation failed');
+
+    const mounted = await lane.pushHtml(0, 1, prefetch.html, 15000, abort.signal);
+    session.revision += 1;
+    session.htmlBounds = mounted.bounds;
+    session.lastTimings = { ...prefetch.timings, tapToRenderMs: Math.round(performance.now() - tapAt) };
+    session.state = 'ready';
+    this.log(`[session ${session.id}] html turn=1 ready tapToRenderMs=${session.lastTimings.tapToRenderMs} bounds=(${mounted.bounds.x},${mounted.bounds.bodyY},${mounted.bounds.w}x${mounted.bounds.bodyH})`);
+
+    let cursor = 0;
+    while (lane.alive() && !abort.signal.aborted) {
+      const { event, index } = await lane.waitWithIndex(
+        (e) => e.type === 'html_next' && e.slot === 0 && e.label,
+        cursor,
+        30 * 60 * 1000,
+        abort.signal,
+      );
+      cursor = index + 1;
+      const nextTurn = session.turn + 1;
+      session.turn = nextTurn;
+      session.state = 'generating';
+      const t0 = performance.now();
+      this.log(`[session ${session.id}] html_next clicked: ${JSON.stringify(event.label)}`);
+      messages.push({ role: 'user', content: buildHtmlTurnPrompt(nextTurn, event.label, spec) });
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const gen = await streamDeepSeekChat(this.apiKey, messages, null, abort.signal, 4096);
+        try {
+          const html = extractAndValidateHtml(gen.text);
+          const nextMount = await lane.pushHtml(0, nextTurn, html, 15000, abort.signal);
+          session.revision += 1;
+          session.htmlSource = html;
+          session.htmlBounds = nextMount.bounds;
+          messages.push({ role: 'assistant', content: html });
+          session.lastTimings = {
+            turn: nextTurn, engine: 'html', ttftMs: gen.ttftMs, streamMs: gen.streamMs,
+            totalMs: Math.round(performance.now() - t0), bytes: Buffer.byteLength(html, 'utf8'),
+            model: gen.reportedModel || DEEPSEEK_MODEL, attempt: attempt + 1,
+          };
+          session.state = 'ready';
+          this.log(`[session ${session.id}] html turn=${nextTurn} ready timings=${JSON.stringify(session.lastTimings)}`);
+          break;
+        } catch (err) {
+          this.log(`[session ${session.id}] html next repair attempt=${attempt + 1} err=${err.message}`);
+          if (attempt === 2) throw err;
+          messages.push({ role: 'assistant', content: stripHtmlFences(gen.text).slice(0, 12000) });
+          messages.push({
+            role: 'user',
+            content: `HTML 预检未通过：${err.message}。请重新输出完整单文件 HTML5。`,
+          });
+        }
+      }
+    }
   }
 
   async _runSessionLoop(session) {
@@ -1138,7 +1404,7 @@ class WidgetBridgeServer {
             validMod[k] = await this.compiler.compile(v, effectiveStart);
             validSrc[k] = v;
           }
-          if (Object.keys(validMod).length > 0 && Object.values(validSrc).some((v) => v.includes('<Scrub'))) {
+          if (Object.keys(validMod).length > 0) {
             session.startValue = effectiveStart;
             const totalMs = Math.round(performance.now() - turnStart);
             const cleaned = Object.entries(validSrc).map(([k, v]) => `${k}: ${v}`).join('\n');
@@ -1438,13 +1704,33 @@ class WidgetBridgeServer {
   }
 
   async testGenerate(rawBody = {}) {
-    await this.compiler.ensureStarted();
     const spec = normalizeWidgetBody({
       label: rawBody.label || '咖啡配比',
       request: rawBody.request || '帮我做一个手冲咖啡粉水比计算卡：粉量范围 10 到 30 克，默认 18 克，固定比例 1:15，实时显示总注水量（ml）。',
       start: rawBody.start,
+      engine: rawBody.engine,
       actionViews: rawBody.actionViews !== false,
-    });
+    }, this.pins);
+    if (spec.engine === 'html') {
+      const messages = [
+        { role: 'system', content: buildHtmlSystemGuide() },
+        { role: 'user', content: buildHtmlTurnPrompt(1, null, spec) },
+      ];
+      const t0 = performance.now();
+      const gen = await streamDeepSeekChat(this.apiKey, messages, null, null, 4096);
+      const html = extractAndValidateHtml(gen.text);
+      const totalMs = Math.round(performance.now() - t0);
+      return {
+        ok: true,
+        engine: 'html',
+        model: gen.reportedModel || DEEPSEEK_MODEL,
+        ttftMs: gen.ttftMs,
+        streamMs: gen.streamMs,
+        totalMs,
+        bytes: Buffer.byteLength(html, 'utf8'),
+      };
+    }
+    await this.compiler.ensureStarted();
     const messages = [
       { role: 'system', content: buildSystemGuide(spec.actionViews) },
       { role: 'user', content: buildTurnUserPrompt(1, null, {}, [], spec) },
@@ -1455,6 +1741,7 @@ class WidgetBridgeServer {
     const totalMs = Math.round(performance.now() - t0);
     return {
       ok: true,
+      engine: 'rn',
       model: gen.reportedModel || DEEPSEEK_MODEL,
       ttftMs: gen.ttftMs,
       streamMs: gen.streamMs,
@@ -1541,7 +1828,11 @@ async function main() {
   });
 }
 
-main().catch((err) => {
-  console.error(`[fatal] ${err.message}`);
-  process.exit(1);
-});
+export { detectEngine, extractAndValidateHtml, normalizeWidgetBody, parseRegions, compileValidatedRegions };
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((err) => {
+    console.error(`[fatal] ${err.message}`);
+    process.exit(1);
+  });
+}
