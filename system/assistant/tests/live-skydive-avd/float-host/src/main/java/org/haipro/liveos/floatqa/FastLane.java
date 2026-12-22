@@ -2,12 +2,16 @@ package org.haipro.liveos.floatqa;
 
 import android.net.LocalServerSocket;
 import android.net.LocalSocket;
+import android.os.ParcelFileDescriptor;
 import android.os.Process;
 import android.os.SystemClock;
 import java.io.Closeable;
 import java.io.DataInputStream;
 import java.io.EOFException;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -40,10 +44,13 @@ final class FastLane implements Closeable {
     private final FloatApp app;
     private final FloatService owner;
     private final LocalServerSocket server;
+    private final String socketName;
     private final ArrayBlockingQueue<String> events = new ArrayBlockingQueue<>(128);
     private final ExecutorService snapshots = Executors.newSingleThreadExecutor();
     private final AtomicBoolean writing = new AtomicBoolean();
     private volatile LocalSocket client;
+    private volatile ParcelFileDescriptor peerFd;
+    private volatile OutputStream peerOut;
     private volatile boolean closed;
     private final Thread reader;
     private volatile Thread writer;
@@ -52,6 +59,7 @@ final class FastLane implements Closeable {
         this.app = app;
         this.owner = owner;
         String name = "livefloat_" + UUID.randomUUID().toString().replace("-", "");
+        socketName = name;
         server = new LocalServerSocket(name);
         if (!app.write("fast-socket", name)) {
             server.close();
@@ -61,12 +69,33 @@ final class FastLane implements Closeable {
         reader.start();
     }
 
+    /** Creates a direct in-process-handed-off socketpair lane (no abstract socket, SELinux-safe). */
+    FastLane(FloatApp app, FloatService owner, ParcelFileDescriptor peer) throws IOException {
+        this.app = app;
+        this.owner = owner;
+        this.server = null;
+        this.socketName = "fd_peer";
+        this.peerFd = peer;
+        this.peerOut = new FileOutputStream(peer.getFileDescriptor());
+        app.write("fast-socket", socketName);
+        Thread output = new Thread(this::writeEvents, "FloatEventWriter");
+        writer = output;
+        output.start();
+        send("ready", time() + ",\"turnSignal\":true");
+        reader = new Thread(() -> readPeer(new FileInputStream(peer.getFileDescriptor())), "FloatSplitReader");
+        reader.start();
+    }
+
+    String socketName() {
+        return closed ? null : socketName;
+    }
+
     void evidence(Runnable task) {
         if (!closed) snapshots.execute(task);
     }
 
     void send(String type, String fields) {
-        if (!closed && client != null &&
+        if (!closed && (client != null || peerOut != null) &&
             !events.offer("{\"type\":\"" + type + "\"," + fields + "}\n")) {
             owner.fail("FAST_BACKPRESSURE");
         }
@@ -80,16 +109,28 @@ final class FastLane implements Closeable {
         return "\"ms\":" + System.currentTimeMillis() + ",\"ns\":" + SystemClock.elapsedRealtimeNanos();
     }
 
+    private void readPeer(InputStream in) {
+        try {
+            readSplits(new DataInputStream(in));
+        } catch (EOFException end) {
+            if (!closed) owner.fail("FAST_DISCONNECTED");
+        } catch (IOException | RuntimeException e) {
+            if (!closed) owner.fail("FAST_TRANSPORT");
+        }
+    }
+
     private void accept() {
         try {
             while (!closed) {
                 LocalSocket remote = server.accept();
                 int uid = remote.getPeerCredentials().getUid();
-                if (closed || (uid != Process.SHELL_UID && uid != 0)) {
+                if (closed || (uid != Process.SHELL_UID && uid != 0 &&
+                    !FloatBridgeProvider.isAllowedAgentUid(app, uid))) {
                     remote.close();
                     continue;
                 }
                 client = remote;
+                peerOut = remote.getOutputStream();
                 server.close(); // one peer per armed session
                 Thread output = new Thread(this::writeEvents, "FloatEventWriter");
                 writer = output;
@@ -210,7 +251,8 @@ final class FastLane implements Closeable {
 
     private void writeEvents() {
         try {
-            OutputStream out = client.getOutputStream();
+            OutputStream out = peerOut;
+            if (out == null) return;
             while (!closed) {
                 out.write(events.take().getBytes(StandardCharsets.UTF_8));
                 out.flush();
@@ -225,11 +267,18 @@ final class FastLane implements Closeable {
     @Override public void close() {
         closed = true;
         app.file("fast-socket").delete();
-        try { server.close(); } catch (IOException ignored) {}
+        if (server != null) {
+            try { server.close(); } catch (IOException ignored) {}
+        }
         LocalSocket remote = client;
         if (remote != null) {
             try { remote.shutdownInput(); } catch (IOException ignored) {}
             try { remote.close(); } catch (IOException ignored) {}
+        }
+        ParcelFileDescriptor pfd = peerFd;
+        peerFd = null;
+        if (pfd != null) {
+            try { pfd.close(); } catch (IOException ignored) {}
         }
         if (writer != null) writer.interrupt();
         reader.interrupt();

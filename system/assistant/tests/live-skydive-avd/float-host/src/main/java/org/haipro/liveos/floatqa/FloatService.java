@@ -81,6 +81,7 @@ public final class FloatService extends Service {
     private boolean multiple;
     private boolean interactiveTurns;
     private boolean pendingEntryReady;
+    private boolean autoOpenFirst;
     private final java.util.ArrayDeque<String> selections = new java.util.ArrayDeque<>();
 
     private volatile int selection = -1;
@@ -113,7 +114,7 @@ public final class FloatService extends Service {
     volatile long revision;
     private volatile boolean stopped;
     private boolean registered;
-    private FastLane fast;
+    private volatile FastLane fast;
     private int openedMask;
     private long program;
     private long measuredProgram = -1;
@@ -154,7 +155,17 @@ public final class FloatService extends Service {
             shutdown("UNAVAILABLE");
             return;
         }
-        if (app.file("fast-enable").delete()) {
+        android.os.ParcelFileDescriptor peerFd = app.pendingPeerSocket.getAndSet(null);
+        if (peerFd != null) {
+            app.file("fast-enable").delete();
+            try { fast = new FastLane(app, this, peerFd); }
+            catch (IOException e) {
+                try { peerFd.close(); } catch (IOException ignored) {}
+                app.write("error", "FAST_SETUP");
+                shutdown("FAST_SETUP");
+                return;
+            }
+        } else if (app.file("fast-enable").delete()) {
             try { fast = new FastLane(app, this); }
             catch (IOException e) {
                 app.write("error", "FAST_SETUP");
@@ -164,6 +175,25 @@ public final class FloatService extends Service {
         }
         app.write("armed", "{" + clock() + "}");
         main.post(poll);
+    }
+
+    String fastSocketName() {
+        FastLane lane = fast;
+        return (!stopped && lane != null) ? lane.socketName() : null;
+    }
+
+    void pokePoll() {
+        main.post(() -> {
+            if (stopped) return;
+            main.removeCallbacks(poll);
+            poll.run();
+        });
+    }
+
+    void requestStop() {
+        main.post(() -> {
+            if (!stopped) shutdown("STOP");
+        });
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
@@ -265,10 +295,14 @@ public final class FloatService extends Service {
             JSONArray items = multiple ? spec.getJSONArray("widgets") : new JSONArray().put(spec);
             if (items.length() < 1 || items.length() > 4) throw new JSONException("COUNT");
             widgetMeta.clear();
+            autoOpenFirst = false;
             java.util.Arrays.fill(slotImagesJson, null);
             java.util.Arrays.fill(slotImagesTurn, 0);
             for (int i = 0; i < items.length(); i++) {
                 JSONObject item = items.getJSONObject(i);
+                if (i == 0 && item.optBoolean("autoOpen", false)) {
+                    autoOpenFirst = true;
+                }
                 TriggerButton candidate = new TriggerButton(display, item, multiple);
                 candidate.setOnClickListener(v -> open(candidate));
                 buttons.add(candidate);
@@ -332,6 +366,15 @@ public final class FloatService extends Service {
                     if (b.isAttachedToWindow()) windows.updateViewLayout(b, w);
                 }
                 if (!buttons.isEmpty()) scheduleButtonReceipt();
+                if (autoOpenFirst && !buttons.isEmpty() && root == null) {
+                    autoOpenFirst = false;
+                    TriggerButton first = buttons.get(0);
+                    main.post(() -> {
+                        if (!stopped && root == null && expanded && buttons.contains(first)) {
+                            open(first);
+                        }
+                    });
+                }
             }
         });
         transition.start();

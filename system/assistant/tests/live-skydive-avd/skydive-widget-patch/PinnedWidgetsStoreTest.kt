@@ -29,16 +29,21 @@ class PinnedWidgetsStoreTest {
     val obj = JSONObject()
       .put("id", "pin-timer")
       .put("title", "番茄钟")
+      .put("engine", "html")
       .put("iconMatrix", sampleIcon)
     val widget = PinnedWidget.fromJson(obj)!!
     assertEquals(sampleIcon, widget.iconMatrix)
     assertEquals(sampleIcon, widget.toJson().getString("iconMatrix"))
+    assertEquals("html", widget.engine)
+    assertEquals("html", widget.toJson().getString("engine"))
 
     val updatedWithInvalid = JSONObject()
       .put("id", "pin-timer")
       .put("title", "番茄钟")
       .put("iconMatrix", "invalid")
-    assertEquals(sampleIcon, PinnedWidget.fromJson(updatedWithInvalid, widget)!!.iconMatrix)
+    val merged = PinnedWidget.fromJson(updatedWithInvalid, widget)!!
+    assertEquals(sampleIcon, merged.iconMatrix)
+    assertEquals("html", merged.engine)
 
     val withoutIcon = PinnedWidget.fromJson(JSONObject().put("id", "pin-plain").put("title", "普通卡"))!!
     assertNull(withoutIcon.iconMatrix)

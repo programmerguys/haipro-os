@@ -1,6 +1,7 @@
 package org.agentos.agent.live.skydive
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -19,8 +20,10 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 /**
- * Dispatches Skydive `@taku widget` placements, clears, and pinned-panel reopens to the Mac mini
- * DeepSeek+MDX bridge, which compiles incremental MDX regions and drives the LiveFloat overlay on this device.
+ * Dispatches Skydive `@taku widget` placements, clears, and pinned-panel reopens.
+ * Defaults to the 100% on-device Kotlin engine ([OnDeviceWidgetEngine]) directly calling
+ * DeepSeek API and local `org.haipro.liveos.floatqa` (zero Mac mini, zero ADB, zero VPS).
+ * Retains legacy Mac mini HTTP bridge fallback only when `on_device` is explicitly set to false.
  */
 internal object SkydiveWidgetBridge {
     private const val TAG = "SkydiveWidgetBridge"
@@ -50,8 +53,12 @@ internal object SkydiveWidgetBridge {
     suspend fun place(
         context: Context,
         spec: SkydiveWidgetSpec,
-    ): String =
-        withContext(Dispatchers.IO) {
+        screenCapture: (suspend () -> Bitmap?)? = null,
+    ): String {
+        if (OnDeviceWidgetConfig.isOnDeviceEnabled(context)) {
+            return OnDeviceWidgetEngine.place(context, spec, screenCapture)
+        }
+        return withContext(Dispatchers.IO) {
             if (!LanPermission.granted(context)) {
                 throw SkydiveRejected("local network permission is not granted for Taku Agent")
             }
@@ -83,7 +90,7 @@ internal object SkydiveWidgetBridge {
                         val err = runCatching { Json.parseToJsonElement(text).jsonObject.str("error") }.getOrNull()
                         throw SkydiveRejected(err ?: "widget bridge HTTP ${res.code}")
                     }
-                    Log.i(TAG, "widget placed label=${spec.label} x=${spec.x} y=${spec.y} http=${res.code}")
+                    Log.i(TAG, "widget placed via legacy bridge label=${spec.label} http=${res.code}")
                     "Floating widget pill \"${spec.label}\" is ready on screen. Tell the user briefly to tap it."
                 }
             } catch (rejected: SkydiveRejected) {
@@ -93,12 +100,16 @@ internal object SkydiveWidgetBridge {
                 throw SkydiveRejected("widget bridge unreachable at $baseUrl (${error.javaClass.simpleName})")
             }
         }
+    }
 
     suspend fun reopenPinned(
         context: Context,
         widget: PinnedWidget,
-    ): String =
-        withContext(Dispatchers.IO) {
+    ): String {
+        if (OnDeviceWidgetConfig.isOnDeviceEnabled(context)) {
+            return OnDeviceWidgetEngine.reopenPinned(context, widget)
+        }
+        return withContext(Dispatchers.IO) {
             if (!LanPermission.granted(context)) {
                 throw SkydiveRejected("local network permission is not granted")
             }
@@ -141,9 +152,13 @@ internal object SkydiveWidgetBridge {
                 throw SkydiveRejected("桥接不可达 (${error.javaClass.simpleName})")
             }
         }
+    }
 
-    suspend fun clear(context: Context): String =
-        withContext(Dispatchers.IO) {
+    suspend fun clear(context: Context): String {
+        if (OnDeviceWidgetConfig.isOnDeviceEnabled(context)) {
+            return OnDeviceWidgetEngine.clear(context)
+        }
+        return withContext(Dispatchers.IO) {
             val baseUrl = endpoint(context)
             val req =
                 Request.Builder()
@@ -163,4 +178,5 @@ internal object SkydiveWidgetBridge {
                 throw SkydiveRejected("widget bridge unreachable at $baseUrl (${error.javaClass.simpleName})")
             }
         }
+    }
 }

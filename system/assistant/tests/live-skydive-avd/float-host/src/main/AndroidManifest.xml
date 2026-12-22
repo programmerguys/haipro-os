@@ -9,6 +9,7 @@
     <uses-permission android:name="android.permission.VIBRATE" tools:node="remove"/>
     <uses-permission android:name="android.permission.WAKE_LOCK" tools:node="remove"/>
     <queries>
+        <package android:name="org.agentos.agent" />
         <provider android:authorities="org.agentos.assistant.permissions" />
         <provider android:authorities="org.agentos.agent.pinned-panels" />
     </queries>
@@ -17,6 +18,8 @@
         <activity android:name=".MainActivity" android:exported="true" android:excludeFromRecents="true" />
         <provider android:name=".GenerationSettings" android:exported="true"
                   android:authorities="org.haipro.liveos.floatqa.settings" />
+        <provider android:name=".FloatBridgeProvider" android:exported="true"
+                  android:authorities="org.haipro.liveos.floatqa.bridge" />
         <activity android:name=".SettingsActivity" android:exported="true"
                   android:theme="@style/GenerationTheme">
             <intent-filter>

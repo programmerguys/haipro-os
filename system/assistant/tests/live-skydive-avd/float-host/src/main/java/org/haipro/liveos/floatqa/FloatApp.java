@@ -1,8 +1,10 @@
 package org.haipro.liveos.floatqa;
 
 import android.app.Application;
+import android.os.ParcelFileDescriptor;
 import android.util.AtomicFile;
 import android.util.Log;
+import java.util.concurrent.atomic.AtomicReference;
 import com.facebook.react.ReactApplication;
 import com.facebook.react.ReactHost;
 import com.facebook.react.defaults.DefaultNewArchitectureEntryPoint;
@@ -24,6 +26,7 @@ import java.util.Collections;
 public final class FloatApp extends Application implements ReactApplication {
     private ReactHost host;
     volatile FloatService current;
+    final AtomicReference<ParcelFileDescriptor> pendingPeerSocket = new AtomicReference<>();
 
     @Override public void onCreate() {
         super.onCreate();

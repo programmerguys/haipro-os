@@ -42,11 +42,24 @@ def main() -> int:
     test_dir = root / 'flavors/haipro/taku-live/src/test/java/org/agentos/agent/live/skydive'
     agent_app = root / 'system/agent-app'
 
-    for name in ('SkydiveWidget.kt', 'SkydiveWidgetBridge.kt'):
+    for name in (
+        'SkydiveWidget.kt',
+        'SkydiveWidgetBridge.kt',
+        'OnDeviceWidgetProtocol.kt',
+        'OnDeviceWidgetConfig.kt',
+        'OnDeviceBitmapProcessor.kt',
+        'OnDeviceWidgetEngine.kt',
+        'WidgetConfigProvider.kt',
+    ):
         shutil.copy2(HERE / name, skydive / name)
         print(f'[ok] copied {name}')
     shutil.copy2(HERE / 'SkydiveWidgetTest.kt', test_dir / 'SkydiveWidgetTest.kt')
-    print('[ok] copied SkydiveWidgetTest.kt')
+    shutil.copy2(HERE / 'OnDeviceWidgetEngineTest.kt', test_dir / 'OnDeviceWidgetEngineTest.kt')
+    print('[ok] copied SkydiveWidgetTest.kt and OnDeviceWidgetEngineTest.kt')
+    widget_asset_dir = root / 'flavors/haipro/taku-live/src/main/assets/widget'
+    widget_asset_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(HERE.parent / 'float-js/html-widget.md', widget_asset_dir / 'html-widget.md')
+    print('[ok] copied asset widget/html-widget.md')
     panels_test_dir = agent_app / 'modules/taku-home/android/src/test/java/org/agentos/agent/home/panels'
     panels_test_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy2(HERE / 'PinnedWidgetsStoreTest.kt', panels_test_dir / 'PinnedWidgetsStoreTest.kt')
@@ -62,6 +75,7 @@ def main() -> int:
         'PanelNavigation.kt',
         'PanelNavigationProvider.kt',
         'PinnedWidgetsStore.kt',
+        'PinnedWidgetAssetStore.kt',
         'PinnedWidgetsProvider.kt',
         'HomePanelBoardPage.kt',
     ):
@@ -71,12 +85,32 @@ def main() -> int:
         shutil.copy2(HERE / name, taku_home / 'apps' / name)
         print(f'[ok] copied apps/{name}')
 
-    # Register PanelNavigationProvider and PinnedWidgetsProvider in taku-home manifest
+    # Register PanelNavigationProvider, PinnedWidgetsProvider, WidgetConfigProvider & floatqa queries in taku-home manifest
     home_manifest = agent_app / 'modules/taku-home/android/src/main/AndroidManifest.xml'
     replace_once(
         home_manifest,
-        '    <!-- Agent access to the desktop\'s own navigation state (read-only; it never launches it). -->\n'
-        '  </application>',
+        '    <provider android:authorities="org.agentos.assistant.permissions" />',
+        '    <provider android:authorities="org.agentos.assistant.permissions" />\n'
+        '    <package android:name="org.haipro.liveos.floatqa" />\n'
+        '    <provider android:authorities="org.haipro.liveos.floatqa.bridge" />',
+    )
+    replace_any(
+        home_manifest,
+        [
+            '    <!-- Agent access to the desktop\'s own navigation state (read-only; it never launches it). -->\n'
+            '    <provider\n'
+            '      android:name="org.agentos.agent.home.panels.PanelNavigationProvider"\n'
+            '      android:authorities="org.agentos.agent.panel-navigation"\n'
+            '      android:exported="true" />\n'
+            '    <!-- Local IPC store for floating widget cards pinned to Home\'s Panels board. -->\n'
+            '    <provider\n'
+            '      android:name="org.agentos.agent.home.panels.PinnedWidgetsProvider"\n'
+            '      android:authorities="org.agentos.agent.pinned-panels"\n'
+            '      android:exported="true" />\n'
+            '  </application>',
+            '    <!-- Agent access to the desktop\'s own navigation state (read-only; it never launches it). -->\n'
+            '  </application>',
+        ],
         '    <!-- Agent access to the desktop\'s own navigation state (read-only; it never launches it). -->\n'
         '    <provider\n'
         '      android:name="org.agentos.agent.home.panels.PanelNavigationProvider"\n'
@@ -86,6 +120,11 @@ def main() -> int:
         '    <provider\n'
         '      android:name="org.agentos.agent.home.panels.PinnedWidgetsProvider"\n'
         '      android:authorities="org.agentos.agent.pinned-panels"\n'
+        '      android:exported="true" />\n'
+        '    <!-- Shell-only config & QA control bridge for the on-device DeepSeek widget engine. -->\n'
+        '    <provider\n'
+        '      android:name="org.agentos.agent.live.skydive.WidgetConfigProvider"\n'
+        '      android:authorities="org.agentos.agent.widget-config"\n'
         '      android:exported="true" />\n'
         '  </application>',
     )
@@ -397,11 +436,118 @@ def main() -> int:
         '                        }',
     )
 
-    # 5. AndroidSkydiveSession.kt
+    # 5. AndroidSkydiveSession.kt + ScreenTransport + HaiProScreenService on-device capture hooks
+    screen_req = root / 'flavors/haipro/taku-live/src/main/java/org/agentos/agent/live/control/ScreenCommandRequest.kt'
+    replace_once(
+        screen_req,
+        '    /** [closeUp] also returns that part of the screen in physical pixels, [described] what the apps say about it. */\n'
+        '    suspend fun capture(closeUp: ScreenRect? = null, described: Boolean = false): org.agentos.agent.live.skydive.ScreenFrame',
+        '    /** [closeUp] also returns that part of the screen in physical pixels, [described] what the apps say about it. */\n'
+        '    suspend fun capture(closeUp: ScreenRect? = null, described: Boolean = false): org.agentos.agent.live.skydive.ScreenFrame\n'
+        '    /** Captures a clean full-resolution software Bitmap for on-device Stage 2 widget cropping. */\n'
+        '    suspend fun captureRaw(): android.graphics.Bitmap? = null',
+    )
+    screen_svc = taku_home / 'assistant/HaiProScreenService.kt'
+    replace_once(
+        screen_svc,
+        '  private fun followFocus(): List<AccessibilityWindowInfo> {\n'
+        '    val shown = windows\n'
+        '    if (foreground.focus(shown.firstOrNull { it.isFocused }?.id)) fence.windowChanged()\n'
+        '    return shown\n'
+        '  }',
+        '  private fun followFocus(): List<AccessibilityWindowInfo> {\n'
+        '    val shown = windows\n'
+        '    val focused = shown.firstOrNull { it.isFocused }\n'
+        '    if (focused != null) {\n'
+        '      if (foreground.front() == ScreenAccess.Front.UNKNOWN) {\n'
+        '        val pkg = runCatching { focused.root?.packageName?.toString() }.getOrNull()\n'
+        '        if (!pkg.isNullOrBlank()) foreground.opened(focused.id, pkg)\n'
+        '      }\n'
+        '      if (foreground.focus(focused.id)) fence.windowChanged()\n'
+        '    }\n'
+        '    return shown\n'
+        '  }',
+    )
+    replace_once(
+        screen_svc,
+        '    override suspend fun capture(closeUp: ScreenRect?, described: Boolean): ScreenFrame = coroutineScope {',
+        '    override suspend fun captureRaw(): Bitmap? {\n'
+        '      val key = withContext(Dispatchers.Main.immediate) { lease ?: SystemTakuLive.permit()?.also { lease = it } } ?: return null\n'
+        '      return withContext(Dispatchers.Main.immediate) {\n'
+        '        runCatching {\n'
+        '          withTimeout(2500) { captureMain(key) {} }\n'
+        '        }.getOrNull()?.let { raw ->\n'
+        '          org.agentos.agent.live.skydive.OnDeviceBitmapProcessor.toSoftwareBitmap(raw)\n'
+        '        }\n'
+        '      }\n'
+        '    }\n\n'
+        '    override suspend fun capture(closeUp: ScreenRect?, described: Boolean): ScreenFrame = coroutineScope {',
+    )
+    replace_once(
+        screen_svc,
+        '    internal fun transport(): ScreenTransport {\n'
+        '      if (Build.VERSION.SDK_INT >= 30) return checkNotNull(instance).Transport()\n'
+        '      throw UnsupportedOperationException("Taku Live 需要 Android 11 或更高版本")\n'
+        '    }',
+        '    internal fun transport(): ScreenTransport {\n'
+        '      if (Build.VERSION.SDK_INT >= 30) return checkNotNull(instance).Transport()\n'
+        '      throw UnsupportedOperationException("Taku Live 需要 Android 11 或更高版本")\n'
+        '    }\n'
+        '    internal suspend fun captureWidgetFrame(): Bitmap? {\n'
+        '      if (Build.VERSION.SDK_INT < 30) return null\n'
+        '      val svc = instance ?: return null\n'
+        '      return withContext(Dispatchers.Main.immediate) {\n'
+        '        if (!ScreenState.usable(svc) || svc.front() != ScreenAccess.Front.CLEAR) return@withContext null\n'
+        '        delay((svc.nextCapture - SystemClock.elapsedRealtime()).coerceAtLeast(0L))\n'
+        '        if (!ScreenState.usable(svc) || svc.front() != ScreenAccess.Front.CLEAR) return@withContext null\n'
+        '        svc.captureBegan = SystemClock.elapsedRealtime()\n'
+        '        svc.nextCapture = svc.captureBegan + 425L\n'
+        '        runCatching {\n'
+        '          withTimeout(2500) {\n'
+        '            suspendCancellableCoroutine<Bitmap> { reply ->\n'
+        '              svc.takeScreenshot(Display.DEFAULT_DISPLAY, svc.mainExecutor, object : TakeScreenshotCallback {\n'
+        '                override fun onSuccess(result: ScreenshotResult) {\n'
+        '                  val buffer = result.hardwareBuffer\n'
+        '                  try {\n'
+        '                    if (!reply.isActive) return\n'
+        '                    val bitmap = checkNotNull(Bitmap.wrapHardwareBuffer(buffer, result.colorSpace))\n'
+        '                    reply.resume(bitmap) { _, lost, _ -> lost.recycle() }\n'
+        '                  } catch (e: Exception) {\n'
+        '                    if (reply.isActive) reply.resumeWithException(e)\n'
+        '                  } finally {\n'
+        '                    buffer.close()\n'
+        '                  }\n'
+        '                }\n'
+        '                override fun onFailure(errorCode: Int) {\n'
+        '                  if (reply.isActive) reply.resumeWithException(CaptureRejected(Build.VERSION.SDK_INT >= 34 && errorCode == ERROR_TAKE_SCREENSHOT_SECURE_WINDOW))\n'
+        '                }\n'
+        '              })\n'
+        '            }\n'
+        '          }\n'
+        '        }.getOrNull()?.let { raw ->\n'
+        '          org.agentos.agent.live.skydive.OnDeviceBitmapProcessor.toSoftwareBitmap(raw)\n'
+        '        }\n'
+        '      }\n'
+        '    }',
+    )
     android_session = skydive / 'AndroidSkydiveSession.kt'
     replace_any(
         android_session,
         [
+            '    override suspend fun placeWidget(spec: SkydiveWidgetSpec): String {\n'
+            '        val note = SkydiveWidgetBridge.place(app, spec)\n'
+            '        withContext(Dispatchers.Main.immediate) {\n'
+            '            SessionNotice.show(app, "已放置悬浮工具卡：${spec.label}（点胶囊打开）", SessionNotice.LONG_MS)\n'
+            '        }\n'
+            '        return note\n'
+            '    }\n\n'
+            '    override suspend fun clearWidget(): String {\n'
+            '        val note = SkydiveWidgetBridge.clear(app)\n'
+            '        withContext(Dispatchers.Main.immediate) {\n'
+            '            SessionNotice.show(app, "已清空悬浮工具卡", SessionNotice.SHORT_MS)\n'
+            '        }\n'
+            '        return note\n'
+            '    }',
             '    override suspend fun placeWidget(spec: SkydiveWidgetSpec): String {\n'
             '        val note = SkydiveWidgetBridge.place(app, spec)\n'
             '        withContext(Dispatchers.Main.immediate) {\n'
@@ -414,7 +560,7 @@ def main() -> int:
             '    }',
         ],
         '    override suspend fun placeWidget(spec: SkydiveWidgetSpec): String {\n'
-        '        val note = SkydiveWidgetBridge.place(app, spec)\n'
+        '        val note = SkydiveWidgetBridge.place(app, spec) { screen.captureRaw() }\n'
         '        withContext(Dispatchers.Main.immediate) {\n'
         '            SessionNotice.show(app, "已放置悬浮工具卡：${spec.label}（点胶囊打开）", SessionNotice.LONG_MS)\n'
         '        }\n'
@@ -475,39 +621,42 @@ def main() -> int:
         '    <domain includeSubdomains="false">192.168.1.4</domain>',
     )
 
-    # 8. Bump versionCode -> 39 and versionName -> 0.5.23-widget4
+    # 8. Bump versionCode -> 40 and versionName -> 0.5.23-widget5
     app_json = agent_app / 'app.json'
     replace_any(
         app_json,
         [
+            '    "version": "0.5.23-widget4",\n',
             '    "version": "0.5.23-widget3",\n',
             '    "version": "0.5.23-widget2",\n',
             '    "version": "0.5.23-widget1",\n',
             '    "version": "0.5.23",\n',
         ],
-        '    "version": "0.5.23-widget4",\n',
+        '    "version": "0.5.23-widget5",\n',
     )
     replace_any(
         app_json,
         [
+            '      "versionCode": 39,\n',
             '      "versionCode": 38,\n',
             '      "versionCode": 37,\n',
             '      "versionCode": 36,\n',
             '      "versionCode": 35,\n',
         ],
-        '      "versionCode": 39,\n',
+        '      "versionCode": 40,\n',
     )
     app_gradle = agent_app / 'android/app/build.gradle'
     if app_gradle.is_file():
         replace_any(
             app_gradle,
             [
+                '        versionCode 39\n        versionName "0.5.23-widget4"',
                 '        versionCode 38\n        versionName "0.5.23-widget3"',
                 '        versionCode 37\n        versionName "0.5.23-widget2"',
                 '        versionCode 36\n        versionName "0.5.23-widget1"',
                 '        versionCode 35\n        versionName "0.5.23"',
             ],
-            '        versionCode 39\n        versionName "0.5.23-widget4"',
+            '        versionCode 40\n        versionName "0.5.23-widget5"',
         )
 
     print('[done] All Skydive widget patches applied.')

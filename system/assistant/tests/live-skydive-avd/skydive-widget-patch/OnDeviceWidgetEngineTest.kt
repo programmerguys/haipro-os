@@ -1,0 +1,215 @@
+package org.agentos.agent.live.skydive
+
+import org.json.JSONObject
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.nio.charset.StandardCharsets
+
+class OnDeviceWidgetEngineTest {
+    private val sampleIcon = "......../..####../.#....#./.#.*..#./.#..*.#./.#....#./..####../........"
+
+    @Test
+    fun extractsAndStripsLeadingIconMatrix() {
+        val raw = "```html\n<!-- icon: $sampleIcon -->\n<!DOCTYPE html><html><body><div>hi</div></body></html>\n```"
+        val (icon, stripped) = OnDeviceWidgetProtocol.extractAndStripHtmlIcon(raw)
+        assertEquals(sampleIcon, icon)
+        assertFalse(stripped.contains("<!-- icon:"))
+        assertTrue(stripped.startsWith("<!DOCTYPE html>"))
+
+        val html = OnDeviceWidgetProtocol.extractAndValidateHtml(stripped)
+        assertTrue(html.startsWith("<!DOCTYPE html>"))
+        assertTrue(html.endsWith("</html>"))
+    }
+
+    @Test
+    fun validatesIconMatrixAliasesAndRejectsInvalid() {
+        val alias = "........ | ..XXXX.. | .#....#. | .#.*..#. | .#..*.#. | .#....#. | ..####.. | ........"
+        assertEquals(sampleIcon, OnDeviceWidgetProtocol.normalizeIconMatrix(alias))
+        assertNull(OnDeviceWidgetProtocol.normalizeIconMatrix("......../..####.."))
+        assertNull(OnDeviceWidgetProtocol.normalizeIconMatrix("......../......../......../......../......../......../......../........"))
+        assertNull(OnDeviceWidgetProtocol.normalizeIconMatrix("......../..#Z##../.#....#./.#.*..#./.#..*.#./.#....#./..####../........"))
+        assertNull(OnDeviceWidgetProtocol.normalizeIconMatrix(null))
+    }
+
+    @Test
+    fun rejectsExternalCdnAndWrapsBareMarkup() {
+        val badScript = runCatching {
+            OnDeviceWidgetProtocol.extractAndValidateHtml("""<html><script src="https://cdn.example.com/a.js"></script></html>""")
+        }
+        assertTrue(badScript.isFailure)
+
+        val badLink = runCatching {
+            OnDeviceWidgetProtocol.extractAndValidateHtml("""<html><link rel="stylesheet" href="https://cdn.example.com/a.css"></html>""")
+        }
+        assertTrue(badLink.isFailure)
+
+        val wrapped = OnDeviceWidgetProtocol.extractAndValidateHtml("""<canvas id="c"></canvas>""")
+        assertTrue(wrapped.contains("<!DOCTYPE html>"))
+        assertTrue(wrapped.contains("viewport"))
+    }
+
+    @Test
+    fun extractsStaticCommentAndDynamicJsSlots() {
+        val staticHtml = """
+            <!DOCTYPE html><html><body>
+              <img data-slot="egg" data-query="溏心煮鸡蛋" alt="鸡蛋" />
+              <img alt="香煎三文鱼" data-slot="salmon" />
+              <img data-slot="dup" data-query="${'$'}{item.query}" />
+              <img data-slot="egg" data-query="重复ID" />
+              <img data-slot="shrimp" data-query="蒜香大虾" />
+              <img data-slot="rice" data-query="糙米饭" />
+              <img data-slot="extra" data-query="超出上限" />
+            </body></html>
+        """.trimIndent()
+        assertEquals(
+            listOf(
+                WidgetSlot("egg", "溏心煮鸡蛋"),
+                WidgetSlot("salmon", "香煎三文鱼"),
+                WidgetSlot("shrimp", "蒜香大虾"),
+                WidgetSlot("rice", "糙米饭"),
+            ),
+            OnDeviceWidgetProtocol.extractHtmlSlots(staticHtml),
+        )
+
+        val dynamicHtml = """
+            <!DOCTYPE html><html><body><div id="list"></div><script>
+              const items = [
+                { id: 'egg', name: '溏心煮鸡蛋', query: '溏心煮鸡蛋', kcal: 143 },
+                { id: 'salmon', query: '香煎三文鱼', kcal: 208 },
+                { id: 'shrimp', query: '蒜香大虾', kcal: 99 },
+              ];
+              list.innerHTML = items.map(d => '<img data-slot="' + d.id + '" data-query="' + d.query + '" />').join('');
+            </script></body></html>
+        """.trimIndent()
+        assertEquals(
+            listOf(
+                WidgetSlot("egg", "溏心煮鸡蛋"),
+                WidgetSlot("salmon", "香煎三文鱼"),
+                WidgetSlot("shrimp", "蒜香大虾"),
+            ),
+            OnDeviceWidgetProtocol.extractHtmlSlots(dynamicHtml),
+        )
+
+        val commentHtml = """<!-- slots: [{"id":"a","query":"苹果"},{"id":"b","query":"香蕉"}] --><html><body></body></html>"""
+        assertEquals(
+            listOf(WidgetSlot("a", "苹果"), WidgetSlot("b", "香蕉")),
+            OnDeviceWidgetProtocol.extractHtmlSlots(commentHtml),
+        )
+        assertTrue(OnDeviceWidgetProtocol.extractHtmlSlots("<!DOCTYPE html><html><body><canvas></canvas></body></html>").isEmpty())
+    }
+
+    @Test
+    fun clampsSlotBoxesWithThreePercentMarginAndRejectsDegenerate() {
+        assertArrayEquals(intArrayOf(191, 91, 509, 409), OnDeviceWidgetProtocol.clampSlotBox(doubleArrayOf(200.0, 100.0, 500.0, 400.0), 0.03))
+        assertArrayEquals(intArrayOf(0, 0, 103, 103), OnDeviceWidgetProtocol.clampSlotBox(doubleArrayOf(-10.0, -5.0, 100.0, 100.0), 0.03))
+        assertArrayEquals(intArrayOf(897, 897, 1000, 1000), OnDeviceWidgetProtocol.clampSlotBox(doubleArrayOf(900.0, 900.0, 1050.0, 1020.0), 0.03))
+
+        assertNull(OnDeviceWidgetProtocol.clampSlotBox(null))
+        assertNull(OnDeviceWidgetProtocol.clampSlotBox(doubleArrayOf(0.0, 0.0, 0.0, 0.0)))
+        assertNull(OnDeviceWidgetProtocol.clampSlotBox(doubleArrayOf(500.0, 100.0, 200.0, 400.0)))
+        assertNull(OnDeviceWidgetProtocol.clampSlotBox(doubleArrayOf(100.0, 100.0, 105.0, 300.0)))
+        assertNull(OnDeviceWidgetProtocol.clampSlotBox(doubleArrayOf(100.0, Double.NaN, 400.0, 300.0)))
+    }
+
+    @Test
+    fun parsesVisionResponseAndComputesCropAndScaleGeometry() {
+        val slots = listOf(WidgetSlot("egg", "煮鸡蛋"), WidgetSlot("missingItem", "牛排"))
+        val raw = """
+            ```json
+            {"slots":[
+              {"id":"egg","found":true,"box":[200,100,400,400]},
+              {"id":"missingItem","found":false,"box":[0,0,0,0]}
+            ]}
+            ```
+        """.trimIndent()
+        val (found, missing) = OnDeviceWidgetProtocol.parseVisionBoxesResponse(raw, slots)
+        assertEquals(1, found.size)
+        assertEquals("egg", found[0].first)
+        assertArrayEquals(intArrayOf(194, 91, 406, 409), found[0].second)
+        assertEquals(listOf("missingItem"), missing)
+
+        assertEquals(570 to 1280, OnDeviceWidgetProtocol.computeScaledSize(1080, 2424, 1280))
+        assertEquals(280 to 280, OnDeviceWidgetProtocol.computeScaledSize(500, 500, 280))
+        assertEquals(200 to 150, OnDeviceWidgetProtocol.computeScaledSize(200, 150, 280))
+
+        val rect = OnDeviceWidgetProtocol.computeCropRect(1080, 2424, intArrayOf(200, 100, 400, 400))!!
+        assertEquals(108, rect[0])
+        assertEquals(484, rect[1])
+        assertEquals(324, rect[2])
+        assertEquals(486, rect[3])
+    }
+
+    @Test
+    fun encodesAndDecodesFastLaneFramesMinus2Minus3Minus4() {
+        val html = "<!DOCTYPE html><html><body><div>你好</div></body></html>"
+        val (sha, htmlFrame) = OnDeviceWidgetProtocol.encodeHtmlFrame(0, 2, html)
+        val decodedHtml = OnDeviceWidgetProtocol.decodeFrame(htmlFrame)
+        assertEquals(-2, decodedHtml.kind)
+        assertEquals(0, decodedHtml.slot)
+        assertEquals(2, decodedHtml.turn)
+        assertEquals(sha, decodedHtml.sha256Hex)
+        assertEquals(html, String(decodedHtml.payloadBytes, StandardCharsets.UTF_8))
+
+        val iconFrame = OnDeviceWidgetProtocol.encodeIconFrame(0, sampleIcon)!!
+        val decodedIcon = OnDeviceWidgetProtocol.decodeFrame(iconFrame)
+        assertEquals(-3, decodedIcon.kind)
+        assertEquals(0, decodedIcon.slot)
+        assertEquals(sampleIcon, String(decodedIcon.payloadBytes, StandardCharsets.UTF_8))
+
+        val validUri = "data:image/jpeg;base64,/9j/4AAQSkZJRg=="
+        val rawPayload = SlotImagesPayload(
+            images = mapOf("egg" to validUri, "bad" to "https://evil.example/x.jpg", "bad id" to validUri),
+            missing = listOf("shrimp", "egg", "shrimp", "bad id"),
+        )
+        val (json, slotFrame) = OnDeviceWidgetProtocol.encodeSlotImagesFrame(0, 1, rawPayload)!!
+        val decodedSlots = OnDeviceWidgetProtocol.decodeFrame(slotFrame)
+        assertEquals(-4, decodedSlots.kind)
+        assertEquals(0, decodedSlots.slot)
+        assertEquals(1, decodedSlots.turn)
+        val parsed = JSONObject(String(decodedSlots.payloadBytes, StandardCharsets.UTF_8))
+        assertEquals(json, parsed.toString())
+        assertEquals(validUri, parsed.getJSONObject("images").getString("egg"))
+        assertEquals(1, parsed.getJSONObject("images").length())
+        assertEquals("shrimp", parsed.getJSONArray("missing").getString(0))
+        assertEquals(1, parsed.getJSONArray("missing").length())
+    }
+
+    @Test
+    fun pinAssetRoundTripEnforces160KbSlotImagesCapAndSafeConfigHidesKey() {
+        val validUri = "data:image/jpeg;base64,/9j/4AAQSkZJRg=="
+        val smallAsset = PinnedWidgetAsset(
+            id = "pin-123",
+            title = "高蛋白卡片",
+            request = "鸡蛋三文鱼大虾对比",
+            html = "<!DOCTYPE html><html><body>ok</body></html>",
+            iconMatrix = sampleIcon,
+            slotImages = SlotImagesPayload(mapOf("egg" to validUri), emptyList()),
+            texts = listOf("高蛋白卡片", "HTML5 互动工具"),
+        )
+        val json = OnDeviceWidgetProtocol.buildPinAssetJson(smallAsset).toString()
+        val restored = OnDeviceWidgetProtocol.parsePinAssetJson(json)
+        assertNotNull(restored)
+        assertEquals("pin-123", restored!!.id)
+        assertEquals(sampleIcon, restored.iconMatrix)
+        assertEquals(validUri, restored.slotImages!!.images["egg"])
+
+        val oversized = "data:image/jpeg;base64," + "A".repeat(170 * 1024)
+        val bigAsset = smallAsset.copy(slotImages = SlotImagesPayload(mapOf("egg" to oversized), emptyList()))
+        val bigJson = OnDeviceWidgetProtocol.buildPinAssetJson(bigAsset)
+        assertFalse(bigJson.has("slotImages"))
+        assertTrue(bigJson.has("html"))
+        assertEquals(sampleIcon, bigJson.getString("iconMatrix"))
+
+        val cfg = DeepSeekWidgetConfig.parse("""{"apiKey":"sk-test-123456","baseUrl":"https://api.deepseek.com/"}""")
+        assertEquals("https://api.deepseek.com", cfg.baseUrl)
+        assertEquals("deepseek-flash", cfg.model)
+        assertTrue(cfg.enabled)
+        assertFalse(cfg.toSafeJson().toString().contains("sk-test-123456"))
+        assertFalse(cfg.toString().contains("sk-test-123456"))
+    }
+}

@@ -30,6 +30,7 @@ data class PinnedWidget(
   val nextLabel: String = "",
   val regionsJson: String = "",
   val iconMatrix: String? = null,
+  val engine: String = "rn",
   val pinnedAt: Long = System.currentTimeMillis(),
   val updatedAt: Long = System.currentTimeMillis(),
 ) {
@@ -54,6 +55,7 @@ data class PinnedWidget(
       runCatching { JSONObject(regionsJson) }.getOrNull()?.let { obj.put("regions", it) }
     }
     normalizeIconMatrix(iconMatrix)?.let { obj.put("iconMatrix", it) }
+    obj.put("engine", if (engine == "html") "html" else "rn")
     return obj
   }
 
@@ -144,6 +146,12 @@ data class PinnedWidget(
         null
       }
       val iconMatrix = incomingIcon ?: normalizeIconMatrix(existing?.iconMatrix)
+      val rawEngine = obj.optString("engine", "").trim().lowercase()
+      val engine = when (rawEngine) {
+        "html" -> "html"
+        "rn" -> "rn"
+        else -> existing?.engine ?: "rn"
+      }
       val now = System.currentTimeMillis()
       val pinnedAt = when {
         existing != null -> existing.pinnedAt
@@ -166,6 +174,7 @@ data class PinnedWidget(
         nextLabel = nextLabel,
         regionsJson = regionsJson,
         iconMatrix = iconMatrix,
+        engine = engine,
         pinnedAt = pinnedAt,
         updatedAt = now,
       )
@@ -247,7 +256,10 @@ class PinnedWidgetsStore private constructor(context: Context) {
       flow.value = current
       removed = true
     }
-    if (removed) notifyChange()
+    if (removed) {
+      runCatching { PinnedWidgetAssetStore.get(appContext).delete(id) }
+      notifyChange()
+    }
     return removed
   }
 
@@ -256,6 +268,7 @@ class PinnedWidgetsStore private constructor(context: Context) {
       saveLocked(emptyList())
       flow.value = emptyList()
     }
+    runCatching { PinnedWidgetAssetStore.get(appContext).clear() }
     notifyChange()
   }
 

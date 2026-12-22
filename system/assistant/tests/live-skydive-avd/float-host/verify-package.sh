@@ -19,7 +19,7 @@ package = "org.haipro.liveos.floatqa"
 dump = subprocess.check_output(["aapt2", "dump", "badging", apk], text=True)
 assert f"package: name='{package}' " in dump and f"launchable-activity: name='{package}.SettingsActivity'" in dump
 manifest = subprocess.check_output(["aapt2", "dump", "xmltree", apk, "--file", "AndroidManifest.xml"], text=True)
-assert package + ".settings" in manifest and package + ".MainActivity" in manifest
+assert package + ".settings" in manifest and package + ".bridge" in manifest and package + ".MainActivity" in manifest
 assert "application-debuggable" in dump and "native-code: 'arm64-v8a'" in dump
 permissions = set(re.findall(r"uses-permission[^:]*: name='([^']+)'", dump))
 assert permissions == {"android.permission.FOREGROUND_SERVICE", "android.permission.FOREGROUND_SERVICE_SPECIAL_USE", "android.permission.SYSTEM_ALERT_WINDOW", package + ".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"}, permissions
@@ -32,7 +32,7 @@ with zipfile.ZipFile(apk) as z:
     for font in ["TakuDisplay", "TakuChineseMedium", "TakuChinese", "TakuBody", "TakuBodyMedium"]:
         assert z.getinfo(f"assets/fonts/{font}.ttf").file_size > 40000
     code = b"".join(z.read(n) for n in names if n.endswith(".dex"))
-    for name in ["FloatApp", "FloatService", "StagePackage", "MainActivity", "GenerationSettings", "SettingsActivity", "on_demand", "parallel", "StageStore", "TriggerButton", "OpeningDrawer",
+    for name in ["FloatApp", "FloatService", "FloatBridgeProvider", "StagePackage", "MainActivity", "GenerationSettings", "SettingsActivity", "on_demand", "parallel", "StageStore", "TriggerButton", "OpeningDrawer",
                  "ButtonPlacement", "selected", "buttons.json", "selection.json", "first-open.json",
                  "loadBundle$ReactAndroid", "loadSplitBundleFromFile", "split-ready", "button.json", "open.json"]:
         assert name.encode() in code, name
